@@ -86,7 +86,8 @@ def main():
                 [cv2.IMWRITE_PNG_COMPRESSION, 1])
 
     np.savez_compressed(os.path.join(args.out, 'mosaic.npz'), donor=r['donor'], flags=flag,
-                        bounds=np.array(r['bounds']), positions=positions)
+                        bounds=np.array(r['bounds']), positions=positions,
+                        masks=np.packbits(r['masks'], axis=-1), mask_shape=np.array(r['masks'].shape))
     tot = flag.size
     print('  mosaic %d x %d px (%.1f frames worth of painting)'
           % (mw, mh, mw * mh / (shot.w * shot.h)))

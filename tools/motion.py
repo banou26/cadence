@@ -87,7 +87,7 @@ def main():
         refuse = ('no matchable background structure (%d usable tiles of 32). A defocused or '
                   'near featureless background carries no evidence to register against.'
                   % disc['usable_tiles'])
-    elif disc['zoom_px'] > 1.0:
+    elif disc['zoomed']:
         refuse = ('the camera changes scale (%.2f px per frame of corner motion, scale %.5f). '
                   'Every plane here is modelled as pure translation, which was measured to be '
                   'exact for pans, and a zoom is outside that model.'

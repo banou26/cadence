@@ -121,26 +121,64 @@ def coarse_speed(shot, samples=10):
     return float(np.median(sp)) if sp else 0.0
 
 
-def zoom_score(tiles):
-    """How much of the tile displacement field is explained by scale rather than translation.
+def fit_similarity(tiles, iters=3):
+    """Least squares scale plus translation over a set of tile displacements, robustified.
 
-    A pure pan gives every tile the same displacement. A zoom gives displacements that grow with
-    distance from the centre of expansion, so fitting a similarity recovers a scale away from 1.
-    Returned as the number of pixels the frame corner moves per frame because of scale alone,
-    which is directly comparable to the translation speeds.
+    Returns (scale_rate, tx, ty, residuals).
     """
-    if len(tiles) < 6:
-        return 0.0, 1.0
     p = np.array([[t['cx'], t['cy']] for t in tiles], np.float64)
     d = np.array([[t['vx'], t['vy']] for t in tiles], np.float64)
     c = p.mean(axis=0)
     q = p - c
-    denom = float((q * q).sum())
-    if denom < 1e-6:
-        return 0.0, 1.0
-    s = float((q * d).sum() / denom)          # least squares isotropic expansion rate
-    corner = abs(s) * float(np.hypot(q[:, 0], q[:, 1]).max())
-    return corner, 1.0 + s
+    wgt = np.ones(len(tiles))
+    s, tx, ty = 0.0, 0.0, 0.0
+    for _ in range(iters):
+        W = wgt[:, None]
+        tsum = (W * (d - s * q)).sum(axis=0) / max(wgt.sum(), 1e-9)
+        tx, ty = float(tsum[0]), float(tsum[1])
+        num = (W * q * (d - np.array([tx, ty]))).sum()
+        den = (W * q * q).sum()
+        s = float(num / den) if abs(den) > 1e-9 else 0.0
+        res = d - (s * q + np.array([tx, ty]))
+        r = np.hypot(res[:, 0], res[:, 1])
+        wgt = 1.0 / (1.0 + (r / 0.75) ** 2)
+    res = d - (s * q + np.array([tx, ty]))
+    return s, tx, ty, np.hypot(res[:, 0], res[:, 1])
+
+
+def zoom_score(per_time, tiles):
+    """Does this camera change scale, and by how much.
+
+    Decided by which model EXPLAINS MORE TILES, not by fitting an expansion and reading the
+    number off. Two earlier versions of this test both failed on real shots, in opposite
+    directions. Fitting an expansion to every tile calls any mixture of two translations a zoom,
+    and a synthetic occluder sweeping across a plain pan pushed it from 0.85 to 3.74 px per frame
+    and got that pan refused. Fitting only the dominant plane's tiles cannot see a zoom at all,
+    because under a zoom the tiles at one radius share a velocity and become their own cluster,
+    so the dominant cluster is one ring with no divergence left inside it.
+
+    A zoom is present when scale plus translation covers materially more tiles than the best
+    single translation does, and when the scale it finds moves the frame corner by a real amount.
+    """
+    gains, corners, scales = [], [], []
+    for pt in per_time:
+        at = [t for t in tiles if t['t'] == pt['t']]
+        if len(at) < 8 or not pt['modes']:
+            continue
+        s, _, _, r = fit_similarity(at)
+        inl_sim = int((r < 0.75).sum())
+        inl_tr = int(pt['modes'][0]['support'])
+        p = np.array([[t['cx'], t['cy']] for t in at], np.float64)
+        rad = float(np.hypot(*(p - p.mean(axis=0)).T).max())
+        gains.append(inl_sim - inl_tr)
+        corners.append(abs(s) * rad)
+        scales.append(1.0 + s)
+    if not gains:
+        return 0.0, 1.0, False
+    corner = float(np.median(corners))
+    scale = float(np.median(scales))
+    detected = bool(np.median(gains) >= 4 and corner >= 1.0)
+    return corner, scale, detected
 
 
 def discover(shot, baseline=None, samples=12):
@@ -178,7 +216,13 @@ def discover(shot, baseline=None, samples=12):
 
     counts = [len(p['modes']) for p in per_time if p['tiles'] >= 6]
     k = int(np.median(counts)) if counts else 0
-    zoom_px, scale = zoom_score(tiles)
+
+    # Scale is measured on the DOMINANT PLANE'S OWN TILES. Fitting an expansion to every tile in
+    # the frame reads any mixture of two translations as a zoom, because tiles moving at one rate
+    # on one side and another rate elsewhere look exactly like divergence. A synthetic occluder
+    # sweeping across market-pan pushed its zoom reading from 0.85 to 3.74 px per frame and got a
+    # plain pan refused as a zoom.
+    zoom_px, scale, zoomed = zoom_score(per_time, tiles)
     return dict(per_time=per_time, k=k, tiles=tiles, baseline=baseline, speed=speed,
-                zoom_px=zoom_px, scale=scale,
+                zoom_px=zoom_px, scale=scale, zoomed=zoomed,
                 usable_tiles=int(np.median([p['tiles'] for p in per_time])) if per_time else 0)

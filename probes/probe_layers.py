@@ -55,6 +55,16 @@ def robust_scale(x):
     return float(1.4826 * np.median(np.abs(x - m)))
 
 
+def clean(o):
+    if isinstance(o, dict):
+        return {k: clean(v) for k, v in o.items()}
+    if isinstance(o, list):
+        return [clean(v) for v in o]
+    if isinstance(o, float) and not np.isfinite(o):
+        return None
+    return o
+
+
 def pct(a, ps):
     a = np.asarray(a, np.float64)
     if a.size == 0:
@@ -661,20 +671,53 @@ def main():
 
         bim = [p['modes'] for i, p in enumerate(pairs) if moving[i] and len(p['modes']) >= 2]
         R['dx_bimodality'] = {
-            'moving_pairs_with_2plus_dx_modes': len(bim),
-            'moving_pairs': int(moving.sum()),
+            'changed_pairs_with_2plus_dx_modes': len(bim),
+            'changed_pairs': int(moving.sum()),
             'mode_gap_px_median': float(np.median([abs(m[0][0] - m[1][0]) for m in bim])) if bim else None,
             'second_mode_share_median': float(np.median([m[1][1] for m in bim])) if bim else None,
         }
+
+        # ---- per-component motion: rigid slab vs deforming drawing ----
+        comps = []
+        for i, p in enumerate(pairs):
+            if not moving[i]:
+                continue
+            for c in p['comps']:
+                c = dict(c)
+                c['rel_dx'] = c['dx'] - d1[i, 0]
+                c['rel_dy'] = c['dy'] - d1[i, 1]
+                comps.append(c)
+        if comps:
+            mx = np.array([c['mad_x'] for c in comps])
+            my = np.array([c['mad_y'] for c in comps])
+            rdx = np.array([c['rel_dx'] for c in comps])
+            rdy = np.array([c['rel_dy'] for c in comps])
+            ar = np.array([c['area'] for c in comps])
+            rigid = (mx < 0.6) & (my < 0.6)
+            R['large_components'] = {
+                'n': len(comps), 'per_changed_pair': float(len(comps) / npairs),
+                'area_px_median': float(np.median(ar)),
+                'within_comp_disp_mad_x_p50': float(np.median(mx)),
+                'within_comp_disp_mad_x_p90': float(np.percentile(mx, 90)),
+                'rigid_share_mad_below_0p6px': float(rigid.mean()),
+                'rel_dx_p10_p50_p90': pct(rdx, [10, 50, 90]),
+                'rel_dy_p10_p50_p90': pct(rdy, [10, 50, 90]),
+                'rel_dx_median_of_rigid': float(np.median(rdx[rigid])) if rigid.any() else None,
+                'rel_dx_mad_of_rigid': robust_scale(rdx[rigid]) if rigid.any() else None,
+                'share_rel_dx_gt_1px': float((np.abs(rdx) > 1.0).mean()),
+            }
+        else:
+            R['large_components'] = {'n': 0}
 
         log('  building mosaic')
         stack, travel, dims = build_mosaic(name, A['h'], A['w'], A['Hs'], A['half'])
         del A
         R['net_camera_travel_px_full_res'] = float(travel)
         R['mosaic_dims_half_res'] = list(dims)
-        R.update(analyse_mosaic(name, stack, None))
+        R.update(analyse_mosaic(name, stack, new_drawing))
         del stack
         R['runtime_s'] = round(time.time() - t0, 1)
+        R = clean(R)
         allres[name] = R
         log(json.dumps(R, indent=2, sort_keys=True))
         log('  total %.1fs' % (time.time() - t0))

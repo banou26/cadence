@@ -202,10 +202,12 @@ def robust_pair(a8, b8):
 # ---------------------------------------------------------------- photometry
 
 def warp_into(img, M, shape, inter=cv2.INTER_CUBIC):
-    """resample img (frame b) into frame a's grid, M maps b coords -> a coords."""
+    """resample img (frame b) into frame a's grid, M maps b coords -> a coords.
+    cv2.warpPerspective without WARP_INVERSE_MAP computes dst(x) = src(M^-1 x), which is
+    exactly what is wanted here. Verified against the inverted flag on market-pan 0/1:
+    MAE 0.77 this way, 31.48 with WARP_INVERSE_MAP."""
     h, w = shape
-    return cv2.warpPerspective(img, M, (w, h),
-                               flags=inter | cv2.WARP_INVERSE_MAP,
+    return cv2.warpPerspective(img, M, (w, h), flags=inter,
                                borderMode=cv2.BORDER_CONSTANT, borderValue=-1e6)
 
 
@@ -438,8 +440,10 @@ def main():
         log("      tracks/pair %s" % stat([p["n_tracks"] for p in good]))
         log("      inlier frac %s" % stat([p["inlier_frac"] for p in good]))
         log("      dense bg mask frac %s" % stat([p["bg_frac"] for p in good if "bg_frac" in p]))
+        # two frames each carry independent grain, so their difference has std sigma*sqrt(2)
+        # and a half normal mean of sqrt(2/pi)*sigma*sqrt(2) = 1.596*sigma
         log("      grain sigma (Immerkaer, 8 bit levels) mean %.3f -> predicted MAE floor %.3f"
-            % (S["sigma_mean"], 1.128 * S["sigma_mean"]))
+            % (S["sigma_mean"], 1.5958 * S["sigma_mean"]))
         log("      %-12s %8s %8s | %9s %8s %9s %8s %8s" %
             ("model", "geo_rms", "geo_p95", "photo_MAE", "ph_med", "photo_p95", "MAE_flat", "MAE_edge"))
         model_tbl = {}

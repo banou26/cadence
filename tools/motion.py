@@ -121,7 +121,14 @@ def main():
         for f in os.listdir(frames_dir):
             os.remove(os.path.join(frames_dir, f))
 
+    lab_path = os.path.join(out, 'labels.i8')
+    lab_mm = np.memmap(lab_path, np.int8, 'w+', shape=(shot.n - 1, shot.h, shot.w))
+
     def progress(t, label, vals):
+        # Persist the plane label for every pair. Where the label is -1 no background plane
+        # explains that pixel, which is precisely the moving object evidence the plate needs:
+        # in a pan, anything not travelling with the painting is not the painting.
+        lab_mm[t] = label
         if not args.no_video:
             vis = np.zeros((shot.h, shot.w, 3), np.uint8)
             for i in range(k):
@@ -136,6 +143,8 @@ def main():
             print('\r  pair %d/%d' % (t, shot.n - 1), end='', file=sys.stderr, flush=True)
 
     per_pair, labels = track(shot, seed, keep=anchor_t, progress=progress)
+    lab_mm.flush()
+    del lab_mm
     print(file=sys.stderr)
 
     positions, gates, plane_info = [], [], []
@@ -172,7 +181,8 @@ def main():
             total_travel=float(np.hypot(*(positions[-1][-1] - positions[-1][0]))),
             gate_rows=rows))
 
-    json.dump(dict(tag=shot.tag, frames=shot.n, k=k,
+    json.dump(dict(tag=shot.tag, frames=shot.n, k=k, labels='labels.i8',
+                   height=shot.h, width=shot.w,
                    discovery=dict(k=disc['k'], baseline=disc['baseline'], speed=disc['speed'],
                                   zoom_px=disc['zoom_px'], usable_tiles=disc['usable_tiles']),
                    planes=plane_info,

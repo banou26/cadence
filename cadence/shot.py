@@ -31,6 +31,7 @@ class Shot:
         self.n = len(self.names)
         self.cache_dir = os.path.join(cache_root, self.tag)
         self._y = None
+        self._bgr = None
         self._build_cache()
 
     def _build_cache(self):
@@ -58,6 +59,29 @@ class Shot:
     def y(self, i):
         """Luma of frame i in 8 bit levels, float32, full resolution."""
         return np.asarray(self._y[i])
+
+    def bgr(self, i):
+        """Full colour frame i, uint16 BGR.
+
+        Backed by a memmap built on first use. Decoding a 16 bit 1080p PNG costs a few hundred
+        milliseconds, and the plate renderer asks for whichever frames its pixels chose as donors,
+        which is tens of different frames for every output frame: decoding on demand made a 105
+        frame shot take half an hour, essentially all of it in libpng.
+        """
+        if self._bgr is None:
+            self._build_bgr_cache()
+        return np.asarray(self._bgr[i])
+
+    def _build_bgr_cache(self):
+        p = os.path.join(self.cache_dir, 'bgr.u16')
+        shape = (self.n, self.h, self.w, 3)
+        if not os.path.exists(p) or os.path.getsize(p) != int(np.prod(shape)) * 2:
+            mm = np.memmap(p, np.uint16, 'w+', shape=shape)
+            for i, nm in enumerate(self.names):
+                mm[i] = load16(os.path.join(self.path, nm))
+            mm.flush()
+            del mm
+        self._bgr = np.memmap(p, np.uint16, 'r', shape=shape)
 
     def cadence(self):
         """Which frames are redraws.

@@ -97,6 +97,9 @@ RUN_SIGMA = 4.0         # a stint holds its value to this many noise sigma betwe
 RUN_FLOOR = 5.0         # levels, the floor for a very quiet shot
 RUN_DRIFT = 2.5         # tolerances of total walk a stint is allowed away from its own mean
 
+ANIM_WIN = 11           # px window the animation evidence density is measured over
+ANIM_DENSITY = 0.25     # share of that window that must disagree before it counts as a drawing
+AGREE_FRAC = 0.90       # share of surviving observations that must agree, else it is animating
 SPACING = 8             # frames apart before two looks count as independent evidence
 MIN_LOOKS = 2           # independent looks that must confirm the estimate before a donor is kept
 
@@ -193,6 +196,50 @@ def estimate(shot, positions, bounds, masks, tol, tile=256):
     return est, cnt
 
 
+def photometric(img, ref):
+    """Per channel gain and offset mapping the estimate onto this frame, robustly.
+
+    MUST BE FITTED ON A WHOLE FRAME. Fitted on a 256 px tile instead, a tile that happens to be
+    mostly occluder produces a fit describing the occluder, every observation then disagrees with
+    the corrected reference, and the build collapses: measured, whole mosaic recovery fell to
+    28.84 percent and the benchmark region to 0.00.
+    """
+    ab = np.zeros((3, 2), np.float32)
+    ab[:, 0] = 1.0
+    good = ref.max(axis=2) > 0
+    if good.sum() <= 1000:
+        return ab
+    gi = np.nonzero(good.reshape(-1))[0][::37]
+    for c in range(3):
+        x = ref[:, :, c].reshape(-1)[gi]
+        y = img[:, :, c].reshape(-1)[gi]
+        a, b = np.polyfit(x, y, 1)
+        for _ in range(2):
+            r = np.abs(y - (a * x + b))
+            keep = r < max(3.0 * float(np.median(r)), 1e-3)
+            if keep.sum() > 100:
+                a, b = np.polyfit(x[keep], y[keep], 1)
+        ab[c] = (a, b)
+    return ab
+
+
+def photometric_params(shot, positions, bounds, est):
+    """The per frame fit, computed once on whole frames and shared by both stages.
+
+    The foreground test always fitted this; the donor test did not, so a fireball relighting the
+    forest shifted every pixel of those frames away from the estimate and the agreement test read
+    the entire frame as disagreeing.
+    """
+    mx0, my0, mw, mh = bounds
+    out = np.zeros((shot.n, 3, 2), np.float32)
+    for f in range(shot.n):
+        ox, oy = -(mx0 + positions[f, 0]), -(my0 + positions[f, 1])
+        ref = np.nan_to_num(sample_at(est, ox, oy, shot.w, shot.h,
+                                      border=cv2.BORDER_REPLICATE), nan=0.0)
+        out[f] = photometric(colour(shot, f), ref)
+    return out
+
+
 def foreground_masks(shot, positions, bounds, est, sigma_pair):
     """Per frame, the coherent regions that are not the painting."""
     mx0, my0, mw, mh = bounds
@@ -207,19 +254,9 @@ def foreground_masks(shot, positions, bounds, est, sigma_pair):
                                       border=cv2.BORDER_REPLICATE), nan=0.0)
         img = colour(shot, f)
 
-        good = ref.max(axis=2) > 0
-        if good.sum() > 1000:
-            gi = np.nonzero(good.reshape(-1))[0][::37]
-            for c in range(3):
-                x = ref[:, :, c].reshape(-1)[gi]
-                y = img[:, :, c].reshape(-1)[gi]
-                a, b = np.polyfit(x, y, 1)
-                for _ in range(2):
-                    r = np.abs(y - (a * x + b))
-                    keep = r < max(3.0 * float(np.median(r)), 1e-3)
-                    if keep.sum() > 100:
-                        a, b = np.polyfit(x[keep], y[keep], 1)
-                ref[:, :, c] = (a * ref[:, :, c] + b).astype(np.float32)
+        ab = photometric(img, ref)
+        for c in range(3):
+            ref[:, :, c] = ab[c, 0] * ref[:, :, c] + ab[c, 1]
 
         g = cv2.cvtColor(ref, cv2.COLOR_BGR2GRAY)
         gx = cv2.Sobel(g, cv2.CV_32F, 1, 0, ksize=3) / 8.0
@@ -239,7 +276,7 @@ def foreground_masks(shot, positions, bounds, est, sigma_pair):
     return masks
 
 
-def choose_donors(shot, positions, bounds, masks, est, tol, tile=256):
+def choose_donors(shot, positions, bounds, masks, est, tol, photo, tile=256):
     """One real observation per mosaic pixel: the surviving one closest to the estimate, AND ONLY
     WHERE SEPARATE LOOKS CONFIRM IT.
 
@@ -286,8 +323,22 @@ def choose_donors(shot, positions, bounds, masks, est, tol, tile=256):
     """
     mx0, my0, mw, mh = bounds
     n, h, w = shot.n, shot.h, shot.w
+    # The agreement tolerance rises where the painting has edges, for the same reason the
+    # foreground threshold does: registration good to a tenth of a pixel still moves a high
+    # contrast edge by several levels, so a bare branch appears to disagree with itself. With a
+    # flat tolerance the branches, and parts of the buildings, were flagged as animating and
+    # marked never revealed, which the owner spotted immediately. Measured share of pixels that
+    # look animated, flat tolerance against this one: standing figure 45.6 to 14.3 percent, tree
+    # branches 0.6 to 0.0, building detail 2.3 to 0.0, snow 5.5 to 0.0. The drawing survives the
+    # correction because it moves far more than a quarter pixel; the painting does not.
+    egray = cv2.cvtColor(np.nan_to_num(est, nan=0.0), cv2.COLOR_BGR2GRAY)
+    ggx = cv2.Sobel(egray, cv2.CV_32F, 1, 0, ksize=3) / 8.0
+    ggy = cv2.Sobel(egray, cv2.CV_32F, 0, 1, ksize=3) / 8.0
+    tol_map = tol + GRAD_SLACK * np.hypot(ggx, ggy)
     donor = np.full((mh, mw), -1, np.int32)
-    flags = np.full((mh, mw), UNKNOWN, np.uint8)
+    unsteady = np.zeros((mh, mw), bool)
+    seen_map = np.zeros((mh, mw), bool)
+    thin_map = np.zeros((mh, mw), bool)
     for jy in range(0, mh, tile):
         th = min(tile, mh - jy)
         for jx in range(0, mw, tile):
@@ -298,13 +349,17 @@ def choose_donors(shot, positions, bounds, masks, est, tol, tile=256):
             nobs = np.zeros(npix, np.int32)
             nseen = np.zeros(npix, np.int32)
             looks = np.zeros(npix, np.int32)
+            agrees = np.zeros(npix, np.int32)
             last = np.full(npix, -10 ** 6, np.int32)
             first_seen = np.full(npix, 10 ** 6, np.int32)
             last_seen = np.full(npix, -1, np.int32)
-            ref = est[jy:jy + th, jx:jx + tw].reshape(-1, 3)
+            ref2 = est[jy:jy + th, jx:jx + tw]
+            ref = ref2.reshape(-1, 3)
+            tolp = tol_map[jy:jy + th, jx:jx + tw].reshape(-1)
             for g in range(n):
                 ox, oy = mx0 + jx + positions[g, 0], my0 + jy + positions[g, 1]
                 v = sample_at(colour(shot, g), ox, oy, tw, th).reshape(-1, 3)
+                refg = np.nan_to_num(ref, nan=0.0) * photo[g, :, 0] + photo[g, :, 1]
                 gx, gy = ox + np.arange(tw), oy + np.arange(th)
                 inside = (((gy >= 1) & (gy <= h - 2))[:, None]
                           & ((gx >= 1) & (gx <= w - 2))[None, :]).reshape(-1)
@@ -315,22 +370,62 @@ def choose_donors(shot, positions, bounds, masks, est, tol, tile=256):
                                  interp=cv2.INTER_NEAREST).reshape(-1) > 0.5
                 ok = inside & keep
                 nobs += ok
-                dist = np.abs(v - ref).max(axis=1)
+                dist = np.abs(v - refg).max(axis=1)
                 d = np.where(ok, dist, np.inf)
                 take = d < best
                 best = np.where(take, d, best)
                 pick = np.where(take, g, pick)
-                confirm = ok & (dist <= tol) & ((g - last) >= SPACING)
+                agrees += ok & (dist <= tolp)
+                confirm = ok & (dist <= tolp) & ((g - last) >= SPACING)
                 looks += confirm
                 last = np.where(confirm, g, last)
             window = np.where(last_seen >= 0, last_seen - first_seen, 0)
             need = np.minimum(MIN_LOOKS, 1 + window // SPACING)
+            # A place on the painting does not change while the camera looks at it. So if the
+            # observations that SURVIVED masking still disagree with each other, whatever is at
+            # that place is animating, and an animated thing is not the painting: it is a drawing
+            # the mask failed to catch precisely because the estimate had become that drawing.
+            # This is what the standing market figure is. She never moves relative to the
+            # painting, so nothing masks her, and every frame of her survives; but she breathes
+            # and her hair and cloth move, so her observations do not agree with one another the
+            # way a painted wall's do. Without this she was claimed as background at 87.09 percent
+            # of a place nothing ever revealed, and stitched together from a hundred frames of a
+            # moving drawing, which is the mess of loose pixels that made it visible.
+            steady = agrees >= AGREE_FRAC * np.maximum(nobs, 1)
             pick = np.where(looks >= need, pick, -1)
-            fl = np.where(pick >= 0, KNOWN, UNKNOWN).astype(np.uint8)
-            fl = np.where((pick < 0) & (nseen > 0), STATIC, fl)
-            fl = np.where((pick >= 0) & (nobs < 3), LOW_EVIDENCE, fl)
             donor[jy:jy + th, jx:jx + tw] = pick.reshape(th, tw)
-            flags[jy:jy + th, jx:jx + tw] = fl.reshape(th, tw)
+            unsteady[jy:jy + th, jx:jx + tw] = (~steady & (nobs > 0)).reshape(th, tw)
+            seen_map[jy:jy + th, jx:jx + tw] = (nseen > 0).reshape(th, tw)
+            thin_map[jy:jy + th, jx:jx + tw] = (nobs < 3).reshape(th, tw)
+
+    # An animated drawing gives itself away at its EDGES, not across its middle. A standing
+    # figure's coat is a flat fill that barely changes frame to frame, so the disagreement test
+    # fires on her hair, her outline and her folds and stays quiet over the rest of her: applied
+    # per pixel it refused 25 percent of her and left the remaining 75 percent claimed. That is
+    # the same shape as the foreground problem in a single frame, and it has the same answer.
+    # Treat the disagreeing pixels as the trace of a drawing, close them into a region, fill what
+    # that region encloses, and drop specks. What comes out is the figure, whole.
+    # DENSITY FIRST, then close. An animating drawing disagrees with itself in a dense band along
+    # its edges and hair; a painting disagrees in scattered specks where registration and grain
+    # conspire. Closing the raw evidence treats those the same and inflates the specks into
+    # regions: measured on the battle shot, 6.2 percent scattered disagreement over a forest patch
+    # became 15 percent of it marked never revealed, and the benchmark fell from 99.8 to 84.8
+    # percent coverage while the owner watched branches and rooftops turn magenta.
+    dens = cv2.boxFilter(unsteady.astype(np.float32), -1, (ANIM_WIN, ANIM_WIN), normalize=True)
+    seed = (dens > ANIM_DENSITY) & unsteady
+    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
+    a = cv2.morphologyEx(seed.astype(np.uint8), cv2.MORPH_CLOSE, k)
+    a = binary_fill_holes(a.astype(bool)).astype(np.uint8)
+    num, lab, stats, _ = cv2.connectedComponentsWithStats(a, 8)
+    keep = np.zeros(num, bool)
+    for i in range(1, num):
+        keep[i] = stats[i, cv2.CC_STAT_AREA] >= MIN_BLOB
+    animated = keep[lab]
+    donor = np.where(animated, -1, donor)
+
+    flags = np.where(donor >= 0, KNOWN, UNKNOWN).astype(np.uint8)
+    flags = np.where((donor < 0) & seen_map, STATIC, flags)
+    flags = np.where((donor >= 0) & thin_map, LOW_EVIDENCE, flags)
     return donor, flags
 
 
@@ -381,5 +476,6 @@ def build(shot, positions, sigma_pair, iters=ITERS, progress=None):
     if progress:
         progress('agreed foreground %.1f%%' % (100 * masks.mean()), iters, iters)
     est, cnt = estimate(shot, positions, bounds, masks, tol)
-    donor, flags = choose_donors(shot, positions, bounds, masks, est, tol)
+    photo = photometric_params(shot, positions, bounds, est)
+    donor, flags = choose_donors(shot, positions, bounds, masks, est, tol, photo)
     return dict(bounds=bounds, donor=donor, flags=flags, masks=masks, est=est, count=cnt)

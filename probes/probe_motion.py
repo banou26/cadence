@@ -217,11 +217,15 @@ def photometric(a, b, models, sigma, grad):
     inner = np.zeros((h, w), bool)
     inner[BORDER:h - BORDER, BORDER:w - BORDER] = True
 
+    ones = np.ones_like(b)
     warped, valid = {}, {}
+    ker = np.ones((7, 7), np.uint8)
     for k, M in models.items():
-        wb = warp_into(b, M, a.shape)
-        warped[k] = wb
-        valid[k] = wb > -1e5
+        warped[k] = warp_into(b, M, a.shape)
+        # a cubic kernel is 4 taps wide, so it drags the border value up to 2 px inside.
+        # build validity from a nearest neighbour warp of an all ones image and erode.
+        v = warp_into(ones, M, a.shape, cv2.INTER_NEAREST) > 0.5
+        valid[k] = cv2.erode(v.astype(np.uint8), ker).astype(bool)
     common = inner.copy()
     for k in valid:
         common &= valid[k]
@@ -255,11 +259,15 @@ def photometric(a, b, models, sigma, grad):
                            mae_flat=float(r0[flat].mean()), mae_edge=float(r0[edge].mean()))
     # resampling cost control: send a through the same interpolator and back
     Hm = models["homography"]
-    rt = warp_into(warp_into(a, np.linalg.inv(Hm), a.shape), Hm, a.shape)
-    okrt = bg & (rt > -1e5)
-    out["resample_roundtrip"] = dict(mae=float(np.abs(a - rt)[okrt].mean()),
-                                     mae_flat=float(np.abs(a - rt)[flat & (rt > -1e5)].mean()),
-                                     mae_edge=float(np.abs(a - rt)[edge & (rt > -1e5)].mean()))
+    Hi = np.linalg.inv(Hm)
+    rt = warp_into(warp_into(a, Hi, a.shape), Hm, a.shape)
+    rtv = warp_into(warp_into(ones, Hi, a.shape, cv2.INTER_NEAREST), Hm, a.shape,
+                    cv2.INTER_NEAREST) > 0.5
+    rtv = cv2.erode(rtv.astype(np.uint8), ker, iterations=2).astype(bool)
+    rr = np.abs(a - rt)
+    out["resample_roundtrip"] = dict(mae=float(rr[bg & rtv].mean()),
+                                     mae_flat=float(rr[flat & rtv].mean()),
+                                     mae_edge=float(rr[edge & rtv].mean()))
     # foreground: everything the global model does NOT explain
     fg = common & ~bg
     fg_mae = float(np.abs(a - warped["homography"])[fg].mean()) if fg.sum() > 2000 else float("nan")
@@ -580,7 +588,7 @@ def main():
         Tt = chain(pairs, n, "translation")
         # pick k values that still overlap frame 0 by at least 25 percent horizontally
         drift_rows = []
-        ks = [2, 4, 8, 16, 32, 48, 64, 96, 128, n - 1]
+        ks = [1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 40, 48, 64, 80, 96, 128, n - 1]
         ks = sorted(set(k for k in ks if 0 < k < n))
         a32 = load_grey(shot, 0)
         a8 = as8(a32)

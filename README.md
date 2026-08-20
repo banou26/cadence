@@ -4,62 +4,87 @@ Convert 24 fps hand drawn anime to 60 fps so that **camera motion becomes smooth
 animation keeps the timing the animator gave it**. A drawing held for two or three input frames
 stays held. Nothing is ever cross faded between two drawings.
 
-The hard rule the whole project is built around:
+The rule the whole project is built around:
 
 > Every output pixel is one source pixel resampled. Never a temporal blend of two drawings, and
 > never a pixel invented by a model.
 
-## Where we are
+## The pipeline
 
-Step one, and nothing else matters until it is right: **recover the full background of a shot**.
-Where a character stands in front of the painting in one frame, fill that place with the real
-pixels the camera saw at another frame, once the character moved. This is not inpainting in the
-generative sense and no model invents anything. Where nothing in the whole shot ever observed a
-region, the plate says `unknown` and reports the area.
+    tools/scan_shots.py    measure a whole episode once (67 s), per frame statistics
+    tools/cuts.py          turn that into shots, ranked by how much background evidence they carry
+    tools/extract_shot.py  cut one shot out to lossless 16 bit frames, and verify it is one shot
+    tools/peek.py          look at it
 
-## Layout
+    tools/motion.py        solve where every background plane is, in every frame, and PROVE it
+    tools/mosaic.py        recover the whole scene's background as one image
+    tools/convert.py       24 to 60: camera resampled continuously, drawings held
 
-    tools/     mining real footage: scan an episode, rank shots, cut one out, look at it
-    cadence/   the library. io.py is the only sanctioned way to read a frame
-    eval/      the scoreboard: manufacture ground truth, score against it, watch the result
-    probes/    one off measurements of the real footage, kept because the numbers set thresholds
-    work/      frames, scans and outputs (not in git)
+    eval/                  the scoreboard (see below)
+    cadence/               the library. io.py is the only sanctioned way to read a frame
 
-## Running anything
+Run anything with `./py <script>`. That is the project python: NixOS has no global `/usr/lib`, so
+the loader path pip wheels need is resolved once from `shell.nix` and cached.
 
-    ./py <script>
+## How it works, in four claims
 
-`./py` is the project python. NixOS has no global `/usr/lib`, so the loader path that pip wheels
-need is resolved once from `shell.nix` and cached. Plain `python3` has no numpy.
+**Per background plane the motion is pure translation.** Measured: affine and homography buy at
+most 0.026 px and actually RAISE photometric error where parallax exists. Anime is composited from
+stacked layers panning at different rates, so a shot can carry several paintings at once: one
+measured five, from 0.92 to 22.9 px per frame.
 
-## Two traps already paid for
+**A registration that is quietly wrong reports healthy residuals the whole way.** Fitting one
+global motion to a multi plane shot accumulated 357 px of error while every individual pair
+reported 0.245 px. So the solved path is checked against wide independent tile matching that never
+sees the chain, and a shot that fails is refused rather than registered badly.
 
-**PIL silently truncates the 16 bit frames to 8 bit.** No warning, no error, just half the
-precision gone. Read frames only through `cadence.io.load16`, which uses cv2 and refuses anything
-that is not uint16.
+**The plate is provenance, not colour.** Every mosaic pixel records WHICH SOURCE FRAME it came
+from. A blend is not expressible, so the no invented pixels rule is enforced by the data structure.
+Default is unknown; a pixel becomes known only when a real donor is positively found.
 
-**A frame difference cannot tell a cut from a fast pan.** A pan changes nearly every pixel and
-outscores many real cuts. Two continuous shots were rejected as "containing a cut" before the
-rule moved to luma histogram distance, where within shot pairs sit at 0.011 median and cuts at
-0.53 and above.
+**The painting is what a place HOLDS, not what most frames show.** Where something covers a place
+for most of the frames that see it, a median is that thing, and the frames showing the painting
+become the outliers that get thrown away. Instead the painting is found as the longest run of
+consecutive observations holding one value, so a minority is as admissible as a majority.
 
 ## The scoreboard
 
-There is no ground truth background for a real anime shot, so we make one: paste an opaque
-occluder onto a real shot, keep the untouched original, and score the builder on pixels it was
-never shown.
+Two independent tests, both with real ground truth on real footage.
 
-    ./py eval/make_occluded.py work/shots/market-pan work/occ/market-sweep --mode sweep
-    ./py eval/score_plate.py   work/occ/market-sweep work/out/market
-    ./py eval/preview_plate.py work/occ/market-sweep/frames work/out/market out.mp4 \
-         --truth work/shots/market-pan
+    ./py eval/make_occluded.py work/shots/market-pan work/occ/sweep --mode sweep
+    ./py eval/score_plate.py   work/occ/sweep work/out/plate
+    ./py eval/bench_region.py  work/out/street-mosaic
 
-`--mode sweep` hides pixels that other frames do see, so everything is recoverable.
-`--mode static-bg` pins the occluder to the background so those pixels are never revealed by
-anything: the only correct answer there is `unknown`, and a high recovery percentage means
-pixels were invented.
+`make_occluded` pastes our own opaque occluder onto a real shot and keeps the untouched original,
+so we know exactly what is underneath. It reports a **passthrough** number beside the PSNR: a
+builder that does nothing scores 9.36 dB against truth and 99 dB against its own input, and the
+scoreboard prints FAIL with an 89 dB margin.
 
-The scorer reports a **passthrough** number beside the PSNR: how much the output resembles the
-occluded input inside the hidden region. A builder that does nothing scores 9.36 dB against
-truth and 99 dB against its own input, and the scoreboard prints FAIL with an 89 dB margin. That
-number exists so a broken builder cannot pass quietly.
+`bench_region` is the majority occlusion case: a patch of forest that bears cover in most of the
+93 frames that see it, where one frame shows it clean and is therefore ground truth. Passing needs
+coverage AND fidelity, because the two ways of failing are opposite.
+
+## Traps already paid for
+
+**PIL silently truncates the 16 bit frames to 8 bit.** No warning. Read frames only through
+`cadence.io.load16`.
+
+**A frame difference cannot tell a cut from a fast pan.** A pan changes nearly every pixel and
+outscores many real cuts. Cut detection keys on luma histogram distance instead.
+
+**An iterative solver quietly stops short on a long chain.** LSQR at its default limit returned a
+total travel of 4.6 px for a shot whose steps sum to 1747.7 px, and reported no error. The normal
+equations are solved directly.
+
+**A GAP drops its constraint and disconnects the chain**, so the frames after it are held by
+nothing and collapse toward the origin. A weak constant velocity prior spans every gap.
+
+**A check that a never revealed pixel was never revealed is circular.** It is how the pixel got
+the label. Verify against a frame that shows the place instead.
+
+## What is not done
+
+Multi plane shots are refused rather than guessed at. Zooms are outside the translation model.
+Something that never moves relative to the painting is never disoccluded, so no temporal method
+recovers what is behind it, and a standing figure survives into the plate; breaking that tie needs
+a non temporal source of evidence.

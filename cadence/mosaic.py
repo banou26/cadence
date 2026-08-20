@@ -100,7 +100,8 @@ RUN_DRIFT = 2.5         # tolerances of total walk a stint is allowed away from 
 SPACING = 8             # frames apart before two looks count as independent evidence
 MIN_LOOKS = 2
 COHERE_R = 7            # px, half the window the donor cost is averaged over
-COHERE_MIN = 0.15       # share of that window that must be covered for the average to count           # independent looks that must confirm the estimate before a donor is kept
+COHERE_MIN = 0.15       # share of that window that must be covered for the average to count
+STRONG_DENSITY = 0.88   # share of the window cleared in the SAME frame for one look to suffice
 
 
 def colour(shot, i):
@@ -301,6 +302,7 @@ def choose_donors(shot, positions, bounds, masks, est, tol, tile=256):
             nobs = np.zeros(npix, np.int32)
             nseen = np.zeros(npix, np.int32)
             looks = np.zeros(npix, np.int32)
+            strong = np.zeros(npix, bool)
             last = np.full(npix, -10 ** 6, np.int32)
             first_seen = np.full(npix, 10 ** 6, np.int32)
             last_seen = np.full(npix, -1, np.int32)
@@ -342,9 +344,20 @@ def choose_donors(shot, positions, bounds, masks, est, tol, tile=256):
                 confirm = ok & (dist <= tol) & ((g - last) >= SPACING)
                 looks += confirm
                 last = np.where(confirm, g, last)
+                # A REVEAL CORROBORATED IN SPACE COUNTS AS MUCH AS ONE CORROBORATED IN TIME.
+                # Demanding two separate looks throws away background that the shot only ever
+                # uncovers once: measured on a patch the owner found, 49.1 percent of the pixels
+                # reported never revealed were in fact clear in at least one frame, with frame 61
+                # alone clearing 493 of them together. One pixel matching by chance is a
+                # coincidence; several hundred adjacent pixels clearing and agreeing in the same
+                # frame is a disocclusion. So a single look also suffices when most of that
+                # pixel's neighbourhood was cleared and agreed in the SAME frame.
+                cd = cv2.boxFilter((ok & (dist <= tol)).reshape(th, tw).astype(np.float32),
+                                   -1, ksz, normalize=True).reshape(-1)
+                strong |= (ok & (dist <= tol) & (cd > STRONG_DENSITY))
             window = np.where(last_seen >= 0, last_seen - first_seen, 0)
             need = np.minimum(MIN_LOOKS, 1 + window // SPACING)
-            pick = np.where(looks >= need, pick, -1)
+            pick = np.where((looks >= need) | strong, pick, -1)
             fl = np.where(pick >= 0, KNOWN, UNKNOWN).astype(np.uint8)
             fl = np.where((pick < 0) & (nseen > 0), STATIC, fl)
             fl = np.where((pick >= 0) & (nobs < 3), LOW_EVIDENCE, fl)

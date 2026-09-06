@@ -4,7 +4,17 @@ Convert 24 fps hand drawn anime to 60 fps so that **camera motion becomes smooth
 animation keeps the timing the animator gave it**. A drawing held for two or three input frames
 stays held. Nothing is ever cross faded between two drawings.
 
-The rule the whole project is built around:
+Current research checkpoint and resume instructions: [HANDOFF.md](HANDOFF.md).
+The active whole-shot architecture is described in [DECOMPOSITION.md](DECOMPOSITION.md).
+It is not yet an artifact-free general-anime solution.
+
+The new native experiment is documented in [NATIVE.md](NATIVE.md). Run
+`./py tools/layered.py <shot-dir> <out-dir>` for the independent source-anchored
+renderer, or `./py eval/bench_layered.py` for tests with known intermediate frames.
+It does not yet meet the no-artifacts target; measured failures and viewing copies
+are recorded in [NATIVE_RESULTS.md](NATIVE_RESULTS.md).
+
+The original plate pipeline below uses this restriction:
 
 > Every output pixel is one source pixel resampled. Never a temporal blend of two drawings, and
 > never a pixel invented by a model.

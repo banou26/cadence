@@ -54,6 +54,37 @@ def sample_at(img, ox, oy, tw, th, interp=cv2.INTER_LINEAR, border=cv2.BORDER_CO
     return cv2.warpAffine(img, m, (tw, th), flags=interp, borderMode=border, borderValue=0)
 
 
+def render_at(shot, positions, bounds, donor, px, py, w, h, interp=cv2.INTER_CUBIC):
+    """The plate as seen by a camera sitting at (px, py), one donor frame per pixel."""
+    mx0, my0, mw, mh = bounds
+    # Which mosaic pixel each output pixel wants. Output pixel p sits at painting coordinate
+    # p - cam, and the donor array is indexed from (mx0, my0), so the index is p - cam - m0.
+    # Getting the camera's sign backwards here left 53 percent of the output with no plate under
+    # it, which looks exactly like a plate with no coverage rather than like a bug.
+    ix0 = int(np.floor(-px - mx0))
+    iy0 = int(np.floor(-py - my0))
+    sub = np.full((h, w), -1, np.int32)
+    sy0, sx0 = max(0, iy0), max(0, ix0)
+    sy1, sx1 = min(mh, iy0 + h), min(mw, ix0 + w)
+    if sy1 > sy0 and sx1 > sx0:
+        sub[sy0 - iy0:sy1 - iy0, sx0 - ix0:sx1 - ix0] = donor[sy0:sy1, sx0:sx1]
+    out = np.zeros((h, w, 3), np.uint16)
+    known = np.zeros((h, w), bool)
+    for g in np.unique(sub[sub >= 0]):
+        sel = sub == g
+        ys, xs = np.nonzero(sel)
+        y0, y1 = int(ys.min()), int(ys.max()) + 1
+        x0, x1 = int(xs.min()), int(xs.max()) + 1
+        ox = x0 - px + positions[g, 0]
+        oy = y0 - py + positions[g, 1]
+        patch = sample_at(shot.bgr(int(g)).astype(np.float32), ox, oy, x1 - x0, y1 - y0,
+                          interp=interp, border=cv2.BORDER_REPLICATE)
+        s = sel[y0:y1, x0:x1]
+        out[y0:y1, x0:x1][s] = np.clip(patch[s] + 0.5, 0, 65535).astype(np.uint16)
+        known[y0:y1, x0:x1] |= s
+    return out, known
+
+
 def widest_agreeing(values, valid, tol):
     """Per pixel, the largest group of observations that all sit within tol of each other.
 

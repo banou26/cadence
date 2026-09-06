@@ -1,12 +1,119 @@
-# Cadence Checkpoint: 2026-09-06
+# Cadence Checkpoint: 2026-09-07
 
 ## Start Here
 
-Work is intentionally paused at the owner's request to conserve the remaining
-  weekly usage. Do not launch another research batch just to inspect this handoff.
-The complete repository test run passed **1,215 tests** in 48.544 seconds before
-this documentation/checkpoint commit. No required jobs or development servers
-were left running. The project is **not artifact-free or ready for general anime**.
+Owner paused research on 2026-09-07 until next weekend. Resume from
+[PAUSE_2026-09-07.md](PAUSE_2026-09-07.md), then this file and RESEARCH_V17.md.
+Do not start another experiment just to finish the checkpoint.
+
+Latest experiment: [RESEARCH_V17.md](RESEARCH_V17.md), an opt-in one-way recovery
+of stored fractional profiles from opaque endpoints. **Not promoted.** All twelve
+cases and 72 videos completed, then the unchanged gate correctly returned a
+nonzero status: entry, platform, coast and courtyard grain regress. Aggregate
+errors fall 2,083 -> 1,832, but there are 442 newly bad occurrences and 13
+amplified ones. Entry adds 408 new errors, with a worst increase of 27.7986 codes.
+Desk improves 39 -> 3 without regressions; this does not permit scene-specific
+enablement. All six clean cases and all support masks remain unchanged.
+
+Keep V16 below as the accepted checkpoint and default comparison reference.
+`--profile-recovery` stays off. All 1,618 tests pass; independent source-cost
+replay checks all 5,373 selected texels with zero rounding-bound violations.
+The implementation is numerically verified, but its visual acceptance fails.
+The source-bound diagnosis in `work/regression/v17-diagnostics/next-direction/README.md`
+distinguishes weak-background alpha errors from broken query/held-source error
+cancellation. Investigate source-context diversity and matched-path nuisance
+evidence next, not a scene-name switch, threshold sweep or whole-residual warp.
+Independent full-map verification completed: 3,010,867,200 query-pixel occurrences
+recounted across all twelve cases, with all 3,509 bound inputs/producers unchanged.
+Both full six-scene reels are verified: 726 frames each at exactly 60 fps,
+12.1 seconds, matching every current per-case decoded preview frame. Trial video
+links and report hashes are in RESEARCH_V17.md. The complete native run is in
+`work/regression/runs/v17-profile-v1`; all required sessions were reaped and no
+required jobs remain running.
+
+### Accepted V16 Checkpoint
+
+Latest request: maintain six distinct regression scenes and rerun every candidate
+on the whole set, not a rotating showcase. [REGRESSION.md](REGRESSION.md) gives the
+new one-command twelve-case clean/grain runner and fixed-baseline rules.
+[RESEARCH_V16.md](RESEARCH_V16.md) records the protocol and current exact-clean
+contextual-composite candidate. The first full pack is complete: clean platform
+unknown occurrences fall from 27,050,824 to 106,641, with no new supported errors.
+Other clean cases also retain their prior supported accuracy. Grain output is
+unchanged, including its existing defects and large platform unknown region.
+Both original/current six-scene reels are linked in REGRESSION.md. The full pack
+completed again through the cache with stricter dual-baseline and existing
+error-amplification checks; every case passes both comparisons. All 1,598 unit
+tests pass. The newest completed audit is
+`work/regression/runs/v16-context-v2-gates/review/report.json`; use that directory
+as the reference for the next full-pack candidate. Independent replay verification
+also passed: all twelve cases, 588 sources, 1,452 render rows, 144 NPZ pairs and
+all 72 video pairs match. Full decoding checked 6,984 frames and timestamps.
+The two complete native runs are preserved; no required jobs remain running.
+Latest-run reels are verified byte-identical copies of the original assembly,
+bound to freshly decoded second-run previews by `replay-equivalence.json`.
+
+The new courtyard case identifies another false-opaque decision on translucent
+cloth, caused by weak background evidence despite 18 visible observations.
+Detailed source-only evidence and the separately labelled oracle diagnostic are
+in `work/regression/source-diagnostics/courtyard-lift-grain.md`. Address this shared
+confidence problem across the full pack, not with a coordinate-specific fix.
+
+### Previous V15 Checkpoint
+
+The owner has now explicitly requested tests on other scenes to check
+overfitting. Read [RESEARCH_V15.md](RESEARCH_V15.md) for the frozen-policy transfer
+suite, fresh-source portability checks and independent-scene protocol. The six
+native clean/grain trials and all audits are complete; the unchanged pipeline
+does not achieve full coverage on any new scene. Grain supported-error counts
+are 31 platform, 39 desk and 631 coast, with large separate unknown regions.
+The v14 addition changes eight true-transparent platform texels but resolves
+zero four-code output violations on the new scenes. Do not
+continue tuning only the old tree/mortar crops or advertise this fixture as
+evidence of general anime decomposition.
+
+New original/current videos are linked in the v15 report. Red overlays mark
+unresolved support; platform has large unresolved bands. A separate clean-only
+exact-context audit finds that most rejected query pixels have identifiable
+composite appearance despite unknown RGBA. The v15 renderer does not use that
+result; the new v16 candidate implements the limited clean-only rule.
+The other concrete next target is overly confident opaque endpoints: all three
+worst grain errors use alpha 1 for truly transparent/fractional material.
+Preserve this untuned trial; desk/coast are now inspected regression cases, not
+fresh holdouts for future tuning. All 36 videos decoded/timing-checked, all
+source/control checks passed, and no required processes remain running.
+
+The owner accepted the remaining tree/mortar artifacts as documented limitations
+for now and asked to continue. Read [RESEARCH_V14.md](RESEARCH_V14.md) for the
+new empirical null-domain trial and its promotion decision;
+[RESEARCH_V13.md](RESEARCH_V13.md) for exact screenshot localization,
+moving-path grain controls and remaining false-foreground diagnosis;
+[RESEARCH_V12.md](RESEARCH_V12.md) for the latest autonomous weak-background
+recovery trials, [RESEARCH_V11.md](RESEARCH_V11.md) for the screenshot-driven grain-aware
+refit, and [RESEARCH_V10.md](RESEARCH_V10.md) for the preceding experiments,
+videos, remaining failures and reproduction commands. The v8/v9 results below remain the preserved
+checkpoint history, not the newest experimental output. The project is
+**not artifact-free or ready for general anime**.
+
+Earlier v14 reviewed fixture video:
+[Original versus empirical-null result](work/decomposition-v14/empirical-null-review-v1/grain/review/comparison-preview.mp4).
+V14 lowers four-code output-error occurrences from 1,279 to 1,034: 245 resolved,
+zero new. The source-only prior changes 1,051 false-painted canonical texels to
+transparent; independent fixture audit finds no newly erased genuine artwork or
+thin detail. All 655 v12 color refinements remain exact. Both clean/grain videos
+pass full frame/timing checks, and the clean drawing arrays are unchanged.
+The three newly reported tree/brick screenshot regions improve but still fail;
+the worst error remains 129.610 codes. V13's precise diagnosis and v12's previous
+reviewed video are preserved. Read the v14 limitations before continuing: these
+are supplied-context fixture results, not recovered battle footage or a general
+transparency certificate. Remaining artifacts are accepted for now, not solved.
+V15 full suite: **1,545 tests pass** in 106.894 seconds during the v15 native
+fits. The earlier v14 suite had 1,508 tests. Native fitting, rendering and
+independent audits finished; no required jobs remain running.
+
+The earlier pause checkpoint was pushed as `0e978d6445e8e3815ecedcfc9218492c94b5d4cf`
+with **1,215 tests** passing in 48.544 seconds. No required jobs or development
+servers were left running at that checkpoint.
 
 Read this file, then [DECOMPOSITION.md](DECOMPOSITION.md). Detailed preserved
 experiment notes are linked below. The README's plate pipeline and
@@ -35,8 +142,12 @@ approaches; they are retained, not the current architectural direction.
   comparisons against outdated treatments. Inspect results independently too.
 - Preserve previous work, proceed without repeated permission questions, and
   distinguish verified results from hypotheses.
+- Every reconstruction candidate must run all six standing scenes in both clean
+  and grain conditions. Preserve the fixed baseline, compare with the previous
+  candidate as well, and report each scene separately. Do not tune only the
+  latest screenshot or let gains on one scene cancel regressions on another.
 
-## Current Videos
+## Checkpoint Videos
 
 These three fixture videos are explicitly included in Git for this checkpoint:
 
@@ -227,13 +338,14 @@ sampled current-master crops and reference crops. This is not export corruption.
   checkpoint, including older experiments. Root `object_motion.py` is a retained
   legacy variant; active implementations are under `cadence/`. Do not mistake
   its presence for a second current API.
-- **Git does not contain the entire 110 GB local `work/` tree.** Existing ignore
-  rules remain. Experiment READMEs and the three review previews above are
-  explicitly tracked exceptions. Raw footage, RGB masters, source arrays,
-  fitted NPZs, model weights, most JSON reports and frozen producer copies stay
-  local and were not deleted. A fresh clone has the code, notes and selected
-  reviews, not those original archives. Linked local-only artifacts may therefore
-  be absent until regenerated or copied from this machine.
+- **Git does not contain the entire 166 GB local `work/` tree** (measured at the
+  2026-09-07 pause). Existing ignore rules remain, with explicit exceptions for
+  selected research notes, audit evidence, frozen producer archives and preview
+  reels. See PAUSE_2026-09-07.md for the latest preserved set. Raw footage, RGB
+  masters, source arrays, fitted NPZs, model weights and most intermediate files
+  remain local and were not deleted. A fresh clone has code, notes and selected
+  reviews, not complete historical experiment inputs. Linked local-only artifacts
+  may therefore be absent until regenerated or copied from this machine.
 - Use new output directories: probes intentionally refuse overwriting frozen
   evidence. Some later probes import earlier `work/` fits/graphs; regenerate
   those prerequisites first on a fresh machine and pass their paths explicitly.

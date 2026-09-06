@@ -1,0 +1,26 @@
+{
+  "scope": "source-bound archive import and deterministic replay only; no source fitting, fixture construction or oracle scoring",
+  "cases": [
+    "entry-clean",
+    "desk-clean",
+    "courtyard-lift-grain"
+  ],
+  "producers": {
+    "cadence/profile_recovery.py": "327b002e859e9cb121c00ee5de31ac929328918b10144d27b8b2469f4fbc22e0",
+    "eval/test_profile_recovery.py": "881338dd7a7b9dd220c5643a8fe5c87213ba1744b85948198f1139059d128308",
+    "eval/test_profile_recovery_oracle.py": "63f3aaee53e56a4f71390e9fbdfd7e448a3e4a6c10e06a6e635b8eaa5c0c3d07",
+    "eval/test_regression_profile_stage.py": "88cfe48d6fa1ba387aa218678d968a8a3c832fa5c86d61463a62b739680fac94",
+    "probes/audit_regression.py": "e79c0d326c81ef18a125f5e05c13aa5a1ca0907cb59f2d4f38e0208c44c5a3ce",
+    "probes/regression_profile_stage.py": "ce43c4c114e4c24db141f3d08ce77beefe66df8cdc9afb1344ea65ba66ddabc3",
+    "probes/run_regression.py": "4101c6f5bcb4ec33497aa167324d2bae33fd5cbd34d3dc0ec8c17ec93dcabdc0"
+  },
+  "policy": {
+    "schema": "stored_continuous_profile_recovery_v1",
+    "configurable_parameters": false,
+    "input_scope": "same-scene cached current and conditioned-independent/complexity source fits",
+    "source_refit": false,
+    "target_access": false,
+    "cache_modified": false,
+    "evaluation_replay_required": true
+  }
+}

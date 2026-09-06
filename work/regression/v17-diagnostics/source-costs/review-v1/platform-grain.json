@@ -1,0 +1,413 @@
+{
+  "status": "complete",
+  "scene_id": "platform",
+  "condition": "grain",
+  "source_hashes": [
+    {
+      "source_id": 0,
+      "drawing_id": "a",
+      "sha256": "efa041caaf4d97e0498117b2cd364f882f96f284c5abfe780adad7c2e5253e26"
+    },
+    {
+      "source_id": 1,
+      "drawing_id": "a",
+      "sha256": "f84d2226550fd4aa32e8a2c4dfcacdf23b2001028f1bc1fc4f2c0306387c880d"
+    },
+    {
+      "source_id": 2,
+      "drawing_id": "a",
+      "sha256": "d2a1cd1a3df2a2673712b3f1fbbc3ed3e5475b1b75ec9927d5b397d387d777af"
+    },
+    {
+      "source_id": 3,
+      "drawing_id": "a",
+      "sha256": "5be5bc856d154c42a1b3fc58544c1b9f728adce82a16d110f13b10f0aef18453"
+    },
+    {
+      "source_id": 4,
+      "drawing_id": "a",
+      "sha256": "f41b2942b29285c8443191f03835d0e33fce767a58ca6f417756e8c658222ccb"
+    },
+    {
+      "source_id": 5,
+      "drawing_id": "a",
+      "sha256": "5f16039a3507e9d6da7fbf1aaab8eef2e214bc9e39936bf82c347d9effa873e8"
+    },
+    {
+      "source_id": 6,
+      "drawing_id": "b",
+      "sha256": "acc286218e06b4ec65af388eb48d0ba0ec91dc1c195540fc633073dd28aafe80"
+    },
+    {
+      "source_id": 7,
+      "drawing_id": "b",
+      "sha256": "e7d18063c4e7ac021a8c94d51e5a281587fcebd795be95145b58333bc290f4a2"
+    },
+    {
+      "source_id": 8,
+      "drawing_id": "b",
+      "sha256": "028aaaf40fa73762da727b2efe7a25e7145168b235a480e7070611343eb0a529"
+    },
+    {
+      "source_id": 9,
+      "drawing_id": "b",
+      "sha256": "fdeea1e3264f4d0b7ed32c35046f67ae04202a1a194a0b0942900a1a66321451"
+    },
+    {
+      "source_id": 10,
+      "drawing_id": "b",
+      "sha256": "b2969914bb01873c79378d0856f9118e4d8f9c92b48a8a4c31a3517c913e1f3e"
+    },
+    {
+      "source_id": 11,
+      "drawing_id": "b",
+      "sha256": "1776255769b9c69902afa3668e8ef94ba62c5534b1b32489e98d3dad83307572"
+    },
+    {
+      "source_id": 12,
+      "drawing_id": "a",
+      "sha256": "aa8437e6cefadca16cfc6525ce4f742152edfade358733c934881fd7abdeb2c6"
+    },
+    {
+      "source_id": 13,
+      "drawing_id": "a",
+      "sha256": "37ee9977238e6146bb64788658e0c53ddf329695340de1df9ec22f7b6e0fc33f"
+    },
+    {
+      "source_id": 14,
+      "drawing_id": "a",
+      "sha256": "732c2116cf3cb77f72f2c8d33edd6b2ab589bc55f3ad238cbdae55a6ee77f064"
+    },
+    {
+      "source_id": 15,
+      "drawing_id": "a",
+      "sha256": "98a569329eedc73577a303a7ba4412c4a97e7355680a59384417561131f7b79e"
+    },
+    {
+      "source_id": 16,
+      "drawing_id": "a",
+      "sha256": "fd6a046af9802fb7a1518f860d21ea4c5d3a4e1d31795ed502339763e4ae0925"
+    },
+    {
+      "source_id": 17,
+      "drawing_id": "a",
+      "sha256": "413071fe6deafc4487a935cb584de3e8e4f7cbe6a2779e9f69f0936d4d9114f5"
+    },
+    {
+      "source_id": 18,
+      "drawing_id": "b",
+      "sha256": "ca7a1782636567bc53bc867d84f684a6c1d2b58defc594641710027782b7987d"
+    },
+    {
+      "source_id": 19,
+      "drawing_id": "b",
+      "sha256": "36e7903bbaa89500bf72289109cf904ebd23e88f21701b1082145f5f758e46ce"
+    },
+    {
+      "source_id": 20,
+      "drawing_id": "b",
+      "sha256": "b4b0485af55571dec713e543a3a0cc46ba75d18f92fd87c62c1b6c8ef60e257f"
+    },
+    {
+      "source_id": 21,
+      "drawing_id": "b",
+      "sha256": "9e07124562fb77e37c348364cf03eebf9367b61c8f7e2dbc40a98d69ff9d7bdf"
+    },
+    {
+      "source_id": 22,
+      "drawing_id": "b",
+      "sha256": "afb60d0669e6bd9727c747c6bd4cd50fd414ea21c1d4e30c6c44c2967c643991"
+    },
+    {
+      "source_id": 23,
+      "drawing_id": "b",
+      "sha256": "def1f3eb8d098c1b5598860ee4a4697f35f74a9d02e1916bf8377b5fd26a7416"
+    },
+    {
+      "source_id": 24,
+      "drawing_id": "a",
+      "sha256": "e5cd3835e4371bb40f69c77e39978f10b024cb3a41277f2d6b4bd70f63d7744e"
+    },
+    {
+      "source_id": 25,
+      "drawing_id": "a",
+      "sha256": "459e83f5a67cf01466a534b367fe8e6f2419f097ce8f57380a63033f3e15304e"
+    },
+    {
+      "source_id": 26,
+      "drawing_id": "a",
+      "sha256": "5908a84d30785794e43a2b10c313d23093d135206e7c978614a5e4ff31423da4"
+    },
+    {
+      "source_id": 27,
+      "drawing_id": "a",
+      "sha256": "4d3c16b28155e7ca343ddb4b79b339d32913a22f95bbeaaa4feb9c19f97738b8"
+    },
+    {
+      "source_id": 28,
+      "drawing_id": "a",
+      "sha256": "b12805ed77bc639775c55b52c469a02a74c5003c08f80d5e2a192cc351779f0b"
+    },
+    {
+      "source_id": 29,
+      "drawing_id": "a",
+      "sha256": "2681322c78e39c0a1f8eaf79ad561d779c713a061e89e44092207282f06dcd5f"
+    },
+    {
+      "source_id": 30,
+      "drawing_id": "b",
+      "sha256": "6f8cc3ed0ff638f301789d05bac335dfd3419e235f59843b5a74d2d31da0ccf4"
+    },
+    {
+      "source_id": 31,
+      "drawing_id": "b",
+      "sha256": "76d8c3825632f4b64650b50ae18c3b9272bd2e000fb1956a1dbd0399fe199f0c"
+    },
+    {
+      "source_id": 32,
+      "drawing_id": "b",
+      "sha256": "09b04fa41c9ded7ceb789450cf3f8a98cd8f56e2649c56db240cf9311e6848f8"
+    },
+    {
+      "source_id": 33,
+      "drawing_id": "b",
+      "sha256": "978f35169ccabe07ebf3635dd3e726ca0c11c7b45270d5b6e86f196bd280bcf2"
+    },
+    {
+      "source_id": 34,
+      "drawing_id": "b",
+      "sha256": "e58aac8b2e0a6a053c71f81c64a44eb4a33592f1322bf3a058b7abb09f154c84"
+    },
+    {
+      "source_id": 35,
+      "drawing_id": "b",
+      "sha256": "4d991f64408e233b2a005cc7d5e4b08d316c9650c31ad324ba9d1f5deda1a425"
+    },
+    {
+      "source_id": 36,
+      "drawing_id": "a",
+      "sha256": "385cf1651a7020d9ef6b00fb8f1de536ff3513c00b1d817eebf9db9c7dd467eb"
+    },
+    {
+      "source_id": 37,
+      "drawing_id": "a",
+      "sha256": "1f2515ee73246b7552c09a3fefbdee49c3b20ccb35db7521573adf4e7a23341d"
+    },
+    {
+      "source_id": 38,
+      "drawing_id": "a",
+      "sha256": "e63d92c3783e22146ca74b5a2898014487ad6c2075f3e80c915ac34100f75cee"
+    },
+    {
+      "source_id": 39,
+      "drawing_id": "a",
+      "sha256": "58f257ea3bc7598a0fd73ff02397c850c175e485d4570ea337748aa960e01391"
+    },
+    {
+      "source_id": 40,
+      "drawing_id": "a",
+      "sha256": "e2185d31b9f29550bbc99cc097e7f81771ab9091e2e752e484400cb81da6caca"
+    },
+    {
+      "source_id": 41,
+      "drawing_id": "a",
+      "sha256": "382016e4fd49c29b4914de69080381c1c1aaaea1f6fd3b7cdc1b18e7a61fda51"
+    },
+    {
+      "source_id": 42,
+      "drawing_id": "b",
+      "sha256": "513db4fee5a79fe14b561465644260191eae76b893769efc8a24b8dcf04fa542"
+    },
+    {
+      "source_id": 43,
+      "drawing_id": "b",
+      "sha256": "20d97f6a585525e5b2b6b624942e05c73a6700dc0788521cb5210359cc8ec949"
+    },
+    {
+      "source_id": 44,
+      "drawing_id": "b",
+      "sha256": "a7346e811f1acbd2b08021f5ac47aa82383d4dcfbbd51aa4b691c26e819fb7dc"
+    },
+    {
+      "source_id": 45,
+      "drawing_id": "b",
+      "sha256": "965a6815230b9d6d0e0d13abde7480822176f9a94da771ed2b752074d9fb21d8"
+    },
+    {
+      "source_id": 46,
+      "drawing_id": "b",
+      "sha256": "6cc893ddbb6e2346112d9108b01055eef19c4de427b58c745ebe76ac7814c53e"
+    },
+    {
+      "source_id": 47,
+      "drawing_id": "b",
+      "sha256": "1d1a8440caa95d308f099f8639337074dda3c4790cb8aa80aecd2b1e1ac69e6a"
+    },
+    {
+      "source_id": 48,
+      "drawing_id": "a",
+      "sha256": "03cc87cc622191bfc2304d188fd067a6d02f45c013eff3aed1c05baed7de5b18"
+    }
+  ],
+  "grain_model_path": "/home/banou/dev/cadence/work/decomposition-v15/unchanged-policy-suite-v1/cases/platform-grain/pipeline/grain-model.npz",
+  "grain_model_sha256": "4dcbd1e90dc45053447b1c0fbef865a141a338a952f7b1af9211ab26f6983e1a",
+  "drawings": {
+    "a": {
+      "selected_texels": 133,
+      "original_visible_observations": 3181,
+      "support_count_information_exact": true,
+      "emitted_profile_bytes_exact": true,
+      "unselected_bytes_exact": true,
+      "original_view_counts_exact": true,
+      "precision": [
+        [
+          1.000000276487528,
+          -0.4946377488414602,
+          -0.49463773545679385
+        ],
+        [
+          -0.4946377488414602,
+          0.9999998483717888,
+          -0.4946379495149451
+        ],
+        [
+          -0.49463773545679396,
+          -0.4946379495149451,
+          0.9999998751406831
+        ]
+      ],
+      "actual_corrected_source_cost": {
+        "count": 133,
+        "minimum": 0.3371014492138637,
+        "maximum": 1.375367867617964,
+        "mean": 0.7371435183781198
+      },
+      "archived_pre_storage_cost": {
+        "count": 133,
+        "minimum": 0.33710144918451257,
+        "maximum": 1.3753678670912777,
+        "mean": 0.7371435179722552
+      },
+      "storage_allowance": {
+        "count": 133,
+        "minimum": 8.08442991311243e-07,
+        "maximum": 0.00033755730529987235,
+        "mean": 0.00018614581478054124
+      },
+      "archived_arithmetic_allowance": {
+        "count": 133,
+        "minimum": 7.115879024079253e-08,
+        "maximum": 1.3476041567557396e-07,
+        "mean": 1.0548625945903114e-07
+      },
+      "actual_minus_pre_storage": {
+        "count": 133,
+        "minimum": 2.4980018054066022e-15,
+        "maximum": 9.47364708903109e-09,
+        "mean": 4.058646484892954e-10
+      },
+      "cap_violations": 0,
+      "maximum_cap_excess": -8.908375623839504e-07,
+      "actual_minus_pre_plus_storage": {
+        "count": 133,
+        "minimum": -0.0003375567786136222,
+        "maximum": -8.084429888132412e-07,
+        "mean": -0.00018614540891589274
+      },
+      "actual_penalized_source_and_boundary_change": -5.724290891557374,
+      "conservative_declared_change": -5.699519495752611,
+      "actual_change_minus_conservative_change": -0.02477139580476262,
+      "worst_cap_texel": {
+        "canonical_xy": [
+          439,
+          609
+        ],
+        "count": 22,
+        "actual_cost": 0.4650099102547637,
+        "pre_storage": 0.4650099102547612,
+        "storage_allowance": 8.08442991311243e-07,
+        "arithmetic": 8.239457353295423e-08
+      }
+    },
+    "b": {
+      "selected_texels": 138,
+      "original_visible_observations": 3060,
+      "support_count_information_exact": true,
+      "emitted_profile_bytes_exact": true,
+      "unselected_bytes_exact": true,
+      "original_view_counts_exact": true,
+      "precision": [
+        [
+          1.000000276487528,
+          -0.4946377488414602,
+          -0.49463773545679385
+        ],
+        [
+          -0.4946377488414602,
+          0.9999998483717888,
+          -0.4946379495149451
+        ],
+        [
+          -0.49463773545679396,
+          -0.4946379495149451,
+          0.9999998751406831
+        ]
+      ],
+      "actual_corrected_source_cost": {
+        "count": 138,
+        "minimum": 0.23126911631625952,
+        "maximum": 1.4231680856532827,
+        "mean": 0.6576703387297418
+      },
+      "archived_pre_storage_cost": {
+        "count": 138,
+        "minimum": 0.23126911627515853,
+        "maximum": 1.4231680849196127,
+        "mean": 0.6576703383536968
+      },
+      "storage_allowance": {
+        "count": 138,
+        "minimum": 7.812511005792752e-07,
+        "maximum": 0.0003115845999223312,
+        "mean": 0.00016481702161711515
+      },
+      "archived_arithmetic_allowance": {
+        "count": 138,
+        "minimum": 7.8527413921323e-08,
+        "maximum": 1.4291091447402852e-07,
+        "mean": 9.868342235652558e-08
+      },
+      "actual_minus_pre_storage": {
+        "count": 138,
+        "minimum": -1.1102230246251565e-16,
+        "maximum": 2.771588181182949e-09,
+        "mean": 3.7604486091047704e-10
+      },
+      "cap_violations": 0,
+      "maximum_cap_excess": -8.636456779731461e-07,
+      "actual_minus_pre_plus_storage": {
+        "count": 138,
+        "minimum": -0.000311583933791181,
+        "maximum": -7.812511006902976e-07,
+        "mean": -0.00016481664557225424
+      },
+      "actual_penalized_source_and_boundary_change": -6.106160005786395,
+      "conservative_declared_change": -6.08340165061054,
+      "actual_change_minus_conservative_change": -0.02275835517585545,
+      "worst_cap_texel": {
+        "canonical_xy": [
+          216,
+          604
+        ],
+        "count": 22,
+        "actual_cost": 0.4342548515671396,
+        "pre_storage": 0.4342548515671397,
+        "storage_allowance": 7.812511005792752e-07,
+        "arithmetic": 8.239457729931879e-08
+      }
+    }
+  },
+  "query_truth_access": false,
+  "refitting": false,
+  "original_residual_restoration_not_audited_here": true
+}

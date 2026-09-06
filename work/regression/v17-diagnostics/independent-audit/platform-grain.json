@@ -1,0 +1,495 @@
+{
+  "case": "platform-grain",
+  "source_hashes_equal": true,
+  "source_count": 49,
+  "source_anchor_rows_equal": 49,
+  "canonical": {
+    "a": {
+      "changed_pixels": 133,
+      "protected_pixels": 324059,
+      "protected_exact": true,
+      "support_count_information_exact": true,
+      "independent_profile_bytes_exact": true,
+      "state4_pixels": 133,
+      "profile_report": {
+        "method": "one-way opaque-to-stored-conditioned-profile alpha-TV expansion",
+        "eligible_pixels": 12763,
+        "recovered_pixels": 133,
+        "source_oracle_used": false,
+        "initial_declared_energy": 9770.317128513496,
+        "final_declared_energy": 9764.617609017743,
+        "declared_energy_reduction": 5.699519495752611,
+        "graph_direct_energy_residual": 1.8189894035458565e-12,
+        "graph_direct_energy_tolerance": 5.666417667738296e-05,
+        "solver": {
+          "method": "PyMaxflow exact binary s-t cut",
+          "data_excess_sse": 0.09475048530349611,
+          "boundary_energy": 0.5567815811268145,
+          "total_energy": 0.6515320664303106,
+          "flow": 0.6515320664303107,
+          "energy_check_residual": 1.1102230246251565e-16,
+          "energy_check_tolerance": 6.386583185949323e-05,
+          "forbidden_capacity": 1543.3236208153787,
+          "graph_nodes": 12763,
+          "positive_edges": 13093,
+          "unique_solution_claimed": false
+        },
+        "precision": [
+          [
+            1.000000276487528,
+            -0.4946377488414602,
+            -0.49463773545679385
+          ],
+          [
+            -0.4946377488414602,
+            0.9999998483717888,
+            -0.4946379495149451
+          ],
+          [
+            -0.49463773545679396,
+            -0.4946379495149451,
+            0.9999998751406831
+          ]
+        ],
+        "source_background_code_bounds": [
+          0,
+          255
+        ],
+        "profile_storage_allowance_sum": 0.024757393365811984,
+        "profile_storage_allowance_is_measured_sse": false,
+        "arithmetic_allowance_sum": 1.4029672508051142e-05,
+        "state_codes": {
+          "recovered_fixed_profile": 4
+        },
+        "preserved_source_support_count_information": true,
+        "preserved_downstream_changes": true,
+        "emitted_profile_bytes_unchanged": true,
+        "no_neighbor_color_or_alpha_averaging": true,
+        "global_energy_tie_preserves_incoming": true,
+        "limitations": [
+          "Declared energy uses frozen pre-storage source profiles plus explicit conservative rounding allowances.",
+          "Weighted absolute alpha differences extend the old binary prior; weights are not refitted.",
+          "The independent profile can also be wrong under weak excitation or correlated grain.",
+          "This restricted binary expansion is not a global optimum over arbitrary RGBA and does not certify artwork."
+        ]
+      }
+    },
+    "b": {
+      "changed_pixels": 138,
+      "protected_pixels": 325594,
+      "protected_exact": true,
+      "support_count_information_exact": true,
+      "independent_profile_bytes_exact": true,
+      "state4_pixels": 138,
+      "profile_report": {
+        "method": "one-way opaque-to-stored-conditioned-profile alpha-TV expansion",
+        "eligible_pixels": 11703,
+        "recovered_pixels": 138,
+        "source_oracle_used": false,
+        "initial_declared_energy": 8134.593181701499,
+        "final_declared_energy": 8128.509780050888,
+        "declared_energy_reduction": 6.08340165061054,
+        "graph_direct_energy_residual": 0.0,
+        "graph_direct_energy_tolerance": 4.3250097691470806e-05,
+        "solver": {
+          "method": "PyMaxflow exact binary s-t cut",
+          "data_excess_sse": 0.06395094604921298,
+          "boundary_energy": 0.42620670542681166,
+          "total_energy": 0.49015765147602464,
+          "flow": 0.4901576514760249,
+          "energy_check_residual": 2.7755575615628914e-16,
+          "energy_check_tolerance": 5.8212510030352524e-05,
+          "forbidden_capacity": 1406.710585942849,
+          "graph_nodes": 11703,
+          "positive_edges": 11894,
+          "unique_solution_claimed": false
+        },
+        "precision": [
+          [
+            1.000000276487528,
+            -0.4946377488414602,
+            -0.49463773545679385
+          ],
+          [
+            -0.4946377488414602,
+            0.9999998483717888,
+            -0.4946379495149451
+          ],
+          [
+            -0.49463773545679396,
+            -0.4946379495149451,
+            0.9999998751406831
+          ]
+        ],
+        "source_background_code_bounds": [
+          0,
+          255
+        ],
+        "profile_storage_allowance_sum": 0.02274474898316189,
+        "profile_storage_allowance_is_measured_sse": false,
+        "arithmetic_allowance_sum": 1.3618312285200531e-05,
+        "state_codes": {
+          "recovered_fixed_profile": 4
+        },
+        "preserved_source_support_count_information": true,
+        "preserved_downstream_changes": true,
+        "emitted_profile_bytes_unchanged": true,
+        "no_neighbor_color_or_alpha_averaging": true,
+        "global_energy_tie_preserves_incoming": true,
+        "limitations": [
+          "Declared energy uses frozen pre-storage source profiles plus explicit conservative rounding allowances.",
+          "Weighted absolute alpha differences extend the old binary prior; weights are not refitted.",
+          "The independent profile can also be wrong under weak excitation or correlated grain.",
+          "This restricted binary expansion is not a global optimum over arbitrary RGBA and does not certify artwork."
+        ]
+      }
+    }
+  },
+  "full_frame_reference_counts": {
+    "current_bad": 24,
+    "previous_bad": 31,
+    "common_newly_bad": 4,
+    "common_resolved": 11,
+    "common_already_bad_amplified": 0,
+    "common_supported": 223854776,
+    "support_gained": 0,
+    "support_lost": 0,
+    "newly_supported_bad": 0,
+    "lost_supported_previously_bad": 0,
+    "current_supported": 223854776,
+    "previous_supported": 223854776,
+    "current_unknown": 27050824,
+    "previous_unknown": 27050824,
+    "unknown_current_over4": 13815,
+    "total_screen_pixels": 250905600
+  },
+  "independently_counted_query_pixels": 250905600,
+  "query_support_exact_all121": true,
+  "geometry_exact_all121": true,
+  "current_rgb_exact_rows": 25,
+  "clean_rgb_exact_all121": false,
+  "maximum_regression_error_increase": 17.454299926757812,
+  "maximum_increase_coordinate": {
+    "output_index": 19,
+    "screen_xy": [
+      124,
+      779
+    ],
+    "kind": "newly_bad",
+    "old_error": 0.04851531982421875,
+    "new_error": 17.50281524658203
+  },
+  "bounded_regression_detail_samples": {
+    "newly_bad": {
+      "count": 4,
+      "query_material": {
+        "opaque": 4
+      },
+      "donor_material": {
+        "opaque": 3,
+        "transparent": 1
+      },
+      "mechanism": {
+        "query_only": 4
+      },
+      "changed_location": {
+        "query": 4
+      },
+      "marked_thin": 0,
+      "examples": [
+        {
+          "output_index": 19,
+          "source_id": 7,
+          "drawing_id": "b",
+          "screen_xy": [
+            124,
+            779
+          ],
+          "query_local_xy": [
+            136,
+            455
+          ],
+          "donor_local_xy": [
+            151,
+            455
+          ],
+          "newly_bad_vs_baseline": true,
+          "max_error": 17.50281524658203,
+          "baseline_max_error": 0.04851531982421875,
+          "query_material": "opaque",
+          "donor_material": "opaque",
+          "mechanism": "query_only",
+          "query_truth_alpha": 1.0,
+          "donor_truth_alpha": 1.0,
+          "query_alpha": 0.3964273929595947,
+          "baseline_query_alpha": 1.0,
+          "donor_alpha": 1.0,
+          "baseline_donor_alpha": 1.0,
+          "query_state": 4,
+          "query_fit_error_bgr": [
+            17.32794189453125,
+            11.89581298828125,
+            10.688644409179688
+          ],
+          "held_model_error_bgr": [
+            0.17487335205078125,
+            0.17487335205078125,
+            0.17486572265625
+          ],
+          "actual_source_grain_bgr": [
+            -0.647491455078125,
+            -0.647491455078125,
+            -0.647491455078125
+          ],
+          "query_marked_thin": false,
+          "previous_candidate_error": 0.04851531982421875,
+          "increase": 17.454299926757812,
+          "changed_location": "query"
+        },
+        {
+          "output_index": 51,
+          "source_id": 20,
+          "drawing_id": "b",
+          "screen_xy": [
+            614,
+            907
+          ],
+          "query_local_xy": [
+            306,
+            583
+          ],
+          "donor_local_xy": [
+            316,
+            583
+          ],
+          "newly_bad_vs_baseline": true,
+          "max_error": 13.215034484863281,
+          "baseline_max_error": 0.00876617431640625,
+          "query_material": "opaque",
+          "donor_material": "opaque",
+          "mechanism": "query_only",
+          "query_truth_alpha": 1.0,
+          "donor_truth_alpha": 1.0,
+          "query_alpha": 0.5986133217811584,
+          "baseline_query_alpha": 1.0,
+          "donor_alpha": 1.0,
+          "baseline_donor_alpha": 1.0,
+          "query_state": 4,
+          "query_fit_error_bgr": [
+            -13.221145629882812,
+            -12.016983032226562,
+            -11.214183807373047
+          ],
+          "held_model_error_bgr": [
+            0.006107330322265625,
+            0.006107330322265625,
+            0.006107330322265625
+          ],
+          "actual_source_grain_bgr": [
+            -0.6040420532226562,
+            -0.6040420532226562,
+            -0.6040420532226562
+          ],
+          "query_marked_thin": false,
+          "previous_candidate_error": 0.00876617431640625,
+          "increase": 13.206268310546875,
+          "changed_location": "query"
+        },
+        {
+          "output_index": 107,
+          "source_id": 42,
+          "drawing_id": "b",
+          "screen_xy": [
+            1220,
+            818
+          ],
+          "query_local_xy": [
+            352,
+            494
+          ],
+          "donor_local_xy": [
+            372,
+            494
+          ],
+          "newly_bad_vs_baseline": true,
+          "max_error": 7.851432800292969,
+          "baseline_max_error": 0.4391365051269531,
+          "query_material": "opaque",
+          "donor_material": "transparent",
+          "mechanism": "query_only",
+          "query_truth_alpha": 1.0,
+          "donor_truth_alpha": 0.0,
+          "query_alpha": 0.6603732705116272,
+          "baseline_query_alpha": 1.0,
+          "donor_alpha": 0.0,
+          "baseline_donor_alpha": 0.0,
+          "query_state": 4,
+          "query_fit_error_bgr": [
+            -7.851432800292969,
+            -7.511810302734375,
+            -6.8325653076171875
+          ],
+          "held_model_error_bgr": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "actual_source_grain_bgr": [
+            -3.742156982421875,
+            -3.742156982421875,
+            -3.742156982421875
+          ],
+          "query_marked_thin": false,
+          "previous_candidate_error": 0.4391365051269531,
+          "increase": 7.412296295166016,
+          "changed_location": "query"
+        },
+        {
+          "output_index": 112,
+          "source_id": 44,
+          "drawing_id": "b",
+          "screen_xy": [
+            1052,
+            799
+          ],
+          "query_local_xy": [
+            134,
+            475
+          ],
+          "donor_local_xy": [
+            154,
+            475
+          ],
+          "newly_bad_vs_baseline": true,
+          "max_error": 5.595588684082031,
+          "baseline_max_error": 0.0660400390625,
+          "query_material": "opaque",
+          "donor_material": "opaque",
+          "mechanism": "query_only",
+          "query_truth_alpha": 1.0,
+          "donor_truth_alpha": 1.0,
+          "query_alpha": 0.5359269380569458,
+          "baseline_query_alpha": 1.0,
+          "donor_alpha": 1.0,
+          "baseline_donor_alpha": 1.0,
+          "query_state": 4,
+          "query_fit_error_bgr": [
+            -5.460906982421875,
+            -4.996818542480469,
+            -4.5327606201171875
+          ],
+          "held_model_error_bgr": [
+            -0.13468170166015625,
+            -0.13468170166015625,
+            -0.1346893310546875
+          ],
+          "actual_source_grain_bgr": [
+            2.5783767700195312,
+            2.5783767700195312,
+            2.578369140625
+          ],
+          "query_marked_thin": false,
+          "previous_candidate_error": 0.0660400390625,
+          "increase": 5.529548645019531,
+          "changed_location": "query"
+        }
+      ]
+    },
+    "amplified": {
+      "count": 0,
+      "query_material": {},
+      "donor_material": {},
+      "mechanism": {},
+      "changed_location": {},
+      "marked_thin": 0,
+      "examples": []
+    }
+  },
+  "sample_limitation": "Causes use only the existing bounded per-frame diagnostic rows; counts above cover every pixel. Sample cause frequencies are not whole-frame frequencies or independent validation.",
+  "canonical_truth_risks": {
+    "a": {
+      "supported": 144647,
+      "true_transparent_painted": 72,
+      "true_opaque_leaking": 84,
+      "true_opaque_erased": 0,
+      "newly_erased_opaque": 0,
+      "new_fractional_to_transparent": 0,
+      "new_fractional_to_opaque": 0,
+      "marked_thin_supported": 68,
+      "marked_thin_erased": 0,
+      "marked_thin_newly_erased": 0,
+      "marked_thin_new_fractional_endpoint": 0
+    },
+    "b": {
+      "supported": 145058,
+      "true_transparent_painted": 84,
+      "true_opaque_leaking": 84,
+      "true_opaque_erased": 0,
+      "newly_erased_opaque": 0,
+      "new_fractional_to_transparent": 0,
+      "new_fractional_to_opaque": 0,
+      "marked_thin_supported": 68,
+      "marked_thin_erased": 0,
+      "marked_thin_newly_erased": 0,
+      "marked_thin_new_fractional_endpoint": 0
+    }
+  },
+  "previous_candidate_truth_risks": {
+    "a": {
+      "supported": 144647,
+      "true_transparent_painted": 72,
+      "true_opaque_leaking": 84,
+      "true_opaque_erased": 0,
+      "newly_erased_opaque": 0,
+      "new_fractional_to_transparent": 0,
+      "new_fractional_to_opaque": 0,
+      "marked_thin_supported": 68,
+      "marked_thin_erased": 0,
+      "marked_thin_newly_erased": 0,
+      "marked_thin_new_fractional_endpoint": 0
+    },
+    "b": {
+      "supported": 145058,
+      "true_transparent_painted": 84,
+      "true_opaque_leaking": 84,
+      "true_opaque_erased": 0,
+      "newly_erased_opaque": 0,
+      "new_fractional_to_transparent": 0,
+      "new_fractional_to_opaque": 0,
+      "marked_thin_supported": 68,
+      "marked_thin_erased": 0,
+      "marked_thin_newly_erased": 0,
+      "marked_thin_new_fractional_endpoint": 0
+    }
+  },
+  "material_totals": {
+    "transparent_bad": 13,
+    "transparent_supported": 218827682,
+    "transparent_unknown": 19344089,
+    "transparent_error_sum": 52170.92830657959,
+    "fractional_bad": 7,
+    "fractional_supported": 2248304,
+    "fractional_unknown": 2170318,
+    "fractional_error_sum": 360116.90104293823,
+    "opaque_bad": 4,
+    "opaque_supported": 2778790,
+    "opaque_unknown": 5536417,
+    "opaque_error_sum": 392852.18046569824
+  },
+  "worst": {
+    "maximum": 32.16523742675781,
+    "output_index": 3,
+    "screen_xy": [
+      260,
+      961
+    ],
+    "drawing_id": "a",
+    "canonical_xy": [
+      432,
+      637
+    ]
+  },
+  "report_path": "/home/banou/dev/cadence/work/regression/runs/v17-profile-v1/review/platform-grain/report.json",
+  "report_sha256": "5c1d711c7148db585e32b287d0b8cbc0ebd208954ba67bce908cd2c8f0361ecb",
+  "prior_report_sha256": "ec0cc2157850bb60329b465737c19067d86ccc53df8680e7330924b95dfccfcd"
+}

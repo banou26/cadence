@@ -1,0 +1,190 @@
+{
+  "case": "entry-clean",
+  "source_hashes_equal": true,
+  "source_count": 49,
+  "source_anchor_rows_equal": 49,
+  "canonical": {
+    "a": {
+      "changed_pixels": 0,
+      "protected_pixels": 246329,
+      "protected_exact": true,
+      "support_count_information_exact": true,
+      "independent_profile_bytes_exact": true,
+      "state4_pixels": 0,
+      "profile_report": {
+        "method": "explicit calibrated zero-noise byte-exact bypass",
+        "zero_noise_confirmed": true,
+        "zero_noise_provenance": "{\"calibration_sha256\":\"3916441507253e4943d8885d20e71159e3ffd78c3438065d7ea2918694750b99\",\"calibration_status\":\"measured_zero_centered_variance\",\"declared_condition\":\"clean\",\"exact_zero_covariance_confirmed\":true}",
+        "eligible_pixels": 0,
+        "recovered_pixels": 0,
+        "source_oracle_used": false,
+        "preserved_source_support_count_information": true,
+        "preserved_downstream_changes": true,
+        "emitted_profile_bytes_unchanged": true,
+        "initial_declared_energy": null,
+        "final_declared_energy": null,
+        "declared_energy_reduction": 0.0,
+        "state_codes": {
+          "recovered_fixed_profile": 4
+        }
+      }
+    },
+    "b": {
+      "changed_pixels": 0,
+      "protected_pixels": 242189,
+      "protected_exact": true,
+      "support_count_information_exact": true,
+      "independent_profile_bytes_exact": true,
+      "state4_pixels": 0,
+      "profile_report": {
+        "method": "explicit calibrated zero-noise byte-exact bypass",
+        "zero_noise_confirmed": true,
+        "zero_noise_provenance": "{\"calibration_sha256\":\"3916441507253e4943d8885d20e71159e3ffd78c3438065d7ea2918694750b99\",\"calibration_status\":\"measured_zero_centered_variance\",\"declared_condition\":\"clean\",\"exact_zero_covariance_confirmed\":true}",
+        "eligible_pixels": 0,
+        "recovered_pixels": 0,
+        "source_oracle_used": false,
+        "preserved_source_support_count_information": true,
+        "preserved_downstream_changes": true,
+        "emitted_profile_bytes_unchanged": true,
+        "initial_declared_energy": null,
+        "final_declared_energy": null,
+        "declared_energy_reduction": 0.0,
+        "state_codes": {
+          "recovered_fixed_profile": 4
+        }
+      }
+    }
+  },
+  "full_frame_reference_counts": {
+    "current_bad": 0,
+    "previous_bad": 0,
+    "common_newly_bad": 0,
+    "common_resolved": 0,
+    "common_already_bad_amplified": 0,
+    "common_supported": 250905600,
+    "support_gained": 0,
+    "support_lost": 0,
+    "newly_supported_bad": 0,
+    "lost_supported_previously_bad": 0,
+    "current_supported": 250905600,
+    "previous_supported": 250905600,
+    "current_unknown": 0,
+    "previous_unknown": 0,
+    "unknown_current_over4": 0,
+    "total_screen_pixels": 250905600
+  },
+  "independently_counted_query_pixels": 250905600,
+  "query_support_exact_all121": true,
+  "geometry_exact_all121": true,
+  "current_rgb_exact_rows": 121,
+  "clean_rgb_exact_all121": true,
+  "maximum_regression_error_increase": 0.0,
+  "maximum_increase_coordinate": null,
+  "bounded_regression_detail_samples": {
+    "newly_bad": {
+      "count": 0,
+      "query_material": {},
+      "donor_material": {},
+      "mechanism": {},
+      "changed_location": {},
+      "marked_thin": 0,
+      "examples": []
+    },
+    "amplified": {
+      "count": 0,
+      "query_material": {},
+      "donor_material": {},
+      "mechanism": {},
+      "changed_location": {},
+      "marked_thin": 0,
+      "examples": []
+    }
+  },
+  "sample_limitation": "Causes use only the existing bounded per-frame diagnostic rows; counts above cover every pixel. Sample cause frequencies are not whole-frame frequencies or independent validation.",
+  "canonical_truth_risks": {
+    "a": {
+      "supported": 332280,
+      "true_transparent_painted": 0,
+      "true_opaque_leaking": 0,
+      "true_opaque_erased": 0,
+      "newly_erased_opaque": 0,
+      "new_fractional_to_transparent": 0,
+      "new_fractional_to_opaque": 0,
+      "marked_thin_supported": 28,
+      "marked_thin_erased": 0,
+      "marked_thin_newly_erased": 0,
+      "marked_thin_new_fractional_endpoint": 0
+    },
+    "b": {
+      "supported": 332280,
+      "true_transparent_painted": 0,
+      "true_opaque_leaking": 0,
+      "true_opaque_erased": 0,
+      "newly_erased_opaque": 0,
+      "new_fractional_to_transparent": 0,
+      "new_fractional_to_opaque": 0,
+      "marked_thin_supported": 28,
+      "marked_thin_erased": 0,
+      "marked_thin_newly_erased": 0,
+      "marked_thin_new_fractional_endpoint": 0
+    }
+  },
+  "previous_candidate_truth_risks": {
+    "a": {
+      "supported": 332280,
+      "true_transparent_painted": 0,
+      "true_opaque_leaking": 0,
+      "true_opaque_erased": 0,
+      "newly_erased_opaque": 0,
+      "new_fractional_to_transparent": 0,
+      "new_fractional_to_opaque": 0,
+      "marked_thin_supported": 28,
+      "marked_thin_erased": 0,
+      "marked_thin_newly_erased": 0,
+      "marked_thin_new_fractional_endpoint": 0
+    },
+    "b": {
+      "supported": 332280,
+      "true_transparent_painted": 0,
+      "true_opaque_leaking": 0,
+      "true_opaque_erased": 0,
+      "newly_erased_opaque": 0,
+      "new_fractional_to_transparent": 0,
+      "new_fractional_to_opaque": 0,
+      "marked_thin_supported": 28,
+      "marked_thin_erased": 0,
+      "marked_thin_newly_erased": 0,
+      "marked_thin_new_fractional_endpoint": 0
+    }
+  },
+  "material_totals": {
+    "transparent_bad": 0,
+    "transparent_supported": 240248464,
+    "transparent_unknown": 0,
+    "transparent_error_sum": 0.3988494873046875,
+    "fractional_bad": 0,
+    "fractional_supported": 429384,
+    "fractional_unknown": 0,
+    "fractional_error_sum": 1.271444320678711,
+    "opaque_bad": 0,
+    "opaque_supported": 10227752,
+    "opaque_unknown": 0,
+    "opaque_error_sum": 0.42259979248046875
+  },
+  "worst": {
+    "maximum": 0.000213623046875,
+    "output_index": 98,
+    "screen_xy": [
+      464,
+      789
+    ],
+    "drawing_id": "a",
+    "canonical_xy": [
+      122,
+      589
+    ]
+  },
+  "report_path": "/home/banou/dev/cadence/work/regression/runs/v17-profile-v1/review/entry-clean/report.json",
+  "report_sha256": "6af9e1077b6bcf90e7dfb0de81fa4a54d3fc53904a5c6e10fa1db5711d338807",
+  "prior_report_sha256": "ebb3aa3b7d6632530922ada23ca6ac36cc8707878f4a6239356961f5b9dec065"
+}

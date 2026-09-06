@@ -1,0 +1,190 @@
+{
+  "case": "platform-clean",
+  "source_hashes_equal": true,
+  "source_count": 49,
+  "source_anchor_rows_equal": 49,
+  "canonical": {
+    "a": {
+      "changed_pixels": 0,
+      "protected_pixels": 320371,
+      "protected_exact": true,
+      "support_count_information_exact": true,
+      "independent_profile_bytes_exact": true,
+      "state4_pixels": 0,
+      "profile_report": {
+        "method": "explicit calibrated zero-noise byte-exact bypass",
+        "zero_noise_confirmed": true,
+        "zero_noise_provenance": "{\"calibration_sha256\":\"c6cab6508e8aa65a7de96435bef4a6bb3c5003e219b9b93c8a9d409593ded652\",\"calibration_status\":\"measured_zero_centered_variance\",\"declared_condition\":\"clean\",\"exact_zero_covariance_confirmed\":true}",
+        "eligible_pixels": 0,
+        "recovered_pixels": 0,
+        "source_oracle_used": false,
+        "preserved_source_support_count_information": true,
+        "preserved_downstream_changes": true,
+        "emitted_profile_bytes_unchanged": true,
+        "initial_declared_energy": null,
+        "final_declared_energy": null,
+        "declared_energy_reduction": 0.0,
+        "state_codes": {
+          "recovered_fixed_profile": 4
+        }
+      }
+    },
+    "b": {
+      "changed_pixels": 0,
+      "protected_pixels": 321960,
+      "protected_exact": true,
+      "support_count_information_exact": true,
+      "independent_profile_bytes_exact": true,
+      "state4_pixels": 0,
+      "profile_report": {
+        "method": "explicit calibrated zero-noise byte-exact bypass",
+        "zero_noise_confirmed": true,
+        "zero_noise_provenance": "{\"calibration_sha256\":\"c6cab6508e8aa65a7de96435bef4a6bb3c5003e219b9b93c8a9d409593ded652\",\"calibration_status\":\"measured_zero_centered_variance\",\"declared_condition\":\"clean\",\"exact_zero_covariance_confirmed\":true}",
+        "eligible_pixels": 0,
+        "recovered_pixels": 0,
+        "source_oracle_used": false,
+        "preserved_source_support_count_information": true,
+        "preserved_downstream_changes": true,
+        "emitted_profile_bytes_unchanged": true,
+        "initial_declared_energy": null,
+        "final_declared_energy": null,
+        "declared_energy_reduction": 0.0,
+        "state_codes": {
+          "recovered_fixed_profile": 4
+        }
+      }
+    }
+  },
+  "full_frame_reference_counts": {
+    "current_bad": 0,
+    "previous_bad": 0,
+    "common_newly_bad": 0,
+    "common_resolved": 0,
+    "common_already_bad_amplified": 0,
+    "common_supported": 250798959,
+    "support_gained": 0,
+    "support_lost": 0,
+    "newly_supported_bad": 0,
+    "lost_supported_previously_bad": 0,
+    "current_supported": 250798959,
+    "previous_supported": 250798959,
+    "current_unknown": 106641,
+    "previous_unknown": 106641,
+    "unknown_current_over4": 848,
+    "total_screen_pixels": 250905600
+  },
+  "independently_counted_query_pixels": 250905600,
+  "query_support_exact_all121": true,
+  "geometry_exact_all121": true,
+  "current_rgb_exact_rows": 121,
+  "clean_rgb_exact_all121": true,
+  "maximum_regression_error_increase": 0.0,
+  "maximum_increase_coordinate": null,
+  "bounded_regression_detail_samples": {
+    "newly_bad": {
+      "count": 0,
+      "query_material": {},
+      "donor_material": {},
+      "mechanism": {},
+      "changed_location": {},
+      "marked_thin": 0,
+      "examples": []
+    },
+    "amplified": {
+      "count": 0,
+      "query_material": {},
+      "donor_material": {},
+      "mechanism": {},
+      "changed_location": {},
+      "marked_thin": 0,
+      "examples": []
+    }
+  },
+  "sample_limitation": "Causes use only the existing bounded per-frame diagnostic rows; counts above cover every pixel. Sample cause frequencies are not whole-frame frequencies or independent validation.",
+  "canonical_truth_risks": {
+    "a": {
+      "supported": 144647,
+      "true_transparent_painted": 0,
+      "true_opaque_leaking": 0,
+      "true_opaque_erased": 0,
+      "newly_erased_opaque": 0,
+      "new_fractional_to_transparent": 0,
+      "new_fractional_to_opaque": 0,
+      "marked_thin_supported": 68,
+      "marked_thin_erased": 0,
+      "marked_thin_newly_erased": 0,
+      "marked_thin_new_fractional_endpoint": 0
+    },
+    "b": {
+      "supported": 145058,
+      "true_transparent_painted": 0,
+      "true_opaque_leaking": 0,
+      "true_opaque_erased": 0,
+      "newly_erased_opaque": 0,
+      "new_fractional_to_transparent": 0,
+      "new_fractional_to_opaque": 0,
+      "marked_thin_supported": 68,
+      "marked_thin_erased": 0,
+      "marked_thin_newly_erased": 0,
+      "marked_thin_new_fractional_endpoint": 0
+    }
+  },
+  "previous_candidate_truth_risks": {
+    "a": {
+      "supported": 144647,
+      "true_transparent_painted": 0,
+      "true_opaque_leaking": 0,
+      "true_opaque_erased": 0,
+      "newly_erased_opaque": 0,
+      "new_fractional_to_transparent": 0,
+      "new_fractional_to_opaque": 0,
+      "marked_thin_supported": 68,
+      "marked_thin_erased": 0,
+      "marked_thin_newly_erased": 0,
+      "marked_thin_new_fractional_endpoint": 0
+    },
+    "b": {
+      "supported": 145058,
+      "true_transparent_painted": 0,
+      "true_opaque_leaking": 0,
+      "true_opaque_erased": 0,
+      "newly_erased_opaque": 0,
+      "new_fractional_to_transparent": 0,
+      "new_fractional_to_opaque": 0,
+      "marked_thin_supported": 68,
+      "marked_thin_erased": 0,
+      "marked_thin_newly_erased": 0,
+      "marked_thin_new_fractional_endpoint": 0
+    }
+  },
+  "material_totals": {
+    "transparent_bad": 0,
+    "transparent_supported": 238089315,
+    "transparent_unknown": 82456,
+    "transparent_error_sum": 0.25748443603515625,
+    "fractional_bad": 0,
+    "fractional_supported": 4417416,
+    "fractional_unknown": 1206,
+    "fractional_error_sum": 3.2293472290039062,
+    "opaque_bad": 0,
+    "opaque_supported": 8292228,
+    "opaque_unknown": 22979,
+    "opaque_error_sum": 0.561279296875
+  },
+  "worst": {
+    "maximum": 6.103515625e-05,
+    "output_index": 8,
+    "screen_xy": [
+      133,
+      902
+    ],
+    "drawing_id": "a",
+    "canonical_xy": [
+      255,
+      578
+    ]
+  },
+  "report_path": "/home/banou/dev/cadence/work/regression/runs/v17-profile-v1/review/platform-clean/report.json",
+  "report_sha256": "049383c0c964dd751e8bae5065276e34866faeec939760244e16050c46f066fd",
+  "prior_report_sha256": "976b226ec71d925f74b0ac18e49aa071b2f9ccf677cbde800e12bf93931299d6"
+}

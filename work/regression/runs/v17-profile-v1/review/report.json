@@ -1,0 +1,886 @@
+{
+  "status": "complete",
+  "audit_inputs_sha256": "905447a2f13289c2f525e01b8cae87254e5b884d412f150b044d6380b81dbe6d",
+  "corpus_sha256": "e06f732fc2a3948aaab409ec65d61a185c730eafc989e989d44c94240e626876",
+  "candidate": "/home/banou/dev/cadence/work/regression/runs/v17-profile-v1",
+  "reference": "/home/banou/dev/cadence/work/regression/runs/v16-context-v2-gates/review",
+  "regression_policy": {
+    "schema": "dual_baseline_amplification_v1",
+    "error_threshold": 4,
+    "common_already_bad_amplification_allowance": 0.0001,
+    "amplification_units": "absolute0..255 max-channel error; numerical allowance, not perceptual tolerance",
+    "amplification_rule": "previous error>4 and current error-previous error>allowance on common support",
+    "comparisons": "permanent baseline and optional previous candidate must both pass independently",
+    "failures": [
+      "common_newly_bad",
+      "common_already_bad_amplified",
+      "newly_supported_bad",
+      "support_lost"
+    ]
+  },
+  "cases": {
+    "coast-clean": {
+      "report_path": "coast-clean/report.json",
+      "report_sha256": "34becfb2681d3bb6976e94f410d973d7aadde1bbecaab48584bab5fede06b27c",
+      "baseline_comparison": {
+        "current_bad": 0,
+        "previous_bad": 0,
+        "common_newly_bad": 0,
+        "common_resolved": 0,
+        "common_already_bad_amplified": 0,
+        "common_supported": 248275113,
+        "support_gained": 2599312,
+        "support_lost": 0,
+        "newly_supported_bad": 0,
+        "lost_supported_previously_bad": 0,
+        "current_supported": 250874425,
+        "previous_supported": 248275113,
+        "current_unknown": 31175,
+        "previous_unknown": 2630487,
+        "unknown_current_over4": 371,
+        "total_screen_pixels": 250905600,
+        "current_fit_bad": 0
+      },
+      "reference_comparison": {
+        "current_bad": 0,
+        "previous_bad": 0,
+        "common_newly_bad": 0,
+        "common_resolved": 0,
+        "common_already_bad_amplified": 0,
+        "common_supported": 250874425,
+        "support_gained": 0,
+        "support_lost": 0,
+        "newly_supported_bad": 0,
+        "lost_supported_previously_bad": 0,
+        "current_supported": 250874425,
+        "previous_supported": 250874425,
+        "current_unknown": 31175,
+        "previous_unknown": 31175,
+        "unknown_current_over4": 371,
+        "total_screen_pixels": 250905600
+      },
+      "baseline_status": {
+        "regression_detected": false,
+        "regression_reasons": [],
+        "complete_within_error_threshold": false
+      },
+      "reference_status": {
+        "regression_detected": false,
+        "regression_reasons": [],
+        "complete_within_error_threshold": false
+      },
+      "regression_detected": false,
+      "regression_reasons": [],
+      "complete_within_error_threshold": false,
+      "full_render_supported": false,
+      "worst": {
+        "maximum": 0.000274658203125,
+        "output_index": 52,
+        "screen_xy": [
+          911,
+          850
+        ],
+        "drawing_id": "a",
+        "canonical_xy": [
+          143,
+          180
+        ]
+      }
+    },
+    "coast-grain": {
+      "report_path": "coast-grain/report.json",
+      "report_sha256": "21cf9ba25f63e229123d746aa35c5c19a7367f871a2cf94c0b6fbd8fc20f2ed0",
+      "baseline_comparison": {
+        "current_bad": 265,
+        "previous_bad": 631,
+        "common_newly_bad": 23,
+        "common_resolved": 389,
+        "common_already_bad_amplified": 2,
+        "common_supported": 248275113,
+        "support_gained": 0,
+        "support_lost": 0,
+        "newly_supported_bad": 0,
+        "lost_supported_previously_bad": 0,
+        "current_supported": 248275113,
+        "previous_supported": 248275113,
+        "current_unknown": 2630487,
+        "previous_unknown": 2630487,
+        "unknown_current_over4": 14712,
+        "total_screen_pixels": 250905600,
+        "current_fit_bad": 228
+      },
+      "reference_comparison": {
+        "current_bad": 265,
+        "previous_bad": 631,
+        "common_newly_bad": 23,
+        "common_resolved": 389,
+        "common_already_bad_amplified": 2,
+        "common_supported": 248275113,
+        "support_gained": 0,
+        "support_lost": 0,
+        "newly_supported_bad": 0,
+        "lost_supported_previously_bad": 0,
+        "current_supported": 248275113,
+        "previous_supported": 248275113,
+        "current_unknown": 2630487,
+        "previous_unknown": 2630487,
+        "unknown_current_over4": 14712,
+        "total_screen_pixels": 250905600
+      },
+      "baseline_status": {
+        "regression_detected": true,
+        "regression_reasons": [
+          "common_newly_bad",
+          "common_already_bad_amplified"
+        ],
+        "complete_within_error_threshold": false
+      },
+      "reference_status": {
+        "regression_detected": true,
+        "regression_reasons": [
+          "common_newly_bad",
+          "common_already_bad_amplified"
+        ],
+        "complete_within_error_threshold": false
+      },
+      "regression_detected": true,
+      "regression_reasons": [
+        "baseline:common_newly_bad",
+        "baseline:common_already_bad_amplified",
+        "reference:common_newly_bad",
+        "reference:common_already_bad_amplified"
+      ],
+      "complete_within_error_threshold": false,
+      "full_render_supported": false,
+      "worst": {
+        "maximum": 50.494171142578125,
+        "output_index": 16,
+        "screen_xy": [
+          573,
+          914
+        ],
+        "drawing_id": "a",
+        "canonical_xy": [
+          150,
+          237
+        ]
+      }
+    },
+    "courtyard-lift-clean": {
+      "report_path": "courtyard-lift-clean/report.json",
+      "report_sha256": "7019c87e19a42932d84e836e77c4e39c03f6e222d58ccef6b116af5fc81d3a92",
+      "baseline_comparison": {
+        "current_bad": 0,
+        "previous_bad": 0,
+        "common_newly_bad": 0,
+        "common_resolved": 0,
+        "common_already_bad_amplified": 0,
+        "common_supported": 250904343,
+        "support_gained": 921,
+        "support_lost": 0,
+        "newly_supported_bad": 0,
+        "lost_supported_previously_bad": 0,
+        "current_supported": 250905264,
+        "previous_supported": 250904343,
+        "current_unknown": 336,
+        "previous_unknown": 1257,
+        "unknown_current_over4": 0,
+        "total_screen_pixels": 250905600,
+        "current_fit_bad": 0
+      },
+      "reference_comparison": {
+        "current_bad": 0,
+        "previous_bad": 0,
+        "common_newly_bad": 0,
+        "common_resolved": 0,
+        "common_already_bad_amplified": 0,
+        "common_supported": 250905264,
+        "support_gained": 0,
+        "support_lost": 0,
+        "newly_supported_bad": 0,
+        "lost_supported_previously_bad": 0,
+        "current_supported": 250905264,
+        "previous_supported": 250905264,
+        "current_unknown": 336,
+        "previous_unknown": 336,
+        "unknown_current_over4": 0,
+        "total_screen_pixels": 250905600
+      },
+      "baseline_status": {
+        "regression_detected": false,
+        "regression_reasons": [],
+        "complete_within_error_threshold": false
+      },
+      "reference_status": {
+        "regression_detected": false,
+        "regression_reasons": [],
+        "complete_within_error_threshold": false
+      },
+      "regression_detected": false,
+      "regression_reasons": [],
+      "complete_within_error_threshold": false,
+      "full_render_supported": false,
+      "worst": {
+        "maximum": 4.57763671875e-05,
+        "output_index": 14,
+        "screen_xy": [
+          1297,
+          1035
+        ],
+        "drawing_id": "b",
+        "canonical_xy": [
+          221,
+          218
+        ]
+      }
+    },
+    "courtyard-lift-grain": {
+      "report_path": "courtyard-lift-grain/report.json",
+      "report_sha256": "3f355dded130831bd3fa306b3f1c35d280ad73066c845ae003a18bf72e4ba1af",
+      "baseline_comparison": {
+        "current_bad": 170,
+        "previous_bad": 348,
+        "common_newly_bad": 7,
+        "common_resolved": 185,
+        "common_already_bad_amplified": 1,
+        "common_supported": 250904343,
+        "support_gained": 0,
+        "support_lost": 0,
+        "newly_supported_bad": 0,
+        "lost_supported_previously_bad": 0,
+        "current_supported": 250904343,
+        "previous_supported": 250904343,
+        "current_unknown": 1257,
+        "previous_unknown": 1257,
+        "unknown_current_over4": 1,
+        "total_screen_pixels": 250905600,
+        "current_fit_bad": 78
+      },
+      "reference_comparison": {
+        "current_bad": 170,
+        "previous_bad": 348,
+        "common_newly_bad": 7,
+        "common_resolved": 185,
+        "common_already_bad_amplified": 1,
+        "common_supported": 250904343,
+        "support_gained": 0,
+        "support_lost": 0,
+        "newly_supported_bad": 0,
+        "lost_supported_previously_bad": 0,
+        "current_supported": 250904343,
+        "previous_supported": 250904343,
+        "current_unknown": 1257,
+        "previous_unknown": 1257,
+        "unknown_current_over4": 1,
+        "total_screen_pixels": 250905600
+      },
+      "baseline_status": {
+        "regression_detected": true,
+        "regression_reasons": [
+          "common_newly_bad",
+          "common_already_bad_amplified"
+        ],
+        "complete_within_error_threshold": false
+      },
+      "reference_status": {
+        "regression_detected": true,
+        "regression_reasons": [
+          "common_newly_bad",
+          "common_already_bad_amplified"
+        ],
+        "complete_within_error_threshold": false
+      },
+      "regression_detected": true,
+      "regression_reasons": [
+        "baseline:common_newly_bad",
+        "baseline:common_already_bad_amplified",
+        "reference:common_newly_bad",
+        "reference:common_already_bad_amplified"
+      ],
+      "complete_within_error_threshold": false,
+      "full_render_supported": false,
+      "worst": {
+        "maximum": 9.293258666992188,
+        "output_index": 87,
+        "screen_xy": [
+          1167,
+          488
+        ],
+        "drawing_id": "a",
+        "canonical_xy": [
+          88,
+          255
+        ]
+      }
+    },
+    "desk-clean": {
+      "report_path": "desk-clean/report.json",
+      "report_sha256": "d420c9c1146703170dff5742e23d3bf4ae63154c794465ef314106c08500567e",
+      "baseline_comparison": {
+        "current_bad": 0,
+        "previous_bad": 0,
+        "common_newly_bad": 0,
+        "common_resolved": 0,
+        "common_already_bad_amplified": 0,
+        "common_supported": 249601102,
+        "support_gained": 1298310,
+        "support_lost": 0,
+        "newly_supported_bad": 0,
+        "lost_supported_previously_bad": 0,
+        "current_supported": 250899412,
+        "previous_supported": 249601102,
+        "current_unknown": 6188,
+        "previous_unknown": 1304498,
+        "unknown_current_over4": 0,
+        "total_screen_pixels": 250905600,
+        "current_fit_bad": 0
+      },
+      "reference_comparison": {
+        "current_bad": 0,
+        "previous_bad": 0,
+        "common_newly_bad": 0,
+        "common_resolved": 0,
+        "common_already_bad_amplified": 0,
+        "common_supported": 250899412,
+        "support_gained": 0,
+        "support_lost": 0,
+        "newly_supported_bad": 0,
+        "lost_supported_previously_bad": 0,
+        "current_supported": 250899412,
+        "previous_supported": 250899412,
+        "current_unknown": 6188,
+        "previous_unknown": 6188,
+        "unknown_current_over4": 0,
+        "total_screen_pixels": 250905600
+      },
+      "baseline_status": {
+        "regression_detected": false,
+        "regression_reasons": [],
+        "complete_within_error_threshold": false
+      },
+      "reference_status": {
+        "regression_detected": false,
+        "regression_reasons": [],
+        "complete_within_error_threshold": false
+      },
+      "regression_detected": false,
+      "regression_reasons": [],
+      "complete_within_error_threshold": false,
+      "full_render_supported": false,
+      "worst": {
+        "maximum": 6.103515625e-05,
+        "output_index": 9,
+        "screen_xy": [
+          868,
+          516
+        ],
+        "drawing_id": "b",
+        "canonical_xy": [
+          474,
+          145
+        ]
+      }
+    },
+    "desk-grain": {
+      "report_path": "desk-grain/report.json",
+      "report_sha256": "a3e6d40b340242383a864bf75027e58c2c42842cb90164a9aa02d1bba9bb5b1c",
+      "baseline_comparison": {
+        "current_bad": 3,
+        "previous_bad": 39,
+        "common_newly_bad": 0,
+        "common_resolved": 36,
+        "common_already_bad_amplified": 0,
+        "common_supported": 249601102,
+        "support_gained": 0,
+        "support_lost": 0,
+        "newly_supported_bad": 0,
+        "lost_supported_previously_bad": 0,
+        "current_supported": 249601102,
+        "previous_supported": 249601102,
+        "current_unknown": 1304498,
+        "previous_unknown": 1304498,
+        "unknown_current_over4": 3,
+        "total_screen_pixels": 250905600,
+        "current_fit_bad": 3
+      },
+      "reference_comparison": {
+        "current_bad": 3,
+        "previous_bad": 39,
+        "common_newly_bad": 0,
+        "common_resolved": 36,
+        "common_already_bad_amplified": 0,
+        "common_supported": 249601102,
+        "support_gained": 0,
+        "support_lost": 0,
+        "newly_supported_bad": 0,
+        "lost_supported_previously_bad": 0,
+        "current_supported": 249601102,
+        "previous_supported": 249601102,
+        "current_unknown": 1304498,
+        "previous_unknown": 1304498,
+        "unknown_current_over4": 3,
+        "total_screen_pixels": 250905600
+      },
+      "baseline_status": {
+        "regression_detected": false,
+        "regression_reasons": [],
+        "complete_within_error_threshold": false
+      },
+      "reference_status": {
+        "regression_detected": false,
+        "regression_reasons": [],
+        "complete_within_error_threshold": false
+      },
+      "regression_detected": false,
+      "regression_reasons": [],
+      "complete_within_error_threshold": false,
+      "full_render_supported": false,
+      "worst": {
+        "maximum": 9.410865783691406,
+        "output_index": 51,
+        "screen_xy": [
+          882,
+          677
+        ],
+        "drawing_id": "a",
+        "canonical_xy": [
+          354,
+          390
+        ]
+      }
+    },
+    "entry-clean": {
+      "report_path": "entry-clean/report.json",
+      "report_sha256": "6af9e1077b6bcf90e7dfb0de81fa4a54d3fc53904a5c6e10fa1db5711d338807",
+      "baseline_comparison": {
+        "current_bad": 0,
+        "previous_bad": 0,
+        "common_newly_bad": 0,
+        "common_resolved": 0,
+        "common_already_bad_amplified": 0,
+        "common_supported": 250905600,
+        "support_gained": 0,
+        "support_lost": 0,
+        "newly_supported_bad": 0,
+        "lost_supported_previously_bad": 0,
+        "current_supported": 250905600,
+        "previous_supported": 250905600,
+        "current_unknown": 0,
+        "previous_unknown": 0,
+        "unknown_current_over4": 0,
+        "total_screen_pixels": 250905600,
+        "current_fit_bad": 0
+      },
+      "reference_comparison": {
+        "current_bad": 0,
+        "previous_bad": 0,
+        "common_newly_bad": 0,
+        "common_resolved": 0,
+        "common_already_bad_amplified": 0,
+        "common_supported": 250905600,
+        "support_gained": 0,
+        "support_lost": 0,
+        "newly_supported_bad": 0,
+        "lost_supported_previously_bad": 0,
+        "current_supported": 250905600,
+        "previous_supported": 250905600,
+        "current_unknown": 0,
+        "previous_unknown": 0,
+        "unknown_current_over4": 0,
+        "total_screen_pixels": 250905600
+      },
+      "baseline_status": {
+        "regression_detected": false,
+        "regression_reasons": [],
+        "complete_within_error_threshold": true
+      },
+      "reference_status": {
+        "regression_detected": false,
+        "regression_reasons": [],
+        "complete_within_error_threshold": true
+      },
+      "regression_detected": false,
+      "regression_reasons": [],
+      "complete_within_error_threshold": true,
+      "full_render_supported": true,
+      "worst": {
+        "maximum": 0.000213623046875,
+        "output_index": 98,
+        "screen_xy": [
+          464,
+          789
+        ],
+        "drawing_id": "a",
+        "canonical_xy": [
+          122,
+          589
+        ]
+      }
+    },
+    "entry-grain": {
+      "report_path": "entry-grain/report.json",
+      "report_sha256": "5ee4d8fad6d63b9cb6279aa3983b2a1d1a55b45681a20286b0b36010ec19639d",
+      "baseline_comparison": {
+        "current_bad": 1370,
+        "previous_bad": 1034,
+        "common_newly_bad": 408,
+        "common_resolved": 72,
+        "common_already_bad_amplified": 10,
+        "common_supported": 250905600,
+        "support_gained": 0,
+        "support_lost": 0,
+        "newly_supported_bad": 0,
+        "lost_supported_previously_bad": 0,
+        "current_supported": 250905600,
+        "previous_supported": 250905600,
+        "current_unknown": 0,
+        "previous_unknown": 0,
+        "unknown_current_over4": 0,
+        "total_screen_pixels": 250905600,
+        "current_fit_bad": 1374
+      },
+      "reference_comparison": {
+        "current_bad": 1370,
+        "previous_bad": 1034,
+        "common_newly_bad": 408,
+        "common_resolved": 72,
+        "common_already_bad_amplified": 10,
+        "common_supported": 250905600,
+        "support_gained": 0,
+        "support_lost": 0,
+        "newly_supported_bad": 0,
+        "lost_supported_previously_bad": 0,
+        "current_supported": 250905600,
+        "previous_supported": 250905600,
+        "current_unknown": 0,
+        "previous_unknown": 0,
+        "unknown_current_over4": 0,
+        "total_screen_pixels": 250905600
+      },
+      "baseline_status": {
+        "regression_detected": true,
+        "regression_reasons": [
+          "common_newly_bad",
+          "common_already_bad_amplified"
+        ],
+        "complete_within_error_threshold": false
+      },
+      "reference_status": {
+        "regression_detected": true,
+        "regression_reasons": [
+          "common_newly_bad",
+          "common_already_bad_amplified"
+        ],
+        "complete_within_error_threshold": false
+      },
+      "regression_detected": true,
+      "regression_reasons": [
+        "baseline:common_newly_bad",
+        "baseline:common_already_bad_amplified",
+        "reference:common_newly_bad",
+        "reference:common_already_bad_amplified"
+      ],
+      "complete_within_error_threshold": false,
+      "full_render_supported": true,
+      "worst": {
+        "maximum": 128.72189331054688,
+        "output_index": 86,
+        "screen_xy": [
+          243,
+          251
+        ],
+        "drawing_id": "b",
+        "canonical_xy": [
+          6,
+          51
+        ]
+      }
+    },
+    "forest-scout-clean": {
+      "report_path": "forest-scout-clean/report.json",
+      "report_sha256": "3fbf3f1fa479dac8e65ef9d3e47cd4e53f7e98b00339f49570055074bc973967",
+      "baseline_comparison": {
+        "current_bad": 0,
+        "previous_bad": 0,
+        "common_newly_bad": 0,
+        "common_resolved": 0,
+        "common_already_bad_amplified": 0,
+        "common_supported": 250905600,
+        "support_gained": 0,
+        "support_lost": 0,
+        "newly_supported_bad": 0,
+        "lost_supported_previously_bad": 0,
+        "current_supported": 250905600,
+        "previous_supported": 250905600,
+        "current_unknown": 0,
+        "previous_unknown": 0,
+        "unknown_current_over4": 0,
+        "total_screen_pixels": 250905600,
+        "current_fit_bad": 0
+      },
+      "reference_comparison": {
+        "current_bad": 0,
+        "previous_bad": 0,
+        "common_newly_bad": 0,
+        "common_resolved": 0,
+        "common_already_bad_amplified": 0,
+        "common_supported": 250905600,
+        "support_gained": 0,
+        "support_lost": 0,
+        "newly_supported_bad": 0,
+        "lost_supported_previously_bad": 0,
+        "current_supported": 250905600,
+        "previous_supported": 250905600,
+        "current_unknown": 0,
+        "previous_unknown": 0,
+        "unknown_current_over4": 0,
+        "total_screen_pixels": 250905600
+      },
+      "baseline_status": {
+        "regression_detected": false,
+        "regression_reasons": [],
+        "complete_within_error_threshold": true
+      },
+      "reference_status": {
+        "regression_detected": false,
+        "regression_reasons": [],
+        "complete_within_error_threshold": true
+      },
+      "regression_detected": false,
+      "regression_reasons": [],
+      "complete_within_error_threshold": true,
+      "full_render_supported": true,
+      "worst": {
+        "maximum": 3.0517578125e-05,
+        "output_index": 6,
+        "screen_xy": [
+          1898,
+          733
+        ],
+        "drawing_id": "a",
+        "canonical_xy": [
+          359,
+          366
+        ]
+      }
+    },
+    "forest-scout-grain": {
+      "report_path": "forest-scout-grain/report.json",
+      "report_sha256": "22b7d04acdc4731bcdc9fd9ed8c4d376f5bb78cbd468bcc8b3323bf6f93320de",
+      "baseline_comparison": {
+        "current_bad": 0,
+        "previous_bad": 0,
+        "common_newly_bad": 0,
+        "common_resolved": 0,
+        "common_already_bad_amplified": 0,
+        "common_supported": 250905600,
+        "support_gained": 0,
+        "support_lost": 0,
+        "newly_supported_bad": 0,
+        "lost_supported_previously_bad": 0,
+        "current_supported": 250905600,
+        "previous_supported": 250905600,
+        "current_unknown": 0,
+        "previous_unknown": 0,
+        "unknown_current_over4": 0,
+        "total_screen_pixels": 250905600,
+        "current_fit_bad": 0
+      },
+      "reference_comparison": {
+        "current_bad": 0,
+        "previous_bad": 0,
+        "common_newly_bad": 0,
+        "common_resolved": 0,
+        "common_already_bad_amplified": 0,
+        "common_supported": 250905600,
+        "support_gained": 0,
+        "support_lost": 0,
+        "newly_supported_bad": 0,
+        "lost_supported_previously_bad": 0,
+        "current_supported": 250905600,
+        "previous_supported": 250905600,
+        "current_unknown": 0,
+        "previous_unknown": 0,
+        "unknown_current_over4": 0,
+        "total_screen_pixels": 250905600
+      },
+      "baseline_status": {
+        "regression_detected": false,
+        "regression_reasons": [],
+        "complete_within_error_threshold": true
+      },
+      "reference_status": {
+        "regression_detected": false,
+        "regression_reasons": [],
+        "complete_within_error_threshold": true
+      },
+      "regression_detected": false,
+      "regression_reasons": [],
+      "complete_within_error_threshold": true,
+      "full_render_supported": true,
+      "worst": {
+        "maximum": 1.5301055908203125,
+        "output_index": 22,
+        "screen_xy": [
+          1540,
+          805
+        ],
+        "drawing_id": "b",
+        "canonical_xy": [
+          200,
+          436
+        ]
+      }
+    },
+    "platform-clean": {
+      "report_path": "platform-clean/report.json",
+      "report_sha256": "049383c0c964dd751e8bae5065276e34866faeec939760244e16050c46f066fd",
+      "baseline_comparison": {
+        "current_bad": 0,
+        "previous_bad": 0,
+        "common_newly_bad": 0,
+        "common_resolved": 0,
+        "common_already_bad_amplified": 0,
+        "common_supported": 223854776,
+        "support_gained": 26944183,
+        "support_lost": 0,
+        "newly_supported_bad": 0,
+        "lost_supported_previously_bad": 0,
+        "current_supported": 250798959,
+        "previous_supported": 223854776,
+        "current_unknown": 106641,
+        "previous_unknown": 27050824,
+        "unknown_current_over4": 848,
+        "total_screen_pixels": 250905600,
+        "current_fit_bad": 0
+      },
+      "reference_comparison": {
+        "current_bad": 0,
+        "previous_bad": 0,
+        "common_newly_bad": 0,
+        "common_resolved": 0,
+        "common_already_bad_amplified": 0,
+        "common_supported": 250798959,
+        "support_gained": 0,
+        "support_lost": 0,
+        "newly_supported_bad": 0,
+        "lost_supported_previously_bad": 0,
+        "current_supported": 250798959,
+        "previous_supported": 250798959,
+        "current_unknown": 106641,
+        "previous_unknown": 106641,
+        "unknown_current_over4": 848,
+        "total_screen_pixels": 250905600
+      },
+      "baseline_status": {
+        "regression_detected": false,
+        "regression_reasons": [],
+        "complete_within_error_threshold": false
+      },
+      "reference_status": {
+        "regression_detected": false,
+        "regression_reasons": [],
+        "complete_within_error_threshold": false
+      },
+      "regression_detected": false,
+      "regression_reasons": [],
+      "complete_within_error_threshold": false,
+      "full_render_supported": false,
+      "worst": {
+        "maximum": 6.103515625e-05,
+        "output_index": 8,
+        "screen_xy": [
+          133,
+          902
+        ],
+        "drawing_id": "a",
+        "canonical_xy": [
+          255,
+          578
+        ]
+      }
+    },
+    "platform-grain": {
+      "report_path": "platform-grain/report.json",
+      "report_sha256": "5c1d711c7148db585e32b287d0b8cbc0ebd208954ba67bce908cd2c8f0361ecb",
+      "baseline_comparison": {
+        "current_bad": 24,
+        "previous_bad": 31,
+        "common_newly_bad": 4,
+        "common_resolved": 11,
+        "common_already_bad_amplified": 0,
+        "common_supported": 223854776,
+        "support_gained": 0,
+        "support_lost": 0,
+        "newly_supported_bad": 0,
+        "lost_supported_previously_bad": 0,
+        "current_supported": 223854776,
+        "previous_supported": 223854776,
+        "current_unknown": 27050824,
+        "previous_unknown": 27050824,
+        "unknown_current_over4": 13815,
+        "total_screen_pixels": 250905600,
+        "current_fit_bad": 25
+      },
+      "reference_comparison": {
+        "current_bad": 24,
+        "previous_bad": 31,
+        "common_newly_bad": 4,
+        "common_resolved": 11,
+        "common_already_bad_amplified": 0,
+        "common_supported": 223854776,
+        "support_gained": 0,
+        "support_lost": 0,
+        "newly_supported_bad": 0,
+        "lost_supported_previously_bad": 0,
+        "current_supported": 223854776,
+        "previous_supported": 223854776,
+        "current_unknown": 27050824,
+        "previous_unknown": 27050824,
+        "unknown_current_over4": 13815,
+        "total_screen_pixels": 250905600
+      },
+      "baseline_status": {
+        "regression_detected": true,
+        "regression_reasons": [
+          "common_newly_bad"
+        ],
+        "complete_within_error_threshold": false
+      },
+      "reference_status": {
+        "regression_detected": true,
+        "regression_reasons": [
+          "common_newly_bad"
+        ],
+        "complete_within_error_threshold": false
+      },
+      "regression_detected": true,
+      "regression_reasons": [
+        "baseline:common_newly_bad",
+        "reference:common_newly_bad"
+      ],
+      "complete_within_error_threshold": false,
+      "full_render_supported": false,
+      "worst": {
+        "maximum": 32.16523742675781,
+        "output_index": 3,
+        "screen_xy": [
+          260,
+          961
+        ],
+        "drawing_id": "a",
+        "canonical_xy": [
+          432,
+          637
+        ]
+      }
+    }
+  },
+  "cases_with_regressions": [
+    "coast-grain",
+    "courtyard-lift-grain",
+    "entry-grain",
+    "platform-grain"
+  ],
+  "interpretation": "Every case stands separately; reductions elsewhere never excuse a case regression or unresolved support."
+}

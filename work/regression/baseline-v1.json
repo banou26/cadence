@@ -1,0 +1,169 @@
+{
+  "status": "complete",
+  "corpus_sha256": "e06f732fc2a3948aaab409ec65d61a185c730eafc989e989d44c94240e626876",
+  "corpus": {
+    "scenes": [
+      {
+        "scene_id": "entry",
+        "role": "regression",
+        "historical_role": "development",
+        "seed": null,
+        "default_grain": "original_hd_shared_bgr",
+        "description": "Original HD offscreen-entry drawing",
+        "native_local_shape": [
+          680,
+          520
+        ],
+        "exposure_frames": 6,
+        "producer": "eval/hd_entry_fixture.py",
+        "historical_scene": true
+      },
+      {
+        "scene_id": "platform",
+        "role": "regression",
+        "seed": 150701,
+        "default_grain": "neutral_correlated",
+        "description": "Commuter and umbrella on a tram platform",
+        "native_local_shape": [
+          650,
+          560
+        ],
+        "exposure_frames": 6,
+        "historical_role": "development",
+        "producer": "eval/multiscene_fixture.py",
+        "historical_scene": true
+      },
+      {
+        "scene_id": "desk",
+        "role": "regression",
+        "seed": 150809,
+        "default_grain": "independent_bgr",
+        "description": "Rotating desk fan beside a window and books",
+        "native_local_shape": [
+          520,
+          610
+        ],
+        "exposure_frames": 3,
+        "historical_role": "holdout",
+        "producer": "eval/multiscene_fixture.py",
+        "historical_scene": true
+      },
+      {
+        "scene_id": "coast",
+        "role": "regression",
+        "seed": 150913,
+        "default_grain": "colored_correlated",
+        "description": "Distant flag carrier crossing a seaside pier post",
+        "native_local_shape": [
+          260,
+          250
+        ],
+        "exposure_frames": 8,
+        "historical_role": "holdout",
+        "producer": "eval/multiscene_fixture.py",
+        "historical_scene": true
+      },
+      {
+        "scene_id": "forest-scout",
+        "role": "regression",
+        "seed": 160917,
+        "description": "Cloaked scout and translucent lantern moving left through dense foliage",
+        "native_local_shape": [
+          620,
+          480
+        ],
+        "exposure_frames": 7,
+        "default_grain": "neutral_correlated",
+        "background_step": [
+          -2,
+          0
+        ],
+        "historical_role": "holdout",
+        "producer": "eval/regression_fixture.py",
+        "historical_scene": false
+      },
+      {
+        "scene_id": "courtyard-lift",
+        "role": "regression",
+        "seed": 161029,
+        "description": "Hanging sign, translucent cloth and tassels rising across masonry courses",
+        "native_local_shape": [
+          430,
+          360
+        ],
+        "exposure_frames": 5,
+        "default_grain": "colored_correlated",
+        "background_step": [
+          0,
+          2
+        ],
+        "historical_role": "holdout",
+        "producer": "eval/regression_fixture.py",
+        "historical_scene": false
+      }
+    ],
+    "screen_shape": [
+      1080,
+      1920
+    ],
+    "producers": {
+      "eval/regression_fixture.py": "b4097ffff3eeda89838795e6ebdd1037b7aa5fe27ff8bb5c0bc35f60483307d0",
+      "eval/multiscene_fixture.py": "0bd7108be1122eb1c81822ae52a98513bf8564d332c1aeb25034c11304ec071c",
+      "eval/hd_entry_fixture.py": "72a4d86bc2643cd72c9772795a8acee7bccb7722ada32a32564b33d8ed12a24e",
+      "eval/hd_drawing_fixture.py": "b1ca184d2fd21bc6f5f933d89d4b5895b2e38b4137b05c3e538811df40ceee49",
+      "eval/inverse_drawing_fixture.py": "8703ce672af569c211dce718fe14c1ef03c80f0e7cc90597ced26bd09ad7e7d3",
+      "eval/decomposition_fixture.py": "f85c37683492b79921a91089a6f5c2142a7d374949c6d4fadd22017a1d7722a9"
+    }
+  },
+  "cases": {
+    "platform-clean": {
+      "path": "/home/banou/dev/cadence/work/regression/fit-cache/1562c3127e2d9b87f59ee2421cfd6eff492171fbcf1c2cc2286bdaac79475aed/fit-frozen.json",
+      "sha256": "85434660f97d337010d4ce57c9355d3f990495d4be96bfd4f4c349b3322aca68"
+    },
+    "platform-grain": {
+      "path": "/home/banou/dev/cadence/work/regression/fit-cache/f2eb8804ea16b60f85d8e12d319971927b6b5b81daa355f1df6428af14a9aed0/fit-frozen.json",
+      "sha256": "a43619924d701e4c7af95f515a0d047686269b83e1ff23c56b2bd84443b66357"
+    },
+    "desk-clean": {
+      "path": "/home/banou/dev/cadence/work/regression/fit-cache/3ddf60c4627d0199568a04d626a3ef8a7d9a2bbc8d28ac362654d43b4910515e/fit-frozen.json",
+      "sha256": "bd7da34355d53b8873b48ab0f6281b6627ff9e45a6b9fca911944c290e75f9c9"
+    },
+    "entry-clean": {
+      "path": "/home/banou/dev/cadence/work/regression/fit-cache/f60f6011d22e23da705723554df22d5175320a563bdb69d518da73ec01af16f3/fit-frozen.json",
+      "sha256": "8abc2e727e5f18c1c176ea77df7a9d34d79fe5a76e2dbbae0923cd67e764633e"
+    },
+    "coast-clean": {
+      "path": "/home/banou/dev/cadence/work/regression/fit-cache/0e15fd8bb34c53f33ca7afa6a4e520d89654f833023b852a70c097bfa810d066/fit-frozen.json",
+      "sha256": "d2578575f3162c7340b8f8528fc9d7633e3733773f4b404b576208f09000a8d4"
+    },
+    "desk-grain": {
+      "path": "/home/banou/dev/cadence/work/regression/fit-cache/6d1eb73b025179b71253099e58418c6a0adb52e4c690299cd1ad77e468a8341c/fit-frozen.json",
+      "sha256": "51fd9be97bf99072958dd9c35e80e66f803540027e7cb70f0ac89a678d8c31c3"
+    },
+    "coast-grain": {
+      "path": "/home/banou/dev/cadence/work/regression/fit-cache/22704b92e97763cf3e0de701110e807ab6ff134241b57cd806fb885c671b43e4/fit-frozen.json",
+      "sha256": "813230249b5af975edbd42aab46c97196fa3d19a37962b05a7d61a6000bc826f"
+    },
+    "forest-scout-clean": {
+      "path": "/home/banou/dev/cadence/work/regression/fit-cache/2ba2a0af1aae686a686bcfb25f5f0ffac5333b37994e5c736820ea4dedda080c/fit-frozen.json",
+      "sha256": "952fd72a19373a129c936377bae5b1ee6eec5891c802f4287d8c4f0f143a1906"
+    },
+    "courtyard-lift-clean": {
+      "path": "/home/banou/dev/cadence/work/regression/fit-cache/67ffcf18856b4a482e8a679c5e62b3e6558f8b3d351fc7d50873f433df598f9a/fit-frozen.json",
+      "sha256": "4078072da8c42f3066ae4c39cf40174641cf92dae42d7194238b9ce5db1ee36a"
+    },
+    "forest-scout-grain": {
+      "path": "/home/banou/dev/cadence/work/regression/fit-cache/bf3502e2a50f7c40cfc13525c1e1727a6aaec71d68a2127fa75029ae816ccb78/fit-frozen.json",
+      "sha256": "a2f517e749c4346510703cd4d4375601c51a9561000b6d941bf73840913689ae"
+    },
+    "entry-grain": {
+      "path": "/home/banou/dev/cadence/work/regression/fit-cache/e5d1f698066552d2c91a6f8575c3bbb68e61749665d2b4a40ce65df388c8f134/fit-frozen.json",
+      "sha256": "ad253a1c228ee4fbe66860816ce4ae11f5517dfc712b8032ff5d315e4477a4f9"
+    },
+    "courtyard-lift-grain": {
+      "path": "/home/banou/dev/cadence/work/regression/fit-cache/0a299c269cdebf6bc6169390cb44364868a8cddd546ed24fe8046cbf3f758c89/fit-frozen.json",
+      "sha256": "1bebac55704c4c4d3fc7cb3865e9c748e795dc900b9dbd2f47aa132e762db62b"
+    }
+  },
+  "baseline_semantics": "first frozen upstream RGBA pack"
+}

@@ -1,0 +1,280 @@
+{
+  "case": "desk-grain",
+  "source_hashes_equal": true,
+  "source_count": 49,
+  "source_anchor_rows_equal": 49,
+  "canonical": {
+    "a": {
+      "changed_pixels": 537,
+      "protected_pixels": 193621,
+      "protected_exact": true,
+      "support_count_information_exact": true,
+      "independent_profile_bytes_exact": true,
+      "state4_pixels": 537,
+      "profile_report": {
+        "method": "one-way opaque-to-stored-conditioned-profile alpha-TV expansion",
+        "eligible_pixels": 32033,
+        "recovered_pixels": 537,
+        "source_oracle_used": false,
+        "initial_declared_energy": 6647598.975055461,
+        "final_declared_energy": 6640078.468773893,
+        "declared_energy_reduction": 7520.5062815677375,
+        "graph_direct_energy_residual": 0.0,
+        "graph_direct_energy_tolerance": 0.09672550440438232,
+        "solver": {
+          "method": "PyMaxflow exact binary s-t cut",
+          "data_excess_sse": 43.036035680820305,
+          "boundary_energy": 205.2870079175898,
+          "total_energy": 248.3230435984101,
+          "flow": 248.3230435984103,
+          "energy_check_residual": 1.9895196601282805e-13,
+          "energy_check_tolerance": 0.035712054323173655,
+          "forbidden_capacity": 990310.6930667743,
+          "graph_nodes": 32033,
+          "positive_edges": 37226,
+          "unique_solution_claimed": false
+        },
+        "precision": [
+          [
+            0.9988131856464724,
+            -0.000280576295428607,
+            -0.0008265220910452398
+          ],
+          [
+            -0.0002805762954285531,
+            1.0008845346897786,
+            0.00035232574740288655
+          ],
+          [
+            -0.0008265220910452323,
+            0.00035232574740283907,
+            1.000302279663751
+          ]
+        ],
+        "source_background_code_bounds": [
+          0,
+          255
+        ],
+        "profile_storage_allowance_sum": 1.4844500495722917,
+        "profile_storage_allowance_is_measured_sse": false,
+        "arithmetic_allowance_sum": 0.00014723330776806673,
+        "state_codes": {
+          "recovered_fixed_profile": 4
+        },
+        "preserved_source_support_count_information": true,
+        "preserved_downstream_changes": true,
+        "emitted_profile_bytes_unchanged": true,
+        "no_neighbor_color_or_alpha_averaging": true,
+        "global_energy_tie_preserves_incoming": true,
+        "limitations": [
+          "Declared energy uses frozen pre-storage source profiles plus explicit conservative rounding allowances.",
+          "Weighted absolute alpha differences extend the old binary prior; weights are not refitted.",
+          "The independent profile can also be wrong under weak excitation or correlated grain.",
+          "This restricted binary expansion is not a global optimum over arbitrary RGBA and does not certify artwork."
+        ]
+      }
+    },
+    "b": {
+      "changed_pixels": 519,
+      "protected_pixels": 192318,
+      "protected_exact": true,
+      "support_count_information_exact": true,
+      "independent_profile_bytes_exact": true,
+      "state4_pixels": 519,
+      "profile_report": {
+        "method": "one-way opaque-to-stored-conditioned-profile alpha-TV expansion",
+        "eligible_pixels": 32360,
+        "recovered_pixels": 519,
+        "source_oracle_used": false,
+        "initial_declared_energy": 6511437.870580347,
+        "final_declared_energy": 6504177.961220932,
+        "declared_energy_reduction": 7259.909359415062,
+        "graph_direct_energy_residual": 0.0,
+        "graph_direct_energy_tolerance": 0.09571303909302031,
+        "solver": {
+          "method": "PyMaxflow exact binary s-t cut",
+          "data_excess_sse": 39.46321838589142,
+          "boundary_energy": 205.47493208793767,
+          "total_energy": 244.9381504738291,
+          "flow": 244.93815047382924,
+          "energy_check_residual": 1.4210854715202004e-13,
+          "energy_check_tolerance": 0.03609121744732596,
+          "forbidden_capacity": 1000825.0502881951,
+          "graph_nodes": 32360,
+          "positive_edges": 37764,
+          "unique_solution_claimed": false
+        },
+        "precision": [
+          [
+            0.9988131856464724,
+            -0.000280576295428607,
+            -0.0008265220910452398
+          ],
+          [
+            -0.0002805762954285531,
+            1.0008845346897786,
+            0.00035232574740288655
+          ],
+          [
+            -0.0008265220910452323,
+            0.00035232574740283907,
+            1.000302279663751
+          ]
+        ],
+        "source_background_code_bounds": [
+          0,
+          255
+        ],
+        "profile_storage_allowance_sum": 1.3835271157221531,
+        "profile_storage_allowance_is_measured_sse": false,
+        "arithmetic_allowance_sum": 0.00013946574192227575,
+        "state_codes": {
+          "recovered_fixed_profile": 4
+        },
+        "preserved_source_support_count_information": true,
+        "preserved_downstream_changes": true,
+        "emitted_profile_bytes_unchanged": true,
+        "no_neighbor_color_or_alpha_averaging": true,
+        "global_energy_tie_preserves_incoming": true,
+        "limitations": [
+          "Declared energy uses frozen pre-storage source profiles plus explicit conservative rounding allowances.",
+          "Weighted absolute alpha differences extend the old binary prior; weights are not refitted.",
+          "The independent profile can also be wrong under weak excitation or correlated grain.",
+          "This restricted binary expansion is not a global optimum over arbitrary RGBA and does not certify artwork."
+        ]
+      }
+    }
+  },
+  "full_frame_reference_counts": {
+    "current_bad": 3,
+    "previous_bad": 39,
+    "common_newly_bad": 0,
+    "common_resolved": 36,
+    "common_already_bad_amplified": 0,
+    "common_supported": 249601102,
+    "support_gained": 0,
+    "support_lost": 0,
+    "newly_supported_bad": 0,
+    "lost_supported_previously_bad": 0,
+    "current_supported": 249601102,
+    "previous_supported": 249601102,
+    "current_unknown": 1304498,
+    "previous_unknown": 1304498,
+    "unknown_current_over4": 3,
+    "total_screen_pixels": 250905600
+  },
+  "independently_counted_query_pixels": 250905600,
+  "query_support_exact_all121": true,
+  "geometry_exact_all121": true,
+  "current_rgb_exact_rows": 25,
+  "clean_rgb_exact_all121": false,
+  "maximum_regression_error_increase": 0.0,
+  "maximum_increase_coordinate": null,
+  "bounded_regression_detail_samples": {
+    "newly_bad": {
+      "count": 0,
+      "query_material": {},
+      "donor_material": {},
+      "mechanism": {},
+      "changed_location": {},
+      "marked_thin": 0,
+      "examples": []
+    },
+    "amplified": {
+      "count": 0,
+      "query_material": {},
+      "donor_material": {},
+      "mechanism": {},
+      "changed_location": {},
+      "marked_thin": 0,
+      "examples": []
+    }
+  },
+  "sample_limitation": "Causes use only the existing bounded per-frame diagnostic rows; counts above cover every pixel. Sample cause frequencies are not whole-frame frequencies or independent validation.",
+  "canonical_truth_risks": {
+    "a": {
+      "supported": 308745,
+      "true_transparent_painted": 0,
+      "true_opaque_leaking": 275,
+      "true_opaque_erased": 0,
+      "newly_erased_opaque": 0,
+      "new_fractional_to_transparent": 0,
+      "new_fractional_to_opaque": 0,
+      "marked_thin_supported": 160,
+      "marked_thin_erased": 0,
+      "marked_thin_newly_erased": 0,
+      "marked_thin_new_fractional_endpoint": 0
+    },
+    "b": {
+      "supported": 305682,
+      "true_transparent_painted": 0,
+      "true_opaque_leaking": 257,
+      "true_opaque_erased": 0,
+      "newly_erased_opaque": 0,
+      "new_fractional_to_transparent": 0,
+      "new_fractional_to_opaque": 0,
+      "marked_thin_supported": 160,
+      "marked_thin_erased": 0,
+      "marked_thin_newly_erased": 0,
+      "marked_thin_new_fractional_endpoint": 0
+    }
+  },
+  "previous_candidate_truth_risks": {
+    "a": {
+      "supported": 308745,
+      "true_transparent_painted": 0,
+      "true_opaque_leaking": 275,
+      "true_opaque_erased": 0,
+      "newly_erased_opaque": 0,
+      "new_fractional_to_transparent": 0,
+      "new_fractional_to_opaque": 0,
+      "marked_thin_supported": 160,
+      "marked_thin_erased": 0,
+      "marked_thin_newly_erased": 0,
+      "marked_thin_new_fractional_endpoint": 0
+    },
+    "b": {
+      "supported": 305682,
+      "true_transparent_painted": 0,
+      "true_opaque_leaking": 257,
+      "true_opaque_erased": 0,
+      "newly_erased_opaque": 0,
+      "new_fractional_to_transparent": 0,
+      "new_fractional_to_opaque": 0,
+      "marked_thin_supported": 160,
+      "marked_thin_erased": 0,
+      "marked_thin_newly_erased": 0,
+      "marked_thin_new_fractional_endpoint": 0
+    }
+  },
+  "material_totals": {
+    "transparent_bad": 0,
+    "transparent_supported": 234575194,
+    "transparent_unknown": 1303839,
+    "transparent_error_sum": 120155.81914901733,
+    "fractional_bad": 3,
+    "fractional_supported": 7337426,
+    "fractional_unknown": 199,
+    "fractional_error_sum": 4118157.960342407,
+    "opaque_bad": 0,
+    "opaque_supported": 7688482,
+    "opaque_unknown": 460,
+    "opaque_error_sum": 3758437.7984104156
+  },
+  "worst": {
+    "maximum": 9.410865783691406,
+    "output_index": 51,
+    "screen_xy": [
+      882,
+      677
+    ],
+    "drawing_id": "a",
+    "canonical_xy": [
+      354,
+      390
+    ]
+  },
+  "report_path": "/home/banou/dev/cadence/work/regression/runs/v17-profile-v1/review/desk-grain/report.json",
+  "report_sha256": "a3e6d40b340242383a864bf75027e58c2c42842cb90164a9aa02d1bba9bb5b1c",
+  "prior_report_sha256": "35c657fcfd9cb7303aa8df9bc14527fbdd07c4a91a84d2be3aaa37f8ae9deca0"
+}

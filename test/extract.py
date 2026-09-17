@@ -13,6 +13,7 @@ Recomposing from those alone must reproduce the original frames.
 """
 import json
 import shutil
+import sys
 from pathlib import Path
 from typing import cast
 
@@ -152,7 +153,7 @@ def extents(tracks: list[list[Entry]], spots: NDArray[np.float64],
     return claimed
 
 
-def entries_from(tracks: list[list[Entry]], spots: NDArray[np.float64],
+def entries_from(frames: NDArray[np.uint16], tracks: list[list[Entry]], spots: NDArray[np.float64],
                  shape: tuple[int, int]) -> list[list[Entry]]:
     """Re-cut every layer with its full extent, so a state holds the whole figure, not the sliver
     of it that happened to move in that frame."""
@@ -244,9 +245,10 @@ def compose(plate: MatLike, spot: tuple[float, float], height: int, width: int,
 
 
 def main() -> None:
-    _, frames = read_shot(SHOT)
+    shot = Path(sys.argv[1]) if len(sys.argv) > 1 else SHOT
+    _, frames = read_shot(shot)
     height, width = frames.shape[1:3]
-    print(f'{SHOT.name}: {len(frames)} frames of {width} x {height}')
+    print(f'{shot.name}: {len(frames)} frames of {width} x {height}')
 
     spots = places_of(camera_path(frames))
     plate, _ = build_plate(frames, spots)
@@ -266,16 +268,17 @@ def main() -> None:
         share = np.mean([float(np.count_nonzero(m)) / m.size for m in claimed])
         print(f'    round {round_number + 1}: {len(tracks)} layers, claiming {share:.2%} of each frame')
 
-    if OUT.exists():
-        shutil.rmtree(OUT)          # stale layers from an earlier run would be read back as real
-    OUT.mkdir(parents=True, exist_ok=True)
-    cv2.imwrite(str(OUT / 'layer-0-plate.png'), (plate / 257).astype(np.uint8))
+    out = OUT.parent / f'layers-{shot.name}'
+    if out.exists():
+        shutil.rmtree(out)          # stale layers from an earlier run would be read back as real
+    out.mkdir(parents=True, exist_ok=True)
+    cv2.imwrite(str(out / 'layer-0-plate.png'), (plate / 257).astype(np.uint8))
 
     everything: list[dict[str, object]] = []
     per_frame: dict[int, list[tuple[MatLike, NDArray[np.bool_], int, int]]] = {}
-    for number, line in enumerate(entries_from(tracks, spots, (height, width))):
+    for number, line in enumerate(entries_from(frames, tracks, spots, (height, width))):
         states, placements = states_of(frames, line)
-        folder = OUT / f'layer-{number + 1}'
+        folder = out / f'layer-{number + 1}'
         folder.mkdir(parents=True, exist_ok=True)
         for state_number, (state, alpha) in enumerate(states):
             cv2.imwrite(str(folder / f'state-{state_number:03d}.png'),
@@ -288,11 +291,11 @@ def main() -> None:
         if number < 8:
             print(f'    layer {number + 1}: {len(states):3} states over {len(placements):3} frames '
                   f'({line[0][0]}-{line[-1][0]})')
-    scene = {'shot': SHOT.name, 'frames': len(frames), 'size': [width, height],
+    scene = {'shot': shot.name, 'frames': len(frames), 'size': [width, height],
              'plate': {'file': 'layer-0-plate.png',
                        'at': [[round(float(x), 2), round(float(y), 2)] for x, y in spots]},
              'layers': everything}
-    (OUT / 'layers.json').write_text(json.dumps(scene, indent=1))
+    (out / 'layers.json').write_text(json.dumps(scene, indent=1))
 
     print('  recomposing every frame from the layers alone')
     assert claimed is not None
@@ -300,11 +303,13 @@ def main() -> None:
     covered: list[float] = []
     hit: list[float] = []
     missed: list[float] = []
+    visible: list[float] = []
     for index in range(len(frames)):
         pieces = per_frame.get(index, [])
         picture = compose(plate, (spots[index][0], spots[index][1]), height, width, pieces)
         difference = np.abs(picture - frames[index].astype(np.float32)).max(axis=2) / 257
         scores.append(float(np.median(difference[EDGE:-EDGE, EDGE:-EDGE])))
+        visible.append(float((difference[EDGE:-EDGE, EDGE:-EDGE] > 30).mean()))
         painted = np.zeros((height, width), bool)
         for state, alpha, x, y in pieces:
             h, w = state.shape[:2]
@@ -318,8 +323,9 @@ def main() -> None:
             if (outside & ~painted).any():
                 missed.append(float(difference[outside & ~painted].mean()))
         if index in (0, len(frames) // 2, len(frames) - 1):
-            cv2.imwrite(str(OUT / f'recomposed-{index:05d}.png'), (picture / 257).astype(np.uint8))
+            cv2.imwrite(str(out / f'recomposed-{index:05d}.png'), (picture / 257).astype(np.uint8))
     print(f'  recomposed against the originals: typical pixel {np.median(scores):.2f} codes, worst {max(scores):.2f}')
+    print(f'  pixels off by more than 30 codes: {np.mean(visible):.3%} of the frame')
     print(f'  layers cover {np.mean(covered):.1%} of what is not the plate; '
           f'painted {np.mean(hit):.2f} codes off' + (f', unpainted {np.mean(missed):.2f}' if missed else ''))
 

@@ -32,6 +32,7 @@ SEARCH = 10           # pixels: how far a state may have moved between frames
 CHANGED = 2.0         # codes of 255: how far content may drift before it is a new state
 KEEP = 6              # how many recent states a frame is compared against before a new one
 ROUNDS = 3            # times to go back and forth between plate and layers
+RUNAWAY = 0.35        # share of a frame beyond which 'a layer' is really a failed separation
 EDGE = 40
 
 Patch = tuple[int, int, int, int, NDArray[np.bool_]]
@@ -262,11 +263,20 @@ def main() -> None:
     tracks: list[list[Entry]] = []
     for round_number in range(ROUNDS):
         strangers = strangers_of(frames, spots, plate, claimed)
-        tracks = merge(track(strangers, spots), spots)
-        claimed = extents(tracks, spots, (height, width))
+        fresh_tracks = merge(track(strangers, spots), spots)
+        fresh_claimed = extents(fresh_tracks, spots, (height, width))
+        share = float(np.mean([float(np.count_nonzero(m)) / m.size for m in fresh_claimed]))
+        print(f'    round {round_number + 1}: {len(fresh_tracks)} layers, claiming {share:.2%} of each frame')
+        if share > RUNAWAY:
+            # Layers covering most of the frame means the plate never explained this shot, so the
+            # split is running away rather than converging. Every frame would come back as its own
+            # state, which recomposes perfectly and separates nothing.
+            print(f'  the layers are swallowing the frame, so this shot does not separate against one plate')
+            if claimed is None:
+                raise SystemExit('  nothing usable to write')
+            break
+        tracks, claimed = fresh_tracks, fresh_claimed
         plate, _ = build_plate(frames, spots, masks=claimed)
-        share = np.mean([float(np.count_nonzero(m)) / m.size for m in claimed])
-        print(f'    round {round_number + 1}: {len(tracks)} layers, claiming {share:.2%} of each frame')
 
     out = OUT.parent / f'layers-{shot.name}'
     if out.exists():

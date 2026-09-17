@@ -166,8 +166,8 @@ The full-frame prototype exposed invalid color-transfer placeholders: when
 background B is unknown/zero, P=I-Q*B leaves the complete source pixel I, then
 adds another background below it. `--inferred-colors <source-00001.npz>` supplies
 an explicitly inferred foreground-color control from
-`probes/probe_foreground_color_control.py`. Install its optional dependencies
-with `./py -m pip install -r requirements-matting.txt`. The adapter replaces
+`probes/probe_foreground_color_control.py`. Its optional dependencies are the
+`matting` group in `pyproject.toml`, which `uv sync` installs. The adapter replaces
 only unknown soft-coverage offsets; opaque and previously supported colors,
 coverage, and known masks stay unchanged. Estimated background is never a plate.
 This removes sampled double brightness, not unresolved contours or missing RGB.
@@ -313,10 +313,10 @@ The older all-object and light experiments still use this constrained renderer.
 ## Run
 
 The existing `./py` wrapper uses the local Python environment. Dependencies are
-listed in `requirements.txt`; `PyMaxflow` accelerates graph cuts, with a slower
-SciPy fallback. This checkout was tested with Python 3.13. A virtual environment
-whose interpreter points at a mutable system profile can break after a Python
-upgrade; create it with `python3 -m venv --copies .venv` in the Nix shell.
+listed in `pyproject.toml` and locked in `uv.lock`; `PyMaxflow` accelerates graph
+cuts, with a slower SciPy fallback. The interpreter is uv's own CPython 3.13.12,
+pinned by `.python-version`, so a Nix Python upgrade or garbage collection cannot
+break the environment. Create or update it with `nix-shell --run 'uv sync'`.
 
 ```sh
 ./py tools/layered.py work/shots/market-pan work/layered/market --width 960
@@ -410,12 +410,12 @@ screen-held. It does not generate replacement RGB or know the drawing schedule.
 Prompts are selected automatically from signed motion evidence. Camera-carried
 characters are not meant to become screen-held just because they are characters.
 
-The tested dependency versions are in `requirements-semantic.txt`. The official
-SAM 2 checkout is under `work/models/sam2`, revision
-`2b90b9f5ceec907a1c18123530e92e794ad901a4`. CPU installation skips the optional
-CUDA extension with `SAM2_BUILD_CUDA=0`; use `--no-build-isolation` to retain the
-installed CPU PyTorch build. The optional dependencies are not needed for the
-classical renderer or its synthetic tests.
+The tested dependency versions are the `semantic` group in `pyproject.toml`. The
+official SAM 2 checkout is under `work/models/sam2`, revision
+`2b90b9f5ceec907a1c18123530e92e794ad901a4`, installed editable. `uv sync` builds it
+with `SAM2_BUILD_CUDA=0` against the locked CPU PyTorch, both configured under
+`[tool.uv]`. The optional dependencies are not needed for the classical renderer
+or its synthetic tests.
 
 ```sh
 ./py tools/layered.py work/shots/street-busy work/layered/street-semantic \

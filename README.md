@@ -36,6 +36,11 @@ The original plate pipeline below uses this restriction:
 Run anything with `./py <script>`. That is the project python: NixOS has no global `/usr/lib`, so
 the loader path pip wheels need is resolved once from `shell.nix` and cached.
 
+Dependencies are managed with [uv](https://docs.astral.sh/uv/). `pyproject.toml` lists them,
+`uv.lock` pins every package they pull in, and `.python-version` pins the interpreter.
+`nix-shell --run 'uv sync'` creates or updates `.venv` to match the lock exactly, and
+`uv add <package>` adds one. The SAM 2 group expects the checkout at `work/models/sam2`.
+
 ## How it works, in four claims
 
 **Per background plane the motion is pure translation.** Measured: affine and homography buy at

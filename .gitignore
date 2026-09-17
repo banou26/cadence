@@ -5,3 +5,5 @@ out/
 __pycache__/
 scratch/
 probes/out/
+.direnv/
+node_modules/

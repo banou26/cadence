@@ -1,0 +1,14 @@
+{
+  "name": "cadence",
+  "private": true,
+  "scripts": {
+    "play": "./py test/playground.py",
+    "watch": "watchexec -c -r -e py -w test -- ./py test/playground.py 40",
+    "test": "OPENBLAS_NUM_THREADS=1 ./py -m unittest discover -s eval -p 'test_*.py' -q",
+    "sync": "uv sync",
+    "typecheck": "basedpyright test"
+  },
+  "devDependencies": {
+    "basedpyright": "1.40.1"
+  }
+}

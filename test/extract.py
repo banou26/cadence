@@ -69,9 +69,13 @@ LASTS = 3             # frames a thing must appear in before it is a layer rathe
 PATCH = 400           # pixels: smaller pieces are noise, not a layer
 HOLD = 50             # changed pixels below which two frames hold the same drawing
 SEARCH = 10           # pixels a state may have moved between frames
-CHANGED = 4.0         # codes of 255: how far a state may drift before it is a new drawing
-KEEP = 8              # recent states a frame is offered before it starts one
-REUSE = 0.90          # how much of the drawing a state must be to stand in for it
+MARGIN = 4            # grown around a layer's box for the compare, so the rolled search has room
+COVER = 0.999         # share of that box the frame being compared to must see, or it cannot speak
+SHOWS = 30            # codes of 255 a pixel must be out by before it counts as visibly wrong
+WRONG = 1200          # pixels of the drawing a state may get visibly wrong and still stand in
+FULLEST = 0.999       # share of the run's fullest silhouette a member must hold to be its state
+TRIES = 5             # members of a run tried as its state
+ASKED = 8             # members a candidate state is asked about
 
 Entry = tuple[int, int, int, int, int, NDArray[np.bool_]]
 Print = tuple[int, int, NDArray[np.bool_]]   # a layer's footprint: plate corner, and what it covers
@@ -117,30 +121,39 @@ def gap_within(here: MatLike, there: MatLike, slack: int) -> MatLike:
 
 def changed_between(frames: NDArray[np.uint16], spots: NDArray[np.float64], target: int, other: int,
                     box: tuple[int, int, int, int], here: MatLike, allow_here: MatLike
-                    ) -> NDArray[np.bool_]:
-    """Where the same picture, seen from another frame and put back on this one, is not the same."""
+                    ) -> tuple[NDArray[np.bool_], NDArray[np.bool_]]:
+    """Where the same picture, seen from another frame and put back on this one, is not the same.
+
+    Also where that other frame can see this box at all. The two have to travel together: a pixel
+    the other frame never saw is reported as unchanged, and a caller that reads only the first half
+    counts the camera's own travel as evidence that nothing moved.
+    """
     x0, y0, x1, y1 = box
     dx, dy = spots[target] - spots[other]
     xs, ys = np.meshgrid(np.arange(x0, x1, dtype=np.float32) + np.float32(dx),
                          np.arange(y0, y1, dtype=np.float32) + np.float32(dy))
     there, whole = take(frames[other], xs, ys)
     allow = np.maximum(allow_here, tolerance_of(np.maximum(there, 0)))
-    return (gap_within(here, there, SLACK) > allow) & whole
+    return (gap_within(here, there, SLACK) > allow) & whole, whole
 
 
-def held_against(frames: NDArray[np.uint16], spots: NDArray[np.float64], index: int,
-                 box: tuple[int, int, int, int]) -> NDArray[np.bool_]:
-    """What this frame changed against the one before it, inside the figures' envelope.
+def against(frames: NDArray[np.uint16], spots: NDArray[np.float64], index: int, other: int,
+            box: tuple[int, int, int, int]) -> tuple[int, float]:
+    """Changed pixels in one box between two frames, and the share of that box the other one sees.
 
-    Marking nothing here is what says two frames hold the same drawing. On market-pan it marks
-    exactly nothing in 83 of 116 pairs and 437 to 3176 pixels in the rest, which is the shot being
-    animated on 3s and is the whole reason a state can belong to a drawing rather than to a frame.
+    The box is a layer's own rectangle rather than the whole envelope, so a second figure moving
+    elsewhere cannot end a this figure's hold. It is grown by MARGIN for the compare and cut back
+    after, because the rolled search in `gap_within` wraps at the edges of whatever it is given.
     """
-    if index == 0:
-        return np.zeros((box[3] - box[1], box[2] - box[0]), bool)
+    height, width = frames.shape[1:3]
     x0, y0, x1, y1 = box
-    here = frames[index][y0:y1, x0:x1].astype(np.float32)
-    return changed_between(frames, spots, index, index - 1, box, here, tolerance_of(here))
+    gx0, gy0 = max(0, x0 - MARGIN), max(0, y0 - MARGIN)
+    gx1, gy1 = min(width, x1 + MARGIN), min(height, y1 + MARGIN)
+    here = frames[index][gy0:gy1, gx0:gx1].astype(np.float32)
+    moved, whole = changed_between(frames, spots, index, other, (gx0, gy0, gx1, gy1), here,
+                                   tolerance_of(here))
+    inner = (slice(y0 - gy0, y1 - gy0), slice(x0 - gx0, x1 - gx0))
+    return int(moved[inner].sum()), float(whole[inner].mean())
 
 
 def nearest_verdict(regions: NDArray[np.int32], verdict: NDArray[np.bool_],
@@ -310,26 +323,155 @@ def per_frame(line: list[Entry], shape: tuple[int, int]) -> list[Entry]:
     return fresh
 
 
-def holds_of(entries: list[Entry], back: list[NDArray[np.bool_]],
-             boxes: list[tuple[int, int, int, int] | None]) -> list[list[int]]:
-    """Runs of frames holding the same drawing, from what changed inside this layer's own box."""
+def layer_box(entry: Entry, box: tuple[int, int, int, int] | None) -> tuple[int, int, int, int] | None:
+    """This layer's own rectangle in this frame, cut to the part of it inside the envelope."""
+    _, x, y, w, h = entry[:5]
+    if box is None:
+        return None
+    bx0, by0, bx1, by1 = box
+    sx, sy = max(x, bx0), max(y, by0)
+    ex, ey = min(x + w, bx1), min(y + h, by1)
+    return (sx, sy, ex, ey) if ex > sx and ey > sy else None
+
+
+def still_held(frames: NDArray[np.uint16], spots: NDArray[np.float64], index: int, other: int,
+               box: tuple[int, int, int, int]) -> bool:
+    """Does this frame still hold the drawing another frame holds, and can that frame tell?
+
+    The guard is the whole of it. `changed_between` reports a pixel the other frame never saw as
+    unchanged, so a comparison across a pan quietly turns the camera's own travel into agreement:
+    anchoring the hold test to a run's first frame without this merged frames 22 to 64 of
+    market-pan's layer 1 into a single drawing, 40.66 codes off its state. Where the other frame
+    cannot see the box, it has no verdict to give and the run ends instead.
+    """
+    changed, covered = against(frames, spots, index, other, box)
+    return covered >= COVER and changed < HOLD
+
+
+def in_order(entries: list[Entry], boxes: list[tuple[int, int, int, int] | None],
+             frames: NDArray[np.uint16], spots: NDArray[np.float64]) -> list[list[int]]:
+    """A first cut at the runs, walking the layer forward and measuring against the run's own start.
+
+    Against the frame before it instead, a change too small to trip the cut on any one pair adds up
+    without any bound over a long run.
+    """
     runs: list[list[int]] = []
     order = [entry[0] for entry in entries]
+    anchor = 0
     for position, entry in enumerate(entries):
-        index, x, y, w, h = entry[:5]
-        box = boxes[index]
-        held = False
-        if position and order[position - 1] == index - 1 and box is not None:
-            bx0, by0, bx1, by1 = box
-            sx, sy = max(x, bx0), max(y, by0)
-            ex, ey = min(x + w, bx1), min(y + h, by1)
-            if ex > sx and ey > sy:
-                held = int(back[index][sy - by0:ey - by0, sx - bx0:ex - bx0].sum()) < HOLD
+        index = entry[0]
+        here = layer_box(entry, boxes[index])
+        held = (position > 0 and order[position - 1] == index - 1 and here is not None
+                and still_held(frames, spots, index, anchor, here))
         if held:
             runs[-1].append(index)
         else:
             runs.append([index])
+            anchor = index
     return runs
+
+
+def gets_wrong(frames: NDArray[np.uint16], state: MatLike, alpha: NDArray[np.bool_],
+               entry: Entry) -> int | None:
+    """How much of a frame's drawing one state gets visibly wrong, placed as well as it can be.
+
+    None where it cannot be placed in this frame whole, which is not a large number of wrong pixels
+    but an absence of an answer: a small layer has fewer pixels than the budget in the first place,
+    so an unplaceable state would otherwise read as a clean fit.
+
+    This is the only measure that sees what the shot pays for a run. `changed_between` cannot: its
+    allowance grows with local steepness, which is everywhere on a figure made of ink lines, and its
+    rolled search matches a line to its own neighbour, so a drawing displaced by a pixel reads as
+    identical. Measured on market-pan frames 110 to 116, where the camera has stopped so no phase
+    can be blamed: zero changed pixels against frame 107, and 1582 to 1626 pixels of the state more
+    than 30 codes wrong.
+    """
+    index, x, y = entry[0], entry[1], entry[2]
+    height, width = frames.shape[1:3]
+    h, w = state.shape[:2]
+    px, py, _ = fit(frames[index], state, alpha, x, y)
+    if px < 0 or py < 0 or px + w > width or py + h > height:
+        return None
+    piece = frames[index][py:py + h, px:px + w].astype(np.float32)
+    gap = np.abs(piece - state.astype(np.float32)).max(axis=2) / 257
+    return int((gap > SHOWS)[alpha].sum())
+
+
+def fits(wrong: int | None) -> bool:
+    """Whether a state may stand in for a frame: placeable at all, and wrong in few enough pixels."""
+    return wrong is not None and wrong <= WRONG
+
+
+def home_of(run: list[int], at: dict[int, Entry], frames: NDArray[np.uint16]) -> int:
+    """The member of a run to cut its one state from.
+
+    It has to show the whole drawing, so only the members holding the fullest silhouette are
+    candidates: a run that starts with a figure entering pools a shape no early frame holds, and a
+    state cut from one of those is a sliver stretched over the whole run.
+
+    Which of those candidates is then measured rather than assumed. The largest member can be the
+    one the rest of the run has already moved on from, and then every other member pays for it.
+    Measured on market-pan over every run of three or more: cutting from the largest member leaves
+    10766 pixels of the shot visibly wrong, cutting from the best member 5713, for the same states.
+    """
+    areas = {index: int(at[index][5].sum()) for index in run}
+    top = max(areas.values())
+    full = [index for index in run if areas[index] >= FULLEST * top]
+    if len(run) < 3 or len(full) < 2:
+        return max(run, key=lambda index: areas[index])
+    ask = [run[int(k)] for k in np.linspace(0, len(run) - 1, min(len(run), ASKED)).round()]
+    try_out = [full[int(k)] for k in np.linspace(0, len(full) - 1, min(len(full), TRIES)).round()]
+    scores: dict[int, int] = {}
+    for home in dict.fromkeys(try_out):
+        _, hx, hy, hw, hh, mask = at[home]
+        state = frames[home][hy:hy + hh, hx:hx + hw]
+        charge = [gets_wrong(frames, state, mask, at[index]) for index in ask if index != home]
+        scores[home] = sum(int(mask.sum()) if wrong is None else wrong for wrong in charge)
+    return min(scores, key=lambda index: (scores[index], index))
+
+
+def against_its_state(run: list[int], entries: list[Entry], spots: NDArray[np.float64],
+                      frames: NDArray[np.uint16]) -> list[list[int]]:
+    """Cut a run back to the frames the one picture standing in for them actually fits.
+
+    Which picture that is cannot be known until the run is, so it is asked afterwards, exactly as
+    `states_of` will ask it: pool the run, cut the state from the member `home_of` picks, and place
+    it in every member. The run is grown out from that member in both
+    directions for as long as the state still fits, and whatever falls off either end is put
+    through the same question, so a run that held three drawings comes back as three.
+    """
+    shape = cast(tuple[int, int], frames.shape[1:3])
+    at = {entry[0]: entry for entry in union_over_hold(entries, [run], spots, shape)}
+    home = home_of(run, at, frames)
+    _, hx, hy, hw, hh, mask = at[home]
+    state = frames[home][hy:hy + hh, hx:hx + hw]
+    seat = run.index(home)
+    low, high = seat, seat
+    while low > 0 and fits(gets_wrong(frames, state, mask, at[run[low - 1]])):
+        low -= 1
+    while high + 1 < len(run) and fits(gets_wrong(frames, state, mask, at[run[high + 1]])):
+        high += 1
+    parts = [] if low == 0 else against_its_state(run[:low], entries, spots, frames)
+    parts.append(run[low:high + 1])
+    if high + 1 < len(run):
+        parts.extend(against_its_state(run[high + 1:], entries, spots, frames))
+    return parts
+
+
+def holds_of(entries: list[Entry], boxes: list[tuple[int, int, int, int] | None],
+             frames: NDArray[np.uint16], spots: NDArray[np.float64]) -> list[list[int]]:
+    """Runs of frames holding the same drawing, measured against the drawing, not the frame before.
+
+    Against the frame before it, a change too small to trip the cut on any one pair adds up without
+    any bound over a long run, and the run keeps growing while the drawing walks away from the state
+    standing in for it. Measured on market-pan: the hooded figure's frames 88 and 91 show zero
+    changed pixels against their predecessor, still zero with SLACK dropped to 0, and 7290 and 7216
+    against frame 80 where their run began, where recomposition is 27 and 33 codes off.
+    """
+    fresh: list[list[int]] = []
+    for run in in_order(entries, boxes, frames, spots):
+        fresh.extend([run] if len(run) == 1 else against_its_state(run, entries, spots, frames))
+    return fresh
 
 
 def union_over_hold(entries: list[Entry], runs: list[list[int]], spots: NDArray[np.float64],
@@ -395,60 +537,65 @@ def fit(frame: MatLike, state: MatLike, alpha: NDArray[np.bool_], x: int, y: int
     return px, py, float(np.abs(piece - state.astype(np.float32))[alpha].mean() / 257)
 
 
-def shapes_agree(here: NDArray[np.bool_], x: int, y: int,
-                 there: NDArray[np.bool_], px: int, py: int) -> float:
-    """How much two placed silhouettes are the same shape.
-
-    Colour alone cannot say a state fits: a thin strip of a robe sits on any part of that robe
-    within a code or two, so a sliver cut when a figure was half off screen will stand in for the
-    whole figure and most of the drawing is then never painted at all.
-    """
-    x0, y0 = min(x, px), min(y, py)
-    x1 = max(x + here.shape[1], px + there.shape[1])
-    y1 = max(y + here.shape[0], py + there.shape[0])
-    a = np.zeros((y1 - y0, x1 - x0), bool)
-    b = np.zeros_like(a)
-    a[y - y0:y - y0 + here.shape[0], x - x0:x - x0 + here.shape[1]] = here
-    b[py - y0:py - y0 + there.shape[0], px - x0:px - x0 + there.shape[1]] = there
-    union = int((a | b).sum())
-    return float((a & b).sum()) / max(union, 1)
-
-
 def states_of(frames: NDArray[np.uint16], entries: list[Entry], runs: list[list[int]]
               ) -> tuple[list[tuple[MatLike, NDArray[np.uint8]]], list[dict[str, float | int]]]:
-    """Split one layer into the drawings it holds, and place every frame against them.
+    """One state per held drawing: a run is one picture, placed in every frame it is held for.
 
-    A run of frames holding the same drawing is offered that drawing first, so a state belongs to
-    the drawing rather than to the frame it was first cut from. A frame that will not sit on any
-    recent state starts a new one.
+    Cutting per frame and deduplicating afterwards cannot work, because the residual that would
+    have to decide it is the shot's own sub-pixel resampling noise. Measured on market-pan: the
+    small animal is one run of 95 frames whose pooled silhouettes match at an overlap of 1.000, and
+    it still fits itself at 3 to 6 codes frame to frame against a 4 code cut, so 18 states were
+    written for one drawing. The run is the evidence, not the residual.
+
+    The picture is cut from the member `home_of` picks, which is the same member the hold test
+    measured the run against, so what is written is what was tested.
+
+    A frame that cannot take that state within its own borders keeps its own cut. That is the last
+    guard rather than the usual path now: the hold test refuses a frame the state cannot be placed
+    in, so such a frame is already a run of its own and on market-pan this fallback never fires.
     """
-    owner = {index: number for number, run in enumerate(runs) for index in run}
+    at = {entry[0]: entry for entry in entries}
+    height, width = frames.shape[1:3]
     states: list[tuple[MatLike, NDArray[np.uint8]]] = []
-    from_run: dict[int, int] = {}
     placements: list[dict[str, float | int]] = []
-    for index, x, y, w, h, mask in entries:
-        frame = frames[index]
-        offers = list(range(max(0, len(states) - KEEP), len(states)))
-        run = owner[index]
-        if run in from_run and from_run[run] not in offers:
-            offers.append(from_run[run])
-        best: tuple[float, int, int, int] | None = None
-        for number in sorted(set(offers)):
-            alpha = states[number][1].astype(bool)
-            px, py, residual = fit(frame, states[number][0], alpha, x, y)
-            if shapes_agree(mask, x, y, alpha, px, py) < REUSE:
-                continue
-            if best is None or residual < best[0]:
-                best = (residual, number, px, py)
-        if best is not None and best[0] <= CHANGED:
-            residual, number, px, py = best
-            placements.append({'frame': index, 'state': number, 'x': px, 'y': py,
-                               'error': round(residual, 3)})
+    for run in runs:
+        members = [index for index in run if index in at]
+        if not members:
             continue
-        states.append((frame[y:y + h, x:x + w].copy(), mask.astype(np.uint8)))
-        from_run[run] = len(states) - 1
-        placements.append({'frame': index, 'state': len(states) - 1, 'x': x, 'y': y, 'error': 0.0})
+        home = home_of(members, at, frames)
+        _, x, y, w, h, mask = at[home]
+        number = len(states)
+        states.append((frames[home][y:y + h, x:x + w].copy(), mask.astype(np.uint8)))
+        for index in members:
+            _, ox, oy, ow, oh, own = at[index]
+            px, py, residual = fit(frames[index], states[number][0], mask, ox, oy)
+            if 0 <= px and 0 <= py and px + w <= width and py + h <= height:
+                placements.append({'frame': index, 'state': number, 'x': px, 'y': py,
+                                   'error': round(residual, 3)})
+                continue
+            states.append((frames[index][oy:oy + oh, ox:ox + ow].copy(), own.astype(np.uint8)))
+            placements.append({'frame': index, 'state': len(states) - 1, 'x': ox, 'y': oy,
+                               'error': 0.0})
     return states, placements
+
+
+def layers_from(frames: NDArray[np.uint16], spots: NDArray[np.float64],
+                marks: list[NDArray[np.bool_]],
+                boxes: list[tuple[int, int, int, int] | None]
+                ) -> list[tuple[list[Entry], list[list[int]]]]:
+    """Every layer of the shot, as the frames it holds and the runs those frames fall into."""
+    height, width = frames.shape[1:3]
+    layers: list[tuple[list[Entry], list[list[int]]]] = []
+    for line in layers_of(marks, spots):
+        entries = per_frame(line, (height, width))
+        if len(entries) < LASTS:
+            continue
+        runs = holds_of(entries, boxes, frames, spots)
+        layers.append((union_over_hold(entries, runs, spots, (height, width)), runs))
+        lengths = sorted((len(r) for r in runs), reverse=True)
+        print(f'  layer {len(layers)}: {len(entries)} frames in {len(runs)} held drawings, '
+              f'run lengths {lengths}', flush=True)
+    return layers
 
 
 def write_out(out: Path, shot: Path, frames: NDArray[np.uint16], spots: NDArray[np.float64],
@@ -511,8 +658,6 @@ def main() -> None:
         here = view_of(contested.astype(np.float32) * 255.0, spots[index][0], spots[index][1],
                        height, width) > 127
         boxes.append(boxes_of(here, PAD, (height, width)))
-    held = [np.zeros((1, 1), bool) if box is None else held_against(frames, spots, index, box)
-            for index, box in enumerate(boxes)]
 
     # Where the plate may be believed. Outside the envelope, everywhere. Inside it, only where the
     # frames disagree with it often enough, which is what says the plate holds the ground and
@@ -548,15 +693,7 @@ def main() -> None:
         print(f'    plate relearned behind the figures: {int(keep.sum())} pixels {REVEALS} or more '
               f'frames show clear, {int((contested & (filled == 0)).sum())} none ever does', flush=True)
 
-    layers: list[tuple[list[Entry], list[list[int]]]] = []
-    for line in layers_of(marks, spots):
-        entries = per_frame(line, (height, width))
-        if len(entries) < LASTS:
-            continue
-        runs = holds_of(entries, held, boxes)
-        layers.append((union_over_hold(entries, runs, spots, (height, width)), runs))
-        print(f'  layer {len(layers)}: {len(entries)} frames in {len(runs)} held drawings')
-    write_out(out, shot, frames, spots, plate, layers)
+    write_out(out, shot, frames, spots, plate, layers_from(frames, spots, marks, boxes))
     print(f'  wrote {out}', flush=True)
 
 

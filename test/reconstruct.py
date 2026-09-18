@@ -113,6 +113,30 @@ def places_of(path: NDArray[np.float64]) -> NDArray[np.float64]:
     return spots - spots.min(axis=0)
 
 
+def sample_map(spot: NDArray[np.float64], x0: int, x1: int, y0: int,
+               y1: int) -> tuple[MatLike, MatLike]:
+    """Where a plate window reads from in a frame sitting at `spot`."""
+    xs, ys = np.meshgrid(np.arange(x0, x1, dtype=np.float32), np.arange(y0, y1, dtype=np.float32))
+    return xs - np.float32(spot[0]), ys - np.float32(spot[1])
+
+
+def take(frame: MatLike, mx: MatLike, my: MatLike,
+         keep: MatLike | None = None) -> tuple[MatLike, NDArray[np.bool_]]:
+    """One frame resampled onto a plate window, and where that sample is a whole one.
+
+    Whether a sample exists is decided by remapping a field of ones the same way, not by testing
+    the sampled colour. cv2.remap interpolates the outermost column against the border, so a frame
+    edge arrives darkened but still positive and is then believed. Measured on market-pan: one
+    marked column per frame in the agreement counts, and 2,422 plate pixels more than 10 codes
+    wrong in the left 1024 columns, worst 172.7, where too few frames overlap to outvote it.
+    """
+    ones = np.ones(frame.shape[:2], np.float32) if keep is None else keep
+    cover = cv2.remap(ones, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0.0)
+    piece = cv2.remap(frame.astype(np.float32), mx, my, cv2.INTER_LINEAR,
+                      borderMode=cv2.BORDER_CONSTANT, borderValue=0.0)
+    return piece, cover > 0.999
+
+
 def build_plate(frames: NDArray[np.uint16], spots: NDArray[np.float64],
                 masks: list[NDArray[np.bool_]] | None = None) -> tuple[MatLike, NDArray[np.int32]]:
     """The picture the whole shot agrees on, at sub-pixel placement, keeping real samples.
@@ -122,7 +146,8 @@ def build_plate(frames: NDArray[np.uint16], spots: NDArray[np.float64],
     frames exactly where the artwork is sharpest.
     """
     height, width = frames.shape[1:3]
-    canvas = int(np.ceil(spots[:, 0].max())) + width + 1, int(np.ceil(spots[:, 1].max())) + height + 1
+    canvas = (int(np.ceil(spots[:, 0].max())) + width + 1,
+              int(np.ceil(spots[:, 1].max())) + height + 1)
     plate = np.zeros((canvas[1], canvas[0], 3), np.uint16)
     seen = np.zeros((canvas[1], canvas[0]), np.int32)
     for start in range(0, canvas[0], BAND):
@@ -131,20 +156,20 @@ def build_plate(frames: NDArray[np.uint16], spots: NDArray[np.float64],
         if not members:
             continue
         stack = np.full((len(members), canvas[1], stop - start, 3), np.nan, np.float32)
-        xs, ys = np.meshgrid(np.arange(start, stop, dtype=np.float32), np.arange(canvas[1], dtype=np.float32))
         for slot, index in enumerate(members):
-            x, y = spots[index]
-            frame = frames[index].astype(np.float32)
+            mx, my = sample_map(spots[index], start, stop, 0, canvas[1])
+            hold = None
             if masks is not None:
-                frame = np.where(masks[index][..., None], np.float32(-1.0), frame)
-            piece = cv2.remap(frame, xs - np.float32(x), ys - np.float32(y), cv2.INTER_LINEAR,
-                              borderMode=cv2.BORDER_CONSTANT, borderValue=(-1.0, -1.0, -1.0))
-            stack[slot] = np.where(piece[..., :1] < 0, np.nan, piece)
+                hold = np.ones((height, width), np.float32)
+                hold[masks[index]] = 0.0
+            piece, whole = take(frames[index], mx, my, hold)
+            stack[slot] = np.where(whole[..., None], piece, np.nan)
         with np.errstate(all='ignore'):
             middle = np.nanmedian(stack, axis=0)
             distance = np.where(np.isnan(stack[..., 0]), np.inf, np.abs(stack - middle).sum(axis=3))
             choice = np.argmin(distance, axis=0)[..., None]
-            plate[:, start:stop] = np.nan_to_num(np.take_along_axis(stack, choice[None], axis=0)[0]).astype(np.uint16)
+            plate[:, start:stop] = np.nan_to_num(
+                np.take_along_axis(stack, choice[None], axis=0)[0]).astype(np.uint16)
         seen[:, start:stop] = np.count_nonzero(~np.isnan(stack[:, :, :, 0]), axis=0)
     return plate, seen
 

@@ -191,8 +191,8 @@ def cleaned(mark: NDArray[np.bool_], here: NDArray[np.bool_]) -> NDArray[np.bool
     return keep & here
 
 
-def split_frame(frame: MatLike, window: MatLike, here: NDArray[np.bool_],
-                trusted: NDArray[np.bool_]) -> tuple[NDArray[np.bool_], NDArray[np.bool_]]:
+def split_frame(frame: MatLike, window: MatLike, here: NDArray[np.bool_], trusted: NDArray[np.bool_]
+                ) -> tuple[NDArray[np.bool_], NDArray[np.bool_], NDArray[np.bool_]]:
     """The drawing in one frame: which flat colour regions of the contested area are not background.
 
     Matching the plate only means background where the plate can be believed. Inside the figures'
@@ -224,13 +224,13 @@ def split_frame(frame: MatLike, window: MatLike, here: NDArray[np.bool_],
     drawing[0] = False                        # component 0 is the ink line network, never a verdict
     mark = nearest_verdict(regions, drawing, lines) & here
     mark |= lines & here & ~matches           # an ink line the plate cannot explain is the drawing
-    return cleaned(mark, here), matches
+    return cleaned(mark, here), matches, mark
 
 
 def split_shot(frames: NDArray[np.uint16], spots: NDArray[np.float64], plate: MatLike,
                contested: NDArray[np.bool_], trusted: NDArray[np.bool_],
                boxes: list[tuple[int, int, int, int] | None], recovered: NDArray[np.bool_]
-               ) -> tuple[list[NDArray[np.bool_]], float]:
+               ) -> tuple[list[NDArray[np.bool_]], list[NDArray[np.bool_]], float]:
     """Every frame's drawing, and the share of the painted area that is provably background.
 
     That share does not read the reference. It is a marked pixel sitting on a plate pixel some frame
@@ -239,21 +239,24 @@ def split_shot(frames: NDArray[np.uint16], spots: NDArray[np.float64], plate: Ma
     """
     height, width = frames.shape[1:3]
     marks: list[NDArray[np.bool_]] = []
+    seen_by: list[NDArray[np.bool_]] = []
     painted = drift = 0
     for index in range(len(frames)):
         if boxes[index] is None:
             marks.append(np.zeros((height, width), bool))
+            seen_by.append(np.zeros((height, width), bool))
             continue
         at = (spots[index][0], spots[index][1])
         window = view_of(plate, at[0], at[1], height, width)
         here = view_of(contested.astype(np.float32) * 255.0, at[0], at[1], height, width) > 127
         near = view_of(trusted.astype(np.float32) * 255.0, at[0], at[1], height, width) > 127
-        mark, matches = split_frame(frames[index], window, here, near)
+        mark, matches, raw = split_frame(frames[index], window, here, near)
         marks.append(mark)
+        seen_by.append(raw)
         back = view_of(recovered.astype(np.float32) * 255.0, at[0], at[1], height, width) > 127
         painted += int(mark.sum())
         drift += int((mark & back & matches).sum())
-    return marks, drift / max(painted, 1)
+    return marks, seen_by, drift / max(painted, 1)
 
 
 def patches_of(mask: NDArray[np.bool_]) -> list[tuple[int, int, int, int, NDArray[np.bool_]]]:
@@ -688,7 +691,7 @@ def main() -> None:
     marks: list[NDArray[np.bool_]] = []
     recovered = np.zeros_like(contested)
     for round_number in range(ROUNDS):
-        marks, drift = split_shot(frames, spots, plate, contested, trusted, boxes, recovered)
+        marks, seen_by, drift = split_shot(frames, spots, plate, contested, trusted, boxes, recovered)
         area = float(np.mean([m.mean() for m in marks]))
         print(f'    split {round_number + 1}: {area:.3%} of each frame, of which {drift:.2%} is '
               f'background some frame has shown', flush=True)
@@ -697,7 +700,14 @@ def main() -> None:
         # Relearn the plate behind the figures, but only where enough frames agree there is nothing
         # over it. Taking a pixel back on the word of one frame is how a plate grows a hole the
         # layers then have to paint, and that hole is what put a covered wagon into a layer.
-        rim = [cv2.dilate(m.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool) for m in marks]
+        # A frame shows a plate pixel clear when its own region VERDICT leaves it clear, not when
+        # the finished layer mask does. The mask is closed and its holes filled so a cutout comes
+        # out whole, and that cleanup is exactly what spans the gap between two clusters of figures,
+        # so counting witnesses against it hides the ground between them from the relearn for the
+        # whole shot. Measured on market-pan: 54,309 plate pixels relearned against the mask,
+        # 72,562 against the verdict, and the pixels no frame ever shows clear fall from 77,711 to
+        # 52,992, which is the wagon's rear wheel, the cart rails and the shaft coming back.
+        rim = [cv2.dilate(m.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool) for m in seen_by]
         patch, filled = build_plate(frames, spots, masks=rim, columns=band, shape=plate.shape[:2])
         keep = contested & (filled >= REVEALS)
         plate = plate.copy()

@@ -26,11 +26,12 @@ WHEN THE PLATE IS NOT A BACKGROUND, NONE OF THIS MEANS ANYTHING. If the frames d
 plate over a quarter of it, a single translating plate cannot hold this shot and the run stops
 rather than writing a layer that covers most of the frame.
 
-Measured on market-pan against the version this replaces, by test/score.py: the layers paint 4.96%
-of a frame rather than 8.54%, the background they carry falls from 2.431% of a frame to 0.108%, the
-old positions they carry from 0.991% to 0.338% against a ceiling of 1.028%, and the plate keeps 0
-pixels no frame could fill rather than 154,040. Four of the six distinct shots in work/shots stop at
-the refusal above, between 72% and 83% contested.
+Measured on market-pan against the version this replaces, both scored by test/score.py against the
+same reference: the layers paint 4.94% of a frame rather than 8.54%, the scenery they carry falls
+from 2.373% of a frame to 0.098%, the old positions they carry from 1.018% to 0.340% against a
+ceiling of 1.058%, the plate keeps 0 pixels no frame could fill rather than 154,040, and the whole
+shot comes out as 75 drawings rather than 113 states of which 74 were used once. Four of the six
+distinct shots in work/shots stop at the refusal above, between 72% and 83% contested.
 
     ./py test/extract.py <shot>
 """

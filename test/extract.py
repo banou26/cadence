@@ -26,6 +26,19 @@ WHEN THE PLATE IS NOT A BACKGROUND, NONE OF THIS MEANS ANYTHING. If the frames d
 plate over a quarter of it, a single translating plate cannot hold this shot and the run stops
 rather than writing a layer that covers most of the frame.
 
+WHAT IS STILL IN A LAYER THAT SHOULD NOT BE, and why no rule here removes it. Layer 1 carries the
+covered wagon the group stands in front of, as a bridge across the gap between the left cluster and
+the right pair. Four attacks were measured and all four dropped, because each cut a character's face
+before it cleared the wagon: repairing the plate behind the figures, a steadiness test at flat region
+granularity, the layer's own motion, and occlusion. One fact about this shot explains all four. The
+group walks at the camera's own speed and never steps off the cart, so 77,711 plate pixels, 49% of
+the envelope, are shown clear by NO frame at any setting, and the wagon's canvas is in that set: no
+attempt moved more than 4% of it. Everything the frames can be asked about the wagon is also true of
+the hooded figure, who stands in an archway and never steps aside either, so she reads as a fixture
+by every statistic available. And the transform half of the rule has nothing to measure here: every
+layer is static on the plate, 7.1, 3.5 and 14.3 pixels of travel against the camera's 1762, and the
+wagon's own measured motion, 0.134 px, is below plain background's 0.142.
+
 Measured on market-pan against the version this replaces, both scored by test/score.py against the
 same reference: the layers paint 4.94% of a frame rather than 8.54%, the scenery they carry falls
 from 2.373% of a frame to 0.098%, the old positions they carry from 1.018% to 0.340% against a

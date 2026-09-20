@@ -2,13 +2,37 @@
   "name": "cadence",
   "private": true,
   "scripts": {
-    "play": "./py test/playground.py",
-    "watch": "watchexec -c -r -e py -w test -- ./py test/playground.py 40",
-    "test": "OPENBLAS_NUM_THREADS=1 ./py -m unittest discover -s eval -p 'test_*.py' -q",
+    "play": "tsx test/playground.ts",
+    "watch": "watchexec -c -r -e ts -w test -- npx tsx test/playground.ts",
+    "test": "npm run typecheck:wasm && npm run test:wasm",
     "sync": "uv sync",
-    "typecheck": "basedpyright test"
+    "typecheck": "tsc --noEmit",
+    "test:wasm": "tsx --test test/*.test.ts",
+    "typecheck:wasm": "tsc --noEmit",
+    "play:python": "./py test/playground.py",
+    "test:python": "OPENBLAS_NUM_THREADS=1 ./py -m unittest discover -s eval -p 'test_*.py' -q",
+    "typecheck:python": "basedpyright test",
+    "extract": "tsx test/extract.ts",
+    "score": "tsx test/score.ts",
+    "sheets": "tsx test/sheets.ts",
+    "compare": "tsx test/compare_layers.ts",
+    "support": "tsx test/support_diagnostic.ts",
+    "planes": "tsx test/planes.ts",
+    "reconstruct": "tsx test/reconstruct.ts",
+    "benchmark:wasm": "tsx test/extraction_benchmark.ts",
+    "verify:python": "OPENBLAS_NUM_THREADS=1 ./py test/verify_extraction.py",
+    "test:python-native": "OPENBLAS_NUM_THREADS=1 ./py -m unittest discover -s test -p 'test_*.py' -q",
+    "fixtures:python": "OPENBLAS_NUM_THREADS=1 ./py test/wasm_reference.py test/fixtures/wasm-reference"
   },
   "devDependencies": {
-    "basedpyright": "1.40.1"
-  }
+    "@types/node": "^24.13.6",
+    "basedpyright": "1.40.1",
+    "tsx": "^4.23.15",
+    "typescript": "^5.9.3"
+  },
+  "dependencies": {
+    "@banou/opencv": "file:../opencv-js",
+    "fflate": "^0.8.3"
+  },
+  "type": "module"
 }

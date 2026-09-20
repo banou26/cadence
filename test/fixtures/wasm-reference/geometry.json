@@ -1,0 +1,27 @@
+{
+  "placements": [
+    {
+      "frame": 0,
+      "state": 0,
+      "x": 50,
+      "y": 40,
+      "error": 0.0
+    },
+    {
+      "frame": 1,
+      "state": 0,
+      "x": 52,
+      "y": 40,
+      "error": 0.0
+    },
+    {
+      "frame": 2,
+      "state": 0,
+      "x": 54,
+      "y": 40,
+      "error": 0.0
+    }
+  ],
+  "home": 2,
+  "rounds": 1
+}

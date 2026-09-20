@@ -8,6 +8,10 @@ Current research checkpoint and resume instructions: [HANDOFF.md](HANDOFF.md).
 The active whole-shot architecture is described in [DECOMPOSITION.md](DECOMPOSITION.md).
 It is not yet an artifact-free general-anime solution.
 
+The core `test/` workflow also runs in TypeScript using OpenCV 5 WebAssembly.
+See [the migration report](test/TYPESCRIPT.md) for commands, measured Python
+differences, performance and the remaining Python research modules.
+
 The new native experiment is documented in [NATIVE.md](NATIVE.md). Run
 `./py tools/layered.py <shot-dir> <out-dir>` for the independent source-anchored
 renderer, or `./py eval/bench_layered.py` for tests with known intermediate frames.

@@ -257,8 +257,11 @@ def zero_noise_contract(spec, calibration):
         and calibration.get('pooled_sigma') == 0 and covariance.shape == (3, 3) and np.all(covariance == 0))
 
 
-def run_case(spec, out, cache, upstream, legacy, baseline, profile_recovery=False):
+def run_case(spec, out, cache, upstream, legacy, baseline, profile_recovery=False,
+             profile_context_design=None):
     from cadence.contextual_composite import fit_contextual_composite
+    if profile_context_design is not None and not profile_recovery:
+        raise ValueError('profile context study requires profile recovery')
     cv2.setNumThreads(2)
     directory = Path(out)/'cases'/spec['key']
     directory.mkdir(parents=True)
@@ -305,6 +308,16 @@ def run_case(spec, out, cache, upstream, legacy, baseline, profile_recovery=Fals
         progress(dict(stage='profile_recovery_frozen', reports=metadata['reports']))
     stream.verify()
     imported = merge_bindings(current_files, old_files)
+    if profile_context_design is not None:
+        from probes.regression_context_stage import archive_context_stage
+        context_input = dict(spec, files=files, imported_files=imported,
+            source_hashes=current['source_hashes'], outside_known=current['outside_known'],
+            local_shape=list(case.local_shape), screen_shape=list(case.screen_shape),
+            upstream_cache=dict(current=str(current_path)), **optional)
+        files, metadata, imported = archive_context_stage(directory, context_input,
+            profile_context_design, source_factory=lambda: stream())
+        optional['profile_context'] = metadata
+        progress(dict(stage='profile_context_filter_frozen', reports=metadata['reports']))
     check_files(imported)
     atomic_json(directory/'fit-frozen.json', dict(spec, status='frozen_before_any_target_scoring',
         source_hashes=current['source_hashes'], files=files, outside_known=current['outside_known'],
@@ -314,7 +327,9 @@ def run_case(spec, out, cache, upstream, legacy, baseline, profile_recovery=Fals
         all49_fit_inputs=True, heldout_source_ids=[], target_artwork_access_by_fitter=False,
         supplied_context='clean background, front visibility, finite canvas, art IDs and integer geometry',
         baseline_semantics='permanent upstream RGBA baseline; no contextual overlay',
-        current_semantics=('current upstream RGBA plus optional stored-profile recovery and exact-clean contextual composite support'
+        current_semantics=('current upstream RGBA plus source-context-filtered stored-profile recovery and exact-clean contextual composite support'
+            if profile_context_design is not None else
+            'current upstream RGBA plus optional stored-profile recovery and exact-clean contextual composite support'
             if profile_recovery else 'current upstream RGBA plus exact-clean contextual composite support'),
         upstream_cache=dict(current=str(current_path), baseline=str(baseline_path),
             fingerprint=current['fingerprint'], origin=current['origin']), **optional))
@@ -325,6 +340,14 @@ def run_case(spec, out, cache, upstream, legacy, baseline, profile_recovery=Fals
 
 def run(args):
     out, cache, baseline_path = args.out.resolve(), args.cache.resolve(), args.baseline.resolve()
+    profile_recovery = bool(getattr(args, 'profile_recovery', False))
+    context_path = getattr(args, 'profile_context_study', None)
+    if context_path is not None and not profile_recovery:
+        raise ValueError('--profile-context-study requires --profile-recovery')
+    profile_context_design = None
+    if context_path is not None:
+        from probes.regression_context_stage import study_design
+        profile_context_design = study_design(context_path)
     if out.exists():
         raise FileExistsError('every candidate run requires a fresh output directory')
     if args.workers not in (1, 2, 3):
@@ -344,10 +367,11 @@ def run(args):
     upstream = {name: producers[name] for name in UPSTREAM_PRODUCERS}
     baseline_hash = sha(baseline_path) if baseline is not None else None
     optional_design = {}
-    profile_recovery = bool(getattr(args, 'profile_recovery', False))
     if profile_recovery:
         from probes.regression_profile_stage import POLICY
         optional_design['profile_recovery'] = dict(enabled=True, policy=POLICY)
+    if profile_context_design is not None:
+        optional_design['profile_context'] = profile_context_design
     atomic_json(out/'suite-design.json', dict(cases=planned, scene_declarations=SCENE_SPECS,
         corpus=corpus, corpus_sha256=corpus_hash, producers=producers, settings=SETTINGS,
         pipeline_settings=PIPELINE_SETTINGS, null_settings=NULL_SETTINGS,
@@ -360,7 +384,8 @@ def run(args):
     complete, baseline_cases = {}, {}
     with ProcessPoolExecutor(max_workers=args.workers, mp_context=multiprocessing.get_context('spawn')) as pool:
         futures = [pool.submit(run_case, spec, out, cache, upstream, args.import_v15,
-            None if baseline is None else baseline['cases'][spec['key']], profile_recovery) for spec in planned]
+            None if baseline is None else baseline['cases'][spec['key']], profile_recovery,
+            profile_context_design) for spec in planned]
         try:
             for future in as_completed(futures):
                 key, record, base_record = future.result()
@@ -410,4 +435,6 @@ if __name__ == '__main__':
     parser.add_argument('--fit-only', action='store_true', help='prepare all cases without quality evaluation')
     parser.add_argument('--profile-recovery', action='store_true',
         help='optional source-only recovery of stored continuous profiles; cached fits and baseline stay unchanged')
+    parser.add_argument('--profile-context-study', type=Path,
+        help='optional frozen six-scene source-context filter; requires --profile-recovery')
     run(parser.parse_args())

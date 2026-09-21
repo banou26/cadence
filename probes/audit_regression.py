@@ -76,6 +76,13 @@ def verify_suite(run):
         if (profile_design != dict(enabled=True, policy=POLICY)
                 or not PRODUCERS.issubset(marker['producers'])):
             raise ValueError('optional profile policy and producers must freeze before any case')
+    context_design = design.get('profile_context')
+    if context_design is not None:
+        from probes.regression_context_stage import PRODUCERS, study_design
+        if (profile_design is None or context_design != study_design(context_design['study_path'])
+                or not PRODUCERS.issubset(marker['producers'])):
+            raise ValueError('one optional context study and its producers must freeze before every case')
+        check(context_design['study_path'], context_design['study_sha256'])
     corpus_hash = hashlib.sha256(json.dumps(design['corpus'], sort_keys=True,
         separators=(',', ':'), allow_nan=False).encode()).hexdigest()
     if corpus_hash != design['corpus_sha256']:
@@ -124,6 +131,11 @@ def verify_suite(run):
         if profile_design is not None:
             from probes.regression_profile_stage import verify_profile_bindings
             verify_profile_bindings(path.parent, fit)
+        if ('profile_context' in fit) != (context_design is not None):
+            raise ValueError('optional context study must be identical across all twelve cases')
+        if context_design is not None:
+            from probes.regression_context_stage import verify_context_bindings
+            verify_context_bindings(path.parent, fit, design=context_design)
         cases[key] = path, fit
     check(run/'all-fits-frozen.json', marker_sha256)
     return dict(marker, corpus_sha256=corpus_hash), cases, checked
@@ -292,8 +304,15 @@ def audit_case(key, path, fit, output, *, video, reference=None, corpus_sha256=N
                                or reference_rows[index]['source_id'] != source_id):
             raise ValueError('reference query geometry or artwork clock differs')
     replay_context_sources(case, fit, context, identities)
-    from probes.regression_profile_stage import replay_profile_stage
-    profile_replay = replay_profile_stage(path.parent, fit)
+    context_replay = None
+    if 'profile_context' in fit:
+        from probes.regression_context_stage import replay_context_stage
+        context_replay = replay_context_stage(path.parent, fit,
+            source_factory=lambda: (case.source_observation(i) for i in range(49)))
+        profile_replay = context_replay['raw_profile_replay']
+    else:
+        from probes.regression_profile_stage import replay_profile_stage
+        profile_replay = replay_profile_stage(path.parent, fit)
     canonical_arrays = {i: array_comparison(drawings['current'][i], drawings['baseline'][i], states['current'][i], states['baseline'][i]) for i in ('a', 'b')}
     canonical = {i: canonical_risks(drawings['current'][i], drawings['baseline'][i], case.truth.alpha[i], case.truth.thin_appendage[i]) for i in ('a', 'b')}
     reference_canonical = None
@@ -433,6 +452,8 @@ def audit_case(key, path, fit, output, *, video, reference=None, corpus_sha256=N
             'Unknown support is separate from successful pixels, including hypothetical errors at unknown pixels.',
             'Videos compare original/current only; red pixels explicitly mark unresolved support.',
             'Scene settings are a standing regression pack, not permanently unseen validation after first scoring.'])
+    if context_replay is not None:
+        report['profile_context_replay'] = context_replay
     write(output/'report.json', report)
     return report
 

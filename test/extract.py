@@ -48,9 +48,8 @@ distinct shots in work/shots stop at the refusal above, between 72% and 83% cont
 
     ./py test/extract.py <shot>
 """
+import argparse
 import json
-import shutil
-import sys
 from pathlib import Path
 from typing import cast
 
@@ -58,6 +57,9 @@ import cv2
 import numpy as np
 from cv2.typing import MatLike
 from numpy.typing import NDArray
+
+from plate_alpha import mark_missing
+from layer_files import state_paths
 
 from reconstruct import (OUT, SHOT, agreement, build_plate, camera_path, crop_to_seen, fill_holes,
                          flat_regions, patch_rim, places_of, read_shot, refine, take, tolerance_of,
@@ -225,6 +227,28 @@ def split_frame(frame: MatLike, window: MatLike, here: NDArray[np.bool_], truste
     mark = nearest_verdict(regions, drawing, lines) & here
     mark |= lines & here & ~matches           # an ink line the plate cannot explain is the drawing
     return cleaned(mark, here), matches, mark
+
+
+def local_background_clear(frame: MatLike, window: MatLike,
+                           here: NDArray[np.bool_]) -> NDArray[np.bool_]:
+    """Recover local matching regions anchored in uncontested background.
+
+    A connected low-gradient region can cross unrelated material. Its distant
+    disagreement must not veto a matching subset with its own outside witnesses.
+    An enclosed matching face has no such anchor and remains unclassified here.
+    This supplies relearn observations only; it does not erase drawing masks.
+    """
+    matches = np.abs(window - frame.astype(np.float32)).max(axis=2) / 257 <= tolerance_of(window)
+    _, _, lines = flat_regions(frame)
+    count, regions = cv2.connectedComponents((matches & ~lines).astype(np.uint8), connectivity=4)
+    sizes = np.bincount(regions.ravel(), minlength=count)
+    outside = np.bincount(regions.ravel(), weights=(~here).ravel(), minlength=count)
+    anchored = (outside >= MIN_OUT) & (outside >= OUT_SHARE * np.maximum(sizes, 1))
+    anchored[0] = False
+    clear = anchored[regions] & ~lines
+    # Nonmatching flat pixels are negative seeds, so evidence cannot jump across a face.
+    clear |= lines & matches & nearest_verdict(regions, anchored, lines)
+    return clear & here
 
 
 def split_shot(frames: NDArray[np.uint16], spots: NDArray[np.float64], plate: MatLike,
@@ -617,33 +641,68 @@ def layers_from(frames: NDArray[np.uint16], spots: NDArray[np.float64],
 
 def write_out(out: Path, shot: Path, frames: NDArray[np.uint16], spots: NDArray[np.float64],
               plate: MatLike, layers: list[tuple[list[Entry], list[list[int]]]]) -> None:
+    out = out.resolve()
     height, width = frames.shape[1:3]
-    if out.exists():
-        shutil.rmtree(out)
+    previous_states = set()
+    manifest_path = out / 'layers.json'
+    if manifest_path.exists():
+        previous = json.loads(manifest_path.read_text())
+        for layer in previous['layers']:
+            for index, path in enumerate(state_paths(out, layer)):
+                generated = (out / f"layer-{layer['layer']}-state-{index:03d}.png",
+                             out / f"layer-{layer['layer']}" / f'state-{index:03d}.png')
+                if path in generated:
+                    previous_states.add(path)
     out.mkdir(parents=True, exist_ok=True)
-    cv2.imwrite(str(out / 'layer-0-plate.png'), plate)
+    if not cv2.imwrite(str(out / 'layer-0-plate.png'), plate):
+        raise OSError('failed to write background plate')
     everything: list[dict[str, object]] = []
+    current_states = set()
     for entries, runs in layers:
         states, placements = states_of(frames, entries, runs)
-        folder = out / f'layer-{len(everything) + 1}'
-        folder.mkdir(parents=True, exist_ok=True)
+        files = []
         for number, (state, alpha) in enumerate(states):
-            cv2.imwrite(str(folder / f'state-{number:03d}.png'),
-                        np.dstack([state, (alpha.astype(bool) * 65535).astype(np.uint16)]))
+            path = out / f'layer-{len(everything) + 1}-state-{number:03d}.png'
+            if not cv2.imwrite(str(path),
+                               np.dstack([state, (alpha.astype(bool) * 65535).astype(np.uint16)])):
+                raise OSError(f'failed to write drawing: {path}')
+            files.append(path.name)
+            current_states.add(path)
         everything.append({'layer': len(everything) + 1, 'states': len(states),
-                           'placements': placements})
+                           'files': files, 'placements': placements})
         print(f'    layer {len(everything)}: {len(states)} states over {len(placements)} frames '
               f'({entries[0][0]}-{entries[-1][0]})')
     scene = {'shot': shot.name, 'frames': len(frames), 'size': [width, height],
              'plate': {'file': 'layer-0-plate.png',
                        'at': [[round(float(x), 2), round(float(y), 2)] for x, y in spots]},
              'layers': everything}
-    (out / 'layers.json').write_text(json.dumps(scene, indent=1))
+    manifest_path.write_text(json.dumps(scene, indent=1))
+    for path in previous_states - current_states:
+        path.unlink(missing_ok=True)
+        if path.parent != out and path.parent.is_dir() and not any(path.parent.iterdir()):
+            path.parent.rmdir()
+
+
+def write_plate_evidence(out: Path, contested: NDArray[np.bool_],
+                         filled: NDArray[np.int32] | None, recovered: NDArray[np.bool_],
+                         spots: NDArray[np.float64], band: tuple[int, int]) -> None:
+    """Keep the first raw-verdict relearn counts separate from guessed plate appearance."""
+    clear_seen = np.full(contested.shape, -1, np.int32)
+    if filled is not None:
+        clear_seen[:, band[0]:band[1]] = filled[:, band[0]:band[1]]
+    np.savez_compressed(out / 'plate-evidence.npz', contested=contested,
+                        clear_seen=clear_seen, recovered=recovered, spots=spots)
 
 
 def main() -> None:
-    shot = Path(sys.argv[1]) if len(sys.argv) > 1 else SHOT
-    out = OUT.parent / f'layers-{shot.name}'
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('shot', nargs='?', type=Path, default=SHOT.parent / 'market-pan')
+    parser.add_argument('--out', type=Path, help='stable output directory; generated files are overwritten')
+    parser.add_argument('--plate-evidence', action='store_true',
+                        help='compatibility flag; plate evidence is now always saved for data-coverage alpha')
+    args = parser.parse_args()
+    shot = args.shot
+    out = args.out if args.out is not None else OUT.parent / 'layers-market-pan'
     _, frames = read_shot(shot)
     height, width = frames.shape[1:3]
     print(f'{shot.name}: {len(frames)} frames of {width} x {height}', flush=True)
@@ -690,6 +749,7 @@ def main() -> None:
 
     marks: list[NDArray[np.bool_]] = []
     recovered = np.zeros_like(contested)
+    first_clear_seen = None
     for round_number in range(ROUNDS):
         marks, seen_by, drift = split_shot(frames, spots, plate, contested, trusted, boxes, recovered)
         area = float(np.mean([m.mean() for m in marks]))
@@ -709,6 +769,8 @@ def main() -> None:
         # 52,992, which is the wagon's rear wheel, the cart rails and the shaft coming back.
         rim = [cv2.dilate(m.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool) for m in seen_by]
         patch, filled = build_plate(frames, spots, masks=rim, columns=band, shape=plate.shape[:2])
+        if first_clear_seen is None:
+            first_clear_seen = filled.copy()
         keep = contested & (filled >= REVEALS)
         plate = plate.copy()
         plate[keep] = patch[keep]
@@ -718,6 +780,8 @@ def main() -> None:
               f'frames show clear, {int((contested & (filled == 0)).sum())} none ever does', flush=True)
 
     write_out(out, shot, frames, spots, plate, layers_from(frames, spots, marks, boxes))
+    write_plate_evidence(out, contested, first_clear_seen, recovered, spots, band)
+    mark_missing(out)
     print(f'  wrote {out}', flush=True)
 
 

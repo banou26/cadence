@@ -257,6 +257,26 @@ region membership, `frames` contains the supported observations, and `comparison
 records every attempted regional pair. `tracks` and `timing` remain the original
 regional data. The video footer describes families, not family-level drawing events.
 
+#### Motion conflicts and redraws
+
+`motionComparisonEvidence(tracks, motionHistory, timing?, page = 0)` exposes
+eight raw motion-veto pairs per page, starting with the lowest mean disagreement.
+Each row contains the original region/family IDs, tolerance, and every shared
+pair's two measured vectors, disagreement, veto flag and appearance-event states.
+Missing motion samples stay absent; unavailable appearance reports are `null`,
+distinct from a measured `unknown`. The final source frame has no outgoing pair.
+The editor's **Inspect Motion Conflicts** branch consumes this same browser-safe
+helper after drawing timing. No pixels, motion estimates, grouping, or timing
+decisions are changed by this diagnostic.
+
+A periodic velocity disagreement may come from a redraw, rather than independent
+layer placement. Conversely, two nearby independent characters can redraw at the
+same times, and held character frames can share the background's pan. Therefore
+coincident redraws or matching held-frame motion do not authorize a merge. The
+appearance tests also use a supplied motion fit and coarse support: a changed
+report alone does not prove the flow vector was wrong. Tests keep real one-frame
+motion differences, same-cadence independent regions, gaps and unknowns explicit.
+
 #### Proximity regression replay
 
 `node --import tsx tests/regional-proximity.ts` replays grouping on seven existing

@@ -401,25 +401,43 @@ have no raw vectors and lie 7--8 cells from original seeds, beyond border reach
 footprint support is still missing. Do not infer full coverage from
 the named regression samples or the clean first frame.
 
-The whole-scene audit passes all seven frozen datasets (six distinct scenes,
+The terminal-enclosure update closes the two reproduced small turret gaps at
+native source 20 (output 51), cells 123 and 242. Their raw motion already fits
+the background, but neither has a later frozen donor before leaving the crop;
+their final eight-neighbor rings are unanimous. At native 320 resolution the
+new pass adds only four cells over the shot: motion cells 123/242 at source 20
+and 122 at source 22, plus empty cell 405 at source 82. The broad central/right
+envelopes remain at 5/260 additions and the three protected robe cells stay
+unknown. Native 640 adds one motion cell at source 57/cell 237 instead. These
+are decode/resolution-specific evidence, not identical browser cell maps.
+The separately reported output-119 top-left gap has not been reproduced with
+the cached 117-frame clip; it is not claimed fixed. The top-edge limitation
+above also remains: this final pass handles interior enclosures only.
+
+The current whole-scene audit passes all seven frozen datasets (six distinct scenes,
 market at two resolutions), nine configurations each, plus seven
 geometry-disabled controls. Original inputs, measured labels and disabled-
-temporal spatial baseline hashes remain exact. The schema-4 report records
+temporal spatial baseline hashes remain exact. The schema-5 report records
 the implementation and audit hashes as well as the continuous turret checks.
+Terminal metadata is checked against independently recomputed initial support,
+excluded from all earlier evidence/donor maps, and checked against a frozen
+eight-neighbor final ring. Envelope checks compare aggregate counts, not exact
+membership or semantic correctness. Terminal motion uses spatial agreement and
+temporal contradiction vetoes, not necessarily positive temporal donors.
 
-| Scene | Inferred area | Completion time | Extra scene-supported motion cells | Temporal cells |
-| --- | --- | --- | --- | --- |
-| market-pan, 320 | 46.12% | 0.38s | 195 | 2,250 |
-| market-pan, 640 | 49.17% | 3.12s | 477 | 11,328 |
-| cart-parallax | 9.28% | 11.98s | 27 | 1,371 |
-| long-pan | 3.44% | 8.13s | 29 | 1,815 |
-| s1-day-pan | 6.63% | 1.93s | 97 | 1,275 |
-| s1-day-busy | 1.55% | 22.02s | 0 | 105 |
-| street-busy | 1.57% | 10.39s | 0 | 1,119 |
+| Scene | Inferred area | Completion time | Extra scene-supported motion cells | Temporal cells | Final enclosed motion/empty cells |
+| --- | --- | --- | --- | --- | --- |
+| market-pan, 320 | 46.12% | 0.38s | 195 | 2,250 | 3/1 |
+| market-pan, 640 | 49.17% | 3.16s | 477 | 11,328 | 1/0 |
+| cart-parallax | 9.28% | 11.57s | 27 | 1,371 | 0/3 |
+| long-pan | 3.44% | 8.47s | 29 | 1,815 | 0/0 |
+| s1-day-pan | 6.63% | 1.91s | 97 | 1,275 | 2/2 |
+| s1-day-busy | 1.55% | 21.00s | 0 | 105 | 0/0 |
+| street-busy | 1.57% | 10.14s | 0 | 1,119 | 0/0 |
 
 These are inference coverage and synchronous kernel timings, not ownership
 accuracy or full-pipeline throughput. Many-family shots remain expensive:
-day-busy takes 22.02s for 55 pairs versus 8.71s with temporal completion
+day-busy takes 21.00s for 55 pairs versus 8.27s with both cleanup passes
 disabled, despite adding only 105 temporal cells and no new motion associations
 or bounded geometry. The independent audit is slower again; its runtime is not
 included in the table. No speedup is claimed for this change.
@@ -433,13 +451,21 @@ This is a 1920x1080, 293-frame, 60fps diagnostic of the 117-frame/24fps shot,
 not interpolated footage. The companion JSON records the explicit render target,
 source, timings and decoded pixel hash. The former two-output topology and its
 `cce1e4bd...` video hash are historical, not the current algorithm's result.
-The current cleanup export took 12.80s initial analysis, 0.05s to select the
-completion inspector and 7.75s to render with one worker. Decoded SHA-256:
-`cc4ef77bba269aae61cbc6f37d99c4a025d588961294467785a2139c9a5d4764`.
+The split-inspector cleanup export took 12.12s initial analysis, 0.04s to select
+the completion inspector and 7.98s to render with one worker. Decoded SHA-256:
+`17d387ef1b3f656433b36f0a9d19cebd6c2442e53db4dc552e2ca20954ac1683`.
+Four workers produced exactly the same 293 decoded frames, taking 17.22s after
+11.90s initial analysis. Four is now the editor default, including render API
+calls that omit a worker count;
+explicit Auto still chooses one worker for this whole-scene graph to reuse its
+analysis cache. Four workers currently rebuild that cache separately, so this
+default change is not a speedup for this graph. The benchmark records both the
+960x540 individual-panel dimensions and the 1920x1080 merged output dimensions.
+The older `cc4ef77b...` export predates the terminal-enclosure pass.
 Both repairs disabled exactly reproduce all 293 decoded frames of the previous
 completion video (`c863558e135631e1ee47bc7b5aed64e3f88b47edd93cb9c52fa0f610e95e642d`;
-12.11s analysis, 7.25s render). The earlier raw Review control reproduced
-`56ba952a...` below. Validation: 208 Cadence tests, 167 editor tests, both
+12.62s analysis, 8.26s render). The earlier raw Review control reproduced
+`56ba952a...` below. Validation: 210 Cadence tests, 175 editor tests, both
 typechecks, editor lint, production build, full browser smoke and regional
 desktop/mobile smoke pass. These wall times include browser/encoding overhead;
 they are not an isolated completion-kernel benchmark.

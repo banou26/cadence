@@ -10,7 +10,7 @@ export type MotionCompletionOptions = {
   competitorClearance?: number
   /** Fill an empty single cell enclosed by one completed family, without iterative growth. */
   fillIsolated?: boolean
-  /** Bridge only one empty frame using agreeing motion-aligned support on both adjacent frames. */
+  /** Bridge empty runs using agreeing motion-aligned support across the scene. */
   bridgeTemporal?: boolean
 }
 export type MotionCompletionFrame = {
@@ -104,13 +104,13 @@ function reachable(seeds: number[], allowed: Uint8Array, columns: number, rows: 
 }
 
 /**
- * Independent per-pair proposals with whole-scene contradiction checks. The generator
- * lets browser workers yield between pairs without throwing away temporal evidence.
+ * Spatial proposals followed by frozen-donor temporal repair. Null yields are
+ * preprocessing checkpoints; non-null yields are final frames, never partial results.
  * Ownership is inferred; source flow, families and drawing timing remain untouched.
  */
-export function* completeMotionSupportFrames(
+export function* completeMotionSupportSteps(
   sequence: RegionalSupportSequence, families: MotionHistoryGroups, options: MotionCompletionOptions = {},
-): Generator<MotionCompletionFrame> {
+): Generator<MotionCompletionFrame | null> {
   const { width, height, frameCount, cellSize, columns, rows, count, options: resolved } = layout(sequence, families, options)
   const validFrame = (frame: number) => Number.isSafeInteger(frame) && frame >= 0 && frame < frameCount - 1
   const history = new Map(families.frames.map(frame => [frame.frame, frame]))
@@ -194,36 +194,49 @@ export function* completeMotionSupportFrames(
     return !requireWitness || witnesses > 0
   }
   type Completed = { frame: MotionCompletionFrame; owner: Int32Array; ids: number[] }
-  // A rolling three-frame window keeps immutable pre-temporal donors, never bridged results.
+  // Temporal searches read frozen spatial rasters, never previous temporal repairs.
   const completedFrames = new Map<number, Completed>()
-  let pending: Completed | undefined
   const bridge = (current: Completed): MotionCompletionFrame => {
-    const { frame, owner } = current, before = completedFrames.get(frame.frame - 1), after = completedFrames.get(frame.frame + 1)
-    if (!resolved.bridgeTemporal || !before || !after) return frame
-    const context = byFrame.get(frame.frame)!, previous = byFrame.get(frame.frame - 1)!
+    const { frame, owner } = current
+    if (!resolved.bridgeTemporal) return frame
+    const context = byFrame.get(frame.frame)!
     const proposals = new Int32Array(count).fill(-1)
-    const agrees = (donor: Completed, cell: (typeof context.grid.cells)[number], dx: number, dy: number, id: number) => {
+    const footprint = (donor: Completed, cell: (typeof context.grid.cells)[number], dx: number, dy: number, id: number) => {
       const left = cell.x + dx, top = cell.y + dy, right = left + cell.width, bottom = top + cell.height
-      if (![left, top, right, bottom].every(Number.isFinite) || left < 0 || top < 0 || right > width || bottom > height) return false
+      if (![left, top, right, bottom].every(Number.isFinite) || left < 0 || top < 0 || right > width || bottom > height) return 'blocked'
+      let complete = true
       // Every positively overlapped donor cell must agree, not just the shifted center.
       for (let y = Math.floor(top / cellSize); y < Math.ceil(bottom / cellSize); y++) {
         for (let x = Math.floor(left / cellSize); x < Math.ceil(right / cellSize); x++) {
           const label = donor.owner[y * columns + x]
-          if (label < 0 || donor.ids[label] !== id) return false
+          if (label === -2 || label >= 0 && donor.ids[label] !== id) return 'blocked'
+          if (label < 0) complete = false
         }
       }
-      return true
+      return complete ? 'supported' : 'unknown'
+    }
+    const witness = (p: number, id: number, direction: number) => {
+      const cell = context.grid.cells[p]
+      let dx = 0, dy = 0, at = frame.frame
+      for (;;) {
+        const next = at + direction, donor = completedFrames.get(next)
+        const velocity = byFrame.get(direction > 0 ? at : next)?.velocities.get(id)
+        if (!donor || !velocity || ![velocity.dx, velocity.dy].every(Number.isFinite)) return false
+        dx += direction * velocity.dx; dy += direction * velocity.dy
+        const state = footprint(donor, cell, dx, dy, id)
+        if (state === 'blocked') return false
+        if (state === 'supported') return true
+        at = next
+      }
     }
     for (const [label, observation] of frame.observations.entries()) {
-      const id = observation.id, backward = previous.velocities.get(id), forward = context.velocities.get(id)
-      if (!backward || !forward || ![backward.dx, backward.dy, forward.dx, forward.dy].every(Number.isFinite)) continue
+      const id = observation.id
       const competitors: number[] = []
       for (let p = 0; p < count; p++) if (owner[p] === -2 || owner[p] >= 0 && owner[p] !== label) competitors.push(p)
       const clearance = distances(competitors, columns, rows)
       for (let p = 0; p < count; p++) {
         if (owner[p] !== -1 || clearance[p] <= Math.max(1, resolved.competitorClearance)) continue
-        const cell = context.grid.cells[p]
-        if (!agrees(before, cell, -backward.dx, -backward.dy, id) || !agrees(after, cell, forward.dx, forward.dy, id)
+        if (!witness(p, id, -1) || !witness(p, id, 1)
           || !temporalStable(context, p, id, false)) continue
         proposals[p] = proposals[p] === -1 ? label : -2
       }
@@ -309,14 +322,16 @@ export function* completeMotionSupportFrames(
     for (const [label, observation] of observations.entries()) for (const p of observation.isolatedCells) completed[p] = label
     const current = { frame, owner: completed, ids: observations.map(o => o.id) }
     completedFrames.set(context.frame, current)
-    if (pending) {
-      yield bridge(pending)
-      completedFrames.delete(pending.frame.frame - 1)
-      if (context.frame !== pending.frame.frame + 1) completedFrames.delete(pending.frame.frame)
-    }
-    pending = current
+    yield null
   }
-  if (pending) yield bridge(pending)
+  for (const current of completedFrames.values()) yield bridge(current)
+}
+
+/** Final frames only. Browser workers should consume Steps for preprocessing cancellation. */
+export function* completeMotionSupportFrames(
+  sequence: RegionalSupportSequence, families: MotionHistoryGroups, options: MotionCompletionOptions = {},
+): Generator<MotionCompletionFrame> {
+  for (const frame of completeMotionSupportSteps(sequence, families, options)) if (frame !== null) yield frame
 }
 
 /** Source-preserving motion associations and bounded geometry; not certified silhouettes. */

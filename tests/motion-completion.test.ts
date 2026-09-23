@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { completeMotionSupport, completeMotionSupportFrames, type MotionCompletionOptions } from '../src/motion-completion.ts'
+import { completeMotionSupport, completeMotionSupportFrames, completeMotionSupportSteps, type MotionCompletionOptions } from '../src/motion-completion.ts'
 import type { MotionHistoryGroups } from '../src/motion-groups.ts'
 import type { MotionCell } from '../src/regional-types.ts'
 import type { RegionalSupportSequence } from '../src/regions.ts'
@@ -350,10 +350,37 @@ test('temporal donors can include bounded spatial completion without consuming t
   assert.equal(result.frames[1].counts.holes, 0)
 })
 
-test('two consecutive gaps cannot use temporal fills as donors', () => {
-  const input = series([['AAAAA'], ['A...A'], ['A...A'], ['AAAAA']])
+test('long gap runs use distant spatial donors without needing temporal fills as evidence', () => {
+  const input = series([['AAAAA'], ...Array.from({ length: 46 }, () => ['A...A']), ['AAAAA']])
   const result = completeMotionSupport(input.sequence, input.families, temporalOnly)
-  assert(result.frames.every(frame => frame.counts.temporal === 0))
+  assert.deepEqual(result.frames.map(frame => frame.counts.temporal), [0, ...Array(46).fill(3), 0])
+  const disabled = completeMotionSupport(input.sequence, input.families, { ...temporalOnly, bridgeTemporal: false })
+  assert(disabled.frames.slice(1, -1).every(frame => frame.counts.unknown === 3))
+  input.sequence.pairs.reverse(); input.families.frames.reverse()
+  assert.deepEqual(completeMotionSupport(input.sequence, input.families, temporalOnly), result)
+})
+
+test('a distant contradiction or missing motion breaks a long gap instead of being skipped', () => {
+  for (const interruption of ['A.X.A', 'A.B.A', 'A.M.A', 'missing', 'motion']) {
+    const input = series([['AAAAA'], ...Array.from({ length: 9 }, () => ['A...A']), ['AAAAA']])
+    if (interruption === 'missing') { input.sequence.pairs.splice(5, 1); input.families.frames.splice(5, 1) }
+    else if (interruption === 'motion') input.families.frames[5].observations[0].dx = NaN
+    else {
+      const other = scene([interruption])
+      input.sequence.pairs[5] = { ...other.sequence.pairs[0], frame: 5 }
+      input.families.frames[5] = { ...other.families.frames[0], frame: 5 }
+      for (const family of other.families.families) if (!input.families.families.some(f => f.id === family.id)) input.families.families.push(family)
+    }
+    const result = completeMotionSupport(input.sequence, input.families, temporalOnly)
+    assert(result.frames.every(frame => frame.observations.every(o => !o.temporalCells.includes(2))))
+  }
+})
+
+test('whole-scene preprocessing yields cancellation checkpoints before final frames', () => {
+  const input = series([['AAAAA'], ['A...A'], ['A...A'], ['AAAAA']])
+  const steps = [...completeMotionSupportSteps(input.sequence, input.families, temporalOnly)]
+  assert.deepEqual(steps.slice(0, 4), [null, null, null, null])
+  assert.deepEqual(steps.slice(4), completeMotionSupport(input.sequence, input.families, temporalOnly).frames)
 })
 
 test('temporal bridge follows separate previous and current velocities, including acceleration', () => {

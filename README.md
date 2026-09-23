@@ -238,19 +238,21 @@ also mean failed correspondence, not just missing texture.
   enclosure can override the earlier distance/clearance limit; it does not
   override contradictory evidence. Setting `fillIsolated: false` disables it
   independently of the hole/border distance controls.
-- `bridgeTemporal` (default true) repairs only a single missing pair between
-  two agreeing completed maps. The whole cell rectangle must fit the same
-  family in both adjacent frames after the original measured translations:
-  subtract the previous pair's velocity, add the current pair's velocity.
+- `bridgeTemporal` (default true) follows missing runs to agreeing completed
+  maps before and after, not just adjacent frames. The whole cell rectangle
+  follows the original per-pair translations without snapping to the cell grid:
+  subtract each previous pair's velocity, add each current pair's velocity.
   Partial edge cells use their actual size; offscreen or unknown donor regions
   refuse. The current cell must have no informative motion and must be farther
   than `max(1, competitorClearance)` from other completed families or remaining
   motion blockers. Transported-center raw evidence within two pairs can still
   veto it; only the immediate positive donor tests inspect full cell footprints.
   Competing candidate families refuse rather than arbitrarily winning.
-  Donors include isolated repairs but never temporal repairs, so two missing
-  frames cannot bootstrap each other. Missing family motion, absent adjacent
-  pairs and endpoints cannot be bridged. This toggle is independent of spatial
+  Donors include isolated repairs but never temporal repairs. A long missing
+  run needs actual spatial donors at both ends, not recursively repaired cells.
+  Every intermediate footprint is checked; foreign support, informative
+  unassigned motion, clipping, missing family motion and missing pair keys stop
+  a search. Endpoints cannot be bridged by this two-sided rule. This toggle is independent of spatial
   distance controls. Neither repair changes pixels, motion, IDs or drawing timing.
 
 The Node report now includes `completion.frames`, with `measuredCells`,
@@ -263,10 +265,11 @@ Node review video still shows measured support only. The editor prefab has
 measured families, completed families and provenance. Raw support and the old
 review remain inspectable nodes, not extra outputs. Reopen the prefab to acquire
 this topology; saved user-edited graphs are not silently rewired or deleted.
-`completeMotionSupportFrames` retains full-scene raw context and a rolling
-three-frame completed window, yielding with one pair of lookahead for responsive
-browser cancellation. Slicing the input into single pairs would discard the
-temporal checks and must not be used.
+`completeMotionSupportSteps` yields null checkpoints while preparing frozen
+spatial maps, then final completed frames during the temporal pass. The editor
+checks cancellation at every yield. `completeMotionSupportFrames` filters out
+checkpoints for callers that only want final frames. Slicing the input into
+single pairs would discard the temporal checks and must not be used.
 
 This is inferred coarse coverage, not recovered pixels or a certified silhouette.
 An object with no measured evidence at all may be included incorrectly; an

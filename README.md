@@ -201,38 +201,48 @@ commit the refreshed snapshot there; do not hand-edit the generated algorithm.
 ### Bounded support completion
 
 `completeMotionSupport(sequence, families, options)` in
-`src/motion-completion.ts` is a browser-safe, geometry-only experiment. It does
+`src/motion-completion.ts` is a browser-safe support-association experiment. It does
 not weaken the dense-flow validity gate. With the default 25-pixel flow window,
 that gate requires a 17-analysis-pixel observed margin, plus the displacement's
 support, so completely empty border cells are expected. Interior rejection can
 also mean failed correspondence, not just missing texture.
 
-- Preserve every original family cell. Any unassigned cell with even one
-  accepted flow sample, or an informative/mixed motion summary, blocks filling.
-- Fill a hole only between same-family original seeds on an opposite horizontal,
-  vertical or diagonal ray. Each seed must be within `maxHoleDistance` (default
-  6 fine-grid cells); no inferred cell can serve as a new seed.
-- Extend toward a frame boundary only with an original seed on the opposite ray.
-  Both the seed and the first step outside the frame must be within
-  `maxBorderDistance` (default 6 cells). This is a bounded edge band, not unlimited
-  nearest-label propagation. Corners use diagonal rays.
-- The closest competing family or unassigned measurement must be farther away
-  than the candidate's nearest seed by more than `competitorClearance` (default
-  2 cells). Distances use the eight-neighbor cell lattice. Ties and contradictory
-  opposite brackets remain unknown, including when hole filling is disabled.
-- The two distance controls accept 0 to disable that completion path. All three
-  controls accept whole cell counts from 0 to 32, independent of display scaling.
+- Preserve every original family cell. A sparse cell with no motion estimate is
+  unknown, not automatically evidence of another layer. Mixed or contradictory
+  motion still blocks completion.
+- Associate coherent unassigned motion only with a uniquely nearest original
+  family within two cells, using the existing velocity tolerance. Both other
+  families and incompatible unassigned motion must clear the spatial guard.
+- Check up to two adjacent pairs in each direction at positions transported by
+  that family's measured motion. A competing owner or contradictory motion
+  vetoes inference. Motion association requires an independent matching pair;
+  a held pose cannot hide a neighboring redraw contradiction. This is a local
+  consistency check, not verified character tracking.
+- Find bounded eight-neighbor paths from original measured seeds. Paths cannot
+  cross competitors or cut diagonally through blocked corners. Newly associated
+  or geometrically filled cells never restart the growth radius.
+- Interior holes must lie in the convex hull of original same-family seeds
+  within `maxHoleDistance` (default 6 cells), not just near a single seed. Border
+  extension instead requires both original-seed path distance and distance to
+  the actual edge within `maxBorderDistance` (default 6). Straight collinear rays
+  are no longer required, so irregular gaps and corners can fill.
+- Competing evidence must be farther than the candidate's original-seed path
+  by more than `competitorClearance` (default 2 cells). All controls accept whole
+  cell counts from 0 to 32. Zero hole/border distance disables that geometry
+  path, not independent coherent-motion associations.
 
 The Node report now includes `completion.frames`, with `measuredCells`,
-`holeCells` and `borderCells` per currently observed family, plus disjoint counts
-for measured, holes, border, blocked and remaining unknown cells. The final
+`motionCells`, `holeCells` and `borderCells` per currently observed family, plus
+disjoint counts for measured, motion, holes, border, blocked and unknown. The final
 source frame has no outgoing pair and gains no invented completion. The existing
-Node review video still shows measured support only. The editor prefab adds a
-separate **Inspect Support Completion** view for source, measured families,
-completed families and inference provenance; the existing review stays unchanged.
-Reopen the **Whole-scene regional analysis** prefab to obtain the added branch.
-For a movie, select **Render target: Output 2**; Output 1 deliberately remains
-the original review. Selecting an inspector alone does not change the render target.
+Node review video still shows measured support only. The editor prefab has
+**one output**, driven by **Inspect Support Completion**, showing source,
+measured families, completed families and provenance. Raw support and the old
+review remain inspectable nodes, not extra outputs. Reopen the prefab to acquire
+this topology; saved user-edited graphs are not silently rewired or deleted.
+`completeMotionSupportFrames` yields results for responsive browser cancellation
+while retaining full-scene context; slicing the input into single pairs would
+discard the temporal checks and must not be used.
 
 This is inferred coarse coverage, not recovered pixels or a certified silhouette.
 An object with no measured evidence at all may be included incorrectly; an
@@ -243,35 +253,20 @@ drawing timing remain unchanged so the proposal can be inspected or discarded.
 Replay the cached controls with `node --import tsx tests/regional-completion.ts`.
 This writes only `diagnostics/regional-completion-check.json`: six distinct
 scenes, plus a second market resolution, with baseline/default, distance and
-clearance controls. The 2026-09-24 replay preserved every measured cell/ID and
-unassigned measurement. Default completion added only 0.01--0.85% of total frame
-area (0.67% for market at 320 pixels), mostly at borders. This is a cautious
-partial result: most texture holes and much of the edge remain unresolved.
-
-Removing the extra clearance adds 8.35% at market-320, but includes 3 cells in
-the broad central-character envelope and 71 in the right-carriage envelope,
-52 of those labeled as background. These envelopes include scenery, so those
-counts are risk/exposure indicators, not proven segmentation errors. Default
-completion adds none within either envelope. Extending the border radius to
-12 barely helps: proximity to other/unassigned evidence, not the distance cap,
-limits this first trial. The more permissive settings are not defaults.
+clearance controls. The first implementation was rejected because it filled
+only 0.01--0.85% of frame area and left most borders unsupported. Treating all
+unassigned samples as foreign layers was the main mistake: 12,764 of 12,772
+coherent unassigned market-320 cells match a nearest family's velocity. That
+agreement is useful evidence, but does not by itself establish pixel ownership.
 
 Current full-shot browser comparison:
 `test/out/layers-market-pan/diagnostics/regional-completion-review.mp4`.
 Top row: source / measured family support. Bottom row: completed support /
-provenance (gray measured, amber inferred holes, teal inferred borders).
+provenance (gray measured, purple associated motion, amber holes, teal borders).
 This is a 1920x1080, 293-frame, 60fps diagnostic of the 117-frame/24fps shot,
-not interpolated footage. Export explicitly targets the completion output;
-merely selecting its inspector would otherwise still render the baseline.
-The decoded video SHA-256 is
-`cce1e4bd0fa7608df31215960083257ee9e0a994cd6dc6223df37f8b5ab81613`.
-Analysis took 9.05s, selecting/evaluating the added branch 0.62s, and rendering
-5.70s; downloading the browser blob is separate. Sampled exported frames were
-visually inspected: additions are sparse, and prior character ownership defects
-remain. The companion JSON records the explicit render target and source.
-The ordinary Output 1 review was also re-exported after adding this branch and
-matched all decoded pixels of the pre-change baseline (SHA-256
-`56ba952ae8d446a55e41ca1d18d2a77109d594b6b5cbd1735b4f23bfccfae971`).
+not interpolated footage. The companion JSON records the explicit render target,
+source, timings and decoded pixel hash. The former two-output topology and its
+`cce1e4bd...` video hash are historical, not the current algorithm's result.
 
 ### Global motion-history grouping
 

@@ -80,6 +80,21 @@ test('flat images remain unknown rather than measured stationary', () => {
   assert(poolMotion(flow, 24).cells.every(cell => cell.dx === null && cell.dy === null && !cell.coherent))
 })
 
+test('independent grain on a flat field cannot certify stationary artwork', () => {
+  const noisy = (seed: number, amplitude: number): AnalysisFrame => {
+    let state = seed
+    return { width: 128, height: 96, data: Uint8Array.from({ length: 128 * 96 * 3 }, () => {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0
+      return 120 + (state >>> 24) % (amplitude * 2 + 1) - amplitude
+    }) }
+  }
+  for (const amplitude of [1, 3, 6, 10]) {
+    const flow = estimateDenseMotion(noisy(42, amplitude), noisy(83, amplitude))
+    assert.equal(flow.valid.reduce((sum, value) => sum + Number(value !== 0), 0), 0, `Grain amplitude ${amplitude}`)
+    assert(poolMotion(flow, 8).cells.every(cell => !cell.coherent && cell.dx === null))
+  }
+})
+
 test('clipped boundaries and failed round trips cannot count as observed support', () => {
   const a = texture(), flow = estimateDenseMotion(a, translate(a, 20, 0))
   let accepted = 0

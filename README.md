@@ -202,6 +202,19 @@ browser-safe stage after regional tracking. Local regions remain intact; a
 motion family references their original IDs rather than replacing their identity.
 This is an experimental translation grouping, not layer extraction or a matte.
 
+**Current status (2026-09-24): proximity grouping rolled back.** The owner rejected
+the visual result: individual characters still split across families and the
+right-hand character is mostly assigned to the background. Default grouping is
+again motion-only (`proximityWeight: 0`). The editor removes the retired control
+and strips it from saved graphs, so old 0.25 values cannot silently reactivate it.
+The code's explicit nonzero option remains only to reproduce the rejected research
+experiments below. Diagnostic inspectors, source-backed HD review and cache fixes
+are retained. This rollback is **not** a fix for character/background ownership:
+the pre-proximity browser render already had the same background family
+`[1,8,11,12,15]`, including most of the right-hand character. Stable membership and
+lower switching counts were insufficient quality checks; future candidates must
+also pass visual character ownership controls before replacing the baseline.
+
 - Compare every pair of regional median-velocity histories at the same frame-pair
   indices, even when their support lies far apart in the image. Velocities can
   change freely over time; matching average speed is not enough.
@@ -209,9 +222,9 @@ This is an experimental translation grouping, not layer extraction or a matte.
   disagreement greater than 0.75 analysis pixels per pair. The programmatic
   motion gates are `minimumOverlap` and `tolerance`. The tolerance is not a percentage
   or a source-pixel distance and is not enlarged using a region's spread.
-- Rank compatible proposals with a weak local preference, controlled by
-  `proximityWeight` (default `0.25`, range `0..4`). Zero restores the previous
-  motion-only ordering exactly. Per shared frame, measure median nearest-cell
+- By default, rank compatible proposals by mean disagreement, overlap and IDs.
+  The retained research-only `proximityWeight` option (default `0`, range `0..4`)
+  adds a local preference when explicitly nonzero. Per shared frame, measure median nearest-cell
   distance in both directions and take the larger median; then take the median
   across frames. Distances use actual cell centers in fine-grid cell widths,
   not centroids or the nearest touching edge of a large background.
@@ -277,8 +290,8 @@ appearance tests also use a supplied motion fit and coarse support: a changed
 report alone does not prove the flow vector was wrong. Tests keep real one-frame
 motion differences, same-cadence independent regions, gaps and unknowns explicit.
 
-`node --import tsx tests/regional-switch-causes.ts` runs the bounded source-image
-probe for the frozen market snapshot. It writes only
+`node --import tsx tests/regional-switch-causes.ts` explicitly replays the rejected
+0.25 experiment's bounded source-image probe for the frozen market snapshot. It writes only
 `diagnostics/regional-switch-causes.json`, leaving production grouping and videos
 untouched. It decodes 35 selected source frames with FFmpeg plus OpenCV INTER_AREA,
 tests 30 pairs, and records source hashes, per-cell distributions, appearance
@@ -307,7 +320,7 @@ and test identity across short overlaps, with independent same-cadence character
 and real brief motion changes as negative controls. **No additional merges or
 motion corrections were enabled by this probe.**
 
-Current visual evidence is `diagnostics/regional-conflict-review.mp4`: source
+Historical pre-rollback visual evidence is `diagnostics/regional-conflict-review.mp4`: source
 footage at left, the editor's raw-motion conflict timeline at right. This is a
 diagnostic, not an improved interpolation or extraction. Browser region IDs differ
 from the frozen FFmpeg IDs. The editor README contains the reproducible export
@@ -321,6 +334,8 @@ frozen track reports (six scenes, market at both 320px and 640px). It overwrites
 only `test/out/layers-market-pan/diagnostics/regional-proximity-check.json` and
 does not decode footage or replace previews. It requires the local baseline
 reports; zero weight must reproduce their families and frame observations exactly.
+The current default must also reproduce zero weight. The comparison deliberately
+opts into the rejected 0.25 experiment to keep the historical failure reproducible.
 The report records input/core/audit hashes, complete-link and support invariants,
 grouping time, background-family membership changes and transported-label proxies.
 
@@ -330,8 +345,9 @@ and dominant-family changes from nine to six. Six 640px snapshots introduced no
 internal background-proxy switches. The 320px market did introduce 14 switches
 over 34,438 background-proxy comparisons near a mixed character/background
 fragment. Long-pan and cart background-family membership also changed, without
-added temporal switches in this proxy. This is a partial improvement, **not** a
-claim that the background is unchanged or all character identity changes are fixed.
+added temporal switches in this proxy. Those numbers did not establish correct
+character ownership, and the owner rejected the visible result. This experiment
+is not the current default or an accepted segmentation improvement.
 
 These are coarse supported-cell transport measurements, not pixel correspondence
 or semantic ground truth. The background proxy is the family containing the

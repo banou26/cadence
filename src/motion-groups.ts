@@ -4,7 +4,7 @@ export type MotionHistoryOptions = {
   /** Maximum simultaneous disagreement in analysis pixels per frame pair. */
   tolerance?: number
   minimumOverlap?: number
-  /** Local preference among motion-compatible proposals; default .25, zero restores motion-only ordering. */
+  /** Rejected spatial experiment, opt-in for research replays only. Default zero keeps motion-only ordering. */
   proximityWeight?: number
 }
 export type MotionHistoryComparison = {
@@ -64,7 +64,7 @@ function supportDistance(one: number[], other: number[], x: Float64Array, y: Flo
  * Matching motion does not establish shared artwork or fill unsupported cells.
  */
 export function groupMotionHistories(tracks: RegionalTracks, options: MotionHistoryOptions = {}): MotionHistoryGroups {
-  const tolerance = options.tolerance ?? .75, minimumOverlap = options.minimumOverlap ?? 4, proximityWeight = options.proximityWeight ?? .25
+  const tolerance = options.tolerance ?? .75, minimumOverlap = options.minimumOverlap ?? 4, proximityWeight = options.proximityWeight ?? 0
   if (!Number.isFinite(tolerance) || tolerance <= 0 || !Number.isSafeInteger(minimumOverlap) || minimumOverlap < 2
     || !Number.isFinite(proximityWeight) || proximityWeight < 0 || proximityWeight > 4) {
     throw new RangeError('Invalid motion-history tolerance, overlap or proximity weight')

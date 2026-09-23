@@ -21,7 +21,8 @@ const hash = (value: string | Uint8Array) => createHash('sha256').update(value).
 if (process.argv.length > 2) throw new Error('Expected: node --import tsx tests/regional-switch-causes.ts')
 const encoded = await readFile(input).catch(cause => { throw new Error(`Optional frozen market snapshot unavailable: ${input}`, { cause }) })
 const snapshot = JSON.parse(encoded.toString()) as Snapshot, { tracks, width, height } = snapshot
-const tracksHash = hash(JSON.stringify(tracks)), grouped = groupMotionHistories(tracks)
+// Reproduce the rejected experiment whose remaining switches this probe investigates.
+const tracksHash = hash(JSON.stringify(tracks)), grouped = groupMotionHistories(tracks, { proximityWeight: .25 })
 const labels = new Map(grouped.families.flatMap(group => group.regionIds.map(id => [id, group.id] as const)))
 const characterIds = new Set([2, 3, 4, 5, 6, 7, 8, 9, 13])
 const observations = tracks.frames.map(frame => new Map(frame.observations.map(observation => [observation.id, observation])))
@@ -172,6 +173,7 @@ for (const [frame, ids] of [...requests].sort(([a], [b]) => a - b)) {
 }
 assert.equal(hash(JSON.stringify(tracks)), tracksHash, 'Frozen tracks were mutated')
 const report = { schema: 'cadence-regional-switch-causes', schemaVersion: 1, completedAt: new Date().toISOString(),
+  mode: 'historical-rejected-proximity-experiment',
   input, inputSha256: hash(encoded), source: snapshot.source, sourceSha256: hash(await readFile(snapshot.source)),
   verification: { reproducedVetoFineGrids: [...centers].sort((a, b) => a - b), originalSnapshotSourceHashAvailable: false },
   decoder: snapshot.decode, selectedDecodedFrames: needed, analysis: { width, height }, options: grouped.options,

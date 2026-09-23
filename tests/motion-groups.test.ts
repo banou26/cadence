@@ -45,6 +45,7 @@ test('proximity prioritizes a nearby fragment over a slightly better distant mot
 test('zero proximity weight exactly restores velocity-first candidate ordering', () => {
   const input = place(scene([Array(4).fill(0), Array(4).fill(.6), Array(4).fill(1.15)]), [[0], [1], [20]])
   const result = groupMotionHistories(input, { proximityWeight: 0 })
+  assert.deepEqual(groupMotionHistories(input), result, 'Default grouping must reproduce motion-only behavior, including nearby confounds')
   assert.deepEqual(result.families.map(f => f.regionIds), [[1], [2, 3]])
   for (const comparison of result.comparisons) {
     assert.equal(comparison.distanceCells, null)
@@ -65,9 +66,10 @@ test('proximity is a bounded priority, not a hard distance or motion gate', () =
   assert.equal(conflicting.comparisons[0].score, null)
 })
 
-test('weak default leaves remote background proposal order exactly motion-only', () => {
+test('opt-in experimental proximity leaves remote background proposal order motion-only', () => {
   const input = place(scene([Array(4).fill(0), Array(4).fill(.6), Array(4).fill(1.15)]), [[0], [4], [20]])
-  const before = groupMotionHistories(input, { proximityWeight: 0 }), after = groupMotionHistories(input)
+  const before = groupMotionHistories(input), after = groupMotionHistories(input, { proximityWeight: .25 })
+  assert.equal(before.options.proximityWeight, 0)
   assert.equal(after.options.proximityWeight, .25)
   assert.deepEqual(after.families, before.families)
   assert.deepEqual(after.frames, before.frames)
@@ -76,42 +78,42 @@ test('weak default leaves remote background proposal order exactly motion-only',
 
 test('proximity uses both support footprints instead of one nearby background edge', () => {
   const input = place(scene([Array(4).fill(0), Array(4).fill(.2)]), [Array.from({ length: 10 }, (_, i) => i), [10]])
-  const result = groupMotionHistories(input)
+  const result = groupMotionHistories(input, { proximityWeight: .25 })
   assert.equal(result.comparisons[0].distanceCells, 5.5)
   assert.deepEqual(result.families.map(f => f.regionIds), [[1, 2]])
 })
 
 test('support proximity does not mistake coincident centroids for touching fragments', () => {
   const input = place(scene([Array(4).fill(0), Array(4).fill(.2)]), [[0, 10], [4, 6]])
-  assert.equal(groupMotionHistories(input).comparisons[0].distanceCells, 4)
+  assert.equal(groupMotionHistories(input, { proximityWeight: .25 }).comparisons[0].distanceCells, 4)
   const diagonal = place(scene([Array(4).fill(0), Array(4).fill(.2)]), [[0], [12]])
   diagonal.width = 80; diagonal.height = 80
-  assert.equal(groupMotionHistories(diagonal).comparisons[0].distanceCells, Math.sqrt(5))
+  assert.equal(groupMotionHistories(diagonal, { proximityWeight: .25 }).comparisons[0].distanceCells, Math.sqrt(5))
 })
 
 test('one spatial outlier frame does not dominate the proximity prior', () => {
   const input = place(scene([Array(5).fill(0), Array(5).fill(.2)]), [[0], [1]])
   input.frames[2].observations[1].cells = [99]
-  assert.equal(groupMotionHistories(input).comparisons[0].distanceCells, 1)
+  assert.equal(groupMotionHistories(input, { proximityWeight: .25 }).comparisons[0].distanceCells, 1)
 })
 
 test('proximity uses actual partial-cell centers and is translation and scale invariant', () => {
   const input = place(scene([Array(4).fill(0), Array(4).fill(.2)]), [[1], [2]])
   input.width = 22
-  const result = groupMotionHistories(input)
+  const result = groupMotionHistories(input, { proximityWeight: .25 })
   assert.equal(result.comparisons[0].distanceCells, 7 / 8)
   const translated = structuredClone(input)
   translated.width += 16
   for (const frame of translated.frames) for (const observation of frame.observations) {
     observation.cells = observation.cells.map(cell => cell + 2)
   }
-  assert.deepEqual(groupMotionHistories(translated).comparisons, result.comparisons)
+  assert.deepEqual(groupMotionHistories(translated, { proximityWeight: .25 }).comparisons, result.comparisons)
   const scaled = structuredClone(input)
   scaled.width *= 2; scaled.height *= 2; scaled.cellSize *= 2
   for (const frame of scaled.frames) for (const observation of frame.observations) {
     observation.dx *= 2; observation.dy *= 2
   }
-  const enlarged = groupMotionHistories(scaled, { tolerance: 1.5 })
+  const enlarged = groupMotionHistories(scaled, { tolerance: 1.5, proximityWeight: .25 })
   assert.deepEqual(enlarged.families, result.families)
   assert.equal(enlarged.comparisons[0].distanceCells, result.comparisons[0].distanceCells)
   assert.equal(enlarged.comparisons[0].score, result.comparisons[0].score! * 2)

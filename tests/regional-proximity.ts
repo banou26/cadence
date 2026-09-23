@@ -116,11 +116,12 @@ for (const name of names) {
   assert(tracks && frozen, `${name}: snapshot must contain tracks and frozen motion-only families`)
   const inputTracksHash = hash(JSON.stringify(tracks))
   let started = performance.now()
-  const before = groupMotionHistories(tracks, { proximityWeight: 0 }), baselineMs = performance.now() - started
+  const before = groupMotionHistories(tracks), baselineMs = performance.now() - started
+  assert.equal(before.options.proximityWeight, 0, 'Shipped default must remain motion-only after rollback')
   assert.deepEqual(before.families, frozen.families, `${name}: zero mode no longer reproduces frozen families`)
   assert.deepEqual(before.frames, frozen.frames, `${name}: zero mode no longer reproduces frozen grouped frames`)
   started = performance.now()
-  const after = groupMotionHistories(tracks), candidateMs = performance.now() - started
+  const after = groupMotionHistories(tracks, { proximityWeight: .25 }), candidateMs = performance.now() - started
   checkInvariants(tracks, before, after)
   assert.equal(hash(JSON.stringify(tracks)), inputTracksHash, `${name}: input tracks mutated`)
   // These IDs were manually located on this specific frozen 320px decode, not detected ground truth.
@@ -145,6 +146,7 @@ const report = { schema: 'cadence-regional-proximity-diagnostics', schemaVersion
   coreSha256: hash(await readFile(join(root, 'src/motion-groups.ts'))),
   auditSha256: hash(await readFile(fileURLToPath(import.meta.url))),
   meaning: [
+    'Proximity was rejected for visual ownership errors. Default motion-only is compared against the historical opt-in .25 experiment, not a recommended candidate.',
     'Cached-track structural invariants and label-stability proxies, not semantic layer or silhouette accuracy.',
     'Background proxy is the family containing the original region with the most supported cell samples; it is not annotated background.',
     'Internal background switches are zero before regrouping by construction. Region membership changes need not create temporal switches.',

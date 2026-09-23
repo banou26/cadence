@@ -6,6 +6,9 @@ import type { DenseMotion, DrawingEvent, MotionGrid } from './regional-types.ts'
 export const REGIONAL_SCALES = [96, 48, 24, 12, 8] as const
 export type RegionalPair = { frame: number; flow: DenseMotion; grids: MotionGrid[] }
 export type RegionalMotionSequence = { width: number; height: number; frameCount: number; pairs: RegionalPair[] }
+/** Tracking and timing need pooled evidence and image geometry, not retained dense buffers. */
+export type RegionalSupportPair = { frame: number; flow: Pick<DenseMotion, 'width' | 'height'>; grids: MotionGrid[] }
+export type RegionalSupportSequence = Omit<RegionalMotionSequence, 'pairs'> & { pairs: RegionalSupportPair[] }
 export type TrackSample = { frame: number; cell: number; x: number; y: number; dx: number; dy: number }
 export type RegionalTrack = { id: number; group: number | null; samples: TrackSample[] }
 export type RegionalObservation = { id: number; cells: number[]; dx: number; dy: number; spread: number }
@@ -60,7 +63,7 @@ function median(values: number[]): number {
 }
 
 /** Smallest spatial pooling is the support lattice, never a pixel-accurate silhouette. */
-export function regionalFineGrid(pair: RegionalPair): MotionGrid {
+export function regionalFineGrid(pair: Pick<RegionalPair, 'grids'>): MotionGrid {
   if (!pair.grids.length) throw new RangeError('Pool regional motion before tracking')
   return pair.grids.reduce((a, b) => a.cellSize < b.cellSize ? a : b)
 }
@@ -73,7 +76,7 @@ type Profile = Map<number, { minX: number; maxX: number; minY: number; maxY: num
  * Co-moving artwork is deliberately unresolved: motion alone cannot identify it.
  */
 export function trackRegionalMotion(
-  sequence: RegionalMotionSequence, options: { tolerance?: number; minimumOverlap?: number; minimumCells?: number } = {},
+  sequence: RegionalSupportSequence, options: { tolerance?: number; minimumOverlap?: number; minimumCells?: number } = {},
 ): RegionalTracks {
   const tolerance = options.tolerance ?? .75, minimumOverlap = options.minimumOverlap ?? 4, minimumCells = options.minimumCells ?? 4
   if (!Number.isFinite(tolerance) || tolerance <= 0 || !Number.isSafeInteger(minimumOverlap) || minimumOverlap < 2
@@ -221,7 +224,7 @@ export function trackRegionalMotion(
 }
 
 export type RegionalTimingContext = {
-  previous?: { pair: RegionalPair; observations: RegionalObservation[] }
+  previous?: { pair: RegionalSupportPair; observations: RegionalObservation[] }
   groupIds?: number[]
 }
 
@@ -235,7 +238,7 @@ const unobservedGroup = (id: number): RegionalObservation & { event: DrawingEven
 
 /** Current flow validity cannot decide which appearance pixels are allowed to change. */
 export function analyzeRegionalTimingFrame(
-  a: AnalysisFrame, b: AnalysisFrame, pair: RegionalPair, observations: RegionalObservation[],
+  a: AnalysisFrame, b: AnalysisFrame, pair: RegionalSupportPair, observations: RegionalObservation[],
   context: RegionalTimingContext = {},
 ): RegionalAnalysis['frames'][number] {
   const grid = regionalFineGrid(pair), { width, height } = a
@@ -314,7 +317,7 @@ export function finishRegionalTiming(frames: RegionalAnalysis['frames'], groupId
 
 /** Compare group interiors under one robust translation, not the dense deformation. */
 export function analyzeRegionalTiming(
-  frames: AnalysisFrame[], sequence: RegionalMotionSequence, tracks: RegionalTracks,
+  frames: AnalysisFrame[], sequence: RegionalSupportSequence, tracks: RegionalTracks,
   onProgress?: (completed: number, total: number) => void,
 ): RegionalAnalysis {
   if (frames.length !== sequence.frameCount || tracks.frameCount !== sequence.frameCount) throw new RangeError('Regional timing frame counts differ')

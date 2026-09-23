@@ -26,7 +26,8 @@
     "typescript": "^5.9.3"
   },
   "dependencies": {
-    "@banou/opencv-wasm": "0.0.6"
+    "@banou/opencv-wasm": "0.0.6",
+    "osra": "0.6.12"
   },
   "type": "module"
 }

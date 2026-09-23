@@ -124,6 +124,77 @@ The unchanged registration model refuses `street-busy` at frame 1 and
 with correct ownership. The next model needs multiple simultaneous motions,
 rather than relaxed acceptance of one camera translation.
 
+## Review regional motion
+
+```sh
+npm run regions
+npm run regions -- work/shots/cart-parallax --width 480
+npm run regions -- work/shots/street-busy --no-video
+```
+
+This separate experiment defaults to `work/shots/street-busy`. It measures local
+motion, follows coarse spatial groups across frame pairs, and checks whether
+their observed artwork is held, changed or unknown. These groups are not verified
+layers or silhouettes, and the review is not an interpolated result.
+
+Results reuse the existing `diagnostics/` directory: `regional-<scene>.json`
+contains source hashes, analysis scales, group tracks and drawing-change evidence;
+`regional-<scene>.mp4` shows an 8-bit source display on the left and coarse motion
+support on the right. Group colors follow track IDs. Unsupported cells remain
+uncolored, with sparse gray crosses. The video keeps the source frame count and
+clock, but H.264 preview compression is lossy: its left side is not a bit-exact
+copy of the source PNG. `--no-video` refreshes the report only and leaves any older video untouched.
+`regional-<scene>-run.json` must say `complete` and match the report's `runId`.
+No command creates, clears or reorganizes result directories.
+
+Recovered shots use the reference manifest's clock only when their frame hashes
+match. Other PNG directories default to an explicitly labeled 24000/1001 fps
+assumption; the programmatic `runRegionalScene` API accepts an explicit `fps`.
+
+### Regional stages
+
+1. Decode the complete trimmed shot into analysis-only BGR copies. The source
+   files remain untouched; this experiment assumes one scene rather than finding
+   cuts inside arbitrary videos.
+2. Estimate forward and reverse Farneback motion with optional coarse pan
+   initialization. Texture, round-trip and real-image patch support determine
+   validity. Rejected measurements stay unknown, not zero motion.
+3. Pool that one field at 96, 48, 24, 12 and 8 analysis pixels. Mixed cells retain
+   their spread and cannot claim one coherent displacement. At 640 analysis
+   width, an 8-pixel cell covers 24 source pixels in a 1920-wide image.
+4. Advect fine-cell support sites and group neighboring tracks by their overlapping
+   whole-shot velocity histories. Coarse cells propose additional links across
+   texture holes; they never override independent fine-cell motion. Collisions
+   break continuity. A proposal needs at least four cells on four observed pairs;
+   smaller fragments remain explicitly unassigned.
+5. Compare appearance after each group's fitted translation. Previous support is
+   transported independently of the current flow rejection, so a redraw cannot
+   disappear from its own test. Grain, clipping and ambiguous registration are
+   accounted for, but an appearance change may still be an occlusion or reveal.
+6. Report exact change boundaries and complete held-run lengths. Unknowns censor
+   runs. There is no forced on-twos/on-threes label, nor any timing-only regrouping
+   of otherwise co-moving objects yet.
+
+The browser-safe API is `src/regional.ts`; Node I/O stays in `src/regional-run.ts`.
+`npm run build:regional` emits the shared JS/declaration bundle. The OpenCV editor
+at `../opencv-js/editor` exposes **Whole-scene regional analysis** as a prefab with
+separate scene, motion, pooling, tracking and timing nodes, image inspectors and a
+timing timeline. Its committed generated snapshot keeps standalone editor builds
+portable. After changing this core, run `npm run sync:cadence` in the editor and
+commit the refreshed snapshot there; do not hand-edit the generated algorithm.
+
+The report separates unassigned tracklets and their cell observations from
+persistent motion groups. Per-pair coverage is a coarse cell footprint, not
+pixel-accurate ownership or a correctness score. Empty observations for absent
+groups are reported as unobserved, not counted as visible groups.
+
+This does not yet split objects by appearance-change timing when they share the
+same motion. Tracking follows motion sites rather than verified character
+identities, and can merge co-moving objects or fragment one object. A `changed`
+event means observed appearance disagrees after translation; occlusion, reveal,
+lighting or registration error can cause that disagreement. It is not yet a
+certified animator redraw, and `unknown` must not be interpreted as a held drawing.
+
 ## Layout
 
 | Path | Purpose |

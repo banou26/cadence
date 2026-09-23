@@ -1,0 +1,8 @@
+{
+  "extends": "./tsconfig.regional.json",
+  "compilerOptions": {
+    "emitDeclarationOnly": false,
+    "rewriteRelativeImportExtensions": true,
+    "outDir": "dist/regional-runtime"
+  }
+}

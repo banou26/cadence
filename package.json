@@ -1,6 +1,12 @@
 {
   "name": "cadence",
   "private": true,
+  "exports": {
+    "./regional": {
+      "types": "./dist/regional/regional.d.ts",
+      "default": "./src/regional.ts"
+    }
+  },
   "engines": {
     "node": ">=24"
   },
@@ -8,8 +14,11 @@
     "dev": "tsx watch src/index.ts",
     "start": "tsx src/index.ts",
     "typecheck": "tsc --noEmit",
+    "build:types": "tsc -p tsconfig.regional.json",
+    "build:regional": "tsc -p tsconfig.regional-runtime.json",
     "test": "tsx --test tests/*.test.ts",
-    "extract": "tsx src/index.ts extract"
+    "extract": "tsx src/index.ts extract",
+    "regions": "tsx src/index.ts regions"
   },
   "devDependencies": {
     "@types/node": "^24.13.6",

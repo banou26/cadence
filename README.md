@@ -207,9 +207,19 @@ This is an experimental translation grouping, not layer extraction or a matte.
   change freely over time; matching average speed is not enough.
 - Defaults require at least four simultaneous observations and no vector
   disagreement greater than 0.75 analysis pixels per pair. The programmatic
-  options are `minimumOverlap` and `tolerance`. The tolerance is not a percentage
+  motion gates are `minimumOverlap` and `tolerance`. The tolerance is not a percentage
   or a source-pixel distance and is not enlarged using a region's spread.
-- Sort compatible proposals by mean disagreement, overlap and original IDs.
+- Rank compatible proposals with a weak local preference, controlled by
+  `proximityWeight` (default `0.25`, range `0..4`). Zero restores the previous
+  motion-only ordering exactly. Per shared frame, measure median nearest-cell
+  distance in both directions and take the larger median; then take the median
+  across frames. Distances use actual cell centers in fine-grid cell widths,
+  not centroids or the nearest touching edge of a large background.
+  The score is `meanError - tolerance * proximityWeight * max(0, 1 - distanceCells / 4)`.
+  Only support within four cell widths gets a bonus; distant proposals retain
+  their motion-only scores and remain eligible to merge. This radius limits the
+  preference, **not** the matching distance. Break ties by mean disagreement,
+  overlap and original IDs.
   Merge two families only if **every** cross-family region pair is compatible.
   A chain of pairwise matches cannot hide a contradiction or bridge insufficient
   shared evidence. This deterministic greedy procedure is not a globally optimal
@@ -218,14 +228,18 @@ This is an experimental translation grouping, not layer extraction or a matte.
   region ID. Each observed family's cells are exactly the union of its currently
   observed constituents, with cell-count-weighted median displacement and a
   conservative spread. Missing observations remain missing, not zero motion.
-- Retain all pair comparisons, including their overlap, mean/maximum disagreement
-  and rejection reason. Compatible pairs can remain in separate families because
+- Retain all pair comparisons, including their overlap, mean/maximum disagreement,
+  rejection reason, `distanceCells` and ranking `score`. Spatial distance is null
+  for rejected pairs or when the preference is disabled; rejected scores are null.
+  Compatible pairs can remain in separate families because
   another constituent blocks the merge. Original tracks and drawing timing are
   unchanged; neither appearance states nor unknown background areas are merged.
 
 Tests cover shared acceleration/stops/reversal, different timing with equal mean
 motion, opposed motion, a brief contradiction within a long hold, insufficient
-overlap, transitive bridges, input-order determinism and exact support conservation.
+overlap, transitive bridges, input-order determinism, exact support conservation,
+nearby competing matches, unchanged remote ordering, broad-background footprints
+and zero-weight equivalence.
 The complete-link requirement deliberately leaves some temporal fragments separate.
 One bad measured pair can also prevent a merge. Conversely, distinct objects that
 share motion throughout their observed overlap can join a family. Flat sky is
@@ -234,6 +248,9 @@ Matching medians does not bound every constituent cell's motion; family spread
 can exceed the matching tolerance. The family median must not replace original
 regional transforms or independently measured drawing timing.
 Fewer families must not be treated as proof of correct scene ownership.
+The local preference can change family membership, including background fragments;
+it is not a guarantee of stable identities or semantic separation. It cannot join
+fragments rejected by the motion gates, and it does not fill any support holes.
 
 The Node report exposes this stage under `motionHistory`: `families` lists original
 region membership, `frames` contains the supported observations, and `comparisons`

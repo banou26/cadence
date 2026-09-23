@@ -19,6 +19,103 @@ function scene(histories: Velocity[][]): RegionalTracks {
   }
 }
 const members = (input: RegionalTracks, tolerance = .75) => groupMotionHistories(input, { tolerance }).families.map(f => f.regionIds)
+function place(input: RegionalTracks, cells: number[][]): RegionalTracks {
+  for (const frame of input.frames) for (const observation of frame.observations) {
+    observation.cells = [...cells[observation.id - 1]]
+  }
+  return input
+}
+
+test('proximity prioritizes a nearby fragment over a slightly better distant motion match', () => {
+  const input = place(scene([Array(4).fill(0), Array(4).fill(.6), Array(4).fill(1.15)]), [[0], [1], [20]])
+  const result = groupMotionHistories(input, { proximityWeight: .5 })
+  assert.deepEqual(result.families.map(f => f.regionIds), [[1, 2], [3]])
+  const nearby = result.comparisons.find(c => c.a === 1 && c.b === 2)!
+  const distant = result.comparisons.find(c => c.a === 2 && c.b === 3)!
+  assert(nearby.error! > distant.error!)
+  assert.equal(nearby.distanceCells, 1)
+  assert.equal(distant.distanceCells, 19)
+  assert(nearby.score! < distant.score!)
+  assert.equal(nearby.score, nearby.error! - .75 * .5 * (1 - 1 / 4))
+  assert(nearby.error! - nearby.score! <= .75 * .5)
+  assert.equal(distant.score, distant.error)
+  assert.equal(result.comparisons.find(c => c.a === 1 && c.b === 3)?.status, 'different')
+})
+
+test('zero proximity weight exactly restores velocity-first candidate ordering', () => {
+  const input = place(scene([Array(4).fill(0), Array(4).fill(.6), Array(4).fill(1.15)]), [[0], [1], [20]])
+  const result = groupMotionHistories(input, { proximityWeight: 0 })
+  assert.deepEqual(result.families.map(f => f.regionIds), [[1], [2, 3]])
+  for (const comparison of result.comparisons) {
+    assert.equal(comparison.distanceCells, null)
+    assert.equal(comparison.score, comparison.status === 'compatible' ? comparison.error : null)
+  }
+})
+
+test('proximity is a bounded priority, not a hard distance or motion gate', () => {
+  const distant = groupMotionHistories(place(scene([Array(4).fill(0), Array(4).fill(.2)]), [[0], [99]]), { proximityWeight: .5 })
+  assert.deepEqual(distant.families.map(f => f.regionIds), [[1, 2]])
+  assert.equal(distant.comparisons[0].distanceCells, 99)
+  assert.equal(distant.comparisons[0].score, distant.comparisons[0].error)
+  const conflicting = groupMotionHistories(place(scene([Array(4).fill(0), Array(4).fill(1)]), [[0], [1]]),
+    { proximityWeight: 4 })
+  assert.deepEqual(conflicting.families.map(f => f.regionIds), [[1], [2]])
+  assert.equal(conflicting.comparisons[0].status, 'different')
+  assert.equal(conflicting.comparisons[0].distanceCells, null)
+  assert.equal(conflicting.comparisons[0].score, null)
+})
+
+test('weak default leaves remote background proposal order exactly motion-only', () => {
+  const input = place(scene([Array(4).fill(0), Array(4).fill(.6), Array(4).fill(1.15)]), [[0], [4], [20]])
+  const before = groupMotionHistories(input, { proximityWeight: 0 }), after = groupMotionHistories(input)
+  assert.equal(after.options.proximityWeight, .25)
+  assert.deepEqual(after.families, before.families)
+  assert.deepEqual(after.frames, before.frames)
+  for (const pair of after.comparisons) if (pair.status === 'compatible') assert.equal(pair.score, pair.error)
+})
+
+test('proximity uses both support footprints instead of one nearby background edge', () => {
+  const input = place(scene([Array(4).fill(0), Array(4).fill(.2)]), [Array.from({ length: 10 }, (_, i) => i), [10]])
+  const result = groupMotionHistories(input)
+  assert.equal(result.comparisons[0].distanceCells, 5.5)
+  assert.deepEqual(result.families.map(f => f.regionIds), [[1, 2]])
+})
+
+test('support proximity does not mistake coincident centroids for touching fragments', () => {
+  const input = place(scene([Array(4).fill(0), Array(4).fill(.2)]), [[0, 10], [4, 6]])
+  assert.equal(groupMotionHistories(input).comparisons[0].distanceCells, 4)
+  const diagonal = place(scene([Array(4).fill(0), Array(4).fill(.2)]), [[0], [12]])
+  diagonal.width = 80; diagonal.height = 80
+  assert.equal(groupMotionHistories(diagonal).comparisons[0].distanceCells, Math.sqrt(5))
+})
+
+test('one spatial outlier frame does not dominate the proximity prior', () => {
+  const input = place(scene([Array(5).fill(0), Array(5).fill(.2)]), [[0], [1]])
+  input.frames[2].observations[1].cells = [99]
+  assert.equal(groupMotionHistories(input).comparisons[0].distanceCells, 1)
+})
+
+test('proximity uses actual partial-cell centers and is translation and scale invariant', () => {
+  const input = place(scene([Array(4).fill(0), Array(4).fill(.2)]), [[1], [2]])
+  input.width = 22
+  const result = groupMotionHistories(input)
+  assert.equal(result.comparisons[0].distanceCells, 7 / 8)
+  const translated = structuredClone(input)
+  translated.width += 16
+  for (const frame of translated.frames) for (const observation of frame.observations) {
+    observation.cells = observation.cells.map(cell => cell + 2)
+  }
+  assert.deepEqual(groupMotionHistories(translated).comparisons, result.comparisons)
+  const scaled = structuredClone(input)
+  scaled.width *= 2; scaled.height *= 2; scaled.cellSize *= 2
+  for (const frame of scaled.frames) for (const observation of frame.observations) {
+    observation.dx *= 2; observation.dy *= 2
+  }
+  const enlarged = groupMotionHistories(scaled, { tolerance: 1.5 })
+  assert.deepEqual(enlarged.families, result.families)
+  assert.equal(enlarged.comparisons[0].distanceCells, result.comparisons[0].distanceCells)
+  assert.equal(enlarged.comparisons[0].score, result.comparisons[0].score! * 2)
+})
 
 test('disconnected regions merge through matching acceleration, stops, and reversal', () => {
   const input = scene([[0, 1, 2, 0, -2, -1], [.1, 1.1, 2.1, .1, -1.9, -.9], [-1, -1, -1, -1, -1, -1]])
@@ -51,7 +148,8 @@ test('one observed contradiction cannot be averaged away by a long shared hold',
 test('unknown observations are absent evidence rather than stationary samples', () => {
   const input = scene([[1, 1, 1, 1, null, null, null, null], [null, null, null, null, 1, 1, 1, 1]])
   const result = groupMotionHistories(input)
-  assert.deepEqual(result.comparisons, [{ a: 1, b: 2, overlap: 0, error: null, maximum: null, status: 'insufficient-overlap' }])
+  assert.deepEqual(result.comparisons, [{ a: 1, b: 2, overlap: 0, error: null, maximum: null,
+    status: 'insufficient-overlap', distanceCells: null, score: null }])
   assert.deepEqual(result.families.map(f => f.regionIds), [[1], [2]])
   assert.deepEqual(result.frames[0].observations.map(o => o.regionIds), [[1]])
 })
@@ -133,6 +231,8 @@ test('invalid grouping options are rejected', () => {
   const input = scene([Array(4).fill(0)])
   for (const tolerance of [0, -1, NaN, Infinity]) assert.throws(() => groupMotionHistories(input, { tolerance }), RangeError)
   for (const minimumOverlap of [0, 1, 1.5, NaN, Infinity]) assert.throws(() => groupMotionHistories(input, { minimumOverlap }), RangeError)
+  for (const proximityWeight of [-1, 4.1, NaN, Infinity]) assert.throws(() => groupMotionHistories(input, { proximityWeight }), RangeError)
+  for (const proximityWeight of [0, .5, 4]) assert.equal(groupMotionHistories(input, { proximityWeight }).options.proximityWeight, proximityWeight)
 })
 
 test('malformed geometry, identities, frames, observations, and cell ownership are rejected', () => {

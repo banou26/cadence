@@ -7,6 +7,7 @@ import type { Remote } from 'osra'
 import { discoverFrames, encodeVideo } from './io.ts'
 import { regionalJobs, type RegionalWorkerApi } from './regional-jobs.ts'
 import { createRegionalPool } from './regional-pool.ts'
+import { groupMotionHistories, type MotionHistoryOptions } from './motion-groups.ts'
 import {
   finishRegionalTiming, regionalFineGrid, trackRegionalMotion,
   type RegionalOptions, type RegionalSupportSequence, type RegionalAnalysis,
@@ -16,7 +17,7 @@ import type { AnalysisFrame } from './types.ts'
 type Clock = { numerator: number; denominator: number }
 type SourceIdentity = { file: string; sha256: string }
 type RunJobs = <Input, Output>(items: readonly Input[], run: (api: RegionalWorkerApi | Remote<RegionalWorkerApi>, item: Input, index: number) => Promise<Output>) => AsyncGenerator<Output>
-type StageTimes = Record<'decode' | 'motion' | 'tracking' | 'timing' | 'render', number>
+type StageTimes = Record<'decode' | 'motion' | 'tracking' | 'motionHistory' | 'timing' | 'render', number>
 
 export type RegionalRunOptions = {
   source: string
@@ -27,6 +28,7 @@ export type RegionalRunOptions = {
   /** Zero runs inline; otherwise use this many Osra worker threads (default: up to four). */
   workers?: number
   motion?: Omit<RegionalOptions, 'onProgress'>
+  history?: MotionHistoryOptions
   progress?: (message: string) => void
 }
 
@@ -76,6 +78,10 @@ async function measure(frames: AnalysisFrame[], options: RegionalRunOptions, log
   const tracks = trackRegionalMotion(sequence)
   ms.tracking = performance.now() - started
   started = performance.now()
+  const motionHistory = groupMotionHistories(tracks, options.history)
+  ms.motionHistory = performance.now() - started
+  log(`Motion-history grouping: ${tracks.groups.length} regions -> ${motionHistory.families.length} families`)
+  started = performance.now()
   // Timing reads only fine-cell geometry; do not copy the other four grids again.
   const timingPairs = sequence.pairs.map(pair => ({ ...pair, grids: [regionalFineGrid(pair)] }))
   const events: RegionalAnalysis['frames'] = [], groupIds = tracks.groups.map(group => group.id)
@@ -120,7 +126,7 @@ async function measure(frames: AnalysisFrame[], options: RegionalRunOptions, log
   })
   return {
     motion: { width: sequence.width, height: sequence.height, frameCount: sequence.frameCount, pairs },
-    tracks, timing,
+    tracks, motionHistory, timing,
     grouping: {
       trackCount: tracks.tracks.length, assignedTrackCount: tracks.tracks.length - unassignedTrackCount, unassignedTrackCount,
       sampleCount, assignedSampleCount: sampleCount - unassignedSampleCount, unassignedSampleCount,
@@ -132,7 +138,7 @@ async function measure(frames: AnalysisFrame[], options: RegionalRunOptions, log
   }
 }
 
-/** Node-only disk adapter. The three regional-analysis stages remain browser-compatible. */
+/** Node-only disk adapter. Regional inference remains browser-compatible. */
 export async function runRegionalScene(options: RegionalRunOptions) {
   const source = resolve(options.source), output = resolve(options.output)
   if (!(await stat(output)).isDirectory() || !['aligned', 'diagnostics'].includes(basename(output))) {
@@ -149,7 +155,7 @@ export async function runRegionalScene(options: RegionalRunOptions) {
   if (options.motion?.cellSizes?.length === 0) throw new RangeError('The regional review requires at least one pooling scale')
   const paths = await discoverFrames(source), frames: AnalysisFrame[] = [], identities: SourceIdentity[] = []
   const workers = Math.min(options.workers ?? Math.min(4, availableParallelism()), paths.length)
-  const ms: StageTimes = { decode: 0, motion: 0, tracking: 0, timing: 0, render: 0 }
+  const ms: StageTimes = { decode: 0, motion: 0, tracking: 0, motionHistory: 0, timing: 0, render: 0 }
   let started = performance.now()
   const pool = workers ? createRegionalPool(workers) : undefined
   const runJobs: RunJobs = async function* (items, run) {
@@ -174,7 +180,7 @@ export async function runRegionalScene(options: RegionalRunOptions) {
     const stem = `regional-${scene}`, reportFile = `${stem}.json`, videoFile = `${stem}.mp4`
     const runFile = `${stem}-run.json`, runId = randomUUID(), video = options.video !== false
     const reviewPairs = new Map(regional.review.map(pair => [pair.frame, pair.cells]))
-    const events = new Map(regional.timing.frames.map(frame => [frame.frame, frame.observations.filter(observation => observation.cells.length > 0)]))
+    const families = new Map(regional.motionHistory.frames.map(frame => [frame.frame, frame.observations]))
     const verifySource = async (index: number) => {
       if (createHash('sha256').update(await readFile(paths[index])).digest('hex') !== identities[index].sha256) {
         throw new Error(`Source frame changed since analysis (SHA-256 mismatch): ${paths[index]}`)
@@ -185,7 +191,7 @@ export async function runRegionalScene(options: RegionalRunOptions) {
       let frameIndex = 0
       for await (const review of runJobs(paths, async (api, path, index) => api.review(
         path, identities[index].sha256, frames[0].width, frames[0].height,
-        reviewPairs.get(index) ?? [], events.get(index) ?? [], index,
+        reviewPairs.get(index) ?? [], families.get(index) ?? [], index, 'motion-history',
       ))) {
         // Prefetch must not hide source edits made after a worker read this frame.
         await verifySource(frameIndex)
@@ -203,12 +209,15 @@ export async function runRegionalScene(options: RegionalRunOptions) {
         sourcePixelsPerAnalysisPixel: { x: width / frames[0].width, y: height / frames[0].height } },
       execution: { workers, milliseconds: ms },
       files: { report: reportFile, video: video ? videoFile : null, status: runFile },
-      motion: regional.motion, tracks: regional.tracks, timing: regional.timing, grouping: regional.grouping,
+      motion: regional.motion, tracks: regional.tracks, motionHistory: regional.motionHistory, timing: regional.timing, grouping: regional.grouping,
       review: { originalSide: 'left', frameCount: paths.length, width: width * 2, height: height + height % 2 + 96,
+        grouping: 'motion-history families; original region identities and timing remain separate in the report',
         originalDisplay: 'Source RGB rounded to 8-bit for display, then lossily H.264 encoded; the video is not a bit-exact source copy.',
         finalFrame: 'No outgoing pair; no repeated motion or drawing-change evidence.' },
       limitations: [
         'Coarse motion groups are hypotheses, not extracted layers or pixel-accurate silhouettes.',
+        'Global families join supported regions with matching translation histories; unknown cells are not filled.',
+        'A motion family may contain distinct co-moving objects. Original region IDs and drawing timing are preserved.',
         'All pooling scales summarize the same measurements, not independent motion estimates.',
         'Co-moving artwork remains unresolved. Unsupported observations are not proof of static content.',
         'Tracking follows coarse motion sites, not verified character identity. Unassigned tracklets remain explicit.',

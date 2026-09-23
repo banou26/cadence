@@ -11,8 +11,9 @@ export type RegionalObservation = {
   cells: number[]
   dx: number
   dy: number
-  event: DrawingEvent
+  event?: DrawingEvent
   status?: string
+  regionIds?: number[]
 }
 
 const palette: Scalar[] = [
@@ -24,7 +25,14 @@ const gray: Scalar = [165, 165, 165, 0]
 const dark: Scalar = [24, 24, 24, 0]
 const footerHeight = 96
 
-function colorFor(id: number): Scalar { return palette[id % palette.length] }
+function colorFor(id: number, history: boolean): Scalar {
+  if (!history) return palette[id % palette.length]
+  // Same family-ID hue convention as the editor; OpenCV uses BGR here.
+  const hue = (id * .61803398875) % 1 * 6, fraction = hue - Math.floor(hue)
+  const a = Math.round(220 * (1 - fraction)) + 35, b = Math.round(220 * fraction) + 35
+  const rgb = [[255, b, 35], [a, 255, 35], [35, 255, b], [35, a, 255], [b, 35, 255], [255, 35, a]][Math.floor(hue) % 6]
+  return [rgb[2], rgb[1], rgb[0], 0]
+}
 function unavailable(observation: RegionalObservation): boolean {
   return ['occluded', 'ambiguous', 'unobserved'].includes(observation.status ?? '')
 }
@@ -53,7 +61,9 @@ export function renderRegionalReview(
   cells: MotionCell[],
   observations: RegionalObservation[],
   frameIndex: number,
+  mode: 'regions' | 'motion-history' = 'regions',
 ): { width: number; height: number; data: Uint8Array } {
+  const history = mode === 'motion-history'
   if (![frame.width, frame.height, analysisWidth, analysisHeight].every(value => Number.isSafeInteger(value) && value > 0)
     || frame.width < 32 || frame.height < 32 || frame.data.length !== frame.width * frame.height * 3
     || !Number.isSafeInteger(frameIndex) || frameIndex < 0) throw new RangeError('Invalid review frame geometry or index')
@@ -100,7 +110,7 @@ export function renderRegionalReview(
   const unknown: number[] = []
   for (const [index, cell] of cells.entries()) {
     if (!supported(index)) { unknown.push(index); continue }
-    const group = owner[index], color = colorFor(ordered[group].id)
+    const group = owner[index], color = colorFor(ordered[group].id, history)
     const left = Math.floor(cell.x * sx), top = Math.floor(cell.y * sy)
     const right = Math.min(frame.width, Math.ceil((cell.x + cell.width) * sx))
     const bottom = Math.min(frame.height, Math.ceil((cell.y + cell.height) * sy))
@@ -122,7 +132,7 @@ export function renderRegionalReview(
   for (const edge of edges.values()) {
     if (edge.count > 1 && edge.group >= 0) continue
     line(image, point(edge.a[0] * sx, edge.a[1] * sy), point(edge.b[0] * sx, edge.b[1] * sy),
-      edge.group < 0 ? gray : colorFor(ordered[edge.group].id), 1, LINE_AA)
+      edge.group < 0 ? gray : colorFor(ordered[edge.group].id, history), 1, LINE_AA)
   }
   for (let i = 0; i < unknown.length; i += Math.max(1, Math.ceil(unknown.length / 48))) {
     const cell = cells[unknown[i]]
@@ -143,7 +153,7 @@ export function renderRegionalReview(
     const start = point((anchor.x + anchor.width / 2) * sx, (anchor.y + anchor.height / 2) * sy)
     const dx = observation.dx * sx, dy = observation.dy * sy
     if (Number.isFinite(dx) && Number.isFinite(dy) && Math.hypot(dx, dy) >= 2) {
-      arrowedLine(image, start, point(start.x + dx, start.y + dy), colorFor(observation.id), 2, LINE_AA, 0, .25)
+      arrowedLine(image, start, point(start.x + dx, start.y + dy), colorFor(observation.id, history), 2, LINE_AA, 0, .25)
     }
     const labelScale = frame.width >= 640 ? .65 : .45
     const label = `#${observation.id}`, w = textWidth(label, labelScale) + 6
@@ -167,24 +177,29 @@ export function renderRegionalReview(
   const small = frame.width < 320, font = small ? .38 : .7
   fittedText(result, small ? 'Original' : `Original | frame ${frameIndex}`, 6, pictureHeight + 19, frame.width - 12, font)
   const cellSize = cells.length ? Math.max(...cells.map(cell => Math.max(cell.width, cell.height))) : 0
-  fittedText(result, small ? 'Groups' : `Rough motion groups | analysis ${analysisWidth}x${analysisHeight}, cells ${cellSize} px`,
+  const heading = history ? 'Motion-history families' : 'Rough motion groups'
+  fittedText(result, small ? (history ? 'Families' : 'Groups') : `${heading} | analysis ${analysisWidth}x${analysisHeight}, cells ${cellSize} px`,
     frame.width + 6, pictureHeight + 19, frame.width - 12, font)
   let legendX = 7, row = 0, shown = 0
   const totals = { held: 0, changed: 0, unknown: 0 }
   for (const observation of ordered) {
-    const state = unavailable(observation) ? 'unknown' : observation.event.status
+    const state = unavailable(observation) ? 'unknown' : observation.event?.status ?? 'unknown'
     totals[state]++
-    const label = `#${observation.id} ${unavailable(observation) ? observation.status : state}`
+    const label = history ? `#${observation.id}: ${observation.regionIds?.length ?? 0} regions`
+      : `#${observation.id} ${unavailable(observation) ? observation.status : state}`
     const space = textWidth(label, font) + 20
     if (legendX + space > width - 5) { row++; legendX = 7 }
     if (row > 1 || space > width - 12) continue
     rectangle(result, { x: legendX, y: pictureHeight + 34 + row * 20 }, { x: legendX + 5, y: pictureHeight + 42 + row * 20 },
-      unavailable(observation) ? gray : colorFor(observation.id), -1)
+      unavailable(observation) ? gray : colorFor(observation.id, history), -1)
     fittedText(result, label, legendX + 9, pictureHeight + 43 + row * 20, space - 12, font)
     legendX += space
     shown++
   }
-  const summary = small ? `F${frameIndex} H${totals.held} C${totals.changed} ?${totals.unknown}`
+  const localRegions = ordered.reduce((sum, observation) => sum + (observation.regionIds?.length ?? 0), 0)
+  const summary = history ? (small ? `F${frameIndex} R${localRegions} M${ordered.length}`
+    : `Visible regions ${localRegions} -> motion families ${ordered.length} | unsupported cells ${unknown.length}/${cells.length} | Shared motion, not verified layers`)
+    : small ? `F${frameIndex} H${totals.held} C${totals.changed} ?${totals.unknown}`
     : `Held ${totals.held} | changed ${totals.changed} | unknown ${totals.unknown} | unsupported cells ${unknown.length}/${cells.length}${shown < ordered.length ? ` | ${ordered.length - shown} more groups` : ''}`
   fittedText(result, summary, 7, pictureHeight + 85, width - 14, font)
   return { width, height, data: result.data.slice() }

@@ -64,6 +64,27 @@ test('unknown and occluded cells receive no colored fill', () => {
   assert.equal(rendered.data[marker + 1], rendered.data[marker + 2])
 })
 
+test('motion-history review reuses one color across disconnected support without filling the gap', () => {
+  const frame = { width: 128, height: 96, data: new Uint16Array(128 * 96 * 3).fill(100 * 257) }
+  const support = [cell(0, 64), cell(16, 64, false), cell(32, 64)]
+  const families = [{ id: 1, cells: [0, 2], dx: 0, dy: 0, regionIds: [1, 7] }]
+  const rendered = renderRegionalReview(frame, 128, 96, support, families, 0, 'motion-history')
+  const at = (x: number, y: number, right = true) => {
+    const p = (y * rendered.width + (right ? frame.width : 0) + x) * 3
+    return rendered.data.slice(p, p + 3)
+  }
+  assert.deepEqual(at(2, 78), at(34, 78))
+  assert.notDeepEqual(at(2, 78), new Uint8Array([100, 100, 100]))
+  assert.deepEqual(at(18, 78), new Uint8Array([100, 100, 100]))
+  for (let y = 0; y < frame.height; y++) for (let x = 0; x < frame.width; x++) {
+    assert.deepEqual(at(x, y, false), new Uint8Array([100, 100, 100]))
+  }
+  const local = renderRegionalReview(frame, 128, 96, support,
+    [{ ...families[0], event: event('held') }], 0)
+  assert.notDeepEqual(rendered.data.subarray(frame.height * rendered.width * 3),
+    local.data.subarray(frame.height * local.width * 3), 'family footer must not reuse drawing timing labels')
+})
+
 test('conflicting track ownership is displayed as unknown instead of selecting one ID', () => {
   const frame = { width: 64, height: 64, data: new Uint16Array(64 * 64 * 3).fill(100 * 257) }
   const duplicate = [

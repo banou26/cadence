@@ -51,6 +51,14 @@ test('regional disk adapter preserves sources and unrelated outputs while report
     assert.deepEqual(report.analysis.sourcePixelsPerAnalysisPixel, { x: 1, y: 1 })
     assert.equal(report.motion.pairs.length, 5)
     assert.equal(report.tracks.frames.length, 5)
+    assert.equal(report.motionHistory.frames.length, 5)
+    assert.deepEqual(report.motionHistory.options, { tolerance: .75, minimumOverlap: 4 })
+    assert.deepEqual(report.motionHistory.families.flatMap(family => family.regionIds).sort((a, b) => a - b),
+      report.tracks.groups.map(group => group.id).sort((a, b) => a - b))
+    for (const frame of report.motionHistory.frames) {
+      assert.deepEqual(frame.observations.flatMap(observation => observation.cells).sort((a, b) => a - b),
+        report.tracks.frames[frame.frame].observations.flatMap(observation => observation.cells).sort((a, b) => a - b))
+    }
     assert.equal(report.timing.frames.length, 5)
     assert.equal(report.grouping.trackCount, report.tracks.tracks.length)
     assert.equal(report.grouping.unassignedTrackCount, report.tracks.tracks.filter(track => track.group === null).length)
@@ -94,6 +102,7 @@ test('regional video keeps the full source clock including the terminal frame', 
     assert.equal(report.timing.frames.length, 2)
     assert.equal(report.files.video, 'regional-tiny-shot.mp4')
     assert.match(report.review.originalDisplay, /8-bit.*lossily/)
+    assert.match(report.review.grouping, /motion-history families/)
     assert.equal(report.grouping.assignedSampleCount, 0, 'a short shot cannot silently promote short tracklets into groups')
     assert.equal(report.grouping.unassignedSampleCount, report.grouping.sampleCount)
     const { stdout } = await promisify(execFile)('ffprobe', [

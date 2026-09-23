@@ -31,8 +31,8 @@ export const regionalJobs = {
     return analyzeRegionalTimingFrame(a, b, pair, observations, context)
   },
   async review(path: string, sha256: string, width: number, height: number, cells: MotionCell[],
-    observations: Parameters<typeof renderRegionalReview>[4], frame: number) {
-    return renderRegionalReview(await readFrame(path, sha256), width, height, cells, observations, frame)
+    observations: Parameters<typeof renderRegionalReview>[4], frame: number, mode?: Parameters<typeof renderRegionalReview>[6]) {
+    return renderRegionalReview(await readFrame(path, sha256), width, height, cells, observations, frame, mode)
   },
 }
 

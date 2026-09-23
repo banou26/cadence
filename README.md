@@ -141,7 +141,8 @@ layers or silhouettes, and the review is not an interpolated result.
 Results reuse the existing `diagnostics/` directory: `regional-<scene>.json`
 contains source hashes, analysis scales, group tracks and drawing-change evidence;
 `regional-<scene>.mp4` shows an 8-bit source display on the left and coarse motion
-support on the right. Group colors follow track IDs. Unsupported cells remain
+families on the right. Family colors follow the smallest constituent region ID;
+the original regions and their drawing events remain in the report. Unsupported cells remain
 uncolored, with sparse gray crosses. The video keeps the source frame count and
 clock, but H.264 preview compression is lossy: its left side is not a bit-exact
 copy of the source PNG. `--no-video` refreshes the report only and leaves any older video untouched.
@@ -171,11 +172,14 @@ assumption; the programmatic `runRegionalScene` API accepts an explicit `fps`.
    texture holes; they never override independent fine-cell motion. Collisions
    break continuity. A proposal needs at least four cells on four observed pairs;
    smaller fragments remain explicitly unassigned.
-5. Compare appearance after each group's fitted translation. Previous support is
+5. Group spatially disconnected regions by matching simultaneous velocity histories.
+   Preserve their identities and cells; family membership does not fill missing
+   support or merge drawing states. See the global grouping rules below.
+6. Compare appearance after each original region's fitted translation. Previous support is
    transported independently of the current flow rejection, so a redraw cannot
    disappear from its own test. Grain, clipping and ambiguous registration are
    accounted for, but an appearance change may still be an occlusion or reveal.
-6. Report exact change boundaries and complete held-run lengths. Unknowns censor
+7. Report exact change boundaries and complete held-run lengths. Unknowns censor
    runs. There is no forced on-twos/on-threes label, nor any timing-only regrouping
    of otherwise co-moving objects yet.
 
@@ -183,7 +187,11 @@ The browser-safe API is `src/regional.ts`; Node I/O stays in `src/regional-run.t
 `npm run build:regional` emits the shared JS/declaration bundle. The OpenCV editor
 at `../opencv-js/editor` exposes **Whole-scene regional analysis** as a prefab with
 separate scene, motion, pooling, tracking and timing nodes, image inspectors and a
-timing timeline. Its committed generated snapshot keeps standalone editor builds
+timing timeline. The new **Motion-History Grouping** node sits between tracking
+and timing; separate family-overlay and velocity-history inspectors expose the
+new stage without replacing the original-region inspector. Timing still uses the
+original regions. Existing saved graphs without the new node keep their old behavior.
+Its committed generated snapshot keeps standalone editor builds
 portable. After changing this core, run `npm run sync:cadence` in the editor and
 commit the refreshed snapshot there; do not hand-edit the generated algorithm.
 
@@ -227,6 +235,26 @@ can exceed the matching tolerance. The family median must not replace original
 regional transforms or independently measured drawing timing.
 Fewer families must not be treated as proof of correct scene ownership.
 
+The Node report exposes this stage under `motionHistory`: `families` lists original
+region membership, `frames` contains the supported observations, and `comparisons`
+records every attempted regional pair. `tracks` and `timing` remain the original
+regional data. The video footer describes families, not family-level drawing events.
+
+Rerun the same six local scenes and invariants with:
+
+```sh
+node --import tsx tests/regional-scenes.ts
+# Faster report-only check, leaving existing videos untouched:
+node --import tsx tests/regional-scenes.ts --no-video
+```
+
+This optional real-footage runner uses 640-pixel analysis and four workers. It
+refreshes the market and battle videos by default and writes `regional-scenes.json`
+beside the per-scene reports in the existing diagnostics directory. It verifies
+source hashes/clock, original-region membership, exact support conservation,
+complete-link compatibility and encoded video geometry/clock. Its counts are not
+ownership accuracy. The summary's per-scene run IDs must match the current reports.
+
 ### Node workers
 
 `regions` defaults to up to four Node worker threads, bounded by available CPU
@@ -249,7 +277,7 @@ failures abort pending jobs and terminate the pool. The report's `execution`
 section records the actual worker count and stage wall times; decode includes
 worker startup, and render includes source verification and optional encoding.
 
-### Worker verification (2026-09-23)
+### Worker verification (2026-09-23, before global grouping)
 
 The full 100-frame street-busy analysis and review encode took **75.0 seconds**
 with the previous serial runner and **28.1 seconds** with four workers, about
@@ -263,13 +291,16 @@ and drawing evidence. The full street-busy review also has the same decoded
 video SHA-256 as the pre-worker baseline. Tests compare inline, one-worker and
 two-worker reports and video pixels, and exercise worker crashes, source changes,
 ordered backpressure and cleanup. This is a performance change, not an improvement
-to layer ownership or silhouettes.
+to layer ownership or silhouettes. Those video-hash comparisons refer to the
+original regional visualization; the new family visualization intentionally
+changes the overlay, not source pixels.
 
 ### Regional review status
 
-The 2026-09-23 review uses core `8f1e26c`, including the independent and spatially
+The latest 2026-09-23 review adds global grouping core `55f6911` to the unchanged
+regional measurements from `8f1e26c`, including the independent and spatially
 correlated grain controls. Both full `regional-street-busy.mp4` and
-`regional-market-pan.mp4` were regenerated and their best/worst coarse-coverage
+`regional-market-pan.mp4` were regenerated with family overlays and representative
 frames inspected. These show source imagery plus diagnostics, not retimed footage.
 
 The market shot finds substantial shared camera motion, but a single group can
@@ -293,6 +324,39 @@ have report-only results in the same stable diagnostics directory.
 | long-pan | 169 | 472 | 8.80% | 11.14% |
 | s1-day-pan | 43 | 110 | 4.25% | 9.82% |
 | s1-day-busy | 56 | 359 | 23.29% | 34.98% |
+
+Global grouping results on those same 640-pixel observations:
+
+| Scene | Original regions | Motion families | Families with multiple regions |
+| --- | ---: | ---: | ---: |
+| street-busy | 341 | 276 | 56 |
+| market-pan | 88 | 46 | 29 |
+| cart-parallax | 230 | 190 | 30 |
+| long-pan | 472 | 207 | 129 |
+| s1-day-pan | 110 | 83 | 18 |
+| s1-day-busy | 359 | 306 | 53 |
+
+Every scene passes the source-hash/clock, membership partition, exact support and
+complete-link checks. Both videos contain every original source frame at
+24000/1001 fps. The market and battle reports' original `source`, `analysis`,
+`motion`, `tracks`, `timing` and `grouping` sections retain their pre-change SHA-256
+hashes. All 140 Cadence tests pass, including exact inline/threaded report and
+decoded-video equality. No source pixels were changed by the grouping stage.
+
+The editor snapshot and prefab were committed separately (`8639f69`, `b12df67`).
+Its 108 tests, typechecking, production build and real-footage desktop/mobile
+browser smoke pass. The smoke uses the default 320-pixel browser analysis, not
+this table's 640 pixels, so its market count is 16 regions to 7 families. Set the
+same analysis width when comparing results across runtimes.
+
+The remaining fragmentation is substantial, especially in battle. Of 57,970
+battle region pairs, 38,066 lack the required simultaneous observations and
+19,395 disagree beyond tolerance. Complete-link consistency also blocks some
+otherwise compatible proposals. The dominant market region already explained
+150,614 cell observations; its family now explains 151,015, so a smaller total
+group count does not imply a large gain in background coverage. Coverage is
+unchanged. Across the six shots, family spread reaches 1.365 analysis pixels,
+despite the 0.75-pixel bound on regional medians. These are not rigid-layer fits.
 
 Percentages are averages over source pairs, not accuracy scores. An assigned
 cell footprint includes the whole rough cell, not just its valid flow samples,

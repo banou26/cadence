@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { CV_8UC3, INTER_AREA, Mat, initOpenCV, matFromArray, resize } from '@banou/opencv-wasm'
 import { groupMotionHistories } from '../src/motion-groups.ts'
-import { analyzeRegionalTimingFrame, type RegionalObservation, type RegionalSupportPair, type RegionalTracks } from '../src/regions.ts'
+import { analyzeMotionPair, analyzeRegionalTimingFrame, type RegionalObservation, type RegionalSupportPair, type RegionalTracks } from '../src/regions.ts'
 import { measureDrawingEvent } from '../src/timing.ts'
 import type { MotionGrid } from '../src/regional-types.ts'
 import type { AnalysisFrame } from '../src/types.ts'
@@ -145,6 +145,12 @@ function mask(frame: number, observation: RegionalObservation, upper = false): U
 }
 await initOpenCV()
 const frames = await decode(), photometry = []
+// The old snapshot has no source-file hash. Reproduce its measured fine grids
+// at every judged veto before associating today's decoded pixels with them.
+for (const frame of centers) {
+  const measured = analyzeMotionPair(frames.get(frame)!, frames.get(frame + 1)!, frame, { cellSizes: [tracks.cellSize] })
+  assert.deepEqual(measured.grids[0], fine[frame], `Pair ${frame}: source decode does not reproduce the frozen motion evidence`)
+}
 for (const [frame, ids] of [...requests].sort(([a], [b]) => a - b)) {
   const a = frames.get(frame)!, b = frames.get(frame + 1)!, background = observations[frame].get(1)!
   const current = analyzeRegionalTimingFrame(a, b, pair(frame), tracks.frames[frame].observations, {
@@ -167,6 +173,7 @@ for (const [frame, ids] of [...requests].sort(([a], [b]) => a - b)) {
 assert.equal(hash(JSON.stringify(tracks)), tracksHash, 'Frozen tracks were mutated')
 const report = { schema: 'cadence-regional-switch-causes', schemaVersion: 1, completedAt: new Date().toISOString(),
   input, inputSha256: hash(encoded), source: snapshot.source, sourceSha256: hash(await readFile(snapshot.source)),
+  verification: { reproducedVetoFineGrids: [...centers].sort((a, b) => a - b), originalSnapshotSourceHashAvailable: false },
   decoder: snapshot.decode, selectedDecodedFrames: needed, analysis: { width, height }, options: grouped.options,
   coreSha256: hash(await readFile(join(root, 'src/motion-groups.ts'))), auditSha256: hash(await readFile(fileURLToPath(import.meta.url))),
   limitations: [

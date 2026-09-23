@@ -282,7 +282,10 @@ probe for the frozen market snapshot. It writes only
 `diagnostics/regional-switch-causes.json`, leaving production grouping and videos
 untouched. It decodes 35 selected source frames with FFmpeg plus OpenCV INTER_AREA,
 tests 30 pairs, and records source hashes, per-cell distributions, appearance
-reports and exact merge blockers. It needs the same optional local snapshot as
+reports and exact merge blockers. The historical snapshot has no immutable source
+hash; the probe therefore also recomputes and exactly matches all ten judged
+fine-motion grids before associating the decoded source with frozen measurements.
+It needs the same optional local snapshot as
 the proximity replay. Region IDs and the upper-background control are manually
 selected diagnostics, never production rules.
 
@@ -303,6 +306,13 @@ case. The next algorithmic experiment must separate redraw evidence from placeme
 and test identity across short overlaps, with independent same-cadence characters
 and real brief motion changes as negative controls. **No additional merges or
 motion corrections were enabled by this probe.**
+
+Current visual evidence is `diagnostics/regional-conflict-review.mp4`: source
+footage at left, the editor's raw-motion conflict timeline at right. This is a
+diagnostic, not an improved interpolation or extraction. Browser region IDs differ
+from the frozen FFmpeg IDs. The editor README contains the reproducible export
+and composition commands. The ordinary review retained its exact prior decoded
+hash after adding the inspector, so the existing background grouping is unchanged.
 
 #### Proximity regression replay
 

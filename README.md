@@ -636,6 +636,23 @@ local untracked/ignored assets, not included in a code push. Keep these existing
 files for tomorrow's replay. A fresh checkout needs those local assets restored
 before the cached audit or exact-source browser checks can run.
 
+**Next session: remaining background holes (owner report, frame 293).**
+The owner reports small residual gaps in Completed support after the border fix:
+
+- `/home/banou/screenshots/2026-09/2026-09-24-05-24-04-imf0mn.png`:
+  an isolated cell near the door arch apex and a gap at the crop's left edge.
+- `/home/banou/screenshots/2026-09/2026-09-24-05-28-25-8byldl.png`:
+  a narrow vertical group of missing cells on the turret/wall behind the roofs.
+
+Screenshots inspected and issue recorded only; no additional repair attempted.
+First reproduce using the exact saved editor asset and resolve the owner's frame
+number to the inspector/source index. Do not assume this is source frame 116's
+missing outgoing pair: both screenshots contain otherwise completed support.
+Trace each cell's raw validity, provenance and transported history before
+changing completion. Retain competing-layer and contradictory-motion guards,
+rerun the scene controls, and update the existing review files rather than
+creating a new output directory.
+
 ### Global motion-history grouping
 
 `groupMotionHistories(tracks, options)` in `src/motion-groups.ts` adds a separate

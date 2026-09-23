@@ -277,6 +277,33 @@ appearance tests also use a supplied motion fit and coarse support: a changed
 report alone does not prove the flow vector was wrong. Tests keep real one-frame
 motion differences, same-cadence independent regions, gaps and unknowns explicit.
 
+`node --import tsx tests/regional-switch-causes.ts` runs the bounded source-image
+probe for the frozen market snapshot. It writes only
+`diagnostics/regional-switch-causes.json`, leaving production grouping and videos
+untouched. It decodes 35 selected source frames with FFmpeg plus OpenCV INTER_AREA,
+tests 30 pairs, and records source hashes, per-cell distributions, appearance
+reports and exact merge blockers. It needs the same optional local snapshot as
+the proximity replay. Region IDs and the upper-background control are manually
+selected diagnostics, never production rules.
+
+The 2026-09-24 probe found ten velocity-veto frames on the same three-frame phase.
+The normal timing kernel reports a change on at least one implicated region on
+eight frames. Direct current-support photometry reports changes on nine, but
+bypasses the prior-ownership refusal and is weaker evidence. Frame 67 remains
+inconclusive. The upper-background control is held on all 30 pairs. The coherent
+flow shifts are therefore consistent with redraw deformation, not isolated grain
+outliers; periodicity alone does not prove the explanation. Source frames 36--39
+also visibly show the walking drawings changing between frames 37 and 38.
+
+An exhaustive diagnostic partition of the nine manually selected regions, keeping
+all compatibility gates and outside groups fixed, can only reduce the 88 remaining
+transported-label switches to 79. Regions 4/6 additionally have just three shared
+frames, below the four-frame minimum. More proximity tuning cannot solve this
+case. The next algorithmic experiment must separate redraw evidence from placement
+and test identity across short overlaps, with independent same-cadence characters
+and real brief motion changes as negative controls. **No additional merges or
+motion corrections were enabled by this probe.**
+
 #### Proximity regression replay
 
 `node --import tsx tests/regional-proximity.ts` replays grouping on seven existing

@@ -53,7 +53,7 @@ test('regional disk adapter preserves sources and unrelated outputs while report
     assert.equal(report.tracks.frames.length, 5)
     assert.equal(report.motionHistory.frames.length, 5)
     assert.equal(report.completion.frames.length, 5)
-    assert.deepEqual(report.completion.options, { maxHoleDistance: 6, maxBorderDistance: 6, competitorClearance: 2 })
+    assert.deepEqual(report.completion.options, { maxHoleDistance: 6, maxBorderDistance: 6, competitorClearance: 2, fillIsolated: true })
     assert.deepEqual(report.motionHistory.options, { tolerance: .75, minimumOverlap: 4, proximityWeight: 0 })
     assert.deepEqual(report.motionHistory.families.flatMap(family => family.regionIds).sort((a, b) => a - b),
       report.tracks.groups.map(group => group.id).sort((a, b) => a - b))

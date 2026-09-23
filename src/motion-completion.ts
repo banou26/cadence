@@ -8,11 +8,13 @@ export type MotionCompletionOptions = {
   maxBorderDistance?: number
   /** Competing families and contradictory motion must be farther by this many cells. */
   competitorClearance?: number
+  /** Fill an empty single cell enclosed by one completed family, without iterative growth. */
+  fillIsolated?: boolean
 }
 export type MotionCompletionFrame = {
   frame: number
-  observations: { id: number; measuredCells: number[]; motionCells: number[]; holeCells: number[]; borderCells: number[] }[]
-  counts: { measured: number; motion: number; holes: number; border: number; blocked: number; unknown: number }
+  observations: { id: number; measuredCells: number[]; motionCells: number[]; holeCells: number[]; borderCells: number[]; isolatedCells: number[] }[]
+  counts: { measured: number; motion: number; holes: number; border: number; isolated: number; blocked: number; unknown: number }
 }
 export type MotionCompletion = {
   width: number; height: number; frameCount: number; cellSize: number; columns: number; rows: number
@@ -49,10 +51,11 @@ function layout(
   sequence: RegionalSupportSequence, families: MotionHistoryGroups, options: MotionCompletionOptions = {},
 ) {
   const resolved = { maxHoleDistance: options.maxHoleDistance ?? 6, maxBorderDistance: options.maxBorderDistance ?? 6,
-    competitorClearance: options.competitorClearance ?? 2 }
-  if (Object.values(resolved).some(n => !Number.isSafeInteger(n) || n < 0 || n > 32)) {
+    competitorClearance: options.competitorClearance ?? 2, fillIsolated: options.fillIsolated ?? true }
+  if ([resolved.maxHoleDistance, resolved.maxBorderDistance, resolved.competitorClearance].some(n => !Number.isSafeInteger(n) || n < 0 || n > 32)) {
     throw new RangeError('Completion distances must be whole cell counts from 0 to 32')
   }
+  if (typeof resolved.fillIsolated !== 'boolean') throw new TypeError('Isolated completion must be boolean')
   const { width, height, frameCount } = sequence, { cellSize } = families
   if (![width, height, cellSize].every(n => Number.isSafeInteger(n) && n > 0)
     || !Number.isSafeInteger(frameCount) || frameCount < 2
@@ -149,7 +152,7 @@ export function* completeMotionSupportFrames(
         }
         owner[p] = index
       }
-      return { id: observation.id, measuredCells, motionCells: [] as number[], holeCells: [] as number[], borderCells: [] as number[] }
+      return { id: observation.id, measuredCells, motionCells: [] as number[], holeCells: [] as number[], borderCells: [] as number[], isolatedCells: [] as number[] }
     })
     return { frame: pair.frame, grid, owner, observations,
       velocities: new Map(frame.observations.map(o => [o.id, { dx: o.dx, dy: o.dy }])) }
@@ -241,10 +244,22 @@ export function* completeMotionSupportFrames(
         else { observation.borderCells.push(p); border++ }
       }
     }
+    // Read a frozen raster: plugging one enclosed cell cannot manufacture the next enclosure.
+    const completed = owner.map((label, p) => label >= 0 ? label : assigned[p] >= 0 ? assigned[p] : label)
+    let isolated = 0
+    if (resolved.fillIsolated) for (let y = 1; y < rows - 1; y++) for (let x = 1; x < columns - 1; x++) {
+      const p = y * columns + x, label = completed[p - 1]
+      if (completed[p] !== -1 || label < 0 || completed[p + 1] !== label
+        || completed[p - columns] !== label || completed[p + columns] !== label) continue
+      const diagonals = [p - columns - 1, p - columns + 1, p + columns - 1, p + columns + 1]
+      if (diagonals.some(q => completed[q] === -2 || completed[q] >= 0 && completed[q] !== label)
+        || !stable(p, label, false)) continue
+      observations[label].isolatedCells.push(p); isolated++
+    }
     const measured = observations.reduce((sum, o) => sum + o.measuredCells.length, 0), blocked = blockers.length
     const motion = observations.reduce((sum, o) => sum + o.motionCells.length, 0)
-    yield { frame: context.frame, observations, counts: { measured, motion, holes, border, blocked,
-      unknown: count - measured - motion - holes - border - blocked } }
+    yield { frame: context.frame, observations, counts: { measured, motion, holes, border, isolated, blocked,
+      unknown: count - measured - motion - holes - border - isolated - blocked } }
   }
 }
 

@@ -53,7 +53,7 @@ function series(layouts: string[][]) {
 test('same-family brackets fill bounded holes without altering observed support or motion', () => {
   const input = scene(['AAAAA', 'A...A', 'A...A', 'A...A', 'AAAAA']), before = structuredClone(input)
   const result = completeMotionSupport(input.sequence, input.families)
-  assert.deepEqual(result.frames[0].counts, { measured: 16, motion: 0, holes: 9, border: 0, blocked: 0, unknown: 0 })
+  assert.deepEqual(result.frames[0].counts, { measured: 16, motion: 0, holes: 9, border: 0, isolated: 0, blocked: 0, unknown: 0 })
   assert.deepEqual(result.frames[0].observations[0].measuredCells, input.families.frames[0].observations[0].cells)
   assert.deepEqual(input, before)
   result.frames[0].observations[0].measuredCells[0] = 999
@@ -68,7 +68,7 @@ test('distant support cannot fill an unlimited featureless interior', () => {
 
 test('all four borders and corners reach the actual edge from bounded original seeds', () => {
   const result = finish(['.....', '.AAA.', '.AAA.', '.AAA.', '.....'])
-  assert.deepEqual(result.counts, { measured: 9, motion: 0, holes: 0, border: 16, blocked: 0, unknown: 0 })
+  assert.deepEqual(result.counts, { measured: 9, motion: 0, holes: 0, border: 16, isolated: 0, blocked: 0, unknown: 0 })
   const bounded = finish(['...A...'], { maxHoleDistance: 0, maxBorderDistance: 2 })
   assert.deepEqual(bounded.observations[0].borderCells, [1, 2, 4, 5])
   assert.equal(bounded.counts.unknown, 2)
@@ -113,7 +113,7 @@ test('border completion uses nearby ownership rather than a distant enclosing br
 test('contradictory coherent-unassigned and mixed measurements remain protected competitors', () => {
   for (const blocker of ['X', 'M']) {
     const result = finish([`A..${blocker}..A`], { competitorClearance: 2 })
-    assert.deepEqual(result.counts, { measured: 2, motion: 0, holes: 0, border: 0, blocked: 1, unknown: 4 })
+    assert.deepEqual(result.counts, { measured: 2, motion: 0, holes: 0, border: 0, isolated: 0, blocked: 1, unknown: 4 })
   }
 })
 
@@ -126,7 +126,7 @@ test('border paths cannot jump over contradictory unassigned measurements', () =
 test('sparse accepted pixels without a motion estimate remain fillable uncertainty', () => {
   const input = scene(['A..S..A']), before = structuredClone(input)
   const result = completeMotionSupport(input.sequence, input.families).frames[0]
-  assert.deepEqual(result.counts, { measured: 2, motion: 0, holes: 5, border: 0, blocked: 0, unknown: 0 })
+  assert.deepEqual(result.counts, { measured: 2, motion: 0, holes: 5, border: 0, isolated: 0, blocked: 0, unknown: 0 })
   assert(result.observations[0].holeCells.includes(3))
   assert.deepEqual(input, before)
 })
@@ -147,7 +147,7 @@ test('nearby compatible unassigned flow needs independent temporal confirmation'
   for (const frame of result.frames) {
     assert.deepEqual(frame.observations[0].measuredCells, [0])
     assert.deepEqual(frame.observations[0].motionCells, [2])
-    assert.deepEqual(frame.counts, { measured: 1, motion: 1, holes: 0, border: 0, blocked: 0, unknown: 5 })
+    assert.deepEqual(frame.counts, { measured: 1, motion: 1, holes: 0, border: 0, isolated: 0, blocked: 0, unknown: 5 })
   }
   assert.deepEqual(input, before)
   const single = finish(['A.U....'], { maxHoleDistance: 0, maxBorderDistance: 0 })
@@ -249,13 +249,13 @@ test('completion categories partition support exactly without changing measured 
   const input = series(Array.from({ length: 3 }, () => ['AU......B', '.S...X...', 'A.......B']))
   const before = structuredClone(input), result = completeMotionSupport(input.sequence, input.families)
   for (const frame of result.frames) {
-    const cells = frame.observations.flatMap(o => [...o.measuredCells, ...o.motionCells, ...o.holeCells, ...o.borderCells])
+    const cells = frame.observations.flatMap(o => [...o.measuredCells, ...o.motionCells, ...o.holeCells, ...o.borderCells, ...o.isolatedCells])
     assert.equal(new Set(cells).size, cells.length)
     for (const observation of frame.observations) {
       assert.deepEqual(observation.measuredCells,
         input.families.frames[frame.frame].observations.find(o => o.id === observation.id)!.cells)
     }
-    assert.equal(cells.length, frame.counts.measured + frame.counts.motion + frame.counts.holes + frame.counts.border)
+    assert.equal(cells.length, frame.counts.measured + frame.counts.motion + frame.counts.holes + frame.counts.border + frame.counts.isolated)
     assert.equal(cells.length + frame.counts.blocked + frame.counts.unknown, result.columns * result.rows)
     assert(Object.values(frame.counts).every(count => Number.isSafeInteger(count) && count >= 0))
   }
@@ -284,13 +284,45 @@ test('each completion path can be disabled without disabling the other', () => {
   const lines = ['.....', '.AAA.', '.A.A.', '.AAA.', '.....']
   assert.equal(finish(lines, { maxHoleDistance: 0 }).counts.holes, 0)
   assert.equal(finish(lines, { maxBorderDistance: 0 }).counts.border, 0)
-  assert.equal(finish(lines, { maxHoleDistance: 0, maxBorderDistance: 0 }).counts.unknown, 17)
+  assert.equal(finish(lines, { maxHoleDistance: 0, maxBorderDistance: 0, fillIsolated: false }).counts.unknown, 17)
+})
+
+test('isolated empty and sparse cells are plugged by their enclosing completed family', () => {
+  for (const center of ['.', 'S']) {
+    const input = scene(['AAA', `A${center}A`, 'AAA']), before = structuredClone(input)
+    const result = completeMotionSupport(input.sequence, input.families, { maxHoleDistance: 0, maxBorderDistance: 0 })
+    assert.deepEqual(result.frames[0].observations[0].isolatedCells, [4])
+    assert.equal(result.frames[0].counts.isolated, 1)
+    assert.equal(result.frames[0].counts.unknown, 0)
+    assert.deepEqual(input, before)
+  }
+})
+
+test('isolated fill refuses measured motion, conflicting sides and diagonal competitors', () => {
+  for (const lines of [['AAA', 'AXA', 'AAA'], ['AAA', 'AMA', 'AAA'], ['AAA', 'AUA', 'AAA'],
+    ['AAA', 'A.B', 'AAA'], ['BAA', 'A.A', 'AAA'], ['XAA', 'A.A', 'AAA'], ['AAA', 'A..', 'AAA']]) {
+    assert.equal(finish(lines, { maxHoleDistance: 0, maxBorderDistance: 0 }).counts.isolated, 0)
+  }
+})
+
+test('isolated fill uses completed neighbors but never a newly plugged cell or missing frame edge', () => {
+  const result = finish(['.....', '.AAA.', '.A.A.', '.AAA.', '.....'], { maxHoleDistance: 0, maxBorderDistance: 1 })
+  assert.deepEqual(result.observations[0].isolatedCells, [12])
+  const gap = finish(['AAAAAA', 'AA..AA', 'AAAAAA'], { maxHoleDistance: 0, maxBorderDistance: 0 })
+  assert.equal(gap.counts.isolated, 0)
+  assert.equal(finish(['A.A', 'AAA'], { maxHoleDistance: 0, maxBorderDistance: 0 }).counts.isolated, 0)
+})
+
+test('isolated no-vector holes retain neighboring redraw contradictions', () => {
+  const input = series([['AAA', 'A.A', 'AAA'], ['AAA', 'AXA', 'AAA'], ['AAA', 'A.A', 'AAA']])
+  const result = completeMotionSupport(input.sequence, input.families, { maxHoleDistance: 0, maxBorderDistance: 0 })
+  assert(result.frames.every(frame => frame.counts.isolated === 0))
 })
 
 test('absent families and terminal frames do not acquire invented support', () => {
   const input = scene(['...', '...'])
   assert.deepEqual(completeMotionSupport(input.sequence, input.families).frames[0].counts,
-    { measured: 0, motion: 0, holes: 0, border: 0, blocked: 0, unknown: 6 })
+    { measured: 0, motion: 0, holes: 0, border: 0, isolated: 0, blocked: 0, unknown: 6 })
   const empty = completeMotionSupport({ ...input.sequence, pairs: [] }, { ...input.families, frames: [] })
   assert.deepEqual(empty.frames, [])
   input.sequence.pairs[0].frame = 1; input.families.frames[0].frame = 1
@@ -307,6 +339,7 @@ test('family, observation and cell ordering do not affect completion', () => {
 
 test('invalid options, mismatched grids and ambiguous measured ownership refuse', () => {
   const input = scene(['A.A'])
+  assert.throws(() => completeMotionSupport(input.sequence, input.families, { fillIsolated: 1 as unknown as boolean }), TypeError)
   for (const key of ['maxHoleDistance', 'maxBorderDistance', 'competitorClearance']) {
     for (const n of [-1, .5, NaN, Infinity, 33]) {
       assert.throws(() => completeMotionSupport(input.sequence, input.families, { [key]: n }), RangeError)

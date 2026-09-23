@@ -230,10 +230,19 @@ also mean failed correspondence, not just missing texture.
   by more than `competitorClearance` (default 2 cells). All controls accept whole
   cell counts from 0 to 32. Zero hole/border distance disables that geometry
   path, not independent coherent-motion associations.
+- After that bounded fill, `fillIsolated` (default true) plugs an empty interior
+  cell if all four edge-sharing neighbors belong to the same completed family.
+  A conflicting diagonal owner, informative unassigned motion, or transported
+  raw contradiction still refuses it. This reads one frozen completed raster,
+  not a growing flood fill, and never changes measured cells. The explicit
+  enclosure can override the earlier distance/clearance limit; it does not
+  override contradictory evidence. Setting `fillIsolated: false` disables it
+  independently of the hole/border distance controls.
 
 The Node report now includes `completion.frames`, with `measuredCells`,
-`motionCells`, `holeCells` and `borderCells` per currently observed family, plus
-disjoint counts for measured, motion, holes, border, blocked and unknown. The final
+`motionCells`, `holeCells`, `borderCells` and `isolatedCells` per currently observed
+family, plus disjoint counts for measured, motion, holes, border, isolated,
+blocked and unknown. The final
 source frame has no outgoing pair and gains no invented completion. The existing
 Node review video still shows measured support only. The editor prefab has
 **one output**, driven by **Inspect Support Completion**, showing source,

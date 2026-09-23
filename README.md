@@ -187,6 +187,46 @@ timing timeline. Its committed generated snapshot keeps standalone editor builds
 portable. After changing this core, run `npm run sync:cadence` in the editor and
 commit the refreshed snapshot there; do not hand-edit the generated algorithm.
 
+### Global motion-history grouping
+
+`groupMotionHistories(tracks, options)` in `src/motion-groups.ts` adds a separate
+browser-safe stage after regional tracking. Local regions remain intact; a
+motion family references their original IDs rather than replacing their identity.
+This is an experimental translation grouping, not layer extraction or a matte.
+
+- Compare every pair of regional median-velocity histories at the same frame-pair
+  indices, even when their support lies far apart in the image. Velocities can
+  change freely over time; matching average speed is not enough.
+- Defaults require at least four simultaneous observations and no vector
+  disagreement greater than 0.75 analysis pixels per pair. The programmatic
+  options are `minimumOverlap` and `tolerance`. The tolerance is not a percentage
+  or a source-pixel distance and is not enlarged using a region's spread.
+- Sort compatible proposals by mean disagreement, overlap and original IDs.
+  Merge two families only if **every** cross-family region pair is compatible.
+  A chain of pairwise matches cannot hide a contradiction or bridge insufficient
+  shared evidence. This deterministic greedy procedure is not a globally optimal
+  clustering solver.
+- Keep unmatched regions as singletons. Family IDs use the smallest constituent
+  region ID. Each observed family's cells are exactly the union of its currently
+  observed constituents, with cell-count-weighted median displacement and a
+  conservative spread. Missing observations remain missing, not zero motion.
+- Retain all pair comparisons, including their overlap, mean/maximum disagreement
+  and rejection reason. Compatible pairs can remain in separate families because
+  another constituent blocks the merge. Original tracks and drawing timing are
+  unchanged; neither appearance states nor unknown background areas are merged.
+
+Tests cover shared acceleration/stops/reversal, different timing with equal mean
+motion, opposed motion, a brief contradiction within a long hold, insufficient
+overlap, transitive bridges, input-order determinism and exact support conservation.
+The complete-link requirement deliberately leaves some temporal fragments separate.
+One bad measured pair can also prevent a merge. Conversely, distinct objects that
+share motion throughout their observed overlap can join a family. Flat sky is
+still unsupported; zoom/rotation/parallax do not share one translation everywhere.
+Matching medians does not bound every constituent cell's motion; family spread
+can exceed the matching tolerance. The family median must not replace original
+regional transforms or independently measured drawing timing.
+Fewer families must not be treated as proof of correct scene ownership.
+
 ### Node workers
 
 `regions` defaults to up to four Node worker threads, bounded by available CPU

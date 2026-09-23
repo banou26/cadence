@@ -379,8 +379,88 @@ test('a distant contradiction or missing motion breaks a long gap instead of bei
 test('whole-scene preprocessing yields cancellation checkpoints before final frames', () => {
   const input = series([['AAAAA'], ['A...A'], ['A...A'], ['AAAAA']])
   const steps = [...completeMotionSupportSteps(input.sequence, input.families, temporalOnly)]
-  assert.deepEqual(steps.slice(0, 4), [null, null, null, null])
-  assert.deepEqual(steps.slice(4), completeMotionSupport(input.sequence, input.families, temporalOnly).frames)
+  assert.deepEqual(steps.slice(0, 12), Array(12).fill(null))
+  assert.deepEqual(steps.slice(12), completeMotionSupport(input.sequence, input.families, temporalOnly).frames)
+})
+
+test('compatible rejected flow beyond the local radius gains identity from frozen scene donors', () => {
+  const input = series([['A...A...'], ...Array.from({ length: 12 }, () => ['A...U...']), ['A...A...']])
+  const before = structuredClone(input), result = completeMotionSupport(input.sequence, input.families, temporalOnly)
+  assert(result.frames.slice(1, -1).every(frame => frame.observations[0].motionCells.includes(4)))
+  assert(result.frames.every(frame => frame.counts.blocked === 0))
+  assert(result.frames.every(frame => frame.observations[0].temporalCells.length === 0))
+  assert.deepEqual(input, before)
+  const disabled = completeMotionSupport(input.sequence, input.families, { ...temporalOnly, bridgeTemporal: false })
+  assert(disabled.frames.slice(1, -1).every(frame => frame.counts.blocked === 1))
+})
+
+test('leading coherent motion with two spatial donors removes false barriers without resetting geometric reach', () => {
+  const input = series([['A.U.....'], ['A.......'], ['A.......']])
+  const options = { maxHoleDistance: 0, maxBorderDistance: 3, fillIsolated: false }
+  const baseline = completeMotionSupport(input.sequence, input.families, { ...options, bridgeTemporal: false })
+  assert.equal(baseline.frames[0].counts.blocked, 1)
+  assert(baseline.frames.slice(1).every(frame => frame.observations[0].borderCells.includes(2)))
+  const result = completeMotionSupport(input.sequence, input.families, options)
+  assert.deepEqual(result.frames[0].observations[0].motionCells, [2])
+  assert.deepEqual(result.frames[0].observations[0].borderCells, [1, 3])
+  assert.equal(result.frames[0].counts.temporal, 0)
+  assert.equal(result.frames[0].counts.unknown, 4)
+})
+
+test('matching unassigned motion is not its own scene-wide family witness', () => {
+  const input = series(Array.from({ length: 5 }, () => ['A...U...']))
+  const result = completeMotionSupport(input.sequence, input.families)
+  assert(result.frames.every(frame => frame.counts.blocked === 1 && !frame.observations[0].motionCells.includes(4)))
+})
+
+test('scene donors cannot weaken the original seed-relative spatial separation guard', () => {
+  for (const competitor of ['X', 'B']) {
+    const input = series([['A.A.....'], [`A.U..${competitor}..`], ['A.A.....']])
+    const result = completeMotionSupport(input.sequence, input.families, temporalOnly)
+    assert(!result.frames[1].observations[0].motionCells.includes(2), 'distance 3 clears a fixed radius of 2 but not seed distance 2 plus clearance 2')
+  }
+})
+
+test('a nearby donor cannot hide a later redraw, even when its raw motion has the same family label', () => {
+  for (const target of ['U', '.']) for (const labelled of [false, true]) {
+    const input = series([['A...A...'], [`A...${target}...`], ...Array.from({ length: 5 }, () => ['A...A...'])])
+    const redraw = input.sequence.pairs[6].grids[0].cells[4]
+    redraw.dx = 3
+    if (!labelled) input.families.frames[6].observations[0].cells = [0]
+    const result = completeMotionSupport(input.sequence, input.families, temporalOnly)
+    assert(!result.frames[1].observations[0].motionCells.includes(4))
+    assert(!result.frames[1].observations[0].temporalCells.includes(4))
+    assert.deepEqual(result.frames[6].observations[0].measuredCells, labelled ? [0, 4] : [0], 'veto must not rewrite original labels')
+  }
+})
+
+test('a supported motion association cannot unlock geometry over a later changing drawing', () => {
+  const input = series([['A.U.....'], ...Array.from({ length: 4 }, () => ['A.......']), ['A..X....']])
+  const result = completeMotionSupport(input.sequence, input.families, { maxHoleDistance: 0, maxBorderDistance: 3, fillIsolated: false })
+  assert.deepEqual(result.frames[0].observations[0].motionCells, [2])
+  assert.deepEqual(result.frames[0].observations[0].borderCells, [1], 'cell 3 has a distant raw contradiction, even though its association neighbor is stable')
+})
+
+test('a missing future family velocity cannot hide a reached foreign owner beyond nearby donors', () => {
+  for (const target of ['U', '.']) {
+    const input = series([['A...A...'], [`A...${target}...`], ...Array.from({ length: 4 }, () => ['A...A...']), ['....B...']])
+    const result = completeMotionSupport(input.sequence, input.families, temporalOnly)
+    assert(!result.frames[1].observations[0].motionCells.includes(4))
+    assert(!result.frames[1].observations[0].temporalCells.includes(4))
+  }
+})
+
+test('scene-wide motion association refuses redraw interruptions and foreign footprint edges', () => {
+  for (const middle of ['A...X...', 'A...M...', 'A...B...']) {
+    const input = series([['A...A...'], ['A...U...'], [middle], ['A...U...'], ['A...A...']])
+    const result = completeMotionSupport(input.sequence, input.families, temporalOnly)
+    assert(result.frames.every(frame => frame.observations.every(o => !o.motionCells.includes(4))))
+  }
+  const input = series([['A..BA...'], ['A...U...'], ['A...AA..']])
+  for (const pair of input.sequence.pairs) for (const cell of pair.grids[0].cells) if (cell.dx === 0) cell.dx = 2
+  for (const frame of input.families.frames) frame.observations.find(o => o.id === 0)!.dx = 2
+  const result = completeMotionSupport(input.sequence, input.families, temporalOnly)
+  assert(!result.frames[1].observations[0].motionCells.includes(4))
 })
 
 test('first-frame and leading-run gaps need two future spatial witnesses and no earlier barrier', () => {

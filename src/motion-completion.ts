@@ -10,7 +10,7 @@ export type MotionCompletionOptions = {
   competitorClearance?: number
   /** Fill an empty single cell enclosed by one completed family, without iterative growth. */
   fillIsolated?: boolean
-  /** Bridge empty runs using agreeing motion-aligned support across the scene. */
+  /** Resolve compatible rejected motion and empty runs from frozen scene-wide support. */
   bridgeTemporal?: boolean
 }
 export type MotionCompletionFrame = {
@@ -194,11 +194,38 @@ export function* completeMotionSupportSteps(
     return !requireWitness || witnesses > 0
   }
   type Completed = { frame: MotionCompletionFrame; owner: Int32Array; ids: number[] }
+  const consistentTrajectory = (context: (typeof contexts)[number], p: number, id: number): boolean => {
+    const cell = context.grid.cells[p]
+    // A positive donor is an anchor, not permission to ignore later redraws.
+    // This only vetoes inference; unknown flow and incomplete paths certify nothing.
+    for (const direction of [-1, 1]) {
+      let dx = 0, dy = 0, at = context
+      for (;;) {
+        const velocity = at.velocities.get(id)
+        const usableVelocity = velocity && [velocity.dx, velocity.dy].every(Number.isFinite)
+        const left = cell.x + dx, top = cell.y + dy, right = left + cell.width, bottom = top + cell.height
+        if (left < 0 || top < 0 || right > width || bottom > height) break
+        for (let y = Math.floor(top / cellSize); y < Math.ceil(bottom / cellSize); y++) {
+          for (let x = Math.floor(left / cellSize); x < Math.ceil(right / cellSize); x++) {
+            const q = y * columns + x, label = at.owner[q], raw = at.grid.cells[q]
+            if (label >= 0 && at.observations[label].id !== id
+              || usableVelocity && (raw.coherent || raw.dx !== null || raw.dy !== null) && !fits(raw, velocity)) return false
+          }
+        }
+        if (!usableVelocity) break
+        const next = byFrame.get(at.frame + direction)
+        const transport = (direction > 0 ? at : next)?.velocities.get(id)
+        if (!next || !transport || ![transport.dx, transport.dy].every(Number.isFinite)) break
+        dx += direction * transport.dx; dy += direction * transport.dy
+        at = next
+      }
+    }
+    return true
+  }
   // Temporal searches read frozen spatial rasters, never previous temporal repairs.
   const completedFrames = new Map<number, Completed>()
-  const bridge = (current: Completed): MotionCompletionFrame => {
+  const infer = (current: Completed, donors: Map<number, Completed>, associateMotion: boolean): Int32Array => {
     const { frame, owner } = current
-    if (!resolved.bridgeTemporal) return frame
     const context = byFrame.get(frame.frame)!
     const proposals = new Int32Array(count).fill(-1)
     const footprint = (donor: Completed, cell: (typeof context.grid.cells)[number], dx: number, dy: number, id: number) => {
@@ -208,8 +235,9 @@ export function* completeMotionSupportSteps(
       // Every positively overlapped donor cell must agree, not just the shifted center.
       for (let y = Math.floor(top / cellSize); y < Math.ceil(bottom / cellSize); y++) {
         for (let x = Math.floor(left / cellSize); x < Math.ceil(right / cellSize); x++) {
-          const label = donor.owner[y * columns + x]
-          if (label === -2 || label >= 0 && donor.ids[label] !== id) return 'blocked'
+          const p = y * columns + x, label = donor.owner[p], raw = byFrame.get(donor.frame.frame)!
+          const velocity = raw.velocities.get(id)
+          if (label >= 0 && donor.ids[label] !== id || label === -2 && (!velocity || !fits(raw.grid.cells[p], velocity))) return 'blocked'
           if (label < 0) complete = false
         }
       }
@@ -219,7 +247,7 @@ export function* completeMotionSupportSteps(
       const cell = context.grid.cells[p]
       let dx = 0, dy = 0, at = frame.frame, witnesses = 0
       for (;;) {
-        const next = at + direction, donor = completedFrames.get(next)
+        const next = at + direction, donor = donors.get(next)
         if (next === -1) return 'leading'
         const velocity = byFrame.get(direction > 0 ? at : next)?.velocities.get(id)
         if (!donor || !velocity || ![velocity.dx, velocity.dy].every(Number.isFinite)) return 'blocked'
@@ -231,26 +259,34 @@ export function* completeMotionSupportSteps(
       }
     }
     for (const [label, observation] of frame.observations.entries()) {
-      const id = observation.id
+      const id = observation.id, velocity = context.velocities.get(id)!
       const competitors: number[] = []
-      for (let p = 0; p < count; p++) if (owner[p] === -2 || owner[p] >= 0 && owner[p] !== label) competitors.push(p)
+      for (let p = 0; p < count; p++) if (owner[p] >= 0 && owner[p] !== label
+        || owner[p] === -2 && !fits(context.grid.cells[p], velocity)) competitors.push(p)
       const clearance = distances(competitors, columns, rows)
+      // Scene donors may overcome a short reach, not the original spatial separation guard.
+      const seeds = associateMotion ? distances(observation.measuredCells, columns, rows) : null
+      const separation = associateMotion ? distances(context.grid.cells.flatMap((cell, p) => {
+        const original = context.owner[p]
+        return original >= 0 ? original !== label ? [p] : []
+          : original === -2 && (!fits(cell, velocity) || !temporalStable(context, p, id, false)) ? [p] : []
+      }), columns, rows) : null
       for (let p = 0; p < count; p++) {
-        if (owner[p] !== -1 || clearance[p] <= Math.max(1, resolved.competitorClearance)) continue
+        if (owner[p] !== (associateMotion ? -2 : -1) || clearance[p] <= Math.max(1, resolved.competitorClearance)
+          || associateMotion && !fits(context.grid.cells[p], velocity)) continue
+        if (seeds && separation && separation[p] <= seeds[p] + resolved.competitorClearance) continue
         const before = witness(p, id, -1)
         if (before === 'blocked' || witness(p, id, 1, before === 'leading' ? 2 : 1) !== 'supported'
-          || !temporalStable(context, p, id, false)) continue
+          || !temporalStable(context, p, id, false) || !consistentTrajectory(context, p, id)) continue
         proposals[p] = proposals[p] === -1 ? label : -2
       }
     }
-    for (let p = 0; p < count; p++) if (proposals[p] >= 0) {
-      frame.observations[proposals[p]].temporalCells.push(p)
-      frame.counts.temporal++; frame.counts.unknown--
-    }
-    return frame
+    return proposals
   }
-  for (const context of contexts) {
-    const { owner: original, observations, grid } = context, owner = original.slice()
+  const spatial = (context: (typeof contexts)[number], supplemental?: Int32Array, prior?: Completed): Completed => {
+    const { owner: original, grid } = context, owner = original.slice()
+    const observations = context.observations.map(o => ({ ...o, measuredCells: [...o.measuredCells],
+      motionCells: [] as number[], holeCells: [] as number[], borderCells: [] as number[], isolatedCells: [] as number[], temporalCells: [] as number[] }))
     const stable = (p: number, label: number, requireWitness: boolean) => temporalStable(context, p, observations[label].id, requireWitness)
     const originalDistances = observations.map(o => distances(o.measuredCells, columns, rows))
     const nearest = new Int32Array(count).fill(-1), first = new Float64Array(count).fill(Infinity)
@@ -275,6 +311,12 @@ export function* completeMotionSupportSteps(
       if (!fits(grid.cells[p], context.velocities.get(observations[label].id)!) || !stable(p, label, true)) continue
       observations[label].motionCells.push(p); owner[p] = label
     }
+    if (supplemental) for (let p = 0; p < count; p++) if (supplemental[p] >= 0) {
+      if (owner[p] !== -2) throw new Error('Temporal motion association replaces existing support')
+      const label = supplemental[p]
+      observations[label].motionCells.push(p); owner[p] = label
+    }
+    for (const observation of observations) observation.motionCells.sort((a, b) => a - b)
     const blockers: number[] = []
     for (let p = 0; p < count; p++) if (owner[p] === -2) blockers.push(p)
     const blockedDistance = distances(blockers, columns, rows)
@@ -299,6 +341,7 @@ export function* completeMotionSupportSteps(
         const hole = reach[p] <= maxHoleDistance && surrounded(p, original, label, columns, rows, maxHoleDistance)
         const edge = reach[p] <= maxBorderDistance && Math.min(x + 1, columns - x, y + 1, rows - y) <= maxBorderDistance
         if (!hole && !edge) continue
+        if (prior && prior.owner[p] !== label && !consistentTrajectory(context, p, observation.id)) continue
         if (assigned[p] !== -1) throw new Error('Ambiguous completion escaped competitor clearance')
         assigned[p] = label
         if (hole) { observation.holeCells.push(p); holes++ }
@@ -315,6 +358,7 @@ export function* completeMotionSupportSteps(
       const diagonals = [p - columns - 1, p - columns + 1, p + columns - 1, p + columns + 1]
       if (diagonals.some(q => completed[q] === -2 || completed[q] >= 0 && completed[q] !== label)
         || !stable(p, label, false)) continue
+      if (prior && prior.owner[p] !== label && !consistentTrajectory(context, p, observations[label].id)) continue
       observations[label].isolatedCells.push(p); isolated++
     }
     const measured = observations.reduce((sum, o) => sum + o.measuredCells.length, 0), blocked = blockers.length
@@ -322,11 +366,35 @@ export function* completeMotionSupportSteps(
     const frame: MotionCompletionFrame = { frame: context.frame, observations, counts: { measured, motion, holes, border, isolated, temporal: 0, blocked,
       unknown: count - measured - motion - holes - border - isolated - blocked } }
     for (const [label, observation] of observations.entries()) for (const p of observation.isolatedCells) completed[p] = label
-    const current = { frame, owner: completed, ids: observations.map(o => o.id) }
-    completedFrames.set(context.frame, current)
+    return { frame, owner: completed, ids: observations.map(o => o.id) }
+  }
+  for (const context of contexts) {
+    completedFrames.set(context.frame, spatial(context))
     yield null
   }
-  for (const current of completedFrames.values()) yield bridge(current)
+  if (resolved.bridgeTemporal) {
+    // Resolve compatible rejected flow using only the first spatial pass. No feedback loop.
+    const supplements = new Map<number, Int32Array>()
+    for (const [frame, current] of completedFrames) {
+      supplements.set(frame, infer(current, completedFrames, true))
+      yield null
+    }
+    for (const context of contexts) {
+      const extra = supplements.get(context.frame)!
+      if (extra.some(label => label >= 0)) completedFrames.set(context.frame, spatial(context, extra, completedFrames.get(context.frame)!))
+      yield null
+    }
+  }
+  for (const current of completedFrames.values()) {
+    if (resolved.bridgeTemporal) {
+      const proposals = infer(current, completedFrames, false)
+      for (let p = 0; p < count; p++) if (proposals[p] >= 0) {
+        current.frame.observations[proposals[p]].temporalCells.push(p)
+        current.frame.counts.temporal++; current.frame.counts.unknown--
+      }
+    }
+    yield current.frame
+  }
 }
 
 /** Final frames only. Browser workers should consume Steps for preprocessing cancellation. */

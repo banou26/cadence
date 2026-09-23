@@ -210,7 +210,7 @@ also mean failed correspondence, not just missing texture.
 - Preserve every original family cell. A sparse cell with no motion estimate is
   unknown, not automatically evidence of another layer. Mixed or contradictory
   motion still blocks completion.
-- Associate coherent unassigned motion only with a uniquely nearest original
+- Initially associate coherent unassigned motion with a uniquely nearest original
   family within two cells, using the existing velocity tolerance. Both other
   families and incompatible unassigned motion must clear the spatial guard.
 - Check up to two adjacent pairs in each direction at positions transported by
@@ -238,25 +238,45 @@ also mean failed correspondence, not just missing texture.
   enclosure can override the earlier distance/clearance limit; it does not
   override contradictory evidence. Setting `fillIsolated: false` disables it
   independently of the hole/border distance controls.
-- `bridgeTemporal` (default true) follows missing runs to agreeing completed
-  maps before and after, not just adjacent frames. The whole cell rectangle
+- `bridgeTemporal` (default true) first resolves compatible rejected motion
+  against frozen initial spatial maps, then reruns the bounded spatial fill
+  once. This repairs false barriers rejected by the local two-cell association
+  radius or by missing local witnesses. All associations are collected before
+  that rerun; the resulting geometry cannot endorse its own motion associations.
+  Original seed-relative separation from other families and nearby raw
+  contradictions still applies; scene donors do not waive that spatial guard.
+  Newly associated cells still never restart the original-seed reach or hull.
+  Finally, empty runs use the frozen updated spatial maps, not temporal repairs.
+  Both searches follow agreeing support before and after, not just adjacent
+  frames. The whole cell rectangle
   follows the original per-pair translations without snapping to the cell grid:
   subtract each previous pair's velocity, add each current pair's velocity.
-  Partial edge cells use their actual size; offscreen or unknown donor regions
-  refuse. The current cell must have no informative motion and must be farther
-  than `max(1, competitorClearance)` from other completed families or remaining
-  motion blockers. Transported-center raw evidence within two pairs can still
-  veto it; only the immediate positive donor tests inspect full cell footprints.
+  Partial edge cells use their actual size; offscreen footprints refuse.
+  Unknown footprints do not count as donors; the search continues past them.
+  Motion associations require fitting coherent raw motion; empty-run repairs
+  require no informative current motion. Both require clearance greater than
+  `max(1, competitorClearance)` from other families or incompatible raw motion.
+  Transported-center raw evidence within two pairs can still veto inference.
   Competing candidate families refuse rather than arbitrarily winning.
   Donors include isolated repairs but never temporal repairs. A long missing
   run needs actual spatial donors at both ends, not recursively repaired cells.
-  Every intermediate footprint is checked; foreign support, informative
-  unassigned motion, clipping, missing family motion and missing pair keys stop
+  Every intermediate footprint is checked; compatible unassigned flow is
+  traversable but never a positive donor. Foreign support, incompatible or
+  mixed motion, clipping, missing family motion and missing pair keys stop
   a search. A leading gap may instead use two distinct future supported frames,
   but only if its backward path reaches actual frame zero without a barrier.
   Missing keys or offscreen footprints are not scene-start evidence. Trailing
   extrapolation remains disabled. This toggle is independent of spatial
-  distance controls. Neither repair changes pixels, motion, IDs or drawing timing.
+  distance controls.
+- New temporal proposals and geometry unlocked by their motion associations
+  additionally audit the whole contiguous visible raw trajectory in both
+  directions. Finding a donor does not stop this contradiction check. Raw
+  vectors are checked even when they already carry the candidate family label;
+  a held character labelled as background cannot hide a later observed redraw.
+  Missing/clipped trajectory portions establish nothing. This is conservative:
+  a later occlusion can veto an otherwise plausible earlier fill. It cannot
+  distinguish objects whose measured motion remains identical throughout.
+  Neither repair changes source pixels, motion, IDs or drawing timing.
 
 The Node report now includes `completion.frames`, with `measuredCells`,
 `motionCells`, `holeCells`, `borderCells`, `isolatedCells` and `temporalCells` per
@@ -269,7 +289,8 @@ measured families, completed families and provenance. Raw support and the old
 review remain inspectable nodes, not extra outputs. Reopen the prefab to acquire
 this topology; saved user-edited graphs are not silently rewired or deleted.
 `completeMotionSupportSteps` yields null checkpoints while preparing frozen
-spatial maps, then final completed frames during the temporal pass. The editor
+spatial maps, collecting associations and rebuilding spatial maps, then final
+completed frames during the temporal pass. The editor
 checks cancellation at every yield. `completeMotionSupportFrames` filters out
 checkpoints for callers that only want final frames. Slicing the input into
 single pairs would discard the temporal checks and must not be used.

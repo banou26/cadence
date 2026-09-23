@@ -230,12 +230,48 @@ source frame has no outgoing pair and gains no invented completion. The existing
 Node review video still shows measured support only. The editor prefab adds a
 separate **Inspect Support Completion** view for source, measured families,
 completed families and inference provenance; the existing review stays unchanged.
+Reopen the **Whole-scene regional analysis** prefab to obtain the added branch.
+For a movie, select **Render target: Output 2**; Output 1 deliberately remains
+the original review. Selecting an inspector alone does not change the render target.
 
 This is inferred coarse coverage, not recovered pixels or a certified silhouette.
 An object with no measured evidence at all may be included incorrectly; an
 already incorrect family assignment can propagate. Never use higher coverage as
 proof of better ownership. The raw measurements, source artwork, family IDs and
 drawing timing remain unchanged so the proposal can be inspected or discarded.
+
+Replay the cached controls with `node --import tsx tests/regional-completion.ts`.
+This writes only `diagnostics/regional-completion-check.json`: six distinct
+scenes, plus a second market resolution, with baseline/default, distance and
+clearance controls. The 2026-09-24 replay preserved every measured cell/ID and
+unassigned measurement. Default completion added only 0.01--0.85% of total frame
+area (0.67% for market at 320 pixels), mostly at borders. This is a cautious
+partial result: most texture holes and much of the edge remain unresolved.
+
+Removing the extra clearance adds 8.35% at market-320, but includes 3 cells in
+the broad central-character envelope and 71 in the right-carriage envelope,
+52 of those labeled as background. These envelopes include scenery, so those
+counts are risk/exposure indicators, not proven segmentation errors. Default
+completion adds none within either envelope. Extending the border radius to
+12 barely helps: proximity to other/unassigned evidence, not the distance cap,
+limits this first trial. The more permissive settings are not defaults.
+
+Current full-shot browser comparison:
+`test/out/layers-market-pan/diagnostics/regional-completion-review.mp4`.
+Top row: source / measured family support. Bottom row: completed support /
+provenance (gray measured, amber inferred holes, teal inferred borders).
+This is a 1920x1080, 293-frame, 60fps diagnostic of the 117-frame/24fps shot,
+not interpolated footage. Export explicitly targets the completion output;
+merely selecting its inspector would otherwise still render the baseline.
+The decoded video SHA-256 is
+`cce1e4bd0fa7608df31215960083257ee9e0a994cd6dc6223df37f8b5ab81613`.
+Analysis took 9.05s, selecting/evaluating the added branch 0.62s, and rendering
+5.70s; downloading the browser blob is separate. Sampled exported frames were
+visually inspected: additions are sparse, and prior character ownership defects
+remain. The companion JSON records the explicit render target and source.
+The ordinary Output 1 review was also re-exported after adding this branch and
+matched all decoded pixels of the pre-change baseline (SHA-256
+`56ba952ae8d446a55e41ca1d18d2a77109d594b6b5cbd1735b4f23bfccfae971`).
 
 ### Global motion-history grouping
 

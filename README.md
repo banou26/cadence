@@ -257,6 +257,33 @@ region membership, `frames` contains the supported observations, and `comparison
 records every attempted regional pair. `tracks` and `timing` remain the original
 regional data. The video footer describes families, not family-level drawing events.
 
+#### Proximity regression replay
+
+`node --import tsx tests/regional-proximity.ts` replays grouping on seven existing
+frozen track reports (six scenes, market at both 320px and 640px). It overwrites
+only `test/out/layers-market-pan/diagnostics/regional-proximity-check.json` and
+does not decode footage or replace previews. It requires the local baseline
+reports; zero weight must reproduce their families and frame observations exactly.
+The report records input/core/audit hashes, complete-link and support invariants,
+grouping time, background-family membership changes and transported-label proxies.
+
+The 2026-09-23 compact-prior check at weight 0.25 reduced the manually identified
+320px market character proxy from 114 to 88 switches over 2,276 comparisons,
+and dominant-family changes from nine to six. Six 640px snapshots introduced no
+internal background-proxy switches. The 320px market did introduce 14 switches
+over 34,438 background-proxy comparisons near a mixed character/background
+fragment. Long-pan and cart background-family membership also changed, without
+added temporal switches in this proxy. This is a partial improvement, **not** a
+claim that the background is unchanged or all character identity changes are fixed.
+
+These are coarse supported-cell transport measurements, not pixel correspondence
+or semantic ground truth. The background proxy is the family containing the
+largest original region. Character IDs apply only to that frozen FFmpeg decode,
+which differs slightly from browser decoding. No production rule uses those IDs.
+The earlier long-tail spatial penalty was rejected because it reordered distant
+background proposals unnecessarily; the compact prior leaves their own scores
+unchanged, but local matches can still indirectly change a family partition.
+
 Rerun the same six local scenes and invariants with:
 
 ```sh

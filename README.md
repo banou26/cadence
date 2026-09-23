@@ -186,6 +186,40 @@ timing timeline. Its committed generated snapshot keeps standalone editor builds
 portable. After changing this core, run `npm run sync:cadence` in the editor and
 commit the refreshed snapshot there; do not hand-edit the generated algorithm.
 
+### Regional review status
+
+The 2026-09-23 review uses core `8f1e26c`, including the independent and spatially
+correlated grain controls. Both full `regional-street-busy.mp4` and
+`regional-market-pan.mp4` were regenerated and their best/worst coarse-coverage
+frames inspected. These show source imagery plus diagnostics, not retimed footage.
+
+The market shot finds substantial shared camera motion, but a single group can
+still span architecture, carts and co-moving artwork. The battle shot fragments
+trees and character outlines into many small groups, leaving flat interiors
+unsupported. The hooded market character also fragments over time. None of these
+regions should be promoted to exported alpha masks yet. Next work is improving
+spatial/temporal ownership and using local drawing-change evidence to separate
+co-moving content, not merely increasing the colored coverage.
+
+All six recovered scenes were rerun with the same 640-pixel analysis width and
+default parameters. All completed with source hashes matching the reference
+24000/1001 clock. Only the two main scenes have new review videos; the other four
+have report-only results in the same stable diagnostics directory.
+
+| Scene | Frames | Motion groups | Assigned cell footprint | Valid flow pixels |
+| --- | ---: | ---: | ---: | ---: |
+| street-busy | 100 | 341 | 10.83% | 24.07% |
+| market-pan | 117 | 88 | 39.56% | 31.70% |
+| cart-parallax | 105 | 230 | 12.54% | 15.69% |
+| long-pan | 169 | 472 | 8.80% | 11.14% |
+| s1-day-pan | 43 | 110 | 4.25% | 9.82% |
+| s1-day-busy | 56 | 359 | 23.29% | 34.98% |
+
+Percentages are averages over source pairs, not accuracy scores. An assigned
+cell footprint includes the whole rough cell, not just its valid flow samples,
+so its percentage can exceed valid-flow coverage. Group counts are not counts
+of objects or animation layers.
+
 The report separates unassigned tracklets and their cell observations from
 persistent motion groups. Per-pair coverage is a coarse cell footprint, not
 pixel-accurate ownership or a correctness score. Empty observations for absent

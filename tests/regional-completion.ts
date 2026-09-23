@@ -128,15 +128,16 @@ function validate(sequence: RegionalSupportSequence, families: MotionHistoryGrou
     }
     return done(true)
   }
-  const footprint = (cell: MotionCell, dx: number, dy: number): number[] | null => {
+  const footprint = (cell: MotionCell, dx: number, dy: number) => {
     const left = cell.x + dx, top = cell.y + dy, right = left + cell.width, bottom = top + cell.height
-    if (![left, top, right, bottom].every(Number.isFinite)
-      || left < 0 || top < 0 || right > sequence.width || bottom > sequence.height) return null
+    if (![left, top, right, bottom].every(Number.isFinite)) return null
+    const whole = left >= 0 && top >= 0 && right <= sequence.width && bottom <= sequence.height
     const cells: number[] = []
-    for (let y = Math.floor(top / result.cellSize); y < Math.ceil(bottom / result.cellSize); y++) {
-      for (let x = Math.floor(left / result.cellSize); x < Math.ceil(right / result.cellSize); x++) cells.push(y * result.columns + x)
+    const x0 = Math.max(0, left), y0 = Math.max(0, top), x1 = Math.min(sequence.width, right), y1 = Math.min(sequence.height, bottom)
+    if (x1 > x0 && y1 > y0) for (let y = Math.floor(y0 / result.cellSize); y < Math.ceil(y1 / result.cellSize); y++) {
+      for (let x = Math.floor(x0 / result.cellSize); x < Math.ceil(x1 / result.cellSize); x++) cells.push(y * result.columns + x)
     }
-    return cells
+    return { cells, whole }
   }
   const distance = (a: number, b: number) => Math.max(Math.abs(a % result.columns - b % result.columns),
     Math.abs(Math.floor(a / result.columns) - Math.floor(b / result.columns)))
@@ -147,10 +148,11 @@ function validate(sequence: RegionalSupportSequence, families: MotionHistoryGrou
     for (const direction of [-1, 1]) {
       let at = frame, dx = 0, dy = 0
       for (;;) {
-        const context = contexts.get(at)!, velocity = context.observations.get(id), cells = footprint(geometry, dx, dy)
-        if (!cells) break
+        const context = contexts.get(at)!, velocity = context.observations.get(id), projected = footprint(geometry, dx, dy)
+        if (!projected) return false
         const usable = velocity && Number.isFinite(velocity.dx) && Number.isFinite(velocity.dy)
-        for (const q of cells) {
+        // Visible slivers remain evidence even when a full-cell donor cannot be used.
+        for (const q of projected.cells) {
           const owner = context.owners.get(q), raw = context.grid.cells[q]
           if (owner !== undefined && owner !== id || usable && informative(raw) && !fits(raw, velocity)) return false
         }
@@ -163,23 +165,30 @@ function validate(sequence: RegionalSupportSequence, families: MotionHistoryGrou
     }
     return true
   }
-  const witnesses = (frame: number, cell: number, id: number, direction: number, firstPass: boolean, required = 1): 'leading' | 'supported' | 'blocked' => {
+  const witnesses = (frame: number, cell: number, id: number, direction: number, firstPass: boolean, required = 1): 'leading' | 'trailing' | 'supported' | 'blocked' => {
     const geometry = contexts.get(frame)!.grid.cells[cell]
-    let dx = 0, dy = 0, count = 0
+    let dx = 0, dy = 0, count = 0, leftViewport = false
     for (let next = frame + direction; ; next += direction) {
       if (next === -1) return 'leading'
+      if (next === sequence.frameCount - 1) return 'trailing'
       const target = contexts.get(next), velocity = contexts.get(direction > 0 ? next - 1 : next)?.observations.get(id)
       if (!target || !velocity || !Number.isFinite(velocity.dx) || !Number.isFinite(velocity.dy)) return 'blocked'
       dx += direction * velocity.dx; dy += direction * velocity.dy
-      const cells = footprint(geometry, dx, dy), targetVelocity = target.observations.get(id)
-      if (!cells) return 'blocked'
-      let complete = true
+      const projected = footprint(geometry, dx, dy), targetVelocity = target.observations.get(id)
+      if (!projected) return 'blocked'
+      const { cells, whole } = projected
+      if (leftViewport && cells.length) return 'blocked'
+      if (!cells.length) leftViewport = true
+      let complete = whole && cells.length > 0
       for (const q of cells) {
         const owner = (firstPass ? target.initialOwners : target.donorOwners).get(q), raw = target.grid.cells[q]
         if (owner !== undefined && owner !== id || owner === undefined && informative(raw) && (!targetVelocity || !fits(raw, targetVelocity))) return 'blocked'
         if (owner === undefined) complete = false
       }
-      if (complete && ++count >= required) return 'supported'
+      if (complete) {
+        assert(whole && cells.length > 0 && !leftViewport, 'Clipped, outside or re-entered footprint counted as a donor')
+        if (++count >= required) return 'supported'
+      }
     }
   }
   const competitorCache = new Map<string, { current: number[]; original: number[] }>()
@@ -206,8 +215,12 @@ function validate(sequence: RegionalSupportSequence, families: MotionHistoryGrou
       if (nearest(cell, competitors.current) <= Math.max(1, competitorClearance)) continue
       if (firstPass && nearest(cell, competitors.original) <= nearest(cell, velocity.cells) + competitorClearance) continue
       const before = witnesses(frame, cell, id, -1, firstPass)
-      if (before === 'blocked' || witnesses(frame, cell, id, 1, firstPass, before === 'leading' ? 2 : 1) !== 'supported'
-        || !temporal(frame, cell, id).consistent || !trajectory(frame, cell, id)) continue
+      if (before === 'blocked') continue
+      const after = witnesses(frame, cell, id, 1, firstPass, before === 'leading' ? 2 : 1)
+      const anchored = before === 'supported' && after === 'supported'
+        || before === 'leading' && after === 'supported'
+        || before === 'supported' && after === 'trailing' && witnesses(frame, cell, id, -1, firstPass, 2) === 'supported'
+      if (!anchored || !temporal(frame, cell, id).consistent || !trajectory(frame, cell, id)) continue
       candidates.push(id)
     }
     return candidates
@@ -418,14 +431,19 @@ function marketControls(tracks: RegionalTracks, sequence: RegionalSupportSequenc
   for (const [frame, cell] of protectedCells) assert.equal(owner(frame, cell), undefined, `Market protected review cell ${cell}@${frame} was filled`)
   const exposures = characterExposure(tracks, sequence, result)
   const centralEnvelopeCells = exposures[0].inferredCells, rightEnvelopeCells = exposures[1].inferredCells
-  assert.equal(centralEnvelopeCells, 5, 'Default completion expanded the manually reviewed central-character envelope')
-  assert.equal(rightEnvelopeCells, 260, 'Terminal enclosure changed the manually reviewed right-carriage envelope')
+  assert.equal(centralEnvelopeCells, 38, 'Default completion changed the reviewed central scenery/character envelope count')
+  assert.equal(rightEnvelopeCells, 328, 'Default completion changed the reviewed right-carriage envelope count')
+  const earlierEnclosures = [[20, 123], [20, 242], [22, 122], [82, 405]]
+  for (const [frame, cell] of earlierEnclosures) assert.equal(owner(frame, cell), 1, 'Previously repaired enclosure lost support')
   const terminalEnclosures = result.frames.flatMap(frame => frame.observations.flatMap(o => (o.enclosedCells ?? []).map(cell =>
     ({ frame: frame.frame, cell, id: o.id, kind: o.motionCells.includes(cell) ? 'motion' : 'isolated' }))))
-  assert.deepEqual(terminalEnclosures, [
-    { frame: 20, cell: 123, id: 1, kind: 'motion' }, { frame: 20, cell: 242, id: 1, kind: 'motion' },
-    { frame: 22, cell: 122, id: 1, kind: 'motion' }, { frame: 82, cell: 405, id: 1, kind: 'isolated' },
-  ], 'Native320 terminal enclosure review controls changed')
+  const viewportTop = Array.from({ length: 14 }, (_, i) => i + 20).map(frame => {
+    const cells = Array.from({ length: 14 }, (_, i) => Math.floor(i / 7) * result.columns + i % 7)
+    const unsupported = cells.filter(cell => owner(frame, cell) !== 1)
+    assert.deepEqual(unsupported, frame === 24 ? [0, 1, 2, 3, 4, 5] : [], 'Native320 top-edge review controls changed')
+    return { frame, cells, unsupported }
+  })
+  assert.equal(owner(96, 317), undefined, 'Ambiguous door motion crossed the original family-separation guard')
   const continuousTurret = [[9, 104], [9, 144], [10, 103]].map(([start, cell]) => {
     const geometry = regionalFineGrid(sequence.pairs[start]).cells[cell], frames = []
     let dx = 0, dy = 0
@@ -451,8 +469,9 @@ function marketControls(tracks: RegionalTracks, sequence: RegionalSupportSequenc
   })
   return { targets: targets.map(([frame, cell]) => ({ frame, cell, family: owner(frame, cell) })),
     protectedCells: protectedCells.map(([frame, cell]) => ({ frame, cell, family: owner(frame, cell) ?? null })),
-    centralEnvelopeCells, rightEnvelopeCells, terminalEnclosures, continuousTurret,
-    limitation: 'Named frozen320 review samples, not a semantic mask or a general ownership guarantee. The right-carriage envelope includes masonry and wooden structures.' }
+    centralEnvelopeCells, rightEnvelopeCells, terminalEnclosures, continuousTurret, viewportTop,
+    unresolvedDoor: { frame: 96, cell: 317, family: null },
+    limitation: 'Named frozen320 review samples, not a semantic mask or a general ownership guarantee. Envelope increases were inspected on adjacent canvas, masonry and wooden structures. Top cells0-5 at source24 have only one whole-footprint donor; ambiguous door317 remains unsupported.' }
 }
 
 if (process.argv.length > 2) throw new Error('Expected: node --import tsx tests/regional-completion.ts')
@@ -505,6 +524,8 @@ for (const name of names) {
       localMotionAssociationsPreserved: true, motionAssociationsHaveValidatedEvidence: true, transportedContradictionVeto: true,
       disabledTemporalSpatialBaselineUnchanged: true, isolatedImmutableCardinalAndDiagonalGuard: true, temporalFullFootprintImmutableDonors: true,
       supplementalMotionUsesFirstPassOnly: true, sceneRepairsHaveFullRawTrajectoryVeto: true, originalSeedRelativeMotionSeparation: true,
+      clippedFootprintsNeverPositiveDonors: true, visibleHistoryCheckedBeyondClipping: true,
+      witnessPathsRejectViewportReentry: true, leadingAndTrailingRunsRequireTwoFullDonors: true,
       terminalEnclosuresUseFrozenEightNeighborRing: true, terminalEnclosuresAbsentFromIndependentFirstPass: true,
       terminalEnclosuresExcludedFromEarlierEvidenceAndDonors: true,
       actualCellAreas: true, finalNoPairFrameAbsent: true, geometryDisableWorks: true, localMotionIndependentOfGeometry: true } })
@@ -512,7 +533,7 @@ for (const name of names) {
 assert.equal(hash(await readFile(corePath)), coreHash, 'Completion implementation changed during this run; rerun the audit')
 assert.equal(hash(await readFile(auditPath)), auditHash, 'Audit implementation changed during this run; rerun the audit')
 const path = join(output, 'regional-completion-check.json')
-await writeFile(path, JSON.stringify({ schema: 'cadence-regional-completion-diagnostics', schemaVersion: 5, completedAt: new Date().toISOString(),
+await writeFile(path, JSON.stringify({ schema: 'cadence-regional-completion-diagnostics', schemaVersion: 6, completedAt: new Date().toISOString(),
   coreSha256: coreHash, auditSha256: auditHash,
   limitations: [
     'Structural invariants and geometric inference coverage, not recovered layers or pixel-accurate ownership.',
@@ -523,14 +544,15 @@ await writeFile(path, JSON.stringify({ schema: 'cadence-regional-completion-diag
     'Zero inferred character-envelope cells does not imply complete background coverage. Low-evidence interiors, sky and borders can remain unknown.',
     'All wholly unobserved objects remain ambiguous; competing observed-family clearance cannot protect objects with no accepted evidence.',
     'Sparse accepted samples without a vector remain unknown, not contradictory motion. Geometry may infer their owner but cannot certify it.',
-    'Original local inference retains its two-pair center veto. New scene repairs also inspect all contiguous in-bounds raw footprints, including already-labelled flow; this scan is only a veto, not proof of ownership.',
+    'Original local inference retains its two-pair center veto. New scene repairs also inspect every visible raw footprint, including clipped slivers and already-labelled flow after an earlier donor; this scan is only a veto, not proof of ownership.',
     'Scene motion association uses frozen first-pass spatial and isolated donors, then spatial completion reruns once with unchanged original seeds. Empty-run repair uses this frozen second pass; temporal repairs never become donors.',
-    'Interior repairs require full-footprint donors on both sides. True leading runs require two later donor frames; crop exits, missing history and trailing unsupported runs cannot serve as donors.',
+    'Interior repairs require full-footprint donors on both sides. Leading/trailing runs require two whole donors on the observed side and an uncontradicted path to the true opposite scene endpoint. Missing history is not an endpoint.',
+    'Clipped footprints are traversal/veto evidence only, never positive donors. Fully outside paths must continue to a true scene endpoint without re-entering; empty intersections are not witnesses.',
     'Matching full-cell footprints reduces sampling ambiguity, but donors may themselves be inferred. Same-motion held drawings can still remain ambiguous.',
     'Scene-wide motion associations depend on spatial donor settings; only original local motion is independent of geometry. Their original seed-relative competitor and contradiction margins remain enforced.',
     'Terminal enclosures require eight agreeing frozen neighbors after temporal repair. Their metadata marks a subset of motion/isolated outputs, never additional cells; they cannot become geometry evidence or donors.',
     'Local and scene-supported motion use temporal witnesses. Terminal enclosed motion instead uses its own coherent flow, eight spatial neighbors, original separation and temporal contradiction vetoes; it does not require temporal donor anchors.',
-    'The screenshot-like isolated holes reproduce in native320 at source20, not in reviewed browser export cc4ef77b at output51/119. Different decoders or inputs can produce different motion evidence; source47 has no corresponding enclosed hole in this snapshot.',
+    'Native320 top-edge source24 retains six unsupported cells with only one whole-footprint donor, and door317@96 remains ambiguous. Browser and native640 evidence differ; fixing the browser review does not prove all native holes were repaired.',
     'Coverage uses actual analysis-cell area, including the half-height final row at 320x180. It is not source-pixel accuracy; cells are counted per frame.',
     'Nondefault runs are sensitivity controls, not recommended settings. Comparing coverage totals does not imply one inferred-cell set contains another.',
     'Reported timings cover completion only; cached report parsing, flow estimation, video decode and rendering are excluded.',

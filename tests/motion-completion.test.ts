@@ -325,6 +325,65 @@ test('isolated no-vector holes retain neighboring redraw contradictions', () => 
 
 const temporalOnly = { maxHoleDistance: 0, maxBorderDistance: 0, fillIsolated: false }
 
+function enclosureScene(center = '.') {
+  const horizontal = ['A....', '.A.A.', '.A.A.', '.A.A.', '.....']
+  const vertical = ['A....', '.AAA.', '.....', '.AAA.', '.....']
+  const empty = ['A....', '.....', `..${center}..`, '.....', '.....']
+  return series([horizontal, vertical, empty, vertical, horizontal])
+}
+
+test('final one-cell enclosures use a frozen completed ring, not a new donor or seed', () => {
+  for (const center of ['.', 'U']) {
+    const input = enclosureScene(center), before = structuredClone(input)
+    const result = completeMotionSupport(input.sequence, input.families, { ...temporalOnly, fillIsolated: true })
+    const middle = result.frames[2], observation = middle.observations[0]
+    assert.deepEqual(observation.enclosedCells, [12])
+    assert((center === 'U' ? observation.motionCells : observation.isolatedCells).includes(12))
+    assert(!observation.temporalCells.includes(12), 'the center has no positive frozen temporal donor')
+    assert.equal(middle.counts.blocked, 0)
+    assert.deepEqual(input, before)
+    assert(result.frames.every(frame => frame.observations.every(o => !o.temporalCells.includes(12))), 'final closures must never become donors')
+    for (const disabled of [{ bridgeTemporal: false }, { fillIsolated: false }]) {
+      const control = completeMotionSupport(input.sequence, input.families, { ...temporalOnly, fillIsolated: true, ...disabled })
+      assert(!control.frames[2].observations[0].enclosedCells)
+      assert(!control.frames[2].observations[0].motionCells.includes(12))
+      assert(!control.frames[2].observations[0].isolatedCells.includes(12))
+    }
+    const stepFrames = [...completeMotionSupportSteps(input.sequence, input.families, { ...temporalOnly, fillIsolated: true })]
+      .filter(frame => frame !== null)
+    assert.deepEqual(stepFrames, result.frames)
+    input.sequence.pairs.reverse(); input.families.frames.reverse()
+    assert.deepEqual(completeMotionSupport(input.sequence, input.families, { ...temporalOnly, fillIsolated: true }), result)
+  }
+})
+
+test('terminal enclosure rejects incompatible flow, missing ring cells and distant redraws', () => {
+  for (const center of ['X', 'M']) {
+    const input = enclosureScene(center)
+    const result = completeMotionSupport(input.sequence, input.families, { ...temporalOnly, fillIsolated: true })
+    assert(!result.frames[2].observations[0].enclosedCells?.includes(12))
+  }
+  for (const adjacent of [11, 6]) {
+    const input = enclosureScene('U')
+    for (const pair of input.sequence.pairs) {
+      const cell = pair.grids[0].cells[adjacent]
+      Object.assign(cell, { accepted: 0, coverage: 0, coherent: false, dx: null, dy: null, spread: null })
+    }
+    for (const frame of input.families.frames) frame.observations[0].cells = frame.observations[0].cells.filter(p => p !== adjacent)
+    assert(!completeMotionSupport(input.sequence, input.families, { ...temporalOnly, fillIsolated: true })
+      .frames[2].observations[0].enclosedCells?.includes(12), 'even a diagonal unresolved neighbor prevents coherent promotion')
+  }
+  const input = enclosureScene('U'), last = scene(['A....', '.....', '..X..', '.....', '.....'])
+  input.sequence.frameCount = input.families.frameCount = 9
+  for (let frame = 5; frame <= 7; frame++) {
+    const next = frame === 7 ? last : scene(['A....', '.....', '.....', '.....', '.....'])
+    input.sequence.pairs.push({ ...next.sequence.pairs[0], frame })
+    input.families.frames.push({ ...next.families.frames[0], frame })
+  }
+  const result = completeMotionSupport(input.sequence, input.families, { ...temporalOnly, fillIsolated: true })
+  assert(!result.frames[2].observations[0].enclosedCells?.includes(12), 'a later redraw still vetoes an apparently unanimous local ring')
+})
+
 test('one-frame empty regions bridge from both neighbors without changing any input or original category', () => {
   const full = ['AAAAA', 'AAAAA', 'AAAAA', 'AAAAA', 'AAAAA'], gap = ['AAAAA', 'A...A', 'A...A', 'A...A', 'AAAAA']
   const input = series([full, gap, full]), before = structuredClone(input)

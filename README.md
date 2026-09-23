@@ -277,6 +277,16 @@ also mean failed correspondence, not just missing texture.
   a later occlusion can veto an otherwise plausible earlier fill. It cannot
   distinguish objects whose measured motion remains identical throughout.
   Neither repair changes source pixels, motion, IDs or drawing timing.
+- With both cleanup toggles enabled, one final nonrecursive pass closes an
+  interior single-cell gap only when all eight neighbors in the completed
+  raster agree. This can use temporal neighbors, but never another final
+  enclosure. An empty cell becomes `isolatedCells`; a coherent matching raw
+  vector becomes `motionCells` only if original seed-relative separation also
+  passes. Both retain local and full-trajectory contradiction vetoes. Mixed or
+  incompatible motion, a missing/foreign neighbor and frame-edge cells refuse.
+  These final cells never enter donor maps, restart reach or trigger another
+  spatial pass. Optional `enclosedCells` records this subset of motion/isolated
+  cells explicitly, so audits can exclude them when reconstructing donors.
 
 The Node report now includes `completion.frames`, with `measuredCells`,
 `motionCells`, `holeCells`, `borderCells`, `isolatedCells` and `temporalCells` per
@@ -284,9 +294,12 @@ currently observed family, plus disjoint counts for measured, motion, holes,
 border, isolated, temporal, blocked and unknown. The final
 source frame has no outgoing pair and gains no invented completion. The existing
 Node review video still shows measured support only. The editor prefab has
-**one output**, driven by **Inspect Support Completion**, showing source,
-measured families, completed families and provenance. Raw support and the old
-review remain inspectable nodes, not extra outputs. Reopen the prefab to acquire
+**one final output**. **Inspect Support Completion** exposes source, measured
+families, completed families and provenance as separate full-size frame sockets.
+Three editable two-input frame-layout nodes recombine them into the comparison
+grid without resampling. Each socket can also be inspected alone. Legacy saved
+combined inspectors remain readable. Raw support and the old review remain
+inspectable nodes, not extra final outputs. Reopen the prefab to acquire
 this topology; saved user-edited graphs are not silently rewired or deleted.
 `completeMotionSupportSteps` yields null checkpoints while preparing frozen
 spatial maps, collecting associations and rebuilding spatial maps, then final

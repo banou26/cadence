@@ -1,0 +1,166 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { completeMotionSupport, type MotionCompletionOptions } from '../src/motion-completion.ts'
+import type { MotionHistoryGroups } from '../src/motion-groups.ts'
+import type { MotionCell } from '../src/regional-types.ts'
+import type { RegionalSupportSequence } from '../src/regions.ts'
+
+function scene(lines: string[], trimX = 0, trimY = 0) {
+  const columns = lines[0].length, rows = lines.length, cellSize = 8
+  assert(lines.every(line => line.length === columns))
+  const width = columns * cellSize - trimX, height = rows * cellSize - trimY
+  const seeds = new Map<number, number[]>(), cells: MotionCell[] = []
+  for (const [y, line] of lines.entries()) for (const [x, char] of [...line].entries()) {
+    const index = y * columns + x, measured = /[ABC]/.test(char), blocked = /[XSM]/.test(char)
+    const id = char.charCodeAt(0) - 65
+    if (measured) seeds.set(id, [...seeds.get(id) ?? [], index])
+    const w = Math.min(cellSize, width - x * cellSize), h = Math.min(cellSize, height - y * cellSize)
+    cells.push({ x: x * cellSize, y: y * cellSize, width: w, height: h,
+      dx: measured || char === 'X' || char === 'M' ? id : null,
+      dy: measured || char === 'X' || char === 'M' ? 0 : null,
+      accepted: measured || blocked ? char === 'S' ? 1 : w * h : 0,
+      coverage: measured || blocked ? char === 'S' ? 1 / (w * h) : 1 : 0,
+      spread: measured || char === 'X' ? 0 : char === 'M' ? 9 : null, coherent: measured || char === 'X' })
+  }
+  const sequence: RegionalSupportSequence = { width, height, frameCount: 2,
+    pairs: [{ frame: 0, flow: { width, height }, grids: [{ cellSize, columns, rows, cells }] }] }
+  const families: MotionHistoryGroups = { width, height, frameCount: 2, cellSize,
+    options: { tolerance: .75, minimumOverlap: 4, proximityWeight: 0 }, comparisons: [],
+    families: [...seeds.keys()].map(id => ({ id, regionIds: [id] })),
+    frames: [{ frame: 0, observations: [...seeds].map(([id, cells]) => ({ id, regionIds: [id], cells, dx: id, dy: 0, spread: 0 })) }] }
+  return { sequence, families }
+}
+function finish(lines: string[], options?: MotionCompletionOptions) {
+  const { sequence, families } = scene(lines)
+  return completeMotionSupport(sequence, families, options).frames[0]
+}
+
+test('same-family brackets fill bounded holes without altering observed support or motion', () => {
+  const input = scene(['AAAAA', 'A...A', 'A...A', 'A...A', 'AAAAA']), before = structuredClone(input)
+  const result = completeMotionSupport(input.sequence, input.families)
+  assert.deepEqual(result.frames[0].counts, { measured: 16, holes: 9, border: 0, blocked: 0, unknown: 0 })
+  assert.deepEqual(result.frames[0].observations[0].measuredCells, input.families.frames[0].observations[0].cells)
+  assert.deepEqual(input, before)
+  result.frames[0].observations[0].measuredCells[0] = 999
+  assert.deepEqual(input, before)
+})
+
+test('distant support cannot fill an unlimited featureless interior', () => {
+  const result = finish(['A.......A'], { maxHoleDistance: 3, maxBorderDistance: 0 })
+  assert.equal(result.counts.holes, 0)
+  assert.equal(result.counts.unknown, 7)
+})
+
+test('all four borders and corners reach the actual edge from bounded original seeds', () => {
+  const result = finish(['.....', '.AAA.', '.AAA.', '.AAA.', '.....'])
+  assert.deepEqual(result.counts, { measured: 9, holes: 0, border: 16, blocked: 0, unknown: 0 })
+  const bounded = finish(['...A...'], { maxHoleDistance: 0, maxBorderDistance: 2 })
+  assert.deepEqual(bounded.observations[0].borderCells, [1, 5])
+  assert.equal(bounded.counts.unknown, 4)
+})
+
+test('partial edge cells remain valid geometry rather than fixed full-size tiles', () => {
+  const { sequence, families } = scene(['...', '.A.', '...'], 3, 4)
+  const result = completeMotionSupport(sequence, families)
+  assert.equal(result.width, 21); assert.equal(result.height, 20)
+  assert.deepEqual(result.frames[0].observations[0].borderCells, [0, 1, 2, 3, 5, 6, 7, 8])
+  const area = result.frames[0].observations[0].borderCells.reduce((sum, p) => {
+    const cell = sequence.pairs[0].grids[0].cells[p]
+    return sum + cell.width * cell.height
+  }, 0)
+  assert.equal(area, result.width * result.height - 64)
+})
+
+test('competing families leave a clearance band instead of assigning the nearest family everywhere', () => {
+  const result = finish(['.........', 'A.......B', '.........'], { maxBorderDistance: 6, competitorClearance: 2 })
+  assert.deepEqual(result.observations.map(o => o.borderCells), [[0, 1, 18, 19], [7, 8, 25, 26]])
+  assert.equal(result.counts.holes, 0)
+  assert.equal(result.counts.unknown, 17)
+  const tie = finish(['A.B'], { competitorClearance: 0 })
+  assert.equal(tie.counts.unknown, 1, 'equal distance is ambiguous even with zero extra clearance')
+})
+
+test('conflicting horizontal and vertical brackets veto rather than select a family by ID', () => {
+  const result = finish(['...B...', '.......', '..A.A..', '.......', '...B...'], { competitorClearance: 0 })
+  assert(!result.observations.some(o => [...o.holeCells, ...o.borderCells].includes(17)))
+})
+
+test('disabling holes does not disable contradictory-bracket protection at borders', () => {
+  const rows = Array.from({ length: 15 }, () => Array<string>(15).fill('.'))
+  rows[3][7] = 'A'; rows[1][2] = 'B'; rows[1][12] = 'B'
+  for (const maxHoleDistance of [0, 6]) {
+    const result = finish(rows.map(row => row.join('')), { maxHoleDistance, maxBorderDistance: 6, competitorClearance: 2 })
+    assert(!result.observations.some(o => [...o.holeCells, ...o.borderCells].includes(22)))
+  }
+})
+
+test('coherent-unassigned, sparse and mixed measured cells are protected competitors', () => {
+  for (const blocker of ['X', 'S', 'M']) {
+    const result = finish([`A..${blocker}..A`], { competitorClearance: 2 })
+    assert.deepEqual(result.counts, { measured: 2, holes: 0, border: 0, blocked: 1, unknown: 4 })
+  }
+})
+
+test('border rays cannot jump over unassigned measurements', () => {
+  const result = finish(['..X.A'], { competitorClearance: 0 })
+  assert(!result.observations[0].borderCells.includes(0))
+  assert(!result.observations[0].borderCells.includes(1))
+})
+
+test('newly inferred holes never become seeds for another wave', () => {
+  const result = finish(['.......', '.A.A...', '.......'], { maxHoleDistance: 1, maxBorderDistance: 0 })
+  assert.deepEqual(result.observations[0].holeCells, [9])
+  assert.equal(result.counts.border, 0)
+  assert.equal(result.counts.unknown, 18)
+})
+
+test('diagonal brackets work without wrapping rows across the frame boundary', () => {
+  assert.deepEqual(finish(['A..', '...', '..A'], { maxBorderDistance: 0 }).observations[0].holeCells, [4])
+  assert.equal(finish(['..A', '...', 'A..'], { maxHoleDistance: 0, maxBorderDistance: 0 }).counts.holes, 0)
+})
+
+test('each completion path can be disabled without disabling the other', () => {
+  const lines = ['.....', '.AAA.', '.A.A.', '.AAA.', '.....']
+  assert.equal(finish(lines, { maxHoleDistance: 0 }).counts.holes, 0)
+  assert.equal(finish(lines, { maxBorderDistance: 0 }).counts.border, 0)
+  assert.equal(finish(lines, { maxHoleDistance: 0, maxBorderDistance: 0 }).counts.unknown, 17)
+})
+
+test('absent families and terminal frames do not acquire invented support', () => {
+  const input = scene(['...', '...'])
+  assert.deepEqual(completeMotionSupport(input.sequence, input.families).frames[0].counts,
+    { measured: 0, holes: 0, border: 0, blocked: 0, unknown: 6 })
+  const empty = completeMotionSupport({ ...input.sequence, pairs: [] }, { ...input.families, frames: [] })
+  assert.deepEqual(empty.frames, [])
+  input.sequence.pairs[0].frame = 1; input.families.frames[0].frame = 1
+  assert.throws(() => completeMotionSupport(input.sequence, input.families), RangeError)
+})
+
+test('family, observation and cell ordering do not affect completion', () => {
+  const input = scene(['AAA......BBB', '............', 'AAA......BBB']), before = completeMotionSupport(input.sequence, input.families)
+  input.families.families.reverse()
+  input.families.frames[0].observations.reverse()
+  for (const o of input.families.frames[0].observations) o.cells.reverse()
+  assert.deepEqual(completeMotionSupport(input.sequence, input.families), before)
+})
+
+test('invalid options, mismatched grids and ambiguous measured ownership refuse', () => {
+  const input = scene(['A.A'])
+  for (const key of ['maxHoleDistance', 'maxBorderDistance', 'competitorClearance']) {
+    for (const n of [-1, .5, NaN, Infinity, 33]) {
+      assert.throws(() => completeMotionSupport(input.sequence, input.families, { [key]: n }), RangeError)
+    }
+  }
+  for (const mutate of [
+    (i: typeof input) => { i.families.width++ },
+    (i: typeof input) => { i.sequence.pairs.push(i.sequence.pairs[0]) },
+    (i: typeof input) => { i.families.frames[0].observations[0].cells.push(0) },
+    (i: typeof input) => { i.families.frames[0].observations[0].cells.push(99) },
+    (i: typeof input) => { i.sequence.pairs[0].grids[0].cells[0].accepted = -1 },
+    (i: typeof input) => { i.sequence.pairs[0].grids[0].cells[0].width = 9 },
+    (i: typeof input) => { i.families.frames = [] },
+  ]) {
+    const bad = structuredClone(input); mutate(bad)
+    assert.throws(() => completeMotionSupport(bad.sequence, bad.families), RangeError)
+  }
+})

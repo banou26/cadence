@@ -8,6 +8,7 @@ import { discoverFrames, encodeVideo } from './io.ts'
 import { regionalJobs, type RegionalWorkerApi } from './regional-jobs.ts'
 import { createRegionalPool } from './regional-pool.ts'
 import { groupMotionHistories, type MotionHistoryOptions } from './motion-groups.ts'
+import { completeMotionSupport, type MotionCompletionOptions } from './motion-completion.ts'
 import {
   finishRegionalTiming, regionalFineGrid, trackRegionalMotion,
   type RegionalOptions, type RegionalSupportSequence, type RegionalAnalysis,
@@ -17,7 +18,7 @@ import type { AnalysisFrame } from './types.ts'
 type Clock = { numerator: number; denominator: number }
 type SourceIdentity = { file: string; sha256: string }
 type RunJobs = <Input, Output>(items: readonly Input[], run: (api: RegionalWorkerApi | Remote<RegionalWorkerApi>, item: Input, index: number) => Promise<Output>) => AsyncGenerator<Output>
-type StageTimes = Record<'decode' | 'motion' | 'tracking' | 'motionHistory' | 'timing' | 'render', number>
+type StageTimes = Record<'decode' | 'motion' | 'tracking' | 'motionHistory' | 'completion' | 'timing' | 'render', number>
 
 export type RegionalRunOptions = {
   source: string
@@ -29,6 +30,7 @@ export type RegionalRunOptions = {
   workers?: number
   motion?: Omit<RegionalOptions, 'onProgress'>
   history?: MotionHistoryOptions
+  completion?: MotionCompletionOptions
   progress?: (message: string) => void
 }
 
@@ -82,6 +84,10 @@ async function measure(frames: AnalysisFrame[], options: RegionalRunOptions, log
   ms.motionHistory = performance.now() - started
   log(`Motion-history grouping: ${tracks.groups.length} regions -> ${motionHistory.families.length} families`)
   started = performance.now()
+  const completion = completeMotionSupport(sequence, motionHistory, options.completion)
+  ms.completion = performance.now() - started
+  log('Complete bounded support holes and borders; inferred coverage stays separate from measurements')
+  started = performance.now()
   // Timing reads only fine-cell geometry; do not copy the other four grids again.
   const timingPairs = sequence.pairs.map(pair => ({ ...pair, grids: [regionalFineGrid(pair)] }))
   const events: RegionalAnalysis['frames'] = [], groupIds = tracks.groups.map(group => group.id)
@@ -126,7 +132,7 @@ async function measure(frames: AnalysisFrame[], options: RegionalRunOptions, log
   })
   return {
     motion: { width: sequence.width, height: sequence.height, frameCount: sequence.frameCount, pairs },
-    tracks, motionHistory, timing,
+    tracks, motionHistory, completion, timing,
     grouping: {
       trackCount: tracks.tracks.length, assignedTrackCount: tracks.tracks.length - unassignedTrackCount, unassignedTrackCount,
       sampleCount, assignedSampleCount: sampleCount - unassignedSampleCount, unassignedSampleCount,
@@ -155,7 +161,7 @@ export async function runRegionalScene(options: RegionalRunOptions) {
   if (options.motion?.cellSizes?.length === 0) throw new RangeError('The regional review requires at least one pooling scale')
   const paths = await discoverFrames(source), frames: AnalysisFrame[] = [], identities: SourceIdentity[] = []
   const workers = Math.min(options.workers ?? Math.min(4, availableParallelism()), paths.length)
-  const ms: StageTimes = { decode: 0, motion: 0, tracking: 0, motionHistory: 0, timing: 0, render: 0 }
+  const ms: StageTimes = { decode: 0, motion: 0, tracking: 0, motionHistory: 0, completion: 0, timing: 0, render: 0 }
   let started = performance.now()
   const pool = workers ? createRegionalPool(workers) : undefined
   const runJobs: RunJobs = async function* (items, run) {
@@ -209,7 +215,8 @@ export async function runRegionalScene(options: RegionalRunOptions) {
         sourcePixelsPerAnalysisPixel: { x: width / frames[0].width, y: height / frames[0].height } },
       execution: { workers, milliseconds: ms },
       files: { report: reportFile, video: video ? videoFile : null, status: runFile },
-      motion: regional.motion, tracks: regional.tracks, motionHistory: regional.motionHistory, timing: regional.timing, grouping: regional.grouping,
+      motion: regional.motion, tracks: regional.tracks, motionHistory: regional.motionHistory, completion: regional.completion,
+      timing: regional.timing, grouping: regional.grouping,
       review: { originalSide: 'left', frameCount: paths.length, width: width * 2, height: height + height % 2 + 96,
         grouping: 'motion-history families; original region identities and timing remain separate in the report',
         originalDisplay: 'Source RGB rounded to 8-bit for display, then lossily H.264 encoded; the video is not a bit-exact source copy.',
@@ -217,6 +224,8 @@ export async function runRegionalScene(options: RegionalRunOptions) {
       limitations: [
         'Coarse motion groups are hypotheses, not extracted layers or pixel-accurate silhouettes.',
         'Global families join supported regions with matching translation histories; unknown cells are not filled.',
+        'Completion separately proposes bounded holes/borders from geometry. It does not update motion, families, timing or the measured-support review.',
+        'No nearby competitor is not proof of ownership: completely unobserved objects can still be included by inferred completion.',
         'A motion family may contain distinct co-moving objects. Original region IDs and drawing timing are preserved.',
         'All pooling scales summarize the same measurements, not independent motion estimates.',
         'Co-moving artwork remains unresolved. Unsupported observations are not proof of static content.',

@@ -182,6 +182,9 @@ assumption; the programmatic `runRegionalScene` API accepts an explicit `fps`.
 7. Report exact change boundaries and complete held-run lengths. Unknowns censor
    runs. There is no forced on-twos/on-threes label, nor any timing-only regrouping
    of otherwise co-moving objects yet.
+8. Separately propose bounded support completion for featureless holes and frame
+   edges. Inferred cells remain separate from measured motion and never enter
+   tracking, family grouping or drawing-event tests.
 
 The browser-safe API is `src/regional.ts`; Node I/O stays in `src/regional-run.ts`.
 `npm run build:regional` emits the shared JS/declaration bundle. The OpenCV editor
@@ -194,6 +197,45 @@ original regions. Existing saved graphs without the new node keep their old beha
 Its committed generated snapshot keeps standalone editor builds
 portable. After changing this core, run `npm run sync:cadence` in the editor and
 commit the refreshed snapshot there; do not hand-edit the generated algorithm.
+
+### Bounded support completion
+
+`completeMotionSupport(sequence, families, options)` in
+`src/motion-completion.ts` is a browser-safe, geometry-only experiment. It does
+not weaken the dense-flow validity gate. With the default 25-pixel flow window,
+that gate requires a 17-analysis-pixel observed margin, plus the displacement's
+support, so completely empty border cells are expected. Interior rejection can
+also mean failed correspondence, not just missing texture.
+
+- Preserve every original family cell. Any unassigned cell with even one
+  accepted flow sample, or an informative/mixed motion summary, blocks filling.
+- Fill a hole only between same-family original seeds on an opposite horizontal,
+  vertical or diagonal ray. Each seed must be within `maxHoleDistance` (default
+  6 fine-grid cells); no inferred cell can serve as a new seed.
+- Extend toward a frame boundary only with an original seed on the opposite ray.
+  Both the seed and the first step outside the frame must be within
+  `maxBorderDistance` (default 6 cells). This is a bounded edge band, not unlimited
+  nearest-label propagation. Corners use diagonal rays.
+- The closest competing family or unassigned measurement must be farther away
+  than the candidate's nearest seed by more than `competitorClearance` (default
+  2 cells). Distances use the eight-neighbor cell lattice. Ties and contradictory
+  opposite brackets remain unknown, including when hole filling is disabled.
+- The two distance controls accept 0 to disable that completion path. All three
+  controls accept whole cell counts from 0 to 32, independent of display scaling.
+
+The Node report now includes `completion.frames`, with `measuredCells`,
+`holeCells` and `borderCells` per currently observed family, plus disjoint counts
+for measured, holes, border, blocked and remaining unknown cells. The final
+source frame has no outgoing pair and gains no invented completion. The existing
+Node review video still shows measured support only. The editor prefab adds a
+separate **Inspect Support Completion** view for source, measured families,
+completed families and inference provenance; the existing review stays unchanged.
+
+This is inferred coarse coverage, not recovered pixels or a certified silhouette.
+An object with no measured evidence at all may be included incorrectly; an
+already incorrect family assignment can propagate. Never use higher coverage as
+proof of better ownership. The raw measurements, source artwork, family IDs and
+drawing timing remain unchanged so the proposal can be inspected or discarded.
 
 ### Global motion-history grouping
 

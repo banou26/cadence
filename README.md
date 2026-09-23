@@ -480,7 +480,7 @@ The shared character family at source 84 is unchanged: it already exists in
 the measured grouping. Completion does not invent this merge and cannot safely
 undo it; the diagnostic camera-compensated drift experiment below is not enabled.
 
-The current whole-scene audit passes all seven frozen datasets (six distinct scenes,
+The previous whole-scene audit passed all seven frozen datasets (six distinct scenes,
 market at two resolutions), nine configurations each, plus seven
 geometry-disabled controls. Original inputs, measured labels and disabled-
 temporal spatial baseline hashes remain exact. The schema-6 report records
@@ -528,7 +528,7 @@ disabled, despite adding only 105 temporal cells and no new motion associations
 or bounded geometry. The independent audit is slower again; its runtime is not
 included in the table. No speedup is claimed for this change.
 
-Current full-shot browser comparison:
+Previous clipped-history/trailing-gap browser comparison (now superseded):
 `test/out/layers-market-pan/diagnostics/regional-completion-review.mp4`.
 Top row: source / measured family support. Bottom row: completed support /
 provenance (gray measured, purple associated motion, amber holes, teal borders,
@@ -546,7 +546,7 @@ invalid-input guard. Decoded SHA-256:
 `0b1f6322d72d63a0847783295dc1f364ca65d19a436b141416997f632c93beee`.
 The final guarded editor build produced exactly the same 293 decoded frames
 with the default four workers: 16.49s render after 11.58s initial analysis.
-This final four-worker export is the current review video and JSON. Four is the
+That four-worker export was the review video and JSON for that change. Four is the
 editor default, including render API
 calls that omit a worker count;
 explicit Auto still chooses one worker for this whole-scene graph to reuse its
@@ -564,6 +564,72 @@ desktop/mobile smoke passed before the guard; the final full-shot hash check
 passed after it. Generic smoke needed one fresh retry after a pointer-drag
 seek timeout; no production change was required. These wall times include browser/encoding overhead;
 they are not an isolated completion-kernel benchmark.
+
+#### Terminal border gap and exact editor source (2026-09-24)
+
+The reported late right-door gap reproduces on the saved editor asset
+`test/media/5dcf6038-bf63-488a-9ded-3b50893bcd10-market-pan.mp4`, not the previously
+tested `original/original.mp4`. Both contain 117 frames at 1920x1080, but the
+saved asset is 24000/1001 fps and has different compression. Rejected motion
+blocks differ even when the shot looks the same. Earlier right-wall coverage
+claims apply only to the previous encode.
+
+`diagnostics/regional-market-editor.json` captures the editor's exact software
+decode and OpenCV resize path, with 117 analysis-frame hashes and runtime/source
+fingerprints. Two fresh browser profiles reproduced identical analysis pixels,
+grids, tracks and families; all 6,440 inspected cell labels at sources 110--116
+matched the snapshot. Recreate it using the OpenCV repository's
+`editor/scripts/regional-browser-snapshot.mjs`. This is test instrumentation, not
+a new production debug API.
+
+The new terminal border pass fills the last-column rows 0--11 at sources
+112--115 in that snapshot, adding 24 no-vector cells per frame. Coherent
+unassigned cell 317 stays unknown. The screenshot matches source 113/114 best;
+those map to 60fps output frames 283--287. This is not the wholly unpainted last
+source frame 116 (outputs 291--292), which still has no outgoing motion pair.
+There is no source-frame fallback or invented last-pair evidence.
+
+Removing only the new `terminalBorderCells` and their counts reproduces the
+previous guarded output exactly across all 116 pairs in both market encodes.
+The editor encode gains 1,273 cell-frames overall, including 364 in the bottom
+border band. A source-overlay spot check of the bottom additions at 63, 66, 78
+and 84 places them on crate planks, not characters
+(`diagnostics/regional-border-bottom-review.png`). This is a visual spot check,
+not a certified whole-image ownership result. This change completes coarse
+support only; it does not extract silhouettes or fix upstream identity merges.
+
+Run `node --import tsx tests/regional-completion.ts --defaults-only` for the
+current independent audit. `diagnostics/regional-border-completion-check.json`
+passes eight defaults, eight both-cleanups-disabled controls and eight
+geometry-disabled controls across six distinct scenes (market also has a
+second resolution and the exact editor encode). It checks terminal path bounds,
+clearance, raw-vector exclusion and donor isolation, and compares every default
+against `1fc282a` after removing only terminal border additions. Earlier support
+and provenance match exactly; geometry-disabled outputs also match exactly.
+The historical schema-6 parameter matrix is preserved, not relabelled as a run
+of this implementation. Terminal paths may traverse final same-family enclosure
+cells, but those cells cannot become temporal seeds or donors.
+
+Exact central-envelope membership is unchanged in both market encodes. Broad
+right-carriage envelopes gain 50 native and 72 editor cell-frames, with none
+removed; the report includes every added membership for inspection. These boxes
+include the right wall/door and are not character masks. Native protected robe
+samples remain unknown. This audit establishes structural invariants, not
+semantic ownership of every newly inferred cell.
+
+Current browser review: `diagnostics/regional-completion-review.mp4`, with the
+same source/measured/completed/provenance layout. It now uses the actual saved
+editor asset: 293 frames, 1920x1080 at 60fps. The companion JSON records the
+source and settings. `diagnostics/regional-completion-frames.png` contains
+completed-support panels at source 24, 84 and 114;
+`diagnostics/regional-border-comparison.png` shows the exact source-114 edge
+before/after. One-worker and default-four-worker exports have identical decoded
+SHA-256 `e07bc1f08f05056b83eefcebce10ca784c91b6c4a1aed0013b0c50890aeb4d0c`.
+Render times were 7.91s and 16.59s after 11.74s and 11.89s of initial analysis;
+these include browser/encoding overhead, not only completion. The nine-frame
+browser probe matches all 8,280 cell labels. Validation: 219 Cadence tests,
+176 editor tests, both typechecks, editor lint/build and actual-asset regional
+desktop/mobile smoke pass. Core `7a56865`, audit `e9bc18d`, editor `8e508c4`.
 
 ### Global motion-history grouping
 

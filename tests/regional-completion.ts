@@ -68,7 +68,7 @@ function inLocalHull(cell: number, seeds: number[], columns: number, radius: num
   return hull.every((point, i) => cross(point, hull[(i + 1) % hull.length], origin) >= 0)
 }
 
-function validate(sequence: RegionalSupportSequence, families: MotionHistoryGroups, result: MotionCompletion) {
+function validate(sequence: RegionalSupportSequence, families: MotionHistoryGroups, result: MotionCompletion, initial: MotionCompletion) {
   const cells = totals(), area = totals(), outermostCells = totals(), outermostArea = totals(), perFrame = []
   assert.deepEqual(result.frames.map(frame => frame.frame), sequence.pairs.map(pair => pair.frame))
   assert(result.frames.every(frame => frame.frame < sequence.frameCount - 1), 'No inference on the final no-pair frame')
@@ -87,11 +87,20 @@ function validate(sequence: RegionalSupportSequence, families: MotionHistoryGrou
       [...o.measuredCells, ...o.motionCells, ...o.holeCells, ...o.borderCells].map(cell => [cell, o.id] as const))),
     donorOwners: new Map(result.frames[index].observations.flatMap(o =>
       [...o.measuredCells, ...o.motionCells, ...o.holeCells, ...o.borderCells, ...o.isolatedCells].map(cell => [cell, o.id] as const))),
+    initialOwners: new Map(initial.frames[index].observations.flatMap(o =>
+      [...o.measuredCells, ...o.motionCells, ...o.holeCells, ...o.borderCells, ...o.isolatedCells].map(cell => [cell, o.id] as const))),
+    initialMotion: new Map(initial.frames[index].observations.flatMap(o => o.motionCells.map(cell => [cell, o.id] as const))),
   }]))
+  const temporalCache = new Map<string, { consistent: boolean; witnesses: number }>()
   // Follow original family translations only; completed labels never enter these witnesses.
   const temporal = (frame: number, cell: number, id: number) => {
+    const key = `${frame}:${cell}:${id}`, cached = temporalCache.get(key)
+    if (cached) return cached
     const source = contexts.get(frame)!, geometry = source.grid.cells[cell]
     let witnesses = 0
+    const done = (consistent: boolean) => {
+      const value = { consistent, witnesses }; temporalCache.set(key, value); return value
+    }
     for (const direction of [-1, 1]) {
       let x = geometry.x + geometry.width / 2, y = geometry.y + geometry.height / 2
       for (let step = 1; step <= 2; step++) {
@@ -103,29 +112,103 @@ function validate(sequence: RegionalSupportSequence, families: MotionHistoryGrou
         if (x < 0 || y < 0 || x >= sequence.width || y >= sequence.height) break
         const projected = Math.floor(y / result.cellSize) * result.columns + Math.floor(x / result.cellSize)
         const owner = target.owners.get(projected), value = target.grid.cells[projected]
-        if (owner !== undefined && owner !== id) return { consistent: false, witnesses }
+        if (owner !== undefined && owner !== id) return done(false)
         if (owner === undefined && informative(value)) {
-          if (!value.coherent) return { consistent: false, witnesses }
+          if (!value.coherent) return done(false)
           if (!targetVelocity) break
-          if (!fits(value, targetVelocity)) return { consistent: false, witnesses }
+          if (!fits(value, targetVelocity)) return done(false)
         }
         if (owner !== undefined || informative(value)) witnesses++
       }
     }
-    return { consistent: true, witnesses }
+    return done(true)
   }
-  const donorAgrees = (frame: number, cell: MotionCell, dx: number, dy: number, id: number) => {
-    const target = contexts.get(frame), left = cell.x + dx, top = cell.y + dy, right = left + cell.width, bottom = top + cell.height
-    if (!target || ![left, top, right, bottom].every(Number.isFinite)
-      || left < 0 || top < 0 || right > sequence.width || bottom > sequence.height) return false
+  const footprint = (cell: MotionCell, dx: number, dy: number): number[] | null => {
+    const left = cell.x + dx, top = cell.y + dy, right = left + cell.width, bottom = top + cell.height
+    if (![left, top, right, bottom].every(Number.isFinite)
+      || left < 0 || top < 0 || right > sequence.width || bottom > sequence.height) return null
+    const cells: number[] = []
     for (let y = Math.floor(top / result.cellSize); y < Math.ceil(bottom / result.cellSize); y++) {
-      for (let x = Math.floor(left / result.cellSize); x < Math.ceil(right / result.cellSize); x++) {
-        if (target.donorOwners.get(y * result.columns + x) !== id) return false
+      for (let x = Math.floor(left / result.cellSize); x < Math.ceil(right / result.cellSize); x++) cells.push(y * result.columns + x)
+    }
+    return cells
+  }
+  const distance = (a: number, b: number) => Math.max(Math.abs(a % result.columns - b % result.columns),
+    Math.abs(Math.floor(a / result.columns) - Math.floor(b / result.columns)))
+  const nearest = (cell: number, seeds: number[]) => seeds.reduce((best, seed) => Math.min(best, distance(cell, seed)), Infinity)
+  // Trace beyond the first positive donor. Even already-labelled raw flow can contradict a placement.
+  const trajectory = (frame: number, cell: number, id: number) => {
+    const geometry = contexts.get(frame)!.grid.cells[cell]
+    for (const direction of [-1, 1]) {
+      let at = frame, dx = 0, dy = 0
+      for (;;) {
+        const context = contexts.get(at)!, velocity = context.observations.get(id), cells = footprint(geometry, dx, dy)
+        if (!cells) break
+        const usable = velocity && Number.isFinite(velocity.dx) && Number.isFinite(velocity.dy)
+        for (const q of cells) {
+          const owner = context.owners.get(q), raw = context.grid.cells[q]
+          if (owner !== undefined && owner !== id || usable && informative(raw) && !fits(raw, velocity)) return false
+        }
+        if (!usable) break
+        const next = at + direction, target = contexts.get(next)
+        const transport = contexts.get(direction > 0 ? at : next)?.observations.get(id)
+        if (!target || !transport || !Number.isFinite(transport.dx) || !Number.isFinite(transport.dy)) break
+        dx += direction * transport.dx; dy += direction * transport.dy; at = next
       }
     }
     return true
   }
+  const witnesses = (frame: number, cell: number, id: number, direction: number, firstPass: boolean, required = 1): 'leading' | 'supported' | 'blocked' => {
+    const geometry = contexts.get(frame)!.grid.cells[cell]
+    let dx = 0, dy = 0, count = 0
+    for (let next = frame + direction; ; next += direction) {
+      if (next === -1) return 'leading'
+      const target = contexts.get(next), velocity = contexts.get(direction > 0 ? next - 1 : next)?.observations.get(id)
+      if (!target || !velocity || !Number.isFinite(velocity.dx) || !Number.isFinite(velocity.dy)) return 'blocked'
+      dx += direction * velocity.dx; dy += direction * velocity.dy
+      const cells = footprint(geometry, dx, dy), targetVelocity = target.observations.get(id)
+      if (!cells) return 'blocked'
+      let complete = true
+      for (const q of cells) {
+        const owner = (firstPass ? target.initialOwners : target.donorOwners).get(q), raw = target.grid.cells[q]
+        if (owner !== undefined && owner !== id || owner === undefined && informative(raw) && (!targetVelocity || !fits(raw, targetVelocity))) return 'blocked'
+        if (owner === undefined) complete = false
+      }
+      if (complete && ++count >= required) return 'supported'
+    }
+  }
+  const competitorCache = new Map<string, { current: number[]; original: number[] }>()
+  const sceneCandidates = (frame: number, cell: number, firstPass: boolean) => {
+    const context = contexts.get(frame)!, donors = firstPass ? context.initialOwners : context.donorOwners
+    if (donors.has(cell) || informative(context.grid.cells[cell]) !== firstPass) return []
+    const candidates: number[] = []
+    for (const [id, velocity] of context.observations) {
+      if (firstPass && !fits(context.grid.cells[cell], velocity)) continue
+      const key = `${frame}:${id}:${firstPass}`
+      let competitors = competitorCache.get(key)
+      if (!competitors) {
+        const current = context.grid.cells.flatMap((raw, q) => {
+          const owner = donors.get(q)
+          return owner !== undefined ? owner === id ? [] : [q] : informative(raw) && !fits(raw, velocity) ? [q] : []
+        })
+        const original = firstPass ? context.grid.cells.flatMap((raw, q) => {
+          const owner = context.owners.get(q)
+          return owner !== undefined ? owner === id ? [] : [q]
+            : informative(raw) && (!fits(raw, velocity) || !temporal(frame, q, id).consistent) ? [q] : []
+        }) : []
+        competitors = { current, original }; competitorCache.set(key, competitors)
+      }
+      if (nearest(cell, competitors.current) <= Math.max(1, competitorClearance)) continue
+      if (firstPass && nearest(cell, competitors.original) <= nearest(cell, velocity.cells) + competitorClearance) continue
+      const before = witnesses(frame, cell, id, -1, firstPass)
+      if (before === 'blocked' || witnesses(frame, cell, id, 1, firstPass, before === 'leading' ? 2 : 1) !== 'supported'
+        || !temporal(frame, cell, id).consistent || !trajectory(frame, cell, id)) continue
+      candidates.push(id)
+    }
+    return candidates
+  }
   let minimumClearance = Infinity, minimumMotionWitnesses = Infinity, partialCellSamples = 0, inferredPartialCellSamples = 0
+  let supplementalMotionCells = 0, newSpatialCells = 0
   for (const [index, frame] of result.frames.entries()) {
     const grid = regionalFineGrid(sequence.pairs[index]), original = families.frames[index], owners = new Map<number, number>()
     const proposed = new Map<number, { id: number; kind: (typeof inferredKinds)[number] }>()
@@ -134,9 +217,10 @@ function validate(sequence: RegionalSupportSequence, families: MotionHistoryGrou
     for (const observation of original.observations) for (const cell of observation.cells) {
       assert(!owners.has(cell), 'Original support is multiply owned'); owners.set(cell, observation.id)
     }
-    const distance = (a: number, b: number) => Math.max(Math.abs(a % grid.columns - b % grid.columns),
-      Math.abs(Math.floor(a / grid.columns) - Math.floor(b / grid.columns)))
-    const nearest = (cell: number, seeds: number[]) => seeds.reduce((best, seed) => Math.min(best, distance(cell, seed)), Infinity)
+    const context = contexts.get(frame.frame)!
+    for (const [cell, id] of context.initialMotion) {
+      assert(frame.observations.some(o => o.id === id && o.motionCells.includes(cell)), 'Scene association removed original local motion support')
+    }
     for (const observation of frame.observations) {
       const competitors = [...owners].filter(([, id]) => id !== observation.id).map(([cell]) => cell)
       const velocity = contexts.get(frame.frame)!.observations.get(observation.id)!
@@ -151,14 +235,23 @@ function validate(sequence: RegionalSupportSequence, families: MotionHistoryGrou
         if (kind === 'motion') {
           assert(fits(grid.cells[cell], velocity), 'Motion association lacks compatible coherent flow')
           const seedDistance = nearest(cell, observation.measuredCells), competitorDistance = Math.min(nearest(cell, competitors), nearest(cell, contradictory))
-          assert(seedDistance <= 2 && competitorDistance > seedDistance + competitorClearance, 'Motion association lacks unique local original support')
-          assert(evidence.witnesses > 0, 'Motion association lacks an independent matching pair')
-          minimumMotionWitnesses = Math.min(minimumMotionWitnesses, evidence.witnesses)
+          assert(competitorDistance > seedDistance + competitorClearance, 'Motion association weakens original seed-relative separation')
+          if (context.initialMotion.get(cell) === observation.id) {
+            assert(seedDistance <= 2 && evidence.witnesses > 0, 'Local motion association lacks nearby original support or independent evidence')
+            minimumMotionWitnesses = Math.min(minimumMotionWitnesses, evidence.witnesses)
+          } else {
+            assert(result.options.bridgeTemporal, 'Disabled scene association added motion')
+            assert.deepEqual(sceneCandidates(frame.frame, cell, true), [observation.id], 'Scene motion association lacks unique frozen first-pass anchors')
+            supplementalMotionCells++
+          }
           minimumClearance = Math.min(minimumClearance, competitorDistance - seedDistance)
         } else {
           assert(!informative(grid.cells[cell]), 'Geometry consumes unassigned motion evidence')
         }
-        const context = contexts.get(frame.frame)!
+        if (kind !== 'motion' && kind !== 'temporal' && context.initialOwners.get(cell) !== observation.id) {
+          assert(trajectory(frame.frame, cell, observation.id), 'Newly unlocked spatial support contradicts original full-scene evidence')
+          newSpatialCells++
+        }
         if (kind === 'isolated') {
           assert(result.options.fillIsolated, 'Disabled isolated repair added cells')
           const x = cell % grid.columns, y = Math.floor(cell / grid.columns)
@@ -174,19 +267,7 @@ function validate(sequence: RegionalSupportSequence, families: MotionHistoryGrou
         if (kind === 'temporal') {
           assert(result.options.bridgeTemporal, 'Disabled temporal repair added cells')
           assert(!context.donorOwners.has(cell), 'Temporal repair replaces pre-temporal support')
-          const candidates: number[] = []
-          for (const [id, currentVelocity] of context.observations) {
-            const previousVelocity = contexts.get(frame.frame - 1)?.observations.get(id)
-            if (!previousVelocity || !donorAgrees(frame.frame - 1, grid.cells[cell], -previousVelocity.dx, -previousVelocity.dy, id)
-              || !donorAgrees(frame.frame + 1, grid.cells[cell], currentVelocity.dx, currentVelocity.dy, id)
-              || !temporal(frame.frame, cell, id).consistent) continue
-            const competing = grid.cells.flatMap((value, q) => {
-              const owner = context.donorOwners.get(q)
-              return owner !== undefined ? owner === id ? [] : [q] : informative(value) ? [q] : []
-            })
-            if (nearest(cell, competing) > Math.max(1, competitorClearance)) candidates.push(id)
-          }
-          assert.deepEqual(candidates, [observation.id], 'Temporal repair lacks unique, in-bounds full-footprint donors and current clearance')
+          assert.deepEqual(sceneCandidates(frame.frame, cell, false), [observation.id], 'Temporal repair lacks unique full-scene frozen anchors, raw veto or current clearance')
         }
         proposed.set(cell, { id: observation.id, kind })
       }
@@ -243,7 +324,7 @@ function validate(sequence: RegionalSupportSequence, families: MotionHistoryGrou
   const totalArea = sequence.width * sequence.height * result.frames.length
   const inferredArea = inferredKinds.reduce((sum, kind) => sum + area[kind], 0)
   const outermostInferred = inferredKinds.reduce((sum, kind) => sum + outermostArea[kind], 0)
-  return { cells, area, totalArea, outermostCells, outermostArea,
+  return { cells, area, totalArea, outermostCells, outermostArea, supplementalMotionCells, newSpatialCells,
     outermostInferredAreaFraction: outermostInferred / Object.values(outermostArea).reduce((sum, value) => sum + value, 0),
     holeFractionOfInferredArea: inferredArea ? area.holes / inferredArea : null,
     borderFractionOfInferredArea: inferredArea ? area.border / inferredArea : null,
@@ -299,8 +380,48 @@ function repairExamples(result: MotionCompletion) {
   })
 }
 
+function marketControls(tracks: RegionalTracks, sequence: RegionalSupportSequence, families: MotionHistoryGroups,
+  result: MotionCompletion, initial: MotionCompletion) {
+  const targets = [[0, 522], [0, 320], [0, 400], [0, 525], [0, 565], [9, 104], [9, 144],
+    [10, 103], [10, 104], [10, 143], [10, 144], [23, 96], [23, 97], [23, 136], [23, 137]]
+  const protectedCells = [[63, 514], [78, 590], [66, 491]]
+  const owner = (frame: number, cell: number, completion = result) => completion.frames[frame].observations.find(o =>
+    [o.measuredCells, o.motionCells, o.holeCells, o.borderCells, o.isolatedCells, o.temporalCells].some(cells => cells.includes(cell)))?.id
+  for (const [frame, cell] of targets) assert.equal(owner(frame, cell), 1, `Market background review target ${cell}@${frame} is not repaired`)
+  for (const [frame, cell] of protectedCells) assert.equal(owner(frame, cell), undefined, `Market protected review cell ${cell}@${frame} was filled`)
+  const centralEnvelopeCells = characterExposure(tracks, sequence, result)[0].inferredCells
+  assert.equal(centralEnvelopeCells, 5, 'Default completion expanded the manually reviewed central-character envelope')
+  const continuousTurret = [[9, 104], [9, 144], [10, 103]].map(([start, cell]) => {
+    const geometry = regionalFineGrid(sequence.pairs[start]).cells[cell], frames = []
+    let dx = 0, dy = 0
+    for (let frame = start; frame <= 27; frame++) {
+      if (frame > start) {
+        const velocity = families.frames[frame - 1].observations.find(o => o.id === 1)
+        assert(velocity, 'Turret control lacks original background motion')
+        dx += velocity.dx; dy += velocity.dy
+      }
+      const left = geometry.x + dx, top = geometry.y + dy, right = left + geometry.width, bottom = top + geometry.height
+      assert(left >= 0 && top >= 0 && right <= result.width && bottom <= result.height, 'Turret control left the frame')
+      const cells: number[] = []
+      for (let y = Math.floor(top / result.cellSize); y < Math.ceil(bottom / result.cellSize); y++) {
+        for (let x = Math.floor(left / result.cellSize); x < Math.ceil(right / result.cellSize); x++) cells.push(y * result.columns + x)
+      }
+      const unsupportedBefore = cells.filter(q => owner(frame, q, initial) !== 1)
+      const unsupportedAfter = cells.filter(q => owner(frame, q) !== 1)
+      assert.equal(unsupportedAfter.length, 0, `Turret footprint ${cell}@${start} remains unsupported at frame${frame}`)
+      frames.push({ frame, cells, unsupportedBefore, unsupportedAfter })
+    }
+    return { start, cell, end: 27, frameCellSamples: frames.reduce((sum, f) => sum + f.cells.length, 0),
+      unsupportedBefore: frames.reduce((sum, f) => sum + f.unsupportedBefore.length, 0), unsupportedAfter: 0, frames }
+  })
+  return { targets: targets.map(([frame, cell]) => ({ frame, cell, family: owner(frame, cell) })),
+    protectedCells: protectedCells.map(([frame, cell]) => ({ frame, cell, family: owner(frame, cell) ?? null })), centralEnvelopeCells, continuousTurret,
+    limitation: 'Named frozen320 review samples, not a semantic mask or a general ownership guarantee. The right-carriage envelope includes masonry and wooden structures.' }
+}
+
 if (process.argv.length > 2) throw new Error('Expected: node --import tsx tests/regional-completion.ts')
-const corePath = join(root, 'src/motion-completion.ts'), coreHash = hash(await readFile(corePath)), scenes = []
+const corePath = join(root, 'src/motion-completion.ts'), coreHash = hash(await readFile(corePath))
+const auditPath = fileURLToPath(import.meta.url), auditHash = hash(await readFile(auditPath)), scenes = []
 for (const name of names) {
   const input = join(output, name === 'market-pan-320' ? 'regional-identity-audit.json' : `regional-${name}.json`)
   const encoded = await readFile(input).catch(cause => { throw new Error(`Optional cached scene unavailable: ${input}. Restore the local frozen report; this audit does not decode footage.`, { cause }) })
@@ -313,41 +434,48 @@ for (const name of names) {
   assert.deepEqual(families.families, frozen.families, `${name}: completion must start from unchanged motion-only families`)
   assert.deepEqual(families.frames, frozen.frames, `${name}: original measured support changed`)
   const originalHash = hash(JSON.stringify({ tracks, sequence, families })), results = []
-  let defaultCompletion: MotionCompletion | undefined
+  let defaultCompletion: MotionCompletion | undefined, defaultInitial: MotionCompletion | undefined
   for (const run of runs) {
     const started = performance.now(), completed = completeMotionSupport(sequence, families, run.options), milliseconds = performance.now() - started
-    if (run.name === 'default') defaultCompletion = completed
-    const priorStageSha256 = hash(JSON.stringify(baselineView(completed)))
+    const initial = completed.options.bridgeTemporal ? completeMotionSupport(sequence, families, { ...run.options, bridgeTemporal: false }) : completed
+    if (run.name === 'default') { defaultCompletion = completed; defaultInitial = initial }
+    const priorStageSha256 = hash(JSON.stringify(baselineView(initial)))
     if (['default', 'without-repairs', 'isolated-only', 'temporal-only'].includes(run.name)) {
-      assert.equal(priorStageSha256, baselineHashes[name], `${name}: isolated/temporal repair changed the frozen prior stage`)
+      assert.equal(priorStageSha256, baselineHashes[name], `${name}: disabled-temporal spatial baseline changed`)
     }
-    const metrics = validate(sequence, families, completed)
+    if (initial !== completed) validate(sequence, families, initial, initial)
+    const metrics = validate(sequence, families, completed, initial)
     results.push({ name: run.name, options: completed.options, milliseconds, priorStageSha256, ...metrics,
       repairExamples: run.name === 'default' ? repairExamples(completed) : null,
-      characterExposure: name === 'market-pan-320' ? characterExposure(tracks, sequence, completed) : null })
+      characterExposure: name === 'market-pan-320' ? characterExposure(tracks, sequence, completed) : null,
+      reviewControls: name === 'market-pan-320' && run.name === 'default' ? marketControls(tracks, sequence, families, completed, initial) : null })
     console.log(`${name} ${run.name}: ${metrics.cells.measured} measured + ${metrics.cells.motion} motion + ${metrics.cells.holes} hole + ${metrics.cells.border} border cells; `
       + `${metrics.cells.isolated} isolated + ${metrics.cells.temporal} temporal; ${(metrics.inferredAreaFraction * 100).toFixed(2)}% inferred area; ${milliseconds.toFixed(1)} ms`)
   }
   const disabled = completeMotionSupport(sequence, families, { maxHoleDistance: 0, maxBorderDistance: 0 })
   assert(disabled.frames.every(frame => frame.counts.holes === 0 && frame.counts.border === 0), 'Disabled geometry inferred cells')
-  assert(defaultCompletion)
+  assert(defaultCompletion && defaultInitial)
+  const disabledInitial = completeMotionSupport(sequence, families, { maxHoleDistance: 0, maxBorderDistance: 0, bridgeTemporal: false })
   const motionAssignments = (value: MotionCompletion) => value.frames.map(frame => ({ frame: frame.frame,
     observations: frame.observations.map(observation => ({ id: observation.id, cells: observation.motionCells })) }))
-  assert.deepEqual(motionAssignments(disabled), motionAssignments(defaultCompletion), 'Geometry settings affected independent motion associations')
-  validate(sequence, families, disabled)
+  assert.deepEqual(motionAssignments(disabledInitial), motionAssignments(defaultInitial), 'Geometry settings affected original local motion associations')
+  validate(sequence, families, disabledInitial, disabledInitial)
+  validate(sequence, families, disabled, disabledInitial)
   assert.equal(hash(JSON.stringify({ tracks, sequence, families })), originalHash, `${name}: raw inputs mutated`)
   scenes.push({ name, input, sha256: hash(encoded), inputHash: originalHash, source: snapshot.source, decode: snapshot.decode ?? null,
     width: tracks.width, height: tracks.height, frameCount: tracks.frameCount, familyCount: families.families.length, results,
     checks: { motionOnlyBaseline: true, originalInputsUnchanged: true, measuredIdsAndCellsPreserved: true, remainingMotionBlockersPreserved: true,
       inferredDisjoint: true, originalSeededPathsWithoutCornerCuts: true, localOriginalSeedHulls: true, competitorClearance: true,
-      motionAssociationsHaveIndependentWitnesses: true, transportedContradictionVeto: true,
-      frozenPriorStageUnchanged: true, isolatedImmutableCardinalAndDiagonalGuard: true, temporalFullFootprintImmutableDonors: true,
-      actualCellAreas: true, finalNoPairFrameAbsent: true, geometryDisableWorks: true, motionIndependentOfGeometry: true } })
+      localMotionAssociationsPreserved: true, motionAssociationsHaveIndependentWitnesses: true, transportedContradictionVeto: true,
+      disabledTemporalSpatialBaselineUnchanged: true, isolatedImmutableCardinalAndDiagonalGuard: true, temporalFullFootprintImmutableDonors: true,
+      supplementalMotionUsesFirstPassOnly: true, sceneRepairsHaveFullRawTrajectoryVeto: true, originalSeedRelativeMotionSeparation: true,
+      actualCellAreas: true, finalNoPairFrameAbsent: true, geometryDisableWorks: true, localMotionIndependentOfGeometry: true } })
 }
 assert.equal(hash(await readFile(corePath)), coreHash, 'Completion implementation changed during this run; rerun the audit')
+assert.equal(hash(await readFile(auditPath)), auditHash, 'Audit implementation changed during this run; rerun the audit')
 const path = join(output, 'regional-completion-check.json')
-await writeFile(path, JSON.stringify({ schema: 'cadence-regional-completion-diagnostics', schemaVersion: 3, completedAt: new Date().toISOString(),
-  coreSha256: coreHash, auditSha256: hash(await readFile(fileURLToPath(import.meta.url))),
+await writeFile(path, JSON.stringify({ schema: 'cadence-regional-completion-diagnostics', schemaVersion: 4, completedAt: new Date().toISOString(),
+  coreSha256: coreHash, auditSha256: auditHash,
   limitations: [
     'Structural invariants and geometric inference coverage, not recovered layers or pixel-accurate ownership.',
     'Motion cells associate existing coherent flow with a family; holes and borders have no measured vector. Neither category changes original tracking, timing or seed reach.',
@@ -356,9 +484,11 @@ await writeFile(path, JSON.stringify({ schema: 'cadence-regional-completion-diag
     'Zero inferred character-envelope cells does not imply complete background coverage. Low-evidence interiors, sky and borders can remain unknown.',
     'All wholly unobserved objects remain ambiguous; competing observed-family clearance cannot protect objects with no accepted evidence.',
     'Sparse accepted samples without a vector remain unknown, not contradictory motion. Geometry may infer their owner but cannot certify it.',
-    'Temporal checks inspect only the two neighboring frame pairs in each direction, and stop at unavailable family history or frame exits.',
-    'Isolated repairs read an immutable completed raster. Temporal bridges may use completed and isolated support, but never another temporal bridge as a donor.',
-    'Matching full-cell footprints on adjacent frames reduces sampling ambiguity, but both donors may themselves be inferred, not independent pixel-ownership observations.',
+    'Original local inference retains its two-pair center veto. New scene repairs also inspect all contiguous in-bounds raw footprints, including already-labelled flow; this scan is only a veto, not proof of ownership.',
+    'Scene motion association uses frozen first-pass spatial and isolated donors, then spatial completion reruns once with unchanged original seeds. Empty-run repair uses this frozen second pass; temporal repairs never become donors.',
+    'Interior repairs require full-footprint donors on both sides. True leading runs require two later donor frames; crop exits, missing history and trailing unsupported runs cannot serve as donors.',
+    'Matching full-cell footprints reduces sampling ambiguity, but donors may themselves be inferred. Same-motion held drawings can still remain ambiguous.',
+    'Scene-wide motion associations depend on spatial donor settings; only original local motion is independent of geometry. Their original seed-relative competitor and contradiction margins remain enforced.',
     'Coverage uses actual analysis-cell area, including the half-height final row at 320x180. It is not source-pixel accuracy; cells are counted per frame.',
     'Nondefault runs are sensitivity controls, not recommended settings. Comparing coverage totals does not imply one inferred-cell set contains another.',
     'Reported timings cover completion only; cached report parsing, flow estimation, video decode and rendering are excluded.',

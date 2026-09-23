@@ -10,11 +10,13 @@ export type MotionCompletionOptions = {
   competitorClearance?: number
   /** Fill an empty single cell enclosed by one completed family, without iterative growth. */
   fillIsolated?: boolean
+  /** Bridge only one empty frame using agreeing motion-aligned support on both adjacent frames. */
+  bridgeTemporal?: boolean
 }
 export type MotionCompletionFrame = {
   frame: number
-  observations: { id: number; measuredCells: number[]; motionCells: number[]; holeCells: number[]; borderCells: number[]; isolatedCells: number[] }[]
-  counts: { measured: number; motion: number; holes: number; border: number; isolated: number; blocked: number; unknown: number }
+  observations: { id: number; measuredCells: number[]; motionCells: number[]; holeCells: number[]; borderCells: number[]; isolatedCells: number[]; temporalCells: number[] }[]
+  counts: { measured: number; motion: number; holes: number; border: number; isolated: number; temporal: number; blocked: number; unknown: number }
 }
 export type MotionCompletion = {
   width: number; height: number; frameCount: number; cellSize: number; columns: number; rows: number
@@ -51,11 +53,12 @@ function layout(
   sequence: RegionalSupportSequence, families: MotionHistoryGroups, options: MotionCompletionOptions = {},
 ) {
   const resolved = { maxHoleDistance: options.maxHoleDistance ?? 6, maxBorderDistance: options.maxBorderDistance ?? 6,
-    competitorClearance: options.competitorClearance ?? 2, fillIsolated: options.fillIsolated ?? true }
+    competitorClearance: options.competitorClearance ?? 2, fillIsolated: options.fillIsolated ?? true, bridgeTemporal: options.bridgeTemporal ?? true }
   if ([resolved.maxHoleDistance, resolved.maxBorderDistance, resolved.competitorClearance].some(n => !Number.isSafeInteger(n) || n < 0 || n > 32)) {
     throw new RangeError('Completion distances must be whole cell counts from 0 to 32')
   }
   if (typeof resolved.fillIsolated !== 'boolean') throw new TypeError('Isolated completion must be boolean')
+  if (typeof resolved.bridgeTemporal !== 'boolean') throw new TypeError('Temporal completion must be boolean')
   const { width, height, frameCount } = sequence, { cellSize } = families
   if (![width, height, cellSize].every(n => Number.isSafeInteger(n) && n > 0)
     || !Number.isSafeInteger(frameCount) || frameCount < 2
@@ -152,7 +155,8 @@ export function* completeMotionSupportFrames(
         }
         owner[p] = index
       }
-      return { id: observation.id, measuredCells, motionCells: [] as number[], holeCells: [] as number[], borderCells: [] as number[], isolatedCells: [] as number[] }
+      return { id: observation.id, measuredCells, motionCells: [] as number[], holeCells: [] as number[], borderCells: [] as number[],
+        isolatedCells: [] as number[], temporalCells: [] as number[] }
     })
     return { frame: pair.frame, grid, owner, observations,
       velocities: new Map(frame.observations.map(o => [o.id, { dx: o.dx, dy: o.dy }])) }
@@ -162,35 +166,77 @@ export function* completeMotionSupportFrames(
     cell.coherent && cell.accepted > 0 && cell.dx !== null && cell.dy !== null && cell.spread !== null && Number.isFinite(cell.spread)
       && cell.spread >= 0 && cell.spread <= 1 && Math.hypot(cell.dx - velocity.dx, cell.dy - velocity.dy) <= families.options.tolerance
 
-  for (const context of contexts) {
-    const { owner: original, observations, grid } = context, owner = original.slice()
-    const stable = (p: number, label: number, requireWitness: boolean): boolean => {
-      const id = observations[label].id, cell = grid.cells[p]
-      let witnesses = 0
-      for (const direction of [-1, 1]) {
-        let x = cell.x + cell.width / 2, y = cell.y + cell.height / 2, current = context
-        for (let step = 1; step <= 2; step++) {
-          const target = byFrame.get(context.frame + direction * step)
-          if (!target) break
-          const velocity = (direction > 0 ? current : target).velocities.get(id), nextVelocity = target.velocities.get(id)
-          if (!velocity) break
-          x += direction * velocity.dx; y += direction * velocity.dy
-          if (x < 0 || y < 0 || x >= width || y >= height) break
-          const q = Math.floor(y / cellSize) * columns + Math.floor(x / cellSize), other = target.owner[q]
-          if (other >= 0) {
-            if (target.observations[other].id !== id) return false
-            witnesses++
-          } else if (other === -2) {
-            if (!target.grid.cells[q].coherent) return false
-            if (!nextVelocity) break
-            if (!fits(target.grid.cells[q], nextVelocity)) return false
-            witnesses++
-          }
-          current = target
+  const temporalStable = (context: (typeof contexts)[number], p: number, id: number, requireWitness: boolean): boolean => {
+    const cell = context.grid.cells[p]
+    let witnesses = 0
+    for (const direction of [-1, 1]) {
+      let x = cell.x + cell.width / 2, y = cell.y + cell.height / 2, current = context
+      for (let step = 1; step <= 2; step++) {
+        const target = byFrame.get(context.frame + direction * step)
+        if (!target) break
+        const velocity = (direction > 0 ? current : target).velocities.get(id), nextVelocity = target.velocities.get(id)
+        if (!velocity) break
+        x += direction * velocity.dx; y += direction * velocity.dy
+        if (x < 0 || y < 0 || x >= width || y >= height) break
+        const q = Math.floor(y / cellSize) * columns + Math.floor(x / cellSize), other = target.owner[q]
+        if (other >= 0) {
+          if (target.observations[other].id !== id) return false
+          witnesses++
+        } else if (other === -2) {
+          if (!target.grid.cells[q].coherent) return false
+          if (!nextVelocity) break
+          if (!fits(target.grid.cells[q], nextVelocity)) return false
+          witnesses++
+        }
+        current = target
+      }
+    }
+    return !requireWitness || witnesses > 0
+  }
+  type Completed = { frame: MotionCompletionFrame; owner: Int32Array; ids: number[] }
+  // A rolling three-frame window keeps immutable pre-temporal donors, never bridged results.
+  const completedFrames = new Map<number, Completed>()
+  let pending: Completed | undefined
+  const bridge = (current: Completed): MotionCompletionFrame => {
+    const { frame, owner } = current, before = completedFrames.get(frame.frame - 1), after = completedFrames.get(frame.frame + 1)
+    if (!resolved.bridgeTemporal || !before || !after) return frame
+    const context = byFrame.get(frame.frame)!, previous = byFrame.get(frame.frame - 1)!
+    const proposals = new Int32Array(count).fill(-1)
+    const agrees = (donor: Completed, cell: (typeof context.grid.cells)[number], dx: number, dy: number, id: number) => {
+      const left = cell.x + dx, top = cell.y + dy, right = left + cell.width, bottom = top + cell.height
+      if (![left, top, right, bottom].every(Number.isFinite) || left < 0 || top < 0 || right > width || bottom > height) return false
+      // Every positively overlapped donor cell must agree, not just the shifted center.
+      for (let y = Math.floor(top / cellSize); y < Math.ceil(bottom / cellSize); y++) {
+        for (let x = Math.floor(left / cellSize); x < Math.ceil(right / cellSize); x++) {
+          const label = donor.owner[y * columns + x]
+          if (label < 0 || donor.ids[label] !== id) return false
         }
       }
-      return !requireWitness || witnesses > 0
+      return true
     }
+    for (const [label, observation] of frame.observations.entries()) {
+      const id = observation.id, backward = previous.velocities.get(id), forward = context.velocities.get(id)
+      if (!backward || !forward || ![backward.dx, backward.dy, forward.dx, forward.dy].every(Number.isFinite)) continue
+      const competitors: number[] = []
+      for (let p = 0; p < count; p++) if (owner[p] === -2 || owner[p] >= 0 && owner[p] !== label) competitors.push(p)
+      const clearance = distances(competitors, columns, rows)
+      for (let p = 0; p < count; p++) {
+        if (owner[p] !== -1 || clearance[p] <= Math.max(1, resolved.competitorClearance)) continue
+        const cell = context.grid.cells[p]
+        if (!agrees(before, cell, -backward.dx, -backward.dy, id) || !agrees(after, cell, forward.dx, forward.dy, id)
+          || !temporalStable(context, p, id, false)) continue
+        proposals[p] = proposals[p] === -1 ? label : -2
+      }
+    }
+    for (let p = 0; p < count; p++) if (proposals[p] >= 0) {
+      frame.observations[proposals[p]].temporalCells.push(p)
+      frame.counts.temporal++; frame.counts.unknown--
+    }
+    return frame
+  }
+  for (const context of contexts) {
+    const { owner: original, observations, grid } = context, owner = original.slice()
+    const stable = (p: number, label: number, requireWitness: boolean) => temporalStable(context, p, observations[label].id, requireWitness)
     const originalDistances = observations.map(o => distances(o.measuredCells, columns, rows))
     const nearest = new Int32Array(count).fill(-1), first = new Float64Array(count).fill(Infinity)
     const second = new Float64Array(count).fill(Infinity)
@@ -258,9 +304,19 @@ export function* completeMotionSupportFrames(
     }
     const measured = observations.reduce((sum, o) => sum + o.measuredCells.length, 0), blocked = blockers.length
     const motion = observations.reduce((sum, o) => sum + o.motionCells.length, 0)
-    yield { frame: context.frame, observations, counts: { measured, motion, holes, border, isolated, blocked,
+    const frame: MotionCompletionFrame = { frame: context.frame, observations, counts: { measured, motion, holes, border, isolated, temporal: 0, blocked,
       unknown: count - measured - motion - holes - border - isolated - blocked } }
+    for (const [label, observation] of observations.entries()) for (const p of observation.isolatedCells) completed[p] = label
+    const current = { frame, owner: completed, ids: observations.map(o => o.id) }
+    completedFrames.set(context.frame, current)
+    if (pending) {
+      yield bridge(pending)
+      completedFrames.delete(pending.frame.frame - 1)
+      if (context.frame !== pending.frame.frame + 1) completedFrames.delete(pending.frame.frame)
+    }
+    pending = current
   }
+  if (pending) yield bridge(pending)
 }
 
 /** Source-preserving motion associations and bounded geometry; not certified silhouettes. */

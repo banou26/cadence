@@ -238,20 +238,34 @@ also mean failed correspondence, not just missing texture.
   enclosure can override the earlier distance/clearance limit; it does not
   override contradictory evidence. Setting `fillIsolated: false` disables it
   independently of the hole/border distance controls.
+- `bridgeTemporal` (default true) repairs only a single missing pair between
+  two agreeing completed maps. The whole cell rectangle must fit the same
+  family in both adjacent frames after the original measured translations:
+  subtract the previous pair's velocity, add the current pair's velocity.
+  Partial edge cells use their actual size; offscreen or unknown donor regions
+  refuse. The current cell must have no informative motion and must be farther
+  than `max(1, competitorClearance)` from other completed families or remaining
+  motion blockers. Original evidence within two pairs can still veto it.
+  Competing candidate families refuse rather than arbitrarily winning.
+  Donors include isolated repairs but never temporal repairs, so two missing
+  frames cannot bootstrap each other. Missing family motion, absent adjacent
+  pairs and endpoints cannot be bridged. This toggle is independent of spatial
+  distance controls. Neither repair changes pixels, motion, IDs or drawing timing.
 
 The Node report now includes `completion.frames`, with `measuredCells`,
-`motionCells`, `holeCells`, `borderCells` and `isolatedCells` per currently observed
-family, plus disjoint counts for measured, motion, holes, border, isolated,
-blocked and unknown. The final
+`motionCells`, `holeCells`, `borderCells`, `isolatedCells` and `temporalCells` per
+currently observed family, plus disjoint counts for measured, motion, holes,
+border, isolated, temporal, blocked and unknown. The final
 source frame has no outgoing pair and gains no invented completion. The existing
 Node review video still shows measured support only. The editor prefab has
 **one output**, driven by **Inspect Support Completion**, showing source,
 measured families, completed families and provenance. Raw support and the old
 review remain inspectable nodes, not extra outputs. Reopen the prefab to acquire
 this topology; saved user-edited graphs are not silently rewired or deleted.
-`completeMotionSupportFrames` yields results for responsive browser cancellation
-while retaining full-scene context; slicing the input into single pairs would
-discard the temporal checks and must not be used.
+`completeMotionSupportFrames` retains full-scene raw context and a rolling
+three-frame completed window, yielding with one pair of lookahead for responsive
+browser cancellation. Slicing the input into single pairs would discard the
+temporal checks and must not be used.
 
 This is inferred coarse coverage, not recovered pixels or a certified silhouette.
 An object with no measured evidence at all may be included incorrectly; an

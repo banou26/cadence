@@ -373,7 +373,7 @@ Exported pairs 3, 59 and 105 were reviewed; some broader unsupported patches
 remain because footprints clip, adjacent support is missing, or evidence conflicts.
 These are inferred support repairs, not a solution to character identity errors.
 
-The current whole-scene repair fixes a second cause of the reported turret/sky
+The earlier whole-scene repair fixed a second cause of the reported turret/sky
 holes: coherent background-like cells were rejected by the two-cell local
 association radius, then treated as barriers for surrounding empty cells.
 The first-frame stall had a compatible cell but no raw witness within two pairs.
@@ -397,9 +397,9 @@ on wagon wood, canvas and masonry, not new robe associations. Side-by-side
 browser crops against the disabled-repair control confirm this distinction.
 Existing wrong measured character labels remain an upstream limitation, not
 solved ownership.
-Review of all browser source frames 0--27 still finds a smaller top-left edge
-gap around source 22 (output 55). This is not the repaired turret dropout;
-the remaining gap is explicitly unresolved. Frozen-320 cells 0--6 and 40--41
+Before clipped-history support, review of all browser source frames 0--27 found
+a smaller top-left edge gap around source 22 (output 55), not the repaired turret dropout;
+the gap was unresolved at that stage. Frozen-320 cells 0--6 and 40--41
 have no raw vectors and lie 7--8 cells from original seeds, beyond border reach
 6. Their forward footprints clip before reaching spatial donors: cells 0/40 at
 23, 1/41 at 24, and the others at 25 after accumulated vertical motion of
@@ -418,32 +418,100 @@ unknown. Native 640 adds one motion cell at source 57/cell 237 instead. These
 are decode/resolution-specific evidence, not identical browser cell maps.
 The separately reported output-119 top-left gap has not been reproduced with
 the cached 117-frame clip; it is not claimed fixed. The top-edge limitation
-above also remains: this final pass handles interior enclosures only.
+above was unaffected by that update: the final pass handles interior enclosures only.
+
+The clipped-history/trailing-gap update addresses the reported source 20--33
+top edge and the right-wall dropout after source 88. Tiny vertical drift used to
+stop history searches at a partial footprint, hiding later full donors. A partly
+visible footprint may now be traversed and checked for conflicts, but it cannot
+count as a positive donor. Trailing gaps require two distinct full past donors
+and an uninterrupted motion path to the scene boundary, symmetric to leading
+gaps. Leaving and re-entering the viewport does not establish such a boundary.
+The raw-trajectory contradiction veto checks every visible overlap, including
+after clipping; seed-relative competitor separation is unchanged.
+
+The browser range probe checks all source frames 20--33, frame 84, and 88--115
+(43 frames, not 60fps output indices). Its top-left 36-cell region is fully
+covered except for source 24 cells 0--5. The 50-cell right-wall region is fully
+covered throughout 88--115 and at 84; previously 37 cells were unpainted at 84
+and from 92 onward in the captured baseline samples. On the 13 frames with
+before/after captures, measured labels remain exact, with no removed support or
+owner flips; the checked central/right character regions have identical labels
+and provenance. This is a bounded browser regression check, not whole-image
+ownership ground truth. `editor/scripts/regional-completion-probe.mjs` in the
+OpenCV repository reproduces it and writes its reports under `build-smoke/`.
+
+The remaining source-24 top-edge cells have only one fully in-bounds native
+donor; 19 otherwise supported observations clip a tiny top sliver. They remain
+unknown rather than treating missing pixels as evidence. Native 320 cell 317 at
+source 96 is also unresolved: it has only one full donor and fails the existing
+competitor-clearance margin. Native 640 and browser measurements differ there.
+The broader native central/right inspection envelopes increase from 5/260 to
+38/328 inferred cells; inspected examples lie on stall/turret scenery, wagon
+wood and canvas, not the character drawings. These aggregate envelopes are
+inspection flags, not semantic scores. The protected robe cells stay unknown.
+
+A separate cached cart-parallax spot check compares all 104 outgoing pairs:
+1,095 added cells on 47 frames, with no removed support or owner flips. Source
+103 has the largest increase (217 cells); the editor raster was visually checked
+against source and previous support. Most additions are wagon, wall and floor
+gaps, but cell 3177 also adds family 227 on the character's lower-right robe.
+Its measured left/right/below neighbors are the same family, not a competing
+floor family. Full frozen spatial donors at sources 100 and 99 support the
+transported footprint; incomplete sources 102 and 101 are traversed, not donors.
+No wrong ownership was demonstrated by this spot check. However,
+the measured region already spans robe and ground, so this is not a recovered
+object boundary. Character support is not globally unchanged; the exact
+unchanged-character statement above is limited to the checked market regions.
+
+The shared character family at source 84 is unchanged: it already exists in
+the measured grouping. Completion does not invent this merge and cannot safely
+undo it; the diagnostic camera-compensated drift experiment below is not enabled.
 
 The current whole-scene audit passes all seven frozen datasets (six distinct scenes,
 market at two resolutions), nine configurations each, plus seven
 geometry-disabled controls. Original inputs, measured labels and disabled-
-temporal spatial baseline hashes remain exact. The schema-5 report records
-the implementation and audit hashes as well as the continuous turret checks.
+temporal spatial baseline hashes remain exact. The schema-6 report records
+the implementation and audit hashes, continuous turret checks, clipped-history
+vetoes and leading/trailing donor guards.
 Terminal metadata is checked against independently recomputed initial support,
 excluded from all earlier evidence/donor maps, and checked against a frozen
 eight-neighbor final ring. Envelope checks compare aggregate counts, not exact
 membership or semantic correctness. Terminal motion uses spatial agreement and
 temporal contradiction vetoes, not necessarily positive temporal donors.
 
+Review also found a public-input edge case: a trailing endpoint could bypass an
+invalid current family velocity. `infer()` now refuses nonfinite current `dx`
+or `dy`, preserving measured cells. A targeted regression covers both axes with
+`NaN`, positive infinity and negative infinity. Normal upstream grouping already
+rejects these values; this was not a demonstrated footage failure.
+
+The full schema-6 report and timings below are frozen at pre-guard commit
+`ea5e96a`. Run `node --import tsx tests/regional-completion.ts --verify-finite-guard ea5e96a`
+for the separate `diagnostics/regional-completion-finite-guard-check.json`
+attestation. It requires exactly the one-line guard delta, checks finite original
+and generated family velocities across all seven inputs (so the added rejection
+cannot apply to any of the 63 configurations or seven geometry controls), and
+compares seven default outputs byte-for-byte. It records both implementation
+hashes and references the original full proof rather than relabelling that report
+as a new exhaustive run. The current attestation passes all seven direct replays
+and establishes that the guard cannot change the 70 previously audited runs.
+A fresh ordinary audit on the guarded core supersedes this historical
+attestation; the verifier deliberately requires the frozen pre-guard report.
+
 | Scene | Inferred area | Completion time | Extra scene-supported motion cells | Temporal cells | Final enclosed motion/empty cells |
 | --- | --- | --- | --- | --- | --- |
-| market-pan, 320 | 46.12% | 0.38s | 195 | 2,250 | 3/1 |
-| market-pan, 640 | 49.17% | 3.16s | 477 | 11,328 | 1/0 |
-| cart-parallax | 9.28% | 11.57s | 27 | 1,371 | 0/3 |
-| long-pan | 3.44% | 8.47s | 29 | 1,815 | 0/0 |
-| s1-day-pan | 6.63% | 1.91s | 97 | 1,275 | 2/2 |
-| s1-day-busy | 1.55% | 21.00s | 0 | 105 | 0/0 |
-| street-busy | 1.57% | 10.14s | 0 | 1,119 | 0/0 |
+| market-pan, 320 | 48.95% | 0.46s | 201 | 5,308 | 0/25 |
+| market-pan, 640 | 50.93% | 3.31s | 528 | 18,218 | 0/5 |
+| cart-parallax | 9.58% | 13.93s | 37 | 2,242 | 0/1 |
+| long-pan | 3.99% | 10.01s | 50 | 4,897 | 0/0 |
+| s1-day-pan | 7.09% | 2.10s | 119 | 1,703 | 2/2 |
+| s1-day-busy | 1.55% | 25.31s | 0 | 105 | 0/0 |
+| street-busy | 1.95% | 11.92s | 0 | 2,468 | 0/0 |
 
 These are inference coverage and synchronous kernel timings, not ownership
 accuracy or full-pipeline throughput. Many-family shots remain expensive:
-day-busy takes 21.00s for 55 pairs versus 8.27s with both cleanup passes
+day-busy takes 25.31s for 55 pairs versus 8.22s with both cleanup passes
 disabled, despite adding only 105 temporal cells and no new motion associations
 or bounded geometry. The independent audit is slower again; its runtime is not
 included in the table. No speedup is claimed for this change.
@@ -457,23 +525,32 @@ This is a 1920x1080, 293-frame, 60fps diagnostic of the 117-frame/24fps shot,
 not interpolated footage. The companion JSON records the explicit render target,
 source, timings and decoded pixel hash. The former two-output topology and its
 `cce1e4bd...` video hash are historical, not the current algorithm's result.
-The split-inspector cleanup export took 12.12s initial analysis, 0.04s to select
-the completion inspector and 7.98s to render with one worker. Decoded SHA-256:
-`17d387ef1b3f656433b36f0a9d19cebd6c2442e53db4dc552e2ca20954ac1683`.
-Four workers produced exactly the same 293 decoded frames, taking 17.22s after
-11.90s initial analysis. Four is now the editor default, including render API
+`diagnostics/regional-completion-frames.png` shows the completed-support panel
+from source frames 24, 84 and 92, top to bottom, extracted from this video. It
+keeps the remaining top-edge gap and character-label problems visible.
+The clipped-history/trailing-gap export took 11.69s initial analysis, 0.03s to
+select the completion inspector and 7.78s to render with one worker before the
+invalid-input guard. Decoded SHA-256:
+`0b1f6322d72d63a0847783295dc1f364ca65d19a436b141416997f632c93beee`.
+The final guarded editor build produced exactly the same 293 decoded frames
+with the default four workers: 16.49s render after 11.58s initial analysis.
+This final four-worker export is the current review video and JSON. Four is the
+editor default, including render API
 calls that omit a worker count;
 explicit Auto still chooses one worker for this whole-scene graph to reuse its
 analysis cache. Four workers currently rebuild that cache separately, so this
 default change is not a speedup for this graph. The benchmark records both the
 960x540 individual-panel dimensions and the 1920x1080 merged output dimensions.
-The older `cc4ef77b...` export predates the terminal-enclosure pass.
+The older `17d387ef...` export predates clipped-history/trailing-gap support;
+`cc4ef77b...` predates the terminal-enclosure pass.
 Both repairs disabled exactly reproduce all 293 decoded frames of the previous
 completion video (`c863558e135631e1ee47bc7b5aed64e3f88b47edd93cb9c52fa0f610e95e642d`;
-12.62s analysis, 8.26s render). The earlier raw Review control reproduced
-`56ba952a...` below. Validation: 210 Cadence tests, 175 editor tests, both
-typechecks, editor lint, production build, full browser smoke and regional
-desktop/mobile smoke pass. These wall times include browser/encoding overhead;
+11.76s analysis, 7.83s render). The earlier raw Review control reproduced
+`56ba952a...` below. Validation: 214 Cadence tests, 175 editor tests, both
+typechecks, editor lint and production build pass. Full browser smoke and regional
+desktop/mobile smoke passed before the guard; the final full-shot hash check
+passed after it. Generic smoke needed one fresh retry after a pointer-drag
+seek timeout; no production change was required. These wall times include browser/encoding overhead;
 they are not an isolated completion-kernel benchmark.
 
 ### Global motion-history grouping
@@ -607,6 +684,37 @@ diagnostic, not an improved interpolation or extraction. Browser region IDs diff
 from the frozen FFmpeg IDs. The editor README contains the reproducible export
 and composition commands. The ordinary review retained its exact prior decoded
 hash after adding the inspector, so the existing background grouping is unchanged.
+
+#### Camera-compensated drift diagnostic
+
+`npx tsx tests/regional-drift.ts` writes
+`diagnostics/regional-affine-drift-audit.json` using the seven frozen datasets.
+It is diagnostic-only: production family IDs, completion and extraction remain
+unchanged. It records input/core/probe hashes, camera models, original source-84
+membership and split-only candidate partitions. OpenCV fitting uses the published
+WASM package; no native-only motion engine is required.
+
+Native market source 84 already joins central region 7 and right-carriage
+regions 11/14 in family 1; family 9 similarly joins regions 9/12. Accumulating
+small velocity differences exposes some of these matches, but raw drift also
+splits a single zooming window in day-busy: regions 36/37 disagree by 2.954
+analysis pixels over 29 pairs. Subtracting the fitted similarity camera motion
+reduces that disagreement to 0.367 while retaining 2.163 pixels between market
+regions 7/11. Predictions must use the actual measured cell centers, not the
+advected historical track positions, and be removed before regional medians.
+
+The conservative candidate requires at least 75% coherent-cell camera inliers,
+32 inliers spanning half the image in both axes, and repeated directional drift
+over at least eight contiguous reliable observations. It preserves the family
+partitions of all five nonmarket scenes, but fragments market from 7 to 13
+families at 320px and from 46 to 73 at 640px. Those extra splits are not validated
+character identities. Full-affine fitting is a negative ablation, not an upgrade:
+it also fragments day-busy. No candidate was promoted to the editor.
+
+Any future refinement must split each existing family independently; changing
+merge gates and rerunning greedy global grouping can introduce new cross-family
+merges. Motion compensation alone does not settle redraw-induced motion versus
+placement, or distinguish separate objects that really move together.
 
 #### Proximity regression replay
 

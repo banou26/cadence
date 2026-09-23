@@ -130,6 +130,7 @@ rather than relaxed acceptance of one camera translation.
 npm run regions
 npm run regions -- work/shots/cart-parallax --width 480
 npm run regions -- work/shots/street-busy --no-video
+npm run regions -- --workers 4
 ```
 
 This separate experiment defaults to `work/shots/street-busy`. It measures local
@@ -185,6 +186,44 @@ separate scene, motion, pooling, tracking and timing nodes, image inspectors and
 timing timeline. Its committed generated snapshot keeps standalone editor builds
 portable. After changing this core, run `npm run sync:cadence` in the editor and
 commit the refreshed snapshot there; do not hand-edit the generated algorithm.
+
+### Node workers
+
+`regions` defaults to up to four Node worker threads, bounded by available CPU
+parallelism and the source frame count. `--workers 0` runs inline; `--workers 1`
+uses one real worker. Explicit counts accept 0 through 32, capped to the frame
+count. More workers are not necessarily faster and each owns its own WASM memory.
+The older `extract` command remains serial and does not accept this flag.
+
+Osra exposes four ordinary jobs: decode, pair motion, pair drawing evidence, and
+review rendering. Whole-scene tracking and timing aggregation remain ordered on
+the main thread. The pool bounds read-ahead to the worker count, yields results in
+source order, and transfers worker-produced image buffers. No mutable OpenCV Mats
+cross threads. Dense fields are reduced to the existing grids/support statistics
+inside each job instead of being retained for the whole shot. Browser inference
+is unchanged.
+
+Prefetched frames are checked against their captured source hashes before use,
+and all sources are checked again before publishing a video or report. Worker
+failures abort pending jobs and terminate the pool. The report's `execution`
+section records the actual worker count and stage wall times; decode includes
+worker startup, and render includes source verification and optional encoding.
+
+### Worker verification (2026-09-23)
+
+The full 100-frame street-busy analysis and review encode took **75.0 seconds**
+with the previous serial runner and **28.1 seconds** with four workers, about
+**2.7x faster**, on this Ryzen 7 9800X3D with Node 24. These are measured local
+wall times, not a guarantee for other machines. Both used 640-pixel analysis and
+the same 1920x1080 sources and 3840x1176 review output.
+
+At 640-pixel analysis width, inline and four-worker execution match exactly on
+all six recovered scenes: source hashes, analysis pixels, motion grids, tracks
+and drawing evidence. The full street-busy review also has the same decoded
+video SHA-256 as the pre-worker baseline. Tests compare inline, one-worker and
+two-worker reports and video pixels, and exercise worker crashes, source changes,
+ordered backpressure and cleanup. This is a performance change, not an improvement
+to layer ownership or silhouettes.
 
 ### Regional review status
 

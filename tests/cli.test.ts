@@ -72,3 +72,27 @@ test('regional analysis accepts the existing source and review flags', () => {
   })
   assert.throws(() => parseCli(['regions', '--width', 'invalid']))
 })
+
+test('regional worker counts accept inline execution and the documented range', () => {
+  for (const workers of [0, 1, 4, 32]) {
+    assert.deepEqual(parseCli(['regions', '--workers', String(workers)]), {
+      ...defaults, command: 'regions', source: 'work/shots/street-busy', workers,
+    })
+    assert.equal(parseCli(['regions', `--workers=${workers}`])?.workers, workers)
+  }
+  assert.equal(parseCli(['regions'])?.workers, undefined, 'default stays automatic rather than hard-coding a host CPU count')
+  assert.deepEqual(parseCli(['extract']), defaults)
+})
+
+test('regional worker counts reject out-of-range, fractional and malformed values', () => {
+  for (const workers of ['-1', '33', '2.5', 'NaN', 'Infinity', '', ' ', 'many']) {
+    assert.throws(() => parseCli(['regions', `--workers=${workers}`]), /Workers must be an integer/)
+  }
+  assert.throws(() => parseCli(['regions', '--workers']))
+})
+
+test('worker selection is not silently accepted by the serial extraction command', () => {
+  for (const workers of ['0', '1', '32']) {
+    assert.throws(() => parseCli(['extract', '--workers', workers]), /only supported by regions/)
+  }
+})

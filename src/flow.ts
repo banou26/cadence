@@ -26,12 +26,12 @@ function median(values: number[]): number {
   return values.length % 2 ? values[middle] : (values[middle - 1] + values[middle]) / 2
 }
 
-function grayNoise(data: Uint8Array, width: number, height: number): number {
+function grayNoise(data: Uint8Array, width: number, height: number, radius: number): number {
   const histogram = new Uint32Array(257)
   let count = 0
-  for (let y = 1; y < height - 1; y += 2) for (let x = 1; x < width - 1; x += 2) {
+  for (let y = radius; y < height - radius; y += 2) for (let x = radius; x < width - radius; x += 2) {
     const p = y * width + x
-    const neighbors = [data[p - 1], data[p + 1], data[p - width], data[p + width]]
+    const neighbors = [data[p - radius], data[p + radius], data[p - width * radius], data[p + width * radius]]
     if (Math.max(...neighbors) - Math.min(...neighbors) > 24) continue
     const detail = Math.abs(data[p] - neighbors.reduce((sum, value) => sum + value, 0) / 4)
     histogram[Math.min(256, Math.round(detail * 4))]++; count++
@@ -71,7 +71,11 @@ export function estimateDenseMotion(a: AnalysisFrame, b: AnalysisFrame, options:
     cvtColor(sourceB, grayB, COLOR_BGR2GRAY)
     // A relative corner threshold alone promotes grain to texture on a flat
     // image. Require structure above a spatially estimated noise floor too.
-    const noise = Math.max(.5, grayNoise(grayA.data, width, height), grayNoise(grayB.data, width, height))
+    // Wider taps also see spatially correlated grain that a one-pixel residual
+    // underestimates. Weak fine artwork may remain unknown under this gate.
+    const noise = Math.max(.5, ...[1, 2, 4].flatMap(radius => [
+      grayNoise(grayA.data, width, height, radius), grayNoise(grayB.data, width, height, radius),
+    ]))
     const noiseFloor = 4 * (noise / 255) ** 2
     const floatA = keep(new Mat()), floatB = keep(new Mat()), hann = keep(new Mat())
     grayA.convertTo(floatA, CV_32F)

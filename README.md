@@ -158,7 +158,10 @@ assumption; the programmatic `runRegionalScene` API accepts an explicit `fps`.
    cuts inside arbitrary videos.
 2. Estimate forward and reverse Farneback motion with optional coarse pan
    initialization. Texture, round-trip and real-image patch support determine
-   validity. Rejected measurements stay unknown, not zero motion.
+   validity. A multiscale spatial noise floor prevents relative texture
+   normalization from promoting grain alone to correspondence. This gate is
+   conservative: weak fine artwork can also remain unknown. Rejected measurements
+   stay unknown, not zero motion.
 3. Pool that one field at 96, 48, 24, 12 and 8 analysis pixels. Mixed cells retain
    their spread and cannot claim one coherent displacement. At 640 analysis
    width, an 8-pixel cell covers 24 source pixels in a 1920-wide image.

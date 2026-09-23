@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { before, test } from 'node:test'
-import { initOpenCV } from '@banou/opencv-wasm'
+import { initOpenCV, Mat, matFromArray, CV_8UC3, GaussianBlur, BORDER_REFLECT_101 } from '@banou/opencv-wasm'
 import { estimateDenseMotion, poolMotion } from '../src/flow.ts'
 import type { DenseMotion } from '../src/regional-types.ts'
 import type { AnalysisFrame } from '../src/types.ts'
@@ -92,6 +92,41 @@ test('independent grain on a flat field cannot certify stationary artwork', () =
     const flow = estimateDenseMotion(noisy(42, amplitude), noisy(83, amplitude))
     assert.equal(flow.valid.reduce((sum, value) => sum + Number(value !== 0), 0), 0, `Grain amplitude ${amplitude}`)
     assert(poolMotion(flow, 8).cells.every(cell => !cell.coherent && cell.dx === null))
+  }
+})
+
+function grainTexture(seed: number, amplitude: number, contrast = 0, shift = 0): AnalysisFrame {
+  const width = 128, height = 96, data = new Uint8Array(width * height * 3)
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+    const pattern = (((x - shift) >> 3) ^ (y >> 3)) & 1
+    for (let c = 0; c < 3; c++) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+      data[(y * width + x) * 3 + c] = 128 + (pattern ? contrast : -contrast) + (seed >>> 24) % (amplitude * 2 + 1) - amplitude
+    }
+  }
+  return { width, height, data }
+}
+
+test('spatially correlated independent grain remains unknown at two correlation scales', () => {
+  const smooth = (frame: AnalysisFrame, size: number): AnalysisFrame => {
+    using source = matFromArray(frame.height, frame.width, CV_8UC3, frame.data)
+    using out = new Mat()
+    GaussianBlur(source, out, { width: size, height: size }, 0, 0, BORDER_REFLECT_101)
+    return { ...frame, data: out.data.slice() }
+  }
+  for (const amplitude of [3, 6, 10, 20, 40]) for (const size of [3, 5]) {
+    const flow = estimateDenseMotion(smooth(grainTexture(11, amplitude), size), smooth(grainTexture(123, amplitude), size))
+    assert.equal(flow.valid.reduce((sum, v) => sum + Number(v !== 0), 0), 0, `Grain amplitude ${amplitude}, blur ${size}`)
+    assert(poolMotion(flow, 8).cells.every(cell => cell.dx === null && !cell.coherent))
+  }
+})
+
+test('translated structured artwork retains support above the conservative grain floor', () => {
+  for (const contrast of [24, 60]) {
+    const a = grainTexture(11, 3, contrast), b = grainTexture(123, 3, contrast, 1)
+    const flow = estimateDenseMotion(a, b), [dx, dy] = region(flow, 24, 24, 104, 72)
+    assert(flow.valid.reduce((sum, v) => sum + Number(v !== 0), 0) > 3000)
+    close(dx, 1); close(dy, 0)
   }
 })
 

@@ -50,6 +50,59 @@ function series(layouts: string[][], trimX = 0, trimY = 0) {
   }
 }
 
+test('terminal border closure extends frozen temporal anchors once without making new donors', () => {
+  const input = series([['A.....AA..'], ['A.....AA..'], ['A.........']]), before = structuredClone(input)
+  const result = completeMotionSupport(input.sequence, input.families, { maxHoleDistance: 0, maxBorderDistance: 1, fillIsolated: false })
+  const last = result.frames[2].observations[0]
+  assert.deepEqual(last.temporalCells, [5, 6, 7, 8])
+  assert.deepEqual(last.terminalBorderCells, [4, 9])
+  assert.deepEqual(last.borderCells, [1, 4, 9])
+  assert(!last.borderCells.includes(3), 'new border cells cannot restart the one-cell reach')
+  assert(result.frames.every(f => f.observations.every(o => !o.temporalCells.includes(4) && !o.temporalCells.includes(9))),
+    'terminal borders cannot manufacture temporal donor evidence')
+  assert.deepEqual(input, before)
+})
+
+test('terminal border closure needs temporal anchors and respects disabled borders and temporal repair', () => {
+  const input = series([['A.....AA..'], ['A.....AA..'], ['A.........']])
+  for (const options of [{ maxBorderDistance: 0 }, { maxBorderDistance: 1, bridgeTemporal: false }]) {
+    const result = completeMotionSupport(input.sequence, input.families, { ...options, maxHoleDistance: 0, fillIsolated: false })
+    assert(result.frames.every(f => f.observations.every(o => !o.terminalBorderCells?.length)))
+  }
+  assert.equal(finish(['...A...'], { maxHoleDistance: 0, maxBorderDistance: 2 }).counts.unknown, 2,
+    'spatial border inference alone cannot restart its original seed radius')
+})
+
+test('terminal border closure preserves foreign-family clearance and unassigned measured motion', () => {
+  const competing = series([['A.....AA..'], ['A.....AA..'], ['A...B.....']])
+  const options = { maxHoleDistance: 0, maxBorderDistance: 1, fillIsolated: false }
+  const frame = completeMotionSupport(competing.sequence, competing.families, options).frames[2]
+  assert(!frame.observations.some(o => o.terminalBorderCells?.includes(6)), 'foreign owner is too close')
+  assert.deepEqual(frame.observations.find(o => o.id === 1)!.measuredCells, [4])
+  const motion = series([['A.....AA..'], ['A.....AA..'], ['A........U']])
+  const last = completeMotionSupport(motion.sequence, motion.families, options).frames[2]
+  assert(!last.observations.some(o => o.terminalBorderCells?.includes(9) || o.motionCells.includes(9)),
+    'compatible raw motion is not a no-vector border gap')
+  assert.equal(last.counts.blocked, 1)
+})
+
+test('terminal border closure cannot bypass an earlier raw-motion contradiction', () => {
+  const input = series([['A.....AA.X'], ['A.....AA..'], ['A.........']])
+  const last = completeMotionSupport(input.sequence, input.families,
+    { maxHoleDistance: 0, maxBorderDistance: 2, fillIsolated: false }).frames[2].observations[0]
+  assert(![...last.borderCells, ...last.temporalCells].includes(9))
+})
+
+test('terminal border closure cannot expand an interior temporal island', () => {
+  const donor = ['A..........', '...........', '...........', '.....AA....', '...........', '...........', '...........']
+  const last = [...donor]; last[3] = '...........'
+  const input = series([donor, donor, last])
+  const frame = completeMotionSupport(input.sequence, input.families,
+    { maxHoleDistance: 0, maxBorderDistance: 1, fillIsolated: false }).frames[2].observations[0]
+  assert.deepEqual(frame.temporalCells, [38, 39])
+  assert(!frame.terminalBorderCells?.length)
+})
+
 test('same-family brackets fill bounded holes without altering observed support or motion', () => {
   const input = scene(['AAAAA', 'A...A', 'A...A', 'A...A', 'AAAAA']), before = structuredClone(input)
   const result = completeMotionSupport(input.sequence, input.families)

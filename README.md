@@ -293,6 +293,18 @@ also mean failed correspondence, not just missing texture.
   These final cells never enter donor maps, restart reach or trigger another
   spatial pass. Optional `enclosedCells` records this subset of motion/isolated
   cells explicitly, so audits can exclude them when reconstructing donors.
+- With temporal repair enabled, one terminal border pass can extend its frozen
+  temporal anchors through completed same-family support. Both path length from
+  those anchors and viewport-edge distance are limited by `maxBorderDistance`.
+  Only empty, no-vector cells can be added. Competing completed families and
+  incompatible raw flow block paths and retain the clearance guard. Traversed
+  unknown or coherent unassigned cells must pass local and whole-trajectory
+  contradiction checks; coherent unassigned cells are never added by this pass.
+  No diagonal corner cutting, repeated growth or donor feedback is allowed.
+  The optional `terminalBorderCells` subset identifies these `borderCells` so
+  audits can exclude them from earlier evidence. These are bounded geometric
+  inferences near temporal support, not fully observed historical cell donors.
+  Spatial-only reach from original measured seeds remains unchanged.
 
 The Node report now includes `completion.frames`, with `measuredCells`,
 `motionCells`, `holeCells`, `borderCells`, `isolatedCells` and `temporalCells` per

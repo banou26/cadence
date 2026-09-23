@@ -344,15 +344,72 @@ fast market case. The current audit adds isolated-only, temporal-only and
 both-disabled controls to the six parameter configurations, plus disabled
 geometry, using independent hull/path/temporal guards and exact input hashes.
 
-The new default cleanup repairs 259 isolated cells and 345 temporal cells over
-the frozen market-320 shot, increasing inferred area from 40.76% to 41.33%.
-Every prior measured/motion/hole/border assignment retains its exact baseline
-hash. The central-character envelope gets no new repairs; the right-carriage
-envelope gets one isolated and one temporal cell at pair 87. Native-resolution
+The earlier immediate-neighbor cleanup repaired 259 isolated cells and 345
+temporal cells over the frozen market-320 shot, increasing inferred area from
+40.76% to 41.33%. Every prior measured/motion/hole/border assignment retained its
+exact baseline hash. The central-character envelope got no new repairs; the
+right-carriage envelope got one isolated and one temporal cell at pair 87. Native-resolution
 source inspection places both on the wooden wagon, not the hooded figure.
 Exported pairs 3, 59 and 105 were reviewed; some broader unsupported patches
 remain because footprints clip, adjacent support is missing, or evidence conflicts.
 These are inferred support repairs, not a solution to character identity errors.
+
+The current whole-scene repair fixes a second cause of the reported turret/sky
+holes: coherent background-like cells were rejected by the two-cell local
+association radius, then treated as barriers for surrounding empty cells.
+The first-frame stall had a compatible cell but no raw witness within two pairs.
+Frozen spatial donors now resolve both cases before one bounded spatial rerun.
+Market-320 checks cover 15 reported stall/turret cells. Three transported turret
+footprints stay fully supported through source frames 9--27; the formerly
+unsupported frame-cell counts were 69, 69 and 65 respectively (overlapping
+checks, not unique cell totals). This spans the reported output-frame dropout.
+These frozen checks use FFmpeg BGR8 decoding and OpenCV resizing, not identical
+browser color conversion. The browser export is separately inspected and tested
+against its own decoded-video baseline; cached cell IDs are not a browser hash.
+
+An initial broader prototype was rejected: it filled the desired holes but
+extended background ownership onto the right character's robe. The final rule
+retains original seed-relative separation and checks raw trajectories beyond
+the nearest donor, even on same-labelled cells. Known bad proposals at
+source 63/cell 514, 78/590 and 66/491 remain unknown. The central envelope stays
+at five inferred cells. The right envelope adds 37 temporal cells versus the
+spatial-only pass; source/provenance inspection at frames 81 and 89 places these
+on wagon wood, canvas and masonry, not new robe associations. Side-by-side
+browser crops against the disabled-repair control confirm this distinction.
+Existing wrong measured character labels remain an upstream limitation, not
+solved ownership.
+Review of all browser source frames 0--27 still finds a smaller top-left edge
+gap around source 22 (output 55). This is not the repaired turret dropout;
+the remaining gap is explicitly unresolved. Frozen-320 cells 0--6 and 40--41
+have no raw vectors and lie 7--8 cells from original seeds, beyond border reach
+6. Their forward footprints clip before reaching spatial donors: cells 0/40 at
+23, 1/41 at 24, and the others at 25 after accumulated vertical motion of
+-0.0765 analysis pixels. There is no measured motion conflict there, but full
+footprint support is still missing. Do not infer full coverage from
+the named regression samples or the clean first frame.
+
+The whole-scene audit passes all seven frozen datasets (six distinct scenes,
+market at two resolutions), nine configurations each, plus seven
+geometry-disabled controls. Original inputs, measured labels and disabled-
+temporal spatial baseline hashes remain exact. The schema-4 report records
+the implementation and audit hashes as well as the continuous turret checks.
+
+| Scene | Inferred area | Completion time | Extra scene-supported motion cells | Temporal cells |
+| --- | --- | --- | --- | --- |
+| market-pan, 320 | 46.12% | 0.38s | 195 | 2,250 |
+| market-pan, 640 | 49.17% | 3.12s | 477 | 11,328 |
+| cart-parallax | 9.28% | 11.98s | 27 | 1,371 |
+| long-pan | 3.44% | 8.13s | 29 | 1,815 |
+| s1-day-pan | 6.63% | 1.93s | 97 | 1,275 |
+| s1-day-busy | 1.55% | 22.02s | 0 | 105 |
+| street-busy | 1.57% | 10.39s | 0 | 1,119 |
+
+These are inference coverage and synchronous kernel timings, not ownership
+accuracy or full-pipeline throughput. Many-family shots remain expensive:
+day-busy takes 22.02s for 55 pairs versus 8.71s with temporal completion
+disabled, despite adding only 105 temporal cells and no new motion associations
+or bounded geometry. The independent audit is slower again; its runtime is not
+included in the table. No speedup is claimed for this change.
 
 Current full-shot browser comparison:
 `test/out/layers-market-pan/diagnostics/regional-completion-review.mp4`.
@@ -363,16 +420,16 @@ This is a 1920x1080, 293-frame, 60fps diagnostic of the 117-frame/24fps shot,
 not interpolated footage. The companion JSON records the explicit render target,
 source, timings and decoded pixel hash. The former two-output topology and its
 `cce1e4bd...` video hash are historical, not the current algorithm's result.
-The current cleanup export took 9.71s initial analysis, 0.04s to select the
-completion inspector and 6.85s to render with one worker. Decoded SHA-256:
-`825a31f5840d3163eff7c0d7fd85579e2b403f94e64ccde49d466d12139a4162`.
+The current cleanup export took 12.80s initial analysis, 0.05s to select the
+completion inspector and 7.75s to render with one worker. Decoded SHA-256:
+`cc4ef77bba269aae61cbc6f37d99c4a025d588961294467785a2139c9a5d4764`.
 Both repairs disabled exactly reproduce all 293 decoded frames of the previous
 completion video (`c863558e135631e1ee47bc7b5aed64e3f88b47edd93cb9c52fa0f610e95e642d`;
-10.57s analysis, 6.97s render). The earlier raw Review control reproduced
-`56ba952a...` below. Validation: 197 Cadence tests, 165 editor tests, both
-typechecks, editor lint, production build and regional desktop/mobile smoke pass.
-Full browser smoke passed on a fresh rerun after one transient generated-prefab
-DOM-state assertion; no unrelated production change was needed.
+12.11s analysis, 7.25s render). The earlier raw Review control reproduced
+`56ba952a...` below. Validation: 208 Cadence tests, 167 editor tests, both
+typechecks, editor lint, production build, full browser smoke and regional
+desktop/mobile smoke pass. These wall times include browser/encoding overhead;
+they are not an isolated completion-kernel benchmark.
 
 ### Global motion-history grouping
 

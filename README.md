@@ -245,7 +245,8 @@ also mean failed correspondence, not just missing texture.
   Partial edge cells use their actual size; offscreen or unknown donor regions
   refuse. The current cell must have no informative motion and must be farther
   than `max(1, competitorClearance)` from other completed families or remaining
-  motion blockers. Original evidence within two pairs can still veto it.
+  motion blockers. Transported-center raw evidence within two pairs can still
+  veto it; only the immediate positive donor tests inspect full cell footprints.
   Competing candidate families refuse rather than arbitrarily winning.
   Donors include isolated repairs but never temporal repairs, so two missing
   frames cannot bootstrap each other. Missing family motion, absent adjacent
@@ -282,7 +283,7 @@ unassigned samples as foreign layers was the main mistake: 12,764 of 12,772
 coherent unassigned market-320 cells match a nearest family's velocity. That
 agreement is useful evidence, but does not by itself establish pixel ownership.
 
-Revised 2026-09-24 cached replay (six scenes; market also checked at 320 pixels):
+Pre-cleanup 2026-09-24 cached replay (six scenes; market also checked at 320 pixels):
 
 | Scene | Added area, including motion association | Outermost-cell area covered |
 | --- | --- | --- |
@@ -312,24 +313,39 @@ therefore still not an extracted compositing layer, even where coverage is full.
 Pure completion took about 0.18s for market-320 and 1.30s for market-640.
 The many-family day-busy case took about 7.57s for 55 pairs, excluding parsing,
 flow, decode and rendering; this performance limitation is not hidden by the
-fast market case. The audit checks six parameter configurations plus geometry
-disabled, using independent hull/path/temporal guards and exact input hashes.
+fast market case. The current audit adds isolated-only, temporal-only and
+both-disabled controls to the six parameter configurations, plus disabled
+geometry, using independent hull/path/temporal guards and exact input hashes.
+
+The new default cleanup repairs 259 isolated cells and 345 temporal cells over
+the frozen market-320 shot, increasing inferred area from 40.76% to 41.33%.
+Every prior measured/motion/hole/border assignment retains its exact baseline
+hash. The central-character envelope gets no new repairs; the right-carriage
+envelope gets one isolated and one temporal cell at pair 87. Native-resolution
+source inspection places both on the wooden wagon, not the hooded figure.
+Exported pairs 3, 59 and 105 were reviewed; some broader unsupported patches
+remain because footprints clip, adjacent support is missing, or evidence conflicts.
+These are inferred support repairs, not a solution to character identity errors.
 
 Current full-shot browser comparison:
 `test/out/layers-market-pan/diagnostics/regional-completion-review.mp4`.
 Top row: source / measured family support. Bottom row: completed support /
-provenance (gray measured, purple associated motion, amber holes, teal borders).
+provenance (gray measured, purple associated motion, amber holes, teal borders,
+pink isolated holes, blue temporal holes).
 This is a 1920x1080, 293-frame, 60fps diagnostic of the 117-frame/24fps shot,
 not interpolated footage. The companion JSON records the explicit render target,
 source, timings and decoded pixel hash. The former two-output topology and its
 `cce1e4bd...` video hash are historical, not the current algorithm's result.
-The revised export took 10.87s initial analysis, 0.07s to select the completion
-inspector and 6.80s to render with one worker. Its decoded SHA-256 is
-`c863558e135631e1ee47bc7b5aed64e3f88b47edd93cb9c52fa0f610e95e642d`.
-Switching the single output's inspector to the raw Review control reproduced
-all 293 decoded frames exactly (`56ba952a...` below; 9.87s analysis, 6.34s render).
-Validation: 182 Cadence tests, 161 editor tests, both typechecks, editor lint,
-production build, full browser smoke and regional desktop/mobile smoke passed.
+The current cleanup export took 9.71s initial analysis, 0.04s to select the
+completion inspector and 6.85s to render with one worker. Decoded SHA-256:
+`825a31f5840d3163eff7c0d7fd85579e2b403f94e64ccde49d466d12139a4162`.
+Both repairs disabled exactly reproduce all 293 decoded frames of the previous
+completion video (`c863558e135631e1ee47bc7b5aed64e3f88b47edd93cb9c52fa0f610e95e642d`;
+10.57s analysis, 6.97s render). The earlier raw Review control reproduced
+`56ba952a...` below. Validation: 197 Cadence tests, 165 editor tests, both
+typechecks, editor lint, production build and regional desktop/mobile smoke pass.
+Full browser smoke passed on a fresh rerun after one transient generated-prefab
+DOM-state assertion; no unrelated production change was needed.
 
 ### Global motion-history grouping
 

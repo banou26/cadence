@@ -1,9 +1,11 @@
 // Optional cached-scene audit: node --import tsx tests/regional-completion.ts
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { readFile, writeFile } from 'node:fs/promises'
+import { stripTypeScriptTypes } from 'node:module'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { completeMotionSupport, type MotionCompletion, type MotionCompletionOptions } from '../src/motion-completion.ts'
 import { groupMotionHistories, type MotionHistoryGroups } from '../src/motion-groups.ts'
 import { regionalFineGrid, type RegionalSupportSequence, type RegionalTracks } from '../src/regions.ts'
@@ -474,7 +476,78 @@ function marketControls(tracks: RegionalTracks, sequence: RegionalSupportSequenc
     limitation: 'Named frozen320 review samples, not a semantic mask or a general ownership guarantee. Envelope increases were inspected on adjacent canvas, masonry and wooden structures. Top cells0-5 at source24 have only one whole-footprint donor; ambiguous door317 remains unsupported.' }
 }
 
-if (process.argv.length > 2) throw new Error('Expected: node --import tsx tests/regional-completion.ts')
+/** Verify a reject-only finite-input guard without repeating the full invariant audit. */
+async function verifyFiniteGuard(reference: string) {
+  assert(/^[a-f\d]{7,40}$/i.test(reference), 'Expected the audited pre-guard commit hash')
+  const historical = (path: string) => execFileSync('git', ['show', `${reference}:${path}`], { cwd: root, encoding: 'utf8' })
+  const beforeSource = historical('src/motion-completion.ts'), corePath = join(root, 'src/motion-completion.ts')
+  const afterSource = await readFile(corePath, 'utf8'), auditPath = fileURLToPath(import.meta.url), verifierHash = hash(await readFile(auditPath))
+  const anchor = '      const id = observation.id, velocity = context.velocities.get(id)!\n'
+  const guard = '      if (![velocity.dx, velocity.dy].every(Number.isFinite)) continue\n'
+  assert.equal(beforeSource.split(anchor).length, 2, 'Guard insertion point is not unique')
+  assert.equal(afterSource, beforeSource.replace(anchor, anchor + guard), 'Core contains changes beyond the exact finite-input guard')
+  const reportPath = join(output, 'regional-completion-check.json'), reportBytes = await readFile(reportPath)
+  type AuditedScene = { name: string; sha256: string; inputHash: string; results: { name: string }[]; checks: Record<string, boolean> }
+  const report = JSON.parse(reportBytes.toString()) as { schemaVersion: number; coreSha256: string; auditSha256: string; scenes: AuditedScene[] }
+  assert.equal(report.schemaVersion, 6, 'Expected the completed frozen schema6 audit')
+  assert.equal(report.coreSha256, hash(beforeSource), 'Full report did not audit this pre-guard core')
+  assert.equal(report.auditSha256, hash(historical('tests/regional-completion.ts')), 'Full report audit source differs from the baseline commit')
+  assert.deepEqual(report.scenes.map(scene => scene.name), names, 'Full report lacks the seven cached datasets')
+  const importPath = pathToFileURL(join(root, 'src/regions.ts')).href
+  const javascript = stripTypeScriptTypes(beforeSource, { mode: 'transform' }).replace("from './regions.ts'", `from '${importPath}'`)
+  const before = await import(`data:text/javascript;base64,${Buffer.from(javascript).toString('base64')}`) as { completeMotionSupport: typeof completeMotionSupport }
+  const checks = []
+  for (const audited of report.scenes) {
+    assert.deepEqual(audited.results.map(run => run.name), runs.map(run => run.name), 'Full report configuration coverage changed')
+    assert(Object.values(audited.checks).every(value => value === true), 'Full report has an unsuccessful invariant check')
+    assert(audited.checks.geometryDisableWorks, 'Full report lacks the geometry-disabled control')
+    const input = join(output, audited.name === 'market-pan-320' ? 'regional-identity-audit.json' : `regional-${audited.name}.json`)
+    const encoded = await readFile(input)
+    assert.equal(hash(encoded), audited.sha256, 'Cached input differs from the full audit')
+    const snapshot = JSON.parse(encoded.toString()) as Snapshot, { tracks } = snapshot, pairs = snapshot.grids ?? snapshot.motion?.pairs
+    const frozen = snapshot.families ?? snapshot.motionHistory
+    assert(pairs && frozen, 'Cached motion histories are unavailable')
+    const sequence: RegionalSupportSequence = { width: tracks.width, height: tracks.height, frameCount: tracks.frameCount,
+      pairs: pairs.map(pair => ({ frame: pair.frame, flow: { width: tracks.width, height: tracks.height }, grids: [regionalFineGrid(pair)] })) }
+    const families = groupMotionHistories(tracks)
+    assert.deepEqual(families.frames, frozen.frames, 'Generated family velocities changed')
+    const finite = (frames: RegionalTracks['frames']) => {
+      let count = 0
+      for (const frame of frames) for (const observation of frame.observations) {
+        assert(Number.isFinite(observation.dx) && Number.isFinite(observation.dy), `${audited.name}: guard could reject original observation ${observation.id}@${frame.frame}`)
+        count++
+      }
+      return count
+    }
+    const finiteObservations = { regional: finite(tracks.frames), frozenFamilies: finite(frozen.frames), generatedFamilies: finite(families.frames) }
+    assert.equal(hash(JSON.stringify({ tracks, sequence, families })), audited.inputHash, 'Regenerated input differs from the full audit')
+    const prior = JSON.stringify(before.completeMotionSupport(sequence, families)), current = JSON.stringify(completeMotionSupport(sequence, families))
+    assert.equal(current, prior, `${audited.name}: default output bytes changed after the guard`)
+    assert.equal(hash(JSON.stringify({ tracks, sequence, families })), audited.inputHash, 'Default replay mutated input')
+    checks.push({ name: audited.name, input, inputSha256: audited.sha256, finiteObservations,
+      inheritedConfigurations: audited.results.length + 1, defaultOutputSha256: hash(current), defaultByteEquality: true })
+    console.log(`${audited.name}: finite original/generated velocities; default output byte-identical`)
+  }
+  assert.equal(hash(await readFile(corePath)), hash(afterSource), 'Core changed during guard verification')
+  assert.equal(hash(await readFile(auditPath)), verifierHash, 'Verifier changed during guard verification')
+  assert.equal(hash(await readFile(reportPath)), hash(reportBytes), 'Full report changed during guard verification')
+  const path = join(output, 'regional-completion-finite-guard-check.json')
+  await writeFile(path, JSON.stringify({ schema: 'cadence-regional-completion-finite-guard', completedAt: new Date().toISOString(),
+    baselineCommit: reference, beforeCoreSha256: hash(beforeSource), afterCoreSha256: hash(afterSource),
+    fullReportPath: reportPath, fullReportSha256: hash(reportBytes), fullAuditSha256: report.auditSha256, verifierSha256: verifierHash,
+    exactAddedGuard: guard.trim(), exactInsertionAnchor: anchor.trim(), exactGuardOnlySourceDelta: true,
+    guardInapplicableToAllAuditedInputs: true, inheritedConfigurations: checks.reduce((sum, row) => sum + row.inheritedConfigurations, 0),
+    directByteEqualityReplays: checks.length, checks,
+    limitation: 'The 63 configurations and 7 geometry-disabled controls were independently audited on the pre-guard core. This exact reject-only guard cannot reject any of their unchanged finite family velocities, independent of completion settings. Only the seven defaults are directly replayed byte-for-byte here; the full invariant audit is not rerun. This is not a pixel-ownership claim.',
+  }, null, 2) + '\n')
+  console.log(`Finite-guard attestation: ${path}`)
+}
+
+if (process.argv[2] === '--verify-finite-guard' && process.argv.length === 4) {
+  await verifyFiniteGuard(process.argv[3])
+  process.exit(0)
+}
+if (process.argv.length > 2) throw new Error('Expected: node --import tsx tests/regional-completion.ts [--verify-finite-guard <pre-guard commit>]')
 const corePath = join(root, 'src/motion-completion.ts'), coreHash = hash(await readFile(corePath))
 const auditPath = fileURLToPath(import.meta.url), auditHash = hash(await readFile(auditPath)), scenes = []
 for (const name of names) {

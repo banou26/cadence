@@ -562,6 +562,16 @@ test('true trailing gaps require two frozen past donors and no future barrier', 
     'a missing final pair is not the true scene endpoint')
 })
 
+test('trailing gaps refuse nonfinite current velocity without changing measured support', () => {
+  for (const coordinate of ['dx', 'dy'] as const) for (const value of [NaN, Infinity, -Infinity]) {
+    const input = series([['A...A...'], ['A...A...'], ['A.......']])
+    input.families.frames[2].observations[0][coordinate] = value
+    const result = completeMotionSupport(input.sequence, input.families, temporalOnly)
+    assert.deepEqual(result.frames[2].observations[0].temporalCells, [])
+    assert.deepEqual(result.frames[2].observations[0].measuredCells, [0])
+  }
+})
+
 test('partially clipped history is traversable but only fully visible frames can anchor an exit', () => {
   const full = ['AAAAA', 'AAAAA', 'AAAAA']
   const make = (reentry = false) => {

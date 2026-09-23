@@ -277,6 +277,7 @@ export function* completeMotionSupportSteps(
     }
     for (const [label, observation] of frame.observations.entries()) {
       const id = observation.id, velocity = context.velocities.get(id)!
+      if (![velocity.dx, velocity.dy].every(Number.isFinite)) continue
       const competitors: number[] = []
       for (let p = 0; p < count; p++) if (owner[p] >= 0 && owner[p] !== label
         || owner[p] === -2 && !fits(context.grid.cells[p], velocity)) competitors.push(p)

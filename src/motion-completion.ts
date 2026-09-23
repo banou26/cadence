@@ -215,17 +215,18 @@ export function* completeMotionSupportSteps(
       }
       return complete ? 'supported' : 'unknown'
     }
-    const witness = (p: number, id: number, direction: number) => {
+    const witness = (p: number, id: number, direction: number, minimum = 1) => {
       const cell = context.grid.cells[p]
-      let dx = 0, dy = 0, at = frame.frame
+      let dx = 0, dy = 0, at = frame.frame, witnesses = 0
       for (;;) {
         const next = at + direction, donor = completedFrames.get(next)
+        if (next === -1) return 'leading'
         const velocity = byFrame.get(direction > 0 ? at : next)?.velocities.get(id)
-        if (!donor || !velocity || ![velocity.dx, velocity.dy].every(Number.isFinite)) return false
+        if (!donor || !velocity || ![velocity.dx, velocity.dy].every(Number.isFinite)) return 'blocked'
         dx += direction * velocity.dx; dy += direction * velocity.dy
         const state = footprint(donor, cell, dx, dy, id)
-        if (state === 'blocked') return false
-        if (state === 'supported') return true
+        if (state === 'blocked') return 'blocked'
+        if (state === 'supported' && ++witnesses >= minimum) return 'supported'
         at = next
       }
     }
@@ -236,7 +237,8 @@ export function* completeMotionSupportSteps(
       const clearance = distances(competitors, columns, rows)
       for (let p = 0; p < count; p++) {
         if (owner[p] !== -1 || clearance[p] <= Math.max(1, resolved.competitorClearance)) continue
-        if (!witness(p, id, -1) || !witness(p, id, 1)
+        const before = witness(p, id, -1)
+        if (before === 'blocked' || witness(p, id, 1, before === 'leading' ? 2 : 1) !== 'supported'
           || !temporalStable(context, p, id, false)) continue
         proposals[p] = proposals[p] === -1 ? label : -2
       }

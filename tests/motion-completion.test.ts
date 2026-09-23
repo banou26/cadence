@@ -383,6 +383,22 @@ test('whole-scene preprocessing yields cancellation checkpoints before final fra
   assert.deepEqual(steps.slice(4), completeMotionSupport(input.sequence, input.families, temporalOnly).frames)
 })
 
+test('first-frame and leading-run gaps need two future spatial witnesses and no earlier barrier', () => {
+  for (const length of [1, 4]) {
+    const input = series([...Array.from({ length }, () => ['A...A']), ['AAAAA'], ['AAAAA']])
+    const result = completeMotionSupport(input.sequence, input.families, temporalOnly)
+    assert.deepEqual(result.frames.map(frame => frame.counts.temporal), [...Array(length).fill(3), 0, 0])
+  }
+  for (const layouts of [[['A...A'], ['AAAAA']], [['AAAAA'], ['AAAAA'], ['A...A']],
+    [['A.X.A'], ['A...A'], ['AAAAA'], ['AAAAA']]]) {
+    const input = series(layouts), result = completeMotionSupport(input.sequence, input.families, temporalOnly)
+    assert(result.frames.every(frame => frame.observations.every(o => !o.temporalCells.includes(2))))
+  }
+  const missing = series([['A...A'], ['A...A'], ['AAAAA'], ['AAAAA']])
+  missing.sequence.pairs.shift(); missing.families.frames.shift()
+  assert(completeMotionSupport(missing.sequence, missing.families, temporalOnly).frames.every(frame => frame.counts.temporal === 0))
+})
+
 test('temporal bridge follows separate previous and current velocities, including acceleration', () => {
   const input = series([['.A.A.....'], ['..A......'], ['....A.A..']])
   for (const [i, pair] of input.sequence.pairs.entries()) {

@@ -252,7 +252,10 @@ also mean failed correspondence, not just missing texture.
   run needs actual spatial donors at both ends, not recursively repaired cells.
   Every intermediate footprint is checked; foreign support, informative
   unassigned motion, clipping, missing family motion and missing pair keys stop
-  a search. Endpoints cannot be bridged by this two-sided rule. This toggle is independent of spatial
+  a search. A leading gap may instead use two distinct future supported frames,
+  but only if its backward path reaches actual frame zero without a barrier.
+  Missing keys or offscreen footprints are not scene-start evidence. Trailing
+  extrapolation remains disabled. This toggle is independent of spatial
   distance controls. Neither repair changes pixels, motion, IDs or drawing timing.
 
 The Node report now includes `completion.frames`, with `measuredCells`,

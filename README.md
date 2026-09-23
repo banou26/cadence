@@ -631,6 +631,11 @@ browser probe matches all 8,280 cell labels. Validation: 219 Cadence tests,
 176 editor tests, both typechecks, editor lint/build and actual-asset regional
 desktop/mobile smoke pass. Core `7a56865`, audit `e9bc18d`, editor `8e508c4`.
 
+The exact source MP4, cached evidence snapshots and generated review files are
+local untracked/ignored assets, not included in a code push. Keep these existing
+files for tomorrow's replay. A fresh checkout needs those local assets restored
+before the cached audit or exact-source browser checks can run.
+
 ### Global motion-history grouping
 
 `groupMotionHistories(tracks, options)` in `src/motion-groups.ts` adds a separate

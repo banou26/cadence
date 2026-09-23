@@ -259,6 +259,35 @@ unassigned samples as foreign layers was the main mistake: 12,764 of 12,772
 coherent unassigned market-320 cells match a nearest family's velocity. That
 agreement is useful evidence, but does not by itself establish pixel ownership.
 
+Revised 2026-09-24 cached replay (six scenes; market also checked at 320 pixels):
+
+| Scene | Added area, including motion association | Outermost-cell area covered |
+| --- | --- | --- |
+| market-pan, 320 | 40.76% | 74.30% |
+| market-pan, 640 | 43.10% | 77.30% |
+| cart-parallax | 8.65% | 16.76% |
+| long-pan | 3.04% | 8.25% |
+| s1-day-pan | 4.58% | 9.58% |
+| s1-day-busy | 1.50% | 3.41% |
+| street-busy | 1.24% | 3.51% |
+
+These are coverage measurements, not silhouette scores. Original measured
+cells, family membership and input data remain exact. The market-320 broad
+central-character envelope gets only five motion associations, no geometry;
+the right-carriage envelope gets 222 additions, 221 belonging to the existing
+background family. The envelopes include scenery, so these are inspection
+flags, not proven errors. The right character already sharing background motion
+remains unresolved; completion is not an identity fix. Exported source frames
+30, 60 and 90 were visually compared against measured and completed support.
+The moving group remains fragmented and the hooded carriage character already
+belongs mostly to family 1 in the measured input. Background holes and border
+strips improve, but those existing ownership errors are not repaired.
+Pure completion took about 0.18s for market-320 and 1.30s for market-640.
+The many-family day-busy case took about 7.57s for 55 pairs, excluding parsing,
+flow, decode and rendering; this performance limitation is not hidden by the
+fast market case. The audit checks six parameter configurations plus geometry
+disabled, using independent hull/path/temporal guards and exact input hashes.
+
 Current full-shot browser comparison:
 `test/out/layers-market-pan/diagnostics/regional-completion-review.mp4`.
 Top row: source / measured family support. Bottom row: completed support /
@@ -267,6 +296,13 @@ This is a 1920x1080, 293-frame, 60fps diagnostic of the 117-frame/24fps shot,
 not interpolated footage. The companion JSON records the explicit render target,
 source, timings and decoded pixel hash. The former two-output topology and its
 `cce1e4bd...` video hash are historical, not the current algorithm's result.
+The revised export took 10.87s initial analysis, 0.07s to select the completion
+inspector and 6.80s to render with one worker. Its decoded SHA-256 is
+`c863558e135631e1ee47bc7b5aed64e3f88b47edd93cb9c52fa0f610e95e642d`.
+Switching the single output's inspector to the raw Review control reproduced
+all 293 decoded frames exactly (`56ba952a...` below; 9.87s analysis, 6.34s render).
+Validation: 182 Cadence tests, 161 editor tests, both typechecks, editor lint,
+production build, full browser smoke and regional desktop/mobile smoke passed.
 
 ### Global motion-history grouping
 

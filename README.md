@@ -276,12 +276,16 @@ cells, family membership and input data remain exact. The market-320 broad
 central-character envelope gets only five motion associations, no geometry;
 the right-carriage envelope gets 222 additions, 221 belonging to the existing
 background family. The envelopes include scenery, so these are inspection
-flags, not proven errors. The right character already sharing background motion
-remains unresolved; completion is not an identity fix. Exported source frames
+flags, not proven errors. The right character's existing assignment to the
+background family remains unresolved; completion is not an identity fix. Exported source frames
 30, 60 and 90 were visually compared against measured and completed support.
 The moving group remains fragmented and the hooded carriage character already
 belongs mostly to family 1 in the measured input. Background holes and border
 strips improve, but those existing ownership errors are not repaired.
+Camera-compensated source checks distinguish the static early stall figures
+from the later hooded figure: the latter shifts relative to the wagon opening.
+Completion can extend that incorrect upstream assignment. A motion family is
+therefore still not an extracted compositing layer, even where coverage is full.
 Pure completion took about 0.18s for market-320 and 1.30s for market-640.
 The many-family day-busy case took about 7.57s for 55 pairs, excluding parsing,
 flow, decode and rendering; this performance limitation is not hidden by the

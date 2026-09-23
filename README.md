@@ -251,8 +251,10 @@ also mean failed correspondence, not just missing texture.
   frames. The whole cell rectangle
   follows the original per-pair translations without snapping to the cell grid:
   subtract each previous pair's velocity, add each current pair's velocity.
-  Partial edge cells use their actual size; offscreen footprints refuse.
-  Unknown footprints do not count as donors; the search continues past them.
+  Partial edge cells use their actual size. Partially clipped footprints are
+  traversable, but only whole, in-bounds footprints can count as donors.
+  Unknown or offscreen samples never provide positive evidence. Every visible
+  portion still participates in the contradiction checks.
   Motion associations require fitting coherent raw motion; empty-run repairs
   require no informative current motion. Both require clearance greater than
   `max(1, competitorClearance)` from other families or incompatible raw motion.
@@ -262,18 +264,22 @@ also mean failed correspondence, not just missing texture.
   run needs actual spatial donors at both ends, not recursively repaired cells.
   Every intermediate footprint is checked; compatible unassigned flow is
   traversable but never a positive donor. Foreign support, incompatible or
-  mixed motion, clipping, missing family motion and missing pair keys stop
-  a search. A leading gap may instead use two distinct future supported frames,
-  but only if its backward path reaches actual frame zero without a barrier.
-  Missing keys or offscreen footprints are not scene-start evidence. Trailing
-  extrapolation remains disabled. This toggle is independent of spatial
-  distance controls.
+  mixed motion, missing family motion and missing pair keys stop a search.
+  A leading gap may instead use two distinct future full donors; a trailing
+  gap requires two distinct past full donors. The unsupported side must reach
+  the actual scene boundary through continuous motion history without a
+  contradiction. It can leave the viewport, but then must stay outside until
+  that boundary: re-entry is not an uninterrupted visibility endpoint.
+  Missing keys do not count as endpoints; a clipped observation cannot replace
+  either required full donor. This toggle is independent of spatial distances.
 - New temporal proposals and geometry unlocked by their motion associations
   additionally audit the whole contiguous visible raw trajectory in both
   directions. Finding a donor does not stop this contradiction check. Raw
   vectors are checked even when they already carry the candidate family label;
   a held character labelled as background cannot hide a later observed redraw.
-  Missing/clipped trajectory portions establish nothing. This is conservative:
+  Clipping no longer stops this veto scan: all still-visible portions and any
+  later visible portions are checked. Missing/offscreen data establishes
+  nothing. This is conservative:
   a later occlusion can veto an otherwise plausible earlier fill. It cannot
   distinguish objects whose measured motion remains identical throughout.
   Neither repair changes source pixels, motion, IDs or drawing timing.

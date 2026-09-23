@@ -528,7 +528,7 @@ test('first-frame and leading-run gaps need two future spatial witnesses and no 
     const result = completeMotionSupport(input.sequence, input.families, temporalOnly)
     assert.deepEqual(result.frames.map(frame => frame.counts.temporal), [...Array(length).fill(3), 0, 0])
   }
-  for (const layouts of [[['A...A'], ['AAAAA']], [['AAAAA'], ['AAAAA'], ['A...A']],
+  for (const layouts of [[['A...A'], ['AAAAA']],
     [['A.X.A'], ['A...A'], ['AAAAA'], ['AAAAA']]]) {
     const input = series(layouts), result = completeMotionSupport(input.sequence, input.families, temporalOnly)
     assert(result.frames.every(frame => frame.observations.every(o => !o.temporalCells.includes(2))))
@@ -536,6 +536,72 @@ test('first-frame and leading-run gaps need two future spatial witnesses and no 
   const missing = series([['A...A'], ['A...A'], ['AAAAA'], ['AAAAA']])
   missing.sequence.pairs.shift(); missing.families.frames.shift()
   assert(completeMotionSupport(missing.sequence, missing.families, temporalOnly).frames.every(frame => frame.counts.temporal === 0))
+})
+
+test('true trailing gaps require two frozen past donors and no future barrier', () => {
+  for (const target of ['.', 'U']) for (const length of [1, 4]) {
+    const input = series([['A...A...'], ['A...A...'], ...Array.from({ length }, () => [`A...${target}...`])])
+    const result = completeMotionSupport(input.sequence, input.families, temporalOnly)
+    assert(result.frames.slice(2).every(frame => (target === '.' ? frame.observations[0].temporalCells : frame.observations[0].motionCells).includes(4)))
+    assert.deepEqual(completeMotionSupport(input.sequence, input.families, { ...temporalOnly, bridgeTemporal: false }).frames
+      .slice(2).map(frame => frame.counts.temporal), Array(length).fill(0))
+  }
+  for (const layouts of [
+    [['A...A...'], ['A.......']],
+    [['A...A...'], ['A...A...'], ['A.......'], ['A...X...']],
+    [['A...A...'], ['A...A...'], ['A.......'], ['A...B...']],
+    [['A...A...'], ['A...X...'], ['A.......']],
+  ]) {
+    const input = series(layouts)
+    assert(completeMotionSupport(input.sequence, input.families, temporalOnly).frames
+      .every(frame => !frame.observations[0].temporalCells.includes(4)))
+  }
+  const missing = series([['A...A...'], ['A...A...'], ['A.......'], ['A.......']])
+  missing.sequence.pairs.pop(); missing.families.frames.pop()
+  assert(completeMotionSupport(missing.sequence, missing.families, temporalOnly).frames.every(frame => frame.counts.temporal === 0),
+    'a missing final pair is not the true scene endpoint')
+})
+
+test('partially clipped history is traversable but only fully visible frames can anchor an exit', () => {
+  const full = ['AAAAA', 'AAAAA', 'AAAAA']
+  const make = (reentry = false) => {
+    const input = series([full, full, full, ['.AAAA', 'AAAAA', 'AAAAA'], full, ...(reentry ? [full] : [])])
+    for (const [i, pair] of input.sequence.pairs.entries()) {
+      const dx = reentry && i === 4 ? 8 : -8, dy = i === 1 ? -.2 : i === 2 || i === 3 ? .1 : 0
+      for (const cell of pair.grids[0].cells) if (cell.coherent) { cell.dx = dx; cell.dy = dy }
+      Object.assign(input.families.frames[i].observations[0], { dx, dy })
+    }
+    return input
+  }
+  const input = make(), result = completeMotionSupport(input.sequence, input.families, temporalOnly)
+  assert(result.frames[3].observations[0].temporalCells.includes(0), 'two full past donors remain reachable beyond a clipped intermediate frame')
+  const one = make()
+  one.sequence.pairs.shift(); one.families.frames.shift()
+  assert(!completeMotionSupport(one.sequence, one.families, temporalOnly).frames[2].observations[0].temporalCells.includes(0),
+    'a partial same-label footprint cannot substitute for the missing second full donor')
+  for (const conflict of ['foreign', 'raw']) {
+    const bad = make(), cell = bad.sequence.pairs[2].grids[0].cells[1]
+    if (conflict === 'foreign') {
+      bad.families.families.push({ id: 1, regionIds: [1] })
+      bad.families.frames[2].observations[0].cells = bad.families.frames[2].observations[0].cells.filter(p => p !== 1)
+      bad.families.frames[2].observations.push({ id: 1, regionIds: [1], cells: [1], dx: -8, dy: .1, spread: 0 })
+    } else cell.dx = 8
+    assert(!completeMotionSupport(bad.sequence, bad.families, temporalOnly).frames[3].observations[0].temporalCells.includes(0),
+      'a conflict in the still-visible clipped footprint must veto completion')
+  }
+  const returns = make(true)
+  assert(!completeMotionSupport(returns.sequence, returns.families, temporalOnly).frames[3].observations[0].temporalCells.includes(0),
+    'a viewport departure followed by reentry is not an uninterrupted endpoint')
+})
+
+test('a full donor cannot hide a later contradiction in a clipped visible footprint', () => {
+  const input = series([['AAA', 'AAA'], ['A.A', 'AAA'], ['AAA', 'AAA'], ['ABA', 'AAA']])
+  for (const [i, pair] of input.sequence.pairs.entries()) {
+    const dy = i === 2 ? -.1 : 0
+    for (const cell of pair.grids[0].cells) if (cell.dx === 0) cell.dy = dy
+    input.families.frames[i].observations.find(o => o.id === 0)!.dy = dy
+  }
+  assert(!completeMotionSupport(input.sequence, input.families, temporalOnly).frames[1].observations[0].temporalCells.includes(1))
 })
 
 test('temporal bridge follows separate previous and current velocities, including acceleration', () => {
@@ -560,7 +626,7 @@ test('temporal bridge requires the full shifted footprint, not only a matching c
   }
 })
 
-test('temporal projection uses actual partial cell dimensions and rejects offscreen footprints', () => {
+test('temporal projection uses actual partial cell dimensions and never counts clipped donors', () => {
   for (const clipped of [false, true]) {
     const input = series([['AAA', 'AAA', 'AAA'], ['AAA', 'AAA', 'AA.'], ['AAA', 'AAA', 'AAA']], 3, 4)
     if (clipped) {

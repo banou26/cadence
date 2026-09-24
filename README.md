@@ -1061,7 +1061,7 @@ unchanged. The active browser-safe path exported by `cadence/regional` is:
 
 ```text
 estimateVectorCandidates -> poolVectorCandidates -> refineVectorBorders -> groupFrameVectors
-  -> completeFrameVectorSupport
+  -> trackFrameVectorIdentities -> completeFrameVectorSupport -> mergeFrameVectorFragments
 ```
 
 `groupFrameVectors` groups each pair's supplied `(dx, dy)` candidates by velocity,
@@ -1346,6 +1346,51 @@ These checks establish association of the observed regions, not semantic object
 counts. Different motion fragments belonging to one character can still have
 different tracks. Six-scene support conservation also does not prove identity
 correctness in every other scene or across every occlusion.
+
+### Transient fragment merging
+
+`mergeFrameVectorFragments(groups, support, identities, options)` adds a derived
+completed-support `trackLabels` map after identity tracking and completion. It
+never modifies the original groups, vectors, confidence, support, provenance,
+identity history or pixels. Every reassigned cell has an explicit merge record
+with original/target group and track IDs, measured anchors, reason and run length.
+This is inferred layer membership, not a claim that the measured vectors agree.
+
+- Test original eight-connected foreground components, never an entire track
+  alias. A remote component sharing the same group ID remains independent.
+- A candidate's track must have a short consecutive observed run, default one
+  pair (`maxRun`, range 1-4). It may recur on successive on-2s/on-3s drawing
+  changes; its total observation count is not a lifetime rejection. Whole-scene
+  lookahead protects every observation of a longer sustained run.
+- Only one neighboring nonzero foreground owner may compete. The owner needs
+  at least four times the candidate's measured area and observations on at
+  least two pairs. Dominant group 0 and unknown cells never supply or receive
+  merged cells. Components touching the frame edge are protected.
+- Partly enclosed candidates are limited to `maxCells`, default 5 (range 1-16).
+  Their host must supply at least half the original unique boundary cells and
+  touch at least two cardinal sides. Diagonal-only/one-sided contact is not
+  sufficient.
+- Strongly enclosed candidates may reach four times that size limit, default
+  20. They need no other measured boundary owner, host contact on all four
+  cardinal sides, at least 75% of unique boundary cells and 90% of cardinal
+  boundary edges. Small unmeasured gaps are uncertainty, not background votes.
+- All decisions use frozen measured neighbors, not holes filled afterward.
+  There are no merge chains. Same-ID inferred attachments follow only unanimous
+  measured anchors in their completed component, and total displayed area may
+  not exceed four times its measured area. Ambiguous bridges stay untouched.
+
+The editor adds **Merge Transient Fragments** after completion; **Enabled** is
+on by default. **Inspect Tracked Support** applies the inferred mapping only to
+its completed panel. Its measured panel retains original tracked evidence, and
+pink in the provenance panel marks reassignment separately from hole/edge fills.
+Disable merging to recover the preceding tracked output exactly; disabling
+stable colors still shows the original frame-local output. Existing saved
+graphs are not silently rewired, so reopen the prefab for the new stage.
+
+A real tiny animated part embedded in another foreground region can satisfy
+these same tests. This bounded geometric rule cannot establish semantic or
+pixel-perfect ownership. Persistent separate movement, ambiguous crossings and
+larger partially enclosed fragments deliberately remain unresolved.
 
 ### Spatial support completion
 

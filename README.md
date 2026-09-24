@@ -1315,25 +1315,31 @@ inference, not proof of foreground/background ownership or recovered artwork.
   qualified for that owner, and every cell passes the original-support reach and
   competitor-clearance checks. This does not close over earlier inferred cells.
 - **Fill enclosed holes** (`fillHoles: true`) runs after edge completion. Find
-  eight-connected unknown components on that completed map. A component fills
-  only if it touches no frame edge and its entire eight-neighbor boundary belongs
-  to exactly one layer. A diagonal escape or competing layer prevents filling.
-  The newly closed edges can therefore enclose previously open holes. Fully
-  enclosed holes have no arbitrary area limit. Repeat the hole pass until no
-  cells change, without rerunning edge votes or reassigning known labels.
+  eight-connected unknown components on that completed map. If a component
+  touches no frame edge, fill it with the largest **touching** group, ranked by
+  that group's original measured cell count across the entire frame. Boundary
+  contact count, confidence and already inferred area do not affect this size.
+  An unrelated larger group cannot claim a hole; equal sizes use the lowest
+  existing group ID. Measured minority cells remain unchanged. A diagonal escape
+  to the frame edge still prevents filling. The newly closed edges can therefore
+  enclose previously open holes. Fully enclosed holes have no arbitrary area
+  limit. Repeat the hole pass until no cells change, without rerunning edge votes
+  or reassigning known labels.
 
 The repeat-until-stable implementation uses an iterative loop rather than the
 call stack. Every productive pass assigns previously unknown cells, so it must
 terminate. Whole eight-connected components normally already reach that fixed
 point in one productive pass: two unknown areas touching each other are part of
-the same component. Repetition does not turn a mixed-owner or frame-connected
-void into a valid enclosed hole and is not a neighbor-by-neighbor growth rule.
+the same component. Repetition does not turn a frame-connected void into a valid
+enclosed hole and is not a neighbor-by-neighbor growth rule.
 
 Whole-edge closure is intentionally stronger than the old ray-majority rule.
 Sparse same-owner anchors on all four sides can enclose and fill a large interior;
-this is explicitly inferred support, never new motion evidence. Mixed-boundary
-holes remain unknown. No temporal filling or iterative edge propagation is used,
-and inferred holes never become edge anchors.
+this is explicitly inferred support, never new motion evidence. The largest-group
+rule now resolves mixed-boundary enclosed holes, but size is not proof of artwork
+ownership: some unknown parts of smaller objects may inherit a larger neighbor.
+No temporal filling or iterative edge propagation is used, and inferred holes
+never become edge anchors.
 
 The result exposes `labels`, per-cell `provenance` (0 unknown, 1 measured,
 2 enclosed inference, 3 edge inference), per-layer `holeCells`/`borderCells` and
@@ -1350,28 +1356,42 @@ saved graphs are preserved rather than silently rewired.
 `node --import tsx tests/vector-support-scenes.ts` reuses
 `diagnostics/vector-support-scenes.json` for frozen-input checks across six
 scenes and twenty saved market grids at 320/640 analysis widths. It independently
-checks frozen edge ownership, post-edge component topology and measured-cell distances, rather
-than trusting the completion output's counters. All raw labels, confidence,
-velocities and observed pixels must remain exact; every addition must have an
-existing ID and an independently justified provenance. Disabled completion must
-be an exact no-op. Holes may use completed edge boundaries, but changing hole
-settings cannot alter edge proposals, measurements or grouping.
+checks frozen edge ownership, post-edge component topology, original group sizes
+and measured-cell distances, rather than trusting the completion output's
+counters. All raw labels, confidence, velocities and observed pixels must remain
+exact; every addition must have an existing ID and an independently justified
+provenance. Disabled completion must be an exact no-op. Holes may use completed
+edge boundaries, but changing hole settings cannot alter edge proposals,
+measurements or grouping.
 
-The final 2026-09-24 run checked 584 pairs in 92.56 seconds: **390,427 measured
-cells unchanged**, 8,374 enclosed-hole additions, 69,430 edge additions and
-69,049 still unknown. Main totals use the same border-refined groups as the
-editor; the report separately retains raw-group controls and their approved
+The final 2026-09-24 largest-touching-group run checked 584 pairs in 88.73 seconds:
+**390,427 measured cells unchanged**, 17,199 enclosed-hole additions, 69,430 edge
+additions and 60,224 still unknown. Main totals use the same border-refined groups
+as the editor; the report separately retains raw-group controls and their approved
 fingerprints. Old and new completion are compared on identical groups, avoiding
-confounding the edge-filling change with earlier vector corrections.
-Compared with the preceding unanimous-edge rule on those same groups, the 75%
+confounding hole filling with earlier vector corrections. Relative to the
+immediately preceding 75%-edge/single-owner-hole rule, this adds **8,825 cells**
+across 1,397 mixed-boundary holes, with **zero removals or reassignments** of prior
+inferences. Edge additions are identical. The report's `previous` reference is
+that preceding rule; `unanimous` and `legacy` retain older rules separately.
+
+| Scene | Measured | Enclosed | Edge | Unknown | Newly Filled |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| street-busy | 57,417 | 2,939 | 4,876 | 25,848 | 2,278 |
+| market-pan | 85,460 | 4,247 | 16,999 | 14 | 1,292 |
+| cart-parallax | 52,730 | 3,030 | 31,445 | 8,475 | 1,199 |
+| long-pan | 145,354 | 1,374 | 908 | 6,924 | 1,015 |
+| s1-day-pan | 17,807 | 4,194 | 4,942 | 11,697 | 2,009 |
+| s1-day-busy | 31,659 | 1,415 | 10,260 | 7,266 | 1,032 |
+
+For historical context, compared with the earlier unanimous-edge rule, the 75%
 rule fills 2,804 additional cells, leaves 20 formerly inferred corners unknown
 because their edge owners conflict, and reassigns eight previously inferred
 cells. None were measured cells: the reassignments are street-busy source 86
 cells 0/40/80/120/160/200/240 and s1-day-pan source 14 cell 881, all from ID 1
 to ID 0. The report records exact changes rather than treating every old
-inference as a measurement. Native market-pan has no removals or reassignments:
-85,460 measured, 2,955 enclosed, 16,999 edge and 1,306 unknown, down from 1,464.
-The earlier bounded rule's separate `legacy` counts are also retained.
+inference as a measurement. That earlier step left market-pan with 1,306 unknown
+cells, down from 1,464; the mixed-hole rule now leaves only 14.
 These verify support provenance and preservation, not the semantic correctness
 of every inferred cell.
 Source-pair spotchecks of the eight reassignments found only upper-left
@@ -1379,26 +1399,37 @@ sky/clouds in street-busy 86/87 and lower-left blurred foliage in day-pan 14/15,
 outside the characters. No foreground loss was visible there; this is targeted
 visual evidence, not pixel-perfect ownership ground truth.
 
-All 584 refined pairs converge after at most one productive hole pass (484 have
-one, 100 have none); subsequent passes add zero cells. Market's remaining unknown
-support comprises 1,292 cells in enclosed components with competing owners and
-14 cells in components still connected to the frame boundary. Identical extra
-hole passes cannot resolve those ownership or topology constraints.
+All 584 refined pairs converge after at most one productive hole pass (575 have
+one, nine have none); subsequent passes add zero cells. Market's 1,292 previously
+unresolved enclosed cells now fill; its remaining 14 unknown cells are still
+connected to the frame boundary. Identical extra hole passes cannot close those
+open components. Every mixed-hole decision records the exact cells, bounds,
+touching IDs, original measured sizes, perimeter counts and selected winner.
 
-The earlier unanimous-edge source-109 spotcheck showed the ordering directly:
-two edge additions enclosed a further 50 hole cells, reducing unknown support
-from 87 to 35 while all 725 measured cells stayed unchanged. The added wall, door, canvas-side and snow
-support did not enter the visible characters in that check.
+The current native source-103 visual sheet is
+`diagnostics/vector-support-edge-review.png`: raw support, previous single-owner
+completion, current completion, and newly inferred cells. Enclosed additions
+increase from 28 to 121 while all 716 measured and 83 edge cells stay unchanged.
+The new coverage lies on carriage canvas/opening above the hooded head, masonry,
+door, ladder and stall/snow gaps; no new cell visibly enters the characters in
+this targeted check. This is plausible coarse support, not a silhouette proof.
+The largest mixed-hole addition in the six-scene 320px audit is 419 cells on s1-day-pan source 41
+(`diagnostics/vector-support-mixed-review.png`), chosen between original groups
+of 330 and one measured cell. Inspection of source 41/42 finds predominantly
+low-texture regions of the held drawing and surrounding scenery moving with the
+pan. Here the dominant motion group contains the character too: its ID is not a
+semantic background label. This spotcheck found no obvious contradictory moving
+object, but does not establish ownership for all 8,825 inferred cells.
 
 On native 320px market pairs 0/20, the winding-pocket refinement closes all
 229/188 formerly unknown cells: 16/17 enclosed and 213/171 edge cells. The first
 straight-ray implementation left 22/11 cells in winding, originally edge-connected
 voids; visual inspection exposed that gap before the final preview was published.
-At 640px, the new edge-first rule reduces pairs 0/20 from 14/712 unknown cells
-to 9/85 respectively. The remaining mixed-owner components cannot inherit one
-layer wholesale.
-Late actor gaps can likewise remain unknown when multiple measured IDs border
-them. This is not a promise of zero unknowns on every frame or resolution.
+At 640px, the preceding edge-first rule left pairs 0/20 with 9/85 unknown cells;
+the mixed-hole rule now leaves 0/85. The remaining 85 cells connect to the frame
+edge. Saved pairs 94/103 have no unknown cells at either 320px or 640px. This is
+not a promise of zero unknowns or pixel-correct ownership on every frame or
+resolution.
 
 Run `node --import tsx tests/vector-frame-scenes.ts` for the six-shot audit at
 320-pixel analysis resolution and 8-pixel cells. It overwrites only
@@ -1477,12 +1508,15 @@ measured report is `diagnostics/vector-market-proximity-browser.json`.
 The completion on/off browser checks cover source 0/20/94/103. Their measured
 pixel counts are 393,408 / 416,736 / 402,912 / 407,232, all byte-identical across
 the toggle; source and measured-support panels are also byte-identical. The
-completed map has no unknown cells on 0/20. On 94/103 it adds 19/28 enclosed cells
-and 83/84 edge cells respectively, leaving 111/94 ambiguous cells unknown. Every completed
-cell decodes to an existing ID and an explicit measured/enclosed/edge provenance.
+completed map has no unknown cells on 0/20/94/103. On 94/103 it adds 130/122 enclosed
+cells and 83/84 edge cells respectively; the preceding rule left 111/94 unknown.
+Every completed cell decodes to an existing ID and an explicit
+measured/enclosed/edge provenance.
 The browser also reconstructs all four edge-owner sets from raw PNG pixels and
 checks 75%-majority full-edge labels, minority preservation and conflicting
-corners independently.
+corners independently. It then reconstructs post-edge unknown components and
+checks largest-touching ownership against original measured sizes, including
+lowest-ID ties; frame-connected components must remain unknown.
 Both fill controls off reproduce raw support exactly. The full-size independent
 completion ports and desktop/mobile layouts pass the browser check.
 Current sheets use `diagnostics/vector-market-support-{000,020,094,103}.png`,
@@ -1505,19 +1539,19 @@ The corrected browser run produced 293 frames. At source frames 0, 20, 84 and
 114 it retained respectively 692/692, 733/733, 709/709 and 739/739 candidates.
 Each of those pairs has one group, with horizontal velocity -3.476, -4.209,
 -1.264 and 0.000 analysis pixels/pair: grouping does not lock the pan to its
-initial speed. Scene analysis took 6.12 seconds and four-worker video rendering
-10.43 seconds in the final 75%-majority completion run. Decoded-video SHA-256:
-`9af8c6ad5fb0b5b2add0921e6f03f6f5376e70dd9fe6027ed7843d7e3e2057af`.
+initial speed. Scene analysis took 6.59 seconds and four-worker video rendering
+10.31 seconds in the final largest-touching-group completion run. Decoded-video SHA-256:
+`ec14fa8a89482c08bc53ef445a77ad57e7616b1a6ff23f22e16a0430ecd7d94f`.
 Timing is a single local run, not a scaling comparison. The current browser
 report and fullscreen screenshots use the same `diagnostics/vector-market-*`
 filenames; `vector-market-video-sheet.png` contains the encoded completed panels
 at output frames 0, 51, 236 and 258 (source pairs 0, 20, 94 and 103).
 
-Verification: 354 Cadence tests and 206 editor tests pass, both TypeScript checks
+Verification: 358 Cadence tests and 207 editor tests pass, both TypeScript checks
 pass, and editor lint/build plus the dedicated direct-motion browser test pass.
 The broader editor `scripts/smoke.mjs` run is not green: two attempts time out
 at `output-player-smoke.mjs:75` while dragging the rendered output timeline
-backward during the preceding run. It was not rerun for border verification;
+backward during the preceding run. It was not rerun for this completion change;
 the player path is unchanged and that failure remains unresolved, rather than
 being treated as a passing full-editor check.
 

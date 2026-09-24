@@ -3,9 +3,9 @@ import { before, test } from 'node:test'
 import { initOpenCV } from '@banou/opencv-wasm'
 import { refineTranslation, coarseTranslation } from '../src/pixel-camera.ts'
 import { CHANGED, measurePairChange } from '../src/pixel-change.ts'
-import { drawingSilhouette } from '../src/pixel-drawings.ts'
+import { cameraPath, drawingSilhouette } from '../src/pixel-drawings.ts'
 import { pixelLuma, type PixelFrame } from '../src/pixel-frame.ts'
-import { buildLayerPlate, measureCameraPath, measureDrawingEvidence, sceneSilhouettes, type PixelFrameSource } from '../src/pixel-layers.ts'
+import { buildLayerPlate, measureCameraPath, measureDrawingEvidence, sceneSilhouettes, unpackMask, type PixelFrameSource } from '../src/pixel-layers.ts'
 import { renderPlate } from '../src/pixel-plate.ts'
 import { layerFrames } from '../src/pixel-frames.ts'
 
@@ -90,10 +90,12 @@ test('recovers held drawing silhouettes, keeps a never-redrawn cel in the scener
     if (pair % 3 === 2) assert(summary.forward > 300, `redraw pair ${pair}: ${summary.forward}`)
     else assert(summary.forward < 20, `held pair ${pair}: ${summary.forward}`)
   }
-  for (const t of [4, 7]) {
+  // Checked against each frame's own luma too: under the pan a held line shifts its sampling phase.
+  for (const [t, held] of [[4, false], [7, false], [4, true], [7, true]] as const) {
     // Every pixel the cel covers must be in the silhouette. Beyond its edge the budget is 2.5 px: half a
     // pixel of world-placement quantization, one of lent ink, one of antialiasing. The carve trims it.
-    const silhouette = drawingSilhouette(evidence, t), core = truth(t, -1), reach = truth(t, 2.5)
+    const luma = held ? Uint8Array.from(pixelLuma(await source.frame(t)), v => Math.max(0, Math.min(255, Math.round(v)))) : undefined
+    const silhouette = drawingSilhouette(evidence, t, {}, luma), core = truth(t, -1), reach = truth(t, 2.5)
     let inside = 0, covered = 0, spill = 0, area = 0, propPixels = 0
     const propCenter = prop.cx - PAN * t
     for (let p = 0; p < core.length; p++) {
@@ -246,7 +248,7 @@ test('scenery line art a light drawing walks over stays out of its silhouette be
   // Frame 4: the walker is far left of the bars. Frame 22: it has passed them all.
   for (const t of [4, 22]) {
     // Frame 4: scenery about to be covered needs the recurring rule. Frame 22: revealed scenery, the default.
-    const silhouette = drawingSilhouette(evidence, t, { minimumArea: 200, ...(t < 10 ? { sceneryLeaves: 'recurring' as const } : {}) })
+    const silhouette = drawingSilhouette(evidence, t, { minimumArea: 200, sceneryLeaves: 'known' })
     assert.equal(onBars(silhouette.mask), 0, `frame ${t}: scenery bars inside a drawing`)
     // The walker itself must survive: its lines are never the scenery of the pixels it crosses.
     const d = walker(t)
@@ -254,4 +256,71 @@ test('scenery line art a light drawing walks over stays out of its silhouette be
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (Math.hypot((x + .5 - d.cx) / d.rx, (y + .5 - d.cy) / d.ry) < .9) inside += silhouette.mask[y * w + x]
     assert(inside > .97 * Math.PI * d.rx * d.ry * .81, `frame ${t}: walker lost ${Math.round(Math.PI * d.rx * d.ry * .81 - inside)} pixels`)
   }
+})
+
+test('scenery a bright effect sweeps over late in the shot is not ink before it, while a drawing on threes keeps its outline', async () => {
+  const w = 240, h = 120, count = 30
+  const lines = (u: number, v: number) => Math.abs(((u + v * .5) % 9) - 4.5) < 1
+  const walker = (t: number) => ({ cx: 50 + Math.floor(t / 3) * 3, cy: 60, rx: 18, ry: 30 })
+  const flare = (t: number) => t >= 24 ? { cx: 175 + (t - 24) * 2, cy: 60, r: 44 } : undefined
+  const shot = Array.from({ length: count }, (_, t) => {
+    const data = new Float32Array(w * h * 3), next = random(700 + t)
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      let sum = 0
+      for (const [sx, sy] of [[.25, .25], [.75, .25], [.25, .75], [.75, .75]]) {
+        const u = x + sx, v = y + sy, d = walker(t), f = flare(t), r = Math.hypot((u - d.cx) / d.rx, (v - d.cy) / d.ry), edge = (r - 1) * Math.min(d.rx, d.ry)
+        sum += (edge <= 0 ? edge > -2 ? 25 : 225 : f && Math.hypot(u - f.cx, v - f.cy) < f.r ? 245 : u > 140 && lines(u, v) ? 35 : 120 + 20 * Math.sin(u / 11) * Math.cos(v / 9)) / 4
+      }
+      for (let k = 0; k < 3; k++) data[(y * w + x) * 3 + k] = sum + (next() - .5) * 1.2
+    }
+    return { width: w, height: h, data }
+  })
+  const scene: PixelFrameSource = { count, width: w, height: h, frame: async i => shot[i] }
+  const { annotateScenery } = await import('../src/pixel-layers.ts')
+  // Periodic lines alias under phase correlation, so the still camera is given.
+  const camera = cameraPath(w, h, shot.slice(1).map(() => ({ dx: 0, dy: 0 }))), evidence = await annotateScenery(scene, await measureDrawingEvidence(scene, camera))
+  const t = 6, near = (mask: Uint8Array) => { let n = 0; for (let y = 0; y < h; y++) for (let x = 140; x < w; x++) n += mask[y * w + x]; return n }
+  // Without a horizon the lines the flare will cover are leaving ink for all the frames before it.
+  assert.ok(near(drawingSilhouette(evidence, t, { minimumArea: 200 }).mask) > 1000)
+  const silhouette = drawingSilhouette(evidence, t, { minimumArea: 200, sceneryLeaves: 'known' })
+  // What is left is a band at the flare's front: a covered line continues just outside it, so the change reads as a boil.
+  assert.ok(near(silhouette.mask) < 400, `scenery the flare covers later is inside a drawing: ${near(silhouette.mask)} px`)
+  const d = walker(t)
+  let inside = 0
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (Math.hypot((x + .5 - d.cx) / d.rx, (y + .5 - d.cy) / d.ry) < .9) inside += silhouette.mask[y * w + x]
+  assert(inside > .97 * Math.PI * d.rx * d.ry * .81, `walker lost ${Math.round(Math.PI * d.rx * d.ry * .81 - inside)} pixels`)
+})
+
+test('a mark that fades in below the change threshold and then vanishes is not ink in the frames before it faded in', async () => {
+  const w = 220, h = 110, count = 30
+  const band = (u: number, v: number) => u > 140 && u < 200 && Math.abs(v - (u - 140) * .5 - 30) < 3.5
+  const walker = (t: number) => ({ cx: 50 + Math.floor(t / 3) * 3, cy: 55, rx: 18, ry: 30 })
+  // The band darkens 2 codes a frame from frame 8, under the change threshold, and is gone at frame 25.
+  const shade = (t: number) => t < 8 || t >= 25 ? 0 : Math.min(40, (t - 7) * 2)
+  const shot = Array.from({ length: count }, (_, t) => {
+    const data = new Float32Array(w * h * 3), next = random(900 + t)
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      let sum = 0
+      for (const [sx, sy] of [[.25, .25], [.75, .25], [.25, .75], [.75, .75]]) {
+        const u = x + sx, v = y + sy, d = walker(t), r = Math.hypot((u - d.cx) / d.rx, (v - d.cy) / d.ry), edge = (r - 1) * Math.min(d.rx, d.ry)
+        sum += (edge <= 0 ? edge > -2 ? 25 : 225 : 150 - (band(u, v) ? shade(t) : 0) + 6 * Math.sin(u / 13) * Math.cos(v / 11)) / 4
+      }
+      for (let k = 0; k < 3; k++) data[(y * w + x) * 3 + k] = sum + (next() - .5) * 1.2
+    }
+    return { width: w, height: h, data }
+  })
+  const scene: PixelFrameSource = { count, width: w, height: h, frame: async i => shot[i] }
+  const { annotateScenery } = await import('../src/pixel-layers.ts')
+  const camera = cameraPath(w, h, shot.slice(1).map(() => ({ dx: 0, dy: 0 }))), evidence = await annotateScenery(scene, await measureDrawingEvidence(scene, camera))
+  const onBand = (mask: Uint8Array) => { let n = 0; for (let y = 0; y < h; y++) for (let x = 130; x < w; x++) n += mask[y * w + x]; return n }
+  const unchecked = await sceneSilhouettes(evidence, { minimumArea: 200 }), checked = await sceneSilhouettes(evidence, { minimumArea: 200, source: scene })
+  const t = 4, before = unpackMask(unchecked.frames[t].packed, w * h), after = unpackMask(checked.frames[t].packed, w * h)
+  assert.ok(onBand(before) > 300, `without the check the band is ink at frame ${t}: ${onBand(before)}`)
+  assert.equal(onBand(after), 0, `the band is ink at frame ${t} before it faded in`)
+  // Just before it vanishes the band is dark and is the frame's ink.
+  assert.ok(onBand(unpackMask(checked.frames[23].packed, w * h)) > 300, 'the band is lost while it shows')
+  const d = walker(t)
+  let inside = 0
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (Math.hypot((x + .5 - d.cx) / d.rx, (y + .5 - d.cy) / d.ry) < .9) inside += after[y * w + x]
+  assert(inside > .97 * Math.PI * d.rx * d.ry * .81, `walker lost ${Math.round(Math.PI * d.rx * d.ry * .81 - inside)} pixels`)
 })

@@ -8,7 +8,7 @@ import { refineRigidScene, refineSilhouettes } from '../src/pixel-refine.ts'
 import { buildRigidPlate, matteRigidLayer, measureRigidCover, renderCover, renderScene, rigidPaths, type RigidLayer } from '../src/pixel-rigid.ts'
 import { layerFrames } from '../src/pixel-frames.ts'
 
-// RIGID=0 skips rigid layers, MATTE=0 their rim mattes, DRIFT=<cell> sets the plate drift cell (0 disables). Usage: node --import tsx tests/pixel-layers-variants.ts <shot> <camera-cache.json> '<evidence options json>' '<silhouette options json>' [report.json] [dump directory] ['<carve options json>']
+// RIGID=0 skips rigid layers, MATTE=0 their rim mattes, HOLD=0 the check of held ink against each frame, DRIFT=<cell> sets the plate drift cell (0 disables). Usage: node --import tsx tests/pixel-layers-variants.ts <shot> <camera-cache.json> '<evidence options json>' '<silhouette options json>' [report.json] [dump directory] ['<carve options json>']
 await initOpenCV()
 const [shot = 'market-pan', cameraFile, evidenceJson = '{}', silhouetteJson = '{}', reportFile, dump, carveJson] = process.argv.slice(2)
 const paths = await discoverFrames(`work/shots/${shot}`)
@@ -43,7 +43,7 @@ const loadEvidence = async (directory: string) => {
   return { camera, atlas: scene.atlas, dilation: 1, inkDilation: 0, pairs, summaries: [], options: {}, others: [], othersBackward: [] }
 }
 const evidence = process.env.REUSE_EVIDENCE ? await loadEvidence(process.env.REUSE_EVIDENCE) : await annotateScenery(source, await measureDrawingEvidence(source, camera, { ...JSON.parse(evidenceJson), rigid }))
-const first = await sceneSilhouettes(evidence, JSON.parse(silhouetteJson))
+const first = await sceneSilhouettes(evidence, { ...JSON.parse(silhouetteJson), ...(process.env.HOLD === '0' ? {} : { source }) })
 const { width, height } = source, size = width * height
 const masks = (from: typeof first) => (frame: number) => unpackMask(from.frames[frame].packed, size)
 const rigidPlates = async (from: typeof first) => {

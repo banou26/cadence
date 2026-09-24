@@ -1,6 +1,6 @@
 import {
-  CC_STAT_AREA, CC_STAT_HEIGHT, CC_STAT_LEFT, CC_STAT_TOP, CC_STAT_WIDTH, CV_32FC1, CV_8UC1, MORPH_CLOSE, MORPH_ELLIPSE,
-  Mat, blur, connectedComponentsWithStats, erode, getStructuringElement, matFromArray, morphologyEx,
+  CC_STAT_AREA, CC_STAT_HEIGHT, CC_STAT_LEFT, CC_STAT_TOP, CC_STAT_WIDTH, CV_32FC1, CV_8UC1, MORPH_CLOSE, MORPH_ELLIPSE, MORPH_RECT,
+  Mat, blur, connectedComponentsWithStats, dilate, erode, getStructuringElement, matFromArray, morphologyEx,
 } from '@banou/opencv-wasm'
 import { CHANGED, INK_HERE, INK_THERE, NEAR, type PairChange } from './pixel-change.ts'
 import type { Translation } from './pixel-frame.ts'
@@ -121,11 +121,26 @@ export type SilhouetteOptions = {
   spread?: number
   /**
    * Leaving ink whose value is the scenery: 'never' (default) keeps it, 'recurring' rejects it when the value
-   * also recurs across a different stretch of time, 'always' whenever it did not boil. A drawing that stood
-   * still from the first frame is its own median, so both rejections can cost its outline; on market-pan
-   * 'recurring' removes scenery about to be covered but splits a mostly static character off its group.
+   * also recurs across a different stretch of time, 'known' when the pixel never changed before the frame or
+   * its last change revealed the scenery (the value shown now is scenery either way), 'always' whenever it
+   * did not boil. A drawing that stood still from the first frame is its own median, so the rejections can
+   * cost its outline; on market-pan 'recurring' removes scenery about to be covered but splits a mostly
+   * static character off its group.
    */
-  sceneryLeaves?: 'never' | 'recurring' | 'always'
+  sceneryLeaves?: 'never' | 'recurring' | 'known' | 'always'
+  /**
+   * Leaving ink whose value is the scenery and that did not boil is dropped when its change is at least
+   * this many frames away (0 disables). A drawing on twos or threes leaves within a few frames; scenery an
+   * effect sweeps over late in the shot would otherwise be ink for every frame before it.
+   */
+  leaveHorizon?: number
+  /**
+   * With the frame's own luma, held ink must show the value its bracket measured, within this many codes
+   * of the range of its 3x3 neighborhood:
+   * a pixel that fades in below the change threshold and then vanishes has one change, and its value
+   * just before it is not the value of the frames long before.
+   */
+  holdTolerance?: number
 }
 
 /**
@@ -157,12 +172,15 @@ export type BracketConsistency = { radius: number; fraction: number }
  * `fraction` of the ink of the dominant bracket within `radius`: every line of one drawing changes at the
  * same redraws, while scenery revealed or about to be covered next to it has a bracket of its own.
  */
-export function drawingInk(evidence: DrawingEvidence, frame: number, rule: 'either' | 'both' = 'either', recurrence = 0, consistency?: BracketConsistency, spread = 1, sceneryLeaves: 'never' | 'recurring' | 'always' = 'recurring'): Uint8Array {
+export function drawingInk(evidence: DrawingEvidence, frame: number, rule: 'either' | 'both' = 'either', recurrence = 0, consistency?: BracketConsistency, spread = 1, sceneryLeaves: 'never' | 'recurring' | 'known' | 'always' = 'recurring', leaveHorizon = 0,
+  hold?: { luma: Uint8Array; tolerance: number }): Uint8Array {
+  const range = hold && lumaRange(hold.luma, evidence.camera.width, evidence.camera.height)
   const { camera, atlas, pairs } = evidence, { width, height } = camera, size = width * height
   if (!Number.isInteger(frame) || frame < 0 || frame > pairs.length) throw new RangeError('Frame is outside the evidence')
   const offset = frameOffset(camera, atlas, frame)
   const last = new Uint8Array(size), next = new Uint8Array(size)
   const lastPair = new Int16Array(size).fill(-1), nextPair = new Int16Array(size).fill(-1), current = new Int16Array(size).fill(-1)
+  const arrivedValue = new Int16Array(size).fill(-1), leavingValue = new Int16Array(size).fill(-1)
   const visit = (pair: number, each: (p: number, i: number) => void) => {
     const { indices } = pairs[pair]
     for (let i = 0; i < indices.length; i++) {
@@ -174,15 +192,23 @@ export function drawingInk(evidence: DrawingEvidence, frame: number, rule: 'eith
     const f = pairs[pair].flags[i]
     last[p] = f; lastPair[p] = pair
     if (f & VALUED && pairs[pair].after) current[p] = pairs[pair].after![i]
+    arrivedValue[p] = f & VALUED && pairs[pair].after ? pairs[pair].after![i] : -1
   })
   for (let pair = pairs.length - 1; pair >= frame; pair--) visit(pair, (p, i) => {
-    next[p] = pairs[pair].flags[i]; nextPair[p] = pair
+    const f = pairs[pair].flags[i]
+    next[p] = f; nextPair[p] = pair
+    leavingValue[p] = f & VALUED && pairs[pair].before ? pairs[pair].before![i] : -1
   })
   const ink = new Uint8Array(size)
   for (let p = 0; p < size; p++) {
     // Ink that did not merely boil and whose value is the pixel's scenery was revealed or is about to be covered.
-    const revealed = !(last[p] & BOILED) && last[p] & AFTER_SCENERY, covered = sceneryLeaves === 'always' && !(next[p] & BOILED) && next[p] & BEFORE_SCENERY
-    const arrived = revealed ? 0 : last[p] & ARRIVE, leaves = covered ? 0 : next[p] & LEAVE
+    const scenic = !(next[p] & BOILED) && next[p] & BEFORE_SCENERY, distant = leaveHorizon > 0 && nextPair[p] - frame + 1 >= leaveHorizon
+    const revealed = !(last[p] & BOILED) && last[p] & AFTER_SCENERY, settled = lastPair[p] < 0 || !!revealed
+    const covered = scenic && (sceneryLeaves === 'always' || (sceneryLeaves === 'known' && settled) || distant)
+    // The frame must still show what the bracket measured, or the pixel changed without an event.
+    const within = (value: number) => value < 0 || (value >= range!.lo[p] - hold!.tolerance && value <= range!.hi[p] + hold!.tolerance)
+    const heldIn = !hold || within(arrivedValue[p]), heldOut = !hold || within(leavingValue[p])
+    const arrived = revealed || !heldIn ? 0 : last[p] & ARRIVE, leaves = covered || !heldOut ? 0 : next[p] & LEAVE
     ink[p] = rule === 'both' && last[p] & CHANGE && next[p] & CHANGE ? (arrived && leaves ? arrived | leaves : 0) : arrived | leaves
   }
   if (consistency && consistency.radius > 0) {
@@ -246,6 +272,13 @@ export function drawingInk(evidence: DrawingEvidence, frame: number, rule: 'eith
   return ink
 }
 
+/** Per pixel the least and greatest luma of its 3x3 neighborhood: a held line keeps its value within a pixel as the sampling phase moves. */
+function lumaRange(luma: Uint8Array, width: number, height: number): { lo: Uint8Array; hi: Uint8Array } {
+  using source = matFromArray(height, width, CV_8UC1, luma), low = new Mat(), high = new Mat(), kernel = getStructuringElement(MORPH_RECT, { width: 3, height: 3 })
+  erode(source, low, kernel); dilate(source, high, kernel)
+  return { lo: low.data.slice(), hi: high.data.slice() }
+}
+
 export function fillEnclosed(mask: Uint8Array, width: number, height: number): Uint8Array {
   const inverse = new Uint8Array(mask.length)
   for (let p = 0; p < mask.length; p++) inverse[p] = mask[p] ? 0 : 255
@@ -262,12 +295,13 @@ export function fillEnclosed(mask: Uint8Array, width: number, height: number): U
   return out
 }
 
-export function drawingSilhouette(evidence: DrawingEvidence, frame: number, options: SilhouetteOptions = {}): DrawingSilhouette {
+export function drawingSilhouette(evidence: DrawingEvidence, frame: number, options: SilhouetteOptions = {}, luma?: Uint8Array): DrawingSilhouette {
   const closeRadius = options.closeRadius ?? 6, minimumArea = options.minimumArea ?? 800
   if (!Number.isInteger(closeRadius) || closeRadius < 0 || closeRadius > 32 || !Number.isInteger(minimumArea) || minimumArea < 1
     || !Number.isInteger(options.erode ?? 0) || (options.erode ?? 0) < 0 || (options.erode ?? 0) > 8) throw new RangeError('Invalid silhouette options')
   const { width, height } = evidence.camera
-  const ink = drawingInk(evidence, frame, options.inkRule, options.recurrence ?? 0, options.consistency ?? { radius: 0, fraction: .3 }, options.spread ?? 1, options.sceneryLeaves ?? 'never')
+  const ink = drawingInk(evidence, frame, options.inkRule, options.recurrence ?? 0, options.consistency ?? { radius: 0, fraction: .3 }, options.spread ?? 1, options.sceneryLeaves ?? 'never', options.leaveHorizon ?? 0,
+    luma && { luma, tolerance: options.holdTolerance ?? 12 })
   const binary = new Uint8Array(ink.length)
   for (let p = 0; p < ink.length; p++) binary[p] = ink[p] ? 255 : 0
   const minimumInk = options.minimumInk ?? 0

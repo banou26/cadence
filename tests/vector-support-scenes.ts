@@ -9,6 +9,7 @@ import { analysisFrame, discoverFrames, readFrameSnapshot } from '../src/io.ts'
 import { estimateVectorCandidates, poolVectorCandidates } from '../src/vector-candidates.ts'
 import { groupFrameVectors } from '../src/vector-frame-groups.ts'
 import { completeFrameVectorSupport } from '../src/vector-support.ts'
+import { refineVectorBorders } from '../src/vector-border.ts'
 import type { MotionGrid } from '../src/regional-types.ts'
 import type { FrameVectorGroups } from '../src/vector-frame-groups.ts'
 import type { RegionalSupportSequence } from '../src/regions.ts'
@@ -23,7 +24,7 @@ const input = JSON.parse(inputBytes.toString()) as {
   results: { width: number; sourcePair: number; grid?: MotionGrid }[]
 }
 const files = ['tests/vector-support-scenes.ts', 'src/vector-support.ts', 'src/vector-frame-groups.ts',
-  'src/vector-proximity.ts', 'src/vector-modes.ts', 'src/vector-candidates.ts', 'src/flow.ts',
+  'src/vector-proximity.ts', 'src/vector-modes.ts', 'src/vector-candidates.ts', 'src/vector-border.ts', 'src/flow.ts',
   'src/io.ts', 'src/types.ts', 'src/regional-types.ts', 'package-lock.json']
 const codeHashes = []
 for (const file of files) codeHashes.push({ file, sha256: hash(await readFile(join(root, file))) })
@@ -80,7 +81,7 @@ function unknownComponents(grid: MotionGrid, labels: Int32Array) {
 }
 // Independently verify edge proposals with direct coordinate distances rather
 // than the implementation's distance transforms; only frozen measured cells vote.
-function expectedBorder(grid: MotionGrid, frame: FrameVectorGroups['frames'][number], reach: number) {
+function legacyBorder(grid: MotionGrid, frame: FrameVectorGroups['frames'][number], reach: number) {
   const raw = frame.labels, proposals = new Map<number, Set<number>>()
   const qualified = new Map<string, number>(), distanceCache = new Map<string, { own: number; other: number }>()
   function distances(cell: number, owner: number) {
@@ -147,6 +148,38 @@ function expectedBorder(grid: MotionGrid, frame: FrameVectorGroups['frames'][num
   return expected
 }
 
+function expectedBorder(grid: MotionGrid, frame: FrameVectorGroups['frames'][number], reach: number, fallback = legacyBorder(grid, frame, reach)) {
+  const expected = fallback.slice(), proposals = new Map<number, Set<number>>()
+  if (!reach) return expected
+  const edges = [
+    Array.from({ length: grid.rows }, (_, row) => row * grid.columns),
+    Array.from({ length: grid.rows }, (_, row) => (row + 1) * grid.columns - 1),
+    Array.from({ length: grid.columns }, (_, column) => column),
+    Array.from({ length: grid.columns }, (_, column) => (grid.rows - 1) * grid.columns + column),
+  ]
+  for (const edge of edges) {
+    const owners = new Set(edge.map(cell => frame.labels[cell]).filter(label => label >= 0))
+    if (owners.size !== 1) continue
+    const owner = owners.values().next().value!
+    for (const cell of edge) if (frame.labels[cell] < 0) {
+      if (!proposals.has(cell)) proposals.set(cell, new Set())
+      proposals.get(cell)!.add(owner)
+    }
+  }
+  // Direct observed-edge agreement has priority over weaker inward ray votes.
+  // Conflicting unanimous edges leave their shared corner unresolved.
+  for (const [cell, owners] of proposals) expected[cell] = owners.size === 1 ? owners.values().next().value! : -1
+  return expected
+}
+
+function expectedHoles(grid: MotionGrid, labels: Int32Array) {
+  const holes = new Int32Array(labels.length).fill(-1)
+  for (const component of unknownComponents(grid, labels)) if (component.category === 'single-owner-enclosed') {
+    for (const cell of component.cells) holes[cell] = component.boundaryOwners[0].label
+  }
+  return holes
+}
+
 function groupsHash(groups: FrameVectorGroups) {
   const fingerprint = createHash('sha256').update(JSON.stringify(groups.options))
   for (const frame of groups.frames) {
@@ -160,27 +193,39 @@ function audit(sequence: RegionalSupportSequence, groups: FrameVectorGroups) {
   const holesOnly = completeFrameVectorSupport(groups, { fillEdges: false })
   const edgesOnly = completeFrameVectorSupport(groups, { fillHoles: false })
   const disabled = completeFrameVectorSupport(groups, { fillHoles: false, fillEdges: false })
+  const zeroReach = completeFrameVectorSupport(groups, { edgeReach: 0 })
   assert.deepEqual(completeFrameVectorSupport(groups), complete, 'Completion must be deterministic')
   const perFrame = [], totals = { measured: 0, holes: 0, border: 0, unknown: 0 }
+  const legacyTotals = { measured: 0, holes: 0, border: 0, unknown: 0 }
   for (const [frameIndex, raw] of groups.frames.entries()) {
     const grid = sequence.pairs[frameIndex].grids[0], output = complete.frames[frameIndex]
-    const components = unknownComponents(grid, raw.labels), holes = new Int32Array(raw.labels.length).fill(-1)
-    for (const component of components) if (component.category === 'single-owner-enclosed') {
-      for (const cell of component.cells) holes[cell] = component.boundaryOwners[0].label
-    }
-    const border = expectedBorder(grid, raw, complete.options.edgeReach)
+    const rawHoles = expectedHoles(grid, raw.labels), oldBorder = legacyBorder(grid, raw, complete.options.edgeReach)
+    const border = expectedBorder(grid, raw, complete.options.edgeReach, oldBorder)
+    const edgeLabels = Int32Array.from(raw.labels, (label, cell) => label >= 0 ? label : border[cell])
+    const holes = expectedHoles(grid, edgeLabels)
     const counts = { measured: 0, holes: 0, border: 0, unknown: 0 }, ids = new Set(raw.observations.map(group => group.id))
+    const legacyCounts = { measured: 0, holes: 0, border: 0, unknown: 0 }, changes = { added: 0, removed: 0, reassigned: 0 }
     const observed = new Set<number>()
     assert.deepEqual(disabled.frames[frameIndex].labels, raw.labels, 'Disabled completion must preserve exact raw labels')
+    assert.deepEqual(zeroReach.frames[frameIndex], holesOnly.frames[frameIndex], 'Zero reach disables every edge rule, not enclosed holes')
+    assert.deepEqual(output.observations.map(group => group.id), raw.observations.map(group => group.id))
     assert.equal(output.frame, raw.frame)
     for (const [cell, label] of raw.labels.entries()) {
-      const expectedLabel = label >= 0 ? label : holes[cell] >= 0 ? holes[cell] : border[cell]
-      const provenance = label >= 0 ? 1 : holes[cell] >= 0 ? 2 : border[cell] >= 0 ? 3 : 0
+      const expectedLabel = label >= 0 ? label : border[cell] >= 0 ? border[cell] : holes[cell]
+      const provenance = label >= 0 ? 1 : border[cell] >= 0 ? 3 : holes[cell] >= 0 ? 2 : 0
+      const oldLabel = label >= 0 ? label : rawHoles[cell] >= 0 ? rawHoles[cell] : oldBorder[cell]
+      if (label >= 0) legacyCounts.measured++
+      else if (rawHoles[cell] >= 0) legacyCounts.holes++
+      else if (oldBorder[cell] >= 0) legacyCounts.border++
+      else legacyCounts.unknown++
+      if (oldLabel < 0 && expectedLabel >= 0) changes.added++
+      if (oldLabel >= 0 && expectedLabel < 0) changes.removed++
+      if (oldLabel >= 0 && expectedLabel >= 0 && oldLabel !== expectedLabel) changes.reassigned++
       assert.equal(output.labels[cell], expectedLabel, `Frozen geometry mismatch at frame${raw.frame} cell${cell}`)
       assert.equal(output.provenance[cell], provenance)
-      assert.equal(holesOnly.frames[frameIndex].labels[cell], label >= 0 ? label : holes[cell])
+      assert.equal(holesOnly.frames[frameIndex].labels[cell], label >= 0 ? label : rawHoles[cell])
       assert.equal(edgesOnly.frames[frameIndex].labels[cell], label >= 0 ? label : border[cell])
-      assert(!(holes[cell] >= 0 && border[cell] >= 0), 'Enclosed holes and frame-edge additions cannot overlap')
+      assert(!(holes[cell] >= 0 && border[cell] >= 0), 'Hole filling cannot overwrite an edge inference')
       if (provenance === 0) counts.unknown++
       if (provenance === 1) counts.measured++
       if (provenance === 2) counts.holes++
@@ -199,15 +244,20 @@ function audit(sequence: RegionalSupportSequence, groups: FrameVectorGroups) {
     assert.deepEqual(output.counts, counts)
     assert.equal(Object.values(counts).reduce((sum, count) => sum + count, 0), raw.labels.length)
     for (const key of ['measured', 'holes', 'border', 'unknown'] as const) totals[key] += counts[key]
-    perFrame.push({ frame: raw.frame, ...counts,
+    for (const key of ['measured', 'holes', 'border', 'unknown'] as const) legacyTotals[key] += legacyCounts[key]
+    perFrame.push({ frame: raw.frame, ...counts, legacy: legacyCounts, changes,
       labelsSha256: hash(new Uint8Array(output.labels.buffer, output.labels.byteOffset, output.labels.byteLength)),
       provenanceSha256: hash(output.provenance) })
   }
   assert.equal(groupsHash(groups), before, 'All option combinations must leave input groups unchanged')
-  return { complete, summary: { ...totals, perFrame, checks: {
+  return { complete, summary: { ...totals, legacy: legacyTotals,
+    changes: { added: perFrame.reduce((sum, frame) => sum + frame.changes.added, 0),
+      removed: perFrame.reduce((sum, frame) => sum + frame.changes.removed, 0),
+      reassigned: perFrame.reduce((sum, frame) => sum + frame.changes.reassigned, 0) }, perFrame, checks: {
     rawMeasuredLabelsUnchanged: true, inputGroupsUnchanged: true, noNewIds: true,
-    provenanceMatchesIndependentGeometry: true, holeStageFrozen: true, edgeStageFrozen: true,
-    observationsPartitionAdditions: true, exactDisabledNoop: true, deterministicOutput: true,
+    provenanceMatchesIndependentGeometry: true, holesUseFinalEdgeGeometry: true, edgesUseOnlyOriginalMeasurements: true,
+    unanimousEdgesSimultaneousAndPrioritized: true, cornerConflictAbstains: true,
+    observationsPartitionAdditions: true, exactDisabledNoop: true, zeroReachDisablesEdges: true, deterministicOutput: true,
   } } }
 }
 const results = []
@@ -256,6 +306,10 @@ const reference = JSON.parse(referenceBytes.toString()) as {
 const previous = JSON.parse(await readFile(join(directory, 'vector-proximity-scenes.json'), 'utf8')) as {
   scenes: { scene: string; sourceFingerprint: string; rawSha256: string; spatialSha256: string }[]
 }
+const borderBytes = await readFile(join(directory, 'vector-border-scenes.json'))
+const borderBaseline = JSON.parse(borderBytes.toString()) as {
+  scenes: { scene: string; perFrame: { refinedSha256: string; corrections: { cell: number }[] }[] }[]
+}
 const sceneNames = ['street-busy', 'market-pan', 'cart-parallax', 'long-pan', 's1-day-pan', 's1-day-busy']
 const scenes = [], started = performance.now(), analysisWidth = 320
 await initOpenCV()
@@ -274,7 +328,8 @@ for (const name of sceneNames) {
   }
   const { width, height } = frames[0]
   const sequence: RegionalSupportSequence = { width, height, frameCount: frames.length, pairs: [] }
-  const timing = { decode: performance.now() - sceneStarted, estimation: 0, grouping: 0, completionAndIndependentAudit: 0 }
+  const refinedSequence: RegionalSupportSequence = { ...sequence, pairs: [] }
+  const timing = { decode: performance.now() - sceneStarted, estimation: 0, refinement: 0, grouping: 0, completionAndIndependentAudit: 0 }
   let tick = performance.now()
   for (let frame = 0; frame < frames.length - 1; frame++) {
     const flow = estimateVectorCandidates(frames[frame], frames[frame + 1])
@@ -288,27 +343,48 @@ for (const name of sceneNames) {
   assert(prior, `Missing approved spatial baseline for ${name}`)
   assert.equal(rawSha256, prior.rawSha256, 'Completion receives the identical raw candidate input')
   tick = performance.now()
-  const grouped = groupFrameVectors(sequence), spatialSha256 = groupsHash(grouped)
+  const rawGrouped = groupFrameVectors(sequence), spatialSha256 = groupsHash(rawGrouped)
   timing.grouping = performance.now() - tick
   assert.equal(spatialSha256, prior.spatialSha256, 'Approved proximity grouping must be unchanged before completion')
   tick = performance.now()
-  const checked = audit(sequence, grouped)
+  const expectedBorderSequence = borderBaseline.scenes.find(scene => scene.scene === name)!
+  assert.equal(expectedBorderSequence.perFrame.length, sequence.pairs.length)
+  let refinedCells = 0
+  for (const [frame, pair] of sequence.pairs.entries()) {
+    const refined = refineVectorBorders(frames[frame], frames[frame + 1], pair.grids[0])
+    assert.equal(hash(JSON.stringify(refined.grid)), expectedBorderSequence.perFrame[frame].refinedSha256, 'Current editor border-refined candidate input must match its approved audit')
+    assert.deepEqual(refined.corrections.map(correction => correction.cell), expectedBorderSequence.perFrame[frame].corrections.map(correction => correction.cell))
+    refinedCells += refined.corrections.length
+    refinedSequence.pairs.push({ ...pair, grids: [refined.grid] })
+  }
+  timing.refinement = performance.now() - tick
+  tick = performance.now()
+  const grouped = groupFrameVectors(refinedSequence), refinedSpatialSha256 = groupsHash(grouped)
+  timing.grouping += performance.now() - tick
+  const refinedSha256 = hash(JSON.stringify(refinedSequence))
+  tick = performance.now()
+  const rawChecked = audit(sequence, rawGrouped), checked = audit(refinedSequence, grouped)
   timing.completionAndIndependentAudit = performance.now() - tick
   assert.equal(hash(JSON.stringify(sequence)), rawSha256)
+  assert.equal(hash(JSON.stringify(refinedSequence)), refinedSha256)
+  for (const [index, frame] of frames.entries()) assert.equal(hash(frame.data), sources[index].analysisSha256)
   scenes.push({ scene: name, width, height, frameCount: frames.length, pairCount: sequence.pairs.length,
-    sources, sourceFingerprint, rawSha256, spatialSha256, timingMilliseconds: timing,
+    sources, sourceFingerprint, rawSha256, spatialSha256, refinedSha256, refinedSpatialSha256, refinedCells,
+    unrefined: rawChecked.summary, timingMilliseconds: timing,
     elapsedMilliseconds: performance.now() - sceneStarted, ...checked.summary,
     checks: { ...checked.summary.checks, rawGridsUnchanged: true, sourcePixelsUnchanged: true,
-      sourceHashesMatch: true, approvedSpatialGroupingUnchanged: true } })
+      sourceHashesMatch: true, approvedSpatialGroupingUnchanged: true, approvedBorderRefinedInputUnchanged: true } })
   const { measured, holes, border, unknown } = checked.summary
   console.log(`${name}: ${measured} measured unchanged; ${holes} hole and ${border} edge inferences; ${unknown} unresolved`)
 }
 for (const entry of codeHashes) assert.equal(hash(await readFile(join(root, entry.file))), entry.sha256)
 await writeFile(join(directory, 'vector-support-scenes.json'), JSON.stringify({
-  schema: 'cadence-vector-support-scenes', schemaVersion: 2, completedAt: new Date().toISOString(), inputSha256: hash(inputBytes), codeHashes,
+  schema: 'cadence-vector-support-scenes', schemaVersion: 3, completedAt: new Date().toISOString(), inputSha256: hash(inputBytes), codeHashes,
+  borderBaselineSha256: hash(borderBytes),
   elapsedMilliseconds: performance.now() - started, referenceSha256: hash(referenceBytes), sourceFps: reference.fps,
   settings: { analysisWidth, cellSize: 8, fillHoles: true, fillEdges: true, edgeReach: 8, workers: 1 },
-  sources: input.sources, meaning: 'Eight-connected unknown components after spatial grouping. Completion is geometric inference, not new measured motion or established pixel ownership. maxReachCells is eight-neighbor distance from measured boundary support. Independent ray, whole-component and direct-distance calculations audit all additions against frozen input; stages are also checked separately and disabled. Single-owner border components require a matching independently qualified edge and every cell within the original measured-owner reach and outside the competitor margin.',
+  sources: input.sources, meaning: 'Main six-scene totals use the approved border-refined grouping that the editor completes; unrefined retains the earlier raw grouping control. Every legacy count is the old support rule independently evaluated on the SAME corresponding groups, not an earlier motion stage. Unanimous original measured boundary labels propose all missing cells on that edge. All four edges vote simultaneously, conflicting corners abstain, and explicit edge proposals take priority over old bounded raw ray/winding fallback. Enclosed holes are then computed on the final edge-filled map. Completion is geometric inference, not measured motion or established pixel ownership. Independent coordinates, connected components and direct distances audit every addition. Stages are checked separately, completely disabled and at zero reach. No inferred edge can qualify another edge.',
   checks: { rawGridsUnchanged: true, allUnknownCellsAccountedFor: true, measuredLabelsUnchanged: true,
-    provenanceMatchesFrozenGeometry: true, stagesIndependent: true, allEightFixturesPresent: true }, results, scenes,
+    provenanceMatchesFrozenGeometry: true, edgesBeforeHoles: true, allEightFixturesPresent: true,
+    oldAndNewRulesComparedOnSameGroups: true, rawAndCurrentRefinedPipelinesAudited: true }, results, scenes,
 }, null, 2) + '\n')

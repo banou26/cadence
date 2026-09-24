@@ -8,15 +8,16 @@ import { fileURLToPath } from 'node:url'
 import { CV_8UC3, INTER_AREA, Mat, initOpenCV, matFromArray, resize } from '@banou/opencv-wasm'
 import { estimateVectorCandidates, poolVectorCandidates } from '../src/vector-candidates.ts'
 import { groupFrameVectors } from '../src/vector-frame-groups.ts'
+import { refineVectorBorders } from '../src/vector-border.ts'
 import type { AnalysisFrame } from '../src/types.ts'
 
 assert.equal(process.argv.length, 2)
 const root = fileURLToPath(new URL('../', import.meta.url)), clip = 'test/media/5dcf6038-bf63-488a-9ded-3b50893bcd10-market-pan.mp4'
 const hash = (value: string | Uint8Array) => createHash('sha256').update(value).digest('hex')
-const pairs = [15, 16, 17, 18, 19, 20, 72, 73, 94, 95, 100, 101, 103, 104, 106, 107]
+const pairs = [0, 15, 16, 17, 18, 19, 20, 72, 73, 94, 95, 100, 101, 103, 104, 106, 107]
 const indices = [...new Set(pairs.flatMap(pair => [pair, pair + 1]))].sort((a, b) => a - b)
 const files = ['tests/vector-border-evidence.ts', 'src/vector-candidates.ts', 'src/vector-frame-groups.ts',
-  'src/vector-proximity.ts', 'src/vector-modes.ts', 'src/flow.ts']
+  'src/vector-proximity.ts', 'src/vector-modes.ts', 'src/vector-border.ts', 'src/flow.ts']
 const codeHashes = []
 for (const file of files) codeHashes.push({ file, sha256: hash(await readFile(join(root, file))) })
 const clipSha256 = hash(await readFile(join(root, clip)))
@@ -80,6 +81,36 @@ function inspectPair(sourcePair: number, a: AnalysisFrame, b: AnalysisFrame) {
   const raw = hash(JSON.stringify(grid)), grouped = groupFrameVectors({ width: a.width, height: a.height, frameCount: 2,
     pairs: [{ frame: 0, flow: { width: a.width, height: a.height }, grids: [grid] }] }).frames[0]
   const dominant = grouped.observations.find(group => group.id === 0)!
+  const refined = refineVectorBorders(a, b, grid), corrections = new Map(refined.corrections.map(correction => [correction.cell, correction]))
+  assert.equal(corrections.size, refined.corrections.length)
+  assert.deepEqual(refineVectorBorders(a, b, grid), refined)
+  const coarse = groupFrameVectors({ width: a.width, height: a.height, frameCount: 2,
+    pairs: [{ frame: 0, flow: { width: a.width, height: a.height }, grids: [grid] }] }, { splitSubtleMotion: false, splitDistantRegions: false }).frames[0]
+  const interior = (index: number) => {
+    const cell = grid.cells[index]
+    return [0, 1].every(t => cell.x + t * cell.dx! >= 16 && cell.y + t * cell.dy! >= 16
+      && cell.x + cell.width + t * cell.dx! <= a.width - 16 && cell.y + cell.height + t * cell.dy! <= a.height - 16)
+  }
+  const protectedCells = new Set(coarse.observations.filter(group => group.cells.some(index => grid.cells[index].coherent && interior(index))).flatMap(group => group.cells))
+  for (const [index, cell] of grid.cells.entries()) {
+    const changed = corrections.get(index), output = refined.grid.cells[index]
+    if (!changed) { assert.deepEqual(output, cell); continue }
+    assert(cell.dx !== null && cell.dy !== null && !protectedCells.has(index) && !interior(index))
+    assert.deepEqual(changed.original, { dx: cell.dx, dy: cell.dy })
+    assert.deepEqual(output, { ...cell, ...changed.replacement })
+    assert.equal(changed.footprint.compared, changed.footprint.candidateVisible)
+    for (const [measured, box] of [[changed.footprint, { x: cell.x, y: cell.y, width: cell.width, height: cell.height }],
+      [changed.context, { x: Math.floor(cell.x + cell.width / 2 - 12), y: Math.floor(cell.y + cell.height / 2 - 12), width: 24, height: 24 }]] as const) {
+      const independent = score(a, b, box, { local: changed.original, dominant: changed.replacement, phase: changed.replacement })
+      assert.equal(independent.pixels, measured.compared)
+      assert(Math.abs(independent.scores[0].mae! - measured.candidate.mae) < 1e-8)
+      assert(Math.abs(independent.scores[0].mse! - measured.candidate.mse) < 1e-8)
+      assert(Math.abs(independent.scores[2].mae! - measured.reference.mae) < 1e-8)
+      assert(Math.abs(independent.scores[2].mse! - measured.reference.mse) < 1e-8)
+    }
+  }
+  if ([0, 20, 94, 103, 100, 106, 101, 107].includes(sourcePair)) assert.equal(corrections.size, 0, 'Previously approved early, held and moving fixtures must remain unchanged')
+  if ([16, 19].includes(sourcePair)) for (const cell of corrections.keys()) assert(grid.cells[cell].x < 16, 'Entering right-side actor measurements must remain unchanged')
   const cells = grid.cells.flatMap((cell, index) => {
     if (cell.dx === null || cell.dy === null) return []
     const id = grouped.labels[index], cx = cell.x + cell.width / 2, cy = cell.y + cell.height / 2
@@ -114,8 +145,8 @@ function inspectPair(sourcePair: number, a: AnalysisFrame, b: AnalysisFrame) {
         const cell = grid.cells[index], x = cell.x + cell.width / 2, y = cell.y + cell.height / 2
         return x >= 16 && y >= 16 && x < a.width - 16 && y < a.height - 16
           && x + group.dx >= 16 && y + group.dy >= 16 && x + group.dx < a.width - 16 && y + group.dy < a.height - 16
-      }).length })), cells, summaries }
-  console.log(JSON.stringify({ sourcePair, summaries: summaries.filter(summary => summary.id !== 0 && ['cell', 'radius12'].includes(summary.patch)) }))
+      }).length })), cells, summaries, corrections: refined.corrections }
+  console.log(JSON.stringify({ sourcePair, corrected: [...corrections.keys()], summaries: summaries.filter(summary => summary.id !== 0 && ['cell', 'radius12'].includes(summary.patch)) }))
   return result
 }
 const frames = await decodeClip()
@@ -136,6 +167,7 @@ const falseStripFixtures = [{ sourcePair: 16, cells: [400, 440, 480] }, { source
 for (const fixture of falseStripFixtures) for (const index of fixture.cells) {
   const cell = results.find(result => result.sourcePair === fixture.sourcePair)!.cells.find(cell => cell.index === index)
   assert(cell && cell.id > 0 && cell.depthCells < 2, 'The diagnosed false-strip fixtures must actually be sampled')
+  assert(results.find(result => result.sourcePair === fixture.sourcePair)!.corrections.some(correction => correction.cell === index), 'The repair must correct every diagnosed false-strip cell')
 }
 for (const entry of codeHashes) assert.equal(hash(await readFile(join(root, entry.file))), entry.sha256)
 assert.equal(hash(await readFile(join(root, clip))), clipSha256)
@@ -143,7 +175,10 @@ await writeFile(join(root, 'test/out/layers-market-pan/diagnostics/vector-border
   schema: 'cadence-vector-border-evidence', completedAt: new Date().toISOString(), codeHashes,
   source: { clip, sha256: clipSha256, decoder: 'FFmpeg BGR8; OpenCV INTER_AREA320x180', pairs },
   meaning: 'Each cell compares raw local vector, phase pan and dominant group against exactly the same source pixels; all four bilinear B samples must lie strictly inside the observed image for every candidate. No reflected pixels, grain removal, temporal averaging or production changes. Patches may include multiple drawings; photometric preference is evidence, not pixel ownership. Positive dominantRelativeGain favors the dominant group. Sample selection includes every non-dominant cell, the leftmost16px and late hooded-character control box.',
-  checks: { equalObservationSupportPerComparison: true, noReflectedSamples: true, sourcePixelsUnchanged: true, rawGridsUnchanged: true },
+  checks: { equalObservationSupportPerComparison: true, noReflectedSamples: true, sourcePixelsUnchanged: true, rawGridsUnchanged: true,
+    protectedInteriorGroupsUnchanged: true, interiorCellsUnchanged: true, finiteCoverageAndConfidenceUnchanged: true,
+    earlyAndHeldAndMovingControlsUnchanged: true, earlyRightActorUnchanged: true, allSixFalseStripCellsCorrected: true,
+    correctionScoresIndependentlyVerified: true, deterministicRefinement: true },
   falseStripFixtures, thresholdExperiments,
   limitations: 'Diagnostic thresholds are not production acceptance rules. At25% relative and0.5code absolute improvement on both cell and radius12, a cell of the early right-side actor region also qualifies; its group has interior evidence. Late moving regions include background pixels and may favor the global hypothesis photometrically. Compare group geometry and observed drawing support before changing ownership.', results,
 }, null, 2) + '\n')

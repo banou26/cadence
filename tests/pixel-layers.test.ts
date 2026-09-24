@@ -157,3 +157,48 @@ test('the camera is the motion track with the most support over the shot, not th
   const pan = Array.from({ length: 7 }, (_, i) => [motion(-25 + i, 30)])
   assert.deepEqual(cameraTrack(pan).map(c => c?.dx), pan.map(p => p[0].dx))
 })
+
+test('unmixes the antialiased edge against the plate: alpha follows true coverage and recomposes the frame', async () => {
+  const { matteLayer } = await import('../src/pixel-matte.ts')
+  const w = 72, h = 56, data = new Float32Array(w * h * 3), plate = new Float32Array(w * h * 3), mask = new Uint8Array(w * h), coverage = new Float32Array(w * h)
+  const scenery = (x: number, y: number) => [60 + 30 * Math.sin(x / 5), 150 + 20 * Math.cos(y / 6), 90 + 25 * Math.sin((x + y) / 7)]
+  const cel = (x: number, y: number) => { const r = Math.hypot((x - 36) / 18, (y - 28) / 14); return r > 1 ? undefined : r > .86 ? [30, 25, 35] : [210, 180, 120] }
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const p = y * w + x, bg = scenery(x + .5, y + .5), sum = [0, 0, 0]
+    let inside = 0
+    for (let sy = 0; sy < 4; sy++) for (let sx = 0; sx < 4; sx++) {
+      const u = x + (sx + .5) / 4, v = y + (sy + .5) / 4, f = cel(u, v)
+      if (f) inside++
+      const c = f ?? scenery(u, v)
+      for (let k = 0; k < 3; k++) sum[k] += c[k] / 16
+    }
+    coverage[p] = inside / 16
+    for (let k = 0; k < 3; k++) { data[p * 3 + k] = sum[k]; plate[p * 3 + k] = bg[k] }
+    mask[p] = Number(Math.hypot((x + .5 - 36) / 19, (y + .5 - 28) / 15) <= 1)
+  }
+  const matte = matteLayer({ width: w, height: h, data }, mask, { data: plate, known: new Uint8Array(w * h).fill(1) })
+  let edge = 0, error = 0, worst = 0
+  for (let p = 0; p < w * h; p++) {
+    if (coverage[p] > 0 && coverage[p] < 1) { edge++; error += Math.abs(matte.alpha[p] - coverage[p]) }
+    let recomposed = 0
+    for (let k = 0; k < 3; k++) recomposed = Math.max(recomposed, Math.abs(matte.alpha[p] * matte.color[p * 3 + k] + (1 - matte.alpha[p]) * plate[p * 3 + k] - data[p * 3 + k]))
+    worst = Math.max(worst, recomposed)
+  }
+  assert(edge > 50, 'the fixture needs antialiased edge pixels')
+  assert(error / edge < .06, `mean alpha error ${(error / edge).toFixed(3)} on ${edge} edge pixels`)
+  assert(worst < .5, `recomposition over the plate differs by ${worst.toFixed(2)} codes`)
+})
+
+test('a hold pair with resampling residue on the layer does not split its drawing; a redraw does', async () => {
+  const { packMask } = await import('../src/pixel-layers.ts')
+  const w = 100, h = 80, size = w * h, square = new Uint8Array(size)
+  for (let y = 10; y < 70; y++) for (let x = 10; x < 90; x++) square[y * w + x] = 1
+  const inside = [...square.keys()].filter(p => square[p])
+  const pick = (fraction: number) => Uint32Array.from(inside.filter((_, i) => i % Math.round(1 / fraction) === 0))
+  const pair = (indices: Uint32Array) => ({ indices, flags: new Uint8Array(indices.length).fill(4) })
+  const evidence = { camera: { width: w, height: h, positions: Array.from({ length: 4 }, () => ({ dx: 0, dy: 0 })) }, atlas: { x: 0, y: 0, width: w, height: h },
+    dilation: 1, inkDilation: 1, pairs: [pair(pick(.03)), pair(pick(.4)), pair(new Uint32Array())] }
+  const silhouettes = { width: w, height: h, options: {}, frames: Array.from({ length: 4 }, () => ({ packed: packMask(square), area: inside.length, components: [] })) }
+  const frames = layerFrames(evidence, silhouettes)
+  assert.deepEqual(frames.layers[0].drawings.map(d => [d.first, d.last]), [[0, 1], [2, 3]])
+})

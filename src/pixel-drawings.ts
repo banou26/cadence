@@ -21,7 +21,8 @@ export const CHANGE = 4
 /** Sorted world-atlas indices of one pair's changes, grown to absorb integer placement. */
 export type PairEvidence = { indices: Uint32Array; flags: Uint8Array }
 
-export type DrawingEvidence = { camera: CameraPath; atlas: WorldAtlas; dilation: number; inkDilation: number; pairs: PairEvidence[] }
+/** `others`/`othersBackward`, when present, pack per pair the pixels only another rigid layer explains (frame p, then p + 1). */
+export type DrawingEvidence = { camera: CameraPath; atlas: WorldAtlas; dilation: number; inkDilation: number; pairs: PairEvidence[]; others?: Uint8Array[]; othersBackward?: Uint8Array[] }
 
 export function cameraPath(width: number, height: number, steps: Translation[]): CameraPath {
   const positions: Translation[] = [{ dx: 0, dy: 0 }]
@@ -185,5 +186,11 @@ export function drawingSilhouette(evidence: DrawingEvidence, frame: number, opti
   }
   const mask = new Uint8Array(width * height), l = labels.data32S
   for (let p = 0; p < mask.length; p++) mask[p] = Number(keep[l[p]] >= 0)
+  // A pixel another rigid layer explains on both sides of the frame belongs to that layer, not a drawing.
+  const forward = evidence.others?.[frame], backward = frame > 0 ? evidence.othersBackward?.[frame - 1] : undefined
+  if (forward || backward) for (let p = 0; p < mask.length; p++) {
+    const bit = 128 >> (p & 7), f = forward ? forward[p >> 3] & bit : 1, b = backward ? backward[p >> 3] & bit : 1
+    if (f && b) mask[p] = 0
+  }
   return { width, height, frame, mask, ink, components }
 }

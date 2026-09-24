@@ -1,4 +1,4 @@
-import { CV_32F, CV_8UC1, DIST_L2, Mat, distanceTransform, matFromArray } from '@banou/opencv-wasm'
+import { CC_STAT_AREA, CV_32F, CV_8UC1, DIST_L2, Mat, connectedComponentsWithStats, distanceTransform, matFromArray } from '@banou/opencv-wasm'
 import type { CameraPath } from './pixel-drawings.ts'
 import type { PixelFrame } from './pixel-frame.ts'
 import { packMask, unpackMask, type PixelFrameSource, type SceneSilhouettes, type StageProgress } from './pixel-layers.ts'
@@ -54,14 +54,20 @@ export function carveSilhouette(mask: Uint8Array, pixels: PixelFrame, plate: { d
 
 /** Carve every frame's silhouettes against a plate built from them; the plate should be rebuilt afterwards. */
 export async function refineSilhouettes(source: PixelFrameSource, camera: CameraPath, silhouettes: SceneSilhouettes, plate: LayerPlate,
-  options: CarveOptions & { progress?: StageProgress } = {}): Promise<SceneSilhouettes & { carved: number[] }> {
-  const { progress, ...carve } = options, minimumCount = carve.minimumCount ?? 3, size = source.width * source.height
+  options: CarveOptions & { minimumArea?: number; progress?: StageProgress } = {}): Promise<SceneSilhouettes & { carved: number[] }> {
+  const { progress, minimumArea: area, ...carve } = options, minimumCount = carve.minimumCount ?? 3, size = source.width * source.height
+  const minimumArea = area ?? silhouettes.options.minimumArea ?? 800
   const trusted: LayerPlate = { ...plate, count: plate.count.map(n => n >= minimumCount ? n : 0) }
   const frames: SceneSilhouettes['frames'] = [], carved: number[] = []
   for (let frame = 0; frame < silhouettes.frames.length; frame++) {
     await progress?.(frame, silhouettes.frames.length)
     const before = silhouettes.frames[frame], rendered = renderPlate(trusted, camera, frame)
     const result = carveSilhouette(unpackMask(before.packed, size), await source.frame(frame), rendered, carve)
+    // Carving can cut splinters off a silhouette; they go the way of any small component.
+    using solid = matFromArray(source.height, source.width, CV_8UC1, result.mask), labels = new Mat(), stats = new Mat(), centroids = new Mat()
+    const count = connectedComponentsWithStats(solid, labels, stats, centroids, 8), l = labels.data32S, keep = new Uint8Array(count)
+    for (let label = 1; label < count; label++) keep[label] = Number(stats.data32S[label * stats.cols + CC_STAT_AREA] >= minimumArea)
+    for (let p = 0; p < size; p++) if (result.mask[p] && !keep[l[p]]) result.mask[p] = 0
     const area = result.mask.reduce((sum, m) => sum + m, 0)
     frames.push({ packed: packMask(result.mask), area, components: before.components })
     carved.push(result.carved)

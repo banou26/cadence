@@ -6,6 +6,7 @@ import { pixelFrame, type PixelFrame } from '../src/pixel-frame.ts'
 import { buildLayerPlate, measureCameraPath, measureDrawingEvidence, sceneSilhouettes, unpackMask, type MeasuredCamera, type PixelFrameSource } from '../src/pixel-layers.ts'
 import { renderPlate } from '../src/pixel-plate.ts'
 import { refineSilhouettes } from '../src/pixel-refine.ts'
+import { layerFrames } from '../src/pixel-frames.ts'
 
 // Usage: node --import tsx tests/pixel-layers-variants.ts <shot> <camera-cache.json> '<evidence options json>' '<silhouette options json>' [report.json] [dump directory] ['<carve options json>']
 await initOpenCV()
@@ -43,9 +44,13 @@ for (let frame = 0; frame < frames.length; frame++) {
   }
   per.push({ frame, area: silhouettes.frames[frame].area, missed, matched, unknown })
 }
+const layered = layerFrames(evidence, silhouettes)
+const layers = layered.layers.map(layer => ({ id: layer.id, drawings: layer.drawings.map(d => [d.first, d.last, d.area]) }))
+for (const layer of layers.filter(l => l.drawings.length > 3)) console.log(`strength of layer ${layer.id}: ${layered.strength.map(s => (s[layer.id] * 100).toFixed(1)).join(' ')}`)
+for (const layer of layers) console.log(`layer ${layer.id}: ${layer.drawings.length} drawings ${layer.drawings.map(([a, b]) => a === b ? `${a}` : `${a}-${b}`).join(' ')}`)
 const total = (key: 'area' | 'missed' | 'matched' | 'unknown') => per.reduce((sum, f) => sum + f[key], 0)
 const report = { shot, evidence: JSON.parse(evidenceJson), silhouettes: JSON.parse(silhouetteJson), carve: carveJson ? JSON.parse(carveJson) : null, seconds: (performance.now() - started) / 1000,
-  totals: { area: total('area'), missed: total('missed'), matched: total('matched'), unknown: total('unknown') }, per }
+  totals: { area: total('area'), missed: total('missed'), matched: total('matched'), unknown: total('unknown') }, per, layers }
 console.log(JSON.stringify({ evidence: report.evidence, silhouettes: report.silhouettes, carve: report.carve, totals: report.totals, seconds: report.seconds.toFixed(0) }))
 for (const f of per.filter(f => f.frame % 16 === 8)) console.log(JSON.stringify(f))
 if (reportFile) await writeFile(reportFile, JSON.stringify(report))

@@ -1,5 +1,5 @@
 import {
-  BORDER_REPLICATE, CV_32F, CV_32FC1, CV_32FC3, CV_64FC1, INTER_CUBIC, MORPH_RECT, WARP_INVERSE_MAP,
+  BORDER_REPLICATE, CV_32F, CV_32FC1, CV_32FC3, CV_64FC1, CV_8UC1, INTER_CUBIC, MORPH_RECT, WARP_INVERSE_MAP,
   Mat, Sobel, blur, dilate, getStructuringElement, matFromArray, warpAffine,
 } from '@banou/opencv-wasm'
 import { checkPixelFrame, pixelLuma, type PixelFrame, type Translation } from './pixel-frame.ts'
@@ -12,6 +12,8 @@ export const INK_THERE = 4
 export const OBSERVED = 8
 /** Unchanged only under one of the other motions: the pixel belongs to another rigid layer. */
 export const OTHER_LAYER = 16
+/** Changed next to another rigid layer, within its relative motion: covered or revealed by it, not redrawn. */
+export const OCCLUDED = 32
 
 export type PairChangeOptions = {
   /** Half-pixel search that absorbs the source's own resampling of every edge. */
@@ -132,10 +134,22 @@ export function measurePairChange(a: PixelFrame, b: PixelFrame, d: Translation, 
     flags[p] = OBSERVED | (camera[p] > limit && best[p] <= limit ? OTHER_LAYER : 0); observed++
     raw[p] = Number(best[p] > limit)
   }
+  // Another rigid layer sweeping over this one covers and reveals a band as wide as their relative
+  // motion; those pixels have no counterpart under any motion but were not redrawn.
+  const reachOther = Math.ceil(Math.max(0, ...(options.otherMotions ?? []).map(m => Math.hypot(m.dx - d.dx, m.dy - d.dy)))) + 2
+  let occluded: Uint8Array | undefined
+  if (options.otherMotions?.length) {
+    const other = new Uint8Array(size)
+    for (let p = 0; p < size; p++) other[p] = flags[p] & OTHER_LAYER ? 255 : 0
+    using source = matFromArray(height, width, CV_8UC1, other), grown = new Mat(), kernel = getStructuringElement(MORPH_RECT, { width: reachOther * 2 + 1, height: reachOther * 2 + 1 })
+    dilate(source, grown, kernel)
+    occluded = grown.data.slice()
+  }
   let changed = 0
   for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
     const p = y * width + x
     if (!raw[p]) continue
+    if (occluded?.[p]) { flags[p] |= OCCLUDED; continue }
     let neighbors = 0
     for (let yy = Math.max(0, y - 1); yy <= Math.min(height - 1, y + 1); yy++) for (let xx = Math.max(0, x - 1); xx <= Math.min(width - 1, x + 1); xx++) neighbors += raw[yy * width + xx]
     if (neighbors < minimumNeighbors) continue

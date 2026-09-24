@@ -6,6 +6,8 @@ import { pixelFrame, type PixelFrame } from '../src/pixel-frame.ts'
 import { buildLayerPlate, measureCameraPath, measureDrawingEvidence, sceneSilhouettes, unpackMask, type PixelFrameSource } from '../src/pixel-layers.ts'
 import { renderPlate } from '../src/pixel-plate.ts'
 import { frameLayerLabels, layerFrames } from '../src/pixel-frames.ts'
+import { refineSilhouettes } from '../src/pixel-refine.ts'
+import { matteLayer } from '../src/pixel-matte.ts'
 import { writePreview } from '../src/io.ts'
 
 await initOpenCV()
@@ -34,10 +36,14 @@ const timing: Record<string, number> = { camera: clock() - started }
 started = clock()
 const evidence = await measureDrawingEvidence(source, camera, { progress: log('changes') })
 timing.changes = clock() - started; started = clock()
-const silhouettes = await sceneSilhouettes(evidence, { progress: log('silhouettes') })
+const raw = await sceneSilhouettes(evidence, { progress: log('silhouettes') })
 timing.silhouettes = clock() - started; started = clock()
-const plate = await buildLayerPlate(source, camera, silhouettes, { progress: log('plate'), evidence })
-timing.plate = clock() - started
+const draft = await buildLayerPlate(source, camera, raw, { progress: log('plate'), evidence })
+timing.plate = clock() - started; started = clock()
+const refined = await refineSilhouettes(source, camera, raw, draft, { progress: log('carve') })
+const silhouettes = refined
+const plate = await buildLayerPlate(source, camera, refined, { progress: log('plate again'), evidence })
+timing.refine = clock() - started
 
 started = clock()
 const layers = layerFrames(evidence, silhouettes)
@@ -49,13 +55,14 @@ for (const layer of layers.layers) {
   const sheet = new Uint8Array(columns * cell.width * rows * cell.height * 3).fill(24), sheetWidth = columns * cell.width
   for (const [i, drawing] of layer.drawings.entries()) {
     const pixels = await source.frame(drawing.first), map = frameLayerLabels(silhouettes, layers, drawing.first), offset = { x: -Math.round(camera.positions[drawing.first].dx) - evidence.atlas.x, y: -Math.round(camera.positions[drawing.first].dy) - evidence.atlas.y }
+    const own = Uint8Array.from(map, l => l === layer.id + 1 ? 1 : 0), cut = matteLayer(pixels, own, renderPlate(plate, camera, drawing.first))
     const [bx, by, bw, bh] = drawing.box, fx = bx - offset.x, fy = by - offset.y, scale = Math.min(1, (cell.width - 8) / bw, (cell.height - 20) / bh)
     const cx = (i % columns) * cell.width + 4, cy = Math.floor(i / columns) * cell.height + 16
     for (let y = 0; y < Math.floor(bh * scale); y++) for (let x = 0; x < Math.floor(bw * scale); x++) {
       const sx = fx + Math.floor(x / scale), sy = fy + Math.floor(y / scale), o = ((cy + y) * sheetWidth + cx + x) * 3
-      const inside = sx >= 0 && sy >= 0 && sx < width && sy < height && map[sy * width + sx] === layer.id + 1
+      const p = sy * width + sx, a = sx >= 0 && sy >= 0 && sx < width && sy < height ? cut.alpha[p] : 0
       const c = ((x >> 3) + (y >> 3)) % 2 ? 96 : 64
-      for (let k = 0; k < 3; k++) sheet[o + k] = inside ? pixels.data[(sy * width + sx) * 3 + k] : c
+      for (let k = 0; k < 3; k++) sheet[o + k] = a * cut.color[p * 3 + k] + (1 - a) * c
     }
     // Frame-range bar: one tick per frame of the hold.
     for (let x = 0; x < Math.min(cell.width - 8, (drawing.last - drawing.first + 1) * 8); x++) for (let y = cy - 10; y < cy - 5; y++) sheet.set([80, 220, 250], (y * sheetWidth + cx + x) * 3)
@@ -71,7 +78,7 @@ const put = (canvas: Uint8Array, px: number, py: number, x: number, y: number, b
 const checker = (x: number, y: number) => ((x >> 4) + (y >> 4)) % 2 ? 90 : 60
 for (let frame = 0; frame < source.count; frame++) {
   const pixels = await source.frame(frame), mask = unpackMask(silhouettes.frames[frame].packed, size), ink = drawingInk(evidence, frame)
-  const rendered = renderPlate(plate, camera, frame)
+  const rendered = renderPlate(plate, camera, frame), cut = matteLayer(pixels, mask, rendered)
   const residual = new Float32Array(size)
   let outside = 0, over12 = 0, over20 = 0, unknown = 0
   const values: number[] = []
@@ -87,7 +94,7 @@ for (let frame = 0; frame < source.count; frame++) {
     over12 += Number(residual[p] > 12); over20 += Number(residual[p] > 20)
   }
   values.sort((a, b) => a - b)
-  frames.push({ frame, silhouette: silhouettes.frames[frame].area, components: silhouettes.frames[frame].components.length, outside, unknown, medianResidual: values.length ? values[values.length >> 1] : null, over12, over20 })
+  frames.push({ frame, carved: refined.carved[frame], unmixed: cut.unmixed, silhouette: silhouettes.frames[frame].area, components: silhouettes.frames[frame].components.length, outside, unknown, medianResidual: values.length ? values[values.length >> 1] : null, over12, over20 })
   const canvas = new Uint8Array(size * 3)
   for (let y = 0; y < half.height; y++) for (let x = 0; x < half.width; x++) {
     const sx = x * 2, sy = y * 2, p = sy * width + sx, q = p * 3
@@ -96,7 +103,8 @@ for (let frame = 0; frame < source.count; frame++) {
     const edge = mask[p] && (!mask[p - 2] || !mask[p + 2] || !mask[p - width * 2] || !mask[p + width * 2])
     const inkColor: [number, number, number] | undefined = ink[p] & ARRIVE && ink[p] & LEAVE ? [255, 255, 255] : ink[p] & ARRIVE ? [80, 255, 80] : ink[p] & LEAVE ? [255, 80, 255] : undefined
     put(canvas, half.width, 0, x, y, edge ? [0, 220, 255] : inkColor ?? [v[0] * .4, v[1] * .4, v[2] * .4])
-    put(canvas, 0, half.height, x, y, mask[p] ? v : [checker(x, y), checker(x, y), checker(x, y)])
+    const a = cut.alpha[p], c = checker(x, y)
+    put(canvas, 0, half.height, x, y, [a * cut.color[q] + (1 - a) * c, a * cut.color[q + 1] + (1 - a) * c, a * cut.color[q + 2] + (1 - a) * c])
     const r = residual[p]
     put(canvas, half.width, half.height, x, y, !rendered.known[p] ? [checker(x, y) + 40, 40, checker(x, y) + 40]
       : mask[p] ? [rendered.data[q] * .5, rendered.data[q + 1] * .5, rendered.data[q + 2] * .5]

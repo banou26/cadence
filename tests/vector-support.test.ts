@@ -203,7 +203,7 @@ test('mixed edges complete even below 75 percent or tied at 50 percent of edge m
   }
 })
 
-test('frame-wide measured size wins an edge even against a larger edge vote count', () => {
+test('an existing 75 percent edge majority is retained despite a larger frame-wide rival', () => {
   const input = groups(['A...A...A..B', '...BBBBBB...', ...Array(5).fill('............')])
   for (const index of input.frames[0].observations[1].cells) input.frames[0].confidence[index] = 1
   input.frames[0].observations[1].strongCells = 0
@@ -211,8 +211,19 @@ test('frame-wide measured size wins an edge even against a larger edge vote coun
   assert.equal(input.frames[0].observations[0].cells.length, 3)
   assert.equal(input.frames[0].observations[1].cells.length, 7)
   for (let index = 0; index < 12; index++) {
-    assert.equal(frame.labels[index], [0, 4, 8].includes(index) ? 0 : 1)
+    assert.equal(frame.labels[index], index === 11 ? 1 : 0)
     assert.equal(frame.provenance[index], [0, 4, 8, 11].includes(index) ? 1 : 3)
+  }
+})
+
+test('frame-wide measured size resolves an edge blocked by competing sub-75-percent votes', () => {
+  const input = groups(['A....A.....B', '...BBBBBB...', ...Array(5).fill('............')])
+  const frame = check(input, { edgeReach: 1 })
+  assert.equal(input.frames[0].observations[0].cells.length, 2)
+  assert.equal(input.frames[0].observations[1].cells.length, 7)
+  for (let index = 0; index < 12; index++) {
+    assert.equal(frame.labels[index], [0, 5].includes(index) ? 0 : 1)
+    assert.equal(frame.provenance[index], [0, 5, 11].includes(index) ? 1 : 3)
   }
 })
 

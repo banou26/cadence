@@ -180,7 +180,7 @@ test('one measured edge owner fills that entire edge, including sparse and weak 
   }
 })
 
-test('exactly 75 percent of measured edge cells qualifies while unknowns do not dilute the vote', () => {
+test('the largest touching layer completes a mixed edge while measured minorities remain intact', () => {
   for (const mixed of [[], [0, 4, 8, 11]]) {
     const input = groups(['A...A...A..B', ...Array(5).fill('............')], mixed)
     const frame = check(input, { edgeReach: 1 })
@@ -194,12 +194,55 @@ test('exactly 75 percent of measured edge cells qualifies while unknowns do not 
   }
 })
 
-test('an edge below 75 percent or tied at 50 percent does not qualify', () => {
+test('mixed edges complete even below 75 percent or tied at 50 percent of edge measurements', () => {
   for (const edge of ['A...A......B', 'A..........B', 'A.A.A.A.A.BB']) {
     const input = groups([edge, ...Array(5).fill('.'.repeat(edge.length))]), frame = check(input, { edgeReach: 1 })
     for (let index = 0; index < edge.length; index++) {
-      assert.equal(frame.labels[index], input.frames[0].labels[index], 'An unqualified edge cannot claim its unknown cells')
+      assert.equal(frame.labels[index], input.frames[0].labels[index] < 0 ? 0 : input.frames[0].labels[index])
     }
+  }
+})
+
+test('frame-wide measured size wins an edge even against a larger edge vote count', () => {
+  const input = groups(['A...A...A..B', '...BBBBBB...', ...Array(5).fill('............')])
+  for (const index of input.frames[0].observations[1].cells) input.frames[0].confidence[index] = 1
+  input.frames[0].observations[1].strongCells = 0
+  const frame = check(input, { edgeReach: 1 })
+  assert.equal(input.frames[0].observations[0].cells.length, 3)
+  assert.equal(input.frames[0].observations[1].cells.length, 7)
+  for (let index = 0; index < 12; index++) {
+    assert.equal(frame.labels[index], [0, 4, 8].includes(index) ? 0 : 1)
+    assert.equal(frame.provenance[index], [0, 4, 8, 11].includes(index) ? 1 : 3)
+  }
+})
+
+test('an unrelated larger interior layer cannot claim an edge it never touches', () => {
+  const input = groups(['A....B...', '..CCCCCC.', '..CCCCCC.', ...Array(4).fill('.........')])
+  const frame = check(input, { edgeReach: 1 })
+  assert.equal(input.frames[0].observations[2].cells.length, 12)
+  assert.deepEqual([...frame.labels.slice(0, 9)], [0, 0, 0, 0, 0, 1, 0, 0, 0])
+})
+
+test('equal-size edge candidates use the lowest sparse ID regardless of observations or edge order', () => {
+  const input = groups(['Z....C...', ...Array(4).fill('.........')])
+  const expected = check(input, { edgeReach: 1 })
+  assert.deepEqual([...expected.labels.slice(0, 9)], [25, 2, 2, 2, 2, 2, 2, 2, 2])
+  input.frames[0].observations.reverse()
+  const reordered = check(input, { edgeReach: 1 })
+  assert.deepEqual(reordered.labels, expected.labels)
+  assert.deepEqual(reordered.provenance, expected.provenance)
+})
+
+test('corner winners use original measured size rather than earlier inferred edge area', () => {
+  const input = groups(['..A..', '.....', 'B....', '.....', 'B.A..', '.....', '..A..', '.....', '.....'])
+  const frame = check(input, { edgeReach: 1, fillHoles: false })
+  assert.equal(input.frames[0].observations[0].cells.length, 3)
+  assert.equal(input.frames[0].observations[1].cells.length, 2)
+  assert.equal(frame.labels[0], 0, 'The long left edge cannot enlarge B before its conflict with the top A edge')
+  assert.equal(frame.labels[5], 1)
+  assert(frame.labels.slice(0, 5).every(label => label === 0))
+  for (const index of [9, 14, 19, 24, 29, 34, 39, 44, 41, 42, 43]) {
+    assert.equal(frame.labels[index], -1, 'Inferred corners never qualify originally empty bottom or right edges')
   }
 })
 
@@ -210,23 +253,23 @@ test('a unanimous edge overrides weaker inward-ray proposals from a different in
   assert(frame.labels.slice(13, 23).every(label => label === 1), 'The conflicting interior measurements remain intact')
 })
 
-test('mixed and completely unmeasured edges do not acquire a unanimous owner', () => {
+test('mixed edges choose an existing owner while completely unmeasured edges need independent fallback support', () => {
   const mixed = check(groups(['A...B', ...Array(4).fill('.....')]), { edgeReach: 1 })
-  assert.deepEqual([...mixed.labels.slice(1, 4)], [-1, -1, -1])
+  assert.deepEqual([...mixed.labels.slice(1, 4)], [0, 0, 0])
   const empty = check(groups(['.....', '.....', '..A..', '.....', '.....']), { edgeReach: 1 })
   assert.equal(empty.counts.border, 0); assert.equal(empty.counts.holes, 0)
 })
 
-test('opposing unanimous edges leave conflicting corners unknown without order-dependent hole closure', () => {
+test('competing edge owners resolve corners deterministically before filling the enclosed interior', () => {
   const input = groups(['..A..', '.....', 'B...C', '.....', '..D..'])
   const frame = check(input, { edgeReach: 1 })
-  for (const corner of [0, 4, 20, 24]) {
-    assert.equal(frame.labels[corner], -1); assert.equal(frame.provenance[corner], 0)
+  for (const [corner, owner] of [[0, 0], [4, 0], [20, 1], [24, 2]]) {
+    assert.equal(frame.labels[corner], owner); assert.equal(frame.provenance[corner], 3)
   }
-  assert.deepEqual([...frame.labels.slice(0, 5)], [-1, 0, 0, 0, -1])
-  assert.deepEqual([...frame.labels.slice(20, 25)], [-1, 3, 3, 3, -1])
-  assert.equal(frame.counts.border, 8); assert.equal(frame.counts.holes, 0)
-  assert.equal(frame.labels[12], -1, 'An eight-connected diagonal escape through a conflicting corner prevents hole filling')
+  assert.deepEqual([...frame.labels.slice(0, 5)], [0, 0, 0, 0, 0])
+  assert.deepEqual([...frame.labels.slice(20, 25)], [1, 3, 3, 3, 2])
+  assert.equal(frame.counts.border, 12); assert.equal(frame.counts.holes, 9)
+  assert.equal(frame.labels[12], 0, 'The now enclosed mixed hole uses the same frozen-size tie rule')
 })
 
 test('hole filling runs after edge completion while preserving separate inference provenance', () => {

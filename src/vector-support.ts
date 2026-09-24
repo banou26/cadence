@@ -69,6 +69,7 @@ function completeFrame(frame: FrameVectorGroups['frames'][number], columns: numb
   const observations = frame.observations.map(group => ({ id: group.id, holeCells: [] as number[], borderCells: [] as number[] }))
   const byId = new Map(observations.map(group => [group.id, group]))
   const measuredSizes = new Map(frame.observations.map(group => [group.id, group.cells.length]))
+  const largestMeasured = (ids: Iterable<number>) => [...ids].sort((a, b) => measuredSizes.get(b)! - measuredSizes.get(a)! || a - b)[0]
   const counts = { measured: raw.filter(label => label >= 0).length, holes: 0, border: 0, unknown: 0 }
   if (options.fillEdges && options.edgeReach > 0) {
     const edgeProposals = new Int32Array(raw.length).fill(-1)
@@ -79,23 +80,21 @@ function completeFrame(frame: FrameVectorGroups['frames'][number], columns: numb
       const at = (line: number, step: number) => edge === 0 ? line * columns + step
         : edge === 1 ? line * columns + columns - step - 1 : edge === 2 ? step * columns + line
           : (rows - step - 1) * columns + line
-      // Only original measured cells touching this edge vote for its owner.
+      // Only groups with original measured cells touching this edge compete.
       // New corner fills must not establish ownership of an adjacent empty edge.
-      const touching = new Map<number, number>()
-      let measured = 0
+      const touching = new Set<number>()
       for (let line = 0; line < lineCount; line++) {
         const owner = raw[at(line, 0)]
         if (owner < 0) continue
-        touching.set(owner, (touching.get(owner) ?? 0) + 1); measured++
+        touching.add(owner)
       }
-      const edgeWinner = [...touching].find(([, count]) => count * 4 >= measured * 3)
-      if (edgeWinner) {
-        const owner = edgeWinner[0]
+      if (touching.size) {
+        const owner = largestMeasured(touching)
         for (let line = 0; line < lineCount; line++) {
           const index = at(line, 0)
           if (raw[index] >= 0) continue
           if (edgeProposals[index] === -1) edgeProposals[index] = owner
-          else if (edgeProposals[index] !== owner) edgeProposals[index] = -2
+          else edgeProposals[index] = largestMeasured([edgeProposals[index], owner])
         }
       }
       const rays: { line: number; step: number; owner: number }[] = [], votes = new Map<number, number>(), coherent = new Map<number, number>()
@@ -141,8 +140,8 @@ function completeFrame(frame: FrameVectorGroups['frames'][number], columns: numb
         else if (proposals[index] !== pocket.owner) proposals[index] = -2
       }
     }
-    // Explicit edge ownership outranks bounded inward fallback. Conflicting
-    // corners remain unknown; neither kind of fill supplies new edge votes.
+    // Explicit edge ownership outranks bounded inward fallback. Competing
+    // corners use the same frozen size ranking; fills never supply edge anchors.
     for (let index = 0; index < raw.length; index++) {
       const owner = edgeProposals[index] !== -1 ? edgeProposals[index] : proposals[index]
       if (owner >= 0 && raw[index] < 0) {
@@ -160,7 +159,7 @@ function completeFrame(frame: FrameVectorGroups['frames'][number], columns: numb
         if (edges || !boundary.size) continue
         // Only touching groups compete. Freeze their measured sizes so earlier
         // inferred fills cannot enlarge a group and change later ownership.
-        const owner = [...boundary].sort((a, b) => measuredSizes.get(b)! - measuredSizes.get(a)! || a - b)[0]
+        const owner = largestMeasured(boundary)
         for (const index of cells) { labels[index] = owner; provenance[index] = 2; byId.get(owner)!.holeCells.push(index) }
         added += cells.length
       }

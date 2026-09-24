@@ -42,7 +42,7 @@ const loadEvidence = async (directory: string) => {
   }
   return { camera, atlas: scene.atlas, dilation: 1, inkDilation: 0, pairs, summaries: [], options: {}, others: [], othersBackward: [] }
 }
-const evidence = process.env.REUSE_EVIDENCE ? await loadEvidence(process.env.REUSE_EVIDENCE) : await annotateScenery(source, await measureDrawingEvidence(source, camera, JSON.parse(evidenceJson)))
+const evidence = process.env.REUSE_EVIDENCE ? await loadEvidence(process.env.REUSE_EVIDENCE) : await annotateScenery(source, await measureDrawingEvidence(source, camera, { ...JSON.parse(evidenceJson), rigid }))
 const first = await sceneSilhouettes(evidence, JSON.parse(silhouetteJson))
 const { width, height } = source, size = width * height
 const masks = (from: typeof first) => (frame: number) => unpackMask(from.frames[frame].packed, size)

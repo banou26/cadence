@@ -2,8 +2,9 @@ import { OTHER_LAYER, measurePairChange, type PairChange, type PairChangeOptions
 import { candidateMotions, coarseTranslation, refineTranslation, type CandidateMotion, type TranslationFit } from './pixel-camera.ts'
 import { AFTER_SCENERY, BEFORE_SCENERY, VALUED, cameraPath, drawingSilhouette, frameOffset, pairEvidence, worldAtlas, type CameraPath, type DrawingEvidence, type SilhouetteOptions } from './pixel-drawings.ts'
 import { pixelLuma, type PixelFrame, type Translation } from './pixel-frame.ts'
-import { BORDER_REPLICATE, CV_32FC1, CV_64FC1, INTER_CUBIC, Mat, WARP_INVERSE_MAP, matFromArray, warpAffine } from '@banou/opencv-wasm'
-import { addPlateSamples, finishPlate, plateReference, plateStatistics, type LayerPlate } from './pixel-plate.ts'
+import { BORDER_REPLICATE, CV_32FC1, CV_64FC1, CV_8UC1, INTER_CUBIC, MORPH_RECT, Mat, WARP_INVERSE_MAP, dilate, getStructuringElement, matFromArray, warpAffine } from '@banou/opencv-wasm'
+import { renderCover, type RigidLayer } from './pixel-rigid.ts'
+import { addPlateSamples, finishPlate, measureDrift, plateReference, plateStatistics, renderPlate, type LayerPlate, type PlateDrift } from './pixel-plate.ts'
 import type { Box } from './types.ts'
 
 /** Frames of one shot, decoded on demand at full resolution. */
@@ -157,6 +158,28 @@ export async function measureCameraPath(source: PixelFrameSource,
 
 export type PairSummary = { forward: number; backward: number; noise: number; evidence: number }
 
+/** Pixels within `width` of a boundary of any rigid layer's cover at the frame. */
+function rigidRim(layers: RigidLayer[], frame: number, width: number): Uint8Array {
+  const first = renderCover(layers[0], frame), { width: w, height: h } = layers[0].path, edge = new Uint8Array(w * h)
+  const covers = [first, ...layers.slice(1).map(layer => renderCover(layer, frame))]
+  for (const cover of covers) for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const p = y * w + x
+    if (cover[p] && ((x > 0 && !cover[p - 1]) || (x < w - 1 && !cover[p + 1]) || (y > 0 && !cover[p - w]) || (y < h - 1 && !cover[p + w]))) edge[p] = 255
+  }
+  using source = matFromArray(h, w, CV_8UC1, edge), grown = new Mat(), kernel = getStructuringElement(MORPH_RECT, { width: 2 * width + 1, height: 2 * width + 1 })
+  dilate(source, grown, kernel)
+  return grown.data.map(v => v ? 1 : 0)
+}
+const shiftMask = (mask: Uint8Array, dx: number, dy: number, width: number, height: number) => {
+  const out = new Uint8Array(mask.length)
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+    const sx = x - dx, sy = y - dy
+    if (sx >= 0 && sy >= 0 && sx < width && sy < height) out[y * width + x] = mask[sy * width + sx]
+  }
+  return out
+}
+const unite = (a: Uint8Array, b: Uint8Array) => a.map((v, p) => v | b[p])
+
 /**
  * `others[p]` packs, per pixel of frame p, whether only a non-camera motion explains it against frame
  * p + 1; `othersBackward[p]` the same for frame p + 1 against frame p. Those pixels belong to another
@@ -167,9 +190,10 @@ export type MeasuredEvidence = DrawingEvidence & { summaries: PairSummary[]; opt
 const otherLayer = (change: PairChange) => packMask(change.flags.map(f => f & OTHER_LAYER ? 1 : 0))
 
 export async function measureDrawingEvidence(source: PixelFrameSource, camera: CameraPath & { motions?: CandidateMotion[][] },
-  options: PairChangeOptions & { dilation?: number; inkDilation?: number; progress?: StageProgress } = {}): Promise<MeasuredEvidence> {
+  options: PairChangeOptions & { dilation?: number; inkDilation?: number; progress?: StageProgress; rigid?: RigidLayer[]; rimWidth?: number } = {}): Promise<MeasuredEvidence> {
   const atlas = worldAtlas(camera), dilation = options.dilation ?? 1, inkDilation = options.inkDilation ?? 0
-  const { progress, dilation: _, inkDilation: __, ...changeOptions } = options
+  const { progress, dilation: _, inkDilation: __, rigid, rimWidth, ...changeOptions } = options
+  const rims = rigid?.length ? (frame: number) => rigidRim(rigid, frame, rimWidth ?? 2) : undefined
   const pairs: DrawingEvidence['pairs'] = [], summaries: PairSummary[] = [], others: Uint8Array[] = [], othersBackward: Uint8Array[] = []
   let previous = await source.frame(0)
   for (let pair = 0; pair < source.count - 1; pair++) {
@@ -177,8 +201,12 @@ export async function measureDrawingEvidence(source: PixelFrameSource, camera: C
     const next = await source.frame(pair + 1), step = camera.positions[pair + 1], base = camera.positions[pair]
     const d = { dx: step.dx - base.dx, dy: step.dy - base.dy }
     const layers = camera.motions?.[pair]?.slice(1) ?? []
-    const forward = measurePairChange(previous, next, d, { ...changeOptions, otherMotions: layers })
-    const backward = measurePairChange(next, previous, { dx: -d.dx, dy: -d.dy }, { ...changeOptions, otherMotions: layers.map(m => ({ dx: -m.dx, dy: -m.dy })) })
+    // Each test's rim is its own frame's, plus the other frame's brought onto its grid.
+    const rimA = rims?.(pair), rimB = rims?.(pair + 1), sx = Math.round(d.dx), sy = Math.round(d.dy)
+    const rimForward = rimA && rimB && unite(rimA, shiftMask(rimB, -sx, -sy, source.width, source.height))
+    const rimBackward = rimA && rimB && unite(rimB, shiftMask(rimA, sx, sy, source.width, source.height))
+    const forward = measurePairChange(previous, next, d, { ...changeOptions, otherMotions: layers, ...(rimForward ? { rim: rimForward } : {}) })
+    const backward = measurePairChange(next, previous, { dx: -d.dx, dy: -d.dy }, { ...changeOptions, otherMotions: layers.map(m => ({ dx: -m.dx, dy: -m.dy })), ...(rimBackward ? { rim: rimBackward } : {}) })
     const evidence = pairEvidence(camera, atlas, pair, forward, backward, dilation, inkDilation)
     pairs.push(evidence)
     others.push(otherLayer(forward)); othersBackward.push(otherLayer(backward))
@@ -263,11 +291,11 @@ export async function sceneSilhouettes(evidence: DrawingEvidence, options: Silho
 
 /**
  * Two passes: a plain mean outside the drawings and other rigid layers, then a mean of the samples near
- * it. `covers` gives, per frame, the pixels each rigid layer paints or leaves undecided (`renderCover` with
+ * it. Then, unless `drift` is 0, each frame's drift on cells of that many pixels (see `PlateDrift`). `covers` gives, per frame, the pixels each rigid layer paints or leaves undecided (`renderCover` with
  * `undecided`), which show no camera scenery the plate can trust.
  */
 export async function buildLayerPlate(source: PixelFrameSource, camera: CameraPath, silhouettes: SceneSilhouettes,
-  options: { margin?: number; floor?: number; progress?: StageProgress; evidence?: Pick<MeasuredEvidence, 'others' | 'othersBackward'>; covers?: (frame: number) => Uint8Array[] } = {}): Promise<LayerPlate> {
+  options: { margin?: number; floor?: number; progress?: StageProgress; evidence?: Pick<MeasuredEvidence, 'others' | 'othersBackward'>; covers?: (frame: number) => Uint8Array[]; drift?: number } = {}): Promise<LayerPlate> {
   const atlas = worldAtlas(camera), margin = options.margin ?? 3, size = source.width * source.height
   const exclude = (frame: number) => {
     const mask = unpackMask(silhouettes.frames[frame].packed, size), ev = options.evidence
@@ -282,13 +310,22 @@ export async function buildLayerPlate(source: PixelFrameSource, camera: CameraPa
   }
   const first = plateStatistics(atlas)
   for (let frame = 0; frame < source.count; frame++) {
-    await options.progress?.(frame, source.count * 2)
+    await options.progress?.(frame, source.count * 3)
     addPlateSamples(first, camera, frame, await source.frame(frame), exclude(frame), margin)
   }
   const reference = plateReference(first, options.floor ?? 4), trimmed = plateStatistics(atlas)
   for (let frame = 0; frame < source.count; frame++) {
-    await options.progress?.(source.count + frame, source.count * 2)
+    await options.progress?.(source.count + frame, source.count * 3)
     addPlateSamples(trimmed, camera, frame, await source.frame(frame), exclude(frame), margin, reference)
   }
-  return finishPlate(trimmed)
+  const plate = finishPlate(trimmed), cell = options.drift ?? 64
+  if (!cell) return plate
+  // What the held paint cannot explain but a smooth field can: the shot's lighting changing.
+  const drift: PlateDrift = { cell, columns: 0, rows: 0, frames: [] }
+  for (let frame = 0; frame < source.count; frame++) {
+    await options.progress?.(source.count * 2 + frame, source.count * 3)
+    const measured = measureDrift(renderPlate(plate, camera, frame), await source.frame(frame), exclude(frame), cell)
+    drift.columns = measured.columns; drift.rows = measured.rows; drift.frames.push(measured.grid)
+  }
+  return { ...plate, drift }
 }

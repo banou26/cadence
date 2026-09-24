@@ -31,6 +31,12 @@ export type PairChangeOptions = {
   minimumNeighbors?: number
   /** Other rigid layers of the pair, such as a sliding background; a pixel any of them explains is unchanged. */
   otherMotions?: Translation[]
+  /**
+   * Pixels of A on the antialiased rim of another rigid layer in either frame, where both layers mix. A
+   * change there is occlusion. Without it the rim is guessed as two pixels around every pixel only
+   * another motion explains, which also swallows the outline of a drawing standing in front of that layer.
+   */
+  rim?: Uint8Array
 }
 
 /**
@@ -228,11 +234,12 @@ export function measurePairChange(a: PixelFrame, b: PixelFrame, d: Translation, 
       }
     }
     // The antialiased rim of a sliding layer mixes both layers, so neither explains it: two pixels around
-    // covered pixels and the other layer's own count as occlusion too.
-    for (let p = 0; p < size; p++) if (flags[p] & OTHER_LAYER) occluded[p] = 255
+    // covered pixels and, unless the rim is known, the other layer's own count as occlusion too.
+    if (!options.rim) for (let p = 0; p < size; p++) if (flags[p] & OTHER_LAYER) occluded[p] = 255
     using source = matFromArray(height, width, CV_8UC1, occluded), grown = new Mat(), kernel = getStructuringElement(MORPH_RECT, { width: 5, height: 5 })
     dilate(source, grown, kernel)
     occluded = grown.data.slice()
+    if (options.rim) for (let p = 0; p < size; p++) if (options.rim[p]) occluded[p] = 255
   }
   // A line that boiled is the same structure within two pixels: a 5x5 luma patch of A found in B at a
   // small offset. Flat patches match anything, so they never count as boiled.

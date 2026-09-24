@@ -3,7 +3,7 @@ import { before, test } from 'node:test'
 import { initOpenCV } from '@banou/opencv-wasm'
 import type { TranslationFit } from '../src/pixel-camera.ts'
 import type { PixelFrame } from '../src/pixel-frame.ts'
-import { buildLayerPlate, packMask, type MeasuredCamera, type PixelFrameSource, type SceneSilhouettes } from '../src/pixel-layers.ts'
+import { buildLayerPlate, measureDrawingEvidence, packMask, sceneSilhouettes, unpackMask, type MeasuredCamera, type PixelFrameSource, type SceneSilhouettes } from '../src/pixel-layers.ts'
 import { buildRigidPlate, measureRigidCover, refineRigidCover, renderCover, renderScene, rigidPaths, type RigidLayer } from '../src/pixel-rigid.ts'
 
 before(async () => { await initOpenCV() })
@@ -151,4 +151,32 @@ test('the scene of camera plate and rigid layer reproduces the frames outside th
   }
   assert.ok(checked > 3 * W * H * .6, `checked ${checked}`)
   assert.ok(wrong / checked < .02, `wrong ${(wrong / checked).toFixed(4)}`)
+})
+
+test('a redrawn cel in front of the sliding forest is the only drawing: forest edges crossing scenery are not ink', async () => {
+  // The cel from the other tests, redrawn every three frames with its fill a little different each time.
+  const redrawn = frames.map((frame, t) => {
+    const data = frame.data.slice(), shift = Math.floor(t / 3) * 3
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const was = inCel(x + .5, y + .5), now = Math.hypot((x + .5 - 170 - shift) / 42, (y + .5 - 150) / 36)
+      if (!was && now > 1) continue
+      const p = (y * W + x) * 3, c = now > 1 ? forest(x + .5 + SLIDE * t, y + .5) ?? scenery(x + .5, y + .5, t) : now > .94 ? [25, 22, 30] : [200, 150, 90]
+      for (let k = 0; k < 3; k++) data[p + k] = c[k]
+    }
+    return { ...frame, data }
+  })
+  const shot: PixelFrameSource = { ...source, frame: async index => redrawn[index] }
+  const [found] = rigidPaths(camera), layer = await measureRigidCover(shot, camera, found)
+  const evidence = await measureDrawingEvidence(shot, camera, { rigid: [layer] })
+  const silhouettes = await sceneSilhouettes(evidence, { minimumArea: 200 })
+  let outside = 0, inside = 0, covered = 0
+  for (const t of [4, 13, 22]) {
+    const mask = unpackMask(silhouettes.frames[t].packed, W * H), shift = Math.floor(t / 3) * 3
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const r = Math.hypot((x + .5 - 170 - shift) / 42, (y + .5 - 150) / 36)
+      if (r < .9) { inside++; covered += mask[y * W + x] } else if (r > 1.2) outside += mask[y * W + x]
+    }
+  }
+  assert.ok(covered / inside > .97, `cel covered ${(covered / inside).toFixed(4)}`)
+  assert.ok(outside < 3 * W * H * .01, `silhouette outside the cel ${outside}`)
 })

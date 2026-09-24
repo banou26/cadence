@@ -9,12 +9,52 @@ import { analysisFrame, discoverFrames, readFrameSnapshot } from '../src/io.ts'
 import { estimateVectorCandidates, poolVectorCandidates } from '../src/vector-candidates.ts'
 import { groupFrameVectors } from '../src/vector-frame-groups.ts'
 import { refineVectorBorders } from '../src/vector-border.ts'
+import type { VectorBorderScore } from '../src/vector-border.ts'
 import type { AnalysisFrame } from '../src/types.ts'
 import type { RegionalSupportSequence } from '../src/regions.ts'
 
 assert.equal(process.argv.length, 2)
 const root = fileURLToPath(new URL('../', import.meta.url)), directory = join(root, 'test/out/layers-market-pan/diagnostics')
 const hash = (value: string | Uint8Array) => createHash('sha256').update(value).digest('hex')
+type EvidenceFrame = Omit<AnalysisFrame, 'data'> & { data: Uint8Array | Float32Array }
+function filtered(frame: AnalysisFrame): EvidenceFrame {
+  const weights = [1, 4, 6, 4, 1], data = new Float32Array(frame.data.length)
+  for (let y = 2; y < frame.height - 2; y++) for (let x = 2; x < frame.width - 2; x++) for (let c = 0; c < 3; c++) {
+    let sum = 0
+    for (let j = -2; j <= 2; j++) for (let i = -2; i <= 2; i++) sum += frame.data[((y + j) * frame.width + x + i) * 3 + c] * weights[i + 2] * weights[j + 2]
+    data[(y * frame.width + x) * 3 + c] = sum / 256
+  }
+  return { ...frame, data }
+}
+function checkScore(a: EvidenceFrame, b: EvidenceFrame, box: { x: number; y: number; width: number; height: number },
+  original: { dx: number; dy: number }, reference: { dx: number; dy: number }, margin: number, measured: VectorBorderScore) {
+  const velocities = [original, reference], errors = velocities.map(() => ({ absolute: 0, square: 0 }))
+  let pixels = 0, candidateVisible = 0
+  for (let y = Math.max(margin, box.y); y < Math.min(a.height - margin, box.y + box.height); y++) {
+    for (let x = Math.max(margin, box.x); x < Math.min(a.width - margin, box.x + box.width); x++) {
+      const supported = velocities.map(v => x + v.dx >= margin && x + v.dx <= b.width - 1 - margin && y + v.dy >= margin && y + v.dy <= b.height - 1 - margin)
+      if (supported[0]) candidateVisible++
+      if (!supported.every(Boolean)) continue
+      pixels++
+      for (const [index, v] of velocities.entries()) {
+        const qx = x + v.dx, qy = y + v.dy, x0 = Math.floor(qx), y0 = Math.floor(qy), fx = qx - x0, fy = qy - y0
+        for (let c = 0; c < 3; c++) {
+          const sample = (px: number, py: number) => b.data[(py * b.width + px) * 3 + c]
+          const x1 = Math.min(b.width - 1, x0 + 1), y1 = Math.min(b.height - 1, y0 + 1)
+          const value = (sample(x0, y0) * (1 - fx) + sample(x1, y0) * fx) * (1 - fy)
+            + (sample(x0, y1) * (1 - fx) + sample(x1, y1) * fx) * fy
+          const error = a.data[(y * a.width + x) * 3 + c] - value
+          errors[index].absolute += Math.abs(error); errors[index].square += error * error
+        }
+      }
+    }
+  }
+  assert.equal(pixels, measured.compared); assert.equal(candidateVisible, measured.candidateVisible)
+  for (const [index, model] of [measured.candidate, measured.reference].entries()) {
+    assert(Math.abs(errors[index].absolute / (pixels * 3 || 1) - model.mae) < 1e-8)
+    assert(Math.abs(errors[index].square / (pixels * 3 || 1) - model.mse) < 1e-8)
+  }
+}
 const codeFiles = ['tests/vector-border-scenes.ts', 'src/vector-border.ts', 'src/vector-candidates.ts', 'src/vector-frame-groups.ts',
   'src/vector-proximity.ts', 'src/vector-modes.ts', 'src/flow.ts', 'src/io.ts', 'src/regional-types.ts', 'package-lock.json']
 const codeHashes = []
@@ -50,7 +90,20 @@ for (const name of names) {
         && Math.max(c.x + c.width, c.x + c.width + c.dx!) <= width - 16
         && Math.max(c.y + c.height, c.y + c.height + c.dy!) <= height - 16
     }
-    const protectedCells = new Set(coarse.observations.filter(group => group.cells.some(index => grid.cells[index].coherent && interior(index))).flatMap(group => group.cells))
+    const protectedCells = new Set<number>(), remaining = new Set(coarse.observations.flatMap(group => group.cells))
+    while (remaining.size) {
+      const first = remaining.values().next().value!, cells = [first]
+      remaining.delete(first)
+      for (let cursor = 0; cursor < cells.length; cursor++) {
+        const cell = cells[cursor], x = cell % grid.columns, y = Math.floor(cell / grid.columns)
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+          if (x + dx < 0 || x + dx >= grid.columns || y + dy < 0 || y + dy >= grid.rows) continue
+          const next = (y + dy) * grid.columns + x + dx
+          if (coarse.labels[next] === coarse.labels[first] && remaining.delete(next)) cells.push(next)
+        }
+      }
+      if (cells.some(index => grid.cells[index].coherent && interior(index))) for (const cell of cells) protectedCells.add(cell)
+    }
     const refined = refineVectorBorders(a, b, grid), corrections = new Map(refined.corrections.map(correction => [correction.cell, correction]))
     assert.equal(corrections.size, refined.corrections.length)
     assert.deepEqual(refineVectorBorders(a, b, grid), refined)
@@ -75,6 +128,7 @@ for (const name of names) {
         before: cells.map(cell => ({ cell, ...grid.cells[cell], interior: interior(cell) })), after }]
     })
     assert.equal(partitionChanges.length, 0, `Approved unchanged-cell partition changed in ${name} pair${frame}`)
+    let descriptorFrames: EvidenceFrame[] | undefined
     let measured = 0
     for (const [cell, old] of grid.cells.entries()) {
       const replacement = refined.grid.cells[cell], correction = corrections.get(cell)
@@ -97,6 +151,24 @@ for (const name of names) {
         assert(score.candidate.mae - score.reference.mae >= .5)
         assert(score.reference.mae <= score.candidate.mae * .5 && score.reference.mse <= score.candidate.mse * .5)
       }
+      const receipts = [{ measurements: [correction.footprint, correction.context], margin: correction.filterRadius ?? 0 }]
+      if (correction.filterRadius) {
+        assert.equal(correction.filterRadius, 2); assert(correction.rawFootprint && correction.rawContext)
+        assert.equal(correction.rawFootprint.compared, correction.rawFootprint.candidateVisible)
+        assert(correction.rawFootprint.reference.mae > 4)
+        for (const [score, minimum, maximum] of [[correction.rawFootprint, 8, Infinity], [correction.rawContext, 32, 8]] as const) {
+          assert(score.compared >= minimum && score.reference.mae <= maximum && score.candidate.mae - score.reference.mae >= .5)
+          assert(score.reference.mae <= score.candidate.mae * .5 && score.reference.mse <= score.candidate.mse * .5)
+        }
+        receipts.push({ measurements: [correction.rawFootprint, correction.rawContext], margin: 0 })
+        descriptorFrames ??= [filtered(a), filtered(b)]
+      } else { assert.equal(correction.rawFootprint, undefined); assert.equal(correction.rawContext, undefined) }
+      const boxes = [{ x: old.x, y: old.y, width: old.width, height: old.height },
+        { x: Math.floor(old.x + old.width / 2 - 12), y: Math.floor(old.y + old.height / 2 - 12), width: 24, height: 24 }]
+      for (const receipt of receipts) for (const [index, measurement] of receipt.measurements.entries()) {
+        const [sampleA, sampleB] = receipt.margin ? descriptorFrames! : [a, b]
+        checkScore(sampleA, sampleB, boxes[index], correction.original, correction.replacement, receipt.margin, measurement)
+      }
     }
     assert.equal(hash(JSON.stringify(grid)), rawSha256); assert.equal(hash(new Uint8Array(flow.vectors.buffer)), flowHash); assert.equal(hash(flow.valid), validHash)
     assert.equal(hash(a.data), sources[frame].analysisSha256); assert.equal(hash(b.data), sources[frame + 1].analysisSha256)
@@ -113,8 +185,9 @@ for (const name of names) {
   const previous = prior.scenes.find(scene => scene.scene === name)!
   assert(previous); assert.equal(previous.sourceFingerprint, sourceFingerprint); assert.equal(previous.rawSha256, rawSha256)
   const correctedCells = perFrame.reduce((sum, frame) => sum + frame.corrections.length, 0)
+  const descriptorCorrectedCells = perFrame.reduce((sum, frame) => sum + frame.corrections.filter(correction => correction.filterRadius).length, 0)
   const measured = perFrame.reduce((sum, frame) => sum + frame.measured, 0)
-  scenes.push({ scene: name, width, height, frameCount: frames.length, measured, correctedCells,
+  scenes.push({ scene: name, width, height, frameCount: frames.length, measured, correctedCells, descriptorCorrectedCells,
     correctedPairs: perFrame.filter(frame => frame.corrections.length).length,
     partitionChangedPairs: perFrame.filter(frame => frame.partitionChanges.length).length,
     protectedPartitionChangedPairs: perFrame.filter(frame => frame.partitionChanges.some(change => change.containsDominant || change.coherentInteriorWitnesses > 0)).map(frame => frame.frame),
@@ -123,7 +196,7 @@ for (const name of names) {
   console.log(`${name}: ${correctedCells}/${measured} candidates corrected; all coverage and protected interior-group vectors unchanged`)
 }
 const market = scenes.find(scene => scene.scene === 'market-pan')!
-for (const [frame, cells] of [[16, [400, 440, 480]], [17, [560]], [19, [800, 801]]] as const) {
+for (const [frame, cells] of [[16, [400, 440, 480]], [17, [560]], [19, [800, 801]], [40, [280]], [46, [760, 800]], [52, [760]]] as const) {
   const corrections = market.perFrame[frame].corrections.map(correction => correction.cell)
   assert(cells.every(cell => corrections.includes(cell)), 'Diagnosed native false strips must actually be corrected')
 }
@@ -132,9 +205,10 @@ for (const entry of codeHashes) assert.equal(hash(await readFile(join(root, entr
 await writeFile(join(directory, 'vector-border-scenes.json'), JSON.stringify({
   schema: 'cadence-vector-border-scenes', completedAt: new Date().toISOString(), codeHashes, referenceSha256: hash(referenceBytes),
   elapsedMilliseconds: performance.now() - started, settings: { analysisWidth: 320, cellSize: 8, workers: 1 },
-  meaning: 'A derived vector grid corrects explicitly reported border candidates only. Original vectors, frames, measurement coverage, confidence, every unreported vector and every coherent-interior-supported coarse mode vector remain unchanged. Accepted correction batches must preserve the entire uncorrected-cell partition in both coarse and approved grouping, modulo non-dominant ID renumbering. Dominant0 support retains its ID and only explicitly corrected cells may join it. Unsafe regrouping must cause the implementation to abstain. This audit does not assert semantic ownership or constant IDs across frames.',
+  meaning: 'A derived vector grid corrects explicitly reported border candidates only. Original vectors, frames, measurement coverage, confidence, every unreported vector and every coherent-interior-supported connected component vector remain unchanged. Components use8-neighbor connectivity within frozen coarse mode labels. Accepted correction batches must preserve the entire uncorrected-cell partition in both coarse and approved grouping, modulo non-dominant ID renumbering. Dominant0 support retains its ID and only explicitly corrected cells may join it. Unsafe regrouping must cause the implementation to abstain. This audit does not assert semantic ownership or constant IDs across frames.',
   checks: { rawBaselineHashesMatch: true, sourceHashesMatch: true, sourcePixelsUnchanged: true, rawGridsAndFlowUnchanged: true,
-    finiteCoverageAndConfidenceUnchanged: true, interiorSupportedModeVectorsUnchanged: true, allPartitionChangesReported: true,
+    finiteCoverageAndConfidenceUnchanged: true, interiorSupportedComponentVectorsUnchanged: true, allPartitionChangesReported: true,
     coarseAndApprovedUncorrectedPartitionsUnchanged: true, dominantIdentityPreserved: true, correctionsHaveObservedEvidence: true,
-    unreportedCellsUnchanged: true, sixKnownFalseStripsCorrected: true, approvedMarketControlsUnchanged: true, deterministicRefinement: true }, scenes,
+    rawAndFilteredScoresIndependentlyVerified: true, descriptorOnlyAfterStrongRawEvidence: true,
+    unreportedCellsUnchanged: true, tenAcceptedFalseStripsCorrected: true, approvedMarketControlsUnchanged: true, deterministicRefinement: true }, scenes,
 }, null, 2) + '\n')

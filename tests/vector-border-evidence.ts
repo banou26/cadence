@@ -49,33 +49,51 @@ async function decodeClip(): Promise<Map<number, AnalysisFrame>> {
 }
 type Velocity = { dx: number; dy: number }
 type Box = { x: number; y: number; width: number; height: number }
-function score(a: AnalysisFrame, b: AnalysisFrame, box: Box, candidates: Record<'local' | 'phase' | 'dominant', Velocity>, mask?: Set<number>) {
-  const entries = Object.entries(candidates).map(([name, velocity]) => ({ name, ...velocity, absolute: [0, 0, 0], squared: [0, 0, 0] }))
+type EvidenceFrame = Omit<AnalysisFrame, 'data'> & { data: Uint8Array | Float32Array }
+function score(a: EvidenceFrame, b: EvidenceFrame, box: Box, candidates: Record<'local' | 'phase' | 'dominant', Velocity>, mask?: Set<number>, margin = 0) {
+  const entries = Object.entries(candidates).map(([name, velocity]) => ({ name, ...velocity, visiblePixels: 0, absolute: [0, 0, 0], squared: [0, 0, 0] }))
   let pixels = 0
-  for (let y = Math.max(0, box.y); y < Math.min(a.height, box.y + box.height); y++) {
-    for (let x = Math.max(0, box.x); x < Math.min(a.width, box.x + box.width); x++) {
+  for (let y = Math.max(margin, box.y); y < Math.min(a.height - margin, box.y + box.height); y++) {
+    for (let x = Math.max(margin, box.x); x < Math.min(a.width - margin, box.x + box.width); x++) {
       if (mask && !mask.has(y * a.width + x)) continue
-      if (!entries.every(v => x + v.dx >= 0 && y + v.dy >= 0 && x + v.dx < b.width - 1 && y + v.dy < b.height - 1)) continue
+      const visible = entries.map(v => x + v.dx >= margin && y + v.dy >= margin && x + v.dx <= b.width - 1 - margin && y + v.dy <= b.height - 1 - margin)
+      for (const [index, accepted] of visible.entries()) if (accepted) entries[index].visiblePixels++
+      if (!visible.every(Boolean)) continue
       pixels++
       for (const v of entries) {
         const qx = x + v.dx, qy = y + v.dy, x0 = Math.floor(qx), y0 = Math.floor(qy), fx = qx - x0, fy = qy - y0
         for (let channel = 0; channel < 3; channel++) {
           const sample = (px: number, py: number) => b.data[(py * b.width + px) * 3 + channel]
-          const interpolated = (sample(x0, y0) * (1 - fx) + sample(x0 + 1, y0) * fx) * (1 - fy)
-            + (sample(x0, y0 + 1) * (1 - fx) + sample(x0 + 1, y0 + 1) * fx) * fy
+          const x1 = Math.min(b.width - 1, x0 + 1), y1 = Math.min(b.height - 1, y0 + 1)
+          const interpolated = (sample(x0, y0) * (1 - fx) + sample(x1, y0) * fx) * (1 - fy)
+            + (sample(x0, y1) * (1 - fx) + sample(x1, y1) * fx) * fy
           const error = a.data[(y * a.width + x) * 3 + channel] - interpolated
           v.absolute[channel] += Math.abs(error); v.squared[channel] += error * error
         }
       }
     }
   }
-  return { box, pixels, scores: entries.map(v => ({ name: v.name, dx: v.dx, dy: v.dy,
+  return { box, pixels, scores: entries.map(v => ({ name: v.name, dx: v.dx, dy: v.dy, visiblePixels: v.visiblePixels,
     mae: pixels ? v.absolute.reduce((sum, value) => sum + value, 0) / pixels / 3 : null,
     mse: pixels ? v.squared.reduce((sum, value) => sum + value, 0) / pixels / 3 : null,
     channelMae: v.absolute.map(value => pixels ? value / pixels : null),
     channelMse: v.squared.map(value => pixels ? value / pixels : null) })) }
 }
 const median = (values: number[]) => { const sorted = values.toSorted((a, b) => a - b); return sorted.length ? sorted[Math.floor(sorted.length / 2)] : null }
+function observedBinomial(frame: AnalysisFrame, kernel: number[]): EvidenceFrame {
+  const radius = Math.floor(kernel.length / 2), divisor = kernel.reduce((sum, value) => sum + value, 0) ** 2, data = new Float32Array(frame.data.length)
+  for (let y = radius; y < frame.height - radius; y++) for (let x = radius; x < frame.width - radius; x++) for (let channel = 0; channel < 3; channel++) {
+    let value = 0
+    for (let j = -radius; j <= radius; j++) for (let i = -radius; i <= radius; i++) value += frame.data[((y + j) * frame.width + x + i) * 3 + channel] * kernel[i + radius] * kernel[j + radius]
+    data[(y * frame.width + x) * 3 + channel] = value / divisor
+  }
+  return { ...frame, data }
+}
+function descriptorScore(a: AnalysisFrame, b: AnalysisFrame, filteredA: EvidenceFrame, filteredB: EvidenceFrame, box: Box, original: Velocity, reference: Velocity) {
+  const candidates = { local: original, phase: reference, dominant: reference }
+  return { rawCommonPixels: score(a, b, box, candidates).pixels,
+    descriptor: score(filteredA, filteredB, box, candidates, undefined, 2) }
+}
 function inspectHighResidual(a: AnalysisFrame, b: AnalysisFrame, box: Box, original: Velocity, reference: Velocity) {
   const offsets = Array.from({ length: 13 }, (_, index) => (index - 6) / 8)
   const alternatives = offsets.flatMap(dy => offsets.map(dx => ({ dx: reference.dx + dx, dy: reference.dy + dy })))
@@ -124,6 +142,7 @@ function inspectPair(sourcePair: number, a: AnalysisFrame, b: AnalysisFrame) {
   const raw = hash(JSON.stringify(grid)), grouped = groupFrameVectors({ width: a.width, height: a.height, frameCount: 2,
     pairs: [{ frame: 0, flow: { width: a.width, height: a.height }, grids: [grid] }] }).frames[0]
   const dominant = grouped.observations.find(group => group.id === 0)!
+  let descriptorFrames = [16, 19, 46].includes(sourcePair) ? [observedBinomial(a, [1, 4, 6, 4, 1]), observedBinomial(b, [1, 4, 6, 4, 1])] : null
   const refined = refineVectorBorders(a, b, grid), corrections = new Map(refined.corrections.map(correction => [correction.cell, correction]))
   assert.equal(corrections.size, refined.corrections.length)
   assert.deepEqual(refineVectorBorders(a, b, grid), refined)
@@ -157,15 +176,39 @@ function inspectPair(sourcePair: number, a: AnalysisFrame, b: AnalysisFrame) {
     assert.deepEqual(changed.original, { dx: cell.dx, dy: cell.dy })
     assert.deepEqual(output, { ...cell, ...changed.replacement })
     assert.equal(changed.footprint.compared, changed.footprint.candidateVisible)
-    for (const [measured, box] of [[changed.footprint, { x: cell.x, y: cell.y, width: cell.width, height: cell.height }],
-      [changed.context, { x: Math.floor(cell.x + cell.width / 2 - 12), y: Math.floor(cell.y + cell.height / 2 - 12), width: 24, height: 24 }]] as const) {
-      const independent = score(a, b, box, { local: changed.original, dominant: changed.replacement, phase: changed.replacement })
-      assert.equal(independent.pixels, measured.compared)
+    const bounds = [{ x: cell.x, y: cell.y, width: cell.width, height: cell.height },
+      { x: Math.floor(cell.x + cell.width / 2 - 12), y: Math.floor(cell.y + cell.height / 2 - 12), width: 24, height: 24 }]
+    const improves = (measured: typeof changed.footprint) => measured.candidate.mae - measured.reference.mae >= .5
+      && measured.reference.mae <= measured.candidate.mae * .5 && measured.reference.mse <= measured.candidate.mse * .5
+    const receipts = [{ measurements: [changed.footprint, changed.context], margin: changed.filterRadius ?? 0 }]
+    if (changed.filterRadius) {
+      assert.equal(changed.filterRadius, 2); assert(changed.rawFootprint && changed.rawContext)
+      assert.equal(changed.rawFootprint.compared, changed.rawFootprint.candidateVisible)
+      assert(changed.rawFootprint.compared >= 8 && changed.rawFootprint.reference.mae > 4 && improves(changed.rawFootprint))
+      assert(changed.rawContext.compared >= 32 && changed.rawContext.reference.mae <= 8 && improves(changed.rawContext))
+      receipts.push({ measurements: [changed.rawFootprint, changed.rawContext], margin: 0 })
+      descriptorFrames ??= [observedBinomial(a, [1, 4, 6, 4, 1]), observedBinomial(b, [1, 4, 6, 4, 1])]
+    } else { assert.equal(changed.rawFootprint, undefined); assert.equal(changed.rawContext, undefined) }
+    for (const [measured, minimum, maximum] of [[changed.footprint, 8, 4], [changed.context, 32, 8]] as const) {
+      assert(measured.compared >= minimum && measured.reference.mae <= maximum && improves(measured))
+    }
+    for (const receipt of receipts) for (const [patch, measured] of receipt.measurements.entries()) {
+      const [sampleA, sampleB] = receipt.margin ? descriptorFrames! : [a, b]
+      const independent = score(sampleA, sampleB, bounds[patch], { local: changed.original, dominant: changed.replacement, phase: changed.replacement }, undefined, receipt.margin)
+      assert.equal(independent.pixels, measured.compared); assert.equal(independent.scores[0].visiblePixels, measured.candidateVisible)
       assert(Math.abs(independent.scores[0].mae! - measured.candidate.mae) < 1e-8)
       assert(Math.abs(independent.scores[0].mse! - measured.candidate.mse) < 1e-8)
       assert(Math.abs(independent.scores[2].mae! - measured.reference.mae) < 1e-8)
       assert(Math.abs(independent.scores[2].mse! - measured.reference.mse) < 1e-8)
     }
+  }
+  for (const [before, options] of [[grouped, {}], [coarse, { splitSubtleMotion: false, splitDistantRegions: false }]] as const) {
+    const after = groupFrameVectors({ width: a.width, height: a.height, frameCount: 2,
+      pairs: [{ frame: 0, flow: { width: a.width, height: a.height }, grids: [refined.grid] }] }, options).frames[0]
+    const partition = (groups: typeof grouped) => groups.observations.map(group => group.cells.filter(cell => !corrections.has(cell)).toSorted((a, b) => a - b))
+      .filter(cells => cells.length).sort((a, b) => a[0] - b[0])
+    assert.deepEqual(partition(before), partition(after))
+    for (const [cell, id] of before.labels.entries()) if (id === 0 || corrections.has(cell)) assert.equal(after.labels[cell], 0)
   }
   if ([0, 20, 94, 103, 100, 106, 101, 107].includes(sourcePair)) assert.equal(corrections.size, 0, 'Previously approved early, held and moving fixtures must remain unchanged')
   if ([16, 19].includes(sourcePair)) for (const cell of corrections.keys()) assert(grid.cells[cell].x < 16, 'Entering right-side actor measurements must remain unchanged')
@@ -179,7 +222,10 @@ function inspectPair(sourcePair: number, a: AnalysisFrame, b: AnalysisFrame) {
       ...[4, 8, 12].map(radius => ({ name: `radius${radius}`, box: { x: Math.floor(cx - radius), y: Math.floor(cy - radius), width: radius * 2, height: radius * 2 } }))]
     return [{ index, id, x: cell.x, y: cell.y, dx: cell.dx, dy: cell.dy, coherent: cell.coherent,
       hoodedControl, depthCells: Math.min(cell.x / 8, cell.y / 8, (a.width - cell.x - cell.width) / 8, (a.height - cell.y - cell.height) / 8),
-      patches: boxes.map(({ name, box }) => ({ name, ...score(a, b, box, candidates) })) }]
+      patches: boxes.map(({ name, box }) => ({ name, ...score(a, b, box, candidates) })),
+      descriptor5x5: descriptorFrames && id > 0 ? boxes.filter(box => ['cell', 'radius12'].includes(box.name)).map(({ name, box }) => ({
+        name, ...descriptorScore(a, b, descriptorFrames[0], descriptorFrames[1], box, candidates.local, coarse.observations[0]),
+      })) : undefined }]
   })
   const summaries = [...new Set(cells.map(cell => cell.id))].flatMap(id => ['cell', 'radius4', 'radius8', 'radius12'].map(patch => {
     const sampled = cells.filter(cell => cell.id === id).map(cell => cell.patches.find(value => value.name === patch)!).filter(value => value.pixels > 0)
@@ -228,7 +274,7 @@ const thresholdExperiments = [.25, .5, .65].flatMap(relativeGain => ['phase', 'd
     }) })),
 })))
 const falseStripFixtures = [{ sourcePair: 16, cells: [400, 440, 480] }, { sourcePair: 17, cells: [560] }, { sourcePair: 19, cells: [800, 801] },
-  { sourcePair: 40, cells: [280] }, { sourcePair: 52, cells: [760] }]
+  { sourcePair: 40, cells: [280] }, { sourcePair: 46, cells: [760, 800] }, { sourcePair: 52, cells: [760] }]
 for (const fixture of falseStripFixtures) for (const index of fixture.cells) {
   const cell = results.find(result => result.sourcePair === fixture.sourcePair)!.cells.find(cell => cell.index === index)
   assert(cell && cell.id > 0 && cell.depthCells < 2, 'The diagnosed false-strip fixtures must actually be sampled')
@@ -239,11 +285,12 @@ assert.equal(hash(await readFile(join(root, clip))), clipSha256)
 await writeFile(join(root, 'test/out/layers-market-pan/diagnostics/vector-border-evidence.json'), JSON.stringify({
   schema: 'cadence-vector-border-evidence', completedAt: new Date().toISOString(), codeHashes,
   source: { clip, sha256: clipSha256, decoder: 'FFmpeg BGR8; OpenCV INTER_AREA320x180', pairs },
-  meaning: 'Each cell compares raw local vector, phase pan and dominant group against exactly the same source pixels; all four bilinear B samples must lie strictly inside the observed image for every candidate. No reflected pixels, grain removal, temporal averaging or production changes. Patches may include multiple drawings; photometric preference is evidence, not pixel ownership. Positive dominantRelativeGain favors the dominant group. Sample selection includes every non-dominant cell, the leftmost16px and late hooded-character control box.',
+  meaning: 'Each cell compares raw local vector, phase pan and dominant group against exactly the same source pixels; every nonzero bilinear B sample must lie inside the observed image for every candidate. No reflected pixels or temporal averaging. Production corrections and their raw/filtered receipts are independently checked. Patches may include multiple drawings; photometric preference is evidence, not pixel ownership. Positive dominantRelativeGain favors the dominant group. Sample selection includes every non-dominant cell, the leftmost16px and late hooded-character control box.',
   checks: { equalObservationSupportPerComparison: true, noReflectedSamples: true, sourcePixelsUnchanged: true, rawGridsUnchanged: true,
     protectedConnectedInteriorComponentsUnchanged: true, interiorCellsUnchanged: true, finiteCoverageAndConfidenceUnchanged: true,
-    earlyAndHeldAndMovingControlsUnchanged: true, earlyRightActorUnchanged: true, allEightPhotometricallyAcceptedStripCellsCorrected: true,
-    correctionScoresIndependentlyVerified: true, deterministicRefinement: true },
+    earlyAndHeldAndMovingControlsUnchanged: true, earlyRightActorUnchanged: true, allTenPhotometricallyAcceptedStripCellsCorrected: true,
+    rawAndFilteredCorrectionScoresIndependentlyVerified: true, unchangedCoarseAndApprovedPartitions: true, deterministicRefinement: true },
   falseStripFixtures, thresholdExperiments,
+  descriptor5x5: 'Analysis-only separable [1,4,6,4,1]/16 kernel on both frames, stored as Float32 without8bit rounding. Every active A and B tap must be genuinely observed. RawCommonPixels and descriptor.pixels explicitly distinguish reduced center support. Kernels still use observed surrounding pixels outside those centers. Correction fallback requires raw footprint full visibility and strong relative gains, unchanged raw context gates, and unchanged4/8code filtered caps. Independent diagnostic accumulation uses the full2D kernel, not the production helper.',
   limitations: 'Diagnostic thresholds are not production acceptance rules. At25% relative and0.5code absolute improvement on both cell and radius12, a cell of the early right-side actor region also qualifies; its group has interior evidence. Late moving regions include background pixels and may favor the global hypothesis photometrically. Compare group geometry and observed drawing support before changing ownership.', results,
 }, null, 2) + '\n')

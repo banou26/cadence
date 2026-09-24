@@ -361,7 +361,7 @@ test('isolated fill refuses measured motion, conflicting sides and diagonal comp
 test('isolated fill uses completed neighbors but never a newly plugged cell or missing frame edge', () => {
   const result = finish(['.....', '.AAA.', '.A.A.', '.AAA.', '.....'], { maxHoleDistance: 0, maxBorderDistance: 1 })
   assert.deepEqual(result.observations[0].isolatedCells, [12])
-  const gap = finish(['AAAAAA', 'AA..AA', 'AAAAAA'], { maxHoleDistance: 0, maxBorderDistance: 0 })
+  const gap = finish(['AAAAAA', 'AA..AA', 'AAAAAA'], { maxHoleDistance: 0, maxBorderDistance: 0, bridgeTemporal: false })
   assert.equal(gap.counts.isolated, 0)
   assert.equal(finish(['A.A', 'AAA'], { maxHoleDistance: 0, maxBorderDistance: 0 }).counts.isolated, 0)
   const input = series(Array.from({ length: 3 }, () => ['AAAAA', 'AUUUA', 'AU.UA', 'AUUUA', 'AAAAA']))
@@ -377,6 +377,101 @@ test('isolated no-vector holes retain neighboring redraw contradictions', () => 
 })
 
 const temporalOnly = { maxHoleDistance: 0, maxBorderDistance: 0, fillIsolated: false }
+
+test('terminal narrow pockets close frozen empty strips without creating temporal donors', () => {
+  const lines = ['AAAAA', 'AA.AA', 'AA.AA', 'AA.AA', 'AAAAA']
+  const input = series([lines, lines, lines]), before = structuredClone(input)
+  const result = completeMotionSupport(input.sequence, input.families, { ...temporalOnly, fillIsolated: true })
+  for (const frame of result.frames) {
+    assert.deepEqual(frame.observations[0].pocketCells, [7, 12, 17])
+    assert.deepEqual(frame.observations[0].isolatedCells, [7, 12, 17])
+    assert.deepEqual(frame.observations[0].temporalCells, [], 'final pockets cannot become donors')
+  }
+  assert.deepEqual(input, before)
+  for (const options of [{ bridgeTemporal: false }, { fillIsolated: false }]) {
+    const control = completeMotionSupport(input.sequence, input.families, { ...temporalOnly, fillIsolated: true, ...options })
+    assert(control.frames.every(f => !f.observations[0].pocketCells?.length && f.counts.isolated === 0))
+  }
+  assert.deepEqual(finish(['AAAAAA', 'A....A', 'AAAAAA'], { ...temporalOnly, fillIsolated: true }).observations[0].pocketCells,
+    [7, 8, 9, 10], 'horizontal and four-cell strips use the same rule')
+})
+
+test('terminal pockets reject broad, oversized, open and competing gaps', () => {
+  for (const lines of [
+    ['AAAAAAA', 'A.....A', 'AAAAAAA'],
+    ['AAAAAA', 'AA..AA', 'AA..AA', 'AAAAAA'],
+    ['AAAAA', 'AA.AA', 'AA.AA', 'AA.AA'],
+    ['AAAAA', 'AA.AA', 'AA.AA', 'AA.AA', 'ABAAA'],
+    ['AAAAA', 'AA.AA', 'AABAA', 'AA.AA', 'AAAAA'],
+    ['AAAAA', 'AA.AA', 'AAUAA', 'AA.AA', 'AAAAA'],
+    ['AAAAA', 'AA.AA', 'AAXAA', 'AA.AA', 'AAAAA'],
+  ]) {
+    const result = finish(lines, { ...temporalOnly, fillIsolated: true })
+    assert(result.observations.every(o => !o.pocketCells?.length))
+  }
+})
+
+test('one contradiction vetoes the whole narrow pocket, not only its affected cell', () => {
+  const lines = ['AAAAA', 'AA.AA', 'AA.AA', 'AA.AA', 'AAAAA']
+  for (const contradiction of ['AAXAA', 'AABAA']) {
+    const changed = [...lines]; changed[2] = contradiction
+    for (const layouts of [[changed, lines, lines], [lines, lines, changed]]) {
+      const input = series(layouts)
+      const result = completeMotionSupport(input.sequence, input.families, { ...temporalOnly, fillIsolated: true })
+      assert(result.frames.every(f => f.observations.every(o => !o.pocketCells?.length)))
+    }
+  }
+})
+
+function distantSeedPocket() {
+  const empty: string[] = Array.from({ length: 9 }, (_, y) => y === 4 ? 'A....U....B..' : '.............')
+  const donor = [...empty]
+  donor[3] = '....AAA......'; donor[4] = 'A...A.A...B..'; donor[5] = '....AAA......'
+  return { input: series([donor, donor, empty]), cell: 4 * 13 + 5 }
+}
+
+test('a frozen complete ring can associate a matching singleton far from its original seed', () => {
+  const { input, cell } = distantSeedPocket(), before = structuredClone(input)
+  const result = completeMotionSupport(input.sequence, input.families, { ...temporalOnly, fillIsolated: true })
+  const observation = result.frames[2].observations[0]
+  assert(observation.pocketCells?.includes(cell))
+  assert(observation.motionCells.includes(cell))
+  assert(!observation.enclosedCells?.includes(cell), 'the earlier original-seed margin still refuses this cell')
+  assert.deepEqual(input, before)
+  input.sequence.pairs.reverse(); input.families.frames.reverse()
+  assert.deepEqual(completeMotionSupport(input.sequence, input.families, { ...temporalOnly, fillIsolated: true }), result)
+  const control = completeMotionSupport(input.sequence, input.families, { ...temporalOnly, fillIsolated: true, competitorClearance: 5 })
+  assert(control.frames.every(f => f.observations.every(o => !o.pocketCells?.includes(cell))))
+})
+
+test('a coherent singleton still needs valid matching flow, a full ring and an uncontradicted history', () => {
+  for (const change of ['mixed', 'incompatible', 'missing-ring', 'past-redraw', 'nonfinite', 'no-samples']) {
+    const { input, cell } = distantSeedPocket()
+    if (change === 'missing-ring') {
+      for (const pair of input.sequence.pairs) {
+        const p = cell - 14, raw = pair.grids[0].cells[p]
+        Object.assign(raw, { accepted: 0, coverage: 0, coherent: false, dx: null, dy: null, spread: null })
+      }
+      for (const frame of input.families.frames) frame.observations[0].cells = frame.observations[0].cells.filter(p => p !== cell - 14)
+    } else if (change === 'nonfinite') input.families.frames[2].observations[0].dx = NaN
+    else {
+      const raw = input.sequence.pairs[change === 'past-redraw' ? 0 : 2].grids[0].cells[cell]
+      if (change === 'mixed') raw.coherent = false
+      else if (change === 'no-samples') raw.accepted = 0
+      else Object.assign(raw, { accepted: 64, coverage: 1, coherent: true, dx: 12, dy: 0, spread: 0 })
+    }
+    const result = completeMotionSupport(input.sequence, input.families, { ...temporalOnly, fillIsolated: true })
+    assert(!result.frames[2].observations[0].pocketCells?.includes(cell), change)
+  }
+})
+
+test('coherent pocket clearance protects the enclosing ring, not only its center', () => {
+  const lines = ['.......', '.......', '..AAA..', '..AUA.B', '..AAA..', '.......', '.......']
+  const result = finish(lines, { ...temporalOnly, fillIsolated: true })
+  const center = 3 * 7 + 3
+  assert.equal(result.counts.blocked, 1, 'the center is three cells from B, but its enclosing ring is only two')
+  assert(result.observations.every(o => !o.motionCells.includes(center) && !o.pocketCells?.includes(center)))
+})
 
 function enclosureScene(center = '.') {
   const horizontal = ['A....', '.A.A.', '.A.A.', '.A.A.', '.....']

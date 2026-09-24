@@ -305,6 +305,20 @@ also mean failed correspondence, not just missing texture.
   audits can exclude them from earlier evidence. These are bounded geometric
   inferences near temporal support, not fully observed historical cell donors.
   Spatial-only reach from original measured seeds remains unchanged.
+- With both cleanup toggles enabled, a last frozen-raster pass closes narrow
+  pockets of at most four cells, wholly surrounded (including diagonals) by one
+  completed family. It refuses components touching the viewport or containing
+  competing boundary labels. Empty pockets must have opposite same-family
+  cardinal support at every cell; broad 2x2 pockets and longer strips refuse.
+  A coherent raw vector is only eligible as a singleton with matching motion.
+  Every cell in its enclosing ring must be farther than
+  `max(1, competitorClearance)` from a competing completed family or incompatible
+  unassigned flow. This ring clearance is not measured-seed growth distance.
+  All pocket cells retain local and whole-trajectory contradiction vetoes.
+  Optional `pocketCells` marks a subset of `motionCells`/`isolatedCells`; these
+  final additions cannot become donors, seeds, borders or support for another
+  pocket. Empty pockets use the same topology-based clearance exception as
+  isolated empty cells. This remains inferred support, not a pixel silhouette.
 
 The Node report now includes `completion.frames`, with `measuredCells`,
 `motionCells`, `holeCells`, `borderCells`, `isolatedCells` and `temporalCells` per

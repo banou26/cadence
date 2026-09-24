@@ -148,29 +148,46 @@ function legacyBorder(grid: MotionGrid, frame: FrameVectorGroups['frames'][numbe
   return expected
 }
 
-function expectedBorder(grid: MotionGrid, frame: FrameVectorGroups['frames'][number], reach: number, fallback = legacyBorder(grid, frame, reach), threshold = .75) {
+function edgeEvidence(grid: MotionGrid, frame: FrameVectorGroups['frames'][number]) {
+  const sizes = new Map(frame.observations.map(group => [group.id, group.cells.length]))
+  const edges = [
+    { name: 'left', cells: Array.from({ length: grid.rows }, (_, row) => row * grid.columns) },
+    { name: 'right', cells: Array.from({ length: grid.rows }, (_, row) => (row + 1) * grid.columns - 1) },
+    { name: 'top', cells: Array.from({ length: grid.columns }, (_, column) => column) },
+    { name: 'bottom', cells: Array.from({ length: grid.columns }, (_, column) => (grid.rows - 1) * grid.columns + column) },
+  ]
+  return edges.map(edge => {
+    const observed = edge.cells.map(cell => frame.labels[cell]).filter(label => label >= 0), counts = new Map<number, number>()
+    for (const owner of observed) counts.set(owner, (counts.get(owner) ?? 0) + 1)
+    const touching = [...counts].map(([id, edgeCells]) => ({ id, edgeCells, measuredCells: sizes.get(id)! }))
+      .sort((a, b) => b.measuredCells - a.measuredCells || a.id - b.id)
+    return { ...edge, observedCells: observed.length, touching }
+  })
+}
+function edgeWinner(touching: ReturnType<typeof edgeEvidence>[number]['touching'], policy: 'largest' | 'majority' | 'unanimous') {
+  if (policy === 'largest') return touching[0]?.id ?? -1
+  const byVotes = touching.toSorted((a, b) => b.edgeCells - a.edgeCells || a.id - b.id), winner = byVotes[0]
+  const measured = touching.reduce((sum, owner) => sum + owner.edgeCells, 0)
+  return winner && winner.edgeCells / measured >= (policy === 'majority' ? .75 : 1) ? winner.id : -1
+}
+function expectedBorder(grid: MotionGrid, frame: FrameVectorGroups['frames'][number], reach: number,
+  fallback = legacyBorder(grid, frame, reach), policy: 'largest' | 'majority' | 'unanimous' = 'largest') {
   const expected = fallback.slice(), proposals = new Map<number, Set<number>>()
   if (!reach) return expected
-  const edges = [
-    Array.from({ length: grid.rows }, (_, row) => row * grid.columns),
-    Array.from({ length: grid.rows }, (_, row) => (row + 1) * grid.columns - 1),
-    Array.from({ length: grid.columns }, (_, column) => column),
-    Array.from({ length: grid.columns }, (_, column) => (grid.rows - 1) * grid.columns + column),
-  ]
-  for (const edge of edges) {
-    const observed = edge.map(cell => frame.labels[cell]).filter(label => label >= 0), counts = new Map<number, number>()
-    for (const owner of observed) counts.set(owner, (counts.get(owner) ?? 0) + 1)
-    const winner = [...counts].sort((a, b) => b[1] - a[1] || a[0] - b[0])[0]
-    if (!winner || winner[1] / observed.length < threshold) continue
-    const owner = winner[0]
-    for (const cell of edge) if (frame.labels[cell] < 0) {
+  for (const edge of edgeEvidence(grid, frame)) {
+    const owner = edgeWinner(edge.touching, policy)
+    if (owner < 0) continue
+    for (const cell of edge.cells) if (frame.labels[cell] < 0) {
       if (!proposals.has(cell)) proposals.set(cell, new Set())
       proposals.get(cell)!.add(owner)
     }
   }
   // Direct observed-edge agreement has priority over weaker inward ray votes.
-  // Conflicting qualifying edges leave their shared corner unresolved.
-  for (const [cell, owners] of proposals) expected[cell] = owners.size === 1 ? owners.values().next().value! : -1
+  // Current corner conflicts use the same original size rule; older policies abstained.
+  const sizes = new Map(frame.observations.map(group => [group.id, group.cells.length]))
+  for (const [cell, owners] of proposals) expected[cell] = policy === 'largest'
+    ? [...owners].sort((a, b) => sizes.get(b)! - sizes.get(a)! || a - b)[0]
+    : owners.size === 1 ? owners.values().next().value! : -1
   return expected
 }
 
@@ -223,8 +240,9 @@ function audit(sequence: RegionalSupportSequence, groups: FrameVectorGroups) {
     const border = expectedBorder(grid, raw, complete.options.edgeReach, oldBorder)
     const edgeLabels = Int32Array.from(raw.labels, (label, cell) => label >= 0 ? label : border[cell])
     const { holes, passAdditions } = holeClosure(grid, edgeLabels, measuredSizes)
-    const previousBorder = border, previousHoles = expectedHoles(grid, edgeLabels)
-    const unanimousBorder = expectedBorder(grid, raw, complete.options.edgeReach, oldBorder, 1)
+    const previousBorder = expectedBorder(grid, raw, complete.options.edgeReach, oldBorder, 'majority')
+    const previousHoles = holeClosure(grid, Int32Array.from(raw.labels, (label, cell) => label >= 0 ? label : previousBorder[cell]), measuredSizes).holes
+    const unanimousBorder = expectedBorder(grid, raw, complete.options.edgeReach, oldBorder, 'unanimous')
     const unanimousHoles = expectedHoles(grid, Int32Array.from(raw.labels, (label, cell) => label >= 0 ? label : unanimousBorder[cell]))
     const mixedHoleDecisions = unknownComponents(grid, edgeLabels).filter(component => !component.frameEdges.length && component.boundaryOwners.length > 1).map(component => {
       const touching = component.boundaryOwners.map(owner => ({ id: owner.label, measuredCells: measuredSizes.get(owner.label)!, touchingCells: owner.count }))
@@ -235,7 +253,9 @@ function audit(sequence: RegionalSupportSequence, groups: FrameVectorGroups) {
     })
     const counts = { measured: 0, holes: 0, border: 0, unknown: 0 }, ids = new Set(raw.observations.map(group => group.id))
     const legacyCounts = { measured: 0, holes: 0, border: 0, unknown: 0 }, changes = { added: 0, removed: 0, reassigned: 0 }
-    const previousCounts = { measured: 0, holes: 0, border: 0, unknown: 0 }, retargeted: { cell: number; before: number; after: number }[] = []
+    const previousCounts = { measured: 0, holes: 0, border: 0, unknown: 0 }
+    const retargeted: { cell: number; before: number; after: number; beforeProvenance: number; afterProvenance: number }[] = []
+    const addedCells: { cell: number; owner: number; provenance: number }[] = []
     const unanimousCounts = { measured: 0, holes: 0, border: 0, unknown: 0 }
     const observed = new Set<number>()
     assert.deepEqual(disabled.frames[frameIndex].labels, raw.labels, 'Disabled completion must preserve exact raw labels')
@@ -246,6 +266,7 @@ function audit(sequence: RegionalSupportSequence, groups: FrameVectorGroups) {
       const expectedLabel = label >= 0 ? label : border[cell] >= 0 ? border[cell] : holes[cell]
       const provenance = label >= 0 ? 1 : border[cell] >= 0 ? 3 : holes[cell] >= 0 ? 2 : 0
       const previousLabel = label >= 0 ? label : previousBorder[cell] >= 0 ? previousBorder[cell] : previousHoles[cell]
+      const previousProvenance = label >= 0 ? 1 : previousBorder[cell] >= 0 ? 3 : previousHoles[cell] >= 0 ? 2 : 0
       if (label >= 0) legacyCounts.measured++
       else if (rawHoles[cell] >= 0) legacyCounts.holes++
       else if (oldBorder[cell] >= 0) legacyCounts.border++
@@ -258,10 +279,12 @@ function audit(sequence: RegionalSupportSequence, groups: FrameVectorGroups) {
       else if (unanimousBorder[cell] >= 0) unanimousCounts.border++
       else if (unanimousHoles[cell] >= 0) unanimousCounts.holes++
       else unanimousCounts.unknown++
-      if (previousLabel < 0 && expectedLabel >= 0) changes.added++
+      if (previousLabel < 0 && expectedLabel >= 0) { changes.added++; addedCells.push({ cell, owner: expectedLabel, provenance }) }
       if (previousLabel >= 0 && expectedLabel < 0) changes.removed++
       if (previousLabel >= 0 && expectedLabel >= 0 && previousLabel !== expectedLabel) changes.reassigned++
-      if (previousLabel >= 0 && previousLabel !== expectedLabel) retargeted.push({ cell, before: previousLabel, after: expectedLabel })
+      if (previousLabel >= 0 && (previousLabel !== expectedLabel || previousProvenance !== provenance)) {
+        retargeted.push({ cell, before: previousLabel, after: expectedLabel, beforeProvenance: previousProvenance, afterProvenance: provenance })
+      }
       assert.equal(output.labels[cell], expectedLabel, `Frozen geometry mismatch at frame${raw.frame} cell${cell}`)
       assert.equal(output.provenance[cell], provenance)
       assert.equal(holesOnly.frames[frameIndex].labels[cell], label >= 0 ? label : rawLargestHoles[cell])
@@ -296,13 +319,17 @@ function audit(sequence: RegionalSupportSequence, groups: FrameVectorGroups) {
     for (const key of ['measured', 'holes', 'border', 'unknown'] as const) legacyTotals[key] += legacyCounts[key]
     for (const key of ['measured', 'holes', 'border', 'unknown'] as const) previousTotals[key] += previousCounts[key]
     for (const key of ['measured', 'holes', 'border', 'unknown'] as const) unanimousTotals[key] += unanimousCounts[key]
-    assert.equal(changes.added, mixedHoleDecisions.reduce((sum, decision) => sum + decision.count, 0))
-    assert.equal(changes.removed, 0); assert.equal(changes.reassigned, 0)
+    assert.equal(changes.removed, 0, 'The new edge rule retains every formerly assigned cell')
     for (const decision of mixedHoleDecisions) for (const cell of decision.cells) {
       assert.equal(output.labels[cell], decision.winner); assert.equal(output.provenance[cell], 2)
     }
     perFrame.push({ frame: raw.frame, ...counts, legacy: legacyCounts, unanimous: unanimousCounts, previous: previousCounts,
-      changes, retargeted, mixedHoleDecisions, holePassAdditions: passAdditions, stalled,
+      changes, retargeted, addedCells, mixedHoleDecisions, holePassAdditions: passAdditions, stalled,
+      edgeDecisions: edgeEvidence(grid, raw).map(({ name, cells, observedCells, touching }) => ({ name, observedCells, touching,
+        winner: edgeWinner(touching, 'largest'), previousWinner: edgeWinner(touching, 'majority'),
+        previousUnknownCells: cells.filter(cell => raw.labels[cell] < 0 && previousBorder[cell] < 0 && previousHoles[cell] < 0),
+        remainingUnknownCells: cells.filter(cell => output.labels[cell] < 0),
+        measuredCells: cells.filter(cell => raw.labels[cell] >= 0).map(cell => ({ cell, id: raw.labels[cell] })) })),
       labelsSha256: hash(new Uint8Array(output.labels.buffer, output.labels.byteOffset, output.labels.byteLength)),
       provenanceSha256: hash(output.provenance) })
   }
@@ -313,10 +340,10 @@ function audit(sequence: RegionalSupportSequence, groups: FrameVectorGroups) {
       reassigned: perFrame.reduce((sum, frame) => sum + frame.changes.reassigned, 0) }, perFrame, checks: {
     rawMeasuredLabelsUnchanged: true, inputGroupsUnchanged: true, noNewIds: true,
     provenanceMatchesIndependentGeometry: true, holesUseFinalEdgeGeometry: true, edgesUseOnlyOriginalMeasurements: true,
-    measuredEdgeMajoritySimultaneousAndPrioritized: true, minorityMeasuredIdsPreserved: true, cornerConflictAbstains: true,
+    largestTouchingEdgesSimultaneousAndPrioritized: true, minorityMeasuredIdsPreserved: true, cornersUseOriginalSizeAndIdTieBreak: true,
     holeClosureAtFixedPoint: true, unresolvedReasonsAccountForAllUnknownCells: true,
     mixedHoleWinnerUsesTouchingIdsOnly: true, winnerUsesOriginalMeasuredSizeAndIdTieBreak: true,
-    priorInferencesUnchanged: true,
+    allPriorInferenceRetargetsRecorded: true,
     observationsPartitionAdditions: true, exactDisabledNoop: true, zeroReachDisablesEdges: true, deterministicOutput: true,
   } } }
 }
@@ -443,11 +470,11 @@ for (const name of sceneNames) {
 }
 for (const entry of codeHashes) assert.equal(hash(await readFile(join(root, entry.file))), entry.sha256)
 await writeFile(join(directory, 'vector-support-scenes.json'), JSON.stringify({
-  schema: 'cadence-vector-support-scenes', schemaVersion: 5, completedAt: new Date().toISOString(), inputSha256: hash(inputBytes), codeHashes,
+  schema: 'cadence-vector-support-scenes', schemaVersion: 6, completedAt: new Date().toISOString(), inputSha256: hash(inputBytes), codeHashes,
   borderBaselineSha256: hash(borderBytes),
   elapsedMilliseconds: performance.now() - started, referenceSha256: hash(referenceBytes), sourceFps: reference.fps,
   settings: { analysisWidth, cellSize: 8, fillHoles: true, fillEdges: true, edgeReach: 8, workers: 1 },
-  sources: input.sources, meaning: 'Main six-scene totals use the approved border-refined grouping that the editor completes; unrefined retains the raw grouping control. Previous counts and changes compare against the immediately previous75percent edge rule with single-owner hole closure on the SAME groups. Unanimous and legacy counts separately retain older references. Edge behavior is unchanged. Every enclosed unknown component touching known groups now chooses the touching group with the largest ORIGINAL measured cell count across the frame, ties choosing the lowest ID. Inferred area and boundary perimeter votes never determine size, and an unrelated larger group is ineligible. MixedHoleDecisions records exact component cells, touching IDs, frozen measured sizes, perimeter counts and winner. Open components remain unknown. HolePassAdditions records each pass including final zero. Completion is geometric inference, not measured motion or established pixel ownership. Stages are checked separately, disabled and at zero reach. No inferred edge can qualify another edge.',
+  sources: input.sources, meaning: 'Main six-scene totals use approved border-refined groups; unrefined retains the raw-group control. Previous counts and changes compare against the immediately previous75percent edge rule plus largest-touching-hole closure on the SAME groups. Unanimous and legacy counts retain older references. Actual edges now choose the touching group with the largest ORIGINAL whole-frame measured cell count, ties choosing the lowest ID, independent of edge vote percentage. Competing corner proposals use that same frozen-size rule. Empty edges retain bounded raw fallback, and measured minorities never change. EdgeDecisions lists original touching sizes, measured edge counts and winners; addedCells and retargeted list every newly assigned or changed inference with provenance. The largest-touching enclosed-hole rule is unchanged. Inferred area and perimeter votes never determine size, and unrelated larger groups are ineligible. HolePassAdditions includes the final zero pass. Completion is geometric inference, not verified pixel ownership. Disabled and zero-reach controls are checked. No inferred edge can qualify another edge.',
   checks: { rawGridsUnchanged: true, allUnknownCellsAccountedFor: true, measuredLabelsUnchanged: true,
     provenanceMatchesFrozenGeometry: true, edgesBeforeHoles: true, allEightFixturesPresent: true,
     oldAndNewRulesComparedOnSameGroups: true, rawAndCurrentRefinedPipelinesAudited: true }, results, scenes,

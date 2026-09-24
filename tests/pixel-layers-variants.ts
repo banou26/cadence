@@ -5,10 +5,11 @@ import { discoverFrames, readFrame } from '../src/io.ts'
 import { pixelFrame, type PixelFrame } from '../src/pixel-frame.ts'
 import { buildLayerPlate, measureCameraPath, measureDrawingEvidence, sceneSilhouettes, unpackMask, type MeasuredCamera, type PixelFrameSource } from '../src/pixel-layers.ts'
 import { renderPlate } from '../src/pixel-plate.ts'
+import { refineSilhouettes } from '../src/pixel-refine.ts'
 
-// Usage: node --import tsx tests/pixel-layers-variants.ts <shot> <camera-cache.json> '<evidence options json>' '<silhouette options json>' [report.json]
+// Usage: node --import tsx tests/pixel-layers-variants.ts <shot> <camera-cache.json> '<evidence options json>' '<silhouette options json>' [report.json] [dump directory] ['<carve options json>']
 await initOpenCV()
-const [shot = 'market-pan', cameraFile, evidenceJson = '{}', silhouetteJson = '{}', reportFile] = process.argv.slice(2)
+const [shot = 'market-pan', cameraFile, evidenceJson = '{}', silhouetteJson = '{}', reportFile, dump, carveJson] = process.argv.slice(2)
 const paths = await discoverFrames(`work/shots/${shot}`)
 const frames: PixelFrame[] = []
 for (const path of paths) frames.push(pixelFrame(await readFrame(path)))
@@ -21,8 +22,13 @@ else {
 }
 const started = performance.now()
 const evidence = await measureDrawingEvidence(source, camera, JSON.parse(evidenceJson))
-const silhouettes = await sceneSilhouettes(evidence, JSON.parse(silhouetteJson))
-const plate = await buildLayerPlate(source, camera, silhouettes)
+const first = await sceneSilhouettes(evidence, JSON.parse(silhouetteJson))
+let silhouettes = first, plate = await buildLayerPlate(source, camera, first)
+if (carveJson) {
+  const carved = await refineSilhouettes(source, camera, first, plate, JSON.parse(carveJson))
+  console.log('carved per frame', carved.carved.filter((_, i) => i % 16 === 8).join(' '))
+  silhouettes = carved; plate = await buildLayerPlate(source, camera, carved)
+}
 const { width, height } = source, size = width * height
 const per: { frame: number; area: number; missed: number; matched: number; unknown: number }[] = []
 for (let frame = 0; frame < frames.length; frame++) {
@@ -38,8 +44,15 @@ for (let frame = 0; frame < frames.length; frame++) {
   per.push({ frame, area: silhouettes.frames[frame].area, missed, matched, unknown })
 }
 const total = (key: 'area' | 'missed' | 'matched' | 'unknown') => per.reduce((sum, f) => sum + f[key], 0)
-const report = { shot, evidence: JSON.parse(evidenceJson), silhouettes: JSON.parse(silhouetteJson), seconds: (performance.now() - started) / 1000,
+const report = { shot, evidence: JSON.parse(evidenceJson), silhouettes: JSON.parse(silhouetteJson), carve: carveJson ? JSON.parse(carveJson) : null, seconds: (performance.now() - started) / 1000,
   totals: { area: total('area'), missed: total('missed'), matched: total('matched'), unknown: total('unknown') }, per }
-console.log(JSON.stringify({ evidence: report.evidence, silhouettes: report.silhouettes, totals: report.totals, seconds: report.seconds.toFixed(0) }))
+console.log(JSON.stringify({ evidence: report.evidence, silhouettes: report.silhouettes, carve: report.carve, totals: report.totals, seconds: report.seconds.toFixed(0) }))
 for (const f of per.filter(f => f.frame % 16 === 8)) console.log(JSON.stringify(f))
 if (reportFile) await writeFile(reportFile, JSON.stringify(report))
+if (dump) {
+  // Raw stage outputs for follow-up experiments: silhouettes one packed mask per frame, plate as BGR float.
+  await writeFile(`${dump}/silhouettes.bin`, Buffer.concat(silhouettes.frames.map(f => Buffer.from(f.packed))))
+  await writeFile(`${dump}/plate.f32`, Buffer.from(plate.data.buffer))
+  await writeFile(`${dump}/plate-count.u16`, Buffer.from(plate.count.buffer))
+  await writeFile(`${dump}/scene.json`, JSON.stringify({ atlas: plate.atlas, width, height, frames: frames.length }))
+}

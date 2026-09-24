@@ -91,15 +91,18 @@ test('recovers held drawing silhouettes, keeps a never-redrawn cel in the scener
     else assert(summary.forward < 20, `held pair ${pair}: ${summary.forward}`)
   }
   for (const t of [4, 7]) {
-    const silhouette = drawingSilhouette(evidence, t), expected = truth(t)
-    let both = 0, either = 0, propPixels = 0
+    // Every pixel the cel covers must be in the silhouette. Beyond its edge the budget is 2.5 px: half a
+    // pixel of world-placement quantization, one of lent ink, one of antialiasing. The carve trims it.
+    const silhouette = drawingSilhouette(evidence, t), core = truth(t, -1), reach = truth(t, 2.5)
+    let inside = 0, covered = 0, spill = 0, area = 0, propPixels = 0
     const propCenter = prop.cx - PAN * t
-    for (let p = 0; p < expected.length; p++) {
-      both += Number(expected[p] && silhouette.mask[p]); either += Number(expected[p] || silhouette.mask[p])
+    for (let p = 0; p < core.length; p++) {
+      inside += core[p]; covered += core[p] & silhouette.mask[p]; spill += Number(silhouette.mask[p] && !reach[p]); area += silhouette.mask[p]
       const x = p % W, y = (p - x) / W
       if (Math.hypot((x - propCenter) / prop.rx, (y - prop.cy) / prop.ry) < 1) propPixels += silhouette.mask[p]
     }
-    assert(both / either > .95, `frame ${t} silhouette IoU ${(both / either).toFixed(3)}`)
+    assert(covered / inside > .995, `frame ${t}: ${inside - covered} cel pixels missing`)
+    assert(spill <= area * .01, `frame ${t}: ${spill} pixels beyond the cel edge`)
     assert.equal(propPixels, 0, `frame ${t}: the static prop entered a drawing`)
   }
   const silhouettes = await sceneSilhouettes(evidence)
@@ -119,4 +122,34 @@ test('recovers held drawing silhouettes, keeps a never-redrawn cel in the scener
   }
   assert(checked > 200, `only ${checked} uncovered plate pixels`)
   assert(worst < 12, `plate differs from the background by ${worst.toFixed(1)} codes`)
+})
+
+test('carves overshoot the plate explains from the outside in, keeping interior coincidences and the outline', async () => {
+  const { carveSilhouette } = await import('../src/pixel-refine.ts')
+  const w = 64, h = 48, data = new Float32Array(w * h * 3), plate = new Float32Array(w * h * 3), mask = new Uint8Array(w * h)
+  const scenery = (x: number, y: number) => 100 + 40 * Math.sin(x / 3) * Math.cos(y / 4)
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const p = y * w + x, r = Math.hypot((x - 32) / 14, (y - 24) / 12), bg = scenery(x, y)
+    // Outlined cel with an interior patch painted exactly like the scenery behind it.
+    const value = r > 1 ? bg : r > .85 ? 20 : Math.abs(x - 32) < 3 && Math.abs(y - 24) < 3 ? bg : 190
+    for (let k = 0; k < 3; k++) { data[p * 3 + k] = value; plate[p * 3 + k] = bg }
+    mask[p] = Number(Math.hypot((x - 32) / 19, (y - 24) / 17) <= 1)
+  }
+  const result = carveSilhouette(mask, { width: w, height: h, data }, { data: plate, known: new Uint8Array(w * h).fill(1) }, { band: 20 })
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const r = Math.hypot((x - 32) / 14, (y - 24) / 12)
+    if (r <= .95) assert.equal(result.mask[y * w + x], 1, `character pixel ${x},${y} carved`)
+    if (r > 1.15) assert.equal(result.mask[y * w + x], 0, `overshoot ${x},${y} kept`)
+  }
+})
+
+test('the camera is the motion track with the most support over the shot, not the first pair', async () => {
+  const { cameraTrack } = await import('../src/pixel-layers.ts')
+  const motion = (dx: number, blocks: number) => ({ dx, dy: 0, residual: 1, samples: 1000, iterations: 3, blocks })
+  // Trees slide at -11.5 and win the first pair; the static scene has more support everywhere after.
+  const found = [[motion(-11.5, 18), motion(0, 16)], ...Array.from({ length: 8 }, () => [motion(0, 19), motion(-11.4, 16)])]
+  assert.deepEqual(cameraTrack(found).map(c => c?.dx), Array(9).fill(0))
+  // A single motion easing from 25 to 19 px/frame stays one track.
+  const pan = Array.from({ length: 7 }, (_, i) => [motion(-25 + i, 30)])
+  assert.deepEqual(cameraTrack(pan).map(c => c?.dx), pan.map(p => p[0].dx))
 })

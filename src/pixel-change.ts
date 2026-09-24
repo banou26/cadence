@@ -23,6 +23,8 @@ export type PairChangeOptions = {
   lineDelta?: number
   /** Changed pixels need this many changed pixels in their 3x3 neighborhood, themselves included. */
   minimumNeighbors?: number
+  /** Other rigid layers of the pair, such as a sliding background; a pixel any of them explains is unchanged. */
+  otherMotions?: Translation[]
 }
 
 /**
@@ -73,25 +75,39 @@ export function measurePairChange(a: PixelFrame, b: PixelFrame, d: Translation, 
   if (!(reach >= 0 && reach <= 2) || !(noiseFactor > 0) || !(minimumThreshold >= 0) || !(slope >= 0) || !(inkDelta >= 0) || !(lineDelta >= 0)
     || !Number.isInteger(minimumNeighbors) || minimumNeighbors < 1 || minimumNeighbors > 9) throw new RangeError('Invalid pair change options')
   const { width, height } = a, size = width * height
-  const lo = new Float32Array(size * 3).fill(Infinity), hi = new Float32Array(size * 3).fill(-Infinity)
+  const x0 = Math.max(0, Math.ceil(1 - d.dx + reach)), x1 = Math.min(width - 1, Math.floor(width - 3 - d.dx - reach))
+  const y0 = Math.max(0, Math.ceil(1 - d.dy + reach)), y1 = Math.min(height - 1, Math.floor(height - 3 - d.dy - reach))
+  const best = new Float32Array(size).fill(Infinity)
   let exact: Float32Array | undefined
   {
     using source = matFromArray(height, width, CV_32FC3, b.data)
-    for (const [sx, sy] of [[0, 0], [reach, 0], [-reach, 0], [0, reach], [0, -reach]]) {
-      if (reach === 0 && (sx || sy)) continue
-      using transform = matFromArray(2, 3, CV_64FC1, [1, 0, d.dx + sx, 0, 1, d.dy + sy]), warped = new Mat()
-      warpAffine(source, warped, transform, { width, height }, INTER_CUBIC | WARP_INVERSE_MAP, BORDER_REPLICATE)
-      const values = warped.data32F
-      if (!exact) exact = values.slice()
-      for (let i = 0; i < values.length; i++) {
-        const v = values[i]
-        if (v < lo[i]) lo[i] = v
-        if (v > hi[i]) hi[i] = v
+    for (const [k, motion] of [d, ...(options.otherMotions ?? [])].entries()) {
+      const lo = new Float32Array(size * 3).fill(Infinity), hi = new Float32Array(size * 3).fill(-Infinity)
+      for (const [sx, sy] of [[0, 0], [reach, 0], [-reach, 0], [0, reach], [0, -reach]]) {
+        if (reach === 0 && (sx || sy)) continue
+        using transform = matFromArray(2, 3, CV_64FC1, [1, 0, motion.dx + sx, 0, 1, motion.dy + sy]), warped = new Mat()
+        warpAffine(source, warped, transform, { width, height }, INTER_CUBIC | WARP_INVERSE_MAP, BORDER_REPLICATE)
+        const values = warped.data32F
+        if (k === 0 && !exact) exact = values.slice()
+        for (let i = 0; i < values.length; i++) {
+          const v = values[i]
+          if (v < lo[i]) lo[i] = v
+          if (v > hi[i]) hi[i] = v
+        }
+      }
+      const mx0 = Math.ceil(1 - motion.dx + reach), mx1 = Math.floor(width - 3 - motion.dx - reach)
+      const my0 = Math.ceil(1 - motion.dy + reach), my1 = Math.floor(height - 3 - motion.dy - reach)
+      for (let y = Math.max(y0, my0); y <= Math.min(y1, my1); y++) for (let x = Math.max(x0, mx0); x <= Math.min(x1, mx1); x++) {
+        const p = y * width + x, q = p * 3
+        let error = 0
+        for (let c = 0; c < 3; c++) {
+          const v = a.data[q + c], e = v < lo[q + c] ? lo[q + c] - v : v > hi[q + c] ? v - hi[q + c] : 0
+          if (e > error) error = e
+        }
+        if (error < best[p]) best[p] = error
       }
     }
   }
-  const x0 = Math.max(0, Math.ceil(1 - d.dx + reach)), x1 = Math.min(width - 1, Math.floor(width - 3 - d.dx - reach))
-  const y0 = Math.max(0, Math.ceil(1 - d.dy + reach)), y1 = Math.min(height - 1, Math.floor(height - 3 - d.dy - reach))
   const lumaA = pixelLuma(a), gradient = gradientMagnitude(lumaA, width, height)
   const lumaB = pixelLuma({ width, height, data: exact! })
   const meanA = boxMean(lumaA, width, height), meanB = boxMean(lumaB, width, height)
@@ -108,14 +124,9 @@ export function measurePairChange(a: PixelFrame, b: PixelFrame, d: Translation, 
   const raw = new Uint8Array(size), flags = new Uint8Array(size)
   let observed = 0
   for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
-    const p = y * width + x, q = p * 3
+    const p = y * width + x
     flags[p] = OBSERVED; observed++
-    let error = 0
-    for (let c = 0; c < 3; c++) {
-      const v = a.data[q + c], e = v < lo[q + c] ? lo[q + c] - v : v > hi[q + c] ? v - hi[q + c] : 0
-      if (e > error) error = e
-    }
-    raw[p] = Number(error > base + slope * gradient[p])
+    raw[p] = Number(best[p] > base + slope * gradient[p])
   }
   let changed = 0
   for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {

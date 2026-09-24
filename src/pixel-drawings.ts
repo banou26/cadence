@@ -94,7 +94,8 @@ export function pairEvidence(camera: CameraPath, atlas: WorldAtlas, pair: number
   return { indices: indices.slice(0, k), flags: flags.slice(0, k) }
 }
 
-export type SilhouetteOptions = { closeRadius?: number; minimumArea?: number }
+/** `erode` trims the filled outline; 0 keeps every antialiased edge pixel, which the carve can then trim against the plate. */
+export type SilhouetteOptions = { closeRadius?: number; minimumArea?: number; erode?: number }
 
 /**
  * Pixels of one frame that belong to a drawing held at that frame. A pixel is ink of the held drawing
@@ -149,7 +150,8 @@ export function fillEnclosed(mask: Uint8Array, width: number, height: number): U
 
 export function drawingSilhouette(evidence: DrawingEvidence, frame: number, options: SilhouetteOptions = {}): DrawingSilhouette {
   const closeRadius = options.closeRadius ?? 6, minimumArea = options.minimumArea ?? 800
-  if (!Number.isInteger(closeRadius) || closeRadius < 0 || closeRadius > 32 || !Number.isInteger(minimumArea) || minimumArea < 1) throw new RangeError('Invalid silhouette options')
+  if (!Number.isInteger(closeRadius) || closeRadius < 0 || closeRadius > 32 || !Number.isInteger(minimumArea) || minimumArea < 1
+    || !Number.isInteger(options.erode ?? 0) || (options.erode ?? 0) < 0 || (options.erode ?? 0) > 8) throw new RangeError('Invalid silhouette options')
   const { width, height } = evidence.camera
   const ink = drawingInk(evidence, frame)
   const binary = new Uint8Array(ink.length)
@@ -161,9 +163,9 @@ export function drawingSilhouette(evidence: DrawingEvidence, frame: number, opti
   } else source.copyTo(closed)
   const filled = fillEnclosed(closed.data.map(v => Number(v !== 0)), width, height)
   using solid = matFromArray(height, width, CV_8UC1, filled), labels = new Mat(), stats = new Mat(), centroids = new Mat()
-  // Lent ink widened every line outward by the ink dilation; take it back from the filled outline.
-  if (evidence.inkDilation > 0) {
-    using kernel = getStructuringElement(MORPH_ELLIPSE, { width: evidence.inkDilation * 2 + 1, height: evidence.inkDilation * 2 + 1 })
+  const shrink = options.erode ?? 0
+  if (shrink > 0) {
+    using kernel = getStructuringElement(MORPH_ELLIPSE, { width: shrink * 2 + 1, height: shrink * 2 + 1 })
     erode(solid, solid, kernel)
   }
   const count = connectedComponentsWithStats(solid, labels, stats, centroids, 8)

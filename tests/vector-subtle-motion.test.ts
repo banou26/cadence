@@ -82,6 +82,44 @@ test('row boundaries cannot connect otherwise isolated residual support', () => 
   assert.equal(check(input).observations.length, 1)
 })
 
+test('border-only excursions cannot seed a subtle group, but remain assigned', () => {
+  for (const edge of ['left', 'right', 'top', 'bottom']) {
+    const input = scene(cell => {
+      if (edge === 'left' && cell.x < 16 || edge === 'right' && cell.x >= 304
+        || edge === 'top' && cell.y < 16 || edge === 'bottom' && cell.y >= 64) cell.dx! += .2
+    })
+    assert.equal(check(input).observations.length, 1)
+  }
+})
+
+test('a component with interior witnesses can retain all its measured cells up to the border', () => {
+  const input = scene(cell => { if (cell.x < 64 && cell.y >= 24 && cell.y < 48) cell.dx! += .2 })
+  const result = check(input)
+  assert.equal(result.observations.length, 2)
+  assert.equal(result.labels[120], result.labels[124])
+  assert.notEqual(result.labels[120], result.labels[139])
+})
+
+test('witness footprints must remain interior after translation as well as before it', () => {
+  const input = scene(cell => {
+    cell.dx! -= 8
+    if (cell.x < 24 && cell.y >= 24 && cell.y < 48) cell.dx! += .2
+  })
+  assert.equal(check(input).observations.length, 1)
+})
+
+test('a barely over-threshold patch is insufficient evidence for a new subtle motion group', () => {
+  const input = scene((cell, index) => { if (patch.includes(index)) cell.dx! += .04 })
+  assert.equal(check(input).observations.length, 1)
+})
+
+test('large border errors cannot promote a component with only weak interior witnesses', () => {
+  const input = scene(cell => {
+    if (cell.x < 24 && cell.y >= 24 && cell.y < 48) cell.dx! += cell.x < 16 ? .2 : .04
+  })
+  assert.equal(check(input).observations.length, 1)
+})
+
 test('mixed vectors can follow supported neighbors but cannot manufacture the required coherent support', () => {
   const weak = scene((cell, index) => {
     if (!patch.includes(index)) return

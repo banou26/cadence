@@ -5,10 +5,10 @@ import { discoverFrames, readFrame } from '../src/io.ts'
 import { pixelFrame, type PixelFrame } from '../src/pixel-frame.ts'
 import { annotateScenery, buildLayerPlate, measureCameraPath, measureDrawingEvidence, sceneSilhouettes, unpackMask, type MeasuredCamera, type PixelFrameSource, type SceneSilhouettes } from '../src/pixel-layers.ts'
 import { refineRigidScene, refineSilhouettes } from '../src/pixel-refine.ts'
-import { buildRigidPlate, measureRigidCover, renderCover, renderScene, rigidPaths, type RigidLayer } from '../src/pixel-rigid.ts'
+import { buildRigidPlate, matteRigidLayer, measureRigidCover, renderCover, renderScene, rigidPaths, type RigidLayer } from '../src/pixel-rigid.ts'
 import { layerFrames } from '../src/pixel-frames.ts'
 
-// RIGID=0 skips rigid layers. Usage: node --import tsx tests/pixel-layers-variants.ts <shot> <camera-cache.json> '<evidence options json>' '<silhouette options json>' [report.json] [dump directory] ['<carve options json>']
+// RIGID=0 skips rigid layers, MATTE=0 their rim mattes, DRIFT=<cell> sets the plate drift cell (0 disables). Usage: node --import tsx tests/pixel-layers-variants.ts <shot> <camera-cache.json> '<evidence options json>' '<silhouette options json>' [report.json] [dump directory] ['<carve options json>']
 await initOpenCV()
 const [shot = 'market-pan', cameraFile, evidenceJson = '{}', silhouetteJson = '{}', reportFile, dump, carveJson] = process.argv.slice(2)
 const paths = await discoverFrames(`work/shots/${shot}`)
@@ -46,8 +46,14 @@ const evidence = process.env.REUSE_EVIDENCE ? await loadEvidence(process.env.REU
 const first = await sceneSilhouettes(evidence, JSON.parse(silhouetteJson))
 const { width, height } = source, size = width * height
 const masks = (from: typeof first) => (frame: number) => unpackMask(from.frames[frame].packed, size)
-const rigidPlates = async (from: typeof first) => { for (const layer of rigid) layer.plate = await buildRigidPlate(source, layer, masks(from)) }
-let silhouettes = first, plate = await buildLayerPlate(source, camera, first, { evidence, covers })
+const rigidPlates = async (from: typeof first) => {
+  for (const layer of rigid) {
+    layer.plate = await buildRigidPlate(source, layer, masks(from))
+    if (process.env.MATTE !== '0') layer.matte = await matteRigidLayer(source, camera, plate, layer, { exclude: masks(from) })
+  }
+}
+const drift = process.env.DRIFT === undefined ? {} : { drift: Number(process.env.DRIFT) }
+let silhouettes = first, plate = await buildLayerPlate(source, camera, first, { evidence, covers, ...drift })
 await rigidPlates(first)
 if (carveJson) {
   let carved: SceneSilhouettes & { carved?: number[] } = await refineSilhouettes(source, camera, first, plate, { ...JSON.parse(carveJson), layers: rigid })
@@ -58,7 +64,7 @@ if (carveJson) {
     for (const [k, layer] of rigid.entries()) console.log(`rigid layer, second pass: ${describe(layer)}, ${second.dropped[k]} dropped by the camera plate`)
     console.log('carved per frame, second pass', carved.carved!.filter((_, i) => i % 16 === 8).join(' '))
   }
-  silhouettes = carved; plate = await buildLayerPlate(source, camera, carved, { evidence, covers })
+  silhouettes = carved; plate = await buildLayerPlate(source, camera, carved, { evidence, covers, ...drift })
   await rigidPlates(carved)
 }
 const per: { frame: number; area: number; missed: number; matched: number; unknown: number }[] = []

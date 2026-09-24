@@ -4,7 +4,7 @@ import { initOpenCV } from '@banou/opencv-wasm'
 import type { TranslationFit } from '../src/pixel-camera.ts'
 import type { PixelFrame } from '../src/pixel-frame.ts'
 import { buildLayerPlate, measureDrawingEvidence, packMask, sceneSilhouettes, unpackMask, type MeasuredCamera, type PixelFrameSource, type SceneSilhouettes } from '../src/pixel-layers.ts'
-import { buildRigidPlate, measureRigidCover, refineRigidCover, renderCover, renderScene, rigidPaths, type RigidLayer } from '../src/pixel-rigid.ts'
+import { buildRigidPlate, matteRigidLayer, measureRigidCover, refineRigidCover, renderCover, renderScene, rigidPaths, type RigidLayer } from '../src/pixel-rigid.ts'
 
 before(async () => { await initOpenCV() })
 
@@ -179,4 +179,39 @@ test('a redrawn cel in front of the sliding forest is the only drawing: forest e
   }
   assert.ok(covered / inside > .97, `cel covered ${(covered / inside).toFixed(4)}`)
   assert.ok(outside < 3 * W * H * .01, `silhouette outside the cel ${outside}`)
+})
+
+test('the rim of the sliding layer is unmixed from the scenery behind it, and the scene is known and right there', async () => {
+  const [found] = rigidPaths(camera), layer: RigidLayer = await refined(await measureRigidCover(source, camera, found, { exclude: () => cel }), drawn, () => cel)
+  layer.plate = await buildRigidPlate(source, layer, () => cel)
+  const plate = await buildLayerPlate(source, camera, drawn, { covers: t => [renderCover(layer, t, true)] })
+  const matte = await matteRigidLayer(source, camera, plate, layer, { exclude: () => cel })
+  // True coverage of each rim atlas pixel, from 4 x 4 samples of the layer.
+  let error = 0, solved = 0
+  for (let a = 0; a < matte.slot.length; a++) {
+    const k = matte.slot[a]
+    if (k < 0 || !matte.identified[k]) continue
+    const u = a % layer.atlas.width + layer.atlas.x, v = Math.floor(a / layer.atlas.width) + layer.atlas.y
+    let inside = 0
+    for (let sy = 0; sy < 4; sy++) for (let sx = 0; sx < 4; sx++) inside += Number(forest(u + (sx + .5) / 4, v + (sy + .5) / 4) !== undefined)
+    error += Math.abs(matte.alpha[k] - inside / 16); solved++
+  }
+  assert.ok(solved > 1000, `solved ${solved}`)
+  assert.equal(solved, matte.solved)
+  assert.ok(error / solved < .05, `alpha error ${(error / solved).toFixed(4)}`)
+  // On the rim, the scene with the matte is known where it was not. A hard edge is resampled onto the atlas
+  // and back, which alone costs several codes, hence 12.
+  let rim = 0, before = 0, after = 0, right = 0
+  for (const t of [3, 14, 26]) {
+    const plain = renderScene(plate, camera, [layer], t), matted = renderScene(plate, camera, [{ ...layer, matte }], t), v = frames[t].data
+    const offset = -Math.round(layer.path.positions[t].dx) - layer.atlas.x
+    for (let y = 6; y < H - 6; y++) for (let x = 6; x < W - 6; x++) {
+      const p = y * W + x, k = matte.slot[(y - layer.atlas.y) * layer.atlas.width + x + offset]
+      if (k < 0 || Math.hypot((x + .5 - 170) / 42, (y + .5 - 150) / 36) < 1.15) continue
+      rim++; before += plain.known[p]; after += matted.known[p]
+      if (matted.known[p]) right += Number(Math.max(...[0, 1, 2].map(c => Math.abs(v[p * 3 + c] - matted.data[p * 3 + c]))) <= 12)
+    }
+  }
+  assert.ok(after > before + rim * .3, `rim known ${before} then ${after} of ${rim}`)
+  assert.ok(right / after > .9, `rim within 12 codes ${(right / after).toFixed(4)}`)
 })

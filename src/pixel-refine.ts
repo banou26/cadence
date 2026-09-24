@@ -6,7 +6,7 @@ import { frameOffset, worldAtlas, type CameraPath } from './pixel-drawings.ts'
 import { pixelLuma, type PixelFrame } from './pixel-frame.ts'
 import { buildLayerPlate, packMask, unpackMask, type MeasuredCamera, type MeasuredEvidence, type PixelFrameSource, type SceneSilhouettes, type StageProgress } from './pixel-layers.ts'
 import { renderPlate, type LayerPlate } from './pixel-plate.ts'
-import { buildRigidPlate, measureRigidCover, refineRigidCover, renderCover, renderScene, type RigidLayer } from './pixel-rigid.ts'
+import { buildRigidPlate, matteRigidLayer, measureRigidCover, refineRigidCover, renderCover, renderScene, type RigidLayer } from './pixel-rigid.ts'
 
 export type CarveOptions = {
   /** Only pixels this close to the silhouette edge can be carved. */
@@ -153,8 +153,8 @@ export async function refineSilhouettes(source: PixelFrameSource, camera: Camera
 
 /**
  * The second pass over rigid layers, once the drawings are known: each cover is measured again without
- * the drawings, cover the camera plate explains is dropped, both kinds of plate are rebuilt and the
- * silhouettes carved again against the new scene. The returned plate is the camera plate the carve used;
+ * the drawings, cover the camera plate explains is dropped, both kinds of plate are rebuilt, each rim is
+ * matted and the silhouettes carved again against the new scene. The returned plate is the camera plate the carve used;
  * rebuild it from the returned silhouettes. With no rigid layers the input comes back unchanged.
  */
 export async function refineRigidScene(source: PixelFrameSource, camera: MeasuredCamera, silhouettes: SceneSilhouettes, layers: RigidLayer[],
@@ -173,7 +173,10 @@ export async function refineRigidScene(source: PixelFrameSource, camera: Measure
   }
   next = refined
   const plate = await buildLayerPlate(source, camera, silhouettes, { covers, progress: options.progress, ...(evidence ? { evidence } : {}) })
-  for (const layer of next) layer.plate = await buildRigidPlate(source, layer, drawn, { progress: options.progress })
+  for (const layer of next) {
+    layer.plate = await buildRigidPlate(source, layer, drawn, { progress: options.progress })
+    layer.matte = await matteRigidLayer(source, camera, plate, layer, { exclude: drawn, progress: options.progress })
+  }
   const carved = await refineSilhouettes(source, camera, silhouettes, plate, { ...options.carve, layers: next, progress: options.progress })
   return { layers: next, silhouettes: carved, plate, dropped }
 }

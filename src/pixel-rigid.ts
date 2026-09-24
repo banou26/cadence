@@ -1,6 +1,7 @@
 import {
-  CC_STAT_AREA, CC_STAT_HEIGHT, CC_STAT_LEFT, CC_STAT_TOP, CC_STAT_WIDTH, CV_8UC1, MORPH_CLOSE, MORPH_ELLIPSE,
-  Mat, connectedComponentsWithStats, getStructuringElement, matFromArray, morphologyEx,
+  BORDER_CONSTANT, BORDER_REPLICATE, CC_STAT_AREA, CC_STAT_HEIGHT, CC_STAT_LEFT, CC_STAT_TOP, CC_STAT_WIDTH, CV_32FC3, CV_32FC4, CV_64FC1, CV_8UC1, INTER_CUBIC, INTER_NEAREST,
+  MORPH_CLOSE, MORPH_ELLIPSE, MORPH_RECT, WARP_INVERSE_MAP,
+  Mat, connectedComponentsWithStats, dilate, getStructuringElement, matFromArray, morphologyEx, warpAffine,
 } from '@banou/opencv-wasm'
 import { explainingMotions } from './pixel-change.ts'
 import { cameraPath, frameOffset, worldAtlas, type CameraPath, type WorldAtlas } from './pixel-drawings.ts'
@@ -23,6 +24,8 @@ export type RigidLayer = {
   own: Uint16Array; back: Uint16Array; both: Uint16Array; tested: Uint16Array
   /** 1 where the layer paints. */
   cover: Uint8Array
+  /** Straight alpha and premultiplied color on the cover's rim, where the layer mixes with what is behind it. */
+  matte?: RigidMatte
   /** 1 where enough tests measured the pixel to decide; elsewhere nobody knows which layer shows. */
   decided: Uint8Array
   plate?: LayerPlate
@@ -242,20 +245,133 @@ export async function buildRigidPlate(source: PixelFrameSource, layer: RigidLaye
 }
 
 /**
- * The scene without its drawings: the camera plate with the rigid layers over it in order, back to front,
- * where each covers the pixel. A covered pixel is known only where its layer's plate is, and a pixel whose
- * layer nobody decided is unknown.
+ * A rigid layer's edge: `slot` maps atlas pixels within the rim band to entries of `alpha` and of
+ * `color` (premultiplied, three per entry); -1 elsewhere. `identified` entries (`solved` of them) had
+ * alpha measured from the scenery behind them changing; the others borrow it, so only their composite is
+ * exact. Alpha NaN: too few frames.
+ */
+export type RigidMatte = { slot: Int32Array; alpha: Float32Array; color: Float32Array; identified: Uint8Array; solved: number }
+
+/**
+ * Unmix the rim of a rigid layer from what shows behind it. A layer pixel slides over changing scenery,
+ * so its observations follow `frame = G + (1 - alpha) * behind` with one premultiplied color G and one
+ * alpha for every frame: least squares over the frames gives alpha = 1 - cov(frame, behind) / var(behind)
+ * summed over channels. Frames are resampled onto the layer's atlas grid, and the camera plate with them,
+ * so every observation of an atlas pixel is the same point of the layer. Pixels within `band` of the
+ * cover's edge are solved where the scenery behind them varied by at least `minimumSpread` codes; frames
+ * where `exclude` (drawings in front) or an unknown plate touches the pixel are skipped.
+ */
+export async function matteRigidLayer(source: PixelFrameSource, camera: CameraPath, plate: LayerPlate, layer: RigidLayer,
+  options: { band?: number; minimumSpread?: number; minimumFrames?: number; exclude?: (frame: number) => Uint8Array | undefined; progress?: StageProgress } = {}): Promise<RigidMatte> {
+  const band = options.band ?? 2, minimumSpread = options.minimumSpread ?? 6, minimumFrames = options.minimumFrames ?? 4
+  const { atlas, path, cover } = layer, { width, height } = source, size = atlas.width * atlas.height
+  const edge = new Uint8Array(size)
+  for (let y = 1; y < atlas.height - 1; y++) for (let x = 1; x < atlas.width - 1; x++) {
+    const a = y * atlas.width + x
+    if (cover[a] !== cover[a - 1] || cover[a] !== cover[a + 1] || cover[a] !== cover[a - atlas.width] || cover[a] !== cover[a + atlas.width]) edge[a] = 255
+  }
+  using edges = matFromArray(atlas.height, atlas.width, CV_8UC1, edge), grown = new Mat(), kernel = getStructuringElement(MORPH_RECT, { width: 2 * band - 1, height: 2 * band - 1 })
+  dilate(edges, grown, kernel)
+  const slot = new Int32Array(size).fill(-1), rim = grown.data
+  let slots = 0
+  for (let a = 0; a < size; a++) if (rim[a]) slot[a] = slots++
+  // Per slot: frames, and sums of behind, behind squared (over channels), frame minus behind, and their product.
+  const n = new Uint16Array(slots), sb = new Float32Array(slots * 3), sbb = new Float32Array(slots), sy = new Float32Array(slots * 3), syb = new Float32Array(slots)
+  for (let frame = 0; frame < source.count; frame++) {
+    await options.progress?.(frame, source.count)
+    const position = path.positions[frame], offset = frameOffset(path, atlas, frame)
+    const behind = renderPlate(plate, camera, frame), skip = options.exclude?.(frame)
+    using transform = matFromArray(2, 3, CV_64FC1, [1, 0, position.dx - Math.round(position.dx), 0, 1, position.dy - Math.round(position.dy)])
+    using frameMat = matFromArray(height, width, CV_32FC3, (await source.frame(frame)).data), behindMat = matFromArray(height, width, CV_32FC3, behind.data)
+    using warpedFrame = new Mat(), warpedBehind = new Mat()
+    warpAffine(frameMat, warpedFrame, transform, { width, height }, INTER_CUBIC | WARP_INVERSE_MAP, BORDER_REPLICATE)
+    warpAffine(behindMat, warpedBehind, transform, { width, height }, INTER_CUBIC | WARP_INVERSE_MAP, BORDER_REPLICATE)
+    const o = warpedFrame.data32F, b = warpedBehind.data32F
+    for (let y = 3; y < height - 3; y++) for (let x = 3; x < width - 3; x++) {
+      const p = y * width + x, k = slot[(y + offset.y) * atlas.width + x + offset.x]
+      if (k < 0 || skip?.[p] || !behind.known[p] || !behind.known[p - 1] || !behind.known[p + 1] || !behind.known[p - width] || !behind.known[p + width]) continue
+      n[k]++
+      for (let c = 0; c < 3; c++) {
+        const bc = b[p * 3 + c], yc = o[p * 3 + c] - bc
+        sb[k * 3 + c] += bc; sy[k * 3 + c] += yc; sbb[k] += bc * bc; syb[k] += yc * bc
+      }
+    }
+  }
+  const alpha = new Float32Array(slots).fill(NaN), color = new Float32Array(slots * 3), identified = new Uint8Array(slots)
+  let solved = 0
+  for (let k = 0; k < slots; k++) {
+    if (n[k] < minimumFrames) continue
+    let variance = sbb[k], covariance = syb[k]
+    for (let c = 0; c < 3; c++) { variance -= sb[k * 3 + c] ** 2 / n[k]; covariance -= sb[k * 3 + c] * sy[k * 3 + c] / n[k] }
+    // Spread of the scenery behind, per channel and frame; below it alpha is not identifiable.
+    if (variance / (3 * n[k]) < minimumSpread ** 2) continue
+    alpha[k] = Math.min(1, Math.max(0, -covariance / variance)); identified[k] = 1; solved++
+  }
+  // Over scenery that barely changes any alpha recomposes the same frames once its color is solved against
+  // the mean behind, so it borrows the mean of identified alphas within two pixels, or the cover's.
+  for (let a = 0; a < size; a++) {
+    const k = slot[a]
+    if (k < 0 || n[k] < minimumFrames || identified[k]) continue
+    const x = a % atlas.width, y = (a - x) / atlas.width
+    let sum = 0, count = 0
+    for (let yy = Math.max(0, y - 2); yy <= Math.min(atlas.height - 1, y + 2); yy++) for (let xx = Math.max(0, x - 2); xx <= Math.min(atlas.width - 1, x + 2); xx++) {
+      const j = slot[yy * atlas.width + xx]
+      if (j >= 0 && identified[j]) { sum += alpha[j]; count++ }
+    }
+    alpha[k] = count ? sum / count : cover[a]
+  }
+  for (let k = 0; k < slots; k++) if (alpha[k] >= 0) for (let c = 0; c < 3; c++) color[k * 3 + c] = (sy[k * 3 + c] + alpha[k] * sb[k * 3 + c]) / n[k]
+  return { slot, alpha, color, identified, solved }
+}
+
+/** Premultiplied RGBA of a layer on its atlas, and 255 where what it contributes is unknown; rebuilt when its plate or matte is replaced. */
+const layerImages = new WeakMap<Uint8Array, { plate?: LayerPlate; matte?: RigidMatte; rgba: Float32Array; unknown: Uint8Array }>()
+function layerImage(layer: RigidLayer): { rgba: Float32Array; unknown: Uint8Array } {
+  const cached = layerImages.get(layer.cover)
+  if (cached && cached.plate === layer.plate && cached.matte === layer.matte) return cached
+  const { cover, decided, matte, plate } = layer, size = cover.length, rgba = new Float32Array(size * 4), unknown = new Uint8Array(size)
+  for (let a = 0; a < size; a++) {
+    const k = matte ? matte.slot[a] : -1
+    if (k >= 0 && matte!.alpha[k] >= 0) {
+      for (let c = 0; c < 3; c++) rgba[a * 4 + c] = matte!.color[k * 3 + c]
+      rgba[a * 4 + 3] = matte!.alpha[k]
+    } else if (cover[a]) {
+      if (!plate?.count[a]) { unknown[a] = 255; continue }
+      for (let c = 0; c < 3; c++) rgba[a * 4 + c] = plate.data[a * 3 + c]
+      rgba[a * 4 + 3] = 1
+    } else if (!decided[a]) unknown[a] = 255
+  }
+  const image = { plate, matte, rgba, unknown }
+  layerImages.set(cover, image)
+  return image
+}
+
+/**
+ * The scene without its drawings: the camera plate with the rigid layers composited over it in order,
+ * back to front, each resampled at its sub-pixel position as premultiplied color and alpha: its plate
+ * where it covers, and its matte, when solved, on its rim. A pixel is unknown where a layer's contribution
+ * is (paint never observed, or a pixel nobody decided), or where it is not opaque and what is behind is.
  */
 export function renderScene(plate: LayerPlate, camera: CameraPath, layers: RigidLayer[], frame: number): { data: Float32Array; known: Uint8Array } {
-  const out = renderPlate(plate, camera, frame)
+  const out = renderPlate(plate, camera, frame), { width, height } = camera
   for (const layer of layers) {
     if (!layer.plate) continue
-    const painted = renderPlate(layer.plate, layer.path, frame), covered = renderCover(layer, frame), open = renderCover(layer, frame, true)
-    for (let p = 0; p < covered.length; p++) {
-      if (open[p] && !covered[p]) { out.known[p] = 0; continue }
-      if (!covered[p]) continue
-      out.known[p] = painted.known[p]
-      for (let c = 0; c < 3; c++) out.data[p * 3 + c] = painted.data[p * 3 + c]
+    const { rgba, unknown } = layerImage(layer), { atlas } = layer, position = layer.path.positions[frame]
+    using transform = matFromArray(2, 3, CV_64FC1, [1, 0, -(position.dx + atlas.x), 0, 1, -(position.dy + atlas.y)])
+    using image = matFromArray(atlas.height, atlas.width, CV_32FC4, rgba), warped = new Mat()
+    warpAffine(image, warped, transform, { width, height }, INTER_CUBIC | WARP_INVERSE_MAP, BORDER_CONSTANT, [0, 0, 0, 0])
+    // Cubic taps reach two atlas pixels, as in `renderPlate`.
+    using holes = matFromArray(atlas.height, atlas.width, CV_8UC1, unknown), grown = new Mat(), sampled = new Mat()
+    using kernel = getStructuringElement(MORPH_ELLIPSE, { width: 5, height: 5 })
+    dilate(holes, grown, kernel)
+    warpAffine(grown, sampled, transform, { width, height }, INTER_NEAREST | WARP_INVERSE_MAP, BORDER_CONSTANT, [255, 255, 255, 255])
+    const w = warped.data32F, gap = sampled.data
+    for (let p = 0; p < width * height; p++) {
+      const a = Math.min(1, Math.max(0, w[p * 4 + 3]))
+      if (gap[p]) { out.known[p] = 0; continue }
+      if (a < 1e-3) continue
+      for (let c = 0; c < 3; c++) out.data[p * 3 + c] = w[p * 4 + c] + (1 - a) * out.data[p * 3 + c]
+      if (a > .999) out.known[p] = 1
     }
   }
   return out

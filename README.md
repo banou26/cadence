@@ -1371,10 +1371,12 @@ This is inferred layer membership, not a claim that the measured vectors agree.
   least two pairs. Dominant group 0 and unknown cells never supply or receive
   merged cells. Components touching the frame edge are protected.
 - Partly enclosed candidates are limited to `maxCells`, default 5 (range 1-16).
-  Their host must supply at least half the original unique boundary cells and
-  at least twice as many measured boundary witnesses as dominant-background
-  neighbors, and touch at least two cardinal sides. Diagonal-only/one-sided
-  contact or a bare foreground majority at a parallax boundary is insufficient.
+  At least half the original unique boundary cells must have a measurement.
+  Unknown neighbors abstain; they are not votes for another owner. The host
+  needs at least twice as many measured boundary witnesses as dominant-background
+  neighbors and contact on at least two cardinal sides. A mostly unmeasured
+  boundary, diagonal-only/one-sided contact or a bare foreground majority at a
+  parallax boundary is insufficient.
 - Strongly enclosed candidates may reach four times that size limit, default
   20. They need no other measured boundary owner, host contact on all four
   cardinal sides, at least 75% of unique boundary cells and 90% of cardinal
@@ -1396,6 +1398,14 @@ A real tiny animated part embedded in another foreground region can satisfy
 these same tests. This bounded geometric rule cannot establish semantic or
 pixel-perfect ownership. Persistent separate movement, ambiguous crossings and
 larger partially enclosed fragments deliberately remain unresolved.
+
+The first guarded version still missed the four-cell head patch at market pair
+82 (`389,390,428,429`). It required the host alone to cover half the entire
+boundary: six host cells, three dominant cells and five unknown cells failed
+that check (6/14), despite satisfying the 2:1 measured-owner margin. The updated
+partial rule requires measured coverage (9/14), then applies the unchanged 2:1
+owner margin. It does not use filled-in neighbors as evidence. The eight-cell
+head patch at pair 79 is above the partial size cap and remains unresolved.
 
 Verification (2026-09-25 local):
 

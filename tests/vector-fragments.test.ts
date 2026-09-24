@@ -13,6 +13,14 @@ const paint = (input: Grid, id: number, x: number, y: number, width = 1, height 
   return input
 }
 
+function headFragment(): Grid {
+  const raw = grid(13, 13)
+  for (const [x, y] of [[5, 4], [6, 4], [4, 5], [5, 5]]) raw[y][x] = 2
+  for (const [x, y] of [[4, 3], [7, 3], [3, 4]]) raw[y][x] = 0
+  for (const [x, y] of [[5, 3], [6, 3], [4, 4], [7, 4], [3, 5]]) raw[y][x] = -1
+  return raw
+}
+
 function fixture(inputs: Grid[]) {
   const rows = inputs[0].length, columns = inputs[0][0].length
   const groups: FrameVectorGroups = {
@@ -150,6 +158,29 @@ test('a small partial fragment with a clear host majority may retain a quarter d
   const merge = check(fixture([raw, grid()])).frames[0].merges[0]
   assert.equal(merge.reason, 'partial'); assert.equal(merge.toGroupId, 1)
   assert.deepEqual(merge.cells, [60])
+})
+
+test('a four-cell head cap can merge with six host, three dominant and five unknown boundary cells', () => {
+  const result = check(fixture([headFragment(), grid(13, 13)])), merge = result.frames[0].merges[0]
+  assert.equal(result.frames[0].merges.length, 1)
+  assert.equal(merge.reason, 'partial'); assert.equal(merge.toGroupId, 1)
+  assert.deepEqual(merge.measuredCells, [57, 58, 69, 70])
+})
+
+test('unknown neighbors abstain only while at least half the partial boundary is measured', () => {
+  const exactlyHalf = headFragment()
+  exactlyHalf[3][4] = -1; exactlyHalf[3][7] = -1
+  assert.equal(check(fixture([exactlyHalf, grid(13, 13)])).frames[0].merges.length, 1,
+    'Six host and one dominant neighbor provide exactly seven of fourteen measured boundary cells')
+  const mostlyUnknown = structuredClone(exactlyHalf); mostlyUnknown[5][7] = -1
+  assert.equal(check(fixture([mostlyUnknown, grid(13, 13)])).frames[0].merges.length, 0,
+    'A five-to-one ownership margin cannot replace the missing eight of fourteen boundary witnesses')
+})
+
+test('abstaining unknown neighbors never relax the two-to-one host margin over dominant support', () => {
+  const raw = headFragment(); raw[5][3] = 0
+  assert.equal(check(fixture([raw, grid(13, 13)])).frames[0].merges.length, 0,
+    'Six host and four dominant neighbors are measured but remain an ambiguous boundary')
 })
 
 test('partial fragments above maxCells are not hidden by the larger strict-enclosure cap', () => {

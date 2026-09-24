@@ -1346,19 +1346,25 @@ existing ID and an independently justified provenance. Disabled completion must
 be an exact no-op. Holes may use completed edge boundaries, but changing hole
 settings cannot alter edge proposals, measurements or grouping.
 
-The final 2026-09-24 run checked 584 pairs in 83.9 seconds: **390,427 measured
-cells unchanged**, 5,926 enclosed-hole additions, 63,386 edge additions and
-77,541 still unknown. Approved proximity-group fingerprints match on every scene.
-Native market-pan totals are 85,460 measured, 2,562 enclosed, 16,399 edge and
-2,299 unknown. These verify support provenance and preservation, not the semantic
-correctness of every inferred cell.
+The final 2026-09-24 run checked 584 pairs in 91.18 seconds: **390,427 measured
+cells unchanged**, 7,330 enclosed-hole additions, 67,690 edge additions and
+71,833 still unknown. Main totals use the same border-refined groups as the
+editor; the report separately retains raw-group controls and their approved
+fingerprints. Old and new completion are compared on identical groups, avoiding
+confounding the edge-filling change with earlier vector corrections.
+The new rule fills 5,637 additional cells, with **zero removed or reassigned
+previous inferences**. Native market-pan totals are 85,460 measured, 2,897 enclosed,
+16,899 edge and 1,464 unknown, versus 2,259 unknown under the previous rule on
+those same groups. These verify support provenance and preservation, not the
+semantic correctness of every inferred cell.
 
 On native 320px market pairs 0/20, the winding-pocket refinement closes all
 229/188 formerly unknown cells: 16/17 enclosed and 213/171 edge cells. The first
 straight-ray implementation left 22/11 cells in winding, originally edge-connected
 voids; visual inspection exposed that gap before the final preview was published.
-At 640px, pairs 0/20 still have 14/712 unknown cells, respectively; the large
-mixed-owner component on pair 20 deliberately cannot inherit one layer wholesale.
+At 640px, the new edge-first rule reduces pairs 0/20 from 14/712 unknown cells
+to 9/85 respectively. The remaining mixed-owner components cannot inherit one
+layer wholesale.
 Late actor gaps can likewise remain unknown when multiple measured IDs border
 them. This is not a promise of zero unknowns on every frame or resolution.
 
@@ -1439,9 +1445,11 @@ measured report is `diagnostics/vector-market-proximity-browser.json`.
 The completion on/off browser checks cover source 0/20/94/103. Their measured
 pixel counts are 393,408 / 416,736 / 402,912 / 407,232, all byte-identical across
 the toggle; source and measured-support panels are also byte-identical. The
-completed map has no unknown cells on 0/20. On 94/103 it adds 7/6 enclosed cells
-and 62 edge cells each, leaving 144/138 ambiguous cells unknown. Every completed
+completed map has no unknown cells on 0/20. On 94/103 it adds 19/8 enclosed cells
+and 83/63 edge cells respectively, leaving 111/135 ambiguous cells unknown. Every completed
 cell decodes to an existing ID and an explicit measured/enclosed/edge provenance.
+The browser also reconstructs all four edge-owner sets from raw PNG pixels and
+checks unanimous full-edge labels and conflicting corners independently.
 Both fill controls off reproduce raw support exactly. The full-size independent
 completion ports and desktop/mobile layouts pass the browser check.
 Current sheets use `diagnostics/vector-market-support-{000,020,094,103}.png`,
@@ -1464,15 +1472,15 @@ The corrected browser run produced 293 frames. At source frames 0, 20, 84 and
 114 it retained respectively 692/692, 733/733, 709/709 and 739/739 candidates.
 Each of those pairs has one group, with horizontal velocity -3.476, -4.209,
 -1.264 and 0.000 analysis pixels/pair: grouping does not lock the pan to its
-initial speed. Scene analysis took 5.42 seconds and four-worker video rendering
-10.45 seconds in the final frozen-group correction run. Decoded-video SHA-256:
-`e8a4948c4bcf04991d465981395eae8baccc9a8e7879d7ec90efc0e65c5ea6d6`.
+initial speed. Scene analysis took 5.15 seconds and four-worker video rendering
+10.39 seconds in the final edges-first completion run. Decoded-video SHA-256:
+`be94acbe9307105fc294873b56fb02e95977072f4b6a688002b55f89cee8b759`.
 Timing is a single local run, not a scaling comparison. The current browser
 report and fullscreen screenshots use the same `diagnostics/vector-market-*`
 filenames; `vector-market-video-sheet.png` contains the encoded completed panels
 at output frames 0, 51, 236 and 258 (source pairs 0, 20, 94 and 103).
 
-Verification: 345 Cadence tests and 204 editor tests pass, both TypeScript checks
+Verification: 350 Cadence tests and 205 editor tests pass, both TypeScript checks
 pass, and editor lint/build plus the dedicated direct-motion browser test pass.
 The broader editor `scripts/smoke.mjs` run is not green: two attempts time out
 at `output-player-smoke.mjs:75` while dragging the rendered output timeline

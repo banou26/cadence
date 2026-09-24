@@ -1071,6 +1071,33 @@ so a chain of neighboring velocities cannot produce an unbounded group.
 Grouping never changes source pixels, input vectors or measurement confidence.
 Every candidate receives exactly one label; only a missing vector gets `-1`.
 
+**Separate subtle motion** is enabled by default (`splitSubtleMotion: true`).
+The broad radius alone previously swallowed the hooded character's motion on
+market-pan: at 320-pixel analysis width, pair 106's character cells differed
+from the wall by 0.047-0.202 pixels while the wall's P90 variation was only
+0.0053 pixels. All still fit inside the old 0.75-pixel group.
+
+Refinement protects a tightly measured dominant motion inside each coarse group:
+
+- At least 12 coherent measurements estimate a median velocity and radial scatter.
+- The core radius is `max(0.03 * maxSide / 320, 4 * medianRadialResidual)`;
+  at least 75% of coherent measurements must lie inside it, and it must be
+  smaller than half the broad radius.
+- Residual components need three coherent interior witnesses. Their complete
+  cell footprints stay at least two cells inside both source and translated
+  target bounds, and their median residual must reach twice the core radius.
+- Qualified residuals regroup separately with the original broad radius.
+  Border cells in a supported component remain included; mixed neighbors can
+  attach without becoming evidence. Rejected splits retain the original group.
+
+This is a same-frame support check, not a proximity-weighted identity tracker.
+Disconnected supported regions can still share a velocity group. The interior
+guard prevents observed reflected-border strips from creating false small-motion
+groups, but is a heuristic, not a guarantee about the estimator's full footprint.
+Tiny or edge-only subtle motions without enough witnesses may remain in their
+coarse group. No vector is removed. Disable the checkbox or pass
+`splitSubtleMotion: false` to reproduce the broad-radius control.
+
 Velocity is recomputed independently at every pair. Easing, acceleration, stops
 and direction reversals therefore do not require one constant scene velocity.
 **IDs/colors are frame-local, not tracked artwork identities.** Temporal identity
@@ -1080,7 +1107,8 @@ or scaling is not described by one translation. This is not pixel segmentation
 or recovered layer artwork, and does not fill cells without a measured vector.
 
 Confidence codes are 0 missing, 1 mixed assignment and 2 coherent assignment.
-There is no minimum group size, minimum history or temporal ambiguity rejection.
+There is no minimum size for candidate assignment, minimum history or temporal
+ambiguity rejection. The subtle refinement has the separate evidence checks above.
 The inspector reports candidate and grouped counts, which must match exactly.
 Source, candidate arrows, groups and confidence remain four separate fullscreen
 ports; the default output combines them in one two-by-two layout. The last source
@@ -1094,11 +1122,34 @@ other results. The 2026-09-24 run retained **390,427 / 390,427** candidates acro
 all six scenes, with unchanged missing cells and raw evidence, deterministic
 outputs and all members inside the radius. Easing/reversal controls pass too.
 Native market-pan retains **85,460 / 85,460**, versus 35,826 under the rejected
-history filter. Across its 116 pairs, 89 have one group, 23 have two, and four
-have three. This is 100% candidate retention, not 100% frame coverage or ownership
-accuracy. Other shots retain many small outlier groups; these must not be reported
+history filter. With subtle refinement disabled, across its 116 pairs, 89 have
+one group, 23 have two, and four have three. With the final guarded refinement,
+80 have one, 11 have two, 19 have three, and six have four. The full six-scene
+rerun preserves all 390,427 candidates and finishes in 82.74 seconds locally.
+This is 100% candidate retention, not 100% frame coverage or ownership accuracy.
+Other shots retain many small outlier groups; these must not be reported
 as a scene's number of artwork layers. The driver runs inline, not as a worker
 scaling benchmark.
+
+Run `node --import tsx tests/vector-character-motion.ts` for the focused market
+controls at 320 and 640 analysis pixels. It reuses
+`diagnostics/vector-character-motion.json` and compares explicit disabled
+baseline results against refinement, preserving source/code hashes and raw
+grids. Diagnostic rectangles are test controls only, never algorithm inputs.
+At 320, all 20 available character-box cells separate on moving pairs
+94/100/103/106; neighboring held pairs 95/101/104/107 remain one group. Wall and
+door controls remain unchanged. Head and torso have differing vectors during
+drawing changes, so demanding a compact secondary rigid-motion peak failed this
+case and was not used. The change does not recover a silhouette or persistent
+character identity. Two higher-resolution cells near the raised hand and canvas
+crease still join the moving group; possible flow leakage there remains unresolved
+and must not be presented as correct artwork ownership.
+Early pairs 0/20 preserve the exact disabled-baseline partition at both widths.
+The initial unguarded refinement produced false strips at the left edge and a
+weak interior patch; the interior-witness and strength checks were added before
+publishing the final video. Unit controls cover border-only errors, valid motion
+reaching the edge, translated footprints and weak interior witnesses surrounded
+by large border errors.
 
 The editor's exact market upload is a different encode from the native shot, so
 counts differ. Its current full diagnostic movie is
@@ -1107,25 +1158,30 @@ arrows above motion groups/confidence, 1920x1080 at 60fps. This repeats source-c
 diagnostics; it is not interpolated anime. The editor's
 `scripts/vector-layers-smoke.mjs` checks visible candidate conservation, easing
 semantics, fullscreen ports, desktop/mobile layout, final-frame behavior and
-the default four workers before replacing that movie.
+the default four workers before replacing that movie. Its focused PNG checks
+decode the actual overlay colors, rather than trusting a group count: browser
+frames 100/106 separate 20/20 available character-box cells from the wall group;
+held frames 101/107 separate 0/20, and the wall controls remain unanimous.
+Early frames 0/20 retain one group instead of promoting border/noise patches.
 
 The corrected browser run produced 293 frames. At source frames 0, 20, 84 and
 114 it retained respectively 692/692, 733/733, 709/709 and 739/739 candidates.
 Each of those pairs has one group, with horizontal velocity -3.476, -4.209,
 -1.264 and 0.000 analysis pixels/pair: grouping does not lock the pan to its
-initial speed. Scene analysis took 5.05 seconds and four-worker video rendering
-9.06 seconds in that run. Decoded-video SHA-256:
-`c5960cd944f961e2b0d6bc9a64c1f14fe2e3ed7db5f781169e04b85ccf4119a2`.
+initial speed. Scene analysis took 5.03 seconds and four-worker video rendering
+9.42 seconds in the final subtle-motion run. Decoded-video SHA-256:
+`c1ed3f1f39063d8c4d587d79bb57ea0077244396cbd170a326fa0b449fe82df8`.
 Timing is a single local run, not a scaling comparison. The current browser
 report and fullscreen screenshots use the same `diagnostics/vector-market-*`
-filenames; the review sheet samples the beginning, middle and end of the movie.
+filenames; the review sheet samples the beginning and late moving/held frames.
 
-Verification: 270 Cadence tests and 188 editor tests pass, both TypeScript checks
+Verification: 286 Cadence tests and 189 editor tests pass, both TypeScript checks
 pass, and editor lint/build plus the dedicated direct-motion browser test pass.
 The broader editor `scripts/smoke.mjs` run is not green: two attempts time out
 at `output-player-smoke.mjs:75` while dragging the rendered output timeline
-backward. That player path was not modified by this change; its failure is
-recorded separately rather than treated as a passing full-editor check.
+backward during the preceding run. It was not rerun for subtle-motion grouping;
+the player path is unchanged and that failure remains unresolved, rather than
+being treated as a passing full-editor check.
 
 ## Archived vector-history experiment
 

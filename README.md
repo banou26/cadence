@@ -1147,7 +1147,8 @@ other results. The 2026-09-24 run retained **390,427 / 390,427** candidates acro
 all six scenes, with unchanged missing cells and raw evidence, deterministic
 outputs and all members inside the radius. Easing/reversal controls pass too.
 Native market-pan retains **85,460 / 85,460**, versus 35,826 under the rejected
-history filter. With subtle refinement disabled, across its 116 pairs, 89 have
+history filter. These velocity-only controls disable spatial separation. With
+subtle refinement disabled, across its 116 pairs, 89 have
 one group, 23 have two, and four have three. With the final guarded refinement,
 80 have one, 11 have two, 19 have three, and six have four. The full six-scene
 rerun preserves all 390,427 candidates and finishes in 82.74 seconds locally.
@@ -1155,6 +1156,22 @@ This is 100% candidate retention, not 100% frame coverage or ownership accuracy.
 Other shots retain many small outlier groups; these must not be reported
 as a scene's number of artwork layers. The driver runs inline, not as a worker
 scaling benchmark.
+
+Run `node --import tsx tests/vector-proximity-scenes.ts` for the separate spatial
+on/off regression. It reuses `diagnostics/vector-proximity-scenes.json` and checks
+the same six scenes, plus saved actor grids at 320 and 640 analysis widths. The
+2026-09-24 run retains **390,427 / 390,427** candidates across **584 pairs**, with
+exactly unchanged dominant-group cells, IDs, velocities and confidence on every
+pair. No group crosses its original motion family. Native market-pan relabels
+288 foreground candidates, with group-count histogram 80/5/23/6/2 pairs having
+1/2/3/4/5 groups respectively. These are conservation checks, not segmentation
+ground truth for all six scenes.
+
+At source pairs 94/103, supported left/right actor regions separate at both
+widths, and nearby actor fragments remain joined. At width 640, pair 94 also has
+a tiny three-singleton motion family spanning both actors; without two supported
+anchors it intentionally remains shared and is reported as unresolved. This
+postpass cannot recover object identity from arbitrary isolated noisy vectors.
 
 Run `node --import tsx tests/vector-character-motion.ts` for the focused market
 controls at 320 and 640 analysis pixels. It reuses
@@ -1189,22 +1206,31 @@ frames 100/106 separate 20/20 available character-box cells from the wall group;
 held frames 101/107 separate 0/20, and the wall controls remain unanimous.
 Early frames 0/20 retain one group instead of promoting border/noise patches.
 
+The proximity on/off browser checks additionally cover source frames 94 and 103:
+the left actor group and lone character previously shared ID 1; with proximity
+enabled they receive IDs 1 and 2. All 339,552 and 354,816 dominant-background
+display pixels respectively are byte-identical. Source, candidate-vector and
+confidence panels are also byte-identical across the toggle. Stable before/after
+sheets are `diagnostics/vector-market-proximity-{094,103}-{off,on}.png`; the
+measured report is `diagnostics/vector-market-proximity-browser.json`.
+
 The corrected browser run produced 293 frames. At source frames 0, 20, 84 and
 114 it retained respectively 692/692, 733/733, 709/709 and 739/739 candidates.
 Each of those pairs has one group, with horizontal velocity -3.476, -4.209,
 -1.264 and 0.000 analysis pixels/pair: grouping does not lock the pan to its
-initial speed. Scene analysis took 5.03 seconds and four-worker video rendering
-9.42 seconds in the final subtle-motion run. Decoded-video SHA-256:
-`c1ed3f1f39063d8c4d587d79bb57ea0077244396cbd170a326fa0b449fe82df8`.
+initial speed. Scene analysis took 5.06 seconds and four-worker video rendering
+8.80 seconds in the foreground-proximity run. Decoded-video SHA-256:
+`7231499d89d05a9fa491338d5a43a691c6a55353d505bac8d0422233eb00db07`.
 Timing is a single local run, not a scaling comparison. The current browser
 report and fullscreen screenshots use the same `diagnostics/vector-market-*`
-filenames; the review sheet samples the beginning and late moving/held frames.
+filenames; `vector-market-video-sheet.png` contains the encoded group panels at
+output frames 0, 236, 258 and 268 (early pan, two split-actor examples, held art).
 
-Verification: 286 Cadence tests and 189 editor tests pass, both TypeScript checks
+Verification: 301 Cadence tests and 191 editor tests pass, both TypeScript checks
 pass, and editor lint/build plus the dedicated direct-motion browser test pass.
 The broader editor `scripts/smoke.mjs` run is not green: two attempts time out
 at `output-player-smoke.mjs:75` while dragging the rendered output timeline
-backward during the preceding run. It was not rerun for subtle-motion grouping;
+backward during the preceding run. It was not rerun for foreground proximity;
 the player path is unchanged and that failure remains unresolved, rather than
 being treated as a passing full-editor check.
 

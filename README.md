@@ -1063,16 +1063,20 @@ The browser-safe API is exported from `cadence/regional`:
    forward/reverse Farneback, relative texture threshold and round-trip check.
 2. `poolVectorCandidates` takes cell medians with the same minimum support.
    Mixed cells retain their vectors; their spread/coherence is separate metadata.
-3. `groupVectorCandidates` follows candidate cells through the scene and groups
+3. `poolVectorModes` finds supported per-frame velocity modes using a radius of
+   0.75 analysis pixels and at least four coherent cells. This is a distance to
+   the median mode, not a pairwise-diameter bound. Sparse or mixed candidates
+   remain explicit but cannot seed a mode. It does not grow spatial masks.
+4. `groupVectorCandidates` follows mode-stabilized candidate cells and groups
    their synchronized velocity histories directly, without spatial-region
    fragmentation, `groupMotionHistories`, drawing-event analysis or hole filling.
 
-Coherent trajectories with at least four samples build time-varying velocity
+Consensus trajectories with at least four samples build time-varying velocity
 profiles. Frame/velocity-bin indexing avoids comparing every pair of tracks.
 Profile bounds prevent tolerance-chain drift; one coherent contradiction cannot
 be hidden by averaging over held frames. Velocity can accelerate, stop or reverse.
-Unknown measurements, many-to-one collisions and transitions between coherent
-and mixed samples break track continuity. Coherent profiles may extend across
+Unknown measurements, many-to-one collisions and transitions between mode-supported
+and unsupported samples break track continuity. Consensus profiles may extend across
 time through overlapping histories; short or mixed tracks cannot extend them.
 Final assignments use frozen profiles and prefer the compatible profile covering
 the most observed times. Equal temporal support remains ambiguous rather than
@@ -1092,6 +1096,44 @@ does not extract pixel silhouettes, recover hidden artwork or render in-betweens
 Estimator parity applies to identical analysis pixels: the original vector
 prefab's float resize/even-size geometry and Scene Range's BGR8 resize can differ
 before estimation. Compare at the same analysis resolution.
+
+The raw `dx`, `dy` and coherence remain unchanged in each output track sample;
+`modelDx`, `modelDy` and `consensus` identify the mode used by grouping/transport.
+`modeRadius: 0` disables consensus for a raw-history control. Minimum mode cells
+is configurable: tiny independent motions can remain unassigned at the default.
+The initial raw-history implementation was rejected as the default after the
+six-shot audit found severe fragmentation and ambiguity (market assigned-cell
+coverage fell from the strict baseline's 39.8% to 27.2%, despite more vectors).
+Its audit is retained in `diagnostics/vector-scenes-initial.json` for comparison.
+
+Run `node --import tsx tests/vector-scenes.ts` for the full six-shot comparison
+using identical 320-pixel analysis buffers. It overwrites only
+`test/out/layers-market-pan/diagnostics/vector-scenes.json` and records source
+hashes, code hashes, candidate conservation, deterministic IDs and confidence.
+This diagnostic driver runs inline; it is not a worker-scaling benchmark.
+
+The mode-consensus experiment is **not a replacement recommendation**. On the
+native market source, raw candidate-cell coverage rises from 51.5% to 80.1%,
+but final assigned-cell coverage is 33.6%, below the strict pipeline's 39.8%
+(before support completion). It creates 27 scene profiles instead of 5 strict
+families. Across all six shots, consensus improves assigned coverage over raw
+direct histories on two shots and reduces it on four. Battle still has over
+1,000 profiles. These counts are coarse grid observations, not silhouette or
+ownership accuracy. The current completed-support baseline remains unchanged.
+
+The remaining architectural problem is using individual cell histories as
+scene-model seeds. Those histories can cross artwork boundaries, and short held
+tracks can match many models. A next experiment should test tracking the smaller
+set of velocity modes themselves, using cell trajectories as supporting evidence
+rather than allowing each eligible trajectory to create another scene model.
+
+The editor's exact market upload is a different video encode from the native
+shot, so counts differ. Its current full diagnostic movie is
+`diagnostics/vector-market-review.mp4`: source/candidate arrows above motion
+groups/confidence, 1920x1080 at 60fps (293 frames). This repeats source-clock
+diagnostics; it is not interpolated anime. Individual inspector ports remain
+fullscreen-capable. Browser verification also covers desktop/mobile layouts and
+the default four workers.
 
 ## Layout
 

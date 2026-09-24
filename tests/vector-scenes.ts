@@ -22,7 +22,7 @@ const output = join(root, 'test/out/layers-market-pan/diagnostics/vector-scenes.
 const names = ['street-busy', 'market-pan', 'cart-parallax', 'long-pan', 's1-day-pan', 's1-day-busy']
 const analysisWidth = 320, cellSize = 8
 const hash = (value: string | Uint8Array) => createHash('sha256').update(value).digest('hex')
-const codeFiles = ['tests/vector-scenes.ts', 'src/vector-candidates.ts', 'src/vector-layers.ts',
+const codeFiles = ['tests/vector-scenes.ts', 'src/vector-candidates.ts', 'src/vector-layers.ts', 'src/vector-modes.ts',
   'src/flow.ts', 'src/regions.ts', 'src/motion-groups.ts', 'src/io.ts', 'src/types.ts',
   'src/regional-types.ts', 'package-lock.json']
 const codeHashes: { file: string; sha256: string }[] = []
@@ -98,7 +98,7 @@ function audit(sequence: RegionalSupportSequence, result: VectorLayerGroups) {
       assert.equal(label, track.group, 'Track labels must use fixed scene-level IDs')
       if (code === 2) {
         assert(cell.coherent)
-        assert(track.samples.filter(sample => sample.coherent).length >= result.options.minimumOverlap)
+        assert(track.samples.filter(sample => sample.consensus).length >= result.options.minimumOverlap)
       }
       groupSamples[label].samples++
       if (cell.coherent) groupSamples[label].coherentSamples++; else mixedAssigned++
@@ -194,11 +194,11 @@ for (const name of names) {
   console.log(`${name}: strict ${summary.strict.families} families, ${(100 * summary.strict.assignedCellFraction).toFixed(1)}% assigned; candidates ${grouped.groups.length} profiles, ${(100 * checks.assignedCellFraction).toFixed(1)}% assigned, ${checks.confidence.ambiguous} ambiguous; ${(summary.elapsedMilliseconds / 1000).toFixed(2)}s`)
 }
 for (const entry of codeHashes) assert.equal(hash(await readFile(join(root, entry.file))), entry.sha256, `Code changed during audit: ${entry.file}`)
-const report = { schema: 'cadence-vector-candidate-scenes', schemaVersion: 1, status: 'complete',
+const report = { schema: 'cadence-vector-candidate-scenes', schemaVersion: 2, status: 'complete',
   completedAt: new Date().toISOString(), elapsedMilliseconds: performance.now() - started,
   analysisWidth, cellSize, sourceFps: reference.fps, referenceSha256: hash(referenceBytes), codeHashes,
   settings: { flowWindow: 25, levels: 4, roundTrip: 1.5, textureFraction: .005,
-    groupingTolerance: .75, minimumOverlap: 4, strictScales: REGIONAL_SCALES, workers: 1 },
+    groupingTolerance: .75, minimumOverlap: 4, modeRadius: .75, minimumModeCells: 4, strictScales: REGIONAL_SCALES, workers: 1 },
   meaning: 'Candidate coverage and implementation invariants only, NOT ownership or segmentation accuracy. No hole filling, source artwork extraction, or interpolation is performed. Both estimators receive identical decoded/resized 8-bit analysis pixels. Reflected edges and grain can produce false candidates. Stable IDs mean deterministic scene models, not proven character identities. Cell fractions count grid cells equally, including partial bottom-row cells.',
   confidenceCodes: { 0: 'missing measurement', 1: 'tentative assignment', 2: 'coherent multi-pair assignment', 3: 'ambiguous', 4: 'unassigned' },
   edgeMetrics: 'edgeAcceptedPixels counts pixels within the strict default 17px patch margin; edgeSupportedCells/borderAssigned count cells touching the image boundary.',

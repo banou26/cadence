@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { groupVectorCandidates } from '../src/vector-layers.ts'
+import { groupVectorCandidates as groupCandidates, type VectorGroupingOptions } from '../src/vector-layers.ts'
 import type { RegionalSupportSequence } from '../src/regions.ts'
 
 type Velocity = number | [number, number] | null
+// Isolate temporal grouping controls from the separately tested mode estimator.
+const groupVectorCandidates = (input: RegionalSupportSequence, options: VectorGroupingOptions = {}) => groupCandidates(input, { modeRadius: 0, ...options })
 function scene(histories: Velocity[][], weak: number[] = [], cellSize = 64): RegionalSupportSequence {
   const count = Math.max(...histories.map(h => h.length)), width = histories.length * cellSize
   return { width, height: cellSize, frameCount: count + 1,
@@ -154,6 +156,8 @@ test('invalid options, pair ordering and cell geometry are rejected', () => {
   const input = scene([Array(4).fill(0)])
   for (const tolerance of [0, -1, NaN, Infinity]) assert.throws(() => groupVectorCandidates(input, { tolerance }), RangeError)
   for (const minimumOverlap of [0, 1, 1.5, NaN]) assert.throws(() => groupVectorCandidates(input, { minimumOverlap }), RangeError)
+  for (const modeRadius of [-1, NaN, Infinity]) assert.throws(() => groupCandidates(input, { modeRadius }), RangeError)
+  for (const minimumModeCells of [0, 1.5, NaN, Infinity]) assert.throws(() => groupCandidates(input, { minimumModeCells }), RangeError)
   for (const mutate of [
     (s: RegionalSupportSequence) => { s.width = 0 },
     (s: RegionalSupportSequence) => { s.pairs[0].frame = 1 },
@@ -166,4 +170,33 @@ test('invalid options, pair ordering and cell geometry are rejected', () => {
     const invalid = structuredClone(input); mutate(invalid)
     assert.throws(() => groupVectorCandidates(invalid), RangeError)
   }
+})
+
+test('default consensus groups supported noisy velocities without changing raw candidate measurements', () => {
+  const histories = Array.from({ length: 8 }, (_, cell) => Array.from({ length: 8 }, (_, frame) =>
+    (cell < 4 ? 0 : 3) + (cell % 4 - 1.5) * .12 + (frame % 2 ? .1 : -.1)))
+  const input = scene(histories), before = structuredClone(input), result = groupCandidates(input)
+  assert.equal(result.groups.length, 2)
+  assert.deepEqual(input, before)
+  for (const frame of result.frames) {
+    assert.equal(new Set(frame.labels.slice(0, 4)).size, 1)
+    assert.equal(new Set(frame.labels.slice(4)).size, 1)
+    assert(frame.labels[0] >= 0 && frame.labels[4] >= 0)
+    assert.notEqual(frame.labels[0], frame.labels[4])
+  }
+  for (const track of result.tracks) for (const sample of track.samples) {
+    assert.equal(sample.dx, histories[sample.cell][sample.frame])
+    assert.equal(sample.coherent, true)
+    assert.equal(sample.consensus, true)
+  }
+  assert(result.tracks.some(track => track.samples.some(sample => sample.dx !== sample.modelDx)))
+})
+
+test('sub-threshold velocity modes remain raw candidates instead of fabricated layer seeds', () => {
+  const input = scene([Array(6).fill(0), Array(6).fill(0), Array(6).fill(0)])
+  const result = groupCandidates(input)
+  assert.equal(result.groups.length, 0)
+  assert(result.frames.every(frame => [...frame.confidence].every(code => code === 4)))
+  assert(result.tracks.every(track => track.samples.every(sample => sample.coherent && !sample.consensus)))
+  assert.equal(groupCandidates(input, { minimumModeCells: 3 }).groups.length, 1)
 })

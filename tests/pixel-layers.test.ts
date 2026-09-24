@@ -202,3 +202,23 @@ test('a hold pair with resampling residue on the layer does not split its drawin
   const frames = layerFrames(evidence, silhouettes)
   assert.deepEqual(frames.layers[0].drawings.map(d => [d.first, d.last]), [[0, 1], [2, 3]])
 })
+
+test('with only the band median, the carve removes overshoot but stops at the outline of a drawing that stood still', async () => {
+  const { carveSilhouette } = await import('../src/pixel-refine.ts')
+  const w = 64, h = 48, data = new Float32Array(w * h * 3), mask = new Uint8Array(w * h)
+  const scenery = (x: number, y: number) => 90 + 10 * Math.sin(x / 9) * Math.cos(y / 11)
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const p = y * w + x, r = Math.hypot((x - 32) / 14, (y - 24) / 12)
+    const value = r > 1 ? scenery(x, y) : r > .85 ? 20 : 150
+    for (let k = 0; k < 3; k++) data[p * 3 + k] = value
+    mask[p] = Number(Math.hypot((x - 32) / 19, (y - 24) / 17) <= 1)
+  }
+  // The character never moved, so the median over the shot is the frame itself.
+  const unknown = { data: new Float32Array(w * h * 3), known: new Uint8Array(w * h) }
+  const result = carveSilhouette(mask, { width: w, height: h, data }, unknown, { band: 20 }, { data, known: new Uint8Array(w * h).fill(1) })
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const r = Math.hypot((x - 32) / 14, (y - 24) / 12)
+    if (r <= .95) assert.equal(result.mask[y * w + x], 1, `drawing pixel ${x},${y} carved through its outline`)
+    if (r > 1.25) assert.equal(result.mask[y * w + x], 0, `overshoot ${x},${y} kept`)
+  }
+})

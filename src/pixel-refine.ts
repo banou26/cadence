@@ -1,6 +1,9 @@
-import { CC_STAT_AREA, CV_32F, CV_8UC1, DIST_L2, Mat, connectedComponentsWithStats, distanceTransform, matFromArray } from '@banou/opencv-wasm'
-import type { CameraPath } from './pixel-drawings.ts'
-import type { PixelFrame } from './pixel-frame.ts'
+import {
+  BORDER_REPLICATE, CC_STAT_AREA, CV_32F, CV_32FC1, CV_32FC3, CV_64FC1, CV_8UC1, DIST_L2, INTER_CUBIC, MORPH_BLACKHAT, MORPH_ELLIPSE, WARP_INVERSE_MAP,
+  Mat, connectedComponentsWithStats, distanceTransform, getStructuringElement, matFromArray, morphologyEx, warpAffine,
+} from '@banou/opencv-wasm'
+import { frameOffset, worldAtlas, type CameraPath } from './pixel-drawings.ts'
+import { pixelLuma, type PixelFrame } from './pixel-frame.ts'
 import { packMask, unpackMask, type PixelFrameSource, type SceneSilhouettes, type StageProgress } from './pixel-layers.ts'
 import { renderPlate, type LayerPlate } from './pixel-plate.ts'
 
@@ -13,6 +16,8 @@ export type CarveOptions = {
   gradientSlope?: number
   /** Plate pixels need this many observations to be trusted. */
   minimumCount?: number
+  /** Pixels this far below their 7x7 closing are line art and stop the carve. */
+  lineDelta?: number
 }
 
 /**
@@ -21,19 +26,25 @@ export type CarveOptions = {
  * such pixels, so an interior fill that happens to match the scenery is never carved and the outline,
  * which does not match it, stops the carve.
  */
-export function carveSilhouette(mask: Uint8Array, pixels: PixelFrame, plate: { data: Float32Array; known: Uint8Array }, options: CarveOptions = {}): { mask: Uint8Array; carved: number } {
-  const band = options.band ?? 8, tolerance = options.tolerance ?? 6, slope = options.gradientSlope ?? .1
+export function carveSilhouette(mask: Uint8Array, pixels: PixelFrame, plate: { data: Float32Array; known: Uint8Array }, options: CarveOptions = {},
+  fallback?: { data: Float32Array; known: Uint8Array }): { mask: Uint8Array; carved: number } {
+  const band = options.band ?? 8, tolerance = options.tolerance ?? 6, slope = options.gradientSlope ?? .1, lineDelta = options.lineDelta ?? 6
   const { width, height } = pixels, size = width * height, v = pixels.data, p3 = plate.data
   using source = matFromArray(height, width, CV_8UC1, mask.map(m => m ? 255 : 0)), distance = new Mat()
   distanceTransform(source, distance, DIST_L2, 3, CV_32F)
-  const depth = distance.data32F, candidate = new Uint8Array(size)
+  using luma = matFromArray(height, width, CV_32FC1, pixelLuma(pixels)), hat = new Mat(), kernel = getStructuringElement(MORPH_ELLIPSE, { width: 7, height: 7 })
+  morphologyEx(luma, hat, MORPH_BLACKHAT, kernel)
+  const depth = distance.data32F, line = hat.data32F, candidate = new Uint8Array(size)
   for (let y = 1; y < height - 1; y++) for (let x = 1; x < width - 1; x++) {
     const p = y * width + x
-    if (!mask[p] || depth[p] > band || !plate.known[p]) continue
-    const q = p * 3, luma = (i: number) => .0722 * p3[i * 3] + .7152 * p3[i * 3 + 1] + .2126 * p3[i * 3 + 2]
+    if (!mask[p] || depth[p] > band) continue
+    // The median fallback can hold a drawing that stood still; line art in the frame stops a carve there.
+    const own = plate.known[p] === 1, reference = own ? p3 : fallback && fallback.known[p] && line[p] <= lineDelta ? fallback.data : undefined
+    if (!reference) continue
+    const q = p * 3, luma = (i: number) => .0722 * reference[i * 3] + .7152 * reference[i * 3 + 1] + .2126 * reference[i * 3 + 2]
     const gradient = Math.hypot(luma(p + 1) - luma(p - 1), luma(p + width) - luma(p - width)) / 2
     const limit = tolerance + slope * gradient
-    candidate[p] = Number(Math.abs(v[q] - p3[q]) <= limit && Math.abs(v[q + 1] - p3[q + 1]) <= limit && Math.abs(v[q + 2] - p3[q + 2]) <= limit)
+    candidate[p] = Number(Math.abs(v[q] - reference[q]) <= limit && Math.abs(v[q + 1] - reference[q + 1]) <= limit && Math.abs(v[q + 2] - reference[q + 2]) <= limit)
   }
   const out = mask.slice(), queue = new Int32Array(size)
   let head = 0, tail = 0
@@ -52,17 +63,71 @@ export function carveSilhouette(mask: Uint8Array, pixels: PixelFrame, plate: { d
   return { mask: out, carved: tail }
 }
 
+/**
+ * Median of every observation, silhouettes ignored, of the world pixels that fall in some frame's edge
+ * band. Where a drawing's outline jitters over background, the background is what most frames show, so
+ * the median recovers it where the plate, which excludes every silhouette, has nothing. A pixel a drawing
+ * covers most of the time gets the drawing; the carve's line-art stop protects that case.
+ */
+export async function bandMedianPlate(source: PixelFrameSource, camera: CameraPath, silhouettes: SceneSilhouettes, band = 8, progress?: StageProgress): Promise<LayerPlate> {
+  const atlas = worldAtlas(camera), { width, height } = source, size = width * height, index = new Int32Array(atlas.width * atlas.height).fill(-1)
+  let count = 0
+  for (let frame = 0; frame < silhouettes.frames.length; frame++) {
+    const mask = unpackMask(silhouettes.frames[frame].packed, size), offset = frameOffset(camera, atlas, frame)
+    using inside = matFromArray(height, width, CV_8UC1, mask.map(m => m ? 255 : 0)), outside = matFromArray(height, width, CV_8UC1, mask.map(m => m ? 0 : 255)), din = new Mat(), dout = new Mat()
+    distanceTransform(inside, din, DIST_L2, 3, CV_32F); distanceTransform(outside, dout, DIST_L2, 3, CV_32F)
+    const a = din.data32F, b = dout.data32F
+    for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+      const p = y * width + x
+      if (!(mask[p] ? a[p] <= band : b[p] <= 2)) continue
+      const at = (y + offset.y) * atlas.width + x + offset.x
+      if (index[at] < 0) index[at] = count++
+    }
+  }
+  const frames = silhouettes.frames.length, samples = new Uint8Array(count * frames * 3), seen = new Uint8Array(count)
+  for (let frame = 0; frame < frames; frame++) {
+    await progress?.(frame, frames)
+    const pixels = await source.frame(frame), position = camera.positions[frame], offset = frameOffset(camera, atlas, frame)
+    using image = matFromArray(height, width, CV_32FC3, pixels.data), warped = new Mat()
+    using transform = matFromArray(2, 3, CV_64FC1, [1, 0, position.dx - Math.round(position.dx), 0, 1, position.dy - Math.round(position.dy)])
+    warpAffine(image, warped, transform, { width, height }, INTER_CUBIC | WARP_INVERSE_MAP, BORDER_REPLICATE)
+    const w = warped.data32F
+    for (let y = 3; y < height - 3; y++) for (let x = 3; x < width - 3; x++) {
+      const i = index[(y + offset.y) * atlas.width + x + offset.x]
+      if (i < 0) continue
+      const o = (i * frames + seen[i]) * 3, q = (y * width + x) * 3
+      for (let c = 0; c < 3; c++) samples[o + c] = Math.max(0, Math.min(255, Math.round(w[q + c])))
+      seen[i]++
+    }
+  }
+  const data = new Float32Array(atlas.width * atlas.height * 3), counts = new Uint16Array(atlas.width * atlas.height), values = new Uint8Array(frames)
+  for (let at = 0; at < index.length; at++) {
+    const i = index[at]
+    if (i < 0 || seen[i] === 0) continue
+    counts[at] = seen[i]
+    for (let c = 0; c < 3; c++) {
+      for (let k = 0; k < seen[i]; k++) values[k] = samples[(i * frames + k) * 3 + c]
+      const sorted = values.subarray(0, seen[i]).sort()
+      data[at * 3 + c] = sorted[sorted.length >> 1]
+    }
+  }
+  return { atlas, data, count: counts }
+}
+
 /** Carve every frame's silhouettes against a plate built from them; the plate should be rebuilt afterwards. */
 export async function refineSilhouettes(source: PixelFrameSource, camera: CameraPath, silhouettes: SceneSilhouettes, plate: LayerPlate,
-  options: CarveOptions & { minimumArea?: number; progress?: StageProgress } = {}): Promise<SceneSilhouettes & { carved: number[] }> {
-  const { progress, minimumArea: area, ...carve } = options, minimumCount = carve.minimumCount ?? 3, size = source.width * source.height
+  options: CarveOptions & { minimumArea?: number; medianFallback?: boolean; progress?: StageProgress } = {}): Promise<SceneSilhouettes & { carved: number[] }> {
+  const { progress, minimumArea: area, medianFallback: _, ...carve } = options, minimumCount = carve.minimumCount ?? 3, size = source.width * source.height
   const minimumArea = area ?? silhouettes.options.minimumArea ?? 800
   const trusted: LayerPlate = { ...plate, count: plate.count.map(n => n >= minimumCount ? n : 0) }
+  // Where the plate is not trusted, the band median may stand in, if enough frames observed it.
+  const band = options.medianFallback === false ? undefined : await bandMedianPlate(source, camera, silhouettes, carve.band ?? 8)
+  const median = band && { ...band, count: band.count.map((n, a) => n >= 10 && !trusted.count[a] ? n : 0) }
   const frames: SceneSilhouettes['frames'] = [], carved: number[] = []
   for (let frame = 0; frame < silhouettes.frames.length; frame++) {
     await progress?.(frame, silhouettes.frames.length)
     const before = silhouettes.frames[frame], rendered = renderPlate(trusted, camera, frame)
-    const result = carveSilhouette(unpackMask(before.packed, size), await source.frame(frame), rendered, carve)
+    const result = carveSilhouette(unpackMask(before.packed, size), await source.frame(frame), rendered, carve, median && renderPlate(median, camera, frame))
     // Carving can cut splinters off a silhouette; they go the way of any small component.
     using solid = matFromArray(source.height, source.width, CV_8UC1, result.mask), labels = new Mat(), stats = new Mat(), centroids = new Mat()
     const count = connectedComponentsWithStats(solid, labels, stats, centroids, 8), l = labels.data32S, keep = new Uint8Array(count)

@@ -33,7 +33,7 @@ function assertHoleFixedPoint(labels: Int32Array, columns: number) {
         else if (!visited.has(next)) { visited.add(next); cells.push(next) }
       }
     }
-    assert(edge || boundary.size !== 1, 'No fillable single-owner enclosed component may remain after convergence')
+    assert(edge || boundary.size === 0, 'No enclosed component with an existing boundary owner may remain after convergence')
   }
 }
 
@@ -77,11 +77,62 @@ test('foreground holes fill their existing spatial identity, not automatically t
   assert.equal(frame.labels[17], 1)
 })
 
-test('holes bordering multiple layers or a diagonal rival stay unknown', () => {
+test('mixed-owner holes choose the largest measured boundary layer, including diagonal contact', () => {
   for (const rows of [['AAAAA', 'A...A', 'A.B.A', 'A...A', 'AAAAA'], ['BAA', 'A.A', 'AAA']]) {
     const frame = check(groups(rows))
-    assert.equal(frame.counts.holes, 0); assert(frame.counts.unknown > 0)
+    assert.equal(frame.counts.unknown, 0)
+    assert(frame.counts.holes > 0)
+    assert(frame.observations.find(group => group.id === 0)!.holeCells.every(index => frame.labels[index] === 0))
+    assert.equal(frame.observations.find(group => group.id === 1)!.holeCells.length, 0)
   }
+})
+
+test('mixed holes rank original frame-wide support rather than boundary votes or coherence', () => {
+  const input = groups(['AAAAAAAAA', 'AAAAAAAAA', 'AABBBBBAA', 'AAB...BAA', 'AAB...BAA',
+    'AAA...BAA', 'AABBBBBAA', 'AAAAAAAAA', 'AAAAAAAAA'])
+  for (const index of input.frames[0].observations[0].cells) input.frames[0].confidence[index] = 1
+  input.frames[0].observations[0].strongCells = 0
+  const frame = check(input, { fillEdges: false })
+  assert.equal(frame.counts.holes, 9)
+  assert.equal(frame.observations[0].holeCells.length, 9, 'A has more measured cells even though almost all hole neighbors are B')
+  assert.equal(frame.observations[1].holeCells.length, 0)
+})
+
+test('an unrelated larger layer cannot win a mixed hole without touching its boundary', () => {
+  const input = groups(['AAAAAAAAA', 'AAAAAAAAA', 'AAABBBAAA', 'AAAB.CAAA', 'AAABBBAAA', 'AAAAAAAAA'])
+  const frame = check(input, { fillEdges: false })
+  assert(input.frames[0].observations[0].cells.length > input.frames[0].observations[1].cells.length)
+  assert.equal(frame.labels[31], 1)
+  assert.deepEqual(frame.observations[1].holeCells, [31])
+  assert.equal(frame.observations[0].holeCells.length, 0)
+})
+
+test('equal measured support chooses the lowest existing sparse ID independently of observation order', () => {
+  const input = groups(['ZZZCCC', 'Z....C', 'Z....C', 'Z....C', 'ZZZCCC'])
+  const expected = check(input, { fillEdges: false })
+  assert.equal(input.frames[0].observations[0].cells.length, input.frames[0].observations[1].cells.length)
+  assert.equal(expected.counts.holes, 12)
+  assert.equal(expected.observations.find(group => group.id === 2)!.holeCells.length, 12)
+  input.frames[0].observations.reverse()
+  const reordered = check(input, { fillEdges: false })
+  assert.deepEqual(reordered.labels, expected.labels)
+  assert.deepEqual(reordered.provenance, expected.provenance)
+})
+
+test('earlier inferred area cannot change the largest measured layer for a later hole', () => {
+  const rows = Array.from({ length: 9 }, () => Array(15).fill('Z'))
+  for (let y = 1; y <= 7; y++) for (let x = 1; x <= 7; x++) rows[y][x] = 'A'
+  for (let y = 2; y <= 6; y++) for (let x = 2; x <= 6; x++) rows[y][x] = '.'
+  for (let y = 2; y <= 6; y++) for (let x = 9; x <= 13; x++) rows[y][x] = 'B'
+  for (let y = 3; y <= 5; y++) for (let x = 10; x <= 12; x++) rows[y][x] = '.'
+  rows[2][9] = 'A'
+  for (let x = 0; x < 12; x++) rows[8][x] = 'B'
+  const input = groups(rows.map(row => row.join(''))), frame = check(input, { fillEdges: false })
+  assert.equal(input.frames[0].observations.find(group => group.id === 0)!.cells.length, 25)
+  assert.equal(input.frames[0].observations.find(group => group.id === 1)!.cells.length, 27)
+  assert.equal(frame.observations.find(group => group.id === 0)!.holeCells.length, 25)
+  assert.equal(frame.observations.find(group => group.id === 1)!.holeCells.length, 9)
+  assert.equal(frame.labels[4 * 15 + 11], 1, 'A would have grown to 50 cells, but its measured support is still only 25')
 })
 
 test('a diagonal escape to the frame edge is not an enclosed hole', () => {
@@ -99,10 +150,16 @@ test('a winding single-owner edge pocket fills from its original boundary, not i
   }
 })
 
-test('a winding edge pocket with a rival boundary cannot inherit one owner', () => {
-  const frame = check(groups(['.AAAA', 'A.AAA', 'AA.AA', 'AAABA', 'AAAAA']))
-  assert.equal(frame.labels[12], -1)
-  assert.equal(frame.provenance[12], 0)
+test('a mixed winding pocket fills only after the independent edge pass encloses it', () => {
+  const input = groups(['.AAAA', 'A.AAA', 'AA.AA', 'AAABA', 'AAAAA'])
+  const frame = check(input)
+  assert.equal(frame.labels[12], 0)
+  assert.equal(frame.provenance[12], 2)
+  assert.equal(frame.labels[18], 1, 'The measured minority is never overwritten')
+  const noHoles = check(input, { fillHoles: false })
+  assert.equal(noHoles.labels[12], -1); assert.equal(noHoles.provenance[12], 0)
+  const noEdges = check(input, { fillEdges: false })
+  assert.equal(noEdges.labels[12], -1); assert.equal(noEdges.provenance[12], 0)
 })
 
 test('all four edges extend a broadly supported layer without changing measurements', () => {
@@ -187,19 +244,19 @@ test('hole filling runs after edge completion while preserving separate inferenc
   }
 })
 
-test('repeated hole completion retains a measured minority on a qualified edge and its mixed-owner interior', () => {
+test('repeated hole completion fills a mixed interior but retains the measured minority on a qualified edge', () => {
   const input = groups(['AA.BA..', '.......', '.......', 'A.....A', '.......', '.......', '...A...'], [3])
   const frame = check(input, { edgeReach: 1 })
   assert.equal(frame.labels[3], 1); assert.equal(frame.provenance[3], 1)
-  assert.deepEqual(frame.counts, { measured: 7, border: 17, holes: 0, unknown: 25 })
-  assert.equal(frame.labels[24], -1, 'Iteration is not permission to erase a rival boundary label')
+  assert.deepEqual(frame.counts, { measured: 7, border: 17, holes: 25, unknown: 0 })
+  assert.equal(frame.labels[24], 0, 'Only previously unknown cells inherit the larger boundary layer')
 })
 
-test('hole completion reaches a fixed point without consuming unrelated ambiguous or open components', () => {
+test('hole completion reaches a fixed point across single and mixed owners without consuming open components', () => {
   const enclosed = check(groups(['AAAAAAAAAAA', 'A..AAA..ABA', 'A..AAA..ABA', 'AAAAAAAAAAA',
     'A.........A', 'A....B....A', 'A.........A', 'AAAAAAAAAAA']), { fillEdges: false })
-  assert.equal(enclosed.counts.holes, 8)
-  assert.equal(enclosed.counts.unknown, 26, 'The lower component borders both A and B')
+  assert.equal(enclosed.counts.holes, 34)
+  assert.equal(enclosed.counts.unknown, 0, 'The lower mixed component inherits the larger measured layer A')
   const open = check(groups(['.AAAA', 'A.AAA', 'AA.AA', 'AAAAA', 'AAAAA']), { fillEdges: false })
   assert.equal(open.counts.holes, 0); assert.equal(open.counts.unknown, 3)
 })

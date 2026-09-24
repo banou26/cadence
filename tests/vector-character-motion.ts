@@ -63,7 +63,7 @@ for (const width of [320, 640]) {
     let baselineLabels: Int32Array | undefined
     const inspectGroups = (tolerance: number, splitSubtleMotion: boolean) => {
       const grouped = groupFrameVectors({ width: flow.width, height: flow.height, frameCount: 2,
-        pairs: [{ frame: 0, flow: { width: flow.width, height: flow.height }, grids: [grid] }] }, { tolerance, splitSubtleMotion }).frames[0]
+        pairs: [{ frame: 0, flow: { width: flow.width, height: flow.height }, grids: [grid] }] }, { tolerance, splitSubtleMotion, splitDistantRegions: false }).frames[0]
       const observed = new Set<number>()
       for (const [index, cell] of grid.cells.entries()) {
         assert.equal(grouped.labels[index] >= 0, cell.dx !== null, 'All candidates survive; unknown cells stay unknown')
@@ -127,7 +127,7 @@ for (const entry of codeHashes) assert.equal(hash(await readFile(join(root, entr
 await writeFile(output, JSON.stringify({
   schema: 'cadence-vector-character-motion', completedAt: new Date().toISOString(), codeHashes, rois,
   roiUnits: 'Full-resolution source pixels; fixed late-shot diagnostic boxes, not production masks or exact silhouettes. Early pairs test the full-frame partition, not these late-shot boxes.',
-  baseline: 'groupings explicitly disable splitSubtleMotion; refined enables it at tolerance .75. Existing baseline records must match exactly before overwrite.',
+  baseline: 'groupings explicitly disable splitSubtleMotion; refined enables it at tolerance .75. Both disable splitDistantRegions to isolate the subtle-motion regression. Existing baseline records must match exactly before overwrite.',
   checks: { allCandidatesConserved: true, unknownCellsUnchanged: true, rawGridsUnchanged: true,
     velocityRadiusBounded: true, confidenceUnchanged: true, deterministicRefinement: true,
     heldAndMovingControlsPassed: true, earlyBoundaryPartitionUnchanged: true, baselineUnchanged: true },

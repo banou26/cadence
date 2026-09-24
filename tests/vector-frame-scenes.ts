@@ -147,7 +147,7 @@ const velocities = [6, -6, 6, -6, 0], control: RegionalSupportSequence = {
     })),
   }] })),
 }
-const controlBefore = hash(JSON.stringify(control)), controlResult = groupFrameVectors(control, { tolerance })
+const controlBefore = hash(JSON.stringify(control)), controlResult = groupFrameVectors(control, { tolerance, splitDistantRegions: false })
 audit(control, controlResult)
 assert.equal(hash(JSON.stringify(control)), controlBefore)
 for (const frame of controlResult.frames) {
@@ -165,7 +165,7 @@ const eased: RegionalSupportSequence = { ...control, frameCount: easing.length +
     })) }],
   })),
 }
-const easedBefore = hash(JSON.stringify(eased)), easedResult = groupFrameVectors(eased, { tolerance })
+const easedBefore = hash(JSON.stringify(eased)), easedResult = groupFrameVectors(eased, { tolerance, splitDistantRegions: false })
 audit(eased, easedResult)
 assert.equal(hash(JSON.stringify(eased)), easedBefore)
 for (const frame of easedResult.frames) {
@@ -206,14 +206,14 @@ for (const name of names) {
   for (const [index, frame] of frames.entries()) assert.equal(hash(frame.data), sources[index].analysisSha256, 'Estimator cannot mutate shared analysis pixels')
   const inputSha256 = hash(JSON.stringify(input))
   tick = performance.now()
-  const result = groupFrameVectors(input, { tolerance, splitSubtleMotion: true })
+  const result = groupFrameVectors(input, { tolerance, splitSubtleMotion: true, splitDistantRegions: false })
   times.grouping = performance.now() - tick
   const checks = audit(input, result), resultSha256 = resultHash(result)
   tick = performance.now()
-  assert.equal(resultHash(groupFrameVectors(input, { tolerance })), resultSha256, 'Frame-local grouping must be deterministic')
+  assert.equal(resultHash(groupFrameVectors(input, { tolerance, splitDistantRegions: false })), resultSha256, 'Frame-local grouping must be deterministic')
   times.repeatGrouping = performance.now() - tick
   tick = performance.now()
-  const baseline = groupFrameVectors(input, { tolerance, splitSubtleMotion: false })
+  const baseline = groupFrameVectors(input, { tolerance, splitSubtleMotion: false, splitDistantRegions: false })
   times.baselineGrouping = performance.now() - tick
   const baselineChecks = audit(input, baseline), refinement = compareRefinement(baseline, result)
   assert.equal(hash(JSON.stringify(input)), inputSha256, 'Grouping cannot mutate raw grids')
@@ -236,7 +236,7 @@ for (const entry of codeHashes) assert.equal(hash(await readFile(join(root, entr
 const report = { schema: 'cadence-vector-frame-scenes', schemaVersion: 2, status: 'complete',
   completedAt: new Date().toISOString(), elapsedMilliseconds: performance.now() - started,
   analysisWidth, cellSize, sourceFps: reference.fps, referenceSha256: hash(referenceBytes), codeHashes,
-  settings: { flowWindow: 25, levels: 4, roundTrip: 1.5, textureFraction: .005, groupingTolerance: tolerance, splitSubtleMotion: true, workers: 1 },
+  settings: { flowWindow: 25, levels: 4, roundTrip: 1.5, textureFraction: .005, groupingTolerance: tolerance, splitSubtleMotion: true, splitDistantRegions: false, workers: 1 },
   meaning: 'Per-frame motion candidates only, NOT artwork layers, stable identities, ownership, or segmentation accuracy. Every existing candidate is grouped regardless of confidence or motion at other times; unsupported cells remain unknown. No hole filling, extraction, or interpolation. Mode counts are per-frame distributions, never a count of scene layers. Source pixels are decoded/resized 8-bit analysis inputs, not exact browser float-resize parity.',
   confidenceCodes: { 0: 'missing measurement', 1: 'mixed candidate', 2: 'coherent candidate' },
   controls: { rapidReversalPreserved: true, disconnectedEqualVelocitiesGrouped: true,

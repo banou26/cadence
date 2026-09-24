@@ -1052,6 +1052,47 @@ event means observed appearance disagrees after translation; occlusion, reveal,
 lighting or registration error can cause that disagreement. It is not yet a
 certified animator redraw, and `unknown` must not be interpreted as a held drawing.
 
+## Direct motion candidates experiment
+
+The editor now has a separate **Direct motion layers** prefab. It does not
+replace **Regional motion vectors** or **Whole-scene regional analysis**.
+The browser-safe API is exported from `cadence/regional`:
+
+1. `estimateVectorCandidates` reproduces the vector prefab's phase-correlation
+   initialization, float Rec601 grayscale, sequential reflected pan compensation,
+   forward/reverse Farneback, relative texture threshold and round-trip check.
+2. `poolVectorCandidates` takes cell medians with the same minimum support.
+   Mixed cells retain their vectors; their spread/coherence is separate metadata.
+3. `groupVectorCandidates` follows candidate cells through the scene and groups
+   their synchronized velocity histories directly, without spatial-region
+   fragmentation, `groupMotionHistories`, drawing-event analysis or hole filling.
+
+Coherent trajectories with at least four samples build time-varying velocity
+profiles. Frame/velocity-bin indexing avoids comparing every pair of tracks.
+Profile bounds prevent tolerance-chain drift; one coherent contradiction cannot
+be hidden by averaging over held frames. Velocity can accelerate, stop or reverse.
+Unknown measurements, many-to-one collisions and transitions between coherent
+and mixed samples break track continuity. Coherent profiles may extend across
+time through overlapping histories; short or mixed tracks cannot extend them.
+Final assignments use frozen profiles and prefer the compatible profile covering
+the most observed times. Equal temporal support remains ambiguous rather than
+using position or proximity as a tie-breaker.
+
+Each inspector exposes source, candidate arrows, motion groups and confidence
+as separate image outputs, with a default four-panel Frame Layout. Confidence
+codes are 0 missing, 1 tentative assignment, 2 coherent multi-pair assignment,
+3 ambiguous and 4 unassigned candidate. No candidate is dropped from the track
+report, even when it has no group. The last source frame has no outgoing evidence.
+
+These remain proposals: reflected-border estimates and grain-only false motion
+can pass, and identical motion cannot separate co-moving artwork. Coherence is
+not an ownership probability. The grouping is translation-only, seed-order
+dependent, and uses conservative rectangular velocity bounds. This experiment
+does not extract pixel silhouettes, recover hidden artwork or render in-betweens.
+Estimator parity applies to identical analysis pixels: the original vector
+prefab's float resize/even-size geometry and Scene Range's BGR8 resize can differ
+before estimation. Compare at the same analysis resolution.
+
 ## Layout
 
 | Path | Purpose |

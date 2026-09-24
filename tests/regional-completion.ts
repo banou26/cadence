@@ -22,7 +22,7 @@ const inferredKinds = ['motion', 'holes', 'border', 'isolated', 'temporal'] as c
 const hash = (value: string | Uint8Array) => createHash('sha256').update(value).digest('hex')
 const totals = () => ({ measured: 0, motion: 0, holes: 0, border: 0, isolated: 0, temporal: 0, blocked: 0, unknown: 0 })
 const beforeLatePasses = (observation: CompletionObservation, cells: number[]) => cells.filter(cell =>
-  !observation.enclosedCells?.includes(cell) && !observation.terminalBorderCells?.includes(cell))
+  !observation.enclosedCells?.includes(cell) && !observation.terminalBorderCells?.includes(cell) && !observation.pocketCells?.includes(cell))
 // Exact prior-stage outputs, captured before isolated/temporal repairs for these frozen inputs.
 const baselineHashes: Record<string, string> = {
   'market-pan-320': 'e1841e9a5dc4e33dd009892b42c2b82ece0f19ba2fee5643e3b770ecbab63726',
@@ -59,6 +59,20 @@ function withoutTerminalBorder(result: MotionCompletion): MotionCompletion {
     return { ...frame, observations: frame.observations.map(({ terminalBorderCells, ...observation }) => ({ ...observation,
       borderCells: observation.borderCells.filter(cell => !terminalBorderCells?.includes(cell)) })),
     counts: { ...frame.counts, border: frame.counts.border - added, unknown: frame.counts.unknown + added } }
+  }) }
+}
+
+function withoutPockets(result: MotionCompletion): MotionCompletion {
+  return { ...result, frames: result.frames.map(frame => {
+    let motion = 0, isolated = 0
+    const observations = frame.observations.map(({ pocketCells, ...observation }) => {
+      motion += observation.motionCells.filter(cell => pocketCells?.includes(cell)).length
+      isolated += observation.isolatedCells.filter(cell => pocketCells?.includes(cell)).length
+      return { ...observation, motionCells: observation.motionCells.filter(cell => !pocketCells?.includes(cell)),
+        isolatedCells: observation.isolatedCells.filter(cell => !pocketCells?.includes(cell)) }
+    })
+    return { ...frame, observations, counts: { ...frame.counts, motion: frame.counts.motion - motion,
+      isolated: frame.counts.isolated - isolated, blocked: frame.counts.blocked + motion, unknown: frame.counts.unknown + isolated } }
   }) }
 }
 
@@ -107,8 +121,12 @@ function validate(sequence: RegionalSupportSequence, families: MotionHistoryGrou
     enclosedOwners: new Map(result.frames[index].observations.flatMap(o => (o.enclosedCells ?? []).map(cell => [cell, o.id] as const))),
     preBorderOwners: new Map(result.frames[index].observations.flatMap(o =>
       [...o.measuredCells, ...o.motionCells, ...o.holeCells, ...o.borderCells, ...o.isolatedCells, ...o.temporalCells]
-        .filter(cell => !o.terminalBorderCells?.includes(cell)).map(cell => [cell, o.id] as const))),
+        .filter(cell => !o.terminalBorderCells?.includes(cell) && !o.pocketCells?.includes(cell)).map(cell => [cell, o.id] as const))),
     terminalBorderOwners: new Map(result.frames[index].observations.flatMap(o => (o.terminalBorderCells ?? []).map(cell => [cell, o.id] as const))),
+    prePocketOwners: new Map(result.frames[index].observations.flatMap(o =>
+      [...o.measuredCells, ...o.motionCells, ...o.holeCells, ...o.borderCells, ...o.isolatedCells, ...o.temporalCells]
+        .filter(cell => !o.pocketCells?.includes(cell)).map(cell => [cell, o.id] as const))),
+    pocketOwners: new Map(result.frames[index].observations.flatMap(o => (o.pocketCells ?? []).map(cell => [cell, o.id] as const))),
     initialOwners: new Map(initial.frames[index].observations.flatMap(o =>
       [...o.measuredCells, ...o.motionCells, ...o.holeCells, ...o.borderCells, ...o.isolatedCells].map(cell => [cell, o.id] as const))),
     initialMotion: new Map(initial.frames[index].observations.flatMap(o => o.motionCells.map(cell => [cell, o.id] as const))),
@@ -248,6 +266,8 @@ function validate(sequence: RegionalSupportSequence, families: MotionHistoryGrou
   }
   let minimumClearance = Infinity, minimumMotionWitnesses = Infinity, partialCellSamples = 0, inferredPartialCellSamples = 0
   let supplementalMotionCells = 0, newSpatialCells = 0, enclosedMotionCells = 0, enclosedIsolatedCells = 0, terminalBorderCells = 0
+  let pocketMotionCells = 0, pocketIsolatedCells = 0
+  const pocketComponents: { frame: number; id: number; cells: number[]; externalNeighbors: number[]; kind: 'motion' | 'isolated' }[] = []
   for (const [index, frame] of result.frames.entries()) {
     const grid = regionalFineGrid(sequence.pairs[index]), original = families.frames[index], owners = new Map<number, number>()
     const proposed = new Map<number, { id: number; kind: (typeof inferredKinds)[number] }>()
@@ -259,10 +279,24 @@ function validate(sequence: RegionalSupportSequence, families: MotionHistoryGrou
     const context = contexts.get(frame.frame)!
     assert.equal(context.enclosedOwners.size, frame.observations.reduce((sum, o) => sum + (o.enclosedCells?.length ?? 0), 0), 'Terminal enclosure metadata is duplicated')
     assert.equal(context.terminalBorderOwners.size, frame.observations.reduce((sum, o) => sum + (o.terminalBorderCells?.length ?? 0), 0), 'Terminal border metadata is duplicated')
+    assert.equal(context.pocketOwners.size, frame.observations.reduce((sum, o) => sum + (o.pocketCells?.length ?? 0), 0), 'Terminal pocket metadata is duplicated')
     for (const [cell, id] of context.initialMotion) {
       assert(frame.observations.some(o => o.id === id && o.motionCells.includes(cell)), 'Scene association removed original local motion support')
     }
     for (const observation of frame.observations) {
+      if (observation.pocketCells) {
+        assert(result.options.fillIsolated && result.options.bridgeTemporal, 'Terminal pockets require both repair flags')
+        assert(observation.pocketCells.length > 0, 'Empty terminal pocket metadata should be absent')
+        assert.deepEqual(observation.pocketCells, [...observation.pocketCells].sort((a, b) => a - b), 'Pocket metadata is not sorted')
+        const velocity = context.observations.get(observation.id)!
+        assert(Number.isFinite(velocity.dx) && Number.isFinite(velocity.dy), 'Pocket uses nonfinite family velocity')
+        for (const cell of observation.pocketCells) {
+          assert(observation.motionCells.includes(cell) !== observation.isolatedCells.includes(cell), 'Terminal pocket must be a subset of exactly one motion or isolated output')
+          assert(!observation.enclosedCells?.includes(cell) && !observation.terminalBorderCells?.includes(cell), 'Pocket provenance overlaps an earlier terminal stage')
+          for (const priorOwners of [context.baseOwners, context.donorOwners, context.closureOwners, context.preBorderOwners,
+            context.initialOwners, context.prePocketOwners]) assert(!priorOwners.has(cell), 'Pocket leaked into prior evidence, donors, or support')
+        }
+      }
       if (observation.terminalBorderCells) {
         assert(result.options.bridgeTemporal && maxBorderDistance > 0, 'Terminal border requires temporal repair and positive border reach')
         assert(observation.terminalBorderCells.length > 0, 'Empty terminal border metadata should be absent')
@@ -290,18 +324,30 @@ function validate(sequence: RegionalSupportSequence, families: MotionHistoryGrou
         if (kind === 'motion') {
           assert(fits(grid.cells[cell], velocity), 'Motion association lacks compatible coherent flow')
           const seedDistance = nearest(cell, observation.measuredCells), competitorDistance = Math.min(nearest(cell, competitors), nearest(cell, contradictory))
-          assert(competitorDistance > seedDistance + competitorClearance, 'Motion association weakens original seed-relative separation')
-          if (context.enclosedOwners.has(cell)) {
+          if (context.pocketOwners.has(cell)) {
+            const pocketCompetitors = grid.cells.flatMap((raw, q) => {
+              const owner = context.prePocketOwners.get(q)
+              return owner !== undefined ? owner === observation.id ? [] : [q] : informative(raw) && !fits(raw, velocity) ? [q] : []
+            })
+            assert(nearest(cell, pocketCompetitors) > Math.max(1, competitorClearance), 'Pocket motion lacks absolute frozen-evidence clearance')
+            for (const offset of [-grid.columns - 1, -grid.columns, -grid.columns + 1, -1, 1, grid.columns - 1, grid.columns, grid.columns + 1]) {
+              assert(nearest(cell + offset, pocketCompetitors) > Math.max(1, competitorClearance), 'Coherent pocket boundary ring lacks frozen-evidence clearance')
+            }
+            pocketMotionCells++
+          } else if (context.enclosedOwners.has(cell)) {
+            assert(competitorDistance > seedDistance + competitorClearance, 'Motion enclosure weakens original seed-relative separation')
             enclosedMotionCells++
           } else if (context.initialMotion.get(cell) === observation.id) {
+            assert(competitorDistance > seedDistance + competitorClearance, 'Motion association weakens original seed-relative separation')
             assert(seedDistance <= 2 && evidence.witnesses > 0, 'Local motion association lacks nearby original support or independent evidence')
             minimumMotionWitnesses = Math.min(minimumMotionWitnesses, evidence.witnesses)
           } else {
+            assert(competitorDistance > seedDistance + competitorClearance, 'Scene motion association weakens original seed-relative separation')
             assert(result.options.bridgeTemporal, 'Disabled scene association added motion')
             assert.deepEqual(sceneCandidates(frame.frame, cell, true), [observation.id], 'Scene motion association lacks unique frozen first-pass anchors')
             supplementalMotionCells++
           }
-          minimumClearance = Math.min(minimumClearance, competitorDistance - seedDistance)
+          if (!context.pocketOwners.has(cell)) minimumClearance = Math.min(minimumClearance, competitorDistance - seedDistance)
         } else {
           assert(!informative(grid.cells[cell]), 'Geometry consumes unassigned motion evidence')
         }
@@ -317,12 +363,17 @@ function validate(sequence: RegionalSupportSequence, families: MotionHistoryGrou
           assert(trajectory(frame.frame, cell, observation.id), 'Terminal enclosure contradicts full raw history')
           if (kind === 'isolated') enclosedIsolatedCells++
         }
-        if (!enclosed && kind !== 'motion' && kind !== 'temporal' && context.initialOwners.get(cell) !== observation.id) {
+        const pocket = context.pocketOwners.has(cell)
+        if (pocket) {
+          assert(trajectory(frame.frame, cell, observation.id), 'Terminal pocket contradicts full raw history')
+          if (kind === 'isolated') pocketIsolatedCells++
+        }
+        if (!enclosed && !pocket && kind !== 'motion' && kind !== 'temporal' && context.initialOwners.get(cell) !== observation.id) {
           assert(trajectory(frame.frame, cell, observation.id), 'Newly unlocked spatial support contradicts original full-scene evidence')
           if (context.terminalBorderOwners.has(cell)) terminalBorderCells++
           else newSpatialCells++
         }
-        if (kind === 'isolated' && !enclosed) {
+        if (kind === 'isolated' && !enclosed && !pocket) {
           assert(result.options.fillIsolated, 'Disabled isolated repair added cells')
           const x = cell % grid.columns, y = Math.floor(cell / grid.columns)
           assert(x > 0 && y > 0 && x < grid.columns - 1 && y < grid.rows - 1, 'Isolated repair touches the frame boundary')
@@ -342,8 +393,9 @@ function validate(sequence: RegionalSupportSequence, families: MotionHistoryGrou
         proposed.set(cell, { id: observation.id, kind })
       }
     }
-    // Late enclosed motion was still a blocker when paths, spatial clearance and donors were frozen.
-    const motionOwners = new Map([...proposed].filter(([cell, value]) => value.kind === 'motion' && !context.enclosedOwners.has(cell)).map(([cell, value]) => [cell, value.id]))
+    // Both late motion subsets were still blockers when earlier paths, clearance and donors were frozen.
+    const motionOwners = new Map([...proposed].filter(([cell, value]) => value.kind === 'motion'
+      && !context.enclosedOwners.has(cell) && !context.pocketOwners.has(cell)).map(([cell, value]) => [cell, value.id]))
     const blocked = grid.cells.flatMap((value, cell) => !owners.has(cell) && !motionOwners.has(cell) && informative(value) ? [cell] : [])
     const blockedSet = new Set(blocked), evidenceOwners = new Map([...owners, ...motionOwners])
     for (const observation of frame.observations) {
@@ -416,6 +468,37 @@ function validate(sequence: RegionalSupportSequence, families: MotionHistoryGrou
         assert(nearest(cell, competitors) > reach[cell] + competitorClearance, 'Terminal border violates frozen competing evidence clearance')
       }
     }
+    const auditedPockets = new Set<number>()
+    for (const [seed, id] of context.pocketOwners) {
+      if (auditedPockets.has(seed)) continue
+      const component = new Set([seed]), frontier = [seed], boundary = new Set<number>()
+      for (let next = 0; next < frontier.length; next++) {
+        const cell = frontier[next], x = cell % grid.columns, y = Math.floor(cell / grid.columns)
+        assert(x > 0 && y > 0 && x + 1 < grid.columns && y + 1 < grid.rows, 'Pocket component reaches the frame edge')
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+          if (!dx && !dy) continue
+          const q = (y + dy) * grid.columns + x + dx
+          if (context.prePocketOwners.has(q)) boundary.add(q)
+          else if (!component.has(q)) { component.add(q); frontier.push(q) }
+        }
+      }
+      assert(component.size <= 4, 'Pocket exceeds the fixed four-cell component bound')
+      assert(boundary.size > 0 && [...boundary].every(q => context.prePocketOwners.get(q) === id),
+        'Pocket external eight-neighbor boundary is not one frozen family')
+      for (const cell of component) {
+        assert.equal(context.pocketOwners.get(cell), id, 'Pocket component was only partly filled or multiply labelled')
+        const raw = grid.cells[cell]
+        if (component.size > 1) {
+          assert(!informative(raw), 'Multi-cell pocket consumes raw motion evidence')
+          const horizontal = context.prePocketOwners.get(cell - 1) === id && context.prePocketOwners.get(cell + 1) === id
+          const vertical = context.prePocketOwners.get(cell - grid.columns) === id && context.prePocketOwners.get(cell + grid.columns) === id
+          assert(horizontal || vertical, 'Multi-cell pocket lacks opposing frozen cardinal neighbors at every cell')
+        }
+        auditedPockets.add(cell)
+      }
+      pocketComponents.push({ frame: frame.frame, id, cells: [...component].sort((a, b) => a - b),
+        externalNeighbors: [...boundary].sort((a, b) => a - b), kind: informative(grid.cells[seed]) ? 'motion' : 'isolated' })
+    }
     const frameCells = totals(), frameArea = totals()
     for (const [cell, geometry] of grid.cells.entries()) {
       const kind = owners.has(cell) ? 'measured' : proposed.get(cell)?.kind ?? (blockedSet.has(cell) ? 'blocked' : 'unknown')
@@ -435,6 +518,7 @@ function validate(sequence: RegionalSupportSequence, families: MotionHistoryGrou
   const inferredArea = inferredKinds.reduce((sum, kind) => sum + area[kind], 0)
   const outermostInferred = inferredKinds.reduce((sum, kind) => sum + outermostArea[kind], 0)
   return { cells, area, totalArea, outermostCells, outermostArea, supplementalMotionCells, newSpatialCells, enclosedMotionCells, enclosedIsolatedCells, terminalBorderCells,
+    pocketMotionCells, pocketIsolatedCells, pocketComponents,
     outermostInferredAreaFraction: outermostInferred / Object.values(outermostArea).reduce((sum, value) => sum + value, 0),
     holeFractionOfInferredArea: inferredArea ? area.holes / inferredArea : null,
     borderFractionOfInferredArea: inferredArea ? area.border / inferredArea : null,
@@ -588,6 +672,133 @@ function editorBorderControls(result: MotionCompletion, prior: MotionCompletion)
     limitation: 'Actual-encode screenshot controls, not a reviewed semantic character mask; native region IDs were not reused.' }
 }
 
+function pocketReviewControls(name: string, result: MotionCompletion, prior: MotionCompletion) {
+  const state = (value: MotionCompletion, frame: number, cell: number) => {
+    for (const observation of value.frames[frame].observations) {
+      for (const [kind, cells] of [['measured', observation.measuredCells], ['motion', observation.motionCells], ['holes', observation.holeCells],
+        ['border', observation.borderCells], ['isolated', observation.isolatedCells], ['temporal', observation.temporalCells]] as const) {
+        if (cells.includes(cell)) return { id: observation.id, kind, pocket: observation.pocketCells?.includes(cell) ?? false }
+      }
+    }
+    return { id: null, kind: 'unassigned', pocket: false }
+  }
+  const sample = (frame: number, cell: number) => ({ frame, cell, before: state(prior, frame, cell), after: state(result, frame, cell) })
+  if (name === 'market-editor') {
+    const targets = Array.from({ length: 6 }, (_, i) => 110 + i).flatMap(frame => [317, 444, 484, 524].map(cell => sample(frame, cell)))
+    for (const target of targets) assert.equal(target.after.id, 1, `Actual editor target ${target.cell}@${target.frame} remains unsupported`)
+    const protectedCells = Array.from({ length: 6 }, (_, i) => sample(110 + i, 515))
+    for (const value of protectedCells) assert.deepEqual(value.after, value.before, 'Editor raw-boundary protected cell changed')
+    for (const value of protectedCells) assert.equal(value.after.id, null, 'Editor raw-boundary protected cell became assigned')
+    return { targets, protectedCells, priorBorderControls: editorBorderControls(prior, withoutTerminalBorder(prior)),
+      limitation: 'Actual browser encode review coordinates; these samples and transferred envelopes are not semantic ownership masks.' }
+  }
+  if (name === 'market-pan-320') {
+    const protectedCells = [[63, 514], [78, 590], [66, 491]].map(([frame, cell]) => sample(frame, cell))
+    for (const value of protectedCells) {
+      assert.deepEqual(value.after, value.before, `Native protected robe sample ${value.cell}@${value.frame} changed`)
+      assert.equal(value.after.id, null, `Native protected robe sample ${value.cell}@${value.frame} became assigned`)
+    }
+    return { protectedCells, door: sample(96, 317),
+      limitation: 'Named native320 review coordinates only; the door sample is reported separately from protected robe samples.' }
+  }
+  return null
+}
+
+/** Audit additive pockets against the complete frozen border-stage implementation. */
+async function verifyPockets() {
+  const baselineCommit = 'ea88759', baselineCoreCommit = '7a56865'
+  const corePath = join(root, 'src/motion-completion.ts'), auditPath = fileURLToPath(import.meta.url)
+  const coreSha256 = hash(await readFile(corePath)), auditSha256 = hash(await readFile(auditPath))
+  const baselineSource = execFileSync('git', ['show', `${baselineCommit}:src/motion-completion.ts`], { cwd: root, encoding: 'utf8' })
+  assert.equal(baselineSource, execFileSync('git', ['show', `${baselineCoreCommit}:src/motion-completion.ts`], { cwd: root, encoding: 'utf8' }),
+    'Documented pre-pocket and border-core baselines differ')
+  const baselineJavascript = stripTypeScriptTypes(baselineSource, { mode: 'transform' })
+    .replace("from './regions.ts'", `from '${pathToFileURL(join(root, 'src/regions.ts')).href}'`)
+  const priorCore = await import(`data:text/javascript;base64,${Buffer.from(baselineJavascript).toString('base64')}`) as { completeMotionSupport: typeof completeMotionSupport }
+  const historicalReports = []
+  for (const [filename, schemaVersion] of [['regional-completion-check.json', 6], ['regional-border-completion-check.json', 7]] as const) {
+    const path = join(output, filename), encoded = await readFile(path), report = JSON.parse(encoded.toString())
+    assert.equal(report.schemaVersion, schemaVersion, 'Historical audit schema changed')
+    if (schemaVersion === 7) assert.equal(report.coreSha256, hash(baselineSource), 'Historical border report does not cover the pre-pocket core')
+    historicalReports.push({ path, schemaVersion, sha256: hash(encoded), coreSha256: report.coreSha256 })
+  }
+  const configurations: { name: string; options: MotionCompletionOptions }[] = [
+    { name: 'default', options: {} },
+    { name: 'without-repairs', options: { fillIsolated: false, bridgeTemporal: false } },
+    { name: 'geometry-disabled', options: { maxHoleDistance: 0, maxBorderDistance: 0 } },
+  ]
+  const scenes = []
+  let nativeControl: { tracks: RegionalTracks; sequence: RegionalSupportSequence } | undefined
+  for (const name of [...names, 'market-editor']) {
+    const input = join(output, name === 'market-pan-320' ? 'regional-identity-audit.json' : `regional-${name}.json`)
+    const encoded = await readFile(input), snapshot = JSON.parse(encoded.toString()) as Snapshot
+    const { tracks } = snapshot, pairs = snapshot.grids ?? snapshot.motion?.pairs, frozen = snapshot.families ?? snapshot.motionHistory
+    assert(tracks && pairs && frozen, `${name}: frozen scene evidence is incomplete`)
+    const sequence: RegionalSupportSequence = { width: tracks.width, height: tracks.height, frameCount: tracks.frameCount,
+      pairs: pairs.map(pair => ({ frame: pair.frame, flow: { width: tracks.width, height: tracks.height }, grids: [regionalFineGrid(pair)] })) }
+    const families = groupMotionHistories(tracks)
+    assert.deepEqual(families.families, frozen.families, `${name}: original motion families changed`)
+    assert.deepEqual(families.frames, frozen.frames, `${name}: original measured observations changed`)
+    const inputSha256 = hash(JSON.stringify({ tracks, sequence, families })), results = []
+    if (name === 'market-pan-320') nativeControl = { tracks, sequence }
+    for (const run of configurations) {
+      const started = performance.now(), completed = completeMotionSupport(sequence, families, run.options), milliseconds = performance.now() - started
+      const prior = priorCore.completeMotionSupport(sequence, families, run.options), stripped = withoutPockets(completed)
+      assert.deepEqual(stripped, prior, `${name}/${run.name}: pockets changed earlier support, provenance, donors, or metadata`)
+      const initial = completed.options.bridgeTemporal ? completeMotionSupport(sequence, families, { ...run.options, bridgeTemporal: false }) : completed
+      if (initial !== completed) validate(sequence, families, initial, initial)
+      const metrics = validate(sequence, families, completed, initial)
+      if (run.name === 'without-repairs') assert.equal(metrics.pocketMotionCells + metrics.pocketIsolatedCells, 0, 'Disabled cleanup added pockets')
+      if (run.name === 'geometry-disabled') assert(completed.frames.every(frame => frame.counts.holes === 0 && frame.counts.border === 0),
+        'Disabled geometry added holes or borders')
+      const envelopeChanges = name === 'market-pan-320' || name === 'market-editor'
+        ? envelopeDifference(nativeControl!.tracks, nativeControl!.sequence, prior, completed) : null
+      const additions = completed.frames.flatMap((frame, index) => frame.observations.flatMap(o => (o.pocketCells ?? []).map(cell => {
+        const raw = regionalFineGrid(sequence.pairs[index]).cells[cell]
+        return { frame: frame.frame, cell, id: o.id, kind: o.motionCells.includes(cell) ? 'motion' : 'isolated',
+          x: raw.x, y: raw.y, width: raw.width, height: raw.height, coherent: raw.coherent, accepted: raw.accepted,
+          dx: raw.dx, dy: raw.dy, spread: raw.spread }
+      })))
+      assert.equal(additions.length, metrics.pocketMotionCells + metrics.pocketIsolatedCells, 'Pocket report omitted additions')
+      results.push({ name: run.name, options: completed.options, milliseconds,
+        priorOutputSha256: hash(JSON.stringify(prior)), strippedOutputSha256: hash(JSON.stringify(stripped)),
+        outputSha256: hash(JSON.stringify(completed)), earlierSupportAndProvenanceExactlyPreserved: true, ...metrics,
+        additions, envelopeChanges, reviewControls: run.name === 'default' ? pocketReviewControls(name, completed, prior) : null })
+      console.log(`${name} ${run.name}: ${metrics.pocketMotionCells} coherent + ${metrics.pocketIsolatedCells} empty pocket cells; prior output exactly preserved`)
+    }
+    assert.equal(hash(JSON.stringify({ tracks, sequence, families })), inputSha256, `${name}: pocket completion mutated original evidence`)
+    scenes.push({ name, input, sha256: hash(encoded), inputSha256, source: snapshot.source, decode: snapshot.decode ?? null,
+      width: sequence.width, height: sequence.height, frameCount: sequence.frameCount, results,
+      checks: { earlierSupportAndProvenanceExactlyPreserved: true, measuredFamiliesAndOriginalInputsUnchanged: true,
+        completeEightConnectedUnassignedComponents: true, atMostFourCellsAndNoFrameEdge: true,
+        externalEightNeighborsOneFrozenFamily: true, multiCellPocketsEmptyAndThin: true,
+        coherentPocketsSingletonWithOwnFlowAndAbsoluteFrozenRingClearance: true,
+        temporalContradictionAndFullRawTrajectoryVeto: true, pocketsExcludedFromPriorEvidenceAndDonors: true,
+        optionalSortedDisjointSubsetMetadata: true, priorStageInvariantsRetained: true,
+        cleanupDisabledExactlyMatchesBaseline: true, geometryDisabledAfterStrippingPocketsExactlyMatchesBaseline: true,
+        fullAdditionsAndExactEnvelopeChangesReported: true } })
+  }
+  assert.equal(hash(await readFile(corePath)), coreSha256, 'Completion implementation changed during pocket audit; rerun')
+  assert.equal(hash(await readFile(auditPath)), auditSha256, 'Audit implementation changed during pocket audit; rerun')
+  for (const historical of historicalReports) assert.equal(hash(await readFile(historical.path)), historical.sha256, 'Historical report changed during pocket audit')
+  const path = join(output, 'regional-pocket-completion-check.json')
+  await writeFile(path, JSON.stringify({ schema: 'cadence-regional-completion-diagnostics', schemaVersion: 8,
+    mode: 'pockets-only', completedAt: new Date().toISOString(), coreSha256, auditSha256,
+    baselineCommit, baselineCoreCommit, baselineCoreSha256: hash(baselineSource), historicalReports,
+    limitations: [
+      'Structural inference checks and frozen coordinate controls, not semantic ownership or recovered source pixels.',
+      'Pockets are final additive subsets of motion or isolated cells. Removing them restores every prior output field exactly, including counts and provenance.',
+      'Pocket components are computed from the frozen post-border raster, including unresolved coherent and mixed motion cells. No accepted pocket can become a donor, seed, border path, or new boundary.',
+      'Coherent pockets use their own compatible flow and require the complete eight-neighbor boundary ring to exceed the absolute competitor margin against frozen final owners and unassigned incompatible raw flow. Earlier motion stages retain their original seed-relative margins.',
+      'Every added cell retains the local transported contradiction veto and full visible raw-history veto. These are rejection checks, not ownership proof.',
+      'Geometry-disabled runs may retain pockets because the isolated and temporal repair flags remain enabled. Exact baseline equality is checked after removing pocket additions.',
+      'All additions and full exact envelope membership changes are listed for visual review. Native320 coordinate envelopes include nearby scenery and are transferred to the editor snapshot by coordinates, never by region IDs.',
+      'Named native robe samples and browser raw-boundary samples remain unassigned. Other additions still require visual review; numerical checks do not certify character boundaries.',
+      'Historical schema6 and schema7 reports are preserved byte-for-byte and are not rewritten by this audit.',
+    ], scenes }, null, 2) + '\n')
+  console.log(`Pocket completion diagnostic summary: ${path}`)
+}
+
 /** Verify a reject-only finite-input guard without repeating the full invariant audit. */
 async function verifyFiniteGuard(reference: string) {
   assert(/^[a-f\d]{7,40}$/i.test(reference), 'Expected the audited pre-guard commit hash')
@@ -659,8 +870,12 @@ if (process.argv[2] === '--verify-finite-guard' && process.argv.length === 4) {
   await verifyFiniteGuard(process.argv[3])
   process.exit(0)
 }
+if (process.argv.length === 3 && process.argv[2] === '--pockets-only') {
+  await verifyPockets()
+  process.exit(0)
+}
 const defaultsOnly = process.argv.length === 3 && process.argv[2] === '--defaults-only'
-if (process.argv.length > 2 && !defaultsOnly) throw new Error('Expected: node --import tsx tests/regional-completion.ts [--defaults-only | --verify-finite-guard <pre-guard commit>]')
+if (process.argv.length > 2 && !defaultsOnly) throw new Error('Expected: node --import tsx tests/regional-completion.ts [--pockets-only | --defaults-only | --verify-finite-guard <pre-guard commit>]')
 const corePath = join(root, 'src/motion-completion.ts'), coreHash = hash(await readFile(corePath))
 const auditPath = fileURLToPath(import.meta.url), auditHash = hash(await readFile(auditPath)), scenes = []
 const priorReference = '1fc282a', priorSource = execFileSync('git', ['show', `${priorReference}:src/motion-completion.ts`], { cwd: root, encoding: 'utf8' })
@@ -693,14 +908,15 @@ for (const name of [...names, 'market-editor']) {
     if (initial !== completed) validate(sequence, families, initial, initial)
     const metrics = validate(sequence, families, completed, initial)
     const prior = run.name === 'default' ? priorCore.completeMotionSupport(sequence, families, run.options) : undefined
-    if (prior) assert.deepEqual(withoutTerminalBorder(completed), prior, 'Terminal stage altered earlier support or provenance')
+    const prePocket = withoutPockets(completed)
+    if (prior) assert.deepEqual(withoutTerminalBorder(prePocket), prior, 'Terminal stage altered earlier support or provenance')
     const envelopeChanges = prior && (name === 'market-pan-320' || name === 'market-editor')
-      ? envelopeDifference(nativeControl!.tracks, nativeControl!.sequence, prior, completed) : null
+      ? envelopeDifference(nativeControl!.tracks, nativeControl!.sequence, prior, prePocket) : null
     results.push({ name: run.name, options: completed.options, milliseconds, priorStageSha256, ...metrics,
       repairExamples: run.name === 'default' ? repairExamples(completed) : null,
       characterExposure: name === 'market-pan-320' ? characterExposure(tracks, sequence, completed) : null,
-      reviewControls: name === 'market-pan-320' && prior ? marketControls(tracks, sequence, families, completed, initial, prior)
-        : name === 'market-editor' && prior ? editorBorderControls(completed, prior) : null,
+      reviewControls: name === 'market-pan-320' && prior ? marketControls(tracks, sequence, families, prePocket, initial, prior)
+        : name === 'market-editor' && prior ? editorBorderControls(prePocket, prior) : null,
       preBorderOutputSha256: prior ? hash(JSON.stringify(prior)) : null,
       earlierSupportAndProvenanceExactlyPreserved: prior ? true : null, envelopeChanges,
       terminalBorderAdditions: run.name === 'default' ? completed.frames.flatMap(frame => frame.observations.flatMap(o =>
@@ -710,7 +926,7 @@ for (const name of [...names, 'market-editor']) {
   }
   const disabled = completeMotionSupport(sequence, families, { maxHoleDistance: 0, maxBorderDistance: 0 })
   assert(disabled.frames.every(frame => frame.counts.holes === 0 && frame.counts.border === 0), 'Disabled geometry inferred cells')
-  assert.deepEqual(disabled, priorCore.completeMotionSupport(sequence, families, { maxHoleDistance: 0, maxBorderDistance: 0 }),
+  assert.deepEqual(withoutPockets(disabled), priorCore.completeMotionSupport(sequence, families, { maxHoleDistance: 0, maxBorderDistance: 0 }),
     'Zero border reach changed pre-terminal output')
   assert(defaultCompletion && defaultInitial)
   const disabledInitial = completeMotionSupport(sequence, families, { maxHoleDistance: 0, maxBorderDistance: 0, bridgeTemporal: false })
@@ -733,7 +949,8 @@ for (const name of [...names, 'market-editor']) {
       terminalEnclosuresExcludedFromEarlierEvidenceAndDonors: true,
       terminalBorderExcludedFromEarlierEvidenceAndDonors: true, terminalBorderUsesOnlyFrozenTemporalSeeds: true,
       terminalBorderPathsAndCurrentClearance: true, terminalBorderCandidatesHaveNoRawVector: true,
-      defaultEarlierSupportAndProvenanceExactlyPreserved: true, geometryDisabledExactlyMatchesPriorCore: true,
+      defaultEarlierSupportAndProvenanceExactlyPreserved: true, geometryDisabledWithoutPocketsExactlyMatchesPriorCore: true,
+      historicalReviewControlsExcludePockets: true,
       actualCellAreas: true, finalNoPairFrameAbsent: true, geometryDisableWorks: true, localMotionIndependentOfGeometry: true } })
 }
 assert.equal(hash(await readFile(corePath)), coreHash, 'Completion implementation changed during this run; rerun the audit')
@@ -764,6 +981,7 @@ await writeFile(path, JSON.stringify({ schema: 'cadence-regional-completion-diag
     'Local and scene-supported motion use temporal witnesses. Terminal enclosed motion instead uses its own coherent flow, eight spatial neighbors, original separation and temporal contradiction vetoes; it does not require temporal donor anchors.',
     'Before terminal border completion, native320 top-edge source24 lacks six cells with only one whole-footprint donor. Door317 remains ambiguous. Browser/native evidence differs; fixing reviewed samples does not prove all holes are repaired.',
     'Editor snapshot envelope comparisons transfer native320 image-coordinate boxes, not region IDs. Full added/removed membership lists are review controls, not semantic ownership truth.',
+    'Historical border-mode ownership controls and baseline comparisons remove terminal pockets. Use --pockets-only for the separate pocket additions, exact envelope changes and protected-sample audit.',
     'Coverage uses actual analysis-cell area, including the half-height final row at 320x180. It is not source-pixel accuracy; cells are counted per frame.',
     'Nondefault runs are sensitivity controls, not recommended settings. Comparing coverage totals does not imply one inferred-cell set contains another.',
     'Reported timings cover completion only; cached report parsing, flow estimation, video decode and rendering are excluded.',

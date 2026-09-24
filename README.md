@@ -631,7 +631,8 @@ include the right wall/door and are not character masks. Native protected robe
 samples remain unknown. This audit establishes structural invariants, not
 semantic ownership of every newly inferred cell.
 
-Current browser review: `diagnostics/regional-completion-review.mp4`, with the
+Previous border-stage browser review (superseded below):
+`diagnostics/regional-completion-review.mp4`, with the
 same source/measured/completed/provenance layout. It now uses the actual saved
 editor asset: 293 frames, 1920x1080 at 60fps. The companion JSON records the
 source and settings. `diagnostics/regional-completion-frames.png` contains
@@ -650,7 +651,7 @@ local untracked/ignored assets, not included in a code push. Keep these existing
 files for tomorrow's replay. A fresh checkout needs those local assets restored
 before the cached audit or exact-source browser checks can run.
 
-**Next session: remaining background holes (owner report, frame 293).**
+**Remaining background holes (owner report, frame 293).**
 The owner reports small residual gaps in Completed support after the border fix:
 
 - `/home/banou/screenshots/2026-09/2026-09-24-05-24-04-imf0mn.png`:
@@ -658,14 +659,70 @@ The owner reports small residual gaps in Completed support after the border fix:
 - `/home/banou/screenshots/2026-09/2026-09-24-05-28-25-8byldl.png`:
   a narrow vertical group of missing cells on the turret/wall behind the roofs.
 
-Screenshots inspected and issue recorded only; no additional repair attempted.
-First reproduce using the exact saved editor asset and resolve the owner's frame
-number to the inspector/source index. Do not assume this is source frame 116's
-missing outgoing pair: both screenshots contain otherwise completed support.
-Trace each cell's raw validity, provenance and transported history before
-changing completion. Retain competing-layer and contradictory-motion guards,
-rerun the scene controls, and update the existing review files rather than
-creating a new output directory.
+At the initial handoff these were recorded without a repair. Both screenshots
+contain otherwise completed support, so they must not be confused with source
+116's missing outgoing pair. The follow-up below resolves their cell locations
+and records the tested change.
+
+#### Narrow pocket follow-up
+
+`tests/regional-remaining-holes.ts` reproduces the original refusal trace in
+`diagnostics/regional-remaining-holes.json`. Screenshot matching places the door
+apex at fine cell 317, the crop-left door gap at 515, and the turret strip at
+444/484/524. Late source frames 110--115 are visually near-identical; the crops
+cannot establish one exact source index. These are not the final no-pair frame.
+All five footprints pass the original local and full-history contradiction
+checks. The apex has matching coherent motion but fails original-seed-relative
+clearance (seed distance 4, competitor distance 6, required extra clearance 2).
+The turret is an enclosed three-cell no-vector strip, not a singleton.
+
+The final narrow-pocket pass repairs 317 and 444/484/524 without changing any
+earlier support categories, donors or measured motion. An initial candidate
+checked competitor clearance only at the coherent center; the native control
+491@66 caught it incorrectly promoting a robe cell to background. That candidate
+was not published. The corrected rule checks every surrounding ring cell too,
+preserving 491@66 and the other protected robe samples 514@63 and 590@78. A
+synthetic ring-clearance regression now covers this failure, alongside narrow
+versus broad components, size/edge/foreign-boundary limits, redraw vetoes,
+disabled cleanup and no donor feedback. Core: `f8d45d0`.
+
+Cell 515 deliberately remains unresolved: its connected unknown region reaches
+the carriage character and borders two families. It has no eligible whole-cell
+temporal donor, and both spatial and terminal-border clearances fail at equality.
+Do not flood that component or let terminal-border cells certify new donors to
+hide this residual gap. A future repair needs additional ownership evidence.
+
+`node --import tsx tests/regional-completion.ts --pockets-only` writes the current
+schema-8 audit to `diagnostics/regional-pocket-completion-check.json`. All 24
+runs pass: defaults, both cleanups disabled, and geometry disabled on each of
+eight cached datasets. Removing only `pocketCells` restores baseline `ea88759`
+exactly, including all earlier ownership, provenance and counts. Prior schema-6
+and schema-7 reports are preserved. Pocket inference remains independent of
+hole/border distance controls, so geometry-disabled runs can still add pockets.
+Audit commit: `1df67bb`.
+
+Default additions are 41 cells in native market-320, 83 in market-640, 63 in
+cart-parallax, 16 in long-pan, 17 in day-pan, zero in day-busy, four in street-busy,
+and 156 in the exact editor encode (51 matching-motion and 105 empty cells).
+Native character inspection envelopes have identical memberships. The editor's
+broad envelopes add cell 645 at source 79 (stall planks) and cells 628/629 at
+sources 103--111 (carriage step planks); source inspection is recorded in
+`diagnostics/regional-pocket-ownership-review.png`. These boxes include scenery,
+not just characters. This is limited visual review, not semantic ground truth
+for all additions or validation of upstream family identity.
+
+Current review: `diagnostics/regional-completion-review.mp4`, 293 frames at
+1920x1080/60fps, same four-panel layout and exact saved editor source.
+`diagnostics/regional-pocket-comparison.png` shows the reported areas before and
+after; `diagnostics/regional-completion-frames.png` is refreshed at source
+24/84/114. One-worker and default-four-worker exports match decoded SHA-256
+`a81a250f224b7a121436e94d0c26638b39d089bfdf4bedc32b61c041f2f99dcc`.
+Render times were 7.56s and 15.34s, after 11.50s and 11.59s initial analysis.
+The browser probe matches all 8,280 inspected cell labels and preserves 23
+critical baseline samples. Cadence's 225 tests, the editor's 177 tests, both
+typechecks, editor lint/build and regional desktop/mobile smoke pass. Editor
+commit: `b47d229`, completion cache version 8. The final source116 still has no
+outgoing pair and is intentionally unpainted; this update does not change that.
 
 ### Global motion-history grouping
 

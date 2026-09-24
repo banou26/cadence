@@ -188,6 +188,10 @@ function expectedBorder(grid: MotionGrid, frame: FrameVectorGroups['frames'][num
   for (const [cell, owners] of proposals) expected[cell] = policy === 'guarded-largest'
     ? [...owners].sort((a, b) => sizes.get(b)! - sizes.get(a)! || a - b)[0]
     : owners.size === 1 ? owners.values().next().value! : -1
+  if (policy === 'guarded-largest') {
+    const previous = expectedBorder(grid, frame, reach, fallback, 'majority')
+    for (const [cell, owner] of previous.entries()) if (owner >= 0) expected[cell] = owner
+  }
   return expected
 }
 
@@ -320,6 +324,8 @@ function audit(sequence: RegionalSupportSequence, groups: FrameVectorGroups) {
     for (const key of ['measured', 'holes', 'border', 'unknown'] as const) previousTotals[key] += previousCounts[key]
     for (const key of ['measured', 'holes', 'border', 'unknown'] as const) unanimousTotals[key] += unanimousCounts[key]
     assert.equal(changes.removed, 0, 'The new edge rule retains every formerly assigned cell')
+    assert.equal(changes.reassigned, 0, 'Extension-only completion must preserve all prior inferred owners')
+    assert.equal(retargeted.length, 0, 'Extension-only completion must also preserve prior inference provenance')
     for (const decision of mixedHoleDecisions) for (const cell of decision.cells) {
       assert.equal(output.labels[cell], decision.winner); assert.equal(output.provenance[cell], 2)
     }
@@ -342,6 +348,7 @@ function audit(sequence: RegionalSupportSequence, groups: FrameVectorGroups) {
     rawMeasuredLabelsUnchanged: true, inputGroupsUnchanged: true, noNewIds: true,
     provenanceMatchesIndependentGeometry: true, holesUseFinalEdgeGeometry: true, edgesUseOnlyOriginalMeasurements: true,
     qualifyingMeasuredEdgeMajorityPreserved: true, largestTouchingFallbackSimultaneousAndPrioritized: true,
+    priorBoundedEdgeOwnersPreserved: true, allPriorInferredOwnersAndProvenancePreserved: true,
     minorityMeasuredIdsPreserved: true, cornersUseOriginalSizeAndIdTieBreak: true,
     holeClosureAtFixedPoint: true, unresolvedReasonsAccountForAllUnknownCells: true,
     mixedHoleWinnerUsesTouchingIdsOnly: true, winnerUsesOriginalMeasuredSizeAndIdTieBreak: true,
@@ -407,6 +414,7 @@ const sceneNames = ['street-busy', 'market-pan', 'cart-parallax', 'long-pan', 's
 const reviewedSupport: { scene: string; frame: number; cells: number[]; provenance: number }[] = [
   { scene: 'street-busy', frame: 64, cells: [638, 678, 718, 758, 796, 797, 798, 836, 837, 876, 877, 878], provenance: 2 },
   { scene: 'long-pan', frame: 130, cells: [882, 883, 884, 885, 886, 887, 888, 889, 890, 891, 892, 893, 894, 909, 916], provenance: 3 },
+  { scene: 'long-pan', frame: 126, cells: [918], provenance: 3 },
 ]
 const scenes = [], started = performance.now(), analysisWidth = 320
 await initOpenCV()
@@ -484,15 +492,23 @@ for (const fixture of reviewedSupport) {
   assert(result && result.previous.measured > 0)
   assert(!result.retargeted.some(change => fixture.cells.includes(change.cell)), 'Reviewed foreground support must not be retargeted by the guarded fallback')
 }
+const market25 = scenes.find(scene => scene.scene === 'market-pan')!.perFrame[25]
+assert.equal(market25.unknown, 0, 'The native market25 contested right edge must close completely')
+assert.deepEqual(market25.addedCells, [
+  { cell: 119, owner: 0, provenance: 3 }, { cell: 799, owner: 0, provenance: 3 },
+  { cell: 839, owner: 0, provenance: 3 }, { cell: 877, owner: 0, provenance: 2 },
+  { cell: 878, owner: 0, provenance: 2 }, { cell: 879, owner: 0, provenance: 3 },
+], 'The previously unknown native market25 cells must actually exercise extension-only completion')
 for (const entry of codeHashes) assert.equal(hash(await readFile(join(root, entry.file))), entry.sha256)
 await writeFile(join(directory, 'vector-support-scenes.json'), JSON.stringify({
-  schema: 'cadence-vector-support-scenes', schemaVersion: 7, completedAt: new Date().toISOString(), inputSha256: hash(inputBytes), codeHashes,
+  schema: 'cadence-vector-support-scenes', schemaVersion: 8, completedAt: new Date().toISOString(), inputSha256: hash(inputBytes), codeHashes,
   borderBaselineSha256: hash(borderBytes),
   elapsedMilliseconds: performance.now() - started, referenceSha256: hash(referenceBytes), sourceFps: reference.fps,
   settings: { analysisWidth, cellSize: 8, fillHoles: true, fillEdges: true, edgeReach: 8, workers: 1 },
-  sources: input.sources, meaning: 'Main six-scene totals use approved border-refined groups; unrefined retains the raw-group control. Previous counts and changes compare against the original75percent edge rule plus largest-touching-hole closure on the SAME groups, not the rejected unguarded-largest trial. A qualifying75percent owner of an actual measured edge is preserved. Only otherwise does the touching group with the largest ORIGINAL whole-frame measured cell count win, ties choosing the lowest ID. Competing corner proposals use the frozen-size rule. Empty edges retain bounded raw fallback, and measured minorities never change. EdgeDecisions records votes, original sizes and whether the largest-size fallback was used; addedCells and retargeted list every changed inference with provenance. The largest-touching enclosed-hole rule is unchanged. Inferred area and boundary perimeter do not determine global size, and unrelated groups are ineligible. HolePassAdditions includes the final zero pass. Completion is geometric inference, not verified pixel ownership. Disabled and zero-reach controls are checked. No inferred edge can qualify another edge.',
+  sources: input.sources, meaning: 'Main six-scene totals use approved border-refined groups; unrefined retains the raw-group control. Previous counts and changes compare against the original75percent edge rule plus largest-touching-hole closure on the SAME groups, not rejected largest-edge trials. Every prior majority-edge and bounded-fallback assignment is preserved. New largest-touching proposals can fill only cells that remained unknown under the previous edge rule; qualifying75percent edge proposals still take precedence. Otherwise the touching group with the largest ORIGINAL whole-frame measured cell count wins, ties choosing the lowest ID. Competing proposals at previously unknown corners use the frozen-size rule. Empty edges retain bounded raw fallback, and measured minorities never change. EdgeDecisions records proposal votes and original sizes; actual assignments preserve the old map before adding new support. AddedCells records every new inference, and retargeted must be empty. The largest-touching enclosed-hole rule is unchanged. Inferred area and boundary perimeter do not determine global size, and unrelated groups are ineligible. HolePassAdditions includes the final zero pass. Completion is geometric inference, not verified pixel ownership. Disabled and zero-reach controls are checked. No inferred edge can qualify another edge.',
   checks: { rawGridsUnchanged: true, allUnknownCellsAccountedFor: true, measuredLabelsUnchanged: true,
     provenanceMatchesFrozenGeometry: true, edgesBeforeHoles: true, allEightFixturesPresent: true,
     oldAndNewRulesComparedOnSameGroups: true, rawAndCurrentRefinedPipelinesAudited: true,
-    reviewedStreetCloakAndLongPanSupportPreserved: true }, results, scenes,
+    reviewedStreetCloakAndLongPanSupportPreserved: true, priorOwnersAndProvenancePreserved: true,
+    market25ContestedEdgeActuallyCompleted: true }, results, scenes,
 }, null, 2) + '\n')

@@ -17,7 +17,7 @@ const hash = (value: string | Uint8Array) => createHash('sha256').update(value).
 const pairs = [0, 15, 16, 17, 18, 19, 20, 40, 46, 52, 72, 73, 94, 95, 100, 101, 103, 104, 106, 107]
 const indices = [...new Set(pairs.flatMap(pair => [pair, pair + 1]))].sort((a, b) => a - b)
 const files = ['tests/vector-border-evidence.ts', 'src/vector-candidates.ts', 'src/vector-frame-groups.ts',
-  'src/vector-proximity.ts', 'src/vector-modes.ts', 'src/vector-border.ts', 'src/flow.ts']
+  'src/vector-proximity.ts', 'src/vector-modes.ts', 'src/vector-border.ts', 'src/regional-types.ts', 'src/flow.ts']
 const codeHashes = []
 for (const file of files) codeHashes.push({ file, sha256: hash(await readFile(join(root, file))) })
 const clipSha256 = hash(await readFile(join(root, clip)))
@@ -146,6 +146,10 @@ function inspectPair(sourcePair: number, a: AnalysisFrame, b: AnalysisFrame) {
   const refined = refineVectorBorders(a, b, grid), corrections = new Map(refined.corrections.map(correction => [correction.cell, correction]))
   assert.equal(corrections.size, refined.corrections.length)
   assert.deepEqual(refineVectorBorders(a, b, grid), refined)
+  if (corrections.size) {
+    assert.deepEqual(refined.grid.refinement, { originalCells: grid.cells, correctedCells: [...corrections.keys()] })
+    assert.notEqual(refined.grid.refinement!.originalCells, grid.cells)
+  } else assert.equal(refined.grid.refinement, undefined)
   const coarse = groupFrameVectors({ width: a.width, height: a.height, frameCount: 2,
     pairs: [{ frame: 0, flow: { width: a.width, height: a.height }, grids: [grid] }] }, { splitSubtleMotion: false, splitDistantRegions: false }).frames[0]
   const interior = (index: number) => {
@@ -208,7 +212,20 @@ function inspectPair(sourcePair: number, a: AnalysisFrame, b: AnalysisFrame) {
     const partition = (groups: typeof grouped) => groups.observations.map(group => group.cells.filter(cell => !corrections.has(cell)).toSorted((a, b) => a - b))
       .filter(cells => cells.length).sort((a, b) => a[0] - b[0])
     assert.deepEqual(partition(before), partition(after))
-    for (const [cell, id] of before.labels.entries()) if (id === 0 || corrections.has(cell)) assert.equal(after.labels[cell], 0)
+    assert.deepEqual(before.confidence, after.confidence)
+    assert.equal(after.observations.length, before.observations.filter(group => group.id === 0 || group.cells.some(cell => !corrections.has(cell))).length)
+    for (const group of before.observations) {
+      const cells = (group.id === 0 ? [...new Set([...group.cells, ...corrections.keys()])] : group.cells.filter(cell => !corrections.has(cell))).sort((a, b) => a - b)
+      const actual = after.observations.find(value => value.id === group.id)
+      if (!cells.length) { assert.equal(actual, undefined); continue }
+      assert.deepEqual(actual, { ...group, cells, strongCells: cells.filter(cell => grid.cells[cell].coherent).length })
+    }
+    for (const [cell, id] of before.labels.entries()) {
+      assert.equal(after.labels[cell], corrections.has(cell) ? 0 : id)
+      if (id < 0) continue
+      const group = after.observations.find(group => group.id === after.labels[cell])!, vector = refined.grid.cells[cell]
+      assert(Math.hypot(vector.dx! - group.dx, vector.dy! - group.dy) <= .75 + 1e-9)
+    }
   }
   if ([0, 20, 94, 103, 100, 106, 101, 107].includes(sourcePair)) assert.equal(corrections.size, 0, 'Previously approved early, held and moving fixtures must remain unchanged')
   if ([16, 19].includes(sourcePair)) for (const cell of corrections.keys()) assert(grid.cells[cell].x < 16, 'Entering right-side actor measurements must remain unchanged')
@@ -289,7 +306,8 @@ await writeFile(join(root, 'test/out/layers-market-pan/diagnostics/vector-border
   checks: { equalObservationSupportPerComparison: true, noReflectedSamples: true, sourcePixelsUnchanged: true, rawGridsUnchanged: true,
     protectedConnectedInteriorComponentsUnchanged: true, interiorCellsUnchanged: true, finiteCoverageAndConfidenceUnchanged: true,
     earlyAndHeldAndMovingControlsUnchanged: true, earlyRightActorUnchanged: true, allTenPhotometricallyAcceptedStripCellsCorrected: true,
-    rawAndFilteredCorrectionScoresIndependentlyVerified: true, unchangedCoarseAndApprovedPartitions: true, deterministicRefinement: true },
+    rawAndFilteredCorrectionScoresIndependentlyVerified: true, unchangedCoarseAndApprovedPartitions: true,
+    exactUnchangedIdsAndMotionModels: true, frozenOriginalGridProvenance: true, velocityRadiusPreserved: true, deterministicRefinement: true },
   falseStripFixtures, thresholdExperiments,
   descriptor5x5: 'Analysis-only separable [1,4,6,4,1]/16 kernel on both frames, stored as Float32 without8bit rounding. Every active A and B tap must be genuinely observed. RawCommonPixels and descriptor.pixels explicitly distinguish reduced center support. Kernels still use observed surrounding pixels outside those centers. Correction fallback requires raw footprint full visibility and strong relative gains, unchanged raw context gates, and unchanged4/8code filtered caps. Independent diagnostic accumulation uses the full2D kernel, not the production helper.',
   limitations: 'Diagnostic thresholds are not production acceptance rules. At25% relative and0.5code absolute improvement on both cell and radius12, a cell of the early right-side actor region also qualifies; its group has interior evidence. Late moving regions include background pixels and may favor the global hypothesis photometrically. Compare group geometry and observed drawing support before changing ownership.', results,

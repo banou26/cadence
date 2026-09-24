@@ -107,6 +107,10 @@ for (const name of names) {
     const refined = refineVectorBorders(a, b, grid), corrections = new Map(refined.corrections.map(correction => [correction.cell, correction]))
     assert.equal(corrections.size, refined.corrections.length)
     assert.deepEqual(refineVectorBorders(a, b, grid), refined)
+    if (corrections.size) {
+      assert.deepEqual(refined.grid.refinement, { originalCells: grid.cells, correctedCells: [...corrections.keys()] })
+      assert.notEqual(refined.grid.refinement!.originalCells, grid.cells)
+    } else assert.equal(refined.grid.refinement, undefined)
     const refinedGroups = groupFrameVectors({ ...one, pairs: [{ ...one.pairs[0], grids: [refined.grid] }] }).frames[0]
     const refinedCoarse = groupFrameVectors({ ...one, pairs: [{ ...one.pairs[0], grids: [refined.grid] }] }, { splitSubtleMotion: false, splitDistantRegions: false }).frames[0]
     const untouchedPartition = (groups: typeof rawGroups) => groups.observations
@@ -128,6 +132,22 @@ for (const name of names) {
         before: cells.map(cell => ({ cell, ...grid.cells[cell], interior: interior(cell) })), after }]
     })
     assert.equal(partitionChanges.length, 0, `Approved unchanged-cell partition changed in ${name} pair${frame}`)
+    for (const [before, after] of [[coarse, refinedCoarse], [rawGroups, refinedGroups]]) {
+      assert.deepEqual(before.confidence, after.confidence)
+      assert.equal(after.observations.length, before.observations.filter(group => group.id === 0 || group.cells.some(cell => !corrections.has(cell))).length)
+      for (const group of before.observations) {
+        const cells = (group.id === 0 ? [...new Set([...group.cells, ...corrections.keys()])] : group.cells.filter(cell => !corrections.has(cell))).sort((a, b) => a - b)
+        const actual = after.observations.find(value => value.id === group.id)
+        if (!cells.length) { assert.equal(actual, undefined); continue }
+        assert.deepEqual(actual, { ...group, cells, strongCells: cells.filter(cell => grid.cells[cell].coherent).length })
+      }
+      for (const [cell, id] of before.labels.entries()) {
+        assert.equal(after.labels[cell], corrections.has(cell) ? 0 : id)
+        if (id < 0) continue
+        const group = after.observations.find(group => group.id === after.labels[cell])!, vector = refined.grid.cells[cell]
+        assert(Math.hypot(vector.dx! - group.dx, vector.dy! - group.dy) <= .75 + 1e-9)
+      }
+    }
     let descriptorFrames: EvidenceFrame[] | undefined
     let measured = 0
     for (const [cell, old] of grid.cells.entries()) {
@@ -205,10 +225,11 @@ for (const entry of codeHashes) assert.equal(hash(await readFile(join(root, entr
 await writeFile(join(directory, 'vector-border-scenes.json'), JSON.stringify({
   schema: 'cadence-vector-border-scenes', completedAt: new Date().toISOString(), codeHashes, referenceSha256: hash(referenceBytes),
   elapsedMilliseconds: performance.now() - started, settings: { analysisWidth: 320, cellSize: 8, workers: 1 },
-  meaning: 'A derived vector grid corrects explicitly reported border candidates only. Original vectors, frames, measurement coverage, confidence, every unreported vector and every coherent-interior-supported connected component vector remain unchanged. Components use8-neighbor connectivity within frozen coarse mode labels. Accepted correction batches must preserve the entire uncorrected-cell partition in both coarse and approved grouping, modulo non-dominant ID renumbering. Dominant0 support retains its ID and only explicitly corrected cells may join it. Unsafe regrouping must cause the implementation to abstain. This audit does not assert semantic ownership or constant IDs across frames.',
+  meaning: 'A derived vector grid corrects explicitly reported border candidates only. Frozen original grid provenance preserves exact original grouping IDs and motion models; only listed corrections transfer into dominant0. Empty groups may disappear without renumbering remaining IDs. Original vectors, frames, measurement coverage, confidence, every unreported vector and every coherent-interior-supported connected component vector remain unchanged. Components use8-neighbor connectivity within frozen coarse mode labels. Coarse and approved grouping both retain the entire unchanged-cell partition and original model values, and every refined vector remains within its0.75pixel model radius. This audit does not assert semantic ownership, WebCodecs decoder equivalence, or constant IDs across frames.',
   checks: { rawBaselineHashesMatch: true, sourceHashesMatch: true, sourcePixelsUnchanged: true, rawGridsAndFlowUnchanged: true,
     finiteCoverageAndConfidenceUnchanged: true, interiorSupportedComponentVectorsUnchanged: true, allPartitionChangesReported: true,
     coarseAndApprovedUncorrectedPartitionsUnchanged: true, dominantIdentityPreserved: true, correctionsHaveObservedEvidence: true,
     rawAndFilteredScoresIndependentlyVerified: true, descriptorOnlyAfterStrongRawEvidence: true,
+    exactUnchangedIdsAndMotionModels: true, frozenOriginalGridProvenance: true, velocityRadiusPreserved: true,
     unreportedCellsUnchanged: true, tenAcceptedFalseStripsCorrected: true, approvedMarketControlsUnchanged: true, deterministicRefinement: true }, scenes,
 }, null, 2) + '\n')

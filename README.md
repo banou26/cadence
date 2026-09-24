@@ -1065,7 +1065,7 @@ estimateVectorCandidates -> poolVectorCandidates -> groupFrameVectors
 
 `groupFrameVectors` groups each pair's raw `(dx, dy)` measurements by velocity,
 including mixed measurements, disconnected cells and singletons. Every member
-must lie within the configurable radius of its group's componentwise median
+must lie within the configurable radius of its motion group's componentwise median
 (default 0.75 analysis pixels per pair). Merges recheck every original member,
 so a chain of neighboring velocities cannot produce an unbounded group.
 Grouping never changes source pixels, input vectors or measurement confidence.
@@ -1091,18 +1091,43 @@ Refinement protects a tightly measured dominant motion inside each coarse group:
   attach without becoming evidence. Rejected splits retain the original group.
 
 This is a same-frame support check, not a proximity-weighted identity tracker.
-Disconnected supported regions can still share a velocity group. The interior
+Disconnected supported regions can still share a velocity proposal. The interior
 guard prevents observed reflected-border strips from creating false small-motion
 groups, but is a heuristic, not a guarantee about the estimator's full footprint.
 Tiny or edge-only subtle motions without enough witnesses may remain in their
 coarse group. No vector is removed. Disable the checkbox or pass
 `splitSubtleMotion: false` to reproduce the broad-radius control.
 
+**Separate distant regions** is enabled by default (`splitDistantRegions: true`).
+This postpass separates distant foreground islands sharing a velocity proposal,
+without changing the largest existing group (ID 0), including its disconnected
+pieces, holes, motion and color. ID 0 is the measured dominant group, not a
+semantic background classifier; this protection can retain a large foreground
+object on other shots.
+
+- Coherent eight-connected components of at least three cells are spatial anchors.
+- Anchors merge when their actual cell footprints are within **Foreground gap
+  (cells)**, default four empty cell widths (`proximityGap: 4`, range 0-16).
+  Bounding-box overlap alone is insufficient. Nearby supported anchors can chain
+  into a larger region; mixed or tiny fragments cannot bridge them.
+- Mixed measurements and tiny fragments attach to the nearest frozen island
+  support, cell by cell. They never expand the support used for attachment.
+  Without two supported islands, the original group stays intact.
+- The largest island keeps its parent's ID. New child IDs append after all
+  existing IDs, so other groups do not change colors. Each child carries its
+  original `motionId` and inherits that motion's velocity, preserving the radius
+  guarantee rather than refitting a possibly biased subset median.
+
+No candidates are dropped and no unknown cells are filled. Disable the checkbox
+or pass `splitDistantRegions: false` to inspect the approved velocity-only result.
+The older subtle-motion audit drivers explicitly disable this separate postpass
+to preserve their original control comparisons.
+
 Velocity is recomputed independently at every pair. Easing, acceleration, stops
 and direction reversals therefore do not require one constant scene velocity.
 **IDs/colors are frame-local, not tracked artwork identities.** Temporal identity
 is a later problem and must not erase support from this first pass. Co-moving
-objects can share a group, mixed cells can have misleading medians, and rotation
+nearby objects can share a group, mixed cells can have misleading medians, and rotation
 or scaling is not described by one translation. This is not pixel segmentation
 or recovered layer artwork, and does not fill cells without a measured vector.
 

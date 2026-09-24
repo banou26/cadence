@@ -18,9 +18,9 @@ function scene(edit: (cell: MotionCell, index: number) => void, columns = 40, ro
 }
 
 function check(input: RegionalSupportSequence, splitSubtleMotion = true) {
-  const before = structuredClone(input), output = groupFrameVectors(input, { splitSubtleMotion })
+  const before = structuredClone(input), output = groupFrameVectors(input, { splitSubtleMotion, splitDistantRegions: false })
   assert.deepEqual(input, before)
-  assert.deepEqual(output, groupFrameVectors(input, { splitSubtleMotion }))
+  assert.deepEqual(output, groupFrameVectors(input, { splitSubtleMotion, splitDistantRegions: false }))
   const frame = output.frames[0], raw = input.pairs[0].grids[0].cells, seen = new Set<number>()
   assert.equal(output.options.splitSubtleMotion, splitSubtleMotion)
   for (const group of frame.observations) for (const index of group.cells) {

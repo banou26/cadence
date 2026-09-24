@@ -1,17 +1,18 @@
 import type { MotionCell, MotionGrid } from './regional-types.ts'
 import type { RegionalSupportSequence } from './regions.ts'
 import { poolVectorModes } from './vector-modes.ts'
+import { spatialIslands } from './vector-proximity.ts'
 
 export type FrameVectorGroups = {
   width: number; height: number; frameCount: number; cellSize: number
-  options: { tolerance: number; splitSubtleMotion: boolean }
+  options: { tolerance: number; splitSubtleMotion: boolean; splitDistantRegions: boolean; proximityGap: number }
   frames: {
     frame: number
     /** Frame-local motion IDs, not persistent layer identities. Only missing vectors get -1. */
     labels: Int32Array
     /** Measurement quality only: 0 missing, 1 mixed, 2 coherent. Never a membership gate. */
     confidence: Uint8Array
-    observations: { id: number; cells: number[]; dx: number; dy: number; strongCells: number }[]
+    observations: { id: number; motionId: number; cells: number[]; dx: number; dy: number; strongCells: number }[]
   }[]
 }
 
@@ -121,15 +122,29 @@ function splitTightCore(group: Cluster, grid: MotionGrid, tolerance: number, wid
   return [core, ...coarseClusters(grid, tolerance, remaining)]
 }
 
-function groupGrid(grid: MotionGrid, tolerance: number, splitSubtleMotion: boolean, width: number, height: number): FrameVectorGroups['frames'][number] {
+function groupGrid(grid: MotionGrid, options: FrameVectorGroups['options'], width: number, height: number): FrameVectorGroups['frames'][number] {
+  const { tolerance, splitSubtleMotion, splitDistantRegions, proximityGap } = options
   const coarse = coarseClusters(grid, tolerance)
   const clusters = (splitSubtleMotion ? coarse.flatMap(group => splitTightCore(group, grid, tolerance, width, height)) : coarse).sort(order)
   const labels = new Int32Array(grid.cells.length).fill(-1), confidence = new Uint8Array(grid.cells.length)
   const observations = clusters.map((group, id) => {
     group.cells.sort((a, b) => a - b)
     for (const index of group.cells) { labels[index] = id; confidence[index] = grid.cells[index].coherent ? 2 : 1 }
-    return { id, ...group, strongCells: group.cells.filter(index => grid.cells[index].coherent).length }
+    return { id, motionId: id, ...group, strongCells: group.cells.filter(index => grid.cells[index].coherent).length }
   })
+  // Freeze motion IDs first. The dominant group is untouched, and new spatial
+  // children are appended so unrelated groups keep their existing colors.
+  if (splitDistantRegions) for (const group of observations.slice(1)) {
+    const islands = spatialIslands(group.cells, grid, proximityGap)
+    if (islands.length < 2) continue
+    group.cells = islands[0]
+    group.strongCells = group.cells.filter(index => grid.cells[index].coherent).length
+    for (const cells of islands.slice(1)) {
+      const id = observations.length
+      observations.push({ ...group, id, cells, strongCells: cells.filter(index => grid.cells[index].coherent).length })
+      for (const index of cells) labels[index] = id
+    }
+  }
   return { frame: 0, labels, confidence, observations }
 }
 
@@ -138,11 +153,17 @@ function groupGrid(grid: MotionGrid, tolerance: number, splitSubtleMotion: boole
  * Every candidate appears exactly once. Speed/direction may change freely
  * between frames, including easing and reversal. No missing cells are filled.
  */
-export function groupFrameVectors(sequence: RegionalSupportSequence, options: { tolerance?: number; splitSubtleMotion?: boolean } = {}): FrameVectorGroups {
+export function groupFrameVectors(sequence: RegionalSupportSequence, options: {
+  tolerance?: number; splitSubtleMotion?: boolean; splitDistantRegions?: boolean; proximityGap?: number
+} = {}): FrameVectorGroups {
   const tolerance = options.tolerance ?? .75, splitSubtleMotion = options.splitSubtleMotion ?? true
+  const splitDistantRegions = options.splitDistantRegions ?? true, proximityGap = options.proximityGap ?? 4
   const { width, height, frameCount, pairs } = sequence
   if (!Number.isFinite(tolerance) || tolerance <= 0) throw new RangeError('Velocity radius must be positive and finite')
   if (typeof splitSubtleMotion !== 'boolean') throw new TypeError('Subtle motion splitting must be a boolean')
+  if (typeof splitDistantRegions !== 'boolean') throw new TypeError('Distant region splitting must be a boolean')
+  if (!Number.isFinite(proximityGap) || proximityGap < 0 || proximityGap > 16) throw new RangeError('Proximity gap must be between 0 and 16 cells')
+  const resolved = { tolerance, splitSubtleMotion, splitDistantRegions, proximityGap }
   if (![width, height, frameCount].every(Number.isSafeInteger) || width < 1 || height < 1 || frameCount < 2
     || pairs.length !== frameCount - 1) throw new RangeError('Expected one contiguous candidate scene')
   let cellSize = 0
@@ -164,7 +185,7 @@ export function groupFrameVectors(sequence: RegionalSupportSequence, options: { 
         || (cell.dx !== null && (!Number.isFinite(cell.dx) || !Number.isFinite(cell.dy) || cell.accepted < 1))
         || (cell.coherent && cell.dx === null)) throw new RangeError('Invalid candidate measurement')
     }
-    return { ...groupGrid(grid, tolerance, splitSubtleMotion, width, height), frame }
+    return { ...groupGrid(grid, resolved, width, height), frame }
   })
-  return { width, height, frameCount, cellSize, options: { tolerance, splitSubtleMotion }, frames }
+  return { width, height, frameCount, cellSize, options: resolved, frames }
 }

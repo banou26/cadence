@@ -20,7 +20,7 @@ function sequence(frames: Vector[][], mixed: number[] = []): RegionalSupportSequ
 }
 
 function check(input: RegionalSupportSequence, radius = .75) {
-  const before = structuredClone(input), output = groupFrameVectors(input, { tolerance: radius })
+  const before = structuredClone(input), output = groupFrameVectors(input, { tolerance: radius, splitDistantRegions: false })
   assert.deepEqual(input, before, 'Grouping cannot change input vectors or confidence')
   assert.equal(output.frames.length, input.pairs.length)
   for (const frame of output.frames) {
@@ -104,7 +104,7 @@ test('clustering is deterministic and independent of the spatial permutation of 
   const vectors: Vector[] = [0, .6, 1.2, 1.8, 2.4, 0, .6, 1.2, [-2, .3], [-2.1, .2], null]
   const groups = (values: Vector[]) => {
     const result = check(sequence([values]))
-    assert.deepEqual(result, groupFrameVectors(sequence([values])))
+    assert.deepEqual(result, groupFrameVectors(sequence([values]), { splitDistantRegions: false }))
     return result.frames[0].observations.map(group => ({ dx: group.dx, dy: group.dy,
       vectors: group.cells.map(cell => JSON.stringify(values[cell])).sort() }))
   }

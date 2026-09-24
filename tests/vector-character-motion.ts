@@ -15,6 +15,7 @@ const files = ['tests/vector-character-motion.ts', 'src/vector-candidates.ts', '
 const codeHashes = []
 for (const file of files) codeHashes.push({ file, sha256: hash(await readFile(join(root, file))) })
 const retainedPairs = new Set([94, 95, 100, 101, 103, 104, 106, 107])
+const earlyPairs = new Set([0, 20])
 const movingControls = new Set([94, 100, 103, 106]), heldControls = new Set([95, 101, 104, 107])
 const output = join(root, 'test/out/layers-market-pan/diagnostics/vector-character-motion.json')
 let previous: { results: { width: number; sourcePair: number; groupings: unknown }[] } | undefined
@@ -45,17 +46,21 @@ function samples(flow: DenseMotion, grid: MotionGrid, roi: readonly number[]) {
   return { cells, pixels }
 }
 await initOpenCV()
-const paths = (await discoverFrames(join(root, 'work/shots/market-pan'))).slice(80, 117), frames = []
+const pairNumbers = [...earlyPairs, ...Array.from({ length: 36 }, (_, index) => index + 80)]
+const frameNumbers = [...new Set(pairNumbers.flatMap(frame => [frame, frame + 1]))]
+const allPaths = await discoverFrames(join(root, 'work/shots/market-pan'))
+const paths = frameNumbers.map(frame => allPaths[frame]), frames = []
 for (const path of paths) frames.push(await readFrameSnapshot(path))
-const results = [], controls = []
+const results = [], controls = [], earlyControls = []
 for (const width of [320, 640]) {
-  const prepared = frames.map(frame => analysisFrame(frame.frame, width))
-  for (let index = 0; index < prepared.length - 1; index++) {
-    const flow = estimateVectorCandidates(prepared[index], prepared[index + 1]), grid = poolVectorCandidates(flow, 8)
+  const prepared = new Map(frames.map((frame, index) => [frameNumbers[index], analysisFrame(frame.frame, width)]))
+  for (const sourcePair of pairNumbers) {
+    const flow = estimateVectorCandidates(prepared.get(sourcePair)!, prepared.get(sourcePair + 1)!), grid = poolVectorCandidates(flow, 8)
     const roiData = Object.entries(rois).map(([name, roi]) => ({ name, ...samples(flow, grid, roi) }))
     const background = roiData.find(roi => roi.name === 'wall')!, backgroundSummary = summary(background.cells)
     const center = { dx: backgroundSummary.dx ?? 0, dy: backgroundSummary.dy ?? 0 }
     const gridHash = hash(JSON.stringify(grid))
+    let baselineLabels: Int32Array | undefined
     const inspectGroups = (tolerance: number, splitSubtleMotion: boolean) => {
       const grouped = groupFrameVectors({ width: flow.width, height: flow.height, frameCount: 2,
         pairs: [{ frame: 0, flow: { width: flow.width, height: flow.height }, grids: [grid] }] }, { tolerance, splitSubtleMotion }).frames[0]
@@ -71,6 +76,10 @@ for (const width of [320, 640]) {
       }
       assert.equal(observed.size, grid.cells.filter(cell => cell.dx !== null).length)
       assert.equal(hash(JSON.stringify(grid)), gridHash, 'Grouping cannot mutate saved raw vectors')
+      if (tolerance === .75 && earlyPairs.has(sourcePair)) {
+        if (!splitSubtleMotion) baselineLabels = grouped.labels.slice()
+        else assert.deepEqual(grouped.labels, baselineLabels, 'Early boundary artifacts cannot split the baseline partition')
+      }
       const bgCounts = new Map<number, number>()
       for (const cell of background.cells) { const label = grouped.labels[cell.index]; bgCounts.set(label, (bgCounts.get(label) ?? 0) + 1) }
       const backgroundId = [...bgCounts].sort((a, b) => b[1] - a[1])[0]?.[0] ?? -1
@@ -82,44 +91,46 @@ for (const width of [320, 640]) {
     const groupings = [.75, .25, .1, .05].map(tolerance => inspectGroups(tolerance, false))
     const refined = inspectGroups(.75, true)
     assert.deepEqual(inspectGroups(.75, true), refined, 'Subtle-motion refinement must be deterministic')
-    const old = previous?.results.find(result => result.width === width && result.sourcePair === index + 80)
+    const old = previous?.results.find(result => result.width === width && result.sourcePair === sourcePair)
     if (old) assert.deepEqual(groupings, old.groupings, 'Disabled refinement must preserve the saved baseline')
-    if (retainedPairs.has(index + 80)) {
+    if (earlyPairs.has(sourcePair)) earlyControls.push({ width, sourcePair, baselineModes: groupings[0].modes,
+      refinedModes: refined.modes, completePartitionUnchanged: true })
+    if (retainedPairs.has(sourcePair)) {
       const roi = (name: string) => refined.regions.find(region => region.name === name)!
       assert(roi('character').candidates > 0 && roi('wall').candidates > 0 && roi('door').candidates > 0)
       assert.equal(roi('wall').nonBackground, 0, 'Stationary wall control must stay together')
       assert.equal(roi('door').nonBackground, 0, 'Stationary door control must stay together')
-      if (movingControls.has(index + 80)) {
+      if (movingControls.has(sourcePair)) {
         assert.equal(roi('head').nonBackground, roi('head').candidates, 'Observed moving head must separate')
         assert(roi('character').nonBackground >= roi('character').candidates * .8, 'Recover at least 80% of this coarse character box')
         if (width === 320) assert.equal(refined.modes, 2, 'The low-resolution moving fixture should retain two motion proposals')
       }
-      if (heldControls.has(index + 80)) {
+      if (heldControls.has(sourcePair)) {
         assert.equal(refined.modes, 1, 'Held artwork must not split because of grain')
         for (const region of refined.regions) assert.equal(region.nonBackground, 0)
       }
-      controls.push({ width, sourcePair: index + 80, moving: movingControls.has(index + 80),
+      controls.push({ width, sourcePair, moving: movingControls.has(sourcePair),
         character: roi('character'), stationaryWall: roi('wall'), stationaryDoor: roi('door'),
         ambiguousCanvasEvidence: { candidates: roi('canvas').candidates, nonBackground: roi('canvas').nonBackground }, passed: true })
     }
     const regions = roiData.map(roi => ({ name: roi.name, cells: roi.cells,
       cellSummary: summary(roi.cells, center), pixelSummary: summary(roi.pixels, center) }))
-    const result = { width, sourcePair: index + 80, pan: flow.pan, regions, groupings, refined,
-      grid: retainedPairs.has(index + 80) ? grid : undefined }
+    const result = { width, sourcePair, pan: flow.pan, regions, groupings, refined,
+      grid: retainedPairs.has(sourcePair) || earlyPairs.has(sourcePair) ? grid : undefined }
     results.push(result)
     const character = regions.find(roi => roi.name === 'character')!
-    console.log(JSON.stringify({ width, pair: index + 80, bg: [center.dx, center.dy], character: character.cellSummary,
+    console.log(JSON.stringify({ width, pair: sourcePair, bg: [center.dx, center.dy], character: character.cellSummary,
       groups: groupings.map(group => ({ radius: group.tolerance, count: group.modes, separate: group.regions.find(roi => roi.name === 'character')!.nonBackground })) }))
   }
 }
 for (const entry of codeHashes) assert.equal(hash(await readFile(join(root, entry.file))), entry.sha256, `Code changed during diagnostic: ${entry.file}`)
 await writeFile(output, JSON.stringify({
   schema: 'cadence-vector-character-motion', completedAt: new Date().toISOString(), codeHashes, rois,
-  roiUnits: 'Full-resolution source pixels; fixed late-shot diagnostic boxes, not production masks or exact silhouettes.',
+  roiUnits: 'Full-resolution source pixels; fixed late-shot diagnostic boxes, not production masks or exact silhouettes. Early pairs test the full-frame partition, not these late-shot boxes.',
   baseline: 'groupings explicitly disable splitSubtleMotion; refined enables it at tolerance .75. Existing baseline records must match exactly before overwrite.',
   checks: { allCandidatesConserved: true, unknownCellsUnchanged: true, rawGridsUnchanged: true,
     velocityRadiusBounded: true, confidenceUnchanged: true, deterministicRefinement: true,
-    heldAndMovingControlsPassed: true, baselineUnchanged: true },
+    heldAndMovingControlsPassed: true, earlyBoundaryPartitionUnchanged: true, baselineUnchanged: true },
   limitations: 'The 640px canvas ROI gains non-background classifications near the raised hand. These may be optical-flow leakage into canvas, and are not an ownership pass; thin staff/fold details remain visually ambiguous. Counts are reported explicitly rather than excused. This is a candidate grouping diagnostic, not a pixel-perfect layer extraction claim.',
-  sources: frames.map((frame, index) => ({ file: basename(paths[index]), sha256: frame.sha256 })), controls, results,
+  sources: frames.map((frame, index) => ({ file: basename(paths[index]), sha256: frame.sha256 })), controls, earlyControls, results,
 }, null, 2) + '\n')

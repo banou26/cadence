@@ -149,6 +149,10 @@ test('the camera is the motion track with the most support over the shot, not th
   // Trees slide at -11.5 and win the first pair; the static scene has more support everywhere after.
   const found = [[motion(-11.5, 18), motion(0, 16)], ...Array.from({ length: 8 }, () => [motion(0, 19), motion(-11.4, 16)])]
   assert.deepEqual(cameraTrack(found).map(c => c?.dx), Array(9).fill(0))
+  // A static layer missing on redraw pairs is still one track.
+  const gaps = Array.from({ length: 12 }, (_, i) => i % 3 === 2 ? [motion(-11.5, 16)] : [motion(-11.5, 16), motion(0, 12)])
+  const { motionTracks } = await import('../src/pixel-layers.ts')
+  assert.deepEqual(motionTracks(gaps).map(t => t.members.filter(Boolean).length), [12, 8])
   // A single motion easing from 25 to 19 px/frame stays one track.
   const pan = Array.from({ length: 7 }, (_, i) => [motion(-25 + i, 30)])
   assert.deepEqual(cameraTrack(pan).map(c => c?.dx), pan.map(p => p[0].dx))

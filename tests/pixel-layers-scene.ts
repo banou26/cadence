@@ -36,7 +36,7 @@ const evidence = await measureDrawingEvidence(source, camera, { progress: log('c
 timing.changes = clock() - started; started = clock()
 const silhouettes = await sceneSilhouettes(evidence, { progress: log('silhouettes') })
 timing.silhouettes = clock() - started; started = clock()
-const plate = await buildLayerPlate(source, camera, silhouettes, { progress: log('plate') })
+const plate = await buildLayerPlate(source, camera, silhouettes, { progress: log('plate'), evidence })
 timing.plate = clock() - started
 
 started = clock()

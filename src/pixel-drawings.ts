@@ -95,7 +95,11 @@ export function pairEvidence(camera: CameraPath, atlas: WorldAtlas, pair: number
 }
 
 /** `erode` trims the filled outline; 0 keeps every antialiased edge pixel, which the carve can then trim against the plate. */
-export type SilhouetteOptions = { closeRadius?: number; minimumArea?: number; erode?: number }
+export type SilhouetteOptions = {
+  closeRadius?: number; minimumArea?: number; erode?: number
+  /** 'both' requires ink to arrive at the last change and leave at the next when both exist; 'either' accepts one. */
+  inkRule?: 'either' | 'both'
+}
 
 /**
  * Pixels of one frame that belong to a drawing held at that frame. A pixel is ink of the held drawing
@@ -112,7 +116,7 @@ export type DrawingSilhouette = {
   components: { area: number; box: Box }[]
 }
 
-export function drawingInk(evidence: DrawingEvidence, frame: number): Uint8Array {
+export function drawingInk(evidence: DrawingEvidence, frame: number, rule: 'either' | 'both' = 'either'): Uint8Array {
   const { camera, atlas, pairs } = evidence, { width, height } = camera
   if (!Number.isInteger(frame) || frame < 0 || frame > pairs.length) throw new RangeError('Frame is outside the evidence')
   const offset = frameOffset(camera, atlas, frame)
@@ -128,7 +132,10 @@ export function drawingInk(evidence: DrawingEvidence, frame: number): Uint8Array
   for (let pair = 0; pair < frame; pair++) project(last, pairs[pair])
   for (let pair = pairs.length - 1; pair >= frame; pair--) project(next, pairs[pair])
   const ink = new Uint8Array(width * height)
-  for (let p = 0; p < ink.length; p++) ink[p] = (last[p] & ARRIVE) | (next[p] & LEAVE)
+  for (let p = 0; p < ink.length; p++) {
+    const arrived = last[p] & ARRIVE, leaves = next[p] & LEAVE
+    ink[p] = rule === 'both' && last[p] & CHANGE && next[p] & CHANGE ? (arrived && leaves ? arrived | leaves : 0) : arrived | leaves
+  }
   return ink
 }
 
@@ -153,7 +160,7 @@ export function drawingSilhouette(evidence: DrawingEvidence, frame: number, opti
   if (!Number.isInteger(closeRadius) || closeRadius < 0 || closeRadius > 32 || !Number.isInteger(minimumArea) || minimumArea < 1
     || !Number.isInteger(options.erode ?? 0) || (options.erode ?? 0) < 0 || (options.erode ?? 0) > 8) throw new RangeError('Invalid silhouette options')
   const { width, height } = evidence.camera
-  const ink = drawingInk(evidence, frame)
+  const ink = drawingInk(evidence, frame, options.inkRule)
   const binary = new Uint8Array(ink.length)
   for (let p = 0; p < ink.length; p++) binary[p] = ink[p] ? 255 : 0
   using source = matFromArray(height, width, CV_8UC1, binary), closed = new Mat()

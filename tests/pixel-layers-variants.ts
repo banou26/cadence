@@ -23,11 +23,11 @@ else {
 const started = performance.now()
 const evidence = await measureDrawingEvidence(source, camera, JSON.parse(evidenceJson))
 const first = await sceneSilhouettes(evidence, JSON.parse(silhouetteJson))
-let silhouettes = first, plate = await buildLayerPlate(source, camera, first)
+let silhouettes = first, plate = await buildLayerPlate(source, camera, first, { evidence })
 if (carveJson) {
   const carved = await refineSilhouettes(source, camera, first, plate, JSON.parse(carveJson))
   console.log('carved per frame', carved.carved.filter((_, i) => i % 16 === 8).join(' '))
-  silhouettes = carved; plate = await buildLayerPlate(source, camera, carved)
+  silhouettes = carved; plate = await buildLayerPlate(source, camera, carved, { evidence })
 }
 const { width, height } = source, size = width * height
 const per: { frame: number; area: number; missed: number; matched: number; unknown: number }[] = []

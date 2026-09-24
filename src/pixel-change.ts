@@ -10,6 +10,8 @@ export const INK_HERE = 2
 /** The counterpart is darker: ink is present in the other frame. */
 export const INK_THERE = 4
 export const OBSERVED = 8
+/** Unchanged only under one of the other motions: the pixel belongs to another rigid layer. */
+export const OTHER_LAYER = 16
 
 export type PairChangeOptions = {
   /** Half-pixel search that absorbs the source's own resampling of every edge. */
@@ -77,7 +79,7 @@ export function measurePairChange(a: PixelFrame, b: PixelFrame, d: Translation, 
   const { width, height } = a, size = width * height
   const x0 = Math.max(0, Math.ceil(1 - d.dx + reach)), x1 = Math.min(width - 1, Math.floor(width - 3 - d.dx - reach))
   const y0 = Math.max(0, Math.ceil(1 - d.dy + reach)), y1 = Math.min(height - 1, Math.floor(height - 3 - d.dy - reach))
-  const best = new Float32Array(size).fill(Infinity)
+  const best = new Float32Array(size).fill(Infinity), camera = new Float32Array(size).fill(Infinity)
   let exact: Float32Array | undefined
   {
     using source = matFromArray(height, width, CV_32FC3, b.data)
@@ -105,6 +107,7 @@ export function measurePairChange(a: PixelFrame, b: PixelFrame, d: Translation, 
           if (e > error) error = e
         }
         if (error < best[p]) best[p] = error
+        if (k === 0) camera[p] = error
       }
     }
   }
@@ -125,8 +128,9 @@ export function measurePairChange(a: PixelFrame, b: PixelFrame, d: Translation, 
   let observed = 0
   for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
     const p = y * width + x
-    flags[p] = OBSERVED; observed++
-    raw[p] = Number(best[p] > base + slope * gradient[p])
+    const limit = base + slope * gradient[p]
+    flags[p] = OBSERVED | (camera[p] > limit && best[p] <= limit ? OTHER_LAYER : 0); observed++
+    raw[p] = Number(best[p] > limit)
   }
   let changed = 0
   for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {

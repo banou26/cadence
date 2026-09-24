@@ -133,9 +133,10 @@ export type CandidateMotion = TranslationFit & { blocks: number }
  */
 export function candidateMotions(a: Float32Array, b: Float32Array, width: number, height: number,
   options: { maxSide?: number; block?: number; radius?: number; minimumBlocks?: number } = {}): CandidateMotion[] {
-  const maxSide = options.maxSide ?? 640, block = options.block ?? 64, radius = options.radius ?? .75, minimumBlocks = options.minimumBlocks ?? 3
+  const maxSide = options.maxSide ?? 640, radius = options.radius ?? .75, minimumBlocks = options.minimumBlocks ?? 3
   const scale = Math.min(1, maxSide / Math.max(width, height))
   const w = Math.max(16, Math.round(width * scale)), h = Math.max(16, Math.round(height * scale))
+  const block = Math.max(8, Math.min(options.block ?? 64, Math.floor(Math.min(w, h) / 4)))
   const sa = downsample({ width, height, data: a }, w, h, 0), sb = downsample({ width, height, data: b }, w, h, 0)
   const size = block * 2, found: { x: number; y: number; dx: number; dy: number }[] = []
   using hann = new Mat()

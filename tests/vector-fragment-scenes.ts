@@ -47,6 +47,14 @@ const previousLocalMerges = { driverCommit: 'a770c46', completedAt: '2026-09-24T
     { scene: 'cart-parallax', cells: 15, transfersSha256: '3c43d9377a0659671bfdfebf4c1db447caaa4a3f6fbb04b317c9e20517ac2975' },
     ...previousAccepted.scenes.filter(scene => ['long-pan', 's1-day-pan', 's1-day-busy'].includes(scene.scene)),
   ] }
+const previousTemporalMerges = { driverCommit: '5deb0af', completedAt: '2026-09-24T16:33:03.217Z', changedCells: 340,
+  reportSha256: '98404b1b02b6a985ca48cbe012a8c2548cd6a1d6c5b505391a9785432a627f41', scenes: [
+    previousLocalMerges.scenes.find(scene => scene.scene === 'street-busy')!,
+    { scene: 'market-pan', cells: 198, transfersSha256: 'ee7ffb723792385ff8aec6fa0cc0e4a86e9d990a5a1658c5ec0f79b8ce4a260e' },
+    previousLocalMerges.scenes.find(scene => scene.scene === 'cart-parallax')!,
+    { scene: 'long-pan', cells: 52, transfersSha256: '262a2493fba8407b6a01bf58314103c72495ea609b5281c26426a05364d3528c' },
+    ...previousLocalMerges.scenes.filter(scene => ['s1-day-pan', 's1-day-busy'].includes(scene.scene)),
+  ] }
 const rejectedObservedBoundaryTrial = { driverCommit: 'dd605cf', completedAt: '2026-09-24T16:07:54.304Z',
   reportSha256: '1821d152a80f63bea06ab39ac6178b0b8e7dc6b755f6b25c2a45601178601712', changedCells: 309,
   rejection: 'The half-observed-boundary rule repaired market82 but also moved cart27 stationary forearm cells743,744,783,784 into an adjacent moving sleeve. Identical observed pixels favor stationary motion by more than95percent; they must remain separate.' }
@@ -85,7 +93,7 @@ function components(labels: Int32Array, columns: number, rows: number) {
 }
 function evidence(cells: number[], owner: number, raw: Int32Array, columns: number, rows: number) {
   const inside = new Set(cells), boundary = new Set<number>(), sides = new Set<string>(), counts = new Map<number, Set<number>>()
-  let cardinalEdges = 0, ownerCardinalEdges = 0
+  let cardinalEdges = 0, ownerCardinalEdges = 0, backgroundCardinalEdges = 0
   for (const cell of cells) for (const next of adjacent(cell, columns, rows)) {
     if (inside.has(next.cell)) continue
     boundary.add(next.cell)
@@ -94,10 +102,12 @@ function evidence(cells: number[], owner: number, raw: Int32Array, columns: numb
     if (next.side) {
       cardinalEdges++
       if (raw[next.cell] === owner) { ownerCardinalEdges++; sides.add(next.side) }
+      if (raw[next.cell] === 0) backgroundCardinalEdges++
     }
   }
   return { boundaryCells: boundary.size, ownerCells: counts.get(owner)?.size ?? 0, sides: [...sides].sort(),
-    cardinalEdges, ownerCardinalEdges, neighbors: [...counts].sort((a, b) => a[0] - b[0]).map(([id, cells]) => ({ id, count: cells.size })) }
+    cardinalEdges, ownerCardinalEdges, backgroundCardinalEdges,
+    neighbors: [...counts].sort((a, b) => a[0] - b[0]).map(([id, cells]) => ({ id, count: cells.size })) }
 }
 function observedFit(a: AnalysisFrame, b: AnalysisFrame, cells: number[], dx: number, dy: number) {
   let absolute = 0, squared = 0, count = 0
@@ -179,9 +189,10 @@ for (const expected of baseline.scenes) {
   }
   type ConnectedEvidence = ReturnType<typeof evidence> & {
     cells: number[]; backgroundNeighbors: number; measuredBoundaryCells: number; enclosed: boolean; partial: boolean;
+    expanded: boolean; expandedGeometry: boolean;
     previousBoundaryCoverageSatisfied: boolean; motion?: { childDominant: number; childHost: number; hostDominant: number };
     motionContradiction: boolean; hostMeasuredCells: number;
-    temporalEvidence?: { mode: 'bracketed' | 'birth'; witnesses: ReturnType<typeof inspectTemporalWitness>[]; commonCells: number[] }
+    temporalEvidence?: { mode: 'bracketed' | 'birth' | 'enclosure'; witnesses: ReturnType<typeof inspectTemporalWitness>[]; commonCells: number[] }
   }
   type AuditMerge = FrameVectorFragments['frames'][number]['merges'][number] & {
     connectedEvidence: ConnectedEvidence[]; newlyEligibleBoundaryRule: boolean
@@ -211,7 +222,9 @@ for (const expected of baseline.scenes) {
       assert.equal(merge.runLength, last - first + 1); assert(merge.runLength <= derived.options.maxRun)
       for (const component of rawComponents.filter(component => component.id === merge.fromGroupId && merge.measuredCells.includes(component.cells[0]))) {
         assert(component.cells.every(cell => merge.measuredCells.includes(cell)))
-        assert(component.cells.length <= derived.options.maxCells * 4 && host.cells.length >= component.cells.length * 4)
+        const expanded = component.cells.length > derived.options.maxCells * 4
+        assert(component.cells.length <= derived.options.maxCells * (expanded ? 8 : 4)
+          && host.cells.length >= component.cells.length * (expanded ? 2 : 4))
         assert(component.cells.every(cell => cell % derived.columns > 0 && cell % derived.columns < derived.columns - 1
           && Math.floor(cell / derived.columns) > 0 && Math.floor(cell / derived.columns) < derived.rows - 1))
         const check = evidence(component.cells, merge.toGroupId, raw.labels, derived.columns, derived.rows)
@@ -226,8 +239,13 @@ for (const expected of baseline.scenes) {
           && item.cells.every((cell, i) => cell === component.cells[i]))
         const temporalGeometry = component.cells.length > derived.options.maxCells && measuredBoundaryCells >= check.boundaryCells * .5
           && check.sides.length >= 2 && check.ownerCells >= backgroundNeighbors * 2
-        assert(enclosed || partial || (temporalProof && temporalGeometry), 'Every transfer must be justified by original measured neighbors, never completed enclosure')
         const child = raw.observations.find(group => group.id === component.id)!, dominant = raw.observations.find(group => group.id === 0)
+        const expandedGeometry = expanded && component.cells.every(cell => raw.confidence[cell] === 2)
+          && check.ownerCells >= check.boundaryCells * .8 && check.sides.length === 4
+          && check.ownerCardinalEdges >= check.cardinalEdges * .9 && check.backgroundCardinalEdges === 0
+          && Math.hypot(child.dx - host.dx, child.dy - host.dy) <= groups.options.tolerance
+        assert(expanded ? temporalProof && expandedGeometry : enclosed || partial || (temporalProof && temporalGeometry),
+          'Every transfer must be justified by original measured neighbors, never completed enclosure')
         const previousBoundaryCoverageSatisfied = enclosed || check.ownerCells >= check.boundaryCells * .5
         const motion = dominant ? { childDominant: Math.hypot(child.dx - dominant.dx, child.dy - dominant.dy),
           childHost: Math.hypot(child.dx - host.dx, child.dy - host.dy), hostDominant: Math.hypot(host.dx - dominant.dx, host.dy - dominant.dy) } : undefined
@@ -236,13 +254,19 @@ for (const expected of baseline.scenes) {
         assert.equal(motionContradiction, false, 'A weak-coverage partial merge cannot contradict clear original dominant-like motion')
         let temporalEvidence: ConnectedEvidence['temporalEvidence']
         if (temporalProof) {
-          assert(!enclosed && !partial && temporalGeometry, 'Temporal evidence extends larger partials only, never existing local decisions')
+          assert(expanded ? expandedGeometry : !enclosed && !partial && temporalGeometry,
+            'Temporal evidence extends larger partials or strongly enclosed larger fragments, never existing local decisions')
           assert.equal(temporalProof.witnesses.length, 2)
           const [a, b] = temporalProof.witnesses
-          assert.notEqual(a.frame, b.frame)
+          assert(a.frame < b.frame, 'Temporal witnesses must be distinct and chronological')
           if (temporalProof.mode === 'bracketed') assert(a.frame < index && b.frame > index)
+          else if (temporalProof.mode === 'enclosure') {
+            assert(expandedGeometry, 'Same-side established-track support is exclusive to the expanded near-enclosure branch')
+            assert((a.frame < index && b.frame < index) || (a.frame > index && b.frame > index))
+          }
           else {
             assert.equal(temporalProof.mode, 'birth')
+            assert.equal(expanded, false, 'Birth remains exclusive to the original smaller-fragment branch')
             assert(a.frame > index && b.frame > index)
             assert.equal(Math.min(...history.get(merge.fromTrackId)!), index)
             assert.equal(Math.min(...history.get(merge.toTrackId)!), index)
@@ -257,7 +281,7 @@ for (const expected of baseline.scenes) {
           assert(commonCells.length >= component.cells.length * .75, 'Both raw donors must support the same three quarters of candidate cells')
           temporalEvidence = { mode: temporalProof.mode, witnesses, commonCells }
         }
-        connectedEvidence.push({ cells: component.cells, ...check, backgroundNeighbors, measuredBoundaryCells, enclosed, partial,
+        connectedEvidence.push({ cells: component.cells, ...check, backgroundNeighbors, measuredBoundaryCells, enclosed, partial, expanded, expandedGeometry,
           previousBoundaryCoverageSatisfied, motion, motionContradiction, temporalEvidence, hostMeasuredCells: host.cells.length })
       }
       assert.equal(connectedEvidence.reduce((sum, component) => sum + component.cells.length, 0), merge.measuredCells.length)
@@ -285,10 +309,10 @@ for (const expected of baseline.scenes) {
     perFrame.push(record)
     if ((name === 'long-pan' && index === 128) || (name === 'cart-parallax' && index === 27)) protectedReviews.push({ scene: name, frame: index, changes: changed.size, newlyEligible, temporal,
       columns: derived.columns, rows: derived.rows, before, after: output.trackLabels.slice(), merged: output.merged.slice() })
-    if ((name === 'market-pan' && [67, 79, 82, 115].includes(index)) || changed.size > 0) {
+    if ((name === 'market-pan' && [49, 67, 79, 82, 115].includes(index)) || changed.size > 0) {
       const candidate = { scene: name, frame: index, changes: changed.size, newlyEligible, temporal, columns: derived.columns, rows: derived.rows,
         before, after: output.trackLabels.slice(), merged: output.merged.slice() }
-      if (name === 'market-pan') { if ([67, 79, 82, 115].includes(index)) reviewCandidates.push(candidate) }
+      if (name === 'market-pan') { if ([49, 67, 79, 82, 115].includes(index)) reviewCandidates.push(candidate) }
       else {
         const prior = reviewCandidates.findIndex(item => item.scene === name)
         if (prior < 0) reviewCandidates.push(candidate)
@@ -314,13 +338,24 @@ for (const expected of baseline.scenes) {
     assert.equal(head.newlyEligibleBoundaryRule, true)
     assert.deepEqual(head.connectedEvidence[0].neighbors, [{ id: -1, count: 5 }, { id: 0, count: 3 }, { id: 4, count: 6 }])
     assert.equal(head.connectedEvidence[0].measuredBoundaryCells, 9)
-    for (const [frame, cells, mode] of [[67, [695, 696, 735, 736, 775, 776, 777, 815, 816, 817, 857], 'bracketed'],
+    for (const [frame, cells, mode] of [[49, [582, 583, 584, 622, 623, 624, 663, 664, 703, 704, 741, 742, 743, 744, 781, 782, 783, 784, 822, 823, 824, 864], 'enclosure'],
+      [67, [695, 696, 735, 736, 775, 776, 777, 815, 816, 817, 857], 'bracketed'],
       [79, [388, 389, 390, 428, 429, 430, 431, 469], 'birth']] as const) {
       const matches = derived.frames[frame].merges.filter(merge => merge.cells.includes(cells[0]))
       assert.equal(matches.length, 1, `Missing concrete market${frame} temporal fragment repair`)
       assert.deepEqual(matches[0].cells, cells); assert.equal(matches[0].reason, 'temporal')
       assert.equal(matches[0].temporal?.length, 1); assert.equal(matches[0].temporal![0].mode, mode)
     }
+    assert.equal(groups.frames[49].labels[903], 0)
+    assert.equal(derived.frames[49].trackLabels[903], 0); assert.equal(derived.frames[49].merged[903], 0)
+    const enclosed49 = perFrame[49].merges.find(merge => merge.cells.includes(582))!
+    assert.equal(enclosed49.connectedEvidence.length, 1)
+    assert.equal(enclosed49.connectedEvidence[0].expandedGeometry, true)
+    assert.equal(enclosed49.connectedEvidence[0].ownerCells, 25); assert.equal(enclosed49.connectedEvidence[0].boundaryCells, 30)
+    assert.equal(enclosed49.connectedEvidence[0].ownerCardinalEdges, 24); assert.equal(enclosed49.connectedEvidence[0].cardinalEdges, 26)
+    assert.equal(enclosed49.connectedEvidence[0].backgroundCardinalEdges, 0)
+    assert.deepEqual(enclosed49.temporal![0].witnesses.map(item => item.frame), [52, 55])
+    assert.equal(enclosed49.temporal![0].commonCells.length, 18)
     const left = groups.frames[109].observations.find(group => group.id === 2)!
     assert.equal(left.cells.length, 8)
     const leftTrack = identities.frames[109].observations.find(item => item.groupId === 2)!.trackId
@@ -386,8 +421,16 @@ for (const expected of baseline.scenes) {
   const localAccepted = previousLocalMerges.scenes.find(scene => scene.scene === name)!
   assert.equal(previousLocalTransfers.length, localAccepted.cells)
   assert.equal(hash(JSON.stringify(previousLocalTransfers)), localAccepted.transfersSha256, 'All305local-stage transfers must survive unchanged before temporal additions')
-  const previousTransferComparison = { retained: previousLocalTransfers.length, added: changedCells - previousLocalTransfers.length, lost: 0, retargeted: 0,
-    transfersSha256: localAccepted.transfersSha256, original297TransfersSha256: accepted.transfersSha256 }
+  const previousTemporalTransfers = perFrame.flatMap(frame => frame.merges.filter(merge => !merge.connectedEvidence.some(item => item.expanded))
+    .flatMap(merge => merge.cells.map(cell => [frame.frame, cell, merge.fromGroupId, merge.toGroupId, merge.fromTrackId, merge.toTrackId])))
+    .sort((a, b) => a[0] - b[0] || a[1] - b[1])
+  const temporalAccepted = previousTemporalMerges.scenes.find(scene => scene.scene === name)!
+  assert.equal(previousTemporalTransfers.length, temporalAccepted.cells)
+  assert.equal(hash(JSON.stringify(previousTemporalTransfers)), temporalAccepted.transfersSha256,
+    'All340previous transfers must retain their exact source and target group/track before larger-enclosure additions')
+  const previousTransferComparison = { retained: previousTemporalTransfers.length, added: changedCells - previousTemporalTransfers.length, lost: 0, retargeted: 0,
+    transfersSha256: temporalAccepted.transfersSha256, original305TransfersSha256: localAccepted.transfersSha256,
+    original297TransfersSha256: accepted.transfersSha256 }
   scenes.push({ scene: name, width, height, frameCount: frames.length, pairCount: perFrame.length, sourceFingerprint: expected.sourceFingerprint,
     groupsSha256: expected.groupsSha256, identitiesSha256: identityHash, supportSha256: supportHash, milliseconds,
     options: derived.options, mergeCount, changedCells, perFrame, protectedStrip, protectedForearm, previousTransferComparison,
@@ -395,7 +438,8 @@ for (const expected of baseline.scenes) {
       approvedCompletedSupportAndIdentityHashes: true, deterministic: true, disabledNoop: true, exactRecordedChangeScope: true,
       independentMeasuredBoundaryEvidence: true, partialBoundaryAtLeastHalfObserved: true, partialHostOutvotesBackgroundTwoToOne: true,
       weakCoverageMotionVeto: true, allPreviousDerivedTransfersPreservedExactly: true,
-      temporalRawCoherentWitnessesOnly: true, temporalCommonCoverageAndBirthOrBracketing: true,
+      temporalRawCoherentWitnessesOnly: true, temporalCommonCoverageAndWitnessModes: true,
+      expandedNearEnclosureAndRawMotionEvidence: true,
       temporalRunAndObservedHostEvidence: true, noDominantOrUnknownChanges: true,
       noNewIdentities: true, noMergeChains: true, measuredAndInferredAttachmentScopesVerified: true } })
   console.log(`${name}: ${mergeCount} component merges; ${changedCells} derived cells; ${milliseconds.toFixed(1)}ms; all upstream bytes unchanged`)
@@ -431,9 +475,9 @@ for (const [row, item] of reviews.entries()) for (const [panel, title] of ['Sour
 }
 for (const entry of codeHashes) assert.equal(hash(await readFile(join(root, entry.file))), entry.sha256)
 await writePreview(join(directory, 'vector-fragment-review.png'), sheetWidth, sheetHeight, image.data.slice())
-await writeFile(join(directory, 'vector-fragment-scenes.json'), JSON.stringify({ schema: 'cadence-vector-fragment-scenes', schemaVersion: 5,
+await writeFile(join(directory, 'vector-fragment-scenes.json'), JSON.stringify({ schema: 'cadence-vector-fragment-scenes', schemaVersion: 6,
   completedAt: new Date().toISOString(), elapsedMilliseconds: performance.now() - started, codeHashes, baselineSha256: hash(baselineBytes),
-  rejectedTrial, previousAccepted, previousLocalMerges, rejectedObservedBoundaryTrial,
-  meaning: 'Derived component-local display membership, not a modification of measured vectors, original groups, completed support or tracked identities. Every transfer has independent original-neighbor and temporal-run evidence recorded. Original dominant-group0 and unknown labels never change; this does not prove semantic background preservation because erroneous motion groups can already contain background pixels. Partial candidates require at least half their boundary to be observed and twice as many measured host neighbors as dominant-group0 neighbors. Unknowns abstain from owner votes, but mostly missing boundaries still refuse. NewlyEligibleBoundaryRule flags decisions that failed the previous host-only50percent boundary gate. Weak-coverage and new temporal candidates must not contradict strong dominant-compatible child motion. Temporal additions retain the local geometry guards, extend only components larger than5and no larger than20cells, and require two original coherent host footprints covering the same75percent of current cells after camera alignment. Witnesses bracket the current frame; only simultaneously first-observed host/child tracks may use two future donors. Donors cannot cross missing camera evidence or contain a third foreground track, and never use completed or derived labels. The previous305local assignments are independently fingerprinted and retained exactly, including target group and track IDs; the earlier297receipt remains checked too. Rejected long-pan128 and cart27 ownership contradictions are rechecked from identical observed source pixels. Market67lower11cells and79head8cells verify the new temporal paths;82and115preserve prior screenshot repairs, and109retains the independent left actor. These geometric and temporal checks do not establish semantic ownership of small independently animated objects without labeled footage; visual review is required before promoting output.',
+  rejectedTrial, previousAccepted, previousLocalMerges, previousTemporalMerges, rejectedObservedBoundaryTrial,
+  meaning: 'Derived component-local display membership, not a modification of measured vectors, original groups, completed support or tracked identities. Every transfer has independent original-neighbor and temporal-run evidence recorded. Original dominant-group0 and unknown labels never change; this does not prove semantic background preservation because erroneous motion groups can already contain background pixels. Partial candidates require at least half their boundary to be observed and twice as many measured host neighbors as dominant-group0 neighbors. Unknowns abstain from owner votes, but mostly missing boundaries still refuse. NewlyEligibleBoundaryRule flags decisions that failed the previous host-only50percent boundary gate. Weak-coverage and temporal candidates must not contradict strong dominant-compatible child motion. Original temporal additions retain local geometry guards for components larger than5and no larger than20cells; donors bracket the current frame, except simultaneously first-observed host/child tracks may use two future donors. Expanded components larger than20and no larger than40cells require a host at least twice their size, all-coherent raw child cells, at least80percent measured host boundary, all4cardinal sides, at least90percent host cardinal contacts, no cardinal dominant contacts, and child-host motion within the group tolerance. Expanded candidates additionally require the same raw temporal evidence; if bracketing is unavailable, enclosure mode may use two chronological donors on the same side. Every temporal path requires two original coherent host footprints covering the same75percent of current cells after camera alignment. Donors cannot cross missing camera evidence or contain a third foreground track, and never use completed or derived labels. All340previous assignments are independently fingerprinted and retained exactly, including target group and track IDs; earlier305and297receipts remain checked too. Rejected long-pan128 and cart27 ownership contradictions are rechecked from identical observed source pixels. Market49checks the22cell near-enclosure extension with untouched adjacent dominant cell903;67lower11cells and79head8cells preserve the previous temporal paths;82and115preserve prior screenshot repairs, and109retains the independent left actor. These geometric and temporal checks do not establish semantic ownership of small independently animated objects without labeled footage; visual review is required before promoting output.',
   review: { file: 'vector-fragment-review.png', rows: reviews.map(({ scene, frame, changes, newlyEligible, temporal }) => ({ scene, frame, changes, newlyEligible, temporal })) }, scenes,
 }, null, 2) + '\n')

@@ -106,6 +106,36 @@ function audit(sequence: RegionalSupportSequence, result: Result) {
       boundedVelocityRadius: true, observationsConserveLabels: true } }
 }
 
+function compareRefinement(baseline: Result, refined: Result) {
+  let additionalModes = 0, splitParentGroups = 0, cellsLeavingLargestChild = 0
+  const perFrame = []
+  for (const [index, old] of baseline.frames.entries()) {
+    const current = refined.frames[index], parents = new Map<number, Map<number, number>>()
+    assert.deepEqual(current.confidence, old.confidence, 'Refinement cannot change measurement confidence')
+    for (const [cell, parent] of old.labels.entries()) {
+      assert.equal(current.labels[cell] >= 0, parent >= 0, 'Refinement cannot add or remove assigned measurements')
+      if (parent < 0) continue
+      if (!parents.has(parent)) parents.set(parent, new Map())
+      const children = parents.get(parent)!, label = current.labels[cell]
+      children.set(label, (children.get(label) ?? 0) + 1)
+    }
+    for (const observation of current.observations) assert.equal(
+      new Set(observation.cells.map(cell => old.labels[cell])).size, 1, 'Subtle refinement cannot merge separate baseline modes')
+    let detached = 0, split = 0
+    for (const children of parents.values()) {
+      if (children.size > 1) split++
+      detached += [...children.values()].reduce((sum, count) => sum + count, 0) - Math.max(...children.values())
+    }
+    const added = current.observations.length - old.observations.length
+    assert(added >= 0)
+    additionalModes += added; splitParentGroups += split; cellsLeavingLargestChild += detached
+    perFrame.push({ frame: current.frame, baselineModes: old.observations.length, refinedModes: current.observations.length,
+      additionalModes: added, splitParentGroups: split, cellsLeavingLargestChild: detached })
+  }
+  return { additionalModes, splitParentGroups, cellsLeavingLargestChild, perFrame,
+    meaning: 'Counts compare partitions, not numeric IDs. cellsLeavingLargestChild counts candidates outside each baseline mode largest refined subgroup; this is not a semantic accuracy metric.' }
+}
+
 // A future mismatch, rapid reversal, short observation, or mixed cell cannot erase a current arrow.
 const velocities = [6, -6, 6, -6, 0], control: RegionalSupportSequence = {
   width: 32, height: 8, frameCount: velocities.length + 1,
@@ -162,7 +192,7 @@ for (const name of names) {
     frames.push(frame); sources.push({ file: basename(path), sha256: snapshot.sha256, analysisSha256: hash(frame.data) })
     if (index === 0 || (index + 1) % 40 === 0) console.log(`${name}: decode ${index + 1}/${paths.length}`)
   }
-  const times = { decode: performance.now() - sceneStarted, candidateEstimation: 0, grouping: 0, repeatGrouping: 0 }
+  const times = { decode: performance.now() - sceneStarted, candidateEstimation: 0, grouping: 0, repeatGrouping: 0, baselineGrouping: 0 }
   const { width, height } = frames[0]
   assert(frames.every(frame => frame.width === width && frame.height === height))
   const input: RegionalSupportSequence = { width, height, frameCount: frames.length, pairs: [] }
@@ -176,12 +206,16 @@ for (const name of names) {
   for (const [index, frame] of frames.entries()) assert.equal(hash(frame.data), sources[index].analysisSha256, 'Estimator cannot mutate shared analysis pixels')
   const inputSha256 = hash(JSON.stringify(input))
   tick = performance.now()
-  const result = groupFrameVectors(input, { tolerance })
+  const result = groupFrameVectors(input, { tolerance, splitSubtleMotion: true })
   times.grouping = performance.now() - tick
   const checks = audit(input, result), resultSha256 = resultHash(result)
   tick = performance.now()
   assert.equal(resultHash(groupFrameVectors(input, { tolerance })), resultSha256, 'Frame-local grouping must be deterministic')
   times.repeatGrouping = performance.now() - tick
+  tick = performance.now()
+  const baseline = groupFrameVectors(input, { tolerance, splitSubtleMotion: false })
+  times.baselineGrouping = performance.now() - tick
+  const baselineChecks = audit(input, baseline), refinement = compareRefinement(baseline, result)
   assert.equal(hash(JSON.stringify(input)), inputSha256, 'Grouping cannot mutate raw grids')
   const sourceFingerprint = hash(JSON.stringify(sources))
   const previous = old?.scenes.find(scene => scene.scene === name && scene.sourceFingerprint === sourceFingerprint)
@@ -190,18 +224,19 @@ for (const name of names) {
     sources, sourceFingerprint, inputSha256, resultSha256, timingMilliseconds: times,
     elapsedMilliseconds: performance.now() - sceneStarted, ...checks,
     checks: { ...checks.checks, deterministicResults: true, unchangedRawGrids: true, unchangedAnalysisPixels: true, sourceHashesMatch: true },
+    baseline: { resultSha256: resultHash(baseline), splitSubtleMotion: false, ...baselineChecks }, refinement,
     previousHistoryGrouping: previous ? { reportSha256: old!.sha256, resultSha256: previous.candidates.resultSha256,
       supported: previous.candidates.supported, assigned: previous.candidates.assigned,
       candidateAssignmentFraction: previous.candidates.candidateAssignmentFraction,
       recoveredCandidateAssignments: checks.assigned - previous.candidates.assigned } : null }
   scenes.push(summary)
-  console.log(`${name}: ${checks.assigned}/${checks.supported} candidates assigned; modes per frame ${checks.perFrameModeCounts.minimum}/${checks.perFrameModeCounts.median}/${checks.perFrameModeCounts.maximum} min/median/max; ${(summary.elapsedMilliseconds / 1000).toFixed(2)}s`)
+  console.log(`${name}: ${checks.assigned}/${checks.supported} candidates assigned; modes per frame ${checks.perFrameModeCounts.minimum}/${checks.perFrameModeCounts.median}/${checks.perFrameModeCounts.maximum} min/median/max (baseline ${baselineChecks.perFrameModeCounts.minimum}/${baselineChecks.perFrameModeCounts.median}/${baselineChecks.perFrameModeCounts.maximum}); ${refinement.cellsLeavingLargestChild} candidates split from dominant siblings; ${(summary.elapsedMilliseconds / 1000).toFixed(2)}s`)
 }
 for (const entry of codeHashes) assert.equal(hash(await readFile(join(root, entry.file))), entry.sha256, `Code changed during audit: ${entry.file}`)
-const report = { schema: 'cadence-vector-frame-scenes', schemaVersion: 1, status: 'complete',
+const report = { schema: 'cadence-vector-frame-scenes', schemaVersion: 2, status: 'complete',
   completedAt: new Date().toISOString(), elapsedMilliseconds: performance.now() - started,
   analysisWidth, cellSize, sourceFps: reference.fps, referenceSha256: hash(referenceBytes), codeHashes,
-  settings: { flowWindow: 25, levels: 4, roundTrip: 1.5, textureFraction: .005, groupingTolerance: tolerance, workers: 1 },
+  settings: { flowWindow: 25, levels: 4, roundTrip: 1.5, textureFraction: .005, groupingTolerance: tolerance, splitSubtleMotion: true, workers: 1 },
   meaning: 'Per-frame motion candidates only, NOT artwork layers, stable identities, ownership, or segmentation accuracy. Every existing candidate is grouped regardless of confidence or motion at other times; unsupported cells remain unknown. No hole filling, extraction, or interpolation. Mode counts are per-frame distributions, never a count of scene layers. Source pixels are decoded/resized 8-bit analysis inputs, not exact browser float-resize parity.',
   confidenceCodes: { 0: 'missing measurement', 1: 'mixed candidate', 2: 'coherent candidate' },
   controls: { rapidReversalPreserved: true, disconnectedEqualVelocitiesGrouped: true,

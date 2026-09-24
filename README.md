@@ -1163,6 +1163,10 @@ inference, not proof of foreground/background ownership or recovered artwork.
   label must be more than one cell farther away than the owner's raw support,
   using eight-neighbor distance. Measured cells cannot be crossed or relabeled.
   All four edges propose against the same frozen map; conflicts remain unknown.
+- Winding border-connected pockets can lack a straight ray. They may fill as a
+  whole when the entire **original** boundary has one owner, they touch an edge
+  qualified for that owner, and every cell passes the original-support reach and
+  competitor-clearance checks. This does not close over earlier inferred cells.
 
 The edge majority rule is deliberately conservative: more than 10% competing
 anchor votes disable that whole edge, even far from the competitor. Deep voids,

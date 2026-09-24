@@ -65,6 +65,22 @@ test('a diagonal escape to the frame edge is not an enclosed hole', () => {
   assert.equal(frame.counts.holes, 0); assert.equal(frame.counts.unknown, 3)
 })
 
+test('a winding single-owner edge pocket fills from its original boundary, not inferred enclosures', () => {
+  for (const fillHoles of [false, true]) {
+    const frame = check(groups(['.AAAA', 'A.AAA', 'AA.AA', 'AAAAA', 'AAAAA']), { fillHoles })
+    assert.equal(frame.counts.holes, 0)
+    assert.equal(frame.counts.border, 3)
+    assert.equal(frame.counts.unknown, 0)
+    assert.equal(frame.provenance[12], 3, 'No straight edge ray reaches the deep pocket cell')
+  }
+})
+
+test('a winding edge pocket with a rival boundary cannot inherit one owner', () => {
+  const frame = check(groups(['.AAAA', 'A.AAA', 'AA.AA', 'AAABA', 'AAAAA']))
+  assert.equal(frame.labels[12], -1)
+  assert.equal(frame.provenance[12], 0)
+})
+
 test('all four edges extend a broadly supported layer without changing measurements', () => {
   const frame = check(groups(['...AAA...', '...AAA...', 'AAAAAAAAA', 'AAAAAAAAA', 'AAAAAAAAA', '...AAA...', '...AAA...']))
   assert.equal(frame.counts.border, 24); assert.equal(frame.counts.unknown, 0)
@@ -106,7 +122,7 @@ test('at least half of edge lines need a measured anchor and three need coherent
   const make = (lines: number) => groups(Array.from({ length: 8 }, (_, y) => y < lines ? '..AAAAAA' : '........'))
   assert.equal(check(make(3), { edgeReach: 2 }).counts.border, 0)
   assert.equal(check(make(4), { edgeReach: 2 }).labels[0], 0)
-  const weak = groups(Array(8).fill('..AAAAAA'), Array.from({ length: 8 }, (_, y) => y * 8 + 2))
+  const weak = groups(Array(8).fill('..AAAAAA'), Array.from({ length: 64 }, (_, index) => index).filter(index => index % 8 >= 2))
   assert.equal(check(weak).counts.border, 0)
   weak.frames[0].confidence[2] = 2; weak.frames[0].confidence[10] = 2
   assert.equal(check(weak).counts.border, 0)

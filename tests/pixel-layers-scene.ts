@@ -4,9 +4,9 @@ import { discoverFrames, encodeVideo, readFrame, writeRgba } from '../src/io.ts'
 import { drawingInk, ARRIVE, LEAVE } from '../src/pixel-drawings.ts'
 import { pixelFrame, type PixelFrame } from '../src/pixel-frame.ts'
 import { annotateScenery, buildLayerPlate, measureCameraPath, measureDrawingEvidence, sceneSilhouettes, unpackMask, type PixelFrameSource } from '../src/pixel-layers.ts'
-import { renderPlate } from '../src/pixel-plate.ts'
 import { frameLayerLabels, layerFrames } from '../src/pixel-frames.ts'
-import { refineSilhouettes } from '../src/pixel-refine.ts'
+import { refineRigidScene, refineSilhouettes } from '../src/pixel-refine.ts'
+import { buildRigidPlate, matteRigidLayer, measureRigidCover, renderCover, renderScene, rigidPaths, type RigidLayer } from '../src/pixel-rigid.ts'
 import { matteLayer } from '../src/pixel-matte.ts'
 import { writePreview } from '../src/io.ts'
 
@@ -34,28 +34,45 @@ let started = clock()
 const camera = await measureCameraPath(source, { progress: log('camera') })
 const timing: Record<string, number> = { camera: clock() - started }
 started = clock()
-const evidence = await annotateScenery(source, await measureDrawingEvidence(source, camera, { progress: log('changes') }), { progress: log('scenery') })
+// Layers that slide with their own motion over the camera's plate, such as a parallax forest.
+let rigid: RigidLayer[] = []
+for (const path of rigidPaths(camera)) rigid.push(await measureRigidCover(source, camera, path, { progress: log('sliding layer') }))
+timing.rigid = clock() - started; started = clock()
+const evidence = await annotateScenery(source, await measureDrawingEvidence(source, camera, { progress: log('changes'), rigid }), { progress: log('scenery') })
 timing.changes = clock() - started; started = clock()
 const raw = await sceneSilhouettes(evidence, { progress: log('silhouettes') })
 timing.silhouettes = clock() - started; started = clock()
-const draft = await buildLayerPlate(source, camera, raw, { progress: log('plate'), evidence })
+const { width, height } = source, size = width * height
+const drawn = (from: typeof raw) => (frame: number) => unpackMask(from.frames[frame].packed, size)
+const covers = (frame: number) => rigid.map(layer => renderCover(layer, frame, true))
+const draft = await buildLayerPlate(source, camera, raw, { progress: log('plate'), evidence, covers })
+for (const layer of rigid) layer.plate = await buildRigidPlate(source, layer, drawn(raw))
 timing.plate = clock() - started; started = clock()
-const refined = await refineSilhouettes(source, camera, raw, draft, { progress: log('carve') })
-const silhouettes = refined
-const plate = await buildLayerPlate(source, camera, refined, { progress: log('plate again'), evidence })
+let silhouettes = await refineSilhouettes(source, camera, raw, draft, { progress: log('carve'), layers: rigid })
+if (rigid.length) {
+  const second = await refineRigidScene(source, camera, silhouettes, rigid, { evidence, progress: log('sliding layers again') })
+  rigid = second.layers; silhouettes = { ...second.silhouettes, carved: silhouettes.carved.map((n, i) => n + (second.silhouettes.carved?.[i] ?? 0)) }
+}
+const plate = await buildLayerPlate(source, camera, silhouettes, { progress: log('plate again'), evidence, covers })
+for (const layer of rigid) {
+  layer.plate = await buildRigidPlate(source, layer, drawn(silhouettes))
+  layer.matte = await matteRigidLayer(source, camera, plate, layer, { exclude: drawn(silhouettes) })
+}
+const refined = silhouettes
+const scene = (frame: number) => renderScene(plate, camera, rigid, frame)
 timing.refine = clock() - started
 
 started = clock()
 const layers = layerFrames(evidence, silhouettes)
 timing.layers = clock() - started
-const { width, height } = source, size = width * height, half = { width: width / 2, height: height / 2 }
+const half = { width: width / 2, height: height / 2 }
 // One sheet per layer: every held drawing cut from its first frame, over a checkerboard.
 for (const layer of layers.layers) {
   const cell = { width: 200, height: 260 }, columns = Math.min(8, layer.drawings.length), rows = Math.ceil(layer.drawings.length / columns)
   const sheet = new Uint8Array(columns * cell.width * rows * cell.height * 3).fill(24), sheetWidth = columns * cell.width
   for (const [i, drawing] of layer.drawings.entries()) {
     const pixels = await source.frame(drawing.first), map = frameLayerLabels(silhouettes, layers, drawing.first), offset = { x: -Math.round(camera.positions[drawing.first].dx) - evidence.atlas.x, y: -Math.round(camera.positions[drawing.first].dy) - evidence.atlas.y }
-    const own = Uint8Array.from(map, l => l === layer.id + 1 ? 1 : 0), cut = matteLayer(pixels, own, renderPlate(plate, camera, drawing.first))
+    const own = Uint8Array.from(map, l => l === layer.id + 1 ? 1 : 0), cut = matteLayer(pixels, own, scene(drawing.first))
     const [bx, by, bw, bh] = drawing.box, fx = bx - offset.x, fy = by - offset.y, scale = Math.min(1, (cell.width - 8) / bw, (cell.height - 20) / bh)
     const cx = (i % columns) * cell.width + 4, cy = Math.floor(i / columns) * cell.height + 16
     for (let y = 0; y < Math.floor(bh * scale); y++) for (let x = 0; x < Math.floor(bw * scale); x++) {
@@ -78,7 +95,9 @@ const put = (canvas: Uint8Array, px: number, py: number, x: number, y: number, b
 const checker = (x: number, y: number) => ((x >> 4) + (y >> 4)) % 2 ? 90 : 60
 for (let frame = 0; frame < source.count; frame++) {
   const pixels = await source.frame(frame), mask = unpackMask(silhouettes.frames[frame].packed, size), ink = drawingInk(evidence, frame)
-  const rendered = renderPlate(plate, camera, frame), cut = matteLayer(pixels, mask, rendered)
+  const rendered = scene(frame), cut = matteLayer(pixels, mask, rendered)
+  const cover = new Uint8Array(size)
+  for (const layer of rigid) { const own = renderCover(layer, frame); for (let p = 0; p < size; p++) cover[p] |= own[p] }
   const residual = new Float32Array(size)
   let outside = 0, over12 = 0, over20 = 0, unknown = 0
   const values: number[] = []
@@ -105,8 +124,8 @@ for (let frame = 0; frame < source.count; frame++) {
     put(canvas, half.width, 0, x, y, edge ? [0, 220, 255] : inkColor ?? [v[0] * .4, v[1] * .4, v[2] * .4])
     const a = cut.alpha[p], c = checker(x, y)
     put(canvas, 0, half.height, x, y, [a * cut.color[q] + (1 - a) * c, a * cut.color[q + 1] + (1 - a) * c, a * cut.color[q + 2] + (1 - a) * c])
-    const r = residual[p]
-    put(canvas, half.width, half.height, x, y, !rendered.known[p] ? [checker(x, y) + 40, 40, checker(x, y) + 40]
+    const r = residual[p], rim = cover[p] && (!cover[p - 2] || !cover[p + 2] || !cover[p - width * 2] || !cover[p + width * 2])
+    put(canvas, half.width, half.height, x, y, rim ? [120, 230, 60] : !rendered.known[p] ? [checker(x, y) + 40, 40, checker(x, y) + 40]
       : mask[p] ? [rendered.data[q] * .5, rendered.data[q + 1] * .5, rendered.data[q + 2] * .5]
         : r > 20 ? [40, 40, 255] : r > 12 ? [40, 160, 255] : [rendered.data[q], rendered.data[q + 1], rendered.data[q + 2]])
   }
@@ -118,12 +137,28 @@ for (let a = 0; a < plate.count.length; a++) {
   plateRgba[a * 4 + 3] = plate.count[a] ? 65535 : 0
 }
 await writeRgba(`${out}/pixel-plate-${shot}.png`, plate.atlas.width, plate.atlas.height, plateRgba)
+// Each sliding layer as straight-alpha RGBA on its own atlas: its plate where it covers, its matte on the rim.
+for (const [k, layer] of rigid.entries()) {
+  const { atlas, cover, matte } = layer, rgba = new Uint16Array(cover.length * 4)
+  for (let a = 0; a < cover.length; a++) {
+    const slot = matte ? matte.slot[a] : -1, alpha = slot >= 0 && matte!.alpha[slot] >= 0 ? matte!.alpha[slot] : cover[a] && layer.plate!.count[a] ? 1 : 0
+    if (alpha <= 0) continue
+    for (let c = 0; c < 3; c++) {
+      const straight = slot >= 0 && matte!.alpha[slot] >= 0 ? matte!.color[slot * 3 + c] / alpha : layer.plate!.data[a * 3 + c]
+      rgba[a * 4 + c] = Math.round(Math.min(255, Math.max(0, straight)) * 257)
+    }
+    rgba[a * 4 + 3] = Math.round(alpha * 65535)
+  }
+  await writeRgba(`${out}/pixel-sliding-${shot}-layer-${k}.png`, atlas.width, atlas.height, rgba)
+}
 await encodeVideo(`${out}/pixel-layers-${shot}.mp4`, video, width, height, { numerator: 24000, denominator: 1001 }, video.length)
 const known = plate.count.reduce((sum, n) => sum + Number(n > 0), 0)
 await writeFile(`${out}/pixel-layers-${shot}.json`, JSON.stringify({
   shot, frames: source.count, timingMs: timing,
   camera: camera.fits.map((fit, pair) => ({ pair, dx: fit.dx, dy: fit.dy, residual: fit.residual, coarse: camera.coarse[pair] })),
   pairs: evidence.summaries, plate: { atlas: plate.atlas, knownFraction: known / plate.count.length }, perFrame: frames,
+  sliding: rigid.map(layer => ({ atlas: layer.atlas, measured: layer.measured, baselines: layer.baselines, total: layer.path.positions[layer.path.positions.length - 1],
+    cover: layer.cover.reduce((s, v) => s + v, 0), undecided: layer.decided.reduce((s, v) => s + 1 - v, 0), matteSolved: layer.matte?.solved ?? 0, rim: layer.matte?.alpha.length ?? 0 })),
   layers: layers.layers.map(layer => ({ id: layer.id, drawings: layer.drawings })), shown: layers.frames,
 }, null, 1))
 console.log('timing', timing, 'plate known', (known / plate.count.length).toFixed(4))

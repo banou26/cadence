@@ -1413,11 +1413,17 @@ Verification (2026-09-25 local):
   of the six-scene suite. It reuses `diagnostics/vector-fragment-scenes.json`
   and `diagnostics/vector-fragment-review.png`. Source, original/refined group,
   completed-support and identity hashes remain unchanged. The guarded pass
-  makes 107 merges covering 297 originally measured cells: street-busy 53,
-  market-pan 166, cart-parallax 13, long-pan 45, s1-day-pan 12, s1-day-busy 8.
+  makes 112 merges covering 309 originally measured cells: street-busy 55,
+  market-pan 170, cart-parallax 19, long-pan 45, s1-day-pan 12, s1-day-busy 8.
   No inferred attachments change on this footage; unit tests cover that branch.
+  Comparing every assignment with the preceding 297-cell result finds 12 added
+  cells, zero removed and zero retargeted: market 82's four head cells, street
+  87 cells 877/878, cart 27 cells 743/744/783/784, cart 69 cell 573 and cart 78
+  cell 194. This is checked for this run, not a general additivity guarantee.
 - Market pairs 76/79/82/85 merge 12/10/12/16 embedded cells into the left group;
-  pair 115 merges the lone character's cell 589 into its enclosing host.
+  pair 82 also merges the four head cells above, and pair 115 merges the lone
+  character's cell 589 into its enclosing host. The larger head patch at pair
+  79 remains separate rather than silently relaxing the five-cell partial cap.
   The independent eight-cell left actor at pair 109 and spatially separated
   groups at 94/103 remain unchanged. These coordinates are test controls, not
   production inputs.
@@ -1430,12 +1436,15 @@ Verification (2026-09-25 local):
   memberships protected. The report preserves the rejected trial hash, counts
   and per-cell photometric evidence instead of treating raw group-zero
   preservation as proof of semantic background ownership.
-- All 405 Cadence tests and typecheck pass, including enclosure, duration,
+- All 408 Cadence tests and typecheck pass, including enclosure, duration,
   competing-owner, attachment, edge-entry and contested-parallax controls.
   Six-scene invariants and selected visual controls do not establish universal
   semantic ownership or pixel-perfect silhouettes.
-- Editor validation passes 220 tests, typecheck, lint, build and the full
-  dedicated desktop/mobile browser smoke. Source pairs 85/115 merge 16/1 cells;
+- Editor validation passes 221 tests, typecheck, lint, build and the full
+  dedicated desktop/mobile browser smoke. Source pairs 82/85/115 merge 15/16/1 cells;
+  pair 82 includes the four exact head cells plus eleven left-group cells in
+  the separately encoded browser clip. The head adopts its purple host, with
+  an exact cropped comparison in `diagnostics/vector-fragment-head-comparison.png`;
   independent/held controls 109/101 merge zero. Each compares 518,400 completed
   display pixels with original measurements, source bytes, coverage, opacity
   and all unlisted memberships preserved. The report is
@@ -1444,9 +1453,9 @@ Verification (2026-09-25 local):
 - The refreshed `diagnostics/vector-market-review.mp4` has 293 frames at
   1920x1080/60fps, source/vectors above and derived completed support/provenance
   below. Decoded SHA-256:
-  `0b4f9224a8176fe978eb8b12950ede753233bffb5bbd647de9ca60ef0a978a01`.
+  `921451e5d887ef63ad09201b95af0b472749711b724bf6bca8ad9527213d4731`.
   `diagnostics/vector-fragment-video-sheet.png` contains decoded lower-left
-  panels at output frames 213/236/273/288. Visual checks confirm the requested
+  panels at output frames 206/213/273/288. Visual checks confirm the requested
   parent colors and the protected independent group. The six-scene review also
   checks the rejected long-pan 128 case remains unchanged and the largest
   remaining long-pan 112 merge lies inside its trunk. This is a source-clock

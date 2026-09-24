@@ -45,6 +45,7 @@ function validate(groups: FrameVectorGroups, support: FrameVectorSupport, identi
   if (![width, height, frameCount, cellSize].every(Number.isSafeInteger) || Math.min(width, height, cellSize) < 1 || frameCount < 2) {
     throw new RangeError('Invalid fragment geometry')
   }
+  if (!Number.isFinite(groups.options?.tolerance) || groups.options.tolerance <= 0) throw new RangeError('Invalid fragment motion tolerance')
   const columns = Math.ceil(width / cellSize), rows = Math.ceil(height / cellSize), count = columns * rows
   if (support.columns !== columns || support.rows !== rows) throw new RangeError('Invalid completed fragment grid')
   for (const input of [groups, support, identities]) {
@@ -59,7 +60,8 @@ function validate(groups: FrameVectorGroups, support: FrameVectorSupport, identi
       || completed.provenance.length !== count) throw new RangeError('Incomplete fragment maps')
     const known = new Map<number, number>(), seen = new Uint8Array(count), mapping = new Map<number, number>(), assigned = new Set<number>()
     for (const group of frame.observations) {
-      if (!Number.isSafeInteger(group.id) || group.id < 0 || known.has(group.id) || !group.cells.length) throw new RangeError('Invalid fragment group')
+      if (!Number.isSafeInteger(group.id) || group.id < 0 || known.has(group.id) || !group.cells.length
+        || !Number.isFinite(group.dx) || !Number.isFinite(group.dy)) throw new RangeError('Invalid fragment group')
       known.set(group.id, group.cells.length)
       for (const cell of group.cells) {
         if (!Number.isSafeInteger(cell) || cell < 0 || cell >= count || seen[cell] || frame.labels[cell] !== group.id) throw new RangeError('Invalid fragment group partition')
@@ -145,6 +147,16 @@ export function mergeFrameVectorFragments(groups: FrameVectorGroups, support: Fr
       const partial = component.cells.length <= resolved.maxCells && count + background >= boundary.size * .5
         && count >= background * 2 && [1, 2, 4, 8].filter(side => sides & side).length >= 2
       if (!fully && !partial) continue
+      if (count < boundary.size * .5) {
+        const dominant = frame.observations.find(group => group.id === 0)
+        const child = frame.observations.find(group => group.id === component.id)!
+        const parent = frame.observations.find(group => group.id === owner)!
+        // Missing boundary evidence cannot justify pulling a background-moving
+        // fragment into a distinctly moving neighbor (e.g. another actor).
+        if (dominant && Math.hypot(parent.dx - dominant.dx, parent.dy - dominant.dy) > groups.options.tolerance
+          && Math.hypot(child.dx - dominant.dx, child.dy - dominant.dy) * 2
+            < Math.hypot(child.dx - parent.dx, child.dy - parent.dy)) continue
+      }
       const proposal = { id: component.id, owner, cells: component.cells, reason: fully ? 'enclosed' as const : 'partial' as const, runLength }
       for (const cell of component.cells) proposals.set(cell, proposal)
       sourceGroups.add(component.id)

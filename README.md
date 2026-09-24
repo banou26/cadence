@@ -1377,6 +1377,13 @@ This is inferred layer membership, not a claim that the measured vectors agree.
   neighbors and contact on at least two cardinal sides. A mostly unmeasured
   boundary, diagonal-only/one-sided contact or a bare foreground majority at a
   parallax boundary is insufficient.
+- When the host itself covers less than half the boundary, the additional
+  unknown-neighbor allowance also needs motion consistency. Refuse if the host
+  differs from dominant motion by more than the grouping tolerance while the
+  fragment is more than twice as close to dominant motion as to its proposed
+  host. This protects a stationary occluding actor beside a moving actor.
+  Strong original partial/enclosed decisions retain their prior rules; motion
+  disagreement alone is not a universal veto on an internal drawing change.
 - Strongly enclosed candidates may reach four times that size limit, default
   20. They need no other measured boundary owner, host contact on all four
   cardinal sides, at least 75% of unique boundary cells and 90% of cardinal
@@ -1404,8 +1411,16 @@ The first guarded version still missed the four-cell head patch at market pair
 boundary: six host cells, three dominant cells and five unknown cells failed
 that check (6/14), despite satisfying the 2:1 measured-owner margin. The updated
 partial rule requires measured coverage (9/14), then applies the unchanged 2:1
-owner margin. It does not use filled-in neighbors as evidence. The eight-cell
+owner margin and the motion-consistency guard. It does not use filled-in
+neighbors as evidence. The eight-cell
 head patch at pair 79 is above the partial size cap and remains unresolved.
+
+The unguarded unknown-neighbor trial (309 cells) is rejected, not the current
+acceptance baseline. It merged four cells at cart-parallax pair 27 from the
+stationary right actor's forearm into the moving woman's layer. All four source
+patches favored stationary motion (0.27-0.57 mean absolute 8-bit codes) over the
+proposed host (10.49-14.88). The weak-coverage motion check explicitly protects
+this case; a larger surrounding region alone cannot override that contradiction.
 
 Verification (2026-09-25 local):
 

@@ -161,7 +161,11 @@ test('a small partial fragment with a clear host majority may retain a quarter d
 })
 
 test('a four-cell head cap can merge with six host, three dominant and five unknown boundary cells', () => {
-  const result = check(fixture([headFragment(), grid(13, 13)])), merge = result.frames[0].merges[0]
+  const input = fixture([headFragment(), grid(13, 13)])
+  for (const [id, dx, dy] of [[0, -1.464976, -.000918], [1, -1.567703, .080572], [2, -1.109880, .650382]]) {
+    Object.assign(input.groups.frames[0].observations.find(group => group.id === id)!, { dx, dy })
+  }
+  const result = check(input), merge = result.frames[0].merges[0]
   assert.equal(result.frames[0].merges.length, 1)
   assert.equal(merge.reason, 'partial'); assert.equal(merge.toGroupId, 1)
   assert.deepEqual(merge.measuredCells, [57, 58, 69, 70])
@@ -181,6 +185,32 @@ test('abstaining unknown neighbors never relax the two-to-one host margin over d
   const raw = headFragment(); raw[5][3] = 0
   assert.equal(check(fixture([raw, grid(13, 13)])).frames[0].merges.length, 0,
     'Six host and four dominant neighbors are measured but remain an ambiguous boundary')
+})
+
+test('weak partial support cannot absorb a stationary occluder into clearly different host motion', () => {
+  const raw = paint(grid(13, 13), 2, 5, 5, 2, 2)
+  for (const [x, y] of [[4, 4], [5, 4], [6, 4], [7, 4], [4, 7], [7, 7]]) raw[y][x] = -1
+  raw[5][7] = 0; raw[6][7] = 0
+  const input = fixture([raw, grid(13, 13)])
+  for (const [id, dx, dy] of [[0, .023973, -.005184], [1, .127956, 1.385148], [2, .005730, -.012650]]) {
+    Object.assign(input.groups.frames[0].observations.find(group => group.id === id)!, { dx, dy })
+  }
+  assert.equal(check(input).frames[0].merges.length, 0,
+    'Four host, two dominant and six unknown neighbors cannot override the independent stationary motion')
+})
+
+test('motion safeguards on newly admitted weak support do not alter established strong partial or enclosed merges', () => {
+  for (const partial of [false, true]) {
+    const raw = paint(grid(), 2, 5, 5)
+    if (partial) { raw[4][6] = 0; raw[6][6] = 0 }
+    const input = fixture([raw, grid()])
+    for (const group of input.groups.frames[0].observations) {
+      group.dx = 0; group.dy = group.id === 1 ? 1.4 : 0
+    }
+    const merge = check(input).frames[0].merges[0]
+    assert.equal(merge.reason, partial ? 'partial' : 'enclosed')
+    assert.deepEqual(merge.cells, [60])
+  }
 })
 
 test('partial fragments above maxCells are not hidden by the larger strict-enclosure cap', () => {
@@ -332,4 +362,12 @@ test('invalid options and incompatible payload geometry or identity mappings are
   assert.throws(() => check(missing))
   const duplicated = fixture([grid(), grid()]); duplicated.identities.frames[0].observations[1].trackId = 0
   assert.throws(() => check(duplicated))
+  for (const tolerance of [0, -1, NaN, Infinity]) {
+    const input = fixture([grid(), grid()]); input.groups.options.tolerance = tolerance
+    assert.throws(() => check(input))
+  }
+  for (const value of [NaN, Infinity, -Infinity]) for (const coordinate of ['dx', 'dy'] as const) {
+    const input = fixture([grid(), grid()]); input.groups.frames[0].observations[0][coordinate] = value
+    assert.throws(() => check(input))
+  }
 })

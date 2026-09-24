@@ -222,6 +222,77 @@ Results reuse `test/out/layers-market-pan/diagnostics/`:
    layers, split into held drawings at every pair whose changes inside the layer reach
    60 pixels, 6% of its area, and 5 times the change density outside every layer.
 
+### Sliding layers (`src/pixel-rigid.ts`, 2026-09-25)
+
+A held painting that slides with its own motion over the camera's plate (street-busy's
+forest, parallax planes) is a layer of its own: a path, a cover on its own atlas, a plate,
+and a matte on its rim.
+
+1. `rigidPaths`: non-camera candidate motions linked into tracks; a track measured on at
+   least half the pairs is a rigid layer, its missing pairs interpolated.
+2. `measureRigidCover`: frames a baseline apart, at 12, 48 and 192 px of relative motion
+   (2, 5 and 17 frames on street-busy), tested with `explainingMotions` for which motion
+   explains each pixel. Frames a pair apart cannot tell smooth scenery from paint, which
+   repeats a few pixels on. The noise threshold comes from neighboring frames, because
+   over a baseline a slowly changing sky reads as noise (7.3 codes on street-busy against
+   1.5 between neighbors, which made both motions explain nearly everything). A pixel only
+   the layer's motion explains is paint when the camera also fails where that paint went:
+   smooth scenery that paint covers by the second frame matches the layer's motion in its
+   gap but holds still at the destination. Paint needs 3 such tests, 30% of all tests but
+   the camera-only ones, and tolerates 3 camera-only tests each, which a drawing held in
+   front of it causes. Paint is closed by 2 px, enclosed holes the camera does not explain
+   are filled (under 6,000 px) and pieces under 256 px dropped. Pixels fewer than 3 tests
+   saw stay undecided: they enter no plate and render unknown.
+3. Second pass (`refineRigidScene`), once the drawings are known: covers measured again
+   skipping pixels a drawing covers in either frame, then `refineRigidCover` drops cover
+   the camera plate explains in at least half the frames it is known. A gap narrower than
+   the baseline shift between two pieces of paint otherwise reads as flat paint at every
+   baseline. Both plates are rebuilt, each rim matted and the silhouettes carved again.
+4. `matteRigidLayer`: a rim pixel slides over changing scenery, so its observations follow
+   `frame = G + (1 - alpha) * behind` with one premultiplied color and alpha: least
+   squares over the frames gives `alpha = 1 - cov(frame, behind) / var(behind)`. Frames and
+   the camera plate are both resampled onto the layer's atlas grid first. Where the
+   scenery behind barely changes alpha borrows its measured neighbors' and only the color
+   is solved, which recomposes the same frames.
+5. `renderScene`: the camera plate, then each layer as premultiplied RGBA resampled at its
+   sub-pixel position.
+
+The evidence stage takes the covers too: a change on a layer's rim (2 px around its
+cover's edge in either frame) is occlusion, not ink. The rim used to be guessed as 2 px
+around every pixel only another motion explains, which also erased the outline of any
+drawing standing in front of that layer: on the synthetic forest 4% of a redrawn cel
+fell inside its silhouette, against 100% with the rim from the cover.
+
+`buildLayerPlate` now also measures a drift per frame: the median of frame minus plate
+over 64 px cells outside the drawings, filled from neighbors where a cell has fewer than
+32 samples, and added when rendering. street-busy's sky darkens by 10 to 12 codes over
+the shot, which a held plate cannot follow.
+
+Controls in `tests/pixel-rigid.test.ts` and `tests/pixel-plate.test.ts`, on a static
+camera over a darkening sky with a textured forest sliding 4.3 px per frame, irregular
+trees with flat patches, a small isolated bush, a shrub leaving narrow sky gaps, and a
+cel held in front. Each rule was removed and a test went red:
+
+| rule removed | first pass | second pass and scene |
+| --- | --- | --- |
+| none | paint 91.6%, gaps 1.0%, sky 1.1%, bush 94% | paint 99.7%, flat patches 100%, gaps 0.3%, scene 0.08% wrong |
+| noise from the neighbors | paint 82.8% | paint 94.7%, redrawn cel 43% found |
+| destination check | gaps 6.3%, sky 6.2% | gaps 0.65% |
+| own fraction | gaps 6.2%, sky 7.2% | redrawn cel 71% found |
+| plate refinement | | gaps 1.1% |
+| short baseline | | paint 98.2%, flat patches 93% |
+| minimum area 256 (1,500) | bush 0% | scene 3.5% wrong |
+| drawings skipped in the second pass | | paint 86.7%, flat patches 52% |
+| undecided pixels kept out of plates | | scene 1.6% wrong |
+| rim from the cover | | redrawn cel 4% found |
+| flat noise under each pixel's best motion | paint 90.0% | gaps 0.5% |
+
+The rim matte measures alpha within 0.026 of the true coverage where the scenery behind
+varies. On the rim the scene goes from 99 known pixels to 10,164 of 11,496, 91% of them
+within 12 codes: a hard edge resampled onto the atlas and back costs several codes by
+itself. Plate drift takes a lighting ramp from 91% of pixels off by over 2 codes to
+under 2%.
+
 ### Controls (`tests/pixel-layers.test.ts`, each proven by removing its fix)
 
 - Synthetic pan at 3.3 px/frame, a character redrawn on threes and walking 5 px per

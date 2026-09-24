@@ -257,6 +257,25 @@ test('corner winners use original measured size rather than earlier inferred edg
   }
 })
 
+test('new contested-edge expansion preserves prior bounded foreground support', () => {
+  const input = groups([...Array(9).fill('AAAAAABBBB'), 'AAAAABBB..'])
+  const frame = check(input)
+  assert.equal(input.frames[0].observations[0].cells.length, 59)
+  assert.equal(input.frames[0].observations[1].cells.length, 39)
+  assert.equal(frame.labels[98], 1, 'The larger bottom-edge fallback cannot replace B inferred by the existing right-edge ray')
+  assert.equal(frame.provenance[98], 3)
+  assert.deepEqual(frame.counts, { measured: 98, holes: 0, border: 2, unknown: 0 })
+})
+
+test('a prior single-edge corner owner outranks a newly eligible competing edge', () => {
+  const input = groups([...Array(9).fill('AAAAAABBBB'), 'AAAAABBB..'])
+  const frame = check(input)
+  assert.equal(frame.labels[99], 1, 'Right edge already establishes B; the previously blocked bottom edge must not retarget its corner')
+  assert.equal(frame.provenance[99], 3)
+  const disabled = check(input, { fillEdges: false })
+  assert.equal(disabled.labels[99], -1)
+})
+
 test('a unanimous edge overrides weaker inward-ray proposals from a different interior layer', () => {
   const input = groups(['.....A......', '.BBBBBBBBBB.', ...Array(6).fill('............')])
   const frame = check(input, { fillHoles: false })

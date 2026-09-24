@@ -73,6 +73,7 @@ function completeFrame(frame: FrameVectorGroups['frames'][number], columns: numb
   const counts = { measured: raw.filter(label => label >= 0).length, holes: 0, border: 0, unknown: 0 }
   if (options.fillEdges && options.edgeReach > 0) {
     const edgeProposals = new Int32Array(raw.length).fill(-1)
+    const establishedEdges = new Int32Array(raw.length).fill(-1)
     const proposals = new Int32Array(raw.length).fill(-1), margins = new Map<number, { own: Float64Array; other: Float64Array }>()
     const qualified = new Map<number, number>()
     for (let edge = 0; edge < 4; edge++) {
@@ -92,12 +93,17 @@ function completeFrame(frame: FrameVectorGroups['frames'][number], columns: numb
       if (touching.size) {
         // Keep an established edge owner. Size resolves only the competition
         // that previously blocked closure, not a strong local majority.
-        const owner = [...touching].find(([, count]) => count * 4 >= measured * 3)?.[0] ?? largestMeasured(touching.keys())
+        const majority = [...touching].find(([, count]) => count * 4 >= measured * 3)?.[0]
+        const owner = majority ?? largestMeasured(touching.keys())
         for (let line = 0; line < lineCount; line++) {
           const index = at(line, 0)
           if (raw[index] >= 0) continue
           if (edgeProposals[index] === -1) edgeProposals[index] = owner
           else edgeProposals[index] = largestMeasured([edgeProposals[index], owner])
+          if (majority !== undefined) {
+            if (establishedEdges[index] === -1) establishedEdges[index] = majority
+            else if (establishedEdges[index] !== majority) establishedEdges[index] = -2
+          }
         }
       }
       const rays: { line: number; step: number; owner: number }[] = [], votes = new Map<number, number>(), coherent = new Map<number, number>()
@@ -143,10 +149,11 @@ function completeFrame(frame: FrameVectorGroups['frames'][number], columns: numb
         else if (proposals[index] !== pocket.owner) proposals[index] = -2
       }
     }
-    // Explicit edge ownership outranks bounded inward fallback. Competing
-    // corners use the same frozen size ranking; fills never supply edge anchors.
+    // Preserve prior majority-edge and bounded-fallback ownership. Size resolves
+    // only still-unknown edges/corners, never reassigning established support.
     for (let index = 0; index < raw.length; index++) {
-      const owner = edgeProposals[index] !== -1 ? edgeProposals[index] : proposals[index]
+      const previous = establishedEdges[index] !== -1 ? establishedEdges[index] : proposals[index]
+      const owner = previous >= 0 ? previous : edgeProposals[index] !== -1 ? edgeProposals[index] : proposals[index]
       if (owner >= 0 && raw[index] < 0) {
         labels[index] = owner; provenance[index] = 3; byId.get(owner)!.borderCells.push(index); counts.border++
       }

@@ -4,9 +4,9 @@ import {
 } from '@banou/opencv-wasm'
 import { frameOffset, worldAtlas, type CameraPath } from './pixel-drawings.ts'
 import { pixelLuma, type PixelFrame } from './pixel-frame.ts'
-import { packMask, unpackMask, type PixelFrameSource, type SceneSilhouettes, type StageProgress } from './pixel-layers.ts'
+import { buildLayerPlate, packMask, unpackMask, type MeasuredCamera, type MeasuredEvidence, type PixelFrameSource, type SceneSilhouettes, type StageProgress } from './pixel-layers.ts'
 import { renderPlate, type LayerPlate } from './pixel-plate.ts'
-import { renderCover, renderScene, type RigidLayer } from './pixel-rigid.ts'
+import { buildRigidPlate, measureRigidCover, refineRigidCover, renderCover, renderScene, type RigidLayer } from './pixel-rigid.ts'
 
 export type CarveOptions = {
   /** Only pixels this close to the silhouette edge can be carved. */
@@ -135,7 +135,7 @@ export async function refineSilhouettes(source: PixelFrameSource, camera: Camera
     const before = silhouettes.frames[frame], rendered = renderScene(trusted, camera, layers, frame)
     // The band median is taken in the camera's coordinates and says nothing where a rigid layer paints.
     const covered = new Uint8Array(size)
-    for (const layer of layers) { const cover = renderCover(layer, frame); for (let p = 0; p < size; p++) covered[p] |= cover[p] }
+    for (const layer of layers) { const cover = renderCover(layer, frame, true); for (let p = 0; p < size; p++) covered[p] |= cover[p] }
     const fallback = median && renderPlate(median, camera, frame)
     if (fallback) for (let p = 0; p < size; p++) if (covered[p]) fallback.known[p] = 0
     const result = carveSilhouette(unpackMask(before.packed, size), await source.frame(frame), rendered, carve, fallback, layers.length ? covered : undefined)
@@ -149,4 +149,31 @@ export async function refineSilhouettes(source: PixelFrameSource, camera: Camera
     carved.push(result.carved)
   }
   return { ...silhouettes, frames, carved }
+}
+
+/**
+ * The second pass over rigid layers, once the drawings are known: each cover is measured again without
+ * the drawings, cover the camera plate explains is dropped, both kinds of plate are rebuilt and the
+ * silhouettes carved again against the new scene. The returned plate is the camera plate the carve used;
+ * rebuild it from the returned silhouettes. With no rigid layers the input comes back unchanged.
+ */
+export async function refineRigidScene(source: PixelFrameSource, camera: MeasuredCamera, silhouettes: SceneSilhouettes, layers: RigidLayer[],
+  options: { evidence?: Pick<MeasuredEvidence, 'others' | 'othersBackward'>; carve?: CarveOptions & { minimumArea?: number }; progress?: StageProgress } = {}):
+  Promise<{ layers: RigidLayer[]; silhouettes: SceneSilhouettes & { carved?: number[] }; plate?: LayerPlate; dropped: number[] }> {
+  if (!layers.length) return { layers, silhouettes, dropped: [] }
+  const size = source.width * source.height, drawn = (frame: number) => unpackMask(silhouettes.frames[frame].packed, size)
+  let next: RigidLayer[] = []
+  for (const layer of layers) next.push(await measureRigidCover(source, camera, layer, { exclude: drawn, progress: options.progress }))
+  const covers = (frame: number) => next.map(layer => renderCover(layer, frame, true)), evidence = options.evidence
+  const scene = await buildLayerPlate(source, camera, silhouettes, { covers, progress: options.progress, ...(evidence ? { evidence } : {}) })
+  const dropped: number[] = [], refined: RigidLayer[] = []
+  for (const layer of next) {
+    const { dropped: count, ...kept } = await refineRigidCover(source, camera, scene, layer, { exclude: drawn, progress: options.progress })
+    refined.push(kept); dropped.push(count)
+  }
+  next = refined
+  const plate = await buildLayerPlate(source, camera, silhouettes, { covers, progress: options.progress, ...(evidence ? { evidence } : {}) })
+  for (const layer of next) layer.plate = await buildRigidPlate(source, layer, drawn, { progress: options.progress })
+  const carved = await refineSilhouettes(source, camera, silhouettes, plate, { ...options.carve, layers: next, progress: options.progress })
+  return { layers: next, silhouettes: carved, plate, dropped }
 }

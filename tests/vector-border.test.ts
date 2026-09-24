@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { refineVectorBorders } from '../src/vector-border.ts'
 import { groupFrameVectors } from '../src/vector-frame-groups.ts'
+import { completeFrameVectorSupport } from '../src/vector-support.ts'
 import type { MotionGrid } from '../src/regional-types.ts'
 import type { AnalysisFrame } from '../src/types.ts'
 
@@ -58,6 +59,11 @@ function movingPatch(a: AnalysisFrame, b: AnalysisFrame, motion: Motion, left: n
   }
 }
 
+function grouped(a: AnalysisFrame, grid: MotionGrid, options: Parameters<typeof groupFrameVectors>[1] = {}) {
+  return groupFrameVectors({ width: a.width, height: a.height, frameCount: 2,
+    pairs: [{ frame: 0, flow: { width: a.width, height: a.height }, grids: [grid] }] }, options)
+}
+
 function run(a: AnalysisFrame, b: AnalysisFrame, grid: MotionGrid) {
   const original = structuredClone({ a, b, grid }), result = refineVectorBorders(a, b, grid)
   assert.deepEqual({ a, b, grid }, original, 'Refinement must not mutate source pixels or measured input vectors')
@@ -66,6 +72,11 @@ function run(a: AnalysisFrame, b: AnalysisFrame, grid: MotionGrid) {
   assert.equal(result.grid.cells.length, grid.cells.length)
   const corrected = new Set(result.corrections.map(correction => correction.cell))
   assert.equal(corrected.size, result.corrections.length, 'Each cell may be corrected at most once')
+  if (corrected.size) {
+    assert(result.grid.refinement)
+    assert.deepEqual(result.grid.refinement.originalCells, grid.cells)
+    assert.deepEqual([...result.grid.refinement.correctedCells].sort((x, y) => x - y), [...corrected].sort((x, y) => x - y))
+  } else assert.equal(result.grid.refinement, undefined)
   for (const [index, cell] of result.grid.cells.entries()) {
     const { dx, dy, ...quality } = cell, { dx: oldDx, dy: oldDy, ...oldQuality } = grid.cells[index]
     assert.deepEqual(quality, oldQuality, 'Geometry, confidence and measured coverage must not be promoted')
@@ -94,6 +105,20 @@ function run(a: AnalysisFrame, b: AnalysisFrame, grid: MotionGrid) {
       assert(correction.rawFootprint.reference.mae > 4, 'Filtering is only a fallback for the raw absolute footprint cap')
       assert(correction.rawContext.reference.mae <= 8)
       assert(correction.footprint.compared <= correction.rawFootprint.compared)
+    }
+  }
+  for (const options of [{}, { splitSubtleMotion: false, splitDistantRegions: false }]) {
+    const before = grouped(a, grid, options).frames[0], after = grouped(a, result.grid, options).frames[0]
+    assert.deepEqual(after.confidence, before.confidence)
+    for (const [index, label] of before.labels.entries()) {
+      assert.equal(after.labels[index], corrected.has(index) ? 0 : label, 'Only verified cells may move to the existing background group')
+    }
+    for (const group of after.observations) {
+      const originalGroup = before.observations.find(value => value.id === group.id)!
+      assert(originalGroup)
+      assert.equal(group.dx, originalGroup.dx); assert.equal(group.dy, originalGroup.dy)
+      assert.equal(group.motionId, originalGroup.motionId)
+      assert.equal(group.strongCells, group.cells.filter(index => grid.cells[index].coherent).length)
     }
   }
   return result
@@ -246,15 +271,13 @@ test('isolated geometric interior cells are never changed, including weak cells'
   }
 })
 
-test('a correction batch is rejected when untouched weak interior remnants would regroup', () => {
+test('verified corrections preserve untouched weak remnants that global reclustering would merge', () => {
   const { a, b, grid } = fixture(), leftRows = [2, 3, 4], lowerRows = [6, 7, 8]
   for (const row of leftRows) setMotion(grid, 0, row, { dx: -4, dy: 0 })
   for (const row of lowerRows) setMotion(grid, 0, row, { dx: -5.6, dy: 0 })
   const first = setMotion(grid, 5, 3, { dx: -4.6, dy: 0 }), second = setMotion(grid, 7, 6, { dx: -5, dy: 0 })
   for (const index of [first, second]) Object.assign(grid.cells[index], { coherent: false, spread: 2.5 })
-  const labels = (input: MotionGrid) => groupFrameVectors({ width: a.width, height: a.height, frameCount: 2,
-    pairs: [{ frame: 0, flow: { width: a.width, height: a.height }, grids: [input] }] },
-  { splitSubtleMotion: false, splitDistantRegions: false }).frames[0].labels
+  const labels = (input: MotionGrid) => grouped(a, input, { splitSubtleMotion: false, splitDistantRegions: false }).frames[0].labels
   const before = labels(grid)
   assert.notEqual(before[first], before[second])
   const proposal = structuredClone(grid)
@@ -262,8 +285,78 @@ test('a correction batch is rejected when untouched weak interior remnants would
   const after = labels(proposal)
   assert.equal(after[first], after[second], 'The fixture must expose indirect regrouping, not merely ID renumbering')
   const result = run(a, b, grid)
-  assert.deepEqual(result.corrections, [])
-  assert.deepEqual(result.grid, grid)
+  assert.deepEqual(result.corrections.map(correction => correction.cell).sort((x, y) => x - y),
+    [...leftRows, ...lowerRows].map(row => row * grid.columns).sort((x, y) => x - y))
+  const frozen = labels(result.grid)
+  assert.equal(frozen[first], before[first]); assert.equal(frozen[second], before[second])
+  assert.notEqual(frozen[first], frozen[second])
+})
+
+test('removing an empty corrected group preserves surviving sparse IDs and completed-support colors', () => {
+  const { a, b, grid } = fixture()
+  for (const row of [2, 3, 4]) setMotion(grid, 0, row, { dx: -4, dy: 0 })
+  const actorCells = [4, 5].map(row => setMotion(grid, 7, row, { dx: 2, dy: 0 }))
+  movingPatch(a, b, { dx: 2, dy: 0 }, 48, 24, 72, 56)
+  const original = grouped(a, grid).frames[0]
+  assert.equal(original.labels[actorCells[0]], 2)
+  const result = run(a, b, grid), groups = grouped(a, result.grid), frame = groups.frames[0]
+  assert.equal(result.corrections.length, 3)
+  assert.deepEqual(frame.observations.map(group => group.id), [0, 2])
+  assert.deepEqual(frame.observations.find(group => group.id === 2), original.observations.find(group => group.id === 2))
+  const completed = completeFrameVectorSupport(groups).frames[0]
+  for (const index of actorCells) assert.equal(completed.labels[index], 2)
+})
+
+test('custom tight radii retain verified candidates separately without changing other original groups', () => {
+  const { a, b, grid } = fixture()
+  for (const [index, cell] of grid.cells.entries()) cell.dx = index % 2 ? -1.8 : -2.2
+  const corrected = [setMotion(grid, 0, 4, { dx: -4, dy: 0 }), setMotion(grid, 1, 4, { dx: -4, dy: 0 })]
+  const result = run(a, b, grid)
+  assert.equal(result.corrections.length, 2)
+  const options = { tolerance: .1 }, before = grouped(a, grid, options).frames[0], after = grouped(a, result.grid, options).frames[0]
+  for (const [index, label] of before.labels.entries()) {
+    if (!corrected.includes(index)) assert.equal(after.labels[index], label)
+    else assert(after.labels[index] > 2)
+  }
+  for (const group of after.observations) for (const index of group.cells) {
+    const cell = result.grid.cells[index]
+    assert(Math.hypot(cell.dx! - group.dx, cell.dy! - group.dy) <= .1 + 1e-9)
+  }
+})
+
+test('refinement provenance survives transport without aliasing the original cells or allowing repeated refinement', () => {
+  const { a, b, grid } = fixture(), index = setMotion(grid, 0, 4, { dx: -4, dy: 0 }), result = run(a, b, grid)
+  const transported = JSON.parse(JSON.stringify(result.grid)) as MotionGrid
+  assert.deepEqual(grouped(a, transported), grouped(a, result.grid))
+  assert.throws(() => refineVectorBorders(a, b, result.grid), /unrefined/)
+  assert.throws(() => refineVectorBorders(a, b, transported), /unrefined/)
+  result.grid.refinement!.originalCells[index].dx = -100
+  assert.equal(grid.cells[index].dx, -4)
+  assert.equal(result.grid.cells[index].dx, -2)
+})
+
+test('grouping rejects forged provenance that changes quality, missingness, geometry or unlisted vectors', () => {
+  const { a, b, grid } = fixture(), index = setMotion(grid, 0, 4, { dx: -4, dy: 0 }), result = run(a, b, grid)
+  for (const mutate of [
+    (g: MotionGrid) => { g.refinement!.originalCells.pop() },
+    (g: MotionGrid) => { g.refinement!.correctedCells.push(index) },
+    (g: MotionGrid) => { g.refinement!.correctedCells = [g.cells.length] },
+    (g: MotionGrid) => { g.refinement!.correctedCells = [-1] },
+    (g: MotionGrid) => { g.refinement!.correctedCells = [index + .5] },
+    (g: MotionGrid) => { g.refinement!.correctedCells = [] },
+    (g: MotionGrid) => { g.refinement!.originalCells[0].dx = -3 },
+    (g: MotionGrid) => { g.refinement!.originalCells[0].x = 1 },
+    (g: MotionGrid) => { g.refinement!.originalCells[0].coverage = .5 },
+    (g: MotionGrid) => { g.refinement!.originalCells[0].accepted = 8 },
+    (g: MotionGrid) => { g.refinement!.originalCells[0].spread = 2 },
+    (g: MotionGrid) => { g.refinement!.originalCells[0].coherent = false },
+    (g: MotionGrid) => { g.refinement!.originalCells[index].dx = null },
+    (g: MotionGrid) => { g.refinement!.originalCells[index].dy = Infinity },
+    (g: MotionGrid) => { g.refinement!.originalCells[index].dx = g.cells[index].dx },
+  ]) {
+    const invalid = structuredClone(result.grid); mutate(invalid)
+    assert.throws(() => grouped(a, invalid), RangeError)
+  }
 })
 
 test('the largest mode cannot act as a reference without enough coherent interior observations', () => {

@@ -175,6 +175,21 @@ test('maxGap counts absent pairs rather than the difference between observation 
   }
 })
 
+test('dormant identities disappear as soon as no future frame can legally reacquire them', () => {
+  for (const maxGap of [0, 2]) {
+    const input = fixture([
+      { items: [{ id: 3, x: 3, y: 3 }] },
+      ...Array.from({ length: maxGap + 1 }, () => ({ items: [] })),
+      { items: [{ id: 8, x: 3, y: 3 }] },
+    ])
+    const result = check(input, { maxGap }), id = observation(result, 0, 3).trackId
+    for (let frame = 1; frame <= maxGap; frame++) assert(result.frames[frame].dormantTrackIds.includes(id))
+    assert(!result.frames[maxGap + 1].dormantTrackIds.includes(id), 'This completed empty pair exceeds the absent-pair budget')
+    assert.notEqual(observation(result, maxGap + 2, 8).trackId, id)
+    assert.equal(result.tracks.find(track => track.id === id)!.lastFrame, 0, 'Track history remains recorded after expiry')
+  }
+})
+
 test('sparse local identities and reordered observation arrays do not change association', () => {
   const input = fixture([
     { items: [{ id: 23, x: 2, y: 3 }, { id: 4, x: 20, y: 3 }] },

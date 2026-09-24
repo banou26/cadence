@@ -42,6 +42,22 @@ function expandedEnclosure(width = 6, height = 4) {
   return { columns, rows, host, current, absent, cells }
 }
 
+function clippedFragment(partial = false, width = 1, height = 4) {
+  const columns = 15, rows = 15
+  const host = grid(columns, rows).map(row => row.map(() => 1)); host[0][0] = 0
+  const current = paint(structuredClone(host), 2, columns - width, 5, width, height)
+  if (partial) { current[5 + height][columns - 1] = 0; current[5 + height][columns - 2] = 0 }
+  const cells = Array.from({ length: height }, (_, y) =>
+    Array.from({ length: width }, (_, x) => (5 + y) * columns + columns - width + x)).flat()
+  return { columns, host, current, cells }
+}
+
+function associatedFragment() {
+  const host = grid(15, 13), current = largePartial(), donor = paint(structuredClone(host), 2, 5, 5, 2)
+  const empty = host.map(row => row.map(() => 0)), cells = partialCells()
+  return { host, current, donor, empty, cells }
+}
+
 function compatibleFixture(inputs: Grid[]) {
   const input = fixture(inputs)
   for (const frame of input.groups.frames) for (const group of frame.observations) {
@@ -473,10 +489,279 @@ test('expanded same-side witnesses must share seventy-five percent of the same c
   assert.equal(check(compatibleFixture([absent, current, first, second])).frames[1].merges.length, 0)
 })
 
-test('expanded enclosure does not introduce a same-side exception for older hosts with original-sized fragments', () => {
+test('expanded enclosure does not introduce a same-side exception for weakly enclosed original-sized fragments', () => {
   const { host, current, absent } = expandedEnclosure(3, 2)
-  current[4][4] = 0
+  current[4][4] = 0; current[4][5] = -1; current[4][6] = -1
   assert.equal(check(compatibleFixture([absent, current, host, host])).frames[1].merges.length, 0)
+})
+
+test('strict enclosure can close at one clipped edge using only the visible measured boundary', () => {
+  for (const [width, height] of [[1, 1], [3, 4]]) {
+    const { host, current, cells } = clippedFragment(false, width, height)
+    const merge = check(compatibleFixture([current, host])).frames[0].merges[0]
+    assert.equal(merge.reason, 'clipped'); assert.equal(merge.temporal, undefined)
+    assert.deepEqual(merge.measuredCells, cells); assert.equal(merge.toGroupId, 1)
+  }
+})
+
+test('clipped strict enclosure treats each image edge symmetrically', () => {
+  const { host, current } = clippedFragment(false, 1, 1)
+  const transpose = (raw: Grid) => raw[0].map((_, x) => raw.map(row => row[x]))
+  for (const transform of [
+    (raw: Grid) => structuredClone(raw),
+    (raw: Grid) => raw.map(row => row.slice().reverse()),
+    transpose,
+    (raw: Grid) => transpose(raw).reverse(),
+  ]) {
+    const merge = check(compatibleFixture([transform(current), transform(host)])).frames[0].merges[0]
+    assert.equal(merge.reason, 'clipped'); assert.equal(merge.measuredCells.length, 1)
+  }
+})
+
+test('clipped strict enclosure neither invents outside votes nor accepts a corner', () => {
+  const { host, current, columns } = clippedFragment(false, 1, 1)
+  const unknown = structuredClone(current)
+  unknown[4][columns - 1] = -1; unknown[6][columns - 1] = -1
+  assert.equal(check(compatibleFixture([unknown, host])).frames[0].merges.length, 0,
+    'The clipped right edge cannot replace missing top and bottom measured contacts')
+  const corner = paint(structuredClone(host), 2, columns - 1, 0)
+  assert.equal(check(compatibleFixture([corner, host])).frames[0].merges.length, 0)
+})
+
+test('clipped strict enclosure still requires coherent compatible motion and a unique observed host', () => {
+  const { host, current, cells, columns } = clippedFragment(false, 1, 1)
+  const weak = compatibleFixture([current, host]); weak.groups.frames[0].confidence[cells[0]] = 1
+  weak.groups.frames[0].observations.find(group => group.id === 2)!.strongCells--
+  assert.equal(check(weak).frames[0].merges.length, 0)
+  const independent = compatibleFixture([current, host])
+  independent.groups.frames[0].observations.find(group => group.id === 2)!.dx = 3
+  assert.equal(check(independent).frames[0].merges.length, 0)
+  const thirdOwner = structuredClone(current); thirdOwner[4][columns - 2] = 3
+  assert.equal(check(compatibleFixture([thirdOwner, host])).frames[0].merges.length, 0)
+})
+
+test('clipped enclosure retains its observed-run and host-history restrictions', () => {
+  const { host, current } = clippedFragment(false, 1, 1)
+  assert.equal(check(compatibleFixture([current])).frames[0].merges.length, 0)
+  const sustained = check(compatibleFixture([current, structuredClone(current), host]))
+  assert(sustained.frames.every(frame => frame.merges.length === 0))
+  assert.equal(check(compatibleFixture([current, host]), { enabled: false }).frames[0].merges.length, 0)
+})
+
+test('clipped enclosure retains the twenty-cell cap and four-times-host area requirement', () => {
+  const tooLarge = clippedFragment(false, 3, 7)
+  assert.equal(check(compatibleFixture([tooLarge.current, tooLarge.host])).frames[0].merges.length, 0)
+  const { host, current, cells, columns } = clippedFragment(false, 3, 4)
+  const adjacent = new Set<number>()
+  for (const cell of cells) for (let y = -1; y <= 1; y++) for (let x = -1; x <= 1; x++) {
+    if (cell % columns + x >= 0 && cell % columns + x < columns) adjacent.add(cell + y * columns + x)
+  }
+  for (const size of [cells.length * 4, cells.length * 4 - 1]) {
+    const candidate = structuredClone(current)
+    let area = candidate.flat().filter(id => id === 1).length
+    for (let cell = 0; cell < candidate.length * columns && area > size; cell++) {
+      if (candidate[Math.floor(cell / columns)][cell % columns] !== 1 || adjacent.has(cell)) continue
+      candidate[Math.floor(cell / columns)][cell % columns] = 0; area--
+    }
+    assert.equal(area, size)
+    assert.equal(check(compatibleFixture([candidate, host])).frames[0].merges.length, Number(size >= cells.length * 4))
+  }
+})
+
+test('clipped partial support requires two raw observations even for a four-cell fragment', () => {
+  const { host, current, cells } = clippedFragment(true)
+  const oneWitness = check(compatibleFixture([host, current]))
+  assert.equal(oneWitness.frames[1].merges.length, 0)
+  const merge = check(compatibleFixture([host, current, host, host])).frames[1].merges[0]
+  assert.equal(merge.reason, 'temporal'); assert.deepEqual(merge.measuredCells, cells)
+  assert.equal(merge.temporal![0].mode, 'attachment')
+  assert.deepEqual(merge.temporal![0].witnesses.map(witness => witness.frame), [0, 2])
+})
+
+test('clipped partial support permits bounded same-side attachment from original coherent donors', () => {
+  const { host, current, cells, columns } = clippedFragment(true)
+  const absent = structuredClone(host)
+  for (const cell of cells) absent[Math.floor(cell / columns)][cell % columns] = -1
+  for (const [frames, index, witnesses] of [
+    [[absent, current, host, host], 1, [2, 3]],
+    [[host, host, current, absent], 2, [0, 1]],
+  ] as [Grid[], number, number[]][]) {
+    const merge = check(compatibleFixture(frames)).frames[index].merges[0]
+    assert.equal(merge.temporal![0].mode, 'attachment')
+    assert.deepEqual(merge.temporal![0].witnesses.map(witness => witness.frame), witnesses)
+    assert.deepEqual(merge.temporal![0].commonCells, cells)
+  }
+})
+
+test('clipped partial support cannot substitute unknowns or a one-sided contact for measured enclosure', () => {
+  const { host, current, columns } = clippedFragment(true, 1, 1)
+  current[4][columns - 1] = -1; current[4][columns - 2] = -1
+  assert.equal(check(compatibleFixture([host, current, host, host])).frames[1].merges.length, 0)
+})
+
+test('strong medium enclosure can attach to an ongoing host using two same-side raw witnesses', () => {
+  const current = largePartial(), host = grid(15, 13), absent = structuredClone(host), cells = partialCells()
+  for (const cell of cells) absent[Math.floor(cell / 15)][cell % 15] = -1
+  for (const [frames, index, witnesses] of [
+    [[absent, current, host, host], 1, [2, 3]],
+    [[host, host, current, absent], 2, [0, 1]],
+  ] as [Grid[], number, number[]][]) {
+    const merge = check(compatibleFixture(frames)).frames[index].merges[0]
+    assert.equal(merge.reason, 'temporal'); assert.deepEqual(merge.measuredCells, cells)
+    assert.equal(merge.temporal![0].mode, 'attachment')
+    assert.deepEqual(merge.temporal![0].witnesses.map(witness => witness.frame), witnesses)
+  }
+})
+
+test('medium attachment never relaxes coherence motion or two independent raw witnesses', () => {
+  const current = largePartial(), host = grid(15, 13), absent = structuredClone(host), cells = partialCells()
+  for (const cell of cells) absent[Math.floor(cell / 15)][cell % 15] = -1
+  assert.equal(check(compatibleFixture([absent, current, host])).frames[1].merges.length, 0)
+  const weak = compatibleFixture([absent, current, host, host]); weak.groups.frames[1].confidence[cells[0]] = 1
+  weak.groups.frames[1].observations.find(group => group.id === 2)!.strongCells--
+  assert.equal(check(weak).frames[1].merges.length, 0)
+  const independent = compatibleFixture([absent, current, host, host])
+  independent.groups.frames[1].observations.find(group => group.id === 2)!.dx = 3
+  assert.equal(check(independent).frames[1].merges.length, 0)
+  const foreign = structuredClone(host); foreign[5][5] = 3
+  assert.equal(check(compatibleFixture([absent, current, foreign, foreign])).frames[1].merges.length, 0)
+})
+
+test('medium attachment needs both a three-quarters host perimeter and four-fifths cardinal contact', () => {
+  const host = grid(15, 13), cells = partialCells(15, 4), absent = structuredClone(host)
+  for (const cell of cells) absent[Math.floor(cell / 15)][cell % 15] = -1
+  const weakCardinal = largePartial(15, 13, 4)
+  weakCardinal[4][5] = -1; weakCardinal[4][6] = -1
+  const weakBoundary = largePartial(15, 13, 4)
+  for (const [x, y] of [[4, 4], [9, 4], [4, 7], [9, 7]]) weakBoundary[y][x] = -1
+  for (const candidate of [weakCardinal, weakBoundary]) {
+    assert.equal(check(compatibleFixture([absent, candidate, host, host])).frames[1].merges.length, 0)
+  }
+})
+
+test('same-side attachment still requires a common three-quarters of the identical current cells', () => {
+  const current = largePartial(15, 13, 4), host = grid(15, 13), absent = structuredClone(host), cells = partialCells(15, 4)
+  for (const cell of cells) absent[Math.floor(cell / 15)][cell % 15] = -1
+  const first = structuredClone(host), second = structuredClone(host)
+  for (const cell of cells.slice(0, 2)) first[Math.floor(cell / 15)][cell % 15] = -1
+  for (const cell of cells.slice(-2)) second[Math.floor(cell / 15)][cell % 15] = -1
+  assert.equal(check(compatibleFixture([absent, current, first, second])).frames[1].merges.length, 0)
+})
+
+test('association records raw enclosed donor components separately from direct host pixels', () => {
+  const { donor, empty, current, cells } = associatedFragment()
+  const result = check(compatibleFixture([donor, empty, current, empty, donor])), merge = result.frames[2].merges[0]
+  assert.equal(merge.reason, 'temporal'); assert.deepEqual(merge.measuredCells, cells)
+  const proof = merge.temporal![0]
+  assert.equal(proof.mode, 'association'); assert.deepEqual(proof.commonCells, cells)
+  assert.deepEqual(proof.witnesses.map(witness => witness.frame), [0, 4])
+  for (const witness of proof.witnesses) {
+    assert.deepEqual(witness.cells, cells)
+    assert.deepEqual(witness.hostCells, cells.filter(cell => ![80, 81].includes(cell)))
+    assert.deepEqual(witness.enclosed, [{ groupId: 2, hostGroupId: 1, cells: [80, 81], currentCells: [80, 81] }])
+  }
+})
+
+test('association requires a past and future observation rather than two same-side enclosures', () => {
+  const { host, donor, empty, current, cells } = associatedFragment(), absent = structuredClone(host)
+  for (const cell of cells) absent[Math.floor(cell / 15)][cell % 15] = -1
+  assert.equal(check(compatibleFixture([absent, empty, current, empty, donor, empty, donor])).frames[2].merges.length, 0)
+  assert.equal(check(compatibleFixture([donor, empty, donor, empty, current, empty, absent])).frames[4].merges.length, 0)
+})
+
+test('a donor that only becomes enclosed after another merge is not association evidence', () => {
+  const { donor, empty, current } = associatedFragment()
+  donor[5][4] = 0
+  const result = check(compatibleFixture([donor, empty, current, empty, donor]))
+  assert.equal(result.frames[0].merges[0].reason, 'partial')
+  assert.equal(result.frames[4].merges[0].reason, 'partial')
+  assert.equal(result.frames[2].merges.length, 0,
+    'Earlier and later inferred memberships cannot turn an originally partial component into strict raw donor enclosure')
+})
+
+test('completed donor holes never substitute for missing raw association enclosure', () => {
+  const { donor, empty, current } = associatedFragment()
+  donor[4][5] = -1; donor[4][6] = -1
+  const input = compatibleFixture([donor, empty, current, empty, donor])
+  for (const frame of [0, 4]) for (const cell of [65, 66]) infer(input.support, frame, cell, 1)
+  assert.equal(check(input).frames[2].merges.length, 0)
+})
+
+test('association rejects an entire donor component with weak or independently moving cells', () => {
+  const { donor, empty, current } = associatedFragment()
+  const weak = compatibleFixture([donor, empty, current, empty, donor])
+  weak.groups.frames[0].confidence[80] = 1
+  weak.groups.frames[0].observations.find(group => group.id === 2)!.strongCells--
+  assert.equal(check(weak).frames[2].merges.length, 0)
+  const independent = compatibleFixture([donor, empty, current, empty, donor])
+  independent.groups.frames[0].observations.find(group => group.id === 2)!.dx = 3
+  assert.equal(check(independent).frames[2].merges.length, 0)
+})
+
+test('association refuses donor motion that agrees with the dominant layer against its apparent host', () => {
+  const { donor, empty, current } = associatedFragment()
+  const input = compatibleFixture([donor, empty, current, empty, donor])
+  input.groups.frames[0].observations.find(group => group.id === 2)!.dx = .3
+  assert.equal(check(input).frames[2].merges.length, 0,
+    'A child-host velocity gap below tolerance cannot overrule stronger independent dominant-layer agreement')
+})
+
+test('association tests the full raw donor component rather than only its projected subset', () => {
+  const { donor, empty, current } = associatedFragment()
+  paint(donor, 2, 5, 3, 7, 3)
+  assert.equal(check(compatibleFixture([donor, empty, current, empty, donor])).frames[2].merges.length, 0,
+    'The twenty-one-cell connected raw donor exceeds the bounded association component size')
+  const { donor: split } = associatedFragment()
+  split[4][4] = 2; split[3][3] = 2; split[2][2] = 2; split[1][1] = 2; split[0][0] = 2
+  split[0][14] = 0
+  assert.equal(check(compatibleFixture([split, empty, current, empty, split])).frames[2].merges.length, 0,
+    'A diagonal connection to the image edge makes the entire original eight-connected donor ineligible')
+})
+
+test('association rejects third owners both on a donor boundary and inside the projected footprint', () => {
+  const { donor, empty, current } = associatedFragment()
+  for (const [x, y] of [[4, 5], [7, 5]]) {
+    const foreign = structuredClone(donor); foreign[y][x] = 3
+    assert.equal(check(compatibleFixture([foreign, empty, current, empty, foreign])).frames[2].merges.length, 0)
+  }
+})
+
+test('association donor enclosure requires the original host to be four times larger and the child run to be short', () => {
+  const { host, donor, empty, current, cells } = associatedFragment()
+  const sustained = compatibleFixture([donor, structuredClone(donor), empty, empty, current, empty, donor])
+  assert.equal(check(sustained).frames[4].merges.length, 0)
+  const adjacent = new Set<number>()
+  for (const cell of cells) for (let y = -1; y <= 1; y++) for (let x = -1; x <= 1; x++) adjacent.add(cell + y * 15 + x)
+  for (const size of [cells.length * 4, cells.length * 4 - 1]) {
+    const smallHost = paint(structuredClone(host), 2, 5, 5, 3, 2)
+    let area = smallHost.flat().filter(id => id === 1).length
+    for (let cell = 0; cell < smallHost.length * 15 && area > size; cell++) {
+      if (smallHost[Math.floor(cell / 15)][cell % 15] !== 1 || adjacent.has(cell)) continue
+      smallHost[Math.floor(cell / 15)][cell % 15] = -1; area--
+    }
+    assert.equal(area, size)
+    assert.equal(check(compatibleFixture([smallHost, empty, current, empty, smallHost])).frames[2].merges.length,
+      Number(size >= cells.length * 4))
+  }
+})
+
+test('association cannot count weak direct host cells toward the current shared coverage', () => {
+  const { donor, empty, current, cells } = associatedFragment()
+  const input = compatibleFixture([donor, empty, current, empty, donor])
+  for (const frame of [0, 4]) {
+    for (const cell of cells.filter(cell => ![80, 81].includes(cell))) input.groups.frames[frame].confidence[cell] = 1
+    input.groups.frames[frame].observations.find(group => group.id === 1)!.strongCells -= 4
+  }
+  assert.equal(check(input).frames[2].merges.length, 0)
+})
+
+test('association witnesses must corroborate the same three-quarters of the current component', () => {
+  const { host, donor, empty } = associatedFragment(), current = paint(structuredClone(host), 2, 5, 5, 3, 4)
+  current[5][8] = 0
+  const before = structuredClone(donor), after = structuredClone(donor)
+  paint(before, -1, 5, 7, 3); paint(after, -1, 5, 8, 3)
+  assert.equal(check(compatibleFixture([before, empty, current, empty, after])).frames[2].merges.length, 0,
+    'Each raw donor supports nine of twelve cells, but their common support only contains six')
 })
 
 test('expanded candidates cannot retarget a host of an already accepted spatial merge', () => {
@@ -531,7 +816,7 @@ test('diagonal or one-sided contact is not partial enclosure', () => {
   assert.equal(check(fixture([raw, next])).frames[0].merges.length, 0)
 })
 
-test('a clipped entering component stays separate even with a strong surrounding foreground host', () => {
+test('a clipped entering component with incompatible motion stays separate despite its surrounding foreground host', () => {
   const raw = grid().map(row => row.map(() => 1))
   paint(raw, 2, 0, 5)
   const next = raw.map(row => row.map(() => 1))

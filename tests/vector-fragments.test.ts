@@ -30,6 +30,27 @@ function largePartial(columns = 15, rows = 13, width = 3): Grid {
 const partialCells = (columns = 15, width = 3) =>
   Array.from({ length: 2 }, (_, y) => Array.from({ length: width }, (_, x) => (5 + y) * columns + 5 + x)).flat()
 
+function expandedEnclosure(width = 6, height = 4) {
+  const columns = width + 9, rows = height + 12
+  const host = paint(grid(columns, rows).map(row => row.map(() => 0)), 1, 3, 3, width + 3, height + 6)
+  const current = paint(structuredClone(host), 2, 4, 5, width, height)
+  current[4][3] = 0
+  const cells = Array.from({ length: height }, (_, y) =>
+    Array.from({ length: width }, (_, x) => (5 + y) * columns + 4 + x)).flat()
+  const absent = structuredClone(host)
+  for (const cell of cells) absent[Math.floor(cell / columns)][cell % columns] = -1
+  return { columns, rows, host, current, absent, cells }
+}
+
+function compatibleFixture(inputs: Grid[]) {
+  const input = fixture(inputs)
+  for (const frame of input.groups.frames) for (const group of frame.observations) {
+    group.dx = group.id === 0 ? 0 : group.id === 1 ? 1 : 1.2
+    group.dy = 0
+  }
+  return input
+}
+
 function fixture(inputs: Grid[]) {
   const rows = inputs[0].length, columns = inputs[0][0].length
   const groups: FrameVectorGroups = {
@@ -352,6 +373,135 @@ test('new temporal candidates cannot block an already accepted static host assig
   assert.equal(merges.length, 1); assert.equal(merges[0].reason, 'enclosed')
   assert.equal(merges[0].fromGroupId, 2); assert.equal(merges[0].toGroupId, 1)
   assert.equal(result.frames[2].trackLabels[5 * 21 + 12], 21)
+})
+
+test('expanded near-enclosure accepts coherent raw bilateral support with a host between two and four times larger', () => {
+  const { host, current, cells } = expandedEnclosure()
+  const input = compatibleFixture([host, current, host]), frame = input.groups.frames[1]
+  const hostArea = frame.observations.find(group => group.id === 1)!.cells.length
+  assert(hostArea >= cells.length * 2 && hostArea < cells.length * 4)
+  const merge = check(input).frames[1].merges[0]
+  assert.equal(merge.reason, 'temporal'); assert.deepEqual(merge.measuredCells, cells)
+  assert.equal(merge.temporal![0].mode, 'bracketed')
+  assert.deepEqual(merge.temporal![0].witnesses.map(witness => witness.frame), [0, 2])
+})
+
+test('expanded strong enclosure can corroborate an ongoing host from two raw observations on either side', () => {
+  const { host, current, absent, cells } = expandedEnclosure()
+  for (const [frames, index, witnesses] of [
+    [[absent, current, host, host], 1, [2, 3]],
+    [[host, host, current, absent], 2, [0, 1]],
+  ] as [Grid[], number, number[]][]) {
+    const merge = check(compatibleFixture(frames)).frames[index].merges[0]
+    assert.equal(merge.reason, 'temporal'); assert.deepEqual(merge.measuredCells, cells)
+    assert.equal(merge.temporal![0].mode, 'enclosure')
+    assert.deepEqual(merge.temporal![0].witnesses.map(witness => witness.frame), witnesses)
+    assert.deepEqual(merge.temporal![0].commonCells, cells)
+  }
+})
+
+test('expanded enclosure prefers bilateral evidence over closer one-sided witnesses', () => {
+  const { host, current, absent } = expandedEnclosure()
+  const input = compatibleFixture([host, absent, absent, current, host, host])
+  const merge = check(input).frames[3].merges[0]
+  assert.equal(merge.temporal![0].mode, 'bracketed')
+  assert.deepEqual(merge.temporal![0].witnesses.map(witness => witness.frame), [0, 4])
+})
+
+test('expanded enclosure cannot absorb independently moving actors despite complete raw donor overlap', () => {
+  const { host, current } = expandedEnclosure()
+  const input = compatibleFixture([host, current, host])
+  input.groups.frames[1].observations.find(group => group.id === 2)!.dx = 3
+  assert.equal(check(input).frames[1].merges.length, 0)
+})
+
+test('expanded enclosure requires every original child cell to have coherent motion', () => {
+  const { host, current, cells } = expandedEnclosure()
+  const input = compatibleFixture([host, current, host])
+  input.groups.frames[1].confidence[cells[0]] = 1
+  input.groups.frames[1].observations.find(group => group.id === 2)!.strongCells--
+  assert.equal(check(input).frames[1].merges.length, 0)
+})
+
+test('expanded enclosure rejects cardinal dominant contact and insufficient measured enclosure', () => {
+  const { host, current } = expandedEnclosure()
+  const cardinalDominant = structuredClone(current); cardinalDominant[4][4] = 0
+  const weakCardinal = structuredClone(current); paint(weakCardinal, -1, 4, 4, 3)
+  const weakPerimeter = structuredClone(current)
+  for (const [x, y] of [[10, 4], [3, 9], [10, 9], [4, 4], [5, 4]]) weakPerimeter[y][x] = -1
+  for (const candidate of [cardinalDominant, weakCardinal, weakPerimeter]) {
+    assert.equal(check(compatibleFixture([host, candidate, host])).frames[1].merges.length, 0)
+  }
+})
+
+test('expanded enclosure retains an absolute eight-times-maxCells bound', () => {
+  for (const [width, height, accepted] of [[10, 4, true], [7, 6, false]] as const) {
+    const { columns, rows, cells } = expandedEnclosure(width, height)
+    const host = grid(columns, rows), current = paint(structuredClone(host), 2, 4, 5, width, height)
+    current[4][3] = 0
+    const result = check(compatibleFixture([host, current, host])).frames[1]
+    assert.equal(result.merges.length, Number(accepted), `Fragment size ${cells.length}`)
+  }
+})
+
+test('expanded enclosure requires the current raw host to be at least twice its size', () => {
+  const { host, current, cells, columns } = expandedEnclosure()
+  const adjacent = new Set<number>()
+  for (const cell of cells) for (let y = -1; y <= 1; y++) for (let x = -1; x <= 1; x++) adjacent.add(cell + y * columns + x)
+  for (const hostSize of [cells.length * 2, cells.length * 2 - 1]) {
+    const candidate = structuredClone(current)
+    let count = candidate.flat().filter(id => id === 1).length
+    for (let cell = 0; cell < candidate.length * columns && count > hostSize; cell++) {
+      if (candidate[Math.floor(cell / columns)][cell % columns] !== 1 || adjacent.has(cell)) continue
+      candidate[Math.floor(cell / columns)][cell % columns] = 0; count--
+    }
+    assert.equal(count, hostSize)
+    assert.equal(check(compatibleFixture([host, candidate, host])).frames[1].merges.length, Number(hostSize >= cells.length * 2))
+  }
+})
+
+test('expanded enclosure still needs two independent raw donor observations', () => {
+  const { host, current, absent } = expandedEnclosure()
+  assert.equal(check(compatibleFixture([absent, current, host])).frames[1].merges.length, 0)
+})
+
+test('expanded same-side witnesses must share seventy-five percent of the same current cells', () => {
+  const { host, current, absent, cells, columns } = expandedEnclosure()
+  const first = structuredClone(host), second = structuredClone(host)
+  for (const cell of cells.slice(0, 6)) first[Math.floor(cell / columns)][cell % columns] = -1
+  for (const cell of cells.slice(-6)) second[Math.floor(cell / columns)][cell % columns] = -1
+  assert.equal(check(compatibleFixture([absent, current, first, second])).frames[1].merges.length, 0)
+})
+
+test('expanded enclosure does not introduce a same-side exception for older hosts with original-sized fragments', () => {
+  const { host, current, absent } = expandedEnclosure(3, 2)
+  current[4][4] = 0
+  assert.equal(check(compatibleFixture([absent, current, host, host])).frames[1].merges.length, 0)
+})
+
+test('expanded candidates cannot retarget a host of an already accepted spatial merge', () => {
+  const backdrop = () => grid(29, 19).map(row => row.map(id => id === 1 ? 3 : id))
+  const donor = paint(backdrop(), 1, 3, 4, 3, 3)
+  const current = paint(structuredClone(donor), 2, 4, 5)
+  paint(current, 1, 15, 6, 6, 4); current[5][14] = 0
+  const result = check(compatibleFixture([donor, current, donor]), { maxRun: 3 }).frames[1]
+  assert.equal(result.merges.length, 1)
+  assert.equal(result.merges[0].fromGroupId, 2); assert.equal(result.merges[0].toGroupId, 1)
+  assert.equal(result.merges[0].reason, 'enclosed')
+  assert.equal(result.trackLabels[6 * 29 + 15], 21)
+})
+
+test('expanded candidates cannot use an already accepted temporal source as their host', () => {
+  const backdrop = () => grid(31, 20).map(row => row.map(id => id === 1 ? 3 : id))
+  const donor = paint(backdrop(), 1, 16, 4, 9, 10)
+  const current = paint(structuredClone(donor), 2, 17, 6, 6, 4)
+  current[5][16] = 0
+  paint(current, 1, 4, 5, 3, 2); current[5][7] = 0
+  const result = check(compatibleFixture([donor, current, donor]), { maxRun: 3 }).frames[1]
+  assert.equal(result.merges.length, 1)
+  assert.equal(result.merges[0].fromGroupId, 1); assert.equal(result.merges[0].toGroupId, 3)
+  assert.equal(result.merges[0].reason, 'temporal')
+  assert.equal(result.trackLabels[6 * 31 + 17], 22)
 })
 
 test('partial fragments above maxCells are not hidden by the larger strict-enclosure cap', () => {

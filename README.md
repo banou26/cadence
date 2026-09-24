@@ -1312,7 +1312,7 @@ tracking plus a tracked-support inspector for the final completed-color output.
 The tracked inspector's stable-color switch permits the original frame-local
 view of exactly the same support. Provenance and source panels do not change.
 
-Verification (2026-09-25 local):
+Identity-only verification (2026-09-25 local, before fragment refinement):
 
 - `node --import tsx tests/vector-identity-scenes.ts` refreshes
   `diagnostics/vector-identity-scenes.json`. All 584 pairs across the six-shot
@@ -1338,9 +1338,13 @@ Verification (2026-09-25 local):
   source/vectors above and tracked completed support/provenance below. It is a
   repeated source-clock diagnostic, not an interpolated anime result. Decoded
   SHA-256: `084e7a0e8ad3869136981f8d8d44aa5d6cf9f2b59e2b99fe5e99f23d81844eb5`.
-  The encoded lower-left panels at output frames 236/251/258/266/273/288 are in
+  This historical hash predates fragment refinement; the reusable movie path
+  is overwritten by the latest verified pipeline. The encoded lower-left
+  panels at output frames 236/251/258/266/273/288 are in
   `diagnostics/vector-identity-video-sheet.png`. The small separate fragment at
-  source 115 remains a distinct measured group, not a newly filled region.
+  source 115 remains a distinct measured group in this identity-only baseline,
+  not a newly filled region. Fragment refinement below changes its derived
+  completed membership, not that measurement.
 
 These checks establish association of the observed regions, not semantic object
 counts. Different motion fragments belonging to one character can still have
@@ -1392,6 +1396,51 @@ A real tiny animated part embedded in another foreground region can satisfy
 these same tests. This bounded geometric rule cannot establish semantic or
 pixel-perfect ownership. Persistent separate movement, ambiguous crossings and
 larger partially enclosed fragments deliberately remain unresolved.
+
+Verification (2026-09-25 local):
+
+- `node --import tsx tests/vector-fragment-scenes.ts` recomputes all 584 pairs
+  of the six-scene suite. It reuses `diagnostics/vector-fragment-scenes.json`
+  and `diagnostics/vector-fragment-review.png`. Source, original/refined group,
+  completed-support and identity hashes remain unchanged. The guarded pass
+  makes 107 merges covering 297 originally measured cells: street-busy 53,
+  market-pan 166, cart-parallax 13, long-pan 45, s1-day-pan 12, s1-day-busy 8.
+  No inferred attachments change on this footage; unit tests cover that branch.
+- Market pairs 76/79/82/85 merge 12/10/12/16 embedded cells into the left group;
+  pair 115 merges the lone character's cell 589 into its enclosing host.
+  The independent eight-cell left actor at pair 109 and spatially separated
+  groups at 94/103 remain unchanged. These coordinates are test controls, not
+  production inputs.
+- The initial partial-enclosure trial is **rejected**: long-pan pair 128
+  attached nine background-region cells to the nearer tree. Five upper-strip
+  cells had 9 host versus 7 dominant boundary neighbors; another four had 9
+  versus 5. The upper strip's original pixels fit dominant motion at mean
+  absolute error 1.419 versus 5.452 8-bit codes for the proposed trunk motion.
+  The 2:1 boundary guard now refuses both components, with all nine original
+  memberships protected. The report preserves the rejected trial hash, counts
+  and per-cell photometric evidence instead of treating raw group-zero
+  preservation as proof of semantic background ownership.
+- All 405 Cadence tests and typecheck pass, including enclosure, duration,
+  competing-owner, attachment, edge-entry and contested-parallax controls.
+  Six-scene invariants and selected visual controls do not establish universal
+  semantic ownership or pixel-perfect silhouettes.
+- Editor validation passes 220 tests, typecheck, lint, build and the full
+  dedicated desktop/mobile browser smoke. Source pairs 85/115 merge 16/1 cells;
+  independent/held controls 109/101 merge zero. Each compares 518,400 completed
+  display pixels with original measurements, source bytes, coverage, opacity
+  and all unlisted memberships preserved. The report is
+  `diagnostics/vector-market-fragment-browser.json`, with paired original/merged
+  PNGs using the same prefix and source-pair numbers.
+- The refreshed `diagnostics/vector-market-review.mp4` has 293 frames at
+  1920x1080/60fps, source/vectors above and derived completed support/provenance
+  below. Decoded SHA-256:
+  `0b4f9224a8176fe978eb8b12950ede753233bffb5bbd647de9ca60ef0a978a01`.
+  `diagnostics/vector-fragment-video-sheet.png` contains decoded lower-left
+  panels at output frames 213/236/273/288. Visual checks confirm the requested
+  parent colors and the protected independent group. The six-scene review also
+  checks the rejected long-pan 128 case remains unchanged and the largest
+  remaining long-pan 112 merge lies inside its trunk. This is a source-clock
+  diagnostic, not interpolated anime or a recovered silhouette.
 
 ### Spatial support completion
 

@@ -15,10 +15,15 @@ export type VectorBorderCorrection = {
   replacement: { dx: number; dy: number }
   footprint: VectorBorderScore
   context: VectorBorderScore
+  /** Observed-only low-pass evidence, used only after raw relative/context gates pass. */
+  filterRadius?: 2
+  rawFootprint?: VectorBorderScore
+  rawContext?: VectorBorderScore
 }
 
 type Motion = { dx: number; dy: number }
 type Bounds = { left: number; top: number; right: number; bottom: number }
+type Raster = { width: number; height: number; data: Uint8Array | Float32Array }
 
 function interior(cell: MotionCell, width: number, height: number, margin: number): boolean {
   return cell.coherent && [0, 1].every(t => cell.x + t * cell.dx! >= margin && cell.y + t * cell.dy! >= margin
@@ -44,10 +49,24 @@ function components(cells: number[], grid: MotionGrid): number[][] {
   return result
 }
 
-function compare(a: AnalysisFrame, b: AnalysisFrame, bounds: Bounds, candidate: Motion, reference: Motion): VectorBorderScore {
+function lowpass(frame: AnalysisFrame): Raster {
+  const { width, height, data } = frame, kernel = [1, 4, 6, 4, 1]
+  const horizontal = new Float32Array(data.length), filtered = new Float32Array(data.length)
+  for (let y = 0; y < height; y++) for (let x = 2; x < width - 2; x++) for (let c = 0; c < 3; c++) {
+    const p = (y * width + x) * 3 + c
+    for (let k = 0; k < 5; k++) horizontal[p] += data[p + (k - 2) * 3] * kernel[k] / 16
+  }
+  for (let y = 2; y < height - 2; y++) for (let x = 2; x < width - 2; x++) for (let c = 0; c < 3; c++) {
+    const p = (y * width + x) * 3 + c
+    for (let k = 0; k < 5; k++) filtered[p] += horizontal[p + (k - 2) * width * 3] * kernel[k] / 16
+  }
+  return { width, height, data: filtered }
+}
+
+function compare(a: Raster, b: Raster, bounds: Bounds, candidate: Motion, reference: Motion, margin = 0): VectorBorderScore {
   const { width, height } = a
-  const visible = (x: number, y: number, motion: Motion) => x + motion.dx >= 0 && x + motion.dx <= width - 1
-    && y + motion.dy >= 0 && y + motion.dy <= height - 1
+  const visible = (x: number, y: number, motion: Motion) => x + motion.dx >= margin && x + motion.dx <= width - margin - 1
+    && y + motion.dy >= margin && y + motion.dy <= height - margin - 1
   const sample = (x: number, y: number, c: number) => {
     const x0 = Math.floor(x), y0 = Math.floor(y), x1 = Math.min(width - 1, x0 + 1), y1 = Math.min(height - 1, y0 + 1)
     const fx = x - x0, fy = y - y0
@@ -55,8 +74,8 @@ function compare(a: AnalysisFrame, b: AnalysisFrame, bounds: Bounds, candidate: 
       + (b.data[(y1 * width + x0) * 3 + c] * (1 - fx) + b.data[(y1 * width + x1) * 3 + c] * fx) * fy
   }
   let compared = 0, candidateVisible = 0, originalAbs = 0, originalSquare = 0, referenceAbs = 0, referenceSquare = 0
-  for (let y = Math.max(0, bounds.top); y < Math.min(height, bounds.bottom); y++) {
-    for (let x = Math.max(0, bounds.left); x < Math.min(width, bounds.right); x++) {
+  for (let y = Math.max(margin, bounds.top); y < Math.min(height - margin, bounds.bottom); y++) {
+    for (let x = Math.max(margin, bounds.left); x < Math.min(width - margin, bounds.right); x++) {
       if (!visible(x, y, candidate)) continue
       candidateVisible++
       if (!visible(x, y, reference)) continue
@@ -76,9 +95,10 @@ function compare(a: AnalysisFrame, b: AnalysisFrame, bounds: Bounds, candidate: 
     reference: { mae: referenceAbs / denominator, mse: referenceSquare / denominator } }
 }
 
-const wins = (score: VectorBorderScore, minimum: number, maximumError: number) => score.compared >= minimum
-  && score.reference.mae <= maximumError && score.candidate.mae - score.reference.mae >= .5
+const improves = (score: VectorBorderScore) => score.candidate.mae - score.reference.mae >= .5
   && score.reference.mae <= score.candidate.mae * .5 && score.reference.mse <= score.candidate.mse * .5
+const wins = (score: VectorBorderScore, minimum: number, maximumError: number) => score.compared >= minimum
+  && score.reference.mae <= maximumError && improves(score)
 
 function preservesPartition(before: FrameVectorGroups, after: FrameVectorGroups, corrected: Set<number>): boolean {
   const a = before.frames[0].labels, b = after.frames[0].labels
@@ -118,6 +138,7 @@ export function refineVectorBorders(a: AnalysisFrame, b: AnalysisFrame, grid: Mo
     return { grid: output, corrections }
   }
   const reference = { dx: dominant.dx, dy: dominant.dy }
+  let filtered: [Raster, Raster] | undefined
   for (const group of groups.slice(1)) for (const component of components(group.cells, grid)) {
     // A distant actor can share an edge error's velocity without supporting that
     // edge patch. Connectivity only determines eligibility; pixels decide the fit.
@@ -128,16 +149,29 @@ export function refineVectorBorders(a: AnalysisFrame, b: AnalysisFrame, grid: Mo
       if ([0, 1].every(t => cell.x + t * cell.dx! >= margin && cell.y + t * cell.dy! >= margin
         && cell.x + cell.width + t * cell.dx! <= width - margin && cell.y + cell.height + t * cell.dy! <= height - margin)) continue
       const original = { dx: cell.dx!, dy: cell.dy! }
-      const footprint = compare(a, b, { left: cell.x, top: cell.y, right: cell.x + cell.width, bottom: cell.y + cell.height }, original, reference)
+      const bounds = { left: cell.x, top: cell.y, right: cell.x + cell.width, bottom: cell.y + cell.height }
+      let footprint = compare(a, b, bounds, original, reference)
       // A model must not improve its score by moving the distinguishing pixels
       // offscreen. This matters for a genuinely entering foreground object.
-      if (footprint.compared !== footprint.candidateVisible || !wins(footprint, 8, 4)) continue
+      if (footprint.compared !== footprint.candidateVisible || footprint.compared < 8 || !improves(footprint)) continue
       const radius = Math.ceil(grid.cellSize * 1.5), cx = cell.x + cell.width / 2, cy = cell.y + cell.height / 2
-      const context = compare(a, b, { left: Math.floor(cx - radius), top: Math.floor(cy - radius),
-        right: Math.ceil(cx + radius), bottom: Math.ceil(cy + radius) }, original, reference)
+      const contextBounds = { left: Math.floor(cx - radius), top: Math.floor(cy - radius),
+        right: Math.ceil(cx + radius), bottom: Math.ceil(cy + radius) }
+      let context = compare(a, b, contextBounds, original, reference)
       if (!wins(context, 32, 8)) continue
+      const evidence: Pick<VectorBorderCorrection, 'filterRadius' | 'rawFootprint' | 'rawContext'> = {}
+      if (!wins(footprint, 8, 4)) {
+        // Sharp resampled outlines can fail raw absolute error despite decisive
+        // raw relative/context evidence. Test a fixed descriptor, without padded
+        // taps or uint8 rounding, and keep both support counts visible in the trace.
+        filtered ??= [lowpass(a), lowpass(b)]
+        Object.assign(evidence, { filterRadius: 2, rawFootprint: footprint, rawContext: context })
+        footprint = compare(filtered[0], filtered[1], bounds, original, reference, 2)
+        context = compare(filtered[0], filtered[1], contextBounds, original, reference, 2)
+        if (footprint.compared !== footprint.candidateVisible || !wins(footprint, 8, 4) || !wins(context, 32, 8)) continue
+      }
       output.cells[index] = { ...cell, ...reference }
-      corrections.push({ cell: index, motionId: group.motionId, original, replacement: { ...reference }, footprint, context })
+      corrections.push({ cell: index, motionId: group.motionId, original, replacement: { ...reference }, footprint, context, ...evidence })
     }
   }
   if (corrections.length) {

@@ -17,6 +17,12 @@ function image(width: number, height: number, value?: (x: number, y: number, c: 
   return { width, height, data }
 }
 
+const coverage = (x: number, left: number, right: number) => Math.max(0, Math.min(x + .5, right) - Math.max(x - .5, left))
+
+function intervalImage(width: number, height: number, left: number, right: number): AnalysisFrame {
+  return image(width, height, x => 20 + 100 * coverage(x, left, right))
+}
+
 function translate(a: AnalysisFrame, motion: Motion): AnalysisFrame {
   const b = image(a.width, a.height)
   for (let y = 0; y < a.height; y++) for (let x = 0; x < a.width; x++) {
@@ -76,6 +82,19 @@ function run(a: AnalysisFrame, b: AnalysisFrame, grid: MotionGrid) {
       assert(score.reference.mse <= score.candidate.mse * .5)
       assert(score.candidate.mae - score.reference.mae >= .5)
     }
+    if (correction.filterRadius !== undefined) {
+      assert.equal(correction.filterRadius, 2)
+      assert(correction.rawFootprint && correction.rawContext)
+      assert.equal(correction.rawFootprint.compared, correction.rawFootprint.candidateVisible)
+      for (const score of [correction.rawFootprint, correction.rawContext]) {
+        assert(score.reference.mae <= score.candidate.mae * .5)
+        assert(score.reference.mse <= score.candidate.mse * .5)
+        assert(score.candidate.mae - score.reference.mae >= .5)
+      }
+      assert(correction.rawFootprint.reference.mae > 4, 'Filtering is only a fallback for the raw absolute footprint cap')
+      assert(correction.rawContext.reference.mae <= 8)
+      assert(correction.footprint.compared <= correction.rawFootprint.compared)
+    }
   }
   return result
 }
@@ -94,6 +113,49 @@ test('observed pixels correct biased border-only modes on all four edges and sev
     assert.equal(result.corrections[0].footprint.reference.mae, 0)
     assert.equal(result.corrections[0].context.reference.mae, 0)
   }
+})
+
+test('known subpixel translation of a sharp step uses an explicitly observed filtered fallback', () => {
+  const { grid } = fixture({ dx: -2.5, dy: 0 })
+  const a = intervalImage(96, 80, 5.5, Infinity), b = intervalImage(96, 80, 3, Infinity)
+  const index = setMotion(grid, 0, 4, { dx: -4, dy: 0 }), result = run(a, b, grid)
+  assert.deepEqual(result.corrections.map(correction => correction.cell), [index])
+  const correction = result.corrections[0]
+  assert.equal(correction.filterRadius, 2)
+  assert.equal(correction.rawFootprint!.reference.mae, 12.5)
+  assert.equal(correction.rawFootprint!.compared, 32)
+  assert.equal(correction.footprint.compared, 16)
+  assert(Math.abs(correction.footprint.reference.mae - 3.90625) < 1e-6)
+  assert.equal(result.grid.cells[index].dx, -2.5)
+})
+
+test('filtered fallback cannot use reflected kernels or too few fully observed footprint centers', () => {
+  const { grid } = fixture({ dx: -2.5, dy: 0 })
+  const a = intervalImage(96, 80, 5.5, Infinity), b = intervalImage(96, 80, 3, Infinity)
+  setMotion(grid, 0, 4, { dx: -6, dy: 0 })
+  assert.deepEqual(run(a, b, grid).corrections, [])
+})
+
+test('one- and two-pixel genuine subpixel outlines cannot be erased by a filtered background fit', () => {
+  for (const lineWidth of [1, 2]) {
+    const { grid } = fixture({ dx: -2.5, dy: 0 }), actualDx = -4.25
+    const a = intervalImage(96, 80, 5.5, 5.5 + lineWidth)
+    const b = intervalImage(96, 80, 5.5 + actualDx, 5.5 + lineWidth + actualDx)
+    const index = setMotion(grid, 0, 4, { dx: actualDx, dy: 0 }), result = run(a, b, grid)
+    assert.deepEqual(result.corrections, [])
+    assert.equal(result.grid.cells[index].dx, actualDx)
+  }
+})
+
+test('blurring an aliased periodic texture cannot resolve tied raw motion evidence', () => {
+  const { grid } = fixture({ dx: -2.5, dy: 0 })
+  const periodic = (shift: number) => image(96, 80, x => {
+    let value = 0
+    for (let start = -8.5; start < 104; start += 2) value += coverage(x, start + shift, start + 1 + shift)
+    return 20 + 100 * value
+  })
+  setMotion(grid, 0, 4, { dx: -4, dy: 0 })
+  assert.deepEqual(run(periodic(0), periodic(-2.5), grid).corrections, [])
 })
 
 test('missing candidates remain missing and weak corrected candidates retain their quality', () => {

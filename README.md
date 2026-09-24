@@ -1107,6 +1107,14 @@ same evidence, so a blanket border-group merge or minimum lifetime is unsafe.
   scales; absolute error must fall by at least 0.5 eight-bit codes. The winning
   footprint/context MAE must be at most 4/8 codes. These are conservative motion
   checks, not a general grain estimator or semantic ownership guarantee.
+- If only the raw footprint's absolute cap fails, a fixed 5x5 binomial descriptor
+  may resolve sharp-edge resampling error. Raw footprint relative gains and
+  visibility retention, plus every raw context gate, must already pass. Filtered
+  footprint/context must independently pass the same 4/8 caps and relative gains,
+  with at least 8/32 observed descriptor centers. All active filter/bilinear taps
+  stay inside both images; the reference cannot discard candidate-visible
+  descriptor centers either. Filtering is separable Float32 with no padded taps
+  or eight-bit rounding. It affects only analysis, never source/output artwork.
 - Recheck the entire unchanged-cell partition after applying the proposed batch,
   both with coarse grouping and the approved default subtle/proximity grouping.
   ID renumbering is harmless, but any other merge, split or lost background
@@ -1117,6 +1125,9 @@ same evidence, so a blanket border-group merge or minimum lifetime is unsafe.
 Ties, conflicting evidence, large residuals and insufficient support retain the
 original vector. Corrections record the cell, original coarse motion ID, original
 and replacement displacement, both score pairs and observed sample counts.
+Descriptor-based corrections additionally expose `filterRadius: 2`,
+`rawFootprint` and `rawContext`, retaining the original errors and visibility
+counts rather than hiding the reduced descriptor support.
 Interior-connected actors remain untouched, including single-pair drawing
 changes. No temporal persistence requirement or constant scene speed is added.
 
@@ -1135,6 +1146,14 @@ support/provenance. Native browser captures at source 40/46/52 (output
 adds no cells to those fragments. They share a velocity ID with real actor cells
 elsewhere, which exposed the overly broad scope of the previous whole-mode
 interior safeguard.
+
+Source 46's two clipped pot-outline cells expose a separate resampling issue:
+even a local subpixel search cannot reduce raw reference MAE below 4 codes.
+The reference still wins raw relative/context checks. The observed descriptor
+checks the lower-frequency edge evidence without relaxing those checks; the
+footprint has 24 raw sample centers but only 8 fully observed filtered centers.
+Analytically box-sampled edge tests cover this fallback, together with genuine
+one/two-pixel moving outlines, aliased periodic ties, and insufficient support.
 
 Run `node --import tsx tests/vector-edge-flashes.ts` for the original diagnosis,
 and `node --import tsx tests/vector-border-evidence.ts` for the observed-pixel

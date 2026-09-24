@@ -14,6 +14,29 @@ function groups(rows: string[], mixed: number[] = []): FrameVectorGroups {
         strongCells: [...labels.keys()].filter(index => labels[index] === id && !mixed.includes(index)).length })) }],
   }
 }
+
+function assertHoleFixedPoint(labels: Int32Array, columns: number) {
+  const rows = labels.length / columns, visited = new Set<number>()
+  for (const [seed, label] of labels.entries()) {
+    if (label >= 0 || visited.has(seed)) continue
+    const cells = [seed], boundary = new Set<number>()
+    let edge = false
+    visited.add(seed)
+    for (let cursor = 0; cursor < cells.length; cursor++) {
+      const index = cells[cursor], x = index % columns, y = Math.floor(index / columns)
+      edge ||= x === 0 || x === columns - 1 || y === 0 || y === rows - 1
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const nx = x + dx, ny = y + dy
+        if (nx < 0 || nx >= columns || ny < 0 || ny >= rows) continue
+        const next = ny * columns + nx
+        if (labels[next] >= 0) boundary.add(labels[next])
+        else if (!visited.has(next)) { visited.add(next); cells.push(next) }
+      }
+    }
+    assert(edge || boundary.size !== 1, 'No fillable single-owner enclosed component may remain after convergence')
+  }
+}
+
 function check(input: FrameVectorGroups, options: Parameters<typeof completeFrameVectorSupport>[1] = {}) {
   const before = structuredClone(input), result = completeFrameVectorSupport(input, options), frame = result.frames[0]
   assert.deepEqual(input, before, 'Raw observations, vectors, labels and confidence are immutable')
@@ -37,6 +60,7 @@ function check(input: FrameVectorGroups, options: Parameters<typeof completeFram
   }
   assert.equal(seen.size, counts[2] + counts[3])
   assert.deepEqual(frame.counts, { measured: counts[1], holes: counts[2], border: counts[3], unknown: counts[0] })
+  if (options.fillHoles !== false) assertHoleFixedPoint(frame.labels, Math.ceil(input.width / input.cellSize))
   return frame
 }
 
@@ -99,6 +123,29 @@ test('one measured edge owner fills that entire edge, including sparse and weak 
   }
 })
 
+test('exactly 75 percent of measured edge cells qualifies while unknowns do not dilute the vote', () => {
+  for (const mixed of [[], [0, 4, 8, 11]]) {
+    const input = groups(['A...A...A..B', ...Array(5).fill('............')], mixed)
+    const frame = check(input, { edgeReach: 1 })
+    assert.deepEqual([...frame.labels.slice(0, 12)], [...Array(11).fill(0), 1])
+    assert.equal(frame.provenance[11], 1, 'The measured minority remains its own layer')
+    assert.equal(input.frames[0].confidence[11], mixed.length ? 1 : 2)
+    for (const index of [1, 2, 3, 5, 6, 7, 9, 10]) assert.equal(frame.provenance[index], 3)
+    for (const options of [{ fillEdges: false }, { edgeReach: 0 }]) {
+      assert.deepEqual(check(input, options).labels, input.frames[0].labels)
+    }
+  }
+})
+
+test('an edge below 75 percent or tied at 50 percent does not qualify', () => {
+  for (const edge of ['A...A......B', 'A..........B', 'A.A.A.A.A.BB']) {
+    const input = groups([edge, ...Array(5).fill('.'.repeat(edge.length))]), frame = check(input, { edgeReach: 1 })
+    for (let index = 0; index < edge.length; index++) {
+      assert.equal(frame.labels[index], input.frames[0].labels[index], 'An unqualified edge cannot claim its unknown cells')
+    }
+  }
+})
+
 test('a unanimous edge overrides weaker inward-ray proposals from a different interior layer', () => {
   const input = groups(['.....A......', '.BBBBBBBBBB.', ...Array(6).fill('............')])
   const frame = check(input, { fillHoles: false })
@@ -138,6 +185,23 @@ test('hole filling runs after edge completion while preserving separate inferenc
     assert.deepEqual(disabled.labels, input.frames[0].labels)
     assert.equal(disabled.counts.border, 0); assert.equal(disabled.counts.holes, 0)
   }
+})
+
+test('repeated hole completion retains a measured minority on a qualified edge and its mixed-owner interior', () => {
+  const input = groups(['AA.BA..', '.......', '.......', 'A.....A', '.......', '.......', '...A...'], [3])
+  const frame = check(input, { edgeReach: 1 })
+  assert.equal(frame.labels[3], 1); assert.equal(frame.provenance[3], 1)
+  assert.deepEqual(frame.counts, { measured: 7, border: 17, holes: 0, unknown: 25 })
+  assert.equal(frame.labels[24], -1, 'Iteration is not permission to erase a rival boundary label')
+})
+
+test('hole completion reaches a fixed point without consuming unrelated ambiguous or open components', () => {
+  const enclosed = check(groups(['AAAAAAAAAAA', 'A..AAA..ABA', 'A..AAA..ABA', 'AAAAAAAAAAA',
+    'A.........A', 'A....B....A', 'A.........A', 'AAAAAAAAAAA']), { fillEdges: false })
+  assert.equal(enclosed.counts.holes, 8)
+  assert.equal(enclosed.counts.unknown, 26, 'The lower component borders both A and B')
+  const open = check(groups(['.AAAA', 'A.AAA', 'AA.AA', 'AAAAA', 'AAAAA']), { fillEdges: false })
+  assert.equal(open.counts.holes, 0); assert.equal(open.counts.unknown, 3)
 })
 
 test('an entirely unknown frame and isolated sparse patches cannot claim the viewport', () => {

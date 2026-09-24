@@ -1288,11 +1288,14 @@ split. It adds a separate completed support map without changing any measured
 labels, confidence, motion representatives, IDs or source pixels. It is geometric
 inference, not proof of foreground/background ownership or recovered artwork.
 
-- **Extend to edges** (`fillEdges: true`) runs first. If the original measured
-  cells touching an actual frame edge have exactly one group ID, all missing
-  cells on that edge inherit it. One measured anchor is enough; mixed confidence
-  does not revoke a measured ID. There is no along-edge distance limit. An empty
-  or multi-group edge cannot qualify for this whole-edge closure.
+- **Extend to edges** (`fillEdges: true`) runs first. If one group owns at least
+  **75% of the original measured cells** touching an actual frame edge, all
+  missing cells on that edge inherit it. Unknown cells are excluded from the
+  denominator; three votes versus one qualify, but two versus one do not.
+  Minority measured cells keep their IDs. One measured anchor alone still
+  qualifies at 100%; mixed confidence does not revoke a measured ID. There is
+  no along-edge distance limit. An empty edge, tie or weaker majority cannot
+  qualify for this whole-edge closure.
 - The four edges read the same original map. Newly filled corners cannot qualify
   another edge. Different owners proposing the same corner leave it unknown.
   Explicit edge ownership takes precedence over the bounded fallback below;
@@ -1316,7 +1319,15 @@ inference, not proof of foreground/background ownership or recovered artwork.
   only if it touches no frame edge and its entire eight-neighbor boundary belongs
   to exactly one layer. A diagonal escape or competing layer prevents filling.
   The newly closed edges can therefore enclose previously open holes. Fully
-  enclosed holes have no arbitrary area limit.
+  enclosed holes have no arbitrary area limit. Repeat the hole pass until no
+  cells change, without rerunning edge votes or reassigning known labels.
+
+The repeat-until-stable implementation uses an iterative loop rather than the
+call stack. Every productive pass assigns previously unknown cells, so it must
+terminate. Whole eight-connected components normally already reach that fixed
+point in one productive pass: two unknown areas touching each other are part of
+the same component. Repetition does not turn a mixed-owner or frame-connected
+void into a valid enclosed hole and is not a neighbor-by-neighbor growth rule.
 
 Whole-edge closure is intentionally stronger than the old ray-majority rule.
 Sparse same-owner anchors on all four sides can enclose and fill a large interior;
@@ -1455,7 +1466,8 @@ completed map has no unknown cells on 0/20. On 94/103 it adds 19/8 enclosed cell
 and 83/63 edge cells respectively, leaving 111/135 ambiguous cells unknown. Every completed
 cell decodes to an existing ID and an explicit measured/enclosed/edge provenance.
 The browser also reconstructs all four edge-owner sets from raw PNG pixels and
-checks unanimous full-edge labels and conflicting corners independently.
+checks 75%-majority full-edge labels, minority preservation and conflicting
+corners independently.
 Both fill controls off reproduce raw support exactly. The full-size independent
 completion ports and desktop/mobile layouts pass the browser check.
 Current sheets use `diagnostics/vector-market-support-{000,020,094,103}.png`,

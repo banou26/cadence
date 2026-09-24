@@ -1312,6 +1312,41 @@ tracking plus a tracked-support inspector for the final completed-color output.
 The tracked inspector's stable-color switch permits the original frame-local
 view of exactly the same support. Provenance and source panels do not change.
 
+Verification (2026-09-25 local):
+
+- `node --import tsx tests/vector-identity-scenes.ts` refreshes
+  `diagnostics/vector-identity-scenes.json`. All 584 pairs across the six-shot
+  suite retain the approved raw/refined grouping and completed-support hashes,
+  including all 390,427 measured cells. Association is deterministic and
+  one-to-one; dormant lists and track summaries are independently checked.
+- Native market pairs 88-110 retain the left group's track 2 and the lone
+  character's track 6 through on-3s holds, five absent pairs, a 49-to-8-cell
+  detection shrink, and reversed local IDs at pair 109. IDs are scene/run-local:
+  the separately encoded browser clip uses track 5 for the lone character.
+- The browser checks source pairs 94, 100, 101, 103, 106, 107 and 109. Each checks
+  1,036,800 rendered measured/completed support pixels, exact original-color
+  output with tracking display disabled, source/provenance/background equality,
+  and stable foreground reappearance with held-frame dormancy. Evidence reuses
+  `diagnostics/vector-market-identity-browser.json` and its `*-identity-*.png`
+  images; subject probes are test-only, never production inputs.
+- All 381 Cadence tests and typecheck pass. One earlier full run under concurrent
+  load hit the existing worker-pool test's fixed 30 ms startup wait; that test
+  passed separately and the complete rerun passed without a code change.
+- Editor validation passes 215 tests, typecheck, lint, build and the dedicated
+  direct-motion desktop/mobile browser smoke. The refreshed
+  `diagnostics/vector-market-review.mp4` has 293 frames at 1920x1080/60fps,
+  source/vectors above and tracked completed support/provenance below. It is a
+  repeated source-clock diagnostic, not an interpolated anime result. Decoded
+  SHA-256: `084e7a0e8ad3869136981f8d8d44aa5d6cf9f2b59e2b99fe5e99f23d81844eb5`.
+  The encoded lower-left panels at output frames 236/251/258/266/273/288 are in
+  `diagnostics/vector-identity-video-sheet.png`. The small separate fragment at
+  source 115 remains a distinct measured group, not a newly filled region.
+
+These checks establish association of the observed regions, not semantic object
+counts. Different motion fragments belonging to one character can still have
+different tracks. Six-scene support conservation also does not prove identity
+correctness in every other scene or across every occlusion.
+
 ### Spatial support completion
 
 `completeFrameVectorSupport(groups, options)` runs after the approved proximity

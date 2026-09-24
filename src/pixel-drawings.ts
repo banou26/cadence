@@ -1,0 +1,180 @@
+import {
+  CC_STAT_AREA, CC_STAT_HEIGHT, CC_STAT_LEFT, CC_STAT_TOP, CC_STAT_WIDTH, CV_8UC1, MORPH_CLOSE, MORPH_ELLIPSE,
+  Mat, connectedComponentsWithStats, erode, getStructuringElement, matFromArray, morphologyEx,
+} from '@banou/opencv-wasm'
+import { CHANGED, INK_HERE, INK_THERE, type PairChange } from './pixel-change.ts'
+import type { Translation } from './pixel-frame.ts'
+import type { Box } from './types.ts'
+
+/** Frame pixel (x, y) shows world point (x - positions[t].dx, y - positions[t].dy). */
+export type CameraPath = { width: number; height: number; positions: Translation[] }
+
+/** Integer world rectangle covering every frame of the path. */
+export type WorldAtlas = { x: number; y: number; width: number; height: number }
+
+/** Ink appears across the pair: the later frame is darker. */
+export const ARRIVE = 1
+/** Ink disappears across the pair: the earlier frame is darker. */
+export const LEAVE = 2
+export const CHANGE = 4
+
+/** Sorted world-atlas indices of one pair's changes, grown to absorb integer placement. */
+export type PairEvidence = { indices: Uint32Array; flags: Uint8Array }
+
+export type DrawingEvidence = { camera: CameraPath; atlas: WorldAtlas; dilation: number; inkDilation: number; pairs: PairEvidence[] }
+
+export function cameraPath(width: number, height: number, steps: Translation[]): CameraPath {
+  const positions: Translation[] = [{ dx: 0, dy: 0 }]
+  for (const step of steps) {
+    const last = positions[positions.length - 1]
+    positions.push({ dx: last.dx + step.dx, dy: last.dy + step.dy })
+  }
+  return { width, height, positions }
+}
+
+export function worldAtlas(camera: CameraPath, margin = 2): WorldAtlas {
+  const xs = camera.positions.map(p => -Math.round(p.dx)), ys = camera.positions.map(p => -Math.round(p.dy))
+  const x = Math.min(...xs) - margin, y = Math.min(...ys) - margin
+  return { x, y, width: Math.max(...xs) + camera.width + margin - x, height: Math.max(...ys) + camera.height + margin - y }
+}
+
+/** Integer atlas offset of a frame: atlas column = x + offset.x, row = y + offset.y. */
+export function frameOffset(camera: CameraPath, atlas: WorldAtlas, frame: number): { x: number; y: number } {
+  const p = camera.positions[frame]
+  return { x: -Math.round(p.dx) - atlas.x, y: -Math.round(p.dy) - atlas.y }
+}
+
+/**
+ * Merge a pair's two directions into world coordinates. `forward` tests frame `pair` against the next
+ * frame, `backward` the next frame against `pair`; each keeps its own frame's pixel grid.
+ */
+export function pairEvidence(camera: CameraPath, atlas: WorldAtlas, pair: number, forward: PairChange, backward: PairChange, dilation = 1, inkDilation = 0): PairEvidence {
+  const { width, height } = camera
+  if (forward.width !== width || backward.width !== width || forward.height !== height || backward.height !== height) throw new RangeError('Pair changes must match the camera frame size')
+  const a = frameOffset(camera, atlas, pair), b = frameOffset(camera, atlas, pair + 1)
+  const left = Math.min(a.x, b.x) - dilation, top = Math.min(a.y, b.y) - dilation
+  const w = Math.max(a.x, b.x) + width + dilation - left, h = Math.max(a.y, b.y) + height + dilation - top
+  const raw = new Uint8Array(w * h)
+  const mark = (change: PairChange, offset: { x: number; y: number }, here: number, there: number) => {
+    for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+      const f = change.flags[y * width + x]
+      if (!(f & CHANGED)) continue
+      raw[(y + offset.y - top) * w + x + offset.x - left] |= CHANGE | (f & INK_HERE ? here : 0) | (f & INK_THERE ? there : 0)
+    }
+  }
+  mark(forward, a, LEAVE, ARRIVE)
+  mark(backward, b, ARRIVE, LEAVE)
+  // Only the change bit grows: it absorbs integer placement for the brackets. Ink stays where it was
+  // measured, or a line leaving one pixel lends its neighbor the ink of a line arriving next to it.
+  // Growth absorbs the half-pixel quantization of each frame's world placement. A pixel's own measured
+  // ink always wins over ink lent by a neighbor: a line leaving it next to a line arriving must not
+  // read as both.
+  const grown = raw.slice(), reach = Math.max(dilation, inkDilation)
+  if (reach > 0) for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const f = raw[y * w + x]
+    if (!f) continue
+    for (let yy = Math.max(0, y - reach); yy <= Math.min(h - 1, y + reach); yy++) for (let xx = Math.max(0, x - reach); xx <= Math.min(w - 1, x + reach); xx++) {
+      const near = Math.max(Math.abs(yy - y), Math.abs(xx - x)), target = yy * w + xx
+      grown[target] |= (near <= dilation ? CHANGE : 0) | (near <= inkDilation && !(raw[target] & (ARRIVE | LEAVE)) ? f & (ARRIVE | LEAVE) : 0)
+    }
+  }
+  let count = 0
+  for (let i = 0; i < grown.length; i++) count += Number(grown[i] !== 0)
+  const indices = new Uint32Array(count), flags = new Uint8Array(count)
+  let k = 0
+  for (let y = 0; y < h; y++) {
+    const ay = y + top
+    if (ay < 0 || ay >= atlas.height) continue
+    for (let x = 0; x < w; x++) {
+      const f = grown[y * w + x], ax = x + left
+      if (!f || ax < 0 || ax >= atlas.width) continue
+      indices[k] = ay * atlas.width + ax; flags[k++] = f
+    }
+  }
+  return { indices: indices.slice(0, k), flags: flags.slice(0, k) }
+}
+
+export type SilhouetteOptions = { closeRadius?: number; minimumArea?: number }
+
+/**
+ * Pixels of one frame that belong to a drawing held at that frame. A pixel is ink of the held drawing
+ * when ink arrived at its last change before the frame, or leaves at its next change after it. Ink is
+ * closed, enclosed holes are filled and small components dropped. Background vacated or about to be
+ * covered keeps the other ink sign and stays outside; artwork that never changes is never a drawing.
+ */
+export type DrawingSilhouette = {
+  width: number; height: number; frame: number
+  /** 1 inside a silhouette. */
+  mask: Uint8Array
+  /** Bit ARRIVE: ink from the entry change; bit LEAVE: ink from the exit change. */
+  ink: Uint8Array
+  components: { area: number; box: Box }[]
+}
+
+export function drawingInk(evidence: DrawingEvidence, frame: number): Uint8Array {
+  const { camera, atlas, pairs } = evidence, { width, height } = camera
+  if (!Number.isInteger(frame) || frame < 0 || frame > pairs.length) throw new RangeError('Frame is outside the evidence')
+  const offset = frameOffset(camera, atlas, frame)
+  const last = new Uint8Array(width * height), next = new Uint8Array(width * height)
+  const project = (target: Uint8Array, pair: PairEvidence) => {
+    const { indices, flags } = pair
+    for (let i = 0; i < indices.length; i++) {
+      const index = indices[i], ay = Math.floor(index / atlas.width), ax = index - ay * atlas.width
+      const x = ax - offset.x, y = ay - offset.y
+      if (x >= 0 && y >= 0 && x < width && y < height) target[y * width + x] = flags[i]
+    }
+  }
+  for (let pair = 0; pair < frame; pair++) project(last, pairs[pair])
+  for (let pair = pairs.length - 1; pair >= frame; pair--) project(next, pairs[pair])
+  const ink = new Uint8Array(width * height)
+  for (let p = 0; p < ink.length; p++) ink[p] = (last[p] & ARRIVE) | (next[p] & LEAVE)
+  return ink
+}
+
+export function fillEnclosed(mask: Uint8Array, width: number, height: number): Uint8Array {
+  const inverse = new Uint8Array(mask.length)
+  for (let p = 0; p < mask.length; p++) inverse[p] = mask[p] ? 0 : 255
+  using source = matFromArray(height, width, CV_8UC1, inverse), labels = new Mat(), stats = new Mat(), centroids = new Mat()
+  const count = connectedComponentsWithStats(source, labels, stats, centroids, 4)
+  const touches = new Uint8Array(count), s = stats.data32S, columns = stats.cols
+  for (let label = 1; label < count; label++) {
+    const left = s[label * columns + CC_STAT_LEFT], top = s[label * columns + CC_STAT_TOP]
+    const right = left + s[label * columns + CC_STAT_WIDTH], bottom = top + s[label * columns + CC_STAT_HEIGHT]
+    touches[label] = Number(left === 0 || top === 0 || right === width || bottom === height)
+  }
+  const out = mask.slice(), l = labels.data32S
+  for (let p = 0; p < out.length; p++) if (!out[p] && !touches[l[p]]) out[p] = 1
+  return out
+}
+
+export function drawingSilhouette(evidence: DrawingEvidence, frame: number, options: SilhouetteOptions = {}): DrawingSilhouette {
+  const closeRadius = options.closeRadius ?? 6, minimumArea = options.minimumArea ?? 800
+  if (!Number.isInteger(closeRadius) || closeRadius < 0 || closeRadius > 32 || !Number.isInteger(minimumArea) || minimumArea < 1) throw new RangeError('Invalid silhouette options')
+  const { width, height } = evidence.camera
+  const ink = drawingInk(evidence, frame)
+  const binary = new Uint8Array(ink.length)
+  for (let p = 0; p < ink.length; p++) binary[p] = ink[p] ? 255 : 0
+  using source = matFromArray(height, width, CV_8UC1, binary), closed = new Mat()
+  if (closeRadius > 0) {
+    using kernel = getStructuringElement(MORPH_ELLIPSE, { width: closeRadius * 2 + 1, height: closeRadius * 2 + 1 })
+    morphologyEx(source, closed, MORPH_CLOSE, kernel)
+  } else source.copyTo(closed)
+  const filled = fillEnclosed(closed.data.map(v => Number(v !== 0)), width, height)
+  using solid = matFromArray(height, width, CV_8UC1, filled), labels = new Mat(), stats = new Mat(), centroids = new Mat()
+  // Lent ink widened every line outward by the ink dilation; take it back from the filled outline.
+  if (evidence.inkDilation > 0) {
+    using kernel = getStructuringElement(MORPH_ELLIPSE, { width: evidence.inkDilation * 2 + 1, height: evidence.inkDilation * 2 + 1 })
+    erode(solid, solid, kernel)
+  }
+  const count = connectedComponentsWithStats(solid, labels, stats, centroids, 8)
+  const keep = new Int32Array(count).fill(-1), components: DrawingSilhouette['components'] = [], s = stats.data32S, columns = stats.cols
+  for (let label = 1; label < count; label++) {
+    const area = s[label * columns + CC_STAT_AREA]
+    if (area < minimumArea) continue
+    keep[label] = components.length
+    components.push({ area, box: [s[label * columns + CC_STAT_LEFT], s[label * columns + CC_STAT_TOP], s[label * columns + CC_STAT_WIDTH], s[label * columns + CC_STAT_HEIGHT]] })
+  }
+  const mask = new Uint8Array(width * height), l = labels.data32S
+  for (let p = 0; p < mask.length; p++) mask[p] = Number(keep[l[p]] >= 0)
+  return { width, height, frame, mask, ink, components }
+}

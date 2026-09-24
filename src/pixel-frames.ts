@@ -1,0 +1,113 @@
+import { CV_32S, CV_8UC1, Mat, connectedComponents, matFromArray } from '@banou/opencv-wasm'
+import { frameOffset, type DrawingEvidence } from './pixel-drawings.ts'
+import { unpackMask, type SceneSilhouettes } from './pixel-layers.ts'
+import type { Box } from './types.ts'
+
+/** One held drawing: the frames it is shown on and its extent in world-atlas pixels. */
+export type LayerDrawing = { id: number; first: number; last: number; box: Box; area: number }
+
+/**
+ * Silhouette components linked through time by overlap in world coordinates. A layer is a union of
+ * everything that ever touched, so characters that meet become one layer. A drawing ends at a pair whose
+ * changes inside the layer exceed the redraw threshold.
+ */
+export type LayerFrames = {
+  layers: { id: number; drawings: LayerDrawing[] }[]
+  /** Per frame: the drawing shown by each layer present, as [layer, drawing] pairs. */
+  frames: [number, number][][]
+  /** Per frame, the layer of each silhouette component, in connectedComponents label order (label 1 first). */
+  componentLayers: Int32Array[]
+  options: { minimumChanges: number; minimumFraction: number }
+}
+
+function silhouetteComponents(silhouettes: SceneSilhouettes, frame: number): { labels: Int32Array; count: number } {
+  const { width, height } = silhouettes
+  using source = matFromArray(height, width, CV_8UC1, unpackMask(silhouettes.frames[frame].packed, width * height)), labels = new Mat()
+  const count = connectedComponents(source, labels, 8, CV_32S)
+  return { labels: labels.data32S.slice(), count: count - 1 }
+}
+
+/** Layer id plus one for every pixel of a frame, 0 outside all silhouettes. */
+export function frameLayerLabels(silhouettes: SceneSilhouettes, frames: LayerFrames, frame: number): Uint16Array {
+  const { labels } = silhouetteComponents(silhouettes, frame), layers = frames.componentLayers[frame]
+  return Uint16Array.from(labels, l => l ? layers[l - 1] + 1 : 0)
+}
+
+export function layerFrames(evidence: DrawingEvidence, silhouettes: SceneSilhouettes, options: { minimumChanges?: number; minimumFraction?: number } = {}): LayerFrames {
+  const minimumChanges = options.minimumChanges ?? 60, minimumFraction = options.minimumFraction ?? .004
+  const { camera, atlas } = evidence, { width, height } = camera, size = width * height, count = silhouettes.frames.length
+  // Pass one links components of consecutive frames; only two frames of labels are ever held.
+  const firstLabel: number[] = [], links: [number, number][] = []
+  let total = 0, previous: Int32Array | undefined
+  for (let frame = 0; frame < count; frame++) {
+    const { labels, count: n } = silhouetteComponents(silhouettes, frame)
+    firstLabel.push(total)
+    if (previous) {
+      const a = frameOffset(camera, atlas, frame - 1), b = frameOffset(camera, atlas, frame), dx = a.x - b.x, dy = a.y - b.y
+      const seen = new Set<number>()
+      for (let y = 0; y < height; y++) {
+        const ty = y + dy
+        if (ty < 0 || ty >= height) continue
+        for (let x = 0; x < width; x++) {
+          const l = previous[y * width + x], tx = x + dx
+          if (!l || tx < 0 || tx >= width) continue
+          const m = labels[ty * width + tx], key = l * 65536 + m
+          if (m && !seen.has(key)) { seen.add(key); links.push([firstLabel[frame - 1] + l - 1, total + m - 1]) }
+        }
+      }
+    }
+    total += n; previous = labels
+  }
+  const parent = Int32Array.from({ length: total }, (_, i) => i)
+  const find = (i: number): number => { while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i] } return i }
+  for (const [i, j] of links) parent[find(i)] = find(j)
+  const layerOf = new Map<number, number>(), componentLayer = new Int32Array(total)
+  for (let i = 0; i < total; i++) {
+    const root = find(i)
+    if (!layerOf.has(root)) layerOf.set(root, layerOf.size)
+    componentLayer[i] = layerOf.get(root)!
+  }
+  const layerCount = layerOf.size
+  const componentLayers = firstLabel.map((start, frame) => componentLayer.slice(start, frame + 1 < count ? firstLabel[frame + 1] : total))
+  const layers: LayerFrames['layers'] = Array.from({ length: layerCount }, (_, id) => ({ id, drawings: [] }))
+  const frames: LayerFrames['frames'] = [], open = new Map<number, LayerDrawing>()
+  let redraw: Uint8Array | undefined
+  for (let frame = 0; frame < count; frame++) {
+    const { labels } = silhouetteComponents(silhouettes, frame), table = componentLayers[frame]
+    const map = Uint16Array.from(labels, l => l ? table[l - 1] + 1 : 0)
+    const offset = frameOffset(camera, atlas, frame), present = new Map<number, [number, number, number, number, number]>()
+    for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+      const l = map[y * width + x]
+      if (!l) continue
+      const b = present.get(l - 1) ?? [Infinity, Infinity, -Infinity, -Infinity, 0]
+      b[0] = Math.min(b[0], x + offset.x); b[1] = Math.min(b[1], y + offset.y); b[2] = Math.max(b[2], x + offset.x); b[3] = Math.max(b[3], y + offset.y); b[4]++
+      present.set(l - 1, b)
+    }
+    const shown: [number, number][] = []
+    for (const [layer, b] of [...present].sort((p, q) => p[0] - q[0])) {
+      let drawing = open.get(layer)
+      if (!drawing || drawing.last !== frame - 1 || redraw?.[layer]) {
+        drawing = { id: layers[layer].drawings.length, first: frame, last: frame, box: [b[0], b[1], b[2] - b[0] + 1, b[3] - b[1] + 1], area: b[4] }
+        layers[layer].drawings.push(drawing); open.set(layer, drawing)
+      } else {
+        drawing.last = frame
+        const [x0, y0, w0, h0] = drawing.box, x1 = Math.min(x0, b[0]), y1 = Math.min(y0, b[1])
+        drawing.box = [x1, y1, Math.max(x0 + w0 - 1, b[2]) - x1 + 1, Math.max(y0 + h0 - 1, b[3]) - y1 + 1]
+        drawing.area = Math.max(drawing.area, b[4])
+      }
+      shown.push([layer, drawing.id])
+    }
+    frames.push(shown)
+    // Changes of the outgoing pair, counted inside each layer at this frame, decide the next frame's drawing.
+    if (frame + 1 < count) {
+      const hits = new Uint32Array(layerCount + 1), area = new Uint32Array(layerCount + 1), { indices } = evidence.pairs[frame]
+      for (let p = 0; p < size; p++) area[map[p]]++
+      for (let i = 0; i < indices.length; i++) {
+        const ay = Math.floor(indices[i] / atlas.width), x = indices[i] - ay * atlas.width - offset.x, y = ay - offset.y
+        if (x >= 0 && y >= 0 && x < width && y < height) hits[map[y * width + x]]++
+      }
+      redraw = Uint8Array.from({ length: layerCount }, (_, layer) => Number(area[layer + 1] > 0 && hits[layer + 1] >= Math.max(minimumChanges, minimumFraction * area[layer + 1])))
+    }
+  }
+  return { layers, frames, componentLayers, options: { minimumChanges, minimumFraction } }
+}

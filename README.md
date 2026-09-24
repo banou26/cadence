@@ -124,6 +124,116 @@ The unchanged registration model refuses `street-busy` at frame 1 and
 with correct ownership. The next model needs multiple simultaneous motions,
 rather than relaxed acceptance of one camera translation.
 
+## Pixel layers from redraw ink (2026-09-25)
+
+Full-resolution layer and layer-frame extraction, in `src/pixel-*.ts` (browser safe,
+exported by `cadence/regional`). The editor prefab **Pixel layers (redraw ink)** runs
+the same stages per frame.
+
+```sh
+node --import tsx tests/pixel-layers-scene.ts market-pan   # about 3.5 minutes
+node --import tsx --test tests/pixel-layers.test.ts
+```
+
+Results reuse `test/out/layers-market-pan/diagnostics/`:
+
+- `pixel-layers-<shot>.mp4`: source, held ink with silhouette outline, extracted layer
+  over checkerboard, and the plate at each camera position (purple unknown, orange and
+  red where the frame disagrees with the plate by over 12 and 20 codes outside the
+  silhouettes). Source clock, not 60 fps.
+- `pixel-layers-<shot>.json`: camera steps, per-pair change counts, per-frame residuals,
+  layers and their held drawings.
+- `pixel-drawings-<shot>-layer-<n>.png`: every held drawing of a layer, cut from its
+  first frame. The bar above each is its hold length.
+- `pixel-plate-<shot>.png`: 16-bit RGBA world plate, alpha 0 where never observed.
+
+### What was measured first
+
+- The market-pan camera is a pure translation, eased from 25 px/frame to rest, and
+  never integer: frames 94 to 116 still drift by up to 0.4 px, so every frame is a
+  resampled copy. Per-block phase correlation agrees across the frame to 0.1 px, so
+  there is no parallax layer in this shot.
+- Per-frame grain is about 1.06 luma codes in flat areas (held-out fit of a joint
+  plate). Eight resampling kernels, from bilinear to windowed sinc, predict held-out
+  frames within 1% of each other, so the kernel is not the error that matters.
+- There is no motion blur: the ratio of horizontal to vertical gradient energy is flat
+  across pan speeds from 0 to 25 px/frame.
+- **Every redraw re-traces every line of the cel.** After camera compensation a redraw
+  pair outlines the whole silhouette of each animated character, while props, crates,
+  the wagon and a never-animated bystander do not change at all. Held pairs change by
+  under 1,400 pixels, redraw pairs by 11k to 63k, on a clean on-3s cadence. This is
+  the cue that separates characters from co-moving scenery, which neither the motion
+  cells nor the earlier plate pipeline had.
+
+### Stages
+
+1. `measureCameraPath`: phase correlation on a reduced copy, then robust coarse-to-fine
+   inverse-compositional Lucas-Kanade on luma. Samples beyond four robust scales get no
+   weight. It fits the strongest motion, which is the camera only when it dominates.
+2. `measurePairChange` (both directions per pair): a pixel is explained when its value
+   lies between the minimum and maximum of the other frame sampled within half a pixel
+   of the displaced position, per channel, beyond `max(2.5, 4 sigma) + 0.1 gradient`.
+   This interval test absorbs the source's own resampling of every edge (hold-pair
+   residue fell 7 to 70 times against a plain difference) while a line re-traced by a
+   pixel or more still fails. Changed pixels carry an ink sign: the darker side, if it
+   is also 2 codes below its 7x7 mean, owns a line.
+3. `pairEvidence`: both directions merged into sparse world-atlas indices. The change
+   bit and ink are grown by one pixel to absorb the half-pixel quantization of each
+   frame's placement; a pixel's own measured ink always wins over ink lent by a
+   neighbor.
+4. `drawingSilhouette`: a pixel is ink of the drawing held at frame t when ink arrived
+   at its last change before t, or leaves at its next change after it. Vacated or
+   about-to-be-covered background carries the opposite sign and stays out. Ink is
+   closed (radius 6), enclosed holes are filled, the one-pixel ink growth is eroded
+   back and components under 800 pixels are dropped.
+5. `buildLayerPlate`: two-pass trimmed mean of every observation outside the silhouettes
+   grown by 3 pixels, sampled once at each frame's sub-pixel position.
+6. `layerFrames`: silhouette components linked through time by world overlap into
+   layers, split into held drawings at every pair whose changes inside the layer reach
+   60 pixels and 0.4% of its area.
+
+Controls in `tests/pixel-layers.test.ts` (synthetic pan at 3.3 px/frame, an outlined
+character redrawn on threes and walking 5 px per drawing, a static outlined prop):
+camera within 0.05 px, held pairs under 20 changed pixels, silhouette IoU above 0.95
+at frames 4 and 7, zero prop pixels in any drawing, drawings exactly `[0-2] [3-5] [6-8]
+[9-11] [12]`, uncovered plate within 12 codes of the true background. Two fixes are
+pinned by it: the line test (without it IoU fell to 0.77, background about to be
+covered by a lighter fill read as ink) and the measured-ink priority (without it IoU
+fell to 0.84, a vacated pixel borrowed its neighbor's arriving ink).
+
+### Variants measured on market-pan
+
+Proxy totals over all 117 frames: pixels outside the silhouettes that disagree with the
+plate by over 20 codes (missed foreground or a contaminated plate), and silhouette
+pixels matching a known plate within 6 codes (over-inclusion).
+
+| ink growth | line test | missed | matched |
+| --- | --- | ---: | ---: |
+| 1 px, shared | none | 178,518 | 600,629 |
+| 1 px, shared | 2 codes | 198,022 | 607,230 |
+| 1 px, measured ink wins | 2 codes | 204,749 | 615,789 |
+| 1 px, measured ink wins | none | 185,571 | 611,930 |
+| none | none | 496,921 | 700,882 |
+| none | 4 codes | 643,324 | 702,300 |
+
+Ink growth is essential on real footage; the line test and measured-ink priority cost
+under 15% recall and are kept because they are what the synthetic controls need.
+
+### Current market-pan result and its defects
+
+Two real layers: the walking group (49 drawings, holds on threes from frame 35) and the
+hooded figure on the wagon (21 drawings, on threes from frame 86). The hooded figure's
+drawings carry no wagon or halo. The plate is observed over 96.8% of the atlas; it stays
+unknown only where a character stood for the whole shot. Known defects:
+
+- Three spurious one-to-four-drawing layers, and extra splits while the group enters
+  from the frame edge.
+- Closing still takes a few background pixels between legs and at the feet, and the
+  static woman's legs are partly missed in some frames, so they bake into the plate.
+- Silhouettes are binary; antialiased edges are not yet matted against the plate.
+- The camera fits the dominant motion. On street-busy the screen-held archer dominates
+  and phase correlation locks onto her (0 px) instead of the 11.5 px pan.
+
 ## Review regional motion
 
 ```sh

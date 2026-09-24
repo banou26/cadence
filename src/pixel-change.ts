@@ -1,0 +1,133 @@
+import {
+  BORDER_REPLICATE, CV_32F, CV_32FC1, CV_32FC3, CV_64FC1, INTER_CUBIC, MORPH_RECT, WARP_INVERSE_MAP,
+  Mat, Sobel, blur, dilate, getStructuringElement, matFromArray, warpAffine,
+} from '@banou/opencv-wasm'
+import { checkPixelFrame, pixelLuma, type PixelFrame, type Translation } from './pixel-frame.ts'
+
+export const CHANGED = 1
+/** This frame is darker than its counterpart: ink is present here. */
+export const INK_HERE = 2
+/** The counterpart is darker: ink is present in the other frame. */
+export const INK_THERE = 4
+export const OBSERVED = 8
+
+export type PairChangeOptions = {
+  /** Half-pixel search that absorbs the source's own resampling of every edge. */
+  reach?: number
+  noiseFactor?: number
+  minimumThreshold?: number
+  /** Extra tolerance per luma code of local gradient. */
+  gradientSlope?: number
+  inkDelta?: number
+  /** Ink must also sit this far below its 7x7 mean in the frame that carries it: lines, not scenery. */
+  lineDelta?: number
+  /** Changed pixels need this many changed pixels in their 3x3 neighborhood, themselves included. */
+  minimumNeighbors?: number
+}
+
+/**
+ * Flags for every pixel of A. OBSERVED marks pixels whose counterpart and search stay inside B; the
+ * rest are unknown, never unchanged. CHANGED means no value within `reach` pixels of the displaced
+ * position brackets A, per channel, beyond the noise threshold.
+ */
+export type PairChange = { width: number; height: number; flags: Uint8Array; noise: number; changed: number; observed: number }
+
+function median(values: Float32Array, count: number): number {
+  const histogram = new Uint32Array(4097)
+  for (let i = 0; i < count; i++) histogram[Math.min(4096, Math.round(values[i] * 32))]++
+  let cumulative = 0
+  for (let i = 0; i < histogram.length; i++) {
+    cumulative += histogram[i]
+    if (cumulative * 2 >= count) return i / 32
+  }
+  return 128
+}
+
+function gradientMagnitude(luma: Float32Array, width: number, height: number): Float32Array {
+  using source = matFromArray(height, width, CV_32FC1, luma), gx = new Mat(), gy = new Mat(), grown = new Mat()
+  Sobel(source, gx, CV_32F, 1, 0, 3, 1 / 8, 0, BORDER_REPLICATE)
+  Sobel(source, gy, CV_32F, 0, 1, 3, 1 / 8, 0, BORDER_REPLICATE)
+  const x = gx.data32F, y = gy.data32F, out = new Float32Array(width * height)
+  for (let p = 0; p < out.length; p++) out[p] = Math.hypot(x[p], y[p])
+  using kernel = getStructuringElement(MORPH_RECT, { width: 3, height: 3 }), magnitude = matFromArray(height, width, CV_32FC1, out)
+  dilate(magnitude, grown, kernel)
+  return grown.data32F.slice()
+}
+
+function boxMean(luma: Float32Array, width: number, height: number): Float32Array {
+  using source = matFromArray(height, width, CV_32FC1, luma), out = new Mat()
+  blur(source, out, { width: 7, height: 7 }, { x: -1, y: -1 }, BORDER_REPLICATE)
+  return out.data32F.slice()
+}
+
+/**
+ * Test every pixel of A against B displaced by `d`. Await initOpenCV first. The interval test accepts any
+ * value between the minimum and maximum of B sampled within `reach` pixels, so a different resampling
+ * phase of the same drawing is explained while a redrawn line, moved by a pixel or more, is not.
+ */
+export function measurePairChange(a: PixelFrame, b: PixelFrame, d: Translation, options: PairChangeOptions = {}): PairChange {
+  checkPixelFrame(a); checkPixelFrame(b)
+  if (a.width !== b.width || a.height !== b.height) throw new RangeError('Pair frames must have the same size')
+  const reach = options.reach ?? .5, noiseFactor = options.noiseFactor ?? 4, minimumThreshold = options.minimumThreshold ?? 2.5
+  const slope = options.gradientSlope ?? .1, inkDelta = options.inkDelta ?? 8, lineDelta = options.lineDelta ?? 2, minimumNeighbors = options.minimumNeighbors ?? 3
+  if (!(reach >= 0 && reach <= 2) || !(noiseFactor > 0) || !(minimumThreshold >= 0) || !(slope >= 0) || !(inkDelta >= 0) || !(lineDelta >= 0)
+    || !Number.isInteger(minimumNeighbors) || minimumNeighbors < 1 || minimumNeighbors > 9) throw new RangeError('Invalid pair change options')
+  const { width, height } = a, size = width * height
+  const lo = new Float32Array(size * 3).fill(Infinity), hi = new Float32Array(size * 3).fill(-Infinity)
+  let exact: Float32Array | undefined
+  {
+    using source = matFromArray(height, width, CV_32FC3, b.data)
+    for (const [sx, sy] of [[0, 0], [reach, 0], [-reach, 0], [0, reach], [0, -reach]]) {
+      if (reach === 0 && (sx || sy)) continue
+      using transform = matFromArray(2, 3, CV_64FC1, [1, 0, d.dx + sx, 0, 1, d.dy + sy]), warped = new Mat()
+      warpAffine(source, warped, transform, { width, height }, INTER_CUBIC | WARP_INVERSE_MAP, BORDER_REPLICATE)
+      const values = warped.data32F
+      if (!exact) exact = values.slice()
+      for (let i = 0; i < values.length; i++) {
+        const v = values[i]
+        if (v < lo[i]) lo[i] = v
+        if (v > hi[i]) hi[i] = v
+      }
+    }
+  }
+  const x0 = Math.max(0, Math.ceil(1 - d.dx + reach)), x1 = Math.min(width - 1, Math.floor(width - 3 - d.dx - reach))
+  const y0 = Math.max(0, Math.ceil(1 - d.dy + reach)), y1 = Math.min(height - 1, Math.floor(height - 3 - d.dy - reach))
+  const lumaA = pixelLuma(a), gradient = gradientMagnitude(lumaA, width, height)
+  const lumaB = pixelLuma({ width, height, data: exact! })
+  const meanA = boxMean(lumaA, width, height), meanB = boxMean(lumaB, width, height)
+  const flat = new Float32Array(size)
+  let flatCount = 0
+  for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+    const p = y * width + x
+    if (gradient[p] >= 2) continue
+    const q = p * 3
+    flat[flatCount++] = Math.max(Math.abs(exact![q] - a.data[q]), Math.abs(exact![q + 1] - a.data[q + 1]), Math.abs(exact![q + 2] - a.data[q + 2]))
+  }
+  const noise = flatCount ? 1.4826 * median(flat, flatCount) : NaN
+  const base = Math.max(minimumThreshold, noiseFactor * (Number.isFinite(noise) ? noise : 1))
+  const raw = new Uint8Array(size), flags = new Uint8Array(size)
+  let observed = 0
+  for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+    const p = y * width + x, q = p * 3
+    flags[p] = OBSERVED; observed++
+    let error = 0
+    for (let c = 0; c < 3; c++) {
+      const v = a.data[q + c], e = v < lo[q + c] ? lo[q + c] - v : v > hi[q + c] ? v - hi[q + c] : 0
+      if (e > error) error = e
+    }
+    raw[p] = Number(error > base + slope * gradient[p])
+  }
+  let changed = 0
+  for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+    const p = y * width + x
+    if (!raw[p]) continue
+    let neighbors = 0
+    for (let yy = Math.max(0, y - 1); yy <= Math.min(height - 1, y + 1); yy++) for (let xx = Math.max(0, x - 1); xx <= Math.min(width - 1, x + 1); xx++) neighbors += raw[yy * width + xx]
+    if (neighbors < minimumNeighbors) continue
+    const difference = lumaA[p] - lumaB[p]
+    const here = difference < -inkDelta && lumaA[p] < meanA[p] - lineDelta, there = difference > inkDelta && lumaB[p] < meanB[p] - lineDelta
+    flags[p] |= CHANGED | (here ? INK_HERE : there ? INK_THERE : 0)
+    changed++
+  }
+  return { width, height, flags, noise, changed, observed }
+}

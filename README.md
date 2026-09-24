@@ -1358,6 +1358,12 @@ previous inferences**. Native market-pan totals are 85,460 measured, 2,897 enclo
 those same groups. These verify support provenance and preservation, not the
 semantic correctness of every inferred cell.
 
+The native source-109 spotcheck shows the ordering directly: two edge additions
+enclose a further 50 hole cells, reducing unknown support from 87 to 35 while
+all 725 measured cells stay unchanged. The added wall, door, canvas-side and snow
+support does not enter the visible characters in this check. Raw, prior-rule,
+current and new-only panels are in `diagnostics/vector-support-edge-review.png`.
+
 On native 320px market pairs 0/20, the winding-pocket refinement closes all
 229/188 formerly unknown cells: 16/17 enclosed and 213/171 edge cells. The first
 straight-ray implementation left 22/11 cells in winding, originally edge-connected

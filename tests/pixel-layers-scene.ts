@@ -3,7 +3,7 @@ import { initOpenCV } from '@banou/opencv-wasm'
 import { discoverFrames, encodeVideo, readFrame, writeRgba } from '../src/io.ts'
 import { drawingInk, ARRIVE, LEAVE } from '../src/pixel-drawings.ts'
 import { pixelFrame, type PixelFrame } from '../src/pixel-frame.ts'
-import { buildLayerPlate, measureCameraPath, measureDrawingEvidence, sceneSilhouettes, unpackMask, type PixelFrameSource } from '../src/pixel-layers.ts'
+import { annotateScenery, buildLayerPlate, measureCameraPath, measureDrawingEvidence, sceneSilhouettes, unpackMask, type PixelFrameSource } from '../src/pixel-layers.ts'
 import { renderPlate } from '../src/pixel-plate.ts'
 import { frameLayerLabels, layerFrames } from '../src/pixel-frames.ts'
 import { refineSilhouettes } from '../src/pixel-refine.ts'
@@ -34,7 +34,7 @@ let started = clock()
 const camera = await measureCameraPath(source, { progress: log('camera') })
 const timing: Record<string, number> = { camera: clock() - started }
 started = clock()
-const evidence = await measureDrawingEvidence(source, camera, { progress: log('changes') })
+const evidence = await annotateScenery(source, await measureDrawingEvidence(source, camera, { progress: log('changes') }), { progress: log('scenery') })
 timing.changes = clock() - started; started = clock()
 const raw = await sceneSilhouettes(evidence, { progress: log('silhouettes') })
 timing.silhouettes = clock() - started; started = clock()

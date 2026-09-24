@@ -3,7 +3,7 @@ import { readFile, writeFile } from 'node:fs/promises'
 import { initOpenCV } from '@banou/opencv-wasm'
 import { discoverFrames, readFrame } from '../src/io.ts'
 import { pixelFrame, type PixelFrame } from '../src/pixel-frame.ts'
-import { buildLayerPlate, measureCameraPath, measureDrawingEvidence, sceneSilhouettes, unpackMask, type MeasuredCamera, type PixelFrameSource } from '../src/pixel-layers.ts'
+import { annotateScenery, buildLayerPlate, measureCameraPath, measureDrawingEvidence, sceneSilhouettes, unpackMask, type MeasuredCamera, type PixelFrameSource } from '../src/pixel-layers.ts'
 import { renderPlate } from '../src/pixel-plate.ts'
 import { refineSilhouettes } from '../src/pixel-refine.ts'
 import { layerFrames } from '../src/pixel-frames.ts'
@@ -22,7 +22,20 @@ else {
   if (cameraFile) await writeFile(cameraFile, JSON.stringify(camera))
 }
 const started = performance.now()
-const evidence = await measureDrawingEvidence(source, camera, JSON.parse(evidenceJson))
+// REUSE_EVIDENCE=<dump directory> loads a dumped, already annotated evidence instead of measuring it.
+const loadEvidence = async (directory: string) => {
+  const scene = JSON.parse(await readFile(`${directory}/scene.json`, 'utf8')), bytes = await readFile(`${directory}/evidence.bin`), pairs = []
+  let at = 0
+  for (const n of scene.counts as number[]) {
+    const indices = new Uint32Array(bytes.buffer.slice(bytes.byteOffset + at, bytes.byteOffset + at + n * 4)); at += n * 4
+    const flags = bytes.subarray(at, at + n).slice(); at += n
+    const before = bytes.subarray(at, at + n).slice(); at += n
+    const after = bytes.subarray(at, at + n).slice(); at += n
+    pairs.push({ indices, flags, before, after })
+  }
+  return { camera, atlas: scene.atlas, dilation: 1, inkDilation: 0, pairs, summaries: [], options: {}, others: [], othersBackward: [] }
+}
+const evidence = process.env.REUSE_EVIDENCE ? await loadEvidence(process.env.REUSE_EVIDENCE) : await annotateScenery(source, await measureDrawingEvidence(source, camera, JSON.parse(evidenceJson)))
 const first = await sceneSilhouettes(evidence, JSON.parse(silhouetteJson))
 let silhouettes = first, plate = await buildLayerPlate(source, camera, first, { evidence })
 if (carveJson) {
@@ -59,5 +72,7 @@ if (dump) {
   await writeFile(`${dump}/silhouettes.bin`, Buffer.concat(silhouettes.frames.map(f => Buffer.from(f.packed))))
   await writeFile(`${dump}/plate.f32`, Buffer.from(plate.data.buffer))
   await writeFile(`${dump}/plate-count.u16`, Buffer.from(plate.count.buffer))
-  await writeFile(`${dump}/scene.json`, JSON.stringify({ atlas: plate.atlas, width, height, frames: frames.length }))
+  await writeFile(`${dump}/scene.json`, JSON.stringify({ atlas: plate.atlas, width, height, frames: frames.length, counts: evidence.pairs.map(p => p.indices.length) }))
+  // Evidence per pair: indices (u32), then flags, luma before and after (u8 each).
+  await writeFile(`${dump}/evidence.bin`, Buffer.concat(evidence.pairs.flatMap(p => [Buffer.from(p.indices.buffer), Buffer.from(p.flags), Buffer.from(p.before ?? new Uint8Array(p.flags.length)), Buffer.from(p.after ?? new Uint8Array(p.flags.length))])))
 }

@@ -1,7 +1,8 @@
 import { OTHER_LAYER, measurePairChange, type PairChange, type PairChangeOptions } from './pixel-change.ts'
 import { candidateMotions, coarseTranslation, refineTranslation, type CandidateMotion, type TranslationFit } from './pixel-camera.ts'
-import { cameraPath, drawingSilhouette, frameOffset, pairEvidence, worldAtlas, type CameraPath, type DrawingEvidence, type SilhouetteOptions } from './pixel-drawings.ts'
+import { AFTER_SCENERY, BEFORE_SCENERY, VALUED, cameraPath, drawingSilhouette, frameOffset, pairEvidence, worldAtlas, type CameraPath, type DrawingEvidence, type SilhouetteOptions } from './pixel-drawings.ts'
 import { pixelLuma, type PixelFrame, type Translation } from './pixel-frame.ts'
+import { BORDER_REPLICATE, CV_32FC1, CV_64FC1, INTER_CUBIC, Mat, WARP_INVERSE_MAP, matFromArray, warpAffine } from '@banou/opencv-wasm'
 import { addPlateSamples, finishPlate, plateReference, plateStatistics, type LayerPlate } from './pixel-plate.ts'
 import type { Box } from './types.ts'
 
@@ -167,7 +168,7 @@ const otherLayer = (change: PairChange) => packMask(change.flags.map(f => f & OT
 
 export async function measureDrawingEvidence(source: PixelFrameSource, camera: CameraPath & { motions?: CandidateMotion[][] },
   options: PairChangeOptions & { dilation?: number; inkDilation?: number; progress?: StageProgress } = {}): Promise<MeasuredEvidence> {
-  const atlas = worldAtlas(camera), dilation = options.dilation ?? 1, inkDilation = options.inkDilation ?? 1
+  const atlas = worldAtlas(camera), dilation = options.dilation ?? 1, inkDilation = options.inkDilation ?? 0
   const { progress, dilation: _, inkDilation: __, ...changeOptions } = options
   const pairs: DrawingEvidence['pairs'] = [], summaries: PairSummary[] = [], others: Uint8Array[] = [], othersBackward: Uint8Array[] = []
   let previous = await source.frame(0)
@@ -185,6 +186,55 @@ export async function measureDrawingEvidence(source: PixelFrameSource, camera: C
     previous = next
   }
   return { camera, atlas, dilation, inkDilation, pairs, summaries, options: changeOptions, others, othersBackward }
+}
+
+/**
+ * Mark every change event whose value before or after it is the pixel's scenery: its median luma over the
+ * whole shot, within `tolerance` codes, from at least `minimumSamples` observations. A drawing passing
+ * over a pixel is a minority of its history unless the drawing stood there, and standing drawings boil in
+ * place, which the silhouette stage checks first.
+ */
+export async function annotateScenery<E extends DrawingEvidence>(source: PixelFrameSource, evidence: E,
+  options: { tolerance?: number; minimumSamples?: number; progress?: StageProgress } = {}): Promise<E> {
+  const tolerance = options.tolerance ?? 10, minimumSamples = options.minimumSamples ?? 8
+  const { camera, atlas, pairs } = evidence, { width, height } = source, slot = new Int32Array(atlas.width * atlas.height).fill(-1)
+  let slots = 0
+  for (const pair of pairs) for (let i = 0; i < pair.indices.length; i++) if (pair.flags[i] & VALUED && slot[pair.indices[i]] < 0) slot[pair.indices[i]] = slots++
+  const frames = source.count, samples = new Uint8Array(slots * frames), seen = new Uint8Array(slots)
+  for (let frame = 0; frame < frames; frame++) {
+    await options.progress?.(frame, frames)
+    const position = camera.positions[frame], offset = frameOffset(camera, atlas, frame)
+    using luma = matFromArray(height, width, CV_32FC1, pixelLuma(await source.frame(frame))), warped = new Mat()
+    using transform = matFromArray(2, 3, CV_64FC1, [1, 0, position.dx - Math.round(position.dx), 0, 1, position.dy - Math.round(position.dy)])
+    warpAffine(luma, warped, transform, { width, height }, INTER_CUBIC | WARP_INVERSE_MAP, BORDER_REPLICATE)
+    const w = warped.data32F
+    for (let y = 2; y < height - 2; y++) for (let x = 2; x < width - 2; x++) {
+      const k = slot[(y + offset.y) * atlas.width + x + offset.x]
+      if (k < 0 || seen[k] === 255) continue
+      samples[k * frames + seen[k]++] = Math.max(0, Math.min(255, Math.round(w[y * width + x])))
+    }
+  }
+  const median = new Int16Array(slots).fill(-1), histogram = new Uint16Array(256)
+  for (let k = 0; k < slots; k++) {
+    if (seen[k] < minimumSamples) continue
+    histogram.fill(0)
+    for (let j = 0; j < seen[k]; j++) histogram[samples[k * frames + j]]++
+    let cumulative = 0, v = 0
+    for (; v < 256; v++) { cumulative += histogram[v]; if (cumulative * 2 >= seen[k]) break }
+    median[k] = v
+  }
+  const annotated = pairs.map(pair => {
+    const flags = pair.flags.slice()
+    if (pair.before && pair.after) for (let i = 0; i < flags.length; i++) {
+      if (!(flags[i] & VALUED)) continue
+      const m = median[slot[pair.indices[i]]]
+      if (m < 0) continue
+      if (Math.abs(pair.after[i] - m) <= tolerance) flags[i] |= AFTER_SCENERY
+      if (Math.abs(pair.before[i] - m) <= tolerance) flags[i] |= BEFORE_SCENERY
+    }
+    return { ...pair, flags }
+  })
+  return { ...evidence, pairs: annotated }
 }
 
 /** One bit per pixel, row-major, most significant bit first. */

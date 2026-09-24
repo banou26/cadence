@@ -240,11 +240,18 @@ test('scenery line art a light drawing walks over stays out of its silhouette be
     return { width: w, height: h, data }
   })
   const scene: PixelFrameSource = { count, width: w, height: h, frame: async i => shot[i] }
-  const camera = await measureCameraPath(scene), evidence = await measureDrawingEvidence(scene, camera)
+  const { annotateScenery } = await import('../src/pixel-layers.ts')
+  const camera = await measureCameraPath(scene), evidence = await annotateScenery(scene, await measureDrawingEvidence(scene, camera))
   const onBars = (mask: Uint8Array) => { let n = 0; for (let y = 10; y < h - 10; y++) for (const b of [150, 160, 170]) n += mask[y * w + b]; return n }
   // Frame 4: the walker is far left of the bars. Frame 22: it has passed them all.
   for (const t of [4, 22]) {
-    const silhouette = drawingSilhouette(evidence, t, { minimumArea: 200, recurrence: 10 })
+    // Frame 4: scenery about to be covered needs the recurring rule. Frame 22: revealed scenery, the default.
+    const silhouette = drawingSilhouette(evidence, t, { minimumArea: 200, ...(t < 10 ? { sceneryLeaves: 'recurring' as const } : {}) })
     assert.equal(onBars(silhouette.mask), 0, `frame ${t}: scenery bars inside a drawing`)
+    // The walker itself must survive: its lines are never the scenery of the pixels it crosses.
+    const d = walker(t)
+    let inside = 0
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (Math.hypot((x + .5 - d.cx) / d.rx, (y + .5 - d.cy) / d.ry) < .9) inside += silhouette.mask[y * w + x]
+    assert(inside > .97 * Math.PI * d.rx * d.ry * .81, `frame ${t}: walker lost ${Math.round(Math.PI * d.rx * d.ry * .81 - inside)} pixels`)
   }
 })

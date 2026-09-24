@@ -1052,11 +1052,80 @@ event means observed appearance disagrees after translation; occlusion, reveal,
 lighting or registration error can cause that disagreement. It is not yet a
 certified animator redraw, and `unknown` must not be interpreted as a held drawing.
 
-## Direct motion candidates experiment
+## Direct motion first pass
 
-The editor now has a separate **Direct motion layers** prefab. It does not
-replace **Regional motion vectors** or **Whole-scene regional analysis**.
-The browser-safe API is exported from `cadence/regional`:
+The editor's separate **Direct motion layers** prefab now preserves every
+available candidate in its **Frame Velocity Groups** step. The existing
+**Regional motion vectors** and **Whole-scene regional analysis** prefabs are
+unchanged. The active browser-safe path exported by `cadence/regional` is:
+
+```text
+estimateVectorCandidates -> poolVectorCandidates -> groupFrameVectors
+```
+
+`groupFrameVectors` groups each pair's raw `(dx, dy)` measurements by velocity,
+including mixed measurements, disconnected cells and singletons. Every member
+must lie within the configurable radius of its group's componentwise median
+(default 0.75 analysis pixels per pair). Merges recheck every original member,
+so a chain of neighboring velocities cannot produce an unbounded group.
+Grouping never changes source pixels, input vectors or measurement confidence.
+Every candidate receives exactly one label; only a missing vector gets `-1`.
+
+Velocity is recomputed independently at every pair. Easing, acceleration, stops
+and direction reversals therefore do not require one constant scene velocity.
+**IDs/colors are frame-local, not tracked artwork identities.** Temporal identity
+is a later problem and must not erase support from this first pass. Co-moving
+objects can share a group, mixed cells can have misleading medians, and rotation
+or scaling is not described by one translation. This is not pixel segmentation
+or recovered layer artwork, and does not fill cells without a measured vector.
+
+Confidence codes are 0 missing, 1 mixed assignment and 2 coherent assignment.
+There is no minimum group size, minimum history or temporal ambiguity rejection.
+The inspector reports candidate and grouped counts, which must match exactly.
+Source, candidate arrows, groups and confidence remain four separate fullscreen
+ports; the default output combines them in one two-by-two layout. The last source
+frame has no outgoing pair. The node cache version and saved graph migration
+remove the previous experimental history controls and cached historical groups.
+
+Run `node --import tsx tests/vector-frame-scenes.ts` for the six-shot audit at
+320-pixel analysis resolution and 8-pixel cells. It overwrites only
+`test/out/layers-market-pan/diagnostics/vector-frame-scenes.json`, preserving the
+other results. The 2026-09-24 run retained **390,427 / 390,427** candidates across
+all six scenes, with unchanged missing cells and raw evidence, deterministic
+outputs and all members inside the radius. Easing/reversal controls pass too.
+Native market-pan retains **85,460 / 85,460**, versus 35,826 under the rejected
+history filter. Across its 116 pairs, 89 have one group, 23 have two, and four
+have three. This is 100% candidate retention, not 100% frame coverage or ownership
+accuracy. Other shots retain many small outlier groups; these must not be reported
+as a scene's number of artwork layers. The driver runs inline, not as a worker
+scaling benchmark.
+
+The editor's exact market upload is a different encode from the native shot, so
+counts differ. Its current full diagnostic movie is
+`test/out/layers-market-pan/diagnostics/vector-market-review.mp4`: source/candidate
+arrows above motion groups/confidence, 1920x1080 at 60fps. This repeats source-clock
+diagnostics; it is not interpolated anime. The editor's
+`scripts/vector-layers-smoke.mjs` checks visible candidate conservation, easing
+semantics, fullscreen ports, desktop/mobile layout, final-frame behavior and
+the default four workers before replacing that movie.
+
+The corrected browser run produced 293 frames. At source frames 0, 20, 84 and
+114 it retained respectively 692/692, 733/733, 709/709 and 739/739 candidates.
+Each of those pairs has one group, with horizontal velocity -3.476, -4.209,
+-1.264 and 0.000 analysis pixels/pair: grouping does not lock the pan to its
+initial speed. Scene analysis took 5.05 seconds and four-worker video rendering
+9.06 seconds in that run. Decoded-video SHA-256:
+`c5960cd944f961e2b0d6bc9a64c1f14fe2e3ed7db5f781169e04b85ccf4119a2`.
+Timing is a single local run, not a scaling comparison. The current browser
+report and fullscreen screenshots use the same `diagnostics/vector-market-*`
+filenames; the review sheet samples the beginning, middle and end of the movie.
+
+## Archived vector-history experiment
+
+The earlier **Direct motion layers** history filter below was rejected: it
+preserved candidates in reports but removed many from the displayed groups.
+These APIs and the older audit remain available as a research control. The
+editor now uses `groupFrameVectors` instead of `groupVectorCandidates`.
 
 1. `estimateVectorCandidates` reproduces the vector prefab's phase-correlation
    initialization, float Rec601 grayscale, sequential reflected pan compensation,
@@ -1082,8 +1151,8 @@ Final assignments use frozen profiles and prefer the compatible profile covering
 the most observed times. Equal temporal support remains ambiguous rather than
 using position or proximity as a tie-breaker.
 
-Each inspector exposes source, candidate arrows, motion groups and confidence
-as separate image outputs, with a default four-panel Frame Layout. Confidence
+The previous inspector exposed source, candidate arrows, motion groups and confidence
+as separate image outputs, with a default four-panel Frame Layout. Historical confidence
 codes are 0 missing, 1 tentative assignment, 2 coherent multi-pair assignment,
 3 ambiguous and 4 unassigned candidate. No candidate is dropped from the track
 report, even when it has no group. The last source frame has no outgoing evidence.
@@ -1121,19 +1190,14 @@ direct histories on two shots and reduces it on four. Battle still has over
 1,000 profiles. These counts are coarse grid observations, not silhouette or
 ownership accuracy. The current completed-support baseline remains unchanged.
 
-The remaining architectural problem is using individual cell histories as
+The architectural problem was using individual cell histories as
 scene-model seeds. Those histories can cross artwork boundaries, and short held
 tracks can match many models. A next experiment should test tracking the smaller
 set of velocity modes themselves, using cell trajectories as supporting evidence
 rather than allowing each eligible trajectory to create another scene model.
 
-The editor's exact market upload is a different video encode from the native
-shot, so counts differ. Its current full diagnostic movie is
-`diagnostics/vector-market-review.mp4`: source/candidate arrows above motion
-groups/confidence, 1920x1080 at 60fps (293 frames). This repeats source-clock
-diagnostics; it is not interpolated anime. Individual inspector ports remain
-fullscreen-capable. Browser verification also covers desktop/mobile layouts and
-the default four workers.
+The reusable `diagnostics/vector-market-review.mp4` now shows the corrected
+frame-local first pass above, not this rejected history-filtered result.
 
 ## Layout
 

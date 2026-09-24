@@ -1061,6 +1061,7 @@ unchanged. The active browser-safe path exported by `cadence/regional` is:
 
 ```text
 estimateVectorCandidates -> poolVectorCandidates -> groupFrameVectors
+  -> completeFrameVectorSupport
 ```
 
 `groupFrameVectors` groups each pair's raw `(dx, dy)` measurements by velocity,
@@ -1139,6 +1140,40 @@ Source, candidate arrows, groups and confidence remain four separate fullscreen
 ports; the default output combines them in one two-by-two layout. The last source
 frame has no outgoing pair. The node cache version and saved graph migration
 remove the previous experimental history controls and cached historical groups.
+
+### Spatial support completion
+
+`completeFrameVectorSupport(groups, options)` runs after the approved proximity
+split. It adds a separate completed support map without changing any measured
+labels, confidence, motion representatives, IDs or source pixels. It is geometric
+inference, not proof of foreground/background ownership or recovered artwork.
+
+- **Fill enclosed holes** (`fillHoles: true`): find eight-connected unknown
+  components on the frozen raw map. A component fills only if it touches no frame
+  edge and its entire eight-neighbor boundary belongs to exactly one layer.
+  A diagonal escape or competing layer prevents filling. Fully enclosed holes
+  have no arbitrary area limit.
+- **Extend to edges** (`fillEdges: true`): each frame edge casts perpendicular
+  rays to the first measured cell, at most **Edge reach (cells)** inward
+  (`edgeReach: 8`, integer 0-32; zero disables edge filling). At least half the
+  edge's rays must find an anchor, at least 90% must agree on one layer, and at
+  least three winning anchors must be coherent. This prevents isolated sparse
+  patches from claiming the viewport.
+- Only unknown prefixes of winning rays may fill. The nearest competing raw
+  label must be more than one cell farther away than the owner's raw support,
+  using eight-neighbor distance. Measured cells cannot be crossed or relabeled.
+  All four edges propose against the same frozen map; conflicts remain unknown.
+
+The edge majority rule is deliberately conservative: more than 10% competing
+anchor votes disable that whole edge, even far from the competitor. Deep voids,
+unanchored rays and mixed-boundary interior holes may remain. No temporal filling
+or iterative propagation is used, and inferred holes never become edge anchors.
+
+The result exposes `labels`, per-cell `provenance` (0 unknown, 1 measured,
+2 enclosed inference, 3 edge inference), per-layer `holeCells`/`borderCells` and
+separate measured/hole/border/unknown counts. The raw `FrameVectorGroups` remains
+available unchanged. A missing outgoing pair at the final source frame remains
+missing; completion does not invent another motion observation.
 
 Run `node --import tsx tests/vector-frame-scenes.ts` for the six-shot audit at
 320-pixel analysis resolution and 8-pixel cells. It overwrites only

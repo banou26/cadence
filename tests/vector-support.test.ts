@@ -1,0 +1,186 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { completeFrameVectorSupport } from '../src/vector-support.ts'
+import type { FrameVectorGroups } from '../src/vector-frame-groups.ts'
+
+function groups(rows: string[], mixed: number[] = []): FrameVectorGroups {
+  assert(rows.every(row => row.length === rows[0].length))
+  const labels = Int32Array.from(rows.join(''), name => name === '.' ? -1 : name.charCodeAt(0) - 65)
+  return { width: rows[0].length * 8, height: rows.length * 8, frameCount: 2, cellSize: 8,
+    options: { tolerance: .75, splitSubtleMotion: true, splitDistantRegions: true, proximityGap: 4 },
+    frames: [{ frame: 0, labels, confidence: Uint8Array.from(labels, (label, index) => label < 0 ? 0 : mixed.includes(index) ? 1 : 2),
+      observations: [...new Set(labels)].filter(id => id >= 0).sort().map(id => ({ id, motionId: id, dx: id + .2, dy: -.3,
+        cells: [...labels.keys()].filter(index => labels[index] === id),
+        strongCells: [...labels.keys()].filter(index => labels[index] === id && !mixed.includes(index)).length })) }],
+  }
+}
+function check(input: FrameVectorGroups, options: Parameters<typeof completeFrameVectorSupport>[1] = {}) {
+  const before = structuredClone(input), result = completeFrameVectorSupport(input, options), frame = result.frames[0]
+  assert.deepEqual(input, before, 'Raw observations, vectors, labels and confidence are immutable')
+  assert.deepEqual(result, completeFrameVectorSupport(input, options))
+  const ids = input.frames[0].observations.map(group => group.id), raw = input.frames[0].labels
+  assert.deepEqual(frame.observations.map(group => group.id), ids)
+  const seen = new Set<number>(), counts = [0, 0, 0, 0]
+  for (const [index, label] of frame.labels.entries()) {
+    const reason = frame.provenance[index]
+    counts[reason]++
+    if (raw[index] >= 0) { assert.equal(label, raw[index]); assert.equal(reason, 1) }
+    else assert.notEqual(reason, 1)
+    if (label >= 0) assert(ids.includes(label))
+    assert.equal(reason === 0, label < 0)
+  }
+  for (const observation of frame.observations) for (const [key, reason] of [['holeCells', 2], ['borderCells', 3]] as const) {
+    for (const index of observation[key]) {
+      assert(!seen.has(index)); seen.add(index)
+      assert.equal(frame.provenance[index], reason); assert.equal(frame.labels[index], observation.id)
+    }
+  }
+  assert.equal(seen.size, counts[2] + counts[3])
+  assert.deepEqual(frame.counts, { measured: counts[1], holes: counts[2], border: counts[3], unknown: counts[0] })
+  return frame
+}
+
+test('a fully enclosed hole inherits its unique surrounding layer, regardless of hole area', () => {
+  const input = groups(['AAAAAAA', 'A.....A', 'A.....A', 'A.....A', 'AAAAAAA'])
+  const frame = check(input)
+  assert.equal(frame.counts.holes, 15); assert.equal(frame.counts.border, 0); assert.equal(frame.counts.unknown, 0)
+  assert(frame.labels.every(label => label === 0))
+})
+
+test('foreground holes fill their existing spatial identity, not automatically the dominant ID', () => {
+  const frame = check(groups(['AAAAAAA', 'ABBBBBA', 'AB...BA', 'ABBBBBA', 'AAAAAAA']))
+  assert.deepEqual(frame.observations[1].holeCells, [16, 17, 18])
+  assert.equal(frame.labels[17], 1)
+})
+
+test('holes bordering multiple layers or a diagonal rival stay unknown', () => {
+  for (const rows of [['AAAAA', 'A...A', 'A.B.A', 'A...A', 'AAAAA'], ['BAA', 'A.A', 'AAA']]) {
+    const frame = check(groups(rows))
+    assert.equal(frame.counts.holes, 0); assert(frame.counts.unknown > 0)
+  }
+})
+
+test('a diagonal escape to the frame edge is not an enclosed hole', () => {
+  const frame = check(groups(['.AAAA', 'A.AAA', 'AA.AA', 'AAAAA', 'AAAAA']), { fillEdges: false })
+  assert.equal(frame.counts.holes, 0); assert.equal(frame.counts.unknown, 3)
+})
+
+test('all four edges extend a broadly supported layer without changing measurements', () => {
+  const frame = check(groups(['...AAA...', '...AAA...', 'AAAAAAAAA', 'AAAAAAAAA', 'AAAAAAAAA', '...AAA...', '...AAA...']))
+  assert.equal(frame.counts.border, 24); assert.equal(frame.counts.unknown, 0)
+  assert.equal(frame.counts.holes, 0)
+})
+
+test('an entirely unknown frame and isolated sparse patches cannot claim the viewport', () => {
+  for (const patch of ['.', 'A', 'AA', 'AAA']) {
+    const rows = Array.from({ length: 20 }, (_, y) => y === 10 ? `.${patch}`.padEnd(20, '.') : '.'.repeat(20))
+    const frame = check(groups(rows))
+    assert.equal(frame.counts.holes, 0); assert.equal(frame.counts.border, 0)
+  }
+})
+
+test('edge rays stop at the first measured label and cannot overwrite another layer', () => {
+  const frame = check(groups(Array.from({ length: 10 }, (_, y) => y === 5 ? '..B..AAA' : '..AAAAAA')))
+  assert.equal(frame.labels[42], 1)
+  assert.equal(frame.labels[40], -1, 'No expansion across the minority first-anchor layer')
+  assert.equal(frame.labels[41], -1)
+  assert.equal(frame.labels[0], 0)
+})
+
+test('a rival at the clearance boundary prevents edge filling nearby', () => {
+  const rows = Array.from({ length: 10 }, (_, y) => y === 5 ? '..BAAAAA' : '..AAAAAA')
+  const frame = check(groups(rows))
+  assert.equal(frame.labels[4 * 8], -1, 'Rival Chebyshev distance equals the owner distance')
+  assert.equal(frame.labels[3 * 8 + 1], -1, 'Rival distance equals owner distance plus one')
+  assert.equal(frame.labels[0], 0, 'Farther uncontested rays can still expand')
+})
+
+test('edge qualification accepts 90 percent ownership but refuses broader competition', () => {
+  const make = (rivalRows: number) => groups(Array.from({ length: 10 }, (_, y) => `..${(y >= 10 - rivalRows ? 'B' : 'A').repeat(6)}`))
+  assert.equal(check(make(1)).labels[0], 0)
+  const refused = check(make(2))
+  assert.equal(refused.counts.border, 0, 'Over ten percent rival votes disables the whole edge')
+})
+
+test('at least half of edge lines need a measured anchor and three need coherent winning anchors', () => {
+  const make = (lines: number) => groups(Array.from({ length: 8 }, (_, y) => y < lines ? '..AAAAAA' : '........'))
+  assert.equal(check(make(3), { edgeReach: 2 }).counts.border, 0)
+  assert.equal(check(make(4), { edgeReach: 2 }).labels[0], 0)
+  const weak = groups(Array(8).fill('..AAAAAA'), Array.from({ length: 8 }, (_, y) => y * 8 + 2))
+  assert.equal(check(weak).counts.border, 0)
+  weak.frames[0].confidence[2] = 2; weak.frames[0].confidence[10] = 2
+  assert.equal(check(weak).counts.border, 0)
+  weak.frames[0].confidence[18] = 2
+  assert(check(weak).counts.border > 0)
+})
+
+test('edge reach is bounded and does not recursively propagate through a deeper void', () => {
+  const input = groups(Array(8).fill('.....AAAAA'))
+  assert.equal(check(input, { edgeReach: 4 }).counts.border, 0)
+  assert.equal(check(input, { edgeReach: 5 }).counts.border, 40)
+  assert.equal(check(input, { edgeReach: 0 }).counts.border, 0)
+})
+
+test('enclosed inferences cannot create new edge votes or confidence', () => {
+  const input = groups(['..AAAAAA', '..A...AA', '..A...AA', '..A...AA', '..AAAAAA', '........', '........', '........'])
+  const withHoles = check(input, { edgeReach: 2 }), noHoles = check(input, { fillHoles: false, edgeReach: 2 })
+  assert(withHoles.counts.holes > 0)
+  assert.deepEqual(withHoles.observations.map(o => o.borderCells), noHoles.observations.map(o => o.borderCells))
+})
+
+test('turning both passes off exactly preserves raw labels with measured provenance', () => {
+  const input = groups(['..AAAAA', '..A..AA', '..AAAAA', '..AAAAA'])
+  const frame = check(input, { fillHoles: false, fillEdges: false })
+  assert.deepEqual(frame.labels, input.frames[0].labels)
+  assert.equal(frame.counts.holes, 0); assert.equal(frame.counts.border, 0)
+})
+
+test('partial last cells use the same topology without inventing an extra row or column', () => {
+  const input = groups(['AAA..', 'AAA..', 'AAA..', 'AAA..', 'AAA..'])
+  input.width -= 3; input.height -= 2
+  const frame = check(input)
+  assert.equal(frame.labels.length, 25); assert.equal(frame.counts.border, 10)
+})
+
+test('rotating the input preserves ownership and inference reasons regardless of edge order', () => {
+  let rows = ['...AAAAAAA', '..AAAAAAAA', '..AAA.AAAA', '..AAAAAAAA', '..AAAAA.AA', '..AAAAAAAA', '..AAAAABBB', '...AAAABBB']
+  const rotate = <T>(values: T[][]): T[][] => values[0].map((_, x) => values.map(row => row[x]).reverse())
+  let previous = check(groups(rows))
+  for (let turn = 0; turn < 4; turn++) {
+    const columns = rows[0].length
+    const matrix = (values: ArrayLike<number>) => rows.map((_, y) => Array.from(values).slice(y * columns, (y + 1) * columns))
+    const expectedLabels = rotate(matrix(previous.labels)).flat(), expectedReasons = rotate(matrix(previous.provenance)).flat()
+    rows = rotate(rows.map(row => [...row])).map(row => row.join(''))
+    previous = check(groups(rows))
+    assert.deepEqual([...previous.labels], expectedLabels)
+    assert.deepEqual([...previous.provenance], expectedReasons)
+  }
+})
+
+test('completion is frame-local and never fabricates an outgoing final frame', () => {
+  const input = groups(['..AAA', '..AAA', '..AAA', '..AAA'])
+  const previous = structuredClone(input.frames[0]), next = structuredClone(input.frames[0])
+  input.frames = [previous, { ...next, frame: 1 }]; input.frameCount = 3
+  const result = completeFrameVectorSupport(input)
+  assert.equal(result.frames.length, 2)
+  assert.deepEqual(result.frames[0].labels, result.frames[1].labels)
+})
+
+test('malformed grouping geometry, identities, support and settings are rejected', () => {
+  for (const edgeReach of [-1, .5, 33, NaN, Infinity]) assert.throws(() => completeFrameVectorSupport(groups(['AAA']), { edgeReach }), RangeError)
+  assert.throws(() => completeFrameVectorSupport(groups(['AAA']), { fillHoles: 1 as unknown as boolean }), TypeError)
+  for (const edit of [
+    (input: FrameVectorGroups) => { input.width = 0 },
+    (input: FrameVectorGroups) => { input.frameCount = 3 },
+    (input: FrameVectorGroups) => { input.frames[0].frame = 1 },
+    (input: FrameVectorGroups) => { input.frames[0].labels = new Int32Array(1) },
+    (input: FrameVectorGroups) => { input.frames[0].observations.push(input.frames[0].observations[0]) },
+    (input: FrameVectorGroups) => { input.frames[0].observations[0].cells.push(0) },
+    (input: FrameVectorGroups) => { input.frames[0].labels[0] = 5 },
+    (input: FrameVectorGroups) => { input.frames[0].confidence[0] = 0 },
+    (input: FrameVectorGroups) => { input.frames[0].labels[1] = -2 },
+  ]) {
+    const input = groups(['A.A', 'AAA']); edit(input)
+    assert.throws(() => completeFrameVectorSupport(input), RangeError)
+  }
+})

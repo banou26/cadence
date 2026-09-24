@@ -164,7 +164,8 @@ export function trackFrameVectorIdentities(groups: FrameVectorGroups, options: F
       active.set(id, { id, frame: frame.frame, footprint: region.footprint, camera: { ...camera } })
     }
     output.observations.sort((a, b) => a.groupId - b.groupId)
-    output.dormantTrackIds = [...active.values()].filter(track => !observed.has(track.id)).map(track => track.id).sort((a, b) => a - b)
+    output.dormantTrackIds = [...active.values()].filter(track => !observed.has(track.id) && frame.frame - track.frame <= maxGap)
+      .map(track => track.id).sort((a, b) => a - b)
     result.frames.push(output)
     // Drawing-change flow need not be rigid actor translation. Do not repeat
     // its residual through a hold; use the independently measured pan per pair.

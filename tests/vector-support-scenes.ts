@@ -148,7 +148,7 @@ function legacyBorder(grid: MotionGrid, frame: FrameVectorGroups['frames'][numbe
   return expected
 }
 
-function expectedBorder(grid: MotionGrid, frame: FrameVectorGroups['frames'][number], reach: number, fallback = legacyBorder(grid, frame, reach)) {
+function expectedBorder(grid: MotionGrid, frame: FrameVectorGroups['frames'][number], reach: number, fallback = legacyBorder(grid, frame, reach), threshold = .75) {
   const expected = fallback.slice(), proposals = new Map<number, Set<number>>()
   if (!reach) return expected
   const edges = [
@@ -158,16 +158,18 @@ function expectedBorder(grid: MotionGrid, frame: FrameVectorGroups['frames'][num
     Array.from({ length: grid.columns }, (_, column) => (grid.rows - 1) * grid.columns + column),
   ]
   for (const edge of edges) {
-    const owners = new Set(edge.map(cell => frame.labels[cell]).filter(label => label >= 0))
-    if (owners.size !== 1) continue
-    const owner = owners.values().next().value!
+    const observed = edge.map(cell => frame.labels[cell]).filter(label => label >= 0), counts = new Map<number, number>()
+    for (const owner of observed) counts.set(owner, (counts.get(owner) ?? 0) + 1)
+    const winner = [...counts].sort((a, b) => b[1] - a[1] || a[0] - b[0])[0]
+    if (!winner || winner[1] / observed.length < threshold) continue
+    const owner = winner[0]
     for (const cell of edge) if (frame.labels[cell] < 0) {
       if (!proposals.has(cell)) proposals.set(cell, new Set())
       proposals.get(cell)!.add(owner)
     }
   }
   // Direct observed-edge agreement has priority over weaker inward ray votes.
-  // Conflicting unanimous edges leave their shared corner unresolved.
+  // Conflicting qualifying edges leave their shared corner unresolved.
   for (const [cell, owners] of proposals) expected[cell] = owners.size === 1 ? owners.values().next().value! : -1
   return expected
 }
@@ -178,6 +180,17 @@ function expectedHoles(grid: MotionGrid, labels: Int32Array) {
     for (const cell of component.cells) holes[cell] = component.boundaryOwners[0].label
   }
   return holes
+}
+
+function holeClosure(grid: MotionGrid, initial: Int32Array) {
+  const labels = initial.slice(), holes = new Int32Array(labels.length).fill(-1), passAdditions = []
+  for (;;) {
+    const additions = expectedHoles(grid, labels)
+    let added = 0
+    for (const [cell, owner] of additions.entries()) if (owner >= 0) { labels[cell] = owner; holes[cell] = owner; added++ }
+    passAdditions.push(added)
+    if (!added) return { holes, passAdditions }
+  }
 }
 
 function groupsHash(groups: FrameVectorGroups) {
@@ -197,14 +210,18 @@ function audit(sequence: RegionalSupportSequence, groups: FrameVectorGroups) {
   assert.deepEqual(completeFrameVectorSupport(groups), complete, 'Completion must be deterministic')
   const perFrame = [], totals = { measured: 0, holes: 0, border: 0, unknown: 0 }
   const legacyTotals = { measured: 0, holes: 0, border: 0, unknown: 0 }
+  const previousTotals = { measured: 0, holes: 0, border: 0, unknown: 0 }
   for (const [frameIndex, raw] of groups.frames.entries()) {
     const grid = sequence.pairs[frameIndex].grids[0], output = complete.frames[frameIndex]
     const rawHoles = expectedHoles(grid, raw.labels), oldBorder = legacyBorder(grid, raw, complete.options.edgeReach)
     const border = expectedBorder(grid, raw, complete.options.edgeReach, oldBorder)
     const edgeLabels = Int32Array.from(raw.labels, (label, cell) => label >= 0 ? label : border[cell])
-    const holes = expectedHoles(grid, edgeLabels)
+    const { holes, passAdditions } = holeClosure(grid, edgeLabels)
+    const previousBorder = expectedBorder(grid, raw, complete.options.edgeReach, oldBorder, 1)
+    const previousHoles = expectedHoles(grid, Int32Array.from(raw.labels, (label, cell) => label >= 0 ? label : previousBorder[cell]))
     const counts = { measured: 0, holes: 0, border: 0, unknown: 0 }, ids = new Set(raw.observations.map(group => group.id))
     const legacyCounts = { measured: 0, holes: 0, border: 0, unknown: 0 }, changes = { added: 0, removed: 0, reassigned: 0 }
+    const previousCounts = { measured: 0, holes: 0, border: 0, unknown: 0 }, retargeted: { cell: number; before: number; after: number }[] = []
     const observed = new Set<number>()
     assert.deepEqual(disabled.frames[frameIndex].labels, raw.labels, 'Disabled completion must preserve exact raw labels')
     assert.deepEqual(zeroReach.frames[frameIndex], holesOnly.frames[frameIndex], 'Zero reach disables every edge rule, not enclosed holes')
@@ -213,14 +230,19 @@ function audit(sequence: RegionalSupportSequence, groups: FrameVectorGroups) {
     for (const [cell, label] of raw.labels.entries()) {
       const expectedLabel = label >= 0 ? label : border[cell] >= 0 ? border[cell] : holes[cell]
       const provenance = label >= 0 ? 1 : border[cell] >= 0 ? 3 : holes[cell] >= 0 ? 2 : 0
-      const oldLabel = label >= 0 ? label : rawHoles[cell] >= 0 ? rawHoles[cell] : oldBorder[cell]
+      const previousLabel = label >= 0 ? label : previousBorder[cell] >= 0 ? previousBorder[cell] : previousHoles[cell]
       if (label >= 0) legacyCounts.measured++
       else if (rawHoles[cell] >= 0) legacyCounts.holes++
       else if (oldBorder[cell] >= 0) legacyCounts.border++
       else legacyCounts.unknown++
-      if (oldLabel < 0 && expectedLabel >= 0) changes.added++
-      if (oldLabel >= 0 && expectedLabel < 0) changes.removed++
-      if (oldLabel >= 0 && expectedLabel >= 0 && oldLabel !== expectedLabel) changes.reassigned++
+      if (label >= 0) previousCounts.measured++
+      else if (previousBorder[cell] >= 0) previousCounts.border++
+      else if (previousHoles[cell] >= 0) previousCounts.holes++
+      else previousCounts.unknown++
+      if (previousLabel < 0 && expectedLabel >= 0) changes.added++
+      if (previousLabel >= 0 && expectedLabel < 0) changes.removed++
+      if (previousLabel >= 0 && expectedLabel >= 0 && previousLabel !== expectedLabel) changes.reassigned++
+      if (previousLabel >= 0 && previousLabel !== expectedLabel) retargeted.push({ cell, before: previousLabel, after: expectedLabel })
       assert.equal(output.labels[cell], expectedLabel, `Frozen geometry mismatch at frame${raw.frame} cell${cell}`)
       assert.equal(output.provenance[cell], provenance)
       assert.equal(holesOnly.frames[frameIndex].labels[cell], label >= 0 ? label : rawHoles[cell])
@@ -243,20 +265,30 @@ function audit(sequence: RegionalSupportSequence, groups: FrameVectorGroups) {
     assert.equal(observed.size, counts.holes + counts.border)
     assert.deepEqual(output.counts, counts)
     assert.equal(Object.values(counts).reduce((sum, count) => sum + count, 0), raw.labels.length)
+    const stalled = { openToFrame: 0, competingEnclosed: 0, unobservedEnclosed: 0 }
+    for (const component of unknownComponents(grid, output.labels)) {
+      assert.notEqual(component.category, 'single-owner-enclosed', 'Every eligible enclosed hole must be filled at the fixed point')
+      if (component.frameEdges.length) stalled.openToFrame += component.count
+      else if (component.boundaryOwners.length > 1) stalled.competingEnclosed += component.count
+      else { assert.equal(component.boundaryOwners.length, 0); stalled.unobservedEnclosed += component.count }
+    }
+    assert.equal(Object.values(stalled).reduce((sum, count) => sum + count, 0), counts.unknown)
     for (const key of ['measured', 'holes', 'border', 'unknown'] as const) totals[key] += counts[key]
     for (const key of ['measured', 'holes', 'border', 'unknown'] as const) legacyTotals[key] += legacyCounts[key]
-    perFrame.push({ frame: raw.frame, ...counts, legacy: legacyCounts, changes,
+    for (const key of ['measured', 'holes', 'border', 'unknown'] as const) previousTotals[key] += previousCounts[key]
+    perFrame.push({ frame: raw.frame, ...counts, legacy: legacyCounts, previous: previousCounts, changes, retargeted, holePassAdditions: passAdditions, stalled,
       labelsSha256: hash(new Uint8Array(output.labels.buffer, output.labels.byteOffset, output.labels.byteLength)),
       provenanceSha256: hash(output.provenance) })
   }
   assert.equal(groupsHash(groups), before, 'All option combinations must leave input groups unchanged')
-  return { complete, summary: { ...totals, legacy: legacyTotals,
+  return { complete, summary: { ...totals, legacy: legacyTotals, previous: previousTotals,
     changes: { added: perFrame.reduce((sum, frame) => sum + frame.changes.added, 0),
       removed: perFrame.reduce((sum, frame) => sum + frame.changes.removed, 0),
       reassigned: perFrame.reduce((sum, frame) => sum + frame.changes.reassigned, 0) }, perFrame, checks: {
     rawMeasuredLabelsUnchanged: true, inputGroupsUnchanged: true, noNewIds: true,
     provenanceMatchesIndependentGeometry: true, holesUseFinalEdgeGeometry: true, edgesUseOnlyOriginalMeasurements: true,
-    unanimousEdgesSimultaneousAndPrioritized: true, cornerConflictAbstains: true,
+    measuredEdgeMajoritySimultaneousAndPrioritized: true, minorityMeasuredIdsPreserved: true, cornerConflictAbstains: true,
+    holeClosureAtFixedPoint: true, unresolvedReasonsAccountForAllUnknownCells: true,
     observationsPartitionAdditions: true, exactDisabledNoop: true, zeroReachDisablesEdges: true, deterministicOutput: true,
   } } }
 }
@@ -379,11 +411,11 @@ for (const name of sceneNames) {
 }
 for (const entry of codeHashes) assert.equal(hash(await readFile(join(root, entry.file))), entry.sha256)
 await writeFile(join(directory, 'vector-support-scenes.json'), JSON.stringify({
-  schema: 'cadence-vector-support-scenes', schemaVersion: 3, completedAt: new Date().toISOString(), inputSha256: hash(inputBytes), codeHashes,
+  schema: 'cadence-vector-support-scenes', schemaVersion: 4, completedAt: new Date().toISOString(), inputSha256: hash(inputBytes), codeHashes,
   borderBaselineSha256: hash(borderBytes),
   elapsedMilliseconds: performance.now() - started, referenceSha256: hash(referenceBytes), sourceFps: reference.fps,
   settings: { analysisWidth, cellSize: 8, fillHoles: true, fillEdges: true, edgeReach: 8, workers: 1 },
-  sources: input.sources, meaning: 'Main six-scene totals use the approved border-refined grouping that the editor completes; unrefined retains the earlier raw grouping control. Every legacy count is the old support rule independently evaluated on the SAME corresponding groups, not an earlier motion stage. Unanimous original measured boundary labels propose all missing cells on that edge. All four edges vote simultaneously, conflicting corners abstain, and explicit edge proposals take priority over old bounded raw ray/winding fallback. Enclosed holes are then computed on the final edge-filled map. Completion is geometric inference, not measured motion or established pixel ownership. Independent coordinates, connected components and direct distances audit every addition. Stages are checked separately, completely disabled and at zero reach. No inferred edge can qualify another edge.',
+  sources: input.sources, meaning: 'Main six-scene totals use the approved border-refined grouping that the editor completes; unrefined retains the raw grouping control. Previous counts and changes compare against unanimous original-edge filling plus one hole pass on the SAME groups. Legacy counts separately retain the older bounded-ray/winding rule. A75percent majority of originally measured edge cells proposes only missing cells on that edge; unknown cells are excluded from the denominator and minority measured IDs stay intact. All four edges vote simultaneously, conflicting corners abstain, and explicit edge proposals take priority over bounded raw fallback. Enclosed holes are then independently filled to a fixed point. HolePassAdditions records each pass including final zero; stalled categories explain every remaining unknown cell. Completion is geometric inference, not measured motion or established pixel ownership. Stages are checked separately, disabled and at zero reach. No inferred edge can qualify another edge.',
   checks: { rawGridsUnchanged: true, allUnknownCellsAccountedFor: true, measuredLabelsUnchanged: true,
     provenanceMatchesFrozenGeometry: true, edgesBeforeHoles: true, allEightFixturesPresent: true,
     oldAndNewRulesComparedOnSameGroups: true, rawAndCurrentRefinedPipelinesAudited: true }, results, scenes,

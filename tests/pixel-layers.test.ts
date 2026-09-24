@@ -244,7 +244,7 @@ test('scenery line art a light drawing walks over stays out of its silhouette be
   const onBars = (mask: Uint8Array) => { let n = 0; for (let y = 10; y < h - 10; y++) for (const b of [150, 160, 170]) n += mask[y * w + b]; return n }
   // Frame 4: the walker is far left of the bars. Frame 22: it has passed them all.
   for (const t of [4, 22]) {
-    const silhouette = drawingSilhouette(evidence, t, { minimumArea: 200 })
+    const silhouette = drawingSilhouette(evidence, t, { minimumArea: 200, recurrence: 10 })
     assert.equal(onBars(silhouette.mask), 0, `frame ${t}: scenery bars inside a drawing`)
   }
 })

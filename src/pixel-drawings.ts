@@ -199,7 +199,7 @@ export function drawingSilhouette(evidence: DrawingEvidence, frame: number, opti
   if (!Number.isInteger(closeRadius) || closeRadius < 0 || closeRadius > 32 || !Number.isInteger(minimumArea) || minimumArea < 1
     || !Number.isInteger(options.erode ?? 0) || (options.erode ?? 0) < 0 || (options.erode ?? 0) > 8) throw new RangeError('Invalid silhouette options')
   const { width, height } = evidence.camera
-  const ink = drawingInk(evidence, frame, options.inkRule, options.recurrence ?? 10)
+  const ink = drawingInk(evidence, frame, options.inkRule, options.recurrence ?? 0)
   const binary = new Uint8Array(ink.length)
   for (let p = 0; p < ink.length; p++) binary[p] = ink[p] ? 255 : 0
   using source = matFromArray(height, width, CV_8UC1, binary), closed = new Mat()

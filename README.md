@@ -1357,23 +1357,38 @@ existing ID and an independently justified provenance. Disabled completion must
 be an exact no-op. Holes may use completed edge boundaries, but changing hole
 settings cannot alter edge proposals, measurements or grouping.
 
-The final 2026-09-24 run checked 584 pairs in 91.18 seconds: **390,427 measured
-cells unchanged**, 7,330 enclosed-hole additions, 67,690 edge additions and
-71,833 still unknown. Main totals use the same border-refined groups as the
+The final 2026-09-24 run checked 584 pairs in 92.56 seconds: **390,427 measured
+cells unchanged**, 8,374 enclosed-hole additions, 69,430 edge additions and
+69,049 still unknown. Main totals use the same border-refined groups as the
 editor; the report separately retains raw-group controls and their approved
 fingerprints. Old and new completion are compared on identical groups, avoiding
 confounding the edge-filling change with earlier vector corrections.
-The new rule fills 5,637 additional cells, with **zero removed or reassigned
-previous inferences**. Native market-pan totals are 85,460 measured, 2,897 enclosed,
-16,899 edge and 1,464 unknown, versus 2,259 unknown under the previous rule on
-those same groups. These verify support provenance and preservation, not the
-semantic correctness of every inferred cell.
+Compared with the preceding unanimous-edge rule on those same groups, the 75%
+rule fills 2,804 additional cells, leaves 20 formerly inferred corners unknown
+because their edge owners conflict, and reassigns eight previously inferred
+cells. None were measured cells: the reassignments are street-busy source 86
+cells 0/40/80/120/160/200/240 and s1-day-pan source 14 cell 881, all from ID 1
+to ID 0. The report records exact changes rather than treating every old
+inference as a measurement. Native market-pan has no removals or reassignments:
+85,460 measured, 2,955 enclosed, 16,999 edge and 1,306 unknown, down from 1,464.
+The earlier bounded rule's separate `legacy` counts are also retained.
+These verify support provenance and preservation, not the semantic correctness
+of every inferred cell.
+Source-pair spotchecks of the eight reassignments found only upper-left
+sky/clouds in street-busy 86/87 and lower-left blurred foliage in day-pan 14/15,
+outside the characters. No foreground loss was visible there; this is targeted
+visual evidence, not pixel-perfect ownership ground truth.
 
-The native source-109 spotcheck shows the ordering directly: two edge additions
-enclose a further 50 hole cells, reducing unknown support from 87 to 35 while
-all 725 measured cells stay unchanged. The added wall, door, canvas-side and snow
-support does not enter the visible characters in this check. Raw, prior-rule,
-current and new-only panels are in `diagnostics/vector-support-edge-review.png`.
+All 584 refined pairs converge after at most one productive hole pass (484 have
+one, 100 have none); subsequent passes add zero cells. Market's remaining unknown
+support comprises 1,292 cells in enclosed components with competing owners and
+14 cells in components still connected to the frame boundary. Identical extra
+hole passes cannot resolve those ownership or topology constraints.
+
+The earlier unanimous-edge source-109 spotcheck showed the ordering directly:
+two edge additions enclosed a further 50 hole cells, reducing unknown support
+from 87 to 35 while all 725 measured cells stayed unchanged. The added wall, door, canvas-side and snow
+support did not enter the visible characters in that check.
 
 On native 320px market pairs 0/20, the winding-pocket refinement closes all
 229/188 formerly unknown cells: 16/17 enclosed and 213/171 edge cells. The first
@@ -1462,8 +1477,8 @@ measured report is `diagnostics/vector-market-proximity-browser.json`.
 The completion on/off browser checks cover source 0/20/94/103. Their measured
 pixel counts are 393,408 / 416,736 / 402,912 / 407,232, all byte-identical across
 the toggle; source and measured-support panels are also byte-identical. The
-completed map has no unknown cells on 0/20. On 94/103 it adds 19/8 enclosed cells
-and 83/63 edge cells respectively, leaving 111/135 ambiguous cells unknown. Every completed
+completed map has no unknown cells on 0/20. On 94/103 it adds 19/28 enclosed cells
+and 83/84 edge cells respectively, leaving 111/94 ambiguous cells unknown. Every completed
 cell decodes to an existing ID and an explicit measured/enclosed/edge provenance.
 The browser also reconstructs all four edge-owner sets from raw PNG pixels and
 checks 75%-majority full-edge labels, minority preservation and conflicting
@@ -1490,15 +1505,15 @@ The corrected browser run produced 293 frames. At source frames 0, 20, 84 and
 114 it retained respectively 692/692, 733/733, 709/709 and 739/739 candidates.
 Each of those pairs has one group, with horizontal velocity -3.476, -4.209,
 -1.264 and 0.000 analysis pixels/pair: grouping does not lock the pan to its
-initial speed. Scene analysis took 5.15 seconds and four-worker video rendering
-10.39 seconds in the final edges-first completion run. Decoded-video SHA-256:
-`be94acbe9307105fc294873b56fb02e95977072f4b6a688002b55f89cee8b759`.
+initial speed. Scene analysis took 6.12 seconds and four-worker video rendering
+10.43 seconds in the final 75%-majority completion run. Decoded-video SHA-256:
+`9af8c6ad5fb0b5b2add0921e6f03f6f5376e70dd9fe6027ed7843d7e3e2057af`.
 Timing is a single local run, not a scaling comparison. The current browser
 report and fullscreen screenshots use the same `diagnostics/vector-market-*`
 filenames; `vector-market-video-sheet.png` contains the encoded completed panels
 at output frames 0, 51, 236 and 258 (source pairs 0, 20, 94 and 103).
 
-Verification: 350 Cadence tests and 205 editor tests pass, both TypeScript checks
+Verification: 354 Cadence tests and 206 editor tests pass, both TypeScript checks
 pass, and editor lint/build plus the dedicated direct-motion browser test pass.
 The broader editor `scripts/smoke.mjs` run is not green: two attempts time out
 at `output-player-smoke.mjs:75` while dragging the rendered output timeline

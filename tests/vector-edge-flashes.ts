@@ -1,6 +1,6 @@
 // Inspect reported transient edge groups without changing inference or publishing a preview.
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -10,21 +10,29 @@ import { analysisFrame, discoverFrames, readFrameSnapshot } from '../src/io.ts'
 import { estimateVectorCandidates, poolVectorCandidates } from '../src/vector-candidates.ts'
 import { groupFrameVectors } from '../src/vector-frame-groups.ts'
 import { completeFrameVectorSupport } from '../src/vector-support.ts'
+import { refineVectorBorders } from '../src/vector-border.ts'
 import type { AnalysisFrame } from '../src/types.ts'
 
 assert.equal(process.argv.length, 2)
 const root = fileURLToPath(new URL('../', import.meta.url))
 const clip = 'test/media/5dcf6038-bf63-488a-9ded-3b50893bcd10-market-pan.mp4'
 const hash = (value: string | Uint8Array) => createHash('sha256').update(value).digest('hex')
-const reported = [42, 43, 48, 181], sourceFps = 24000 / 1001, outputFps = 60
+const reported = [42, 43, 48, 181, 101, 117, 131], sourceFps = 24000 / 1001, outputFps = 60
 const mapping = reported.map(outputFrame => ({ outputFrame, sourcePair: Math.floor(outputFrame / outputFps * sourceFps) }))
-const targets = [...new Set([...mapping.map(entry => entry.sourcePair), 42, 43, 48])].sort((a, b) => a - b)
+const alternateSourcePairs = [42, 43, 48, 101]
+const targets = [...new Set([...mapping.map(entry => entry.sourcePair), ...alternateSourcePairs])].sort((a, b) => a - b)
 const pairs = [...new Set(targets.flatMap(pair => [pair - 1, pair, pair + 1]))].sort((a, b) => a - b)
 const indices = [...new Set(pairs.flatMap(pair => [pair, pair + 1]))].sort((a, b) => a - b)
 const codeFiles = ['tests/vector-edge-flashes.ts', 'src/vector-candidates.ts', 'src/vector-frame-groups.ts',
-  'src/vector-proximity.ts', 'src/vector-modes.ts', 'src/vector-support.ts', 'src/flow.ts', 'src/io.ts']
+  'src/vector-proximity.ts', 'src/vector-modes.ts', 'src/vector-support.ts', 'src/vector-border.ts', 'src/flow.ts', 'src/io.ts']
 const codeHashes = []
 for (const file of codeFiles) codeHashes.push({ file, sha256: hash(await readFile(join(root, file))) })
+const historicalCommit = '488b156', historicalFiles = []
+for (const file of ['src/vector-candidates.ts', 'src/vector-frame-groups.ts', 'src/vector-proximity.ts', 'src/vector-modes.ts', 'src/flow.ts']) {
+  const sha256 = hash(execFileSync('git', ['show', `${historicalCommit}:${file}`], { cwd: root }))
+  assert.equal(hash(await readFile(join(root, file))), sha256, `Raw motion/grouping changed since the approved pre-completion build: ${file}`)
+  historicalFiles.push({ file, sha256 })
+}
 const clipSha256 = hash(await readFile(join(root, clip)))
 await initOpenCV()
 
@@ -74,10 +82,10 @@ function inspectPair(source: string, sourcePair: number, a: AnalysisFrame, b: An
       assert.equal(support.provenance[cell] === 1, label >= 0)
       if (label >= 0) assert.equal(support.labels[cell], label)
     }
-    const groups = raw.observations.map(group => {
-      const addition = support.observations.find(observation => observation.id === group.id)!
+    const summarize = (groupFrame: typeof raw, completedFrame: typeof support, gridUsed = grid) => groupFrame.observations.map(group => {
+      const addition = completedFrame.observations.find(observation => observation.id === group.id)!
       const cells = group.cells.map(index => {
-        const cell = grid.cells[index], cx = cell.x + cell.width / 2, cy = cell.y + cell.height / 2
+        const cell = gridUsed.cells[index], cx = cell.x + cell.width / 2, cy = cell.y + cell.height / 2
         const depth = Math.min(cell.x / 8, cell.y / 8, (a.width - cell.x - cell.width) / 8, (a.height - cell.y - cell.height) / 8)
         return { index, x: cell.x, y: cell.y, width: cell.width, height: cell.height, dx: cell.dx, dy: cell.dy,
           coherent: cell.coherent, depthCells: depth, interiorBoth: cx >= 16 && cy >= 16 && cx < a.width - 16 && cy < a.height - 16
@@ -90,19 +98,38 @@ function inspectPair(source: string, sourcePair: number, a: AnalysisFrame, b: An
         bounds: { x: Math.min(...xs), y: Math.min(...ys), right: Math.max(...cells.map(cell => cell.x + cell.width)), bottom: Math.max(...cells.map(cell => cell.y + cell.height)) },
         holes: addition.holeCells, edge: addition.borderCells, cells }
     })
+    const groups = summarize(raw, support)
+    const refinement = refineVectorBorders(a, b, grid)
+    const verifiedGroups = groupFrameVectors({ ...sequence, pairs: [{ ...sequence.pairs[0], grids: [refinement.grid] }] })
+    const verifiedSupport = completeFrameVectorSupport(verifiedGroups).frames[0], verified = verifiedGroups.frames[0]
+    for (const [cell, label] of verified.labels.entries()) {
+      assert.equal(label >= 0, raw.labels[cell] >= 0)
+      assert.equal(verified.confidence[cell], raw.confidence[cell])
+      assert.equal(verifiedSupport.provenance[cell] === 1, label >= 0)
+      if (label >= 0) assert.equal(verifiedSupport.labels[cell], label)
+    }
     assert.equal(hash(JSON.stringify(grid)), rawSha256)
     assert.equal(hash(a.data), aHash); assert.equal(hash(b.data), bHash)
     const record = { source, sourcePair, target: targets.includes(sourcePair), rawSha256, frameHashes: [aHash, bHash],
       pan: flow.pan, baselineModes: baseline.frames[0].observations.length, modes: groups.length, counts: support.counts,
-      grid, rawLabels: Array.from(raw.labels), completedLabels: Array.from(support.labels), groups }
+      grid, rawLabels: Array.from(raw.labels), completedLabels: Array.from(support.labels), groups,
+      verified: { corrections: refinement.corrections, gridSha256: hash(JSON.stringify(refinement.grid)),
+        rawLabels: Array.from(verified.labels), completedLabels: Array.from(verifiedSupport.labels),
+        counts: verifiedSupport.counts, groups: summarize(verified, verifiedSupport, refinement.grid) } }
     console.log(JSON.stringify({ source, pair: sourcePair, pan: flow.pan, baselineModes: record.baselineModes,
       modes: groups.map(group => ({ id: group.id, dx: group.dx, dy: group.dy, measured: group.measured,
-        edge: group.edge.length, holes: group.holes.length, interior: group.interiorBoth, bounds: group.bounds })) }))
+        edge: group.edge.length, holes: group.holes.length, interior: group.interiorBoth, bounds: group.bounds })),
+      verified: { corrected: refinement.corrections.map(correction => correction.cell),
+        groups: record.verified.groups.map(group => ({ id: group.id, measured: group.measured, edge: group.edge.length, holes: group.holes.length })) } }))
     return record
 }
 const results: ReturnType<typeof inspectPair>[] = []
 for (const [source, frames] of [['uploaded-mp4', exact], ['native-png', native]] as const) {
   for (const sourcePair of pairs) results.push(inspectPair(source, sourcePair, frames.get(sourcePair)!, frames.get(sourcePair + 1)!))
+}
+for (const source of ['uploaded-mp4', 'native-png']) for (const sourcePair of [40, 46, 52]) {
+  const result = results.find(result => result.source === source && result.sourcePair === sourcePair)
+  assert(result && result.groups.length > 0 && result.counts.measured > 0, 'All newly reported fixtures must actually be inspected')
 }
 const temporal = results.filter(result => result.target).map(result => {
   const before = results.find(other => other.source === result.source && other.sourcePair === result.sourcePair - 1)!
@@ -118,8 +145,10 @@ assert.equal(hash(await readFile(join(root, clip))), clipSha256)
 await writeFile(join(root, 'test/out/layers-market-pan/diagnostics/vector-edge-flashes.json'), JSON.stringify({
   schema: 'cadence-vector-edge-flashes', completedAt: new Date().toISOString(), codeHashes,
   source: { clip, sha256: clipSha256, sourceFps, outputFps, frameCount: 117, width: 1920, height: 1080 },
-  mapping, alternateSourcePairInterpretation: [42, 43, 48], nativeSources: sources,
+  mapping, alternateSourcePairInterpretation: alternateSourcePairs, nativeSources: sources,
+  historicalRawGrouping: { commit: historicalCommit, files: historicalFiles, identicalToCurrent: true },
   meaning: 'Zero-based output-frame mapping is floor(outputFrame / 60 * 24000/1001). Uploaded MP4 is decoded by FFmpeg to BGR8 then resized with OpenCV INTER_AREA like the editor; WebCodecs color conversion may differ. Native PNG controls use the existing 16-bit analysisFrame path. Frame-local IDs are not persistent identities. Neighbor samples are fixed screen cells, not material tracks. Non-background measured groups exist before support completion; additions are reported separately.',
   checks: { sourcePixelsUnchanged: true, rawGridsUnchanged: true, measuredLabelsUnchanged: true,
-    completionDeterministic: true, codeHashesFrozen: true }, results, temporal,
+    completionDeterministic: true, codeHashesFrozen: true, historicalRawGroupingUnchanged: true,
+    verificationCoverageAndConfidenceUnchanged: true, allSixNewFixtureInputsPresent: true }, results, temporal,
 }, null, 2) + '\n')

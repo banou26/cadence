@@ -1367,8 +1367,10 @@ This is inferred layer membership, not a claim that the measured vectors agree.
   changes; its total observation count is not a lifetime rejection. Whole-scene
   lookahead protects every observation of a longer sustained run.
 - Only one neighboring nonzero foreground owner may compete. The owner needs
-  at least four times the candidate's measured area and observations on at
-  least two pairs. Dominant group 0 and unknown cells never supply or receive
+  observations on at least two pairs. The original small/enclosed/temporal
+  rules require at least four times the candidate's measured area; the larger
+  corroborated-enclosure exception below requires twice its area instead.
+  Dominant group 0 and unknown cells never supply or receive
   merged cells. Components touching the frame edge are protected.
 - Partly enclosed candidates are limited to `maxCells`, default 5 (range 1-16).
   At least half the original unique boundary cells must have a measurement.
@@ -1404,12 +1406,26 @@ This is inferred layer membership, not a claim that the measured vectors agree.
   overlaps with insufficient common support do not qualify. Merge records
   expose `reason: 'temporal'` and each original component's mode, exact witness
   frames, witness cells and common cells in current-frame coordinates.
+- A separate corroborated-enclosure case permits components above four and up
+  to eight times `maxCells` (default 21-40). Every child cell must have coherent
+  original motion. The current measured host must be at least twice as large,
+  cover at least 80% of the unique boundary and 90% of cardinal contacts, and
+  touch all four sides. No cardinal contact may belong to dominant background;
+  diagonal background contact may remain. Child-to-host motion distance must
+  be within the grouping tolerance, and the original motion-contradiction veto
+  still applies. Two raw witnesses must agree on at least 75% of the same cells
+  under the unchanged window/projection rules. Prefer a bracketed pair; only
+  this strongly enclosed larger case may use two earlier or two later witnesses
+  with mode `enclosure`, without requiring track birth. No such exception is
+  added to the original partial-fragment path.
 - All decisions use frozen measured neighbors, not holes filled afterward.
   There are no merge chains. Same-ID inferred attachments follow only unanimous
   measured anchors in their completed component, and total displayed area may
   not exceed four times its measured area. Ambiguous bridges stay untouched.
   Temporal additions run after the established spatial decisions, cannot
   replace them, and cannot create merging chains with them or with each other.
+  Larger corroborated enclosures run last and cannot veto or retarget either
+  earlier pass.
 
 The editor adds **Merge Transient Fragments** after completion; **Enabled** is
 on by default. **Inspect Tracked Support** applies the inferred mapping only to
@@ -1436,6 +1452,16 @@ case: raw host observations 85/88 agree on six of its eight cells. The eleven-ce
 lower patch at pair 67 has bracketed evidence at pairs 61/70, with nine shared
 cells. Nearest pairs 64/70 each cover nine cells, but share only seven; that
 combination correctly fails instead of combining different cells into evidence.
+
+Market pair 49's larger green body patch needs the corroborated-enclosure case:
+22 measured cells versus a 61-cell host, with 25 of 30 unique boundary cells
+and 24 of 26 cardinal contacts belonging to that host. The lone measured
+background neighbor is diagonal. Its measured velocity is 0.605 analysis pixels
+from the host (tolerance 0.75). Raw observations 52/55 share host support on 18
+of those 22 current cells. Earlier witnesses cannot provide a valid bracket;
+this is explicitly same-side enclosure evidence, not a claimed before/after
+match. Source indices and coordinates are regression controls, never production
+inputs.
 
 The unguarded unknown-neighbor trial (309 cells) is rejected, not the current
 acceptance baseline. It merged four cells at cart-parallax pair 27 from the

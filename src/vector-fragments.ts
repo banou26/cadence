@@ -6,7 +6,7 @@ export type FrameVectorFragmentOptions = { enabled?: boolean; maxCells?: number;
 export type FrameVectorFragmentWitness = { frame: number; cells: number[] }
 export type FrameVectorFragmentTemporal = {
   cells: number[]
-  mode: 'bracketed' | 'birth'
+  mode: 'bracketed' | 'birth' | 'enclosure'
   witnesses: [FrameVectorFragmentWitness, FrameVectorFragmentWitness]
   commonCells: number[]
 }
@@ -124,7 +124,7 @@ export function mergeFrameVectorFragments(groups: FrameVectorGroups, support: Fr
     camera.push({ x: previous.x + (dominant?.dx ?? 0), y: previous.y + (dominant?.dy ?? 0),
       missing: previous.missing + Number(!dominant) })
   }
-  const temporalEvidence = (index: number, cells: number[], child: number, host: number): FrameVectorFragmentTemporal | undefined => {
+  const temporalEvidence = (index: number, cells: number[], child: number, host: number, enclosure = false): FrameVectorFragmentTemporal | undefined => {
     const observations = history.get(host)!
     const before = observations.filter(frame => frame < index && index - frame <= 12).slice(-3).reverse()
     const after = observations.filter(frame => frame > index && frame - index <= 12).slice(0, 3)
@@ -148,12 +148,18 @@ export function mergeFrameVectorFragments(groups: FrameVectorGroups, support: Fr
     const future = after.map(witness).filter((item): item is FrameVectorFragmentWitness => Boolean(item))
     const pairs: { mode: FrameVectorFragmentTemporal['mode']; witnesses: [FrameVectorFragmentWitness, FrameVectorFragmentWitness] }[] = []
     for (const a of past) for (const b of future) pairs.push({ mode: 'bracketed', witnesses: [a, b] })
-    if (observations[0] === index && history.get(child)![0] === index) {
+    if (!enclosure && observations[0] === index && history.get(child)![0] === index) {
       for (let a = 0; a < future.length; a++) for (let b = a + 1; b < future.length; b++) {
         pairs.push({ mode: 'birth', witnesses: [future[a], future[b]] })
       }
     }
-    pairs.sort((a, b) => a.witnesses.reduce((sum, item) => sum + Math.abs(item.frame - index), 0)
+    if (enclosure) for (const side of [past.slice().reverse(), future]) {
+      for (let a = 0; a < side.length; a++) for (let b = a + 1; b < side.length; b++) {
+        pairs.push({ mode: 'enclosure', witnesses: [side[a], side[b]] })
+      }
+    }
+    pairs.sort((a, b) => Number(a.mode !== 'bracketed') - Number(b.mode !== 'bracketed')
+      || a.witnesses.reduce((sum, item) => sum + Math.abs(item.frame - index), 0)
       - b.witnesses.reduce((sum, item) => sum + Math.abs(item.frame - index), 0)
       || a.witnesses[0].frame - b.witnesses[0].frame || a.witnesses[1].frame - b.witnesses[1].frame)
     for (const pair of pairs) {
@@ -166,11 +172,12 @@ export function mergeFrameVectorFragments(groups: FrameVectorGroups, support: Fr
     const output: FrameVectorFragments['frames'][number] = { frame: index,
       trackLabels: Int32Array.from(completed.labels, id => id < 0 ? -1 : mapping.get(id)!), merged: new Uint8Array(raw.length), merges: [] }
     if (!resolved.enabled) return output
-    const proposals = new Map<number, Proposal>(), temporalProposals = new Map<number, Proposal>()
+    const proposals = new Map<number, Proposal>(), temporalProposals = new Map<number, Proposal>(), enclosedProposals = new Map<number, Proposal>()
     const sourceGroups = new Set<number>()
     for (const component of components(raw, columns, rows)) {
       const runLength = runs[index].get(mapping.get(component.id)!)!
-      if (component.cells.length > resolved.maxCells * 4 || runLength > resolved.maxRun
+      const expanded = component.cells.length > resolved.maxCells * 4
+      if (component.cells.length > resolved.maxCells * 8 || runLength > resolved.maxRun
         || component.cells.some(cell => cell % columns === 0 || cell % columns === columns - 1
           || cell < columns || cell >= (rows - 1) * columns)) continue
       const boundary = new Set<number>(), directions = new Map<number, number>(), contacts = new Map<number, number>()
@@ -191,7 +198,7 @@ export function mergeFrameVectorFragments(groups: FrameVectorGroups, support: Fr
       // supplies a fragment, even if completion painted an apparent enclosure.
       if (owners.size !== 1) continue
       const owner = owners.values().next().value!, host = mapping.get(owner)!
-      if ((known.get(owner) ?? 0) < component.cells.length * 4 || (history.get(host)?.length ?? 0) < 2) continue
+      if ((known.get(owner) ?? 0) < component.cells.length * (expanded ? 2 : 4) || (history.get(host)?.length ?? 0) < 2) continue
       const count = [...boundary].filter(cell => raw[cell] === owner).length, sides = directions.get(owner) ?? 0
       const fully = [...boundary].every(cell => raw[cell] === -1 || raw[cell] === owner)
         && count >= boundary.size * .75 && sides === 15 && (contacts.get(owner) ?? 0) >= cardinal * .9
@@ -210,7 +217,19 @@ export function mergeFrameVectorFragments(groups: FrameVectorGroups, support: Fr
       const contradictsMotion = dominant && Math.hypot(parent.dx - dominant.dx, parent.dy - dominant.dy) > groups.options.tolerance
         && Math.hypot(child.dx - dominant.dx, child.dy - dominant.dy) * 2
           < Math.hypot(child.dx - parent.dx, child.dy - parent.dy)
-      if (fully || partial) {
+      if (expanded) {
+        // Body-sized fragments need strong measured enclosure, compatible
+        // motion and two raw witnesses. Diagonal background contact may remain.
+        const nearEnclosed = count >= boundary.size * .8 && sides === 15
+          && (contacts.get(owner) ?? 0) >= cardinal * .9 && !contacts.get(0)
+          && component.cells.every(cell => frame.confidence[cell] === 2)
+          && Math.hypot(child.dx - parent.dx, child.dy - parent.dy) <= groups.options.tolerance
+        if (!nearEnclosed || contradictsMotion) continue
+        const temporal = temporalEvidence(index, component.cells, mapping.get(component.id)!, host, true)
+        if (!temporal) continue
+        const proposal: Proposal = { id: component.id, owner, cells: component.cells, reason: 'temporal', runLength, temporal }
+        for (const cell of component.cells) enclosedProposals.set(cell, proposal)
+      } else if (fully || partial) {
         if (count < boundary.size * .5 && contradictsMotion) continue
         const proposal: Proposal = { id: component.id, owner, cells: component.cells, reason: fully ? 'enclosed' : 'partial', runLength }
         for (const cell of component.cells) proposals.set(cell, proposal)
@@ -239,17 +258,20 @@ export function mergeFrameVectorFragments(groups: FrameVectorGroups, support: Fr
     // Preserve the spatial pass before considering temporal additions. New
     // proposals cannot veto or retarget an already accepted local decision.
     const baseTargets = new Set([...proposals.values()].map(item => item.owner))
-    const temporalSources = new Set([...temporalProposals.values()].map(item => item.id))
-    for (const component of components(completed.labels, columns, rows)) {
-      if (component.cells.some(cell => output.merged[cell]) || baseTargets.has(component.id)) continue
-      const measuredCells = component.cells.filter(cell => raw[cell] === component.id), first = temporalProposals.get(measuredCells[0])
-      if (!first || component.cells.length > measuredCells.length * 4 || sourceGroups.has(first.owner) || temporalSources.has(first.owner)
-        || measuredCells.some(cell => temporalProposals.get(cell)?.owner !== first.owner)) continue
-      const fromTrackId = mapping.get(component.id)!, toTrackId = mapping.get(first.owner)!
-      const evidence = [...new Set(measuredCells.map(cell => temporalProposals.get(cell)!.temporal!))]
-      for (const cell of component.cells) { output.trackLabels[cell] = toTrackId; output.merged[cell] = 1 }
-      output.merges.push({ fromGroupId: component.id, toGroupId: first.owner, fromTrackId, toTrackId,
-        cells: component.cells, measuredCells, reason: 'temporal', runLength: first.runLength, temporal: evidence })
+    for (const candidates of [temporalProposals, enclosedProposals]) {
+      const temporalSources = new Set([...candidates.values()].map(item => item.id))
+      for (const component of components(completed.labels, columns, rows)) {
+        if (component.cells.some(cell => output.merged[cell]) || baseTargets.has(component.id)) continue
+        const measuredCells = component.cells.filter(cell => raw[cell] === component.id), first = candidates.get(measuredCells[0])
+        if (!first || component.cells.length > measuredCells.length * 4 || sourceGroups.has(first.owner) || temporalSources.has(first.owner)
+          || measuredCells.some(cell => candidates.get(cell)?.owner !== first.owner)) continue
+        const fromTrackId = mapping.get(component.id)!, toTrackId = mapping.get(first.owner)!
+        const evidence = [...new Set(measuredCells.map(cell => candidates.get(cell)!.temporal!))]
+        for (const cell of component.cells) { output.trackLabels[cell] = toTrackId; output.merged[cell] = 1 }
+        output.merges.push({ fromGroupId: component.id, toGroupId: first.owner, fromTrackId, toTrackId,
+          cells: component.cells, measuredCells, reason: 'temporal', runLength: first.runLength, temporal: evidence })
+      }
+      for (const proposal of candidates.values()) { sourceGroups.add(proposal.id); baseTargets.add(proposal.owner) }
     }
     return output
   })

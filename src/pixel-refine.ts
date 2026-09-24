@@ -6,6 +6,7 @@ import { frameOffset, worldAtlas, type CameraPath } from './pixel-drawings.ts'
 import { pixelLuma, type PixelFrame } from './pixel-frame.ts'
 import { packMask, unpackMask, type PixelFrameSource, type SceneSilhouettes, type StageProgress } from './pixel-layers.ts'
 import { renderPlate, type LayerPlate } from './pixel-plate.ts'
+import { renderCover, renderScene, type RigidLayer } from './pixel-rigid.ts'
 
 export type CarveOptions = {
   /** Only pixels this close to the silhouette edge can be carved. */
@@ -24,10 +25,10 @@ export type CarveOptions = {
  * Remove silhouette pixels the plate explains, from the outside in. A pixel within `band` of the edge
  * whose value matches a well-observed plate is background only when it connects to the exterior through
  * such pixels, so an interior fill that happens to match the scenery is never carved and the outline,
- * which does not match it, stops the carve.
+ * which does not match it, stops the carve. Pixels in `deep` can be carved at any depth.
  */
 export function carveSilhouette(mask: Uint8Array, pixels: PixelFrame, plate: { data: Float32Array; known: Uint8Array }, options: CarveOptions = {},
-  fallback?: { data: Float32Array; known: Uint8Array }): { mask: Uint8Array; carved: number } {
+  fallback?: { data: Float32Array; known: Uint8Array }, deep?: Uint8Array): { mask: Uint8Array; carved: number } {
   const band = options.band ?? 8, tolerance = options.tolerance ?? 6, slope = options.gradientSlope ?? .1, lineDelta = options.lineDelta ?? 6
   const { width, height } = pixels, size = width * height, v = pixels.data, p3 = plate.data
   using source = matFromArray(height, width, CV_8UC1, mask.map(m => m ? 255 : 0)), distance = new Mat()
@@ -37,7 +38,8 @@ export function carveSilhouette(mask: Uint8Array, pixels: PixelFrame, plate: { d
   const depth = distance.data32F, line = hat.data32F, candidate = new Uint8Array(size)
   for (let y = 1; y < height - 1; y++) for (let x = 1; x < width - 1; x++) {
     const p = y * width + x
-    if (!mask[p] || depth[p] > band) continue
+    // A rigid layer's paint can fill a silhouette to any depth, as the drawings' ink never bounded it.
+    if (!mask[p] || (depth[p] > band && !deep?.[p])) continue
     // The median fallback can hold a drawing that stood still; line art in the frame stops a carve there.
     const own = plate.known[p] === 1, reference = own ? p3 : fallback && fallback.known[p] && line[p] <= lineDelta ? fallback.data : undefined
     if (!reference) continue
@@ -114,20 +116,29 @@ export async function bandMedianPlate(source: PixelFrameSource, camera: CameraPa
   return { atlas, data, count: counts }
 }
 
-/** Carve every frame's silhouettes against a plate built from them; the plate should be rebuilt afterwards. */
+/**
+ * Carve every frame's silhouettes against a plate built from them, with `layers` (rigid layers whose plates
+ * are built) over it; the plates should be rebuilt afterwards.
+ */
 export async function refineSilhouettes(source: PixelFrameSource, camera: CameraPath, silhouettes: SceneSilhouettes, plate: LayerPlate,
-  options: CarveOptions & { minimumArea?: number; medianFallback?: boolean; progress?: StageProgress } = {}): Promise<SceneSilhouettes & { carved: number[] }> {
-  const { progress, minimumArea: area, medianFallback: _, ...carve } = options, minimumCount = carve.minimumCount ?? 3, size = source.width * source.height
+  options: CarveOptions & { minimumArea?: number; medianFallback?: boolean; progress?: StageProgress; layers?: RigidLayer[] } = {}): Promise<SceneSilhouettes & { carved: number[] }> {
+  const { progress, minimumArea: area, medianFallback: _, layers: rigid = [], ...carve } = options, minimumCount = carve.minimumCount ?? 3, size = source.width * source.height
   const minimumArea = area ?? silhouettes.options.minimumArea ?? 800
-  const trusted: LayerPlate = { ...plate, count: plate.count.map(n => n >= minimumCount ? n : 0) }
+  const trust = (p: LayerPlate): LayerPlate => ({ ...p, count: p.count.map(n => n >= minimumCount ? n : 0) })
+  const trusted = trust(plate), layers = rigid.map(layer => ({ ...layer, plate: layer.plate && trust(layer.plate) }))
   // Where the plate is not trusted, the band median may stand in, if enough frames observed it.
   const band = options.medianFallback === false ? undefined : await bandMedianPlate(source, camera, silhouettes, carve.band ?? 8)
   const median = band && { ...band, count: band.count.map((n, a) => n >= 10 && !trusted.count[a] ? n : 0) }
   const frames: SceneSilhouettes['frames'] = [], carved: number[] = []
   for (let frame = 0; frame < silhouettes.frames.length; frame++) {
     await progress?.(frame, silhouettes.frames.length)
-    const before = silhouettes.frames[frame], rendered = renderPlate(trusted, camera, frame)
-    const result = carveSilhouette(unpackMask(before.packed, size), await source.frame(frame), rendered, carve, median && renderPlate(median, camera, frame))
+    const before = silhouettes.frames[frame], rendered = renderScene(trusted, camera, layers, frame)
+    // The band median is taken in the camera's coordinates and says nothing where a rigid layer paints.
+    const covered = new Uint8Array(size)
+    for (const layer of layers) { const cover = renderCover(layer, frame); for (let p = 0; p < size; p++) covered[p] |= cover[p] }
+    const fallback = median && renderPlate(median, camera, frame)
+    if (fallback) for (let p = 0; p < size; p++) if (covered[p]) fallback.known[p] = 0
+    const result = carveSilhouette(unpackMask(before.packed, size), await source.frame(frame), rendered, carve, fallback, layers.length ? covered : undefined)
     // Carving can cut splinters off a silhouette; they go the way of any small component.
     using solid = matFromArray(source.height, source.width, CV_8UC1, result.mask), labels = new Mat(), stats = new Mat(), centroids = new Mat()
     const count = connectedComponentsWithStats(solid, labels, stats, centroids, 8), l = labels.data32S, keep = new Uint8Array(count)

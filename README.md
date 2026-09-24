@@ -1060,17 +1060,66 @@ available candidate in its **Frame Velocity Groups** step. The existing
 unchanged. The active browser-safe path exported by `cadence/regional` is:
 
 ```text
-estimateVectorCandidates -> poolVectorCandidates -> groupFrameVectors
+estimateVectorCandidates -> poolVectorCandidates -> refineVectorBorders -> groupFrameVectors
   -> completeFrameVectorSupport
 ```
 
-`groupFrameVectors` groups each pair's raw `(dx, dy)` measurements by velocity,
+`groupFrameVectors` groups each pair's supplied `(dx, dy)` candidates by velocity,
 including mixed measurements, disconnected cells and singletons. Every member
 must lie within the configurable radius of its motion group's componentwise median
 (default 0.75 analysis pixels per pair). Merges recheck every original member,
 so a chain of neighboring velocities cannot produce an unbounded group.
 Grouping never changes source pixels, input vectors or measurement confidence.
 Every candidate receives exactly one label; only a missing vector gets `-1`.
+
+### Observed border checks
+
+`refineVectorBorders(a, b, grid)` checks a narrow class of reflected-edge motion
+errors before grouping. It returns a derived grid and explicit `corrections`;
+the original grid, dense flow and source pixels are unchanged. Candidate coverage,
+spread, accepted-pixel count and coherence remain the original measurement
+diagnostics, not newly certified confidence in the replacement motion.
+
+The reported output-frame 42/43/48 flashes correspond to source pairs 16/17/19
+at 60 fps. Browser captures and an independent decode both found these small
+edge groups **before** support completion; completion added no cells to them.
+The false left-edge displacements align real source pixels substantially worse
+than the dominant motion. Genuine right-edge character motion does not have the
+same evidence, so a blanket border-group merge or minimum lifetime is unsafe.
+
+- Build the ordinary coarse velocity groups with radius 0.75. The largest group
+  needs at least twelve coherent interior witnesses to supply a reference motion.
+- Only other coarse groups with no coherent interior witness are eligible.
+  Witness footprints must stay two cells inside both images. Every geometrically
+  interior cell is protected, even if its measurement is mixed.
+- Compare a candidate and the reference on identical, genuinely observed BGR
+  pixels, using bilinear sampling without reflected or extrapolated data. Test
+  both the cell footprint and a centered context of radius 1.5 cell widths.
+- The reference must preserve **all** candidate-visible footprint pixels. It
+  cannot improve its score by moving the distinguishing part of an entering
+  character out of frame. At least eight footprint pixels and 32 context pixels
+  must be available.
+- Both mean absolute and mean squared error must fall by at least 50% at both
+  scales; absolute error must fall by at least 0.5 eight-bit codes. The winning
+  footprint/context MAE must be at most 4/8 codes. These are conservative motion
+  checks, not a general grain estimator or semantic ownership guarantee.
+
+Ties, conflicting evidence, large residuals and insufficient support retain the
+original vector. Corrections record the cell, original coarse motion ID, original
+and replacement displacement, both score pairs and observed sample counts.
+Interior-supported actors remain untouched, including single-pair drawing
+changes. No temporal persistence requirement or constant scene speed is added.
+
+The editor's **Verify border vectors** candidate option enables this stage;
+disable it to inspect the unrefined control. Arrows and grouping consume the same
+derived grid, while retained dense flow and correction records preserve the raw
+evidence. The strict regional estimator and original vector prefab are unchanged.
+
+Run `node --import tsx tests/vector-edge-flashes.ts` for the original diagnosis,
+and `node --import tsx tests/vector-border-evidence.ts` for the observed-pixel
+comparison. Both reuse files inside `diagnostics/`; neither publishes a movie.
+
+### Motion And Proximity
 
 **Separate subtle motion** is enabled by default (`splitSubtleMotion: true`).
 The broad radius alone previously swallowed the hooded character's motion on

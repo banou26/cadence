@@ -1,0 +1,208 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { refineVectorBorders } from '../src/vector-border.ts'
+import type { MotionGrid } from '../src/regional-types.ts'
+import type { AnalysisFrame } from '../src/types.ts'
+
+type Motion = { dx: number; dy: number }
+
+function image(width: number, height: number, value?: (x: number, y: number, c: number) => number): AnalysisFrame {
+  let seed = 8239
+  const data = new Uint8Array(width * height * 3)
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) for (let c = 0; c < 3; c++) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+    data[(y * width + x) * 3 + c] = value ? value(x, y, c) : 20 + (seed >>> 24) % 180
+  }
+  return { width, height, data }
+}
+
+function translate(a: AnalysisFrame, motion: Motion): AnalysisFrame {
+  const b = image(a.width, a.height)
+  for (let y = 0; y < a.height; y++) for (let x = 0; x < a.width; x++) {
+    const tx = x + motion.dx, ty = y + motion.dy
+    if (tx < 0 || tx >= a.width || ty < 0 || ty >= a.height) continue
+    for (let c = 0; c < 3; c++) b.data[(ty * a.width + tx) * 3 + c] = a.data[(y * a.width + x) * 3 + c]
+  }
+  return b
+}
+
+function fixture(motion: Motion = { dx: -2, dy: 0 }, cellSize = 8) {
+  const columns = 12, rows = 10, width = columns * cellSize, height = rows * cellSize
+  const a = image(width, height), b = translate(a, motion)
+  const grid: MotionGrid = { columns, rows, cellSize, cells: Array.from({ length: columns * rows }, (_, index) => ({
+    x: index % columns * cellSize, y: Math.floor(index / columns) * cellSize,
+    width: cellSize, height: cellSize, ...motion,
+    accepted: cellSize * cellSize, coverage: 1, spread: 0, coherent: true,
+  })) }
+  return { a, b, grid }
+}
+
+function setMotion(grid: MotionGrid, column: number, row: number, motion: Motion): number {
+  const index = row * grid.columns + column
+  Object.assign(grid.cells[index], motion)
+  return index
+}
+
+function run(a: AnalysisFrame, b: AnalysisFrame, grid: MotionGrid) {
+  const original = structuredClone({ a, b, grid }), result = refineVectorBorders(a, b, grid)
+  assert.deepEqual({ a, b, grid }, original, 'Refinement must not mutate source pixels or measured input vectors')
+  assert.notEqual(result.grid, grid)
+  assert.notEqual(result.grid.cells, grid.cells)
+  assert.equal(result.grid.cells.length, grid.cells.length)
+  const corrected = new Set(result.corrections.map(correction => correction.cell))
+  assert.equal(corrected.size, result.corrections.length, 'Each cell may be corrected at most once')
+  for (const [index, cell] of result.grid.cells.entries()) {
+    const { dx, dy, ...quality } = cell, { dx: oldDx, dy: oldDy, ...oldQuality } = grid.cells[index]
+    assert.deepEqual(quality, oldQuality, 'Geometry, confidence and measured coverage must not be promoted')
+    assert.equal(dx !== null && dy !== null, oldDx !== null && oldDy !== null)
+    if (!corrected.has(index)) assert.deepEqual(cell, grid.cells[index])
+  }
+  for (const correction of result.corrections) {
+    const cell = grid.cells[correction.cell]
+    assert.deepEqual(correction.original, { dx: cell.dx, dy: cell.dy })
+    assert.deepEqual(correction.replacement, { dx: result.grid.cells[correction.cell].dx, dy: result.grid.cells[correction.cell].dy })
+    assert.equal(correction.footprint.compared, correction.footprint.candidateVisible)
+    for (const score of [correction.footprint, correction.context]) {
+      assert(score.reference.mae <= score.candidate.mae * .5)
+      assert(score.reference.mse <= score.candidate.mse * .5)
+      assert(score.candidate.mae - score.reference.mae >= .5)
+    }
+  }
+  return result
+}
+
+test('observed pixels correct biased border-only modes on all four edges and several cell sizes', () => {
+  for (const cellSize of [8, 12, 24]) for (const [column, row, motion, biased] of [
+    [0, 4, { dx: -2, dy: 0 }, { dx: -4, dy: 0 }],
+    [11, 4, { dx: 2, dy: 0 }, { dx: 4, dy: 0 }],
+    [5, 0, { dx: 0, dy: -2 }, { dx: 0, dy: -4 }],
+    [5, 9, { dx: 0, dy: 2 }, { dx: 0, dy: 4 }],
+  ] as const) {
+    const { a, b, grid } = fixture(motion, cellSize), index = setMotion(grid, column, row, biased)
+    const result = run(a, b, grid)
+    assert.deepEqual(result.corrections.map(correction => correction.cell), [index])
+    assert.deepEqual(result.corrections[0].replacement, motion)
+    assert.equal(result.corrections[0].footprint.reference.mae, 0)
+    assert.equal(result.corrections[0].context.reference.mae, 0)
+  }
+})
+
+test('missing candidates remain missing and weak corrected candidates retain their quality', () => {
+  const { a, b, grid } = fixture(), index = setMotion(grid, 0, 4, { dx: -4, dy: 0 })
+  Object.assign(grid.cells[index], { accepted: 8, coverage: .125, spread: 2.5, coherent: false })
+  Object.assign(grid.cells[0], { dx: null, dy: null, accepted: 0, coverage: 0, spread: null, coherent: false })
+  const result = run(a, b, grid)
+  assert.deepEqual(result.corrections.map(correction => correction.cell), [index])
+  assert.deepEqual(result.grid.cells[0], grid.cells[0])
+  assert.equal(result.grid.cells[index].coherent, false)
+})
+
+test('a genuine one-pair border object keeps its own translation without temporal evidence', () => {
+  const { a, b, grid } = fixture(), motion = { dx: -4, dy: 0 }
+  const index = setMotion(grid, 0, 4, motion)
+  for (let y = 24; y < 56; y++) for (let x = 0; x < 16; x++) for (let c = 0; c < 3; c++) {
+    const value = (x * 37 + y * 19 + c * 71) % 256
+    a.data[(y * a.width + x) * 3 + c] = value
+    if (x + motion.dx >= 0) b.data[(y * b.width + x + motion.dx) * 3 + c] = value
+  }
+  const result = run(a, b, grid)
+  assert.deepEqual(result.corrections, [])
+  assert.equal(result.grid.cells[index].dx, -4)
+})
+
+test('the reference cannot win by moving the distinguishing entering-object pixels offscreen', () => {
+  const { grid } = fixture({ dx: 2, dy: 0 }), width = grid.columns * grid.cellSize, height = grid.rows * grid.cellSize
+  const a = image(width, height, (x, _y, c) => x + c * 40), b = translate(a, { dx: 2, dy: 0 })
+  const index = setMotion(grid, 11, 4, { dx: -2, dy: 0 })
+  // The shared footprint favors background exactly, but only the candidate can
+  // see the two rightmost source pixels of this entering, independently moving object.
+  for (let y = 24; y < 56; y++) for (let x = width - 2; x < width; x++) for (let c = 0; c < 3; c++) {
+    a.data[(y * width + x) * 3 + c] = x - 4 + c * 40
+    assert.equal(a.data[(y * width + x) * 3 + c], b.data[(y * width + x - 2) * 3 + c])
+  }
+  for (let x = width - 8; x < width - 2; x++) {
+    const offset = (32 * width + x) * 3
+    assert.equal(a.data[offset], b.data[offset + 2 * 3])
+    assert.equal(a.data[offset] - b.data[offset - 2 * 3], 4)
+  }
+  const result = run(a, b, grid)
+  assert.deepEqual(result.corrections, [])
+  assert.equal(result.grid.cells[index].dx, -2)
+})
+
+test('an interior-supported mode protects its border cells even when background fits those cells better', () => {
+  for (const rows of [[4], [3, 4, 5]]) {
+    const { a, b, grid } = fixture(), alternate = { dx: -4, dy: 0 }
+    setMotion(grid, 0, 4, alternate)
+    for (const row of rows) setMotion(grid, 5, row, alternate)
+    assert.deepEqual(run(a, b, grid).corrections, [])
+  }
+})
+
+test('isolated geometric interior cells are never changed, including weak cells', () => {
+  for (const coherent of [false, true]) {
+    const { a, b, grid } = fixture(), index = setMotion(grid, 5, 4, { dx: -4, dy: 0 })
+    Object.assign(grid.cells[index], { coherent, spread: coherent ? 0 : 2 })
+    assert.deepEqual(run(a, b, grid).corrections, [])
+  }
+})
+
+test('the largest mode cannot act as a reference without enough coherent interior observations', () => {
+  const { a, b, grid } = fixture()
+  setMotion(grid, 0, 4, { dx: -4, dy: 0 })
+  for (const cell of grid.cells) { cell.coherent = false; cell.spread = 2 }
+  for (let row = 3; row <= 4; row++) for (let column = 4; column <= 8; column++) {
+    Object.assign(grid.cells[row * grid.columns + column], { coherent: true, spread: 0 })
+  }
+  assert.deepEqual(run(a, b, grid).corrections, [])
+})
+
+test('flat ties and repeated-pattern ties do not reinterpret border vectors', () => {
+  for (const pattern of [() => 64, (x: number) => x % 2 ? 180 : 40]) {
+    const { grid } = fixture(), a = image(96, 80, pattern), b = translate(a, { dx: -2, dy: 0 })
+    setMotion(grid, 0, 4, { dx: -4, dy: 0 })
+    assert.deepEqual(run(a, b, grid).corrections, [])
+  }
+})
+
+test('a large relative improvement is insufficient when the reference still fails to explain the footprint', () => {
+  const { grid } = fixture(), a = image(96, 80, x => 50 + x * 4 % 160), b = translate(a, { dx: -2, dy: 0 })
+  for (let i = 0; i < b.data.length; i++) b.data[i] -= 5
+  setMotion(grid, 0, 4, { dx: -4, dy: 0 })
+  assert.deepEqual(run(a, b, grid).corrections, [])
+})
+
+test('correct footprint evidence alone does not override a disagreeing wider context', () => {
+  const { a, b, grid } = fixture(), index = setMotion(grid, 0, 4, { dx: -4, dy: 0 })
+  const alternate = translate(a, { dx: -4, dy: 0 })
+  for (let y = 24; y < 48; y++) for (let x = 0; x < 16; x++) {
+    if (y >= 32 && y < 40 && x < 6) continue
+    for (let c = 0; c < 3; c++) b.data[(y * b.width + x) * 3 + c] = alternate.data[(y * b.width + x) * 3 + c]
+  }
+  const result = run(a, b, grid)
+  assert.deepEqual(result.corrections, [])
+  assert.equal(result.grid.cells[index].dx, -4)
+})
+
+test('too little observed footprint support cannot authorize a correction', () => {
+  const { a, b, grid } = fixture({ dx: 0, dy: 0 })
+  setMotion(grid, 0, 0, { dx: -7, dy: -7 })
+  assert.deepEqual(run(a, b, grid).corrections, [])
+})
+
+test('empty and single-mode grids have no corrections', () => {
+  const { a, b, grid } = fixture()
+  assert.deepEqual(run(a, b, grid).corrections, [])
+  for (const cell of grid.cells) Object.assign(cell, { dx: null, dy: null, accepted: 0, coverage: 0, spread: null, coherent: false })
+  assert.deepEqual(run(a, b, grid).corrections, [])
+})
+
+test('border refinement rejects mismatched source geometry and malformed vector measurements', () => {
+  const { a, b, grid } = fixture()
+  for (const invalid of [
+    { ...b, width: b.width - 1 }, { ...b, height: b.height - 1 },
+    { ...b, data: b.data.subarray(1) }, { ...b, width: NaN },
+  ]) assert.throws(() => refineVectorBorders(a, invalid, grid), RangeError)
+  const malformed = structuredClone(grid); malformed.cells[0].dx = Infinity
+  assert.throws(() => refineVectorBorders(a, b, malformed), RangeError)
+})

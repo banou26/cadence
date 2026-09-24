@@ -100,8 +100,8 @@ function observedFit(a: AnalysisFrame, b: AnalysisFrame, cells: number[], dx: nu
   }
   return { pixels: count / 3, meanAbsoluteCodes: absolute / count, meanSquaredCodes: squared / count }
 }
-type Review = { scene: string; frame: number; changes: number; columns: number; rows: number; before: Int32Array; after: Int32Array; merged: Uint8Array }
-const reviewCandidates: Review[] = [], protectedReviews: Review[] = [], scenes = [], started = performance.now()
+type Review = { scene: string; frame: number; changes: number; newlyEligible: number; columns: number; rows: number; before: Int32Array; after: Int32Array; merged: Uint8Array }
+const reviewCandidates: Review[] = [], newlyEligibleReviews: Review[] = [], protectedReviews: Review[] = [], scenes = [], started = performance.now()
 await initOpenCV()
 for (const expected of baseline.scenes) {
   const name = expected.scene, paths = await discoverFrames(join(root, 'work/shots', name)), frames: AnalysisFrame[] = [], sources = []
@@ -167,10 +167,12 @@ for (const expected of baseline.scenes) {
         const enclosed = check.neighbors.every(item => item.id === -1 || item.id === merge.toGroupId)
           && check.ownerCells >= check.boundaryCells * .75 && check.sides.length === 4 && check.ownerCardinalEdges >= check.cardinalEdges * .9
         const backgroundNeighbors = check.neighbors.find(item => item.id === 0)?.count ?? 0
-        const partial = component.cells.length <= derived.options.maxCells && check.ownerCells >= check.boundaryCells * .5
+        const measuredBoundaryCells = check.ownerCells + backgroundNeighbors
+        const partial = component.cells.length <= derived.options.maxCells && measuredBoundaryCells >= check.boundaryCells * .5
           && check.sides.length >= 2 && check.ownerCells >= backgroundNeighbors * 2
         assert(enclosed || partial, 'Every transfer must be justified by original measured neighbors, never completed enclosure')
-        connectedEvidence.push({ cells: component.cells, ...check, backgroundNeighbors, enclosed, partial, hostMeasuredCells: host.cells.length })
+        connectedEvidence.push({ cells: component.cells, ...check, backgroundNeighbors, measuredBoundaryCells, enclosed, partial,
+          previousBoundaryCoverageSatisfied: enclosed || check.ownerCells >= check.boundaryCells * .5, hostMeasuredCells: host.cells.length })
       }
       assert.equal(connectedEvidence.reduce((sum, component) => sum + component.cells.length, 0), merge.measuredCells.length)
       assert.equal(merge.reason, connectedEvidence.every(component => component.enclosed) ? 'enclosed' : 'partial')
@@ -179,7 +181,7 @@ for (const expected of baseline.scenes) {
         assert(!changed.has(cell)); changed.add(cell)
         assert.equal(completed.labels[cell], merge.fromGroupId); assert.equal(output.trackLabels[cell], merge.toTrackId)
       }
-      merges.push({ ...merge, connectedEvidence })
+      merges.push({ ...merge, connectedEvidence, newlyEligibleBoundaryRule: connectedEvidence.some(item => !item.previousBoundaryCoverageSatisfied) })
     }
     for (const [cell, label] of before.entries()) {
       assert.equal(output.merged[cell], Number(changed.has(cell)))
@@ -187,29 +189,42 @@ for (const expected of baseline.scenes) {
       else assert(label > 0 && output.trackLabels[cell] > 0 && output.trackLabels[cell] !== label)
       if (completed.labels[cell] <= 0) assert.equal(output.trackLabels[cell], label, 'Dominant-group0 and unknown labels are immutable; this is not semantic background proof')
     }
-    const record = { frame: index, changedCells: changed.size, changedMeasuredCells: merges.reduce((sum, item) => sum + item.measuredCells.length, 0), merges,
+    const newlyEligible = merges.filter(item => item.newlyEligibleBoundaryRule).reduce((sum, item) => sum + item.cells.length, 0)
+    const record = { frame: index, changedCells: changed.size, changedMeasuredCells: merges.reduce((sum, item) => sum + item.measuredCells.length, 0),
+      newlyEligibleBoundaryCells: newlyEligible, merges,
       beforeTrackLabelsSha256: hash(new Uint8Array(before.buffer)), afterTrackLabelsSha256: hash(new Uint8Array(output.trackLabels.buffer)) }
     perFrame.push(record)
-    if (name === 'long-pan' && index === 128) protectedReviews.push({ scene: name, frame: index, changes: changed.size,
+    if (name === 'long-pan' && index === 128) protectedReviews.push({ scene: name, frame: index, changes: changed.size, newlyEligible,
       columns: derived.columns, rows: derived.rows, before, after: output.trackLabels.slice(), merged: output.merged.slice() })
-    if ((name === 'market-pan' && [85, 115].includes(index)) || changed.size > 0) {
-      const candidate = { scene: name, frame: index, changes: changed.size, columns: derived.columns, rows: derived.rows,
+    if ((name === 'market-pan' && [82, 85, 115].includes(index)) || changed.size > 0) {
+      const candidate = { scene: name, frame: index, changes: changed.size, newlyEligible, columns: derived.columns, rows: derived.rows,
         before, after: output.trackLabels.slice(), merged: output.merged.slice() }
-      if (name === 'market-pan') { if ([85, 115].includes(index)) reviewCandidates.push(candidate) }
+      if (name === 'market-pan') { if ([82, 85, 115].includes(index)) reviewCandidates.push(candidate) }
       else {
         const prior = reviewCandidates.findIndex(item => item.scene === name)
         if (prior < 0) reviewCandidates.push(candidate)
         else if (changed.size > reviewCandidates[prior].changes) reviewCandidates[prior] = candidate
+        const previousNew = newlyEligibleReviews.findIndex(item => item.scene === name)
+        if (newlyEligible > 0 && (previousNew < 0 || newlyEligible > newlyEligibleReviews[previousNew].newlyEligible)) {
+          if (previousNew < 0) newlyEligibleReviews.push(candidate)
+          else newlyEligibleReviews[previousNew] = candidate
+        }
       }
     }
   }
   if (name === 'market-pan') {
-    for (const [frame, fromId, toId, count] of [[76, 2, 1, 12], [79, 2, 1, 10], [82, 2, 1, 12], [85, 2, 1, 16], [115, 2, 1, 1]]) {
+    for (const [frame, fromId, toId, count] of [[76, 2, 1, 12], [79, 2, 1, 10], [82, 2, 1, 12], [82, 3, 4, 4], [85, 2, 1, 16], [115, 2, 1, 1]]) {
       const matches = derived.frames[frame].merges.filter(item => item.fromGroupId === fromId && item.toGroupId === toId)
       assert.equal(matches.length, 1, `Missing concrete market${frame} interior-fragment repair`)
       assert.equal(matches[0].measuredCells.length, count)
     }
     assert.deepEqual(derived.frames[115].merges.find(item => item.fromGroupId === 2)!.measuredCells, [589])
+    const head = perFrame[82].merges.find(item => item.fromGroupId === 3 && item.toGroupId === 4)!
+    assert.deepEqual(head.measuredCells, [389, 390, 428, 429]); assert.equal(head.reason, 'partial')
+    assert.equal(head.newlyEligibleBoundaryRule, true)
+    assert.deepEqual(head.connectedEvidence[0].neighbors, [{ id: -1, count: 5 }, { id: 0, count: 3 }, { id: 4, count: 6 }])
+    assert.equal(head.connectedEvidence[0].measuredBoundaryCells, 9)
+    assert.equal(derived.frames[79].merges.filter(item => item.fromGroupId === 3).length, 0, 'The8cell partially enclosed head at79 remains beyond the explicit5cell partial cap')
     const left = groups.frames[109].observations.find(group => group.id === 2)!
     assert.equal(left.cells.length, 8)
     const leftTrack = identities.frames[109].observations.find(item => item.groupId === 2)!.trackId
@@ -245,14 +260,16 @@ for (const expected of baseline.scenes) {
     groupsSha256: expected.groupsSha256, identitiesSha256: identityHash, supportSha256: supportHash, milliseconds,
     options: derived.options, mergeCount, changedCells, perFrame, protectedStrip, checks: { allFrozenInputsUnchanged: true, approvedSourceAndGroupHashes: true,
       approvedCompletedSupportAndIdentityHashes: true, deterministic: true, disabledNoop: true, exactRecordedChangeScope: true,
-      independentMeasuredBoundaryEvidence: true, partialHostOutvotesBackgroundTwoToOne: true,
+      independentMeasuredBoundaryEvidence: true, partialBoundaryAtLeastHalfObserved: true, partialHostOutvotesBackgroundTwoToOne: true,
       temporalRunAndObservedHostEvidence: true, noDominantOrUnknownChanges: true,
       noNewIdentities: true, noMergeChains: true, measuredAndInferredAttachmentScopesVerified: true } })
   console.log(`${name}: ${mergeCount} component merges; ${changedCells} derived cells; ${milliseconds.toFixed(1)}ms; all upstream bytes unchanged`)
 }
 
-const reviews = [...reviewCandidates.filter(item => item.scene === 'market-pan'), ...protectedReviews,
-  ...reviewCandidates.filter(item => item.scene !== 'market-pan').sort((a, b) => b.changes - a.changes).slice(0, 2)]
+const reviewSelections = [...reviewCandidates.filter(item => item.scene === 'market-pan'), ...protectedReviews,
+  ...reviewCandidates.filter(item => item.scene !== 'market-pan').sort((a, b) => b.changes - a.changes).slice(0, 2),
+  ...newlyEligibleReviews.sort((a, b) => b.newlyEligible - a.newlyEligible).slice(0, 2)]
+const reviews = reviewSelections.filter((item, index) => reviewSelections.findIndex(other => other.scene === item.scene && other.frame === item.frame) === index)
 const panelWidth = 640, panelHeight = 360, rowHeight = 392, sheetWidth = panelWidth * 3, sheetHeight = rowHeight * reviews.length
 const sheet = new Uint8Array(sheetWidth * sheetHeight * 3).fill(22)
 function color(id: number) {
@@ -280,9 +297,9 @@ for (const [row, item] of reviews.entries()) for (const [panel, title] of ['Sour
 }
 for (const entry of codeHashes) assert.equal(hash(await readFile(join(root, entry.file))), entry.sha256)
 await writePreview(join(directory, 'vector-fragment-review.png'), sheetWidth, sheetHeight, image.data.slice())
-await writeFile(join(directory, 'vector-fragment-scenes.json'), JSON.stringify({ schema: 'cadence-vector-fragment-scenes', schemaVersion: 2,
+await writeFile(join(directory, 'vector-fragment-scenes.json'), JSON.stringify({ schema: 'cadence-vector-fragment-scenes', schemaVersion: 3,
   completedAt: new Date().toISOString(), elapsedMilliseconds: performance.now() - started, codeHashes, baselineSha256: hash(baselineBytes),
   rejectedTrial,
-  meaning: 'Derived component-local display membership, not a modification of measured vectors, original groups, completed support or tracked identities. Every transfer has independent original-neighbor and temporal-run evidence recorded. Original dominant-group0 and unknown labels never change; this does not prove semantic background preservation because erroneous motion groups can already contain background pixels. Partial candidates require twice as many measured host neighbors as dominant-group0 neighbors. The rejected first trial and long-pan128 photometric contradiction remain recorded. Native market controls exercise enclosed and nearly enclosed fragments while retaining the independent left actor at109; long-pan128 keeps every previously mismerged strip cell in its original group. These geometric checks do not establish semantic ownership of small independently animated objects without labeled footage; visual review is required before promoting output.',
-  review: { file: 'vector-fragment-review.png', rows: reviews.map(({ scene, frame, changes }) => ({ scene, frame, changes })) }, scenes,
+  meaning: 'Derived component-local display membership, not a modification of measured vectors, original groups, completed support or tracked identities. Every transfer has independent original-neighbor and temporal-run evidence recorded. Original dominant-group0 and unknown labels never change; this does not prove semantic background preservation because erroneous motion groups can already contain background pixels. Partial candidates require at least half their boundary to be observed and twice as many measured host neighbors as dominant-group0 neighbors. Unknowns abstain from owner votes, but mostly missing boundaries still refuse. NewlyEligibleBoundaryRule flags decisions that failed the previous host-only50percent boundary gate, not a complete replay of all prior merging-chain decisions. The rejected first trial and long-pan128 photometric contradiction remain recorded. Market82 explicitly verifies the screenshot head with6host/3dominant/5unknown neighbors; its larger8cell counterpart at79 remains outside the partial cap. Other native controls preserve prior repairs and the independent left actor at109; long-pan128 keeps every previously mismerged strip cell in its original group. These geometric checks do not establish semantic ownership of small independently animated objects without labeled footage; visual review is required before promoting output.',
+  review: { file: 'vector-fragment-review.png', rows: reviews.map(({ scene, frame, changes, newlyEligible }) => ({ scene, frame, changes, newlyEligible })) }, scenes,
 }, null, 2) + '\n')

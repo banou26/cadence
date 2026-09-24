@@ -1137,7 +1137,8 @@ There is no minimum size for candidate assignment, minimum history or temporal
 ambiguity rejection. The subtle refinement has the separate evidence checks above.
 The inspector reports candidate and grouped counts, which must match exactly.
 Source, candidate arrows, groups and confidence remain four separate fullscreen
-ports; the default output combines them in one two-by-two layout. The last source
+ports on the raw inspectors. The default final output now combines source/arrows
+with completed support/provenance in one two-by-two layout. The last source
 frame has no outgoing pair. The node cache version and saved graph migration
 remove the previous experimental history controls and cached historical groups.
 
@@ -1178,6 +1179,37 @@ The result exposes `labels`, per-cell `provenance` (0 unknown, 1 measured,
 separate measured/hole/border/unknown counts. The raw `FrameVectorGroups` remains
 available unchanged. A missing outgoing pair at the final source frame remains
 missing; completion does not invent another motion observation.
+
+The editor's **Complete Direct Support** node and **Inspect Direct Completion**
+node expose source, measured support, completed support and provenance as four
+independent fullscreen outputs. Raw inspectors remain available for comparison.
+Open the **Direct motion layers** prefab again to obtain this new stage; existing
+saved graphs are preserved rather than silently rewired.
+
+`node --import tsx tests/vector-support-scenes.ts` reuses
+`diagnostics/vector-support-scenes.json` for frozen-input checks across six
+scenes and twenty saved market grids at 320/640 analysis widths. It independently
+checks original component topology and explicit measured-cell distances, rather
+than trusting the completion output's counters. All raw labels, confidence,
+velocities and observed pixels must remain exact; every addition must have an
+existing ID and an independently justified provenance. Disabled completion must
+be an exact no-op, and hole/edge settings must not feed evidence into each other.
+
+The final 2026-09-24 run checked 584 pairs in 83.9 seconds: **390,427 measured
+cells unchanged**, 5,926 enclosed-hole additions, 63,386 edge additions and
+77,541 still unknown. Approved proximity-group fingerprints match on every scene.
+Native market-pan totals are 85,460 measured, 2,562 enclosed, 16,399 edge and
+2,299 unknown. These verify support provenance and preservation, not the semantic
+correctness of every inferred cell.
+
+On native 320px market pairs 0/20, the winding-pocket refinement closes all
+229/188 formerly unknown cells: 16/17 enclosed and 213/171 edge cells. The first
+straight-ray implementation left 22/11 cells in winding, originally edge-connected
+voids; visual inspection exposed that gap before the final preview was published.
+At 640px, pairs 0/20 still have 14/712 unknown cells, respectively; the large
+mixed-owner component on pair 20 deliberately cannot inherit one layer wholesale.
+Late actor gaps can likewise remain unknown when multiple measured IDs border
+them. This is not a promise of zero unknowns on every frame or resolution.
 
 Run `node --import tsx tests/vector-frame-scenes.ts` for the six-shot audit at
 320-pixel analysis resolution and 8-pixel cells. It overwrites only
@@ -1235,7 +1267,7 @@ by large border errors.
 The editor's exact market upload is a different encode from the native shot, so
 counts differ. Its current full diagnostic movie is
 `test/out/layers-market-pan/diagnostics/vector-market-review.mp4`: source/candidate
-arrows above motion groups/confidence, 1920x1080 at 60fps. This repeats source-clock
+arrows above completed support/provenance, 1920x1080 at 60fps. This repeats source-clock
 diagnostics; it is not interpolated anime. The editor's
 `scripts/vector-layers-smoke.mjs` checks visible candidate conservation, easing
 semantics, fullscreen ports, desktop/mobile layout, final-frame behavior and
@@ -1253,23 +1285,34 @@ confidence panels are also byte-identical across the toggle. Stable before/after
 sheets are `diagnostics/vector-market-proximity-{094,103}-{off,on}.png`; the
 measured report is `diagnostics/vector-market-proximity-browser.json`.
 
+The completion on/off browser checks cover source 0/20/94/103. Their measured
+pixel counts are 393,408 / 416,736 / 402,912 / 407,232, all byte-identical across
+the toggle; source and measured-support panels are also byte-identical. The
+completed map has no unknown cells on 0/20. On 94/103 it adds 7/6 enclosed cells
+and 62 edge cells each, leaving 144/138 ambiguous cells unknown. Every completed
+cell decodes to an existing ID and an explicit measured/enclosed/edge provenance.
+Both fill controls off reproduce raw support exactly. The full-size independent
+completion ports and desktop/mobile layouts pass the browser check.
+Current sheets use `diagnostics/vector-market-support-{000,020,094,103}.png`,
+and `diagnostics/vector-market-support-browser.json` holds the decoded evidence.
+
 The corrected browser run produced 293 frames. At source frames 0, 20, 84 and
 114 it retained respectively 692/692, 733/733, 709/709 and 739/739 candidates.
 Each of those pairs has one group, with horizontal velocity -3.476, -4.209,
 -1.264 and 0.000 analysis pixels/pair: grouping does not lock the pan to its
-initial speed. Scene analysis took 5.06 seconds and four-worker video rendering
-8.80 seconds in the foreground-proximity run. Decoded-video SHA-256:
-`7231499d89d05a9fa491338d5a43a691c6a55353d505bac8d0422233eb00db07`.
+initial speed. Scene analysis took 5.18 seconds and four-worker video rendering
+10.57 seconds in the final support-completion run. Decoded-video SHA-256:
+`135f15ac3416756e825d90f856ee7745e3eedecbf2048baca0b968217894fe1a`.
 Timing is a single local run, not a scaling comparison. The current browser
 report and fullscreen screenshots use the same `diagnostics/vector-market-*`
-filenames; `vector-market-video-sheet.png` contains the encoded group panels at
-output frames 0, 236, 258 and 268 (early pan, two split-actor examples, held art).
+filenames; `vector-market-video-sheet.png` contains the encoded completed panels
+at output frames 0, 51, 236 and 258 (source pairs 0, 20, 94 and 103).
 
-Verification: 301 Cadence tests and 191 editor tests pass, both TypeScript checks
+Verification: 320 Cadence tests and 198 editor tests pass, both TypeScript checks
 pass, and editor lint/build plus the dedicated direct-motion browser test pass.
 The broader editor `scripts/smoke.mjs` run is not green: two attempts time out
 at `output-player-smoke.mjs:75` while dragging the rendered output timeline
-backward during the preceding run. It was not rerun for foreground proximity;
+backward during the preceding run. It was not rerun for support completion;
 the player path is unchanged and that failure remains unresolved, rather than
 being treated as a passing full-editor check.
 

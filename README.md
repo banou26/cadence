@@ -1176,12 +1176,24 @@ comparison. Both reuse files inside `diagnostics/`; neither publishes a movie.
 
 `node --import tsx tests/vector-border-scenes.ts` independently verifies the
 guarded refinement across all six source shots. The final 2026-09-24 audit covered
-584 pairs: all **390,427 candidates** retained, **54 corrections**, and **zero
-unintended partition changes** in both coarse and default refined grouping.
-Corrections by shot: street-busy 19, market-pan 8, cart-parallax 5, long-pan 7,
-s1-day-pan 15, s1-day-busy 0. Counts describe motion proposals, not
-pixel-accurate silhouettes. Current reports are `diagnostics/vector-border-scenes.json`
+584 pairs: all **390,427 candidates** retained, **281 corrections**, and **zero
+unintended ID, motion-model or confidence changes** in both coarse and default
+refined grouping. Corrections by shot: street-busy 103, market-pan 12,
+cart-parallax 20, long-pan 117, s1-day-pan 29, s1-day-busy 0. Counts describe motion
+proposals, not pixel-accurate silhouettes. Current reports are `diagnostics/vector-border-scenes.json`
 and `diagnostics/vector-border-evidence.json`, including source/code hashes.
+This accepts 177 more corrections than the preceding component/descriptor run's
+104, with none removed: those batches no longer have unrelated reclustering
+side effects. Only the two market source-46 cells use the filtered descriptor;
+the other 279 pass raw checks. Broader acceptance is explicit, not evidence of
+perfect semantic ownership. Independent checks verify every unchanged ID and
+model, correction-only transfers, frozen provenance and the final velocity radius.
+Source-pair spotchecks of street-busy 33, long-pan 44, cart-parallax 66 and
+s1-day-pan 18 found no substantive new foreground-motion loss. Street cell 598
+still touches a tiny antialiased character fringe, so exact boundary ownership
+is unproven. Group zero means dominant motion, not necessarily semantic
+background: the day-pan close-up includes held hair/collar artwork moving with
+the camera. These checks are not full-scene ground-truth segmentation.
 
 The partition guard was necessary, not just a defensive assertion. The first
 candidate produced 99 photometrically supported corrections, but could regroup
@@ -1423,29 +1435,32 @@ completion ports and desktop/mobile layouts pass the browser check.
 Current sheets use `diagnostics/vector-market-support-{000,020,094,103}.png`,
 and `diagnostics/vector-market-support-browser.json` holds the decoded evidence.
 
-The border verification on/off browser checks cover source 16/17/19/72/100/106.
-They decode the actual PNG cell colors, check every unchanged-cell partition
-bijectively, and preserve source/confidence pixels plus candidate coverage.
+The border verification on/off browser checks cover source
+16/17/19/40/46/52/72/100/106. They decode the actual PNG cell colors, check every
+unchanged-cell ID exactly, and preserve source/confidence pixels plus candidate coverage.
 Source 16/19 retain all 37/61 entering-character control cells respectively while
-the six false left-edge cells join the pan. Stable sheets are
-`diagnostics/vector-market-border-{016,017,019,072,100,106}-{off,on}.png` and the
-report is `diagnostics/vector-market-border-browser.json`. The rendered completed
-panels at output 42/43/48/181 are in `diagnostics/vector-edge-flashes-after.png`;
-`diagnostics/vector-market-output-181.png` is the independent full-frame check.
+the original six false left-edge cells join the pan. The newer reported flashes
+at output 101/117/131 correspond to source 40/46/52: cells 280, 760+800, and 760
+respectively now join the pan with every unrelated ID unchanged. Stable sheets
+are `diagnostics/vector-market-border-{016,017,019,040,046,052,072,100,106}-{off,on}.png`
+and the report is `diagnostics/vector-market-border-browser.json`.
+`diagnostics/vector-edge-flashes-after.png` contains the current encoded completed
+panels at outputs 101, 117 and 131, top to bottom. Earlier output-181 evidence
+remains in `diagnostics/vector-market-output-181.png`.
 
 The corrected browser run produced 293 frames. At source frames 0, 20, 84 and
 114 it retained respectively 692/692, 733/733, 709/709 and 739/739 candidates.
 Each of those pairs has one group, with horizontal velocity -3.476, -4.209,
 -1.264 and 0.000 analysis pixels/pair: grouping does not lock the pan to its
-initial speed. Scene analysis took 5.19 seconds and four-worker video rendering
-10.36 seconds in the final guarded-border run. Decoded-video SHA-256:
-`97121089fc46ad305227b32eacd3131f39905006d9781129f23e805e3c0fa41e`.
+initial speed. Scene analysis took 5.42 seconds and four-worker video rendering
+10.45 seconds in the final frozen-group correction run. Decoded-video SHA-256:
+`e8a4948c4bcf04991d465981395eae8baccc9a8e7879d7ec90efc0e65c5ea6d6`.
 Timing is a single local run, not a scaling comparison. The current browser
 report and fullscreen screenshots use the same `diagnostics/vector-market-*`
 filenames; `vector-market-video-sheet.png` contains the encoded completed panels
 at output frames 0, 51, 236 and 258 (source pairs 0, 20, 94 and 103).
 
-Verification: 334 Cadence tests and 201 editor tests pass, both TypeScript checks
+Verification: 345 Cadence tests and 204 editor tests pass, both TypeScript checks
 pass, and editor lint/build plus the dedicated direct-motion browser test pass.
 The broader editor `scripts/smoke.mjs` run is not green: two attempts time out
 at `output-player-smoke.mjs:75` while dragging the rendered output timeline

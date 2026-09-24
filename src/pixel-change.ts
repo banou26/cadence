@@ -36,7 +36,11 @@ export type PairChangeOptions = {
  * rest are unknown, never unchanged. CHANGED means no value within `reach` pixels of the displaced
  * position brackets A, per channel, beyond the noise threshold.
  */
-export type PairChange = { width: number; height: number; flags: Uint8Array; noise: number; changed: number; observed: number }
+export type PairChange = {
+  width: number; height: number; flags: Uint8Array; noise: number; changed: number; observed: number
+  /** Rounded luma of A, and of B at the camera-displaced position, for every pixel. */
+  here: Uint8Array; there: Uint8Array
+}
 
 function median(values: Float32Array, count: number): number {
   const histogram = new Uint32Array(4097)
@@ -182,5 +186,6 @@ export function measurePairChange(a: PixelFrame, b: PixelFrame, d: Translation, 
     flags[p] |= CHANGED | (here ? INK_HERE : there ? INK_THERE : 0)
     changed++
   }
-  return { width, height, flags, noise, changed, observed }
+  const round = (plane: Float32Array) => Uint8Array.from(plane, v => Math.max(0, Math.min(255, Math.round(v))))
+  return { width, height, flags, noise, changed, observed, here: round(lumaA), there: round(lumaB) }
 }

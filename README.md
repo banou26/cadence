@@ -128,31 +128,33 @@ rather than relaxed acceptance of one camera translation.
 
 Full-resolution layer and layer-frame extraction, in `src/pixel-*.ts` (browser safe,
 exported by `cadence/regional`). The editor prefab **Pixel layers (redraw ink)** runs
-the same stages per frame.
+the same stages and shows every one of them per frame.
 
 ```sh
-node --import tsx tests/pixel-layers-scene.ts market-pan   # about 3.5 minutes
+node --import tsx tests/pixel-layers-scene.ts market-pan      # review video, sheets, plate, report
+node --import tsx tests/pixel-layers-variants.ts market-pan <camera.json> '{}' '{}' <report.json> [dump] ['{}']
 node --import tsx --test tests/pixel-layers.test.ts
 ```
 
 Results reuse `test/out/layers-market-pan/diagnostics/`:
 
-- `pixel-layers-<shot>.mp4`: source, held ink with silhouette outline, extracted layer
-  over checkerboard, and the plate at each camera position (purple unknown, orange and
+- `pixel-layers-<shot>.mp4`: source, held ink with silhouette outline, the matted layer
+  over a checkerboard, and the plate at each camera position (purple unknown, orange and
   red where the frame disagrees with the plate by over 12 and 20 codes outside the
   silhouettes). Source clock, not 60 fps.
 - `pixel-layers-<shot>.json`: camera steps, per-pair change counts, per-frame residuals,
-  layers and their held drawings.
-- `pixel-drawings-<shot>-layer-<n>.png`: every held drawing of a layer, cut from its
-  first frame. The bar above each is its hold length.
+  carved and unmixed pixel counts, layers and their held drawings.
+- `pixel-drawings-<shot>-layer-<n>.png`: every held drawing of a layer, cut from its first
+  frame with its edge matte. The bar above each is its hold length.
 - `pixel-plate-<shot>.png`: 16-bit RGBA world plate, alpha 0 where never observed.
+- `pixel-market-browser-*`: the same stages in Chrome through the editor
+  (`scripts/pixel-layers-smoke.mjs` in the editor).
 
 ### What was measured first
 
 - The market-pan camera is a pure translation, eased from 25 px/frame to rest, and
   never integer: frames 94 to 116 still drift by up to 0.4 px, so every frame is a
-  resampled copy. Per-block phase correlation agrees across the frame to 0.1 px, so
-  there is no parallax layer in this shot.
+  resampled copy. Per-block phase correlation agrees across the frame to 0.1 px.
 - Per-frame grain is about 1.06 luma codes in flat areas (held-out fit of a joint
   plate). Eight resampling kernels, from bilinear to windowed sinc, predict held-out
   frames within 1% of each other, so the kernel is not the error that matters.
@@ -161,78 +163,119 @@ Results reuse `test/out/layers-market-pan/diagnostics/`:
 - **Every redraw re-traces every line of the cel.** After camera compensation a redraw
   pair outlines the whole silhouette of each animated character, while props, crates,
   the wagon and a never-animated bystander do not change at all. Held pairs change by
-  under 1,400 pixels, redraw pairs by 11k to 63k, on a clean on-3s cadence. This is
-  the cue that separates characters from co-moving scenery, which neither the motion
-  cells nor the earlier plate pipeline had.
+  under 1,400 pixels, redraw pairs by 11k to 63k, on a clean on-3s cadence. This is the
+  cue that separates characters from co-moving scenery, which neither the motion cells
+  nor the earlier plate pipeline had.
+- street-busy is not a pan: sky, mountains, ground and the characters are static, and a
+  middle layer of trees slides 11.5 px per frame; a fireball effect moves about 50.
 
 ### Stages
 
-1. `measureCameraPath`: phase correlation on a reduced copy, then robust coarse-to-fine
-   inverse-compositional Lucas-Kanade on luma. Samples beyond four robust scales get no
-   weight. It fits the strongest motion, which is the camera only when it dominates.
-2. `measurePairChange` (both directions per pair): a pixel is explained when its value
-   lies between the minimum and maximum of the other frame sampled within half a pixel
-   of the displaced position, per channel, beyond `max(2.5, 4 sigma) + 0.1 gradient`.
-   This interval test absorbs the source's own resampling of every edge (hold-pair
-   residue fell 7 to 70 times against a plain difference) while a line re-traced by a
-   pixel or more still fails. Changed pixels carry an ink sign: the darker side, if it
-   is also 2 codes below its 7x7 mean, owns a line.
-3. `pairEvidence`: both directions merged into sparse world-atlas indices. The change
-   bit and ink are grown by one pixel to absorb the half-pixel quantization of each
-   frame's placement; a pixel's own measured ink always wins over ink lent by a
-   neighbor.
-4. `drawingSilhouette`: a pixel is ink of the drawing held at frame t when ink arrived
-   at its last change before t, or leaves at its next change after it. Vacated or
-   about-to-be-covered background carries the opposite sign and stays out. Ink is
-   closed (radius 6), enclosed holes are filled, the one-pixel ink growth is eroded
-   back and components under 800 pixels are dropped.
-5. `buildLayerPlate`: two-pass trimmed mean of every observation outside the silhouettes
-   grown by 3 pixels, sampled once at each frame's sub-pixel position.
-6. `layerFrames`: silhouette components linked through time by world overlap into
+1. `candidateMotions` per pair: phase correlation per overlapping block of a 640 px copy,
+   clustered within 0.75 px, each cluster refined at full resolution on its own blocks
+   with robust coarse-to-fine Lucas-Kanade.
+2. `measureCameraPath`: candidates linked into tracks (`motionTracks`, bridging gaps of up
+   to 6 pairs, because a static layer drops out on redraw pairs). The camera is the
+   `referenceTrack`: the one in whose coordinates the union of unexplained pixels over the
+   shot is smallest, measured at quarter resolution. Redraws hold still in the right
+   coordinates and smear by the slide speed in any other. Block support alone picked
+   street-busy's trees (1754 against 1205 blocks). A pair where the reference went
+   unmeasured is refined from the reference's own neighbors, and interpolated from them
+   when the refinement lands on another layer.
+3. `measurePairChange` (both directions per pair): a pixel is explained when its value
+   lies between the minimum and maximum of the other frame sampled within half a pixel of
+   the position displaced by any candidate motion, per channel, beyond
+   `max(2.5, 4 sigma) + 0.1 gradient`. The interval absorbs the source's own resampling
+   (hold-pair residue fell 7 to 70 times against a plain difference) while a line
+   re-traced by a pixel or more still fails. A pixel only another motion explains belongs
+   to another rigid layer. A changed pixel the other frame shows covered by another
+   layer's content (B at x equals A at x minus that layer's step), or within 2 px of that
+   layer, is occlusion, not a redraw. Changed pixels carry an ink sign: the darker side,
+   if it is also 2 codes below its 7x7 mean, owns a line.
+4. `pairEvidence`: both directions merged into sparse world-atlas indices, grown by one
+   pixel to absorb the half-pixel quantization of each frame's placement; a pixel's own
+   measured ink always wins over ink lent by a neighbor.
+5. `drawingSilhouette`: a pixel is ink of the drawing held at frame t when ink arrived at
+   its last change before t, or leaves at its next change after it. Vacated or
+   about-to-be-covered background carries the opposite sign and stays out. Ink is closed
+   (radius 6), enclosed holes filled, components under 800 pixels dropped, and pixels
+   another rigid layer owns cleared.
+6. `buildLayerPlate`: two-pass trimmed mean of every observation outside the silhouettes
+   and other rigid layers, grown by 3 pixels, sampled once at each frame's sub-pixel
+   position.
+7. `refineSilhouettes`: carve, from the outside in, silhouette pixels within 8 px of the
+   edge that match the plate (seen 3 times) or, where it has nothing, the median of all
+   observations of edge-band pixels (`bandMedianPlate`, seen 10 times). Line art in the
+   frame stops a median carve, so a drawing that stood still is not eaten. The plate is
+   then rebuilt.
+8. `matteLayer`: near the edge, `frame = alpha * color + (1 - alpha) * plate` is solved
+   along the color line to the nearest interior pixel, and the color unmixed. Where the
+   plate is unknown the pixel stays opaque source.
+9. `layerFrames`: silhouette components linked through time by world overlap into
    layers, split into held drawings at every pair whose changes inside the layer reach
-   60 pixels and 0.4% of its area.
+   60 pixels, 6% of its area, and 5 times the change density outside every layer.
 
-Controls in `tests/pixel-layers.test.ts` (synthetic pan at 3.3 px/frame, an outlined
-character redrawn on threes and walking 5 px per drawing, a static outlined prop):
-camera within 0.05 px, held pairs under 20 changed pixels, silhouette IoU above 0.95
-at frames 4 and 7, zero prop pixels in any drawing, drawings exactly `[0-2] [3-5] [6-8]
-[9-11] [12]`, uncovered plate within 12 codes of the true background. Two fixes are
-pinned by it: the line test (without it IoU fell to 0.77, background about to be
-covered by a lighter fill read as ink) and the measured-ink priority (without it IoU
-fell to 0.84, a vacated pixel borrowed its neighbor's arriving ink).
+### Controls (`tests/pixel-layers.test.ts`, each proven by removing its fix)
+
+- Synthetic pan at 3.3 px/frame, a character redrawn on threes and walking 5 px per
+  drawing, a static outlined prop: camera within 0.05 px, held pairs under 20 changed
+  pixels, over 99.5% of the cel inside its silhouette with at most 1% beyond 2.5 px, no
+  prop pixel in any drawing, drawings exactly `[0-2] [3-5] [6-8] [9-11] [12]`, uncovered
+  plate within 12 codes. The line test and the measured-ink priority are each needed.
+- The camera track: a sliding layer that wins the first pair is not the camera; a static
+  layer missing on every third pair is one track.
+- The carve: overshoot removed, an interior patch painted like the scenery kept (fails
+  without the exterior connectivity), and with only the median a still drawing keeps its
+  interior (fails without the line-art stop).
+- The matte: mean alpha error under 0.06 on a supersampled edge; recomposition over the
+  plate within 0.5 codes.
+- Layer frames: 3% hold residue on a layer does not split it; 40% does (fails at 0.4%).
 
 ### Variants measured on market-pan
 
 Proxy totals over all 117 frames: pixels outside the silhouettes that disagree with the
-plate by over 20 codes (missed foreground or a contaminated plate), and silhouette
-pixels matching a known plate within 6 codes (over-inclusion).
+plate by over 20 codes (missed foreground or a contaminated plate), and silhouette pixels
+matching a known plate within 6 codes (over-inclusion).
 
-| ink growth | line test | missed | matched |
-| --- | --- | ---: | ---: |
-| 1 px, shared | none | 178,518 | 600,629 |
-| 1 px, shared | 2 codes | 198,022 | 607,230 |
-| 1 px, measured ink wins | 2 codes | 204,749 | 615,789 |
-| 1 px, measured ink wins | none | 185,571 | 611,930 |
-| none | none | 496,921 | 700,882 |
-| none | 4 codes | 643,324 | 702,300 |
+| variant | missed | matched |
+| --- | ---: | ---: |
+| ink grown 1 px, shared, no line test | 178,518 | 600,629 |
+| ink grown 1 px, measured ink wins, line test 2 codes | 204,749 | 615,789 |
+| no ink growth | 496,921 | 700,882 |
+| ink required on both sides of the hold | 1,006,919 | 773,217 |
+| silhouettes eroded 1 px | 289,858 | 684,406 |
+| current, plus carve against the plate | 204,103 | 436,163 |
 
 Ink growth is essential on real footage; the line test and measured-ink priority cost
-under 15% recall and are kept because they are what the synthetic controls need.
+under 15% recall and are what the synthetic controls need. Eroding cuts the character's
+own antialiased edge, which is how the earlier pipeline got its halo, so it is off.
+Redraw strengths (changed fraction of a layer's area) are 29% to 93% on redraws and at
+most 2% on holds, except 5.0% while the group enters the frame edge; the weakest real
+redraw is 7.7%, hence 6%.
 
-### Current market-pan result and its defects
+### Current market-pan result
 
-Two real layers: the walking group (49 drawings, holds on threes from frame 35) and the
-hooded figure on the wagon (21 drawings, on threes from frame 86). The hooded figure's
-drawings carry no wagon or halo. The plate is observed over 96.8% of the atlas; it stays
-unknown only where a character stood for the whole shot. Known defects:
+Two layers, every drawing on the animator's threes. The walking group: 34 drawings, 5 to
+13 while it enters from the frame edge, then every three frames through 107 to 109, then
+a final hold to 116. The hooded figure on the wagon: 14 drawings, a hold over 48 to 79,
+then threes. No splinter layers remain after the carve. The plate is observed over 96.8%
+of the atlas; it stays unknown only where a character stood for the whole shot. About
+4.8k edge pixels per frame are unmixed by the matte and 3.3k carved. A full run takes
+about 4.3 minutes (camera 36 s, changes 81 s, carve and replate 82 s).
 
-- Three spurious one-to-four-drawing layers, and extra splits while the group enters
-  from the frame edge.
-- Closing still takes a few background pixels between legs and at the feet, and the
-  static woman's legs are partly missed in some frames, so they bake into the plate.
-- Silhouettes are binary; antialiased edges are not yet matted against the plate.
-- The camera fits the dominant motion. On street-busy the screen-held archer dominates
-  and phase correlation locks onto her (0 px) instead of the 11.5 px pan.
+### Known defects
+
+- **Background line art next to a light drawing reads as ink.** The wagon doorway's
+  vertical lines beside the light hood, about to be covered at the next redraw, carry the
+  same signature as a boiling line (ink arrives at the last change, leaves at the next),
+  so a band of wagon interior stays in the hood's silhouette and the plate never observes
+  it. The likely discriminator is persistence: scenery reappears unchanged when the cover
+  lifts, a drawing's line does not.
+- The same failure on street-busy, where the fast fireball sweeps over the mountain
+  ridges, still fills most of the frame with silhouette (1.1M to 1.6M pixels). Hold pairs
+  there are now clean (677 changed pixels at pair 41), and the trees are their own rigid
+  layer, but that layer has no plate of its own yet.
+- The closing still bridges the gap between the hood's staff and body.
 
 ## Review regional motion
 

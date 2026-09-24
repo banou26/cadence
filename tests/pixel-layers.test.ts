@@ -222,3 +222,29 @@ test('with only the band median, the carve removes overshoot but stops at the ou
     if (r > 1.25) assert.equal(result.mask[y * w + x], 0, `overshoot ${x},${y} kept`)
   }
 })
+
+test('scenery line art a light drawing walks over stays out of its silhouette before and after', async () => {
+  const w = 260, h = 120, count = 25
+  const bars = (u: number) => [150, 160, 170].some(b => Math.abs(u - b) < 1.2)
+  const walker = (t: number) => ({ cx: 60 + Math.floor(t / 3) * 22, cy: 60, rx: 18, ry: 30 })
+  const shot = Array.from({ length: count }, (_, t) => {
+    const data = new Float32Array(w * h * 3), next = random(500 + t)
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      let sum = 0
+      for (const [sx, sy] of [[.25, .25], [.75, .25], [.25, .75], [.75, .75]]) {
+        const u = x + sx, v = y + sy, d = walker(t), r = Math.hypot((u - d.cx) / d.rx, (v - d.cy) / d.ry), edge = (r - 1) * Math.min(d.rx, d.ry)
+        sum += (edge <= 0 ? edge > -2 ? 25 : 225 : bars(u) ? 30 : 120 + 20 * Math.sin(u / 11) * Math.cos(v / 9)) / 4
+      }
+      for (let k = 0; k < 3; k++) data[(y * w + x) * 3 + k] = sum + (next() - .5) * 1.2
+    }
+    return { width: w, height: h, data }
+  })
+  const scene: PixelFrameSource = { count, width: w, height: h, frame: async i => shot[i] }
+  const camera = await measureCameraPath(scene), evidence = await measureDrawingEvidence(scene, camera)
+  const onBars = (mask: Uint8Array) => { let n = 0; for (let y = 10; y < h - 10; y++) for (const b of [150, 160, 170]) n += mask[y * w + b]; return n }
+  // Frame 4: the walker is far left of the bars. Frame 22: it has passed them all.
+  for (const t of [4, 22]) {
+    const silhouette = drawingSilhouette(evidence, t, { minimumArea: 200 })
+    assert.equal(onBars(silhouette.mask), 0, `frame ${t}: scenery bars inside a drawing`)
+  }
+})

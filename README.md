@@ -1103,6 +1103,12 @@ same evidence, so a blanket border-group merge or minimum lifetime is unsafe.
   scales; absolute error must fall by at least 0.5 eight-bit codes. The winning
   footprint/context MAE must be at most 4/8 codes. These are conservative motion
   checks, not a general grain estimator or semantic ownership guarantee.
+- Recheck the entire unchanged-cell partition after applying the proposed batch,
+  both with coarse grouping and the approved default subtle/proximity grouping.
+  ID renumbering is harmless, but any other merge, split or lost background
+  membership rejects **all** corrections for that pair. Each accepted correction
+  must join the dominant group. Changing a vector can otherwise perturb greedy
+  clustering even when every other input vector stays identical.
 
 Ties, conflicting evidence, large residuals and insufficient support retain the
 original vector. Corrections record the cell, original coarse motion ID, original

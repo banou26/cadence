@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { refineVectorBorders } from '../src/vector-border.ts'
+import { groupFrameVectors } from '../src/vector-frame-groups.ts'
 import type { MotionGrid } from '../src/regional-types.ts'
 import type { AnalysisFrame } from '../src/types.ts'
 
@@ -145,6 +146,26 @@ test('isolated geometric interior cells are never changed, including weak cells'
     Object.assign(grid.cells[index], { coherent, spread: coherent ? 0 : 2 })
     assert.deepEqual(run(a, b, grid).corrections, [])
   }
+})
+
+test('a correction batch is rejected when untouched weak interior remnants would regroup', () => {
+  const { a, b, grid } = fixture(), leftRows = [2, 3, 4], lowerRows = [6, 7, 8]
+  for (const row of leftRows) setMotion(grid, 0, row, { dx: -4, dy: 0 })
+  for (const row of lowerRows) setMotion(grid, 0, row, { dx: -5.6, dy: 0 })
+  const first = setMotion(grid, 5, 3, { dx: -4.6, dy: 0 }), second = setMotion(grid, 7, 6, { dx: -5, dy: 0 })
+  for (const index of [first, second]) Object.assign(grid.cells[index], { coherent: false, spread: 2.5 })
+  const labels = (input: MotionGrid) => groupFrameVectors({ width: a.width, height: a.height, frameCount: 2,
+    pairs: [{ frame: 0, flow: { width: a.width, height: a.height }, grids: [input] }] },
+  { splitSubtleMotion: false, splitDistantRegions: false }).frames[0].labels
+  const before = labels(grid)
+  assert.notEqual(before[first], before[second])
+  const proposal = structuredClone(grid)
+  for (const row of [...leftRows, ...lowerRows]) setMotion(proposal, 0, row, { dx: -2, dy: 0 })
+  const after = labels(proposal)
+  assert.equal(after[first], after[second], 'The fixture must expose indirect regrouping, not merely ID renumbering')
+  const result = run(a, b, grid)
+  assert.deepEqual(result.corrections, [])
+  assert.deepEqual(result.grid, grid)
 })
 
 test('the largest mode cannot act as a reference without enough coherent interior observations', () => {

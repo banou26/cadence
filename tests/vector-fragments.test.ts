@@ -124,6 +124,34 @@ test('a partially enclosed singleton may merge while unknown and background neig
   assert.equal(result.frames[0].trackLabels[4 * 11 + 6], 0)
 })
 
+test('partial enclosure needs a clear host margin over measured dominant support', () => {
+  const shapes = [
+    { cells: [[5, 3], [5, 4], [5, 5], [5, 6], [5, 7]], boundary: 16, background: 7 },
+    { cells: [[5, 3], [4, 4], [5, 4], [5, 5]], boundary: 14, background: 5 },
+  ]
+  for (const shape of shapes) {
+    const raw = grid(13, 13), boundary = new Set<number>()
+    for (const [x, y] of shape.cells) raw[y][x] = 2
+    for (const [x, y] of shape.cells) for (let j = y - 1; j <= y + 1; j++) for (let i = x - 1; i <= x + 1; i++) {
+      if (raw[j][i] !== 2) boundary.add(j * 13 + i)
+    }
+    assert.equal(boundary.size, shape.boundary)
+    const rightSide = [...boundary].sort((a, b) => b % 13 - a % 13 || a - b).slice(0, shape.background)
+    for (const cell of rightSide) raw[Math.floor(cell / 13)][cell % 13] = 0
+    assert.equal([...boundary].filter(cell => raw[Math.floor(cell / 13)][cell % 13] === 1).length, 9)
+    assert.equal(check(fixture([raw, grid(13, 13)])).frames[0].merges.length, 0,
+      `Nine host neighbors against ${shape.background} dominant neighbors remain a contested parallax boundary`)
+  }
+})
+
+test('a small partial fragment with a clear host majority may retain a quarter dominant boundary', () => {
+  const raw = paint(grid(), 2, 5, 5)
+  raw[4][6] = 0; raw[6][6] = 0
+  const merge = check(fixture([raw, grid()])).frames[0].merges[0]
+  assert.equal(merge.reason, 'partial'); assert.equal(merge.toGroupId, 1)
+  assert.deepEqual(merge.cells, [60])
+})
+
 test('partial fragments above maxCells are not hidden by the larger strict-enclosure cap', () => {
   const raw = paint(grid(15, 15), 2, 5, 5, 3, 2)
   paint(raw, -1, 5, 4, 3)

@@ -1368,8 +1368,9 @@ This is inferred layer membership, not a claim that the measured vectors agree.
   merged cells. Components touching the frame edge are protected.
 - Partly enclosed candidates are limited to `maxCells`, default 5 (range 1-16).
   Their host must supply at least half the original unique boundary cells and
-  touch at least two cardinal sides. Diagonal-only/one-sided contact is not
-  sufficient.
+  at least twice as many measured boundary witnesses as dominant-background
+  neighbors, and touch at least two cardinal sides. Diagonal-only/one-sided
+  contact or a bare foreground majority at a parallax boundary is insufficient.
 - Strongly enclosed candidates may reach four times that size limit, default
   20. They need no other measured boundary owner, host contact on all four
   cardinal sides, at least 75% of unique boundary cells and 90% of cardinal

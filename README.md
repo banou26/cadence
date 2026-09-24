@@ -1450,13 +1450,16 @@ Verification (2026-09-25 local):
   of the six-scene suite. It reuses `diagnostics/vector-fragment-scenes.json`
   and `diagnostics/vector-fragment-review.png`. Source, original/refined group,
   completed-support and identity hashes remain unchanged. The guarded pass
-  makes 111 merges covering 305 originally measured cells: street-busy 55,
-  market-pan 170, cart-parallax 15, long-pan 45, s1-day-pan 12, s1-day-busy 8.
+  makes 115 merges covering 340 originally measured cells: street-busy 55,
+  market-pan 198, cart-parallax 15, long-pan 52, s1-day-pan 12, s1-day-busy 8.
   No inferred attachments change on this footage; unit tests cover that branch.
-  Comparing every assignment with the preceding 297-cell result finds eight added
-  cells, zero removed and zero retargeted: market 82's four head cells, street
-  87 cells 877/878, cart 69 cell 573 and cart 78 cell 194. Canonical source/target
-  group and track assignment hashes protect all 297 previous transfers. Cart 27
+  Comparing every assignment with the preceding 305-cell result finds 35 added
+  cells, zero removed and zero retargeted: market 31/67/79 add 9/11/8 cells and
+  long-pan 37 adds seven. Canonical source/target group and track assignment
+  hashes protect all 305 previous transfers, plus the older 297-cell baseline.
+  The independent judge reconstructs temporal projections from raw maps, checks
+  coherent host coverage and exact common cells, and rejects offscreen, foreign,
+  missing-camera and ineligible witness observations. Cart 27
   cells 743/744/783/784 remain separate after the rejected unknown-neighbor trial.
   This is checked for this run, not a general additivity guarantee.
 - Market pairs 76/79/82/85 merge 12/10/12/16 embedded cells into the left group;
@@ -1476,15 +1479,20 @@ Verification (2026-09-25 local):
   memberships protected. The report preserves the rejected trial hash, counts
   and per-cell photometric evidence instead of treating raw group-zero
   preservation as proof of semantic background ownership.
-- All 410 Cadence tests and typecheck pass, including enclosure, duration,
-  competing-owner, attachment, edge-entry and contested-parallax controls.
+- All 424 Cadence tests and typecheck pass, including 43 focused fragment tests
+  for enclosure, duration, competing owners, attachments, edge entry, contested
+  parallax, witness-window limits, camera reversals, birth restrictions, common
+  donor support and preservation of established spatial merges.
   Six-scene invariants and selected visual controls do not establish universal
   semantic ownership or pixel-perfect silhouettes.
-- Editor validation passes 222 tests, typecheck, lint, build and the full
-  dedicated desktop/mobile browser smoke. Source pairs 82/85/115 merge 15/16/1 cells;
+- Editor validation passes 225 tests, typecheck, lint, build and the full
+  dedicated desktop/mobile browser smoke. Source pairs 67/79/82/85/115 merge
+  15/18/15/16/1 cells;
   pair 82 includes the four exact head cells plus eleven left-group cells in
-  the separately encoded browser clip. The head adopts its purple host, with
-  an exact cropped comparison in `diagnostics/vector-fragment-head-comparison.png`;
+  the separately encoded browser clip. Pair 67's lower patch adopts its pink
+  host and pair 79's head adopts its purple host. Exact before/after crops are
+  `diagnostics/vector-fragment-lower-comparison.png` and
+  `diagnostics/vector-fragment-head-comparison.png`;
   independent/held controls 109/101 merge zero. Each compares 518,400 completed
   display pixels with original measurements, source bytes, coverage, opacity
   and all unlisted memberships preserved. The report is
@@ -1493,13 +1501,16 @@ Verification (2026-09-25 local):
 - The refreshed `diagnostics/vector-market-review.mp4` has 293 frames at
   1920x1080/60fps, source/vectors above and derived completed support/provenance
   below. Decoded SHA-256:
-  `921451e5d887ef63ad09201b95af0b472749711b724bf6bca8ad9527213d4731`.
+  `5066a6fe445172611e3c4a536146cdf965a7427ed59c9585d88682359dddacd5`.
   `diagnostics/vector-fragment-video-sheet.png` contains decoded lower-left
-  panels at output frames 206/213/273/288. Visual checks confirm the requested
-  parent colors and the protected independent group. The six-scene review also
+  panels at output frames 168/198/206/288. Visual checks confirm the requested
+  parent colors. The six-scene review also
   checks the rejected long-pan 128 case remains unchanged and the largest
-  remaining long-pan 112 merge lies inside its trunk. This is a source-clock
-  diagnostic, not interpolated anime or a recovered silhouette.
+  remaining long-pan 112 merge lies inside its trunk. The extra temporal merge
+  at long-pan 37 lies on the same left mid-depth tree/branch region, not the
+  protected near/far boundary. Market 31 includes clothing, boots and nearby
+  snow: its coarse support still does not establish a clean silhouette.
+  This is a source-clock diagnostic, not interpolated anime or recovered pixels.
 
 ### Spatial support completion
 

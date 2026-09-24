@@ -14,7 +14,7 @@ import type { AnalysisFrame } from '../src/types.ts'
 assert.equal(process.argv.length, 2)
 const root = fileURLToPath(new URL('../', import.meta.url)), clip = 'test/media/5dcf6038-bf63-488a-9ded-3b50893bcd10-market-pan.mp4'
 const hash = (value: string | Uint8Array) => createHash('sha256').update(value).digest('hex')
-const pairs = [0, 15, 16, 17, 18, 19, 20, 72, 73, 94, 95, 100, 101, 103, 104, 106, 107]
+const pairs = [0, 15, 16, 17, 18, 19, 20, 40, 46, 52, 72, 73, 94, 95, 100, 101, 103, 104, 106, 107]
 const indices = [...new Set(pairs.flatMap(pair => [pair, pair + 1]))].sort((a, b) => a - b)
 const files = ['tests/vector-border-evidence.ts', 'src/vector-candidates.ts', 'src/vector-frame-groups.ts',
   'src/vector-proximity.ts', 'src/vector-modes.ts', 'src/vector-border.ts', 'src/flow.ts']
@@ -49,11 +49,12 @@ async function decodeClip(): Promise<Map<number, AnalysisFrame>> {
 }
 type Velocity = { dx: number; dy: number }
 type Box = { x: number; y: number; width: number; height: number }
-function score(a: AnalysisFrame, b: AnalysisFrame, box: Box, candidates: Record<'local' | 'phase' | 'dominant', Velocity>) {
+function score(a: AnalysisFrame, b: AnalysisFrame, box: Box, candidates: Record<'local' | 'phase' | 'dominant', Velocity>, mask?: Set<number>) {
   const entries = Object.entries(candidates).map(([name, velocity]) => ({ name, ...velocity, absolute: [0, 0, 0], squared: [0, 0, 0] }))
   let pixels = 0
   for (let y = Math.max(0, box.y); y < Math.min(a.height, box.y + box.height); y++) {
     for (let x = Math.max(0, box.x); x < Math.min(a.width, box.x + box.width); x++) {
+      if (mask && !mask.has(y * a.width + x)) continue
       if (!entries.every(v => x + v.dx >= 0 && y + v.dy >= 0 && x + v.dx < b.width - 1 && y + v.dy < b.height - 1)) continue
       pixels++
       for (const v of entries) {
@@ -75,6 +76,48 @@ function score(a: AnalysisFrame, b: AnalysisFrame, box: Box, candidates: Record<
     channelMse: v.squared.map(value => pixels ? value / pixels : null) })) }
 }
 const median = (values: number[]) => { const sorted = values.toSorted((a, b) => a - b); return sorted.length ? sorted[Math.floor(sorted.length / 2)] : null }
+function inspectHighResidual(a: AnalysisFrame, b: AnalysisFrame, box: Box, original: Velocity, reference: Velocity) {
+  const offsets = Array.from({ length: 13 }, (_, index) => (index - 6) / 8)
+  const alternatives = offsets.flatMap(dy => offsets.map(dx => ({ dx: reference.dx + dx, dy: reference.dy + dy })))
+  const velocities = [original, reference, ...alternatives], pixels = new Set<number>(), smoothPixels = new Set<number>()
+  const visible = (x: number, y: number, v: Velocity, margin = 0) => x + v.dx >= margin && y + v.dy >= margin
+    && x + v.dx < b.width - 1 - margin && y + v.dy < b.height - 1 - margin
+  let candidateVisible = 0, referenceVisible = 0
+  const source = [], gradients = []
+  for (let y = box.y; y < box.y + box.height; y++) for (let x = box.x; x < box.x + box.width; x++) {
+    const p = y * a.width + x
+    if (visible(x, y, original)) candidateVisible++
+    if (visible(x, y, reference)) referenceVisible++
+    if (velocities.every(v => visible(x, y, v))) pixels.add(p)
+    if (x >= 1 && y >= 1 && x < a.width - 1 && y < a.height - 1 && velocities.every(v => visible(x, y, v, 1))) smoothPixels.add(p)
+    source.push({ x, y, bgr: Array.from(a.data.slice(p * 3, p * 3 + 3)) })
+    const horizontal = [], vertical = []
+    for (let c = 0; c < 3; c++) {
+      horizontal.push(x + 1 < a.width ? Math.abs(a.data[(p + 1) * 3 + c] - a.data[p * 3 + c]) : 0)
+      vertical.push(y + 1 < a.height ? Math.abs(a.data[(p + a.width) * 3 + c] - a.data[p * 3 + c]) : 0)
+    }
+    gradients.push({ x, y, horizontal, vertical })
+  }
+  const search = alternatives.map(alternative => {
+    const result = score(a, b, box, { local: original, phase: alternative, dominant: reference }, pixels)
+    assert.equal(result.pixels, pixels.size)
+    return result.scores[1]
+  }).sort((left, right) => left.mae! - right.mae!)
+  const lowpass = (frame: AnalysisFrame) => {
+    const data = frame.data.slice(), weights = [1, 2, 1]
+    for (let y = 1; y < frame.height - 1; y++) for (let x = 1; x < frame.width - 1; x++) for (let channel = 0; channel < 3; channel++) {
+      let value = 0
+      for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) value += frame.data[((y + j) * frame.width + x + i) * 3 + channel] * weights[i + 1] * weights[j + 1]
+      data[(y * frame.width + x) * 3 + channel] = Math.round(value / 16)
+    }
+    return { ...frame, data }
+  }
+  const blurredA = lowpass(a), blurredB = lowpass(b)
+  return { candidateVisible, referenceVisible, sharedSearchPixels: pixels.size,
+    baseline: score(a, b, box, { local: original, phase: reference, dominant: reference }, pixels), search,
+    observedOnlyLowpass: { description: '3x3 separable [1,2,1]/4 kernel; scores require every contributing sample in bounds, no reflected or clamped border pixels',
+      score: score(blurredA, blurredB, box, { local: original, phase: reference, dominant: reference }, smoothPixels) }, source, gradients }
+}
 function inspectPair(sourcePair: number, a: AnalysisFrame, b: AnalysisFrame) {
   const aHash = hash(a.data), bHash = hash(b.data)
   const flow = estimateVectorCandidates(a, b), grid = poolVectorCandidates(flow, 8)
@@ -91,7 +134,22 @@ function inspectPair(sourcePair: number, a: AnalysisFrame, b: AnalysisFrame) {
     return [0, 1].every(t => cell.x + t * cell.dx! >= 16 && cell.y + t * cell.dy! >= 16
       && cell.x + cell.width + t * cell.dx! <= a.width - 16 && cell.y + cell.height + t * cell.dy! <= a.height - 16)
   }
-  const protectedCells = new Set(coarse.observations.filter(group => group.cells.some(index => grid.cells[index].coherent && interior(index))).flatMap(group => group.cells))
+  const protectedCells = new Set<number>(), remaining = new Set(coarse.observations.flatMap(group => group.cells)), components = []
+  while (remaining.size) {
+    const first = remaining.values().next().value!, cells = [first]
+    remaining.delete(first)
+    for (let cursor = 0; cursor < cells.length; cursor++) {
+      const cell = cells[cursor], x = cell % grid.columns, y = Math.floor(cell / grid.columns)
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        if (x + dx < 0 || x + dx >= grid.columns || y + dy < 0 || y + dy >= grid.rows) continue
+        const next = (y + dy) * grid.columns + x + dx
+        if (coarse.labels[next] === coarse.labels[first] && remaining.delete(next)) cells.push(next)
+      }
+    }
+    const coherentInteriorWitnesses = cells.filter(index => grid.cells[index].coherent && interior(index)).length
+    if (coherentInteriorWitnesses) for (const cell of cells) protectedCells.add(cell)
+    components.push({ motionId: coarse.labels[first], cells, coherentInteriorWitnesses })
+  }
   for (const [index, cell] of grid.cells.entries()) {
     const changed = corrections.get(index), output = refined.grid.cells[index]
     if (!changed) { assert.deepEqual(output, cell); continue }
@@ -145,7 +203,13 @@ function inspectPair(sourcePair: number, a: AnalysisFrame, b: AnalysisFrame) {
         const cell = grid.cells[index], x = cell.x + cell.width / 2, y = cell.y + cell.height / 2
         return x >= 16 && y >= 16 && x < a.width - 16 && y < a.height - 16
           && x + group.dx >= 16 && y + group.dy >= 16 && x + group.dx < a.width - 16 && y + group.dy < a.height - 16
-      }).length })), cells, summaries, corrections: refined.corrections }
+      }).length })), cells, summaries, components, corrections: refined.corrections,
+    highResidual: sourcePair === 46 ? [760, 800, 721, 761, 801, 841].map(index => {
+      const cell = grid.cells[index]
+      assert(cell.dx !== null && cell.dy !== null)
+      return { cell: index, group: grouped.labels[index], ...inspectHighResidual(a, b,
+        { x: cell.x, y: cell.y, width: cell.width, height: cell.height }, { dx: cell.dx, dy: cell.dy }, coarse.observations[0]) }
+    }) : undefined }
   console.log(JSON.stringify({ sourcePair, corrected: [...corrections.keys()], summaries: summaries.filter(summary => summary.id !== 0 && ['cell', 'radius12'].includes(summary.patch)) }))
   return result
 }
@@ -163,7 +227,8 @@ const thresholdExperiments = [.25, .5, .65].flatMap(relativeGain => ['phase', 'd
       return { id: group.id, interiorBoth: group.interiorBoth, boundaryCells: boundaryCells.map(cell => cell.index), passed }
     }) })),
 })))
-const falseStripFixtures = [{ sourcePair: 16, cells: [400, 440, 480] }, { sourcePair: 17, cells: [560] }, { sourcePair: 19, cells: [800, 801] }]
+const falseStripFixtures = [{ sourcePair: 16, cells: [400, 440, 480] }, { sourcePair: 17, cells: [560] }, { sourcePair: 19, cells: [800, 801] },
+  { sourcePair: 40, cells: [280] }, { sourcePair: 52, cells: [760] }]
 for (const fixture of falseStripFixtures) for (const index of fixture.cells) {
   const cell = results.find(result => result.sourcePair === fixture.sourcePair)!.cells.find(cell => cell.index === index)
   assert(cell && cell.id > 0 && cell.depthCells < 2, 'The diagnosed false-strip fixtures must actually be sampled')
@@ -176,8 +241,8 @@ await writeFile(join(root, 'test/out/layers-market-pan/diagnostics/vector-border
   source: { clip, sha256: clipSha256, decoder: 'FFmpeg BGR8; OpenCV INTER_AREA320x180', pairs },
   meaning: 'Each cell compares raw local vector, phase pan and dominant group against exactly the same source pixels; all four bilinear B samples must lie strictly inside the observed image for every candidate. No reflected pixels, grain removal, temporal averaging or production changes. Patches may include multiple drawings; photometric preference is evidence, not pixel ownership. Positive dominantRelativeGain favors the dominant group. Sample selection includes every non-dominant cell, the leftmost16px and late hooded-character control box.',
   checks: { equalObservationSupportPerComparison: true, noReflectedSamples: true, sourcePixelsUnchanged: true, rawGridsUnchanged: true,
-    protectedInteriorGroupsUnchanged: true, interiorCellsUnchanged: true, finiteCoverageAndConfidenceUnchanged: true,
-    earlyAndHeldAndMovingControlsUnchanged: true, earlyRightActorUnchanged: true, allSixFalseStripCellsCorrected: true,
+    protectedConnectedInteriorComponentsUnchanged: true, interiorCellsUnchanged: true, finiteCoverageAndConfidenceUnchanged: true,
+    earlyAndHeldAndMovingControlsUnchanged: true, earlyRightActorUnchanged: true, allEightPhotometricallyAcceptedStripCellsCorrected: true,
     correctionScoresIndependentlyVerified: true, deterministicRefinement: true },
   falseStripFixtures, thresholdExperiments,
   limitations: 'Diagnostic thresholds are not production acceptance rules. At25% relative and0.5code absolute improvement on both cell and radius12, a cell of the early right-side actor region also qualifies; its group has interior evidence. Late moving regions include background pixels and may favor the global hypothesis photometrically. Compare group geometry and observed drawing support before changing ownership.', results,

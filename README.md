@@ -1388,10 +1388,28 @@ This is inferred layer membership, not a claim that the measured vectors agree.
   20. They need no other measured boundary owner, host contact on all four
   cardinal sides, at least 75% of unique boundary cells and 90% of cardinal
   boundary edges. Small unmeasured gaps are uncertainty, not background votes.
+- Larger partially enclosed components (over `maxCells`, at most four times
+  that limit) need independent temporal corroboration. The original partial
+  boundary, four-times-larger host, short-run and frame-edge checks still apply,
+  and the motion-contradiction veto applies to every such temporal proposal.
+  In each direction consider only the nearest three active observations of
+  the same host track, within twelve source pairs. Project current cell centers
+  using summed dominant motion; missing camera measurements, offscreen points
+  or any unrelated foreground owner invalidate the entire witness. Only raw
+  coherent host labels count, never completed support or prior merges.
+- A bracketed temporal decision needs a past and future observation agreeing
+  on at least 75% of the **same** current component cells. If both host and
+  child are first observed on the current pair, an explicit `birth` exception
+  permits two of the next three host observations instead. Two separate 75%
+  overlaps with insufficient common support do not qualify. Merge records
+  expose `reason: 'temporal'` and each original component's mode, exact witness
+  frames, witness cells and common cells in current-frame coordinates.
 - All decisions use frozen measured neighbors, not holes filled afterward.
   There are no merge chains. Same-ID inferred attachments follow only unanimous
   measured anchors in their completed component, and total displayed area may
   not exceed four times its measured area. Ambiguous bridges stay untouched.
+  Temporal additions run after the established spatial decisions, cannot
+  replace them, and cannot create merging chains with them or with each other.
 
 The editor adds **Merge Transient Fragments** after completion; **Enabled** is
 on by default. **Inspect Tracked Support** applies the inferred mapping only to
@@ -1404,7 +1422,7 @@ graphs are not silently rewired, so reopen the prefab for the new stage.
 A real tiny animated part embedded in another foreground region can satisfy
 these same tests. This bounded geometric rule cannot establish semantic or
 pixel-perfect ownership. Persistent separate movement, ambiguous crossings and
-larger partially enclosed fragments deliberately remain unresolved.
+larger partial fragments without qualifying temporal evidence remain unresolved.
 
 The first guarded version still missed the four-cell head patch at market pair
 82 (`389,390,428,429`). It required the host alone to cover half the entire
@@ -1412,8 +1430,12 @@ boundary: six host cells, three dominant cells and five unknown cells failed
 that check (6/14), despite satisfying the 2:1 measured-owner margin. The updated
 partial rule requires measured coverage (9/14), then applies the unchanged 2:1
 owner margin and the motion-consistency guard. It does not use filled-in
-neighbors as evidence. The eight-cell
-head patch at pair 79 is above the partial size cap and remains unresolved.
+neighbors as evidence. The eight-cell head patch at pair 79 remained above the
+partial size cap in that version. It now qualifies through the explicit birth
+case: raw host observations 85/88 agree on six of its eight cells. The eleven-cell
+lower patch at pair 67 has bracketed evidence at pairs 61/70, with nine shared
+cells. Nearest pairs 64/70 each cover nine cells, but share only seven; that
+combination correctly fails instead of combining different cells into evidence.
 
 The unguarded unknown-neighbor trial (309 cells) is rejected, not the current
 acceptance baseline. It merged four cells at cart-parallax pair 27 from the
@@ -1439,8 +1461,9 @@ Verification (2026-09-25 local):
   This is checked for this run, not a general additivity guarantee.
 - Market pairs 76/79/82/85 merge 12/10/12/16 embedded cells into the left group;
   pair 82 also merges the four head cells above, and pair 115 merges the lone
-  character's cell 589 into its enclosing host. The larger head patch at pair
-  79 remains separate rather than silently relaxing the five-cell partial cap.
+  character's cell 589 into its enclosing host. Pairs 67/79 additionally have
+  explicit temporal evidence for the larger eleven/eight-cell reported patches;
+  the five-cell limit for unsupported partial merges remains unchanged.
   The independent eight-cell left actor at pair 109 and spatially separated
   groups at 94/103 remain unchanged. These coordinates are test controls, not
   production inputs.

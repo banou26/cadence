@@ -21,6 +21,15 @@ function headFragment(): Grid {
   return raw
 }
 
+function largePartial(columns = 15, rows = 13, width = 3): Grid {
+  const raw = paint(grid(columns, rows), 2, 5, 5, width, 2)
+  raw[5][5 + width] = 0
+  return raw
+}
+
+const partialCells = (columns = 15, width = 3) =>
+  Array.from({ length: 2 }, (_, y) => Array.from({ length: width }, (_, x) => (5 + y) * columns + 5 + x)).flat()
+
 function fixture(inputs: Grid[]) {
   const rows = inputs[0].length, columns = inputs[0][0].length
   const groups: FrameVectorGroups = {
@@ -211,6 +220,138 @@ test('motion safeguards on newly admitted weak support do not alter established 
     assert.equal(merge.reason, partial ? 'partial' : 'enclosed')
     assert.deepEqual(merge.cells, [60])
   }
+})
+
+test('larger partial fragments need bilateral raw host witnesses rather than a raised static cap', () => {
+  const input = fixture([grid(15, 13), largePartial(), grid(15, 13)])
+  const result = check(input), merge = result.frames[1].merges[0]
+  assert.equal(merge.reason, 'temporal'); assert.deepEqual(merge.measuredCells, partialCells())
+  assert.equal(merge.temporal?.length, 1)
+  assert.equal(merge.temporal![0].mode, 'bracketed')
+  assert.deepEqual(merge.temporal![0].witnesses.map(witness => witness.frame), [0, 2])
+  assert.deepEqual(merge.temporal![0].commonCells, partialCells())
+})
+
+test('a newly born host and fragment can use two of the next three measured observations', () => {
+  const weak = grid(15, 13)
+  for (const cell of partialCells()) weak[Math.floor(cell / 15)][cell % 15] = -1
+  const result = check(fixture([largePartial(), weak, grid(15, 13), grid(15, 13)])), merge = result.frames[0].merges[0]
+  assert.equal(merge.reason, 'temporal'); assert.equal(merge.temporal![0].mode, 'birth')
+  assert.deepEqual(merge.temporal![0].witnesses.map(witness => witness.frame), [2, 3])
+  assert.deepEqual(merge.temporal![0].commonCells, partialCells())
+})
+
+test('two separate seventy-five-percent witnesses must agree on the same current cells', () => {
+  const before = grid(15, 13), after = grid(15, 13), cells = partialCells(15, 4)
+  for (const cell of cells.slice(0, 2)) before[Math.floor(cell / 15)][cell % 15] = -1
+  for (const cell of cells.slice(-2)) after[Math.floor(cell / 15)][cell % 15] = -1
+  assert.equal(check(fixture([before, largePartial(15, 13, 4), after])).frames[1].merges.length, 0)
+})
+
+test('mixed-confidence host labels are not temporal measured witnesses', () => {
+  const input = fixture([grid(15, 13), largePartial(), grid(15, 13)])
+  for (const cell of partialCells().slice(0, 2)) input.groups.frames[0].confidence[cell] = 1
+  input.groups.frames[0].observations.find(group => group.id === 1)!.strongCells -= 2
+  assert.equal(check(input).frames[1].merges.length, 0)
+})
+
+test('completed donor support cannot stand in for original raw temporal witnesses', () => {
+  const donor = () => {
+    const raw = grid(15, 13)
+    for (const cell of partialCells()) raw[Math.floor(cell / 15)][cell % 15] = -1
+    return raw
+  }
+  const input = fixture([donor(), largePartial(), donor()])
+  for (const frame of [0, 2]) for (const cell of partialCells()) infer(input.support, frame, cell, 1)
+  assert.equal(check(input).frames[1].merges.length, 0)
+})
+
+test('a foreign foreground track invalidates a donor despite enough remaining host overlap', () => {
+  const before = grid(15, 13); before[5][5] = 3
+  assert.equal(check(fixture([before, largePartial(), grid(15, 13)])).frames[1].merges.length, 0)
+})
+
+test('the same child track in an earlier held drawing is not mistaken for an unrelated foreground owner', () => {
+  const before = grid(15, 13); before[5][5] = 2
+  const held = grid(15, 13).map(row => row.map(() => 0))
+  const result = check(fixture([before, held, largePartial(), grid(15, 13)])), merge = result.frames[2].merges[0]
+  assert.equal(merge.reason, 'temporal')
+  assert.equal(merge.temporal![0].commonCells.length, 5)
+  assert(!merge.temporal![0].commonCells.includes(5 * 15 + 5))
+})
+
+test('temporal support sums every intervening camera step through a reversal', () => {
+  const empty = () => grid(25, 13).map(row => row.map(() => 0))
+  const host = (x: number, child = false) => {
+    const raw = paint(empty(), 1, x, 3, 7, 7)
+    if (child) { paint(raw, 2, x + 2, 5, 3, 2); raw[5][x + 5] = 0 }
+    return raw
+  }
+  const input = fixture([host(2), empty(), host(8, true), empty(), host(2)])
+  for (const [frame, dx] of [32, 16, -24, -24, 0].entries()) {
+    Object.assign(input.groups.frames[frame].observations.find(group => group.id === 0)!, { dx, dy: 0 })
+  }
+  const merge = check(input).frames[2].merges[0]
+  assert.equal(merge.reason, 'temporal'); assert.equal(merge.temporal![0].commonCells.length, 6)
+  assert.deepEqual(merge.temporal![0].witnesses.map(witness => witness.frame), [0, 4])
+  const missing = fixture([host(2), empty().map(row => row.map(() => -1)), host(8, true), empty(), host(2)])
+  for (const [frame, dx] of [32, 16, -24, -24, 0].entries()) {
+    const dominant = missing.groups.frames[frame].observations.find(group => group.id === 0)
+    if (dominant) Object.assign(dominant, { dx, dy: 0 })
+  }
+  assert.equal(check(missing).frames[2].merges.length, 0, 'An unmeasured camera interval cannot supply a guessed alignment')
+})
+
+test('a donor projecting any candidate cell offscreen is rejected even when the remaining fraction is sufficient', () => {
+  const before = grid(15, 13).map(row => row.map(() => 1)); before[0][14] = 0
+  const input = fixture([before, largePartial(15, 13, 4), grid(15, 13)])
+  Object.assign(input.groups.frames[0].observations.find(group => group.id === 0)!, { dx: 48, dy: 0 })
+  assert.equal(check(input).frames[1].merges.length, 0)
+})
+
+test('temporal witnesses cannot search past the nearest three active host observations', () => {
+  const invalid = () => {
+    const raw = grid(15, 13)
+    for (const cell of partialCells()) raw[Math.floor(cell / 15)][cell % 15] = -1
+    return raw
+  }
+  const input = fixture([grid(15, 13), invalid(), invalid(), invalid(), largePartial(), grid(15, 13)])
+  assert.equal(check(input).frames[4].merges.length, 0)
+})
+
+test('raw temporal evidence is bounded to twelve pairs including its endpoints', () => {
+  for (const gap of [12, 13]) {
+    const input = fixture([grid(15, 13), ...Array.from({ length: gap - 1 }, () => grid(15, 13).map(row => row.map(() => 0))),
+      largePartial(), grid(15, 13)])
+    assert.equal(check(input).frames[gap].merges.length, gap === 12 ? 1 : 0)
+  }
+})
+
+test('one-sided evidence is not a birth exception for an older host or older child', () => {
+  const past = grid(15, 13)
+  for (const cell of partialCells()) past[Math.floor(cell / 15)][cell % 15] = -1
+  assert.equal(check(fixture([past, largePartial(), grid(15, 13), grid(15, 13)])).frames[1].merges.length, 0)
+  const olderChild = grid(15, 13).map(row => row.map(() => 0)); olderChild[2][2] = 2
+  const input = fixture([olderChild, largePartial(), grid(15, 13), grid(15, 13)])
+  assert.equal(check(input, { maxRun: 2 }).frames[1].merges.length, 0)
+})
+
+test('all new temporal merges reject dominant-compatible independent motion even with strong current contact', () => {
+  const input = fixture([grid(15, 13), largePartial(), grid(15, 13)])
+  for (const group of input.groups.frames[1].observations) { group.dx = 0; group.dy = group.id === 1 ? 1.4 : 0 }
+  assert.equal(check(input).frames[1].merges.length, 0)
+})
+
+test('new temporal candidates cannot block an already accepted static host assignment', () => {
+  const backdrop = () => grid(21, 15).map(row => row.map(id => id === 1 ? 3 : id))
+  const previous = paint(backdrop(), 1, 4, 4, 3, 3)
+  const current = paint(backdrop(), 1, 4, 4, 3, 3)
+  paint(current, 2, 5, 5); paint(current, 1, 12, 5, 3, 2); current[5][15] = 0
+  const result = check(fixture([previous, backdrop(), current, backdrop()]))
+  const merges = result.frames[2].merges
+  assert.equal(merges.length, 1); assert.equal(merges[0].reason, 'enclosed')
+  assert.equal(merges[0].fromGroupId, 2); assert.equal(merges[0].toGroupId, 1)
+  assert.equal(result.frames[2].trackLabels[5 * 21 + 12], 21)
 })
 
 test('partial fragments above maxCells are not hidden by the larger strict-enclosure cap', () => {

@@ -1089,9 +1089,13 @@ same evidence, so a blanket border-group merge or minimum lifetime is unsafe.
 
 - Build the ordinary coarse velocity groups with radius 0.75. The largest group
   needs at least twelve coherent interior witnesses to supply a reference motion.
-- Only other coarse groups with no coherent interior witness are eligible.
+- Check each eight-connected component of the other coarse velocity groups
+  independently. A coherent interior witness protects its connected component,
+  not a distant fragment that merely has similar velocity. Mixed cells can
+  connect this protection but cannot establish an interior witness themselves.
   Witness footprints must stay two cells inside both images. Every geometrically
-  interior cell is protected, even if its measurement is mixed.
+  interior cell is protected, even if its measurement is mixed. Disconnected
+  support is only eligibility for a pixel check, not proof of separate objects.
 - Compare a candidate and the reference on identical, genuinely observed BGR
   pixels, using bilinear sampling without reflected or extrapolated data. Test
   both the cell footprint and a centered context of radius 1.5 cell widths.
@@ -1113,13 +1117,24 @@ same evidence, so a blanket border-group merge or minimum lifetime is unsafe.
 Ties, conflicting evidence, large residuals and insufficient support retain the
 original vector. Corrections record the cell, original coarse motion ID, original
 and replacement displacement, both score pairs and observed sample counts.
-Interior-supported actors remain untouched, including single-pair drawing
+Interior-connected actors remain untouched, including single-pair drawing
 changes. No temporal persistence requirement or constant scene speed is added.
 
 The editor's **Verify border vectors** candidate option enables this stage;
 disable it to inspect the unrefined control. Arrows and grouping consume the same
 derived grid, while retained dense flow and correction records preserve the raw
 evidence. The strict regional estimator and original vector prefab are unchanged.
+
+This is explicitly an **upstream motion check**, not part of support filling.
+Disabling either fill option cannot change candidate/group values or their cache.
+The pre-fill grouping implementation is byte-identical to the current grouping
+implementation. The original filling change added only a downstream completion
+branch and switched the final display from raw groups/confidence to completed
+support/provenance. Native browser captures at source 40/46/52 (output
+101/117/131) reproduce the unwanted edge cells with filling disabled. Completion
+adds no cells to those fragments. They share a velocity ID with real actor cells
+elsewhere, which exposed the overly broad scope of the previous whole-mode
+interior safeguard.
 
 Run `node --import tsx tests/vector-edge-flashes.ts` for the original diagnosis,
 and `node --import tsx tests/vector-border-evidence.ts` for the observed-pixel

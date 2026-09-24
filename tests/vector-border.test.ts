@@ -44,6 +44,14 @@ function setMotion(grid: MotionGrid, column: number, row: number, motion: Motion
   return index
 }
 
+function movingPatch(a: AnalysisFrame, b: AnalysisFrame, motion: Motion, left: number, top: number, right: number, bottom: number) {
+  for (let y = top; y < bottom; y++) for (let x = left; x < right; x++) for (let c = 0; c < 3; c++) {
+    const value = (x * 37 + y * 19 + c * 71) % 256, tx = x + motion.dx, ty = y + motion.dy
+    a.data[(y * a.width + x) * 3 + c] = value
+    if (tx >= 0 && tx < b.width && ty >= 0 && ty < b.height) b.data[(ty * b.width + tx) * 3 + c] = value
+  }
+}
+
 function run(a: AnalysisFrame, b: AnalysisFrame, grid: MotionGrid) {
   const original = structuredClone({ a, b, grid }), result = refineVectorBorders(a, b, grid)
   assert.deepEqual({ a, b, grid }, original, 'Refinement must not mutate source pixels or measured input vectors')
@@ -101,11 +109,7 @@ test('missing candidates remain missing and weak corrected candidates retain the
 test('a genuine one-pair border object keeps its own translation without temporal evidence', () => {
   const { a, b, grid } = fixture(), motion = { dx: -4, dy: 0 }
   const index = setMotion(grid, 0, 4, motion)
-  for (let y = 24; y < 56; y++) for (let x = 0; x < 16; x++) for (let c = 0; c < 3; c++) {
-    const value = (x * 37 + y * 19 + c * 71) % 256
-    a.data[(y * a.width + x) * 3 + c] = value
-    if (x + motion.dx >= 0) b.data[(y * b.width + x + motion.dx) * 3 + c] = value
-  }
+  movingPatch(a, b, motion, 0, 24, 16, 56)
   const result = run(a, b, grid)
   assert.deepEqual(result.corrections, [])
   assert.equal(result.grid.cells[index].dx, -4)
@@ -131,13 +135,45 @@ test('the reference cannot win by moving the distinguishing entering-object pixe
   assert.equal(result.grid.cells[index].dx, -2)
 })
 
-test('an interior-supported mode protects its border cells even when background fits those cells better', () => {
+test('an interior-supported connected component protects its border cells even when background fits better', () => {
   for (const rows of [[4], [3, 4, 5]]) {
     const { a, b, grid } = fixture(), alternate = { dx: -4, dy: 0 }
-    setMotion(grid, 0, 4, alternate)
+    for (let column = 0; column <= 5; column++) setMotion(grid, column, 4, alternate)
     for (const row of rows) setMotion(grid, 5, row, alternate)
     assert.deepEqual(run(a, b, grid).corrections, [])
   }
+})
+
+test('one interior witness protects connected border evidence through mixed and diagonal cells', () => {
+  for (const path of [[[0, 4], [1, 4], [2, 4], [3, 4]], [[0, 1], [1, 2], [2, 3], [3, 4]]]) {
+    const { a, b, grid } = fixture()
+    for (const [step, [column, row]] of path.entries()) {
+      const index = setMotion(grid, column, row, { dx: -4, dy: 0 })
+      if (step > 0 && step < path.length - 1) Object.assign(grid.cells[index], { coherent: false, spread: 2.5 })
+    }
+    assert.deepEqual(run(a, b, grid).corrections, [])
+  }
+})
+
+test('a distant real actor with the same velocity does not protect an isolated false border patch', () => {
+  const { a, b, grid } = fixture(), alternate = { dx: -4, dy: 0 }
+  const border = setMotion(grid, 0, 4, alternate), actor = setMotion(grid, 7, 4, alternate)
+  movingPatch(a, b, alternate, 48, 24, 72, 56)
+  const result = run(a, b, grid)
+  assert.deepEqual(result.corrections.map(correction => correction.cell), [border])
+  assert.equal(result.grid.cells[border].dx, -2)
+  assert.deepEqual(result.grid.cells[actor], grid.cells[actor])
+})
+
+test('an isolated genuine border object is retained even with a same-speed interior actor elsewhere', () => {
+  const { a, b, grid } = fixture(), alternate = { dx: -4, dy: 0 }
+  const border = setMotion(grid, 0, 4, alternate), actor = setMotion(grid, 7, 4, alternate)
+  movingPatch(a, b, alternate, 0, 24, 16, 56)
+  movingPatch(a, b, alternate, 48, 24, 72, 56)
+  const result = run(a, b, grid)
+  assert.deepEqual(result.corrections, [])
+  assert.deepEqual(result.grid.cells[border], grid.cells[border])
+  assert.deepEqual(result.grid.cells[actor], grid.cells[actor])
 })
 
 test('isolated geometric interior cells are never changed, including weak cells', () => {

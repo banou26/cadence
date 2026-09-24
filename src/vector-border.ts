@@ -26,6 +26,24 @@ function interior(cell: MotionCell, width: number, height: number, margin: numbe
     && cell.y + cell.height + t * cell.dy! <= height - margin)
 }
 
+function components(cells: number[], grid: MotionGrid): number[][] {
+  const unseen = new Set(cells), result: number[][] = []
+  for (const seed of cells) {
+    if (!unseen.delete(seed)) continue
+    const component = [seed]
+    for (let cursor = 0; cursor < component.length; cursor++) {
+      const x = component[cursor] % grid.columns, y = Math.floor(component[cursor] / grid.columns)
+      for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) {
+        if (x + i < 0 || x + i >= grid.columns || y + j < 0 || y + j >= grid.rows) continue
+        const next = (y + j) * grid.columns + x + i
+        if (unseen.delete(next)) component.push(next)
+      }
+    }
+    result.push(component)
+  }
+  return result
+}
+
 function compare(a: AnalysisFrame, b: AnalysisFrame, bounds: Bounds, candidate: Motion, reference: Motion): VectorBorderScore {
   const { width, height } = a
   const visible = (x: number, y: number, motion: Motion) => x + motion.dx >= 0 && x + motion.dx <= width - 1
@@ -77,7 +95,7 @@ function preservesPartition(before: FrameVectorGroups, after: FrameVectorGroups,
 }
 
 /**
- * Check border-only velocity modes against a well-supported interior motion.
+ * Check border-only components against a well-supported interior motion.
  * Only genuinely observed pixels may overturn a candidate. Raw flow, the input
  * grid and coverage/confidence stay intact; explicit corrections describe the
  * derived grid. This is motion refinement, not a layer-ownership measurement.
@@ -100,9 +118,11 @@ export function refineVectorBorders(a: AnalysisFrame, b: AnalysisFrame, grid: Mo
     return { grid: output, corrections }
   }
   const reference = { dx: dominant.dx, dy: dominant.dy }
-  for (const group of groups.slice(1)) {
-    if (group.cells.some(index => interior(grid.cells[index], width, height, margin))) continue
-    for (const index of group.cells) {
+  for (const group of groups.slice(1)) for (const component of components(group.cells, grid)) {
+    // A distant actor can share an edge error's velocity without supporting that
+    // edge patch. Connectivity only determines eligibility; pixels decide the fit.
+    if (component.some(index => interior(grid.cells[index], width, height, margin))) continue
+    for (const index of component) {
       const cell = grid.cells[index]
       // An interior cell is never changed just because its small group is weak.
       if ([0, 1].every(t => cell.x + t * cell.dx! >= margin && cell.y + t * cell.dy! >= margin

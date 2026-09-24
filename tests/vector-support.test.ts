@@ -87,6 +87,59 @@ test('all four edges extend a broadly supported layer without changing measureme
   assert.equal(frame.counts.holes, 0)
 })
 
+test('one measured edge owner fills that entire edge, including sparse and weak support', () => {
+  for (const mixed of [[], [4]]) {
+    const input = groups(['....A....', ...Array(8).fill('.........')], mixed)
+    const frame = check(input, { edgeReach: 1 })
+    assert.deepEqual([...frame.labels.slice(0, 9)], Array(9).fill(0))
+    assert.equal(frame.counts.measured, 1); assert.equal(frame.counts.border, 8)
+    assert.equal(frame.counts.holes, 0); assert.equal(frame.counts.unknown, 72)
+    assert.equal(input.frames[0].confidence[4], mixed.length ? 1 : 2)
+    assert(frame.labels.slice(9).every(label => label === -1), 'New corner fills cannot qualify other empty edges')
+  }
+})
+
+test('a unanimous edge overrides weaker inward-ray proposals from a different interior layer', () => {
+  const input = groups(['.....A......', '.BBBBBBBBBB.', ...Array(6).fill('............')])
+  const frame = check(input, { fillHoles: false })
+  assert(frame.labels.slice(0, 12).every(label => label === 0))
+  assert(frame.labels.slice(13, 23).every(label => label === 1), 'The conflicting interior measurements remain intact')
+})
+
+test('mixed and completely unmeasured edges do not acquire a unanimous owner', () => {
+  const mixed = check(groups(['A...B', ...Array(4).fill('.....')]), { edgeReach: 1 })
+  assert.deepEqual([...mixed.labels.slice(1, 4)], [-1, -1, -1])
+  const empty = check(groups(['.....', '.....', '..A..', '.....', '.....']), { edgeReach: 1 })
+  assert.equal(empty.counts.border, 0); assert.equal(empty.counts.holes, 0)
+})
+
+test('opposing unanimous edges leave conflicting corners unknown without order-dependent hole closure', () => {
+  const input = groups(['..A..', '.....', 'B...C', '.....', '..D..'])
+  const frame = check(input, { edgeReach: 1 })
+  for (const corner of [0, 4, 20, 24]) {
+    assert.equal(frame.labels[corner], -1); assert.equal(frame.provenance[corner], 0)
+  }
+  assert.deepEqual([...frame.labels.slice(0, 5)], [-1, 0, 0, 0, -1])
+  assert.deepEqual([...frame.labels.slice(20, 25)], [-1, 3, 3, 3, -1])
+  assert.equal(frame.counts.border, 8); assert.equal(frame.counts.holes, 0)
+  assert.equal(frame.labels[12], -1, 'An eight-connected diagonal escape through a conflicting corner prevents hole filling')
+})
+
+test('hole filling runs after edge completion while preserving separate inference provenance', () => {
+  const input = groups(['..A..', '.....', 'A...A', '.....', '..A..'])
+  const completed = check(input, { edgeReach: 1 })
+  assert(completed.labels.every(label => label === 0))
+  assert.deepEqual(completed.counts, { measured: 4, border: 12, holes: 9, unknown: 0 })
+  for (const index of [6, 7, 8, 11, 12, 13, 16, 17, 18]) assert.equal(completed.provenance[index], 2)
+  const edgesOnly = check(input, { fillHoles: false, edgeReach: 1 })
+  assert.deepEqual(edgesOnly.counts, { measured: 4, border: 12, holes: 0, unknown: 9 })
+  for (const options of [{ fillEdges: false }, { edgeReach: 0 }]) {
+    const disabled = check(input, options)
+    assert.deepEqual(disabled.labels, input.frames[0].labels)
+    assert.equal(disabled.counts.border, 0); assert.equal(disabled.counts.holes, 0)
+  }
+})
+
 test('an entirely unknown frame and isolated sparse patches cannot claim the viewport', () => {
   for (const patch of ['.', 'A', 'AA', 'AAA']) {
     const rows = Array.from({ length: 20 }, (_, y) => y === 10 ? `.${patch}`.padEnd(20, '.') : '.'.repeat(20))
@@ -111,28 +164,32 @@ test('a rival at the clearance boundary prevents edge filling nearby', () => {
   assert.equal(frame.labels[0], 0, 'Farther uncontested rays can still expand')
 })
 
-test('edge qualification accepts 90 percent ownership but refuses broader competition', () => {
+test('bounded fallback accepts 90 percent ownership but refuses broader competition', () => {
   const make = (rivalRows: number) => groups(Array.from({ length: 10 }, (_, y) => `..${(y >= 10 - rivalRows ? 'B' : 'A').repeat(6)}`))
   assert.equal(check(make(1)).labels[0], 0)
   const refused = check(make(2))
-  assert.equal(refused.counts.border, 0, 'Over ten percent rival votes disables the whole edge')
+  assert.equal(refused.labels[4 * 8], -1, 'Over ten percent rival votes disables the left-edge fallback')
+  assert.equal(refused.counts.border, 4, 'Independent unanimous top and bottom edges still complete')
 })
 
-test('at least half of edge lines need a measured anchor and three need coherent winning anchors', () => {
-  const make = (lines: number) => groups(Array.from({ length: 8 }, (_, y) => y < lines ? '..AAAAAA' : '........'))
-  assert.equal(check(make(3), { edgeReach: 2 }).counts.border, 0)
-  assert.equal(check(make(4), { edgeReach: 2 }).labels[0], 0)
-  const weak = groups(Array(8).fill('..AAAAAA'), Array.from({ length: 64 }, (_, index) => index).filter(index => index % 8 >= 2))
+test('bounded fallback needs anchors on half the edge lines and three coherent winning anchors', () => {
+  const make = (lines: number) => groups(Array.from({ length: 8 }, (_, y) => y > 0 && y <= lines ? '..AAAAAA..' : '..........'))
+  assert.equal(check(make(3), { edgeReach: 2 }).labels[10], -1)
+  assert.equal(check(make(4), { edgeReach: 2 }).labels[10], 0)
+  const weak = make(6)
+  for (const index of weak.frames[0].observations[0].cells) weak.frames[0].confidence[index] = 1
   assert.equal(check(weak).counts.border, 0)
-  weak.frames[0].confidence[2] = 2; weak.frames[0].confidence[10] = 2
+  weak.frames[0].confidence[12] = 2; weak.frames[0].confidence[22] = 2
   assert.equal(check(weak).counts.border, 0)
-  weak.frames[0].confidence[18] = 2
+  weak.frames[0].confidence[32] = 2
   assert(check(weak).counts.border > 0)
 })
 
-test('edge reach is bounded and does not recursively propagate through a deeper void', () => {
+test('edge reach bounds the inward fallback, not the length of a unanimous edge', () => {
   const input = groups(Array(8).fill('.....AAAAA'))
-  assert.equal(check(input, { edgeReach: 4 }).counts.border, 0)
+  const bounded = check(input, { edgeReach: 4 })
+  assert.equal(bounded.counts.border, 10, 'The unanimous top and bottom edges complete their full length')
+  assert.equal(bounded.labels[10], -1, 'The unsupported left side is deeper than the fallback reach')
   assert.equal(check(input, { edgeReach: 5 }).counts.border, 40)
   assert.equal(check(input, { edgeReach: 0 }).counts.border, 0)
 })

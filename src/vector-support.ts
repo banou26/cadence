@@ -39,39 +39,38 @@ function distances(raw: Int32Array, columns: number, rows: number, isSeed: (labe
   return result
 }
 
+function unknownComponents(labels: Int32Array, columns: number, rows: number) {
+  const visited = new Uint8Array(labels.length)
+  const result: { cells: number[]; boundary: Set<number>; edges: number }[] = []
+  for (let seed = 0; seed < labels.length; seed++) {
+    if (labels[seed] >= 0 || visited[seed]) continue
+    const cells = [seed], boundary = new Set<number>()
+    let edges = 0
+    visited[seed] = 1
+    for (let cursor = 0; cursor < cells.length; cursor++) {
+      const index = cells[cursor], x = index % columns, y = Math.floor(index / columns)
+      if (x === 0) edges |= 1
+      if (x === columns - 1) edges |= 2
+      if (y === 0) edges |= 4
+      if (y === rows - 1) edges |= 8
+      neighbors(index, columns, rows, next => {
+        if (labels[next] >= 0) boundary.add(labels[next])
+        else if (!visited[next]) { visited[next] = 1; cells.push(next) }
+      })
+    }
+    result.push({ cells, boundary, edges })
+  }
+  return result
+}
+
 function completeFrame(frame: FrameVectorGroups['frames'][number], columns: number, rows: number,
   options: Required<FrameVectorSupportOptions>): FrameVectorSupport['frames'][number] {
   const raw = frame.labels, labels = raw.slice(), provenance = Uint8Array.from(raw, label => label >= 0 ? 1 : 0)
   const observations = frame.observations.map(group => ({ id: group.id, holeCells: [] as number[], borderCells: [] as number[] }))
   const byId = new Map(observations.map(group => [group.id, group]))
   const counts = { measured: raw.filter(label => label >= 0).length, holes: 0, border: 0, unknown: 0 }
-  const visited = new Uint8Array(raw.length)
-  const edgePockets: { cells: number[]; owner: number; edges: number }[] = []
-  if (options.fillHoles || options.fillEdges) for (let seed = 0; seed < raw.length; seed++) {
-    if (raw[seed] >= 0 || visited[seed]) continue
-    const component = [seed], boundary = new Set<number>()
-    let edges = 0
-    visited[seed] = 1
-    for (let cursor = 0; cursor < component.length; cursor++) {
-      const index = component[cursor], x = index % columns, y = Math.floor(index / columns)
-      if (x === 0) edges |= 1
-      if (x === columns - 1) edges |= 2
-      if (y === 0) edges |= 4
-      if (y === rows - 1) edges |= 8
-      neighbors(index, columns, rows, next => {
-        if (raw[next] >= 0) boundary.add(raw[next])
-        else if (!visited[next]) { visited[next] = 1; component.push(next) }
-      })
-    }
-    if (boundary.size !== 1) continue
-    const owner = boundary.values().next().value!
-    if (edges) { edgePockets.push({ cells: component, owner, edges }); continue }
-    if (!options.fillHoles) continue
-    for (const index of component) { labels[index] = owner; provenance[index] = 2; byId.get(owner)!.holeCells.push(index) }
-    counts.holes += component.length
-  }
-
   if (options.fillEdges && options.edgeReach > 0) {
+    const edgeProposals = new Int32Array(raw.length).fill(-1)
     const proposals = new Int32Array(raw.length).fill(-1), margins = new Map<number, { own: Float64Array; other: Float64Array }>()
     const qualified = new Map<number, number>()
     for (let edge = 0; edge < 4; edge++) {
@@ -79,6 +78,19 @@ function completeFrame(frame: FrameVectorGroups['frames'][number], columns: numb
       const at = (line: number, step: number) => edge === 0 ? line * columns + step
         : edge === 1 ? line * columns + columns - step - 1 : edge === 2 ? step * columns + line
           : (rows - step - 1) * columns + line
+      // Only original cells touching this edge can identify its sole owner.
+      // New corner fills must not establish ownership of an adjacent empty edge.
+      const touching = new Set<number>()
+      for (let line = 0; line < lineCount; line++) if (raw[at(line, 0)] >= 0) touching.add(raw[at(line, 0)])
+      if (touching.size === 1) {
+        const owner = touching.values().next().value!
+        for (let line = 0; line < lineCount; line++) {
+          const index = at(line, 0)
+          if (raw[index] >= 0) continue
+          if (edgeProposals[index] === -1) edgeProposals[index] = owner
+          else if (edgeProposals[index] !== owner) edgeProposals[index] = -2
+        }
+      }
       const rays: { line: number; step: number; owner: number }[] = [], votes = new Map<number, number>(), coherent = new Map<number, number>()
       for (let line = 0; line < lineCount; line++) for (let step = 0; step <= Math.min(options.edgeReach, depth - 1); step++) {
         const index = at(line, step), owner = raw[index]
@@ -111,7 +123,9 @@ function completeFrame(frame: FrameVectorGroups['frames'][number], columns: numb
     // Winding edge pockets can lack a straight ray. Their entire ORIGINAL
     // boundary must agree, every cell must fit the reach, and an edge must have
     // qualified independently. This is not closing over previously inferred cells.
-    for (const pocket of edgePockets) {
+    for (const { cells, boundary, edges } of unknownComponents(raw, columns, rows)) {
+      if (!edges || boundary.size !== 1) continue
+      const pocket = { cells, edges, owner: boundary.values().next().value! }
       if (!((qualified.get(pocket.owner) ?? 0) & pocket.edges)) continue
       const { own, other } = margins.get(pocket.owner)!
       if (pocket.cells.some(index => own[index] > options.edgeReach || other[index] <= own[index] + 1)) continue
@@ -120,10 +134,20 @@ function completeFrame(frame: FrameVectorGroups['frames'][number], columns: numb
         else if (proposals[index] !== pocket.owner) proposals[index] = -2
       }
     }
-    // Resolve all edge proposals together. Fills never vote or seed another pass.
-    for (const [index, owner] of proposals.entries()) if (owner >= 0 && raw[index] < 0) {
-      labels[index] = owner; provenance[index] = 3; byId.get(owner)!.borderCells.push(index); counts.border++
+    // Explicit edge ownership outranks bounded inward fallback. Conflicting
+    // corners remain unknown; neither kind of fill supplies new edge votes.
+    for (let index = 0; index < raw.length; index++) {
+      const owner = edgeProposals[index] !== -1 ? edgeProposals[index] : proposals[index]
+      if (owner >= 0 && raw[index] < 0) {
+        labels[index] = owner; provenance[index] = 3; byId.get(owner)!.borderCells.push(index); counts.border++
+      }
     }
+  }
+  if (options.fillHoles) for (const { cells, boundary, edges } of unknownComponents(labels, columns, rows)) {
+    if (edges || boundary.size !== 1) continue
+    const owner = boundary.values().next().value!
+    for (const index of cells) { labels[index] = owner; provenance[index] = 2; byId.get(owner)!.holeCells.push(index) }
+    counts.holes += cells.length
   }
   for (const group of observations) group.holeCells.sort((a, b) => a - b)
   counts.unknown = raw.length - counts.measured - counts.holes - counts.border

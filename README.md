@@ -1288,30 +1288,41 @@ split. It adds a separate completed support map without changing any measured
 labels, confidence, motion representatives, IDs or source pixels. It is geometric
 inference, not proof of foreground/background ownership or recovered artwork.
 
-- **Fill enclosed holes** (`fillHoles: true`): find eight-connected unknown
-  components on the frozen raw map. A component fills only if it touches no frame
-  edge and its entire eight-neighbor boundary belongs to exactly one layer.
-  A diagonal escape or competing layer prevents filling. Fully enclosed holes
-  have no arbitrary area limit.
-- **Extend to edges** (`fillEdges: true`): each frame edge casts perpendicular
-  rays to the first measured cell, at most **Edge reach (cells)** inward
-  (`edgeReach: 8`, integer 0-32; zero disables edge filling). At least half the
-  edge's rays must find an anchor, at least 90% must agree on one layer, and at
-  least three winning anchors must be coherent. This prevents isolated sparse
-  patches from claiming the viewport.
-- Only unknown prefixes of winning rays may fill. The nearest competing raw
+- **Extend to edges** (`fillEdges: true`) runs first. If the original measured
+  cells touching an actual frame edge have exactly one group ID, all missing
+  cells on that edge inherit it. One measured anchor is enough; mixed confidence
+  does not revoke a measured ID. There is no along-edge distance limit. An empty
+  or multi-group edge cannot qualify for this whole-edge closure.
+- The four edges read the same original map. Newly filled corners cannot qualify
+  another edge. Different owners proposing the same corner leave it unknown.
+  Explicit edge ownership takes precedence over the bounded fallback below;
+  a fallback cannot resolve a conflicting corner. No measured cell is replaced.
+- The existing bounded fallback is retained: cast perpendicular rays to the
+  first measured cell, at most **Edge reach (cells)** inward (`edgeReach: 8`,
+  integer 0-32; zero disables all edge filling). At least half the edge's rays
+  must find an anchor, at least 90% must agree on one layer, and at least three
+  winning anchors must be coherent. Positive reach bounds this fallback, not
+  the extent of whole-edge closure.
+- Only unknown prefixes of winning fallback rays may fill. The nearest competing raw
   label must be more than one cell farther away than the owner's raw support,
   using eight-neighbor distance. Measured cells cannot be crossed or relabeled.
-  All four edges propose against the same frozen map; conflicts remain unknown.
+  All fallback proposals use the same frozen raw map; conflicts remain unknown.
 - Winding border-connected pockets can lack a straight ray. They may fill as a
   whole when the entire **original** boundary has one owner, they touch an edge
   qualified for that owner, and every cell passes the original-support reach and
   competitor-clearance checks. This does not close over earlier inferred cells.
+- **Fill enclosed holes** (`fillHoles: true`) runs after edge completion. Find
+  eight-connected unknown components on that completed map. A component fills
+  only if it touches no frame edge and its entire eight-neighbor boundary belongs
+  to exactly one layer. A diagonal escape or competing layer prevents filling.
+  The newly closed edges can therefore enclose previously open holes. Fully
+  enclosed holes have no arbitrary area limit.
 
-The edge majority rule is deliberately conservative: more than 10% competing
-anchor votes disable that whole edge, even far from the competitor. Deep voids,
-unanchored rays and mixed-boundary interior holes may remain. No temporal filling
-or iterative propagation is used, and inferred holes never become edge anchors.
+Whole-edge closure is intentionally stronger than the old ray-majority rule.
+Sparse same-owner anchors on all four sides can enclose and fill a large interior;
+this is explicitly inferred support, never new motion evidence. Mixed-boundary
+holes remain unknown. No temporal filling or iterative edge propagation is used,
+and inferred holes never become edge anchors.
 
 The result exposes `labels`, per-cell `provenance` (0 unknown, 1 measured,
 2 enclosed inference, 3 edge inference), per-layer `holeCells`/`borderCells` and
@@ -1328,11 +1339,12 @@ saved graphs are preserved rather than silently rewired.
 `node --import tsx tests/vector-support-scenes.ts` reuses
 `diagnostics/vector-support-scenes.json` for frozen-input checks across six
 scenes and twenty saved market grids at 320/640 analysis widths. It independently
-checks original component topology and explicit measured-cell distances, rather
+checks frozen edge ownership, post-edge component topology and measured-cell distances, rather
 than trusting the completion output's counters. All raw labels, confidence,
 velocities and observed pixels must remain exact; every addition must have an
 existing ID and an independently justified provenance. Disabled completion must
-be an exact no-op, and hole/edge settings must not feed evidence into each other.
+be an exact no-op. Holes may use completed edge boundaries, but changing hole
+settings cannot alter edge proposals, measurements or grouping.
 
 The final 2026-09-24 run checked 584 pairs in 83.9 seconds: **390,427 measured
 cells unchanged**, 5,926 enclosed-hole additions, 63,386 edge additions and

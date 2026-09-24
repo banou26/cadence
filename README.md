@@ -1125,6 +1125,28 @@ Run `node --import tsx tests/vector-edge-flashes.ts` for the original diagnosis,
 and `node --import tsx tests/vector-border-evidence.ts` for the observed-pixel
 comparison. Both reuse files inside `diagnostics/`; neither publishes a movie.
 
+`node --import tsx tests/vector-border-scenes.ts` independently verifies the
+guarded refinement across all six source shots. The final 2026-09-24 audit covered
+584 pairs: all **390,427 candidates** retained, **54 corrections**, and **zero
+unintended partition changes** in both coarse and default refined grouping.
+Corrections by shot: street-busy 19, market-pan 8, cart-parallax 5, long-pan 7,
+s1-day-pan 15, s1-day-busy 0. Counts describe motion proposals, not
+pixel-accurate silhouettes. Current reports are `diagnostics/vector-border-scenes.json`
+and `diagnostics/vector-border-evidence.json`, including source/code hashes.
+
+The partition guard is necessary, not just a defensive assertion. The first
+candidate produced 99 photometrically supported corrections, but could regroup
+untouched weak remnants and, on street-busy pair 33, split twenty untouched cells
+out of the dominant group. The final guard rejects 45 of those corrections as
+whole-pair batches. Preserving raw vector values alone did not prevent this harm.
+
+On the exact uploaded market MP4, all six diagnosed left-edge cells on source
+16/17/19 now join the pan. The entering right-side character cells are unchanged;
+held/moving hooded-character controls and the approved proximity separation also
+remain intact. Native market data additionally corrects source 47. Output frame
+181 maps to source 72 and has a single completed group with no unknown cells in
+the checked browser render; its reported extra layer was not reproduced.
+
 ### Motion And Proximity
 
 **Separate subtle motion** is enabled by default (`splitSubtleMotion: true`).
@@ -1351,23 +1373,33 @@ completion ports and desktop/mobile layouts pass the browser check.
 Current sheets use `diagnostics/vector-market-support-{000,020,094,103}.png`,
 and `diagnostics/vector-market-support-browser.json` holds the decoded evidence.
 
+The border verification on/off browser checks cover source 16/17/19/72/100/106.
+They decode the actual PNG cell colors, check every unchanged-cell partition
+bijectively, and preserve source/confidence pixels plus candidate coverage.
+Source 16/19 retain all 37/61 entering-character control cells respectively while
+the six false left-edge cells join the pan. Stable sheets are
+`diagnostics/vector-market-border-{016,017,019,072,100,106}-{off,on}.png` and the
+report is `diagnostics/vector-market-border-browser.json`. The rendered completed
+panels at output 42/43/48/181 are in `diagnostics/vector-edge-flashes-after.png`;
+`diagnostics/vector-market-output-181.png` is the independent full-frame check.
+
 The corrected browser run produced 293 frames. At source frames 0, 20, 84 and
 114 it retained respectively 692/692, 733/733, 709/709 and 739/739 candidates.
 Each of those pairs has one group, with horizontal velocity -3.476, -4.209,
 -1.264 and 0.000 analysis pixels/pair: grouping does not lock the pan to its
-initial speed. Scene analysis took 5.18 seconds and four-worker video rendering
-10.57 seconds in the final support-completion run. Decoded-video SHA-256:
-`135f15ac3416756e825d90f856ee7745e3eedecbf2048baca0b968217894fe1a`.
+initial speed. Scene analysis took 5.19 seconds and four-worker video rendering
+10.36 seconds in the final guarded-border run. Decoded-video SHA-256:
+`97121089fc46ad305227b32eacd3131f39905006d9781129f23e805e3c0fa41e`.
 Timing is a single local run, not a scaling comparison. The current browser
 report and fullscreen screenshots use the same `diagnostics/vector-market-*`
 filenames; `vector-market-video-sheet.png` contains the encoded completed panels
 at output frames 0, 51, 236 and 258 (source pairs 0, 20, 94 and 103).
 
-Verification: 320 Cadence tests and 198 editor tests pass, both TypeScript checks
+Verification: 334 Cadence tests and 201 editor tests pass, both TypeScript checks
 pass, and editor lint/build plus the dedicated direct-motion browser test pass.
 The broader editor `scripts/smoke.mjs` run is not green: two attempts time out
 at `output-player-smoke.mjs:75` while dragging the rendered output timeline
-backward during the preceding run. It was not rerun for support completion;
+backward during the preceding run. It was not rerun for border verification;
 the player path is unchanged and that failure remains unresolved, rather than
 being treated as a passing full-editor check.
 

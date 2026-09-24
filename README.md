@@ -1265,8 +1265,8 @@ to preserve their original control comparisons.
 
 Velocity is recomputed independently at every pair. Easing, acceleration, stops
 and direction reversals therefore do not require one constant scene velocity.
-**IDs/colors are frame-local, not tracked artwork identities.** Temporal identity
-is a later problem and must not erase support from this first pass. Co-moving
+**Raw IDs/colors are frame-local, not tracked artwork identities.** The separate
+identity pass below maps their colors across time without erasing support. Co-moving
 nearby objects can share a group, mixed cells can have misleading medians, and rotation
 or scaling is not described by one translation. This is not pixel segmentation
 or recovered layer artwork, and does not fill cells without a measured vector.
@@ -1280,6 +1280,37 @@ ports on the raw inspectors. The default final output now combines source/arrows
 with completed support/provenance in one two-by-two layout. The last source
 frame has no outgoing pair. The node cache version and saved graph migration
 remove the previous experimental history controls and cached historical groups.
+
+### Temporal display identities
+
+`trackFrameVectorIdentities(groups, options)` associates the existing frame-local
+groups across one scene. Its output is a separate `groupId -> trackId` map for
+each pair, plus track summaries and dormant track IDs. It never changes raw
+labels, vectors, confidence, completed support, or source pixels. Tracking uses
+measured footprints, not completed areas, so hole-filling options cannot change
+identity association.
+
+- Group 0 keeps track 0. This preserves the approved dominant-motion background
+  color; it is an explicit anchor assumption, not semantic background detection.
+- Other groups match nearby previous footprints with a deterministic one-to-one
+  maximum-weight assignment. Newly seen groups receive scene-local IDs in
+  left-to-right order, not per-frame motion/size order.
+- Each footprint is transported by the intervening dominant group's measured
+  pan at every pair. Acceleration and reversals are allowed. Redraw flow is not
+  extrapolated through a hold, and constant velocity is not an identity gate.
+- `maxGap` defaults to 24 absent pairs (integer 0-120). An observation at pair 0
+  can match again at pair 25. `matchRadius` defaults to 3 cells (range 0-16),
+  setting the soft spatial matching neighborhood, not expanding any mask.
+- On a held pair with only group 0, remembered foreground tracks stay dormant.
+  Their colors return when separate measured regions reappear. This does not
+  recover a separate foreground mask on held frames, split a merged observation,
+  merge fragmented observations, or guarantee identity through an ambiguous
+  crossing or complete occlusion. Such changes require separate evidence.
+
+The editor's direct-motion prefab retains its raw inspectors and adds identity
+tracking plus a tracked-support inspector for the final completed-color output.
+The tracked inspector's stable-color switch permits the original frame-local
+view of exactly the same support. Provenance and source panels do not change.
 
 ### Spatial support completion
 

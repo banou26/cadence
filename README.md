@@ -1428,13 +1428,15 @@ Verification (2026-09-25 local):
   of the six-scene suite. It reuses `diagnostics/vector-fragment-scenes.json`
   and `diagnostics/vector-fragment-review.png`. Source, original/refined group,
   completed-support and identity hashes remain unchanged. The guarded pass
-  makes 112 merges covering 309 originally measured cells: street-busy 55,
-  market-pan 170, cart-parallax 19, long-pan 45, s1-day-pan 12, s1-day-busy 8.
+  makes 111 merges covering 305 originally measured cells: street-busy 55,
+  market-pan 170, cart-parallax 15, long-pan 45, s1-day-pan 12, s1-day-busy 8.
   No inferred attachments change on this footage; unit tests cover that branch.
-  Comparing every assignment with the preceding 297-cell result finds 12 added
+  Comparing every assignment with the preceding 297-cell result finds eight added
   cells, zero removed and zero retargeted: market 82's four head cells, street
-  87 cells 877/878, cart 27 cells 743/744/783/784, cart 69 cell 573 and cart 78
-  cell 194. This is checked for this run, not a general additivity guarantee.
+  87 cells 877/878, cart 69 cell 573 and cart 78 cell 194. Canonical source/target
+  group and track assignment hashes protect all 297 previous transfers. Cart 27
+  cells 743/744/783/784 remain separate after the rejected unknown-neighbor trial.
+  This is checked for this run, not a general additivity guarantee.
 - Market pairs 76/79/82/85 merge 12/10/12/16 embedded cells into the left group;
   pair 82 also merges the four head cells above, and pair 115 merges the lone
   character's cell 589 into its enclosing host. The larger head patch at pair
@@ -1451,11 +1453,11 @@ Verification (2026-09-25 local):
   memberships protected. The report preserves the rejected trial hash, counts
   and per-cell photometric evidence instead of treating raw group-zero
   preservation as proof of semantic background ownership.
-- All 408 Cadence tests and typecheck pass, including enclosure, duration,
+- All 410 Cadence tests and typecheck pass, including enclosure, duration,
   competing-owner, attachment, edge-entry and contested-parallax controls.
   Six-scene invariants and selected visual controls do not establish universal
   semantic ownership or pixel-perfect silhouettes.
-- Editor validation passes 221 tests, typecheck, lint, build and the full
+- Editor validation passes 222 tests, typecheck, lint, build and the full
   dedicated desktop/mobile browser smoke. Source pairs 82/85/115 merge 15/16/1 cells;
   pair 82 includes the four exact head cells plus eleven left-group cells in
   the separately encoded browser clip. The head adopts its purple host, with

@@ -192,26 +192,33 @@ Results reuse `test/out/layers-market-pan/diagnostics/`:
    layer's content (B at x equals A at x minus that layer's step), or within 2 px of that
    layer, is occlusion, not a redraw. Changed pixels carry an ink sign: the darker side,
    if it is also 2 codes below its 7x7 mean, owns a line.
-4. `pairEvidence`: both directions merged into sparse world-atlas indices, grown by one
-   pixel to absorb the half-pixel quantization of each frame's placement; a pixel's own
-   measured ink always wins over ink lent by a neighbor.
-5. `drawingSilhouette`: a pixel is ink of the drawing held at frame t when ink arrived at
+4. `pairEvidence`: both directions merged into sparse world-atlas indices, the change bit
+   grown by one pixel to absorb the half-pixel quantization of each frame's placement, with
+   the luma just before and after each change.
+5. `annotateScenery`: the median luma over the whole shot of every world pixel that ever
+   changed, and per change event whether its value before or after equals that scenery
+   (within 10 codes, from 8 or more samples). The change test also marks an inked change
+   as boiled when its structured 5x5 luma patch reappears within 2 px in the other frame
+   (flat patches never count).
+6. `drawingSilhouette`: a pixel is ink of the drawing held at frame t when ink arrived at
    its last change before t, or leaves at its next change after it. Vacated or
-   about-to-be-covered background carries the opposite sign and stays out. Ink is closed
-   (radius 6), enclosed holes filled, components under 800 pixels dropped, and pixels
-   another rigid layer owns cleared.
-6. `buildLayerPlate`: two-pass trimmed mean of every observation outside the silhouettes
+   about-to-be-covered background carries the opposite sign and stays out. Arriving ink
+   whose value is the scenery and did not boil is scenery revealed from under a drawing
+   and is dropped. Surviving ink then spreads one pixel (the placement quantization). It
+   is closed (radius 6), enclosed holes filled, components under 800 pixels dropped, and
+   pixels another rigid layer owns cleared.
+7. `buildLayerPlate`: two-pass trimmed mean of every observation outside the silhouettes
    and other rigid layers, grown by 3 pixels, sampled once at each frame's sub-pixel
    position.
-7. `refineSilhouettes`: carve, from the outside in, silhouette pixels within 8 px of the
+8. `refineSilhouettes`: carve, from the outside in, silhouette pixels within 8 px of the
    edge that match the plate (seen 3 times) or, where it has nothing, the median of all
    observations of edge-band pixels (`bandMedianPlate`, seen 10 times). Line art in the
    frame stops a median carve, so a drawing that stood still is not eaten. The plate is
    then rebuilt.
-8. `matteLayer`: near the edge, `frame = alpha * color + (1 - alpha) * plate` is solved
+9. `matteLayer`: near the edge, `frame = alpha * color + (1 - alpha) * plate` is solved
    along the color line to the nearest interior pixel, and the color unmixed. Where the
    plate is unknown the pixel stays opaque source.
-9. `layerFrames`: silhouette components linked through time by world overlap into
+10. `layerFrames`: silhouette components linked through time by world overlap into
    layers, split into held drawings at every pair whose changes inside the layer reach
    60 pixels, 6% of its area, and 5 times the change density outside every layer.
 
@@ -253,9 +260,32 @@ Redraw strengths (changed fraction of a layer's area) are 29% to 93% on redraws 
 most 2% on holds, except 5.0% while the group enters the frame edge; the weakest real
 redraw is 7.7%, hence 6%.
 
+### Revealed scenery, measured on market-pan (2026-09-25)
+
+The small wagon's wheel entered the group's layer from frame 20 on. Per-pixel histories
+(`tests/pixel-history.ts` on a dump) showed why: as the red-coat man walked away, the dark
+spokes he uncovered read as arriving ink, and ink lent to grown neighbors (which carried
+no values) could never be checked. What was tried:
+
+| rule | missed | wheel at 70 | notes |
+| --- | ---: | --- | --- |
+| none (lent ink) | 217k | in | |
+| value recurs outside the hold, 10 codes | 2,366k | gone | eats the walking man too |
+| value recurs, 2 or 4 codes | 255k, 385k | in | thin lines vary with phase |
+| bracket must match the local majority | 336k | in | the wheel's bracket is locally dominant |
+| ink components under 12 px dropped | 346k | mostly gone | perforates the red coat |
+| scenery median, both directions | 411k | gone | the static woman loses her outline |
+| scenery median, arriving ink only (default) | 263k | gone | the wagon cover's top line stays at 40 |
+| plus recurring scenery on leaving ink | 316k | gone | cover line gone, the woman splits into 3 layers |
+
+A drawing passing over a pixel is a minority of its history, so the median is the
+scenery there, while a drawing that stands still boils in place. The failure left is
+scenery about to be covered by a drawing that stood still from the first frame: both are
+their pixel's median and neither boils, so leaving ink stays unresolved by default.
+
 ### Current market-pan result
 
-Two layers, every drawing on the animator's threes. The walking group: 34 drawings, 5 to
+Two layers, every drawing on the animator's threes (unchanged by the scenery test). The walking group: 34 drawings, 5 to
 13 while it enters from the frame edge, then every three frames through 107 to 109, then
 a final hold to 116. The hooded figure on the wagon: 14 drawings, a hold over 48 to 79,
 then threes. No splinter layers remain after the carve. The plate is observed over 96.8%
@@ -265,12 +295,12 @@ about 4.3 minutes (camera 36 s, changes 81 s, carve and replate 82 s).
 
 ### Known defects
 
-- **Background line art next to a light drawing reads as ink.** The wagon doorway's
-  vertical lines beside the light hood, about to be covered at the next redraw, carry the
-  same signature as a boiling line (ink arrives at the last change, leaves at the next),
-  so a band of wagon interior stays in the hood's silhouette and the plate never observes
-  it. The likely discriminator is persistence: scenery reappears unchanged when the cover
-  lifts, a drawing's line does not.
+- **Scenery about to be covered by a drawing still reads as ink** (the wagon cover's top
+  line at frame 40, part of the doorway beside the hood). Revealed scenery is handled;
+  see the table above for why the covered case is not.
+- Parts of the woman at the left never change during the shot, so no redraw evidence
+  exists for them; they behave as scenery, and her silhouette depends on closure from
+  her animated parts.
 - The same failure on street-busy, where the fast fireball sweeps over the mountain
   ridges, still fills most of the frame with silhouette (1.1M to 1.6M pixels). Hold pairs
   there are now clean (677 changed pixels at pair 41), and the trees are their own rigid

@@ -1120,6 +1120,13 @@ Timing is a single local run, not a scaling comparison. The current browser
 report and fullscreen screenshots use the same `diagnostics/vector-market-*`
 filenames; the review sheet samples the beginning, middle and end of the movie.
 
+Verification: 270 Cadence tests and 188 editor tests pass, both TypeScript checks
+pass, and editor lint/build plus the dedicated direct-motion browser test pass.
+The broader editor `scripts/smoke.mjs` run is not green: two attempts time out
+at `output-player-smoke.mjs:75` while dragging the rendered output timeline
+backward. That player path was not modified by this change; its failure is
+recorded separately rather than treated as a passing full-editor check.
+
 ## Archived vector-history experiment
 
 The earlier **Direct motion layers** history filter below was rejected: it

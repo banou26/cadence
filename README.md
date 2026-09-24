@@ -1115,12 +1115,18 @@ same evidence, so a blanket border-group merge or minimum lifetime is unsafe.
   stay inside both images; the reference cannot discard candidate-visible
   descriptor centers either. Filtering is separable Float32 with no padded taps
   or eight-bit rounding. It affects only analysis, never source/output artwork.
-- Recheck the entire unchanged-cell partition after applying the proposed batch,
-  both with coarse grouping and the approved default subtle/proximity grouping.
-  ID renumbering is harmless, but any other merge, split or lost background
-  membership rejects **all** corrections for that pair. Each accepted correction
-  must join the dominant group. Changing a vector can otherwise perturb greedy
-  clustering even when every other input vector stays identical.
+- Retain the original grid as explicit `refinement.originalCells` provenance,
+  with the corrected indices. Group the original measurements, then transfer
+  **only** verified cells into that grouping's dominant group. Keep all unrelated
+  IDs, motion models and confidence unchanged. Empty groups may disappear but
+  surviving IDs are not renumbered. A small vector replacement must not change
+  global clustering seeds and split an unrelated actor or background cell.
+- Recheck exact unchanged-cell IDs for both coarse and default subtle/proximity
+  grouping. Each accepted correction must join group zero. A batch that cannot
+  satisfy this rejects all its corrections. Custom tighter grouping radii retain
+  an out-of-radius corrected candidate as a new singleton instead of violating
+  their radius or moving unrelated candidates. Malformed provenance and repeated
+  refinement are rejected; original grids use the unchanged grouping algorithm.
 
 Ties, conflicting evidence, large residuals and insufficient support retain the
 original vector. Corrections record the cell, original coarse motion ID, original
@@ -1138,14 +1144,23 @@ evidence. The strict regional estimator and original vector prefab are unchanged
 
 This is explicitly an **upstream motion check**, not part of support filling.
 Disabling either fill option cannot change candidate/group values or their cache.
-The pre-fill grouping implementation is byte-identical to the current grouping
-implementation. The original filling change added only a downstream completion
+The pre-fill grouping implementation was byte-identical through the original
+filling change. That change added only a downstream completion
 branch and switched the final display from raw groups/confidence to completed
 support/provenance. Native browser captures at source 40/46/52 (output
 101/117/131) reproduce the unwanted edge cells with filling disabled. Completion
 adds no cells to those fragments. They share a velocity ID with real actor cells
 elsewhere, which exposed the overly broad scope of the previous whole-mode
 interior safeguard.
+
+The exact browser source-52 input exposed another failure in the attempted
+repair: correcting cell 760 and then globally reclustering also reassigned
+untouched cells 480 (background) and 582 (actor). The partition guard correctly
+refused that batch. Explicit original-grid provenance now avoids reclustering:
+760 joins the original background, 480 stays group 0, and 582 stays group 2.
+This decoder-specific case was not reproduced by the independent FFmpeg decode;
+the editor's exact 320x180 BGR buffers are retained as
+`diagnostics/vector-edge-browser-{052,053}.bgr` with hashes in the adjacent JSON.
 
 Source 46's two clipped pot-outline cells expose a separate resampling issue:
 even a local subpixel search cannot reduce raw reference MAE below 4 codes.
@@ -1168,11 +1183,12 @@ s1-day-pan 15, s1-day-busy 0. Counts describe motion proposals, not
 pixel-accurate silhouettes. Current reports are `diagnostics/vector-border-scenes.json`
 and `diagnostics/vector-border-evidence.json`, including source/code hashes.
 
-The partition guard is necessary, not just a defensive assertion. The first
+The partition guard was necessary, not just a defensive assertion. The first
 candidate produced 99 photometrically supported corrections, but could regroup
 untouched weak remnants and, on street-busy pair 33, split twenty untouched cells
-out of the dominant group. The final guard rejects 45 of those corrections as
-whole-pair batches. Preserving raw vector values alone did not prevent this harm.
+out of the dominant group. The previous guard rejected 45 of those corrections as
+whole-pair batches. Preserving raw vector values alone did not prevent this harm;
+the current implementation preserves the original assignments themselves.
 
 On the exact uploaded market MP4, all six diagnosed left-edge cells on source
 16/17/19 now join the pan. The entering right-side character cells are unchanged;

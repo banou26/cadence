@@ -23,7 +23,11 @@ export type MotionCell = {
 }
 
 /** Alternate spatial pooling of the same dense measurements, not independent flow estimates. */
-export type MotionGrid = { cellSize: number; columns: number; rows: number; cells: MotionCell[] }
+export type MotionGrid = {
+  cellSize: number; columns: number; rows: number; cells: MotionCell[]
+  /** Verified vector replacements retain the original grouping, not a new global clustering. */
+  refinement?: { originalCells: MotionCell[]; correctedCells: number[] }
+}
 
 /** Tracked support sites in frame A. Occluded or unobserved sites must not become change evidence. */
 export type TimingSupport = {

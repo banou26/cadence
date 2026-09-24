@@ -32,6 +32,17 @@ const rejectedTrial = { driverCommit: 'b698b62', completedAt: '2026-09-24T15:46:
     { scene: 's1-day-pan', mergeCount: 11, changedCells: 13 }, { scene: 's1-day-busy', mergeCount: 10, changedCells: 12 },
   ],
   rejection: 'The first partial rule moved long-pan128 background strips into the near trunk. Shared-observed-pixel alignment favors background for8of9cells. The original raw groups were already mixed, but a display merge must not turn that uncertainty into near-trunk ownership.' }
+const previousAccepted = { driverCommit: '08cbf76', changedCells: 297, scenes: [
+  { scene: 'street-busy', cells: 53, transfersSha256: '1375c7ea1a0e65710c5d18937b118fc954c6d640ca42c0ef14280983048305f8' },
+  { scene: 'market-pan', cells: 166, transfersSha256: 'c1f27384e1f2313742e4b91c986689f6fb72b55c4c7c8b3fa293dbdce8344828' },
+  { scene: 'cart-parallax', cells: 13, transfersSha256: '83d6e59e5124ae884d363ba08d74a365fb28e074d11a1b5520e6190d9186d942' },
+  { scene: 'long-pan', cells: 45, transfersSha256: 'a74f0f87eb7932797e7f6c30dbbf125a07782261ae5b8c6f18a000abd3d5ba25' },
+  { scene: 's1-day-pan', cells: 12, transfersSha256: '00747c3e9fec429628b26e9b1addca8176a1e43e205cb07811c3d3fbf3915bfd' },
+  { scene: 's1-day-busy', cells: 8, transfersSha256: 'd14ecaf10c97ffe649cb7e564eed46f61277be2f85e4e29778e1328b985009cf' },
+] }
+const rejectedObservedBoundaryTrial = { driverCommit: 'dd605cf', completedAt: '2026-09-24T16:07:54.304Z',
+  reportSha256: '1821d152a80f63bea06ab39ac6178b0b8e7dc6b755f6b25c2a45601178601712', changedCells: 309,
+  rejection: 'The half-observed-boundary rule repaired market82 but also moved cart27 stationary forearm cells743,744,783,784 into an adjacent moving sleeve. Identical observed pixels favor stationary motion by more than95percent; they must remain separate.' }
 const files = ['tests/vector-fragment-scenes.ts', 'src/vector-fragments.ts', 'src/vector-identities.ts',
   'src/vector-support.ts', 'src/vector-frame-groups.ts', 'src/vector-proximity.ts', 'src/vector-modes.ts',
   'src/vector-candidates.ts', 'src/vector-border.ts', 'src/flow.ts', 'src/io.ts', 'package-lock.json']
@@ -171,8 +182,15 @@ for (const expected of baseline.scenes) {
         const partial = component.cells.length <= derived.options.maxCells && measuredBoundaryCells >= check.boundaryCells * .5
           && check.sides.length >= 2 && check.ownerCells >= backgroundNeighbors * 2
         assert(enclosed || partial, 'Every transfer must be justified by original measured neighbors, never completed enclosure')
+        const child = raw.observations.find(group => group.id === component.id)!, dominant = raw.observations.find(group => group.id === 0)
+        const previousBoundaryCoverageSatisfied = enclosed || check.ownerCells >= check.boundaryCells * .5
+        const motion = dominant ? { childDominant: Math.hypot(child.dx - dominant.dx, child.dy - dominant.dy),
+          childHost: Math.hypot(child.dx - host.dx, child.dy - host.dy), hostDominant: Math.hypot(host.dx - dominant.dx, host.dy - dominant.dy) } : undefined
+        const motionContradiction = !previousBoundaryCoverageSatisfied && motion !== undefined
+          && motion.hostDominant > groups.options.tolerance && motion.childDominant * 2 < motion.childHost
+        assert.equal(motionContradiction, false, 'A weak-coverage partial merge cannot contradict clear original dominant-like motion')
         connectedEvidence.push({ cells: component.cells, ...check, backgroundNeighbors, measuredBoundaryCells, enclosed, partial,
-          previousBoundaryCoverageSatisfied: enclosed || check.ownerCells >= check.boundaryCells * .5, hostMeasuredCells: host.cells.length })
+          previousBoundaryCoverageSatisfied, motion, motionContradiction, hostMeasuredCells: host.cells.length })
       }
       assert.equal(connectedEvidence.reduce((sum, component) => sum + component.cells.length, 0), merge.measuredCells.length)
       assert.equal(merge.reason, connectedEvidence.every(component => component.enclosed) ? 'enclosed' : 'partial')
@@ -194,7 +212,7 @@ for (const expected of baseline.scenes) {
       newlyEligibleBoundaryCells: newlyEligible, merges,
       beforeTrackLabelsSha256: hash(new Uint8Array(before.buffer)), afterTrackLabelsSha256: hash(new Uint8Array(output.trackLabels.buffer)) }
     perFrame.push(record)
-    if (name === 'long-pan' && index === 128) protectedReviews.push({ scene: name, frame: index, changes: changed.size, newlyEligible,
+    if ((name === 'long-pan' && index === 128) || (name === 'cart-parallax' && index === 27)) protectedReviews.push({ scene: name, frame: index, changes: changed.size, newlyEligible,
       columns: derived.columns, rows: derived.rows, before, after: output.trackLabels.slice(), merged: output.merged.slice() })
     if ((name === 'market-pan' && [82, 85, 115].includes(index)) || changed.size > 0) {
       const candidate = { scene: name, frame: index, changes: changed.size, newlyEligible, columns: derived.columns, rows: derived.rows,
@@ -231,7 +249,29 @@ for (const expected of baseline.scenes) {
     for (const cell of left.cells) { assert.equal(derived.frames[109].trackLabels[cell], leftTrack); assert.equal(derived.frames[109].merged[cell], 0) }
     for (const frame of [94, 103]) assert.equal(derived.frames[frame].merges.length, 0, 'Separated actor fixtures must remain unchanged')
   }
-  let protectedStrip
+  let protectedStrip, protectedForearm
+  if (name === 'cart-parallax') {
+    const cells = [743, 744, 783, 784], frame = 27
+    const original = groups.frames[frame].observations.find(item => item.id === 31)!
+    const host = groups.frames[frame].observations.find(item => item.id === 3)!
+    const dominant = groups.frames[frame].observations.find(item => item.id === 0)!
+    const identity = identities.frames[frame].observations.find(item => item.groupId === 31)!
+    assert(original && host && dominant && identity)
+    for (const cell of cells) {
+      assert(original.cells.includes(cell)); assert.equal(groups.frames[frame].confidence[cell], 2)
+      assert.equal(derived.frames[frame].merged[cell], 0); assert.equal(derived.frames[frame].trackLabels[cell], identity.trackId)
+    }
+    const fits = cells.map(cell => ({ cell,
+      original: observedFit(frames[frame], frames[frame + 1], [cell], original.dx, original.dy),
+      host: observedFit(frames[frame], frames[frame + 1], [cell], host.dx, host.dy),
+      dominant: observedFit(frames[frame], frames[frame + 1], [cell], dominant.dx, dominant.dy) }))
+    for (const fit of fits) assert(fit.original.meanAbsoluteCodes < fit.host.meanAbsoluteCodes * .05)
+    const motion = { childDominant: Math.hypot(original.dx - dominant.dx, original.dy - dominant.dy),
+      childHost: Math.hypot(original.dx - host.dx, original.dy - host.dy), hostDominant: Math.hypot(host.dx - dominant.dx, host.dy - dominant.dy) }
+    assert(motion.hostDominant > groups.options.tolerance && motion.childDominant * 2 < motion.childHost)
+    protectedForearm = { frame, cells, fits, motion, originalTrackPreserved: true,
+      meaning: 'A separately visible stationary forearm next to a moving sleeve. Photometry is a regression control, not a production input to the geometry-only merger.' }
+  }
   if (name === 'long-pan') {
     const cells = [186, 226, 266, 306, 346, 626, 665, 666, 706], frame = 128
     const group = groups.frames[frame].observations.find(item => item.id === 3)!
@@ -256,18 +296,28 @@ for (const expected of baseline.scenes) {
   assert.equal(hash(JSON.stringify(sequence)), expected.rawSha256); assert.equal(hash(JSON.stringify(refinedSequence)), expected.refinedSha256)
   for (const [index, frame] of frames.entries()) assert.equal(hash(frame.data), sources[index].analysisSha256)
   const changedCells = perFrame.reduce((sum, frame) => sum + frame.changedCells, 0), mergeCount = perFrame.reduce((sum, frame) => sum + frame.merges.length, 0)
+  const previousTransfers = perFrame.flatMap(frame => frame.merges.filter(merge => !merge.newlyEligibleBoundaryRule)
+    .flatMap(merge => merge.cells.map(cell => [frame.frame, cell, merge.fromGroupId, merge.toGroupId, merge.fromTrackId, merge.toTrackId])))
+    .sort((a, b) => a[0] - b[0] || a[1] - b[1])
+  const accepted = previousAccepted.scenes.find(scene => scene.scene === name)!
+  assert.equal(previousTransfers.length, accepted.cells)
+  assert.equal(hash(JSON.stringify(previousTransfers)), accepted.transfersSha256, 'Every previously accepted derived transfer must retain its exact source and target group/track')
+  const previousTransferComparison = { retained: previousTransfers.length, added: changedCells - previousTransfers.length, lost: 0, retargeted: 0,
+    transfersSha256: accepted.transfersSha256 }
   scenes.push({ scene: name, width, height, frameCount: frames.length, pairCount: perFrame.length, sourceFingerprint: expected.sourceFingerprint,
     groupsSha256: expected.groupsSha256, identitiesSha256: identityHash, supportSha256: supportHash, milliseconds,
-    options: derived.options, mergeCount, changedCells, perFrame, protectedStrip, checks: { allFrozenInputsUnchanged: true, approvedSourceAndGroupHashes: true,
+    options: derived.options, mergeCount, changedCells, perFrame, protectedStrip, protectedForearm, previousTransferComparison,
+    checks: { allFrozenInputsUnchanged: true, approvedSourceAndGroupHashes: true,
       approvedCompletedSupportAndIdentityHashes: true, deterministic: true, disabledNoop: true, exactRecordedChangeScope: true,
       independentMeasuredBoundaryEvidence: true, partialBoundaryAtLeastHalfObserved: true, partialHostOutvotesBackgroundTwoToOne: true,
+      weakCoverageMotionVeto: true, allPreviousDerivedTransfersPreservedExactly: true,
       temporalRunAndObservedHostEvidence: true, noDominantOrUnknownChanges: true,
       noNewIdentities: true, noMergeChains: true, measuredAndInferredAttachmentScopesVerified: true } })
   console.log(`${name}: ${mergeCount} component merges; ${changedCells} derived cells; ${milliseconds.toFixed(1)}ms; all upstream bytes unchanged`)
 }
 
 const reviewSelections = [...reviewCandidates.filter(item => item.scene === 'market-pan'), ...protectedReviews,
-  ...reviewCandidates.filter(item => item.scene !== 'market-pan').sort((a, b) => b.changes - a.changes).slice(0, 2),
+  ...reviewCandidates.filter(item => item.scene !== 'market-pan').sort((a, b) => b.changes - a.changes).slice(0, 1),
   ...newlyEligibleReviews.sort((a, b) => b.newlyEligible - a.newlyEligible).slice(0, 2)]
 const reviews = reviewSelections.filter((item, index) => reviewSelections.findIndex(other => other.scene === item.scene && other.frame === item.frame) === index)
 const panelWidth = 640, panelHeight = 360, rowHeight = 392, sheetWidth = panelWidth * 3, sheetHeight = rowHeight * reviews.length
@@ -297,9 +347,9 @@ for (const [row, item] of reviews.entries()) for (const [panel, title] of ['Sour
 }
 for (const entry of codeHashes) assert.equal(hash(await readFile(join(root, entry.file))), entry.sha256)
 await writePreview(join(directory, 'vector-fragment-review.png'), sheetWidth, sheetHeight, image.data.slice())
-await writeFile(join(directory, 'vector-fragment-scenes.json'), JSON.stringify({ schema: 'cadence-vector-fragment-scenes', schemaVersion: 3,
+await writeFile(join(directory, 'vector-fragment-scenes.json'), JSON.stringify({ schema: 'cadence-vector-fragment-scenes', schemaVersion: 4,
   completedAt: new Date().toISOString(), elapsedMilliseconds: performance.now() - started, codeHashes, baselineSha256: hash(baselineBytes),
-  rejectedTrial,
-  meaning: 'Derived component-local display membership, not a modification of measured vectors, original groups, completed support or tracked identities. Every transfer has independent original-neighbor and temporal-run evidence recorded. Original dominant-group0 and unknown labels never change; this does not prove semantic background preservation because erroneous motion groups can already contain background pixels. Partial candidates require at least half their boundary to be observed and twice as many measured host neighbors as dominant-group0 neighbors. Unknowns abstain from owner votes, but mostly missing boundaries still refuse. NewlyEligibleBoundaryRule flags decisions that failed the previous host-only50percent boundary gate, not a complete replay of all prior merging-chain decisions. The rejected first trial and long-pan128 photometric contradiction remain recorded. Market82 explicitly verifies the screenshot head with6host/3dominant/5unknown neighbors; its larger8cell counterpart at79 remains outside the partial cap. Other native controls preserve prior repairs and the independent left actor at109; long-pan128 keeps every previously mismerged strip cell in its original group. These geometric checks do not establish semantic ownership of small independently animated objects without labeled footage; visual review is required before promoting output.',
+  rejectedTrial, previousAccepted, rejectedObservedBoundaryTrial,
+  meaning: 'Derived component-local display membership, not a modification of measured vectors, original groups, completed support or tracked identities. Every transfer has independent original-neighbor and temporal-run evidence recorded. Original dominant-group0 and unknown labels never change; this does not prove semantic background preservation because erroneous motion groups can already contain background pixels. Partial candidates require at least half their boundary to be observed and twice as many measured host neighbors as dominant-group0 neighbors. Unknowns abstain from owner votes, but mostly missing boundaries still refuse. NewlyEligibleBoundaryRule flags decisions that failed the previous host-only50percent boundary gate. These weak-coverage candidates must not match dominant motion twice as closely as their proposed host when that host has substantially different motion. The previous297accepted cell assignments are independently fingerprinted and retained exactly, including target group and track IDs. Rejected long-pan128 and cart27 ownership contradictions remain recorded and are rechecked from identical observed source pixels. Market82 verifies the screenshot head with6host/3dominant/5unknown neighbors; its larger8cell counterpart at79 remains outside the partial cap. Other native controls preserve prior repairs and the independent left actor at109. These geometric checks do not establish semantic ownership of small independently animated objects without labeled footage; visual review is required before promoting output.',
   review: { file: 'vector-fragment-review.png', rows: reviews.map(({ scene, frame, changes, newlyEligible }) => ({ scene, frame, changes, newlyEligible })) }, scenes,
 }, null, 2) + '\n')

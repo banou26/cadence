@@ -158,10 +158,14 @@ export async function measureCameraPath(source: PixelFrameSource,
 
 export type PairSummary = { forward: number; backward: number; noise: number; evidence: number }
 
-/** Pixels within `width` of a boundary of any rigid layer's cover at the frame. */
+/**
+ * Pixels within `width` of a boundary of any rigid layer's cover at the frame. The camera's own plane and
+ * the backdrop are left out: the camera plane's first-pass cover holds every held drawing, so its edge
+ * would mark drawing outlines as occlusion, and the backdrop covers everything.
+ */
 export function rigidRim(layers: RigidLayer[], frame: number, width: number): Uint8Array {
-  const first = renderCover(layers[0], frame), { width: w, height: h } = layers[0].path, edge = new Uint8Array(w * h)
-  const covers = [first, ...layers.slice(1).map(layer => renderCover(layer, frame))]
+  const { width: w, height: h } = layers[0].path, edge = new Uint8Array(w * h)
+  const covers = layers.filter(layer => !layer.camera && !layer.backdrop).map(layer => renderCover(layer, frame))
   for (const cover of covers) for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
     const p = y * w + x
     if (cover[p] && ((x > 0 && !cover[p - 1]) || (x < w - 1 && !cover[p + 1]) || (y > 0 && !cover[p - w]) || (y < h - 1 && !cover[p + w]))) edge[p] = 255

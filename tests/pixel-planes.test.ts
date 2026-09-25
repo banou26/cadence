@@ -2,9 +2,9 @@ import assert from 'node:assert/strict'
 import { before, test } from 'node:test'
 import { initOpenCV } from '@banou/opencv-wasm'
 import type { TranslationFit } from '../src/pixel-camera.ts'
-import { cameraPath } from '../src/pixel-drawings.ts'
+import { cameraPath, worldAtlas } from '../src/pixel-drawings.ts'
 import type { PixelFrame } from '../src/pixel-frame.ts'
-import type { MeasuredCamera, PixelFrameSource } from '../src/pixel-layers.ts'
+import { rigidRim, type MeasuredCamera, type PixelFrameSource } from '../src/pixel-layers.ts'
 import { measurePlaneCover, measureScenePlanes, orderPlanes, pathSpeed, renderCover, rigidPaths, type RigidLayer, type RigidOptions } from '../src/pixel-rigid.ts'
 
 before(async () => { await initOpenCV() })
@@ -142,4 +142,19 @@ test('the scene\'s planes are measured front to back: the camera\'s plane in ful
   const trunks = trunkScore(layers[2]), bushes = bushScore(layers[1])
   assert.ok(trunks.recall > .95 && trunks.gaps < .006, `trunks ${JSON.stringify(trunks)}`)
   assert.ok(bushes.recall > .78 && bushes.gaps < .05, `bushes ${JSON.stringify(bushes)}`)
+})
+
+test('evidence rims come from the sliding planes alone, not the camera\'s own plane or the backdrop', () => {
+  const path = cameraPath(40, 30, [{ dx: 0, dy: 0 }]), atlas = worldAtlas(path), size = atlas.width * atlas.height
+  const plane = (box: [number, number, number, number], flags: Partial<RigidLayer> = {}): RigidLayer => {
+    const cover = new Uint8Array(size), none = new Uint16Array(size)
+    for (let y = box[1]; y < box[3]; y++) for (let x = box[0]; x < box[2]; x++) cover[(y - atlas.y) * atlas.width + x - atlas.x] = 1
+    return { path, atlas, measured: 1, depth: 0, baselines: [], own: none, back: none, both: none, tested: none, cover, decided: new Uint8Array(size).fill(1), ...flags }
+  }
+  const backdrop = plane([-2, -2, 42, 32], { backdrop: true }), middle = plane([5, 5, 15, 20]), own = plane([20, 8, 34, 26], { camera: true })
+  assert.deepEqual(rigidRim([backdrop, middle, own], 0, 1), rigidRim([middle], 0, 1))
+  assert.ok(rigidRim([backdrop, own], 0, 1).every(v => v === 0))
+  // Control: the same cover as an ordinary plane does have a rim.
+  const { camera: _, ...plain } = own
+  assert.notDeepEqual(rigidRim([backdrop, middle, plain], 0, 1), rigidRim([middle], 0, 1))
 })

@@ -43,9 +43,18 @@ function frameSamples(camera: CameraPath, atlas: WorldAtlas, frame: number, pixe
   return { offset, data: warped.data32F.slice(), usable }
 }
 
+/**
+ * What a trimmed pass keeps: per atlas pixel either a mean color (`plateReference`), every channel within
+ * `tolerance` of it, or a luma (`medianReference`), the sample's luma within `tolerance` of it. A negative
+ * or NaN tolerance keeps nothing.
+ */
+export type PlateReference = { mean: Float32Array; tolerance: Float32Array } | { luma: Float32Array; tolerance: Float32Array }
+
+const BLUE = .0722, GREEN = .7152, RED = .2126
+
 /** Add one frame outside `exclude` (grown by `margin` pixels). With `reference`, only samples near it count. */
 export function addPlateSamples(statistics: PlateStatistics, camera: CameraPath, frame: number, pixels: PixelFrame,
-  exclude?: Uint8Array, margin = 3, reference?: { mean: Float32Array; tolerance: Float32Array }): void {
+  exclude?: Uint8Array, margin = 3, reference?: PlateReference): void {
   const { atlas, sum, square, count } = statistics, { width, height } = pixels
   const { offset, data, usable } = frameSamples(camera, atlas, frame, pixels, exclude, margin)
   for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
@@ -54,7 +63,10 @@ export function addPlateSamples(statistics: PlateStatistics, camera: CameraPath,
     const a = (y + offset.y) * atlas.width + x + offset.x, q = p * 3
     if (reference) {
       const t = reference.tolerance[a]
-      if (!(t >= 0) || Math.abs(data[q] - reference.mean[a * 3]) > t || Math.abs(data[q + 1] - reference.mean[a * 3 + 1]) > t || Math.abs(data[q + 2] - reference.mean[a * 3 + 2]) > t) continue
+      if (!(t >= 0)) continue
+      if ('luma' in reference) {
+        if (Math.abs(BLUE * data[q] + GREEN * data[q + 1] + RED * data[q + 2] - reference.luma[a]) > t) continue
+      } else if (Math.abs(data[q] - reference.mean[a * 3]) > t || Math.abs(data[q + 1] - reference.mean[a * 3 + 1]) > t || Math.abs(data[q + 2] - reference.mean[a * 3 + 2]) > t) continue
     }
     for (let c = 0; c < 3; c++) { sum[a * 3 + c] += data[q + c]; square[a * 3 + c] += data[q + c] ** 2 }
     if (count[a] < 65535) count[a]++
@@ -76,6 +88,49 @@ export function plateReference(statistics: PlateStatistics, floor = 4): { mean: 
     tolerance[a] = Math.max(floor, 3 * spread)
   }
   return { mean, tolerance }
+}
+
+/**
+ * Every usable sample's luma per atlas pixel, at most `capacity` of them (one per frame), for
+ * `medianReference`.
+ */
+export type PlateLumaSamples = { atlas: WorldAtlas; capacity: number; count: Uint16Array; values: Uint8Array }
+
+export function plateLumaSamples(atlas: WorldAtlas, capacity: number): PlateLumaSamples {
+  return { atlas, capacity, count: new Uint16Array(atlas.width * atlas.height), values: new Uint8Array(atlas.width * atlas.height * capacity) }
+}
+
+/** Add one frame's luma outside `exclude` (grown by `margin` pixels), as `addPlateSamples` would sample it. */
+export function addLumaSamples(samples: PlateLumaSamples, camera: CameraPath, frame: number, pixels: PixelFrame, exclude?: Uint8Array, margin = 3): void {
+  const { atlas, capacity, count, values } = samples, { width, height } = pixels
+  const { offset, data, usable } = frameSamples(camera, atlas, frame, pixels, exclude, margin)
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+    const p = y * width + x
+    if (!usable[p]) continue
+    const a = (y + offset.y) * atlas.width + x + offset.x, q = p * 3
+    if (count[a] >= capacity) continue
+    values[a * capacity + count[a]++] = Math.max(0, Math.min(255, Math.round(BLUE * data[q] + GREEN * data[q + 1] + RED * data[q + 2])))
+  }
+}
+
+/**
+ * The median luma per atlas pixel, and a tolerance of three robust spreads (1.4826 median absolute
+ * deviations), never under `floor` codes. It holds while up to half the samples show something else: on a
+ * follow shot a drawing the silhouettes missed sweeps over the backdrop, and the mean `plateReference` starts
+ * from moves toward it while its three spreads widen until they keep it.
+ */
+export function medianReference(samples: PlateLumaSamples, floor = 4): { luma: Float32Array; tolerance: Float32Array } {
+  const { capacity, count, values } = samples, luma = new Float32Array(count.length), tolerance = new Float32Array(count.length).fill(-1)
+  const deviations = new Uint8Array(capacity)
+  for (let a = 0; a < count.length; a++) {
+    const n = count[a]
+    if (!n) continue
+    const own = values.subarray(a * capacity, a * capacity + n).sort(), median = n % 2 ? own[n >> 1] : (own[(n >> 1) - 1] + own[n >> 1]) / 2
+    for (let k = 0; k < n; k++) deviations[k] = Math.min(255, Math.round(Math.abs(own[k] - median)))
+    const spread = deviations.subarray(0, n).sort()[n >> 1]
+    luma[a] = median; tolerance[a] = Math.max(floor, 3 * 1.4826 * spread)
+  }
+  return { luma, tolerance }
 }
 
 export function finishPlate(statistics: PlateStatistics): LayerPlate {

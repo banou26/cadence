@@ -11,7 +11,8 @@ import { loadEvidence } from './evidence-dump.ts'
 // scene with the silhouettes tinted, and the error: outside them red over 20 codes, yellow 6 to 20; inside them blue where
 // the scene explains the pixel within 6 codes (what a carve could take). Counts per band of rows. FIRST=1 uses the
 // silhouettes straight from the dumped evidence, before any carve, which is what the first carve starts from; with
-// OTHERS=0 they skip the rule that gives a pixel other rigid layers explain on both sides to those layers.
+// OTHERS=0 they skip the rule that gives a pixel other rigid layers explain on both sides to those layers. MEDIAN=0 trims
+// the backdrop's plate around each pixel's mean instead of its median.
 await initOpenCV()
 const [shot, cameraFile, dump, out, ...frameTexts] = process.argv.slice(2)
 const paths = await discoverFrames(`work/shots/${shot}`), frames: PixelFrame[] = []
@@ -33,7 +34,7 @@ for (const [k, d] of described.entries()) {
 const evidence = await loadEvidence(dump, camera)
 const own = process.env.OTHERS === '0' ? { ...evidence, others: [], othersBackward: [] } : evidence
 const silhouettes = process.env.FIRST === '1' ? await sceneSilhouettes(own, { source }) : dumped
-const built = await buildScenePlates(source, camera, silhouettes, layers, { evidence })
+const built = await buildScenePlates(source, camera, silhouettes, layers, { evidence, backdropMedian: process.env.MEDIAN !== '0' })
 const bands = 6
 for (const t of frameTexts.map(Number)) {
   const mask = unpackMask(silhouettes.frames[t].packed, size), rendered = renderScene(built.plate, camera, built.layers, t), v = frames[t].data

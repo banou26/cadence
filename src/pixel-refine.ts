@@ -1,6 +1,6 @@
 import {
   BORDER_REPLICATE, CC_STAT_AREA, CC_STAT_HEIGHT, CC_STAT_LEFT, CC_STAT_TOP, CC_STAT_WIDTH, CV_32F, CV_32FC1, CV_32FC3, CV_64FC1, CV_8UC1, DIST_L2, INTER_CUBIC, MORPH_BLACKHAT, MORPH_CLOSE, MORPH_ELLIPSE, WARP_INVERSE_MAP,
-  Mat, connectedComponentsWithStats, distanceTransform, getStructuringElement, matFromArray, morphologyEx, warpAffine,
+  Mat, connectedComponentsWithStats, distanceTransform, erode, getStructuringElement, matFromArray, morphologyEx, warpAffine,
 } from '@banou/opencv-wasm'
 import { fillEnclosed, frameOffset, worldAtlas, type CameraPath, type DrawingEvidence } from './pixel-drawings.ts'
 import { frameLayerLabels, type LayerFrames } from './pixel-frames.ts'
@@ -202,6 +202,8 @@ export type ReleaseOptions = {
    * detailed as it may be, is bounded by its own outline, which holds.
    */
   enclosed?: number
+  /** Pixels of a released region beside the lines ringing it stay with the drawing, for its antialiased edge. */
+  margin?: number
 }
 
 /**
@@ -216,7 +218,7 @@ export type ReleaseOptions = {
  */
 export async function releaseHeldScenery(source: PixelFrameSource, evidence: DrawingEvidence, silhouettes: SceneSilhouettes, frames: LayerFrames,
   options: ReleaseOptions & { progress?: StageProgress } = {}): Promise<SceneSilhouettes & { released: number[] }> {
-  const gradient = options.gradient ?? 8, texture = options.texture ?? .25, minimumArea = options.minimumArea ?? 32, enclosed = options.enclosed ?? .5
+  const gradient = options.gradient ?? 8, texture = options.texture ?? .25, minimumArea = options.minimumArea ?? 32, enclosed = options.enclosed ?? .5, margin = options.margin ?? 2
   const splinter = silhouettes.options.minimumArea ?? 800
   const { width, height } = source, size = width * height, { atlas, camera, pairs } = evidence
   const masks = silhouettes.frames.map(f => unpackMask(f.packed, size)), released = silhouettes.frames.map(() => 0)
@@ -253,12 +255,20 @@ export async function releaseHeldScenery(source: PixelFrameSource, evidence: Dra
     }
     const release = new Uint8Array(count)
     for (let k = 1; k < count; k++) release[k] = Number(area[k] >= minimumArea && rough[k] >= texture * area[k] && open[k] <= .1 * border[k] && moving[k] >= enclosed * border[k])
+    // The lines ringing a released region keep their antialiased edge: where a line held still through the
+    // redraw its edge pixels are held too, and released they would leave half ink in the plate and a cut
+    // edge on the cel. So `margin` pixels of the region stay, for the matte to unmix.
+    const chosen = new Uint8Array(size)
+    for (let p = 0; p < size; p++) chosen[p] = release[l[p]] ? 255 : 0
+    using chosenMat = matFromArray(height, width, CV_8UC1, chosen), inner = new Mat(), shrink = getStructuringElement(MORPH_ELLIPSE, { width: 2 * margin + 1, height: 2 * margin + 1 })
+    erode(chosenMat, inner, shrink)
+    const out = inner.data
     // The hold's drawing stays put in the world, so every frame of it loses the same world pixels.
     for (let f = first; f <= drawing.last; f++) {
       const o = frameOffset(camera, atlas, f), dx = o.x - offset.x, dy = o.y - offset.y, mask = masks[f]
       for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
         const p = y * width + x
-        if (!release[l[p]]) continue
+        if (!out[p]) continue
         const fx = x - dx, fy = y - dy
         if (fx < 0 || fy < 0 || fx >= width || fy >= height || !mask[fy * width + fx]) continue
         mask[fy * width + fx] = 0; released[f]++

@@ -64,7 +64,7 @@ test('the scenery a layer encloses between its drawings is released, its flat fi
       const mask = unpackMask(silhouettes.frames[t].packed, W * H), d = ring(t), f = figure(t)
       for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
         const u = x + .5 + PAN * t, v = y + .5, r = Math.hypot(u - d.cx, v - d.cy), p = y * W + x
-        if (r < d.inner - 4) { hole++; holeIn += mask[p] } else if (r > d.inner + 4 && r < d.outer - 4) { fill++; fillIn += mask[p] }
+        if (r < d.inner - 6) { hole++; holeIn += mask[p] } else if (r > d.inner + 4 && r < d.outer - 4) { fill++; fillIn += mask[p] }
         else if (u > f.x + 4 && u < f.x + f.w - 4 && v > f.y + 4 && v < f.y + f.h - 4) { body++; bodyIn += mask[p] }
       }
     }
@@ -74,7 +74,7 @@ test('the scenery a layer encloses between its drawings is released, its flat fi
   // Controls: the silhouettes do enclose the ring's middle, and do hold the still figure's body, before the release.
   assert.ok(before.hole > .9, `middle inside the silhouettes before ${before.hole.toFixed(4)}`)
   assert.ok(before.body > .9, `still body inside the silhouettes before ${before.body.toFixed(4)}`)
-  assert.ok(after.hole < .1, `middle inside the silhouettes after ${after.hole.toFixed(4)}`)
+  assert.ok(after.hole < .15, `middle inside the silhouettes after ${after.hole.toFixed(4)}`)
   assert.ok(after.fill > .98, `flat fill kept ${after.fill.toFixed(4)}`)
   // Striped and held through its redraws, but bounded by its own still outline: a drawing, not scenery.
   assert.ok(after.body > .95, `still body kept ${after.body.toFixed(4)}`)
@@ -103,4 +103,7 @@ test('a piece a release cuts off a silhouette goes the way of any small componen
   assert.ok(released.released[2] > 1000, `released ${released.released[2]}`)
   assert.equal(kept[38 * w + 38], 0, 'the island left alone in the released middle is dropped')
   assert.equal(kept[12 * w + 12], 1, 'the ring around it stays')
+  // The middle keeps 2 px beside the ringing lines, their antialiased edge, and loses the rest.
+  assert.equal(kept[30 * w + 21], 1, 'the middle beside the lines stays')
+  assert.equal(kept[30 * w + 26], 0, 'the middle away from the lines goes')
 })

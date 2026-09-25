@@ -12,6 +12,7 @@ import { matteLayer } from '../src/pixel-matte.ts'
 import { writePreview } from '../src/io.ts'
 import { dumpScene } from './evidence-dump.ts'
 import { nextRunFolder } from './run-folder.ts'
+import { createPool, parallelCarve, parallelEvidence, parallelGrow, parallelSilhouettes } from '../src/pixel-pool.ts'
 
 await initOpenCV()
 // Usage: node --import tsx tests/pixel-layers-scene.ts <shot> ['<silhouette options json>']
@@ -37,7 +38,7 @@ const original = (v: number) => (v - 16) / range.gain + range.lo
 // Every stage reads every frame several times, and decoding a 1080p PNG took 12% of a run, so decoded frames
 // stay cached (2.9 GB for market-pan's 117); FRAME_CACHE=<n> keeps only the last n.
 const frameCache = Number(process.env.FRAME_CACHE ?? Infinity)
-const source: PixelFrameSource = {
+let source: PixelFrameSource = {
   count: paths.length, width: first.width, height: first.height,
   frame: async index => {
     let frame = cache.get(index)
@@ -50,6 +51,16 @@ const source: PixelFrameSource = {
     return frame
   },
 }
+// Worker threads for the per-frame stages (src/pixel-pool.ts), the frames decoded once into shared memory;
+// THREADS=<n> sets how many, THREADS=0 runs everything here.
+const pool = process.env.THREADS === '0' ? undefined : await createPool(process.env.THREADS ? Number(process.env.THREADS) : undefined)
+if (pool) {
+  const decoded: PixelFrame[] = []
+  for (let index = 0; index < source.count; index++) decoded.push(await source.frame(index))
+  cache.clear()
+  await pool.setFrames(decoded)
+  source = pool.source
+}
 const clock = () => performance.now()
 const log = (stage: string) => (done: number, total: number) => { if (done % 20 === 0) console.log(`${stage} ${done}/${total}`) }
 let started = clock()
@@ -60,9 +71,9 @@ started = clock()
 // forest, or behind the camera's own plane, which then joins them with the farthest as the backdrop.
 let rigid: RigidLayer[] = await measureScenePlanes(source, camera, orderPlanes(camera, rigidPaths(camera)), { progress: log('sliding layer') })
 timing.rigid = clock() - started; started = clock()
-const evidence = await annotateScenery(source, await measureDrawingEvidence(source, camera, { progress: log('changes'), rigid }), { progress: log('scenery') })
+const evidence = await annotateScenery(source, pool ? await parallelEvidence(pool, camera, { rigid }) : await measureDrawingEvidence(source, camera, { progress: log('changes'), rigid }), { progress: log('scenery') })
 timing.changes = clock() - started; started = clock()
-const raw = await sceneSilhouettes(evidence, { ...silhouetteOptions, progress: log('silhouettes'), source })
+const raw = pool ? await parallelSilhouettes(pool, evidence, silhouetteOptions) : await sceneSilhouettes(evidence, { ...silhouetteOptions, progress: log('silhouettes'), source })
 timing.silhouettes = clock() - started; started = clock()
 const { width, height } = source, size = width * height
 // A follow shot's sliding painting is the backdrop (PROMOTE=0 keeps it a plane over the camera plate).
@@ -77,7 +88,7 @@ const draft = await (async () => {
   return built.plate
 })()
 timing.plate = clock() - started; started = clock()
-let silhouettes = await refineSilhouettes(source, camera, raw, draft, { progress: log('carve'), layers: rigid })
+let silhouettes = pool ? await parallelCarve(pool, camera, raw, draft, { layers: rigid }) : await refineSilhouettes(source, camera, raw, draft, { progress: log('carve'), layers: rigid })
 if (rigid.length) {
   const second = await refineRigidScene(source, camera, silhouettes, rigid, { evidence, progress: log('sliding layers again') })
   rigid = second.layers; silhouettes = { ...second.silhouettes, carved: silhouettes.carved.map((n, i) => n + (second.silhouettes.carved?.[i] ?? 0)) }
@@ -91,7 +102,7 @@ const scenePlates = async (label: string) => {
 }
 let plate = await scenePlates('plate again')
 // Parts of a drawing that never changed carry no ink; the scene cannot explain them beside the silhouette.
-const grown = await growSilhouettes(source, camera, silhouettes, plate, { layers: rigid, progress: log('grow') })
+const grown = pool ? await parallelGrow(pool, camera, silhouettes, plate, { layers: rigid }) : await growSilhouettes(source, camera, silhouettes, plate, { layers: rigid, progress: log('grow') })
 silhouettes = { ...grown, carved: silhouettes.carved }
 plate = await scenePlates('plate after growth')
 // DUMP=<directory> keeps the evidence, the silhouettes the release starts from and the planes for the probes,
@@ -288,3 +299,4 @@ await writeFile(`${out}/pixel-layers-${shot}.json`, JSON.stringify({
 }, null, 1))
 console.log('timing', timing, 'plate known', (known / plate.count.length).toFixed(4))
 for (const f of frames.filter((_, i) => i % 8 === 0)) console.log(JSON.stringify(f))
+await pool?.close()

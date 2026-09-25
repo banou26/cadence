@@ -442,13 +442,16 @@ their pixel's median and neither boils, so leaving ink stays unresolved by defau
 
 ### Current market-pan result
 
-Two layers, every drawing on the animator's threes (unchanged by the scenery test). The walking group: 34 drawings, 5 to
-13 while it enters from the frame edge, then every three frames through 107 to 109, then
-a final hold to 116. The hooded figure on the wagon: 14 drawings, a hold over 48 to 79,
-then threes. No splinter layers remain after the carve. The plate is observed over 96.8%
-of the atlas; it stays unknown only where a character stood for the whole shot. About
-4.8k edge pixels per frame are unmixed by the matte and 3.3k carved. A full run takes
-about 4.3 minutes (camera 36 s, changes 81 s, carve and replate 82 s).
+Two layers, every drawing on the animator's threes (unchanged by the scenery test, the
+hold check, plate drift and growth). The walking group: 34 drawings, 5 to 13 while it
+enters from the frame edge, then every three frames through 107 to 109, then a final hold
+to 116. The hooded figure on the wagon: 14 drawings, a hold over 48 to 79, then threes. No
+splinter layers remain. The plate is observed over 97.0% of the atlas; it stays unknown
+only where a character stood for the whole shot. Per frame the median is 4.9k edge pixels
+unmixed by the matte, 2.5k carved and 1.0k grown. Rebuilt from the plate and one image per
+held drawing, 96.0% of the drawing pixels land within 6 codes. The last full run took 15
+minutes with four other runs sharing the CPU; alone it was 4.3 minutes before drift (a
+fourth pass per plate) and growth (a third plate) were added.
 
 ### Known defects
 

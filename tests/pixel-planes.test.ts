@@ -6,7 +6,7 @@ import { cameraPath, worldAtlas } from '../src/pixel-drawings.ts'
 import type { PixelFrame } from '../src/pixel-frame.ts'
 import { packMask, rigidRim, unpackMask, type MeasuredCamera, type PixelFrameSource, type SceneSilhouettes } from '../src/pixel-layers.ts'
 import { buildScenePlates, refineRigidScene, refineSilhouettes } from '../src/pixel-refine.ts'
-import { measurePlaneCover, measureScenePlanes, orderPlanes, pathSpeed, renderCover, renderScene, rigidPaths, type RigidLayer, type RigidOptions } from '../src/pixel-rigid.ts'
+import { measurePlaneCover, measureScenePlanes, orderPlanes, pathSpeed, renderCover, renderPlane, renderScene, rigidPaths, type RigidLayer, type RigidOptions } from '../src/pixel-rigid.ts'
 
 before(async () => { await initOpenCV() })
 
@@ -216,6 +216,15 @@ test('the scene composites back to front, each plate from where nothing nearer h
   }
   const backdrop = backdropScore(layers[0])
   assert.ok(backdrop > .9, `backdrop within 8 codes ${backdrop.toFixed(4)}`)
+  // Each plane alone, stacked back to front, is the scene.
+  const scene = renderScene(plate, camera, layers, 17), stacked = new Float32Array(W * H * 3)
+  for (const layer of layers) {
+    const { rgba, unknown } = renderPlane(layer, 17)
+    for (let p = 0; p < W * H; p++) { const a = Math.min(1, Math.max(0, rgba[p * 4 + 3])); if (!unknown[p] && a >= 1e-3) for (let c = 0; c < 3; c++) stacked[p * 3 + c] = rgba[p * 4 + c] + (1 - a) * stacked[p * 3 + c] }
+  }
+  let largest = 0
+  for (let p = 0; p < W * H; p++) if (scene.known[p]) for (let c = 0; c < 3; c++) largest = Math.max(largest, Math.abs(stacked[p * 3 + c] - scene.data[p * 3 + c]))
+  assert.ok(largest < 1e-3, `planes stacked alone differ from the scene by ${largest}`)
   const matte = trunkMatteScore(layers[2])
   assert.ok(matte.solved > 5000 && matte.error < .03, `camera matte ${JSON.stringify(matte)}`)
 })

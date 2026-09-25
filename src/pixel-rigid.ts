@@ -502,6 +502,24 @@ function layerImage(layer: RigidLayer): { rgba: Float32Array; unknown: Uint8Arra
 }
 
 /**
+ * One plane alone on a frame's pixel grid, as `renderScene` places it: premultiplied color and alpha
+ * (four per pixel), resampled at its sub-pixel position, and 255 in `unknown` where what it contributes is
+ * not known (paint never observed, or a pixel nobody decided). Needs the plane's plate.
+ */
+export function renderPlane(layer: RigidLayer, frame: number): { rgba: Float32Array; unknown: Uint8Array } {
+  const { rgba, unknown } = layerImage(layer), { atlas } = layer, { width, height } = layer.path, position = layer.path.positions[frame]
+  using transform = matFromArray(2, 3, CV_64FC1, [1, 0, -(position.dx + atlas.x), 0, 1, -(position.dy + atlas.y)])
+  using image = matFromArray(atlas.height, atlas.width, CV_32FC4, rgba), warped = new Mat()
+  warpAffine(image, warped, transform, { width, height }, INTER_CUBIC | WARP_INVERSE_MAP, BORDER_CONSTANT, [0, 0, 0, 0])
+  // Cubic taps reach two atlas pixels, as in `renderPlate`.
+  using holes = matFromArray(atlas.height, atlas.width, CV_8UC1, unknown), grown = new Mat(), sampled = new Mat()
+  using kernel = getStructuringElement(MORPH_ELLIPSE, { width: 5, height: 5 })
+  dilate(holes, grown, kernel)
+  warpAffine(grown, sampled, transform, { width, height }, INTER_NEAREST | WARP_INVERSE_MAP, BORDER_CONSTANT, [255, 255, 255, 255])
+  return { rgba: warped.data32F.slice(), unknown: sampled.data.slice() }
+}
+
+/**
  * The scene without its drawings: the camera plate with the rigid layers composited over it in order,
  * back to front, each resampled at its sub-pixel position as premultiplied color and alpha: its plate
  * where it covers, and its matte, when solved, on its rim. A pixel is unknown where a layer's contribution
@@ -511,16 +529,7 @@ export function renderScene(plate: LayerPlate, camera: CameraPath, layers: Rigid
   const out = renderPlate(plate, camera, frame), { width, height } = camera
   for (const layer of layers) {
     if (!layer.plate) continue
-    const { rgba, unknown } = layerImage(layer), { atlas } = layer, position = layer.path.positions[frame]
-    using transform = matFromArray(2, 3, CV_64FC1, [1, 0, -(position.dx + atlas.x), 0, 1, -(position.dy + atlas.y)])
-    using image = matFromArray(atlas.height, atlas.width, CV_32FC4, rgba), warped = new Mat()
-    warpAffine(image, warped, transform, { width, height }, INTER_CUBIC | WARP_INVERSE_MAP, BORDER_CONSTANT, [0, 0, 0, 0])
-    // Cubic taps reach two atlas pixels, as in `renderPlate`.
-    using holes = matFromArray(atlas.height, atlas.width, CV_8UC1, unknown), grown = new Mat(), sampled = new Mat()
-    using kernel = getStructuringElement(MORPH_ELLIPSE, { width: 5, height: 5 })
-    dilate(holes, grown, kernel)
-    warpAffine(grown, sampled, transform, { width, height }, INTER_NEAREST | WARP_INVERSE_MAP, BORDER_CONSTANT, [255, 255, 255, 255])
-    const w = warped.data32F, gap = sampled.data
+    const { rgba: w, unknown: gap } = renderPlane(layer, frame)
     for (let p = 0; p < width * height; p++) {
       const a = Math.min(1, Math.max(0, w[p * 4 + 3]))
       if (gap[p]) { out.known[p] = 0; continue }

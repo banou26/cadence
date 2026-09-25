@@ -1,5 +1,5 @@
 import {
-  BORDER_REPLICATE, CC_STAT_AREA, CC_STAT_HEIGHT, CC_STAT_LEFT, CC_STAT_TOP, CC_STAT_WIDTH, CV_32F, CV_32FC1, CV_32FC3, CV_64FC1, CV_8UC1, DIST_L2, INTER_CUBIC, MORPH_BLACKHAT, MORPH_CLOSE, MORPH_ELLIPSE, WARP_INVERSE_MAP,
+  BORDER_REPLICATE, CC_STAT_AREA, CC_STAT_HEIGHT, CC_STAT_LEFT, CC_STAT_TOP, CC_STAT_WIDTH, CV_32F, CV_32FC1, CV_32FC3, CV_64FC1, CV_8UC1, DIST_L2, DIST_MASK_PRECISE, INTER_CUBIC, MORPH_BLACKHAT, MORPH_ELLIPSE, WARP_INVERSE_MAP,
   Mat, connectedComponentsWithStats, distanceTransform, erode, getStructuringElement, matFromArray, morphologyEx, warpAffine,
 } from '@banou/opencv-wasm'
 import { fillEnclosed, frameOffset, worldAtlas, type CameraPath, type DrawingEvidence } from './pixel-drawings.ts'
@@ -82,16 +82,38 @@ export type GrowOptions = {
  * others, matches neither. Growth floods from the silhouette's edge through such pixels, within `band`
  * of it and inside its concavities (its closing by `bay`).
  */
+/**
+ * A binary mask closed by a disc of `radius` pixels (and a half, which is closest to OpenCV's ellipse):
+ * dilated where the exact distance to the mask is within it, then eroded where the distance to what the
+ * dilation left out exceeds it; outside the frame counts as neither mask nor gap. Linear in the frame,
+ * where a 97 x 97 structuring element visited seven thousand cells a pixel (15 s over 30 frames of
+ * market-pan, 2026-09-26). OpenCV's ellipse rounds each row on its own, so it is no disc and the two
+ * differ by a pixel along some edges.
+ */
+export function closeByDisc(mask: Uint8Array, width: number, height: number, radius: number): Uint8Array {
+  const reach = radius + .5, out = new Uint8Array(mask.length)
+  if (!mask.some(Boolean)) return out
+  using gaps = matFromArray(height, width, CV_8UC1, mask.map(m => m ? 0 : 255)), toMask = new Mat()
+  distanceTransform(gaps, toMask, DIST_L2, DIST_MASK_PRECISE, CV_32F)
+  const near = toMask.data32F, dilated = new Uint8Array(mask.length)
+  for (let p = 0; p < mask.length; p++) dilated[p] = near[p] <= reach ? 255 : 0
+  if (dilated.every(Boolean)) return out.fill(1)
+  using kept = matFromArray(height, width, CV_8UC1, dilated), toGap = new Mat()
+  distanceTransform(kept, toGap, DIST_L2, DIST_MASK_PRECISE, CV_32F)
+  const deep = toGap.data32F
+  for (let p = 0; p < mask.length; p++) out[p] = Number(deep[p] > reach)
+  return out
+}
+
 export function growSilhouette(mask: Uint8Array, pixels: PixelFrame, scene: { data: Float32Array; known: Uint8Array }, options: GrowOptions = {}): { mask: Uint8Array; grown: number } {
   const band = options.band ?? 24, bayRadius = options.bay ?? 48, tolerance = options.tolerance ?? 16, slope = options.gradientSlope ?? .2
   const { width, height } = pixels, size = width * height, v = pixels.data, b = scene.data
-  // Only the silhouette's concavities: its closing by `band`. Scenery beside a drawing that will stand
+  // Only the silhouette's concavities: its closing by `bay`. Scenery beside a drawing that will stand
   // there later disagrees with a plate that remembers it too, and growth must not flood into it.
-  using inside = matFromArray(height, width, CV_8UC1, mask.map(m => m ? 255 : 0)), closed = new Mat(), round = getStructuringElement(MORPH_ELLIPSE, { width: 2 * bayRadius + 1, height: 2 * bayRadius + 1 })
-  morphologyEx(inside, closed, MORPH_CLOSE, round)
+  const bay = closeByDisc(mask, width, height, bayRadius)
   using outside = matFromArray(height, width, CV_8UC1, mask.map(m => m ? 0 : 255)), distance = new Mat()
   distanceTransform(outside, distance, DIST_L2, 3, CV_32F)
-  const bay = closed.data, far = distance.data32F, candidate = new Uint8Array(size)
+  const far = distance.data32F, candidate = new Uint8Array(size)
   const sceneLuma = (i: number) => .0722 * b[i * 3] + .7152 * b[i * 3 + 1] + .2126 * b[i * 3 + 2]
   for (let y = 1; y < height - 1; y++) for (let x = 1; x < width - 1; x++) {
     const p = y * width + x, q = p * 3

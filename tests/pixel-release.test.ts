@@ -57,7 +57,9 @@ test('the scenery a layer encloses between its drawings is released, its flat fi
   const raw = await sceneSilhouettes(evidence, { minimumArea: 200, source })
   const carved = await refineSilhouettes(source, camera, raw, await buildLayerPlate(source, camera, raw))
   const grown = await growSilhouettes(source, camera, carved, await buildLayerPlate(source, camera, carved))
-  const drawings = layerFrames(evidence, grown), released = await releaseHeldScenery(source, evidence, grown, drawings)
+  // The bounding redraws alone: with `window` the ring, walking 3 px a drawing, keeps what its neighbors cover (a
+  // lens of the middle: 29% of it stays inside at one hold either side, see the window's own test).
+  const drawings = layerFrames(evidence, grown), released = await releaseHeldScenery(source, evidence, grown, drawings, { window: 0 })
   const score = (silhouettes: SceneSilhouettes) => {
     let hole = 0, holeIn = 0, fill = 0, fillIn = 0, body = 0, bodyIn = 0
     for (const t of [7, 10, 13]) {
@@ -123,4 +125,36 @@ test('held scenery that the frames show otherwise when they uncover it stays wit
   const drawing = await releaseHeldScenery(other.source, other.evidence, other.silhouettes, other.drawings, { revealed: .25 })
   assert.ok(scenery.released[2] > 1000, `the middle the frames show again when uncovered is released: ${scenery.released[2]}`)
   assert.ok(drawing.released[2] === 0, `the middle the frames show otherwise is kept: ${drawing.released[2]} released`)
+})
+
+test('a held middle that changes at a neighboring redraw is the drawing, one that holds through them is scenery', async () => {
+  // By hand, five holds of two frames: the square's ring moves at every redraw (pairs 1, 3, 5, 7) and its
+  // textured middle is held through hold 2 to 3; `stirs` says whether the middle also changes at pair 5,
+  // the next hold's redraw, as a still patch of a coat does when its drawing moves.
+  // `strip`: the middle's outer 3 px change only at pair 5, lines that moved at a neighboring redraw, which
+  // ring the rest of the middle as the square's own lines do.
+  const run = async (stirs: boolean, window: number, strip = false) => {
+    const w = 120, h = 80, count = 10, still = cameraPath(w, h, Array.from({ length: count - 1 }, () => ({ dx: 0, dy: 0 }))), atlas = worldAtlas(still)
+    const mask = new Uint8Array(w * h), ring: number[] = [], middle: number[] = [], band: number[] = []
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const square = x >= 10 && x < 70 && y >= 10 && y < 70, inner = x >= 20 && x < 60 && y >= 20 && y < 60, core = x >= 23 && x < 57 && y >= 23 && y < 57
+      const a = (y - atlas.y) * atlas.width + x - atlas.x
+      mask[y * w + x] = Number(square)
+      if (square && !inner) ring.push(a); else if (inner) { middle.push(a); if (!core) band.push(a) }
+    }
+    const event = (indices: number[]) => { const sorted = Uint32Array.from([...indices].sort((a, b) => a - b)); return { indices: sorted, flags: new Uint8Array(sorted.length).fill(1) } }
+    const quiet = { indices: new Uint32Array(0), flags: new Uint8Array(0) }
+    const pairs = Array.from({ length: count - 1 }, (_, p) => p === 5 && stirs ? event([...ring, ...middle]) : p === 5 && strip ? event([...ring, ...band]) : p % 2 ? event(ring) : quiet)
+    const evidence: DrawingEvidence = { camera: still, atlas, dilation: 0, inkDilation: 0, pairs }
+    const silhouettes: SceneSilhouettes = { width: w, height: h, options: { minimumArea: 200 }, frames: Array.from({ length: count }, () => ({ packed: packMask(mask), area: 3600, components: [] })) }
+    const holds = Array.from({ length: 5 }, (_, k) => ({ id: k, first: 2 * k, last: 2 * k + 1, box: [10, 10, 60, 60] as [number, number, number, number], area: 3600 }))
+    const drawings: LayerFrames = { layers: [{ id: 0, drawings: holds }], frames: Array.from({ length: count }, (_, t) => [[0, Math.floor(t / 2)]]),
+      componentLayers: Array.from({ length: count }, () => Int32Array.from([0])), strength: [], options: { minimumChanges: 0, minimumFraction: 0, minimumContrast: 0 } }
+    const source: PixelFrameSource = { count, width: w, height: h, frame: async () => texture(w, h, .9, .7) }
+    return (await releaseHeldScenery(source, evidence, silhouettes, drawings, { window, revealed: 1 })).released[2]
+  }
+  assert.ok(await run(false, 2) > 1000, 'the middle that holds through every redraw around it is released')
+  assert.ok(await run(true, 2) === 0, 'the middle that changes at the redraw of the next hold is kept')
+  assert.ok(await run(true, 0) > 1000, 'control: with no window the bounding redraws alone release it')
+  assert.ok(await run(false, 2, true) > 500, 'lines that moved at a neighboring redraw ring the rest as the bounding ones do')
 })

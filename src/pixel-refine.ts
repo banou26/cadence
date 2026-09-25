@@ -217,7 +217,7 @@ function silhouetteFrame(mask: Uint8Array, width: number, height: number): Scene
   return { packed: packMask(mask), area: mask.reduce((sum, m) => sum + m, 0), components }
 }
 
-const REVEALED = .25
+const REVEALED = 1
 
 export type ReleaseOptions = {
   /** A pixel is textured when its luma gradient exceeds this many codes per pixel. */
@@ -237,10 +237,17 @@ export type ReleaseOptions = {
   /**
    * Still scenery shows the same value whenever the drawings uncover it, so a region stays with the drawing
    * when more than this fraction of its pixels that frames show outside every silhouette (at least three)
-   * differ from their mean there by over `max(6, 3 spreads)` of luma: a still patch of a coat, or a wagon
-   * that moves behind the walkers, is something else when uncovered.
+   * differ from their mean there by over `max(6, 3 spreads)` of luma. Off (1) by default: on market-pan a
+   * character that stands still later over the wagon is outside every silhouette, so the frames "uncovering"
+   * the wagon show that character and the wagon seen between the walkers was kept. `window` does the job.
    */
   revealed?: number
+  /**
+   * A held region also has to hold through the layer's redraws this many holds either side of its own (2):
+   * scenery shown between drawings stays put while they are redrawn around it, a still patch of a drawing
+   * changes once the drawing moves. Lines that moved at those redraws count toward its ring.
+   */
+  window?: number
 }
 
 /**
@@ -256,7 +263,7 @@ export type ReleaseOptions = {
 export async function releaseHeldScenery(source: PixelFrameSource, evidence: DrawingEvidence, silhouettes: SceneSilhouettes, frames: LayerFrames,
   options: ReleaseOptions & { progress?: StageProgress } = {}): Promise<SceneSilhouettes & { released: number[] }> {
   const gradient = options.gradient ?? 8, texture = options.texture ?? .25, minimumArea = options.minimumArea ?? 32, enclosed = options.enclosed ?? .5, margin = options.margin ?? 2
-  const revealed = options.revealed ?? REVEALED
+  const revealed = options.revealed ?? REVEALED, window = options.window ?? 1
   const splinter = silhouettes.options.minimumArea ?? 800
   const { width, height } = source, size = width * height, { atlas, camera, pairs } = evidence
   const masks = silhouettes.frames.map(f => unpackMask(f.packed, size)), released = silhouettes.frames.map(() => 0)
@@ -271,20 +278,28 @@ export async function releaseHeldScenery(source: PixelFrameSource, evidence: Dra
       uncovered[a]++; lumaSum[a] += luma[p]; lumaSquare[a] += luma[p] * luma[p]
     }
   }
-  const holds = frames.layers.flatMap(layer => layer.drawings.map(drawing => ({ layer: layer.id, drawing })))
-  for (const [done, { layer, drawing }] of holds.entries()) {
+  const holds = frames.layers.flatMap(layer => layer.drawings.map((drawing, index) => ({ layer: layer.id, drawing, index, drawings: layer.drawings })))
+  for (const [done, { layer, drawing, index, drawings }] of holds.entries()) {
     await options.progress?.(done, holds.length)
     const bounding = [drawing.first - 1, drawing.last].filter(pair => pair >= 0 && pair < pairs.length)
     if (!bounding.length) continue
     const first = drawing.first, offset = frameOffset(camera, atlas, first), own = frameLayerLabels(silhouettes, frames, first)
-    // Pixels of the layer at its first frame that changed at a bounding redraw.
-    const changed = new Uint8Array(size)
-    for (const pair of bounding) for (const a of pairs[pair].indices) {
-      const ay = Math.floor(a / atlas.width), x = a - ay * atlas.width - offset.x, y = ay - offset.y
-      if (x >= 0 && y >= 0 && x < width && y < height) changed[y * width + x] = 1
+    const mark = (list: number[]) => {
+      const out = new Uint8Array(size)
+      for (const pair of list) for (const a of pairs[pair].indices) {
+        const ay = Math.floor(a / atlas.width), x = a - ay * atlas.width - offset.x, y = ay - offset.y
+        if (x >= 0 && y >= 0 && x < width && y < height) out[y * width + x] = 1
+      }
+      return out
     }
+    // Pixels of the layer at its first frame that changed at a bounding redraw, and at the layer's redraws
+    // `window` holds either side: scenery holds still through all of them (the wagon between market-pan's
+    // walkers for a dozen), where a still part of a drawing changes once its drawing moves.
+    const changed = mark(bounding), around = drawings.slice(Math.max(0, index - window), index + window + 1)
+      .flatMap(d => [d.first - 1, d.last]).filter(pair => pair >= 0 && pair < pairs.length && !bounding.includes(pair))
+    const stirred = around.length ? mark([...new Set(around)]) : undefined
     const held = new Uint8Array(size)
-    for (let p = 0; p < size; p++) held[p] = own[p] === layer + 1 && !changed[p] ? 255 : 0
+    for (let p = 0; p < size; p++) held[p] = own[p] === layer + 1 && !changed[p] && !stirred?.[p] ? 255 : 0
     const luma = pixelLuma(await source.frame(first))
     using heldMat = matFromArray(height, width, CV_8UC1, held), labels = new Mat(), stats = new Mat(), centroids = new Mat()
     const count = connectedComponentsWithStats(heldMat, labels, stats, centroids, 4), l = labels.data32S, rough = new Uint32Array(count), area = new Uint32Array(count)
@@ -305,7 +320,7 @@ export async function releaseHeldScenery(source: PixelFrameSource, evidence: Dra
         if (l[q] === k) continue
         border[k]++
         if (own[q] !== layer + 1) open[k]++
-        else if (changed[q]) moving[k]++
+        else if (changed[q] || stirred?.[q]) moving[k]++
       }
     }
     const release = new Uint8Array(count)

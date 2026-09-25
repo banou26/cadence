@@ -18,6 +18,10 @@ export type RigidLayer = {
   atlas: WorldAtlas
   /** Pairs where the layer's own motion was measured. */
   measured: number
+  /** Median speed of the layer in pixels per frame: in a pan the slower plane is the farther one. */
+  depth: number
+  /** The camera's own plane, when planes lie behind it and it needs a cover of its own. */
+  camera?: true
   /** Frames between the two frames of the cover tests, one entry per displacement. */
   baselines: number[]
   /** Per atlas pixel: tests where only this layer's motion explains it, only the camera's, both, and all tests. */
@@ -136,25 +140,37 @@ export function rigidPaths(camera: MeasuredCamera, minimumPresence = .5, merge =
  * one of `displacements` in pixels of relative motion. Pixels neither motion decides are paint only
  * inside enclosed holes that the camera does not explain.
  */
-export async function measureRigidCover(source: PixelFrameSource, camera: MeasuredCamera, layer: { path: CameraPath; measured: number },
-  options: RigidOptions = {}): Promise<RigidLayer> {
+export async function measureRigidCover(source: PixelFrameSource, camera: CameraPath, layer: { path: CameraPath; measured: number },
+  options: RigidOptions & { others?: CameraPath[] } = {}): Promise<RigidLayer> {
+  return measurePlaneCover(source, layer, [camera, ...(options.others ?? [])], options)
+}
+
+/**
+ * The same test for any plane against every other one, the camera's included: bit 0 of each test is
+ * this plane's motion. Used as is for the camera's own plane when planes lie behind it.
+ */
+export async function measurePlaneCover(source: PixelFrameSource, layer: { path: CameraPath; measured: number }, others: CameraPath[], options: RigidOptions = {}): Promise<RigidLayer> {
   const { path } = layer, atlas = worldAtlas(path), size = atlas.width * atlas.height, closing = options.closing ?? 2
   const displacements = options.displacements ?? [12, 48, 192], strides = options.strides ?? [2, 2, 4]
   const own = new Uint16Array(size), back = new Uint16Array(size), both = new Uint16Array(size), tested = new Uint16Array(size), { width, height } = source, frames = source.count
-  const relative: number[] = []
-  for (let t = 0; t + 1 < frames; t++) {
-    const c = camera.positions, r = path.positions
-    relative.push(Math.hypot(r[t + 1].dx - r[t].dx - (c[t + 1].dx - c[t].dx), r[t + 1].dy - r[t].dy - (c[t + 1].dy - c[t].dy)))
-  }
-  const speed = relative.sort((a, b) => a - b)[relative.length >> 1] ?? 0
+  const planes = [path, ...others], all = (1 << planes.length) - 1
+  // The baselines must separate this plane from the one moving most like it.
+  const median = (values: number[]) => values.sort((a, b) => a - b)[values.length >> 1] ?? 0
+  const speed = Math.min(...others.map(other => {
+    const relative: number[] = []
+    for (let t = 0; t + 1 < frames; t++) {
+      const c = other.positions, r = path.positions
+      relative.push(Math.hypot(r[t + 1].dx - r[t].dx - (c[t + 1].dx - c[t].dx), r[t + 1].dy - r[t].dy - (c[t + 1].dy - c[t].dy)))
+    }
+    return median(relative)
+  }))
   const baselines = displacements.map(d => Math.max(1, Math.min(Math.floor((frames - 1) / 2), Math.ceil(d / Math.max(speed, 1e-3)))))
   const tests = baselines.flatMap((baseline, k) => {
     const out: [number, number][] = []
     for (let t = 0; t + baseline < frames; t += strides[k] ?? 2) out.push([t, baseline])
     return out
   })
-  const c = camera.positions, r = path.positions
-  const motions = (t: number, u: number) => [{ dx: c[u].dx - c[t].dx, dy: c[u].dy - c[t].dy }, { dx: r[u].dx - r[t].dx, dy: r[u].dy - r[t].dy }]
+  const motions = (t: number, u: number) => planes.map(plane => ({ dx: plane.positions[u].dx - plane.positions[t].dx, dy: plane.positions[u].dy - plane.positions[t].dy }))
   // Scenery that changes slowly would pass for noise across a baseline; neighboring frames measure it.
   const samples: number[] = []
   for (let k = 0; k < 5 && frames > 1; k++) {
@@ -166,24 +182,25 @@ export async function measureRigidCover(source: PixelFrameSource, camera: Measur
     await options.progress?.(done, tests.length)
     const u = t + baseline
     const pair = motions(t, u), { bits, inside } = explainingMotions(await source.frame(t), await source.frame(u), pair, { noise })
-    const offset = frameOffset(path, atlas, t), sx = Math.round(pair[1].dx), sy = Math.round(pair[1].dy)
-    const cx = Math.round(pair[0].dx), cy = Math.round(pair[0].dy), before = options.exclude?.(t), after = options.exclude?.(u)
+    const offset = frameOffset(path, atlas, t), shifts = pair.map(m => [Math.round(m.dx), Math.round(m.dy)]), before = options.exclude?.(t), after = options.exclude?.(u)
     const covered = (mask: Uint8Array | undefined, x: number, y: number) => !!mask && x >= 0 && y >= 0 && x < width && y < height && mask[y * width + x] === 1
+    const [sx, sy] = shifts[0]
     for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
       const p = y * width + x, b = bits[p], a = (y + offset.y) * atlas.width + x + offset.x
-      if (inside[p] !== 3) continue
-      if (before?.[p] || covered(after, x + sx, y + sy) || covered(after, x + cx, y + cy)) continue
+      if (inside[p] !== all) continue
+      if (before?.[p] || shifts.some(([dx, dy]) => covered(after, x + dx, y + dy))) continue
       if (tested[a] < 65535) tested[a]++
-      // Where the layer's paint goes the camera must fail too: smooth scenery that paint covers by the
-      // second frame matches the layer's motion there, yet holds still where it went.
-      const x2 = x + sx, y2 = y + sy, moved = x2 >= 0 && y2 >= 0 && x2 < width && y2 < height && !(bits[y2 * width + x2] & 1)
-      if (b === 2 && moved && own[a] < 65535) own[a]++
-      else if (b === 1 && back[a] < 65535) back[a]++
-      else if (b === 3 && both[a] < 65535) both[a]++
+      // Where the layer's paint goes no other plane may explain the frame either: smooth scenery that paint
+      // covers by the second frame matches the layer's motion there, yet holds still where it went.
+      const x2 = x + sx, y2 = y + sy, moved = x2 >= 0 && y2 >= 0 && x2 < width && y2 < height && !(bits[y2 * width + x2] & ~1)
+      if (b === 1 && moved && own[a] < 65535) own[a]++
+      else if (b && !(b & 1) && back[a] < 65535) back[a]++
+      else if (b & 1 && b & ~1 && both[a] < 65535) both[a]++
     }
   }
-  // Only this layer's motion explaining a pixel is paint. The camera's alone is weaker evidence against:
-  // a drawing held in front of the layer shows it too, so paint tolerates `occlusion` times as much.
+  // Only this layer's motion explaining a pixel is paint. Another plane's alone is weaker evidence against:
+  // a drawing held in front of the layer, or a nearer plane, shows it too, so paint tolerates `occlusion`
+  // times as much.
   const occlusion = options.occlusion ?? 3, minimum = options.minimumOwn ?? 3, fraction = options.ownFraction ?? .3
   const paint = new Uint8Array(size)
   for (let a = 0; a < size; a++) paint[a] = own[a] >= minimum && own[a] * occlusion >= back[a] && own[a] >= fraction * (tested[a] - back[a]) ? 255 : 0
@@ -198,7 +215,9 @@ export async function measureRigidCover(source: PixelFrameSource, camera: Measur
   const cover = tidyCover(closed.data.map(v => Number(v !== 0)), atlas.width, atlas.height, options.maximumHole ?? 6000, open, options.openHole ?? .3, options.minimumArea ?? 256)
   const decided = new Uint8Array(size), minimumTests = options.minimumTests ?? 3
   for (let a = 0; a < size; a++) decided[a] = Number(tested[a] >= minimumTests || cover[a] === 1)
-  return { path, atlas, measured: layer.measured, baselines, own, back, both, tested, cover, decided }
+  const steps: number[] = []
+  for (let t = 0; t + 1 < frames; t++) steps.push(Math.hypot(path.positions[t + 1].dx - path.positions[t].dx, path.positions[t + 1].dy - path.positions[t].dy))
+  return { path, atlas, measured: layer.measured, depth: median(steps), baselines, own, back, both, tested, cover, decided }
 }
 
 /**

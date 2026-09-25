@@ -411,6 +411,41 @@ The first carve cuts more at every sampled frame (107k to 164k pixels at frame 8
 351k at frame 40). The sky is clean now; the forest canopy and the fog between the characters are still
 held (the tree top at the left of frame 88).
 
+**The backdrop is trimmed around its unlit median** (`buildRigidPlate` `median`, the default for
+a lone backdrop). The plate took a plain mean, then kept samples within three spreads of it. In a
+follow shot every drawing sweeps over the backdrop, and one the silhouettes miss (the archer at
+frame 56, before the lone-move fix) drags the mean toward itself while its spread widens until the
+trim keeps it. The median luma of each pixel's samples, with three median absolute deviations as
+the tolerance, holds while under half of them show something else. The shot's lighting comes out
+first: the drift of a plate trimmed around the mean is subtracted from every frame before the
+median, since a pixel a drawing hid in the middle of the shot keeps an early and a late group of
+samples, and a median picks one of them, differently from its neighbor.
+
+| `tests/pixel-backdrop-plate.test.ts`, a narrow character over 6 of 30 frames | painting within 6 codes |
+| --- | --- |
+| held by the silhouettes, around the mean | 100% |
+| missed by them, around the mean | 65.8% |
+| missed by them, around the median | 100% |
+
+Without the lighting taken out, `tests/pixel-follow.test.ts` carves 74% of its sky blob (it needs
+over 90%). On street-busy's dumped silhouettes (`tests/pixel-backdrop-view.ts`), pixels outside
+them over 20 codes off at frames 8, 40, 56 and 88 go from 94,963, 7,186, 141,379 and 66,786 to
+74,256, 4,077, 129,946 and 46,424, and the silhouette pixels the scene explains, which a carve can
+take, from 50k, 102k, 63k and 67k to 85k, 156k, 96k and 124k.
+
+street-busy over the day, variants harness, totals over the shot:
+
+| | painting over the camera plate | backdrop | + lone moves ignored | + median backdrop |
+| --- | --- | --- | --- | --- |
+| silhouette area | 97.2M | 81.3M | 85.8M | 73.8M |
+| scenery inside | 10.06M | 8.03M | 9.53M | 7.23M |
+| missed outside | 8.11M | 6.86M | 4.49M | 3.94M |
+| unknown | 2.99M | 0.06M | 0.08M | 0.07M |
+| layers | 44 | 33 | 30 | 24 |
+
+Frame 88's tree top shrinks to a small patch and frame 56 holds the archer, bow and quiver
+included. The fog low on the left and the forest between the characters are still held.
+
 ### A lone candidate motion is not a layer (`measureDrawingEvidence`, 2026-09-25)
 
 The change test explained a pixel by any candidate motion the camera measurement found on the

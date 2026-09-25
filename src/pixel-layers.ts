@@ -4,7 +4,8 @@ import { AFTER_SCENERY, BEFORE_SCENERY, VALUED, cameraPath, drawingSilhouette, f
 import { pixelLuma, type PixelFrame, type Translation } from './pixel-frame.ts'
 import { BORDER_REPLICATE, CV_32FC1, CV_64FC1, CV_8UC1, INTER_CUBIC, MORPH_RECT, Mat, WARP_INVERSE_MAP, dilate, getStructuringElement, matFromArray, warpAffine } from '@banou/opencv-wasm'
 import { renderCover, type RigidLayer } from './pixel-rigid.ts'
-import { addPlateSamples, finishPlate, measureDrift, plateReference, plateStatistics, renderPlate, type LayerPlate, type PlateDrift } from './pixel-plate.ts'
+import { addPlateSamples, finishPlate, measureDrift, mergePlateStatistics, plateReference, plateStatistics, renderPlate, type LayerPlate, type PlateDrift, type PlateReference, type PlateStatistics } from './pixel-plate.ts'
+import { shareDeep, splitRange, type FramePool } from './pixel-share.ts'
 import type { Box } from './types.ts'
 
 /** Frames of one shot, decoded on demand at full resolution. */
@@ -306,18 +307,14 @@ export async function sceneSilhouettes(evidence: DrawingEvidence, options: Silho
   return { width, height, options: silhouetteOptions, frames }
 }
 
-/**
- * Two passes: a plain mean outside the drawings and other rigid layers, then a mean of the samples near
- * it. Then, unless `drift` is 0, each frame's drift on cells of that many pixels (see `PlateDrift`). `covers` gives, per frame, the pixels each rigid layer paints or leaves undecided (`renderCover` with
- * `undecided`), which show no camera scenery the plate can trust.
- */
-export async function buildLayerPlate(source: PixelFrameSource, camera: CameraPath, silhouettes: SceneSilhouettes,
-  options: { margin?: number; floor?: number; progress?: StageProgress; evidence?: Pick<MeasuredEvidence, 'others' | 'othersBackward'>; covers?: (frame: number) => Uint8Array[]; drift?: number } = {}): Promise<LayerPlate> {
-  const atlas = worldAtlas(camera), margin = options.margin ?? 3, size = source.width * source.height
-  const exclude = (frame: number) => {
-    const mask = unpackMask(silhouettes.frames[frame].packed, size), ev = options.evidence
-    // Pixels a rigid layer paints show that layer, not this plate.
-    for (const cover of options.covers?.(frame) ?? []) for (let p = 0; p < size; p++) mask[p] |= cover[p]
+/** What the camera plate samples: frames outside the drawings, outside the paint of `layers` and outside what only another motion explains. */
+export type LayerPlateSampling = { camera: CameraPath; silhouettes: SceneSilhouettes; margin: number; layers?: RigidLayer[]; evidence?: Pick<MeasuredEvidence, 'others' | 'othersBackward'> }
+
+function plateExclusion(sampling: LayerPlateSampling, size: number) {
+  return (frame: number) => {
+    const mask = unpackMask(sampling.silhouettes.frames[frame].packed, size), ev = sampling.evidence
+    // Pixels a rigid layer paints (or leaves undecided) show that layer, not this plate.
+    for (const layer of sampling.layers ?? []) { const cover = renderCover(layer, frame, true); for (let p = 0; p < size; p++) mask[p] |= cover[p] }
     // Another layer only claims a pixel when neither neighbor pair explains it under the camera.
     if (!ev?.others.length) return mask
     const forward = frame < ev.others.length ? unpackMask(ev.others[frame], size) : undefined
@@ -325,24 +322,53 @@ export async function buildLayerPlate(source: PixelFrameSource, camera: CameraPa
     for (let p = 0; p < size; p++) if ((forward?.[p] ?? 1) && (backward?.[p] ?? 1) && (forward || backward)) mask[p] = 1
     return mask
   }
-  const first = plateStatistics(atlas)
-  for (let frame = 0; frame < source.count; frame++) {
-    await options.progress?.(frame, source.count * 3)
-    addPlateSamples(first, camera, frame, await source.frame(frame), exclude(frame), margin)
+}
+
+/** One sampling pass of the camera plate over the frames from `range`'s first up to its second; with `reference`, only samples near it. */
+export async function layerPlateSamples(source: PixelFrameSource, sampling: LayerPlateSampling, range: [number, number], reference?: PlateReference): Promise<PlateStatistics> {
+  const exclude = plateExclusion(sampling, source.width * source.height), statistics = plateStatistics(worldAtlas(sampling.camera))
+  for (let frame = range[0]; frame < range[1]; frame++) addPlateSamples(statistics, sampling.camera, frame, await source.frame(frame), exclude(frame), sampling.margin, reference)
+  return statistics
+}
+
+/** The drift grids of the frames from `range`'s first up to its second, against `plate` (see `measureDrift`). */
+export async function layerPlateDrift(source: PixelFrameSource, sampling: LayerPlateSampling, plate: LayerPlate, cell: number, range: [number, number]): Promise<{ columns: number; rows: number; frames: Float32Array[] }> {
+  const exclude = plateExclusion(sampling, source.width * source.height), frames: Float32Array[] = []
+  let columns = 0, rows = 0
+  for (let frame = range[0]; frame < range[1]; frame++) {
+    const measured = measureDrift(renderPlate(plate, sampling.camera, frame), await source.frame(frame), exclude(frame), cell)
+    columns = measured.columns; rows = measured.rows; frames.push(measured.grid)
   }
-  const reference = plateReference(first, options.floor ?? 4), trimmed = plateStatistics(atlas)
-  for (let frame = 0; frame < source.count; frame++) {
-    await options.progress?.(source.count + frame, source.count * 3)
-    addPlateSamples(trimmed, camera, frame, await source.frame(frame), exclude(frame), margin, reference)
+  return { columns, rows, frames }
+}
+
+/**
+ * Two passes: a plain mean outside the drawings and other rigid layers, then a mean of the samples near
+ * it. Then, unless `drift` is 0, each frame's drift on cells of that many pixels (see `PlateDrift`). The
+ * rigid `layers` paint (or leave undecided, `renderCover`) pixels that show no camera scenery the plate can
+ * trust. With `pool`, every pass runs over ranges of frames on its threads; the sums merge in range order, so
+ * the plate matches the one made here to within float rounding.
+ */
+export async function buildLayerPlate(source: PixelFrameSource, camera: CameraPath, silhouettes: SceneSilhouettes,
+  options: { margin?: number; floor?: number; progress?: StageProgress; evidence?: Pick<MeasuredEvidence, 'others' | 'othersBackward'>; layers?: RigidLayer[]; drift?: number; pool?: FramePool } = {}): Promise<LayerPlate> {
+  const sampling: LayerPlateSampling = { camera, silhouettes, margin: options.margin ?? 3, ...(options.layers ? { layers: options.layers } : {}), ...(options.evidence ? { evidence: options.evidence } : {}) }
+  const { pool } = options, all: [number, number] = [0, source.count]
+  const shared = pool && shareDeep(sampling), ranges = pool && splitRange(0, source.count, pool.size)
+  const pass = async (reference?: PlateReference) => {
+    if (!pool) return layerPlateSamples(source, sampling, all, reference)
+    const parts = await pool.map<PlateStatistics>('layerPlateSamples', { sampling: shared, ...(reference ? { reference: shareDeep(reference) } : {}) }, ranges!)
+    for (const part of parts.slice(1)) mergePlateStatistics(parts[0], part)
+    return parts[0]
   }
-  const plate = finishPlate(trimmed), cell = options.drift ?? 64
+  await options.progress?.(0, 3)
+  const reference = plateReference(await pass(), options.floor ?? 4)
+  await options.progress?.(1, 3)
+  const plate = finishPlate(await pass(reference)), cell = options.drift ?? 64
   if (!cell) return plate
   // What the held paint cannot explain but a smooth field can: the shot's lighting changing.
-  const drift: PlateDrift = { cell, columns: 0, rows: 0, frames: [] }
-  for (let frame = 0; frame < source.count; frame++) {
-    await options.progress?.(source.count * 2 + frame, source.count * 3)
-    const measured = measureDrift(renderPlate(plate, camera, frame), await source.frame(frame), exclude(frame), cell)
-    drift.columns = measured.columns; drift.rows = measured.rows; drift.frames.push(measured.grid)
-  }
+  await options.progress?.(2, 3)
+  const parts = pool ? await pool.map<{ columns: number; rows: number; frames: Float32Array[] }>('layerPlateDrift', { sampling: shared, plate: shareDeep(plate), cell }, ranges!)
+    : [await layerPlateDrift(source, sampling, plate, cell, all)]
+  const drift: PlateDrift = { cell, columns: parts[0].columns, rows: parts[0].rows, frames: parts.flatMap(p => p.frames) }
   return { ...plate, drift }
 }

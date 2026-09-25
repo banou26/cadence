@@ -1,6 +1,7 @@
 import { availableParallelism } from 'node:os'
 import { Worker } from 'node:worker_threads'
 import type { CandidateMotion } from './pixel-camera.ts'
+import { shareDeep, splitRange, type FramePool } from './pixel-share.ts'
 import type { CameraPath } from './pixel-drawings.ts'
 import type { PixelFrame } from './pixel-frame.ts'
 import type { LayerPlate } from './pixel-plate.ts'
@@ -14,54 +15,19 @@ import { bandMedianPlate, type growSilhouettes, type refineSilhouettes } from '.
  * the sequential one. Frames and other large inputs live in shared memory (`shareDeep`), so a task sends
  * a handle, never a copy. Node only: the editor's browser build does not import this module.
  */
-export type Pool = {
-  size: number
-  /** The frames every task reads, in shared memory; set once with `setFrames`. */
-  source: PixelFrameSource
+export type Pool = FramePool & {
   setFrames(frames: PixelFrame[]): Promise<void>
-  /** Run `task` (a name in `pixel-pool-worker.ts`) once per range with the same input, results in range order. */
-  map<T>(task: string, input: unknown, ranges: [number, number][]): Promise<T[]>
   close(): Promise<void>
 }
 
-type Typed = Float32Array | Float64Array | Uint8Array | Uint16Array | Int16Array | Int32Array | Uint32Array
+export { shareDeep, splitRange }
 
-/** A copy of `value` whose typed arrays are backed by shared memory, so that posting it to a worker shares them. */
-export function shareDeep<T>(value: T, seen = new Map<unknown, unknown>()): T {
-  if (value === null || typeof value !== 'object') return value
-  if (seen.has(value)) return seen.get(value) as T
-  if (ArrayBuffer.isView(value) && !(value instanceof DataView)) {
-    const typed = value as unknown as Typed
-    if (typed.buffer instanceof SharedArrayBuffer) return value
-    const Kind = typed.constructor as new (buffer: SharedArrayBuffer) => Typed, copy = new Kind(new SharedArrayBuffer(typed.byteLength))
-    copy.set(typed)
-    seen.set(value, copy)
-    return copy as unknown as T
-  }
-  if (Array.isArray(value)) {
-    const out: unknown[] = []
-    seen.set(value, out)
-    for (const item of value) out.push(shareDeep(item, seen))
-    return out as T
-  }
-  const out: Record<string, unknown> = {}
-  seen.set(value, out)
-  for (const [key, item] of Object.entries(value)) if (typeof item !== 'function') out[key] = shareDeep(item, seen)
-  return out as T
-}
-
-/** The items from `first` up to `end` in `parts` contiguous ranges of near-equal length, empty ones left out. */
-export function splitRange(first: number, end: number, parts: number): [number, number][] {
-  const out: [number, number][] = [], n = end - first
-  for (let k = 0; k < parts; k++) {
-    const a = first + Math.floor(n * k / parts), b = first + Math.floor(n * (k + 1) / parts)
-    if (b > a) out.push([a, b])
-  }
-  return out
-}
-
-/** Every worker loads OpenCV once; `size` defaults to the machine's cores less two, at most 12. */
-export async function createPool(size = Math.max(1, Math.min(12, availableParallelism() - 2))): Promise<Pool> {
+/**
+ * Every worker loads OpenCV once; `size` defaults to the machine's cores less two, at most 12. Each of
+ * `modules` (URLs) is imported by every worker, and the tasks it exports as `tasks` join the built-in ones:
+ * a driver's own per-frame work runs there too.
+ */
+export async function createPool(size = Math.max(1, Math.min(12, availableParallelism() - 2)), modules: string[] = []): Promise<Pool> {
   const workers = Array.from({ length: size }, () => new Worker(new URL('./pixel-pool-worker.ts', import.meta.url)))
   const idle = [...workers], waiting: ((worker: Worker) => void)[] = []
   let next = 0, frames: PixelFrame[] = []
@@ -79,7 +45,7 @@ export async function createPool(size = Math.max(1, Math.min(12, availableParall
     pending.set(id, { resolve, reject })
     worker.postMessage({ id, ...body })
   })
-  await Promise.all(workers.map(worker => send(worker, { task: 'ready' })))
+  await Promise.all(workers.map(worker => send(worker, { task: 'ready', input: modules })))
   const pool: Pool = {
     size,
     source: { count: 0, width: 0, height: 0, frame: async index => frames[index] },

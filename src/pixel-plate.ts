@@ -133,6 +133,13 @@ export function medianReference(samples: PlateLumaSamples, floor = 4): { luma: F
   return { luma, tolerance }
 }
 
+/** Adds `other`'s sums and counts into `statistics`, both on the same atlas. */
+export function mergePlateStatistics(statistics: PlateStatistics, other: PlateStatistics): void {
+  const { sum, square, count } = statistics
+  for (let i = 0; i < sum.length; i++) { sum[i] += other.sum[i]; square[i] += other.square[i] }
+  for (let a = 0; a < count.length; a++) count[a] = Math.min(65535, count[a] + other.count[a])
+}
+
 export function finishPlate(statistics: PlateStatistics): LayerPlate {
   const { atlas, sum, count } = statistics, data = new Float32Array(sum.length)
   for (let a = 0; a < count.length; a++) if (count[a]) for (let c = 0; c < 3; c++) data[a * 3 + c] = sum[a * 3 + c] / count[a]

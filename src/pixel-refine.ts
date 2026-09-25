@@ -7,6 +7,7 @@ import { frameLayerLabels, type LayerFrames } from './pixel-frames.ts'
 import { pixelLuma, type PixelFrame } from './pixel-frame.ts'
 import { buildLayerPlate, packMask, unpackMask, type MeasuredCamera, type MeasuredEvidence, type PixelFrameSource, type SceneSilhouettes, type StageProgress } from './pixel-layers.ts'
 import { finishPlate, plateStatistics, renderPlate, type LayerPlate } from './pixel-plate.ts'
+import type { FramePool } from './pixel-share.ts'
 import { buildRigidPlate, claimRigidCover, hiddenBy, matteRigidLayer, measureScenePlanes, peelNearer, planeShown, refineRigidCover, renderCover, renderScene, type RigidLayer } from './pixel-rigid.ts'
 
 export type CarveOptions = {
@@ -390,15 +391,15 @@ export async function refineSilhouettes(source: PixelFrameSource, camera: Camera
  * shot's drawings sweep over all of it, and those the silhouettes miss stay out. `band` is how
  * far from the cover's edge rims are solved (a defocused edge needs more than the default),
  * and each `peel` round rebuilds the plates with the nearer planes peeled off (`peelNearer`), then every
- * rim. Returns copies of the layers.
+ * rim. With `pool`, the camera plate is sampled on its threads (`buildLayerPlate`). Returns copies of the layers.
  */
 export async function buildScenePlates(source: PixelFrameSource, camera: CameraPath, silhouettes: SceneSilhouettes, layers: RigidLayer[],
-  options: { evidence?: Pick<MeasuredEvidence, 'others' | 'othersBackward'>; drift?: number; backdropDrift?: number; backdropMedian?: boolean; margin?: number; floor?: number; mattes?: boolean; band?: number; peel?: number; progress?: StageProgress } = {}): Promise<{ plate: LayerPlate; layers: RigidLayer[] }> {
+  options: { evidence?: Pick<MeasuredEvidence, 'others' | 'othersBackward'>; drift?: number; backdropDrift?: number; backdropMedian?: boolean; margin?: number; floor?: number; mattes?: boolean; band?: number; peel?: number; progress?: StageProgress; pool?: FramePool } = {}): Promise<{ plate: LayerPlate; layers: RigidLayer[] }> {
   const size = source.width * source.height, drawn = (frame: number) => unpackMask(silhouettes.frames[frame].packed, size), { evidence, drift, margin, floor, progress } = options
   const band = options.band === undefined ? {} : { band: options.band }
   const plate = layers.some(layer => layer.backdrop) ? finishPlate(plateStatistics(worldAtlas(camera)))
     : await buildLayerPlate(source, camera, silhouettes, {
-      covers: frame => layers.map(layer => renderCover(layer, frame, true)), progress, ...(evidence ? { evidence } : {}), ...(drift === undefined ? {} : { drift }),
+      layers, progress, ...(evidence ? { evidence } : {}), ...(drift === undefined ? {} : { drift }), ...(options.pool ? { pool: options.pool } : {}),
       ...(margin === undefined ? {} : { margin }), ...(floor === undefined ? {} : { floor }),
     })
   const out = layers.map(layer => ({ ...layer }))
@@ -443,7 +444,7 @@ export async function refineRigidScene(source: PixelFrameSource, camera: Measure
   const next = await measureScenePlanes(source, camera, layers, { exclude: drawn, progress })
   // What lies behind each plane, from the new covers: the camera plate, and the farther planes' plates.
   const scene = next.some(layer => layer.backdrop) ? finishPlate(plateStatistics(worldAtlas(camera)))
-    : await buildLayerPlate(source, camera, silhouettes, { covers: frame => next.map(layer => renderCover(layer, frame, true)), progress, ...(evidence ? { evidence } : {}) })
+    : await buildLayerPlate(source, camera, silhouettes, { layers: next, progress, ...(evidence ? { evidence } : {}) })
   const withPlates: RigidLayer[] = []
   for (const [k, layer] of next.entries()) withPlates.push(k < next.length - 1 ? { ...layer, plate: await buildRigidPlate(source, layer, hiddenBy(next, k, drawn), { progress }) } : layer)
   const dropped: number[] = [], refined: RigidLayer[] = []

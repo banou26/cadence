@@ -1,15 +1,20 @@
 import { parentPort } from 'node:worker_threads'
 import { initOpenCV } from '@banou/opencv-wasm'
 import type { PixelFrame } from './pixel-frame.ts'
-import { measureDrawingEvidence, sceneSilhouettes, type PixelFrameSource } from './pixel-layers.ts'
+import { layerPlateDrift, layerPlateSamples, measureDrawingEvidence, sceneSilhouettes, type PixelFrameSource } from './pixel-layers.ts'
 import { growSilhouettes, refineSilhouettes } from './pixel-refine.ts'
+import type { PoolTask } from './pixel-share.ts'
 
 // One worker of `pixel-pool.ts`: each task runs a stage over a range of the shared frames.
 let source: PixelFrameSource | undefined
 const frames = () => { if (!source) throw new Error('The pool has no frames'); return source }
 
-const tasks: Record<string, (input: any, range: [number, number]) => Promise<unknown>> = {
-  ready: async () => { await initOpenCV(); return true },
+const tasks: Record<string, PoolTask> = {
+  ready: async (modules: string[]) => {
+    await initOpenCV()
+    for (const url of modules) Object.assign(tasks, (await import(url)).tasks)
+    return true
+  },
   frames: async (input: PixelFrame[]) => {
     source = { count: input.length, width: input[0].width, height: input[0].height, frame: async index => input[index] }
     return true
@@ -18,6 +23,8 @@ const tasks: Record<string, (input: any, range: [number, number]) => Promise<unk
   silhouettes: async ({ evidence, options }, range) => sceneSilhouettes(evidence, { ...options, source: frames(), frames: range }),
   carve: async ({ camera, silhouettes, plate, options }, range) => refineSilhouettes(frames(), camera, silhouettes, plate, { ...options, frames: range }),
   grow: async ({ camera, silhouettes, plate, options }, range) => growSilhouettes(frames(), camera, silhouettes, plate, { ...options, frames: range }),
+  layerPlateSamples: async ({ sampling, reference }, range) => layerPlateSamples(frames(), sampling, range, reference),
+  layerPlateDrift: async ({ sampling, plate, cell }, range) => layerPlateDrift(frames(), sampling, plate, cell, range),
 }
 
 /** The buffers of a result's own typed arrays, moved to the main thread rather than copied. */
@@ -31,7 +38,7 @@ function transferable(value: unknown, out = new Set<ArrayBuffer>()): ArrayBuffer
 
 parentPort!.on('message', async ({ id, task, input, range }: { id: number; task: string; input: unknown; range: [number, number] }) => {
   try {
-    const result = await tasks[task](input, range)
+    const result = await tasks[task](input, range, source!)
     parentPort!.postMessage({ id, result }, transferable(result))
   } catch (error) {
     parentPort!.postMessage({ id, error: error instanceof Error ? error.stack ?? error.message : String(error) })

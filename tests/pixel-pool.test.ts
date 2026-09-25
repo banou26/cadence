@@ -66,3 +66,18 @@ test('silhouettes, carve and growth run by workers, a range of frames each, are 
   sameFrames(grown, grownShared, 'growth')
   assert.deepEqual(grownShared.grown, grown.grown)
 })
+
+test('the camera plate sampled by workers, a range of frames each, matches the sequential one to float rounding', async () => {
+  await pool.setFrames(frames)
+  const evidence = await measureDrawingEvidence(source, camera, { rigid: [] }), silhouettes = await sceneSilhouettes(await annotateScenery(source, evidence), { minimumArea: 200, source })
+  const alone = await buildLayerPlate(source, camera, silhouettes, { evidence }), shared = await buildLayerPlate(pool.source, camera, silhouettes, { evidence, pool })
+  let counts = 0, largest = 0, driftLargest = 0
+  for (let a = 0; a < alone.count.length; a++) {
+    if (alone.count[a] !== shared.count[a]) { counts++; continue }
+    for (let c = 0; c < 3; c++) largest = Math.max(largest, Math.abs(alone.data[a * 3 + c] - shared.data[a * 3 + c]))
+  }
+  for (const [t, grid] of alone.drift!.frames.entries()) for (let i = 0; i < grid.length; i++) driftLargest = Math.max(driftLargest, Math.abs(grid[i] - shared.drift!.frames[t][i]))
+  assert.ok(alone.count.some(n => n > 0), 'the plate saw something')
+  assert.ok(counts === 0, `${counts} pixels sampled a different number of times`)
+  assert.ok(largest < .01 && driftLargest < .01, `colors differ by up to ${largest}, drift by ${driftLargest}`)
+})

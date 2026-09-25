@@ -5,7 +5,7 @@ import type { TranslationFit } from '../src/pixel-camera.ts'
 import type { PixelFrame } from '../src/pixel-frame.ts'
 import { buildLayerPlate, measureDrawingEvidence, packMask, sceneSilhouettes, unpackMask, type MeasuredCamera, type PixelFrameSource, type SceneSilhouettes } from '../src/pixel-layers.ts'
 import { buildScenePlates, refineRigidScene } from '../src/pixel-refine.ts'
-import { buildRigidPlate, matteRigidLayer, measureRigidCover, measureScenePlanes, orderPlanes, promoteBackdrop, refineRigidCover, renderCover, renderScene, rigidPaths, type RigidLayer } from '../src/pixel-rigid.ts'
+import { buildRigidPlate, matteRigidLayer, measureRigidCover, measureScenePlanes, orderPlanes, promoteBackdrop, refineRigidCover, renderScene, rigidPaths, type RigidLayer } from '../src/pixel-rigid.ts'
 
 before(async () => { await initOpenCV() })
 
@@ -105,7 +105,7 @@ function assertSame(actual: object, expected: object, label = '') {
 }
 /** The cover, then the camera plate outside it, then the cover without what that plate explains. */
 async function refined(layer: RigidLayer, silhouettes = nothing, exclude?: () => Uint8Array) {
-  const plate = await buildLayerPlate(source, camera, silhouettes, { covers: t => [renderCover(layer, t, true)] })
+  const plate = await buildLayerPlate(source, camera, silhouettes, { layers: [layer] })
   return refineRigidCover(source, camera, plate, layer, { exclude })
 }
 
@@ -177,7 +177,7 @@ test('a second pass that skips the held drawing finds the paint beside it, the e
 test('the scene of camera plate and rigid layer reproduces the frames outside the held drawing', async () => {
   const [found] = rigidPaths(camera), layer: RigidLayer = await refined(await measureRigidCover(source, camera, found, { exclude: () => cel }), drawn, () => cel)
   layer.plate = await buildRigidPlate(source, layer, () => cel)
-  const plate = await buildLayerPlate(source, camera, drawn, { covers: t => [renderCover(layer, t, true)] })
+  const plate = await buildLayerPlate(source, camera, drawn, { layers: [layer] })
   let checked = 0, wrong = 0
   for (const t of [3, 14, 26]) {
     const rendered = renderScene(plate, camera, [layer], t), v = frames[t].data
@@ -194,8 +194,8 @@ test('the scene of camera plate and rigid layer reproduces the frames outside th
 
 test('with one sliding layer, the scene\'s plates are the camera plate, the layer\'s plate and its matte as before', async () => {
   const [found] = rigidPaths(camera), layer = await measureRigidCover(source, camera, found, { exclude: () => cel })
-  const covers = (t: number) => [renderCover(layer, t, true)], exclude = (t: number) => unpackMask(drawn.frames[t].packed, W * H)
-  const plate = await buildLayerPlate(source, camera, drawn, { covers }), own = await buildRigidPlate(source, layer, exclude)
+  const exclude = (t: number) => unpackMask(drawn.frames[t].packed, W * H)
+  const plate = await buildLayerPlate(source, camera, drawn, { layers: [layer] }), own = await buildRigidPlate(source, layer, exclude)
   const matte = await matteRigidLayer(source, camera, plate, { ...layer, plate: own }, { exclude })
   const scene = await buildScenePlates(source, camera, drawn, [layer])
   assertSame(scene.plate, plate, 'plate')
@@ -204,7 +204,7 @@ test('with one sliding layer, the scene\'s plates are the camera plate, the laye
   assert.ok(layer.plate === undefined, 'the layers given are left as they were')
   // The camera plate's own knobs reach it.
   const tuned = await buildScenePlates(source, camera, drawn, [layer], { margin: 5, floor: 2, mattes: false })
-  assertSame(tuned.plate, await buildLayerPlate(source, camera, drawn, { covers, margin: 5, floor: 2 }), 'tuned plate')
+  assertSame(tuned.plate, await buildLayerPlate(source, camera, drawn, { layers: [layer], margin: 5, floor: 2 }), 'tuned plate')
 })
 
 test('with one sliding layer, the second pass drops the same cover as before', async () => {
@@ -245,7 +245,7 @@ test('a redrawn cel in front of the sliding forest is the only drawing: forest e
 test('the rim of the sliding layer is unmixed from the scenery behind it, and the scene is known and right there', async () => {
   const [found] = rigidPaths(camera), layer: RigidLayer = await refined(await measureRigidCover(source, camera, found, { exclude: () => cel }), drawn, () => cel)
   layer.plate = await buildRigidPlate(source, layer, () => cel)
-  const plate = await buildLayerPlate(source, camera, drawn, { covers: t => [renderCover(layer, t, true)] })
+  const plate = await buildLayerPlate(source, camera, drawn, { layers: [layer] })
   const matte = await matteRigidLayer(source, camera, plate, layer, { exclude: () => cel })
   // True coverage of each rim atlas pixel, from 4 x 4 samples of the layer.
   let error = 0, solved = 0

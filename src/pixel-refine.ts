@@ -196,20 +196,28 @@ export type ReleaseOptions = {
   texture?: number
   /** Held regions under this many pixels stay with the drawing. */
   minimumArea?: number
+  /**
+   * A held region is released only when this fraction of its border is the layer's own lines moving at the
+   * redraw: scenery seen between walkers is ringed by outlines that move, while a still part of a drawing,
+   * detailed as it may be, is bounded by its own outline, which holds.
+   */
+  enclosed?: number
 }
 
 /**
  * Release the scenery a layer's silhouette holds between its drawings. A layer is what updates on its own
  * redraws, so inside each hold's silhouette a region whose pixels changed at neither redraw bounding the
  * hold (the pair into its first frame and the pair out of its last) is not this layer's update. When it
- * also carries scenery's texture, rather than a cel's flat fill, it is what shows between the drawings
- * (the wagon between market-pan's walkers) and is taken out of every frame of the hold, so the plate
- * learns it. A hold with no redraw on either side has nothing to compare and is kept. Run it on the final
+ * also carries scenery's texture, rather than a cel's flat fill, and is ringed by the layer's lines that
+ * moved at the redraw, it is what shows between the drawings (the wagon between market-pan's walkers) and
+ * is taken out of every frame of the hold, so the plate learns it; pieces the release cuts off under the
+ * silhouettes' minimum area go too. A hold with no redraw on either side has nothing to compare and is kept. Run it on the final
  * silhouettes: growth fills enclosed holes again.
  */
 export async function releaseHeldScenery(source: PixelFrameSource, evidence: DrawingEvidence, silhouettes: SceneSilhouettes, frames: LayerFrames,
   options: ReleaseOptions & { progress?: StageProgress } = {}): Promise<SceneSilhouettes & { released: number[] }> {
-  const gradient = options.gradient ?? 8, texture = options.texture ?? .25, minimumArea = options.minimumArea ?? 32
+  const gradient = options.gradient ?? 8, texture = options.texture ?? .25, minimumArea = options.minimumArea ?? 32, enclosed = options.enclosed ?? .5
+  const splinter = silhouettes.options.minimumArea ?? 800
   const { width, height } = source, size = width * height, { atlas, camera, pairs } = evidence
   const masks = silhouettes.frames.map(f => unpackMask(f.packed, size)), released = silhouettes.frames.map(() => 0)
   const holds = frames.layers.flatMap(layer => layer.drawings.map(drawing => ({ layer: layer.id, drawing })))
@@ -229,14 +237,22 @@ export async function releaseHeldScenery(source: PixelFrameSource, evidence: Dra
     const luma = pixelLuma(await source.frame(first))
     using heldMat = matFromArray(height, width, CV_8UC1, held), labels = new Mat(), stats = new Mat(), centroids = new Mat()
     const count = connectedComponentsWithStats(heldMat, labels, stats, centroids, 4), l = labels.data32S, rough = new Uint32Array(count), area = new Uint32Array(count)
+    // Border per region: neighbors outside it, those outside the layer, and those that moved at the redraw.
+    const border = new Uint32Array(count), open = new Uint32Array(count), moving = new Uint32Array(count)
     for (let y = 1; y < height - 1; y++) for (let x = 1; x < width - 1; x++) {
       const p = y * width + x, k = l[p]
       if (!k) continue
       area[k]++
       if (Math.hypot(luma[p + 1] - luma[p - 1], luma[p + width] - luma[p - width]) / 2 > gradient) rough[k]++
+      for (const q of [p - 1, p + 1, p - width, p + width]) {
+        if (l[q] === k) continue
+        border[k]++
+        if (own[q] !== layer + 1) open[k]++
+        else if (changed[q]) moving[k]++
+      }
     }
     const release = new Uint8Array(count)
-    for (let k = 1; k < count; k++) release[k] = Number(area[k] >= minimumArea && rough[k] >= texture * area[k])
+    for (let k = 1; k < count; k++) release[k] = Number(area[k] >= minimumArea && rough[k] >= texture * area[k] && open[k] <= .1 * border[k] && moving[k] >= enclosed * border[k])
     // The hold's drawing stays put in the world, so every frame of it loses the same world pixels.
     for (let f = first; f <= drawing.last; f++) {
       const o = frameOffset(camera, atlas, f), dx = o.x - offset.x, dy = o.y - offset.y, mask = masks[f]
@@ -249,7 +265,16 @@ export async function releaseHeldScenery(source: PixelFrameSource, evidence: Dra
       }
     }
   }
-  return { ...silhouettes, frames: masks.map(mask => silhouetteFrame(mask, width, height)), released }
+  // What a release cuts off a silhouette goes the way of any small component.
+  return { ...silhouettes, frames: masks.map((mask, f) => released[f] ? silhouetteFrame(dropSmall(mask, width, height, splinter), width, height) : silhouettes.frames[f]), released }
+}
+
+/** The mask without its 8-connected components under `minimum` pixels. */
+function dropSmall(mask: Uint8Array, width: number, height: number, minimum: number): Uint8Array {
+  using solid = matFromArray(height, width, CV_8UC1, mask), labels = new Mat(), stats = new Mat(), centroids = new Mat()
+  const count = connectedComponentsWithStats(solid, labels, stats, centroids, 8), l = labels.data32S, keep = new Uint8Array(count)
+  for (let k = 1; k < count; k++) keep[k] = Number(stats.data32S[k * stats.cols + CC_STAT_AREA] >= minimum)
+  return mask.map((m, p) => m && keep[l[p]] ? 1 : 0)
 }
 
 /**

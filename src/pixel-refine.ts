@@ -6,7 +6,7 @@ import { fillEnclosed, frameOffset, worldAtlas, type CameraPath } from './pixel-
 import { pixelLuma, type PixelFrame } from './pixel-frame.ts'
 import { buildLayerPlate, packMask, unpackMask, type MeasuredCamera, type MeasuredEvidence, type PixelFrameSource, type SceneSilhouettes, type StageProgress } from './pixel-layers.ts'
 import { finishPlate, plateStatistics, renderPlate, type LayerPlate } from './pixel-plate.ts'
-import { buildRigidPlate, hiddenBy, matteRigidLayer, measureRigidCover, planeShown, refineRigidCover, renderCover, renderScene, type RigidLayer } from './pixel-rigid.ts'
+import { buildRigidPlate, hiddenBy, matteRigidLayer, measureScenePlanes, planeShown, refineRigidCover, renderCover, renderScene, type RigidLayer } from './pixel-rigid.ts'
 
 export type CarveOptions = {
   /** Only pixels this close to the silhouette edge can be carved. */
@@ -249,31 +249,31 @@ export async function buildScenePlates(source: PixelFrameSource, camera: CameraP
 }
 
 /**
- * The second pass over rigid layers, once the drawings are known: each cover is measured again without
- * the drawings, cover the camera plate explains is dropped, both kinds of plate are rebuilt, each rim is
- * matted and the silhouettes carved again against the new scene. The returned plate is the camera plate the carve used;
- * rebuild it from the returned silhouettes. With no rigid layers the input comes back unchanged.
+ * The second pass over the scene's planes, in back-to-front order, once the drawings are known: each
+ * plane but the backdrop is measured again without the drawings, front to back; cover what lies behind a
+ * plane explains is dropped; the plates and rims are rebuilt back to front, and the silhouettes carved
+ * again against the new scene. The returned plate is the camera plate the carve used; rebuild it from the
+ * returned silhouettes. With no rigid layers the input comes back unchanged.
  */
 export async function refineRigidScene(source: PixelFrameSource, camera: MeasuredCamera, silhouettes: SceneSilhouettes, layers: RigidLayer[],
   options: { evidence?: Pick<MeasuredEvidence, 'others' | 'othersBackward'>; carve?: CarveOptions & { minimumArea?: number }; progress?: StageProgress } = {}):
   Promise<{ layers: RigidLayer[]; silhouettes: SceneSilhouettes & { carved?: number[] }; plate?: LayerPlate; dropped: number[] }> {
   if (!layers.length) return { layers, silhouettes, dropped: [] }
-  const size = source.width * source.height, drawn = (frame: number) => unpackMask(silhouettes.frames[frame].packed, size)
-  let next: RigidLayer[] = []
-  for (const layer of layers) next.push(await measureRigidCover(source, camera, layer, { exclude: drawn, progress: options.progress }))
-  const covers = (frame: number) => next.map(layer => renderCover(layer, frame, true)), evidence = options.evidence
-  const scene = await buildLayerPlate(source, camera, silhouettes, { covers, progress: options.progress, ...(evidence ? { evidence } : {}) })
+  const size = source.width * source.height, drawn = (frame: number) => unpackMask(silhouettes.frames[frame].packed, size), { evidence, progress } = options
+  const next = await measureScenePlanes(source, camera, layers, { exclude: drawn, progress })
+  // What lies behind each plane, from the new covers: the camera plate, and the farther planes' plates.
+  const scene = next.some(layer => layer.backdrop) ? finishPlate(plateStatistics(worldAtlas(camera)))
+    : await buildLayerPlate(source, camera, silhouettes, { covers: frame => next.map(layer => renderCover(layer, frame, true)), progress, ...(evidence ? { evidence } : {}) })
+  const withPlates: RigidLayer[] = []
+  for (const [k, layer] of next.entries()) withPlates.push(k < next.length - 1 ? { ...layer, plate: await buildRigidPlate(source, layer, hiddenBy(next, k, drawn), { progress }) } : layer)
   const dropped: number[] = [], refined: RigidLayer[] = []
-  for (const layer of next) {
-    const { dropped: count, ...kept } = await refineRigidCover(source, camera, scene, layer, { exclude: drawn, progress: options.progress })
+  for (const [k, layer] of next.entries()) {
+    if (layer.backdrop) { refined.push(layer); dropped.push(0); continue }
+    const behind = k > 0 ? { behind: (frame: number) => renderScene(scene, camera, withPlates.slice(0, k), frame) } : {}
+    const { dropped: count, ...kept } = await refineRigidCover(source, camera, scene, layer, { exclude: hiddenBy(next, k, drawn), progress, ...behind })
     refined.push(kept); dropped.push(count)
   }
-  next = refined
-  const plate = await buildLayerPlate(source, camera, silhouettes, { covers, progress: options.progress, ...(evidence ? { evidence } : {}) })
-  for (const layer of next) {
-    layer.plate = await buildRigidPlate(source, layer, drawn, { progress: options.progress })
-    layer.matte = await matteRigidLayer(source, camera, plate, layer, { exclude: drawn, progress: options.progress })
-  }
-  const carved = await refineSilhouettes(source, camera, silhouettes, plate, { ...options.carve, layers: next, progress: options.progress })
-  return { layers: next, silhouettes: carved, plate, dropped }
+  const { plate, layers: out } = await buildScenePlates(source, camera, silhouettes, refined, { progress, ...(evidence ? { evidence } : {}) })
+  const carved = await refineSilhouettes(source, camera, silhouettes, plate, { ...options.carve, layers: out, progress })
+  return { layers: out, silhouettes: carved, plate, dropped }
 }

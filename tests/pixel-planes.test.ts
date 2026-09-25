@@ -5,7 +5,7 @@ import type { TranslationFit } from '../src/pixel-camera.ts'
 import { cameraPath, worldAtlas } from '../src/pixel-drawings.ts'
 import type { PixelFrame } from '../src/pixel-frame.ts'
 import { packMask, rigidRim, unpackMask, type MeasuredCamera, type PixelFrameSource, type SceneSilhouettes } from '../src/pixel-layers.ts'
-import { buildScenePlates, refineSilhouettes } from '../src/pixel-refine.ts'
+import { buildScenePlates, refineRigidScene, refineSilhouettes } from '../src/pixel-refine.ts'
 import { measurePlaneCover, measureScenePlanes, orderPlanes, pathSpeed, renderCover, renderScene, rigidPaths, type RigidLayer, type RigidOptions } from '../src/pixel-rigid.ts'
 
 before(async () => { await initOpenCV() })
@@ -31,7 +31,8 @@ const trunks = (() => {
   for (let x = 10; x < 700; x += 44 + next() * 40) out.push({ x, half: 9 + next() * 9 })
   return out
 })()
-export const trunk = (u: number) => trunks.some(t => Math.abs(u - t.x) < t.half)
+const trunkIn = (list: { x: number; half: number }[]) => (u: number) => list.some(t => Math.abs(u - t.x) < t.half)
+export const trunk = trunkIn(trunks)
 /** Bushes in the middle plane's coordinates: blobs on the lower two thirds. */
 const bushes = (() => {
   const next = random(21), out: { x: number; y: number; r: number }[] = []
@@ -41,24 +42,26 @@ const bushes = (() => {
 export const bush = (u: number, v: number) => bushes.some(b => Math.hypot(u - b.x, (v - b.y) * 1.3) < b.r)
 /** The backdrop in its own coordinates: a smooth ramp with slow texture. */
 export const backdropColor = (u: number, v: number) => { const s = far(u, v); return [150 + s + v * .2, 140 + s * .8, 120 + s * .6] }
-export function scene(x: number, y: number, t: number): number[] {
+const sceneWith = (isTrunk: (u: number) => boolean) => (x: number, y: number, t: number): number[] => {
   const near = x + NEAR * t, middle = x + MIDDLE * t, back = x + FAR * t
-  if (trunk(near)) { const s = bark(near, y); return [70 + s, 60 + s * .9, 50 + s * .8] }
+  if (isTrunk(near)) { const s = bark(near, y); return [70 + s, 60 + s * .9, 50 + s * .8] }
   if (bush(middle, y)) { const s = leaves(middle, y); return [60 + s * .6, 120 + s, 70 + s * .7] }
   return backdropColor(back, y)
 }
-export const frames: PixelFrame[] = Array.from({ length: FRAMES }, (_, t) => {
+export const scene = sceneWith(trunk)
+const render = (at: (x: number, y: number, t: number) => number[]): PixelFrame[] => Array.from({ length: FRAMES }, (_, t) => {
   const data = new Float32Array(W * H * 3), next = random(600 + t)
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
     const c = [0, 0, 0]
     for (const [sx, sy] of [[.25, .25], [.75, .25], [.25, .75], [.75, .75]]) {
-      const s = scene(x + sx, y + sy, t)
+      const s = at(x + sx, y + sy, t)
       for (let k = 0; k < 3; k++) c[k] += s[k] / 4
     }
     for (let k = 0; k < 3; k++) data[(y * W + x) * 3 + k] = c[k] + (next() - .5) * 1.2
   }
   return { width: W, height: H, data }
 })
+export const frames = render(scene)
 export const source: PixelFrameSource = { count: FRAMES, width: W, height: H, frame: async index => frames[index] }
 const still = { dx: 0, dy: 0, residual: 0, samples: 0, iterations: 0 } as TranslationFit
 /** The camera stage's result for this shot: the camera is the trunks, and both other planes were found on every pair. */
@@ -81,16 +84,19 @@ const found = rigidPaths(camera)
 export const middle = found.find(f => Math.abs(f.steps[0].dx + MIDDLE) < .5)!, backdrop = found.find(f => Math.abs(f.steps[0].dx + FAR) < .5)!
 /** The camera's own plane measured against the two planes behind it. */
 export const cameraPlane = (options: RigidOptions = {}) => measurePlaneCover(source, { path: camera, measured: FRAMES - 1 }, [middle.path, backdrop.path], options)
-/** Cover recall on the trunk pixels a plane decided and cover on its decided gap pixels, leaving out the antialiased edge pixels. */
-export function trunkScore(plane: RigidLayer) {
+/**
+ * Cover recall on the trunk pixels a plane decided, cover on its decided gap pixels, and cover on the
+ * decided pixels of `narrow` gaps, leaving out the antialiased edge pixels.
+ */
+export function trunkScore(plane: RigidLayer, isTrunk = trunk, narrowGap = (_: number) => false) {
   const { atlas, cover, decided } = plane
-  let trunks = 0, hit = 0, gaps = 0, wrong = 0
+  let trunks = 0, hit = 0, gaps = 0, wrong = 0, narrow = 0, filled = 0
   for (let y = 0; y < atlas.height; y++) for (let a = 0; a < atlas.width; a++) {
-    const u = a + atlas.x + .5, truth = trunk(u), i = y * atlas.width + a
-    if (!decided[i] || trunk(u - 1) !== truth || trunk(u + 1) !== truth) continue
-    if (truth) { trunks++; hit += cover[i] } else { gaps++; wrong += cover[i] }
+    const u = a + atlas.x + .5, truth = isTrunk(u), i = y * atlas.width + a
+    if (!decided[i] || isTrunk(u - 1) !== truth || isTrunk(u + 1) !== truth) continue
+    if (truth) { trunks++; hit += cover[i] } else if (narrowGap(u)) { narrow++; filled += cover[i] } else { gaps++; wrong += cover[i] }
   }
-  return { recall: hit / trunks, gaps: wrong / gaps }
+  return { recall: hit / trunks, gaps: wrong / gaps, narrow: filled / narrow }
 }
 
 test('the camera plane\'s paint is found up to its leading edges while the planes behind it move', async () => {
@@ -164,8 +170,8 @@ test('evidence rims come from the sliding planes alone, not the camera\'s own pl
 const none = packMask(new Uint8Array(W * H))
 export const nothing: SceneSilhouettes = { width: W, height: H, options: {}, frames: frames.map(() => ({ packed: none, area: 0, components: [] })) }
 /** Per frame: the share of pixels the scene knows, and the share of those off the frame by more than `tolerance` codes. */
-export function sceneScore(plate: Parameters<typeof renderScene>[0], layers: RigidLayer[], frame: number, tolerance = 8) {
-  const rendered = renderScene(plate, camera, layers, frame), pixels = frames[frame].data
+export function sceneScore(plate: Parameters<typeof renderScene>[0], layers: RigidLayer[], frame: number, tolerance = 8, shot = frames) {
+  const rendered = renderScene(plate, camera, layers, frame), pixels = shot[frame].data
   let known = 0, wrong = 0
   for (let p = 0; p < W * H; p++) {
     if (!rendered.known[p]) continue
@@ -237,5 +243,25 @@ test('a silhouette over the planes behind carves to any depth, over the camera\'
     }
     assert.ok(gapsCarved / gaps > .8, `frame ${frame}: gaps carved ${(gapsCarved / gaps).toFixed(4)}`)
     assert.ok(trunksKept / trunks > .95, `frame ${frame}: trunks kept ${(trunksKept / trunks).toFixed(4)}`)
+  }
+})
+
+// The same shot with one more trunk 4 px from each neighbor: narrow gaps the cover's closing pulls in.
+const narrowTrunk = trunkIn([...trunks, { x: 283.5, half: 10.5 }]), narrowGap = (u: number) => (u > 269 && u < 273) || (u > 294 && u < 298)
+const narrowFrames = render(sceneWith(narrowTrunk)), narrowSource: PixelFrameSource = { ...source, frame: async index => narrowFrames[index] }
+
+test('the second pass drops the narrow gaps the camera cover\'s closing pulled in, against the planes behind', async () => {
+  const first = await buildScenePlates(narrowSource, camera, nothing, await measureScenePlanes(narrowSource, camera, orderPlanes(camera, rigidPaths(camera))))
+  const before = trunkScore(first.layers[2], narrowTrunk, narrowGap)
+  // Control: the first pass does fill them, from paint on both sides.
+  assert.ok(before.narrow > .8, `narrow gaps in the first pass ${before.narrow.toFixed(4)}`)
+  const second = await refineRigidScene(narrowSource, camera, nothing, first.layers)
+  assert.deepEqual(second.layers.map(l => l.backdrop ? 'backdrop' : l.camera ? 'camera' : 'plane'), ['backdrop', 'plane', 'camera'])
+  const after = trunkScore(second.layers[2], narrowTrunk, narrowGap)
+  assert.ok(after.narrow < .1, `narrow gaps after the second pass ${after.narrow.toFixed(4)}`)
+  assert.ok(after.recall > .95 && after.gaps < .006, `trunks after the second pass ${JSON.stringify(after)}`)
+  for (const frame of [3, 17, 30]) {
+    const was = sceneScore(first.plate, first.layers, frame, 8, narrowFrames), now = sceneScore(second.plate!, second.layers, frame, 8, narrowFrames)
+    assert.ok(now.wrong < was.wrong * .7, `frame ${frame}: wrong ${now.wrong.toFixed(4)} after, ${was.wrong.toFixed(4)} before`)
   }
 })

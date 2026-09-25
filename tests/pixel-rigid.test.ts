@@ -4,7 +4,7 @@ import { initOpenCV } from '@banou/opencv-wasm'
 import type { TranslationFit } from '../src/pixel-camera.ts'
 import type { PixelFrame } from '../src/pixel-frame.ts'
 import { buildLayerPlate, measureDrawingEvidence, packMask, sceneSilhouettes, unpackMask, type MeasuredCamera, type PixelFrameSource, type SceneSilhouettes } from '../src/pixel-layers.ts'
-import { buildScenePlates } from '../src/pixel-refine.ts'
+import { buildScenePlates, refineRigidScene } from '../src/pixel-refine.ts'
 import { buildRigidPlate, matteRigidLayer, measureRigidCover, measureScenePlanes, orderPlanes, refineRigidCover, renderCover, renderScene, rigidPaths, type RigidLayer } from '../src/pixel-rigid.ts'
 
 before(async () => { await initOpenCV() })
@@ -194,6 +194,13 @@ test('with one sliding layer, the scene\'s plates are the camera plate, the laye
   assertSame(scene.layers[0].plate!, own, 'layer plate')
   assertSame(scene.layers[0].matte!, matte, 'matte')
   assert.ok(layer.plate === undefined, 'the layers given are left as they were')
+})
+
+test('with one sliding layer, the second pass drops the same cover as before', async () => {
+  const [found] = rigidPaths(camera), first = await measureRigidCover(source, camera, found)
+  const expected = await refined(await measureRigidCover(source, camera, found, { exclude: () => cel }), drawn, () => cel)
+  const { layers } = await refineRigidScene(source, camera, drawn, [first])
+  assertSame({ cover: layers[0].cover }, { cover: expected.cover })
 })
 
 test('a redrawn cel in front of the sliding forest is the only drawing: forest edges crossing scenery are not ink', async () => {

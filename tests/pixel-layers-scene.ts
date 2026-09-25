@@ -4,10 +4,10 @@ import { assembleCel, composeCels, type HeldCel } from '../src/pixel-cels.ts'
 import { discoverFrames, encodeVideo, readFrame, writeRgba } from '../src/io.ts'
 import { drawingInk, ARRIVE, LEAVE } from '../src/pixel-drawings.ts'
 import { pixelFrame, pixelLuma, type PixelFrame } from '../src/pixel-frame.ts'
-import { annotateScenery, buildLayerPlate, measureCameraPath, measureDrawingEvidence, sceneSilhouettes, unpackMask, type PixelFrameSource } from '../src/pixel-layers.ts'
+import { annotateScenery, measureCameraPath, measureDrawingEvidence, sceneSilhouettes, unpackMask, type PixelFrameSource } from '../src/pixel-layers.ts'
 import { frameLayerLabels, layerFrames } from '../src/pixel-frames.ts'
-import { growSilhouettes, refineRigidScene, refineSilhouettes } from '../src/pixel-refine.ts'
-import { buildRigidPlate, matteRigidLayer, measureRigidCover, renderCover, renderScene, rigidPaths, type RigidLayer } from '../src/pixel-rigid.ts'
+import { buildScenePlates, growSilhouettes, refineRigidScene, refineSilhouettes } from '../src/pixel-refine.ts'
+import { measureScenePlanes, orderPlanes, renderCover, renderScene, rigidPaths, type RigidLayer } from '../src/pixel-rigid.ts'
 import { matteLayer } from '../src/pixel-matte.ts'
 import { writePreview } from '../src/io.ts'
 
@@ -36,38 +36,37 @@ let started = clock()
 const camera = await measureCameraPath(source, { progress: log('camera') })
 const timing: Record<string, number> = { camera: clock() - started }
 started = clock()
-// Layers that slide with their own motion over the camera's plate, such as a parallax forest.
-let rigid: RigidLayer[] = []
-for (const path of rigidPaths(camera)) rigid.push(await measureRigidCover(source, camera, path, { progress: log('sliding layer') }))
+// Layers that slide with their own motion, back to front: over the camera's plate, such as a parallax
+// forest, or behind the camera's own plane, which then joins them with the farthest as the backdrop.
+let rigid: RigidLayer[] = await measureScenePlanes(source, camera, orderPlanes(camera, rigidPaths(camera)), { progress: log('sliding layer') })
 timing.rigid = clock() - started; started = clock()
 const evidence = await annotateScenery(source, await measureDrawingEvidence(source, camera, { progress: log('changes'), rigid }), { progress: log('scenery') })
 timing.changes = clock() - started; started = clock()
 const raw = await sceneSilhouettes(evidence, { ...silhouetteOptions, progress: log('silhouettes'), source })
 timing.silhouettes = clock() - started; started = clock()
 const { width, height } = source, size = width * height
-const drawn = (from: typeof raw) => (frame: number) => unpackMask(from.frames[frame].packed, size)
-const covers = (frame: number) => rigid.map(layer => renderCover(layer, frame, true))
-const draft = await buildLayerPlate(source, camera, raw, { progress: log('plate'), evidence, covers })
-for (const layer of rigid) layer.plate = await buildRigidPlate(source, layer, drawn(raw))
+const draft = await (async () => {
+  const built = await buildScenePlates(source, camera, raw, rigid, { evidence, mattes: false, progress: log('plate') })
+  rigid = built.layers
+  return built.plate
+})()
 timing.plate = clock() - started; started = clock()
 let silhouettes = await refineSilhouettes(source, camera, raw, draft, { progress: log('carve'), layers: rigid })
 if (rigid.length) {
   const second = await refineRigidScene(source, camera, silhouettes, rigid, { evidence, progress: log('sliding layers again') })
   rigid = second.layers; silhouettes = { ...second.silhouettes, carved: silhouettes.carved.map((n, i) => n + (second.silhouettes.carved?.[i] ?? 0)) }
 }
-let plate = await buildLayerPlate(source, camera, silhouettes, { progress: log('plate again'), evidence, covers })
-const rigidPlates = async () => {
-  for (const layer of rigid) {
-    layer.plate = await buildRigidPlate(source, layer, drawn(silhouettes))
-    layer.matte = await matteRigidLayer(source, camera, plate, layer, { exclude: drawn(silhouettes) })
-  }
+// The camera plate, then every plane's plate and rim matte back to front.
+const scenePlates = async (label: string) => {
+  const built = await buildScenePlates(source, camera, silhouettes, rigid, { evidence, progress: log(label) })
+  rigid = built.layers
+  return built.plate
 }
-await rigidPlates()
+let plate = await scenePlates('plate again')
 // Parts of a drawing that never changed carry no ink; the scene cannot explain them beside the silhouette.
 const grown = await growSilhouettes(source, camera, silhouettes, plate, { layers: rigid, progress: log('grow') })
 silhouettes = { ...grown, carved: silhouettes.carved }
-plate = await buildLayerPlate(source, camera, silhouettes, { progress: log('plate after growth'), evidence, covers })
-await rigidPlates()
+plate = await scenePlates('plate after growth')
 const refined = silhouettes
 const scene = (frame: number) => renderScene(plate, camera, rigid, frame)
 timing.refine = clock() - started
@@ -112,7 +111,7 @@ for (let frame = 0; frame < source.count; frame++) {
   const ink = drawingInk(evidence, frame, 'either', 0, undefined, 1, silhouetteOptions.sceneryLeaves ?? 'never', silhouetteOptions.leaveHorizon ?? 0, { luma, tolerance: silhouetteOptions.holdTolerance ?? 12 })
   const rendered = scene(frame), cut = matteLayer(pixels, mask, rendered)
   const cover = new Uint8Array(size)
-  for (const layer of rigid) { const own = renderCover(layer, frame); for (let p = 0; p < size; p++) cover[p] |= own[p] }
+  for (const layer of rigid.filter(l => !l.backdrop)) { const own = renderCover(layer, frame); for (let p = 0; p < size; p++) cover[p] |= own[p] }
   const residual = new Float32Array(size)
   let outside = 0, over12 = 0, over20 = 0, unknown = 0
   const values: number[] = []
@@ -210,17 +209,21 @@ for (const layer of layers.layers) for (const [i, drawing] of layer.drawings.ent
   cels.push({ layer: layer.id, drawing: i, file, first: drawing.first, last: drawing.last, atlas: { x: cut.x, y: cut.y, width: cut.width, height: cut.height } })
 }
 await writeFile(`${out}/pixel-cels-${shot}.json`, JSON.stringify({
-  shot, note: 'Atlas pixel (u, v) shows at frame t at x = u + atlas.x + camera[t].dx, y = v + atlas.y + camera[t].dy; the plate and cels share the atlas.',
+  shot, note: 'Atlas pixel (u, v) shows at frame t at x = u + atlas.x + camera[t].dx, y = v + atlas.y + camera[t].dy; the plate and cels share the atlas. To recompose a frame, paint the plate, then the sliding planes of pixel-layers-<shot>.json in their order (back to front, each on its own atlas and path), then the cels.',
   atlas: evidence.atlas, plate: `pixel-plate-${shot}.png`, camera: camera.positions, cels,
 }, null, 1))
 const mean = (key: 'within6' | 'within12' | 'outside6') => rebuilt.reduce((s, r) => s + r[key] * (key === 'outside6' ? 1 : r.layered), 0) / (key === 'outside6' ? rebuilt.length : Math.max(1, rebuilt.reduce((s, r) => s + r.layered, 0)))
 console.log(`rebuilt from layers: drawing pixels within 6 codes ${(mean('within6') * 100).toFixed(1)}%, within 12 ${(mean('within12') * 100).toFixed(1)}%; scene within 6 ${(mean('outside6') * 100).toFixed(1)}%`)
 const known = plate.count.reduce((sum, n) => sum + Number(n > 0), 0)
 await writeFile(`${out}/pixel-layers-${shot}.json`, JSON.stringify({
-  shot, frames: source.count, timingMs: timing, silhouetteOptions,
+  shot, frames: source.count, width, height, timingMs: timing, silhouetteOptions,
+  // The plate's lighting per frame, in frame pixels: cells of `cell` pixels, bilinear between their centers, added to the rendered plate.
+  drift: plate.drift && { cell: plate.drift.cell, columns: plate.drift.columns, rows: plate.drift.rows, frames: plate.drift.frames.map(f => Array.from(f)) },
   camera: camera.fits.map((fit, pair) => ({ pair, dx: fit.dx, dy: fit.dy, residual: fit.residual, coarse: camera.coarse[pair] })),
   pairs: evidence.summaries, plate: { atlas: plate.atlas, knownFraction: known / plate.count.length }, perFrame: frames,
-  sliding: rigid.map(layer => ({ atlas: layer.atlas, measured: layer.measured, baselines: layer.baselines, total: layer.path.positions[layer.path.positions.length - 1],
+  // Back to front. With a backdrop the camera plate is empty and the camera's own plane is one of these.
+  sliding: rigid.map((layer, k) => ({ image: `pixel-sliding-${shot}-layer-${k}.png`, depth: layer.depth, camera: !!layer.camera, backdrop: !!layer.backdrop, path: layer.path.positions,
+    atlas: layer.atlas, measured: layer.measured, baselines: layer.baselines, total: layer.path.positions[layer.path.positions.length - 1],
     cover: layer.cover.reduce((s, v) => s + v, 0), undecided: layer.decided.reduce((s, v) => s + 1 - v, 0), matteSolved: layer.matte?.solved ?? 0, rim: layer.matte?.alpha.length ?? 0 })),
   layers: layers.layers.map(layer => ({ id: layer.id, drawings: layer.drawings })), shown: layers.frames, rebuilt,
 }, null, 1))

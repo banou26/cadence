@@ -3,8 +3,9 @@ import { readFile, writeFile } from 'node:fs/promises'
 import { initOpenCV } from '@banou/opencv-wasm'
 import { discoverFrames, readFrame, writePreview } from '../src/io.ts'
 import { pixelFrame, type PixelFrame } from '../src/pixel-frame.ts'
-import { buildLayerPlate, measureCameraPath, packMask, type MeasuredCamera, type PixelFrameSource, type SceneSilhouettes } from '../src/pixel-layers.ts'
-import { buildRigidPlate, measureRigidCover, renderCover, renderScene, rigidPaths, type RigidLayer } from '../src/pixel-rigid.ts'
+import { measureCameraPath, packMask, type MeasuredCamera, type PixelFrameSource, type SceneSilhouettes } from '../src/pixel-layers.ts'
+import { buildScenePlates } from '../src/pixel-refine.ts'
+import { measureScenePlanes, orderPlanes, renderCover, renderScene, rigidPaths } from '../src/pixel-rigid.ts'
 
 // Usage: node --import tsx tests/pixel-rigid-probe.ts <shot> <camera-cache.json> <out prefix> [frame] ['<rigid options json>']
 // Writes <prefix>-atlas-<k>.png (the layer's plate where it covers; elsewhere green only its motion explains,
@@ -18,18 +19,21 @@ const source: PixelFrameSource = { count: frames.length, width: frames[0].width,
 let camera: MeasuredCamera
 if (existsSync(cameraFile)) camera = JSON.parse(await readFile(cameraFile, 'utf8'))
 else { camera = await measureCameraPath(source); await writeFile(cameraFile, JSON.stringify(camera)) }
-const found = rigidPaths(camera), layers: RigidLayer[] = [], frame = Number(frameText), { width, height } = source
+const found = rigidPaths(camera), frame = Number(frameText), { width, height } = source
 console.log('rigid tracks', found.map(f => ({ measured: f.measured, first: f.steps.slice(0, 3).map(s => [s.dx.toFixed(2), s.dy.toFixed(2)]) })))
-for (const [k, path] of found.entries()) {
-  let started = performance.now()
-  const layer = await measureRigidCover(source, camera, path, JSON.parse(optionsJson))
+// The planes back to front, their plates from where nothing nearer hides them.
+let started = performance.now()
+const measured = await measureScenePlanes(source, camera, orderPlanes(camera, found), JSON.parse(optionsJson))
+console.log(`planes ${((performance.now() - started) / 1000).toFixed(1)} s`)
+started = performance.now()
+const none = packMask(new Uint8Array(width * height))
+const empty: SceneSilhouettes = { width, height, options: {}, frames: frames.map(() => ({ packed: none, area: 0, components: [] })) }
+const { plate, layers } = await buildScenePlates(source, camera, empty, measured, { mattes: false })
+console.log(`plates ${((performance.now() - started) / 1000).toFixed(1)} s`)
+for (const [k, layer] of layers.entries()) {
   const covered = layer.cover.reduce((s, v) => s + v, 0)
-  console.log(`layer ${k}: baselines ${layer.baselines.join(' ')}, atlas ${layer.atlas.width}x${layer.atlas.height}, cover ${covered} (${(covered / layer.cover.length * 100).toFixed(1)}%), ${((performance.now() - started) / 1000).toFixed(1)} s`)
-  started = performance.now()
-  layer.plate = await buildRigidPlate(source, layer)
-  console.log(`plate ${((performance.now() - started) / 1000).toFixed(1)} s`)
-  layers.push(layer)
-  const { atlas, cover, own, back, plate } = layer, image = new Uint8Array(atlas.width * atlas.height * 3)
+  console.log(`layer ${k}: ${layer.backdrop ? 'backdrop, ' : layer.camera ? 'camera plane, ' : ''}speed ${layer.depth.toFixed(2)}, baselines ${layer.baselines.join(' ')}, atlas ${layer.atlas.width}x${layer.atlas.height}, cover ${covered} (${(covered / layer.cover.length * 100).toFixed(1)}%)`)
+  const { atlas, cover, own, back } = layer, image = new Uint8Array(atlas.width * atlas.height * 3), plate = layer.plate!
   for (let a = 0; a < cover.length; a++) {
     const color = cover[a] && plate.count[a] ? [0, 1, 2].map(c => plate.data[a * 3 + c]) : own[a] > back[a] ? [0, 180, 0] : back[a] > own[a] ? [0, 0, 150] : [0, 0, 0]
     for (let c = 0; c < 3; c++) image[a * 3 + c] = Math.max(0, Math.min(255, Math.round(color[c])))
@@ -39,9 +43,6 @@ for (const [k, path] of found.entries()) {
   for (let p = 0; p < mask.length; p++) for (let c = 0; c < 3; c++) out[p * 3 + c] = Math.round(mask[p] ? pixels.data[p * 3 + c] * .5 + (c === 1 ? 110 : 0) : pixels.data[p * 3 + c])
   await writePreview(`${prefix}-frame-${k}.png`, width, height, out)
 }
-const none = packMask(new Uint8Array(width * height))
-const empty: SceneSilhouettes = { width, height, options: {}, frames: frames.map(() => ({ packed: none, area: 0, components: [] })) }
-const plate = await buildLayerPlate(source, camera, empty, { covers: t => layers.map(l => renderCover(l, t, true)) })
 const scene = renderScene(plate, camera, layers, frame), pixels = frames[frame], image = new Uint8Array(width * 3 * height * 3)
 let over6 = 0, over20 = 0, unknown = 0
 for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {

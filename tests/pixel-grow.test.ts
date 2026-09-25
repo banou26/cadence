@@ -66,6 +66,8 @@ test('growth adds the part of a drawing that never changed, bounded by its outli
   const t = 4, before = unpackMask(carved.frames[t].packed, W * H), after = unpackMask(grown.frames[t].packed, W * H)
   let area = 0, had = 0, has = 0
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (coat(t, x, y)) { area++; had += before[y * W + x]; has += after[y * W + x] }
+  // The component list describes the refined and grown masks, not the raw ones.
+  for (const s of [carved, grown]) assert.equal(s.frames[t].components.reduce((sum, c) => sum + c.area, 0), s.frames[t].area)
   assert.ok(had / area < .5, `the carved silhouette already holds ${(had / area).toFixed(3)} of the still coat`)
   assert.ok(has / area > .95, `grown, the silhouette holds ${(has / area).toFixed(3)} of the coat`)
   // Nothing grows beyond the character: the revealed scenery the plate half-remembers stays out.

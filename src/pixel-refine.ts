@@ -1,5 +1,5 @@
 import {
-  BORDER_REPLICATE, CC_STAT_AREA, CV_32F, CV_32FC1, CV_32FC3, CV_64FC1, CV_8UC1, DIST_L2, INTER_CUBIC, MORPH_BLACKHAT, MORPH_CLOSE, MORPH_ELLIPSE, WARP_INVERSE_MAP,
+  BORDER_REPLICATE, CC_STAT_AREA, CC_STAT_HEIGHT, CC_STAT_LEFT, CC_STAT_TOP, CC_STAT_WIDTH, CV_32F, CV_32FC1, CV_32FC3, CV_64FC1, CV_8UC1, DIST_L2, INTER_CUBIC, MORPH_BLACKHAT, MORPH_CLOSE, MORPH_ELLIPSE, WARP_INVERSE_MAP,
   Mat, connectedComponentsWithStats, distanceTransform, getStructuringElement, matFromArray, morphologyEx, warpAffine,
 } from '@banou/opencv-wasm'
 import { fillEnclosed, frameOffset, worldAtlas, type CameraPath } from './pixel-drawings.ts'
@@ -124,7 +124,10 @@ export async function growSilhouettes(source: PixelFrameSource, camera: CameraPa
     const before = silhouettes.frames[frame], scene = layers.length ? renderScene(plate, camera, layers, frame) : renderPlate(plate, camera, frame)
     const result = growSilhouette(unpackMask(before.packed, size), await source.frame(frame), scene, grow)
     const mask = fillEnclosed(result.mask, source.width, source.height)
-    frames.push({ packed: packMask(mask), area: mask.reduce((sum, m) => sum + m, 0), components: before.components })
+    using solid = matFromArray(source.height, source.width, CV_8UC1, mask), labels = new Mat(), stats = new Mat(), centroids = new Mat()
+    const count = connectedComponentsWithStats(solid, labels, stats, centroids, 8), s = stats.data32S, columns = stats.cols, components: SceneSilhouettes['frames'][number]['components'] = []
+    for (let label = 1; label < count; label++) components.push({ area: s[label * columns + CC_STAT_AREA], box: [s[label * columns + CC_STAT_LEFT], s[label * columns + CC_STAT_TOP], s[label * columns + CC_STAT_WIDTH], s[label * columns + CC_STAT_HEIGHT]] })
+    frames.push({ packed: packMask(mask), area: mask.reduce((sum, m) => sum + m, 0), components })
     grown.push(result.grown)
   }
   return { ...silhouettes, frames, grown }
@@ -206,11 +209,15 @@ export async function refineSilhouettes(source: PixelFrameSource, camera: Camera
     const result = carveSilhouette(unpackMask(before.packed, size), await source.frame(frame), rendered, carve, fallback, layers.length ? covered : undefined)
     // Carving can cut splinters off a silhouette; they go the way of any small component.
     using solid = matFromArray(source.height, source.width, CV_8UC1, result.mask), labels = new Mat(), stats = new Mat(), centroids = new Mat()
-    const count = connectedComponentsWithStats(solid, labels, stats, centroids, 8), l = labels.data32S, keep = new Uint8Array(count)
-    for (let label = 1; label < count; label++) keep[label] = Number(stats.data32S[label * stats.cols + CC_STAT_AREA] >= minimumArea)
+    const count = connectedComponentsWithStats(solid, labels, stats, centroids, 8), l = labels.data32S, keep = new Uint8Array(count), s = stats.data32S, columns = stats.cols
+    const components: SceneSilhouettes['frames'][number]['components'] = []
+    for (let label = 1; label < count; label++) {
+      keep[label] = Number(s[label * columns + CC_STAT_AREA] >= minimumArea)
+      if (keep[label]) components.push({ area: s[label * columns + CC_STAT_AREA], box: [s[label * columns + CC_STAT_LEFT], s[label * columns + CC_STAT_TOP], s[label * columns + CC_STAT_WIDTH], s[label * columns + CC_STAT_HEIGHT]] })
+    }
     for (let p = 0; p < size; p++) if (result.mask[p] && !keep[l[p]]) result.mask[p] = 0
     const area = result.mask.reduce((sum, m) => sum + m, 0)
-    frames.push({ packed: packMask(result.mask), area, components: before.components })
+    frames.push({ packed: packMask(result.mask), area, components })
     carved.push(result.carved)
   }
   return { ...silhouettes, frames, carved }

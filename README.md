@@ -170,8 +170,9 @@ the highest number (`tests/run-folder.ts`). Runs 001 to 025 are the older
   under 1,400 pixels, redraw pairs by 11k to 63k, on a clean on-3s cadence. This is the
   cue that separates characters from co-moving scenery, which neither the motion cells
   nor the earlier plate pipeline had.
-- street-busy is not a pan: sky, mountains, ground and the characters are static, and a
-  middle layer of trees slides 11.5 px per frame; a fireball effect moves about 50.
+- street-busy is a follow shot: the camera holds on the characters while the whole
+  background painting (sky, mountains and forest) slides 11.5 px per frame behind them; a
+  fireball effect moves about 50.
 
 ### Stages
 
@@ -364,6 +365,52 @@ street-busy the variants harness wrote byte-identical silhouettes, plate, plate 
 evidence and covers, and an identical report, before and after (checked with `cmp`; a
 plate drift cell of 32 instead of 64, as a control, changes every one of them).
 
+### Follow shots: the sliding painting is the backdrop (`promoteBackdrop`, 2026-09-25)
+
+street-busy is not a still camera over a sliding forest. It is a follow shot: the camera
+holds on the characters and the whole background painting (sky, mountains and forest) slides
+behind them at about 11.5 px per frame. Three investigations on its dumps found why its
+silhouettes filled most of the frame: scenery read as leaving ink held across frames where
+nothing changed (the fireball arriving at the end marks every earlier frame of its path),
+grown by the spread, the closing and the hole fill, and then never carved back, because the
+scene took the sliding sky for a still camera plate and the carve only cuts 8 px deep there.
+
+`promoteBackdrop` runs once the first silhouettes exist. Over frames 10 apart, every 5, it
+scores each plane on the pixels at least 8 px from its cover and outside the drawings: a
+pixel its step explains better than no motion by a code of luma, each hypothesis measured
+from its own median change over the pair (the lighting), is a win, the reverse a loss. A
+plane winning two thirds of the decided pixels and a fifth of everything it scored becomes
+the backdrop, cover all ones, so the camera plate is empty and the drawings carve at any
+depth. A lone backdrop's plate carries the per-frame lighting drift the camera plate had
+(`buildRigidPlate` `drift`, rendered by `renderPlane` in proportion to the plane's alpha).
+
+Controls in `tests/pixel-follow.test.ts` and `tests/pixel-rigid.test.ts`:
+
+| rule removed | measured with it | without it |
+| --- | --- | --- |
+| the promotion | a sky blob held in the silhouettes carved 90%+ at depth, the character kept | not promoted |
+| the median change per pair | painting promoted, 88.7% of scored pixels won | share 0.54, not promoted |
+| the backdrop's drift | blob carved | blob kept (the painting darkens 18 codes) |
+| the fifth scored | the still-sky forest stays a plane (12.1% won) | promoted from 63 decided pixels |
+
+The last row is how the rule was found: with the ratio alone, the forest synthetic's still
+sky tied nearly everywhere and the few pixels that decided were paint its cover missed.
+
+On street-busy the painting wins 80.3% of the decided pixels and 62.3% of all it scored.
+Variants harness, same evidence (reused from the dump), same options, totals over the shot:
+
+| | painting over the camera plate | painting as the backdrop |
+| --- | --- | --- |
+| silhouette area | 97.2M | 81.3M |
+| scenery inside the silhouettes (scene within 6 codes) | 10.06M | 8.03M |
+| missed outside (scene over 20 codes off) | 8.11M | 6.86M |
+| unknown outside | 2.99M | 0.06M |
+| layers | 44 | 33 |
+
+The first carve cuts more at every sampled frame (107k to 164k pixels at frame 8, 136k to
+351k at frame 40). The sky is clean now; the forest canopy and the fog between the characters are still
+held (the tree top at the left of frame 88).
+
 ### Held ink checked against the frame, and leaving scenery (2026-09-25)
 
 On street-busy the forest and mountains stayed inside the silhouettes after the sliding
@@ -507,6 +554,13 @@ held from 48 to 79 with small redraws, was gone, its detailed body being both te
 held. A striped figure that holds still beside the ring keeps 100% of its body with the rule
 and 33% without.
 
+A released region gives up a 2 px margin first: a cut through a hold's silhouette is none of
+the drawing's own edges, and released up to the cut, market-pan's exported cel edges went
+from a mean error of 1.95 codes to 2.76 (83.4% to 81.3% within 3 codes; runs 027 and 026).
+With the margin: 2.55 and 82.2% (run 028), the scene unchanged at 99.0% within 6. The
+rebuild cannot reward a release, since a cel that keeps the wagon rebuilds the frame as well
+as one that does not; what it measures is what the cut costs.
+
 **The plate solved against every frame** (`tests/pixel-plate-solve.ts`): iterative
 back-projection of every frame's residual onto the atlas moves market-pan's background from
 89.17% to 90.02% of pixels within 3 codes (mean 1.605 to 1.568) in three rounds and stops
@@ -595,9 +649,10 @@ fourth pass per plate) and growth (a third plate) were added.
   exists for them; they behave as scenery, and her silhouette depends on closure from
   her animated parts.
 - The same failure on street-busy, where the fast fireball sweeps over the mountain
-  ridges, still fills most of the frame with silhouette (1.1M to 1.6M pixels). Hold pairs
-  there are now clean (677 changed pixels at pair 41), and the trees are their own rigid
-  layer, but that layer has no plate of its own yet.
+  ridges. Since the painting became the backdrop (see follow shots above) the sky is
+  clean, but the forest canopy and the fog between the characters are still held, and
+  large held characters go missing: at frame 56 the archer is absent from the silhouettes
+  before any carve.
 - The closing still bridges the gap between the hood's staff and body.
 
 ## Review regional motion

@@ -463,6 +463,37 @@ market-pan (largest channel difference, codes):
 exports reproduce the pipeline's own rebuild (96.0% of drawing pixels within 6 codes), and
 the weak class is the cels' edges.
 
+### Every frame of a hold, solved (`solveCel`, `releaseHeldScenery`, 2026-09-25)
+
+**Cels solved over their hold.** `assembleCel` mattes each frame of a hold and averages the
+frames on the atlas. `solveCel` then refines the cel by least squares (conjugate gradients)
+so that `frame = warp(C) + (1 - warp(A)) * behind` holds in every frame of the hold at the
+camera's sub-pixel phase, with the cubic warp `composeCels` renders with (the warp's adjoint,
+the opposite shift, checked by a dot product test to 4 digits). On a compositor-model pan
+(plate and cel resampled into each frame, `tests/pixel-cels.test.ts`), the cel's
+antialiased edge recomposes within 2 codes on 77.0% of its pixels, against 41.6% from the
+matte. Alpha stays the matte's: a drawing held in the world over a still plate only shows
+`C - A * behind`, so the frames cannot tell alpha from color (letting alpha move improved it
+from 0.119 to 0.107 but recomposed worse), and the remaining gap is the matte's alpha itself
+(84% within 2 codes without the `[0, 255 * alpha]` bound on color). Three designs measured
+the same floor from the other side: on a point-sampled synthetic the exact cel resampled to
+each frame recomposes only 17 to 23% of edge pixels within 3 codes.
+
+**Scenery held between the drawings.** market-pan's walking group encloses the wagon between
+the walkers, and the plate had never seen those pixels: the group stood there, and the gaps
+are inside the silhouette. A layer is what updates on its own redraws, so inside a hold's
+silhouette a region that changed at neither redraw bounding the hold and carries scenery's
+texture (a quarter of its pixels over 8 codes of gradient; a cel fill is flat) is released
+from every frame of the hold, and the plate learns it. On a ring-shaped character walking
+over planks (`tests/pixel-release.test.ts`) the enclosed middle goes from 100% inside the
+silhouettes to 6.8% and the flat fill stays 100%; without the texture test 79% of the fill
+goes, without the change test all of it.
+
+**The plate solved against every frame** (`tests/pixel-plate-solve.ts`): iterative
+back-projection of every frame's residual onto the atlas moves market-pan's background from
+89.17% to 90.02% of pixels within 3 codes (mean 1.605 to 1.568) in three rounds and stops
+there: the averaged plate is already at the source's noise.
+
 ### Controls (`tests/pixel-layers.test.ts`, each proven by removing its fix)
 
 - Synthetic pan at 3.3 px/frame, a character redrawn on threes and walking 5 px per

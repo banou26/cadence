@@ -197,16 +197,18 @@ const otherLayer = (change: PairChange) => packMask(change.flags.map(f => f & OT
  * Every pair's change events under the camera. Besides the camera's own motion, a pixel is explained by
  * another layer's: with `rigid`, only those layers' steps count, since a lone candidate motion is often a
  * drawing's own displacement between two redraws and would explain the redraw away; without it, every
- * candidate the camera measurement found.
+ * candidate the camera measurement found. With `pairs`, only the pairs from its first up to its second
+ * are measured, and the arrays hold those alone (for workers, see `pixel-pool.ts`).
  */
 export async function measureDrawingEvidence(source: PixelFrameSource, camera: CameraPath & { motions?: CandidateMotion[][] },
-  options: PairChangeOptions & { dilation?: number; inkDilation?: number; progress?: StageProgress; rigid?: RigidLayer[]; rimWidth?: number } = {}): Promise<MeasuredEvidence> {
+  options: PairChangeOptions & { dilation?: number; inkDilation?: number; progress?: StageProgress; rigid?: RigidLayer[]; rimWidth?: number; pairs?: [number, number] } = {}): Promise<MeasuredEvidence> {
   const atlas = worldAtlas(camera), dilation = options.dilation ?? 1, inkDilation = options.inkDilation ?? 0
-  const { progress, dilation: _, inkDilation: __, rigid, rimWidth, ...changeOptions } = options
+  const { progress, dilation: _, inkDilation: __, rigid, rimWidth, pairs: range, ...changeOptions } = options
   const rims = rigid?.length ? (frame: number) => rigidRim(rigid, frame, rimWidth ?? 2) : undefined
   const pairs: DrawingEvidence['pairs'] = [], summaries: PairSummary[] = [], others: Uint8Array[] = [], othersBackward: Uint8Array[] = []
-  let previous = await source.frame(0)
-  for (let pair = 0; pair < source.count - 1; pair++) {
+  const [first, end] = range ?? [0, source.count - 1]
+  let previous = await source.frame(first)
+  for (let pair = first; pair < end; pair++) {
     await progress?.(pair, source.count - 1)
     const next = await source.frame(pair + 1), step = camera.positions[pair + 1], base = camera.positions[pair]
     const d = { dx: step.dx - base.dx, dy: step.dy - base.dy }
@@ -291,10 +293,11 @@ export const unpackMask = (packed: Uint8Array, length: number): Uint8Array => {
 
 export type SceneSilhouettes = { width: number; height: number; options: SilhouetteOptions; frames: { packed: Uint8Array; area: number; components: { area: number; box: Box }[] }[] }
 
-/** With `source`, held ink is checked against each frame's own luma (see `holdTolerance`). */
-export async function sceneSilhouettes(evidence: DrawingEvidence, options: SilhouetteOptions & { progress?: StageProgress; source?: PixelFrameSource } = {}): Promise<SceneSilhouettes> {
-  const { progress, source, ...silhouetteOptions } = options, { width, height } = evidence.camera, frames: SceneSilhouettes['frames'] = []
-  for (let frame = 0; frame <= evidence.pairs.length; frame++) {
+/** With `source`, held ink is checked against each frame's own luma (see `holdTolerance`); with `frames`, only those from its first up to its second are made. */
+export async function sceneSilhouettes(evidence: DrawingEvidence, options: SilhouetteOptions & { progress?: StageProgress; source?: PixelFrameSource; frames?: [number, number] } = {}): Promise<SceneSilhouettes> {
+  const { progress, source, frames: range, ...silhouetteOptions } = options, { width, height } = evidence.camera, frames: SceneSilhouettes['frames'] = []
+  const [first, end] = range ?? [0, evidence.pairs.length + 1]
+  for (let frame = first; frame < end; frame++) {
     await progress?.(frame, evidence.pairs.length + 1)
     const luma = source && Uint8Array.from(pixelLuma(await source.frame(frame)), v => Math.max(0, Math.min(255, Math.round(v))))
     const silhouette = drawingSilhouette(evidence, frame, silhouetteOptions, luma)

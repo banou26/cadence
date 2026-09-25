@@ -1,0 +1,39 @@
+import { parentPort } from 'node:worker_threads'
+import { initOpenCV } from '@banou/opencv-wasm'
+import type { PixelFrame } from './pixel-frame.ts'
+import { measureDrawingEvidence, sceneSilhouettes, type PixelFrameSource } from './pixel-layers.ts'
+import { growSilhouettes, refineSilhouettes } from './pixel-refine.ts'
+
+// One worker of `pixel-pool.ts`: each task runs a stage over a range of the shared frames.
+let source: PixelFrameSource | undefined
+const frames = () => { if (!source) throw new Error('The pool has no frames'); return source }
+
+const tasks: Record<string, (input: any, range: [number, number]) => Promise<unknown>> = {
+  ready: async () => { await initOpenCV(); return true },
+  frames: async (input: PixelFrame[]) => {
+    source = { count: input.length, width: input[0].width, height: input[0].height, frame: async index => input[index] }
+    return true
+  },
+  evidence: async ({ camera, options }, range) => measureDrawingEvidence(frames(), camera, { ...options, pairs: range }),
+  silhouettes: async ({ evidence, options }, range) => sceneSilhouettes(evidence, { ...options, source: frames(), frames: range }),
+  carve: async ({ camera, silhouettes, plate, options }, range) => refineSilhouettes(frames(), camera, silhouettes, plate, { ...options, frames: range }),
+  grow: async ({ camera, silhouettes, plate, options }, range) => growSilhouettes(frames(), camera, silhouettes, plate, { ...options, frames: range }),
+}
+
+/** The buffers of a result's own typed arrays, moved to the main thread rather than copied. */
+function transferable(value: unknown, out = new Set<ArrayBuffer>()): ArrayBuffer[] {
+  if (value && typeof value === 'object') {
+    if (ArrayBuffer.isView(value)) { if (value.buffer instanceof ArrayBuffer && value.byteLength === value.buffer.byteLength) out.add(value.buffer) }
+    else for (const item of Object.values(value)) transferable(item, out)
+  }
+  return [...out]
+}
+
+parentPort!.on('message', async ({ id, task, input, range }: { id: number; task: string; input: unknown; range: [number, number] }) => {
+  try {
+    const result = await tasks[task](input, range)
+    parentPort!.postMessage({ id, result }, transferable(result))
+  } catch (error) {
+    parentPort!.postMessage({ id, error: error instanceof Error ? error.stack ?? error.message : String(error) })
+  }
+})

@@ -138,11 +138,12 @@ export function growSilhouette(mask: Uint8Array, pixels: PixelFrame, scene: { da
   return { mask: out, grown: tail }
 }
 
-/** Grow every frame's silhouettes into what the scene cannot explain next to them (see `growSilhouette`), then fill enclosed holes. */
+/** Grow every frame's silhouettes into what the scene cannot explain next to them (see `growSilhouette`), then fill enclosed holes; with `frames`, only those from its first up to its second. */
 export async function growSilhouettes(source: PixelFrameSource, camera: CameraPath, silhouettes: SceneSilhouettes, plate: LayerPlate,
-  options: GrowOptions & { layers?: RigidLayer[]; progress?: StageProgress } = {}): Promise<SceneSilhouettes & { grown: number[] }> {
-  const { layers = [], progress, ...grow } = options, size = source.width * source.height, frames: SceneSilhouettes['frames'] = [], grown: number[] = []
-  for (let frame = 0; frame < silhouettes.frames.length; frame++) {
+  options: GrowOptions & { layers?: RigidLayer[]; progress?: StageProgress; frames?: [number, number] } = {}): Promise<SceneSilhouettes & { grown: number[] }> {
+  const { layers = [], progress, frames: range, ...grow } = options, size = source.width * source.height, frames: SceneSilhouettes['frames'] = [], grown: number[] = []
+  const [first, end] = range ?? [0, silhouettes.frames.length]
+  for (let frame = first; frame < end; frame++) {
     await progress?.(frame, silhouettes.frames.length)
     const before = silhouettes.frames[frame], scene = layers.length ? renderScene(plate, camera, layers, frame) : renderPlate(plate, camera, frame)
     const result = growSilhouette(unpackMask(before.packed, size), await source.frame(frame), scene, grow)
@@ -339,19 +340,20 @@ function dropSmall(mask: Uint8Array, width: number, height: number, minimum: num
 
 /**
  * Carve every frame's silhouettes against a plate built from them, with `layers` (rigid layers whose plates
- * are built) over it; the plates should be rebuilt afterwards.
+ * are built) over it; the plates should be rebuilt afterwards. `bandMedian` hands in the fallback plate
+ * (`bandMedianPlate`) instead of building it, and `frames` carves only those from its first up to its second.
  */
 export async function refineSilhouettes(source: PixelFrameSource, camera: CameraPath, silhouettes: SceneSilhouettes, plate: LayerPlate,
-  options: CarveOptions & { minimumArea?: number; medianFallback?: boolean; progress?: StageProgress; layers?: RigidLayer[] } = {}): Promise<SceneSilhouettes & { carved: number[] }> {
-  const { progress, minimumArea: area, medianFallback: _, layers: rigid = [], ...carve } = options, minimumCount = carve.minimumCount ?? 3, size = source.width * source.height
+  options: CarveOptions & { minimumArea?: number; medianFallback?: boolean; progress?: StageProgress; layers?: RigidLayer[]; bandMedian?: LayerPlate; frames?: [number, number] } = {}): Promise<SceneSilhouettes & { carved: number[] }> {
+  const { progress, minimumArea: area, medianFallback: _, layers: rigid = [], bandMedian, frames: range, ...carve } = options, minimumCount = carve.minimumCount ?? 3, size = source.width * source.height
   const minimumArea = area ?? silhouettes.options.minimumArea ?? 800
   const trust = (p: LayerPlate): LayerPlate => ({ ...p, count: p.count.map(n => n >= minimumCount ? n : 0) })
   const trusted = trust(plate), layers = rigid.map(layer => ({ ...layer, plate: layer.plate && trust(layer.plate) })), own = layers.findIndex(layer => layer.camera)
   // Where the plate is not trusted, the band median may stand in, if enough frames observed it.
-  const band = options.medianFallback === false ? undefined : await bandMedianPlate(source, camera, silhouettes, carve.band ?? 8)
+  const band = options.medianFallback === false ? undefined : bandMedian ?? await bandMedianPlate(source, camera, silhouettes, carve.band ?? 8)
   const median = band && { ...band, count: band.count.map((n, a) => n >= 10 && !trusted.count[a] ? n : 0) }
-  const frames: SceneSilhouettes['frames'] = [], carved: number[] = []
-  for (let frame = 0; frame < silhouettes.frames.length; frame++) {
+  const frames: SceneSilhouettes['frames'] = [], carved: number[] = [], [first, end] = range ?? [0, silhouettes.frames.length]
+  for (let frame = first; frame < end; frame++) {
     await progress?.(frame, silhouettes.frames.length)
     const before = silhouettes.frames[frame], rendered = renderScene(trusted, camera, layers, frame)
     // Another plane's paint can fill a silhouette to any depth, the camera's own scenery only near its edge,

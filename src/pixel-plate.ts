@@ -217,13 +217,22 @@ export function measureDrift(rendered: { data: Float32Array; known: Uint8Array }
 
 function renderPaint(plate: LayerPlate, camera: CameraPath, frame: number): { data: Float32Array; known: Uint8Array } {
   const { width, height } = camera, { atlas } = plate, position = camera.positions[frame]
-  using source = matFromArray(atlas.height, atlas.width, CV_32FC3, plate.data), warped = new Mat()
-  using transform = matFromArray(2, 3, CV_64FC1, [1, 0, -(position.dx + atlas.x), 0, 1, -(position.dy + atlas.y)])
+  // Only the window the frame samples goes to OpenCV: cubic taps and the unseen mask's dilation both reach two
+  // atlas pixels, so four around it change nothing, and an integer crop keeps every sub-pixel phase.
+  const ox = -(position.dx + atlas.x), oy = -(position.dy + atlas.y)
+  const x0 = Math.max(0, Math.floor(ox) - 4), y0 = Math.max(0, Math.floor(oy) - 4)
+  const x1 = Math.min(atlas.width, Math.ceil(ox + width) + 4), y1 = Math.min(atlas.height, Math.ceil(oy + height) + 4), w = x1 - x0, h = y1 - y0
+  const window = new Float32Array(w * h * 3), unseen = new Uint8Array(w * h)
+  for (let y = 0; y < h; y++) {
+    const row = (y + y0) * atlas.width + x0
+    window.set(plate.data.subarray(row * 3, (row + w) * 3), y * w * 3)
+    for (let x = 0; x < w; x++) unseen[y * w + x] = plate.count[row + x] ? 0 : 255
+  }
+  using source = matFromArray(h, w, CV_32FC3, window), warped = new Mat()
+  using transform = matFromArray(2, 3, CV_64FC1, [1, 0, ox - x0, 0, 1, oy - y0])
   warpAffine(source, warped, transform, { width, height }, INTER_CUBIC | WARP_INVERSE_MAP, BORDER_REPLICATE)
   // Cubic taps reach two atlas pixels, so a frame pixel is known only when that neighborhood was observed.
-  const unseen = new Uint8Array(plate.count.length)
-  for (let a = 0; a < unseen.length; a++) unseen[a] = plate.count[a] ? 0 : 255
-  using holes = matFromArray(atlas.height, atlas.width, CV_8UC1, unseen), grown = new Mat(), sampled = new Mat()
+  using holes = matFromArray(h, w, CV_8UC1, unseen), grown = new Mat(), sampled = new Mat()
   using kernel = getStructuringElement(MORPH_ELLIPSE, { width: 5, height: 5 })
   dilate(holes, grown, kernel)
   warpAffine(grown, sampled, transform, { width, height }, INTER_NEAREST | WARP_INVERSE_MAP, BORDER_CONSTANT, [255, 255, 255, 255])

@@ -56,7 +56,9 @@ const place = (image: Image, x0: number, y0: number) => {
 const classes = ['cel interior', 'cel edge', 'plane rim', 'scene'] as const
 type Tally = { pixels: number; within3: number; within6: number; within12: number; error: number }
 const tally = () => Object.fromEntries(classes.map(c => [c, { pixels: 0, within3: 0, within6: 0, within12: 0, error: 0 }])) as Record<(typeof classes)[number], Tally>
-const totals = tally(), perFrame: { frame: number; unknown: number; classes: ReturnType<typeof tally> }[] = []
+// Scene pixels over 6 codes off, by their signed mean difference: an effect over the scene (snow, light) is
+// one-sided, a smeared or misassigned plate is not.
+const signed = new Float64Array(64), totals = tally(), perFrame: { frame: number; unknown: number; classes: ReturnType<typeof tally> }[] = []
 let unknownTotal = 0
 for (let frame = 0; frame < paths.length; frame++) {
   const pixels = pixelFrame(await readFrame(paths[frame])).data, rendered = renderPlate(plate, camera, frame), out = rendered.data, known = rendered.known
@@ -81,6 +83,7 @@ for (let frame = 0; frame < paths.length; frame++) {
     if (!known[p]) { unknown++; continue }
     const kind = celAlpha[p] >= .99 ? 'cel interior' : celAlpha[p] > .01 ? 'cel edge' : planeAlpha[p] > .01 && planeAlpha[p] < .99 ? 'plane rim' : 'scene'
     const e = Math.max(Math.abs(pixels[q] - out[q]), Math.abs(pixels[q + 1] - out[q + 1]), Math.abs(pixels[q + 2] - out[q + 2]))
+    if (kind === 'scene' && e > 6) signed[Math.max(0, Math.min(63, Math.round((pixels[q] + pixels[q + 1] + pixels[q + 2] - out[q] - out[q + 1] - out[q + 2]) / 6) + 32))]++
     for (const t of [counts[kind], totals[kind]]) { t.pixels++; t.within3 += Number(e <= 3); t.within6 += Number(e <= 6); t.within12 += Number(e <= 12); t.error += e }
   }
   unknownTotal += unknown
@@ -89,4 +92,6 @@ for (let frame = 0; frame < paths.length; frame++) {
 const describe = (t: Tally) => t.pixels ? `${t.pixels} px, within 3 codes ${(100 * t.within3 / t.pixels).toFixed(1)}%, 6 ${(100 * t.within6 / t.pixels).toFixed(1)}%, 12 ${(100 * t.within12 / t.pixels).toFixed(1)}%, mean ${(t.error / t.pixels).toFixed(2)}` : 'none'
 for (const kind of classes) console.log(`${kind}: ${describe(totals[kind])}`)
 console.log(`unknown: ${unknownTotal} px over ${paths.length} frames`)
-await writeFile(`${dir}/pixel-recompose-${shot}.json`, JSON.stringify({ shot, note: 'Every frame rebuilt from the exported files alone, per class of pixel; errors are the largest channel difference in codes.', totals, unknown: unknownTotal, perFrame }))
+const off = signed.reduce((a, b) => a + b, 0), brighter = signed.slice(33).reduce((a, b) => a + b, 0)
+console.log(`scene pixels over 6 codes off: ${off}, of which brighter than the rebuild ${off ? (100 * brighter / off).toFixed(1) : 0}%`)
+await writeFile(`${dir}/pixel-recompose-${shot}.json`, JSON.stringify({ shot, note: 'Every frame rebuilt from the exported files alone, per class of pixel; errors are the largest channel difference in codes. signed: scene pixels over 6 codes off by mean difference, 2-code bins from -64.', totals, unknown: unknownTotal, signed: Array.from(signed), perFrame }))

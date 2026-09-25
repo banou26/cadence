@@ -411,6 +411,31 @@ The first carve cuts more at every sampled frame (107k to 164k pixels at frame 8
 351k at frame 40). The sky is clean now; the forest canopy and the fog between the characters are still
 held (the tree top at the left of frame 88).
 
+### A lone candidate motion is not a layer (`measureDrawingEvidence`, 2026-09-25)
+
+The change test explained a pixel by any candidate motion the camera measurement found on the
+pair. A redraw that roughly moves the drawing shows up as one: street-busy's archer raises the
+bow 51 px between the drawings at pair 54, a three-block candidate, so the redraw recorded no
+event at all (a bow pixel whose luma rose 20 codes carried none) and the archer was missing
+from frame 56's silhouettes before any carve. With the scene's rigid layers given, only their
+own steps now explain a change (`tests/pixel-evidence.test.ts`: a drawing redrawn 60 px away,
+with that move as a candidate, is 0% inside its silhouette with every candidate and over 97%
+with the rigid layers only).
+
+Variants harness, totals over the shot, before and after:
+
+| | street-busy before | after | cart-parallax before | after |
+| --- | --- | --- | --- | --- |
+| silhouette area | 81.3M | 85.8M | 129.0M | 146.1M |
+| scenery inside (scene within 6 codes) | 8.03M | 9.53M | 3.19M | 3.15M |
+| missed outside (over 20 codes off) | 6.86M | 4.49M | 18.4M | 10.9M |
+| layers | 33 | 30 | 5 | 1 |
+
+street-busy's frame 56 misses 35k pixels instead of 141k. market-pan has no candidate but the
+camera's, and run 029 wrote the same 54 exports as run 028, byte for byte. cart-parallax's one
+layer shows its real problem: no motion there persists over half the pairs, so no plane is
+found and its silhouettes cover 55% to 80% of every frame either way.
+
 ### Held ink checked against the frame, and leaving scenery (2026-09-25)
 
 On street-busy the forest and mountains stayed inside the silhouettes after the sliding

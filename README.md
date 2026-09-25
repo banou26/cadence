@@ -136,7 +136,11 @@ node --import tsx tests/pixel-layers-variants.ts market-pan <camera.json> '{}' '
 node --import tsx --test tests/pixel-layers.test.ts
 ```
 
-Results reuse `test/out/layers-market-pan/diagnostics/`:
+Each run of the scene driver writes to the next numbered folder,
+`test/out/runs/<NNN>-<date>-<time>-<shot>-scene[-<RUN_LABEL>]/`, with a `run.json` naming the
+commit, any uncommitted source files, the command and its knobs, so the newest results are
+the highest number (`tests/run-folder.ts`). Runs 001 to 025 are the older
+`diagnostics/` outputs sorted by shot and write time. In each folder:
 
 - `pixel-layers-<shot>.mp4`: source, held ink with silhouette outline, the matted layer
   over a checkerboard, and the plate at each camera position (purple unknown, orange and

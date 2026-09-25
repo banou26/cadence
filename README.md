@@ -331,6 +331,54 @@ both mechanisms: a mark that fades in and vanishes, and a flare sweeping over sc
 late in the shot (`known` clears it but for a 2 px band at its front, where the covered
 lines continue just outside it and read as a boil).
 
+### Layers recomposed, and grown where the scene cannot explain them (2026-09-25)
+
+`src/pixel-cels.ts` turns each held drawing into one image: `assembleCel` mattes the layer
+in every frame of its hold against the scene behind it, resamples it onto the world atlas
+at the frame's sub-pixel camera position, and per pixel averages the frames that agree
+with the median alpha. A drawing entering the frame edge is whole wherever most of its
+hold showed it (the first frame alone showed under 90% of the synthetic character, the
+hold 97%). `composeCels` puts the drawings back over the scene with the plate's cubic
+kernel. The scene driver rebuilds every frame from the layers alone into
+`pixel-rebuild-<shot>.mp4` (source, rebuilt, residual) and exports every held drawing as
+16-bit straight-alpha `pixel-cel-<shot>-L<layer>-D<drawing>.png`, placed by
+`pixel-cels-<shot>.json` on the same atlas as the plate, with the camera path: plate, cels
+and camera recompose the shot.
+
+Rebuilt from its layers, market-pan's drawing pixels and the scene around them:
+
+| drawing image | drawings within 6 codes | within 12 | scene within 6 |
+| --- | ---: | ---: | ---: |
+| cut from each hold's first frame (flattered: that frame is exact) | 96.2% | 99.3% | 98.8% |
+| mean over the hold, drawn back bilinearly | 93.8% | 98.3% | 98.9% |
+| median-agreeing frames, cubic, with growth (default) | 96.0% | 98.6% | 99.0% |
+
+The residual showed where the rest went: the red-coat man's coat below the belt was a
+hole in his silhouette at frames 98 to 100. That part never changes between redraws: its
+events are a few codes of shading (21 to 26), no ink, and after 94 the coat is its pixels'
+median. `growSilhouettes` adds the pixels beside a silhouette that differ from the scene by
+over 16 codes, flooding from its edge, within 24 px of it and only inside its closing by
+48 px, then fills enclosed holes. At frame 104 it added 6.6k pixels, all of them character
+(the coat's hem, a woman's legs, gaps between legs), and nothing on the scenery:
+
+| growth bound (market-pan, same evidence) | missed | matched | drawings |
+| --- | ---: | ---: | --- |
+| none | 262,477 | 630,754 | 34, 14 |
+| 24 px from the silhouette | 16,345 | 673,967 | 34, 14 |
+| closing by 24 px | 73,344 | 721,597 | 34, 14 |
+| 24 px and closing by 48 px (default) | 26,787 | 672,149 | 34, 14 |
+
+The distance alone floods: in `tests/pixel-grow.test.ts` scenery beside where the character
+stands later disagrees with a plate that remembers it too, and 1,835 pixels leak (the
+closing keeps it under 150). A line stop was tried and changed nothing (71k against 73k).
+Counting quiet changes (the few-code shading events) as ink instead grew the silhouettes by
+49% into scenery and split the layers into 13, so it was dropped. The coat's upper part
+stays out: the man stood there long enough that the plate is the coat. A plate taking the
+dominant side of a split at its first-pass mean, instead of the trimmed mean, was tried for
+that: where the walker hid the scenery afterwards the coat became the plate outright, growth
+lost the synthetic coat (28% against 97%) and market-pan got worse (31,061 missed against
+26,787), so the plate stays a trimmed mean.
+
 ### Controls (`tests/pixel-layers.test.ts`, each proven by removing its fix)
 
 - Synthetic pan at 3.3 px/frame, a character redrawn on threes and walking 5 px per

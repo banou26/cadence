@@ -4,8 +4,9 @@ import { initOpenCV } from '@banou/opencv-wasm'
 import type { TranslationFit } from '../src/pixel-camera.ts'
 import { cameraPath, worldAtlas } from '../src/pixel-drawings.ts'
 import type { PixelFrame } from '../src/pixel-frame.ts'
-import { rigidRim, type MeasuredCamera, type PixelFrameSource } from '../src/pixel-layers.ts'
-import { measurePlaneCover, measureScenePlanes, orderPlanes, pathSpeed, renderCover, rigidPaths, type RigidLayer, type RigidOptions } from '../src/pixel-rigid.ts'
+import { packMask, rigidRim, type MeasuredCamera, type PixelFrameSource, type SceneSilhouettes } from '../src/pixel-layers.ts'
+import { buildScenePlates } from '../src/pixel-refine.ts'
+import { measurePlaneCover, measureScenePlanes, orderPlanes, pathSpeed, renderCover, renderScene, rigidPaths, type RigidLayer, type RigidOptions } from '../src/pixel-rigid.ts'
 
 before(async () => { await initOpenCV() })
 
@@ -38,12 +39,13 @@ const bushes = (() => {
   return out
 })()
 export const bush = (u: number, v: number) => bushes.some(b => Math.hypot(u - b.x, (v - b.y) * 1.3) < b.r)
+/** The backdrop in its own coordinates: a smooth ramp with slow texture. */
+export const backdropColor = (u: number, v: number) => { const s = far(u, v); return [150 + s + v * .2, 140 + s * .8, 120 + s * .6] }
 export function scene(x: number, y: number, t: number): number[] {
   const near = x + NEAR * t, middle = x + MIDDLE * t, back = x + FAR * t
   if (trunk(near)) { const s = bark(near, y); return [70 + s, 60 + s * .9, 50 + s * .8] }
   if (bush(middle, y)) { const s = leaves(middle, y); return [60 + s * .6, 120 + s, 70 + s * .7] }
-  const s = far(back, y)
-  return [150 + s + y * .2, 140 + s * .8, 120 + s * .6]
+  return backdropColor(back, y)
 }
 export const frames: PixelFrame[] = Array.from({ length: FRAMES }, (_, t) => {
   const data = new Float32Array(W * H * 3), next = random(600 + t)
@@ -83,7 +85,7 @@ export const cameraPlane = (options: RigidOptions = {}) => measurePlaneCover(sou
 export function trunkScore(plane: RigidLayer) {
   const { atlas, cover, decided } = plane
   let trunks = 0, hit = 0, gaps = 0, wrong = 0
-  for (let y = 0; y < H; y++) for (let a = 0; a < atlas.width; a++) {
+  for (let y = 0; y < atlas.height; y++) for (let a = 0; a < atlas.width; a++) {
     const u = a + atlas.x + .5, truth = trunk(u), i = y * atlas.width + a
     if (!decided[i] || trunk(u - 1) !== truth || trunk(u + 1) !== truth) continue
     if (truth) { trunks++; hit += cover[i] } else { gaps++; wrong += cover[i] }
@@ -103,8 +105,8 @@ test('the camera plane\'s paint is found up to its leading edges while the plane
 export function bushScore(plane: RigidLayer) {
   const { atlas, cover, decided } = plane
   let bushes = 0, hit = 0, gaps = 0, wrong = 0
-  for (let y = 1; y < H - 1; y++) for (let a = 0; a < atlas.width; a++) {
-    const u = a + atlas.x + .5, v = y + .5, truth = bush(u, v), i = y * atlas.width + a
+  for (let y = 1; y < atlas.height - 1; y++) for (let a = 0; a < atlas.width; a++) {
+    const u = a + atlas.x + .5, v = y + atlas.y + .5, truth = bush(u, v), i = y * atlas.width + a
     if (!decided[i] || [[-1, 0], [1, 0], [0, -1], [0, 1]].some(([du, dv]) => bush(u + du, v + dv) !== truth)) continue
     if (truth) { bushes++; hit += cover[i] } else { gaps++; wrong += cover[i] }
   }
@@ -117,8 +119,8 @@ test('a plane behind a nearer one is measured where it shows', async () => {
   const front = await cameraPlane({ arrival: true })
   const plane = await measurePlaneCover(source, middle, [camera, backdrop.path], { arrival: true, occluders: t => renderCover(front, t, true) })
   const { recall, gaps } = bushScore(plane)
-  assert.ok(recall > .78, `bush recall ${recall.toFixed(4)}`)
-  assert.ok(gaps < .05, `gaps covered ${gaps.toFixed(4)}`)
+  assert.ok(recall > .8, `bush recall ${recall.toFixed(4)}`)
+  assert.ok(gaps < .04, `gaps covered ${gaps.toFixed(4)}`)
 })
 
 test('planes slower than the camera and moving its way lie behind its own plane, the slowest as the backdrop', () => {
@@ -141,7 +143,7 @@ test('the scene\'s planes are measured front to back: the camera\'s plane in ful
   assert.ok(layers[0].cover.every(v => v === 1) && layers[0].decided.every(v => v === 1))
   const trunks = trunkScore(layers[2]), bushes = bushScore(layers[1])
   assert.ok(trunks.recall > .95 && trunks.gaps < .006, `trunks ${JSON.stringify(trunks)}`)
-  assert.ok(bushes.recall > .78 && bushes.gaps < .05, `bushes ${JSON.stringify(bushes)}`)
+  assert.ok(bushes.recall > .8 && bushes.gaps < .04, `bushes ${JSON.stringify(bushes)}`)
 })
 
 test('evidence rims come from the sliding planes alone, not the camera\'s own plane or the backdrop', () => {
@@ -157,4 +159,57 @@ test('evidence rims come from the sliding planes alone, not the camera\'s own pl
   // Control: the same cover as an ordinary plane does have a rim.
   const { camera: _, ...plain } = own
   assert.notDeepEqual(rigidRim([backdrop, middle, plain], 0, 1), rigidRim([middle], 0, 1))
+})
+
+const none = packMask(new Uint8Array(W * H))
+export const nothing: SceneSilhouettes = { width: W, height: H, options: {}, frames: frames.map(() => ({ packed: none, area: 0, components: [] })) }
+/** Per frame: the share of pixels the scene knows, and the share of those off the frame by more than `tolerance` codes. */
+export function sceneScore(plate: Parameters<typeof renderScene>[0], layers: RigidLayer[], frame: number, tolerance = 8) {
+  const rendered = renderScene(plate, camera, layers, frame), pixels = frames[frame].data
+  let known = 0, wrong = 0
+  for (let p = 0; p < W * H; p++) {
+    if (!rendered.known[p]) continue
+    known++
+    if (Math.max(...[0, 1, 2].map(c => Math.abs(rendered.data[p * 3 + c] - pixels[p * 3 + c]))) > tolerance) wrong++
+  }
+  return { known: known / (W * H), wrong: wrong / known }
+}
+/** The share of a backdrop plate's pixels seen at least three times that lie within `tolerance` codes of the backdrop. */
+export function backdropScore(layer: RigidLayer, tolerance = 8) {
+  const { atlas } = layer, plate = layer.plate!
+  let seen = 0, close = 0
+  for (let y = 0; y < atlas.height; y++) for (let a = 0; a < atlas.width; a++) {
+    const i = y * atlas.width + a
+    if (plate.count[i] < 3) continue
+    const u = a + atlas.x, v = y + atlas.y, truth = [0, 0, 0]
+    for (const [sx, sy] of [[.25, .25], [.75, .25], [.25, .75], [.75, .75]]) { const c = backdropColor(u + sx, v + sy); for (let k = 0; k < 3; k++) truth[k] += c[k] / 4 }
+    seen++
+    if (Math.max(...[0, 1, 2].map(k => Math.abs(plate.data[i * 3 + k] - truth[k]))) <= tolerance) close++
+  }
+  return close / seen
+}
+/** Identified alphas of the camera plane's rim against the trunks' coverage of each pixel, from the two samples a row of the frames takes. */
+export function trunkMatteScore(layer: RigidLayer) {
+  const { atlas } = layer, matte = layer.matte!
+  let solved = 0, error = 0
+  for (let a = 0; a < matte.slot.length; a++) {
+    const k = matte.slot[a]
+    if (k < 0 || !matte.identified[k]) continue
+    const u = atlas.x + a % atlas.width
+    solved++; error += Math.abs(matte.alpha[k] - (Number(trunk(u + .25)) + Number(trunk(u + .75))) / 2)
+  }
+  return { solved, error: error / solved }
+}
+
+test('the scene composites back to front, each plate from where nothing nearer hides it', async () => {
+  const { plate, layers } = await buildScenePlates(source, camera, nothing, await measureScenePlanes(source, camera, orderPlanes(camera, rigidPaths(camera))))
+  assert.ok(plate.count.every(n => n === 0), 'with a backdrop no pixel shows the camera plate')
+  for (const frame of [3, 17, 30]) {
+    const { known, wrong } = sceneScore(plate, layers, frame)
+    assert.ok(known > .68 && wrong < .03, `frame ${frame}: known ${known.toFixed(4)}, wrong ${wrong.toFixed(4)}`)
+  }
+  const backdrop = backdropScore(layers[0])
+  assert.ok(backdrop > .9, `backdrop within 8 codes ${backdrop.toFixed(4)}`)
+  const matte = trunkMatteScore(layers[2])
+  assert.ok(matte.solved > 5000 && matte.error < .03, `camera matte ${JSON.stringify(matte)}`)
 })

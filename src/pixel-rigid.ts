@@ -3,6 +3,7 @@ import {
   MORPH_CLOSE, MORPH_ELLIPSE, MORPH_RECT, WARP_INVERSE_MAP,
   Mat, connectedComponentsWithStats, dilate, getStructuringElement, matFromArray, morphologyEx, warpAffine,
 } from '@banou/opencv-wasm'
+import type { Behind } from './pixel-cels.ts'
 import { explainingMotions } from './pixel-change.ts'
 import { cameraPath, frameOffset, worldAtlas, type CameraPath, type WorldAtlas } from './pixel-drawings.ts'
 import type { Translation } from './pixel-frame.ts'
@@ -311,19 +312,39 @@ export async function measureScenePlanes(source: PixelFrameSource, camera: Camer
 }
 
 /**
- * Drop cover the camera's plate explains: a narrow gap of smooth scenery between two pieces of paint holds
- * still in the layer's coordinates while paint crosses its scenery, so motion alone calls it paint, but its
- * pixels show the camera plate at their own positions, where paint only matches it by coincidence. A cover
- * pixel is dropped when at least `minimumAgree` frames, and `fraction` of the frames where the plate is
- * known, match it within `tolerance` codes. `exclude` keeps drawings in front out of the count.
+ * Per frame, what hides plane `index` of a back-to-front list: `exclude` (drawings in front), and every
+ * nearer plane's cover and undecided pixels grown by `rim` pixels, where that plane's antialiased edge
+ * mixes into what is behind it. `exclude` itself when no plane is nearer.
+ */
+export function hiddenBy(layers: RigidLayer[], index: number, exclude?: (frame: number) => Uint8Array | undefined, rim = 1): ((frame: number) => Uint8Array | undefined) | undefined {
+  const nearer = layers.slice(index + 1), { width, height } = layers[index]?.path ?? { width: 0, height: 0 }
+  if (!nearer.length) return exclude
+  return frame => {
+    const hidden = new Uint8Array(width * height)
+    for (const layer of nearer) { const mask = renderCover(layer, frame, true); for (let p = 0; p < hidden.length; p++) hidden[p] |= mask[p] }
+    using mask = matFromArray(height, width, CV_8UC1, hidden), grown = new Mat(), kernel = getStructuringElement(MORPH_RECT, { width: 2 * rim + 1, height: 2 * rim + 1 })
+    dilate(mask, grown, kernel)
+    const out = grown.data.slice(), base = exclude?.(frame)
+    if (base) for (let p = 0; p < out.length; p++) out[p] |= base[p] ? 1 : 0
+    return out
+  }
+}
+
+/**
+ * Drop cover what lies behind the layer explains: the camera's plate, or `behind` for a plane with planes
+ * behind it. A narrow gap of smooth scenery between two pieces of paint holds still in the layer's
+ * coordinates while paint crosses its scenery, so motion alone calls it paint, but its pixels show what is
+ * behind at their own positions, where paint only matches it by coincidence. A cover pixel is dropped when
+ * at least `minimumAgree` frames, and `fraction` of the frames where what is behind is known, match it
+ * within `tolerance` codes. `exclude` keeps drawings and nearer planes in front out of the count.
  */
 export async function refineRigidCover(source: PixelFrameSource, camera: CameraPath, plate: LayerPlate, layer: RigidLayer,
-  options: { tolerance?: number; fraction?: number; minimumAgree?: number; exclude?: (frame: number) => Uint8Array | undefined; progress?: StageProgress } = {}): Promise<RigidLayer & { dropped: number }> {
+  options: { tolerance?: number; fraction?: number; minimumAgree?: number; exclude?: (frame: number) => Uint8Array | undefined; behind?: Behind; progress?: StageProgress } = {}): Promise<RigidLayer & { dropped: number }> {
   const tolerance = options.tolerance ?? 6, fraction = options.fraction ?? .5, minimumAgree = options.minimumAgree ?? 3
   const { atlas, path, cover } = layer, { width, height } = source, agree = new Uint16Array(cover.length), known = new Uint16Array(cover.length)
   for (let frame = 0; frame < source.count; frame++) {
     await options.progress?.(frame, source.count)
-    const rendered = renderPlate(plate, camera, frame), pixels = (await source.frame(frame)).data, offset = frameOffset(path, atlas, frame), skip = options.exclude?.(frame)
+    const rendered = options.behind ? options.behind(frame) : renderPlate(plate, camera, frame), pixels = (await source.frame(frame)).data, offset = frameOffset(path, atlas, frame), skip = options.exclude?.(frame)
     for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
       const p = y * width + x, a = (y + offset.y) * atlas.width + x + offset.x, q = p * 3
       if (!cover[a] || !rendered.known[p] || skip?.[p]) continue
@@ -385,10 +406,11 @@ export type RigidMatte = { slot: Int32Array; alpha: Float32Array; color: Float32
  * summed over channels. Frames are resampled onto the layer's atlas grid, and the camera plate with them,
  * so every observation of an atlas pixel is the same point of the layer. Pixels within `band` of the
  * cover's edge are solved where the scenery behind them varied by at least `minimumSpread` codes; frames
- * where `exclude` (drawings in front) or an unknown plate touches the pixel are skipped.
+ * where `exclude` (drawings or nearer planes in front) or an unknown plate touches the pixel are skipped.
+ * What is behind is the camera plate unless `behind` renders the farther planes instead.
  */
 export async function matteRigidLayer(source: PixelFrameSource, camera: CameraPath, plate: LayerPlate, layer: RigidLayer,
-  options: { band?: number; minimumSpread?: number; minimumFrames?: number; exclude?: (frame: number) => Uint8Array | undefined; progress?: StageProgress } = {}): Promise<RigidMatte> {
+  options: { band?: number; minimumSpread?: number; minimumFrames?: number; exclude?: (frame: number) => Uint8Array | undefined; behind?: Behind; progress?: StageProgress } = {}): Promise<RigidMatte> {
   const band = options.band ?? 2, minimumSpread = options.minimumSpread ?? 6, minimumFrames = options.minimumFrames ?? 4
   const { atlas, path, cover } = layer, { width, height } = source, size = atlas.width * atlas.height
   const edge = new Uint8Array(size)
@@ -406,7 +428,7 @@ export async function matteRigidLayer(source: PixelFrameSource, camera: CameraPa
   for (let frame = 0; frame < source.count; frame++) {
     await options.progress?.(frame, source.count)
     const position = path.positions[frame], offset = frameOffset(path, atlas, frame)
-    const behind = renderPlate(plate, camera, frame), skip = options.exclude?.(frame)
+    const behind = options.behind ? options.behind(frame) : renderPlate(plate, camera, frame), skip = options.exclude?.(frame)
     using transform = matFromArray(2, 3, CV_64FC1, [1, 0, position.dx - Math.round(position.dx), 0, 1, position.dy - Math.round(position.dy)])
     using frameMat = matFromArray(height, width, CV_32FC3, (await source.frame(frame)).data), behindMat = matFromArray(height, width, CV_32FC3, behind.data)
     using warpedFrame = new Mat(), warpedBehind = new Mat()

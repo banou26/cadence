@@ -4,6 +4,7 @@ import { initOpenCV } from '@banou/opencv-wasm'
 import type { TranslationFit } from '../src/pixel-camera.ts'
 import type { PixelFrame } from '../src/pixel-frame.ts'
 import { buildLayerPlate, measureDrawingEvidence, packMask, sceneSilhouettes, unpackMask, type MeasuredCamera, type PixelFrameSource, type SceneSilhouettes } from '../src/pixel-layers.ts'
+import { buildScenePlates } from '../src/pixel-refine.ts'
 import { buildRigidPlate, matteRigidLayer, measureRigidCover, measureScenePlanes, orderPlanes, refineRigidCover, renderCover, renderScene, rigidPaths, type RigidLayer } from '../src/pixel-rigid.ts'
 
 before(async () => { await initOpenCV() })
@@ -84,6 +85,24 @@ const none = packMask(new Uint8Array(W * H)), cel = new Uint8Array(W * H)
 for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) cel[y * W + x] = Number(inCel(x + .5, y + .5))
 const nothing: SceneSilhouettes = { width: W, height: H, options: {}, frames: frames.map(() => ({ packed: none, area: 0, components: [] })) }
 const drawn: SceneSilhouettes = { width: W, height: H, options: {}, frames: frames.map(() => ({ packed: packMask(cel), area: 0, components: [] })) }
+/**
+ * Asserts two records hold the same values field by field, reporting the first differing entry of an
+ * array: a failing deepEqual on arrays this large builds a diff that exhausts memory.
+ */
+function assertSame(actual: object, expected: object, label = '') {
+  const a = actual as Record<string, unknown>, b = expected as Record<string, unknown>
+  assert.deepEqual(Object.keys(a).sort(), Object.keys(b).sort(), `${label} fields`)
+  for (const key of Object.keys(b)) {
+    const x = a[key], y = b[key]
+    if (ArrayBuffer.isView(x) && ArrayBuffer.isView(y)) {
+      const u = x as unknown as ArrayLike<number>, v = y as unknown as ArrayLike<number>
+      let first = u.length === v.length ? -1 : Math.min(u.length, v.length)
+      for (let i = 0; first < 0 && i < u.length; i++) if (!Object.is(u[i], v[i])) first = i
+      assert.equal(first, -1, `${label}.${key} first differs at ${first}: ${u[first]} against ${v[first]}`)
+    } else if (x && y && typeof x === 'object' && typeof y === 'object' && !Array.isArray(y)) assertSame(x, y, `${label}.${key}`)
+    else assert.deepEqual(x, y, `${label}.${key}`)
+  }
+}
 /** The cover, then the camera plate outside it, then the cover without what that plate explains. */
 async function refined(layer: RigidLayer, silhouettes = nothing, exclude?: () => Uint8Array) {
   const plate = await buildLayerPlate(source, camera, silhouettes, { covers: t => [renderCover(layer, t, true)] })
@@ -123,12 +142,12 @@ test('a sliding rigid layer gets a cover of its own paint, tolerating a drawing 
 
 test('tracing other planes back changes nothing when they hold still', async () => {
   const [found] = rigidPaths(camera), plain = await measureRigidCover(source, camera, found), traced = await measureRigidCover(source, camera, found, { arrival: true })
-  for (const key of ['cover', 'decided', 'own', 'back', 'both', 'tested'] as const) assert.deepEqual(traced[key], plain[key], key)
+  for (const key of ['cover', 'decided', 'own', 'back', 'both', 'tested'] as const) assertSame({ [key]: traced[key] }, { [key]: plain[key] })
 })
 
 test('with no plane behind the camera\'s, the scene\'s planes are the sliding layers measured as before', async () => {
   const [found] = rigidPaths(camera), [scene] = await measureScenePlanes(source, camera, orderPlanes(camera, [found])), plain = await measureRigidCover(source, camera, found)
-  for (const key of ['cover', 'decided', 'own', 'back', 'both', 'tested', 'baselines', 'depth'] as const) assert.deepEqual(scene[key], plain[key], key)
+  for (const key of ['cover', 'decided', 'own', 'back', 'both', 'tested', 'baselines', 'depth'] as const) assertSame({ [key]: scene[key] }, { [key]: plain[key] })
   assert.ok(!scene.camera && !scene.backdrop)
   assert.deepEqual(await measureScenePlanes(source, camera, []), [])
 })
@@ -163,6 +182,18 @@ test('the scene of camera plate and rigid layer reproduces the frames outside th
   }
   assert.ok(checked > 3 * W * H * .6, `checked ${checked}`)
   assert.ok(wrong / checked < .02, `wrong ${(wrong / checked).toFixed(4)}`)
+})
+
+test('with one sliding layer, the scene\'s plates are the camera plate, the layer\'s plate and its matte as before', async () => {
+  const [found] = rigidPaths(camera), layer = await measureRigidCover(source, camera, found, { exclude: () => cel })
+  const covers = (t: number) => [renderCover(layer, t, true)], exclude = (t: number) => unpackMask(drawn.frames[t].packed, W * H)
+  const plate = await buildLayerPlate(source, camera, drawn, { covers }), own = await buildRigidPlate(source, layer, exclude)
+  const matte = await matteRigidLayer(source, camera, plate, { ...layer, plate: own }, { exclude })
+  const scene = await buildScenePlates(source, camera, drawn, [layer])
+  assertSame(scene.plate, plate, 'plate')
+  assertSame(scene.layers[0].plate!, own, 'layer plate')
+  assertSame(scene.layers[0].matte!, matte, 'matte')
+  assert.ok(layer.plate === undefined, 'the layers given are left as they were')
 })
 
 test('a redrawn cel in front of the sliding forest is the only drawing: forest edges crossing scenery are not ink', async () => {

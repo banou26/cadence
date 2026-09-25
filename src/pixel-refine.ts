@@ -5,8 +5,8 @@ import {
 import { fillEnclosed, frameOffset, worldAtlas, type CameraPath } from './pixel-drawings.ts'
 import { pixelLuma, type PixelFrame } from './pixel-frame.ts'
 import { buildLayerPlate, packMask, unpackMask, type MeasuredCamera, type MeasuredEvidence, type PixelFrameSource, type SceneSilhouettes, type StageProgress } from './pixel-layers.ts'
-import { renderPlate, type LayerPlate } from './pixel-plate.ts'
-import { buildRigidPlate, matteRigidLayer, measureRigidCover, refineRigidCover, renderCover, renderScene, type RigidLayer } from './pixel-rigid.ts'
+import { finishPlate, plateStatistics, renderPlate, type LayerPlate } from './pixel-plate.ts'
+import { buildRigidPlate, hiddenBy, matteRigidLayer, measureRigidCover, refineRigidCover, renderCover, renderScene, type RigidLayer } from './pixel-rigid.ts'
 
 export type CarveOptions = {
   /** Only pixels this close to the silhouette edge can be carved. */
@@ -221,6 +221,29 @@ export async function refineSilhouettes(source: PixelFrameSource, camera: Camera
     carved.push(result.carved)
   }
   return { ...silhouettes, frames, carved }
+}
+
+/**
+ * Plates for planes in back-to-front order. The camera plate comes from the frames outside every plane,
+ * and is empty once a backdrop is in the list, as then no pixel shows the camera's plane as a plate. Each
+ * plane's plate comes from the frames where no drawing and no nearer plane hides it, and its rim is
+ * unmixed against the planes behind it composited, or the camera plate for the farthest front plane.
+ * Returns copies of the layers.
+ */
+export async function buildScenePlates(source: PixelFrameSource, camera: CameraPath, silhouettes: SceneSilhouettes, layers: RigidLayer[],
+  options: { evidence?: Pick<MeasuredEvidence, 'others' | 'othersBackward'>; drift?: number; mattes?: boolean; progress?: StageProgress } = {}): Promise<{ plate: LayerPlate; layers: RigidLayer[] }> {
+  const size = source.width * source.height, drawn = (frame: number) => unpackMask(silhouettes.frames[frame].packed, size), { evidence, drift, progress } = options
+  const plate = layers.some(layer => layer.backdrop) ? finishPlate(plateStatistics(worldAtlas(camera)))
+    : await buildLayerPlate(source, camera, silhouettes, { covers: frame => layers.map(layer => renderCover(layer, frame, true)), progress, ...(evidence ? { evidence } : {}), ...(drift === undefined ? {} : { drift }) })
+  const out = layers.map(layer => ({ ...layer }))
+  for (const [k, layer] of out.entries()) {
+    const hidden = hiddenBy(out, k, drawn)
+    layer.plate = await buildRigidPlate(source, layer, hidden, { progress })
+    if (layer.backdrop || options.mattes === false) continue
+    const behind = k > 0 ? { behind: (frame: number) => renderScene(plate, camera, out.slice(0, k), frame) } : {}
+    layer.matte = await matteRigidLayer(source, camera, plate, layer, { exclude: hidden, progress, ...behind })
+  }
+  return { plate, layers: out }
 }
 
 /**

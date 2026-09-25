@@ -90,3 +90,16 @@ test('the backdrop plate made on worker threads matches the one made here to flo
   assert.ok(counts === 0, `${counts} pixels sampled a different number of times`)
   assert.ok(largest < .01 && drift < .01, `colors differ by up to ${largest}, drift by ${drift}`)
 })
+
+test('a plane measured on worker threads, a range of tests each, is the one measured here', async () => {
+  await pool.setFrames(frames)
+  const entries = orderPlanes(camera, rigidPaths(camera)), drawn = silhouettes(true)
+  for (const options of [{}, { drawnBy: drawn }]) {
+    const [alone] = await measureScenePlanes(source, camera, entries, options), [shared] = await measureScenePlanes(pool.source, camera, entries, { ...options, pool })
+    for (const key of ['own', 'back', 'both', 'tested', 'cover', 'decided'] as const) {
+      const a = alone[key], b = shared[key]
+      assert.ok(a.length === b.length && a.every((v, i) => v === b[i]), `${'drawnBy' in options ? 'with the drawings' : 'alone'}: ${key} differs`)
+    }
+    assert.ok(alone.cover.some(v => v === 1), 'the plane has a cover')
+  }
+})

@@ -87,6 +87,15 @@ export type RigidOptions = {
    * destination, the same test when the other planes hold still.
    */
   arrival?: boolean
+  /** `exclude` as data: the silhouettes, whose drawings a test skips. */
+  drawnBy?: SceneSilhouettes
+  /** `occluders` as data: the nearer planes, whose paint and undecided pixels hide this one. */
+  occluding?: Pick<RigidLayer, 'atlas' | 'path' | 'cover' | 'decided'>[]
+  /**
+   * Run the tests on these threads, a range of them each, their counts summed in order. Only with the data
+   * forms: `exclude` and `occluders` are functions no thread can be handed.
+   */
+  pool?: FramePool
   progress?: StageProgress
 }
 
@@ -170,11 +179,11 @@ export async function measureRigidCover(source: PixelFrameSource, camera: Camera
  * The same test for any plane against every other one, the camera's included: bit 0 of each test is
  * this plane's motion. Used as is for the camera's own plane when planes lie behind it.
  */
-export async function measurePlaneCover(source: PixelFrameSource, layer: { path: CameraPath; measured: number }, others: CameraPath[], options: RigidOptions = {}): Promise<RigidLayer> {
-  const { path } = layer, atlas = worldAtlas(path), size = atlas.width * atlas.height, closing = options.closing ?? 2
-  const displacements = options.displacements ?? [12, 48, 192], strides = options.strides ?? [2, 2, 4]
-  const own = new Uint16Array(size), back = new Uint16Array(size), both = new Uint16Array(size), tested = new Uint16Array(size), { width, height } = source, frames = source.count
-  const planes = [path, ...others], all = (1 << planes.length) - 1, arrival = options.arrival ?? false
+type PlaneCounts = { own: Uint16Array; back: Uint16Array; both: Uint16Array; tested: Uint16Array }
+
+/** A plane's cover tests: every pair of frames a baseline apart (`[first frame, baseline]`), the baselines, and the planes' motions. */
+function planeTests(source: PixelFrameSource, path: CameraPath, others: CameraPath[], options: RigidOptions) {
+  const displacements = options.displacements ?? [12, 48, 192], strides = options.strides ?? [2, 2, 4], frames = source.count
   // The baselines must separate this plane from the one moving most like it.
   const speed = Math.min(...others.map(other => {
     const relative: number[] = []
@@ -190,20 +199,29 @@ export async function measurePlaneCover(source: PixelFrameSource, layer: { path:
     for (let t = 0; t + baseline < frames; t += strides[k] ?? 2) out.push([t, baseline])
     return out
   })
+  const planes = [path, ...others]
   const motions = (t: number, u: number) => planes.map(plane => ({ dx: plane.positions[u].dx - plane.positions[t].dx, dy: plane.positions[u].dy - plane.positions[t].dy }))
-  // Scenery that changes slowly would pass for noise across a baseline; neighboring frames measure it.
-  const samples: number[] = []
-  for (let k = 0; k < 5 && frames > 1; k++) {
-    const t = Math.min(frames - 2, Math.floor((k + .5) * (frames - 1) / 5))
-    samples.push(explainingMotions(await source.frame(t), await source.frame(t + 1), motions(t, t + 1)).noise)
-  }
-  const noise = samples.filter(Number.isFinite).sort((a, b) => a - b)[samples.length >> 1]
-  for (const [done, [t, baseline]] of tests.entries()) {
+  return { baselines, tests, planes, motions }
+}
+
+/** The cover tests from `range`'s first up to its second, counted per atlas pixel (see `measurePlaneCover`). */
+export async function planeCoverCounts(source: PixelFrameSource, path: CameraPath, others: CameraPath[], options: RigidOptions & { noise: number }, range: [number, number]): Promise<PlaneCounts> {
+  const atlas = worldAtlas(path), size = atlas.width * atlas.height, { width, height } = source, frameSize = width * height
+  const own = new Uint16Array(size), back = new Uint16Array(size), both = new Uint16Array(size), tested = new Uint16Array(size), arrival = options.arrival ?? false
+  const { tests, planes, motions } = planeTests(source, path, others, options), all = (1 << planes.length) - 1, noise = options.noise
+  const drawn = options.drawnBy, exclude = options.exclude ?? (drawn && ((frame: number) => unpackMask(drawn.frames[frame].packed, frameSize)))
+  const nearer = options.occluding as RigidLayer[] | undefined
+  const occluders = options.occluders ?? (nearer?.length ? (frame: number) => {
+    const union = renderCover(nearer[0], frame, true)
+    for (const layer of nearer.slice(1)) { const mask = renderCover(layer, frame, true); for (let p = 0; p < union.length; p++) union[p] |= mask[p] }
+    return union
+  } : undefined)
+  for (let done = range[0]; done < range[1]; done++) {
     await options.progress?.(done, tests.length)
-    const u = t + baseline
+    const [t, baseline] = tests[done], u = t + baseline
     const pair = motions(t, u), { bits, inside } = explainingMotions(await source.frame(t), await source.frame(u), pair, { noise })
-    const offset = frameOffset(path, atlas, t), shifts = pair.map(m => [Math.round(m.dx), Math.round(m.dy)]), before = options.exclude?.(t), after = options.exclude?.(u)
-    const hiddenBefore = options.occluders?.(t), hiddenAfter = options.occluders?.(u)
+    const offset = frameOffset(path, atlas, t), shifts = pair.map(m => [Math.round(m.dx), Math.round(m.dy)]), before = exclude?.(t), after = exclude?.(u)
+    const hiddenBefore = occluders?.(t), hiddenAfter = occluders?.(u)
     const covered = (mask: Uint8Array | undefined, x: number, y: number) => !!mask && x >= 0 && y >= 0 && x < width && y < height && mask[y * width + x] === 1
     const [sx, sy] = shifts[0]
     const inFrame = (x: number, y: number) => x >= 0 && y >= 0 && x < width && y < height
@@ -229,6 +247,32 @@ export async function measurePlaneCover(source: PixelFrameSource, layer: { path:
       else if (b & 1 && b & ~1 && both[a] < 65535) both[a]++
     }
   }
+  return { own, back, both, tested }
+}
+
+export async function measurePlaneCover(source: PixelFrameSource, layer: { path: CameraPath; measured: number }, others: CameraPath[], options: RigidOptions = {}): Promise<RigidLayer> {
+  const { path } = layer, atlas = worldAtlas(path), size = atlas.width * atlas.height, closing = options.closing ?? 2, frames = source.count
+  const { baselines, tests, motions } = planeTests(source, path, others, options)
+  // Scenery that changes slowly would pass for noise across a baseline; neighboring frames measure it.
+  const samples: number[] = []
+  for (let k = 0; k < 5 && frames > 1; k++) {
+    const t = Math.min(frames - 2, Math.floor((k + .5) * (frames - 1) / 5))
+    samples.push(explainingMotions(await source.frame(t), await source.frame(t + 1), motions(t, t + 1)).noise)
+  }
+  const noise = samples.filter(Number.isFinite).sort((a, b) => a - b)[samples.length >> 1]
+  const { pool, progress, exclude, occluders, ...rest } = options
+  const counts = pool && !exclude && !occluders
+    ? await (async () => {
+      const parts = await pool.map<PlaneCounts>('planeCounts', shareDeep({ path, others, options: { ...rest, noise } }), splitRange(0, tests.length, pool.size * 3))
+      const sum = parts[0]
+      for (const part of parts.slice(1)) for (const key of ['own', 'back', 'both', 'tested'] as const) {
+        const into = sum[key], from = part[key]
+        for (let a = 0; a < into.length; a++) into[a] = Math.min(65535, into[a] + from[a])
+      }
+      return sum
+    })()
+    : await planeCoverCounts(source, path, others, { ...options, noise }, [0, tests.length])
+  const { own, back, both, tested } = counts
   // Only this layer's motion explaining a pixel is paint. Another plane's alone is weaker evidence against:
   // a drawing held in front of the layer, or a nearer plane, shows it too, so paint tolerates `occlusion`
   // times as much.
@@ -357,14 +401,9 @@ export async function measureScenePlanes(source: PixelFrameSource, camera: Camer
       out[k] = { path: plane.path, atlas, measured: plane.measured, depth: pathSpeed(plane.path), backdrop: true, baselines: [], own: none, back: none, both: none, tested: none, cover: all, decided: all }
       continue
     }
-    const nearer = out.slice(k + 1)
-    const occluders = nearer.length ? (frame: number) => {
-      const union = renderCover(nearer[0], frame, true)
-      for (const layer of nearer.slice(1)) { const mask = renderCover(layer, frame, true); for (let p = 0; p < union.length; p++) union[p] |= mask[p] }
-      return union
-    } : undefined
+    const nearer = out.slice(k + 1).map(({ atlas, path, cover, decided }) => ({ atlas, path, cover, decided }))
     const others = [...(hasCamera ? [] : [camera]), ...planes.filter((_, j) => j !== k).map(other => other.path)]
-    const measured = await measurePlaneCover(source, plane, others, { ...options, arrival: options.arrival ?? hasCamera, occluders })
+    const measured = await measurePlaneCover(source, plane, others, { ...options, arrival: options.arrival ?? hasCamera, ...(nearer.length ? { occluding: nearer } : {}) })
     out[k] = plane.camera ? { ...measured, camera: true } : measured
   }
   return out

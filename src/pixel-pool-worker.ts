@@ -3,7 +3,7 @@ import { initOpenCV } from '@banou/opencv-wasm'
 import type { PixelFrame } from './pixel-frame.ts'
 import { layerPlateDrift, layerPlateSamples, measureDrawingEvidence, sceneSilhouettes, type PixelFrameSource } from './pixel-layers.ts'
 import { growSilhouettes, refineSilhouettes } from './pixel-refine.ts'
-import { rigidLumaSamples, rigidPlateDrift, rigidPlateSamples } from './pixel-rigid.ts'
+import { planeCoverCounts, rigidLumaSamples, rigidPlateDrift, rigidPlateSamples } from './pixel-rigid.ts'
 import type { PoolTask } from './pixel-share.ts'
 
 // One worker of `pixel-pool.ts`: each task runs a stage over a range of the shared frames.
@@ -29,6 +29,7 @@ const tasks: Record<string, PoolTask> = {
   rigidPlateSamples: async ({ sampling, reference }, range) => rigidPlateSamples(frames(), sampling, range, reference),
   rigidLumaSamples: async ({ sampling }, range) => rigidLumaSamples(frames(), sampling, range),
   rigidPlateDrift: async ({ sampling, plate, cell }, range) => rigidPlateDrift(frames(), sampling, plate, cell, range),
+  planeCounts: async ({ path, others, options }, range) => planeCoverCounts(frames(), path, others, options, range),
 }
 
 /** The buffers of a result's own typed arrays, moved to the main thread rather than copied. */

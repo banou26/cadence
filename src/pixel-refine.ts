@@ -323,12 +323,13 @@ export async function refineSilhouettes(source: PixelFrameSource, camera: Camera
  * and is empty once a backdrop is in the list, as then no pixel shows the camera's plane as a plate. Each
  * plane's plate comes from the frames where no drawing and no nearer plane hides it, and its rim is
  * unmixed against the planes behind it composited, or the camera plate for the farthest front plane.
- * `band` is how far from the cover's edge rims are solved (a defocused edge needs more than the default),
+ * A lone backdrop's plate carries a lighting drift on `backdropDrift` cells (64; 0 disables). `band` is how
+ * far from the cover's edge rims are solved (a defocused edge needs more than the default),
  * and each `peel` round rebuilds the plates with the nearer planes peeled off (`peelNearer`), then every
  * rim. Returns copies of the layers.
  */
 export async function buildScenePlates(source: PixelFrameSource, camera: CameraPath, silhouettes: SceneSilhouettes, layers: RigidLayer[],
-  options: { evidence?: Pick<MeasuredEvidence, 'others' | 'othersBackward'>; drift?: number; margin?: number; floor?: number; mattes?: boolean; band?: number; peel?: number; progress?: StageProgress } = {}): Promise<{ plate: LayerPlate; layers: RigidLayer[] }> {
+  options: { evidence?: Pick<MeasuredEvidence, 'others' | 'othersBackward'>; drift?: number; backdropDrift?: number; margin?: number; floor?: number; mattes?: boolean; band?: number; peel?: number; progress?: StageProgress } = {}): Promise<{ plate: LayerPlate; layers: RigidLayer[] }> {
   const size = source.width * source.height, drawn = (frame: number) => unpackMask(silhouettes.frames[frame].packed, size), { evidence, drift, margin, floor, progress } = options
   const band = options.band === undefined ? {} : { band: options.band }
   const plate = layers.some(layer => layer.backdrop) ? finishPlate(plateStatistics(worldAtlas(camera)))
@@ -339,7 +340,9 @@ export async function buildScenePlates(source: PixelFrameSource, camera: CameraP
   const out = layers.map(layer => ({ ...layer }))
   for (const [k, layer] of out.entries()) {
     const hidden = hiddenBy(out, k, drawn)
-    layer.plate = await buildRigidPlate(source, layer, hidden, { progress })
+    // A lone backdrop (a follow shot's painting) carries the lighting drift the camera plate would have.
+    const lone = layer.backdrop && out.length === 1 ? { drift: options.backdropDrift ?? 64 } : {}
+    layer.plate = await buildRigidPlate(source, layer, hidden, { progress, ...lone })
     if (layer.backdrop || options.mattes === false) continue
     const behind = k > 0 ? { behind: (frame: number) => renderScene(plate, camera, out.slice(0, k), frame) } : {}
     layer.matte = await matteRigidLayer(source, camera, plate, layer, { exclude: hidden, progress, ...behind, ...band })

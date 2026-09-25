@@ -94,8 +94,8 @@ export function renderPlate(plate: LayerPlate, camera: CameraPath, frame: number
   return rendered
 }
 
-/** Bilinear between cell centers, clamped at the border. */
-function addDrift(data: Float32Array, width: number, height: number, drift: PlateDrift, frame: number) {
+/** Adds one frame's drift to BGR `data` on the frame's grid: bilinear between cell centers, clamped at the border. */
+export function addDrift(data: Float32Array, width: number, height: number, drift: PlateDrift, frame: number) {
   const { cell, columns, rows } = drift, grid = drift.frames[frame]
   if (!grid) return
   for (let y = 0; y < height; y++) {

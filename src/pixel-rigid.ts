@@ -6,9 +6,9 @@ import {
 import type { Behind } from './pixel-cels.ts'
 import { explainingMotions } from './pixel-change.ts'
 import { cameraPath, frameOffset, worldAtlas, type CameraPath, type WorldAtlas } from './pixel-drawings.ts'
-import type { Translation } from './pixel-frame.ts'
+import { pixelLuma, type Translation } from './pixel-frame.ts'
 import { motionTracks, type MeasuredCamera, type PixelFrameSource, type StageProgress } from './pixel-layers.ts'
-import { addPlateSamples, finishPlate, plateReference, plateStatistics, renderPlate, type LayerPlate } from './pixel-plate.ts'
+import { addDrift, addPlateSamples, finishPlate, measureDrift, plateReference, plateStatistics, renderPlate, type LayerPlate, type PlateDrift } from './pixel-plate.ts'
 
 /**
  * A held painting that slides with its own rigid motion over the camera's plate, such as a parallax
@@ -282,6 +282,64 @@ export function orderPlanes(camera: CameraPath, found: { path: CameraPath; measu
 }
 
 /**
+ * In a follow shot the camera tracks the characters and the whole background painting slides with one
+ * plane (street-busy: sky, mountains and forest together at 11.5 px per frame behind still characters), so
+ * outside the drawings the camera's coordinates hold no still plate. Over frames `gap` apart, every
+ * `stride` frames, each plane is scored on the pixels at least `away` from its cover (and undecided pixels)
+ * and outside the drawings in both frames: a pixel its step explains better than the camera's by `margin` codes of luma,
+ * each measured from its median change over the pair (the shot's lighting), is a win, the other way round
+ * a loss, a tie neither. The plane winning at least `fraction` of the decided pixels, the most of any, and
+ * at least `support` of all it scored (`won`), becomes the backdrop: first in the list, cover and decided all ones, so the
+ * camera plate is empty and the drawings carve against it at any depth. Planes already behind the
+ * camera's leave the list as it is.
+ */
+export async function promoteBackdrop(source: PixelFrameSource, camera: CameraPath, layers: RigidLayer[], drawn: (frame: number) => Uint8Array | undefined,
+  options: { gap?: number; stride?: number; fraction?: number; support?: number; margin?: number; step?: number; away?: number } = {}): Promise<{ layers: RigidLayer[]; share: number[]; won: number[] }> {
+  if (!layers.length || layers.some(layer => layer.camera || layer.backdrop)) return { layers, share: [], won: [] }
+  const gap = options.gap ?? 10, stride = options.stride ?? 5, fraction = options.fraction ?? 2 / 3, margin = options.margin ?? 1, step = options.step ?? 2, away = options.away ?? 8
+  const support = options.support ?? .2, { width, height } = source, wins = layers.map(() => 0), losses = layers.map(() => 0), scored = layers.map(() => 0)
+  const sample = (luma: Float32Array, x: number, y: number) => {
+    const x0 = Math.floor(x), y0 = Math.floor(y), fx = x - x0, fy = y - y0, p = y0 * width + x0
+    return (luma[p] * (1 - fx) + luma[p + 1] * fx) * (1 - fy) + (luma[p + width] * (1 - fx) + luma[p + width + 1] * fx) * fy
+  }
+  const shift = (path: CameraPath, t: number, u: number) => [path.positions[u].dx - path.positions[t].dx, path.positions[u].dy - path.positions[t].dy]
+  for (let t = 0; t + gap < source.count; t += stride) {
+    const u = t + gap, a = pixelLuma(await source.frame(t)), b = pixelLuma(await source.frame(u)), before = drawn(t), after = drawn(u), [cx, cy] = shift(camera, t, u)
+    for (const [k, layer] of layers.entries()) {
+      // Paint the cover missed lies beside it and favors the plane, whatever the scenery does: score only
+      // pixels `away` from the cover.
+      using covered = matFromArray(height, width, CV_8UC1, renderCover(layer, t, true)), grown = new Mat(), kernel = getStructuringElement(MORPH_RECT, { width: 2 * away + 1, height: 2 * away + 1 })
+      dilate(covered, grown, kernel)
+      const cover = grown.data, [px, py] = shift(layer.path, t, u), owns: number[] = [], stills: number[] = []
+      for (let y = 2; y < height - 2; y += step) for (let x = 2; x < width - 2; x += step) {
+        const p = y * width + x
+        if (cover[p] || before?.[p]) continue
+        const qx = x + px, qy = y + py, rx = x + cx, ry = y + cy
+        if (qx < 1 || qy < 1 || qx >= width - 2 || qy >= height - 2 || rx < 1 || ry < 1 || rx >= width - 2 || ry >= height - 2) continue
+        if (after?.[Math.round(qy) * width + Math.round(qx)] || after?.[Math.round(ry) * width + Math.round(rx)]) continue
+        owns.push(sample(b, qx, qy) - a[p]); stills.push(sample(b, rx, ry) - a[p])
+      }
+      // The shot's lighting moves every difference alike (street-busy's sky darkens through the shot), so each
+      // hypothesis is measured from its own median change.
+      const ownShift = median(owns), stillShift = median(stills)
+      scored[k] += owns.length
+      for (let i = 0; i < owns.length; i++) {
+        const own = Math.abs(owns[i] - ownShift), still = Math.abs(stills[i] - stillShift)
+        if (own + margin < still) wins[k]++
+        else if (still + margin < own) losses[k]++
+      }
+    }
+  }
+  // A ratio over a handful of decided pixels says nothing: street-busy's painting wins most of what it
+  // scores, while a still sky ties nearly everywhere and leaves only the paint the cover missed to decide.
+  const share = layers.map((_, k) => wins[k] + losses[k] ? wins[k] / (wins[k] + losses[k]) : 0), won = layers.map((_, k) => scored[k] ? wins[k] / scored[k] : 0)
+  const best = share.indexOf(Math.max(...share))
+  if (share[best] < fraction || won[best] < support) return { layers, share, won }
+  const all = new Uint8Array(layers[best].cover.length).fill(1)
+  return { layers: [{ ...layers[best], cover: all, decided: all.slice(), backdrop: true }, ...layers.filter((_, k) => k !== best)], share, won }
+}
+
+/**
  * Covers for planes in back-to-front order, measured front to back: each plane is tested against every
  * other one, and only where the planes already measured in front of it leave it visible. The backdrop is
  * never measured, and one already built is reused, as is every other plane's order. With a camera entry
@@ -461,9 +519,13 @@ export function peelNearer(source: PixelFrameSource, nearer: RigidLayer[], exclu
   }
 }
 
-/** The layer's paint: a trimmed mean in its own coordinates of every frame pixel under its cover, outside `exclude`. */
+/**
+ * The layer's paint: a trimmed mean in its own coordinates of every frame pixel under its cover, outside
+ * `exclude`. With `drift`, each frame also gets the drift the camera plate carries, on cells of that many
+ * frame pixels, measured on the paint's interior: the shot's lighting changes while the paint holds still.
+ */
 export async function buildRigidPlate(source: PixelFrameSource, layer: RigidLayer, exclude?: (frame: number) => Uint8Array | undefined,
-  options: { margin?: number; floor?: number; progress?: StageProgress } = {}): Promise<LayerPlate> {
+  options: { margin?: number; floor?: number; drift?: number; progress?: StageProgress } = {}): Promise<LayerPlate> {
   const margin = options.margin ?? 1
   const outside = (frame: number) => {
     const covered = renderCover(layer, frame), extra = exclude?.(frame), mask = new Uint8Array(covered.length)
@@ -480,7 +542,17 @@ export async function buildRigidPlate(source: PixelFrameSource, layer: RigidLaye
     await options.progress?.(source.count + frame, source.count * 2)
     addPlateSamples(trimmed, layer.path, frame, await source.frame(frame), outside(frame), margin, reference)
   }
-  return finishPlate(trimmed)
+  const plate = finishPlate(trimmed)
+  if (!options.drift) return plate
+  // A rim mixes what lies behind into the frame, so the drift is measured away from it.
+  const drift: PlateDrift = { cell: options.drift, columns: 0, rows: 0, frames: [] }
+  for (let frame = 0; frame < source.count; frame++) {
+    using mask = matFromArray(source.height, source.width, CV_8UC1, outside(frame)), away = new Mat(), kernel = getStructuringElement(MORPH_RECT, { width: 7, height: 7 })
+    dilate(mask, away, kernel)
+    const measured = measureDrift(renderPlate(plate, layer.path, frame), await source.frame(frame), away.data, options.drift)
+    drift.columns = measured.columns; drift.rows = measured.rows; drift.frames.push(measured.grid)
+  }
+  return { ...plate, drift }
 }
 
 /**
@@ -601,7 +673,14 @@ export function renderPlane(layer: RigidLayer, frame: number): { rgba: Float32Ar
   using kernel = getStructuringElement(MORPH_ELLIPSE, { width: 5, height: 5 })
   dilate(holes, grown, kernel)
   warpAffine(grown, sampled, transform, { width, height }, INTER_NEAREST | WARP_INVERSE_MAP, BORDER_CONSTANT, [255, 255, 255, 255])
-  return { rgba: warped.data32F.slice(), unknown: sampled.data.slice() }
+  const out = warped.data32F.slice(), drift = layer.plate?.drift
+  // The frame's lighting on the paint, in proportion to how much of the pixel the plane covers.
+  if (drift?.frames[frame]) {
+    const field = new Float32Array(width * height * 3)
+    addDrift(field, width, height, drift, frame)
+    for (let p = 0; p < width * height; p++) { const a = out[p * 4 + 3]; if (a > 0) for (let c = 0; c < 3; c++) out[p * 4 + c] += a * field[p * 3 + c] }
+  }
+  return { rgba: out, unknown: sampled.data.slice() }
 }
 
 /**

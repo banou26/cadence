@@ -5,7 +5,7 @@ import type { TranslationFit } from '../src/pixel-camera.ts'
 import type { PixelFrame } from '../src/pixel-frame.ts'
 import { buildLayerPlate, measureDrawingEvidence, packMask, sceneSilhouettes, unpackMask, type MeasuredCamera, type PixelFrameSource, type SceneSilhouettes } from '../src/pixel-layers.ts'
 import { buildScenePlates, refineRigidScene } from '../src/pixel-refine.ts'
-import { buildRigidPlate, matteRigidLayer, measureRigidCover, measureScenePlanes, orderPlanes, refineRigidCover, renderCover, renderScene, rigidPaths, type RigidLayer } from '../src/pixel-rigid.ts'
+import { buildRigidPlate, matteRigidLayer, measureRigidCover, measureScenePlanes, orderPlanes, promoteBackdrop, refineRigidCover, renderCover, renderScene, rigidPaths, type RigidLayer } from '../src/pixel-rigid.ts'
 
 before(async () => { await initOpenCV() })
 
@@ -150,6 +150,14 @@ test('with no plane behind the camera\'s, the scene\'s planes are the sliding la
   for (const key of ['cover', 'decided', 'own', 'back', 'both', 'tested', 'baselines', 'depth'] as const) assertSame({ [key]: scene[key] }, { [key]: plain[key] })
   assert.ok(!scene.camera && !scene.backdrop)
   assert.deepEqual(await measureScenePlanes(source, camera, []), [])
+})
+
+test('a forest sliding over a still sky is a layer over the plate, not the backdrop', async () => {
+  const [found] = rigidPaths(camera), planes = await measureScenePlanes(source, camera, orderPlanes(camera, [found]))
+  const promoted = await promoteBackdrop(source, camera, planes, () => cel)
+  assert.ok(promoted.layers === planes, 'nothing promoted')
+  // The still sky ties nearly everywhere: only paint the cover missed decides, and it is too little to count.
+  assert.ok(promoted.won[0] < .2, `pixels the forest's motion wins off its cover ${promoted.won[0].toFixed(3)}`)
 })
 
 test('a second pass that skips the held drawing finds the paint beside it, the enclosed flat patches, and no narrow gaps', async () => {

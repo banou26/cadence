@@ -2,7 +2,7 @@ import { writeFile } from 'node:fs/promises'
 import { initOpenCV } from '@banou/opencv-wasm'
 import { discoverFrames, encodeVideo, readFrame, writeRgba } from '../src/io.ts'
 import { drawingInk, ARRIVE, LEAVE } from '../src/pixel-drawings.ts'
-import { pixelFrame, type PixelFrame } from '../src/pixel-frame.ts'
+import { pixelFrame, pixelLuma, type PixelFrame } from '../src/pixel-frame.ts'
 import { annotateScenery, buildLayerPlate, measureCameraPath, measureDrawingEvidence, sceneSilhouettes, unpackMask, type PixelFrameSource } from '../src/pixel-layers.ts'
 import { frameLayerLabels, layerFrames } from '../src/pixel-frames.ts'
 import { refineRigidScene, refineSilhouettes } from '../src/pixel-refine.ts'
@@ -11,7 +11,8 @@ import { matteLayer } from '../src/pixel-matte.ts'
 import { writePreview } from '../src/io.ts'
 
 await initOpenCV()
-const shot = process.argv[2] ?? 'market-pan'
+// Usage: node --import tsx tests/pixel-layers-scene.ts <shot> ['<silhouette options json>']
+const shot = process.argv[2] ?? 'market-pan', silhouetteOptions = JSON.parse(process.argv[3] ?? '{}')
 const out = 'test/out/layers-market-pan/diagnostics'
 const paths = await discoverFrames(`work/shots/${shot}`)
 const cache = new Map<number, PixelFrame>()
@@ -40,7 +41,7 @@ for (const path of rigidPaths(camera)) rigid.push(await measureRigidCover(source
 timing.rigid = clock() - started; started = clock()
 const evidence = await annotateScenery(source, await measureDrawingEvidence(source, camera, { progress: log('changes'), rigid }), { progress: log('scenery') })
 timing.changes = clock() - started; started = clock()
-const raw = await sceneSilhouettes(evidence, { progress: log('silhouettes') })
+const raw = await sceneSilhouettes(evidence, { ...silhouetteOptions, progress: log('silhouettes'), source })
 timing.silhouettes = clock() - started; started = clock()
 const { width, height } = source, size = width * height
 const drawn = (from: typeof raw) => (frame: number) => unpackMask(from.frames[frame].packed, size)
@@ -94,7 +95,9 @@ const put = (canvas: Uint8Array, px: number, py: number, x: number, y: number, b
 }
 const checker = (x: number, y: number) => ((x >> 4) + (y >> 4)) % 2 ? 90 : 60
 for (let frame = 0; frame < source.count; frame++) {
-  const pixels = await source.frame(frame), mask = unpackMask(silhouettes.frames[frame].packed, size), ink = drawingInk(evidence, frame)
+  const pixels = await source.frame(frame), mask = unpackMask(silhouettes.frames[frame].packed, size)
+  const luma = Uint8Array.from(pixelLuma(pixels), v => Math.max(0, Math.min(255, Math.round(v))))
+  const ink = drawingInk(evidence, frame, 'either', 0, undefined, 1, silhouetteOptions.sceneryLeaves ?? 'never', silhouetteOptions.leaveHorizon ?? 0, { luma, tolerance: silhouetteOptions.holdTolerance ?? 12 })
   const rendered = scene(frame), cut = matteLayer(pixels, mask, rendered)
   const cover = new Uint8Array(size)
   for (const layer of rigid) { const own = renderCover(layer, frame); for (let p = 0; p < size; p++) cover[p] |= own[p] }
@@ -154,7 +157,7 @@ for (const [k, layer] of rigid.entries()) {
 await encodeVideo(`${out}/pixel-layers-${shot}.mp4`, video, width, height, { numerator: 24000, denominator: 1001 }, video.length)
 const known = plate.count.reduce((sum, n) => sum + Number(n > 0), 0)
 await writeFile(`${out}/pixel-layers-${shot}.json`, JSON.stringify({
-  shot, frames: source.count, timingMs: timing,
+  shot, frames: source.count, timingMs: timing, silhouetteOptions,
   camera: camera.fits.map((fit, pair) => ({ pair, dx: fit.dx, dy: fit.dy, residual: fit.residual, coarse: camera.coarse[pair] })),
   pairs: evidence.summaries, plate: { atlas: plate.atlas, knownFraction: known / plate.count.length }, perFrame: frames,
   sliding: rigid.map(layer => ({ atlas: layer.atlas, measured: layer.measured, baselines: layer.baselines, total: layer.path.positions[layer.path.positions.length - 1],

@@ -293,6 +293,44 @@ within 12 codes: a hard edge resampled onto the atlas and back costs several cod
 itself. Plate drift takes a lighting ramp from 91% of pixels off by over 2 codes to
 under 2%.
 
+### Held ink checked against the frame, and leaving scenery (2026-09-25)
+
+On street-busy the forest and mountains stayed inside the silhouettes after the sliding
+layer was extracted. Pixel histories (`tests/pixel-history.ts`) showed why: speed lines
+fade in below the change threshold and vanish in one frame near the end, so their pixels
+have a single change, and held ink took the line's value just before it as the value of
+every frame back to the start (frame 40 shows sky at 60 codes, the event before-value is
+37). `sceneSilhouettes` now takes the shot (`source`) and keeps arriving or leaving ink
+only while the frame's own 3x3 range holds the value its bracket measured, within 12
+codes (`holdTolerance`). The 3x3 range matters under a pan, where a held line shifts its
+sampling phase; the synthetic cannot show it because closing repairs the few pixels, so
+this is the check instead:
+
+| market-pan, same evidence | missed | layers |
+| --- | ---: | --- |
+| no hold check | 260,897 | 34, 14 |
+| hold check on the pixel alone | 322,467 | 34, 14 and 8 splinters |
+| hold check on the 3x3 range (default) | 262,477 | 34, 14 |
+
+Scenery a later effect or drawing covers is the other half, and it stays open. Pixel
+history cannot tell it from a drawing that stands still from the first frame: both show
+their own median until the change, neither boils. Measured with the same evidence:
+
+| leaving ink rule | market-pan missed, layers | street-busy frame 40 silhouette |
+| --- | --- | ---: |
+| keep (default) | 262k, 34 and 14 | 1.47M px |
+| drop when the change is 12 or more frames ahead | 343k, a third layer | 1.46M px |
+| drop when the pixel never changed or its last change revealed scenery (`known`) | 381k, 35, 14 and 1 | |
+| drop whenever the value is the scenery (`always`), with the hold check | 409k, 35, 14 and 1 | 611k px |
+
+On street-busy `always` with the hold check clears the sky, mountains and upper forest
+from the silhouettes, and the second sliding pass then sees the forest (861k covered and
+250k undecided atlas pixels, against 486k and 1.06M). But the characters, redrawn on ones,
+split into 134 layers, so no rule is the default yet. `tests/pixel-layers.test.ts` pins
+both mechanisms: a mark that fades in and vanishes, and a flare sweeping over scenery
+late in the shot (`known` clears it but for a 2 px band at its front, where the covered
+lines continue just outside it and read as a boil).
+
 ### Controls (`tests/pixel-layers.test.ts`, each proven by removing its fix)
 
 - Synthetic pan at 3.3 px/frame, a character redrawn on threes and walking 5 px per

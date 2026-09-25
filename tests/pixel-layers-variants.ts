@@ -5,7 +5,7 @@ import { discoverFrames, readFrame } from '../src/io.ts'
 import { pixelFrame, type PixelFrame } from '../src/pixel-frame.ts'
 import { annotateScenery, measureCameraPath, measureDrawingEvidence, sceneSilhouettes, unpackMask, type MeasuredCamera, type PixelFrameSource, type SceneSilhouettes } from '../src/pixel-layers.ts'
 import { buildScenePlates, growSilhouettes, refineRigidScene, refineSilhouettes } from '../src/pixel-refine.ts'
-import { measureScenePlanes, orderPlanes, renderScene, rigidPaths, type RigidLayer } from '../src/pixel-rigid.ts'
+import { measureScenePlanes, orderPlanes, promoteBackdrop, renderScene, rigidPaths, type RigidLayer } from '../src/pixel-rigid.ts'
 import { layerFrames } from '../src/pixel-frames.ts'
 import { dumpEvidence, loadEvidence } from './evidence-dump.ts'
 
@@ -37,6 +37,12 @@ const scenePlates = async (from: typeof first) => {
   const built = await buildScenePlates(source, camera, from, rigid, { evidence, mattes: process.env.MATTE !== '0', ...drift })
   rigid = built.layers
   return built.plate
+}
+// A follow shot's sliding painting is the backdrop (PROMOTE=0 keeps it a plane over the camera plate).
+if (process.env.PROMOTE !== '0') {
+  const promoted = await promoteBackdrop(source, camera, rigid, t => unpackMask(first.frames[t].packed, size))
+  if (promoted.layers !== rigid) console.log(`backdrop promoted: share ${promoted.share.map(v => v.toFixed(3)).join(' ')}, won ${promoted.won.map(v => v.toFixed(3)).join(' ')}`)
+  rigid = promoted.layers
 }
 let silhouettes = first, plate = await scenePlates(first)
 if (carveJson) {

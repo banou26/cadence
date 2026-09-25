@@ -7,7 +7,7 @@ import { pixelFrame, pixelLuma, type PixelFrame } from '../src/pixel-frame.ts'
 import { annotateScenery, measureCameraPath, measureDrawingEvidence, sceneSilhouettes, unpackMask, type PixelFrameSource } from '../src/pixel-layers.ts'
 import { frameLayerLabels, layerFrames } from '../src/pixel-frames.ts'
 import { buildScenePlates, growSilhouettes, refineRigidScene, refineSilhouettes, releaseHeldScenery } from '../src/pixel-refine.ts'
-import { measureScenePlanes, orderPlanes, renderCover, renderScene, rigidPaths, type RigidLayer } from '../src/pixel-rigid.ts'
+import { measureScenePlanes, orderPlanes, promoteBackdrop, renderCover, renderScene, rigidPaths, type RigidLayer } from '../src/pixel-rigid.ts'
 import { matteLayer } from '../src/pixel-matte.ts'
 import { writePreview } from '../src/io.ts'
 import { nextRunFolder } from './run-folder.ts'
@@ -61,6 +61,12 @@ timing.changes = clock() - started; started = clock()
 const raw = await sceneSilhouettes(evidence, { ...silhouetteOptions, progress: log('silhouettes'), source })
 timing.silhouettes = clock() - started; started = clock()
 const { width, height } = source, size = width * height
+// A follow shot's sliding painting is the backdrop (PROMOTE=0 keeps it a plane over the camera plate).
+if (process.env.PROMOTE !== '0') {
+  const promoted = await promoteBackdrop(source, camera, rigid, t => unpackMask(raw.frames[t].packed, size))
+  if (promoted.layers !== rigid) console.log(`backdrop promoted: share ${promoted.share.map(v => v.toFixed(3)).join(' ')}, won ${promoted.won.map(v => v.toFixed(3)).join(' ')}`)
+  rigid = promoted.layers
+}
 const draft = await (async () => {
   const built = await buildScenePlates(source, camera, raw, rigid, { evidence, mattes: false, progress: log('plate') })
   rigid = built.layers

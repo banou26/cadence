@@ -21,7 +21,7 @@ export async function nextRunFolder(label: string, details: Record<string, unkno
     const folder = `${RUNS}/${String(Math.max(0, ...taken) + 1).padStart(3, '0')}-${stamp}-${label}`
     // Two runs starting together race for a number; the loser takes the next one.
     try { await mkdir(folder) } catch { continue }
-    const knobs = Object.fromEntries(['NORMALIZE', 'RIM_BAND', 'PEEL', 'RELEASE', 'CEL_SOLVE', 'GROW', 'DRIFT', 'MATTE', 'HOLD', 'RIGID'].filter(k => process.env[k] !== undefined).map(k => [k, process.env[k]]))
+    const knobs = Object.fromEntries(['NORMALIZE', 'RIM_BAND', 'PEEL', 'RELEASE', 'CEL_SOLVE', 'PROMOTE', 'GROW', 'DRIFT', 'MATTE', 'HOLD', 'RIGID'].filter(k => process.env[k] !== undefined).map(k => [k, process.env[k]]))
     await writeFile(`${folder}/run.json`, JSON.stringify({
       label, started: now.toISOString(), commit: git('rev-parse', '--short', 'HEAD'),
       uncommitted: git('status', '--porcelain', '--', 'src', 'tests').split('\n').filter(line => line && !line.startsWith('??')).map(line => line.slice(3)),

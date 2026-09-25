@@ -38,8 +38,8 @@ if (scene.drift) {
   plate.drift = { cell: drift.cell, columns: drift.columns, rows: drift.rows, frames: drift.frames.map(f => Float32Array.from(f)) } satisfies PlateDrift
 }
 const camera = { width: scene.width as number, height: scene.height as number, positions: celsFile.camera as { dx: number; dy: number }[] }
-const planes: { image: Image; atlas: { x: number; y: number }; path: { dx: number; dy: number }[] }[] = []
-for (const plane of scene.sliding ?? []) planes.push({ image: await premultiplied(plane.image), atlas: plane.atlas, path: plane.path })
+const planes: { image: Image; atlas: { x: number; y: number }; path: { dx: number; dy: number }[]; backdrop: boolean }[] = []
+for (const plane of scene.sliding ?? []) planes.push({ image: await premultiplied(plane.image), atlas: plane.atlas, path: plane.path, backdrop: !!plane.backdrop })
 const cels: { image: Image; x: number; y: number; first: number; last: number }[] = []
 for (const cel of celsFile.cels) cels.push({ image: await premultiplied(cel.file), x: cel.atlas.x, y: cel.atlas.y, first: cel.first, last: cel.last })
 const { width, height } = camera, size = width * height
@@ -58,16 +58,17 @@ let unknownTotal = 0
 for (let frame = 0; frame < paths.length; frame++) {
   const pixels = pixelFrame(await readFrame(paths[frame])).data, rendered = renderPlate(plate, camera, frame), out = rendered.data, known = rendered.known
   const celAlpha = new Float32Array(size), planeAlpha = new Float32Array(size)
-  const over = (layer: Float32Array, alphaOut: Float32Array) => {
+  const over = (layer: Float32Array, alphaOut?: Float32Array) => {
     for (let p = 0; p < size; p++) {
       const a = Math.min(1, Math.max(0, layer[p * 4 + 3]))
       if (a < 1e-3) continue
       for (let c = 0; c < 3; c++) out[p * 3 + c] = layer[p * 4 + c] + (1 - a) * out[p * 3 + c]
       if (a > .999) known[p] = 1
-      alphaOut[p] = Math.max(alphaOut[p], a)
+      if (alphaOut) alphaOut[p] = Math.max(alphaOut[p], a)
     }
   }
-  for (const plane of planes) { const position = plane.path[frame]; over(place(plane.image, position.dx + plane.atlas.x, position.dy + plane.atlas.y), planeAlpha) }
+  // The backdrop is opaque wherever it was seen, so rims are the other planes' fractional alphas.
+  for (const plane of planes) { const position = plane.path[frame]; over(place(plane.image, position.dx + plane.atlas.x, position.dy + plane.atlas.y), plane.backdrop ? undefined : planeAlpha) }
   const position = camera.positions[frame]
   for (const cel of cels) if (cel.first <= frame && frame <= cel.last) over(place(cel.image, position.dx + atlas.x + cel.x, position.dy + atlas.y + cel.y), celAlpha)
   const counts = tally()

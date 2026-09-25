@@ -1,6 +1,6 @@
 import { readFile, writeFile } from 'node:fs/promises'
 import { BORDER_CONSTANT, CV_32FC4, CV_64FC1, IMREAD_UNCHANGED, INTER_CUBIC, Mat, WARP_INVERSE_MAP, decodeImage, initOpenCV, matFromArray, warpAffine } from '@banou/opencv-wasm'
-import { discoverFrames, readFrame } from '../src/io.ts'
+import { discoverFrames, readFrame, writePreview } from '../src/io.ts'
 import { pixelFrame } from '../src/pixel-frame.ts'
 import { renderPlate, type LayerPlate, type PlateDrift } from '../src/pixel-plate.ts'
 import { latestRunFolder } from './run-folder.ts'
@@ -9,9 +9,12 @@ import { latestRunFolder } from './run-folder.ts'
 // Every frame rebuilt from the exported files alone (the plate PNG and its drift, the sliding plane PNGs,
 // the cel PNGs and the two JSON files), then compared with the source frame per class of pixel: inside a
 // cel, on a cel's antialiased edge, on a sliding plane's rim, and the rest of the scene. What this reports
-// is what anyone reading the exports gets, independent of the pipeline's own renders.
+// is what anyone reading the exports gets, independent of the pipeline's own renders. VIEW=<frame,frame,...>
+// also writes pixel-recompose-<shot>-<frame>.png for those frames: the source, the rebuild, and the error
+// (red over 12 codes, orange over 6, cel pixels tinted green, the rest dimmed).
 await initOpenCV()
 const [shot = 'market-pan', given] = process.argv.slice(2), dir = given ?? await latestRunFolder(`pixel-cels-${shot}.json`)
+const views = (process.env.VIEW ?? '').split(',').filter(Boolean).map(Number)
 if (!dir) throw new Error(`No run folder holds the exports of ${shot}`)
 console.log(`exports from ${dir}`)
 const scene = JSON.parse(await readFile(`${dir}/pixel-layers-${shot}.json`, 'utf8')), celsFile = JSON.parse(await readFile(`${dir}/pixel-cels-${shot}.json`, 'utf8'))
@@ -88,6 +91,16 @@ for (let frame = 0; frame < paths.length; frame++) {
   }
   unknownTotal += unknown
   perFrame.push({ frame, unknown, classes: counts })
+  if (views.includes(frame)) {
+    const image = new Uint8Array(width * 3 * height * 3)
+    for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+      const p = y * width + x, q = p * 3, row = y * width * 3
+      const e = Math.max(Math.abs(pixels[q] - out[q]), Math.abs(pixels[q + 1] - out[q + 1]), Math.abs(pixels[q + 2] - out[q + 2])), g = pixels[q + 1] * .35
+      for (let c = 0; c < 3; c++) { image[(row + x) * 3 + c] = pixels[q + c]; image[(row + width + x) * 3 + c] = Math.max(0, Math.min(255, out[q + c])) }
+      image.set(!known[p] ? [160, 0, 160] : e > 12 ? [0, 0, 255] : e > 6 ? [0, 150, 255] : celAlpha[p] > .01 ? [g, g + 60, g] : [g, g, g], (row + 2 * width + x) * 3)
+    }
+    await writePreview(`${dir}/pixel-recompose-${shot}-${frame}.png`, width * 3, height, image)
+  }
 }
 const describe = (t: Tally) => t.pixels ? `${t.pixels} px, within 3 codes ${(100 * t.within3 / t.pixels).toFixed(1)}%, 6 ${(100 * t.within6 / t.pixels).toFixed(1)}%, 12 ${(100 * t.within12 / t.pixels).toFixed(1)}%, mean ${(t.error / t.pixels).toFixed(2)}` : 'none'
 for (const kind of classes) console.log(`${kind}: ${describe(totals[kind])}`)

@@ -461,7 +461,15 @@ market-pan (largest channel difference, codes):
 
 548k pixels over 117 frames stay unknown, where a character stood for the whole shot. The
 exports reproduce the pipeline's own rebuild (96.0% of drawing pixels within 6 codes), and
-the weak class is the cels' edges.
+the weak class is the cels' edges. With every cel's color solved against its hold
+(`solveCel`, below), the same exports score:
+
+| pixels | within 3 | within 6 | within 12 | mean |
+| --- | ---: | ---: | ---: | ---: |
+| inside a cel | 85.8% | 98.2% | 99.8% | 1.67 |
+| a cel's antialiased edge | 81.4% | 95.4% | 99.0% | 2.10 |
+
+and the pipeline's own rebuild puts 96.7% of drawing pixels within 6 codes.
 
 ### Every frame of a hold, solved (`solveCel`, `releaseHeldScenery`, 2026-09-25)
 

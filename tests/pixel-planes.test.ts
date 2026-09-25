@@ -4,7 +4,7 @@ import { initOpenCV } from '@banou/opencv-wasm'
 import type { TranslationFit } from '../src/pixel-camera.ts'
 import type { PixelFrame } from '../src/pixel-frame.ts'
 import type { MeasuredCamera, PixelFrameSource } from '../src/pixel-layers.ts'
-import { measurePlaneCover, rigidPaths, type RigidLayer, type RigidOptions } from '../src/pixel-rigid.ts'
+import { measurePlaneCover, renderCover, rigidPaths, type RigidLayer, type RigidOptions } from '../src/pixel-rigid.ts'
 
 before(async () => { await initOpenCV() })
 
@@ -74,8 +74,10 @@ test('the multi-plane synthetic shows each plane where the nearer ones leave gap
   for (const [name, n] of [['trunks', trunkPixels], ['bushes', bushPixels], ['backdrop', farPixels]] as const) assert.ok(n > W * H * .12, `${name} ${n}`)
 })
 
+const found = rigidPaths(camera)
+export const middle = found.find(f => Math.abs(f.steps[0].dx + MIDDLE) < .5)!, backdrop = found.find(f => Math.abs(f.steps[0].dx + FAR) < .5)!
 /** The camera's own plane measured against the two planes behind it. */
-export const cameraPlane = (options: RigidOptions = {}) => measurePlaneCover(source, { path: camera, measured: FRAMES - 1 }, rigidPaths(camera).map(found => found.path), options)
+export const cameraPlane = (options: RigidOptions = {}) => measurePlaneCover(source, { path: camera, measured: FRAMES - 1 }, [middle.path, backdrop.path], options)
 /** Cover recall on the trunk pixels a plane decided and cover on its decided gap pixels, leaving out the antialiased edge pixels. */
 export function trunkScore(plane: RigidLayer) {
   const { atlas, cover, decided } = plane
@@ -94,4 +96,26 @@ test('the camera plane\'s paint is found up to its leading edges while the plane
   const { recall, gaps } = trunkScore(await cameraPlane({ arrival: true }))
   assert.ok(recall > .95, `trunk recall ${recall.toFixed(4)}`)
   assert.ok(gaps < .006, `gaps covered ${gaps.toFixed(4)}`)
+})
+
+/** Cover recall on the bush pixels a plane decided and cover on its decided gap pixels, leaving out the antialiased edge pixels. */
+export function bushScore(plane: RigidLayer) {
+  const { atlas, cover, decided } = plane
+  let bushes = 0, hit = 0, gaps = 0, wrong = 0
+  for (let y = 1; y < H - 1; y++) for (let a = 0; a < atlas.width; a++) {
+    const u = a + atlas.x + .5, v = y + .5, truth = bush(u, v), i = y * atlas.width + a
+    if (!decided[i] || [[-1, 0], [1, 0], [0, -1], [0, 1]].some(([du, dv]) => bush(u + du, v + dv) !== truth)) continue
+    if (truth) { bushes++; hit += cover[i] } else { gaps++; wrong += cover[i] }
+  }
+  return { recall: hit / bushes, gaps: wrong / gaps }
+}
+
+test('a plane behind a nearer one is measured where it shows', async () => {
+  // The trunks hide a third of the frame. Skipping every test whose destinations any trunk covers leaves the
+  // bushes too few tests; skipping only where the bushes themselves are hidden keeps the rest.
+  const front = await cameraPlane({ arrival: true })
+  const plane = await measurePlaneCover(source, middle, [camera, backdrop.path], { arrival: true, occluders: t => renderCover(front, t, true) })
+  const { recall, gaps } = bushScore(plane)
+  assert.ok(recall > .78, `bush recall ${recall.toFixed(4)}`)
+  assert.ok(gaps < .05, `gaps covered ${gaps.toFixed(4)}`)
 })

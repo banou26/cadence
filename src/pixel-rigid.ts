@@ -68,6 +68,13 @@ export type RigidOptions = {
    */
   exclude?: (frame: number) => Uint8Array | undefined
   /**
+   * Per frame, pixels nearer planes paint or leave undecided. A test skips a pixel only where they hide it
+   * in the first frame or hide where its paint goes in the second. `exclude` also skips a pixel when any
+   * plane's destination is covered, right for small drawings, but under trunks covering a third of the
+   * frame that discards most of the tests that did see the plane.
+   */
+  occluders?: (frame: number) => Uint8Array | undefined
+  /**
    * Trace each other plane's content at the paint's destination back to where that plane held it in the
    * first frame, which is exact when the other planes move. Off, the check reads the first frame at the
    * destination, the same test when the other planes hold still.
@@ -189,6 +196,7 @@ export async function measurePlaneCover(source: PixelFrameSource, layer: { path:
     const u = t + baseline
     const pair = motions(t, u), { bits, inside } = explainingMotions(await source.frame(t), await source.frame(u), pair, { noise })
     const offset = frameOffset(path, atlas, t), shifts = pair.map(m => [Math.round(m.dx), Math.round(m.dy)]), before = options.exclude?.(t), after = options.exclude?.(u)
+    const hiddenBefore = options.occluders?.(t), hiddenAfter = options.occluders?.(u)
     const covered = (mask: Uint8Array | undefined, x: number, y: number) => !!mask && x >= 0 && y >= 0 && x < width && y < height && mask[y * width + x] === 1
     const [sx, sy] = shifts[0]
     const inFrame = (x: number, y: number) => x >= 0 && y >= 0 && x < width && y < height
@@ -205,6 +213,7 @@ export async function measurePlaneCover(source: PixelFrameSource, layer: { path:
       const p = y * width + x, b = bits[p], a = (y + offset.y) * atlas.width + x + offset.x
       if (inside[p] !== all) continue
       if (before?.[p] || shifts.some(([dx, dy]) => covered(after, x + dx, y + dy))) continue
+      if (hiddenBefore?.[p] || covered(hiddenAfter, x + sx, y + sy)) continue
       if (tested[a] < 65535) tested[a]++
       // Where the layer's paint goes no other plane may explain the frame either: smooth scenery that paint
       // covers by the second frame matches the layer's motion there, yet holds still where it went.

@@ -359,6 +359,13 @@ export async function refineRigidCover(source: PixelFrameSource, camera: CameraP
   return { ...layer, cover: refined, dropped }
 }
 
+/** Where plane `index` of a back-to-front list shows on one frame: its cover, outside every nearer plane's cover and undecided pixels. */
+export function planeShown(layers: RigidLayer[], index: number, frame: number): Uint8Array {
+  const shown = renderCover(layers[index], frame)
+  for (const layer of layers.slice(index + 1)) { const nearer = renderCover(layer, frame, true); for (let p = 0; p < shown.length; p++) if (nearer[p]) shown[p] = 0 }
+  return shown
+}
+
 /** The layer's cover on one frame's pixel grid, at the frame's integer placement; `undecided` also marks pixels nobody decided. */
 export function renderCover(layer: RigidLayer, frame: number, undecided = false): Uint8Array {
   const { path, atlas, cover, decided } = layer, { width, height } = path, offset = frameOffset(path, atlas, frame), out = new Uint8Array(width * height)

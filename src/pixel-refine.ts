@@ -6,7 +6,7 @@ import { fillEnclosed, frameOffset, worldAtlas, type CameraPath } from './pixel-
 import { pixelLuma, type PixelFrame } from './pixel-frame.ts'
 import { buildLayerPlate, packMask, unpackMask, type MeasuredCamera, type MeasuredEvidence, type PixelFrameSource, type SceneSilhouettes, type StageProgress } from './pixel-layers.ts'
 import { finishPlate, plateStatistics, renderPlate, type LayerPlate } from './pixel-plate.ts'
-import { buildRigidPlate, hiddenBy, matteRigidLayer, measureRigidCover, refineRigidCover, renderCover, renderScene, type RigidLayer } from './pixel-rigid.ts'
+import { buildRigidPlate, hiddenBy, matteRigidLayer, measureRigidCover, planeShown, refineRigidCover, renderCover, renderScene, type RigidLayer } from './pixel-rigid.ts'
 
 export type CarveOptions = {
   /** Only pixels this close to the silhouette edge can be carved. */
@@ -193,7 +193,7 @@ export async function refineSilhouettes(source: PixelFrameSource, camera: Camera
   const { progress, minimumArea: area, medianFallback: _, layers: rigid = [], ...carve } = options, minimumCount = carve.minimumCount ?? 3, size = source.width * source.height
   const minimumArea = area ?? silhouettes.options.minimumArea ?? 800
   const trust = (p: LayerPlate): LayerPlate => ({ ...p, count: p.count.map(n => n >= minimumCount ? n : 0) })
-  const trusted = trust(plate), layers = rigid.map(layer => ({ ...layer, plate: layer.plate && trust(layer.plate) }))
+  const trusted = trust(plate), layers = rigid.map(layer => ({ ...layer, plate: layer.plate && trust(layer.plate) })), own = layers.findIndex(layer => layer.camera)
   // Where the plate is not trusted, the band median may stand in, if enough frames observed it.
   const band = options.medianFallback === false ? undefined : await bandMedianPlate(source, camera, silhouettes, carve.band ?? 8)
   const median = band && { ...band, count: band.count.map((n, a) => n >= 10 && !trusted.count[a] ? n : 0) }
@@ -201,9 +201,11 @@ export async function refineSilhouettes(source: PixelFrameSource, camera: Camera
   for (let frame = 0; frame < silhouettes.frames.length; frame++) {
     await progress?.(frame, silhouettes.frames.length)
     const before = silhouettes.frames[frame], rendered = renderScene(trusted, camera, layers, frame)
-    // The band median is taken in the camera's coordinates and says nothing where a rigid layer paints.
+    // Another plane's paint can fill a silhouette to any depth, the camera's own scenery only near its edge,
+    // and the band median, taken in the camera's coordinates, says nothing where another plane paints.
     const covered = new Uint8Array(size)
-    for (const layer of layers) { const cover = renderCover(layer, frame, true); for (let p = 0; p < size; p++) covered[p] |= cover[p] }
+    if (own >= 0) { const shown = planeShown(layers, own, frame); for (let p = 0; p < size; p++) covered[p] = 1 - shown[p] }
+    else for (const layer of layers) { const cover = renderCover(layer, frame, true); for (let p = 0; p < size; p++) covered[p] |= cover[p] }
     const fallback = median && renderPlate(median, camera, frame)
     if (fallback) for (let p = 0; p < size; p++) if (covered[p]) fallback.known[p] = 0
     const result = carveSilhouette(unpackMask(before.packed, size), await source.frame(frame), rendered, carve, fallback, layers.length ? covered : undefined)

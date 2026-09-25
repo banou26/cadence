@@ -4,8 +4,8 @@ import { initOpenCV } from '@banou/opencv-wasm'
 import type { TranslationFit } from '../src/pixel-camera.ts'
 import { cameraPath, worldAtlas } from '../src/pixel-drawings.ts'
 import type { PixelFrame } from '../src/pixel-frame.ts'
-import { packMask, rigidRim, type MeasuredCamera, type PixelFrameSource, type SceneSilhouettes } from '../src/pixel-layers.ts'
-import { buildScenePlates } from '../src/pixel-refine.ts'
+import { packMask, rigidRim, unpackMask, type MeasuredCamera, type PixelFrameSource, type SceneSilhouettes } from '../src/pixel-layers.ts'
+import { buildScenePlates, refineSilhouettes } from '../src/pixel-refine.ts'
 import { measurePlaneCover, measureScenePlanes, orderPlanes, pathSpeed, renderCover, renderScene, rigidPaths, type RigidLayer, type RigidOptions } from '../src/pixel-rigid.ts'
 
 before(async () => { await initOpenCV() })
@@ -212,4 +212,30 @@ test('the scene composites back to front, each plate from where nothing nearer h
   assert.ok(backdrop > .9, `backdrop within 8 codes ${backdrop.toFixed(4)}`)
   const matte = trunkMatteScore(layers[2])
   assert.ok(matte.solved > 5000 && matte.error < .03, `camera matte ${JSON.stringify(matte)}`)
+})
+
+test('a silhouette over the planes behind carves to any depth, over the camera\'s own scenery only near its edge', async () => {
+  // A false silhouette held in every frame: the scenery shows through it, and a real drawing held still in
+  // the camera's coordinates would match the camera's plane as well as the trunks do.
+  // Narrow enough that every point behind it shows beside it in a third of the frames.
+  const box = (x: number, y: number) => x >= 140 && x < 180 && y >= 60 && y < 170, depth = (x: number, y: number) => Math.min(x - 140, 179 - x, y - 60, 169 - y)
+  const mask = new Uint8Array(W * H)
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) mask[y * W + x] = Number(box(x, y))
+  const held: SceneSilhouettes = { ...nothing, frames: frames.map(() => ({ packed: packMask(mask), area: 40 * 110, components: [] })) }
+  const { plate, layers } = await buildScenePlates(source, camera, held, await measureScenePlanes(source, camera, orderPlanes(camera, rigidPaths(camera))))
+  const carved = await refineSilhouettes(source, camera, held, plate, { layers, minimumArea: 200 })
+  // Frames where trunks fill between a third and two thirds of the box's deep columns.
+  for (const frame of [5, 12, 20, 31]) {
+    // Scenery that stays under the box for the whole shot is never seen, and nothing can carve it.
+    const kept = unpackMask(carved.frames[frame].packed, W * H), { known } = renderScene(plate, camera, layers, frame)
+    let gaps = 0, gapsCarved = 0, trunks = 0, trunksKept = 0
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      if (!box(x, y) || depth(x, y) < 8 || !known[y * W + x]) continue
+      const u = x + .5 + NEAR * frame, edge = trunk(u - 1) !== trunk(u) || trunk(u + 1) !== trunk(u)
+      if (edge) continue
+      if (trunk(u)) { trunks++; trunksKept += kept[y * W + x] } else { gaps++; gapsCarved += 1 - kept[y * W + x] }
+    }
+    assert.ok(gapsCarved / gaps > .8, `frame ${frame}: gaps carved ${(gapsCarved / gaps).toFixed(4)}`)
+    assert.ok(trunksKept / trunks > .95, `frame ${frame}: trunks kept ${(trunksKept / trunks).toFixed(4)}`)
+  }
 })

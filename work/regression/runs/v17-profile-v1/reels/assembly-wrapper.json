@@ -1,9 +1,0 @@
-{
-  "wrapper_path": "/home/banou/dev/cadence/work/regression/v17-diagnostics/build_reels.py",
-  "wrapper_sha256": "61058ac1e55e48cba46190846d130c8c036be6095d66d504597dd184e29a7c2a",
-  "assembler_path": "/home/banou/dev/cadence/work/regression/runs/v16-context-v1/reels/assemble_reels.py",
-  "assembler_sha256": "e6353fe7dfa1243e42cec2dda5ea987d7af8304531e618af1e54da82f7339e5e",
-  "run": "/home/banou/dev/cadence/work/regression/runs/v17-profile-v1",
-  "report_sha256": "0d4810bfb9c6be215e094898d8bcfc6146c47e2fb8667760f2c245e45aa5da79",
-  "numerical_candidate_modified": false
-}

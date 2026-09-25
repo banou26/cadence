@@ -1,8 +1,0 @@
-{
-  "run": "/home/banou/dev/cadence/work/regression/runs/v17-profile-v1",
-  "marker_sha256": "fc49fce27df9638ff585e4801e63528e09e1c235e5001bf74301aa57d17fc121",
-  "auditor_sha256": "be6e6724aa570a7f37d0f8db4456369a68164fdd75fdbe316399b7f503947aa2",
-  "sources": "all six grain cases; every selected texel",
-  "query_truth_access": false,
-  "source_backgrounds_and_geometry_supplied": true
-}

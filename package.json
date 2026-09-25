@@ -18,7 +18,7 @@
     "build:regional": "tsc -p tsconfig.regional-runtime.json",
     "test": "tsx --test tests/*.test.ts",
     "extract": "tsx src/index.ts extract",
-    "regions": "tsx src/index.ts regions"
+    "regions": "tsx src/index.ts regions work/shots/market-pan"
   },
   "devDependencies": {
     "@types/node": "^24.13.6",

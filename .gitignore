@@ -1,9 +1,40 @@
-.venv/
-.env-libs
-work/
-out/
-__pycache__/
-scratch/
-probes/out/
-.direnv/
 node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+.direnv/
+.env
+.env.*
+!.env.example
+
+# Local footage, model files and preserved experiment results.
+/work/
+/test/out/
+/probes/out/
+/out/
+/scratch/
+
+# Historical Python environments and caches.
+.venv*/
+.env-libs
+__pycache__/
+*.py[cod]
+
+# Editor uploads, editor exports and agent worktrees stay local.
+/test/media/
+/test/exports/
+/test/opencv-graph.json
+/.claude/
+
+# Media and run outputs never go in the repository: only code and docs.
+*.mp4
+*.mkv
+*.mov
+*.webm
+*.avi
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.gif
+*.log

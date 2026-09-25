@@ -194,6 +194,9 @@ test('with one sliding layer, the scene\'s plates are the camera plate, the laye
   assertSame(scene.layers[0].plate!, own, 'layer plate')
   assertSame(scene.layers[0].matte!, matte, 'matte')
   assert.ok(layer.plate === undefined, 'the layers given are left as they were')
+  // The camera plate's own knobs reach it.
+  const tuned = await buildScenePlates(source, camera, drawn, [layer], { margin: 5, floor: 2, mattes: false })
+  assertSame(tuned.plate, await buildLayerPlate(source, camera, drawn, { covers, margin: 5, floor: 2 }), 'tuned plate')
 })
 
 test('with one sliding layer, the second pass drops the same cover as before', async () => {

@@ -233,10 +233,13 @@ export async function refineSilhouettes(source: PixelFrameSource, camera: Camera
  * Returns copies of the layers.
  */
 export async function buildScenePlates(source: PixelFrameSource, camera: CameraPath, silhouettes: SceneSilhouettes, layers: RigidLayer[],
-  options: { evidence?: Pick<MeasuredEvidence, 'others' | 'othersBackward'>; drift?: number; mattes?: boolean; progress?: StageProgress } = {}): Promise<{ plate: LayerPlate; layers: RigidLayer[] }> {
-  const size = source.width * source.height, drawn = (frame: number) => unpackMask(silhouettes.frames[frame].packed, size), { evidence, drift, progress } = options
+  options: { evidence?: Pick<MeasuredEvidence, 'others' | 'othersBackward'>; drift?: number; margin?: number; floor?: number; mattes?: boolean; progress?: StageProgress } = {}): Promise<{ plate: LayerPlate; layers: RigidLayer[] }> {
+  const size = source.width * source.height, drawn = (frame: number) => unpackMask(silhouettes.frames[frame].packed, size), { evidence, drift, margin, floor, progress } = options
   const plate = layers.some(layer => layer.backdrop) ? finishPlate(plateStatistics(worldAtlas(camera)))
-    : await buildLayerPlate(source, camera, silhouettes, { covers: frame => layers.map(layer => renderCover(layer, frame, true)), progress, ...(evidence ? { evidence } : {}), ...(drift === undefined ? {} : { drift }) })
+    : await buildLayerPlate(source, camera, silhouettes, {
+      covers: frame => layers.map(layer => renderCover(layer, frame, true)), progress, ...(evidence ? { evidence } : {}), ...(drift === undefined ? {} : { drift }),
+      ...(margin === undefined ? {} : { margin }), ...(floor === undefined ? {} : { floor }),
+    })
   const out = layers.map(layer => ({ ...layer }))
   for (const [k, layer] of out.entries()) {
     const hidden = hiddenBy(out, k, drawn)

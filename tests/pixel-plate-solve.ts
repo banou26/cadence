@@ -4,12 +4,12 @@ import { discoverFrames, readFrame } from '../src/io.ts'
 import { pixelFrame } from '../src/pixel-frame.ts'
 import { renderPlate, type LayerPlate, type PlateDrift } from '../src/pixel-plate.ts'
 
-// Usage: node --import tsx tests/pixel-plate-solve.ts <shot> [diagnostics directory] [iterations] [kernel: cubic | linear]
+// Usage: node --import tsx tests/pixel-plate-solve.ts <shot> <run folder> [iterations] [kernel: cubic | linear]
 // The exported plate solved against every frame instead of averaged: iterative back-projection, each round
 // adding the mean of every frame's residual carried back onto the atlas, so the plate whose resampling
 // reproduces all the frames. Scored on background pixels (no cel over them) of every 4th frame.
 await initOpenCV()
-const [shot = 'market-pan', dir = 'test/out/layers-market-pan/diagnostics', iterationText = '4', kernelName = 'cubic'] = process.argv.slice(2)
+const [shot = 'market-pan', dir, iterationText = '4', kernelName = 'cubic'] = process.argv.slice(2)
 const kernel = kernelName === 'linear' ? INTER_LINEAR : INTER_CUBIC
 const scene = JSON.parse(await readFile(`${dir}/pixel-layers-${shot}.json`, 'utf8')), celsFile = JSON.parse(await readFile(`${dir}/pixel-cels-${shot}.json`, 'utf8'))
 const paths = await discoverFrames(`work/shots/${shot}`), atlas = celsFile.atlas, camera = { width: scene.width as number, height: scene.height as number, positions: celsFile.camera as { dx: number; dy: number }[] }

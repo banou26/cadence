@@ -3,14 +3,17 @@ import { BORDER_CONSTANT, CV_32FC4, CV_64FC1, IMREAD_UNCHANGED, INTER_CUBIC, Mat
 import { discoverFrames, readFrame } from '../src/io.ts'
 import { pixelFrame } from '../src/pixel-frame.ts'
 import { renderPlate, type LayerPlate, type PlateDrift } from '../src/pixel-plate.ts'
+import { latestRunFolder } from './run-folder.ts'
 
-// Usage: node --import tsx tests/pixel-recompose.ts <shot> [diagnostics directory]
+// Usage: node --import tsx tests/pixel-recompose.ts <shot> [run folder, the newest holding the shot's exports by default]
 // Every frame rebuilt from the exported files alone (the plate PNG and its drift, the sliding plane PNGs,
 // the cel PNGs and the two JSON files), then compared with the source frame per class of pixel: inside a
 // cel, on a cel's antialiased edge, on a sliding plane's rim, and the rest of the scene. What this reports
 // is what anyone reading the exports gets, independent of the pipeline's own renders.
 await initOpenCV()
-const [shot = 'market-pan', dir = 'test/out/layers-market-pan/diagnostics'] = process.argv.slice(2)
+const [shot = 'market-pan', given] = process.argv.slice(2), dir = given ?? await latestRunFolder(`pixel-cels-${shot}.json`)
+if (!dir) throw new Error(`No run folder holds the exports of ${shot}`)
+console.log(`exports from ${dir}`)
 const scene = JSON.parse(await readFile(`${dir}/pixel-layers-${shot}.json`, 'utf8')), celsFile = JSON.parse(await readFile(`${dir}/pixel-cels-${shot}.json`, 'utf8'))
 const paths = await discoverFrames(`work/shots/${shot}`)
 type Image = { width: number; height: number; rgba: Float32Array }

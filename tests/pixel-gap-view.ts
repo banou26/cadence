@@ -2,10 +2,10 @@ import { readFile } from 'node:fs/promises'
 import { IMREAD_UNCHANGED, decodeImage, initOpenCV } from '@banou/opencv-wasm'
 import { discoverFrames, readFrame, writePreview } from '../src/io.ts'
 import { unpackMask } from '../src/pixel-layers.ts'
-// Usage: node --import tsx tests/pixel-gap-view.ts <shot> <frame> <dump directory> <atlas x> <atlas y> <width> <height> <out.png>
+// Usage: node --import tsx tests/pixel-gap-view.ts <shot> <frame> <dump directory> <atlas x> <atlas y> <width> <height> <out.png> <run folder>
 // Source, source with the silhouette tinted, and the exported plate, side by side over one atlas box.
 await initOpenCV()
-const [shot, frameText, dump, bx, by, bw, bh, out] = process.argv.slice(2), frame = Number(frameText), dir = 'test/out/layers-market-pan/diagnostics'
+const [shot, frameText, dump, bx, by, bw, bh, out, dir] = process.argv.slice(2), frame = Number(frameText)
 const cels = JSON.parse(await readFile(`${dir}/pixel-cels-${shot}.json`, 'utf8')), atlas = cels.atlas, position = cels.camera[frame]
 const scene = JSON.parse(await readFile(`${dump}/scene.json`, 'utf8')), { width, height } = scene, size = width * height
 const paths = await discoverFrames(`work/shots/${shot}`), source = await readFrame(paths[frame])

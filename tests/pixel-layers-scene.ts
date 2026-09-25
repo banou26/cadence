@@ -10,12 +10,14 @@ import { buildScenePlates, growSilhouettes, refineRigidScene, refineSilhouettes,
 import { measureScenePlanes, orderPlanes, renderCover, renderScene, rigidPaths, type RigidLayer } from '../src/pixel-rigid.ts'
 import { matteLayer } from '../src/pixel-matte.ts'
 import { writePreview } from '../src/io.ts'
+import { nextRunFolder } from './run-folder.ts'
 
 await initOpenCV()
 // Usage: node --import tsx tests/pixel-layers-scene.ts <shot> ['<silhouette options json>']
 const shot = process.argv[2] ?? 'market-pan', silhouetteOptions = JSON.parse(process.argv[3] ?? '{}')
-// OUT writes elsewhere (a variant run beside the default); RIM_BAND and PEEL tune the planes' rim solve.
-const out = process.env.OUT ?? 'test/out/layers-market-pan/diagnostics'
+// Outputs go to the next numbered run folder (test/out/runs, see tests/run-folder.ts), labelled by the shot
+// and RUN_LABEL; OUT writes elsewhere. RIM_BAND and PEEL tune the planes' rim solve.
+const out = process.env.OUT ?? await nextRunFolder(`${shot}-scene${process.env.RUN_LABEL ? `-${process.env.RUN_LABEL}` : ''}`, { shot, silhouetteOptions })
 const paths = await discoverFrames(`work/shots/${shot}`)
 const cache = new Map<number, PixelFrame>()
 const first = pixelFrame(await readFrame(paths[0]))

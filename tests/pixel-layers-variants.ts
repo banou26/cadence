@@ -7,7 +7,7 @@ import { annotateScenery, measureCameraPath, measureDrawingEvidence, sceneSilhou
 import { buildScenePlates, growSilhouettes, refineRigidScene, refineSilhouettes } from '../src/pixel-refine.ts'
 import { measureScenePlanes, orderPlanes, promoteBackdrop, renderScene, rigidPaths, type RigidLayer } from '../src/pixel-rigid.ts'
 import { layerFrames } from '../src/pixel-frames.ts'
-import { dumpEvidence, loadEvidence } from './evidence-dump.ts'
+import { dumpScene, loadEvidence } from './evidence-dump.ts'
 
 // GROW='<grow options json>' tunes the growth into what the scene cannot explain after the carve, GROW=0 skips it. RIGID=0 skips rigid layers, MATTE=0 their rim mattes, HOLD=0 the check of held ink against each frame, DRIFT=<cell> sets the plate drift cell (0 disables). Usage: node --import tsx tests/pixel-layers-variants.ts <shot> <camera-cache.json> '<evidence options json>' '<silhouette options json>' [report.json] [dump directory] ['<carve options json>']
 await initOpenCV()
@@ -86,13 +86,8 @@ console.log(JSON.stringify({ evidence: report.evidence, silhouettes: report.silh
 for (const f of per.filter(f => f.frame % 16 === 8)) console.log(JSON.stringify(f))
 if (reportFile) await writeFile(reportFile, JSON.stringify(report))
 if (dump) {
-  // Raw stage outputs for follow-up experiments: silhouettes one packed mask per frame, plate as BGR float.
-  await writeFile(`${dump}/silhouettes.bin`, Buffer.concat(silhouettes.frames.map(f => Buffer.from(f.packed))))
+  // The evidence (others masks included, for REUSE_EVIDENCE), silhouettes and planes, then the camera plate as BGR float.
+  await dumpScene(dump, evidence, silhouettes, rigid, { frames: frames.length })
   await writeFile(`${dump}/plate.f32`, Buffer.from(plate.data.buffer))
   await writeFile(`${dump}/plate-count.u16`, Buffer.from(plate.count.buffer))
-  // Planes back to front: per plane its atlas, path and flags in rigid.json, its cover then decided bytes in rigid-<k>.bin.
-  await writeFile(`${dump}/rigid.json`, JSON.stringify(rigid.map(layer => ({ atlas: layer.atlas, path: layer.path, baselines: layer.baselines, depth: layer.depth, camera: !!layer.camera, backdrop: !!layer.backdrop }))))
-  for (const [k, layer] of rigid.entries()) await writeFile(`${dump}/rigid-${k}.bin`, Buffer.concat([Buffer.from(layer.cover), Buffer.from(layer.decided)]))
-  // The evidence, others masks included (tests/evidence-dump.ts), for REUSE_EVIDENCE.
-  await dumpEvidence(dump, evidence, { frames: frames.length })
 }

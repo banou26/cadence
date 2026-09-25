@@ -10,6 +10,7 @@ import { buildScenePlates, growSilhouettes, refineRigidScene, refineSilhouettes,
 import { measureScenePlanes, orderPlanes, promoteBackdrop, renderCover, renderScene, rigidPaths, type RigidLayer } from '../src/pixel-rigid.ts'
 import { matteLayer } from '../src/pixel-matte.ts'
 import { writePreview } from '../src/io.ts'
+import { dumpScene } from './evidence-dump.ts'
 import { nextRunFolder } from './run-folder.ts'
 
 await initOpenCV()
@@ -90,6 +91,12 @@ let plate = await scenePlates('plate again')
 const grown = await growSilhouettes(source, camera, silhouettes, plate, { layers: rigid, progress: log('grow') })
 silhouettes = { ...grown, carved: silhouettes.carved }
 plate = await scenePlates('plate after growth')
+// DUMP=<directory> keeps the evidence, the silhouettes the release starts from and the planes for the probes,
+// with the camera in camera.json.
+if (process.env.DUMP) {
+  await dumpScene(process.env.DUMP, evidence, silhouettes, rigid, { frames: source.count })
+  await writeFile(`${process.env.DUMP}/camera.json`, JSON.stringify(camera))
+}
 // Scenery a layer holds between its drawings (the wagon between market-pan's walkers) is released so the
 // plate learns it; RELEASE=0 keeps it.
 let released: number[] = []

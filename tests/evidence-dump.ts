@@ -1,6 +1,7 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import type { CameraPath } from '../src/pixel-drawings.ts'
-import type { MeasuredEvidence } from '../src/pixel-layers.ts'
+import type { MeasuredEvidence, SceneSilhouettes } from '../src/pixel-layers.ts'
+import type { RigidLayer } from '../src/pixel-rigid.ts'
 
 /**
  * An annotated evidence on disk, for runs that reuse it instead of measuring it again (REUSE_EVIDENCE):
@@ -38,4 +39,16 @@ export async function loadEvidence(dir: string, camera: CameraPath): Promise<Mea
     return pairs.map((_, k) => new Uint8Array(all.subarray(k * packed, (k + 1) * packed)))
   }
   return { camera, atlas: scene.atlas, dilation: 1, inkDilation: 0, pairs, summaries: [], options: {} as MeasuredEvidence['options'], others: await masks('others.bin'), othersBackward: await masks('others-backward.bin') }
+}
+
+/**
+ * A scene stage's state for the probes (`tests/pixel-backdrop-view.ts` and the others): the evidence as
+ * `dumpEvidence` writes it, silhouettes.bin (one packed mask per frame, back to back) and the planes back to
+ * front, each one's atlas, path and flags in rigid.json and its cover then decided bytes in rigid-<k>.bin.
+ */
+export async function dumpScene(dir: string, evidence: MeasuredEvidence, silhouettes: SceneSilhouettes, rigid: RigidLayer[], extra: Record<string, unknown> = {}): Promise<void> {
+  await dumpEvidence(dir, evidence, extra)
+  await writeFile(`${dir}/silhouettes.bin`, Buffer.concat(silhouettes.frames.map(f => Buffer.from(f.packed))))
+  await writeFile(`${dir}/rigid.json`, JSON.stringify(rigid.map(layer => ({ atlas: layer.atlas, path: layer.path, baselines: layer.baselines, depth: layer.depth, camera: !!layer.camera, backdrop: !!layer.backdrop }))))
+  for (const [k, layer] of rigid.entries()) await writeFile(`${dir}/rigid-${k}.bin`, Buffer.concat([Buffer.from(layer.cover), Buffer.from(layer.decided)]))
 }

@@ -98,6 +98,101 @@ export function composeCels(behind: { data: Float32Array; known: Uint8Array }, c
   return { data, known, layered }
 }
 
+/**
+ * Refine a held drawing against every frame of its hold. Its premultiplied color C and alpha A on the atlas
+ * are solved by least squares (conjugate gradients) so that `frame = warp(C) + (1 - warp(A)) * behind`,
+ * with the cubic warp `composeCels` renders with, holds over the whole hold at every sub-pixel phase the
+ * camera put it at: recomposing the hold then reproduces its frames, antialiased edges included. Alpha
+ * is only identifiable where what is behind changes over the hold; over a behind that stays the same (a
+ * drawing held in the world over the plate) only C - A * behind shows, so alpha is pulled toward the
+ * starting cel's (its matte) with `anchor` times the frames' weight, and the frames decide the color.
+ * `exclude` keeps pixels other drawings cover out of the fit. Color stays within [0, 255 * alpha], alpha
+ * within [0, 1].
+ */
+export async function solveCel(source: PixelFrameSource, camera: CameraPath, atlas: WorldAtlas, cel: HeldCel, behind: Behind,
+  options: { iterations?: number; anchor?: number; exclude?: (frame: number) => Uint8Array | undefined } = {}): Promise<HeldCel> {
+  const iterations = options.iterations ?? 60, anchor = options.anchor ?? 1, { width, height } = source, n = cel.width * cel.height
+  type View = { ox: number; oy: number; ww: number; wh: number; back: Float32Array; target: Float32Array; valid: Uint8Array }
+  const views: View[] = []
+  let energy = 0, counted = 0
+  for (let f = cel.first; f <= cel.last; f++) {
+    const sx = camera.positions[f].dx + atlas.x, sy = camera.positions[f].dy + atlas.y
+    const x0 = Math.max(0, Math.floor(cel.x + sx) - 2), x1 = Math.min(width, Math.ceil(cel.x + cel.width + sx) + 2)
+    const y0 = Math.max(0, Math.floor(cel.y + sy) - 2), y1 = Math.min(height, Math.ceil(cel.y + cel.height + sy) + 2)
+    if (x1 <= x0 || y1 <= y0) continue
+    const ww = x1 - x0, wh = y1 - y0, pixels = (await source.frame(f)).data, seen = behind(f), skip = options.exclude?.(f)
+    const back = new Float32Array(ww * wh * 3), target = new Float32Array(ww * wh * 3), valid = new Uint8Array(ww * wh)
+    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
+      const p = y * width + x, k = (y - y0) * ww + x - x0
+      if (!seen.known[p] || skip?.[p]) continue
+      valid[k] = 1
+      for (let c = 0; c < 3; c++) { back[k * 3 + c] = seen.data[p * 3 + c]; target[k * 3 + c] = pixels[p * 3 + c] - seen.data[p * 3 + c]; energy += seen.data[p * 3 + c] ** 2 }
+      counted++
+    }
+    views.push({ ox: x0 - sx - cel.x, oy: y0 - sy - cel.y, ww, wh, back, target, valid })
+  }
+  if (!views.length) return cel
+  // The model and its adjoint: for a translation with a symmetric kernel, the adjoint warps back by the opposite shift.
+  const forward = (x: Float32Array, v: View) => {
+    using image = matFromArray(cel.height, cel.width, CV_32FC4, x), warped = new Mat()
+    using transform = matFromArray(2, 3, CV_64FC1, [1, 0, v.ox, 0, 1, v.oy])
+    warpAffine(image, warped, transform, { width: v.ww, height: v.wh }, INTER_CUBIC | WARP_INVERSE_MAP, BORDER_CONSTANT, [0, 0, 0, 0])
+    const w = warped.data32F, out = new Float32Array(v.ww * v.wh * 3)
+    for (let k = 0; k < v.ww * v.wh; k++) if (v.valid[k]) for (let c = 0; c < 3; c++) out[k * 3 + c] = w[k * 4 + c] - w[k * 4 + 3] * v.back[k * 3 + c]
+    return out
+  }
+  const adjoint = (r: Float32Array, v: View, into: Float32Array) => {
+    const image = new Float32Array(v.ww * v.wh * 4)
+    for (let k = 0; k < v.ww * v.wh; k++) {
+      if (!v.valid[k]) continue
+      let a = 0
+      for (let c = 0; c < 3; c++) { image[k * 4 + c] = r[k * 3 + c]; a -= r[k * 3 + c] * v.back[k * 3 + c] }
+      image[k * 4 + 3] = a
+    }
+    using source = matFromArray(v.wh, v.ww, CV_32FC4, image), back = new Mat()
+    using transform = matFromArray(2, 3, CV_64FC1, [1, 0, -v.ox, 0, 1, -v.oy])
+    warpAffine(source, back, transform, { width: cel.width, height: cel.height }, INTER_CUBIC | WARP_INVERSE_MAP, BORDER_CONSTANT, [0, 0, 0, 0])
+    const b = back.data32F
+    for (let k = 0; k < n * 4; k++) into[k] += b[k]
+  }
+  // Alpha is pulled toward the start with `anchor` times the frames' own weight on it (the energy behind);
+  // color only by a small ridge that keeps the system well posed, so the frames decide it.
+  const scale = [1e-3, 1e-3, 1e-3, counted ? anchor * energy / counted : anchor], weight = views.length
+  const normal = (x: Float32Array) => {
+    const out = new Float32Array(n * 4)
+    for (const v of views) adjoint(forward(x, v), v, out)
+    for (let k = 0; k < n * 4; k++) out[k] += weight * scale[k & 3] * x[k]
+    return out
+  }
+  const start = new Float32Array(n * 4)
+  for (let k = 0; k < n; k++) { start[k * 4 + 3] = cel.alpha[k]; for (let c = 0; c < 3; c++) start[k * 4 + c] = cel.color[k * 3 + c] }
+  const rhs = new Float32Array(n * 4)
+  for (const v of views) adjoint(v.target, v, rhs)
+  for (let k = 0; k < n * 4; k++) rhs[k] += weight * scale[k & 3] * start[k]
+  const x = start.slice(), applied = normal(x), r = new Float32Array(n * 4)
+  for (let k = 0; k < n * 4; k++) r[k] = rhs[k] - applied[k]
+  const d = r.slice()
+  let rr = r.reduce((s, v) => s + v * v, 0)
+  for (let i = 0; i < iterations && rr > 1e-9; i++) {
+    const q = normal(d)
+    let dq = 0
+    for (let k = 0; k < n * 4; k++) dq += d[k] * q[k]
+    if (!(dq > 0)) break
+    const step = rr / dq
+    for (let k = 0; k < n * 4; k++) { x[k] += step * d[k]; r[k] -= step * q[k] }
+    const next = r.reduce((s, v) => s + v * v, 0), beta = next / rr
+    rr = next
+    for (let k = 0; k < n * 4; k++) d[k] = r[k] + beta * d[k]
+  }
+  const alpha = new Float32Array(n), color = new Float32Array(n * 3)
+  for (let k = 0; k < n; k++) {
+    const a = Math.min(1, Math.max(0, x[k * 4 + 3]))
+    alpha[k] = a
+    for (let c = 0; c < 3; c++) color[k * 3 + c] = Math.min(255 * a, Math.max(0, x[k * 4 + c]))
+  }
+  return { ...cel, alpha, color }
+}
+
 /** The drawings each frame shows, one per layer present, assembled once and reused. */
 export async function assembleCels(source: PixelFrameSource, camera: CameraPath, atlas: WorldAtlas, silhouettes: SceneSilhouettes, frames: LayerFrames, behind: Behind): Promise<HeldCel[][]> {
   const out: HeldCel[][] = []

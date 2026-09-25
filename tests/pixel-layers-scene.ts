@@ -1,12 +1,12 @@
 import { writeFile } from 'node:fs/promises'
 import { initOpenCV } from '@banou/opencv-wasm'
-import { assembleCel, composeCels, type HeldCel } from '../src/pixel-cels.ts'
+import { assembleCel, composeCels, solveCel, type HeldCel } from '../src/pixel-cels.ts'
 import { discoverFrames, encodeVideo, readFrame, writeRgba } from '../src/io.ts'
 import { drawingInk, ARRIVE, LEAVE } from '../src/pixel-drawings.ts'
 import { pixelFrame, pixelLuma, type PixelFrame } from '../src/pixel-frame.ts'
 import { annotateScenery, measureCameraPath, measureDrawingEvidence, sceneSilhouettes, unpackMask, type PixelFrameSource } from '../src/pixel-layers.ts'
 import { frameLayerLabels, layerFrames } from '../src/pixel-frames.ts'
-import { buildScenePlates, growSilhouettes, refineRigidScene, refineSilhouettes } from '../src/pixel-refine.ts'
+import { buildScenePlates, growSilhouettes, refineRigidScene, refineSilhouettes, releaseHeldScenery } from '../src/pixel-refine.ts'
 import { measureScenePlanes, orderPlanes, renderCover, renderScene, rigidPaths, type RigidLayer } from '../src/pixel-rigid.ts'
 import { matteLayer } from '../src/pixel-matte.ts'
 import { writePreview } from '../src/io.ts'
@@ -67,6 +67,14 @@ let plate = await scenePlates('plate again')
 const grown = await growSilhouettes(source, camera, silhouettes, plate, { layers: rigid, progress: log('grow') })
 silhouettes = { ...grown, carved: silhouettes.carved }
 plate = await scenePlates('plate after growth')
+// Scenery a layer holds between its drawings (the wagon between market-pan's walkers) is released so the
+// plate learns it; RELEASE=0 keeps it.
+let released: number[] = []
+if (process.env.RELEASE !== '0') {
+  const held = await releaseHeldScenery(source, evidence, silhouettes, layerFrames(evidence, silhouettes), { progress: log('release') })
+  silhouettes = { ...held, carved: silhouettes.carved }; released = held.released
+  plate = await scenePlates('plate after release')
+}
 const refined = silhouettes
 const scene = (frame: number) => renderScene(plate, camera, rigid, frame)
 timing.refine = clock() - started
@@ -76,9 +84,15 @@ const layers = layerFrames(evidence, silhouettes)
 timing.layers = clock() - started
 const half = { width: width / 2, height: height / 2 }
 const cuts = new Map<string, HeldCel>(), rebuilt: { frame: number; layered: number; within6: number; within12: number; outside6: number }[] = []
+// Each held drawing matted over its hold, then its color solved against every frame of the hold at the
+// camera's sub-pixel phases (CEL_SOLVE=0 keeps the matte), other layers' pixels kept out of the fit.
 const cutOf = async (layer: number, index: number): Promise<HeldCel> => {
   const key = `${layer}:${index}`
-  if (!cuts.has(key)) cuts.set(key, await assembleCel(source, camera, evidence.atlas, silhouettes, layers, layer, index, scene))
+  if (!cuts.has(key)) {
+    const assembled = await assembleCel(source, camera, evidence.atlas, silhouettes, layers, layer, index, scene)
+    const others = (frame: number) => Uint8Array.from(frameLayerLabels(silhouettes, layers, frame), l => Number(l !== 0 && l !== layer + 1))
+    cuts.set(key, process.env.CEL_SOLVE === '0' ? assembled : await solveCel(source, camera, evidence.atlas, assembled, scene, { exclude: others }))
+  }
   return cuts.get(key)!
 }
 // One sheet per layer: every held drawing, assembled over its hold, over a checkerboard.
@@ -127,7 +141,7 @@ for (let frame = 0; frame < source.count; frame++) {
     over12 += Number(residual[p] > 12); over20 += Number(residual[p] > 20)
   }
   values.sort((a, b) => a - b)
-  frames.push({ frame, carved: refined.carved[frame], grown: grown.grown[frame], unmixed: cut.unmixed, silhouette: silhouettes.frames[frame].area, components: silhouettes.frames[frame].components.length, outside, unknown, medianResidual: values.length ? values[values.length >> 1] : null, over12, over20 })
+  frames.push({ frame, carved: refined.carved[frame], grown: grown.grown[frame], released: released[frame] ?? 0, unmixed: cut.unmixed, silhouette: silhouettes.frames[frame].area, components: silhouettes.frames[frame].components.length, outside, unknown, medianResidual: values.length ? values[values.length >> 1] : null, over12, over20 })
   const canvas = new Uint8Array(size * 3)
   for (let y = 0; y < half.height; y++) for (let x = 0; x < half.width; x++) {
     const sx = x * 2, sy = y * 2, p = sy * width + sx, q = p * 3

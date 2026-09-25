@@ -649,6 +649,33 @@ With the margin: 2.55 and 82.2% (run 028), the scene unchanged at 99.0% within 6
 rebuild cannot reward a release, since a cel that keeps the wagon rebuilds the frame as well
 as one that does not; what it measures is what the cut costs.
 
+**Scenery holds still through the redraws around it** (`window`, 2026-09-26, the owner's rule:
+pixels that never move from the plate do not belong to the character layers). Released on one hold
+at a time, the rule also took the standing girl's legs and specks of a coat at frames 98 to 100: a
+patch of a drawing can sit still between two redraws. A held region now also has to hold through
+the layer's redraws one hold either side of its own, and lines that moved at those redraws count
+toward its ring. The wagon is still in the world (`tests/world-series-probe.ts`: its canopy holds
+176 to 181 from frame 24 to 116, the wheel seen between the walkers 138 to 146 from 64 on), so it
+passes. Replayed on the scene driver's dump (`DUMP=`, `tests/pixel-release-view.ts`):
+
+| released pixels | frame 40 | frame 78 | frame 100 | shot |
+| --- | --- | --- | --- | --- |
+| one hold at a time | 3,747 | 10,151 | 4,938 | 180,142 |
+| veto by the uncovered frames | 5 | 10,151 | 148 | 80,047 |
+| a window of one hold | 2,108 | 7,907 | 1,218 | 143,377 |
+| two holds | 1,138 | 6,148 | 993 | 163,952 |
+
+At 40 and 78 the release is the wagon between the walkers, at 100 the snow between the girl's legs
+and the coat; her legs and the coat stay. The veto kept regions whose pixels the frames show
+otherwise where no silhouette covers them (`revealed`, now off). It stopped the girl and the specks,
+but also the wagon at frame 40: a character that later stands still over it is outside every
+silhouette, so the frames uncovering the wagon show the character. The window's cost is scenery
+near an edge that walks fast: a ring walking 3 px a drawing keeps 29% of the middle it encloses
+(`tests/pixel-release.test.ts`, 6.8% with no window). Exported cel edges: 82.5% within 3 codes,
+mean 2.31 (run 034), between the veto's 83.0% and 2.01 and no veto's 82.2% and 2.55. Run 032's
+cel L0-D13 holds the wagon's wheel and bed between the man in white and the man in red; run 034's
+does not.
+
 **The plate solved against every frame** (`tests/pixel-plate-solve.ts`): iterative
 back-projection of every frame's residual onto the atlas moves market-pan's background from
 89.17% to 90.02% of pixels within 3 codes (mean 1.605 to 1.568) in three rounds and stops

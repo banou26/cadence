@@ -490,12 +490,17 @@ each frame recomposes only 17 to 23% of edge pixels within 3 codes.
 **Scenery held between the drawings.** market-pan's walking group encloses the wagon between
 the walkers, and the plate had never seen those pixels: the group stood there, and the gaps
 are inside the silhouette. A layer is what updates on its own redraws, so inside a hold's
-silhouette a region that changed at neither redraw bounding the hold and carries scenery's
-texture (a quarter of its pixels over 8 codes of gradient; a cel fill is flat) is released
-from every frame of the hold, and the plate learns it. On a ring-shaped character walking
-over planks (`tests/pixel-release.test.ts`) the enclosed middle goes from 100% inside the
-silhouettes to 6.8% and the flat fill stays 100%; without the texture test 79% of the fill
-goes, without the change test all of it.
+silhouette a region that changed at neither redraw bounding the hold, carries scenery's
+texture (a quarter of its pixels over 8 codes of gradient; a cel fill is flat) and is ringed
+by the layer's own lines moving at the redraw (half its border or more) is released from
+every frame of the hold, and the plate learns it. Pieces the release cuts off under the
+silhouettes' minimum area go too. On a ring-shaped character walking over planks
+(`tests/pixel-release.test.ts`) the enclosed middle goes from 100% inside the silhouettes to
+6.8% and the flat fill stays 100%; without the texture test 79% of the fill goes, without the
+change test all of it. The border rule came from market-pan: without it the hooded figure,
+held from 48 to 79 with small redraws, was released as scenery because its detailed body is
+textured and held, and the shot fell apart into 71 layers. A striped figure that holds still
+beside the ring keeps 100% of its body with the rule and 33% without.
 
 **The plate solved against every frame** (`tests/pixel-plate-solve.ts`): iterative
 back-projection of every frame's residual onto the atlas moves market-pan's background from

@@ -4,7 +4,7 @@ import { initOpenCV } from '@banou/opencv-wasm'
 import { cameraPath } from '../src/pixel-drawings.ts'
 import type { PixelFrame } from '../src/pixel-frame.ts'
 import { layerFrames } from '../src/pixel-frames.ts'
-import { annotateScenery, buildLayerPlate, measureDrawingEvidence, sceneSilhouettes, unpackMask, type PixelFrameSource } from '../src/pixel-layers.ts'
+import { annotateScenery, buildLayerPlate, measureDrawingEvidence, sceneSilhouettes, unpackMask, type PixelFrameSource, type SceneSilhouettes } from '../src/pixel-layers.ts'
 import { growSilhouettes, refineSilhouettes, releaseHeldScenery } from '../src/pixel-refine.ts'
 
 before(async () => { await initOpenCV() })
@@ -47,7 +47,7 @@ test('the scenery a layer encloses between its drawings is released, its flat fi
   const carved = await refineSilhouettes(source, camera, raw, await buildLayerPlate(source, camera, raw))
   const grown = await growSilhouettes(source, camera, carved, await buildLayerPlate(source, camera, carved))
   const drawings = layerFrames(evidence, grown), released = await releaseHeldScenery(source, evidence, grown, drawings)
-  const score = (silhouettes: typeof grown) => {
+  const score = (silhouettes: SceneSilhouettes) => {
     let hole = 0, holeIn = 0, fill = 0, fillIn = 0
     for (const t of [4, 7, 10, 13]) {
       const mask = unpackMask(silhouettes.frames[t].packed, W * H), d = ring(t)

@@ -1,8 +1,8 @@
 import {
-  BORDER_REPLICATE, CC_STAT_AREA, CV_32F, CV_32FC1, CV_32FC3, CV_64FC1, CV_8UC1, DIST_L2, INTER_CUBIC, MORPH_BLACKHAT, MORPH_ELLIPSE, WARP_INVERSE_MAP,
+  BORDER_REPLICATE, CC_STAT_AREA, CV_32F, CV_32FC1, CV_32FC3, CV_64FC1, CV_8UC1, DIST_L2, INTER_CUBIC, MORPH_BLACKHAT, MORPH_CLOSE, MORPH_ELLIPSE, WARP_INVERSE_MAP,
   Mat, connectedComponentsWithStats, distanceTransform, getStructuringElement, matFromArray, morphologyEx, warpAffine,
 } from '@banou/opencv-wasm'
-import { frameOffset, worldAtlas, type CameraPath } from './pixel-drawings.ts'
+import { fillEnclosed, frameOffset, worldAtlas, type CameraPath } from './pixel-drawings.ts'
 import { pixelLuma, type PixelFrame } from './pixel-frame.ts'
 import { buildLayerPlate, packMask, unpackMask, type MeasuredCamera, type MeasuredEvidence, type PixelFrameSource, type SceneSilhouettes, type StageProgress } from './pixel-layers.ts'
 import { renderPlate, type LayerPlate } from './pixel-plate.ts'
@@ -63,6 +63,71 @@ export function carveSilhouette(mask: Uint8Array, pixels: PixelFrame, plate: { d
     }
   }
   return { mask: out, carved: tail }
+}
+
+export type GrowOptions = {
+  /** Growth stays within this many pixels of the silhouette it starts from. */
+  band?: number
+  /** ...and inside the silhouette's closing by this radius: its bays and gaps, never out past its outline. */
+  bay?: number
+  /** A pixel differing from the scene by more than this (per channel, plus a gradient allowance) is not scenery. */
+  tolerance?: number
+  gradientSlope?: number
+}
+
+/**
+ * Add to a silhouette the pixels next to it that the scene cannot explain: a part of a drawing that never
+ * changed carries no ink, and the plate behind it, seen as that part in some frames and as scenery in
+ * others, matches neither. Growth floods from the silhouette's edge through such pixels, within `band`
+ * of it and inside its concavities (its closing by `bay`).
+ */
+export function growSilhouette(mask: Uint8Array, pixels: PixelFrame, scene: { data: Float32Array; known: Uint8Array }, options: GrowOptions = {}): { mask: Uint8Array; grown: number } {
+  const band = options.band ?? 24, bayRadius = options.bay ?? 48, tolerance = options.tolerance ?? 16, slope = options.gradientSlope ?? .2
+  const { width, height } = pixels, size = width * height, v = pixels.data, b = scene.data
+  // Only the silhouette's concavities: its closing by `band`. Scenery beside a drawing that will stand
+  // there later disagrees with a plate that remembers it too, and growth must not flood into it.
+  using inside = matFromArray(height, width, CV_8UC1, mask.map(m => m ? 255 : 0)), closed = new Mat(), round = getStructuringElement(MORPH_ELLIPSE, { width: 2 * bayRadius + 1, height: 2 * bayRadius + 1 })
+  morphologyEx(inside, closed, MORPH_CLOSE, round)
+  using outside = matFromArray(height, width, CV_8UC1, mask.map(m => m ? 0 : 255)), distance = new Mat()
+  distanceTransform(outside, distance, DIST_L2, 3, CV_32F)
+  const bay = closed.data, far = distance.data32F, candidate = new Uint8Array(size)
+  const sceneLuma = (i: number) => .0722 * b[i * 3] + .7152 * b[i * 3 + 1] + .2126 * b[i * 3 + 2]
+  for (let y = 1; y < height - 1; y++) for (let x = 1; x < width - 1; x++) {
+    const p = y * width + x, q = p * 3
+    if (mask[p] || !scene.known[p] || !bay[p] || far[p] > band) continue
+    const gradient = Math.hypot(sceneLuma(p + 1) - sceneLuma(p - 1), sceneLuma(p + width) - sceneLuma(p - width)) / 2, limit = tolerance + slope * gradient
+    candidate[p] = Number(Math.abs(v[q] - b[q]) > limit || Math.abs(v[q + 1] - b[q + 1]) > limit || Math.abs(v[q + 2] - b[q + 2]) > limit)
+  }
+  const out = mask.slice(), queue = new Int32Array(size)
+  let head = 0, tail = 0
+  for (let p = 0; p < size; p++) {
+    if (!candidate[p]) continue
+    const x = p % width
+    if ((x > 0 && mask[p - 1]) || (x < width - 1 && mask[p + 1]) || (p >= width && mask[p - width]) || (p + width < size && mask[p + width])) { queue[tail++] = p; candidate[p] = 0; out[p] = 1 }
+  }
+  while (head < tail) {
+    const p = queue[head++], x = p % width
+    for (const n of [x > 0 ? p - 1 : -1, x < width - 1 ? p + 1 : -1, p - width, p + width]) {
+      if (n < 0 || n >= size || !candidate[n]) continue
+      candidate[n] = 0; out[n] = 1; queue[tail++] = n
+    }
+  }
+  return { mask: out, grown: tail }
+}
+
+/** Grow every frame's silhouettes into what the scene cannot explain next to them (see `growSilhouette`), then fill enclosed holes. */
+export async function growSilhouettes(source: PixelFrameSource, camera: CameraPath, silhouettes: SceneSilhouettes, plate: LayerPlate,
+  options: GrowOptions & { layers?: RigidLayer[]; progress?: StageProgress } = {}): Promise<SceneSilhouettes & { grown: number[] }> {
+  const { layers = [], progress, ...grow } = options, size = source.width * source.height, frames: SceneSilhouettes['frames'] = [], grown: number[] = []
+  for (let frame = 0; frame < silhouettes.frames.length; frame++) {
+    await progress?.(frame, silhouettes.frames.length)
+    const before = silhouettes.frames[frame], scene = layers.length ? renderScene(plate, camera, layers, frame) : renderPlate(plate, camera, frame)
+    const result = growSilhouette(unpackMask(before.packed, size), await source.frame(frame), scene, grow)
+    const mask = fillEnclosed(result.mask, source.width, source.height)
+    frames.push({ packed: packMask(mask), area: mask.reduce((sum, m) => sum + m, 0), components: before.components })
+    grown.push(result.grown)
+  }
+  return { ...silhouettes, frames, grown }
 }
 
 /**

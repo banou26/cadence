@@ -6,7 +6,7 @@ import { drawingInk, ARRIVE, LEAVE } from '../src/pixel-drawings.ts'
 import { pixelFrame, pixelLuma, type PixelFrame } from '../src/pixel-frame.ts'
 import { annotateScenery, buildLayerPlate, measureCameraPath, measureDrawingEvidence, sceneSilhouettes, unpackMask, type PixelFrameSource } from '../src/pixel-layers.ts'
 import { frameLayerLabels, layerFrames } from '../src/pixel-frames.ts'
-import { refineRigidScene, refineSilhouettes } from '../src/pixel-refine.ts'
+import { growSilhouettes, refineRigidScene, refineSilhouettes } from '../src/pixel-refine.ts'
 import { buildRigidPlate, matteRigidLayer, measureRigidCover, renderCover, renderScene, rigidPaths, type RigidLayer } from '../src/pixel-rigid.ts'
 import { matteLayer } from '../src/pixel-matte.ts'
 import { writePreview } from '../src/io.ts'
@@ -55,11 +55,19 @@ if (rigid.length) {
   const second = await refineRigidScene(source, camera, silhouettes, rigid, { evidence, progress: log('sliding layers again') })
   rigid = second.layers; silhouettes = { ...second.silhouettes, carved: silhouettes.carved.map((n, i) => n + (second.silhouettes.carved?.[i] ?? 0)) }
 }
-const plate = await buildLayerPlate(source, camera, silhouettes, { progress: log('plate again'), evidence, covers })
-for (const layer of rigid) {
-  layer.plate = await buildRigidPlate(source, layer, drawn(silhouettes))
-  layer.matte = await matteRigidLayer(source, camera, plate, layer, { exclude: drawn(silhouettes) })
+let plate = await buildLayerPlate(source, camera, silhouettes, { progress: log('plate again'), evidence, covers })
+const rigidPlates = async () => {
+  for (const layer of rigid) {
+    layer.plate = await buildRigidPlate(source, layer, drawn(silhouettes))
+    layer.matte = await matteRigidLayer(source, camera, plate, layer, { exclude: drawn(silhouettes) })
+  }
 }
+await rigidPlates()
+// Parts of a drawing that never changed carry no ink; the scene cannot explain them beside the silhouette.
+const grown = await growSilhouettes(source, camera, silhouettes, plate, { layers: rigid, progress: log('grow') })
+silhouettes = { ...grown, carved: silhouettes.carved }
+plate = await buildLayerPlate(source, camera, silhouettes, { progress: log('plate after growth'), evidence, covers })
+await rigidPlates()
 const refined = silhouettes
 const scene = (frame: number) => renderScene(plate, camera, rigid, frame)
 timing.refine = clock() - started
@@ -120,7 +128,7 @@ for (let frame = 0; frame < source.count; frame++) {
     over12 += Number(residual[p] > 12); over20 += Number(residual[p] > 20)
   }
   values.sort((a, b) => a - b)
-  frames.push({ frame, carved: refined.carved[frame], unmixed: cut.unmixed, silhouette: silhouettes.frames[frame].area, components: silhouettes.frames[frame].components.length, outside, unknown, medianResidual: values.length ? values[values.length >> 1] : null, over12, over20 })
+  frames.push({ frame, carved: refined.carved[frame], grown: grown.grown[frame], unmixed: cut.unmixed, silhouette: silhouettes.frames[frame].area, components: silhouettes.frames[frame].components.length, outside, unknown, medianResidual: values.length ? values[values.length >> 1] : null, over12, over20 })
   const canvas = new Uint8Array(size * 3)
   for (let y = 0; y < half.height; y++) for (let x = 0; x < half.width; x++) {
     const sx = x * 2, sy = y * 2, p = sy * width + sx, q = p * 3

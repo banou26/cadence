@@ -4,11 +4,11 @@ import { initOpenCV } from '@banou/opencv-wasm'
 import { discoverFrames, readFrame } from '../src/io.ts'
 import { pixelFrame, type PixelFrame } from '../src/pixel-frame.ts'
 import { annotateScenery, buildLayerPlate, measureCameraPath, measureDrawingEvidence, sceneSilhouettes, unpackMask, type MeasuredCamera, type PixelFrameSource, type SceneSilhouettes } from '../src/pixel-layers.ts'
-import { refineRigidScene, refineSilhouettes } from '../src/pixel-refine.ts'
+import { growSilhouettes, refineRigidScene, refineSilhouettes } from '../src/pixel-refine.ts'
 import { buildRigidPlate, matteRigidLayer, measureRigidCover, renderCover, renderScene, rigidPaths, type RigidLayer } from '../src/pixel-rigid.ts'
 import { layerFrames } from '../src/pixel-frames.ts'
 
-// RIGID=0 skips rigid layers, MATTE=0 their rim mattes, HOLD=0 the check of held ink against each frame, DRIFT=<cell> sets the plate drift cell (0 disables). Usage: node --import tsx tests/pixel-layers-variants.ts <shot> <camera-cache.json> '<evidence options json>' '<silhouette options json>' [report.json] [dump directory] ['<carve options json>']
+// GROW='<grow options json>' tunes the growth into what the scene cannot explain after the carve, GROW=0 skips it. RIGID=0 skips rigid layers, MATTE=0 their rim mattes, HOLD=0 the check of held ink against each frame, DRIFT=<cell> sets the plate drift cell (0 disables). Usage: node --import tsx tests/pixel-layers-variants.ts <shot> <camera-cache.json> '<evidence options json>' '<silhouette options json>' [report.json] [dump directory] ['<carve options json>']
 await initOpenCV()
 const [shot = 'market-pan', cameraFile, evidenceJson = '{}', silhouetteJson = '{}', reportFile, dump, carveJson] = process.argv.slice(2)
 const paths = await discoverFrames(`work/shots/${shot}`)
@@ -66,6 +66,12 @@ if (carveJson) {
   }
   silhouettes = carved; plate = await buildLayerPlate(source, camera, carved, { evidence, covers, ...drift })
   await rigidPlates(carved)
+  if (process.env.GROW !== '0') {
+    const grown = await growSilhouettes(source, camera, carved, plate, { ...JSON.parse(process.env.GROW ?? '{}'), layers: rigid })
+    console.log('grown per frame', grown.grown.filter((_, i) => i % 16 === 8).join(' '))
+    silhouettes = grown; plate = await buildLayerPlate(source, camera, grown, { evidence, covers, ...drift })
+    await rigidPlates(grown)
+  }
 }
 const per: { frame: number; area: number; missed: number; matched: number; unknown: number }[] = []
 for (let frame = 0; frame < frames.length; frame++) {

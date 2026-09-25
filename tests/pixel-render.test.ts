@@ -5,7 +5,7 @@ import {
   dilate, getStructuringElement, initOpenCV, matFromArray, warpAffine,
 } from '@banou/opencv-wasm'
 import { cameraPath, worldAtlas } from '../src/pixel-drawings.ts'
-import { renderPlate, type LayerPlate } from '../src/pixel-plate.ts'
+import { addDrift, renderPlate, type LayerPlate, type PlateDrift } from '../src/pixel-plate.ts'
 
 before(async () => { await initOpenCV() })
 
@@ -43,4 +43,43 @@ test('a render from the frame window alone matches the whole atlas within float 
     assert.ok(cropped.data.length === whole.data.length && largest < .01, `frame ${frame}: colors differ by up to ${largest}`)
     assert.ok(k < 0, `frame ${frame}: known differs first at ${k}`)
   }
+})
+
+/** The drift as it was added before its columns' weights were hoisted: per pixel and channel, a closure. */
+function addDriftBefore(data: Float32Array, width: number, height: number, drift: PlateDrift, frame: number) {
+  const { cell, columns, rows } = drift, grid = drift.frames[frame]
+  for (let y = 0; y < height; y++) {
+    const gy = Math.min(rows - 1, Math.max(0, (y + .5) / cell - .5)), y0 = Math.floor(gy), y1 = Math.min(rows - 1, y0 + 1), fy = gy - y0
+    for (let x = 0; x < width; x++) {
+      const gx = Math.min(columns - 1, Math.max(0, (x + .5) / cell - .5)), x0 = Math.floor(gx), x1 = Math.min(columns - 1, x0 + 1), fx = gx - x0, q = (y * width + x) * 3
+      for (let c = 0; c < 3; c++) {
+        const at = (cx: number, cy: number) => grid[(cy * columns + cx) * 3 + c]
+        data[q + c] += (at(x0, y0) * (1 - fx) + at(x1, y0) * fx) * (1 - fy) + (at(x0, y1) * (1 - fx) + at(x1, y1) * fx) * fy
+      }
+    }
+  }
+}
+
+test('the hoisted drift adds exactly what the per-pixel one did', () => {
+  let seed = 3
+  const next = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32
+  for (const [width, height, cell] of [[200, 120, 64], [131, 77, 16], [64, 64, 64], [37, 250, 32]]) {
+    const columns = Math.ceil(width / cell), rows = Math.ceil(height / cell)
+    const drift: PlateDrift = { cell, columns, rows, frames: [Float32Array.from({ length: columns * rows * 3 }, () => 20 * next() - 10)] }
+    const base = Float32Array.from({ length: width * height * 3 }, () => 255 * next()), before = base.slice(), after = base.slice()
+    addDriftBefore(before, width, height, drift, 0); addDrift(after, width, height, drift, 0)
+    const d = firstDifference(before, after)
+    assert.ok(d < 0, `${width} x ${height} on ${cell} px cells: differs first at ${d}, ${after[d]} against ${before[d]}`)
+  }
+})
+
+test('a 1080p frame takes its drift in well under a fifth of a second', () => {
+  // The per-pixel closure took 1.3 s here, on every render of every stage; hoisted, 16 ms (2026-09-26).
+  const width = 1920, height = 1080, cell = 64, columns = Math.ceil(width / cell), rows = Math.ceil(height / cell)
+  const drift: PlateDrift = { cell, columns, rows, frames: [new Float32Array(columns * rows * 3).fill(1.5)] }, data = new Float32Array(width * height * 3)
+  addDrift(data, width, height, drift, 0)
+  const started = performance.now()
+  addDrift(data, width, height, drift, 0)
+  const elapsed = performance.now() - started
+  assert.ok(elapsed < 200, `${elapsed.toFixed(0)} ms`)
 })

@@ -153,13 +153,19 @@ export function renderPlate(plate: LayerPlate, camera: CameraPath, frame: number
 export function addDrift(data: Float32Array, width: number, height: number, drift: PlateDrift, frame: number) {
   const { cell, columns, rows } = drift, grid = drift.frames[frame]
   if (!grid) return
+  // A closure per pixel and channel made this 1.3 s a 1080p frame; the columns' weights repeat on every row.
+  const left = new Int32Array(width), right = new Int32Array(width), weight = new Float64Array(width)
+  for (let x = 0; x < width; x++) {
+    const gx = Math.min(columns - 1, Math.max(0, (x + .5) / cell - .5)), x0 = Math.floor(gx)
+    left[x] = x0 * 3; right[x] = Math.min(columns - 1, x0 + 1) * 3; weight[x] = gx - x0
+  }
   for (let y = 0; y < height; y++) {
     const gy = Math.min(rows - 1, Math.max(0, (y + .5) / cell - .5)), y0 = Math.floor(gy), y1 = Math.min(rows - 1, y0 + 1), fy = gy - y0
+    const top = y0 * columns * 3, bottom = y1 * columns * 3
     for (let x = 0; x < width; x++) {
-      const gx = Math.min(columns - 1, Math.max(0, (x + .5) / cell - .5)), x0 = Math.floor(gx), x1 = Math.min(columns - 1, x0 + 1), fx = gx - x0, q = (y * width + x) * 3
+      const fx = weight[x], a = left[x], b = right[x], q = (y * width + x) * 3
       for (let c = 0; c < 3; c++) {
-        const at = (cx: number, cy: number) => grid[(cy * columns + cx) * 3 + c]
-        data[q + c] += (at(x0, y0) * (1 - fx) + at(x1, y0) * fx) * (1 - fy) + (at(x0, y1) * (1 - fx) + at(x1, y1) * fx) * fy
+        data[q + c] += (grid[top + a + c] * (1 - fx) + grid[top + b + c] * fx) * (1 - fy) + (grid[bottom + a + c] * (1 - fx) + grid[bottom + b + c] * fx) * fy
       }
     }
   }

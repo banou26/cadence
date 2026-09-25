@@ -7,8 +7,8 @@ import { frameLayerLabels, type LayerFrames } from './pixel-frames.ts'
 import { pixelLuma, type PixelFrame } from './pixel-frame.ts'
 import { buildLayerPlate, packMask, unpackMask, type MeasuredCamera, type MeasuredEvidence, type PixelFrameSource, type SceneSilhouettes, type StageProgress } from './pixel-layers.ts'
 import { finishPlate, plateStatistics, renderPlate, type LayerPlate } from './pixel-plate.ts'
-import type { FramePool } from './pixel-share.ts'
-import { buildRigidPlate, claimRigidCover, hiddenBy, matteRigidLayer, measureScenePlanes, peelNearer, planeShown, refineRigidCover, renderCover, renderScene, type RigidLayer } from './pixel-rigid.ts'
+import { shareDeep, splitRange, type FramePool } from './pixel-share.ts'
+import { buildRigidPlate, claimRigidCover, hiddenBy, planeHiding, matteRigidLayer, measureScenePlanes, peelNearer, planeShown, refineRigidCover, renderCover, renderScene, type RigidLayer } from './pixel-rigid.ts'
 
 export type CarveOptions = {
   /** Only pixels this close to the silhouette edge can be carved. */
@@ -139,10 +139,14 @@ export function growSilhouette(mask: Uint8Array, pixels: PixelFrame, scene: { da
   return { mask: out, grown: tail }
 }
 
-/** Grow every frame's silhouettes into what the scene cannot explain next to them (see `growSilhouette`), then fill enclosed holes; with `frames`, only those from its first up to its second. */
+/** Grow every frame's silhouettes into what the scene cannot explain next to them (see `growSilhouette`), then fill enclosed holes; with `frames`, only those from its first up to its second, and with `pool` on its threads. */
 export async function growSilhouettes(source: PixelFrameSource, camera: CameraPath, silhouettes: SceneSilhouettes, plate: LayerPlate,
-  options: GrowOptions & { layers?: RigidLayer[]; progress?: StageProgress; frames?: [number, number] } = {}): Promise<SceneSilhouettes & { grown: number[] }> {
-  const { layers = [], progress, frames: range, ...grow } = options, size = source.width * source.height, frames: SceneSilhouettes['frames'] = [], grown: number[] = []
+  options: GrowOptions & { layers?: RigidLayer[]; progress?: StageProgress; frames?: [number, number]; pool?: FramePool } = {}): Promise<SceneSilhouettes & { grown: number[] }> {
+  const { layers = [], progress, frames: range, pool, ...grow } = options, size = source.width * source.height, frames: SceneSilhouettes['frames'] = [], grown: number[] = []
+  if (pool && !range) {
+    const parts = await pool.map<SceneSilhouettes & { grown: number[] }>('grow', shareDeep({ camera, silhouettes, plate, options: { ...grow, layers } }), splitRange(0, silhouettes.frames.length, pool.size * 3))
+    return { ...silhouettes, frames: parts.flatMap(p => p.frames), grown: parts.flatMap(p => p.grown) }
+  }
   const [first, end] = range ?? [0, silhouettes.frames.length]
   for (let frame = first; frame < end; frame++) {
     await progress?.(frame, silhouettes.frames.length)
@@ -342,16 +346,22 @@ function dropSmall(mask: Uint8Array, width: number, height: number, minimum: num
 /**
  * Carve every frame's silhouettes against a plate built from them, with `layers` (rigid layers whose plates
  * are built) over it; the plates should be rebuilt afterwards. `bandMedian` hands in the fallback plate
- * (`bandMedianPlate`) instead of building it, and `frames` carves only those from its first up to its second.
+ * (`bandMedianPlate`) instead of building it, and `frames` carves only those from its first up to its second;
+ * with `pool` the frames are carved on its threads, a range each, the band median built here once.
  */
 export async function refineSilhouettes(source: PixelFrameSource, camera: CameraPath, silhouettes: SceneSilhouettes, plate: LayerPlate,
-  options: CarveOptions & { minimumArea?: number; medianFallback?: boolean; progress?: StageProgress; layers?: RigidLayer[]; bandMedian?: LayerPlate; frames?: [number, number] } = {}): Promise<SceneSilhouettes & { carved: number[] }> {
-  const { progress, minimumArea: area, medianFallback: _, layers: rigid = [], bandMedian, frames: range, ...carve } = options, minimumCount = carve.minimumCount ?? 3, size = source.width * source.height
+  options: CarveOptions & { minimumArea?: number; medianFallback?: boolean; progress?: StageProgress; layers?: RigidLayer[]; bandMedian?: LayerPlate; frames?: [number, number]; pool?: FramePool } = {}): Promise<SceneSilhouettes & { carved: number[] }> {
+  const { progress, minimumArea: area, medianFallback: _, layers: rigid = [], bandMedian, frames: range, pool: __, ...carve } = options, minimumCount = carve.minimumCount ?? 3, size = source.width * source.height
   const minimumArea = area ?? silhouettes.options.minimumArea ?? 800
   const trust = (p: LayerPlate): LayerPlate => ({ ...p, count: p.count.map(n => n >= minimumCount ? n : 0) })
   const trusted = trust(plate), layers = rigid.map(layer => ({ ...layer, plate: layer.plate && trust(layer.plate) })), own = layers.findIndex(layer => layer.camera)
   // Where the plate is not trusted, the band median may stand in, if enough frames observed it.
   const band = options.medianFallback === false ? undefined : bandMedian ?? await bandMedianPlate(source, camera, silhouettes, carve.band ?? 8)
+  if (options.pool && !range) {
+    const { pool, progress: _, ...rest } = options, input = shareDeep({ camera, silhouettes, plate, options: { ...rest, ...(band ? { bandMedian: band } : {}) } })
+    const parts = await pool.map<SceneSilhouettes & { carved: number[] }>('carve', input, splitRange(0, silhouettes.frames.length, pool.size * 3))
+    return { ...silhouettes, frames: parts.flatMap(p => p.frames), carved: parts.flatMap(p => p.carved) }
+  }
   const median = band && { ...band, count: band.count.map((n, a) => n >= 10 && !trusted.count[a] ? n : 0) }
   const frames: SceneSilhouettes['frames'] = [], carved: number[] = [], [first, end] = range ?? [0, silhouettes.frames.length]
   for (let frame = first; frame < end; frame++) {
@@ -407,7 +417,7 @@ export async function buildScenePlates(source: PixelFrameSource, camera: CameraP
     const hidden = hiddenBy(out, k, drawn)
     // A lone backdrop (a follow shot's painting) carries the lighting drift the camera plate would have.
     const lone = layer.backdrop && out.length === 1 ? { drift: options.backdropDrift ?? 64, median: options.backdropMedian ?? true } : {}
-    layer.plate = await buildRigidPlate(source, layer, hidden, { progress, ...lone })
+    layer.plate = await buildRigidPlate(source, layer, planeHiding(out, k, silhouettes), { progress, ...lone, ...(options.pool ? { pool: options.pool } : {}) })
     if (layer.backdrop || options.mattes === false) continue
     const behind = k > 0 ? { behind: (frame: number) => renderScene(plate, camera, out.slice(0, k), frame) } : {}
     layer.matte = await matteRigidLayer(source, camera, plate, layer, { exclude: hidden, progress, ...behind, ...band })
@@ -437,16 +447,16 @@ export async function buildScenePlates(source: PixelFrameSource, camera: CameraP
  * returned silhouettes. With no rigid layers the input comes back unchanged.
  */
 export async function refineRigidScene(source: PixelFrameSource, camera: MeasuredCamera, silhouettes: SceneSilhouettes, layers: RigidLayer[],
-  options: { evidence?: Pick<MeasuredEvidence, 'others' | 'othersBackward'>; carve?: CarveOptions & { minimumArea?: number }; progress?: StageProgress } = {}):
+  options: { evidence?: Pick<MeasuredEvidence, 'others' | 'othersBackward'>; carve?: CarveOptions & { minimumArea?: number }; progress?: StageProgress; pool?: FramePool } = {}):
   Promise<{ layers: RigidLayer[]; silhouettes: SceneSilhouettes & { carved?: number[] }; plate?: LayerPlate; dropped: number[]; claimed: number[] }> {
   if (!layers.length) return { layers, silhouettes, dropped: [], claimed: [] }
   const size = source.width * source.height, drawn = (frame: number) => unpackMask(silhouettes.frames[frame].packed, size), { evidence, progress } = options
   const next = await measureScenePlanes(source, camera, layers, { exclude: drawn, progress })
   // What lies behind each plane, from the new covers: the camera plate, and the farther planes' plates.
   const scene = next.some(layer => layer.backdrop) ? finishPlate(plateStatistics(worldAtlas(camera)))
-    : await buildLayerPlate(source, camera, silhouettes, { layers: next, progress, ...(evidence ? { evidence } : {}) })
+    : await buildLayerPlate(source, camera, silhouettes, { layers: next, progress, ...(evidence ? { evidence } : {}), ...(options.pool ? { pool: options.pool } : {}) })
   const withPlates: RigidLayer[] = []
-  for (const [k, layer] of next.entries()) withPlates.push(k < next.length - 1 ? { ...layer, plate: await buildRigidPlate(source, layer, hiddenBy(next, k, drawn), { progress }) } : layer)
+  for (const [k, layer] of next.entries()) withPlates.push(k < next.length - 1 ? { ...layer, plate: await buildRigidPlate(source, layer, planeHiding(next, k, silhouettes), { progress, ...(options.pool ? { pool: options.pool } : {}) }) } : layer)
   const dropped: number[] = [], refined: RigidLayer[] = []
   for (const [k, layer] of next.entries()) {
     if (layer.backdrop) { refined.push(layer); dropped.push(0); continue }
@@ -463,7 +473,8 @@ export async function refineRigidScene(source: PixelFrameSource, camera: Measure
     const { claimed: count, ...kept } = await claimRigidCover(source, camera, scene, refined[k], { exclude: hiddenBy(refined, k, drawn), progress, ...behind })
     refined[k] = kept; claimed[k] = count
   }
-  const { plate, layers: out } = await buildScenePlates(source, camera, silhouettes, refined, { progress, ...(evidence ? { evidence } : {}) })
-  const carved = await refineSilhouettes(source, camera, silhouettes, plate, { ...options.carve, layers: out, progress })
+  const pool = options.pool ? { pool: options.pool } : {}
+  const { plate, layers: out } = await buildScenePlates(source, camera, silhouettes, refined, { progress, ...(evidence ? { evidence } : {}), ...pool })
+  const carved = await refineSilhouettes(source, camera, silhouettes, plate, { ...options.carve, layers: out, progress, ...pool })
   return { layers: out, silhouettes: carved, plate, dropped, claimed }
 }

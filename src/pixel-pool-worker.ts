@@ -3,6 +3,7 @@ import { initOpenCV } from '@banou/opencv-wasm'
 import type { PixelFrame } from './pixel-frame.ts'
 import { layerPlateDrift, layerPlateSamples, measureDrawingEvidence, sceneSilhouettes, type PixelFrameSource } from './pixel-layers.ts'
 import { growSilhouettes, refineSilhouettes } from './pixel-refine.ts'
+import { rigidLumaSamples, rigidPlateDrift, rigidPlateSamples } from './pixel-rigid.ts'
 import type { PoolTask } from './pixel-share.ts'
 
 // One worker of `pixel-pool.ts`: each task runs a stage over a range of the shared frames.
@@ -20,11 +21,14 @@ const tasks: Record<string, PoolTask> = {
     return true
   },
   evidence: async ({ camera, options }, range) => measureDrawingEvidence(frames(), camera, { ...options, pairs: range }),
-  silhouettes: async ({ evidence, options }, range) => sceneSilhouettes(evidence, { ...options, source: frames(), frames: range }),
+  silhouettes: async ({ evidence, options: { check, ...options } }, range) => sceneSilhouettes(evidence, { ...options, ...(check ? { source: frames() } : {}), frames: range }),
   carve: async ({ camera, silhouettes, plate, options }, range) => refineSilhouettes(frames(), camera, silhouettes, plate, { ...options, frames: range }),
   grow: async ({ camera, silhouettes, plate, options }, range) => growSilhouettes(frames(), camera, silhouettes, plate, { ...options, frames: range }),
   layerPlateSamples: async ({ sampling, reference }, range) => layerPlateSamples(frames(), sampling, range, reference),
   layerPlateDrift: async ({ sampling, plate, cell }, range) => layerPlateDrift(frames(), sampling, plate, cell, range),
+  rigidPlateSamples: async ({ sampling, reference }, range) => rigidPlateSamples(frames(), sampling, range, reference),
+  rigidLumaSamples: async ({ sampling }, range) => rigidLumaSamples(frames(), sampling, range),
+  rigidPlateDrift: async ({ sampling, plate, cell }, range) => rigidPlateDrift(frames(), sampling, plate, cell, range),
 }
 
 /** The buffers of a result's own typed arrays, moved to the main thread rather than copied. */

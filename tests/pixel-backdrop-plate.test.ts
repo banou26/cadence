@@ -1,13 +1,16 @@
 import assert from 'node:assert/strict'
-import { before, test } from 'node:test'
+import { after, before, test } from 'node:test'
 import { initOpenCV } from '@banou/opencv-wasm'
 import type { TranslationFit } from '../src/pixel-camera.ts'
 import type { PixelFrame } from '../src/pixel-frame.ts'
 import { packMask, unpackMask, type MeasuredCamera, type PixelFrameSource, type SceneSilhouettes } from '../src/pixel-layers.ts'
 import { buildScenePlates } from '../src/pixel-refine.ts'
+import { createPool, type Pool } from '../src/pixel-pool.ts'
 import { measureScenePlanes, orderPlanes, promoteBackdrop, renderScene, rigidPaths } from '../src/pixel-rigid.ts'
 
-before(async () => { await initOpenCV() })
+let pool: Pool
+before(async () => { await initOpenCV(); pool = await createPool(3) })
+after(async () => { await pool.close() })
 
 // A follow shot: the painting slides 4 px per frame behind a narrow character that holds still on screen,
 // so it covers each point of the painting in 6 of the 30 frames. The silhouettes miss the character, as
@@ -70,4 +73,20 @@ test('a character the silhouettes miss stays out of the backdrop trimmed around 
   assert.ok(held > .95, `with the character held the painting rebuilds on ${(held * 100).toFixed(1)}%`)
   assert.ok(mean < .8, `missed, around the mean: ${(mean * 100).toFixed(1)}%`)
   assert.ok(median > .95, `missed, around the median: ${(median * 100).toFixed(1)}%`)
+})
+
+test('the backdrop plate made on worker threads matches the one made here to float rounding', async () => {
+  const drawn = silhouettes(true), planes = await measureScenePlanes(source, camera, orderPlanes(camera, rigidPaths(camera)))
+  const promoted = await promoteBackdrop(source, camera, planes, t => unpackMask(drawn.frames[t].packed, W * H))
+  await pool.setFrames(frames)
+  const alone = (await buildScenePlates(source, camera, drawn, promoted.layers)).layers[0].plate!, shared = (await buildScenePlates(pool.source, camera, drawn, promoted.layers, { pool })).layers[0].plate!
+  let counts = 0, largest = 0, drift = 0
+  for (let a = 0; a < alone.count.length; a++) {
+    if (alone.count[a] !== shared.count[a]) { counts++; continue }
+    for (let c = 0; c < 3; c++) largest = Math.max(largest, Math.abs(alone.data[a * 3 + c] - shared.data[a * 3 + c]))
+  }
+  for (const [t, grid] of alone.drift!.frames.entries()) for (let i = 0; i < grid.length; i++) drift = Math.max(drift, Math.abs(grid[i] - shared.drift!.frames[t][i]))
+  assert.ok(alone.count.some(n => n > 0) && alone.drift!.frames.length === FRAMES, 'a plate with its lighting')
+  assert.ok(counts === 0, `${counts} pixels sampled a different number of times`)
+  assert.ok(largest < .01 && drift < .01, `colors differ by up to ${largest}, drift by ${drift}`)
 })

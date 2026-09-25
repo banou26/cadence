@@ -4,7 +4,7 @@ import { initOpenCV } from '@banou/opencv-wasm'
 import { cameraPath } from '../src/pixel-drawings.ts'
 import type { PixelFrame } from '../src/pixel-frame.ts'
 import { annotateScenery, buildLayerPlate, measureDrawingEvidence, sceneSilhouettes, type PixelFrameSource, type SceneSilhouettes } from '../src/pixel-layers.ts'
-import { createPool, parallelCarve, parallelEvidence, parallelGrow, parallelSilhouettes, splitRange, type Pool } from '../src/pixel-pool.ts'
+import { createPool, splitRange, type Pool } from '../src/pixel-pool.ts'
 import { growSilhouettes, refineSilhouettes } from '../src/pixel-refine.ts'
 
 let pool: Pool
@@ -33,7 +33,7 @@ test('ranges cover every item once, in order', () => {
 
 test('the evidence measured by workers, a range of pairs each, is the sequential evidence', async () => {
   await pool.setFrames(frames)
-  const alone = await measureDrawingEvidence(source, camera, { rigid: [] }), shared = await parallelEvidence(pool, camera, { rigid: [] })
+  const alone = await measureDrawingEvidence(source, camera, { rigid: [] }), shared = await measureDrawingEvidence(pool.source, camera, { rigid: [], pool })
   assert.ok(alone.pairs.length === FRAMES - 1 && shared.pairs.length === alone.pairs.length, `${shared.pairs.length} pairs`)
   assert.ok(alone.pairs.some(p => p.indices.length > 0), 'the drawing leaves events')
   for (const [k, pair] of alone.pairs.entries()) {
@@ -55,14 +55,14 @@ const sameFrames = (a: SceneSilhouettes, b: SceneSilhouettes, label: string) => 
 test('silhouettes, carve and growth run by workers, a range of frames each, are the sequential ones', async () => {
   await pool.setFrames(frames)
   const evidence = await annotateScenery(source, await measureDrawingEvidence(source, camera, { rigid: [] }))
-  const alone = await sceneSilhouettes(evidence, { minimumArea: 200, source }), shared = await parallelSilhouettes(pool, evidence, { minimumArea: 200 })
+  const alone = await sceneSilhouettes(evidence, { minimumArea: 200, source }), shared = await sceneSilhouettes(evidence, { minimumArea: 200, source: pool.source, pool })
   assert.ok(alone.frames.some(f => f.area > 0), 'the drawing has silhouettes')
   sameFrames(alone, shared, 'silhouettes')
   const plate = await buildLayerPlate(source, camera, alone)
-  const carved = await refineSilhouettes(source, camera, alone, plate), carvedShared = await parallelCarve(pool, camera, alone, plate)
+  const carved = await refineSilhouettes(source, camera, alone, plate), carvedShared = await refineSilhouettes(pool.source, camera, alone, plate, { pool })
   sameFrames(carved, carvedShared, 'carve')
   assert.deepEqual(carvedShared.carved, carved.carved)
-  const grown = await growSilhouettes(source, camera, carved, plate), grownShared = await parallelGrow(pool, camera, carved, plate)
+  const grown = await growSilhouettes(source, camera, carved, plate), grownShared = await growSilhouettes(pool.source, camera, carved, plate, { pool })
   sameFrames(grown, grownShared, 'growth')
   assert.deepEqual(grownShared.grown, grown.grown)
 })

@@ -199,12 +199,18 @@ const otherLayer = (change: PairChange) => packMask(change.flags.map(f => f & OT
  * another layer's: with `rigid`, only those layers' steps count, since a lone candidate motion is often a
  * drawing's own displacement between two redraws and would explain the redraw away; without it, every
  * candidate the camera measurement found. With `pairs`, only the pairs from its first up to its second
- * are measured, and the arrays hold those alone (for workers, see `pixel-pool.ts`).
+ * are measured, and the arrays hold those alone; with `pool`, ranges of pairs are measured on its threads
+ * (see `pixel-pool.ts`) and merged in order.
  */
 export async function measureDrawingEvidence(source: PixelFrameSource, camera: CameraPath & { motions?: CandidateMotion[][] },
-  options: PairChangeOptions & { dilation?: number; inkDilation?: number; progress?: StageProgress; rigid?: RigidLayer[]; rimWidth?: number; pairs?: [number, number] } = {}): Promise<MeasuredEvidence> {
+  options: PairChangeOptions & { dilation?: number; inkDilation?: number; progress?: StageProgress; rigid?: RigidLayer[]; rimWidth?: number; pairs?: [number, number]; pool?: FramePool } = {}): Promise<MeasuredEvidence> {
   const atlas = worldAtlas(camera), dilation = options.dilation ?? 1, inkDilation = options.inkDilation ?? 0
-  const { progress, dilation: _, inkDilation: __, rigid, rimWidth, pairs: range, ...changeOptions } = options
+  const { progress, dilation: _, inkDilation: __, rigid, rimWidth, pairs: range, pool, ...changeOptions } = options
+  if (pool && !range) {
+    const { progress: ___, pool: ____, ...rest } = options
+    const parts = await pool.map<MeasuredEvidence>('evidence', shareDeep({ camera, options: rest }), splitRange(0, source.count - 1, pool.size * 3))
+    return { ...parts[0], pairs: parts.flatMap(p => p.pairs), summaries: parts.flatMap(p => p.summaries), others: parts.flatMap(p => p.others), othersBackward: parts.flatMap(p => p.othersBackward) }
+  }
   const rims = rigid?.length ? (frame: number) => rigidRim(rigid, frame, rimWidth ?? 2) : undefined
   const pairs: DrawingEvidence['pairs'] = [], summaries: PairSummary[] = [], others: Uint8Array[] = [], othersBackward: Uint8Array[] = []
   const [first, end] = range ?? [0, source.count - 1]
@@ -294,9 +300,17 @@ export const unpackMask = (packed: Uint8Array, length: number): Uint8Array => {
 
 export type SceneSilhouettes = { width: number; height: number; options: SilhouetteOptions; frames: { packed: Uint8Array; area: number; components: { area: number; box: Box }[] }[] }
 
-/** With `source`, held ink is checked against each frame's own luma (see `holdTolerance`); with `frames`, only those from its first up to its second are made. */
-export async function sceneSilhouettes(evidence: DrawingEvidence, options: SilhouetteOptions & { progress?: StageProgress; source?: PixelFrameSource; frames?: [number, number] } = {}): Promise<SceneSilhouettes> {
-  const { progress, source, frames: range, ...silhouetteOptions } = options, { width, height } = evidence.camera, frames: SceneSilhouettes['frames'] = []
+/**
+ * With `source`, held ink is checked against each frame's own luma (see `holdTolerance`); with `frames`, only
+ * those from its first up to its second are made; with `pool`, the frames are made on its threads, a range
+ * each, checked against the pool's frames when `source` is given.
+ */
+export async function sceneSilhouettes(evidence: DrawingEvidence, options: SilhouetteOptions & { progress?: StageProgress; source?: PixelFrameSource; frames?: [number, number]; pool?: FramePool } = {}): Promise<SceneSilhouettes> {
+  const { progress, source, frames: range, pool, ...silhouetteOptions } = options, { width, height } = evidence.camera, frames: SceneSilhouettes['frames'] = []
+  if (pool && !range) {
+    const parts = await pool.map<SceneSilhouettes>('silhouettes', { evidence: shareDeep(evidence), options: { ...silhouetteOptions, check: !!source } }, splitRange(0, evidence.pairs.length + 1, pool.size * 3))
+    return { width, height, options: silhouetteOptions, frames: parts.flatMap(p => p.frames) }
+  }
   const [first, end] = range ?? [0, evidence.pairs.length + 1]
   for (let frame = first; frame < end; frame++) {
     await progress?.(frame, evidence.pairs.length + 1)

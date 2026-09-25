@@ -1,13 +1,7 @@
 import { availableParallelism } from 'node:os'
 import { Worker } from 'node:worker_threads'
-import type { CandidateMotion } from './pixel-camera.ts'
-import { shareDeep, splitRange, type FramePool } from './pixel-share.ts'
-import type { CameraPath } from './pixel-drawings.ts'
 import type { PixelFrame } from './pixel-frame.ts'
-import type { LayerPlate } from './pixel-plate.ts'
-import type { DrawingEvidence } from './pixel-drawings.ts'
-import type { MeasuredEvidence, PixelFrameSource, SceneSilhouettes, measureDrawingEvidence, sceneSilhouettes } from './pixel-layers.ts'
-import { bandMedianPlate, type growSilhouettes, type refineSilhouettes } from './pixel-refine.ts'
+import { shareDeep, splitRange, type FramePool } from './pixel-share.ts'
 
 /**
  * Node worker threads for the per-frame stages, which are independent from one frame (or pair) to the
@@ -63,39 +57,4 @@ export async function createPool(size = Math.max(1, Math.min(12, availableParall
     async close() { await Promise.all(workers.map(worker => worker.terminate())) },
   }
   return pool
-}
-
-/** `measureDrawingEvidence` over the pool's frames, a range of pairs per task, merged in pair order. */
-export async function parallelEvidence(pool: Pool, camera: CameraPath & { motions?: CandidateMotion[][] }, options: Parameters<typeof measureDrawingEvidence>[2] = {}): Promise<MeasuredEvidence> {
-  const { progress: _, ...rest } = options, ranges = splitRange(0, pool.source.count - 1, pool.size * 3)
-  const parts = await pool.map<MeasuredEvidence>('evidence', shareDeep({ camera, options: rest }), ranges)
-  return { ...parts[0], pairs: parts.flatMap(p => p.pairs), summaries: parts.flatMap(p => p.summaries), others: parts.flatMap(p => p.others), othersBackward: parts.flatMap(p => p.othersBackward) }
-}
-
-/** The frames of the pool's shot in ranges, twice as many as workers so a slow range does not hold the rest. */
-const frameRanges = (pool: Pool) => splitRange(0, pool.source.count, pool.size * 3)
-
-/** `sceneSilhouettes` over the pool's frames (held ink checked against them), merged in frame order. */
-export async function parallelSilhouettes(pool: Pool, evidence: DrawingEvidence, options: Parameters<typeof sceneSilhouettes>[1] = {}): Promise<SceneSilhouettes> {
-  const { progress: _, source: __, ...rest } = options
-  const parts = await pool.map<SceneSilhouettes>('silhouettes', { evidence: shareDeep(evidence), options: rest }, frameRanges(pool))
-  return { ...parts[0], frames: parts.flatMap(p => p.frames) }
-}
-
-/** `refineSilhouettes` over the pool's frames, its band median built once here, merged in frame order. */
-export async function parallelCarve(pool: Pool, camera: CameraPath, silhouettes: SceneSilhouettes, plate: LayerPlate,
-  options: Parameters<typeof refineSilhouettes>[4] = {}): Promise<SceneSilhouettes & { carved: number[] }> {
-  const { progress: _, ...rest } = options
-  const bandMedian = rest.medianFallback === false ? undefined : rest.bandMedian ?? await bandMedianPlate(pool.source, camera, silhouettes, rest.band ?? 8)
-  const input = shareDeep({ camera, silhouettes, plate, options: { ...rest, ...(bandMedian ? { bandMedian } : {}) } })
-  const parts = await pool.map<SceneSilhouettes & { carved: number[] }>('carve', input, frameRanges(pool))
-  return { ...silhouettes, frames: parts.flatMap(p => p.frames), carved: parts.flatMap(p => p.carved) }
-}
-
-/** `growSilhouettes` over the pool's frames, merged in frame order. */
-export async function parallelGrow(pool: Pool, camera: CameraPath, silhouettes: SceneSilhouettes, plate: LayerPlate,
-  options: Parameters<typeof growSilhouettes>[4] = {}): Promise<SceneSilhouettes & { grown: number[] }> {
-  const { progress: _, ...rest } = options
-  const parts = await pool.map<SceneSilhouettes & { grown: number[] }>('grow', shareDeep({ camera, silhouettes, plate, options: rest }), frameRanges(pool))
-  return { ...silhouettes, frames: parts.flatMap(p => p.frames), grown: parts.flatMap(p => p.grown) }
 }

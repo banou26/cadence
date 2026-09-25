@@ -10,7 +10,7 @@ import { measureScenePlanes, orderPlanes, promoteBackdrop, rigidPaths, type Rigi
 import { writePreview } from '../src/io.ts'
 import { dumpScene } from './evidence-dump.ts'
 import { nextRunFolder } from './run-folder.ts'
-import { createPool, parallelCarve, parallelEvidence, parallelGrow, parallelSilhouettes, shareDeep, splitRange } from '../src/pixel-pool.ts'
+import { createPool, shareDeep, splitRange } from '../src/pixel-pool.ts'
 import { cutCel, rebuildFrame, reviewFrame, type RebuildFrame, type ReviewFrame, type SceneExport } from './scene-tasks.ts'
 
 await initOpenCV()
@@ -60,6 +60,7 @@ if (pool) {
   await pool.setFrames(decoded)
   source = pool.source
 }
+const threads = pool ? { pool } : {}
 const clock = () => performance.now()
 const log = (stage: string) => (done: number, total: number) => { if (done % 20 === 0) console.log(`${stage} ${done}/${total}`) }
 let started = clock()
@@ -70,9 +71,9 @@ started = clock()
 // forest, or behind the camera's own plane, which then joins them with the farthest as the backdrop.
 let rigid: RigidLayer[] = await measureScenePlanes(source, camera, orderPlanes(camera, rigidPaths(camera)), { progress: log('sliding layer') })
 timing.rigid = clock() - started; started = clock()
-const evidence = await annotateScenery(source, pool ? await parallelEvidence(pool, camera, { rigid }) : await measureDrawingEvidence(source, camera, { progress: log('changes'), rigid }), { progress: log('scenery') })
+const evidence = await annotateScenery(source, await measureDrawingEvidence(source, camera, { progress: log('changes'), rigid, ...threads }), { progress: log('scenery') })
 timing.changes = clock() - started; started = clock()
-const raw = pool ? await parallelSilhouettes(pool, evidence, silhouetteOptions) : await sceneSilhouettes(evidence, { ...silhouetteOptions, progress: log('silhouettes'), source })
+const raw = await sceneSilhouettes(evidence, { ...silhouetteOptions, progress: log('silhouettes'), source, ...threads })
 timing.silhouettes = clock() - started; started = clock()
 const { width, height } = source, size = width * height
 // A follow shot's sliding painting is the backdrop (PROMOTE=0 keeps it a plane over the camera plate).
@@ -82,26 +83,26 @@ if (process.env.PROMOTE !== '0') {
   rigid = promoted.layers
 }
 const draft = await (async () => {
-  const built = await buildScenePlates(source, camera, raw, rigid, { evidence, mattes: false, progress: log('plate'), ...(pool ? { pool } : {}) })
+  const built = await buildScenePlates(source, camera, raw, rigid, { evidence, mattes: false, progress: log('plate'), ...threads })
   rigid = built.layers
   return built.plate
 })()
 timing.plate = clock() - started; started = clock()
-let silhouettes = pool ? await parallelCarve(pool, camera, raw, draft, { layers: rigid }) : await refineSilhouettes(source, camera, raw, draft, { progress: log('carve'), layers: rigid })
+let silhouettes = await refineSilhouettes(source, camera, raw, draft, { progress: log('carve'), layers: rigid, ...threads })
 if (rigid.length) {
-  const second = await refineRigidScene(source, camera, silhouettes, rigid, { evidence, progress: log('sliding layers again') })
+  const second = await refineRigidScene(source, camera, silhouettes, rigid, { evidence, progress: log('sliding layers again'), ...threads })
   rigid = second.layers; silhouettes = { ...second.silhouettes, carved: silhouettes.carved.map((n, i) => n + (second.silhouettes.carved?.[i] ?? 0)) }
 }
 // The camera plate, then every plane's plate and rim matte back to front.
 const scenePlates = async (label: string) => {
-  const built = await buildScenePlates(source, camera, silhouettes, rigid, { evidence, progress: log(label), ...(pool ? { pool } : {}),
+  const built = await buildScenePlates(source, camera, silhouettes, rigid, { evidence, progress: log(label), ...threads,
     ...(process.env.RIM_BAND ? { band: Number(process.env.RIM_BAND) } : {}), ...(process.env.PEEL ? { peel: Number(process.env.PEEL) } : {}) })
   rigid = built.layers
   return built.plate
 }
 let plate = await scenePlates('plate again')
 // Parts of a drawing that never changed carry no ink; the scene cannot explain them beside the silhouette.
-const grown = pool ? await parallelGrow(pool, camera, silhouettes, plate, { layers: rigid }) : await growSilhouettes(source, camera, silhouettes, plate, { layers: rigid, progress: log('grow') })
+const grown = await growSilhouettes(source, camera, silhouettes, plate, { layers: rigid, progress: log('grow'), ...threads })
 silhouettes = { ...grown, carved: silhouettes.carved }
 plate = await scenePlates('plate after growth')
 // DUMP=<directory> keeps the evidence, the silhouettes the release starts from and the planes for the probes,

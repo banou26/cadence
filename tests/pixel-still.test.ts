@@ -3,7 +3,8 @@ import { before, test } from 'node:test'
 import { initOpenCV } from '@banou/opencv-wasm'
 import { cameraPath } from '../src/pixel-drawings.ts'
 import type { PixelFrame } from '../src/pixel-frame.ts'
-import { measureDrawingEvidence, packMask, unpackMask, type PixelFrameSource, type SceneSilhouettes } from '../src/pixel-layers.ts'
+import { buildLayerPlate, measureDrawingEvidence, packMask, unpackMask, type PixelFrameSource, type SceneSilhouettes } from '../src/pixel-layers.ts'
+import { renderPlate } from '../src/pixel-plate.ts'
 import { carveStill } from '../src/pixel-still.ts'
 
 before(async () => { await initOpenCV() })
@@ -136,4 +137,78 @@ test('drawings that stood still for part of the shot stay, the scenery one uncov
   assert.ok(kept.s < .1, `S is carved: ${(kept.s * 100).toFixed(1)}% kept`)
   assert.ok(kept.arm > .9, `the arm it waves is kept, however small: ${(kept.arm * 100).toFixed(1)}%`)
   assert.ok(kept.speck === 0, `the speck that flickers is not a layer: ${(kept.speck * 100).toFixed(1)}% kept`)
+})
+
+// A flat layer that stops, as market-pan's red coat does: over planks on a slow pan, A walks on threes and its
+// silhouettes trail its last drawing, so planks it leaves are covered three frames and then shown for good; C,
+// flat red with an outline, walks in over planks and stops at frame 18, and from frame 30 its silhouettes lose
+// the lower half of its inside, open at the bottom, as ink evidence does once a flat drawing stops.
+const W3 = 260, H3 = 150, FRAMES3 = 42, PAN3 = -1.25, RED = [40, 40, 150], OUTLINE = [25, 22, 30]
+const a3 = (t: number) => ({ x: 20 + 6 * hold(t), y: 40 + bob(hold(t)), w: 40, h: 80, boil: hold(t) % 2 })
+const c3 = (t: number) => { const d = Math.min(hold(t), 6); return { x: 210 - 10 * d, y: 35 + bob(d), w: 50, h: 80, boil: d % 2 } }
+const planks = (u: number, v: number) => {
+  const shade = 30 * ((((Math.floor(u / 9) * 37 + Math.floor(v / 13) * 91) % 17) / 17) - .5)
+  return Math.floor(u) % 9 === 0 ? [45, 50, 60] : [120 + shade, 110 + shade, 100 + shade]
+}
+function world3(u: number, v: number, t: number): number[] {
+  const ra = a3(t), rc = c3(t)
+  if (inBox(u, v, rc)) return edge(u, v, rc) < 2 + rc.boil ? OUTLINE : RED
+  if (inBox(u, v, ra)) return edge(u, v, ra) < 2 + ra.boil ? OUTLINE : [90, 120, 190]
+  return planks(u, v)
+}
+const render3 = (at: (u: number, v: number, t: number) => number[]): PixelFrame[] => Array.from({ length: FRAMES3 }, (_, t) => {
+  const data = new Float32Array(W3 * H3 * 3)
+  for (let y = 0; y < H3; y++) for (let x = 0; x < W3; x++) {
+    const sum = [0, 0, 0]
+    for (const [d, weight] of [[-1, 1], [-.5, 2], [0, 3], [.5, 2], [1, 1]]) at(x + d + PAN3 * t, y, t).forEach((v, k) => { sum[k] += v * weight / 9 })
+    data.set(sum, (y * W3 + x) * 3)
+  }
+  return { width: W3, height: H3, data }
+})
+const frames3 = render3(world3), scenery3 = render3(planks)
+const source3: PixelFrameSource = { count: FRAMES3, width: W3, height: H3, frame: async t => frames3[t] }
+const camera3 = cameraPath(W3, H3, frames3.slice(1).map(() => ({ dx: -PAN3, dy: 0 })))
+// C's lost inside from frame 30: the lower half of its box within 5 px of its sides, down through its bottom edge.
+const hole3 = (u: number, v: number, t: number) => { const r = c3(t); return t >= 30 && u >= r.x + 5 && u < r.x + r.w - 5 && v >= r.y + 40 && v < r.y + r.h }
+const silhouettes3: SceneSilhouettes = { width: W3, height: H3, options: { minimumArea: 400 }, frames: frames3.map((_, t) => {
+  const mask = new Uint8Array(W3 * H3)
+  for (let y = 0; y < H3; y++) for (let x = 0; x < W3; x++) {
+    const u = x + PAN3 * t
+    mask[y * W3 + x] = Number(inBox(u, y, a3(t)) || (t >= 3 && inBox(u, y, a3(t - 3))) || (inBox(u, y, c3(t)) && !hole3(u, y, t)))
+  }
+  return { packed: packMask(mask), area: 0, components: [] }
+}) }
+
+test('a flat layer that stops keeps the inside its silhouettes lost, and the plate does not learn it', async () => {
+  const evidence = await measureDrawingEvidence(source3, camera3, { rigid: [] })
+  const result = await carveStill(source3, camera3, evidence, silhouettes3), without = await carveStill(source3, camera3, evidence, silhouettes3, { covering: 0 })
+  // Every measure first, then the checks, so a failure reports them all.
+  const report: string[] = [], checks: boolean[] = []
+  // The hole, 2 px in from its sides, inside the silhouettes at frames after the stop.
+  for (const t of [30, 35, 41]) {
+    const mask = unpackMask(result.frames[t].packed, W3 * H3)
+    let n = 0, inside = 0
+    for (let y = 0; y < H3; y++) for (let x = 0; x < W3; x++) { const u = x + PAN3 * t; if (!hole3(u - 2, y, t) || !hole3(u + 2, y, t)) continue; n++; inside += mask[y * W3 + x] }
+    checks.push(n > 1000 && inside / n > .95); report.push(`frame ${t}: ${inside} of C's ${n} hole pixels are in the silhouettes`)
+  }
+  // Nothing added outside C's box: the planks A leaves stay out.
+  let elsewhere = 0
+  for (let t = 0; t < FRAMES3; t++) {
+    const before = unpackMask(without.frames[t].packed, W3 * H3), after = unpackMask(result.frames[t].packed, W3 * H3)
+    for (let y = 0; y < H3; y++) for (let x = 0; x < W3; x++) { const p = y * W3 + x; if (after[p] && !before[p] && !inBox(x + PAN3 * t, y, c3(t))) elsewhere++ }
+  }
+  checks.push(elsewhere === 0); report.push(`${elsewhere} pixels were added outside C`)
+  // The plate at frame 35 inside the hole is the planks C stands on, never C's red.
+  const rendered = renderPlate(await buildLayerPlate(source3, camera3, result), camera3, 35)
+  let n = 0, planked = 0, red = 0
+  for (let y = 0; y < H3; y++) for (let x = 0; x < W3; x++) {
+    const u = x + PAN3 * 35, p = y * W3 + x, q = p * 3
+    if (!hole3(u - 3, y, 35) || !hole3(u + 3, y, 35) || !hole3(u, y - 3, 35) || !rendered.known[p]) continue
+    const off = (ref: ArrayLike<number>, at: number) => Math.max(...[0, 1, 2].map(k => Math.abs(rendered.data[q + k] - ref[at + k])))
+    n++
+    if (off(scenery3[35].data, q) <= 12) planked++
+    if (off(RED, 0) <= 30) red++
+  }
+  checks.push(n > 1000 && planked / n > .95 && red === 0); report.push(`of ${n} known plate pixels in the hole, ${planked} are the planks and ${red} C's red`)
+  assert.ok(checks.every(Boolean), report.map((line, k) => `${checks[k] ? 'ok' : 'FAILED'}: ${line}`).join('; '))
 })

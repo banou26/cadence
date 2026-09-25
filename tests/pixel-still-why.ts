@@ -1,0 +1,65 @@
+import { readFile } from 'node:fs/promises'
+import { initOpenCV } from '@banou/opencv-wasm'
+import { frameOffset } from '../src/pixel-drawings.ts'
+import type { PixelFrame } from '../src/pixel-frame.ts'
+import { unpackMask, type MeasuredCamera, type PixelFrameSource, type SceneSilhouettes } from '../src/pixel-layers.ts'
+import { heldPlate, indexEvents, stillFrames } from '../src/pixel-still.ts'
+import { loadEvidence } from './evidence-dump.ts'
+// Usage: node --import tsx tests/pixel-still-why.ts <dump directory> <bgr cache> <frame> <x0,y0,x1,y1> [x,y ...]
+// Why the still carve keeps what it keeps in one box of one frame, from a scene driver dump (DUMP=) and an 8-bit
+// BGR cache of every frame back to back: per silhouette pixel of the box, whether its world point has a held
+// plate, a consistent one, shows it, matches its patch, and how its run without a change reads for the span
+// flood, counted, then what the carve took. Each x,y given prints that pixel's world point through the shot:
+// luma per frame ('.' out of view), '*' where a silhouette covers it, with its plate and run.
+await initOpenCV()
+const [dump, cacheFile, frameText, boxText, ...pointTexts] = process.argv.slice(2), t = Number(frameText), [bx0, by0, bx1, by1] = boxText.split(',').map(Number)
+const camera: MeasuredCamera = JSON.parse(await readFile(`${dump}/camera.json`, 'utf8')), evidence = await loadEvidence(dump, camera)
+const { width, height } = camera, size = width * height, packedSize = Math.ceil(size / 8), count = camera.positions.length
+const bgr = new Uint8Array((await readFile(cacheFile)).buffer), cache = new Map<number, PixelFrame>()
+const source: PixelFrameSource = { count, width, height, frame: async s => {
+  let f = cache.get(s)
+  if (!f) { f = { width, height, data: Float32Array.from(bgr.subarray(s * size * 3, (s + 1) * size * 3)) }; cache.set(s, f); if (cache.size > 4) cache.delete(cache.keys().next().value!) }
+  return f
+} }
+const bytes = await readFile(`${dump}/silhouettes.bin`)
+const silhouettes: SceneSilhouettes = { width, height, options: {}, frames: Array.from({ length: count }, (_, s) => ({ packed: new Uint8Array(bytes.buffer, bytes.byteOffset + s * packedSize, packedSize), area: 0, components: [] })) }
+const plate = await heldPlate(source, camera, evidence.atlas, { silhouettes }), index = indexEvents(evidence), { atlas } = plate, W = atlas.width
+const kept = unpackMask((await stillFrames(source, camera, silhouettes, plate, index, {}, [t, t + 1])).frames[0].packed, size)
+const mask = unpackMask(silhouettes.frames[t].packed, size), offset = frameOffset(camera, atlas, t), data = (await source.frame(t)).data
+const luma = (q: number) => .0722 * data[q] + .7152 * data[q + 1] + .2126 * data[q + 2]
+const run = (a: number) => {
+  let before = -1, after = index.pairs
+  for (let e = index.start[a]; e < index.start[a + 1]; e++) { const pair = index.pair[e]; if (pair < t) before = pair; else { after = pair; break } }
+  const from = Math.max(before + 1, plate.first[a]), to = Math.min(after, plate.last[a])
+  return { from, to, closed: after < plate.last[a], bracketed: plate.firstShown[a] >= 0 && plate.firstShown[a] < from && plate.lastShown[a] > to }
+}
+const tally: Record<string, number> = {}
+const add = (key: string) => { tally[key] = (tally[key] ?? 0) + 1 }
+for (let y = by0; y < by1; y++) for (let x = bx0; x < bx1; x++) {
+  const p = y * width + x, a = (y + offset.y) * W + x + offset.x
+  if (!mask[p]) { add('outside the silhouettes'); continue }
+  add(kept[p] ? 'silhouette, kept' : 'silhouette, carved')
+  if (!kept[p]) continue
+  if (plate.luma[a] < 0) add('kept: no plate')
+  else {
+    const q = p * 3, shows = Math.abs(luma(q) - plate.luma[a]) <= 12 && Math.abs(data[q] - luma(q) - plate.blue[a]) <= 10 && Math.abs(data[q + 2] - luma(q) - plate.red[a]) <= 10
+    add(shows ? (plate.consistency[a] >= .95 ? 'kept: shows a consistent plate' : 'kept: shows an inconsistent plate') : 'kept: shows another value than the plate')
+  }
+  const r = run(a), n = r.to - r.from + 1
+  add(!r.closed ? 'kept, run open at the end' : n < 18 ? 'kept, run closed but under 18' : r.bracketed ? 'kept, run closed and bracketed' : 'kept, run eligible for the span flood')
+}
+console.log(`frame ${t}, box ${boxText}:`)
+for (const [key, n] of Object.entries(tally).sort()) console.log(`  ${key}: ${n}`)
+for (const text of pointTexts) {
+  const [x, y] = text.split(',').map(Number), a = (y + offset.y) * W + x + offset.x, u = a % W, v = (a - u) / W, series: string[] = []
+  for (let s = 0; s < count; s++) {
+    const o = frameOffset(camera, atlas, s), fx = u - o.x, fy = v - o.y
+    if (fx < 0 || fy < 0 || fx >= width || fy >= height) { series.push('   .'); continue }
+    const q = (fy * width + fx) * 3, l = .0722 * bgr[s * size * 3 + q] + .7152 * bgr[s * size * 3 + q + 1] + .2126 * bgr[s * size * 3 + q + 2]
+    const m = unpackMask(silhouettes.frames[s].packed, size)[fy * width + fx]
+    series.push(`${l.toFixed(0).padStart(3)}${m ? '*' : ' '}`)
+  }
+  const r = run(a)
+  console.log(`point ${x},${y} (world ${u},${v}): plate ${plate.luma[a].toFixed(0)} consistency ${plate.consistency[a].toFixed(2)} share ${plate.share[a].toFixed(2)} shown ${plate.firstShown[a]}-${plate.lastShown[a]}, view ${plate.first[a]}-${plate.last[a]}, run ${r.from}-${r.to}${r.closed ? ' closed' : ' open'}${r.bracketed ? ' bracketed' : ''}; carved ${!kept[y * width + x] && mask[y * width + x] ? 'yes' : 'no'}`)
+  for (let s = 0; s < count; s += 20) console.log(`  ${String(s).padStart(3)}: ${series.slice(s, s + 20).join('')}`)
+}

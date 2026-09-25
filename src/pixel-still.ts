@@ -1,7 +1,8 @@
-import { frameOffset, type CameraPath, type DrawingEvidence, type WorldAtlas } from './pixel-drawings.ts'
+import { CV_8UC1, MORPH_ELLIPSE, Mat, dilate, getStructuringElement, matFromArray } from '@banou/opencv-wasm'
+import { fillEnclosed, frameOffset, type CameraPath, type DrawingEvidence, type WorldAtlas } from './pixel-drawings.ts'
 import { frameLayerLabels, layerFrames } from './pixel-frames.ts'
 import { unpackMask, type PixelFrameSource, type SceneSilhouettes, type StageProgress } from './pixel-layers.ts'
-import { silhouetteFrame } from './pixel-refine.ts'
+import { closeByDisc, silhouetteFrame } from './pixel-refine.ts'
 import { shareDeep, splitRange, type FramePool } from './pixel-share.ts'
 
 /**
@@ -178,6 +179,10 @@ export type StillOptions = HeldPlateOptions & {
   islands?: number
   /** Frames a layer the carve leaves under the minimum area in every frame must last to stay (12). */
   lasting?: number
+  /** Frames the carved silhouettes must have covered a stretch for what the input lost of it to stay (12); 0 leaves it out (`continueLayers`). */
+  covering?: number
+  /** Radius of the closing whose enclosed pixels next to a piece `continueLayers` kept join it (4); 0 leaves them. */
+  closing?: number
 }
 
 /**
@@ -191,19 +196,93 @@ export type StillOptions = HeldPlateOptions & {
  * plate does not know, uncovered and covered again), unless the point shows the plate before and after the run
  * (a drawing that stood over the scenery). Trusted pieces neither flood reached go when their median `share`
  * reaches `islands`. Of what is left, a piece under the silhouettes' minimum area goes when most of it shows
- * the plate, and a layer of such pieces (`layerFrames`) goes unless it lasts `lasting` frames. Only for scenery
+ * the plate, and a layer of such pieces (`layerFrames`) goes unless it lasts `lasting` frames. Last, what the
+ * input silhouettes lost of a layer that stopped goes back into it (`continueLayers`). Only for scenery
  * held in the camera's coordinates: with a backdrop the camera holds the drawings instead. With `pool`, the
  * plate and the frames are worked on its threads.
  */
 export async function carveStill(source: PixelFrameSource, camera: CameraPath, evidence: DrawingEvidence, silhouettes: SceneSilhouettes,
-  options: StillOptions & { pool?: FramePool; progress?: StageProgress } = {}): Promise<SceneSilhouettes & { stilled: number[] }> {
+  options: StillOptions & { pool?: FramePool; progress?: StageProgress } = {}): Promise<SceneSilhouettes & { stilled: number[]; continued: number[] }> {
   const { pool, progress, ...rest } = options
   const plate = await heldPlate(source, camera, evidence.atlas, { ...rest, silhouettes, ...(pool ? { pool } : {}) }), index = indexEvents(evidence)
   const carved = pool ? await (async () => {
     const parts = await pool.map<SceneSilhouettes & { stilled: number[] }>('stillCarve', shareDeep({ camera, silhouettes, plate, index, options: rest }), splitRange(0, silhouettes.frames.length, pool.size * 3))
     return { ...silhouettes, frames: parts.flatMap(p => p.frames), stilled: parts.flatMap(p => p.stilled) }
   })() : await stillFrames(source, camera, silhouettes, plate, index, rest, [0, silhouettes.frames.length], progress)
-  return dropFleeting(evidence, carved, silhouettes.options.minimumArea ?? 800, options.lasting ?? 12)
+  const kept = dropFleeting(evidence, carved, silhouettes.options.minimumArea ?? 800, options.lasting ?? 12)
+  if (options.covering === 0) return { ...kept, continued: kept.frames.map(() => 0) }
+  return { ...await continueLayers(source, camera, plate, silhouettes, kept, options), stilled: kept.stilled }
+}
+
+/**
+ * What a layer that stopped left without changing, put back into its carved silhouettes. Change evidence carries
+ * no ink inside a flat drawing that stops, so the silhouettes can lose its inside while every pixel there still
+ * shows what the layer showed the frame before, and the plate then learns the drawing (market-pan's red coat from
+ * frame 98). Per world point, read as the held plate is, a stretch runs while each frame is within `tolerance` of
+ * its mean luma and `chromaTolerance` of its color. A pixel outside `input` is kept when its point was inside
+ * `carved` or kept the frame before, the frame continues that stretch, `carved` covered the stretch `covering`
+ * frames, and the frame does not show the held plate there. Per frame, kept pieces under the silhouettes'
+ * minimum area go, and what a closing by `closing` pixels encloses within that of a kept piece joins it (the rim
+ * the stopped drawing's last redraw left). Scenery a silhouette merely covered shows its held plate or was
+ * covered only a few frames. Run it after the carve, against the plate checked on the input silhouettes: fed
+ * back into them, it would make the held plate of a walking coat consistent.
+ */
+export async function continueLayers(source: PixelFrameSource, camera: CameraPath, plate: HeldPlate, input: SceneSilhouettes, carved: SceneSilhouettes,
+  options: StillOptions = {}): Promise<SceneSilhouettes & { continued: number[] }> {
+  const tolerance = options.tolerance ?? 8, chroma = options.chromaTolerance ?? 10, least = options.covering ?? 12, closing = options.closing ?? 4
+  const piece = carved.options.minimumArea ?? 800, { width, height } = source, size = width * height, { atlas } = plate, W = atlas.width, n = W * atlas.height
+  const mean = new Float32Array(n), meanBlue = new Float32Array(n), meanRed = new Float32Array(n), length = new Uint16Array(n), seen = new Int16Array(n).fill(-2)
+  const run = new Uint16Array(n), covered = new Uint8Array(n), frames: SceneSilhouettes['frames'] = [], continued: number[] = []
+  for (let s = 0; s < source.count; s++) {
+    const data = (await source.frame(s)).data, { dx, dy } = camera.positions[s], o = frameOffset(camera, atlas, s), k = bilinear(atlas.x + dx, atlas.y + dy)
+    const inside = unpackMask(input.frames[s].packed, size), cover = unpackMask(carved.frames[s].packed, size), kept = new Uint8Array(size)
+    const u0 = Math.max(0, -k.ix), u1 = Math.min(W - 1, width - 1 - k.ex - k.ix), v0 = Math.max(0, -k.iy), v1 = Math.min(atlas.height - 1, height - 1 - k.ey - k.iy)
+    for (let v = v0; v <= v1; v++) for (let u = u0; u <= u1; u++) {
+      const q = ((v + k.iy) * width + k.ix + u) * 3, q10 = q + k.ex * 3, q01 = q + k.ey * width * 3, q11 = q01 + k.ex * 3, i = v * W + u
+      const b = k.w00 * data[q] + k.w10 * data[q10] + k.w01 * data[q01] + k.w11 * data[q11]
+      const g = k.w00 * data[q + 1] + k.w10 * data[q10 + 1] + k.w01 * data[q01 + 1] + k.w11 * data[q11 + 1]
+      const r = k.w00 * data[q + 2] + k.w10 * data[q10 + 2] + k.w01 * data[q01 + 2] + k.w11 * data[q11 + 2]
+      const y = .0722 * b + .7152 * g + .2126 * r, bl = b - y, rd = r - y
+      const same = seen[i] === s - 1 && Math.abs(y - mean[i]) <= tolerance && Math.abs(bl - meanBlue[i]) <= chroma && Math.abs(rd - meanRed[i]) <= chroma
+      if (same) { const m = length[i]; mean[i] = (mean[i] * m + y) / (m + 1); meanBlue[i] = (meanBlue[i] * m + bl) / (m + 1); meanRed[i] = (meanRed[i] * m + rd) / (m + 1); length[i] = Math.min(65535, m + 1) }
+      else { mean[i] = y; meanBlue[i] = bl; meanRed[i] = rd; length[i] = 1; run[i] = 0 }
+      seen[i] = s
+      const x = u - o.x, fy = v - o.y, p = fy * width + x, within = x >= 0 && fy >= 0 && x < width && fy < height
+      if (within && cover[p]) run[i]++
+      const shows = plate.luma[i] >= 0 && Math.abs(y - plate.luma[i]) <= tolerance && Math.abs(bl - plate.blue[i]) <= chroma && Math.abs(rd - plate.red[i]) <= chroma
+      const keep = within && !inside[p] && same && covered[i] === 1 && run[i] >= least && !shows
+      covered[i] = Number((within && cover[p] === 1) || keep)
+      if (keep) kept[p] = 1
+    }
+    // A layer's piece is never under the area a silhouette may have.
+    const done = new Uint8Array(size), members: number[] = []
+    for (let p = 0; p < size; p++) {
+      if (!kept[p] || done[p]) continue
+      members.length = 0; done[p] = 1; members.push(p)
+      for (let m = 0; m < members.length; m++) {
+        const q = members[m], x = q % width
+        for (let dy = -width; dy <= width; dy += width) for (let dx = x > 0 ? -1 : 0; dx <= (x < width - 1 ? 1 : 0); dx++) {
+          const nb = q + dy + dx
+          if (nb >= 0 && nb < size && kept[nb] && !done[nb]) { done[nb] = 1; members.push(nb) }
+        }
+      }
+      if (members.length < piece) for (const q of members) kept[q] = 0
+    }
+    let count = 0
+    for (let p = 0; p < size; p++) count += kept[p]
+    if (count && closing) {
+      const union = cover.map((m, p) => m | inside[p] | kept[p]), closed = fillEnclosed(closeByDisc(union, width, height, closing), width, height)
+      using marks = matFromArray(height, width, CV_8UC1, kept.map(v => v ? 255 : 0)), kernel = getStructuringElement(MORPH_ELLIPSE, { width: closing * 2 + 1, height: closing * 2 + 1 }), near = new Mat()
+      dilate(marks, near, kernel)
+      const reach = near.data
+      for (let p = 0; p < size; p++) if (closed[p] && !union[p] && reach[p]) { kept[p] = 1; count++ }
+    }
+    continued.push(count)
+    if (!count) { frames.push(carved.frames[s]); continue }
+    for (let p = 0; p < size; p++) cover[p] |= kept[p]
+    frames.push(silhouetteFrame(cover, width, height))
+  }
+  return { ...carved, frames, continued }
 }
 
 /** Without the layers under `minimum` pixels in every frame that last fewer than `lasting` frames: flicker the carve cut free. */

@@ -95,8 +95,10 @@ if (rigid.length) {
   rigid = second.layers; silhouettes = { ...second.silhouettes, carved: silhouettes.carved.map((n, i) => n + (second.silhouettes.carved?.[i] ?? 0)) }
 }
 // The camera plate, then every plane's plate and rim matte back to front.
+// After the still carve, the pixels it gave up as scenery (`clear`), which the plates sample even beside the silhouettes.
+let clear: Uint8Array[] | undefined
 const scenePlates = async (label: string) => {
-  const built = await buildScenePlates(source, camera, silhouettes, rigid, { evidence, progress: log(label), ...threads,
+  const built = await buildScenePlates(source, camera, silhouettes, rigid, { evidence, progress: log(label), ...threads, ...(clear ? { clear } : {}),
     ...(process.env.RIM_BAND ? { band: Number(process.env.RIM_BAND) } : {}), ...(process.env.PEEL ? { peel: Number(process.env.PEEL) } : {}) })
   rigid = built.layers
   return built.plate
@@ -118,7 +120,8 @@ let stilled: number[] = []
 const still = process.env.STILL !== '0' && !rigid.some(layer => layer.backdrop)
 if (still) {
   const carved = await carveStill(source, camera, evidence, silhouettes, { ...threads, progress: log('still') })
-  silhouettes = { ...carved, carved: silhouettes.carved }; stilled = carved.stilled
+  const { stilled: cut, continued: _, taken, ...kept } = carved
+  silhouettes = { ...kept, carved: silhouettes.carved }; stilled = cut; clear = taken
   plate = await scenePlates('plate after the still carve')
   // The plate holds one value a point: where a frame shows another beside the silhouettes, that is a layer.
   const regrown = await growSilhouettes(source, camera, silhouettes, plate, { layers: rigid, progress: log('grow after the still carve'), ...threads })

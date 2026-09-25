@@ -212,3 +212,33 @@ test('a flat layer that stops keeps the inside its silhouettes lost, and the pla
   checks.push(n > 1000 && planked / n > .95 && red === 0); report.push(`of ${n} known plate pixels in the hole, ${planked} are the planks and ${red} C's red`)
   assert.ok(checks.every(Boolean), report.map((line, k) => `${checks[k] ? 'ok' : 'FAILED'}: ${line}`).join('; '))
 })
+
+test('the plate samples what the still carve gave up right beside the silhouettes, and nothing inside them', async () => {
+  // A still camera over a gradient with a box always inside the silhouettes: the plate never samples within its
+  // 3 px margin, so the strip beside the box is unknown unless the carve says it shows the scenery.
+  const w = 120, h = 80, count = 12, box = { x: 40, y: 20, w: 20, h: 40 }, strip = (x: number, y: number) => x >= 60 && x < 63 && y >= 20 && y < 60
+  const at = (x: number, y: number) => inBox(x, y, box) ? [200, 40, 40] : [60 + x, 90 + y, 120]
+  const still = Array.from({ length: count }, () => ({ width: w, height: h, data: Float32Array.from({ length: w * h * 3 }, (_, i) => at(Math.floor(i / 3) % w, Math.floor(i / 3 / w))[i % 3]) }))
+  const frames: PixelFrameSource = { count, width: w, height: h, frame: async t => still[t] }, fixed = cameraPath(w, h, still.slice(1).map(() => ({ dx: 0, dy: 0 })))
+  const mask = Uint8Array.from({ length: w * h }, (_, p) => Number(inBox(p % w, Math.floor(p / w), box)))
+  const silhouettes: SceneSilhouettes = { width: w, height: h, options: {}, frames: still.map(() => ({ packed: packMask(mask), area: 0, components: [] })) }
+  // Clear: the strip, and a column inside the box that must stay out anyway.
+  const clear = still.map(() => packMask(Uint8Array.from({ length: w * h }, (_, p) => { const x = p % w, y = Math.floor(p / w); return Number(strip(x, y) || (x === 50 && y >= 20 && y < 60)) })))
+  const measure = async (options: { clear?: Uint8Array[] }) => {
+    // A still camera puts the frame's pixel p on atlas point p shifted by the atlas margin.
+    const plate = await buildLayerPlate(frames, fixed, silhouettes, { ...options, drift: 0 }), { atlas } = plate
+    let known = 0, right = 0, inside = 0
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const a = (y - atlas.y) * atlas.width + x - atlas.x
+      if (x === 50 && y >= 22 && y < 58) inside += plate.count[a] ? 1 : 0
+      if (!strip(x, y) || y < 22 || y >= 58 || !plate.count[a]) continue
+      known++
+      if ([0, 1, 2].every(c => Math.abs(plate.data[a * 3 + c] - at(x, y)[c]) <= 2)) right++
+    }
+    return { known, right, inside }
+  }
+  const without = await measure({}), withClear = await measure({ clear })
+  assert.equal(without.known, 0, `without clear the strip is unknown: ${without.known} known`)
+  assert.ok(withClear.right >= 90, `with clear the strip is the scenery: ${withClear.right} of ${withClear.known} known right`)
+  assert.equal(withClear.inside, 0, `a clear pixel inside the silhouettes is never sampled: ${withClear.inside}`)
+})

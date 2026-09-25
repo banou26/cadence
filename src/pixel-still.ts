@@ -1,7 +1,7 @@
 import { CV_8UC1, MORPH_ELLIPSE, Mat, dilate, getStructuringElement, matFromArray } from '@banou/opencv-wasm'
 import { fillEnclosed, frameOffset, type CameraPath, type DrawingEvidence, type WorldAtlas } from './pixel-drawings.ts'
 import { frameLayerLabels, layerFrames } from './pixel-frames.ts'
-import { unpackMask, type PixelFrameSource, type SceneSilhouettes, type StageProgress } from './pixel-layers.ts'
+import { packMask, unpackMask, type PixelFrameSource, type SceneSilhouettes, type StageProgress } from './pixel-layers.ts'
 import { closeByDisc, silhouetteFrame } from './pixel-refine.ts'
 import { shareDeep, splitRange, type FramePool } from './pixel-share.ts'
 
@@ -202,7 +202,7 @@ export type StillOptions = HeldPlateOptions & {
  * plate and the frames are worked on its threads.
  */
 export async function carveStill(source: PixelFrameSource, camera: CameraPath, evidence: DrawingEvidence, silhouettes: SceneSilhouettes,
-  options: StillOptions & { pool?: FramePool; progress?: StageProgress } = {}): Promise<SceneSilhouettes & { stilled: number[]; continued: number[] }> {
+  options: StillOptions & { pool?: FramePool; progress?: StageProgress } = {}): Promise<SceneSilhouettes & { stilled: number[]; continued: number[]; taken: Uint8Array[] }> {
   const { pool, progress, ...rest } = options
   const plate = await heldPlate(source, camera, evidence.atlas, { ...rest, silhouettes, ...(pool ? { pool } : {}) }), index = indexEvents(evidence)
   const carved = pool ? await (async () => {
@@ -210,8 +210,11 @@ export async function carveStill(source: PixelFrameSource, camera: CameraPath, e
     return { ...silhouettes, frames: parts.flatMap(p => p.frames), stilled: parts.flatMap(p => p.stilled) }
   })() : await stillFrames(source, camera, silhouettes, plate, index, rest, [0, silhouettes.frames.length], progress)
   const kept = dropFleeting(evidence, carved, silhouettes.options.minimumArea ?? 800, options.lasting ?? 12)
-  if (options.covering === 0) return { ...kept, continued: kept.frames.map(() => 0) }
-  return { ...await continueLayers(source, camera, plate, silhouettes, kept, options), stilled: kept.stilled }
+  const out = options.covering === 0 ? { ...kept, continued: kept.frames.map(() => 0) } : { ...await continueLayers(source, camera, plate, silhouettes, kept, options), stilled: kept.stilled }
+  // What the carve gave up, for the plate to sample beside what it kept (`buildLayerPlate`'s `clear`).
+  const size = source.width * source.height
+  const taken = out.frames.map((frame, t) => { const before = unpackMask(silhouettes.frames[t].packed, size), after = unpackMask(frame.packed, size); return packMask(before.map((v, p) => v & ~after[p] & 1)) })
+  return { ...out, taken }
 }
 
 /**

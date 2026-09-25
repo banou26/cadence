@@ -322,7 +322,8 @@ export async function sceneSilhouettes(evidence: DrawingEvidence, options: Silho
 }
 
 /** What the camera plate samples: frames outside the drawings, outside the paint of `layers` and outside what only another motion explains. */
-export type LayerPlateSampling = { camera: CameraPath; silhouettes: SceneSilhouettes; margin: number; layers?: RigidLayer[]; evidence?: Pick<MeasuredEvidence, 'others' | 'othersBackward'> }
+/** `clear`: per frame, packed, the pixels the silhouettes gave up as scenery (the still carve's), sampled even beside them. */
+export type LayerPlateSampling = { camera: CameraPath; silhouettes: SceneSilhouettes; margin: number; layers?: RigidLayer[]; evidence?: Pick<MeasuredEvidence, 'others' | 'othersBackward'>; clear?: Uint8Array[] }
 
 function plateExclusion(sampling: LayerPlateSampling, size: number) {
   return (frame: number) => {
@@ -341,7 +342,10 @@ function plateExclusion(sampling: LayerPlateSampling, size: number) {
 /** One sampling pass of the camera plate over the frames from `range`'s first up to its second; with `reference`, only samples near it. */
 export async function layerPlateSamples(source: PixelFrameSource, sampling: LayerPlateSampling, range: [number, number], reference?: PlateReference): Promise<PlateStatistics> {
   const exclude = plateExclusion(sampling, source.width * source.height), statistics = plateStatistics(worldAtlas(sampling.camera))
-  for (let frame = range[0]; frame < range[1]; frame++) addPlateSamples(statistics, sampling.camera, frame, await source.frame(frame), exclude(frame), sampling.margin, reference)
+  for (let frame = range[0]; frame < range[1]; frame++) {
+    const clear = sampling.clear?.[frame] && unpackMask(sampling.clear[frame], source.width * source.height)
+    addPlateSamples(statistics, sampling.camera, frame, await source.frame(frame), exclude(frame), sampling.margin, reference, clear || undefined)
+  }
   return statistics
 }
 
@@ -364,8 +368,8 @@ export async function layerPlateDrift(source: PixelFrameSource, sampling: LayerP
  * the plate matches the one made here to within float rounding.
  */
 export async function buildLayerPlate(source: PixelFrameSource, camera: CameraPath, silhouettes: SceneSilhouettes,
-  options: { margin?: number; floor?: number; progress?: StageProgress; evidence?: Pick<MeasuredEvidence, 'others' | 'othersBackward'>; layers?: RigidLayer[]; drift?: number; pool?: FramePool } = {}): Promise<LayerPlate> {
-  const sampling: LayerPlateSampling = { camera, silhouettes, margin: options.margin ?? 3, ...(options.layers ? { layers: options.layers } : {}), ...(options.evidence ? { evidence: options.evidence } : {}) }
+  options: { margin?: number; floor?: number; progress?: StageProgress; evidence?: Pick<MeasuredEvidence, 'others' | 'othersBackward'>; layers?: RigidLayer[]; drift?: number; clear?: Uint8Array[]; pool?: FramePool } = {}): Promise<LayerPlate> {
+  const sampling: LayerPlateSampling = { camera, silhouettes, margin: options.margin ?? 3, ...(options.layers ? { layers: options.layers } : {}), ...(options.evidence ? { evidence: options.evidence } : {}), ...(options.clear ? { clear: options.clear } : {}) }
   const { pool } = options, all: [number, number] = [0, source.count]
   const shared = pool && shareDeep(sampling), ranges = pool && splitRange(0, source.count, pool.size)
   const pass = async (reference?: PlateReference) => {

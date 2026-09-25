@@ -421,13 +421,13 @@ export async function refineSilhouettes(source: PixelFrameSource, camera: Camera
  * rim. With `pool`, the camera plate is sampled on its threads (`buildLayerPlate`). Returns copies of the layers.
  */
 export async function buildScenePlates(source: PixelFrameSource, camera: CameraPath, silhouettes: SceneSilhouettes, layers: RigidLayer[],
-  options: { evidence?: Pick<MeasuredEvidence, 'others' | 'othersBackward'>; drift?: number; backdropDrift?: number; backdropMedian?: boolean; margin?: number; floor?: number; mattes?: boolean; band?: number; peel?: number; progress?: StageProgress; pool?: FramePool } = {}): Promise<{ plate: LayerPlate; layers: RigidLayer[] }> {
+  options: { evidence?: Pick<MeasuredEvidence, 'others' | 'othersBackward'>; drift?: number; backdropDrift?: number; backdropMedian?: boolean; margin?: number; floor?: number; mattes?: boolean; band?: number; peel?: number; clear?: Uint8Array[]; progress?: StageProgress; pool?: FramePool } = {}): Promise<{ plate: LayerPlate; layers: RigidLayer[] }> {
   const size = source.width * source.height, drawn = (frame: number) => unpackMask(silhouettes.frames[frame].packed, size), { evidence, drift, margin, floor, progress } = options
   const band = options.band === undefined ? {} : { band: options.band }
   const plate = layers.some(layer => layer.backdrop) ? finishPlate(plateStatistics(worldAtlas(camera)))
     : await buildLayerPlate(source, camera, silhouettes, {
       layers, progress, ...(evidence ? { evidence } : {}), ...(drift === undefined ? {} : { drift }), ...(options.pool ? { pool: options.pool } : {}),
-      ...(margin === undefined ? {} : { margin }), ...(floor === undefined ? {} : { floor }),
+      ...(margin === undefined ? {} : { margin }), ...(floor === undefined ? {} : { floor }), ...(options.clear ? { clear: options.clear } : {}),
     })
   const out = layers.map(layer => ({ ...layer }))
   for (const [k, layer] of out.entries()) {

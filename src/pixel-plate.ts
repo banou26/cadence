@@ -27,7 +27,7 @@ export function plateStatistics(atlas: WorldAtlas): PlateStatistics {
 }
 
 /** Frame samples on the atlas grid of its window, plus a per-pixel usable flag. */
-function frameSamples(camera: CameraPath, atlas: WorldAtlas, frame: number, pixels: PixelFrame, exclude: Uint8Array | undefined, margin: number) {
+function frameSamples(camera: CameraPath, atlas: WorldAtlas, frame: number, pixels: PixelFrame, exclude: Uint8Array | undefined, margin: number, clear?: Uint8Array) {
   const { width, height } = pixels, position = camera.positions[frame], offset = frameOffset(camera, atlas, frame)
   const fx = position.dx - Math.round(position.dx), fy = position.dy - Math.round(position.dy)
   using source = matFromArray(height, width, CV_32FC3, pixels.data), transform = matFromArray(2, 3, CV_64FC1, [1, 0, fx, 0, 1, fy]), warped = new Mat()
@@ -39,7 +39,10 @@ function frameSamples(camera: CameraPath, atlas: WorldAtlas, frame: number, pixe
     dilate(mask, out, kernel)
     grown = out.data.slice()
   }
-  for (let y = 3; y < height - 3; y++) for (let x = 3; x < width - 3; x++) usable[y * width + x] = Number(!grown || !grown[y * width + x])
+  for (let y = 3; y < height - 3; y++) for (let x = 3; x < width - 3; x++) {
+    const p = y * width + x
+    usable[p] = Number(!grown || !grown[p] || (!!clear?.[p] && !exclude?.[p]))
+  }
   return { offset, data: warped.data32F.slice(), usable }
 }
 
@@ -52,11 +55,14 @@ export type PlateReference = { mean: Float32Array; tolerance: Float32Array } | {
 
 const BLUE = .0722, GREEN = .7152, RED = .2126
 
-/** Add one frame outside `exclude` (grown by `margin` pixels). With `reference`, only samples near it count. */
+/**
+ * Add one frame outside `exclude` (grown by `margin` pixels, except where `clear` holds pixels known to show the
+ * scenery). With `reference`, only samples near it count.
+ */
 export function addPlateSamples(statistics: PlateStatistics, camera: CameraPath, frame: number, pixels: PixelFrame,
-  exclude?: Uint8Array, margin = 3, reference?: PlateReference): void {
+  exclude?: Uint8Array, margin = 3, reference?: PlateReference, clear?: Uint8Array): void {
   const { atlas, sum, square, count } = statistics, { width, height } = pixels
-  const { offset, data, usable } = frameSamples(camera, atlas, frame, pixels, exclude, margin)
+  const { offset, data, usable } = frameSamples(camera, atlas, frame, pixels, exclude, margin, clear)
   for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
     const p = y * width + x
     if (!usable[p]) continue

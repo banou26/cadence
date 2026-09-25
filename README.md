@@ -685,6 +685,88 @@ back-projection of every frame's residual onto the atlas moves market-pan's back
 89.17% to 90.02% of pixels within 3 codes (mean 1.605 to 1.568) in three rounds and stops
 there: the averaged plate is already at the source's noise.
 
+### What holds still against the whole plate (`carveStill`, 2026-09-26)
+
+The owner's rule, taken literally: place every layer on the whole plate and compare frames, and a
+pixel that shows what the shot shows at its world point, changing only while another layer passes
+over it, is background. `src/pixel-still.ts` builds a plate of what each world point holds and carves
+the silhouettes against it. The scene driver runs it after growth, then builds the plate, regrows the
+silhouettes where that plate misses a frame beside them (the plate holds one value a point), and
+builds the plate again. `STILL=0` skips it; follow shots skip it, since their camera holds drawings.
+
+- **The held plate** (`heldPlate`). Per world point, the mean of its first stretch of 12 frames
+  within 8 codes of luma and 10 of color, read bilinearly at the exact camera position: a nearest
+  pixel read of a point that never changes is more than 12 codes off in 2.3% of samples 40 frames
+  apart, bilinear in 0.1%. Scenery is seen before what walks over it. A stretch that starts after the
+  point came into view and lasts until it leaves is an arrival, not a plate: the three men who walk
+  in and stop at the end keep their layer. Stretches on luma alone let a drawing and the planks it
+  left, the same luma in other colors, run together.
+- **Consistency.** A frame that shows something else at a point counts against its plate only where
+  no silhouette covers the point, since only another layer passing in front may change it. A pixel
+  is trusted when its 3x3 patch matches the plate at its own point (center within 12 codes of luma
+  and 10 of color, patch mean within 8) and that consistency is .95 or more.
+- **Two floods** from the silhouettes' border, each on its own: through trusted pixels, and through
+  pixels that do not show the plate but hold still 18 frames between two changes the shot sees
+  (scenery the plate never saw, uncovered and covered again), unless the point shows the plate
+  before and after the run (a drawing that stood there over the scenery: the man in white stands
+  still from 41 to 67 over the wagon, longer than the canopy between the heads is ever seen, so no
+  run length tells the two apart).
+- **Islands.** Trusted pieces neither flood reaches go when their median share of frames showing
+  the plate is .9 (the woman's back inside her moving arm). This share counts every frame, since
+  silhouettes also bridge scenery between drawings.
+- **What is left.** A piece under the silhouettes' minimum area goes when most of it shows the plate,
+  and a layer of such pieces goes unless it lasts 12 frames: a moving part the carve cut free stays,
+  a flicker does not.
+
+Each rule is pinned in `tests/pixel-still.test.ts` (two synthetic pans, rendered soft as footage is:
+point-sampled half-pixel frames make a 1 px seam read as a change at every pair), and each test fails
+with its rule removed. `tests/pixel-still-view.ts` draws one frame's carve by the rule that took each
+pixel.
+
+Measured on the scene driver's market-pan dump with `tests/pixel-still-plate.ts`: pixels outside the
+silhouettes the plate misses by more than 12 codes, over every frame, after the carve and after the
+regrowth (133,535 and 2 layers before the carve).
+
+| carve | after it | regrown | layers |
+| --- | ---: | ---: | ---: |
+| first port: 1 px shift, luma stretches, the span flood takes any run | 1,074,068 | 633,734 | |
+| the same, plate trimmed around its medians | 821,367 | 518,825 | |
+| matched at the pixel's own point (median plate) | 606,120 | 407,201 | |
+| plus consistency .8 | 568,731 | 403,282 | |
+| plus the span flood leaves what matches the plate | 404,965 | 303,009 | |
+| plus every piece under 800 px kept | 265,046 | 168,065 | 1,022 |
+| final: consistency .95, the rules above, mean plate | 343,445 | 204,102 | 7 |
+| final, then `releaseHeldScenery` | | 248,151 | 53 |
+
+The shift let a line re-traced one pixel over match, which the plate then shows where the frame has
+it moved: the woman's lines, re-traced at every redraw from 80 to 109. The span flood taking runs whose
+value is the plate carved the hooded figure's pose, held from the frame it came into view, around
+the consistency test. Keeping every small piece made 1,022 layers, 871 of them under 3 frames long.
+The median plate stopped mattering once the regrowth ran (199k mean, 195k median), so it went. The
+release cut the carved layers into 53 and misses more, so after the still carve it runs only with
+`RELEASE=1`.
+
+End to end, run 034 (the release) against run 043 (the still carve):
+
+| | 034 | 043 |
+| --- | ---: | ---: |
+| cels (layers) | 48 (2) | 54 (7) |
+| scenery in the cels (`tests/pixel-cel-scenery.ts`, every layer) | 1,053,531 (30.7%) | 300,343 (11.4%) |
+| strict scenery | 771,590 | 151,959 |
+| character pixels | 2,381,423 | 2,333,710 |
+| cel interior within 3 codes (`tests/pixel-recompose.ts`) | 86.1% | 88.9% |
+| cel edge within 3 codes, mean | 82.5%, 2.31 | 80.4%, 2.17 |
+| scene within 6 codes, pixels over 6 | 99.0%, 2,248,326 | 98.9%, 2,468,931 |
+| unknown | 583,804 | 663,717 |
+
+The group's cel for frames 50 to 52 held the woman, the girl, the wagon's canopy between the heads
+and its bed behind the staff; it now holds the three walking men (`tests/cel-sheet.ts` puts two
+runs' cels side by side). What stays wrong: the woman and the girl hold still for most of the shot,
+so they are on the plate, and the man in white's cel has holes where the girl stands in front of
+him. Scenery uncovered for good (a drawing that stood from the first frame, then left) is an
+arrival to its pixels and stays with the layer. Five of the seven layers are specks of 5 by 5 to 32
+by 59 pixels that last 12 frames or more. The run took 6 minutes.
+
 ### Controls (`tests/pixel-layers.test.ts`, each proven by removing its fix)
 
 - Synthetic pan at 3.3 px/frame, a character redrawn on threes and walking 5 px per
@@ -748,8 +830,8 @@ their pixel's median and neither boils, so leaving ink stays unresolved by defau
 
 ### Current market-pan result
 
-Two layers, every drawing on the animator's threes (unchanged by the scenery test, the
-hold check, plate drift and growth). The walking group: 34 drawings, 5 to 13 while it
+Before the still carve (run 034; see above for run 043): two layers, every drawing on the
+animator's threes (unchanged by the scenery test, the hold check, plate drift and growth). The walking group: 34 drawings, 5 to 13 while it
 enters from the frame edge, then every three frames through 107 to 109, then a final hold
 to 116. The hooded figure on the wagon: 14 drawings, a hold over 48 to 79, then threes. No
 splinter layers remain. The plate is observed over 97.0% of the atlas; it stays unknown

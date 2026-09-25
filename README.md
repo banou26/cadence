@@ -154,6 +154,34 @@ the highest number (`tests/run-folder.ts`). Runs 001 to 025 are the older
 - `pixel-market-browser-*`: the same stages in Chrome through the editor
   (`scripts/pixel-layers-smoke.mjs` in the editor).
 
+### Run time (2026-09-26)
+
+market-pan's scene run (117 frames at 1080p, every export included) took about 39 minutes on
+one of 16 cores. It now takes **4 minutes 11 seconds**, with the same exports and the same
+scores (cel edges 83.0% within 3 codes, the scene 99.0% within 6; runs 030, 031, 032).
+`THREADS=<n>` sets the worker threads (all cores but two, at most 12), `THREADS=0` runs on one;
+`FRAME_CACHE=<n>` caps the decoded frames kept (all by default, 2.9 GB for market-pan).
+
+A CPU profile of a 30-frame cut (`work/shots/market-pan-30`, hard links: frame discovery skips
+symlinks) found the time in four places, each fixed with a test that fails on the old code or
+pins the new result to it:
+
+| change | the cut | why |
+| --- | --- | --- |
+| start | 490 s | |
+| a plate renders from the frame's window; decoded frames and the final scene stay cached | 345 s | `renderPlate` copied the whole atlas into WASM on every call (44% of the run), and the driver kept 3 decoded frames, so every pass decoded the PNGs again (12%) |
+| the drift's weights hoisted out of a per-pixel closure | 199 s | `addDrift` took 1.3 s a frame, 16 ms hoisted, bit for bit the same (`tests/pixel-render.test.ts`) |
+| silhouettes closed by a disc from two exact distance transforms | 168 s | a 97 x 97 ellipse visits 7,400 cells a pixel; OpenCV's ellipse rounds each row on its own and is no disc, so the closing moves by a pixel along some edges (`tests/pixel-morphology.test.ts` matches a brute force disc) |
+| worker threads for evidence, silhouettes, carve and growth | 120 s | per pair or frame, the frames in shared memory (`src/pixel-pool.ts`) |
+| and for the camera plate's sampling | 98 s | partial sums per range of frames, merged in order: the plate matches to float rounding |
+| and for the cels and both videos | 58 s | `tests/scene-tasks.ts`, run by the driver itself with `THREADS=0` |
+
+Every threaded stage gives the sequential result: bit for bit for the evidence, silhouettes, carve,
+growth and exports, to float rounding for the plate (`tests/pixel-pool.test.ts`), and the cut's
+exports scored the same either way. Still on one thread: the camera path (23 s on market-pan),
+layer linking (12 s), and the planes' own plates and second pass, which street-busy spends most
+of its time in.
+
 ### What was measured first
 
 - The market-pan camera is a pure translation, eased from 25 px/frame to rest, and

@@ -767,6 +767,43 @@ him. Scenery uncovered for good (a drawing that stood from the first frame, then
 arrival to its pixels and stays with the layer. Five of the seven layers are specks of 5 by 5 to 32
 by 59 pixels that last 12 frames or more. The run took 6 minutes.
 
+**What a stopped layer's silhouettes lost** (`continueLayers`, run by `carveStill`). The ink evidence carries
+nothing inside a flat drawing that stops, so from frame 98 the silhouettes lose the stopped red coat's lower
+coat, 3,905 px open at the bottom; the plate then learned the coat there (3,337 plate points, 99.9% of their
+samples from frames 98 to 116), which the owner saw as a brown blob behind the men at frame 70. A pixel
+outside the input silhouettes stays in its layer when the frame before it was inside the carved silhouettes,
+it continues the same held stretch (8 codes of luma, 10 of color), the carved silhouettes covered that stretch
+12 frames, and it does not show the held plate; pieces under the minimum area go, and a closing by 4 px adds
+the rim the last redraw left. Measured by a subagent on the dump, then end to end (run 044 against 043): the
+blob falls to 78 plate points, 3,639 of the hole's 3,905 px are back in the coat's layer at frame 100, and the
+final cel holds the whole coat; misses and layers unchanged (7 layers, review residual over 12 codes 201,802
+against 201,998), unknown 470k against 498k. What did not work: the plate refusing samples from arrival
+stretches (unknown doubled, 40,878 plate points lost, the coat not regrown since growth never enters an unknown
+plate), and every arrival pixel put back in the silhouettes (2,666 layers: a walker uncovering the wagon for
+good and a drawing that arrived and stopped look alike at one point). Covered by the carved silhouettes, not
+the input ones, and run after the held plate's consistency: before it, the coat's own plate turns consistent
+and the carve could take the walking coat. `tests/pixel-still.test.ts` pins it (a flat layer that stops),
+failing with it off, with a covering run of 1 frame (111,642 px added elsewhere) and of 18 (763 of 1,440 kept).
+
+**The plate samples what the carve gave up** (`buildLayerPlate`'s `clear`). The plate never samples within
+3 px of a silhouette, to keep characters' antialiased edges out; the wagon wheel between the man in white,
+the staff and the red coat is narrow, and 717 of its 761 points the carve took in some frame were only ever
+within that margin, so the plate did not know them. The pixels `carveStill` took are verified background,
+so the plates after it sample them beside the silhouettes too (never inside them). The wheel at frame 70,
+as the owner's screenshot shows it (`tests/pixel-plate-region.ts` over a 3,696 px mask of it; plate known,
+plate within 12 codes of the frame, still in a cel):
+
+| run | known | right | in a cel |
+| --- | ---: | ---: | ---: |
+| 034, the release | 75.5% | 59.9% | 95.8% |
+| 044, still carve and continuation | 56.5% | 33.8% | 50.7% |
+| 045, plus `clear` | 79.6% | 52.9% | 52.4% |
+
+In 045, 651 of the 987 wrong plate values at the wheel are the man in white's white robe: he stands on the
+wheel from frame 20 to 43, so his robe is the first stretch held there, the plate, and the carve takes it while
+he stands; the wheel shows from 44 on, inside the silhouettes every frame, so the consistency test cannot
+object. Review residual over 12 codes 198,411 (201,802 in 044), unknown 243,929 (470,082).
+
 ### Controls (`tests/pixel-layers.test.ts`, each proven by removing its fix)
 
 - Synthetic pan at 3.3 px/frame, a character redrawn on threes and walking 5 px per

@@ -1,18 +1,17 @@
 import { writeFile } from 'node:fs/promises'
 import { initOpenCV } from '@banou/opencv-wasm'
-import { assembleCel, composeCels, solveCel, type HeldCel } from '../src/pixel-cels.ts'
+import type { HeldCel } from '../src/pixel-cels.ts'
 import { discoverFrames, encodeVideo, readFrame, writeRgba } from '../src/io.ts'
-import { drawingInk, ARRIVE, LEAVE } from '../src/pixel-drawings.ts'
 import { pixelFrame, pixelLuma, type PixelFrame } from '../src/pixel-frame.ts'
 import { annotateScenery, measureCameraPath, measureDrawingEvidence, sceneSilhouettes, unpackMask, type PixelFrameSource } from '../src/pixel-layers.ts'
-import { frameLayerLabels, layerFrames } from '../src/pixel-frames.ts'
+import { layerFrames } from '../src/pixel-frames.ts'
 import { buildScenePlates, growSilhouettes, refineRigidScene, refineSilhouettes, releaseHeldScenery } from '../src/pixel-refine.ts'
-import { measureScenePlanes, orderPlanes, promoteBackdrop, renderCover, renderScene, rigidPaths, type RigidLayer } from '../src/pixel-rigid.ts'
-import { matteLayer } from '../src/pixel-matte.ts'
+import { measureScenePlanes, orderPlanes, promoteBackdrop, rigidPaths, type RigidLayer } from '../src/pixel-rigid.ts'
 import { writePreview } from '../src/io.ts'
 import { dumpScene } from './evidence-dump.ts'
 import { nextRunFolder } from './run-folder.ts'
-import { createPool, parallelCarve, parallelEvidence, parallelGrow, parallelSilhouettes } from '../src/pixel-pool.ts'
+import { createPool, parallelCarve, parallelEvidence, parallelGrow, parallelSilhouettes, shareDeep, splitRange } from '../src/pixel-pool.ts'
+import { cutCel, rebuildFrame, reviewFrame, type RebuildFrame, type ReviewFrame, type SceneExport } from './scene-tasks.ts'
 
 await initOpenCV()
 // Usage: node --import tsx tests/pixel-layers-scene.ts <shot> ['<silhouette options json>']
@@ -53,7 +52,7 @@ let source: PixelFrameSource = {
 }
 // Worker threads for the per-frame stages (src/pixel-pool.ts), the frames decoded once into shared memory;
 // THREADS=<n> sets how many, THREADS=0 runs everything here.
-const pool = process.env.THREADS === '0' ? undefined : await createPool(process.env.THREADS ? Number(process.env.THREADS) : undefined)
+const pool = process.env.THREADS === '0' ? undefined : await createPool(process.env.THREADS ? Number(process.env.THREADS) : undefined, [new URL('./scene-tasks.ts', import.meta.url).href])
 if (pool) {
   const decoded: PixelFrame[] = []
   for (let index = 0; index < source.count; index++) decoded.push(await source.frame(index))
@@ -83,7 +82,7 @@ if (process.env.PROMOTE !== '0') {
   rigid = promoted.layers
 }
 const draft = await (async () => {
-  const built = await buildScenePlates(source, camera, raw, rigid, { evidence, mattes: false, progress: log('plate') })
+  const built = await buildScenePlates(source, camera, raw, rigid, { evidence, mattes: false, progress: log('plate'), ...(pool ? { pool } : {}) })
   rigid = built.layers
   return built.plate
 })()
@@ -95,7 +94,7 @@ if (rigid.length) {
 }
 // The camera plate, then every plane's plate and rim matte back to front.
 const scenePlates = async (label: string) => {
-  const built = await buildScenePlates(source, camera, silhouettes, rigid, { evidence, progress: log(label),
+  const built = await buildScenePlates(source, camera, silhouettes, rigid, { evidence, progress: log(label), ...(pool ? { pool } : {}),
     ...(process.env.RIM_BAND ? { band: Number(process.env.RIM_BAND) } : {}), ...(process.env.PEEL ? { peel: Number(process.env.PEEL) } : {}) })
   rigid = built.layers
   return built.plate
@@ -120,35 +119,27 @@ if (process.env.RELEASE !== '0') {
   plate = await scenePlates('plate after release')
 }
 const refined = silhouettes
-// The final scene, rendered once per frame: the cels' assembly and solve and both videos all read it.
-const scenes = new Map<number, ReturnType<typeof renderScene>>()
-const scene = (frame: number) => {
-  let rendered = scenes.get(frame)
-  if (!rendered) {
-    rendered = renderScene(plate, camera, rigid, frame)
-    scenes.set(frame, rendered)
-    if (scenes.size > frameCache) scenes.delete(scenes.keys().next().value!)
-  }
-  return rendered
-}
 timing.refine = clock() - started
 
 started = clock()
 const layers = layerFrames(evidence, silhouettes)
 timing.layers = clock() - started
-const half = { width: width / 2, height: height / 2 }
-const cuts = new Map<string, HeldCel>(), rebuilt: { frame: number; layered: number; within6: number; within12: number; outside6: number }[] = []
+// The export's inputs in one object: the driver renders and solves from it (tests/scene-tasks.ts), or its
+// pool's workers do, a range of cels or frames each.
+const exportInput: SceneExport = { camera, evidence, silhouettes, layers, plate, rigid, silhouetteOptions, carved: refined.carved, grown: grown.grown, released, solve: process.env.CEL_SOLVE !== '0' }
+const sharedExport = pool ? shareDeep(exportInput) : exportInput
+const inRanges = async <T>(task: string, input: unknown, count: number, one: (index: number) => Promise<T>): Promise<T[]> => {
+  if (pool) return (await pool.map<T[]>(task, input, splitRange(0, count, pool.size * 2))).flat()
+  const out: T[] = []
+  for (let index = 0; index < count; index++) out.push(await one(index))
+  return out
+}
 // Each held drawing matted over its hold, then its color solved against every frame of the hold at the
 // camera's sub-pixel phases (CEL_SOLVE=0 keeps the matte), other layers' pixels kept out of the fit.
-const cutOf = async (layer: number, index: number): Promise<HeldCel> => {
-  const key = `${layer}:${index}`
-  if (!cuts.has(key)) {
-    const assembled = await assembleCel(source, camera, evidence.atlas, silhouettes, layers, layer, index, scene)
-    const others = (frame: number) => Uint8Array.from(frameLayerLabels(silhouettes, layers, frame), l => Number(l !== 0 && l !== layer + 1))
-    cuts.set(key, process.env.CEL_SOLVE === '0' ? assembled : await solveCel(source, camera, evidence.atlas, assembled, scene, { exclude: others }))
-  }
-  return cuts.get(key)!
-}
+const keys = layers.layers.flatMap(layer => layer.drawings.map((_, i) => [layer.id, i] as [number, number]))
+const solved = await inRanges('cels', { input: sharedExport, keys }, keys.length, k => cutCel(source, exportInput, keys[k][0], keys[k][1]))
+const cuts: Record<string, HeldCel> = Object.fromEntries(keys.map(([layer, i], k) => [`${layer}:${i}`, solved[k]]))
+const cutOf = (layer: number, index: number) => cuts[`${layer}:${index}`]
 // One sheet per layer: every held drawing, assembled over its hold, over a checkerboard.
 for (const layer of layers.layers) {
   const cell = { width: 200, height: 260 }, columns = Math.min(8, layer.drawings.length), rows = Math.ceil(layer.drawings.length / columns)
@@ -166,53 +157,9 @@ for (const layer of layers.layers) {
   }
   await writePreview(`${out}/pixel-drawings-${shot}-layer-${layer.id}.png`, sheetWidth, rows * cell.height, sheet)
 }
-const frames: Record<string, number | null>[] = []
-const video: Uint8Array[] = []
-const put = (canvas: Uint8Array, px: number, py: number, x: number, y: number, bgr: [number, number, number]) => {
-  const p = ((py + y) * width + px + x) * 3
-  canvas[p] = bgr[0]; canvas[p + 1] = bgr[1]; canvas[p + 2] = bgr[2]
-}
-const checker = (x: number, y: number) => ((x >> 4) + (y >> 4)) % 2 ? 90 : 60
-for (let frame = 0; frame < source.count; frame++) {
-  const pixels = await source.frame(frame), mask = unpackMask(silhouettes.frames[frame].packed, size)
-  const luma = Uint8Array.from(pixelLuma(pixels), v => Math.max(0, Math.min(255, Math.round(v))))
-  const ink = drawingInk(evidence, frame, 'either', 0, undefined, 1, silhouetteOptions.sceneryLeaves ?? 'never', silhouetteOptions.leaveHorizon ?? 0, { luma, tolerance: silhouetteOptions.holdTolerance ?? 12 })
-  const rendered = scene(frame), cut = matteLayer(pixels, mask, rendered)
-  const cover = new Uint8Array(size)
-  for (const layer of rigid.filter(l => !l.backdrop)) { const own = renderCover(layer, frame); for (let p = 0; p < size; p++) cover[p] |= own[p] }
-  const residual = new Float32Array(size)
-  let outside = 0, over12 = 0, over20 = 0, unknown = 0
-  const values: number[] = []
-  for (let p = 0; p < size; p++) {
-    const q = p * 3
-    residual[p] = rendered.known[p] ? Math.max(Math.abs(pixels.data[q] - rendered.data[q]), Math.abs(pixels.data[q + 1] - rendered.data[q + 1]), Math.abs(pixels.data[q + 2] - rendered.data[q + 2])) : NaN
-    if (mask[p]) continue
-    const x = p % width, y = (p - x) / width
-    if (x < 8 || y < 8 || x >= width - 8 || y >= height - 8) continue
-    outside++
-    if (!rendered.known[p]) { unknown++; continue }
-    if (p % 7 === 0) values.push(residual[p])
-    over12 += Number(residual[p] > 12); over20 += Number(residual[p] > 20)
-  }
-  values.sort((a, b) => a - b)
-  frames.push({ frame, carved: refined.carved[frame], grown: grown.grown[frame], released: released[frame] ?? 0, unmixed: cut.unmixed, silhouette: silhouettes.frames[frame].area, components: silhouettes.frames[frame].components.length, outside, unknown, medianResidual: values.length ? values[values.length >> 1] : null, over12, over20 })
-  const canvas = new Uint8Array(size * 3)
-  for (let y = 0; y < half.height; y++) for (let x = 0; x < half.width; x++) {
-    const sx = x * 2, sy = y * 2, p = sy * width + sx, q = p * 3
-    const v: [number, number, number] = [pixels.data[q], pixels.data[q + 1], pixels.data[q + 2]]
-    put(canvas, 0, 0, x, y, v)
-    const edge = mask[p] && (!mask[p - 2] || !mask[p + 2] || !mask[p - width * 2] || !mask[p + width * 2])
-    const inkColor: [number, number, number] | undefined = ink[p] & ARRIVE && ink[p] & LEAVE ? [255, 255, 255] : ink[p] & ARRIVE ? [80, 255, 80] : ink[p] & LEAVE ? [255, 80, 255] : undefined
-    put(canvas, half.width, 0, x, y, edge ? [0, 220, 255] : inkColor ?? [v[0] * .4, v[1] * .4, v[2] * .4])
-    const a = cut.alpha[p], c = checker(x, y)
-    put(canvas, 0, half.height, x, y, [a * cut.color[q] + (1 - a) * c, a * cut.color[q + 1] + (1 - a) * c, a * cut.color[q + 2] + (1 - a) * c])
-    const r = residual[p], rim = cover[p] && (!cover[p - 2] || !cover[p + 2] || !cover[p - width * 2] || !cover[p + width * 2])
-    put(canvas, half.width, half.height, x, y, rim ? [120, 230, 60] : !rendered.known[p] ? [checker(x, y) + 40, 40, checker(x, y) + 40]
-      : mask[p] ? [rendered.data[q] * .5, rendered.data[q + 1] * .5, rendered.data[q + 2] * .5]
-        : r > 20 ? [40, 40, 255] : r > 12 ? [40, 160, 255] : [rendered.data[q], rendered.data[q + 1], rendered.data[q + 2]])
-  }
-  video.push(canvas)
-}
+const reviewed = await inRanges<ReviewFrame>('review', sharedExport, source.count, frame => reviewFrame(source, exportInput, frame))
+const frames = reviewed.map(r => r.stats), video = reviewed.map(r => r.canvas)
+reviewed.length = 0
 const plateRgba = new Uint16Array(plate.count.length * 4)
 for (let a = 0; a < plate.count.length; a++) {
   for (let c = 0; c < 3; c++) plateRgba[a * 4 + c] = Math.round(Math.min(255, Math.max(0, original(plate.data[a * 3 + c]))) * 257)
@@ -236,31 +183,11 @@ for (const [k, layer] of rigid.entries()) {
 await encodeVideo(`${out}/pixel-layers-${shot}.mp4`, video, width, height, { numerator: 24000, denominator: 1001 }, video.length)
 video.length = 0
 
-// Every frame rebuilt from the layers alone: the scene, then each shown drawing, one image per hold,
-// carried by the camera. Inside the drawings the residual is how well one held drawing explains every
-// frame of its hold.
-for (let frame = 0; frame < source.count; frame++) {
-  const pixels = await source.frame(frame), background = scene(frame), shown: HeldCel[] = []
-  for (const [layer, index] of layers.frames[frame]) shown.push(await cutOf(layer, index))
-  const composed = composeCels(background, camera, evidence.atlas, shown, frame), out2 = composed.data, layered = composed.layered
-  let inside = 0, within6 = 0, within12 = 0, outside = 0, outside6 = 0
-  const canvas = new Uint8Array(size * 3)
-  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
-    const p = y * width + x, q = p * 3, r = Math.max(Math.abs(pixels.data[q] - out2[q]), Math.abs(pixels.data[q + 1] - out2[q + 1]), Math.abs(pixels.data[q + 2] - out2[q + 2]))
-    const known = layered[p] || background.known[p]
-    if (x >= 8 && y >= 8 && x < width - 8 && y < height - 8 && known) {
-      if (layered[p]) { inside++; within6 += Number(r <= 6); within12 += Number(r <= 12) } else { outside++; outside6 += Number(r <= 6) }
-    }
-    if (x % 2 || y % 2) continue
-    const hx = x / 2, hy = y / 2
-    put(canvas, 0, 0, hx, hy, [pixels.data[q], pixels.data[q + 1], pixels.data[q + 2]])
-    put(canvas, half.width, 0, hx, hy, known ? [out2[q], out2[q + 1], out2[q + 2]] : [checker(hx, hy) + 40, 40, checker(hx, hy) + 40])
-    const shade = pixels.data[q + 1] * .35
-    put(canvas, 0, half.height, hx, hy, !known ? [checker(hx, hy) + 40, 40, checker(hx, hy) + 40] : r > 12 ? [40, 40, 255] : r > 6 ? [40, 160, 255] : layered[p] ? [shade, shade + 60, shade] : [shade, shade, shade])
-  }
-  rebuilt.push({ frame, layered: inside, within6: inside ? within6 / inside : 1, within12: inside ? within12 / inside : 1, outside6: outside ? outside6 / outside : 1 })
-  video.push(canvas)
-}
+// Every frame rebuilt from the layers alone (tests/scene-tasks.ts `rebuildFrame`).
+const rebuiltFrames = await inRanges<RebuildFrame>('rebuild', { input: sharedExport, cels: pool ? shareDeep(cuts) : cuts }, source.count, frame => rebuildFrame(source, exportInput, cuts, frame))
+const rebuilt = rebuiltFrames.map(r => r.stats)
+for (const r of rebuiltFrames) video.push(r.canvas)
+rebuiltFrames.length = 0
 await encodeVideo(`${out}/pixel-rebuild-${shot}.mp4`, video, width, height, { numerator: 24000, denominator: 1001 }, video.length)
 // Every held drawing as straight-alpha 16-bit RGBA with where it sits on the world atlas and when it shows:
 // with the plate, the sliding layers and the camera path this recomposes the shot.

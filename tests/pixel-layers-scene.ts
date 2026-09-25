@@ -11,6 +11,7 @@ import { writePreview } from '../src/io.ts'
 import { dumpScene } from './evidence-dump.ts'
 import { nextRunFolder } from './run-folder.ts'
 import { createPool, shareDeep, splitRange } from '../src/pixel-pool.ts'
+import { carveStill } from '../src/pixel-still.ts'
 import { cutCel, rebuildFrame, reviewFrame, type RebuildFrame, type ReviewFrame, type SceneExport } from './scene-tasks.ts'
 
 await initOpenCV()
@@ -105,16 +106,31 @@ let plate = await scenePlates('plate again')
 const grown = await growSilhouettes(source, camera, silhouettes, plate, { layers: rigid, progress: log('grow'), ...threads })
 silhouettes = { ...grown, carved: silhouettes.carved }
 plate = await scenePlates('plate after growth')
-// DUMP=<directory> keeps the evidence, the silhouettes the release starts from and the planes for the probes,
+// DUMP=<directory> keeps the evidence, the silhouettes the still carve and the release start from and the planes for the probes,
 // with the camera in camera.json.
 if (process.env.DUMP) {
   await dumpScene(process.env.DUMP, evidence, silhouettes, rigid, { frames: source.count })
   await writeFile(`${process.env.DUMP}/camera.json`, JSON.stringify(camera))
 }
+// What holds still across the scene is background, at any depth (src/pixel-still.ts); STILL=0 keeps it. Not in
+// a follow shot, whose camera holds the drawings rather than the scenery.
+let stilled: number[] = []
+const still = process.env.STILL !== '0' && !rigid.some(layer => layer.backdrop)
+if (still) {
+  const carved = await carveStill(source, camera, evidence, silhouettes, { ...threads, progress: log('still') })
+  silhouettes = { ...carved, carved: silhouettes.carved }; stilled = carved.stilled
+  plate = await scenePlates('plate after the still carve')
+  // The plate holds one value a point: where a frame shows another beside the silhouettes, that is a layer.
+  const regrown = await growSilhouettes(source, camera, silhouettes, plate, { layers: rigid, progress: log('grow after the still carve'), ...threads })
+  silhouettes = { ...regrown, carved: silhouettes.carved }
+  plate = await scenePlates('plate after the regrowth')
+  grown.grown.forEach((n, t) => { grown.grown[t] = n + regrown.grown[t] })
+}
 // Scenery a layer holds between its drawings (the wagon between market-pan's walkers) is released so the
-// plate learns it; RELEASE=0 keeps it.
+// plate learns it; RELEASE=0 keeps it. After the still carve it only cuts pieces off (market-pan: 7 layers to
+// 53, more of the frames missed by the plate), so RELEASE=1 asks for it there.
 let released: number[] = []
-if (process.env.RELEASE !== '0') {
+if (still ? process.env.RELEASE === '1' : process.env.RELEASE !== '0') {
   const held = await releaseHeldScenery(source, evidence, silhouettes, layerFrames(evidence, silhouettes), { progress: log('release') })
   silhouettes = { ...held, carved: silhouettes.carved }; released = held.released
   plate = await scenePlates('plate after release')
@@ -127,7 +143,7 @@ const layers = layerFrames(evidence, silhouettes)
 timing.layers = clock() - started
 // The export's inputs in one object: the driver renders and solves from it (tests/scene-tasks.ts), or its
 // pool's workers do, a range of cels or frames each.
-const exportInput: SceneExport = { camera, evidence, silhouettes, layers, plate, rigid, silhouetteOptions, carved: refined.carved, grown: grown.grown, released, solve: process.env.CEL_SOLVE !== '0',
+const exportInput: SceneExport = { camera, evidence, silhouettes, layers, plate, rigid, silhouetteOptions, carved: refined.carved, grown: grown.grown, released, stilled, solve: process.env.CEL_SOLVE !== '0',
   ...(process.env.CEL_ITERATIONS ? { iterations: Number(process.env.CEL_ITERATIONS) } : {}) }
 const sharedExport = pool ? shareDeep(exportInput) : exportInput
 const inRanges = async <T>(task: string, input: unknown, count: number, one: (index: number) => Promise<T>): Promise<T[]> => {

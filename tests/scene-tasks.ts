@@ -14,7 +14,7 @@ import type { PoolTask } from '../src/pixel-share.ts'
 /** Everything the export reads, in one object a pool can share. */
 export type SceneExport = {
   camera: CameraPath; evidence: MeasuredEvidence; silhouettes: SceneSilhouettes; layers: LayerFrames; plate: LayerPlate; rigid: RigidLayer[]
-  silhouetteOptions: SilhouetteOptions; carved: number[]; grown: number[]; released: number[]; solve: boolean; iterations?: number
+  silhouetteOptions: SilhouetteOptions; carved: number[]; grown: number[]; released: number[]; stilled?: number[]; solve: boolean; iterations?: number
 }
 
 let renders: { of?: SceneExport; frames: Map<number, ReturnType<typeof renderScene>> } = { frames: new Map() }
@@ -73,7 +73,7 @@ export async function reviewFrame(source: PixelFrameSource, input: SceneExport, 
     over12 += Number(residual[p] > 12); over20 += Number(residual[p] > 20)
   }
   values.sort((a, b) => a - b)
-  const stats = { frame, carved: input.carved[frame], grown: input.grown[frame], released: input.released[frame] ?? 0, unmixed: cut.unmixed, silhouette: silhouettes.frames[frame].area,
+  const stats = { frame, carved: input.carved[frame], grown: input.grown[frame], released: input.released[frame] ?? 0, stilled: input.stilled?.[frame] ?? 0, unmixed: cut.unmixed, silhouette: silhouettes.frames[frame].area,
     components: silhouettes.frames[frame].components.length, outside, unknown, medianResidual: values.length ? values[values.length >> 1] : null, over12, over20 }
   const canvas = new Uint8Array(size * 3), put = painter(canvas, width)
   for (let y = 0; y < half.height; y++) for (let x = 0; x < half.width; x++) {

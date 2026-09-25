@@ -27,9 +27,6 @@ export const AFTER_SCENERY = 32
 /** The value before the change is the pixel's scenery. */
 export const BEFORE_SCENERY = 64
 
-/** Held ink (in `drawingInk`'s result) from a quiet change: the pixel re-rendered with nearly its old value. */
-export const QUIET = 4
-
 /** Sorted world-atlas indices of one pair's changes, grown to absorb integer placement. */
 export type PairEvidence = { indices: Uint32Array; flags: Uint8Array; before?: Uint8Array; after?: Uint8Array }
 
@@ -144,13 +141,6 @@ export type SilhouetteOptions = {
    * just before it is not the value of the frames long before.
    */
   holdTolerance?: number
-  /**
-   * A change of at most this many luma codes at the pixel's last or next change makes it the drawing's (0
-   * disables): a redraw re-renders a drawing's flat shading a few codes off, which is no ink, yet only
-   * something being redrawn changes at all. A drawing that stands over half the shot is its pixels' median,
-   * so its interior is otherwise lost to the scenery test.
-   */
-  quietChanges?: number
 }
 
 /**
@@ -183,14 +173,14 @@ export type BracketConsistency = { radius: number; fraction: number }
  * same redraws, while scenery revealed or about to be covered next to it has a bracket of its own.
  */
 export function drawingInk(evidence: DrawingEvidence, frame: number, rule: 'either' | 'both' = 'either', recurrence = 0, consistency?: BracketConsistency, spread = 1, sceneryLeaves: 'never' | 'recurring' | 'known' | 'always' = 'recurring', leaveHorizon = 0,
-  hold?: { luma: Uint8Array; tolerance: number }, quietChanges = 0): Uint8Array {
+  hold?: { luma: Uint8Array; tolerance: number }): Uint8Array {
   const range = hold && lumaRange(hold.luma, evidence.camera.width, evidence.camera.height)
   const { camera, atlas, pairs } = evidence, { width, height } = camera, size = width * height
   if (!Number.isInteger(frame) || frame < 0 || frame > pairs.length) throw new RangeError('Frame is outside the evidence')
   const offset = frameOffset(camera, atlas, frame)
   const last = new Uint8Array(size), next = new Uint8Array(size)
   const lastPair = new Int16Array(size).fill(-1), nextPair = new Int16Array(size).fill(-1), current = new Int16Array(size).fill(-1)
-  const arrivedValue = new Int16Array(size).fill(-1), leavingValue = new Int16Array(size).fill(-1), lastBefore = new Int16Array(size).fill(-1), nextAfter = new Int16Array(size).fill(-1)
+  const arrivedValue = new Int16Array(size).fill(-1), leavingValue = new Int16Array(size).fill(-1)
   const visit = (pair: number, each: (p: number, i: number) => void) => {
     const { indices } = pairs[pair]
     for (let i = 0; i < indices.length; i++) {
@@ -203,13 +193,11 @@ export function drawingInk(evidence: DrawingEvidence, frame: number, rule: 'eith
     last[p] = f; lastPair[p] = pair
     if (f & VALUED && pairs[pair].after) current[p] = pairs[pair].after![i]
     arrivedValue[p] = f & VALUED && pairs[pair].after ? pairs[pair].after![i] : -1
-    lastBefore[p] = f & VALUED && pairs[pair].before ? pairs[pair].before![i] : -1
   })
   for (let pair = pairs.length - 1; pair >= frame; pair--) visit(pair, (p, i) => {
     const f = pairs[pair].flags[i]
     next[p] = f; nextPair[p] = pair
     leavingValue[p] = f & VALUED && pairs[pair].before ? pairs[pair].before![i] : -1
-    nextAfter[p] = f & VALUED && pairs[pair].after ? pairs[pair].after![i] : -1
   })
   const ink = new Uint8Array(size)
   for (let p = 0; p < size; p++) {
@@ -222,11 +210,6 @@ export function drawingInk(evidence: DrawingEvidence, frame: number, rule: 'eith
     const heldIn = !hold || within(arrivedValue[p]), heldOut = !hold || within(leavingValue[p])
     const arrived = revealed || !heldIn ? 0 : last[p] & ARRIVE, leaves = covered || !heldOut ? 0 : next[p] & LEAVE
     ink[p] = rule === 'both' && last[p] & CHANGE && next[p] & CHANGE ? (arrived && leaves ? arrived | leaves : 0) : arrived | leaves
-    if (quietChanges > 0) {
-      const quietIn = arrivedValue[p] >= 0 && lastBefore[p] >= 0 && Math.abs(arrivedValue[p] - lastBefore[p]) <= quietChanges && heldIn
-      const quietOut = leavingValue[p] >= 0 && nextAfter[p] >= 0 && Math.abs(leavingValue[p] - nextAfter[p]) <= quietChanges && heldOut
-      if (quietIn || quietOut) ink[p] |= QUIET
-    }
   }
   if (consistency && consistency.radius > 0) {
     const code = new Int32Array(size).fill(-1), counts = new Map<number, number>()
@@ -318,7 +301,7 @@ export function drawingSilhouette(evidence: DrawingEvidence, frame: number, opti
     || !Number.isInteger(options.erode ?? 0) || (options.erode ?? 0) < 0 || (options.erode ?? 0) > 8) throw new RangeError('Invalid silhouette options')
   const { width, height } = evidence.camera
   const ink = drawingInk(evidence, frame, options.inkRule, options.recurrence ?? 0, options.consistency ?? { radius: 0, fraction: .3 }, options.spread ?? 1, options.sceneryLeaves ?? 'never', options.leaveHorizon ?? 0,
-    luma && { luma, tolerance: options.holdTolerance ?? 12 }, options.quietChanges ?? 0)
+    luma && { luma, tolerance: options.holdTolerance ?? 12 })
   const binary = new Uint8Array(ink.length)
   for (let p = 0; p < ink.length; p++) binary[p] = ink[p] ? 255 : 0
   const minimumInk = options.minimumInk ?? 0

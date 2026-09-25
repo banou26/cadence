@@ -104,14 +104,14 @@ test('a held drawing solved over its hold recomposes its antialiased edge at eve
     const b = background(u + atlas.x + .5, v + atlas.y + .5), grain = 14 * Math.sin((u + atlas.x) / 2.1) * Math.cos((v + atlas.y) / 1.7)
     for (let c = 0; c < 3; c++) plate.data[(v * atlas.width + u) * 3 + c] = b[c] + grain
   }
-  // The drawing: an ellipse with a 2 px dark outline, alpha its exact coverage of each atlas pixel.
+  // The drawing: an ellipse with a thin 1.2 px dark outline, alpha its exact coverage of each atlas pixel.
   const box = { x: 40, y: 20, width: 70, height: 60 }, cx = box.x + 35.3, cy = box.y + 30.6, rx = 26.4, ry = 22.7
   const truth: HeldCel = { layer: 0, drawing: 0, first: 0, last: count - 1, ...box, alpha: new Float32Array(box.width * box.height), color: new Float32Array(box.width * box.height * 3) }
   for (let j = 0; j < box.height; j++) for (let i = 0; i < box.width; i++) {
     let inside = 0, line = 0
     for (let sy = 0; sy < 8; sy++) for (let sx = 0; sx < 8; sx++) {
       const r = Math.hypot((box.x + i + (sx + .5) / 8 - cx) / rx, (box.y + j + (sy + .5) / 8 - cy) / ry)
-      if (r <= 1) { inside++; if ((1 - r) * Math.min(rx, ry) < 2) line++ }
+      if (r <= 1) { inside++; if ((1 - r) * Math.min(rx, ry) < 1.2) line++ }
     }
     const k = j * box.width + i, a = inside / 64, fill = [200, 150, 90], ink = [25, 22, 30]
     truth.alpha[k] = a
@@ -153,7 +153,9 @@ test('a held drawing solved over its hold recomposes its antialiased edge at eve
   }
   const solved = await solveCel(held, shot, atlas, start, behind), before = edge(start), after = edge(solved)
   const alphaError = (cel: HeldCel) => { let e = 0, n = 0; for (let k = 0; k < truth.alpha.length; k++) if (truth.alpha[k] > 0 && truth.alpha[k] < 1) { e += Math.abs(cel.alpha[k] - truth.alpha[k]); n++ } return e / n }
-  assert.ok(before < .5, `the assembled cel recomposes ${before.toFixed(4)} of edge pixels within 2 codes`)
-  assert.ok(after > .75, `solved over the hold, ${after.toFixed(4)} of edge pixels within 2 codes`)
+  assert.ok(before < .7, `the assembled cel recomposes ${before.toFixed(4)} of edge pixels within 2 codes`)
+  assert.ok(after > .83, `solved over the hold, ${after.toFixed(4)} of edge pixels within 2 codes`)
   assert.ok(alphaError(solved) <= alphaError(start) + .01, `edge alpha error ${alphaError(solved).toFixed(4)}, ${alphaError(start).toFixed(4)} from the matte`)
+  // The matte takes a thin line's edge against the line's own ink, not the fill beside it.
+  assert.ok(alphaError(start) < .09, `edge alpha error of the matte ${alphaError(start).toFixed(4)}`)
 })

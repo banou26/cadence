@@ -2,7 +2,7 @@ import { BORDER_CONSTANT, BORDER_REPLICATE, CV_32FC4, CV_64FC1, INTER_CUBIC, Mat
 import type { CameraPath, WorldAtlas } from './pixel-drawings.ts'
 import { frameLayerLabels, type LayerFrames } from './pixel-frames.ts'
 import type { PixelFrameSource, SceneSilhouettes } from './pixel-layers.ts'
-import { matteLayer } from './pixel-matte.ts'
+import { matteLayer, type MatteOptions } from './pixel-matte.ts'
 
 /**
  * One held drawing as premultiplied color and straight alpha on a box of the world atlas: atlas pixel
@@ -19,18 +19,19 @@ export type Behind = (frame: number) => { data: Float32Array; known: Uint8Array 
  * what is behind them and resampled onto the world atlas at the frame's sub-pixel camera position; per
  * pixel the frames agreeing with the median alpha are averaged. A drawing entering the frame edge is
  * complete wherever most frames of its hold showed it whole, and its edge averages the sampling phases
- * of the hold. World-held drawings only: the camera carries it.
+ * of the hold. World-held drawings only: the camera carries it. The matte picks each edge pixel's
+ * foreground color from the drawing's pixels nearby that explain it best (`foreground: 'fitting'`).
  */
 export async function assembleCel(source: PixelFrameSource, camera: CameraPath, atlas: WorldAtlas, silhouettes: SceneSilhouettes, frames: LayerFrames,
-  layer: number, drawing: number, behind: Behind, margin = 2): Promise<HeldCel> {
+  layer: number, drawing: number, behind: Behind, margin = 2, matte: MatteOptions = { foreground: 'fitting' }): Promise<HeldCel> {
   const held = frames.layers[layer].drawings[drawing], [bx, by, bw, bh] = held.box, { width, height } = source, size = width * height
   const x = bx - margin, y = by - margin, w = bw + 2 * margin, h = bh + 2 * margin
   // Per frame of the hold, its premultiplied color and alpha on the box; NaN where the frame does not reach.
   const observed: Float32Array[] = []
   for (let f = held.first; f <= held.last; f++) {
-    const pixels = await source.frame(f), own = Uint8Array.from(frameLayerLabels(silhouettes, frames, f), l => l === layer + 1 ? 1 : 0), matte = matteLayer(pixels, own, behind(f))
+    const pixels = await source.frame(f), own = Uint8Array.from(frameLayerLabels(silhouettes, frames, f), l => l === layer + 1 ? 1 : 0), unmixed = matteLayer(pixels, own, behind(f), matte)
     const premultiplied = new Float32Array(size * 4)
-    for (let p = 0; p < size; p++) { const a = matte.alpha[p]; premultiplied[p * 4 + 3] = a; for (let c = 0; c < 3; c++) premultiplied[p * 4 + c] = matte.color[p * 3 + c] * a }
+    for (let p = 0; p < size; p++) { const a = unmixed.alpha[p]; premultiplied[p * 4 + 3] = a; for (let c = 0; c < 3; c++) premultiplied[p * 4 + c] = unmixed.color[p * 3 + c] * a }
     const position = camera.positions[f], ox = -Math.round(position.dx) - atlas.x, oy = -Math.round(position.dy) - atlas.y
     using image = matFromArray(height, width, CV_32FC4, premultiplied), warped = new Mat()
     using transform = matFromArray(2, 3, CV_64FC1, [1, 0, position.dx - Math.round(position.dx), 0, 1, position.dy - Math.round(position.dy)])

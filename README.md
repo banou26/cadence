@@ -177,10 +177,14 @@ pins the new result to it:
 | and for the cels and both videos | 58 s | `tests/scene-tasks.ts`, run by the driver itself with `THREADS=0` |
 
 Every threaded stage gives the sequential result: bit for bit for the evidence, silhouettes, carve,
-growth and exports, to float rounding for the plate (`tests/pixel-pool.test.ts`), and the cut's
-exports scored the same either way. Still on one thread: the camera path (23 s on market-pan),
-layer linking (12 s), and the planes' own plates and second pass, which street-busy spends most
-of its time in.
+growth, plane covers and exports, to float rounding for the plates (`tests/pixel-pool.test.ts`,
+`tests/pixel-backdrop-plate.test.ts`), and the cut's exports scored the same either way. The
+planes' plates and covers moved to the threads too, so **street-busy's scene run went from 14.9
+minutes to 8 min 23 s** (runs 033, 035, 036, the last two byte for byte the same). Its largest part
+is now the cel solves: 512 s of work over a 30-frame cut, 45% of it OpenCV's cubic warp. They
+cannot stop earlier (market-pan's cut: cel edges 64.5% within 3 codes at 15 iterations, 74.0% at
+60, 74.4% at 120, and the interior worse past 60, so the iteration count regularizes). Still on
+one thread: the camera path (23 s on market-pan, 34 s on street-busy) and layer linking.
 
 ### What was measured first
 

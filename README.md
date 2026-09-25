@@ -497,10 +497,11 @@ every frame of the hold, and the plate learns it. Pieces the release cuts off un
 silhouettes' minimum area go too. On a ring-shaped character walking over planks
 (`tests/pixel-release.test.ts`) the enclosed middle goes from 100% inside the silhouettes to
 6.8% and the flat fill stays 100%; without the texture test 79% of the fill goes, without the
-change test all of it. The border rule came from market-pan: without it the hooded figure,
-held from 48 to 79 with small redraws, was released as scenery because its detailed body is
-textured and held, and the shot fell apart into 71 layers. A striped figure that holds still
-beside the ring keeps 100% of its body with the rule and 33% without.
+change test all of it. The border rule and the splinter drop came from market-pan: released
+without them, the shot fell apart into 71 layers (2 before) and the hooded figure's layer,
+held from 48 to 79 with small redraws, was gone, its detailed body being both textured and
+held. A striped figure that holds still beside the ring keeps 100% of its body with the rule
+and 33% without.
 
 **The plate solved against every frame** (`tests/pixel-plate-solve.ts`): iterative
 back-projection of every frame's residual onto the atlas moves market-pan's background from

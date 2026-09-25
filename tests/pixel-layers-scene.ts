@@ -14,16 +14,30 @@ import { writePreview } from '../src/io.ts'
 await initOpenCV()
 // Usage: node --import tsx tests/pixel-layers-scene.ts <shot> ['<silhouette options json>']
 const shot = process.argv[2] ?? 'market-pan', silhouetteOptions = JSON.parse(process.argv[3] ?? '{}')
-const out = 'test/out/layers-market-pan/diagnostics'
+// OUT writes elsewhere (a variant run beside the default); RIM_BAND and PEEL tune the planes' rim solve.
+const out = process.env.OUT ?? 'test/out/layers-market-pan/diagnostics'
 const paths = await discoverFrames(`work/shots/${shot}`)
 const cache = new Map<number, PixelFrame>()
 const first = pixelFrame(await readFrame(paths[0]))
+// NORMALIZE=1 stretches the shot's luma from its 1st to 99th percentile onto 16 to 235 before any stage,
+// so a night shot's contrast meets the thresholds a day shot does. The map is affine, so compositing
+// (a blend of two colors) maps to the same blend; every export maps back through `original`.
+const range = await (async () => {
+  if (process.env.NORMALIZE !== '1') return { lo: 16, gain: 1 }
+  const histogram = new Float64Array(256)
+  for (let t = 0; t < paths.length; t += 8) for (const v of pixelLuma(pixelFrame(await readFrame(paths[t])))) histogram[Math.max(0, Math.min(255, Math.round(v)))]++
+  const total = histogram.reduce((a, b) => a + b, 0), at = (q: number) => { let sum = 0; for (let v = 0; v < 256; v++) { sum += histogram[v]; if (sum >= q * total) return v } return 255 }
+  const lo = at(.01), hi = Math.max(lo + 1, at(.99))
+  return { lo, gain: 219 / (hi - lo) }
+})()
+const original = (v: number) => (v - 16) / range.gain + range.lo
 const source: PixelFrameSource = {
   count: paths.length, width: first.width, height: first.height,
   frame: async index => {
     let frame = cache.get(index)
     if (!frame) {
       frame = pixelFrame(await readFrame(paths[index]))
+      if (range.gain !== 1) frame = { ...frame, data: frame.data.map(v => (v - range.lo) * range.gain + 16) }
       cache.set(index, frame)
       if (cache.size > 3) cache.delete(cache.keys().next().value!)
     }
@@ -58,7 +72,8 @@ if (rigid.length) {
 }
 // The camera plate, then every plane's plate and rim matte back to front.
 const scenePlates = async (label: string) => {
-  const built = await buildScenePlates(source, camera, silhouettes, rigid, { evidence, progress: log(label) })
+  const built = await buildScenePlates(source, camera, silhouettes, rigid, { evidence, progress: log(label),
+    ...(process.env.RIM_BAND ? { band: Number(process.env.RIM_BAND) } : {}), ...(process.env.PEEL ? { peel: Number(process.env.PEEL) } : {}) })
   rigid = built.layers
   return built.plate
 }
@@ -161,7 +176,7 @@ for (let frame = 0; frame < source.count; frame++) {
 }
 const plateRgba = new Uint16Array(plate.count.length * 4)
 for (let a = 0; a < plate.count.length; a++) {
-  for (let c = 0; c < 3; c++) plateRgba[a * 4 + c] = Math.round(Math.min(255, Math.max(0, plate.data[a * 3 + c])) * 257)
+  for (let c = 0; c < 3; c++) plateRgba[a * 4 + c] = Math.round(Math.min(255, Math.max(0, original(plate.data[a * 3 + c]))) * 257)
   plateRgba[a * 4 + 3] = plate.count[a] ? 65535 : 0
 }
 await writeRgba(`${out}/pixel-plate-${shot}.png`, plate.atlas.width, plate.atlas.height, plateRgba)
@@ -172,7 +187,7 @@ for (const [k, layer] of rigid.entries()) {
     const slot = matte ? matte.slot[a] : -1, alpha = slot >= 0 && matte!.alpha[slot] >= 0 ? matte!.alpha[slot] : cover[a] && layer.plate!.count[a] ? 1 : 0
     if (alpha <= 0) continue
     for (let c = 0; c < 3; c++) {
-      const straight = slot >= 0 && matte!.alpha[slot] >= 0 ? matte!.color[slot * 3 + c] / alpha : layer.plate!.data[a * 3 + c]
+      const straight = original(slot >= 0 && matte!.alpha[slot] >= 0 ? matte!.color[slot * 3 + c] / alpha : layer.plate!.data[a * 3 + c])
       rgba[a * 4 + c] = Math.round(Math.min(255, Math.max(0, straight)) * 257)
     }
     rgba[a * 4 + 3] = Math.round(alpha * 65535)
@@ -216,7 +231,7 @@ for (const layer of layers.layers) for (const [i, drawing] of layer.drawings.ent
   for (let k = 0; k < cut.width * cut.height; k++) {
     const a = cut.alpha[k]
     if (a < .004) continue
-    for (let c = 0; c < 3; c++) rgba[k * 4 + c] = Math.round(Math.min(255, Math.max(0, cut.color[k * 3 + c] / a)) * 257)
+    for (let c = 0; c < 3; c++) rgba[k * 4 + c] = Math.round(Math.min(255, Math.max(0, original(cut.color[k * 3 + c] / a))) * 257)
     rgba[k * 4 + 3] = Math.round(Math.min(1, a) * 65535)
   }
   await writeRgba(`${out}/${file}`, cut.width, cut.height, rgba)
@@ -232,7 +247,9 @@ const known = plate.count.reduce((sum, n) => sum + Number(n > 0), 0)
 await writeFile(`${out}/pixel-layers-${shot}.json`, JSON.stringify({
   shot, frames: source.count, width, height, timingMs: timing, silhouetteOptions,
   // The plate's lighting per frame, in frame pixels: cells of `cell` pixels, bilinear between their centers, added to the rendered plate.
-  drift: plate.drift && { cell: plate.drift.cell, columns: plate.drift.columns, rows: plate.drift.rows, frames: plate.drift.frames.map(f => Array.from(f)) },
+  drift: plate.drift && { cell: plate.drift.cell, columns: plate.drift.columns, rows: plate.drift.rows, frames: plate.drift.frames.map(f => Array.from(f, v => v / range.gain)) },
+  // The analysis ran on luma stretched by `gain` from `lo` onto 16 (NORMALIZE=1); the exports are back in the source's codes.
+  range,
   camera: camera.fits.map((fit, pair) => ({ pair, dx: fit.dx, dy: fit.dy, residual: fit.residual, coarse: camera.coarse[pair] })),
   pairs: evidence.summaries, plate: { atlas: plate.atlas, knownFraction: known / plate.count.length }, perFrame: frames,
   // Back to front. With a backdrop the camera plate is empty and the camera's own plane is one of these.

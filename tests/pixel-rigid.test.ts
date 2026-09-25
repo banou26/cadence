@@ -121,6 +121,11 @@ test('a sliding rigid layer gets a cover of its own paint, tolerating a drawing 
   assert.ok(isolated > 200 && isolatedHit / isolated > .9, `bush recall ${(isolatedHit / isolated).toFixed(4)} of ${isolated}`)
 })
 
+test('tracing other planes back changes nothing when they hold still', async () => {
+  const [found] = rigidPaths(camera), plain = await measureRigidCover(source, camera, found), traced = await measureRigidCover(source, camera, found, { arrival: true })
+  for (const key of ['cover', 'decided', 'own', 'back', 'both', 'tested'] as const) assert.deepEqual(traced[key], plain[key], key)
+})
+
 test('a second pass that skips the held drawing finds the paint beside it, the enclosed flat patches, and no narrow gaps', async () => {
   const [found] = rigidPaths(camera), layer = await refined(await measureRigidCover(source, camera, found, { exclude: () => cel }), drawn, () => cel), { atlas, cover } = layer
   let paint = 0, hit = 0, flat = 0, flatHit = 0, gaps = 0, falsePaint = 0

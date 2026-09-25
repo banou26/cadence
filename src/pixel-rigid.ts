@@ -67,6 +67,12 @@ export type RigidOptions = {
    * frames, where only occlusion could be measured: the first pass has none, a second can pass the silhouettes.
    */
   exclude?: (frame: number) => Uint8Array | undefined
+  /**
+   * Trace each other plane's content at the paint's destination back to where that plane held it in the
+   * first frame, which is exact when the other planes move. Off, the check reads the first frame at the
+   * destination, the same test when the other planes hold still.
+   */
+  arrival?: boolean
   progress?: StageProgress
 }
 
@@ -153,7 +159,7 @@ export async function measurePlaneCover(source: PixelFrameSource, layer: { path:
   const { path } = layer, atlas = worldAtlas(path), size = atlas.width * atlas.height, closing = options.closing ?? 2
   const displacements = options.displacements ?? [12, 48, 192], strides = options.strides ?? [2, 2, 4]
   const own = new Uint16Array(size), back = new Uint16Array(size), both = new Uint16Array(size), tested = new Uint16Array(size), { width, height } = source, frames = source.count
-  const planes = [path, ...others], all = (1 << planes.length) - 1
+  const planes = [path, ...others], all = (1 << planes.length) - 1, arrival = options.arrival ?? false
   // The baselines must separate this plane from the one moving most like it.
   const median = (values: number[]) => values.sort((a, b) => a - b)[values.length >> 1] ?? 0
   const speed = Math.min(...others.map(other => {
@@ -185,6 +191,16 @@ export async function measurePlaneCover(source: PixelFrameSource, layer: { path:
     const offset = frameOffset(path, atlas, t), shifts = pair.map(m => [Math.round(m.dx), Math.round(m.dy)]), before = options.exclude?.(t), after = options.exclude?.(u)
     const covered = (mask: Uint8Array | undefined, x: number, y: number) => !!mask && x >= 0 && y >= 0 && x < width && y < height && mask[y * width + x] === 1
     const [sx, sy] = shifts[0]
+    const inFrame = (x: number, y: number) => x >= 0 && y >= 0 && x < width && y < height
+    const arrives = (x2: number, y2: number) => {
+      if (!inFrame(x2, y2)) return false
+      if (!arrival) return !(bits[y2 * width + x2] & ~1)
+      for (let k = 1; k < shifts.length; k++) {
+        const xk = x2 - shifts[k][0], yk = y2 - shifts[k][1]
+        if (!inFrame(xk, yk) || bits[yk * width + xk] & 1 << k) return false
+      }
+      return true
+    }
     for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
       const p = y * width + x, b = bits[p], a = (y + offset.y) * atlas.width + x + offset.x
       if (inside[p] !== all) continue
@@ -192,8 +208,7 @@ export async function measurePlaneCover(source: PixelFrameSource, layer: { path:
       if (tested[a] < 65535) tested[a]++
       // Where the layer's paint goes no other plane may explain the frame either: smooth scenery that paint
       // covers by the second frame matches the layer's motion there, yet holds still where it went.
-      const x2 = x + sx, y2 = y + sy, moved = x2 >= 0 && y2 >= 0 && x2 < width && y2 < height && !(bits[y2 * width + x2] & ~1)
-      if (b === 1 && moved && own[a] < 65535) own[a]++
+      if (b === 1 && own[a] < 65535 && arrives(x + sx, y + sy)) own[a]++
       else if (b && !(b & 1) && back[a] < 65535) back[a]++
       else if (b & 1 && b & ~1 && both[a] < 65535) both[a]++
     }

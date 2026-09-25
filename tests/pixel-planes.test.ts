@@ -1,0 +1,97 @@
+import assert from 'node:assert/strict'
+import { before, test } from 'node:test'
+import { initOpenCV } from '@banou/opencv-wasm'
+import type { TranslationFit } from '../src/pixel-camera.ts'
+import type { PixelFrame } from '../src/pixel-frame.ts'
+import type { MeasuredCamera, PixelFrameSource } from '../src/pixel-layers.ts'
+import { measurePlaneCover, rigidPaths, type RigidLayer, type RigidOptions } from '../src/pixel-rigid.ts'
+
+before(async () => { await initOpenCV() })
+
+// A pan over three planes, as in long-pan: the camera's own plane is textured trunks with gaps, moving
+// 7 px per frame; behind it bushes with gaps move 4 px per frame; behind those a textured backdrop moves
+// 1.8 px per frame and fills everything.
+export const W = 320, H = 180, FRAMES = 36, NEAR = 7, MIDDLE = 4, FAR = 1.8
+const random = (seed: number) => () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 2 ** 32 }
+/** Value noise on a `cell` px grid, for painterly texture. */
+const grain = (seed: number, cell: number, amplitude: number) => {
+  const next = random(seed), columns = 160, rows = 40, values = Float32Array.from({ length: columns * rows }, () => (next() - .5) * 2 * amplitude)
+  return (u: number, v: number) => {
+    const gx = (u + 400) / cell, gy = (v + 40) / cell, x0 = Math.floor(gx), y0 = Math.floor(gy), fx = gx - x0, fy = gy - y0
+    const at = (x: number, y: number) => values[(((y % rows) + rows) % rows) * columns + (((x % columns) + columns) % columns)]
+    return (at(x0, y0) * (1 - fx) + at(x0 + 1, y0) * fx) * (1 - fy) + (at(x0, y0 + 1) * (1 - fx) + at(x0 + 1, y0 + 1) * fx) * fy
+  }
+}
+const bark = grain(3, 4, 34), leaves = grain(5, 6, 30), far = grain(9, 9, 26)
+/** Trunks of irregular widths and spacing, in the camera plane's own coordinates. */
+const trunks = (() => {
+  const next = random(12), out: { x: number; half: number }[] = []
+  for (let x = 10; x < 700; x += 44 + next() * 40) out.push({ x, half: 9 + next() * 9 })
+  return out
+})()
+export const trunk = (u: number) => trunks.some(t => Math.abs(u - t.x) < t.half)
+/** Bushes in the middle plane's coordinates: blobs on the lower two thirds. */
+const bushes = (() => {
+  const next = random(21), out: { x: number; y: number; r: number }[] = []
+  for (let x = 0; x < 520; x += 26 + next() * 30) out.push({ x, y: 80 + next() * 80, r: 16 + next() * 18 })
+  return out
+})()
+export const bush = (u: number, v: number) => bushes.some(b => Math.hypot(u - b.x, (v - b.y) * 1.3) < b.r)
+export function scene(x: number, y: number, t: number): number[] {
+  const near = x + NEAR * t, middle = x + MIDDLE * t, back = x + FAR * t
+  if (trunk(near)) { const s = bark(near, y); return [70 + s, 60 + s * .9, 50 + s * .8] }
+  if (bush(middle, y)) { const s = leaves(middle, y); return [60 + s * .6, 120 + s, 70 + s * .7] }
+  const s = far(back, y)
+  return [150 + s + y * .2, 140 + s * .8, 120 + s * .6]
+}
+export const frames: PixelFrame[] = Array.from({ length: FRAMES }, (_, t) => {
+  const data = new Float32Array(W * H * 3), next = random(600 + t)
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const c = [0, 0, 0]
+    for (const [sx, sy] of [[.25, .25], [.75, .25], [.25, .75], [.75, .75]]) {
+      const s = scene(x + sx, y + sy, t)
+      for (let k = 0; k < 3; k++) c[k] += s[k] / 4
+    }
+    for (let k = 0; k < 3; k++) data[(y * W + x) * 3 + k] = c[k] + (next() - .5) * 1.2
+  }
+  return { width: W, height: H, data }
+})
+export const source: PixelFrameSource = { count: FRAMES, width: W, height: H, frame: async index => frames[index] }
+const still = { dx: 0, dy: 0, residual: 0, samples: 0, iterations: 0 } as TranslationFit
+/** The camera stage's result for this shot: the camera is the trunks, and both other planes were found on every pair. */
+export const camera: MeasuredCamera = {
+  width: W, height: H, positions: frames.map((_, t) => ({ dx: -NEAR * t, dy: 0 })), fits: frames.slice(1).map(() => ({ ...still, dx: -NEAR })), coarse: [],
+  motions: frames.slice(1).map(() => [{ ...still, dx: -NEAR, blocks: 12 }, { ...still, dx: -MIDDLE, blocks: 10 }, { ...still, dx: -FAR, blocks: 16 }]),
+}
+
+test('the multi-plane synthetic shows each plane where the nearer ones leave gaps', () => {
+  let trunkPixels = 0, bushPixels = 0, farPixels = 0
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const u = x + .5 + NEAR * 10
+    if (trunk(u)) trunkPixels++; else if (bush(x + .5 + MIDDLE * 10, y + .5)) bushPixels++; else farPixels++
+  }
+  // Every plane has a real share of the frame, so a scene that gets any one of them wrong is visibly wrong.
+  for (const [name, n] of [['trunks', trunkPixels], ['bushes', bushPixels], ['backdrop', farPixels]] as const) assert.ok(n > W * H * .12, `${name} ${n}`)
+})
+
+/** The camera's own plane measured against the two planes behind it. */
+export const cameraPlane = (options: RigidOptions = {}) => measurePlaneCover(source, { path: camera, measured: FRAMES - 1 }, rigidPaths(camera).map(found => found.path), options)
+/** Cover recall on the trunk pixels a plane decided and cover on its decided gap pixels, leaving out the antialiased edge pixels. */
+export function trunkScore(plane: RigidLayer) {
+  const { atlas, cover, decided } = plane
+  let trunks = 0, hit = 0, gaps = 0, wrong = 0
+  for (let y = 0; y < H; y++) for (let a = 0; a < atlas.width; a++) {
+    const u = a + atlas.x + .5, truth = trunk(u), i = y * atlas.width + a
+    if (!decided[i] || trunk(u - 1) !== truth || trunk(u + 1) !== truth) continue
+    if (truth) { trunks++; hit += cover[i] } else { gaps++; wrong += cover[i] }
+  }
+  return { recall: hit / trunks, gaps: wrong / gaps }
+}
+
+test('the camera plane\'s paint is found up to its leading edges while the planes behind it move', async () => {
+  // Paint lands where other scenery was, and that scenery moved on with its own plane: the destination
+  // check has to follow it there, or every trunk pixel whose destination showed a gap reads as scenery.
+  const { recall, gaps } = trunkScore(await cameraPlane({ arrival: true }))
+  assert.ok(recall > .95, `trunk recall ${recall.toFixed(4)}`)
+  assert.ok(gaps < .006, `gaps covered ${gaps.toFixed(4)}`)
+})

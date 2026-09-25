@@ -80,9 +80,10 @@ test('the scenery a layer encloses between its drawings is released, its flat fi
   assert.ok(after.body > .95, `still body kept ${after.body.toFixed(4)}`)
 })
 
-test('a piece a release cuts off a silhouette goes the way of any small component', async () => {
-  // By hand: one layer holding frames 2 and 3 of six, a square silhouette with a held, textured middle, and
-  // in that middle a small island of the drawing that moved at the redraws, as its ringing lines did.
+// By hand: one layer holding frames 2 and 3 of six, a square silhouette with a held, textured middle, and in
+// that middle a small island of the drawing that moved at the redraws, as its ringing lines did. `gone`
+// frames have no silhouette and show `uncovered` instead.
+function handBuilt(gone: number[] = [], uncovered?: PixelFrame) {
   const w = 120, h = 80, count = 6, still = cameraPath(w, h, Array.from({ length: count - 1 }, () => ({ dx: 0, dy: 0 }))), atlas = worldAtlas(still)
   const inBox = (x: number, y: number, x0: number, y0: number, x1: number, y1: number) => x >= x0 && x < x1 && y >= y0 && y < y1
   const mask = new Uint8Array(w * h), moved: number[] = []
@@ -91,13 +92,19 @@ test('a piece a release cuts off a silhouette goes the way of any small componen
     mask[y * w + x] = Number(square)
     if (square && (!middle || island)) moved.push((y - atlas.y) * atlas.width + x - atlas.x)
   }
-  const textured = { width: w, height: h, data: Float32Array.from({ length: w * h * 3 }, (_, i) => { const p = Math.floor(i / 3), x = p % w, y = (p - x) / w; return 128 + 80 * Math.sin(x * .9) * Math.cos(y * .7) }) }
-  const held: PixelFrameSource = { count, width: w, height: h, frame: async () => textured }
-  const silhouettes: SceneSilhouettes = { width: w, height: h, options: { minimumArea: 200 }, frames: Array.from({ length: count }, () => ({ packed: packMask(mask), area: 3600, components: [] })) }
+  const textured = texture(w, h, .9, .7)
+  const source: PixelFrameSource = { count, width: w, height: h, frame: async t => gone.includes(t) && uncovered ? uncovered : textured }
+  const silhouettes: SceneSilhouettes = { width: w, height: h, options: { minimumArea: 200 }, frames: Array.from({ length: count }, (_, t) => gone.includes(t) ? { packed: packMask(new Uint8Array(w * h)), area: 0, components: [] } : { packed: packMask(mask), area: 3600, components: [] }) }
   const indices = Uint32Array.from(moved.sort((a, b) => a - b)), redraw = { indices, flags: new Uint8Array(indices.length).fill(1) }, quiet = { indices: new Uint32Array(0), flags: new Uint8Array(0) }
   const evidence: DrawingEvidence = { camera: still, atlas, dilation: 0, inkDilation: 0, pairs: Array.from({ length: count - 1 }, (_, p) => p === 1 || p === 3 ? redraw : quiet) }
   const drawings: LayerFrames = { layers: [{ id: 0, drawings: [{ id: 0, first: 2, last: 3, box: [10, 10, 60, 60], area: 3600 }] }], frames: Array.from({ length: count }, () => [[0, 0]]),
     componentLayers: Array.from({ length: count }, () => Int32Array.from([0])), strength: [], options: { minimumChanges: 0, minimumFraction: 0, minimumContrast: 0 } }
+  return { w, h, source, evidence, silhouettes, drawings }
+}
+const texture = (w: number, h: number, fx: number, fy: number): PixelFrame => ({ width: w, height: h, data: Float32Array.from({ length: w * h * 3 }, (_, i) => { const p = Math.floor(i / 3), x = p % w, y = (p - x) / w; return 128 + 80 * Math.sin(x * fx) * Math.cos(y * fy) }) })
+
+test('a piece a release cuts off a silhouette goes the way of any small component', async () => {
+  const { w, h, source: held, evidence, silhouettes, drawings } = handBuilt()
   const released = await releaseHeldScenery(held, evidence, silhouettes, drawings)
   const kept = unpackMask(released.frames[2].packed, w * h)
   assert.ok(released.released[2] > 1000, `released ${released.released[2]}`)
@@ -106,4 +113,14 @@ test('a piece a release cuts off a silhouette goes the way of any small componen
   // The middle keeps 2 px beside the ringing lines, their antialiased edge, and loses the rest.
   assert.equal(kept[30 * w + 21], 1, 'the middle beside the lines stays')
   assert.equal(kept[30 * w + 26], 0, 'the middle away from the lines goes')
+})
+
+test('held scenery that the frames show otherwise when they uncover it stays with the drawing', async () => {
+  // Frames 0, 4 and 5 have no drawing: showing the middle's own texture there, the middle is scenery; showing
+  // another, it was the drawing's (a still patch of a coat, a wagon moving behind the walkers).
+  const same = handBuilt([0, 4, 5], texture(120, 80, .9, .7)), other = handBuilt([0, 4, 5], texture(120, 80, .4, 1.3))
+  const scenery = await releaseHeldScenery(same.source, same.evidence, same.silhouettes, same.drawings, { revealed: .25 })
+  const drawing = await releaseHeldScenery(other.source, other.evidence, other.silhouettes, other.drawings, { revealed: .25 })
+  assert.ok(scenery.released[2] > 1000, `the middle the frames show again when uncovered is released: ${scenery.released[2]}`)
+  assert.ok(drawing.released[2] === 0, `the middle the frames show otherwise is kept: ${drawing.released[2]} released`)
 })

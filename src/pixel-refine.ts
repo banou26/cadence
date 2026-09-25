@@ -189,6 +189,8 @@ function silhouetteFrame(mask: Uint8Array, width: number, height: number): Scene
   return { packed: packMask(mask), area: mask.reduce((sum, m) => sum + m, 0), components }
 }
 
+const REVEALED = .25
+
 export type ReleaseOptions = {
   /** A pixel is textured when its luma gradient exceeds this many codes per pixel. */
   gradient?: number
@@ -204,6 +206,13 @@ export type ReleaseOptions = {
   enclosed?: number
   /** Pixels of a released region beside the lines ringing it stay with the drawing, for its antialiased edge. */
   margin?: number
+  /**
+   * Still scenery shows the same value whenever the drawings uncover it, so a region stays with the drawing
+   * when more than this fraction of its pixels that frames show outside every silhouette (at least three)
+   * differ from their mean there by over `max(6, 3 spreads)` of luma: a still patch of a coat, or a wagon
+   * that moves behind the walkers, is something else when uncovered.
+   */
+  revealed?: number
 }
 
 /**
@@ -219,9 +228,21 @@ export type ReleaseOptions = {
 export async function releaseHeldScenery(source: PixelFrameSource, evidence: DrawingEvidence, silhouettes: SceneSilhouettes, frames: LayerFrames,
   options: ReleaseOptions & { progress?: StageProgress } = {}): Promise<SceneSilhouettes & { released: number[] }> {
   const gradient = options.gradient ?? 8, texture = options.texture ?? .25, minimumArea = options.minimumArea ?? 32, enclosed = options.enclosed ?? .5, margin = options.margin ?? 2
+  const revealed = options.revealed ?? REVEALED
   const splinter = silhouettes.options.minimumArea ?? 800
   const { width, height } = source, size = width * height, { atlas, camera, pairs } = evidence
   const masks = silhouettes.frames.map(f => unpackMask(f.packed, size)), released = silhouettes.frames.map(() => 0)
+  // What every world pixel shows outside every silhouette: count, and sums of luma and its square.
+  const uncovered = new Uint16Array(atlas.width * atlas.height), lumaSum = new Float32Array(uncovered.length), lumaSquare = new Float32Array(uncovered.length)
+  if (revealed < 1) for (let f = 0; f < source.count; f++) {
+    const luma = pixelLuma(await source.frame(f)), o = frameOffset(camera, atlas, f), mask = masks[f]
+    for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+      const p = y * width + x
+      if (mask[p]) continue
+      const a = (y + o.y) * atlas.width + x + o.x
+      uncovered[a]++; lumaSum[a] += luma[p]; lumaSquare[a] += luma[p] * luma[p]
+    }
+  }
   const holds = frames.layers.flatMap(layer => layer.drawings.map(drawing => ({ layer: layer.id, drawing })))
   for (const [done, { layer, drawing }] of holds.entries()) {
     await options.progress?.(done, holds.length)
@@ -240,12 +261,18 @@ export async function releaseHeldScenery(source: PixelFrameSource, evidence: Dra
     using heldMat = matFromArray(height, width, CV_8UC1, held), labels = new Mat(), stats = new Mat(), centroids = new Mat()
     const count = connectedComponentsWithStats(heldMat, labels, stats, centroids, 4), l = labels.data32S, rough = new Uint32Array(count), area = new Uint32Array(count)
     // Border per region: neighbors outside it, those outside the layer, and those that moved at the redraw.
-    const border = new Uint32Array(count), open = new Uint32Array(count), moving = new Uint32Array(count)
+    const border = new Uint32Array(count), open = new Uint32Array(count), moving = new Uint32Array(count), shown = new Uint32Array(count), differ = new Uint32Array(count)
     for (let y = 1; y < height - 1; y++) for (let x = 1; x < width - 1; x++) {
       const p = y * width + x, k = l[p]
       if (!k) continue
       area[k]++
       if (Math.hypot(luma[p + 1] - luma[p - 1], luma[p + width] - luma[p - width]) / 2 > gradient) rough[k]++
+      const a = (y + offset.y) * atlas.width + x + offset.x, n = uncovered[a]
+      if (n >= 3) {
+        const mean = lumaSum[a] / n, spread = Math.sqrt(Math.max(0, lumaSquare[a] / n - mean * mean))
+        shown[k]++
+        if (Math.abs(luma[p] - mean) > Math.max(6, 3 * spread)) differ[k]++
+      }
       for (const q of [p - 1, p + 1, p - width, p + width]) {
         if (l[q] === k) continue
         border[k]++
@@ -254,7 +281,8 @@ export async function releaseHeldScenery(source: PixelFrameSource, evidence: Dra
       }
     }
     const release = new Uint8Array(count)
-    for (let k = 1; k < count; k++) release[k] = Number(area[k] >= minimumArea && rough[k] >= texture * area[k] && open[k] <= .1 * border[k] && moving[k] >= enclosed * border[k])
+    for (let k = 1; k < count; k++) release[k] = Number(area[k] >= minimumArea && rough[k] >= texture * area[k] && open[k] <= .1 * border[k] && moving[k] >= enclosed * border[k]
+      && differ[k] <= revealed * shown[k])
     // The lines ringing a released region keep their antialiased edge: where a line held still through the
     // redraw its edge pixels are held too, and released they would leave half ink in the plate and a cut
     // edge on the cel. So `margin` pixels of the region stay, for the matte to unmix.

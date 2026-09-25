@@ -215,3 +215,17 @@ test('the rim of the sliding layer is unmixed from the scenery behind it, and th
   assert.ok(after > before + rim * .3, `rim known ${before} then ${after} of ${rim}`)
   assert.ok(right / after > .9, `rim within 12 codes ${(right / after).toFixed(4)}`)
 })
+
+test('a layer the camera stage finds twice on some pairs is still one layer, measured on nearly every pair', () => {
+  // Stretches of 12 pairs, one or two candidates a fraction of a pixel apart, then 8 pairs without the layer,
+  // longer than linking bridges: every stretch starts new tracks, none on half the pairs.
+  const next = random(77), motions = Array.from({ length: 60 }, (_, pair) => {
+    const found = pair % 20 >= 12 ? [] : pair % 2 ? [{ ...still, dx: -5.1 + (next() - .5) * .1, blocks: 12 }, { ...still, dx: -5.35, blocks: 8 }] : [{ ...still, dx: -5.2, blocks: 10 }]
+    return [{ ...still, blocks: 20 }, ...found]
+  })
+  const shot = { ...camera, positions: Array.from({ length: 61 }, () => ({ dx: 0, dy: 0 })), fits: motions.map(() => still), motions }
+  const found = rigidPaths(shot)
+  assert.equal(found.length, 1, `layers ${found.length}`)
+  assert.ok(found[0].measured >= 36, `measured on ${found[0].measured} pairs`)
+  for (const step of found[0].steps) assert.ok(Math.abs(step.dx + 5.2) < .2, `step ${step.dx}`)
+})

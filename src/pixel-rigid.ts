@@ -92,20 +92,37 @@ function tidyCover(mask: Uint8Array, width: number, height: number, maximum: num
 }
 
 /**
- * Paths of the rigid layers other than the camera: non-camera candidate motions linked into tracks,
- * kept when measured on `minimumPresence` of the pairs. Missing pairs interpolate between measured ones.
+ * Paths of the rigid layers other than the camera: non-camera candidate motions linked into tracks, tracks
+ * whose mean motions agree within `merge` pixels joined into one layer (a layer found twice on some pairs
+ * splits the greedy linking into several tracks), and a layer kept when measured on `minimumPresence` of
+ * the pairs. A pair's step is the median of the layer's candidates there; missing pairs interpolate.
  */
-export function rigidPaths(camera: MeasuredCamera, minimumPresence = .5): { path: CameraPath; measured: number; steps: Translation[] }[] {
+export function rigidPaths(camera: MeasuredCamera, minimumPresence = .5, merge = .5): { path: CameraPath; measured: number; steps: Translation[] }[] {
   const others = camera.motions.map(m => m.slice(1)), pairs = others.length
-  return motionTracks(others).flatMap(track => {
-    const present = track.members.flatMap((m, i) => m ? [i] : [])
+  const tracks = motionTracks(others).map(track => {
+    const present = track.members.filter(m => m !== undefined)
+    return { track, dx: present.reduce((s, m) => s + m!.dx, 0) / present.length, dy: present.reduce((s, m) => s + m!.dy, 0) / present.length, support: track.support }
+  }).sort((a, b) => b.support - a.support)
+  const groups: (typeof tracks)[] = []
+  for (const track of tracks) {
+    const group = groups.find(g => Math.hypot(g[0].dx - track.dx, g[0].dy - track.dy) <= merge)
+    if (group) group.push(track); else groups.push([track])
+  }
+  const median = (values: number[]) => { const sorted = [...values].sort((a, b) => a - b); return sorted[sorted.length >> 1] }
+  return groups.flatMap(group => {
+    const measured: (Translation | undefined)[] = []
+    for (let pair = 0; pair < pairs; pair++) {
+      const found = group.flatMap(({ track }) => track.members[pair] ? [track.members[pair]!] : [])
+      measured.push(found.length ? { dx: median(found.map(m => m.dx)), dy: median(found.map(m => m.dy)) } : undefined)
+    }
+    const present = measured.flatMap((m, i) => m ? [i] : [])
     if (!pairs || present.length < minimumPresence * pairs) return []
     const steps: Translation[] = []
     for (let pair = 0; pair < pairs; pair++) {
-      const own = track.members[pair]
-      if (own) { steps.push({ dx: own.dx, dy: own.dy }); continue }
+      const own = measured[pair]
+      if (own) { steps.push(own); continue }
       const before = present.filter(i => i < pair).pop(), after = present.find(i => i > pair)
-      const a = track.members[before ?? after!]!, b = track.members[after ?? before!]!, f = before !== undefined && after !== undefined ? (pair - before) / (after - before) : 0
+      const a = measured[before ?? after!]!, b = measured[after ?? before!]!, f = before !== undefined && after !== undefined ? (pair - before) / (after - before) : 0
       steps.push({ dx: a.dx + (b.dx - a.dx) * f, dy: a.dy + (b.dy - a.dy) * f })
     }
     return [{ path: cameraPath(camera.width, camera.height, steps), measured: present.length, steps }]

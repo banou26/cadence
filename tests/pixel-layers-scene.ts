@@ -1,5 +1,6 @@
 import { writeFile } from 'node:fs/promises'
 import { initOpenCV } from '@banou/opencv-wasm'
+import { assembleCel, composeCels, type HeldCel } from '../src/pixel-cels.ts'
 import { discoverFrames, encodeVideo, readFrame, writeRgba } from '../src/io.ts'
 import { drawingInk, ARRIVE, LEAVE } from '../src/pixel-drawings.ts'
 import { pixelFrame, pixelLuma, type PixelFrame } from '../src/pixel-frame.ts'
@@ -67,20 +68,23 @@ started = clock()
 const layers = layerFrames(evidence, silhouettes)
 timing.layers = clock() - started
 const half = { width: width / 2, height: height / 2 }
-// One sheet per layer: every held drawing cut from its first frame, over a checkerboard.
+const cuts = new Map<string, HeldCel>(), rebuilt: { frame: number; layered: number; within6: number; within12: number; outside6: number }[] = []
+const cutOf = async (layer: number, index: number): Promise<HeldCel> => {
+  const key = `${layer}:${index}`
+  if (!cuts.has(key)) cuts.set(key, await assembleCel(source, camera, evidence.atlas, silhouettes, layers, layer, index, scene))
+  return cuts.get(key)!
+}
+// One sheet per layer: every held drawing, assembled over its hold, over a checkerboard.
 for (const layer of layers.layers) {
   const cell = { width: 200, height: 260 }, columns = Math.min(8, layer.drawings.length), rows = Math.ceil(layer.drawings.length / columns)
   const sheet = new Uint8Array(columns * cell.width * rows * cell.height * 3).fill(24), sheetWidth = columns * cell.width
   for (const [i, drawing] of layer.drawings.entries()) {
-    const pixels = await source.frame(drawing.first), map = frameLayerLabels(silhouettes, layers, drawing.first), offset = { x: -Math.round(camera.positions[drawing.first].dx) - evidence.atlas.x, y: -Math.round(camera.positions[drawing.first].dy) - evidence.atlas.y }
-    const own = Uint8Array.from(map, l => l === layer.id + 1 ? 1 : 0), cut = matteLayer(pixels, own, scene(drawing.first))
-    const [bx, by, bw, bh] = drawing.box, fx = bx - offset.x, fy = by - offset.y, scale = Math.min(1, (cell.width - 8) / bw, (cell.height - 20) / bh)
+    const cut = await cutOf(layer.id, i), scale = Math.min(1, (cell.width - 8) / cut.width, (cell.height - 20) / cut.height)
     const cx = (i % columns) * cell.width + 4, cy = Math.floor(i / columns) * cell.height + 16
-    for (let y = 0; y < Math.floor(bh * scale); y++) for (let x = 0; x < Math.floor(bw * scale); x++) {
-      const sx = fx + Math.floor(x / scale), sy = fy + Math.floor(y / scale), o = ((cy + y) * sheetWidth + cx + x) * 3
-      const p = sy * width + sx, a = sx >= 0 && sy >= 0 && sx < width && sy < height ? cut.alpha[p] : 0
+    for (let y = 0; y < Math.floor(cut.height * scale); y++) for (let x = 0; x < Math.floor(cut.width * scale); x++) {
+      const k = Math.floor(y / scale) * cut.width + Math.floor(x / scale), o = ((cy + y) * sheetWidth + cx + x) * 3, a = cut.alpha[k]
       const c = ((x >> 3) + (y >> 3)) % 2 ? 96 : 64
-      for (let k = 0; k < 3; k++) sheet[o + k] = a * cut.color[p * 3 + k] + (1 - a) * c
+      for (let j = 0; j < 3; j++) sheet[o + j] = Math.max(0, Math.min(255, cut.color[k * 3 + j] + (1 - a) * c))
     }
     // Frame-range bar: one tick per frame of the hold.
     for (let x = 0; x < Math.min(cell.width - 8, (drawing.last - drawing.first + 1) * 8); x++) for (let y = cy - 10; y < cy - 5; y++) sheet.set([80, 220, 250], (y * sheetWidth + cx + x) * 3)
@@ -155,6 +159,54 @@ for (const [k, layer] of rigid.entries()) {
   await writeRgba(`${out}/pixel-sliding-${shot}-layer-${k}.png`, atlas.width, atlas.height, rgba)
 }
 await encodeVideo(`${out}/pixel-layers-${shot}.mp4`, video, width, height, { numerator: 24000, denominator: 1001 }, video.length)
+video.length = 0
+
+// Every frame rebuilt from the layers alone: the scene, then each shown drawing, one image per hold,
+// carried by the camera. Inside the drawings the residual is how well one held drawing explains every
+// frame of its hold.
+for (let frame = 0; frame < source.count; frame++) {
+  const pixels = await source.frame(frame), background = scene(frame), shown: HeldCel[] = []
+  for (const [layer, index] of layers.frames[frame]) shown.push(await cutOf(layer, index))
+  const composed = composeCels(background, camera, evidence.atlas, shown, frame), out2 = composed.data, layered = composed.layered
+  let inside = 0, within6 = 0, within12 = 0, outside = 0, outside6 = 0
+  const canvas = new Uint8Array(size * 3)
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+    const p = y * width + x, q = p * 3, r = Math.max(Math.abs(pixels.data[q] - out2[q]), Math.abs(pixels.data[q + 1] - out2[q + 1]), Math.abs(pixels.data[q + 2] - out2[q + 2]))
+    const known = layered[p] || background.known[p]
+    if (x >= 8 && y >= 8 && x < width - 8 && y < height - 8 && known) {
+      if (layered[p]) { inside++; within6 += Number(r <= 6); within12 += Number(r <= 12) } else { outside++; outside6 += Number(r <= 6) }
+    }
+    if (x % 2 || y % 2) continue
+    const hx = x / 2, hy = y / 2
+    put(canvas, 0, 0, hx, hy, [pixels.data[q], pixels.data[q + 1], pixels.data[q + 2]])
+    put(canvas, half.width, 0, hx, hy, known ? [out2[q], out2[q + 1], out2[q + 2]] : [checker(hx, hy) + 40, 40, checker(hx, hy) + 40])
+    const shade = pixels.data[q + 1] * .35
+    put(canvas, 0, half.height, hx, hy, !known ? [checker(hx, hy) + 40, 40, checker(hx, hy) + 40] : r > 12 ? [40, 40, 255] : r > 6 ? [40, 160, 255] : layered[p] ? [shade, shade + 60, shade] : [shade, shade, shade])
+  }
+  rebuilt.push({ frame, layered: inside, within6: inside ? within6 / inside : 1, within12: inside ? within12 / inside : 1, outside6: outside ? outside6 / outside : 1 })
+  video.push(canvas)
+}
+await encodeVideo(`${out}/pixel-rebuild-${shot}.mp4`, video, width, height, { numerator: 24000, denominator: 1001 }, video.length)
+// Every held drawing as straight-alpha 16-bit RGBA with where it sits on the world atlas and when it shows:
+// with the plate, the sliding layers and the camera path this recomposes the shot.
+const cels: { layer: number; drawing: number; file: string; first: number; last: number; atlas: { x: number; y: number; width: number; height: number } }[] = []
+for (const layer of layers.layers) for (const [i, drawing] of layer.drawings.entries()) {
+  const cut = await cutOf(layer.id, i), rgba = new Uint16Array(cut.width * cut.height * 4), file = `pixel-cel-${shot}-L${layer.id}-D${String(i).padStart(2, '0')}.png`
+  for (let k = 0; k < cut.width * cut.height; k++) {
+    const a = cut.alpha[k]
+    if (a < .004) continue
+    for (let c = 0; c < 3; c++) rgba[k * 4 + c] = Math.round(Math.min(255, Math.max(0, cut.color[k * 3 + c] / a)) * 257)
+    rgba[k * 4 + 3] = Math.round(Math.min(1, a) * 65535)
+  }
+  await writeRgba(`${out}/${file}`, cut.width, cut.height, rgba)
+  cels.push({ layer: layer.id, drawing: i, file, first: drawing.first, last: drawing.last, atlas: { x: cut.x, y: cut.y, width: cut.width, height: cut.height } })
+}
+await writeFile(`${out}/pixel-cels-${shot}.json`, JSON.stringify({
+  shot, note: 'Atlas pixel (u, v) shows at frame t at x = u + atlas.x + camera[t].dx, y = v + atlas.y + camera[t].dy; the plate and cels share the atlas.',
+  atlas: evidence.atlas, plate: `pixel-plate-${shot}.png`, camera: camera.positions, cels,
+}, null, 1))
+const mean = (key: 'within6' | 'within12' | 'outside6') => rebuilt.reduce((s, r) => s + r[key] * (key === 'outside6' ? 1 : r.layered), 0) / (key === 'outside6' ? rebuilt.length : Math.max(1, rebuilt.reduce((s, r) => s + r.layered, 0)))
+console.log(`rebuilt from layers: drawing pixels within 6 codes ${(mean('within6') * 100).toFixed(1)}%, within 12 ${(mean('within12') * 100).toFixed(1)}%; scene within 6 ${(mean('outside6') * 100).toFixed(1)}%`)
 const known = plate.count.reduce((sum, n) => sum + Number(n > 0), 0)
 await writeFile(`${out}/pixel-layers-${shot}.json`, JSON.stringify({
   shot, frames: source.count, timingMs: timing, silhouetteOptions,
@@ -162,7 +214,7 @@ await writeFile(`${out}/pixel-layers-${shot}.json`, JSON.stringify({
   pairs: evidence.summaries, plate: { atlas: plate.atlas, knownFraction: known / plate.count.length }, perFrame: frames,
   sliding: rigid.map(layer => ({ atlas: layer.atlas, measured: layer.measured, baselines: layer.baselines, total: layer.path.positions[layer.path.positions.length - 1],
     cover: layer.cover.reduce((s, v) => s + v, 0), undecided: layer.decided.reduce((s, v) => s + 1 - v, 0), matteSolved: layer.matte?.solved ?? 0, rim: layer.matte?.alpha.length ?? 0 })),
-  layers: layers.layers.map(layer => ({ id: layer.id, drawings: layer.drawings })), shown: layers.frames,
+  layers: layers.layers.map(layer => ({ id: layer.id, drawings: layer.drawings })), shown: layers.frames, rebuilt,
 }, null, 1))
 console.log('timing', timing, 'plate known', (known / plate.count.length).toFixed(4))
 for (const f of frames.filter((_, i) => i % 8 === 0)) console.log(JSON.stringify(f))

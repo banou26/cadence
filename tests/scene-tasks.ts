@@ -14,7 +14,7 @@ import type { PoolTask } from '../src/pixel-share.ts'
 /** Everything the export reads, in one object a pool can share. */
 export type SceneExport = {
   camera: CameraPath; evidence: MeasuredEvidence; silhouettes: SceneSilhouettes; layers: LayerFrames; plate: LayerPlate; rigid: RigidLayer[]
-  silhouetteOptions: SilhouetteOptions; carved: number[]; grown: number[]; released: number[]; solve: boolean
+  silhouetteOptions: SilhouetteOptions; carved: number[]; grown: number[]; released: number[]; solve: boolean; iterations?: number
 }
 
 let renders: { of?: SceneExport; frames: Map<number, ReturnType<typeof renderScene>> } = { frames: new Map() }
@@ -35,7 +35,7 @@ export async function cutCel(source: PixelFrameSource, input: SceneExport, layer
   const assembled = await assembleCel(source, camera, evidence.atlas, silhouettes, layers, layer, index, scene)
   if (!input.solve) return assembled
   const others = (frame: number) => Uint8Array.from(frameLayerLabels(silhouettes, layers, frame), l => Number(l !== 0 && l !== layer + 1))
-  return solveCel(source, camera, evidence.atlas, assembled, scene, { exclude: others })
+  return solveCel(source, camera, evidence.atlas, assembled, scene, { exclude: others, ...(input.iterations ? { iterations: input.iterations } : {}) })
 }
 
 const checker = (x: number, y: number) => ((x >> 4) + (y >> 4)) % 2 ? 90 : 60

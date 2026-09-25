@@ -34,7 +34,7 @@ else {
 const started = performance.now(), rigidTracks = process.env.RIGID === '0' ? [] : rigidPaths(camera)
 // The scene's planes back to front: with planes behind the camera's own, it joins them and the farthest is the backdrop.
 const describe = (layer: RigidLayer) => `${layer.backdrop ? 'backdrop, ' : layer.camera ? 'camera plane, ' : ''}speed ${layer.depth.toFixed(2)}, baselines ${layer.baselines.join(' ')}, cover ${layer.cover.reduce((s, v) => s + v, 0)} of ${layer.cover.length}, undecided ${layer.decided.reduce((s, v) => s + 1 - v, 0)}`
-let rigid: RigidLayer[] = await measureScenePlanes(source, camera, orderPlanes(camera, rigidTracks))
+let rigid: RigidLayer[] = await measureScenePlanes(source, camera, orderPlanes(camera, rigidTracks), threads)
 for (const layer of rigid) console.log(`rigid layer, first pass: ${describe(layer)}`)
 // REUSE_EVIDENCE=<dump directory> loads a dumped, already annotated evidence, others masks included, instead of measuring it.
 const evidence = process.env.REUSE_EVIDENCE ? await loadEvidence(process.env.REUSE_EVIDENCE, camera) : await annotateScenery(source, await measureDrawingEvidence(source, camera, { ...JSON.parse(evidenceJson), rigid, ...threads }))

@@ -69,7 +69,7 @@ const timing: Record<string, number> = { camera: clock() - started }
 started = clock()
 // Layers that slide with their own motion, back to front: over the camera's plate, such as a parallax
 // forest, or behind the camera's own plane, which then joins them with the farthest as the backdrop.
-let rigid: RigidLayer[] = await measureScenePlanes(source, camera, orderPlanes(camera, rigidPaths(camera)), { progress: log('sliding layer') })
+let rigid: RigidLayer[] = await measureScenePlanes(source, camera, orderPlanes(camera, rigidPaths(camera)), { progress: log('sliding layer'), ...threads })
 timing.rigid = clock() - started; started = clock()
 const evidence = await annotateScenery(source, await measureDrawingEvidence(source, camera, { progress: log('changes'), rigid, ...threads }), { progress: log('scenery') })
 timing.changes = clock() - started; started = clock()
@@ -127,7 +127,8 @@ const layers = layerFrames(evidence, silhouettes)
 timing.layers = clock() - started
 // The export's inputs in one object: the driver renders and solves from it (tests/scene-tasks.ts), or its
 // pool's workers do, a range of cels or frames each.
-const exportInput: SceneExport = { camera, evidence, silhouettes, layers, plate, rigid, silhouetteOptions, carved: refined.carved, grown: grown.grown, released, solve: process.env.CEL_SOLVE !== '0' }
+const exportInput: SceneExport = { camera, evidence, silhouettes, layers, plate, rigid, silhouetteOptions, carved: refined.carved, grown: grown.grown, released, solve: process.env.CEL_SOLVE !== '0',
+  ...(process.env.CEL_ITERATIONS ? { iterations: Number(process.env.CEL_ITERATIONS) } : {}) }
 const sharedExport = pool ? shareDeep(exportInput) : exportInput
 const inRanges = async <T>(task: string, input: unknown, count: number, one: (index: number) => Promise<T>): Promise<T[]> => {
   if (pool) return (await pool.map<T[]>(task, input, splitRange(0, count, pool.size * 2))).flat()
@@ -136,9 +137,13 @@ const inRanges = async <T>(task: string, input: unknown, count: number, one: (in
   return out
 }
 // Each held drawing matted over its hold, then its color solved against every frame of the hold at the
-// camera's sub-pixel phases (CEL_SOLVE=0 keeps the matte), other layers' pixels kept out of the fit.
-const keys = layers.layers.flatMap(layer => layer.drawings.map((_, i) => [layer.id, i] as [number, number]))
-const solved = await inRanges('cels', { input: sharedExport, keys }, keys.length, k => cutCel(source, exportInput, keys[k][0], keys[k][1]))
+// camera's sub-pixel phases (CEL_SOLVE=0 keeps the matte, CEL_ITERATIONS=<n> caps the solve), other layers' pixels kept out of the fit.
+// On threads each cel is its own task, the largest first: a layer's big drawings would otherwise share a range
+// and one worker (street-busy: 512 s of solves over a 30-frame cut).
+const keys = layers.layers.flatMap(layer => layer.drawings.map((drawing, i) => [layer.id, i, drawing.area * (drawing.last - drawing.first + 1)] as [number, number, number]))
+  .sort((a, b) => b[2] - a[2]).map(([layer, i]) => [layer, i] as [number, number])
+const solved = pool ? (await pool.map<HeldCel[]>('cels', { input: sharedExport, keys }, keys.map((_, k) => [k, k + 1] as [number, number]))).flat()
+  : await inRanges('cels', undefined, keys.length, k => cutCel(source, exportInput, keys[k][0], keys[k][1]))
 const cuts: Record<string, HeldCel> = Object.fromEntries(keys.map(([layer, i], k) => [`${layer}:${i}`, solved[k]]))
 const cutOf = (layer: number, index: number) => cuts[`${layer}:${index}`]
 // One sheet per layer: every held drawing, assembled over its hold, over a checkerboard.

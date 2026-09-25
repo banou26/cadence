@@ -293,6 +293,73 @@ within 12 codes: a hard edge resampled onto the atlas and back costs several cod
 itself. Plate drift takes a lighting ramp from 91% of pixels off by over 2 codes to
 under 2%.
 
+### Planes behind the camera (`orderPlanes`, `measureScenePlanes`, 2026-09-25)
+
+A pan over trunks with forest planes behind them (long-pan) has no plate in the camera's
+coordinates at all: the trunks are the camera's own plane, and everything between them
+slides slower. The scene is now a list of planes back to front.
+
+1. `orderPlanes`: in a pan the farther the slower, so a plane is behind the camera's when
+   it is slower and its median step points the same way. With none behind (market-pan,
+   street-busy) nothing changes. Otherwise the camera's own plane joins the list with a
+   cover of its own, and the slowest plane becomes the backdrop: never measured, cover
+   all ones, it paints wherever no nearer plane does. Speed is only a parallax prior: a
+   plane moving on its own, or scenery sliding behind a still foreground, gets it wrong.
+2. `measureScenePlanes`: front to back, each plane tested against every other one
+   (`measurePlaneCover`) with two changes. `arrival` traces each other plane's content at
+   the paint's destination back to where that plane held it in the first frame; the old
+   check read the first frame at the destination, which is the same test only when the
+   other planes hold still, and read the trunks' leading edges as scenery. `occluders`
+   skips a test only where a nearer plane hides this plane's pixel in the first frame or
+   hides where its paint goes in the second; skipping every test whose destinations any
+   trunk covers left the planes behind too few tests.
+3. `buildScenePlates`: each plane's plate from the frames where no drawing and no nearer
+   plane (grown by 1 px, its antialiased rim) hides it, and its rim matted against the
+   planes behind it composited. With a backdrop the camera plate is empty.
+4. The carve cuts to any depth where the camera's own plane does not show (`planeShown`),
+   and near the edge only over it, where a drawing held still in the camera's coordinates
+   matches its plate. `rigidRim` leaves the camera plane and the backdrop out: the camera
+   plane's first-pass cover holds every held drawing, so its edge would read outlines as
+   occlusion.
+5. `refineRigidScene` runs the second pass over the ordered planes: every plane but the
+   backdrop measured again without the drawings, cover what lies behind it explains
+   dropped, plates and mattes rebuilt back to front.
+6. `claimRigidCover`, in that second pass when planes lie behind the camera's own: the
+   inside of a smooth trunk wider than the longest test shift matches every motion, so no
+   test calls it paint, and it spans the frame's height, so no hole filling reaches it.
+   Every atlas pixel gets a candidate color (the trimmed mean of the frames where nothing
+   in front hides it); a pixel is claimed when 6 or more frames saw it, 70% of them match
+   the candidate within 6 codes, what lies behind misses them by 6 codes more on average,
+   and it connects to the cover. Found on long-pan, whose foreground trunk is 360 px wide
+   against a 320 px shift and matches itself within 1 to 3 codes (`tests/pixel-rows-probe.ts`),
+   while the camera plane's first cover held 4 to 5% of most rows
+   (`tests/pixel-rows-cover.ts`).
+
+Controls in `tests/pixel-planes.test.ts`: a 36-frame pan with textured trunks at 7 px per
+frame (the camera), bushes at 4 and a backdrop at 1.8, 4-sample supersampling; a variant
+with a trunk 4 px from both neighbors for the second pass. Each rule was removed and a
+test went red:
+
+| rule removed | measured with the rule | without it |
+| --- | --- | --- |
+| arrival | trunk recall 96.7%, gaps 0.25% | recall 79.5%, gaps 7.7% |
+| occluders | bush recall 83.3%, gaps 3.0% | bush recall 45.2% |
+| nearer rim in `hiddenBy` | backdrop plate within 8 codes on 92.4% | 89.7% |
+| `behind` for mattes and plates | camera rim alpha error 0.017 over 6,614 pixels | scene unknown |
+| carve depth from `planeShown` | gaps carved 85 to 99%, trunks kept 99 to 100% | trunks carved |
+| second pass over the camera plane | narrow gaps covered 5.9% (100% after the first pass) | 100% |
+| claim (a flat trunk 160 px wide) | trunk covered 92.0%, gaps 0.87%, scene 0.1 to 1.0% wrong | 26.4%, scene 24 to 26% wrong |
+| claims grown from the cover | gaps 0.87% | 1.3% |
+
+The second pass cuts wrong scene pixels (over 8 codes) from 3.2 to 3.8% of the known
+ones to 0.9 to 1.7%. What is left unknown sits at the frame edges early and late in the
+shot, content the pan showed for too few frames to decide.
+
+With no plane behind the camera the new code is the old one: on market-pan and
+street-busy the variants harness wrote byte-identical silhouettes, plate, plate counts,
+evidence and covers, and an identical report, before and after (checked with `cmp`; a
+plate drift cell of 32 instead of 64, as a control, changes every one of them).
+
 ### Held ink checked against the frame, and leaving scenery (2026-09-25)
 
 On street-busy the forest and mountains stayed inside the silhouettes after the sliding
@@ -378,6 +445,23 @@ dominant side of a split at its first-pass mean, instead of the trimmed mean, wa
 that: where the walker hid the scenery afterwards the coat became the plate outright, growth
 lost the synthetic coat (28% against 97%) and market-pan got worse (31,061 missed against
 26,787), so the plate stays a trimmed mean.
+
+### Rebuilt from the exported files alone (`tests/pixel-recompose.ts`, 2026-09-25)
+
+What anyone reading the exports gets: `tests/pixel-recompose.ts <shot>` decodes only the
+plate PNG and its drift, the plane PNGs and the cel PNGs with their two JSON files, rebuilds
+every frame back to front and compares it with the source per class of pixel. On
+market-pan (largest channel difference, codes):
+
+| pixels | count | within 3 | within 6 | within 12 | mean |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| scene | 224.8M | 88.7% | 99.0% | 100.0% | 1.63 |
+| inside a cel | 11.0M | 83.9% | 97.8% | 99.7% | 1.80 |
+| a cel's antialiased edge | 715k | 66.2% | 88.4% | 97.1% | 3.22 |
+
+548k pixels over 117 frames stay unknown, where a character stood for the whole shot. The
+exports reproduce the pipeline's own rebuild (96.0% of drawing pixels within 6 codes), and
+the weak class is the cels' edges.
 
 ### Controls (`tests/pixel-layers.test.ts`, each proven by removing its fix)
 

@@ -8,6 +8,7 @@ import { buildScenePlates, growSilhouettes, refineRigidScene, refineSilhouettes 
 import { measureScenePlanes, orderPlanes, promoteBackdrop, renderScene, rigidPaths, type RigidLayer } from '../src/pixel-rigid.ts'
 import { layerFrames } from '../src/pixel-frames.ts'
 import { dumpScene, loadEvidence } from './evidence-dump.ts'
+import { createPool } from '../src/pixel-pool.ts'
 
 // GROW='<grow options json>' tunes the growth into what the scene cannot explain after the carve, GROW=0 skips it. RIGID=0 skips rigid layers, MATTE=0 their rim mattes, HOLD=0 the check of held ink against each frame, DRIFT=<cell> sets the plate drift cell (0 disables). Usage: node --import tsx tests/pixel-layers-variants.ts <shot> <camera-cache.json> '<evidence options json>' '<silhouette options json>' [report.json] [dump directory] ['<carve options json>']
 await initOpenCV()
@@ -15,7 +16,15 @@ const [shot = 'market-pan', cameraFile, evidenceJson = '{}', silhouetteJson = '{
 const paths = await discoverFrames(`work/shots/${shot}`)
 const frames: PixelFrame[] = []
 for (const path of paths) frames.push(pixelFrame(await readFrame(path)))
-const source: PixelFrameSource = { count: frames.length, width: frames[0].width, height: frames[0].height, frame: async index => frames[index] }
+// Worker threads for the stages that take a pool (src/pixel-pool.ts); THREADS=<n> sets how many, THREADS=0 runs everything here.
+const pool = process.env.THREADS === '0' ? undefined : await createPool(process.env.THREADS ? Number(process.env.THREADS) : undefined)
+if (pool) {
+  await pool.setFrames(frames)
+  // The shared copies from here on, so the frames are held once.
+  for (let index = 0; index < frames.length; index++) frames[index] = await pool.source.frame(index)
+}
+const threads = pool ? { pool } : {}
+const source: PixelFrameSource = pool ? pool.source : { count: frames.length, width: frames[0].width, height: frames[0].height, frame: async index => frames[index] }
 let camera: MeasuredCamera
 if (cameraFile && existsSync(cameraFile)) camera = JSON.parse(await readFile(cameraFile, 'utf8'))
 else {
@@ -28,13 +37,13 @@ const describe = (layer: RigidLayer) => `${layer.backdrop ? 'backdrop, ' : layer
 let rigid: RigidLayer[] = await measureScenePlanes(source, camera, orderPlanes(camera, rigidTracks))
 for (const layer of rigid) console.log(`rigid layer, first pass: ${describe(layer)}`)
 // REUSE_EVIDENCE=<dump directory> loads a dumped, already annotated evidence, others masks included, instead of measuring it.
-const evidence = process.env.REUSE_EVIDENCE ? await loadEvidence(process.env.REUSE_EVIDENCE, camera) : await annotateScenery(source, await measureDrawingEvidence(source, camera, { ...JSON.parse(evidenceJson), rigid }))
-const first = await sceneSilhouettes(evidence, { ...JSON.parse(silhouetteJson), ...(process.env.HOLD === '0' ? {} : { source }) })
+const evidence = process.env.REUSE_EVIDENCE ? await loadEvidence(process.env.REUSE_EVIDENCE, camera) : await annotateScenery(source, await measureDrawingEvidence(source, camera, { ...JSON.parse(evidenceJson), rigid, ...threads }))
+const first = await sceneSilhouettes(evidence, { ...JSON.parse(silhouetteJson), ...(process.env.HOLD === '0' ? {} : { source }), ...threads })
 const { width, height } = source, size = width * height
 const drift = process.env.DRIFT === undefined ? {} : { drift: Number(process.env.DRIFT) }
 // The camera plate, then every plane's plate and rim matte back to front.
 const scenePlates = async (from: typeof first) => {
-  const built = await buildScenePlates(source, camera, from, rigid, { evidence, mattes: process.env.MATTE !== '0', ...drift })
+  const built = await buildScenePlates(source, camera, from, rigid, { evidence, mattes: process.env.MATTE !== '0', ...drift, ...threads })
   rigid = built.layers
   return built.plate
 }
@@ -46,17 +55,17 @@ if (process.env.PROMOTE !== '0') {
 }
 let silhouettes = first, plate = await scenePlates(first)
 if (carveJson) {
-  let carved: SceneSilhouettes & { carved?: number[] } = await refineSilhouettes(source, camera, first, plate, { ...JSON.parse(carveJson), layers: rigid })
+  let carved: SceneSilhouettes & { carved?: number[] } = await refineSilhouettes(source, camera, first, plate, { ...JSON.parse(carveJson), layers: rigid, ...threads })
   console.log('carved per frame', carved.carved!.filter((_, i) => i % 16 === 8).join(' '))
   if (rigid.length) {
-    const second = await refineRigidScene(source, camera, carved, rigid, { evidence, carve: JSON.parse(carveJson) })
+    const second = await refineRigidScene(source, camera, carved, rigid, { evidence, carve: JSON.parse(carveJson), ...threads })
     rigid = second.layers; carved = second.silhouettes
     for (const [k, layer] of rigid.entries()) console.log(`rigid layer, second pass: ${describe(layer)}, ${second.dropped[k]} dropped by what lies behind`)
     console.log('carved per frame, second pass', carved.carved!.filter((_, i) => i % 16 === 8).join(' '))
   }
   silhouettes = carved; plate = await scenePlates(carved)
   if (process.env.GROW !== '0') {
-    const grown = await growSilhouettes(source, camera, carved, plate, { ...JSON.parse(process.env.GROW ?? '{}'), layers: rigid })
+    const grown = await growSilhouettes(source, camera, carved, plate, { ...JSON.parse(process.env.GROW ?? '{}'), layers: rigid, ...threads })
     console.log('grown per frame', grown.grown.filter((_, i) => i % 16 === 8).join(' '))
     silhouettes = grown; plate = await scenePlates(grown)
   }
@@ -91,3 +100,4 @@ if (dump) {
   await writeFile(`${dump}/plate.f32`, Buffer.from(plate.data.buffer))
   await writeFile(`${dump}/plate-count.u16`, Buffer.from(plate.count.buffer))
 }
+await pool?.close()

@@ -210,7 +210,7 @@ export async function bandMedianPlate(source: PixelFrameSource, camera: CameraPa
 }
 
 /** One frame of silhouettes from its mask: the packed mask, its area and its components. */
-function silhouetteFrame(mask: Uint8Array, width: number, height: number): SceneSilhouettes['frames'][number] {
+export function silhouetteFrame(mask: Uint8Array, width: number, height: number): SceneSilhouettes['frames'][number] {
   using solid = matFromArray(height, width, CV_8UC1, mask), labels = new Mat(), stats = new Mat(), centroids = new Mat()
   const count = connectedComponentsWithStats(solid, labels, stats, centroids, 8), s = stats.data32S, columns = stats.cols, components: SceneSilhouettes['frames'][number]['components'] = []
   for (let label = 1; label < count; label++) components.push({ area: s[label * columns + CC_STAT_AREA], box: [s[label * columns + CC_STAT_LEFT], s[label * columns + CC_STAT_TOP], s[label * columns + CC_STAT_WIDTH], s[label * columns + CC_STAT_HEIGHT]] })

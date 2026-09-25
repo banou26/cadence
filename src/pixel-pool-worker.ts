@@ -5,6 +5,7 @@ import { layerPlateDrift, layerPlateSamples, measureDrawingEvidence, sceneSilhou
 import { growSilhouettes, refineSilhouettes } from './pixel-refine.ts'
 import { planeCoverCounts, rigidLumaSamples, rigidPlateDrift, rigidPlateSamples } from './pixel-rigid.ts'
 import type { PoolTask } from './pixel-share.ts'
+import { heldPlateRows, stillFrames } from './pixel-still.ts'
 
 // One worker of `pixel-pool.ts`: each task runs a stage over a range of the shared frames.
 let source: PixelFrameSource | undefined
@@ -30,6 +31,8 @@ const tasks: Record<string, PoolTask> = {
   rigidLumaSamples: async ({ sampling }, range) => rigidLumaSamples(frames(), sampling, range),
   rigidPlateDrift: async ({ sampling, plate, cell }, range) => rigidPlateDrift(frames(), sampling, plate, cell, range),
   planeCounts: async ({ path, others, options }, range) => planeCoverCounts(frames(), path, others, options, range),
+  heldPlate: async ({ camera, atlas, options, silhouettes }, range) => heldPlateRows(frames(), camera, atlas, range, options, silhouettes),
+  stillCarve: async ({ camera, silhouettes, plate, index, options }, range) => stillFrames(frames(), camera, silhouettes, plate, index, options, range),
 }
 
 /** The buffers of a result's own typed arrays, moved to the main thread rather than copied. */

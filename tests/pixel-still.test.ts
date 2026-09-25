@@ -1,0 +1,139 @@
+import assert from 'node:assert/strict'
+import { before, test } from 'node:test'
+import { initOpenCV } from '@banou/opencv-wasm'
+import { cameraPath } from '../src/pixel-drawings.ts'
+import type { PixelFrame } from '../src/pixel-frame.ts'
+import { measureDrawingEvidence, packMask, unpackMask, type PixelFrameSource, type SceneSilhouettes } from '../src/pixel-layers.ts'
+import { carveStill } from '../src/pixel-still.ts'
+
+before(async () => { await initOpenCV() })
+
+// A slow pan over planked scenery with a group whose silhouettes the closing merged, as market-pan's: A walks
+// 6 px a drawing and is redrawn on threes, bobbing and its outline boiling; B never changes; C walks in beside A
+// and stops at frame 15 while A goes on. The silhouettes bridge A to B across a strip of scenery, and A to C.
+const W = 260, H = 150, FRAMES = 27, PAN = -1.5
+const hold = (t: number) => Math.floor(t / 3), bob = (drawing: number) => [0, 2, 1][drawing % 3]
+const a = (t: number) => ({ x: 40 + 6 * hold(t), y: 40 + bob(hold(t)), w: 40, h: 80, boil: hold(t) % 2 })
+const b = { x: 130, y: 45, w: 30, h: 70 }
+const c = (t: number) => ({ x: 10 + 4 * Math.min(hold(t), 5), y: 50 + bob(Math.min(hold(t), 5)), w: 22, h: 60, boil: Math.min(hold(t), 5) % 2 })
+const inBox = (u: number, v: number, r: { x: number; y: number; w: number; h: number }) => u >= r.x && u < r.x + r.w && v >= r.y && v < r.y + r.h
+const edge = (u: number, v: number, r: { x: number; y: number; w: number; h: number }) => Math.min(u - r.x, r.x + r.w - 1 - u, v - r.y, r.y + r.h - 1 - v)
+function world(u: number, v: number, t: number): number[] {
+  const ra = a(t), rc = c(t)
+  if (inBox(u, v, ra)) return edge(u, v, ra) < 2 + ra.boil ? [25, 22, 30] : [90, 120, 190]
+  if (inBox(u, v, rc)) return edge(u, v, rc) < 2 + rc.boil ? [25, 22, 30] : [60, 170, 90]
+  if (inBox(u, v, b)) return edge(u, v, b) < 2 ? [25, 22, 30] : [200, 150, 110]
+  // Planks with dark seams, like the wagon's bed.
+  const shade = 30 * ((((Math.floor(u / 9) * 37 + Math.floor(v / 13) * 91) % 17) / 17) - .5)
+  return Math.floor(u) % 9 === 0 ? [45, 50, 60] : [120 + shade, 110 + shade, 100 + shade]
+}
+// Rendered soft, as a compositor and an encoder leave a painting, each pixel a tent-weighted mean of the world
+// across two pixels: the half-pixel frames are then not point-sampled, and a 1 px seam does not read as a change.
+const render = (at: (u: number, v: number, t: number) => number[], width: number, height: number, count: number): PixelFrame[] => Array.from({ length: count }, (_, t) => {
+  const data = new Float32Array(width * height * 3)
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+    const sum = [0, 0, 0]
+    for (const [d, weight] of [[-1, 1], [-.5, 2], [0, 3], [.5, 2], [1, 1]]) at(x + d + PAN * t, y, t).forEach((v, c) => { sum[c] += v * weight / 9 })
+    data.set(sum, (y * width + x) * 3)
+  }
+  return { width, height, data }
+})
+const frames = render(world, W, H, FRAMES)
+const source: PixelFrameSource = { count: FRAMES, width: W, height: H, frame: async t => frames[t] }
+const camera = cameraPath(W, H, frames.slice(1).map(() => ({ dx: -PAN, dy: 0 })))
+// The merged silhouettes: the three drawings, a bridge of scenery from A to B from frame 6 (before it the plate
+// sees that scenery, as market-pan's plate sees the wagon wherever the walkers do not always stand), and one
+// from C to A.
+const gap = (u: number, v: number, t: number) => t >= 6 && u >= a(t).x + a(t).w && u < b.x && v >= 60 && v < 90
+const link = (u: number, v: number, t: number) => u >= c(t).x + c(t).w && u < a(t).x && v >= 70 && v < 80
+const silhouettes: SceneSilhouettes = { width: W, height: H, options: { minimumArea: 100 }, frames: frames.map((_, t) => {
+  const mask = new Uint8Array(W * H)
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const u = x + PAN * t
+    mask[y * W + x] = Number(inBox(u, y, a(t)) || inBox(u, y, b) || inBox(u, y, c(t)) || gap(u, y, t) || link(u, y, t))
+  }
+  return { packed: packMask(mask), area: 0, components: [] }
+}) }
+
+/**
+ * Of each region at frame t, the fraction still inside the silhouette after the carve. The gap leaves out its
+ * columns beside A's and B's lines, whose 3x3 patches hold the line and stay with the drawing.
+ */
+function kept(carved: SceneSilhouettes, t: number) {
+  const mask = unpackMask(carved.frames[t].packed, W * H), count = { a: [0, 0], b: [0, 0], c: [0, 0], gap: [0, 0] }
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const u = x + PAN * t, p = y * W + x
+    const key = inBox(u, y, a(t)) ? 'a' : inBox(u, y, b) ? 'b' : inBox(u, y, c(t)) ? 'c' : gap(u, y, t) && u >= a(t).x + a(t).w + 1 && u < b.x - 1 ? 'gap' : undefined
+    if (!key) continue
+    count[key][0]++; count[key][1] += mask[p]
+  }
+  // An empty region reads NaN, which fails every check.
+  return Object.fromEntries(Object.entries(count).map(([k, [n, m]]) => [k, n ? m / n : NaN])) as Record<keyof typeof count, number>
+}
+
+test('what holds still across the scene leaves the merged silhouettes, what moves or arrived and stopped stays', async () => {
+  const evidence = await measureDrawingEvidence(source, camera, { rigid: [] })
+  const carved = await carveStill(source, camera, evidence, silhouettes)
+  const middle = kept(carved, 13), late = kept(carved, 23)
+  assert.ok(middle.gap < .05, `the scenery between A and B is carved: ${(middle.gap * 100).toFixed(1)}% kept`)
+  assert.ok(middle.b < .1, `B, which never changes, is background: ${(middle.b * 100).toFixed(1)}% kept`)
+  assert.ok(middle.a > .95, `A, walking, is kept: ${(middle.a * 100).toFixed(1)}%`)
+  assert.ok(late.a > .95, `A late: ${(late.a * 100).toFixed(1)}%`)
+  assert.ok(late.c > .95, `C, which walked in and stopped, is kept after it stops: ${(late.c * 100).toFixed(1)}%`)
+})
+
+// The rules past the plate flood, on a second pan over planks. D walks in, stands from frame 15 to 41 over
+// planks the plate saw first, and walks off. F stands from the start to frame 14, so the plate there is F; the
+// planks it leaves show until G arrives over them at 42, larger, inside a bridge the silhouettes put over them. K
+// never changes, inside a ring of boiling line that no flood crosses. H comes down into view by frame 3 and
+// stands to frame 35, so the plate there is H too, then walks off, leaving planks no silhouette covers. S never
+// changes either, and waves a small arm the carve of S leaves on its own; a speck on S flickers for two frames.
+const W2 = 260, H2 = 120, FRAMES2 = 60
+const d = (t: number) => { const h = hold(t); return { x: h < 5 ? 20 - 16 * (5 - h) : h <= 13 ? 20 : 20 + 16 * (h - 13), y: 30 + (h < 5 || h > 13 ? bob(h) : 0), w: 24, h: 50, boil: h < 5 || h > 13 ? h % 2 : 0 } }
+const f = { x: 90, y: 30, w: 30, h: 50 }, g = { x: 86, y: 26, w: 38, h: 58 }, k = { x: 180, y: 40, w: 20, h: 20 }, ring = { x: 174, y: 34, w: 32, h: 32 }
+const hh = (t: number) => ({ x: 135, y: hold(t) < 1 ? -40 : hold(t) < 12 ? 35 : 35 - 12 * (hold(t) - 11), w: 24, h: 50 }), still = { x: 55, y: 45, w: 20, h: 30 }
+const arm = (t: number) => ({ x: 75, y: hold(t) % 2 ? 59 : 55, w: 6, h: 4 }), reach = { x: 75, y: 55, w: 6, h: 8 }, speck = { x: 60, y: 60, w: 5, h: 5 }
+function world2(u: number, v: number, t: number): number[] {
+  const rd = d(t)
+  if (inBox(u, v, rd)) return edge(u, v, rd) < 2 + rd.boil ? [25, 22, 30] : [60, 90, 170]
+  if (t < 15 && inBox(u, v, f)) return edge(u, v, f) < 2 ? [25, 22, 30] : [150, 90, 60]
+  if (t >= 42 && inBox(u, v, g)) return edge(u, v, g) < 2 ? [25, 22, 30] : [70, 160, 200]
+  if (inBox(u, v, k)) return edge(u, v, k) < 2 ? [25, 22, 30] : [200, 150, 110]
+  if (inBox(u, v, hh(t))) return edge(u, v, hh(t)) < 2 ? [25, 22, 30] : [170, 110, 150]
+  if ((t === 30 || t === 31) && inBox(u, v, speck)) return [30, 200, 230]
+  if (inBox(u, v, still)) return edge(u, v, still) < 2 ? [25, 22, 30] : [140, 140, 90]
+  if (inBox(u, v, arm(t))) return [60, 60, 200]
+  if (inBox(u, v, ring)) return (Math.floor(u / 2) + Math.floor(v / 2) + hold(t)) % 2 ? [25, 22, 30] : [90, 120, 190]
+  const shade = 30 * ((((Math.floor(u / 9) * 37 + Math.floor(v / 13) * 91) % 17) / 17) - .5)
+  return Math.floor(u) % 9 === 0 ? [45, 50, 60] : [120 + shade, 110 + shade, 100 + shade]
+}
+const frames2 = render(world2, W2, H2, FRAMES2)
+const source2: PixelFrameSource = { count: FRAMES2, width: W2, height: H2, frame: async t => frames2[t] }
+const camera2 = cameraPath(W2, H2, frames2.slice(1).map(() => ({ dx: -PAN, dy: 0 })))
+const region2 = (u: number, v: number, t: number) => inBox(u, v, d(t)) ? 'd' : t < 42 && inBox(u, v, f) ? 'f' : t >= 42 && inBox(u, v, g) ? 'g' : inBox(u, v, k) ? 'k'
+  : inBox(u, v, ring) ? 'ring' : inBox(u, v, hh(t)) ? 'h' : inBox(u, v, speck) ? 'speck' : inBox(u, v, still) ? 's' : inBox(u, v, reach) ? 'arm' : undefined
+const silhouettes2: SceneSilhouettes = { width: W2, height: H2, options: { minimumArea: 100 }, frames: frames2.map((_, t) => {
+  const mask = new Uint8Array(W2 * H2)
+  for (let y = 0; y < H2; y++) for (let x = 0; x < W2; x++) mask[y * W2 + x] = Number(!!region2(x + PAN * t, y, t))
+  return { packed: packMask(mask), area: 0, components: [] }
+}) }
+
+test('drawings that stood still for part of the shot stay, the scenery one uncovered goes, and so does what holds still inside a boiling ring', async () => {
+  const evidence = await measureDrawingEvidence(source2, camera2, { rigid: [] })
+  const carved = await carveStill(source2, camera2, evidence, silhouettes2), t = 30
+  const mask = unpackMask(carved.frames[t].packed, W2 * H2), count: Record<string, [number, number]> = { d: [0, 0], f: [0, 0], k: [0, 0], h: [0, 0], s: [0, 0], arm: [0, 0], speck: [0, 0] }
+  // K without its rim, where the soft rendering mixes the ring's boil in.
+  for (let y = 0; y < H2; y++) for (let x = 0; x < W2; x++) {
+    const u = x + PAN * t, key = region2(u, y, t)
+    if (!key || !count[key] || (key === 'k' && edge(u, y, k) < 2)) continue
+    count[key][0]++; count[key][1] += mask[y * W2 + x]
+  }
+  const kept = Object.fromEntries(Object.entries(count).map(([key, [n, m]]) => [key, n ? m / n : NaN]))
+  assert.ok(kept.d > .95, `D, standing between two walks, is kept: ${(kept.d * 100).toFixed(1)}%`)
+  assert.ok(kept.f < .1, `the planks F uncovered are carved: ${(kept.f * 100).toFixed(1)}% kept`)
+  assert.ok(kept.k < .1, `K, still inside the ring, is carved: ${(kept.k * 100).toFixed(1)}% kept`)
+  assert.ok(kept.h > .95, `H, standing from when it came into view until it walks off, is kept: ${(kept.h * 100).toFixed(1)}%`)
+  assert.ok(kept.s < .1, `S is carved: ${(kept.s * 100).toFixed(1)}% kept`)
+  assert.ok(kept.arm > .9, `the arm it waves is kept, however small: ${(kept.arm * 100).toFixed(1)}%`)
+  assert.ok(kept.speck === 0, `the speck that flickers is not a layer: ${(kept.speck * 100).toFixed(1)}% kept`)
+})

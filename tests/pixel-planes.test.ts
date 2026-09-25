@@ -53,6 +53,17 @@ const sceneWith = (isTrunk: (u: number) => boolean, flat = (_: number) => false)
 }
 export const scene = sceneWith(trunk)
 export { sceneWith, trunkIn, trunks }
+/** A defocused trunk in the camera's plane whose edges fade over 12 px, over a scene with no other trunk near it. */
+export const softAlpha = (u: number) => { const ramp = (v: number) => Math.min(1, Math.max(0, v / 12)); const a = ramp(u - 300) * ramp(460 - u); return a * a * (3 - 2 * a) }
+const clear = trunkIn(trunks.filter(t => t.x + t.half < 285 || t.x - t.half > 475))
+export const clearScene = sceneWith(clear)
+export const softScene = (x: number, y: number, t: number): number[] => {
+  const near = x + NEAR * t, a = softAlpha(near), behind = clearScene(x, y, t)
+  if (a <= 0) return behind
+  const s = 12 * Math.sin(Math.PI * (near - 300) / 160), paint = [38 + s, 34 + s, 44 + s]
+  return behind.map((v, k) => paint[k] * a + v * (1 - a))
+}
+export const softTrunk = (u: number) => clear(u) || softAlpha(u) > 0
 export const render = (at: (x: number, y: number, t: number) => number[]): PixelFrame[] => Array.from({ length: FRAMES }, (_, t) => {
   const data = new Float32Array(W * H * 3), next = random(600 + t)
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
@@ -306,4 +317,38 @@ test('the second pass claims the inside of a smooth trunk wider than every test 
     const { wrong } = sceneScore(second.plate!, second.layers, frame, 8, wideFrames)
     assert.ok(wrong < .04, `frame ${frame}: wrong ${wrong.toFixed(4)}`)
   }
+})
+
+// The defocused trunk: its edges fade over 12 px, so its rim is a ramp of alphas, not one pixel.
+const softFrames = render(softScene), softSource: PixelFrameSource = { ...source, frame: async index => softFrames[index] }
+const softTruth = (u: number) => (softAlpha(u + .25) + softAlpha(u + .75)) / 2
+/** Mean alpha error over the camera plane's ramp pixels, and the share of ramp pixels the scene rebuilds within 3 codes. */
+function rampScore(plate: Parameters<typeof renderScene>[0], layers: RigidLayer[]) {
+  const { atlas, cover, matte } = layers[2]
+  let n = 0, error = 0
+  for (let y = 2; y < atlas.height - 2; y++) for (let a = 0; a < atlas.width; a++) {
+    const u = a + atlas.x, t = softTruth(u), i = y * atlas.width + a
+    if (t <= 0 || t >= 1) continue
+    const k = matte ? matte.slot[i] : -1
+    n++; error += Math.abs((k >= 0 && matte!.alpha[k] >= 0 ? matte!.alpha[k] : cover[i]) - t)
+  }
+  let pixels = 0, within3 = 0
+  for (const frame of [4, 12, 20]) {
+    const rendered = renderScene(plate, camera, layers, frame), v = softFrames[frame].data
+    for (let y = 2; y < H - 2; y++) for (let x = 0; x < W; x++) {
+      const t = softTruth(x + NEAR * frame), p = y * W + x
+      if (t <= 0 || t >= 1 || !rendered.known[p]) continue
+      pixels++; within3 += Number(Math.max(...[0, 1, 2].map(c => Math.abs(v[p * 3 + c] - rendered.data[p * 3 + c]))) <= 3)
+    }
+  }
+  return { alpha: error / n, within3: within3 / pixels }
+}
+
+test('a defocused rim is solved across its ramp against plates with the nearer planes peeled off', async () => {
+  const first = await buildScenePlates(softSource, camera, nothing, await measureScenePlanes(softSource, camera, orderPlanes(camera, rigidPaths(camera))))
+  const { layers } = await refineRigidScene(softSource, camera, nothing, first.layers)
+  const narrow = await buildScenePlates(softSource, camera, nothing, layers), wide = await buildScenePlates(softSource, camera, nothing, layers, { band: 10, peel: 2 })
+  const before = rampScore(narrow.plate, narrow.layers), after = rampScore(wide.plate, wide.layers)
+  assert.ok(after.within3 > .87, `ramp within 3 codes ${after.within3.toFixed(4)}, ${before.within3.toFixed(4)} with the default rim`)
+  assert.ok(after.alpha < before.alpha - .05, `ramp alpha error ${after.alpha.toFixed(4)}, ${before.alpha.toFixed(4)} with the default rim`)
 })

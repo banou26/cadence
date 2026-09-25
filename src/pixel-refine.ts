@@ -6,7 +6,7 @@ import { fillEnclosed, frameOffset, worldAtlas, type CameraPath } from './pixel-
 import { pixelLuma, type PixelFrame } from './pixel-frame.ts'
 import { buildLayerPlate, packMask, unpackMask, type MeasuredCamera, type MeasuredEvidence, type PixelFrameSource, type SceneSilhouettes, type StageProgress } from './pixel-layers.ts'
 import { finishPlate, plateStatistics, renderPlate, type LayerPlate } from './pixel-plate.ts'
-import { buildRigidPlate, hiddenBy, matteRigidLayer, measureScenePlanes, planeShown, refineRigidCover, renderCover, renderScene, type RigidLayer } from './pixel-rigid.ts'
+import { buildRigidPlate, claimRigidCover, hiddenBy, matteRigidLayer, measureScenePlanes, planeShown, refineRigidCover, renderCover, renderScene, type RigidLayer } from './pixel-rigid.ts'
 
 export type CarveOptions = {
   /** Only pixels this close to the silhouette edge can be carved. */
@@ -254,14 +254,15 @@ export async function buildScenePlates(source: PixelFrameSource, camera: CameraP
 /**
  * The second pass over the scene's planes, in back-to-front order, once the drawings are known: each
  * plane but the backdrop is measured again without the drawings, front to back; cover what lies behind a
- * plane explains is dropped; the plates and rims are rebuilt back to front, and the silhouettes carved
- * again against the new scene. The returned plate is the camera plate the carve used; rebuild it from the
+ * plane explains is dropped, and where planes lie behind the camera's own, smooth paint is claimed
+ * (`claimRigidCover`); the plates and rims are rebuilt back to front and the silhouettes carved again
+ * against the new scene. The returned plate is the camera plate the carve used; rebuild it from the
  * returned silhouettes. With no rigid layers the input comes back unchanged.
  */
 export async function refineRigidScene(source: PixelFrameSource, camera: MeasuredCamera, silhouettes: SceneSilhouettes, layers: RigidLayer[],
   options: { evidence?: Pick<MeasuredEvidence, 'others' | 'othersBackward'>; carve?: CarveOptions & { minimumArea?: number }; progress?: StageProgress } = {}):
-  Promise<{ layers: RigidLayer[]; silhouettes: SceneSilhouettes & { carved?: number[] }; plate?: LayerPlate; dropped: number[] }> {
-  if (!layers.length) return { layers, silhouettes, dropped: [] }
+  Promise<{ layers: RigidLayer[]; silhouettes: SceneSilhouettes & { carved?: number[] }; plate?: LayerPlate; dropped: number[]; claimed: number[] }> {
+  if (!layers.length) return { layers, silhouettes, dropped: [], claimed: [] }
   const size = source.width * source.height, drawn = (frame: number) => unpackMask(silhouettes.frames[frame].packed, size), { evidence, progress } = options
   const next = await measureScenePlanes(source, camera, layers, { exclude: drawn, progress })
   // What lies behind each plane, from the new covers: the camera plate, and the farther planes' plates.
@@ -276,7 +277,16 @@ export async function refineRigidScene(source: PixelFrameSource, camera: Measure
     const { dropped: count, ...kept } = await refineRigidCover(source, camera, scene, layer, { exclude: hiddenBy(next, k, drawn), progress, ...behind })
     refined.push(kept); dropped.push(count)
   }
+  // With planes behind the camera's own, smooth paint no test decided is claimed front to back where it
+  // holds still and what lies behind misses it.
+  const claimed = refined.map(() => 0)
+  if (next.some(layer => layer.camera)) for (let k = refined.length - 1; k >= 0; k--) {
+    if (refined[k].backdrop) continue
+    const behind = k > 0 ? { behind: (frame: number) => renderScene(scene, camera, withPlates.slice(0, k), frame) } : {}
+    const { claimed: count, ...kept } = await claimRigidCover(source, camera, scene, refined[k], { exclude: hiddenBy(refined, k, drawn), progress, ...behind })
+    refined[k] = kept; claimed[k] = count
+  }
   const { plate, layers: out } = await buildScenePlates(source, camera, silhouettes, refined, { progress, ...(evidence ? { evidence } : {}) })
   const carved = await refineSilhouettes(source, camera, silhouettes, plate, { ...options.carve, layers: out, progress })
-  return { layers: out, silhouettes: carved, plate, dropped }
+  return { layers: out, silhouettes: carved, plate, dropped, claimed }
 }

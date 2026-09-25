@@ -42,14 +42,18 @@ const bushes = (() => {
 export const bush = (u: number, v: number) => bushes.some(b => Math.hypot(u - b.x, (v - b.y) * 1.3) < b.r)
 /** The backdrop in its own coordinates: a smooth ramp with slow texture. */
 export const backdropColor = (u: number, v: number) => { const s = far(u, v); return [150 + s + v * .2, 140 + s * .8, 120 + s * .6] }
-const sceneWith = (isTrunk: (u: number) => boolean) => (x: number, y: number, t: number): number[] => {
+/** A defocused trunk: a smooth dark cylinder, no texture for any motion test to hold on to. */
+export const flatTrunk = (u: number) => u > 300 && u < 460
+const sceneWith = (isTrunk: (u: number) => boolean, flat = (_: number) => false) => (x: number, y: number, t: number): number[] => {
   const near = x + NEAR * t, middle = x + MIDDLE * t, back = x + FAR * t
+  if (flat(near)) { const s = 12 * Math.sin(Math.PI * (near - 300) / 160); return [38 + s, 34 + s, 44 + s] }
   if (isTrunk(near)) { const s = bark(near, y); return [70 + s, 60 + s * .9, 50 + s * .8] }
   if (bush(middle, y)) { const s = leaves(middle, y); return [60 + s * .6, 120 + s, 70 + s * .7] }
   return backdropColor(back, y)
 }
 export const scene = sceneWith(trunk)
-const render = (at: (x: number, y: number, t: number) => number[]): PixelFrame[] => Array.from({ length: FRAMES }, (_, t) => {
+export { sceneWith, trunkIn, trunks }
+export const render = (at: (x: number, y: number, t: number) => number[]): PixelFrame[] => Array.from({ length: FRAMES }, (_, t) => {
   const data = new Float32Array(W * H * 3), next = random(600 + t)
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
     const c = [0, 0, 0]
@@ -272,5 +276,34 @@ test('the second pass drops the narrow gaps the camera cover\'s closing pulled i
   for (const frame of [3, 17, 30]) {
     const was = sceneScore(first.plate, first.layers, frame, 8, narrowFrames), now = sceneScore(second.plate!, second.layers, frame, 8, narrowFrames)
     assert.ok(now.wrong < was.wrong * .7, `frame ${frame}: wrong ${now.wrong.toFixed(4)} after, ${was.wrong.toFixed(4)} before`)
+  }
+})
+
+// The same shot with a defocused trunk 160 px wide: smooth inside, wider than the camera plane's longest
+// test shift, and as tall as the frame, so neither the tests nor hole filling can call its inside paint.
+export const wideTrunk = trunkIn([...trunks, { x: 380, half: 80 }])
+export const wideFrames = render(sceneWith(wideTrunk, flatTrunk)), wideSource: PixelFrameSource = { ...source, frame: async index => wideFrames[index] }
+function flatScore(plane: RigidLayer) {
+  const { atlas, cover } = plane
+  let flat = 0, hit = 0, gaps = 0, wrong = 0
+  for (let y = 0; y < atlas.height; y++) for (let a = 0; a < atlas.width; a++) {
+    const u = a + atlas.x + .5, i = y * atlas.width + a
+    if (flatTrunk(u - 1) && flatTrunk(u + 1)) { flat++; hit += cover[i] } else if (!wideTrunk(u - 1) && !wideTrunk(u) && !wideTrunk(u + 1) && plane.decided[i]) { gaps++; wrong += cover[i] }
+  }
+  return { flat: hit / flat, gaps: wrong / gaps }
+}
+
+test('the second pass claims the inside of a smooth trunk wider than every test shift', async () => {
+  const first = await buildScenePlates(wideSource, camera, nothing, await measureScenePlanes(wideSource, camera, orderPlanes(camera, rigidPaths(camera))))
+  const before = flatScore(first.layers[2])
+  // Control: the first pass leaves most of it to the planes behind.
+  assert.ok(before.flat < .6, `flat trunk in the first pass ${before.flat.toFixed(4)}`)
+  const second = await refineRigidScene(wideSource, camera, nothing, first.layers), after = flatScore(second.layers[2])
+  assert.ok(after.flat > .9, `flat trunk after the second pass ${after.flat.toFixed(4)}`)
+  assert.ok(after.gaps < .01, `gaps covered after the second pass ${after.gaps.toFixed(4)}`)
+  assert.ok(second.claimed[2] > 10000 && second.claimed[0] === 0, `claimed ${second.claimed.join(', ')}`)
+  for (const frame of [2, 8, 14]) {
+    const { wrong } = sceneScore(second.plate!, second.layers, frame, 8, wideFrames)
+    assert.ok(wrong < .04, `frame ${frame}: wrong ${wrong.toFixed(4)}`)
   }
 })

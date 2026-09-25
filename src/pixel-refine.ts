@@ -243,9 +243,11 @@ export type ReleaseOptions = {
    */
   revealed?: number
   /**
-   * A held region also has to hold through the layer's redraws this many holds either side of its own (2):
+   * A held region also has to hold through the layer's redraws this many holds either side of its own (1):
    * scenery shown between drawings stays put while they are redrawn around it, a still patch of a drawing
-   * changes once the drawing moves. Lines that moved at those redraws count toward its ring.
+   * changes once the drawing moves. Lines that moved at those redraws count toward its ring. One hold
+   * reaches the redraws into the drawings two away, so scenery near an edge that walks fast stays with the
+   * layer (a ring walking 3 px a drawing keeps 29% of the middle it encloses, 6.8% with no window).
    */
   window?: number
 }

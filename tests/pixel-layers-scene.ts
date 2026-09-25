@@ -34,6 +34,9 @@ const range = await (async () => {
   return { lo, gain: 219 / (hi - lo) }
 })()
 const original = (v: number) => (v - 16) / range.gain + range.lo
+// Every stage reads every frame several times, and decoding a 1080p PNG took 12% of a run, so decoded frames
+// stay cached (2.9 GB for market-pan's 117); FRAME_CACHE=<n> keeps only the last n.
+const frameCache = Number(process.env.FRAME_CACHE ?? Infinity)
 const source: PixelFrameSource = {
   count: paths.length, width: first.width, height: first.height,
   frame: async index => {
@@ -42,7 +45,7 @@ const source: PixelFrameSource = {
       frame = pixelFrame(await readFrame(paths[index]))
       if (range.gain !== 1) frame = { ...frame, data: frame.data.map(v => (v - range.lo) * range.gain + 16) }
       cache.set(index, frame)
-      if (cache.size > 3) cache.delete(cache.keys().next().value!)
+      if (cache.size > frameCache) cache.delete(cache.keys().next().value!)
     }
     return frame
   },
@@ -106,7 +109,17 @@ if (process.env.RELEASE !== '0') {
   plate = await scenePlates('plate after release')
 }
 const refined = silhouettes
-const scene = (frame: number) => renderScene(plate, camera, rigid, frame)
+// The final scene, rendered once per frame: the cels' assembly and solve and both videos all read it.
+const scenes = new Map<number, ReturnType<typeof renderScene>>()
+const scene = (frame: number) => {
+  let rendered = scenes.get(frame)
+  if (!rendered) {
+    rendered = renderScene(plate, camera, rigid, frame)
+    scenes.set(frame, rendered)
+    if (scenes.size > frameCache) scenes.delete(scenes.keys().next().value!)
+  }
+  return rendered
+}
 timing.refine = clock() - started
 
 started = clock()

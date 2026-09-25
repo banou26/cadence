@@ -159,7 +159,7 @@ export async function measureCameraPath(source: PixelFrameSource,
 export type PairSummary = { forward: number; backward: number; noise: number; evidence: number }
 
 /** Pixels within `width` of a boundary of any rigid layer's cover at the frame. */
-function rigidRim(layers: RigidLayer[], frame: number, width: number): Uint8Array {
+export function rigidRim(layers: RigidLayer[], frame: number, width: number): Uint8Array {
   const first = renderCover(layers[0], frame), { width: w, height: h } = layers[0].path, edge = new Uint8Array(w * h)
   const covers = [first, ...layers.slice(1).map(layer => renderCover(layer, frame))]
   for (const cover of covers) for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {

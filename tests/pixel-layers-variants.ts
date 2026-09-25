@@ -7,6 +7,7 @@ import { annotateScenery, measureCameraPath, measureDrawingEvidence, sceneSilhou
 import { buildScenePlates, growSilhouettes, refineRigidScene, refineSilhouettes } from '../src/pixel-refine.ts'
 import { measureScenePlanes, orderPlanes, renderScene, rigidPaths, type RigidLayer } from '../src/pixel-rigid.ts'
 import { layerFrames } from '../src/pixel-frames.ts'
+import { dumpEvidence, loadEvidence } from './evidence-dump.ts'
 
 // GROW='<grow options json>' tunes the growth into what the scene cannot explain after the carve, GROW=0 skips it. RIGID=0 skips rigid layers, MATTE=0 their rim mattes, HOLD=0 the check of held ink against each frame, DRIFT=<cell> sets the plate drift cell (0 disables). Usage: node --import tsx tests/pixel-layers-variants.ts <shot> <camera-cache.json> '<evidence options json>' '<silhouette options json>' [report.json] [dump directory] ['<carve options json>']
 await initOpenCV()
@@ -26,20 +27,8 @@ const started = performance.now(), rigidTracks = process.env.RIGID === '0' ? [] 
 const describe = (layer: RigidLayer) => `${layer.backdrop ? 'backdrop, ' : layer.camera ? 'camera plane, ' : ''}speed ${layer.depth.toFixed(2)}, baselines ${layer.baselines.join(' ')}, cover ${layer.cover.reduce((s, v) => s + v, 0)} of ${layer.cover.length}, undecided ${layer.decided.reduce((s, v) => s + 1 - v, 0)}`
 let rigid: RigidLayer[] = await measureScenePlanes(source, camera, orderPlanes(camera, rigidTracks))
 for (const layer of rigid) console.log(`rigid layer, first pass: ${describe(layer)}`)
-// REUSE_EVIDENCE=<dump directory> loads a dumped, already annotated evidence instead of measuring it.
-const loadEvidence = async (directory: string) => {
-  const scene = JSON.parse(await readFile(`${directory}/scene.json`, 'utf8')), bytes = await readFile(`${directory}/evidence.bin`), pairs = []
-  let at = 0
-  for (const n of scene.counts as number[]) {
-    const indices = new Uint32Array(bytes.buffer.slice(bytes.byteOffset + at, bytes.byteOffset + at + n * 4)); at += n * 4
-    const flags = bytes.subarray(at, at + n).slice(); at += n
-    const before = bytes.subarray(at, at + n).slice(); at += n
-    const after = bytes.subarray(at, at + n).slice(); at += n
-    pairs.push({ indices, flags, before, after })
-  }
-  return { camera, atlas: scene.atlas, dilation: 1, inkDilation: 0, pairs, summaries: [], options: {}, others: [], othersBackward: [] }
-}
-const evidence = process.env.REUSE_EVIDENCE ? await loadEvidence(process.env.REUSE_EVIDENCE) : await annotateScenery(source, await measureDrawingEvidence(source, camera, { ...JSON.parse(evidenceJson), rigid }))
+// REUSE_EVIDENCE=<dump directory> loads a dumped, already annotated evidence, others masks included, instead of measuring it.
+const evidence = process.env.REUSE_EVIDENCE ? await loadEvidence(process.env.REUSE_EVIDENCE, camera) : await annotateScenery(source, await measureDrawingEvidence(source, camera, { ...JSON.parse(evidenceJson), rigid }))
 const first = await sceneSilhouettes(evidence, { ...JSON.parse(silhouetteJson), ...(process.env.HOLD === '0' ? {} : { source }) })
 const { width, height } = source, size = width * height
 const drift = process.env.DRIFT === undefined ? {} : { drift: Number(process.env.DRIFT) }
@@ -95,10 +84,9 @@ if (dump) {
   await writeFile(`${dump}/silhouettes.bin`, Buffer.concat(silhouettes.frames.map(f => Buffer.from(f.packed))))
   await writeFile(`${dump}/plate.f32`, Buffer.from(plate.data.buffer))
   await writeFile(`${dump}/plate-count.u16`, Buffer.from(plate.count.buffer))
-  await writeFile(`${dump}/scene.json`, JSON.stringify({ atlas: plate.atlas, width, height, frames: frames.length, counts: evidence.pairs.map(p => p.indices.length) }))
   // Planes back to front: per plane its atlas, path and flags in rigid.json, its cover then decided bytes in rigid-<k>.bin.
   await writeFile(`${dump}/rigid.json`, JSON.stringify(rigid.map(layer => ({ atlas: layer.atlas, path: layer.path, baselines: layer.baselines, depth: layer.depth, camera: !!layer.camera, backdrop: !!layer.backdrop }))))
   for (const [k, layer] of rigid.entries()) await writeFile(`${dump}/rigid-${k}.bin`, Buffer.concat([Buffer.from(layer.cover), Buffer.from(layer.decided)]))
-  // Evidence per pair: indices (u32), then flags, luma before and after (u8 each).
-  await writeFile(`${dump}/evidence.bin`, Buffer.concat(evidence.pairs.flatMap(p => [Buffer.from(p.indices.buffer), Buffer.from(p.flags), Buffer.from(p.before ?? new Uint8Array(p.flags.length)), Buffer.from(p.after ?? new Uint8Array(p.flags.length))])))
+  // The evidence, others masks included (tests/evidence-dump.ts), for REUSE_EVIDENCE.
+  await dumpEvidence(dump, evidence, { frames: frames.length })
 }

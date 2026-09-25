@@ -22,6 +22,11 @@ export type RigidLayer = {
   depth: number
   /** The camera's own plane, when planes lie behind it and it needs a cover of its own. */
   camera?: true
+  /**
+   * The farthest plane when planes lie behind the camera's own plane. It is never measured: cover and
+   * decided are all ones, and it paints wherever no nearer plane does.
+   */
+  backdrop?: true
   /** Frames between the two frames of the cover tests, one entry per displacement. */
   baselines: number[]
   /** Per atlas pixel: tests where only this layer's motion explains it, only the camera's, both, and all tests. */
@@ -83,6 +88,8 @@ export type RigidOptions = {
   progress?: StageProgress
 }
 
+const median = (values: number[]) => [...values].sort((a, b) => a - b)[values.length >> 1] ?? 0
+
 /**
  * Fill the enclosed holes of `mask` under `maximum` pixels whose mean `open` score stays under `openLimit`,
  * then drop components of it under `minimum` pixels.
@@ -125,7 +132,6 @@ export function rigidPaths(camera: MeasuredCamera, minimumPresence = .5, merge =
     const group = groups.find(g => Math.hypot(g[0].dx - track.dx, g[0].dy - track.dy) <= merge)
     if (group) group.push(track); else groups.push([track])
   }
-  const median = (values: number[]) => { const sorted = [...values].sort((a, b) => a - b); return sorted[sorted.length >> 1] }
   return groups.flatMap(group => {
     const measured: (Translation | undefined)[] = []
     for (let pair = 0; pair < pairs; pair++) {
@@ -168,7 +174,6 @@ export async function measurePlaneCover(source: PixelFrameSource, layer: { path:
   const own = new Uint16Array(size), back = new Uint16Array(size), both = new Uint16Array(size), tested = new Uint16Array(size), { width, height } = source, frames = source.count
   const planes = [path, ...others], all = (1 << planes.length) - 1, arrival = options.arrival ?? false
   // The baselines must separate this plane from the one moving most like it.
-  const median = (values: number[]) => values.sort((a, b) => a - b)[values.length >> 1] ?? 0
   const speed = Math.min(...others.map(other => {
     const relative: number[] = []
     for (let t = 0; t + 1 < frames; t++) {
@@ -239,9 +244,70 @@ export async function measurePlaneCover(source: PixelFrameSource, layer: { path:
   const cover = tidyCover(closed.data.map(v => Number(v !== 0)), atlas.width, atlas.height, options.maximumHole ?? 6000, open, options.openHole ?? .3, options.minimumArea ?? 256)
   const decided = new Uint8Array(size), minimumTests = options.minimumTests ?? 3
   for (let a = 0; a < size; a++) decided[a] = Number(tested[a] >= minimumTests || cover[a] === 1)
-  const steps: number[] = []
-  for (let t = 0; t + 1 < frames; t++) steps.push(Math.hypot(path.positions[t + 1].dx - path.positions[t].dx, path.positions[t + 1].dy - path.positions[t].dy))
-  return { path, atlas, measured: layer.measured, depth: median(steps), baselines, own, back, both, tested, cover, decided }
+  return { path, atlas, measured: layer.measured, depth: pathSpeed(path), baselines, own, back, both, tested, cover, decided }
+}
+
+/** Median step length of a path in pixels per frame. */
+export function pathSpeed(path: CameraPath): number {
+  const { positions } = path, steps: number[] = []
+  for (let t = 0; t + 1 < positions.length; t++) steps.push(Math.hypot(positions[t + 1].dx - positions[t].dx, positions[t + 1].dy - positions[t].dy))
+  return median(steps)
+}
+
+/** A plane to measure: a found rigid path, or the camera's own plane and the backdrop once planes lie behind it. */
+export type PlaneEntry = { path: CameraPath; measured: number; camera?: true; backdrop?: true }
+
+/**
+ * The scene's planes back to front. In a pan, scenery moves the way the camera's own plane does and the
+ * farther the slower, so a plane is behind the camera's when it is slower and its median step points the
+ * same way. With none behind, the found planes are all in front, faster nearer, and the camera's plane is
+ * the plate as before. Otherwise the camera's own plane joins between them and the farthest plane becomes
+ * the backdrop. Speed is only a parallax prior: a plane moving on its own, or scenery sliding behind a
+ * still foreground, gets the wrong depth.
+ */
+export function orderPlanes(camera: CameraPath, found: { path: CameraPath; measured: number }[]): PlaneEntry[] {
+  const heading = (path: CameraPath) => {
+    const { positions } = path, dx: number[] = [], dy: number[] = []
+    for (let t = 0; t + 1 < positions.length; t++) { dx.push(positions[t + 1].dx - positions[t].dx); dy.push(positions[t + 1].dy - positions[t].dy) }
+    return [median(dx), median(dy)]
+  }
+  const speed = pathSpeed(camera), [cx, cy] = heading(camera)
+  const planes = found.map(entry => ({ entry: { path: entry.path, measured: entry.measured } as PlaneEntry, speed: pathSpeed(entry.path), heading: heading(entry.path) }))
+  const behind = planes.filter(p => p.speed < speed && p.heading[0] * cx + p.heading[1] * cy > 0).sort((a, b) => a.speed - b.speed)
+  const front = planes.filter(p => !behind.includes(p)).sort((a, b) => a.speed - b.speed)
+  if (!behind.length) return front.map(p => p.entry)
+  const own: PlaneEntry = { path: { width: camera.width, height: camera.height, positions: camera.positions }, measured: camera.positions.length - 1, camera: true }
+  return [{ ...behind[0].entry, backdrop: true }, ...behind.slice(1).map(p => p.entry), own, ...front.map(p => p.entry)]
+}
+
+/**
+ * Covers for planes in back-to-front order, measured front to back: each plane is tested against every
+ * other one, and only where the planes already measured in front of it leave it visible. The backdrop is
+ * never measured, and one already built is reused, as is every other plane's order. With a camera entry
+ * the other planes follow their paint to where it arrives; without one this is `measureRigidCover` for
+ * each plane.
+ */
+export async function measureScenePlanes(source: PixelFrameSource, camera: CameraPath, planes: (PlaneEntry | RigidLayer)[], options: RigidOptions = {}): Promise<RigidLayer[]> {
+  const hasCamera = planes.some(plane => plane.camera), out: RigidLayer[] = new Array(planes.length)
+  for (let k = planes.length - 1; k >= 0; k--) {
+    const plane = planes[k]
+    if (plane.backdrop) {
+      if ('cover' in plane) { out[k] = plane; continue }
+      const atlas = worldAtlas(plane.path), size = atlas.width * atlas.height, none = new Uint16Array(size), all = new Uint8Array(size).fill(1)
+      out[k] = { path: plane.path, atlas, measured: plane.measured, depth: pathSpeed(plane.path), backdrop: true, baselines: [], own: none, back: none, both: none, tested: none, cover: all, decided: all }
+      continue
+    }
+    const nearer = out.slice(k + 1)
+    const occluders = nearer.length ? (frame: number) => {
+      const union = renderCover(nearer[0], frame, true)
+      for (const layer of nearer.slice(1)) { const mask = renderCover(layer, frame, true); for (let p = 0; p < union.length; p++) union[p] |= mask[p] }
+      return union
+    } : undefined
+    const others = [...(hasCamera ? [] : [camera]), ...planes.filter((_, j) => j !== k).map(other => other.path)]
+    const measured = await measurePlaneCover(source, plane, others, { ...options, arrival: options.arrival ?? hasCamera, occluders })
+    out[k] = plane.camera ? { ...measured, camera: true } : measured
+  }
+  return out
 }
 
 /**

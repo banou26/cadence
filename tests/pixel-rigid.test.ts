@@ -4,7 +4,7 @@ import { initOpenCV } from '@banou/opencv-wasm'
 import type { TranslationFit } from '../src/pixel-camera.ts'
 import type { PixelFrame } from '../src/pixel-frame.ts'
 import { buildLayerPlate, measureDrawingEvidence, packMask, sceneSilhouettes, unpackMask, type MeasuredCamera, type PixelFrameSource, type SceneSilhouettes } from '../src/pixel-layers.ts'
-import { buildRigidPlate, matteRigidLayer, measureRigidCover, refineRigidCover, renderCover, renderScene, rigidPaths, type RigidLayer } from '../src/pixel-rigid.ts'
+import { buildRigidPlate, matteRigidLayer, measureRigidCover, measureScenePlanes, orderPlanes, refineRigidCover, renderCover, renderScene, rigidPaths, type RigidLayer } from '../src/pixel-rigid.ts'
 
 before(async () => { await initOpenCV() })
 
@@ -124,6 +124,13 @@ test('a sliding rigid layer gets a cover of its own paint, tolerating a drawing 
 test('tracing other planes back changes nothing when they hold still', async () => {
   const [found] = rigidPaths(camera), plain = await measureRigidCover(source, camera, found), traced = await measureRigidCover(source, camera, found, { arrival: true })
   for (const key of ['cover', 'decided', 'own', 'back', 'both', 'tested'] as const) assert.deepEqual(traced[key], plain[key], key)
+})
+
+test('with no plane behind the camera\'s, the scene\'s planes are the sliding layers measured as before', async () => {
+  const [found] = rigidPaths(camera), [scene] = await measureScenePlanes(source, camera, orderPlanes(camera, [found])), plain = await measureRigidCover(source, camera, found)
+  for (const key of ['cover', 'decided', 'own', 'back', 'both', 'tested', 'baselines', 'depth'] as const) assert.deepEqual(scene[key], plain[key], key)
+  assert.ok(!scene.camera && !scene.backdrop)
+  assert.deepEqual(await measureScenePlanes(source, camera, []), [])
 })
 
 test('a second pass that skips the held drawing finds the paint beside it, the enclosed flat patches, and no narrow gaps', async () => {

@@ -2,9 +2,10 @@ import assert from 'node:assert/strict'
 import { before, test } from 'node:test'
 import { initOpenCV } from '@banou/opencv-wasm'
 import type { TranslationFit } from '../src/pixel-camera.ts'
+import { cameraPath } from '../src/pixel-drawings.ts'
 import type { PixelFrame } from '../src/pixel-frame.ts'
 import type { MeasuredCamera, PixelFrameSource } from '../src/pixel-layers.ts'
-import { measurePlaneCover, renderCover, rigidPaths, type RigidLayer, type RigidOptions } from '../src/pixel-rigid.ts'
+import { measurePlaneCover, measureScenePlanes, orderPlanes, pathSpeed, renderCover, rigidPaths, type RigidLayer, type RigidOptions } from '../src/pixel-rigid.ts'
 
 before(async () => { await initOpenCV() })
 
@@ -118,4 +119,27 @@ test('a plane behind a nearer one is measured where it shows', async () => {
   const { recall, gaps } = bushScore(plane)
   assert.ok(recall > .78, `bush recall ${recall.toFixed(4)}`)
   assert.ok(gaps < .05, `gaps covered ${gaps.toFixed(4)}`)
+})
+
+test('planes slower than the camera and moving its way lie behind its own plane, the slowest as the backdrop', () => {
+  const pan = (dx: number, dy = 0) => ({ path: cameraPath(W, H, Array.from({ length: 20 }, () => ({ dx, dy }))), measured: 20 })
+  const describe = (entries: ReturnType<typeof orderPlanes>) => entries.map(e => `${e.backdrop ? 'backdrop ' : e.camera ? 'camera ' : ''}${pathSpeed(e.path).toFixed(2)}`)
+  // long-pan: the trunks are the camera's plane and two planes slide behind them.
+  assert.deepEqual(describe(orderPlanes(pan(-22.6).path, [pan(-8.85), pan(-5.13)])), ['backdrop 5.13', '8.85', 'camera 22.60'])
+  // street-busy: a still camera and a forest sliding in front of its plate.
+  assert.deepEqual(describe(orderPlanes(pan(0).path, [pan(-4.3)])), ['4.30'])
+  // A plane moving against the pan moves on its own, and one as fast as the camera is not farther.
+  assert.deepEqual(describe(orderPlanes(pan(-10).path, [pan(3), pan(-4)])), ['backdrop 4.00', 'camera 10.00', '3.00'])
+  assert.deepEqual(describe(orderPlanes(pan(-10).path, [pan(3), pan(-10, 0)])), ['3.00', '10.00'])
+  const camera = orderPlanes(pan(-10).path, [pan(-4)])[1]
+  assert.deepEqual(Object.keys(camera.path).sort(), ['height', 'positions', 'width'])
+})
+
+test('the scene\'s planes are measured front to back: the camera\'s plane in full, the bushes where it leaves them visible', async () => {
+  const layers = await measureScenePlanes(source, camera, orderPlanes(camera, rigidPaths(camera)))
+  assert.deepEqual(layers.map(l => l.backdrop ? 'backdrop' : l.camera ? 'camera' : 'plane'), ['backdrop', 'plane', 'camera'])
+  assert.ok(layers[0].cover.every(v => v === 1) && layers[0].decided.every(v => v === 1))
+  const trunks = trunkScore(layers[2]), bushes = bushScore(layers[1])
+  assert.ok(trunks.recall > .95 && trunks.gaps < .006, `trunks ${JSON.stringify(trunks)}`)
+  assert.ok(bushes.recall > .78 && bushes.gaps < .05, `bushes ${JSON.stringify(bushes)}`)
 })

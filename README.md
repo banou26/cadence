@@ -170,7 +170,7 @@ pins the new result to it:
 | --- | --- | --- |
 | start | 490 s | |
 | a plate renders from the frame's window; decoded frames and the final scene stay cached | 345 s | `renderPlate` copied the whole atlas into WASM on every call (44% of the run), and the driver kept 3 decoded frames, so every pass decoded the PNGs again (12%) |
-| the drift's weights hoisted out of a per-pixel closure | 199 s | `addDrift` took 1.3 s a frame, 16 ms hoisted, bit for bit the same (`tests/pixel-render.test.ts`) |
+| the drift's weights hoisted out of a per-pixel closure | 199 s, profiled | `addDrift` took 1.3 s a frame, 16 ms hoisted, bit for bit the same (`tests/pixel-render.test.ts`) |
 | silhouettes closed by a disc from two exact distance transforms | 168 s | a 97 x 97 ellipse visits 7,400 cells a pixel; OpenCV's ellipse rounds each row on its own and is no disc, so the closing moves by a pixel along some edges (`tests/pixel-morphology.test.ts` matches a brute force disc) |
 | worker threads for evidence, silhouettes, carve and growth | 120 s | per pair or frame, the frames in shared memory (`src/pixel-pool.ts`) |
 | and for the camera plate's sampling | 98 s | partial sums per range of frames, merged in order: the plate matches to float rounding |

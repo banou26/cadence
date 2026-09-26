@@ -95,3 +95,22 @@ export function exactOffsets(positions: { dx: number; dy: number }[], atlas: { x
 export function shiftBetween(from: Offset, to: Offset): Offset {
   return { x: Math.round(to.x - from.x), y: Math.round(to.y - from.y) }
 }
+
+/**
+ * `layer`'s pixels among `moving` (indices into `labels`) moved by (dx, dy) whole pixels on the same frame: where they
+ * were becomes scenery, where they land becomes the layer. With `protect`, a pixel landing on another layer leaves that
+ * layer be and is dropped; `dropped` counts them. Returns a new label map, `labels` untouched.
+ */
+export function moveLabels(labels: Uint8Array, width: number, height: number, moving: Int32Array, dx: number, dy: number, layer: number, protect: boolean) {
+  const out = labels.slice(), taken: number[] = []
+  for (const p of moving) if (labels[p] === layer) { out[p] = 1; taken.push(p) }
+  let dropped = 0
+  for (const p of taken) {
+    const x = p % width + dx, y = Math.floor(p / width) + dy
+    if (x < 0 || y < 0 || x >= width || y >= height) { dropped++; continue }
+    const q = y * width + x
+    if (protect && out[q] > 1 && out[q] !== layer) { dropped++; continue }
+    out[q] = layer
+  }
+  return { labels: out, dropped }
+}

@@ -1,8 +1,8 @@
 import { bucketFill, inkMap, plateDifference, wandFill } from './bucket.ts'
-import { carryUnchanged, copyLayer, exactOffsets, shiftBetween } from './propagate.ts'
+import { carryUnchanged, copyLayer, exactOffsets, moveLabels, shiftBetween } from './propagate.ts'
 import type { BucketOptions, FramePixels, Patch, Plate, Shot, Views } from './types.ts'
 
-type Tool = 'brush' | 'fill' | 'wand' | 'lasso'
+type Tool = 'brush' | 'fill' | 'wand' | 'lasso' | 'move'
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T
 const shot: Shot = await (await fetch('/api/shot')).json()
 const { width, height, count } = shot, size = width * height, SCENERY = 1
@@ -221,6 +221,12 @@ function draw() {
     ctx.strokeStyle = shot.layers.find(l => l.id === state.layer)?.color ?? '#fff'
     ctx.beginPath(); ctx.arc(o.x + (mouse.x + .5) * state.zoom, o.y + (mouse.y + .5) * state.zoom, Math.max(1, state.brush * state.zoom), 0, Math.PI * 2); ctx.stroke()
   }
+  if (selection && selection.frame === state.frame && selection.polygon.length > 1) {
+    const d = dragging ? { x: dragging.dx, y: dragging.dy } : { x: 0, y: 0 }
+    ctx.strokeStyle = '#7aa7ff'; ctx.setLineDash([6, 4]); ctx.beginPath()
+    selection.polygon.forEach((q, i) => { const sx = o.x + (q.x + d.x + .5) * state.zoom, sy = o.y + (q.y + d.y + .5) * state.zoom; if (i) ctx.lineTo(sx, sy); else ctx.moveTo(sx, sy) })
+    ctx.closePath(); ctx.stroke(); ctx.setLineDash([])
+  }
   if (lasso && lasso.length > 1) {
     ctx.strokeStyle = '#fff'; ctx.setLineDash([4, 3]); ctx.beginPath()
     lasso.forEach((q, i) => { const sx = o.x + (q.x + .5) * state.zoom, sy = o.y + (q.y + .5) * state.zoom; if (i) ctx.lineTo(sx, sy); else ctx.moveTo(sx, sy) })
@@ -262,6 +268,43 @@ function toImage(e: { clientX: number; clientY: number }) {
   return { x: Math.floor((e.clientX - r.left - o.x) / state.zoom), y: Math.floor((e.clientY - r.top - o.y) / state.zoom) }
 }
 let stroke: { value: number; before: Map<number, number>; last: { x: number; y: number } } | undefined, panning: { x: number; y: number } | undefined
+/**
+ * The move tool's selection: a lassoed part of the frame (its polygon, for drawing it, and its pixels) whose pixels of
+ * the current layer a move takes; without one, a move takes the whole layer.
+ */
+let selection: { frame: number; polygon: { x: number; y: number }[]; mask: Uint8Array } | undefined, selecting = false
+let dragging: { client: { x: number; y: number }; snapshot: Uint8Array; moving: Int32Array; dx: number; dy: number; dropped: number } | undefined
+/** What a move takes on frame t: the current layer's pixels, inside the selection when there is one on this frame. */
+function movable(t: number) {
+  const l = labels.get(t)!, inside = selection?.frame === t ? selection.mask : undefined, out: number[] = []
+  for (let p = 0; p < size; p++) if (l[p] === state.layer && (!inside || inside[p])) out.push(p)
+  return Int32Array.from(out)
+}
+/** The frame's labels as `moveLabels` leaves them, recorded as one undo step against `snapshot`. */
+function commitMove(t: number, snapshot: Uint8Array, dx: number, dy: number, dropped: number) {
+  const l = labels.get(t)!, indices: number[] = [], before: number[] = [], after: number[] = []
+  for (let p = 0; p < size; p++) if (l[p] !== snapshot[p]) { indices.push(p); before.push(snapshot[p]); after.push(l[p]) }
+  l.set(snapshot)
+  apply(t, Int32Array.from(indices), Uint8Array.from(before), Uint8Array.from(after))
+  if (selection?.frame === t) {
+    // The selection travels with what it held.
+    const mask = new Uint8Array(size)
+    for (let p = 0; p < size; p++) if (selection.mask[p]) { const x = p % width + dx, y = Math.floor(p / width) + dy; if (x >= 0 && y >= 0 && x < width && y < height) mask[y * width + x] = 1 }
+    selection = { frame: t, polygon: selection.polygon.map(q => ({ x: q.x + dx, y: q.y + dy })), mask }
+  }
+  toast(`moved ${name(state.layer)} by ${dx}, ${dy}${dropped ? `; ${dropped} px landed on another layer or off the frame and were dropped (Q lets them cover it)` : ''}`)
+}
+/** Alt+arrows: the layer, or the selected part of it, nudged by (dx, dy) at once. */
+function nudge(dx: number, dy: number) {
+  const t = state.frame, l = labels.get(t)
+  if (!l) return
+  if (state.layer <= SCENERY) return toast('pick the layer to move')
+  const moving = movable(t)
+  if (!moving.length) return toast(`${name(state.layer)} is not ${selection?.frame === t ? 'in the selection' : 'on this frame'}`)
+  const snapshot = l.slice(), moved = moveLabels(snapshot, width, height, moving, dx, dy, state.layer, state.protect)
+  l.set(moved.labels)
+  commitMove(t, snapshot, dx, dy, moved.dropped)
+}
 function stamp(x0: number, y0: number, value: number) {
   const t = state.frame, l = labels.get(t)!, r = state.brush, candidates: number[] = []
   for (let y = Math.max(0, y0 - r); y <= Math.min(height - 1, y0 + r); y++) for (let x = Math.max(0, x0 - r); x <= Math.min(width - 1, x0 + r); x++) {
@@ -282,6 +325,14 @@ view.addEventListener('pointerdown', e => {
   if (e.button === 1 || (e.button === 0 && state.space)) { panning = { x: e.clientX, y: e.clientY }; return }
   const t = state.frame, at = toImage(e), erase = e.button === 2 || e.altKey, value = erase ? SCENERY : state.layer
   if (!labels.has(t) || !pixels.has(t)) return
+  if (state.tool === 'move') {
+    if (e.button === 2) { lasso = [at]; selecting = true; return }
+    if (state.layer <= SCENERY) return toast('pick the layer to move')
+    const moving = movable(t)
+    if (!moving.length) return toast(`${name(state.layer)} is not ${selection?.frame === t ? 'in the selection' : 'on this frame'}`)
+    dragging = { client: { x: e.clientX, y: e.clientY }, snapshot: labels.get(t)!.slice(), moving, dx: 0, dy: 0, dropped: 0 }
+    return
+  }
   if (state.tool === 'brush') { stroke = { value, before: new Map(), last: at }; stamp(at.x, at.y, value); return }
   if (state.tool === 'lasso') { lasso = [at]; stroke = { value, before: new Map(), last: at }; return }
   if (at.x < 0 || at.y < 0 || at.x >= width || at.y >= height) return
@@ -302,6 +353,15 @@ view.addEventListener('pointermove', e => {
   const at = toImage(e)
   mouse = { ...at, inside: true }
   if (panning) { state.panX += e.clientX - panning.x; state.panY += e.clientY - panning.y; panning = { x: e.clientX, y: e.clientY }; schedule(); return }
+  if (dragging) {
+    const dx = Math.round((e.clientX - dragging.client.x) / state.zoom), dy = Math.round((e.clientY - dragging.client.y) / state.zoom)
+    if (dx !== dragging.dx || dy !== dragging.dy) {
+      const moved = moveLabels(dragging.snapshot, width, height, dragging.moving, dx, dy, state.layer, state.protect)
+      labels.get(state.frame)!.set(moved.labels)
+      dragging.dx = dx; dragging.dy = dy; dragging.dropped = moved.dropped
+      overlayStale = true
+    }
+  }
   if (stroke && state.tool === 'brush') { line(stroke.last, at, stroke.value); stroke.last = at }
   if (lasso) lasso.push(at)
   schedule()
@@ -316,6 +376,18 @@ view.addEventListener('pointerup', () => {
     const after = Uint8Array.from(indices, p => l[p])
     for (let i = 0; i < indices.length; i++) l[indices[i]] = before[i]
     apply(t, indices, before, after)
+  }
+  if (dragging) {
+    const { snapshot, dx, dy, dropped } = dragging
+    dragging = undefined
+    if (dx || dy) commitMove(t, snapshot, dx, dy, dropped)
+  }
+  if (selecting && lasso) {
+    const inside = rasterize(lasso), mask = new Uint8Array(size)
+    for (const p of inside) mask[p] = 1
+    selection = inside.length ? { frame: t, polygon: lasso, mask } : undefined
+    selecting = false; lasso = undefined
+    toast(selection ? `selected: a drag now moves only ${name(state.layer)} inside it; Esc drops the selection` : 'selection dropped')
   }
   if (stroke && lasso && state.tool === 'lasso') {
     const inside = rasterize(lasso), edit = paintable(t, inside, stroke.value)
@@ -417,10 +489,16 @@ window.addEventListener('keydown', async e => {
   const layer = shot.layers.find(l => l.key === k)
   if (layer) { state.layer = layer.id; return refresh() }
   if (k === '0' || k === '`') { state.layer = SCENERY; return refresh() }
-  const tools: Record<string, Tool> = { b: 'brush', f: 'fill', w: 'wand', l: 'lasso' }
+  const tools: Record<string, Tool> = { b: 'brush', f: 'fill', w: 'wand', l: 'lasso', v: 'move' }
   if (tools[k.toLowerCase()]) { state.tool = tools[k.toLowerCase()]; return refresh() }
   if (k === '[') { state.brush = Math.max(0, state.brush - (state.brush > 10 ? 2 : 1)); return refresh() }
   if (k === ']') { state.brush = Math.min(80, state.brush + (state.brush >= 10 ? 2 : 1)); return refresh() }
+  if (e.altKey && k.startsWith('Arrow')) {
+    e.preventDefault()
+    const step = e.shiftKey ? 10 : 1
+    return nudge(k === 'ArrowLeft' ? -step : k === 'ArrowRight' ? step : 0, k === 'ArrowUp' ? -step : k === 'ArrowDown' ? step : 0)
+  }
+  if (k === 'Escape') { if (selection) { selection = undefined; schedule(); toast('selection dropped') } return }
   if (k === 'ArrowLeft' || k === 'ArrowRight') { e.preventDefault(); return goto(state.frame + (k === 'ArrowLeft' ? -1 : 1) * (e.shiftKey ? 3 : 1)) }
   if (k === 'Home') return goto(0)
   if (k === 'End') return goto(count - 1)
@@ -465,7 +543,7 @@ function buildToolbar() {
   bar.append(button('&larr;', '', false, () => goto(state.frame - 1)), button('&rarr;', '', false, () => goto(state.frame + 1)))
   const input = document.createElement('input'); input.type = 'number'; input.min = '0'; input.max = String(count - 1); input.value = String(state.frame); input.style.width = '58px'
   input.onchange = () => goto(Number(input.value)); bar.append(input, sep())
-  for (const [tool, label, key] of [['brush', 'Brush', 'B'], ['fill', 'Fill', 'F'], ['wand', 'Wand', 'W'], ['lasso', 'Lasso', 'L']] as const)
+  for (const [tool, label, key] of [['brush', 'Brush', 'B'], ['fill', 'Fill', 'F'], ['wand', 'Wand', 'W'], ['lasso', 'Lasso', 'L'], ['move', 'Move', 'V']] as const)
     bar.append(button(label, key, state.tool === tool, () => { state.tool = tool; refresh() }))
   bar.append(sep())
   if (state.tool === 'brush') bar.append(knob('size', 0, 80, state.brush, v => { state.brush = v; schedule() }))

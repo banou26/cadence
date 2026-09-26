@@ -34,6 +34,10 @@ redraw lasts three frames) and a still figure holds its pose longer, so a drawin
    drawing that moved.
 
 `I` replaces the frame's labels with the earlier reference labels where a key frame has them (undo takes it back).
+`V` moves the current layer on the frame: drag it (a live preview, one undo step), or first right-drag a lasso round
+the part to move (a weapon that moved), `Esc` drops that selection. `Alt+arrows` nudge it a pixel, `Alt+Shift+arrows`
+ten. With protect on, what lands on another layer leaves it be and is dropped (the message counts it).
+
 `Delete` (or `Backspace`, or `X`) clears the current layer from the frame, `Shift+Delete` every layer; undo brings it
 back. `Q` protects the other layers: painting only takes scenery, erasing only removes the current layer.
 

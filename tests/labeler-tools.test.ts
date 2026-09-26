@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { bucketFill, inkMap } from '../labeler/app/bucket.ts'
-import { carryUnchanged, copyLayer, exactOffsets, shiftBetween } from '../labeler/app/propagate.ts'
+import { carryUnchanged, copyLayer, exactOffsets, moveLabels, shiftBetween } from '../labeler/app/propagate.ts'
 
 // A drawing held in the world moves left on screen as the camera pans right: a copy into the next frame must land
 // where the world point is, not twice as far the wrong way (the first labeller shifted it by the camera step with
@@ -54,4 +54,18 @@ test('shiftBetween rounds the exact shift between two frames, not each frame', (
   assert.deepEqual(a, { x: 12.4, y: 2.4 })
   assert.ok(Math.abs(b.x - 16.6) < 1e-9 && Math.abs(b.y - 1.6) < 1e-9)
   assert.deepEqual(shiftBetween(a, b), { x: 4, y: -1 })
+})
+
+test('moveLabels moves a layer, frees where it was, and under protect leaves another layer be', () => {
+  const width = 10, height = 4, labels = new Uint8Array(width * height).fill(1)
+  for (let x = 2; x < 5; x++) labels[width + x] = 2
+  labels[width + 6] = 3
+  const moving = Int32Array.from([width + 2, width + 3, width + 4])
+  const kept = moveLabels(labels, width, height, moving, 3, 0, 2, true)
+  assert.deepEqual([...kept.labels.subarray(width, 2 * width)], [1, 1, 1, 1, 1, 2, 3, 2, 1, 1])
+  assert.equal(kept.dropped, 1)
+  const over = moveLabels(labels, width, height, moving, 3, 0, 2, false)
+  assert.deepEqual([...over.labels.subarray(width, 2 * width)], [1, 1, 1, 1, 1, 2, 2, 2, 1, 1])
+  assert.equal(over.dropped, 0)
+  assert.equal(labels[width + 2], 2, 'the input is left as it was')
 })

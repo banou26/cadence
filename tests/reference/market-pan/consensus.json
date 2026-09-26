@@ -1,7 +1,51 @@
 {
-  "note": "Key frames of market-pan that show the same held drawings of the woman and the girl: their idle poses swap every 12 frames (A over 10-19, 32-43, 56-67; B over 20-31, 44-55, 68-76). The raised weapon and the ring under it are redrawn on threes, so their box keeps each frame's own labels.",
-  "frames": [12, 36, 60],
-  "groups": [
-    { "layers": ["woman", "girl"], "frames": [12, 36, 60], "exclude": [[2120, 640, 2195, 770]] }
-  ]
+ "note": "Key frames of market-pan that show the same held drawings of the woman and the girl: their idle poses swap every 12 frames (A over 10-19, 32-43, 56-67; B over 20-31, 44-55, 68-76). The raised weapon and the ring under it are redrawn on threes, so their box keeps each frame's own labels.",
+ "frames": [
+  12,
+  24,
+  36,
+  48,
+  60,
+  72
+ ],
+ "groups": [
+  {
+   "layers": [
+    "woman",
+    "girl"
+   ],
+   "frames": [
+    12,
+    36,
+    60
+   ],
+   "exclude": [
+    [
+     2120,
+     640,
+     2195,
+     770
+    ]
+   ]
+  },
+  {
+   "layers": [
+    "woman",
+    "girl"
+   ],
+   "frames": [
+    24,
+    48,
+    72
+   ],
+   "exclude": [
+    [
+     2120,
+     640,
+     2195,
+     770
+    ]
+   ]
+  }
+ ]
 }

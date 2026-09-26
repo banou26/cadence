@@ -5,14 +5,17 @@ import type { PixelFrame } from '../src/pixel-frame.ts'
 import { unpackMask, type MeasuredCamera, type PixelFrameSource, type SceneSilhouettes } from '../src/pixel-layers.ts'
 import { heldPlate, indexEvents, stillFrames } from '../src/pixel-still.ts'
 import { loadEvidence } from './evidence-dump.ts'
-// Usage: node --import tsx tests/pixel-still-why.ts <dump directory> <bgr cache> <frame> <x0,y0,x1,y1> [x,y ...]
+// Usage: node --import tsx tests/pixel-still-why.ts <dump directory> <bgr cache> <frame> <x0,y0,x1,y1 | mask.json> [x,y ...]
 // Why the still carve keeps what it keeps in one box of one frame, from a scene driver dump (DUMP=) and an 8-bit
 // BGR cache of every frame back to back: per silhouette pixel of the box, whether its world point has a held
 // plate, a consistent one, shows it, matches its patch, and how its run without a change reads for the span
-// flood, counted, then what the carve took. Each x,y given prints that pixel's world point through the shot:
+// flood, counted, then what the carve took; a mask json ({ pixels: [[x, y], ...] }) in place of the box counts
+// those pixels only, with how many the trusted test takes. Each x,y given prints that pixel's world point through the shot:
 // luma per frame ('.' out of view), '*' where a silhouette covers it, with its plate and run.
 await initOpenCV()
-const [dump, cacheFile, frameText, boxText, ...pointTexts] = process.argv.slice(2), t = Number(frameText), [bx0, by0, bx1, by1] = boxText.split(',').map(Number)
+const [dump, cacheFile, frameText, boxText, ...pointTexts] = process.argv.slice(2), t = Number(frameText)
+const listed: [number, number][] | undefined = boxText.endsWith('.json') ? JSON.parse(await readFile(boxText, 'utf8')).pixels : undefined
+const [bx0, by0, bx1, by1] = listed ? [0, 0, 0, 0] : boxText.split(',').map(Number)
 const camera: MeasuredCamera = JSON.parse(await readFile(`${dump}/camera.json`, 'utf8')), evidence = await loadEvidence(dump, camera)
 const { width, height } = camera, size = width * height, packedSize = Math.ceil(size / 8), count = camera.positions.length
 const bgr = new Uint8Array((await readFile(cacheFile)).buffer), cache = new Map<number, PixelFrame>()
@@ -35,7 +38,9 @@ const run = (a: number) => {
 }
 const tally: Record<string, number> = {}
 const add = (key: string) => { tally[key] = (tally[key] ?? 0) + 1 }
-for (let y = by0; y < by1; y++) for (let x = bx0; x < bx1; x++) {
+const pixels: [number, number][] = listed ?? []
+if (!listed) for (let y = by0; y < by1; y++) for (let x = bx0; x < bx1; x++) pixels.push([x, y])
+for (const [x, y] of pixels) {
   const p = y * width + x, a = (y + offset.y) * W + x + offset.x
   if (!mask[p]) { add('outside the silhouettes'); continue }
   add(kept[p] ? 'silhouette, kept' : 'silhouette, carved')
@@ -44,6 +49,11 @@ for (let y = by0; y < by1; y++) for (let x = bx0; x < bx1; x++) {
   else {
     const q = p * 3, shows = Math.abs(luma(q) - plate.luma[a]) <= 12 && Math.abs(data[q] - luma(q) - plate.blue[a]) <= 10 && Math.abs(data[q + 2] - luma(q) - plate.red[a]) <= 10
     add(shows ? (plate.consistency[a] >= .95 ? 'kept: shows a consistent plate' : 'kept: shows an inconsistent plate') : 'kept: shows another value than the plate')
+    if (shows) {
+      let sum = 0, n = 0
+      for (let ky = -1; ky <= 1; ky++) for (let kx = -1; kx <= 1; kx++) { const c = a + ky * W + kx, qq = ((y + ky) * width + x + kx) * 3; if (plate.luma[c] < 0) continue; sum += Math.abs(luma(qq) - plate.luma[c]); n++ }
+      add(n >= 5 && sum / n <= 8 ? (plate.consistency[a] >= .95 ? 'kept: trusted, so not reached by a flood' : 'kept: patch matches, plate inconsistent') : 'kept: shows the plate but its patch does not')
+    }
   }
   const r = run(a), n = r.to - r.from + 1
   add(!r.closed ? 'kept, run open at the end' : n < 18 ? 'kept, run closed but under 18' : r.bracketed ? 'kept, run closed and bracketed' : 'kept, run eligible for the span flood')

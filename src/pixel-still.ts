@@ -23,10 +23,12 @@ export function indexEvents(evidence: DrawingEvidence): EventIndex {
 }
 
 /**
- * What each world point shows first and holds, read bilinearly at each frame's exact camera position: the mean
- * of its earliest stretch of `hold` frames within `tolerance` of the stretch's luma and `chromaTolerance` of its
- * color. Scenery is seen before what walks over it; a stretch that starts after the point came into view and
- * lasts until it leaves is something that arrived and stayed, and is no plate. A frame shows the plate where
+ * What each world point holds longest, read bilinearly at each frame's exact camera position: the mean of its
+ * longest stretch of at least `hold` frames within `tolerance` of the stretch's luma and `chromaTolerance` of its
+ * color (the first such stretch with `pick` 'first'). A stretch that starts after the point came into view and
+ * lasts until it leaves is something that arrived and stayed, and is no plate; of the others, scenery shows
+ * longest where drawings only pass or stand a while (market-pan's wheel, held 44 to 85 after the man in white's
+ * robe stood on it 20 to 43, which the first stretch made the plate). A frame shows the plate where
  * the luma range over the point's 3x3 neighborhood holds it within `shownTolerance` and the point's color is
  * within `chromaTolerance`. `share` counts those frames among all that see the neighborhood; `consistency`
  * among those and the ones showing something else with no silhouette over the point, so a frame only counts
@@ -60,6 +62,8 @@ export type HeldPlateOptions = {
   shownTolerance?: number
   /** Difference of each of blue and red less luma within a stretch, and at a point that still shows the plate (10). */
   chromaTolerance?: number
+  /** Which held stretch is the plate: the longest that is not an arrival ('longest', the default), or the first. */
+  pick?: 'first' | 'longest'
 }
 
 /** A frame's bilinear weights at a camera position: pixel columns `x + ix` and `x + ix + ex` (rows alike). */
@@ -74,7 +78,7 @@ export async function heldPlateRows(source: PixelFrameSource, camera: CameraPath
   const { width, height } = source, W = atlas.width, [v0, v1] = rows, size = W * (v1 - v0), count = camera.positions.length
   const luma = new Float32Array(size).fill(-1), blue = new Float32Array(size), red = new Float32Array(size), first = new Int16Array(size).fill(-1), last = new Int16Array(size).fill(-1)
   const mean = new Float32Array(size), meanBlue = new Float32Array(size), meanRed = new Float32Array(size), length = new Uint16Array(size), start = new Int16Array(size), seen = new Int16Array(size).fill(-2)
-  const from = new Int16Array(size).fill(-1), to = new Int16Array(size).fill(-1)
+  const from = new Int16Array(size).fill(-1), to = new Int16Array(size).fill(-1), longest = (options.pick ?? 'longest') === 'longest'
   // Each frame's samples of the rows `lo` up to `hi`, handed to `take` by point or else kept in the row buffers.
   const rowLuma = new Float32Array(W * (v1 - v0 + 2)), rowBlue = new Float32Array(rowLuma.length), rowRed = new Float32Array(rowLuma.length)
   const sampleFrame = async (s: number, lo: number, hi: number, take?: (i: number, s: number, y: number, b: number, r: number) => void) => {
@@ -102,10 +106,17 @@ export async function heldPlateRows(source: PixelFrameSource, camera: CameraPath
     seen[i] = s
     if (n && Math.abs(y - mean[i]) <= tolerance && Math.abs(b - meanBlue[i]) <= chromaTolerance && Math.abs(r - meanRed[i]) <= chromaTolerance) {
       mean[i] = (mean[i] * n + y) / (n + 1); meanBlue[i] = (meanBlue[i] * n + b) / (n + 1); meanRed[i] = (meanRed[i] * n + r) / (n + 1); length[i] = Math.min(65535, n + 1)
-    } else { mean[i] = y; meanBlue[i] = b; meanRed[i] = r; length[i] = 1; start[i] = s }
-    if (length[i] >= hold && (from[i] < 0 || from[i] === start[i])) { luma[i] = mean[i]; blue[i] = meanBlue[i]; red[i] = meanRed[i]; from[i] = start[i]; to[i] = s }
+    } else {
+      // A stretch that ended before the point left view is no arrival: the longest of them so far is the plate.
+      if (longest && n >= hold && n > to[i] - from[i] + 1) { luma[i] = mean[i]; blue[i] = meanBlue[i]; red[i] = meanRed[i]; from[i] = start[i]; to[i] = start[i] + n - 1 }
+      mean[i] = y; meanBlue[i] = b; meanRed[i] = r; length[i] = 1; start[i] = s
+    }
+    if (!longest && length[i] >= hold && (from[i] < 0 || from[i] === start[i])) { luma[i] = mean[i]; blue[i] = meanBlue[i]; red[i] = meanRed[i]; from[i] = start[i]; to[i] = s }
   })
-  for (let i = 0; i < size; i++) if (from[i] > first[i] + slack && to[i] === last[i]) luma[i] = -1
+  if (longest) {
+    // The stretch running at the point's last view: an arrival unless it ran from its first.
+    for (let i = 0; i < size; i++) if (length[i] >= hold && start[i] <= first[i] + slack && length[i] > to[i] - from[i] + 1) { luma[i] = mean[i]; blue[i] = meanBlue[i]; red[i] = meanRed[i]; from[i] = start[i]; to[i] = last[i] }
+  } else for (let i = 0; i < size; i++) if (from[i] > first[i] + slack && to[i] === last[i]) luma[i] = -1
   const share = new Float32Array(size), consistency = new Float32Array(size), firstShown = new Int16Array(size).fill(-1), lastShown = new Int16Array(size).fill(-1)
   const frames = new Uint16Array(size), bare = new Uint16Array(size)
   const lo = Math.max(0, v0 - 1), hi = Math.min(atlas.height, v1 + 1)

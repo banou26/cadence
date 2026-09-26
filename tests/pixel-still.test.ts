@@ -242,3 +242,32 @@ test('the plate samples what the still carve gave up right beside the silhouette
   assert.ok(withClear.right >= 90, `with clear the strip is the scenery: ${withClear.right} of ${withClear.known} known right`)
   assert.equal(withClear.inside, 0, `a clear pixel inside the silhouettes is never sampled: ${withClear.inside}`)
 })
+
+test('the plate is the longest stretch a point holds, not the first: scenery a drawing stood on first and another covers again goes', async () => {
+  // P stands over planks from the first frame to 12, the planks show from 13 to 28, and Q covers them from 29 to
+  // the end, all inside one bridge of the silhouettes. The planks hold 16 frames, under the span flood's 18, and
+  // P held first for only 13, so only the longer stretch makes the planks the plate.
+  const w = 200, h = 120, count = 40, spot = { x: 70, y: 30, w: 40, h: 50 }, bridge = { x: 60, y: 22, w: 60, h: 66 }
+  const at = (u: number, v: number, t: number): number[] => {
+    if (inBox(u, v, spot) && t <= 12) return edge(u, v, spot) < 2 ? [25, 22, 30] : [200, 190, 60]
+    if (inBox(u, v, spot) && t >= 29) return edge(u, v, spot) < 2 ? [25, 22, 30] : [60, 170, 90]
+    const shade = 30 * ((((Math.floor(u / 9) * 37 + Math.floor(v / 13) * 91) % 17) / 17) - .5)
+    return Math.floor(u) % 9 === 0 ? [45, 50, 60] : [120 + shade, 110 + shade, 100 + shade]
+  }
+  const shots = render(at, w, h, count), frames: PixelFrameSource = { count, width: w, height: h, frame: async t => shots[t] }
+  const panned = cameraPath(w, h, shots.slice(1).map(() => ({ dx: -PAN, dy: 0 })))
+  const silhouettes: SceneSilhouettes = { width: w, height: h, options: { minimumArea: 100 }, frames: shots.map((_, t) => {
+    const mask = new Uint8Array(w * h)
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) mask[y * w + x] = Number(inBox(x + PAN * t, y, bridge))
+    return { packed: packMask(mask), area: 0, components: [] }
+  }) }
+  const evidence = await measureDrawingEvidence(frames, panned, { rigid: [] }), carved = await carveStill(frames, panned, evidence, silhouettes)
+  const share = (t: number) => {
+    const mask = unpackMask(carved.frames[t].packed, w * h)
+    let n = 0, m = 0
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const u = x + PAN * t; if (!inBox(u, y, spot) || edge(u, y, spot) < 3) continue; n++; m += mask[y * w + x] }
+    return m / n
+  }
+  assert.ok(share(20) < .1, `the planks shown from 13 to 28 are carved at 20: ${(share(20) * 100).toFixed(1)}% kept`)
+  assert.ok(share(6) > .9, `P, which stood there first, is kept at 6: ${(share(6) * 100).toFixed(1)}%`)
+})

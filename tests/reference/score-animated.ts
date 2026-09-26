@@ -3,10 +3,12 @@ import { existsSync, readFileSync } from 'node:fs'
 // Animated masks against the references on market-pan: <candidate>/f<t>.mask.bin, one byte a pixel in frame
 // coordinates, nonzero where the frame shows any animated layer (anything ever redrawn) rather than the plate.
 // Two scores. The owner's woman (work/reference/market-pan/owner-2026-09-27/frames, frames 12 to 97 by default): how
-// many of her pixels the mask leaves on the plate, edge (her label changes within the pixel's 3x3) or gross. Scenery
-// called animated, on the key frames 12, 24, ... 96 that also have the earlier agent labels of every figure
-// (work/reference/market-pan/frames): mask pixels outside all figures, each figure grown by 3 px for the agent labels'
-// 1 to 2 px error; near is within 12 px of a figure, far the rest. JSON=1 prints one JSON line of totals last.
+// many of her pixels the mask leaves on the plate, edge (her label changes within the pixel's 3x3) or gross, and of
+// the gross how many lie over 5 px inside her label's edge, the only ones certainly wrong (the owner puts the hand
+// labels within about 5 px of the true edge, 2026-09-27). Scenery called animated, on the key frames 12, 24, ... 96
+// that also have the earlier agent labels of every figure (work/reference/market-pan/frames): mask pixels outside all
+// figures, each figure grown by 3 px for the agent labels' 1 to 2 px error; near is within 12 px of a figure, far the
+// rest. JSON=1 prints one JSON line of totals last.
 const [dir, firstText = '12', lastText = '97'] = process.argv.slice(2), first = Number(firstText), last = Number(lastText)
 const ref = 'work/reference/market-pan', W = 1920, H = 1080
 const read = (t: number) => { const m = `${dir}/f${t}.mask.bin`; return existsSync(m) ? readFileSync(m) : undefined }
@@ -17,14 +19,16 @@ const grow = (mask: Uint8Array, r: number) => {
   for (let x = 0; x < W; x++) { let run = -1e9; for (let y = 0; y < H; y++) { if (rows[y * W + x]) run = y; if (y - run <= r) out[y * W + x] = 1 } run = 1e9; for (let y = H - 1; y >= 0; y--) { if (rows[y * W + x]) run = y; if (run - y <= r) out[y * W + x] = 1 } }
   return out
 }
-let herTotal = 0, herMissedEdge = 0, herMissedGross = 0, frames = 0, absent = 0
+let herTotal = 0, herMissedEdge = 0, herMissedGross = 0, herMissedFar = 0, frames = 0, absent = 0
 const rows: string[] = []
 for (let t = first; t <= last; t++) {
   const truthFile = `${ref}/owner-2026-09-27/frames/f${t}.labels.bin`
   if (!existsSync(truthFile)) continue
   const truth = readFileSync(truthFile), mask = read(t)
   if (!mask) absent++
-  let n = 0, edge = 0, gross = 0
+  // Within 5 px of a pixel that is not hers: a miss there may be her label's own error.
+  const nearOut = grow(truth.map(v => Number(v !== 2)), 5)
+  let n = 0, edge = 0, gross = 0, far = 0
   for (let p = 0; p < W * H; p++) {
     if (truth[p] !== 2) continue
     n++
@@ -32,13 +36,13 @@ for (let t = first; t <= last; t++) {
     const x = p % W, y = (p - x) / W
     let boundary = false
     for (let j = -1; j <= 1 && !boundary; j++) for (let i = -1; i <= 1; i++) { const xx = x + i, yy = y + j; if (xx >= 0 && yy >= 0 && xx < W && yy < H && truth[yy * W + xx] !== 2) { boundary = true; break } }
-    if (boundary) edge++; else gross++
+    if (boundary) edge++; else { gross++; if (!nearOut[p]) far++ }
   }
-  herTotal += n; herMissedEdge += edge; herMissedGross += gross; frames++
-  rows.push(`${String(t).padStart(3)}  woman ${String(n).padStart(6)}  on the plate: edge ${String(edge).padStart(5)}  gross ${String(gross).padStart(5)}${mask ? '' : '  (no candidate)'}`)
+  herTotal += n; herMissedEdge += edge; herMissedGross += gross; herMissedFar += far; frames++
+  rows.push(`${String(t).padStart(3)}  woman ${String(n).padStart(6)}  on the plate: edge ${String(edge).padStart(5)}  gross ${String(gross).padStart(5)}  over 5 px in ${String(far).padStart(5)}${mask ? '' : '  (no candidate)'}`)
 }
 console.log(rows.join('\n'))
-console.log(`woman, frames ${frames}${absent ? ` (${absent} without a candidate)` : ''}: ${herTotal} px, left on the plate ${herMissedEdge + herMissedGross} (${(100 * (herMissedEdge + herMissedGross) / Math.max(1, herTotal)).toFixed(2)}%): edge ${herMissedEdge}, gross ${herMissedGross}`)
+console.log(`woman, frames ${frames}${absent ? ` (${absent} without a candidate)` : ''}: ${herTotal} px, left on the plate ${herMissedEdge + herMissedGross} (${(100 * (herMissedEdge + herMissedGross) / Math.max(1, herTotal)).toFixed(2)}%): edge ${herMissedEdge}, gross ${herMissedGross} (over 5 px inside her edge ${herMissedFar})`)
 let near = 0, far = 0, keyFrames = 0, figures = 0, figuresIn = 0
 for (let t = 12; t <= 96; t += 12) {
   if (t < first || t > last) continue
@@ -60,4 +64,4 @@ for (let t = 12; t <= 96; t += 12) {
   console.log(`key ${String(t).padStart(3)}  scenery called animated: near ${String(n).padStart(6)}  far ${String(f).padStart(6)}   other figures' inner pixels animated ${(100 * taken / Math.max(1, total)).toFixed(1)}%`)
 }
 console.log(`key frames ${keyFrames}: scenery called animated near ${near}, far ${far}; other figures' inner pixels animated ${(100 * figuresIn / Math.max(1, figures)).toFixed(2)}% of ${figures}`)
-if (process.env.JSON) console.log(JSON.stringify({ frames, absent, woman: herTotal, womanOnPlate: herMissedEdge + herMissedGross, womanEdge: herMissedEdge, womanGross: herMissedGross, keyFrames, sceneryNear: near, sceneryFar: far, othersInner: figures, othersAnimated: figuresIn }))
+if (process.env.JSON) console.log(JSON.stringify({ frames, absent, woman: herTotal, womanOnPlate: herMissedEdge + herMissedGross, womanEdge: herMissedEdge, womanGross: herMissedGross, womanFar: herMissedFar, keyFrames, sceneryNear: near, sceneryFar: far, othersInner: figures, othersAnimated: figuresIn }))

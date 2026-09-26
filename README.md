@@ -824,6 +824,12 @@ and kept the hood and the robe in their layers, but its critic found 94% of its 
 undecided, the stopped men's region voted 70% scenery, and the result flipping at thresholds of .12 and .25;
 it is not in src.
 
+**A second shot, cart-parallax** (runs 047 and 048, with and without the still carve). The pipeline struggles
+with it either way: the silhouettes cover 67% of every frame (the group in close-up while the camera pans),
+and cel interiors rebuild within 3 codes at 47 to 49%. The still carve helps every class: cel interior 47.4% to
+49.2%, cel edge 17.7% to 22.4%, scene 57.5% to 64.5% within 3 codes, review residual over 12 codes 13.7M to 11.1M;
+it splits the one layer into 9 (14 cels to 23). Not a regression, and not a fix for what fails there first.
+
 ### Controls (`tests/pixel-layers.test.ts`, each proven by removing its fix)
 
 - Synthetic pan at 3.3 px/frame, a character redrawn on threes and walking 5 px per

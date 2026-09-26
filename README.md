@@ -1033,6 +1033,19 @@ labels, each layer cut out, scenery with what the plate does not know) and into 
 map a pipeline run can be scored against; `tests/reference/timing.ts` reads each label's new
 drawings off the change map.
 
+**The owner's own labels replace these, a character at a time** (`labeler/`, 2026-09-26). The
+woman is done on frames 5 to 100; scoring reads a read-only snapshot of them,
+`work/reference/market-pan/owner-2026-09-27/frames/`, never the labeller's live folder.
+`tests/reference/score-masks.ts <truth frames> <layer> <candidate dir>` scores one layer's
+masks per frame, each wrong pixel an edge disagreement where the truth changes within its 3x3
+and gross otherwise: the truth moved a pixel is 95.2% IoU and 0 gross, so gross is the figure
+to read. `tests/reference/score.ts` against the snapshot scores a pipeline run: run 053 has
+72.5% of the woman in its layer L0, which is only 24.7% woman (it holds the whole group), and
+27.5% on its plate (her legs and torso never change). Every layer in the shot pans at the
+camera's speed: at 0.5 to 1.5 times it, pixels agree across frames only at 1.00 (94.6% of
+comparisons, 43% at 0.95 and 1.05), so what holds still at the pan speed is the plate and every
+held drawing together.
+
 ## Review regional motion
 
 ```sh

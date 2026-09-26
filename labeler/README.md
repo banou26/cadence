@@ -34,7 +34,8 @@ redraw lasts three frames) and a still figure holds its pose longer, so a drawin
    drawing that moved.
 
 `I` replaces the frame's labels with the earlier reference labels where a key frame has them (undo takes it back).
-`Q` protects the other layers: painting only takes scenery, erasing only removes the current layer.
+`Delete` (or `Backspace`, or `X`) clears the current layer from the frame, `Shift+Delete` every layer; undo brings it
+back. `Q` protects the other layers: painting only takes scenery, erasing only removes the current layer.
 
 ## Views
 

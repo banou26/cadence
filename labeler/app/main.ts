@@ -384,6 +384,17 @@ async function carry() {
   await goto(s)
   toast(`carried ${name(layer)} to frame ${s}${note}`)
 }
+/** The current layer cleared from this frame (every layer with `all`), one undo step. */
+function clearFrame(all: boolean) {
+  const t = state.frame, l = labels.get(t)
+  if (!l) return
+  if (!all && state.layer <= SCENERY) return toast('pick the layer to clear, or Shift+Delete for all of them')
+  const indices: number[] = [], before: number[] = []
+  for (let p = 0; p < size; p++) if (all ? l[p] > SCENERY : l[p] === state.layer) { indices.push(p); before.push(l[p]) }
+  if (!indices.length) return toast(all ? 'this frame has no layers' : `${name(state.layer)} is not on this frame`)
+  apply(t, Int32Array.from(indices), Uint8Array.from(before), new Uint8Array(indices.length).fill(SCENERY))
+  toast(`cleared ${all ? 'every layer' : name(state.layer)} from frame ${t} (${indices.length} px; Ctrl+Z brings it back)`)
+}
 async function importEarlier() {
   const t = state.frame, res = await fetch(`/api/import/${t}`)
   if (!res.ok) return toast(`no earlier labels for frame ${t} (they exist for ${[...keyframes].join(', ')})`)
@@ -431,6 +442,7 @@ window.addEventListener('keydown', async e => {
   if (k === 'h' || k === 'H') return take(e.shiftKey)
   if (k === 'j' || k === 'J') return carry()
   if (k === 'i' || k === 'I') return importEarlier()
+  if (k === 'Delete' || k === 'Backspace' || k === 'x' || k === 'X') { e.preventDefault(); return clearFrame(e.shiftKey) }
   if (k === 'z' || k === 'Z') return fit()
 })
 window.addEventListener('keyup', e => { if (e.key === ' ') state.space = false })
@@ -463,7 +475,7 @@ function buildToolbar() {
   bar.append(sep())
   for (const [v, label, key] of [['tint', 'Tint', 'T'], ['outline', 'Outline', 'O'], ['solo', 'Solo', 'S'], ['diff', 'Off plate', 'D'], ['changes', 'Changed', 'C'], ['onion', 'Onion', 'N'], ['smooth', 'Smooth', 'M'], ['world', 'Hold scene', 'G']] as const)
     bar.append(button(label, key, views[v], () => window.dispatchEvent(new KeyboardEvent('keydown', { key: key.toLowerCase() }))))
-  bar.append(sep(), button('Take', 'H', false, () => take(false)), button('Carry', 'J', false, () => carry()), button('Start from earlier', 'I', false, () => importEarlier()))
+  bar.append(sep(), button('Take', 'H', false, () => take(false)), button('Carry', 'J', false, () => carry()), button('Start from earlier', 'I', false, () => importEarlier()), button('Clear layer', 'Del', false, () => clearFrame(false)))
 }
 function buildLayers() {
   const box = $('layers'); box.replaceChildren()

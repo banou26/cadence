@@ -1,0 +1,14 @@
+{
+  "note": "The second reference plate of market-pan: the drawings labelled by hand on the key frames in place of zones.json's boxes, each grown by how far it can move between two key frames, plus the walkers' sweep, no longer bridging gaps over 40 pixels.",
+  "zones": [],
+  "sweeps": [
+    { "name": "walking men", "box": [1990, 560, 2500, 1050], "from": 10, "to": 116, "frozenAfter": 101, "window": 4, "grow": 8, "bridge": 40 },
+    { "name": "hooded figure moving", "box": [3030, 430, 3290, 750], "from": 78, "to": 116, "window": 4, "grow": 8, "bridge": 40 }
+  ],
+  "keyframes": {
+    "dir": "work/reference/market-pan/frames",
+    "frames": [12, 24, 36, 48, 60, 72, 84, 96, 108, 116],
+    "names": ["", "scenery", "woman", "girl", "green", "red", "armored", "hood"],
+    "grow": { "woman": 4, "girl": 4, "green": 30, "red": 30, "armored": 30, "hood": 6 }
+  }
+}

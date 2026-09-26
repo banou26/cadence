@@ -986,6 +986,53 @@ fourth pass per plate) and growth (a third plate) were added.
   before any carve.
 - The closing still bridges the gap between the hood's staff and body.
 
+## A reference made by hand (`tests/reference/`, 2026-09-26)
+
+What the pipeline should produce on market-pan, decided pixel by pixel by hand rather than by
+any rule it uses, for the owner to validate and the pipeline to be measured against. The owner
+chose the granularity: **one layer per character**, each whole, with a new frame whenever any
+part of it changes, over a plate that holds everything else. Timing cannot decide it: every
+moving thing in the shot redraws on the same beat of threes.
+
+**What moves, from the change map** (`tests/reference/motion.ts`: each frame read at its world
+points at the camera's exact position, a point changed between two frames when any channel
+moves over 10 codes). The whole left half of the world never changes: the townspeople at the
+stalls, the crouching and kneeling ones, the stall-keepers are plate. Two places change:
+
+| layer | where (world) | new drawings |
+|---|---|---|
+| woman (curly hair, armour, from behind) | 2005 to 2180 | her raised weapon on every three from 14; her body swaps between two idle drawings every 12 (20, 32, 44, 56, 68); lowers the weapon over 77 to 92 |
+| girl (blond, white blouse) | 2120 to 2205 | the same idle swap; turns from about 80; alone at 107 and 110 |
+| green haired man (white robe) | walks in behind the girl, ends behind the woman | threes, 14 to 101 |
+| red robed man (curled staff) | walks in from the right, ends beside the girl | threes, 14 to 101 |
+| armored man (grey plate, sword) | behind the red robed man | threes, 14 to 101 |
+| hooded figure (in the big wagon's opening) | 3040 to 3270 | one drawing over 48 to 79, then threes to 116 |
+
+Small changes along still edges, one pixel wide, are the camera's sub-pixel phase and not
+drawings (the wagon opening shows them over 55 to 72).
+
+**The plate** (`tests/reference/plate.ts`) is each world point's median over the frames where
+nothing can stand over it: outside the walkers' sweep (the span between changed points in a
+row over the drawings around the frame) and outside boxes held by hand around the figures that
+never leave (`tests/reference/market-pan/zones.json`); a later pass swaps those boxes for the
+silhouettes labelled on the key frames, each grown by how far its character can move between
+two of them.
+
+**The labels** are per key frame (12, then every 12 to 108, and 116), one byte a pixel: 1
+scenery, then woman, girl, green, red, armored, hood. Each comes from
+`tests/reference/segment.ts`: a grabCut then a watershed over a world box from seed boxes set
+by eye on a grid (`tests/reference/grid.ts`), with the scenery seeded wherever the frame shows
+the reference plate, and the pipeline's union silhouette only as a prior where the plate is
+unknown (probable drawing, definite three pixels inside). Ink next to a drawing is the
+drawing's. Every result is checked in sections of 100 world pixels at four times
+(`tests/reference/review.ts`), which also flags scenery off the plate and drawing pixels on it.
+Specs are `tests/reference/market-pan/frames/f<frame>.json`; the data (label maps, cuts, sheets,
+the plate) is under `work/reference/market-pan/`, media and so not committed.
+`tests/reference/sheet.ts` turns a frame's labels into the sheet the owner reviews (source,
+labels, each layer cut out, scenery with what the plate does not know) and into a frame label
+map a pipeline run can be scored against; `tests/reference/timing.ts` reads each label's new
+drawings off the change map.
+
 ## Review regional motion
 
 ```sh

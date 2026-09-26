@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import { initOpenCV } from '@banou/opencv-wasm'
+import { writePreview } from '../src/io.ts'
 import { frameOffset } from '../src/pixel-drawings.ts'
 import type { PixelFrame } from '../src/pixel-frame.ts'
 import { unpackMask, type MeasuredCamera, type PixelFrameSource, type SceneSilhouettes } from '../src/pixel-layers.ts'
@@ -11,7 +12,7 @@ import { loadEvidence } from './evidence-dump.ts'
 // plate, a consistent one, shows it, matches its patch, and how its run without a change reads for the span
 // flood, counted, then what the carve took; a mask json ({ pixels: [[x, y], ...] }) in place of the box counts
 // those pixels only, with how many the trusted test takes. Each x,y given prints that pixel's world point through the shot:
-// luma per frame ('.' out of view), '*' where a silhouette covers it, with its plate and run.
+// luma per frame ('.' out of view), '*' where a silhouette covers it, with its plate, its run and the vote's stretches.
 await initOpenCV()
 const [dump, cacheFile, frameText, boxText, ...pointTexts] = process.argv.slice(2), t = Number(frameText)
 const listed: [number, number][] | undefined = boxText.endsWith('.json') ? JSON.parse(await readFile(boxText, 'utf8')).pixels : undefined
@@ -60,6 +61,25 @@ for (const [x, y] of pixels) {
 }
 console.log(`frame ${t}, box ${boxText}:`)
 for (const [key, n] of Object.entries(tally).sort()) console.log(`  ${key}: ${n}`)
+// VIEW=<out.png> with a box: its silhouette pixels by the vote's verdict on the stretch holding the frame at their
+// point, red a layer's, green scenery, blue no voted stretch holds it, grey the point does not vote; bright where the
+// carve took the pixel, dark where it kept it. Outside the silhouettes the frame, dimmed. Twice the size.
+if (process.env.VIEW && !listed) {
+  const w = bx1 - bx0, h = by1 - by0, image = new Uint8Array(w * 2 * h * 2 * 3)
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const p = (y + by0) * width + x + bx0, a = (y + by0 + offset.y) * W + x + bx0 + offset.x, g = luma(p * 3) * .35
+    let color = [g, g, g]
+    if (mask[p]) {
+      const runs = plate.runs, voting = runs && runs.start[a + 1] > runs.start[a]
+      let verdict = voting ? 2 : 3
+      if (voting) for (let e = runs.start[a]; e < runs.start[a + 1]; e++) if (runs.from[e] <= t && t <= runs.to[e]) verdict = runs.layer[e]
+      const bright = kept[p] ? 110 : 255
+      color = verdict === 1 ? [0, 0, bright] : verdict === 0 ? [0, bright, 0] : verdict === 2 ? [bright, 0, 0] : [bright * .6, bright * .6, bright * .6]
+    }
+    for (let k = 0; k < 4; k++) image.set(color, (((y * 2 + (k >> 1)) * w * 2) + x * 2 + (k & 1)) * 3)
+  }
+  await writePreview(process.env.VIEW, w * 2, h * 2, image)
+}
 for (const text of pointTexts) {
   const [x, y] = text.split(',').map(Number), a = (y + offset.y) * W + x + offset.x, u = a % W, v = (a - u) / W, series: string[] = []
   for (let s = 0; s < count; s++) {
@@ -70,6 +90,8 @@ for (const text of pointTexts) {
     series.push(`${l.toFixed(0).padStart(3)}${m ? '*' : ' '}`)
   }
   const r = run(a)
+  const voted = plate.runs ? Array.from({ length: plate.runs.start[a + 1] - plate.runs.start[a] }, (_, k) => { const e = plate.runs!.start[a] + k; return `${plate.runs!.from[e]}-${plate.runs!.to[e]}${plate.runs!.layer[e] ? ' layer' : ''}` }).join(', ') : ''
+  if (voted) console.log(`point ${x},${y}: voted stretches ${voted}`)
   console.log(`point ${x},${y} (world ${u},${v}): plate ${plate.luma[a].toFixed(0)} consistency ${plate.consistency[a].toFixed(2)} share ${plate.share[a].toFixed(2)} shown ${plate.firstShown[a]}-${plate.lastShown[a]}, view ${plate.first[a]}-${plate.last[a]}, run ${r.from}-${r.to}${r.closed ? ' closed' : ' open'}${r.bracketed ? ' bracketed' : ''}; carved ${!kept[y * width + x] && mask[y * width + x] ? 'yes' : 'no'}`)
   for (let s = 0; s < count; s += 20) console.log(`  ${String(s).padStart(3)}: ${series.slice(s, s + 20).join('')}`)
 }

@@ -1,9 +1,9 @@
-import { writeFile } from 'node:fs/promises'
+import { mkdir, writeFile } from 'node:fs/promises'
 import { initOpenCV } from '@banou/opencv-wasm'
 import type { HeldCel } from '../src/pixel-cels.ts'
 import { discoverFrames, encodeVideo, readFrame, writeRgba } from '../src/io.ts'
 import { pixelFrame, pixelLuma, type PixelFrame } from '../src/pixel-frame.ts'
-import { annotateScenery, measureCameraPath, measureDrawingEvidence, sceneSilhouettes, unpackMask, type PixelFrameSource } from '../src/pixel-layers.ts'
+import { annotateScenery, measureCameraPath, measureDrawingEvidence, sceneSilhouettes, unpackMask, type PixelFrameSource, type SceneSilhouettes } from '../src/pixel-layers.ts'
 import { layerFrames } from '../src/pixel-frames.ts'
 import { buildScenePlates, growSilhouettes, refineRigidScene, refineSilhouettes, releaseHeldScenery } from '../src/pixel-refine.ts'
 import { measureScenePlanes, orderPlanes, promoteBackdrop, rigidPaths, type RigidLayer } from '../src/pixel-rigid.ts'
@@ -12,6 +12,7 @@ import { dumpScene } from './evidence-dump.ts'
 import { nextRunFolder } from './run-folder.ts'
 import { createPool, shareDeep, splitRange } from '../src/pixel-pool.ts'
 import { carveStill } from '../src/pixel-still.ts'
+import type { LayerPlate } from '../src/pixel-plate.ts'
 import { cutCel, rebuildFrame, reviewFrame, type RebuildFrame, type ReviewFrame, type SceneExport } from './scene-tasks.ts'
 
 await initOpenCV()
@@ -117,12 +118,14 @@ if (process.env.DUMP) {
 // What holds still across the scene is background, at any depth (src/pixel-still.ts); STILL=0 keeps it. Not in
 // a follow shot, whose camera holds the drawings rather than the scenery.
 let stilled: number[] = []
+const stages: Record<string, { silhouettes: SceneSilhouettes; plate: LayerPlate }> = {}
 const still = process.env.STILL !== '0' && !rigid.some(layer => layer.backdrop)
 if (still) {
   const carved = await carveStill(source, camera, evidence, silhouettes, { ...threads, progress: log('still') })
   const { stilled: cut, continued: _, taken, ...kept } = carved
   silhouettes = { ...kept, carved: silhouettes.carved }; stilled = cut; clear = taken
   plate = await scenePlates('plate after the still carve')
+  stages.carve = { silhouettes, plate }
   // The plate holds one value a point: where a frame shows another beside the silhouettes, that is a layer.
   const regrown = await growSilhouettes(source, camera, silhouettes, plate, { layers: rigid, progress: log('grow after the still carve'), ...threads })
   silhouettes = { ...regrown, carved: silhouettes.carved }
@@ -137,6 +140,19 @@ if (still ? process.env.RELEASE === '1' : process.env.RELEASE !== '0') {
   const held = await releaseHeldScenery(source, evidence, silhouettes, layerFrames(evidence, silhouettes), { progress: log('release') })
   silhouettes = { ...held, carved: silhouettes.carved }; released = held.released
   plate = await scenePlates('plate after release')
+}
+// DUMP_FINAL=<directory> keeps where each pixel ended: the silhouettes and the plate's per point sample count
+// right after the still carve and as exported, with the carve's clear, packed masks and counts back to back.
+if (process.env.DUMP_FINAL) {
+  const dir = process.env.DUMP_FINAL, packed = (s: SceneSilhouettes) => Buffer.concat(s.frames.map(f => Buffer.from(f.packed)))
+  await mkdir(dir, { recursive: true })
+  await writeFile(`${dir}/camera.json`, JSON.stringify(camera))
+  for (const [name, stage] of Object.entries({ ...stages, final: { silhouettes, plate } })) {
+    await writeFile(`${dir}/${name}-silhouettes.bin`, packed(stage.silhouettes))
+    await writeFile(`${dir}/${name}-count.bin`, Buffer.from(stage.plate.count.buffer, stage.plate.count.byteOffset, stage.plate.count.byteLength))
+  }
+  if (clear) await writeFile(`${dir}/clear.bin`, Buffer.concat(clear.map(f => Buffer.from(f))))
+  await writeFile(`${dir}/atlas.json`, JSON.stringify(plate.atlas))
 }
 const refined = silhouettes
 timing.refine = clock() - started

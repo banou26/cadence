@@ -1,5 +1,6 @@
 import { bucketFill, inkMap, plateDifference, wandFill } from './bucket.ts'
-import { carryUnchanged, copyLayer, exactOffsets, moveLabels, shiftBetween } from './propagate.ts'
+import { flowLayer, heldMask } from './flow.ts'
+import { carryUnchanged, copyLayer, exactOffsets, moveLabels, carryShift, spreadLayer } from './propagate.ts'
 import type { BucketOptions, FramePixels, Patch, Plate, Shot, Views } from './types.ts'
 
 type Tool = 'brush' | 'fill' | 'wand' | 'lasso' | 'move'
@@ -29,7 +30,7 @@ const saved = new Set(shot.saved), keyframes = new Set(shot.keyframes)
  */
 const exact = exactOffsets(shot.positions, shot.atlas)
 /** The whole-pixel shift that carries frame `from`'s labels onto frame `to`'s grid through the world. */
-const shift = (from: number, to: number) => ({ from: { x: 0, y: 0 }, to: shiftBetween(exact[from], exact[to]) })
+const shift = (from: number, to: number) => ({ from: { x: 0, y: 0 }, to: carryShift(exact[from], exact[to]) })
 let plate: Plate | undefined
 // Frames are kept for the last 40 visited or fetched ahead: 8 MB of pixels each.
 const recent: number[] = []
@@ -427,34 +428,77 @@ async function take(fromNext: boolean) {
   toast(`no ${fromNext ? 'later' : 'earlier'} frame within 30 has ${name(state.layer)}`)
 }
 /**
- * The current layer carried to the next frame, and the view with it: that frame's copy of the layer is replaced by
- * this one's, moved through the world, and with protect on never over another layer. One step on that frame's undo. The message says
- * when the layer is redrawn or moves there (the held share: 99 to 100% between redraws of market-pan's woman, 93 to
- * 96% where her weapon is redrawn), which is what to look at.
+ * The current layer carried to the next frame (the previous one with `back`), and the view with it: that frame's copy
+ * of the layer is replaced by this one's, moved through the world, and with protect on never over another layer. Where
+ * the change map says the drawing held, the layer is copied as it is; where it was redrawn or moved, each pixel takes
+ * the label of the patch it came from (labeler/app/flow.ts), which on market-pan's woman left half the pixels to fix
+ * that the plain copy did. One step on that frame's undo. The message gives the held share (99 to 100% between
+ * redraws of the woman, 93 to 96% where her weapon is redrawn) when there is something to look at.
  */
-async function carry() {
-  const t = state.frame, s = t + 1, layer = state.layer
+async function carry(back = false) {
+  const t = state.frame, s = t + (back ? -1 : 1), layer = state.layer
   if (layer <= SCENERY) return toast('pick a layer to carry')
-  if (s >= count) return toast('this is the last frame')
+  if (s < 0 || s >= count) return toast(back ? 'this is the first frame' : 'this is the last frame')
   if (!(counts.get(t)?.get(layer))) return toast(`${name(layer)} is not on this frame`)
   await loadFrame(s)
-  const from = labels.get(t)!, to = labels.get(s)!, move = shift(t, s), dx = move.to.x, dy = move.to.y
+  // The change map's pair is the two frames either way round: (t, t + 1) forward, (t - 1, t) back.
+  const bits = await changesAt(Math.max(t, s)), move = shift(t, s).to
+  const from = labels.get(t)!, to = labels.get(s)!, held = bits ? heldMask(bits, shot.offsets[s], width, height, shot.atlas.width, shot.atlas.height) : undefined
+  const { mask, motion } = flowLayer(pixels.get(t)!, from, pixels.get(s)!, move, layer, held)
   const indices: number[] = [], before: number[] = [], after: number[] = []
-  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
-    const p = y * width + x, sx = x + dx, sy = y + dy, source = sx >= 0 && sy >= 0 && sx < width && sy < height && from[sy * width + sx] === layer
-    const old = to[p], value = source ? (state.protect && old > SCENERY && old !== layer ? old : layer) : old === layer ? SCENERY : old
+  for (let p = 0; p < size; p++) {
+    const old = to[p], value = mask[p] ? (state.protect && old > SCENERY && old !== layer ? old : layer) : old === layer ? SCENERY : old
     if (value !== old) { indices.push(p); before.push(old); after.push(value) }
   }
   apply(s, Int32Array.from(indices), Uint8Array.from(before), Uint8Array.from(after))
   let note = ''
-  const bits = await changesAt(s)
   if (bits) {
-    const held = carryUnchanged(from, shot.offsets[t], to, shot.offsets[s], width, height, layer, false, bits, shot.atlas.width, shot.atlas.height)
-    const share = held.carried / Math.max(1, held.source), percent = Math.round(100 * share)
-    note = share < .4 ? `: it moves here (${percent}% held), redraw it` : share < .97 ? `: it is redrawn here (${percent}% held), C shows what changed` : ''
+    const kept = carryUnchanged(from, shot.offsets[t], to, shot.offsets[s], width, height, layer, false, bits, shot.atlas.width, shot.atlas.height)
+    const share = kept.carried / Math.max(1, kept.source), percent = Math.round(100 * share)
+    const walked = motion.x || motion.y ? `, it moved ${motion.x}, ${motion.y}` : ''
+    note = share < .97 ? `: redrawn here (${percent}% held${walked}), the redrawn part was matched, C shows it` : ''
   }
   await goto(s)
   toast(`carried ${name(layer)} to frame ${s}${note}`)
+}
+/**
+ * The current layer's selected part (all of it without a selection) added to every other frame of the shot where it
+ * still shows, to the sub-pixel (`spreadLayer`): a ground shadow or a held part drawn once, given to the rest. Each
+ * frame takes one undo step; Shift+A takes the last spread back from every frame it reached.
+ */
+let lastSpread: { t: number; patch: Patch }[] = []
+async function spread() {
+  const t = state.frame, layer = state.layer
+  if (layer <= SCENERY) return toast('pick the layer to spread')
+  const picked = movable(t), source = pixels.get(t)!, from = labels.get(t)!
+  if (!picked.length) return toast(`${name(layer)} is not ${selection?.frame === t ? 'in the selection' : 'on this frame'}`)
+  const targets = [...Array(count).keys()].filter(s => s !== t), reached: { t: number; patch: Patch }[] = []
+  let done = 0, added = 0
+  // Four frames at a time; their pixels are read once and not kept, so the frames being worked on stay loaded.
+  const one = async (s: number) => {
+    const [rgba] = await Promise.all([
+      pixels.get(s)?.rgba ?? fetch(`/api/frame/${s}.rgba`).then(async r => new Uint8ClampedArray(await r.arrayBuffer())),
+      labels.has(s) ? undefined : fetch(`/api/labels/${s}`).then(async r => {
+        const stored = r.status === 200 ? new Uint8Array(await r.arrayBuffer()) : undefined
+        if (!labels.has(s)) { labels.set(s, stored?.length === size ? stored : new Uint8Array(size)); recount(s) }
+      }),
+    ])
+    const exactShift = { x: exact[s].x - exact[t].x, y: exact[s].y - exact[t].y }
+    const { indices, before } = spreadLayer(source, from, picked, { width, height, rgba }, labels.get(s)!, shift(t, s).to, exactShift, layer, 14, state.protect)
+    if (indices.length) { apply(s, indices, before, new Uint8Array(indices.length).fill(layer)); reached.push({ t: s, patch: undo.get(s)!.at(-1)! }); added += indices.length }
+    toast(`spreading ${name(layer)}: ${++done} of ${targets.length} frames`)
+  }
+  const queue = targets.slice()
+  await Promise.all([0, 1, 2, 3].map(async () => { for (let s = queue.shift(); s !== undefined; s = queue.shift()) await one(s) }))
+  lastSpread = reached
+  overlayStale = true; schedule()
+  toast(`added ${name(layer)}${selection?.frame === t ? "'s selected part" : ''} to ${reached.length} frames where it still shows (${added} px); Shift+A takes it back`)
+}
+function unspread() {
+  let back = 0, kept = 0
+  for (const { t, patch } of lastSpread) { if (undo.get(t)?.at(-1) === patch) { undoStep(t, true); back++ } else kept++ }
+  lastSpread = []
+  toast(back ? `took the spread back from ${back} frames${kept ? `; ${kept} were edited since and kept it (undo there)` : ''}` : 'no spread to take back')
 }
 /** The current layer cleared from this frame (every layer with `all`), one undo step. */
 function clearFrame(all: boolean) {
@@ -467,13 +511,19 @@ function clearFrame(all: boolean) {
   apply(t, Int32Array.from(indices), Uint8Array.from(before), new Uint8Array(indices.length).fill(SCENERY))
   toast(`cleared ${all ? 'every layer' : name(state.layer)} from frame ${t} (${indices.length} px; Ctrl+Z brings it back)`)
 }
-async function importEarlier() {
-  const t = state.frame, res = await fetch(`/api/import/${t}`)
-  if (!res.ok) return toast(`no earlier labels for frame ${t} (they exist for ${[...keyframes].join(', ')})`)
+/** The earlier reference labels of this frame for the current layer (every layer with `all`), one undo step. */
+async function importEarlier(all: boolean) {
+  const t = state.frame, layer = state.layer, res = await fetch(`/api/import/${t}`)
+  if (res.status !== 200) return toast(`no earlier labels for frame ${t} (they exist for ${[...keyframes].join(', ')})`)
+  if (!all && layer <= SCENERY) return toast('pick the layer to start from the earlier labels, or Shift+I for all of them')
   const incoming = new Uint8Array(await res.arrayBuffer()), l = labels.get(t)!, indices: number[] = [], before: number[] = [], after: number[] = []
-  for (let p = 0; p < size; p++) { const v = incoming[p] <= SCENERY ? SCENERY : incoming[p], old = l[p] <= SCENERY ? SCENERY : l[p]; if (v !== old) { indices.push(p); before.push(l[p]); after.push(v) } }
+  for (let p = 0; p < size; p++) {
+    const old = l[p] <= SCENERY ? SCENERY : l[p], theirs = incoming[p] <= SCENERY ? SCENERY : incoming[p]
+    const v = all ? theirs : theirs === layer ? (state.protect && old > SCENERY && old !== layer ? old : layer) : old === layer ? SCENERY : old
+    if (v !== old) { indices.push(p); before.push(l[p]); after.push(v) }
+  }
   apply(t, Int32Array.from(indices), Uint8Array.from(before), Uint8Array.from(after))
-  toast(`started frame ${t} from the earlier labels (${indices.length} px changed; undo takes it back)`)
+  toast(`started ${all ? 'frame' : name(layer) + ' on frame'} ${t} from the earlier labels (${indices.length} px changed; undo takes it back)`)
 }
 const name = (id: number) => id <= SCENERY ? 'scenery' : shot.layers.find(l => l.id === id)?.name ?? `layer ${id}`
 
@@ -518,8 +568,9 @@ window.addEventListener('keydown', async e => {
   }
   if (k === 'q' || k === 'Q') { state.protect = !state.protect; return refresh() }
   if (k === 'h' || k === 'H') return take(e.shiftKey)
-  if (k === 'j' || k === 'J') return carry()
-  if (k === 'i' || k === 'I') return importEarlier()
+  if (k === 'j' || k === 'J') return carry(e.shiftKey)
+  if (k === 'i' || k === 'I') return importEarlier(e.shiftKey)
+  if (k === 'a' || k === 'A') return e.shiftKey ? unspread() : spread()
   if (k === 'Delete' || k === 'Backspace' || k === 'x' || k === 'X') { e.preventDefault(); return clearFrame(e.shiftKey) }
   if (k === 'z' || k === 'Z') return fit()
 })
@@ -553,7 +604,7 @@ function buildToolbar() {
   bar.append(sep())
   for (const [v, label, key] of [['tint', 'Tint', 'T'], ['outline', 'Outline', 'O'], ['solo', 'Solo', 'S'], ['diff', 'Off plate', 'D'], ['changes', 'Changed', 'C'], ['onion', 'Onion', 'N'], ['smooth', 'Smooth', 'M'], ['world', 'Hold scene', 'G']] as const)
     bar.append(button(label, key, views[v], () => window.dispatchEvent(new KeyboardEvent('keydown', { key: key.toLowerCase() }))))
-  bar.append(sep(), button('Take', 'H', false, () => take(false)), button('Carry', 'J', false, () => carry()), button('Start from earlier', 'I', false, () => importEarlier()), button('Clear layer', 'Del', false, () => clearFrame(false)))
+  bar.append(sep(), button('Take', 'H', false, () => take(false)), button('Carry', 'J', false, () => carry()), button('Start from earlier', 'I', false, () => importEarlier(false)), button('Spread', 'A', false, () => spread()), button('Clear layer', 'Del', false, () => clearFrame(false)))
 }
 function buildLayers() {
   const box = $('layers'); box.replaceChildren()

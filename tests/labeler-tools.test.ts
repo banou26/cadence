@@ -1,7 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { bucketFill, inkMap } from '../labeler/app/bucket.ts'
-import { carryUnchanged, copyLayer, exactOffsets, moveLabels, shiftBetween } from '../labeler/app/propagate.ts'
+import { flowDefaults, flowLayer } from '../labeler/app/flow.ts'
+import { carryUnchanged, copyLayer, exactOffsets, moveLabels, carryShift, spreadLayer } from '../labeler/app/propagate.ts'
 
 // A drawing held in the world moves left on screen as the camera pans right: a copy into the next frame must land
 // where the world point is, not twice as far the wrong way (the first labeller shifted it by the camera step with
@@ -47,13 +48,16 @@ test('bucketFill takes a paint region with its outline and stops at the far side
   assert.equal(fill.length, 49 + 32)
 })
 
-// The scene jumped a pixel between frames when each frame's offset was rounded before use: frames whose exact offsets
-// are 12.4 and 16.6 are 4.2 apart, a shift of 4, while rounding each first gives 12 and 17, a shift of 5.
-test('shiftBetween rounds the exact shift between two frames, not each frame', () => {
-  const [a, b] = exactOffsets([{ dx: -10.4, dy: -.4 }, { dx: -14.6, dy: .4 }], { x: -2, y: -2 })
-  assert.deepEqual(a, { x: 12.4, y: 2.4 })
-  assert.ok(Math.abs(b.x - 16.6) < 1e-9 && Math.abs(b.y - 1.6) < 1e-9)
-  assert.deepEqual(shiftBetween(a, b), { x: 4, y: -1 })
+// A carry rounds a sub-pixel camera shift to a whole pixel. Rounding each step's shift (25.3 to 25) lost 0.3 of a
+// pixel a frame, and along market-pan's pan the carried layer drifted 4 pixels off the drawing; kept on the world's
+// grid, the chain of carries lands where one carry from the first frame would.
+test('carryShift keeps a chain of carries within a pixel of the world', () => {
+  const exact = exactOffsets(Array.from({ length: 21 }, (_, t) => ({ dx: -25.3 * t - .2, dy: .45 * t })), { x: -2, y: -2 })
+  let x = 0, y = 0
+  for (let t = 1; t <= 20; t++) { const s = carryShift(exact[t - 1], exact[t]); x += s.x; y += s.y }
+  assert.ok(Math.abs(x - (exact[20].x - exact[0].x)) < 1, `the chain moved ${x} for ${exact[20].x - exact[0].x}`)
+  assert.ok(Math.abs(y - (exact[20].y - exact[0].y)) < 1, `the chain moved ${y} for ${exact[20].y - exact[0].y}`)
+  assert.deepEqual(carryShift(exact[0], exact[20]), { x, y })
 })
 
 test('moveLabels moves a layer, frees where it was, and under protect leaves another layer be', () => {
@@ -68,4 +72,55 @@ test('moveLabels moves a layer, frees where it was, and under protect leaves ano
   assert.deepEqual([...over.labels.subarray(width, 2 * width)], [1, 1, 1, 1, 1, 2, 2, 2, 1, 1])
   assert.equal(over.dropped, 0)
   assert.equal(labels[width + 2], 2, 'the input is left as it was')
+})
+
+// A drawing redrawn a few pixels over between two frames: the plain copy leaves the old place labelled and the new
+// one bare, the patch-matched carry follows the drawing. Where the change map says nothing changed, the plain copy
+// stands as it was.
+test('flowLayer follows a redrawn drawing and leaves what held as copied', () => {
+  const width = 64, height = 48, seed = { v: 7 }, noise = () => (seed.v = (seed.v * 1103515245 + 12345) & 0x7fffffff) % 200 + 28
+  const background = Array.from({ length: width * height }, noise)
+  const paint = (left: number) => {
+    const rgba = new Uint8Array(width * height * 4)
+    for (let p = 0; p < width * height; p++) {
+      const x = p % width, y = (p - x) / width, inside = x >= left && x < left + 14 && y >= 12 && y < 34
+      const edge = inside && (x === left || x === left + 13 || y === 12 || y === 33)
+      const v = edge ? 10 : inside ? 230 : background[p]
+      rgba[p * 4] = v; rgba[p * 4 + 1] = inside && !edge ? 90 : v; rgba[p * 4 + 2] = v; rgba[p * 4 + 3] = 255
+    }
+    return { width, height, rgba }
+  }
+  const from = paint(20), to = paint(24), labels = new Uint8Array(width * height).fill(1)
+  for (let y = 12; y < 34; y++) for (let x = 20; x < 34; x++) labels[y * width + x] = 4
+  const held = new Uint8Array(width * height)
+  for (let p = 0; p < width * height; p++) held[p] = Number(from.rgba[p * 4] === to.rgba[p * 4] && from.rgba[p * 4 + 1] === to.rgba[p * 4 + 1])
+  const { mask } = flowLayer(from, labels, to, { x: 0, y: 0 }, 4, held, { ...flowDefaults, margin: 8 })
+  let wrong = 0
+  for (let p = 0; p < width * height; p++) { const x = p % width, y = (p - x) / width; if (mask[p] !== Number(x >= 24 && x < 38 && y >= 12 && y < 34)) wrong++ }
+  assert.ok(wrong <= 4, `${wrong} pixels wrong, the plain copy has ${2 * 4 * 22}`)
+  const still = flowLayer(from, labels, from, { x: 0, y: 0 }, 4, new Uint8Array(width * height).fill(1))
+  assert.deepEqual([...still.mask], [...labels].map(v => Number(v === 4)))
+})
+
+// A shadow labelled on one frame is added to another frame of the pan where it still lies, to the sub-pixel, and not
+// where the next drawing walked over it (the owner had left the ground shadows out on some frames).
+test('spreadLayer adds a held part to another frame of the pan and leaves what changed there', () => {
+  const width = 60, height = 30, world = (u: number, v: number) => 120 + 60 * Math.sin(u * .45) * Math.cos(v * .3)
+  const render = (offset: number, cover: boolean) => {
+    const rgba = new Uint8Array(width * height * 4)
+    for (let p = 0; p < width * height; p++) {
+      const x = p % width, y = (p - x) / width, u = x + offset, covered = cover && u >= 30 && u < 36 && y >= 10 && y < 20
+      rgba[p * 4] = rgba[p * 4 + 1] = rgba[p * 4 + 2] = covered ? 20 : world(u, y); rgba[p * 4 + 3] = 255
+    }
+    return { width, height, rgba }
+  }
+  // Frame a shows world u at x + 10, frame b at x + 13.4.
+  const a = render(10, false), b = render(13.4, true), labels = new Uint8Array(width * height).fill(1), picked: number[] = []
+  for (let y = 10; y < 20; y++) for (let x = 14; x < 30; x++) { labels[y * width + x] = 2; picked.push(y * width + x) }
+  const exact = { x: 3.4, y: 0 }, shift = carryShift({ x: 10, y: 0 }, { x: 13.4, y: 0 })
+  const { indices } = spreadLayer(a, labels, Int32Array.from(picked), b, new Uint8Array(width * height).fill(1), shift, exact, 2, 12, true)
+  const worlds = [...indices].map(q => q % width + 13)
+  assert.ok(worlds.length > 60, `${worlds.length} px spread`)
+  assert.ok(worlds.every(u => u < 30 || u >= 36), 'nothing where the drawing covers it')
+  assert.ok(worlds.some(u => u >= 36) && worlds.some(u => u < 30), 'both sides of it are taken')
 })

@@ -88,12 +88,14 @@ export function exactOffsets(positions: { dx: number; dy: number }[], atlas: { x
 }
 
 /**
- * The whole-pixel shift carrying frame `from`'s labels onto frame `to`'s grid: the exact shift between them, rounded
- * once. Rounding each frame's offset first and subtracting can be a pixel off (12.4 and 16.6 give 5, not 4), which is
- * how the first labeller jumped the scene a pixel between frames.
+ * The whole-pixel shift carrying frame `from`'s labels onto frame `to`'s grid: the difference of the two frames'
+ * whole-pixel places in the world, each rounded on its own. A label is kept on the world's grid this way, so however
+ * many frames it is carried through it is never more than a pixel from where it was drawn. Rounding the exact shift of
+ * each step instead is closer for one step (12.4 to 16.6 gives 4, not 5) but its errors add up along a chain: 4 pixels
+ * over market-pan's pan, which the owner was nudging back by hand every few frames.
  */
-export function shiftBetween(from: Offset, to: Offset): Offset {
-  return { x: Math.round(to.x - from.x), y: Math.round(to.y - from.y) }
+export function carryShift(from: Offset, to: Offset): Offset {
+  return { x: Math.round(to.x) - Math.round(from.x), y: Math.round(to.y) - Math.round(from.y) }
 }
 
 /**
@@ -113,4 +115,42 @@ export function moveLabels(labels: Uint8Array, width: number, height: number, mo
     out[q] = layer
   }
   return { labels: out, dropped }
+}
+
+/** A frame's pixels as the labeller keeps them: 8-bit RGBA, row after row. */
+type Pixels = { width: number; height: number; rgba: Uint8ClampedArray | Uint8Array }
+
+/**
+ * `layer`'s pixels among `picked` (indices into frame `from`) added to frame `to` wherever `to` still shows what `from`
+ * showed there: the pixel and its four neighbours each within `tolerance` of `from` read at the same world point, to
+ * the sub-pixel (`exact`, bilinearly), so a held drawing or shadow is taken and what was redrawn or walked over is
+ * left. A label lands at `to`'s pixel (x, y) for `from`'s (x + shift.x, y + shift.y), `shift` being the carry's whole
+ * pixel shift. With `protect`, only scenery takes it. Returns the changed pixels of `to` and what they held.
+ */
+export function spreadLayer(from: Pixels, fromLabels: Uint8Array, picked: Int32Array, to: Pixels, toLabels: Uint8Array, shift: Offset, exact: Offset, layer: number, tolerance: number, protect: boolean) {
+  const { width, height } = to, indices: number[] = [], before: number[] = []
+  const sample = (x: number, y: number, k: number) => {
+    const ix = Math.floor(x), iy = Math.floor(y), fx = x - ix, fy = y - iy
+    if (ix < 0 || iy < 0 || ix + 1 >= width || iy + 1 >= height) return -1
+    const a = (iy * width + ix) * 4 + k, d = from.rgba
+    return (1 - fx) * (1 - fy) * d[a] + fx * (1 - fy) * d[a + 4] + (1 - fx) * fy * d[a + width * 4] + fx * fy * d[a + width * 4 + 4]
+  }
+  const same = (x: number, y: number) => {
+    if (x < 0 || y < 0 || x >= width || y >= height) return false
+    for (let k = 0; k < 3; k++) {
+      const v = sample(x + exact.x, y + exact.y, k)
+      if (v < 0 || Math.abs(to.rgba[(y * width + x) * 4 + k] - v) > tolerance) return false
+    }
+    return true
+  }
+  for (const p of picked) {
+    if (fromLabels[p] !== layer) continue
+    const x = p % width - shift.x, y = Math.floor(p / width) - shift.y
+    if (x < 0 || y < 0 || x >= width || y >= height) continue
+    const q = y * width + x, old = toLabels[q]
+    if (old === layer || (protect && old > 1)) continue
+    if (!same(x, y) || !same(x - 1, y) || !same(x + 1, y) || !same(x, y - 1) || !same(x, y + 1)) continue
+    indices.push(q); before.push(old)
+  }
+  return { indices: Int32Array.from(indices), before: Uint8Array.from(before) }
 }

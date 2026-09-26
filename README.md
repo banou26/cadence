@@ -798,11 +798,31 @@ plate within 12 codes of the frame, still in a cel):
 | 034, the release | 75.5% | 59.9% | 95.8% |
 | 044, still carve and continuation | 56.5% | 33.8% | 50.7% |
 | 045, plus `clear` | 79.6% | 52.9% | 52.4% |
+| 046, plus the longest stretch | 81.5% | 60.3% | 34.0% |
 
 In 045, 651 of the 987 wrong plate values at the wheel are the man in white's white robe: he stands on the
 wheel from frame 20 to 43, so his robe is the first stretch held there, the plate, and the carve takes it while
 he stands; the wheel shows from 44 on, inside the silhouettes every frame, so the consistency test cannot
 object. Review residual over 12 codes 198,411 (201,802 in 044), unknown 243,929 (470,082).
+
+**The plate is the longest stretch that is not an arrival**, not the first (`pick: 'first'` keeps the old
+rule). The wheel holds 27 to 39 frames after the robe's 21, so it wins at 3,442 of its 3,696 points; the wrong
+robe values fall to 176 (run 046). End to end against 043: scenery in the cels 300,343 (11.4%) to 292,615
+(11.1%), character pixels 2,333,710 to 2,350,665, cel interior within 3 codes 88.9% to 89.4%, cel edge 80.4% to
+80.3% (mean 2.17 to 2.14), scene 98.9% within 6 either way, recomposed pixels unknown 663,717 to 381,342.
+`tests/pixel-still.test.ts` pins it: planks a drawing stood on first, for fewer frames, and another covers
+again after 16, under the span flood's 18.
+
+What it cannot do, and no rule of one point's history can: "a drawing stood here, then left scenery visible to
+the end" and "scenery, then a drawing arrived and stayed" are the same history. The first rule sided with
+what came first, the longest with what lasted; the wagon left of the red coat, seen only in frames 15 to 37
+before he walks onto it for good, is known at 43.7% of a 5,500 px box under the first rule and 19.8% under the
+longest. And 577 wheel points show the wheel from the robe's leaving to the end, which is arrival-shaped, so
+the plate there is still the robe: 34% of the wheel stays in a cel at frame 70. Only motion separates the two
+cases (which side of the change moved). A subagent's motion-voted rule reached 76.8% of the wheel carved at 70
+and kept the hood and the robe in their layers, but its critic found 94% of its transition verdicts
+undecided, the stopped men's region voted 70% scenery, and the result flipping at thresholds of .12 and .25;
+it is not in src.
 
 ### Controls (`tests/pixel-layers.test.ts`, each proven by removing its fix)
 

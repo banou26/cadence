@@ -822,13 +822,74 @@ the plate there is still the robe: 34% of the wheel stays in a cel at frame 70. 
 cases (which side of the change moved). A subagent's motion-voted rule reached 76.8% of the wheel carved at 70
 and kept the hood and the robe in their layers, but its critic found 94% of its transition verdicts
 undecided, the stopped men's region voted 70% scenery, and the result flipping at thresholds of .12 and .25;
-it is not in src.
+that rule did not go into src. A later one did (the motion vote, below).
 
 **A second shot, cart-parallax** (runs 047 and 048, with and without the still carve). The pipeline struggles
 with it either way: the silhouettes cover 67% of every frame (the group in close-up while the camera pans),
 and cel interiors rebuild within 3 codes at 47 to 49%. The still carve helps every class: cel interior 47.4% to
 49.2%, cel edge 17.7% to 22.4%, scene 57.5% to 64.5% within 3 codes, review residual over 12 codes 13.7M to 11.1M;
 it splits the one layer into 9 (14 cels to 23). Not a regression, and not a fix for what fails there first.
+
+**The plate is the motion vote's** (`src/pixel-vote.ts`, on by default; `vote: false` keeps the longest stretch).
+It is the regions subagent's final rule, ported whole. Points within 4 px of the union of the shot's silhouettes
+vote, each with every held stretch. At a stretch's start and end, the shift (up to 10 px across, 2 up and down)
+that explains 40% of the pixels changing by 12 codes within 10 px is the moving layer's motion, and textured
+pixels behind and ahead of the point say which side moved. Read side by side (a pixel counts only when it held
+still or moved, not both), it judges the edges of the stretch's value followed across up to 6 frames of other
+values, so an arm swinging over a stopped body does not split it; read over both sides together, the stretch's
+own edges. Stretches of 4-adjacent points that start and end within 3 frames, their means alike, form regions,
+and on timing alone coarser ones decide what those leave undecided. A region with 5 votes or more is a layer
+when 17% of them say so and 12.5% of its both-sides votes do; a stretch no region decides follows its own votes.
+The plate is the first stretch that is no layer's in a region of revealed scenery, else the longest no layer's.
+An arrival-shaped stretch is allowed only when its value showed earlier at the point, its own start was
+revealed, or its region is scenery with at most 2% of its votes (either reading) saying layer. The consistency
+counts a frame whose stretch is a layer's as covered, and the span flood leaves runs the vote calls a layer's.
+
+Checked on the market-pan dump with `tests/pixel-vote-check.ts` (8-bit BGR cache): the carve is identical to the
+subagent's in all 117 frames, on one thread (78 s) and on the pool (39 s, 12 threads), and `vote: false` is
+identical to the carve before the port. The vote sees 364,675 stretches, 191,228 of them in layer regions; the
+wheel at 70 is carved 86.4%, and 1.2% of the stopped men (25,309 px, strict) at 100. What each part does there, as
+pixels kept against pixels carved relative to the full rule (`vote:` options on the port where it has one, the
+subagent's saved ablations or lab copies of src otherwise):
+
+| part removed | kept, carved by the rule | carved, kept by the rule |
+| --- | ---: | ---: |
+| the value chain (`chain: 0`) | 168,786 | 165,689 |
+| its forward half (lab) | 102,953 | 123,168 |
+| its backward half (lab) | 64,334 | 58,242 |
+| 5 votes to decide a region (`minVotes: 1`) | 143,224 | 169,036 |
+| the both-sides gate (`layerSides: 0`) | 193,945 | 10,273 |
+| shelter in the consistency | 43,058 | 986 |
+| the revealed pick (longest instead) | 34,369 | 68,772 |
+| undecided stretches by their own votes (scenery instead) | 13,108 | 55,949 |
+| the span flood's veto (lab) | 0 | 1,785,780 |
+
+`tests/pixel-still.test.ts` pins each part: the critic's scene (R stands from the first frame, walks off, Q
+covers its planks again), the robe over the wheel, an arm sweeping over a stopped drawing, a flat drawing
+stopping over scenery the silhouettes bridged, the two halves of the value chain at one point, the points that
+vote, and the region rules on given votes.
+
+End to end (run 049 against 046, the longest stretch; `tests/pixel-plate-region.ts` at frame 70):
+
+| | 046 | 049 |
+| --- | ---: | ---: |
+| wheel: plate within 12 codes of the frame / still in a cel | 60.3% / 34.0% | 78.7% / 12.0% |
+| wagon left of the red coat, plate known | 19.8% | 75.7% |
+| red-coat-colored plate points in the blob's box | | 33 (3,337 in 043) |
+| review residual over 12 / over 20 codes | 198,469 / 53,405 | 141,695 / 25,681 |
+| cel interior / cel edge within 3 codes | 89.4% / 80.3% | 86.2% / 80.6% |
+| scene within 6 codes | 98.9% | 99.0% |
+| recomposed pixels unknown | 381,342 | 889,027 |
+| cels (layers) | 53 (6) | 56 (10) |
+
+The hooded figure's cel for its hold, 48 to 79, is whole again (almost empty under 043 to 046). The vote keeps
+the woman's upper body in her layer and her still legs on the plate, and the girl mostly on the plate in
+pieces, whose outlines between the pieces are what the plate never samples: the unknown pixels. The scenery
+score in the cels rises from 11.1% to 24.4%, mostly those held characters and the hood, which it counts as
+scenery for holding still. Two ways to close the girl's gaps were measured and dropped: growth into pixels the
+plate does not know (unknown 889k to 634k, but the wheel back to 66.0% right and 27.1% in a cel, since growth
+also takes wheel points the first plate has not learned yet), and filling the plate's unknown points from the
+held plate (unknown to 802k, the wheel unchanged, but 312 red-coat points back in the blob's box).
 
 ### Controls (`tests/pixel-layers.test.ts`, each proven by removing its fix)
 

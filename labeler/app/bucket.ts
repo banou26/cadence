@@ -66,16 +66,26 @@ export function bucketFill(frame: FramePixels, ink: Uint8Array, x: number, y: nu
 
 /**
  * The pixels off the plate: the largest channel difference to the plate where it knows the scenery, -1 where it does
- * not. `offset` maps the frame's pixel (x, y) to the plate's (x + offset.x, y + offset.y).
+ * not. `offset` is where the frame sits in the world to the sub-pixel (its pixel (x, y) shows world point
+ * (x + offset.x, y + offset.y)), so the plate is read there bilinearly, as it was built; read at the rounded offset,
+ * every still edge would light up for a half pixel of misplacement.
  */
 export function plateDifference(frame: FramePixels, plate: Plate, offset: { x: number; y: number }): Int16Array {
-  const { width, height, rgba } = frame, out = new Int16Array(width * height).fill(-1)
-  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
-    const u = x + offset.x, v = y + offset.y
-    if (u < 0 || v < 0 || u >= plate.width || v >= plate.height) continue
-    const a = (v * plate.width + u) * 4, p = (y * width + x) * 4
-    if (plate.rgba[a + 3] < 128) continue
-    out[y * width + x] = Math.max(Math.abs(rgba[p] - plate.rgba[a]), Math.abs(rgba[p + 1] - plate.rgba[a + 1]), Math.abs(rgba[p + 2] - plate.rgba[a + 2]))
+  const { width, height, rgba } = frame, out = new Int16Array(width * height).fill(-1), ix = Math.floor(offset.x), iy = Math.floor(offset.y)
+  const fx = offset.x - ix, fy = offset.y - iy, w00 = (1 - fx) * (1 - fy), w10 = fx * (1 - fy), w01 = (1 - fx) * fy, w11 = fx * fy, P = plate.width, d = plate.rgba
+  for (let y = 0; y < height; y++) {
+    const v = y + iy
+    if (v < 0 || v + 1 >= plate.height) continue
+    for (let x = 0; x < width; x++) {
+      const u = x + ix
+      if (u < 0 || u + 1 >= P) continue
+      const a = (v * P + u) * 4, b = a + 4, c = a + P * 4, e = c + 4
+      if (d[a + 3] < 128 || d[b + 3] < 128 || d[c + 3] < 128 || d[e + 3] < 128) continue
+      const p = (y * width + x) * 4
+      let most = 0
+      for (let k = 0; k < 3; k++) most = Math.max(most, Math.abs(rgba[p + k] - (w00 * d[a + k] + w10 * d[b + k] + w01 * d[c + k] + w11 * d[e + k])))
+      out[y * width + x] = Math.round(most)
+    }
   }
   return out
 }

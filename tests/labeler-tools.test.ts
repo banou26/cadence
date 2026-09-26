@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { bucketFill, inkMap } from '../labeler/app/bucket.ts'
-import { carryUnchanged, copyLayer } from '../labeler/app/propagate.ts'
+import { carryUnchanged, copyLayer, exactOffsets, shiftBetween } from '../labeler/app/propagate.ts'
 
 // A drawing held in the world moves left on screen as the camera pans right: a copy into the next frame must land
 // where the world point is, not twice as far the wrong way (the first labeller shifted it by the camera step with
@@ -45,4 +45,13 @@ test('bucketFill takes a paint region with its outline and stops at the far side
   assert.ok([...fill].every(p => ring(p) <= 4), 'nothing past the ink ring')
   assert.equal(fill.filter(p => ring(p) === 4).length, 32, 'the whole ink ring is claimed')
   assert.equal(fill.length, 49 + 32)
+})
+
+// The scene jumped a pixel between frames when each frame's offset was rounded before use: frames whose exact offsets
+// are 12.4 and 16.6 are 4.2 apart, a shift of 4, while rounding each first gives 12 and 17, a shift of 5.
+test('shiftBetween rounds the exact shift between two frames, not each frame', () => {
+  const [a, b] = exactOffsets([{ dx: -10.4, dy: -.4 }, { dx: -14.6, dy: .4 }], { x: -2, y: -2 })
+  assert.deepEqual(a, { x: 12.4, y: 2.4 })
+  assert.ok(Math.abs(b.x - 16.6) < 1e-9 && Math.abs(b.y - 1.6) < 1e-9)
+  assert.deepEqual(shiftBetween(a, b), { x: 4, y: -1 })
 })

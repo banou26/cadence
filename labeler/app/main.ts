@@ -1,5 +1,5 @@
 import { bucketFill, inkMap, plateDifference, wandFill } from './bucket.ts'
-import { carryUnchanged, copyLayer } from './propagate.ts'
+import { carryUnchanged, copyLayer, exactOffsets, shiftBetween } from './propagate.ts'
 import type { BucketOptions, FramePixels, Patch, Plate, Shot, Views } from './types.ts'
 
 type Tool = 'brush' | 'fill' | 'wand' | 'lasso'
@@ -13,7 +13,7 @@ const state = {
   zoom: 1, panX: 0, panY: 0, wand: 12, space: false,
   bucket: { tolerance: 18, ink: 80, claim: 5 } as BucketOptions,
 }
-const views: Views = { tint: true, outline: false, solo: false, diff: false, onion: false, changes: false, world: true }
+const views: Views = { tint: true, outline: false, solo: false, diff: false, onion: false, changes: false, world: true, smooth: true }
 const hidden = new Set<number>()
 let overlayStale = true, scheduled = false
 
@@ -22,35 +22,63 @@ const bitmaps = new Map<number, ImageBitmap>(), pixels = new Map<number, FramePi
 const labels = new Map<number, Uint8Array>(), undo = new Map<number, Patch[]>(), redo = new Map<number, Patch[]>(), dirty = new Set<number>()
 const counts = new Map<number, Map<number, number>>(), changeBits = new Map<number, Uint8Array>()
 const saved = new Set(shot.saved), keyframes = new Set(shot.keyframes)
+/**
+ * Where each frame sits in the world, to the sub-pixel: frame t's pixel (x, y) shows world point (x + exact[t].x,
+ * y + exact[t].y). Drawn there, what holds still in the scene holds still on screen; `shot.offsets` is the same
+ * rounded, for the atlas-grid maps (the change map, the plate).
+ */
+const exact = exactOffsets(shot.positions, shot.atlas)
+/** The whole-pixel shift that carries frame `from`'s labels onto frame `to`'s grid through the world. */
+const shift = (from: number, to: number) => ({ from: { x: 0, y: 0 }, to: shiftBetween(exact[from], exact[to]) })
 let plate: Plate | undefined
+// Frames are kept for the last 40 visited or fetched ahead: 8 MB of pixels each.
 const recent: number[] = []
 function touch(t: number) {
   const i = recent.indexOf(t)
   if (i >= 0) recent.splice(i, 1)
   recent.push(t)
-  while (recent.length > 12) { const old = recent.shift()!; bitmaps.get(old)?.close(); bitmaps.delete(old); pixels.delete(old); inks.delete(old); diffs.delete(old) }
+  while (recent.length > 40) {
+    const old = recent.find(r => Math.abs(r - state.frame) > 12) ?? recent[0]
+    recent.splice(recent.indexOf(old), 1)
+    bitmaps.get(old)?.close(); bitmaps.delete(old); pixels.delete(old); inks.delete(old); diffs.delete(old)
+  }
 }
 const loading = new Map<number, Promise<void>>()
 function loadFrame(t: number): Promise<void> {
-  if (bitmaps.has(t) && labels.has(t)) return Promise.resolve()
+  if (bitmaps.has(t) && labels.has(t)) { touch(t); return Promise.resolve() }
   if (!loading.has(t)) loading.set(t, (async () => {
-    if (!bitmaps.has(t)) {
-      const bitmap = await createImageBitmap(await (await fetch(`/api/frame/${t}.png`)).blob())
-      const canvas = new OffscreenCanvas(width, height), c = canvas.getContext('2d')!
-      c.drawImage(bitmap, 0, 0)
-      bitmaps.set(t, bitmap); pixels.set(t, { width, height, rgba: c.getImageData(0, 0, width, height).data })
+    const [frame, stored] = await Promise.all([
+      bitmaps.has(t) ? undefined : fetch(`/api/frame/${t}.rgba`).then(r => r.arrayBuffer()),
+      labels.has(t) ? undefined : fetch(`/api/labels/${t}`).then(async r => r.status === 200 ? new Uint8Array(await r.arrayBuffer()) : undefined),
+    ])
+    if (frame) {
+      // Raw RGBA from the server: no decode, straight into a bitmap for drawing and kept for the tools.
+      const rgba = new Uint8ClampedArray(frame)
+      bitmaps.set(t, await createImageBitmap(new ImageData(rgba, width, height)))
+      pixels.set(t, { width, height, rgba })
     }
-    if (!labels.has(t)) {
-      const res = await fetch(`/api/labels/${t}`), body = res.status === 200 ? new Uint8Array(await res.arrayBuffer()) : undefined
-      labels.set(t, body?.length === size ? body : new Uint8Array(size))
-      recount(t)
-    }
+    if (!labels.has(t)) { labels.set(t, stored?.length === size ? stored : new Uint8Array(size)); recount(t) }
     touch(t)
   })().finally(() => loading.delete(t)))
   return loading.get(t)!
 }
+/** Frames likely next, fetched two at a time: ahead in the direction of travel first. */
+let ahead: number[] = [], fetching = 0
+function prefetch(t: number, direction: number) {
+  const order: number[] = []
+  for (let k = 1; k <= 8; k++) order.push(t + direction * k)
+  for (let k = 1; k <= 4; k++) order.push(t - direction * k)
+  ahead = order.filter(n => n >= 0 && n < count && !(bitmaps.has(n) && labels.has(n)))
+  for (let i = fetching; i < 2; i++) pump()
+}
+function pump() {
+  const n = ahead.shift()
+  if (n === undefined) return
+  fetching++
+  loadFrame(n).finally(() => { fetching--; pump(); drawTimeline() })
+}
 const ink = (t: number) => { let m = inks.get(t); if (!m) { m = inkMap(pixels.get(t)!, state.bucket); inks.set(t, m) } return m }
-const difference = (t: number) => { let d = diffs.get(t); if (!d && plate) { d = plateDifference(pixels.get(t)!, plate, shot.offsets[t]); diffs.set(t, d) } return d }
+const difference = (t: number) => { let d = diffs.get(t); if (!d && plate) { d = plateDifference(pixels.get(t)!, plate, exact[t]); diffs.set(t, d) } return d }
 async function changesAt(t: number) {
   if (!shot.changes || t < 1) return undefined
   if (!changeBits.has(t)) { const res = await fetch(`/api/changes/${t}`); if (!res.ok) return undefined; changeBits.set(t, new Uint8Array(await res.arrayBuffer())) }
@@ -125,10 +153,20 @@ const overlay = new OffscreenCanvas(width, height), octx = overlay.getContext('2
 let mouse = { x: -1, y: -1, inside: false }, lasso: { x: number; y: number }[] | undefined
 const rgb = (hex: string) => [parseInt(hex.slice(1, 3), 16), parseInt(hex.slice(3, 5), 16), parseInt(hex.slice(5, 7), 16)]
 const colors = new Map(shot.layers.map(l => [l.id, rgb(l.color)]))
+// One RGBA word per label value for the tint (little-endian ABGR), rebuilt when a layer is hidden or shown.
+const tintWords = new Uint32Array(256), overlayWords = new Uint32Array(overlayImage.data.buffer)
 function buildOverlay() {
   const t = state.frame, l = labels.get(t), px = pixels.get(t), out = overlayImage.data
   out.fill(0)
   if (!l || !px) return
+  // The usual view, labels tinted and nothing else: one table lookup a pixel (the general loop below took about 5 times as long).
+  if (views.tint && !views.outline && !views.solo && !views.diff && !views.changes) {
+    tintWords.fill(0)
+    for (const [id, c] of colors) if (!hidden.has(id)) tintWords[id] = (105 << 24 | c[2] << 16 | c[1] << 8 | c[0]) >>> 0
+    for (let p = 0; p < size; p++) overlayWords[p] = tintWords[l[p]]
+    octx.putImageData(overlayImage, 0, 0)
+    return
+  }
   const diff = views.diff ? difference(t) : undefined, bits = views.changes ? changeBits.get(t) : undefined, o = shot.offsets[t], A = shot.atlas.width
   for (let p = 0; p < size; p++) {
     const v = l[p], q = p * 4
@@ -157,7 +195,7 @@ function buildOverlay() {
   octx.putImageData(overlayImage, 0, 0)
 }
 function schedule() { if (!scheduled) { scheduled = true; requestAnimationFrame(draw) } }
-function origin() { const o = views.world ? shot.offsets[state.frame] : { x: 0, y: 0 }; return { x: state.panX + o.x * state.zoom, y: state.panY + o.y * state.zoom } }
+function origin() { const o = views.world ? exact[state.frame] : { x: 0, y: 0 }; return { x: state.panX + o.x * state.zoom, y: state.panY + o.y * state.zoom } }
 function draw() {
   scheduled = false
   const dpr = devicePixelRatio, cw = Math.round(view.clientWidth * dpr), ch = Math.round(view.clientHeight * dpr)
@@ -168,11 +206,12 @@ function draw() {
   if (overlayStale) { buildOverlay(); overlayStale = false }
   const o = origin()
   ctx.setTransform(state.zoom * dpr, 0, 0, state.zoom * dpr, o.x * dpr, o.y * dpr)
-  ctx.imageSmoothingEnabled = false
+  ctx.imageSmoothingEnabled = views.smooth; ctx.imageSmoothingQuality = 'high'
   if (!views.solo) ctx.drawImage(bitmap, 0, 0)
+  ctx.imageSmoothingEnabled = false
   const before = bitmaps.get(t - 1)
   if (views.onion && before && !views.solo) {
-    const d = views.world ? { x: shot.offsets[t - 1].x - shot.offsets[t].x, y: shot.offsets[t - 1].y - shot.offsets[t].y } : { x: 0, y: 0 }
+    const d = views.world ? { x: exact[t - 1].x - exact[t].x, y: exact[t - 1].y - exact[t].y } : { x: 0, y: 0 }
     ctx.globalAlpha = .38; ctx.drawImage(before, d.x, d.y); ctx.globalAlpha = 1
   }
   ctx.drawImage(overlay, 0, 0)
@@ -192,20 +231,27 @@ function draw() {
 new ResizeObserver(() => { schedule(); drawTimeline() }).observe(view)
 
 // ---- frames
+let wanted = 0
 async function goto(t: number, keepView = true) {
   t = Math.max(0, Math.min(count - 1, t))
-  state.frame = t
+  const direction = t < state.frame ? -1 : 1
+  wanted = t
+  prefetch(t, direction)
   await loadFrame(t)
+  // Arrows held down ask for frames faster than they load: only the last one asked for is shown.
+  if (wanted !== t) return
+  state.frame = t
   if (views.changes) await changesAt(t)
   if (views.onion && t > 0) loadFrame(t - 1).then(schedule)
   if (!keepView) fit()
-  overlayStale = true; schedule(); drawTimeline(); buildToolbar(); buildLayers()
-  // What comes next is usually a neighbour.
-  for (const n of [t + 1, t - 1, t + 3]) if (n >= 0 && n < count) loadFrame(n)
+  overlayStale = true; schedule(); drawTimeline(); buildLayers()
+  const input = document.querySelector<HTMLInputElement>('#toolbar input[type=number]')
+  if (input) input.value = String(t)
+  prefetch(t, direction)
 }
 function fit() {
   const w = view.clientWidth, h = view.clientHeight, z = Math.min(w / width, h / height)
-  state.zoom = z; const o = views.world ? shot.offsets[state.frame] : { x: 0, y: 0 }
+  state.zoom = z; const o = views.world ? exact[state.frame] : { x: 0, y: 0 }
   state.panX = (w - width * z) / 2 - o.x * z; state.panY = (h - height * z) / 2 - o.y * z
   schedule()
 }
@@ -302,37 +348,41 @@ async function take(fromNext: boolean) {
   for (let s = t + step; s >= 0 && s < count && Math.abs(s - t) <= 30; s += step) {
     if (!(counts.get(s)?.get(state.layer))) continue
     await loadFrame(s)
-    const { indices, before } = copyLayer(labels.get(s)!, shot.offsets[s], labels.get(t)!, shot.offsets[t], width, height, state.layer, state.protect)
+    const move = shift(s, t), { indices, before } = copyLayer(labels.get(s)!, move.from, labels.get(t)!, move.to, width, height, state.layer, state.protect)
     apply(t, indices, before, new Uint8Array(indices.length).fill(state.layer))
     return toast(`took ${name(state.layer)} from frame ${s}: ${indices.length} px`)
   }
   toast(`no ${fromNext ? 'later' : 'earlier'} frame within 30 has ${name(state.layer)}`)
 }
-async function carry(throughRedraws: boolean) {
-  const t = state.frame, layer = state.layer
+/**
+ * The current layer carried to the next frame, and the view with it: that frame's copy of the layer is replaced by
+ * this one's, moved through the world, and with protect on never over another layer. One step on that frame's undo. The message says
+ * when the layer is redrawn or moves there (the held share: 99 to 100% between redraws of market-pan's woman, 93 to
+ * 96% where her weapon is redrawn), which is what to look at.
+ */
+async function carry() {
+  const t = state.frame, s = t + 1, layer = state.layer
+  if (layer <= SCENERY) return toast('pick a layer to carry')
+  if (s >= count) return toast('this is the last frame')
   if (!(counts.get(t)?.get(layer))) return toast(`${name(layer)} is not on this frame`)
-  let s = t + 1, carried = 0, reason = ''
-  for (; s < count && s <= t + 40; s++) {
-    // A frame that already has the layer was done by hand: the carry stops there.
-    if (counts.get(s)?.get(layer)) { reason = `frame ${s} already has it`; break }
-    const bits = await changesAt(s)
-    if (!bits) { reason = 'no change map'; break }
-    await loadFrame(s - 1); await loadFrame(s)
-    // Every redraw re-traces all the lines, about 40% of a still figure's pixels; only a drawing that moves or
-    // changes pose loses more.
-    const held = carryUnchanged(labels.get(s - 1)!, shot.offsets[s - 1], labels.get(s)!, shot.offsets[s], width, height, layer, state.protect, bits, shot.atlas.width, shot.atlas.height)
-    // Measured on market-pan's woman: between redraws 99 to 100% of a held figure holds; a redraw of one part (her
-    // weapon on threes) leaves 94 to 96%; a drawing that moves keeps far less.
-    const share = held.carried / Math.max(1, held.source), percent = Math.round(100 * share)
-    if (share < .4) { reason = `${name(layer)} moves at ${s} (${percent}% held): draw it there`; break }
-    const { indices, before } = copyLayer(labels.get(s - 1)!, shot.offsets[s - 1], labels.get(s)!, shot.offsets[s], width, height, layer, state.protect)
-    apply(s, indices, before, new Uint8Array(indices.length).fill(layer))
-    carried++
-    // A redraw: carried, and the carry stops there so the hand fixes what changed (C shows it).
-    if (!throughRedraws && share < .97) { reason = `${name(layer)} is redrawn at ${s} (${percent}% held): fix what changed there, C shows it; Shift+J carries through redraws`; s++; break }
+  await loadFrame(s)
+  const from = labels.get(t)!, to = labels.get(s)!, move = shift(t, s), dx = move.to.x, dy = move.to.y
+  const indices: number[] = [], before: number[] = [], after: number[] = []
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+    const p = y * width + x, sx = x + dx, sy = y + dy, source = sx >= 0 && sy >= 0 && sx < width && sy < height && from[sy * width + sx] === layer
+    const old = to[p], value = source ? (state.protect && old > SCENERY && old !== layer ? old : layer) : old === layer ? SCENERY : old
+    if (value !== old) { indices.push(p); before.push(old); after.push(value) }
   }
-  toast(carried ? `carried ${name(layer)} over frames ${t + 1} to ${t + carried}${reason ? `; ${reason}` : ''}` : reason || `nothing to carry`)
-  drawTimeline()
+  apply(s, Int32Array.from(indices), Uint8Array.from(before), Uint8Array.from(after))
+  let note = ''
+  const bits = await changesAt(s)
+  if (bits) {
+    const held = carryUnchanged(from, shot.offsets[t], to, shot.offsets[s], width, height, layer, false, bits, shot.atlas.width, shot.atlas.height)
+    const share = held.carried / Math.max(1, held.source), percent = Math.round(100 * share)
+    note = share < .4 ? `: it moves here (${percent}% held), redraw it` : share < .97 ? `: it is redrawn here (${percent}% held), C shows what changed` : ''
+  }
+  await goto(s)
+  toast(`carried ${name(layer)} to frame ${s}${note}`)
 }
 async function importEarlier() {
   const t = state.frame, res = await fetch(`/api/import/${t}`)
@@ -363,7 +413,7 @@ window.addEventListener('keydown', async e => {
   if (k === 'ArrowLeft' || k === 'ArrowRight') { e.preventDefault(); return goto(state.frame + (k === 'ArrowLeft' ? -1 : 1) * (e.shiftKey ? 3 : 1)) }
   if (k === 'Home') return goto(0)
   if (k === 'End') return goto(count - 1)
-  const toggles: Record<string, keyof Views> = { t: 'tint', o: 'outline', s: 'solo', d: 'diff', c: 'changes', n: 'onion' }
+  const toggles: Record<string, keyof Views> = { t: 'tint', o: 'outline', s: 'solo', d: 'diff', c: 'changes', n: 'onion', m: 'smooth' }
   const view = toggles[k.toLowerCase()]
   if (view) {
     views[view] = !views[view]
@@ -372,14 +422,14 @@ window.addEventListener('keydown', async e => {
     overlayStale = true; return refresh()
   }
   if (k === 'g' || k === 'G') {
-    const o = shot.offsets[state.frame]
+    const o = exact[state.frame]
     views.world = !views.world
     state.panX += (views.world ? -1 : 1) * o.x * state.zoom; state.panY += (views.world ? -1 : 1) * o.y * state.zoom
     return refresh()
   }
   if (k === 'q' || k === 'Q') { state.protect = !state.protect; return refresh() }
   if (k === 'h' || k === 'H') return take(e.shiftKey)
-  if (k === 'j' || k === 'J') return carry(e.shiftKey)
+  if (k === 'j' || k === 'J') return carry()
   if (k === 'i' || k === 'I') return importEarlier()
   if (k === 'z' || k === 'Z') return fit()
 })
@@ -411,9 +461,9 @@ function buildToolbar() {
   if (state.tool === 'wand') bar.append(knob('off plate by', 2, 60, state.wand, v => { state.wand = v; if (views.diff) { overlayStale = true; schedule() } }))
   bar.append(sep(), button('Protect', 'Q', state.protect, () => { state.protect = !state.protect; refresh() }))
   bar.append(sep())
-  for (const [v, label, key] of [['tint', 'Tint', 'T'], ['outline', 'Outline', 'O'], ['solo', 'Solo', 'S'], ['diff', 'Off plate', 'D'], ['changes', 'Changed', 'C'], ['onion', 'Onion', 'N'], ['world', 'Hold scene', 'G']] as const)
+  for (const [v, label, key] of [['tint', 'Tint', 'T'], ['outline', 'Outline', 'O'], ['solo', 'Solo', 'S'], ['diff', 'Off plate', 'D'], ['changes', 'Changed', 'C'], ['onion', 'Onion', 'N'], ['smooth', 'Smooth', 'M'], ['world', 'Hold scene', 'G']] as const)
     bar.append(button(label, key, views[v], () => window.dispatchEvent(new KeyboardEvent('keydown', { key: key.toLowerCase() }))))
-  bar.append(sep(), button('Take', 'H', false, () => take(false)), button('Carry', 'J', false, () => carry(false)), button('Start from earlier', 'I', false, () => importEarlier()))
+  bar.append(sep(), button('Take', 'H', false, () => take(false)), button('Carry', 'J', false, () => carry()), button('Start from earlier', 'I', false, () => importEarlier()))
 }
 function buildLayers() {
   const box = $('layers'); box.replaceChildren()

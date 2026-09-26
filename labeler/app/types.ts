@@ -58,4 +58,10 @@ export type Views = {
   changes: boolean
   /** Place frames in the world, so what holds still in the scene holds still on screen. */
   world: boolean
+  /**
+   * Draw the frame interpolated rather than as pixel squares. Each frame sits in the world to the sub-pixel, so its
+   * squares are offset from the last frame's by the fraction of a pixel the camera moved; smoothed, still scenery looks
+   * wholly still. The labels stay on the frame's own pixels either way.
+   */
+  smooth: boolean
 }

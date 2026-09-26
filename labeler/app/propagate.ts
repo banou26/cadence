@@ -78,3 +78,20 @@ export function carryUnchanged(from: Uint8Array, fromOffset: Offset, to: Uint8Ar
   }
   return { indices: Int32Array.from(indices), before: Uint8Array.from(before), source, carried }
 }
+
+/**
+ * Where each frame sits in the world, to the sub-pixel: frame t's pixel (x, y) shows world point
+ * (x + exact[t].x, y + exact[t].y), from the solved camera's positions and the atlas origin.
+ */
+export function exactOffsets(positions: { dx: number; dy: number }[], atlas: { x: number; y: number }): Offset[] {
+  return positions.map(p => ({ x: -p.dx - atlas.x, y: -p.dy - atlas.y }))
+}
+
+/**
+ * The whole-pixel shift carrying frame `from`'s labels onto frame `to`'s grid: the exact shift between them, rounded
+ * once. Rounding each frame's offset first and subtracting can be a pixel off (12.4 and 16.6 give 5, not 4), which is
+ * how the first labeller jumped the scene a pixel between frames.
+ */
+export function shiftBetween(from: Offset, to: Offset): Offset {
+  return { x: Math.round(to.x - from.x), y: Math.round(to.y - from.y) }
+}

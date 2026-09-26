@@ -8,6 +8,10 @@ time where the ink allows. It is the owner's tool for the reference the pipeline
 node --import tsx labeler/server.ts market-pan      # then open http://127.0.0.1:4610/
 ```
 
+Frames are made ready as raw RGBA at start (all 117 of market-pan in 24 s) and the page keeps the 8 ahead and 4 behind
+loaded, so stepping shows a frame in a few milliseconds and a jump to a far one in about 0.2 s. Scripted checks start
+their own server on another port with a labels directory of their own (the fourth argument), never the owner's.
+
 It needs the shot's frames (`work/shots/<shot>/`) and its reference data (`work/reference/<shot>/`: `camera/`, the change
 map in `motion/`, a plate in `plate2/` or `plate1/`). Labels are saved a moment after every edit to
 `work/reference/<shot>/manual/f<frame>.labels.bin`: one byte a pixel in frame coordinates, 1 scenery, then the layers
@@ -22,10 +26,10 @@ redraw lasts three frames) and a still figure holds its pose longer, so a drawin
 
 1. Pick the layer (`1` to `6`), fill its paint regions (`F`, one click per region; the fill stops at the ink and
    claims the outline with it), and brush (`B`) or lasso (`L`) what the fill cannot reach. The right button erases.
-2. `J` carries the layer to the following frames, a whole copy through the world, and stops at the next frame where
-   it is redrawn (it copies that one too, so only what changed needs fixing; `C` shows what changed) or where it
-   moves (there it copies nothing). `Shift+J` carries through redraws until it moves. It never writes over a frame
-   that already has that layer.
+2. `J` carries the layer to the next frame and goes there: that frame's copy of the layer is replaced by this one's,
+   moved through the world (with protect on, never over another layer). The message says when the layer is redrawn
+   there, so only what changed needs fixing (`C` shows it), or when it moves, to be drawn again. Press it again for
+   the frame after.
 3. `H` takes the layer from the nearest earlier frame that has it (`Shift+H` from a later one), the start for a
    drawing that moved.
 
@@ -49,9 +53,13 @@ has it; blue marks key frames with earlier labels, green frames saved, orange fr
   not.
 - **Wand**: the connected region off the reference plate by more than its threshold, the plate's unknown counting as
   off it. Best on a figure over scenery the plate knows.
-- **Carry** (`labeler/app/propagate.ts`): the held share is the part of the layer whose world point did not change
-  densely (5 or more of its 3x3 changed), so the one pixel lines the camera's sub-pixel phase leaves along still
-  edges do not count. Measured on market-pan's woman: 99 to 100% between redraws, 93 to 96% where her weapon is
-  redrawn on threes. Under 97% is a redraw, under 40% a move.
+- **Carry** (`labeler/app/propagate.ts`): the note after a carry reads the held share, the part of the layer whose
+  world point did not change densely (5 or more of its 3x3 changed) between the two frames, so the one pixel lines the
+  camera's sub-pixel phase leaves along still edges do not count. Measured on market-pan's woman: 99 to 100% between
+  redraws, 93 to 96% where her weapon is redrawn on threes. Under 97% is a redraw, under 40% a move.
+- **Alignment**: each frame is drawn where the solved camera puts it, to the sub-pixel, so what holds still in the
+  scene holds still on screen; drawn smoothed (`M`, on by default) it is still to the code (market-pan's frames 88 and
+  89 at 6x: 1.7 codes apart, 6 as pixel squares, 10 with one frame a pixel off). Labels stay on each frame's pixels, and
+  a carry moves them by the camera's shift rounded to a whole pixel.
 
 `window.labeller` exposes the live state for scripted checks.

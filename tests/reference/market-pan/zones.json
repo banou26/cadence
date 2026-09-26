@@ -1,0 +1,11 @@
+{
+  "note": "Where something can stand over market-pan's scenery, for the reference plate (tests/reference/plate.ts). World (atlas) boxes read off world strips by hand.",
+  "zones": [
+    { "name": "woman and girl, standing through the shot", "box": [1998, 610, 2222, 1045], "from": 0, "to": 116 },
+    { "name": "the men, standing from 98", "box": [2080, 575, 2345, 1045], "from": 98, "to": 116 },
+    { "name": "hooded figure in the wagon's opening", "box": [3035, 440, 3280, 730], "from": 44, "to": 116 }
+  ],
+  "sweeps": [
+    { "name": "walking men", "box": [1990, 560, 2500, 1050], "from": 10, "to": 116, "frozenAfter": 98, "window": 4, "grow": 12 }
+  ]
+}

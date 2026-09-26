@@ -891,6 +891,12 @@ plate does not know (unknown 889k to 634k, but the wheel back to 66.0% right and
 also takes wheel points the first plate has not learned yet), and filling the plate's unknown points from the
 held plate (unknown to 802k, the wheel unchanged, but 312 red-coat points back in the blob's box).
 
+What is left of the wheel is after the camera stops: the men stand around it, the trusted pieces of it they
+enclose show the plate in about half their frames, under the islands' .9, so its frame-70 run is carved 72.7% at
+frame 90 and 0.0% at 100. Letting an enclosed piece go when half its points' plates are ones the vote found
+uncovered carved it 0.4% at 100 and 23.1% at 110, and the stopped men 3.4% instead of 1.2%: dropped.
+`tests/plate-crop.ts` puts runs' exported plates side by side over one frame's box.
+
 ### Controls (`tests/pixel-layers.test.ts`, each proven by removing its fix)
 
 - Synthetic pan at 3.3 px/frame, a character redrawn on threes and walking 5 px per

@@ -5,7 +5,7 @@ import { pixelFrame } from '../../src/pixel-frame.ts'
 import { frameOffset } from '../../src/pixel-drawings.ts'
 // Usage: node --import tsx tests/reference/sheet.ts <shot> <reference directory> <spec directory> <frame>...
 // What the owner validates, per key frame: every entry of tests/reference/<shot>/frames/f<frame>.json whose label
-// map exists (<reference>/labels/<entry>.labels.bin), pasted into one world label map for the frame, and from it
+// map exists (<reference>/labels/<entry>.final.bin from tests/reference/consensus.ts, else <entry>.labels.bin), pasted into one world label map for the frame, and from it
 // a sheet: a row per entry, its box of the frame at full size: the source, the labels tinted over it, each layer
 // in the box cut out of the source over a checkerboard, and the scenery with what the reference plate does not
 // know in magenta. Also each layer's cut as a 16-bit BGRA PNG over its box of the world
@@ -27,7 +27,10 @@ for (const t of frameTexts.map(Number)) {
   const offset = frameOffset(camera, atlas, t), source = pixelFrame(await readFrame(paths[t])), labels = new Uint8Array(size).fill(1)
   for (const [entry, { box: [u0, v0, w, h] }] of Object.entries(spec)) {
     let stored: Uint8Array
-    try { stored = new Uint8Array((await readFile(`${reference}/labels/${entry}.labels.bin`)).buffer) } catch { continue }
+    // The consensus map (tests/reference/consensus.ts) when there is one, else the segmented one.
+    try { stored = new Uint8Array((await readFile(`${reference}/labels/${entry}.final.bin`)).buffer) } catch {
+      try { stored = new Uint8Array((await readFile(`${reference}/labels/${entry}.labels.bin`)).buffer) } catch { continue }
+    }
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
       const l = stored[y * w + x], fx = u0 + x - offset.x, fy = v0 + y - offset.y
       if (!l || fx < 0 || fy < 0 || fx >= width || fy >= height) continue

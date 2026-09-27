@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { agreement, carvePlate, colourClasses, combineVotes, dropSpecks, erode, holeBlends, outsideRings, plateClass, propagatePlate, rampGrow, redrawShare, type Piece } from '../src/pixel-ensemble.ts'
+import { agreement, carvePlate, characterShare, colourClasses, combineVotes, dropSpecks, erode, holeBlends, outsideRings, plateClass, propagatePlate, rampGrow, redrawShare, sceneryColoured, type Piece } from '../src/pixel-ensemble.ts'
 
 const piece = (frames: number, color: [number, number, number], seg: number, sam: number): Piece => ({ from: 0, to: frames - 1, frames, seg, sam, color })
 
@@ -166,4 +166,102 @@ test('a small hole gives its blends to the mask and keeps its middle; a pixel ou
   assert.ok(alpha[12] >= 0.2 && alpha[12] < 0.9)
   assert.equal(out[y * width + 12], 1)
   assert.equal(holeBlends(mask, rgba, width, height, options, behind, 10)[y * width + 12], 0)
+})
+
+/** A soft frame in colour: each span covers its columns with its colour over `scenery`, coverage filtered by a tent 2 px wide; rows in `bars` are covered by `barColor` across [from, to). */
+const softColour = (width: number, height: number, spans: { from: number; to: number; color: number[] }[], scenery: number[], bars: { rows: number[]; from: number; to: number; color: number[] }) => {
+  const rgba = new Uint8Array(width * height * 4), alpha = new Float64Array(width * height)
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+    const onBar = bars.rows.includes(y)
+    let a = 0, c = [0, 0, 0]
+    if (onBar && x >= bars.from && x < bars.to) { a = 1; c = bars.color } else {
+      let sum = 0, weight = 0
+      const mix = [0, 0, 0]
+      for (let s = -1; s <= 1; s += 0.01) {
+        const w = 1 - Math.abs(s), at = x + 0.5 + s, span = spans.find(sp => at >= sp.from && at < sp.to)
+        weight += w
+        if (span) { sum += w; for (let k = 0; k < 3; k++) mix[k] += w * span.color[k] }
+      }
+      a = sum / weight; c = sum ? mix.map(v => v / sum) : [0, 0, 0]
+    }
+    alpha[y * width + x] = a
+    for (let k = 0; k < 3; k++) rgba[(y * width + x) * 4 + k] = Math.round(a * c[k] + (1 - a) * scenery[k])
+    rgba[(y * width + x) * 4 + 3] = 255
+  }
+  return { rgba, alpha }
+}
+
+test('a small hole never gains a pixel of the scenery it shows, even when the scenery estimated behind it is another colour', () => {
+  // market-pan frame 70, the gap between the woman's leg and her sword: snow round her and in the gap, a tan leg, a
+  // sword with a bright edge, and the scenery behind estimated from the nearest certain plate, a grey across the figure.
+  const width = 70, height = 14, snow = [225, 221, 218], tan = [170, 140, 110], edge = [250, 248, 245], dark = [40, 35, 30]
+  const spans = [{ from: 26, to: 34, color: tan }, { from: 38.5, to: 41, color: edge }, { from: 41, to: 47, color: dark }]
+  const { rgba, alpha } = softColour(width, height, spans, snow, { rows: [0, 1, height - 2, height - 1], from: 26, to: 47, color: dark })
+  const mask = Uint8Array.from(alpha, a => Number(a >= 0.9))
+  const behind = new Float32Array(width * height * 3)
+  for (let p = 0; p < width * height; p++) behind.set([150, 150, 150], p * 3)
+  const options = { reach: 3, window: 2, minAlpha: 0.3, residual: 10, contrast: 30 }
+  const snowy = (p: number) => Math.max(...snow.map((v, k) => Math.abs(rgba[p * 4 + k] - v))) <= 4
+  const gap = [...mask.keys()].filter(p => !mask[p] && p % width > 30 && p % width < 43 && Math.floor(p / width) > 1 && Math.floor(p / width) < height - 2)
+  assert.ok(gap.some(snowy), 'the gap shows snow')
+  // Before the fix the hole step took the estimate as the scenery, and a snow pixel read as a blend of the bright edge
+  // and the grey estimate.
+  const holes = Uint8Array.from(mask, (_, p) => Number(gap.includes(p)))
+  const unfixed = rampGrow(mask, rgba, width, height, options, behind, holes)
+  assert.ok(gap.some(p => snowy(p) && unfixed[p]), 'the estimate alone lets snow in')
+  const out = holeBlends(mask, rgba, width, height, options, behind, 200)
+  for (const p of gap) if (snowy(p)) assert.equal(out[p], 0, `snow pixel ${p % width},${Math.floor(p / width)} joined`)
+  // The leg's own rim is still a blend of the leg and the snow the gap shows, so it joins.
+  const rim = gap.filter(p => alpha[p] >= 0.4 && p % width < 36)
+  assert.ok(rim.length > 0)
+  for (const p of rim) assert.equal(out[p], 1, `rim pixel ${p % width} alpha ${alpha[p].toFixed(2)}`)
+})
+
+test('the scenery colour test needs `rank` scenery pixels of the colour, and never counts the mask\'s rim as scenery', () => {
+  const width = 60, height = 20, rgba = new Uint8Array(width * height * 4), mask = new Uint8Array(width * height)
+  const put = (x: number, y: number, c: number[]) => rgba.set([...c, 255], (y * width + x) * 4)
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) put(x, y, [200, 200, 200])
+  // The mask: a block at x 20 to 39 of fill 100, and inside it a patch of 200 (the scenery's colour).
+  for (let y = 5; y < 15; y++) for (let x = 20; x < 40; x++) { mask[y * width + x] = 1; put(x, y, x < 25 ? [200, 200, 200] : [100, 100, 100]) }
+  const options = { clear: 2, radius: 30, rank: 20, tolerance: 8 }
+  const plain = sceneryColoured(mask, rgba, width, height, options)
+  assert.equal(plain[10 * width + 22], 1)
+  assert.equal(plain[10 * width + 30], 0)
+  // Only a few scenery pixels of the fill's colour: under `rank`, the fill is not the scenery's colour.
+  for (let i = 0; i < 5; i++) put(2 + i, 1, [100, 100, 100])
+  assert.equal(sceneryColoured(mask, rgba, width, height, options)[10 * width + 30], 0)
+  for (let i = 0; i < 25; i++) put(2 + i, 1, [100, 100, 100])
+  assert.equal(sceneryColoured(mask, rgba, width, height, options)[10 * width + 30], 1)
+  // A rim of the fill's colour hugging the mask (1 px out) is within `clear` and is not scenery.
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) if (!mask[y * width + x]) put(x, y, [200, 200, 200])
+  for (let x = 18; x < 42; x++) { put(x, 4, [100, 100, 100]); put(x, 15, [100, 100, 100]) }
+  assert.equal(sceneryColoured(mask, rgba, width, height, options)[10 * width + 30], 0)
+  assert.equal(sceneryColoured(mask, rgba, width, height, { ...options, clear: 0 })[10 * width + 30], 1)
+})
+
+test('the character share counts the mask pixels the segmenter calls a character, and skips the ones it did not see', () => {
+  const masks = [Uint8Array.from([1, 1, 0, 1]), Uint8Array.from([1, 0, 0, 0])]
+  const votes = [[0.9, 0.2, 1, Number.NaN], [0.5, 1, 1, 1]]
+  assert.equal(characterShare(masks, (t, i) => votes[t][i]), 2 / 3)
+  assert.equal(characterShare([new Uint8Array(4)], () => 1), 0)
+  assert.equal(characterShare([Uint8Array.from([1])], () => 0.49), 0)
+})
+
+test('the scenery colour test reads its palette `radius` round the tile in every direction, all three channels, from `clear` px out', () => {
+  // One tile column: the mask fills rows 32 to 47, the tile the query sits in, so every palette pixel lies above or below.
+  const width = 16, height = 64, rgba = new Uint8Array(width * height * 4), mask = new Uint8Array(width * height)
+  const put = (x: number, y: number, c: number[]) => rgba.set([...c, 255], (y * width + x) * 4)
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) { put(x, y, [30, 30, 30]); if (y >= 32 && y < 48) mask[y * width + x] = 1 }
+  for (let y = 10; y < 20; y++) for (let x = 0; x < width; x++) put(x, y, [100, 100, 200])
+  const options = { clear: 2, radius: 30, rank: 20, tolerance: 8 }, query = 40 * width + 8
+  put(8, 40, [100, 100, 200])
+  assert.equal(sceneryColoured(mask, rgba, width, height, options)[query], 1)
+  // Red and green alike, blue 150 codes off: not the scenery's colour.
+  put(8, 40, [100, 100, 50])
+  assert.equal(sceneryColoured(mask, rgba, width, height, options)[query], 0)
+  // A colour found only on the ring exactly `clear` px out (row 30, two steps above the mask) is the rim, not scenery.
+  put(8, 40, [180, 60, 60])
+  for (let x = 0; x < width; x++) put(x, 30, [180, 60, 60])
+  assert.equal(sceneryColoured(mask, rgba, width, height, { ...options, rank: 1 })[query], 0)
+  assert.equal(sceneryColoured(mask, rgba, width, height, { ...options, rank: 1, clear: 1 })[query], 1)
 })

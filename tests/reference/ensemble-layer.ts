@@ -2,14 +2,18 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { frameOffset, type CameraPath, type WorldAtlas } from '../../src/pixel-drawings.ts'
 import { initOpenCV } from '@banou/opencv-wasm'
 import { denseChanges, dilateMask, fillUnknown } from '../../src/pixel-extract.ts'
-import { agreement, carvePlate, colourClasses, holeBlends, combineVotes, componentLabels, dropSpecks, plateClass, propagatePlate, rampGrow, redrawShare, type ColourClass, type Piece, type VoteRule } from '../../src/pixel-ensemble.ts'
+import { agreement, carvePlate, characterShare, colourClasses, holeBlends, combineVotes, componentLabels, dropSpecks, plateClass, propagatePlate, rampGrow, redrawShare, type ColourClass, type Piece, type VoteRule } from '../../src/pixel-ensemble.ts'
+import { framedDefaults, freeFramed } from '../../src/pixel-framed.ts'
 
 // Usage: node --import tsx tests/reference/ensemble-layer.ts <out dir> [first] [last]
 // Animated masks on market-pan from two object priors and the change map, in the world through the solved camera
 // (src/pixel-ensemble.ts). The priors: the anime segmenter's soft masks (novel/seg, frame coordinates) and the SAM 2.1
 // tracker's per object logits (novel/wildcard/<run>, world crops). No label or reference is read.
-// - Tracked objects that never redraw (eroded redraw share under SUPPORT) are left out, decided from the tracker's own
-//   masks and the change map's transient points (novel/wildcard/transient.bin), so no object is chosen by hand.
+// - Which tracked objects count (OBJECTS): 'character' (default) keeps an object whose plain redraw share (the change
+//   map's transient points, novel/wildcard/transient.bin, inside its mask) reaches SUPPORT and whose mask the segmenter
+//   calls a character on at least half its pixels over the shot (src/pixel-ensemble.ts characterShare): a prompt that
+//   spilled onto scenery tracks an object the segmenter calls background. 'erosion' is the earlier rule, the redraw share
+//   of the mask eroded by EROSION (3) px, which was written after looking at the objects. 'all' keeps every object.
 // - A world point that ever changes densely (and its 1 px ring) has its timeline cut at its changes; the pieces are
 //   grouped by colour; each colour gets the segmenter's vote (the median soft value per piece, frame weighted) and the
 //   tracker's (the share of frames its logit is over SAM_THRESH, and over SAM_STRICT for the plate side).
@@ -21,14 +25,21 @@ import { agreement, carvePlate, colourClasses, holeBlends, combineVotes, compone
 // - A point that never changes shows one thing over the shot and gets the same agreement over every frame showing it.
 // - Connected groups with under MIN_CHANGING changing drawing points stay plate (figures never redrawn, the townspeople).
 // - Per frame: VOTE_WITH (the majority with other candidates' masks, VETO_PROP=1 keeping this method's propagated plate),
-//   CARVE, SPECK, the edge step (RAMP) and the blends of small holes (HOLES), in that order.
+//   CARVE, SPECK, the edge step (RAMP), the blends of small holes (HOLES) and the framed step (FRAMED=1,
+//   src/pixel-framed.ts freeFramed: pieces of the scenery's colour the segmenter votes background leave the mask; with
+//   FRAMED_PLATE=1 (default) a pixel of its world point's agreed plate colour counts as the scenery's colour too), in that
+//   order. PRE_DIR writes the masks before the framed step, PLATE_DUMP the agreed plate (atlas, three floats a point).
 // Knobs: SEG_DIRS (comma list, default isnet540f,isnet720), SAM_RUN (d2), SUPPORT (0.15), SAM_THRESH (0), SAM_STRICT
 // (SAM_THRESH), SEG_Q (0.5), SEG_VOTE (0.4), SAM_VOTE (0.5), PROP_TOL (10), PROP_REACH (none), PROP_KIND (both|seg|sam),
 // LOWS (drawing|plate), DECIDE, RULE (mean|min|max|seg|sam), WEIGHT (0.5), VOTE (0.5), STILL_VOTE (VOTE), TOLERANCE (12),
 // MIN_CHANGING (200), SPECK (0), RAMP (0), RAMP_WINDOW (2), RAMP_ALPHA (0.25), RAMP_RESIDUAL (10), RAMP_CONTRAST (30),
-// RAMP_BEHIND (1), CARVE (0), PLATE_CLEAR (2), VOTE_WITH, VETO_PROP, HOLES (0), HOLE_REACH (3), DEBUG.
-// The delivered candidate (work/reference/market-pan/ensemble/v/final-k): PROP_KIND=seg SAM_THRESH=-2 SAM_STRICT=0
-// VOTE_WITH=<novel/seg/w/h35s50>,<novel/wildcard/final-carve> HOLES=100 RAMP_ALPHA=0.3.
+// RAMP_BEHIND (1), CARVE (0), PLATE_CLEAR (2), VOTE_WITH, VETO_PROP, HOLES (0), HOLE_REACH (3), OBJECTS, EROSION, FRAMED,
+// FRAMED_VOTE (0.2), FRAMED_RANK (20), FRAMED_RADIUS (30), FRAMED_TOL (8), FRAMED_CLEAR (2), FRAMED_PLATE,
+// FRAMED_PLATE_TOL (8), FRAMED_MIN_SEEN (8), DEBUG.
+// The earlier candidate (work/reference/market-pan/ensemble/v/final-k): PROP_KIND=seg SAM_THRESH=-2 SAM_STRICT=0
+// VOTE_WITH=<novel/seg/w/h35s50>,<novel/wildcard/final-carve> HOLES=100 RAMP_ALPHA=0.3 OBJECTS=erosion, before the hole
+// step took its scenery colour from the frame. The framed track's candidates add OBJECTS=character FRAMED=1
+// (work/reference/market-pan/framed/).
 const ref = 'work/reference/market-pan', W = 1920, H = 1080
 const env = (key: string, fallback: number) => Number(process.env[key] ?? fallback)
 const [outDir, firstText = '0', lastText = '116'] = process.argv.slice(2)
@@ -68,8 +79,35 @@ const split = new Uint8Array(Z * T)
 for (let t = 1; t < T; t++) { const d = denseAt(t); for (let k = 0; k < Z; k++) split[k * T + t] = d[zPoints[k]] }
 log(`${R} points in the boxes, ${Z} changing`)
 
+
+// Per frame: the segmenter's value at every point in the boxes and the changing points' colours; the tracker's vote after
+// the objects are chosen, which asks the segmenter.
+const S = new Uint8Array(R * T), seen = new Uint8Array(R * T), Q = new Uint8Array(R * T), zColor = new Uint8Array(Z * T * 3), rColor = new Float32Array(R * 3)
+for (let t = 0; t < T; t++) {
+  const dirs = segDirs.filter(d => existsSync(`${d}/f${t}.mean.bin`))
+  const sum = new Float32Array(W * H), count = new Uint8Array(W * H)
+  for (const d of dirs) {
+    const s = readFileSync(`${d}/f${t}.mean.bin`), e = readFileSync(`${d}/f${t}.seen.bin`)
+    for (let p = 0; p < W * H; p++) if (e[p]) { sum[p] += s[p]; count[p]++ }
+  }
+  const rgba = readFileSync(`${ref}/labeler-cache/f${t}.rgba`), o = frameOffset(camera, atlas, t)
+  const fx = -camera.positions[t].dx - atlas.x, fy = -camera.positions[t].dy - atlas.y
+  for (let r = 0; r < R; r++) {
+    const a = rPoints[r], u = a % AW, v = (a - u) / AW, x = u - o.x, y = v - o.y
+    if (x < margin || y < margin || x >= W - margin || y >= H - margin) continue
+    const p = y * W + x
+    if (!count[p]) continue
+    seen[r * T + t] = 1; S[r * T + t] = Math.round(sum[p] / count[p])
+    for (let c = 0; c < 3; c++) rColor[r * 3 + c] += rgba[p * 4 + c]
+    const k = zIndex[a]
+    if (k < 0) continue
+    const xf = u - fx, yf = v - fy, i = Math.floor(xf), j = Math.floor(yf), sx = xf - i, sy = yf - j, q = (j * W + i) * 4
+    if (i < 0 || j < 0 || i >= W - 1 || j >= H - 1) continue
+    for (let c = 0; c < 3; c++) zColor[(k * T + t) * 3 + c] = Math.round((rgba[q + c] * (1 - sx) + rgba[q + 4 + c] * sx) * (1 - sy) + (rgba[q + W * 4 + c] * (1 - sx) + rgba[q + W * 4 + 4 + c] * sx) * sy)
+  }
+}
 // The tracker: each crop's largest logit over the objects kept, quantised (8 a unit, clipped to 127), world crops.
-const transientBits = readFileSync(`${ref}/novel/wildcard/transient.bin`)
+const transientBits = readFileSync(`${ref}/novel/wildcard/transient.bin`), objects = process.env.OBJECTS ?? 'character', erosion = env('EROSION', 3)
 type Crop = { x: number; y: number; w: number; h: number; logit: Int8Array }
 const crops: Crop[] = [], kept: string[] = [], dropped: string[] = []
 for (let c = 0; existsSync(`${samRun}/crop${c}/meta.json`); c++) {
@@ -89,10 +127,15 @@ for (let c = 0; existsSync(`${samRun}/crop${c}/meta.json`); c++) {
   for (let k = 0; k < meta.objects; k++) {
     const b = readFileSync(`${samRun}/crop${c}/obj${k}.f16`), o = new Float16Array(b.buffer, b.byteOffset, b.byteLength / 2)
     const masks = Array.from({ length: T }, (_, t) => Uint8Array.from({ length: plane }, (_, i) => Number(o[t * plane + i] > 0 && visible[t][i] === 1)))
-    const share = redrawShare(masks, transient, w, h, 3)
-    const name = `${c}:${k}`
-    if (share < support) { dropped.push(`${name} (${share.toFixed(2)})`); continue }
-    kept.push(`${name} (${share.toFixed(2)})`)
+    const share = redrawShare(masks, transient, w, h, objects === 'erosion' ? erosion : 0)
+    // The segmenter's vote at the object's pixels: the box point's value at that frame, NaN where it did not see it.
+    const character = characterShare(masks, (t, i) => {
+      const r = rIndex[(meta.y + Math.floor(i / w)) * AW + meta.x + i % w]
+      return r >= 0 && seen[r * T + t] ? S[r * T + t] / 255 : Number.NaN
+    })
+    const name = `${c}:${k}`, note = `${name} (share ${share.toFixed(2)}, character ${character.toFixed(2)})`
+    if (objects !== 'all' && (share < support || (objects === 'character' && character < 0.5))) { dropped.push(note); continue }
+    kept.push(note)
     for (let i = 0; i < o.length; i++) { const q = Math.max(-127, Math.min(127, Math.round(o[i] * 8))); if (q > logit[i]) logit[i] = q }
   }
   crops.push({ x: meta.x, y: meta.y, w, h, logit })
@@ -106,32 +149,10 @@ const samAt = (a: number, t: number) => {
 }
 // SAM_STRICT (SAM_THRESH): the stricter logit threshold the tracker's plate vote uses (src/pixel-ensemble.ts agreement).
 const samCut = Math.round(samThresh * 8), samStrict = env('SAM_STRICT', samThresh), strictCut = Math.round(samStrict * 8)
-
-// Per frame: the segmenter's value at every point in the boxes, the tracker's vote, and the changing points' colours.
-const S = new Uint8Array(R * T), seen = new Uint8Array(R * T), Q = new Uint8Array(R * T), zColor = new Uint8Array(Z * T * 3), rColor = new Float32Array(R * 3)
-for (let t = 0; t < T; t++) {
-  const dirs = segDirs.filter(d => existsSync(`${d}/f${t}.mean.bin`))
-  const sum = new Float32Array(W * H), count = new Uint8Array(W * H)
-  for (const d of dirs) {
-    const s = readFileSync(`${d}/f${t}.mean.bin`), e = readFileSync(`${d}/f${t}.seen.bin`)
-    for (let p = 0; p < W * H; p++) if (e[p]) { sum[p] += s[p]; count[p]++ }
-  }
-  const rgba = readFileSync(`${ref}/labeler-cache/f${t}.rgba`), o = frameOffset(camera, atlas, t)
-  const fx = -camera.positions[t].dx - atlas.x, fy = -camera.positions[t].dy - atlas.y
-  for (let r = 0; r < R; r++) {
-    const a = rPoints[r], u = a % AW, v = (a - u) / AW, x = u - o.x, y = v - o.y
-    if (x < margin || y < margin || x >= W - margin || y >= H - margin) continue
-    const p = y * W + x
-    if (!count[p]) continue
-    const logit = samAt(a, t)
-    seen[r * T + t] = 1; S[r * T + t] = Math.round(sum[p] / count[p]); Q[r * T + t] = Number(logit > samCut) | (Number(logit > strictCut) << 1)
-    for (let c = 0; c < 3; c++) rColor[r * 3 + c] += rgba[p * 4 + c]
-    const k = zIndex[a]
-    if (k < 0) continue
-    const xf = u - fx, yf = v - fy, i = Math.floor(xf), j = Math.floor(yf), sx = xf - i, sy = yf - j, q = (j * W + i) * 4
-    if (i < 0 || j < 0 || i >= W - 1 || j >= H - 1) continue
-    for (let c = 0; c < 3; c++) zColor[(k * T + t) * 3 + c] = Math.round((rgba[q + c] * (1 - sx) + rgba[q + 4 + c] * sx) * (1 - sy) + (rgba[q + W * 4 + c] * (1 - sx) + rgba[q + W * 4 + 4 + c] * sx) * sy)
-  }
+for (let t = 0; t < T; t++) for (let r = 0; r < R; r++) {
+  if (!seen[r * T + t]) continue
+  const logit = samAt(rPoints[r], t)
+  Q[r * T + t] = Number(logit > samCut) | (Number(logit > strictCut) << 1)
 }
 log('priors and colours read')
 const quantile = (values: number[], q: number) => { values.sort((x, y) => x - y); return values[Math.min(values.length - 1, Math.floor(q * values.length))] }
@@ -178,13 +199,14 @@ for (let k = 0; k < Z; k++) {
   if (disputed.length) { pending.set(a, disputed.map(i => classes[i].color)); pendingClass.set(a, disputed) }
 }
 // Points that never change show one thing over the shot: their votes over every frame they show in.
-const still = new Uint8Array(size), anyVote = new Uint8Array(size)
+const still = new Uint8Array(size), anyVote = new Uint8Array(size), stillSeg = new Float32Array(R).fill(Number.NaN)
 for (let r = 0; r < R; r++) {
   const values: number[] = [], a = rPoints[r]
   let sam = 0, strict = 0
   for (let t = 0; t < T; t++) if (seen[r * T + t]) { values.push(S[r * T + t] / 255); sam += Q[r * T + t] & 1; strict += Q[r * T + t] >> 1 }
   if (!values.length) continue
   const segShot = quantile(values, segQ), samShot = sam / values.length
+  stillSeg[r] = segShot
   if (decide === 'vote') { const v = combineVotes(segShot, samShot, rule, weight) >= stillVote ? 1 : 0; anyVote[a] = v; if (zIndex[a] < 0) still[a] = v; continue }
   const kind = agreement(segShot, samShot, segVote, samVote, strict / values.length)
   anyVote[a] = Number(kind !== 'plate')
@@ -236,7 +258,34 @@ if (carve > 0 || ramp.reach > 0 || holes > 0) {
   for (let a = 0; a < size; a++) if (known[a] && !everNear[a]) { certain[a] = 1; plateFill.set(plateColor.subarray(a * 3, a * 3 + 3), a * 3) }
   fillUnknown(plateFill, certain, AW, AH, 3)
 }
-let total = 0
+// FRAMED=1: the framed step, with the segmenter's vote and, FRAMED_PLATE=1, each pixel's world point's agreed plate
+// colour. FRAMED_VOTE_FROM: 'piece' (default) takes a pixel's vote from its world point's timeline, the segmenter's median
+// over the stretch between changes that holds this frame (over the whole shot for a point that never changes), so a
+// frame where the network misreads a figure (cut by the frame's edge, say) does not decide; 'frame' takes this frame's
+// value. PIECE_VOTE_DUMP writes the piece vote a frame (one byte a pixel, 255 where none).
+const framed = process.env.FRAMED === '1', framedPlate = process.env.FRAMED_PLATE !== '0', preDir = process.env.PRE_DIR
+const voteFrom = process.env.FRAMED_VOTE_FROM ?? 'piece', voteDump = process.env.PIECE_VOTE_DUMP
+if (voteDump) mkdirSync(voteDump, { recursive: true })
+/** The segmenter's vote at world point `a` on frame `t` from its timeline (see FRAMED_VOTE_FROM), NaN where unseen. */
+const pieceVote = (a: number, t: number) => {
+  const r = rIndex[a]
+  if (r < 0 || !seen[r * T + t]) return Number.NaN
+  const k = zIndex[a]
+  if (k < 0) return stillSeg[r]
+  for (const piece of zPieces[k]) if (piece.from <= t && t <= piece.to) return piece.seg
+  return Number.NaN
+}
+const framedOptions = {
+  palette: { clear: env('FRAMED_CLEAR', framedDefaults.palette.clear), radius: env('FRAMED_RADIUS', framedDefaults.palette.radius), rank: env('FRAMED_RANK', framedDefaults.palette.rank), tolerance: env('FRAMED_TOL', framedDefaults.palette.tolerance) },
+  plateTolerance: env('FRAMED_PLATE_TOL', framedDefaults.plateTolerance), vote: env('FRAMED_VOTE', framedDefaults.vote), plateVote: env('FRAMED_PLATE_VOTE', env('FRAMED_VOTE', framedDefaults.plateVote)), minSeen: env('FRAMED_MIN_SEEN', framedDefaults.minSeen), open: env('FRAMED_OPEN', framedDefaults.open),
+}
+if (preDir) mkdirSync(preDir, { recursive: true })
+if (process.env.PLATE_DUMP) {
+  const dump = new Float32Array(size * 3).fill(Number.NaN)
+  for (let a = 0; a < size; a++) if (known[a]) dump.set(plateColor.subarray(a * 3, a * 3 + 3), a * 3)
+  writeFileSync(process.env.PLATE_DUMP, dump)
+}
+let total = 0, freedTotal = 0
 for (let t = first; t <= last; t++) {
   const o = frameOffset(camera, atlas, t)
   let mask: Uint8Array = new Uint8Array(W * H)
@@ -268,9 +317,38 @@ for (let t = first; t <= last; t++) {
   if (speck > 0) mask = dropSpecks(mask, W, H, speck)
   if (ramp.reach > 0) mask = rampGrow(mask, rgba, W, H, ramp, process.env.RAMP_BEHIND === '0' ? undefined : behind)
   if (holes > 0) mask = holeBlends(mask, rgba, W, H, { ...ramp, reach: holeReach }, behind, holes)
+  if (preDir) writeFileSync(`${preDir}/f${t}.mask.bin`, mask)
+  if (framed || voteDump) {
+    const vote = new Float32Array(W * H).fill(Number.NaN)
+    if (voteFrom === 'frame') {
+      const sum = new Float32Array(W * H), count = new Uint8Array(W * H)
+      for (const d of segDirs) {
+        if (!existsSync(`${d}/f${t}.mean.bin`)) continue
+        const s = readFileSync(`${d}/f${t}.mean.bin`), e = readFileSync(`${d}/f${t}.seen.bin`)
+        for (let p = 0; p < W * H; p++) if (e[p]) { sum[p] += s[p]; count[p]++ }
+      }
+      for (let p = 0; p < W * H; p++) if (count[p]) vote[p] = sum[p] / count[p] / 255
+    } else for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const u = x + o.x, v = y + o.y
+      if (u >= 0 && v >= 0 && u < AW && v < AH) vote[y * W + x] = pieceVote(v * AW + u, t)
+    }
+    if (voteDump) writeFileSync(`${voteDump}/f${t}.bin`, Uint8Array.from(vote, v => (Number.isNaN(v) ? 255 : Math.round(v * 254))))
+    let plate: Float32Array | undefined
+    if (framedPlate) {
+      plate = new Float32Array(W * H * 3).fill(Number.NaN)
+      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+        const u = x + o.x, v = y + o.y, a = v * AW + u
+        if (u >= 0 && v >= 0 && u < AW && v < AH && known[a]) plate.set(plateColor.subarray(a * 3, a * 3 + 3), (y * W + x) * 3)
+      }
+    }
+    if (framed) {
+      const result = freeFramed(mask, rgba, W, H, vote, framedOptions, plate)
+      mask = result.mask; freedTotal += result.freed
+    }
+  }
   for (const v of mask) total += v
   writeFileSync(`${outDir}/f${t}.mask.bin`, mask)
 }
-const knobs = { segDirs, samRun, support, kept, dropped, samThresh, samStrict, segQ, decide, segVote, samVote, propTolerance, propReach, propKind, lows, rule, weight, vote, stillVote, tolerance, minChanging, speck, ramp, rampBehind: process.env.RAMP_BEHIND !== '0', carve, plateClear, voteWith, vetoPropagated, holes, holeReach, first, last, command: process.argv.slice(1).join(' ') }
+const knobs = { segDirs, samRun, support, objects, erosion, framed, framedPlate, voteFrom, framedOptions, freedTotal, kept, dropped, samThresh, samStrict, segQ, decide, segVote, samVote, propTolerance, propReach, propKind, lows, rule, weight, vote, stillVote, tolerance, minChanging, speck, ramp, rampBehind: process.env.RAMP_BEHIND !== '0', carve, plateClear, voteWith, vetoPropagated, holes, holeReach, first, last, command: process.argv.slice(1).join(' ') }
 writeFileSync(`${outDir}/knobs.json`, JSON.stringify(knobs, null, 1))
 log(`wrote ${last - first + 1} masks to ${outDir}, ${total} animated pixels`)

@@ -292,17 +292,86 @@ export const carvePlate = (mask: Uint8Array, rgba: Uint8Array, behind: Float32Ar
     return d <= tolerance ? 0 : 1
   })
 
+/** The scenery colour test's knobs: see `sceneryColoured`. */
+export type PaletteOptions = { clear: number; radius: number; rank: number; tolerance: number }
+
+/** The scenery colour test's defaults: the scenery 2 px clear of the mask, 30 px round, 20 pixels within 8 codes. */
+export const paletteDefaults: PaletteOptions = { clear: 2, radius: 30, rank: 20, tolerance: 8 }
+
+/**
+ * Which pixels show a colour the frame shows as scenery nearby: at least `rank` scenery pixels within `radius` px (a
+ * square round the pixel's 16 px tile, so up to 15 px more on some sides) lie within `tolerance` codes of the pixel's
+ * colour (greatest channel). Scenery is what lies outside the mask
+ * grown by `clear` px, so a drawing's anti-aliased rim never serves as scenery. `rank` over 1 keeps a few stray pixels
+ * of a drawing's colour in the scenery (a speck the mask missed) from making the drawing's fill look like scenery. Only
+ * the pixels `only` marks are tested (the mask's pixels when it is left out); every other pixel gets 0.
+ */
+export const sceneryColoured = (mask: Uint8Array, rgba: Uint8Array, width: number, height: number, options: PaletteOptions = paletteDefaults, only?: Uint8Array): Uint8Array => {
+  const { clear, radius, rank, tolerance } = options, out = new Uint8Array(width * height), test = only ?? mask
+  const near = outsideRings(mask, width, height, clear), tile = 16
+  for (let ty = 0; ty < height; ty += tile) for (let tx = 0; tx < width; tx += tile) {
+    const queries: number[] = []
+    for (let y = ty; y < Math.min(height, ty + tile); y++) for (let x = tx; x < Math.min(width, tx + tile); x++) if (test[y * width + x]) queries.push(y * width + x)
+    if (!queries.length) continue
+    // The scenery colours round the tile, sorted by red, so a query scans only the entries within its red range.
+    const palette: number[] = []
+    for (let y = Math.max(0, ty - radius); y < Math.min(height, ty + tile + radius); y++) for (let x = Math.max(0, tx - radius); x < Math.min(width, tx + tile + radius); x++) {
+      const q = y * width + x
+      if (near[q] > clear) palette.push((rgba[q * 4] << 16) | (rgba[q * 4 + 1] << 8) | rgba[q * 4 + 2])
+    }
+    if (palette.length < rank) continue
+    palette.sort((a, b) => a - b)
+    for (const p of queries) {
+      const r = rgba[p * 4], g = rgba[p * 4 + 1], b = rgba[p * 4 + 2]
+      let lo = 0, hi = palette.length
+      const floor = Math.max(0, r - tolerance) << 16
+      while (lo < hi) { const mid = (lo + hi) >> 1; if (palette[mid] < floor) lo = mid + 1; else hi = mid }
+      let count = 0
+      for (let i = lo; i < palette.length && count < rank; i++) {
+        const c = palette[i], cr = c >> 16
+        if (cr > r + tolerance) break
+        if (Math.abs(((c >> 8) & 255) - g) <= tolerance && Math.abs((c & 255) - b) <= tolerance) count++
+      }
+      if (count >= rank) out[p] = 1
+    }
+  }
+  return out
+}
+
 /**
  * The blends inside a mask's small holes: the holes (8-connected components outside the mask, not touching the image
  * border, of at most `maxArea` pixels) are the gaps a figure frames, and a pixel there joins the mask when `rampGrow`
  * (up to `options.reach` px in, with `behind` as the scenery) finds it a blend of the figure's colour and the scenery's.
  * A gap pixel of the scenery's own colour stays out, so a framed gap keeps its middle and gives its anti-aliased rim to
- * the figure.
+ * the figure. The scenery's own colour is taken from what the frame shows as scenery round the gap (`sceneryColoured`
+ * with `palette`), never from `behind` alone: `behind` is an estimate from the nearest plate known for certain, which for
+ * a gap inside a figure lies across the figure and can be another colour than the scenery the gap shows.
  */
-export const holeBlends = (mask: Uint8Array, rgba: Uint8Array, width: number, height: number, options: RampOptions, behind: Float32Array, maxArea: number): Uint8Array => {
+export const holeBlends = (mask: Uint8Array, rgba: Uint8Array, width: number, height: number, options: RampOptions, behind: Float32Array, maxArea: number, palette: PaletteOptions = paletteDefaults): Uint8Array => {
   const open = Uint8Array.from(mask, v => Number(!v)), { labels, areas } = componentLabels(open, width, height), border = new Set<number>()
   for (let x = 0; x < width; x++) { border.add(labels[x]); border.add(labels[(height - 1) * width + x]) }
   for (let y = 0; y < height; y++) { border.add(labels[y * width]); border.add(labels[y * width + width - 1]) }
   const inHole = Uint8Array.from(labels, l => Number(l > 0 && !border.has(l) && areas[l] <= maxArea))
-  return rampGrow(mask, rgba, width, height, options, behind, inHole)
+  const plain = sceneryColoured(mask, rgba, width, height, palette, inHole)
+  return rampGrow(mask, rgba, width, height, options, behind, Uint8Array.from(inHole, (v, p) => v & (1 - plain[p])))
+}
+
+/**
+ * The share of a tracked object's mask pixels, over every frame, that a character segmenter calls a character (its soft
+ * vote at least 0.5; `vote(t, i)` is the vote at pixel i of frame t's mask, NaN where the segmenter did not see it, which
+ * does not count). The tracker is prompted on the redraws, and a prompt that spills onto scenery tracks an object the
+ * segmenter calls background; one under half is not a drawing. 0 when no pixel was seen.
+ */
+export const characterShare = (masks: Uint8Array[], vote: (t: number, i: number) => number): number => {
+  let seen = 0, character = 0
+  masks.forEach((mask, t) => {
+    for (let i = 0; i < mask.length; i++) {
+      if (!mask[i]) continue
+      const v = vote(t, i)
+      if (Number.isNaN(v)) continue
+      seen++
+      if (v >= 0.5) character++
+    }
+  })
+  return seen ? character / seen : 0
 }

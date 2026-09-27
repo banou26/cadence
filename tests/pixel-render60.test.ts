@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { initOpenCV } from '@banou/opencv-wasm'
-import { Mark, dragMarks, fillUnknown, firstOutput, leaveUnknown, gridAt, outputCount, overPremultiplied, overStraight, pathAt, placeImage, sourceTime, type Position } from '../src/pixel-render60.ts'
+import { Mark, dragMarks, fillUnknown, firstOutput, leaveUnknown, uncomposite, gridAt, outputCount, overPremultiplied, overStraight, pathAt, placeImage, sourceTime, type Position } from '../src/pixel-render60.ts'
 
 test('24 to 60: every fifth output frame is an even source frame, and the frames hold 3, 2, 3, 2 outputs', () => {
   assert.equal(outputCount(117), 293)
@@ -193,4 +193,18 @@ test('a layer over a background filled from its own frame is never called dragge
   assert.ok(dragged(0, 15) > 0)
   assert.equal(out.unknown, 15 * h)
   assert.equal(out.dragged + out.layer + out.missed + out.unknown, counts.dragged + counts.layer + counts.missed)
+})
+
+test('uncomposite takes a translucent layer back out of the frame, so a fill from it does not draw the layer twice', () => {
+  // Three pixels: a glow at alpha 0.4 over a backdrop of 50, the layer absent, and a nearly opaque drawing.
+  const behind = [50, 60, 70], color = Float32Array.from([200, 210, 220, 0, 0, 0, 30, 30, 30]), alpha = Float32Array.from([.4, 0, .99])
+  const frame = new Float32Array(9)
+  for (let c = 0; c < 3; c++) { frame[c] = .4 * color[c] + .6 * behind[c]; frame[3 + c] = 90; frame[6 + c] = .99 * 30 + .01 * 180 }
+  const out = uncomposite(frame.slice(), color, alpha)
+  for (let c = 0; c < 3; c++) assert.ok(Math.abs(out[c] - behind[c]) < 1e-3, `channel ${c}: ${out[c]}`)
+  assert.deepEqual(Array.from(out.subarray(3)), Array.from(frame.subarray(3)))
+  // The layer laid back over what it leaves is the frame again.
+  const again = out.slice()
+  overStraight(again, color, alpha)
+  for (let k = 0; k < 3; k++) assert.ok(Math.abs(again[k] - frame[k]) < 1e-3)
 })

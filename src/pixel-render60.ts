@@ -106,6 +106,24 @@ export const fillUnknown = (behind: Float32Array, known: Float32Array, fallback:
 }
 
 /**
+ * What a frame shows behind a translucent layer, in place: where the layer's straight BGR `color` covers a pixel with
+ * `alpha` between 0 and `limit` (0.98), the frame there is alpha * color + (1 - alpha) * behind, so behind is
+ * (frame - alpha * color) / (1 - alpha), clamped to 0..255. Pixels the layer leaves alone keep the frame; nearly opaque
+ * ones keep it too, since dividing by so little 1 - alpha multiplies the frame's noise. `fillUnknown` takes its fallback
+ * from a frame that way, or a translucent effect over a point no frame showed as backdrop would be drawn twice: once in
+ * the fallback and once by the layer over it.
+ */
+export const uncomposite = (frame: Float32Array, color: Float32Array, alpha: Float32Array, limit = .98) => {
+  if (frame.length !== alpha.length * 3 || color.length !== frame.length) throw new RangeError('Frame, color and alpha must share the grid')
+  for (let p = 0; p < alpha.length; p++) {
+    const a = alpha[p]
+    if (a <= 0 || a > limit) continue
+    for (let c = 0; c < 3; c++) frame[p * 3 + c] = Math.max(0, Math.min(255, (frame[p * 3 + c] - a * color[p * 3 + c]) / (1 - a)))
+  }
+  return frame
+}
+
+/**
  * Premultiplied BGRA `layer` over BGR `out`, in place, the way the scene driver's exports are rebuilt
  * (tests/pixel-recompose.ts): alpha clamped to 0..1, pixels under 1e-3 alpha left alone. `alphaOut`, when given,
  * keeps the largest alpha each pixel received.

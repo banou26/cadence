@@ -42,7 +42,7 @@ import { pixelFrame } from '../../src/pixel-frame.ts'
 import { renderPlate, type LayerPlate, type PlateDrift } from '../../src/pixel-plate.ts'
 import { redrawnPixels } from '../../src/pixel-street.ts'
 import { HELD_OUT, HELD_PAIRS, TUNE } from './street-common.ts'
-import { Mark, dragMarks, fillUnknown, gridAt, leaveUnknown, outputCount, overPremultiplied, overStraight, pathAt, placeImage, sourceTime, type Position } from '../../src/pixel-render60.ts'
+import { Mark, dragMarks, fillUnknown, gridAt, leaveUnknown, uncomposite, outputCount, overPremultiplied, overStraight, pathAt, placeImage, sourceTime, type Position } from '../../src/pixel-render60.ts'
 
 await initOpenCV()
 const [stage, shotName = 'market-pan'] = process.argv.slice(2)
@@ -159,8 +159,10 @@ const loadStreet = (dir: string, fill = process.env.FILL !== '0'): Shot & { know
     if (cached?.frame !== frame) cached = { frame, layer: readLayer(`${dir}/layer/f${frame}.png`) }
     return cached.layer
   }
+  // The fill's fallback: source frame n with its own translucent layer taken back out (uncomposite; UNCOMPOSITE=0, the
+  // control, leaves the layer in and so draws a translucent effect twice).
   const sourceOf = (frame: number) => {
-    if (cachedSource?.frame !== frame) cachedSource = { frame, bgr: readBgr16(frame, W * H) }
+    if (cachedSource?.frame !== frame) { const layer = layerOf(frame), bgr = readBgr16(frame, W * H); cachedSource = { frame, bgr: process.env.UNCOMPOSITE === '0' ? bgr : uncomposite(bgr, layer.color, layer.alpha) } }
     return cachedSource.bgr
   }
   /** The atlas alpha placed where the backdrop is at time t, one value a pixel. */
@@ -291,7 +293,7 @@ if (stage === 'check-market') {
 
 if (stage === 'check-street') {
   const shot = loadStreet(streetRun, false), filledShot = loadStreet(streetRun, true), reference = streetReference(streetRun), W = 1920, H = 1080, N = W * H
-  const fillSummary = { frames: 0, changedWhereKnown: 0, emptyPixels: 0, emptyNotSource: 0, emptyOver24Before: 0, emptyOver24After: 0, partialPixels: 0 }
+  const fillSummary = { frames: 0, changedWhereKnown: 0, emptyPixels: 0, emptyNotSource: 0, emptyOver24Before: 0, emptyOver24After: 0, partialPixels: 0, translucentPixels: 0, translucentOffSource: 0, translucentMaxError: 0 }
   type Tally = { pixels: number; within3: number; within6: number; within12: number }
   const tally = (): Tally => ({ pixels: 0, within3: 0, within6: 0, within12: 0 })
   const add = (into: Tally, e: number) => { into.pixels++; if (e <= 3) into.within3++; if (e <= 6) into.within6++; if (e <= 12) into.within12++ }
@@ -333,7 +335,15 @@ if (stage === 'check-street') {
     for (let p = 0; p < N; p++) {
       const k = Math.max(0, knownAt[p])
       if (k >= 1 - 1e-6) { for (let c = 0; c < 3; c++) changedWhereKnown += Number(filled[p * 3 + c] !== mine[p * 3 + c]); continue }
-      if (ref.alpha[p] > 0) continue
+      if (ref.alpha[p] > 0) {
+        // A translucent layer pixel over backdrop no frame showed: at its own frame the render must be the frame.
+        if (k <= 1e-6 && ref.alpha[p] <= .98) {
+          let error = 0
+          for (let c = 0; c < 3; c++) error = Math.max(error, Math.abs(filled[p * 3 + c] - frame[p * 3 + c]))
+          fillSummary.translucentPixels++; fillSummary.translucentOffSource += Number(error > .5); fillSummary.translucentMaxError = Math.max(fillSummary.translucentMaxError, error)
+        }
+        continue
+      }
       if (k > 1e-6) { partial++; continue }
       let before = 0, after = 0
       for (let c = 0; c < 3; c++) { before = Math.max(before, Math.abs(mine[p * 3 + c] - frame[p * 3 + c])); after = Math.max(after, Math.abs(filled[p * 3 + c] - frame[p * 3 + c])) }
@@ -345,7 +355,7 @@ if (stage === 'check-street') {
     if (t % 20 === 0) console.log(lines.at(-1))
   }
   const totalLines = Object.entries(totals).map(([k, v]) => show(k, v))
-  const report = { note: 'The renderer with FILL=0 at every source frame against street-extract.ts\'s rebuild (written out again here), and that reference\'s tallies against the run\'s rebuild.txt. fill: the filled render at the same frames, against the unfilled one where the atlas knows the backdrop (within 1e-6 of alpha 1) and against the source where the layer is empty and the atlas knows nothing (alpha within 1e-6 of 0).', run: streetRun, ...summary, totalsMatchingRebuildTxt: totalLines.filter(l => saved.includes(l)).length, totals: totalLines, fill: fillSummary }
+  const report = { note: 'The renderer with FILL=0 at every source frame against street-extract.ts\'s rebuild (written out again here), and that reference\'s tallies against the run\'s rebuild.txt. fill: the filled render at the same frames, against the unfilled one where the atlas knows the backdrop (within 1e-6 of alpha 1) and against the source where the layer is empty and the atlas knows nothing (alpha within 1e-6 of 0), and where the layer is translucent (alpha .98 or less) over backdrop the atlas knows nothing of (translucent: off the source by over half a code).', run: streetRun, ...summary, totalsMatchingRebuildTxt: totalLines.filter(l => saved.includes(l)).length, totals: totalLines, fill: fillSummary }
   writeFileSync(`${out}/street-busy/check.json`, JSON.stringify(report, null, 1))
   writeFileSync(`${out}/street-busy/check.txt`, lines.join('\n') + '\n')
   console.log(JSON.stringify(report, null, 1))

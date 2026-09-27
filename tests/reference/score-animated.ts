@@ -10,7 +10,8 @@ import { existsSync, readFileSync } from 'node:fs'
 // figures, each figure grown by 3 px for the agent labels' 1 to 2 px error; near is within 12 px of a figure, far the
 // rest. And the background she frames: pixels outside her label that her label encloses within its box (the gap
 // between her leg and her sword), which a layer holding them would drag along with her; the share called animated
-// should be 0. JSON=1 prints one JSON line of totals last.
+// should be 0. On the key frames the same for the background every figure together frames (the agent labels and her
+// label): snow between the girl's boots, gaps between overlapping figures. JSON=1 prints one JSON line of totals last.
 const [dir, firstText = '12', lastText = '97'] = process.argv.slice(2), first = Number(firstText), last = Number(lastText)
 const ref = 'work/reference/market-pan', W = 1920, H = 1080
 const read = (t: number) => { const m = `${dir}/f${t}.mask.bin`; return existsSync(m) ? readFileSync(m) : undefined }
@@ -22,15 +23,15 @@ const grow = (mask: Uint8Array, r: number) => {
   return out
 }
 let herTotal = 0, herMissedEdge = 0, herMissedGross = 0, herMissedFar = 0, frames = 0, absent = 0, holes = 0, holesAnimated = 0
-/** The pixels outside her label (value 2) that her label encloses: 4-connected, not reaching her box's border. */
-const enclosed = (truth: Uint8Array) => {
+/** The pixels outside `inside` that it encloses: 4-connected, not reaching the border of its box. */
+const enclosedBy = (inside: (p: number) => boolean) => {
   let x0 = W, x1 = 0, y0 = H, y1 = 0
-  for (let p = 0; p < W * H; p++) if (truth[p] === 2) { const x = p % W, y = (p - x) / W; x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y) }
+  for (let p = 0; p < W * H; p++) if (inside(p)) { const x = p % W, y = (p - x) / W; x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y) }
   x0 = Math.max(0, x0 - 1); y0 = Math.max(0, y0 - 1); x1 = Math.min(W - 1, x1 + 1); y1 = Math.min(H - 1, y1 + 1)
   const seen = new Uint8Array(W * H), out: number[] = []
   for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
     const start = y * W + x
-    if (seen[start] || truth[start] === 2) continue
+    if (seen[start] || inside(start)) continue
     const stack = [start], list: number[] = []
     let border = false
     seen[start] = 1
@@ -42,7 +43,7 @@ const enclosed = (truth: Uint8Array) => {
         const xx = qx + i, yy = qy + j
         if (xx < x0 || xx > x1 || yy < y0 || yy > y1) continue
         const r = yy * W + xx
-        if (seen[r] || truth[r] === 2) continue
+        if (seen[r] || inside(r)) continue
         seen[r] = 1; stack.push(r)
       }
     }
@@ -68,7 +69,7 @@ for (let t = first; t <= last; t++) {
     for (let j = -1; j <= 1 && !boundary; j++) for (let i = -1; i <= 1; i++) { const xx = x + i, yy = y + j; if (xx >= 0 && yy >= 0 && xx < W && yy < H && truth[yy * W + xx] !== 2) { boundary = true; break } }
     if (boundary) edge++; else { gross++; if (!nearOut[p]) far++ }
   }
-  const framed = enclosed(truth)
+  const framed = enclosedBy(p => truth[p] === 2)
   let framedAnimated = 0
   for (const p of framed) if (mask?.[p]) framedAnimated++
   holes += framed.length; holesAnimated += framedAnimated
@@ -77,7 +78,7 @@ for (let t = first; t <= last; t++) {
 }
 console.log(rows.join('\n'))
 console.log(`woman, frames ${frames}${absent ? ` (${absent} without a candidate)` : ''}: ${herTotal} px, left on the plate ${herMissedEdge + herMissedGross} (${(100 * (herMissedEdge + herMissedGross) / Math.max(1, herTotal)).toFixed(2)}%): edge ${herMissedEdge}, gross ${herMissedGross} (over 5 px inside her edge ${herMissedFar}); background she frames called animated ${holesAnimated} of ${holes} (${(100 * holesAnimated / Math.max(1, holes)).toFixed(1)}%)`)
-let near = 0, far = 0, keyFrames = 0, figures = 0, figuresIn = 0
+let near = 0, far = 0, keyFrames = 0, figures = 0, figuresIn = 0, framedAll = 0, framedAllAnimated = 0
 for (let t = 12; t <= 96; t += 12) {
   if (t < first || t > last) continue
   const agent = `${ref}/frames/f${t}.labels.bin`, owner = `${ref}/owner-2026-09-27/frames/f${t}.labels.bin`, mask = read(t)
@@ -94,8 +95,12 @@ for (let t = 12; t <= 96; t += 12) {
     if (!mask[p] || grown[p]) continue
     if (around[p]) n++; else f++
   }
+  const between = enclosedBy(p => figure[p] === 1)
+  let betweenAnimated = 0
+  for (const p of between) if (mask[p]) betweenAnimated++
+  framedAll += between.length; framedAllAnimated += betweenAnimated
   near += n; far += f; figures += total; figuresIn += taken; keyFrames++
-  console.log(`key ${String(t).padStart(3)}  scenery called animated: near ${String(n).padStart(6)}  far ${String(f).padStart(6)}   other figures' inner pixels animated ${(100 * taken / Math.max(1, total)).toFixed(1)}%`)
+  console.log(`key ${String(t).padStart(3)}  scenery called animated: near ${String(n).padStart(6)}  far ${String(f).padStart(6)}   other figures' inner pixels animated ${(100 * taken / Math.max(1, total)).toFixed(1)}%   framed by the figures ${betweenAnimated} of ${between.length}`)
 }
-console.log(`key frames ${keyFrames}: scenery called animated near ${near}, far ${far}; other figures' inner pixels animated ${(100 * figuresIn / Math.max(1, figures)).toFixed(2)}% of ${figures}`)
-if (process.env.JSON) console.log(JSON.stringify({ frames, absent, woman: herTotal, womanOnPlate: herMissedEdge + herMissedGross, womanEdge: herMissedEdge, womanGross: herMissedGross, womanFar: herMissedFar, framed: holes, framedAnimated: holesAnimated, keyFrames, sceneryNear: near, sceneryFar: far, othersInner: figures, othersAnimated: figuresIn }))
+console.log(`key frames ${keyFrames}: scenery called animated near ${near}, far ${far}; other figures' inner pixels animated ${(100 * figuresIn / Math.max(1, figures)).toFixed(2)}% of ${figures}; background the figures frame called animated ${framedAllAnimated} of ${framedAll} (${(100 * framedAllAnimated / Math.max(1, framedAll)).toFixed(1)}%)`)
+if (process.env.JSON) console.log(JSON.stringify({ frames, absent, woman: herTotal, womanOnPlate: herMissedEdge + herMissedGross, womanEdge: herMissedEdge, womanGross: herMissedGross, womanFar: herMissedFar, framed: holes, framedAnimated: holesAnimated, keyFrames, sceneryNear: near, sceneryFar: far, othersInner: figures, othersAnimated: figuresIn, framedAll, framedAllAnimated }))

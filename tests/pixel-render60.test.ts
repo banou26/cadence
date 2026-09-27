@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { initOpenCV } from '@banou/opencv-wasm'
-import { Mark, dragMarks, fillUnknown, firstOutput, gridAt, outputCount, overPremultiplied, overStraight, pathAt, placeImage, sourceTime, type Position } from '../src/pixel-render60.ts'
+import { Mark, dragMarks, fillUnknown, firstOutput, leaveUnknown, gridAt, outputCount, overPremultiplied, overStraight, pathAt, placeImage, sourceTime, type Position } from '../src/pixel-render60.ts'
 
 test('24 to 60: every fifth output frame is an even source frame, and the frames hold 3, 2, 3, 2 outputs', () => {
   assert.equal(outputCount(117), 293)
@@ -176,4 +176,21 @@ test('fillUnknown keeps what the background knows and takes the source where not
   assert.equal(fillUnknown(behind, known, fallback), 3)
   assert.deepEqual(Array.from(behind), [10, 20, 30, 10, 20, 30, 152.5, 155, 157.5, 90, 90, 90, 7, 8, 9])
   assert.throws(() => fillUnknown(new Float32Array(6), new Float32Array(1), new Float32Array(6)), RangeError)
+})
+
+test('a layer over a background filled from its own frame is never called dragged: those pixels are unknown', () => {
+  // The street render's case: the atlas never saw the backdrop under the layer, so the fill takes it from the frame,
+  // the frame follows that "background" exactly, and the background moved by the instant.
+  const w = 30, h = 12, n = w * h, texture = (x: number) => 100 + 40 * Math.sin(x / 1.7)
+  const source = new Float32Array(n * 3), now = new Float32Array(n * 3), alpha = new Float32Array(n).fill(1), known = new Float32Array(n).fill(1)
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const p = y * w + x; source.fill(texture(x), p * 3, p * 3 + 3); now.fill(texture(x + 4.6), p * 3, p * 3 + 3); if (x >= 15) known[p] = 0 }
+  const then = source.slice(), { marks, counts } = dragMarks(source, then, now, alpha, w, h)
+  const dragged = (from: number, to: number) => { let c = 0; for (let y = 0; y < h; y++) for (let x = from; x < to; x++) c += Number(marks[y * w + x] === Mark.dragged); return c }
+  const unknownBefore = dragged(15, w)
+  assert.ok(unknownBefore > 0 && dragged(0, 15) > 0)
+  const out = leaveUnknown(marks, counts, known)
+  assert.equal(dragged(15, w), 0)
+  assert.ok(dragged(0, 15) > 0)
+  assert.equal(out.unknown, 15 * h)
+  assert.equal(out.dragged + out.layer + out.missed + out.unknown, counts.dragged + counts.layer + counts.missed)
 })

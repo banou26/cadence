@@ -42,7 +42,7 @@ import { pixelFrame } from '../../src/pixel-frame.ts'
 import { renderPlate, type LayerPlate, type PlateDrift } from '../../src/pixel-plate.ts'
 import { redrawnPixels } from '../../src/pixel-street.ts'
 import { HELD_OUT, HELD_PAIRS, TUNE } from './street-common.ts'
-import { Mark, dragMarks, fillUnknown, gridAt, outputCount, overPremultiplied, overStraight, pathAt, placeImage, sourceTime, type Position } from '../../src/pixel-render60.ts'
+import { Mark, dragMarks, fillUnknown, gridAt, leaveUnknown, outputCount, overPremultiplied, overStraight, pathAt, placeImage, sourceTime, type Position } from '../../src/pixel-render60.ts'
 
 await initOpenCV()
 const [stage, shotName = 'market-pan'] = process.argv.slice(2)
@@ -63,6 +63,8 @@ type Shot = {
   behindFromLayer: (t: number, n: number) => Float32Array
   /** How far the animated layer moved on screen from frame n to time t. */
   layerMove: (t: number, n: number) => Position
+  /** Where the background is known at time t (0..1 a pixel); left out when it is known everywhere. */
+  known?: (t: number) => Float32Array
 }
 const minus = (a: Position, b: Position): Position => ({ dx: a.dx - b.dx, dy: a.dy - b.dy })
 
@@ -413,21 +415,22 @@ if (stage === 'render') {
   const count = outputCount(frames), video = encoder(`${out}/${shot.name}-60`, width, height), side = encoder(`${out}/${shot.name}-side-by-side`, width * 2, height)
   const stills = new Set((process.env.STILLS ?? '12.4,24.4,36.4,48.4,60.4,72.4,84.4,96.4').split(',').filter(Boolean).map(Number))
   const to8 = (data: Float32Array) => Uint8Array.from(data, v => Math.round(Math.max(0, Math.min(255, v))))
-  let held: { n: number; source: Float32Array; source8: Uint8Array; alpha: Float32Array; behind: Float32Array } | undefined
-  const perOutput: { k: number; time: number; frame: number; exact: boolean; move: Position; filled: number; layer: number; dragged: number; missed: number }[] = []
+  let held: { n: number; source: Float32Array; source8: Uint8Array; alpha: Float32Array; behind: Float32Array; known?: Float32Array } | undefined
+  const perOutput: { k: number; time: number; frame: number; exact: boolean; move: Position; filled: number; layer: number; dragged: number; missed: number; unknown: number }[] = []
   const started = performance.now()
   for (let k = 0; k < count; k++) {
     const s = sourceTime(k), n = Math.min(frames - 1, s.frame), rendered = shot.render(s.time), frame8 = to8(rendered.out)
     if (held?.n !== n) {
       const source = await shot.source(n), at = s.exact ? rendered : shot.render(n)
-      held = { n, source, source8: to8(source), alpha: at.alpha, behind: at.behind }
+      held = { n, source, source8: to8(source), alpha: at.alpha, behind: at.behind, known: shot.known?.(n) }
     }
     await video.write(frame8)
     const both = new Uint8Array(size * 6)
     for (let y = 0; y < height; y++) { both.set(held.source8.subarray(y * width * 3, (y + 1) * width * 3), y * width * 6); both.set(frame8.subarray(y * width * 3, (y + 1) * width * 3), y * width * 6 + width * 3) }
     await side.write(both)
     // What the layer's move does to the background, on the source frame's grid.
-    const move = shot.layerMove(s.time, n), now = s.exact ? held.behind : shot.behindFromLayer(s.time, n), { marks, counts } = dragMarks(held.source, held.behind, now, held.alpha, width, height)
+    const move = shot.layerMove(s.time, n), now = s.exact ? held.behind : shot.behindFromLayer(s.time, n), { marks, counts: marked } = dragMarks(held.source, held.behind, now, held.alpha, width, height)
+    const counts = held.known ? leaveUnknown(marks, marked, held.known) : { ...marked, unknown: 0 }
     perOutput.push({ k, time: s.time, frame: n, exact: s.exact, move, filled: rendered.filled ?? 0, ...counts })
     const key = Math.round(s.time * 10) / 10
     if (stills.has(key)) {
@@ -449,14 +452,15 @@ if (stage === 'render') {
   }
   await video.end()
   await side.end()
-  const between = perOutput.filter(o => !o.exact), sum = (list: typeof perOutput, key: 'dragged' | 'missed' | 'layer' | 'filled') => list.reduce((a, o) => a + o[key], 0)
+  const between = perOutput.filter(o => !o.exact), sum = (list: typeof perOutput, key: 'dragged' | 'missed' | 'layer' | 'filled' | 'unknown') => list.reduce((a, o) => a + o[key], 0)
   const window = (from: number, to: number) => between.filter(o => o.frame >= from && o.frame <= to)
   writeFileSync(`${out}/${shot.name}-60.json`, JSON.stringify({
     shot: shot.name, source: shot.name === 'street-busy' ? streetRun : marketRun, outputFrames: count, sourceFrames: frames, cadence: '24 to 60, source frame floor(k * 2 / 5) held, paths read with a Catmull-Rom cubic',
     marks: 'dragMarks on the source frame grid: layer pixels (alpha >= .5), dragged (the frame follows the background\'s texture there, luma correlation over 7 x 7 at least 0.6, and the background under the layer changed by over 12 codes by the instant), missed (outside the layer, the background off by over 12 codes)',
     ...(shot.name === 'market-pan' ? { dragNote: 'market-pan\'s animated layer moves with the plate, so the background under it never changes between frames and dragged is 0 whatever the masks hold. Background inside the layer shows in score-animated.ts, not here.' } : {}),
     filled: sum(perOutput, 'filled'), filledNote: 'pixels per output frame whose backdrop the atlas does not know, taken from the source frame moved with the backdrop (FILL=0 turns it off)',
-    betweenInstants: between.length, dragged: sum(between, 'dragged'), layer: sum(between, 'layer'), missed: sum(between, 'missed'),
+    betweenInstants: between.length, dragged: sum(between, 'dragged'), layer: sum(between, 'layer'), missed: sum(between, 'missed'), unknown: sum(between, 'unknown'),
+    unknownNote: 'marked pixels where the atlas does not know the backdrop, left unmarked: the fill takes the background there from the frame itself',
     draggedMeanPerBetweenInstant: sum(between, 'dragged') / Math.max(1, between.length),
     perOutput,
   }))

@@ -196,3 +196,21 @@ export const dragMarks = (source: Float32Array, behindThen: Float32Array, behind
   }
   return { marks, counts }
 }
+
+/**
+ * `dragMarks`' marks and counts with every pixel where the background is not known (`known` under 1, within 1e-6)
+ * taken out, in place, and counted as `unknown`. Where the background layer never saw a point, whatever stands in
+ * for it (the source frame, by `fillUnknown`) is the frame itself, so the texture test would match the frame against
+ * itself and call the layer dragged: nothing about dragging can be measured there.
+ */
+export const leaveUnknown = (marks: Uint8Array, counts: { layer: number; dragged: number; missed: number }, known: Float32Array) => {
+  if (known.length !== marks.length) throw new RangeError('Marks and coverage must share the grid')
+  const out = { ...counts, unknown: 0 }
+  for (let p = 0; p < marks.length; p++) {
+    if (!marks[p] || known[p] >= 1 - 1e-6) continue
+    out[marks[p] === Mark.dragged ? 'dragged' : marks[p] === Mark.layer ? 'layer' : 'missed']--
+    out.unknown++
+    marks[p] = Mark.none
+  }
+  return out
+}

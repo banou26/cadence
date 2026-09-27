@@ -1046,6 +1046,44 @@ camera's speed: at 0.5 to 1.5 times it, pixels agree across frames only at 1.00 
 comparisons, 43% at 0.95 and 1.05), so what holds still at the pan speed is the plate and every
 held drawing together.
 
+## Animated masks from object priors (2026-09-27)
+
+A layer is a composited layer (its own transform, or its own redraws), not a character, and it
+must hold no background: background carried in a moving layer slides with it when the layers
+are interpolated. The animated mask of a frame is every pixel of any drawing that is ever
+redrawn, its never changing parts included; the plate is everything else. Market-pan's masks
+come from two pretrained object priors and the change map:
+
+| stage | code | driver |
+|---|---|---|
+| anime segmenter (skytnt ISNet, onnxruntime on the GPU), gated by the change map | `src/pixel-segmenter.ts` | `tests/reference/novel-seg-infer.ts`, `novel-seg.ts` |
+| SAM 2.1 video tracker prompted from the shot's redraws, cut to the colour edge | `src/pixel-track.ts` | `tests/reference/novel-wild.ts`, `tests/reference/sam/` |
+| ensemble: both priors voted per world point and colour class, objects kept by the segmenter's character share | `src/pixel-ensemble.ts` | `tests/reference/ensemble-layer.ts` |
+| framed step: mask pieces of the scenery's colour freed where the segmenter votes background (`FRAMED=1`) | `src/pixel-framed.ts` | the same |
+
+`node --import tsx tests/reference/market-pan-masks.ts run` (under `work/bin/heavy`) makes
+every candidate from the frames, the camera and the change map in a fresh folder, then compares
+it with the committed ones; it reproduces them byte for byte, the GPU stages included, in about
+15 minutes. `tests/reference/score-animated.ts <masks>` scores a candidate against the owner's
+woman and the agent key frame labels:
+
+| candidate | woman on the plate | over 5 px inside her | background she frames | scenery near, far | other figures | background all frame |
+|---|---|---|---|---|---|---|
+| run 053 (redraw ink) | 27.57% | 329,939 | 63.6% | 20,395, 5,731 | 91.44% | 57% |
+| segmenter `novel/seg/w/h0s50` | 1.02% | 3 | 43.5% | 29,894, 10,159 | 98.95% | 63.4% |
+| SAM `novel/wildcard/final-carve` | 0.93% | 327 | 33.6% | 6,682, 2,691 | 97.82% | 37.1% |
+| ensemble with the framed step `framed/v/v20` | 1.05% | 3 | 38.3% | 14,061, 3,819 | 99.51% | 45.4% |
+
+Not solved: background a figure frames (the gap between the woman's leg and her sword, wall
+between a staff and an arm) stays in the mask 38 to 45% of the time, since both priors bridge
+such gaps and colour alone confuses a pale wall with a grey armour fill.
+
+**Rendered at 60 fps** (`tests/reference/render-60.ts`, `src/pixel-render60.ts`): each layer
+moves along its own path, read between source frames with a cubic, and each drawing is held
+(output frame k shows source frame floor(2k / 5)), so two drawings never mix. At every source
+instant the render equals the rebuild of that frame. On street-busy, backdrop points no frame
+shows as backdrop take the source frame moved with the backdrop.
+
 ## Review regional motion
 
 ```sh

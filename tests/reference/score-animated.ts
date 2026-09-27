@@ -10,7 +10,8 @@ import { existsSync, readFileSync } from 'node:fs'
 // figures, each figure grown by 3 px for the agent labels' 1 to 2 px error; near is within 12 px of a figure, far the
 // rest. And the background she frames: pixels outside her label that her label encloses within its box (the gap
 // between her leg and her sword), which a layer holding them would drag along with her; the share called animated
-// should be 0. On the key frames the same for the background every figure together frames (the agent labels and her
+// should be 0, and deep counts those over 2 px from her label (her anti-aliased rim, which belongs to her, lies within
+// it; the gaps are 3 to 6 px wide, so the owner's 5 px tolerance would erase them). On the key frames the same for the background every figure together frames (the agent labels and her
 // label): snow between the girl's boots, gaps between overlapping figures. JSON=1 prints one JSON line of totals last.
 const [dir, firstText = '12', lastText = '97'] = process.argv.slice(2), first = Number(firstText), last = Number(lastText)
 const ref = 'work/reference/market-pan', W = 1920, H = 1080
@@ -22,7 +23,7 @@ const grow = (mask: Uint8Array, r: number) => {
   for (let x = 0; x < W; x++) { let run = -1e9; for (let y = 0; y < H; y++) { if (rows[y * W + x]) run = y; if (y - run <= r) out[y * W + x] = 1 } run = 1e9; for (let y = H - 1; y >= 0; y--) { if (rows[y * W + x]) run = y; if (run - y <= r) out[y * W + x] = 1 } }
   return out
 }
-let herTotal = 0, herMissedEdge = 0, herMissedGross = 0, herMissedFar = 0, frames = 0, absent = 0, holes = 0, holesAnimated = 0
+let herTotal = 0, herMissedEdge = 0, herMissedGross = 0, herMissedFar = 0, frames = 0, absent = 0, holes = 0, holesAnimated = 0, holesDeep = 0, holesDeepAnimated = 0
 /** The pixels outside `inside` that it encloses: 4-connected, not reaching the border of its box. */
 const enclosedBy = (inside: (p: number) => boolean) => {
   let x0 = W, x1 = 0, y0 = H, y1 = 0
@@ -69,15 +70,15 @@ for (let t = first; t <= last; t++) {
     for (let j = -1; j <= 1 && !boundary; j++) for (let i = -1; i <= 1; i++) { const xx = x + i, yy = y + j; if (xx >= 0 && yy >= 0 && xx < W && yy < H && truth[yy * W + xx] !== 2) { boundary = true; break } }
     if (boundary) edge++; else { gross++; if (!nearOut[p]) far++ }
   }
-  const framed = enclosedBy(p => truth[p] === 2)
-  let framedAnimated = 0
-  for (const p of framed) if (mask?.[p]) framedAnimated++
-  holes += framed.length; holesAnimated += framedAnimated
+  const framed = enclosedBy(p => truth[p] === 2), nearHer = grow(truth.map(v => Number(v === 2)), 2)
+  let framedAnimated = 0, deep = 0, deepAnimated = 0
+  for (const p of framed) { if (mask?.[p]) framedAnimated++; if (!nearHer[p]) { deep++; if (mask?.[p]) deepAnimated++ } }
+  holes += framed.length; holesAnimated += framedAnimated; holesDeep += deep; holesDeepAnimated += deepAnimated
   herTotal += n; herMissedEdge += edge; herMissedGross += gross; herMissedFar += far; frames++
   rows.push(`${String(t).padStart(3)}  woman ${String(n).padStart(6)}  on the plate: edge ${String(edge).padStart(5)}  gross ${String(gross).padStart(5)}  over 5 px in ${String(far).padStart(5)}${mask ? '' : '  (no candidate)'}`)
 }
 console.log(rows.join('\n'))
-console.log(`woman, frames ${frames}${absent ? ` (${absent} without a candidate)` : ''}: ${herTotal} px, left on the plate ${herMissedEdge + herMissedGross} (${(100 * (herMissedEdge + herMissedGross) / Math.max(1, herTotal)).toFixed(2)}%): edge ${herMissedEdge}, gross ${herMissedGross} (over 5 px inside her edge ${herMissedFar}); background she frames called animated ${holesAnimated} of ${holes} (${(100 * holesAnimated / Math.max(1, holes)).toFixed(1)}%)`)
+console.log(`woman, frames ${frames}${absent ? ` (${absent} without a candidate)` : ''}: ${herTotal} px, left on the plate ${herMissedEdge + herMissedGross} (${(100 * (herMissedEdge + herMissedGross) / Math.max(1, herTotal)).toFixed(2)}%): edge ${herMissedEdge}, gross ${herMissedGross} (over 5 px inside her edge ${herMissedFar}); background she frames called animated ${holesAnimated} of ${holes} (${(100 * holesAnimated / Math.max(1, holes)).toFixed(1)}%), over 2 px from her ${holesDeepAnimated} of ${holesDeep} (${(100 * holesDeepAnimated / Math.max(1, holesDeep)).toFixed(1)}%)`)
 let near = 0, far = 0, keyFrames = 0, figures = 0, figuresIn = 0, framedAll = 0, framedAllAnimated = 0
 for (let t = 12; t <= 96; t += 12) {
   if (t < first || t > last) continue
@@ -103,4 +104,4 @@ for (let t = 12; t <= 96; t += 12) {
   console.log(`key ${String(t).padStart(3)}  scenery called animated: near ${String(n).padStart(6)}  far ${String(f).padStart(6)}   other figures' inner pixels animated ${(100 * taken / Math.max(1, total)).toFixed(1)}%   framed by the figures ${betweenAnimated} of ${between.length}`)
 }
 console.log(`key frames ${keyFrames}: scenery called animated near ${near}, far ${far}; other figures' inner pixels animated ${(100 * figuresIn / Math.max(1, figures)).toFixed(2)}% of ${figures}; background the figures frame called animated ${framedAllAnimated} of ${framedAll} (${(100 * framedAllAnimated / Math.max(1, framedAll)).toFixed(1)}%)`)
-if (process.env.JSON) console.log(JSON.stringify({ frames, absent, woman: herTotal, womanOnPlate: herMissedEdge + herMissedGross, womanEdge: herMissedEdge, womanGross: herMissedGross, womanFar: herMissedFar, framed: holes, framedAnimated: holesAnimated, keyFrames, sceneryNear: near, sceneryFar: far, othersInner: figures, othersAnimated: figuresIn, framedAll, framedAllAnimated }))
+if (process.env.JSON) console.log(JSON.stringify({ frames, absent, woman: herTotal, womanOnPlate: herMissedEdge + herMissedGross, womanEdge: herMissedEdge, womanGross: herMissedGross, womanFar: herMissedFar, framed: holes, framedAnimated: holesAnimated, framedDeep: holesDeep, framedDeepAnimated: holesDeepAnimated, keyFrames, sceneryNear: near, sceneryFar: far, othersInner: figures, othersAnimated: figuresIn, framedAll, framedAllAnimated }))

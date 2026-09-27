@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { initOpenCV } from '@banou/opencv-wasm'
-import { Mark, dragMarks, firstOutput, gridAt, heldDrawing, outputCount, overPremultiplied, overStraight, pathAt, placeImage, sourceTime, type Position } from '../src/pixel-render60.ts'
+import { Mark, dragMarks, fillUnknown, firstOutput, gridAt, outputCount, overPremultiplied, overStraight, pathAt, placeImage, sourceTime, type Position } from '../src/pixel-render60.ts'
 
 test('24 to 60: every fifth output frame is an even source frame, and the frames hold 3, 2, 3, 2 outputs', () => {
   assert.equal(outputCount(117), 293)
@@ -26,14 +26,6 @@ test('a source frame first shows at the output instant at or right after it star
   }
 })
 
-test('a layer holds one drawing until the next one starts, never a mix', () => {
-  const drawings = [{ first: 0, last: 2 }, { first: 3, last: 5 }, { first: 8, last: 9 }]
-  assert.deepEqual([0, 2, 3, 5, 6, 7, 8, 9, 10].map(f => heldDrawing(drawings, f)), [0, 0, 1, 1, -1, -1, 2, 2, -1])
-  const k = firstOutput(3)
-  assert.equal(heldDrawing(drawings, sourceTime(k).frame), 1)
-  assert.equal(heldDrawing(drawings, sourceTime(k - 1).frame), 0)
-})
-
 const noisy: Position[] = Array.from({ length: 12 }, (_, i) => ({ dx: -21.3 * i + Math.sin(i * 7.1) * .4, dy: Math.cos(i * 3.3) * .6 }))
 
 test('pathAt returns every sample unchanged at its own frame', () => {
@@ -52,6 +44,8 @@ test('pathAt reproduces a steady pan and a steadily accelerating one between sam
     const p = pathAt(accelerating, t)
     assert.ok(Math.abs(p.dx - (.8 * t * t - 20 * t)) < 1e-9 && Math.abs(p.dy - .1 * t * t) < 1e-9, `t ${t}: ${p.dx}`)
   }
+  // The end segments are not: the one sided tangent at 0 is -19.2 where the slope is -20.
+  assert.ok(Math.abs(pathAt(accelerating, .5).dx - (.8 * .25 - 10)) > 1e-3)
 })
 
 test('pathAt keeps the velocity continuous through a sample and continues straight past the ends', () => {
@@ -165,7 +159,21 @@ test('dragMarks finds background a layer carries, copied or through a translucen
   assert.equal(at(30, 18), Mark.missed)
   // The same layer moving with its background drags nothing.
   assert.equal(dragMarks(source, then, then, alpha, w, h).counts.dragged, 0)
+  // A drawing whose texture runs against the background's (luma correlation -1) is the layer's own, never dragged.
+  const inverse = source.slice()
+  for (let y = 0; y < 16; y++) for (let x = 2; x <= 11; x++) inverse.fill(240 - texture(x), (y * w + x) * 3, (y * w + x) * 3 + 3)
+  const against = dragMarks(inverse, then, now, alpha, w, h).marks
+  for (let y = 3; y < 13; y++) for (const x of [5, 6, 7, 8]) assert.equal(against[y * w + x], Mark.layer, `inverse column ${x} row ${y}`)
   // A rim pixel of the drawing under the layer alpha is neither layer nor missed.
   alpha[5 * w + 30] = .3
   assert.equal(dragMarks(source, then, now, alpha, w, h).marks[5 * w + 30], Mark.none)
+})
+
+test('fillUnknown keeps what the background knows and takes the source where nothing covers it', () => {
+  const behind = Float32Array.from([10, 20, 30, 10, 20, 30, 10, 20, 30, 10, 20, 30, 0, 0, 0])
+  const fallback = Float32Array.from([200, 200, 200, 200, 200, 200, 200, 200, 200, 90, 90, 90, 7, 8, 9])
+  const known = Float32Array.from([1, 1 - 1e-7, .25, -.1, 0])
+  assert.equal(fillUnknown(behind, known, fallback), 3)
+  assert.deepEqual(Array.from(behind), [10, 20, 30, 10, 20, 30, 152.5, 155, 157.5, 90, 90, 90, 7, 8, 9])
+  assert.throws(() => fillUnknown(new Float32Array(6), new Float32Array(1), new Float32Array(6)), RangeError)
 })

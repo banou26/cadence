@@ -27,14 +27,6 @@ export const outputCount = (frames: number, cadence: Cadence = standard) => Math
 /** The first output frame showing source frame `frame`: the output instant at or right after that frame starts. */
 export const firstOutput = (frame: number, cadence: Cadence = standard) => Math.ceil(frame * cadence.output / cadence.source)
 
-/**
- * The drawing a layer shows on source frame `frame`: the index of the one whose `first`..`last` holds it, -1 when none.
- * A layer shows one drawing at a time and keeps it until the source frame of the next one starts, so two drawings are
- * never mixed.
- */
-export const heldDrawing = (drawings: readonly { first: number; last: number }[], frame: number) =>
-  drawings.findIndex(d => d.first <= frame && frame <= d.last)
-
 const tangent = (path: readonly Position[], i: number): Position => {
   const n = path.length
   if (n < 2) return { dx: 0, dy: 0 }
@@ -46,9 +38,10 @@ const tangent = (path: readonly Position[], i: number): Position => {
 /**
  * A path sampled once per source frame, read at source time `t`: a cubic through every sample with Catmull-Rom
  * tangents (central differences, one sided at the two ends). At a whole `t` it returns that frame's sample unchanged,
- * so a render there matches the source frame's own place; between samples the velocity is continuous, and a pan
- * moving steadily or accelerating steadily is reproduced exactly. Before the first sample and after the last the path
- * continues in a straight line at its end tangent.
+ * so a render there matches the source frame's own place; between samples the velocity is continuous. A steady pan is
+ * reproduced exactly everywhere, a steadily accelerating one only between interior samples: the one sided tangent at
+ * each end is off by half the acceleration. Before the first sample and after the last the path continues in a
+ * straight line at its end tangent.
  */
 export const pathAt = (path: readonly Position[], t: number): Position => {
   const n = path.length
@@ -90,6 +83,26 @@ export const placeImage = (data: Float32Array, imageWidth: number, imageHeight: 
   using transform = matFromArray(2, 3, CV_64FC1, [1, 0, -x0, 0, 1, -y0])
   warpAffine(source, warped, transform, { width, height }, INTER_CUBIC | WARP_INVERSE_MAP, border === 'replicate' ? BORDER_REPLICATE : BORDER_CONSTANT, [0, 0, 0, 0])
   return warped.data32F.slice()
+}
+
+/**
+ * The background where the extraction knows it and the source frame where it does not, in place: each BGR pixel of
+ * `behind` mixed toward `fallback` by how little of it the background layer covers, `known` 0..1 (the layer's alpha
+ * placed on the grid, clamped). A point no source frame showed as background has nothing to render from, so the caller
+ * passes the source frame moved with the background, and at the source frame's own instant a pixel nothing covers is
+ * that frame's pixel exactly. Within 1e-6 of 1 counts as known, since the cubic's weights sum to 1 only to rounding.
+ * Returns how many pixels took any of `fallback`.
+ */
+export const fillUnknown = (behind: Float32Array, known: Float32Array, fallback: Float32Array) => {
+  if (behind.length !== known.length * 3 || fallback.length !== behind.length) throw new RangeError('Background, coverage and fallback must share the grid')
+  let filled = 0
+  for (let p = 0; p < known.length; p++) {
+    const k = Math.max(0, known[p])
+    if (k >= 1 - 1e-6) continue
+    filled++
+    for (let c = 0; c < 3; c++) behind[p * 3 + c] = k * behind[p * 3 + c] + (1 - k) * fallback[p * 3 + c]
+  }
+  return filled
 }
 
 /**

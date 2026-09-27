@@ -5,19 +5,26 @@
 //   market-pan: run 090's exports (the scene driver's format, one animated layer over the plate, both on the camera);
 //     frames 0 to 4 have no drawing and show the plate alone, as tests/pixel-recompose.ts rebuilds them.
 //   street-busy: run 016 (backdrop.png and backdrop.json sliding with their drift, layer/f<t>.png held on screen).
+//     Backdrop points no frame showed as backdrop (atlas alpha under 1) have nothing to render from: they take the source
+//     frame showing, moved with the backdrop (fillUnknown), so at a source frame's own instant a pixel nothing covers is
+//     that frame's pixel. FILL=0 leaves them as street-extract.ts's rebuild has them (black where the atlas is empty).
+// MARKET_RUN and STREET_RUN name other runs of the same formats.
 // Stages, outputs under work/reference/render/:
 //   prepare-market  copies run 090's exports into market-pan/recompose/, where tests/pixel-recompose.ts can rebuild
 //                   them with VIEW=<every frame> without writing into the run folder.
 //   check-market    the renderer at every source frame against pixel-recompose's rebuild of the copy: its per frame
 //                   tallies (pixel-recompose-market-pan.json, error sums included) and its VIEW pictures' middle panel
 //                   (the rebuild floored to 8 bits). Control: the same comparison at 0.4 frame later must differ.
-//   check-street    the renderer at every source frame against street-extract.ts's rebuild, written out again below
-//                   (streetReference) since that script keeps its rebuild to itself; the reference's own tallies must
-//                   reproduce the run's rebuild.txt. Same control.
+//   check-street    the renderer with FILL=0 at every source frame against street-extract.ts's rebuild, written out
+//                   again below (streetReference) since that script keeps its rebuild to itself; the reference's own
+//                   tallies must reproduce the run's rebuild.txt. Same control. Then the fill: at every source frame the
+//                   filled render must equal the unfilled one wherever the atlas knows the backdrop, and the source
+//                   wherever the layer is empty and the atlas knows nothing, with the error there before and after.
 //   check-marks     how well dragMarks finds dragged background where the answer is known: on street-busy's held
 //                   pairs (t - 1, t) of street-common.ts, the drawing of t - 1 held over the backdrop moved to t is
 //                   compared with the real frame t (street-extract.ts's interp test: redrawn pixels and 4 px round
-//                   them, and the outer 2 px, left out), and a layer pixel over 12 codes off is background carried or
+//                   them, and the outer 2 px, left out; the redraws against frame t - 1 moved by the backdrop's step, as
+//                   that test now takes them), and a layer pixel over 12 codes off is background carried or
 //                   a wrong rim. Marks at the full step against it, tune and held out pairs apart, next to two simpler
 //                   rules: the frame within 6 codes of the backdrop, and any layer pixel whose backdrop changed.
 //   render <shot>   every 60 fps frame into <shot>-60.mkv (lossless RGB H.264) and <shot>-60.mp4 (4:2:0 preview, CRF
@@ -35,19 +42,19 @@ import { pixelFrame } from '../../src/pixel-frame.ts'
 import { renderPlate, type LayerPlate, type PlateDrift } from '../../src/pixel-plate.ts'
 import { redrawnPixels } from '../../src/pixel-street.ts'
 import { HELD_OUT, HELD_PAIRS, TUNE } from './street-common.ts'
-import { Mark, dragMarks, gridAt, outputCount, overPremultiplied, overStraight, pathAt, placeImage, sourceTime, type Position } from '../../src/pixel-render60.ts'
+import { Mark, dragMarks, fillUnknown, gridAt, outputCount, overPremultiplied, overStraight, pathAt, placeImage, sourceTime, type Position } from '../../src/pixel-render60.ts'
 
 await initOpenCV()
 const [stage, shotName = 'market-pan'] = process.argv.slice(2)
-const out = 'work/reference/render', marketRun = 'test/out/runs/090-2026-09-27-1644-market-pan-woman-extract-ensemble'
-const streetRun = 'work/reference/street-busy/runs/016-20260927-0814-final-p3', copy = `${out}/market-pan/recompose`
+const out = 'work/reference/render', marketRun = process.env.MARKET_RUN ?? 'test/out/runs/090-2026-09-27-1644-market-pan-woman-extract-ensemble'
+const streetRun = process.env.STREET_RUN ?? 'work/reference/street-busy/runs/016-20260927-0814-final-p3', copy = `${out}/market-pan/recompose`
 const pictures = '/home/banou/.claude/jobs/db5d2481/tmp/render'
 mkdirSync(`${out}/stills`, { recursive: true })
 mkdirSync(pictures, { recursive: true })
 
 type Image = { width: number; height: number; rgba: Float32Array }
 /** What a shot renders at one source time: the frame, the animated layer's coverage and the background under it. */
-type Rendered = { out: Float32Array; alpha: Float32Array; behind: Float32Array }
+type Rendered = { out: Float32Array; alpha: Float32Array; behind: Float32Array; filled?: number }
 type Shot = {
   name: string; frames: number; width: number; height: number
   source: (n: number) => Promise<Float32Array>
@@ -142,28 +149,42 @@ const readBgr16 = (t: number, n: number) => {
   for (let i = 0; i < bgr.length; i++) bgr[i] = u16[i] / 257
   return bgr
 }
-const loadStreet = (dir: string): Shot => {
+const loadStreet = (dir: string, fill = process.env.FILL !== '0'): Shot & { known: (t: number) => Float32Array } => {
   const info: Backdrop = JSON.parse(readFileSync(`${dir}/backdrop.json`, 'utf8')), image = readLayer(`${dir}/backdrop.png`), W = 1920, H = 1080, frames = info.path.length
-  let cached: { frame: number; layer: ReturnType<typeof readLayer> } | undefined
+  const knownPlane = Float32Array.from({ length: image.alpha.length * 3 }, (_, k) => image.alpha[k / 3 | 0])
+  let cached: { frame: number; layer: ReturnType<typeof readLayer> } | undefined, cachedSource: { frame: number; bgr: Float32Array } | undefined
   const layerOf = (frame: number) => {
     if (cached?.frame !== frame) cached = { frame, layer: readLayer(`${dir}/layer/f${frame}.png`) }
     return cached.layer
   }
-  const backdropAt = (position: Position, t: number) => {
+  const sourceOf = (frame: number) => {
+    if (cachedSource?.frame !== frame) cachedSource = { frame, bgr: readBgr16(frame, W * H) }
+    return cachedSource.bgr
+  }
+  /** The atlas alpha placed where the backdrop is at time t, one value a pixel. */
+  const known = (t: number) => {
+    const position = pathAt(info.path, t), plane = placeImage(knownPlane, image.width, image.height, 3, info.atlas.x + position.dx, info.atlas.y + position.dy, W, H, 'replicate')
+    return Float32Array.from({ length: W * H }, (_, p) => plane[p * 3])
+  }
+  /** The backdrop at time t; with the fill, what the atlas misses is source frame n moved with the backdrop from n to t. */
+  const backdropAt = (t: number, n: number) => {
+    const position = pathAt(info.path, t)
     const b = placeImage(image.color, image.width, image.height, 3, info.atlas.x + position.dx, info.atlas.y + position.dy, W, H, 'replicate'), d = streetDrift(info.drift, gridAt(info.drift.frames, t), W, H)
     for (let k = 0; k < b.length; k++) b[k] += d[k]
-    return b
+    if (!fill) return { behind: b, filled: 0 }
+    const moved = placeImage(sourceOf(n), W, H, 3, position.dx - info.path[n].dx, position.dy - info.path[n].dy, W, H, 'replicate')
+    return { behind: b, filled: fillUnknown(b, known(t), moved) }
   }
   return {
-    name: 'street-busy', frames, width: W, height: H,
+    name: 'street-busy', frames, width: W, height: H, known,
     source: async n => readBgr16(n, W * H),
     render: t => {
-      const frame = Math.max(0, Math.min(frames - 1, Math.floor(t))), behind = backdropAt(pathAt(info.path, t), t), layer = layerOf(frame), data = behind.slice()
+      const frame = Math.max(0, Math.min(frames - 1, Math.floor(t))), { behind, filled } = backdropAt(t, frame), layer = layerOf(frame), data = behind.slice()
       overStraight(data, layer.color, layer.alpha)
-      return { out: data, alpha: layer.alpha, behind }
+      return { out: data, alpha: layer.alpha, behind, filled }
     },
     // The drawings hold still on screen, so the layer never moves and sees the backdrop where it is at t.
-    behindFromLayer: t => backdropAt(pathAt(info.path, t), t),
+    behindFromLayer: (t, n) => backdropAt(t, n).behind,
     layerMove: () => ({ dx: 0, dy: 0 }),
   }
 }
@@ -267,7 +288,8 @@ if (stage === 'check-market') {
 }
 
 if (stage === 'check-street') {
-  const shot = loadStreet(streetRun), reference = streetReference(streetRun), W = 1920, H = 1080, N = W * H
+  const shot = loadStreet(streetRun, false), filledShot = loadStreet(streetRun, true), reference = streetReference(streetRun), W = 1920, H = 1080, N = W * H
+  const fillSummary = { frames: 0, changedWhereKnown: 0, emptyPixels: 0, emptyNotSource: 0, emptyOver24Before: 0, emptyOver24After: 0, partialPixels: 0 }
   type Tally = { pixels: number; within3: number; within6: number; within12: number }
   const tally = (): Tally => ({ pixels: 0, within3: 0, within6: 0, within12: 0 })
   const add = (into: Tally, e: number) => { into.pixels++; if (e <= 3) into.within3++; if (e <= 6) into.within6++; if (e <= 12) into.within12++ }
@@ -303,18 +325,32 @@ if (stage === 'check-street') {
       summary.control.frames++; summary.control.maxDifference = Math.max(summary.control.maxDifference, later.max); summary.control.differing += later.differing
       control = `; control at ${t}.4: ${later.differing} values differ (max ${later.max.toFixed(2)})`
     }
-    lines.push(`f${t}${t % 2 ? '' : ' (a 60 fps instant)'}: ${d.differing} values differ (max ${d.max})${control}`)
+    // The fill at the same instant: only where the atlas misses the backdrop, and there the source where the layer is empty.
+    const filled = filledShot.render(t).out, knownAt = filledShot.known(t)
+    let changedWhereKnown = 0, empty = 0, notSource = 0, before24 = 0, after24 = 0, partial = 0
+    for (let p = 0; p < N; p++) {
+      const k = Math.max(0, knownAt[p])
+      if (k >= 1 - 1e-6) { for (let c = 0; c < 3; c++) changedWhereKnown += Number(filled[p * 3 + c] !== mine[p * 3 + c]); continue }
+      if (ref.alpha[p] > 0) continue
+      if (k > 1e-6) { partial++; continue }
+      let before = 0, after = 0
+      for (let c = 0; c < 3; c++) { before = Math.max(before, Math.abs(mine[p * 3 + c] - frame[p * 3 + c])); after = Math.max(after, Math.abs(filled[p * 3 + c] - frame[p * 3 + c])) }
+      empty++; notSource += Number(after !== 0); before24 += Number(before > 24); after24 += Number(after > 24)
+    }
+    fillSummary.frames++; fillSummary.changedWhereKnown += changedWhereKnown; fillSummary.emptyPixels += empty; fillSummary.emptyNotSource += notSource
+    fillSummary.emptyOver24Before += before24; fillSummary.emptyOver24After += after24; fillSummary.partialPixels += partial
+    lines.push(`f${t}${t % 2 ? '' : ' (a 60 fps instant)'}: ${d.differing} values differ (max ${d.max})${control}; fill: ${changedWhereKnown} values changed where known, ${empty} empty px (${notSource} not the source; over 24 codes ${before24} before, ${after24} after), ${partial} partly known`)
     if (t % 20 === 0) console.log(lines.at(-1))
   }
   const totalLines = Object.entries(totals).map(([k, v]) => show(k, v))
-  const report = { note: 'The renderer at every source frame against street-extract.ts\'s rebuild (written out again here), and that reference\'s tallies against the run\'s rebuild.txt.', ...summary, totalsMatchingRebuildTxt: totalLines.filter(l => saved.includes(l)).length, totals: totalLines }
+  const report = { note: 'The renderer with FILL=0 at every source frame against street-extract.ts\'s rebuild (written out again here), and that reference\'s tallies against the run\'s rebuild.txt. fill: the filled render at the same frames, against the unfilled one where the atlas knows the backdrop (within 1e-6 of alpha 1) and against the source where the layer is empty and the atlas knows nothing (alpha within 1e-6 of 0).', run: streetRun, ...summary, totalsMatchingRebuildTxt: totalLines.filter(l => saved.includes(l)).length, totals: totalLines, fill: fillSummary }
   writeFileSync(`${out}/street-busy/check.json`, JSON.stringify(report, null, 1))
   writeFileSync(`${out}/street-busy/check.txt`, lines.join('\n') + '\n')
   console.log(JSON.stringify(report, null, 1))
 }
 
 if (stage === 'check-marks') {
-  const shot = loadStreet(streetRun), W = shot.width, H = shot.height, N = W * H
+  const shot = loadStreet(streetRun, false), W = shot.width, H = shot.height, N = W * H, path = (JSON.parse(readFileSync(`${streetRun}/backdrop.json`, 'utf8')) as Backdrop).path
   type Score = { truth: number; marked: number; hit: number }
   const rules = ['texture', 'explained', 'moved'] as const, blank = () => Object.fromEntries(rules.map(r => [r, { truth: 0, marked: 0, hit: 0 }])) as Record<(typeof rules)[number], Score>
   const split = { tune: blank(), 'held out': blank() }, lines: string[] = [], interp = readFileSync(`${streetRun}/interp.txt`, 'utf8').split('\n')
@@ -325,7 +361,9 @@ if (stage === 'check-marks') {
     // The held layer's straight color back from its composite over the backdrop at t - 1.
     for (let p = 0; p < N; p++) if (alpha[p] > 0) for (let c = 0; c < 3; c++) color[p * 3 + c] = (held.out[p * 3 + c] - (1 - alpha[p]) * held.behind[p * 3 + c]) / alpha[p]
     overStraight(predicted, color, alpha)
-    const { mask } = redrawnPixels(previous, frame, now, W, H)
+    // Redraws against frame t - 1 moved by the backdrop's step, as street-extract.ts's interp test takes them (the frames
+    // alone decide, the same for every run); the run's own plate there hid the background it drags.
+    const { mask } = redrawnPixels(previous, frame, placeImage(previous, W, H, 3, path[t].dx - path[t - 1].dx, path[t].dy - path[t - 1].dy, W, H, 'replicate'), W, H)
     using m = matFromArray(H, W, CV_8UC1, mask), grown = new Mat(), kernel = getStructuringElement(MORPH_ELLIPSE, { width: 9, height: 9 })
     dilate(m, grown, kernel)
     const skip = grown.data.slice(), { marks } = dragMarks(previous, held.behind, now, alpha, W, H)
@@ -348,7 +386,7 @@ if (stage === 'check-marks') {
   }
   const describe = (s: Score) => `marked ${s.marked}, of which over 12 off ${s.hit} (precision ${(100 * s.hit / Math.max(1, s.marked)).toFixed(1)}%), finding ${(100 * s.hit / Math.max(1, s.truth)).toFixed(1)}% of ${s.truth}`
   const report = Object.entries(split).map(([name, scores]) => `${name} pairs:\n` + rules.map(r => `  ${r}: ${describe(scores[r])}`).join('\n')).join('\n')
-  writeFileSync(`${out}/street-busy/check-marks.txt`, `dragMarks at the full step on street-busy's held pairs (tune ${TUNE.join(' ')}; held out ${HELD_OUT.join(' ')}). Truth: layer pixels (alpha >= .5) where the drawing of t - 1 held over the backdrop at t is over 12 codes off frame t. Rules: texture (dragMarks), explained (frame within 6 codes of the backdrop and the backdrop changed over 12), moved (the backdrop changed over 12).\n${report}\n\n${lines.join('\n')}\n`)
+  writeFileSync(`${out}/street-busy/check-marks.txt`, `dragMarks at the full step on street-busy's held pairs (tune ${TUNE.join(' ')}; held out ${HELD_OUT.join(' ')}). Truth: layer pixels (alpha >= .5) where the drawing of t - 1 held over the backdrop at t is over 12 codes off frame t, redraws (against frame t - 1 moved by the backdrop's step) and 4 px round them left out. Rules: texture (dragMarks), explained (frame within 6 codes of the backdrop and the backdrop changed over 12), moved (the backdrop changed over 12).\n${report}\n\n${lines.join('\n')}\n`)
   console.log(report)
 }
 
@@ -376,7 +414,7 @@ if (stage === 'render') {
   const stills = new Set((process.env.STILLS ?? '12.4,24.4,36.4,48.4,60.4,72.4,84.4,96.4').split(',').filter(Boolean).map(Number))
   const to8 = (data: Float32Array) => Uint8Array.from(data, v => Math.round(Math.max(0, Math.min(255, v))))
   let held: { n: number; source: Float32Array; source8: Uint8Array; alpha: Float32Array; behind: Float32Array } | undefined
-  const perOutput: { k: number; time: number; frame: number; exact: boolean; move: Position; layer: number; dragged: number; missed: number }[] = []
+  const perOutput: { k: number; time: number; frame: number; exact: boolean; move: Position; filled: number; layer: number; dragged: number; missed: number }[] = []
   const started = performance.now()
   for (let k = 0; k < count; k++) {
     const s = sourceTime(k), n = Math.min(frames - 1, s.frame), rendered = shot.render(s.time), frame8 = to8(rendered.out)
@@ -390,7 +428,7 @@ if (stage === 'render') {
     await side.write(both)
     // What the layer's move does to the background, on the source frame's grid.
     const move = shot.layerMove(s.time, n), now = s.exact ? held.behind : shot.behindFromLayer(s.time, n), { marks, counts } = dragMarks(held.source, held.behind, now, held.alpha, width, height)
-    perOutput.push({ k, time: s.time, frame: n, exact: s.exact, move, ...counts })
+    perOutput.push({ k, time: s.time, frame: n, exact: s.exact, move, filled: rendered.filled ?? 0, ...counts })
     const key = Math.round(s.time * 10) / 10
     if (stills.has(key)) {
       const name = `${out}/stills/${shot.name}-t${key.toFixed(1)}`, marked = new Uint8Array(size * 3), sx = Math.round(move.dx), sy = Math.round(move.dy)
@@ -411,11 +449,13 @@ if (stage === 'render') {
   }
   await video.end()
   await side.end()
-  const between = perOutput.filter(o => !o.exact), sum = (list: typeof perOutput, key: 'dragged' | 'missed' | 'layer') => list.reduce((a, o) => a + o[key], 0)
+  const between = perOutput.filter(o => !o.exact), sum = (list: typeof perOutput, key: 'dragged' | 'missed' | 'layer' | 'filled') => list.reduce((a, o) => a + o[key], 0)
   const window = (from: number, to: number) => between.filter(o => o.frame >= from && o.frame <= to)
   writeFileSync(`${out}/${shot.name}-60.json`, JSON.stringify({
     shot: shot.name, source: shot.name === 'street-busy' ? streetRun : marketRun, outputFrames: count, sourceFrames: frames, cadence: '24 to 60, source frame floor(k * 2 / 5) held, paths read with a Catmull-Rom cubic',
-    marks: 'dragMarks on the source frame grid: layer pixels (alpha >= .5), dragged (the background explains the frame there within 6 codes and changed under the layer by over 12 codes by the instant), missed (outside the layer, the background off by over 12 codes)',
+    marks: 'dragMarks on the source frame grid: layer pixels (alpha >= .5), dragged (the frame follows the background\'s texture there, luma correlation over 7 x 7 at least 0.6, and the background under the layer changed by over 12 codes by the instant), missed (outside the layer, the background off by over 12 codes)',
+    ...(shot.name === 'market-pan' ? { dragNote: 'market-pan\'s animated layer moves with the plate, so the background under it never changes between frames and dragged is 0 whatever the masks hold. Background inside the layer shows in score-animated.ts, not here.' } : {}),
+    filled: sum(perOutput, 'filled'), filledNote: 'pixels per output frame whose backdrop the atlas does not know, taken from the source frame moved with the backdrop (FILL=0 turns it off)',
     betweenInstants: between.length, dragged: sum(between, 'dragged'), layer: sum(between, 'layer'), missed: sum(between, 'missed'),
     draggedMeanPerBetweenInstant: sum(between, 'dragged') / Math.max(1, between.length),
     perOutput,

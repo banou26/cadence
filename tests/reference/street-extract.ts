@@ -15,7 +15,7 @@
 //   layer by the whole frame (everything animated) or by nothing. VIEW=<t,...> writes pictures (red: over 12 codes inside
 //   the layer, blue: over 12 outside, dimmed frame, black: left out). Every pair of HELD_PAIRS is scored (ONLY=<t,...>
 //   picks others) except the frame's outer 2 px (the plate never samples them) and the pixels a redraw touched
-//   (redrawnPixels against the plate) and 4 px round them, since
+//   (redrawnPixels against frame t - 1 moved by the backdrop's step; EXCL=plate against the run's plate) and 4 px round them, since
 //   effects and some drawings change on ones; WHOLE=1 skips a pair with HOLD_PIXELS or more redrawn pixels instead.
 import { mkdirSync, readFileSync, writeFileSync, readdirSync, existsSync } from 'node:fs'
 import { BORDER_REPLICATE, CV_32FC3, CV_8UC1, DIST_L2, IMREAD_UNCHANGED, INTER_CUBIC, MORPH_ELLIPSE, Mat, WARP_INVERSE_MAP, decodeImage, dilate, distanceTransform, getStructuringElement, initOpenCV, matFromArray, warpAffine } from '@banou/opencv-wasm'
@@ -152,8 +152,11 @@ if (stage === 'interp') {
   const pairs = process.env.ONLY ? frameList() : HELD_PAIRS
   for (const t of pairs) {
     const previous = readBgr(t - 1), frame = readBgr(t), b = backdropAt(plate, info, t)
-    // Redraws: screen change over 8 codes that the backdrop at t does not explain either, kept where all 3x3 agree.
-    const { mask: redraw, count: redrawn } = redrawnPixels(previous, frame, b, W, H)
+    // Redraws: screen change over 8 codes that the backdrop at t does not explain either, kept where all 3x3 agree. The
+    // backdrop there is frame t - 1 moved by the backdrop's step (the frames alone decide what is left out, the same for
+    // every candidate); EXCL=plate takes it from the run's own plate instead (the first version of the test).
+    const behind = process.env.EXCL === 'plate' ? b : shifted(previous, W, H, -(info.path[t].dx - info.path[t - 1].dx), -(info.path[t].dy - info.path[t - 1].dy))
+    const { mask: redraw, count: redrawn } = redrawnPixels(previous, frame, behind, W, H)
     if (redrawn >= limit && process.env.WHOLE === '1') { lines.push(`${t - 1}->${t} redrawn ${redrawn}: skipped`); continue }
     // What a redraw (or an effect animated on ones) touched is no hold: those pixels and EXCLUDE_GROW (4) px round them
     // are left out of the score and counted.
@@ -198,7 +201,7 @@ if (stage === 'interp') {
   }
   const over = (v: Tally) => v.pixels - v.within12
   const report = `${held} held pairs (redrawn under ${limit} px)${control ? `, control ${control}` : ''}\n${show('inside the held layer', totals.inside)}\n${show('outside it', totals.outside)}\nover 12 codes: inside (background dragged or a wrong rim) ${dragged}, outside (drawing left on the plate or plate error) ${missed}\nof those: inside on the layer's rim (alpha under 1) ${rimInside}, outside touching the layer ${nextToLayer}\ntune pairs ${TUNE.join(' ')}: over 12 inside ${over(split.tune.inside)} outside ${over(split.tune.outside)}; held out pairs ${HELD_OUT.join(' ')}: over 12 inside ${over(split['held out'].inside)} outside ${over(split['held out'].outside)}`
-  writeFileSync(`${dir}/interp${control ? `-${control}` : ''}${process.env.HOLD === 'world' ? '-world' : ''}.txt`, report + '\n\n' + lines.join('\n') + '\n')
+  writeFileSync(`${dir}/interp${control ? `-${control}` : ''}${process.env.HOLD === 'world' ? '-world' : ''}${process.env.EXCL === 'plate' ? '-exclplate' : ''}.txt`, report + '\n\n' + lines.join('\n') + '\n')
   console.log(report)
   console.log(lines.join('\n'))
 }

@@ -3,8 +3,8 @@
 // e.g. test/out/runs/036-...-street-busy-scene-threads-planes), so the two are compared on the same pixels: for each
 // held pair (t - 1, t) of HELD_PAIRS, frame t is predicted from the exports alone with the cels shown at t - 1 held and
 // every plane (the backdrop and the plate) moved to t, and compared with the real frame t. The pixels left out (what a
-// redraw touched, and 4 px round them, and the frame's outer 2 px) are taken from the street run's backdrop, so both are
-// scored on the same set.
+// redraw touched, and 4 px round them, and the frame's outer 2 px) are chosen from the frames (frame t - 1 moved by the
+// street run's backdrop path), so both are scored on the same set.
 // "Inside" is what the prediction does not take from the sliding backdrop (a cel, or the still plate where the backdrop
 // does not cover); errors there are background dragged along, errors outside are drawings left behind.
 import { readFileSync } from 'node:fs'
@@ -64,7 +64,11 @@ type Tally = { pixels: number; over12: number }
 const totals = { inside: { pixels: 0, over12: 0 }, outside: { pixels: 0, over12: 0 } }, split = { tune: { inside: 0, outside: 0 }, 'held out': { inside: 0, outside: 0 } }
 const lines: string[] = []
 for (const t of HELD_PAIRS) {
-  const previous = readBgr(t - 1), frame = readBgr(t), { mask: redraw } = redrawnPixels(previous, frame, myBackdrop(t), W, H)
+  // What a redraw touched, from the frames alone (frame t - 1 moved by the backdrop's step), as street-extract.ts interp;
+  // EXCL=plate takes the street run's plate instead.
+  const previous = readBgr(t - 1), frame = readBgr(t)
+  const behind = process.env.EXCL === 'plate' ? myBackdrop(t) : (() => { using m = matFromArray(H, W, CV_32FC3, previous), r = new Mat(), tr = matFromArray(2, 3, 6, [1, 0, -(info.path[t].dx - info.path[t - 1].dx), 0, 1, -(info.path[t].dy - info.path[t - 1].dy)]); warpAffine(m, r, tr, { width: W, height: H }, INTER_CUBIC | WARP_INVERSE_MAP, BORDER_REPLICATE); return r.data32F.slice() })()
+  const { mask: redraw } = redrawnPixels(previous, frame, behind, W, H)
   using rm = matFromArray(H, W, CV_8UC1, redraw), grown = new Mat(), kernel = getStructuringElement(MORPH_ELLIPSE, { width: 9, height: 9 })
   dilate(rm, grown, kernel)
   const skip = grown.data.slice()

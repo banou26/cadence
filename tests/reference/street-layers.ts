@@ -22,7 +22,7 @@
 //   work/reference/street-busy/measure/path-refined.json in path.json's shape; PATH_FILE=<file> makes any stage use it.
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { BORDER_REPLICATE, CV_32FC3, CV_8UC1, INTER_CUBIC, MORPH_ELLIPSE, Mat, WARP_INVERSE_MAP, dilate, getStructuringElement, initOpenCV, matFromArray, warpAffine } from '@banou/opencv-wasm'
-import { residualMask, selectMedian } from '../../src/pixel-street.ts'
+import { growUnreliable, heldOverBackdrop, insertSorted, priorWithoutWalls, residualMask, selectMedian, sortedMedian, trustedPoint, unreliableEvidence } from '../../src/pixel-street.ts'
 import { FRAMES, H, N, W, frameList, readBgr, streetDir } from './street-common.ts'
 
 await initOpenCV()
@@ -68,17 +68,26 @@ const segPrior = (t: number) => {
   return Uint8Array.from(readFileSync(file), v => Number(v >= 128))
 }
 
+/** OBJECTS=<name>: the tracker's object prior (tests/reference/street-objects.ts prior), 1 where an object is at t. */
+const objectPrior = (t: number) => {
+  const dir = process.env.OBJECTS
+  if (!dir) return new Uint8Array(N)
+  return Uint8Array.from(readFileSync(`${streetDir}/objects/prior-${dir}/f${t}.u8`), v => Number(v >= 128))
+}
+const causal = process.env.CAUSAL === '1'
+
 if (stage === 'plate') {
   const out = `${streetDir}/plate/${name}`
   mkdirSync(out, { recursive: true })
-  // Round 0's prior: the segmenter, and (HELD=1) textured pixels that hold still on screen across a neighbouring pair
-  // while the backdrop's own step does not explain them (a drawing held in front), grown by HELD_GROW (8) px.
+  // Round 0's prior: the segmenter, the object prior (OBJECTS, grown OBJ_GROW (4) px), and (HELD=1) textured pixels that
+  // hold still on screen across a neighbouring pair while the backdrop's own step does not explain them (a drawing held
+  // in front), grown by HELD_GROW (8) px. CAUSAL=1 compares with the frame before only.
   const heldPrior = (t: number) => {
     const out = new Uint8Array(N)
     if (process.env.HELD !== '1') return out
     const lumaAt = (u: number) => { const f = readBgr(u), l = new Float32Array(N); for (let p = 0; p < N; p++) l[p] = .0722 * f[p * 3] + .7152 * f[p * 3 + 1] + .2126 * f[p * 3 + 2]; return l }
     const a = lumaAt(t)
-    for (const s of [t - 1, t + 1]) {
+    for (const s of causal ? [t - 1] : [t - 1, t + 1]) {
       if (s < 0 || s >= FRAMES) continue
       const b = lumaAt(s), step = path[s].dx - path[t].dx
       for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) {
@@ -90,14 +99,30 @@ if (stage === 'plate') {
     }
     return grow(out, Number(process.env.HELD_GROW ?? 8))
   }
-  let prior = Array.from({ length: FRAMES }, (_, t) => { const s = grow(segPrior(t), 6), h = heldPrior(t); return s.map((v, p) => v | h[p]) })
+  const objGrow = Number(process.env.OBJ_GROW ?? 4)
+  let prior = Array.from({ length: FRAMES }, (_, t) => { const s = grow(segPrior(t), 6), h = heldPrior(t), o = grow(objectPrior(t), objGrow); return s.map((v, p) => v | h[p] | o[p]) })
   const firstPrior = prior.slice()
-  let drift = new Float32Array(FRAMES * CY * CX * 3), plate = new Float32Array(AN * 3), clean = new Uint8Array(AN), spread = new Uint8Array(AN)
+  let drift = new Float32Array(FRAMES * CY * CX * 3), plate = new Float32Array(AN * 3), clean = new Uint8Array(AN), spread = new Uint8Array(AN), seenCount = new Uint8Array(AN)
   const rounds = Number(process.env.ROUNDS ?? 3)
+  // CAUSAL=1: the plate frame t sees is built from frames 0 to t only (a running median per point, samples in time order),
+  // kept per frame on its aligned grid (aligned[t](i, j) shows atlas (i - ix[t], j - iy[t])): colour times 64 as 16 bits,
+  // and the clean count, the seen count and the spread up to t.
+  const ix = path.map(p => Math.floor(ax + p.dx)), iy = path.map(p => Math.floor(ay + p.dy))
+  const perFrame = causal ? Array.from({ length: FRAMES }, () => ({ color: new Uint16Array(N * 3), clean: new Uint8Array(N), seen: new Uint8Array(N), spread: new Uint8Array(N).fill(255) })) : []
+  /** Frame t's plate on its own grid, drift not added, and whether it is known there (clean at least once). */
+  const plateInFrame = (t: number) => {
+    if (!causal) {
+      const knownAtlas = new Float32Array(AN * 3)
+      for (let k = 0; k < AN * 3; k++) knownAtlas[k] = clean[k / 3 | 0] > 0 ? 1 : 0
+      return { b: renderBackdrop(plate, t), seen: renderBackdrop(knownAtlas, t) }
+    }
+    const f = perFrame[t], color = Float32Array.from(f.color, v => v / 64), known = new Float32Array(N * 3), sx = -(ax + path[t].dx - ix[t]), sy = -(ay + path[t].dy - iy[t])
+    for (let p = 0; p < N; p++) known[p * 3] = known[p * 3 + 1] = known[p * 3 + 2] = f.clean[p] > 0 ? 1 : 0
+    return { b: shifted(color, W, H, sx, sy, W, H), seen: shifted(known, W, H, sx, sy, W, H) }
+  }
   for (let round = 0; round < rounds; round++) {
-    const began = performance.now()
-    // Each frame lined up on the atlas's pixel grid, lighting drift taken out: aligned[t](i, j) shows atlas (i - ix, j - iy).
-    const ix = path.map(p => Math.floor(ax + p.dx)), iy = path.map(p => Math.floor(ay + p.dy))
+    const began = performance.now(), last = round + 1 === rounds
+    // Each frame lined up on the atlas's pixel grid, lighting drift taken out.
     const aligned = Array.from({ length: FRAMES }, (_, t) => {
       if (t === FRAMES - 1) console.log(`round ${round}: aligning ${((performance.now() - began) / 1000).toFixed(0)} s`)
       const f = readBgr(t), d = driftField(drift, t), g = new Float32Array(N * 3)
@@ -105,7 +130,8 @@ if (stage === 'plate') {
       return shifted(g, W, H, ax + path[t].dx - ix[t], ay + path[t].dy - iy[t], W, H)
     })
     // Per atlas row: every frame's matching row copied side by side (locality), then per point a median by selection.
-    const rows = new Float32Array(FRAMES * AW * 3), flags = new Uint8Array(FRAMES * AW), values = new Float32Array(FRAMES), all = new Float32Array(FRAMES)
+    const rows = new Float32Array(FRAMES * AW * 3), flags = new Uint8Array(FRAMES * AW), values = new Float32Array(FRAMES)
+    const sortedClean = [0, 1, 2].map(() => new Float32Array(FRAMES)), sortedAll = [0, 1, 2].map(() => new Float32Array(FRAMES)), cleanFrames = new Int32Array(FRAMES)
     for (let v = 0; v < AH; v++) {
       flags.fill(0)
       for (let t = 0; t < FRAMES; t++) {
@@ -122,7 +148,7 @@ if (stage === 'plate') {
         const q = v * AW + u
         let n = 0, m = 0
         for (let t = 0; t < FRAMES; t++) { const f = flags[t * AW + u]; if (f === 1) n++; if (f) m++ }
-        clean[q] = Math.min(255, n)
+        clean[q] = Math.min(255, n); seenCount[q] = Math.min(255, m)
         for (let c = 0; c < 3; c++) {
           let k = 0
           for (let t = 0; t < FRAMES; t++) { const f = flags[t * AW + u]; if (f === 1 || (n === 0 && f)) values[k++] = rows[(t * AW + u) * 3 + c] }
@@ -136,16 +162,33 @@ if (stage === 'plate') {
           values[k++] = Math.max(Math.abs(rows[o] - plate[q * 3]), Math.abs(rows[o + 1] - plate[q * 3 + 1]), Math.abs(rows[o + 2] - plate[q * 3 + 2]))
         }
         spread[q] = k ? Math.min(255, Math.round(4 * selectMedian(values, k))) : 255
+        if (!causal) continue
+        // The same up to each frame that sees the point: a running median of the clean samples (of every sample while none
+        // was clean), written where frame t shows the point.
+        let nc = 0, na = 0
+        for (let t = 0; t < FRAMES; t++) {
+          const f = flags[t * AW + u]
+          if (!f) continue
+          const o = (t * AW + u) * 3
+          for (let c = 0; c < 3; c++) insertSorted(sortedAll[c], na, rows[o + c])
+          na++
+          if (f === 1) { for (let c = 0; c < 3; c++) insertSorted(sortedClean[c], nc, rows[o + c]); cleanFrames[nc++] = t }
+          const y = v + iy[t], p = y * W + u + ix[t], at = perFrame[t], median = [0, 0, 0]
+          for (let c = 0; c < 3; c++) { median[c] = nc ? sortedMedian(sortedClean[c], nc) : sortedMedian(sortedAll[c], na); at.color[p * 3 + c] = Math.max(0, Math.min(65535, Math.round(median[c] * 64))) }
+          at.clean[p] = Math.min(255, nc); at.seen[p] = Math.min(255, na)
+          if (last && nc) {
+            for (let i = 0; i < nc; i++) { const r = (cleanFrames[i] * AW + u) * 3; values[i] = Math.max(Math.abs(rows[r] - median[0]), Math.abs(rows[r + 1] - median[1]), Math.abs(rows[r + 2] - median[2])) }
+            at.spread[p] = Math.min(255, Math.round(4 * selectMedian(values, nc)))
+          }
+        }
       }
     }
     console.log(`round ${round}: medians done ${((performance.now() - began) / 1000).toFixed(0)} s`)
-    // Drift and the next prior from this round's plate.
+    // Drift and the next prior from this round's plate (CAUSAL=1: each frame against its own plate up to it).
     aligned.length = 0
     const nextPrior: Uint8Array[] = [], nextDrift = new Float32Array(FRAMES * CY * CX * 3)
-    const knownAtlas = new Float32Array(AN * 3)
-    for (let k = 0; k < AN * 3; k++) knownAtlas[k] = clean[k / 3 | 0] > 0 ? 1 : 0
     for (let t = 0; t < FRAMES; t++) {
-      const b = renderBackdrop(plate, t), f = readBgr(t), seen = renderBackdrop(knownAtlas, t), d = driftField(drift, t)
+      const { b, seen } = plateInFrame(t), f = readBgr(t), d = driftField(drift, t)
       const cells: number[][][] = Array.from({ length: CX * CY }, () => [[], [], []])
       const off = new Uint8Array(N), seg = segPrior(t)
       for (let p = 0; p < N; p++) {
@@ -173,9 +216,18 @@ if (stage === 'plate') {
   }
   writeFileSync(`${out}/plate.f32`, new Uint8Array(plate.buffer))
   writeFileSync(`${out}/clean.u8`, clean)
+  writeFileSync(`${out}/seen.u8`, seenCount)
   writeFileSync(`${out}/spread.u8`, spread)
   writeFileSync(`${out}/drift.f32`, new Uint8Array(drift.buffer))
-  writeFileSync(`${out}/plate.json`, JSON.stringify({ atlas: { x: ax, y: ay, width: AW, height: AH }, cell: CELL, columns: CX, rows: CY, path, seg: process.env.SEG ?? 'isnet720f', rounds }, null, 1))
+  if (causal) {
+    mkdirSync(`${out}/causal`, { recursive: true })
+    for (let t = 0; t < FRAMES; t++) {
+      const f = perFrame[t]
+      writeFileSync(`${out}/causal/f${t}.color.u16`, new Uint8Array(f.color.buffer))
+      writeFileSync(`${out}/causal/f${t}.counts.u8`, Buffer.concat([f.clean, f.seen, f.spread]))
+    }
+  }
+  writeFileSync(`${out}/plate.json`, JSON.stringify({ atlas: { x: ax, y: ay, width: AW, height: AH }, cell: CELL, columns: CX, rows: CY, path, seg: process.env.SEG ?? 'isnet720f', objects: process.env.OBJECTS ?? null, objGrow, held: process.env.HELD === '1', heldGrow: Number(process.env.HELD_GROW ?? 8), rounds, causal, grid: causal ? { ix, iy } : null }, null, 1))
 }
 
 const lumaOf3 = (f: Float32Array) => { const o = new Float32Array(N); for (let p = 0; p < N; p++) o[p] = .0722 * f[p * 3] + .7152 * f[p * 3 + 1] + .2126 * f[p * 3 + 2]; return o }
@@ -190,26 +242,63 @@ const loadPlate = (plateName: string) => {
   path.splice(0, path.length, ...info.path.map((p: Step) => ({ dx: p.dx, dy: p.dy })))
   ax = info.atlas.x; ay = info.atlas.y; AW = info.atlas.width; AH = info.atlas.height; AN = AW * AH
   return {
+    dir, causal: !!info.causal, grid: info.grid as { ix: number[]; iy: number[] } | null,
     spread: existsSync(`${dir}/spread.u8`) ? new Uint8Array(readFileSync(`${dir}/spread.u8`)) : new Uint8Array(AN),
+    seen: existsSync(`${dir}/seen.u8`) ? new Uint8Array(readFileSync(`${dir}/seen.u8`)) : null,
     plate: new Float32Array(raw.buffer, raw.byteOffset, raw.byteLength / 4).slice(),
     clean: new Uint8Array(readFileSync(`${dir}/clean.u8`)),
     drift: new Float32Array(draw.buffer, draw.byteOffset, draw.byteLength / 4).slice(),
   }
 }
+/**
+ * Whether a plate point is unreliable. TRUST=1: src/pixel-street.ts trustedPoint (RELIABLE (6) clean frames, or SHARE
+ * (0.5) of the frames that see it, and a spread up to SPREAD (2.5) codes). Otherwise the older rule: fewer than RELIABLE
+ * (4) clean frames or a spread over SPREAD (4).
+ */
+const unreliablePoint = (clean: number, seen: number, spread: number) => {
+  if (process.env.TRUST === '1') return !trustedPoint(clean, seen, spread / 4, { reliable: Number(process.env.RELIABLE ?? 6), share: Number(process.env.SHARE ?? .5), spread: Number(process.env.SPREAD ?? 2.5) })
+  return spread > 4 * Number(process.env.SPREAD ?? 4) || clean < Number(process.env.RELIABLE ?? 4)
+}
+/**
+ * The plate as frame t sees it: the backdrop on t's grid with the drift added, where the plate knows the point (seen
+ * clear CLEAN (2) times) and where it is unreliable. A causal plate (built with CAUSAL=1) gives t its plate from frames
+ * 0 to t; otherwise the plate of the whole shot.
+ */
+const plateAt = (loaded: ReturnType<typeof loadPlate>, t: number) => {
+  const minimum = Number(process.env.CLEAN ?? 2), d = driftField(loaded.drift, t)
+  let b: Float32Array, known: Float32Array, bad: Float32Array
+  if (loaded.causal && process.env.WHOLE_PLATE !== '1') {
+    const { ix, iy } = loaded.grid!, raw = readFileSync(`${loaded.dir}/causal/f${t}.color.u16`), counts = readFileSync(`${loaded.dir}/causal/f${t}.counts.u8`)
+    const color = new Uint16Array(raw.buffer, raw.byteOffset, raw.byteLength / 2), sx = -(ax + path[t].dx - ix[t]), sy = -(ay + path[t].dy - iy[t])
+    const k3 = new Float32Array(N * 3), b3 = new Float32Array(N * 3)
+    for (let p = 0; p < N; p++) {
+      const clean = counts[p], seen = counts[N + p], spread = counts[2 * N + p]
+      k3[p * 3] = k3[p * 3 + 1] = k3[p * 3 + 2] = clean >= minimum ? 1 : 0
+      b3[p * 3] = b3[p * 3 + 1] = b3[p * 3 + 2] = seen && unreliablePoint(clean, seen, spread) ? 1 : 0
+    }
+    b = shifted(Float32Array.from(color, v => v / 64), W, H, sx, sy, W, H); known = shifted(k3, W, H, sx, sy, W, H); bad = shifted(b3, W, H, sx, sy, W, H)
+  } else {
+    const knownAtlas = new Float32Array(AN * 3), badAtlas = new Float32Array(AN * 3)
+    for (let q = 0; q < AN; q++) {
+      knownAtlas[q * 3] = knownAtlas[q * 3 + 1] = knownAtlas[q * 3 + 2] = loaded.clean[q] >= minimum ? 1 : 0
+      badAtlas[q * 3] = badAtlas[q * 3 + 1] = badAtlas[q * 3 + 2] = unreliablePoint(loaded.clean[q], loaded.seen ? loaded.seen[q] : 255, loaded.spread[q]) ? 1 : 0
+    }
+    b = renderBackdrop(loaded.plate, t); known = renderBackdrop(knownAtlas, t); bad = renderBackdrop(badAtlas, t)
+  }
+  for (let k = 0; k < N * 3; k++) b[k] += d[k]
+  const ok = new Uint8Array(N), unreliable = new Uint8Array(N)
+  for (let p = 0; p < N; p++) { ok[p] = Number(known[p * 3] >= .99); unreliable[p] = Number(bad[p * 3] > .5 || !ok[p]) }
+  return { backdrop: b, ok, unreliable }
+}
 /** Frame t's residual against the plate (max channel), and whether the plate knows the point (seen clear CLEAN times). */
 const residual = (loaded: ReturnType<typeof loadPlate>, t: number, frame = readBgr(t)) => {
-  const b = renderBackdrop(loaded.plate, t), minimum = Number(process.env.CLEAN ?? 2), d = driftField(loaded.drift, t)
-  const knownAtlas = new Float32Array(AN * 3)
-  for (let k = 0; k < AN * 3; k++) knownAtlas[k] = loaded.clean[k / 3 | 0] >= minimum ? 1 : 0
-  const known = renderBackdrop(knownAtlas, t)
-  for (let k = 0; k < N * 3; k++) b[k] += d[k]
-  const e = new Float32Array(N), ok = new Uint8Array(N)
+  const { backdrop: b, ok, unreliable } = plateAt(loaded, t), e = new Float32Array(N)
   for (let p = 0; p < N; p++) {
     let m = 0
     for (let c = 0; c < 3; c++) m = Math.max(m, Math.abs(frame[p * 3 + c] - b[p * 3 + c]))
-    e[p] = m; ok[p] = Number(known[p * 3] >= .99)
+    e[p] = m
   }
-  return { e, ok, backdrop: b }
+  return { e, ok, unreliable, backdrop: b }
 }
 
 if (stage === 'stats') {
@@ -230,41 +319,38 @@ if (stage === 'masks') {
   mkdirSync(out, { recursive: true })
   const HI = Number(process.env.HI ?? 10), LO = Number(process.env.LO ?? 4), MIN_AREA = Number(process.env.MIN_AREA ?? 24)
   for (const t of frameList()) {
-    const { e, ok } = residual(loaded, t), { mask, dropped: removed } = residualMask(e, ok, segPrior(t), W, H, { high: HI, low: LO, minArea: MIN_AREA })
-    // GROW_UNRELIABLE=1: where the plate cannot be trusted (unknown, or its clean frames disagree by over SPREAD codes, or
-    // fewer than RELIABLE of them), the residual says nothing, so the neighbouring frames decide: a textured pixel that
-    // holds still on screen against t - 1 or t + 1 while the backdrop's step does not explain it is a held drawing (a
-    // seed), one the backdrop's step explains while the screen does not is backdrop (a wall); the mask then grows from
-    // its drawings through every other unreliable pixel.
+    // Where the plate does not know the point, the segmenter and the object prior (OBJECTS) decide. WALLS=1: except
+    // where the neighbouring frames show the pixel sliding with the backdrop (a wall of unreliableEvidence below), so a
+    // prior that spilled onto backdrop the plate knows too little about (the atlas ends) does not put it in the layer.
+    const { e, ok, unreliable } = residual(loaded, t), objects = objectPrior(t), seg = segPrior(t), priorHere = seg.map((v, p) => v | objects[p])
+    const neighbourLumas = () => (causal ? [t - 1] : [t - 1, t + 1]).filter(n => n >= 0 && n < FRAMES).map(n => ({ luma: lumaOf3(readBgr(n)), dx: path[n].dx - path[t].dx, dy: path[n].dy - path[t].dy }))
+    const early = process.env.WALLS === '1' ? unreliableEvidence(lumaOf3(readBgr(t)), neighbourLumas(), unreliable, W, H) : null
+    const { mask, dropped: removed } = residualMask(e, ok, early ? priorWithoutWalls(priorHere, early) : priorHere, W, H, { high: HI, low: LO, minArea: MIN_AREA })
+    // HELD_OVER=1: a pixel the mask left out that holds still on screen against a neighbouring frame (t - 1 only with
+    // CAUSAL=1) while the backdrop there would have changed (src/pixel-street.ts heldOverBackdrop, both plate renders
+    // trusted) is a held drawing, flat cloth or fur the residual missed; it joins the mask.
+    // The owner's interpolation test (street-extract.ts interp) predicts frame t + 1 from mask t, so a rule here reading
+    // t + 1 (HELD_OVER, WALLS and GROW_UNRELIABLE without CAUSAL=1) is scored on its own input: on run 031 HELD_OVER alone
+    // took the test from 511,361 to 412,885 px over 12 codes, and reading t - 2 instead of t + 1 gives 500,254.
+    let heldOver = 0
+    if (process.env.HELD_OVER === '1') {
+      const frame = readBgr(t), here = plateAt(loaded, t)
+      for (const n of (causal ? [t - 1] : [t - 1, t + 1]).filter(n => n >= 0 && n < FRAMES)) {
+        const there = plateAt(loaded, n), eligible = here.unreliable.map((v, p) => Number(!v && !there.unreliable[p] && !mask[p]))
+        const found = heldOverBackdrop(frame, readBgr(n), here.backdrop, there.backdrop, eligible)
+        for (let p = 0; p < N; p++) if (found[p] && !mask[p]) { mask[p] = 1; heldOver++ }
+      }
+    }
+    // GROW_UNRELIABLE=1: where the plate cannot be trusted (unreliablePoint), the residual says nothing, so the neighbouring
+    // frames decide (src/pixel-street.ts unreliableEvidence: seeds are drawings held still on screen, walls backdrop the
+    // step explains; CAUSAL=1 reads frame t - 1 only), and the mask grows from its drawings through every other
+    // unreliable pixel (growUnreliable), only inside the object and segmenter prior grown WITHIN px when WITHIN is set.
     let grownUnreliable = 0
     if (process.env.GROW_UNRELIABLE === '1') {
-      const spreadMax = 4 * Number(process.env.SPREAD ?? 4), reliable = Number(process.env.RELIABLE ?? 4)
-      const badAtlas = new Float32Array(AN * 3)
-      for (let q = 0; q < AN; q++) badAtlas[q * 3] = badAtlas[q * 3 + 1] = badAtlas[q * 3 + 2] = loaded.spread[q] > spreadMax || loaded.clean[q] < reliable ? 1 : 0
-      const bad = renderBackdrop(badAtlas, t), frame = readBgr(t), here = lumaOf3(frame), state = new Uint8Array(N) // 1 wall, 2 seed
-      for (const n of [t - 1, t + 1]) {
-        if (n < 0 || n >= FRAMES) continue
-        const other = lumaOf3(readBgr(n)), step = path[n].dx - path[t].dx, stepY = path[n].dy - path[t].dy
-        for (let y = 2; y < H - 2; y++) for (let x = 2; x < W - 2; x++) {
-          const p = y * W + x
-          if (!(bad[p * 3] > .5 || !ok[p]) || mask[p]) continue
-          const sx = x + step, sy = y + stepY, ix = Math.floor(sx), iy = Math.floor(sy), fx = sx - ix, fy = sy - iy
-          if (ix < 0 || iy < 0 || ix + 1 >= W || iy + 1 >= H) continue
-          const q = iy * W + ix, moved = (1 - fy) * ((1 - fx) * other[q] + fx * other[q + 1]) + fy * ((1 - fx) * other[q + W] + fx * other[q + W + 1])
-          const screen = Math.abs(here[p] - other[p]), along = Math.abs(here[p] - moved)
-          if (along <= 6 && screen > 12) state[p] = 1
-          else if (screen <= 4 && along > 12 && state[p] !== 1) state[p] = 2
-        }
-      }
-      const stack: number[] = []
-      for (let p = 0; p < N; p++) if (mask[p] || state[p] === 2) { if (!mask[p]) { mask[p] = 1; grownUnreliable++ } stack.push(p) }
-      while (stack.length) {
-        const p = stack.pop()!, x = p % W
-        for (const q of [x > 0 ? p - 1 : -1, x < W - 1 ? p + 1 : -1, p - W, p + W]) {
-          if (q < 0 || q >= N || mask[q] || state[q] === 1 || !(bad[q * 3] > .5 || !ok[q])) continue
-          mask[q] = 1; grownUnreliable++; stack.push(q)
-        }
-      }
+      const candidates = unreliable.map((v, p) => v & (1 - mask[p]))
+      const state = early ?? unreliableEvidence(lumaOf3(readBgr(t)), neighbourLumas(), candidates, W, H)
+      const allowed = process.env.WITHIN ? grow(priorHere, Number(process.env.WITHIN)) : undefined
+      grownUnreliable = growUnreliable(mask, state, unreliable, W, H, allowed)
     }
     // SEEDS=1: a textured pixel the mask left out that holds still on screen against BOTH neighbouring frames while the
     // backdrop's step explains it against neither is a held drawing's line (the plate there learned the drawing); it
@@ -329,7 +415,7 @@ if (stage === 'masks') {
     writeFileSync(`${out}/f${t}.resid.bin`, Uint8Array.from(e, (v, p) => ok[p] ? Math.min(254, Math.round(v)) : 255))
     let count = 0, unknown = 0
     for (let p = 0; p < N; p++) { count += mask[p]; unknown += 1 - ok[p] }
-    console.log(`f${t}: animated ${count} (${(100 * count / N).toFixed(1)}%), plate unknown ${unknown}, specks dropped ${removed}, grown through the unreliable plate ${grownUnreliable}, held seeds ${seeded}, holes filled ${filled}`)
+    console.log(`f${t}: animated ${count} (${(100 * count / N).toFixed(1)}%), plate unknown ${unknown}, specks dropped ${removed}, held over the backdrop ${heldOver}, grown through the unreliable plate ${grownUnreliable}, held seeds ${seeded}, holes filled ${filled}`)
   }
 }
 

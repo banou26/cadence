@@ -464,7 +464,8 @@ async function carry(back = false) {
 /**
  * The current layer's selected part (all of it without a selection) added to every other frame of the shot where it
  * still shows, to the sub-pixel (`spreadLayer`): a ground shadow or a held part drawn once, given to the rest. Each
- * frame takes one undo step; Shift+A takes the last spread back from every frame it reached.
+ * frame takes one undo step; Shift+A takes the last spread, or the last start of the whole shot from the proposal,
+ * back from every frame it reached.
  */
 let lastSpread: { t: number; patch: Patch }[] = []
 async function spread() {
@@ -494,11 +495,49 @@ async function spread() {
   overlayStale = true; schedule()
   toast(`added ${name(layer)}${selection?.frame === t ? "'s selected part" : ''} to ${reached.length} frames where it still shows (${added} px); Shift+A takes it back`)
 }
+/**
+ * The current layer started from the proposal (the server's PROPOSAL masks, by default where the anime segmenter and
+ * SAM 2.1 agree): on this frame the proposal's pixels become the layer and the layer's others scenery; with `all`,
+ * every frame that has none of the layer yet takes the proposal's pixels. With protect on, other layers stay. One undo
+ * step a frame; a whole-shot start goes back with Shift+A.
+ */
+async function startFromProposal(all: boolean) {
+  const layer = state.layer
+  if (layer <= SCENERY) return toast('pick the layer to start from the proposal (7 is animated)')
+  const targets = all ? [...Array(count).keys()].filter(t => !(counts.get(t)?.get(layer))) : [state.frame], reached: { t: number; patch: Patch }[] = []
+  let done = 0, missing = 0, changedPixels = 0
+  const one = async (t: number) => {
+    const [res] = await Promise.all([
+      fetch(`/api/proposal/${t}`),
+      labels.has(t) ? undefined : fetch(`/api/labels/${t}`).then(async r => {
+        const stored = r.status === 200 ? new Uint8Array(await r.arrayBuffer()) : undefined
+        if (!labels.has(t)) { labels.set(t, stored?.length === size ? stored : new Uint8Array(size)); recount(t) }
+      }),
+    ])
+    done++
+    if (res.status !== 200) { missing++; return }
+    const mask = new Uint8Array(await res.arrayBuffer()), l = labels.get(t)!, indices: number[] = [], before: number[] = [], after: number[] = []
+    for (let p = 0; p < size; p++) {
+      const old = l[p], v = mask[p] ? (state.protect && old > SCENERY && old !== layer ? old : layer) : old === layer ? SCENERY : old
+      if (v !== old) { indices.push(p); before.push(old); after.push(v) }
+    }
+    if (!indices.length) return
+    apply(t, Int32Array.from(indices), Uint8Array.from(before), Uint8Array.from(after))
+    reached.push({ t, patch: undo.get(t)!.at(-1)! }); changedPixels += indices.length
+    if (all) toast(`starting ${name(layer)} from the proposal: ${done} of ${targets.length} frames`)
+  }
+  const queue = targets.slice()
+  await Promise.all([0, 1, 2, 3].map(async () => { for (let t = queue.shift(); t !== undefined; t = queue.shift()) await one(t) }))
+  if (all) lastSpread = reached
+  overlayStale = true; schedule()
+  const none = missing ? `; ${missing} frame${missing === 1 ? ' has' : 's have'} no proposal` : ''
+  toast(all ? `started ${name(layer)} from the proposal on ${reached.length} frames (${changedPixels} px)${none}; Shift+A takes it back` : reached.length ? `started ${name(layer)} on frame ${state.frame} from the proposal (${changedPixels} px changed; undo takes it back)` : `no proposal for frame ${state.frame}`)
+}
 function unspread() {
   let back = 0, kept = 0
   for (const { t, patch } of lastSpread) { if (undo.get(t)?.at(-1) === patch) { undoStep(t, true); back++ } else kept++ }
   lastSpread = []
-  toast(back ? `took the spread back from ${back} frames${kept ? `; ${kept} were edited since and kept it (undo there)` : ''}` : 'no spread to take back')
+  toast(back ? `took it back from ${back} frames${kept ? `; ${kept} were edited since and kept it (undo there)` : ''}` : 'nothing to take back')
 }
 /** The current layer cleared from this frame (every layer with `all`), one undo step. */
 function clearFrame(all: boolean) {
@@ -571,6 +610,7 @@ window.addEventListener('keydown', async e => {
   if (k === 'j' || k === 'J') return carry(e.shiftKey)
   if (k === 'i' || k === 'I') return importEarlier(e.shiftKey)
   if (k === 'a' || k === 'A') return e.shiftKey ? unspread() : spread()
+  if (k === 'p' || k === 'P') return startFromProposal(e.shiftKey)
   if (k === 'Delete' || k === 'Backspace' || k === 'x' || k === 'X') { e.preventDefault(); return clearFrame(e.shiftKey) }
   if (k === 'z' || k === 'Z') return fit()
 })
@@ -604,7 +644,7 @@ function buildToolbar() {
   bar.append(sep())
   for (const [v, label, key] of [['tint', 'Tint', 'T'], ['outline', 'Outline', 'O'], ['solo', 'Solo', 'S'], ['diff', 'Off plate', 'D'], ['changes', 'Changed', 'C'], ['onion', 'Onion', 'N'], ['smooth', 'Smooth', 'M'], ['world', 'Hold scene', 'G']] as const)
     bar.append(button(label, key, views[v], () => window.dispatchEvent(new KeyboardEvent('keydown', { key: key.toLowerCase() }))))
-  bar.append(sep(), button('Take', 'H', false, () => take(false)), button('Carry', 'J', false, () => carry()), button('Start from earlier', 'I', false, () => importEarlier(false)), button('Spread', 'A', false, () => spread()), button('Clear layer', 'Del', false, () => clearFrame(false)))
+  bar.append(sep(), button('Take', 'H', false, () => take(false)), button('Carry', 'J', false, () => carry()), button('Start from earlier', 'I', false, () => importEarlier(false)), button('Spread', 'A', false, () => spread()), button('Start from the proposal', 'P', false, () => startFromProposal(false)), button('Clear layer', 'Del', false, () => clearFrame(false)))
 }
 function buildLayers() {
   const box = $('layers'); box.replaceChildren()

@@ -7,6 +7,8 @@ import { discoverFrames, readFrame } from '../src/io.ts'
 import { pixelFrame } from '../src/pixel-frame.ts'
 import { frameOffset } from '../src/pixel-drawings.ts'
 // Usage: node --import tsx labeler/server.ts [shot] [port] [labels directory]
+// PROPOSAL=<dir> names the masks a layer can start from (f<t>.mask.bin, nonzero where anything animated shows), by
+// default work/reference/<shot>/combine/e-and: where the anime segmenter and SAM 2.1 agree.
 // The layer labeller (labeler/README.md): serves the shot's frames, its camera, the reference plate and change map,
 // and reads and writes the hand labels, one byte a pixel in frame coordinates, under
 // work/reference/<shot>/manual/f<frame>.labels.bin, or the directory given (scripted checks use their own, never the
@@ -14,7 +16,7 @@ import { frameOffset } from '../src/pixel-drawings.ts'
 await initOpenCV()
 const shot = process.argv[2] ?? 'market-pan', port = Number(process.argv[3] ?? 4610)
 const root = fileURLToPath(new URL('..', import.meta.url)), reference = `${root}work/reference/${shot}`
-const manual = process.argv[4] ?? `${reference}/manual`, cache = `${reference}/labeler-cache`
+const manual = process.argv[4] ?? `${reference}/manual`, cache = `${reference}/labeler-cache`, proposal = process.env.PROPOSAL ?? `${reference}/combine/e-and`
 await mkdir(manual, { recursive: true }); await mkdir(cache, { recursive: true })
 const paths = await discoverFrames(`${root}work/shots/${shot}`)
 const camera = JSON.parse(await readFile(`${reference}/camera/camera.json`, 'utf8')), atlas = JSON.parse(await readFile(`${reference}/camera/atlas.json`, 'utf8'))
@@ -31,6 +33,8 @@ const layers = [
   { id: 5, name: 'red', color: '#ffd23d', key: '4' },
   { id: 6, name: 'armored', color: '#3de0e0', key: '5' },
   { id: 7, name: 'hood', color: '#e05cff', key: '6' },
+  // Everything a composited layer holds, whichever figure: the reference the animated masks are scored against.
+  { id: 8, name: 'animated', color: '#ff9f1c', key: '7' },
 ]
 /**
  * A frame as raw 8-bit RGBA, row after row, made once and kept on disk: the page draws it without decoding anything
@@ -83,7 +87,7 @@ const server = createServer(async (req, res) => {
     if (path === '/api/shot') {
       const saved = (await readdir(manual)).flatMap(f => /^f(\d+)\.labels\.bin$/.exec(f)?.[1] ?? []).map(Number).sort((a, b) => a - b)
       const keyframes = (await readdir(`${reference}/frames`).catch(() => [] as string[])).flatMap(f => /^f(\d+)\.labels\.bin$/.exec(f)?.[1] ?? []).map(Number).sort((a, b) => a - b)
-      return send(res, 200, 'application/json', JSON.stringify({ shot, count: paths.length, width: camera.width, height: camera.height, atlas, offsets, positions: camera.positions, layers, saved, keyframes, plate: !!platePath, changes: !!changes }))
+      return send(res, 200, 'application/json', JSON.stringify({ shot, count: paths.length, width: camera.width, height: camera.height, atlas, offsets, positions: camera.positions, layers, saved, keyframes, plate: !!platePath, changes: !!changes, proposal: proposal.replace(root, '') }))
     }
     // Per saved frame, how many pixels each layer has, for the timeline.
     if (path === '/api/stats') {
@@ -119,6 +123,9 @@ const server = createServer(async (req, res) => {
       // No labels yet is an answer, not an error: 204.
       try { return send(res, 200, 'application/octet-stream', await readFile(file)) } catch { res.writeHead(204); return res.end() }
     }
+    // The proposal's mask of a frame, a starting point for the animated layer; none is an answer too: 204.
+    m = /^\/api\/proposal\/(\d+)$/.exec(path)
+    if (m) { try { return send(res, 200, 'application/octet-stream', await readFile(`${proposal}/f${m[1]}.mask.bin`)) } catch { res.writeHead(204); return res.end() } }
     // The labels made before this tool (tests/reference/sheet.ts's frame maps), as a starting point.
     m = /^\/api\/import\/(\d+)$/.exec(path)
     if (m) { try { return send(res, 200, 'application/octet-stream', await readFile(`${reference}/frames/f${m[1]}.labels.bin`)) } catch { res.writeHead(204); return res.end() } }

@@ -15,7 +15,7 @@ their own server on another port with a labels directory of their own (the fourt
 It needs the shot's frames (`work/shots/<shot>/`) and its reference data (`work/reference/<shot>/`: `camera/`, the change
 map in `motion/`, a plate in `plate2/` or `plate1/`). Labels are saved a moment after every edit to
 `work/reference/<shot>/manual/f<frame>.labels.bin`: one byte a pixel in frame coordinates, 1 scenery, then the layers
-(2 woman, 3 girl, 4 green, 5 red, 6 armored, 7 hood on market-pan). Nothing leaves the machine: the server listens on
+(2 woman, 3 girl, 4 green, 5 red, 6 armored, 7 hood on market-pan, 8 animated: any figure). Nothing leaves the machine: the server listens on
 127.0.0.1 only.
 
 ## Working a shot
@@ -37,6 +37,12 @@ redraw lasts three frames) and a still figure holds its pose longer, so a drawin
    walked over. `Shift+A` takes the last spread back from every frame.
 4. `H` takes the layer from the nearest earlier frame that has it (`Shift+H` from a later one), the start for a
    drawing that moved.
+
+`P` starts the current layer on this frame from the proposal, `Shift+P` every frame that has none of it yet (`Shift+A`
+takes a whole-shot start back): masks the extraction methods make, by default where the anime segmenter and SAM 2.1
+agree (`work/reference/<shot>/combine/e-and`; `PROPOSAL=<dir>` on the server names another, `f<t>.mask.bin` a frame).
+Layer `7`, animated, holds everything a composited layer holds whichever figure it is: with it the reference becomes
+correcting the proposal (the background a figure frames, the soft edge, ground shadows) rather than drawing.
 
 `I` starts the current layer from the earlier reference labels where a key frame has them (12, 24, ... 116; `Shift+I`
 every layer; undo takes it back). `V` moves the current layer on the frame: drag it (a live preview, one undo step), or first right-drag a lasso round

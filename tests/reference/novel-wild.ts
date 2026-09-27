@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { CC_STAT_AREA, CV_8UC1, Mat, connectedComponentsWithStats, initOpenCV, matFromArray } from '@banou/opencv-wasm'
 import { denseChanges, dilateMask, maskDistances } from '../../src/pixel-extract.ts'
 import { carveBackground, redrawShare } from '../../src/pixel-track.ts'
@@ -17,10 +18,11 @@ import { carveBackground, redrawShare } from '../../src/pixel-track.ts'
 //             f<t>.mask.bin in frame coordinates for tests/reference/score-animated.ts (see the stage for knobs).
 //   layer     the same from a tracking run, with the objects chosen by their own redraws (src/pixel-track.ts
 //             redrawShare) and each frame's mask cut to the colour edge (carveBackground), frames 0 to 116.
-// Everything is written under work/reference/market-pan/novel/wildcard/.
+// Everything is written under work/reference/market-pan/novel/wildcard/ of the tree this file sits in, so a copy in a
+// fresh tree (tests/reference/market-pan-masks.ts) reads and writes that tree only.
 await initOpenCV()
 const stage = process.argv[2]
-const ref = '/home/banou/dev/cadence/work/reference/market-pan', out = `${ref}/novel/wildcard`
+const ref = fileURLToPath(new URL('../../work/reference/market-pan', import.meta.url)), out = `${ref}/novel/wildcard`
 const pictures = process.env.PICTURES ?? '/home/banou/.claude/jobs/db5d2481/tmp/novel-wildcard'
 mkdirSync(out, { recursive: true }); mkdirSync(pictures, { recursive: true })
 const atlas = JSON.parse(readFileSync(`${ref}/camera/atlas.json`, 'utf8')), camera = JSON.parse(readFileSync(`${ref}/camera/camera.json`, 'utf8'))
@@ -328,7 +330,7 @@ if (stage === 'evidence') {
   log(`masks for frames ${firstText} to ${lastText} in ${dir}`)
 } else if (stage === 'layer') {
   // Usage: layer <run> <variant> [first last]: the animated mask of every frame (default 0 to 116) from a tracking run
-  // (<run>/crop<c>/obj<k>.f16, tools/discover.py), for tests/reference/score-animated.ts and extract-layer.ts.
+  // (<run>/crop<c>/obj<k>.f16, tools/discover.py; d2 is tools/discover_d2.py), for tests/reference/score-animated.ts and extract-layer.ts.
   // Which tracked objects count: AUTO (1) keeps an object when some frame shows over SUPPORT (0.15) of its mask,
   // eroded by EROSION (3) px, transient (src/pixel-track.ts redrawShare): a drawing redraws, scenery the tracker
   // spilled onto only changes where something in front of it moves. SKIP='c:k,...' leaves objects out by hand instead.

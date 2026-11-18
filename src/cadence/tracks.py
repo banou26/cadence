@@ -265,31 +265,32 @@ def _align(a: Tensor, b: Tensor, m: Tensor, weight: Tensor, model: str, scale: f
     gx = F.pad(b[..., 2:] - b[..., :-2], (1, 1)) / 2
     gy = F.pad(b[..., 2:, :] - b[..., :-2, :], (0, 0, 1, 1)) / 2
     stack = torch.cat([b, gx, gy], 1)
-    ys, xs = torch.meshgrid(torch.arange(h, device=a.device, dtype=torch.float32),
-                            torch.arange(w, device=a.device, dtype=torch.float32), indexing='ij')
+    at = (weight.flatten(1) > 0.05).any(0).nonzero()[:, 0]
+    ys, xs = (at // w).float(), (at % w).float()
+    a, weight = a.flatten(1)[:, at], weight.flatten(1)[:, at]
     m = m.to(a.device, torch.float64).clone()
-    offset = torch.zeros(len(m), 1, 1, device=a.device)
+    offset = torch.zeros(len(m), 1, device=a.device)
     for it in range(iters):
         c = scale * 8 ** (1 - it / max(iters - 1, 1))
-        mf = m.float()[:, :, :, None, None]
+        mf = m.float()[:, :, :, None]
         d = mf[:, 2, 0] * xs + mf[:, 2, 1] * ys + mf[:, 2, 2]
         sx = (mf[:, 0, 0] * xs + mf[:, 0, 1] * ys + mf[:, 0, 2]) / d
         sy = (mf[:, 1, 0] * xs + mf[:, 1, 1] * ys + mf[:, 1, 2]) / d
-        grid = torch.stack([sx * 2 / (w - 1) - 1, sy * 2 / (h - 1) - 1], -1)
-        bw, bx, by = F.grid_sample(stack, grid, mode='bicubic', align_corners=True, padding_mode='border').unbind(1)
+        grid = torch.stack([sx * 2 / (w - 1) - 1, sy * 2 / (h - 1) - 1], -1)[:, None]
+        bw, bx, by = F.grid_sample(stack, grid, mode='bicubic', align_corners=True, padding_mode='border')[:, :, 0].unbind(1)
         valid = (sx >= 0) & (sx <= w - 1) & (sy >= 0) & (sy <= h - 1)
-        r = bw + offset - a[:, 0]
-        wt = (valid * weight[:, 0] / (1 + (r / c) ** 2) ** 2).flatten(1)
+        r = bw + offset - a
+        wt = valid * weight / (1 + (r / c) ** 2) ** 2
         jac = _jacobian(bx, by, (sx - (w - 1) / 2) / s, (sy - (h - 1) / 2) / s, model)
-        jac = torch.stack(jac + [torch.ones_like(bx)], 1).flatten(2)
+        jac = torch.stack(jac + [torch.ones_like(bx)], 1)
         wj = jac * wt[:, None]
         hess = (wj @ jac.transpose(1, 2)).double()
-        grad = (wj @ r.flatten(1)[:, :, None]).double()
+        grad = (wj @ r[:, :, None]).double()
         eye = torch.eye(hess.shape[-1], dtype=hess.dtype, device=hess.device)
         hess = hess + eye * (1e-6 * hess.diagonal(0, 1, 2).mean(-1)[:, None, None] + 1e-12)
         step = -torch.linalg.solve(hess, grad)[..., 0]
         m = _update(step[:, :-1], model, (h, w)) @ m
-        offset = offset + step[:, -1:, None].float()
+        offset = offset + step[:, -1:].float()
     return m
 
 

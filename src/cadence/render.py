@@ -1,0 +1,135 @@
+"""Output frames from source frames, tracks and layers. See DESIGN.md, section 4.4."""
+
+import math
+from fractions import Fraction
+from typing import Callable, Iterator
+
+import torch
+from torch import Tensor
+
+from . import geometry
+from . import tracks as tracks_
+from .io import FPS_IN, FPS_OUT, to_float, to_u16
+from .model import Layer, Track
+
+Layers = Callable[[int], list[Layer]]
+
+
+def times(count: int, fps_in: Fraction = FPS_IN, fps_out: Fraction = FPS_OUT) -> list[float]:
+    """Every output time `k * fps_in / fps_out` (in source frames) below `count`, computed exactly before the float."""
+    step = Fraction(fps_in) / Fraction(fps_out)
+    return [float(k * step) for k in range(math.ceil(count / step))]
+
+
+def moves(track: Track) -> bool:
+    """Whether the track's matrices change at all over the shot."""
+    return len(tracks_.runs(track)) > 1
+
+
+def _image(x: Tensor) -> Tensor:
+    return x if x.is_floating_point() else to_float(x)
+
+
+def _shows(a: Tensor, size: tuple[int, int], device) -> Tensor:
+    sx, sy = geometry.grid(a, size, device)
+    h, w = size
+    return (sx >= -0.5) & (sx <= w - 0.5) & (sy >= -0.5) & (sy <= h - 0.5)
+
+
+def _fill(image: Tensor, missing: Tensor, source: Callable[[int], Tensor], count: int, track: Track, n: int,
+          t: float) -> tuple[Tensor, Tensor]:
+    back = torch.linalg.inv(tracks_.sample(track, t))
+    size = tuple(image.shape[-2:])
+    for m in sorted(range(count), key=lambda m: (abs(m - t), m)):
+        if not missing.any():
+            break
+        if m == n:
+            continue
+        a = track.matrices[m] @ back
+        if not (missing & _shows(a, size, image.device)).any():
+            continue
+        other, shown = geometry.warp(source(m), a)
+        take = missing & shown
+        image = torch.where(take, other, image)
+        missing = missing & ~shown
+    return image, missing
+
+
+def _single(frames: Tensor, track: Track, n: int, t: float) -> Tensor:
+    a = track.matrices[n] @ torch.linalg.inv(tracks_.sample(track, t))
+    image, valid = geometry.warp(_image(frames[n]), a)
+    return _fill(image, ~valid, lambda m: _image(frames[m]), len(frames), track, n, t)[0]
+
+
+def single(frames: Tensor, track: Track, t: float) -> Tensor:
+    """The shot moved as one image by its only moving track, at time `t` (float, 3 x H x W).
+
+    Frame `floor(t)` is read at `M(n) M(t)^-1 x`. Output pixels it does not show come from the other frames
+    that show that point of the track, nearest to `t` first in either direction, and only where no frame shows
+    it from the repeated edge. On a track that moves every frame the result at a whole `t` is the source frame.
+    """
+    return _single(frames, track, math.floor(t), t)
+
+
+def _moved_layer(layer: Layer, tracks: list[Track], n: int, t: float) -> tuple[Tensor, Tensor, Tensor]:
+    track = tracks[layer.track]
+    a = track.matrices[n] @ torch.linalg.inv(tracks_.sample(track, t))
+    moved, valid = geometry.warp(torch.cat([layer.colour, layer.transmission]), a)
+    return moved[:3], moved[3:].clamp(0, 1), valid
+
+
+def _over(parts: list[tuple[Tensor, Tensor, Tensor]]) -> Tensor:
+    image = parts[0][0]
+    for colour, transmission, _ in parts[1:]:
+        image = colour + transmission * image
+    return image
+
+
+def composite(layers: list[Layer], tracks: list[Track], n: int, t: float) -> tuple[Tensor, Tensor]:
+    """Frame `n`'s layers (back to front), each moved by its own track to time `t`, composited.
+
+    Premultiplied colour and transmission are warped together; transmission is clamped to [0, 1] after the warp.
+    Returns the image (3, H, W) and a bool mask (H, W) of the pixels where the back layer had no source in frame
+    `n` (there it repeats its edge until a later stage fills it). At `t` where every track is at its measured
+    matrix the result is the recomposed frame.
+    """
+    parts = [_moved_layer(layer, tracks, n, t) for layer in layers]
+    return _over(parts), ~parts[0][2]
+
+
+def dominant(tracks: list[Track]) -> Track | None:
+    """The track with the largest support (a moving one on a tie), or None when that track does not move."""
+    if not tracks:
+        return None
+    best = max(tracks, key=lambda track: (track.support, moves(track)))
+    return best if moves(best) else None
+
+
+def at(frames: Tensor, tracks: list[Track], n: int, t: float, layers: Layers | None = None) -> Tensor:
+    """The output image at time `t` built from source frame `n` (float, 3 x H x W), as `convert` makes it.
+
+    Without layers the frame moves with the dominant track as in `single`, or stays as it is when that track does
+    not move. With layers (a function from a frame index to its layers) each layer moves with its own track, and
+    the back layer's pixels that frame `n` does not show come from the nearest frames' back layers that show them.
+    Only the frames in `frames` are read, so a caller can withhold the frames after `n`.
+    """
+    if layers is None:
+        track = dominant(tracks)
+        return _image(frames[n]) if track is None else _single(frames, track, n, t)
+    own = layers(n)
+    parts = [_moved_layer(layer, tracks, n, t) for layer in own]
+    colour, transmission, valid = parts[0]
+    if not valid.all():
+        colour, _ = _fill(colour, ~valid, lambda m: layers(m)[0].colour, len(frames), tracks[own[0].track], n, t)
+        parts[0] = (colour, transmission, valid)
+    return _over(parts)
+
+
+def convert(frames: Tensor, tracks: list[Track], layers: Layers | None = None,
+            fps_out: Fraction = FPS_OUT) -> Iterator[Tensor]:
+    """The converted shot at `fps_out`, one `uint16` frame (3, H, W) per output time, from `n = floor(t)`.
+
+    With no moving track it repeats the source frames exactly.
+    """
+    for t in times(len(frames), FPS_IN, fps_out):
+        yield to_u16(at(frames, tracks, math.floor(t), t, layers))

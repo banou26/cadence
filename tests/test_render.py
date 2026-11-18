@@ -1,0 +1,220 @@
+import math
+
+import torch
+
+from cadence import geometry as g
+from cadence import render, tracks
+from cadence.io import to_float
+from cadence.model import Layer, Track
+
+SIZE = (72, 112)
+
+
+def track_of(matrices, model='translation', support=1.0):
+    return Track(torch.stack(matrices), model, SIZE, support)
+
+
+def pattern(u, v):
+    gen = torch.Generator().manual_seed(7)
+    freq = (torch.rand(3, 3, 2, generator=gen) - 0.5) * 0.16
+    phase = torch.rand(3, 3, generator=gen) * 2 * math.pi
+    channels = []
+    for c in range(3):
+        value = torch.full_like(u, 0.5)
+        for k in range(3):
+            value = value + 0.12 * torch.cos(2 * math.pi * (freq[c, k, 0] * u + freq[c, k, 1] * v) + phase[c, k])
+        channels.append(value)
+    return torch.stack(channels).float()
+
+
+def coords(matrix, device):
+    return g.grid(torch.linalg.inv(matrix), SIZE, device)
+
+
+def picture(matrix, device, tag=0.0):
+    return pattern(*coords(matrix, device)) + tag
+
+
+def shot(track, device, tag=0.0):
+    return torch.stack([picture(m, device, tag * n) for n, m in enumerate(track.matrices)])
+
+
+def test_times_are_exact_and_five_per_two_frames():
+    t = render.times(6)
+    assert len(t) == 15 and len(render.times(2)) == 5 and len(render.times(7)) == 18
+    assert t[:6] == [0.0, 0.4, 0.8, 1.2, 1.6, 2.0]
+    assert t[5] == 2.0 and t[10] == 4.0 and all(x < 6 for x in t)
+    assert len(render.times(10, 24, 60)) == 25
+    assert [math.floor(x) for x in render.times(1000)][::5] == list(range(0, 1000, 2))
+
+
+def test_single_is_the_source_at_whole_t_and_the_moved_picture_between(device):
+    track = track_of([g.translation(-7.3 * n, 1.1 * n) for n in range(5)])
+    frames = shot(track, device)
+    for n in range(5):
+        assert torch.equal(render.single(frames, track, n), frames[n])
+    for t in (0.4, 1.2, 2.8, 3.6):
+        truth = picture(tracks.sample(track, t), device)
+        out = render.single(frames, track, t)
+        assert (out - truth)[:, 8:-8, 8:-8].abs().max() < 2e-3
+        assert (frames[math.floor(t)] - truth)[:, 4:-4, 4:-4].abs().max() > 0.02
+
+
+def test_single_reads_uint16_frames(device):
+    track = track_of([g.translation(-5.5 * n, 0) for n in range(3)])
+    frames = (shot(track, device).clamp(0, 1) * 65535).round().to(torch.uint16)
+    assert torch.equal(render.single(frames, track, 1.0), to_float(frames[1]))
+
+
+def test_border_pixels_come_from_the_nearest_frame_in_time(device):
+    track = track_of([g.translation(x, 0) for x in (60.0, 60.0, 0.0, 60.0, 60.0)])
+    frames = shot(track, device, tag=0.05)
+    out = render.single(frames, track, 2.5)
+    offset = float(tracks.sample(track, 2.5)[0, 2])
+    band = slice(0, math.floor(offset - 0.5) + 1)
+    assert offset > 4
+    truth = picture(tracks.sample(track, 2.5), device)
+    assert (out - truth - 0.05 * 3)[:, :, band].abs().max() < 2e-3
+    assert (out - truth - 0.05 * 2)[:, :, band.stop + 4:-4].abs().max() < 2e-3
+
+
+def test_border_pixels_look_backwards_on_a_stepped_track(device):
+    track = track_of([g.translation(x, 0) for x in [0.0] * 3 + [-30.0] * 3 + [-60.0] * 3])
+    frames = shot(track, device, tag=0.05)
+    out = render.single(frames, track, 3.0)
+    offset = float(tracks.sample(track, 3.0)[0, 2])
+    width = math.floor(offset + 30 - 0.5) + 1
+    assert width >= 5
+    truth = picture(tracks.sample(track, 3.0), device)
+    assert (out - truth - 0.05 * 2)[:, :, :width].abs().max() < 2e-3
+    assert (out - truth - 0.05 * 3)[:, :, width + 4:-4].abs().max() < 2e-3
+
+
+def test_a_point_no_frame_shows_repeats_the_edge(device):
+    track = track_of([g.translation(-6.0 * n, 0) for n in range(4)])
+    frames = shot(track, device)
+    out = render.at(frames[:3], [track], 2, 3.0)
+    assert torch.equal(out[:, :, :-6], frames[2][:, :, 6:])
+    assert torch.equal(out[:, :, -6:], frames[2][:, :, -1:].expand(-1, -1, 6))
+    full = render.at(frames, [track], 2, 3.0)
+    assert torch.equal(full, frames[3])
+
+
+def disc(u, v, cx, cy, radius=14.0, soft=1.5):
+    return torch.sigmoid((radius - torch.sqrt((u - cx) ** 2 + (v - cy) ** 2)) / soft).float()
+
+
+GLOW = torch.tensor([0.9, 0.5, 0.2])
+OPACITY = torch.tensor([1.0, 1.0, 0.6])
+
+
+def front_parts(matrix, device):
+    alpha = disc(*coords(matrix, device), 50.0, 36.0)
+    return alpha * GLOW.to(device)[:, None, None], 1 - alpha * OPACITY.to(device)[:, None, None]
+
+
+def layered(device):
+    back = track_of([g.translation(-12.0 * n, 0.7 * n) for n in range(5)])
+    front = track_of([g.translation(3.2 * n, -1.3 * n) for n in range(5)])
+
+    def layers(n):
+        colour, transmission = front_parts(front.matrices[n], device)
+        empty = torch.zeros(3, *SIZE, device=device)
+        return [Layer(0, picture(back.matrices[n], device), empty), Layer(1, colour, transmission)]
+
+    def truth(t):
+        colour, transmission = front_parts(tracks.sample(front, t), device)
+        return colour + transmission * picture(tracks.sample(back, t), device)
+
+    frames = torch.stack([truth(n) for n in range(5)])
+    return [back, front], layers, frames, truth
+
+
+def test_composite_recomposes_the_frame_at_whole_t(device):
+    tracks_, layers, frames, _ = layered(device)
+    for n in range(5):
+        image, missing = render.composite(layers(n), tracks_, n, n)
+        assert (image - frames[n]).abs().max() < 1e-6 and not missing.any()
+
+
+def test_composite_moves_back_and_front_by_their_own_tracks(device):
+    tracks_, layers, frames, truth = layered(device)
+    for t in (0.6, 1.4, 3.2):
+        n = math.floor(t)
+        image, missing = render.composite(layers(n), tracks_, n, t)
+        shift = tracks.sample(tracks_[0], t)[:2, 2] - tracks_[0].matrices[n][:2, 2]
+        cols = math.floor(-float(shift[0]) - 0.5) + 1
+        assert missing[:, -cols:].all() and not missing[:, :-cols].any()
+        expected = truth(t)
+        assert (image - expected)[:, 4:-4, 4:-cols - 4].abs().max() < 3e-3
+        assert (frames[n] - expected)[:, 4:-4, 4:-cols - 4].abs().max() > 0.02
+        assert cols >= 2
+        full = render.at(frames, tracks_, n, t, layers)
+        assert (full - expected)[:, 4:-4, -cols:].abs().max() < 3e-3
+        assert torch.equal(full[:, :, :-cols], image[:, :, :-cols])
+
+
+def test_layers_composite_back_to_front(device):
+    still = track_of([torch.eye(3, dtype=torch.float64)] * 2, 'identity')
+
+    def flat(v):
+        return torch.full((3, *SIZE), v, device=device)
+
+    layers = [Layer(0, flat(0.2), flat(0.0)), Layer(0, flat(0.3), flat(0.5)), Layer(0, flat(0.1), flat(0.4))]
+    image, _ = render.composite(layers, [still], 0, 0.5)
+    assert (image - (0.1 + 0.4 * (0.3 + 0.5 * 0.2))).abs().max() < 1e-6
+
+
+def test_moved_transmission_stays_within_zero_and_one(device):
+    still = track_of([g.translation(0, 0) for _ in range(2)])
+    pan = track_of([g.translation(1.0 * n, 0) for n in range(2)])
+    transmission = torch.ones(3, *SIZE, device=device)
+    transmission[:, :, 40:60] = 0
+    layers = [Layer(0, torch.ones(3, *SIZE, device=device), torch.zeros(3, *SIZE, device=device)),
+              Layer(1, torch.zeros(3, *SIZE, device=device), transmission)]
+    image, _ = render.composite(layers, [still, pan], 0, 0.5)
+    assert image.min() >= 0 and image.max() <= 1
+    assert (image[:, :, 40] - 0.5).abs().max() < 0.05
+
+
+def test_convert_gives_five_frames_per_two_and_repeats_without_motion(device):
+    moving = track_of([g.translation(-3.0 * n, 0) for n in range(4)])
+    frames = (shot(moving, device).clamp(0, 1) * 65535).round().to(torch.uint16)
+    out = list(render.convert(frames, [moving]))
+    assert len(out) == 10 and all(o.dtype == torch.uint16 for o in out)
+    assert torch.equal(out[0], frames[0]) and torch.equal(out[5], frames[2])
+    assert not torch.equal(out[1], frames[0])
+    still = track_of([torch.eye(3, dtype=torch.float64)] * 4, 'identity')
+    repeated = list(render.convert(frames, [still]))
+    assert all(torch.equal(o, frames[math.floor(t)]) for o, t in zip(repeated, render.times(4)))
+
+
+def test_without_layers_the_frame_follows_the_dominant_track(device):
+    moving = track_of([g.translation(-3.0 * n, 0) for n in range(4)], support=0.3)
+    still = track_of([torch.eye(3, dtype=torch.float64)] * 4, 'identity', support=0.7)
+    frames = shot(moving, device)
+    assert torch.equal(render.at(frames, [still, moving], 1, 1.4), frames[1])
+    assert not torch.equal(render.at(frames, [still, moving._replace(support=0.8)], 1, 1.4), frames[1])
+
+
+def centroid(image):
+    row = image[0, SIZE[0] // 2]
+    weight = (row - row.min()) ** 2
+    return float((weight * torch.arange(SIZE[1], device=image.device)).sum() / weight.sum())
+
+
+def test_a_stepped_track_renders_smoothly(device):
+    track = track_of([g.translation(x, 0) for x in [0.0] * 3 + [12.0] * 3 + [24.0] * 3 + [36.0] * 3])
+    xs = torch.arange(SIZE[1], dtype=torch.float64, device=device)
+
+    def bar(m):
+        u = xs - float(m[0, 2])
+        return torch.exp(-((u - 30) / 3) ** 2).float().expand(3, SIZE[0], -1).clone()
+
+    frames = torch.stack([bar(m) for m in track.matrices])
+    smooth = [centroid(to_float(o)) for o in render.convert(frames, [track])]
+    steps = [b - a for a, b in zip(smooth, smooth[1:])]
+    assert all(s >= -1e-6 for s in steps) and max(steps) < 3
+    assert smooth[-1] - smooth[0] > 30
+    held = [centroid(frames[math.floor(t)]) for t in render.times(len(frames))]
+    assert max(b - a for a, b in zip(held, held[1:])) > 11

@@ -28,9 +28,17 @@ Read `DESIGN.md` before changing anything. It is the contract between the module
 
 | shot | frames | what it is |
 | --- | --- | --- |
-| market-pan | 117 | pan on ones, about 25 px a frame, drawings on threes that move with the camera |
-| street-busy | 100 | backdrop slides 11.5 px a frame, drawings hold still on screen, glows |
-| long-pan | 169 | three paintings at different speeds, defocused trunks, falling snow |
-| s1-day-pan | 43 | accelerating tilt on ones over a walking figure drawn on threes |
-| s1-day-busy | 56 | zoom that steps on threes, then twos |
-| cart-parallax | 105 | several cels sliding at different speeds, everything stepping on threes |
+| market-pan | 117 | one pan on ones, 21 to 25 px a frame, drawings on threes that move with the camera: one moving image |
+| street-busy | 100 | backdrop slides 11.5 px a frame, drawings hold still on screen, glows, a flash: two layers |
+| long-pan | 169 | six paintings at -66, -23, -9, -5, -2 and -1 px a frame, a defocused trunk, falling snow: planes |
+| s1-day-pan | 43 | a figure tilting on ones up to 92 px a frame, redrawn every third frame 22 px to the side, over a slower blurred background: two layers with a moving front |
+| s1-day-busy | 56 | one zoom that steps on threes, then twos (the head follows the same zoom): one moving image on a stepped track |
+| cart-parallax | 105 | steps on threes, every step a redraw that carries the travel: animation, left as it is |
+
+Every frame also carries a shared shake of 0.1 to 0.6 px on ones.
+
+## The machine is shared
+
+The owner plays games on this machine while agents work. When a game is running (`pgrep -f steamapps`), keep at
+most three agents in flight, one job per agent, and make sure the session's process tree is held at nice 19 on
+CPUs 6, 7, 14 and 15 (the lead runs a loop for that). Heavy load has crashed the owner's game before.

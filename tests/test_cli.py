@@ -11,6 +11,7 @@ from cadence import cli, io, render
 from cadence import layers as layers_
 from cadence import tracks as tracks_
 from cadence.io import save_png, to_u16
+from cadence.model import Layer
 from test_evaluate import SIZE, layered, pan, shot, still
 
 
@@ -115,7 +116,7 @@ def test_auto_takes_the_layers_and_falls_back_when_they_make_up_the_strip(tmp_pa
     monkeypatch.setattr(layers_, 'split', lambda f, tr: case.layers)
     lines, out = run('convert', str(folder))
     summary = json.loads((out / 'summary.json').read_text())
-    assert summary['mode'] == 'layers' and summary['why'] == ['20.00% of the frame holds still over one moving track']
+    assert summary['mode'] == 'layers' and summary['why'][0].endswith('% of the frame holds still over one moving track')
     assert summary['scores']['flips']['flips'] == 0 and summary['scores']['made up']['classes']['strip'] < 0.02
     assert lines[0].startswith('held: layers, moved ') and 'grey strip 100.0%' in lines[0] and 'flips 0.00%' in lines[0]
 
@@ -136,9 +137,14 @@ def test_auto_takes_the_layers_and_falls_back_when_they_make_up_the_strip(tmp_pa
     assert lines[0].startswith('held: layers, ') and 'fell back' not in lines[0]
 
 
+def two_speeds(device):
+    half = SIZE[1] // 2
+    return to_u16(torch.cat([shot(pan(-4.0, 9), device)[..., :half], shot(pan(2.5, 9), device)[..., half:]], -1))
+
+
 def test_a_shot_with_a_second_moving_track_is_never_moved_as_one_image(tmp_path, monkeypatch, run, device):
-    frames = to_u16(shot(pan(-4.0, 9), device))
-    monkeypatch.setattr(tracks_, 'estimate', lambda f: [pan(-4.0, len(f), 0.4), pan(-1.0, len(f), 0.1), still(len(f))])
+    frames = two_speeds(device)
+    monkeypatch.setattr(tracks_, 'estimate', lambda f: [pan(-4.0, len(f), 0.4), pan(2.5, len(f), 0.1), still(len(f))])
     monkeypatch.setattr(layers_, 'split', lambda f, tr: None)
     asked = []
     monkeypatch.setattr(cli, '_planes', lambda f, tr, mode: asked.append(mode))
@@ -149,15 +155,24 @@ def test_a_shot_with_a_second_moving_track_is_never_moved_as_one_image(tmp_path,
 
 
 def test_a_shot_of_several_moving_tracks_is_converted_as_planes(tmp_path, monkeypatch, run, device):
-    case = layered(9, device)
-    monkeypatch.setattr(tracks_, 'estimate', lambda f: [pan(-4.0, len(f), 0.4), pan(-1.0, len(f), 0.1), still(len(f))])
+    monkeypatch.setattr(tracks_, 'estimate', lambda f: [pan(-4.0, len(f), 0.4), pan(2.5, len(f), 0.1), still(len(f))])
     monkeypatch.setattr(layers_, 'split', lambda f, tr: None)
     solved = []
+    frames = two_speeds(device)
+    right = torch.zeros(1, *SIZE, device=device)
+    right[..., SIZE[1] // 2:] = 1
+
+    def halves(n):
+        f = io.to_float(frames[n])
+        return [Layer(0, f * (1 - right), torch.zeros_like(f)), Layer(1, f * right, (1 - right).expand_as(f))]
+
     monkeypatch.setattr(cli.planes_, 'solve', lambda f, tr: solved.append(len(tr)))
-    monkeypatch.setattr(cli.planes_, 'layers', lambda f, tr, planes: case.layers)
-    lines, out = run('convert', str(folder_of(case.frames, tmp_path / 'forest')))
+    monkeypatch.setattr(cli.planes_, 'layers', lambda f, tr, planes: halves)
+    monkeypatch.setattr(cli, 'WHOLE', 0.05)
+    lines, out = run('convert', str(folder_of(frames, tmp_path / 'forest')))
     summary = json.loads((out / 'summary.json').read_text())
-    assert solved == [2] and summary['mode'] == 'planes' and 'classes' not in summary['scores']['made up']
+    assert solved == [2] and summary['mode'] == 'planes', summary['why']
+    assert 'classes' not in summary['scores']['made up']
     assert lines[0].startswith('forest: planes, moved ')
 
 

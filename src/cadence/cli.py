@@ -15,7 +15,7 @@ import numpy as np
 import torch
 from torch import Tensor
 
-from . import evaluate, io, render
+from . import evaluate, geometry, io, render
 from . import layers as layers_
 from . import planes as planes_
 from . import tracks as tracks_
@@ -143,27 +143,55 @@ def predictor(mode: str, tracks: list[Track], split: Layers = None) -> evaluate.
     return predict
 
 
-def _apart(tracks: list[Track]) -> tuple[float, str]:
+def shares(frames: Tensor, tracks: list[Track]) -> list[float]:
+    """Per track, the share of the frame that provably follows it and not the leading track, measured on up to
+    SAMPLE frames where the two move at least a pixel apart (1 for the leading track itself).
+
+    A track's own support cannot say this: while a pan rests, everything "holds still" with it.
+    """
+    lead = _lead(tracks)
+    if lead is None:
+        return [0.0] * len(tracks)
+    thr = evaluate.noise(frames, tracks)
+    (h, w), count = lead.size, len(frames)
+    corners = torch.tensor([[0, 0], [w - 1, 0], [0, h - 1], [w - 1, h - 1]], dtype=torch.float64, device=lead.matrices.device)
+    step = lambda track, n: track.matrices[n + 1] @ torch.linalg.inv(track.matrices[n])
+    out = []
+    for other in tracks:
+        if other is lead:
+            out.append(1.0)
+            continue
+        apart = [n for n in range(1, count - 1) if (geometry.apply(step(lead, n), corners)
+                                                     - geometry.apply(step(other, n), corners)).norm(dim=-1).max() >= 1]
+        picks = apart[::max(1, len(apart) // evaluate.SAMPLE)][:evaluate.SAMPLE]
+        seen = [float(layers_.evidence(frames, lead, n, thr, other).front.float().mean()) for n in picks]
+        out.append(sum(seen) / len(seen) if seen else 0.0)
+    return out
+
+
+def _apart(frames: Tensor, tracks: list[Track]) -> tuple[float, str]:
     """The largest share of the frame that follows something other than the leading track, and what it does."""
     lead = _lead(tracks)
-    other = max((t for t in tracks if t is not lead), key=lambda t: t.support, default=None)
-    if other is None:
+    found = [(share, t) for share, t in zip(shares(frames, tracks), tracks) if t is not lead]
+    if not found:
         return 0.0, 'holds still'
-    return other.support, 'moves on a track of its own' if render.moves(other) else 'holds still'
+    share, other = max(found, key=lambda x: x[0])
+    return share, 'moves on a track of its own' if render.moves(other) else 'holds still'
 
 
 def _split(frames: Tensor, tracks: list[Track], mode: str) -> Layers:
     """The shot's layers when they may be used: asked for, or 'auto' with enough of the frame off the leading track."""
-    wanted = mode == 'layers' or (mode == 'auto' and _apart(tracks)[0] >= evaluate.IDENTITY)
+    wanted = mode == 'layers' or (mode == 'auto' and _apart(frames, tracks)[0] >= evaluate.IDENTITY)
     return layers_.split(frames, tracks) if wanted and _lead(tracks) is not None else None
 
 
 def _planes(frames: Tensor, tracks: list[Track], mode: str) -> Layers:
     """The shot's layers as rigid paintings (`cadence.planes`) when they may be used: asked for, or 'auto' with at
-    least two moving tracks that each carry `evaluate.IDENTITY` of the frame. Tracks that never move are left out:
+    least two moving tracks that each carry `evaluate.IDENTITY` of the frame (`shares`). Tracks that never move are left out:
     what holds still on such a shot (falling snow) stays in the picture as residual."""
     moving = [i for i, t in enumerate(tracks) if render.moves(t)]
-    carrying = [i for i in moving if tracks[i].support >= evaluate.IDENTITY]
+    carried = shares(frames, tracks) if mode == 'auto' else []
+    carrying = [i for i in moving if mode == 'auto' and carried[i] >= evaluate.IDENTITY]
     if not (mode == 'planes' and len(moving) >= 2) and not (mode == 'auto' and len(carrying) >= 2):
         return None
     used = moving if mode == 'planes' else carrying
@@ -182,10 +210,10 @@ def layered(frames: Tensor, tracks: list[Track], mode: str) -> tuple[Layers, str
     return planes, None if planes is None else 'planes'
 
 
-def _order(tracks: list[Track], split: Layers, mode: str, kind: str = 'layers') -> tuple[list[str], str]:
-    share, does = _apart(tracks)
+def _order(frames: Tensor, tracks: list[Track], split: Layers, mode: str, kind: str = 'layers') -> tuple[list[str], str]:
     if _lead(tracks) is None:
         return ['repeat'], 'no moving track was found'
+    share, does = _apart(frames, tracks) if mode == 'auto' else (0.0, '')
     if mode in ('layers', 'planes') and split is None:
         return ['moved'], f'{mode} were asked for but do not apply to this shot'
     if mode != 'auto':
@@ -219,7 +247,7 @@ def choose(frames: Tensor, tracks: list[Track], split: Layers, mode: str = 'auto
     `feed(t, image)` sees every output of an attempt as it is scored and returns the image, so a caller can write
     the attempt while it is judged.
     """
-    order, reason = _order(tracks, split, mode, kind)
+    order, reason = _order(frames, tracks, split, mode, kind)
     classes = evaluate.layer_classes(len(frames), tracks, split) if split is not None and kind == 'layers' else None
     why, tried = [reason], {}
     for m in order:

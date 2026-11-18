@@ -168,6 +168,13 @@ No single score sees everything, so a change is judged on all of them together.
   repetition) and 100% (the strip painted grey). Sees holes, fills and wrong mixtures. Blind to a halo and to a
   drawing dragged by the wrong track (a source pixel moved by the wrong track is still a source pixel), and it
   counts the honest new mixture of an antialiased edge over a new backdrop.
+- **Dragged motions**, on the outputs alone: content on the wrong track is moved forward between two outputs of
+  one source frame and snaps back at the next source frame. Per 256 px tile, each motion of a pixel or more
+  between two such outputs (the three highest peaks of their phase correlation) must go on into the next output.
+  Sees what made up pixels cannot: a plane riding another plane, a backdrop moved with a drawing. Blind to motion
+  under a pixel an output and to content smaller than a tile's weakest peak. Measured: 0 to 2% of the judged
+  motions with true tracks, 11 to 95% with one plane on another's track, 16 to 28% on long-pan when two of its
+  planes are missing.
 - **Flips**: provably held pixels whose label or transmission changes between two frames of a hold. Sees crawl.
 - **Held pair prediction**: render frame `n` at the matrices of a later frame of the same hold of the leading
   track (knot to knot for a stepped track) and compare where the source proves the content held. Pairs whose
@@ -181,9 +188,9 @@ No single score sees everything, so a change is judged on all of them together.
 **Mode per shot (`cadence.cli`).** `moved` when the whole frame is one moving image, `layers` when part of the
 frame provably follows a second track (measured from the frames, not from track support: a pan that comes to
 rest holds still without anything being in front), `planes` when several moving tracks each carry part of the
-frame, `repeat` when nothing is trusted. A shot gets one mode for its whole length. A mode whose made up share
-passes a bound anywhere in the shot is ruled out and the whole shot falls back to `repeat`, never from `layers`
-to `moved`. The frames that are scored are the frames that are written, at the output's own instants.
+frame, `repeat` when nothing is trusted or no moving track explains 0.5% of the frame. A shot gets one mode for
+its whole length. A mode whose made up share or whose share of dragged motions passes a bound anywhere in the
+shot is ruled out and the whole shot falls back to `repeat`, never from `layers` to `moved`. The frames that are scored are the frames that are written, at the output's own instants.
 `repeat` shows the nearest source frame, so its cuts and drawing changes fall where a converted shot's do. The
 video and `summary.json` say which mode a shot got and why; `repeat` is reported as not converted.
 

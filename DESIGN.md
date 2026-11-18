@@ -15,7 +15,7 @@ This file is the contract between the modules. Change it in the same commit as t
    it moves as one image. A layer is split from what lies behind it only where the two move differently, which
    is exactly where the frames carry the evidence to split them.
 3. **Evidence is gated.** A pixel counts for one reading over another only where the two readings predict
-   values that differ by more than twice the noise threshold. Everywhere else grain would pick a side (on
+   values (means over 3 x 3, so grain averages out) that differ by more than twice the noise threshold. Everywhere else grain would pick a side (on
    encoded footage it picks "held still"), so the pixel is undecided by construction and takes the label of
    the region it sits in. An undecided region renders the same under either reading, as long as it is kept
    whole.
@@ -48,10 +48,10 @@ and stays on the identity track.
 **Stepped tracks.** Some shots move the camera on twos or threes: the content holds for 2 or 3 frames, then
 steps rigidly. The frames of a hold carry exactly equal matrices (decided by a test on the frames before any
 refinement, never by comparing refined numbers), and the continuous track passes through each hold at its
-centre time. A hold longer than 4 frames is a rest: the track stays on it, and leaves it so that the first
-step takes as long as the steps after it. Footage often carries a small shake on ones on top of everything
-(a fraction of a pixel, the same for every track); it is measured once per shot and is not what holds are
-judged on.
+centre time. A hold longer than 4 frames is a rest: the track stays on it, and enters and leaves it so that
+the step beside it takes as long as the other steps. Footage often carries a small shake on ones on top of
+everything (a fraction of a pixel, the same for every track). A track on ones keeps it in its motion; a
+stepped track drops it, so its holds stay exactly equal and the shake stays in the source pixels as it was.
 
 **Layer** of track `g` at frame `n`: premultiplied colour `P_g^n` and transmission `T_g^n` (per channel, 1 where
 the layer lets everything behind it through), both on frame `n`'s pixel grid. Tracks have one depth order per
@@ -106,8 +106,8 @@ frames -> tracks -> layers (plates, planes) -> render -> encode
 `b` over the 3 x 3 around the warped position, widened by the noise threshold. It ignores the resampling
 difference between two frames and so is far quieter on held pairs than a plain difference.
 
-**Noise threshold.** Measured per shot, near the 99.5th percentile of the interval residual of pixels that do
-match under the dominant track. Never a constant, never a median absolute deviation (held pairs of encoded
+**Noise threshold.** Measured per shot: the 99.5th percentile of the interval residual over the pixels the
+kept candidates explain. Never a constant, never a median absolute deviation (held pairs of encoded
 footage are bit identical over half the frame).
 
 A shot whose only track is the identity is passed through. A shot with one moving track and nothing decisive on

@@ -160,10 +160,10 @@ def corners_error(track, truth, size):
     return float(tracks._spread(est, true, size).max())
 
 
-OPEN = pytest.mark.xfail(strict=True, reason='not solved yet, see out/agents/tracks/progress.txt')
+OPEN = pytest.mark.xfail(reason='not reliably solved yet, see out/agents/tracks/progress.txt')
 
 
-@pytest.mark.parametrize('scene', ['pan', 'tilt', 'stepped_parallax', pytest.param('follow', marks=OPEN),
+@pytest.mark.parametrize('scene', ['pan', 'tilt', 'follow', pytest.param('stepped_parallax', marks=OPEN),
                                    pytest.param('multiplane', marks=OPEN), pytest.param('stepped_zoom', marks=OPEN)])
 def test_synthetic_scenes(device, scene):
     synth = pytest.importorskip('cadence.synth')

@@ -1,7 +1,8 @@
 """Scores of converter outputs against exact truth or against what the source proves. See DESIGN.md, section 4.5."""
 
 import math
-from typing import Callable
+from itertools import islice
+from typing import Callable, Iterable
 
 import torch
 from torch import Tensor
@@ -59,12 +60,15 @@ def _summary(scores: list[dict], key: str) -> dict:
     return {'total': _total(scores), 'worst': [s[key] for s in ranked[:WORST]], key + 's': scores}
 
 
-def against_truth(shot, outputs) -> dict:
-    """A synthetic shot's exact output frames (`shot.truth`) against the converter's outputs, one for one.
+def against_truth(shot, outputs: Iterable[Tensor]) -> dict:
+    """A synthetic shot's exact output frames (`shot.truth`) against the converter's outputs in output order.
 
-    Returns the score of every frame, their total and `worst`, the frames with the most pixels over 12 codes first.
+    The truth stops at the last source frame, so only the first `len(shot.truth)` outputs are compared; fewer is an
+    error. Returns the score of every frame, their total and `worst`, the frames with the most pixels over 12 codes
+    first.
     """
-    scores = [error(o, t) | {'frame': k} for k, (o, t) in enumerate(zip(outputs, shot.truth, strict=True))]
+    pairs = zip(islice(outputs, len(shot.truth)), shot.truth, strict=True)
+    scores = [error(o, t) | {'frame': k} for k, (o, t) in enumerate(pairs)]
     return _summary(scores, 'frame')
 
 

@@ -79,10 +79,14 @@ def single(frames: Tensor, track: Track, t: float) -> Tensor:
     return _single(frames, track, math.floor(t), t)
 
 
+def _stacked(layer: Layer) -> Tensor:
+    return torch.cat([layer.colour, layer.transmission])
+
+
 def _moved_layer(layer: Layer, tracks: list[Track], n: int, t: float) -> tuple[Tensor, Tensor, Tensor]:
     track = tracks[layer.track]
     a = track.matrices[n] @ torch.linalg.inv(tracks_.sample(track, t))
-    moved, _ = geometry.warp(torch.cat([layer.colour, layer.transmission]), a)
+    moved, _ = geometry.warp(_stacked(layer), a)
     return moved[:3], moved[3:].clamp(0, 1), shows(a, tuple(moved.shape[-2:]), moved.device)
 
 
@@ -117,19 +121,21 @@ def at(frames: Tensor, tracks: list[Track], n: int, t: float, layers: Layers | N
     """The output image at time `t` built from source frame `n` (float, 3 x H x W), as `convert` makes it.
 
     Without layers the frame moves with the dominant track as in `single`, or stays as it is when that track does
-    not move. With layers (a function from a frame index to its layers) each layer moves with its own track, and
-    the back layer's pixels that frame `n` does not show come from the nearest frames' back layers that show them.
-    Only the frames in `frames` are read, so a caller can withhold the frames after `n`.
+    not move. With layers (a function from a frame index to its layers, one per track in a fixed order) each layer
+    moves with its own track, and its pixels that frame `n` does not show come from the same track's layers of the
+    nearest frames that show them. Only the frames in `frames` are read, so a caller can withhold those after `n`.
     """
     if layers is None:
         track = dominant(tracks)
         return _image(frames[n]) if track is None else _single(frames, track, n, t)
-    own = layers(n)
-    parts = [_moved_layer(layer, tracks, n, t) for layer in own]
-    colour, transmission, valid = parts[0]
-    if not valid.all():
-        colour, _ = _fill(colour, ~valid, lambda m: layers(m)[0].colour, len(frames), tracks[own[0].track], n, t)
-        parts[0] = (colour, transmission, valid)
+    parts = []
+    for i, layer in enumerate(layers(n)):
+        colour, transmission, shown = _moved_layer(layer, tracks, n, t)
+        if not shown.all():
+            both, _ = _fill(torch.cat([colour, transmission]), ~shown, lambda m: _stacked(layers(m)[i]), len(frames),
+                            tracks[layer.track], n, t)
+            colour, transmission = both[:3], both[3:].clamp(0, 1)
+        parts.append((colour, transmission, shown))
     return _over(parts)
 
 

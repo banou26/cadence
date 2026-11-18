@@ -1,11 +1,16 @@
+import json
 import math
+import subprocess
+from pathlib import Path
 from typing import NamedTuple
 
 import pytest
 import torch
 
-from cadence import evaluate, render
+from cadence import cli, evaluate, io, render, synth
 from cadence import geometry as g
+from cadence import tracks as tracks_
+from cadence.io import save_png, to_u16
 from cadence.model import Layer, Track
 
 SIZE = (64, 96)
@@ -69,6 +74,8 @@ def test_against_truth_names_the_worst_frame(device):
     score = evaluate.against_truth(Shot(truth), list(outputs))
     assert score['worst'][:2] == [3, 1] and score['total']['over12'] == 56
     assert [f['over4'] for f in score['frames']] == [0, 16, 0, 40, 0]
+    longer = torch.cat([outputs, outputs[:2] + 1])
+    assert evaluate.against_truth(Shot(truth), iter(longer)) == score
     with pytest.raises(ValueError):
         evaluate.against_truth(Shot(truth), list(outputs[:4]))
 
@@ -150,3 +157,49 @@ def test_dropped_frames_score_the_interpolation(device):
     assert [s['frame'] for s in good['frames']] == [1, 3, 5, 7] and good['judged'] > 0.9
     assert good['total']['over4'] < 0.001 * good['total']['pixels']
     assert held['total']['over4'] > 0.5 * held['total']['pixels']
+
+
+def probe(path, entries):
+    out = subprocess.run(['ffprobe', '-v', 'error', '-count_frames', '-select_streams', 'v', '-show_entries',
+                          f'stream={entries}', '-of', 'json', str(path)], capture_output=True, text=True, check=True)
+    return json.loads(out.stdout)['streams'][0]
+
+
+def test_cli_converts_and_evaluates_a_shot_folder(tmp_path, monkeypatch, capsys, device):
+    frames = to_u16(shot(pan(-4.0, 9), device))
+    folder = tmp_path / 'shot'
+    for n, frame in enumerate(frames):
+        save_png(folder / f'f{n:05d}.png', frame)
+    monkeypatch.setattr(io, 'ROOT', tmp_path)
+    monkeypatch.setattr(tracks_, 'estimate', lambda f: [still(len(f)), pan(-4.0 * (2 if len(f) == 5 else 1), len(f))],
+                        raising=False)
+
+    cli.main(['convert', str(folder), '--count', '4'])
+    out = Path(capsys.readouterr().out.strip())
+    assert sorted(p.name for p in out.iterdir()) == [
+        'converted.mkv', 'converted.mp4', 'run.json', 'side-by-side.mp4', 'tracks.json']
+    assert probe(out / 'converted.mkv', 'codec_name,nb_read_frames') == {'codec_name': 'ffv1', 'nb_read_frames': '10'}
+    assert probe(out / 'side-by-side.mp4', 'width')['width'] == 2 * SIZE[1] + cli.DIVIDER
+    written = json.loads((out / 'tracks.json').read_text())
+    assert written[1]['runs'] == [[0, 0], [1, 1], [2, 2], [3, 3]] and written[0]['model'] == 'identity'
+
+    cli.main(['evaluate', str(folder)])
+    out = Path(capsys.readouterr().out.strip().splitlines()[-1])
+    results = json.loads((out / 'scores.json').read_text())
+    over4 = {name: r['total']['over4'] / r['total']['pixels'] for name, r in results.items()}
+    assert over4['held pairs'] < 0.01 and over4['held pairs, repetition'] > 0.5
+    assert over4['dropped frames'] < 0.01 and over4['dropped frames, repetition'] > 0.5
+    assert over4['identity'] == 0
+    assert all(torch.equal(a, frames[math.floor(t)]) for a, t in zip(cli.repeat(frames), render.times(9), strict=True))
+
+
+def test_cli_scores_a_synthetic_shot(tmp_path, monkeypatch, capsys, device):
+    truth = synth.make('pan', (54, 96), 6, 0, device)
+    monkeypatch.setattr(io, 'ROOT', tmp_path)
+    monkeypatch.setattr(tracks_, 'estimate', lambda f: truth.tracks, raising=False)
+    cli.main(['synth', 'pan', '--size', '54x96', '--frames', '6'])
+    out = Path(capsys.readouterr().out.strip().splitlines()[-1])
+    results = json.loads((out / 'scores.json').read_text())
+    assert set(results) == {'true layers', 'true tracks, no layers', 'converter', 'repetition'}
+    assert results['converter']['total']['psnr'] > results['repetition']['total']['psnr'] + 10
+    assert len(results['converter']['frames']) == len(truth.truth) == 13

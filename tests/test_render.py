@@ -1,9 +1,10 @@
 import math
 
+import pytest
 import torch
 
+from cadence import evaluate, render, synth, tracks
 from cadence import geometry as g
-from cadence import render, tracks
 from cadence.io import to_float
 from cadence.model import Layer, Track
 
@@ -109,7 +110,8 @@ OPACITY = torch.tensor([1.0, 1.0, 0.6])
 
 
 def front_parts(matrix, device):
-    alpha = disc(*coords(matrix, device), 50.0, 36.0)
+    u, v = coords(matrix, device)
+    alpha = torch.maximum(disc(u, v, 50.0, 36.0), torch.exp(-(u / 4) ** 2).float())
     return alpha * GLOW.to(device)[:, None, None], 1 - alpha * OPACITY.to(device)[:, None, None]
 
 
@@ -146,12 +148,15 @@ def test_composite_moves_back_and_front_by_their_own_tracks(device):
         cols, rows = math.ceil(-float(shift[0])), math.ceil(float(shift[1]))
         assert missing[:, -cols:].all() and missing[:rows].all() and not missing[rows:, :-cols].any()
         expected = truth(t)
-        assert (image - expected)[:, 4:-4, 4:-cols - 4].abs().max() < 3e-3
+        assert (image - expected)[:, 4:-4, 8:-cols - 4].abs().max() < 3e-3
         assert (frames[n] - expected)[:, 4:-4, 4:-cols - 4].abs().max() > 0.02
         assert cols >= 2
         full = render.at(frames, tracks_, n, t, layers)
         assert (full - expected)[:, 4:-4, -cols:].abs().max() < 3e-3
-        assert torch.equal(full[:, rows:, :-cols], image[:, rows:, :-cols])
+        front = math.ceil(float(tracks.sample(tracks_[1], t)[0, 2] - tracks_[1].matrices[n][0, 2]))
+        assert (full - expected)[:, 4:-4, :front].abs().max() < 1e-2
+        assert t > 3 or (image - expected)[:, 4:-4, :front].abs().max() > 0.05
+        assert torch.equal(full[:, rows:-2, front:-cols], image[:, rows:-2, front:-cols])
 
 
 def test_layers_composite_back_to_front(device):
@@ -175,6 +180,21 @@ def test_moved_transmission_stays_within_zero_and_one(device):
     image, _ = render.composite(layers, [still, pan], 0, 0.5)
     assert image.min() >= 0 and image.max() <= 1
     assert (image[:, :, 40] - 0.5).abs().max() < 0.05
+
+
+def test_transmission_filled_from_a_neighbour_stays_within_zero_and_one(device):
+    still = track_of([torch.eye(3, dtype=torch.float64)] * 3, 'identity')
+    front = track_of([g.translation(2.5 * n, 0) for n in range(3)])
+    columns = torch.arange(SIZE[1], device=device)
+
+    def layers(n):
+        ink = (columns >= 2.5 * n - 2).float().expand(3, SIZE[0], -1)
+        return [Layer(0, torch.ones(3, *SIZE, device=device), torch.zeros(3, *SIZE, device=device)),
+                Layer(1, torch.zeros(3, *SIZE, device=device), ink)]
+
+    for t in (1.2, 1.5, 1.8):
+        image = render.at(torch.zeros(3, 3, *SIZE, device=device), [still, front], 1, t, layers)
+        assert image.min() >= 0 and image.max() <= 1
 
 
 def test_convert_gives_five_frames_per_two_and_repeats_without_motion(device):
@@ -218,3 +238,18 @@ def test_a_stepped_track_renders_smoothly(device):
     assert smooth[-1] - smooth[0] > 30
     held = [centroid(frames[math.floor(t)]) for t in render.times(len(frames))]
     assert max(b - a for a, b in zip(held, held[1:])) > 11
+
+
+FLOOR = {'still': 0, 'pan': 0.005, 'tilt': 0.003, 'follow': 0.001, 'multiplane': 0.001, 'stepped_zoom': 0.03,
+         'stepped_parallax': 0.09}
+
+
+@pytest.mark.parametrize('scene', synth.SCENES)
+def test_true_tracks_and_layers_render_the_synthetic_truth(scene, device):
+    shot = synth.make(scene, (108, 192), 12, 0, device)
+    rendered = evaluate.against_truth(shot, render.convert(shot.clean, shot.tracks, shot.layers.__getitem__))['total']
+    held = (shot.clean[math.floor(t)] for t in render.times(12))
+    control = evaluate.against_truth(shot, held)['total']
+    assert rendered['over4'] <= FLOOR[scene] * rendered['pixels']
+    if scene != 'still':
+        assert rendered['over4'] < control['over4'] / 2 and rendered['psnr'] > control['psnr'] + 5

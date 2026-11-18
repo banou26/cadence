@@ -113,36 +113,32 @@ def _lead(tracks: list[Track]) -> Track | None:
     return max((t for t in tracks if render.moves(t)), key=lambda t: t.support, default=None)
 
 
-def renderer(mode: str, frames: Tensor, tracks: list[Track], split: Layers = None) -> Callable[[float], Tensor]:
-    """The output of `mode` at time `t` (float, 3 x H x W). 'repeat': plain repetition, frame `floor(t)`. 'moved':
-    the shot moved as one image by its moving track with the most support (`render.single`). 'layers': the layers
-    of `split` from frame `render.nearest(t)` (`render.at`), or 'moved' when there are none."""
-    if mode == 'repeat' or _lead(tracks) is None:
-        return lambda t: _image(frames[math.floor(t)])
-    if mode == 'moved' or split is None:
-        lead = _lead(tracks)
-        return lambda t: render.single(frames, lead, t)
+def renderer(mode: str, frames: Tensor, tracks: list[Track], split: Layers = None) -> Callable[..., Tensor]:
+    """`at(t, n=None)`: the output of `mode` at time `t` (float, 3 x H x W) built from source frame `n`, by default
+    `floor(t)` for 'repeat' (plain repetition) and `render.nearest(t)` otherwise. 'moved': the shot moved as one
+    image by its moving track with the most support (as `render.single`). 'layers': the layers of `split`
+    (`render.at`), or 'moved' when there are none."""
+    lead = _lead(tracks)
+    if mode == 'repeat' or lead is None:
+        return lambda t, n=None: _image(frames[math.floor(t) if n is None else n])
+    used, layers = (tracks, split) if mode == 'layers' and split is not None else ([lead], None)
     count = len(frames)
-    return lambda t: render.at(frames, tracks, render.nearest(t, count), t, split)
+    return lambda t, n=None: render.at(frames, used, render.nearest(t, count) if n is None else n, t, layers)
 
 
 def predictor(mode: str, tracks: list[Track], split: Layers = None) -> evaluate.Predict:
     """`predict(past, n, t)` of `mode` for `evaluate.held_pairs`. For 'layers' with `split` (made from every frame)
     the back layer is completed without the frames after `n`, but the labels saw them: an upper bound. Without
     `split` the layers are made from `past` alone, which is causal and slow."""
-    lead = _lead(tracks)
-    if mode == 'repeat' or lead is None:
-        return lambda past, n, t: past[n]
-    if mode == 'moved':
-        return lambda past, n, t: render.single(past, lead, t)
-
-    def layered(past: Tensor, n: int, t: float) -> Tensor:
-        if split is not None:
-            later = frozenset(range(n + 1, len(lead.matrices)))
-            return render.at(past, tracks, n, t, lambda k: split(k, later))
-        made = layers_.split(past, [track._replace(matrices=track.matrices[:len(past)]) for track in tracks])
-        return render.single(past, lead, t) if made is None else render.at(past, tracks, n, t, made)
-    return layered
+    def predict(past: Tensor, n: int, t: float) -> Tensor:
+        layers = split
+        if mode == 'layers' and split is None:
+            layers = layers_.split(past, [track._replace(matrices=track.matrices[:len(past)]) for track in tracks])
+        elif split is not None:
+            later = frozenset(range(n + 1, len(tracks[0].matrices)))
+            layers = lambda k: split(k, later)
+        return renderer(mode, past, tracks, layers)(t, n)
+    return predict
 
 
 def _split(frames: Tensor, tracks: list[Track], mode: str) -> Layers:
@@ -265,7 +261,8 @@ def scores(frames: Tensor, tracks: list[Track], mode: str = 'auto', fps: Fractio
            estimate: Callable[[Tensor], list[Track]] | None = None) -> dict:
     """Every score of the mode `choose` picks, each next to its control: made up shares, flips (layers), held pairs
     (causal; for layers also the upper bound; plain repetition), the identity check and the dropped frame holdout
-    with plain repetition. `estimate` (`tracks.estimate` by default) is called once more, on the even frames."""
+    with plain repetition. `estimate` (`tracks.estimate` by default) is called once more, on the even frames. A
+    dropped frame is rendered from the even frame before it, the one its judged pixels are read from."""
     split = _split(frames, tracks, mode)
     plan = choose(frames, tracks, split, mode, fps)
     out = {'mode': plan.mode, 'why': plan.why, 'tried': plan.tried, 'made up': plan.made}
@@ -280,7 +277,7 @@ def scores(frames: Tensor, tracks: list[Track], mode: str = 'auto', fps: Fractio
     def even_at(f: Tensor, tr: list[Track], t: float) -> Tensor:
         if len(f) not in made:
             made[len(f)] = renderer(plan.mode, f, tr, _split(f, tr, plan.mode) if plan.mode == 'layers' else None)
-        return made[len(f)](t)
+        return made[len(f)](t, math.floor(t))
 
     if plan.mode == 'layers':
         out['flips'] = evaluate.flips(frames, tracks, split)

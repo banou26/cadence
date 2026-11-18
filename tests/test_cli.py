@@ -150,7 +150,7 @@ def test_an_asked_mode_is_kept(tmp_path, monkeypatch, run, device):
 
 
 def test_evaluate_scores_the_chosen_mode_next_to_its_controls(tmp_path, monkeypatch, run, device):
-    case = layered(12, device)
+    case = layered(12, device, redrawn={4, 5})
     folder = folder_of(case.frames, tmp_path / 'held')
     monkeypatch.setattr(tracks_, 'estimate', lambda f: case.tracks if len(f) == 12 else [still(len(f), 0.2), pan(-10.6, len(f), 0.8)])
     made, withheld = [], []
@@ -172,16 +172,19 @@ def test_evaluate_scores_the_chosen_mode_next_to_its_controls(tmp_path, monkeypa
     identity = results['identity']['total']
     assert results['mode'] == 'layers' and identity['over12'] == 0 and identity['over4'] < 0.001 * identity['pixels']
     share = lambda s: s['total']['over4'] / max(s['total']['pixels'], 1)
-    assert results['held pairs']['kind'] == 'causal' and len(results['held pairs']['held']['pairs']) == 8
-    assert made[:2] == [12, 6] and made[2:] == [p['pair'] + 1 for p in results['held pairs']['held']['pairs']]
+    causal = results['held pairs']
+    scored = sorted(p['pair'] for part in ('held', 'redraw') for p in causal[part]['pairs'])
+    assert causal['kind'] == 'causal' and len(scored) == 8 and [p['pair'] for p in causal['redraw']['pairs']] == [3]
+    assert made[:2] == [12, 6] and sorted(made[2:]) == [n + 1 for n in scored]
     later = [w for _, w in withheld if w]
     assert len(later) >= 11 and all(w == frozenset(range(min(w), 12)) and min(w) > k for k, w in withheld if w)
     assert share(results['held pairs']['held']) < 0.02 < 0.5 < share(results['held pairs, repetition']['held'])
     assert results['held pairs, upper bound']['kind'].startswith('upper bound')
     assert share(results['dropped frames']) < 0.05 < 0.5 < share(results['dropped frames, repetition'])
+    assert max(f['over4'] / f['pixels'] for f in results['dropped frames']['frames']) < 0.02
     text = '\n'.join(lines)
-    assert 'made up ' in text and 'grey strip 100.0%' in text and 'held pairs, held (8)' in text
-    assert 'held pairs, repetition, redraw (0)' in text
+    assert 'made up ' in text and 'grey strip 100.0%' in text and 'held pairs, held (7)' in text
+    assert 'held pairs, repetition, redraw (2)' in text
 
 
 def test_all_converts_every_shot_folder_that_is_not_a_link(tmp_path, monkeypatch, capsys, device):

@@ -4,6 +4,7 @@ from typing import Callable, NamedTuple
 
 import numpy as np
 import torch
+import torch.nn.functional as F
 from scipy import ndimage
 from torch import Tensor
 
@@ -49,8 +50,10 @@ def build(track: Track, sample: Callable[[int], tuple[Tensor, Tensor]]) -> Plate
     """The median over time of what the frames show of the track.
 
     `sample(n)` returns frame `n` as float (3, H, W) and a bool mask (H, W) of the pixels to use, which
-    should leave out everything that might lie in front of the track. Points nothing showed are filled from
-    the nearest known plate pixel.
+    should leave out everything that might lie in front of the track. A frame gives a plate pixel only where the
+    whole resampling kernel reads pixels it may use, so nothing masked out bleeds in; a sample whose kernel
+    reaches past the frame's edge (where the edge is repeated) is used only where no frame shows the point
+    otherwise. Points nothing showed are filled from the nearest known plate pixel.
     """
     origin, (hp, wp) = extent(track)
     count = len(track.matrices)
@@ -60,16 +63,20 @@ def build(track: Track, sample: Callable[[int], tuple[Tensor, Tensor]]) -> Plate
     for r0 in range(0, hp, ROWS):
         rows = min(ROWS, hp - r0)
         window = (origin[0], origin[1] + r0)
-        stack = torch.full((count, 3, rows, wp), torch.nan, device=device)
+        stacks = torch.full((2, count, 3, rows, wp), torch.nan, device=device)
         for n in range(count):
             image, mask = sample(n)
             m = onto(window, track.matrices[n])
             moved, inside = geometry.warp(image, m, (rows, wp))
-            use, _ = geometry.sample(mask[None].float(), m, (rows, wp), 'nearest')
-            stack[n] = torch.where((inside & (use[0] > 0.5))[None], moved, stack[n])
-        colour[:, r0:r0 + rows] = stack.nanmedian(0).values
-        known[r0:r0 + rows] = ~stack[:, 0].isnan().all(0)
-        del stack
+            used = mask[None, None].float()
+            for k, edge in enumerate((0.0, 1.0)):
+                clear = -F.max_pool2d(-F.pad(used, (geometry.LOBES,) * 4, value=edge), 2 * geometry.LOBES + 1, 1)[0]
+                use, _ = geometry.sample(clear, m, (rows, wp), 'nearest')
+                stacks[k, n] = torch.where((inside & (use[0] > 0.5))[None], moved, stacks[k, n])
+        best, rest = (x.nanmedian(0).values for x in stacks)
+        colour[:, r0:r0 + rows] = torch.where(best.isnan(), rest, best)
+        known[r0:r0 + rows] = ~stacks[1, :, 0].isnan().all(0)
+        del stacks
     if not known.all() and known.any():
         index = ndimage.distance_transform_edt(~known.cpu().numpy(), return_distances=False, return_indices=True)
         iy, ix = (torch.from_numpy(np.ascontiguousarray(i)).to(device) for i in index)

@@ -1,6 +1,5 @@
 import math
 
-import pytest
 import torch
 
 from cadence import geometry as g
@@ -115,7 +114,7 @@ def test_never_seen_points_repeat_the_nearest_seen_pixel_and_no_occluder(device)
     assert float((plate.colour - away).abs().amax(0).min()) > 0.3
     u, v = plate_coords(plate, device)
     hidden = never_seen(u, v) & ~plate.known
-    rim = plate.known & grow(~plate.known, 3) & grow(never_seen(u, v), 6) & middle(plate, device)
+    rim = plate.known & grow(~plate.known, 3) & grow(never_seen(u, v), 6 + g.LOBES) & middle(plate, device)
     assert int(rim.sum()) > 100
     assert float((plate.colour - texture(u, v))[:, rim].abs().max()) < 1 / 255
     seen = plate.known.nonzero().float()
@@ -151,9 +150,6 @@ def test_view_shows_each_frame_where_the_plate_is_known(device):
         assert float((colour - frame(device, n))[:, sure].abs().max()) < 1 / 255
 
 
-@pytest.mark.xfail(strict=True, reason='build reads frames with an 8 tap Lanczos but the mask nearest, so a masked '
-                   'occluder bleeds into plate pixels up to 4 px from it, and the fill spreads that over every '
-                   'never seen point')
 def test_a_masked_occluder_does_not_bleed_into_the_plate(device):
     plate, _, _ = build(device, lambda cover: ~cover)
     u, v = plate_coords(plate, device)
@@ -161,9 +157,6 @@ def test_a_masked_occluder_does_not_bleed_into_the_plate(device):
     assert float((plate.colour - texture(u, v))[:, sure].abs().max()) < 2 / 255
 
 
-@pytest.mark.xfail(strict=True, reason='build takes samples up to half a pixel past a frame\'s outer pixel centres '
-                   'and within the Lanczos edge clamp, so the strips a frame shows at its own edge are off by 5 to 7 '
-                   'codes (render.shows is the stricter mask)')
 def test_plate_is_right_where_a_frame_shows_it_at_its_edge(device):
     plate, _, _ = build(device, lambda cover: ~grow(cover, 4))
     u, v = plate_coords(plate, device)

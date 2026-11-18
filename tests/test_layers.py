@@ -92,12 +92,17 @@ def cel(device, shapes, dx=0.0, dy=0.0, fill=FILL, ink=2.0):
 
 
 def scene(device, shapes=(), moves=lambda n: (0.0, 0.0), flat_from=None, fill=FILL, ink=2.0, light=lambda n: 1.0,
-          glow=None, grain=1.0, count=COUNT, seed=0) -> Scene:
-    """A backdrop sliding by SPEED px a frame under one cel held still on screen, moved by `moves(n)` per frame."""
+          glow=None, grain=1.0, count=COUNT, seed=0, world=None) -> Scene:
+    """A backdrop sliding by SPEED px a frame under one cel held still on screen, moved by `moves(n)` per frame.
+    `world(n)`, when given, is a cel of the backdrop's own (its premultiplied colour and coverage at frame n), drawn
+    on the backdrop before the held cel."""
     gen = torch.Generator().manual_seed(seed)
     frames, alphas, backs = [], [], []
     for n in range(count):
         b = backdrop(device, n, flat_from)
+        if world is not None:
+            pw, aw = world(n)
+            b = pw + (1 - aw) * b
         p, a = cel(device, shapes, *moves(n), fill, ink) if shapes else (torch.zeros_like(b), torch.zeros_like(b[0]))
         image = p + (1 - a) * b
         if glow is not None:
@@ -182,9 +187,6 @@ def test_flat_backdrop_is_undecided_and_textured_backdrop_follows(device):
         assert float(ev.front[textured].float().mean()) < 0.002
 
 
-@pytest.mark.xfail(strict=True, reason='the held reading passes when a(x) falls in the 3 x 3 range of the '
-                   'neighbour around x; on texture that range is wide, so a pixel that slid with the backdrop also '
-                   '"held" by chance and only 45% of a plain sliding texture is proven back to both neighbours')
 def test_sliding_texture_is_proven_back_to_both_neighbours(device):
     s = scene(device, count=8)
     y, x = pixels(device)
@@ -251,13 +253,46 @@ def test_labels_hold_steady_over_a_hold(held):
         assert int((changed & away).sum()) <= 25 and int(changed.sum()) <= 100, n
 
 
-@pytest.mark.xfail(strict=True, reason='a drawing held over the whole shot still has 10 to 70 pixels a pair whose '
-                   'label flips at its edge (about a quarter of its outline on the worst pairs)')
+@pytest.mark.xfail(strict=True, reason='a flat backdrop region that slides up to a cel is undecided, and once the '
+                   'cel\'s outline is most of the decided pixels around it the region is labelled front (and the hold '
+                   'average carries that back in time), so the texture beside it slides under a still edge')
+def test_flat_backdrop_that_slides_up_to_a_cel_stays_back(device):
+    s = scene(device, [disc(160, 80, 40)], flat_from=280.0, count=16)
+    est = fronts(run(s))
+    for n in range(3, 15):
+        assert errors(s, est[n], n)['extra away'] <= 100, n
+
+
 def test_a_held_edge_does_not_crawl(held):
     s, out = held
     est = fronts(out)
     for n in range(3, 13):
         assert flips(est[n - 1], est[n]) <= 25, n
+
+
+def shaking(device):
+    return scene(device, [disc(160, 80, 40)], moves=lambda n: (0.45 * (-1) ** n, 0.3 * (n % 3 - 1)), count=12)
+
+
+def test_a_held_cel_that_shakes_by_a_fraction_of_a_pixel_is_found_whole(device):
+    s = shaking(device)
+    est = fronts(run(s))
+    for n in range(2, 10):
+        e = errors(s, est[n], n)
+        assert e['missed away'] <= 5 and e['extra away'] <= 40 and e['missed edge'] <= 70, (n, e)
+        assert flips(est[n - 1], est[n]) <= 40, n
+
+
+@pytest.mark.xfail(strict=True, reason='a cel that shakes by a fraction of a pixel gets one transmission per hold, '
+                   'averaged over its shaken positions, so its antialiased edge is off by about 0.3 in every frame')
+def test_a_shaking_cel_has_its_own_antialiased_edge_in_every_frame(device):
+    s = shaking(device)
+    out = run(s)
+    for n in range(2, 10):
+        a = s.alpha[n]
+        edge = (a > 0.1) & (a < 0.9)
+        err = float((out[n][1].transmission.mean(0) - (1 - a))[edge].abs().mean())
+        assert err < 0.15, (n, err)
 
 
 def test_back_layer_under_the_front_is_the_backdrop_from_a_neighbour_or_the_plate(device, held):
@@ -363,9 +398,21 @@ def test_a_soft_glow_is_not_front(device):
         assert float(est[n][region].float().mean()) < 0.01, n
 
 
-@pytest.mark.xfail(strict=True, reason='a flat fill within 5 thresholds of the backdrop is front only inside the '
-                   'zone the edges enclose; elsewhere it needs off >= FAR * thr, so the middle of the cel is labelled '
-                   'back and tears at 60 fps (the quiver and the wolves of street-busy)')
+def test_a_drawing_that_moves_with_the_backdrop_stays_in_the_back_layer(device):
+    def standing(n):
+        return cel(device, [disc(130 + 6 * (n // 3 % 2), 80, 26 + 6 * (n // 3 % 2))], SPEED[0] * n, SPEED[1] * n,
+                   fill=(0.3, 0.55, 0.8))
+    s = scene(device, [disc(250, 80, 30)], world=standing, count=12)
+    est = fronts(run(s))
+    shares = []
+    for n in range(1, 11):
+        inner = (standing(n)[1] >= 0.5) & (distance(standing(n)[1] >= 0.5) > 2)
+        assert int(inner.sum()) > 1500
+        shares.append(float(est[n][inner].float().mean()))
+        assert errors(s, est[n], n)['missed away'] <= 5, n
+    assert max(shares) < 0.15 and sum(shares) / len(shares) < 0.05, shares
+
+
 def test_a_fill_close_to_the_backdrop_colour_is_front(device):
     s = scene(device, [disc(160, 80, 40)], fill=(0.53, 0.5, 0.48), ink=0, count=16)
     est = fronts(run(s))
@@ -373,9 +420,6 @@ def test_a_fill_close_to_the_backdrop_colour_is_front(device):
         assert errors(s, est[n], n)['missed away'] <= 50, n
 
 
-@pytest.mark.xfail(strict=True, reason='the edges of a box parallel to the slide prove nothing, so its middle is '
-                   'outside every zone, its undecided fill goes into the plate, and in a short shot the median takes '
-                   'the cel colour and labels the middle back')
 def test_wide_cels_in_a_short_shot_keep_their_middle(device):
     s = scene(device, [box(100, 30, 157, 130), box(163, 30, 220, 130)], count=10)
     est = fronts(run(s))
@@ -383,8 +427,6 @@ def test_wide_cels_in_a_short_shot_keep_their_middle(device):
         assert errors(s, est[n], n)['missed away'] <= 50, n
 
 
-@pytest.mark.xfail(strict=True, reason='a gap narrower than the closing (7 px) between two cels is closed: the '
-                   'neighbours cannot prove it (the step jumps over it) and `behind` asks for once and match')
 def test_a_narrow_gap_over_texture_stays_open(device):
     s = scene(device, [box(100, 30, 157, 130), box(163, 30, 220, 130)], count=16)
     out = run(s)
@@ -394,8 +436,6 @@ def test_a_narrow_gap_over_texture_stays_open(device):
         assert float(fronts(out)[n][gap].float().mean()) < 0.1, n
 
 
-@pytest.mark.xfail(strict=True, reason='backdrop points seen only inside a zone (between a cel and the frame '
-                   'edge they leave through) are never sampled into the plate, so unknown, so front')
 def test_backdrop_between_a_cel_and_the_frame_edge_is_back(device):
     s = scene(device, [box(14, 30, 80, 130)], count=16)
     est = fronts(run(s))
@@ -405,17 +445,12 @@ def test_backdrop_between_a_cel_and_the_frame_edge_is_back(device):
         assert float(est[n][strip].float().mean()) < 0.1, n
 
 
-@pytest.mark.xfail(strict=True, reason='in a short shot the backdrop behind a hole is seen only through it; the '
-                   'zone fills the hole so the plate never knows those points and the hole closes')
 def test_a_hole_stays_open_in_a_short_shot(device):
     s = scene(device, [ring(160, 80, 50, 18)], count=10)
     shares = hole_share(device, s, run(s))
     assert max(shares[2:8]) < 0.05, shares
 
 
-@pytest.mark.xfail(strict=True, reason='the first and last frames have one neighbour: backdrop about to go under '
-                   'the cel (or just out from it) is told but never follows, so it is neither sampled nor matched '
-                   'and up to a step wide band beside the cel is front')
 def test_the_first_and_last_frames_have_no_band_of_extra_front(held):
     s, out = held
     est = fronts(out)

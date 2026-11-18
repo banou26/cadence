@@ -209,6 +209,13 @@ def test_a_shot_of_several_moving_tracks_is_converted_as_planes(tmp_path, monkey
     assert lines[0].startswith('forest: planes, moved ')
 
 
+def test_a_mode_that_drags_is_ruled_out_only_on_enough_motions():
+    made = {'made up': 0.0, 'dragged': 0.2, 'judged': 400}
+    assert 'taken back' in cli.problem(made)
+    assert cli.problem(made | {'judged': 10}) is None
+    assert cli.problem(made | {'dragged': 0.05}) is None
+
+
 def test_an_asked_mode_is_kept(tmp_path, monkeypatch, run, device):
     frames = to_u16(shot(pan(-4.0, 9), device))
     panning(monkeypatch)

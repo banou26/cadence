@@ -4,7 +4,7 @@ from typing import NamedTuple
 import pytest
 import torch
 
-from cadence import evaluate, layers, render
+from cadence import evaluate, layers, render, synth
 from cadence import geometry as g
 from cadence.io import to_u16
 from cadence.model import Layer, Track
@@ -192,6 +192,23 @@ def test_made_up_of_a_moved_frame_is_zero_without_classes(device):
     assert scores['made up'] < 0.001 and 'classes' not in scores and scores['controls']['grey strip'] is None
     repeated = evaluate.made_up(frames, tracks, lambda t: frames[math.floor(t)])
     assert repeated['made up'] == 0 and repeated['moved'] == 0
+
+
+def test_a_plane_on_another_planes_track_is_dragged_and_made_up_cannot_see_it(device):
+    made = synth.make('multiplane', (540, 960), 12, 0, device)
+    back, middle, front, flakes = made.tracks
+
+    def scores(tracks):
+        at = lambda t: render.at(made.frames, tracks, render.nearest(t, len(made.frames)), t, made.layers)
+        return evaluate.made_up(made.frames, made.tracks, at)
+    right = scores(made.tracks)
+    slow, fast = scores([middle, middle, front, flakes]), scores([back, front, front, flakes])
+    report('true tracks', right), report('back plane on the middle track', slow), report('middle on the front', fast)
+    assert right['judged'] > 100 and right['dragged'] < 0.03
+    assert slow['dragged'] > 0.5 and fast['dragged'] > 0.08
+    assert slow['made up'] < 0.01
+    still_shot = evaluate.made_up(made.frames, made.tracks, lambda t: made.frames[render.nearest(t, len(made.frames))])
+    assert still_shot['judged'] == 0 and still_shot['dragged'] == 0
 
 
 def test_made_up_scores_the_given_instants_and_reads_only_the_shot(device):

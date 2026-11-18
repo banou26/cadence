@@ -276,7 +276,7 @@ def scores(frames: Tensor, tracks: list[Track], mode: str = 'auto', fps: Fractio
 
     def even_at(f: Tensor, tr: list[Track], t: float) -> Tensor:
         if len(f) not in made:
-            made[len(f)] = renderer(plan.mode, f, tr, _split(f, tr, plan.mode) if plan.mode == 'layers' else None)
+            made[len(f)] = renderer(plan.mode, f, tr, _split(f, tr, plan.mode))
         return made[len(f)](t, math.floor(t))
 
     if plan.mode == 'layers':
@@ -286,9 +286,8 @@ def scores(frames: Tensor, tracks: list[Track], mode: str = 'auto', fps: Fractio
     out['dropped frames'] = evaluate.dropped(frames, once, even_at)
     out['dropped frames, repetition'] = evaluate.dropped(frames, once, lambda f, tr, t: f[math.floor(t)])
     del split, made
-    layered = plan.mode == 'layers'
     out['held pairs'] = evaluate.held_pairs(frames, tracks, predictor(plan.mode, tracks), causal=True,
-                                            sample=evaluate.SAMPLE if layered else None)
+                                            sample=evaluate.SAMPLE if plan.mode == 'layers' else None)
     out['held pairs, repetition'] = evaluate.held_pairs(frames, tracks, predictor('repeat', tracks), causal=True)
     return out
 

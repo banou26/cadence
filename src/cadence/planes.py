@@ -39,7 +39,7 @@ CANDIDATES = 16     # init: frames tried as a plate point's mode; more finds rar
 AGREE = 4 / 255     # init: samples within this agree on a plate point's content
 COLUMNS = 256       # init: plate columns per mode pass, bounding its memory
 CONTRAST = 12 / 255  # order votes: two overlapping plates count only where their colours differ by more than this
-MARGIN = 4 / 255    # order votes: a pixel votes for the plate it matches better by more than this
+KEPT = 0.5          # order votes: a plate point counts where this share of the frames showing it follow it
 DECIDED = 3.0       # order votes: a plate is in front when its votes outnumber the other's this many times
 
 
@@ -251,9 +251,9 @@ def _pooled(e: Tensor) -> Tensor:
     return F.unfold(x, POOL).median(1).values.view(h, w)
 
 
-def _labels(images: Tensor, tracks: list[Track], order: list[int], ns: list[int]) -> Tensor:
-    """Per used frame and pixel, the depth rank (int8) of the backmost track the pixel follows within TIE of the
-    best, -1 where none does within LOST (snow, a redraw).
+def _labels(images: Tensor, tracks: list[Track], order: list[int], ns: list[int]) -> tuple[Tensor, dict]:
+    """Per used frame and pixel, the track (int8) the pixel follows, the backmost in `order` within TIE of the best,
+    -1 where none does within LOST (snow, a redraw); and per track the last modes (`_median`, 4 channels).
 
     How badly a pixel follows a track is its distance to the mode (`_mode`) over time of the frames in the track's
     coordinates, the median over POOL x POOL. The modes are taken ROUNDS times, each after the first from the frames
@@ -281,16 +281,43 @@ def _labels(images: Tensor, tracks: list[Track], order: list[int], ns: list[int]
                 label = torch.where(errors[r] <= best + TIE, r, label)
             out[i] = torch.where(best <= LOST, label, -1)
         labels = out
-    return labels
+    return torch.tensor(order + [-1], dtype=torch.int8, device=labels.device)[labels.long()], stats
+
+
+@torch.no_grad()
+def _votes(labels: Tensor, stats: dict, tracks: list[Track], ns: list[int]) -> Tensor:
+    """votes[g, h]: pixels that follow g where h's mode differs by more than CONTRAST and more than KEPT of the
+    frames showing that point of h's plate follow h. A plate point the frames do not keep showing is no evidence: it
+    shows what lies behind it, or nothing. `labels` and `stats` come from `_labels` on the grid of `tracks`. Labels
+    hardly depend on the order they were taken in, so neither do the votes, unlike plates fitted in a wrong order."""
+    count = len(tracks)
+    votes = torch.zeros(count, count, device=labels.device)
+    size = tuple(labels.shape[-2:])
+    grids = [plates.extent(t) for t in tracks]
+    every = torch.ones_like(labels, dtype=torch.bool)
+    followed = [_splat(labels == g, tracks[g], ns, *grids[g]) / _splat(every, tracks[g], ns, *grids[g]).clamp(min=1)
+                for g in range(count)]
+    for i, n in enumerate(ns):
+        seen = [_moved(torch.cat([stats[g][:3], followed[g][None]]), _unchanged, grids[g][0], [tracks[g].matrices[n]],
+                       [(0, 0)], size)[0] for g in range(count)]
+        for g in range(count):
+            for h in range(count):
+                if g != h:
+                    differ = (seen[g][:3] - seen[h][:3]).abs().amax(0) > CONTRAST
+                    votes[g, h] += float(((labels[i] == g) & differ & (seen[h][3] > KEPT)).sum())
+    return votes
 
 
 def _init(images: Tensor, labels: Tensor, tracks: list[Track], order: list[int], ns: list[int], origins: dict,
           shapes: dict) -> dict:
     """Logits (4, Hp, Wp) per track from robust medians over time (`_mode`): colour from the frames whose pixel
     follows the track or one behind it, opacity from how often a pixel follows the track rather than one behind it.
-    `labels` (from `_labels`, at a shrink that divides that of `images`) give each pixel's track."""
+    `labels` (tracks from `_labels`, at a shrink that divides that of `images`) give each pixel's track."""
     pool = labels.shape[-1] // images.shape[-1]
     share = lambda mask: F.avg_pool2d(mask[:, None].float(), pool)[:, 0]
+    rank = torch.full((len(order) + 1,), -1, dtype=torch.int8, device=labels.device)
+    rank[order] = torch.arange(len(order), dtype=torch.int8, device=labels.device)
+    labels = rank[labels.long()]
     zs = {}
     for r, g in enumerate(order):
         behind = share((labels >= 0) & (labels <= r))
@@ -363,29 +390,6 @@ def _score(frames: Tensor, tracks: list[Track], order: list[int], use: list[int]
     return total / len(use)
 
 
-@torch.no_grad()
-def _votes(images: Tensor, tracks: list[Track], use: list[int], zs: dict, origins: dict) -> Tensor:
-    """votes[g, h]: pixels where planes g and h are both opaque with different colours and the frame shows g's."""
-    count = max(zs) + 1
-    votes = torch.zeros(count, count, device=images.device)
-    size = tuple(images.shape[-2:])
-    for i, n in enumerate(use):
-        seen = {}
-        for g, z in zs.items():
-            v = _moved(z, _values(False), origins[g], [tracks[g].matrices[n]], [(0, 0)], size)[0]
-            a = (1 - v[3:]).clamp(min=1e-6)
-            seen[g] = (a[0] > 0.5, v[:3] / a)
-        for g in zs:
-            for h in zs:
-                if g == h:
-                    continue
-                both = seen[g][0] & seen[h][0] & ((seen[g][1] - seen[h][1]).abs().amax(0) > CONTRAST)
-                eg = (images[i] - seen[g][1]).abs().amax(0)
-                eh = (images[i] - seen[h][1]).abs().amax(0)
-                votes[g, h] += float((both & (eg + MARGIN < eh)).sum())
-    return votes
-
-
 def _ordered(votes: Tensor, guess: list[int]) -> list[int]:
     """A depth order in which every plane the votes put in front of another is in front of it, else the guess's."""
     above = {g: {h for h in guess if votes[h, g] > DECIDED * votes[g, h] and votes[h, g] > 0} for g in guess}
@@ -425,26 +429,25 @@ def solve(frames: Tensor, tracks: list[Track], use: list[int] | None = None,
     shapes = {f: {g: grids[f][g][1] for g in range(len(tracks))} for f in levels}
     images = torch.cat([_images(frames, use[i:i + 16], first) for i in range(0, len(use), 16)])
     fine = torch.cat([_images(frames, use[i:i + 16], label).half() for i in range(0, len(use), 16)])
+    scaled = [_scaled(t, label) for t in tracks]
+    guess = order or _guess(tracks)
+    labels, stats = _labels(fine, scaled, guess, use)
+    del fine
+    if order is None:
+        order = _ordered(_votes(labels, stats, scaled, use), guess)
+    del stats
 
     def coarse(o: list[int]) -> tuple[dict, float]:
-        labels = _labels(fine, [_scaled(t, label) for t in tracks], o, use)
         zs = _init(images, labels, levels[first], o, use, origins[first], shapes[first])
         zs = _fit(frames, levels[first], o, use, zs, origins[first], first, steps, batch, tile, rate)
         return zs, _score(frames, levels[first], o, use, zs, origins[first], first)
 
-    if order is None:
-        guess = _guess(tracks)
-        zs, score = coarse(guess)
-        order = _ordered(_votes(images, levels[first], use, zs, origins[first]), guess)
-        if order != guess:
-            other, other_score = coarse(order)
-            if other_score < score:
-                zs, score = other, other_score
-            else:
-                order = guess
-    else:
-        zs, _ = coarse(order)
-    del images, fine
+    zs, score = coarse(order)
+    if order != guess:
+        other, other_score = coarse(guess)
+        if other_score < score:
+            zs, order = other, guess
+    del images, labels
     previous = first
     for f, steps, batch, tile, rate in schedule[1:]:
         zs = _upsampled(zs, origins[previous], origins[f], shapes[f], previous // f)

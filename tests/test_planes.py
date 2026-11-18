@@ -3,9 +3,10 @@ from typing import NamedTuple
 
 import pytest
 import torch
+import torch.nn.functional as F
 
 from cadence import geometry as g
-from cadence import planes
+from cadence import planes, plates
 from cadence.model import Track
 
 SIZE = (96, 144)
@@ -95,7 +96,9 @@ def two(device):
 @pytest.fixture(scope='module')
 def three(device):
     scene = draw(THREE, device, snow=25)
-    return scene, planes.solve(scene.frames, scene.tracks, USE)
+    unseen = scene.frames.clone()
+    unseen[HELD] = torch.nan
+    return scene, planes.solve(unseen, scene.tracks, USE)
 
 
 def predicted(scene, solved, n):
@@ -125,6 +128,11 @@ def test_three_planes_with_snow_are_recovered(three):
     for k in (1, 2):
         assert transmission_error(scene, solved, k) < 0.03
         assert transmission_error(scene, solved, k, band=True) < 0.04
+
+
+def test_the_fit_never_reads_a_held_out_frame(three):
+    _, solved = three
+    assert all(torch.isfinite(x).all() for x in solved.colour + solved.transmission)
 
 
 def test_held_out_frames_are_predicted_far_better_than_the_moved_previous_frame(three):
@@ -194,3 +202,49 @@ def test_the_depth_order_comes_from_the_frames_not_the_speeds(device):
     scene = draw(((-0.7, 0.11), (-4.4, 0.11), (-1.9, 0.11)), device)
     assert planes._guess(scene.tracks) == [0, 2, 1]
     assert planes.solve(scene.frames, scene.tracks, USE).order == [0, 1, 2]
+
+
+def test_a_slow_front_over_a_fast_back_is_put_in_front(device):
+    scene = draw(((-3.7, 0.13), (-0.8, 0.13)), device, soft=(9.0,))
+    assert planes._guess(scene.tracks) == [1, 0]
+    assert planes.solve(scene.frames, scene.tracks, USE).order == [0, 1]
+
+
+def test_an_order_the_votes_propose_is_kept_only_when_it_fits_better(two, device, monkeypatch):
+    scene, _ = two
+    monkeypatch.setattr(planes, '_votes', lambda *_: torch.tensor([[0.0, 1.0], [0.0, 0.0]], device=device))
+    assert planes._ordered(planes._votes(), [0, 1]) == [1, 0]
+    assert planes.solve(scene.frames, scene.tracks, USE).order == [0, 1]
+
+
+def test_view_reads_each_plate_at_its_origin_as_the_reference_warp_does(device):
+    gen = torch.Generator(device=device).manual_seed(5)
+    smooth = lambda c: F.avg_pool2d(torch.rand((1, c, 70, 110), generator=gen, device=device), 9, 1, 4)[0]
+    t = 0.1 + 0.8 * smooth(1)
+    colour = [smooth(3), (0.2 + 0.6 * smooth(3)) * (1 - t)]
+    transmission = [torch.zeros_like(t), t]
+    solved = planes.Planes([0, 1], colour, transmission, [(-6.0, -4.0), (-9.0, -5.0)])
+    size = (48, 80)
+    for m in (g.translation(2.3, -1.6, device), g.about(g.similarity(1.03, 0.04, 1.2, -0.7, device), 40, 24)):
+        matrices = [m, g.translation(-0.6, 0.4, device) @ m]
+        expect = None
+        for k in (0, 1):
+            v, _ = g.warp(torch.cat([colour[k], transmission[k]]), plates.off(solved.origin[k], matrices[k]), size)
+            expect = v[:3] if expect is None else v[:3] + v[3:] * expect
+        assert (planes.view(solved, [], matrices, size) - expect).abs().max() < 1e-5
+
+
+def test_coarse_plates_land_where_the_finer_level_reads_them(device):
+    track = Track(torch.stack([g.translation(-3.3 * n, 0.4 * n, device) for n in range(5)]), 'translation', (64, 96))
+
+    def plate(f):
+        (ox, oy), shape = plates.extent(planes._scaled(track, f))
+        v, u = torch.meshgrid(torch.arange(shape[0], dtype=torch.float64) + oy,
+                              torch.arange(shape[1], dtype=torch.float64) + ox, indexing='ij')
+        u, v = f * u + (f - 1) / 2, f * v + (f - 1) / 2
+        return (ox, oy), shape, (0.2 + 0.004 * u + 0.003 * v).float().to(device)
+
+    (coarse_origin, _, coarse), (fine_origin, shape, fine) = plate(2), plate(1)
+    z = planes._logit(coarse)[None].expand(4, -1, -1)
+    up = planes._upsampled({0: z}, {0: coarse_origin}, {0: fine_origin}, {0: shape}, 2)[0]
+    assert (torch.sigmoid(up) - fine)[:, 3:-3, 3:-3].abs().max() < 1e-4

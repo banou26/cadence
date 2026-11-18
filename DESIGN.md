@@ -15,10 +15,10 @@ This file is the contract between the modules. Change it in the same commit as t
    it moves as one image. A layer is split from what lies behind it only where the two move differently, which
    is exactly where the frames carry the evidence to split them.
 3. **Evidence is gated.** A pixel counts for one reading over another only where the two readings predict
-   values (means over 3 x 3, so grain averages out) that differ by more than twice the noise threshold. Everywhere else grain would pick a side (on
-   encoded footage it picks "held still"), so the pixel is undecided by construction and takes the label of
-   the region it sits in. An undecided region renders the same under either reading, as long as it is kept
-   whole.
+   values (means over 3 x 3, so grain averages out) that differ by more than twice the noise threshold.
+   Everywhere else grain would pick a side (on encoded footage it picks "held still"), so the pixel is
+   undecided by construction and takes the label of the region it sits in. An undecided region renders the
+   same under either reading, as long as it is kept whole.
 4. **Do no harm.** Where no confident model exists the content keeps its source timing (identity track). A
    motion that is drawn (a redraw that carries the travel) is animation and is never smoothed.
 5. **Measured, never eyeballed.** Every stage is scored on synthetic shots with exact ground truth and on real
@@ -50,8 +50,9 @@ steps rigidly. The frames of a hold carry exactly equal matrices (decided by a t
 refinement, never by comparing refined numbers), and the continuous track passes through each hold at its
 centre time. A hold longer than 4 frames is a rest: the track stays on it, and enters and leaves it so that
 the step beside it takes as long as the other steps. Footage often carries a small shake on ones on top of
-everything (a fraction of a pixel, the same for every track). A track on ones keeps it in its motion; a
-stepped track drops it, so its holds stay exactly equal and the shake stays in the source pixels as it was.
+everything (a fraction of a pixel, the same for every track). It is not measured: a track on ones keeps it in
+its motion; a stepped track drops it, so its holds stay exactly equal and the shake stays in the source pixels
+as it was (holds are found because the interval test tolerates it).
 
 **Layer** of track `g` at frame `n`: premultiplied colour `P_g^n` and transmission `T_g^n` (per channel, 1 where
 the layer lets everything behind it through), both on frame `n`'s pixel grid. Tracks have one depth order per
@@ -107,8 +108,11 @@ frames -> tracks -> layers (plates, planes) -> render -> encode
 difference between two frames and so is far quieter on held pairs than a plain difference.
 
 **Noise threshold.** Measured per shot: the 99.5th percentile of the interval residual over the pixels the
-kept candidates explain. Never a constant, never a median absolute deviation (held pairs of encoded
-footage are bit identical over half the frame).
+kept candidates explain, on pairs that are not exact copies. Never a constant, never a median absolute
+deviation (held pairs of encoded footage are bit identical over half the frame).
+
+**Support.** A track's support is the share of the frame it explains decisively, averaged over the pairs. The
+identity's leaves out the pairs where a moving track holds on its own region: that content follows both.
 
 A shot whose only track is the identity is passed through. A shot with one moving track and nothing decisive on
 the identity needs no plate and no layers: every output frame is the source frame moved, and pixels entering
@@ -174,15 +178,23 @@ No single score sees everything, so a change is judged on all of them together.
 - **Identity**: the output at a knot's time equals the source frame.
 - Scores are shares of pixels over 4, 12 and 24 codes, per frame so the worst frame shows.
 
-**Mode per shot (`cadence.cli`).** `layers` when part of the frame holds still over a moving track, `moved`
-when the whole frame is one moving image, `repeat` when nothing is trusted. A mode whose made up share passes a
-bound is ruled out and the shot falls back to `repeat`, never from `layers` to `moved`. The video and
-`summary.json` say which mode a shot got and why; `repeat` is reported as not converted.
+**Mode per shot (`cadence.cli`).** `moved` when the whole frame is one moving image, `layers` when part of the
+frame provably follows a second track (measured from the frames, not from track support: a pan that comes to
+rest holds still without anything being in front), `planes` when several moving tracks each carry part of the
+frame, `repeat` when nothing is trusted. A shot gets one mode for its whole length. A mode whose made up share
+passes a bound anywhere in the shot is ruled out and the whole shot falls back to `repeat`, never from `layers`
+to `moved`. The frames that are scored are the frames that are written, at the output's own instants.
+`repeat` shows the nearest source frame, so its cuts and drawing changes fall where a converted shot's do. The
+video and `summary.json` say which mode a shot got and why; `repeat` is reported as not converted.
+
+**Episodes (`cadence.episode`).** A video is decoded, cut into shots, each shot converted as above on one
+global timeline of output instants, and the sound copied. Layers and planes are built in overlapping pieces of
+a shot; a shot too long to hold is passed through.
 
 ## 5. Layout
 
 ```
-src/cadence/     io, geometry, model, tracks, plates, layers, planes, render, synth, evaluate, cli
+src/cadence/     io, geometry, model, tracks, plates, layers, planes, render, synth, evaluate, cli, episode
 tests/           one test file per module, synthetic only, GPU when present
 out/             numbered run folders (ignored)
 work/            footage and old results (ignored, never deleted)
@@ -201,3 +213,7 @@ settings), so the highest number is the newest.
 - A sliver hidden by a drawing at every source instant has no source pixel; it takes the plate's filled value.
 - A camera move that the studio animated together with redrawn characters (the travel is in the drawings) is
   left as it is.
+- A motion that resets (a bounce cycle: travel for a few frames, then a snap back with a new drawing) is not
+  one continuous track. Such a shot is left as it is until tracks can carry breaks.
+- Motion slower than about a pixel a frame cannot be told from standing still on one pair of frames; it needs
+  frames further apart.

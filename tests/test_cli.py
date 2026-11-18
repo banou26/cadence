@@ -59,7 +59,7 @@ def test_convert_moves_a_one_track_shot_and_writes_every_file(tmp_path, monkeypa
     panning(monkeypatch)
     split = []
     monkeypatch.setattr(layers_, 'split', lambda f, tr: split.append(len(f)))
-    lines, out = run('convert', str(folder_of(frames, tmp_path / 'shot')))
+    lines, out = run('convert', str(folder_of(frames, tmp_path / 'shot')), '--lossless')
     assert split == []
     assert sorted(p.name for p in out.iterdir()) == [
         'run.json', 'shot-59.94-side-by-side.mp4', 'shot-59.94.mkv', 'shot-59.94.mp4', 'summary.json', 'tracks.json']
@@ -89,6 +89,7 @@ def test_the_side_by_side_is_labelled_on_both_halves(tmp_path, monkeypatch, run,
     frames = to_u16(0.4 * torch.ones(6, 3, 64, 160, device=device))
     monkeypatch.setattr(tracks_, 'estimate', lambda f: [still(len(f))])
     _, out = run('convert', str(folder_of(frames, tmp_path / 'grey')))
+    assert not list(out.glob('*.mkv'))
     first = decoded(out / 'grey-59.94-side-by-side.mp4', (64, 2 * 160 + cli.DIVIDER), 8)[0].max(-1)
     assert (first[:, 160:160 + cli.DIVIDER] > 240).all()
     for half in (first[:, :160], first[:, 160 + cli.DIVIDER:]):
@@ -103,7 +104,7 @@ def test_the_side_by_side_is_labelled_on_both_halves(tmp_path, monkeypatch, run,
 def test_a_shot_with_no_moving_track_is_reported_as_not_converted(tmp_path, monkeypatch, run, device):
     frames = to_u16(shot(pan(-4.0, 6), device))
     monkeypatch.setattr(tracks_, 'estimate', lambda f: [still(len(f), 1.0)])
-    lines, out = run('convert', str(folder_of(frames, tmp_path / 'still')))
+    lines, out = run('convert', str(folder_of(frames, tmp_path / 'still')), '--lossless')
     assert lines == ['still: NOT CONVERTED, plain repetition only (no moving track was found)']
     written = decoded(out / 'still-59.94.mkv', SIZE)
     for k, t in enumerate(render.times(6)):
@@ -132,7 +133,7 @@ def test_auto_takes_the_layers_and_falls_back_when_they_make_up_the_strip(tmp_pa
     assert summary['tried']['layers']['classes']['strip'] == 1 and 'moved' not in summary['tried']
     assert lines[0].startswith('held: NOT CONVERTED, plain repetition only (') and 'layers ruled out' in lines[0]
     assert 'flips' not in summary['scores']
-    assert (out / 'held-59.94.mkv').exists() and probe(out / 'held-59.94.mkv', 'nb_read_frames')['nb_read_frames'] == '23'
+    assert probe(out / 'held-59.94.mp4', 'nb_read_frames')['nb_read_frames'] == '23'
 
     lines, _ = run('convert', str(folder), '--mode', 'layers')
     assert lines[0].startswith('held: layers, ') and 'fell back' not in lines[0]

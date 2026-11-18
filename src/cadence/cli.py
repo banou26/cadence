@@ -373,11 +373,11 @@ def line(summary: dict) -> str:
 
 
 def convert(shot: str | Path, fps: Fraction = io.FPS_OUT, what: str = 'convert', mode: str = 'auto', first: int = 0,
-            count: int | None = None) -> tuple[dict, Path]:
-    """Convert a shot folder in the mode `choose` picks. Writes into a new run folder `<shot>-<rate>.mp4`, a
-    lossless `.mkv`, `<shot>-<rate>-side-by-side.mp4` (plain repetition left, the conversion right, each labelled),
-    tracks.json and summary.json (mode, why, the share of output pixels that moved, the scores). Returns the
-    summary and the folder."""
+            count: int | None = None, lossless: bool = False) -> tuple[dict, Path]:
+    """Convert a shot folder in the mode `choose` picks. Writes into a new run folder `<shot>-<rate>.mp4`,
+    `<shot>-<rate>-side-by-side.mp4` (plain repetition left, the conversion right, each labelled), tracks.json and
+    summary.json (mode, why, the share of output pixels that moved, the scores), and with `lossless` a 16 bit
+    `.mkv` (about 14 MB an output frame at 1080 lines). Returns the summary and the folder."""
     frames = io.load_shot(shot, _device(), first, count)
     name = Path(shot).name
     tracks = tracks_.estimate(frames)
@@ -389,13 +389,11 @@ def convert(shot: str | Path, fps: Fraction = io.FPS_OUT, what: str = 'convert',
     def sink(m: str):
         right = caption(f'{name} | {m} | {rate(fps)} fps', size).to(frames.device)
         bar = torch.ones(3, size[0], DIVIDER, device=frames.device)
-        jobs = [(folder / f'{stem}.mp4', False), (folder / f'{stem}.mkv', True),
-                (folder / f'{stem}-side-by-side.mp4', False, True)]
-        with encoders(jobs, fps) as send:
+        jobs = [(folder / f'{stem}.mp4', False)] + [(folder / f'{stem}.mkv', True)] * lossless
+        with encoders(jobs + [(folder / f'{stem}-side-by-side.mp4', False, True)], fps) as send:
             def feed(t: float, image: Tensor) -> Tensor:
                 both = torch.cat([burn(_image(frames[math.floor(t)]), left), bar, burn(image, right)], -1)
-                out = io.to_u16(image)
-                send([out, out, io.to_u16(both)])
+                send([io.to_u16(image)] * len(jobs) + [io.to_u16(both)])
                 return image
             yield feed
 
@@ -513,6 +511,7 @@ def main(argv: list[str] | None = None) -> None:
     c.add_argument('--mode', default='auto', choices=('auto', *MODES))
     c.add_argument('--first', type=int, default=0)
     c.add_argument('--count', type=int)
+    c.add_argument('--lossless', action='store_true', help='also write a 16 bit .mkv')
     e = commands.add_parser('evaluate', help='every score of the chosen mode on a shot folder')
     e.add_argument('shot')
     e.add_argument('--fps', default=str(io.FPS_OUT))
@@ -526,7 +525,8 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
 
     if args.command == 'convert':
-        summary, folder = convert(args.shot, Fraction(args.fps), args.what, args.mode, args.first, args.count)
+        summary, folder = convert(args.shot, Fraction(args.fps), args.what, args.mode, args.first, args.count,
+                                  args.lossless)
         print(line(summary))
         print(folder)
     elif args.command == 'evaluate':

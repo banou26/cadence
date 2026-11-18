@@ -352,8 +352,7 @@ def _pairs(lum: Tensor, half: Tensor, seeds: list[tuple[Tensor, list[str], list[
            rounds: int = 2, chunk: int = 8) -> list[Pair]:
     """Per pair, the candidates (from `seeds`) that add enough to what the others explain (`_cover`) and explain
     enough of the frame decisively (full resolution luma `lum`, the weakest dropped first), each refined on its own
-    decisive pixels at half resolution (`half`), `rounds` times. A zoom that refines to within half a pixel of a
-    translation becomes one, so one motion is never two candidates."""
+    decisive pixels at half resolution (`half`), `rounds` times."""
     size = tuple(lum.shape[-2:])
     out = []
     for first in range(0, len(seeds), chunk):
@@ -391,9 +390,6 @@ def _pairs(lum: Tensor, half: Tensor, seeds: list[tuple[Tensor, list[str], list[
                 init = _finer(torch.stack([todo[i][0][k] for i, k in these]), 0.5)
                 found = _finer(_align(half[at], half[at + 1], init, weight, model, tau / 2), 2.0)
                 for (i, k), m in zip(these, found):
-                    flat = torch.from_numpy(_project(m.cpu().numpy(), 'translation', size)).to(m.device)
-                    if model == 'similarity' and float(_spread(m, flat, size)) < 0.5:
-                        m, todo[i][1][k] = flat, 'translation'
                     todo[i][0][k] = m
         for ms, models, score, d in todo:
             out.append(Pair(ms.cpu(), models, torch.tensor(score), F.avg_pool2d(d[:, None].float(), CELL)[:, 0].cpu()))

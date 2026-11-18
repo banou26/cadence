@@ -446,7 +446,7 @@ def convert(path: str | Path, start: float, duration: float, fps: Fraction = io.
         return captions[text]
 
     bar = torch.ones(3, size[0], cli.DIVIDER, device=device)
-    jobs = [(folder / f'{stem}.video.mp4', False), (folder / f'{stem}-side-by-side.video.mp4', False)]
+    jobs = [(folder / f'{stem}.video.mp4', False, True), (folder / f'{stem}-side-by-side.video.mp4', False, True)]
     waited = 0.0
     with cli._encoders(jobs, fps) as send:
         for t, image, plain, label, left in outputs(source, found, fps, device, longest, report):
@@ -456,7 +456,7 @@ def convert(path: str | Path, start: float, duration: float, fps: Fraction = io.
             send([image, both])
             waited += time.time() - sent
     encoded = time.time()
-    for job, _ in jobs:
+    for job, *_ in jobs:
         _mux(job, source, job.with_name(job.name.replace('.video', '')))
     for shot in shots:
         modes = [p['mode'] for p in shot['pieces']]

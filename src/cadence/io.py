@@ -65,22 +65,26 @@ def save_png(path: str | Path, image: Tensor) -> None:
     cv2.imwrite(str(path), np.ascontiguousarray(array))
 
 
-def encode(frames: Iterable[Tensor], path: str | Path, fps: Fraction = FPS_OUT, lossless: bool = False) -> None:
+def encode(frames: Iterable[Tensor], path: str | Path, fps: Fraction = FPS_OUT, lossless: bool = False,
+           fast: bool = False) -> None:
     """Encode frames (3, H, W) to a video with ffmpeg.
 
-    The default is H.264, 8 bit 4:2:0 at a quality meant for review in any player. `lossless` writes
-    FFV1 at 16 bit RGB instead (use a `.mkv` path). An encoder takes `THREADS` threads: the machine is shared.
+    The default is H.264, 8 bit 4:2:0 at a quality meant for review in any player (x264, slow). `fast` uses the
+    graphics card's H.264 encoder at a matching quality, about ten times quicker, for long outputs. `lossless`
+    writes FFV1 at 16 bit RGB instead (use a `.mkv` path). A software encoder takes `THREADS` threads: the
+    machine is shared.
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    codec = (
-        ['-c:v', 'ffv1', '-level', '3', '-pix_fmt', 'rgb48le', '-threads', str(THREADS)]
-        if lossless else
-        ['-vf', 'scale=in_range=pc:out_range=tv:out_color_matrix=bt709,format=yuv420p',
-         '-c:v', 'libx264', '-preset', 'slow', '-crf', '12',
-         '-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709', '-movflags', '+faststart',
-         '-video_track_timescale', str(fps.numerator), '-threads', str(THREADS)]
-    )
+    review = ['-vf', 'scale=in_range=pc:out_range=tv:out_color_matrix=bt709,format=yuv420p',
+              '-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709', '-movflags', '+faststart',
+              '-video_track_timescale', str(fps.numerator)]
+    if lossless:
+        codec = ['-c:v', 'ffv1', '-level', '3', '-pix_fmt', 'rgb48le', '-threads', str(THREADS)]
+    elif fast:
+        codec = [*review, '-c:v', 'h264_nvenc', '-preset', 'p5', '-tune', 'hq', '-rc', 'constqp', '-qp', '16']
+    else:
+        codec = [*review, '-c:v', 'libx264', '-preset', 'slow', '-crf', '12', '-threads', str(THREADS)]
     process = None
     for frame in frames:
         if frame.dtype != torch.uint16:

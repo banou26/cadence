@@ -24,7 +24,8 @@ def test_encode_writes_the_frame_count_and_rate(tmp_path):
     frames = [torch.rand(3, 32, 48) for _ in range(5)]
     io.encode(frames, tmp_path / 'a.mp4')
     io.encode(frames, tmp_path / 'a.mkv', lossless=True)
-    for name in ('a.mp4', 'a.mkv'):
+    io.encode([torch.rand(3, 256, 256) for _ in range(5)], tmp_path / 'fast.mp4', fast=True)
+    for name in ('a.mp4', 'a.mkv', 'fast.mp4'):
         probe = subprocess.run(
             ['ffprobe', '-v', 'error', '-count_frames', '-select_streams', 'v', '-show_entries',
              'stream=nb_read_frames,r_frame_rate', '-of', 'json', str(tmp_path / name)],

@@ -82,11 +82,12 @@ def _drain(q: queue.Queue) -> Iterator[Tensor]:
 
 
 @contextmanager
-def _encoders(jobs: list[tuple[Path, bool]], fps: Fraction) -> Iterator[Callable[[list[Tensor]], None]]:
-    """One `io.encode` per (path, lossless), each in its own thread; the yielded function sends one frame to each."""
+def _encoders(jobs: list[tuple], fps: Fraction) -> Iterator[Callable[[list[Tensor]], None]]:
+    """One `io.encode` per (path, lossless) or (path, lossless, fast), each in its own thread; the yielded
+    function sends one frame to each."""
     queues = [queue.Queue(2) for _ in jobs]
     with ThreadPoolExecutor(len(jobs)) as pool:
-        running = [pool.submit(io.encode, _drain(q), path, fps, lossless) for q, (path, lossless) in zip(queues, jobs)]
+        running = [pool.submit(io.encode, _drain(q), path, fps, *how) for q, (path, *how) in zip(queues, jobs)]
 
         def put(k: int, frame: Tensor | None) -> None:
             while True:
@@ -272,7 +273,7 @@ def convert(shot: str | Path, fps: Fraction = io.FPS_OUT, what: str = 'convert',
         right = caption(f'{name} | {m} | {rate(fps)} fps', size).to(frames.device)
         bar = torch.ones(3, size[0], DIVIDER, device=frames.device)
         jobs = [(folder / f'{stem}.mp4', False), (folder / f'{stem}.mkv', True),
-                (folder / f'{stem}-side-by-side.mp4', False)]
+                (folder / f'{stem}-side-by-side.mp4', False, True)]
         with _encoders(jobs, fps) as send:
             def feed(t: float, image: Tensor) -> Tensor:
                 both = torch.cat([_burn(_image(frames[math.floor(t)]), left), bar, _burn(image, right)], -1)

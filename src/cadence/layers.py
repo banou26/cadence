@@ -26,6 +26,8 @@ OUTSIDE = 3
 INSIDE = 2
 GLOW = 200
 KEEP = 4
+SWAP = 1.5
+FRONT = 0.001
 
 
 class Evidence(NamedTuple):
@@ -203,16 +205,16 @@ def _steady(frames: Tensor, fronts: list[Tensor], front: Track, thr: float) -> l
 
 
 def _ahead(proof: list[Evidence], back: Track, front: Track) -> bool:
-    """Whether `front` really is in front: the edge between the two tracks' pixels moves with the front one."""
+    """Whether `back` is the one in front after all: the pixels proven to follow `front` keep their place under
+    `back`'s motion much better than under `front`'s own. A front stays in front on anything less."""
     with_front = with_back = 0.0
-    picks = range(0, len(proof) - 1, max(1, (len(proof) - 1) // 12))
-    for n in picks:
+    for n in range(0, len(proof) - 1, max(1, (len(proof) - 1) // 12)):
         target = dilate(proof[n + 1].front, 1)
-        for name, track in (('front', front), ('back', back)):
+        for track in (front, back):
             moved, _ = geometry.sample(proof[n].front[None].float(), _step(track, n + 1, n), tuple(target.shape), 'nearest')
             hit = float(((moved[0] > 0.5) & target).sum())
-            with_front, with_back = (with_front + hit, with_back) if name == 'front' else (with_front, with_back + hit)
-    return with_front >= with_back
+            with_front, with_back = (with_front + hit, with_back) if track is front else (with_front, with_back + hit)
+    return with_back > SWAP * with_front
 
 
 def _transmission(a: Tensor, lit: Tensor, front: Tensor, ev: Evidence, others: list[tuple[Tensor, Tensor, Tensor]],
@@ -251,7 +253,8 @@ def split(frames: Tensor, tracks: list[Track]) -> Callable[..., list[Layer]] | N
     Which of the two is in front is read from the frames. Where the front covers the back layer, it is
     completed from the nearest frames that show that point of the backdrop, and from the backdrop's plate where
     none does. A low frequency lighting field stays on the front layer, so a flash or a glow's halo does not
-    slide with the backdrop. Returns None when the shot is not of that kind.
+    slide with the backdrop. Returns None when the shot is not of that kind, or when under `FRONT` of the
+    frame is proven to stand in front (the shot is then one moving image).
     """
     moving = [i for i, t in enumerate(tracks) if len(tracks_.runs(t)) > 1]
     still = [i for i, t in enumerate(tracks) if len(tracks_.runs(t)) == 1]
@@ -266,7 +269,9 @@ def split(frames: Tensor, tracks: list[Track]) -> Callable[..., list[Layer]] | N
     thr = noise(frames, max((tracks[bi], tracks[fi]), key=lambda t: t.support))
     frame = lambda n: to_float(frames[n])
     proof = [evidence(frames, tracks[bi], n, thr, tracks[fi]) for n in range(count)]
-    if not _ahead(proof, tracks[bi], tracks[fi]):
+    if sum(float(ev.front.float().mean()) for ev in proof) < FRONT * count:
+        return None
+    if _ahead(proof, tracks[bi], tracks[fi]):
         bi, fi = fi, bi
         proof = [evidence(frames, tracks[bi], n, thr, tracks[fi]) for n in range(count)]
     back, front = tracks[bi], tracks[fi]

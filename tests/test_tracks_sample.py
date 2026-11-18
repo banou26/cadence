@@ -1,0 +1,60 @@
+import torch
+
+from cadence import geometry as g
+from cadence import tracks
+from cadence.model import Track
+
+SIZE = (108, 192)
+
+
+def track_of(matrices, model):
+    return Track(torch.stack(matrices), model, SIZE)
+
+
+def test_a_track_on_ones_passes_through_every_frame():
+    t = track_of([g.translation(-25.0 * n + 0.1 * n * n, 0.3 * n) for n in range(8)], 'translation')
+    for n in range(8):
+        assert torch.allclose(tracks.sample(t, n), t.matrices[n], atol=1e-9)
+    mid = tracks.sample(t, 3.4)
+    assert t.matrices[4][0, 2] < mid[0, 2] < t.matrices[3][0, 2]
+
+
+def test_constant_speed_is_interpolated_exactly():
+    t = track_of([g.translation(-11.5 * n, 0) for n in range(6)], 'translation')
+    assert abs(float(tracks.sample(t, 2.4)[0, 2]) + 11.5 * 2.4) < 1e-9
+
+
+def test_a_stepped_track_passes_through_the_centre_of_each_hold():
+    steps = [0.0, 0.0, 0.0, 30.0, 30.0, 30.0, 60.0, 60.0, 60.0]
+    t = track_of([g.translation(x, 0) for x in steps], 'translation')
+    assert tracks.runs(t) == [(0, 2), (3, 5), (6, 8)]
+    assert float(tracks.sample(t, 1.0)[0, 2]) == 0.0
+    assert float(tracks.sample(t, 4.0)[0, 2]) == 30.0
+    assert abs(float(tracks.sample(t, 2.5)[0, 2]) - 15.0) < 1e-9
+    xs = [float(tracks.sample(t, 1 + 0.1 * k)[0, 2]) for k in range(61)]
+    assert all(b >= a for a, b in zip(xs, xs[1:]))
+
+
+def test_a_rest_holds_still_and_nothing_overshoots():
+    xs = [0.0] * 7 + [10.0, 20.0, 30.0] + [30.0] * 6
+    t = track_of([g.translation(x, 0) for x in xs], 'translation')
+    assert all(float(tracks.sample(t, 0.5 * k)[0, 2]) == 0.0 for k in range(13))
+    assert all(0.0 <= float(tracks.sample(t, 6 + 0.05 * k)[0, 2]) <= 30.0 for k in range(80))
+    assert float(tracks.sample(t, 14.3)[0, 2]) == 30.0
+
+
+def test_the_track_is_frozen_outside_its_frames():
+    t = track_of([g.translation(-5.0 * n, 0) for n in range(4)], 'translation')
+    assert torch.equal(tracks.sample(t, -1.0), t.matrices[0])
+    assert torch.equal(tracks.sample(t, 3.8), t.matrices[3])
+
+
+def test_a_zoom_about_the_centre_stays_centred_between_frames():
+    cx, cy = (SIZE[1] - 1) / 2, (SIZE[0] - 1) / 2
+    t = track_of([g.about(g.similarity(1.03 ** n, 0, 0, 0), cx, cy) for n in range(6)], 'similarity')
+    m = tracks.sample(t, 2.5)
+    centre = g.apply(m, torch.tensor([[cx, cy]], dtype=torch.float64))[0]
+    assert (centre - torch.tensor([cx, cy], dtype=torch.float64)).abs().max() < 1e-6
+    scale = float(m[0, 0] / m[2, 2])
+    assert 1.03 ** 2 < scale < 1.03 ** 3 and abs(float(m[0, 1])) < 1e-9
+    assert torch.allclose(tracks.sample(t, 3.0), t.matrices[3], atol=1e-9)

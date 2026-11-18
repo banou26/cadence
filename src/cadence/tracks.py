@@ -462,18 +462,19 @@ def _motion(shift: np.ndarray, size: tuple[int, int]) -> Tensor:
     return torch.from_numpy(_from_corners(c, c + shift.reshape(4, 2)))
 
 
-def _fit(moves: dict[int, np.ndarray], q: int, most: int = 2) -> tuple[np.ndarray, bool]:
+def _fit(moves: dict[int, np.ndarray], q: int, states: dict[int, str] | None = None,
+         most: int = 2) -> tuple[np.ndarray, bool]:
     """The motion expected at pair `q` from the chain's moves, and whether the chain moves on ones there. With moves
     on both sides: a curve of degree up to 2 in pair index through the `most` nearest on each side (velocity
-    changes continuously). On one side only: the line through the two nearest when they are on consecutive pairs,
-    else the nearest move."""
+    changes continuously). On one side only: the line through the two nearest when the chain moves on ones between
+    them (consecutive pairs, or only redraws between them in `states`), else the nearest move."""
     before = sorted(p for p in moves if p < q)[-most:]
     after = sorted(p for p in moves if p > q)[:most]
     if before and after:
         near, ones = before + after, True
     else:
         near = before[-2:] if before else after[:2]
-        ones = len(near) == 2 and near[1] - near[0] == 1
+        ones = len(near) == 2 and all((states or {}).get(p) == REDRAW for p in range(near[0] + 1, near[1]))
         if not ones:
             return moves[before[-1] if before else after[0]], False
     coef = np.polyfit(np.array(near, dtype=np.float64), np.stack([moves[p] for p in near]), min(2, len(near) - 1))
@@ -521,8 +522,8 @@ class Chain(NamedTuple):
 def _follow(lum: Tensor, pairs: list[Pair], p0: int, k0: int, used: set, tau: float, size: tuple[int, int],
             gap: int = 4, still: int = 8) -> Chain:
     """The chain from candidate `k0` of pair `p0`, forwards then backwards, on the track's region (its decisive
-    cells, carried along). At each pair, of the unused candidates within 1 px plus 10 percent of the expected motion
-    (`_fit`) on ones (the nearest moves consecutive, or only redraws between them; else 2 px plus 100 percent), the one whose decisive cells sit most on that region (overlap
+    cells, carried along). At each pair, of the unused candidates within 1 px plus 5 percent of the expected motion
+    (`_fit`) on ones (else 2 px plus 100 percent: the steps of a stepped track vary), the one whose decisive cells sit most on that region (overlap
     squared over its own mass) is voted on that region against the identity (`_vote`). The pair holds when the
     identity explains most of the told pixels and predicts them no worse than the candidate (or the expected motion
     when there is none); it moves when the candidate explains most of them and predicts them better; else the
@@ -537,10 +538,8 @@ def _follow(lum: Tensor, pairs: list[Pair], p0: int, k0: int, used: set, tau: fl
             region = _carry(region, pairs[p0].matrices[k0])
         q, misses, last = p0 + step, 0, p0
         while 0 <= q < len(pairs) and misses < gap and abs(q - last) <= still and float(region.sum()) > 1:
-            expected, ones = _fit(moves, q)
-            near = sorted(moves, key=lambda p: abs(p - q))[:2]
-            ones = ones or (len(near) == 2 and all(states.get(p) == REDRAW for p in range(min(near) + 1, max(near))))
-            tol = (1 + 0.1 * np.abs(expected).max()) if ones else (2 + np.abs(expected).max())
+            expected, ones = _fit(moves, q, states)
+            tol = (1 + 0.05 * np.abs(expected).max()) if ones else (2 + np.abs(expected).max())
             seen = region if step == 1 else _carry(region, torch.linalg.inv(_motion(expected, size)))
             cands = [c for c in range(1, len(pairs[q].matrices)) if (q, c) not in used and
                      np.abs(_shift(pairs[q].matrices[c], size) - expected).max() < tol]
@@ -566,7 +565,6 @@ def _follow(lum: Tensor, pairs: list[Pair], p0: int, k0: int, used: set, tau: fl
             if step == 1:
                 region = _carry(region, motion)
             q += step
-    _smooth(states, picks, moves)
     ends = sorted(states)
     while states[ends[-1]] != MOVE:
         del states[ends.pop()]
@@ -575,28 +573,11 @@ def _follow(lum: Tensor, pairs: list[Pair], p0: int, k0: int, used: set, tau: fl
     return Chain(dict(sorted(states.items())), picks, regions)
 
 
-def _smooth(states: dict[int, str], picks: dict[int, int], moves: dict[int, np.ndarray]) -> None:
-    """Turn into redraws, in place, the moves on ones (a move on each side) that leave the line through their
-    neighbouring moves (`_fit`) by over 1 px plus 5 percent of its motion, the farthest first."""
-    while True:
-        worst, far = None, 0.0
-        for q in moves:
-            if states.get(q - 1) == MOVE and states.get(q + 1) == MOVE:
-                expected, _ = _fit({p: m for p, m in moves.items() if p != q}, q)
-                off = np.abs(moves[q] - expected).max() / (1 + 0.05 * np.abs(expected).max())
-                if off > max(far, 1.0):
-                    worst, far = q, off
-        if worst is None:
-            return
-        states[worst] = REDRAW
-        del picks[worst], moves[worst]
-
-
 def _agree(a: Chain, b: Chain, pairs: list[Pair], size: tuple[int, int], gap: int = 10) -> bool:
     """Whether two chains follow one track: their moves agree within 1 px plus 5 percent on at least 80 percent of
     the pairs where both move, or,
     when they never move on the same pair, the first moves of the later one (up to 3) lie on the line of the
-    earlier one's moves (`_fit`, within 1 px plus 10 percent on ones, else 2 px plus the motion), `gap` pairs
+    earlier one's moves (`_fit`, within 1 px plus 5 percent on ones, else 2 px plus the motion), `gap` pairs
     apart at most."""
     ma = {q: _shift(pairs[q].matrices[k], size) for q, k in a.picks.items()}
     mb = {q: _shift(pairs[q].matrices[k], size) for q, k in b.picks.items()}
@@ -608,15 +589,14 @@ def _agree(a: Chain, b: Chain, pairs: list[Pair], size: tuple[int, int], gap: in
         return False
     for q in sorted(later)[:3]:
         expected, ones = _fit(first, q)
-        if np.abs(later[q] - expected).max() >= (1 + 0.1 * np.abs(expected).max() if ones else 2 + np.abs(expected).max()):
+        if np.abs(later[q] - expected).max() >= (1 + 0.05 * np.abs(expected).max() if ones else 2 + np.abs(expected).max()):
             return False
     return True
 
 
 def _merge(chains: list[Chain], pairs: list[Pair], size: tuple[int, int]) -> list[Chain]:
     """Chains that follow one track (`_agree`) joined into one, the stronger first: its states win where both have
-    one, except a move over a redraw or a hold; pairs between them are redraws; moves that leave the line of
-    their neighbours on ones become redraws (`_smooth`)."""
+    one, except a move over a redraw or a hold; pairs between them are redraws."""
     out = list(chains)
     joined = True
     while joined:
@@ -629,8 +609,6 @@ def _merge(chains: list[Chain], pairs: list[Pair], size: tuple[int, int]) -> lis
                     states.update(b.states)
                     states.update({q: st for q, st in a.states.items() if not (st != MOVE and b.states.get(q) == MOVE)})
                     picks = {q: (a.picks if q in a.picks else b.picks)[q] for q, st in states.items() if st == MOVE}
-                    moves = {q: _shift(pairs[q].matrices[k], size) for q, k in picks.items()}
-                    _smooth(states, picks, moves)
                     out[i] = Chain(states, picks, b.regions | a.regions)
                     del out[j]
                     joined = True
@@ -643,7 +621,7 @@ def _merge(chains: list[Chain], pairs: list[Pair], size: tuple[int, int]) -> lis
 def _chains(lum: Tensor, pairs: list[Pair], tau: float, size: tuple[int, int], seed: float = 0.004,
             moves: int = 3) -> list[Chain]:
     """The chains of the shot, the strongest seeds first; a candidate a chain moves with is not used again. A chain
-    needs `moves` moves."""
+    needs `moves` moves, and more moves than redraws (what moves only where the drawing changes is not a track)."""
     used = set()
     out = []
     for s, p, k in sorted(((float(s), p, k) for p, pr in enumerate(pairs) for k, s in enumerate(pr.support) if k),
@@ -654,7 +632,7 @@ def _chains(lum: Tensor, pairs: list[Pair], tau: float, size: tuple[int, int], s
             continue
         chain = _follow(lum, pairs, p, k, used, tau, size)
         used.add((p, k))
-        if len(chain.picks) >= moves:
+        if len(chain.picks) >= moves and len(chain.picks) > list(chain.states.values()).count(REDRAW):
             used.update(chain.picks.items())
             out.append(chain)
     return _merge(out, pairs, size)
@@ -758,12 +736,14 @@ def _motions(frames: Tensor, chain: Chain, pairs: list[Pair], tau: float) -> tup
     return out, states, model
 
 
-def _solve(frames: Tensor, chain: Chain, pairs: list[Pair], tau: float, baselines: tuple[int, ...] = (2, 4)) -> tuple[list[Tensor], str]:
+def _solve(frames: Tensor, chain: Chain, pairs: list[Pair], tau: float, baselines: tuple[int, ...] = (2, 4),
+           anchor: float = 1e-3) -> tuple[list[Tensor], str]:
     """The track's matrix at every frame, one per run of held frames, solved jointly in least squares from its pair
     motions (`_motions`) and from motions measured on its region between frames `baselines` apart wherever it is
-    not redrawn in between (kept within 1 px plus 5 percent of the chained pair motions), so it does not drift. Where the screen corners land is linear in the measurements; a
-    measurement far from the first solution is dropped and the solve repeated. The first frame's matrix is the
-    identity."""
+    not redrawn in between (kept within 1 px plus 5 percent of the chained pair motions), so it does not drift.
+    Where the screen corners land is linear in the measurements, with a pull of weight `anchor` toward the chained
+    pair motions so every run is determined; a measurement far from the first solution is dropped and the solve
+    repeated. The first frame's matrix is the identity."""
     size = tuple(frames.shape[-2:])
     motions, states, model = _motions(frames, chain, pairs, tau)
     count = len(motions) + 1
@@ -782,6 +762,8 @@ def _solve(frames: Tensor, chain: Chain, pairs: list[Pair], tau: float, baseline
                      if np.abs(_shift(m, size) - _shift(m0, size)).max() < 1 + 0.05 * np.abs(_shift(m0, size)).max()]
     u = _corners(size)
     runs_ = int(run[-1]) + 1
+    first = [int(np.flatnonzero(run == r)[0]) for r in range(runs_)]
+    guess = np.stack([_to_track(np.linalg.inv(chained[n].numpy()), u) for n in first])
     keep = measured
     for attempt in range(2):
         rows, rhs = [], []
@@ -794,11 +776,11 @@ def _solve(frames: Tensor, chain: Chain, pairs: list[Pair], tau: float, baseline
                     row[8 * run[n] + 2 * k:8 * run[n] + 2 * k + 2] -= a[j, :2]
                     rows.append(row)
                     rhs.append(a[j, 2])
-        rows, rhs = np.array(rows), np.array(rhs)
-        rhs = rhs - rows[:, :8] @ u.reshape(-1)
+        rows = np.concatenate([np.array(rows).reshape(-1, 8 * runs_), anchor * np.eye(8 * runs_)])
+        rhs = np.concatenate([rhs, anchor * guess.reshape(-1)]) - rows[:, :8] @ u.reshape(-1)
         x = np.concatenate([u.reshape(-1), np.linalg.lstsq(rows[:, 8:], rhs, rcond=None)[0]]).reshape(runs_, 4, 2)
         err = [np.abs(x[run[e]] - (x[run[n]] @ m.numpy()[:2, :2].T + m.numpy()[:2, 2])).max() for n, e, m in keep]
-        keep = [k for k, r in zip(keep, err) if r <= max(0.25, 4 * float(np.median(err)))]
+        keep = [k for k, r in zip(keep, err) if r <= max(0.25, 4 * float(np.median(err)))] if keep else keep
     return [torch.from_numpy(_project(_from_corners(u, x[run[n]]), model, size)) for n in range(count)], model
 
 

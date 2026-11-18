@@ -163,11 +163,16 @@ def test_grain_fixed_to_the_screen_does_not_vote_for_holding_still(device):
     assert identity_of(result).support < 0.01
 
 
-def test_a_redrawn_drawing_on_ones_takes_its_step_from_its_neighbours(device):
-    truth = offset(-150, -60, pan([0.0] * 13, 0.0))
-    truth = [g.translation(0, -2.0 * n - 0.5 * n * n) @ m for n, m in enumerate(truth)]
-    aside = [g.translation(20.0 * ((n + 1) // 3), 0) for n in range(14)]
-    tex = texture(700, 600, device, 13)
+@pytest.mark.parametrize('fast', [False, True])
+def test_a_redrawn_drawing_on_ones_takes_its_step_from_its_neighbours(device, fast):
+    """Every third pair the drawing is redrawn aside: far outside the expected motion when slow, within it when fast."""
+    if fast:
+        truth = [g.translation(-30.0 * n - 0.5 * n * n - 20, -60) for n in range(14)]
+        aside = [g.translation(0, 4.0 * ((n + 1) // 3)) for n in range(14)]
+    else:
+        truth = [g.translation(-150, -2.0 * n - 0.5 * n * n - 60) for n in range(14)]
+        aside = [g.translation(20.0 * ((n + 1) // 3), 0) for n in range(14)]
+    tex = texture(700, 900, device, 13)
     frames = frames_of([(tex, None, [m @ a for m, a in zip(truth, aside)])], 14, device)
     result = tracks.estimate(frames)
     assert len(moving(result)) == 1

@@ -141,25 +141,34 @@ def predictor(mode: str, tracks: list[Track], split: Layers = None) -> evaluate.
     return predict
 
 
+def _apart(tracks: list[Track]) -> tuple[float, str]:
+    """The largest share of the frame that follows something other than the leading track, and what it does."""
+    lead = _lead(tracks)
+    other = max((t for t in tracks if t is not lead), key=lambda t: t.support, default=None)
+    if other is None:
+        return 0.0, 'holds still'
+    return other.support, 'moves on a track of its own' if render.moves(other) else 'holds still'
+
+
 def _split(frames: Tensor, tracks: list[Track], mode: str) -> Layers:
-    """The shot's layers when they may be used: asked for, or 'auto' with enough of the frame holding still."""
-    wanted = mode == 'layers' or (mode == 'auto' and evaluate.still_share(tracks) >= evaluate.IDENTITY)
+    """The shot's layers when they may be used: asked for, or 'auto' with enough of the frame off the leading track."""
+    wanted = mode == 'layers' or (mode == 'auto' and _apart(tracks)[0] >= evaluate.IDENTITY)
     return layers_.split(frames, tracks) if wanted and _lead(tracks) is not None else None
 
 
 def _order(tracks: list[Track], split: Layers, mode: str) -> tuple[list[str], str]:
-    still = evaluate.still_share(tracks)
+    share, does = _apart(tracks)
     if _lead(tracks) is None:
         return ['repeat'], 'no moving track was found'
     if mode == 'layers' and split is None:
         return ['moved'], 'layers were asked for but do not apply to this shot'
     if mode != 'auto':
         return [mode], f'{mode} was asked for'
-    if still < evaluate.IDENTITY:
-        return list(MODES[1:]), f'{still:.2%} of the frame holds still, under {evaluate.IDENTITY:.1%}: one moving image'
+    if share < evaluate.IDENTITY:
+        return list(MODES[1:]), f'{share:.2%} of the frame {does}, under {evaluate.IDENTITY:.1%}: one moving image'
     if split is None:
-        return ['repeat'], f'{still:.2%} of the frame holds still and the layers do not apply to this shot'
-    return ['layers', 'repeat'], f'{still:.2%} of the frame holds still over one moving track'
+        return ['repeat'], f'{share:.2%} of the frame {does} and the layers do not apply to this shot'
+    return ['layers', 'repeat'], f'{share:.2%} of the frame {does} over one moving track'
 
 
 def problem(made: dict) -> str | None:
@@ -176,9 +185,9 @@ def problem(made: dict) -> str | None:
 def choose(frames: Tensor, tracks: list[Track], split: Layers, mode: str = 'auto', fps: Fraction = io.FPS_OUT,
            sink: Callable | None = None) -> Plan:
     """The mode to convert with. 'auto' starts at 'layers' when at least `evaluate.IDENTITY` of the frame holds still
-    over a moving track and `split` applies, at 'moved' when the whole frame is one moving image, else at 'repeat',
-    and falls back to 'repeat' while `problem` rules one out. A shot with drawings that hold still is never moved
-    as one image: that would drag them. An asked mode is kept whatever it makes up.
+    or moves on a second track and `split` applies, at 'moved' when the whole frame is one moving image, else at
+    'repeat', and falls back to 'repeat' while `problem` rules one out. A shot in which something follows another
+    track is never moved as one image: that would drag it. An asked mode is kept whatever it makes up.
 
     `sink(mode)`, when given, is a context manager whose value `feed(t, image)` sees every output of an attempt as
     it is scored and returns the image, so a caller can write the attempt while it is judged.

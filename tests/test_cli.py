@@ -136,6 +136,16 @@ def test_auto_takes_the_layers_and_falls_back_when_they_make_up_the_strip(tmp_pa
     assert lines[0].startswith('held: layers, ') and 'fell back' not in lines[0]
 
 
+def test_a_shot_with_a_second_moving_track_is_never_moved_as_one_image(tmp_path, monkeypatch, run, device):
+    frames = to_u16(shot(pan(-4.0, 9), device))
+    monkeypatch.setattr(tracks_, 'estimate', lambda f: [pan(-4.0, len(f), 0.4), pan(-1.0, len(f), 0.1), still(len(f))])
+    monkeypatch.setattr(layers_, 'split', lambda f, tr: None)
+    lines, out = run('convert', str(folder_of(frames, tmp_path / 'planes')))
+    summary = json.loads((out / 'summary.json').read_text())
+    assert summary['mode'] == 'repeat' and 'moves on a track of its own' in summary['why'][0]
+    assert lines[0].startswith('planes: NOT CONVERTED')
+
+
 def test_an_asked_mode_is_kept(tmp_path, monkeypatch, run, device):
     frames = to_u16(shot(pan(-4.0, 9), device))
     panning(monkeypatch)

@@ -3,7 +3,7 @@
 Every track is a painting whose content holds for the whole shot in its own coordinates: one premultiplied colour
 and one transmission image each, its plate. A frame is the over composite of the plates moved by the tracks'
 matrices. The plates are fitted to the frames by Adam on a robust loss (analysis by synthesis), coarse to fine,
-starting from medians over time in each track's coordinates.
+starting from robust medians over time in each track's coordinates.
 """
 
 import math
@@ -23,24 +23,24 @@ from .model import Layer, Track
 
 # Per level: shrink factor, Adam steps, frames per step, tile side (0: whole frames), Adam rate on the logits.
 SCHEDULE = ((4, 300, 16, 0, 0.05), (2, 150, 8, 0, 0.02), (1, 150, 12, 384, 0.01))
-SOFT = 1 / 255      # Charbonnier corner: quadratic below (fits grain tightly), like L1 above (snow does not bend the plates)
-PULL = 0.1 / 255    # pull toward transparent per depth step, as a residual per pixel: more thins faint edges, less leaves flat paint in front
-FAINT = 0.05        # the pull grows as opacity falls below this (log), so a faint haze that only absorbs grain clears
-TIE = 0.25 / 255    # init: a pixel goes to the backmost track within this of the best; small, as the fit can clear a front plate but hardly fill one
-ROUNDS = 2          # init: label rounds, each taking the medians from the frames the last one left clear
-POOL = 5            # init: motion errors are pooled (median) over this square, so faint texture outweighs grain
-LOST = 24 / 255     # init: a pixel no median fits within this is unexplained (snow) and counts for no track
-CONTRAST = 12 / 255  # order votes: two overlapping planes count only where their colours differ by more than this
-MARGIN = 4 / 255    # order votes: a pixel votes for the plane it matches better by more than this
-DECIDED = 3.0       # order votes: one plane is in front of another when its votes outnumber the other's this many times
-LABEL = 2           # init: shrink factor the motions are judged at, finer sees fainter texture and costs time
-MIN_ROWS = 64       # a level of SCHEDULE with fewer rows than this is skipped, too coarse to hold the planes
-KNOWN = 0.25        # init: a plate pixel's median counts when this share of the frames showing it is clear of what lies in front
+MIN_ROWS = 64       # a level with fewer rows is skipped: too coarse to hold the planes
+SOFT = 1 / 255      # Charbonnier corner: quadratic below (fits grain), like L1 above (snow does not bend the plates)
+PULL = 0.1 / 255    # pull to transparent per depth step, per pixel: more thins faint edges, less leaves flat paint in front
+FAINT = 0.05        # the pull grows (log) as opacity falls below this, so a haze that only absorbs grain clears
+SNAP = 1 / 64       # a transmission this close to 0 or 1 becomes exactly that: fewer faint values, cleaner layers
 LOGIT = 7.0         # logits stay within this, so a saturated value can still move
-SNAP = 1 / 64       # a fitted transmission this close to 0 or 1 is made exactly that, so a pixel showing one plane is its own
-COLUMNS = 256       # init: plate columns per mode pass, bounding its memory
+LABEL = 2           # init: shrink at which motions are judged; finer sees fainter texture, costs time
+ROUNDS = 2          # init: label rounds, each taking the modes from the frames the last one left clear
+POOL = 5            # init: motion errors are pooled (median) over this square: faint texture outweighs grain
+TIE = 0.25 / 255    # init: within this of the best fit the backmost track wins; small, as the fit clears but hardly fills
+LOST = 24 / 255     # init: a pixel no track fits within this (snow) counts for none
+KNOWN = 0.25        # init: a plate pixel's mode counts when this share of the frames showing it is clear in front
 CANDIDATES = 16     # init: frames tried as a plate point's mode; more finds rarer content, costs time
 AGREE = 4 / 255     # init: samples within this agree on a plate point's content
+COLUMNS = 256       # init: plate columns per mode pass, bounding its memory
+CONTRAST = 12 / 255  # order votes: two overlapping plates count only where their colours differ by more than this
+MARGIN = 4 / 255    # order votes: a pixel votes for the plate it matches better by more than this
+DECIDED = 3.0       # order votes: a plate is in front when its votes outnumber the other's this many times
 
 
 class Planes(NamedTuple):
@@ -136,18 +136,17 @@ def _values(back: bool) -> Callable[[Tensor], Tensor]:
     return fn
 
 
-def _straight(z: Tensor) -> Tensor:
+def _unchanged(z: Tensor) -> Tensor:
     return z
 
 
 def _render(zs: dict[int, Tensor], order: list[int], origins: dict, tracks: list[Track], ns: list[int],
-            corners: list[tuple[int, int]], size: tuple[int, int], values: bool = True) -> tuple[Tensor, Tensor]:
+            corners: list[tuple[int, int]], size: tuple[int, int]) -> tuple[Tensor, Tensor]:
     """The composite (B, 3, H, W) of the plates in `order`, and the pull toward transparent (B, 1, H, W): over the
     plates in front, depth times log(1 + opacity / FAINT)."""
     image, pull = None, 0
     for depth, g in enumerate(order):
-        fn = _values(depth == 0) if values else _straight
-        moved = _moved(zs[g], fn, origins[g], [tracks[g].matrices[n] for n in ns], corners, size)
+        moved = _moved(zs[g], _values(depth == 0), origins[g], [tracks[g].matrices[n] for n in ns], corners, size)
         p, t = moved[:, :3], moved[:, 3:]
         t = t + (t.clamp(0, 1) - t).detach()
         image = p if image is None else p + t * image
@@ -202,7 +201,7 @@ def _mode(stack: Tensor) -> Tensor:
 
 
 def _median(images: Tensor, masks: Tensor | None, track: Track, ns: list[int], origin, shape) -> Tensor:
-    """The mode (`_mode`) over the frames of what they show at each plate pixel where `masks` allow (3, Hp, Wp). A
+    """The robust median (`_mode`) over the frames of what they show at each plate pixel where `masks` allow. A
     pixel is known where at least KNOWN of the frames that show it allow it; elsewhere it repeats the nearest known
     pixel. The result is (4, Hp, Wp): the colour, then 1 where known and 0 elsewhere."""
     hp, wp = shape
@@ -211,8 +210,12 @@ def _median(images: Tensor, masks: Tensor | None, track: Track, ns: list[int], o
         cols = min(COLUMNS, wp - c0)
         window = (origin[0] + c0, origin[1])
         stack, shows = [], torch.zeros((hp, cols), device=images.device)
+        corners = torch.tensor([[0, 0], [cols - 1, 0], [0, hp - 1], [cols - 1, hp - 1]], dtype=torch.float64)
         for i, n in enumerate(ns):
-            m = plates.onto(window, track.matrices[n])
+            m = plates.onto(window, track.matrices[n].cpu())
+            x, y = geometry.apply(m, corners).unbind(1)
+            if x.max() < -1 or y.max() < -1 or x.min() > images.shape[-1] or y.min() > images.shape[-2]:
+                continue
             moved, inside = geometry.warp(images[i].float(), m, (hp, cols))
             shows += inside
             if masks is not None:
@@ -268,7 +271,7 @@ def _labels(images: Tensor, tracks: list[Track], order: list[int], ns: list[int]
         for i, n in enumerate(ns):
             errors = []
             for g in order:
-                moved = _moved(stats[g], _straight, grids[g][0], [tracks[g].matrices[n]], [(0, 0)], size)[0]
+                moved = _moved(stats[g], _unchanged, grids[g][0], [tracks[g].matrices[n]], [(0, 0)], size)[0]
                 e = torch.where(moved[3] > 0.5, (moved[:3] - images[i].float()).abs().amax(0), 1.0)
                 errors.append(_pooled(e))
             errors = torch.stack(errors)
@@ -283,9 +286,9 @@ def _labels(images: Tensor, tracks: list[Track], order: list[int], ns: list[int]
 
 def _init(images: Tensor, labels: Tensor, tracks: list[Track], order: list[int], ns: list[int], origins: dict,
           shapes: dict) -> dict:
-    """Logits (4, Hp, Wp) per track from medians over time: colour from the frames whose pixel follows the track or
-    one behind it, opacity from how often a pixel follows the track rather than one behind it. `labels` (from
-    `_labels`, at a shrink that divides that of `images`) give each pixel's track."""
+    """Logits (4, Hp, Wp) per track from robust medians over time (`_mode`): colour from the frames whose pixel
+    follows the track or one behind it, opacity from how often a pixel follows the track rather than one behind it.
+    `labels` (from `_labels`, at a shrink that divides that of `images`) give each pixel's track."""
     pool = labels.shape[-1] // images.shape[-1]
     share = lambda mask: F.avg_pool2d(mask[:, None].float(), pool)[:, 0]
     zs = {}
@@ -459,7 +462,7 @@ def solve(frames: Tensor, tracks: list[Track], use: list[int] | None = None,
 def _shown(planes: Planes, tracks: list[Track], matrices: list[Tensor], size: tuple[int, int]) -> list[tuple]:
     out = []
     for g in planes.order:
-        v = _moved(torch.cat([planes.colour[g], planes.transmission[g]]), _straight, planes.origin[g],
+        v = _moved(torch.cat([planes.colour[g], planes.transmission[g]]), _unchanged, planes.origin[g],
                    [matrices[g]], [(0, 0)], size)[0]
         t = v[3:].clamp(0, 1)
         out.append((g, torch.minimum(v[:3].clamp(min=0), 1 - t), t))

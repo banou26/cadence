@@ -128,6 +128,22 @@ def test_a_zoom_is_a_similarity_track(device):
     assert error(track, truth) < 0.1
 
 
+def test_a_slow_stepped_zoom_is_one_zoom_not_local_slides(device):
+    """Zoom steps of a third of a percent move the corners a pixel or two, where local translations also fit."""
+    size = (540, 960)
+    cx, cy = 400.0, 230.0
+    truth = [g.about(g.similarity(1.0035 ** (n // 3), 0.0, 0, 0), cx, cy) for n in range(15)]
+    tex = texture(900, 1500, device, 25)
+    frames = []
+    for n, m in enumerate(truth):
+        look, _ = g.warp(tex, torch.linalg.inv(g.translation(-250, -180) @ m), size)
+        noise = torch.randn(look.shape, generator=torch.Generator().manual_seed(n)).to(device) / 255
+        frames.append(((look + noise).clamp(0, 1) * 65535).round().to(torch.uint16))
+    result = tracks.estimate(torch.stack(frames))
+    assert len(moving(result)) == 1 and moving(result)[0].model == 'similarity'
+    assert tracks.runs(moving(result)[0]) == [(3 * k, 3 * k + 2) for k in range(5)]
+
+
 def test_a_redrawn_cel_jumping_aside_is_not_followed(device):
     camera = offset(-150, -30, pan([-8.0] * 13))
     cel = [m @ g.translation(20.0 if n >= 7 else 0.0, 0) for n, m in enumerate(offset(90, 30, pan([-8.0] * 13)))]

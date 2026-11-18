@@ -400,21 +400,21 @@ def _noise(lum: Tensor, seeds: list[tuple[Tensor, list[str], list[float]]], coun
     """The match threshold of the interval test on full resolution luma `lum`: per pair, the 99.5th percentile of the
     interval residual under the seed that explains each pixel best, of the seeds a greedy cover keeps (`_cover`
     within 4 codes, so stray seeds cannot explain grain), over the pixels whose 5 x 5 neighbourhood all matches
-    within three thresholds (what none explains set aside) and that are not bit identical in the two frames (they
-    say nothing about the noise, and held pairs of encoded footage are bit identical over half the frame); the
-    median over `count` pairs spread over the shot, iterated twice from 8 codes."""
+    within three thresholds (what none explains set aside); the median over `count` pairs spread over the pairs
+    that are not bit identical (an exact copy says nothing about the noise), iterated twice from 8 codes."""
+    differ = [p for p in range(len(seeds)) if not torch.equal(lum[p], lum[p + 1])]
+    picks = np.unique(np.linspace(0, len(differ) - 1, count).round().astype(int)).tolist() if differ else []
     rs = []
-    for p in np.unique(np.linspace(0, len(seeds) - 1, count).round().astype(int)).tolist():
+    for p in [differ[k] for k in picks]:
         r, _, valid = _readings(lum[p:p + 1], lum[p + 1:p + 2], seeds[p][0].to(lum.device))
         r = torch.where(valid, r, 1.0)
-        rs.append((r[_cover(r <= 4 / 255)].amin(0), lum[p, 0, ::2, ::2] == lum[p + 1, 0, ::2, ::2]))
+        rs.append(r[_cover(r <= 4 / 255)].amin(0))
     tau = 8 / 3 / 255
     for _ in range(2):
         per = []
-        for r, same in rs:
-            ok = (-F.max_pool2d(-(r <= 3 * tau)[None, None].float(), 5, 1, 2)[0, 0] > 0.5) & ~same
-            if ok.any():
-                per.append(float(r[ok].quantile(0.995)))
+        for r in rs:
+            ok = -F.max_pool2d(-(r <= 3 * tau)[None, None].float(), 5, 1, 2)[0, 0] > 0.5
+            per.append(float(r[ok].quantile(0.995)) if ok.any() else 3 * tau)
         tau = float(np.median(per)) if per else tau
     return max(tau, 0.25 / 255)
 

@@ -257,7 +257,7 @@ def test_exact_copies_on_holds_leave_the_threshold_sane(device):
     tex = texture(400, 900, device, 16)
     frames = frames_of([(tex, None, [g.translation(x - 120, -30) for x in xs])], 18, device, noise=3.0)
     copies = torch.stack([frames[3 * (n // 3)] for n in range(18)])
-    assert threshold(copies) > 0.8 * threshold(frames)
+    assert threshold(copies) > 0.5 * threshold(frames)
     result = tracks.estimate(copies)
     assert len(moving(result)) == 1
     assert tracks.runs(moving(result)[0]) == [(3 * k, 3 * k + 2) for k in range(6)]

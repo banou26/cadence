@@ -271,3 +271,263 @@ export const heldOverBackdrop = (frame: Float32Array, other: Float32Array, behin
   }
   return out
 }
+
+/** One other frame for `worldAgreement`: its pixels (BGR, 8-bit codes, lighting drift taken out) and where frame t's
+ * pixel (x, y) shows the same backdrop point on it, (x + dx, y + dy). */
+export type WorldFrame = { image: Uint8Array; dx: number; dy: number }
+
+/** Options of `worldAgreement`. */
+export type WorldOptions = { tolerance?: number; distinct?: number; radius?: number; share?: number; apart?: number; texture?: number }
+
+/**
+ * How frame t's pixels agree with the backdrop's world point on other frames, patch by patch. The backdrop slides while a
+ * drawing holds still on screen, so a patch showing the backdrop is seen again where its world point went, and one showing
+ * a held drawing is seen again at the same screen place. A single pixel proves nothing: the shot's drawings share a few
+ * flat colours, so a flat pixel of fur finds the same fur at its world point on dozens of frames. So the unit is the
+ * patch of half side `radius` (2) around each pixel with `select` set, and only a `textured` patch is judged: at least
+ * `texture` (0.25) of it lies over `tolerance` from the patch's mean colour, more than a match may miss (1 - `share`), so
+ * a flat stand-in of the patch's main colour cannot match it. For every other frame showing the whole patch at its world
+ * point (bilinear, 2 px inside the frame), a pixel matches a reading when it is within `tolerance` (8) codes on every
+ * channel; the frame is informative when at least `apart` (0.3) of the patch reads differently at the two places (over
+ * `distinct` (12) codes), and of those `world` counts the frames where at least `share` (0.9) of the patch matches at
+ * the world point, `held` those where it does at the same screen place; `visible` counts every frame showing the whole
+ * patch at its world point. `here` is frame t (BGR floats, drift taken out); counts are capped at 255.
+ */
+export const worldAgreement = (here: Float32Array, others: WorldFrame[], select: Uint8Array, width: number, height: number, options: WorldOptions = {}) => {
+  const { tolerance = 8, distinct = 12, radius = 2, share = .9, apart = .3, texture = .25 } = options
+  const n = width * height, informative = new Uint8Array(n), world = new Uint8Array(n), held = new Uint8Array(n), textured = new Uint8Array(n), visible = new Uint8Array(n)
+  const side = 2 * radius + 1, area = side * side
+  // Rows and columns a patch around a selected pixel can reach.
+  let y0 = height, y1 = -1, x0 = width, x1 = -1
+  for (let p = 0; p < n; p++) if (select[p]) { const x = p % width, y = (p / width) | 0; y0 = Math.min(y0, y); y1 = Math.max(y1, y); x0 = Math.min(x0, x); x1 = Math.max(x1, x) }
+  if (y1 < 0) return { informative, world, held, textured, visible }
+  /** Sums of `map` over every patch, by an integral image (0 where the patch leaves the image). */
+  const boxSum = (map: Uint8Array) => {
+    const iw = width + 1, integral = new Int32Array(iw * (height + 1)), out = new Int32Array(n)
+    for (let y = 0; y < height; y++) { let row = 0; for (let x = 0; x < width; x++) { row += map[y * width + x]; integral[(y + 1) * iw + x + 1] = integral[y * iw + x + 1] + row } }
+    for (let y = radius; y < height - radius; y++) for (let x = radius; x < width - radius; x++) {
+      const a = (y - radius) * iw + x - radius, b = (y + radius + 1) * iw + x + radius + 1
+      out[y * width + x] = integral[b] - integral[(y + radius + 1) * iw + x - radius] - integral[(y - radius) * iw + x + radius + 1] + integral[a]
+    }
+    return out
+  }
+  for (let p = 0; p < n; p++) {
+    if (!select[p]) continue
+    const x = p % width, y = (p / width) | 0
+    if (x < radius || y < radius || x >= width - radius || y >= height - radius) continue
+    const mean = [0, 0, 0]
+    for (let j = -radius; j <= radius; j++) for (let i = -radius; i <= radius; i++) for (let c = 0; c < 3; c++) mean[c] += here[((y + j) * width + x + i) * 3 + c] / area
+    let away = 0
+    for (let j = -radius; j <= radius; j++) for (let i = -radius; i <= radius; i++) {
+      const q = ((y + j) * width + x + i) * 3
+      if (Math.max(Math.abs(here[q] - mean[0]), Math.abs(here[q + 1] - mean[1]), Math.abs(here[q + 2] - mean[2])) > tolerance) away++
+    }
+    textured[p] = Number(away >= texture * area)
+  }
+  const valid = new Uint8Array(n), differ = new Uint8Array(n), slid = new Uint8Array(n), still = new Uint8Array(n)
+  const ya = Math.max(0, y0 - radius), yb = Math.min(height - 1, y1 + radius), xa = Math.max(0, x0 - radius), xb = Math.min(width - 1, x1 + radius)
+  for (const { image, dx, dy } of others) {
+    valid.fill(0); differ.fill(0); slid.fill(0); still.fill(0)
+    for (let y = ya; y <= yb; y++) {
+      const sy = y + dy, iy = Math.floor(sy), fy = sy - iy
+      if (iy < 2 || iy + 1 > height - 3) continue
+      for (let x = xa; x <= xb; x++) {
+        const sx = x + dx, ix = Math.floor(sx), fx = sx - ix
+        if (ix < 2 || ix + 1 > width - 3) continue
+        const p = y * width + x, q = iy * width + ix, w00 = (1 - fx) * (1 - fy), w10 = fx * (1 - fy), w01 = (1 - fx) * fy, w11 = fx * fy
+        let far = 0, a = 0, b = 0
+        for (let c = 0; c < 3; c++) {
+          const moved = w00 * image[q * 3 + c] + w10 * image[(q + 1) * 3 + c] + w01 * image[(q + width) * 3 + c] + w11 * image[(q + width + 1) * 3 + c]
+          const same = image[p * 3 + c], v = here[p * 3 + c]
+          far = Math.max(far, Math.abs(moved - same)); a = Math.max(a, Math.abs(v - moved)); b = Math.max(b, Math.abs(v - same))
+        }
+        valid[p] = 1; differ[p] = Number(far > distinct); slid[p] = Number(a <= tolerance); still[p] = Number(b <= tolerance)
+      }
+    }
+    const V = boxSum(valid), D = boxSum(differ), S = boxSum(slid), T = boxSum(still)
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+      const p = y * width + x
+      if (!select[p] || !textured[p] || V[p] < area || visible[p] === 255) continue
+      visible[p]++
+      if (D[p] < apart * area) continue
+      informative[p]++
+      if (S[p] >= share * area) world[p]++
+      if (T[p] >= share * area) held[p]++
+    }
+  }
+  return { informative, world, held, textured, visible }
+}
+
+/** Why `freeFramed` freed a pixel, as its `freed` map stores it (0 kept). */
+export const SEED = 1, GROWN = 2, ENCLOSED = 3, SPECK = 4
+
+/**
+ * Options of `freeFramed`. `residual` and `trusted`, when given, are the frame's largest channel distance to the whole
+ * shot's backdrop plate and where that plate can be trusted; `keep` marks pixels never freed.
+ */
+export type FreeOptions = { votes?: number; ratio?: number; cluster?: number; strong?: number; strongShare?: number; step?: number; reach?: number; plate?: number; enclosed?: number; inked?: number; largest?: number; minArea?: number; residual?: Float32Array; trusted?: Uint8Array; keep?: Uint8Array }
+
+/**
+ * The pixels of a frame's animated mask that show the backdrop, from `worldAgreement`'s counts, and the mask without
+ * them. A masked pixel is backdrop when its textured patch was seen at its world point on at least `votes` (2)
+ * informative frames and more than `ratio` (2) times as often as at its screen place, and it lies in an 8-connected
+ * group of at least `cluster` (8) such pixels one of which was seen at its world point on at least `strong` (5) frames,
+ * or on `strongShare` (0.5) of the frames that show its patch at all when that is fewer (the atlas ends, which a few
+ * frames see): a flat drawing colour finds itself by coincidence on two or three of the ninety frames that show its world
+ * point and lights a pixel and its overlapping patches, framed backdrop is seen again on every frame its world point is
+ * open and lights a region; it is drawing when it was seen at its world point on none of 2 or more informative frames
+ * (an ink line, a textured fill, a rim mixed with what lies behind). Backdrop then spreads to undecided masked pixels
+ * (flat, or never informative) 4-connected to it whose colour in `here` is within `step` (6) codes on every channel of
+ * the pixel it spreads from, at most `reach` (24) px, and, where the plate is trusted, whose `residual` is within `plate`
+ * (16) codes: the flat part of framed forest goes with its textured part, while an ink outline, a colour edge or a flat
+ * fill the plate does not show stops it. A flat region the growth could not enter across a soft edge (dark needles whose
+ * only textured pixels are their rims) goes when it is enclosed by backdrop: a 4-connected region of undecided masked
+ * pixels, neighbours within `step` of each other, under `largest` (20000) px, whose outer border is at least `enclosed`
+ * (0.6) freed or unmasked pixels, touches a freed one, and is at most `inked` (0.15) drawing pixels (a fill inside its ink
+ * outline never is). A drawing pixel is never freed. Last, a mask piece under `minArea` (64) px left with no drawing pixel
+ * and touching freed pixels goes too. Returns the new mask, the freed map (SEED, GROWN, ENCLOSED or SPECK, 0 where kept)
+ * and the counts.
+ */
+export const freeFramed = (mask: Uint8Array, agreement: ReturnType<typeof worldAgreement>, here: Float32Array, width: number, height: number, options: FreeOptions = {}) => {
+  const { votes = 2, ratio = 2, cluster = 8, strong = 5, strongShare = .5, step = 6, reach = 24, plate = 16, enclosed = .6, inked = .15, largest = 20000, minArea = 64, residual, trusted, keep } = options, { informative, world, held, textured, visible } = agreement
+  const n = width * height, freed = new Uint8Array(n), drawing = new Uint8Array(n), candidate = new Uint8Array(n)
+  for (let p = 0; p < n; p++) {
+    if (!mask[p] || keep?.[p]) continue
+    if (world[p] >= votes && world[p] > ratio * held[p]) candidate[p] = 1
+    else if (textured[p] && informative[p] >= 2 && world[p] === 0) drawing[p] = 1
+  }
+  const neighbours8 = (p: number) => {
+    const x = p % width, out: number[] = []
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+      const q = p + dy * width + dx
+      if ((dx || dy) && x + dx >= 0 && x + dx < width && q >= 0 && q < n) out.push(q)
+    }
+    return out
+  }
+  let queue: number[] = []
+  const grouped = new Uint8Array(n)
+  for (let s = 0; s < n; s++) {
+    if (!candidate[s] || grouped[s]) continue
+    const group = [s]
+    let best = 0
+    grouped[s] = 1
+    for (let i = 0; i < group.length; i++) { const p = group[i]; best = Math.max(best, world[p] / Math.min(strong, Math.max(votes, Math.ceil(strongShare * visible[p])))); for (const q of neighbours8(group[i])) if (candidate[q] && !grouped[q]) { grouped[q] = 1; group.push(q) } }
+    if (group.length >= cluster && best >= 1) for (const p of group) { freed[p] = SEED; queue.push(p) }
+  }
+  const seeds = queue.length
+  for (let d = 1; d <= reach && queue.length; d++) {
+    const next: number[] = []
+    for (const p of queue) {
+      const x = p % width
+      for (const q of [x > 0 ? p - 1 : -1, x < width - 1 ? p + 1 : -1, p - width, p + width]) {
+        // a drawing pixel is textured and informative, so this also keeps growth out of every drawing pixel
+        if (q < 0 || q >= n || !mask[q] || freed[q] || candidate[q] || keep?.[q] || (textured[q] && informative[q] >= 2)) continue
+        if (residual && trusted?.[q] && residual[q] > plate) continue
+        let e = 0
+        for (let c = 0; c < 3; c++) e = Math.max(e, Math.abs(here[q * 3 + c] - here[p * 3 + c]))
+        if (e > step) continue
+        freed[q] = GROWN; next.push(q)
+      }
+    }
+    queue = next
+  }
+  // Flat regions enclosed by backdrop.
+  const open = (q: number) => mask[q] && !freed[q] && !drawing[q] && !candidate[q] && !keep?.[q] && !(textured[q] && informative[q] >= 2) && !(residual && trusted?.[q] && residual[q] > plate)
+  const region = new Uint8Array(n), mark = new Int32Array(n).fill(-1)
+  let enclosedFreed = 0
+  for (let s = 0; s < n; s++) {
+    if (region[s] || !open(s)) continue
+    const piece = [s]
+    region[s] = 1
+    let border = 0, backdrop = 0, ink = 0, attached = false
+    for (let i = 0; i < piece.length; i++) {
+      const p = piece[i], x = p % width
+      for (const q of [x > 0 ? p - 1 : -1, x < width - 1 ? p + 1 : -1, p - width, p + width]) {
+        if (q < 0 || q >= n || region[q] || mark[q] === s) continue
+        let e = 0
+        for (let c = 0; c < 3; c++) e = Math.max(e, Math.abs(here[q * 3 + c] - here[p * 3 + c]))
+        if (open(q) && e <= step) { region[q] = 1; piece.push(q); continue }
+        mark[q] = s; border++
+        if (freed[q]) { backdrop++; attached = true } else if (!mask[q]) backdrop++
+        else if (drawing[q]) ink++
+      }
+    }
+    if (piece.length > largest || !attached || backdrop < enclosed * border || ink > inked * border) continue
+    for (const p of piece) freed[p] = ENCLOSED
+    enclosedFreed += piece.length
+  }
+  const out = mask.map((v, p) => v & Number(!freed[p]))
+  // Pieces the freeing cut off: small, no drawing pixel, next to freed pixels.
+  const seen = new Uint8Array(n)
+  let specks = 0
+  for (let s = 0; s < n; s++) {
+    if (!out[s] || seen[s]) continue
+    const piece = [s]
+    let touches = false, ink = false
+    seen[s] = 1
+    for (let i = 0; i < piece.length; i++) {
+      const p = piece[i], x = p % width
+      if (drawing[p] || keep?.[p]) ink = true
+      for (const q of [x > 0 ? p - 1 : -1, x < width - 1 ? p + 1 : -1, p - width, p + width]) {
+        if (q < 0 || q >= n) continue
+        if (freed[q]) touches = true
+        if (out[q] && !seen[q]) { seen[q] = 1; piece.push(q) }
+      }
+    }
+    if (piece.length < minArea && touches && !ink) { for (const p of piece) { out[p] = 0; freed[p] = SPECK } specks += piece.length }
+  }
+  let total = 0
+  for (let p = 0; p < n; p++) total += Number(freed[p] > 0)
+  return { mask: out, freed, seeds, enclosed: enclosedFreed, specks, total }
+}
+
+/** A binary mask dilated by a square of half side `radius` (a running maximum along rows, then columns). */
+export const dilateSquare = (mask: Uint8Array, width: number, height: number, radius: number) => {
+  if (radius <= 0) return mask.slice()
+  const rows = new Uint8Array(mask.length), out = new Uint8Array(mask.length)
+  for (let y = 0; y < height; y++) {
+    let last = -Infinity
+    for (let x = 0; x < width; x++) { if (mask[y * width + x]) last = x; if (x - last <= radius) rows[y * width + x] = 1 }
+    let next = Infinity
+    for (let x = width - 1; x >= 0; x--) { if (mask[y * width + x]) next = x; if (next - x <= radius) rows[y * width + x] = 1 }
+  }
+  for (let x = 0; x < width; x++) {
+    let last = -Infinity
+    for (let y = 0; y < height; y++) { if (rows[y * width + x]) last = y; if (y - last <= radius) out[y * width + x] = 1 }
+    let next = Infinity
+    for (let y = height - 1; y >= 0; y--) { if (rows[y * width + x]) next = y; if (next - y <= radius) out[y * width + x] = 1 }
+  }
+  return out
+}
+
+/**
+ * Where an effect animated on ones may reach at frame t, so the framed step leaves it alone: pixels within `reach` (32)
+ * px of pixels a redraw touched on both of the last two pairs (`recent` for t - 1 to t, `before` for t - 2 to t - 1, each
+ * within `touch` (8) px of the other). A glow changes every frame and its faint halo changes too little to count as
+ * redrawn, so the reach takes the halo in; a drawing redrawn on twos or threes changes on at most one pair of two.
+ */
+export const effectReach = (recent: Uint8Array, before: Uint8Array, width: number, height: number, touch = 8, reach = 32) => {
+  const a = dilateSquare(recent, width, height, touch), b = dilateSquare(before, width, height, touch)
+  return dilateSquare(a.map((v, p) => v & b[p] & (recent[p] | before[p])), width, height, reach)
+}
+
+/**
+ * The masked pixels the framed step must never free because the frame shows them over `differs` (12, the residual
+ * mask's high threshold) codes from a backdrop plate that knows the point (`known`), given the frame's largest channel
+ * distance to that plate (`residual`). Such a pixel is not the backdrop on this frame: a drawing, its anti-aliased rim
+ * or an effect laid over the backdrop. World agreement is judged on 5 x 5 patches, so a thin line or a rim inside a patch
+ * of framed forest is carried by the forest's vote; this is the per pixel check that keeps it.
+ */
+export const unlikePlate = (residual: Float32Array, known: Uint8Array, differs = 12) => Uint8Array.from(residual, (e, p) => Number(known[p] === 1 && e > differs))
+
+/**
+ * A framed step's result with the freed pixels within `radius` (1) px (a square) of a pixel it kept put back, so the
+ * anti-aliased rim of a drawing next to freed backdrop stays with the drawing and the rim matte can split it. Returns the
+ * mask and the freed map (0 where put back) as new arrays, and how many pixels came back.
+ */
+export const rimBand = (mask: Uint8Array, freed: Uint8Array, width: number, height: number, radius = 1) => {
+  const near = dilateSquare(mask, width, height, radius), out = mask.slice(), left = freed.slice()
+  let back = 0
+  for (let p = 0; p < mask.length; p++) if (freed[p] && near[p]) { out[p] = 1; left[p] = 0; back++ }
+  return { mask: out, freed: left, back }
+}

@@ -22,7 +22,8 @@
 //   work/reference/street-busy/measure/path-refined.json in path.json's shape; PATH_FILE=<file> makes any stage use it.
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { BORDER_REPLICATE, CV_32FC3, CV_8UC1, INTER_CUBIC, MORPH_ELLIPSE, Mat, WARP_INVERSE_MAP, dilate, getStructuringElement, initOpenCV, matFromArray, warpAffine } from '@banou/opencv-wasm'
-import { growUnreliable, heldOverBackdrop, insertSorted, priorWithoutWalls, residualMask, selectMedian, sortedMedian, trustedPoint, unreliableEvidence } from '../../src/pixel-street.ts'
+import { effectReach, freeFramed, growUnreliable, unlikePlate, heldOverBackdrop, insertSorted, priorWithoutWalls, redrawnPixels, residualMask, selectMedian, sortedMedian, trustedPoint, unreliableEvidence, worldAgreement } from '../../src/pixel-street.ts'
+import { freeOptions, loadDrift, unlit, unlitFrames, worldFrames, worldOptions } from './street-framed.ts'
 import { FRAMES, H, N, W, frameList, readBgr, streetDir } from './street-common.ts'
 
 await initOpenCV()
@@ -99,8 +100,20 @@ if (stage === 'plate') {
     }
     return grow(out, Number(process.env.HELD_GROW ?? 8))
   }
-  const objGrow = Number(process.env.OBJ_GROW ?? 4)
-  let prior = Array.from({ length: FRAMES }, (_, t) => { const s = grow(segPrior(t), 6), h = heldPrior(t), o = grow(objectPrior(t), objGrow); return s.map((v, p) => v | h[p] | o[p]) })
+  const objGrow = Number(process.env.OBJ_GROW ?? 4), priorMasks = process.env.PRIOR_MASKS
+  // PRIOR_MASKS=<masks dir>: round 0's prior is instead a finished candidate's masks (f<t>.mask.bin) grown by PRIOR_GROW
+  // (2) px, so backdrop a spilled prior hid on every frame (the atlas left end) and the framed backdrop the masks freed
+  // become clear samples; the drift is then measured outside those masks rather than outside the segmenter's vote.
+  // PRIOR_UNION=1 keeps the usual prior too, less what the masks' framed step freed (f<t>.freed.bin): a hole the masks
+  // left in a drawing (pale fur the residual missed) stays covered, and only the freed backdrop becomes a sample.
+  let prior = Array.from({ length: FRAMES }, (_, t) => {
+    const usual = () => { const s = grow(segPrior(t), 6), h = heldPrior(t), o = grow(objectPrior(t), objGrow); return s.map((v, p) => v | h[p] | o[p]) }
+    if (!priorMasks) return usual()
+    const masked = grow(new Uint8Array(readFileSync(`${priorMasks}/f${t}.mask.bin`)), Number(process.env.PRIOR_GROW ?? 2))
+    if (process.env.PRIOR_UNION !== '1') return masked
+    const freedFile = `${priorMasks}/f${t}.freed.bin`, freed = existsSync(freedFile) ? readFileSync(freedFile) : new Uint8Array(N), other = usual()
+    return masked.map((v, p) => v | (other[p] & Number(!freed[p])))
+  })
   const firstPrior = prior.slice()
   let drift = new Float32Array(FRAMES * CY * CX * 3), plate = new Float32Array(AN * 3), clean = new Uint8Array(AN), spread = new Uint8Array(AN), seenCount = new Uint8Array(AN)
   const rounds = Number(process.env.ROUNDS ?? 3)
@@ -190,7 +203,7 @@ if (stage === 'plate') {
     for (let t = 0; t < FRAMES; t++) {
       const { b, seen } = plateInFrame(t), f = readBgr(t), d = driftField(drift, t)
       const cells: number[][][] = Array.from({ length: CX * CY }, () => [[], [], []])
-      const off = new Uint8Array(N), seg = segPrior(t)
+      const off = new Uint8Array(N), seg = priorMasks ? firstPrior[t] : segPrior(t)
       for (let p = 0; p < N; p++) {
         let e = 0
         for (let c = 0; c < 3; c++) e = Math.max(e, Math.abs(f[p * 3 + c] - d[p * 3 + c] - b[p * 3 + c]))
@@ -227,7 +240,7 @@ if (stage === 'plate') {
       writeFileSync(`${out}/causal/f${t}.counts.u8`, Buffer.concat([f.clean, f.seen, f.spread]))
     }
   }
-  writeFileSync(`${out}/plate.json`, JSON.stringify({ atlas: { x: ax, y: ay, width: AW, height: AH }, cell: CELL, columns: CX, rows: CY, path, seg: process.env.SEG ?? 'isnet720f', objects: process.env.OBJECTS ?? null, objGrow, held: process.env.HELD === '1', heldGrow: Number(process.env.HELD_GROW ?? 8), rounds, causal, grid: causal ? { ix, iy } : null }, null, 1))
+  writeFileSync(`${out}/plate.json`, JSON.stringify({ atlas: { x: ax, y: ay, width: AW, height: AH }, cell: CELL, columns: CX, rows: CY, path, seg: process.env.SEG ?? 'isnet720f', objects: process.env.OBJECTS ?? null, objGrow, priorMasks: priorMasks ?? null, priorGrow: priorMasks ? Number(process.env.PRIOR_GROW ?? 2) : null, priorUnion: process.env.PRIOR_UNION === '1', held: process.env.HELD === '1', heldGrow: Number(process.env.HELD_GROW ?? 8), rounds, causal, grid: causal ? { ix, iy } : null }, null, 1))
 }
 
 const lumaOf3 = (f: Float32Array) => { const o = new Float32Array(N); for (let p = 0; p < N; p++) o[p] = .0722 * f[p * 3] + .7152 * f[p * 3 + 1] + .2126 * f[p * 3 + 2]; return o }
@@ -314,28 +327,36 @@ if (stage === 'stats') {
   }
 }
 
+/**
+ * The neighbouring frames the mask rules (WALLS, GROW_UNRELIABLE, HELD_OVER) read around frame t: NEIGHBOURS=<offsets>
+ * (default -1,1, which reads t + 1, the frame the interpolation test predicts from mask t); CAUSAL=1 reads t - 1 only.
+ */
+const neighbourFrames = (t: number) => (causal ? [-1] : (process.env.NEIGHBOURS ?? '-1,1').split(',').map(Number)).map(o => t + o).filter(n => n >= 0 && n < FRAMES)
+
 if (stage === 'masks') {
   const loaded = loadPlate(name), out = `${streetDir}/masks/${second}`
   mkdirSync(out, { recursive: true })
   const HI = Number(process.env.HI ?? 10), LO = Number(process.env.LO ?? 4), MIN_AREA = Number(process.env.MIN_AREA ?? 24)
+  let drifts: ReturnType<typeof loadDrift> | undefined, images: Uint8Array[] | undefined
   for (const t of frameList()) {
     // Where the plate does not know the point, the segmenter and the object prior (OBJECTS) decide. WALLS=1: except
     // where the neighbouring frames show the pixel sliding with the backdrop (a wall of unreliableEvidence below), so a
     // prior that spilled onto backdrop the plate knows too little about (the atlas ends) does not put it in the layer.
     const { e, ok, unreliable } = residual(loaded, t), objects = objectPrior(t), seg = segPrior(t), priorHere = seg.map((v, p) => v | objects[p])
-    const neighbourLumas = () => (causal ? [t - 1] : [t - 1, t + 1]).filter(n => n >= 0 && n < FRAMES).map(n => ({ luma: lumaOf3(readBgr(n)), dx: path[n].dx - path[t].dx, dy: path[n].dy - path[t].dy }))
+    const neighbourLumas = () => neighbourFrames(t).map(n => ({ luma: lumaOf3(readBgr(n)), dx: path[n].dx - path[t].dx, dy: path[n].dy - path[t].dy }))
     const early = process.env.WALLS === '1' ? unreliableEvidence(lumaOf3(readBgr(t)), neighbourLumas(), unreliable, W, H) : null
     const { mask, dropped: removed } = residualMask(e, ok, early ? priorWithoutWalls(priorHere, early) : priorHere, W, H, { high: HI, low: LO, minArea: MIN_AREA })
     // HELD_OVER=1: a pixel the mask left out that holds still on screen against a neighbouring frame (t - 1 only with
     // CAUSAL=1) while the backdrop there would have changed (src/pixel-street.ts heldOverBackdrop, both plate renders
     // trusted) is a held drawing, flat cloth or fur the residual missed; it joins the mask.
     // The owner's interpolation test (street-extract.ts interp) predicts frame t + 1 from mask t, so a rule here reading
-    // t + 1 (HELD_OVER, WALLS and GROW_UNRELIABLE without CAUSAL=1) is scored on its own input: on run 031 HELD_OVER alone
-    // took the test from 511,361 to 412,885 px over 12 codes, and reading t - 2 instead of t + 1 gives 500,254.
+    // t + 1 (HELD_OVER, WALLS and GROW_UNRELIABLE with the default NEIGHBOURS) is scored on its own input: on run 031
+    // HELD_OVER alone took the test from 511,361 to 412,885 px over 12 codes, and reading t - 2 instead of t + 1 gives
+    // 500,254. NEIGHBOURS=-1,-2 is the honest setting.
     let heldOver = 0
     if (process.env.HELD_OVER === '1') {
       const frame = readBgr(t), here = plateAt(loaded, t)
-      for (const n of (causal ? [t - 1] : [t - 1, t + 1]).filter(n => n >= 0 && n < FRAMES)) {
+      for (const n of neighbourFrames(t)) {
         const there = plateAt(loaded, n), eligible = here.unreliable.map((v, p) => Number(!v && !there.unreliable[p] && !mask[p]))
         const found = heldOverBackdrop(frame, readBgr(n), here.backdrop, there.backdrop, eligible)
         for (let p = 0; p < N; p++) if (found[p] && !mask[p]) { mask[p] = 1; heldOver++ }
@@ -408,6 +429,38 @@ if (stage === 'masks') {
         if (!border && (bad > piece.length / 2 || voted > piece.length / 2)) { for (const p of piece) mask[p] = 1; filled += piece.length }
       }
     }
+    // FRAMED=1: backdrop left in the mask (framed between figures and limbs, or where a prior spilled onto scenery the
+    // plate never saw clear) is freed. Every masked pixel's patch is looked up where its world point went on every other
+    // frame but t + 1 (tests/reference/street-framed.ts otherFrames; FRAMED_SKIP=k also leaves out t + 2 to t + k), drift
+    // taken out (src/pixel-street.ts worldAgreement), and what shows the backdrop there leaves the mask, with the flat
+    // pixels next to it that the trusted plate agrees with (freeFramed). Knobs FRAMED_*; f<t>.freed.bin is written.
+    // What an effect animated on ones may reach is never freed (src/pixel-street.ts effectReach on the redraws of the
+    // pairs t - 2 to t - 1 and t - 1 to t, FRAMED_TOUCH (8), FRAMED_EFFECT_REACH (32) px; FRAMED_EFFECTS=0 turns it off;
+    // frame 0 has no pair before it and no guard). A pixel frame t shows over FRAMED_DIFFERS (12) codes from a plate that
+    // knows the point is never freed either (src/pixel-street.ts unlikePlate; FRAMED_DIFFERS=off turns it off).
+    let framed = 0, effects = 0, differs = 0
+    if (process.env.FRAMED === '1') {
+      drifts ??= loadDrift(name)
+      images ??= unlitFrames(drifts, name)
+      let keep: Uint8Array | undefined
+      if (process.env.FRAMED_EFFECTS !== '0' && t >= 1) {
+        const redraw = (from: number, to: number, a = readBgr(from), b = readBgr(to)) => redrawnPixels(a, b, shifted(a, W, H, -(path[to].dx - path[from].dx), -(path[to].dy - path[from].dy), W, H), W, H).mask
+        const recent = redraw(t - 1, t), touch = Number(process.env.FRAMED_TOUCH ?? 8), reach = Number(process.env.FRAMED_EFFECT_REACH ?? 32)
+        // frame 1 has one pair before it: everything it redrew counts
+        keep = t >= 2 ? effectReach(recent, redraw(t - 2, t - 1), W, H, touch, reach) : effectReach(recent, recent, W, H, touch, reach)
+        effects = keep.reduce((s, v) => s + v, 0)
+      }
+      if (process.env.FRAMED_DIFFERS !== 'off') {
+        const unlike = unlikePlate(e, ok, Number(process.env.FRAMED_DIFFERS ?? 12))
+        differs = unlike.reduce((s, v) => s + v, 0)
+        keep = keep ? keep.map((v, p) => v | unlike[p]) : unlike
+      }
+      const here = unlit(drifts, t), agreement = worldAgreement(here, worldFrames(images, path, t), mask, W, H, worldOptions())
+      const result = freeFramed(mask, agreement, here, W, H, { ...freeOptions(), residual: e, trusted: ok.map((v, p) => v & (1 - unreliable[p])), keep })
+      mask.set(result.mask)
+      framed = result.total
+      writeFileSync(`${out}/f${t}.freed.bin`, result.freed)
+    }
     // The plate never samples a frame's outer 2 px (the cubic's reach), so there the mask follows the pixel 2 px in.
     for (let x = 0; x < W; x++) { mask[x] = mask[W + x] = mask[2 * W + x]; mask[(H - 1) * W + x] = mask[(H - 2) * W + x] = mask[(H - 3) * W + x] }
     for (let y = 0; y < H; y++) { const r = y * W; mask[r] = mask[r + 1] = mask[r + 2]; mask[r + W - 1] = mask[r + W - 2] = mask[r + W - 3] }
@@ -415,7 +468,7 @@ if (stage === 'masks') {
     writeFileSync(`${out}/f${t}.resid.bin`, Uint8Array.from(e, (v, p) => ok[p] ? Math.min(254, Math.round(v)) : 255))
     let count = 0, unknown = 0
     for (let p = 0; p < N; p++) { count += mask[p]; unknown += 1 - ok[p] }
-    console.log(`f${t}: animated ${count} (${(100 * count / N).toFixed(1)}%), plate unknown ${unknown}, specks dropped ${removed}, held over the backdrop ${heldOver}, grown through the unreliable plate ${grownUnreliable}, held seeds ${seeded}, holes filled ${filled}`)
+    console.log(`f${t}: animated ${count} (${(100 * count / N).toFixed(1)}%), plate unknown ${unknown}, specks dropped ${removed}, held over the backdrop ${heldOver}, grown through the unreliable plate ${grownUnreliable}, held seeds ${seeded}, holes filled ${filled}, framed freed ${framed} (effects kept ${effects}, off the plate kept ${differs})`)
   }
 }
 

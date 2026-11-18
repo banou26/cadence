@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { channelDifference, erodeSquare, growUnreliable, heldOverBackdrop, insertSorted, keptObjects, priorWithoutWalls, redrawnPixels, residualMask, rimMatte, selectMedian, sortedMedian, trustedPoint, unreliableEvidence } from '../src/pixel-street.ts'
+import { otherFrames } from './reference/street-framed.ts'
+import { ENCLOSED, GROWN, SEED, SPECK, channelDifference, dilateSquare, effectReach, erodeSquare, freeFramed, growUnreliable, heldOverBackdrop, insertSorted, keptObjects, priorWithoutWalls, redrawnPixels, residualMask, rimBand, rimMatte, selectMedian, sortedMedian, trustedPoint, unlikePlate, unreliableEvidence, worldAgreement } from '../src/pixel-street.ts'
 
 const W = 96, H = 64
 
@@ -243,4 +244,264 @@ test('heldOverBackdrop finds a flat drawing the colour of the backdrop behind it
   assert.equal(heldOverBackdrop(flatFrame, flatBefore, render(flat), render(flat), all).reduce((s, v) => s + v, 0), 0)
   // only where both renders are trusted
   assert.equal(heldOverBackdrop(frame, before, render(backdrop(slide)), render(backdrop(0)), new Uint8Array(W * H)).reduce((s, v) => s + v, 0), 0)
+})
+
+/** A backdrop textured both ways (forest-like), sliding left by `slide` px. */
+const forest = (slide: number) => (x: number, y: number) => {
+  const v = 90 + 45 * Math.sin((x + slide) / 2.3) + 30 * Math.sin(y / 2.9 + (x + slide) / 5)
+  return [v, v * .8, v * .6]
+}
+/** A striped ring held on screen at (48, 32), radii 13 to 21, whose hole shows the forest slid by `slide`. */
+const ringScene = (slide: number) => (x: number, y: number) => {
+  const r = Math.hypot(x - 48, y - 32)
+  return r >= 13 && r <= 21 ? (Math.floor(x / 3) % 2 ? [200, 200, 200] : [30, 40, 50]) : forest(slide)(x, y)
+}
+/** Frames 0 to 12 of the ring scene, the forest sliding 3 px a frame; frame t and the others as worldAgreement reads them. */
+const ringShot = (t: number, skip = [t, t + 1]) => {
+  const here = render(ringScene(3 * t))
+  const others = Array.from({ length: 13 }, (_, s) => s).filter(s => !skip.includes(s)).map(s => ({ image: Uint8Array.from(render(ringScene(3 * s)), v => Math.round(v)), dx: 3 * (t - s), dy: 0 }))
+  return { here, others }
+}
+const radiusOf = (p: number) => Math.hypot((p % W) + .5 - 48, ((p / W) | 0) + .5 - 32)
+
+test('worldAgreement: backdrop framed by a held drawing is seen where its world point went, the drawing where it stands', () => {
+  const { here, others } = ringShot(6), select = discMask(48, 32, 23), { world, held, informative, textured, visible } = worldAgreement(here, others, select, W, H)
+  let hole = 0, holeBackdrop = 0, ring = 0, ringHeld = 0
+  for (let p = 0; p < W * H; p++) {
+    const r = radiusOf(p)
+    assert.ok(informative[p] <= visible[p])
+    if (r <= 10) { hole++; if (world[p] >= 2 && world[p] > 2 * held[p]) holeBackdrop++; assert.ok(visible[p] >= 6, `hole pixel on ${visible[p]} frames`) }
+    if (r >= 15 && r <= 19 && textured[p] && informative[p] >= 2) { ring++; if (held[p] >= 2) ringHeld++; assert.equal(world[p], 0, `ring pixel ${p % W},${(p / W) | 0} seen at its world point`) }
+  }
+  assert.ok(holeBackdrop > .7 * hole, `hole ${holeBackdrop} of ${hole}`)
+  assert.ok(ring > 100, `judged ring pixels ${ring}`)
+  assert.ok(ringHeld > .7 * ring, `ring pixels seen held ${ringHeld} of ${ring}`)
+  // nothing outside select is judged
+  assert.equal(informative.reduce((s, v, p) => s + Number(v > 0 && !select[p]), 0), 0)
+})
+
+test('worldAgreement judges no flat patch: one odd pixel does not make it textured, a quarter of it does', () => {
+  const flat = new Float32Array(W * H * 3).fill(100), select = new Uint8Array(W * H), c = 20 * W + 20
+  select[c] = 1
+  const other = [{ image: new Uint8Array(W * H * 3).fill(100), dx: 5, dy: 0 }]
+  flat.fill(200, c * 3, c * 3 + 3)
+  assert.equal(worldAgreement(flat, other, select, W, H).textured[c], 0)
+  for (const q of [c - 1, c + 1, c - W, c + W, c - W - 1, c + W + 1]) flat.fill(200, q * 3, q * 3 + 3)
+  assert.equal(worldAgreement(flat, other, select, W, H).textured[c], 1)
+  // a flat patch whose colour another frame shows at its world point and not at its screen place: not judged at all
+  const plain = new Float32Array(W * H * 3).fill(100), elsewhere = new Uint8Array(W * H * 3).fill(100)
+  for (let y = 15; y < 26; y++) for (let x = 15; x < 26; x++) elsewhere.fill(150, (y * W + x) * 3, (y * W + x) * 3 + 3)
+  const coincidence = worldAgreement(plain, [{ image: elsewhere, dx: 10, dy: 0 }], select, W, H)
+  assert.equal(coincidence.world[c], 0)
+  assert.equal(coincidence.informative[c], 0)
+  // a patch whose world point on the other frame lies partly past its edge is not seen there
+  const edge = new Uint8Array(W * H), e = 20 * W + W - 8, stripes = Float32Array.from({ length: W * H * 3 }, (_, k) => ((k / 3 | 0) % W) % 2 ? 200 : 0)
+  edge[e] = 1
+  assert.equal(worldAgreement(stripes, [{ image: new Uint8Array(W * H * 3).fill(100), dx: 1, dy: 0 }], edge, W, H).visible[e], 1)
+  assert.equal(worldAgreement(stripes, [{ image: new Uint8Array(W * H * 3).fill(100), dx: 3, dy: 0 }], edge, W, H).visible[e], 0)
+})
+
+test('freeFramed frees the backdrop a held ring frames and keeps the ring whole, rims included', () => {
+  const { here, others } = ringShot(6), mask = discMask(48, 32, 23), agreement = worldAgreement(here, others, mask, W, H)
+  const { mask: kept, freed } = freeFramed(mask, agreement, here, W, H)
+  const ring = coverage(48, 32, 21), inner = coverage(48, 32, 13)
+  let hole = 0, holeFreed = 0
+  for (let p = 0; p < W * H; p++) {
+    const r = radiusOf(p), cover = ring[p] - inner[p]
+    if (cover > .02) assert.equal(freed[p], 0, `ring pixel ${p % W},${(p / W) | 0} (coverage ${cover.toFixed(2)}) freed`)
+    if (r <= 10) { hole++; holeFreed += Number(freed[p] > 0) }
+    assert.equal(kept[p], mask[p] & Number(!freed[p]))
+  }
+  assert.ok(holeFreed > .9 * hole, `hole freed ${holeFreed} of ${hole}`)
+})
+
+/** Agreement counts for freeFramed, set by hand: everything textured, on screen on 90 frames, informative on 10, seen at its world point on 1. */
+const counts = () => ({ informative: new Uint8Array(W * H).fill(10), world: new Uint8Array(W * H).fill(1), held: new Uint8Array(W * H), textured: new Uint8Array(W * H).fill(1), visible: new Uint8Array(W * H).fill(90) })
+const fill = (map: Uint8Array, x0: number, x1: number, y0: number, y1: number, v = 1) => { for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) map[y * W + x] = v }
+
+test('freeFramed: a lone coincidence or a weak region frees nothing, a region of agreement does, held evidence outweighs it', () => {
+  const mask = new Uint8Array(W * H).fill(1), here = new Float32Array(W * H * 3).fill(90)
+  const a = counts()
+  // two pixels seen at their world point on 6 frames, a region of 9 seen on 3 frames only, a region of 9 with one seen on 5
+  fill(a.world, 10, 12, 10, 11, 6)
+  fill(a.world, 20, 23, 10, 13, 3)
+  fill(a.world, 40, 43, 10, 13, 3)
+  a.world[12 * W + 42] = 5
+  const r = freeFramed(mask, a, here, W, H)
+  assert.equal(r.freed[10 * W + 10], 0)
+  assert.equal(r.freed[11 * W + 21], 0)
+  assert.equal(r.freed[11 * W + 41], SEED)
+  // at an atlas end only 4 frames show the patch: seen on 2 of them is enough there
+  fill(a.visible, 20, 23, 10, 13, 4)
+  fill(a.world, 20, 23, 10, 13, 2)
+  assert.equal(freeFramed(mask, a, here, W, H).freed[11 * W + 21], SEED)
+  // seen at its screen place as often as at its world point: a held drawing
+  fill(a.held, 40, 43, 10, 13, 3)
+  assert.equal(freeFramed(mask, a, here, W, H).freed[11 * W + 41], 0)
+})
+
+test('freeFramed spreads through flat pixels of one colour the trusted plate agrees with, never into a drawing or a kept pixel', () => {
+  // rows 5 to 9 and 21 to 25 are masked, textured and undecided, so the band 10 to 20 is not enclosed by backdrop
+  const mask = new Uint8Array(W * H), here = new Float32Array(W * H * 3).fill(90), a = counts()
+  fill(mask, 0, 80, 5, 26)
+  fill(a.world, 0, 4, 10, 21, 5)
+  // x 4 on: flat (not textured), undecided
+  fill(a.textured, 4, 80, 10, 21, 0)
+  const at = (r: ReturnType<typeof freeFramed>, x: number) => Number(r.freed[15 * W + x] > 0)
+  assert.equal(freeFramed(mask, a, here, W, H).freed[15 * W + 2], SEED)
+  assert.equal(freeFramed(mask, a, here, W, H).freed[15 * W + 20], GROWN)
+  assert.equal(freeFramed(mask, a, here, W, H).mask[15 * W + 20], 0)
+  const open = freeFramed(mask, a, here, W, H)
+  assert.equal(at(open, 27), 1)
+  assert.equal(at(open, 28), 0, 'reach 24 from the seeds')
+  // a drawing column (textured, informative, never seen at its world point) stops it
+  const b = counts(); b.world.set(a.world); b.textured.set(a.textured); fill(b.textured, 12, 13, 10, 21); fill(b.world, 12, 13, 10, 21, 0)
+  const inked = freeFramed(mask, b, here, W, H)
+  assert.equal(at(inked, 11), 1)
+  assert.equal(at(inked, 12), 0)
+  assert.equal(at(inked, 13), 0)
+  // a colour step over 6 codes stops it
+  const stepped = here.slice()
+  for (let y = 10; y < 21; y++) for (let x = 15; x < 80; x++) stepped.fill(110, (y * W + x) * 3, (y * W + x) * 3 + 3)
+  assert.equal(at(freeFramed(mask, a, stepped, W, H), 14), 1)
+  assert.equal(at(freeFramed(mask, a, stepped, W, H), 15), 0)
+  // the trusted plate disagreeing stops it; the same residual where the plate is not trusted does not
+  const residual = new Float32Array(W * H), trusted = new Uint8Array(W * H)
+  fill(trusted, 0, 80, 10, 21)
+  for (let y = 10; y < 21; y++) for (let x = 9; x < 11; x++) residual[y * W + x] = 30
+  assert.equal(at(freeFramed(mask, a, here, W, H, { residual, trusted }), 8), 1)
+  assert.equal(at(freeFramed(mask, a, here, W, H, { residual, trusted }), 9), 0)
+  assert.equal(at(freeFramed(mask, a, here, W, H, { residual, trusted: new Uint8Array(W * H) }), 9), 1)
+  // a kept pixel column (an effect) is never freed and stops it
+  const keep = new Uint8Array(W * H)
+  fill(keep, 6, 7, 10, 21)
+  const k = freeFramed(mask, a, here, W, H, { keep })
+  assert.equal(at(k, 5), 1)
+  assert.equal(at(k, 6), 0)
+  assert.equal(at(k, 7), 0)
+  // pixels outside the mask never join
+  assert.equal(open.freed[30 * W + 2], 0)
+})
+
+test('freeFramed frees a flat region enclosed by backdrop that growth could not reach, never one inside its ink', () => {
+  // a flat 20 x 7 region, 40 codes darker than its surroundings (a soft edge growth cannot cross), in a masked block
+  const mask = new Uint8Array(W * H), here = new Float32Array(W * H * 3).fill(90), a = counts()
+  fill(mask, 20, 60, 8, 26)
+  fill(a.world, 20, 60, 8, 26, 6)
+  fill(a.world, 30, 50, 14, 21, 1)
+  fill(a.textured, 30, 50, 14, 21, 0)
+  for (let y = 14; y < 21; y++) for (let x = 30; x < 50; x++) here.fill(50, (y * W + x) * 3, (y * W + x) * 3 + 3)
+  const r = freeFramed(mask, a, here, W, H)
+  assert.equal(r.freed[17 * W + 40], ENCLOSED)
+  assert.equal(r.enclosed, 140)
+  // the same region inside an ink outline (drawing pixels around it): a fill of the drawing, kept
+  const b = counts(); b.world.set(a.world); b.textured.set(a.textured)
+  fill(b.world, 29, 51, 13, 22, 0)
+  fill(b.world, 30, 50, 14, 21, 1)
+  const inked = freeFramed(mask, b, here, W, H)
+  assert.equal(inked.freed[17 * W + 40], 0)
+  assert.equal(inked.enclosed, 0)
+  // ink along one long side only (20 of its 54 border pixels): backdrop share is enough, the ink share is over 0.15
+  const side = counts(); side.world.set(a.world); side.textured.set(a.textured)
+  fill(side.world, 30, 50, 13, 14, 0)
+  assert.equal(freeFramed(mask, side, here, W, H).freed[17 * W + 40], 0)
+  assert.equal(freeFramed(mask, side, here, W, H, { inked: .4 }).freed[17 * W + 40], ENCLOSED)
+  // too large a region is never freed this way
+  assert.equal(freeFramed(mask, a, here, W, H, { largest: 100 }).freed[17 * W + 40], 0)
+  // a flat masked region with only unmasked pixels round it and no freed one: nothing ties it to backdrop evidence
+  const alone = new Uint8Array(W * H)
+  fill(alone, 70, 80, 30, 40)
+  const c = counts()
+  fill(c.textured, 70, 80, 30, 40, 0)
+  assert.equal(freeFramed(alone, c, here, W, H).freed[35 * W + 75], 0)
+})
+
+test('freeFramed drops a small piece the freeing cut off unless it holds a drawing pixel', () => {
+  const mask = new Uint8Array(W * H), here = new Float32Array(W * H * 3).fill(90), a = counts()
+  fill(mask, 10, 40, 10, 40)
+  fill(a.world, 10, 40, 10, 40, 5)
+  // a 4 x 4 island that is textured and informative but seen at its world point once: undecided, not grown into
+  fill(a.world, 20, 24, 20, 24, 1)
+  const r = freeFramed(mask, a, here, W, H)
+  assert.equal(r.freed[21 * W + 21], SPECK)
+  assert.equal(r.mask[21 * W + 21], 0)
+  assert.equal(r.specks, 16)
+  // one pixel of it never seen at its world point: a drawing, the piece stays
+  a.world[22 * W + 22] = 0
+  const s = freeFramed(mask, a, here, W, H)
+  assert.equal(s.mask[21 * W + 21], 1)
+  assert.equal(s.specks, 0)
+  // a small piece nowhere near freed pixels is not the freeing's leftover and stays
+  const apart = mask.slice(), b = counts()
+  b.world.set(a.world)
+  fill(apart, 60, 64, 50, 54)
+  assert.equal(freeFramed(apart, b, here, W, H).mask[51 * W + 61], 1)
+})
+
+test('the framed step for mask t never reads frame t + 1, the frame the interpolation test predicts from it', () => {
+  const read = otherFrames(40)
+  assert.equal(read.includes(41), false)
+  assert.equal(read.includes(40), false)
+  assert.ok(read.includes(39) && read.includes(42) && read.includes(0) && read.includes(99))
+  assert.equal(read.length, 98)
+  assert.deepEqual(otherFrames(98), Array.from({ length: 98 }, (_, s) => s))
+  assert.equal(otherFrames(40, 3).some(s => s > 40 && s <= 43), false)
+})
+
+test('dilateSquare grows a mask by a square of the radius', () => {
+  const one = new Uint8Array(W * H)
+  one[20 * W + 30] = 1
+  const grown = dilateSquare(one, W, H, 3)
+  assert.equal(grown.reduce((s, v) => s + v, 0), 49)
+  assert.equal(grown[23 * W + 33], 1)
+  assert.equal(grown[24 * W + 30], 0)
+  assert.equal(grown[20 * W + 26], 0)
+})
+
+test('effectReach keeps what changes on both of the last two pairs and its halo, not a drawing redrawn once', () => {
+  const recent = new Uint8Array(W * H), before = new Uint8Array(W * H)
+  // an effect: redrawn in both pairs, a few px apart; a drawing: redrawn in the recent pair only
+  fill(recent, 20, 26, 20, 26); fill(before, 22, 28, 21, 27)
+  fill(recent, 70, 80, 20, 30)
+  const reach = effectReach(recent, before, W, H, 8, 10)
+  assert.equal(reach[23 * W + 23], 1)
+  assert.equal(reach[23 * W + 36], 1, 'the halo within the reach')
+  assert.equal(reach[23 * W + 40], 0)
+  assert.equal(reach[25 * W + 75], 0, 'a drawing redrawn on one pair only')
+})
+
+test('unlikePlate keeps what the frame shows off a plate that knows the point, and so freeFramed never frees it', () => {
+  const residual = Float32Array.from([0, 12, 12.5, 40, 40]), known = Uint8Array.from([1, 1, 1, 1, 0])
+  assert.deepEqual([...unlikePlate(residual, known)], [0, 0, 1, 1, 0])
+  assert.deepEqual([...unlikePlate(residual, known, 30)], [0, 0, 0, 1, 0])
+  // a line two pixels wide through a region the world agreement calls backdrop: the patch vote frees it, the check keeps it
+  const mask = new Uint8Array(W * H), here = new Float32Array(W * H * 3).fill(90), a = counts(), line = new Float32Array(W * H), plateKnows = new Uint8Array(W * H).fill(1)
+  fill(mask, 0, 40, 0, 20)
+  fill(a.world, 0, 40, 0, 20, 5)
+  for (let y = 0; y < 20; y++) for (let x = 20; x < 22; x++) line[y * W + x] = 30
+  const loose = freeFramed(mask, a, here, W, H), kept = freeFramed(mask, a, here, W, H, { keep: unlikePlate(line, plateKnows) })
+  assert.equal(loose.mask[10 * W + 20], 0)
+  assert.equal(kept.mask[10 * W + 20], 1)
+  assert.equal(kept.mask[10 * W + 21], 1)
+  assert.equal(kept.freed[10 * W + 19], SEED)
+  assert.equal(kept.freed[10 * W + 22], SEED)
+})
+
+test('rimBand puts back the freed pixels next to a kept one and leaves the rest freed', () => {
+  // a kept drawing column at x 10 to 11, freed backdrop from x 12 to 19
+  const mask = new Uint8Array(W * H), freed = new Uint8Array(W * H)
+  fill(mask, 10, 12, 5, 15); fill(freed, 12, 20, 5, 15, GROWN)
+  const one = rimBand(mask, freed, W, H)
+  assert.equal(one.mask[10 * W + 12], 1)
+  assert.equal(one.freed[10 * W + 12], 0)
+  assert.equal(one.mask[10 * W + 13], 0)
+  assert.equal(one.freed[10 * W + 13], GROWN)
+  assert.equal(one.back, 10)
+  assert.equal(mask[10 * W + 12], 0, 'the input is not changed')
+  const two = rimBand(mask, freed, W, H, 2)
+  assert.equal(two.mask[10 * W + 13], 1)
+  assert.equal(two.back, 20)
+  // pixels never freed stay out, freed pixels far from the kept mask stay freed
+  assert.equal(two.mask[10 * W + 9], 0)
+  assert.equal(two.mask[20 * W + 12], 0)
 })

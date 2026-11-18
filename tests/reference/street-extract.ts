@@ -6,6 +6,8 @@
 //   frame's grid (layer/f<t>.png, 16-bit straight RGBA). Inside a mask 2 px or more from its edge alpha is 1 and color the
 //   frame's; on the rim the color is the nearest interior pixel's (within RIM, 3 px) and alpha the projection of
 //   (frame - backdrop) onto (color - backdrop), clipped to 0..1 (1 where the two colors are under 8 codes apart).
+//   EFFECTS=<dir> (tests/reference/street-effects.ts solve) then writes the light effects' straight colour and alpha over
+//   those at the pixels its f<t>.effect.bin decided, so a glow is semi-transparent over the sliding backdrop.
 // rebuild: every frame rebuilt from the run's files alone (backdrop warped with OpenCV's cubic, drift added, the frame's
 //   drawing over it), compared with the source per class: backdrop (alpha 0), layer interior (alpha 1 with all 8
 //   neighbours 1), layer edge (the rest of the layer). Errors are the largest channel difference in codes.
@@ -82,7 +84,8 @@ if (stage === 'extract') {
   }
   await writeRgba(`${out}/backdrop.png`, info.atlas.width, info.atlas.height, png)
   writeFileSync(`${out}/backdrop.json`, JSON.stringify(backdrop))
-  writeFileSync(`${out}/run.json`, JSON.stringify({ plate: a1, masks, label, rim, clean: minimum, started: new Date().toISOString() }, null, 1))
+  const effects = process.env.EFFECTS
+  writeFileSync(`${out}/run.json`, JSON.stringify({ plate: a1, masks, label, rim, clean: minimum, ...(effects ? { effects } : {}), started: new Date().toISOString() }, null, 1))
   // The backdrop as the files carry it (quantised to 16 bits), so the drawings' rims are matted against what a reader rebuilds.
   const stored = Float32Array.from({ length: AN * 3 }, (_, k) => png[(k / 3 | 0) * 4 + k % 3] / 257)
   let layerPixels = 0
@@ -97,6 +100,12 @@ if (stage === 'extract') {
       layerPixels++
       for (let c = 0; c < 3; c++) layer[p * 4 + c] = Math.max(0, Math.min(65535, Math.round(matte.color[p * 3 + c] * 257)))
       layer[p * 4 + 3] = Math.round(matte.alpha[p] * 65535)
+    }
+    // The effect file: an int32 count, the pixel indices, then 16-bit straight BGRA per pixel.
+    if (effects && existsSync(`${effects}/f${t}.effect.bin`)) {
+      const raw = readFileSync(`${effects}/f${t}.effect.bin`), count = raw.readInt32LE(0), buffer = raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength)
+      const index = new Int32Array(buffer, 4, count), packed = new Uint16Array(buffer, 4 + 4 * count, 4 * count)
+      for (let k = 0; k < count; k++) for (let c = 0; c < 4; c++) layer[index[k] * 4 + c] = packed[k * 4 + c]
     }
     await writeRgba(`${out}/layer/f${t}.png`, W, H, layer)
     if (t % 20 === 0) console.log(`f${t} written`)

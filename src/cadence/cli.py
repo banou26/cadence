@@ -234,10 +234,13 @@ def layered(frames: Tensor, tracks: list[Track], mode: str = 'auto',
 
 
 def _order(tracks: list[Track], carried: list[float] | None, mode: str) -> tuple[list[str], str]:
-    if _lead(tracks) is None:
+    lead = _lead(tracks)
+    if lead is None:
         return ['repeat'], 'no moving track was found'
     if mode != 'auto':
         return [mode, 'moved'] if mode in ('layers', 'planes') else [mode], f'{mode} was asked for'
+    if lead.support < evaluate.IDENTITY:
+        return ['repeat'], f'no moving track carries {evaluate.IDENTITY:.1%} of the frame (at most {lead.support:.2%})'
     share, does = _apart(carried, tracks)
     if share < evaluate.IDENTITY:
         return ['moved', 'repeat'], f'{share:.2%} of the frame {does}, under {evaluate.IDENTITY:.1%}: one moving image'
@@ -313,9 +316,10 @@ def choose(frames: Tensor, tracks: list[Track], mode: str = 'auto', instants: li
     """The one mode to convert the shot with, its outputs written as they are scored, so what is judged is what is
     written. 'auto' tries layers ('layers', else 'planes', from `layered`) when at least `evaluate.IDENTITY` of the
     frame holds still or moves on a second track (`shares`), 'moved' when the whole frame is one moving image,
-    'repeat' when no track moves, and falls back to 'repeat' while `problem` rules a mode out. A shot in which
-    something follows another track is never moved as one image: that would drag it. An asked mode is kept whatever
-    it makes up; asked layers or planes that do not apply give 'moved'.
+    'repeat' when no moving track carries `evaluate.IDENTITY` of the frame (its support), and falls back to
+    'repeat' while `problem` rules a mode out. A shot in which something follows another track is never moved as
+    one image: that would drag it. An asked mode is kept whatever it makes up; asked layers or planes that do not
+    apply give 'moved'.
 
     Each of `instants` (output times in the shot's frames, by default `render.times`) is drawn once per mode tried,
     from its nearest frame. With `longest`, layers and planes are made a piece (`pieces`) at a time, each of the

@@ -143,6 +143,16 @@ def two_speeds(device):
     return to_u16(torch.cat([shot(pan(-4.0, 9), device)[..., :half], shot(pan(2.5, 9), device)[..., half:]], -1))
 
 
+def test_a_moving_track_that_carries_too_little_of_the_frame_is_not_converted(monkeypatch, device):
+    case = layered(9, device)
+    monkeypatch.setattr(layers_, 'split', lambda f, tr: case.layers)
+    weak = lambda support: [case.tracks[0], case.tracks[1]._replace(support=support)]
+    plan = cli.choose(case.frames, weak(0.003))
+    assert plan.mode == 'repeat' and plan.why == ['no moving track carries 0.5% of the frame (at most 0.30%)']
+    assert cli.choose(case.frames, weak(0.006)).mode == 'layers'
+    assert cli.choose(case.frames, weak(0.003), 'layers').mode == 'layers'
+
+
 def test_a_shot_with_a_second_moving_track_is_never_moved_as_one_image(tmp_path, monkeypatch, run, device):
     frames = two_speeds(device)
     monkeypatch.setattr(tracks_, 'estimate', lambda f: [pan(-4.0, len(f), 0.4), pan(2.5, len(f), 0.1), still(len(f))])

@@ -158,8 +158,19 @@ def _peaks(a: Tensor, b: Tensor, count: int) -> tuple[Tensor, Tensor]:
     return torch.stack([dx, dy], -1), heights
 
 
+def _windows(h: int, w: int, device) -> Tensor:
+    """Weights (10, 1, h, w): the whole frame, then the 3 x 3 overlapping tiles of `_shifts`."""
+    out = torch.zeros(10, 1, h, w, device=device)
+    out[0] = 1
+    for i in range(3):
+        for j in range(3):
+            out[1 + 3 * i + j, :, i * h // 4:i * h // 4 + h // 2, j * w // 4:j * w // 4 + w // 2] = 1
+    return out
+
+
 def _shifts(quarter: Tensor) -> tuple[Tensor, Tensor]:
-    """Phase correlation peaks of every consecutive pair, globally and on 3 x 3 overlapping tiles."""
+    """Phase correlation peaks of every consecutive pair: 4 over the whole frame, then 2 on each of the 3 x 3
+    overlapping tiles, in the order of `_windows`."""
     hp = quarter - F.avg_pool2d(quarter, 9, 1, 4, count_include_pad=False)
     a, b = hp[:-1, 0], hp[1:, 0]
     h, w = a.shape[-2:]
@@ -228,7 +239,7 @@ def _align(a: Tensor, b: Tensor, m: Tensor, model: str, iters: int = 8, weight: 
             valid = valid & (weight[:, 0] > 0)
         r = bw - a[:, 0]
         rv = torch.where(valid, r.abs(), torch.nan).flatten(1)[:, ::7]
-        c = (0.7 ** it * 2.4 / 0.3186 * rv.nanquantile(0.25, 1)).nan_to_num(floor).clamp(min=floor)[:, None, None]
+        c = (0.85 ** it * 2.4 / 0.3186 * rv.nanquantile(0.25, 1)).nan_to_num(floor).clamp(min=floor)[:, None, None]
         wt = valid / (1 + (r / c) ** 2) ** 2
         if weight is not None:
             wt = wt * weight[:, 0]
@@ -258,9 +269,12 @@ def _dedupe(ms: Tensor, score: Tensor, size: tuple[int, int], within: float, mos
     return sorted(chosen)
 
 
-def _aligned(a: Tensor, b: Tensor, pair: Tensor, ms: Tensor, model: str, iters: int, chunk: int = 32) -> Tensor:
+def _aligned(a: Tensor, b: Tensor, pair: Tensor, ms: Tensor, model: str, iters: int, window: Tensor,
+             chunk: int = 32) -> Tensor:
+    windows = _windows(*a.shape[-2:], a.device)
+
     def run(i, j):
-        return _align(a[pair[i:j]], b[pair[i:j]], ms[i:j], model, iters)[:1]
+        return _align(a[pair[i:j]], b[pair[i:j]], ms[i:j], model, iters, windows[window[i:j]])[:1]
     return _batched(run, len(ms), chunk)[0]
 
 
@@ -270,21 +284,23 @@ def _candidates(half: Tensor, quarter: Tensor, most: int = 8) -> list[tuple[Tens
     qsize, hsize = tuple(quarter.shape[-2:]), tuple(half.shape[-2:])
     shifts, heights = _shifts(quarter)
     eye = torch.eye(3, dtype=torch.float64, device=half.device)
-    pair, ms, hs = [], [], []
+    tile = [0] * 5 + [1 + k // 2 for k in range(18)]
+    pair, ms, hs, window = [], [], [], []
     for p in range(n):
         init = eye.repeat(len(shifts[p]) + 1, 1, 1)
         init[1:, 0, 2] = shifts[p, :, 0].double()
         init[1:, 1, 2] = shifts[p, :, 1].double()
         score = torch.cat([heights.new_zeros(1), heights[p]])
-        for k in _dedupe(init, score, qsize, 1.0, most):
+        for k in _dedupe(init, score, qsize, 0.3, most):
             if float(score[k]) >= 0:
                 pair.append(p)
                 ms.append(init[k])
                 hs.append(float(score[k]))
-    pair = torch.tensor(pair, device=half.device)
+                window.append(tile[k])
+    pair, window = torch.tensor(pair, device=half.device), torch.tensor(window, device=half.device)
     hs = torch.tensor(hs)
-    ms = _aligned(quarter[:-1], quarter[1:], pair, torch.stack(ms), 'translation', 6)
-    ms = _aligned(half[:-1], half[1:], pair, _finer(ms), 'translation', 6)
+    ms = _aligned(quarter[:-1], quarter[1:], pair, torch.stack(ms), 'translation', 6, window)
+    ms = _aligned(half[:-1], half[1:], pair, _finer(ms), 'translation', 6, window)
     out, seeds = [], []
     for p in range(n):
         idx = (pair == p).nonzero()[:, 0].cpu()
@@ -293,9 +309,13 @@ def _candidates(half: Tensor, quarter: Tensor, most: int = 8) -> list[tuple[Tens
         keep = _dedupe(cand, torch.cat([torch.ones(1) * 2, hs[idx]]), hsize, 0.5)
         out.append((cand[keep], ['identity'] + ['translation'] * (len(keep) - 1), torch.cat([torch.ones(1) * 2, hs[idx]])[keep]))
         seeds += [(p, cand[k]) for k in keep[:3]]
+        seeds += [(p, geometry.about(geometry.similarity(z, 0.0, 0, 0, eye.device), (hsize[1] - 1) / 2,
+                                     (hsize[0] - 1) / 2)) for z in (0.96, 1.04)]
     at = torch.tensor([p for p, _ in seeds], device=half.device)
-    sims = _aligned(quarter[:-1], quarter[1:], at, _finer(torch.stack([m for _, m in seeds]), 0.5), 'similarity', 10)
-    sims = _aligned(half[:-1], half[1:], at, _finer(sims), 'similarity', 8)
+    whole = torch.zeros_like(at)
+    sims = _aligned(quarter[:-1], quarter[1:], at, _finer(torch.stack([m for _, m in seeds]), 0.5), 'similarity', 25,
+                    whole)
+    sims = _aligned(half[:-1], half[1:], at, _finer(sims), 'similarity', 8, whole)
     for (p, _), m in zip(seeds, sims):
         cand, models, score = out[p]
         if float(_spread(cand, m[None], hsize).min()) >= 0.5:
@@ -397,12 +417,13 @@ def _carry(region: Tensor, m: Tensor) -> Tensor:
 
 
 def _predict(moves: list[tuple[int, Tensor]]) -> Tensor:
+    """The next move: extrapolated on ones, the median of the last three steps when the track steps."""
     (p1, m1) = moves[-1]
     if len(moves) > 1 and abs(moves[-2][0] - p1) == 1:
         m = m1.clone()
         m[:2, 2] += m1[:2, 2] - moves[-2][1][:2, 2]
         return m
-    return m1
+    return torch.stack([m for _, m in moves[-3:]]).median(0).values
 
 
 def _link(pairs: list[Pair], p0: int, k0: int, used: set, size: tuple[int, int],
@@ -432,6 +453,8 @@ def _link(pairs: list[Pair], p0: int, k0: int, used: set, size: tuple[int, int],
             pr = pairs[q]
             p = q
             if len(pr.matrices) == 1 and pr.support[0] > 0.5:
+                if step == 1:
+                    region = _carry(region, torch.linalg.inv(here_m))
                 choice[q] = 0
                 regions[q] = region
                 here_m = pr.matrices[0]
@@ -445,8 +468,8 @@ def _link(pairs: list[Pair], p0: int, k0: int, used: set, size: tuple[int, int],
             recall = mass / seen.sum((1, 2)).clamp(min=1e-6)
             precision = mass / pr.decisive.sum((1, 2)).clamp(min=1e-6)
             speed = float(_spread(pred, eye, size))
-            fit = torch.exp(-(_spread(pr.matrices, pred[None], size) / (2 + 0.1 * speed)) ** 2)
             ones = len(history) > 1 and abs(history[-2][0] - history[-1][0]) == 1 and abs(q - history[-1][0]) == 1
+            fit = torch.exp(-(_spread(pr.matrices, pred[None], size) / (2 + (0.1 if ones else 0.25) * speed)) ** 2)
             if not ones:
                 fit[0] = 1.0
             ok = (mass >= least * cells) & ((recall >= 0.02) | (precision >= 0.1)) & (fit >= 0.1)
@@ -576,7 +599,7 @@ def _measure(source: Tensor, size: tuple[int, int], starts: list[int], ends: lis
         w = F.interpolate(torch.stack(weights[i:i + chunk])[:, None].float(), size=tuple(a.shape[-2:]),
                           mode='bilinear', align_corners=False)
         m0 = _finer(torch.stack(init[i:i + chunk]).to(a.device), 1 / f)
-        m, agree = _align(a, b, m0, model, 8, w, 3 * sigma / f)
+        m, agree = _align(a, b, m0, model, 8 if model == 'translation' else 20, w, 3 * sigma / f)
         out.append(_finer(m, f))
         share.append(agree * a.shape[-2] * a.shape[-1] / w.flatten(1).sum(1).clamp(min=1e-6))
     return torch.cat(out).cpu(), torch.cat(share).cpu()
@@ -674,13 +697,11 @@ def _refine(frames: Tensor, pairs: list[Pair], choice: list[int], regions: list,
     size = tuple(frames.shape[-2:])
     measured, share = _measure(frames, size, seen, [p + 1 for p in seen], [motions[p] for p in seen],
                                [regions[p] for p in seen], model, sigma)
+    loose = 0.2 if model == 'similarity' else 0.0
     for p, m, sh in zip(seen, measured, share):
-        if float(_spread(m, motions[p], size)) < 1.5 and sh > 0.2:
+        if float(_spread(m, motions[p], size)) < 1.5 + loose * float(_spread(motions[p], eye, size)) and sh > 0.2:
             motions[p] = m
-    holds = [p < seen[0] or p > seen[-1] for p in range(n)]
-    for p in range(n):
-        if holds[p]:
-            motions[p] = eye
+    holds = [False] * n
     for p, still in zip(seen, _still(frames, size, seen, [motions[p] for p in seen], [regions[p] for p in seen], sigma)):
         if still:
             holds[p] = True

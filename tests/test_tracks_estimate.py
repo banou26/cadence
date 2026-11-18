@@ -151,6 +151,73 @@ def test_flat_paint_decides_nothing(device):
     assert identity_of(result).support < 0.01 and moving(result)[0].support < 0.6
 
 
+def test_grain_fixed_to_the_screen_does_not_vote_for_holding_still(device):
+    tex = texture(400, 900, device, 12)
+    tex[:, :, 450:] = 0.45
+    truth = offset(-150, -30, pan([-7.0] * 9))
+    clean = frames_of([(tex, None, truth)], 10, device, noise=0.0).float()
+    grain = 2.0 * 65535 / 255 * torch.randn(clean.shape[1:], generator=torch.Generator().manual_seed(3)).to(device)
+    frames = (clean + grain).clamp(0, 65535).round().to(torch.uint16)
+    result = tracks.estimate(frames)
+    assert len(moving(result)) == 1 and error(moving(result)[0], truth) < 0.05
+    assert identity_of(result).support < 0.01
+
+
+def test_a_redrawn_drawing_on_ones_takes_its_step_from_its_neighbours(device):
+    truth = offset(-150, -60, pan([0.0] * 13, 0.0))
+    truth = [g.translation(0, -2.0 * n - 0.5 * n * n) @ m for n, m in enumerate(truth)]
+    aside = [g.translation(20.0 * ((n + 1) // 3), 0) for n in range(14)]
+    tex = texture(700, 600, device, 13)
+    frames = frames_of([(tex, None, [m @ a for m, a in zip(truth, aside)])], 14, device)
+    result = tracks.estimate(frames)
+    assert len(moving(result)) == 1
+    assert error(moving(result)[0], truth) < 0.15
+
+
+def test_steps_that_carry_a_redraw_stay_on_the_identity(device):
+    back = texture(400, 900, device, 14)
+    cels = [texture(400, 900, device, 20 + n // 3) for n in range(18)]
+    mask = torch.zeros(400, 900, device=device)
+    mask[100:300, 250:500] = 1
+    frames = []
+    for n in range(18):
+        step = g.translation(-150 + 14.0 * (n // 3), -60)
+        frames.append(frames_of([(back, None, [g.translation(-150, -60)]), (cels[n], mask, [step])], 1, device, seed=n)[0])
+    result = tracks.estimate(torch.stack(frames))
+    assert moving(result) == []
+
+
+def test_a_stepped_layer_with_a_shake_on_ones_still_holds(device):
+    shake = [g.translation(0.4 * math.sin(2.1 * n), 0.4 * math.cos(1.3 * n)) for n in range(18)]
+    xs = [-15.0 * (n // 3) for n in range(18)]
+    truth = [g.translation(x - 120, -30) for x in xs]
+    tex = texture(400, 900, device, 15)
+    result = tracks.estimate(frames_of([(tex, None, [s @ m for s, m in zip(shake, truth)])], 18, device))
+    assert len(moving(result)) == 1
+    assert tracks.runs(moving(result)[0]) == [(3 * k, 3 * k + 2) for k in range(6)]
+
+
+def test_exact_copies_on_holds_leave_the_threshold_sane(device):
+    xs = [-15.0 * (n // 3) for n in range(18)]
+    tex = texture(400, 900, device, 16)
+    frames = frames_of([(tex, None, [g.translation(x - 120, -30) for x in xs])], 18, device)
+    frames = torch.stack([frames[3 * (n // 3)] for n in range(18)])
+    result = tracks.estimate(frames)
+    assert len(moving(result)) == 1
+    assert tracks.runs(moving(result)[0]) == [(3 * k, 3 * k + 2) for k in range(6)]
+
+
+def test_a_track_broken_by_a_long_redraw_is_one_track(device):
+    truth = offset(-150, -30, pan([-7.0] * 17))
+    tex = texture(400, 900, device, 17)
+    frames = frames_of([(tex, None, truth)], 18, device)
+    for n in range(6, 10):
+        frames[n] = frames_of([(texture(400, 900, device, 40 + n), None, [truth[n]])], 1, device, seed=n)[0]
+    result = tracks.estimate(frames)
+    assert len(moving(result)) == 1
+    assert error(moving(result)[0], truth) < 0.1
+
+
 def test_a_single_frame_is_the_identity(device):
     tex = texture(400, 900, device, 10)
     result = tracks.estimate(frames_of([(tex, None, [g.translation(-150, -30)])], 1, device))
@@ -165,11 +232,11 @@ def corners_error(track, truth, size):
     return float(tracks._spread(est, true, size).max())
 
 
-OPEN = pytest.mark.xfail(reason='not reliably solved yet, see out/agents/tracks/progress.txt')
+OPEN = pytest.mark.xfail(reason='the front plane (defocused flat trunks) is not found, see out/agents/tracks2/progress.txt')
 
 
-@pytest.mark.parametrize('scene', ['pan', 'tilt', 'follow', pytest.param('stepped_parallax', marks=OPEN),
-                                   pytest.param('multiplane', marks=OPEN), pytest.param('stepped_zoom', marks=OPEN)])
+@pytest.mark.parametrize('scene', ['pan', 'tilt', 'follow', 'follow_world', 'stepped_parallax', 'stepped_zoom',
+                                   pytest.param('multiplane', marks=OPEN)])
 def test_synthetic_scenes(device, scene):
     synth = pytest.importorskip('cadence.synth')
     shot = synth.make(scene, (540, 960), 24, 0, device)
@@ -178,6 +245,8 @@ def test_synthetic_scenes(device, scene):
     for truth in shot.tracks:
         if truth.model == 'identity':
             continue
-        best = min(corners_error(t, truth.matrices, size) for t in result)
-        print(f'{scene} {truth.model} support {truth.support:.3f}: {best:.3f} px')
-        assert best < 0.25, f'{scene}: {best:.3f} px'
+        best = min(result, key=lambda t: corners_error(t, truth.matrices, size))
+        print(f'{scene} {truth.model} support {truth.support:.3f}: {corners_error(best, truth.matrices, size):.3f} px')
+        assert corners_error(best, truth.matrices, size) < 0.2, scene
+        if scene.startswith('stepped'):
+            assert tracks.runs(best) == tracks.runs(truth)

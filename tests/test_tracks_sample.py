@@ -58,3 +58,13 @@ def test_a_zoom_about_the_centre_stays_centred_between_frames():
     scale = float(m[0, 0] / m[2, 2])
     assert 1.03 ** 2 < scale < 1.03 ** 3 and abs(float(m[0, 1])) < 1e-9
     assert torch.allclose(tracks.sample(t, 3.0), t.matrices[3], atol=1e-9)
+
+
+def test_steps_into_and_out_of_a_rest_take_as_long_as_the_steps_beside_them():
+    xs = [0.0] * 7 + [30.0] * 3 + [60.0] * 3 + [90.0] * 7
+    t = track_of([g.translation(x, 0) for x in xs], 'translation')
+    assert float(tracks.sample(t, 4.9)[0, 2]) == 0.0
+    assert float(tracks.sample(t, 5.5)[0, 2]) > 0.0
+    assert abs(float(tracks.sample(t, 8.0)[0, 2]) - 30.0) < 1e-9
+    assert float(tracks.sample(t, 13.5)[0, 2]) < 90.0
+    assert float(tracks.sample(t, 14.0)[0, 2]) == 90.0

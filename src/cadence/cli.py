@@ -119,13 +119,14 @@ def encoders(jobs: list[tuple], fps: Fraction) -> Iterator[Callable[[list[Tensor
         running = [pool.submit(io.encode, _drain(q), path, fps, *how) for q, (path, *how) in zip(queues, jobs)]
 
         def put(k: int, frame: Tensor | None) -> None:
-            while True:
+            while not running[k].done():
                 try:
                     return queues[k].put(frame, timeout=1)
                 except queue.Full:
-                    if running[k].done():
-                        running[k].result()
-                        raise RuntimeError(f'the encoder of {jobs[k][0]} stopped')
+                    pass
+            if frame is not None:
+                running[k].result()
+                raise RuntimeError(f'the encoder of {jobs[k][0]} stopped')
 
         def send(frames: list[Tensor]) -> None:
             for k, frame in enumerate(frames):

@@ -143,6 +143,28 @@ def two_speeds(device):
     return to_u16(torch.cat([shot(pan(-4.0, 9), device)[..., :half], shot(pan(2.5, 9), device)[..., half:]], -1))
 
 
+def test_an_encoder_that_stops_raises_and_the_others_still_end(monkeypatch, tmp_path):
+    waited = []
+
+    def drain(q):
+        while (frame := q.get(timeout=5)) is not None:
+            yield frame
+
+    def encode(frames, path, fps, *how):
+        for k, _ in enumerate(frames):
+            if path.name == 'a.mp4' and k == 1:
+                raise OSError('disk full')
+        waited.append(path.name)
+
+    monkeypatch.setattr(cli, '_drain', drain)
+    monkeypatch.setattr(io, 'encode', encode)
+    with pytest.raises(OSError, match='disk full'):
+        with cli.encoders([(tmp_path / 'a.mp4', False), (tmp_path / 'b.mp4', False)], io.FPS_OUT) as send:
+            for _ in range(20):
+                send([torch.zeros(3, 2, 2)] * 2)
+    assert waited == ['b.mp4']
+
+
 def test_a_moving_track_that_carries_too_little_of_the_frame_is_not_converted(monkeypatch, device):
     case = layered(9, device)
     monkeypatch.setattr(layers_, 'split', lambda f, tr: case.layers)

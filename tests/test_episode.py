@@ -234,6 +234,7 @@ def test_a_shot_that_raises_inside_the_converter_comes_out_as_repetition(source,
     whys = [r['why'][0] for r in reports]
     assert [r['mode'] for r in reports] == ['repeat'] * 4
     assert sum('ZeroDivisionError' in why for why in whys) == 3 and 'nothing moves' in whys[1]
+    assert not any('made up' in r for r in reports)
 
 
 def test_a_piece_of_several_moving_tracks_is_converted_as_planes(monkeypatch, device):
@@ -246,6 +247,7 @@ def test_a_piece_of_several_moving_tracks_is_converted_as_planes(monkeypatch, de
     sink, attempts = recorder()
     info = episode.convert_shot(case.frames, render.times(9), sink, {})
     assert solved == [2] and info['mode'] == 'planes' and [m for m, _ in attempts] == ['planes']
+    assert info['made up'] < 0.01 and 'classes' not in info
 
 
 def test_a_still_shot_is_passed_through_bit_for_bit(source, scanned, decoded, device, written, monkeypatch, tmp_path):

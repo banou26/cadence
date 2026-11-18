@@ -32,11 +32,9 @@ Layers = Callable[..., list] | None
 
 
 class Plan(NamedTuple):
-    """The mode a shot is converted with, why (the first reason, then every mode that was ruled out), the made up
-    scores of its output (`evaluate.made_up`; of its worst piece when made in pieces; None for 'repeat', which makes
-    nothing up), those of every mode tried without the per instant rows, the layers of its last piece (the whole
-    shot's when it is one piece), and the seconds spent making 'layers', and to 'render', 'score' and 'write' the
-    outputs."""
+    """The mode a shot is converted with, why (the first reason, then every mode ruled out), the made up scores of
+    its output (`evaluate.made_up`, of its worst piece; None for 'repeat'), those of every mode tried without the per
+    instant rows, the layers of its last piece, and the seconds spent on 'layers', 'render', 'score' and 'write'."""
     mode: str
     why: list[str]
     made: dict | None
@@ -312,20 +310,18 @@ def _attempt(frames: Tensor, tracks: list[Track], mode: str, carried: list[float
 
 def choose(frames: Tensor, tracks: list[Track], mode: str = 'auto', instants: list[float] | None = None,
            sink: Callable | None = None, longest: int | None = None) -> Plan:
-    """The one mode to convert the shot with, its outputs written as they are scored: what is judged is what is
-    written, and every output is drawn once per mode tried.
-
-    'auto' tries layers ('layers', else 'planes', as `layered` makes them) when at least `evaluate.IDENTITY` of the
-    frame holds still or moves on a second track (`shares`), 'moved' when the whole frame is one moving image, and
-    'repeat' when no track moves, then falls back to 'repeat' while `problem` rules a mode out. A shot in which
+    """The one mode to convert the shot with, its outputs written as they are scored, so what is judged is what is
+    written. 'auto' tries layers ('layers', else 'planes', from `layered`) when at least `evaluate.IDENTITY` of the
+    frame holds still or moves on a second track (`shares`), 'moved' when the whole frame is one moving image,
+    'repeat' when no track moves, and falls back to 'repeat' while `problem` rules a mode out. A shot in which
     something follows another track is never moved as one image: that would drag it. An asked mode is kept whatever
     it makes up; asked layers or planes that do not apply give 'moved'.
 
-    `instants` are the output times in the shot's frames (by default `render.times`), each drawn from its nearest
-    frame. With `longest`, layers and planes are made and scored a piece (`pieces`) at a time, every piece of the
-    kind the first one makes; a piece whose layers do not apply or that `problem` rules out rules the mode out for
-    the whole shot. `sink(mode)`, when given, is a context manager whose value `feed(t, image)` takes every output
-    of an attempt, in order, and returns the image; an attempt that is ruled out is followed by a whole new one.
+    Each of `instants` (output times in the shot's frames, by default `render.times`) is drawn once per mode tried,
+    from its nearest frame. With `longest`, layers and planes are made a piece (`pieces`) at a time, each of the
+    kind the first one makes, and a piece whose layers do not apply or that `problem` rules out rules the mode out
+    for the whole shot. `sink(mode)`, when given, is a context manager whose `feed(t, image)` takes every output of
+    an attempt in order and returns the image; an attempt ruled out is followed by a whole new one.
     """
     count = len(frames)
     instants = render.times(count) if instants is None else instants

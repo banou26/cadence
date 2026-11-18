@@ -272,9 +272,9 @@ def convert_shot(frames: Tensor, instants: list[float], sink: Callable, clock: d
             plan = cli.choose(frames, found, 'auto', instants, sink, LONGEST)
             for stage, spent in plan.seconds.items():
                 clock[stage] = clock.get(stage, 0.0) + spent
-            made = plan.made or {'made up': 0.0, 'moved': 0.0}
-            return info | {'mode': plan.mode, 'why': plan.why, 'holds still': round(evaluate.still_share(found), 4),
-                           'made up': round(made['made up'], 5), 'moved': round(made['moved'], 4)}
+            made = plan.made or {}
+            return info | {'mode': plan.mode, 'why': plan.why, 'holds still': round(evaluate.still_share(found), 4)} | {
+                k: made[k] for k in ('made up', 'moved', 'classes') if k in made}
     except Exception as error:
         if torch.cuda.is_available():
             torch.cuda.empty_cache()

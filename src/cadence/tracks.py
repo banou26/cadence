@@ -307,8 +307,6 @@ def _candidates(half: Tensor, quarter: Tensor, most: int = 8) -> list[tuple[Tens
         keep = _dedupe(cand, torch.cat([torch.ones(1) * 2, hs[idx]]), hsize, 0.5)
         out.append((cand[keep], ['identity'] + ['translation'] * (len(keep) - 1), torch.cat([torch.ones(1) * 2, hs[idx]])[keep]))
         seeds += [(p, cand[k]) for k in keep[:3]]
-        seeds += [(p, geometry.about(geometry.similarity(z, 0.0, 0, 0, eye.device), (hsize[1] - 1) / 2,
-                                     (hsize[0] - 1) / 2)) for z in (0.96, 1.04)]
     at = torch.tensor([p for p, _ in seeds], device=half.device)
     whole = torch.zeros_like(at)
     sims = _aligned(quarter[:-1], quarter[1:], at, _finer(torch.stack([m for _, m in seeds]), 0.5), 'similarity', 25,

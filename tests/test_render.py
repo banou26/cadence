@@ -71,7 +71,7 @@ def test_border_pixels_come_from_the_nearest_frame_in_time(device):
     frames = shot(track, device, tag=0.05)
     out = render.single(frames, track, 2.5)
     offset = float(tracks.sample(track, 2.5)[0, 2])
-    band = slice(0, math.floor(offset - 0.5) + 1)
+    band = slice(0, math.ceil(offset))
     assert offset > 4
     truth = picture(tracks.sample(track, 2.5), device)
     assert (out - truth - 0.05 * 3)[:, :, band].abs().max() < 2e-3
@@ -83,7 +83,7 @@ def test_border_pixels_look_backwards_on_a_stepped_track(device):
     frames = shot(track, device, tag=0.05)
     out = render.single(frames, track, 3.0)
     offset = float(tracks.sample(track, 3.0)[0, 2])
-    width = math.floor(offset + 30 - 0.5) + 1
+    width = math.ceil(offset + 30)
     assert width >= 5
     truth = picture(tracks.sample(track, 3.0), device)
     assert (out - truth - 0.05 * 2)[:, :, :width].abs().max() < 2e-3
@@ -143,15 +143,15 @@ def test_composite_moves_back_and_front_by_their_own_tracks(device):
         n = math.floor(t)
         image, missing = render.composite(layers(n), tracks_, n, t)
         shift = tracks.sample(tracks_[0], t)[:2, 2] - tracks_[0].matrices[n][:2, 2]
-        cols = math.floor(-float(shift[0]) - 0.5) + 1
-        assert missing[:, -cols:].all() and not missing[:, :-cols].any()
+        cols, rows = math.ceil(-float(shift[0])), math.ceil(float(shift[1]))
+        assert missing[:, -cols:].all() and missing[:rows].all() and not missing[rows:, :-cols].any()
         expected = truth(t)
         assert (image - expected)[:, 4:-4, 4:-cols - 4].abs().max() < 3e-3
         assert (frames[n] - expected)[:, 4:-4, 4:-cols - 4].abs().max() > 0.02
         assert cols >= 2
         full = render.at(frames, tracks_, n, t, layers)
         assert (full - expected)[:, 4:-4, -cols:].abs().max() < 3e-3
-        assert torch.equal(full[:, :, :-cols], image[:, :, :-cols])
+        assert torch.equal(full[:, rows:, :-cols], image[:, rows:, :-cols])
 
 
 def test_layers_composite_back_to_front(device):

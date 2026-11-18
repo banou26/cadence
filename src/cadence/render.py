@@ -30,10 +30,16 @@ def _image(x: Tensor) -> Tensor:
     return x if x.is_floating_point() else to_float(x)
 
 
-def _shows(a: Tensor, size: tuple[int, int], device) -> Tensor:
+def shows(a: Tensor, size: tuple[int, int], device) -> Tensor:
+    """Bool (H, W): the output pixels whose source position under `a` lies within the source's outer pixel centres.
+
+    Stricter than `geometry.warp`'s mask: past the outer centres a warp only extrapolates the edge, so the render
+    takes such a pixel from a frame that shows it inside.
+    """
     sx, sy = geometry.grid(a, size, device)
     h, w = size
-    return (sx >= -0.5) & (sx <= w - 0.5) & (sy >= -0.5) & (sy <= h - 0.5)
+    e = 1e-6
+    return (sx >= -e) & (sx <= w - 1 + e) & (sy >= -e) & (sy <= h - 1 + e)
 
 
 def _fill(image: Tensor, missing: Tensor, source: Callable[[int], Tensor], count: int, track: Track, n: int,
@@ -46,9 +52,10 @@ def _fill(image: Tensor, missing: Tensor, source: Callable[[int], Tensor], count
         if m == n:
             continue
         a = track.matrices[m] @ back
-        if not (missing & _shows(a, size, image.device)).any():
+        shown = shows(a, size, image.device)
+        if not (missing & shown).any():
             continue
-        other, shown = geometry.warp(source(m), a)
+        other, _ = geometry.warp(source(m), a)
         take = missing & shown
         image = torch.where(take, other, image)
         missing = missing & ~shown
@@ -57,8 +64,9 @@ def _fill(image: Tensor, missing: Tensor, source: Callable[[int], Tensor], count
 
 def _single(frames: Tensor, track: Track, n: int, t: float) -> Tensor:
     a = track.matrices[n] @ torch.linalg.inv(tracks_.sample(track, t))
-    image, valid = geometry.warp(_image(frames[n]), a)
-    return _fill(image, ~valid, lambda m: _image(frames[m]), len(frames), track, n, t)[0]
+    image, _ = geometry.warp(_image(frames[n]), a)
+    missing = ~shows(a, tuple(image.shape[-2:]), image.device)
+    return _fill(image, missing, lambda m: _image(frames[m]), len(frames), track, n, t)[0]
 
 
 def single(frames: Tensor, track: Track, t: float) -> Tensor:
@@ -74,8 +82,8 @@ def single(frames: Tensor, track: Track, t: float) -> Tensor:
 def _moved_layer(layer: Layer, tracks: list[Track], n: int, t: float) -> tuple[Tensor, Tensor, Tensor]:
     track = tracks[layer.track]
     a = track.matrices[n] @ torch.linalg.inv(tracks_.sample(track, t))
-    moved, valid = geometry.warp(torch.cat([layer.colour, layer.transmission]), a)
-    return moved[:3], moved[3:].clamp(0, 1), valid
+    moved, _ = geometry.warp(torch.cat([layer.colour, layer.transmission]), a)
+    return moved[:3], moved[3:].clamp(0, 1), shows(a, tuple(moved.shape[-2:]), moved.device)
 
 
 def _over(parts: list[tuple[Tensor, Tensor, Tensor]]) -> Tensor:
@@ -90,7 +98,7 @@ def composite(layers: list[Layer], tracks: list[Track], n: int, t: float) -> tup
 
     Premultiplied colour and transmission are warped together; transmission is clamped to [0, 1] after the warp.
     Returns the image (3, H, W) and a bool mask (H, W) of the pixels where the back layer had no source in frame
-    `n` (there it repeats its edge until a later stage fills it). At `t` where every track is at its measured
+    `n`, its position outside the outer pixel centres (there it repeats its edge until a later stage fills it). At `t` where every track is at its measured
     matrix the result is the recomposed frame.
     """
     parts = [_moved_layer(layer, tracks, n, t) for layer in layers]

@@ -17,6 +17,7 @@ CELL = 40
 ZONE = 12
 SPECK = 60
 HOLE = 40
+GAP = 3
 SEEN = 0.2
 PLATE = 2.0
 OUTSIDE = 3
@@ -30,7 +31,7 @@ class Evidence(NamedTuple):
 
     `front`: it held still on screen with a neighbour while the backdrop moved. `back`: it moved with the
     backdrop to every neighbour; `once`: to at least one (a redrawn part can travel like the backdrop for one
-    pair). `either`: both readings predict a neighbour, so the frames cannot tell (flat paint).
+    pair). `either`: no neighbour can tell the two readings apart (flat paint).
     """
     front: Tensor
     back: Tensor
@@ -89,35 +90,41 @@ def noise(frames: Tensor, track: Track, pairs: int = 8) -> float:
     return float(np.clip(3.6 * float(np.median(low)), 3 / 255, 8 / 255))
 
 
-def _pair(a: Tensor, c: Tensor, step: Tensor, thr: float) -> tuple[Tensor, Tensor, Tensor]:
+def _pair(a: Tensor, c: Tensor, step: Tensor, thr: float) -> tuple[Tensor, Tensor, Tensor, Tensor]:
     eye = torch.eye(3, dtype=torch.float64, device=a.device)
     moved, inside = geometry.warp(c, step)
     rough, _ = geometry.interval_residual(a, c, step)
     lit = a + lighting(moved - a, (rough < 4 * thr) & inside)
     back, inside = geometry.interval_residual(lit, c, step)
     front, _ = geometry.interval_residual(lit, c, eye)
-    return back, front, inside
+    apart, _ = geometry.interval_residual(c, c, step)
+    return back, front, apart, inside
 
 
 def evidence(frames: Tensor, back: Track, n: int, thr: float) -> Evidence:
-    """What frames `n - 1` and `n + 1` prove about frame `n`'s pixels, the lighting change between them removed."""
+    """What frames `n - 1` and `n + 1` prove about frame `n`'s pixels, the lighting change between them removed.
+
+    A neighbour only counts where holding still and moving with the backdrop predict values over two
+    thresholds apart. Elsewhere grain alone would pick a side, and on encoded footage it picks holding still.
+    """
     a = to_float(frames[n])
     h, w = a.shape[-2:]
     front = torch.zeros(h, w, dtype=torch.bool, device=a.device)
     once = torch.zeros_like(front)
     every = torch.ones_like(front)
-    either = torch.zeros_like(front)
+    told = torch.zeros_like(front)
     for m in (n - 1, n + 1):
         if 0 <= m < len(frames):
             step = back.matrices[m] @ torch.linalg.inv(back.matrices[n])
-            rb, rf, inside = _pair(a, to_float(frames[m]), step, thr)
-            follows = (rb < thr) & (rf >= thr) & inside
-            front |= (rf < thr) & (rb >= thr) & inside
+            rb, rf, apart, inside = _pair(a, to_float(frames[m]), step, thr)
+            tells = (apart > 2 * thr) & inside
+            follows = tells & (rb < thr) & (rf >= thr)
+            front |= tells & (rf < thr) & (rb >= thr)
             once |= follows
             every &= follows | ~inside
-            either |= (rb < thr) & (rf < thr) & inside
+            told |= tells
     clash = front & once
-    return Evidence(front & ~clash, every & once & ~clash, once & ~clash, either)
+    return Evidence(front & ~clash, every & once & ~clash, once & ~clash, ~told)
 
 
 def _components(mask: np.ndarray, keep: Callable[[np.ndarray], np.ndarray]) -> np.ndarray:
@@ -129,9 +136,9 @@ def _components(mask: np.ndarray, keep: Callable[[np.ndarray], np.ndarray]) -> n
 
 
 def _clean(front: Tensor, behind: Tensor) -> Tensor:
-    """Drop specks, and close every hole in which the backdrop was not seen moving (`behind`)."""
-    f = ndimage.binary_opening(front.cpu().numpy(), iterations=1)
-    f = _components(f, lambda sizes: sizes >= SPECK)
+    """Drop specks, and close every gap and hole in which the backdrop was not seen moving (`behind`)."""
+    closed = ~dilate(~dilate(front, GAP), GAP) & ~behind
+    f = _components((front | closed).cpu().numpy(), lambda sizes: sizes >= SPECK)
     holes = ndimage.binary_fill_holes(f) & ~f
     labels, count = ndimage.label(holes)
     if count:
@@ -186,11 +193,12 @@ def _transmission(a: Tensor, lit: Tensor, front: Tensor, ev: Evidence, others: l
     return torch.where(band[None], mixed[None].expand_as(a), trans)
 
 
-def split(frames: Tensor, tracks: list[Track]) -> Callable[[int], list[Layer]] | None:
+def split(frames: Tensor, tracks: list[Track]) -> Callable[..., list[Layer]] | None:
     """A function from a frame index to that frame's layers, for a shot of one moving track and the identity.
 
-    The moving track is taken as the backdrop and the identity as what stands in front of it. The back
-    layer is completed from the backdrop's plate where the front covers it. A low frequency lighting field
+    The moving track is taken as the backdrop and the identity as what stands in front of it. Where the
+    front covers the back layer, it is completed from the nearest frames that show that point of the backdrop,
+    and from the backdrop's plate where none does. A low frequency lighting field
     stays on the identity layer, so a flash or a glow's halo does not slide with the backdrop. Returns None
     when the shot is not of that kind.
     """
@@ -223,11 +231,12 @@ def split(frames: Tensor, tracks: list[Track]) -> Callable[[int], list[Layer]] |
         b, known = plates.view(plate, back.matrices[n], size)
         return b + lights[n].float(), known
 
-    cache: dict[int, list[Layer]] = {}
+    cache: dict[tuple[int, frozenset], list[Layer]] = {}
 
-    def layers(n: int) -> list[Layer]:
-        if n in cache:
-            return cache[n]
+    def layers(n: int, without: frozenset = frozenset()) -> list[Layer]:
+        """Frame `n`'s layers, back to front. Frames in `without` are not read to complete the back layer."""
+        if (n, without) in cache:
+            return cache[n, without]
         a = frame(n)
         b, known = lit(n)
         others = []
@@ -237,11 +246,21 @@ def split(frames: Tensor, tracks: list[Track]) -> Callable[[int], list[Layer]] |
                 others.append((frame(m), bm, known & km))
         trans = _transmission(a, b, fronts[n], proof[n], others, thr)
         pure = (trans.amin(0) > 0.999) & ~dilate(fronts[n], 2)
-        behind = torch.where(pure[None], a - lights[n].float(), b - lights[n].float())
+        behind = b - lights[n].float()
+        need = ~pure
+        for m in (n + 1, n - 1, n + 2, n - 2):
+            if 0 <= m < count and m not in without and need.any():
+                step = back.matrices[m] @ torch.linalg.inv(back.matrices[n])
+                other, inside = geometry.warp(frame(m) - lights[m].float(), step)
+                clear, _ = geometry.sample((~dilate(fronts[m], 3))[None].float(), step, size, 'nearest')
+                take = need & inside & (clear[0] > 0.5)
+                behind = torch.where(take[None], other, behind)
+                need = need & ~take
+        behind = torch.where(pure[None], a - lights[n].float(), behind)
         out = [Layer(bi, behind, torch.zeros_like(a)), Layer(fi, a - trans * behind, trans)]
         while len(cache) >= KEEP:
             cache.pop(next(iter(cache)))
-        cache[n] = out
+        cache[n, without] = out
         return out
 
     return layers

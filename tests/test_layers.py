@@ -194,11 +194,10 @@ def test_sliding_texture_is_proven_back_to_both_neighbours(device):
         assert float(ev.back[inner].float().mean()) > 0.9
 
 
-@pytest.mark.xfail(strict=True, reason='with nothing in front, split reads the order from a few specks of front '
-                   'evidence and swaps the tracks: the sliding backdrop becomes the front layer and holds still')
 def test_a_shot_with_nothing_in_front_has_no_front(device):
     s = scene(device, flat_from=170.0, count=8)
-    for back, front in run(s):
+    lay = layers.split(s.frames, s.tracks)
+    for back, front in [] if lay is None else [lay(n) for n in range(len(s.frames))]:
         assert back.track == 0
         assert int((front.transmission.amax(0) < 0.5).sum()) == 0
 

@@ -20,6 +20,8 @@ HOLE = 40
 GAP = 3
 SEEN = 0.2
 PLATE = 2.0
+FAR = 5.0
+NEAR = 6
 OUTSIDE = 3
 INSIDE = 2
 GLOW = 200
@@ -155,13 +157,34 @@ def _zone(front: Tensor) -> Tensor:
     return dilate(filled, 3)
 
 
-def _label(a: Tensor, ev: Evidence, b: Tensor, known: Tensor, thr: float) -> tuple[Tensor, Tensor]:
+def _label(a: Tensor, ev: Evidence, zone: Tensor, b: Tensor, known: Tensor, thr: float) -> tuple[Tensor, Tensor]:
     light = lighting(a - b, (ev.once | (ev.either & ~ev.front)) & known)
     lit = b + light
     hi = F.max_pool2d(lit[None], 3, 1, 1)[0]
     lo = -F.max_pool2d(-lit[None], 3, 1, 1)[0]
-    match = ((F.relu(lo - a) + F.relu(a - hi)).amax(0) < PLATE * thr) & known
-    return _clean(ev.front | ~(ev.back | match), ev.once & match), light
+    off = (F.relu(lo - a) + F.relu(a - hi)).amax(0)
+    match = (off < PLATE * thr) & known
+    unlike = ~(ev.back | match) & (zone | (off >= FAR * thr) | ~known)
+    return _clean(ev.front | unlike, ev.once & match), light
+
+
+def _steady(frames: Tensor, fronts: list[Tensor], thr: float) -> list[Tensor]:
+    """The front masks made steadier over a hold: a pixel that did not change on screen keeps a front label.
+
+    Carried forward and then backward through every pair, but only within `NEAR` pixels of the frame's own
+    front, so a drawing's edge does not flicker between two frames that show the same thing while a label never
+    outlives the drawing that earned it.
+    """
+    eye = torch.eye(3, dtype=torch.float64, device=frames.device)
+    count = len(fronts)
+    held = [geometry.interval_residual(to_float(frames[n]), to_float(frames[n + 1]), eye)[0] < thr for n in range(count - 1)]
+    near = [dilate(f, NEAR) for f in fronts]
+    out = list(fronts)
+    for n in range(1, count):
+        out[n] = out[n] | (out[n - 1] & held[n - 1] & near[n])
+    for n in range(count - 2, -1, -1):
+        out[n] = out[n] | (out[n + 1] & held[n] & near[n])
+    return out
 
 
 def _transmission(a: Tensor, lit: Tensor, front: Tensor, ev: Evidence, others: list[tuple[Tensor, Tensor, Tensor]],
@@ -220,12 +243,13 @@ def split(frames: Tensor, tracks: list[Track]) -> Callable[..., list[Layer]] | N
         fronts, lights = [], []
         for n in range(count):
             b, known = plates.view(plate, back.matrices[n], size)
-            f, light = _label(frame(n), proof[n], b, known, thr)
+            f, light = _label(frame(n), proof[n], zones[n], b, known, thr)
             fronts.append(f)
             lights.append(light.half())
         if again:
             seen = plates.build(back, lambda n: (frame(n) - lights[n].float(), ~dilate(fronts[n], 4)))
             plate = plates.Plate(torch.where(seen.known[None], seen.colour, plate.colour), seen.known | plate.known, plate.origin)
+    fronts = _steady(frames, fronts, thr)
 
     def lit(n: int) -> tuple[Tensor, Tensor]:
         b, known = plates.view(plate, back.matrices[n], size)

@@ -6,7 +6,7 @@ import torch
 import torch.nn.functional as F
 
 from cadence import geometry as g
-from cadence import planes, plates
+from cadence import planes, plates, synth
 from cadence.model import Track
 
 SIZE = (96, 144)
@@ -248,3 +248,17 @@ def test_coarse_plates_land_where_the_finer_level_reads_them(device):
     z = planes._logit(coarse)[None].expand(4, -1, -1)
     up = planes._upsampled({0: z}, {0: coarse_origin}, {0: fine_origin}, {0: shape}, 2)[0]
     assert (torch.sigmoid(up) - fine)[:, 3:-3, 3:-3].abs().max() < 1e-4
+
+
+def test_the_front_planes_of_the_synthetic_multiplane_shot_are_recovered(device):
+    size = (270, 480)
+    shot = synth.make('multiplane', size, 24, 0, device)
+    solved = planes.solve(shot.frames, shot.tracks, [n for n in range(24) if n % 6 != 3])
+    assert solved.order == [0, 1, 2, 3]
+    error = {2: 0.0, 3: 0.0}
+    for n in range(24):
+        shown = {k: t for k, _, t in planes._shown(solved, shot.tracks, [t.matrices[n] for t in shot.tracks], size)}
+        for k in error:
+            error[k] += float((shown[k] - shot.layers(n)[k].transmission[:1]).abs().mean()) / 24
+    assert error[2] < 0.01
+    assert error[3] < 0.003

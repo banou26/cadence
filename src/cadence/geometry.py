@@ -1,0 +1,155 @@
+"""Transforms and resampling. Matrices are 3 x 3, homogeneous, in pixel coordinates (x = column, y = row)."""
+
+import math
+
+import torch
+import torch.nn.functional as F
+from torch import Tensor
+
+LOBES = 4
+
+
+def translation(dx: float, dy: float, device=None) -> Tensor:
+    """The matrix that adds (dx, dy) to a point."""
+    m = torch.eye(3, dtype=torch.float64, device=device)
+    m[0, 2] = dx
+    m[1, 2] = dy
+    return m
+
+
+def similarity(scale: float, angle: float, tx: float, ty: float, device=None) -> Tensor:
+    """Scale and rotate about the origin, then translate by (tx, ty)."""
+    c, s = scale * math.cos(angle), scale * math.sin(angle)
+    return torch.tensor([[c, -s, tx], [s, c, ty], [0, 0, 1]], dtype=torch.float64, device=device)
+
+
+def about(m: Tensor, cx: float, cy: float) -> Tensor:
+    """The same transform applied about (cx, cy) instead of the origin."""
+    return translation(cx, cy, m.device) @ m @ translation(-cx, -cy, m.device)
+
+
+def is_translation(m: Tensor, tol: float = 1e-9) -> bool:
+    """Whether the matrix only translates."""
+    r = m / m[2, 2]
+    eye = torch.eye(3, dtype=r.dtype, device=r.device)
+    return bool((r[:, :2] - eye[:, :2]).abs().max() <= tol)
+
+
+def apply(m: Tensor, xy: Tensor) -> Tensor:
+    """Map points (..., 2) through the matrix."""
+    m = m.to(xy.dtype)
+    p = xy @ m[:2, :2].T + m[:2, 2]
+    w = xy @ m[2, :2] + m[2, 2]
+    return p / w[..., None]
+
+
+def grid(m: Tensor, size: tuple[int, int], device) -> tuple[Tensor, Tensor]:
+    """Source coordinates (sx, sy), each (H, W), read by every pixel of an output of `size` under `m`."""
+    h, w = size
+    m = m.to(device=device, dtype=torch.float64)
+    y, x = torch.meshgrid(
+        torch.arange(h, device=device, dtype=torch.float64),
+        torch.arange(w, device=device, dtype=torch.float64),
+        indexing='ij',
+    )
+    d = m[2, 0] * x + m[2, 1] * y + m[2, 2]
+    return (m[0, 0] * x + m[0, 1] * y + m[0, 2]) / d, (m[1, 0] * x + m[1, 1] * y + m[1, 2]) / d
+
+
+def _lanczos(x: Tensor) -> Tensor:
+    w = torch.sinc(x) * torch.sinc(x / LOBES)
+    return torch.where(x.abs() < LOBES, w, torch.zeros_like(w))
+
+
+def _taps(frac: Tensor) -> Tensor:
+    offsets = torch.arange(1 - LOBES, LOBES + 1, device=frac.device, dtype=frac.dtype)
+    w = _lanczos(frac[..., None] - offsets)
+    return w / w.sum(-1, keepdim=True)
+
+
+def _inside(sx: Tensor, sy: Tensor, h: int, w: int) -> Tensor:
+    return (sx >= -0.5) & (sx <= w - 0.5) & (sy >= -0.5) & (sy <= h - 0.5)
+
+
+def _shift_axis(image: Tensor, d: float, n_out: int, dim: int) -> Tensor:
+    n_in = image.shape[dim]
+    base = math.floor(d + 1e-7)
+    frac = max(d - base, 0.0)
+    pos = torch.arange(n_out, device=image.device) + base
+    if frac < 1e-7:
+        return image.index_select(dim, pos.clamp(0, n_in - 1))
+    weights = _taps(torch.tensor(frac, device=image.device, dtype=torch.float64)).to(image.dtype)
+    out = None
+    for k in range(2 * LOBES):
+        part = image.index_select(dim, (pos + k + 1 - LOBES).clamp(0, n_in - 1)) * weights[k]
+        out = part if out is None else out + part
+    return out
+
+
+def _warp_translation(image: Tensor, dx: float, dy: float, size: tuple[int, int]) -> Tensor:
+    return _shift_axis(_shift_axis(image, dy, size[0], -2), dx, size[1], -1)
+
+
+def _warp_general(image: Tensor, sx: Tensor, sy: Tensor, rows: int = 96) -> Tensor:
+    h, w = image.shape[-2:]
+    flat = image.reshape(-1, h * w)
+    out = torch.empty((flat.shape[0], *sx.shape), dtype=image.dtype, device=image.device)
+    offsets = torch.arange(1 - LOBES, LOBES + 1, device=image.device)
+    for r in range(0, sx.shape[0], rows):
+        x, y = sx[r:r + rows], sy[r:r + rows]
+        fx, fy = torch.floor(x), torch.floor(y)
+        wx = _taps(x - fx).to(image.dtype)
+        wy = _taps(y - fy).to(image.dtype)
+        ix = (fx.long()[..., None] + offsets).clamp(0, w - 1)
+        iy = (fy.long()[..., None] + offsets).clamp(0, h - 1)
+        acc = torch.zeros((flat.shape[0], *x.shape), dtype=image.dtype, device=image.device)
+        for k in range(2 * LOBES):
+            index = (iy[..., k, None] * w + ix).reshape(-1)
+            row = flat[:, index].reshape(flat.shape[0], *x.shape, 2 * LOBES)
+            acc += (row * wx).sum(-1) * wy[..., k]
+        out[:, r:r + rows] = acc
+    return out.reshape(*image.shape[:-2], *sx.shape)
+
+
+def warp(image: Tensor, m: Tensor, size: tuple[int, int] | None = None) -> tuple[Tensor, Tensor]:
+    """Resample `image` (..., H, W) with a 4 lobe Lanczos kernel.
+
+    Output pixel `x` reads the source at `m @ x`. Returns the image and a bool mask (H, W) of the output
+    pixels whose source position lies inside the source. Outside it the edge is repeated. A translation
+    by whole pixels copies values exactly. The kernel does not prefilter: keep the scale change small.
+    """
+    size = size or tuple(image.shape[-2:])
+    sx, sy = grid(m, size, image.device)
+    valid = _inside(sx, sy, *image.shape[-2:])
+    if is_translation(m):
+        r = m / m[2, 2]
+        return _warp_translation(image, float(r[0, 2]), float(r[1, 2]), size), valid
+    return _warp_general(image, sx, sy), valid
+
+
+def sample(image: Tensor, m: Tensor, size: tuple[int, int] | None = None, mode: str = 'bilinear') -> tuple[Tensor, Tensor]:
+    """Like `warp` with a bilinear or nearest kernel, for masks, bounds and other non image data."""
+    size = size or tuple(image.shape[-2:])
+    h, w = image.shape[-2:]
+    sx, sy = grid(m, size, image.device)
+    valid = _inside(sx, sy, h, w)
+    g = torch.stack([sx * 2 / (w - 1) - 1, sy * 2 / (h - 1) - 1], -1).to(image.dtype)[None]
+    flat = image.reshape(1, -1, h, w)
+    out = F.grid_sample(flat, g, mode=mode, padding_mode='border', align_corners=True)
+    return out.reshape(*image.shape[:-2], *size), valid
+
+
+def interval_residual(a: Tensor, b: Tensor, m: Tensor) -> tuple[Tensor, Tensor]:
+    """How far `a` (C, H, W) falls outside what `b` shows around the matching position.
+
+    `m` maps a pixel of `a` to its position in `b`. The result (H, W) is the largest distance over the
+    channels from `a` to the range of `b` over the 3 x 3 around that position, 0 inside the range, with a
+    bool mask of the pixels whose position lies inside `b`. It ignores the resampling difference between
+    two frames that show the same thing at different sub pixel phases.
+    """
+    hi = F.max_pool2d(b[None], 3, 1, 1)[0]
+    lo = -F.max_pool2d(-b[None], 3, 1, 1)[0]
+    bounds, valid = sample(torch.cat([lo, hi]), m, tuple(a.shape[-2:]))
+    c = a.shape[0]
+    outside = F.relu(bounds[:c] - a) + F.relu(a - bounds[c:])
+    return outside.amax(0), valid

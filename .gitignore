@@ -1,32 +1,18 @@
-node_modules/
-dist/
-coverage/
-*.tsbuildinfo
+.venv*/
+__pycache__/
+*.py[cod]
+.pytest_cache/
 .direnv/
 .env
 .env.*
 !.env.example
-
-# Local footage, model files and preserved experiment results.
-/work/
-/test/out/
-/probes/out/
-/out/
-/scratch/
-
-# Historical Python environments and caches.
-.venv*/
-.env-libs
-__pycache__/
-*.py[cod]
-
-# Editor uploads, editor exports and agent worktrees stay local.
-/test/media/
-/test/exports/
-/test/opencv-graph.json
 /.claude/
 
-# Media and run outputs never go in the repository: only code and docs.
+# Footage, old results and run outputs stay local.
+/work/
+/test/
+/probes/
+/out/
 *.mp4
 *.mkv
 *.mov

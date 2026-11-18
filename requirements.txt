@@ -1,0 +1,6 @@
+--extra-index-url https://download.pytorch.org/whl/cu130
+torch==2.14.0+cu130
+numpy==2.5.5
+opencv-python-headless==5.1.0.95
+scipy==1.18.1
+pytest==9.2.0

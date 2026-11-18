@@ -151,17 +151,33 @@ threes an even number of frames).
 
 ### 4.5 Evaluate (`cadence.evaluate`)
 
-- **Synthetic shots (`cadence.synth`)** are composited by the same model from procedural art. They give the
-  24 fps input, the exact 60 fps frames, the tracks and the layers. Every stage is tested against the truth of
-  the stages before it, and the whole pipeline against the 60 fps frames.
-- **Held pair prediction** on real shots: render frame `n` at the matrices of frame `n + 1` without reading
-  frame `n + 1`, and compare with it where the source proves the content held. A full step is twice the
-  largest step the converter takes. Reported for pairs whose drawings held, apart from redraw pairs.
-- **Dropped frame holdout**: convert the even frames only and compare with the odd frames at their instants
-  (for a stepped shot, drop every other hold). It scores the track interpolation.
+No single score sees everything, so a change is judged on all of them together.
+
+- **Synthetic shots (`cadence.synth`)** are composited by the same model from procedural art, painted to match
+  the gradient statistics of the real shots. They give the 24 fps input, the exact 60 fps frames, the tracks and
+  the layers (`shot.layers(n)`), so every stage is tested against the truth of the stages before it and the whole
+  pipeline against the 60 fps frames. `post=True` filters the composite after compositing, as real frames were.
+  The only score that sees every kind of error, on footage that is not real.
+- **Made up pixels** at the output instants between source frames: an output pixel that neither bracketing
+  source frame holds under any track moved to that instant. Reported per class (front, back, the 3 px band at
+  the front's edge, the strip the front uncovers), next to controls that must come out 0 (whole instants, plain
+  repetition) and 100% (the strip painted grey). Sees holes, fills and wrong mixtures. Blind to a halo and to a
+  drawing dragged by the wrong track (a source pixel moved by the wrong track is still a source pixel), and it
+  counts the honest new mixture of an antialiased edge over a new backdrop.
+- **Flips**: provably held pixels whose label or transmission changes between two frames of a hold. Sees crawl.
+- **Held pair prediction**: render frame `n` at the matrices of a later frame of the same hold of the leading
+  track (knot to knot for a stepped track) and compare where the source proves the content held. Pairs whose
+  drawings held are reported apart from redraw pairs. Honest only when nothing behind the prediction read the
+  predicted frame, so it is scored causally on a sample of pairs; the fast number is an upper bound.
+- **Dropped frame holdout**: convert the even frames only and compare with the odd frames at their instants. It
+  scores the track interpolation, on tracks that move on ones.
 - **Identity**: the output at a knot's time equals the source frame.
-- Scores are counts of pixels over 4, 12 and 24 codes, whole frame and by distance from layer edges, per frame
-  so the worst frame shows, each next to a control that must come out worse (plain repetition).
+- Scores are shares of pixels over 4, 12 and 24 codes, per frame so the worst frame shows.
+
+**Mode per shot (`cadence.cli`).** `layers` when part of the frame holds still over a moving track, `moved`
+when the whole frame is one moving image, `repeat` when nothing is trusted. A mode whose made up share passes a
+bound is ruled out and the shot falls back to `repeat`, never from `layers` to `moved`. The video and
+`summary.json` say which mode a shot got and why; `repeat` is reported as not converted.
 
 ## 5. Layout
 

@@ -21,6 +21,11 @@ def times(count: int, fps_in: Fraction = FPS_IN, fps_out: Fraction = FPS_OUT) ->
     return [float(k * step) for k in range(math.ceil(count / step))]
 
 
+def nearest(t: float, count: int) -> int:
+    """The source frame shown at time `t`: frame `n` is shown on `[n - 0.5, n + 0.5)`, the last one past the end."""
+    return min(count - 1, math.floor(t + 0.5))
+
+
 def moves(track: Track) -> bool:
     """Whether the track's matrices change at all over the shot."""
     return len(tracks_.runs(track)) > 1
@@ -72,11 +77,11 @@ def _single(frames: Tensor, track: Track, n: int, t: float) -> Tensor:
 def single(frames: Tensor, track: Track, t: float) -> Tensor:
     """The shot moved as one image by its only moving track, at time `t` (float, 3 x H x W).
 
-    Frame `floor(t)` is read at `M(n) M(t)^-1 x`. Output pixels it does not show come from the other frames
+    Frame `n = nearest(t)` is read at `M(n) M(t)^-1 x`. Output pixels it does not show come from the other frames
     that show that point of the track, nearest to `t` first in either direction, and only where no frame shows
     it from the repeated edge. On a track that moves every frame the result at a whole `t` is the source frame.
     """
-    return _single(frames, track, math.floor(t), t)
+    return _single(frames, track, nearest(t, len(frames)), t)
 
 
 def _stacked(layer: Layer) -> Tensor:
@@ -102,8 +107,8 @@ def composite(layers: list[Layer], tracks: list[Track], n: int, t: float) -> tup
 
     Premultiplied colour and transmission are warped together; transmission is clamped to [0, 1] after the warp.
     Returns the image (3, H, W) and a bool mask (H, W) of the pixels where the back layer had no source in frame
-    `n`, its position outside the outer pixel centres (there it repeats its edge until a later stage fills it). At `t` where every track is at its measured
-    matrix the result is the recomposed frame.
+    `n`, its position outside the outer pixel centres (there it repeats its edge until a later stage fills it). At
+    `t` where every track is at its measured matrix the result is the recomposed frame.
     """
     parts = [_moved_layer(layer, tracks, n, t) for layer in layers]
     return _over(parts), ~parts[0][2]
@@ -142,9 +147,9 @@ def at(frames: Tensor, tracks: list[Track], n: int, t: float, layers: Layers | N
 
 def convert(frames: Tensor, tracks: list[Track], layers: Layers | None = None,
             fps_out: Fraction = FPS_OUT) -> Iterator[Tensor]:
-    """The converted shot at `fps_out`, one `uint16` frame (3, H, W) per output time, from `n = floor(t)`.
+    """The converted shot at `fps_out`, one `uint16` frame (3, H, W) per output time, from `n = nearest(t)`.
 
     With no moving track it repeats the source frames exactly.
     """
     for t in times(len(frames), FPS_IN, fps_out):
-        yield to_u16(at(frames, tracks, math.floor(t), t, layers))
+        yield to_u16(at(frames, tracks, nearest(t, len(frames)), t, layers))

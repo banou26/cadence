@@ -8,7 +8,7 @@ with the frame height; ink and the finest texture are in pixels.
 """
 
 import math
-from functools import cache
+from functools import cache, lru_cache
 from typing import Callable, NamedTuple
 
 import numpy as np
@@ -19,10 +19,11 @@ from torch import Tensor
 from .io import to_u16
 from .model import Layer, Track
 
-SCENES = ('still', 'pan', 'tilt', 'follow', 'multiplane', 'stepped_zoom', 'stepped_parallax')
+SCENES = ('still', 'pan', 'tilt', 'follow', 'follow_world', 'multiplane', 'stepped_zoom', 'stepped_parallax')
 SUB = 3
 BLUR = 0.6
 INK = 2.5
+FINEST = 5.0
 GRAIN = 1 / 255
 BAND = 1 << 22
 INK_RGB = (0.11, 0.09, 0.13)
@@ -41,12 +42,13 @@ HALF = (len(TAPS) - 1) // 2
 class SynthShot(NamedTuple):
     """A synthetic shot and its exact ground truth.
 
-    `frames` (N, 3, H, W) uint16 is the 24 fps input with grain, `clean` the same frames without it, and
-    `clean[n]` is the composite of `layers[n]` to rounding. `truth[k]` is the grain free frame at `times[k]`
-    (= 0.4 k, every k with 0.4 k <= N - 1): the drawings of frame floor(t) placed by each track's true
-    continuous matrix at t. For a track that steps, frame n shows the true matrix at the centre time of its
-    run of equal matrices. `tracks` and the `layers` of each frame are listed back to front, one layer per
-    track; layer tensors may be views shared between frames, so treat them as read only.
+    `frames` (N, 3, H, W) uint16 is the 24 fps input with grain, `clean` the same frames without it. `truth[k]` is
+    the grain free frame at `times[k]` (= 0.4 k, every k with 0.4 k <= N - 1): the drawings of the nearest frame
+    `n = round(t)` placed by each track's true continuous matrix at t. For a track that steps, frame n shows the
+    true matrix at the centre time of its run of equal matrices. `tracks` are listed back to front. `layers(n)`
+    gives frame n's layers, one per track in the same order, drawn on demand (the last few are cached, so treat the
+    tensors as read only). `clean[n]` is the composite of `layers(n)` to rounding; for a shot made with `post`, the
+    frames and the truth are composited before the filter, so that holds only away from the edges of the layers.
     """
     name: str
     frames: Tensor
@@ -54,7 +56,7 @@ class SynthShot(NamedTuple):
     truth: Tensor
     times: Tensor
     tracks: list[Track]
-    layers: list[list[Layer]]
+    layers: Callable[[int], list[Layer]]
 
 
 class _Element(NamedTuple):
@@ -77,6 +79,10 @@ def _rgb(colour: tuple[float, float, float], device: torch.device) -> Tensor:
 
 def _jitter(rng: np.random.Generator, colour: tuple, amount: float = 0.03) -> tuple[float, float, float]:
     return tuple(float(c) for c in np.clip(np.array(colour) + rng.uniform(-amount, amount, 3), 0.06, 0.92))
+
+
+def _near(colour: tuple, codes: tuple) -> tuple[float, float, float]:
+    return tuple(c + e / 255 for c, e in zip(colour, codes))
 
 
 def _translate(x: float, y: float) -> np.ndarray:
@@ -126,17 +132,24 @@ def _circle(u: Tensor, c: tuple, r: float) -> Tensor:
     return torch.hypot(u[0:1] - c[0], u[1:2] - c[1]) - r
 
 
+def _box_distance(x: Tensor, y: Tensor, a, b) -> Tensor:
+    qx, qy = x.abs() - a, y.abs() - b
+    return torch.hypot(qx.clamp(min=0), qy.clamp(min=0)) + torch.maximum(qx, qy).clamp(max=0)
+
+
+def _ellipse_distance(x: Tensor, y: Tensor, a, b, centre) -> Tensor:
+    k0 = torch.hypot(x / a, y / b)
+    k1 = torch.hypot(x / (a * a), y / (b * b))
+    return torch.where(k1 > 1e-6, k0 * (k0 - 1) / k1.clamp(min=1e-6), centre)
+
+
 def _box(u: Tensor, c: tuple, half: tuple, angle: float = 0.0, radius: float = 0.0) -> Tensor:
     x, y = _local(u, c, angle)
-    qx, qy = x.abs() - half[0] + radius, y.abs() - half[1] + radius
-    return torch.hypot(qx.clamp(min=0), qy.clamp(min=0)) + torch.maximum(qx, qy).clamp(max=0) - radius
+    return _box_distance(x, y, half[0] - radius, half[1] - radius) - radius
 
 
 def _ellipse(u: Tensor, c: tuple, radii: tuple, angle: float = 0.0) -> Tensor:
-    x, y = _local(u, c, angle)
-    k0 = torch.hypot(x / radii[0], y / radii[1])
-    k1 = torch.hypot(x / radii[0] ** 2, y / radii[1] ** 2)
-    return torch.where(k1 > 1e-6, k0 * (k0 - 1) / k1.clamp(min=1e-6), -min(radii))
+    return _ellipse_distance(*_local(u, c, angle), *radii, -min(radii))
 
 
 def _segment(u: Tensor, a: tuple, b: tuple, r: float) -> Tensor:
@@ -176,8 +189,10 @@ def _inked(parts: list[tuple[Tensor, tuple]], lines: list[Tensor], px: float) ->
     return out
 
 
+# Textures: functions of track coordinates u (2, h, w) and the pixel size px, giving a colour offset.
+
 def _noise(rng: np.random.Generator, region: tuple, octaves: list[tuple[float, float]], device) -> Callable:
-    """Value noise summed over (wavelength, amplitude) octaves: random lattice values, bicubic between them.
+    """Soft value noise summed over (wavelength, amplitude) octaves: random lattice values, bicubic between them.
 
     Each octave has its own random rotation and a lattice table covering `region`, so it never repeats.
     """
@@ -193,12 +208,63 @@ def _noise(rng: np.random.Generator, region: tuple, octaves: list[tuple[float, f
         table = torch.from_numpy(rng.uniform(-1, 1, (1, 1, ny, nx)).astype(np.float32)).to(device)
         tables.append((table, cs, sn, ox, oy, amplitude))
 
-    def field(u: Tensor) -> Tensor:
+    def field(u: Tensor, px: float = 1.0) -> Tensor:
         x, y, out = u[0] - x0, u[1] - y0, 0
         for table, cs, sn, ox, oy, amplitude in tables:
             ny, nx = table.shape[-2:]
             g = torch.stack([(cs * x - sn * y - ox) * (2 / (nx - 1)) - 1, (sn * x + cs * y - oy) * (2 / (ny - 1)) - 1], -1)
             out = out + amplitude * F.grid_sample(table, g[None], 'bicubic', 'border', align_corners=True)[0]
+        return out
+    return field
+
+
+def _scales(top: float, s: float) -> list[float]:
+    """Cell sizes from `top` (px at 1080 lines) halving down to the finest texture, about FINEST px at any size."""
+    sizes = [top * s]
+    while sizes[-1] / 2 >= FINEST:
+        sizes.append(sizes[-1] / 2)
+    return sizes
+
+
+def _patches(rng: np.random.Generator, region: tuple, sizes: list[float], spread: float, boxes: float,
+             device, fill: float = 0.75, decay: float = 0.7) -> Callable:
+    """Hard edged dabs of paint at many scales, each adding its colour offset to those under it.
+
+    For each cell size two grids of cells half a cell apart; a cell holds, with chance `fill`, one ellipse (a box
+    with chance `boxes`) at a random angle that stays inside its cell and is at least 2.5 units across, with a colour
+    offset whose lightness is
+    within +-`spread` (times `decay` per halving of the cell) and whose hue moves a sixth of that.
+    """
+    x0, y0, x1, y1 = region
+    grids = []
+    for k, c in enumerate(sizes):
+        amount = spread * decay ** k
+        for half in (0.0, 0.5):
+            ox, oy = x0 - (1 + half) * c, y0 - (1 + half) * c
+            shape = (math.ceil((y1 - oy) / c) + 1, math.ceil((x1 - ox) / c) + 1)
+            reach = rng.uniform(0.2, 0.48, shape) * c
+            aspect = rng.uniform(0.35, 1.0, shape)
+            box = rng.random(shape) < boxes
+            a = np.where(box, reach / np.hypot(1, aspect), reach)
+            b = np.maximum(a * aspect, np.minimum(a, 1.25))
+            jitter = rng.uniform(-1, 1, (2, *shape)) * np.maximum(c / 2 - np.where(box, np.hypot(a, b), a), 0)
+            angle = rng.uniform(0, math.pi, shape)
+            on = rng.random(shape) < fill
+            colour = rng.uniform(-amount, amount, shape) + rng.uniform(-amount / 6, amount / 6, (3, *shape))
+            table = np.concatenate([jitter, [a, b, np.cos(angle), np.sin(angle), box, on], colour])
+            grids.append((c, ox, oy, torch.from_numpy(table.astype(np.float32)).to(device)))
+
+    def field(u: Tensor, px: float) -> Tensor:
+        out = torch.zeros(3, *u.shape[1:], device=u.device)
+        for c, ox, oy, table in grids:
+            fx, fy = (u[0] - ox) / c, (u[1] - oy) / c
+            ix, iy = fx.floor().clamp(0, table.shape[2] - 1), fy.floor().clamp(0, table.shape[1] - 1)
+            q = table[:, iy.long(), ix.long()]
+            dx, dy = (fx - ix - 0.5) * c - q[0], (fy - iy - 0.5) * c - q[1]
+            x, y = q[4] * dx + q[5] * dy, q[4] * dy - q[5] * dx
+            d = torch.where(q[6] > 0, _box_distance(x, y, q[2], q[3]), _ellipse_distance(x, y, q[2], q[3], -q[3]))
+            cover = _cover(d, px) * q[7]
+            out = out + cover * q[8:]
         return out
     return field
 
@@ -215,13 +281,15 @@ def _skyline(rng: np.random.Generator, scale: float, height: float) -> Callable:
     return line
 
 
-def _land(timing, region, base, height, line, colour, tint, texture, shade) -> _Element:
+def _land(timing, region, base, height, line, colour, texture, shade, bottom=None) -> _Element:
+    """Land below a skyline `line` around `base`, down to `bottom` (the region's bottom when None)."""
+    end = region[3] if bottom is None else bottom
+
     def draw(u: Tensor, px: float, d: int) -> tuple[Tensor, Tensor]:
         y, slope = line(u[0:1])
-        alpha = _cover((base + y - u[1:2]) * torch.rsqrt(1 + slope * slope), px)
-        c = _rgb(colour, u.device) + _rgb(tint, u.device) * texture(u) - shade(d)
-        return _opaque(alpha, c)
-    return _Element(timing, lambda d: (region[0], base - height - 2, region[2], region[3]), draw)
+        alpha = _cover(torch.maximum((base + y - u[1:2]) * torch.rsqrt(1 + slope * slope), u[1:2] - end), px)
+        return _opaque(alpha, (_rgb(colour, u.device) + texture(u, px)).clamp(0.02, 0.98) - shade(d))
+    return _Element(timing, lambda d: (region[0], base - height - 2, region[2], end + 2), draw)
 
 
 PAINT = {
@@ -243,8 +311,9 @@ def _colours(rng: np.random.Generator) -> dict:
 
 def _landscape(rng, region, size, n, device, colours, horizon, ground, heights=None, hills=True, lamps=True,
                dark=None) -> list[_Element]:
-    """A painting: flat sky turning into a gradient, textured hills, a textured ground band, flat buildings with
-    sharp windows and lamps with radial gradients. `dark` darkens every drawing of frame n by `dark[n]`."""
+    """A painting: flat sky turning into a gradient, soft far hills, a near tree line of hard edged leaves, a ground
+    band of stones, buildings with stained walls and sharp windows, lamps with radial gradients. `dark` darkens
+    every drawing of frame n by `dark[n]`."""
     h = size[0]
     s = h / 1080
     x0, y0, x1, y1 = region
@@ -260,20 +329,21 @@ def _landscape(rng, region, size, n, device, colours, horizon, ground, heights=N
 
     out = [_Element(timing, lambda d: None, sky)]
     if hills:
-        for k, name in enumerate(('far', 'near')):
-            base, height = horizon + (0.02 + 0.06 * k) * h, (0.16 - 0.06 * k) * h
-            texture = _noise(rng, region, [(w * s, 0.05 / (1 + i)) for i, w in enumerate((160, 60, 24))], device)
-            out.append(_land(timing, region, base, height, _skyline(rng, h, height), colours[name],
-                             (0.6, 0.8, 0.5), texture, shade))
-    fine = _noise(rng, region, [(3.5 * 2 ** i, 0.018 * 1.25 ** i) for i in range(6)], device)
-    out.append(_land(timing, region, ground, 0.012 * h, _skyline(rng, h, 0.012 * h), colours['ground'],
-                     (0.9, 0.8, 0.6), fine, shade))
+        far = _noise(rng, region, [(w * s, 0.05 / (1 + i)) for i, w in enumerate((160, 60, 24))], device)
+        tint = _rgb((0.6, 0.8, 0.5), device)
+        out.append(_land(timing, region, horizon + 0.02 * h, 0.16 * h, _skyline(rng, h, 0.16 * h), colours['far'],
+                         lambda u, px: tint * far(u), shade, horizon + 0.2 * h))
+        leaves = _patches(rng, region, _scales(120, s), 0.24, 0.0, device)
+        out.append(_land(timing, region, horizon + 0.08 * h, 0.1 * h, _skyline(rng, h, 0.1 * h), colours['near'],
+                         leaves, shade, ground + 0.03 * h))
+    stones = _patches(rng, region, _scales(90, s), 0.2, 0.5, device)
+    out.append(_land(timing, region, ground, 0.012 * h, _skyline(rng, h, 0.012 * h), colours['ground'], stones, shade))
     if heights:
         x = x0 + rng.uniform(0, 0.1) * h
         while x < x1:
             width = rng.uniform(0.12, 0.3) * h
             out.append(_building(rng, timing, x + width / 2, ground, width, rng.uniform(*heights) * h, h, colours,
-                                 shade))
+                                 shade, device))
             x += width + rng.uniform(0.02, 0.15) * h
     if lamps:
         for x in np.arange(x0 + rng.uniform(0, 0.4) * h, x1, 0.45 * h):
@@ -282,13 +352,15 @@ def _landscape(rng, region, size, n, device, colours, horizon, ground, heights=N
     return out
 
 
-def _building(rng, timing, cx, ground, width, height, h, colours, shade) -> _Element:
+def _building(rng, timing, cx, ground, width, height, h, colours, shade, device) -> _Element:
     wall = _jitter(rng, WALLS[rng.integers(len(WALLS))])
     roof, cell = 0.03 * h, (0.07 * h, 0.09 * h)
     nx, ny = max(1, int((width - 0.04 * h) // cell[0])), max(1, int((height - roof - 0.12 * h) // cell[1]))
     ox, oy = cx - (nx - 1) * cell[0] / 2, ground - height + roof + 0.05 * h + cell[1] / 2
     key = float(rng.integers(5))
     centre, half = (cx, ground - height / 2 + 0.01 * h), (width / 2, height / 2 + 0.01 * h)
+    box = (cx - width / 2 - 3, ground - height - 3, cx + width / 2 + 3, ground + 0.03 * h)
+    stains = _patches(rng, box, _scales(40, h / 1080), 0.08, 0.8, device)
 
     def draw(u: Tensor, px: float, d: int) -> tuple[Tensor, Tensor]:
         body = _box(u, centre, half, radius=0.6)
@@ -300,12 +372,11 @@ def _building(rng, timing, cx, ground, width, height, h, colours, shade) -> _Ele
         dev = u.device
         glass = _rgb(colours['glass'], dev) + (_rgb(colours['lit'], dev) - _rgb(colours['glass'], dev)) * lit
         top = torch.maximum(_box(u, (cx, ground - height + roof / 2), (width / 2 + 1, roof / 2)), body)
-        out = _opaque(_cover(body, px), _rgb(wall, dev))
+        out = _opaque(_cover(body, px), (_rgb(wall, dev) + stains(u, px)).clamp(0.02, 0.98))
         out = _over(_opaque(_cover(top, px), _rgb(colours['roof'], dev)), out)
         out = _over(_opaque(_cover(window, px), glass), out)
         return out[0] - shade(d) * (1 - out[1]), out[1]
-    return _Element(timing, lambda d: (cx - width / 2 - 3, ground - height - 3, cx + width / 2 + 3, ground + 0.03 * h),
-                    draw)
+    return _Element(timing, lambda d: box, draw)
 
 
 def _lamp(timing, c, r, colours, shade) -> _Element:
@@ -446,6 +517,23 @@ def _banner(timing, c, size, colour, swing) -> _Element:
     return _Element(timing, lambda d: (c[0] - 0.9 * size, c[1] - 0.6 * size, c[0] + 0.9 * size, c[1] + 0.6 * size), draw)
 
 
+def _bow(timing, a, b, bend, thick, wood) -> _Element:
+    """A bow: a wooden limb bowed `bend` away from the chord from `a` to `b`, and its string, an ink line 2 px wide
+    from `a` to `b`."""
+    length = math.dist(a, b)
+    nx, ny = (b[1] - a[1]) / length, (a[0] - b[0]) / length
+    radius = (length * length / 4 + bend * bend) / (2 * bend)
+    centre = ((a[0] + b[0]) / 2 - nx * (radius - bend), (a[1] + b[1]) / 2 - ny * (radius - bend))
+
+    def draw(u: Tensor, px: float, d: int) -> tuple[Tensor, Tensor]:
+        beyond = (u[0:1] - a[0]) * nx + (u[1:2] - a[1]) * ny
+        limb = torch.maximum(_circle(u, centre, radius).abs() - thick / 2, -beyond)
+        return _inked([(limb, wood)], [_segment(u, a, b, 1.0)], px)
+    reach = bend + thick + INK + 2
+    return _Element(timing, lambda d: (min(a[0], b[0]) - reach, min(a[1], b[1]) - reach, max(a[0], b[0]) + reach,
+                                       max(a[1], b[1]) + reach), draw)
+
+
 def _bump(r2: Tensor) -> Tensor:
     return (1 - r2).clamp(min=0) ** 3
 
@@ -513,26 +601,47 @@ def _tilt(rng, size, n, device) -> list[_Plane]:
 
 
 def _follow(rng, size, n, device) -> list[_Plane]:
+    """A street sliding 11.5 px a frame under cels that hold still on screen: a figure on twos and ones, a sign
+    with a hole over the textured band in a fill close to its mean colour, a banner close to the sky's colour, a
+    held bow whose string is a 2 px line across sky and texture, and a glow on ones. The street darkens 10 codes."""
     h, w = size
     s = h / 1080
     path = lambda t: _translate(-11.5 * s * t, 0)
     colours = _colours(rng)
     dark = 10 / 255 * np.arange(n) / max(n - 1, 1)
-    backdrop = _landscape(rng, _region(path, size, n), size, n, device, colours, 0.62 * h, 0.7 * h, None,
-                          hills=False, lamps=False, dark=dark)
+    backdrop = _landscape(rng, _region(path, size, n), size, n, device, colours, 0.36 * h, 0.8 * h, (0.3, 0.5),
+                          lamps=False, dark=dark)
     a = n // 6 * 2
     stretch = [2] * (a // 2) + [1] * max(4, n // 6) + [2] * n
-    close = tuple(c + e / 255 for c, e in zip(colours['sky'], (4, -3, 3)))
     sway = rng.uniform(0, 2 * math.pi, 3)
     cels = [
         _figure(_runs(stretch, n)[0], lambda d: (0.24 * w + 3 * s * (d % 3), 0.98 * h, 1.1 * d), 0.55 * h, FOLK[1], 0.35),
-        _sign(np.arange(n) // 3, (0.62 * w, 0.3 * h), 0.5 * h, 0.22 * h, _jitter(rng, (0.70, 0.52, 0.30)),
+        _sign(np.arange(n) // 3, (0.6 * w, 0.45 * h), 0.45 * h, 0.22 * h, _near(colours['ground'], (3, -2, -3)),
               lambda d: 0.08 * math.sin(1.4 * d + sway[0])),
-        _banner(np.arange(n) // 2, (0.42 * w, 0.13 * h), 0.18 * h, close, lambda d: 0.06 * math.sin(1.7 * d + sway[1])),
+        _banner(np.arange(n) // 2, (0.42 * w, 0.13 * h), 0.18 * h, _near(colours['sky'], (4, -3, 3)),
+                lambda d: 0.06 * math.sin(1.7 * d + sway[1])),
+        _bow(np.zeros(n, int), (0.86 * w, 0.2 * h), (0.9 * w, 0.86 * h), 0.07 * h, 0.014 * h, (0.55, 0.36, 0.2)),
         _glow(np.arange(n), (0.7 * w, 0.55 * h), 0.35 * h, (0.45, 0.32, 0.12), rng.uniform(0.55, 1.0, n)),
     ]
     return [_Plane('translation', path, np.arange(n, dtype=float), backdrop),
             _Plane('identity', lambda t: np.eye(3), np.arange(n, dtype=float), cels)]
+
+
+def _follow_world(rng, size, n, device) -> list[_Plane]:
+    """A street panning 16 px a frame on ones, a figure standing in the street (on the street's track) and a figure
+    held still on screen, both redrawn on threes."""
+    h, w = size
+    s = h / 1080
+    speed = 16 * s
+    path = lambda t: _translate(-speed * t, 0)
+    backdrop = _landscape(rng, _region(path, size, n), size, n, device, _colours(rng), 0.45 * h, 0.82 * h,
+                          (0.25, 0.45), lamps=False)
+    threes = np.arange(n) // 3
+    middle = 0.62 * w + speed * (n - 1) / 2
+    world = _figure(threes, lambda d: (middle, 0.97 * h, 1.3 * d), 0.5 * h, FOLK[2], 0.4)
+    screen = _figure(threes, lambda d: (0.2 * w, 1.0 * h, 1.1 * d + 2), 0.62 * h, FOLK[0], 0.3)
+    return [_Plane('translation', path, np.arange(n, dtype=float), backdrop + [world]),
+            _Plane('identity', lambda t: np.eye(3), np.arange(n, dtype=float), [screen])]
 
 
 def _multiplane(rng, size, n, device) -> list[_Plane]:
@@ -585,12 +694,17 @@ def _stepped_parallax(rng, size, n, device) -> list[_Plane]:
     return [_Plane('translation', p, centre, art) for p, art in zip(paths, [backdrop, carts, front])]
 
 
-BUILDERS = {'still': _still, 'pan': _pan, 'tilt': _tilt, 'follow': _follow, 'multiplane': _multiplane,
-            'stepped_zoom': _stepped_zoom, 'stepped_parallax': _stepped_parallax}
+BUILDERS = {'still': _still, 'pan': _pan, 'tilt': _tilt, 'follow': _follow, 'follow_world': _follow_world,
+            'multiplane': _multiplane, 'stepped_zoom': _stepped_zoom, 'stepped_parallax': _stepped_parallax}
 
 
 def _scene(name: str, size: tuple[int, int], n: int, seed: int, device) -> list[_Plane]:
     return BUILDERS[name](np.random.default_rng([seed, SCENES.index(name)]), size, n, device)
+
+
+def _drawings(plane: _Plane, n: int) -> tuple[int, ...]:
+    """Which drawing of each of the plane's elements frame n shows."""
+    return tuple(int(e.timing[n]) for e in plane.elements)
 
 
 def _window(box, m: np.ndarray, i0: int, rows: int, cols: int) -> tuple[slice, slice] | None:
@@ -611,41 +725,63 @@ def _pool(x: Tensor, rows: int, cols: int) -> Tensor:
     return sum(w * v[..., k:k + SUB * (cols - 1) + 1:SUB] for k, w in enumerate(TAPS)).float()
 
 
-def _draw(plane: _Plane, n: int, m: np.ndarray, size: tuple[int, int], device) -> tuple[Tensor, Tensor]:
-    """The layer (colour, transmission) of the drawings of frame n placed by matrix m, on the screen grid."""
-    h, w = size
+def _bands(h: int, w: int) -> list[tuple[int, int]]:
+    band = max(1, BAND // (SUB * SUB * w))
+    return [(i0, min(band, h - i0)) for i0 in range(0, h, band)]
+
+
+def _sampled(plane: _Plane, drawings: tuple[int, ...], m: np.ndarray, width: int, i0: int, out_rows: int,
+             device) -> tuple[Tensor, Tensor]:
+    """The drawings placed by matrix m as point samples, before the filter, for output rows i0 .. i0 + out_rows."""
     inv = np.linalg.inv(m)
     px = math.sqrt(abs(np.linalg.det(inv[:2, :2])))
-    cols = SUB * (w - 1) + len(TAPS)
+    rows, cols = SUB * (out_rows - 1) + len(TAPS), SUB * (width - 1) + len(TAPS)
     xs = (torch.arange(cols, dtype=torch.float64, device=device) - HALF) / SUB
-    band = max(1, BAND // (SUB * SUB * w))
+    ys = i0 + (torch.arange(rows, dtype=torch.float64, device=device) - HALF) / SUB
+    y, x = torch.meshgrid(ys, xs, indexing='ij')
+    u = torch.stack([inv[0, 0] * x + inv[0, 1] * y + inv[0, 2], inv[1, 0] * x + inv[1, 1] * y + inv[1, 2]]).float()
+    p = torch.zeros(3, rows, cols, device=device)
+    t = torch.ones(1, rows, cols, device=device)
+    for e, d in zip(plane.elements, drawings):
+        window = _window(e.box(d), m, i0, rows, cols)
+        if window is None:
+            continue
+        r, c = window
+        pe, te = e.draw(u[:, r, c], px, d)
+        if te.shape[0] > t.shape[0]:
+            t = t.repeat(3, 1, 1)
+        p[:, r, c] = pe + te * p[:, r, c]
+        t[:, r, c] = te * t[:, r, c]
+    return p, t
+
+
+def _draw(plane: _Plane, drawings: tuple[int, ...], m: np.ndarray, size: tuple[int, int], device) -> tuple[Tensor, Tensor]:
+    """The layer (colour, transmission) of the plane's `drawings` placed by matrix m, on the screen grid."""
+    h, w = size
     colour, transmission = [], []
-    for i0 in range(0, h, band):
-        out_rows = min(band, h - i0)
-        rows = SUB * (out_rows - 1) + len(TAPS)
-        ys = i0 + (torch.arange(rows, dtype=torch.float64, device=device) - HALF) / SUB
-        y, x = torch.meshgrid(ys, xs, indexing='ij')
-        u = torch.stack([inv[0, 0] * x + inv[0, 1] * y + inv[0, 2], inv[1, 0] * x + inv[1, 1] * y + inv[1, 2]]).float()
-        p = torch.zeros(3, rows, cols, device=device)
-        t = torch.ones(1, rows, cols, device=device)
-        for e in plane.elements:
-            d = int(e.timing[n])
-            window = _window(e.box(d), m, i0, rows, cols)
-            if window is None:
-                continue
-            r, c = window
-            pe, te = e.draw(u[:, r, c], px, d)
-            if te.shape[0] > t.shape[0]:
-                t = t.repeat(3, 1, 1)
-            p[:, r, c] = pe + te * p[:, r, c]
-            t[:, r, c] = te * t[:, r, c]
-        colour.append(_pool(p, out_rows, w))
-        transmission.append(_pool(t, out_rows, w))
+    for i0, rows in _bands(h, w):
+        p, t = _sampled(plane, drawings, m, w, i0, rows, device)
+        colour.append(_pool(p, rows, w))
+        transmission.append(_pool(t, rows, w))
     channels = max(x.shape[0] for x in transmission)
     t = torch.cat([x.expand(channels, -1, -1) for x in transmission], 1)
     if not t.any():
         t = torch.zeros(1, 1, 1, device=device)
     return torch.cat(colour, 1), t.expand(3, h, w)
+
+
+def _flattened(parts: list[tuple[_Plane, tuple[int, ...], np.ndarray]], size: tuple[int, int], device) -> Tensor:
+    """The planes (plane, drawings, matrix), back to front, composited point sample by point sample and only then
+    filtered to the pixel grid: a frame composited at a higher resolution, then scaled down and softened."""
+    h, w = size
+    out = []
+    for i0, rows in _bands(h, w):
+        image = None
+        for plane, drawings, m in parts:
+            p, t = _sampled(plane, drawings, m, w, i0, rows, device)
+            image = p if image is None else p + t * image
+        out.append(_pool(image, rows, w))
+    return torch.cat(out, 1)
 
 
 def _composite(layers: list[tuple[Tensor, Tensor]]) -> Tensor:
@@ -655,32 +791,38 @@ def _composite(layers: list[tuple[Tensor, Tensor]]) -> Tensor:
     return out
 
 
+def _layers(planes: list[_Plane], shown: list[list[np.ndarray]], size: tuple[int, int], device) -> Callable:
+    @lru_cache(maxsize=4 * len(planes))
+    def drawn(g: int, drawings: tuple[int, ...], m: bytes) -> tuple[Tensor, Tensor]:
+        return _draw(planes[g], drawings, np.frombuffer(m).reshape(3, 3), size, device)
+
+    def layers(n: int) -> list[Layer]:
+        return [Layer(g, *drawn(g, _drawings(p, n), shown[g][n].tobytes())) for g, p in enumerate(planes)]
+    return layers
+
+
 def make(scene: str, size: tuple[int, int] = (270, 480), frames: int = 24, seed: int = 0,
-         device: str = 'cuda') -> SynthShot:
+         device: str = 'cuda', post: bool = False) -> SynthShot:
     """Build synthetic shot `scene` (one of SCENES) of `frames` source frames at `size` (H, W), on `device`.
 
-    Deterministic for a given scene, size, frame count, seed and device.
+    With `post` the frames and the truth are composited point sample by point sample before they are filtered to
+    the pixel grid, the way a studio composites at a higher resolution and then scales down, so the layers (still
+    those of the ideal composite) explain them only approximately in a band of a pixel or two at their edges.
+    Deterministic for a given scene, size, frame count, seed, device and `post`.
     """
     h, w = size
     planes = _scene(scene, size, frames, seed, device)
     shown = [[p.path(float(p.shown[n])) for n in range(frames)] for p in planes]
-    drawn = {}
-
-    def layer(g: int, n: int, m: np.ndarray, keep: bool) -> tuple[Tensor, Tensor]:
-        key = (g, m.tobytes(), tuple(int(e.timing[n]) for e in planes[g].elements))
-        if key in drawn:
-            return drawn[key]
-        out = _draw(planes[g], n, m, size, device)
-        if keep:
-            drawn[key] = out
-        return out
-
-    layers = [[Layer(g, *layer(g, n, shown[g][n], True)) for g in range(len(planes))] for n in range(frames)]
+    layers = _layers(planes, shown, size, device)
     generator = torch.Generator(device=device).manual_seed(seed)
     clean = torch.empty((frames, 3, h, w), dtype=torch.uint16, device=device)
     grained, support = torch.empty_like(clean), np.zeros(len(planes))
-    for n, row in enumerate(layers):
-        c = _composite([(l.colour, l.transmission) for l in row])
+    for n in range(frames):
+        row = layers(n)
+        if post:
+            c = _flattened([(p, _drawings(p, n), shown[g][n]) for g, p in enumerate(planes)], size, device)
+        else:
+            c = _composite([(l.colour, l.transmission) for l in row])
         clean[n] = to_u16(c)
         grained[n] = to_u16(c + GRAIN * torch.randn(c.shape, generator=generator, device=device))
         front = torch.ones(3, h, w, device=device)
@@ -690,8 +832,10 @@ def make(scene: str, size: tuple[int, int] = (270, 480), frames: int = 24, seed:
     times = torch.arange(5 * (frames - 1) // 2 + 1, dtype=torch.float64) * 2 / 5
     truth = torch.empty((len(times), 3, h, w), dtype=torch.uint16, device=device)
     for k, t in enumerate(times.tolist()):
-        n = min(int(math.floor(t)), frames - 1)
-        truth[k] = to_u16(_composite([layer(g, n, p.path(t), False) for g, p in enumerate(planes)]))
+        n = min(frames - 1, math.floor(t + 0.5))
+        parts = [(p, _drawings(p, n), p.path(t)) for p in planes]
+        truth[k] = to_u16(_flattened(parts, size, device) if post else
+                          _composite([_draw(*part, size, device) for part in parts]))
     tracks = [Track(torch.from_numpy(np.stack(shown[g])).to(device), p.model, (h, w), float(support[g]))
               for g, p in enumerate(planes)]
     return SynthShot(scene, grained, clean, truth, times.to(device), tracks, layers)

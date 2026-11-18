@@ -49,6 +49,12 @@ def test_times_are_exact_and_five_per_two_frames():
     assert [math.floor(x) for x in render.times(1000)][::5] == list(range(0, 1000, 2))
 
 
+def test_the_nearest_frame_is_shown_from_half_a_frame_before_to_half_a_frame_after():
+    assert [render.nearest(t, 4) for t in (0.0, 0.4, 0.49, 0.5, 0.8, 1.2, 2.5, 2.9, 3.0, 3.4, 3.6, 7.0)] == \
+        [0, 0, 0, 1, 1, 1, 3, 3, 3, 3, 3, 3]
+    assert [render.nearest(t, 1000) for t in render.times(1000)][:6] == [0, 0, 1, 1, 2, 2]
+
+
 def test_single_is_the_source_at_whole_t_and_the_moved_picture_between(device):
     track = track_of([g.translation(-7.3 * n, 1.1 * n) for n in range(5)])
     frames = shot(track, device)
@@ -58,7 +64,15 @@ def test_single_is_the_source_at_whole_t_and_the_moved_picture_between(device):
         truth = picture(tracks.sample(track, t), device)
         out = render.single(frames, track, t)
         assert (out - truth)[:, 8:-8, 8:-8].abs().max() < 2e-3
-        assert (frames[math.floor(t)] - truth)[:, 4:-4, 4:-4].abs().max() > 0.02
+        assert (frames[render.nearest(t, 5)] - truth)[:, 4:-4, 4:-4].abs().max() > 0.02
+
+
+def test_single_reads_the_nearest_frame(device):
+    track = track_of([g.translation(-4.0 * n, 0) for n in range(4)])
+    frames = shot(track, device, tag=0.05)
+    for t, n in ((0.4, 0), (0.6, 1), (1.6, 2), (2.2, 2)):
+        truth = picture(tracks.sample(track, t), device) + 0.05 * n
+        assert (render.single(frames, track, t) - truth)[:, 8:-8, 8:-8].abs().max() < 2e-3, t
 
 
 def test_single_reads_uint16_frames(device):
@@ -68,15 +82,14 @@ def test_single_reads_uint16_frames(device):
 
 
 def test_border_pixels_come_from_the_nearest_frame_in_time(device):
-    track = track_of([g.translation(x, 0) for x in (60.0, 60.0, 0.0, 60.0, 60.0)])
+    track = track_of([g.translation(x, 0) for x in (0.0, 0.0, 60.0, 0.0, 0.0)])
     frames = shot(track, device, tag=0.05)
-    out = render.single(frames, track, 2.5)
-    offset = float(tracks.sample(track, 2.5)[0, 2])
-    band = slice(0, math.ceil(offset))
-    assert offset > 4
-    truth = picture(tracks.sample(track, 2.5), device)
-    assert (out - truth - 0.05 * 3)[:, :, band].abs().max() < 2e-3
-    assert (out - truth - 0.05 * 2)[:, :, band.stop + 4:-4].abs().max() < 2e-3
+    out = render.single(frames, track, 1.6)
+    width = math.ceil(60 - float(tracks.sample(track, 1.6)[0, 2]))
+    assert width > 4
+    truth = picture(tracks.sample(track, 1.6), device)
+    assert (out - truth - 0.05 * 1)[:, :, -width:].abs().max() < 2e-3
+    assert (out - truth - 0.05 * 2)[:, :, 4:-width - 4].abs().max() < 2e-3
 
 
 def test_border_pixels_look_backwards_on_a_stepped_track(device):
@@ -115,7 +128,7 @@ def test_at_is_what_convert_writes(device):
 
     for given in (None, layers):
         for t, out in zip(render.times(3), render.convert(frames, [track], given), strict=True):
-            assert (render.at(frames, [track], math.floor(t), t, given) - to_float(out)).abs().max() < 1 / 65535
+            assert (render.at(frames, [track], render.nearest(t, 3), t, given) - to_float(out)).abs().max() < 1 / 65535
 
 
 def test_a_point_no_frame_shows_repeats_the_edge(device):
@@ -189,7 +202,7 @@ def test_composite_moves_back_and_front_by_their_own_tracks(device):
 def test_each_layer_is_read_at_m_n_times_m_t_inverse(device):
     tracks_, layers, frames, truth = layered(device, zoomed(5))
     for t in (0.4, 2.8, 3.6):
-        image = render.at(frames, tracks_, math.floor(t), t, layers)
+        image = render.at(frames, tracks_, render.nearest(t, 5), t, layers)
         assert (image - truth(t))[:, 8:-8, 8:-2].abs().max() < 2 / 255
 
 
@@ -240,7 +253,7 @@ def test_convert_gives_five_frames_per_two_and_repeats_without_motion(device):
     assert not torch.equal(out[1], frames[0])
     still = track_of([torch.eye(3, dtype=torch.float64)] * 4, 'identity')
     repeated = list(render.convert(frames, [still]))
-    assert all(torch.equal(o, frames[math.floor(t)]) for o, t in zip(repeated, render.times(4)))
+    assert all(torch.equal(o, frames[render.nearest(t, 4)]) for o, t in zip(repeated, render.times(4), strict=True))
 
 
 def test_without_layers_the_frame_follows_the_dominant_track(device):
@@ -270,19 +283,19 @@ def test_a_stepped_track_renders_smoothly(device):
     steps = [b - a for a, b in zip(smooth, smooth[1:])]
     assert all(s >= -1e-6 for s in steps) and max(steps) < 3
     assert smooth[-1] - smooth[0] > 30
-    held = [centroid(frames[math.floor(t)]) for t in render.times(len(frames))]
+    held = [centroid(frames[render.nearest(t, len(frames))]) for t in render.times(len(frames))]
     assert max(b - a for a, b in zip(held, held[1:])) > 11
 
 
-FLOOR = {'still': 0, 'pan': 0.005, 'tilt': 0.003, 'follow': 0.001, 'multiplane': 0.001, 'stepped_zoom': 0.03,
-         'stepped_parallax': 0.09}
+FLOOR = {'still': 0, 'pan': 0.002, 'tilt': 0.002, 'follow': 0.0005, 'follow_world': 0.0005, 'multiplane': 0.0005,
+         'stepped_zoom': 0.045, 'stepped_parallax': 0.07}
 
 
 @pytest.mark.parametrize('scene', synth.SCENES)
 def test_true_tracks_and_layers_render_the_synthetic_truth(scene, device):
     shot = synth.make(scene, (108, 192), 12, 0, device)
-    rendered = evaluate.against_truth(shot, render.convert(shot.clean, shot.tracks, shot.layers.__getitem__))['total']
-    held = (shot.clean[math.floor(t)] for t in render.times(12))
+    rendered = evaluate.against_truth(shot, render.convert(shot.clean, shot.tracks, shot.layers))['total']
+    held = (shot.clean[render.nearest(t, 12)] for t in render.times(12))
     control = evaluate.against_truth(shot, held)['total']
     assert rendered['over4'] <= FLOOR[scene] * rendered['pixels']
     if scene != 'still':

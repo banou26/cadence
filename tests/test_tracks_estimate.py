@@ -132,7 +132,7 @@ def test_a_redrawn_cel_jumping_aside_is_not_followed(device):
     camera = offset(-150, -30, pan([-8.0] * 13))
     cel = [m @ g.translation(20.0 if n >= 7 else 0.0, 0) for n, m in enumerate(offset(90, 30, pan([-8.0] * 13)))]
     mask = torch.zeros(400, 900, device=device)
-    mask[60:280, 330:590] = 1
+    mask[30:400, 250:610] = 1
     tex_b, tex_f = texture(400, 900, device, 8), texture(400, 900, device, 9)
     result = tracks.estimate(frames_of([(tex_b, None, camera), (tex_f, mask, cel)], 14, device))
     assert len(moving(result)) == 1
@@ -144,6 +144,11 @@ def test_flat_paint_decides_nothing(device):
     result = tracks.estimate(frames_of([(flat, None, offset(-150, -30, pan([-6.0] * 7)))], 8, device))
     assert len(result) == 1 and result[0].model == 'identity'
     assert torch.equal(result[0].matrices, torch.eye(3, dtype=torch.float64, device=device).repeat(8, 1, 1))
+    half = texture(400, 900, device, 11)
+    half[:, 200:] = 0.4
+    result = tracks.estimate(frames_of([(half, None, offset(-150, -30, pan([-6.0] * 7)))], 8, device))
+    assert len(moving(result)) == 1
+    assert identity_of(result).support < 0.01 and moving(result)[0].support < 0.6
 
 
 def test_a_single_frame_is_the_identity(device):

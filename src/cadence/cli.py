@@ -17,11 +17,12 @@ from torch import Tensor
 
 from . import evaluate, io, render
 from . import layers as layers_
+from . import planes as planes_
 from . import tracks as tracks_
 from .model import Track
 
 DIVIDER = 2
-MODES = ('layers', 'moved', 'repeat')
+MODES = ('layers', 'planes', 'moved', 'repeat')
 EDGE = 0.2
 STRIP = 0.2
 WHOLE = 0.01
@@ -116,12 +117,12 @@ def _lead(tracks: list[Track]) -> Track | None:
 def renderer(mode: str, frames: Tensor, tracks: list[Track], split: Layers = None) -> Callable[..., Tensor]:
     """`at(t, n=None)`: the output of `mode` at time `t` (float, 3 x H x W) built from source frame `n`, by default
     `floor(t)` for 'repeat' (plain repetition) and `render.nearest(t)` otherwise. 'moved': the shot moved as one
-    image by its moving track with the most support (as `render.single`). 'layers': the layers of `split`
-    (`render.at`), or 'moved' when there are none."""
+    image by its moving track with the most support (as `render.single`). 'layers' and 'planes': the layers of
+    `split` (`render.at`), or 'moved' when there are none."""
     lead = _lead(tracks)
     if mode == 'repeat' or lead is None:
         return lambda t, n=None: _image(frames[math.floor(t) if n is None else n])
-    used, layers = (tracks, split) if mode == 'layers' and split is not None else ([lead], None)
+    used, layers = (tracks, split) if mode in ('layers', 'planes') and split is not None else ([lead], None)
     count = len(frames)
     return lambda t, n=None: render.at(frames, used, render.nearest(t, count) if n is None else n, t, layers)
 
@@ -156,19 +157,43 @@ def _split(frames: Tensor, tracks: list[Track], mode: str) -> Layers:
     return layers_.split(frames, tracks) if wanted and _lead(tracks) is not None else None
 
 
-def _order(tracks: list[Track], split: Layers, mode: str) -> tuple[list[str], str]:
+def _planes(frames: Tensor, tracks: list[Track], mode: str) -> Layers:
+    """The shot's layers as rigid paintings (`cadence.planes`) when they may be used: asked for, or 'auto' with at
+    least two moving tracks that each carry `evaluate.IDENTITY` of the frame. Tracks that never move are left out:
+    what holds still on such a shot (falling snow) stays in the picture as residual."""
+    moving = [i for i, t in enumerate(tracks) if render.moves(t)]
+    carrying = [i for i in moving if tracks[i].support >= evaluate.IDENTITY]
+    if not (mode == 'planes' and len(moving) >= 2) and not (mode == 'auto' and len(carrying) >= 2):
+        return None
+    used = moving if mode == 'planes' else carrying
+    planes = planes_.solve(frames, [tracks[i] for i in used])
+    own = planes_.layers(frames, [tracks[i] for i in used], planes)
+    return lambda n, without=frozenset(): [layer._replace(track=used[layer.track]) for layer in own(n)]
+
+
+def layered(frames: Tensor, tracks: list[Track], mode: str) -> tuple[Layers, str | None]:
+    """The shot's layers and the mode that makes them: 'layers' (a backdrop under a front), else 'planes' (several
+    rigid paintings), else none."""
+    split = None if mode == 'planes' else _split(frames, tracks, mode)
+    if split is not None:
+        return split, 'layers'
+    planes = _planes(frames, tracks, mode)
+    return planes, None if planes is None else 'planes'
+
+
+def _order(tracks: list[Track], split: Layers, mode: str, kind: str = 'layers') -> tuple[list[str], str]:
     share, does = _apart(tracks)
     if _lead(tracks) is None:
         return ['repeat'], 'no moving track was found'
-    if mode == 'layers' and split is None:
-        return ['moved'], 'layers were asked for but do not apply to this shot'
+    if mode in ('layers', 'planes') and split is None:
+        return ['moved'], f'{mode} were asked for but do not apply to this shot'
     if mode != 'auto':
         return [mode], f'{mode} was asked for'
     if share < evaluate.IDENTITY:
-        return list(MODES[1:]), f'{share:.2%} of the frame {does}, under {evaluate.IDENTITY:.1%}: one moving image'
+        return ['moved', 'repeat'], f'{share:.2%} of the frame {does}, under {evaluate.IDENTITY:.1%}: one moving image'
     if split is None:
         return ['repeat'], f'{share:.2%} of the frame {does} and the layers do not apply to this shot'
-    return ['layers', 'repeat'], f'{share:.2%} of the frame {does} over one moving track'
+    return [kind, 'repeat'], f'{share:.2%} of the frame {does} over one moving track'
 
 
 def problem(made: dict) -> str | None:
@@ -183,17 +208,18 @@ def problem(made: dict) -> str | None:
 
 
 def choose(frames: Tensor, tracks: list[Track], split: Layers, mode: str = 'auto', fps: Fraction = io.FPS_OUT,
-           sink: Callable | None = None) -> Plan:
+           sink: Callable | None = None, kind: str = 'layers') -> Plan:
     """The mode to convert with. 'auto' starts at 'layers' when at least `evaluate.IDENTITY` of the frame holds still
     or moves on a second track and `split` applies, at 'moved' when the whole frame is one moving image, else at
     'repeat', and falls back to 'repeat' while `problem` rules one out. A shot in which something follows another
     track is never moved as one image: that would drag it. An asked mode is kept whatever it makes up.
 
-    `sink(mode)`, when given, is a context manager whose value `feed(t, image)` sees every output of an attempt as
-    it is scored and returns the image, so a caller can write the attempt while it is judged.
+    `split` and `kind` come from `layered`. `sink(mode)`, when given, is a context manager whose value
+    `feed(t, image)` sees every output of an attempt as it is scored and returns the image, so a caller can write
+    the attempt while it is judged.
     """
-    order, reason = _order(tracks, split, mode)
-    classes = None if split is None else evaluate.layer_classes(len(frames), tracks, split)
+    order, reason = _order(tracks, split, mode, kind)
+    classes = evaluate.layer_classes(len(frames), tracks, split) if split is not None and kind == 'layers' else None
     why, tried = [reason], {}
     for m in order:
         draw = renderer(m, frames, tracks, split)
@@ -236,7 +262,7 @@ def convert(shot: str | Path, fps: Fraction = io.FPS_OUT, what: str = 'convert',
     frames = io.load_shot(shot, _device(), first, count)
     name = Path(shot).name
     tracks = tracks_.estimate(frames)
-    split = _split(frames, tracks, mode)
+    split, kind = layered(frames, tracks, mode)
     folder = io.run_folder(name, what, {'fps': str(fps), 'mode': mode, 'first': first, 'count': len(frames)})
     stem, size = f'{name}-{rate(fps)}', tuple(frames.shape[-2:])
     left = caption(f'{name} | plain repetition | {rate(fps)} fps', size).to(frames.device)
@@ -255,7 +281,7 @@ def convert(shot: str | Path, fps: Fraction = io.FPS_OUT, what: str = 'convert',
                 return image
             yield feed
 
-    plan = choose(frames, tracks, split, mode, fps, sink)
+    plan = choose(frames, tracks, split, mode, fps, sink, kind or 'layers')
     scores = {'made up': plan.made}
     if plan.mode == 'layers':
         scores['flips'] = evaluate.flips(frames, tracks, split)
@@ -273,8 +299,8 @@ def scores(frames: Tensor, tracks: list[Track], mode: str = 'auto', fps: Fractio
     (causal; for layers also the upper bound; plain repetition), the identity check and the dropped frame holdout
     with plain repetition. `estimate` (`tracks.estimate` by default) is called once more, on the even frames. A
     dropped frame is rendered from the even frame before it, the one its judged pixels are read from."""
-    split = _split(frames, tracks, mode)
-    plan = choose(frames, tracks, split, mode, fps)
+    split, kind = layered(frames, tracks, mode)
+    plan = choose(frames, tracks, split, mode, fps, kind=kind or 'layers')
     out = {'mode': plan.mode, 'why': plan.why, 'tried': plan.tried, 'made up': plan.made}
     known = {len(frames): tracks}
     made = {}
@@ -286,7 +312,7 @@ def scores(frames: Tensor, tracks: list[Track], mode: str = 'auto', fps: Fractio
 
     def even_at(f: Tensor, tr: list[Track], t: float) -> Tensor:
         if len(f) not in made:
-            made[len(f)] = renderer(plan.mode, f, tr, _split(f, tr, plan.mode))
+            made[len(f)] = renderer(plan.mode, f, tr, layered(f, tr, plan.mode)[0])
         return made[len(f)](t, math.floor(t))
 
     if plan.mode == 'layers':

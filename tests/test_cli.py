@@ -140,10 +140,25 @@ def test_a_shot_with_a_second_moving_track_is_never_moved_as_one_image(tmp_path,
     frames = to_u16(shot(pan(-4.0, 9), device))
     monkeypatch.setattr(tracks_, 'estimate', lambda f: [pan(-4.0, len(f), 0.4), pan(-1.0, len(f), 0.1), still(len(f))])
     monkeypatch.setattr(layers_, 'split', lambda f, tr: None)
+    asked = []
+    monkeypatch.setattr(cli, '_planes', lambda f, tr, mode: asked.append(mode))
     lines, out = run('convert', str(folder_of(frames, tmp_path / 'planes')))
     summary = json.loads((out / 'summary.json').read_text())
-    assert summary['mode'] == 'repeat' and 'moves on a track of its own' in summary['why'][0]
+    assert asked == ['auto'] and summary['mode'] == 'repeat' and 'moves on a track of its own' in summary['why'][0]
     assert lines[0].startswith('planes: NOT CONVERTED')
+
+
+def test_a_shot_of_several_moving_tracks_is_converted_as_planes(tmp_path, monkeypatch, run, device):
+    case = layered(9, device)
+    monkeypatch.setattr(tracks_, 'estimate', lambda f: [pan(-4.0, len(f), 0.4), pan(-1.0, len(f), 0.1), still(len(f))])
+    monkeypatch.setattr(layers_, 'split', lambda f, tr: None)
+    solved = []
+    monkeypatch.setattr(cli.planes_, 'solve', lambda f, tr: solved.append(len(tr)))
+    monkeypatch.setattr(cli.planes_, 'layers', lambda f, tr, planes: case.layers)
+    lines, out = run('convert', str(folder_of(case.frames, tmp_path / 'forest')))
+    summary = json.loads((out / 'summary.json').read_text())
+    assert solved == [2] and summary['mode'] == 'planes' and 'classes' not in summary['scores']['made up']
+    assert lines[0].startswith('forest: planes, moved ')
 
 
 def test_an_asked_mode_is_kept(tmp_path, monkeypatch, run, device):

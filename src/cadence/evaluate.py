@@ -1,7 +1,6 @@
 """Scores of converter outputs against exact truth or against what the source proves. See DESIGN.md, section 4.5."""
 
 import math
-from fractions import Fraction
 from itertools import islice
 from typing import Callable, Iterable
 
@@ -12,7 +11,7 @@ from torch import Tensor
 from . import geometry, render
 from . import layers as layers_
 from . import tracks as tracks_
-from .io import FPS_IN, FPS_OUT, to_float, to_u16
+from .io import to_float, to_u16
 from .model import Layer, Track
 
 CODES = (4, 12, 24)
@@ -138,13 +137,16 @@ def _holding(frames: Tensor, tracks: list[Track], n: int, m: int, tau: float) ->
     return told, told & (r <= tau)
 
 
+def _brackets(t: float, count: int) -> tuple[int, int]:
+    """The frames of the shot on either side of `t`; past either end of the shot, the end frame twice."""
+    return min(max(math.floor(t), 0), count - 1), min(max(math.floor(t) + 1, 0), count - 1)
+
+
 def _readings(frames: Tensor, tracks: list[Track], t: float, tau: float) -> list[tuple[Tensor, Tensor, Tensor]]:
     """Per bracketing frame and track moved to `t`: the low and high bound an output pixel may take, and where the
     reading lies inside the frame."""
-    count = len(frames)
-    n = min(math.floor(t), count - 1)
     out = []
-    for m in dict.fromkeys((n, min(n + 1, count - 1))):
+    for m in dict.fromkeys(_brackets(t, len(frames))):
         b = _image(frames[m])
         pooled = torch.cat([-F.max_pool2d(-b[None], 3, 1, 1)[0], F.max_pool2d(b[None], 3, 1, 1)[0]])
         for track in tracks:
@@ -172,10 +174,12 @@ def _pooled(rows: list[dict], key: str) -> float:
 
 
 def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
-            classes: Callable[[float], Tensor] | None = None, fps: Fraction = FPS_OUT) -> dict:
+            classes: Callable[[float], Tensor] | None = None, instants: list[float] | None = None) -> dict:
     """Output pixels that no source frame shows: the check that needs no ground truth.
 
-    `at(t)` is the converter's output at time `t`; it is called once for every output instant at `fps`, in order.
+    `at(t)` is the converter's output at time `t`; it is called once for every one of `instants`, in order. They are
+    in source frames of the shot and may reach half a frame past either end (the instants whose nearest frame is in
+    the shot); by default every output instant of a 24000/1001 shot at 60000/1001 (`render.times`).
     At an instant strictly between source frames, an output pixel is made up when neither frame that brackets `t`,
     read under any of the tracks moved to `t`, holds its value: within the range of the 3 x 3 around the read
     position or at the resampled value, widened by the shot's `noise`. `classes(t)` is an int map (H, W) indexing
@@ -190,15 +194,15 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
     tau = noise(frames, tracks)
     count = len(frames)
     rows, whole = [], []
-    for t in render.times(count, FPS_IN, fps):
+    for t in render.times(count) if instants is None else instants:
         image = _image(at(t))
         readings = _readings(frames, tracks, t, tau)
         bad = _unexplained(image, readings)
         if t == math.floor(t):
             whole.append(_share(bad))
             continue
-        n = math.floor(t)
-        a, b = _image(frames[n]), _image(frames[min(n + 1, count - 1)])
+        n, m = _brackets(t, count)
+        a, b = _image(frames[n]), _image(frames[m])
         apart = ((image - a).abs().amax(0) > tau) & ((image - b).abs().amax(0) > tau)
         row = {'t': t, 'made up': _share(bad), 'moved': _share(apart), 'repetition': _share(_unexplained(a, readings))}
         if classes is not None:

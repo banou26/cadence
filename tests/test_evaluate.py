@@ -194,6 +194,18 @@ def test_made_up_of_a_moved_frame_is_zero_without_classes(device):
     assert repeated['made up'] == 0 and repeated['moved'] == 0
 
 
+def test_made_up_scores_the_given_instants_and_reads_only_the_shot(device):
+    tracks = [still(6), pan(-5.3, 6)]
+    frames = to_u16(shot(tracks[1], device))
+    seen = []
+    instants = [-0.4, -0.2, 0.0, 0.4, 2.0, 5.4]
+    last = evaluate.made_up(frames, tracks, lambda t: seen.append(t) or frames[-1 if t < 0 else render.nearest(t, 6)],
+                            instants=instants)
+    assert seen == instants and [r['t'] for r in last['frames']] == [-0.4, -0.2, 0.4, 5.4]
+    # before the shot only its first frame counts: its last frame there is made up
+    assert [r['made up'] > 0.3 for r in last['frames']] == [True, True, False, False]
+
+
 def test_layer_classes_put_the_strip_where_the_backdrop_comes_out_from_the_front(device):
     case = layered(6, device)
     classes = evaluate.layer_classes(6, case.tracks, case.layers)

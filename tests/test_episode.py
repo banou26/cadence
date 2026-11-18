@@ -1,16 +1,19 @@
 import json
 import math
 import subprocess
+from contextlib import contextmanager
 from fractions import Fraction
 
 import numpy as np
 import pytest
 import torch
 
-from cadence import cli, episode, io, render, synth
+from cadence import cli, episode, evaluate, io, render, synth
 from cadence import layers as layers_
 from cadence import planes as planes_
 from cadence import tracks as tracks_
+from cadence.model import Track
+from test_cli import recorder
 from test_evaluate import layered, pan, still
 
 SIZE = (270, 480)
@@ -38,12 +41,12 @@ def shots(device):
     return torch.cat([a, b, c, d])
 
 
-def write_video(frames, path):
+def write_video(frames, path, fps=FPS):
     h, w = SIZE
     chapters = path.with_suffix('.txt')
     chapters.write_text(';FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=2000\ntitle=one\n')
     video = subprocess.Popen(
-        ['ffmpeg', '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb48le', '-s', f'{w}x{h}', '-r', str(FPS),
+        ['ffmpeg', '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb48le', '-s', f'{w}x{h}', '-r', str(fps),
          '-i', '-', '-f', 'lavfi', '-i', 'aevalsrc=sin(2*PI*(100*t+500*t*t)):s=48000:d=6', '-i', str(chapters),
          '-map', '0:v', '-map', '1:a', '-map_chapters', '2',
          '-vf', 'scale=out_color_matrix=bt709:out_range=tv,format=yuv420p10le', '-c:v', 'libx265', '-preset', 'ultrafast',
@@ -126,7 +129,7 @@ def test_a_file_whose_clock_starts_late_is_read_from_its_own_start(video, source
     assert all(torch.equal(a, b) for a, b in zip(episode.decode(shifted, None, device), decoded, strict=True))
     picture = tmp_path / 'picture.mp4'
     io.encode(decoded[:24], picture)
-    episode._mux(picture, shifted._replace(count=24), tmp_path / 'both.mp4')
+    episode._mux([picture], shifted._replace(count=24), tmp_path / 'both.mp4')
     assert abs(ahead(tmp_path / 'both.mp4', video, LEAD / FPS)) < 1
 
 
@@ -137,17 +140,6 @@ def test_the_cuts_are_found_and_nothing_else(scanned):
     assert bridged.back == 2 and bridged.cut
     for n in FLASH:
         assert not scanned.pairs[n - LEAD - 1].cut and not scanned.pairs[n - LEAD].cut
-
-
-def test_pieces_cover_every_frame_once_and_stay_short():
-    plan = episode.pieces([0, 10, 100], 300, longest=40, overlap=4)
-    cores = [p.core for p in plan]
-    assert cores[0] == (0, 9) and plan[0][1:3] == (0, 9)
-    assert [c[0] for c in cores[1:]] == [c[1] + 1 for c in cores[:-1]] and cores[-1][1] == 299
-    for p in plan:
-        assert p.last - p.first + 1 <= 40 and p.first <= p.core[0] and p.core[1] <= p.last
-        assert p.first == max(p.core[0] - 4, [0, 10, 100][p.shot]) or p.core[0] in (0, 10, 100)
-    assert len([p for p in plan if p.shot == 1]) == 3 and len([p for p in plan if p.shot == 2]) == 7
 
 
 def test_the_video_has_every_output_frame_its_rate_and_the_sound(done, video):
@@ -177,65 +169,68 @@ def test_the_video_has_every_output_frame_its_rate_and_the_sound(done, video):
 def test_a_still_shot_costs_no_track_estimate(done):
     summary, _, seen = done
     held = summary['shots'][1]
-    assert held['mode'] == 'repeat' and 'nothing moves' in held['pieces'][0]['why'][0]
+    assert held['mode'] == 'repeat' and 'nothing moves' in held['why'][0]
     assert JOINS[1] - JOINS[0] not in seen and len(seen) == 3
 
 
-def run(source, scanned, device, longest=episode.LONGEST):
-    reports = []
-    out = list(episode.outputs(source, scanned, io.FPS_OUT, device, longest, reports.append))
-    return out, reports
+@pytest.fixture
+def written(monkeypatch):
+    """What the episode writes, per video name, through `cli.encoders`, with no encoder run: a video opened again
+    is written again, as a file would be."""
+    out = {}
+
+    @contextmanager
+    def capture(jobs, fps):
+        got = [[] for _ in jobs]
+        yield lambda frames: [g.append(f) for g, f in zip(got, frames)]
+        out.update({path.name: g for (path, *_), g in zip(jobs, got)})
+
+    monkeypatch.setattr(cli, 'encoders', capture)
+    return out
 
 
-def test_every_instant_is_drawn_from_its_nearest_frame_by_the_piece_that_holds_it(source, scanned, decoded, device,
-                                                                                    monkeypatch):
-    fail, calls, reports = 100, [], []
+def label(shot, mode, device):
+    return cli.caption(f'shot {shot} | {mode} | 59.94 fps', SIZE).to(device)
 
-    def convert_piece(frames, fps):
-        def draw(t, n):
-            calls.append((len(reports), t, n, frames[n]))
-            if len(calls) == fail:
-                raise RuntimeError('late')
-            return io.to_float(frames[n]) * 0.5
-        return episode.Converted(draw, {'mode': 'spy', 'why': ['spy'], 'seconds': {}})
 
-    monkeypatch.setattr(episode, 'convert_piece', convert_piece)
-    out = list(episode.outputs(source, scanned, io.FPS_OUT, device, 16, reports.append))
+def halves(side):
+    return side[..., :SIZE[1]], side[..., SIZE[1] + cli.DIVIDER:]
+
+
+def test_every_instant_is_written_once_by_the_shot_of_its_nearest_frame(source, scanned, decoded, device, written,
+                                                                           monkeypatch, tmp_path):
+    def spy(frames, instants, sink, clock):
+        with sink('spy') as feed:
+            for t in instants:
+                feed(t, io.to_float(frames[render.nearest(t, len(frames))]) * 0.5)
+        return {'mode': 'spy', 'why': ['spy']}
+
+    monkeypatch.setattr(episode, 'convert_shot', spy)
+    reports = list(episode.shots(source, scanned, tmp_path, io.FPS_OUT, device))
     count = len(decoded)
-    assert [t for t, *_ in out] == render.times(count, FPS, io.FPS_OUT)
-    pieces = [r['piece'] for r in reports]
-    assert len(pieces) > 4 and all(p['last'] - p['first'] < 16 for p in pieces)
-    assert pieces[0]['core'][0] == 0 and pieces[-1]['core'][1] == count - 1
-    assert all(b['core'][0] == a['core'][1] + 1 for a, b in zip(pieces, pieces[1:]))
-    drawn = {}
-    for i, local, n, frame in calls:
-        p = pieces[i]
-        t = local + p['first']
-        assert p['core'][0] <= n + p['first'] <= p['core'][1] and p['first'] + n <= p['last']
-        assert torch.equal(frame, decoded[n + p['first']])
-        drawn[round(t, 6)] = n + p['first']
-    stopped = round(calls[fail - 1][1] + pieces[calls[fail - 1][0]]['first'], 6)
-    end = pieces[calls[fail - 1][0]]['core'][1]
-    for t, image, plain, label, left in out:
+    spans = list(zip(scanned.cuts, [*scanned.cuts[1:], count]))
+    assert [r['frames'] for r in reports] == [[a, b - 1] for a, b in spans] and reports[0]['mode'] == 'spy'
+    out = [(s, image) for s in range(len(spans)) for image in written[f'{s:03d}.mp4']]
+    side = [side for s in range(len(spans)) for side in written[f'{s:03d}-side.mp4']]
+    times = render.times(count, FPS, io.FPS_OUT)
+    assert len(out) == len(side) == len(times)
+    for (s, image), both, t in zip(out, side, times):
         n = render.nearest(t, count)
-        shot = max(s for s, c in enumerate(scanned.cuts) if c <= n)
-        assert label.startswith(f'shot {shot}') and left.startswith(f'shot {shot}')
-        assert torch.equal(plain, decoded[math.floor(t)])
-        if stopped <= round(t, 6) and n <= end:
-            assert torch.equal(image, decoded[n])
-        else:
-            assert drawn[round(t, 6)] == n and torch.equal(image, io.to_u16(io.to_float(decoded[n]) * 0.5))
-    assert any('render failed' in why for why in reports[calls[fail - 1][0]]['why'])
+        assert s == max(k for k, c in enumerate(scanned.cuts) if c <= n)
+        assert torch.equal(image, io.to_u16(io.to_float(decoded[n]) * 0.5))
+        left, right = halves(both)
+        assert torch.equal(left, io.to_u16(cli.burn(io.to_float(decoded[math.floor(t)]), label(s, 'plain repetition', device))))
+        assert torch.equal(right, io.to_u16(cli.burn(io.to_float(image), label(s, 'spy', device))))
 
 
-def test_a_shot_that_raises_inside_the_converter_comes_out_as_repetition(source, scanned, decoded, device,
-                                                                          monkeypatch):
+def test_a_shot_that_raises_inside_the_converter_comes_out_as_repetition(source, scanned, decoded, device, written,
+                                                                          monkeypatch, tmp_path):
     monkeypatch.setattr(tracks_, 'estimate', lambda frames: 1 / 0)
-    out, reports = run(source, scanned, device)
+    reports = list(episode.shots(source, scanned, tmp_path, io.FPS_OUT, device))
     count = len(decoded)
-    assert len(out) == math.ceil(count * 2.5)
-    for t, image, *_ in out:
-        assert torch.equal(image, decoded[render.nearest(t, count)])
+    out = [image for s in range(4) for image in written[f'{s:03d}.mp4']]
+    times = render.times(count, FPS, io.FPS_OUT)
+    assert len(out) == len(times) and all(torch.equal(f, decoded[render.nearest(t, count)]) for f, t in zip(out, times))
     whys = [r['why'][0] for r in reports]
     assert [r['mode'] for r in reports] == ['repeat'] * 4
     assert sum('ZeroDivisionError' in why for why in whys) == 3 and 'nothing moves' in whys[1]
@@ -248,16 +243,93 @@ def test_a_piece_of_several_moving_tracks_is_converted_as_planes(monkeypatch, de
     solved = []
     monkeypatch.setattr(planes_, 'solve', lambda f, tr: solved.append(len(tr)))
     monkeypatch.setattr(planes_, 'layers', lambda f, tr, planes: case.layers)
-    converted = episode.convert_piece(case.frames)
-    assert solved == [2] and converted.info['mode'] == 'planes' and converted.draw is not None
+    sink, attempts = recorder()
+    info = episode.convert_shot(case.frames, render.times(9), sink, {})
+    assert solved == [2] and info['mode'] == 'planes' and [m for m, _ in attempts] == ['planes']
 
 
-def test_a_still_shot_is_passed_through_bit_for_bit(source, scanned, decoded, device, monkeypatch):
+def test_a_still_shot_is_passed_through_bit_for_bit(source, scanned, decoded, device, written, monkeypatch, tmp_path):
     monkeypatch.setattr(tracks_, 'estimate', lambda frames: pytest.fail('a still shot reached the track estimator'))
     a, b = scanned.cuts[1], scanned.cuts[2]
-    out, reports = run(source._replace(first=source.first + a, count=b - a), episode.Scan([0], [], [], b - a), device)
-    whole = [(t, image) for t, image, *_ in out if t == math.floor(t)]
-    assert len(out) == math.ceil((b - a) * 2.5) and len(whole) == (b - a + 1) // 2
-    assert all(torch.equal(image, decoded[a + int(t)]) for t, image in whole)
-    assert all(torch.equal(image, decoded[a + render.nearest(t, b - a)]) for t, image, *_ in out)
+    reports = list(episode.shots(source._replace(first=source.first + a, count=b - a), episode.Scan([0], [], [], b - a),
+                                 tmp_path, io.FPS_OUT, device))
+    out, times = written['000.mp4'], render.times(b - a, FPS, io.FPS_OUT)
+    assert len(out) == math.ceil((b - a) * 2.5) == len(times)
+    assert all(torch.equal(image, decoded[a + render.nearest(t, b - a)]) for t, image in zip(times, out))
     assert reports[0]['mode'] == 'repeat' and reports[0]['seconds']['total'] < 5
+
+
+@pytest.fixture(scope='module')
+def pal(tmp_path_factory, device):
+    """A 25 fps clip, the synthetic pan cut to a held frame, its frames as decoded, and the pan's true tracks with
+    the identity: `estimate` for the pan, the identity alone for anything else."""
+    moving = synth.make('pan', SIZE, 24, 0, device)
+    held = synth.make('pan', SIZE, 1, 1, device).frames.expand(8, -1, -1, -1)
+    path = write_video(torch.cat([moving.frames, held]).float() / 65535, tmp_path_factory.mktemp('pal') / 'pal.mkv', 25)
+    source = episode.probe(path, 0, 10)
+    eye = lambda n: Track(torch.eye(3, dtype=torch.float64, device=device).repeat(n, 1, 1), 'identity', SIZE, 0.0)
+    truth = [eye(24), *[t._replace(matrices=t.matrices.to(device)) for t in moving.tracks]]
+    return source, torch.stack(list(episode.decode(source, None, device))), lambda f: truth if len(f) == 24 else [eye(len(f))]
+
+
+def test_a_25_fps_source_is_scored_at_its_own_instants_and_every_output_drawn_once(pal, device, written, monkeypatch,
+                                                                                   tmp_path):
+    source, frames, estimate = pal
+    found = episode.scan(episode.decode(source, episode.SMALL, device))
+    assert source.fps == 25 and found.cuts == [0, 24] and found.count == len(frames) == 32
+    monkeypatch.setattr(tracks_, 'estimate', estimate)
+    scored, drawn = [], []
+    made_up, at = evaluate.made_up, render.at
+
+    def scoring(f, tr, draw, classes, instants):
+        scored.append((list(instants), []))
+        return made_up(f, tr, lambda t: scored[-1][1].append(draw(t)) or scored[-1][1][-1], classes, instants)
+
+    monkeypatch.setattr(evaluate, 'made_up', scoring)
+    monkeypatch.setattr(render, 'at', lambda *args: drawn.append(args[3]) or at(*args))
+    reports = list(episode.shots(source, found, tmp_path, io.FPS_OUT, device))
+    times = render.times(32, 25, io.FPS_OUT)
+    own = [t for t in times if render.nearest(t, 32) < 24]
+    assert own != [t for t in render.times(32) if render.nearest(t, 32) < 24]
+    assert reports[0]['mode'] == 'moved' and [instants for instants, _ in scored] == [own] and drawn == own
+    assert len(written['000.mp4']) == len(own) and len(written['001.mp4']) == len(times) - len(own)
+    assert all(torch.equal(image, io.to_u16(s)) for image, s in zip(written['000.mp4'], scored[0][1], strict=True))
+
+
+def test_a_render_that_fails_repeats_the_whole_shot_and_says_so(pal, device, written, monkeypatch, tmp_path):
+    source, frames, estimate = pal
+    found = episode.Scan([0, 24], [], [], 32)
+    monkeypatch.setattr(tracks_, 'estimate', estimate)
+    at, drawn = render.at, []
+
+    def failing(*args):
+        drawn.append(args[3])
+        if len(drawn) == 10:
+            raise RuntimeError('late')
+        return at(*args)
+
+    monkeypatch.setattr(render, 'at', failing)
+    reports = list(episode.shots(source, found, tmp_path, io.FPS_OUT, device))
+    assert reports[0]['mode'] == 'repeat' and reports[0]['why'] == ['error, repeated: RuntimeError: late']
+    own = [t for t in render.times(32, 25, io.FPS_OUT) if render.nearest(t, 32) < 24]
+    assert len(drawn) == 10 and len(written['000.mp4']) == len(written['000-side.mp4']) == len(own)
+    for t, image, both in zip(own, written['000.mp4'], written['000-side.mp4']):
+        assert torch.equal(image, frames[render.nearest(t, 32)])
+        assert torch.equal(halves(both)[1], io.to_u16(cli.burn(io.to_float(image), label(0, 'repeat', device))))
+
+
+def test_a_shot_too_long_to_hold_is_passed_through(pal, device, written, monkeypatch, tmp_path):
+    source, frames, estimate = pal
+    monkeypatch.setattr(episode, 'SHOT', 10)
+    monkeypatch.setattr(tracks_, 'estimate', lambda f: estimate(f) if len(f) <= 10 else pytest.fail('a long shot was held'))
+    reports = list(episode.shots(source, episode.Scan([0, 24], [], [], 32), tmp_path, io.FPS_OUT, device))
+    assert reports[0]['mode'] == 'repeat' and reports[0]['why'] == ['24 frames, over 10: passed through']
+    times = render.times(32, 25, io.FPS_OUT)
+    out = written['000.mp4'] + written['001.mp4']
+    side = written['000-side.mp4'] + written['001-side.mp4']
+    assert len(out) == len(side) == len(times)
+    for t, image, both in zip(times, out, side):
+        assert torch.equal(image, frames[render.nearest(t, 32)])
+        shot = int(render.nearest(t, 32) >= 24)
+        plain = label(shot, 'plain repetition', device)
+        assert torch.equal(halves(both)[0], io.to_u16(cli.burn(io.to_float(frames[math.floor(t)]), plain)))

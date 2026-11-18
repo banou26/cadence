@@ -4,8 +4,9 @@ import argparse
 import json
 import math
 import queue
+import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager
 from fractions import Fraction
 from pathlib import Path
 from typing import Callable, Iterator, NamedTuple
@@ -26,16 +27,31 @@ MODES = ('layers', 'planes', 'moved', 'repeat')
 EDGE = 0.2
 STRIP = 0.2
 WHOLE = 0.01
+OVERLAP = 4
 Layers = Callable[..., list] | None
 
 
 class Plan(NamedTuple):
     """The mode a shot is converted with, why (the first reason, then every mode that was ruled out), the made up
-    scores of its output (`evaluate.made_up`), and those of every mode tried, without the per instant rows."""
+    scores of its output (`evaluate.made_up`; of its worst piece when made in pieces; None for 'repeat', which makes
+    nothing up), those of every mode tried without the per instant rows, the layers of its last piece (the whole
+    shot's when it is one piece), and the seconds spent making 'layers', and to 'render', 'score' and 'write' the
+    outputs."""
     mode: str
     why: list[str]
-    made: dict
+    made: dict | None
     tried: dict
+    split: Layers
+    seconds: dict
+
+
+class Piece(NamedTuple):
+    """Frames `first` to `last` (inclusive) of a shot, made into layers together. Only the output instants whose
+    nearest frame lies in `core` (inclusive) come from it; the frames on either side let its tracks run on through
+    the junction with the next piece."""
+    first: int
+    last: int
+    core: tuple[int, int]
 
 
 def _device() -> str:
@@ -72,8 +88,22 @@ def caption(text: str, size: tuple[int, int]) -> Tensor:
     return torch.from_numpy(out)
 
 
-def _burn(image: Tensor, mark: Tensor) -> Tensor:
+def burn(image: Tensor, mark: Tensor) -> Tensor:
+    """`image` (float, 3 x H x W) with a `caption` burnt in: white letters, a black outline."""
     return torch.where(mark == 2, 1.0, torch.where(mark == 1, 0.0, image))
+
+
+def timed(clock: dict, stage: str, fn: Callable) -> Callable:
+    """`fn`, adding the seconds every call takes, the graphics card's work included, to `clock[stage]`."""
+    def call(*args):
+        start = time.time()
+        try:
+            return fn(*args)
+        finally:
+            if torch.cuda.is_available():
+                torch.cuda.synchronize()
+            clock[stage] = clock.get(stage, 0.0) + time.time() - start
+    return call
 
 
 def _drain(q: queue.Queue) -> Iterator[Tensor]:
@@ -82,9 +112,10 @@ def _drain(q: queue.Queue) -> Iterator[Tensor]:
 
 
 @contextmanager
-def _encoders(jobs: list[tuple], fps: Fraction) -> Iterator[Callable[[list[Tensor]], None]]:
+def encoders(jobs: list[tuple], fps: Fraction) -> Iterator[Callable[[list[Tensor]], None]]:
     """One `io.encode` per (path, lossless) or (path, lossless, fast), each in its own thread; the yielded
-    function sends one frame to each."""
+    function sends one frame (3, H, W) to each, in the order of `jobs`, and raises when an encoder stopped. Every
+    video is complete when the block is left, with an error or not."""
     queues = [queue.Queue(2) for _ in jobs]
     with ThreadPoolExecutor(len(jobs)) as pool:
         running = [pool.submit(io.encode, _drain(q), path, fps, *how) for q, (path, *how) in zip(queues, jobs)]
@@ -117,15 +148,16 @@ def _lead(tracks: list[Track]) -> Track | None:
 
 def renderer(mode: str, frames: Tensor, tracks: list[Track], split: Layers = None) -> Callable[..., Tensor]:
     """`at(t, n=None)`: the output of `mode` at time `t` (float, 3 x H x W) built from source frame `n`, by default
-    `floor(t)` for 'repeat' (plain repetition) and `render.nearest(t)` otherwise. 'moved': the shot moved as one
-    image by its moving track with the most support (as `render.single`). 'layers' and 'planes': the layers of
-    `split` (`render.at`), or 'moved' when there are none."""
-    lead = _lead(tracks)
+    `render.nearest(t)`. 'repeat': frame `n` as it is, so a shot left as it is changes drawings and cuts at the
+    instants a converted one does. 'moved': the shot moved as one image by its moving track with the most support
+    (as `render.single`). 'layers' and 'planes': the layers of `split` (`render.at`), or 'moved' when there are
+    none."""
+    lead, count = _lead(tracks), len(frames)
+    pick = lambda t, n: render.nearest(t, count) if n is None else n
     if mode == 'repeat' or lead is None:
-        return lambda t, n=None: _image(frames[math.floor(t) if n is None else n])
+        return lambda t, n=None: _image(frames[pick(t, n)])
     used, layers = (tracks, split) if mode in ('layers', 'planes') and split is not None else ([lead], None)
-    count = len(frames)
-    return lambda t, n=None: render.at(frames, used, render.nearest(t, count) if n is None else n, t, layers)
+    return lambda t, n=None: render.at(frames, used, pick(t, n), t, layers)
 
 
 def predictor(mode: str, tracks: list[Track], split: Layers = None) -> evaluate.Predict:
@@ -169,60 +201,49 @@ def shares(frames: Tensor, tracks: list[Track]) -> list[float]:
     return out
 
 
-def _apart(frames: Tensor, tracks: list[Track]) -> tuple[float, str]:
-    """The largest share of the frame that follows something other than the leading track, and what it does."""
+def _apart(carried: list[float], tracks: list[Track]) -> tuple[float, str]:
+    """The largest share of the frame that follows something other than the leading track (`carried`, from
+    `shares`), and what it does."""
     lead = _lead(tracks)
-    found = [(share, t) for share, t in zip(shares(frames, tracks), tracks) if t is not lead]
+    found = [(share, t) for share, t in zip(carried, tracks) if t is not lead]
     if not found:
         return 0.0, 'holds still'
     share, other = max(found, key=lambda x: x[0])
     return share, 'moves on a track of its own' if render.moves(other) else 'holds still'
 
 
-def _split(frames: Tensor, tracks: list[Track], mode: str) -> Layers:
-    """The shot's layers when they may be used: asked for, or 'auto' with enough of the frame off the leading track."""
-    wanted = mode == 'layers' or (mode == 'auto' and _apart(frames, tracks)[0] >= evaluate.IDENTITY)
-    return layers_.split(frames, tracks) if wanted and _lead(tracks) is not None else None
-
-
-def _planes(frames: Tensor, tracks: list[Track], mode: str) -> Layers:
-    """The shot's layers as rigid paintings (`cadence.planes`) when they may be used: asked for, or 'auto' with at
-    least two moving tracks that each carry `evaluate.IDENTITY` of the frame (`shares`). Tracks that never move are left out:
-    what holds still on such a shot (falling snow) stays in the picture as residual."""
-    moving = [i for i, t in enumerate(tracks) if render.moves(t)]
-    carried = shares(frames, tracks) if mode == 'auto' else []
-    carrying = [i for i in moving if mode == 'auto' and carried[i] >= evaluate.IDENTITY]
-    if not (mode == 'planes' and len(moving) >= 2) and not (mode == 'auto' and len(carrying) >= 2):
-        return None
-    used = moving if mode == 'planes' else carrying
+def layered(frames: Tensor, tracks: list[Track], mode: str = 'auto',
+            carried: list[float] | None = None) -> tuple[Layers, str | None]:
+    """The layers `mode` makes of the shot, and their kind: 'layers' (a backdrop under a front, `layers.split`),
+    'planes' (rigid paintings, `planes.solve`, of the moving tracks that carry `evaluate.IDENTITY` of the frame by
+    `carried` (`shares`), or of every moving track without it), or 'auto', the first of the two that applies.
+    (None, None) when nothing moves or the kind does not apply. Tracks that never move are left out of planes: what
+    holds still on such a shot (falling snow) stays in the picture as residual."""
+    if _lead(tracks) is None:
+        return None, None
+    if mode in ('auto', 'layers'):
+        split = layers_.split(frames, tracks)
+        if split is not None:
+            return split, 'layers'
+    if mode == 'auto' and carried is None:
+        carried = shares(frames, tracks)
+    used = [i for i, t in enumerate(tracks) if render.moves(t) and (carried is None or carried[i] >= evaluate.IDENTITY)]
+    if mode not in ('auto', 'planes') or len(used) < 2:
+        return None, None
     planes = planes_.solve(frames, [tracks[i] for i in used])
     own = planes_.layers(frames, [tracks[i] for i in used], planes)
-    return lambda n, without=frozenset(): [layer._replace(track=used[layer.track]) for layer in own(n)]
+    return (lambda n, without=frozenset(): [layer._replace(track=used[layer.track]) for layer in own(n)]), 'planes'
 
 
-def layered(frames: Tensor, tracks: list[Track], mode: str) -> tuple[Layers, str | None]:
-    """The shot's layers and the mode that makes them: 'layers' (a backdrop under a front), else 'planes' (several
-    rigid paintings), else none."""
-    split = None if mode == 'planes' else _split(frames, tracks, mode)
-    if split is not None:
-        return split, 'layers'
-    planes = _planes(frames, tracks, mode)
-    return planes, None if planes is None else 'planes'
-
-
-def _order(frames: Tensor, tracks: list[Track], split: Layers, mode: str, kind: str = 'layers') -> tuple[list[str], str]:
+def _order(tracks: list[Track], carried: list[float] | None, mode: str) -> tuple[list[str], str]:
     if _lead(tracks) is None:
         return ['repeat'], 'no moving track was found'
-    share, does = _apart(frames, tracks) if mode == 'auto' else (0.0, '')
-    if mode in ('layers', 'planes') and split is None:
-        return ['moved'], f'{mode} were asked for but do not apply to this shot'
     if mode != 'auto':
-        return [mode], f'{mode} was asked for'
+        return [mode, 'moved'] if mode in ('layers', 'planes') else [mode], f'{mode} was asked for'
+    share, does = _apart(carried, tracks)
     if share < evaluate.IDENTITY:
         return ['moved', 'repeat'], f'{share:.2%} of the frame {does}, under {evaluate.IDENTITY:.1%}: one moving image'
-    if split is None:
-        return ['repeat'], f'{share:.2%} of the frame {does} and the layers do not apply to this shot'
-    return [kind, 'repeat'], f'{share:.2%} of the frame {does} over one moving track'
+    return ['auto', 'repeat'], f'{share:.2%} of the frame {does} over one moving track'
 
 
 def problem(made: dict) -> str | None:
@@ -236,30 +257,93 @@ def problem(made: dict) -> str | None:
     return 'made up ' + ', '.join(over) if over else None
 
 
-def choose(frames: Tensor, tracks: list[Track], split: Layers, mode: str = 'auto', fps: Fraction = io.FPS_OUT,
-           sink: Callable | None = None, kind: str = 'layers') -> Plan:
-    """The mode to convert with. 'auto' starts at 'layers' when at least `evaluate.IDENTITY` of the frame holds still
-    or moves on a second track and `split` applies, at 'moved' when the whole frame is one moving image, else at
-    'repeat', and falls back to 'repeat' while `problem` rules one out. A shot in which something follows another
-    track is never moved as one image: that would drag it. An asked mode is kept whatever it makes up.
+def pieces(count: int, longest: int | None = None, overlap: int = OVERLAP) -> list[Piece]:
+    """A shot of `count` frames as one piece, or, when it is longer than `longest`, as cores of near equal length
+    that partition it, each read with `overlap` frames of the shot on either side, so no piece is longer than
+    `longest`."""
+    if longest is None or count <= longest:
+        return [Piece(0, count - 1, (0, count - 1))]
+    k = math.ceil(count / (longest - 2 * overlap))
+    edges = [round(i * count / k) for i in range(k + 1)]
+    return [Piece(max(0, lo - overlap), min(count - 1, hi - 1 + overlap), (lo, hi - 1)) for lo, hi in zip(edges, edges[1:])]
 
-    `split` and `kind` come from `layered`. `sink(mode)`, when given, is a context manager whose value
-    `feed(t, image)` sees every output of an attempt as it is scored and returns the image, so a caller can write
-    the attempt while it is judged.
+
+def repeat(frames: Tensor, instants: list[float], sink: Callable, clock: dict) -> None:
+    """Write the shot as it is through `sink('repeat')` (as in `choose`): at each of `instants`, its nearest frame."""
+    draw = renderer('repeat', frames, [])
+    with sink('repeat') as feed:
+        put = timed(clock, 'write', feed)
+        for t in instants:
+            put(t, draw(t))
+
+
+def _attempt(frames: Tensor, tracks: list[Track], mode: str, carried: list[float] | None, instants: list[float],
+             sink: Callable | None, parts: list[Piece], check: bool, clock: dict) -> tuple[str, dict | None, Layers, str | None]:
+    """`mode` over the shot a piece at a time, written through `sink` as it is scored: the mode it made, the made up
+    scores of the piece that rules it out or else of the worst piece, the layers of the last piece, and why the mode
+    is ruled out (None when it is not)."""
+    count, kind, worst = len(frames), mode if mode == 'moved' else None, None
+    where = lambda p: 'this shot' if len(parts) == 1 else f'frames {p.first}-{p.last}'
+    with ExitStack() as stack:
+        feed = None
+        for p in parts:
+            split = draw = classes = None
+            sub = frames[p.first:p.last + 1]
+            tr = [t._replace(matrices=t.matrices[p.first:p.last + 1]) for t in tracks]
+            if kind != 'moved' and (kind is None or _lead(tr) is not None):
+                split, built = timed(clock, 'layers', layered)(sub, tr, kind or mode, carried)
+                if split is None:
+                    return kind or mode, worst, None, f'the layers do not apply to {where(p)}'
+                kind = built
+            feed = feed or (stack.enter_context(sink(kind)) if sink else lambda t, image: image)
+            draw, put = timed(clock, 'render', renderer(kind, sub, tr, split)), timed(clock, 'write', feed)
+            own = [t - p.first for t in instants if p.core[0] <= render.nearest(t, count) <= p.core[1]]
+            classes = evaluate.layer_classes(len(sub), tr, split) if kind == 'layers' and split is not None else None
+            start, inner = time.time(), clock['render'] + clock['write']
+            made = evaluate.made_up(sub, tr, lambda t: put(t + p.first, draw(t)), classes, own)
+            clock['score'] += time.time() - start - (clock['render'] + clock['write'] - inner)
+            wrong = problem(made) if check else None
+            if wrong or worst is None or made['made up'] > worst['made up']:
+                worst = made
+            if wrong:
+                return kind, worst, split, f'{kind} ruled out{"" if len(parts) == 1 else " on " + where(p)}: {wrong}'
+    return kind, worst, split, None
+
+
+def choose(frames: Tensor, tracks: list[Track], mode: str = 'auto', instants: list[float] | None = None,
+           sink: Callable | None = None, longest: int | None = None) -> Plan:
+    """The one mode to convert the shot with, its outputs written as they are scored: what is judged is what is
+    written, and every output is drawn once per mode tried.
+
+    'auto' tries layers ('layers', else 'planes', as `layered` makes them) when at least `evaluate.IDENTITY` of the
+    frame holds still or moves on a second track (`shares`), 'moved' when the whole frame is one moving image, and
+    'repeat' when no track moves, then falls back to 'repeat' while `problem` rules a mode out. A shot in which
+    something follows another track is never moved as one image: that would drag it. An asked mode is kept whatever
+    it makes up; asked layers or planes that do not apply give 'moved'.
+
+    `instants` are the output times in the shot's frames (by default `render.times`), each drawn from its nearest
+    frame. With `longest`, layers and planes are made and scored a piece (`pieces`) at a time, every piece of the
+    kind the first one makes; a piece whose layers do not apply or that `problem` rules out rules the mode out for
+    the whole shot. `sink(mode)`, when given, is a context manager whose value `feed(t, image)` takes every output
+    of an attempt, in order, and returns the image; an attempt that is ruled out is followed by a whole new one.
     """
-    order, reason = _order(frames, tracks, split, mode, kind)
-    classes = evaluate.layer_classes(len(frames), tracks, split) if split is not None and kind == 'layers' else None
-    why, tried = [reason], {}
+    count = len(frames)
+    instants = render.times(count) if instants is None else instants
+    carried = shares(frames, tracks) if mode == 'auto' and _lead(tracks) is not None else None
+    order, reason = _order(tracks, carried, mode)
+    why, tried, clock = [reason], {}, dict.fromkeys(('layers', 'render', 'score', 'write'), 0.0)
     for m in order:
-        draw = renderer(m, frames, tracks, split)
-        with sink(m) if sink else nullcontext() as feed:
-            at = draw if feed is None else (lambda t: feed(t, draw(t)))
-            made = evaluate.made_up(frames, tracks, at, classes, fps)
-        tried[m] = {k: v for k, v in made.items() if k != 'frames'}
-        wrong = problem(made) if mode == 'auto' and m != 'repeat' else None
+        if m == 'repeat':
+            if sink:
+                repeat(frames, instants, sink, clock)
+            return Plan(m, why, None, tried, None, clock)
+        parts = pieces(count, None if m == 'moved' else longest)
+        kind, made, split, wrong = _attempt(frames, tracks, m, carried, instants, sink, parts, mode == 'auto', clock)
+        if made is not None:
+            tried[kind] = {k: v for k, v in made.items() if k != 'frames'}
         if wrong is None:
-            return Plan(m, why, made, tried)
-        why.append(f'{m} ruled out: {wrong}')
+            return Plan(kind, why, made, tried, split, clock)
+        why.append(wrong)
 
 
 def line(summary: dict) -> str:
@@ -291,7 +375,6 @@ def convert(shot: str | Path, fps: Fraction = io.FPS_OUT, what: str = 'convert',
     frames = io.load_shot(shot, _device(), first, count)
     name = Path(shot).name
     tracks = tracks_.estimate(frames)
-    split, kind = layered(frames, tracks, mode)
     folder = io.run_folder(name, what, {'fps': str(fps), 'mode': mode, 'first': first, 'count': len(frames)})
     stem, size = f'{name}-{rate(fps)}', tuple(frames.shape[-2:])
     left = caption(f'{name} | plain repetition | {rate(fps)} fps', size).to(frames.device)
@@ -302,20 +385,20 @@ def convert(shot: str | Path, fps: Fraction = io.FPS_OUT, what: str = 'convert',
         bar = torch.ones(3, size[0], DIVIDER, device=frames.device)
         jobs = [(folder / f'{stem}.mp4', False), (folder / f'{stem}.mkv', True),
                 (folder / f'{stem}-side-by-side.mp4', False, True)]
-        with _encoders(jobs, fps) as send:
+        with encoders(jobs, fps) as send:
             def feed(t: float, image: Tensor) -> Tensor:
-                both = torch.cat([_burn(_image(frames[math.floor(t)]), left), bar, _burn(image, right)], -1)
+                both = torch.cat([burn(_image(frames[math.floor(t)]), left), bar, burn(image, right)], -1)
                 out = io.to_u16(image)
                 send([out, out, io.to_u16(both)])
                 return image
             yield feed
 
-    plan = choose(frames, tracks, split, mode, fps, sink, kind or 'layers')
+    plan = choose(frames, tracks, mode, render.times(len(frames), io.FPS_IN, fps), sink)
     scores = {'made up': plan.made}
     if plan.mode == 'layers':
-        scores['flips'] = evaluate.flips(frames, tracks, split)
+        scores['flips'] = evaluate.flips(frames, tracks, plan.split)
     summary = {'shot': name, 'frames': len(frames), 'fps': str(fps), 'mode': plan.mode, 'why': plan.why,
-               'converted': plan.mode != 'repeat', 'moved': plan.made['moved'],
+               'converted': plan.mode != 'repeat', 'moved': plan.made['moved'] if plan.made else 0.0,
                'holds still': evaluate.still_share(tracks), 'tried': plan.tried, 'scores': scores}
     (folder / 'tracks.json').write_text(json.dumps(tracks_json(tracks), indent=1) + '\n')
     (folder / 'summary.json').write_text(json.dumps(summary, indent=1) + '\n')
@@ -328,8 +411,8 @@ def scores(frames: Tensor, tracks: list[Track], mode: str = 'auto', fps: Fractio
     (causal; for layers also the upper bound; plain repetition), the identity check and the dropped frame holdout
     with plain repetition. `estimate` (`tracks.estimate` by default) is called once more, on the even frames. A
     dropped frame is rendered from the even frame before it, the one its judged pixels are read from."""
-    split, kind = layered(frames, tracks, mode)
-    plan = choose(frames, tracks, split, mode, fps, kind=kind or 'layers')
+    plan = choose(frames, tracks, mode, render.times(len(frames), io.FPS_IN, fps))
+    split, plan = plan.split, plan._replace(split=None)
     out = {'mode': plan.mode, 'why': plan.why, 'tried': plan.tried, 'made up': plan.made}
     known = {len(frames): tracks}
     made = {}
@@ -386,7 +469,7 @@ def table(results: dict) -> str:
     lines = []
     if 'mode' in results:
         lines.append(f'mode: {results["mode"]} ({"; ".join(results["why"])})')
-    if 'made up' in results:
+    if results.get('made up'):
         made = results['made up']
         c = made['controls']
         classes = ''.join(f', {k} {v:.2%}' for k, v in made.get('classes', {}).items())

@@ -1,6 +1,7 @@
 import json
 import math
 import subprocess
+from contextlib import contextmanager
 from pathlib import Path
 
 import numpy as np
@@ -106,7 +107,7 @@ def test_a_shot_with_no_moving_track_is_reported_as_not_converted(tmp_path, monk
     assert lines == ['still: NOT CONVERTED, plain repetition only (no moving track was found)']
     written = decoded(out / 'still-59.94.mkv', SIZE)
     for k, t in enumerate(render.times(6)):
-        assert np.array_equal(written[k], frames[math.floor(t)].permute(1, 2, 0).cpu().numpy())
+        assert np.array_equal(written[k], frames[render.nearest(t, 6)].permute(1, 2, 0).cpu().numpy())
 
 
 def test_auto_takes_the_layers_and_falls_back_when_they_make_up_the_strip(tmp_path, monkeypatch, run, device):
@@ -145,12 +146,12 @@ def two_speeds(device):
 def test_a_shot_with_a_second_moving_track_is_never_moved_as_one_image(tmp_path, monkeypatch, run, device):
     frames = two_speeds(device)
     monkeypatch.setattr(tracks_, 'estimate', lambda f: [pan(-4.0, len(f), 0.4), pan(2.5, len(f), 0.1), still(len(f))])
-    monkeypatch.setattr(layers_, 'split', lambda f, tr: None)
     asked = []
-    monkeypatch.setattr(cli, '_planes', lambda f, tr, mode: asked.append(mode))
+    monkeypatch.setattr(cli, 'layered', lambda f, tr, mode, carried: asked.append(mode) or (None, None))
     lines, out = run('convert', str(folder_of(frames, tmp_path / 'planes')))
     summary = json.loads((out / 'summary.json').read_text())
     assert asked == ['auto'] and summary['mode'] == 'repeat' and 'moves on a track of its own' in summary['why'][0]
+    assert summary['why'][1] == 'the layers do not apply to this shot'
     assert lines[0].startswith('planes: NOT CONVERTED')
 
 
@@ -184,7 +185,87 @@ def test_an_asked_mode_is_kept(tmp_path, monkeypatch, run, device):
     monkeypatch.setattr(layers_, 'split', lambda f, tr: None)
     _, out = run('convert', str(tmp_path / 'shot'), '--mode', 'layers')
     summary = json.loads((out / 'summary.json').read_text())
-    assert summary['mode'] == 'moved' and summary['why'] == ['layers were asked for but do not apply to this shot']
+    assert summary['mode'] == 'moved' and summary['why'] == ['layers was asked for', 'the layers do not apply to this shot']
+
+
+def test_pieces_cover_every_frame_once_and_stay_short():
+    assert cli.pieces(30) == cli.pieces(30, 40) == [cli.Piece(0, 29, (0, 29))]
+    plan = cli.pieces(300, longest=40, overlap=4)
+    cores = [p.core for p in plan]
+    assert len(plan) == 10 and cores[0][0] == 0 and cores[-1][1] == 299
+    assert all(b[0] == a[1] + 1 for a, b in zip(cores, cores[1:]))
+    assert all(p.last - p.first < 40 and (p.first, p.last) == (max(p.core[0] - 4, 0), min(p.core[1] + 4, 299)) for p in plan)
+
+
+def pieced(case, made, fails=()):
+    """`layers.split` for the pieces of `case`: each piece gets the case's own layers, found by its first frame, or
+    None when that frame is in `fails`."""
+    def split(f, tr):
+        first = next(k for k in range(len(case.frames)) if torch.equal(case.frames[k], f[0]))
+        made.append(first)
+        return None if first in fails else lambda n, without=frozenset(): case.layers(first + n)
+    return split
+
+
+def recorder():
+    """A `choose` sink that keeps the mode and the outputs of every attempt."""
+    attempts = []
+
+    @contextmanager
+    def sink(mode):
+        attempts.append((mode, []))
+        yield lambda t, image: attempts[-1][1].append((t, image)) or image
+    return sink, attempts
+
+
+def test_a_long_shot_keeps_one_mode_across_its_pieces(monkeypatch, device):
+    case = layered(30, device)
+    made = []
+    monkeypatch.setattr(layers_, 'split', pieced(case, made))
+    sink, attempts = recorder()
+    plan = cli.choose(case.frames, case.tracks, 'auto', None, sink, longest=16)
+    assert plan.mode == 'layers' and [m for m, _ in attempts] == ['layers'] and made == [0, 4, 11, 18]
+    assert [t for t, _ in attempts[0][1]] == render.times(30)
+    whole, together = recorder()
+    assert cli.choose(case.frames, case.tracks, 'auto', None, whole).mode == 'layers'
+    assert all(torch.equal(a, b) for (_, a), (_, b) in zip(attempts[0][1], together[0][1], strict=True))
+
+    frames = to_u16(shot(pan(-4.0, 30), device))
+    sizes = []
+    renderer = cli.renderer
+    monkeypatch.setattr(cli, 'renderer', lambda mode, f, *rest: sizes.append((mode, len(f))) or renderer(mode, f, *rest))
+    assert cli.choose(frames, [still(30), pan(-4.0, 30)], 'auto', None, None, longest=16).mode == 'moved'
+    assert sizes == [('moved', 30)]
+
+
+def test_a_failing_piece_turns_the_whole_shot_into_repetition_and_says_so(monkeypatch, device):
+    case = layered(30, device)
+
+    def holed(n):
+        back, front = case.layers(n)
+        return [back._replace(colour=back.colour * front.transmission) if n >= 15 else back, front]
+
+    made = []
+    monkeypatch.setattr(layers_, 'split', pieced(case._replace(layers=holed), made))
+    sink, attempts = recorder()
+    plan = cli.choose(case.frames, case.tracks, 'auto', None, sink, longest=16)
+    assert plan.mode == 'repeat' and plan.made is None and made == [0, 4, 11]
+    assert plan.why[1].startswith('layers ruled out on frames 11-25: made up strip 100.00% over')
+    assert plan.tried['layers']['classes']['strip'] == 1
+    assert [m for m, _ in attempts] == ['layers', 'repeat'] and len(attempts[0][1]) < len(render.times(30))
+    assert [t for t, _ in attempts[1][1]] == render.times(30)
+    assert all(torch.equal(image, io.to_float(case.frames[render.nearest(t, 30)])) for t, image in attempts[1][1])
+
+    made.clear()
+    solved = []
+    monkeypatch.setattr(layers_, 'split', pieced(case, made, fails={11}))
+    monkeypatch.setattr(cli, 'shares', lambda f, tr: [0.2, 1.0, 0.2])
+    monkeypatch.setattr(cli.planes_, 'solve', lambda f, tr: solved.append(len(tr)))
+    monkeypatch.setattr(cli.planes_, 'layers', lambda f, tr, planes: case.layers)
+    sink, attempts = recorder()
+    plan = cli.choose(case.frames, [*case.tracks, pan(-1.0, 30, 0.1)], 'auto', None, sink, longest=16)
+    assert plan.mode == 'repeat' and plan.why[1] == 'the layers do not apply to frames 11-25' and made == [0, 4, 11]
+    assert solved == [] and [m for m, _ in attempts] == ['layers', 'repeat']
 
 
 def test_evaluate_scores_the_chosen_mode_next_to_its_controls(tmp_path, monkeypatch, run, device):

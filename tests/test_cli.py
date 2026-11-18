@@ -55,7 +55,10 @@ def panning(monkeypatch, speed=-4.0, count=9):
 def test_convert_moves_a_one_track_shot_and_writes_every_file(tmp_path, monkeypatch, run, device):
     frames = to_u16(shot(pan(-4.0, 9), device))
     panning(monkeypatch)
+    split = []
+    monkeypatch.setattr(layers_, 'split', lambda f, tr: split.append(len(f)))
     lines, out = run('convert', str(folder_of(frames, tmp_path / 'shot')))
+    assert split == []
     assert sorted(p.name for p in out.iterdir()) == [
         'run.json', 'shot-59.94-side-by-side.mp4', 'shot-59.94.mkv', 'shot-59.94.mp4', 'summary.json', 'tracks.json']
     assert probe(out / 'shot-59.94.mkv', 'codec_name,nb_read_frames') == {'codec_name': 'ffv1', 'nb_read_frames': '23'}
@@ -147,16 +150,19 @@ def test_an_asked_mode_is_kept(tmp_path, monkeypatch, run, device):
 
 
 def test_evaluate_scores_the_chosen_mode_next_to_its_controls(tmp_path, monkeypatch, run, device):
-    case = layered(9, device)
+    case = layered(12, device)
     folder = folder_of(case.frames, tmp_path / 'held')
-    monkeypatch.setattr(tracks_, 'estimate', lambda f: case.tracks if len(f) == 9 else [still(len(f), 0.2), pan(-10.6, len(f), 0.8)])
-
-    made = []
+    monkeypatch.setattr(tracks_, 'estimate', lambda f: case.tracks if len(f) == 12 else [still(len(f), 0.2), pan(-10.6, len(f), 0.8)])
+    made, withheld = [], []
 
     def split(f, tr):
         made.append(len(f))
         stride = 2 if len(tr[1].matrices) > 1 and float(tr[1].matrices[1, 0, 2]) < -8 else 1
-        return lambda k, without=frozenset(): case.layers(stride * k)
+
+        def layers_of(k, without=frozenset()):
+            withheld.append((k, without))
+            return case.layers(stride * k)
+        return layers_of
 
     monkeypatch.setattr(layers_, 'split', split)
     lines, out = run('evaluate', str(folder))
@@ -167,7 +173,9 @@ def test_evaluate_scores_the_chosen_mode_next_to_its_controls(tmp_path, monkeypa
     assert results['mode'] == 'layers' and identity['over12'] == 0 and identity['over4'] < 0.001 * identity['pixels']
     share = lambda s: s['total']['over4'] / max(s['total']['pixels'], 1)
     assert results['held pairs']['kind'] == 'causal' and len(results['held pairs']['held']['pairs']) == 8
-    assert made[:2] == [9, 5] and made[2:] == [p['pair'] + 1 for p in results['held pairs']['held']['pairs']]
+    assert made[:2] == [12, 6] and made[2:] == [p['pair'] + 1 for p in results['held pairs']['held']['pairs']]
+    later = [w for _, w in withheld if w]
+    assert len(later) >= 11 and all(w == frozenset(range(min(w), 12)) and min(w) > k for k, w in withheld if w)
     assert share(results['held pairs']['held']) < 0.02 < 0.5 < share(results['held pairs, repetition']['held'])
     assert results['held pairs, upper bound']['kind'].startswith('upper bound')
     assert share(results['dropped frames']) < 0.05 < 0.5 < share(results['dropped frames, repetition'])

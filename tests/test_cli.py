@@ -1,0 +1,204 @@
+import json
+import math
+import subprocess
+from pathlib import Path
+
+import numpy as np
+import pytest
+import torch
+
+from cadence import cli, io, render
+from cadence import layers as layers_
+from cadence import tracks as tracks_
+from cadence.io import save_png, to_u16
+from test_evaluate import SIZE, layered, pan, shot, still
+
+
+def probe(path, entries):
+    out = subprocess.run(['ffprobe', '-v', 'error', '-count_frames', '-select_streams', 'v', '-show_entries',
+                          f'stream={entries}', '-of', 'json', str(path)], capture_output=True, text=True, check=True)
+    return json.loads(out.stdout)['streams'][0]
+
+
+def decoded(path, size, depth=16):
+    fmt, dtype = ('rgb48le', '<u2') if depth == 16 else ('rgb24', 'u1')
+    raw = subprocess.run(['ffmpeg', '-v', 'error', '-i', str(path), '-f', 'rawvideo', '-pix_fmt', fmt, '-'],
+                         capture_output=True, check=True).stdout
+    return np.frombuffer(raw, dtype).reshape(-1, *size, 3)
+
+
+def luma(rgb):
+    return rgb @ np.array([0.2126, 0.7152, 0.0722])
+
+
+def folder_of(frames, path):
+    for n, frame in enumerate(frames):
+        save_png(path / f'f{n:05d}.png', frame)
+    return path
+
+
+@pytest.fixture
+def run(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(io, 'ROOT', tmp_path)
+
+    def call(*argv):
+        cli.main(list(argv))
+        out = capsys.readouterr().out.strip().splitlines()
+        return out[:-1], Path(out[-1])
+    return call
+
+
+def panning(monkeypatch, speed=-4.0, count=9):
+    monkeypatch.setattr(tracks_, 'estimate', lambda f: [still(len(f)), pan(speed * (count - 1) / (len(f) - 1), len(f))])
+
+
+def test_convert_moves_a_one_track_shot_and_writes_every_file(tmp_path, monkeypatch, run, device):
+    frames = to_u16(shot(pan(-4.0, 9), device))
+    panning(monkeypatch)
+    lines, out = run('convert', str(folder_of(frames, tmp_path / 'shot')))
+    assert sorted(p.name for p in out.iterdir()) == [
+        'run.json', 'shot-59.94-side-by-side.mp4', 'shot-59.94.mkv', 'shot-59.94.mp4', 'summary.json', 'tracks.json']
+    assert probe(out / 'shot-59.94.mkv', 'codec_name,nb_read_frames') == {'codec_name': 'ffv1', 'nb_read_frames': '23'}
+    assert probe(out / 'shot-59.94-side-by-side.mp4', 'width,nb_read_frames') == {
+        'width': 2 * SIZE[1] + cli.DIVIDER, 'nb_read_frames': '23'}
+    written = decoded(out / 'shot-59.94.mkv', SIZE)
+    both = decoded(out / 'shot-59.94-side-by-side.mp4', (SIZE[0], 2 * SIZE[1] + cli.DIVIDER), 8).astype(float)
+    track = pan(-4.0, 9)
+    for k in (1, 3, 4):
+        t = render.times(9)[k]
+        expected = to_u16(render.single(frames, track, t)).permute(1, 2, 0).cpu().numpy()
+        assert np.array_equal(written[k], expected)
+        plain, moved = luma(frames[math.floor(t)].permute(1, 2, 0).cpu().numpy() / 257), luma(expected / 257)
+        left, right = luma(both[k, :, :SIZE[1]]), luma(both[k, :, SIZE[1] + cli.DIVIDER:])
+        far = lambda a, b: abs(a - b)[24:].mean()
+        assert far(left, plain) < 0.5 * far(left, moved) and far(right, moved) < 0.5 * far(right, plain)
+    summary = json.loads((out / 'summary.json').read_text())
+    assert summary['mode'] == 'moved' and summary['converted'] and 'under 0.5%' in summary['why'][0]
+    assert 0.3 < summary['moved'] == summary['scores']['made up']['moved']
+    assert summary['scores']['made up']['made up'] < 0.001 and 'classes' not in summary['scores']['made up']
+    assert lines[0].startswith('shot: moved, moved ') and 'controls: whole t 0.00%, repetition 0.00%' in lines[0]
+    assert json.loads((out / 'tracks.json').read_text())[1]['runs'][:2] == [[0, 0], [1, 1]]
+
+
+def test_the_side_by_side_is_labelled_on_both_halves(tmp_path, monkeypatch, run, device):
+    frames = to_u16(0.4 * torch.ones(6, 3, 64, 160, device=device))
+    monkeypatch.setattr(tracks_, 'estimate', lambda f: [still(len(f))])
+    _, out = run('convert', str(folder_of(frames, tmp_path / 'grey')))
+    first = decoded(out / 'grey-59.94-side-by-side.mp4', (64, 2 * 160 + cli.DIVIDER), 8)[0].max(-1)
+    assert (first[:, 160:160 + cli.DIVIDER] > 240).all()
+    for half in (first[:, :160], first[:, 160 + cli.DIVIDER:]):
+        assert (half[:20, :80] > 240).sum() > 20 and (half[:20, :80] < 20).sum() > 20
+        assert (abs(half[30:].astype(int) - 102) <= 3).all()
+    mark = cli.caption('grey | layers | 59.94 fps', (1080, 1920))
+    rows, cols = (mark > 0).nonzero(as_tuple=True)
+    assert set(mark.unique().tolist()) == {0, 1, 2} and rows.max() < 80 and cols.min() < 40
+    assert cli.rate(io.FPS_OUT) == '59.94' and cli.rate(io.FPS_OUT * 2) == '119.88' and cli.rate(60) == '60'
+
+
+def test_a_shot_with_no_moving_track_is_reported_as_not_converted(tmp_path, monkeypatch, run, device):
+    frames = to_u16(shot(pan(-4.0, 6), device))
+    monkeypatch.setattr(tracks_, 'estimate', lambda f: [still(len(f), 1.0)])
+    lines, out = run('convert', str(folder_of(frames, tmp_path / 'still')))
+    assert lines == ['still: NOT CONVERTED, plain repetition only (no moving track was found)']
+    written = decoded(out / 'still-59.94.mkv', SIZE)
+    for k, t in enumerate(render.times(6)):
+        assert np.array_equal(written[k], frames[math.floor(t)].permute(1, 2, 0).cpu().numpy())
+
+
+def test_auto_takes_the_layers_and_falls_back_when_they_make_up_the_strip(tmp_path, monkeypatch, run, device):
+    case = layered(9, device)
+    folder = folder_of(case.frames, tmp_path / 'held')
+    monkeypatch.setattr(tracks_, 'estimate', lambda f: case.tracks)
+    monkeypatch.setattr(layers_, 'split', lambda f, tr: case.layers)
+    lines, out = run('convert', str(folder))
+    summary = json.loads((out / 'summary.json').read_text())
+    assert summary['mode'] == 'layers' and summary['why'] == ['20.00% of the frame holds still over one moving track']
+    assert summary['scores']['flips']['flips'] == 0 and summary['scores']['made up']['classes']['strip'] < 0.02
+    assert lines[0].startswith('held: layers, moved ') and 'grey strip 100.0%' in lines[0] and 'flips 0.00%' in lines[0]
+
+    def holed(n):
+        back, front = case.layers(n)
+        return [back._replace(colour=back.colour * front.transmission), front]
+
+    monkeypatch.setattr(layers_, 'split', lambda f, tr: holed)
+    lines, out = run('convert', str(folder))
+    summary = json.loads((out / 'summary.json').read_text())
+    assert summary['mode'] == 'moved' and summary['why'][1].startswith('layers ruled out: made up strip 100.00% over')
+    assert 'fell back: layers ruled out' in lines[0] and 'flips' not in summary['scores']
+    assert (out / 'held-59.94.mkv').exists() and probe(out / 'held-59.94.mkv', 'nb_read_frames')['nb_read_frames'] == '23'
+
+    monkeypatch.setattr(cli, 'EDGE', -1)
+    lines, _ = run('convert', str(folder))
+    assert lines[0].startswith('held: NOT CONVERTED, plain repetition only (') and 'moved ruled out: made up edge' in lines[0]
+    lines, _ = run('convert', str(folder), '--mode', 'layers')
+    assert lines[0].startswith('held: layers, ') and 'fell back' not in lines[0]
+
+
+def test_an_asked_mode_is_kept(tmp_path, monkeypatch, run, device):
+    frames = to_u16(shot(pan(-4.0, 9), device))
+    panning(monkeypatch)
+    lines, out = run('convert', str(folder_of(frames, tmp_path / 'shot')), '--mode', 'repeat', '--what', 'asked')
+    assert out.name.endswith('-shot-asked') and lines[0].startswith('shot: NOT CONVERTED') and 'repeat was asked for' in lines[0]
+    monkeypatch.setattr(layers_, 'split', lambda f, tr: None)
+    _, out = run('convert', str(tmp_path / 'shot'), '--mode', 'layers')
+    summary = json.loads((out / 'summary.json').read_text())
+    assert summary['mode'] == 'moved' and summary['why'] == ['layers were asked for but do not apply to this shot']
+
+
+def test_evaluate_scores_the_chosen_mode_next_to_its_controls(tmp_path, monkeypatch, run, device):
+    case = layered(9, device)
+    folder = folder_of(case.frames, tmp_path / 'held')
+    monkeypatch.setattr(tracks_, 'estimate', lambda f: case.tracks if len(f) == 9 else [still(len(f), 0.2), pan(-10.6, len(f), 0.8)])
+
+    made = []
+
+    def split(f, tr):
+        made.append(len(f))
+        stride = 2 if len(tr[1].matrices) > 1 and float(tr[1].matrices[1, 0, 2]) < -8 else 1
+        return lambda k, without=frozenset(): case.layers(stride * k)
+
+    monkeypatch.setattr(layers_, 'split', split)
+    lines, out = run('evaluate', str(folder))
+    results = json.loads((out / 'scores.json').read_text())
+    assert list(results) == ['mode', 'why', 'made up', 'flips', 'held pairs, upper bound', 'identity', 'dropped frames',
+                             'dropped frames, repetition', 'held pairs', 'held pairs, repetition']
+    identity = results['identity']['total']
+    assert results['mode'] == 'layers' and identity['over12'] == 0 and identity['over4'] < 0.001 * identity['pixels']
+    share = lambda s: s['total']['over4'] / max(s['total']['pixels'], 1)
+    assert results['held pairs']['kind'] == 'causal' and len(results['held pairs']['held']['pairs']) == 8
+    assert made[:2] == [9, 5] and made[2:] == [p['pair'] + 1 for p in results['held pairs']['held']['pairs']]
+    assert share(results['held pairs']['held']) < 0.02 < 0.5 < share(results['held pairs, repetition']['held'])
+    assert results['held pairs, upper bound']['kind'].startswith('upper bound')
+    assert share(results['dropped frames']) < 0.05 < 0.5 < share(results['dropped frames, repetition'])
+    text = '\n'.join(lines)
+    assert 'made up ' in text and 'grey strip 100.0%' in text and 'held pairs, held (8)' in text
+    assert 'held pairs, repetition, redraw (0)' in text
+
+
+def test_all_converts_every_shot_folder_that_is_not_a_link(tmp_path, monkeypatch, capsys, device):
+    shots = tmp_path / 'work' / 'shots'
+    frames = to_u16(shot(pan(-4.0, 6), device))
+    for name in ('b', 'a'):
+        folder_of(frames, shots / name)
+    (shots / 'c').symlink_to(shots / 'a')
+    (shots / 'd').mkdir()
+    monkeypatch.setattr(io, 'ROOT', tmp_path)
+    panning(monkeypatch, count=6)
+    cli.main(['all'])
+    out = capsys.readouterr().out.strip().splitlines()
+    assert [l.split(':')[0] for l in out[-3:]] == ['a', 'b', 'd']
+    assert out[-3].startswith('a: moved, moved') and out[-1].startswith('d: FAILED, FileNotFoundError')
+    assert len([p for p in (tmp_path / 'out').iterdir() if p.name.endswith('-all')]) == 2
+
+
+def test_cli_scores_a_synthetic_shot(tmp_path, monkeypatch, capsys, device):
+    from cadence import synth
+    truth = synth.make('pan', (54, 96), 6, 0, device)
+    monkeypatch.setattr(io, 'ROOT', tmp_path)
+    monkeypatch.setattr(tracks_, 'estimate', lambda f: truth.tracks)
+    cli.main(['synth', 'pan', '--size', '54x96', '--frames', '6'])
+    out = Path(capsys.readouterr().out.strip().splitlines()[-1])
+    results = json.loads((out / 'scores.json').read_text())
+    assert set(results) == {'true layers', 'true tracks, no layers', 'converter', 'repetition'}
+    assert results['converter']['total']['psnr'] > results['repetition']['total']['psnr'] + 10
+    assert len(results['converter']['frames']) == len(truth.truth) == 13

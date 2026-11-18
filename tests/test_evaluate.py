@@ -1,19 +1,16 @@
-import json
 import math
-import subprocess
-from pathlib import Path
 from typing import NamedTuple
 
 import pytest
 import torch
 
-from cadence import cli, evaluate, io, render, synth
+from cadence import evaluate, layers, render
 from cadence import geometry as g
-from cadence import tracks as tracks_
-from cadence.io import save_png, to_u16
+from cadence.io import to_u16
 from cadence.model import Layer, Track
 
 SIZE = (64, 96)
+RECT = (slice(20, 44), slice(36, 60))
 
 
 def pattern(u, v):
@@ -35,6 +32,10 @@ def still(count, support=0.0):
     return Track(torch.eye(3, dtype=torch.float64).expand(count, 3, 3).clone(), 'identity', SIZE, support)
 
 
+def stepped(xs, support=1.0):
+    return Track(torch.stack([g.translation(x, 0) for x in xs]), 'translation', SIZE, support)
+
+
 def shot(track, device, grain=0.0):
     gen = torch.Generator(device=device).manual_seed(1)
     frames = []
@@ -44,8 +45,61 @@ def shot(track, device, grain=0.0):
     return torch.stack(frames)
 
 
-def moved(frames, tracks):
-    return lambda n: render.at(frames[:n + 1], tracks, n, n + 1)
+class Layered(NamedTuple):
+    frames: torch.Tensor
+    tracks: list
+    layers: object
+
+
+def layered(count, device, redrawn=(), shrunk=()):
+    """A held, textured drawing (green under 0.35) over a striped backdrop sliding left 5.3 px a frame (green under
+    0.35 too, so mid grey is far from both), uint16 with 1 code of grain, and its exact layers. Frames in `redrawn`
+    carry another drawing; layers of frames in `shrunk` have their front 2 px smaller (a crawl)."""
+    tracks = [still(count, 0.2), pan(-5.3, count, 0.8)]
+    back = shot(tracks[1], device)
+    back[:, 1] *= 0.4
+    for n, m in enumerate(tracks[1].matrices):
+        back[n, ::2] += 0.25 * torch.sigmoid(6 * torch.sin(2 * math.pi * g.grid(torch.linalg.inv(m), SIZE, device)[0] / 13)) - 0.1
+    x = torch.arange(SIZE[1], device=device, dtype=torch.float32)
+    y = torch.arange(SIZE[0], device=device, dtype=torch.float32)[:, None]
+
+    def drawing(n):
+        phase = 1.7 if n in redrawn else 0.0
+        art = torch.stack([0.85 + 0.1 * torch.sin(0.9 * x + phase) + 0 * y, 0.2 + 0.1 * torch.cos(0.7 * y + 0.5 * x + phase),
+                           0.7 + 0.15 * torch.sin(0.5 * y + phase) + 0 * x])
+        cover = torch.zeros(3, *SIZE, device=device)
+        cover[:, RECT[0], RECT[1]] = 1
+        return art * cover, 1 - cover
+
+    clean = torch.stack([drawing(n)[0] + drawing(n)[1] * back[n] for n in range(count)])
+    gen = torch.Generator(device=device).manual_seed(2)
+    frames = to_u16(clean + torch.randn(clean.shape, generator=gen, device=device) / 255)
+
+    def layers_of(n, without=frozenset()):
+        colour, transmission = drawing(n)
+        if n in shrunk:
+            inner = torch.zeros(3, *SIZE, device=device)
+            inner[:, RECT[0].start + 2:RECT[0].stop - 2, RECT[1].start + 2:RECT[1].stop - 2] = 1
+            transmission = 1 - inner
+            colour = clean[n] - transmission * back[n]
+        return [Layer(1, back[n], torch.zeros_like(back[n])), Layer(0, colour, transmission)]
+
+    return Layered(frames, tracks, layers_of)
+
+
+def output(case):
+    count = len(case.frames)
+    return lambda t: render.at(case.frames, case.tracks, render.nearest(t, count), t, case.layers)
+
+
+def moved(tracks):
+    return lambda past, n, t: render.at(past, tracks, n, t)
+
+
+def report(name, scores):
+    c = scores['controls']
+    print(f'{name}: made up {scores["made up"]:.4f}, moved {scores["moved"]:.4f}, classes {scores.get("classes")}, controls: whole t '
+          f'{c["whole t"]:.4f}, repetition {c["repetition"]:.4f}, grey strip {c["grey strip"]}')
 
 
 def test_error_counts_codes_and_respects_the_mask(device):
@@ -80,16 +134,110 @@ def test_against_truth_names_the_worst_frame(device):
         evaluate.against_truth(Shot(truth), list(outputs[:4]))
 
 
+def test_noise_is_the_layers_threshold_of_the_dominant_track(device):
+    tracks = [still(6), pan(-5.0, 6)]
+    assert evaluate.noise(shot(tracks[1], device), tracks) == 3 / 255
+    grained = shot(tracks[1], device, grain=1 / 255)
+    # 3.6 times the 30th percentile of the largest of three half normal channel differences of spread sqrt(2) codes
+    assert 4.3 < evaluate.noise(grained, tracks) * 255 < 5.7
+    assert evaluate.noise(grained, tracks) == layers.noise(to_u16(grained), tracks[1])
+
+
+def test_made_up_is_near_zero_for_exact_layers_and_its_controls_hold(device):
+    case = layered(6, device)
+    classes = evaluate.layer_classes(6, case.tracks, case.layers)
+    seen = []
+    scores = evaluate.made_up(case.frames, case.tracks, lambda t: seen.append(t) or output(case)(t), classes)
+    report('exact layers', scores)
+    assert seen == render.times(6)
+    assert [r['t'] for r in scores['frames']] == [t for t in render.times(6) if t != math.floor(t)]
+    assert scores['made up'] < 0.002 and scores['classes']['strip'] < 0.02
+    assert scores['controls']['whole t'] == 0 and scores['controls']['repetition'] == 0
+    assert scores['controls']['grey strip'] > 0.97
+    assert sum(r['strip'][1] for r in scores['frames']) > 20 * len(scores['frames'])
+    assert 0.3 < scores['moved'] < 0.8
+
+
+def test_made_up_sees_a_cross_fade_and_a_back_layer_left_with_a_hole(device):
+    case = layered(6, device)
+    classes = evaluate.layer_classes(6, case.tracks, case.layers)
+
+    def fade(t):
+        n, f = math.floor(t), t - math.floor(t)
+        return (1 - f) * evaluate._image(case.frames[n]) + f * evaluate._image(case.frames[min(n + 1, 5)])
+
+    faded = evaluate.made_up(case.frames, case.tracks, fade, classes)
+    report('cross fade', faded)
+    # a fade between smooth paint passes for motion; the stripes' double edges do not
+    assert faded['made up'] > 0.05 and faded['controls']['whole t'] == 0
+
+    def holed(n):
+        back, front = case.layers(n)
+        return [back._replace(colour=back.colour * front.transmission), front]
+
+    hole = evaluate.made_up(case.frames, case.tracks, output(case._replace(layers=holed)), classes)
+    report('hole', hole)
+    assert hole['classes']['strip'] > 0.9 and hole['classes']['front'] < 0.01
+
+
+def test_made_up_of_a_moved_frame_is_zero_without_classes(device):
+    tracks = [still(6), pan(-5.3, 6)]
+    frames = to_u16(shot(tracks[1], device))
+    hard = torch.stack([(g.grid(torch.linalg.inv(m), SIZE, device)[0] % 16 < 8).float().expand(3, -1, -1) * 0.6 + 0.2
+                        for m in tracks[1].matrices])
+    # the resampled steps ring past the range of the 3 x 3 they come from, and are still the source moved
+    assert evaluate.made_up(hard, tracks, lambda t: render.single(hard, tracks[1], t))['made up'] == 0
+    scores = evaluate.made_up(frames, tracks, lambda t: render.single(frames, tracks[1], t))
+    report('moved', scores)
+    assert scores['made up'] < 0.001 and 'classes' not in scores and scores['controls']['grey strip'] is None
+    repeated = evaluate.made_up(frames, tracks, lambda t: frames[math.floor(t)])
+    assert repeated['made up'] == 0 and repeated['moved'] == 0
+
+
+def test_layer_classes_put_the_strip_where_the_backdrop_comes_out_from_the_front(device):
+    case = layered(6, device)
+    classes = evaluate.layer_classes(6, case.tracks, case.layers)
+    names = {name: k for k, name in enumerate(evaluate.CLASSES)}
+    for t, columns in ((1.4, [34, 35]), (1.6, [60, 61])):
+        strip = (classes(t) == names['strip']).nonzero()
+        assert sorted(set(strip[:, 1].tolist())) == columns and set(strip[:, 0].tolist()) == set(range(20, 44))
+    labels = classes(2.0)
+    assert not (labels == names['strip']).any()
+    assert (labels[30, 45], labels[30, 10], labels[30, 34], labels[30, 38]) == (
+        names['front'], names['back'], names['edge'], names['edge'])
+    edge = (labels == names['edge']).nonzero()
+    assert (edge[:, 1].min(), edge[:, 1].max(), edge[:, 0].min(), edge[:, 0].max()) == (33, 62, 17, 46)
+
+
+def test_flips_are_zero_for_steady_layers_and_see_a_crawl(device):
+    case = layered(6, device)
+    steady = evaluate.flips(case.frames, case.tracks, case.layers)
+    assert steady['flips'] == 0 and steady['control'] > 0.1
+    assert 0.5 * 24 * 24 / (64 * 96) < steady['held'] < 1.1 * 24 * 24 / (64 * 96)
+    crawl = evaluate.flips(case.frames, case.tracks, layered(6, device, shrunk={1, 3}).layers)
+    assert crawl['flips'] > 0.1 and sorted(crawl['worst'][:4]) == [0, 1, 2, 3]
+
+    def faint(n):
+        back, front = case.layers(n)
+        return [back, front._replace(transmission=front.transmission + 0.2 * (n == 4))]
+
+    pairs = evaluate.flips(case.frames, case.tracks, faint)['pairs']
+    assert [p['flips'] > 0.9 * p['held'] for p in pairs] == [False, False, False, True, True]
+    assert sum(p['flips'] for p in pairs[:3]) == 0
+
+
 def test_held_pairs_is_near_zero_for_a_moved_frame_and_bad_for_repetition(device):
     tracks = [still(6), pan(-5.3, 6)]
     frames = shot(tracks[1], device, grain=0.5 / 255)
-    good = evaluate.held_pairs(frames, tracks, moved(frames, tracks))
-    held = evaluate.held_pairs(frames, tracks, lambda n: frames[n])
-    assert 0.5 < good['noise'] < 3 and good['judged'] > 0.9
+    good = evaluate.held_pairs(frames, tracks, moved(tracks))
+    held = evaluate.held_pairs(frames, tracks, lambda past, n, t: past[n])
+    assert good['noise'] == 3 and good['judged'] > 0.9 and good['redraw']['pairs'] == []
+    assert good['kind'].startswith('upper bound')
+    total = good['held']['total']
     # frames up to n do not show the band entering at n + 1, and the identity matches part of it by chance
-    assert good['total']['over4'] < 0.005 * good['total']['pixels']
-    assert held['total']['over4'] > 0.5 * held['total']['pixels']
-    assert held['total']['psnr'] < good['total']['psnr'] - 15
+    assert total['over4'] < 0.005 * total['pixels']
+    assert held['held']['total']['over4'] > 0.5 * held['held']['total']['pixels']
+    assert held['held']['total']['psnr'] < total['psnr'] - 15
 
 
 def test_held_pairs_reads_frame_n_at_m_n_times_m_next_inverse(device):
@@ -98,15 +246,9 @@ def test_held_pairs_reads_frame_n_at_m_n_times_m_next_inverse(device):
                               for n in range(6)]), 'similarity', SIZE, 1.0)
     tracks = [still(6), zoom]
     frames = shot(zoom, device)
-    good = evaluate.held_pairs(frames, tracks, moved(frames, tracks))
-    assert good['noise'] < 1.5 and good['judged'] > 0.8
-    assert good['total']['over4'] < 0.005 * good['total']['pixels']
-
-
-def test_noise_is_twice_the_spread_of_a_pair_difference(device):
-    tracks = [still(6), pan(-5.0, 6)]
-    frames = shot(tracks[1], device, grain=2 / 255)
-    assert abs(evaluate.noise(frames, tracks) * 255 - 2 * math.sqrt(2) * 2) < 0.3
+    good = evaluate.held_pairs(frames, tracks, moved(tracks))
+    assert good['judged'] > 0.8
+    assert good['held']['total']['over4'] < 0.005 * good['held']['total']['pixels']
 
 
 def test_held_pairs_judges_only_what_the_source_shows_holding(device):
@@ -116,20 +258,65 @@ def test_held_pairs_judges_only_what_the_source_shows_holding(device):
     frames[3, :, 20:40, 30:50] += 0.3
 
     def corrupt(pair):
-        def wrong(n):
+        def wrong(past, n, t):
             out = frames[n + 1].clone()
             if n == pair:
                 out[:, 20:40, 30:50] = 0
                 out[:, 44:60, 4:24] = 0
             return out
-        return evaluate.held_pairs(frames, tracks, wrong)['pairs']
+        return evaluate.held_pairs(frames, tracks, wrong)['held']['pairs']
 
-    base = evaluate.held_pairs(frames, tracks, lambda n: frames[n + 1])['pairs']
+    base = evaluate.held_pairs(frames, tracks, lambda past, n, t: frames[n + 1])['held']['pairs']
     assert all(p['over4'] == 0 for p in base)
     assert corrupt(1)[1]['over4'] == 400 + 320
     assert corrupt(2)[2]['over4'] == 320
     assert base[0]['judged'] - base[2]['judged'] > 0.8 * 400 / (64 * 96)
-    assert evaluate.noise(frames, tracks) == 1 / 255
+
+
+def test_held_pairs_report_redrawn_drawings_apart(device):
+    case = layered(6, device, redrawn={3})
+    scores = evaluate.held_pairs(case.frames, case.tracks, lambda past, n, t: render.at(past, case.tracks, n, t, case.layers))
+    assert [p['pair'] for p in scores['held']['pairs']] == [0, 1, 4]
+    assert [p['pair'] for p in scores['redraw']['pairs']] == [2, 3]
+    assert min(p['held share'] for p in scores['held']['pairs']) > 0.7
+    assert max(p['held share'] for p in scores['redraw']['pairs']) < 0.3
+    lone = evaluate.held_pairs(case.frames, [case.tracks[0]._replace(support=0.004), case.tracks[1]],
+                               lambda past, n, t: past[n])
+    assert [p['pair'] for p in lone['held']['pairs']] == [0, 1, 2, 3, 4]
+
+
+def test_causal_held_pairs_never_show_the_predicted_frame_and_sample_the_whole_shot(device):
+    tracks = [still(20), pan(-3.0, 20)]
+    frames = shot(tracks[1], device)
+    seen = []
+
+    def predict(past, n, t):
+        seen.append((len(past), n, t))
+        return render.at(past, tracks, n, t)
+
+    scores = evaluate.held_pairs(frames, tracks, predict, causal=True, sample=evaluate.SAMPLE)
+    assert scores['kind'] == 'causal' and all(size == n + 1 and t == n + 1 for size, n, t in seen)
+    pairs = [p['pair'] for p in scores['held']['pairs']]
+    assert len(pairs) == evaluate.SAMPLE and pairs[0] <= 2 and pairs[-1] >= 16
+    assert scores['held']['total']['over4'] < 0.01 * scores['held']['total']['pixels']
+    assert len(evaluate.held_pairs(frames, tracks, predict, causal=True)['held']['pairs']) == 19
+
+
+def test_a_stepped_track_is_scored_knot_to_knot(device):
+    track = stepped([0.0] * 3 + [9.0] * 3 + [18.0] * 3)
+    tracks = [still(9), track]
+    frames = shot(track, device)
+    assert evaluate.steps(tracks) == [(1, 4, 4.0), (4, 7, 7.0)]
+    good = evaluate.held_pairs(frames, tracks, moved(tracks))
+    held = evaluate.held_pairs(frames, tracks, lambda past, n, t: past[n])
+    assert good['moved'] == [] and [p['target'] for p in good['held']['pairs']] == [4, 7]
+    assert good['held']['total']['over4'] < 0.005 * good['held']['total']['pixels'] and good['judged'] > 0.8
+    assert held['held']['total']['over4'] > 0.5 * held['held']['total']['pixels']
+    twos = [still(6), stepped([0.0, 0.0, 7.0, 7.0, 14.0, 14.0])]
+    assert evaluate.steps(twos) == [(0, 2, 2.5), (2, 4, 4.5)]
+    mixed = twos + [pan(-1.0, 6, support=0.1)]
+    off = evaluate.held_pairs(shot(twos[1], device), mixed, moved(mixed))
+    assert off['moved'] == [0, 2] and off['held']['pairs'] == off['redraw']['pairs'] == []
 
 
 def test_identity_is_exact_for_layers_that_recompose_and_bad_for_layers_that_do_not(device):
@@ -140,23 +327,25 @@ def test_identity_is_exact_for_layers_that_recompose_and_bad_for_layers_that_do_
         ink[n, :, 20:40, 30 + 3 * n:50 + 3 * n] = 0.2
     frames = 0.1 * (1 - ink) + ink * back
 
-    def layers(n):
+    def layers_of(n):
         return [Layer(0, back[n], torch.zeros_like(back[n])), Layer(1, 0.1 * (1 - ink[n]), ink[n])]
 
-    good = evaluate.identity(frames, tracks, layers)
+    def at(layers_fn):
+        return lambda t: render.at(frames, tracks, render.nearest(t, 4), t, layers_fn)
+
+    good = evaluate.identity(frames, tracks, at(layers_of))
     assert good['total']['over4'] == 0 and good['total']['psnr'] > 60 and good['moved'] == []
-    bad = evaluate.identity(frames, tracks, lambda n: layers(n)[:1])
+    bad = evaluate.identity(frames, tracks, at(lambda n: layers_of(n)[:1]))
     assert bad['total']['over4'] == 4 * 400
 
 
 def test_identity_lists_the_frames_a_stepped_track_moves(device):
-    track = Track(torch.stack([g.translation(x, 0) for x in [0.0] * 3 + [9.0] * 3 + [18.0] * 3]), 'translation', SIZE, 1)
+    track = stepped([0.0] * 3 + [9.0] * 3 + [18.0] * 3)
     frames = shot(track, device)
-    score = evaluate.identity(frames, [still(9), track])
+    tracks = [still(9), track]
+    score = evaluate.identity(frames, tracks, lambda t: render.at(frames, tracks, render.nearest(t, 9), t))
     assert score['moved'] == [2, 3, 5, 6] and score['total']['over4'] == 0
     assert [f['frame'] for f in score['frames']] == [0, 1, 4, 7, 8]
-    ones = pan(-3.0, 9, support=0.9)
-    assert evaluate.identity(shot(ones, device), [ones, track._replace(support=0.1)])['moved'] == []
 
 
 def test_dropped_frames_score_the_interpolation(device):
@@ -167,73 +356,10 @@ def test_dropped_frames_score_the_interpolation(device):
         return [still(len(f)), pan(-5.3 * stride, len(f))]
 
     def convert_at(f, tracks, t):
-        return render.at(f, tracks, math.floor(t), t)
+        return render.at(f, tracks, render.nearest(t, len(f)), t)
 
     good = evaluate.dropped(frames, estimate, convert_at)
     held = evaluate.dropped(frames, estimate, lambda f, tracks, t: f[math.floor(t)])
     assert [s['frame'] for s in good['frames']] == [1, 3, 5, 7] and good['judged'] > 0.9
     assert good['total']['over4'] < 0.001 * good['total']['pixels']
     assert held['total']['over4'] > 0.5 * held['total']['pixels']
-
-
-def test_pairs_a_stepped_track_moves_on_purpose_are_left_out(device):
-    track = Track(torch.stack([g.translation(x, 0) for x in [0.0] * 3 + [9.0] * 3 + [18.0] * 3]), 'translation', SIZE, 1)
-    tracks = [still(9), track]
-    frames = shot(track, device)
-    good = evaluate.held_pairs(frames, tracks, moved(frames, tracks))
-    held = evaluate.held_pairs(frames, tracks, lambda n: frames[n])
-    assert good['moved'] == [1, 2, 4, 5] and [p['pair'] for p in good['pairs']] == [0, 3, 6, 7]
-    assert good['total']['over4'] <= held['total']['over4'] and good['judged'] < 0.6
-
-    def estimate(f):
-        return [still(len(f)), track._replace(matrices=track.matrices[::2] if len(f) < len(frames) else track.matrices)]
-
-    drop = evaluate.dropped(frames, estimate, lambda f, tracks, t: render.at(f, tracks, math.floor(t), t))
-    assert drop['moved'] == [3, 5] and [s['frame'] for s in drop['frames']] == [1, 7]
-    assert drop['total']['over4'] == 0
-
-
-def probe(path, entries):
-    out = subprocess.run(['ffprobe', '-v', 'error', '-count_frames', '-select_streams', 'v', '-show_entries',
-                          f'stream={entries}', '-of', 'json', str(path)], capture_output=True, text=True, check=True)
-    return json.loads(out.stdout)['streams'][0]
-
-
-def test_cli_converts_and_evaluates_a_shot_folder(tmp_path, monkeypatch, capsys, device):
-    frames = to_u16(shot(pan(-4.0, 9), device))
-    folder = tmp_path / 'shot'
-    for n, frame in enumerate(frames):
-        save_png(folder / f'f{n:05d}.png', frame)
-    monkeypatch.setattr(io, 'ROOT', tmp_path)
-    monkeypatch.setattr(tracks_, 'estimate', lambda f: [still(len(f)), pan(-4.0 * (2 if len(f) == 5 else 1), len(f))],
-                        raising=False)
-
-    cli.main(['convert', str(folder), '--count', '4'])
-    out = Path(capsys.readouterr().out.strip())
-    assert sorted(p.name for p in out.iterdir()) == [
-        'converted.mkv', 'converted.mp4', 'run.json', 'side-by-side.mp4', 'tracks.json']
-    assert probe(out / 'converted.mkv', 'codec_name,nb_read_frames') == {'codec_name': 'ffv1', 'nb_read_frames': '10'}
-    assert probe(out / 'side-by-side.mp4', 'width')['width'] == 2 * SIZE[1] + cli.DIVIDER
-    written = json.loads((out / 'tracks.json').read_text())
-    assert written[1]['runs'] == [[0, 0], [1, 1], [2, 2], [3, 3]] and written[0]['model'] == 'identity'
-
-    cli.main(['evaluate', str(folder)])
-    out = Path(capsys.readouterr().out.strip().splitlines()[-1])
-    results = json.loads((out / 'scores.json').read_text())
-    over4 = {name: r['total']['over4'] / r['total']['pixels'] for name, r in results.items()}
-    assert over4['held pairs'] < 0.01 and over4['held pairs, repetition'] > 0.5
-    assert over4['dropped frames'] < 0.01 and over4['dropped frames, repetition'] > 0.5
-    assert over4['identity'] == 0
-    assert all(torch.equal(a, frames[math.floor(t)]) for a, t in zip(cli.repeat(frames), render.times(9), strict=True))
-
-
-def test_cli_scores_a_synthetic_shot(tmp_path, monkeypatch, capsys, device):
-    truth = synth.make('pan', (54, 96), 6, 0, device)
-    monkeypatch.setattr(io, 'ROOT', tmp_path)
-    monkeypatch.setattr(tracks_, 'estimate', lambda f: truth.tracks, raising=False)
-    cli.main(['synth', 'pan', '--size', '54x96', '--frames', '6'])
-    out = Path(capsys.readouterr().out.strip().splitlines()[-1])
-    results = json.loads((out / 'scores.json').read_text())
-    assert set(results) == {'true layers', 'true tracks, no layers', 'converter', 'repetition'}
-    assert results['converter']['total']['psnr'] > results['repetition']['total']['psnr'] + 10
-    assert len(results['converter']['frames']) == len(truth.truth) == 13

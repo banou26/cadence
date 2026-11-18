@@ -1,19 +1,33 @@
 """Scores of converter outputs against exact truth or against what the source proves. See DESIGN.md, section 4.5."""
 
 import math
+from fractions import Fraction
 from itertools import islice
 from typing import Callable, Iterable
 
 import torch
+import torch.nn.functional as F
 from torch import Tensor
 
 from . import geometry, render
+from . import layers as layers_
 from . import tracks as tracks_
-from .io import to_float
-from .model import Track
+from .io import FPS_IN, FPS_OUT, to_float, to_u16
+from .model import Layer, Track
 
 CODES = (4, 12, 24)
 WORST = 5
+IDENTITY = 0.005
+HELD = 0.5
+TOLD = 0.001
+SAMPLE = 8
+GREY = 0.5
+BAND = 3
+FLIP = 0.15
+CRAWL = 2
+CLASSES = ('front', 'back', 'edge', 'strip')
+
+Predict = Callable[[Tensor, int, float], Tensor]
 
 
 def _image(x: Tensor) -> Tensor:
@@ -22,6 +36,14 @@ def _image(x: Tensor) -> Tensor:
 
 def _psnr(mse: float) -> float:
     return 10 * math.log10(1 / max(mse, 1e-10))
+
+
+def _eye(device) -> Tensor:
+    return torch.eye(3, dtype=torch.float64, device=device)
+
+
+def _step(track: Track, n: int, m: int) -> Tensor:
+    return track.matrices[n] @ torch.linalg.inv(track.matrices[m])
 
 
 def error(predicted: Tensor, truth: Tensor, mask: Tensor | None = None) -> dict:
@@ -73,20 +95,19 @@ def against_truth(shot, outputs: Iterable[Tensor]) -> dict:
 
 
 def noise(frames: Tensor, tracks: list[Track]) -> float:
-    """The shot's noise threshold in [0, 1] units, at least 1 code.
+    """The shot's noise threshold in [0, 1] units, as the layers measure it (`layers.noise`, DESIGN.md 4.1) under
+    the track with the most support, so a score and the converter call the same difference a match."""
+    u16 = frames if frames.dtype == torch.uint16 else to_u16(frames)
+    return layers_.noise(u16, max(tracks, key=lambda t: t.support))
 
-    Twice the robust spread (1.4826 median absolute deviation) of the difference between each frame and the frame
-    before it moved by the track with the most support, the median over pairs.
-    """
-    track = max(tracks, key=lambda t: t.support)
-    spreads = []
-    for n in range(len(frames) - 1):
-        a = _image(frames[n + 1])
-        b, valid = geometry.warp(_image(frames[n]), track.matrices[n] @ torch.linalg.inv(track.matrices[n + 1]))
-        d = (a - b)[:, valid].flatten()
-        spreads.append(float(1.4826 * (d - d.median()).abs().median()))
-    spreads = sorted(spreads) or [0.0]
-    return max(2 * spreads[len(spreads) // 2], 1 / 255)
+
+def still_share(tracks: list[Track]) -> float:
+    """The share of the frame that decisively holds still on screen: the support of the track that never moves."""
+    return max((t.support for t in tracks if not render.moves(t)), default=0.0)
+
+
+def _on(tracks: list[Track], t: float, m: int) -> bool:
+    return all(torch.allclose(tracks_.sample(track, t), track.matrices[m], atol=1e-6) for track in tracks)
 
 
 def held(after: Tensor, before: Tensor, tracks: list[Track], n: int, m: int, tau: float) -> Tensor:
@@ -98,49 +119,218 @@ def held(after: Tensor, before: Tensor, tracks: list[Track], n: int, m: int, tau
     a, b = _image(after), _image(before)
     out = torch.zeros(a.shape[-2:], dtype=torch.bool, device=a.device)
     for track in tracks:
-        reading = track.matrices[n] @ torch.linalg.inv(track.matrices[m])
+        reading = _step(track, n, m)
         r, _ = geometry.interval_residual(a, b, reading)
         out |= render.shows(reading, tuple(a.shape[-2:]), a.device) & (r <= tau)
     return out
 
 
-def _on_matrices(tracks: list[Track], n: int) -> bool:
-    return all(torch.allclose(tracks_.sample(t, n), t.matrices[n], atol=1e-6) for t in tracks)
+def _holding(frames: Tensor, tracks: list[Track], n: int, m: int, tau: float) -> tuple[Tensor, Tensor]:
+    """Frame `m`'s pixels that no moving track explains, decisively (residual over twice `tau` under each, inside
+    frame `n`), and those of them the identity explains."""
+    a, b = _image(frames[m]), _image(frames[n])
+    told = torch.ones(a.shape[-2:], dtype=torch.bool, device=a.device)
+    for track in tracks:
+        if render.moves(track):
+            r, valid = geometry.interval_residual(a, b, _step(track, n, m))
+            told &= valid & (r > 2 * tau)
+    r, _ = geometry.interval_residual(a, b, _eye(a.device))
+    return told, told & (r <= tau)
 
 
-def held_pairs(frames: Tensor, tracks: list[Track], predict: Callable[[int], Tensor]) -> dict:
-    """Held pair prediction: `predict(n)` (frame `n` rendered at `t = n + 1`) against frame `n + 1`.
+def _readings(frames: Tensor, tracks: list[Track], t: float, tau: float) -> list[tuple[Tensor, Tensor, Tensor]]:
+    """Per bracketing frame and track moved to `t`: the low and high bound an output pixel may take, and where the
+    reading lies inside the frame."""
+    count = len(frames)
+    n = min(math.floor(t), count - 1)
+    out = []
+    for m in dict.fromkeys((n, min(n + 1, count - 1))):
+        b = _image(frames[m])
+        pooled = torch.cat([-F.max_pool2d(-b[None], 3, 1, 1)[0], F.max_pool2d(b[None], 3, 1, 1)[0]])
+        for track in tracks:
+            a = track.matrices[m] @ torch.linalg.inv(tracks_.sample(track, t))
+            bounds, valid = geometry.sample(pooled, a)
+            moved, _ = geometry.warp(b, a)
+            out.append((torch.minimum(bounds[:3], moved) - tau, torch.maximum(bounds[3:], moved) + tau, valid))
+    return out
 
-    Judged only where frame `n + 1` holds what frame `n` shows under one of the tracks, with the shot's noise
-    threshold, and only on the pairs where every track sits on its measured matrix at `n + 1`; the others (a
-    stepped track's holds and steps, where frame `n + 1` is not what the converter should show at `n + 1`) are
-    listed as `moved`. Returns that threshold in codes, the judged share of all pixels, the total, every judged
-    pair's score with its judged share, and `worst`, the pairs with the most pixels over 12 codes first.
+
+def _unexplained(image: Tensor, readings: list[tuple[Tensor, Tensor, Tensor]]) -> Tensor:
+    held = torch.zeros(image.shape[-2:], dtype=torch.bool, device=image.device)
+    for lo, hi, valid in readings:
+        held |= valid & ((image >= lo) & (image <= hi)).all(0)
+    return ~held
+
+
+def _share(mask: Tensor) -> float:
+    return float(mask.float().mean())
+
+
+def _pooled(rows: list[dict], key: str) -> float:
+    counts = [r[key] for r in rows]
+    return sum(c for c, _ in counts) / max(sum(p for _, p in counts), 1)
+
+
+def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
+            classes: Callable[[float], Tensor] | None = None, fps: Fraction = FPS_OUT) -> dict:
+    """Output pixels that no source frame shows: the check that needs no ground truth.
+
+    `at(t)` is the converter's output at time `t`; it is called once for every output instant at `fps`, in order.
+    At an instant strictly between source frames, an output pixel is made up when neither frame that brackets `t`,
+    read under any of the tracks moved to `t`, holds its value: within the range of the 3 x 3 around the read
+    position or at the resampled value, widened by the shot's `noise`. `classes(t)` is an int map (H, W) indexing
+    CLASSES (`layer_classes`).
+
+    Returns shares in [0, 1] over the instants between frames: `made up`, `moved` (pixels over the threshold from
+    both bracketing frames at the same place), per class when `classes` is given, `worst` (the instants with the
+    most made up pixels), every instant in `frames`, and the controls: `whole t` (the same test at the whole
+    instants, 0 when the output is the source there), `repetition` (plain repetition, 0 by construction) and
+    `grey strip` (the strip class painted mid grey, near 1 when the test can see a hole there; None without classes).
     """
     tau = noise(frames, tracks)
-    scores, moved = [], []
-    for n in range(len(frames) - 1):
-        if not _on_matrices(tracks, n + 1):
-            moved.append(n)
+    count = len(frames)
+    rows, whole = [], []
+    for t in render.times(count, FPS_IN, fps):
+        image = _image(at(t))
+        readings = _readings(frames, tracks, t, tau)
+        bad = _unexplained(image, readings)
+        if t == math.floor(t):
+            whole.append(_share(bad))
             continue
-        mask = held(frames[n + 1], frames[n], tracks, n, n + 1, tau)
-        scores.append(error(predict(n), frames[n + 1], mask) | {'pair': n, 'judged': float(mask.float().mean())})
-    out = _summary(scores, 'pair')
-    judged = sum(s['judged'] for s in scores) / max(len(frames) - 1, 1)
-    return out | {'noise': tau * 255, 'judged': judged, 'moved': moved}
+        n = math.floor(t)
+        a, b = _image(frames[n]), _image(frames[min(n + 1, count - 1)])
+        apart = ((image - a).abs().amax(0) > tau) & ((image - b).abs().amax(0) > tau)
+        row = {'t': t, 'made up': _share(bad), 'moved': _share(apart), 'repetition': _share(_unexplained(a, readings))}
+        if classes is not None:
+            labels = classes(t)
+            strip = labels == CLASSES.index('strip')
+            grey = _unexplained(torch.where(strip[None], GREY, image), readings) & strip
+            row |= {name: [int((bad & (labels == k)).sum()), int((labels == k).sum())] for k, name in enumerate(CLASSES)}
+            row['grey strip'] = [int(grey.sum()), int(strip.sum())]
+        rows.append(row)
+    mean = lambda key: sum(r[key] for r in rows) / max(len(rows), 1)
+    out = {
+        'noise': tau * 255, 'made up': mean('made up'), 'moved': mean('moved'),
+        'worst': [r['t'] for r in sorted(rows, key=lambda r: -r['made up'])[:WORST]],
+        'controls': {'whole t': sum(whole) / max(len(whole), 1), 'repetition': mean('repetition'),
+                     'grey strip': _pooled(rows, 'grey strip') if classes is not None else None},
+    }
+    if classes is not None:
+        out['classes'] = {name: _pooled(rows, name) for name in CLASSES}
+    return out | {'frames': rows}
 
 
-def identity(frames: Tensor, tracks: list[Track], layers: render.Layers | None = None) -> dict:
-    """The output at each whole `t = n` (`render.at`) against source frame `n`.
+def layer_classes(count: int, tracks: list[Track], layers: Callable[[int], list[Layer]]) -> Callable[[float], Tensor]:
+    """The class map of a layered render at time `t`: an int map (H, W) indexing CLASSES, from frame `n =
+    render.nearest(t, count)`'s front (its last layer, where the mean transmission is under 0.5) moved to `t`.
 
-    Judged on the frames where every track the render uses sits on its measured matrix; the others (inside the
-    holds of a stepped track, which the render moves on purpose) are listed as `moved`.
+    `strip`: what the front covered in frame `n` at the back layer's position and no longer covers at `t`, the
+    part the render had to complete. `edge`: within BAND px of the front's edge at `t`. Then `front` and `back`.
     """
-    used = tracks if layers is not None else [t for t in [render.dominant(tracks)] if t is not None]
+    def classes(t: float) -> Tensor:
+        n = render.nearest(t, count)
+        frame = layers(n)
+        front = (frame[-1].transmission.mean(0) < 0.5)[None].float()
+
+        def moved(layer: Layer) -> Tensor:
+            track = tracks[layer.track]
+            a = track.matrices[n] @ torch.linalg.inv(tracks_.sample(track, t))
+            return geometry.sample(front, a, mode='nearest')[0][0] > 0.5
+
+        now, covered = moved(frame[-1]), moved(frame[0])
+        labels = torch.where(now, CLASSES.index('front'), CLASSES.index('back'))
+        labels[layers_.dilate(now, BAND) & layers_.dilate(~now, BAND)] = CLASSES.index('edge')
+        labels[covered & ~now] = CLASSES.index('strip')
+        return labels
+    return classes
+
+
+def flips(frames: Tensor, tracks: list[Track], layers: Callable[[int], list[Layer]]) -> dict:
+    """Layer labels that change where the content provably held on screen: crawling lines, a front that flickers.
+
+    Held between frames `n` and `n + 1`: the pair matches under the identity and decisively not under any moving
+    track. Such a pixel flips when its front or back label (front where the last layer's mean transmission is
+    under 0.5) differs between `layers(n)` and `layers(n + 1)`, or that transmission differs by more than FLIP in a
+    channel. Near 0 for layers that do not crawl. `control` is the share the front of `n + 1` shrunk by CRAWL px
+    would flip, a crawl the score must see. Returns shares of the held pixels, per pair and over the shot.
+    """
+    tau = noise(frames, tracks)
+    rows = []
+    for n in range(len(frames) - 1):
+        _, still = _holding(frames, tracks, n, n + 1, tau)
+        t0, t1 = layers(n)[-1].transmission, layers(n + 1)[-1].transmission
+        f0, f1 = t0.mean(0) < 0.5, t1.mean(0) < 0.5
+        flip = (f0 != f1) | ((t0 - t1).abs().amax(0) > FLIP)
+        crawl = f0 != (f1 & ~layers_.dilate(~f1, CRAWL))
+        rows.append({'pair': n, 'held': int(still.sum()), 'flips': int((flip & still).sum()),
+                     'control': int((crawl & still).sum())})
+    total = max(sum(r['held'] for r in rows), 1)
+    ranked = sorted(rows, key=lambda r: -r['flips'] / max(r['held'], 1))
+    return {'noise': tau * 255, 'flips': sum(r['flips'] for r in rows) / total,
+            'control': sum(r['control'] for r in rows) / total, 'held': total / (len(rows) * frames[0, 0].numel()),
+            'worst': [r['pair'] for r in ranked[:WORST]], 'pairs': rows}
+
+
+def steps(tracks: list[Track]) -> list[tuple[int, int, float]]:
+    """The held pair steps `(n, m, t)`: frame `n` rendered at time `t` predicts frame `m`.
+
+    From hold to hold of the moving track with the most support: the centre frame of one hold rendered at the centre
+    time of the next, against that hold's centre frame (on ones `n, n + 1, n + 1`). Every pair when nothing moves.
+    """
+    moving = [t for t in tracks if render.moves(t)]
+    if not moving:
+        return [(n, n + 1, float(n + 1)) for n in range(len(tracks[0].matrices) - 1)]
+    centres = [((a + b) // 2, (a + b) / 2) for a, b in tracks_.runs(max(moving, key=lambda t: t.support))]
+    return [(n, m, t) for (n, _), (m, t) in zip(centres, centres[1:])]
+
+
+def _spread(items: list, count: int | None) -> list:
+    if count is None or len(items) <= count:
+        return items
+    return [items[int((i + 0.5) * len(items) / count)] for i in range(count)]
+
+
+def held_pairs(frames: Tensor, tracks: list[Track], predict: Predict, causal: bool = False,
+               sample: int | None = None) -> dict:
+    """Held pair prediction: `predict(past, n, t)`, frame `n` rendered at time `t` from `past = frames[:n + 1]` (it
+    never sees the frame it predicts), against frame `m`, for every step of `steps(tracks)`.
+
+    Judged only where frame `m` holds what frame `n` shows under one of the tracks, with the shot's noise threshold,
+    and only on steps where every track sits at `t` on its measured matrix of frame `m`; the others are listed as
+    `moved`. A step is `held` when its drawings held (most of the pixels no moving track explains are explained by
+    the identity, or the shot has under IDENTITY of the frame holding still, where every step counts), else
+    `redraw`. `sample` scores that many steps spread over the shot instead of all of them (a causal predictor that
+    builds its model from `past` for every step is slow; use at least SAMPLE). `causal` says the predictor's model
+    was built from `past` alone; without it the result is labelled an upper bound.
+    """
+    tau = noise(frames, tracks)
+    one = still_share(tracks) < IDENTITY
+    todo = [s for s in steps(tracks) if _on(tracks, s[2], s[1])]
+    moved = [s[0] for s in steps(tracks) if not _on(tracks, s[2], s[1])]
+    out = {'held': [], 'redraw': []}
+    for n, m, t in _spread(todo, sample):
+        mask = held(frames[m], frames[n], tracks, n, m, tau)
+        told, still = _holding(frames, tracks, n, m, tau)
+        share = None if one or _share(told) < TOLD else int(still.sum()) / int(told.sum())
+        row = error(predict(frames[:n + 1], n, t), frames[m], mask) | {
+            'pair': n, 'target': m, 't': t, 'judged': _share(mask), 'held share': share}
+        out['held' if share is None or share >= HELD else 'redraw'].append(row)
+    scored = out['held'] + out['redraw']
+    return {'kind': 'causal' if causal else 'upper bound: the model read every frame', 'noise': tau * 255,
+            'judged': sum(s['judged'] for s in scored) / max(len(scored), 1), 'moved': moved,
+            'held': _summary(out['held'], 'pair'), 'redraw': _summary(out['redraw'], 'pair')}
+
+
+def identity(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor]) -> dict:
+    """The output at each whole time `t = n` (`at(t)`) against source frame `n`.
+
+    Judged on the frames where every track sits on its measured matrix; the others (inside the holds of a stepped
+    track, which the render moves on purpose) are listed as `moved`.
+    """
     scores, moved = [], []
     for n in range(len(frames)):
-        if _on_matrices(used, n):
-            scores.append(error(render.at(frames, tracks, n, n, layers), frames[n]) | {'frame': n})
+        if _on(tracks, n, n):
+            scores.append(error(at(float(n)), frames[n]) | {'frame': n})
         else:
             moved.append(n)
     return _summary(scores, 'frame') | {'moved': moved}
@@ -162,11 +352,11 @@ def dropped(frames: Tensor, estimate: Callable[[Tensor], list[Track]],
     count = (len(frames) - 1) // 2
     scores, moved = [], []
     for j in range(count):
-        if not _on_matrices(full, 2 * j + 1):
+        if not _on(full, 2 * j + 1, 2 * j + 1):
             moved.append(2 * j + 1)
             continue
         mask = held(frames[2 * j + 1], frames[2 * j], full, 2 * j, 2 * j + 1, tau)
         predicted = convert_at(even, tracks, j + 0.5)
-        scores.append(error(predicted, frames[2 * j + 1], mask) | {'frame': 2 * j + 1, 'judged': float(mask.float().mean())})
+        scores.append(error(predicted, frames[2 * j + 1], mask) | {'frame': 2 * j + 1, 'judged': _share(mask)})
     out = _summary(scores, 'frame')
     return out | {'noise': tau * 255, 'judged': sum(s['judged'] for s in scores) / max(count, 1), 'moved': moved}

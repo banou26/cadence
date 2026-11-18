@@ -179,17 +179,45 @@ def test_a_redrawn_drawing_on_ones_takes_its_step_from_its_neighbours(device, fa
     assert error(moving(result)[0], truth) < 0.15
 
 
-def test_steps_that_carry_a_redraw_stay_on_the_identity(device):
+@pytest.mark.parametrize('redrawn', [1.0, 0.5])
+def test_steps_that_carry_a_redraw_stay_on_the_identity(device, redrawn):
+    """A cel stepping on threes whose drawing changes at every step, wholly or its top half: the steps are not rigid."""
     back = texture(400, 900, device, 14)
-    cels = [texture(400, 900, device, 20 + n // 3) for n in range(18)]
+    cel = texture(400, 900, device, 19)
     mask = torch.zeros(400, 900, device=device)
     mask[100:300, 250:500] = 1
     frames = []
     for n in range(18):
+        drawn = cel.clone()
+        rows = int(100 + 200 * redrawn)
+        drawn[:, 100:rows] = texture(400, 900, device, 20 + n // 3)[:, 100:rows]
         step = g.translation(-150 + 14.0 * (n // 3), -60)
-        frames.append(frames_of([(back, None, [g.translation(-150, -60)]), (cels[n], mask, [step])], 1, device, seed=n)[0])
+        frames.append(frames_of([(back, None, [g.translation(-150, -60)]), (drawn, mask, [step])], 1, device, seed=n)[0])
     result = tracks.estimate(torch.stack(frames))
     assert moving(result) == []
+
+
+def test_a_stepped_layer_over_a_slow_pan_holds_where_it_holds(device):
+    back = offset(-150, -30, pan([-2.0] * 17))
+    front = [g.translation(-60 - 15.0 * (n // 3), -40) for n in range(18)]
+    mask = torch.zeros(400, 900, device=device)
+    mask[100:300, 200:500] = 1
+    tex_b, tex_f = texture(400, 900, device, 21), texture(400, 900, device, 22)
+    result = tracks.estimate(frames_of([(tex_b, None, back), (tex_f, mask, front)], 18, device))
+    found = moving(result)
+    assert len(found) == 2
+    stepped = min(found, key=lambda t: error(t, front))
+    assert tracks.runs(stepped) == [(3 * k, 3 * k + 2) for k in range(6)] and error(stepped, front) < 0.1
+
+
+def test_a_small_drawing_stepping_over_a_pan_stays_with_the_drawings(device):
+    back = offset(-150, -30, pan([-5.0] * 17))
+    cel = [g.translation(-60 - 12.0 * (n // 3), -40) for n in range(18)]
+    mask = torch.zeros(400, 900, device=device)
+    mask[200:224, 160:184] = 1
+    tex_b, tex_f = texture(400, 900, device, 23), texture(400, 900, device, 24)
+    result = tracks.estimate(frames_of([(tex_b, None, back), (tex_f, mask, cel)], 18, device))
+    assert len(moving(result)) == 1 and error(moving(result)[0], back) < 0.1
 
 
 def test_a_stepped_layer_with_a_shake_on_ones_still_holds(device):
@@ -205,7 +233,7 @@ def test_a_stepped_layer_with_a_shake_on_ones_still_holds(device):
 def test_exact_copies_on_holds_leave_the_threshold_sane(device):
     xs = [-15.0 * (n // 3) for n in range(18)]
     tex = texture(400, 900, device, 16)
-    frames = frames_of([(tex, None, [g.translation(x - 120, -30) for x in xs])], 18, device)
+    frames = frames_of([(tex, None, [g.translation(x - 120, -30) for x in xs])], 18, device, noise=3.0)
     frames = torch.stack([frames[3 * (n // 3)] for n in range(18)])
     result = tracks.estimate(frames)
     assert len(moving(result)) == 1

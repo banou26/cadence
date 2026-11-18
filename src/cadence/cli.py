@@ -22,18 +22,19 @@ from .model import Track
 
 DIVIDER = 2
 MODES = ('layers', 'moved', 'repeat')
-EDGE = 0.05
-STRIP = 0.05
+EDGE = 0.2
+STRIP = 0.2
 WHOLE = 0.01
 Layers = Callable[..., list] | None
 
 
 class Plan(NamedTuple):
-    """The mode a shot is converted with, why (the first reason, then every mode that was ruled out), and the made
-    up scores of its output (`evaluate.made_up`)."""
+    """The mode a shot is converted with, why (the first reason, then every mode that was ruled out), the made up
+    scores of its output (`evaluate.made_up`), and those of every mode tried, without the per instant rows."""
     mode: str
     why: list[str]
     made: dict
+    tried: dict
 
 
 def _device() -> str:
@@ -187,15 +188,16 @@ def choose(frames: Tensor, tracks: list[Track], split: Layers, mode: str = 'auto
     """
     order, reason = _order(tracks, split, mode)
     classes = None if split is None else evaluate.layer_classes(len(frames), tracks, split)
-    why = [reason]
+    why, tried = [reason], {}
     for m in order:
         draw = renderer(m, frames, tracks, split)
         with sink(m) if sink else nullcontext() as feed:
             at = draw if feed is None else (lambda t: feed(t, draw(t)))
             made = evaluate.made_up(frames, tracks, at, classes, fps)
+        tried[m] = {k: v for k, v in made.items() if k != 'frames'}
         wrong = problem(made) if mode == 'auto' and m != 'repeat' else None
         if wrong is None:
-            return Plan(m, why, made)
+            return Plan(m, why, made, tried)
         why.append(f'{m} ruled out: {wrong}')
 
 
@@ -253,7 +255,7 @@ def convert(shot: str | Path, fps: Fraction = io.FPS_OUT, what: str = 'convert',
         scores['flips'] = evaluate.flips(frames, tracks, split)
     summary = {'shot': name, 'frames': len(frames), 'fps': str(fps), 'mode': plan.mode, 'why': plan.why,
                'converted': plan.mode != 'repeat', 'moved': plan.made['moved'],
-               'holds still': evaluate.still_share(tracks), 'scores': scores}
+               'holds still': evaluate.still_share(tracks), 'tried': plan.tried, 'scores': scores}
     (folder / 'tracks.json').write_text(json.dumps(tracks_json(tracks), indent=1) + '\n')
     (folder / 'summary.json').write_text(json.dumps(summary, indent=1) + '\n')
     return summary, folder
@@ -266,7 +268,7 @@ def scores(frames: Tensor, tracks: list[Track], mode: str = 'auto', fps: Fractio
     with plain repetition. `estimate` (`tracks.estimate` by default) is called once more, on the even frames."""
     split = _split(frames, tracks, mode)
     plan = choose(frames, tracks, split, mode, fps)
-    out = {'mode': plan.mode, 'why': plan.why, 'made up': plan.made}
+    out = {'mode': plan.mode, 'why': plan.why, 'tried': plan.tried, 'made up': plan.made}
     known = {len(frames): tracks}
     made = {}
 

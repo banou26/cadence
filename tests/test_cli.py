@@ -124,6 +124,7 @@ def test_auto_takes_the_layers_and_falls_back_when_they_make_up_the_strip(tmp_pa
     lines, out = run('convert', str(folder))
     summary = json.loads((out / 'summary.json').read_text())
     assert summary['mode'] == 'moved' and summary['why'][1].startswith('layers ruled out: made up strip 100.00% over')
+    assert summary['tried']['layers']['classes']['strip'] == 1 and summary['tried']['moved']['made up'] == 0
     assert 'fell back: layers ruled out' in lines[0] and 'flips' not in summary['scores']
     assert (out / 'held-59.94.mkv').exists() and probe(out / 'held-59.94.mkv', 'nb_read_frames')['nb_read_frames'] == '23'
 
@@ -160,7 +161,7 @@ def test_evaluate_scores_the_chosen_mode_next_to_its_controls(tmp_path, monkeypa
     monkeypatch.setattr(layers_, 'split', split)
     lines, out = run('evaluate', str(folder))
     results = json.loads((out / 'scores.json').read_text())
-    assert list(results) == ['mode', 'why', 'made up', 'flips', 'held pairs, upper bound', 'identity', 'dropped frames',
+    assert list(results) == ['mode', 'why', 'tried', 'made up', 'flips', 'held pairs, upper bound', 'identity', 'dropped frames',
                              'dropped frames, repetition', 'held pairs', 'held pairs, repetition']
     identity = results['identity']['total']
     assert results['mode'] == 'layers' and identity['over12'] == 0 and identity['over4'] < 0.001 * identity['pixels']

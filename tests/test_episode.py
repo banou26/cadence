@@ -41,8 +41,8 @@ def write_video(frames, path):
     chapters.write_text(';FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=2000\ntitle=one\n')
     video = subprocess.Popen(
         ['ffmpeg', '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb48le', '-s', f'{w}x{h}', '-r', str(FPS),
-         '-i', '-', '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000', '-i', str(chapters),
-         '-map', '0:v', '-map', '1:a', '-map_chapters', '2', '-shortest',
+         '-i', '-', '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=6', '-i', str(chapters),
+         '-map', '0:v', '-map', '1:a', '-map_chapters', '2',
          '-vf', 'scale=out_color_matrix=bt709:out_range=tv,format=yuv420p10le', '-c:v', 'libx265', '-preset', 'ultrafast',
          '-x265-params', 'log-level=error:keyint=24', '-colorspace', 'bt709', '-color_primaries', 'bt709',
          '-color_trc', 'bt709', '-c:a', 'libopus', str(path)], stdin=subprocess.PIPE)

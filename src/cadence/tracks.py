@@ -197,18 +197,16 @@ def _jacobian(bx: Tensor, by: Tensor, xn: Tensor, yn: Tensor, model: str) -> lis
 def _update(q: Tensor, model: str, size: tuple[int, int]) -> Tensor:
     h, w = size
     s = max(h, w) / 2
-    hm = torch.zeros(len(q), 8, dtype=torch.float64, device=q.device)
-    q = q.double() / s
-    if model == 'translation':
-        hm[:, 2], hm[:, 5] = q[:, 0], q[:, 1]
-    elif model == 'similarity':
-        hm[:, 2], hm[:, 5] = q[:, 0], q[:, 1]
-        hm[:, 0], hm[:, 4] = q[:, 2], q[:, 2]
-        hm[:, 1], hm[:, 3] = -q[:, 3], q[:, 3]
+    q = q.detach().double().cpu() / s
+    hm = torch.zeros(len(q), 9, dtype=torch.float64)
+    if model == 'homography':
+        hm[:, :8] = q
     else:
-        hm = q
-    d = torch.cat([hm, torch.zeros_like(hm[:, :1])], 1).reshape(-1, 3, 3) + torch.eye(3, dtype=hm.dtype, device=hm.device)
-    c = torch.tensor([[s, 0, (w - 1) / 2], [0, s, (h - 1) / 2], [0, 0, 1]], dtype=hm.dtype, device=hm.device)
+        hm[:, 2], hm[:, 5] = q[:, 0], q[:, 1]
+        if model == 'similarity':
+            hm[:, 0], hm[:, 4], hm[:, 1], hm[:, 3] = q[:, 2], q[:, 2], -q[:, 3], q[:, 3]
+    d = hm.reshape(-1, 3, 3) + torch.eye(3, dtype=torch.float64)
+    c = torch.tensor([[s, 0, (w - 1) / 2], [0, s, (h - 1) / 2], [0, 0, 1]], dtype=torch.float64)
     return c @ d @ torch.linalg.inv(c)
 
 
@@ -250,7 +248,7 @@ def _align(a: Tensor, b: Tensor, m: Tensor, model: str, iters: int = 8, weight: 
         grad = (wj @ r.flatten(1)[:, :, None]).double()
         eye = torch.eye(hess.shape[-1], dtype=hess.dtype, device=hess.device)
         step = -torch.linalg.solve(hess + 1e-6 * eye * (hess.diagonal(0, 1, 2).mean(-1)[:, None, None] + 1e-12), grad)[..., 0]
-        m = _update(step, model, (h, w)) @ m
+        m = _update(step, model, (h, w)).to(m.device) @ m
     return m, agree
 
 
@@ -583,19 +581,15 @@ def _project(m: np.ndarray, model: str, size: tuple[int, int]) -> np.ndarray:
     return np.array([[a, -b, tx], [b, a, ty], [0, 0, 1]])
 
 
-def _level(source: Tensor, index: list[int]) -> Tensor:
-    return torch.cat([_luma(source[k:k + 1]) for k in index]) if source.dtype == torch.uint16 else source[index]
-
-
 def _measure(source: Tensor, size: tuple[int, int], starts: list[int], ends: list[int], init: list[Tensor],
              weights: list[Tensor], model: str, sigma: float, chunk: int = 8) -> tuple[Tensor, Tensor]:
-    """Robust alignment of frame pairs (start, end) on weighted pixels of the start frame, on `source`: the
-    `uint16` frames (full resolution) or a luma level. The robust scale never goes under 3 noise spreads of that
-    level. Returns full resolution matrices and the share of the weight that agrees."""
+    """Robust alignment of frame pairs (start, end) on weighted pixels of the start frame, on the luma level
+    `source` of a shot of `size`. The robust scale never goes under 3 noise spreads of that level. Returns full
+    resolution matrices and the share of the weight that agrees."""
     f = size[0] / source.shape[-2]
     out, share = [], []
     for i in range(0, len(starts), chunk):
-        a, b = _level(source, starts[i:i + chunk]), _level(source, ends[i:i + chunk])
+        a, b = source[starts[i:i + chunk]], source[ends[i:i + chunk]]
         w = F.interpolate(torch.stack(weights[i:i + chunk])[:, None].float(), size=tuple(a.shape[-2:]),
                           mode='bilinear', align_corners=False)
         m0 = _finer(torch.stack(init[i:i + chunk]).to(a.device), 1 / f)
@@ -612,7 +606,7 @@ def _still(source: Tensor, size: tuple[int, int], starts: list[int], motions: li
     out = []
     for i in range(0, len(starts), chunk):
         s = starts[i:i + chunk]
-        a, b = _level(source, s), _level(source, [k + 1 for k in s])
+        a, b = source[s], source[[k + 1 for k in s]]
         w = F.interpolate(torch.stack(weights[i:i + chunk])[:, None].float(), size=tuple(a.shape[-2:]),
                           mode='bilinear', align_corners=False)
         m = _finer(torch.stack(motions[i:i + chunk]).to(a.device), 1 / f)
@@ -687,22 +681,22 @@ def _solve(guess: list[Tensor], holds: list[bool], measured: list[tuple[int, int
     return [_project(_from_corners(u, x[run[n]]), model, size) for n in range(count)]
 
 
-def _refine(frames: Tensor, pairs: list[Pair], choice: list[int], regions: list, sigma: float, model: str,
+def _refine(full: Tensor, pairs: list[Pair], choice: list[int], regions: list, sigma: float, model: str,
             baselines: tuple[int, ...] = (1, 2, 4)) -> tuple[list[np.ndarray], list[bool]]:
     """A linked track's matrices: motions re-measured on its own pixels, holds tested, positions solved jointly."""
     n = len(choice)
     eye = torch.eye(3, dtype=torch.float64)
     motions = [pairs[p].matrices[c].cpu() if c > 0 else (eye if c == 0 else None) for p, c in enumerate(choice)]
     seen = [p for p in range(n) if choice[p] >= 0]
-    size = tuple(frames.shape[-2:])
-    measured, share = _measure(frames, size, seen, [p + 1 for p in seen], [motions[p] for p in seen],
+    size = tuple(full.shape[-2:])
+    measured, share = _measure(full, size, seen, [p + 1 for p in seen], [motions[p] for p in seen],
                                [regions[p] for p in seen], model, sigma)
     loose = 0.2 if model == 'similarity' else 0.0
     for p, m, sh in zip(seen, measured, share):
         if float(_spread(m, motions[p], size)) < 1.5 + loose * float(_spread(motions[p], eye, size)) and sh > 0.2:
             motions[p] = m
     holds = [False] * n
-    for p, still in zip(seen, _still(frames, size, seen, [motions[p] for p in seen], [regions[p] for p in seen], sigma)):
+    for p, still in zip(seen, _still(full, size, seen, [motions[p] for p in seen], [regions[p] for p in seen], sigma)):
         if still:
             holds[p] = True
             motions[p] = eye
@@ -714,7 +708,7 @@ def _refine(frames: Tensor, pairs: list[Pair], choice: list[int], regions: list,
                 starts.append(p)
                 ends.append(p + b)
                 init.append(chained[p + b] @ torch.linalg.inv(chained[p]))
-    found, share = _measure(frames, size, starts, ends, init, [regions[p] for p in starts], model, sigma)
+    found, share = _measure(full, size, starts, ends, init, [regions[p] for p in starts], model, sigma)
     kept = []
     for s, e, m0, m, sh in zip(starts, ends, init, found, share):
         if float(_spread(m, m0, size)) < 1.5 and sh > 0.2:
@@ -742,6 +736,7 @@ def estimate(frames: Tensor) -> list[Track]:
     pairs = _decide(frames, candidates, 3 * sigma, 0.002)
     pairs = _decide(frames, _polish(half, pairs, sigma), 3 * sigma, 0.002)
     del quarter, candidates
+    full = torch.cat([_luma(frames[i:i + 16]) for i in range(0, count, 16)])
     linked = _tracks(pairs, size)
     holding = [sum(c[p] == 0 for c, _ in linked) for p in range(count - 1)]
     tracks = [Track(still, 'identity', size,
@@ -749,7 +744,7 @@ def estimate(frames: Tensor) -> list[Track]:
     for choice, regions in linked:
         moved = [pairs[p].models[c] for p, c in enumerate(choice) if c > 0]
         model = 'similarity' if 2 * moved.count('similarity') > len(moved) else 'translation'
-        matrices, _ = _refine(frames, pairs, choice, regions, sigma, model)
+        matrices, _ = _refine(full, pairs, choice, regions, sigma, model)
         support = float(np.mean([float(pairs[p].support[c]) if c > 0 else 0.0 for p, c in enumerate(choice)]))
         if support < SUPPORT:
             continue

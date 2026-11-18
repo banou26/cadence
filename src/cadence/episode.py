@@ -149,7 +149,7 @@ def _luma(frame: Tensor) -> Tensor:
     """Luma at half resolution, less its mean over `AROUND` px: what is left is texture and edges."""
     w = torch.tensor(LUMA, device=frame.device).view(3, 1, 1) / 65535
     y = F.avg_pool2d((frame.float() * w).sum(0, keepdim=True)[None], 2)
-    return (y - F.avg_pool2d(y, AROUND, 1, AROUND // 2, count_include_pad=False))[0, 0] if AROUND else y[0, 0]
+    return (y - F.avg_pool2d(y, AROUND, 1, AROUND // 2, count_include_pad=False))[0, 0]
 
 
 def _pool(x: Tensor) -> Tensor:
@@ -445,16 +445,13 @@ def convert(path: str | Path, start: float, duration: float, fps: Fraction = io.
             captions[text] = cli.caption(f'{text} | {cli.rate(fps)} fps', size).to(device)
         return captions[text]
 
-    def burn(image: Tensor, text: str) -> Tensor:
-        mark = caption(text)
-        return torch.where(mark == 2, 1.0, torch.where(mark == 1, 0.0, io.to_float(image)))
-
     bar = torch.ones(3, size[0], cli.DIVIDER, device=device)
     jobs = [(folder / f'{stem}.video.mp4', False), (folder / f'{stem}-side-by-side.video.mp4', False)]
     waited = 0.0
     with cli._encoders(jobs, fps) as send:
         for t, image, plain, label, left in outputs(source, found, fps, device, longest, report):
-            both = io.to_u16(torch.cat([burn(plain, left), bar, burn(image, label)], -1))
+            halves = [cli._burn(io.to_float(plain), caption(left)), bar, cli._burn(io.to_float(image), caption(label))]
+            both = io.to_u16(torch.cat(halves, -1))
             sent = time.time()
             send([image, both])
             waited += time.time() - sent

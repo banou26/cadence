@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 import torch
 
-from cadence import episode, io, render, synth
+from cadence import cli, episode, io, render, synth
 from cadence import layers as layers_
 from cadence import planes as planes_
 from cadence import tracks as tracks_
@@ -164,6 +164,12 @@ def test_the_video_has_every_output_frame_its_rate_and_the_sound(done, video):
     assert streams == ['video', 'audio']
     side = ffprobe(folder / 'clip-0000-59.94-side-by-side.mp4', 'v', 'nb_read_frames,width')
     assert int(side['nb_read_frames']) == math.ceil(count * 2.5) and side['width'] == 2 * SIZE[1] + 2
+    raw = subprocess.run(['ffmpeg', '-v', 'error', '-i', str(folder / 'clip-0000-59.94-side-by-side.mp4'), '-frames:v',
+                          '1', '-f', 'rawvideo', '-pix_fmt', 'gray', '-'], capture_output=True, check=True).stdout
+    first = np.frombuffer(raw, np.uint8).reshape(SIZE[0], -1).astype(float)
+    for half, text in ((first[:, :SIZE[1]], 'plain repetition'), (first[:, SIZE[1] + 2:], summary['shots'][0]['mode'])):
+        mark = cli.caption(f'shot 0 | {text} | 59.94 fps', SIZE).numpy()
+        assert half[mark == 2].mean() > 200 and half[mark == 1].mean() < 60
     assert [c['frame'] for c in summary['cuts']] == [j - LEAD for j in JOINS]
     assert (folder / 'shots.jpg').exists() and len(summary['shots']) == 4
 

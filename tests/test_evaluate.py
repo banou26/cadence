@@ -92,6 +92,23 @@ def test_held_pairs_is_near_zero_for_a_moved_frame_and_bad_for_repetition(device
     assert held['total']['psnr'] < good['total']['psnr'] - 15
 
 
+def test_held_pairs_reads_frame_n_at_m_n_times_m_next_inverse(device):
+    h, w = SIZE
+    zoom = Track(torch.stack([g.about(g.similarity(1.4 * 1.01 ** n, 0.2 + 0.01 * n, -12.0 * n, 0.5 * n), 0.3 * w, 0.4 * h)
+                              for n in range(6)]), 'similarity', SIZE, 1.0)
+    tracks = [still(6), zoom]
+    frames = shot(zoom, device)
+    good = evaluate.held_pairs(frames, tracks, moved(frames, tracks))
+    assert good['noise'] < 1.5 and good['judged'] > 0.8
+    assert good['total']['over4'] < 0.005 * good['total']['pixels']
+
+
+def test_noise_is_twice_the_spread_of_a_pair_difference(device):
+    tracks = [still(6), pan(-5.0, 6)]
+    frames = shot(tracks[1], device, grain=2 / 255)
+    assert abs(evaluate.noise(frames, tracks) * 255 - 2 * math.sqrt(2) * 2) < 0.3
+
+
 def test_held_pairs_judges_only_what_the_source_shows_holding(device):
     tracks = [still(6), pan(-5.3, 6)]
     frames = shot(tracks[1], device)

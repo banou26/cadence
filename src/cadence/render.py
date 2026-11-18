@@ -118,7 +118,8 @@ def dominant(tracks: list[Track]) -> Track | None:
 
 
 def at(frames: Tensor, tracks: list[Track], n: int, t: float, layers: Layers | None = None) -> Tensor:
-    """The output image at time `t` built from source frame `n` (float, 3 x H x W), as `convert` makes it.
+    """The output image at time `t` built from source frame `n` (float in [0, 1], 3 x H x W), as `convert` makes it
+    before rounding.
 
     Without layers the frame moves with the dominant track as in `single`, or stays as it is when that track does
     not move. With layers (a function from a frame index to its layers, one per track in a fixed order) each layer
@@ -127,7 +128,7 @@ def at(frames: Tensor, tracks: list[Track], n: int, t: float, layers: Layers | N
     """
     if layers is None:
         track = dominant(tracks)
-        return _image(frames[n]) if track is None else _single(frames, track, n, t)
+        return (_image(frames[n]) if track is None else _single(frames, track, n, t)).clamp(0, 1)
     parts = []
     for i, layer in enumerate(layers(n)):
         colour, transmission, shown = _moved_layer(layer, tracks, n, t)
@@ -136,7 +137,7 @@ def at(frames: Tensor, tracks: list[Track], n: int, t: float, layers: Layers | N
                             tracks[layer.track], n, t)
             colour, transmission = both[:3], both[3:].clamp(0, 1)
         parts.append((colour, transmission, shown))
-    return _over(parts)
+    return _over(parts).clamp(0, 1)
 
 
 def convert(frames: Tensor, tracks: list[Track], layers: Layers | None = None,

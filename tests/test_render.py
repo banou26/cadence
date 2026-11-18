@@ -91,6 +91,33 @@ def test_border_pixels_look_backwards_on_a_stepped_track(device):
     assert (out - truth - 0.05 * 3)[:, :, width + 4:-4].abs().max() < 2e-3
 
 
+def zoomed(count):
+    h, w = SIZE
+    return track_of([g.about(g.similarity(1.4 * 1.01 ** n, 0.2 + 0.01 * n, -12.0 * n, 0.5 * n), 0.3 * w, 0.4 * h)
+                     for n in range(count)], 'similarity')
+
+
+def test_frames_are_read_at_m_n_times_m_t_inverse_on_a_track_that_does_not_commute(device):
+    track = zoomed(5)
+    frames = shot(track, device)
+    for t in (0.4, 2.8, 3.6):
+        truth = picture(tracks.sample(track, t), device)
+        assert (render.single(frames, track, t) - truth)[:, 8:-8, 8:-2].abs().max() < 2 / 255
+
+
+def test_at_is_what_convert_writes(device):
+    track = track_of([g.translation(-3.3 * n, 0) for n in range(3)])
+    columns = torch.arange(SIZE[1], device=device)
+    frames = torch.stack([((columns + 3.3 * n) % 24 < 12).float().expand(3, *SIZE) for n in range(3)])
+
+    def layers(n):
+        return [Layer(0, frames[n], torch.zeros_like(frames[n]))]
+
+    for given in (None, layers):
+        for t, out in zip(render.times(3), render.convert(frames, [track], given), strict=True):
+            assert (render.at(frames, [track], math.floor(t), t, given) - to_float(out)).abs().max() < 1 / 65535
+
+
 def test_a_point_no_frame_shows_repeats_the_edge(device):
     track = track_of([g.translation(-6.0 * n, 0) for n in range(4)])
     frames = shot(track, device)
@@ -115,8 +142,8 @@ def front_parts(matrix, device):
     return alpha * GLOW.to(device)[:, None, None], 1 - alpha * OPACITY.to(device)[:, None, None]
 
 
-def layered(device):
-    back = track_of([g.translation(-12.0 * n, 0.7 * n) for n in range(5)])
+def layered(device, back=None):
+    back = back or track_of([g.translation(-12.0 * n, 0.7 * n) for n in range(5)])
     front = track_of([g.translation(3.2 * n, -1.3 * n) for n in range(5)])
 
     def layers(n):
@@ -157,6 +184,13 @@ def test_composite_moves_back_and_front_by_their_own_tracks(device):
         assert (full - expected)[:, 4:-4, :front].abs().max() < 1e-2
         assert t > 3 or (image - expected)[:, 4:-4, :front].abs().max() > 0.05
         assert torch.equal(full[:, rows:-2, front:-cols], image[:, rows:-2, front:-cols])
+
+
+def test_each_layer_is_read_at_m_n_times_m_t_inverse(device):
+    tracks_, layers, frames, truth = layered(device, zoomed(5))
+    for t in (0.4, 2.8, 3.6):
+        image = render.at(frames, tracks_, math.floor(t), t, layers)
+        assert (image - truth(t))[:, 8:-8, 8:-2].abs().max() < 2 / 255
 
 
 def test_layers_composite_back_to_front(device):

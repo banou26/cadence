@@ -251,13 +251,14 @@ def _order(tracks: list[Track], carried: list[float] | None, mode: str) -> tuple
 
 
 def problem(made: dict) -> str | None:
-    """Why a mode's scores rule it out, or None: over DRAGGED of at least JUDGED motions dragged (content on the
-    wrong track), or made up shares over EDGE in the edge band or STRIP in the strip, or WHOLE of the frame when
-    there are no classes."""
-    if made['judged'] >= JUDGED and made['dragged'] > DRAGGED:
-        return f'{made["dragged"]:.1%} of the motions are taken back by the next frame, over {DRAGGED:.0%}'
+    """Why a mode's scores rule it out, or None. With classes (a backdrop under held drawings): made up shares over
+    EDGE in the edge band or STRIP in the strip. Without: over DRAGGED of at least JUDGED motions dragged (content
+    on the wrong track), or WHOLE of the frame made up. Dragged motions do not rule out a shot with held drawings:
+    there the drawings, and the flat paint an encoder leaves untouched from frame to frame, read as taken back."""
     shares = made.get('classes')
     if shares is None:
+        if made['judged'] >= JUDGED and made['dragged'] > DRAGGED:
+            return f'{made["dragged"]:.1%} of the motions are taken back by the next frame, over {DRAGGED:.0%}'
         return f'made up {made["made up"]:.2%} of the frame, over {WHOLE:.1%}' if made['made up'] > WHOLE else None
     over = [f'{name} {shares[name]:.2%} over {bound:.1%}' for name, bound in (('edge', EDGE), ('strip', STRIP))
             if shares[name] > bound]

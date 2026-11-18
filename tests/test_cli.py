@@ -215,6 +215,7 @@ def test_a_mode_that_drags_is_ruled_out_only_on_enough_motions():
     assert 'taken back' in cli.problem(made)
     assert cli.problem(made | {'judged': 10}) is None
     assert cli.problem(made | {'dragged': 0.05}) is None
+    assert cli.problem(made | {'classes': {'edge': 0.0, 'strip': 0.0}}) is None
 
 
 def test_an_asked_mode_is_kept(tmp_path, monkeypatch, run, device):

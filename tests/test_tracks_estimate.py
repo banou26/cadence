@@ -90,7 +90,7 @@ def test_two_layers_at_different_speeds_are_two_tracks(device):
     assert len(found) == 2
     for truth in (back, front):
         errors = sorted(error(t, truth) for t in found)
-        assert errors[0] < 0.1 and errors[1] > 10
+        assert errors[0] < 0.01 and errors[1] > 10
 
 
 def test_a_held_layer_over_a_sliding_one_is_the_identity_track(device):
@@ -114,6 +114,7 @@ def test_a_stepped_layer_holds_exactly_and_steps_where_it_steps(device):
     track = moving(result)[0]
     assert tracks.runs(track) == [(3 * k, 3 * k + 2) for k in range(6)]
     assert error(track, truth) < 0.05
+    assert result[0] is track and identity_of(result).support < 0.01, 'what holds with a stepped track is not still'
 
 
 def test_a_zoom_is_a_similarity_track(device):
@@ -246,12 +247,18 @@ def test_a_stepped_layer_with_a_shake_on_ones_still_holds(device):
     assert tracks.runs(moving(result)[0]) == [(3 * k, 3 * k + 2) for k in range(6)]
 
 
+def threshold(frames):
+    lum, half = tracks._levels(frames)
+    return tracks._noise(lum, tracks._seeds(half, tuple(frames.shape[-2:])))
+
+
 def test_exact_copies_on_holds_leave_the_threshold_sane(device):
     xs = [-15.0 * (n // 3) for n in range(18)]
     tex = texture(400, 900, device, 16)
     frames = frames_of([(tex, None, [g.translation(x - 120, -30) for x in xs])], 18, device, noise=3.0)
-    frames = torch.stack([frames[3 * (n // 3)] for n in range(18)])
-    result = tracks.estimate(frames)
+    copies = torch.stack([frames[3 * (n // 3)] for n in range(18)])
+    assert threshold(copies) > 0.8 * threshold(frames)
+    result = tracks.estimate(copies)
     assert len(moving(result)) == 1
     assert tracks.runs(moving(result)[0]) == [(3 * k, 3 * k + 2) for k in range(6)]
 
@@ -298,5 +305,6 @@ def test_synthetic_scenes(device, scene):
         best = min(result, key=lambda t: corners_error(t, truth.matrices, size))
         print(f'{scene} {truth.model} support {truth.support:.3f}: {corners_error(best, truth.matrices, size):.3f} px')
         assert corners_error(best, truth.matrices, size) < 0.2, scene
+        assert tracks.runs(best)[-1][0] <= tracks.runs(truth)[-1][0] + 1, 'comes to rest where the truth does'
         if scene.startswith('stepped'):
             assert tracks.runs(best) == tracks.runs(truth)

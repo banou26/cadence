@@ -204,6 +204,37 @@ def _steady(frames: Tensor, fronts: list[Tensor], front: Track, thr: float) -> l
     return out
 
 
+def _over_holds(frames: Tensor, values: list[Tensor], front: Track, thr: float) -> list[Tensor]:
+    """Each frame's `values` (C, H, W) averaged over the run of frames through which the pixel did not change
+    in the front's coordinates, so what holds on screen has one transmission for as long as it holds."""
+    count = len(values)
+    size = tuple(values[0].shape[-2:])
+
+    def carried(x: Tensor, n: int, m: int) -> Tensor:
+        return x if len(tracks_.runs(front)) == 1 else geometry.sample(x.float(), _step(front, n, m), size)[0].half()
+
+    def same(n: int, m: int) -> Tensor:
+        residual, inside = geometry.interval_residual(to_float(frames[n]), to_float(frames[m]), _step(front, n, m))
+        return ((residual < thr) & inside).half()
+
+    sums, counts = [values[0].half()], [torch.ones(size, dtype=torch.half, device=frames.device)]
+    for n in range(1, count):
+        keep = same(n, n - 1)
+        sums.append(values[n].half() + keep * carried(sums[n - 1], n, n - 1))
+        counts.append(1 + keep * carried(counts[n - 1][None], n, n - 1)[0])
+    out = [None] * count
+    back_sum, back_count = values[-1].half(), counts[0] * 0 + 1
+    out[-1] = (sums[-1].float() / counts[-1].float()).half()
+    for n in range(count - 2, -1, -1):
+        keep = same(n, n + 1)
+        back_sum = values[n].half() + keep * carried(back_sum, n, n + 1)
+        back_count = 1 + keep * carried(back_count[None], n, n + 1)[0]
+        total = sums[n].float() + back_sum.float() - values[n].float()
+        out[n] = (total / (counts[n].float() + back_count.float() - 1)).half()
+        sums[n] = counts[n] = None
+    return out
+
+
 def _ahead(proof: list[Evidence], back: Track, front: Track) -> bool:
     """Whether `back` is the one in front after all: the pixels proven to follow `front` keep their place under
     `back`'s motion much better than under `front`'s own. A front stays in front on anything less."""
@@ -294,12 +325,7 @@ def split(frames: Tensor, tracks: list[Track]) -> Callable[..., list[Layer]] | N
         b, known = plates.view(plate, back.matrices[n], size)
         return b + lights[n].float(), known
 
-    cache: dict[tuple[int, frozenset], list[Layer]] = {}
-
-    def layers(n: int, without: frozenset = frozenset()) -> list[Layer]:
-        """Frame `n`'s layers, back to front. Frames in `without` are not read to complete the back layer."""
-        if (n, without) in cache:
-            return cache[n, without]
+    def edge(n: int) -> Tensor:
         a = frame(n)
         b, known = lit(n)
         others = []
@@ -310,7 +336,24 @@ def split(frames: Tensor, tracks: list[Track]) -> Callable[..., list[Layer]] | N
                 there, inside = geometry.warp(torch.cat([frame(m), bm]), step)
                 seen_m, _ = geometry.sample(km[None].float(), step, size, 'nearest')
                 others.append((there[:3], there[3:], known & inside & (seen_m[0] > 0.5)))
-        trans = _transmission(a, b, fronts[n], proof[n], others, thr)
+        return _transmission(a, b, fronts[n], proof[n], others, thr)
+
+    def soft(n: int) -> Tensor:
+        t = edge(n)
+        return torch.cat([t, ((t > 0.03) & (t < 0.97)).any(0, keepdim=True).float()])
+
+    through = _over_holds(frames, [soft(n) for n in range(count)], front, thr)
+    cache: dict[tuple[int, frozenset], list[Layer]] = {}
+
+    def layers(n: int, without: frozenset = frozenset()) -> list[Layer]:
+        """Frame `n`'s layers, back to front. Frames in `without` are not read to complete the back layer."""
+        if (n, without) in cache:
+            return cache[n, without]
+        a = frame(n)
+        b, _ = lit(n)
+        mean, partly = through[n][:3].float(), through[n][3].float()
+        trans = torch.where((partly >= 0.5)[None], mean, mean.round())
+        trans = torch.where(trans < 0.03, torch.zeros_like(trans), torch.where(trans > 0.97, torch.ones_like(trans), trans))
         pure = (trans.amin(0) > 0.999) & ~dilate(fronts[n], 2)
         behind = b - lights[n].float()
         need = ~pure

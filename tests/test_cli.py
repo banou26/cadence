@@ -126,14 +126,12 @@ def test_auto_takes_the_layers_and_falls_back_when_they_make_up_the_strip(tmp_pa
     monkeypatch.setattr(layers_, 'split', lambda f, tr: holed)
     lines, out = run('convert', str(folder))
     summary = json.loads((out / 'summary.json').read_text())
-    assert summary['mode'] == 'moved' and summary['why'][1].startswith('layers ruled out: made up strip 100.00% over')
-    assert summary['tried']['layers']['classes']['strip'] == 1 and summary['tried']['moved']['made up'] == 0
-    assert 'fell back: layers ruled out' in lines[0] and 'flips' not in summary['scores']
+    assert summary['mode'] == 'repeat' and summary['why'][1].startswith('layers ruled out: made up strip 100.00% over')
+    assert summary['tried']['layers']['classes']['strip'] == 1 and 'moved' not in summary['tried']
+    assert lines[0].startswith('held: NOT CONVERTED, plain repetition only (') and 'layers ruled out' in lines[0]
+    assert 'flips' not in summary['scores']
     assert (out / 'held-59.94.mkv').exists() and probe(out / 'held-59.94.mkv', 'nb_read_frames')['nb_read_frames'] == '23'
 
-    monkeypatch.setattr(cli, 'EDGE', -1)
-    lines, _ = run('convert', str(folder))
-    assert lines[0].startswith('held: NOT CONVERTED, plain repetition only (') and 'moved ruled out: made up edge' in lines[0]
     lines, _ = run('convert', str(folder), '--mode', 'layers')
     assert lines[0].startswith('held: layers, ') and 'fell back' not in lines[0]
 

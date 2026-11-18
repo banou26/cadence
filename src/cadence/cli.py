@@ -158,8 +158,8 @@ def _order(tracks: list[Track], split: Layers, mode: str) -> tuple[list[str], st
     if still < evaluate.IDENTITY:
         return list(MODES[1:]), f'{still:.2%} of the frame holds still, under {evaluate.IDENTITY:.1%}: one moving image'
     if split is None:
-        return list(MODES[1:]), f'{still:.2%} of the frame holds still, but the layers do not apply to this shot'
-    return list(MODES), f'{still:.2%} of the frame holds still over one moving track'
+        return ['repeat'], f'{still:.2%} of the frame holds still and the layers do not apply to this shot'
+    return ['layers', 'repeat'], f'{still:.2%} of the frame holds still over one moving track'
 
 
 def problem(made: dict) -> str | None:
@@ -176,8 +176,9 @@ def problem(made: dict) -> str | None:
 def choose(frames: Tensor, tracks: list[Track], split: Layers, mode: str = 'auto', fps: Fraction = io.FPS_OUT,
            sink: Callable | None = None) -> Plan:
     """The mode to convert with. 'auto' starts at 'layers' when at least `evaluate.IDENTITY` of the frame holds still
-    over one moving track and `split` applies, at 'moved' when something moves, else at 'repeat', and falls back to
-    the next mode while `problem` rules one out. An asked mode is kept whatever it makes up.
+    over a moving track and `split` applies, at 'moved' when the whole frame is one moving image, else at 'repeat',
+    and falls back to 'repeat' while `problem` rules one out. A shot with drawings that hold still is never moved
+    as one image: that would drag them. An asked mode is kept whatever it makes up.
 
     `sink(mode)`, when given, is a context manager whose value `feed(t, image)` sees every output of an attempt as
     it is scored and returns the image, so a caller can write the attempt while it is judged.

@@ -41,8 +41,8 @@ LUMA = (0.2126, 0.7152, 0.0722)
 
 
 class Source(NamedTuple):
-    """A range of a video file: `count` frames from frame `first`, at `fps`, of `size` (H, W). `offset` is the
-    video stream's start time in seconds."""
+    """A range of a video file: `count` frames from frame `first`, at `fps`, of `size` (H, W). `offset` is when the
+    video stream starts, in seconds after the file's start (where ffmpeg's `-ss` counts from)."""
     path: Path
     first: int
     count: int
@@ -97,13 +97,15 @@ def seconds(text: str) -> float:
 
 def probe(path: str | Path, start: float, duration: float) -> Source:
     """The frames of the first video stream of `path` shown from `start` for `duration` seconds: the first frame
-    at or after `start` through the last one before `start + duration`."""
+    at or after `start` through the last one before `start + duration`, both counted from the file's start as a
+    player shows it."""
     out = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries',
-                          'stream=r_frame_rate,width,height,start_time', '-of', 'json', str(path)],
+                          'stream=r_frame_rate,width,height,start_time:format=start_time', '-of', 'json', str(path)],
                          capture_output=True, text=True, check=True)
-    stream = json.loads(out.stdout)['streams'][0]
+    info = json.loads(out.stdout)
+    stream = info['streams'][0]
     fps = Fraction(stream['r_frame_rate'])
-    offset = float(stream.get('start_time') or 0.0)
+    offset = float(stream.get('start_time') or 0.0) - float(info['format'].get('start_time') or 0.0)
     first = math.ceil((start - offset) * fps - 1e-6)
     count = math.ceil((start + duration - offset) * fps - 1e-6) - first
     return Source(Path(path), first, count, fps, (int(stream['height']), int(stream['width'])), offset)
@@ -291,7 +293,8 @@ def _timed(clock: dict, stage: str, fn: Callable, *args):
 
 
 def convert_piece(frames: Tensor, fps: Fraction = io.FPS_OUT) -> Converted:
-    """Convert one piece of a shot (N, 3, H, W, `uint16` on the GPU) in the mode `cli.choose` picks in auto mode.
+    """Convert one piece of a shot (N, 3, H, W, `uint16` on the GPU) as `cli.convert` does in auto mode: the layers
+    or planes `cli.layered` makes, then the mode `cli.choose` picks.
 
     A piece in which nothing moves (`still`) is repeated without estimating tracks, as is one whose estimated
     tracks do not move. Any error makes it plain repetition, with the error as the reason, never a failure.
@@ -305,8 +308,8 @@ def convert_piece(frames: Tensor, fps: Fraction = io.FPS_OUT) -> Converted:
         info['tracks'] = [_brief(t) for t in found]
         if not any(render.moves(t) for t in found):
             return Converted(None, info | {'mode': 'repeat', 'why': ['no moving track was found']})
-        split = _timed(clock, 'layers', cli._split, frames, found, 'auto')
-        plan = _timed(clock, 'choose', cli.choose, frames, found, split, 'auto', fps)
+        split, kind = _timed(clock, 'layers', cli.layered, frames, found, 'auto')
+        plan = _timed(clock, 'choose', lambda: cli.choose(frames, found, split, 'auto', fps, kind=kind or 'layers'))
         info |= {'mode': plan.mode, 'why': plan.why, 'holds still': round(evaluate.still_share(found), 4),
                  'made up': round(plan.made['made up'], 5), 'moved': round(plan.made['moved'], 4)}
         draw = None if plan.mode == 'repeat' else cli.renderer(plan.mode, frames, found, split)

@@ -8,7 +8,10 @@ import pytest
 import torch
 
 from cadence import episode, io, render, synth
+from cadence import layers as layers_
+from cadence import planes as planes_
 from cadence import tracks as tracks_
+from test_evaluate import layered, pan, still
 
 SIZE = (270, 480)
 FPS = Fraction(24000, 1001)
@@ -41,7 +44,7 @@ def write_video(frames, path):
     chapters.write_text(';FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=2000\ntitle=one\n')
     video = subprocess.Popen(
         ['ffmpeg', '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb48le', '-s', f'{w}x{h}', '-r', str(FPS),
-         '-i', '-', '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=6', '-i', str(chapters),
+         '-i', '-', '-f', 'lavfi', '-i', 'aevalsrc=sin(2*PI*(100*t+500*t*t)):s=48000:d=6', '-i', str(chapters),
          '-map', '0:v', '-map', '1:a', '-map_chapters', '2',
          '-vf', 'scale=out_color_matrix=bt709:out_range=tv,format=yuv420p10le', '-c:v', 'libx265', '-preset', 'ultrafast',
          '-x265-params', 'log-level=error:keyint=24', '-colorspace', 'bt709', '-color_primaries', 'bt709',
@@ -50,6 +53,21 @@ def write_video(frames, path):
     video.stdin.close()
     assert video.wait() == 0
     return path
+
+
+def sound(path):
+    raw = subprocess.run(['ffmpeg', '-v', 'error', '-i', str(path), '-map', '0:a:0', '-ac', '1', '-ar', '48000', '-f',
+                          'f32le', '-'], capture_output=True, check=True).stdout
+    return np.frombuffer(raw, np.float32)
+
+
+def ahead(path, video, at):
+    """Milliseconds by which the sound of `path` runs ahead of the sound of `video` from `at` seconds (a chirp, so
+    the correlation has one peak)."""
+    out, whole = sound(path)[:96000], sound(video)
+    start, slack = round(at * 48000), 4800
+    c = np.correlate(whole[start - slack:start + slack + len(out)], out, 'valid')
+    return (int(np.argmax(c)) - slack) / 48
 
 
 def ffprobe(path, stream, entries):
@@ -99,6 +117,19 @@ def test_decode_starts_at_the_first_frame_after_start(video, source, decoded, de
         assert len(part) == 6 and all(torch.equal(f, whole[first + j]) for j, f in enumerate(part))
 
 
+def test_a_file_whose_clock_starts_late_is_read_from_its_own_start(video, source, decoded, device, tmp_path):
+    late = tmp_path / 'late.mkv'
+    subprocess.run(['ffmpeg', '-v', 'error', '-i', str(video), '-map', '0', '-c', 'copy', '-output_ts_offset', '1',
+                    str(late)], check=True)
+    shifted = episode.probe(late, START, 10.0)
+    assert shifted[1:3] == source[1:3]
+    assert all(torch.equal(a, b) for a, b in zip(episode.decode(shifted, None, device), decoded, strict=True))
+    picture = tmp_path / 'picture.mp4'
+    io.encode(decoded[:24], picture)
+    episode._mux(picture, shifted._replace(count=24), tmp_path / 'both.mp4')
+    assert abs(ahead(tmp_path / 'both.mp4', video, LEAD / FPS)) < 1
+
+
 def test_the_cuts_are_found_and_nothing_else(scanned):
     assert scanned.count == 81 - LEAD
     assert scanned.cuts == [0] + [j - LEAD for j in JOINS]
@@ -119,15 +150,15 @@ def test_pieces_cover_every_frame_once_and_stay_short():
     assert len([p for p in plan if p.shot == 1]) == 3 and len([p for p in plan if p.shot == 2]) == 7
 
 
-def test_the_video_has_every_output_frame_its_rate_and_the_sound(done):
+def test_the_video_has_every_output_frame_its_rate_and_the_sound(done, video):
     summary, folder, _ = done
     count = 81 - LEAD
     name = folder / f'clip-0000-59.94.mp4'
-    video = ffprobe(name, 'v', 'nb_read_frames,r_frame_rate,width')
-    assert int(video['nb_read_frames']) == len(render.times(count, FPS, io.FPS_OUT)) == math.ceil(count * 2.5)
-    assert Fraction(video['r_frame_rate']) == io.FPS_OUT and video['width'] == SIZE[1]
-    sound = float(ffprobe(name, 'a', 'duration')['duration'])
-    assert abs(sound - count / FPS) < 0.03
+    picture = ffprobe(name, 'v', 'nb_read_frames,r_frame_rate,width')
+    assert int(picture['nb_read_frames']) == len(render.times(count, FPS, io.FPS_OUT)) == math.ceil(count * 2.5)
+    assert Fraction(picture['r_frame_rate']) == io.FPS_OUT and picture['width'] == SIZE[1]
+    length = float(ffprobe(name, 'a', 'duration')['duration'])
+    assert abs(length - count / FPS) < 0.03 and abs(ahead(name, video, LEAD / FPS)) < 1
     streams = subprocess.run(['ffprobe', '-v', 'error', '-show_entries', 'stream=codec_type', '-of', 'csv=p=0',
                               str(name)], capture_output=True, text=True, check=True).stdout.split()
     assert streams == ['video', 'audio']
@@ -202,6 +233,17 @@ def test_a_shot_that_raises_inside_the_converter_comes_out_as_repetition(source,
     whys = [r['why'][0] for r in reports]
     assert [r['mode'] for r in reports] == ['repeat'] * 4
     assert sum('ZeroDivisionError' in why for why in whys) == 3 and 'nothing moves' in whys[1]
+
+
+def test_a_piece_of_several_moving_tracks_is_converted_as_planes(monkeypatch, device):
+    case = layered(9, device)
+    monkeypatch.setattr(tracks_, 'estimate', lambda f: [pan(-4.0, len(f), 0.4), pan(-1.0, len(f), 0.1), still(len(f))])
+    monkeypatch.setattr(layers_, 'split', lambda f, tr: None)
+    solved = []
+    monkeypatch.setattr(planes_, 'solve', lambda f, tr: solved.append(len(tr)))
+    monkeypatch.setattr(planes_, 'layers', lambda f, tr, planes: case.layers)
+    converted = episode.convert_piece(case.frames)
+    assert solved == [2] and converted.info['mode'] == 'planes' and converted.draw is not None
 
 
 def test_a_still_shot_is_passed_through_bit_for_bit(source, scanned, decoded, device, monkeypatch):

@@ -17,6 +17,7 @@ from torch import Tensor
 FPS_IN = Fraction(24000, 1001)
 FPS_OUT = Fraction(60000, 1001)
 ROOT = Path(__file__).resolve().parents[2]
+THREADS = 4
 
 
 def frame_paths(shot: str | Path) -> list[Path]:
@@ -68,17 +69,17 @@ def encode(frames: Iterable[Tensor], path: str | Path, fps: Fraction = FPS_OUT, 
     """Encode frames (3, H, W) to a video with ffmpeg.
 
     The default is H.264, 8 bit 4:2:0 at a quality meant for review in any player. `lossless` writes
-    FFV1 at 16 bit RGB instead (use a `.mkv` path).
+    FFV1 at 16 bit RGB instead (use a `.mkv` path). An encoder takes `THREADS` threads: the machine is shared.
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     codec = (
-        ['-c:v', 'ffv1', '-level', '3', '-pix_fmt', 'rgb48le']
+        ['-c:v', 'ffv1', '-level', '3', '-pix_fmt', 'rgb48le', '-threads', str(THREADS)]
         if lossless else
         ['-vf', 'scale=in_range=pc:out_range=tv:out_color_matrix=bt709,format=yuv420p',
          '-c:v', 'libx264', '-preset', 'slow', '-crf', '12',
          '-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709', '-movflags', '+faststart',
-         '-video_track_timescale', str(fps.numerator)]
+         '-video_track_timescale', str(fps.numerator), '-threads', str(THREADS)]
     )
     process = None
     for frame in frames:

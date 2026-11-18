@@ -1,0 +1,404 @@
+import math
+from typing import NamedTuple
+
+import pytest
+import torch
+import torch.nn.functional as F
+from scipy import ndimage
+
+from cadence import geometry as g
+from cadence import layers
+from cadence.io import to_float
+from cadence.model import Track
+
+SIZE = (160, 320)
+COUNT = 10
+SPEED = (-9.3, 0.35)
+SS = 4
+INK = (0.10, 0.08, 0.12)
+FILL = (0.85, 0.55, 0.45)
+CODE = 1 / 255
+
+
+class Scene(NamedTuple):
+    frames: torch.Tensor
+    alpha: torch.Tensor
+    backdrop: torch.Tensor
+    tracks: list
+    thr: float
+
+
+def pixels(device, ss=1):
+    h, w = SIZE
+    off = (torch.arange(ss, device=device, dtype=torch.float64) + 0.5) / ss - 0.5
+    y = (torch.arange(h, device=device, dtype=torch.float64)[:, None] + off).reshape(-1)
+    x = (torch.arange(w, device=device, dtype=torch.float64)[:, None] + off).reshape(-1)
+    return torch.meshgrid(y, x, indexing='ij')
+
+
+def texture(u, v, flat_from=None, seed=3):
+    gen = torch.Generator().manual_seed(seed)
+    out = []
+    for c in range(3):
+        value = torch.full_like(u, 0.5)
+        for _ in range(8):
+            f = 0.04 + 0.2 * float(torch.rand(1, generator=gen))
+            a = 2 * math.pi * float(torch.rand(1, generator=gen))
+            p = 2 * math.pi * float(torch.rand(1, generator=gen))
+            value = value + 0.045 * torch.cos(2 * math.pi * f * (u * math.cos(a) + v * math.sin(a)) + p)
+        out.append(value)
+    tex = torch.stack(out)
+    if flat_from is not None:
+        k = ((u - flat_from) / 6).clamp(0, 1)
+        tex = tex * (1 - k) + torch.tensor([0.35, 0.5, 0.62], device=u.device, dtype=u.dtype)[:, None, None] * k
+    return tex
+
+
+def backdrop(device, n, flat_from=None, speed=SPEED):
+    y, x = pixels(device)
+    return texture(x - speed[0] * n, y - speed[1] * n, flat_from).float()
+
+
+def disc(cx, cy, r):
+    return lambda x, y: torch.hypot(x - cx, y - cy) - r
+
+
+def box(x0, y0, x1, y1):
+    return lambda x, y: torch.maximum(torch.maximum(x0 - x, x - x1), torch.maximum(y0 - y, y - y1))
+
+
+def ring(cx, cy, r, hole):
+    return lambda x, y: torch.maximum(torch.hypot(x - cx, y - cy) - r, hole - torch.hypot(x - cx, y - cy))
+
+
+def line(x0, y0, x1, y1, width):
+    def sd(x, y):
+        dx, dy = x1 - x0, y1 - y0
+        t = (((x - x0) * dx + (y - y0) * dy) / (dx * dx + dy * dy)).clamp(0, 1)
+        return torch.hypot(x - x0 - t * dx, y - y0 - t * dy) - width / 2
+    return sd
+
+
+def cel(device, shapes, dx=0.0, dy=0.0, fill=FILL, ink=2.0):
+    """Premultiplied colour (3, H, W) and coverage (H, W) of shapes filled and outlined with `ink` px of ink."""
+    y, x = pixels(device, SS)
+    sd = torch.stack([s(x - dx, y - dy) for s in shapes]).amin(0)
+    inside = sd < 0
+    inked = inside & (sd > -ink) if ink else torch.zeros_like(inside)
+    colour = torch.where(inked, torch.tensor(INK, device=device, dtype=torch.float64)[:, None, None],
+                         torch.tensor(fill, device=device, dtype=torch.float64)[:, None, None]) * inside
+    pool = lambda t: F.avg_pool2d(t[None].float(), SS)[0]
+    return pool(colour), pool(inside[None].double())[0]
+
+
+def scene(device, shapes=(), moves=lambda n: (0.0, 0.0), flat_from=None, fill=FILL, ink=2.0, light=lambda n: 1.0,
+          glow=None, grain=1.0, count=COUNT, seed=0) -> Scene:
+    """A backdrop sliding by SPEED px a frame under one cel held still on screen, moved by `moves(n)` per frame."""
+    gen = torch.Generator().manual_seed(seed)
+    frames, alphas, backs = [], [], []
+    for n in range(count):
+        b = backdrop(device, n, flat_from)
+        p, a = cel(device, shapes, *moves(n), fill, ink) if shapes else (torch.zeros_like(b), torch.zeros_like(b[0]))
+        image = p + (1 - a) * b
+        if glow is not None:
+            image = image + glow * (1 - image)
+        image = image * light(n) + grain * CODE * torch.randn(image.shape, generator=gen).to(device)
+        frames.append((image.clamp(0, 1) * 65535).round().to(torch.uint16))
+        alphas.append(a)
+        backs.append(b)
+    eye = torch.eye(3, dtype=torch.float64, device=device)
+    matrices = torch.stack([g.translation(SPEED[0] * n, SPEED[1] * n, device) for n in range(count)])
+    tracks = [Track(matrices, 'translation', SIZE, 0.6), Track(eye.repeat(count, 1, 1), 'identity', SIZE, 0.3)]
+    frames = torch.stack(frames)
+    return Scene(frames, torch.stack(alphas), torch.stack(backs), tracks, layers.noise(frames, tracks[0]))
+
+
+def run(s: Scene, n_frames=None) -> list:
+    """Every frame's (back, front) layers."""
+    lay = layers.split(s.frames, s.tracks)
+    assert lay is not None
+    return [lay(n) for n in range(len(s.frames))]
+
+
+def fronts(out: list) -> list:
+    return [front.transmission.amax(0) < 0.5 for _, front in out]
+
+
+def distance(mask: torch.Tensor) -> torch.Tensor:
+    """Distance in pixels from each pixel to the other side of `mask`'s edge."""
+    m = mask.cpu().numpy()
+    d = torch.from_numpy(ndimage.distance_transform_edt(m) + ndimage.distance_transform_edt(~m))
+    return d.to(mask.device)
+
+
+def errors(s: Scene, est: torch.Tensor, n: int) -> dict:
+    """Missed and extra front pixels against the true mask, more than 2 px from its edge and within 2 px."""
+    true = s.alpha[n] >= 0.5
+    away = distance(true) > 2
+    return {'missed away': int((true & ~est & away).sum()), 'extra away': int((~true & est & away).sum()),
+            'missed edge': int((true & ~est & ~away).sum()), 'extra edge': int((~true & est & ~away).sum()),
+            'area': int(true.sum())}
+
+
+def flips(a: torch.Tensor, b: torch.Tensor) -> int:
+    return int((a ^ b).sum())
+
+
+@pytest.fixture(scope='module')
+def held(device):
+    s = scene(device, [disc(160, 80, 40)], count=16)
+    return s, run(s)
+
+
+MIDDLE = range(2, 14)
+
+
+def test_noise_threshold_is_measured_between_3_and_8_codes_on_grain_of_one_code(device, held):
+    s, _ = held
+    assert 3.5 * CODE < s.thr < 7.5 * CODE
+    clear = ~F.max_pool2d((s.alpha.amax(0) > 0)[None, None].float(), 7, 1, 3)[0, 0].bool()
+    residuals = []
+    for n in range(0, 15, 3):
+        step = s.tracks[0].matrices[n + 1] @ torch.linalg.inv(s.tracks[0].matrices[n])
+        r, inside = g.interval_residual(to_float(s.frames[n]), to_float(s.frames[n + 1]), step)
+        residuals.append(r[inside & clear])
+    q = float(torch.cat(residuals).quantile(0.995))
+    assert 0.6 * q < s.thr < 1.6 * q
+    assert layers.noise(scene(device, grain=0.2, count=6).frames, s.tracks[0]) == pytest.approx(3 * CODE)
+
+
+def test_flat_backdrop_is_undecided_and_textured_backdrop_follows(device):
+    s = scene(device, flat_from=170.0, count=8)
+    y, x = pixels(device)
+    for n in (3, 4):
+        ev = layers.evidence(s.frames, s.tracks[0], n, s.thr)
+        u = x - SPEED[0] * n
+        flat = (u > 170 + 6 - SPEED[0] + 3) & (x < SIZE[1] - 12)
+        textured = (u < 170 + SPEED[0] - 6) & (x > 12) & (x < SIZE[1] - 12)
+        assert int(flat.sum()) > 5000 and int(textured.sum()) > 5000
+        assert float(ev.either[flat].float().mean()) > 0.97
+        assert float(ev.front[flat].float().mean()) < 0.002
+        assert float(ev.once[textured].float().mean()) > 0.8
+        assert float(ev.front[textured].float().mean()) < 0.002
+
+
+@pytest.mark.xfail(strict=True, reason='the held reading passes when a(x) falls in the 3 x 3 range of the '
+                   'neighbour around x; on texture that range is wide, so a pixel that slid with the backdrop also '
+                   '"held" by chance and only 45% of a plain sliding texture is proven back to both neighbours')
+def test_sliding_texture_is_proven_back_to_both_neighbours(device):
+    s = scene(device, count=8)
+    y, x = pixels(device)
+    inner = (x > 12) & (x < SIZE[1] - 12)
+    for n in (3, 4):
+        ev = layers.evidence(s.frames, s.tracks[0], n, s.thr)
+        assert float(ev.back[inner].float().mean()) > 0.9
+
+
+@pytest.mark.xfail(strict=True, reason='with nothing in front, split reads the order from a few specks of front '
+                   'evidence and swaps the tracks: the sliding backdrop becomes the front layer and holds still')
+def test_a_shot_with_nothing_in_front_has_no_front(device):
+    s = scene(device, flat_from=170.0, count=8)
+    for back, front in run(s):
+        assert back.track == 0
+        assert int((front.transmission.amax(0) < 0.5).sum()) == 0
+
+
+def test_front_mask_matches_a_held_cel(held):
+    s, out = held
+    est = fronts(out)
+    for n in MIDDLE:
+        e = errors(s, est[n], n)
+        assert e['missed away'] <= 5 and e['extra away'] <= 40, (n, e)
+        assert e['missed edge'] <= 40 and e['extra edge'] <= 50, (n, e)
+
+
+def test_transmission_follows_coverage_at_an_antialiased_edge(held):
+    s, out = held
+    for n in (4, 8, 12):
+        a = s.alpha[n]
+        edge = (a > 0.1) & (a < 0.9)
+        t = out[n][1].transmission.mean(0)
+        err = float((t - (1 - a))[edge].abs().mean())
+        control = float(((a < 0.5).float() - (1 - a))[edge].abs().mean())
+        assert int(edge.sum()) > 200
+        assert err < 0.12 and err < 0.6 * control, (n, err, control)
+
+
+def test_layers_recompose_every_frame_exactly(held):
+    s, out = held
+    for n, (back, front) in enumerate(out):
+        assert back.track == 0 and front.track == 1
+        assert torch.equal(back.transmission, torch.zeros_like(back.transmission))
+        assert float(front.transmission.amin()) >= 0 and float(front.transmission.amax()) <= 1
+        image = front.colour + front.transmission * back.colour
+        assert float((image - to_float(s.frames[n])).abs().max()) < 1e-6, n
+
+
+def test_labels_hold_steady_over_a_hold(held):
+    s, out = held
+    est = fronts(out)
+    for n in range(3, 13):
+        assert flips(est[n - 1], est[n]) <= 25, n
+
+
+def test_back_layer_under_the_front_is_the_backdrop_from_a_neighbour_or_the_plate(device, held):
+    s, _ = held
+    lay = layers.split(s.frames, s.tracks)
+    n = 7
+    inner = (s.alpha[n] >= 0.5) & (distance(s.alpha[n] >= 0.5) > 4)
+    cover = F.max_pool2d((s.alpha[n] > 0)[None, None].float(), 9, 1, 4)[0, 0].bool()
+    shown = torch.zeros_like(inner)
+    for k in (-2, -1, 1, 2):
+        shown |= ~cover.roll(-round(SPEED[0] * k), 1)
+    shown &= inner
+    truth = s.backdrop[n]
+    assert int(shown.sum()) > 800 and int((inner & ~shown).sum()) > 2000
+    near = lay(n)[0].colour
+    err = (near - truth).abs().amax(0)
+    assert float(err[shown].mean()) < 2 * CODE and float(err[shown].quantile(0.99)) < 5 * CODE
+    far = lay(n, frozenset({n - 2, n - 1, n + 1, n + 2}))[0].colour
+    err = (far - truth).abs().amax(0)
+    assert float(err[inner].mean()) < 1.5 * CODE and float(err[inner].quantile(0.99)) < 4 * CODE
+    assert float((far - near)[:, shown].std()) > 0.5 * CODE
+
+
+def test_lighting_takes_a_flash_without_flipping_labels(device):
+    s = scene(device, [disc(160, 80, 40)], light=lambda n: 1.1 if n == 8 else 1.0, count=12)
+    out = run(s)
+    est = fronts(out)
+    e = errors(s, est[8], 8)
+    assert e['missed away'] <= 5 and e['extra away'] <= 40 and e['extra edge'] <= 50, e
+    assert flips(est[7], est[8]) + flips(est[8], est[9]) <= 2 * flips(est[6], est[7]) + 60
+    far = distance(s.alpha[8] > 0) > 6
+    flash = float((0.1 * s.backdrop[8]).amax(0)[far].mean())
+    assert float(out[8][1].colour[:, far].mean()) > 0.7 * flash
+    assert float((out[8][0].colour - s.backdrop[8]).abs().amax(0)[far].mean()) < 0.35 * flash
+
+
+def test_slow_darkening_keeps_the_front_mask(device):
+    s = scene(device, [disc(160, 80, 40)], light=lambda n: 1 - 0.02 * n, count=16)
+    est = fronts(run(s))
+    for n in MIDDLE:
+        e = errors(s, est[n], n)
+        assert e['missed away'] <= 5 and e['extra away'] <= 70, (n, e)
+        assert e['missed edge'] <= 60 and e['extra edge'] <= 110, (n, e)
+
+
+def test_a_cel_redrawn_on_threes_is_found_at_every_frame_and_steady_in_its_holds(device):
+    s = scene(device, [disc(150, 80, 40)], moves=lambda n: (14.0 * (n // 3), 0.0), count=16)
+    est = fronts(run(s))
+    for n in range(1, 15):
+        e = errors(s, est[n], n)
+        assert e['missed away'] <= 5 and e['extra away'] <= 30 and e['extra edge'] <= 60, (n, e)
+        if n % 3 and n > 1:
+            assert flips(est[n - 1], est[n]) <= 100, n
+
+
+def test_a_cel_on_ones_is_found_by_the_plate(device):
+    s = scene(device, [disc(160, 80, 40)], moves=lambda n: (4.3 * n - 30, 1.1 * n - 8), count=16)
+    est = fronts(run(s))
+    for n in MIDDLE:
+        e = errors(s, est[n], n)
+        assert e['missed away'] <= 5 and e['extra away'] <= 150 and e['extra edge'] <= 250, (n, e)
+
+
+def test_a_thin_line_is_front(device):
+    s = scene(device, [line(100, 40, 220, 120, 2.0)], fill=INK, ink=0, count=12)
+    est = fronts(run(s))
+    for n in range(2, 10):
+        true = s.alpha[n] >= 0.5
+        assert int((true & ~est[n]).sum()) <= 0.03 * int(true.sum()), n
+        assert int((est[n] & (distance(true) > 3) & ~true).sum()) <= 20, n
+
+
+def hole_share(device, s: Scene, out: list, radius: float = 15) -> list[float]:
+    y, x = pixels(device)
+    hole = torch.hypot(x - 160, y - 80) < radius
+    return [float((front.transmission.amax(0) < 0.5)[hole].float().mean()) for _, front in out]
+
+
+def test_a_hole_over_textured_backdrop_stays_open(device):
+    s = scene(device, [ring(160, 80, 50, 18)], count=16)
+    for n, share in enumerate(hole_share(device, s, run(s))):
+        assert share < 0.05 or n in (0, 15), (n, share)
+
+
+def test_a_hole_over_flat_backdrop_is_kept_whole(device):
+    s = scene(device, [ring(160, 80, 50, 18)], flat_from=-1e9, count=12)
+    out = run(s)
+    for n, share in enumerate(hole_share(device, s, out)):
+        assert share < 0.05 or share > 0.95, (n, share)
+    for n, (back, front) in enumerate(out):
+        assert float((front.colour + front.transmission * back.colour - to_float(s.frames[n])).abs().max()) < 1e-6
+
+
+def test_a_soft_glow_is_not_front(device):
+    y, x = pixels(device)
+    glow = 0.3 * torch.exp(-((x - 240) ** 2 + (y - 70) ** 2) / (2 * 22.0 ** 2)).float()
+    glow = glow * torch.tensor([1.0, 0.8, 0.5], device=device)[:, None, None]
+    s = scene(device, [disc(90, 80, 35)], glow=glow, count=12)
+    est = fronts(run(s))
+    region = (glow[0] > 0.03) & (distance(s.alpha[0] > 0) > 6) & ~(s.alpha[0] > 0)
+    assert int(region.sum()) > 3000
+    for n in range(2, 10):
+        assert float(est[n][region].float().mean()) < 0.01, n
+
+
+@pytest.mark.xfail(strict=True, reason='a flat fill within 5 thresholds of the backdrop is front only inside the '
+                   'zone the edges enclose; elsewhere it needs off >= FAR * thr, so the middle of the cel is labelled '
+                   'back and tears at 60 fps (the quiver and the wolves of street-busy)')
+def test_a_fill_close_to_the_backdrop_colour_is_front(device):
+    s = scene(device, [disc(160, 80, 40)], fill=(0.53, 0.5, 0.48), ink=0, count=16)
+    est = fronts(run(s))
+    for n in MIDDLE:
+        assert errors(s, est[n], n)['missed away'] <= 50, n
+
+
+@pytest.mark.xfail(strict=True, reason='the edges of a box parallel to the slide prove nothing, so its middle is '
+                   'outside every zone, its undecided fill goes into the plate, and in a short shot the median takes '
+                   'the cel colour and labels the middle back')
+def test_wide_cels_in_a_short_shot_keep_their_middle(device):
+    s = scene(device, [box(100, 30, 157, 130), box(163, 30, 220, 130)], count=10)
+    est = fronts(run(s))
+    for n in range(2, 8):
+        assert errors(s, est[n], n)['missed away'] <= 50, n
+
+
+@pytest.mark.xfail(strict=True, reason='a gap narrower than the closing (7 px) between two cels is closed: the '
+                   'neighbours cannot prove it (the step jumps over it) and `behind` asks for once and match')
+def test_a_narrow_gap_over_texture_stays_open(device):
+    s = scene(device, [box(100, 30, 157, 130), box(163, 30, 220, 130)], count=16)
+    out = run(s)
+    y, x = pixels(device)
+    gap = (x >= 159) & (x <= 161) & (y > 40) & (y < 120)
+    for n in MIDDLE:
+        assert float(fronts(out)[n][gap].float().mean()) < 0.1, n
+
+
+@pytest.mark.xfail(strict=True, reason='backdrop points seen only inside a zone (between a cel and the frame '
+                   'edge they leave through) are never sampled into the plate, so unknown, so front')
+def test_backdrop_between_a_cel_and_the_frame_edge_is_back(device):
+    s = scene(device, [box(14, 30, 80, 130)], count=16)
+    est = fronts(run(s))
+    y, x = pixels(device)
+    strip = (x >= 2) & (x <= 9) & (y > 40) & (y < 120)
+    for n in MIDDLE:
+        assert float(est[n][strip].float().mean()) < 0.1, n
+
+
+@pytest.mark.xfail(strict=True, reason='in a short shot the backdrop behind a hole is seen only through it; the '
+                   'zone fills the hole so the plate never knows those points and the hole closes')
+def test_a_hole_stays_open_in_a_short_shot(device):
+    s = scene(device, [ring(160, 80, 50, 18)], count=10)
+    shares = hole_share(device, s, run(s))
+    assert max(shares[2:8]) < 0.05, shares
+
+
+@pytest.mark.xfail(strict=True, reason='the first and last frames have one neighbour: backdrop about to go under '
+                   'the cel (or just out from it) is told but never follows, so it is neither sampled nor matched '
+                   'and up to a step wide band beside the cel is front')
+def test_the_first_and_last_frames_have_no_band_of_extra_front(held):
+    s, out = held
+    est = fronts(out)
+    for n in (0, len(est) - 1):
+        assert errors(s, est[n], n)['extra away'] <= 40, n

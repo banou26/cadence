@@ -1,0 +1,247 @@
+"""Layers: a source frame split by track, only where tracks move differently. See DESIGN.md, section 4.3."""
+
+from typing import Callable, NamedTuple
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+from scipy import ndimage
+from torch import Tensor
+
+from . import geometry, plates
+from . import tracks as tracks_
+from .io import to_float
+from .model import Layer, Track
+
+CELL = 40
+ZONE = 12
+SPECK = 60
+HOLE = 40
+SEEN = 0.2
+PLATE = 2.0
+OUTSIDE = 3
+INSIDE = 2
+GLOW = 200
+KEEP = 4
+
+
+class Evidence(NamedTuple):
+    """What a frame's neighbours prove about each pixel (bool, H x W).
+
+    `front`: it held still on screen with a neighbour while the backdrop moved. `back`: it moved with the
+    backdrop to every neighbour; `once`: to at least one (a redrawn part can travel like the backdrop for one
+    pair). `either`: both readings predict a neighbour, so the frames cannot tell (flat paint).
+    """
+    front: Tensor
+    back: Tensor
+    once: Tensor
+    either: Tensor
+
+
+def dilate(mask: Tensor, r: int) -> Tensor:
+    """The mask grown by `r` pixels (a square)."""
+    return F.max_pool2d(mask[None, None].float(), 2 * r + 1, 1, r)[0, 0] > 0.5
+
+
+def blur(x: Tensor, sigma: float) -> Tensor:
+    """Gaussian blur of (C, H, W)."""
+    r = int(3 * sigma + 0.5)
+    k = torch.exp(-torch.arange(-r, r + 1, device=x.device, dtype=x.dtype) ** 2 / (2 * sigma * sigma))
+    k = k / k.sum()
+    c = x.shape[0]
+    x = F.conv2d(F.pad(x[None], (r, r, 0, 0), mode='replicate'), k.view(1, 1, 1, -1).repeat(c, 1, 1, 1), groups=c)
+    return F.conv2d(F.pad(x, (0, 0, r, r), mode='replicate'), k.view(1, 1, -1, 1).repeat(c, 1, 1, 1), groups=c)[0]
+
+
+def lighting(diff: Tensor, ok: Tensor) -> Tensor:
+    """The low frequency part of `diff` (3, H, W), read only from the pixels `ok`.
+
+    Medians over `CELL` px cells, median filtered over 3 x 3 cells and upsampled, so a figure that covers a
+    cell cannot bend it. Cells with too few pixels take the frame's median.
+    """
+    h, w = diff.shape[-2:]
+    hc, wc = h // CELL, w // CELL
+    d = torch.where(ok[None], diff, torch.nan)[:, :hc * CELL, :wc * CELL]
+    cells = d.reshape(3, hc, CELL, wc, CELL).permute(0, 1, 3, 2, 4).reshape(3, hc, wc, -1)
+    med = cells.nanmedian(-1).values
+    filled = (~cells[0].isnan()).float().mean(-1)
+    med = torch.where((filled > 0.2)[None], med, torch.nan)
+    whole = med.flatten(1).nanmedian(1).values.nan_to_num(0.0)
+    med = torch.where(med.isnan(), whole[:, None, None], med)
+    around = F.pad(med[None], (1, 1, 1, 1), mode='replicate').unfold(2, 3, 1).unfold(3, 3, 1)
+    med = around.reshape(1, 3, hc, wc, 9).median(-1).values
+    return F.interpolate(med, (h, w), mode='bilinear', align_corners=False)[0]
+
+
+def noise(frames: Tensor, track: Track, pairs: int = 8) -> float:
+    """The shot's match threshold for the interval test, within 3 to 8 codes.
+
+    3.6 times the 30th percentile of what pairs differ by under `track` (largest channel), which on film grain
+    sits near the 99.5th percentile of the interval residual of pixels that do match. Up to two thirds of the
+    frame may follow something else without moving it.
+    """
+    low = []
+    for n in torch.linspace(0, len(frames) - 2, pairs).long().tolist():
+        step = track.matrices[n + 1] @ torch.linalg.inv(track.matrices[n])
+        moved, inside = geometry.warp(to_float(frames[n + 1]), step)
+        d = (moved - to_float(frames[n])).abs().amax(0)[inside][::7]
+        low.append(float(d.kthvalue(int(0.3 * len(d)) + 1).values))
+    return float(np.clip(3.6 * float(np.median(low)), 3 / 255, 8 / 255))
+
+
+def _pair(a: Tensor, c: Tensor, step: Tensor, thr: float) -> tuple[Tensor, Tensor, Tensor]:
+    eye = torch.eye(3, dtype=torch.float64, device=a.device)
+    moved, inside = geometry.warp(c, step)
+    rough, _ = geometry.interval_residual(a, c, step)
+    lit = a + lighting(moved - a, (rough < 4 * thr) & inside)
+    back, inside = geometry.interval_residual(lit, c, step)
+    front, _ = geometry.interval_residual(lit, c, eye)
+    return back, front, inside
+
+
+def evidence(frames: Tensor, back: Track, n: int, thr: float) -> Evidence:
+    """What frames `n - 1` and `n + 1` prove about frame `n`'s pixels, the lighting change between them removed."""
+    a = to_float(frames[n])
+    h, w = a.shape[-2:]
+    front = torch.zeros(h, w, dtype=torch.bool, device=a.device)
+    once = torch.zeros_like(front)
+    every = torch.ones_like(front)
+    either = torch.zeros_like(front)
+    for m in (n - 1, n + 1):
+        if 0 <= m < len(frames):
+            step = back.matrices[m] @ torch.linalg.inv(back.matrices[n])
+            rb, rf, inside = _pair(a, to_float(frames[m]), step, thr)
+            follows = (rb < thr) & (rf >= thr) & inside
+            front |= (rf < thr) & (rb >= thr) & inside
+            once |= follows
+            every &= follows | ~inside
+            either |= (rb < thr) & (rf < thr) & inside
+    clash = front & once
+    return Evidence(front & ~clash, every & once & ~clash, once & ~clash, either)
+
+
+def _components(mask: np.ndarray, keep: Callable[[np.ndarray], np.ndarray]) -> np.ndarray:
+    labels, count = ndimage.label(mask)
+    if not count:
+        return mask
+    sizes = ndimage.sum(mask, labels, range(1, count + 1))
+    return np.isin(labels, 1 + np.flatnonzero(keep(sizes)))
+
+
+def _clean(front: Tensor, behind: Tensor) -> Tensor:
+    """Drop specks, and close every hole in which the backdrop was not seen moving (`behind`)."""
+    f = ndimage.binary_opening(front.cpu().numpy(), iterations=1)
+    f = _components(f, lambda sizes: sizes >= SPECK)
+    holes = ndimage.binary_fill_holes(f) & ~f
+    labels, count = ndimage.label(holes)
+    if count:
+        index = range(1, count + 1)
+        sizes = ndimage.sum(holes, labels, index)
+        proven = ndimage.sum(behind.cpu().numpy(), labels, index)
+        f = f | np.isin(labels, 1 + np.flatnonzero((sizes < HOLE) | (proven < SEEN * sizes)))
+    return torch.from_numpy(f).to(front.device)
+
+
+def _zone(front: Tensor) -> Tensor:
+    closed = ~dilate(~dilate(front, ZONE), ZONE)
+    filled = torch.from_numpy(ndimage.binary_fill_holes(closed.cpu().numpy())).to(front.device)
+    return dilate(filled, 3)
+
+
+def _label(a: Tensor, ev: Evidence, b: Tensor, known: Tensor, thr: float) -> tuple[Tensor, Tensor]:
+    light = lighting(a - b, (ev.once | (ev.either & ~ev.front)) & known)
+    lit = b + light
+    hi = F.max_pool2d(lit[None], 3, 1, 1)[0]
+    lo = -F.max_pool2d(-lit[None], 3, 1, 1)[0]
+    match = ((F.relu(lo - a) + F.relu(a - hi)).amax(0) < PLATE * thr) & known
+    return _clean(ev.front | ~(ev.back | match), ev.once & match), light
+
+
+def _transmission(a: Tensor, lit: Tensor, front: Tensor, ev: Evidence, others: list[tuple[Tensor, Tensor, Tensor]],
+                  thr: float) -> Tensor:
+    edge = torch.maximum(F.avg_pool2d(dilate(front, 1)[None, None].float(), 3, 1, 1)[0, 0], front.float())
+    trans = torch.where(front[None], torch.zeros_like(a), (1 - edge)[None].expand_as(a))
+
+    ha, hb = a - blur(a, 6.0), lit - blur(lit, 6.0)
+    floor = (1.5 / 255) ** 2
+    var = blur(hb * hb, 3.0)
+    slope = blur((blur(ha * hb, 3.0) / (var + floor)).clamp(0, 1) * var / (var + 4 * floor), 2.0)
+    glow = front & ~dilate(ev.front, 4) & ~ev.either & ((a - lit).amin(0) > 0) & (slope.amax(0) >= 0.2)
+    glow = torch.from_numpy(_components(glow.cpu().numpy(), lambda sizes: sizes >= GLOW)).to(front.device)
+    trans = torch.where(glow[None], slope, trans)
+
+    num = torch.zeros_like(edge)
+    den = torch.zeros_like(edge)
+    for c, lit_m, ok in others:
+        di, db = c - a, lit_m - lit
+        power = (db * db).sum(0)
+        dot = (di * db).sum(0)
+        fits = ((di - (dot / (power + 1e-9)).clamp(0, 1)[None] * db).abs().amax(0) < 1.5 * thr) & ok
+        num += torch.where(fits, dot, torch.zeros_like(dot))
+        den += torch.where(fits, power, torch.zeros_like(power))
+    sure = den / (den + 3 * (4 / 255) ** 2)
+    mixed = sure * (num / (den + 1e-9)).clamp(0, 1) + (1 - sure) * trans.mean(0)
+    mixed = torch.where(mixed < 0.1, torch.zeros_like(mixed), torch.where(mixed > 0.9, torch.ones_like(mixed), mixed))
+    band = dilate(front, OUTSIDE) & dilate(~front, INSIDE) & ~glow
+    return torch.where(band[None], mixed[None].expand_as(a), trans)
+
+
+def split(frames: Tensor, tracks: list[Track]) -> Callable[[int], list[Layer]] | None:
+    """A function from a frame index to that frame's layers, for a shot of one moving track and the identity.
+
+    The moving track is taken as the backdrop and the identity as what stands in front of it. The back
+    layer is completed from the backdrop's plate where the front covers it. A low frequency lighting field
+    stays on the identity layer, so a flash or a glow's halo does not slide with the backdrop. Returns None
+    when the shot is not of that kind.
+    """
+    moving = [i for i, t in enumerate(tracks) if len(tracks_.runs(t)) > 1]
+    still = [i for i, t in enumerate(tracks) if len(tracks_.runs(t)) == 1]
+    if len(moving) != 1 or not still:
+        return None
+    bi, fi = moving[0], still[0]
+    back = tracks[bi]
+    count = len(frames)
+    size = tuple(frames.shape[-2:])
+    thr = noise(frames, back)
+    frame = lambda n: to_float(frames[n])
+    proof = [evidence(frames, back, n, thr) for n in range(count)]
+
+    zones = [_zone(ev.front) for ev in proof]
+    plate = plates.build(back, lambda n: (frame(n), (proof[n].once | proof[n].either) & ~zones[n]))
+    for again in (True, False):
+        fronts, lights = [], []
+        for n in range(count):
+            b, known = plates.view(plate, back.matrices[n], size)
+            f, light = _label(frame(n), proof[n], b, known, thr)
+            fronts.append(f)
+            lights.append(light.half())
+        if again:
+            seen = plates.build(back, lambda n: (frame(n) - lights[n].float(), ~dilate(fronts[n], 4)))
+            plate = plates.Plate(torch.where(seen.known[None], seen.colour, plate.colour), seen.known | plate.known, plate.origin)
+
+    def lit(n: int) -> tuple[Tensor, Tensor]:
+        b, known = plates.view(plate, back.matrices[n], size)
+        return b + lights[n].float(), known
+
+    cache: dict[int, list[Layer]] = {}
+
+    def layers(n: int) -> list[Layer]:
+        if n in cache:
+            return cache[n]
+        a = frame(n)
+        b, known = lit(n)
+        others = []
+        for m in (n - 1, n + 1):
+            if 0 <= m < count:
+                bm, km = lit(m)
+                others.append((frame(m), bm, known & km))
+        trans = _transmission(a, b, fronts[n], proof[n], others, thr)
+        pure = (trans.amin(0) > 0.999) & ~dilate(fronts[n], 2)
+        behind = torch.where(pure[None], a - lights[n].float(), b - lights[n].float())
+        out = [Layer(bi, behind, torch.zeros_like(a)), Layer(fi, a - trans * behind, trans)]
+        while len(cache) >= KEEP:
+            cache.pop(next(iter(cache)))
+        cache[n] = out
+        return out
+
+    return layers

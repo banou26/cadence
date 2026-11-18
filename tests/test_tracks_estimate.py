@@ -291,6 +291,7 @@ def test_synthetic_scenes(device, scene):
     shot = synth.make(scene, (540, 960), 24, 0, device)
     result = tracks.estimate(shot.frames)
     size = tuple(shot.frames.shape[-2:])
+    assert len(moving(result)) == len(moving(shot.tracks)), 'one track per motion, no duplicates'
     for truth in shot.tracks:
         if truth.model == 'identity':
             continue

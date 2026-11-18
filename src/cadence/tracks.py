@@ -351,8 +351,9 @@ def _cover(e: Tensor) -> list[int]:
 def _pairs(lum: Tensor, half: Tensor, seeds: list[tuple[Tensor, list[str], list[float]]], tau: float,
            rounds: int = 2, chunk: int = 8) -> list[Pair]:
     """Per pair, the candidates (from `seeds`) that add enough to what the others explain (`_cover`) and explain
-    enough of the frame decisively (full resolution luma `lum`, the weakest dropped first), each refined on its own decisive pixels at half resolution (`half`),
-    `rounds` times."""
+    enough of the frame decisively (full resolution luma `lum`, the weakest dropped first), each refined on its own
+    decisive pixels at half resolution (`half`), `rounds` times. A zoom that refines to within half a pixel of a
+    translation becomes one, so one motion is never two candidates."""
     size = tuple(lum.shape[-2:])
     out = []
     for first in range(0, len(seeds), chunk):
@@ -390,6 +391,9 @@ def _pairs(lum: Tensor, half: Tensor, seeds: list[tuple[Tensor, list[str], list[
                 init = _finer(torch.stack([todo[i][0][k] for i, k in these]), 0.5)
                 found = _finer(_align(half[at], half[at + 1], init, weight, model, tau / 2), 2.0)
                 for (i, k), m in zip(these, found):
+                    flat = torch.from_numpy(_project(m.cpu().numpy(), 'translation', size)).to(m.device)
+                    if model == 'similarity' and float(_spread(m, flat, size)) < 0.5:
+                        m, todo[i][1][k] = flat, 'translation'
                     todo[i][0][k] = m
         for ms, models, score, d in todo:
             out.append(Pair(ms.cpu(), models, torch.tensor(score), F.avg_pool2d(d[:, None].float(), CELL)[:, 0].cpu()))
@@ -568,10 +572,9 @@ def _follow(lum: Tensor, pairs: list[Pair], p0: int, k0: int, used: set, tau: fl
 
 def _agree(a: Chain, b: Chain, pairs: list[Pair], size: tuple[int, int], gap: int = 10) -> bool:
     """Whether two chains follow one track: their moves agree within 1 px plus 5 percent on at least 80 percent of
-    the pairs where both move, or,
-    when they never move on the same pair, the first moves of the later one (up to 3) lie on the line of the
-    earlier one's moves (`_fit`, within 1 px plus 5 percent on ones, else 2 px plus the motion), `gap` pairs
-    apart at most."""
+    the pairs where both move, or, when they never move on the same pair, the first move of the later one lies on
+    the line of the earlier one's moves (`_fit`, within 2 px plus 10 percent on ones, else 2 px plus the motion),
+    `gap` pairs apart at most."""
     ma = {q: _shift(pairs[q].matrices[k], size) for q, k in a.picks.items()}
     mb = {q: _shift(pairs[q].matrices[k], size) for q, k in b.picks.items()}
     both = set(ma) & set(mb)
@@ -580,11 +583,9 @@ def _agree(a: Chain, b: Chain, pairs: list[Pair], size: tuple[int, int], gap: in
     first, later = (ma, mb) if min(ma) < min(mb) else (mb, ma)
     if min(later) - max(first) > gap:
         return False
-    for q in sorted(later)[:3]:
-        expected, ones = _fit(first, q)
-        if np.abs(later[q] - expected).max() >= (1 + 0.05 * np.abs(expected).max() if ones else 2 + np.abs(expected).max()):
-            return False
-    return True
+    q = min(later)
+    expected, ones = _fit(first, q)
+    return np.abs(later[q] - expected).max() < 2 + (0.1 if ones else 1.0) * np.abs(expected).max()
 
 
 def _merge(chains: list[Chain], pairs: list[Pair], size: tuple[int, int]) -> list[Chain]:

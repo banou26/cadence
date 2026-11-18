@@ -249,8 +249,9 @@ def alone(plane, element, n, size, device):
 
 def outside(transparent):
     """The transparent pixels connected to the frame's border."""
-    reached = torch.zeros_like(transparent)
-    reached[0], reached[-1], reached[:, 0], reached[:, -1] = transparent[0], transparent[-1], transparent[:, 0], transparent[:, -1]
+    border = torch.ones_like(transparent)
+    border[1:-1, 1:-1] = False
+    reached = transparent & border
     for _ in range(transparent.numel()):
         grown = F.max_pool2d(reached[None, None].float(), 3, 1, 1)[0, 0].bool() & transparent
         if torch.equal(grown, reached):
@@ -268,8 +269,13 @@ def test_follow_has_a_sign_like_the_ground_with_a_hole_and_a_held_bow_with_a_two
     colour, transmission = alone(cels, sign, 0, size, device)
     flat = (F.max_pool2d(colour[None], 3, 1, 1) + F.max_pool2d(-colour[None], 3, 1, 1))[0].amax(0) < 1e-4
     fill = flat & (transmission[0] < 1e-4) & (colour.amax(0) > 0.2)
-    assert fill.sum() > 1000
+    assert fill.sum() > 1000 and int(torch.nonzero(fill)[:, 0].min()) > 0.8 * size[0]
     assert (codes(colour[:, fill]).mean(1) - band.mean(1)).abs().max() < 6 and float(band.std(1).min()) > 8
+    _, front = synth._draw(cels, synth._drawings(cels, 0), np.eye(3), size, device)
+    covered = front.amax(0) < 0.5
+    spread = codes(F.max_pool2d(ground[None], 3, 1, 1) + F.max_pool2d(-ground[None], 3, 1, 1))[0].amax(0)
+    assert float((covered & (spread > 8)).float().mean()) > 0.01
+    assert float((covered & (spread < 1)).float().mean()) > 0.005
     transparent = transmission[0] > 0.99
     assert (transparent & ~outside(transparent)).sum() > 300
     _, first = alone(cels, bow, 0, size, device)
@@ -343,7 +349,7 @@ def test_the_boxes_that_skip_work_never_cut_a_drawing(device):
             whole = plane._replace(elements=[e._replace(box=lambda d: None) for e in plane.elements])
             for n in (0, FRAMES - 1):
                 m, drawings = plane.path(float(plane.shown[n])), synth._drawings(plane, n)
-                boxed, full = synth._draw(plane, drawings, m, SIZE, device), synth._draw(whole, drawings, m, SIZE, device)
+                boxed, full = (synth._draw(p, drawings, m, SIZE, device) for p in (plane, whole))
                 assert torch.equal(boxed[0], full[0]) and torch.equal(boxed[1], full[1]), (name, n)
 
 

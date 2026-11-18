@@ -231,9 +231,8 @@ def _patches(rng: np.random.Generator, region: tuple, sizes: list[float], spread
     """Hard edged dabs of paint at many scales, each adding its colour offset to those under it.
 
     For each cell size two grids of cells half a cell apart; a cell holds, with chance `fill`, one ellipse (a box
-    with chance `boxes`) at a random angle that stays inside its cell and is at least 2.5 units across, with a colour
-    offset whose lightness is
-    within +-`spread` (times `decay` per halving of the cell) and whose hue moves a sixth of that.
+    with chance `boxes`) at a random angle, inside its cell, with a colour offset whose lightness is within
+    +-`spread` (times `decay` per halving of the cell) and whose hue moves a sixth of that.
     """
     x0, y0, x1, y1 = region
     grids = []
@@ -246,7 +245,7 @@ def _patches(rng: np.random.Generator, region: tuple, sizes: list[float], spread
             aspect = rng.uniform(0.35, 1.0, shape)
             box = rng.random(shape) < boxes
             a = np.where(box, reach / np.hypot(1, aspect), reach)
-            b = np.maximum(a * aspect, np.minimum(a, 1.25))
+            b = a * aspect
             jitter = rng.uniform(-1, 1, (2, *shape)) * np.maximum(c / 2 - np.where(box, np.hypot(a, b), a), 0)
             angle = rng.uniform(0, math.pi, shape)
             on = rng.random(shape) < fill
@@ -755,7 +754,8 @@ def _sampled(plane: _Plane, drawings: tuple[int, ...], m: np.ndarray, width: int
     return p, t
 
 
-def _draw(plane: _Plane, drawings: tuple[int, ...], m: np.ndarray, size: tuple[int, int], device) -> tuple[Tensor, Tensor]:
+def _draw(plane: _Plane, drawings: tuple[int, ...], m: np.ndarray, size: tuple[int, int],
+          device) -> tuple[Tensor, Tensor]:
     """The layer (colour, transmission) of the plane's `drawings` placed by matrix m, on the screen grid."""
     h, w = size
     colour, transmission = [], []

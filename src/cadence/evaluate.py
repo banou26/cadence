@@ -104,20 +104,30 @@ def held(after: Tensor, before: Tensor, tracks: list[Track], n: int, m: int, tau
     return out
 
 
+def _on_matrices(tracks: list[Track], n: int) -> bool:
+    return all(torch.allclose(tracks_.sample(t, n), t.matrices[n], atol=1e-6) for t in tracks)
+
+
 def held_pairs(frames: Tensor, tracks: list[Track], predict: Callable[[int], Tensor]) -> dict:
     """Held pair prediction: `predict(n)` (frame `n` rendered at `t = n + 1`) against frame `n + 1`.
 
     Judged only where frame `n + 1` holds what frame `n` shows under one of the tracks, with the shot's noise
-    threshold. Returns that threshold in codes, the judged share of all pixels, the total, every pair's score
-    with its judged share, and `worst`, the pairs with the most pixels over 12 codes first.
+    threshold, and only on the pairs where every track sits on its measured matrix at `n + 1`; the others (a
+    stepped track's holds and steps, where frame `n + 1` is not what the converter should show at `n + 1`) are
+    listed as `moved`. Returns that threshold in codes, the judged share of all pixels, the total, every judged
+    pair's score with its judged share, and `worst`, the pairs with the most pixels over 12 codes first.
     """
     tau = noise(frames, tracks)
-    scores = []
+    scores, moved = [], []
     for n in range(len(frames) - 1):
+        if not _on_matrices(tracks, n + 1):
+            moved.append(n)
+            continue
         mask = held(frames[n + 1], frames[n], tracks, n, n + 1, tau)
         scores.append(error(predict(n), frames[n + 1], mask) | {'pair': n, 'judged': float(mask.float().mean())})
     out = _summary(scores, 'pair')
-    return out | {'noise': tau * 255, 'judged': sum(s['judged'] for s in scores) / max(len(scores), 1)}
+    judged = sum(s['judged'] for s in scores) / max(len(frames) - 1, 1)
+    return out | {'noise': tau * 255, 'judged': judged, 'moved': moved}
 
 
 def identity(frames: Tensor, tracks: list[Track], layers: render.Layers | None = None) -> dict:
@@ -129,7 +139,7 @@ def identity(frames: Tensor, tracks: list[Track], layers: render.Layers | None =
     used = tracks if layers is not None else [t for t in [render.dominant(tracks)] if t is not None]
     scores, moved = [], []
     for n in range(len(frames)):
-        if all(torch.allclose(tracks_.sample(t, n), t.matrices[n], atol=1e-6) for t in used):
+        if _on_matrices(used, n):
             scores.append(error(render.at(frames, tracks, n, n, layers), frames[n]) | {'frame': n})
         else:
             moved.append(n)
@@ -142,16 +152,21 @@ def dropped(frames: Tensor, estimate: Callable[[Tensor], list[Track]],
 
     Tracks are estimated on the even frames only, and `convert_at(even frames, their tracks, t)` renders each odd
     frame at its instant `t = j + 0.5` in even frame units. It is compared with the odd frame where that frame holds
-    what the even frame before it shows, judged as in `held_pairs` with tracks estimated on all frames.
+    what the even frame before it shows, judged as in `held_pairs` with tracks estimated on all frames, and odd
+    frames where those tracks are off their measured matrices are listed as `moved`.
     """
     full = estimate(frames)
     even = frames[0::2]
     tracks = estimate(even)
     tau = noise(frames, full)
-    scores = []
-    for j in range((len(frames) - 1) // 2):
+    count = (len(frames) - 1) // 2
+    scores, moved = [], []
+    for j in range(count):
+        if not _on_matrices(full, 2 * j + 1):
+            moved.append(2 * j + 1)
+            continue
         mask = held(frames[2 * j + 1], frames[2 * j], full, 2 * j, 2 * j + 1, tau)
         predicted = convert_at(even, tracks, j + 0.5)
         scores.append(error(predicted, frames[2 * j + 1], mask) | {'frame': 2 * j + 1, 'judged': float(mask.float().mean())})
     out = _summary(scores, 'frame')
-    return out | {'noise': tau * 255, 'judged': sum(s['judged'] for s in scores) / max(len(scores), 1)}
+    return out | {'noise': tau * 255, 'judged': sum(s['judged'] for s in scores) / max(count, 1), 'moved': moved}

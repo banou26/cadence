@@ -176,6 +176,23 @@ def test_dropped_frames_score_the_interpolation(device):
     assert held['total']['over4'] > 0.5 * held['total']['pixels']
 
 
+def test_pairs_a_stepped_track_moves_on_purpose_are_left_out(device):
+    track = Track(torch.stack([g.translation(x, 0) for x in [0.0] * 3 + [9.0] * 3 + [18.0] * 3]), 'translation', SIZE, 1)
+    tracks = [still(9), track]
+    frames = shot(track, device)
+    good = evaluate.held_pairs(frames, tracks, moved(frames, tracks))
+    held = evaluate.held_pairs(frames, tracks, lambda n: frames[n])
+    assert good['moved'] == [1, 2, 4, 5] and [p['pair'] for p in good['pairs']] == [0, 3, 6, 7]
+    assert good['total']['over4'] <= held['total']['over4'] and good['judged'] < 0.6
+
+    def estimate(f):
+        return [still(len(f)), track._replace(matrices=track.matrices[::2] if len(f) < len(frames) else track.matrices)]
+
+    drop = evaluate.dropped(frames, estimate, lambda f, tracks, t: render.at(f, tracks, math.floor(t), t))
+    assert drop['moved'] == [3, 5] and [s['frame'] for s in drop['frames']] == [1, 7]
+    assert drop['total']['over4'] == 0
+
+
 def probe(path, entries):
     out = subprocess.run(['ffprobe', '-v', 'error', '-count_frames', '-select_streams', 'v', '-show_entries',
                           f'stream={entries}', '-of', 'json', str(path)], capture_output=True, text=True, check=True)

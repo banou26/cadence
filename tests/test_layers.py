@@ -233,6 +233,15 @@ def test_layers_recompose_every_frame_exactly(held):
         assert float((image - to_float(s.frames[n])).abs().max()) < 1e-6, n
 
 
+def test_back_layer_away_from_the_front_is_the_source_pixel(held):
+    s, out = held
+    far = (distance(s.alpha[0] > 0) > 12) & (s.alpha[0] == 0)
+    for n in (4, 9):
+        light = out[n][1].colour
+        detail = light - F.avg_pool2d(light[None], 9, 1, 4, count_include_pad=False)[0]
+        assert float(detail[:, far].std()) < 0.2 * CODE, n
+
+
 def test_labels_hold_steady_over_a_hold(held):
     s, out = held
     est = fronts(out)
@@ -279,7 +288,7 @@ def test_lighting_takes_a_flash_without_flipping_labels(device):
     e = errors(s, est[8], 8)
     assert e['missed away'] <= 5 and e['extra away'] <= 40 and e['extra edge'] <= 50, e
     assert flips(est[7], est[8]) + flips(est[8], est[9]) <= 2 * flips(est[6], est[7]) + 60
-    far = distance(s.alpha[8] > 0) > 6
+    far = (distance(s.alpha[8] > 0) > 6) & (s.alpha[8] == 0)
     flash = float((0.1 * s.backdrop[8]).amax(0)[far].mean())
     assert float(out[8][1].colour[:, far].mean()) > 0.7 * flash
     assert float((out[8][0].colour - s.backdrop[8]).abs().amax(0)[far].mean()) < 0.35 * flash

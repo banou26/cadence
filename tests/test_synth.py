@@ -1,5 +1,6 @@
 import math
 
+import numpy as np
 import pytest
 import torch
 import torch.nn.functional as F
@@ -53,6 +54,8 @@ def test_every_scene_builds_on_the_device_with_the_stated_shapes(shots, device):
             assert t.matrices.shape == (FRAMES, 3, 3) and t.matrices.dtype == torch.float64 and t.size == SIZE
         assert len(shot.layers) == FRAMES
         assert all([layer.track for layer in row] == list(range(len(shot.tracks))) for row in shot.layers)
+        assert sum(t.support for t in shot.tracks) == pytest.approx(1, abs=1e-5)
+        assert all(t.support > 0.001 for t in shot.tracks), name
 
 
 def test_every_scene_is_deterministic_by_seed(device):
@@ -196,6 +199,27 @@ def test_grain_is_gaussian_with_a_spread_of_one_code_and_new_each_frame(shots):
     assert float((grain.abs() < 2).double().mean()) == pytest.approx(0.9545, abs=0.01)
     a, b = grain[0].flatten(), grain[1].flatten()
     assert abs(float(torch.corrcoef(torch.stack([a, b]))[0, 1])) < 0.03
+
+
+def test_a_drawing_sits_where_its_matrix_maps_it_with_pixel_centres_on_whole_coordinates(device):
+    flake = synth._flake(np.zeros(1, int), lambda d: (50.25, 40.5), 6.0, 0.8, (1.0, 1.0, 1.0))
+    m = synth._translate(0.37, -0.21) @ synth._zoom(1.2, 20, 10)
+    _, t = synth._draw(synth._Plane('similarity', None, np.zeros(1), [flake]), 0, m, SIZE, device)
+    cover = 1 - t[0].double()
+    y, x = torch.meshgrid(*(torch.arange(k, dtype=torch.float64, device=device) for k in SIZE), indexing='ij')
+    expected = m @ np.array([50.25, 40.5, 1])
+    assert float((cover * x).sum() / cover.sum()) == pytest.approx(expected[0], abs=0.01)
+    assert float((cover * y).sum() / cover.sum()) == pytest.approx(expected[1], abs=0.01)
+
+
+def test_the_boxes_that_skip_work_never_cut_a_drawing(device):
+    for name in synth.SCENES:
+        for plane in synth._scene(name, SIZE, FRAMES, 0, device):
+            whole = plane._replace(elements=[e._replace(box=lambda d: None) for e in plane.elements])
+            for n in (0, FRAMES - 1):
+                m = plane.path(float(plane.shown[n]))
+                boxed, full = synth._draw(plane, n, m, SIZE, device), synth._draw(whole, n, m, SIZE, device)
+                assert torch.equal(boxed[0], full[0]) and torch.equal(boxed[1], full[1]), (name, n)
 
 
 def test_cel_edges_are_antialiased_and_move_continuously(device):

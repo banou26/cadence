@@ -1,27 +1,32 @@
 # Cadence design
 
-24000/1001 fps anime to 60000/1001 fps. The camera and every other compositing motion are resampled
-continuously; drawings stay on the animator's timing; no output pixel blends two drawings.
+24000/1001 fps anime to 60000/1001 fps (or any rate). The camera and every other compositing motion are
+resampled continuously; drawings stay on the animator's timing; no output pixel blends two drawings.
 
 This file is the contract between the modules. Change it in the same commit as the code it describes.
 
 ## 1. Principles
 
-1. **Stay on the source frame.** Output frame `k` shows time `t = 0.4 k` (in source frames) and is built from
-   source frame `n = floor(t)` only, moved. At integer `t` the output equals the source frame.
+1. **Stay on the source frame.** An output frame at time `t` (in source frames) is built from the one source
+   frame nearest to it, `n = round(t)`, moved. Nothing is ever moved by more than half a frame of motion, and at
+   a whole `t` on a track that moves every frame the output equals the source frame. (Every drawing changes
+   half a source frame, 21 ms, earlier than a plain repetition would show it.)
 2. **Only relative motion needs a decomposition.** Content that shares a transform track is never separated:
    it moves as one image. A layer is split from what lies behind it only where the two move differently, which
    is exactly where the frames carry the evidence to split them.
-3. **An ambiguity the frames cannot resolve is one the render cannot show.** Labels and transmissions are chosen
-   to predict the neighbouring source frames. Where two hypotheses predict them equally (flat paint), either
-   renders the same, so no prior is needed there, only a stable choice.
-4. **Do no harm.** Where no confident model exists the content keeps its source timing (identity track).
+3. **Evidence is gated.** A pixel counts for one reading over another only where the two readings predict
+   values that differ by more than twice the noise threshold. Everywhere else grain would pick a side (on
+   encoded footage it picks "held still"), so the pixel is undecided by construction and takes the label of
+   the region it sits in. An undecided region renders the same under either reading, as long as it is kept
+   whole.
+4. **Do no harm.** Where no confident model exists the content keeps its source timing (identity track). A
+   motion that is drawn (a redraw that carries the travel) is animation and is never smoothed.
 5. **Measured, never eyeballed.** Every stage is scored on synthetic shots with exact ground truth and on real
    shots by predicting source frames the stage did not read.
 
 ## 2. Conventions
 
-- Time `t` is in source frames. Source frame `n` is shown on `[n, n + 1)`.
+- Time `t` is in source frames. Source frame `n` is shown on `[n - 0.5, n + 0.5)`.
 - Pixel `(row i, column j)` has its centre at `x = j`, `y = i`.
 - Images are `torch.float32` tensors `(C, H, W)` or `(N, C, H, W)` in `[0, 1]`, gamma encoded RGB as stored
   (compositing is modelled in the stored values). A whole shot stays on the GPU as `uint16`.
@@ -34,13 +39,19 @@ This file is the contract between the modules. Change it in the same commit as t
 
 A shot is `N` frames `I_n`, a set of **tracks** and, per frame, one **layer** per track.
 
-**Track** `g`: a matrix `M_g(n)` per source frame and a continuous `M_g(t)`. A track is a compositing motion:
-the camera, a multiplane painting, a sliding cel, or the identity (content that holds still on screen).
-Motion models, simplest that fits: translation, similarity, homography.
+**Track** `g`: a matrix `M_g(n)` per source frame and a continuous `M_g(t)`. A track is a rigid compositing
+motion: the camera, a multiplane painting, a sliding cel, or the identity (content that holds still on screen).
+Motion models, simplest that fits: translation, similarity, homography. A track is only reported when its
+motion is rigid: the same content, moved. Motion that comes with a redraw of most of its support is animation
+and stays on the identity track.
 
-**Stepped tracks.** Some shots move the camera on twos or threes (the matrices repeat for 2 or 3 frames, then
-jump). The continuous track passes through each run of equal matrices at the run's centre time. A run longer
-than 4 frames is a rest: the track stays on it from its first to its last frame.
+**Stepped tracks.** Some shots move the camera on twos or threes: the content holds for 2 or 3 frames, then
+steps rigidly. The frames of a hold carry exactly equal matrices (decided by a test on the frames before any
+refinement, never by comparing refined numbers), and the continuous track passes through each hold at its
+centre time. A hold longer than 4 frames is a rest: the track stays on it, and leaves it so that the first
+step takes as long as the steps after it. Footage often carries a small shake on ones on top of everything
+(a fraction of a pixel, the same for every track); it is measured once per shot and is not what holds are
+judged on.
 
 **Layer** of track `g` at frame `n`: premultiplied colour `P_g^n` and transmission `T_g^n` (per channel, 1 where
 the layer lets everything behind it through), both on frame `n`'s pixel grid. Tracks have one depth order per
@@ -50,104 +61,112 @@ shot, index 0 at the back. The frame is the over composite
 I_n = P_top + T_top * (P_next + T_next * (... P_0))
 ```
 
-and the decomposition is exact: recomposing frame `n` returns `I_n` to float rounding.
+and the decomposition is exact: recomposing frame `n` returns `I_n` to float rounding. What no layer explains
+(grain, particles, an error of the model) is shared among the layers the pixel shows, so it stays in the
+picture and moves with them.
 
-**Render** at `t`, `n = floor(t)`: warp each layer's `P` and `T` by `M_g(t) M_g(n)^-1` and composite in the
-same order. The back layer is **completed** first: where a front layer covers it at `n`, it takes the track's
-plate (below), matched to frame `n`'s lighting.
+**Render** at `t`, `n = round(t)`: warp each layer's `P` and `T` by `M_g(t) M_g(n)^-1` and composite in the
+same order. A back layer is **completed** first where a front layer covers it at `n`: from the nearest source
+frames that show that point of its track uncovered, and from the track's plate only where none does.
 
 **Per channel transmission** covers three cases with one formula: an opaque cel (`T = 0`, `P = I`), an
 antialiased or defocused edge (`0 < T < 1`), and a glow or screen blend (`P = I - T * B`, with `T` different per
 channel).
 
+**Lighting.** A low frequency difference between a frame and what the tracks predict (a flash, a glow's halo, a
+slow darkening) is carried by the identity layer as an additive field, so it stays where it was on screen and
+never makes moving paint look like a mismatch.
+
 ## 4. Stages
 
 ```
-frames -> tracks -> plates -> layers -> render -> encode
-                                   \-> evaluate
+frames -> tracks -> layers (plates, planes) -> render -> encode
+                                        \-> evaluate
 ```
 
 ### 4.1 Tracks (`cadence.tracks`)
 
-1. Per consecutive pair, candidate motions: the peaks of the phase correlation of high passed luma, the
-   identity, and for non translational motion a robust coarse to fine direct alignment started from a peak.
-2. Per candidate, the pixels it explains **decisively**: the pair matches under this motion (interval test,
-   below) and under no other candidate. Flat paint is explained by everything and is decisive for nothing.
+1. Per consecutive pair, candidate motions: the peaks of the phase correlation of high passed luma, taken at
+   full or half resolution on overlapping bands and tiles (planes a few pixels apart merge into one peak on a
+   whole quarter size frame), the identity, and for non translational motion a robust coarse to fine direct
+   alignment started from a peak. Each candidate is refined on its own support only, with a fixed scale.
+2. Per candidate, the pixels it explains **decisively** (interval test, gated as in principle 3).
 3. Motions are linked into tracks over time by where their decisive pixels sit in the track's own coordinates.
-   A track needs coherent support over at least 3 pairs. The identity track always exists.
-4. Each track's matrices are refined against its own plate, so they do not drift.
-5. Cadence: runs of equal matrices mark a stepped track. `sample(track, t)` gives `M(t)`: a C1 shape
-   preserving cubic through the knots (no overshoot at a rest), frozen after the last frame.
+   A track needs coherent support over at least 3 pairs. The identity track always exists. A pair in which a
+   track's own content is redrawn does not fix the track's step: it is inferred from the neighbouring steps
+   (continuity of velocity), never taken from whatever moved.
+4. Holds are decided per pair on the track's support, before any refinement; then one matrix is solved per
+   hold, jointly over several baselines so the track does not drift.
+5. A stepped track is kept only if its steps are rigid: a step must explain about as much of the track's
+   support as a held pair does. Otherwise the steps are redraws and the content keeps source timing.
+6. `sample(track, t)` gives `M(t)`: a C1 shape preserving cubic through the knots (no overshoot at a rest),
+   frozen before the first and after the last knot.
 
 **Interval test.** Frame `a` at `x` matches frame `b` under a warp when `a(x)` lies within the min and max of
 `b` over the 3 x 3 around the warped position, widened by the noise threshold. It ignores the resampling
 difference between two frames and so is far quieter on held pairs than a plain difference.
 
-**Noise threshold.** Measured per shot from pairs the dominant track explains (a robust spread of their
-difference), never a constant.
+**Noise threshold.** Measured per shot, near the 99.5th percentile of the interval residual of pixels that do
+match under the dominant track. Never a constant, never a median absolute deviation (held pairs of encoded
+footage are bit identical over half the frame).
 
-A shot whose only track is the identity is passed through. A shot with one moving track needs no plate and no
-layers: every output frame is the source frame moved, and pixels entering at the border come from the nearest
-source frame that shows them.
+A shot whose only track is the identity is passed through. A shot with one moving track and nothing decisive on
+the identity needs no plate and no layers: every output frame is the source frame moved, and pixels entering
+at the border come from the nearest source frame that shows them.
 
-### 4.2 Plates (`cadence.plates`)
+### 4.2 Layers under held drawings (`cadence.layers`, `cadence.plates`)
 
-A plate is what a track shows when nothing covers it: per track coordinate, the robust centre over time of the
-frames resampled into track coordinates, with a count and a spread. Samples are weighted by how far the layers
-in front let the track through, so plates and layers are estimated in turns (two or three rounds). A plate
-matched to one frame's lighting uses a smooth per channel gain and offset fitted on pixels the track shows
-cleanly in that frame. A plate value that was never seen is filled once, in plate coordinates, so a fill never
-changes from frame to frame.
+One moving backdrop under drawings that hold still on screen. Per frame `n`, with its neighbours `n - 1`, `n + 1`:
 
-### 4.3 Layers (`cadence.layers`)
+1. **Evidence.** A pixel is *front* when it held still while the backdrop moved, *back* when it moved with the
+   backdrop to every neighbour (*once*: to at least one; a redrawn part can travel like the backdrop for one
+   pair), undecided when no neighbour can tell. The lighting change between the pair is removed first.
+2. **Plate.** The backdrop's median over time, from pixels that moved with it and lie outside a generous zone
+   around everything front; rebuilt once from the labels. It decides pixels the neighbours cannot (a drawing
+   on ones, a flat fill) and completes the back layer where no frame shows it.
+3. **Labels.** Front: front by evidence, or neither back by evidence nor matching the plate. Then the front is
+   made solid: specks dropped, and every gap or hole closed unless the backdrop was seen moving inside it.
+4. **Transmission.** 0 in the front, 1 behind. In the band around the front's edge it is the least squares
+   slope of `I_m - I_n` on `B_m - B_n` over the neighbours that fit (the backdrop sliding under a held edge),
+   where the backdrop varies enough to tell. A front region that is brighter than the backdrop, never held, and
+   carries the backdrop's texture is an effect: its transmission is the local slope of the frame on the
+   backdrop.
+5. `P = I - T * B`. Where `T` is 1 away from the front, the back layer takes the source pixel itself, so its
+   grain moves with it.
 
-Tracks are handled front to back against the composite `B` of everything behind (plates first, then the
-layers already solved). For a front track `f` at frame `n`:
+### 4.3 Planes (`cadence.planes`)
 
-1. **Labels by prediction.** Over the neighbours `m` of `n`, a pixel is *behind* when it follows a back track
-   decisively, *front* when it follows `f` decisively, *undecided* when it follows both, and *unexplained* when
-   it follows neither (a redraw at that pixel, or animation on ones). Unexplained pixels are *behind* when they
-   match `B`, else *front*.
-2. **Transmission by regression.** Where the content of `f` holds (a cel's hold, or the whole shot for a
-   painting), a point of `f` seen over changing `B` satisfies `I_m - I_n = T * (B_m - B_n)` in `f`'s
-   coordinates. `T` is the robust least squares slope over the frames that fit (the others are a redraw),
-   pooled over a small window, with a ridge prior at the most transparent value the pixel allows
-   (`T <= I / B` where it darkens, `T <= (1 - I) / (1 - B)` where it brightens). Where `B` does not vary the
-   slope is unknown and unneeded.
-3. **Edges.** In the band around the front region, `T` comes from the projection of `I - B` on `F - B`, with
-   `F` the nearest decisively front colour, when that is better conditioned than the regression.
-4. `P = I - T * B`. Where `T` is 1 and `P` is within the noise, the pixel is pure behind: `P = 0` and the back
-   layer takes the source pixel itself, so its grain and lighting move with it.
-
-Labels and transmissions are regularised to be steady: constant over a hold in `f`'s coordinates, and small
-holes and specks closed. Depth order comes from which of two overlapping tracks keeps showing its content
-where they overlap.
+Several rigid paintings at different speeds (a multiplane move). Each track's premultiplied colour and
+transmission are one still image in its own coordinates. They are fitted to the frames by gradient descent
+through the renderer (analysis by synthesis) with a robust loss, coarse to fine, with a small pull toward
+transparent fronts so paint the frames cannot assign settles on the backmost plane that explains it. Depth
+order is chosen by the fit.
 
 ### 4.4 Render (`cadence.render`)
 
-Per output frame: `n = floor(t)`, layers of frame `n`, one warp per layer, composite, clamp. Warps use a
-windowed sinc (Lanczos, 4 lobes) so a moved frame stays as sharp as a still one. Pure translation is two
-separable passes. Nothing is cached across source frames except plates.
+Per output frame: `n = round(t)`, layers of frame `n`, one warp per layer, composite, clamp. Warps use a
+windowed sinc (Lanczos, 4 lobes); on this kind of footage its softening at half a pixel is below the grain.
+Pure translation is two separable passes. The output rate is free (120000/1001 gives every drawing on twos or
+threes an even number of frames).
 
 ### 4.5 Evaluate (`cadence.evaluate`)
 
-- **Synthetic shots (`cadence.synth`)** are composited by the same model from procedural art: paintings, cels
-  with ink outlines and soft edges, glows, particles, grain, a camera path, twos and threes timing, stepped
-  cameras. They give the 24 fps input, the exact 60 fps frames, the tracks and the layers. Every stage is
-  tested against the truth of the stages before it, and the whole pipeline against the 60 fps frames.
-- **Held pair prediction** on real shots: render frame `n` at `t = n + 1` and compare with frame `n + 1` where
-  the source proves the content held (frame `n + 1` matches frame `n` under some track). A full step is 2.5
-  times the largest step the converter takes.
-- **Dropped frame holdout**: convert the even frames only and compare with the odd frames at their instants,
-  under the same jurisdiction rule. It scores the track interpolation.
-- **Identity**: the output at integer `t` equals the source frame.
-- Scores are counts of pixels over 4, 12 and 24 codes, whole frame and in the band around layer edges, per frame
-  so the worst frame shows.
+- **Synthetic shots (`cadence.synth`)** are composited by the same model from procedural art. They give the
+  24 fps input, the exact 60 fps frames, the tracks and the layers. Every stage is tested against the truth of
+  the stages before it, and the whole pipeline against the 60 fps frames.
+- **Held pair prediction** on real shots: render frame `n` at the matrices of frame `n + 1` without reading
+  frame `n + 1`, and compare with it where the source proves the content held. A full step is twice the
+  largest step the converter takes. Reported for pairs whose drawings held, apart from redraw pairs.
+- **Dropped frame holdout**: convert the even frames only and compare with the odd frames at their instants
+  (for a stepped shot, drop every other hold). It scores the track interpolation.
+- **Identity**: the output at a knot's time equals the source frame.
+- Scores are counts of pixels over 4, 12 and 24 codes, whole frame and by distance from layer edges, per frame
+  so the worst frame shows, each next to a control that must come out worse (plain repetition).
 
 ## 5. Layout
 
 ```
-src/cadence/     io, geometry, tracks, plates, layers, render, synth, evaluate, cli
+src/cadence/     io, geometry, model, tracks, plates, layers, planes, render, synth, evaluate, cli
 tests/           one test file per module, synthetic only, GPU when present
 out/             numbered run folders (ignored)
 work/            footage and old results (ignored, never deleted)
@@ -164,3 +183,5 @@ settings), so the highest number is the newest.
   passed through.
 - A region that never moved against its surroundings is not separated, by design.
 - A sliver hidden by a drawing at every source instant has no source pixel; it takes the plate's filled value.
+- A camera move that the studio animated together with redrawn characters (the travel is in the drawings) is
+  left as it is.

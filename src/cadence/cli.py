@@ -24,8 +24,8 @@ from .model import Track
 
 DIVIDER = 2
 MODES = ('layers', 'planes', 'moved', 'repeat')
-EDGE = 0.2
-STRIP = 0.2
+EDGE = 0.05
+STRIP = 0.05
 WHOLE = 0.01
 DRAGGED = 0.1
 JUDGED = 50

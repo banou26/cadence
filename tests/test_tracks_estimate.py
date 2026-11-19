@@ -478,6 +478,17 @@ def test_a_band_leaving_the_frame_under_snow_ends_where_it_leaves(device):
     assert tracks.runs(nearest(found, -20.0))[-1][0] <= 20
 
 
+def test_a_pan_that_stops_dead_holds_where_it_stops(device):
+    """Linked on consecutive frames, a tilt that speeds up to 60 px a frame and stops dead at frame 30: the frames past
+    its chain show it held, so it holds there; it is not carried on at its guessed speed, whose step would carry its
+    region out of the frame (which reads as hidden)."""
+    k0, n = 30, 43
+    speeds = [-60.0 * (0.08 + 0.92 * k / (k0 - 1)) for k in range(k0)] + [0.0] * (n - 1 - k0)
+    truth = [g.translation(-40, -40 + float(y)) for y in np.cumsum([0.0] + speeds)]
+    found = moving(tracks.estimate(frames_of([(texture(1300, 464, device, 90), None, truth)], n, device)))
+    assert len(found) == 1 and error(found[0], truth) < 0.1
+
+
 def test_a_measure_the_frames_do_not_prefer_is_not_trusted_over_the_trend(device):
     """At a pair where a track moves, a measured motion over a pixel off its trend is taken only where the frames prefer
     it: on paint with no structure across the motion (vertical stripes) a measure 1.5 px off in y is not, one 0.8 px off

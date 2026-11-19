@@ -800,12 +800,13 @@ def estimate(frames: Tensor) -> list[Track]:
     """Every compositing motion of a shot. See DESIGN.md, section 4.1.
 
     `frames` (N, 3, H, W) `uint16` on the GPU. Returns the identity track and every track followed over at least 3
-    rigid moves, linked on frames `STRIDES` apart unless the shot steps or is short, whose steps are rigid
-    (`_rigid`) and reproduce its content (`_redrawn`), whose knots predict each other (`_misses`) and whose mean
-    decisive share is at least `SUPPORT`, the largest support first. A track's matrix at the first frame is the
-    identity; where it holds its matrices are exactly equal. Where its content is redrawn or hidden, its motion is
-    inferred from its moves, never taken from whatever else moved. The identity's support leaves out the pairs where a
-    moving track holds on its own region.
+    rigid moves, linked on frames `STRIDES` apart unless the shot steps or is short (and when that finds none, on frames
+    `STRIDES[-1]` apart if that leaves 4 pairs: a motion too slow or too soft for close frames to tell from holding
+    still), whose steps are rigid (`_rigid`) and reproduce its content (`_redrawn`), whose knots predict each other
+    (`_misses`) and whose mean decisive share is at least `SUPPORT`, the largest support first. A track's matrix at the
+    first frame is the identity; where it holds its matrices are exactly equal. Where its content is redrawn or hidden,
+    its motion is inferred from its moves, never taken from whatever else moved. The identity's support leaves out the
+    pairs where a moving track holds on its own region.
     """
     count, size, device = len(frames), tuple(frames.shape[-2:]), frames.device
     still = torch.eye(3, dtype=torch.float64, device=device).repeat(count, 1, 1)
@@ -813,21 +814,24 @@ def estimate(frames: Tensor) -> list[Track]:
         return [Track(still, 'identity', size, 0.0)]
     full, half = _levels(frames)
     tau, stepped = _noise(full, half, size)
-    stride = 1 if stepped else max(s for s in STRIDES if s == 1 or (count - 1) // s >= COARSE)
-    lum, half = full[::stride], half[::stride]
-    pairs = _pairs(lum, half, _seeds(half[:-1], half[1:], size), tau)
-    held, chains, tracks = np.zeros(len(pairs), dtype=bool), _chains(lum, pairs, tau, size), []
-    for chain in chains:
-        support = sum(float(pairs[p].support[k]) for p, k in chain.picks.items()) / len(pairs)
-        others = [[pairs[q].matrices[c.picks[q]] for c in chains if c is not chain and q in c.picks] for q in range(len(pairs))]
-        if support < SUPPORT or not _rigid(lum, pairs, chain, others, tau, size):
-            continue
-        matrices, model, states, regions = _solve(frames, full, chain, pairs, tau, stride)
-        track = Track(torch.stack(matrices).to(device), model, size, support)
-        if _misses(track) > MISSES or _redrawn(full, matrices, states, regions, tau) > REDRAWN:
-            continue
-        held |= np.array([q in chain.regions and torch.equal(matrices[stride * q], matrices[stride * q + stride])
-                          for q in range(len(pairs))])
-        tracks.append(track)
+    first = 1 if stepped else max(s for s in STRIDES if s == 1 or (count - 1) // s >= COARSE)
+    for stride in [first] + [STRIDES[-1]] * (first < STRIDES[-1] and (count - 1) // STRIDES[-1] >= 4):
+        lum, low = full[::stride], half[::stride]
+        pairs = _pairs(lum, low, _seeds(low[:-1], low[1:], size), tau)
+        held, chains, tracks = np.zeros(len(pairs), dtype=bool), _chains(lum, pairs, tau, size), []
+        for chain in chains:
+            support = sum(float(pairs[p].support[k]) for p, k in chain.picks.items()) / len(pairs)
+            others = [[pairs[q].matrices[c.picks[q]] for c in chains if c is not chain and q in c.picks] for q in range(len(pairs))]
+            if support < SUPPORT or not _rigid(lum, pairs, chain, others, tau, size):
+                continue
+            matrices, model, states, regions = _solve(frames, full, chain, pairs, tau, stride)
+            track = Track(torch.stack(matrices).to(device), model, size, support)
+            if _misses(track) > MISSES or _redrawn(full, matrices, states, regions, tau) > REDRAWN:
+                continue
+            held |= np.array([q in chain.regions and torch.equal(matrices[stride * q], matrices[stride * q + stride])
+                              for q in range(len(pairs))])
+            tracks.append(track)
+        if tracks:
+            break
     identity = float(np.mean([0.0 if held[p] else float(pr.support[0]) for p, pr in enumerate(pairs)]))
     return sorted([Track(still, 'identity', size, identity)] + tracks, key=lambda t: -t.support)

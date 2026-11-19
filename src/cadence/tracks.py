@@ -25,7 +25,7 @@ MOVES = 0.01
 POINTS = 1 << 16
 MISSES = 5.0
 PRIOR = 0.1
-REDRAWN = 0.25
+REDRAWN = 0.24
 
 
 def _corners(size: tuple[int, int]) -> np.ndarray:
@@ -764,19 +764,16 @@ def _solve(frames: Tensor, full: Tensor, chain: Chain, pairs: list[Pair], tau: f
     return [torch.from_numpy(_project(_from_corners(u, x[run[n]]), model, size)) for n in range(count)], model, states, regions
 
 
-def _redrawn(frames: Tensor, full: Tensor, matrices: list[Tensor], states: dict[int, str], regions: dict[int, Tensor],
-             model: str, tau: float, most: int = 16) -> float:
-    """How much of a track's content it does not reproduce where it moves: over up to `most` of its measured moves,
-    each step measured again on its region (so a shake on ones does not count), the median share of the points of
-    the region that show texture (a 3 x 3 range over `2 tau`) and that the interval test accepts, whose value lies
-    over `tau` outside what the next frame shows within a quarter pixel of the read position (luma `full`). A drawing
-    retraced at every step passes the interval test (its lines move within a pixel) but not this."""
+def _redrawn(full: Tensor, matrices: list[Tensor], states: dict[int, str], regions: dict[int, Tensor], tau: float,
+             most: int = 16) -> float:
+    """How much of a track's content its steps do not reproduce: over up to `most` of its measured moves, the median
+    share of the points of its region that show texture (a 3 x 3 range over `2 tau`) and pass the interval test whose
+    value (luma `full`) lies over `tau` outside what the next frame shows within a quarter pixel of where the step reads
+    it. A drawing retraced at every step passes the interval test (its lines move within a pixel), not this."""
     qs = [q for q in states if states[q] == MOVE and q in regions]
-    qs = qs[::max(1, len(qs) // most)]
-    found = _measure(frames, qs, [matrices[q + 1] @ torch.linalg.inv(matrices[q]) for q in qs], [regions[q] for q in qs],
-                     model, tau)
     shares = []
-    for q, m in zip(qs, found):
+    for q in qs[::max(1, len(qs) // most)]:
+        m = matrices[q + 1] @ torch.linalg.inv(matrices[q])
         near = torch.stack([geometry.translation(dx, dy) @ m for dx in (-0.25, 0, 0.25) for dy in (-0.25, 0, 0.25)])
         r, shown, valid = _readings(full[q:q + 1], full[q + 1:q + 2], near)
         a = full[q:q + 1, :, ::2, ::2].float()
@@ -808,10 +805,11 @@ def estimate(frames: Tensor) -> list[Track]:
 
     `frames` (N, 3, H, W) `uint16` on the GPU. Returns the identity track and every track followed over at least 3
     rigid moves, linked on frames `STRIDES` apart unless the shot steps or is short, whose steps are rigid
-    (`_rigid`), whose knots predict each other (`_misses`) and whose mean decisive share is at least `SUPPORT`, the
-    largest support first. A track's matrix at the first frame is the identity; where it holds its matrices are
-    exactly equal. Where its content is redrawn or hidden, its motion is inferred from its moves, never taken from
-    whatever else moved. The identity's support leaves out the pairs where a moving track holds on its own region.
+    (`_rigid`) and reproduce its content (`_redrawn`), whose knots predict each other (`_misses`) and whose mean
+    decisive share is at least `SUPPORT`, the largest support first. A track's matrix at the first frame is the
+    identity; where it holds its matrices are exactly equal. Where its content is redrawn or hidden, its motion is
+    inferred from its moves, never taken from whatever else moved. The identity's support leaves out the pairs where a
+    moving track holds on its own region.
     """
     count, size, device = len(frames), tuple(frames.shape[-2:]), frames.device
     still = torch.eye(3, dtype=torch.float64, device=device).repeat(count, 1, 1)
@@ -830,7 +828,7 @@ def estimate(frames: Tensor) -> list[Track]:
             continue
         matrices, model, states, regions = _solve(frames, full, chain, pairs, tau, stride)
         track = Track(torch.stack(matrices).to(device), model, size, support)
-        if _misses(track) > MISSES or _redrawn(frames, full, matrices, states, regions, model, tau) > REDRAWN:
+        if _misses(track) > MISSES or _redrawn(full, matrices, states, regions, tau) > REDRAWN:
             continue
         held |= np.array([q in chain.regions and torch.equal(matrices[stride * q], matrices[stride * q + stride])
                           for q in range(len(pairs))])

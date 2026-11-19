@@ -188,15 +188,47 @@ def test_a_pixel_showing_one_plane_alone_carries_the_source_pixel(three):
     split = planes.layers(scene.frames, scene.tracks, solved)
     for n in (2, 9):
         layers = split(n)
-        plain = planes._shown(solved, scene.tracks, [t.matrices[n] for t in scene.tracks], SIZE)
         front = layers[-1].transmission[0] == 0
         assert front.float().mean() > 0.05
         assert (layers[-1].colour[:, front] - scene.frames[n][:, front]).abs().max() < 1e-6
-        for layer, (_, colour, _) in zip(layers[:-1], plain[:-1]):
-            assert torch.equal(layer.colour[:, front], colour[:, front])
         back = (layers[1].transmission[0] > 1 - 1e-6) & (layers[2].transmission[0] > 1 - 1e-6)
         assert back.float().mean() > 0.05
         assert (layers[0].colour[:, back] - scene.frames[n][:, back]).abs().max() < 1e-6
+
+
+def painted(scene, alphas):
+    """The true plates of a `draw` scene whose plane k has opacity `alphas[k](u, v)`."""
+    colour, transmission, origin = [], [], []
+    for k, track in enumerate(scene.tracks):
+        o, (hp, wp) = plates.extent(track)
+        v, u = torch.meshgrid(torch.arange(hp, dtype=torch.float64, device=track.matrices.device) + o[1],
+                              torch.arange(wp, dtype=torch.float64, device=track.matrices.device) + o[0], indexing='ij')
+        alpha = alphas[k](u, v)
+        colour.append(alpha * texture(u, v, 10 + k))
+        transmission.append(1 - alpha)
+        origin.append(o)
+    return planes.Planes(list(range(len(colour))), colour, transmission, origin)
+
+
+@pytest.mark.parametrize('snow, wrong, held', [(0, 0.3, False), (40, 0.0, True), (40, 0.0, False)])
+def test_paint_a_fast_plane_hid_comes_from_the_frames_that_show_it_never_their_particles(device, snow, wrong, held):
+    scene = draw(((-2.5, 0.1), (-12.0, 0.1)), device, snow=snow, soft=(1.0,), flake=(2.5, 1.0))
+    solved = painted(scene, [lambda u, v: torch.ones_like(u).float()[None], lambda u, v: shapes(u, v, 21, 1.0)])
+    solved.colour[0] = (solved.colour[0] + wrong).clamp(0, 1)
+    tracks = scene.tracks + [still(device)] * held
+    split = planes.layers(scene.frames, tracks, planes.Planes(solved.order, solved.colour + [torch.zeros(3, 1, 1, device=device)],
+                                                              solved.transmission + [torch.ones(1, 1, 1, device=device)],
+                                                              solved.origin + [(0.0, 0.0)]))
+    e = []
+    for n in range(2, COUNT - 2):
+        for t in (n - 0.4, n + 0.4):
+            clean, ts = scene.at(t)
+            strip = (scene.transmission[n, 1, 0] < 0.02) & (-F.max_pool2d(-(ts[1] > 0.98).float(), 3, 1, 1)[0] > 0.5)
+            strip &= F.max_pool2d(scene.snow[n][None, None].float(), 15, 1, 7)[0, 0] == 0
+            e.append((output(scene.frames, tracks, split, t) - clean).abs().amax(0)[strip])
+    e = torch.cat(e)
+    assert len(e) > 3000
+    assert e.mean() < 3 * CODE and (e > 24 * CODE).float().mean() < 0.02
 
 
 def test_the_wrong_depth_order_fits_worse(two, device):
@@ -374,8 +406,8 @@ def test_only_a_piece_the_frames_tell_from_its_plane_keeps_source_timing(device)
         scene = draw(((speed, 0.0),), device)
         frames = scene.frames.clone()
         frames[frames_with_specks, :, ys, xs] += amplitude * tau
-        stays = planes._stays(frames, frames[1], 1, frames[1] - scene.clean[1], [(0, None, None)],
-                              [torch.ones(1, *SIZE, device=device)], scene.tracks, tau)
+        lefts = [planes._left(frames, frames[1], 1, scene.tracks[0], tau)]
+        stays = planes._stays(frames, frames[1], 1, frames[1] - scene.clean[1], lefts, [torch.ones(1, *SIZE, device=device)], tau)
         weights.append(stays[0, ys, xs])
     faint, particles, undecided = weights
     assert float(particles.min()) > 0.9

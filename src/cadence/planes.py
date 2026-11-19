@@ -76,9 +76,7 @@ def _taps(frac: Tensor) -> Tensor:
     offsets = torch.arange(1 - geometry.LOBES, geometry.LOBES + 1, device=frac.device, dtype=frac.dtype)
     x = frac[:, None] - offsets
     w = torch.sinc(x) * torch.sinc(x / geometry.LOBES)
-    w = w / w.sum(1, keepdim=True)
-    exact = (offsets == 0).to(w.dtype).expand_as(w)
-    return torch.where((frac < 1e-7)[:, None], exact, w).float()
+    return (w / w.sum(1, keepdim=True)).float()
 
 
 def _crop(x: Tensor, x0: int, y0: int, w: int, h: int) -> Tensor:
@@ -463,13 +461,17 @@ def _shown(planes: Planes, tracks: list[Track], matrices: list[Tensor], size: tu
     return out
 
 
+def _over(parts: list[tuple]) -> Tensor:
+    image = None
+    for _, p, t in parts:
+        image = p if image is None else p + t * image
+    return image
+
+
 @torch.no_grad()
 def view(planes: Planes, tracks: list[Track], matrices: list[Tensor], size: tuple[int, int]) -> Tensor:
     """The composite (3, H, W) of a screen of `size` when each track `g` is at `matrices[g]`."""
-    image = None
-    for _, p, t in _shown(planes, tracks, matrices, size):
-        image = p if image is None else p + t * image
-    return image
+    return _over(_shown(planes, tracks, matrices, size))
 
 
 def _ramp(x: Tensor, lo: float, hi: float) -> Tensor:
@@ -490,16 +492,16 @@ def _left(frames: Tensor, image: Tensor, n: int, track: Track | None, tau: float
     return _ramp(e, tau, 2 * tau)
 
 
-def _stays(frames: Tensor, image: Tensor, n: int, residual: Tensor, parts: list, shares: list[Tensor],
-           tracks: list[Track], tau: float) -> Tensor:
-    """(1, H, W) in [0, 1]: how much of frame `n` keeps source timing. Evidence that a pixel is on no plate is a share
-    (as the layers share the residual) of the plates it does not follow, that it moves one of those it follows and does
-    not hold still on; both only where its whole 3 x 3 is past grain, so the paint around a speck does not outvote it."""
+def _stays(frames: Tensor, image: Tensor, n: int, residual: Tensor, lefts: list[Tensor], shares: list[Tensor],
+           tau: float) -> Tensor:
+    """(1, H, W) in [0, 1]: how much of frame `n` keeps source timing, from `_left` and the residual's share of each
+    plate. Evidence that a pixel is on no plate is a share of the plates it does not follow, that it moves one of
+    those it follows and does not hold still on; both only where its whole 3 x 3 is past grain, so the paint around a
+    speck does not outvote it."""
     pool = lambda x: F.max_pool2d(x[None], 3, 1, 1)[0]
     structure = _ramp(F.avg_pool2d(residual[None], 3, 1, 1, count_include_pad=False)[0].abs().amax(0), GRAIN * tau, tau)
     core, moved, off, on = -pool(-structure), _left(frames, image, n, None, tau), 0.0, 0.0
-    for (g, _, _), share in zip(parts, shares):
-        left = _left(frames, image, n, tracks[g], tau)
+    for left, share in zip(lefts, shares):
         off, on = off + share * left * core, on + share * (1 - left) * moved * core
     pieces, count = ndimage.label((structure > 0.5).cpu().numpy(), np.ones((3, 3)))
     pieces = torch.from_numpy(pieces).to(image.device).long()
@@ -509,6 +511,16 @@ def _stays(frames: Tensor, image: Tensor, n: int, residual: Tensor, parts: list,
     return torch.where(kept, -pool(-pool(_ramp(residual.abs().amax(0), GRAIN * tau, tau))), whole)[None]
 
 
+def _hold(tracks: list[Track], n: int) -> tuple[int, int]:
+    same = lambda m: all(torch.equal(t.matrices[m], t.matrices[n]) for t in tracks)
+    lo, hi = n, n
+    while lo > 0 and same(lo - 1):
+        lo -= 1
+    while hi < len(tracks[0].matrices) - 1 and same(hi + 1):
+        hi += 1
+    return lo, hi
+
+
 def layers(frames: Tensor, tracks: list[Track], planes: Planes) -> Callable[[int], list[Layer]]:
     """Frame n's layers, one per track, on the frame's pixel grid: the plates back to front in `planes.order`, then
     the first track that never moves, if `tracks` has one.
@@ -516,35 +528,65 @@ def layers(frames: Tensor, tracks: list[Track], planes: Planes) -> Callable[[int
     Each plate's layer is the plate moved to the frame plus its share of the frame's residual (the frame minus the
     plates' composite: snow, grain, anything the plates do not hold), so the layers recompose the frame exactly.
     The share follows how much of each plate the pixel shows: a pixel that shows one plate alone carries the source
-    pixel itself and moves with that plate, and a plate hidden at a pixel takes none of it. With a still track, what
-    no plate explains keeps source timing, a particle kept whole: a connected piece of residual past grain (the shot's
-    noise threshold, `evaluate.noise`) that rather does not follow, to a neighbouring frame, the plates that would
-    carry it than does, is shown by the still layer, holes too, through its own soft shape (the residual per pixel,
-    closed over 3 x 3), and its plates carry none of it; every other piece moves with its plates, grain too.
+    pixel itself and moves with that plate. Where frame n does not show a plate (behind plates in front, or under
+    the still layer), its layer takes, in place of the plate, the frame just before or just after frame n's hold
+    where that frame surely shows the plate alone (opaque, nothing in front, the frame following the plate to a
+    neighbour, so never a particle), the earlier first, moved along its track. With a still track, what
+    no plate explains keeps source timing, a particle kept whole: a connected piece of residual past grain (the
+    shot's noise threshold, `evaluate.noise`) that rather does not follow, to a neighbouring frame, the plates that
+    would carry it than does, is shown by the still layer, holes too, through its own soft shape (the residual per
+    pixel, closed over 3 x 3), and its plates carry none of it; every other piece moves with its plates, grain too.
     """
-    size = tuple(frames.shape[-2:])
+    size, count = tuple(frames.shape[-2:]), len(frames)
     cache: dict[int, list[Layer]] = {}
+    given: dict[int, tuple] = {}
     still = [g for g, t in enumerate(tracks) if len(tracks_.runs(t)) <= 1][:1]
-    tau = evaluate.noise(frames, [tracks[g] for g in planes.order]) if still else 0.0
+    tau = evaluate.noise(frames, [tracks[g] for g in planes.order])
+    frame = lambda n: frames[n] if frames.is_floating_point() else to_float(frames[n])
 
-    @torch.no_grad()
-    def at(n: int) -> list[Layer]:
-        if n in cache:
-            return cache[n]
-        image = frames[n] if frames.is_floating_point() else to_float(frames[n])
+    def split(n: int) -> tuple:
+        image = frame(n)
         parts = _shown(planes, tracks, [t.matrices[n] for t in tracks], size)
-        composite, front, weights = None, torch.ones_like(image[:1]), []
-        for _, p, t in parts:
-            composite = p if composite is None else p + t * composite
+        front, weights = torch.ones_like(image[:1]), []
         for _, p, t in reversed(parts):
             weights.append(((1 - t) * front, front))
             front = front * t
         weights = [(weights[-1][1],) * 2] + weights[-2::-1]
-        norm = sum(v * f * f for v, f in weights)
+        return image, parts, weights, sum(v * f * f for v, f in weights)
+
+    def gives(n: int) -> tuple:
+        if n not in given:
+            image, parts, weights, norm = split(n)
+            residual = image - _over(parts)
+            lefts = [_left(frames, image, n, tracks[g], tau) for g, _, _ in parts]
+            stays = _stays(frames, image, n, residual, lefts, [v * f * f / norm for v, f in weights], tau) if still else 0.0
+            while len(given) >= 16:
+                given.pop(next(iter(given)))
+            given[n] = stays, [v * (1 - left) > 1 - SNAP for (v, _), left in zip(weights, lefts)]
+        return given[n]
+
+    @torch.no_grad()
+    def at(n: int) -> list[Layer]:
+        if n in cache:
+            cache[n] = cache.pop(n)
+            return cache[n]
+        image, parts, weights, norm = split(n)
+        stays, (lo, hi) = gives(n)[0], _hold(tracks, n)
+        bases = []
+        for k, ((g, p, t), (_, f)) in enumerate(zip(parts, weights)):
+            need = f * (1 - stays) < 1 - SNAP
+            for m in (lo - 1, hi + 1):
+                if 0 <= m < count and need.any():
+                    a = tracks[g].matrices[m] @ torch.linalg.inv(tracks[g].matrices[n])
+                    shown, inside = geometry.sample(gives(m)[1][k].float(), a, mode='nearest')
+                    take = need & inside & (shown > 0.5)
+                    if take.any():
+                        p, need = torch.where(take, geometry.warp(frame(m), a)[0], p), need & ~take
+            bases.append((g, p, t))
+        composite = _over(bases)
         residual = image - composite
-        stays = _stays(frames, image, n, residual, parts, [v * f * f / norm for v, f in weights], tracks, tau) if still else 0.0
         out = [Layer(g, p + v * f * (1 - stays) * residual / norm, (torch.zeros_like(t) if k == 0 else t).expand(3, -1, -1))
-               for k, ((g, p, t), (v, f)) in enumerate(zip(parts, weights))]
+               for k, ((g, p, t), (v, f)) in enumerate(zip(bases, weights))]
         out += [Layer(g, image - (1 - stays) * (composite + (1 - stays) * residual), (1 - stays).expand(3, -1, -1))
                 for g in still]
         while len(cache) >= 4:

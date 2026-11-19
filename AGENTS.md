@@ -24,6 +24,9 @@ Read `DESIGN.md` before changing anything. It is the contract between the module
 - Results go to `out/<NNN>-<date>-<time>-<shot>-<what>/` through `cadence.io.run_folder`, never loose files.
 - No media in git. Commits: `feat: ✨Title`, at most 72 characters, no body, no attribution. Stage by path.
   Run the tests to a log and read the exit code before a commit: a pipe into `tail` hides a failure.
+  When several agents work here the index is shared: commit in one command with a pathspec
+  (`git commit -m "..." -- <paths>`), never a separate `git add` (a staged file was swept into another
+  agent's commit under its title on 2026-11-20).
 - Run test files one at a time; a whole suite under load has hung on an encoder.
 - Motion is measured (phase correlation per pair, a residual against a step a quarter pixel off), never read
   off thumbnails, and a claim about a shot says how it was measured.

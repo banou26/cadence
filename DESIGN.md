@@ -180,13 +180,17 @@ Several rigid paintings at different speeds (a multiplane move). Each track's pr
 transmission are one still image in its own coordinates. They are fitted to the frames by gradient descent
 through the renderer (analysis by synthesis) with a robust loss, coarse to fine, with a small pull toward
 transparent fronts so paint the frames cannot assign settles on the backmost plane that explains it. Depth
-order is chosen by the fit.
+order is chosen by the fit. A plane hidden at frame `n` takes, where the motion uncovers it, the frame just
+before or after `n`'s hold where that frame shows the plane alone, opaque and followed, moved along its track.
 
 A track that never moves gets no painting: it carries, as one more layer on top, what the planes do not explain.
 Per pixel a weight says how much keeps source timing: it rises where the residual is more than grain and the
 frame does not follow the planes that carry it to the next and previous frame, and falls where the frame follows
 its planes. So falling snow holds its place inside a source frame instead of riding the plane behind it, and
-when a plane is missing its paint steps as the source does instead of wobbling on another plane.
+when a plane is missing its paint steps as the source does instead of wobbling on another plane. A piece is
+held or moved whole (one decision per connected piece, its matte its own soft shape), so a flake is never
+torn. A held piece whose residual is mostly soft (its 15 x 15 mean carries half its energy) is light: the still
+layer adds that soft part and the planes under it keep moving.
 
 ### 4.4 Render (`cadence.render`)
 

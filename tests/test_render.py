@@ -143,6 +143,16 @@ def test_a_point_no_frame_shows_keeps_the_source_pixel(device):
     assert torch.equal(full, frames[3])
 
 
+def test_a_point_no_near_frame_shows_is_not_looked_for_in_every_frame(device, monkeypatch):
+    track = track_of([g.translation(-6.0 * n, 0) for n in range(40)])
+    frames = shot(track, device)
+    tried, shows = [], render.shows
+    monkeypatch.setattr(render, 'shows', lambda *args: tried.append(1) or shows(*args))
+    out = render.at(frames, [track], 39, 39.4)
+    assert len(tried) <= render.FAR + 2
+    assert torch.equal(out[:, :, -2:], frames[39][:, :, -2:])
+
+
 def test_a_border_strip_is_not_taken_from_a_frame_that_shows_another_drawing_there(device):
     track = track_of([g.translation(-6.0 * n, 0) for n in range(4)])
     frames = shot(track, device).clone()

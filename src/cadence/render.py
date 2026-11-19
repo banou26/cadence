@@ -15,6 +15,7 @@ from .model import Layer, Track
 
 Layers = Callable[[int], list[Layer]]
 OTHER = 24 / 255
+FAR = 12
 
 
 def times(count: int, fps_in: Fraction = FPS_IN, fps_out: Fraction = FPS_OUT) -> list[float]:
@@ -54,7 +55,8 @@ def _fill(image: Tensor, missing: Tensor, source: Callable[[int], Tensor], count
     """`image` with its `missing` pixels taken from the other frames that show those points of the track, nearest
     to `t` first, and what is still missing. A point is taken from a frame only where that frame shows the same
     drawing beside it: where the two differ within reach of the point (a figure redrawn between them stands at
-    the border), it stays missing, so no output shows two drawings."""
+    the border), it stays missing, so no output shows two drawings. Frames over FAR from `t` are not tried: they
+    could add a border row at most, at the price of every frame's layers."""
     back = torch.linalg.inv(tracks_.sample(track, t))
     size = tuple(image.shape[-2:])
     h, w = size
@@ -62,7 +64,7 @@ def _fill(image: Tensor, missing: Tensor, source: Callable[[int], Tensor], count
     reach = math.ceil(float((geometry.apply(track.matrices[n] @ back, corners) - corners).norm(dim=-1).max())) + 1
     seen = ~missing
     for m in sorted(range(count), key=lambda m: (abs(m - t), m)):
-        if not missing.any():
+        if not missing.any() or abs(m - t) > FAR:
             break
         if m == n:
             continue

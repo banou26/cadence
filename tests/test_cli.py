@@ -3,6 +3,7 @@ import math
 import subprocess
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -181,6 +182,21 @@ def test_a_moving_track_that_carries_too_little_of_the_frame_is_not_converted(mo
     assert plan.mode == 'repeat' and plan.why == ['no moving track carries 0.5% of the frame (at most 0.30%)']
     assert cli.choose(case.frames, weak(0.006)).mode == 'layers'
     assert cli.choose(case.frames, weak(0.003), 'layers').mode == 'layers'
+
+
+def test_one_frame_that_reads_as_held_does_not_make_a_pan_a_layered_shot(monkeypatch, device):
+    frames = to_u16(shot(pan(-4.0, 12), device))
+    tracks = [pan(-4.0, 12, 0.4), still(12)]
+    held = iter([0.04] + [0.0002] * 20)
+
+    def evidence(f, lead, n, thr, other):
+        front = torch.zeros(10000)
+        front[:round(next(held) * 10000)] = 1
+        return SimpleNamespace(front=front.bool())
+
+    monkeypatch.setattr(layers_, 'evidence', evidence)
+    assert cli.shares(frames, tracks) == [1.0, pytest.approx(0.0002)]
+    assert cli.choose(frames, tracks).mode == 'moved'
 
 
 def test_a_shot_with_a_second_moving_track_is_never_moved_as_one_image(tmp_path, monkeypatch, run, device):

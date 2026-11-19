@@ -4,6 +4,7 @@ import argparse
 import json
 import math
 import queue
+import statistics
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
@@ -177,10 +178,11 @@ def predictor(mode: str, tracks: list[Track], split: Layers = None) -> evaluate.
 
 
 def shares(frames: Tensor, tracks: list[Track]) -> list[float]:
-    """Per track, the share of the frame that provably follows it and not the leading track, measured on up to
+    """Per track, the share of the frame that provably follows it and not the leading track: the median over up to
     SAMPLE frames where the two move at least a pixel apart (1 for the leading track itself).
 
-    A track's own support cannot say this: while a pan rests, everything "holds still" with it.
+    A track's own support cannot say this: while a pan rests, everything "holds still" with it. The median, since
+    one frame where the leading track is a few pixels off (a shot's first pair) reads as several percent held.
     """
     lead = _lead(tracks)
     if lead is None:
@@ -198,7 +200,7 @@ def shares(frames: Tensor, tracks: list[Track]) -> list[float]:
                                                      - geometry.apply(step(other, n), corners)).norm(dim=-1).max() >= 1]
         picks = apart[::max(1, len(apart) // evaluate.SAMPLE)][:evaluate.SAMPLE]
         seen = [float(layers_.evidence(frames, lead, n, thr, other).front.float().mean()) for n in picks]
-        out.append(sum(seen) / len(seen) if seen else 0.0)
+        out.append(statistics.median(seen) if seen else 0.0)
     return out
 
 

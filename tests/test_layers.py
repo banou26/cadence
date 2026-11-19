@@ -308,7 +308,7 @@ def test_a_shaking_cel_has_its_own_antialiased_edge_in_every_frame(device):
         assert err < 0.15, (n, err)
 
 
-def test_back_layer_under_the_front_is_the_backdrop_from_a_neighbour_or_the_plate(device, held):
+def test_back_layer_under_the_front_is_the_backdrop_from_a_neighbour_or_the_frames_that_surely_show_it(device, held):
     s, _ = held
     lay = layers.split(s.frames, s.tracks)
     n = 7
@@ -365,9 +365,10 @@ def test_a_cel_redrawn_on_threes_is_found_at_every_frame_and_steady_in_its_holds
 def test_drawings_redrawn_on_twos_and_threes_are_not_carried_across_a_redraw(device, name, bound):
     """Held drawings on twos, threes and ones over a sliding street, some in flat paint close to the street's; in
     follow_world one more drawing moves with the street. Measured, share of output pixels over 4 codes from the truth:
-    follow 0.33%, 0.42% when flat paint that matches across a redraw links the two drawings, 0.37% when a front label
-    is carried through frames with no front near; follow_world 0.23%, 0.25% when a neighbour's pixel proven to move
-    with the street may not complete the back layer for being unlike the plate."""
+    follow 0.32%, 0.42% when flat paint that matches across a redraw links the two drawings, 0.37% when a front label
+    is carried through frames with no front near, 0.36% when a reading may land half a pixel off; follow_world 0.22%,
+    0.25% when a neighbour's pixel proven to move with the street may not complete the back layer for being unlike
+    the plate."""
     shot = synth.make(name, (540, 960), 36, 0, device)
     lay = layers.split(shot.frames, shot.tracks)
     over = []
@@ -389,6 +390,99 @@ def test_a_speck_one_neighbour_shows_does_not_slide_out_from_under_a_held_cel(de
     strip = (x >= 112) & (x <= 117) & (y >= 77) & (y <= 83)
     err = (out - p - (1 - a) * backdrop(device, 7.4)).abs().amax(0)[strip]
     assert float(err.max()) < 8 * CODE, float(err.max())
+
+
+MAGENTA = (1.0, 0.0, 1.0)
+
+
+def test_paint_the_frames_near_no_longer_show_never_reaches_the_output(device):
+    """A flat patch of the backdrop carries a magenta drawing in frames 0 to 9 only, so the plate there is magenta while
+    frames 10 on show the flat patch, unlike the plate: no output from frame 12 on, whose frames two apart show none,
+    may show magenta where the strip beside a held cel is completed."""
+    flat = (0.35, 0.5, 0.62)
+
+    def world(n):
+        patch, a = cel(device, [box(280, 30, 380, 130)], SPEED[0] * n, SPEED[1] * n, flat, 0)
+        if n > 9:
+            return patch, a
+        paint, b = cel(device, [box(302, 60, 325, 100)], SPEED[0] * n, SPEED[1] * n, MAGENTA, 0)
+        return paint + (1 - b) * patch, b + (1 - b) * a
+    s = scene(device, [disc(160, 80, 40)], world=world, count=16)
+    lay = layers.split(s.frames, s.tracks)
+    magenta = lambda image: int(((image - torch.tensor(MAGENTA, device=device)[:, None, None]).abs().sum(0) < 0.6).sum())
+    assert max(magenta(to_float(f)) for f in s.frames[10:]) == 0
+    assert magenta(render.at(s.frames, s.tracks, 5, 5.4, lay)) > 300
+    for t in (11.6, 12.4, 12.6, 13.4, 13.6, 14.4):
+        assert magenta(render.at(s.frames, s.tracks, render.nearest(t, 16), t, lay)) == 0, t
+
+
+def test_a_point_entering_at_the_border_under_a_held_bar_is_never_made_up(device):
+    """The backdrop enters at the right border, where the next frame hides it under a held bar: between the bar and the
+    border every output pixel at n + 0.4 is what frame n or n + 1 shows there, held or moved with the backdrop, never
+    a value only frames further away show."""
+    s = scene(device, [box(296, 20, 308, 140)], count=12)
+    lay = layers.split(s.frames, s.tracks)
+    eye = torch.eye(3, dtype=torch.float64, device=device)
+    for n in (4, 7):
+        out = render.at(s.frames, s.tracks, n, n + 0.4, lay)
+        at = s.tracks[0].matrices[n] @ g.translation(SPEED[0] * 0.4, SPEED[1] * 0.4, device)
+        off = torch.stack([g.interval_residual(out, to_float(s.frames[m]), step)[0] for m in (n, n + 1)
+                           for step in (eye, s.tracks[0].matrices[m] @ torch.linalg.inv(at))]).amin(0)
+        assert float(off[30:130, 312:320].max()) < s.thr, n
+
+
+def test_the_front_is_the_best_supported_track_that_is_not_the_backdrop(device):
+    """Two moving tracks and a still one (ep-a331: the third track carried 0.1% of the frame): the held cel is found on
+    the still track when it has more support than the second moving track."""
+    s = scene(device, [disc(160, 80, 40)], count=12)
+    other = torch.stack([g.translation(0.0, 0.0 if n < 6 else 3.0 * (n - 5), device) for n in range(12)])
+    lay = layers.split(s.frames, [s.tracks[0], Track(other, 'translation', SIZE, 0.001), s.tracks[1]])
+    for n in (3, 8):
+        back, front = lay(n)
+        assert back.track == 0 and front.track == 2, n
+        assert errors(s, front.transmission.amax(0) < 0.5, n)['missed away'] <= 5, n
+
+
+def stripes(device, speed, soft, count=12):
+    """Vertical stripes 12 px wide, edges blurred by `soft` px (0: box filtered), sliding `speed` px a frame under a
+    held cel, with grain of one code."""
+    h, w = SIZE
+    x = (torch.arange(w * SS, device=device, dtype=torch.float64) + 0.5) / SS - 0.5
+    k = torch.exp(-0.5 * (torch.arange(-4 * SS, 4 * SS + 1, device=device, dtype=torch.float64) / max(soft * SS, 1e-3)) ** 2)
+    lo, hi = (torch.tensor(c, device=device)[:, None, None] for c in ((0.25, 0.3, 0.4), (0.7, 0.6, 0.5)))
+    gen, frames, alphas = torch.Generator().manual_seed(0), [], []
+    for n in range(count):
+        on = F.conv1d((((x - speed * n) % 24) < 12).double()[None, None], (k / k.sum())[None, None], padding=4 * SS)
+        b = (lo + (hi - lo) * F.avg_pool1d(on, SS)[0].float()).expand(3, h, w)
+        p, a = cel(device, [disc(160, 80, 40)], fill=(0.3, 0.6, 0.3))
+        image = p + (1 - a) * b + CODE * torch.randn((3, h, w), generator=gen).to(device)
+        frames.append((image.clamp(0, 1) * 65535).round().to(torch.uint16))
+        alphas.append(a)
+    matrices = torch.stack([g.translation(speed * n, 0.0, device) for n in range(count)])
+    eye = torch.eye(3, dtype=torch.float64, device=device)
+    tracks = [Track(matrices, 'translation', SIZE, 0.6), Track(eye.repeat(count, 1, 1), 'identity', SIZE, 0.3)]
+    frames = torch.stack(frames)
+    return Scene(frames, torch.stack(alphas), None, tracks, layers.noise(frames, tracks[0]))
+
+
+def test_soft_edges_at_half_pixel_phase_stay_back_and_a_held_cel_is_front(device):
+    """Stripes sliding 9.5 px a frame, so consecutive frames sit half a pixel apart in phase, edges blurred by half a
+    pixel: a reading a quarter pixel wide misses their true match (lost), and the plate keeps them back."""
+    s = stripes(device, -9.5, 0.5)
+    est = fronts(run(s))
+    for n in (3, 6, 9):
+        e = errors(s, est[n], n)
+        assert e['missed away'] <= 5 and e['extra away'] == 0, (n, e)
+
+
+@pytest.mark.xfail(strict=True, reason='measured: box filtered edges at half pixel phase fail the reading a quarter pixel '
+                   'wide and become front (7300 px a frame); a half pixel reading keeps them back (61 px), but costs the '
+                   'follow truth (0.36% against 0.32%) and ep-a331 (largest made up patch 134 against 118)')
+def test_box_filtered_edges_at_half_pixel_phase_stay_back(device):
+    s = stripes(device, -9.5, 0.0)
+    est = fronts(run(s))
+    for n in (3, 9):
+        assert errors(s, est[n], n)['extra away'] <= 100, n
 
 
 def test_a_cel_on_ones_is_found_by_the_plate(device):

@@ -92,14 +92,14 @@ def cel(device, shapes, dx=0.0, dy=0.0, fill=FILL, ink=2.0):
 
 
 def scene(device, shapes=(), moves=lambda n: (0.0, 0.0), flat_from=None, fill=FILL, ink=2.0, light=lambda n: 1.0,
-          glow=None, grain=1.0, count=COUNT, seed=0, world=None) -> Scene:
+          glow=None, grain=1.0, count=COUNT, seed=0, world=None, slide=lambda n: n) -> Scene:
     """A backdrop sliding by SPEED px a frame under one cel held still on screen, moved by `moves(n)` per frame.
     `world(n)`, when given, is a cel of the backdrop's own (its premultiplied colour and coverage at frame n), drawn
-    on the backdrop before the held cel."""
+    on the backdrop before the held cel. `slide(n)` is how many frames of SPEED the backdrop has slid at frame n."""
     gen = torch.Generator().manual_seed(seed)
     frames, alphas, backs = [], [], []
     for n in range(count):
-        b = backdrop(device, n, flat_from)
+        b = backdrop(device, slide(n), flat_from)
         if world is not None:
             pw, aw = world(n)
             b = pw + (1 - aw) * b
@@ -112,7 +112,7 @@ def scene(device, shapes=(), moves=lambda n: (0.0, 0.0), flat_from=None, fill=FI
         alphas.append(a)
         backs.append(b)
     eye = torch.eye(3, dtype=torch.float64, device=device)
-    matrices = torch.stack([g.translation(SPEED[0] * n, SPEED[1] * n, device) for n in range(count)])
+    matrices = torch.stack([g.translation(SPEED[0] * slide(n), SPEED[1] * slide(n), device) for n in range(count)])
     tracks = [Track(matrices, 'translation', SIZE, 0.6), Track(eye.repeat(count, 1, 1), 'identity', SIZE, 0.3)]
     frames = torch.stack(frames)
     return Scene(frames, torch.stack(alphas), torch.stack(backs), tracks, layers.noise(frames, tracks[0]))
@@ -278,9 +278,10 @@ def test_a_held_edge_has_one_label_and_transmission_over_its_hold(held):
     s, out = held
     band = layers.dilate((s.alpha[0] > 0) & (s.alpha[0] < 1), 3)
     first = out[0][1].transmission[:, band]
+    sure = (first - 0.5).abs() >= 0.002
     for n in range(1, len(out)):
         t = out[n][1].transmission[:, band]
-        assert torch.equal(t < 0.5, first < 0.5) and float((t - first).abs().max()) < 0.002, n
+        assert torch.equal((t < 0.5)[sure], (first < 0.5)[sure]) and float((t - first).abs().max()) < 0.002, n
 
 
 def shaking(device):
@@ -361,14 +362,15 @@ def test_a_cel_redrawn_on_threes_is_found_at_every_frame_and_steady_in_its_holds
             assert flips(est[n - 1], est[n]) <= 100, n
 
 
-@pytest.mark.parametrize('name, bound', [('follow', 0.0035), ('follow_world', 0.0024)])
+@pytest.mark.parametrize('name, bound', [('follow', 0.0032), ('follow_world', 0.0024)])
 def test_drawings_redrawn_on_twos_and_threes_are_not_carried_across_a_redraw(device, name, bound):
     """Held drawings on twos, threes and ones over a sliding street, some in flat paint close to the street's; in
     follow_world one more drawing moves with the street. Measured, share of output pixels over 4 codes from the truth:
-    follow 0.32%, 0.42% when flat paint that matches across a redraw links the two drawings, 0.37% when a front label
-    is carried through frames with no front near, 0.36% when a reading may land half a pixel off; follow_world 0.22%,
-    0.25% when a neighbour's pixel proven to move with the street may not complete the back layer for being unlike
-    the plate."""
+    follow 0.31%, 0.42% when flat paint that matches across a redraw links the two drawings, 0.37% when a front label
+    is carried through frames with no front near, 0.36% when a reading may land half a pixel off, 0.33% when the plate
+    is rebuilt from the labels once instead of twice (flat paint beside a held line, which the first plate does not
+    know, stays front); follow_world 0.22%, 0.25% when a neighbour's pixel proven to move with the street may not
+    complete the back layer for being unlike the plate."""
     shot = synth.make(name, (540, 960), 36, 0, device)
     lay = layers.split(shot.frames, shot.tracks)
     over = []
@@ -646,3 +648,68 @@ def test_the_first_and_last_frames_have_no_band_of_extra_front(held):
     est = fronts(out)
     for n in (0, len(est) - 1):
         assert errors(s, est[n], n)['extra away'] <= 40, n
+
+
+def soft(device, shapes, width, fill):
+    """Premultiplied colour (3, H, W) and coverage (H, W) of shapes filled flat, their edge a ramp `width` px wide."""
+    y, x = pixels(device)
+    a = (0.5 - torch.stack([s(x, y) for s in shapes]).amin(0) / width).clamp(0, 1)
+    return (torch.tensor(fill, device=device, dtype=torch.float64)[:, None, None] * a).float(), a.float()
+
+
+def off(s: Scene, lay, n: int, t: float, truth: torch.Tensor, region: torch.Tensor) -> int:
+    """Pixels of `region` that the output at `t` from frame `n` shows over 8 codes off `truth`."""
+    return int(((render.at(s.frames, s.tracks, n, t, lay) - truth).abs().amax(0)[region] > 8 * CODE).sum())
+
+
+DARK = (0.2, 0.2, 0.22)
+
+
+def beside(device, shape, slide, count, frames, strip):
+    """The most pixels of `strip` over 8 codes off the truth at n - 0.4 and n + 0.4, over `frames`, for a flat dark cel
+    held over a backdrop that has slid `slide(t)` frames of SPEED at time t."""
+    s = scene(device, shape, fill=DARK, count=count, slide=slide)
+    lay = layers.split(s.frames, s.tracks)
+    p, a = cel(device, shape, fill=DARK)
+    return max(off(s, lay, n, t, p + (1 - a) * backdrop(device, slide(t)), strip) for n in frames for t in (n - 0.4, n + 0.4))
+
+
+def test_backdrop_beside_a_flat_cel_at_the_frame_edge_moves(device):
+    """A flat cel held at the right edge, open there, hides the backdrop that slides out beside it for most of the
+    shot. Its flat inside, undecided in every frame, must not become the plate, or the backdrop the frames show beside
+    it is unlike the plate, never sure, and completed with the cel's colour (a70: a sleeve at the frame edge, the
+    bookshelf above a hand). Measured: 494 px off with undecided pixels in the first plate, 13 without."""
+    y, x = pixels(device)
+    strip = (x >= 128) & (x <= 146) & (y >= 40) & (y <= 120)
+    assert beside(device, [box(150, 30, 400, 130)], lambda t: t, 16, range(10, 15), strip) <= 20
+
+
+def test_a_cel_seen_while_the_camera_holds_does_not_become_the_backdrop(device):
+    """The camera holds for ten frames, then slides: in a hold nothing can be told from the cel, so such a frame gives
+    the plates nothing, or the cel becomes the backdrop where it stood and the backdrop that slides out beside it later
+    is unlike the plate (a70: the hand held in the camera's rests). Measured: 46 px off with hold frames, 13 without."""
+    y, x = pixels(device)
+    strip = (x >= 120) & (x <= 146) & (y >= 40) & (y <= 120)
+    assert beside(device, [box(150, 30, 400, 130)], lambda t: max(t - 9, 0.0), 18, range(12, 16), strip) <= 20
+
+
+def test_a_slot_between_held_cels_that_the_frames_prove_moving_moves(device):
+    """A slot along a fast slide between two held cels, narrower than half a step: its rows next to the cels read
+    points no frame surely shows, but its middle follows the backdrop to both neighbours, so the slot is not held
+    whole. Measured: 64 px off when a pocket with such pixels holds, 1000 when they are held too."""
+    y, x = pixels(device)
+    middle = (x >= 60) & (x <= 260) & (y >= 78) & (y <= 82)
+    shape = [box(40, 20, 280, 73), box(40, 87, 280, 140)]
+    assert beside(device, shape, lambda t: t * 30 / -SPEED[0], 12, range(2, 10), middle) <= 20
+
+
+def test_no_pixel_proven_to_move_with_the_backdrop_is_held(device):
+    """A pixel that moved with the backdrop to both neighbours is backdrop, whatever the plate, the vote of its region
+    or its pocket say: the front layer never holds it opaque. Beside a soft held glow it reads points no frame surely
+    shows. Measured: up to 33 such pixels a frame held without the rule."""
+    glow = soft(device, [disc(200, 70, 20)], 30, (0.6, 0.6, 0.4))[0]
+    s = scene(device, [disc(70, 80, 30)], glow=glow, count=12)
+    lay = layers.split(s.frames, s.tracks)
+    for n in range(1, 11):
+        back = layers.evidence(s.frames, s.tracks[0], n, s.thr, s.tracks[1]).back
+        assert int((back & (lay(n)[1].transmission.amax(0) == 0)).sum()) == 0, n

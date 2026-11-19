@@ -14,7 +14,6 @@ from .io import to_float
 from .model import Layer, Track
 
 CELL = 40
-ZONE = 12
 SPECK = 60
 SWEEP = 16
 PLATE = 2.0
@@ -29,6 +28,7 @@ SWAP = 1.5
 FRONT = 0.001
 AROUND = 4
 HELD = 0.8
+CARRY = 2.0
 
 
 class Evidence(NamedTuple):
@@ -185,12 +185,6 @@ def _regions(a: Tensor, front: Tensor, back: Tensor, thr: float) -> Tensor:
     return torch.from_numpy(keep[labels]).to(front.device)
 
 
-def _zone(front: Tensor) -> Tensor:
-    closed = ~dilate(~dilate(front, ZONE), ZONE)
-    filled = torch.from_numpy(ndimage.binary_fill_holes(closed.cpu().numpy())).to(front.device)
-    return dilate(filled, 3)
-
-
 def _label(a: Tensor, ev: Evidence, b: Tensor, known: Tensor, ok: Tensor, thr: float) -> tuple[Tensor, Tensor, Tensor]:
     """A frame's front mask, lighting field and the pixels unlike the plate. Decided front: it held while the backdrop
     moved, or it is unlike the plate and `lost` or flat nearer a pixel that held than one that moved. Decided back: it
@@ -280,16 +274,17 @@ def _transmission(a: Tensor, lit: Tensor, known: Tensor, front: Tensor, others: 
     return torch.where(dilate(front, OUTSIDE) & dilate(~front, INSIDE), mixed, base)
 
 
-def _held(near: Tensor, reads: Tensor, shown: Tensor, reach: float, seen: Tensor) -> tuple[Tensor, Tensor]:
+def _held(near: Tensor, reads: Tensor, shown: Tensor, reach: float, seen: Evidence) -> tuple[Tensor, Tensor]:
     """The pixels of a frame that hold still with the front: every pocket, whole, that reads a back point its `near`
-    frames do not show at an instant the frame is shown or has no pixel proven to move with the backdrop (`seen`), and
-    each pixel of `shown` (the front lets something through) that `reads` a point no frame surely shows. A pocket is a
-    region of `shown` where a square half the backdrop's `reach` over those instants wide does not fit."""
+    frames do not show at an instant the frame is shown or has no pixel that moved with the backdrop (`seen`), unless
+    one of its pixels moved with it to both neighbours, and each pixel of `shown` (the front lets something through)
+    that `reads` a point no frame surely shows. A pocket is a region of `shown` where a square half the backdrop's
+    `reach` over those instants wide does not fit."""
     r = max(1, round(reach / 2))
     pockets, count = ndimage.label((shown & ~dilate(~dilate(~shown, r), r)).cpu().numpy())
     pockets = torch.from_numpy(pockets).to(shown.device)
     tally = lambda mask: torch.bincount(pockets[mask & (pockets > 0)], minlength=count + 1)
-    hold = (tally(near) > 0) | (tally(seen) == 0)
+    hold = ((tally(near) > 0) | (tally(seen.once) == 0)) & (tally(seen.back) == 0)
     hold[0] = False
     return hold[pockets], reads & shown
 
@@ -323,18 +318,18 @@ def split(frames: Tensor, tracks: list[Track]) -> Callable[..., list[Layer]] | N
         proof, kept = zip(*[_evidence(frames, tracks[bi], n, thr, tracks[fi]) for n in range(count)])
     back, front = tracks[bi], tracks[fi]
 
-    zones = [_zone(ev.front) for ev in proof]
     shine = lambda n: field(lights[n], size)
-    plate = plates.build(back, lambda n: (frame(n), (proof[n].once | proof[n].either) & ~zones[n]))
+    told = [bool((~ev.either).any()) for ev in proof]
+    plate = plates.build(back, lambda n: (frame(n), proof[n].once))
     fronts = None
-    for again in (True, False):
-        ok = [proof[n].once | (proof[n].either & ~zones[n]) if fronts is None else ~dilate(fronts[n], 4)
+    for again in (True, True, False):
+        ok = [proof[n].once if fronts is None else ~dilate(fronts[n], 4)
               for n in range(count)]
         labelled = [_label(frame(n), proof[n], *plates.view(plate, back.matrices[n], size), ok[n], thr)
                     for n in range(count)]
         fronts, lights, unlike = (list(x) for x in zip(*labelled))
         if again:
-            seen = plates.build(back, lambda n: (frame(n) - shine(n), ~dilate(fronts[n], 4)))
+            seen = plates.build(back, lambda n: (frame(n) - shine(n), ~dilate(fronts[n], 4) & told[n]))
             plate = plates.Plate(torch.where(seen.known[None], seen.colour, plate.colour), seen.known | plate.known, plate.origin)
     near = [{m: kept[n][m] & dilate(fronts[n], NEAR) for m in kept[n]} for n in range(count)]
     fronts = [f | (e[0] > 0) for f, e in zip(fronts, _over_holds(count, lambda n: fronts[n][None].float(), front, near))]
@@ -359,11 +354,13 @@ def split(frames: Tensor, tracks: list[Track]) -> Callable[..., list[Layer]] | N
                 others.append((there[:3], there[3:], known & inside & (seen_m[0] > 0.5)))
         return _transmission(a, b, known, fronts[n], others, thr)
 
-    def held(n: int, trans: Tensor, without: frozenset = frozenset()) -> tuple[list[tuple[int, Tensor]], Tensor, Tensor]:
-        """The neighbours that complete frame `n`'s back layer where they surely show the point (`sures`), and its
-        pixels that hold still with the front (`_held`): those that read a point neither they nor `surely` show (not
-        `surely` where a neighbour shows it clear of its front but not surely: the backdrop may have changed there), a
-        point past the frame's edge counting as shown where the next frame in time shows it clear of its front."""
+    def held(n: int, trans: Tensor, without: frozenset = frozenset()) -> tuple[list, Tensor, Tensor, Tensor]:
+        """The neighbours that complete frame `n`'s back layer where they surely show the point (`sures`), its pixels
+        that hold still with the front (`_held`): those that read a point neither they nor `surely` show (not `surely`
+        where a neighbour shows it clear of its front but not surely: the backdrop may have changed there), a point past
+        the frame's edge counting as shown where the next frame in time shows it clear of its front, and its pixels
+        that never hold: those that moved with the backdrop to both neighbours, where it carries them `CARRY` px or
+        more while the frame is shown (slower, a proof of motion is too weak to outrank a hold)."""
         need, takes, doubt = ~((trans > 0.999) & ~dilate(fronts[n], 2)), [], torch.zeros_like(trans, dtype=torch.bool)
         pick = lambda x, a: geometry.sample(x[None].float(), a, size, 'nearest')
         for m in (n + 1, n - 1, n + 2, n - 2):
@@ -385,7 +382,8 @@ def split(frames: Tensor, tracks: list[Track]) -> Callable[..., list[Layer]] | N
         centre = torch.tensor([[size[1] / 2, size[0] / 2]], dtype=torch.float64, device=need.device)
         reach = max(float((geometry.apply(a, centre) - centre).norm()) for a in at)
         known = plates.view(surely, back.matrices[n], size)[1] & ~doubt
-        return takes, *_held(reads(need), reads(need & ~known), trans > 0, reach, proof[n].once)
+        pockets, unseen = _held(reads(need), reads(need & ~known), trans > 0, reach, proof[n])
+        return takes, pockets, unseen, proof[n].back & (reach >= CARRY)
 
     def soft(n: int) -> Tensor:
         t = edge(n)[None]
@@ -401,11 +399,11 @@ def split(frames: Tensor, tracks: list[Track]) -> Callable[..., list[Layer]] | N
         mean, partly, ever = (x.float() for x in through[n])
         a, trans = frame(n), torch.where(partly >= 0.5, mean, mean.round())
         behind = plates.view(surely, back.matrices[n], size)[0]
-        takes, pockets, unseen = held(n, trans, without)
+        takes, pockets, unseen, free = held(n, trans, without)
         for m, take in takes:
             behind = torch.where(take[None], geometry.warp(frame(m) - shine(m), _step(back, n, m))[0], behind)
         behind = torch.where(((trans > 0.999) & ~dilate(fronts[n], 2))[None], a - shine(n), behind)
-        trans = torch.where(pockets | unseen | (ever > 0), 0.0, trans)[None].expand_as(a)
+        trans = torch.where((pockets | unseen | (ever > 0)) & ~free, 0.0, trans)[None].expand_as(a)
         out = [Layer(bi, behind, torch.zeros_like(a)), Layer(fi, a - trans * behind, trans)]
         while len(cache) >= KEEP:
             cache.pop(next(iter(cache)))

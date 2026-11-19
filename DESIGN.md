@@ -180,10 +180,11 @@ No single score sees everything, so a change is judged on all of them together.
 - **Dragged motions**, on the outputs alone: content on the wrong track is moved forward between two outputs of
   one source frame and snaps back at the next source frame. Per 256 px tile, each motion of a pixel or more
   between two such outputs (the three highest peaks of their phase correlation) must go on into the next output.
-  Sees what made up pixels cannot: a plane riding another plane, particles riding a plane. Blind to motion under
-  a pixel an output and to content smaller than a tile's weakest peak. Measured: 0 to 2% of the judged motions
-  with true tracks, 11 to 95% with one plane on another's track, 16 to 28% on long-pan when two of its planes
-  are missing. It rules out `moved` and `planes` only: under held drawings the drawings themselves, and the flat
+  Only tiles with detail over twice the noise threshold are judged: on flat paint the only detail is grain, which
+  rides its layer inside a source frame and is new in the next. Sees what made up pixels cannot: a plane riding
+  another plane, particles riding a plane. Blind to motion under a pixel an output and to content smaller than
+  a tile's weakest peak. Measured: 0 to 2% of the judged motions with true tracks, 11 to 95% with one plane on
+  another's track; on long-pan 14 to 31% when two of its planes are missing and 2 to 4% with all of them. It rules out `moved` and `planes` only: under held drawings the drawings themselves, and the flat
   paint an encoder leaves untouched from one frame to the next (a dark sky), read as taken back, and street-busy
   scores 34 to 40% for that reason alone.
 - **Flips**: provably held pixels whose label or transmission changes between two frames of a hold. Sees crawl.

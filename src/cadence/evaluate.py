@@ -28,6 +28,7 @@ CLASSES = ('front', 'back', 'edge', 'strip')
 TILE = 256
 PEAKS = 3
 PEAK = 0.08
+TEXTURED = 0.01
 
 Predict = Callable[[Tensor, int, float], Tensor]
 
@@ -176,14 +177,19 @@ def _pooled(rows: list[dict], key: str) -> float:
     return sum(c for c, _ in counts) / max(sum(p for _, p in counts), 1)
 
 
-def _surfaces(a: Tensor, b: Tensor) -> Tensor:
-    """The phase correlation of every half overlapping TILE px tile of `a` (H, W) with the same tile of `b`."""
-    win = torch.hann_window(TILE, periodic=False, device=a.device)
+def _tiles(image: Tensor) -> Tensor:
+    """The detail of an image (3, H, W), its mean over the channels less a 9 x 9 mean, as half overlapping tiles of
+    TILE px (T, TILE, TILE)."""
+    y = image.mean(0)
+    y = y - F.avg_pool2d(y[None, None], 9, 1, 4, count_include_pad=False)[0, 0]
+    return y.unfold(0, TILE, TILE // 2).unfold(1, TILE, TILE // 2).reshape(-1, TILE, TILE)
 
-    def cut(y: Tensor) -> Tensor:
-        y = y - F.avg_pool2d(y[None, None], 9, 1, 4, count_include_pad=False)[0, 0]
-        return y.unfold(0, TILE, TILE // 2).unfold(1, TILE, TILE // 2).reshape(-1, TILE, TILE) * win[:, None] * win
-    cross = torch.fft.rfft2(cut(b)) * torch.fft.rfft2(cut(a)).conj()
+
+def _surfaces(a: Tensor, b: Tensor) -> Tensor:
+    """The phase correlation of each tile of `a` with the same tile of `b`."""
+    win = torch.hann_window(TILE, periodic=False, device=a.device)
+    win = win[:, None] * win
+    cross = torch.fft.rfft2(b * win) * torch.fft.rfft2(a * win).conj()
     return torch.fft.irfft2(cross / (cross.abs() + 1e-9), s=(TILE, TILE))
 
 
@@ -191,7 +197,7 @@ def _pool(r: Tensor, k: int) -> Tensor:
     return F.max_pool2d(F.pad(r[:, None], (k, k, k, k), mode='circular'), 2 * k + 1, 1)[:, 0]
 
 
-def dragged(before: Tensor, here: Tensor, after: Tensor) -> tuple[int, int]:
+def dragged(before: Tensor, here: Tensor, after: Tensor, tau: float) -> tuple[int, int]:
     """Motions the conversion made inside a source frame that the next source frame does not continue.
 
     `before` and `here` are consecutive outputs made from one source frame, `after` the next output, made from the
@@ -199,15 +205,20 @@ def dragged(before: Tensor, here: Tensor, after: Tensor) -> tuple[int, int]:
     snaps back at the third, which `made_up` cannot see: a source pixel moved by the wrong track is still a source
     pixel. Per tile of TILE px, each of the PEAKS highest peaks of the motion from `before` to `here` that is a
     pixel or more long and at least PEAK high is judged; it is dragged when the motion from `here` to `after` has no
-    peak there of half its relative height. Returns (dragged, judged); (0, 0) on a frame smaller than a tile.
+    peak there of half its relative height. A tile is judged only when TEXTURED of its pixels carry detail over
+    twice the noise threshold `tau`: on flat paint the only detail is grain, which rides its layer inside a source
+    frame and is new (or left untouched by the encoder) in the next. Returns (dragged, judged); (0, 0) on a frame
+    smaller than a tile.
     """
     if min(here.shape[-2:]) < TILE:
         return 0, 0
-    within, across = _surfaces(before.mean(0), here.mean(0)), _surfaces(here.mean(0), after.mean(0))
+    a, b, c = _tiles(before), _tiles(here), _tiles(after)
+    within, across = _surfaces(a, b), _surfaces(b, c)
     tops, index = torch.where(within == _pool(within, 2), within, -1.0).flatten(1).topk(PEAKS)
     x, y = (index % TILE + TILE // 2) % TILE - TILE // 2, (index // TILE + TILE // 2) % TILE - TILE // 2
     there = _pool(across, 1).flatten(1).gather(1, index)
-    judged = (torch.maximum(x.abs(), y.abs()) >= 1) & (tops >= PEAK)
+    textured = (b.abs() > 2 * tau).float().mean((1, 2)) >= TEXTURED
+    judged = textured[:, None] & (torch.maximum(x.abs(), y.abs()) >= 1) & (tops >= PEAK)
     bad = judged & (there / across.flatten(1).amax(1, keepdim=True) < 0.5 * tops / tops[:, :1])
     return int(bad.sum()), int(judged.sum())
 
@@ -239,7 +250,7 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
         image = _image(at(t))
         last = (last + [(render.nearest(t, count), image)])[-3:]
         if len(last) == 3 and last[0][0] == last[1][0] != last[2][0]:
-            drag = [a + b for a, b in zip(drag, dragged(*(x for _, x in last)))]
+            drag = [a + b for a, b in zip(drag, dragged(*(x for _, x in last), tau))]
         readings = _readings(frames, tracks, t, tau)
         bad = _unexplained(image, readings)
         if t == math.floor(t):

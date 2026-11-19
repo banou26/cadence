@@ -211,6 +211,24 @@ def test_a_plane_on_another_planes_track_is_dragged_and_made_up_cannot_see_it(de
     assert still_shot['judged'] == 0 and still_shot['dragged'] == 0
 
 
+def test_grain_on_flat_paint_is_not_judged_as_dragged(device):
+    made = synth.make('pan', (540, 960), 16, 0, device)
+    lead = max(made.tracks, key=render.moves)
+    gen = torch.Generator().manual_seed(1)
+    grain = (torch.randn(made.frames.shape, generator=gen) * 1.5 / 255).to(device)
+    flat = made.frames.float() / 65535
+    flat[:, :, :300] = 0.4
+    frames = to_u16((flat + grain).clamp(0, 1))
+    scores = evaluate.made_up(frames, made.tracks, lambda t: render.single(frames, lead, t))
+    assert scores['judged'] > 50 and scores['dragged'] < 0.06
+    monkey = pytest.MonkeyPatch()
+    monkey.setattr(evaluate, 'TEXTURED', 0.0)
+    try:
+        assert evaluate.made_up(frames, made.tracks, lambda t: render.single(frames, lead, t))['dragged'] > 0.2
+    finally:
+        monkey.undo()
+
+
 def test_made_up_scores_the_given_instants_and_reads_only_the_shot(device):
     tracks = [still(6), pan(-5.3, 6)]
     frames = to_u16(shot(tracks[1], device))

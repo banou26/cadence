@@ -340,12 +340,11 @@ def speeds(track):
     return (m[1:, :2, 2] - m[:-1, :2, 2]).numpy()
 
 
-def test_planes_a_few_pixels_apart_are_linked_over_a_long_shot(device):
-    """Planes 3.5 px a frame apart, linked on frames 4 apart (on consecutive frames their candidates merge and the
-    chains swap planes), all hidden at the start under a dark flat front plane that sweeps past: each is one track
-    over the whole shot at its own speed, the hidden part included."""
-    n, layers = 97, []
-    for i, v in enumerate((-2.0, -5.5, -9.0)):
+def planes(vs, device, n=97):
+    """Frames of planes at speeds `vs`, back to front (the front ones in strips), under a dark flat front plane that
+    sweeps past at the start."""
+    layers = []
+    for i, v in enumerate(vs):
         w = int(400 + abs(v) * n)
         mask = None if i == 0 else torch.zeros(400, w, device=device)
         for x in range(0, w, 50 + 30 * i) if i else ():
@@ -354,11 +353,29 @@ def test_planes_a_few_pixels_apart_are_linked_over_a_long_shot(device):
     cover = torch.zeros(400, 900, device=device)
     cover[:, 400:720] = 1
     layers.append((torch.full((3, 400, 900), 0.06, device=device), cover, offset(-400, -60, pan([-36.0] * (n - 1)))))
-    found = moving(tracks.estimate(frames_of(layers, n, device)))
+    return frames_of(layers, n, device)
+
+
+def nearest(found, v):
+    return min(found, key=lambda t: abs(float(np.median(speeds(t)[:, 0])) - v))
+
+
+def test_planes_a_few_pixels_apart_are_linked_over_a_long_shot(device):
+    """Planes 3.5 px a frame apart, linked on frames 4 apart (on consecutive frames their candidates merge and the
+    chains swap planes), all hidden at the start under the front plane: each is one track over the whole shot at its
+    own speed, the hidden part included."""
+    found = moving(tracks.estimate(planes((-2.0, -5.5, -9.0), device)))
     assert len(found) == 3
     for v in (-2.0, -5.5, -9.0):
-        track = min(found, key=lambda t: abs(float(np.median(speeds(t)[:, 0])) - v))
-        assert abs(speeds(track)[:, 0] - v).max() < 0.25 and abs(speeds(track)[:, 1]).max() < 0.25
+        assert abs(speeds(nearest(found, v)) - [v, 0.0]).max() < 0.25
+
+
+def test_a_plane_slower_than_a_pixel_a_frame_keeps_its_trend_where_snow_hides_it(device):
+    """Planes at 0.8, 2.3 and 5.3 px a frame under falling snow, linked on frames 4 apart: where a coarse pair of the
+    slowest reads as a redraw, its frames are not judged one by one (a pair does not tell under a pixel of motion from
+    holding still, and the plane beside it pulls the measure); they keep its trend."""
+    found = moving(tracks.estimate(snowing(planes((-0.8, -2.3, -5.3), device))))
+    assert abs(speeds(nearest(found, -0.8)) - [-0.8, 0.0]).max() < 0.25
 
 
 def test_a_shake_that_bends_the_coarse_line_near_the_ends_is_measured_there(device):
@@ -372,6 +389,22 @@ def test_a_shake_that_bends_the_coarse_line_near_the_ends_is_measured_there(devi
     truth = [g.translation(0, float(y)) @ m for y, m in zip(dy, offset(-60, -60, pan([-11.5] * (n - 1))))]
     found = moving(tracks.estimate(frames_of([(texture(400, 1600, device, 62), None, truth)], n, device)))
     assert len(found) == 1 and error(found[0], truth) < 0.1
+
+
+@pytest.mark.parametrize('kind', ['shake', 'ease'])
+def test_where_coarse_pairs_are_redraws_every_frame_that_shows_the_pan_is_measured(device, kind):
+    """Linked on frames 4 apart, a pan some of whose coarse pairs read as redraws (a shake of half a pixel on ones; an
+    ease from 18 to 24 px a frame at both ends, which the line through the coarse moves misses) is judged on the frames
+    there: each pair is measured where it shows, not given the constant speed of the nearest coarse move."""
+    n = 97
+    if kind == 'shake':
+        speeds, shake = [-11.5] * (n - 1), [g.translation(0.5 * math.sin(2.3 * k), 0.5 * math.cos(3.1 * k)) for k in range(n)]
+    else:
+        speeds, shake = [-24 + 6 * math.exp(-k / 3) + 6 * math.exp((k + 2 - n) / 3) for k in range(n - 1)], [torch.eye(3)] * n
+    truth = [s.double() @ m for s, m in zip(shake, offset(-60, -60, pan(speeds)))]
+    tex = texture(400, 1600 if kind == 'shake' else 2800, device, 64 if kind == 'shake' else 63)
+    found = moving(tracks.estimate(frames_of([(tex, None, truth)], n, device)))
+    assert len(found) == 1 and error(found[0], truth) < 0.2
 
 
 def test_a_long_eased_pan_comes_to_rest_where_it_does(device):

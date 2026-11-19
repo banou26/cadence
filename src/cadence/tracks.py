@@ -468,18 +468,18 @@ def _motion(shift: np.ndarray, size: tuple[int, int]) -> Tensor:
 def _fit(moves: dict[int, np.ndarray], q: int, states: dict[int, str] | None = None,
          most: int = 2) -> tuple[np.ndarray, bool]:
     """The motion expected at pair `q` from the chain's moves, and whether it moves on ones there: with moves on both
-    sides, a curve of degree up to 2 through the `most` nearest on each side; on one side, the line through the two
-    nearest when it moves on ones between them (consecutive, or only redraws in `states`), else the nearest move."""
+    sides, a least squares curve of degree up to 2 through the `most` nearest on each side; on one side, the line
+    through the `most` nearest when it moves on ones between them (consecutive, or only redraws in `states`), else the
+    nearest move."""
     before = sorted(p for p in moves if p < q)[-most:]
     after = sorted(p for p in moves if p > q)[:most]
-    if before and after:
-        near, ones = before + after, True
-    else:
-        near = before[-2:] if before else after[:2]
-        ones = len(near) == 2 and all((states or {}).get(p) == REDRAW for p in range(near[0] + 1, near[1]))
-        if not ones:
-            return moves[before[-1] if before else after[0]], False
-    coef = np.polyfit(np.array(near, dtype=np.float64), np.stack([moves[p] for p in near]), min(2, len(near) - 1))
+    near = before + after
+    ones = bool(before and after) or len(near) > 1 and all((states or {}).get(p) == REDRAW
+                                                          for p in range(near[0], near[-1]) if p not in near)
+    if not ones:
+        return moves[before[-1] if before else after[0]], False
+    coef = np.polyfit(np.array(near, dtype=np.float64), np.stack([moves[p] for p in near]),
+                      min(2 if before and after else 1, len(near) - 1))
     return sum(c * q ** k for k, c in enumerate(coef[::-1])), ones
 
 
@@ -499,15 +499,18 @@ def _vote(a: Tensor, b: Tensor, region: Tensor, m: Tensor, tau: float) -> list[f
     """The identity against the motion `m` over the cells `region` of frame `a` (full resolution luma, read on every
     other row and column), on the pixels where the two are told apart (`_told`): the share the identity explains
     (interval residual within `tau`), the share `m` explains, and the share of those either explains where the
-    identity's value is the closer."""
+    identity's value is the closer; and the share of `region` that shows texture (a 3 x 3 range over `2 tau`) where `m`
+    reads it inside frame `b`."""
     r, shown, valid = _readings(a, b, torch.stack([torch.eye(3, dtype=torch.float64), m]).to(a.device))
-    told = _spread_cells(region.to(a.device), r.shape[-2:], CELL) * _told(shown[0, 3] - shown[1, 3], tau) * valid[1] * valid[0]
+    weight = _spread_cells(region.to(a.device), r.shape[-2:], CELL)
+    told = weight * _told(shown[0, 3] - shown[1, 3], tau) * valid[1] * valid[0]
     total = max(float(told.sum()), 1e-9)
     e = ((r <= tau) & valid).float()
     either, x = told * torch.maximum(e[0], e[1]), a[0, 0, ::2, ::2].float()
     closer = ((x - shown[0, 2]).abs() <= (x - shown[1, 2]).abs()).float()
     return [float((told * e[0]).sum()) / total, float((told * e[1]).sum()) / total,
-            float((either * closer).sum()) / max(float(either.sum()), 1e-9)]
+            float((either * closer).sum()) / max(float(either.sum()), 1e-9),
+            float((weight * valid[1] * (shown[1, 1] - shown[1, 0] > 2 * tau)).sum()) / max(float(weight.sum()), 1e-9)]
 
 
 HOLD, MOVE, REDRAW = 'hold', 'move', 'redraw'
@@ -665,23 +668,28 @@ def _measure(frames: Tensor, qs: list[int], init: list[Tensor], regions: list[Te
     return out
 
 
-def _still(frames: Tensor, q: int, m: Tensor, region: Tensor, tau: float) -> bool:
-    """Whether the identity explains frame `q + 1` from frame `q` on the cells `region` no worse than the motion
-    `m` does (robust energies at full resolution, within 5 percent)."""
-    a, b = _luma(frames[q:q + 1])[0, 0], _luma(frames[q + 1:q + 2])[0]
-    moved, valid = geometry.warp(b, m)
-    weight = _spread_cells(region.to(a.device), a.shape, 2 * CELL) * valid
-    held, moving = (float((weight * r * r / (1 + (r / tau) ** 2)).sum()) for r in (b[0] - a, moved[0] - a))
-    return held <= 1.05 * moving
+def _judge(lum: Tensor, q: int, region: Tensor, m: Tensor, expected: np.ndarray, tol: float, tau: float,
+           size: tuple[int, int]) -> tuple[str, list[float]]:
+    """Whether the track holds, moves by `m` or is redrawn (or hidden) at pair `q` (luma `lum`), from `_vote` on its
+    cells `region`, and the vote: it holds when the identity explains three quarters of the told pixels and predicts
+    them no worse; it moves when `m` explains most of them and lies within `tol` px of the motion `expected`."""
+    vote = _vote(lum[q:q + 1], lum[q + 1:q + 2], region, m, tau)
+    if vote[2] >= 0.5 and vote[0] >= 0.75:
+        return HOLD, vote
+    return MOVE if vote[1] >= 0.5 and np.abs(_shift(m, size) - expected).max() < tol else REDRAW, vote
 
 
-def _motions(frames: Tensor, chain: Chain, pairs: list[Pair], tau: float,
+def _motions(frames: Tensor, full: Tensor, chain: Chain, pairs: list[Pair], tau: float,
              stride: int) -> tuple[list[Tensor], dict[int, str], str, dict[int, Tensor]]:
     """Per pair of consecutive frames, the track's motion and state, and the cells of its first frame that show it.
     The chain's pairs, `stride` frames apart (a move its pick, a redraw its trend, `_fit`, or its nearest move past
-    the ends, the frames after the last pair as it), are spread evenly over the frames they span. A chain that starts
-    or ends on ones then goes on while its content keeps moving (`_still`), within 2 px plus 10 percent of its moves'
-    line. The model is similarity when most moves are, else translation; every motion is projected on it."""
+    the ends, the frames after the last pair as it), are spread evenly over the frames they span. Each pair within a
+    move then takes its motion measured at full resolution from the spread one, where it lies within 1 px plus 5
+    percent of it (twice that when the chain's pairs are frames apart: the motion changes between them); each pair
+    within a redraw of pairs frames apart is judged on the frames (`_judge`, luma `full`) with that motion. A chain
+    that starts or ends on ones then goes on while its content keeps moving, within 2 px plus 10 percent of its moves'
+    line. A redraw takes the trend of the moves around it (`_fit`), or past the first or last move the spread motion.
+    The model is similarity when most moves are, else translation; every motion is projected on it."""
     size = tuple(frames.shape[-2:])
     models = [pairs[q].models[k] for q, k in chain.picks.items()]
     model = 'similarity' if 2 * models.count('similarity') > len(models) else 'translation'
@@ -689,37 +697,55 @@ def _motions(frames: Tensor, chain: Chain, pairs: list[Pair], tau: float,
     span, first, last = range(min(chain.states), max(chain.states) + 1), min(coarse), max(coarse)
     steps = [np.zeros(8) if chain.states[c] == HOLD else coarse[c] if c in coarse else _fit(coarse, c)[0]
              if first < c < last else coarse[first if c < first else last] for c in span]
-    moves, states, regions = {}, {}, {}
+    spread, states, regions = {}, {}, {}
     for q in range(len(frames) - 1):
         c = min(q // stride, len(pairs) - 1)
-        state = chain.states.get(c)
-        if state is None:
+        if c not in chain.states:
             continue
-        states[q] = state
-        if state != HOLD:
-            moves[q] = steps[c - span[0]] / stride
+        states[q], spread[q] = chain.states[c], steps[c - span[0]] / stride
         if q % stride == 0 and q < stride * len(pairs) and c in chain.regions:
             regions[q] = chain.regions[c]
         elif q - 1 in regions:
-            regions[q] = _carry(regions[q - 1], _motion(moves.get(q - 1, np.zeros(8)), size))
-    own = {q: moves[q] for q in moves if states[q] == MOVE}
-    for step, end in ((-1, min(own)), (1, max(own))):
-        region = regions[end] if step == -1 else _carry(regions[end], _motion(own[end], size))
-        q = end + step
-        while 0 <= q < len(frames) - 1 and q not in states and end - step in own and float(region.sum()) > 1:
-            expected, _ = _fit({p: moves[p] for p in moves if states[p] == MOVE}, q)
-            m = _measure(frames, [q], [_motion(expected, size)], [region], model, tau)[0]
-            if _still(frames, q, m, region, tau) or np.abs(_shift(m, size) - expected).max() > 2 + 0.1 * np.abs(expected).max():
+            regions[q] = _carry(regions[q - 1], _motion(spread[q - 1], size))
+    moves, trend = {q: spread[q] for q in states if states[q] == MOVE}, {}
+    seen = float(np.median([_vote(full[q:q + 1], full[q + 1:q + 2], regions[q], _motion(spread[q], size), tau)[3]
+                            for q in list(moves)[::max(1, len(moves) // 8)]]))
+    left = [q for q in states if states[q] == REDRAW and stride > 1 and np.abs(spread[q]).max() >= 1]
+    while left:
+        q = min(left, key=lambda q: min(abs(q - p) for p in moves))
+        left.remove(q)
+        expected = _fit(moves, q, most=4)[0]
+        m = _measure(frames, [q], [_motion(expected, size)], [regions[q]], model, tau)[0]
+        state, vote = _judge(full, q, regions[q], m, expected, 2 + 0.1 * np.abs(expected).max(), tau, size)
+        if state == MOVE and vote[3] >= 0.85 * seen:
+            states[q], moves[q] = MOVE, _shift(m, size)
+    for step in (-1, 1):
+        q = (min(states) if step == -1 else max(states)) + step
+        ones = q - step in moves and q - 2 * step in moves
+        while ones and 0 <= q < len(frames) - 1:
+            expected = _fit(moves, q, most=4)[0]
+            last = (moves | trend)[q - step] if step == 1 else expected
+            region = _carry(regions[q - step], _motion(last, size) if step == 1 else torch.linalg.inv(_motion(last, size)))
+            if float(region.sum()) <= 1:
                 break
-            states[q], moves[q], regions[q] = MOVE, _shift(m, size), region
-            region = _carry(region, m) if step == 1 else _carry(region, torch.linalg.inv(m))
+            m = _measure(frames, [q], [_motion(expected, size)], [region], model, tau)[0]
+            state, vote = _judge(full, q, region, m, expected, 2 + 0.1 * np.abs(expected).max(), tau, size)
+            if vote[3] < 0.85 * seen:
+                states[q], trend[q] = REDRAW, expected
+            elif state == MOVE:
+                states[q], moves[q] = MOVE, _shift(m, size)
+            else:
+                break
+            regions[q] = region
             q += step
+    inferred = {q: _fit(moves, q)[0] if min(moves) < q < max(moves) else trend.get(q, spread.get(q))
+                for q in states if states[q] == REDRAW}
     eye = torch.eye(3, dtype=torch.float64)
-    return [torch.from_numpy(_project(_motion(moves[q], size).numpy(), model, size)) if q in moves else eye
-            for q in range(len(frames) - 1)], states, model, regions
+    return [torch.from_numpy(_project(_motion((moves | inferred)[q], size).numpy(), model, size))
+            if q in moves or q in inferred else eye for q in range(len(frames) - 1)], states, model, regions
 
 
-def _solve(frames: Tensor, chain: Chain, pairs: list[Pair], tau: float, stride: int,
+def _solve(frames: Tensor, full: Tensor, chain: Chain, pairs: list[Pair], tau: float, stride: int,
            baselines: tuple[int, ...] = (1, 2, 4)) -> tuple[list[Tensor], str]:
     """The track's matrix at every frame, one per run of held frames: the least correction (linear in where the corners
     land) to its chained pair motions (`_motions`) that fits motions measured at full resolution on its region between
@@ -727,7 +753,7 @@ def _solve(frames: Tensor, chain: Chain, pairs: list[Pair], tau: float, stride: 
     motions where it is redrawn, and, weighed `PRIOR`, where it moves (so what no measurement ties down keeps them
     rather than zigzag). The first frame's matrix is the identity."""
     size = tuple(frames.shape[-2:])
-    motions, states, model, regions = _motions(frames, chain, pairs, tau, stride)
+    motions, states, model, regions = _motions(frames, full, chain, pairs, tau, stride)
     count = len(motions) + 1
     run = np.cumsum([0] + [states.get(q, HOLD) != HOLD for q in range(count - 1)])
     chained = [torch.eye(3, dtype=torch.float64)]
@@ -786,10 +812,10 @@ def estimate(frames: Tensor) -> list[Track]:
     still = torch.eye(3, dtype=torch.float64, device=device).repeat(count, 1, 1)
     if count < 2:
         return [Track(still, 'identity', size, 0.0)]
-    lum, half = _levels(frames)
-    tau, stepped = _noise(lum, half, size)
+    full, half = _levels(frames)
+    tau, stepped = _noise(full, half, size)
     stride = 1 if stepped else max(s for s in STRIDES if s == 1 or (count - 1) // s >= COARSE)
-    lum, half = lum[::stride], half[::stride]
+    lum, half = full[::stride], half[::stride]
     pairs = _pairs(lum, half, _seeds(half[:-1], half[1:], size), tau)
     held = np.zeros(len(pairs), dtype=bool)
     chains = _chains(lum, pairs, tau, size)
@@ -799,7 +825,7 @@ def estimate(frames: Tensor) -> list[Track]:
         others = [[pairs[q].matrices[c.picks[q]] for c in chains if c is not chain and q in c.picks] for q in range(len(pairs))]
         if support < SUPPORT or not _rigid(lum, pairs, chain, others, tau, size):
             continue
-        matrices, model = _solve(frames, chain, pairs, tau, stride)
+        matrices, model = _solve(frames, full, chain, pairs, tau, stride)
         track = Track(torch.stack(matrices).to(device), model, size, support)
         if _misses(track) > MISSES:
             continue

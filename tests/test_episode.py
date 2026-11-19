@@ -246,7 +246,7 @@ def test_a_piece_of_several_moving_tracks_is_converted_as_planes(monkeypatch, de
     monkeypatch.setattr(planes_, 'layers', lambda f, tr, planes: case.layers)
     sink, attempts = recorder()
     info = episode.convert_shot(case.frames, render.times(9), sink, {})
-    assert solved == [2] and info['mode'] == 'planes' and [m for m, _ in attempts] == ['planes']
+    assert solved == [3] and info['mode'] == 'planes' and [m for m, _ in attempts] == ['planes']
     assert info['made up'] < 0.01 and 'classes' not in info
 
 

@@ -219,7 +219,8 @@ def layered(frames: Tensor, tracks: list[Track], mode: str = 'auto',
     'planes' (rigid paintings, `planes.solve`, of the moving tracks that carry `evaluate.IDENTITY` of the frame by
     `carried` (`shares`), or of every moving track without it), or 'auto', the first of the two that applies.
     (None, None) when nothing moves or the kind does not apply. The first track that never moves carries what no
-    plane explains (`planes.layers`): falling snow, or paint whose plane was not found, keeps source timing."""
+    plane explains (`planes.layers`): falling snow, or paint whose plane was not found, keeps source timing. So
+    one moving track and a still one are planes too: a painting sliding under particles."""
     if _lead(tracks) is None:
         return None, None
     if mode in ('auto', 'layers'):
@@ -229,9 +230,9 @@ def layered(frames: Tensor, tracks: list[Track], mode: str = 'auto',
     if mode == 'auto' and carried is None:
         carried = shares(frames, tracks)
     used = [i for i, t in enumerate(tracks) if render.moves(t) and (carried is None or carried[i] >= evaluate.IDENTITY)]
+    used += [i for i, t in enumerate(tracks) if not render.moves(t)][:1]
     if mode not in ('auto', 'planes') or len(used) < 2:
         return None, None
-    used += [i for i, t in enumerate(tracks) if not render.moves(t)][:1]
     planes = planes_.solve(frames, [tracks[i] for i in used])
     own = planes_.layers(frames, [tracks[i] for i in used], planes)
     return (lambda n, without=frozenset(): [layer._replace(track=used[layer.track]) for layer in own(n)]), 'planes'
@@ -248,7 +249,7 @@ def _order(tracks: list[Track], carried: list[float] | None, mode: str) -> tuple
     share, does = _apart(carried, tracks)
     if share < evaluate.IDENTITY:
         return ['moved', 'repeat'], f'{share:.2%} of the frame {does}, under {evaluate.IDENTITY:.1%}: one moving image'
-    return ['auto', 'repeat'], f'{share:.2%} of the frame {does} over one moving track'
+    return ['layers', 'planes', 'repeat'], f'{share:.2%} of the frame {does} over one moving track'
 
 
 def problem(made: dict) -> str | None:
@@ -302,7 +303,7 @@ def _attempt(frames: Tensor, tracks: list[Track], mode: str, carried: list[float
             if kind != 'moved' and (kind is None or _lead(tr) is not None):
                 split, built = timed(clock, 'layers', layered)(sub, tr, kind or mode, carried)
                 if split is None:
-                    return kind or mode, worst, None, f'the layers do not apply to {where(p)}'
+                    return kind or mode, worst, None, f'{kind or mode} do not apply to {where(p)}'
                 kind = built
             feed = feed or (stack.enter_context(sink(kind)) if sink else lambda t, image: image)
             draw, put = timed(clock, 'render', renderer(kind, sub, tr, split)), timed(clock, 'write', feed)
@@ -322,10 +323,10 @@ def _attempt(frames: Tensor, tracks: list[Track], mode: str, carried: list[float
 def choose(frames: Tensor, tracks: list[Track], mode: str = 'auto', instants: list[float] | None = None,
            sink: Callable | None = None, longest: int | None = None) -> Plan:
     """The one mode to convert the shot with, its outputs written as they are scored, so what is judged is what is
-    written. 'auto' tries layers ('layers', else 'planes', from `layered`) when at least `evaluate.IDENTITY` of the
-    frame holds still or moves on a second track (`shares`), 'moved' when the whole frame is one moving image,
-    'repeat' when no moving track carries `evaluate.IDENTITY` of the frame (its support), and falls back to
-    'repeat' while `problem` rules a mode out. A shot in which something follows another track is never moved as
+    written. 'auto' tries 'layers' and then 'planes' (`layered`) when at least `evaluate.IDENTITY` of the frame
+    holds still or moves on a second track (`shares`), 'moved' when the whole frame is one moving image, 'repeat'
+    when no moving track carries `evaluate.IDENTITY` of the frame (its support), and goes on to the next, in the
+    end to 'repeat', while a mode does not apply or `problem` rules it out. A shot in which something follows another track is never moved as
     one image: that would drag it. An asked mode is kept whatever it makes up; asked layers or planes that do not
     apply give 'moved'.
 

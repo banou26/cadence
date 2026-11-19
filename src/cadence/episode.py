@@ -37,7 +37,7 @@ MATCH = 0.8
 CUT = 0.75
 TELLS = 0.1
 AROUND = 9
-SHOT = 240
+SHOT = 360
 LONGEST = 48
 COLOUR = 'scale=in_color_matrix=bt709:in_range=tv:out_range=pc'
 LUMA = (0.2126, 0.7152, 0.0722)

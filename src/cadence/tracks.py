@@ -24,6 +24,7 @@ COARSE = 24
 MOVES = 0.01
 POINTS = 1 << 16
 MISSES = 5.0
+PRIOR = 0.1
 
 
 def _corners(size: tuple[int, int]) -> np.ndarray:
@@ -717,8 +718,9 @@ def _solve(frames: Tensor, chain: Chain, pairs: list[Pair], tau: float, stride: 
            baselines: tuple[int, ...] = (1, 2, 4)) -> tuple[list[Tensor], str]:
     """The track's matrix at every frame, one per run of held frames: the least correction (linear in where the corners
     land) to its chained pair motions (`_motions`) that fits motions measured at full resolution on its region between
-    frames `baselines` apart where it is not redrawn (kept within 1 px plus 5 percent of the chained ones), and its
-    pair motions where it is redrawn. The first frame's matrix is the identity."""
+    frames `baselines` apart where it is not redrawn (kept within 1 px plus 5 percent of the chained ones), its pair
+    motions where it is redrawn, and, weighed `PRIOR`, where it moves (so what no measurement ties down keeps them
+    rather than zigzag). The first frame's matrix is the identity."""
     size = tuple(frames.shape[-2:])
     motions, states, model, regions = _motions(frames, chain, pairs, tau, stride)
     count = len(motions) + 1
@@ -726,24 +728,24 @@ def _solve(frames: Tensor, chain: Chain, pairs: list[Pair], tau: float, stride: 
     chained = [torch.eye(3, dtype=torch.float64)]
     for m in motions:
         chained.append(m @ chained[-1])
-    measured = [(q, q + 1, m) for q, m in enumerate(motions) if states.get(q) == REDRAW]
+    measured = [(q, q + 1, m, 1.0 if states[q] == REDRAW else PRIOR) for q, m in enumerate(motions)
+                if states.get(q, HOLD) != HOLD]
     todo = [(n, n + b) for b in baselines for n in range(count - b) if run[n] != run[n + b] and n in regions
             and all(states.get(q, HOLD) in (HOLD, MOVE) for q in range(n, n + b))]
     if todo:
         init = [chained[e] @ torch.linalg.inv(chained[n]) for n, e in todo]
         found = _measure(frames, [n for n, _ in todo], init, [regions[n] for n, _ in todo], model, tau,
                          span=[e - n for n, e in todo])
-        measured += [(n, e, m) for (n, e), m, m0 in zip(todo, found, init)
+        measured += [(n, e, m, 1.0) for (n, e), m, m0 in zip(todo, found, init)
                      if np.abs(_shift(m, size) - _shift(m0, size)).max() < 1 + 0.05 * np.abs(_shift(m0, size)).max()]
-    u = _corners(size)
-    runs_ = int(run[-1]) + 1
+    u, runs_ = _corners(size), int(run[-1]) + 1
     first = [int(np.flatnonzero(run == r)[0]) for r in range(runs_)]
     guess = np.stack([_to_track(np.linalg.inv(chained[n].numpy()), u) for n in first])
     rows = np.zeros((8 * len(measured), 8 * runs_))
-    for i, (n, e, m) in enumerate(measured):
-        rows[8 * i:8 * i + 8, 8 * run[e]:8 * run[e] + 8] += np.eye(8)
-        rows[8 * i:8 * i + 8, 8 * run[n]:8 * run[n] + 8] -= np.kron(np.eye(4), m.numpy()[:2, :2])
-    rhs = np.concatenate([np.tile(m.numpy()[:2, 2], 4) for _, _, m in measured] or [np.zeros(0)])
+    for i, (n, e, m, w) in enumerate(measured):
+        rows[8 * i:8 * i + 8, 8 * run[e]:8 * run[e] + 8] += w * np.eye(8)
+        rows[8 * i:8 * i + 8, 8 * run[n]:8 * run[n] + 8] -= w * np.kron(np.eye(4), m.numpy()[:2, :2])
+    rhs = np.concatenate([w * np.tile(m.numpy()[:2, 2], 4) for _, _, m, w in measured] or [np.zeros(0)])
     rhs = rhs - rows @ guess.reshape(-1)
     x = guess + np.concatenate([np.zeros(8), np.linalg.lstsq(rows[:, 8:], rhs, rcond=None)[0]]).reshape(runs_, 4, 2)
     return [torch.from_numpy(_project(_from_corners(u, x[run[n]]), model, size)) for n in range(count)], model

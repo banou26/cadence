@@ -227,6 +227,12 @@ No single score sees everything, so a change is judged on all of them together.
 - **Identity**: the output at a knot's time equals the source frame.
 - Scores are shares of pixels over 4, 12 and 24 codes, per frame so the worst frame shows.
 
+**The last guard.** The scores judge the outputs as the stages made them. What is then written has every made
+up pixel replaced by what its nearest source frame has at that place: a speck or a hairline the bounds let
+through becomes a pixel that steps as the source does (principle 4, per pixel). Looked at closely, a stretch
+that passed the gate still showed 1 px hairlines of up to 93 codes where a moving backdrop meets a held line;
+none of it could be seen at normal size, and none of it is a pixel any source frame holds.
+
 **Mode per shot (`cadence.cli`).** `moved` when the whole frame is one moving image, `layers` when part of the
 frame provably follows a second track (measured from the frames, not from track support: a pan that comes to
 rest holds still without anything being in front), `planes` when several moving tracks each carry part of the

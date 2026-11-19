@@ -225,7 +225,8 @@ def dragged(before: Tensor, here: Tensor, after: Tensor, tau: float) -> tuple[in
 
 
 def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
-            classes: Callable[[float], Tensor] | None = None, instants: list[float] | None = None) -> dict:
+            classes: Callable[[float], Tensor] | None = None, instants: list[float] | None = None,
+            out: Callable[[float, Tensor], object] | None = None) -> dict:
     """Output pixels that no source frame shows: the check that needs no ground truth.
 
     `at(t)` is the converter's output at time `t`; it is called once for every one of `instants`, in order. They are
@@ -245,6 +246,10 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
     source frame does not continue (`dragged`), over every change of source frame; and `blob`, the most made up
     pixels found in any WINDOW x WINDOW window of one instant: a share cannot see one ghost of a few hundred pixels
     in two million, and that is what the eye catches.
+
+    `out(t, image)`, when given, receives every output in order with its made up pixels replaced by what its
+    nearest source frame has there: a pixel no source frame holds keeps its source timing instead (a speck or a
+    hairline becomes a pixel that steps as the source does). The scores are those of the outputs as `at` made them.
     """
     tau = noise(frames, tracks)
     count = len(frames)
@@ -256,6 +261,8 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
             drag = [a + b for a, b in zip(drag, dragged(*(x for _, x in last), tau))]
         readings = _readings(frames, tracks, t, tau)
         bad = _unexplained(image, readings)
+        if out is not None:
+            out(t, torch.where(bad, _image(frames[render.nearest(t, count)]), image))
         if t == math.floor(t):
             whole.append(_share(bad))
             continue

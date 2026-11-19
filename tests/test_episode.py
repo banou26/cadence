@@ -283,9 +283,9 @@ def test_a_25_fps_source_is_scored_at_its_own_instants_and_every_output_drawn_on
     scored, drawn = [], []
     made_up, at = evaluate.made_up, render.at
 
-    def scoring(f, tr, draw, classes, instants):
+    def scoring(f, tr, draw, classes, instants, out):
         scored.append((list(instants), []))
-        return made_up(f, tr, lambda t: scored[-1][1].append(draw(t)) or scored[-1][1][-1], classes, instants)
+        return made_up(f, tr, lambda t: scored[-1][1].append(draw(t)) or scored[-1][1][-1], classes, instants, out)
 
     monkeypatch.setattr(evaluate, 'made_up', scoring)
     monkeypatch.setattr(render, 'at', lambda *args: drawn.append(args[3]) or at(*args))

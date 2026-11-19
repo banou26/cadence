@@ -319,7 +319,7 @@ def _attempt(frames: Tensor, tracks: list[Track], mode: str, carried: list[float
             # paint that no frame near shows.
             drawn, shown = [min(max(t, 0.0), len(sub) - 1.0) for t in own] if kind == 'layers' else own, iter(own)
             start, inner = time.time(), clock['render'] + clock['write']
-            made = evaluate.made_up(sub, tr, lambda t: put(next(shown) + p.first, draw(t)), classes, drawn)
+            made = evaluate.made_up(sub, tr, draw, classes, drawn, lambda t, image: put(next(shown) + p.first, image))
             clock['score'] += time.time() - start - (clock['render'] + clock['write'] - inner)
             wrong = problem(made) if check else None
             if wrong or worst is None or made['made up'] > worst['made up']:

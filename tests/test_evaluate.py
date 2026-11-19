@@ -6,7 +6,7 @@ import torch
 
 from cadence import evaluate, layers, render, synth
 from cadence import geometry as g
-from cadence.io import to_u16
+from cadence.io import to_float, to_u16
 from cadence.model import Layer, Track
 
 SIZE = (64, 96)
@@ -245,9 +245,18 @@ def test_one_small_ghost_in_one_output_shows_as_a_blob(device):
         return image
 
     clean = evaluate.made_up(frames, tracks, lambda t: render.single(frames, tracks[1], t))
-    scores = evaluate.made_up(frames, tracks, ghosted)
+    written = {}
+    scores = evaluate.made_up(frames, tracks, ghosted, out=written.__setitem__)
     assert clean['blob'] <= 15 and scores['blob'] > 100
     assert [r['blob'] > 100 for r in scores['frames']].count(True) == 1
+    # what is written has no pixel that no source frame holds: the ghost keeps the source's own pixels, the rest
+    # is the output as it was made
+    assert list(written) == render.times(6)
+    mended, made = written[2.4], ghosted(2.4)
+    assert torch.equal(mended[:, 20:32, 40:52], to_float(frames[2])[:, 20:32, 40:52])
+    changed = (mended != made).any(0)
+    assert changed[20:32, 40:52].all() and changed.sum() < 144 + 30
+    assert evaluate.made_up(frames, tracks, lambda t: written[t])['blob'] <= 15
 
 
 def test_made_up_scores_the_given_instants_and_reads_only_the_shot(device):

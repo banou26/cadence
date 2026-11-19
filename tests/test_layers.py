@@ -563,6 +563,24 @@ def test_a_fill_close_to_the_backdrop_colour_is_front_up_to_its_edge(device):
         assert edge_error(s, out, n)[0] < 0.03, n
 
 
+def test_the_flat_inside_of_a_held_drawing_beside_a_band_of_its_colour_holds_with_it(device):
+    """A flat dark drawing over texture, its lower half on a flat band of the backdrop in the same colour: its flat
+    inside is one region with the band, whose long edges outvote the drawing's arc. Measured: labelled back there and
+    slid with the backdrop, 38 to 86 of the 1333 pixels of its upper part over 8 codes off the truth at n + 0.4."""
+    dark = (0.20, 0.16, 0.24)
+    band = lambda n: cel(device, [box(-1000, 60, 2000, 140)], SPEED[0] * n, SPEED[1] * n, dark, 0)
+    s = scene(device, [disc(160, 62, 34)], world=band, fill=dark, ink=0, count=20)
+    lay = layers.split(s.frames, s.tracks)
+    p, a = cel(device, [disc(160, 62, 34)], fill=dark, ink=0)
+    y, _ = pixels(device)
+    cap = (a > 0.99) & (y < 56)
+    for n in (4, 9, 15):
+        pw, aw = band(n + 0.4)
+        truth = p + (1 - a) * (pw + (1 - aw) * backdrop(device, n + 0.4))
+        err = (render.at(s.frames, s.tracks, n, n + 0.4, lay) - truth).abs().amax(0)
+        assert int((err[cap] > 8 * CODE).sum()) <= 5, n
+
+
 def test_a_wide_cel_keeps_the_outline_that_runs_along_the_slide(device):
     s = scene(device, [box(60, 50, 260, 110)], count=16)
     est = fronts(run(s))

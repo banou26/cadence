@@ -193,17 +193,17 @@ def _zone(front: Tensor) -> Tensor:
 
 def _label(a: Tensor, ev: Evidence, b: Tensor, known: Tensor, ok: Tensor, thr: float) -> tuple[Tensor, Tensor, Tensor]:
     """A frame's front mask, lighting field and the pixels unlike the plate. Decided front: it held while the backdrop
-    moved, or it is `lost` and unlike the plate. Decided back: it moved with the backdrop, or it is `lost` and like the
-    plate. The rest is left to `_regions`. The lighting field is read from the pixels `ok`, which must be backdrop."""
+    moved, or it is unlike the plate and `lost` or flat nearer a pixel that held than one that moved. Decided back: it
+    moved with the backdrop, or it is `lost` and like the plate. The rest is left to `_regions`. The lighting field is
+    read from the pixels `ok`, which must be backdrop."""
     light = lighting(a - b, ok & known)
     lit = b + field(light, tuple(a.shape[-2:]))
-    hi = F.max_pool2d(lit[None], 3, 1, 1)[0]
-    lo = -F.max_pool2d(-lit[None], 3, 1, 1)[0]
-    off = (F.relu(lo - a) + F.relu(a - hi)).amax(0)
+    off = (F.relu(-F.max_pool2d(-lit[None], 3, 1, 1)[0] - a) + F.relu(a - F.max_pool2d(lit[None], 3, 1, 1)[0])).amax(0)
     like, unlike = (off < PLATE * thr) & known, (off >= PLATE * thr) & known
-    front = ev.front | (ev.lost & unlike)
-    back = ev.once | (ev.lost & like)
-    return _regions(a, front, back, thr), light, unlike
+    gap = lambda m: ndimage.distance_transform_edt(~m.cpu().numpy()) if m.any() else np.full(m.shape, np.inf)
+    inside = torch.from_numpy(gap(ev.front) < gap(ev.once)).to(a.device)
+    front = ev.front | ((ev.lost | (ev.either & inside)) & unlike)
+    return _regions(a, front, ev.once | (ev.lost & like), thr), light, unlike
 
 
 def _links(frame: Callable[[int], Tensor], fronts: list[Tensor], front: Track, kept: list[dict[int, Tensor]],

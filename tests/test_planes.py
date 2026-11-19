@@ -356,6 +356,21 @@ def test_large_soft_particles_are_kept_whole_between_frames(device):
     assert max(worst) < 80 * CODE and sum(worst) / len(worst) < 20 * CODE
 
 
+def test_only_a_piece_the_frames_tell_from_its_plane_keeps_source_timing(device):
+    tau, ys, xs = 8 * CODE, slice(20, 80, 10), slice(20, 130, 10)
+    weights = []
+    for speed, amplitude, frames_with_specks in ((-3.1, 5.6, [1]), (-3.1, 12, [1]), (0.0, 12, [0, 1, 2])):
+        scene = draw(((speed, 0.0),), device)
+        frames = scene.frames.clone()
+        frames[frames_with_specks, :, ys, xs] += amplitude * tau
+        stays = planes._stays(frames, frames[1], 1, frames[1] - scene.clean[1], [(0, None, None)],
+                              [torch.ones(1, *SIZE, device=device)], scene.tracks, tau)
+        weights.append(stays[0, ys, xs])
+    faint, particles, undecided = weights
+    assert float(particles.min()) > 0.9
+    assert float(faint.max()) == 0 and float(undecided.max()) == 0
+
+
 def moves_by(after, before, mask, candidates):
     """The candidate motion (dx, dy) under which `before` moved predicts `after` best on `mask`: a motion check that
     needs no model."""

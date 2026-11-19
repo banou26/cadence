@@ -324,6 +324,25 @@ def test_paint_the_bracketing_frames_hide_is_held_by_frames_further_off_when_ask
     assert evaluate.made_up(frames, tracks, lambda t: bare(t).flip(-1), instants=inside, reach=2)['blob'] > 100
 
 
+def test_pixels_declared_invented_are_neither_judged_nor_mended(device):
+    count = 6
+    tracks = [still(count), pan(-5.3, count)]
+    frames = shot(tracks[1], device)
+    patch = torch.zeros(frames.shape[-2:], dtype=torch.bool, device=device)
+    patch[20:40, 30:50] = True
+
+    def painted(t):
+        return torch.where(patch, 0.5, render.single(frames, tracks[1], t))
+
+    written, kept = {}, {}
+    judged = evaluate.made_up(frames, tracks, painted, out=written.__setitem__)
+    freed = evaluate.made_up(frames, tracks, painted, out=kept.__setitem__, free=lambda t: patch)
+    assert judged['blob'] > 200 and freed['blob'] <= 5
+    assert not torch.equal(written[1.2][:, patch], painted(1.2)[:, patch]) and torch.equal(kept[1.2], painted(1.2))
+    half = evaluate.made_up(frames, tracks, painted, free=lambda t: patch & (torch.arange(patch.shape[1], device=device) < 40))
+    assert 50 < half['blob'] < judged['blob'] + 1 and half['made up'] < judged['made up']
+
+
 def test_another_frames_drawing_showing_through_is_a_ghost_and_is_not_written(device):
     case = layered(8, device, redrawn={3, 4})
     exact = output(case)

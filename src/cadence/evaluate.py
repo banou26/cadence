@@ -303,7 +303,8 @@ def _patch(mask: Tensor) -> int:
 def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
             classes: Callable[[float], Tensor] | None = None, instants: list[float] | None = None,
             out: Callable[[float, Tensor], object] | None = None,
-            still: Callable[[int], tuple[Tensor, Tensor] | None] | None = None, reach: int = 0) -> dict:
+            still: Callable[[int], tuple[Tensor, Tensor] | None] | None = None, reach: int = 0,
+            free: Callable[[float], Tensor | None] | None = None) -> dict:
     """Output pixels that no source frame shows: the check that needs no ground truth.
 
     `at(t)` is the converter's output at time `t`; it is called once for every one of `instants`, in order. They are
@@ -343,6 +344,10 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
     `reach` frames beyond the bracketing ones, on either side, may also hold an output pixel (not a ghost: those
     are judged on the bracketing frames alone). For outputs that show paint the bracketing frames hide: a
     drawing that glides away from its source place uncovers backdrop that only frames further off show.
+
+    `free(t)`, when given, is a bool map (H, W) of output pixels the caller invented on purpose (or None): they
+    are not judged and the guard leaves them as drawn. Only a variant the owner asked for may use it (backdrop
+    that a gliding drawing uncovers and no frame shows); the converter's own modes never do.
     """
     tau = noise(frames, tracks)
     count = len(frames)
@@ -358,6 +363,8 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
             drag = [a + b for a, b in zip(drag, dragged(*(x for _, x in last), tau))]
         readings = _readings(frames, tracks, t, tau, still, reach)
         under, shows = behind(image, nearest)
+        invented = free(t) if free else None
+        shows = shows if invented is None else shows & ~invented
         bad = _unexplained(under, readings) & shows
         ghost = _ghost(under, [r for r in readings if r[3] in _brackets(t, count)], nearest) & shows
         written = torch.where(bad | ghost, _image(frames[nearest]), image)

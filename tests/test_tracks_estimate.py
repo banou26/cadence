@@ -42,13 +42,21 @@ def offset(dx, dy, ms):
     return [g.translation(dx, dy) @ m for m in ms]
 
 
+def spread(m1, m2, size):
+    """Largest distance in pixels between where two stacks of matrices put the screen corners."""
+    h, w = size
+    c = torch.tensor([[0, 0, 1], [w - 1, 0, 1], [0, h - 1, 1], [w - 1, h - 1, 1]], dtype=m1.dtype)
+    p1, p2 = c @ m1.transpose(-1, -2), c @ m2.transpose(-1, -2)
+    return (p1[..., :2] / p1[..., 2:] - p2[..., :2] / p2[..., 2:]).norm(dim=-1).amax(-1)
+
+
 def relative(t):
     m = t.matrices.cpu()
     return torch.stack([mm @ torch.linalg.inv(m[0]) for mm in m])
 
 
 def error(t, truth):
-    return float(tracks._spread(relative(t), torch.stack([m @ torch.linalg.inv(truth[0]) for m in truth]), SIZE).max())
+    return float(spread(relative(t), torch.stack([m @ torch.linalg.inv(truth[0]) for m in truth]), SIZE).max())
 
 
 def moving(result):
@@ -302,7 +310,7 @@ def corners_error(track, truth, size):
     est = relative(track)
     truth = truth.cpu()
     true = torch.stack([m @ torch.linalg.inv(truth[0]) for m in truth])
-    return float(tracks._spread(est, true, size).max())
+    return float(spread(est, true, size).max())
 
 
 OPEN = pytest.mark.xfail(reason='the front plane (defocused flat trunks) is not found, see out/agents/tracks2/progress.txt')

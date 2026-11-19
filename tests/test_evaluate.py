@@ -302,8 +302,8 @@ def test_held_pairs_is_near_zero_for_a_moved_frame_and_bad_for_repetition(device
     assert good['noise'] == 3 and good['judged'] > 0.9 and good['redraw']['pairs'] == []
     assert good['kind'].startswith('upper bound')
     total = good['held']['total']
-    # frames up to n do not show the band entering at n + 1, and the identity matches part of it by chance
-    assert total['over4'] < 0.005 * total['pixels']
+    # frames up to n do not show the band entering at n + 1: it keeps frame n's own pixels, which match by chance
+    assert total['over4'] < 0.006 * total['pixels']
     assert held['held']['total']['over4'] > 0.5 * held['held']['total']['pixels']
     assert held['held']['total']['psnr'] < total['psnr'] - 15
 

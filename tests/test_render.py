@@ -131,12 +131,14 @@ def test_at_is_what_convert_writes(device):
             assert (render.at(frames, [track], render.nearest(t, 3), t, given) - to_float(out)).abs().max() < 1 / 65535
 
 
-def test_a_point_no_frame_shows_repeats_the_edge(device):
+def test_a_point_no_frame_shows_keeps_the_source_pixel(device):
     track = track_of([g.translation(-6.0 * n, 0) for n in range(4)])
     frames = shot(track, device)
     out = render.at(frames[:3], [track], 2, 3.0)
     assert torch.equal(out[:, :, :-6], frames[2][:, :, 6:])
-    assert torch.equal(out[:, :, -6:], frames[2][:, :, -1:].expand(-1, -1, 6))
+    assert torch.equal(out[:, :, -6:], frames[2][:, :, -6:])
+    layered = render.at(frames[:3], [track], 2, 3.0, lambda n: [Layer(0, frames[n], torch.zeros_like(frames[n]))])
+    assert torch.equal(layered[:, :, -6:], frames[2][:, :, -6:]) and torch.equal(layered[:, :, :-6], out[:, :, :-6])
     full = render.at(frames, [track], 2, 3.0)
     assert torch.equal(full, frames[3])
 

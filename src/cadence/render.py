@@ -71,15 +71,17 @@ def _single(frames: Tensor, track: Track, n: int, t: float) -> Tensor:
     a = track.matrices[n] @ torch.linalg.inv(tracks_.sample(track, t))
     image, _ = geometry.warp(_image(frames[n]), a)
     missing = ~shows(a, tuple(image.shape[-2:]), image.device)
-    return _fill(image, missing, lambda m: _image(frames[m]), len(frames), track, n, t)[0]
+    image, missing = _fill(image, missing, lambda m: _image(frames[m]), len(frames), track, n, t)
+    return torch.where(missing, _image(frames[n]), image)
 
 
 def single(frames: Tensor, track: Track, t: float) -> Tensor:
     """The shot moved as one image by its only moving track, at time `t` (float, 3 x H x W).
 
     Frame `n = nearest(t)` is read at `M(n) M(t)^-1 x`. Output pixels it does not show come from the other frames
-    that show that point of the track, nearest to `t` first in either direction, and only where no frame shows
-    it from the repeated edge. On a track that moves every frame the result at a whole `t` is the source frame.
+    that show that point of the track, nearest to `t` first in either direction; where no frame shows it the
+    pixel keeps what frame `n` has there (a strip at the border that steps as the source does, never a smeared
+    edge). On a track that moves every frame the result at a whole `t` is the source frame.
     """
     return _single(frames, track, nearest(t, len(frames)), t)
 
@@ -129,20 +131,23 @@ def at(frames: Tensor, tracks: list[Track], n: int, t: float, layers: Layers | N
     Without layers the frame moves with the dominant track as in `single`, or stays as it is when that track does
     not move. With layers (a function from a frame index to its layers, one per track in a fixed order) each layer
     moves with its own track, and its pixels that frame `n` does not show come from the same track's layers of the
-    nearest frames that show them. Only the frames in `frames` are read, so a caller can withhold those after `n`.
+    nearest frames that show them; where no frame shows the back layer the pixel keeps what frame `n` has there.
+    Only the frames in `frames` are read, so a caller can withhold those after `n`.
     """
     if layers is None:
         track = dominant(tracks)
         return (_image(frames[n]) if track is None else _single(frames, track, n, t)).clamp(0, 1)
-    parts = []
+    parts, unseen = [], None
     for i, layer in enumerate(layers(n)):
         colour, transmission, shown = _moved_layer(layer, tracks, n, t)
-        if not shown.all():
-            both, _ = _fill(torch.cat([colour, transmission]), ~shown, lambda m: _stacked(layers(m)[i]), len(frames),
-                            tracks[layer.track], n, t)
+        missing = ~shown
+        if missing.any():
+            both, missing = _fill(torch.cat([colour, transmission]), missing, lambda m: _stacked(layers(m)[i]),
+                                  len(frames), tracks[layer.track], n, t)
             colour, transmission = both[:3], both[3:].clamp(0, 1)
+        unseen = missing if i == 0 else unseen
         parts.append((colour, transmission, shown))
-    return _over(parts).clamp(0, 1)
+    return torch.where(unseen, _image(frames[n]), _over(parts)).clamp(0, 1)
 
 
 def convert(frames: Tensor, tracks: list[Track], layers: Layers | None = None,

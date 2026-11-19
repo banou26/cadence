@@ -361,17 +361,34 @@ def test_a_cel_redrawn_on_threes_is_found_at_every_frame_and_steady_in_its_holds
             assert flips(est[n - 1], est[n]) <= 100, n
 
 
-def test_drawings_redrawn_on_twos_and_threes_are_not_carried_across_a_redraw(device):
-    """The follow scene: held drawings on twos, threes and ones over a sliding street, some in flat paint close to the
-    street's. Measured: 0.32% of output pixels over 4 codes from the truth; 0.42% when flat paint that matches across a
-    redraw links the two drawings, 0.37% when a front label is carried through frames with no front near."""
-    shot = synth.make('follow', (540, 960), 36, 0, device)
+@pytest.mark.parametrize('name, bound', [('follow', 0.0035), ('follow_world', 0.0024)])
+def test_drawings_redrawn_on_twos_and_threes_are_not_carried_across_a_redraw(device, name, bound):
+    """Held drawings on twos, threes and ones over a sliding street, some in flat paint close to the street's; in
+    follow_world one more drawing moves with the street. Measured, share of output pixels over 4 codes from the truth:
+    follow 0.33%, 0.42% when flat paint that matches across a redraw links the two drawings, 0.37% when a front label
+    is carried through frames with no front near; follow_world 0.23%, 0.25% when a neighbour's pixel proven to move
+    with the street may not complete the back layer for being unlike the plate."""
+    shot = synth.make(name, (540, 960), 36, 0, device)
     lay = layers.split(shot.frames, shot.tracks)
     over = []
     for k, t in enumerate(shot.times.tolist()):
         out = render.at(shot.frames, shot.tracks, render.nearest(t, 36), t, lay)
         over.append(float(((out - to_float(shot.truth[k])).abs().amax(0) > 4 * CODE).float().mean()))
-    assert sum(over) / len(over) < 0.0035, sum(over) / len(over)
+    assert sum(over) / len(over) < bound, sum(over) / len(over)
+
+
+def test_a_speck_one_neighbour_shows_does_not_slide_out_from_under_a_held_cel(device):
+    """A spark in frame 8 alone, too small to be front: frame 7's back layer must not take it as the backdrop it
+    completes under the cel's edge, or it slides out at 7.4. Measured: 0.66 off the truth without the check."""
+    blank = torch.zeros(3, *SIZE, device=device), torch.zeros(SIZE, device=device)
+    spark = lambda n: cel(device, [box(106, 77, 112, 83)], fill=(0.95, 0.95, 0.9), ink=0) if n == 8 else blank
+    s = scene(device, [disc(160, 80, 40)], world=spark, count=16)
+    out = render.at(s.frames, s.tracks, 7, 7.4, layers.split(s.frames, s.tracks))
+    p, a = cel(device, [disc(160, 80, 40)])
+    y, x = pixels(device)
+    strip = (x >= 112) & (x <= 117) & (y >= 77) & (y <= 83)
+    err = (out - p - (1 - a) * backdrop(device, 7.4)).abs().amax(0)[strip]
+    assert float(err.max()) < 8 * CODE, float(err.max())
 
 
 def test_a_cel_on_ones_is_found_by_the_plate(device):

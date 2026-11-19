@@ -15,7 +15,8 @@ This file is the contract between the modules. Change it in the same commit as t
    it moves as one image. A layer is split from what lies behind it only where the two move differently, which
    is exactly where the frames carry the evidence to split them.
 3. **Evidence is gated.** A pixel counts for one reading over another only where the two readings predict
-   values (means over 3 x 3, so grain averages out) that differ by more than twice the noise threshold.
+   values that differ by more than twice the noise threshold (the tracker compares means over 3 x 3, so grain
+   averages out; the layers stage compares the two readings at the pixel).
    Everywhere else grain would pick a side (on encoded footage it picks "held still"), so the pixel is
    undecided by construction and takes the label of the region it sits in. An undecided region renders the
    same under either reading, as long as it is kept whole.
@@ -70,9 +71,10 @@ picture and moves with them.
 same order. A back layer is **completed** first where a front layer covers it at `n`: from the nearest source
 frames that show that point of its track uncovered, and from the track's plate only where none does.
 
-**Per channel transmission** covers three cases with one formula: an opaque cel (`T = 0`, `P = I`), an
-antialiased or defocused edge (`0 < T < 1`), and a glow or screen blend (`P = I - T * B`, with `T` different per
-channel).
+**Transmission** covers three cases with one formula: an opaque cel (`T = 0`, `P = I`), an antialiased or
+defocused edge (`0 < T < 1`), and a glow or screen blend (`P = I - T * B`). The layer type carries it per
+channel; the layers stage solves one value for the three channels (a per channel glow rule measured the same
+with and without on the footage at hand, and was dropped).
 
 **Lighting.** A low frequency difference between a frame and what the tracks predict (a flash, a glow's halo, a
 slow darkening) is carried by the identity layer as an additive field, so it stays where it was on screen and
@@ -185,6 +187,8 @@ No single score sees everything, so a change is judged on all of them together.
   paint an encoder leaves untouched from one frame to the next (a dark sky), read as taken back, and street-busy
   scores 34 to 40% for that reason alone.
 - **Flips**: provably held pixels whose label or transmission changes between two frames of a hold. Sees crawl.
+  It counts redraws too (the true layers of a synthetic shot score over 1%), so it ranks versions only on holds
+  whose content is unchanged, and it cannot see a rule that links holds with the same identity test it uses.
 - **Held pair prediction**: render frame `n` at the matrices of a later frame of the same hold of the leading
   track (knot to knot for a stepped track) and compare where the source proves the content held. Pairs whose
   drawings held are reported apart from redraw pairs. Honest only when nothing behind the prediction read the

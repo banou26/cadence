@@ -100,8 +100,11 @@ frames -> tracks -> layers (plates, planes) -> render -> encode
 3. Motions are linked into tracks over time by where their decisive pixels sit in the track's own coordinates.
    **Linking is coarse in time first.** On a shot that moves on ones the pairs are frames 2, 4 or 8 apart (the
    largest that leaves 24 pairs): planes a few pixels a frame apart are then far apart and the chains hold; the
-   chain is spread over the frames between and every frame is measured at full resolution. A shot that steps is
-   linked on consecutive frames. A track needs coherent support over at least 3 pairs. The identity track always
+   chain is spread over the frames between and every frame is measured at full resolution. Where a coarse pair
+   is a redraw, its frames are judged one by one, nearest a move first; a measure over a pixel off the trend of
+   the moves around it counts only where the frames prefer it, and a track slower than a pixel a frame keeps its
+   coarse inference there. A chain ends where its region inside the frame is down to a tenth of its seed's (a
+   sliver leaving the frame is not trusted). A shot that steps is linked on consecutive frames. A track needs coherent support over at least 3 pairs. The identity track always
    exists. A pair in which a track's own content is redrawn or hidden does not fix the track's step: it goes on
    at the speed of its neighbouring steps (continuity of velocity), never at the motion of whatever moved or hid
    it. A pair where a motion against the trend explains the track's region ends the chain (a reset is not a

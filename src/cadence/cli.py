@@ -218,8 +218,8 @@ def layered(frames: Tensor, tracks: list[Track], mode: str = 'auto',
     """The layers `mode` makes of the shot, and their kind: 'layers' (a backdrop under a front, `layers.split`),
     'planes' (rigid paintings, `planes.solve`, of the moving tracks that carry `evaluate.IDENTITY` of the frame by
     `carried` (`shares`), or of every moving track without it), or 'auto', the first of the two that applies.
-    (None, None) when nothing moves or the kind does not apply. Tracks that never move are left out of planes: what
-    holds still on such a shot (falling snow) stays in the picture as residual."""
+    (None, None) when nothing moves or the kind does not apply. The first track that never moves carries what no
+    plane explains (`planes.layers`): falling snow, or paint whose plane was not found, keeps source timing."""
     if _lead(tracks) is None:
         return None, None
     if mode in ('auto', 'layers'):
@@ -231,6 +231,7 @@ def layered(frames: Tensor, tracks: list[Track], mode: str = 'auto',
     used = [i for i, t in enumerate(tracks) if render.moves(t) and (carried is None or carried[i] >= evaluate.IDENTITY)]
     if mode not in ('auto', 'planes') or len(used) < 2:
         return None, None
+    used += [i for i, t in enumerate(tracks) if not render.moves(t)][:1]
     planes = planes_.solve(frames, [tracks[i] for i in used])
     own = planes_.layers(frames, [tracks[i] for i in used], planes)
     return (lambda n, without=frozenset(): [layer._replace(track=used[layer.track]) for layer in own(n)]), 'planes'

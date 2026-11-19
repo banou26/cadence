@@ -205,7 +205,7 @@ def test_a_shot_of_several_moving_tracks_is_converted_as_planes(tmp_path, monkey
     monkeypatch.setattr(cli, 'WHOLE', 0.05)
     lines, out = run('convert', str(folder_of(frames, tmp_path / 'forest')))
     summary = json.loads((out / 'summary.json').read_text())
-    assert solved == [2] and summary['mode'] == 'planes', summary['why']
+    assert solved == [3] and summary['mode'] == 'planes', summary['why']  # two moving tracks and the still one
     assert 'classes' not in summary['scores']['made up']
     assert lines[0].startswith('forest: planes, moved ')
 

@@ -210,19 +210,23 @@ def test_front_mask_matches_a_held_cel(held):
     for n in MIDDLE:
         e = errors(s, est[n], n)
         assert e['missed away'] <= 5 and e['extra away'] <= 40, (n, e)
-        assert e['missed edge'] <= 40 and e['extra edge'] <= 50, (n, e)
+        assert e['missed edge'] <= 20 and e['extra edge'] <= 50, (n, e)
+
+
+def edge_error(s: Scene, out: list, n: int) -> tuple[float, float]:
+    """Mean transmission error over the antialiased edge of frame `n`, and the same for a hard 0 / 1 label."""
+    a = s.alpha[n]
+    edge = (a > 0.1) & (a < 0.9)
+    assert int(edge.sum()) > 200
+    t = out[n][1].transmission.mean(0)
+    return float((t - (1 - a))[edge].abs().mean()), float(((a < 0.5).float() - (1 - a))[edge].abs().mean())
 
 
 def test_transmission_follows_coverage_at_an_antialiased_edge(held):
     s, out = held
     for n in (4, 8, 12):
-        a = s.alpha[n]
-        edge = (a > 0.1) & (a < 0.9)
-        t = out[n][1].transmission.mean(0)
-        err = float((t - (1 - a))[edge].abs().mean())
-        control = float(((a < 0.5).float() - (1 - a))[edge].abs().mean())
-        assert int(edge.sum()) > 200
-        assert err < 0.12 and err < 0.6 * control, (n, err, control)
+        err, control = edge_error(s, out, n)
+        assert err < 0.02 and err < 0.1 * control, (n, err, control)
 
 
 def test_layers_recompose_every_frame_exactly(held):
@@ -413,11 +417,30 @@ def test_a_drawing_that_moves_with_the_backdrop_stays_in_the_back_layer(device):
     assert max(shares) < 0.15 and sum(shares) / len(shares) < 0.05, shares
 
 
-def test_a_fill_close_to_the_backdrop_colour_is_front(device):
+def test_a_fill_close_to_the_backdrop_colour_is_front_up_to_its_edge(device):
     s = scene(device, [disc(160, 80, 40)], fill=(0.53, 0.5, 0.48), ink=0, count=16)
-    est = fronts(run(s))
+    out = run(s)
+    est = fronts(out)
     for n in MIDDLE:
         assert errors(s, est[n], n)['missed away'] <= 50, n
+        assert edge_error(s, out, n)[0] < 0.03, n
+
+
+def test_a_wide_cel_keeps_the_outline_that_runs_along_the_slide(device):
+    s = scene(device, [box(60, 50, 260, 110)], count=16)
+    est = fronts(run(s))
+    for n in MIDDLE:
+        e = errors(s, est[n], n)
+        assert e['missed away'] <= 5 and e['extra away'] <= 40 and e['missed edge'] <= 50, (n, e)
+
+
+def test_a_held_drawing_is_opaque_inside_in_every_frame(device):
+    redrawn = scene(device, [disc(150, 80, 40)], moves=lambda n: (14.0 * (n // 3), 0.0), count=16)
+    for s in (shaking(device), redrawn):
+        out = run(s)
+        for n in range(1, len(out) - 1):
+            inside = (s.alpha[n] >= 0.5) & (distance(s.alpha[n] >= 0.5) > 3)
+            assert float(out[n][1].transmission[:, inside].max()) == 0.0, n
 
 
 def test_wide_cels_in_a_short_shot_keep_their_middle(device):

@@ -390,7 +390,7 @@ def split(frames: Tensor, tracks: list[Track]) -> Callable[..., list[Layer]] | N
 
     def soft(n: int) -> Tensor:
         t = edge(n)[None]
-        return torch.cat([t, ((t > 0.03) & (t < 0.97)).float()])
+        return torch.cat([t, ((t > 0) & (t < 1)).float()])
 
     through = _over_holds(count, soft, front, kept)
     cache: dict[tuple[int, frozenset], list[Layer]] = {}
@@ -402,8 +402,7 @@ def split(frames: Tensor, tracks: list[Track]) -> Callable[..., list[Layer]] | N
         a = frame(n)
         b, _ = lit(n)
         mean, partly = through[n][0].float(), through[n][1].float()
-        trans = torch.where(partly >= 0.5, mean, mean.round())
-        trans = torch.where(trans < 0.03, 0.0, torch.where(trans > 0.97, 1.0, trans))[None].expand_as(a)
+        trans = torch.where(partly >= 0.5, mean, mean.round())[None].expand_as(a)
         pure = (trans[0] > 0.999) & ~dilate(fronts[n], 2)
         behind = b - shine(n)
         need = ~pure

@@ -108,8 +108,7 @@ def sample(track: Track, t: float) -> Tensor:
 
 
 def _misses(track: Track) -> float:
-    """How far each inner knot of the track lands from where `sample`'s cubic through the other knots puts it (px,
-    on the screen corners), at the median."""
+    """The median distance (px, on the screen corners) from each inner knot to `sample`'s cubic through the others."""
     times, values = knots(track)
     seen = np.stack([_to_track(v, _corners(track.size)) for v in values]).reshape(len(times), -1)
     out = [np.abs(PchipInterpolator(np.delete(times, k), np.delete(seen, k, 0))(times[k]) - seen[k]).max()
@@ -353,21 +352,19 @@ def _cover(e: Tensor, least: float = LEAST) -> list[int]:
 
 def _pairs(lum: Tensor, half: Tensor, seeds: list[tuple[Tensor, list[str], list[float]]], tau: float,
            rounds: int = 2, chunk: int = 8) -> list[Pair]:
-    """Per pair, the candidates (from `seeds`) that add enough to what the others explain (`_cover`) and explain enough
-    decisively (luma `lum`, the weakest dropped first), each refined on its decisive pixels at half resolution
-    (`half`), `rounds` times."""
-    size, out = tuple(lum.shape[-2:]), []
+    """Per pair, the candidates of `seeds` that add enough to what the others explain (`_cover`) and explain enough
+    decisively (luma `lum`, the weakest dropped first), refined `rounds` times on those pixels at half resolution."""
+    out = []
     for first in range(0, len(seeds), chunk):
-        todo = [[ms.to(lum.device), list(models), list(score)] for ms, models, score in seeds[first:first + chunk]]
+        todo = [[ms.to(lum.device), list(models)] for ms, models, _ in seeds[first:first + chunk]]
         for it in range(rounds + 1):
             jobs = []
             for i, item in enumerate(todo):
-                ms, models, score = item[:3]
+                ms, models = item[:2]
                 a, b = lum[first + i:first + i + 1], lum[first + i + 1:first + i + 2]
-                keep = sorted(_dedupe(ms, score, size, 0.6))
-                r, _, valid = _readings(a, b, ms[keep])
+                r, _, valid = _readings(a, b, ms)
                 energy = _energy(r, tau)
-                keep = [keep[k] for k in _cover((r <= tau) & valid & (energy <= 2 * energy.amin(0)))]
+                keep = _cover((r <= tau) & valid & (energy <= 2 * energy.amin(0)))
                 ms, models = ms[keep], [models[k] for k in keep]
                 r, shown, valid = _readings(a, b, ms)
                 energy = _energy(r, tau)
@@ -428,9 +425,8 @@ def _noise(lum: Tensor, half: Tensor, size: tuple[int, int], count: int = 12) ->
 
 def _seeds(a: Tensor, b: Tensor, size: tuple[int, int], most: int = 12,
            chunk: int = 16) -> list[tuple[Tensor, list[str], list[float]]]:
-    """Per pair of half resolution lumas (a[i], b[i]): the identity, translation seeds from phase correlation peaks
-    (the `most` highest) and a zoom seed (`_zooms`); at full resolution, with their peak heights (-1 for the zoom),
-    near duplicates removed."""
+    """Per pair of half resolution lumas (a[i], b[i]): the identity, the `most` highest phase correlation peaks and a
+    zoom seed (`_zooms`), at full resolution, near duplicates removed, with their peak heights (-1 for the zoom)."""
     eye, out = torch.eye(3, dtype=torch.float64), []
     for i in range(0, len(a), chunk):
         for shifts, zoom in zip(_translations(a[i:i + chunk], b[i:i + chunk]), _zooms(a[i:i + chunk], b[i:i + chunk])):
@@ -766,10 +762,9 @@ def _solve(frames: Tensor, full: Tensor, chain: Chain, pairs: list[Pair], tau: f
 
 def _redrawn(full: Tensor, matrices: list[Tensor], states: dict[int, str], regions: dict[int, Tensor], tau: float,
              most: int = 16) -> float:
-    """How much of a track's content its steps do not reproduce: over up to `most` of its measured moves, the median
-    share of the points of its region that show texture (a 3 x 3 range over `2 tau`) and pass the interval test whose
-    value (luma `full`) lies over `tau` outside what the next frame shows within a quarter pixel of where the step reads
-    it. A drawing retraced at every step passes the interval test (its lines move within a pixel), not this."""
+    """How much of its content a track's steps do not reproduce: over up to `most` measured moves, the median share of
+    its region's points with texture (a 3 x 3 range over `2 tau`) that pass the interval test (as a retraced drawing
+    does) and whose luma lies over `tau` outside what the next frame shows within a quarter pixel of the read."""
     qs = [q for q in states if states[q] == MOVE and q in regions]
     shares = []
     for q in qs[::max(1, len(qs) // most)]:

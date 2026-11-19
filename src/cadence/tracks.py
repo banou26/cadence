@@ -350,24 +350,23 @@ def _cover(e: Tensor, least: float = LEAST) -> list[int]:
     return sorted(taken)
 
 
-def _pairs(lum: Tensor, half: Tensor, seeds: list[tuple[Tensor, list[str], list[float]]], tau: float,
-           rounds: int = 2, chunk: int = 8) -> list[Pair]:
+def _pairs(lum: Tensor, half: Tensor, seeds: list[tuple[Tensor, list[str]]], tau: float, rounds: int = 2,
+           chunk: int = 8) -> list[Pair]:
     """Per pair, the candidates of `seeds` that add enough to what the others explain (`_cover`) and explain enough
     decisively (luma `lum`, the weakest dropped first), refined `rounds` times on those pixels at half resolution."""
     out = []
     for first in range(0, len(seeds), chunk):
-        todo = [[ms.to(lum.device), list(models)] for ms, models, _ in seeds[first:first + chunk]]
+        todo = [[ms.to(lum.device), list(models)] for ms, models in seeds[first:first + chunk]]
         for it in range(rounds + 1):
             jobs = []
             for i, item in enumerate(todo):
                 ms, models = item[:2]
                 a, b = lum[first + i:first + i + 1], lum[first + i + 1:first + i + 2]
-                r, _, valid = _readings(a, b, ms)
+                r, shown, valid = _readings(a, b, ms)
                 energy = _energy(r, tau)
                 keep = _cover((r <= tau) & valid & (energy <= 2 * energy.amin(0)))
                 ms, models = ms[keep], [models[k] for k in keep]
-                r, shown, valid = _readings(a, b, ms)
-                energy = _energy(r, tau)
+                r, shown, valid, energy = r[keep], shown[keep], valid[keep], energy[keep]
                 d = _decisive(r, shown, valid, energy, tau)
                 while len(ms) > 1:
                     support = d.float().mean((1, 2))
@@ -407,7 +406,7 @@ def _noise(lum: Tensor, half: Tensor, size: tuple[int, int], count: int = 12) ->
     starts = np.unique(np.linspace(0, max(len(lum) - 3, 0), count).round().astype(int))
     picks = sorted({p for q in starts for p in (q, q + 1) if p < len(lum) - 1})
     moves, rs = {}, []
-    for p, (ms, _, _) in zip(picks, _seeds(half[picks], half[[p + 1 for p in picks]], size)):
+    for p, (ms, _) in zip(picks, _seeds(half[picks], half[[p + 1 for p in picks]], size)):
         r, _, valid = _readings(lum[p:p + 1], lum[p + 1:p + 2], ms.to(lum.device))
         r = torch.where(valid, r, 1.0)
         moves[p] = len(_cover(r <= 4 / 255, MOVES)) > 1
@@ -424,9 +423,9 @@ def _noise(lum: Tensor, half: Tensor, size: tuple[int, int], count: int = 12) ->
 
 
 def _seeds(a: Tensor, b: Tensor, size: tuple[int, int], most: int = 12,
-           chunk: int = 16) -> list[tuple[Tensor, list[str], list[float]]]:
+           chunk: int = 16) -> list[tuple[Tensor, list[str]]]:
     """Per pair of half resolution lumas (a[i], b[i]): the identity, the `most` highest phase correlation peaks and a
-    zoom seed (`_zooms`), at full resolution, near duplicates removed, with their peak heights (-1 for the zoom)."""
+    zoom seed (`_zooms`), with their models, at full resolution; of two within 0.6 px the higher peak is kept."""
     eye, out = torch.eye(3, dtype=torch.float64), []
     for i in range(0, len(a), chunk):
         for shifts, zoom in zip(_translations(a[i:i + chunk], b[i:i + chunk]), _zooms(a[i:i + chunk], b[i:i + chunk])):
@@ -435,7 +434,7 @@ def _seeds(a: Tensor, b: Tensor, size: tuple[int, int], most: int = 12,
             keep = _dedupe(ms, score, size, 0.6)[:most]
             ms, models, score = torch.cat([ms[keep], zoom[None]]), [models[k] for k in keep] + ['similarity'], [score[k] for k in keep] + [-1.0]
             keep = sorted(_dedupe(ms, score, size, 0.6))
-            out.append((ms[keep], [models[k] for k in keep], [score[k] for k in keep]))
+            out.append((ms[keep], [models[k] for k in keep]))
     return out
 
 

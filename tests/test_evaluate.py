@@ -234,6 +234,22 @@ def test_grain_on_flat_paint_is_not_judged_as_dragged(device):
         monkey.undo()
 
 
+def test_one_small_ghost_in_one_output_shows_as_a_blob(device):
+    tracks = [still(6), pan(-5.3, 6)]
+    frames = to_u16(shot(tracks[1], device))
+
+    def ghosted(t):
+        image = render.single(frames, tracks[1], t).clone()
+        if abs(t - 2.4) < 1e-9:
+            image[:, 20:32, 40:52] = 0.0
+        return image
+
+    clean = evaluate.made_up(frames, tracks, lambda t: render.single(frames, tracks[1], t))
+    scores = evaluate.made_up(frames, tracks, ghosted)
+    assert clean['blob'] <= 15 and scores['blob'] > 100
+    assert [r['blob'] > 100 for r in scores['frames']].count(True) == 1
+
+
 def test_made_up_scores_the_given_instants_and_reads_only_the_shot(device):
     tracks = [still(6), pan(-5.3, 6)]
     frames = to_u16(shot(tracks[1], device))

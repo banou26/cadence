@@ -235,11 +235,13 @@ def test_a_shot_of_several_moving_tracks_is_converted_as_planes(tmp_path, monkey
 
 
 def test_a_mode_that_drags_is_ruled_out_only_on_enough_motions():
-    made = {'made up': 0.0, 'dragged': 0.2, 'judged': 400}
+    made = {'made up': 0.0, 'dragged': 0.2, 'judged': 400, 'blob': 0}
     assert 'taken back' in cli.problem(made)
     assert cli.problem(made | {'judged': 10}) is None
     assert cli.problem(made | {'dragged': 0.05}) is None
     assert cli.problem(made | {'classes': {'edge': 0.0, 'strip': 0.0}}) is None
+    assert 'patch of 150 made up pixels' in cli.problem(made | {'dragged': 0.0, 'blob': 150})
+    assert 'patch' in cli.problem(made | {'classes': {'edge': 0.0, 'strip': 0.0}, 'blob': 150})
 
 
 def test_an_asked_mode_is_kept(tmp_path, monkeypatch, run, device):

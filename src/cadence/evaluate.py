@@ -29,6 +29,7 @@ TILE = 256
 PEAKS = 3
 PEAK = 0.08
 TEXTURED = 0.01
+WINDOW = 15
 
 Predict = Callable[[Tensor, int, float], Tensor]
 
@@ -241,7 +242,9 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
     instants, 0 when the output is the source there), `repetition` (plain repetition, 0 by construction) and
     `grey strip` (the strip class painted mid grey, near 1 when the test can see a hole there; None without classes).
     Also `dragged`, the share of the `judged` motions between consecutive outputs of one source frame that the next
-    source frame does not continue (`dragged`), over every change of source frame.
+    source frame does not continue (`dragged`), over every change of source frame; and `blob`, the most made up
+    pixels found in any WINDOW x WINDOW window of one instant: a share cannot see one ghost of a few hundred pixels
+    in two million, and that is what the eye catches.
     """
     tau = noise(frames, tracks)
     count = len(frames)
@@ -259,7 +262,9 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
         n, m = _brackets(t, count)
         a, b = _image(frames[n]), _image(frames[m])
         apart = ((image - a).abs().amax(0) > tau) & ((image - b).abs().amax(0) > tau)
-        row = {'t': t, 'made up': _share(bad), 'moved': _share(apart), 'repetition': _share(_unexplained(a, readings))}
+        blob = round(float(F.avg_pool2d(bad[None, None].float(), WINDOW, 1, WINDOW // 2).max()) * WINDOW * WINDOW)
+        row = {'t': t, 'made up': _share(bad), 'moved': _share(apart), 'repetition': _share(_unexplained(a, readings)),
+               'blob': blob}
         if classes is not None:
             labels = classes(t)
             strip = labels == CLASSES.index('strip')
@@ -270,7 +275,7 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
     mean = lambda key: sum(r[key] for r in rows) / max(len(rows), 1)
     out = {
         'noise': tau * 255, 'made up': mean('made up'), 'moved': mean('moved'),
-        'dragged': drag[0] / max(drag[1], 1), 'judged': drag[1],
+        'dragged': drag[0] / max(drag[1], 1), 'judged': drag[1], 'blob': max((r['blob'] for r in rows), default=0),
         'worst': [r['t'] for r in sorted(rows, key=lambda r: -r['made up'])[:WORST]],
         'controls': {'whole t': sum(whole) / max(len(whole), 1), 'repetition': mean('repetition'),
                      'grey strip': _pooled(rows, 'grey strip') if classes is not None else None},

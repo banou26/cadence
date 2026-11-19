@@ -198,7 +198,10 @@ No single score sees everything, so a change is judged on all of them together.
 - **Made up pixels** at the output instants between source frames: an output pixel that neither bracketing
   source frame holds under any track moved to that instant. Reported per class (front, back, the 3 px band at
   the front's edge, the strip the front uncovers), next to controls that must come out 0 (whole instants, plain
-  repetition) and 100% (the strip painted grey). Sees holes, fills and wrong mixtures. Blind to a halo and to a
+  repetition) and 100% (the strip painted grey). Next to the shares, the most made up pixels in any 15 x 15
+  window of one instant: one ghost of a few hundred pixels is nothing as a share of two million and is what the
+  eye catches (street-busy 188 with a piece of a drawing flashing over the sky, clean layered shots 37 to 68).
+  Sees holes, fills and wrong mixtures. Blind to a halo and to a
   drawing dragged by the wrong track (a source pixel moved by the wrong track is still a source pixel), and it
   counts the honest new mixture of an antialiased edge over a new backdrop.
 - **Dragged motions**, on the outputs alone: content on the wrong track is moved forward between two outputs of
@@ -227,8 +230,8 @@ No single score sees everything, so a change is judged on all of them together.
 frame provably follows a second track (measured from the frames, not from track support: a pan that comes to
 rest holds still without anything being in front), `planes` when several moving tracks each carry part of the
 frame, `repeat` when nothing is trusted or no moving track explains 0.5% of the frame. A shot gets one mode for
-its whole length. A mode whose made up share or whose share of dragged motions passes a bound anywhere in the
-shot is ruled out and the whole shot falls back to `repeat`, never from `layers` to `moved`. The frames that are scored are the frames that are written, at the output's own instants.
+its whole length. A mode whose made up share, largest patch of made up pixels or share of dragged motions passes
+a bound anywhere in the shot is ruled out and the whole shot falls back to `repeat`, never from `layers` to `moved`. The frames that are scored are the frames that are written, at the output's own instants.
 `repeat` shows the nearest source frame, so its cuts and drawing changes fall where a converted shot's do. The
 video and `summary.json` say which mode a shot got and why; `repeat` is reported as not converted.
 

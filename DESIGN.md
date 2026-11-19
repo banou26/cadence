@@ -118,7 +118,11 @@ frames -> tracks -> layers (plates, planes) -> render -> encode
 5. A stepped track is kept only if its steps are rigid: a step must explain about as much of the track's
    support as a held pair does. Otherwise the steps are redraws and the content keeps source timing. A track is
    kept only if it predicts its own frames: each knot, dropped in turn, must lie within 5 px (at the median) of
-   the curve through the others.
+   the curve through the others. Last, a track is kept only if its steps reproduce its content: over its
+   measured moves, at the median, at most 24% of the textured points of its region that pass the interval test
+   may lie over the threshold outside what the next frame shows within a quarter pixel of the read. A drawing
+   retraced at every step fails this (a walking figure, a leaping archer, a seated figure's head); a painting
+   or a cel that is slid passes (23 shots: kept 0.02 to 0.22, dropped 0.26 to 0.46; the margin is thin).
 6. `sample(track, t)` gives `M(t)`: a C1 shape preserving cubic through the knots (no overshoot at a rest).
    Past its first and last knot the track goes on at the speed it has there while the shot's frames are shown
    (half a frame before the first, half a frame after the last), so a shot cut in mid motion moves up to the

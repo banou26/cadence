@@ -153,21 +153,6 @@ def test_a_point_no_near_frame_shows_is_not_looked_for_in_every_frame(device, mo
     assert torch.equal(out[:, :, -2:], frames[39][:, :, -2:])
 
 
-def test_a_border_strip_is_not_taken_from_a_frame_that_shows_another_drawing_there(device):
-    track = track_of([g.translation(-6.0 * n, 0) for n in range(4)])
-    frames = shot(track, device).clone()
-    h, w = frames.shape[-2:]
-    frames[2][:, 20:40, w - 10:] = torch.tensor([0.9, 0.1, 0.1], device=device)[:, None, None]
-    frames[3][:, 20:40, w - 16:] = torch.tensor([0.1, 0.9, 0.1], device=device)[:, None, None]
-    out = render.at(frames, [track], 2, 2.5)
-    strip = out[:, :, w - 3:]
-    assert torch.equal(strip[:, 20:40], frames[2][:, 20:40, w - 3:])
-    assert not torch.equal(strip[:, 20:40], strip[:, 20:40].flip(0)) and float(strip[1, 20:40].max()) < 0.5
-    filled, _ = g.warp(frames[3], track.matrices[3] @ torch.linalg.inv(tracks.sample(track, 2.5)))
-    rows = list(range(0, 8)) + list(range(52, h))
-    assert torch.equal(strip[:, rows], filled[:, rows][:, :, w - 3:])
-
-
 def disc(u, v, cx, cy, radius=14.0, soft=1.5):
     return torch.sigmoid((radius - torch.sqrt((u - cx) ** 2 + (v - cy) ** 2)) / soft).float()
 

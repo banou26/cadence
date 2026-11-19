@@ -28,19 +28,16 @@ SOFT = 1 / 255      # Charbonnier corner: quadratic below (fits grain), like L1 
 PULL = 0.1 / 255    # pull to transparent per depth step, per pixel: more thins faint edges, less leaves flat paint in front
 FAINT = 0.05        # the pull grows (log) as opacity falls below this, so a haze that only absorbs grain clears
 SNAP = 1 / 64       # a transmission this close to 0 or 1 becomes exactly that: fewer faint values, cleaner layers
-LOGIT = 7.0         # logits stay within this, so a saturated value can still move
+LOGIT = 7.0         # logits start within this, so a saturated value can still move
 LABEL = 2           # init: shrink at which motions are judged; finer sees fainter texture, costs time
 ROUNDS = 2          # init: label rounds, each taking the modes from the frames the last one left clear
 POOL = 5            # init: motion errors are pooled (median) over this square: faint texture outweighs grain
 TIE = 0.25 / 255    # init: within this of the best fit the backmost track wins; small, as the fit clears but hardly fills
 LOST = 24 / 255     # init: a pixel no track fits within this (snow) counts for none
-KNOWN = 0.25        # init: a plate pixel's mode counts when this share of the frames showing it is clear in front
 CANDIDATES = 16     # init: frames tried as a plate point's mode; more finds rarer content, costs time
 AGREE = 4 / 255     # init: samples within this agree on a plate point's content
 COLUMNS = 256       # init: plate columns per mode pass, bounding its memory
-CONTRAST = 12 / 255  # order votes: two overlapping plates count only where their colours differ by more than this
 KEPT = 0.5          # order votes: a plate point counts where this share of the frames showing it follow it
-DECIDED = 3.0       # order votes: a plate is in front when its votes outnumber the other's this many times
 GRAIN = 0.5         # layers: a residual whose 3 x 3 mean is under this share of the noise threshold is grain
 REGION = 9          # layers: an undecided pixel takes the vote of this square around it on keeping source timing
 EMPTY = 0.02        # layers: where this vote has no evidence either way, the pixel moves with its plates
@@ -202,14 +199,14 @@ def _mode(stack: Tensor) -> Tensor:
 
 def _median(images: Tensor, masks: Tensor | None, track: Track, ns: list[int], origin, shape) -> Tensor:
     """The robust median (`_mode`) over the frames of what they show at each plate pixel where `masks` allow. A
-    pixel is known where at least KNOWN of the frames that show it allow it; elsewhere it repeats the nearest known
-    pixel. The result is (4, Hp, Wp): the colour, then 1 where known and 0 elsewhere."""
+    pixel no frame allows repeats the nearest one some frame does. The result is (4, Hp, Wp): the colour, then 1
+    where known and 0 elsewhere."""
     hp, wp = shape
     out = torch.full((3, hp, wp), torch.nan, device=images.device)
     for c0 in range(0, wp, COLUMNS):
         cols = min(COLUMNS, wp - c0)
         window = (origin[0] + c0, origin[1])
-        stack, shows = [], torch.zeros((hp, cols), device=images.device)
+        stack = []
         corners = torch.tensor([[0, 0], [cols - 1, 0], [0, hp - 1], [cols - 1, hp - 1]], dtype=torch.float64)
         for i, n in enumerate(ns):
             m = plates.onto(window, track.matrices[n].cpu())
@@ -217,16 +214,13 @@ def _median(images: Tensor, masks: Tensor | None, track: Track, ns: list[int], o
             if x.max() < -1 or y.max() < -1 or x.min() > images.shape[-1] or y.min() > images.shape[-2]:
                 continue
             moved, inside = geometry.warp(images[i].float(), m, (hp, cols))
-            shows += inside
             if masks is not None:
                 use, _ = geometry.sample(masks[i][None].float(), m, (hp, cols), 'nearest')
                 inside = inside & (use[0] > 0.5)
             if inside.any():
                 stack.append(torch.where(inside[None], moved, torch.nan))
         if stack:
-            stack = torch.stack(stack)
-            known = (~stack[:, 0].isnan()).sum(0) >= (KNOWN * shows).clamp(min=1)
-            out[:, :, c0:c0 + cols] = torch.where(known, _mode(stack), torch.nan)
+            out[:, :, c0:c0 + cols] = _mode(torch.stack(stack))
     known = ~out[0].isnan()
     return torch.cat([_fill(out, known), known[None].float()])
 
@@ -251,9 +245,9 @@ def _pooled(e: Tensor) -> Tensor:
     return F.unfold(x, POOL).median(1).values.view(h, w)
 
 
-def _labels(images: Tensor, tracks: list[Track], order: list[int], ns: list[int]) -> tuple[Tensor, dict]:
+def _labels(images: Tensor, tracks: list[Track], order: list[int], ns: list[int]) -> Tensor:
     """Per used frame and pixel, the track (int8) the pixel follows, the backmost in `order` within TIE of the best,
-    -1 where none does within LOST (snow, a redraw); and per track the last modes (`_median`, 4 channels).
+    -1 where none does within LOST (snow, a redraw).
 
     How badly a pixel follows a track is its distance to the mode (`_mode`) over time of the frames in the track's
     coordinates, the median over POOL x POOL. The modes are taken ROUNDS times, each after the first from the frames
@@ -263,17 +257,14 @@ def _labels(images: Tensor, tracks: list[Track], order: list[int], ns: list[int]
     grids = [plates.extent(t) for t in tracks]
     labels = None
     for _ in range(ROUNDS):
-        stats = {}
-        for r, g in enumerate(order):
-            masks = None if labels is None else (labels >= 0) & (labels <= r)
-            stats[g] = _median(images, masks, tracks[g], ns, *grids[g])
+        stats = {g: _median(images, None if labels is None else (labels >= 0) & (labels <= r), tracks[g], ns, *grids[g])
+                 for r, g in enumerate(order)}
         out = torch.empty((len(ns), *size), dtype=torch.int8, device=images.device)
         for i, n in enumerate(ns):
             errors = []
             for g in order:
                 moved = _moved(stats[g], _unchanged, grids[g][0], [tracks[g].matrices[n]], [(0, 0)], size)[0]
-                e = torch.where(moved[3] > 0.5, (moved[:3] - images[i].float()).abs().amax(0), 1.0)
-                errors.append(_pooled(e))
+                errors.append(_pooled(torch.where(moved[3] > 0.5, (moved[:3] - images[i].float()).abs().amax(0), 1.0)))
             errors = torch.stack(errors)
             best = errors.amin(0)
             label = torch.full(size, -1, dtype=torch.int8, device=images.device)
@@ -281,15 +272,15 @@ def _labels(images: Tensor, tracks: list[Track], order: list[int], ns: list[int]
                 label = torch.where(errors[r] <= best + TIE, r, label)
             out[i] = torch.where(best <= LOST, label, -1)
         labels = out
-    return torch.tensor(order + [-1], dtype=torch.int8, device=labels.device)[labels.long()], stats
+    return torch.tensor(order + [-1], dtype=torch.int8, device=labels.device)[labels.long()]
 
 
 @torch.no_grad()
-def _votes(labels: Tensor, stats: dict, tracks: list[Track], ns: list[int]) -> Tensor:
-    """votes[g, h]: pixels that follow g where h's mode differs by more than CONTRAST and more than KEPT of the
-    frames showing that point of h's plate follow h. A plate point the frames do not keep showing is no evidence: it
-    shows what lies behind it, or nothing. `labels` and `stats` come from `_labels` on the grid of `tracks`. Labels
-    hardly depend on the order they were taken in, so neither do the votes, unlike plates fitted in a wrong order."""
+def _votes(labels: Tensor, tracks: list[Track], ns: list[int]) -> Tensor:
+    """votes[g, h]: pixels that follow g where more than KEPT of the frames showing that point of h's plate follow h.
+    A plate point the frames do not keep showing is no evidence: it shows what lies behind it, or nothing. `labels`
+    come from `_labels` on the grid of `tracks`. Labels hardly depend on the order they were taken in, so neither do
+    the votes, unlike plates fitted in a wrong order."""
     count = len(tracks)
     votes = torch.zeros(count, count, device=labels.device)
     size = tuple(labels.shape[-2:])
@@ -298,13 +289,12 @@ def _votes(labels: Tensor, stats: dict, tracks: list[Track], ns: list[int]) -> T
     followed = [_splat(labels == g, tracks[g], ns, *grids[g]) / _splat(every, tracks[g], ns, *grids[g]).clamp(min=1)
                 for g in range(count)]
     for i, n in enumerate(ns):
-        seen = [_moved(torch.cat([stats[g][:3], followed[g][None]]), _unchanged, grids[g][0], [tracks[g].matrices[n]],
-                       [(0, 0)], size)[0] for g in range(count)]
+        seen = [_moved(followed[g][None], _unchanged, grids[g][0], [tracks[g].matrices[n]], [(0, 0)], size)[0]
+                for g in range(count)]
         for g in range(count):
             for h in range(count):
                 if g != h:
-                    differ = (seen[g][:3] - seen[h][:3]).abs().amax(0) > CONTRAST
-                    votes[g, h] += float(((labels[i] == g) & differ & (seen[h][3] > KEPT)).sum())
+                    votes[g, h] += float(((labels[i] == g) & (seen[h][0] > KEPT)).sum())
     return votes
 
 
@@ -373,9 +363,6 @@ def _fit(frames: Tensor, tracks: list[Track], order: list[int], use: list[int], 
         optimiser.zero_grad(set_to_none=True)
         loss.backward()
         optimiser.step()
-        with torch.no_grad():
-            for z in zs.values():
-                z.clamp_(-LOGIT, LOGIT)
     return {g: z.detach() for g, z in zs.items()}
 
 
@@ -392,7 +379,7 @@ def _score(frames: Tensor, tracks: list[Track], order: list[int], use: list[int]
 
 def _ordered(votes: Tensor, guess: list[int]) -> list[int]:
     """A depth order in which every plane the votes put in front of another is in front of it, else the guess's."""
-    above = {g: {h for h in guess if votes[h, g] > DECIDED * votes[g, h] and votes[h, g] > 0} for g in guess}
+    above = {g: {h for h in guess if votes[h, g] > votes[g, h]} for g in guess}
     out, left = [], list(guess)
     while left:
         free = [g for g in left if not any(h in left for h in _behind(g, above))]
@@ -439,11 +426,10 @@ def solve(frames: Tensor, tracks: list[Track], use: list[int] | None = None,
     fine = torch.cat([_images(frames, use[i:i + 16], label).half() for i in range(0, len(use), 16)])
     scaled = [_scaled(t, label) for t in tracks]
     guess = order or _guess(tracks)
-    labels, stats = _labels(fine, scaled, guess, use)
+    labels = _labels(fine, scaled, guess, use)
     del fine
     if order is None:
-        order = _ordered(_votes(labels, stats, scaled, use), guess)
-    del stats
+        order = _ordered(_votes(labels, scaled, use), guess)
 
     def coarse(o: list[int]) -> tuple[dict, float]:
         zs = _init(images, labels, levels[first], o, use, origins[first], shapes[first])

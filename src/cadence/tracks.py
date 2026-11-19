@@ -524,9 +524,9 @@ def _follow(lum: Tensor, pairs: list[Pair], p0: int, k0: int, used: set, tau: fl
     (`_vote`). The pair holds when the identity explains three quarters of the told pixels and predicts them no worse;
     it moves when the candidate explains most of them; else the content is redrawn there, unless a candidate moving
     back against the expected motion explains most of them, and more than it: a slide that snaps back is not one
-    track, and the chain ends before that pair. It stops after `gap` redraws in a row on which the candidate explains
-    no more than the identity, or `still` pairs without a move. It starts and ends with a move, or with redraws that
-    reach the end of the shot: content hidden there moves on as it moves where it shows."""
+    track, and the chain ends before that pair. It stops after `gap` redraws in a row or `still` pairs without a move.
+    It starts and ends with a move, or with redraws that reach the end of the shot: content hidden there moves on as it
+    moves where it shows."""
     eye = torch.eye(3, dtype=torch.float64)
     moves = {p0: _shift(pairs[p0].matrices[k0], size)}
     states, picks, regions = {p0: MOVE}, {p0: k0}, {p0: pairs[p0].decisive[k0]}
@@ -555,7 +555,7 @@ def _follow(lum: Tensor, pairs: list[Pair], p0: int, k0: int, used: set, tau: fl
                 if any(_vote(lum[q:q + 1], lum[q + 1:q + 2], seen, b, tau)[1] >= max(0.5, vote[1]) for b in back):
                     break
                 states[q], motion = REDRAW, _motion(expected, size)
-                misses = 0 if vote[1] > vote[0] else misses + 1
+                misses += 1
             if step == -1:
                 region = _carry(region, torch.linalg.inv(motion))
             if q in picks:

@@ -361,6 +361,19 @@ def test_planes_a_few_pixels_apart_are_linked_over_a_long_shot(device):
         assert abs(speeds(track)[:, 0] - v).max() < 0.25 and abs(speeds(track)[:, 1]).max() < 0.25
 
 
+def test_a_shake_that_bends_the_coarse_line_near_the_ends_is_measured_there(device):
+    """A pan on ones linked on frames 4 apart, whose shake makes the line through two coarse moves next to either end of
+    the shot miss the next one by 4 px: the chain stops there and the ends are measured, not guessed for 24 frames at
+    the speed of one shaken move."""
+    n = 97
+    shake = {20: 0.1, 24: -0.6, 28: 0.6, 32: -0.2}
+    shake |= {96 - k: v for k, v in shake.items()} | {0: 0.0, 96: 0.0}
+    dy = np.interp(np.arange(n), sorted(shake), [shake[k] for k in sorted(shake)])
+    truth = [g.translation(0, float(y)) @ m for y, m in zip(dy, offset(-60, -60, pan([-11.5] * (n - 1))))]
+    found = moving(tracks.estimate(frames_of([(texture(400, 1600, device, 62), None, truth)], n, device)))
+    assert len(found) == 1 and error(found[0], truth) < 0.1
+
+
 def test_a_long_eased_pan_comes_to_rest_where_it_does(device):
     """Linked on frames 4 apart, a pan that eases into a rest is spread over the frames along a curve, so it slows down
     and stops where it does rather than a few frames early."""

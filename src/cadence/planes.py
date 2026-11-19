@@ -137,10 +137,6 @@ def _values(back: bool) -> Callable[[Tensor], Tensor]:
     return fn
 
 
-def _unchanged(z: Tensor) -> Tensor:
-    return z
-
-
 def _render(zs: dict[int, Tensor], order: list[int], origins: dict, tracks: list[Track], ns: list[int],
             corners: list[tuple[int, int]], size: tuple[int, int]) -> tuple[Tensor, Tensor]:
     """The composite (B, 3, H, W) of the plates in `order`, and the pull toward transparent (B, 1, H, W): over the
@@ -263,7 +259,7 @@ def _labels(images: Tensor, tracks: list[Track], order: list[int], ns: list[int]
         for i, n in enumerate(ns):
             errors = []
             for g in order:
-                moved = _moved(stats[g], _unchanged, grids[g][0], [tracks[g].matrices[n]], [(0, 0)], size)[0]
+                moved = _moved(stats[g], lambda z: z, grids[g][0], [tracks[g].matrices[n]], [(0, 0)], size)[0]
                 errors.append(_pooled(torch.where(moved[3] > 0.5, (moved[:3] - images[i].float()).abs().amax(0), 1.0)))
             errors = torch.stack(errors)
             best = errors.amin(0)
@@ -289,7 +285,7 @@ def _votes(labels: Tensor, tracks: list[Track], ns: list[int]) -> Tensor:
     followed = [_splat(labels == g, tracks[g], ns, *grids[g]) / _splat(every, tracks[g], ns, *grids[g]).clamp(min=1)
                 for g in range(count)]
     for i, n in enumerate(ns):
-        seen = [_moved(followed[g][None], _unchanged, grids[g][0], [tracks[g].matrices[n]], [(0, 0)], size)[0]
+        seen = [_moved(followed[g][None], lambda z: z, grids[g][0], [tracks[g].matrices[n]], [(0, 0)], size)[0]
                 for g in range(count)]
         for g in range(count):
             for h in range(count):
@@ -382,16 +378,12 @@ def _ordered(votes: Tensor, guess: list[int]) -> list[int]:
     above = {g: {h for h in guess if votes[h, g] > votes[g, h]} for g in guess}
     out, left = [], list(guess)
     while left:
-        free = [g for g in left if not any(h in left for h in _behind(g, above))]
+        free = [g for g in left if not any(g in above[h] for h in left)]
         if not free:
             return guess
         out.append(free[0])
         left.remove(free[0])
     return out
-
-
-def _behind(g: int, above: dict) -> list[int]:
-    return [h for h in above if g in above[h]]
 
 
 def solve(frames: Tensor, tracks: list[Track], use: list[int] | None = None,
@@ -410,9 +402,8 @@ def solve(frames: Tensor, tracks: list[Track], use: list[int] | None = None,
     moving = [g for g, t in enumerate(tracks) if len(tracks_.runs(t)) > 1]
     if len(moving) < len(tracks):
         p = solve(frames, [tracks[g] for g in moving], use, order and [moving.index(g) for g in order if g in moving])
-        k = {g: moving.index(g) for g in moving}
         blank = (torch.zeros(3, 1, 1, device=frames.device), torch.ones(1, 1, 1, device=frames.device), (0.0, 0.0))
-        parts = [(p.colour[k[g]], p.transmission[k[g]], p.origin[k[g]]) if g in k else blank for g in range(len(tracks))]
+        parts = [tuple(x[moving.index(g)] for x in p[1:]) if g in moving else blank for g in range(len(tracks))]
         return Planes([moving[g] for g in p.order], *map(list, zip(*parts)))
     use = sorted(range(len(frames)) if use is None else use)
     kept = [s for s in SCHEDULE if frames.shape[-2] // s[0] >= MIN_ROWS] or [SCHEDULE[-1]]
@@ -459,7 +450,7 @@ def solve(frames: Tensor, tracks: list[Track], use: list[int] | None = None,
 def _shown(planes: Planes, tracks: list[Track], matrices: list[Tensor], size: tuple[int, int]) -> list[tuple]:
     out = []
     for g in planes.order:
-        v = _moved(torch.cat([planes.colour[g], planes.transmission[g]]), _unchanged, planes.origin[g],
+        v = _moved(torch.cat([planes.colour[g], planes.transmission[g]]), lambda z: z, planes.origin[g],
                    [matrices[g]], [(0, 0)], size)[0]
         t = v[3:].clamp(0, 1)
         out.append((g, torch.minimum(v[:3].clamp(min=0), 1 - t), t))

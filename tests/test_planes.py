@@ -309,6 +309,26 @@ def test_particles_in_front_of_a_fast_plane_hold_their_place_inside_a_source_fra
     assert errors["none"].mean() > 3 * errors["still"].mean()
 
 
+def test_one_moving_plane_under_particles_solves_with_the_still_track(device):
+    scene = draw(((-3.1, 0.13),), device, snow=25)
+    tracks = scene.tracks + [still(device)]
+    solved = planes.solve(scene.frames, tracks, USE)
+    assert solved.order == [0]
+    split = planes.layers(scene.frames, tracks, solved)
+    inner = torch.zeros(SIZE, dtype=torch.bool, device=device)
+    inner[8:-8, 8:-8] = True
+    held, moved = [], []
+    for n in range(1, COUNT - 1):
+        assert (recomposed(split(n)) - scene.frames[n]).abs().max() < 1e-5
+        flakes = F.max_pool2d(scene.snow[n][None, None].float(), 5, 1, 2)[0, 0] > 0
+        out = output(scene.frames, tracks, split, n + 0.4)
+        held.append((out - scene.frames[n]).abs().amax(0)[scene.snow[n]])
+        expect, _ = g.warp(scene.clean[n], g.translation(3.1 * 0.4, -0.13 * 0.4, device))
+        moved.append((out - expect).abs().amax(0)[inner & ~flakes])
+    assert torch.cat(held).mean() < 12 * CODE
+    assert torch.cat(moved).mean() < 3 * CODE
+
+
 def moves_by(after, before, mask, candidates):
     """The candidate motion (dx, dy) under which `before` moved predicts `after` best on `mask`: a motion check that
     needs no model."""

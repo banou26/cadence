@@ -310,6 +310,20 @@ def test_backdrop_held_with_a_drawing_is_stuck_and_made_up_cannot_see_it(device)
     assert repeated['stuck'] > 0.1
 
 
+def test_paint_the_bracketing_frames_hide_is_held_by_frames_further_off_when_asked(device):
+    count = 8
+    tracks = [still(count), pan(-5.3, count)]
+    paint = shot(tracks[1], device)
+    frames = paint.clone()
+    frames[:, :, 20:44, 40:56] = 0.5
+    bare = lambda t: render.single(paint, tracks[1], t)
+    inside = [t for t in render.times(count) if t < count - 1]
+    near = evaluate.made_up(frames, tracks, bare, instants=inside)
+    far = evaluate.made_up(frames, tracks, bare, instants=inside, reach=2)
+    assert near['blob'] > 100 and far['blob'] <= 5 and far['made up'] < near['made up'] / 20
+    assert evaluate.made_up(frames, tracks, lambda t: bare(t).flip(-1), instants=inside, reach=2)['blob'] > 100
+
+
 def test_another_frames_drawing_showing_through_is_a_ghost_and_is_not_written(device):
     case = layered(8, device, redrawn={3, 4})
     exact = output(case)

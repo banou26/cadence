@@ -33,6 +33,7 @@ WHOLE = 0.01
 DRAGGED = 0.1
 JUDGED = 50
 BLOB = 100
+GLIDE = 3
 OVERLAP = 4
 Layers = Callable[..., list] | None
 
@@ -318,7 +319,9 @@ def _attempt(frames: Tensor, tracks: list[Track], mode: str, carried: list[float
              glide: bool = False) -> tuple[str, dict | None, Layers, str | None]:
     """`mode` over the shot a piece at a time, written through `sink` as it is scored: the mode it made, the made up
     scores of the piece that rules it out or else of the worst piece, the layers of the last piece, and why the mode
-    is ruled out (None when it is not). With `glide`, held drawings that travel glide (`slides.glide`)."""
+    is ruled out (None when it is not). With `glide`, held drawings that travel glide (`slides.glide`), and the
+    scores and the last guard read GLIDE frames beyond the bracketing ones: a drawing that leaves its source
+    place uncovers backdrop that only the holds beside its own show."""
     count, kind, worst, moved = len(frames), mode if mode == 'moved' else None, None, [0.0, 0]
     where = lambda p: 'this shot' if len(parts) == 1 else f'frames {p.first}-{p.last}'
     with ExitStack() as stack:
@@ -343,7 +346,7 @@ def _attempt(frames: Tensor, tracks: list[Track], mode: str, carried: list[float
             drawn, shown = [min(max(t, 0.0), len(sub) - 1.0) for t in own] if kind == 'layers' else own, iter(own)
             start, inner = time.time(), clock['render'] + clock['write']
             made = evaluate.made_up(sub, tr, draw, classes, drawn, lambda t, image: put(next(shown) + p.first, image),
-                                    still=_still(tr, split) if kind == 'planes' else None)
+                                    still=_still(tr, split) if kind == 'planes' else None, reach=GLIDE if glide else 0)
             clock['score'] += time.time() - start - (clock['render'] + clock['write'] - inner)
             wrong = problem(made) if check else None
             if wrong or worst is None or made['made up'] > worst['made up']:

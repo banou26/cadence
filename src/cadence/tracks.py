@@ -652,13 +652,13 @@ def _measure(frames: Tensor, qs: list[int], init: list[Tensor], regions: list[Te
 def _judge(lum: Tensor, q: int, region: Tensor, m: Tensor, expected: np.ndarray, seen: float, tau: float,
            size: tuple[int, int]) -> str | None:
     """How the track goes on at pair `q` (luma `lum`), voted on its cells `region` (`_vote`): None where it holds or `m`
-    (within 2 px plus 10 percent of `expected`) does not explain most told pixels, decided first (a guessed `m` that
-    carries a held region out of the frame does not hide it); REDRAW, at `expected`, where the region shows under 0.85
-    `seen` of texture inside the frame (hidden, or leaving it); MOVE by `m` within a pixel of `expected` or where the
-    frames prefer it (closer on two thirds of the told pixels), else REDRAW: a hardly told measure is not trusted."""
+    does not explain most told pixels, decided first (a guessed `m` that carries a held region out of the frame does
+    not hide it); REDRAW, at `expected`, where the region shows under 0.85 `seen` of texture inside the frame (hidden,
+    or leaving it); MOVE by `m` within a pixel of `expected` or where the frames prefer it (closer on two thirds of the
+    told pixels), else REDRAW: a measure the frames hardly tell from the trend is not trusted."""
     a, b = lum[q:q + 1], lum[q + 1:q + 2]
     vote, off = _vote(a, b, region, m, tau), np.abs(_shift(m, size) - expected).max()
-    if vote[2] >= 0.5 and vote[0] >= 0.75 or vote[1] < 0.5 or off >= 2 + 0.1 * np.abs(expected).max():
+    if vote[2] >= 0.5 and vote[0] >= 0.75 or vote[1] < 0.5:
         return None
     if vote[3] < 0.85 * seen:
         return REDRAW
@@ -710,8 +710,6 @@ def _motions(frames: Tensor, full: Tensor, chain: Chain, pairs: list[Pair], tau:
         while ones and 0 <= q < len(frames) - 1:
             trend = _motion(_fit(moves, q, most=4)[0], size)
             region = _carry(regions[q - step], torch.linalg.matrix_power(trend, step))
-            if float(region.sum()) <= 1:
-                break
             state, move, spread[q] = judge(q, region)
             if state is None:
                 break

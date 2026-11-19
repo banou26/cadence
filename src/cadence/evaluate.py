@@ -160,9 +160,10 @@ def _peel(image: Tensor, layer: tuple[Tensor, Tensor] | None) -> tuple[Tensor, T
 
 
 def _readings(frames: Tensor, tracks: list[Track], t: float, tau: float,
-              still: Callable[[int], tuple[Tensor, Tensor] | None] | None = None) -> list[tuple[Tensor, Tensor, Tensor]]:
-    """Per bracketing frame and track moved to `t`: the low and high bound an output pixel may take, and where the
-    reading lies inside the frame (and, with `still`, behind that frame's held layer where it shows through)."""
+              still: Callable[[int], tuple[Tensor, Tensor] | None] | None = None) -> list[tuple]:
+    """Per bracketing frame and track moved to `t`: the low and high bound an output pixel may take, where the
+    reading lies inside the frame (and, with `still`, behind that frame's held layer where it shows through), the
+    frame, and whether the frame is read where it stands (a track that has not moved it)."""
     out = []
     for m in dict.fromkeys(_brackets(t, len(frames))):
         b, shows = _peel(_image(frames[m]), still(m) if still else None)
@@ -173,15 +174,25 @@ def _readings(frames: Tensor, tracks: list[Track], t: float, tau: float,
             moved, _ = geometry.warp(b, a)
             if still:
                 valid = valid & (geometry.sample(shows[None].float(), a, mode='nearest')[0][0] > 0.5)
-            out.append((torch.minimum(bounds[:3], moved) - tau, torch.maximum(bounds[3:], moved) + tau, valid))
+            stands = bool(torch.allclose(a, _eye(a.device), atol=1e-6))
+            out.append((torch.minimum(bounds[:3], moved) - tau, torch.maximum(bounds[3:], moved) + tau, valid, m, stands))
     return out
 
 
-def _unexplained(image: Tensor, readings: list[tuple[Tensor, Tensor, Tensor]]) -> Tensor:
+def _unexplained(image: Tensor, readings: list[tuple]) -> Tensor:
     held = torch.zeros(image.shape[-2:], dtype=torch.bool, device=image.device)
-    for lo, hi, valid in readings:
+    for lo, hi, valid, *_ in readings:
         held |= valid & ((image >= lo) & (image <= hi)).all(0)
     return ~held
+
+
+def _ghost(image: Tensor, readings: list[tuple], n: int) -> Tensor:
+    """Pixels (bool, H x W) that no reading of frame `n` holds and that another frame holds where it stands, and
+    only where it stands: that frame's drawing showing through, a second drawing in one output."""
+    own = [r for r in readings if r[3] == n]
+    stands = [r for r in readings if r[3] != n and r[4]]
+    carried = [r for r in readings if r[3] != n and not r[4]]
+    return _unexplained(image, own) & ~_unexplained(image, stands) & _unexplained(image, carried)
 
 
 def _share(mask: Tensor) -> float:
@@ -309,12 +320,16 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
     Also `dragged`, the share of the `judged` motions between consecutive outputs of one source frame that the next
     source frame does not continue (`dragged`), over every change of source frame; and `blob`, the most made up
     pixels found in any WINDOW x WINDOW window of one instant: a share cannot see one ghost of a few hundred pixels
-    in two million, and that is what the eye catches. And `stuck`, the share of pixels held at their source place
-    although the frames prove they move (`stuck`), with `stuck blob`, the most of them in one window.
+    in two million, and that is what the eye catches. `ghost` and `ghost blob` count the pixels that no reading of
+    the output's own frame holds and that the other bracketing frame holds where it stands, and only there: that
+    frame's drawing showing through, a second drawing in one output. `stuck` and `stuck blob` count, in what is
+    written, the pixels held at their source place although the frames prove they move (`stuck`).
 
-    `out(t, image)`, when given, receives every output in order with its made up pixels replaced by what its
-    nearest source frame has there: a pixel no source frame holds keeps its source timing instead (a speck or a
-    hairline becomes a pixel that steps as the source does). The scores are those of the outputs as `at` made them.
+    `out(t, image)`, when given, receives every output in order with its made up pixels and its ghosts replaced by
+    what its nearest source frame has there: such a pixel keeps its source timing instead (a speck or a hairline
+    becomes a pixel that steps as the source does, a ghost the drawing of its own frame). The other scores are
+    those of the outputs as `at` made them; `stuck` is judged on what is written, since a replaced pixel is one
+    held in place.
 
     `still(n)`, when given, is frame `n`'s layer on a track that never moves, in front of everything else (its
     premultiplied colour and transmission; None when the frame has none): held particles, light. An output from
@@ -327,9 +342,8 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
     count = len(frames)
     rows, whole, last, drag, moving = [], [], [], [0, 0], (None, {})
 
-    def judged(image: Tensor, n: int, readings: list) -> Tensor:
-        behind, shows = _peel(image, still(n) if still else None)
-        return _unexplained(behind, readings) & shows
+    def behind(image: Tensor, n: int) -> tuple[Tensor, Tensor]:
+        return _peel(image, still(n) if still else None)
     for t in render.times(count) if instants is None else instants:
         image = _image(at(t))
         nearest = render.nearest(t, count)
@@ -337,9 +351,12 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
         if len(last) == 3 and last[0][0] == last[1][0] != last[2][0]:
             drag = [a + b for a, b in zip(drag, dragged(*(x for _, x in last), tau))]
         readings = _readings(frames, tracks, t, tau, still)
-        bad = judged(image, nearest, readings)
+        under, shows = behind(image, nearest)
+        bad = _unexplained(under, readings) & shows
+        ghost = _ghost(under, readings, nearest) & shows
+        written = torch.where(bad | ghost, _image(frames[nearest]), image)
         if out is not None:
-            out(t, torch.where(bad, _image(frames[nearest]), image))
+            out(t, written)
         if t == math.floor(t):
             whole.append(_share(bad))
             continue
@@ -348,9 +365,11 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
         apart = ((image - a).abs().amax(0) > tau) & ((image - b).abs().amax(0) > tau)
         if moving[0] != nearest:
             moving = (nearest, follows(frames, tracks, nearest, tau))
-        fixed = stuck(image, frames, tracks, nearest, t, tau, moving[1])
-        row = {'t': t, 'made up': _share(bad), 'moved': _share(apart), 'repetition': _share(judged(a, n, readings)),
-               'blob': _patch(bad), 'stuck': _share(fixed), 'stuck blob': _patch(fixed)}
+        fixed = stuck(written, frames, tracks, nearest, t, tau, moving[1])
+        under, shows = behind(a, n)
+        row = {'t': t, 'made up': _share(bad), 'moved': _share(apart),
+               'repetition': _share(_unexplained(under, readings) & shows), 'blob': _patch(bad),
+               'ghost': _share(ghost), 'ghost blob': _patch(ghost), 'stuck': _share(fixed), 'stuck blob': _patch(fixed)}
         if classes is not None:
             labels = classes(t)
             strip = labels == CLASSES.index('strip')
@@ -362,6 +381,7 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
     scores = {
         'noise': tau * 255, 'made up': mean('made up'), 'moved': mean('moved'),
         'dragged': drag[0] / max(drag[1], 1), 'judged': drag[1], 'blob': max((r['blob'] for r in rows), default=0),
+        'ghost': mean('ghost'), 'ghost blob': max((r['ghost blob'] for r in rows), default=0),
         'stuck': mean('stuck'), 'stuck blob': max((r['stuck blob'] for r in rows), default=0),
         'worst': [r['t'] for r in sorted(rows, key=lambda r: -r['made up'])[:WORST]],
         'controls': {'whole t': sum(whole) / max(len(whole), 1), 'repetition': mean('repetition'),

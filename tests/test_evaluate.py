@@ -310,6 +310,29 @@ def test_backdrop_held_with_a_drawing_is_stuck_and_made_up_cannot_see_it(device)
     assert repeated['stuck'] > 0.1
 
 
+def test_another_frames_drawing_showing_through_is_a_ghost_and_is_not_written(device):
+    case = layered(8, device, redrawn={3, 4})
+    exact = output(case)
+    patch = (slice(None), slice(24, 40), slice(40, 56))
+
+    def doubled(t):
+        image = exact(t).clone()
+        other = [m for m in (math.floor(t), math.floor(t) + 1) if m != render.nearest(t, 8)][0]
+        image[patch] = to_float(case.frames[min(other, 7)])[patch]
+        return image
+
+    written = {}
+    clean = evaluate.made_up(case.frames, case.tracks, exact)
+    seen = evaluate.made_up(case.frames, case.tracks, doubled, out=written.__setitem__)
+    assert clean['ghost blob'] <= 5 and seen['ghost blob'] > 100 and seen['blob'] <= clean['blob'] + 5
+    assert [round(r['t'], 1) for r in seen['frames'] if r['ghost blob'] > 100] == [2.4, 2.8, 4.4, 4.8]
+    off = lambda image: float(((image[patch] - to_float(case.frames[2])[patch]).abs().amax(0) > 8 / 255).float().mean())
+    # the redrawn drawing is the first one shifted, so the backdrop's motion explains part of it by chance: the
+    # rest, most of the patch, is written as the output's own frame has it
+    assert off(doubled(2.4)) > 0.95 and off(written[2.4]) < 0.5
+    assert (written[1.6] - doubled(1.6)).abs().max() < 8 / 255
+
+
 def test_made_up_scores_the_given_instants_and_reads_only_the_shot(device):
     tracks = [still(6), pan(-5.3, 6)]
     frames = to_u16(shot(tracks[1], device))

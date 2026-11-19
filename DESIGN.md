@@ -70,7 +70,9 @@ keeps its source timing.
 
 **Render** at `t`, `n = round(t)`: warp each layer's `P` and `T` by `M_g(t) M_g(n)^-1` and composite in the
 same order. A back layer is **completed** first where a front layer covers it at `n`: from the nearest source
-frames that show that point of its track uncovered, and from the track's plate only where none does.
+frames that surely show that point of its track uncovered (like the plate, or proven to move with the track
+to both their neighbours), then from the median of every frame that surely shows it. A pixel that would show a
+point no frame surely shows holds still with the layer in front: it steps as the source does.
 
 **Transmission** covers three cases with one formula: an opaque cel (`T = 0`, `P = I`), an antialiased or
 defocused edge (`0 < T < 1`), and a glow or screen blend (`P = I - T * B`). The layer type carries it per
@@ -156,9 +158,11 @@ One moving backdrop under drawings that hold still on screen. Per frame `n`, wit
    between the pair is removed first.
 2. **Plate.** The backdrop's median over time, from pixels that moved with it or could not tell, outside a zone
    around everything front; rebuilt once from the labels. A frame gives a plate pixel only where the whole
-   resampling kernel reads pixels it may use. It decides what the neighbours cannot and completes the back layer
-   where no frame shows it.
-3. **Labels.** Front: front by evidence, or lost and unlike the plate. Back: once, or lost and like the plate.
+   resampling kernel reads pixels it may use. It decides what the neighbours cannot when labelling, and never
+   reaches the output: its median holds every labelling mistake of the shot.
+3. **Labels.** Front: front by evidence, or lost and unlike the plate, or flat and unlike the plate with a pixel
+   proven to hold nearer than one proven to move. Back: once, or lost and like the plate. The backdrop is the
+   best supported moving track, the front the best supported other one.
    Every connected region of undecided pixels takes the label most of the decided pixels within 3 px of it
    carry, flat regions first so a region never spreads across an edge of the picture. Specks of front are
    dropped and small holes closed. A front label is carried to the next and previous frame where the pixel did
@@ -222,6 +226,10 @@ No single score sees everything, so a change is judged on all of them together.
   another's track; on long-pan 14 to 31% when two of its planes are missing and 2 to 4% with all of them. It rules out `moved` and `planes` only: under held drawings the drawings themselves, and the flat
   paint an encoder leaves untouched from one frame to the next (a dark sky), read as taken back, and street-busy
   scores 34 to 40% for that reason alone.
+- **Ghosts**: an output pixel that no reading of its own (nearest) frame holds and that the other bracketing
+  frame holds where it stands, and only there: that frame's drawing showing through, a second drawing in one
+  output (an arm that enters at the next frame seen early inside a cloak). Made up pixels cannot see it: the
+  pixel is a source pixel.
 - **Stuck pixels**, the third kind of error: an output pixel shown at its source place although the frames prove
   it moves. It shows frame `n`'s own pixel, the pixel follows a moving track to the frame before and to the frame
   after (interval test, gated, the identity failing both times), the track has carried it 2 px or more by that
@@ -244,8 +252,10 @@ No single score sees everything, so a change is judged on all of them together.
 - Scores are shares of pixels over 4, 12 and 24 codes, per frame so the worst frame shows.
 
 **The last guard.** The scores judge the outputs as the stages made them. What is then written has every made
-up pixel replaced by what its nearest source frame has at that place: a speck or a hairline the bounds let
-through becomes a pixel that steps as the source does (principle 4, per pixel). Looked at closely, a stretch
+up pixel and every ghost replaced by what its nearest source frame has at that place: a speck or a hairline the
+bounds let through becomes a pixel that steps as the source does (principle 4, per pixel), a ghost becomes its
+own frame's drawing. A replaced pixel is a held one, so stuck pixels are counted on what is written: the guard
+cannot hide a patch that should have moved. Looked at closely, a stretch
 that passed the gate still showed 1 px hairlines of up to 93 codes where a moving backdrop meets a held line;
 none of it could be seen at normal size, and none of it is a pixel any source frame holds.
 
@@ -281,7 +291,7 @@ settings), so the highest number is the newest.
 - A background with true perspective change (a 3D camera) is outside the planar motion models; such a shot is
   passed through.
 - A region that never moved against its surroundings is not separated, by design.
-- A sliver hidden by a drawing at every source instant has no source pixel; it takes the plate's filled value.
+- A sliver hidden by a drawing at every source instant has no source pixel; it holds still with the drawing.
 - A camera move that the studio animated together with redrawn characters (the travel is in the drawings) is
   left as it is.
 - A motion that resets (a bounce cycle: travel for a few frames, then a snap back with a new drawing) is not

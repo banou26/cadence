@@ -39,8 +39,7 @@ AGREE = 4 / 255     # init: samples within this agree on a plate point's content
 COLUMNS = 256       # init: plate columns per mode pass, bounding its memory
 KEPT = 0.5          # order votes: a plate point counts where this share of the frames showing it follow it
 GRAIN = 0.5         # layers: a residual whose 3 x 3 mean is under this share of the noise threshold is grain
-REGION = 9          # layers: an undecided pixel takes the vote of this square around it on keeping source timing
-EMPTY = 0.02        # layers: where this vote has no evidence either way, the pixel moves with its plates
+SEEN = 0.5          # layers: a piece stays when its evidence of no plate passes this share of that of moving with one
 
 
 class Planes(NamedTuple):
@@ -486,19 +485,21 @@ def _left(frames: Tensor, image: Tensor, n: int, track: Track | None, tau: float
 
 def _stays(frames: Tensor, image: Tensor, n: int, residual: Tensor, parts: list, shares: list[Tensor],
            tracks: list[Track], tau: float) -> Tensor:
-    """(1, H, W) in [0, 1]: how much of frame `n` keeps source timing. Evidence that a pixel's residual, past
-    grain, belongs to no plate is a share (as the layers share the residual) of the plates the pixel does not follow;
-    evidence that it moves is a share of those it follows where it does not hold still. Each pixel takes the vote of
-    the REGION x REGION around it, so an undecided pixel takes its region's."""
+    """(1, H, W) in [0, 1]: how much of frame `n` keeps source timing. Evidence that a pixel is on no plate is a share
+    (as the layers share the residual) of the plates it does not follow, that it moves one of those it follows and does
+    not hold still on; both only where its whole 3 x 3 is past grain, so the paint around a speck does not outvote it."""
+    pool = lambda x: F.max_pool2d(x[None], 3, 1, 1)[0]
     structure = _ramp(F.avg_pool2d(residual[None], 3, 1, 1, count_include_pad=False)[0].abs().amax(0), GRAIN * tau, tau)
-    moved = _left(frames, image, n, None, tau)
-    off, on = 0.0, 0.0
+    core, moved, off, on = -pool(-structure), _left(frames, image, n, None, tau), 0.0, 0.0
     for (g, _, _), share in zip(parts, shares):
         left = _left(frames, image, n, tracks[g], tau)
-        off, on = off + share * left * structure, on + share * (1 - left) * moved
-    box = lambda x: F.avg_pool2d(x[None], REGION, 1, REGION // 2, count_include_pad=False)[0]
-    sure = (off + on).clamp(max=1)
-    return sure * off / (off + on + EMPTY) + (1 - sure) * box(off) / (box(off) + box(on) + EMPTY)
+        off, on = off + share * left * core, on + share * (1 - left) * moved * core
+    pieces, count = ndimage.label((structure > 0.5).cpu().numpy(), np.ones((3, 3)))
+    pieces = torch.from_numpy(pieces).to(image.device).long()
+    total = lambda x: torch.zeros(count + 1, device=x.device).index_add_(0, pieces.flatten(), x.flatten())
+    kept = ((total(off) > SEEN * total(on)) & (torch.arange(count + 1, device=image.device) > 0))[pieces]
+    whole = torch.from_numpy(ndimage.binary_fill_holes(kept.cpu().numpy())).to(image.device).float()
+    return torch.where(kept, -pool(-pool(_ramp(residual.abs().amax(0), GRAIN * tau, tau))), whole)[None]
 
 
 def layers(frames: Tensor, tracks: list[Track], planes: Planes) -> Callable[[int], list[Layer]]:
@@ -508,11 +509,11 @@ def layers(frames: Tensor, tracks: list[Track], planes: Planes) -> Callable[[int
     Each plate's layer is the plate moved to the frame plus its share of the frame's residual (the frame minus the
     plates' composite: snow, grain, anything the plates do not hold), so the layers recompose the frame exactly.
     The share follows how much of each plate the pixel shows: a pixel that shows one plate alone carries the source
-    pixel itself and moves with that plate, and a plate hidden at a pixel takes none of it. With a still track,
-    what no plate explains keeps source timing: where the residual is more than grain (over the shot's noise
-    threshold, `evaluate.noise`) and the frame does not follow, to a neighbouring frame, the plates that would
-    carry it, the still layer shows the source frame as it is (transmission 0) and the plates carry none of that
-    residual, smoothly in between. Grain on content that follows its plate moves with it.
+    pixel itself and moves with that plate, and a plate hidden at a pixel takes none of it. With a still track, what
+    no plate explains keeps source timing, a particle kept whole: a connected piece of residual past grain (the shot's
+    noise threshold, `evaluate.noise`) that does not follow, to a neighbouring frame, the plates that would carry it
+    (SEEN) is shown by the still layer, holes too, through its own soft shape (the residual per pixel, closed over
+    3 x 3), and its plates carry none of it; every other piece moves with its plates, grain too.
     """
     size = tuple(frames.shape[-2:])
     cache: dict[int, list[Layer]] = {}
@@ -531,8 +532,7 @@ def layers(frames: Tensor, tracks: list[Track], planes: Planes) -> Callable[[int
         for _, p, t in reversed(parts):
             weights.append(((1 - t) * front, front))
             front = front * t
-        weights = weights[::-1]
-        weights[0] = (weights[0][1], weights[0][1])
+        weights = [(weights[-1][1],) * 2] + weights[-2::-1]
         norm = sum(v * f * f for v, f in weights)
         residual = image - composite
         stays = _stays(frames, image, n, residual, parts, [v * f * f / norm for v, f in weights], tracks, tau) if still else 0.0

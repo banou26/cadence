@@ -4,6 +4,7 @@ from typing import NamedTuple
 import pytest
 import torch
 import torch.nn.functional as F
+from scipy import ndimage
 
 from cadence import geometry as g
 from cadence import planes, plates, render, synth
@@ -23,6 +24,8 @@ class Scene(NamedTuple):
     snow: torch.Tensor
     tracks: list
     transmission: torch.Tensor
+    flakes: torch.Tensor
+    at: object
 
 
 def texture(u, v, seed):
@@ -54,35 +57,39 @@ def shapes(u, v, seed, soft):
     return alpha.float()[None]
 
 
-def draw(speeds, device, snow=0, seed=0, soft=(4.0, 2.0)):
+def draw(speeds, device, snow=0, seed=0, soft=(4.0, 2.0), flake=(1.8, 1.0)):
     """Frames of planes back to front sliding at `speeds` (px a frame), each plane's content drawn exactly at its
-    position. Particles on ones over everything when `snow`, and grain."""
+    position. Particles on ones over everything when `snow` (radius and soft rim `flake`), and grain. `at(t)` is the
+    clean composite and the planes' transmissions at any time."""
     h, w = SIZE
     y, x = torch.meshgrid(torch.arange(h, dtype=torch.float64, device=device),
                           torch.arange(w, dtype=torch.float64, device=device), indexing='ij')
     gen = torch.Generator(device=device).manual_seed(seed)
-    clean, flakes, trans = [], [], []
-    for n in range(COUNT):
+
+    def at(t):
         image, ts = None, []
         for k, (sx, sy) in enumerate(speeds):
-            u, v = x - sx * n, y - sy * n
+            u, v = x - sx * t, y - sy * t
             colour = texture(u, v, 10 + k)
             alpha = torch.ones_like(colour[:1]) if k == 0 else shapes(u, v, 20 + k, soft[k - 1])
             image = alpha * colour if image is None else alpha * colour + (1 - alpha) * image
             ts.append(1 - alpha)
-        clean.append(image)
-        trans.append(torch.stack(ts))
+        return image, torch.stack(ts)
+
+    clean, trans = map(torch.stack, zip(*[at(n) for n in range(COUNT)]))
+    flakes = []
+    for n in range(COUNT):
         mask = torch.zeros(h, w, device=device)
         for _ in range(snow):
             cx, cy = float(torch.rand(1, generator=gen, device=device)) * w, float(torch.rand(1, generator=gen, device=device)) * h
-            mask = torch.maximum(mask, (1.8 - ((x - cx) ** 2 + (y - cy) ** 2).sqrt()).clamp(0, 1).float())
-        flakes.append(0.85 * mask[None])
-    clean = torch.stack(clean)
-    snowy = torch.stack([f * 0.95 + (1 - f) * c for f, c in zip(flakes, clean)])
+            mask = torch.maximum(mask, ((flake[0] - ((x - cx) ** 2 + (y - cy) ** 2).sqrt()) / flake[1]).clamp(0, 1).float())
+        flakes.append(0.85 * mask)
+    flakes = torch.stack(flakes)
+    snowy = flakes[:, None] * 0.95 + (1 - flakes[:, None]) * clean
     noise = CODE * torch.randn(snowy.shape, generator=gen, device=device)
     tracks = [Track(torch.stack([g.translation(sx * n, sy * n, device) for n in range(COUNT)]), 'translation', SIZE, 0.5)
               for sx, sy in speeds]
-    return Scene((snowy + noise).clamp(0, 1), clean, torch.stack(flakes)[:, 0] > 0.05, tracks, torch.stack(trans))
+    return Scene((snowy + noise).clamp(0, 1), clean, flakes > 0.05, tracks, trans, flakes, at)
 
 
 THREE = ((-0.7, 0.11), (-2.3, 0.11), (-4.9, 0.11))
@@ -327,6 +334,26 @@ def test_one_moving_plane_under_particles_solves_with_the_still_track(device):
         moved.append((out - expect).abs().amax(0)[inner & ~flakes])
     assert torch.cat(held).mean() < 12 * CODE
     assert torch.cat(moved).mean() < 3 * CODE
+
+
+def test_large_soft_particles_are_kept_whole_between_frames(device):
+    scene = draw(((-0.7, 0.11), (-2.3, 0.11), (-6.1, 0.11)), device, snow=6, flake=(8.0, 5.0))
+    tracks = scene.tracks + [still(device)]
+    split = planes.layers(scene.frames, tracks, planes.solve(scene.frames, tracks, USE))
+    worst = []
+    for n in range(1, COUNT - 1):
+        alpha = scene.flakes[n]
+        pieces, count = ndimage.label((alpha > 0.05).cpu().numpy())
+        pieces = torch.from_numpy(pieces).to(device)
+        for t in (n - 0.4, n + 0.4):
+            held = alpha * 0.95 + (1 - alpha) * scene.at(t)[0]
+            e = (output(scene.frames, tracks, split, t) - held).abs().amax(0)
+            for k in range(1, count + 1):
+                ys, xs = torch.nonzero(pieces == k, as_tuple=True)
+                if min(ys.min(), xs.min()) >= 8 and ys.max() < SIZE[0] - 8 and xs.max() < SIZE[1] - 8:
+                    worst.append(float(e[(pieces == k) & (alpha > 0.6)].max()))
+    assert len(worst) > 50
+    assert max(worst) < 80 * CODE and sum(worst) / len(worst) < 20 * CODE
 
 
 def moves_by(after, before, mask, candidates):

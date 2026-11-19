@@ -139,8 +139,9 @@ the identity needs no plate and no layers: every output frame is the source fram
 at the border come from the nearest source frame that shows them. A border pixel that no frame shows
 keeps what its own source frame has there: a strip that steps as the source does, never a smeared edge. A border point is taken from another frame only where that frame shows the same
 drawing beside it: where a figure redrawn between the two frames stands at the border, the strip keeps the
-source frame's own pixels, so no output shows two drawings (seen on market-pan: four outputs carried a 10 px
-strip of a walking figure's next pose).
+source frame's own pixels, so no output shows two drawings. A figure that only enters at the border is in no
+earlier frame, so its first sliver still comes from the next frame's drawing, less than a frame early
+(market-pan: a 10 px strip in four outputs, found only by enlarging; measured unchanged by this rule).
 
 ### 4.2 Layers under held drawings (`cadence.layers`, `cadence.plates`)
 

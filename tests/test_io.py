@@ -1,7 +1,9 @@
 import json
 import subprocess
+import time
 from fractions import Fraction
 
+import pytest
 import torch
 
 from cadence import io
@@ -34,6 +36,16 @@ def test_encode_writes_the_frame_count_and_rate(tmp_path):
         rate = Fraction(stream['r_frame_rate'])
         assert stream['nb_read_frames'] == '5' and abs(rate - io.FPS_OUT) < Fraction(1, 1000)
         assert name.endswith('.mkv') or rate == io.FPS_OUT
+
+
+def test_an_encoder_that_stops_taking_frames_is_stopped_and_reported(tmp_path, monkeypatch):
+    real = subprocess.Popen
+    monkeypatch.setattr(io, 'STALL', 1)
+    monkeypatch.setattr(io.subprocess, 'Popen', lambda command, **kw: real(['sleep', '30'], **kw))
+    start = time.time()
+    with pytest.raises(RuntimeError, match='stalled'):
+        io.encode((torch.rand(3, 256, 256) for _ in range(40)), tmp_path / 'stuck.mp4')
+    assert time.time() - start < 15
 
 
 def test_run_folders_count_up(tmp_path):

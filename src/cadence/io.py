@@ -21,6 +21,7 @@ FPS_OUT = Fraction(60000, 1001)
 ROOT = Path(__file__).resolve().parents[2]
 THREADS = 4
 STALL = 120
+FINISH = 900
 
 
 def frame_paths(shot: str | Path) -> list[Path]:
@@ -75,8 +76,9 @@ def encode(frames: Iterable[Tensor], path: str | Path, fps: Fraction = FPS_OUT, 
     The default is H.264, 8 bit 4:2:0 at a quality meant for review in any player (x264, slow). `fast` uses the
     graphics card's H.264 encoder at a matching quality, about ten times quicker, for long outputs. `lossless`
     writes FFV1 at 16 bit RGB instead (use a `.mkv` path). A software encoder takes `THREADS` threads: the
-    machine is shared. An ffmpeg that takes no frame for `STALL` seconds is stopped and reported (the card's
-    encoder was seen spinning forever after a few frames, with the machine under load).
+    machine is shared. An ffmpeg that takes no frame for `STALL` seconds, or has not finished `FINISH` seconds
+    after the last one (a slow encoder still has its lookahead to encode then), is stopped and reported: the
+    card's encoder was seen spinning forever after a few frames, with the machine under load.
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -89,11 +91,11 @@ def encode(frames: Iterable[Tensor], path: str | Path, fps: Fraction = FPS_OUT, 
         codec = [*review, '-c:v', 'h264_nvenc', '-preset', 'p5', '-tune', 'hq', '-rc', 'constqp', '-qp', '16']
     else:
         codec = [*review, '-c:v', 'libx264', '-preset', 'slow', '-crf', '12', '-threads', str(THREADS)]
-    process, waiting = None, [None]
+    process, due = None, [None]
 
     def watch() -> None:
         while process.poll() is None:
-            if waiting[0] is not None and time.time() - waiting[0] > STALL:
+            if due[0] is not None and time.time() > due[0]:
                 process.kill()
             time.sleep(min(5.0, STALL / 4))
     try:
@@ -109,12 +111,12 @@ def encode(frames: Iterable[Tensor], path: str | Path, fps: Fraction = FPS_OUT, 
                 )
                 threading.Thread(target=watch, daemon=True).start()
             data = frame.permute(1, 2, 0).contiguous().cpu().numpy().astype('<u2').tobytes()
-            waiting[0] = time.time()
+            due[0] = time.time() + STALL
             process.stdin.write(data)
-            waiting[0] = None
+            due[0] = None
         if process is None:
             raise ValueError('no frames to encode')
-        waiting[0] = time.time()
+        due[0] = time.time() + FINISH
         process.stdin.close()
     except BrokenPipeError:
         pass

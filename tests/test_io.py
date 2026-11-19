@@ -48,6 +48,15 @@ def test_an_encoder_that_stops_taking_frames_is_stopped_and_reported(tmp_path, m
     assert time.time() - start < 15
 
 
+def test_an_encoder_that_is_slow_to_finish_after_the_last_frame_is_left_to_finish(tmp_path, monkeypatch):
+    real = subprocess.Popen
+    monkeypatch.setattr(io, 'STALL', 1)
+    monkeypatch.setattr(io.subprocess, 'Popen', lambda command, **kw: real(['sh', '-c', 'cat > /dev/null; sleep 4'], **kw))
+    start = time.time()
+    io.encode((torch.rand(3, 64, 64) for _ in range(5)), tmp_path / 'slow.mp4')
+    assert 3.5 < time.time() - start < 30
+
+
 def test_run_folders_count_up(tmp_path):
     a = io.run_folder('shot', 'first', {'k': 1}, root=tmp_path)
     b = io.run_folder('shot', 'second', root=tmp_path)

@@ -28,6 +28,8 @@ WINDOW = 0.25
 KEEP = 4
 SWAP = 1.5
 FRONT = 0.001
+AROUND = 4
+HELD = 0.8
 
 
 class Evidence(NamedTuple):
@@ -211,34 +213,29 @@ def _label(a: Tensor, ev: Evidence, b: Tensor, known: Tensor, ok: Tensor, thr: f
     return _regions(a, front, back, thr), light
 
 
-def _steady(fronts: list[Tensor], front: Track, kept: list[dict[int, Tensor]]) -> list[Tensor]:
-    """The front masks made steadier over a hold: a pixel that did not change in the front's coordinates keeps
-    a front label.
-
-    Carried forward and then backward through every pair, but only within `NEAR` pixels of the frame's own
-    front, so a drawing's edge does not flicker between two frames that show the same thing while a label never
-    outlives the drawing that earned it.
-    """
-    count = len(fronts)
+def _links(frame: Callable[[int], Tensor], fronts: list[Tensor], front: Track, kept: list[dict[int, Tensor]],
+           thr: float) -> list[dict[int, Tensor]]:
+    """Where a frame and its neighbour show one drawing, the same seen from both. Near a drawing that is the drawing's
+    textured pixels within `AROUND` px: `HELD` of them unchanged links its edge and the pockets the backdrop slides
+    under, fewer cut the link even where the pixel matches (flat paint across a redraw). Elsewhere, `kept`."""
     near = [dilate(f, NEAR) for f in fronts]
-    out = list(fronts)
+    pool = lambda x: F.avg_pool2d(x[None, None].float(), 2 * AROUND + 1, 1, AROUND, count_include_pad=False)[0, 0]
 
-    def carried(n: int, m: int) -> Tensor:
-        there, _ = geometry.sample(out[m][None].float(), _step(front, n, m), tuple(out[n].shape), 'nearest')
-        return (there[0] > 0.5) & kept[n][m] & near[n]
+    def one(n: int, m: int) -> Tensor:
+        a = frame(n)
+        sure = fronts[n] & ((F.max_pool2d(a[None], 3, 1, 1)[0] + F.max_pool2d(-a[None], 3, 1, 1)[0]).amax(0) > 2 * thr)
+        share, some = pool(sure & kept[n][m]), pool(sure)
+        return torch.where(some > 0, (share >= HELD * some) & (kept[n][m] | near[n]), kept[n][m])
 
-    for n in range(1, count):
-        out[n] = out[n] | carried(n, n - 1)
-    for n in range(count - 2, -1, -1):
-        out[n] = out[n] | carried(n, n + 1)
-    return out
+    links = [{m: one(n, m) for m in kept[n]} for n in range(len(fronts))]
+    seen = lambda n, m: geometry.sample(links[m][n][None].float(), _step(front, n, m), mode='nearest')[0][0] > 0.5
+    return [{m: links[n][m] & seen(n, m) for m in links[n]} for n in range(len(fronts))]
 
 
 def _over_holds(count: int, value: Callable[[int], Tensor], front: Track,
                 kept: list[dict[int, Tensor]]) -> list[Tensor]:
-    """Every frame's `value(n)` (C, H, W, in [0, 1]) averaged over the run of frames through which the pixel did not
-    change in the front's coordinates, so what holds on screen has one transmission for as long as it holds.
-    Returned in half precision."""
+    """Every frame's `value(n)` (C, H, W, in [0, 1]) averaged over the run of frames that `kept` links at the pixel, so
+    what holds on screen has one value for as long as it holds. Returned in half precision."""
     own = [torch.cat([v, torch.ones_like(v[:1])]).half() for v in map(value, range(count))]
 
     def carried(x: Tensor, n: int, m: int) -> Tensor:
@@ -319,12 +316,12 @@ def split(frames: Tensor, tracks: list[Track]) -> Callable[..., list[Layer]] | N
     """A function from a frame index to that frame's layers, for a shot of two tracks: a backdrop and what
     stands in front of it (drawings that hold still on screen, or a cel sliding on a track of its own).
 
-    Which of the two is in front is read from the frames. Where the front covers the back layer, it is
-    completed from the nearest frames that show that point of the backdrop, and from the backdrop's plate where
-    none does; a pocket that would show a plate value, or that no frame proves to be backdrop, holds still with the
-    front, whole, for as long as the drawing around it holds. A low frequency lighting field stays on the front layer, so a flash or a glow's halo does not
-    slide with the backdrop. Returns None when the shot is not of that kind, or when under `FRONT` of the
-    frame is proven to stand in front (the shot is then one moving image).
+    Which of the two is in front is read from the frames. Where the front covers the back layer, it is completed
+    from the nearest frames that show that point of the backdrop, and from the backdrop's plate where none does. A
+    drawing's edge, and a pocket that would show a plate value or that no frame proves to be backdrop, are decided
+    once for as long as the drawing around them holds; such a pocket holds still with the front, whole. A low
+    frequency lighting field stays on the front layer, so a flash or a glow's halo does not slide with the backdrop.
+    Returns None when the shot is not of that kind, or when under `FRONT` of the frame is proven to stand in front.
     """
     moving = [i for i, t in enumerate(tracks) if len(tracks_.runs(t)) > 1]
     still = [i for i, t in enumerate(tracks) if len(tracks_.runs(t)) == 1]
@@ -362,7 +359,8 @@ def split(frames: Tensor, tracks: list[Track]) -> Callable[..., list[Layer]] | N
         if again:
             seen = plates.build(back, lambda n: (frame(n) - shine(n), ~dilate(fronts[n], 4)))
             plate = plates.Plate(torch.where(seen.known[None], seen.colour, plate.colour), seen.known | plate.known, plate.origin)
-    fronts = _steady(fronts, front, kept)
+    near = [{m: kept[n][m] & dilate(fronts[n], NEAR) for m in kept[n]} for n in range(count)]
+    fronts = [f | (e[0] > 0) for f, e in zip(fronts, _over_holds(count, lambda n: fronts[n][None].float(), front, near))]
 
     def lit(n: int) -> tuple[Tensor, Tensor]:
         b, known = plates.view(plate, back.matrices[n], size)
@@ -382,8 +380,7 @@ def split(frames: Tensor, tracks: list[Track]) -> Callable[..., list[Layer]] | N
         return _transmission(a, b, known, fronts[n], others, thr)
 
     def held(n: int, trans: Tensor, without: frozenset = frozenset()) -> tuple[list[tuple[int, Tensor]], Tensor]:
-        """The neighbour that completes each pixel of frame `n`'s back layer that is not its own, and the pockets that
-        hold still with the front (`_held`), unsure where no neighbour shows the pixel clear of its front."""
+        """The neighbours that complete frame `n`'s back layer, and its pockets that hold still (`_held`)."""
         need, takes = ~((trans > 0.999) & ~dilate(fronts[n], 2)), []
         for m in (n + 1, n - 1, n + 2, n - 2):
             if 0 <= m < count and m not in without and need.any():
@@ -396,23 +393,26 @@ def split(frames: Tensor, tracks: list[Track]) -> Callable[..., list[Layer]] | N
         t = edge(n)[None]
         return torch.cat([t, ((t > 0) & (t < 1)).float(), held(n, t[0])[1][None].float()])
 
-    through = _over_holds(count, soft, front, kept)
+    links = _links(frame, fronts, front, kept, thr)
+    through = _over_holds(count, soft, front, links)
+
+    def trans_of(n: int) -> Tensor:
+        mean, partly, _ = through[n].float()
+        return torch.where(partly >= 0.5, mean, mean.round())
+
+    holds = _over_holds(count, lambda n: held(n, trans_of(n))[1][None].float(), front, links)
     cache: dict[tuple[int, frozenset], list[Layer]] = {}
 
     def layers(n: int, without: frozenset = frozenset()) -> list[Layer]:
         """Frame `n`'s layers, back to front. Frames in `without` are not read to complete the back layer."""
         if (n, without) in cache:
             return cache[n, without]
-        a = frame(n)
-        b, _ = lit(n)
-        mean, partly, ever = (x.float() for x in through[n])
-        trans = torch.where(partly >= 0.5, mean, mean.round())
-        takes, hold = held(n, trans, without)
-        behind = b - shine(n)
-        for m, take in takes:
+        a, trans = frame(n), trans_of(n)
+        behind = plates.view(plate, back.matrices[n], size)[0]
+        for m, take in held(n, trans, without)[0]:
             behind = torch.where(take[None], geometry.warp(frame(m) - shine(m), _step(back, n, m))[0], behind)
         behind = torch.where(((trans > 0.999) & ~dilate(fronts[n], 2))[None], a - shine(n), behind)
-        trans = torch.where(hold | (ever > 0), 0.0, trans)[None].expand_as(a)
+        trans = torch.where((holds[n][0] > 0) | (through[n][2] > 0), 0.0, trans)[None].expand_as(a)
         out = [Layer(bi, behind, torch.zeros_like(a)), Layer(fi, a - trans * behind, trans)]
         while len(cache) >= KEEP:
             cache.pop(next(iter(cache)))

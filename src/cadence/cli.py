@@ -267,13 +267,17 @@ def _still(tracks: list[Track], split: Layers) -> Callable[[int], tuple[Tensor, 
 
 
 def problem(made: dict) -> str | None:
-    """Why a mode's scores rule it out, or None. In every mode: over BLOB made up pixels in one window of one
-    instant (a ghost, a hole), or over BLOB pixels held in place though the frames show them moving (a patch that
-    judders beside paint that glides). With classes (a backdrop under held drawings): made up shares over EDGE in the edge
-    band or STRIP in the strip. Without: over DRAGGED of at least JUDGED motions dragged (content on the wrong
-    track), or WHOLE of the frame made up. Dragged motions do not rule out a shot with held drawings: there the
-    drawings, and the flat paint an encoder leaves untouched from frame to frame, read as taken back."""
-    if made['blob'] > BLOB:
+    """Why a mode's scores rule it out, or None. In every mode: over BLOB pixels of one window of one instant held
+    in place, as written, though the frames show them moving (a patch that judders beside paint that glides).
+    With classes (a backdrop under held drawings): made up shares over EDGE in the edge band or STRIP in the strip.
+    Without: over BLOB made up pixels in one window (a ghost, a hole), over DRAGGED of at least JUDGED motions
+    dragged (content on the wrong track), or WHOLE of the frame made up. Under held drawings neither of those two
+    rules a shot out: the last guard writes a made up patch as its frame has it, which shows only where it is
+    then stuck (looked at on four shots with patches of 108 to 225: the two under the stuck bound were clean as
+    written, the two over it were not); and the drawings, with the flat paint an encoder leaves untouched from
+    frame to frame, read as taken back."""
+    shares = made.get('classes')
+    if shares is None and made['blob'] > BLOB:
         return f'a patch of {made["blob"]} made up pixels in a {evaluate.WINDOW} px window, over {BLOB}'
     if made['stuck blob'] > BLOB:
         return (f'a patch of {made["stuck blob"]} pixels held in place though the frames show them moving, in a '
@@ -313,7 +317,7 @@ def _attempt(frames: Tensor, tracks: list[Track], mode: str, carried: list[float
     """`mode` over the shot a piece at a time, written through `sink` as it is scored: the mode it made, the made up
     scores of the piece that rules it out or else of the worst piece, the layers of the last piece, and why the mode
     is ruled out (None when it is not)."""
-    count, kind, worst = len(frames), mode if mode == 'moved' else None, None
+    count, kind, worst, moved = len(frames), mode if mode == 'moved' else None, None, [0.0, 0]
     where = lambda p: 'this shot' if len(parts) == 1 else f'frames {p.first}-{p.last}'
     with ExitStack() as stack:
         feed = None
@@ -342,6 +346,10 @@ def _attempt(frames: Tensor, tracks: list[Track], mode: str, carried: list[float
                 worst = made
             if wrong:
                 return kind, worst, split, f'{kind} ruled out{"" if len(parts) == 1 else " on " + where(p)}: {wrong}'
+            moved = [moved[0] + made['moved'] * len(made['frames']), moved[1] + len(made['frames'])]
+    if check and moved[1] and moved[0] / moved[1] < evaluate.IDENTITY:
+        return kind, worst, split, (f'{kind} ruled out: it changes {moved[0] / moved[1]:.2%} of the picture, under '
+                                    f'{evaluate.IDENTITY:.1%}: nothing to gain')
     return kind, worst, split, None
 
 
@@ -351,8 +359,10 @@ def choose(frames: Tensor, tracks: list[Track], mode: str = 'auto', instants: li
     written. 'auto' tries 'layers' and then 'planes' (`layered`) when at least `evaluate.IDENTITY` of the frame
     holds still or moves on a second track (`shares`), 'moved' when the whole frame is one moving image, 'repeat'
     when no moving track carries `evaluate.IDENTITY` of the frame (its support), and goes on to the next, in the
-    end to 'repeat', while a mode does not apply or `problem` rules it out. A shot in which something follows another track is never moved as
-    one image: that would drag it. An asked mode is kept whatever it makes up; asked layers or planes that do not
+    end to 'repeat', while a mode does not apply, `problem` rules it out, or its outputs differ from both source
+    frames around them on under `evaluate.IDENTITY` of the picture (nothing to gain, and whatever goes wrong is
+    pure loss: a shot whose only tracks followed a drawing changed 0.2% of the picture and made a face shimmer).
+    A shot in which something follows another track is never moved as one image: that would drag it. An asked mode is kept whatever it makes up; asked layers or planes that do not
     apply give 'moved'.
 
     Each of `instants` (output times in the shot's frames, by default `render.times`) is drawn once per mode tried,

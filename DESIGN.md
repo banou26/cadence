@@ -267,8 +267,18 @@ none of it could be seen at normal size, and none of it is a pixel any source fr
 frame provably follows a second track (measured from the frames, not from track support: a pan that comes to
 rest holds still without anything being in front), `planes` when several moving tracks each carry part of the
 frame, `repeat` when nothing is trusted or no moving track explains 0.5% of the frame. A shot gets one mode for
-its whole length. A mode whose made up share, largest patch of made up or of stuck pixels, or share of dragged
-motions passes a bound anywhere in the shot is ruled out and the whole shot falls back to `repeat`, never from `layers` to `moved`. The frames that are scored are the frames that are written, at the output's own instants.
+its whole length. A mode is ruled out when, anywhere in the shot, a patch of what is written is stuck (over
+100 pixels of one 15 x 15 window), or its made up share passes its bound (5% of the edge band or of the strip
+under held drawings, 1% of the frame otherwise), or, without held drawings, one window holds over 100 made up
+pixels or over 10% of the judged motions are dragged. Under held drawings the raw made up patch is not a bound:
+the last guard writes it as its frame has it, and that shows only where the patch is then stuck. Looked at on
+four layered shots with raw patches of 108 to 225 (2026-11-20): the two under the stuck bound were clean as
+written (street-busy, a battle pan), the two over it were not. A mode is also ruled out when its outputs differ
+from both source frames around them on under 0.5% of the picture: nothing to gain, and whatever goes wrong is
+pure loss (a shot whose only tracks followed a drawing changed 0.2% of the picture and made a face shimmer; no
+score saw it, since a track that follows a drawing explains that drawing). The whole shot then falls back, in
+the end to `repeat`, never from `layers` to `moved`. The frames that are scored are the frames that are
+written, at the output's own instants.
 `repeat` shows the nearest source frame, so its cuts and drawing changes fall where a converted shot's do. The
 video and `summary.json` say which mode a shot got and why; `repeat` is reported as not converted.
 

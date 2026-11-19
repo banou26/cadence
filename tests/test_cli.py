@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 import torch
 
-from cadence import cli, io, render
+from cadence import cli, evaluate, io, render
 from cadence import layers as layers_
 from cadence import tracks as tracks_
 from cadence.io import save_png, to_u16
@@ -89,6 +89,17 @@ def test_convert_moves_a_one_track_shot_and_writes_every_file(tmp_path, monkeypa
     assert summary['scores']['made up']['made up'] < 0.001 and 'classes' not in summary['scores']['made up']
     assert lines[0].startswith('shot: moved, moved ') and 'controls: whole t 0.00%, repetition 0.00%' in lines[0]
     assert json.loads((out / 'tracks.json').read_text())[1]['runs'][:2] == [[0, 0], [1, 1]]
+
+
+def test_a_conversion_that_changes_next_to_nothing_is_not_made(tmp_path, monkeypatch, run, device):
+    shot_folder = str(folder_of(to_u16(shot(pan(-4.0, 9), device)), tmp_path / 'pan'))
+    panning(monkeypatch)
+    made_up = evaluate.made_up
+    assert json.loads((run('convert', shot_folder)[1] / 'summary.json').read_text())['mode'] == 'moved'
+    monkeypatch.setattr(evaluate, 'made_up', lambda *a, **k: made_up(*a, **k) | {'moved': 0.002})
+    summary = json.loads((run('convert', shot_folder)[1] / 'summary.json').read_text())
+    assert summary['mode'] == 'repeat' and 'nothing to gain' in summary['why'][-1] and '0.20%' in summary['why'][-1]
+    assert json.loads((run('convert', shot_folder, '--mode', 'moved')[1] / 'summary.json').read_text())['mode'] == 'moved'
 
 
 def test_the_side_by_side_is_labelled_on_both_halves(tmp_path, monkeypatch, run, device):
@@ -241,7 +252,8 @@ def test_a_mode_that_drags_is_ruled_out_only_on_enough_motions():
     assert cli.problem(made | {'dragged': 0.05}) is None
     assert cli.problem(made | {'classes': {'edge': 0.0, 'strip': 0.0}}) is None
     assert 'patch of 150 made up pixels' in cli.problem(made | {'dragged': 0.0, 'blob': 150})
-    assert 'patch' in cli.problem(made | {'classes': {'edge': 0.0, 'strip': 0.0}, 'blob': 150})
+    assert 'patch' in cli.problem(made | {'dragged': 0.0, 'blob': 150})
+    assert cli.problem(made | {'classes': {'edge': 0.0, 'strip': 0.0}, 'blob': 150}) is None
     assert 'held in place' in cli.problem(made | {'dragged': 0.0, 'stuck blob': 150})
     assert 'held in place' in cli.problem(made | {'classes': {'edge': 0.0, 'strip': 0.0}, 'stuck blob': 150})
 

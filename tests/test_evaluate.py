@@ -259,6 +259,38 @@ def test_one_small_ghost_in_one_output_shows_as_a_blob(device):
     assert evaluate.made_up(frames, tracks, lambda t: written[t])['blob'] <= 15
 
 
+def test_a_held_glow_over_moving_paint_is_judged_behind_it(device):
+    count = 6
+    tracks = [still(count), pan(-5.3, count)]
+    paint = 0.6 * shot(tracks[1], device)
+    h, w = paint.shape[-2:]
+    y, x = torch.meshgrid(torch.arange(h, device=device), torch.arange(w, device=device), indexing='ij')
+    glow = 0.45 * torch.exp(-((x - 60.0) ** 2 + (y - 30.0) ** 2) / (2 * 5.0 ** 2)).expand(3, -1, -1)
+    clear = torch.ones(3, h, w, device=device)
+    frames = paint + glow
+    assert float(frames.max()) < 1
+    layer = lambda n: (glow, clear)
+
+    def over(t, plane=paint):
+        return render.single(plane, tracks[1], t) + glow
+
+    seen = evaluate.made_up(frames, tracks, over)
+    behind = evaluate.made_up(frames, tracks, over, still=layer)
+    assert seen['blob'] > 50 and behind['blob'] <= 5 and behind['made up'] < 0.0005
+    assert behind['controls']['whole t'] == 0 and behind['controls']['repetition'] == 0
+    torn = paint.clone()
+    torn[:, :, 22:38, 52:68] = torn[:, :, 22:38, 52:68].flip(-1).roll(5, -2)
+    bare = evaluate.made_up(frames, tracks, lambda t: over(t, torn), still=layer)
+    assert bare['blob'] > 200
+    # where the held layer lets less than half through, the pixel is the layer's own and is not judged here
+    dense = torch.where(glow > 0.2, 0.3, 1.0)
+    under = lambda t, plane: render.single(plane, tracks[1], t) * dense + glow
+    covered = evaluate.made_up(paint * dense + glow, tracks, lambda t: under(t, torn), still=lambda n: (glow, dense))
+    assert 50 < covered['blob'] < bare['blob'] - 50 and covered['controls']['repetition'] == 0
+    # beside what is covered only one of the two frames can be read, so a little more goes unexplained
+    assert evaluate.made_up(paint * dense + glow, tracks, lambda t: under(t, paint), still=lambda n: (glow, dense))['blob'] < 50
+
+
 def test_made_up_scores_the_given_instants_and_reads_only_the_shot(device):
     tracks = [still(6), pan(-5.3, 6)]
     frames = to_u16(shot(tracks[1], device))

@@ -9,6 +9,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from fractions import Fraction
+from functools import lru_cache
 from pathlib import Path
 from typing import Callable, Iterator, NamedTuple
 
@@ -255,6 +256,16 @@ def _order(tracks: list[Track], carried: list[float] | None, mode: str) -> tuple
     return ['layers', 'planes', 'repeat'], f'{share:.2%} of the frame {does} over one moving track'
 
 
+def _still(tracks: list[Track], split: Layers) -> Callable[[int], tuple[Tensor, Tensor] | None]:
+    """`still(n)` for `evaluate.made_up`: the colour and transmission of frame `n`'s layer on a track that never
+    moves (None when it has none), the last few frames kept."""
+    @lru_cache(maxsize=4)
+    def still(n: int) -> tuple[Tensor, Tensor] | None:
+        held = [layer for layer in split(n) if not render.moves(tracks[layer.track])]
+        return (held[-1].colour, held[-1].transmission) if held else None
+    return still
+
+
 def problem(made: dict) -> str | None:
     """Why a mode's scores rule it out, or None. In every mode: over BLOB made up pixels in one window of one
     instant (a ghost, a hole). With classes (a backdrop under held drawings): made up shares over EDGE in the edge
@@ -319,7 +330,8 @@ def _attempt(frames: Tensor, tracks: list[Track], mode: str, carried: list[float
             # paint that no frame near shows.
             drawn, shown = [min(max(t, 0.0), len(sub) - 1.0) for t in own] if kind == 'layers' else own, iter(own)
             start, inner = time.time(), clock['render'] + clock['write']
-            made = evaluate.made_up(sub, tr, draw, classes, drawn, lambda t, image: put(next(shown) + p.first, image))
+            made = evaluate.made_up(sub, tr, draw, classes, drawn, lambda t, image: put(next(shown) + p.first, image),
+                                    still=_still(tr, split) if kind == 'planes' else None)
             clock['score'] += time.time() - start - (clock['render'] + clock['write'] - inner)
             wrong = problem(made) if check else None
             if wrong or worst is None or made['made up'] > worst['made up']:

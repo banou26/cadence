@@ -206,7 +206,10 @@ No single score sees everything, so a change is judged on all of them together.
   repetition) and 100% (the strip painted grey). Next to the shares, the most made up pixels in any 15 x 15
   window of one instant: one ghost of a few hundred pixels is nothing as a share of two million and is what the
   eye catches (street-busy 188 with a piece of a drawing flashing over the sky, clean layered shots 37 to 68).
-  Sees holes, fills and wrong mixtures. Blind to a halo and to a
+  Sees holes, fills and wrong mixtures. In planes mode the comparison is made behind the held layer (frame `n`'s
+  layer taken off the output and each bracketing frame's own taken off it, where at least half shows through):
+  a held flake or glow over paint that moves is an honest mixture no source frame holds, and counting it made
+  the right render (light that stays while the bark under it moves on) score worse than a wrong one. Blind to a halo and to a
   drawing dragged by the wrong track (a source pixel moved by the wrong track is still a source pixel), and it
   counts the honest new mixture of an antialiased edge over a new backdrop.
 - **Dragged motions**, on the outputs alone: content on the wrong track is moved forward between two outputs of

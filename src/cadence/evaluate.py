@@ -30,6 +30,7 @@ PEAKS = 3
 PEAK = 0.08
 TEXTURED = 0.01
 WINDOW = 15
+PEEL = 0.5
 
 Predict = Callable[[Tensor, int, float], Tensor]
 
@@ -147,17 +148,30 @@ def _brackets(t: float, count: int) -> tuple[int, int]:
     return min(max(math.floor(t), 0), count - 1), min(max(math.floor(t) + 1, 0), count - 1)
 
 
-def _readings(frames: Tensor, tracks: list[Track], t: float, tau: float) -> list[tuple[Tensor, Tensor, Tensor]]:
+def _peel(image: Tensor, layer: tuple[Tensor, Tensor] | None) -> tuple[Tensor, Tensor]:
+    """What lies behind a layer in front of `image` (its premultiplied colour and transmission), and where it can be
+    told: at least PEEL of it shows through there and all around (3 x 3). Without a layer: the image, everywhere."""
+    if layer is None:
+        return image, torch.ones(image.shape[-2:], dtype=torch.bool, device=image.device)
+    colour, transmission = layer
+    shows = -F.max_pool2d(-transmission.amin(0)[None, None], 3, 1, 1)[0, 0] >= PEEL
+    return (image - colour) / transmission.clamp(min=PEEL), shows
+
+
+def _readings(frames: Tensor, tracks: list[Track], t: float, tau: float,
+              still: Callable[[int], tuple[Tensor, Tensor] | None] | None = None) -> list[tuple[Tensor, Tensor, Tensor]]:
     """Per bracketing frame and track moved to `t`: the low and high bound an output pixel may take, and where the
-    reading lies inside the frame."""
+    reading lies inside the frame (and, with `still`, behind that frame's held layer where it shows through)."""
     out = []
     for m in dict.fromkeys(_brackets(t, len(frames))):
-        b = _image(frames[m])
+        b, shows = _peel(_image(frames[m]), still(m) if still else None)
         pooled = torch.cat([-F.max_pool2d(-b[None], 3, 1, 1)[0], F.max_pool2d(b[None], 3, 1, 1)[0]])
         for track in tracks:
             a = track.matrices[m] @ torch.linalg.inv(tracks_.sample(track, t))
             bounds, valid = geometry.sample(pooled, a)
             moved, _ = geometry.warp(b, a)
+            if still:
+                valid = valid & (geometry.sample(shows[None].float(), a, mode='nearest')[0][0] > 0.5)
             out.append((torch.minimum(bounds[:3], moved) - tau, torch.maximum(bounds[3:], moved) + tau, valid))
     return out
 
@@ -226,7 +240,8 @@ def dragged(before: Tensor, here: Tensor, after: Tensor, tau: float) -> tuple[in
 
 def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
             classes: Callable[[float], Tensor] | None = None, instants: list[float] | None = None,
-            out: Callable[[float, Tensor], object] | None = None) -> dict:
+            out: Callable[[float, Tensor], object] | None = None,
+            still: Callable[[int], tuple[Tensor, Tensor] | None] | None = None) -> dict:
     """Output pixels that no source frame shows: the check that needs no ground truth.
 
     `at(t)` is the converter's output at time `t`; it is called once for every one of `instants`, in order. They are
@@ -250,19 +265,31 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
     `out(t, image)`, when given, receives every output in order with its made up pixels replaced by what its
     nearest source frame has there: a pixel no source frame holds keeps its source timing instead (a speck or a
     hairline becomes a pixel that steps as the source does). The scores are those of the outputs as `at` made them.
+
+    `still(n)`, when given, is frame `n`'s layer on a track that never moves, in front of everything else (its
+    premultiplied colour and transmission; None when the frame has none): held particles, light. An output from
+    frame `n` shows that layer unmoved over paint that moves, an honest mixture no source frame holds. So every
+    comparison is made behind it: the output with frame `n`'s layer taken off against the bracketing frames with
+    their own taken off, where at least PEEL of what lies behind shows through; the rest is the held layer's own
+    and is not judged here.
     """
     tau = noise(frames, tracks)
     count = len(frames)
     rows, whole, last, drag = [], [], [], [0, 0]
+
+    def judged(image: Tensor, n: int, readings: list) -> Tensor:
+        behind, shows = _peel(image, still(n) if still else None)
+        return _unexplained(behind, readings) & shows
     for t in render.times(count) if instants is None else instants:
         image = _image(at(t))
-        last = (last + [(render.nearest(t, count), image)])[-3:]
+        nearest = render.nearest(t, count)
+        last = (last + [(nearest, image)])[-3:]
         if len(last) == 3 and last[0][0] == last[1][0] != last[2][0]:
             drag = [a + b for a, b in zip(drag, dragged(*(x for _, x in last), tau))]
-        readings = _readings(frames, tracks, t, tau)
-        bad = _unexplained(image, readings)
+        readings = _readings(frames, tracks, t, tau, still)
+        bad = judged(image, nearest, readings)
         if out is not None:
-            out(t, torch.where(bad, _image(frames[render.nearest(t, count)]), image))
+            out(t, torch.where(bad, _image(frames[nearest]), image))
         if t == math.floor(t):
             whole.append(_share(bad))
             continue
@@ -270,7 +297,7 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
         a, b = _image(frames[n]), _image(frames[m])
         apart = ((image - a).abs().amax(0) > tau) & ((image - b).abs().amax(0) > tau)
         blob = round(float(F.avg_pool2d(bad[None, None].float(), WINDOW, 1, WINDOW // 2).max()) * WINDOW * WINDOW)
-        row = {'t': t, 'made up': _share(bad), 'moved': _share(apart), 'repetition': _share(_unexplained(a, readings)),
+        row = {'t': t, 'made up': _share(bad), 'moved': _share(apart), 'repetition': _share(judged(a, n, readings)),
                'blob': blob}
         if classes is not None:
             labels = classes(t)
@@ -280,7 +307,7 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
             row['grey strip'] = [int(grey.sum()), int(strip.sum())]
         rows.append(row)
     mean = lambda key: sum(r[key] for r in rows) / max(len(rows), 1)
-    out = {
+    scores = {
         'noise': tau * 255, 'made up': mean('made up'), 'moved': mean('moved'),
         'dragged': drag[0] / max(drag[1], 1), 'judged': drag[1], 'blob': max((r['blob'] for r in rows), default=0),
         'worst': [r['t'] for r in sorted(rows, key=lambda r: -r['made up'])[:WORST]],
@@ -288,8 +315,8 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
                      'grey strip': _pooled(rows, 'grey strip') if classes is not None else None},
     }
     if classes is not None:
-        out['classes'] = {name: _pooled(rows, name) for name in CLASSES}
-    return out | {'frames': rows}
+        scores['classes'] = {name: _pooled(rows, name) for name in CLASSES}
+    return scores | {'frames': rows}
 
 
 def layer_classes(count: int, tracks: list[Track], layers: Callable[[int], list[Layer]]) -> Callable[[float], Tensor]:

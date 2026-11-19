@@ -539,3 +539,33 @@ def test_a_tilt_whose_paint_thins_out_is_measured_to_where_it_stops(device):
     paint = 0.12 + detail * (texture(900, 500, device, 91) - 0.3)
     found = moving(tracks.estimate(frames_of([(paint, None, truth)], n, device, noise=0.0)))
     assert len(found) == 1 and error(found[0], truth) < 0.2
+
+
+def retraced(tex, seed, amount=1.0):
+    """`tex` (C, H, W) drawn again: every line moved by a smooth random offset of up to `amount` px."""
+    gen = torch.Generator().manual_seed(seed)
+    h, w = tex.shape[-2:]
+    shift = F.interpolate(torch.rand(1, 2, h // 24 + 3, w // 24 + 3, generator=gen) * 2 - 1, (h, w), mode='bicubic',
+                          align_corners=True)[0].permute(1, 2, 0).to(tex.device) * amount
+    ys, xs = torch.meshgrid(torch.arange(h, device=tex.device), torch.arange(w, device=tex.device), indexing='ij')
+    grid = torch.stack([(xs + shift[..., 0]) * 2 / (w - 1) - 1, (ys + shift[..., 1]) * 2 / (h - 1) - 1], -1)
+    return F.grid_sample(tex[None], grid[None].float(), align_corners=True, padding_mode='border')[0]
+
+
+@pytest.mark.parametrize('redrawn', [False, True])
+def test_a_figure_retraced_at_every_step_is_animation_a_slid_cel_is_a_track(device, redrawn):
+    """A figure stepping 4 px on threes over a still backdrop. When half of it is drawn again at every step, its lines a
+    pixel off, the interval test still follows it but the step does not reproduce it: it stays with the drawings. The
+    same figure slid as one cel is a stepped track."""
+    back, figure = texture(400, 900, device, 93), texture(400, 900, device, 94)
+    mask = torch.zeros(400, 900, device=device)
+    mask[120:300, 300:520] = 1
+    frames = []
+    for n in range(18):
+        drawn = figure.clone()
+        if redrawn:
+            drawn[:, 120:210] = retraced(figure, n // 3)[:, 120:210]
+        step = [g.translation(-150 - 4.0 * (n // 3), -60)]
+        frames.append(frames_of([(back, None, [g.translation(-150, -60)]), (drawn, mask, step)], 1, device, seed=n)[0])
+    found = moving(tracks.estimate(torch.stack(frames)))
+    assert len(found) == (0 if redrawn else 1)

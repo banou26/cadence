@@ -288,6 +288,14 @@ def test_the_threshold_of_a_stepped_scene_comes_from_its_steps(device):
     assert threshold(quiet) > 0.8 * threshold(frames)
 
 
+def test_a_pan_that_stops_for_good_leaves_the_still_frames_to_the_identity(device):
+    """A pan of 8 px a frame over 12 frames that then holds still for 60: its chain ends 8 pairs after its last move, so
+    the still frames after it are carried by the identity, not by the pan holding on its own region."""
+    truth = offset(-60, -60, pan([-8.0] * 12 + [0.0] * 60))
+    result = tracks.estimate(frames_of([(texture(400, 900, device, 80), None, truth)], 73, device))
+    assert len(moving(result)) == 1 and identity_of(result).support > 0.5
+
+
 def test_a_track_broken_by_a_long_redraw_is_one_track(device):
     truth = offset(-150, -30, pan([-7.0] * 17))
     tex = texture(400, 900, device, 17)

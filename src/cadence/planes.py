@@ -613,7 +613,7 @@ def layers(frames: Tensor, tracks: list[Track], planes: Planes) -> Callable[[int
                 stays = stays * ~moving
             while len(given) >= 16:
                 given.pop(next(iter(given)))
-            given[n] = stays, [v * (1 - left) > 1 - SNAP for (v, _), left in zip(weights, lefts)]
+            given[n] = stays, [(v * (1 - left) > 1 - SNAP) & (stays == 0) for (v, _), left in zip(weights, lefts)]
         return given[n]
 
     @torch.no_grad()

@@ -217,9 +217,12 @@ def blank(solved, device):
                          solved.transmission + [torch.ones(1, 1, 1, device=device)], solved.origin + [(0.0, 0.0)])
 
 
-@pytest.mark.parametrize('snow, wrong, held', [(0, 0.3, False), (40, 0.0, True), (40, 0.0, False)])
-def test_paint_a_fast_plane_hid_comes_from_the_frames_that_show_it_never_their_particles(device, snow, wrong, held):
-    scene = draw(((-2.5, 0.1), (-12.0, 0.1)), device, snow=snow, soft=(1.0,), flake=(2.5, 1.0))
+@pytest.mark.parametrize('snow, flake, wrong, held, over', [
+    (0, (2.5, 1.0), 0.3, False, 0.02), (40, (2.5, 1.0), 0.0, True, 0.02), (40, (2.5, 1.0), 0.0, False, 0.02),
+    (6, (10.0, 10.0), 0.0, True, 0.001)])
+def test_paint_a_fast_plane_hid_comes_from_the_frames_that_show_it_never_their_particles(device, snow, flake, wrong,
+                                                                                        held, over):
+    scene = draw(((-2.5, 0.1), (-12.0, 0.1)), device, snow=snow, soft=(1.0,), flake=flake)
     solved = painted(scene, [lambda u, v: torch.ones_like(u).float()[None], lambda u, v: shapes(u, v, 21, 1.0)])
     solved.colour[0] = (solved.colour[0] + wrong).clamp(0, 1)
     tracks = scene.tracks + [still(device)] * held
@@ -233,7 +236,7 @@ def test_paint_a_fast_plane_hid_comes_from_the_frames_that_show_it_never_their_p
             e.append((output(scene.frames, tracks, split, t) - clean).abs().amax(0)[strip])
     e = torch.cat(e)
     assert len(e) > 3000
-    assert e.mean() < 3 * CODE and (e > 24 * CODE).float().mean() < 0.02
+    assert e.mean() < 3 * CODE and (e > 24 * CODE).float().mean() < over
 
 
 def test_a_large_soft_glow_keeps_source_timing_while_the_edges_under_it_move_on(device):

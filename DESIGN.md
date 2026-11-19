@@ -63,9 +63,10 @@ shot, index 0 at the back. The frame is the over composite
 I_n = P_top + T_top * (P_next + T_next * (... P_0))
 ```
 
-and the decomposition is exact: recomposing frame `n` returns `I_n` to float rounding. What no layer explains
-(grain, particles, an error of the model) is shared among the layers the pixel shows, so it stays in the
-picture and moves with them.
+and the decomposition is exact: recomposing frame `n` returns `I_n` to float rounding. Grain belongs to the
+paint under it and moves with its layer. Structure that no layer explains (a flake of snow, a spark, paint
+whose plane was not found) is not moved by a layer it does not belong to: it stays on the identity layer and
+keeps its source timing.
 
 **Render** at `t`, `n = round(t)`: warp each layer's `P` and `T` by `M_g(t) M_g(n)^-1` and composite in the
 same order. A back layer is **completed** first where a front layer covers it at `n`: from the nearest source
@@ -163,6 +164,12 @@ transmission are one still image in its own coordinates. They are fitted to the 
 through the renderer (analysis by synthesis) with a robust loss, coarse to fine, with a small pull toward
 transparent fronts so paint the frames cannot assign settles on the backmost plane that explains it. Depth
 order is chosen by the fit.
+
+A track that never moves gets no painting: it carries, as one more layer on top, what the planes do not explain.
+Per pixel a weight says how much keeps source timing: it rises where the residual is more than grain and the
+frame does not follow the planes that carry it to the next and previous frame, and falls where the frame follows
+its planes. So falling snow holds its place inside a source frame instead of riding the plane behind it, and
+when a plane is missing its paint steps as the source does instead of wobbling on another plane.
 
 ### 4.4 Render (`cadence.render`)
 

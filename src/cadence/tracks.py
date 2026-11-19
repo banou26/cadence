@@ -674,9 +674,9 @@ def _motions(frames: Tensor, chain: Chain, pairs: list[Pair], tau: float,
              stride: int) -> tuple[list[Tensor], dict[int, str], str, dict[int, Tensor]]:
     """Per pair of consecutive frames, the track's motion and state, and the cells of its first frame that show it.
     The chain's pairs, `stride` frames apart (a move its pick, a redraw its trend, `_fit`, or its nearest move past
-    the ends), are spread evenly over the frames they span. A chain that starts or
-    ends on ones then goes on while its content keeps moving (`_still`), within 2 px plus 10 percent of the line of
-    its moves. The model is similarity when most moves are, else translation; every motion is projected on it."""
+    the ends, the frames after the last pair as it), are spread evenly over the frames they span. A chain that starts
+    or ends on ones then goes on while its content keeps moving (`_still`), within 2 px plus 10 percent of its moves'
+    line. The model is similarity when most moves are, else translation; every motion is projected on it."""
     size = tuple(frames.shape[-2:])
     models = [pairs[q].models[k] for q, k in chain.picks.items()]
     model = 'similarity' if 2 * models.count('similarity') > len(models) else 'translation'
@@ -688,7 +688,7 @@ def _motions(frames: Tensor, chain: Chain, pairs: list[Pair], tau: float,
     for q in range(len(frames) - 1):
         c = min(q // stride, len(pairs) - 1)
         state = chain.states.get(c)
-        if state is None or (q >= stride * len(pairs) and state != MOVE):
+        if state is None:
             continue
         states[q] = state
         if state != HOLD:

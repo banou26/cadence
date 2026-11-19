@@ -1,5 +1,6 @@
 import math
 
+import numpy as np
 import pytest
 import torch
 import torch.nn.functional as F
@@ -308,3 +309,83 @@ def test_synthetic_scenes(device, scene):
         assert tracks.runs(best)[-1][0] <= tracks.runs(truth)[-1][0] + 1, 'comes to rest where the truth does'
         if scene.startswith('stepped'):
             assert tracks.runs(best) == tracks.runs(truth)
+
+
+def speeds(track):
+    m = track.matrices.cpu()
+    return (m[1:, :2, 2] - m[:-1, :2, 2]).numpy()
+
+
+def test_planes_a_few_pixels_apart_are_linked_over_a_long_shot(device):
+    """Planes 3.5 px a frame apart, linked on frames 4 apart (on consecutive frames their candidates merge and the
+    chains swap planes), all hidden at the start under a dark flat front plane that sweeps past: each is one track
+    over the whole shot at its own speed, the hidden part included."""
+    n, layers = 97, []
+    for i, v in enumerate((-2.0, -5.5, -9.0)):
+        w = int(400 + abs(v) * n)
+        mask = None if i == 0 else torch.zeros(400, w, device=device)
+        for x in range(0, w, 50 + 30 * i) if i else ():
+            mask[:, x:x + 24] = 1
+        layers.append((texture(400, w, device, 30 + i), mask, offset(-10, -60, pan([v] * (n - 1)))))
+    cover = torch.zeros(400, 900, device=device)
+    cover[:, 400:720] = 1
+    layers.append((torch.full((3, 400, 900), 0.06, device=device), cover, offset(-400, -60, pan([-36.0] * (n - 1)))))
+    found = moving(tracks.estimate(frames_of(layers, n, device)))
+    assert len(found) == 3
+    for v in (-2.0, -5.5, -9.0):
+        track = min(found, key=lambda t: abs(float(np.median(speeds(t)[:, 0])) - v))
+        assert abs(speeds(track)[:, 0] - v).max() < 0.25 and abs(speeds(track)[:, 1]).max() < 0.25
+
+
+def snowing(frames, seed=5):
+    """Falling snow over the frames: flakes of 1.5 to 3.5 px falling 3 to 9 px a frame and swaying."""
+    gen = torch.Generator().manual_seed(seed)
+    x0, y0 = torch.rand(60, generator=gen) * SIZE[1], torch.rand(60, generator=gen) * SIZE[0]
+    r, fall = 1.5 + 2 * torch.rand(60, generator=gen), 3 + 6 * torch.rand(60, generator=gen)
+    ys, xs = torch.meshgrid(torch.arange(SIZE[0], dtype=torch.float32), torch.arange(SIZE[1], dtype=torch.float32),
+                            indexing='ij')
+    out = []
+    for k, frame in enumerate(frames.float() / 65535):
+        snow = torch.zeros(SIZE)
+        for x, y, rr in zip(x0 + 4 * torch.sin(0.3 * k + y0), (y0 + fall * k) % SIZE[0], r):
+            snow = torch.maximum(snow, torch.exp(-((xs - x) ** 2 + (ys - y) ** 2) / rr ** 2))
+        out.append(((frame + 0.2 * snow.to(frame.device)).clamp(0, 1) * 65535).round().to(torch.uint16))
+    return torch.stack(out)
+
+
+@pytest.mark.parametrize('flat', [False, True])
+def test_a_dark_low_contrast_slow_plane_under_snow(device, flat):
+    """A dark painting (luma 5 to 36 codes) moving a pixel a frame under falling snow, with grain of 1.5 codes: no
+    single pixel tells its motion from holding still, its cells do. The same plane flat tells nothing."""
+    n = 97
+    paint = 0.08 + 0.15 * (texture(400, 600, device, 41) - 0.5)
+    if flat:
+        paint = torch.full_like(paint, 0.08)
+    found = moving(tracks.estimate(snowing(frames_of([(paint, None, offset(-60, -60, pan([-1.0] * (n - 1))))], n,
+                                                     device, noise=1.5))))
+    if flat:
+        assert found == []
+    else:
+        assert len(found) == 1 and abs(speeds(found[0]) - [-1.0, 0.0]).max() < 0.1
+
+
+def test_a_slide_that_snaps_back_is_not_a_track(device):
+    """A front plane slides up 30 px a frame for three frames and snaps back, six times, over a back plane that does
+    the same 15 percent slower: a motion that resets is not one track, nothing moves."""
+    n = 18
+    back = [g.translation(-60, -40 - 25.5 * (k % 3)) for k in range(n)]
+    front = [g.translation(-60, -40 - 30.0 * (k % 3)) for k in range(n)]
+    mask = torch.zeros(400, 900, device=device)
+    mask[100:300, 120:300] = 1
+    frames = frames_of([(texture(400, 900, device, 50), None, back), (texture(400, 900, device, 51), mask, front)], n,
+                       device)
+    assert moving(tracks.estimate(frames)) == []
+
+
+def test_a_cel_whose_holds_no_curve_predicts_is_left_as_it_is(device):
+    """A cel stepping on threes by 12 and 25 px in turn: rigid, but a hold dropped from the curve through the others
+    lands 6 px away, so the curve would not show where it is between them."""
+    xs = np.cumsum([0] + [12, 25] * 3)
+    truth = [g.translation(-150 - float(xs[k // 3]), -30) for k in range(18)]
+    found = moving(tracks.estimate(frames_of([(texture(400, 900, device, 52), None, truth)], 18, device)))
+    assert found == []

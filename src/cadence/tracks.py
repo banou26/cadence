@@ -23,6 +23,7 @@ STRIDES = (1, 2, 4, 8)
 COARSE = 24
 MOVES = 0.01
 POINTS = 1 << 16
+MISSES = 5.0
 
 
 def _corners(size: tuple[int, int]) -> np.ndarray:
@@ -99,6 +100,16 @@ def sample(track: Track, t: float) -> Tensor:
     seen = np.stack([_to_track(v, screen) for v in values])
     at = PchipInterpolator(times, seen.reshape(len(times), -1))(t).reshape(4, 2)
     return torch.from_numpy(_from_corners(at, screen)).to(device)
+
+
+def _misses(track: Track) -> float:
+    """How far each inner knot of the track lands from where `sample`'s cubic through the other knots puts it (px,
+    on the screen corners), at the median."""
+    times, values = knots(track)
+    seen = np.stack([_to_track(v, _corners(track.size)) for v in values]).reshape(len(times), -1)
+    out = [np.abs(PchipInterpolator(np.delete(times, k), np.delete(seen, k, 0))(times[k]) - seen[k]).max()
+           for k in range(1, len(times) - 1)]
+    return float(np.median(out)) if out else 0.0
 
 
 class Pair(NamedTuple):
@@ -555,8 +566,10 @@ def _follow(lum: Tensor, pairs: list[Pair], p0: int, k0: int, used: set, tau: fl
     against the identity (`_vote`). The pair holds when the
     identity explains most of the told pixels and predicts them no worse than the candidate (or the expected motion
     when there is none); it moves when the candidate explains most of them; else the track's content is redrawn
-    there. It stops after `gap` redraws in a row on which the candidate explains no more than the identity (where it
-    explains more, the content shows in part), or `still` pairs without a move. It starts and ends with a move, or
+    there, unless a candidate moving back against the expected motion explains most of them: a slide that snaps back
+    is not one track, and the chain ends before that pair. It stops after `gap` redraws in a row on which the
+    candidate explains no more than the identity (where it explains more, the content shows in part), or `still`
+    pairs without a move. It starts and ends with a move, or
     with redraws that reach the end of the shot: content hidden there moves on as it moves where it shows."""
     eye = torch.eye(3, dtype=torch.float64)
     moves = {p0: _shift(pairs[p0].matrices[k0], size)}
@@ -583,6 +596,10 @@ def _follow(lum: Tensor, pairs: list[Pair], p0: int, k0: int, used: set, tau: fl
                 moves[q] = _shift(motion, size)
                 misses, last = 0, q
             else:
+                back = [pairs[q].matrices[c] for c in range(1, len(pairs[q].matrices))
+                        if _shift(pairs[q].matrices[c], size) @ expected < -0.5 * expected @ expected]
+                if any(_vote(lum[q:q + 1], lum[q + 1:q + 2], seen, b, tau)[1] >= 0.5 for b in back):
+                    break
                 states[q], motion = REDRAW, _motion(expected, size)
                 misses = 0 if vote[1] > vote[0] else misses + 1
             if step == -1:
@@ -852,8 +869,11 @@ def estimate(frames: Tensor) -> list[Track]:
         if support < SUPPORT or not _rigid(lum, pairs, chain, others, tau, size):
             continue
         matrices, model = _solve(frames, chain, pairs, tau, stride)
+        track = Track(torch.stack(matrices).to(device), model, size, support)
+        if _misses(track) > MISSES:
+            continue
         held |= np.array([q in chain.regions and torch.equal(matrices[stride * q], matrices[stride * q + stride])
                           for q in range(len(pairs))])
-        tracks.append(Track(torch.stack(matrices).to(device), model, size, support))
+        tracks.append(track)
     identity = float(np.mean([0.0 if held[p] else float(pr.support[0]) for p, pr in enumerate(pairs)]))
     return sorted([Track(still, 'identity', size, identity)] + tracks, key=lambda t: -t.support)

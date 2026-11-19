@@ -104,7 +104,9 @@ frames -> tracks -> layers (plates, planes) -> render -> encode
    is a redraw, its frames are judged one by one, nearest a move first; a measure over a pixel off the trend of
    the moves around it counts only where the frames prefer it, and a track slower than a pixel a frame keeps its
    coarse inference there. A chain ends where its region inside the frame is down to a tenth of its seed's (a
-   sliver leaving the frame is not trusted). A shot that steps is linked on consecutive frames. A track needs coherent support over at least 3 pairs. The identity track always
+   sliver leaving the frame is not trusted). Past a chain's ends a track is extended frame by frame while the
+   frames show it moving; a frame where its region holds still ends it, even where the guessed step would carry
+   the region out of the frame. A shot that steps is linked on consecutive frames. A track needs coherent support over at least 3 pairs. The identity track always
    exists. A pair in which a track's own content is redrawn or hidden does not fix the track's step: it goes on
    at the speed of its neighbouring steps (continuity of velocity), never at the motion of whatever moved or hid
    it. A pair where a motion against the trend explains the track's region ends the chain (a reset is not a

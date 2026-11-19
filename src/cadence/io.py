@@ -73,6 +73,10 @@ def save_png(path: str | Path, image: Tensor) -> None:
     cv2.imwrite(str(path), np.ascontiguousarray(array))
 
 
+class EncoderError(RuntimeError):
+    """An encoder would not start, stopped or stalled: on a shared machine the card's encoder can be refused."""
+
+
 def _dithered(plane: Tensor, low: int, high: int) -> Tensor:
     h, w = plane.shape
     d = (torch.tensor(BAYER, device=plane.device, dtype=plane.dtype).view(8, 8) + 0.5) / 64
@@ -105,7 +109,8 @@ def encode(frames: Iterable[Tensor], path: str | Path, fps: Fraction = FPS_OUT, 
     writes FFV1 at 16 bit RGB instead (use a `.mkv` path). A software encoder takes `THREADS` threads: the
     machine is shared. An ffmpeg that takes no frame for `STALL` seconds, or has not finished `FINISH` seconds
     after the last one (a slow encoder still has its lookahead to encode then), is stopped and reported: the
-    card's encoder was seen spinning forever after a few frames, with the machine under load.
+    card's encoder was seen spinning forever after a few frames, with the machine under load. Raises
+    `EncoderError` when ffmpeg fails or is stopped.
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -151,7 +156,7 @@ def encode(frames: Iterable[Tensor], path: str | Path, fps: Fraction = FPS_OUT, 
     except BrokenPipeError:
         pass
     if process.wait() != 0:
-        raise RuntimeError(f'ffmpeg failed or stalled writing {path}')
+        raise EncoderError(f'ffmpeg failed or stalled writing {path}')
 
 
 def _git(*args: str) -> str:

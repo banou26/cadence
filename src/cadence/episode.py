@@ -39,6 +39,8 @@ TELLS = 0.1
 AROUND = 9
 SHOT = 360
 LONGEST = 48
+TRIES = 3
+WAIT = 30
 COLOUR = 'scale=in_color_matrix=bt709:in_range=tv:out_range=pc'
 LUMA = (0.2126, 0.7152, 0.0722)
 
@@ -260,27 +262,40 @@ def convert_shot(frames: Tensor, instants: list[float], sink: Callable, clock: d
     say what was done: mode, why, the tracks in brief, the made up shares. `clock` gets the seconds per stage.
 
     Layers and planes are made `LONGEST` frames at a time. A shot in which nothing moves (`still`) is repeated
-    without estimating tracks. Any error repeats the whole shot, with the error as the reason, never a failure.
+    without estimating tracks. Any error repeats the whole shot, with the error as the reason, never a failure,
+    but for two that are the shared machine's and not the shot's: a card with no memory left is waited for
+    (`TRIES` times, `WAIT` seconds apart) before the shot is given up, and an encoder that fails is the caller's
+    to replace (`io.EncoderError` is raised on).
     """
     info: dict = {}
-    try:
-        if cli.timed(clock, 'still', still)(frames):
-            why = ['nothing moves: every pair matches under the identity']
-        else:
-            found = cli.timed(clock, 'tracks', tracks_.estimate)(frames)
-            info['tracks'] = [_brief(t) for t in found]
-            plan = cli.choose(frames, found, 'auto', instants, sink, LONGEST)
-            for stage, spent in plan.seconds.items():
-                clock[stage] = clock.get(stage, 0.0) + spent
-            made = plan.made or {}
-            return info | {'mode': plan.mode, 'why': plan.why, 'holds still': round(evaluate.still_share(found), 4)} | {
-                k: made[k] for k in ('made up', 'moved', 'classes') if k in made}
-    except Exception as error:
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
-        why = [f'error, repeated: {type(error).__name__}: {error}']
+    for left in reversed(range(TRIES)):
+        try:
+            return _converted(frames, instants, sink, clock, info)
+        except io.EncoderError:
+            raise
+        except Exception as error:
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+            why = [f'error, repeated: {type(error).__name__}: {error}']
+            if not (left and isinstance(error, torch.OutOfMemoryError)):
+                break
+            time.sleep(WAIT)
     cli.repeat(frames, instants, sink, clock)
     return info | {'mode': 'repeat', 'why': why}
+
+
+def _converted(frames: Tensor, instants: list[float], sink: Callable, clock: dict, info: dict) -> dict:
+    if cli.timed(clock, 'still', still)(frames):
+        cli.repeat(frames, instants, sink, clock)
+        return info | {'mode': 'repeat', 'why': ['nothing moves: every pair matches under the identity']}
+    found = cli.timed(clock, 'tracks', tracks_.estimate)(frames)
+    info['tracks'] = [_brief(t) for t in found]
+    plan = cli.choose(frames, found, 'auto', instants, sink, LONGEST)
+    for stage, spent in plan.seconds.items():
+        clock[stage] = clock.get(stage, 0.0) + spent
+    made = plan.made or {}
+    return info | {'mode': plan.mode, 'why': plan.why, 'holds still': round(evaluate.still_share(found), 4)} | {
+        k: made[k] for k in ('made up', 'moved', 'classes') if k in made}
 
 
 def _name(path: Path, start: float) -> str:
@@ -341,10 +356,13 @@ def shots(source: Source, found: Scan, parts: Path, fps: Fraction = io.FPS_OUT, 
         left = cli.caption(f'shot {s} | plain repetition | {rate} fps', size).to(device)
         held = {-1: before}
 
+        card = [True]
+
         @contextmanager
         def sink(mode: str) -> Iterator[Callable[[float, Tensor], Tensor]]:
             right = cli.caption(f'shot {s} | {mode} | {rate} fps', size).to(device)
-            with cli.encoders([(parts / f'{s:03d}.mp4', False, True), (parts / f'{s:03d}-side.mp4', False, True)], fps) as send:
+            jobs = [(parts / f'{s:03d}.mp4', False, card[0]), (parts / f'{s:03d}-side.mp4', False, card[0])]
+            with cli.encoders(jobs, fps) as send:
                 def feed(t: float, image: Tensor) -> Tensor:
                     out = io.to_u16(image)
                     plain = io.to_float(held[math.floor(t)])
@@ -359,7 +377,14 @@ def shots(source: Source, found: Scan, parts: Path, fps: Fraction = io.FPS_OUT, 
             for k in range(b - a):
                 stack[k] = cli.timed(clock, 'decode', next)(frames)
             held |= dict(enumerate(stack))
-            info = convert_shot(stack, own, sink, clock)
+            try:
+                info = convert_shot(stack, own, sink, clock)
+            except io.EncoderError as error:
+                # The card's encoder is refused when other work fills the card: the shot is converted again and
+                # written by the software encoder, slower, rather than lost.
+                card[0] = False
+                info = convert_shot(stack, own, sink, clock)
+                info['why'] = [*info['why'], f'written by the software encoder: {error}']
             del stack
         else:
             info = {'mode': 'repeat', 'why': [f'{b - a} frames, over {SHOT}: passed through']}

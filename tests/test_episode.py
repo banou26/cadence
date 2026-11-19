@@ -321,6 +321,48 @@ def test_a_render_that_fails_repeats_the_whole_shot_and_says_so(pal, device, wri
         assert torch.equal(halves(both)[1], io.to_u16(cli.burn(io.to_float(image), label(0, 'repeat', device))))
 
 
+def test_a_refused_card_encoder_costs_time_not_the_shot(pal, device, monkeypatch, tmp_path):
+    source, frames, estimate = pal
+    monkeypatch.setattr(tracks_, 'estimate', estimate)
+    asked, got = [], {}
+
+    @contextmanager
+    def encoders(jobs, fps):
+        asked.append([fast for _, _, fast in jobs])
+        if jobs[0][2]:
+            raise io.EncoderError('the card is full')
+        frames_ = [[] for _ in jobs]
+        yield lambda images: [g.append(f) for g, f in zip(frames_, images)]
+        got.update({path.name: g for (path, *_), g in zip(jobs, frames_)})
+
+    monkeypatch.setattr(cli, 'encoders', encoders)
+    report = next(episode.shots(source, episode.Scan([0, 24], [], [], 32), tmp_path, io.FPS_OUT, device))
+    assert asked[0] == [True, True] and asked[-1] == [False, False]
+    assert report['mode'] == 'moved' and 'software encoder' in report['why'][-1] and 'the card is full' in report['why'][-1]
+    assert len(got['000.mp4']) == len([t for t in render.times(32, 25, io.FPS_OUT) if render.nearest(t, 32) < 24])
+
+
+def test_a_full_card_is_waited_for_before_a_shot_is_given_up(pal, device, written, monkeypatch, tmp_path):
+    source, frames, estimate = pal
+    tries, waits = [], []
+
+    def full(f):
+        tries.append(1)
+        if len(tries) < 3:
+            raise torch.OutOfMemoryError('the card is full')
+        return estimate(f)
+
+    monkeypatch.setattr(tracks_, 'estimate', full)
+    monkeypatch.setattr(episode.time, 'sleep', waits.append)
+    report = next(episode.shots(source, episode.Scan([0, 24], [], [], 32), tmp_path, io.FPS_OUT, device))
+    assert report['mode'] == 'moved' and len(tries) == 3 and waits == [episode.WAIT] * 2
+    tries.clear(), waits.clear()
+    monkeypatch.setattr(tracks_, 'estimate', lambda f: tries.append(1) or (_ for _ in ()).throw(torch.OutOfMemoryError('still full')))
+    report = next(episode.shots(source, episode.Scan([0, 24], [], [], 32), tmp_path, io.FPS_OUT, device))
+    assert report['mode'] == 'repeat' and len(tries) == episode.TRIES and 'OutOfMemoryError' in report['why'][0]
+    assert len(written['000.mp4']) == len([t for t in render.times(32, 25, io.FPS_OUT) if render.nearest(t, 32) < 24])
+
+
 def test_a_shot_too_long_to_hold_is_passed_through(pal, device, written, monkeypatch, tmp_path):
     source, frames, estimate = pal
     monkeypatch.setattr(episode, 'SHOT', 10)

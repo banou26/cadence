@@ -668,10 +668,11 @@ def _judge(lum: Tensor, q: int, region: Tensor, m: Tensor, expected: np.ndarray,
 def _motions(frames: Tensor, full: Tensor, chain: Chain, pairs: list[Pair], tau: float,
              stride: int) -> tuple[list[Tensor], dict[int, str], str, dict[int, Tensor]]:
     """Per pair of consecutive frames, the track's motion and state, and the cells of its first frame that show it: the
-    chain's pairs, `stride` frames apart, spread evenly over the frames they span; the frames of a redraw moving over a
-    pixel a frame judged one by one (`_judge` on luma `full`, nearest a move first); a chain that starts or ends on ones
-    extended while `_judge` says it moves or is hidden. A redraw takes the trend of the moves around it, past them its
-    own. The model is similarity when most moves are, else translation; every motion is projected on it."""
+    chain's pairs, `stride` frames apart, spread over the frames they span along the curve through its moves (`_fit`);
+    the frames of a redraw moving over a pixel a frame judged one by one (`_judge` on luma `full`, nearest a move first;
+    hidden where its region shows less texture than its moves and its 8 nearest moves do); a chain that starts or ends
+    on ones extended while `_judge` says it moves or is hidden. A redraw takes the trend of the moves around it, past
+    them its own. The model is similarity when most moves are, else translation; every motion is projected on it."""
     size = tuple(frames.shape[-2:])
     models = [pairs[q].models[k] for q, k in chain.picks.items()]
     model = 'similarity' if 2 * models.count('similarity') > len(models) else 'translation'
@@ -684,24 +685,29 @@ def _motions(frames: Tensor, full: Tensor, chain: Chain, pairs: list[Pair], tau:
         c = min(q // stride, len(pairs) - 1)
         if c not in chain.states:
             continue
-        states[q], spread[q] = chain.states[c], steps[c - span[0]] / stride
+        x = (q + 0.5) / stride - 0.5
+        states[q], spread[q] = chain.states[c], (_fit(coarse, x)[0] if c in coarse and stride > 1 else steps[c - span[0]]) / stride
         if q % stride == 0 and q < stride * len(pairs) and c in chain.regions:
             regions[q] = chain.regions[c]
         elif q - 1 in regions:
             regions[q] = _carry(regions[q - 1], _motion(spread[q - 1], size))
-    moves = {q: spread[q] for q in states if states[q] == MOVE}
-    seen = float(np.median([_vote(full[q:q + 1], full[q + 1:q + 2], regions[q], _motion(spread[q], size), tau)[3]
-                            for q in list(moves)[::max(1, len(moves) // 8)]]))
+    moves, shares = {q: spread[q] for q in states if states[q] == MOVE}, {}
 
-    def judge(q: int, region: Tensor) -> tuple[str | None, np.ndarray, np.ndarray]:
+    def seen(near: list[int]) -> float:
+        for p in set(near) - set(shares):
+            shares[p] = _vote(full[p:p + 1], full[p + 1:p + 2], regions[p], _motion(moves[p], size), tau)[3]
+        return float(np.median([shares[p] for p in near]))
+    every = seen(list(moves)[::max(1, len(moves) // 8)])
+
+    def judge(q: int, region: Tensor, texture: float) -> tuple[str | None, np.ndarray, np.ndarray]:
         expected = _fit(moves, q, most=4)[0]
         m = _measure(frames, [q], [_motion(expected, size)], [region], model, tau)[0]
-        return _judge(full, q, region, m, expected, seen, tau, size), _shift(m, size), expected
+        return _judge(full, q, region, m, expected, texture, tau, size), _shift(m, size), expected
     left = [q for q in states if states[q] == REDRAW and stride > 1 and np.abs(spread[q]).max() >= 1]
     while left:
         q = min(left, key=lambda q: min(abs(q - p) for p in moves))
         left.remove(q)
-        state, move, _ = judge(q, regions[q])
+        state, move, _ = judge(q, regions[q], every)
         if state == MOVE:
             states[q], moves[q] = MOVE, move
     for step in (-1, 1):
@@ -710,7 +716,7 @@ def _motions(frames: Tensor, full: Tensor, chain: Chain, pairs: list[Pair], tau:
         while ones and 0 <= q < len(frames) - 1:
             trend = _motion(_fit(moves, q, most=4)[0], size)
             region = _carry(regions[q - step], torch.linalg.matrix_power(trend, step))
-            state, move, spread[q] = judge(q, region)
+            state, move, spread[q] = judge(q, region, min(every, seen(sorted(moves, key=lambda p: abs(p - q))[:8])))
             if state is None:
                 break
             states[q], regions[q] = state, region

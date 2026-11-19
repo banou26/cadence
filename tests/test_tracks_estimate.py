@@ -524,3 +524,18 @@ def test_a_cel_whose_holds_no_curve_predicts_is_left_as_it_is(device):
     truth = [g.translation(-150 - float(xs[k // 3]), -30) for k in range(18)]
     found = moving(tracks.estimate(frames_of([(texture(400, 900, device, 52), None, truth)], 18, device)))
     assert found == []
+
+
+def test_a_tilt_whose_paint_thins_out_is_measured_to_where_it_stops(device):
+    """Linked on frames 4 apart, a tilt that eases to a stop over flat dark paint whose detail thins out along it (a
+    forest giving way to the night sky): past its chain each frame shows less detail than the track does on average,
+    but no less than the frames just before, and the trend through those frames follows the ease, so it is measured to
+    where it stops, not carried on at the speed of its last linked pair."""
+    n = 97
+    speeds = [12.0] * 40 + [12 - 0.6 * k for k in range(1, 11)] + [6.0 - k for k in range(1, 7)]
+    truth = [g.translation(-40, -40 - float(y)) for y in np.cumsum([0.0] + speeds + [0.0] * (n - 1 - len(speeds)))]
+    thins = torch.linspace(0.4, 0.7, 900, device=device)[:, None]
+    detail = torch.sigmoid((texture(900, 500, device, 92)[:1] - thins) / 0.02)
+    paint = 0.12 + detail * (texture(900, 500, device, 91) - 0.3)
+    found = moving(tracks.estimate(frames_of([(paint, None, truth)], n, device, noise=0.0)))
+    assert len(found) == 1 and error(found[0], truth) < 0.2

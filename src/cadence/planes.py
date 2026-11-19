@@ -52,11 +52,13 @@ class Planes(NamedTuple):
     `transmission[g]` (1, Hp, Wp) its transmission, the same for every channel, both on a grid in track
     coordinates: plate pixel `(i, j)` sits at track coordinates `(j + origin[g][0], i + origin[g][1])`, as in
     `cadence.plates.Plate`. The back plate is opaque (transmission 0) and 0 <= colour <= 1 - transmission.
+    `spans[g]` are the frames that show track g's painting (`_spans`; None: every frame).
     """
     order: list[int]
     colour: list[Tensor]
     transmission: list[Tensor]
     origin: list[tuple[float, float]]
+    spans: list[range] | None = None
 
 
 def _scaled(track: Track, f: int) -> Track:
@@ -64,6 +66,32 @@ def _scaled(track: Track, f: int) -> Track:
     d = torch.tensor([[s, 0, (s - 1) / 2], [0, s, (s - 1) / 2], [0, 0, 1]], dtype=torch.float64)
     h, w = track.size
     return Track(d @ track.matrices.cpu() @ torch.linalg.inv(d), track.model, (h // f, w // f), track.support)
+
+
+def _span(track: Track) -> range:
+    """The frames the track moves through: all but those past the first frame of a rest (a hold over `tracks.REST`
+    frames) at either end of the shot."""
+    held, rest = tracks_.runs(track), lambda r: r[1] - r[0] >= tracks_.REST
+    first = held[0][1] if len(held) > 1 and rest(held[0]) else 0
+    return range(first, (held[-1][0] if len(held) > 1 and rest(held[-1]) else len(track.matrices) - 1) + 1)
+
+
+def _spans(labels: Tensor, tracks: list[Track], use: list[int]) -> list[range]:
+    """Per track, the frames that show its painting: all, but past a rest at either end of the shot (`_span`) the
+    painting has left when the nearest frame of the rest shows under half as many of its pixels (`labels`, from
+    `_labels` on frames `use`) as the nearest frame it moves through. Such a rest is how the tracker ends a track whose
+    region leaves the frame (long-pan's trunk: at rest its plate kept 20 px on screen for 141 frames, which outvoted
+    the 22 that show its soft rim); a painting that stops in view keeps it."""
+    out = []
+    for g, track in enumerate(tracks):
+        span, seen = _span(track), {n: int((labels[i] == g).sum()) for i, n in enumerate(use)}
+        moving, ends = [n for n in use if n in span], [0, len(track.matrices)]
+        for end, rest, inner in ((0, [n for n in use if n < span[0]][-1:], moving[:1]),
+                                 (1, [n for n in use if n > span[-1]][:1], moving[-1:])):
+            if rest and inner and 2 * seen[rest[0]] < seen[inner[0]]:
+                ends[end] = span[0] if end == 0 else span[-1] + 1
+        out.append(range(*ends))
+    return out
 
 
 def _images(frames: Tensor, ns: list[int], f: int, corner: tuple[int, int] = (0, 0), size=None) -> Tensor:
@@ -137,13 +165,14 @@ def _values(back: bool) -> Callable[[Tensor], Tensor]:
 
 
 def _render(zs: dict[int, Tensor], order: list[int], origins: dict, tracks: list[Track], ns: list[int],
-            corners: list[tuple[int, int]], size: tuple[int, int]) -> tuple[Tensor, Tensor]:
-    """The composite (B, 3, H, W) of the plates in `order`, and the pull toward transparent (B, 1, H, W): over the
-    plates in front, depth times log(1 + opacity / FAINT)."""
+            corners: list[tuple[int, int]], size: tuple[int, int], spans: list[range]) -> tuple[Tensor, Tensor]:
+    """The composite (B, 3, H, W) of the plates in `order`, each in the frames of its span, and the pull toward
+    transparent (B, 1, H, W): over the plates in front, depth times log(1 + opacity / FAINT)."""
     image, pull = None, 0
     for depth, g in enumerate(order):
         moved = _moved(zs[g], _values(depth == 0), origins[g], [tracks[g].matrices[n] for n in ns], corners, size)
-        p, t = moved[:, :3], moved[:, 3:]
+        on = torch.tensor([float(depth == 0 or n in spans[g]) for n in ns], device=moved.device)[:, None, None, None]
+        p, t = moved[:, :3] * on, 1 - (1 - moved[:, 3:]) * on
         t = t + (t.clamp(0, 1) - t).detach()
         image = p if image is None else p + t * image
         pull = pull + depth * torch.log1p((1 - t) / FAINT)
@@ -193,11 +222,11 @@ def _mode(stack: Tensor) -> Tensor:
 
 
 def _median(images: Tensor, masks: Tensor | None, track: Track, ns: list[int], origin, shape) -> Tensor:
-    """The robust median (`_mode`) over the frames of what they show at each plate pixel where `masks` allow. A
-    pixel no frame allows repeats the nearest one some frame does. The result is (4, Hp, Wp): the colour, then 1
-    where known and 0 elsewhere."""
+    """The robust median (`_mode`) over the frames the track moves through (`_span`) of what they show at each plate
+    pixel where `masks` allow. A pixel no frame allows repeats the nearest one some frame does. The result is
+    (4, Hp, Wp): the colour, then 1 where known and 0 elsewhere."""
     hp, wp = shape
-    out = torch.full((3, hp, wp), torch.nan, device=images.device)
+    out, span = torch.full((3, hp, wp), torch.nan, device=images.device), _span(track)
     for c0 in range(0, wp, COLUMNS):
         cols = min(COLUMNS, wp - c0)
         window = (origin[0] + c0, origin[1])
@@ -206,7 +235,8 @@ def _median(images: Tensor, masks: Tensor | None, track: Track, ns: list[int], o
         for i, n in enumerate(ns):
             m = plates.onto(window, track.matrices[n].cpu())
             x, y = geometry.apply(m, corners).unbind(1)
-            if x.max() < -1 or y.max() < -1 or x.min() > images.shape[-1] or y.min() > images.shape[-2]:
+            if n not in span or x.max() < -1 or y.max() < -1 or x.min() > images.shape[-1] or \
+                    y.min() > images.shape[-2]:
                 continue
             moved, inside = geometry.warp(images[i].float(), m, (hp, cols))
             if masks is not None:
@@ -332,10 +362,10 @@ def _rate(rate: float, step: int, steps: int) -> float:
 
 
 def _fit(frames: Tensor, tracks: list[Track], order: list[int], use: list[int], zs: dict, origins: dict, f: int,
-         steps: int, batch: int, tile: int, rate: float, seed: int = 0) -> dict:
+         spans: list[range], steps: int, batch: int, tile: int, rate: float, seed: int = 0) -> dict:
     size = tracks[0].size
     zs = {g: z.clone().requires_grad_(True) for g, z in zs.items()}
-    optimiser = torch.optim.Adam(list(zs.values()), lr=rate)
+    optimiser = torch.optim.Adam(list(zs.values()), lr=rate, eps=1e-15)
     pick = random.Random(seed)
     queue: list[int] = []
     for step in range(steps):
@@ -353,7 +383,7 @@ def _fit(frames: Tensor, tracks: list[Track], order: list[int], use: list[int], 
             th, tw = size
             corners = [(0, 0)] * len(ns)
             truth = _images(frames, ns, f)
-        image, pull = _render(zs, order, origins, tracks, ns, corners, (th, tw))
+        image, pull = _render(zs, order, origins, tracks, ns, corners, (th, tw), spans)
         loss = _loss(image, truth) + PULL * pull.mean()
         optimiser.zero_grad(set_to_none=True)
         loss.backward()
@@ -363,11 +393,11 @@ def _fit(frames: Tensor, tracks: list[Track], order: list[int], use: list[int], 
 
 @torch.no_grad()
 def _score(frames: Tensor, tracks: list[Track], order: list[int], use: list[int], zs: dict, origins: dict,
-           f: int) -> float:
+           f: int, spans: list[range]) -> float:
     total = 0.0
     for i in range(0, len(use), 8):
         ns = use[i:i + 8]
-        image, _ = _render(zs, order, origins, tracks, ns, [(0, 0)] * len(ns), tracks[0].size)
+        image, _ = _render(zs, order, origins, tracks, ns, [(0, 0)] * len(ns), tracks[0].size, spans)
         total += float(_loss(image, _images(frames, ns, f))) * len(ns)
     return total / len(use)
 
@@ -408,7 +438,8 @@ def solve(frames: Tensor, tracks: list[Track], use: list[int] | None = None,
     moving = [g for g, t in enumerate(tracks) if len(tracks_.runs(t)) > 1]
     if len(moving) < len(tracks):
         p = solve(frames, [tracks[g] for g in moving], use, order and [moving.index(g) for g in order if g in moving])
-        blank = (torch.zeros(3, 1, 1, device=frames.device), torch.ones(1, 1, 1, device=frames.device), (0.0, 0.0))
+        blank = (torch.zeros(3, 1, 1, device=frames.device), torch.ones(1, 1, 1, device=frames.device), (0.0, 0.0),
+                 range(len(frames)))
         parts = [tuple(x[moving.index(g)] for x in p[1:]) if g in moving else blank for g in range(len(tracks))]
         return Planes([moving[g] for g in p.order], *map(list, zip(*parts)))
     use = sorted(range(len(frames)) if use is None else use)
@@ -425,13 +456,14 @@ def solve(frames: Tensor, tracks: list[Track], use: list[int] | None = None,
     guess = order or _guess(tracks)
     labels = _labels(fine, scaled, guess, use)
     del fine
+    spans = _spans(labels, scaled, use)
     if order is None:
         order = _ordered(_votes(labels, scaled, use), guess)
 
     def coarse(o: list[int]) -> tuple[dict, float]:
         zs = _init(images, labels, levels[first], o, use, origins[first], shapes[first])
-        zs = _fit(frames, levels[first], o, use, zs, origins[first], first, steps, batch, tile, rate)
-        return zs, _score(frames, levels[first], o, use, zs, origins[first], first)
+        zs = _fit(frames, levels[first], o, use, zs, origins[first], first, spans, steps, batch, tile, rate)
+        return zs, _score(frames, levels[first], o, use, zs, origins[first], first, spans)
 
     zs, score = coarse(order)
     if order != guess:
@@ -442,7 +474,7 @@ def solve(frames: Tensor, tracks: list[Track], use: list[int] | None = None,
     previous = first
     for f, steps, batch, tile, rate in schedule[1:]:
         zs = _upsampled(zs, origins[previous], origins[f], shapes[f], previous // f)
-        zs = _fit(frames, levels[f], order, use, zs, origins[f], f, steps, batch, tile, rate)
+        zs = _fit(frames, levels[f], order, use, zs, origins[f], f, spans, steps, batch, tile, rate)
         previous = f
     colour, transmission = [], []
     for g in range(len(tracks)):
@@ -450,7 +482,7 @@ def solve(frames: Tensor, tracks: list[Track], use: list[int] | None = None,
         a = torch.where(a > 1 - SNAP, 1.0, torch.where(a < SNAP, 0.0, a))
         colour.append(a * torch.sigmoid(zs[g][:3]))
         transmission.append(1 - a)
-    return Planes(order, colour, transmission, [origins[previous][g] for g in range(len(tracks))])
+    return Planes(order, colour, transmission, [origins[previous][g] for g in range(len(tracks))], spans)
 
 
 def _shown(planes: Planes, tracks: list[Track], matrices: list[Tensor], size: tuple[int, int]) -> list[tuple]:
@@ -558,10 +590,12 @@ def layers(frames: Tensor, tracks: list[Track], planes: Planes) -> Callable[[int
     still = [g for g, t in enumerate(tracks) if len(tracks_.runs(t)) <= 1][:1]
     tau = evaluate.noise(frames, [tracks[g] for g in planes.order])
     frame = lambda n: frames[n] if frames.is_floating_point() else to_float(frames[n])
+    spans = planes.spans or [range(count)] * len(tracks)
 
     def split(n: int) -> tuple:
         image = frame(n)
-        parts = _shown(planes, tracks, [t.matrices[n] for t in tracks], size)
+        parts = [(g, p, t) if n in spans[g] or g == planes.order[0] else (g, 0 * p, torch.ones_like(t))
+                 for g, p, t in _shown(planes, tracks, [t.matrices[n] for t in tracks], size)]
         front, weights = torch.ones_like(image[:1]), []
         for _, p, t in reversed(parts):
             weights.append(((1 - t) * front, front))
@@ -575,6 +609,8 @@ def layers(frames: Tensor, tracks: list[Track], planes: Planes) -> Callable[[int
             residual = image - _over(parts)
             lefts = [_left(frames, image, n, tracks[g], tau) for g, _, _ in parts]
             stays = _stays(frames, image, n, residual, lefts, [v * f * f / norm for v, f in weights], tau) if still else 0.0
+            for moving in evaluate.follows(frames, tracks, n, tau).values() if still else ():
+                stays = stays * ~moving
             while len(given) >= 16:
                 given.pop(next(iter(given)))
             given[n] = stays, [v * (1 - left) > 1 - SNAP for (v, _), left in zip(weights, lefts)]

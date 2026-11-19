@@ -6,6 +6,7 @@ import torch
 import torch.nn.functional as F
 from scipy import ndimage
 
+from cadence import evaluate
 from cadence import geometry as g
 from cadence import planes, plates, render, synth
 from cadence import tracks as tracks_
@@ -519,3 +520,79 @@ def test_planes_that_zoom_on_steps_solve_and_step_together(device):
         n = render.nearest(t, COUNT)
         other = n + 1 if n % 3 < 2 else n - 1
         assert torch.equal(render.at(frames, with_still, n, t, split), render.at(frames, with_still, other, t, split))
+
+
+def defocused(centre, half, soft):
+    """Opacity of an opaque bar about `centre`, `half` px each side, its rim falling off smoothly over `soft` px."""
+    def alpha(u, v):
+        x = ((half - (u - centre).abs()) / soft + 0.5).clamp(0, 1)
+        return (x * x * (3 - 2 * x)).float()[None]
+    return alpha
+
+
+def test_a_plane_that_leaves_the_frame_keeps_its_soft_rim_though_its_track_rests_after(device):
+    scene = draw(((-0.8, 0.1), (-20.0, 0.1)), device, alphas={1: defocused(80, 30, 8)})
+    matrices = scene.tracks[1].matrices.clone()
+    matrices[6:] = matrices[5]
+    tracks = [scene.tracks[0], scene.tracks[1]._replace(matrices=matrices), still(device)]
+    solved = planes.solve(scene.frames, tracks, USE)
+    rim = []
+    for n in range(6):
+        shown = {k: t for k, _, t in planes._shown(solved, tracks, [t.matrices[n] for t in tracks], SIZE)}
+        truth = scene.transmission[n, 1]
+        rim.append((shown[1] - truth).abs()[(truth > 0.02) & (truth < 0.98)])
+    assert float(torch.cat(rim).mean()) < 0.05
+    split = planes.layers(scene.frames, tracks, solved)
+    edge, gone = [], []
+    for n in list(range(1, 5)) + list(range(7, COUNT - 1)):
+        for t in (n - 0.4, n + 0.4):
+            clean, ts = scene.at(t)
+            e = (output(scene.frames, tracks, split, t) - clean).abs().amax(0)
+            if n < 5:
+                edge.append(e[F.max_pool2d(((ts[1] > 0.02) & (ts[1] < 0.98)).float()[None], 5, 1, 2)[0, 0] > 0])
+            else:
+                gone.append(e[:, :24].flatten())
+    edge, gone = torch.cat(edge), torch.cat(gone)
+    assert edge.mean() < 4 * CODE and (edge > 12 * CODE).float().mean() < 0.1
+    assert gone.mean() < 2 * CODE
+
+
+def test_a_painting_is_read_from_the_frames_its_track_moves_through_not_from_a_rest_after(device):
+    matrices = torch.stack([g.translation(-20.0 * min(n, 5), 0.0, device) for n in range(COUNT)])
+    track = Track(matrices, 'translation', SIZE)
+    frames = torch.full((COUNT, 3, *SIZE), 0.2, device=device)
+    frames[6:] = 0.7
+    mode = planes._median(frames, None, track, list(range(COUNT)), *plates.extent(track))
+    assert float((mode[:3] - 0.2).abs()[:, mode[3] > 0.5].max()) < 1e-6
+
+
+def test_paint_that_provably_moves_with_its_plane_is_never_held_with_a_particle_beside_it(device):
+    scene = draw(((-6.2, 0.13),), device)
+    solved = painted(scene, [lambda u, v: torch.ones_like(u).float()[None]])
+    off = (solved.colour[0] - 0.1).clamp(min=0)
+    patch = torch.zeros_like(off[:1], dtype=torch.bool)
+    (ox, oy), n = solved.origin[0], 9
+    x0 = 75 - round(float(scene.tracks[0].matrices[n][0, 2])) - round(ox)
+    y0 = 40 - round(float(scene.tracks[0].matrices[n][1, 2])) - round(oy)
+    patch[:, y0:y0 + 10, x0:x0 + 6] = True
+    solved = solved._replace(colour=[torch.where(patch, off, solved.colour[0])])
+    frames = scene.frames.clone()
+    frames[n, :, 40:50, 60:75] += 0.3
+    tracks = scene.tracks + [still(device)]
+    split = planes.layers(frames, tracks, blank(solved, device))
+    assert float(kept(split, n)[40:50, 62:73].mean()) > 0.9
+    tau = evaluate.noise(frames, tracks)
+    moving = evaluate.follows(frames, tracks, n, tau)
+    assert int(moving[0][40:50, 75:81].sum()) > 20
+    for t in (n - 0.4, n + 0.4):
+        stuck = evaluate.stuck(output(frames, tracks, split, t), frames, tracks, n, t, tau, moving)
+        assert int(stuck[38:52, 72:84].sum()) == 0
+
+
+def test_the_fit_does_not_depend_on_how_small_its_gradients_are_as_on_large_frames(two, monkeypatch):
+    scene, solved = two
+    loss = planes._loss
+    monkeypatch.setattr(planes, '_loss', lambda image, truth: 1e-4 * loss(image, truth))
+    monkeypatch.setattr(planes, 'PULL', 1e-4 * planes.PULL)
+    small = planes.solve(scene.frames, scene.tracks, USE)
+    assert float((small.transmission[1] - solved.transmission[1]).abs().mean()) < 0.002

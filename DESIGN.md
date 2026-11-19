@@ -122,19 +122,26 @@ at the border come from the nearest source frame that shows them.
 
 One moving backdrop under drawings that hold still on screen. Per frame `n`, with its neighbours `n - 1`, `n + 1`:
 
-1. **Evidence.** A pixel is *front* when it held still while the backdrop moved, *back* when it moved with the
-   backdrop to every neighbour (*once*: to at least one; a redrawn part can travel like the backdrop for one
-   pair), undecided when no neighbour can tell. The lighting change between the pair is removed first.
-2. **Plate.** The backdrop's median over time, from pixels that moved with it and lie outside a generous zone
-   around everything front; rebuilt once from the labels. It decides pixels the neighbours cannot (a drawing
-   on ones, a flat fill) and completes the back layer where no frame shows it.
-3. **Labels.** Front: front by evidence, or neither back by evidence nor matching the plate. Then the front is
-   made solid: specks dropped, and every gap or hole closed unless the backdrop was seen moving inside it.
-4. **Transmission.** 0 in the front, 1 behind. In the band around the front's edge it is the least squares
-   slope of `I_m - I_n` on `B_m - B_n` over the neighbours that fit (the backdrop sliding under a held edge),
-   where the backdrop varies enough to tell. A front region that is brighter than the backdrop, never held, and
-   carries the backdrop's texture is an effect: its transmission is the local slope of the frame on the
-   backdrop.
+1. **Evidence.** Each neighbour is read twice: under the backdrop's step and holding still. A reading passes
+   where the pixel lies within the noise threshold of what the neighbour shows within a quarter pixel of the read
+   position (a 3 x 3 range is so wide on texture that the wrong reading passes by chance). A neighbour counts only
+   where the two readings differ by more than twice the threshold. A pixel is *front* when it held, *back* when
+   it moved with the backdrop to every neighbour (*once*: to at least one), *lost* when a neighbour could tell
+   but no reading passes (a redraw, or its place there is covered), undecided otherwise. The lighting change
+   between the pair is removed first.
+2. **Plate.** The backdrop's median over time, from pixels that moved with it or could not tell, outside a zone
+   around everything front; rebuilt once from the labels. A frame gives a plate pixel only where the whole
+   resampling kernel reads pixels it may use. It decides what the neighbours cannot and completes the back layer
+   where no frame shows it.
+3. **Labels.** Front: front by evidence, or lost and unlike the plate. Back: once, or lost and like the plate.
+   Every connected region of undecided pixels takes the label most of the decided pixels within 3 px of it
+   carry, flat regions first so a region never spreads across an edge of the picture. Specks of front are
+   dropped and small holes closed. A front label is carried to the next and previous frame where the pixel did
+   not change.
+4. **Transmission.** 0 in the front, 1 behind. In the band around the front's edge it is the least squares slope
+   of the frame on the backdrop, from the frame itself against the nearest front colour and from the neighbours
+   that fit (the backdrop sliding under a held edge), pulled toward the label, then averaged over the frames
+   through which the pixel did not change. The lighting field is read from backdrop pixels only.
 5. `P = I - T * B`. Where `T` is 1 away from the front, the back layer takes the source pixel itself, so its
    grain moves with it.
 

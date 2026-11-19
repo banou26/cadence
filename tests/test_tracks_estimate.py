@@ -356,8 +356,13 @@ def planes(vs, device, n=97):
     return frames_of(layers, n, device)
 
 
+def moves(track):
+    s = speeds(track)
+    return s[np.abs(s).max(1) > 0]
+
+
 def nearest(found, v):
-    return min(found, key=lambda t: abs(float(np.median(speeds(t)[:, 0])) - v))
+    return min(found, key=lambda t: abs(float(np.median(moves(t)[:, 0])) - v))
 
 
 def test_planes_a_few_pixels_apart_are_linked_over_a_long_shot(device):
@@ -446,6 +451,38 @@ def test_a_dark_low_contrast_slow_plane_under_snow(device, flat):
         assert found == []
     else:
         assert len(found) == 1 and abs(speeds(found[0]) - [-1.0, 0.0]).max() < 0.1
+
+
+def test_a_band_leaving_the_frame_under_snow_ends_where_it_leaves(device):
+    """A band of low contrast paint crosses the frame at 20 px a frame and leaves it at frame 19, over a backdrop at 2
+    px a frame, under falling snow: its track keeps its speed to the end, and neither its chain nor its measures take
+    up the snow on the sliver of it still in the frame."""
+    n = 49
+    band = 0.15 + 0.3 * (texture(400, 900, device, 71) - 0.5)
+    mask = torch.zeros(400, 900, device=device)
+    mask[:, 300:420] = 1
+    frames = snowing(frames_of([(texture(400, 900, device, 70), None, offset(-60, -60, pan([-2.0] * (n - 1)))),
+                                (band, mask, offset(-40, -60, pan([-20.0] * (n - 1))))], n, device))
+    found = moving(tracks.estimate(frames))
+    assert len(found) == 2
+    for v in (-2.0, -20.0):
+        assert abs(moves(nearest(found, v)) - [v, 0.0]).max() < 0.25
+    assert tracks.runs(nearest(found, -20.0))[-1][0] <= 20
+
+
+def test_a_measure_the_frames_do_not_prefer_is_not_trusted_over_the_trend(device):
+    """At a pair where a track moves, a measured motion over a pixel off its trend is taken only where the frames prefer
+    it: on paint with no structure across the motion (vertical stripes) a measure 1.5 px off in y is not, one 0.8 px off
+    is; on textured paint that moves 1.5 px down, the measure is."""
+    stripes = texture(400, 900, device, 72).mean(1, keepdim=True).expand(-1, 400, -1)
+    size, tau = SIZE, 2 / 255
+    trend = tracks._shift(g.translation(-20.0, 0.0), size)
+    for tex, dy, off, state in ((stripes, 0.0, 1.5, tracks.REDRAW), (stripes, 0.0, 0.8, tracks.MOVE),
+                                (texture(400, 900, device, 73), 1.5, 1.5, tracks.MOVE)):
+        frames = frames_of([(tex, None, [g.translation(-60, -60), g.translation(-80, -60 + dy)])], 2, device)
+        lum = tracks._levels(frames)[0]
+        region = torch.ones(SIZE[0] // 8, SIZE[1] // 8)
+        assert tracks._judge(lum, 0, region, g.translation(-20.0, off), trend, 0.0, tau, size) == state
 
 
 def test_a_slide_that_snaps_back_is_not_a_track(device):

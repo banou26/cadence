@@ -569,3 +569,21 @@ def test_a_figure_retraced_at_every_step_is_animation_a_slid_cel_is_a_track(devi
         frames.append(frames_of([(back, None, [g.translation(-150, -60)]), (drawn, mask, step)], 1, device, seed=n)[0])
     found = moving(tracks.estimate(torch.stack(frames)))
     assert len(found) == (0 if redrawn else 1)
+
+
+def test_a_step_is_judged_on_the_lines_of_a_cel_not_on_its_flat_paint(device):
+    """A cel of flat tones with dark lines where they meet, its lines retraced a pixel off at a step: flat paint looks
+    the same under any step, so only the points with texture tell that the step does not reproduce the drawing."""
+    h, w = SIZE
+    gen = torch.Generator().manual_seed(95)
+    tone = (F.interpolate(torch.rand(1, 1, h // 64 + 3, w // 64 + 3, generator=gen), (h, w), mode='bicubic',
+                          align_corners=True)[0] * 4).floor().clamp(0, 3)
+    line = (F.max_pool2d(tone[None], 3, 1, 1) != -F.max_pool2d(-tone[None], 3, 1, 1))[0].float()
+    cel = ((0.25 + 0.15 * tone) * (1 - line) + 0.05 * line).expand(3, -1, -1).to(device)
+    eye, step = torch.eye(3, dtype=torch.float64), g.translation(-4.0, 0.0)
+    shares = []
+    for later in (cel, retraced(cel, 7)):
+        frames = torch.cat([frames_of([(cel, None, [eye])], 1, device), frames_of([(later, None, [step])], 1, device, seed=1)])
+        region = torch.ones(h // 8, w // 8)
+        shares.append(tracks._redrawn(tracks._levels(frames)[0], [eye, step], {0: tracks.MOVE}, {0: region}, 3 / 255))
+    assert shares[0] < 0.05 and shares[1] > tracks.REDRAWN

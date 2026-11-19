@@ -57,21 +57,24 @@ def shapes(u, v, seed, soft):
     return alpha.float()[None]
 
 
-def draw(speeds, device, snow=0, seed=0, soft=(4.0, 2.0), flake=(1.8, 1.0)):
+def draw(speeds, device, snow=0, seed=0, soft=(4.0, 2.0), flake=(1.8, 1.0), rest=None, alphas={}):
     """Frames of planes back to front sliding at `speeds` (px a frame), each plane's content drawn exactly at its
-    position. Particles on ones over everything when `snow` (radius and soft rim `flake`), and grain. `at(t)` is the
-    clean composite and the planes' transmissions at any time."""
+    position; plane `rest[0]` comes to rest at frame `rest[1]`, plane k's opacity is `alphas[k](u, v)` when given.
+    Particles on ones over everything when `snow` (radius and soft rim `flake`), and grain. `at(t)` is the clean
+    composite and the planes' transmissions at any time."""
     h, w = SIZE
     y, x = torch.meshgrid(torch.arange(h, dtype=torch.float64, device=device),
                           torch.arange(w, dtype=torch.float64, device=device), indexing='ij')
     gen = torch.Generator(device=device).manual_seed(seed)
+    moved = lambda k, t: min(t, rest[1]) if rest and rest[0] == k else t
 
     def at(t):
         image, ts = None, []
         for k, (sx, sy) in enumerate(speeds):
-            u, v = x - sx * t, y - sy * t
+            u, v = x - sx * moved(k, t), y - sy * moved(k, t)
             colour = texture(u, v, 10 + k)
             alpha = torch.ones_like(colour[:1]) if k == 0 else shapes(u, v, 20 + k, soft[k - 1])
+            alpha = alphas[k](u, v) if k in alphas else alpha
             image = alpha * colour if image is None else alpha * colour + (1 - alpha) * image
             ts.append(1 - alpha)
         return image, torch.stack(ts)
@@ -87,8 +90,8 @@ def draw(speeds, device, snow=0, seed=0, soft=(4.0, 2.0), flake=(1.8, 1.0)):
     flakes = torch.stack(flakes)
     snowy = flakes[:, None] * 0.95 + (1 - flakes[:, None]) * clean
     noise = CODE * torch.randn(snowy.shape, generator=gen, device=device)
-    tracks = [Track(torch.stack([g.translation(sx * n, sy * n, device) for n in range(COUNT)]), 'translation', SIZE, 0.5)
-              for sx, sy in speeds]
+    tracks = [Track(torch.stack([g.translation(sx * moved(k, n), sy * moved(k, n), device) for n in range(COUNT)]),
+                    'translation', SIZE, 0.5) for k, (sx, sy) in enumerate(speeds)]
     return Scene((snowy + noise).clamp(0, 1), clean, flakes > 0.05, tracks, trans, flakes, at)
 
 
@@ -216,6 +219,14 @@ def test_a_slow_front_over_a_fast_back_is_put_in_front(device):
     scene = draw(((-3.7, 0.13), (-0.8, 0.13)), device, soft=(9.0,))
     assert planes._guess(scene.tracks) == [1, 0]
     assert planes.solve(scene.frames, scene.tracks, USE).order == [0, 1]
+
+
+def test_a_fast_plane_that_comes_to_rest_is_put_in_front_of_one_faster_on_average(device):
+    holes = lambda u, v: 1 - shapes(u, v, 21, 3.0)
+    trunk = lambda u, v: ((16 - (u - 120).abs()) / 4 + 0.5).clamp(0, 1).float()[None]
+    scene = draw(((-0.6, 0.1), (-3.0, 0.1), (-8.0, 0.1)), device, snow=25, rest=(2, 5), alphas={1: holes, 2: trunk})
+    assert planes._guess(scene.tracks) == [0, 2, 1]
+    assert planes.solve(scene.frames, scene.tracks, USE).order == [0, 1, 2]
 
 
 def test_an_order_the_votes_propose_is_kept_only_when_it_fits_better(two, device, monkeypatch):

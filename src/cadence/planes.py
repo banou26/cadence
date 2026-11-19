@@ -37,7 +37,8 @@ LOST = 24 / 255     # init: a pixel no track fits within this (snow) counts for 
 CANDIDATES = 16     # init: frames tried as a plate point's mode; more finds rarer content, costs time
 AGREE = 4 / 255     # init: samples within this agree on a plate point's content
 COLUMNS = 256       # init: plate columns per mode pass, bounding its memory
-KEPT = 0.5          # order votes: a plate point counts where this share of the frames showing it follow it
+KEPT = 0.25         # order votes: a plate point counts where this share of the frames showing it follow it; a back
+                    # plane is covered most of the time, so a half leaves it without a single vote against a speck
 GRAIN = 0.5         # layers: a residual whose 3 x 3 mean is under this share of the noise threshold is grain
 
 
@@ -372,15 +373,22 @@ def _score(frames: Tensor, tracks: list[Track], order: list[int], use: list[int]
 
 
 def _ordered(votes: Tensor, guess: list[int]) -> list[int]:
-    """A depth order in which every plane the votes put in front of another is in front of it, else the guess's."""
-    above = {g: {h for h in guess if votes[h, g] > votes[g, h]} for g in guess}
+    """A depth order that keeps each verdict of the votes, the clearest first, unless it contradicts clearer ones; the
+    guess's order where they say nothing."""
+    above = {g: set() for g in guess}
+    for _, g, h in sorted(((float(votes[g, h] - votes[h, g]), g, h) for g in guess for h in guess
+                           if votes[g, h] > votes[h, g]), reverse=True):
+        ahead, stack = set(), [g]
+        while stack:
+            for k in above[stack.pop()] - ahead:
+                ahead.add(k)
+                stack.append(k)
+        if h not in ahead:
+            above[h].add(g)
     out, left = [], list(guess)
     while left:
-        free = [g for g in left if not any(g in above[h] for h in left)]
-        if not free:
-            return guess
-        out.append(free[0])
-        left.remove(free[0])
+        out.append(next(g for g in left if not any(g in above[h] for h in left)))
+        left.remove(out[-1])
     return out
 
 

@@ -14,6 +14,7 @@ from typing import Iterable
 import cv2
 import numpy as np
 import torch
+import torch.nn.functional as F
 from torch import Tensor
 
 FPS_IN = Fraction(24000, 1001)
@@ -22,6 +23,9 @@ ROOT = Path(__file__).resolve().parents[2]
 THREADS = 4
 STALL = 120
 FINISH = 900
+BAYER = (0, 32, 8, 40, 2, 34, 10, 42, 48, 16, 56, 24, 50, 18, 58, 26, 12, 44, 4, 36, 14, 46, 6, 38, 60, 28, 52, 20, 62, 30,
+         54, 22, 3, 35, 11, 43, 1, 33, 9, 41, 51, 19, 59, 27, 49, 17, 57, 25, 15, 47, 7, 39, 13, 45, 5, 37, 63, 31, 55, 23,
+         61, 29, 53, 21)
 
 
 def frame_paths(shot: str | Path) -> list[Path]:
@@ -69,11 +73,34 @@ def save_png(path: str | Path, image: Tensor) -> None:
     cv2.imwrite(str(path), np.ascontiguousarray(array))
 
 
+def _dithered(plane: Tensor, low: int, high: int) -> Tensor:
+    h, w = plane.shape
+    d = (torch.tensor(BAYER, device=plane.device, dtype=plane.dtype).view(8, 8) + 0.5) / 64
+    return torch.floor(plane + d.repeat(-(-h // 8), -(-w // 8))[:h, :w]).clamp(low, high).to(torch.uint8)
+
+
+def yuv420(frame: Tensor) -> Tensor:
+    """A frame (3, H, W; H and W even) as 8 bit BT.709 limited range 4:2:0: the Y, Cb and Cr planes one after the
+    other (uint8, 1.5 H W values), on the frame's device. It is what an H.264 file holds, so ffmpeg has nothing
+    left to convert. Chroma is the mean of each 2 x 2, the siting ffmpeg's own conversion assumes when it decodes
+    the source and when a player's does not say otherwise, so chroma ends where it started. The rounding to 8 bits
+    is dithered (ordered, 8 x 8) so that a slow gradient does not band, as ffmpeg's conversion does."""
+    r, g, b = frame if frame.is_floating_point() else to_float(frame)
+    h, w = r.shape
+    if h % 2 or w % 2:
+        raise ValueError(f'4:2:0 needs even sizes, got {w} x {h}')
+    y = 0.2126 * r + 0.7152 * g + 0.0722 * b
+    cb, cr = 128 + 224 * F.avg_pool2d(torch.stack([(b - y) / 1.8556, (r - y) / 1.5748])[None], 2)[0]
+    return torch.cat([_dithered(16 + 219 * y, 16, 235).flatten(), _dithered(cb, 16, 240).flatten(),
+                      _dithered(cr, 16, 240).flatten()])
+
+
 def encode(frames: Iterable[Tensor], path: str | Path, fps: Fraction = FPS_OUT, lossless: bool = False,
            fast: bool = False) -> None:
     """Encode frames (3, H, W) to a video with ffmpeg.
 
-    The default is H.264, 8 bit 4:2:0 at a quality meant for review in any player (x264, slow). `fast` uses the
+    The default is H.264, 8 bit 4:2:0 at a quality meant for review in any player (x264, slow), converted from
+    RGB on the frames' device (`yuv420`), which is several times quicker than letting ffmpeg do it. `fast` uses the
     graphics card's H.264 encoder at a matching quality, about ten times quicker, for long outputs. `lossless`
     writes FFV1 at 16 bit RGB instead (use a `.mkv` path). A software encoder takes `THREADS` threads: the
     machine is shared. An ffmpeg that takes no frame for `STALL` seconds, or has not finished `FINISH` seconds
@@ -82,14 +109,15 @@ def encode(frames: Iterable[Tensor], path: str | Path, fps: Fraction = FPS_OUT, 
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    review = ['-vf', 'scale=in_range=pc:out_range=tv:out_color_matrix=bt709,format=yuv420p',
-              '-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709', '-movflags', '+faststart',
-              '-video_track_timescale', str(fps.numerator)]
+    tags = ['-color_range', 'tv', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709']
+    review = ['-pix_fmt', 'yuv420p', *tags, '-movflags', '+faststart', '-video_track_timescale', str(fps.numerator)]
     if lossless:
-        codec = ['-c:v', 'ffv1', '-level', '3', '-pix_fmt', 'rgb48le', '-threads', str(THREADS)]
+        source, codec = ['-pix_fmt', 'rgb48le'], ['-c:v', 'ffv1', '-level', '3', '-pix_fmt', 'rgb48le', '-threads', str(THREADS)]
     elif fast:
+        source = ['-pix_fmt', 'yuv420p', *tags]
         codec = [*review, '-c:v', 'h264_nvenc', '-preset', 'p5', '-tune', 'hq', '-rc', 'constqp', '-qp', '16']
     else:
+        source = ['-pix_fmt', 'yuv420p', *tags]
         codec = [*review, '-c:v', 'libx264', '-preset', 'slow', '-crf', '12', '-threads', str(THREADS)]
     process, due = None, [None]
 
@@ -100,17 +128,19 @@ def encode(frames: Iterable[Tensor], path: str | Path, fps: Fraction = FPS_OUT, 
             time.sleep(min(5.0, STALL / 4))
     try:
         for frame in frames:
-            if frame.dtype != torch.uint16:
-                frame = to_u16(frame)
             if process is None:
                 h, w = frame.shape[-2:]
                 process = subprocess.Popen(
-                    ['ffmpeg', '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb48le', '-s', f'{w}x{h}',
+                    ['ffmpeg', '-v', 'error', '-y', '-f', 'rawvideo', *source, '-s', f'{w}x{h}',
                      '-r', f'{fps.numerator}/{fps.denominator}', '-i', '-', *codec, str(path)],
                     stdin=subprocess.PIPE,
                 )
                 threading.Thread(target=watch, daemon=True).start()
-            data = frame.permute(1, 2, 0).contiguous().cpu().numpy().astype('<u2').tobytes()
+            if lossless:
+                frame = frame if frame.dtype == torch.uint16 else to_u16(frame)
+                data = frame.permute(1, 2, 0).contiguous().cpu().numpy().astype('<u2').tobytes()
+            else:
+                data = yuv420(frame).cpu().numpy().tobytes()
             due[0] = time.time() + STALL
             process.stdin.write(data)
             due[0] = None

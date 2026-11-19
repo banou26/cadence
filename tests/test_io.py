@@ -57,6 +57,41 @@ def test_an_encoder_that_is_slow_to_finish_after_the_last_frame_is_left_to_finis
     assert 3.5 < time.time() - start < 30
 
 
+def decoded(path, size):
+    raw = subprocess.run(['ffmpeg', '-v', 'error', '-i', str(path), '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'],
+                         capture_output=True, check=True).stdout
+    return torch.frombuffer(bytearray(raw), dtype=torch.uint8).view(-1, *size, 3).float()
+
+
+def test_the_review_video_keeps_the_colours(tmp_path):
+    colours = torch.tensor([[0.0, 0.0, 0.0], [1.0, 1.0, 1.0], [0.8, 0.1, 0.1], [0.1, 0.7, 0.2], [0.1, 0.2, 0.9],
+                            [0.9, 0.8, 0.1], [0.5, 0.5, 0.5], [0.2, 0.6, 0.7]])
+    frame = colours.T[:, None, :].repeat_interleave(32, 2).expand(3, 64, 256).contiguous()
+    for name, fast in (('slow.mp4', False), ('fast.mp4', True)):
+        io.encode([frame] * 5, tmp_path / name, fast=fast)
+        seen = decoded(tmp_path / name, (64, 256))[2]
+        centres = seen[24:40].view(16, 8, 32, 3)[:, :, 8:24].mean((0, 2)) / 255
+        assert (centres - colours).abs().max() < 2.5 / 255, name
+
+
+def test_yuv420_is_what_ffmpeg_converts_to_and_dithers_without_a_bias():
+    gen = torch.Generator().manual_seed(4)
+    smooth = torch.nn.functional.interpolate(torch.rand(1, 3, 9, 12, generator=gen), (72, 96), mode='bicubic')[0].clamp(0, 1)
+    raw = subprocess.run(
+        ['ffmpeg', '-v', 'error', '-f', 'rawvideo', '-pix_fmt', 'rgb48le', '-s', '96x72', '-i', '-', '-vf',
+         'scale=in_range=pc:out_range=tv:out_color_matrix=bt709,format=yuv420p', '-f', 'rawvideo', '-'],
+        input=io.to_u16(smooth).permute(1, 2, 0).contiguous().numpy().astype('<u2').tobytes(), capture_output=True, check=True).stdout
+    theirs = torch.frombuffer(bytearray(raw), dtype=torch.uint8).float()
+    ours = io.yuv420(smooth).float()
+    assert len(ours) == len(theirs) == 72 * 96 * 3 // 2
+    luma, chroma = (ours - theirs)[:72 * 96].abs(), (ours - theirs)[72 * 96:].abs()
+    assert luma.max() <= 2 and luma.mean() < 0.6 and chroma.max() <= 2 and chroma.mean() < 0.6
+    half = io.yuv420(torch.full((3, 64, 64), (120.5 - 16) / 219))[:64 * 64].float()
+    assert abs(float(half.mean()) - 120.5) < 0.02 and set(half.tolist()) == {120.0, 121.0}
+    with pytest.raises(ValueError):
+        io.yuv420(torch.zeros(3, 9, 8))
+
+
 def test_run_folders_count_up(tmp_path):
     a = io.run_folder('shot', 'first', {'k': 1}, root=tmp_path)
     b = io.run_folder('shot', 'second', root=tmp_path)

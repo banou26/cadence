@@ -16,7 +16,8 @@ from .model import Layer, Track
 CELL = 40
 ZONE = 12
 SPECK = 60
-HOLE = 40
+CORE = 4
+SWEEP = 16
 PLATE = 2.0
 NEAR = 6
 OUTSIDE = 3
@@ -98,14 +99,9 @@ def _step(track: Track, n: int, m: int) -> Tensor:
 def _range(c: Tensor, m: Tensor, size: tuple[int, int]) -> tuple[Tensor, Tensor, Tensor]:
     """What `c` (bilinear) shows where `m` reads each pixel, and its low and high value over the positions within
     `WINDOW` px of there."""
-    lo = hi = None
-    for dy in (-WINDOW, 0.0, WINDOW):
-        for dx in (-WINDOW, 0.0, WINDOW):
-            s, _ = geometry.sample(c, geometry.translation(dx, dy, m.device) @ m, size)
-            lo, hi = (s, s) if lo is None else (torch.minimum(lo, s), torch.maximum(hi, s))
-            if dx == dy == 0.0:
-                at = s
-    return at, lo, hi
+    s = torch.stack([geometry.sample(c, geometry.translation(dx, dy, m.device) @ m, size)[0]
+                     for dy in (-WINDOW, 0.0, WINDOW) for dx in (-WINDOW, 0.0, WINDOW)])
+    return s[4], s.amin(0), s.amax(0)
 
 
 def _pair(a: Tensor, c: Tensor, back: Tensor, front: Tensor, thr: float) -> tuple[Tensor, ...]:
@@ -166,27 +162,14 @@ def _evidence(frames: Tensor, back: Track, n: int, thr: float,
     return Evidence(ahead & ~clash, every & once & ~clash, once & ~clash, ~told, told & ~passed), kept
 
 
-def _components(mask: np.ndarray, keep: Callable[[np.ndarray], np.ndarray]) -> np.ndarray:
-    labels, count = ndimage.label(mask)
-    if not count:
-        return mask
-    sizes = ndimage.sum(mask, labels, range(1, count + 1))
-    return np.isin(labels, 1 + np.flatnonzero(keep(sizes)))
-
-
 def _regions(a: Tensor, front: Tensor, back: Tensor, thr: float) -> Tensor:
     """Front labels from the decided pixels: every connected region of undecided pixels takes the label most of the
     decided pixels within `REACH` px of it carry (each votes for the region nearest to it), which keeps the edge it
     induces as short as it can be. Regions are flat first (no step over `thr` to a neighbour), so one never spreads
-    across an edge of the picture; the undecided edges are labelled after them. Then specks of front are dropped
-    and holes under `HOLE` pixels closed."""
-    step = torch.zeros_like(front)
-    dy = (a[:, 1:] - a[:, :-1]).abs().amax(0) >= thr
-    dx = (a[:, :, 1:] - a[:, :, :-1]).abs().amax(0) >= thr
-    step[1:] |= dy
-    step[:-1] |= dy
-    step[:, 1:] |= dx
-    step[:, :-1] |= dx
+    across an edge of the picture; the undecided edges are labelled after them. Then specks of front are dropped."""
+    dy = ((a[:, 1:] - a[:, :-1]).abs().amax(0) >= thr).float()
+    dx = ((a[:, :, 1:] - a[:, :, :-1]).abs().amax(0) >= thr).float()
+    step = F.pad(dy, (0, 0, 1, 0)) + F.pad(dy, (0, 0, 0, 1)) + F.pad(dx, (1, 0)) + F.pad(dx, (0, 1)) > 0
     f, k, edge = front.cpu().numpy(), (back & ~front).cpu().numpy(), step.cpu().numpy()
     for part in (~edge, np.ones_like(edge)):
         labels, count = ndimage.label(~(f | k) & part)
@@ -197,16 +180,13 @@ def _regions(a: Tensor, front: Tensor, back: Tensor, thr: float) -> Tensor:
         beside = (gap <= REACH) & (f | k)
         total = np.bincount(near[beside], minlength=count + 1)
         fronts = np.bincount(near[beside], weights=f[beside], minlength=count + 1)
-        joins = 2 * fronts > total
-        joins[0] = False
-        told = total > 0
-        told[0] = False
-        f = f | joins[labels]
-        k = k | (told & ~joins)[labels]
-    f = _components(f, lambda sizes: sizes >= SPECK)
-    holes = ndimage.binary_fill_holes(f) & ~f
-    f = f | (holes & ~_components(holes, lambda sizes: sizes >= HOLE))
-    return torch.from_numpy(f).to(front.device)
+        joins, told = 2 * fronts > total, total > 0
+        joins[0] = told[0] = False
+        f, k = f | joins[labels], k | (told & ~joins)[labels]
+    labels, _ = ndimage.label(f)
+    keep = np.bincount(labels.flatten()) >= SPECK
+    keep[0] = False
+    return torch.from_numpy(keep[labels]).to(front.device)
 
 
 def _zone(front: Tensor) -> Tensor:
@@ -259,43 +239,31 @@ def _over_holds(count: int, value: Callable[[int], Tensor], front: Track,
     """Every frame's `value(n)` (C, H, W, in [0, 1]) averaged over the run of frames through which the pixel did not
     change in the front's coordinates, so what holds on screen has one transmission for as long as it holds.
     Returned in half precision."""
-    stored = [value(n).half() for n in range(count)]
-    size = tuple(stored[0].shape[-2:])
+    own = [torch.cat([v, torch.ones_like(v[:1])]).half() for v in map(value, range(count))]
 
     def carried(x: Tensor, n: int, m: int) -> Tensor:
-        return x if len(tracks_.runs(front)) == 1 else geometry.sample(x.float(), _step(front, n, m), size)[0].half()
+        step = _step(front, n, m)
+        return kept[n][m].half() * (x if len(tracks_.runs(front)) == 1 else geometry.sample(x.float(), step)[0].half())
 
-    def same(n: int, m: int) -> Tensor:
-        return kept[n][m].half()
-
-    sums, counts = [stored[0].half()], [torch.ones(size, dtype=torch.half, device=stored[0].device)]
+    ahead = [own[0]]
     for n in range(1, count):
-        keep = same(n, n - 1)
-        sums.append(stored[n].half() + keep * carried(sums[n - 1], n, n - 1))
-        counts.append(1 + keep * carried(counts[n - 1][None], n, n - 1)[0])
-    back_sum, back_count = stored[-1].half(), counts[0] * 0 + 1
-    stored[-1] = (sums[-1].float() / counts[-1].float()).half()
-    for n in range(count - 2, -1, -1):
-        keep = same(n, n + 1)
-        back_sum = stored[n].half() + keep * carried(back_sum, n, n + 1)
-        back_count = 1 + keep * carried(back_count[None], n, n + 1)[0]
-        total = sums[n].float() + back_sum.float() - stored[n].float()
-        stored[n] = (total / (counts[n].float() + back_count.float() - 1)).half()
-        sums[n] = counts[n] = None
-    return stored
+        ahead.append(own[n] + carried(ahead[-1], n, n - 1))
+    out, behind = [None] * count, own[-1]
+    for n in range(count - 1, -1, -1):
+        behind = behind if n == count - 1 else own[n] + carried(behind, n, n + 1)
+        total = ahead[n].float() + behind.float() - own[n].float()
+        out[n], ahead[n], own[n] = (total[:-1] / total[-1]).half(), None, None
+    return out
 
 
 def _ahead(proof: list[Evidence], back: Track, front: Track) -> bool:
     """Whether `back` is the one in front after all: the pixels proven to follow `front` keep their place under
     `back`'s motion much better than under `front`'s own. A front stays in front on anything less."""
-    with_front = with_back = 0.0
-    for n in range(0, len(proof) - 1, max(1, (len(proof) - 1) // 12)):
-        target = dilate(proof[n + 1].front, 1)
-        for track in (front, back):
-            moved, _ = geometry.sample(proof[n].front[None].float(), _step(track, n + 1, n), tuple(target.shape), 'nearest')
-            hit = float(((moved[0] > 0.5) & target).sum())
-            with_front, with_back = (with_front + hit, with_back) if track is front else (with_front, with_back + hit)
-    return with_back > SWAP * with_front
+    def hits(track: Track) -> float:
+        picks = range(0, len(proof) - 1, max(1, (len(proof) - 1) // 12))
+        moved = [geometry.sample(proof[n].front[None].float(), _step(track, n + 1, n), mode='nearest')[0][0] for n in picks]
+        return sum(float(((m > 0.5) & dilate(proof[n + 1].front, 1)).sum()) for m, n in zip(moved, picks))
+    return hits(back) > SWAP * hits(front)
 
 
 def _transmission(a: Tensor, lit: Tensor, known: Tensor, front: Tensor, others: list[tuple[Tensor, Tensor, Tensor]],
@@ -309,8 +277,7 @@ def _transmission(a: Tensor, lit: Tensor, known: Tensor, front: Tensor, others: 
     far, index = F.max_pool2d(away[None, None], 2 * OUTSIDE + 1, 1, OUTSIDE, return_indices=True)
     ink = a.flatten(1)[:, index.flatten()].view_as(a)
     pairs = [(a - ink, lit - ink, known & (far[0, 0] >= 0))] + [(c - a, lit_m - lit, ok) for c, lit_m, ok in others]
-    num = torch.zeros_like(base)
-    den = torch.zeros_like(base)
+    num, den = torch.zeros_like(base), torch.zeros_like(base)
     for di, db, ok in pairs:
         power = (db * db).sum(0)
         dot = (di * db).sum(0)
@@ -319,8 +286,33 @@ def _transmission(a: Tensor, lit: Tensor, known: Tensor, front: Tensor, others: 
         den += torch.where(fits, power, torch.zeros_like(power))
     prior = PRIOR * thr * thr
     mixed = ((num + prior * base) / (den + prior)).clamp(0, 1)
-    mixed = torch.where(mixed < 0.1, torch.zeros_like(mixed), torch.where(mixed > 0.9, torch.ones_like(mixed), mixed))
+    mixed = torch.where((mixed < 0.1) | (mixed > 0.9), mixed.round(), mixed)
     return torch.where(dilate(front, OUTSIDE) & dilate(~front, INSIDE), mixed, base)
+
+
+def _held(unsure: Tensor, shown: Tensor, back: Track, n: int, seen: Tensor) -> Tensor:
+    """The pockets of frame `n` that hold still with the front, whole. A pocket is a region of `shown` (the front lets
+    something through) where a square half a step of the backdrop wide does not fit, or fits in under `CORE` squares'
+    room. It holds when it reads an `unsure` pixel of the back layer at some time frame `n` is shown, or has no pixel
+    proven to move with the backdrop (`seen`)."""
+    size = tuple(unsure.shape)
+    centre = torch.tensor([[size[1] / 2, size[0] / 2]], dtype=torch.float64, device=unsure.device)
+    reads, reach = torch.zeros_like(unsure), 0.0
+    for k in range(-SWEEP // 2, SWEEP // 2 + 1):
+        a = back.matrices[n] @ torch.linalg.inv(tracks_.sample(back, n + k / SWEEP))
+        reads |= geometry.sample(unsure[None].float(), a, size, 'nearest')[0][0] > 0.5
+        reach = max(reach, float((geometry.apply(a, centre) - centre).norm()))
+    r = max(1, round(reach / 2))
+    wide = shown & dilate(~dilate(~shown, r), r)
+    cores, _ = ndimage.label(wide.cpu().numpy())
+    small = np.bincount(cores.flatten()) < CORE * (2 * r + 1) ** 2
+    small[0] = False
+    pockets, count = ndimage.label((shown & ~wide).cpu().numpy() | small[cores])
+    pockets = torch.from_numpy(pockets).to(unsure.device)
+    tally = lambda mask: torch.bincount(pockets[mask & (pockets > 0)], minlength=count + 1)
+    hold = (tally(reads) > 0) | (tally(seen) == 0)
+    hold[0] = False
+    return hold[pockets]
 
 
 def split(frames: Tensor, tracks: list[Track]) -> Callable[..., list[Layer]] | None:
@@ -329,7 +321,8 @@ def split(frames: Tensor, tracks: list[Track]) -> Callable[..., list[Layer]] | N
 
     Which of the two is in front is read from the frames. Where the front covers the back layer, it is
     completed from the nearest frames that show that point of the backdrop, and from the backdrop's plate where
-    none does. A low frequency lighting field stays on the front layer, so a flash or a glow's halo does not
+    none does; a pocket that would show a plate value, or that no frame proves to be backdrop, holds still with the
+    front, whole, for as long as the drawing around it holds. A low frequency lighting field stays on the front layer, so a flash or a glow's halo does not
     slide with the backdrop. Returns None when the shot is not of that kind, or when under `FRONT` of the
     frame is proven to stand in front (the shot is then one moving image).
     """
@@ -388,9 +381,20 @@ def split(frames: Tensor, tracks: list[Track]) -> Callable[..., list[Layer]] | N
                 others.append((there[:3], there[3:], known & inside & (seen_m[0] > 0.5)))
         return _transmission(a, b, known, fronts[n], others, thr)
 
+    def held(n: int, trans: Tensor, without: frozenset = frozenset()) -> tuple[list[tuple[int, Tensor]], Tensor]:
+        """The neighbour that completes each pixel of frame `n`'s back layer that is not its own, and the pockets that
+        hold still with the front (`_held`), unsure where no neighbour shows the pixel clear of its front."""
+        need, takes = ~((trans > 0.999) & ~dilate(fronts[n], 2)), []
+        for m in (n + 1, n - 1, n + 2, n - 2):
+            if 0 <= m < count and m not in without and need.any():
+                clear, inside = geometry.sample((~dilate(fronts[m], 3))[None].float(), _step(back, n, m), size, 'nearest')
+                takes.append((m, need & inside & (clear[0] > 0.5)))
+                need = need & ~takes[-1][1]
+        return takes, _held(need, trans > 0, back, n, proof[n].once)
+
     def soft(n: int) -> Tensor:
         t = edge(n)[None]
-        return torch.cat([t, ((t > 0) & (t < 1)).float()])
+        return torch.cat([t, ((t > 0) & (t < 1)).float(), held(n, t[0])[1][None].float()])
 
     through = _over_holds(count, soft, front, kept)
     cache: dict[tuple[int, frozenset], list[Layer]] = {}
@@ -401,20 +405,14 @@ def split(frames: Tensor, tracks: list[Track]) -> Callable[..., list[Layer]] | N
             return cache[n, without]
         a = frame(n)
         b, _ = lit(n)
-        mean, partly = through[n][0].float(), through[n][1].float()
-        trans = torch.where(partly >= 0.5, mean, mean.round())[None].expand_as(a)
-        pure = (trans[0] > 0.999) & ~dilate(fronts[n], 2)
+        mean, partly, ever = (x.float() for x in through[n])
+        trans = torch.where(partly >= 0.5, mean, mean.round())
+        takes, hold = held(n, trans, without)
         behind = b - shine(n)
-        need = ~pure
-        for m in (n + 1, n - 1, n + 2, n - 2):
-            if 0 <= m < count and m not in without and need.any():
-                step = _step(back, n, m)
-                other, inside = geometry.warp(frame(m) - shine(m), step)
-                clear, _ = geometry.sample((~dilate(fronts[m], 3))[None].float(), step, size, 'nearest')
-                take = need & inside & (clear[0] > 0.5)
-                behind = torch.where(take[None], other, behind)
-                need = need & ~take
-        behind = torch.where(pure[None], a - shine(n), behind)
+        for m, take in takes:
+            behind = torch.where(take[None], geometry.warp(frame(m) - shine(m), _step(back, n, m))[0], behind)
+        behind = torch.where(((trans > 0.999) & ~dilate(fronts[n], 2))[None], a - shine(n), behind)
+        trans = torch.where(hold | (ever > 0), 0.0, trans)[None].expand_as(a)
         out = [Layer(bi, behind, torch.zeros_like(a)), Layer(fi, a - trans * behind, trans)]
         while len(cache) >= KEEP:
             cache.pop(next(iter(cache)))

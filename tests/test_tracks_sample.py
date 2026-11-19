@@ -1,3 +1,6 @@
+import math
+
+import numpy as np
 import torch
 
 from cadence import geometry as g
@@ -68,3 +71,18 @@ def test_steps_into_and_out_of_a_rest_take_as_long_as_the_steps_beside_them():
     assert abs(float(tracks.sample(t, 8.0)[0, 2]) - 30.0) < 1e-9
     assert float(tracks.sample(t, 13.5)[0, 2]) < 90.0
     assert float(tracks.sample(t, 14.0)[0, 2]) == 90.0
+
+
+def test_a_knot_of_a_smooth_track_is_where_the_others_put_it():
+    """Eased pans, steps on threes then twos and an accelerating zoom predict their own knots within a pixel; steps of
+    12 and 25 px in turn miss by about 6."""
+    cx, cy = (SIZE[1] - 1) / 2, (SIZE[0] - 1) / 2
+    eased = [g.translation(-30 * (1 - math.cos(math.pi * n / 15)), 0) for n in range(16)]
+    hold = [n // 3 if n < 9 else 3 + (n - 9) // 2 for n in range(17)]
+    zoom = [g.about(g.similarity(1.004 ** k * 1.003 ** (k * k), 0, 0, 0), cx, cy) for k in hold]
+    steps = [g.translation(-14.0 * k - 0.5 * k * k, 0) for k in hold]
+    xs = np.cumsum([0] + [12, 25] * 3)
+    shuttle = [g.translation(-float(xs[n // 3]), 0) for n in range(21)]
+    for ms, model in ((eased, 'translation'), (steps, 'translation'), (zoom, 'similarity')):
+        assert tracks._misses(track_of(ms, model)) < 1
+    assert tracks._misses(track_of(shuttle, 'translation')) > 5

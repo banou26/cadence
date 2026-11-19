@@ -106,14 +106,16 @@ def test_a_held_layer_over_a_sliding_one_is_the_identity_track(device):
     assert identity_of(result).support > 0.05
 
 
-def test_a_stepped_layer_holds_exactly_and_steps_where_it_steps(device):
-    xs = [-15.0 * (n // 3) - 0.4 * (n // 3) ** 2 for n in range(18)]
+@pytest.mark.parametrize('count', [18, 51])
+def test_a_stepped_layer_holds_exactly_and_steps_where_it_steps(device, count):
+    """Also on a shot long enough to be linked on frames apart: one that steps is linked on consecutive frames."""
+    xs = [-15.0 * (n // 3) - 0.4 * (n // 3) ** 2 for n in range(count)]
     truth = [g.translation(x - 120, -30) for x in xs]
-    tex = texture(400, 900, device, 6)
-    result = tracks.estimate(frames_of([(tex, None, truth)], 18, device))
+    tex = texture(400, 1500, device, 6)
+    result = tracks.estimate(frames_of([(tex, None, truth)], count, device))
     assert len(moving(result)) == 1
     track = moving(result)[0]
-    assert tracks.runs(track) == [(3 * k, 3 * k + 2) for k in range(6)]
+    assert tracks.runs(track) == [(3 * k, min(3 * k + 2, count - 1)) for k in range((count + 2) // 3)]
     assert error(track, truth) < 0.05
     assert result[0] is track and identity_of(result).support < 0.01, 'what holds with a stepped track is not still'
 
@@ -264,6 +266,20 @@ def test_exact_copies_on_holds_leave_the_threshold_sane(device):
     assert tracks.runs(moving(result)[0]) == [(3 * k, 3 * k + 2) for k in range(6)]
 
 
+def test_the_threshold_of_a_stepped_scene_comes_from_its_steps(device):
+    """Held frames that differ by a tenth of the grain (as encoded holds do) do not set the threshold of a shot that
+    steps on threes: it is measured on the pairs that move."""
+    xs = [-15.0 * (n // 3) for n in range(18)]
+    frames = frames_of([(texture(400, 900, device, 16), None, [g.translation(x - 120, -30) for x in xs])], 18, device,
+                       noise=3.0)
+    quiet = frames.clone()
+    gen = torch.Generator().manual_seed(9)
+    for n in [n for n in range(18) if n % 3]:
+        tiny = 0.3 * 257 * torch.randn(quiet[n].shape, generator=gen).to(device)
+        quiet[n] = (quiet[n - 1].float() + tiny).round().clamp(0, 65535).to(torch.uint16)
+    assert threshold(quiet) > 0.8 * threshold(frames)
+
+
 def test_a_track_broken_by_a_long_redraw_is_one_track(device):
     truth = offset(-150, -30, pan([-7.0] * 17))
     tex = texture(400, 900, device, 17)
@@ -335,6 +351,15 @@ def test_planes_a_few_pixels_apart_are_linked_over_a_long_shot(device):
     for v in (-2.0, -5.5, -9.0):
         track = min(found, key=lambda t: abs(float(np.median(speeds(t)[:, 0])) - v))
         assert abs(speeds(track)[:, 0] - v).max() < 0.25 and abs(speeds(track)[:, 1]).max() < 0.25
+
+
+def test_a_long_eased_pan_comes_to_rest_where_it_does(device):
+    """Linked on frames 4 apart, a pan that eases into a rest is spread over the frames along a curve, so it slows down
+    and stops where it does rather than a few frames early."""
+    shot = pytest.importorskip('cadence.synth').make('pan', (270, 480), 97, 0, device)
+    pan = min(moving(tracks.estimate(shot.frames)), key=lambda t: corners_error(t, shot.tracks[0].matrices, (270, 480)))
+    assert corners_error(pan, shot.tracks[0].matrices, (270, 480)) < 0.25
+    assert abs(tracks.runs(pan)[-1][0] - tracks.runs(shot.tracks[0])[-1][0]) <= 1
 
 
 def snowing(frames, seed=5):

@@ -566,8 +566,8 @@ def _follow(lum: Tensor, pairs: list[Pair], p0: int, k0: int, used: set, tau: fl
     against the identity (`_vote`). The pair holds when the
     identity explains most of the told pixels and predicts them no worse than the candidate (or the expected motion
     when there is none); it moves when the candidate explains most of them; else the track's content is redrawn
-    there, unless a candidate moving back against the expected motion explains most of them: a slide that snaps back
-    is not one track, and the chain ends before that pair. It stops after `gap` redraws in a row on which the
+    there, unless a candidate moving back against the expected motion explains most of them, and more than the
+    expected motion does: a slide that snaps back is not one track, and the chain ends before that pair. It stops after `gap` redraws in a row on which the
     candidate explains no more than the identity (where it explains more, the content shows in part), or `still`
     pairs without a move. It starts and ends with a move, or
     with redraws that reach the end of the shot: content hidden there moves on as it moves where it shows."""
@@ -598,7 +598,7 @@ def _follow(lum: Tensor, pairs: list[Pair], p0: int, k0: int, used: set, tau: fl
             else:
                 back = [pairs[q].matrices[c] for c in range(1, len(pairs[q].matrices))
                         if _shift(pairs[q].matrices[c], size) @ expected < -0.5 * expected @ expected]
-                if any(_vote(lum[q:q + 1], lum[q + 1:q + 2], seen, b, tau)[1] >= 0.5 for b in back):
+                if any(v[1] >= max(0.5, vote[1]) for v in (_vote(lum[q:q + 1], lum[q + 1:q + 2], seen, b, tau) for b in back)):
                     break
                 states[q], motion = REDRAW, _motion(expected, size)
                 misses = 0 if vote[1] > vote[0] else misses + 1
@@ -767,7 +767,7 @@ def _motions(frames: Tensor, chain: Chain, pairs: list[Pair], tau: float,
         region = regions[end] if step == -1 else _carry(regions[end], _motion(own[end], size))
         q = end + step
         while 0 <= q < len(frames) - 1 and q not in states and end - step in own and float(region.sum()) > 1:
-            expected, _ = _fit(own, q)
+            expected, _ = _fit({p: moves[p] for p in moves if states[p] == MOVE}, q)
             m = _measure(frames, [q], [_motion(expected, size)], [region], model, tau)[0]
             if _still(frames, q, m, region, tau) or np.abs(_shift(m, size) - expected).max() > 2 + 0.1 * np.abs(expected).max():
                 break

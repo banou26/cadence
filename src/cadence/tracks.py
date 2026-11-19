@@ -19,6 +19,10 @@ CELL = 4
 LEAST = 0.002
 SCALES = 20
 SUPPORT = 0.001
+STRIDES = (1, 2, 4, 8)
+COARSE = 24
+MOVES = 0.01
+POINTS = 1 << 16
 
 
 def _corners(size: tuple[int, int]) -> np.ndarray:
@@ -178,14 +182,14 @@ def _windows(h: int, w: int) -> list[tuple[slice, slice, int, float]]:
     return out
 
 
-def _translations(half: Tensor, pairs: list[int]) -> list[list[tuple[float, float, float]]]:
-    """Per pair: translation seeds (dx, dy, height) at full resolution from the peaks of every window."""
-    hp = _highpass(half[pairs[0]:pairs[-1] + 2])
-    a, b = hp[:-1, 0], hp[1:, 0]
-    out = [[] for _ in pairs]
+def _translations(a: Tensor, b: Tensor) -> list[list[tuple[float, float, float]]]:
+    """Per pair of half resolution lumas (a[i], b[i]): translation seeds (dx, dy, height) at full resolution from the
+    peaks of every window."""
+    a, b = _highpass(a)[:, 0], _highpass(b)[:, 0]
+    out = [[] for _ in a]
     for rows, cols, count, least in _windows(*a.shape[-2:]):
         shifts, heights = _peaks(a[:, rows, cols], b[:, rows, cols], count)
-        for i in range(len(pairs)):
+        for i in range(len(a)):
             out[i] += [(2 * float(s[0]), 2 * float(s[1]), float(v)) for s, v in zip(shifts[i], heights[i]) if v >= least]
     return out
 
@@ -211,26 +215,25 @@ def _sample(image: Tensor, m: Tensor, step: int = 1) -> tuple[Tensor, Tensor]:
     return out, (sx >= 0) & (sx <= w - 1) & (sy >= 0) & (sy <= h - 1)
 
 
-def _zooms(half: Tensor, pairs: list[int], scale: float = 2 / 255) -> list[Tensor]:
-    """Per pair: a zoom seed at full resolution (3, 3): the best zoom about the frame centre on a grid of scales 1
-    percent apart (up to `SCALES` percent) with the translation that follows it, aligned on the whole frame at
-    quarter and then half resolution (loss scale `scale`)."""
-    q = F.avg_pool2d(half[pairs[0]:pairs[-1] + 2], 2)
-    hp = _highpass(q)
-    h, w = q.shape[-2:]
+def _zooms(a: Tensor, b: Tensor, scale: float = 2 / 255) -> list[Tensor]:
+    """Per pair of half resolution lumas (a[i], b[i]): a zoom seed at full resolution (3, 3): the best zoom about the
+    frame centre on a grid of scales 1 percent apart (up to `SCALES` percent) with the translation that follows it,
+    aligned on the whole frame at quarter and then half resolution (loss scale `scale`)."""
+    qa, qb = F.avg_pool2d(a, 2), F.avg_pool2d(b, 2)
+    ha, hb = _highpass(qa), _highpass(qb)
+    h, w = qa.shape[-2:]
     scales = [math.exp(0.01 * k) for k in range(-SCALES, SCALES + 1)]
-    zooms = torch.stack([_zoom(s, h, w, q.device) for s in scales])
+    zooms = torch.stack([_zoom(s, h, w, qa.device) for s in scales])
     init = []
-    for i in range(len(pairs)):
-        moved, _ = _sample(hp[i + 1:i + 2].expand(len(scales), -1, -1, -1), zooms)
-        shifts, heights = _peaks(hp[i:i + 1, 0].expand(len(scales), -1, -1), moved[:, 0], 1)
+    for i in range(len(a)):
+        moved, _ = _sample(hb[i:i + 1].expand(len(scales), -1, -1, -1), zooms)
+        shifts, heights = _peaks(ha[i:i + 1, 0].expand(len(scales), -1, -1), moved[:, 0], 1)
         best = int(heights[:, 0].argmax())
         m = zooms[best].clone()
         m[:2, 2] += m[:2, :2] @ shifts[best, 0].double()
         init.append(m)
-    found = _align(q[:-1], q[1:], torch.stack(init), torch.ones_like(q[1:]), 'similarity', scale)
-    h2 = half[pairs[0]:pairs[-1] + 2]
-    found = _align(h2[:-1], h2[1:], _finer(found), torch.ones_like(h2[1:]), 'similarity', scale)
+    found = _align(qa, qb, torch.stack(init), torch.ones_like(qa), 'similarity', scale)
+    found = _align(a, b, _finer(found), torch.ones_like(a), 'similarity', scale)
     return list(_finer(found).cpu())
 
 
@@ -266,6 +269,7 @@ def _align(a: Tensor, b: Tensor, m: Tensor, weight: Tensor, model: str, scale: f
     gy = F.pad(b[..., 2:, :] - b[..., :-2, :], (0, 0, 1, 1)) / 2
     stack = torch.cat([b, gx, gy], 1)
     at = (weight.flatten(1) > 0.05).any(0).nonzero()[:, 0]
+    at = at[::max(1, len(at) // POINTS)]
     ys, xs = (at // w).float(), (at % w).float()
     a, weight = a.flatten(1)[:, at], weight.flatten(1)[:, at]
     m = m.to(a.device, torch.float64).clone()
@@ -306,22 +310,39 @@ def _readings(a: Tensor, b: Tensor, ms: Tensor) -> tuple[Tensor, Tensor, Tensor]
     return F.relu(shown[:, 0] - a) + F.relu(a - shown[:, 1]), shown, valid
 
 
-def _apart(shown: Tensor, k: int, j: int) -> Tensor:
-    """How far apart two readings are: the difference of the 3 x 3 means they show, in which grain fixed to the
-    screen averages out while what moves does not."""
-    return (shown[k, 3] - shown[j, 3]).abs()
+def _cells(x: Tensor) -> Tensor:
+    """Sums of `x` (..., h, w) over cells of `CELL` x `CELL` points, spread back over the points."""
+    s = F.avg_pool2d(x.reshape(-1, 1, *x.shape[-2:]), CELL, ceil_mode=True, divisor_override=1)
+    return F.interpolate(s, scale_factor=CELL, mode='nearest')[..., :x.shape[-2], :x.shape[-1]].reshape(x.shape)
 
 
-def _decisive(r: Tensor, shown: Tensor, valid: Tensor, tau: float) -> Tensor:
-    """Bool (K, h, w): the pixels each candidate explains (interval residual within `tau`) where every other one
-    reads inside the frame, fails and reads over `2 tau` away (`_apart`)."""
+def _energy(r: Tensor, tau: float) -> Tensor:
+    """Per candidate (K, h, w): the robust energy (Geman-McClure at scale `tau`) of the interval residuals `r` over the
+    cell of each point, plus `tau^2`, so that twice one is a margin grain does not reach (as the interval test, it
+    tolerates a shift under a pixel)."""
+    return _cells(r * r / (1 + (r / tau) ** 2)) + tau ** 2
+
+
+def _told(d: Tensor, tau: float) -> Tensor:
+    """Where two readings whose 3 x 3 means differ by `d` are told apart: by over `2 tau` at the point (grain fixed to
+    the screen averages out in a mean, what moves does not), or over its cell in aggregate, the sum of squares over
+    `(2 tau)^2` plus what grain of up to `tau` in both means adds."""
+    return (d.abs() > 2 * tau) | (_cells(d * d) > (4 + 2 * CELL ** 2 / 9) * tau ** 2)
+
+
+def _decisive(r: Tensor, shown: Tensor, valid: Tensor, energy: Tensor, tau: float) -> Tensor:
+    """Bool (K, h, w): the points each candidate explains decisively. At the point: within `tau` (interval residual
+    `r`) where every other one reads inside the frame, fails and reads over `2 tau` away. Over a cell where no point is
+    decisive for any candidate but the cell is (dark low contrast paint): the candidate explains three quarters of
+    its points, and every other one reads it inside the frame, is told apart in aggregate (`_told`) and has over
+    twice its `energy`."""
     e = (r <= tau) & valid
-    out = e.clone()
-    for k in range(len(r)):
-        for j in range(len(r)):
-            if j != k:
-                out[k] &= ~e[j] & (_apart(shown, k, j) > 2 * tau) & valid[j]
-    return out
+    d = shown[:, None, 3] - shown[None, :, 3]
+    other = ~torch.eye(len(r), dtype=torch.bool, device=r.device)[:, :, None, None]
+    point = e & (~other | (~e[None] & (d.abs() > 2 * tau) & valid[None])).all(1)
+    inside = (_cells((~valid).float()) == 0) & (_cells(point.any(0).float()) == 0)
+    cell = (~other | (_told(d, tau) & (energy[None] > 2 * energy[:, None]) & inside[None])).all(1)
+    return point | (cell & inside & (_cells(e.float()) >= 0.75 * CELL ** 2))
 
 
 def _dedupe(ms: Tensor, score: list[float], size: tuple[int, int], within: float) -> list[int]:
@@ -334,15 +355,15 @@ def _dedupe(ms: Tensor, score: list[float], size: tuple[int, int], within: float
     return keep
 
 
-def _cover(e: Tensor) -> list[int]:
+def _cover(e: Tensor, least: float = LEAST) -> list[int]:
     """Candidates taken greedily from the identity by how many pixels they explain (`e`, K x h x w) that the ones
-    already taken do not, while that gain is at least `LEAST` of the frame."""
+    already taken do not, while that gain is at least `least` of the frame."""
     taken, covered = [0], e[0].clone()
     while len(taken) < len(e):
         rest = [k for k in range(len(e)) if k not in taken]
         gain = (e[rest] & ~covered).float().mean((1, 2))
         best = int(gain.argmax())
-        if float(gain[best]) < LEAST:
+        if float(gain[best]) < least:
             break
         taken.append(rest[best])
         covered |= e[rest[best]]
@@ -351,9 +372,10 @@ def _cover(e: Tensor) -> list[int]:
 
 def _pairs(lum: Tensor, half: Tensor, seeds: list[tuple[Tensor, list[str], list[float]]], tau: float,
            rounds: int = 2, chunk: int = 8) -> list[Pair]:
-    """Per pair, the candidates (from `seeds`) that add enough to what the others explain (`_cover`) and explain
-    enough of the frame decisively (full resolution luma `lum`, the weakest dropped first), each refined on its own
-    decisive pixels at half resolution (`half`), `rounds` times."""
+    """Per pair, the candidates (from `seeds`) that add enough to what the others explain (`_cover`; a candidate whose
+    cell energy is over twice the least does not explain the cell's pixels) and explain enough of the frame
+    decisively (full resolution luma `lum`, the weakest dropped first), each refined on its own decisive pixels at
+    half resolution (`half`), `rounds` times."""
     size = tuple(lum.shape[-2:])
     out = []
     for first in range(0, len(seeds), chunk):
@@ -365,10 +387,12 @@ def _pairs(lum: Tensor, half: Tensor, seeds: list[tuple[Tensor, list[str], list[
                 a, b = lum[first + i:first + i + 1], lum[first + i + 1:first + i + 2]
                 keep = sorted(_dedupe(ms, score, size, 0.6))
                 r, _, valid = _readings(a, b, ms[keep])
-                keep = [keep[k] for k in _cover((r <= tau) & valid)]
+                energy = _energy(r, tau)
+                keep = [keep[k] for k in _cover((r <= tau) & valid & (energy <= 2 * energy.amin(0)))]
                 ms, models = ms[keep], [models[k] for k in keep]
                 r, shown, valid = _readings(a, b, ms)
-                d = _decisive(r, shown, valid, tau)
+                energy = _energy(r, tau)
+                d = _decisive(r, shown, valid, energy, tau)
                 while len(ms) > 1:
                     support = d.float().mean((1, 2))
                     weakest = int(support[1:].argmin()) + 1
@@ -376,8 +400,8 @@ def _pairs(lum: Tensor, half: Tensor, seeds: list[tuple[Tensor, list[str], list[
                         break
                     keep = [k for k in range(len(ms)) if k != weakest]
                     ms, models = ms[keep], [models[k] for k in keep]
-                    r, shown, valid = r[keep], shown[keep], valid[keep]
-                    d = _decisive(r, shown, valid, tau)
+                    r, shown, valid, energy = r[keep], shown[keep], valid[keep], energy[keep]
+                    d = _decisive(r, shown, valid, energy, tau)
                 item[:] = [ms, models, [float(x) for x in d.float().mean((1, 2))], d]
                 jobs += [(i, k) for k in range(1, len(ms))]
             if it == rounds:
@@ -397,19 +421,25 @@ def _pairs(lum: Tensor, half: Tensor, seeds: list[tuple[Tensor, list[str], list[
     return out
 
 
-def _noise(lum: Tensor, seeds: list[tuple[Tensor, list[str], list[float]]], count: int = 12) -> float:
-    """The match threshold of the interval test on full resolution luma `lum`: per pair, the 99.5th percentile of the
-    interval residual under the seed that explains each pixel best, of the seeds a greedy cover keeps (`_cover`
-    within 4 codes, so stray seeds cannot explain grain), over the pixels whose 5 x 5 neighbourhood all matches
-    within three thresholds (what none explains set aside); the median over `count` pairs spread over the pairs
-    that are not bit identical (an exact copy says nothing about the noise), iterated twice from 8 codes."""
-    differ = [p for p in range(len(seeds)) if not torch.equal(lum[p], lum[p + 1])]
-    picks = np.unique(np.linspace(0, len(differ) - 1, count).round().astype(int)).tolist() if differ else []
-    rs = []
-    for p in [differ[k] for k in picks]:
-        r, _, valid = _readings(lum[p:p + 1], lum[p + 1:p + 2], seeds[p][0].to(lum.device))
+def _noise(lum: Tensor, half: Tensor, size: tuple[int, int], count: int = 12) -> tuple[float, bool]:
+    """The match threshold of the interval test on full resolution luma `lum` (`half` at half resolution), and
+    whether the shot steps. Consecutive pairs are sampled in `count` couples spread over the shot. A pair moves when
+    seeds (`_seeds`) other than the identity explain over `MOVES` of the frame within 4 codes that the identity does
+    not (`_cover`). The threshold is the median, over the pairs that move and are not bit identical (a held pair of
+    encoded footage copies its pixels), of the 99.5th percentile of the interval residual under the seed that explains
+    each cell best (a seed that wins single pixels only explains grain), over the pixels whose 5 x 5 neighbourhood all
+    matches within three thresholds (what none explains set aside), iterated twice from 8 codes. The shot steps when
+    in at least 3 couples one pair moves and the other does not."""
+    starts = np.unique(np.linspace(0, max(len(lum) - 3, 0), count).round().astype(int))
+    picks = sorted({p for q in starts for p in (q, q + 1) if p < len(lum) - 1})
+    at = torch.tensor(picks, device=half.device)
+    moves, rs = {}, []
+    for p, (ms, _, _) in zip(picks, _seeds(half[at], half[at + 1], size)):
+        r, _, valid = _readings(lum[p:p + 1], lum[p + 1:p + 2], ms.to(lum.device))
         r = torch.where(valid, r, 1.0)
-        rs.append(r[_cover(r <= 4 / 255)].amin(0))
+        moves[p] = len(_cover(r <= 4 / 255, MOVES)) > 1
+        if moves[p] and not torch.equal(lum[p], lum[p + 1]):
+            rs.append(r.gather(0, _cells(r).argmin(0, keepdim=True))[0])
     tau = 8 / 3 / 255
     for _ in range(2):
         per = []
@@ -417,17 +447,18 @@ def _noise(lum: Tensor, seeds: list[tuple[Tensor, list[str], list[float]]], coun
             ok = -F.max_pool2d(-(r <= 3 * tau)[None, None].float(), 5, 1, 2)[0, 0] > 0.5
             per.append(float(r[ok].quantile(0.995)) if ok.any() else 3 * tau)
         tau = float(np.median(per)) if per else tau
-    return max(tau, 0.25 / 255)
+    return max(tau, 0.25 / 255), sum(moves[q] != moves.get(q + 1, moves[q]) for q in starts) >= 3
 
 
-def _seeds(half: Tensor, size: tuple[int, int], most: int = 12, chunk: int = 16) -> list[tuple[Tensor, list[str], list[float]]]:
-    """Per pair: the identity, translation seeds from phase correlation peaks (the `most` highest) and a zoom seed
-    (`_zooms`); at full resolution, with their peak heights (-1 for the zoom), near duplicates removed."""
+def _seeds(a: Tensor, b: Tensor, size: tuple[int, int], most: int = 12,
+           chunk: int = 16) -> list[tuple[Tensor, list[str], list[float]]]:
+    """Per pair of half resolution lumas (a[i], b[i]): the identity, translation seeds from phase correlation peaks
+    (the `most` highest) and a zoom seed (`_zooms`); at full resolution, with their peak heights (-1 for the zoom),
+    near duplicates removed."""
     eye = torch.eye(3, dtype=torch.float64)
     out = []
-    for i in range(0, len(half) - 1, chunk):
-        pairs = list(range(i, min(i + chunk, len(half) - 1)))
-        for shifts, zoom in zip(_translations(half, pairs), _zooms(half, pairs)):
+    for i in range(0, len(a), chunk):
+        for shifts, zoom in zip(_translations(a[i:i + chunk], b[i:i + chunk]), _zooms(a[i:i + chunk], b[i:i + chunk])):
             ms, models, score = [eye], ['identity'], [math.inf]
             for dx, dy, v in shifts:
                 m = eye.clone()
@@ -488,14 +519,14 @@ def _carry(region: Tensor, m: Tensor) -> Tensor:
 
 def _vote(a: Tensor, b: Tensor, region: Tensor, m: Tensor, tau: float) -> list[float]:
     """The identity against the motion `m` over the cells `region` of frame `a` (full resolution luma, read on every
-    other row and column), on the pixels where the two read over `2 tau` apart (`_apart`, the told pixels): the share
-    the identity explains (interval residual within `tau`), the share `m` explains, and the share of those either
-    explains where the identity's value is the closer."""
+    other row and column), on the pixels where the two are told apart (`_told`): the share the identity explains
+    (interval residual within `tau`), the share `m` explains, and the share of those either explains where the
+    identity's value is the closer."""
     r, shown, valid = _readings(a, b, torch.stack([torch.eye(3, dtype=torch.float64), m]).to(a.device))
-    told = _spread_cells(region.to(a.device), r.shape[-2:], CELL) * (_apart(shown, 0, 1) > 2 * tau) * valid[1] * valid[0]
+    told = _spread_cells(region.to(a.device), r.shape[-2:], CELL) * _told(shown[0, 3] - shown[1, 3], tau) * valid[1] * valid[0]
     total = float(told.sum())
     if total <= 0:
-        return [1.0, 1.0, 1.0]
+        return [0.0, 0.0, 0.0]
     e = ((r <= tau) & valid).float()
     x = a[0, 0, ::2, ::2].float()
     either = told * torch.maximum(e[0], e[1])
@@ -524,8 +555,9 @@ def _follow(lum: Tensor, pairs: list[Pair], p0: int, k0: int, used: set, tau: fl
     against the identity (`_vote`). The pair holds when the
     identity explains most of the told pixels and predicts them no worse than the candidate (or the expected motion
     when there is none); it moves when the candidate explains most of them; else the track's content is redrawn
-    there. It stops after `gap` redraws in a row or `still` pairs without a move; it
-    starts and ends with a move."""
+    there. It stops after `gap` redraws in a row on which the candidate explains no more than the identity (where it
+    explains more, the content shows in part), or `still` pairs without a move. It starts and ends with a move, or
+    with redraws that reach the end of the shot: content hidden there moves on as it moves where it shows."""
     eye = torch.eye(3, dtype=torch.float64)
     moves = {p0: _shift(pairs[p0].matrices[k0], size)}
     states, picks, regions = {p0: MOVE}, {p0: k0}, {p0: pairs[p0].decisive[k0]}
@@ -543,7 +575,7 @@ def _follow(lum: Tensor, pairs: list[Pair], p0: int, k0: int, used: set, tau: fl
             cands = sorted((c for c in off if off[c] < tol), key=off.get)[:1]
             m = pairs[q].matrices[cands[0]] if cands else _motion(expected, size)
             vote = _vote(lum[q:q + 1], lum[q + 1:q + 2], seen, m, tau)
-            if vote[2] >= 0.5 and vote[0] >= 0.5:
+            if vote[2] >= 0.5 and vote[0] >= 0.75:
                 states[q], motion = HOLD, eye
                 misses = 0
             elif cands and vote[1] >= 0.5:
@@ -552,7 +584,7 @@ def _follow(lum: Tensor, pairs: list[Pair], p0: int, k0: int, used: set, tau: fl
                 misses, last = 0, q
             else:
                 states[q], motion = REDRAW, _motion(expected, size)
-                misses += 1
+                misses = 0 if vote[1] > vote[0] else misses + 1
             if step == -1:
                 region = _carry(region, torch.linalg.inv(motion))
             if q in picks:
@@ -561,11 +593,12 @@ def _follow(lum: Tensor, pairs: list[Pair], p0: int, k0: int, used: set, tau: fl
             if step == 1:
                 region = _carry(region, motion)
             q += step
-    ends = sorted(states)
-    while states[ends[-1]] != MOVE:
-        del states[ends.pop()]
-    while states[ends[0]] != MOVE:
-        del states[ends.pop(0)]
+    for down, edge in ((True, len(pairs) - 1), (False, 0)):
+        ends = sorted(states, reverse=down)
+        cut = ends[:[states[q] for q in ends].index(MOVE)]
+        if cut and (cut[0] != edge or any(states[q] != REDRAW for q in cut)):
+            for q in cut:
+                del states[q]
     return Chain(dict(sorted(states.items())), picks, regions)
 
 
@@ -624,8 +657,8 @@ def _chains(lum: Tensor, pairs: list[Pair], tau: float, size: tuple[int, int], s
 
 def _owned(lum: Tensor, pairs: list[Pair], chain: Chain, q: int, others: list[Tensor], tau: float,
            size: tuple[int, int]) -> float:
-    """The share of the pixels where the track's reading and the identity's are over `2 tau` apart (`_apart`, over
-    the whole frame) that its reading explains, among those neither the identity (where it moves) nor the motions
+    """The share of the pixels where the 3 x 3 means of the track's reading and the identity's are over `2 tau` apart
+    (over the whole frame) that its reading explains, among those neither the identity (where it moves) nor the motions
     `others` of the other tracks at that pair explain: so a step that moves only part of a drawing and leaves the
     rest redrawn is seen as such. Its reading is the identity where it holds, its pick where it moves and the
     expected motion (`_fit`) where it is redrawn."""
@@ -635,7 +668,7 @@ def _owned(lum: Tensor, pairs: list[Pair], chain: Chain, q: int, others: list[Te
     else:
         own = _motion(_fit({p: _shift(pairs[p].matrices[k], size) for p, k in chain.picks.items()}, q)[0], size)
     r, shown, valid = _readings(lum[q:q + 1], lum[q + 1:q + 2], torch.stack([own, pairs[q].matrices[0]] + others).to(lum.device))
-    told = (_apart(shown, 0, 1) > 2 * tau) & valid[0] & valid[1]
+    told = ((shown[0, 3] - shown[1, 3]).abs() > 2 * tau) & valid[0] & valid[1]
     e = (r <= tau) & valid
     mine, claimed = (e[1], e[2:].any(0)) if state == HOLD else (e[0], e[1:].any(0))
     return float((told & mine).sum() / (told & (mine | ~claimed)).sum().clamp(min=1))
@@ -681,37 +714,55 @@ def _still(frames: Tensor, q: int, m: Tensor, region: Tensor, tau: float) -> boo
     return energy(b[0] - a) <= 1.05 * energy(moved[0] - a)
 
 
-def _motions(frames: Tensor, chain: Chain, pairs: list[Pair], tau: float) -> tuple[list[Tensor], dict[int, str], str]:
-    """Per pair, the track's motion and state: its pick where it moves, the identity where it holds and outside the
-    chain, and where it is redrawn the motion of the curve through its nearest moves (`_fit`). A chain that starts or ends on ones goes on as long
-    as its content keeps moving (`_still`), however slowly, along the line of its moves. With the model:
-    similarity when most moves are, else translation; every motion is projected on it."""
+def _motions(frames: Tensor, chain: Chain, pairs: list[Pair], tau: float,
+             stride: int) -> tuple[list[Tensor], dict[int, str], str, dict[int, Tensor]]:
+    """Per pair of consecutive frames, the track's motion and state, and the cells of its first frame that show the
+    track. The chain's pairs are `stride` frames apart: their motions are spread over the frames they span along a
+    shape preserving cubic through where the chain puts the screen corners, which goes on past the last pair when the
+    chain moves there. A move takes its pick, a redrawn pair
+    the motion of the curve through the nearest moves (`_fit`), a held pair and the pairs outside the chain the
+    identity. A chain that starts or ends on ones then goes on as long as its content keeps moving (`_still`),
+    however slowly, within 2 px plus 10 percent of the line of its moves. With the model: similarity when most
+    moves are, else translation; every motion is projected on it."""
     size = tuple(frames.shape[-2:])
-    eye = torch.eye(3, dtype=torch.float64)
     models = [pairs[q].models[k] for q, k in chain.picks.items()]
     model = 'similarity' if 2 * models.count('similarity') > len(models) else 'translation'
-    moves = {q: _shift(pairs[q].matrices[k], size) for q, k in chain.picks.items()}
-    states = dict(chain.states)
-    for step, end in ((-1, min(moves)), (1, max(moves))):
-        region = chain.regions[end] if step == -1 else _carry(chain.regions[end], pairs[end].matrices[chain.picks[end]])
+    coarse = {q: _shift(pairs[q].matrices[k], size) for q, k in chain.picks.items()}
+    span, first, last = range(min(chain.states), max(chain.states) + 1), min(coarse), max(coarse)
+    steps = [np.zeros(8) if chain.states[c] == HOLD else coarse[c] if c in coarse else _fit(coarse, c)[0]
+             if first < c < last else coarse[first if c < first else last] for c in span]
+    at = PchipInterpolator(np.arange(span[0], span[-1] + 2) * stride, np.cumsum([np.zeros(8)] + steps, 0))(np.arange(len(frames)))
+    moves, states, regions = {}, {}, {}
+    for q in range(len(frames) - 1):
+        c = min(q // stride, len(pairs) - 1)
+        state = chain.states.get(c)
+        if state is None or (q >= stride * len(pairs) and state != MOVE):
+            continue
+        states[q] = state
+        if state != HOLD:
+            moves[q] = at[q + 1] - at[q]
+        if q % stride == 0 and q < stride * len(pairs) and c in chain.regions:
+            regions[q] = chain.regions[c]
+        elif q - 1 in regions:
+            regions[q] = _carry(regions[q - 1], _motion(moves.get(q - 1, np.zeros(8)), size))
+    own = {q: moves[q] for q in moves if states[q] == MOVE}
+    for step, end in ((-1, min(own)), (1, max(own))):
+        region = regions[end] if step == -1 else _carry(regions[end], _motion(own[end], size))
         q = end + step
-        while 0 <= q < len(pairs) and end - step in moves and float(region.sum()) > 1:
-            expected, _ = _fit(moves, q)
+        while 0 <= q < len(frames) - 1 and q not in states and end - step in own and float(region.sum()) > 1:
+            expected, _ = _fit(own, q)
             m = _measure(frames, [q], [_motion(expected, size)], [region], model, tau)[0]
             if _still(frames, q, m, region, tau) or np.abs(_shift(m, size) - expected).max() > 2 + 0.1 * np.abs(expected).max():
                 break
-            states[q], moves[q], chain.regions[q] = MOVE, _shift(m, size), region
+            states[q], moves[q], regions[q] = MOVE, _shift(m, size), region
             region = _carry(region, m) if step == 1 else _carry(region, torch.linalg.inv(m))
             q += step
-    out = []
-    for q in range(len(pairs)):
-        state = states.get(q, HOLD)
-        shift = moves[q] if state == MOVE else _fit(moves, q)[0] if state == REDRAW else None
-        out.append(eye if shift is None else torch.from_numpy(_project(_motion(shift, size).numpy(), model, size)))
-    return out, states, model
+    eye = torch.eye(3, dtype=torch.float64)
+    return [torch.from_numpy(_project(_motion(moves[q], size).numpy(), model, size)) if q in moves else eye
+            for q in range(len(frames) - 1)], states, model, regions
 
 
-def _solve(frames: Tensor, chain: Chain, pairs: list[Pair], tau: float,
+def _solve(frames: Tensor, chain: Chain, pairs: list[Pair], tau: float, stride: int,
            baselines: tuple[int, ...] = (1, 2, 4)) -> tuple[list[Tensor], str]:
     """The track's matrix at every frame, one per run of held frames, solved jointly in least squares from motions
     measured at full resolution on its region between frames `baselines` apart wherever it is not redrawn in between
@@ -721,18 +772,18 @@ def _solve(frames: Tensor, chain: Chain, pairs: list[Pair], tau: float,
     Where the screen corners land is linear in the measurements; the least correction to the chained pair motions
     is solved, so a run no measurement reaches keeps them. The first frame's matrix is the identity."""
     size = tuple(frames.shape[-2:])
-    motions, states, model = _motions(frames, chain, pairs, tau)
+    motions, states, model, regions = _motions(frames, chain, pairs, tau, stride)
     count = len(motions) + 1
     run = np.cumsum([0] + [states.get(q, HOLD) != HOLD for q in range(count - 1)])
     chained = [torch.eye(3, dtype=torch.float64)]
     for m in motions:
         chained.append(m @ chained[-1])
     measured = [(q, q + 1, m) for q, m in enumerate(motions) if states.get(q) == REDRAW]
-    todo = [(n, n + b) for b in baselines for n in range(count - b) if run[n] != run[n + b] and n in chain.regions
+    todo = [(n, n + b) for b in baselines for n in range(count - b) if run[n] != run[n + b] and n in regions
             and all(states.get(q, HOLD) in (HOLD, MOVE) for q in range(n, n + b))]
     if todo:
         init = [chained[e] @ torch.linalg.inv(chained[n]) for n, e in todo]
-        found = _measure(frames, [n for n, _ in todo], init, [chain.regions[n] for n, _ in todo], model, tau,
+        found = _measure(frames, [n for n, _ in todo], init, [regions[n] for n, _ in todo], model, tau,
                          span=[e - n for n, e in todo])
         measured += [(n, e, m) for (n, e), m, m0 in zip(todo, found, init)
                      if np.abs(_shift(m, size) - _shift(m0, size)).max() < 1 + 0.05 * np.abs(_shift(m0, size)).max()]
@@ -788,19 +839,21 @@ def estimate(frames: Tensor) -> list[Track]:
     if count < 2:
         return [Track(still, 'identity', size, 0.0)]
     lum, half = _levels(frames)
-    seeds = _seeds(half, size)
-    tau = _noise(lum, seeds)
-    pairs = _pairs(lum, half, seeds, tau)
-    held = np.zeros(count - 1, dtype=bool)
+    tau, stepped = _noise(lum, half, size)
+    stride = 1 if stepped else max(s for s in STRIDES if s == 1 or (count - 1) // s >= COARSE)
+    lum, half = lum[::stride], half[::stride]
+    pairs = _pairs(lum, half, _seeds(half[:-1], half[1:], size), tau)
+    held = np.zeros(len(pairs), dtype=bool)
     chains = _chains(lum, pairs, tau, size)
     tracks = []
     for chain in chains:
-        support = sum(float(pairs[p].support[k]) for p, k in chain.picks.items()) / (count - 1)
-        others = [[pairs[q].matrices[c.picks[q]] for c in chains if c is not chain and q in c.picks] for q in range(count - 1)]
+        support = sum(float(pairs[p].support[k]) for p, k in chain.picks.items()) / len(pairs)
+        others = [[pairs[q].matrices[c.picks[q]] for c in chains if c is not chain and q in c.picks] for q in range(len(pairs))]
         if support < SUPPORT or not _rigid(lum, pairs, chain, others, tau, size):
             continue
-        matrices, model = _solve(frames, chain, pairs, tau)
-        held |= np.array([q in chain.regions and torch.equal(matrices[q], matrices[q + 1]) for q in range(count - 1)])
+        matrices, model = _solve(frames, chain, pairs, tau, stride)
+        held |= np.array([q in chain.regions and torch.equal(matrices[stride * q], matrices[stride * q + stride])
+                          for q in range(len(pairs))])
         tracks.append(Track(torch.stack(matrices).to(device), model, size, support))
     identity = float(np.mean([0.0 if held[p] else float(pr.support[0]) for p, pr in enumerate(pairs)]))
     return sorted([Track(still, 'identity', size, identity)] + tracks, key=lambda t: -t.support)

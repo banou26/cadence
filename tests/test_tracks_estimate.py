@@ -249,7 +249,7 @@ def test_a_stepped_layer_with_a_shake_on_ones_still_holds(device):
 
 def threshold(frames):
     lum, half = tracks._levels(frames)
-    return tracks._noise(lum, tracks._seeds(half, tuple(frames.shape[-2:])))
+    return tracks._noise(lum, half, tuple(frames.shape[-2:]))[0]
 
 
 def test_exact_copies_on_holds_leave_the_threshold_sane(device):

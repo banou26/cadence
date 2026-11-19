@@ -197,7 +197,17 @@ def _label(a: Tensor, ev: Evidence, b: Tensor, known: Tensor, ok: Tensor, thr: f
     gap = lambda m: ndimage.distance_transform_edt(~m.cpu().numpy()) if m.any() else np.full(m.shape, np.inf)
     inside = torch.from_numpy(gap(ev.front) < gap(ev.once)).to(a.device)
     front = ev.front | ((ev.lost | (ev.either & inside)) & unlike)
-    return _regions(a, front, ev.once | (ev.lost & like), thr), light, unlike
+    return _moving(_regions(a, front, ev.once | (ev.lost & like), thr), unlike, ev), light, unlike
+
+
+def _moving(front: Tensor, unlike: Tensor, ev: Evidence) -> Tensor:
+    """`front` less every connected piece of front or of paint unlike the plate in which more pixels moved with the
+    backdrop than held or were lost: one thing, one decision, so a glow riding the backdrop is not torn by its few
+    pixels that read as held."""
+    pieces, count = ndimage.label((front | unlike).cpu().numpy(), np.ones((3, 3)))
+    pieces = torch.from_numpy(pieces).to(front.device)
+    tally = lambda m: torch.bincount(pieces[m], minlength=count + 1)
+    return front & ~(tally(ev.once) > tally(ev.front | ev.lost))[pieces]
 
 
 def _links(frame: Callable[[int], Tensor], fronts: list[Tensor], front: Track, kept: list[dict[int, Tensor]],

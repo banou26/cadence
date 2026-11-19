@@ -362,7 +362,7 @@ def test_a_cel_redrawn_on_threes_is_found_at_every_frame_and_steady_in_its_holds
             assert flips(est[n - 1], est[n]) <= 100, n
 
 
-@pytest.mark.parametrize('name, bound', [('follow', 0.0030), ('follow_world', 0.0023)])
+@pytest.mark.parametrize('name, bound', [('follow', 0.0030), ('follow_world', 0.0015)])
 def test_drawings_redrawn_on_twos_and_threes_are_not_carried_across_a_redraw(device, name, bound):
     """Held drawings on twos, threes and ones over a sliding street, some in flat paint close to the street's; in
     follow_world one more drawing moves with the street. Measured, share of output pixels over 4 codes from the truth:
@@ -370,8 +370,9 @@ def test_drawings_redrawn_on_twos_and_threes_are_not_carried_across_a_redraw(dev
     is carried through frames with no front near, 0.36% when a reading may land half a pixel off, 0.33% when the plate
     is rebuilt from the labels once instead of twice (flat paint beside a held line, which the first plate does not
     know, stays front), 0.31% when the transmission is solved only in the band around the front's edge, 0.30% when
-    the frame's own term counts inside the front too; follow_world 0.22%, 0.25% when a neighbour's pixel proven to
-    move with the street may not complete the back layer for being unlike the plate."""
+    the frame's own term counts inside the front too; follow_world 0.11%, 0.22% when held or moved is decided per
+    pixel and not per piece (the drawing that moves with the street is partly held), 0.25% when a neighbour's pixel
+    proven to move with the street may not complete the back layer for being unlike the plate."""
     shot = synth.make(name, (540, 960), 36, 0, device)
     lay = layers.split(shot.frames, shot.tracks)
     over = []
@@ -538,11 +539,10 @@ def test_a_soft_glow_is_not_front(device):
         assert float(est[n][region].float().mean()) < 0.01, n
 
 
-@pytest.mark.xfail(strict=True, reason='measured: in the frame after each redraw the drawing\'s grown flat ring matches '
-                   'the old drawing in place, so it reads as held; links are cut at a redraw, so the hold no longer '
-                   'averages that away: up to 15% of its inside is front, 5.7% on average (bound 5%); the render of '
-                   'such a figure is closer to the truth than before (follow_world, world class)')
 def test_a_drawing_that_moves_with_the_backdrop_stays_in_the_back_layer(device):
+    """In the frame after each redraw the drawing's grown flat ring matches the old drawing in place and reads as
+    held, but most of the drawing moved with the backdrop, so the whole piece stays back. Measured: up to 15% of its
+    inside front, 5.7% on average, when held or moved is decided per pixel."""
     def standing(n):
         return cel(device, [disc(130 + 6 * (n // 3 % 2), 80, 26 + 6 * (n // 3 % 2))], SPEED[0] * n, SPEED[1] * n,
                    fill=(0.3, 0.55, 0.8))

@@ -252,15 +252,16 @@ def _ahead(proof: list[Evidence], back: Track, front: Track) -> bool:
 
 def _transmission(a: Tensor, lit: Tensor, known: Tensor, front: Tensor, others: list[tuple[Tensor, Tensor, Tensor]],
                   thr: float) -> Tensor:
-    """Frame `a`'s transmission (H, W): 0 in `front`, 1 behind, and in the band around the front's edge the least
-    squares slope of the frame on the backdrop `lit`, from the frame itself (against the nearest front colour) and
-    from the neighbours `others` that fit (the backdrop sliding under a held edge), pulled to the label by
-    `PRIOR`."""
+    """Frame `a`'s transmission (H, W): 1 behind, and over the front and `OUTSIDE` px around it the least squares slope
+    of the frame on the backdrop `lit`, from the neighbours `others` that fit (the backdrop sliding under a held edge,
+    a soft rim or a light) and, in the band around the front's edge, from the frame itself (against the nearest front
+    colour), pulled to the label (0 in `front`) by `PRIOR`."""
     base = (~front).float()
     away = torch.where(front & known, (a - lit).abs().amax(0), torch.full_like(base, -1.0))
     far, index = F.max_pool2d(away[None, None], 2 * OUTSIDE + 1, 1, OUTSIDE, return_indices=True)
     ink = a.flatten(1)[:, index.flatten()].view_as(a)
-    pairs = [(a - ink, lit - ink, known & (far[0, 0] >= 0))] + [(c - a, lit_m - lit, ok) for c, lit_m, ok in others]
+    band = dilate(front, OUTSIDE) & dilate(~front, INSIDE)
+    pairs = [(a - ink, lit - ink, known & band & (far[0, 0] >= 0))] + [(c - a, m - lit, ok) for c, m, ok in others]
     num, den = torch.zeros_like(base), torch.zeros_like(base)
     for di, db, ok in pairs:
         power = (db * db).sum(0)
@@ -271,7 +272,7 @@ def _transmission(a: Tensor, lit: Tensor, known: Tensor, front: Tensor, others: 
     prior = PRIOR * thr * thr
     mixed = ((num + prior * base) / (den + prior)).clamp(0, 1)
     mixed = torch.where((mixed < 0.1) | (mixed > 0.9), mixed.round(), mixed)
-    return torch.where(dilate(front, OUTSIDE) & dilate(~front, INSIDE), mixed, base)
+    return torch.where(dilate(front, OUTSIDE), mixed, base)
 
 
 def _held(near: Tensor, reads: Tensor, shown: Tensor, reach: float, seen: Evidence) -> tuple[Tensor, Tensor]:

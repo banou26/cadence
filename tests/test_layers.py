@@ -362,15 +362,16 @@ def test_a_cel_redrawn_on_threes_is_found_at_every_frame_and_steady_in_its_holds
             assert flips(est[n - 1], est[n]) <= 100, n
 
 
-@pytest.mark.parametrize('name, bound', [('follow', 0.0032), ('follow_world', 0.0024)])
+@pytest.mark.parametrize('name, bound', [('follow', 0.0030), ('follow_world', 0.0023)])
 def test_drawings_redrawn_on_twos_and_threes_are_not_carried_across_a_redraw(device, name, bound):
     """Held drawings on twos, threes and ones over a sliding street, some in flat paint close to the street's; in
     follow_world one more drawing moves with the street. Measured, share of output pixels over 4 codes from the truth:
-    follow 0.31%, 0.42% when flat paint that matches across a redraw links the two drawings, 0.37% when a front label
+    follow 0.29%, 0.42% when flat paint that matches across a redraw links the two drawings, 0.37% when a front label
     is carried through frames with no front near, 0.36% when a reading may land half a pixel off, 0.33% when the plate
     is rebuilt from the labels once instead of twice (flat paint beside a held line, which the first plate does not
-    know, stays front); follow_world 0.22%, 0.25% when a neighbour's pixel proven to move with the street may not
-    complete the back layer for being unlike the plate."""
+    know, stays front), 0.31% when the transmission is solved only in the band around the front's edge, 0.30% when
+    the frame's own term counts inside the front too; follow_world 0.22%, 0.25% when a neighbour's pixel proven to
+    move with the street may not complete the back layer for being unlike the plate."""
     shot = synth.make(name, (540, 960), 36, 0, device)
     lay = layers.split(shot.frames, shot.tracks)
     over = []
@@ -713,3 +714,19 @@ def test_no_pixel_proven_to_move_with_the_backdrop_is_held(device):
     for n in range(1, 11):
         back = layers.evidence(s.frames, s.tracks[0], n, s.thr, s.tracks[1]).back
         assert int((back & (lay(n)[1].transmission.amax(0) == 0)).sum()) == 0, n
+
+
+def test_the_soft_rim_of_a_held_drawing_holds_with_it(device):
+    """A held drawing whose edge is a ramp 6 px wide over the sliding backdrop: the rim belongs to the drawing, its
+    transmission solved from the backdrop sliding under it, so the rim holds and the backdrop through it moves (s4: a
+    rim 2 to 4 px wide of an out of focus cape held while its inside moved). Measured: 74 to 121 px off when the
+    transmission is solved only in the band 3 px around the front's edge."""
+    pr, ar = soft(device, [disc(160, 80, 40)], 6, (0.85, 0.55, 0.45))
+    gen = torch.Generator().manual_seed(0)
+    frames = torch.stack([((pr + (1 - ar) * backdrop(device, n) + CODE * torch.randn(3, *SIZE, generator=gen).to(device))
+                           .clamp(0, 1) * 65535).round().to(torch.uint16) for n in range(12)])
+    s = scene(device, count=12)._replace(frames=frames)
+    lay = layers.split(s.frames, s.tracks)
+    rim = (ar > 0.02) & (ar < 0.98)
+    worst = [off(s, lay, n, t, pr + (1 - ar) * backdrop(device, t), rim) for n in range(2, 10) for t in (n - 0.4, n + 0.4)]
+    assert max(worst) <= 20, str(worst)

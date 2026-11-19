@@ -23,6 +23,8 @@ REACH = 192
 LINK = 0.75
 TRAVEL = 4.0
 HELD = 0.8
+RING = 30
+GLOW = 30 / 255
 GAP = 1
 OVER = 50
 UNSURE = 30
@@ -257,11 +259,14 @@ def _axis(side: int | None, shifts: list[float], ends: tuple[str, str]) -> str:
 
 
 def _decide(d: Drawing, told: list[tuple[int, int]], back: Track, bigs: Callable[[int], Tensor], seen: plates.Plate,
-            size: tuple[int, int]) -> Glide:
+            light: Callable[[int], Tensor], size: tuple[int, int]) -> Glide:
     """Whether a followed thing glides, and its track. A step moves it only where holding still explains at most
     HELD of what the step explains (`told`, from `_moves`): otherwise part of it holds (a figure in front of a bear
     that travels, a body under a head that turns, a silhouette that grows in place) and that redraw keeps its source
-    timing. Its steps then travel TRAVEL px a redraw on average. Along an axis no frame edge cuts it passes through
+    timing. Its steps then travel TRAVEL px a redraw on average. The light the front carries in a RING px ring around
+    it (`light`, the lighting field of a frame) spreads at most GLOW (p95 less p5, in any channel and frame): that light
+    stays where it is, so a glow's halo would be left behind (street-busy's fireball: 54 codes, bears 2 to 22). Along
+    an axis no frame edge cuts it passes through
     each drawing's place at the centre of its hold (`tracks.sample`); along one the edge at one end cuts (in any of
     its frames) it is never shown further in than drawn (`_knots`); along one cut at both ends it does not move. At
     every output instant of its frames it lays over at most OVER pixels of the other drawings of the front and
@@ -281,6 +286,14 @@ def _decide(d: Drawing, told: list[tuple[int, int]], back: Track, bigs: Callable
     kept = f'; at {kept} of its {len(steps)} redraws part of it holds still, so they step' if kept else ''
     if travel < TRAVEL:
         return Glide(frames, steps, axes, False, f'travels {travel:.1f} px a redraw, under {TRAVEL:g}{kept}', None)
+    spread = 0.0
+    for k, p in enumerate(d.pieces):
+        mask = _mask(p, size)
+        v = light(d.first + k)[:, layers_.dilate(mask, RING) & ~mask]
+        spread = max(spread, float((v.quantile(0.95, 1) - v.quantile(0.05, 1)).max()) if v.numel() else 0.0)
+    if spread > GLOW:
+        return Glide(frames, steps, axes, False, f'lights what lies around it: the light spreads {spread * 255:.0f} codes '
+                     f'in {RING} px around it, over {GLOW * 255:.0f}, and it stays where it is', None)
     places = [(0.0, 0.0)]
     for dx, dy in shifts:
         places.append((places[-1][0] + dx, places[-1][1] + dy))
@@ -322,6 +335,12 @@ def shown(back: Track, alphas: list[Tensor]) -> plates.Plate:
     return plates.Plate(known[None].float(), known, origin)
 
 
+def _light(front: Layer, size: tuple[int, int]) -> tuple[Tensor, Tensor]:
+    """The lighting field (3, H, W) of a front layer, read outside its matte, and the matte (transmission under SOLID)."""
+    matte = front.transmission.amin(0) < SOLID
+    return layers_.field(layers_.lighting(front.colour, ~layers_.dilate(matte, 3)), size), matte
+
+
 def glide(frames: Tensor, tracks: list[Track], split: Callable[..., list[Layer]]
           ) -> tuple[Callable[..., list[Layer]], list[Track]]:
     """The layers of `split` (a backdrop and a front, `layers.split`) with every held drawing that travels moved
@@ -351,7 +370,8 @@ def glide(frames: Tensor, tracks: list[Track], split: Callable[..., list[Layer]]
     drawings = follow(alphas, size)
     seen = shown(back, alphas)
     tau = layers_.noise(frames, back)
-    decided = [_decide(d, _moves(frames, d, tau), back, bigs, seen, size) for d in drawings]
+    decided = [_decide(d, _moves(frames, d, tau), back, bigs, seen, lambda m: _light(split(m)[-1], size)[0], size)
+               for d in drawings]
     del found, alphas, seen
     moving = [(g, d) for g, d in zip(decided, drawings) if g.glides]
     if not moving:
@@ -368,8 +388,7 @@ def glide(frames: Tensor, tracks: list[Track], split: Callable[..., list[Layer]]
         base = split(n, without)
         front = base[-1]
         colour, transmission = front.colour, front.transmission
-        matte = transmission.amin(0) < SOLID
-        light = layers_.field(layers_.lighting(colour, ~layers_.dilate(matte, 3)), size)
+        light, matte = _light(front, size)
         low = matte & ~big(1 - transmission[0])
         drawn = [_mask(d.pieces[n - d.first], size) if d.first <= n < d.first + len(d.pieces) else None
                  for _, d in moving]

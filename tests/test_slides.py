@@ -8,13 +8,14 @@ from cadence import render, slides
 from cadence.io import to_float, to_u16
 from cadence.layers import dilate
 from cadence.model import Layer, Track
-from test_layers import SIZE, backdrop, box, cel, disc
+from test_layers import SIZE, backdrop, box, cel, disc, pixels
 
 COUNT = 15
 STEP = (-14.0, -3.0)
 FILL = (0.95, 0.15, 0.1)
 HAND = (0.1, 0.8, 0.2)
 SPECK = (0.2, 0.9, 0.9)
+HALO = 150
 
 
 class Case(NamedTuple):
@@ -23,12 +24,13 @@ class Case(NamedTuple):
     split: object
 
 
-def shot(device, places, speed=6.0, shape=None, count=COUNT, light=0.0, speck=None):
+def shot(device, places, speed=6.0, shape=None, count=COUNT, light=0.0, speck=None, glow=0.0):
     """A backdrop sliding `speed` px a frame to the right (darkened, so the red body stands out) under a held
     drawing redrawn on threes: drawing k, a red disc with a green hand whose angle changes with k, stands at
     `places(k)`. `shape(k, x, y)`, when given, draws drawing k instead. `light` is added to the whole frame and
-    held by the front, as the layers carry a flash. `speck` (x, y, last frame): a 3 px cyan speck of the front
-    there, under the drawing, up to that frame. Its exact layers are the split."""
+    held by the front, as the layers carry a flash; `glow` adds a halo of that height around the drawing, which
+    the front holds too. `speck` (x, y, last frame): a 3 px cyan speck of the front there, under the drawing, up to
+    that frame. Its exact layers are the split."""
     backs, fronts = [], []
     for n in range(count):
         k = n // 3
@@ -44,7 +46,9 @@ def shot(device, places, speed=6.0, shape=None, count=COUNT, light=0.0, speck=No
             dot, there = cel(device, [lambda u, v: torch.maximum((u - x0).abs() - 1.5, (v - y0).abs() - 1.5)], fill=SPECK, ink=0)
             colour, cover = colour + (1 - cover) * dot, cover + (1 - cover) * there
         backs.append(0.7 * backdrop(device, n, speed=(speed, 0.0)))
-        fronts.append((colour + (1 - cover) * light, 1 - cover.expand(3, -1, -1)))
+        u, v = pixels(device)
+        halo = light + glow * torch.exp(-((u - x) ** 2 + (v - y) ** 2) / HALO ** 2).float()
+        fronts.append((colour + (1 - cover) * halo, 1 - cover.expand(3, -1, -1)))
     frames = to_u16(torch.stack([c + t * b for b, (c, t) in zip(backs, fronts)]))
     eye = torch.eye(3, dtype=torch.float64, device=device)
     tracks = [Track(torch.stack([g.translation(speed * n, 0.0, device) for n in range(count)]), 'translation', SIZE, 0.6),
@@ -127,26 +131,28 @@ def test_a_drawing_that_would_uncover_backdrop_no_frame_shows_holds(device):
 
 
 def left(image):
-    """Where the red body begins on the left: the first column with a pixel within 0.06 of its fill colour."""
-    near = ((image - torch.tensor(FILL, device=image.device)[:, None, None]).abs() < 0.06).all(0)
-    return int(near.any(0).nonzero().min())
+    """Where the red body begins on the left: the first column with a pixel within 0.06 of its fill colour (None
+    without one)."""
+    near = ((image - torch.tensor(FILL, device=image.device)[:, None, None]).abs() < 0.06).all(0).any(0).nonzero()
+    return int(near.min()) if len(near) else None
 
 
-def cut(device, places, speed):
-    """A red disc of radius 55 redrawn on threes at x = `places(k)`, which the frame's right edge cuts, over a
-    backdrop sliding `speed` px a frame: its row, and where it begins (`left`) in each output glided and today. No
-    output shows it further in (left) than its frame does, and at each redraw both drawings begin at one place."""
-    plain = lambda k, x, y: cel(device, [disc(x, y, 55)], fill=FILL)
+def cut(device, places, speed, first=0):
+    """A red disc of radius 55 redrawn on threes at x = `places(k)` from drawing `first` on, which the frame's right
+    edge cuts, over a backdrop sliding `speed` px a frame: its row, and where it begins (`left`) in each output that
+    shows it, glided and today. No output shows it further in (left) than its frame does, and at each redraw both
+    drawings begin at one place."""
+    plain = lambda k, x, y: cel(device, [disc(x, y, 55 if k >= first else -1)], fill=FILL)
     case = shot(device, lambda k: (places(k), 80.0), speed=speed, shape=plain)
     layers, tracks = slides.glide(case.frames, case.tracks, case.split)
     [row] = layers.drawings
-    for b in (2, 5, 8, 11):
+    for b in range(3 * first + 2, 12, 3):
         before, after = render.at(case.frames, tracks, b, b + 0.499, layers), render.at(case.frames, tracks, b + 1, b + 0.501, layers)
         assert abs(left(before) - left(after)) <= 1 < abs(left(to_float(case.frames[b])) - left(to_float(case.frames[b + 1])))
     glided = [left(o) for o in outputs(case, tracks, layers)]
     sources = [left(to_float(case.frames[render.nearest(t, COUNT)])) for t in render.times(COUNT)]
-    assert all(x >= x0 - 1 for x, x0 in zip(glided, sources))
-    return row, glided, [left(o) for o in outputs(case, case.tracks, case.split)]
+    assert all(x0 is None or x >= x0 - 1 for x, x0 in zip(glided, sources))
+    return row, [x for x in glided if x is not None], [x for x in (left(o) for o in outputs(case, case.tracks, case.split)) if x is not None]
 
 
 def test_a_drawing_that_comes_in_over_an_edge_glides_in_from_where_the_last_one_stood(device):
@@ -157,9 +163,9 @@ def test_a_drawing_that_comes_in_over_an_edge_glides_in_from_where_the_last_one_
 
 
 def test_a_drawing_that_goes_out_over_an_edge_glides_out_to_where_the_next_one_stands(device):
-    row, glided, today = cut(device, lambda k: 256.0 + 16 * k, -6.0)
-    assert row['glides'] and row['axes'] == {'x': 'out, right edge', 'y': 'centred'}
-    assert glided[-9:] == today[-9:] and all(b >= a for a, b in zip(glided, glided[1:]))
+    row, glided, today = cut(device, lambda k: 256.0 + 16 * k, -6.0, first=1)
+    assert row['glides'] and row['axes'] == {'x': 'out, right edge', 'y': 'centred'} and row['frames'] == [3, COUNT - 1]
+    assert abs(glided[0] - today[0]) <= 2 and glided[-9:] == today[-9:] and all(b >= a for a, b in zip(glided, glided[1:]))
     assert max(b - a for a, b in zip(glided, glided[1:])) <= 3 < 15 < max(b - a for a, b in zip(today, today[1:]))
 
 
@@ -195,6 +201,11 @@ def test_the_lighting_stays_where_it_is_and_lights_what_the_drawing_uncovers(dev
     near = lambda x: ((x - torch.tensor(FILL, device=device)[:, None, None]).abs() < 0.06).all(0)
     bare = near(to_float(case.frames[n])) & ~dilate(near(image), 4)
     assert bare.sum() > 50 and float((image - behind - 0.06)[:, bare].abs().mean()) < 1 / 255
+
+
+def test_a_drawing_that_lights_what_lies_around_it_holds(device):
+    [row] = unchanged(shot(device, travelling, glow=0.3))
+    assert row['why'].startswith('lights what lies around it') and len(row['path']) == 4
 
 
 def test_a_gliding_drawing_covers_the_specks_of_the_front_it_passes(device):

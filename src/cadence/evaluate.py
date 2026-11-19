@@ -31,6 +31,7 @@ PEAK = 0.08
 TEXTURED = 0.01
 WINDOW = 15
 PEEL = 0.5
+REACH = 2
 
 Predict = Callable[[Tensor, int, float], Tensor]
 
@@ -238,6 +239,54 @@ def dragged(before: Tensor, here: Tensor, after: Tensor, tau: float) -> tuple[in
     return int(bad.sum()), int(judged.sum())
 
 
+def follows(frames: Tensor, tracks: list[Track], n: int, tau: float) -> dict[int, Tensor]:
+    """Per moving track (by its index), the pixels of frame `n` (bool, H x W) that provably move with it: its step
+    to the frame before and to the frame after explains them, the frame where they are does not, and the two
+    readings lie over `2 tau` apart. Nothing at the ends of the shot, where one neighbour alone cannot say."""
+    if not 0 < n < len(frames) - 1:
+        return {}
+    a, out = _image(frames[n]), {}
+    for m in (n - 1, n + 1):
+        b = _image(frames[m])
+        here, inside = geometry.interval_residual(a, b, _eye(a.device))
+        for i, track in enumerate(tracks):
+            if not render.moves(track):
+                continue
+            step = track.matrices[m] @ torch.linalg.inv(track.matrices[n])
+            there, valid = geometry.interval_residual(a, b, step)
+            apart = (geometry.warp(b, step)[0] - b).abs().amax(0) > 2 * tau
+            hit = valid & inside & (there <= tau) & (here > tau) & apart
+            out[i] = out[i] & hit if i in out else hit
+    return out
+
+
+def stuck(image: Tensor, frames: Tensor, tracks: list[Track], n: int, t: float, tau: float,
+          moving: dict[int, Tensor]) -> Tensor:
+    """Output pixels (bool, H x W) held at their source place although the frames prove they move.
+
+    The output at time `t` shows frame `n`'s own pixel there (within `tau`), the pixel follows a track (`moving`,
+    from `follows`) that has carried it REACH px or more by `t`, and gliding with that track would have changed
+    it by over `2 tau`. Neither `made_up` (a source pixel held still is a source pixel) nor `dragged` (it does not
+    move inside a source frame) sees these: a plane's soft edge left behind by the plane, backdrop held with a
+    drawing. They show as a patch that judders beside paint that glides.
+    """
+    src = _image(frames[n])
+    held = (image - src).abs().amax(0) <= tau
+    out = torch.zeros_like(held)
+    xs, ys = geometry.grid(_eye(src.device), tuple(src.shape[-2:]), src.device)
+    for i, mask in moving.items():
+        a = tracks[i].matrices[n] @ torch.linalg.inv(tracks_.sample(tracks[i], t))
+        sx, sy = geometry.grid(a, tuple(src.shape[-2:]), src.device)
+        far = (sx - xs) ** 2 + (sy - ys) ** 2 >= REACH ** 2
+        out |= mask & held & far & ((geometry.warp(src, a)[0] - src).abs().amax(0) > 2 * tau)
+    return out
+
+
+def _patch(mask: Tensor) -> int:
+    """The most pixels of `mask` in any WINDOW x WINDOW window."""
+    return round(float(F.avg_pool2d(mask[None, None].float(), WINDOW, 1, WINDOW // 2).max()) * WINDOW * WINDOW)
+
+
 def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
             classes: Callable[[float], Tensor] | None = None, instants: list[float] | None = None,
             out: Callable[[float, Tensor], object] | None = None,
@@ -260,7 +309,8 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
     Also `dragged`, the share of the `judged` motions between consecutive outputs of one source frame that the next
     source frame does not continue (`dragged`), over every change of source frame; and `blob`, the most made up
     pixels found in any WINDOW x WINDOW window of one instant: a share cannot see one ghost of a few hundred pixels
-    in two million, and that is what the eye catches.
+    in two million, and that is what the eye catches. And `stuck`, the share of pixels held at their source place
+    although the frames prove they move (`stuck`), with `stuck blob`, the most of them in one window.
 
     `out(t, image)`, when given, receives every output in order with its made up pixels replaced by what its
     nearest source frame has there: a pixel no source frame holds keeps its source timing instead (a speck or a
@@ -275,7 +325,7 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
     """
     tau = noise(frames, tracks)
     count = len(frames)
-    rows, whole, last, drag = [], [], [], [0, 0]
+    rows, whole, last, drag, moving = [], [], [], [0, 0], (None, {})
 
     def judged(image: Tensor, n: int, readings: list) -> Tensor:
         behind, shows = _peel(image, still(n) if still else None)
@@ -296,9 +346,11 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
         n, m = _brackets(t, count)
         a, b = _image(frames[n]), _image(frames[m])
         apart = ((image - a).abs().amax(0) > tau) & ((image - b).abs().amax(0) > tau)
-        blob = round(float(F.avg_pool2d(bad[None, None].float(), WINDOW, 1, WINDOW // 2).max()) * WINDOW * WINDOW)
+        if moving[0] != nearest:
+            moving = (nearest, follows(frames, tracks, nearest, tau))
+        fixed = stuck(image, frames, tracks, nearest, t, tau, moving[1])
         row = {'t': t, 'made up': _share(bad), 'moved': _share(apart), 'repetition': _share(judged(a, n, readings)),
-               'blob': blob}
+               'blob': _patch(bad), 'stuck': _share(fixed), 'stuck blob': _patch(fixed)}
         if classes is not None:
             labels = classes(t)
             strip = labels == CLASSES.index('strip')
@@ -310,6 +362,7 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
     scores = {
         'noise': tau * 255, 'made up': mean('made up'), 'moved': mean('moved'),
         'dragged': drag[0] / max(drag[1], 1), 'judged': drag[1], 'blob': max((r['blob'] for r in rows), default=0),
+        'stuck': mean('stuck'), 'stuck blob': max((r['stuck blob'] for r in rows), default=0),
         'worst': [r['t'] for r in sorted(rows, key=lambda r: -r['made up'])[:WORST]],
         'controls': {'whole t': sum(whole) / max(len(whole), 1), 'repetition': mean('repetition'),
                      'grey strip': _pooled(rows, 'grey strip') if classes is not None else None},

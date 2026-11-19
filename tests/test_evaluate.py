@@ -291,6 +291,25 @@ def test_a_held_glow_over_moving_paint_is_judged_behind_it(device):
     assert evaluate.made_up(paint * dense + glow, tracks, lambda t: under(t, paint), still=lambda n: (glow, dense))['blob'] < 50
 
 
+def test_backdrop_held_with_a_drawing_is_stuck_and_made_up_cannot_see_it(device):
+    case = layered(8, device)
+    grabbed = torch.zeros(SIZE, dtype=torch.bool, device=device)
+    grabbed[2:18, 4:24] = True
+
+    def greedy(n):
+        back, front = case.layers(n)
+        frame = to_float(case.frames[n])
+        return [back, front._replace(colour=torch.where(grabbed, frame, front.colour),
+                                     transmission=torch.where(grabbed, 0.0, front.transmission))]
+
+    exact = evaluate.made_up(case.frames, case.tracks, output(case))
+    held = evaluate.made_up(case.frames, case.tracks, output(case._replace(layers=greedy)))
+    assert exact['stuck blob'] <= 10 and exact['stuck'] < 0.001
+    assert held['stuck blob'] > 100 and held['blob'] <= exact['blob'] + 10
+    repeated = evaluate.made_up(case.frames, case.tracks, lambda t: case.frames[render.nearest(t, 8)])
+    assert repeated['stuck'] > 0.1
+
+
 def test_made_up_scores_the_given_instants_and_reads_only_the_shot(device):
     tracks = [still(6), pan(-5.3, 6)]
     frames = to_u16(shot(tracks[1], device))

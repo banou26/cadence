@@ -268,12 +268,16 @@ def _still(tracks: list[Track], split: Layers) -> Callable[[int], tuple[Tensor, 
 
 def problem(made: dict) -> str | None:
     """Why a mode's scores rule it out, or None. In every mode: over BLOB made up pixels in one window of one
-    instant (a ghost, a hole). With classes (a backdrop under held drawings): made up shares over EDGE in the edge
+    instant (a ghost, a hole), or over BLOB pixels held in place though the frames show them moving (a patch that
+    judders beside paint that glides). With classes (a backdrop under held drawings): made up shares over EDGE in the edge
     band or STRIP in the strip. Without: over DRAGGED of at least JUDGED motions dragged (content on the wrong
     track), or WHOLE of the frame made up. Dragged motions do not rule out a shot with held drawings: there the
     drawings, and the flat paint an encoder leaves untouched from frame to frame, read as taken back."""
     if made['blob'] > BLOB:
         return f'a patch of {made["blob"]} made up pixels in a {evaluate.WINDOW} px window, over {BLOB}'
+    if made['stuck blob'] > BLOB:
+        return (f'a patch of {made["stuck blob"]} pixels held in place though the frames show them moving, in a '
+                f'{evaluate.WINDOW} px window, over {BLOB}')
     shares = made.get('classes')
     if shares is None:
         if made['judged'] >= JUDGED and made['dragged'] > DRAGGED:

@@ -222,6 +222,15 @@ No single score sees everything, so a change is judged on all of them together.
   another's track; on long-pan 14 to 31% when two of its planes are missing and 2 to 4% with all of them. It rules out `moved` and `planes` only: under held drawings the drawings themselves, and the flat
   paint an encoder leaves untouched from one frame to the next (a dark sky), read as taken back, and street-busy
   scores 34 to 40% for that reason alone.
+- **Stuck pixels**, the third kind of error: an output pixel shown at its source place although the frames prove
+  it moves. It shows frame `n`'s own pixel, the pixel follows a moving track to the frame before and to the frame
+  after (interval test, gated, the identity failing both times), the track has carried it 2 px or more by that
+  instant, and gliding would have changed it. Made up pixels cannot see this (a source pixel held still is a
+  source pixel) and neither can dragged motions (it does not move inside a source frame). Sees a plane's soft
+  edge left behind by the plane, paint held under a held particle, backdrop held with a drawing. Counted as a
+  share and as the most in any 15 x 15 window. Measured: market-pan moved 0 (window 2), plain repetition 45% of
+  the frame, long-pan while its fast trunk passes a whole window (its defocused fringe held on the still layer:
+  a detached stripe a viewer sees), layered shots 60 to 96.
 - **Flips**: provably held pixels whose label or transmission changes between two frames of a hold. Sees crawl.
   It counts redraws too (the true layers of a synthetic shot score over 1%), so it ranks versions only on holds
   whose content is unchanged, and it cannot see a rule that links holds with the same identity test it uses.
@@ -244,8 +253,8 @@ none of it could be seen at normal size, and none of it is a pixel any source fr
 frame provably follows a second track (measured from the frames, not from track support: a pan that comes to
 rest holds still without anything being in front), `planes` when several moving tracks each carry part of the
 frame, `repeat` when nothing is trusted or no moving track explains 0.5% of the frame. A shot gets one mode for
-its whole length. A mode whose made up share, largest patch of made up pixels or share of dragged motions passes
-a bound anywhere in the shot is ruled out and the whole shot falls back to `repeat`, never from `layers` to `moved`. The frames that are scored are the frames that are written, at the output's own instants.
+its whole length. A mode whose made up share, largest patch of made up or of stuck pixels, or share of dragged
+motions passes a bound anywhere in the shot is ruled out and the whole shot falls back to `repeat`, never from `layers` to `moved`. The frames that are scored are the frames that are written, at the output's own instants.
 `repeat` shows the nearest source frame, so its cuts and drawing changes fall where a converted shot's do. The
 video and `summary.json` say which mode a shot got and why; `repeat` is reported as not converted.
 

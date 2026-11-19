@@ -318,7 +318,7 @@ def test_a_failing_piece_turns_the_whole_shot_into_repetition_and_says_so(monkey
         plan = cli.choose(case.frames, case.tracks, 'auto', None, sink, longest=16)
     assert plan.mode == 'repeat' and plan.made is None and made == [0, 4, 11]
     assert plan.why[1].startswith('layers ruled out on frames 11-25: made up strip 100.00% over')
-    assert plan.why[2] == 'planes do not apply to frames 0-11' and plan.tried['layers']['classes']['strip'] == 1
+    assert plan.why[2] == 'planes do not apply to this shot' and plan.tried['layers']['classes']['strip'] == 1
     assert [m for m, _ in attempts] == ['layers', 'repeat'] and len(attempts[0][1]) < len(render.times(30))
     assert [t for t, _ in attempts[1][1]] == render.times(30)
     assert all(torch.equal(image, io.to_float(case.frames[render.nearest(t, 30)])) for t, image in attempts[1][1])
@@ -341,7 +341,7 @@ def test_a_failing_piece_turns_the_whole_shot_into_repetition_and_says_so(monkey
     sink, attempts = recorder()
     plan = cli.choose(case.frames, [*case.tracks, pan(-1.0, 30, 0.1)], 'auto', None, sink, longest=16)
     assert plan.mode == 'planes' and plan.why[1] == 'layers do not apply to frames 11-25' and made == [0, 4, 11]
-    assert solved == [3, 3, 3, 3] and [m for m, _ in attempts] == ['layers', 'planes']
+    assert solved == [3] and [m for m, _ in attempts] == ['layers', 'planes']  # planes take the whole shot
 
 
 def test_evaluate_scores_the_chosen_mode_next_to_its_controls(tmp_path, monkeypatch, run, device):

@@ -336,10 +336,12 @@ def choose(frames: Tensor, tracks: list[Track], mode: str = 'auto', instants: li
     apply give 'moved'.
 
     Each of `instants` (output times in the shot's frames, by default `render.times`) is drawn once per mode tried,
-    from its nearest frame. With `longest`, layers and planes are made a piece (`pieces`) at a time, each of the
-    kind the first one makes, and a piece whose layers do not apply or that `problem` rules out rules the mode out
-    for the whole shot. `sink(mode)`, when given, is a context manager whose `feed(t, image)` takes every output of
-    an attempt in order and returns the image; an attempt ruled out is followed by a whole new one.
+    from its nearest frame. With `longest`, layers are made a piece (`pieces`) at a time, and a piece whose layers
+    do not apply or that `problem` rules out rules the mode out for the whole shot. Planes are solved on the whole
+    shot: a painting needs every frame that shows it (long-pan's first 38 frames alone made up 1.2% of the frame,
+    the whole shot 0.1%), and they hold one image per track, not layers per frame. `sink(mode)`, when given, is a
+    context manager whose `feed(t, image)` takes every output of an attempt in order and returns the image; an
+    attempt ruled out is followed by a whole new one.
     """
     count = len(frames)
     instants = render.times(count) if instants is None else instants
@@ -351,7 +353,7 @@ def choose(frames: Tensor, tracks: list[Track], mode: str = 'auto', instants: li
             if sink:
                 repeat(frames, instants, sink, clock)
             return Plan(m, why, None, tried, None, clock)
-        parts = pieces(count, None if m == 'moved' else longest)
+        parts = pieces(count, longest if m == 'layers' else None)
         kind, made, split, wrong = _attempt(frames, tracks, m, carried, instants, sink, parts, mode == 'auto', clock)
         if made is not None:
             tried[kind] = {k: v for k, v in made.items() if k != 'frames'}

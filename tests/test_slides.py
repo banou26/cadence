@@ -8,7 +8,7 @@ from cadence import render, slides
 from cadence.io import to_float, to_u16
 from cadence.layers import dilate
 from cadence.model import Layer, Track
-from test_layers import SIZE, backdrop, cel, disc
+from test_layers import SIZE, backdrop, box, cel, disc
 
 COUNT = 15
 STEP = (-14.0, -3.0)
@@ -76,13 +76,15 @@ def test_a_drawing_redrawn_on_threes_that_travels_glides_and_meets_its_next_draw
     layers, tracks = slides.glide(case.frames, case.tracks, case.split)
     [row] = [d for d in layers.drawings if d['glides']]
     assert row['frames'] == [0, COUNT - 1] and len(tracks) == 3 and tracks[2].model == 'translation'
-    assert [n for n, *_ in row['path']] == [2, 5, 8, 11]
-    assert all(abs(dx - STEP[0]) < 1 and abs(dy - STEP[1]) < 1 for _, dx, dy, _ in row['path'])
+    assert row['axes'] == {'x': 'centred', 'y': 'centred'} and [n for n, *_ in row['path']] == [2, 5, 8, 11]
+    assert all(abs(dx - STEP[0]) < 1 and abs(dy - STEP[1]) < 1 for _, dx, dy, *_ in row['path'])
     for b in (2, 5, 8, 11):
         before = body(render.at(case.frames, tracks, b, b + 0.499, layers))
         after = body(render.at(case.frames, tracks, b + 1, b + 0.501, layers))
         assert math.dist(before, after) < 1
         assert math.dist(body(to_float(case.frames[b])), body(to_float(case.frames[b + 1]))) > 13
+    for n in (1, 4, 7, 10, 13):
+        assert math.dist(body(render.at(case.frames, tracks, n, float(n), layers)), body(to_float(case.frames[n]))) < 0.5
     xs = [body(o)[0] for o in outputs(case, tracks, layers)]
     assert all(b - a < 0.3 for a, b in zip(xs, xs[1:])) and max(a - b for a, b in zip(xs, xs[1:])) < 3
     today = [body(o)[0] for o in outputs(case, case.tracks, case.split)]
@@ -124,17 +126,57 @@ def test_a_drawing_that_would_uncover_backdrop_no_frame_shows_holds(device):
     assert row['why'].startswith('would uncover') and len(row['path']) == 1
 
 
-def test_a_drawing_the_frame_cuts_across_its_travel_glides_only_along_the_edge(device):
-    plain = lambda k, x, y: cel(device, [disc(x, y, 40)], fill=FILL)
-    case = shot(device, lambda k: (230.0 + STEP[0] * k, 130.0 + STEP[1] * k), shape=plain)
+def left(image):
+    """Where the red body begins on the left: the first column with a pixel within 0.06 of its fill colour."""
+    near = ((image - torch.tensor(FILL, device=image.device)[:, None, None]).abs() < 0.06).all(0)
+    return int(near.any(0).nonzero().min())
+
+
+def cut(device, places, speed):
+    """A red disc of radius 55 redrawn on threes at x = `places(k)`, which the frame's right edge cuts, over a
+    backdrop sliding `speed` px a frame: its row, and where it begins (`left`) in each output glided and today. No
+    output shows it further in (left) than its frame does, and at each redraw both drawings begin at one place."""
+    plain = lambda k, x, y: cel(device, [disc(x, y, 55)], fill=FILL)
+    case = shot(device, lambda k: (places(k), 80.0), speed=speed, shape=plain)
     layers, tracks = slides.glide(case.frames, case.tracks, case.split)
     [row] = layers.drawings
-    assert row['glides'] and 'along x only' in row['why'] and len(row['path']) == 4
-    glided, today = [body(o) for o in outputs(case, tracks, layers)], [body(o) for o in outputs(case, case.tracks, case.split)]
-    assert max(a[0] - b[0] for a, b in zip(glided, glided[1:])) < 3 < 13 < max(a[0] - b[0] for a, b in zip(today, today[1:]))
-    assert all(abs(a[1] - b[1]) < 0.05 for a, b in zip(glided, today))
-    [row] = unchanged(shot(device, lambda k: (300.0 + STEP[0] * k, 130.0 + STEP[1] * k), shape=plain))
-    assert row['why'] == "cut by the frame's edge across both axes of its travel"
+    for b in (2, 5, 8, 11):
+        before, after = render.at(case.frames, tracks, b, b + 0.499, layers), render.at(case.frames, tracks, b + 1, b + 0.501, layers)
+        assert abs(left(before) - left(after)) <= 1 < abs(left(to_float(case.frames[b])) - left(to_float(case.frames[b + 1])))
+    glided = [left(o) for o in outputs(case, tracks, layers)]
+    sources = [left(to_float(case.frames[render.nearest(t, COUNT)])) for t in render.times(COUNT)]
+    assert all(x >= x0 - 1 for x, x0 in zip(glided, sources))
+    return row, glided, [left(o) for o in outputs(case, case.tracks, case.split)]
+
+
+def test_a_drawing_that_comes_in_over_an_edge_glides_in_from_where_the_last_one_stood(device):
+    row, glided, today = cut(device, lambda k: 320.0 - 16 * k, 6.0)
+    assert row['glides'] and row['axes'] == {'x': 'in, right edge', 'y': 'centred'}
+    assert glided[:7] == today[:7] and all(b <= a for a, b in zip(glided, glided[1:]))
+    assert max(a - b for a, b in zip(glided, glided[1:])) <= 3 < 15 < max(a - b for a, b in zip(today, today[1:]))
+
+
+def test_a_drawing_that_goes_out_over_an_edge_glides_out_to_where_the_next_one_stands(device):
+    row, glided, today = cut(device, lambda k: 256.0 + 16 * k, -6.0)
+    assert row['glides'] and row['axes'] == {'x': 'out, right edge', 'y': 'centred'}
+    assert glided[-9:] == today[-9:] and all(b >= a for a, b in zip(glided, glided[1:]))
+    assert max(b - a for a, b in zip(glided, glided[1:])) <= 3 < 15 < max(b - a for a, b in zip(today, today[1:]))
+
+
+def test_a_drawing_the_frame_cuts_at_both_ends_of_an_axis_does_not_move_along_it(device):
+    wide = lambda k, x, y: cel(device, [box(-20.0, y, SIZE[1] + 20.0, y + 30), disc(x, y, 25)], fill=FILL)
+    [row] = unchanged(shot(device, lambda k: (100.0 + 14 * k, 60.0), shape=wide))
+    assert row['axes']['x'].startswith('held') and abs(row['path'][0][1] - 14) < 1
+
+
+def test_a_thing_part_of_which_holds_while_the_rest_travels_holds(device):
+    def shape(k, x, y):
+        moving, cover = cel(device, [disc(x, y, 40)], fill=FILL)
+        held, there = cel(device, [disc(150.0, 80.0, 45)], fill=HAND)
+        return held + (1 - there) * moving, torch.maximum(cover, there)
+    [row] = unchanged(shot(device, lambda k: (230.0 - 14 * k, 80.0), shape=shape))
+    assert 'part of it holds still' in row['why'] and len(row['path']) == 4
+    assert all(h > slides.HELD * m for *_, m, h in row['path'])
 
 
 def test_a_fragment_a_pixel_from_its_drawing_is_part_of_it(device):

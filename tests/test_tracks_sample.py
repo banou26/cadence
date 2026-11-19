@@ -5,7 +5,7 @@ import torch
 
 from cadence import geometry as g
 from cadence import tracks
-from cadence.model import Track
+from cadence.model import Slide, Track
 
 SIZE = (108, 192)
 
@@ -92,3 +92,10 @@ def test_a_knot_of_a_smooth_track_is_where_the_others_put_it():
     for ms, model in ((eased, 'translation'), (steps, 'translation'), (zoom, 'similarity')):
         assert tracks._misses(track_of(ms, model)) < 1
     assert tracks._misses(track_of(shuttle, 'translation')) > 5
+
+
+def test_a_slide_goes_straight_through_its_path_on_the_axes_it_gives_and_keeps_the_others():
+    plain = track_of([g.translation(30.0 * (n // 3), 6.0 * (n // 3)) for n in range(9)], 'translation')
+    t = Slide(*plain, ((0, (-0.5, 2.5, 5.5, 8.5), (0.0, 0.0, 30.0, 60.0)),))
+    assert [float(tracks.sample(t, x)[0, 2]) for x in (-3.0, 1.0, 2.5, 4.0, 5.5, 8.5, 12.0)] == [0.0, 0.0, 0.0, 15.0, 30.0, 60.0, 60.0]
+    assert all(torch.equal(tracks.sample(t, k / 4)[1], tracks.sample(plain, k / 4)[1]) for k in range(-4, 40))

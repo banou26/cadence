@@ -11,10 +11,10 @@ import torch.nn.functional as F
 from scipy import ndimage
 from torch import Tensor
 
-from . import geometry, plates, render
+from . import geometry, io, plates, render
 from . import layers as layers_
 from . import tracks as tracks_
-from .model import Layer, Track
+from .model import Layer, Slide, Track
 
 SOLID = 0.999
 LEAST = 4000
@@ -22,6 +22,7 @@ MOST = 0.25
 REACH = 192
 LINK = 0.75
 TRAVEL = 4.0
+HELD = 0.8
 GAP = 1
 OVER = 50
 UNSURE = 30
@@ -207,38 +208,88 @@ def big(alpha: Tensor, least: int = LEAST) -> Tensor:
 
 class Glide(NamedTuple):
     """What `glide` decided for one followed thing: its frames (first, last), its redraw steps (frame, dx, dy,
-    overlap), whether it glides and why not, and, for one that glides, its track."""
+    overlap, and the pixels of it the step and holding still explain: `_moves`), how each axis is sampled, whether
+    it glides and why (not), and, for one that glides, its track."""
     frames: tuple[int, int]
-    steps: list[tuple[int, float, float, float]]
+    steps: list[tuple[int, float, float, float, int, int]]
+    axes: dict[str, str]
     glides: bool
     why: str
-    track: Track | None
+    track: Slide | None
 
 
-def _decide(d: Drawing, back: Track, bigs: Callable[[int], Tensor], seen: plates.Plate,
+def _moves(frames: Tensor, d: Drawing, tau: float) -> list[tuple[int, int]]:
+    """Per step of a followed thing: of the pixels of its solid part in the later frame, how many its step explains
+    and holding still does not, and how many holding still explains and its step does not (the interval test of
+    DESIGN.md, within `tau`); (0, 0) for a step that does not move it."""
+    out, eye = [], torch.eye(3, dtype=torch.float64, device=frames.device)
+    for k, s in enumerate(d.steps):
+        if not (s.dx or s.dy):
+            out.append((0, 0))
+            continue
+        a, b, (y0, y1, x0, x1) = io.to_float(frames[d.first + k + 1]), io.to_float(frames[d.first + k]), d.pieces[k + 1].box
+        solid = torch.zeros(a.shape[-2:], dtype=torch.bool, device=a.device)
+        solid[y0:y1, x0:x1] = d.pieces[k + 1].alpha >= SOLID
+        step = geometry.translation(-s.dx, -s.dy, a.device)
+        moved, valid = geometry.interval_residual(a, b, step)
+        held = geometry.interval_residual(a, b, eye)[0]
+        told = solid & valid
+        out.append((int((told & (moved <= tau) & (held > tau)).sum()), int((told & (held <= tau) & (moved > tau)).sum())))
+    return out
+
+
+def _knots(holds: list[tuple[int, int]], places: list[float], side: int) -> tuple[tuple[float, ...], tuple[float, ...]]:
+    """One axis of the path of a thing the frame's edge on its `side` (1: the far end of the axis, -1: the near end)
+    cuts, from its holds (first, last frame) and its place along the axis in each: at every redraw instant the place
+    further out of the two drawings that meet there, and the thing's first and last place at its ends. Going straight
+    from one to the next (`tracks.sample`), a drawing is never shown further in than it was drawn (the part past the
+    edge is in no frame) and its place is continuous at every redraw: one coming in reaches its place at the end of
+    its hold, one going out starts its hold there."""
+    times = (holds[0][0] - 0.5, *(last + 0.5 for _, last in holds))
+    return times, (places[0], *(side * max(side * a, side * b) for a, b in zip(places, places[1:])), places[-1])
+
+
+def _axis(side: int | None, shifts: list[float], ends: tuple[str, str]) -> str:
+    if side is None:
+        return 'held: the frame cuts it at both ends'
+    ways = sorted({'in' if v * side < 0 else 'out' for v in shifts if v})
+    return f'{" and ".join(ways) or "still"}, {ends[side > 0]} edge' if side else 'centred'
+
+
+def _decide(d: Drawing, told: list[tuple[int, int]], back: Track, bigs: Callable[[int], Tensor], seen: plates.Plate,
             size: tuple[int, int]) -> Glide:
-    """Whether a followed thing glides. Along an axis across which the frame's edge cuts it, in any of its frames,
-    it does not move: the part past the edge is in no frame, and a strip of its own shown instead shows a part of
-    it twice (looked at on street-busy: a bear entering at the right edge with two eyes). Along the other axis its
-    redraws travel TRAVEL px on average, and at every output instant of its frames it lays over at most OVER pixels
-    of the other drawings of the front and uncovers at most UNSURE pixels in any WINDOW x WINDOW window of backdrop
-    that no frame shows clear of the front (`seen`, a plate whose `known` says it), which the back layer cannot
-    have."""
+    """Whether a followed thing glides, and its track. A step moves it only where holding still explains at most
+    HELD of what the step explains (`told`, from `_moves`): otherwise part of it holds (a figure in front of a bear
+    that travels, a body under a head that turns, a silhouette that grows in place) and that redraw keeps its source
+    timing. Its steps then travel TRAVEL px a redraw on average. Along an axis no frame edge cuts it passes through
+    each drawing's place at the centre of its hold (`tracks.sample`); along one the edge at one end cuts (in any of
+    its frames) it is never shown further in than drawn (`_knots`); along one cut at both ends it does not move. At
+    every output instant of its frames it lays over at most OVER pixels of the other drawings of the front and
+    uncovers at most UNSURE pixels in any WINDOW x WINDOW window of backdrop that no frame shows clear of the front
+    (`seen`, a plate whose `known` says it), which the back layer cannot have."""
     count, last = len(back.matrices), d.first + len(d.pieces) - 1
-    steps = [(d.first + k, s.dx, s.dy, s.iou) for k, s in enumerate(d.steps) if s.dx or s.dy]
+    steps = [(d.first + k, s.dx, s.dy, s.iou, *m) for k, (s, m) in enumerate(zip(d.steps, told)) if s.dx or s.dy]
     frames = (d.first, last)
     cut = set(''.join(p.edges for p in d.pieces))
-    free = (not cut & {'l', 'r'}, not cut & {'t', 'b'})
-    travel = sum(math.hypot(dx * free[0], dy * free[1]) for _, dx, dy, _ in steps) / max(len(steps), 1)
-    if steps and not any(free):
-        return Glide(frames, steps, False, 'cut by the frame\'s edge across both axes of its travel', None)
+    sides = [None if {lo, hi} <= cut else (hi in cut) - (lo in cut) for lo, hi in ('lr', 'tb')]
+    shifts = [(s.dx * (sides[0] is not None), s.dy * (sides[1] is not None)) if h <= HELD * m else (0.0, 0.0)
+              for s, (m, h) in zip(d.steps, told)]
+    axes = {name: _axis(side, [v[k] for v in shifts], ends) for k, (name, side, ends) in
+            enumerate(zip('xy', sides, (('left', 'right'), ('top', 'bottom'))))}
+    lengths = [math.hypot(*v) for v in shifts if any(v)]
+    travel, kept = sum(lengths) / max(len(lengths), 1), len(steps) - len(lengths)
+    kept = f'; at {kept} of its {len(steps)} redraws part of it holds still, so they step' if kept else ''
     if travel < TRAVEL:
-        along = '' if all(free) else ' along the frame\'s edge that cuts it'
-        return Glide(frames, steps, False, f'travels {travel:.1f} px a redraw{along}, under {TRAVEL:g}', None)
-    device = back.matrices.device
-    place = [d.places[min(max(n - d.first, 0), len(d.places) - 1)] for n in range(count)]
-    place = [(x * free[0], y * free[1]) for x, y in place]
-    track = Track(torch.stack([geometry.translation(x, y, device) for x, y in place]), 'translation', size, 0.0)
+        return Glide(frames, steps, axes, False, f'travels {travel:.1f} px a redraw, under {TRAVEL:g}{kept}', None)
+    places = [(0.0, 0.0)]
+    for dx, dy in shifts:
+        places.append((places[-1][0] + dx, places[-1][1] + dy))
+    place = [places[min(max(n - d.first, 0), len(places) - 1)] for n in range(count)]
+    matrices = torch.stack([geometry.translation(x, y, back.matrices.device) for x, y in place])
+    holds = [(max(a, d.first), min(b, last)) for a, b in tracks_.runs(Track(matrices, 'translation', size))
+             if a <= last and b >= d.first]
+    track = Slide(matrices, 'translation', size, 0.0, tuple((k, *_knots(holds, [place[a][k] for a, _ in holds], side))
+                                                            for k, side in enumerate(sides) if side))
     worst = {'over': 0, 'unsure': 0}
     for t in render.times(count):
         t = min(max(t, 0.0), count - 1.0)
@@ -254,12 +305,9 @@ def _decide(d: Drawing, back: Track, bigs: Callable[[int], Tensor], seen: plates
         if bare.any():
             worst['unsure'] = max(worst['unsure'], _patch(bare & ~plates.view(seen, tracks_.sample(back, t), size)[1]))
     why = f'would lay over {worst["over"]} pixels of other drawings, over {OVER}' if worst['over'] > OVER else ''
-
     why = why or (f'would uncover {worst["unsure"]} pixels of backdrop that no frame shows in a {WINDOW} px window, '
-                  f'over {UNSURE}'
-                  if worst['unsure'] > UNSURE else '')
-    along = '' if all(free) else f' along {"x" if free[0] else "y"} only, the frame\'s edge cuts it across'
-    return Glide(frames, steps, not why, why or f'glides{along}, {travel:.1f} px a redraw', None if why else track)
+                  f'over {UNSURE}' if worst['unsure'] > UNSURE else '')
+    return Glide(frames, steps, axes, not why, (why or f'glides, {travel:.1f} px a redraw') + kept, None if why else track)
 
 
 def shown(back: Track, alphas: list[Tensor]) -> plates.Plate:
@@ -280,10 +328,11 @@ def glide(frames: Tensor, tracks: list[Track], split: Callable[..., list[Layer]]
     along the path through the places of its drawings, and the tracks they need.
 
     The front's pieces are followed through the shot (`follow`). One that glides (`_decide`) gets a track of its
-    own, a translation through the measured place of each of its drawings, sampled as a stepped track
-    (`tracks.sample`): it passes through each drawing's place at the centre of its hold, and at a redraw the
-    outgoing and the incoming drawing stand at one place of the path. Its layer is its piece of the front, cut out
-    whole, so it is shown unchanged and only while its frame is the nearest one. The layers of a frame, back to
+    own (a `Slide`), a translation through the measured place of each of its drawings: along an axis no frame edge
+    cuts, it passes through each drawing's place at the centre of its hold (`tracks.sample`), along one an edge cuts,
+    it is never shown further in than drawn (`_knots`), and either way at a redraw the outgoing and the incoming
+    drawing stand at one place of the path. Its layer is its piece of the front, cut out whole, so it is shown
+    unchanged and only while its frame is the nearest one. The layers of a frame, back to
     front: the backdrop; the specks of the front (pieces under LEAST pixels), so a gliding drawing covers them, as
     it does in the frames; one layer per gliding thing (empty where it is not in the frame); the rest of the front
     (the drawings that hold) with the lighting field, last; where nothing glides, the layers of `split`. Returns
@@ -301,7 +350,8 @@ def glide(frames: Tensor, tracks: list[Track], split: Callable[..., list[Layer]]
         return found[m]
     drawings = follow(alphas, size)
     seen = shown(back, alphas)
-    decided = [_decide(d, back, bigs, seen, size) for d in drawings]
+    tau = layers_.noise(frames, back)
+    decided = [_decide(d, _moves(frames, d, tau), back, bigs, seen, size) for d in drawings]
     del found, alphas, seen
     moving = [(g, d) for g, d in zip(decided, drawings) if g.glides]
     if not moving:
@@ -339,7 +389,10 @@ def glide(frames: Tensor, tracks: list[Track], split: Callable[..., list[Layer]]
 
 
 def report(decided: list[Glide]) -> list[dict]:
-    """Per thing followed, as JSON data: its frames, whether it glides and why (not), and its path: per redraw the
-    frame it leaves, the shift in px and the overlap of the two drawings."""
-    return [{'frames': list(g.frames), 'glides': g.glides, 'why': g.why,
-             'path': [[n, round(dx, 1), round(dy, 1), round(iou, 3)] for n, dx, dy, iou in g.steps]} for g in decided]
+    """Per thing followed, as JSON data: its frames, whether it glides and why (not), per axis how it is sampled
+    ('centred'; or, along an axis a frame edge cuts, which edge and whether its redraws go in, out or both), and its
+    path: per redraw the frame it leaves, the shift in px, the overlap of the two drawings, and the pixels of it the
+    shift and holding still explain (`_moves`)."""
+    return [{'frames': list(g.frames), 'glides': g.glides, 'why': g.why, 'axes': g.axes,
+             'path': [[n, round(dx, 1), round(dy, 1), round(iou, 3), m, h] for n, dx, dy, iou, m, h in g.steps]}
+            for g in decided]

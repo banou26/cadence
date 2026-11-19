@@ -5,6 +5,7 @@ from fractions import Fraction
 from typing import Callable, Iterator
 
 import torch
+import torch.nn.functional as F
 from torch import Tensor
 
 from . import geometry
@@ -13,6 +14,7 @@ from .io import FPS_IN, FPS_OUT, to_float, to_u16
 from .model import Layer, Track
 
 Layers = Callable[[int], list[Layer]]
+OTHER = 24 / 255
 
 
 def times(count: int, fps_in: Fraction = FPS_IN, fps_out: Fraction = FPS_OUT) -> list[float]:
@@ -49,8 +51,16 @@ def shows(a: Tensor, size: tuple[int, int], device) -> Tensor:
 
 def _fill(image: Tensor, missing: Tensor, source: Callable[[int], Tensor], count: int, track: Track, n: int,
           t: float) -> tuple[Tensor, Tensor]:
+    """`image` with its `missing` pixels taken from the other frames that show those points of the track, nearest
+    to `t` first, and what is still missing. A point is taken from a frame only where that frame shows the same
+    drawing beside it: where the two differ within reach of the point (a figure redrawn between them stands at
+    the border), it stays missing, so no output shows two drawings."""
     back = torch.linalg.inv(tracks_.sample(track, t))
     size = tuple(image.shape[-2:])
+    h, w = size
+    corners = torch.tensor([[0, 0], [w - 1, 0], [0, h - 1], [w - 1, h - 1]], dtype=torch.float64, device=back.device)
+    reach = math.ceil(float((geometry.apply(track.matrices[n] @ back, corners) - corners).norm(dim=-1).max())) + 1
+    seen = ~missing
     for m in sorted(range(count), key=lambda m: (abs(m - t), m)):
         if not missing.any():
             break
@@ -61,9 +71,11 @@ def _fill(image: Tensor, missing: Tensor, source: Callable[[int], Tensor], count
         if not (missing & shown).any():
             continue
         other, _ = geometry.warp(source(m), a)
-        take = missing & shown
+        differs = seen & shown & (F.avg_pool2d((other - image)[None], 3, 1, 1)[0].abs().amax(0) > OTHER)
+        near = F.max_pool2d(differs[None, None].float(), 2 * reach + 1, 1, reach)[0, 0] > 0
+        take = missing & shown & ~near
         image = torch.where(take, other, image)
-        missing = missing & ~shown
+        missing = missing & ~take
     return image, missing
 
 

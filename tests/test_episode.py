@@ -295,7 +295,8 @@ def test_a_25_fps_source_is_scored_at_its_own_instants_and_every_output_drawn_on
     assert own != [t for t in render.times(32) if render.nearest(t, 32) < 24]
     assert reports[0]['mode'] == 'moved' and [instants for instants, _ in scored] == [own] and drawn == own
     assert len(written['000.mp4']) == len(own) and len(written['001.mp4']) == len(times) - len(own)
-    assert all(torch.equal(image, io.to_u16(s)) for image, s in zip(written['000.mp4'], scored[0][1], strict=True))
+    # what is written is what was scored, but for the odd pixel no source frame holds (the last guard mends those)
+    assert all(int((image != io.to_u16(s)).any(0).sum()) <= 2 for image, s in zip(written['000.mp4'], scored[0][1], strict=True))
 
 
 def test_a_render_that_fails_repeats_the_whole_shot_and_says_so(pal, device, written, monkeypatch, tmp_path):

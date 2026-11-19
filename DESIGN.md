@@ -137,7 +137,10 @@ identity's leaves out the pairs where a moving track holds on its own region: th
 A shot whose only track is the identity is passed through. A shot with one moving track and nothing decisive on
 the identity needs no plate and no layers: every output frame is the source frame moved, and pixels entering
 at the border come from the nearest source frame that shows them. A border pixel that no frame shows
-keeps what its own source frame has there: a strip that steps as the source does, never a smeared edge.
+keeps what its own source frame has there: a strip that steps as the source does, never a smeared edge. A border point is taken from another frame only where that frame shows the same
+drawing beside it: where a figure redrawn between the two frames stands at the border, the strip keeps the
+source frame's own pixels, so no output shows two drawings (seen on market-pan: four outputs carried a 10 px
+strip of a walking figure's next pose).
 
 ### 4.2 Layers under held drawings (`cadence.layers`, `cadence.plates`)
 

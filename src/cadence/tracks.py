@@ -82,25 +82,30 @@ def knots(track: Track) -> tuple[np.ndarray, np.ndarray]:
 def sample(track: Track, t: float) -> Tensor:
     """The track's matrix at time `t` (in source frames), float64, on the track's device.
 
-    A shape preserving cubic through the knots, so a start or a stop does not overshoot. Before the
-    first knot and after the last the track holds still. On a track that moves every frame the result
-    at a whole `t` is the measured matrix. The curve interpolates where the four screen corners sit in
-    track coordinates, which is exact for a translation and well behaved for a zoom or a perspective.
+    A shape preserving cubic through the knots, so a start or a stop does not overshoot. Past its first and
+    last knot the track goes on at the speed it has there for as long as the shot's frames are shown (from half
+    a frame before the first to half a frame after the last) and holds beyond, so a shot cut in mid motion moves
+    up to the cut. On a track that moves every frame the result at a whole `t` is the measured matrix. The curve
+    interpolates where the four screen corners sit in track coordinates, which is exact for a translation and
+    well behaved for a zoom or a perspective.
     """
     times, values = knots(track)
     device = track.matrices.device
-    if len(times) == 1 or t <= times[0]:
+    if len(times) == 1:
         return torch.from_numpy(values[0]).to(device)
-    if t >= times[-1]:
-        return torch.from_numpy(values[-1]).to(device)
+    inside = float(np.clip(t, times[0], times[-1]))
+    reach = float(np.clip(t, -0.5, len(track.matrices) - 0.5)) - inside
+
+    def at(points: np.ndarray) -> np.ndarray:
+        curve = PchipInterpolator(times, points)
+        return curve(inside) + reach * curve.derivative()(inside)
     if track.model in ('identity', 'translation'):
         m = np.eye(3)
-        m[:2, 2] = PchipInterpolator(times, values[:, :2, 2])(t)
+        m[:2, 2] = at(values[:, :2, 2])
         return torch.from_numpy(m).to(device)
     screen = _corners(track.size)
     seen = np.stack([_to_track(v, screen) for v in values])
-    at = PchipInterpolator(times, seen.reshape(len(times), -1))(t).reshape(4, 2)
-    return torch.from_numpy(_from_corners(at, screen)).to(device)
+    return torch.from_numpy(_from_corners(at(seen.reshape(len(times), -1)).reshape(4, 2), screen)).to(device)
 
 
 def _misses(track: Track) -> float:

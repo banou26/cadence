@@ -309,8 +309,11 @@ def _attempt(frames: Tensor, tracks: list[Track], mode: str, carried: list[float
             draw, put = timed(clock, 'render', renderer(kind, sub, tr, split)), timed(clock, 'write', feed)
             own = [t - p.first for t in instants if p.core[0] <= render.nearest(t, count) <= p.core[1]]
             classes = evaluate.layer_classes(len(sub), tr, split) if kind == 'layers' and split is not None else None
+            # Under held drawings the backdrop holds still past the shot's ends: moving on to the cut would uncover
+            # paint that no frame near shows.
+            drawn, shown = [min(max(t, 0.0), len(sub) - 1.0) for t in own] if kind == 'layers' else own, iter(own)
             start, inner = time.time(), clock['render'] + clock['write']
-            made = evaluate.made_up(sub, tr, lambda t: put(t + p.first, draw(t)), classes, own)
+            made = evaluate.made_up(sub, tr, lambda t: put(next(shown) + p.first, draw(t)), classes, drawn)
             clock['score'] += time.time() - start - (clock['render'] + clock['write'] - inner)
             wrong = problem(made) if check else None
             if wrong or worst is None or made['made up'] > worst['made up']:

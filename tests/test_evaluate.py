@@ -147,15 +147,20 @@ def test_made_up_is_near_zero_for_exact_layers_and_its_controls_hold(device):
     case = layered(6, device)
     classes = evaluate.layer_classes(6, case.tracks, case.layers)
     seen = []
-    scores = evaluate.made_up(case.frames, case.tracks, lambda t: seen.append(t) or output(case)(t), classes)
+    inside = [t for t in render.times(6) if t <= 5]
+    scores = evaluate.made_up(case.frames, case.tracks, lambda t: seen.append(t) or output(case)(t), classes, inside)
     report('exact layers', scores)
-    assert seen == render.times(6)
-    assert [r['t'] for r in scores['frames']] == [t for t in render.times(6) if t != math.floor(t)]
+    assert seen == inside
+    assert [r['t'] for r in scores['frames']] == [t for t in inside if t != math.floor(t)]
     assert scores['made up'] < 0.002 and scores['classes']['strip'] < 0.02
+    # past the last frame the backdrop moves on and uncovers paint only frames long before show: the gate holds a
+    # layered shot still there (cli._attempt)
+    past = evaluate.made_up(case.frames, case.tracks, output(case), classes, [5.6])
+    assert past['classes']['strip'] > 0.1
     assert scores['controls']['whole t'] == 0 and scores['controls']['repetition'] == 0
     assert scores['controls']['grey strip'] > 0.97
     assert sum(r['strip'][1] for r in scores['frames']) > 20 * len(scores['frames'])
-    assert 0.3 < scores['moved'] < 0.8
+    assert 0.3 < scores['moved'] < 0.9
 
 
 def test_made_up_sees_a_cross_fade_and_a_back_layer_left_with_a_hole(device):
@@ -391,8 +396,8 @@ def test_identity_lists_the_frames_a_stepped_track_moves(device):
     frames = shot(track, device)
     tracks = [still(9), track]
     score = evaluate.identity(frames, tracks, lambda t: render.at(frames, tracks, render.nearest(t, 9), t))
-    assert score['moved'] == [2, 3, 5, 6] and score['total']['over4'] == 0
-    assert [f['frame'] for f in score['frames']] == [0, 1, 4, 7, 8]
+    assert score['moved'] == [0, 2, 3, 5, 6, 8] and score['total']['over4'] == 0
+    assert [f['frame'] for f in score['frames']] == [1, 4, 7]
 
 
 def test_dropped_frames_score_the_interpolation(device):

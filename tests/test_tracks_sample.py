@@ -46,10 +46,16 @@ def test_a_rest_holds_still_and_nothing_overshoots():
     assert float(tracks.sample(t, 14.3)[0, 2]) == 30.0
 
 
-def test_the_track_is_frozen_outside_its_frames():
+def test_past_its_ends_the_track_moves_on_while_its_frames_are_shown_and_then_holds():
     t = track_of([g.translation(-5.0 * n, 0) for n in range(4)], 'translation')
-    assert torch.equal(tracks.sample(t, -1.0), t.matrices[0])
-    assert torch.equal(tracks.sample(t, 3.8), t.matrices[3])
+    assert abs(float(tracks.sample(t, -0.4)[0, 2]) - 2.0) < 1e-9
+    assert abs(float(tracks.sample(t, 3.3)[0, 2]) + 16.5) < 1e-9
+    assert torch.equal(tracks.sample(t, -3.0), tracks.sample(t, -0.5)) and abs(float(tracks.sample(t, -0.5)[0, 2]) - 2.5) < 1e-9
+    assert torch.equal(tracks.sample(t, 9.0), tracks.sample(t, 3.5))
+    stepped = track_of([g.translation(x, 0) for x in (0.0, 0.0, 0.0, 30.0, 30.0, 30.0, 60.0, 60.0, 60.0)], 'translation')
+    assert abs(float(tracks.sample(stepped, 0.0)[0, 2]) + 10.0) < 1e-9 and abs(float(tracks.sample(stepped, 8.0)[0, 2]) - 70.0) < 1e-9
+    rested = track_of([g.translation(x, 0) for x in [0.0] * 7 + [10.0, 20.0, 30.0]], 'translation')
+    assert float(tracks.sample(rested, -0.5)[0, 2]) == 0.0
 
 
 def test_a_zoom_about_the_centre_stays_centred_between_frames():

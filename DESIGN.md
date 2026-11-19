@@ -112,8 +112,11 @@ frames -> tracks -> layers (plates, planes) -> render -> encode
    support as a held pair does. Otherwise the steps are redraws and the content keeps source timing. A track is
    kept only if it predicts its own frames: each knot, dropped in turn, must lie within 5 px (at the median) of
    the curve through the others.
-6. `sample(track, t)` gives `M(t)`: a C1 shape preserving cubic through the knots (no overshoot at a rest),
-   frozen before the first and after the last knot.
+6. `sample(track, t)` gives `M(t)`: a C1 shape preserving cubic through the knots (no overshoot at a rest).
+   Past its first and last knot the track goes on at the speed it has there while the shot's frames are shown
+   (half a frame before the first, half a frame after the last), so a shot cut in mid motion moves up to the
+   cut. A layered shot is the exception: its backdrop holds still past the ends, since moving on would uncover
+   paint that no frame near shows.
 
 **Interval test.** Frame `a` at `x` matches frame `b` under a warp when `a(x)` lies within the min and max of
 `b` over the 3 x 3 around the warped position, widened by the noise threshold. It ignores the resampling

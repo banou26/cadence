@@ -6,7 +6,7 @@ import torch
 import torch.nn.functional as F
 
 from cadence import geometry as g
-from cadence import evaluate, planes, plates, render, synth
+from cadence import planes, plates, render, synth
 from cadence import tracks as tracks_
 from cadence.model import Track
 

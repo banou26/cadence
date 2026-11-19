@@ -23,6 +23,10 @@ Read `DESIGN.md` before changing anything. It is the contract between the module
   `work/` or `test/`; they hold the owner's assets and old results.
 - Results go to `out/<NNN>-<date>-<time>-<shot>-<what>/` through `cadence.io.run_folder`, never loose files.
 - No media in git. Commits: `feat: ✨Title`, at most 72 characters, no body, no attribution. Stage by path.
+  Run the tests to a log and read the exit code before a commit: a pipe into `tail` hides a failure.
+- Run test files one at a time; a whole suite under load has hung on an encoder.
+- Motion is measured (phase correlation per pair, a residual against a step a quarter pixel off), never read
+  off thumbnails, and a claim about a shot says how it was measured.
 
 ## Shots
 
@@ -30,9 +34,9 @@ Read `DESIGN.md` before changing anything. It is the contract between the module
 | --- | --- | --- |
 | market-pan | 117 | one pan on ones, 21 to 25 px a frame, drawings on threes that move with the camera: one moving image |
 | street-busy | 100 | backdrop slides 11.5 px a frame, drawings hold still on screen, glows, a flash: two layers |
-| long-pan | 169 | six paintings at -66, -23, -9, -5, -2 and -1 px a frame, a defocused trunk, falling snow: planes |
-| s1-day-pan | 43 | a figure tilting on ones up to 92 px a frame, redrawn every third frame 22 px to the side, over a slower blurred background: two layers with a moving front |
-| s1-day-busy | 56 | one zoom that steps on threes, then twos (the head follows the same zoom): one moving image on a stepped track |
+| long-pan | 169 | six paintings at -66.2 (a trunk, frames 0 to 25), -22.9, -9.2, -5.3, -2.3 and -0.8 px a frame, falling snow: planes, the snow on the still layer |
+| s1-day-pan | 43 | a continuous tilt along a close figure, 3 to 96 px a frame, the figure redrawn every third pair 22 to 26 px to the side, over a blurred background about 15% slower: two moving tracks, not found yet, so left as it is |
+| s1-day-busy | 56 | a zoom that steps on threes, then twos; three layers (the head in front, the window, the scenery through the glass) zoom at different rates: only the window's track is found, so left as it is |
 | cart-parallax | 105 | steps on threes, every step a redraw that carries the travel: animation, left as it is |
 
 Every frame also carries a shared shake of 0.1 to 0.6 px on ones.

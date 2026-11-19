@@ -393,26 +393,21 @@ def split(frames: Tensor, tracks: list[Track]) -> Callable[..., list[Layer]] | N
         t = edge(n)[None]
         return torch.cat([t, ((t > 0) & (t < 1)).float(), held(n, t[0])[1][None].float()])
 
-    links = _links(frame, fronts, front, kept, thr)
-    through = _over_holds(count, soft, front, links)
-
-    def trans_of(n: int) -> Tensor:
-        mean, partly, _ = through[n].float()
-        return torch.where(partly >= 0.5, mean, mean.round())
-
-    holds = _over_holds(count, lambda n: held(n, trans_of(n))[1][None].float(), front, links)
+    through = _over_holds(count, soft, front, _links(frame, fronts, front, kept, thr))
     cache: dict[tuple[int, frozenset], list[Layer]] = {}
 
     def layers(n: int, without: frozenset = frozenset()) -> list[Layer]:
         """Frame `n`'s layers, back to front. Frames in `without` are not read to complete the back layer."""
         if (n, without) in cache:
             return cache[n, without]
-        a, trans = frame(n), trans_of(n)
+        mean, partly, ever = (x.float() for x in through[n])
+        a, trans = frame(n), torch.where(partly >= 0.5, mean, mean.round())
         behind = plates.view(plate, back.matrices[n], size)[0]
-        for m, take in held(n, trans, without)[0]:
+        takes, hold = held(n, trans, without)
+        for m, take in takes:
             behind = torch.where(take[None], geometry.warp(frame(m) - shine(m), _step(back, n, m))[0], behind)
         behind = torch.where(((trans > 0.999) & ~dilate(fronts[n], 2))[None], a - shine(n), behind)
-        trans = torch.where((holds[n][0] > 0) | (through[n][2] > 0), 0.0, trans)[None].expand_as(a)
+        trans = torch.where(hold | (ever > 0), 0.0, trans)[None].expand_as(a)
         out = [Layer(bi, behind, torch.zeros_like(a)), Layer(fi, a - trans * behind, trans)]
         while len(cache) >= KEEP:
             cache.pop(next(iter(cache)))

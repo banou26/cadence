@@ -7,7 +7,7 @@ import torch.nn.functional as F
 from scipy import ndimage
 
 from cadence import geometry as g
-from cadence import layers, render
+from cadence import layers, render, synth
 from cadence.io import to_float
 from cadence.model import Track
 
@@ -359,6 +359,19 @@ def test_a_cel_redrawn_on_threes_is_found_at_every_frame_and_steady_in_its_holds
         assert e['missed away'] <= 5 and e['extra away'] <= 30 and e['extra edge'] <= 60, (n, e)
         if n % 3 and n > 1:
             assert flips(est[n - 1], est[n]) <= 100, n
+
+
+def test_drawings_redrawn_on_twos_and_threes_are_not_carried_across_a_redraw(device):
+    """The follow scene: held drawings on twos, threes and ones over a sliding street, some in flat paint close to the
+    street's. Measured: 0.32% of output pixels over 4 codes from the truth; 0.42% when flat paint that matches across a
+    redraw links the two drawings, 0.37% when a front label is carried through frames with no front near."""
+    shot = synth.make('follow', (540, 960), 36, 0, device)
+    lay = layers.split(shot.frames, shot.tracks)
+    over = []
+    for k, t in enumerate(shot.times.tolist()):
+        out = render.at(shot.frames, shot.tracks, render.nearest(t, 36), t, lay)
+        over.append(float(((out - to_float(shot.truth[k])).abs().amax(0) > 4 * CODE).float().mean()))
+    assert sum(over) / len(over) < 0.0035, sum(over) / len(over)
 
 
 def test_a_cel_on_ones_is_found_by_the_plate(device):

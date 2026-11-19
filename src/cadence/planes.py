@@ -39,7 +39,6 @@ AGREE = 4 / 255     # init: samples within this agree on a plate point's content
 COLUMNS = 256       # init: plate columns per mode pass, bounding its memory
 KEPT = 0.5          # order votes: a plate point counts where this share of the frames showing it follow it
 GRAIN = 0.5         # layers: a residual whose 3 x 3 mean is under this share of the noise threshold is grain
-SEEN = 0.5          # layers: a piece stays when its evidence of no plate passes this share of that of moving with one
 
 
 class Planes(NamedTuple):
@@ -497,7 +496,7 @@ def _stays(frames: Tensor, image: Tensor, n: int, residual: Tensor, parts: list,
     pieces, count = ndimage.label((structure > 0.5).cpu().numpy(), np.ones((3, 3)))
     pieces = torch.from_numpy(pieces).to(image.device).long()
     total = lambda x: torch.zeros(count + 1, device=x.device).index_add_(0, pieces.flatten(), x.flatten())
-    kept = ((total(off) > SEEN * total(on)) & (torch.arange(count + 1, device=image.device) > 0))[pieces]
+    kept = ((total(off) > total(on)) & (torch.arange(count + 1, device=image.device) > 0))[pieces]
     whole = torch.from_numpy(ndimage.binary_fill_holes(kept.cpu().numpy())).to(image.device).float()
     return torch.where(kept, -pool(-pool(_ramp(residual.abs().amax(0), GRAIN * tau, tau))), whole)[None]
 
@@ -511,9 +510,9 @@ def layers(frames: Tensor, tracks: list[Track], planes: Planes) -> Callable[[int
     The share follows how much of each plate the pixel shows: a pixel that shows one plate alone carries the source
     pixel itself and moves with that plate, and a plate hidden at a pixel takes none of it. With a still track, what
     no plate explains keeps source timing, a particle kept whole: a connected piece of residual past grain (the shot's
-    noise threshold, `evaluate.noise`) that does not follow, to a neighbouring frame, the plates that would carry it
-    (SEEN) is shown by the still layer, holes too, through its own soft shape (the residual per pixel, closed over
-    3 x 3), and its plates carry none of it; every other piece moves with its plates, grain too.
+    noise threshold, `evaluate.noise`) that rather does not follow, to a neighbouring frame, the plates that would
+    carry it than does, is shown by the still layer, holes too, through its own soft shape (the residual per pixel,
+    closed over 3 x 3), and its plates carry none of it; every other piece moves with its plates, grain too.
     """
     size = tuple(frames.shape[-2:])
     cache: dict[int, list[Layer]] = {}

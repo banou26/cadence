@@ -89,19 +89,28 @@ frames -> tracks -> layers (plates, planes) -> render -> encode
 
 ### 4.1 Tracks (`cadence.tracks`)
 
-1. Per consecutive pair, candidate motions: the peaks of the phase correlation of high passed luma, taken at
-   full or half resolution on overlapping bands and tiles (planes a few pixels apart merge into one peak on a
-   whole quarter size frame), the identity, and for non translational motion a robust coarse to fine direct
-   alignment started from a peak. Each candidate is refined on its own support only, with a fixed scale.
-2. Per candidate, the pixels it explains **decisively** (interval test, gated as in principle 3).
+1. Candidate motions per pair of frames: the peaks of the phase correlation of high passed luma on overlapping
+   bands and tiles (planes a few pixels apart merge into one peak on a whole frame), the identity, and for non
+   translational motion a robust coarse to fine direct alignment started from a peak. Each candidate is refined
+   on its own support only, with a fixed scale.
+2. Per candidate, the pixels it explains **decisively** (interval test, gated as in principle 3). Where no single
+   pixel decides (dark, low contrast paint), a cell of pixels may: the robust energy of the cell under each
+   candidate, with a margin grain cannot reach.
 3. Motions are linked into tracks over time by where their decisive pixels sit in the track's own coordinates.
-   A track needs coherent support over at least 3 pairs. The identity track always exists. A pair in which a
-   track's own content is redrawn does not fix the track's step: it is inferred from the neighbouring steps
-   (continuity of velocity), never taken from whatever moved.
+   **Linking is coarse in time first.** On a shot that moves on ones the pairs are frames 2, 4 or 8 apart (the
+   largest that leaves 24 pairs): planes a few pixels a frame apart are then far apart and the chains hold; the
+   chain is spread over the frames between and every frame is measured at full resolution. A shot that steps is
+   linked on consecutive frames. A track needs coherent support over at least 3 pairs. The identity track always
+   exists. A pair in which a track's own content is redrawn or hidden does not fix the track's step: it goes on
+   at the speed of its neighbouring steps (continuity of velocity), never at the motion of whatever moved or hid
+   it. A pair where a motion against the trend explains the track's region ends the chain (a reset is not a
+   redraw).
 4. Holds are decided per pair on the track's support, before any refinement; then one matrix is solved per
    hold, jointly over several baselines so the track does not drift.
 5. A stepped track is kept only if its steps are rigid: a step must explain about as much of the track's
-   support as a held pair does. Otherwise the steps are redraws and the content keeps source timing.
+   support as a held pair does. Otherwise the steps are redraws and the content keeps source timing. A track is
+   kept only if it predicts its own frames: each knot, dropped in turn, must lie within 5 px (at the median) of
+   the curve through the others.
 6. `sample(track, t)` gives `M(t)`: a C1 shape preserving cubic through the knots (no overshoot at a rest),
    frozen before the first and after the last knot.
 
@@ -110,7 +119,7 @@ frames -> tracks -> layers (plates, planes) -> render -> encode
 difference between two frames and so is far quieter on held pairs than a plain difference.
 
 **Noise threshold.** Measured per shot: the 99.5th percentile of the interval residual over the pixels the
-kept candidates explain, on pairs that are not exact copies. Never a constant, never a median absolute
+kept candidates explain, on pairs that move (an exact copy says nothing about the noise). Never a constant, never a median absolute
 deviation (held pairs of encoded footage are bit identical over half the frame).
 
 **Support.** A track's support is the share of the frame it explains decisively, averaged over the pairs. The
@@ -236,5 +245,8 @@ settings), so the highest number is the newest.
   left as it is.
 - A motion that resets (a bounce cycle: travel for a few frames, then a snap back with a new drawing) is not
   one continuous track. Such a shot is left as it is until tracks can carry breaks.
-- Motion slower than about a pixel a frame cannot be told from standing still on one pair of frames; it needs
-  frames further apart.
+- Motion slower than about a pixel a frame cannot be told from standing still on one pair of frames. Linking
+  on frames further apart finds it on shots that move on ones (long-pan's planes at 2.3 and 0.8 px a frame);
+  on a shot that steps it is still missed.
+- Several zooms at different rates in one shot (a zoom with parallax): one zoom is found, the others are not,
+  so the shot is left as it is.

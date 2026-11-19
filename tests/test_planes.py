@@ -6,7 +6,8 @@ import torch
 import torch.nn.functional as F
 
 from cadence import geometry as g
-from cadence import planes, plates, synth
+from cadence import evaluate, planes, plates, render, synth
+from cadence import tracks as tracks_
 from cadence.model import Track
 
 SIZE = (96, 144)
@@ -250,15 +251,142 @@ def test_coarse_plates_land_where_the_finer_level_reads_them(device):
     assert (torch.sigmoid(up) - fine)[:, 3:-3, 3:-3].abs().max() < 1e-4
 
 
-def test_the_front_planes_of_the_synthetic_multiplane_shot_are_recovered(device):
+def still(device, count=COUNT, size=SIZE):
+    return Track(torch.eye(3, dtype=torch.float64, device=device).repeat(count, 1, 1), 'identity', size, 0.0)
+
+
+def output(frames, tracks, split, t):
+    return render.at(frames, tracks, render.nearest(t, len(frames)), t, split)
+
+
+def kept(split, n):
+    return 1 - split(n)[-1].transmission[0]
+
+
+def test_the_front_planes_of_the_synthetic_multiplane_shot_are_recovered_and_its_snow_keeps_source_timing(device):
     size = (270, 480)
     shot = synth.make('multiplane', size, 24, 0, device)
     solved = planes.solve(shot.frames, shot.tracks, [n for n in range(24) if n % 6 != 3])
-    assert solved.order == [0, 1, 2, 3]
-    error = {2: 0.0, 3: 0.0}
+    assert solved.order == [0, 1, 2]
+    assert solved.transmission[3].shape[-2:] == (1, 1) and float(solved.transmission[3].min()) == 1.0
+    error = 0.0
     for n in range(24):
         shown = {k: t for k, _, t in planes._shown(solved, shot.tracks, [t.matrices[n] for t in shot.tracks], size)}
-        for k in error:
-            error[k] += float((shown[k] - shot.layers(n)[k].transmission[:1]).abs().mean()) / 24
-    assert error[2] < 0.01
-    assert error[3] < 0.003
+        error += float((shown[2] - shot.layers(n)[2].transmission[:1]).abs().mean()) / 24
+    assert error < 0.01
+    over = {}
+    for name, tracks in (('still', shot.tracks), ('none', shot.tracks[:3])):
+        split = planes.layers(shot.frames, tracks, solved)
+        between = [(k, t) for k, t in enumerate(shot.times.tolist()) if t != round(t)][::3]
+        over[name] = sum(float(((output(shot.frames, tracks, split, t) - shot.truth[k] / 65535).abs().amax(0) > 12 * CODE)
+                               .float().mean()) for k, t in between) / len(between)
+    assert over['still'] < 0.002
+    assert over['none'] > 3 * over['still']
+
+
+def test_with_a_still_track_the_layers_still_recompose_each_frame_exactly(three, device):
+    scene, solved = three
+    tracks = scene.tracks + [still(device)]
+    split = planes.layers(scene.frames, tracks, solved)
+    for n in (0, 3, 10, COUNT - 1):
+        layers = split(n)
+        assert [l.track for l in layers] == solved.order + [3]
+        assert (recomposed(layers) - scene.frames[n]).abs().max() < 1e-5
+
+
+def test_particles_in_front_of_a_fast_plane_hold_their_place_inside_a_source_frame(three, device):
+    scene, solved = three
+    errors = {}
+    for name, tracks in (('still', scene.tracks + [still(device)]), ('none', scene.tracks)):
+        split = planes.layers(scene.frames, tracks, solved)
+        e = []
+        for n in range(1, COUNT - 1):
+            flakes = scene.snow[n] & (scene.transmission[n, 2, 0] < 0.02)
+            e.append((output(scene.frames, tracks, split, n + 0.4) - scene.frames[n]).abs().amax(0)[flakes])
+        errors[name] = torch.cat(e)
+    assert len(errors['still']) > 100
+    assert errors["still"].mean() < 12 * CODE
+    assert errors["none"].mean() > 3 * errors["still"].mean()
+
+
+def moves_by(after, before, mask, candidates):
+    """The candidate motion (dx, dy) under which `before` moved predicts `after` best on `mask`: a motion check that
+    needs no model."""
+    errors = [float((after - g.warp(before, g.translation(-dx, -dy, before.device))[0]).abs().amax(0)[mask].mean())
+              for dx, dy in candidates]
+    return candidates[errors.index(min(errors))]
+
+
+def test_a_plane_whose_track_is_withheld_keeps_source_timing(device):
+    speeds = ((-0.6, 0.12), (-4.4, 0.12), (-2.0, 0.12))
+    scene = draw(speeds, device)
+    candidates = [(0.0, 0.0)] + [(0.4 * sx, 0.4 * sy) for sx, sy in speeds]
+    inner = torch.zeros(SIZE, dtype=torch.bool, device=device)
+    inner[8:-8, 8:-8] = True
+    for name, tracks in (('still', scene.tracks[1:] + [still(device)]), ('none', scene.tracks[1:])):
+        solved = planes.solve(scene.frames, tracks, USE)
+        split = planes.layers(scene.frames, tracks, solved)
+        for n in (4, 8, 13):
+            moved = output(scene.frames, tracks, split, n + 0.4)
+            alone = (scene.transmission[n, 1, 0] > 0.98) & (scene.transmission[n, 2, 0] > 0.98) & inner
+            front = (scene.transmission[n, 2, 0] < 0.02) & inner
+            assert alone.float().mean() > 0.1 and front.float().mean() > 0.1
+            assert moves_by(moved, scene.frames[n], front, candidates) == candidates[3]
+            repetition = (moved - scene.frames[n]).abs().amax(0)[alone]
+            if name == 'still':
+                assert moves_by(moved, scene.frames[n], alone, candidates) == (0.0, 0.0)
+                assert repetition.mean() < 2 * CODE and (repetition > 12 * CODE).float().mean() < 0.01
+            else:
+                assert moves_by(moved, scene.frames[n], alone, candidates) != (0.0, 0.0)
+                assert repetition.mean() > 4 * CODE
+
+
+def test_grain_moves_with_its_plane_and_the_still_layer_takes_little_without_particles(two, device):
+    scene, solved = two
+    tracks = scene.tracks + [still(device)]
+    split = planes.layers(scene.frames, tracks, solved)
+    share = sum(float(kept(split, n).mean()) for n in range(COUNT)) / COUNT
+    assert share < 0.005
+    for n in (2, 9):
+        layers, moving = split(n), kept(split, n) == 0
+        for layer, alone in ((layers[1], layers[1].transmission[0] == 0), (layers[0], layers[1].transmission[0] == 1)):
+            assert (alone & moving).float().mean() > 0.02
+            assert (layer.colour[:, alone & moving] - scene.frames[n][:, alone & moving]).abs().max() < 1e-6
+
+
+def zooming(device):
+    """Three plates zooming about different points at different rates, stepping together on threes (the frames of a
+    hold, grain included, are exact copies): the frames, the tracks and the plates."""
+    gen = torch.Generator(device=device).manual_seed(3)
+    centres = [3 * (n // 3) + 1 for n in range(COUNT)]
+    tracks, colours, transmissions, origins = [], [], [], []
+    for k, (rate, cx, cy) in enumerate(((1.004, 60.0, 40.0), (1.012, 85.0, 52.0), (1.024, 70.0, 45.0))):
+        track = Track(torch.stack([g.about(g.similarity(rate ** c, 0.0, 0.0, 0.0, device), cx, cy) for c in centres]),
+                      'similarity', SIZE, 0.5)
+        origin, (hp, wp) = plates.extent(track)
+        v, u = torch.meshgrid(torch.arange(hp, dtype=torch.float64, device=device) + origin[1],
+                              torch.arange(wp, dtype=torch.float64, device=device) + origin[0], indexing='ij')
+        alpha = torch.ones((1, hp, wp), device=device) if k == 0 else shapes(u, v, 20 + k, 3.0)
+        tracks.append(track)
+        colours.append(alpha * texture(u, v, 10 + k))
+        transmissions.append(1 - alpha)
+        origins.append(origin)
+    truth = planes.Planes([0, 1, 2], colours, transmissions, origins)
+    grain = CODE * torch.randn((COUNT // 3 + 1, 3, *SIZE), generator=gen, device=device)
+    frames = torch.stack([planes.view(truth, tracks, [t.matrices[n] for t in tracks], SIZE) + grain[n // 3] for n in range(COUNT)])
+    return frames.clamp(0, 1), tracks, truth
+
+
+def test_planes_that_zoom_on_steps_solve_and_step_together(device):
+    frames, tracks, truth = zooming(device)
+    assert all(len(tracks_.runs(t)) == COUNT // 3 for t in tracks)
+    solved = planes.solve(frames, tracks, USE)
+    with_still = tracks + [still(device)]
+    split = planes.layers(frames, with_still, solved)
+    for t in render.times(COUNT)[1:-2]:
+        expect = planes.view(truth, tracks, [tracks_.sample(track, t) for track in tracks], SIZE)
+        e = (output(frames, with_still, split, t) - expect).abs().amax(0)[8:-8, 8:-8]
+        assert (e > 12 * CODE).float().mean() < 0.01, t
+        n = render.nearest(t, COUNT)
+        other = n + 1 if n % 3 < 2 else n - 1
+        assert torch.equal(render.at(frames, with_still, n, t, split), render.at(frames, with_still, other, t, split))

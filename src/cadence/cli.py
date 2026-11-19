@@ -21,6 +21,7 @@ from torch import Tensor
 from . import evaluate, geometry, io, render
 from . import layers as layers_
 from . import planes as planes_
+from . import slides
 from . import tracks as tracks_
 from .model import Track
 
@@ -313,10 +314,11 @@ def repeat(frames: Tensor, instants: list[float], sink: Callable, clock: dict) -
 
 
 def _attempt(frames: Tensor, tracks: list[Track], mode: str, carried: list[float] | None, instants: list[float],
-             sink: Callable | None, parts: list[Piece], check: bool, clock: dict) -> tuple[str, dict | None, Layers, str | None]:
+             sink: Callable | None, parts: list[Piece], check: bool, clock: dict,
+             glide: bool = False) -> tuple[str, dict | None, Layers, str | None]:
     """`mode` over the shot a piece at a time, written through `sink` as it is scored: the mode it made, the made up
     scores of the piece that rules it out or else of the worst piece, the layers of the last piece, and why the mode
-    is ruled out (None when it is not)."""
+    is ruled out (None when it is not). With `glide`, held drawings that travel glide (`slides.glide`)."""
     count, kind, worst, moved = len(frames), mode if mode == 'moved' else None, None, [0.0, 0]
     where = lambda p: 'this shot' if len(parts) == 1 else f'frames {p.first}-{p.last}'
     with ExitStack() as stack:
@@ -330,6 +332,8 @@ def _attempt(frames: Tensor, tracks: list[Track], mode: str, carried: list[float
                 if split is None:
                     return kind or mode, worst, None, f'{kind or mode} do not apply to {where(p)}'
                 kind = built
+                if glide and kind == 'layers':
+                    split, tr = timed(clock, 'layers', slides.glide)(sub, tr, split)
             feed = feed or (stack.enter_context(sink(kind)) if sink else lambda t, image: image)
             draw, put = timed(clock, 'render', renderer(kind, sub, tr, split)), timed(clock, 'write', feed)
             own = [t - p.first for t in instants if p.core[0] <= render.nearest(t, count) <= p.core[1]]
@@ -354,7 +358,7 @@ def _attempt(frames: Tensor, tracks: list[Track], mode: str, carried: list[float
 
 
 def choose(frames: Tensor, tracks: list[Track], mode: str = 'auto', instants: list[float] | None = None,
-           sink: Callable | None = None, longest: int | None = None) -> Plan:
+           sink: Callable | None = None, longest: int | None = None, glide: bool = False) -> Plan:
     """The one mode to convert the shot with, its outputs written as they are scored, so what is judged is what is
     written. 'auto' tries 'layers' and then 'planes' (`layered`) when at least `evaluate.IDENTITY` of the frame
     holds still or moves on a second track (`shares`), 'moved' when the whole frame is one moving image, 'repeat'
@@ -371,7 +375,7 @@ def choose(frames: Tensor, tracks: list[Track], mode: str = 'auto', instants: li
     shot: a painting needs every frame that shows it (long-pan's first 38 frames alone made up 1.2% of the frame,
     the whole shot 0.1%), and they hold one image per track, not layers per frame. `sink(mode)`, when given, is a
     context manager whose `feed(t, image)` takes every output of an attempt in order and returns the image; an
-    attempt ruled out is followed by a whole new one.
+    attempt ruled out is followed by a whole new one. `glide` is passed to `_attempt`.
     """
     count = len(frames)
     instants = render.times(count) if instants is None else instants
@@ -384,7 +388,7 @@ def choose(frames: Tensor, tracks: list[Track], mode: str = 'auto', instants: li
                 repeat(frames, instants, sink, clock)
             return Plan(m, why, None, tried, None, clock)
         parts = pieces(count, longest if m == 'layers' else None)
-        kind, made, split, wrong = _attempt(frames, tracks, m, carried, instants, sink, parts, mode == 'auto', clock)
+        kind, made, split, wrong = _attempt(frames, tracks, m, carried, instants, sink, parts, mode == 'auto', clock, glide)
         if made is not None:
             tried[kind] = {k: v for k, v in made.items() if k != 'frames'}
         if wrong is None:
@@ -413,15 +417,18 @@ def line(summary: dict) -> str:
 
 
 def convert(shot: str | Path, fps: Fraction = io.FPS_OUT, what: str = 'convert', mode: str = 'auto', first: int = 0,
-            count: int | None = None, lossless: bool = False) -> tuple[dict, Path]:
+            count: int | None = None, lossless: bool = False, glide: bool = False) -> tuple[dict, Path]:
     """Convert a shot folder in the mode `choose` picks. Writes into a new run folder `<shot>-<rate>.mp4`,
     `<shot>-<rate>-side-by-side.mp4` (plain repetition left, the conversion right, each labelled), tracks.json and
     summary.json (mode, why, the share of output pixels that moved, the scores), and with `lossless` a 16 bit
-    `.mkv` (about 14 MB an output frame at 1080 lines). Returns the summary and the folder."""
+    `.mkv` (about 14 MB an output frame at 1080 lines). With `glide` the mode is 'layers' and held drawings that
+    travel glide (`slides.glide`); summary.json then says, per drawing followed, whether it glides and why not.
+    Returns the summary and the folder."""
     frames = io.load_shot(shot, _device(), first, count)
     name = Path(shot).name
     tracks = tracks_.estimate(frames)
-    folder = io.run_folder(name, what, {'fps': str(fps), 'mode': mode, 'first': first, 'count': len(frames)})
+    mode = 'layers' if glide else mode
+    folder = io.run_folder(name, what, {'fps': str(fps), 'mode': mode, 'first': first, 'count': len(frames), 'glide': glide})
     stem, size = f'{name}-{rate(fps)}', tuple(frames.shape[-2:])
     left = caption(f'{name} | plain repetition | {rate(fps)} fps', size).to(frames.device)
 
@@ -437,13 +444,15 @@ def convert(shot: str | Path, fps: Fraction = io.FPS_OUT, what: str = 'convert',
                 return image
             yield feed
 
-    plan = choose(frames, tracks, mode, render.times(len(frames), io.FPS_IN, fps), sink)
+    plan = choose(frames, tracks, mode, render.times(len(frames), io.FPS_IN, fps), sink, glide=glide)
     scores = {'made up': plan.made}
     if plan.mode == 'layers':
         scores['flips'] = evaluate.flips(frames, tracks, plan.split)
     summary = {'shot': name, 'frames': len(frames), 'fps': str(fps), 'mode': plan.mode, 'why': plan.why,
                'converted': plan.mode != 'repeat', 'moved': plan.made['moved'] if plan.made else 0.0,
                'holds still': evaluate.still_share(tracks), 'tried': plan.tried, 'scores': scores}
+    if glide:
+        summary['drawings'] = getattr(plan.split, 'drawings', [])
     (folder / 'tracks.json').write_text(json.dumps(tracks_json(tracks), indent=1) + '\n')
     (folder / 'summary.json').write_text(json.dumps(summary, indent=1) + '\n')
     return summary, folder
@@ -552,6 +561,7 @@ def main(argv: list[str] | None = None) -> None:
     c.add_argument('--first', type=int, default=0)
     c.add_argument('--count', type=int)
     c.add_argument('--lossless', action='store_true', help='also write a 16 bit .mkv')
+    c.add_argument('--glide', action='store_true', help='layers, with held drawings that travel gliding')
     e = commands.add_parser('evaluate', help='every score of the chosen mode on a shot folder')
     e.add_argument('shot')
     e.add_argument('--fps', default=str(io.FPS_OUT))
@@ -566,7 +576,7 @@ def main(argv: list[str] | None = None) -> None:
 
     if args.command == 'convert':
         summary, folder = convert(args.shot, Fraction(args.fps), args.what, args.mode, args.first, args.count,
-                                  args.lossless)
+                                  args.lossless, args.glide)
         print(line(summary))
         print(folder)
     elif args.command == 'evaluate':

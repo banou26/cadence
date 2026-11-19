@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 import torch
 
-from cadence import cli, evaluate, io, render
+from cadence import cli, evaluate, io, render, slides
 from cadence import layers as layers_
 from cadence import tracks as tracks_
 from cadence.io import save_png, to_u16
@@ -156,6 +156,24 @@ def test_auto_takes_the_layers_and_falls_back_when_they_make_up_the_strip(tmp_pa
 
     lines, _ = run('convert', str(folder), '--mode', 'layers')
     assert lines[0].startswith('held: layers, ') and 'fell back' not in lines[0]
+
+
+def test_glide_is_off_by_default_and_changes_nothing_where_no_drawing_travels(tmp_path, monkeypatch, run, device):
+    case = layered(9, device)
+    folder = folder_of(case.frames, tmp_path / 'held')
+    monkeypatch.setattr(tracks_, 'estimate', lambda f: case.tracks)
+    monkeypatch.setattr(layers_, 'split', lambda f, tr: case.layers)
+    glide = slides.glide
+    monkeypatch.setattr(slides, 'glide', lambda *a: pytest.fail('glide was not asked for'))
+    _, out = run('convert', str(folder), '--lossless')
+    summary = json.loads((out / 'summary.json').read_text())
+    assert summary['mode'] == 'layers' and 'drawings' not in summary
+    written = decoded(out / 'held-59.94.mkv', SIZE)
+    monkeypatch.setattr(slides, 'glide', glide)
+    _, out = run('convert', str(folder), '--lossless', '--glide')
+    summary = json.loads((out / 'summary.json').read_text())
+    assert summary['mode'] == 'layers' and summary['drawings'] == [] and json.loads((out / 'run.json').read_text())['settings']['glide']
+    assert np.array_equal(decoded(out / 'held-59.94.mkv', SIZE), written)
 
 
 def two_speeds(device):

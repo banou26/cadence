@@ -40,6 +40,8 @@ COLUMNS = 256       # init: plate columns per mode pass, bounding its memory
 KEPT = 0.25         # order votes: a plate point counts where this share of the frames showing it follow it; a back
                     # plane is covered most of the time, so a half leaves it without a single vote against a speck
 GRAIN = 0.5         # layers: a residual whose 3 x 3 mean is under this share of the noise threshold is grain
+BLUR = 15           # layers: the light of a held piece is its residual's mean over this square
+LIT = 0.5           # layers: a held piece whose light carries this share of its residual's energy is light, not a particle
 
 
 class Planes(NamedTuple):
@@ -511,6 +513,19 @@ def _stays(frames: Tensor, image: Tensor, n: int, residual: Tensor, lefts: list[
     return torch.where(kept, -pool(-pool(_ramp(residual.abs().amax(0), GRAIN * tau, tau))), whole)[None]
 
 
+def _light(residual: Tensor, stays: Tensor) -> tuple[Tensor, Tensor]:
+    """The held pieces of `stays` that are light, a soft field rather than a particle (their residual's mean over
+    BLUR x BLUR carries LIT of its energy), as a mask (1, H, W), and that soft field over them (3, H, W)."""
+    held = stays > 0
+    pieces, count = ndimage.label(held[0].cpu().numpy(), np.ones((3, 3)))
+    pieces = torch.from_numpy(pieces).to(residual.device).long().flatten()
+    soft = lambda x: F.avg_pool2d(x[None], BLUR, 1, BLUR // 2, count_include_pad=False)[0]
+    total = lambda x: torch.zeros(count + 1, device=x.device).index_add_(0, pieces, x.flatten())
+    lit = total((soft(residual * held) ** 2).sum(0)) > LIT * total((residual ** 2).sum(0))
+    mask = (lit & (torch.arange(count + 1, device=lit.device) > 0))[pieces].view_as(stays).float()
+    return mask, soft(residual * mask)
+
+
 def _hold(tracks: list[Track], n: int) -> tuple[int, int]:
     same = lambda m: all(torch.equal(t.matrices[m], t.matrices[n]) for t in tracks)
     lo, hi = n, n
@@ -585,6 +600,9 @@ def layers(frames: Tensor, tracks: list[Track], planes: Planes) -> Callable[[int
             bases.append((g, p, t))
         composite = _over(bases)
         residual = image - composite
+        if still:
+            lit, light = _light(residual, stays)
+            stays, residual = stays * (1 - lit), residual - light
         out = [Layer(g, p + v * f * (1 - stays) * residual / norm, (torch.zeros_like(t) if k == 0 else t).expand(3, -1, -1))
                for k, ((g, p, t), (v, f)) in enumerate(zip(bases, weights))]
         out += [Layer(g, image - (1 - stays) * (composite + (1 - stays) * residual), (1 - stays).expand(3, -1, -1))

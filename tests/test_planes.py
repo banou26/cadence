@@ -210,15 +210,19 @@ def painted(scene, alphas):
     return planes.Planes(list(range(len(colour))), colour, transmission, origin)
 
 
+def blank(solved, device):
+    """`solved` with the blank plate of a track that never moves after its own."""
+    return planes.Planes(solved.order, solved.colour + [torch.zeros(3, 1, 1, device=device)],
+                         solved.transmission + [torch.ones(1, 1, 1, device=device)], solved.origin + [(0.0, 0.0)])
+
+
 @pytest.mark.parametrize('snow, wrong, held', [(0, 0.3, False), (40, 0.0, True), (40, 0.0, False)])
 def test_paint_a_fast_plane_hid_comes_from_the_frames_that_show_it_never_their_particles(device, snow, wrong, held):
     scene = draw(((-2.5, 0.1), (-12.0, 0.1)), device, snow=snow, soft=(1.0,), flake=(2.5, 1.0))
     solved = painted(scene, [lambda u, v: torch.ones_like(u).float()[None], lambda u, v: shapes(u, v, 21, 1.0)])
     solved.colour[0] = (solved.colour[0] + wrong).clamp(0, 1)
     tracks = scene.tracks + [still(device)] * held
-    split = planes.layers(scene.frames, tracks, planes.Planes(solved.order, solved.colour + [torch.zeros(3, 1, 1, device=device)],
-                                                              solved.transmission + [torch.ones(1, 1, 1, device=device)],
-                                                              solved.origin + [(0.0, 0.0)]))
+    split = planes.layers(scene.frames, tracks, blank(solved, device))
     e = []
     for n in range(2, COUNT - 2):
         for t in (n - 0.4, n + 0.4):
@@ -229,6 +233,26 @@ def test_paint_a_fast_plane_hid_comes_from_the_frames_that_show_it_never_their_p
     e = torch.cat(e)
     assert len(e) > 3000
     assert e.mean() < 3 * CODE and (e > 24 * CODE).float().mean() < 0.02
+
+
+def test_a_large_soft_glow_keeps_source_timing_while_the_edges_under_it_move_on(device):
+    scene = draw(((-0.7, 0.11), (-3.1, 0.11)), device, soft=(2.0,))
+    y, x = torch.meshgrid(torch.arange(SIZE[0], device=device), torch.arange(SIZE[1], device=device), indexing='ij')
+    glows = torch.stack([0.3 * (n % 3 == 1) * torch.exp(-((x - 64.0) ** 2 + (y - 48.0) ** 2) / (2 * 12.0 ** 2)) for n in range(COUNT)])
+    frames = (scene.frames + glows[:, None]).clamp(0, 1)
+    tracks = scene.tracks + [still(device)]
+    solved = painted(scene, [lambda u, v: torch.ones_like(u).float()[None], lambda u, v: shapes(u, v, 21, 2.0)])
+    split = planes.layers(frames, tracks, blank(solved, device))
+    e, held = [], []
+    for n in range(2, COUNT - 2):
+        for t in (n - 0.4, n + 0.4):
+            expect = scene.at(t)[0] + glows[n]
+            inside = glows[n - n % 3 + 1] > 0.05
+            e.append((output(frames, tracks, split, t) - expect).abs().amax(0)[inside])
+            held.append((frames[n] - expect).abs().amax(0)[inside])
+    e, held = torch.cat(e), torch.cat(held)
+    assert held.mean() > 6 * CODE and (held > 12 * CODE).float().mean() > 0.2
+    assert e.mean() < 2 * CODE and (e > 12 * CODE).float().mean() < 0.01
 
 
 def test_the_wrong_depth_order_fits_worse(two, device):

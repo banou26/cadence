@@ -43,7 +43,6 @@ PAIR = 2.0          # layers: a plane that travels this far (px) in a frame is t
 REACH = 6.0         # layers: a slower one over the frames by which it has travelled this far, grain or not (credit text)
 SPAN = 8            # layers: at most this many frames on each side
 BLUR = 7            # layers: light, the soft part of a difference, is its mean over this square
-DECIDED = 0.25      # layers: share of a pixel's window that must be proven either way for it to move fully with its plane
 
 
 class Planes(NamedTuple):
@@ -572,11 +571,11 @@ def layers(frames: Tensor, tracks: list[Track], planes: Planes) -> Callable[[int
     paint standing still are far apart: the pixel no longer matches where it stands on any side, the plates' composite
     explains it, and the layers of a side moved to frame n explain it. Each reading may first take the light off (the
     difference's mean over BLUR x BLUR), with nothing unexplained within BLUR px (a big soft flake is no light). A
-    pixel moves by the proven share of its window; one the plates do not explain (on a fast plane: nor its reading), or
-    that every side whose frame shows plain plate paint there denies, counts against. The rest keeps source timing on
-    the still layer (still paint or text, fading or not, a held drawing, a particle, a plane slower than the span can
-    tell), as does the light where only the reading with light taken off proves the paint under it moving. A pixel
-    that provably moves with a plane to both neighbouring frames (`evaluate.follows`) is never held.
+    pixel moves by the proven share of the decided pixels of its window; one the plates do not explain (on a fast
+    plane: nor its reading) counts against. The rest keeps source timing on the still layer (still paint or text,
+    fading or not, a held drawing, a particle, a plane slower than the span can tell), as does the light where only the
+    reading with light taken off proves the paint under it moving. A pixel that provably moves with a plane to both
+    neighbouring frames (`evaluate.follows`) is never held.
     """
     size, count = tuple(frames.shape[-2:]), len(frames)
     cache: dict[int, list[Layer]] = {}
@@ -609,8 +608,7 @@ def layers(frames: Tensor, tracks: list[Track], planes: Planes) -> Callable[[int
     def gives(n: int) -> tuple:
         if n not in given:
             image, parts, weights, norm = split(n)
-            composite = _over(parts)
-            explained, light = _passes(image, composite, tau)
+            explained, light = _passes(image, _over(parts), tau)
             explained[1] *= -F.max_pool2d(-explained[1:], 2 * BLUR + 1, 1, BLUR)[0]
             readings, follows, proof, (lo, hi) = {}, [], 0.0, _hold(tracks, n)
             for (g, _, _), (v, f) in zip(parts, weights):
@@ -620,16 +618,14 @@ def layers(frames: Tensor, tracks: list[Track], planes: Planes) -> Callable[[int
                 for m in set(sides) - set(readings):
                     steps = [tracks[h].matrices[m] @ torch.linalg.inv(tracks[h].matrices[n]) for h, _, _ in parts]
                     moved = _over([(h, p + geometry.warp(r.float(), a)[0], t) for (h, p, t), r, a in zip(parts, carried(m), steps)])
-                    carries, plain = _passes(image, moved, tau)[0], 1 - _ramp((moved - composite).abs().amax(0), tau, 2 * tau)
-                    readings[m] = 1 - _passes(image, frame(m), tau, False)[0], carries, plain * (1 - carries)
+                    readings[m] = 1 - _passes(image, frame(m), tau, False)[0], _passes(image, moved, tau)[0]
                 follows.append(torch.stack([readings[m][1] for m in sides]).amax(0) if sides else 0 * explained)
                 follows[-1][1] *= -F.max_pool2d(-follows[-1][1:], 2 * BLUR + 1, 1, BLUR)[0]
                 p = follows[-1] * (explained * torch.stack([readings[m][0] for m in sides]).amin(0) if sides and not fast else float(fast))
-                denied = torch.stack([readings[m][2] for m in sides]).amin(0) if sides else 1 - explained
-                support = ((torch.maximum(explained, follows[-1]) if fast else explained) * (1 - denied)).amax(0)
+                support = (torch.maximum(explained, follows[-1]) if fast else explained).amax(0)
                 proof = proof + v * f * f / norm * torch.stack([p[0], p.amax(0), support])
             near = lambda x: F.avg_pool2d(x[None], 2 * BLUR + 1, 1, BLUR, count_include_pad=False)[0]
-            moves = proof[2] * near(proof[1]) / (near(proof[1]) + near(1 - proof[2])).clamp(min=DECIDED)
+            moves = proof[2] * near(proof[1]) / (near(proof[1]) + near(1 - proof[2])).clamp(min=SNAP)
             stays, light = (1 - moves if still else 0.0), (light * (moves - proof[0]).clamp(min=0)).half()
             for moving in evaluate.follows(frames, tracks, n, tau).values() if still else ():
                 stays = stays * ~moving

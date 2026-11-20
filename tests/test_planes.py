@@ -665,3 +665,22 @@ def test_two_paintings_each_move_at_their_own_rate(device):
             assert moves_by(out, scene.frames[n], (scene.transmission[n, 1, 0] > 0.98) & inner, candidates) == candidates[1]
             assert moves_by(out, scene.frames[n], (scene.transmission[n, 1, 0] < 0.02) & inner, candidates) == candidates[2]
 
+
+def test_soft_paint_that_holds_still_beside_a_sliding_painting_stays_still(device):
+    h, w = SIZE
+    y, x = torch.meshgrid(torch.arange(h, dtype=torch.float64, device=device),
+                          torch.arange(w, dtype=torch.float64, device=device), indexing='ij')
+    soft = F.avg_pool2d(texture(x, y, 11)[None], 9, 1, 4, count_include_pad=False)[0]
+    gen = torch.Generator(device=device).manual_seed(6)
+    frames = torch.stack([torch.where(y < 44, soft, texture(x + 0.8 * n, y, 10)) for n in range(COUNT)])
+    frames = (frames + CODE * torch.randn(frames.shape, generator=gen, device=device)).clamp(0, 1)
+    tracks = [Track(torch.stack([g.translation(-0.8 * n, 0.0, device) for n in range(COUNT)]), 'translation', SIZE, 0.5),
+              still(device)]
+    split = planes.layers(frames, tracks, planes.solve(frames, tracks, USE))
+    top, bottom = torch.zeros(SIZE, dtype=torch.bool, device=device), torch.zeros(SIZE, dtype=torch.bool, device=device)
+    top[8:36, 8:-8], bottom[52:-8, 8:-8] = True, True
+    for n in range(2, COUNT - 2):
+        for t in between(n):
+            out, step = output(frames, tracks, split, t), (-0.8 * (t - n), 0.0)
+            assert moves_by(out, frames[n], top, [(0.0, 0.0), step]) == (0.0, 0.0)
+            assert moves_by(out, frames[n], bottom, [(0.0, 0.0), step]) == step

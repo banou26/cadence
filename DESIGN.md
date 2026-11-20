@@ -113,7 +113,14 @@ frames -> tracks -> layers (plates, planes) -> render -> encode
    the region out of the frame. A shot that steps is linked on consecutive frames. When that finds no moving track, the shot is linked
    again on frames 8 apart (if that leaves 4 pairs): a motion too slow, or on paint too soft, for close frames
    to tell from holding still is found there (a walk in the snow panning at 0.28 px a frame, trees sliding
-   behind a face redrawn on threes). The identity's support comes from the pairs the tracks come from, or from the first
+   behind a face redrawn on threes). There a motion is often no peak at all, so where no seed moves a chain on ones,
+   its trend refined on its region is a candidate when it lands within 1 px plus 5% of the line through its
+   nearest moves or of the nearest move's speed, explains most of the region, and explains decisively twice
+   the share a seed needs. On close frames this made tracks of a tiled forest's alias, so it is not done
+   there. In the second linking a coarse redraw is not judged frame by frame: close frames could not tell that
+   track's motion, and what they see move in a redraw there is the drawings (judged one by one, clouds' track
+   slowed to 0.9 px a frame under a head slid on threes). A chain that steps does not continue one that
+   starts on ones (a pan was split in two by a drawing on threes). The identity's support comes from the pairs the tracks come from, or from the first
    ones when nothing moves. A track needs coherent support over at least 3 pairs. The identity track always
    exists. A pair in which a track's own content is redrawn or hidden does not fix the track's step: it goes on
    at the speed of its neighbouring steps (continuity of velocity), never at the motion of whatever moved or hid
@@ -369,11 +376,11 @@ from different frames meet in a jagged outline under an arm; a thing with little
   on frames further apart finds it on shots that move on ones (long-pan's planes at 2.3 and 0.8 px a frame);
   on a shot that steps it is found only when nothing else there moves rigidly.
 - A camera shake that reverses every frame or two is not a track: its knots do not predict each other.
-- The second linking (frames 8 apart) finds only what its seeds carry, and is wrong in places: clouds moving
-  3.75 px a frame on ones are a candidate on 2 of 11 pairs and give no track (ep-a120); a backdrop track ends
-  at frame 191 of 248 for the same reason, and runs backwards for 16 frames where a coarse redraw judged frame
-  by frame took the motion of a figure in front (ep-a121); a line through two coarse moves extended over
-  redraws picks a wrong candidate (ep-a344, frames 48 to 56). None of these shots converts yet: the gate
-  refuses them. The second linking roughly doubles the estimator's time on shots where nothing moves.
+- Soft clouds and a sky behind walking figures are tracked on frames 8 apart (ep-a120, ep-a121), but the
+  layers stage holds them (99.8% of the frame front: it cannot prove soft paint moves), so they are not
+  converted. A pan's track can end before the pan does (ep-a92: at frame 54 of 59; the last five frames are
+  written as repetition, a stutter no score sees; a check on the picture's tiles was tried and cannot see it
+  either, the wall is too faint). A drift that turns behind a crossing hand is lost (ep-a363). The second
+  linking adds about 40% to the estimator's time on a shot where nothing moves.
 - Several zooms at different rates in one shot (a zoom with parallax): one zoom is found, the others are not,
   so the shot is left as it is.

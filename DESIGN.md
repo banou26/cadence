@@ -72,7 +72,9 @@ keeps its source timing.
 same order. A back layer is **completed** first where a front layer covers it at `n`: from the nearest source
 frames that surely show that point of its track uncovered (like the plate, or proven to move with the track
 to both their neighbours), then from the median of every frame that surely shows it. A pixel that would show a
-point no frame surely shows holds still with the layer in front: it steps as the source does.
+point no frame surely shows holds still with the layer in front: it steps as the source does. A pixel that
+moved with the backdrop to both neighbours, while the backdrop carries it 2 px or more, never holds, and a
+pocket holding one is not held whole: proof of motion outranks the plate and every hold.
 
 **Transmission** covers three cases with one formula: an opaque cel (`T = 0`, `P = I`), an antialiased or
 defocused edge (`0 < T < 1`), and a glow or screen blend (`P = I - T * B`). The layer type carries it per
@@ -164,21 +166,28 @@ One moving backdrop under drawings that hold still on screen. Per frame `n`, wit
    it moved with the backdrop to every neighbour (*once*: to at least one), *lost* when a neighbour could tell
    but no reading passes (a redraw, or its place there is covered), undecided otherwise. The lighting change
    between the pair is removed first.
-2. **Plate.** The backdrop's median over time, from pixels that moved with it or could not tell, outside a zone
-   around everything front; rebuilt once from the labels. A frame gives a plate pixel only where the whole
+2. **Plate.** The backdrop's median over time: first from the pixels that moved with it (a flat undecided
+   pixel may be a held drawing's inside: a sleeve covering one point of a bookshelf in 10 of the 15 frames that
+   show it made the plate sleeve grey there, and the bookshelf was then held as unlike the plate), then rebuilt
+   twice from the labels. A frame where nothing can be told (the camera rests) gives no plate anything, the
+   sure one included. A frame gives a plate pixel only where the whole
    resampling kernel reads pixels it may use. It decides what the neighbours cannot when labelling, and never
    reaches the output: its median holds every labelling mistake of the shot.
 3. **Labels.** Front: front by evidence, or lost and unlike the plate, or flat and unlike the plate with a pixel
    proven to hold nearer than one proven to move. Back: once, or lost and like the plate. The backdrop is the
-   best supported moving track, the front the best supported other one.
+   best supported moving track, the front the best supported other one. Held or moved is decided per piece: a
+   connected piece of front, or of paint unlike the plate, in which more pixels moved with the backdrop than
+   held or were lost is back whole (a soft flake is not split between a held part and a moved one).
    Every connected region of undecided pixels takes the label most of the decided pixels within 3 px of it
    carry, flat regions first so a region never spreads across an edge of the picture. Specks of front are
    dropped and small holes closed. A front label is carried to the next and previous frame where the pixel did
    not change.
-4. **Transmission.** 0 in the front, 1 behind. In the band around the front's edge it is the least squares slope
-   of the frame on the backdrop, from the frame itself against the nearest front colour and from the neighbours
-   that fit (the backdrop sliding under a held edge), pulled toward the label, then averaged over the frames
-   through which the pixel did not change. The lighting field is read from backdrop pixels only.
+4. **Transmission.** 1 behind. Over the front and the band around it, the least squares slope of the frame on
+   the backdrop from the neighbours that fit (a held edge, a soft rim, a light) and, in the band, from the
+   frame itself, pulled toward the label (0 in the front), then averaged over the frames through which the
+   pixel did not change. Light a drawing lets through more than 2 px inside its edge never makes a pocket held
+   over the drawing's hold: carried along the links of flat paint, it held speckle on the backdrop of other
+   frames. The lighting field is read from backdrop pixels only.
 5. `P = I - T * B`. Where `T` is 1 away from the front, the back layer takes the source pixel itself, so its
    grain moves with it.
 

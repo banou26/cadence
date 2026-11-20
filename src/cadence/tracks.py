@@ -499,6 +499,16 @@ def _vote(a: Tensor, b: Tensor, region: Tensor, m: Tensor, tau: float, base: Ten
     return [base / max(told, 1e-9), own / max(told, 1e-9), near / either if either else 1.0, shows / max(area, 1e-9)]
 
 
+def _explains(lum: Tensor, q: int, region: Tensor, ms: Tensor, tau: float) -> Tensor:
+    """Per motion of `ms` (K, 3, 3), in one reading of pair `q`: the share of the told pixels of `region` it explains
+    against the identity (the second number of `_vote`)."""
+    eye = torch.eye(3, dtype=torch.float64)[None]
+    r, shown, valid = _readings(lum[q:q + 1], lum[q + 1:q + 2], torch.cat([eye, ms]).to(lum.device))
+    told = _spread_cells(region.to(lum.device), r.shape[-2:], CELL) * _told(shown[:1, 3] - shown[1:, 3], tau)
+    told = told * valid[1:] * valid[:1]
+    return (told * ((r[1:] <= tau) & valid[1:])).sum((1, 2)) / told.sum((1, 2)).clamp(min=1e-9)
+
+
 HOLD, MOVE, REDRAW = 'hold', 'move', 'redraw'
 
 
@@ -551,9 +561,9 @@ def _follow(lum: Tensor, pairs: list[Pair], p0: int, k0: int, used: set, tau: fl
                 states[q], picks[q], motion, misses, last = MOVE, cands[0], m, 0, q
                 moves[q] = _shift(motion, size)
             else:
-                back = [pairs[q].matrices[c] for c in range(1, len(pairs[q].matrices))
+                back = [c for c in range(1, len(pairs[q].matrices))
                         if _shift(pairs[q].matrices[c], size) @ expected < -0.5 * expected @ expected]
-                if any(_vote(lum[q:q + 1], lum[q + 1:q + 2], seen, b, tau)[1] >= max(0.5, vote[1]) for b in back):
+                if back and _explains(lum, q, seen, pairs[q].matrices[back], tau).max() >= max(0.5, vote[1]):
                     break
                 states[q], motion = REDRAW, _motion(expected, size)
                 misses += 1

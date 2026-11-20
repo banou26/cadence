@@ -1,6 +1,7 @@
 """Tracks: the compositing motions of a shot, and their continuous form. See DESIGN.md, section 4.1."""
 
 import math
+import weakref
 from typing import NamedTuple
 
 import numpy as np
@@ -58,6 +59,23 @@ def runs(track: Track) -> list[tuple[int, int]]:
     return out
 
 
+_KNOWN: dict = {}
+
+
+def _once(fn):
+    """`fn(track)` made once while the track's matrices live and are not written to: keyed by their identity, version,
+    model and size, and dropped when the matrices are freed, so nothing outlives its shot. Callers must not write to
+    what it returns."""
+    def cached(track: Track):
+        key = (fn.__name__, id(track.matrices), track.matrices._version, track.model, track.size)
+        if key not in _KNOWN:
+            weakref.finalize(track.matrices, _KNOWN.pop, key, None)
+            _KNOWN[key] = fn(track)
+        return _KNOWN[key]
+    return cached
+
+
+@_once
 def knots(track: Track) -> tuple[np.ndarray, np.ndarray]:
     """Times and matrices the continuous track passes through.
 
@@ -80,6 +98,17 @@ def knots(track: Track) -> tuple[np.ndarray, np.ndarray]:
     return np.array(times, dtype=np.float64), np.stack(values)
 
 
+@_once
+def _curve(track: Track) -> tuple:
+    times, values = knots(track)
+    if track.model in ('identity', 'translation'):
+        points = values[:, :2, 2]
+    else:
+        points = np.stack([_to_track(v, _corners(track.size)) for v in values]).reshape(len(times), -1)
+    curve = PchipInterpolator(times, points)
+    return curve, curve.derivative()
+
+
 def sample(track: Track, t: float) -> Tensor:
     """The track's matrix at time `t` (in source frames), float64, on the track's device.
 
@@ -92,20 +121,16 @@ def sample(track: Track, t: float) -> Tensor:
     """
     (times, values), device = knots(track), track.matrices.device
     if len(times) == 1:
-        return torch.from_numpy(values[0]).to(device)
+        return torch.from_numpy(values[0].copy()).to(device)
     inside = float(np.clip(t, times[0], times[-1]))
     reach = float(np.clip(t, -0.5, len(track.matrices) - 0.5)) - inside
-
-    def at(points: np.ndarray) -> np.ndarray:
-        curve = PchipInterpolator(times, points)
-        return curve(inside) + reach * curve.derivative()(inside)
+    curve, slope = _curve(track)
+    at = curve(inside) + reach * slope(inside)
     if track.model in ('identity', 'translation'):
         m = np.eye(3)
-        m[:2, 2] = at(values[:, :2, 2])
+        m[:2, 2] = at
         return torch.from_numpy(m).to(device)
-    screen = _corners(track.size)
-    seen = np.stack([_to_track(v, screen) for v in values])
-    return torch.from_numpy(_from_corners(at(seen.reshape(len(times), -1)).reshape(4, 2), screen)).to(device)
+    return torch.from_numpy(_from_corners(at.reshape(4, 2), _corners(track.size))).to(device)
 
 
 def _misses(track: Track) -> float:

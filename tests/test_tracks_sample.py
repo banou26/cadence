@@ -92,3 +92,24 @@ def test_a_knot_of_a_smooth_track_is_where_the_others_put_it():
     for ms, model in ((eased, 'translation'), (steps, 'translation'), (zoom, 'similarity')):
         assert tracks._misses(track_of(ms, model)) < 1
     assert tracks._misses(track_of(shuttle, 'translation')) > 5
+
+
+
+def test_a_cached_curve_is_the_curve_made_afresh_and_goes_with_its_matrices():
+    def afresh(t: Track, x: float) -> torch.Tensor:
+        tracks._KNOWN.clear()
+        return tracks.sample(t, x)
+    cx, cy = (SIZE[1] - 1) / 2, (SIZE[0] - 1) / 2
+    pan = track_of([g.translation(-25.0 * n + 0.1 * n * n, 0.3 * n) for n in range(8)], 'translation')
+    zoom = track_of([g.about(g.similarity(1.03 ** (n // 2), 0.01 * n, 2.0 * n, 0), cx, cy) for n in range(8)], 'similarity')
+    times = [-0.7, 0.0, 1.3, 2.5, 4.0, 6.6, 7.9]
+    tried = [pan, zoom, pan._replace(model='similarity'), zoom._replace(size=(SIZE[0] + 2, SIZE[1]))]
+    want = [[afresh(t, x) for x in times] for t in tried]
+    for k, x in enumerate(times):
+        for t, w in zip(tried, want):
+            assert torch.equal(tracks.sample(t, x), w[k])
+    pan.matrices[4:] = pan.matrices[3]
+    assert torch.equal(tracks.sample(pan, 5.0), pan.matrices[3])
+    before = len(tracks._KNOWN)
+    tracks.sample(zoom._replace(matrices=zoom.matrices.clone()), 2.5)
+    assert len(tracks._KNOWN) == before

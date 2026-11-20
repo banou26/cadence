@@ -324,8 +324,12 @@ written, at the output's own instants.
 `repeat` shows the nearest source frame, so its cuts and drawing changes fall where a converted shot's do. The
 video and `summary.json` say which mode a shot got and why; `repeat` is reported as not converted.
 
-**Episodes (`cadence.episode`).** A video is decoded, cut into shots, each shot converted as above on one
-global timeline of output instants, and the sound copied. Layers and planes are built in overlapping pieces of
+**Episodes (`cadence.episode`).** A video is decoded once, on the card's decoder where it gives ffmpeg's own
+frames bit for bit (else in software, which the log says); the cuts are found on small frames made from the
+decoded ones as they pass; each shot is converted as above once its last frame is in, on one global timeline of
+output instants, and the sound copied. The side-by-side video is written only with `--side`; the main video is
+the same either way. When the card refuses its encoder a shot is converted again with the software encoder,
+and nothing of the refused attempt stays on the card. Layers and planes are built in overlapping pieces of
 a shot; a shot too long to hold is passed through.
 
 ## 5. Layout

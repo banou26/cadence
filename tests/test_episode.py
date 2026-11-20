@@ -376,21 +376,22 @@ def test_a_refused_card_encoder_leaves_nothing_of_the_attempt_on_the_card(pal, d
     assert torch.cuda.memory_allocated() - before < 2 ** 26
 
 
-def test_a_shot_goes_through_the_host_when_the_card_has_no_room_for_it_twice(device, monkeypatch):
+def test_a_shot_goes_through_the_host_when_the_card_or_the_process_has_no_room_for_it_twice(device, monkeypatch):
     if device != 'cuda':
         pytest.skip('the card is what is measured')
     frames = torch.randint(0, 65536, (24, 3, 270, 480), dtype=torch.int32).to(torch.uint16)
     over = {}
-    for free in (2 ** 40, 0):
+    for free, room in ((2 ** 40, 0), (0, 0), (2 ** 40, -1)):
         monkeypatch.setattr(torch.cuda, 'mem_get_info', lambda: (free, 2 ** 40))
         held = [f.to(device) for f in frames]
         torch.cuda.synchronize()
+        monkeypatch.setattr(episode, 'ROOM', torch.cuda.memory_allocated() + frames.nbytes + room)
         torch.cuda.reset_peak_memory_stats()
         stack = episode._stacked(held)
-        over[free] = torch.cuda.max_memory_allocated() - torch.cuda.memory_allocated()
+        over[free, room] = torch.cuda.max_memory_allocated() - torch.cuda.memory_allocated()
         assert held == [] and stack.is_cuda and torch.equal(stack.cpu(), frames)
         del stack
-    assert over[2 ** 40] >= frames.nbytes and over[0] < frames.nbytes / 10
+    assert over[2 ** 40, 0] >= frames.nbytes and max(over[0, 0], over[2 ** 40, -1]) < frames.nbytes / 10
 
 
 def test_a_full_card_is_waited_for_before_a_shot_is_given_up(pal, device, written, monkeypatch, tmp_path):

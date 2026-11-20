@@ -41,6 +41,7 @@ CUT = 0.75
 TELLS = 0.1
 AROUND = 9
 SHOT = 360
+ROOM = 8 * 2 ** 30
 LONGEST = 48
 TRIES = 3
 WAIT = 30
@@ -354,10 +355,11 @@ def _instants(k: int, step: Fraction, b: int, last: bool) -> list[float]:
 
 
 def _stacked(held: list[Tensor]) -> Tensor:
-    """The frames of `held`, which is emptied, as one tensor: made on the card when it has room for them a second
-    time, else through the host (7 ms a frame), so that a card that is short of memory is never asked for a shot
-    twice (one decode holds a shot's frames before it knows how many there are)."""
-    tight = held[0].is_cuda and torch.cuda.mem_get_info()[0] < len(held) * held[0].nbytes
+    """The frames of `held`, which is emptied, as one tensor: made on the card when it has room for them a second time
+    within this process's `ROOM`, else through the host (7 ms a frame), so that the card is never asked for a shot
+    twice beyond that (one decode holds a shot's frames before it knows how many there are)."""
+    tight = held[0].is_cuda and (min(torch.cuda.mem_get_info()[0], ROOM - torch.cuda.memory_allocated())
+                                 < len(held) * held[0].nbytes)
     stack = torch.empty((len(held), *held[0].shape), dtype=held[0].dtype) if tight else torch.stack(held)
     for k, frame in enumerate(held if tight else []):
         stack[k] = frame

@@ -6,6 +6,7 @@ An experiment the owner asked for (`convert --glide`), off by default, on the la
 import math
 from typing import Callable, NamedTuple
 
+import numpy as np
 import torch
 import torch.nn.functional as F
 from scipy import ndimage
@@ -29,6 +30,7 @@ GAP = 1
 OVER = 50
 MARGIN = geometry.LOBES
 KEEP = 4
+HOLE = 100
 
 
 class Piece(NamedTuple):
@@ -180,6 +182,18 @@ def _mask(piece: Piece, size: tuple[int, int]) -> Tensor:
     y0, y1, x0, x1 = piece.box
     out = torch.zeros(size, dtype=torch.bool, device=piece.alpha.device)
     out[y0:y1, x0:x1] = piece.alpha > 0
+    return out
+
+
+def _filled(piece: Piece, size: tuple[int, int]) -> Tensor:
+    """`_mask` with its holes of under HOLE pixels: specks of see-through inside a drawing are its paint (fur the
+    layers stage left in the back layer), so they glide with it."""
+    y0, y1, x0, x1 = piece.box
+    mask = (piece.alpha > 0).cpu().numpy()
+    labels, count = ndimage.label(ndimage.binary_fill_holes(mask) & ~mask)
+    small = (np.bincount(labels.ravel(), minlength=count + 1) < HOLE)[labels] & (labels > 0)
+    out = torch.zeros(size, dtype=torch.bool, device=piece.alpha.device)
+    out[y0:y1, x0:x1] = torch.from_numpy(mask | small).to(piece.alpha.device)
     return out
 
 
@@ -348,7 +362,7 @@ def glide(frames: Tensor, tracks: list[Track], split: Callable[..., list[Layer]]
     own (a `Slide`), a translation through the measured place of each of its drawings: along an axis no frame edge
     cuts, it passes through each drawing's place at the centre of its hold (`tracks.sample`), along one an edge cuts,
     it is never shown further in than drawn (`_knots`), and either way at a redraw the outgoing and the incoming
-    drawing stand at one place of the path. Its layer is its piece of the front, cut out whole, so it is shown
+    drawing stand at one place of the path. Its layer is its piece of the front, cut out whole (`_filled`), so it is shown
     unchanged and only while its frame is the nearest one. The layers of a frame, back to
     front: the backdrop; the specks of the front (pieces under LEAST pixels), so a gliding drawing covers them, as
     it does in the frames; one layer per gliding thing (empty where it is not in the frame); the rest of the front
@@ -393,7 +407,7 @@ def glide(frames: Tensor, tracks: list[Track], split: Callable[..., list[Layer]]
     cache: dict[tuple[int, frozenset], tuple[list[Layer], Tensor, Tensor]] = {}
 
     def drawn(n: int) -> list[Tensor | None]:
-        return [_mask(d.pieces[n - d.first], size) if d.first <= n < d.first + len(d.pieces) else None
+        return [_filled(d.pieces[n - d.first], size) if d.first <= n < d.first + len(d.pieces) else None
                 for _, d in moving]
 
     def backing(n: int, base: list[Layer], without: frozenset) -> tuple[Tensor, Tensor, Tensor]:
@@ -401,7 +415,7 @@ def glide(frames: Tensor, tracks: list[Track], split: Callable[..., list[Layer]]
         invented, and those invented."""
         masks, none = [m for m in drawn(n) if m is not None], torch.zeros(size, dtype=torch.bool, device=frames.device)
         need = layers_.dilate(torch.stack(masks).any(0), MARGIN) if masks else none
-        got = own = need & (base[-1].transmission.amin(0) >= SOLID)
+        got = own = need & (base[-1].transmission.amin(0) >= SOLID) & ~torch.stack(masks + [none]).any(0)
         behind = torch.where(own, io.to_float(frames[n]) - light(n), base[0].colour)
         todo = need & ~own & plates.view(seen, back.matrices[n], size)[1]
         for m in sorted(range(count), key=lambda m: (abs(m - n), m)):
@@ -431,9 +445,11 @@ def glide(frames: Tensor, tracks: list[Track], split: Callable[..., list[Layer]]
             out = [base[0]._replace(colour=behind),
                    Layer(front.track, torch.where(low, colour - lit, 0.0), torch.where(low, transmission, 1.0))]
             zero, one = colour.new_zeros(()).expand_as(colour), colour.new_ones(()).expand_as(colour)
+            hole = transmission[0] >= SOLID
             for k, m in enumerate(masks):
                 out.append(Layer(len(tracks) + k, zero, one) if m is None else
-                           Layer(len(tracks) + k, torch.where(m, colour - lit, 0.0), torch.where(m, transmission, 1.0)))
+                           Layer(len(tracks) + k, torch.where(m, torch.where(hole, io.to_float(frames[n]), colour) - lit, 0.0),
+                                 torch.where(m & ~hole, transmission, torch.where(m, 0.0, 1.0))))
             out.append(Layer(front.track, torch.where(under, lit, colour), torch.where(under, 1.0, transmission)))
             while len(cache) >= KEEP:
                 cache.pop(next(iter(cache)))

@@ -5,6 +5,7 @@ import torch
 
 from cadence import geometry as g
 from cadence import evaluate, render, slides
+from cadence import tracks as tracks_
 from cadence.io import to_float, to_u16
 from cadence.layers import dilate
 from cadence.model import Layer, Track
@@ -192,6 +193,30 @@ def test_the_last_guard_leaves_a_gliding_drawing_where_its_path_puts_it(device):
         near = dilate(red(drawn), 4)
         assert torch.equal(image[:, near], drawn[:, near])
     assert sum(v for _, v, _ in layers.vouched) > 0
+
+
+def porous(case, every=7):
+    """`case` with see-through specks in the front's matte every `every` px inside its paint, the paint put in the back
+    layer there: what the layers stage leaves on fur."""
+    def split(n, without=frozenset()):
+        back, front = case.split(n)
+        y, x = (torch.arange(s, device=back.colour.device) for s in SIZE)
+        hole = (y[:, None] % every == 3) & (x[None] % every == 3) & ~dilate(front.transmission[0] > 0, 3)
+        return [back._replace(colour=torch.where(hole, front.colour, back.colour)),
+                front._replace(colour=torch.where(hole, 0.0, front.colour), transmission=torch.where(hole, 1.0, front.transmission))]
+    return case._replace(split=split)
+
+
+def test_see_through_specks_inside_a_gliding_drawing_glide_with_it(device):
+    case = porous(shot(device, travelling))
+    layers, tracks = slides.glide(case.frames, case.tracks, case.split)
+    red = lambda image: ((image - torch.tensor(FILL, device=device)[:, None, None]).abs() < 0.06).all(0)
+    for t in render.times(COUNT):
+        n = render.nearest(t, COUNT)
+        dx, dy = (tracks_.sample(tracks[2], t)[:2, 2] - tracks[2].matrices[n][:2, 2]).tolist()
+        moved = slides._moved(red(to_float(case.frames[n])), dx, dy)
+        wrong = (red(render.at(case.frames, tracks, n, t, layers)) != moved) & ~(dilate(moved, 1) & dilate(~moved, 1))
+        assert not wrong.any()
 
 
 def test_a_drawing_that_uncovers_backdrop_no_frame_shows_glides_and_declares_what_it_invents(device):

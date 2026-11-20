@@ -186,6 +186,7 @@ def test_glide_is_off_by_default_and_changes_nothing_where_no_drawing_travels(tm
     assert summary['mode'] == 'layers' and 'drawings' not in summary
     written = decoded(out / 'held-59.94.mkv', SIZE)
     monkeypatch.setattr(slides, 'glide', glide)
+    monkeypatch.setattr(slides, 'raft', lambda frames: lambda n: torch.zeros(2, 2, *SIZE, device=device))
     _, out = run('convert', str(folder), '--lossless', '--glide')
     summary = json.loads((out / 'summary.json').read_text())
     assert summary['mode'] == 'layers' and summary['drawings'] == [] and json.loads((out / 'run.json').read_text())['settings']['glide']
@@ -207,7 +208,7 @@ def test_glide_leaves_what_the_variant_vouches_for_unjudged_and_counts_it(tmp_pa
             layers.vouched.append([t, 3, 1])
             return torch.ones(SIZE, dtype=torch.bool, device=device)
         layers.drawings, layers.free, layers.vouched = [], free, []
-        return layers, tracks
+        return layers
     monkeypatch.setattr(slides, 'glide', glide)
     _, out = run('convert', str(folder), '--glide')
     summary = json.loads((out / 'summary.json').read_text())

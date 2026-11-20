@@ -192,9 +192,9 @@ def _translations(a: Tensor, b: Tensor) -> list[list[tuple[float, float, float]]
     a, b = _highpass(a)[:, 0], _highpass(b)[:, 0]
     out = [[] for _ in a]
     for rows, cols, count, least in _windows(*a.shape[-2:]):
-        shifts, heights = _peaks(a[:, rows, cols], b[:, rows, cols], count)
+        shifts, heights = (x.tolist() for x in _peaks(a[:, rows, cols], b[:, rows, cols], count))
         for i in range(len(a)):
-            out[i] += [(2 * float(s[0]), 2 * float(s[1]), float(v)) for s, v in zip(shifts[i], heights[i]) if v >= least]
+            out[i] += [(2 * s[0], 2 * s[1], v) for s, v in zip(shifts[i], heights[i]) if v >= least]
     return out
 
 
@@ -490,13 +490,13 @@ def _vote(a: Tensor, b: Tensor, region: Tensor, m: Tensor, tau: float, base: Ten
     r, shown, valid = _readings(a, b, torch.stack([torch.eye(3, dtype=torch.float64) if base is None else base, m]).to(a.device))
     weight = _spread_cells(region.to(a.device), r.shape[-2:], CELL)
     told = weight * _told(shown[0, 3] - shown[1, 3], tau) * valid[1] * valid[0]
-    total = max(float(told.sum()), 1e-9)
     e = ((r <= tau) & valid).float()
     either, x = told * torch.maximum(e[0], e[1]), a[0, 0, ::2, ::2].float()
     closer = ((x - shown[0, 2]).abs() <= (x - shown[1, 2]).abs()).float()
-    return [float((told * e[0]).sum()) / total, float((told * e[1]).sum()) / total,
-            float((either * closer).sum()) / float(either.sum()) if float(either.sum()) else 1.0,
-            float((weight * valid[1] * (shown[1, 1] - shown[1, 0] > 2 * tau)).sum()) / max(float(weight.sum()), 1e-9)]
+    told, base, own, near, either, shows, area = torch.stack([
+        told.sum(), (told * e[0]).sum(), (told * e[1]).sum(), (either * closer).sum(), either.sum(),
+        (weight * valid[1] * (shown[1, 1] - shown[1, 0] > 2 * tau)).sum(), weight.sum()]).tolist()
+    return [base / max(told, 1e-9), own / max(told, 1e-9), near / either if either else 1.0, shows / max(area, 1e-9)]
 
 
 HOLD, MOVE, REDRAW = 'hold', 'move', 'redraw'

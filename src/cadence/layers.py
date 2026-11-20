@@ -398,7 +398,9 @@ def split(frames: Tensor, tracks: list[Track]) -> Callable[..., list[Layer]] | N
 
     def soft(n: int) -> Tensor:
         t = edge(n)[None]
-        return torch.cat([t, ((t > 0) & (t < 1)).float(), held(n, t[0])[1][None].float()])
+        # Light a drawing lets through inside is no pocket: carried along the links of flat paint it held speckle.
+        rim = torch.where(dilate(~fronts[n], INSIDE), t[0], 0.0)
+        return torch.cat([t, ((t > 0) & (t < 1)).float(), held(n, rim)[1][None].float()])
 
     through = _over_holds(count, soft, front, _links(frame, fronts, front, kept, thr))
     cache: dict[tuple[int, frozenset], list[Layer]] = {}

@@ -267,6 +267,16 @@ def test_flat_backdrop_that_slides_up_to_a_cel_stays_back(device):
         assert errors(s, est[n], n)['extra away'] <= 100, n
 
 
+def test_light_let_through_inside_a_front_holds_no_backdrop_in_other_frames(device):
+    """The flat stretch above, labelled front once it reaches the cel, lets light through in scattered pixels inside:
+    those are no pockets, or their hold is carried along the links of flat paint onto the backdrop of the frames before
+    it arrives (a70: a speckled pillar edge). Measured: 115 to 227 px held over 6 px from the cel in frames 0 to 7."""
+    s = scene(device, [disc(160, 80, 40)], flat_from=280.0, count=16)
+    for n, (_, front) in enumerate(run(s)[:8]):
+        away = (distance(s.alpha[n] > 0) > 6) & (s.alpha[n] == 0)
+        assert int(((front.transmission.amax(0) == 0) & away).sum()) <= 10, n
+
+
 def test_a_held_edge_does_not_crawl(held):
     s, out = held
     est = fronts(out)
@@ -366,7 +376,7 @@ def test_a_cel_redrawn_on_threes_is_found_at_every_frame_and_steady_in_its_holds
 def test_drawings_redrawn_on_twos_and_threes_are_not_carried_across_a_redraw(device, name, bound):
     """Held drawings on twos, threes and ones over a sliding street, some in flat paint close to the street's; in
     follow_world one more drawing moves with the street. Measured, share of output pixels over 4 codes from the truth:
-    follow 0.29%, 0.42% when flat paint that matches across a redraw links the two drawings, 0.37% when a front label
+    follow 0.28%, 0.42% when flat paint that matches across a redraw links the two drawings, 0.37% when a front label
     is carried through frames with no front near, 0.36% when a reading may land half a pixel off, 0.33% when the plate
     is rebuilt from the labels once instead of twice (flat paint beside a held line, which the first plate does not
     know, stays front), 0.31% when the transmission is solved only in the band around the front's edge, 0.30% when

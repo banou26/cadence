@@ -533,24 +533,29 @@ def defocused(centre, half, soft):
     return alpha
 
 
-def test_a_plane_that_leaves_the_frame_keeps_its_soft_rim_though_its_track_rests_after(device):
+@pytest.mark.parametrize('enters', [False, True])
+def test_a_plane_that_leaves_or_enters_the_frame_keeps_its_soft_rim_though_its_track_rests_beyond(device, enters):
     scene = draw(((-0.8, 0.1), (-20.0, 0.1)), device, alphas={1: defocused(80, 30, 8)})
     matrices = scene.tracks[1].matrices.clone()
     matrices[6:] = matrices[5]
-    tracks = [scene.tracks[0], scene.tracks[1]._replace(matrices=matrices), still(device)]
-    solved = planes.solve(scene.frames, tracks, USE)
+    at = (lambda n: COUNT - 1 - n) if enters else (lambda n: n)
+    turn = torch.tensor([at(n) for n in range(COUNT)], device=device)
+    frames = scene.frames[turn]
+    tracks = [t._replace(matrices=m[turn]) for t, m in ((scene.tracks[0], scene.tracks[0].matrices), (scene.tracks[1], matrices))]
+    tracks.append(still(device))
+    solved = planes.solve(frames, tracks, [at(n) for n in USE])
     rim = []
     for n in range(6):
-        shown = {k: t for k, _, t in planes._shown(solved, tracks, [t.matrices[n] for t in tracks], SIZE)}
+        shown = {k: t for k, _, t in planes._shown(solved, tracks, [t.matrices[at(n)] for t in tracks], SIZE)}
         truth = scene.transmission[n, 1]
         rim.append((shown[1] - truth).abs()[(truth > 0.02) & (truth < 0.98)])
     assert float(torch.cat(rim).mean()) < 0.05
-    split = planes.layers(scene.frames, tracks, solved)
+    split = planes.layers(frames, tracks, solved)
     edge, gone = [], []
     for n in list(range(1, 5)) + list(range(7, COUNT - 1)):
         for t in (n - 0.4, n + 0.4):
             clean, ts = scene.at(t)
-            e = (output(scene.frames, tracks, split, t) - clean).abs().amax(0)
+            e = (output(frames, tracks, split, at(t)) - clean).abs().amax(0)
             if n < 5:
                 edge.append(e[F.max_pool2d(((ts[1] > 0.02) & (ts[1] < 0.98)).float()[None], 5, 1, 2)[0, 0] > 0])
             else:

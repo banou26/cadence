@@ -160,22 +160,33 @@ def _peel(image: Tensor, layer: tuple[Tensor, Tensor] | None) -> tuple[Tensor, T
 
 
 def _readings(frames: Tensor, tracks: list[Track], t: float, tau: float,
-              still: Callable[[int], tuple[Tensor, Tensor] | None] | None = None) -> list[tuple]:
+              still: Callable[[int], tuple[Tensor, Tensor] | None] | None = None, kept: dict | None = None) -> list[tuple]:
     """Per bracketing frame and track moved to `t`: the low and high bound an output pixel may take, where the
     reading lies inside the frame (and, with `still`, behind that frame's held layer where it shows through), the
-    frame, and whether the frame is read where it stands (a track that has not moved it)."""
-    out = []
-    for m in dict.fromkeys(_brackets(t, len(frames))):
-        b, shows = _peel(_image(frames[m]), still(m) if still else None)
-        pooled = torch.cat([-F.max_pool2d(-b[None], 3, 1, 1)[0], F.max_pool2d(b[None], 3, 1, 1)[0]])
-        for track in tracks:
-            a = track.matrices[m] @ torch.linalg.inv(tracks_.sample(track, t))
-            bounds, valid = geometry.sample(pooled, a)
-            moved, _ = geometry.warp(b, a)
-            if still:
-                valid = valid & (geometry.sample(shows[None].float(), a, mode='nearest')[0][0] > 0.5)
-            stands = bool(torch.allclose(a, _eye(a.device), atol=1e-6))
-            out.append((torch.minimum(bounds[:3], moved) - tau, torch.maximum(bounds[3:], moved) + tau, valid, m, stands))
+    frame, and whether the frame is read where it stands (a track that has not moved it). `kept` carries from one
+    instant to the next, for the frames bracketing `t` only, each frame's range and its last reading per track
+    with its matrix: a frame read under the same matrix again (a track that holds) is not read twice."""
+    kept = {} if kept is None else kept
+    now = list(dict.fromkeys(_brackets(t, len(frames))))
+    for m in [m for m in kept if m not in now]:
+        del kept[m]
+    out, back = [], [torch.linalg.inv(tracks_.sample(track, t)) for track in tracks]
+    for m in now:
+        if m not in kept:
+            b, shows = _peel(_image(frames[m]), still(m) if still else None)
+            kept[m] = b, shows, torch.cat([-F.max_pool2d(-b[None], 3, 1, 1)[0], F.max_pool2d(b[None], 3, 1, 1)[0]]), {}
+        b, shows, pooled, read = kept[m]
+        for i, track in enumerate(tracks):
+            a = track.matrices[m] @ back[i]
+            if i not in read or not torch.equal(read[i][0], a):
+                bounds, valid = geometry.sample(pooled, a)
+                moved, _ = geometry.warp(b, a)
+                if still:
+                    valid = valid & (geometry.sample(shows[None].float(), a, mode='nearest')[0][0] > 0.5)
+                stands = bool(torch.allclose(a, _eye(a.device), atol=1e-6))
+                read[i] = a, moved, (torch.minimum(bounds[:3], moved) - tau, torch.maximum(bounds[3:], moved) + tau,
+                                     valid, m, stands)
+            out.append(read[i][2])
     return out
 
 
@@ -272,7 +283,8 @@ def follows(frames: Tensor, tracks: list[Track], n: int, tau: float) -> dict[int
 
 
 def stuck(image: Tensor, frames: Tensor, tracks: list[Track], n: int, t: float, tau: float,
-          moving: dict[int, Tensor], still: Callable[[int], tuple[Tensor, Tensor] | None] | None = None) -> Tensor:
+          moving: dict[int, Tensor], still: Callable[[int], tuple[Tensor, Tensor] | None] | None = None,
+          read: dict[int, tuple] | None = None) -> Tensor:
     """Output pixels (bool, H x W) held at their source place although the frames prove they move.
 
     The output at time `t` shows frame `n`'s own pixel there (within `tau`), the pixel follows a track (`moving`,
@@ -282,23 +294,29 @@ def stuck(image: Tensor, frames: Tensor, tracks: list[Track], n: int, t: float, 
     drawing. They show as a patch that judders beside paint that glides. With `still` (as in `made_up`), where frame
     `n`'s held layer lets at least PEEL through, the output and the frame are compared behind it: light that
     rightly stays over paint that moves is not paint held in place. Where it lets less through the pixel is
-    judged as it is, so a piece of a plane wrongly held on that layer is still found.
+    judged as it is, so a piece of a plane wrongly held on that layer is still found. `read`, when given, maps a
+    track's index to its matrix from frame `n` to `t` and frame `n` moved by it (behind the held layer with
+    `still`), as `_readings` made them.
     """
-    def found(image: Tensor, src: Tensor) -> Tensor:
+    def found(image: Tensor, src: Tensor, read: dict) -> Tensor:
         held = (image - src).abs().amax(0) <= tau
         out = torch.zeros_like(held)
         xs, ys = geometry.grid(_eye(src.device), tuple(src.shape[-2:]), src.device)
         for i, mask in moving.items():
-            a = tracks[i].matrices[n] @ torch.linalg.inv(tracks_.sample(tracks[i], t))
+            if i not in read:
+                a = tracks[i].matrices[n] @ torch.linalg.inv(tracks_.sample(tracks[i], t))
+                read = read | {i: (a, geometry.warp(src, a)[0])}
+            a, moved = read[i][:2]
             sx, sy = geometry.grid(a, tuple(src.shape[-2:]), src.device)
             far = (sx - xs) ** 2 + (sy - ys) ** 2 >= REACH ** 2
-            out |= mask & held & far & ((geometry.warp(src, a)[0] - src).abs().amax(0) > 2 * tau)
+            out |= mask & held & far & ((moved - src).abs().amax(0) > 2 * tau)
         return out
     layer = still(n) if still else None
     src = _image(frames[n])
     if layer is None:
-        return found(image, src)
-    return torch.where(layer[1].amin(0) >= PEEL, found(_peel(image, layer)[0], _peel(src, layer)[0]), found(image, src))
+        return found(image, src, read or {})
+    return torch.where(layer[1].amin(0) >= PEEL, found(_peel(image, layer)[0], _peel(src, layer)[0], read or {}),
+                       found(image, src, {}))
 
 
 def _patch(mask: Tensor) -> int:
@@ -309,7 +327,8 @@ def _patch(mask: Tensor) -> int:
 def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
             classes: Callable[[float], Tensor] | None = None, instants: list[float] | None = None,
             out: Callable[[float, Tensor], object] | None = None,
-            still: Callable[[int], tuple[Tensor, Tensor] | None] | None = None) -> dict:
+            still: Callable[[int], tuple[Tensor, Tensor] | None] | None = None,
+            stop: Callable[[dict], object] | None = None) -> dict:
     """Output pixels that no source frame shows: the check that needs no ground truth.
 
     `at(t)` is the converter's output at time `t`; it is called once for every one of `instants`, in order. They are
@@ -345,10 +364,13 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
     comparison is made behind it: the output with frame `n`'s layer taken off against the bracketing frames with
     their own taken off, where at least PEEL of what lies behind shows through; the rest is the held layer's own
     and is not judged here.
+
+    `stop(row)`, when given, ends the scoring after the first instant whose row it holds true for (a bound over the
+    instants already crossed there): the scores are then those of the instants up to it.
     """
     tau = noise(frames, tracks)
     count = len(frames)
-    rows, whole, last, drag, moving = [], [], [], [0, 0], (None, {})
+    rows, whole, last, drag, moving, kept = [], [], [], [0, 0], (None, {}), {}
 
     def behind(image: Tensor, n: int) -> tuple[Tensor, Tensor]:
         return _peel(image, still(n) if still else None)
@@ -358,7 +380,7 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
         last = (last + [(nearest, image)])[-3:]
         if len(last) == 3 and last[0][0] == last[1][0] != last[2][0]:
             drag = [a + b for a, b in zip(drag, dragged(*(x for _, x in last), tau))]
-        readings = _readings(frames, tracks, t, tau, still)
+        readings = _readings(frames, tracks, t, tau, still, kept)
         under, shows = behind(image, nearest)
         bad = _unexplained(under, readings) & shows
         ghost = _ghost(under, readings, nearest) & shows
@@ -373,7 +395,7 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
         apart = ((image - a).abs().amax(0) > tau) & ((image - b).abs().amax(0) > tau)
         if moving[0] != nearest:
             moving = (nearest, follows(frames, tracks, nearest, tau))
-        fixed = stuck(written, frames, tracks, nearest, t, tau, moving[1], still)
+        fixed = stuck(written, frames, tracks, nearest, t, tau, moving[1], still, kept[nearest][3])
         under, shows = behind(a, n)
         row = {'t': t, 'made up': _share(bad), 'moved': _share(apart),
                'repetition': _share(_unexplained(under, readings) & shows), 'blob': _patch(bad),
@@ -385,6 +407,8 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
             row |= {name: [int((bad & (labels == k)).sum()), int((labels == k).sum())] for k, name in enumerate(CLASSES)}
             row['grey strip'] = [int(grey.sum()), int(strip.sum())]
         rows.append(row)
+        if stop and stop(row):
+            break
     mean = lambda key: sum(r[key] for r in rows) / max(len(rows), 1)
     scores = {
         'noise': tau * 255, 'made up': mean('made up'), 'moved': mean('moved'),

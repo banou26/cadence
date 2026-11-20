@@ -35,6 +35,7 @@ BLOB = 100
 SLOW = 0.5
 SPAN = 8
 OVERLAP = 4
+KEPT = 16
 Layers = Callable[..., list] | None
 
 
@@ -226,13 +227,16 @@ def layered(frames: Tensor, tracks: list[Track], mode: str = 'auto',
     `carried` (`shares`), or of every moving track without it), or 'auto', the first of the two that applies.
     (None, None) when nothing moves or the kind does not apply. The first track that never moves carries what no
     plane explains (`planes.layers`): falling snow, or paint whose plane was not found, keeps source timing. So
-    one moving track and a still one are planes too: a painting sliding under particles."""
+    one moving track and a still one are planes too: a painting sliding under particles. The layers of the last
+    KEPT frames asked for are kept: the render reads a frame's back layer again up to `render.FAR` frames away, for
+    the border rows a shake leaves that the nearest frames do not show (an LRU of 16 made each frame's layers once
+    on five layered shots, where the layers' own few made them up to 2.4 times)."""
     if _lead(tracks) is None:
         return None, None
     if mode in ('auto', 'layers'):
         split = layers_.split(frames, tracks)
         if split is not None:
-            return split, 'layers'
+            return lru_cache(KEPT)(split), 'layers'
     if mode == 'auto' and carried is None:
         carried = shares(frames, tracks)
     used = [i for i, t in enumerate(tracks) if render.moves(t) and (carried is None or carried[i] >= evaluate.IDENTITY)]
@@ -282,6 +286,17 @@ def _still(tracks: list[Track], split: Layers) -> Callable[[int], tuple[Tensor, 
     return still
 
 
+def _patch(made: dict, layered: bool) -> str | None:
+    """The patch bound that `made`, or one instant's row of it, crosses (see `problem`), or None. These are the
+    bounds on a maximum over the instants: once one instant crosses them the mode is ruled out."""
+    if not layered and made['blob'] > BLOB:
+        return f'a patch of {made["blob"]} made up pixels in a {evaluate.WINDOW} px window, over {BLOB}'
+    if made['stuck blob'] > BLOB:
+        return (f'a patch of {made["stuck blob"]} pixels held in place though the frames show them moving, in a '
+                f'{evaluate.WINDOW} px window, over {BLOB}')
+    return None
+
+
 def problem(made: dict) -> str | None:
     """Why a mode's scores rule it out, or None. In every mode: over BLOB pixels of one window of one instant held
     in place, as written, though the frames show them moving (a patch that judders beside paint that glides).
@@ -293,12 +308,8 @@ def problem(made: dict) -> str | None:
     written, the two over it were not); and the drawings, with the flat paint an encoder leaves untouched from
     frame to frame, read as taken back."""
     shares = made.get('classes')
-    if shares is None and made['blob'] > BLOB:
-        return f'a patch of {made["blob"]} made up pixels in a {evaluate.WINDOW} px window, over {BLOB}'
-    if made['stuck blob'] > BLOB:
-        return (f'a patch of {made["stuck blob"]} pixels held in place though the frames show them moving, in a '
-                f'{evaluate.WINDOW} px window, over {BLOB}')
-    shares = made.get('classes')
+    if patch := _patch(made, shares is not None):
+        return patch
     if shares is None:
         if made['judged'] >= JUDGED and made['dragged'] > DRAGGED:
             return f'{made["dragged"]:.1%} of the motions are taken back by the next frame, over {DRAGGED:.0%}'
@@ -355,7 +366,8 @@ def _attempt(frames: Tensor, tracks: list[Track], mode: str, carried: list[float
             drawn, shown = [min(max(t, 0.0), len(sub) - 1.0) for t in own] if kind != 'moved' else own, iter(own)
             start, inner = time.time(), clock['render'] + clock['write']
             made = evaluate.made_up(sub, tr, draw, classes, drawn, lambda t, image: put(next(shown) + p.first, image),
-                                    still=_still(tr, split) if kind == 'planes' else None)
+                                    still=_still(tr, split) if kind == 'planes' else None,
+                                    stop=lambda row: check and _patch(row, classes is not None))
             clock['score'] += time.time() - start - (clock['render'] + clock['write'] - inner)
             wrong = problem(made) if check else None
             if wrong or worst is None or made['made up'] > worst['made up']:

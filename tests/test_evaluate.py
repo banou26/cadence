@@ -332,6 +332,40 @@ def test_backdrop_held_with_a_drawing_is_stuck_and_made_up_cannot_see_it(device)
     assert repeated['stuck'] > 0.1
 
 
+def test_the_score_makes_each_reading_once_and_scores_as_if_it_made_them_every_time(monkeypatch, device):
+    case = layered(8, device)
+    grabbed = torch.zeros(SIZE, dtype=torch.bool, device=device)
+    grabbed[2:18, 4:24] = True
+
+    def greedy(n):  # a stuck patch, so the held pixels count
+        back, front = case.layers(n)
+        held = lambda x, v: torch.where(grabbed, v, x)
+        return [back, front._replace(colour=held(front.colour, to_float(case.frames[n])), transmission=held(front.transmission, 0.0))]
+
+    y, x = torch.meshgrid(torch.arange(SIZE[0], device=device), torch.arange(SIZE[1], device=device), indexing='ij')
+    glow = 0.2 * torch.exp(-((x - 30.0) ** 2 + (y - 30.0) ** 2) / 50.0).expand(3, -1, -1)
+    veil = torch.where((y < 10) & (x < 14), 0.3, 1 - glow)  # over part of the patch the held layer lets under half through
+    outputs = {t: output(case._replace(layers=greedy))(t) for t in render.times(8)}
+    readings, stuck, warp = evaluate._readings, evaluate.stuck, g.warp
+    warps = []
+    monkeypatch.setattr(g, 'warp', lambda *a, **k: warps.append(1) or warp(*a, **k))
+    for still in (None, lambda n: (glow, veil)):
+        runs = []
+        for fresh in (False, True):
+            if fresh:  # what the score made before it kept anything: every reading, every warp, at every instant
+                monkeypatch.setattr(evaluate, '_readings', lambda f, tr, t, tau, still, kept: kept.clear() or readings(f, tr, t, tau, still, kept))
+                monkeypatch.setattr(evaluate, 'stuck', lambda *a: stuck(*a[:8]))
+            warps.clear()
+            written = []
+            made = evaluate.made_up(case.frames, case.tracks, outputs.get, None, None, lambda t, image: written.append(image), still)
+            runs.append((made, written, len(warps)))
+            monkeypatch.undo()
+            monkeypatch.setattr(g, 'warp', lambda *a, **k: warps.append(1) or warp(*a, **k))
+        (kept, written, few), (fresh, every, many) = runs
+        assert kept == fresh and kept['stuck blob'] > 100 and all(torch.equal(a, b) for a, b in zip(written, every, strict=True))
+        assert few < 0.7 * many
+
+
 def test_another_frames_drawing_showing_through_is_a_ghost_and_is_not_written(device):
     case = layered(8, device, redrawn={3, 4})
     exact = output(case)

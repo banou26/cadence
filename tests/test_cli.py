@@ -1,3 +1,4 @@
+import collections
 import json
 import math
 import subprocess
@@ -9,7 +10,7 @@ import numpy as np
 import pytest
 import torch
 
-from cadence import cli, evaluate, io, render
+from cadence import cli, evaluate, geometry, io, render
 from cadence import layers as layers_
 from cadence import tracks as tracks_
 from cadence.io import save_png, to_u16
@@ -316,6 +317,57 @@ def recorder():
         attempts.append((mode, []))
         yield lambda t, image: attempts[-1][1].append((t, image)) or image
     return sink, attempts
+
+
+def test_a_patch_bound_stops_the_attempt_at_the_instant_it_is_crossed_and_a_share_bound_does_not(monkeypatch, device):
+    case = layered(9, device)
+    grabbed = torch.zeros(SIZE, dtype=torch.bool, device=device)
+    grabbed[2:18, 4:24] = True
+
+    def greedy(n):  # backdrop held with the drawing: a stuck patch
+        back, front = case.layers(n)
+        held = lambda x, v: torch.where(grabbed, v, x)
+        return [back, front._replace(colour=held(front.colour, io.to_float(case.frames[n])), transmission=held(front.transmission, 0.0))]
+
+    def holed(n):  # the strip left a hole: a share bound
+        back, front = case.layers(n)
+        return [back._replace(colour=back.colour * front.transmission), front]
+
+    def garbled(n):  # a made up patch on the held drawing, no bound under held drawings, and the edge share over its own
+        back, front = case.layers(n)
+        return [back, front._replace(colour=torch.where(front.transmission < 0.5, 1 - front.colour, front.colour))]
+
+    no_planes(monkeypatch)
+    for split, rule, stops in ((greedy, 'held in place', True), (holed, 'made up strip', False), (garbled, 'made up edge', False)):
+        full = evaluate.made_up(case.frames, case.tracks, lambda t: render.at(case.frames, case.tracks, render.nearest(t, 9), t, split),
+                                evaluate.layer_classes(9, case.tracks, split))
+        crossed = [r['t'] for r in full['frames'] if r['stuck blob'] > cli.BLOB][:1]
+        assert rule in cli.problem(full) and bool(crossed) == stops and (split is not garbled or full['blob'] > cli.BLOB)
+        monkeypatch.setattr(layers_, 'split', lambda f, tr: split)
+        sink, attempts = recorder()
+        plan = cli.choose(case.frames, case.tracks, 'auto', None, sink)
+        assert plan.mode == 'repeat' and rule in plan.why[1] and [m for m, _ in attempts] == ['layers', 'repeat']
+        written = [t for t in render.times(9) if t <= (crossed or [9])[0]]
+        assert [t for t, _ in attempts[0][1]] == written and (len(written) < 9) == stops
+
+
+def test_a_frames_layers_are_made_once_though_the_render_reads_them_again_frames_away(monkeypatch, device):
+    case = layered(16, device)
+    shake = (torch.rand(16, generator=torch.Generator().manual_seed(4)) - 0.5).tolist()  # border rows far frames show
+    back = case.tracks[1]._replace(matrices=torch.stack([geometry.translation(-5.3 * n, y, device) for n, y in enumerate(shake)]))
+    made = collections.Counter()
+    monkeypatch.setattr(layers_, 'split', lambda f, tr: lambda n, without=frozenset(): made.update([n]) or case.layers(n))
+    runs = []
+    for kept in (cli.KEPT, 4, 0):
+        monkeypatch.setattr(cli, 'KEPT', kept)
+        made.clear()
+        sink, attempts = recorder()
+        plan = cli.choose(case.frames, [case.tracks[0], back], 'layers', None, sink)
+        runs.append((max(made.values()), len(made), plan.made, attempts[0][1]))
+    assert runs[0][:2] == (1, 16) and 1 < runs[1][0] < runs[2][0]  # made once; again with the layers' own few kept
+    for _, _, made_up, outputs in runs[1:]:
+        assert made_up == runs[0][2] and [t for t, _ in outputs] == [t for t, _ in runs[0][3]] == render.times(16)
+        assert all(torch.equal(a, b) for (_, a), (_, b) in zip(outputs, runs[0][3]))
 
 
 def test_a_long_shot_keeps_one_mode_across_its_pieces(monkeypatch, device):

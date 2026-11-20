@@ -418,6 +418,7 @@ def choose(frames: Tensor, tracks: list[Track], mode: str = 'auto', instants: li
         if wrong is None:
             return Plan(kind, why, made, tried, split, clock)
         why.append(wrong)
+        del split
 
 
 def line(summary: dict) -> str:

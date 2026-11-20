@@ -1,5 +1,7 @@
 import collections
+import gc
 import json
+import weakref
 import math
 import subprocess
 from contextlib import contextmanager
@@ -368,6 +370,28 @@ def test_a_frames_layers_are_made_once_though_the_render_reads_them_again_frames
     for _, _, made_up, outputs in runs[1:]:
         assert made_up == runs[0][2] and [t for t, _ in outputs] == [t for t, _ in runs[0][3]] == render.times(16)
         assert all(torch.equal(a, b) for (_, a), (_, b) in zip(outputs, runs[0][3]))
+
+
+def test_a_mode_ruled_out_lets_go_of_its_layers_before_the_next_is_tried(monkeypatch, device):
+    case, made, alive = layered(9, device), [], []
+
+    def split(f, tr):
+        def holed(n, without=frozenset()):  # the strip left a hole: layers are ruled out
+            back, front = case.layers(n)
+            return [back._replace(colour=back.colour * front.transmission), front]
+        made.append(weakref.ref(holed))
+        return holed
+
+    def solve(f, tr):
+        gc.collect()
+        alive.append(made[0]() is not None)
+        raise StopIteration
+
+    monkeypatch.setattr(layers_, 'split', split)
+    monkeypatch.setattr(cli.planes_, 'solve', solve)
+    with pytest.raises(StopIteration):
+        cli.choose(case.frames, case.tracks)
+    assert alive == [False]
 
 
 def test_a_long_shot_keeps_one_mode_across_its_pieces(monkeypatch, device):

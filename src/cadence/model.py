@@ -19,17 +19,6 @@ class Track(NamedTuple):
     support: float = 0.0
 
 
-class Slide(NamedTuple):
-    """A `Track`, its fields read the same way, whose translation goes straight from offset to offset of `path` on
-    the axes the path gives, as (axis, times, offsets) of the matrix's entry [axis, 2], and holds the first and last
-    beyond, instead of passing through the centre of each hold (`tracks.sample`): a held drawing that glides."""
-    matrices: Tensor
-    model: str
-    size: tuple[int, int]
-    support: float
-    path: tuple[tuple[int, tuple[float, ...], tuple[float, ...]], ...]
-
-
 class Layer(NamedTuple):
     """A track's content on one source frame's pixel grid.
 

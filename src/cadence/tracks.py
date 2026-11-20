@@ -88,7 +88,7 @@ def sample(track: Track, t: float) -> Tensor:
     a frame before the first to half a frame after the last) and holds beyond, so a shot cut in mid motion moves
     up to the cut. On a track that moves every frame the result at a whole `t` is the measured matrix. The curve
     interpolates where the four screen corners sit in track coordinates, which is exact for a translation and
-    well behaved for a zoom or a perspective. A `model.Slide` follows its path on the axes the path gives.
+    well behaved for a zoom or a perspective.
     """
     (times, values), device = knots(track), track.matrices.device
     if len(times) == 1:
@@ -102,8 +102,6 @@ def sample(track: Track, t: float) -> Tensor:
     if track.model in ('identity', 'translation'):
         m = np.eye(3)
         m[:2, 2] = at(values[:, :2, 2])
-        for axis, when, offsets in getattr(track, 'path', ()):
-            m[axis, 2] = np.interp(t, when, offsets)
         return torch.from_numpy(m).to(device)
     screen = _corners(track.size)
     seen = np.stack([_to_track(v, screen) for v in values])

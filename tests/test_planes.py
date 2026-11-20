@@ -427,21 +427,6 @@ def test_large_soft_particles_are_kept_whole_between_frames(device):
     assert max(worst) < 80 * CODE and sum(worst) / len(worst) < 20 * CODE
 
 
-def test_only_a_piece_the_frames_tell_from_its_plane_keeps_source_timing(device):
-    tau, ys, xs = 8 * CODE, slice(20, 80, 10), slice(20, 130, 10)
-    weights = []
-    for speed, amplitude, frames_with_specks in ((-3.1, 5.6, [1]), (-3.1, 12, [1]), (0.0, 12, [0, 1, 2])):
-        scene = draw(((speed, 0.0),), device)
-        frames = scene.frames.clone()
-        frames[frames_with_specks, :, ys, xs] += amplitude * tau
-        lefts = [planes._left(frames, frames[1], 1, scene.tracks[0], tau)]
-        stays = planes._stays(frames, frames[1], 1, frames[1] - scene.clean[1], lefts, [torch.ones(1, *SIZE, device=device)], tau)
-        weights.append(stays[0, ys, xs])
-    faint, particles, undecided = weights
-    assert float(particles.min()) > 0.9
-    assert float(faint.max()) == 0 and float(undecided.max()) == 0
-
-
 def moves_by(after, before, mask, candidates):
     """The candidate motion (dx, dy) under which `before` moved predicts `after` best on `mask`: a motion check that
     needs no model."""
@@ -481,7 +466,8 @@ def test_grain_moves_with_its_plane_and_the_still_layer_takes_little_without_par
     share = sum(float(kept(split, n).mean()) for n in range(COUNT)) / COUNT
     assert share < 0.005
     for n in (2, 9):
-        layers, moving = split(n), kept(split, n) == 0
+        layers = split(n)
+        moving = (kept(split, n) == 0) & (layers[-1].colour.abs().amax(0) == 0)
         for layer, alone in ((layers[1], layers[1].transmission[0] == 0), (layers[0], layers[1].transmission[0] == 1)):
             assert (alone & moving).float().mean() > 0.02
             assert (layer.colour[:, alone & moving] - scene.frames[n][:, alone & moving]).abs().max() < 1e-6
@@ -604,3 +590,78 @@ def test_the_fit_does_not_depend_on_how_small_its_gradients_are_as_on_large_fram
     monkeypatch.setattr(planes, 'PULL', 1e-4 * planes.PULL)
     small = planes.solve(scene.frames, scene.tracks, USE)
     assert float((small.transmission[1] - solved.transmission[1]).abs().mean()) < 0.002
+
+
+def credits(device, speed=-0.8, fade=False, redraw=False):
+    """A textured painting sliding `speed` px a frame (and 0.1 down) under still white strokes like a line of text and,
+    with `redraw`, a flat disc with a dark rim redrawn on threes (4 px up or down at each redraw); with `fade` the
+    strokes fade in from nothing. Frames, tracks (the painting's, then the still one), the strokes' mask, the disc's
+    masks per frame, and `at(n, t, bare)`: frame n's strokes (none when bare) and disc over the painting at time t."""
+    h, w = SIZE
+    y, x = torch.meshgrid(torch.arange(h, dtype=torch.float64, device=device),
+                          torch.arange(w, dtype=torch.float64, device=device), indexing='ij')
+    strokes = torch.zeros(SIZE, dtype=torch.bool, device=device)
+    for i in range(6):
+        x0 = 14 + 13 * i
+        strokes[22:38, x0 + 3 * (i % 2):x0 + 2 + 3 * (i % 2)] = True
+        for y0 in (22 + 3 * (i % 3), 34 - 2 * (i % 2)):
+            strokes[y0:y0 + 2, x0:x0 + 8] = True
+    r = lambda n: ((x - 100) ** 2 + (y - 70 - 4 * ((n // 3) % 2)) ** 2).sqrt()
+    disc = lambda n: (r(n) < 14) & redraw
+
+    def at(n, t, bare=False):
+        image = texture(x - speed * t, y - 0.1 * t, 10)
+        rim = torch.where(r(n) > 12.5, 0.08, torch.tensor([0.8, 0.5, 0.3], device=device)[:, None, None].double())
+        a = strokes * (n / (COUNT - 1) if fade else 1.0) * (not bare)
+        return (a * 0.95 + (1 - a) * torch.where(disc(n), rim, image)).float()
+
+    gen = torch.Generator(device=device).manual_seed(4)
+    frames = torch.stack([at(n, n) for n in range(COUNT)]) + CODE * torch.randn((COUNT, 3, *SIZE), generator=gen, device=device)
+    track = Track(torch.stack([g.translation(speed * n, 0.1 * n, device) for n in range(COUNT)]), 'translation', SIZE, 0.5)
+    return frames.clamp(0, 1), [track, still(device)], strokes, torch.stack([disc(n) for n in range(COUNT)]), at
+
+
+def between(n):
+    return [t for t in (max(n - 0.4, 0.0), min(n + 0.4, COUNT - 1.0)) if t != n]
+
+
+@pytest.mark.parametrize('speed, fade', [(-0.8, False), (-0.8, True), (-8.0, False)])
+def test_still_strokes_over_a_sliding_painting_never_move_while_the_painting_does(device, speed, fade):
+    frames, tracks, strokes, _, at = credits(device, speed, fade)
+    split = planes.layers(frames, tracks, planes.solve(frames, tracks, USE))
+    away = F.max_pool2d(strokes[None, None].float(), 9, 1, 4)[0, 0] == 0
+    away[:12], away[-12:], away[:, :24], away[:, -24:] = False, False, False, False
+    worst, moved, ns = 0.0, 0, range(COUNT) if abs(speed) < 1 else range(3, COUNT - 3)  # a fast plate's ends are seen by a frame or two
+    for n in ns:
+        for t in between(n):
+            out = output(frames, tracks, split, t)
+            held, glides = ((out - x).abs().amax(0)[strokes] for x in (frames[n], at(n, t)))
+            contrast = (at(n, n) - at(n, n, True)).abs().amax(0)[strokes]
+            worst = max(worst, float((torch.minimum(held, glides) - 0.1 * contrast).max()))  # at(n, t) has no grain
+            moved += moves_by(out, frames[n], away, [(0.0, 0.0), (speed * (t - n), 0.1 * (t - n))]) != (0.0, 0.0)
+    assert worst < 6 * CODE
+    assert moved == sum(len(between(n)) for n in ns)
+
+
+def test_a_drawing_redrawn_on_threes_over_a_slow_painting_holds_and_takes_none_of_its_paint(device):
+    frames, tracks, _, discs, _ = credits(device, redraw=True)
+    split = planes.layers(frames, tracks, planes.solve(frames, tracks, USE))
+    worst = max(float((output(frames, tracks, split, t) - frames[n]).abs().amax(0)[discs[n]].max())
+                for n in range(COUNT) for t in between(n))
+    assert worst < 4 * CODE
+
+
+def test_two_paintings_each_move_at_their_own_rate(device):
+    scene = draw(((-0.3, 0.05), (-0.8, 0.05)), device, soft=(2.0,))
+    tracks = scene.tracks + [still(device)]
+    split = planes.layers(scene.frames, tracks, planes.solve(scene.frames, tracks, USE))
+    inner = torch.zeros(SIZE, dtype=torch.bool, device=device)
+    inner[8:-8, 8:-8] = True
+    for n in range(2, COUNT - 2):
+        for t in between(n):
+            d = t - n
+            candidates = [(0.0, 0.0), (-0.3 * d, 0.05 * d), (-0.8 * d, 0.05 * d)]
+            out = output(scene.frames, tracks, split, t)
+            assert moves_by(out, scene.frames[n], (scene.transmission[n, 1, 0] > 0.98) & inner, candidates) == candidates[1]
+            assert moves_by(out, scene.frames[n], (scene.transmission[n, 1, 0] < 0.02) & inner, candidates) == candidates[2]
+

@@ -39,9 +39,11 @@ AGREE = 4 / 255     # init: samples within this agree on a plate point's content
 COLUMNS = 256       # init: plate columns per mode pass, bounding its memory
 KEPT = 0.25         # order votes: a plate point counts where this share of the frames showing it follow it; a back
                     # plane is covered most of the time, so a half leaves it without a single vote against a speck
-GRAIN = 0.5         # layers: a residual whose 3 x 3 mean is under this share of the noise threshold is grain
-BLUR = 15           # layers: the light of a held piece is its residual's mean over this square
-LIT = 0.5           # layers: a held piece whose light carries this share of its residual's energy is light, not a particle
+PAIR = 2.0          # layers: a plane that travels this far (px) in a frame is told from still paint by a pair of frames
+REACH = 6.0         # layers: a slower one over the frames by which it has travelled this far, grain or not (credit text)
+SPAN = 8            # layers: at most this many frames on each side
+BLUR = 7            # layers: light, the soft part of a difference, is its mean over this square
+DECIDED = 0.25      # layers: share of a pixel's window that must be proven either way for it to move fully with its plane
 
 
 class Planes(NamedTuple):
@@ -513,49 +515,34 @@ def _ramp(x: Tensor, lo: float, hi: float) -> Tensor:
     return x * x * (3 - 2 * x)
 
 
-def _left(frames: Tensor, image: Tensor, n: int, track: Track | None, tau: float) -> Tensor:
-    """(H, W) in [0, 1]: 0 where frame `n` (`image`) holds in a neighbouring frame read where `track` (None: the
-    identity) carries it, the interval test within `tau`; 1 where it misses both by twice that."""
-    e = torch.ones_like(image[0])
-    for o in (n - 1, n + 1):
-        if 0 <= o < len(frames):
-            other = frames[o] if frames.is_floating_point() else to_float(frames[o])
-            step = torch.eye(3, dtype=torch.float64) if track is None else track.matrices[o] @ torch.linalg.inv(track.matrices[n])
-            r, valid = geometry.interval_residual(image, other, step)
-            e = torch.minimum(e, torch.where(valid, r, 1.0))
-    return _ramp(e, tau, 2 * tau)
+def _reach(track: Track, n: int, side: int, reach: float = REACH) -> int | None:
+    """The nearest frame on `side` (-1 or 1) of frame `n`, at most SPAN away, by which the track has carried the frame's
+    centre `reach` px; the furthest frame of the shot within SPAN when it never does; None when there is none."""
+    h, w = track.size
+    centre = torch.tensor([[(w - 1) / 2, (h - 1) / 2]], dtype=torch.float64, device=track.matrices.device)
+    out = None
+    for m in range(n + side, n + side * (SPAN + 1), side):
+        if not 0 <= m < len(track.matrices):
+            break
+        out = m
+        if float((geometry.apply(track.matrices[m] @ torch.linalg.inv(track.matrices[n]), centre) - centre).norm()) >= reach:
+            break
+    return out
 
 
-def _stays(frames: Tensor, image: Tensor, n: int, residual: Tensor, lefts: list[Tensor], shares: list[Tensor],
-           tau: float) -> Tensor:
-    """(1, H, W) in [0, 1]: how much of frame `n` keeps source timing, from `_left` and the residual's share of each
-    plate. Evidence that a pixel is on no plate is a share of the plates it does not follow, that it moves one of
-    those it follows and does not hold still on; both only where its whole 3 x 3 is past grain, so the paint around a
-    speck does not outvote it."""
-    pool = lambda x: F.max_pool2d(x[None], 3, 1, 1)[0]
-    structure = _ramp(F.avg_pool2d(residual[None], 3, 1, 1, count_include_pad=False)[0].abs().amax(0), GRAIN * tau, tau)
-    core, moved, off, on = -pool(-structure), _left(frames, image, n, None, tau), 0.0, 0.0
-    for left, share in zip(lefts, shares):
-        off, on = off + share * left * core, on + share * (1 - left) * moved * core
-    pieces, count = ndimage.label((structure > 0.5).cpu().numpy(), np.ones((3, 3)))
-    pieces = torch.from_numpy(pieces).to(image.device).long()
-    total = lambda x: torch.zeros(count + 1, device=x.device).index_add_(0, pieces.flatten(), x.flatten())
-    kept = ((total(off) > total(on)) & (torch.arange(count + 1, device=image.device) > 0))[pieces]
-    whole = torch.from_numpy(ndimage.binary_fill_holes(kept.cpu().numpy())).to(image.device).float()
-    return torch.where(kept, -pool(-pool(_ramp(residual.abs().amax(0), GRAIN * tau, tau))), whole)[None]
-
-
-def _light(residual: Tensor, stays: Tensor) -> tuple[Tensor, Tensor]:
-    """The held pieces of `stays` that are light, a soft field rather than a particle (their residual's mean over
-    BLUR x BLUR carries LIT of its energy), as a mask (1, H, W), and that soft field over them (3, H, W)."""
-    held = stays > 0
-    pieces, count = ndimage.label(held[0].cpu().numpy(), np.ones((3, 3)))
-    pieces = torch.from_numpy(pieces).to(residual.device).long().flatten()
-    soft = lambda x: F.avg_pool2d(x[None], BLUR, 1, BLUR // 2, count_include_pad=False)[0]
-    total = lambda x: torch.zeros(count + 1, device=x.device).index_add_(0, pieces, x.flatten())
-    lit = total((soft(residual * held) ** 2).sum(0)) > LIT * total((residual ** 2).sum(0))
-    mask = (lit & (torch.arange(count + 1, device=lit.device) > 0))[pieces].view_as(stays).float()
-    return mask, soft(residual * mask)
+def _passes(image: Tensor, reading: Tensor, tau: float, quarter: bool = True) -> tuple[Tensor, Tensor]:
+    """(2, H, W) in [0, 1]: 1 where `image` lies within `tau` of `reading` (or of what it shows within a quarter pixel,
+    with `quarter`: a 3 x 3 range lets a wrong reading pass on texture), 0 where it misses by twice that, over the mean
+    of each 3 x 3 so grain and chance average out; as it is, then with the light between the two (their difference's
+    mean over BLUR x BLUR) taken off; and that light (3, H, W)."""
+    light, out = F.avg_pool2d((image - reading)[None], BLUR, 1, BLUR // 2, count_include_pad=False)[0], []
+    for r in (reading, reading + light):
+        lo, hi, p = r, r, F.pad(r[None], (1, 1, 1, 1), mode='replicate')[0]
+        for side in (p[:, 1:-1, :-2], p[:, 1:-1, 2:], p[:, :-2, 1:-1], p[:, 2:, 1:-1]) if quarter else ():
+            lo, hi = torch.minimum(lo, 0.75 * r + 0.25 * side), torch.maximum(hi, 0.75 * r + 0.25 * side)
+        e = (F.relu(lo - image) + F.relu(image - hi)).amax(0)
+        out.append(1 - _ramp(F.avg_pool2d(e[None], 3, 1, 1, count_include_pad=False)[0], tau, 2 * tau))
+    return torch.stack(out), light
 
 
 def _hold(tracks: list[Track], n: int) -> tuple[int, int]:
@@ -577,16 +564,24 @@ def layers(frames: Tensor, tracks: list[Track], planes: Planes) -> Callable[[int
     The share follows how much of each plate the pixel shows: a pixel that shows one plate alone carries the source
     pixel itself and moves with that plate. Where frame n does not show a plate (behind plates in front, or under
     the still layer), its layer takes, in place of the plate, the frame just before or just after frame n's hold
-    where that frame surely shows the plate alone (opaque, nothing in front, the frame following the plate to a
-    neighbour, so never a particle), the earlier first, moved along its track. With a still track, what
-    no plate explains keeps source timing, a particle kept whole: a connected piece of residual past grain (the
-    shot's noise threshold, `evaluate.noise`) that rather does not follow, to a neighbouring frame, the plates that
-    would carry it than does, is shown by the still layer, holes too, through its own soft shape (the residual per
-    pixel, closed over 3 x 3), and its plates carry none of it; every other piece moves with its plates, grain too.
+    where that frame surely shows the plate alone (opaque, nothing in front, the frame following the plate over its
+    span, so never a particle), the earlier first, moved along its track. With a still track, a pixel moves with its
+    plates only where the frames prove it, one decision for the frames of a hold. A plane that travels PAIR px in a frame
+    is told by the frames just outside the hold: what their layers moved to frame n explain moves with it. A slower one
+    is told over its span (`_reach`: on each side, the frame by which it has travelled REACH px), where paint on it and
+    paint standing still are far apart: the pixel no longer matches where it stands on any side, the plates' composite
+    explains it, and the layers of a side moved to frame n explain it. Each reading may first take the light off (the
+    difference's mean over BLUR x BLUR), with nothing unexplained within BLUR px (a big soft flake is no light). A
+    pixel moves by the proven share of its window; one the plates do not explain (on a fast plane: nor its reading), or
+    that every side whose frame shows plain plate paint there denies, counts against. The rest keeps source timing on
+    the still layer (still paint or text, fading or not, a held drawing, a particle, a plane slower than the span can
+    tell), as does the light where only the reading with light taken off proves the paint under it moving. A pixel
+    that provably moves with a plane to both neighbouring frames (`evaluate.follows`) is never held.
     """
     size, count = tuple(frames.shape[-2:]), len(frames)
     cache: dict[int, list[Layer]] = {}
     given: dict[int, tuple] = {}
+    residuals: dict[int, list[Tensor]] = {}
     still = [g for g, t in enumerate(tracks) if len(tracks_.runs(t)) <= 1][:1]
     tau = evaluate.noise(frames, [tracks[g] for g in planes.order])
     frame = lambda n: frames[n] if frames.is_floating_point() else to_float(frames[n])
@@ -603,17 +598,44 @@ def layers(frames: Tensor, tracks: list[Track], planes: Planes) -> Callable[[int
         weights = [(weights[-1][1],) * 2] + weights[-2::-1]
         return image, parts, weights, sum(v * f * f for v, f in weights)
 
+    def carried(m: int) -> list[Tensor]:
+        if m not in residuals:
+            image, parts, weights, norm = split(m)
+            while len(residuals) >= 8:
+                residuals.pop(next(iter(residuals)))
+            residuals[m] = [(v * f * (image - _over(parts)) / norm).half() for v, f in weights]
+        return residuals[m]
+
     def gives(n: int) -> tuple:
         if n not in given:
             image, parts, weights, norm = split(n)
-            residual = image - _over(parts)
-            lefts = [_left(frames, image, n, tracks[g], tau) for g, _, _ in parts]
-            stays = _stays(frames, image, n, residual, lefts, [v * f * f / norm for v, f in weights], tau) if still else 0.0
+            composite = _over(parts)
+            explained, light = _passes(image, composite, tau)
+            explained[1] *= -F.max_pool2d(-explained[1:], 2 * BLUR + 1, 1, BLUR)[0]
+            readings, follows, proof, (lo, hi) = {}, [], 0.0, _hold(tracks, n)
+            for (g, _, _), (v, f) in zip(parts, weights):
+                pair = [m for m in {_reach(tracks[g], lo, -1, PAIR), _reach(tracks[g], hi, 1, PAIR)} - {None}]
+                fast = bool(pair) and all(m in (lo - 1, hi + 1) for m in pair)
+                sides = pair if fast else [m for m in {_reach(tracks[g], lo, -1), _reach(tracks[g], hi, 1)} - {None}]
+                for m in set(sides) - set(readings):
+                    steps = [tracks[h].matrices[m] @ torch.linalg.inv(tracks[h].matrices[n]) for h, _, _ in parts]
+                    moved = _over([(h, p + geometry.warp(r.float(), a)[0], t) for (h, p, t), r, a in zip(parts, carried(m), steps)])
+                    carries, plain = _passes(image, moved, tau)[0], 1 - _ramp((moved - composite).abs().amax(0), tau, 2 * tau)
+                    readings[m] = 1 - _passes(image, frame(m), tau, False)[0], carries, plain * (1 - carries)
+                follows.append(torch.stack([readings[m][1] for m in sides]).amax(0) if sides else 0 * explained)
+                follows[-1][1] *= -F.max_pool2d(-follows[-1][1:], 2 * BLUR + 1, 1, BLUR)[0]
+                p = follows[-1] * (explained * torch.stack([readings[m][0] for m in sides]).amin(0) if sides and not fast else float(fast))
+                denied = torch.stack([readings[m][2] for m in sides]).amin(0) if sides else 1 - explained
+                support = ((torch.maximum(explained, follows[-1]) if fast else explained) * (1 - denied)).amax(0)
+                proof = proof + v * f * f / norm * torch.stack([p[0], p.amax(0), support])
+            near = lambda x: F.avg_pool2d(x[None], 2 * BLUR + 1, 1, BLUR, count_include_pad=False)[0]
+            moves = proof[2] * near(proof[1]) / (near(proof[1]) + near(1 - proof[2])).clamp(min=DECIDED)
+            stays, light = (1 - moves if still else 0.0), (light * (moves - proof[0]).clamp(min=0)).half()
             for moving in evaluate.follows(frames, tracks, n, tau).values() if still else ():
                 stays = stays * ~moving
-            while len(given) >= 16:
+            while len(given) >= 8:
                 given.pop(next(iter(given)))
-            given[n] = stays, [(v * (1 - left) > 1 - SNAP) & (stays == 0) for (v, _), left in zip(weights, lefts)]
+            given[n] = stays, [(v * c[0] > 1 - SNAP) & (stays < SNAP) for (v, _), c in zip(weights, follows)], light
         return given[n]
 
     @torch.no_grad()
@@ -637,8 +659,7 @@ def layers(frames: Tensor, tracks: list[Track], planes: Planes) -> Callable[[int
         composite = _over(bases)
         residual = image - composite
         if still:
-            lit, light = _light(residual, stays)
-            stays, residual = stays * (1 - lit), residual - light
+            residual = residual - (1 - stays) * gives(n)[2].float()
         out = [Layer(g, p + v * f * (1 - stays) * residual / norm, (torch.zeros_like(t) if k == 0 else t).expand(3, -1, -1))
                for k, ((g, p, t), (v, f)) in enumerate(zip(bases, weights))]
         out += [Layer(g, image - (1 - stays) * (composite + (1 - stays) * residual), (1 - stays).expand(3, -1, -1))

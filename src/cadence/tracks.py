@@ -800,13 +800,13 @@ def estimate(frames: Tensor) -> list[Track]:
     """Every compositing motion of a shot. See DESIGN.md, section 4.1.
 
     `frames` (N, 3, H, W) `uint16` on the GPU. Returns the identity track and every track followed over at least 3
-    rigid moves, linked on frames `STRIDES` apart unless the shot steps or is short (and when that finds none, on frames
-    `STRIDES[-1]` apart if that leaves 4 pairs: a motion too slow or too soft for close frames to tell from holding
-    still), whose steps are rigid (`_rigid`) and reproduce its content (`_redrawn`), whose knots predict each other
-    (`_misses`) and whose mean decisive share is at least `SUPPORT`, the largest support first. A track's matrix at the
-    first frame is the identity; where it holds its matrices are exactly equal. Where its content is redrawn or hidden,
-    its motion is inferred from its moves, never taken from whatever else moved. The identity's support leaves out the
-    pairs where a moving track holds on its own region.
+    rigid moves, linked on frames `STRIDES` apart unless the shot steps or is short, or when that finds none on frames
+    `STRIDES[-1]` apart if that leaves 4 pairs (a motion too slow or soft for close frames to tell from holding still),
+    whose steps are rigid (`_rigid`) and reproduce its content (`_redrawn`), whose knots predict each other (`_misses`)
+    and whose mean decisive share is at least `SUPPORT`, the largest support first. A track's matrix at the first frame
+    is the identity; where it holds its matrices are exactly equal. Where its content is redrawn or hidden, its motion is
+    inferred from its moves, never taken from whatever else moved. The identity's support (on the first pairs when
+    nothing moves) leaves out the pairs where a moving track holds on its own region.
     """
     count, size, device = len(frames), tuple(frames.shape[-2:]), frames.device
     still = torch.eye(3, dtype=torch.float64, device=device).repeat(count, 1, 1)
@@ -831,7 +831,8 @@ def estimate(frames: Tensor) -> list[Track]:
             held |= np.array([q in chain.regions and torch.equal(matrices[stride * q], matrices[stride * q + stride])
                               for q in range(len(pairs))])
             tracks.append(track)
+        if stride == first or tracks:
+            identity = float(np.mean([0.0 if held[p] else float(pr.support[0]) for p, pr in enumerate(pairs)]))
         if tracks:
             break
-    identity = float(np.mean([0.0 if held[p] else float(pr.support[0]) for p, pr in enumerate(pairs)]))
     return sorted([Track(still, 'identity', size, identity)] + tracks, key=lambda t: -t.support)

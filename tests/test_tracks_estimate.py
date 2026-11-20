@@ -566,6 +566,19 @@ def test_a_slow_pan_under_a_drawing_retraced_on_threes(device, n):
     assert len(found) == 1 and abs(speeds(found[0]) - [-0.25, 0.0]).max() < 0.05
 
 
+def test_where_nothing_moves_the_identity_keeps_the_support_of_the_close_pairs(device):
+    """A still backdrop under a drawing redrawn on threes: frames 8 apart find no motion either, and the identity's
+    support is the one read on the shot's own pairs, two in three of which hold (not the one read 8 apart)."""
+    mask = torch.zeros(400, 900, device=device)
+    mask[90:330, 160:380] = 1
+    eye = [g.translation(-60, -60)]
+    frames = torch.cat([frames_of([(texture(400, 900, device, 96), None, eye), (texture(400, 900, device, 200 + k // 3),
+                                                                               mask, eye)], 1, device, seed=k)
+                        for k in range(41)])
+    result = tracks.estimate(frames)
+    assert moving(result) == [] and identity_of(result).support > 0.5
+
+
 @pytest.mark.parametrize('redrawn', [False, True])
 def test_a_figure_retraced_at_every_step_is_animation_a_slid_cel_is_a_track(device, redrawn):
     """A figure stepping 4 px on threes over a still backdrop. When half of it is drawn again at every step, its lines a

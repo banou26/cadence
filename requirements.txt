@@ -4,3 +4,6 @@ numpy==2.5.5
 opencv-python-headless==5.1.0.95
 scipy==1.18.1
 pytest==9.2.0
+# only for the --glide variant (cadence.slides): a pretrained optical flow model measures where a drawing went at a redraw
+torchvision==0.29.1+cu130
+pillow==13.0.0

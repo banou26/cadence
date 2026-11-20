@@ -309,8 +309,7 @@ def _patch(mask: Tensor) -> int:
 def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
             classes: Callable[[float], Tensor] | None = None, instants: list[float] | None = None,
             out: Callable[[float, Tensor], object] | None = None,
-            still: Callable[[int], tuple[Tensor, Tensor] | None] | None = None,
-            free: Callable[[float], Tensor | None] | None = None) -> dict:
+            still: Callable[[int], tuple[Tensor, Tensor] | None] | None = None) -> dict:
     """Output pixels that no source frame shows: the check that needs no ground truth.
 
     `at(t)` is the converter's output at time `t`; it is called once for every one of `instants`, in order. They are
@@ -346,10 +345,6 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
     comparison is made behind it: the output with frame `n`'s layer taken off against the bracketing frames with
     their own taken off, where at least PEEL of what lies behind shows through; the rest is the held layer's own
     and is not judged here.
-
-    `free(t)`, when given, is a bool map (H, W) of output pixels the caller invented on purpose (or None): they
-    are not judged and the guard leaves them as drawn. Only a variant the owner asked for may use it (backdrop
-    that a gliding drawing uncovers and no frame shows); the converter's own modes never do.
     """
     tau = noise(frames, tracks)
     count = len(frames)
@@ -365,8 +360,6 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
             drag = [a + b for a, b in zip(drag, dragged(*(x for _, x in last), tau))]
         readings = _readings(frames, tracks, t, tau, still)
         under, shows = behind(image, nearest)
-        invented = free(t) if free else None
-        shows = shows if invented is None else shows & ~invented
         bad = _unexplained(under, readings) & shows
         ghost = _ghost(under, readings, nearest) & shows
         written = torch.where(bad | ghost, _image(frames[nearest]), image)

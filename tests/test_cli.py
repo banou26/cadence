@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 import torch
 
-from cadence import cli, evaluate, io, render, slides
+from cadence import cli, evaluate, io, render
 from cadence import layers as layers_
 from cadence import tracks as tracks_
 from cadence.io import save_png, to_u16
@@ -174,56 +174,6 @@ def test_auto_takes_the_layers_and_falls_back_when_they_make_up_the_strip(tmp_pa
     assert lines[0].startswith('held: layers, ') and 'fell back' not in lines[0]
 
 
-def test_glide_is_off_by_default_and_changes_nothing_where_no_drawing_travels(tmp_path, monkeypatch, run, device):
-    case = layered(9, device)
-    folder = folder_of(case.frames, tmp_path / 'held')
-    monkeypatch.setattr(tracks_, 'estimate', lambda f: case.tracks)
-    monkeypatch.setattr(layers_, 'split', lambda f, tr: case.layers)
-    glide = slides.glide
-    monkeypatch.setattr(slides, 'glide', lambda *a: pytest.fail('glide was not asked for'))
-    _, out = run('convert', str(folder), '--lossless')
-    summary = json.loads((out / 'summary.json').read_text())
-    assert summary['mode'] == 'layers' and 'drawings' not in summary
-    written = decoded(out / 'held-59.94.mkv', SIZE)
-    monkeypatch.setattr(slides, 'glide', glide)
-    monkeypatch.setattr(slides, 'raft', lambda frames: lambda n: torch.zeros(2, 2, *SIZE, device=device))
-    _, out = run('convert', str(folder), '--lossless', '--glide')
-    summary = json.loads((out / 'summary.json').read_text())
-    assert summary['mode'] == 'layers' and summary['drawings'] == [] and json.loads((out / 'run.json').read_text())['settings']['glide']
-    assert summary['vouched'] == {'pixels': 0, 'invented': 0, 'outputs': []}
-    assert np.array_equal(decoded(out / 'held-59.94.mkv', SIZE), written)
-
-
-def test_glide_writes_the_variant_s_own_outputs_and_leaves_what_it_vouches_for_unjudged(tmp_path, monkeypatch, run, device):
-    case = layered(9, device)
-    folder = folder_of(case.frames, tmp_path / 'held')
-    monkeypatch.setattr(tracks_, 'estimate', lambda f: case.tracks)
-    monkeypatch.setattr(layers_, 'split', lambda f, tr: case.layers)
-
-    def glide(frames, tracks, split):
-        def layers(n, without=frozenset()):
-            return split(n, without)
-
-        def free(t):
-            layers.vouched.append([t, 3, 1])
-            return torch.ones(SIZE, dtype=torch.bool, device=device)
-        layers.drawings, layers.free, layers.vouched = [], free, []
-        layers.at = lambda t, n=None: torch.full((3, *SIZE), 0.25, device=device)
-        return layers
-    monkeypatch.setattr(slides, 'glide', glide)
-    _, out = run('convert', str(folder), '--glide', '--lossless')
-    summary = json.loads((out / 'summary.json').read_text())
-    count = len(render.times(9))
-    assert summary['vouched']['pixels'] == 3 * count and summary['vouched']['invented'] == count
-    assert len(summary['vouched']['outputs']) == count and summary['scores']['made up']['made up'] == 0
-    assert (decoded(out / 'held-59.94.mkv', SIZE) == 16384).all()
-
-
-def two_speeds(device):
-    half = SIZE[1] // 2
-    return to_u16(torch.cat([shot(pan(-4.0, 9), device)[..., :half], shot(pan(2.5, 9), device)[..., half:]], -1))
-
-
 def test_an_encoder_that_stops_raises_and_the_others_still_end(monkeypatch, tmp_path):
     waited = []
 
@@ -244,6 +194,11 @@ def test_an_encoder_that_stops_raises_and_the_others_still_end(monkeypatch, tmp_
             for _ in range(20):
                 send([torch.zeros(3, 2, 2)] * 2)
     assert waited == ['b.mp4']
+
+
+def two_speeds(device):
+    half = SIZE[1] // 2
+    return to_u16(torch.cat([shot(pan(-4.0, 9), device)[..., :half], shot(pan(2.5, 9), device)[..., half:]], -1))
 
 
 def test_a_moving_track_that_carries_too_little_of_the_frame_is_not_converted(monkeypatch, device):

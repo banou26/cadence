@@ -585,13 +585,13 @@ def _follow(lum: Tensor, pairs: list[Pair], p0: int, k0: int, used: set, tau: fl
 def _speeds(lum: Tensor, q: int, region: Tensor, m: Tensor, expected: np.ndarray, nearest: np.ndarray, tol: float,
             tau: float) -> bool:
     """Whether `m` is the move `nearest` (a `_shift`) at another speed, within `tol` across it (a drawing redrawn aside
-    is no change of speed), that the frames on the cells `region` of pair `q` prefer to the trend `expected`: it
-    explains most of the told pixels and the trend is the closer on under a third."""
+    is no change of speed), that the frames on the cells `region` of pair `q` prefer to the trend `expected`: the trend
+    is the closer on under a third of the told pixels either explains."""
     d = _shift(m, tuple(lum.shape[-2:]))
     if np.abs(d - d @ nearest / max(nearest @ nearest, 1e-9) * nearest).max() >= tol:
         return False
     v = _vote(lum[q:q + 1], lum[q + 1:q + 2], region, m, tau, _motion(expected, tuple(lum.shape[-2:])))
-    return v[1] >= 0.5 and v[2] < 1 / 3
+    return v[2] < 1 / 3
 
 
 def _proposed(lum: Tensor, pair: Pair, q: int, region: Tensor, near: tuple, tol: float, model: str, tau: float,

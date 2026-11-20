@@ -830,7 +830,6 @@ def test_past_its_chain_a_pan_is_not_held_by_a_drawing_held_in_front(device, mon
     assert len(found) == 1 and error(found[0], truth) < 0.1
 
 
-
 def test_a_chain_ends_before_a_snap_back(device):
     """A pan of 10 px a frame that snaps back 30 px over one pair and goes on: following it from its second pair, the
     pair where a motion against its trend explains its region ends the chain there (a reset is not a redraw)."""

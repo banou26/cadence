@@ -257,9 +257,10 @@ def test_labels_hold_steady_over_a_hold(held):
         assert int((changed & away).sum()) <= 25 and int(changed.sum()) <= 100, n
 
 
+@pytest.mark.xfail(strict=True, reason='a flat backdrop region that slides up to a cel is undecided, and once the '
+                   'cel\'s outline is most of the decided pixels around it the region is labelled front (and the hold '
+                   'average carries that back in time), so the texture beside it slides under a still edge')
 def test_flat_backdrop_that_slides_up_to_a_cel_stays_back(device):
-    """The flat stretch is undecided on neighbours; frames a few apart prove its ramp moves, so it is not voted front
-    once the cel's outline is beside it. Measured: 1566 px of it front in frame 8 on neighbours alone."""
     s = scene(device, [disc(160, 80, 40)], flat_from=280.0, count=16)
     est = fronts(run(s))
     for n in range(3, 15):
@@ -371,19 +372,17 @@ def test_a_cel_redrawn_on_threes_is_found_at_every_frame_and_steady_in_its_holds
             assert flips(est[n - 1], est[n]) <= 100, n
 
 
-@pytest.mark.parametrize('name, bound', [('follow', 0.0025), ('follow_world', 0.0010)])
+@pytest.mark.parametrize('name, bound', [('follow', 0.0030), ('follow_world', 0.0015)])
 def test_drawings_redrawn_on_twos_and_threes_are_not_carried_across_a_redraw(device, name, bound):
     """Held drawings on twos, threes and ones over a sliding street, some in flat paint close to the street's; in
     follow_world one more drawing moves with the street. Measured, share of output pixels over 4 codes from the truth:
-    follow 0.23%, 0.28% when no frame beyond a neighbour may prove soft paint moves, 0.50% when one may prove a hold too
-    (sky beside a held bow read as held: the moved reading lands on the bow), 0.42% when flat paint that matches across
-    a redraw links the two drawings, 0.37% when a front label is carried through frames with no front near, 0.36% when a
-    reading may land half a pixel off, 0.33% when the plate is rebuilt from the labels once instead of twice (flat paint
-    beside a held line, which the first plate does not know, stays front), 0.31% when the transmission is solved only in
-    the band around the front's edge, 0.30% when the frame's own term counts inside the front too; follow_world 0.087%,
-    0.11% when no frame beyond a neighbour may prove soft paint moves, 0.22% when held or moved is decided per pixel and
-    not per piece (the drawing that moves with the street is partly held), 0.25% when a neighbour's pixel proven to move
-    with the street may not complete the back layer for being unlike the plate."""
+    follow 0.28%, 0.42% when flat paint that matches across a redraw links the two drawings, 0.37% when a front label
+    is carried through frames with no front near, 0.36% when a reading may land half a pixel off, 0.33% when the plate
+    is rebuilt from the labels once instead of twice (flat paint beside a held line, which the first plate does not
+    know, stays front), 0.31% when the transmission is solved only in the band around the front's edge, 0.30% when
+    the frame's own term counts inside the front too; follow_world 0.11%, 0.22% when held or moved is decided per
+    pixel and not per piece (the drawing that moves with the street is partly held), 0.25% when a neighbour's pixel
+    proven to move with the street may not complete the back layer for being unlike the plate."""
     shot = synth.make(name, (540, 960), 36, 0, device)
     lay = layers.split(shot.frames, shot.tracks)
     over = []
@@ -752,9 +751,13 @@ def soft_sky(device, n):
     return torch.stack([value * 0.6, value * 0.8, value]).float(), torch.ones_like(value).float()
 
 
+@pytest.mark.xfail(strict=True, reason='neighbours cannot tell soft paint sliding 3.65 px a frame from holding '
+                   'still, so the sky is voted front with the drawing: 100% held. Read on frames 2 to 8 apart (9e99d1a) it '
+                   'moved, but those proofs slid drawings that travel by redraws and put a redrawn drawing into the plate '
+                   '(a torn face at street-busy 0.4, a light bar in ep-a331), and ep-a120 and ep-a121 still had nothing to '
+                   'gain (0.11 and 0.13% of the picture changed)')
 def test_soft_paint_that_slides_slowly_moves(device):
-    """A soft sky sliding 3.65 px a frame behind a held drawing (ep-a121): neighbours cannot tell it from holding
-    still, frames 2 to 8 apart can. Measured: 100% of the sky held in every frame on neighbours alone."""
+    """A soft sky sliding 3.65 px a frame behind a held drawing (ep-a121) moves."""
     rate = 3.65 / math.hypot(*SPEED)
     s = scene(device, [disc(160, 80, 40)], world=lambda n: soft_sky(device, rate * n), count=16,
               slide=lambda n: rate * n)
@@ -772,6 +775,37 @@ def test_a_soft_flake_riding_the_backdrop_moves_whole(device):
     s = scene(device, [disc(80, 80, 35)], world=flake, count=12, slide=lambda n: 0.8 * n)
     for n, front in enumerate(fronts(run(s))[2:10], 2):
         assert int((front & (flake(n)[1] > 0.05)).sum()) == 0, n
+
+
+def shaded(device, n):
+    """A drawing filled with soft shading inside an ink outline, redrawn on twos two backdrop steps further each time
+    (it travels with the backdrop by redraws): its premultiplied colour and coverage at frame `n`."""
+    y, x = pixels(device, SS)
+    cx, cy = 230 + 2 * SPEED[0] * (n // 2), 80 + 2 * SPEED[1] * (n // 2)
+    d = torch.hypot(x - cx, y - cy)
+    c = torch.where(d > 38, 0.1, 0.55 + 0.12 * torch.cos(2 * math.pi * (x - cx) / 120) + 0.05 * (y - cy) / 40)
+    pool = lambda t: F.avg_pool2d(t[None].float(), SS)[0]
+    return pool(torch.stack([c * 0.8, c * 0.85, c]) * (d < 40)), pool((d < 40)[None].double())[0]
+
+
+@pytest.mark.parametrize('sky', [False, True])
+def test_a_soft_drawing_that_travels_by_redraws_holds_in_every_frame(device, sky):
+    """A drawing with soft shading, redrawn on twos two backdrop steps further each time, over the textured backdrop or
+    a soft sky sliding 3.65 px a frame: frames two apart can see its shading follow the backdrop, but its travel is
+    drawn and it holds between redraws. Measured with motion proven on frames 2 to 8 apart (9e99d1a): 92 and 396 px of
+    it slid in the last two frames (texture), up to 249 px in frames 5 to 7 (soft sky)."""
+    rate = 3.65 / math.hypot(*SPEED) if sky else 1.0
+    gen = torch.Generator().manual_seed(0)
+    frames, alphas = [], []
+    for n in range(14):
+        b = soft_sky(device, rate * n)[0] if sky else backdrop(device, n)
+        p, a = shaded(device, n)
+        image = p + (1 - a) * b + CODE * torch.randn(b.shape, generator=gen).to(device)
+        frames.append((image.clamp(0, 1) * 65535).round().to(torch.uint16))
+        alphas.append(a)
+    s = scene(device, count=14, slide=lambda n: rate * n)._replace(frames=torch.stack(frames), alpha=torch.stack(alphas))
+    for n, front in enumerate(fronts(run(s))):
+        assert errors(s, front, n)['missed away'] <= 20, n
 
 
 def lit_trees(device, n, t):

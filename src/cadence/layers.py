@@ -29,8 +29,6 @@ FRONT = 0.001
 AROUND = 4
 HELD = 0.8
 CARRY = 2.0
-SPANS = (2, 4, 8)
-SOFT = 4
 
 
 class Evidence(NamedTuple):
@@ -40,14 +38,12 @@ class Evidence(NamedTuple):
     backdrop to every neighbour; `once`: to at least one (a redrawn part can travel like the backdrop for one
     pair). `either`: no neighbour can tell the two readings apart (flat paint). `lost`: a neighbour can tell them
     apart but neither explains the pixel, and no neighbour explains it (a redraw, or its place there is covered).
-    `far`: no neighbour could tell, but frames further away prove it moves with the backdrop (soft paint).
     """
     front: Tensor
     back: Tensor
     once: Tensor
     either: Tensor
     lost: Tensor
-    far: Tensor
 
 
 def dilate(mask: Tensor, r: int) -> Tensor:
@@ -145,12 +141,12 @@ def _evidence(frames: Tensor, back: Track, n: int, thr: float,
     """`evidence`, and for each neighbour `m` the pixels it shows unchanged in the front's coordinates."""
     a = to_float(frames[n])
     eye = torch.eye(3, dtype=torch.float64, device=a.device)
-    front = front or Track(eye.repeat(len(frames), 1, 1), 'identity', tuple(a.shape[-2:]))
-    ahead, once, far, told, passed = (torch.zeros(a.shape[-2:], dtype=torch.bool, device=a.device) for _ in range(5))
+    ahead, once, told, passed = (torch.zeros(a.shape[-2:], dtype=torch.bool, device=a.device) for _ in range(4))
     every, kept = torch.ones_like(ahead), {}
     for m in (n - 1, n + 1):
         if 0 <= m < len(frames):
-            rb, rf, apart, inside, kept[m] = _pair(a, to_float(frames[m]), _step(back, n, m), _step(front, n, m), thr)
+            still = eye if front is None else _step(front, n, m)
+            rb, rf, apart, inside, kept[m] = _pair(a, to_float(frames[m]), _step(back, n, m), still, thr)
             tells = (apart > 2 * thr) & inside
             follows = tells & (rb < thr) & (rf >= thr)
             ahead |= tells & (rf < thr) & (rb >= thr)
@@ -158,30 +154,8 @@ def _evidence(frames: Tensor, back: Track, n: int, thr: float,
             every &= follows | ~inside
             told |= tells
             passed |= tells & ((rb < thr) | (rf < thr))
-            far |= _further(frames, back, front, n, m, thr, ~tells & (rb < thr))
-    clash = ahead & (once | far)
-    far &= ~told
-    return Evidence(ahead & ~clash, every & once & ~clash, once & ~clash, ~told & ~far, told & ~passed, far & ~clash), kept
-
-
-def _further(frames: Tensor, back: Track, front: Track, n: int, m: int, thr: float, todo: Tensor) -> Tensor:
-    """Of the pixels `todo` (neighbour `m` could not tell them, and they followed the backdrop to it), those frames
-    further on `m`'s side prove to move with the backdrop: the nearest that can tell sees them follow it and not hold.
-    A frame is read only where the paint's slope over the backdrop's travel can tell (flat paint matches flat paint
-    far away by chance) and never beside a rest (holds cannot be read there, so motion read further away would
-    outvote the drawings)."""
-    a, out = to_float(frames[n]), torch.zeros_like(todo)
-    blur = F.avg_pool2d(a[None], 2 * SOFT + 1, 1, SOFT, count_include_pad=False)[0]
-    rise = lambda d: F.pad((d[..., 2 * SOFT:] - d[..., :-2 * SOFT]).abs().amax(0), (SOFT, SOFT), mode='replicate')
-    slope = torch.maximum(rise(blur), rise(blur.transpose(1, 2)).T) / (2 * SOFT)
-    centre = torch.tensor([[a.shape[-1] / 2, a.shape[-2] / 2]], dtype=torch.float64, device=a.device)
-    travel = lambda o: float((geometry.apply(_step(back, n, o), centre) - geometry.apply(_step(front, n, o), centre)).norm())
-    for o in [n + (m - n) * k for k in SPANS if 0 <= n + (m - n) * k < len(frames)] if travel(m) > 0 else []:
-        rb, rf, apart, inside, _ = _pair(a, to_float(frames[o]), _step(back, n, o), _step(front, n, o), thr)
-        tells = (apart > 2 * thr) & inside & todo & (travel(o) * slope > 2 * thr)
-        out |= tells & (rb < thr) & (rf >= thr)
-        todo = todo & ~tells
-    return out
+    clash = ahead & once
+    return Evidence(ahead & ~clash, every & once & ~clash, once & ~clash, ~told, told & ~passed), kept
 
 
 def _regions(a: Tensor, front: Tensor, back: Tensor, thr: float) -> Tensor:
@@ -214,9 +188,8 @@ def _regions(a: Tensor, front: Tensor, back: Tensor, thr: float) -> Tensor:
 def _label(a: Tensor, ev: Evidence, b: Tensor, known: Tensor, ok: Tensor, thr: float) -> tuple[Tensor, Tensor, Tensor]:
     """A frame's front mask, lighting field and the pixels unlike the plate. Decided front: it held while the backdrop
     moved, or it is unlike the plate and `lost` or flat nearer a pixel that held than one that moved. Decided back: it
-    moved with the backdrop, or it is `lost` and like the plate, or `far` and not unlike it (paint lit by a held glow
-    is unlike it: read far away, its light's slope passes for motion). The rest is left to `_regions`. The lighting
-    field is read from the pixels `ok`, which must be backdrop."""
+    moved with the backdrop, or it is `lost` and like the plate. The rest is left to `_regions`. The lighting field is
+    read from the pixels `ok`, which must be backdrop."""
     light = lighting(a - b, ok & known)
     lit = b + field(light, tuple(a.shape[-2:]))
     off = (F.relu(-F.max_pool2d(-lit[None], 3, 1, 1)[0] - a) + F.relu(a - F.max_pool2d(lit[None], 3, 1, 1)[0])).amax(0)
@@ -224,7 +197,7 @@ def _label(a: Tensor, ev: Evidence, b: Tensor, known: Tensor, ok: Tensor, thr: f
     gap = lambda m: ndimage.distance_transform_edt(~m.cpu().numpy()) if m.any() else np.full(m.shape, np.inf)
     inside = torch.from_numpy(gap(ev.front) < gap(ev.once)).to(a.device)
     front = ev.front | ((ev.lost | (ev.either & inside)) & unlike)
-    return _moving(_regions(a, front, ev.once | (ev.far & ~unlike) | (ev.lost & like), thr), unlike, ev), light, unlike
+    return _moving(_regions(a, front, ev.once | (ev.lost & like), thr), unlike, ev), light, unlike
 
 
 def _moving(front: Tensor, unlike: Tensor, ev: Evidence) -> Tensor:

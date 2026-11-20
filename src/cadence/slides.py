@@ -27,8 +27,7 @@ RING = 30
 GLOW = 30 / 255
 GAP = 1
 OVER = 50
-UNSURE = 30
-WINDOW = 15
+MARGIN = geometry.LOBES
 KEEP = 4
 
 
@@ -194,11 +193,6 @@ def _moved(mask: Tensor, dx: float, dy: float) -> Tensor:
     return out
 
 
-def _patch(mask: Tensor) -> int:
-    """The most pixels of `mask` in any WINDOW x WINDOW window."""
-    return round(float(F.avg_pool2d(mask[None, None].float(), WINDOW, 1, WINDOW // 2).max()) * WINDOW * WINDOW)
-
-
 def big(alpha: Tensor, least: int = LEAST) -> Tensor:
     """Bool (H, W): the pieces of a front matte (`_labels`) of at least `least` pixels, of any size: the drawings,
     not the specks of paint the front also holds."""
@@ -258,7 +252,7 @@ def _axis(side: int | None, shifts: list[float], ends: tuple[str, str]) -> str:
     return f'{" and ".join(ways) or "still"}, {ends[side > 0]} edge' if side else 'centred'
 
 
-def _decide(d: Drawing, told: list[tuple[int, int]], back: Track, bigs: Callable[[int], Tensor], seen: plates.Plate,
+def _decide(d: Drawing, told: list[tuple[int, int]], back: Track, bigs: Callable[[int], Tensor],
             light: Callable[[int], Tensor], size: tuple[int, int]) -> Glide:
     """Whether a followed thing glides, and its track. A step moves it only where holding still explains at most
     HELD of what the step explains (`told`, from `_moves`): otherwise part of it holds (a figure in front of a bear
@@ -269,9 +263,7 @@ def _decide(d: Drawing, told: list[tuple[int, int]], back: Track, bigs: Callable
     an axis no frame edge cuts it passes through
     each drawing's place at the centre of its hold (`tracks.sample`); along one the edge at one end cuts (in any of
     its frames) it is never shown further in than drawn (`_knots`); along one cut at both ends it does not move. At
-    every output instant of its frames it lays over at most OVER pixels of the other drawings of the front and
-    uncovers at most UNSURE pixels in any WINDOW x WINDOW window of backdrop that no frame shows clear of the front
-    (`seen`, a plate whose `known` says it), which the back layer cannot have."""
+    every output instant of its frames it lays over at most OVER pixels of the other drawings of the front."""
     count, last = len(back.matrices), d.first + len(d.pieces) - 1
     steps = [(d.first + k, s.dx, s.dy, s.iou, *m) for k, (s, m) in enumerate(zip(d.steps, told)) if s.dx or s.dy]
     frames = (d.first, last)
@@ -303,7 +295,7 @@ def _decide(d: Drawing, told: list[tuple[int, int]], back: Track, bigs: Callable
              if a <= last and b >= d.first]
     track = Slide(matrices, 'translation', size, 0.0, tuple((k, *_knots(holds, [place[a][k] for a, _ in holds], side))
                                                             for k, side in enumerate(sides) if side))
-    worst = {'over': 0, 'unsure': 0}
+    worst = 0
     for t in render.times(count):
         t = min(max(t, 0.0), count - 1.0)
         n = render.nearest(t, count)
@@ -311,34 +303,40 @@ def _decide(d: Drawing, told: list[tuple[int, int]], back: Track, bigs: Callable
             continue
         dx, dy = (tracks_.sample(track, t)[:2, 2] - track.matrices[n][:2, 2]).tolist()
         source = _mask(d.pieces[n - d.first], size)
-        moved = _moved(source, dx, dy)
-        other = bigs(n) & ~source
-        worst['over'] = max(worst['over'], int((moved & other).sum()))
-        bare = source & ~layers_.dilate(moved, 1) & ~other
-        if bare.any():
-            worst['unsure'] = max(worst['unsure'], _patch(bare & ~plates.view(seen, tracks_.sample(back, t), size)[1]))
-    why = f'would lay over {worst["over"]} pixels of other drawings, over {OVER}' if worst['over'] > OVER else ''
-    why = why or (f'would uncover {worst["unsure"]} pixels of backdrop that no frame shows in a {WINDOW} px window, '
-                  f'over {UNSURE}' if worst['unsure'] > UNSURE else '')
+        worst = max(worst, int((_moved(source, dx, dy) & bigs(n) & ~source).sum()))
+    why = f'would lay over {worst} pixels of other drawings, over {OVER}' if worst > OVER else ''
     return Glide(frames, steps, axes, not why, (why or f'glides, {travel:.1f} px a redraw') + kept, None if why else track)
 
 
-def shown(back: Track, alphas: list[Tensor]) -> plates.Plate:
-    """The points of the backdrop's track some frame shows clear of the front (`alphas`, the front's matte per
-    frame): a plate whose `known` says it (its colour is not used)."""
+def shown(back: Track, clears: list[Tensor]) -> plates.Plate:
+    """The points of the backdrop's track some frame shows clear of the front (`clears`, per frame the pixels at least
+    MARGIN px from every front matte): a plate whose `known` says it (its colour is not used)."""
     origin, (hp, wp) = plates.extent(back)
-    known = torch.zeros(hp, wp, dtype=torch.bool, device=alphas[0].device)
-    for m, alpha in enumerate(alphas):
-        clear, inside = geometry.sample((alpha <= 1 - SOLID)[None].float(), plates.onto(origin, back.matrices[m]),
-                                        (hp, wp), 'nearest')
-        known |= inside & (clear[0] > 0.5)
+    known = torch.zeros(hp, wp, dtype=torch.bool, device=clears[0].device)
+    for m, clear in enumerate(clears):
+        there, inside = geometry.sample(clear[None].float(), plates.onto(origin, back.matrices[m]), (hp, wp), 'nearest')
+        known |= inside & (there[0] > 0.5)
     return plates.Plate(known[None].float(), known, origin)
 
 
-def _light(front: Layer, size: tuple[int, int]) -> tuple[Tensor, Tensor]:
-    """The lighting field (3, H, W) of a front layer, read outside its matte, and the matte (transmission under SOLID)."""
-    matte = front.transmission.amin(0) < SOLID
-    return layers_.field(layers_.lighting(front.colour, ~layers_.dilate(matte, 3)), size), matte
+def _cells(front: Layer) -> Tensor:
+    """The lighting grid (`layers.lighting`) of a front layer, read outside its matte (transmission under SOLID)."""
+    return layers_.lighting(front.colour, ~layers_.dilate(front.transmission.amin(0) < SOLID, 3))
+
+
+def _box(x: Tensor, r: int) -> Tensor:
+    return F.avg_pool2d(F.avg_pool2d(x[None], (2 * r + 1, 1), 1, (r, 0)), (1, 2 * r + 1), 1, (0, r))[0]
+
+
+def _invent(image: Tensor, hole: Tensor, known: Tensor) -> Tensor:
+    """`image` (3, H, W) with its `hole` (bool, H, W) drawn in from the `known` pixels around it, from the edge of
+    what is known inward: the pixels within r px of it take the mean of what is known within r px, r doubling."""
+    done, r = known & ~hole, 1
+    while (hole & ~done).any() and r <= max(hole.shape):
+        weight, total = _box(done[None].float(), r), _box(image * done, r)
+        new = hole & ~done & (weight[0] > 0)
+        image, done, r = torch.where(new, total / weight.clamp(min=1e-12), image), done | new, 2 * r
+    return image
 
 
 def glide(frames: Tensor, tracks: list[Track], split: Callable[..., list[Layer]]
@@ -357,10 +355,23 @@ def glide(frames: Tensor, tracks: list[Track], split: Callable[..., list[Layer]]
     (the drawings that hold) with the lighting field, last; where nothing glides, the layers of `split`. Returns
     the layers and `tracks` with the gliding things' tracks added after them. The layers carry `drawings`, what was
     decided for every thing followed, as plain data (`report`).
+
+    Under the gliding drawings, and MARGIN px around, the back layer is the variant's own, not `split`'s: each point
+    of the backdrop's track from the frame nearest in time, over the whole shot, that shows it at least MARGIN px from
+    every front matte, moved along the track and the lighting taken off; where no frame shows it, drawn in from the
+    backdrop known around it (`_invent`). The front is rebuilt over it, so every frame recomposes. `free(t)`, which the
+    layers also carry, is what `evaluate.made_up` takes: the output pixels at `t` that show that backdrop or the soft
+    edge of a gliding drawing, where no solid paint lies over them; each call appends [t, those pixels, those of them
+    no frame shows] to the layers' `vouched`.
     """
     count, size = len(frames), tuple(frames.shape[-2:])
     back = tracks[split(0)[0].track]
-    alphas = [(1 - split(n)[-1].transmission[0]).half() for n in range(count)]
+    alphas, cells = [], []
+    for n in range(count):
+        front = split(n)[-1]
+        alphas.append((1 - front.transmission[0]).half())
+        cells.append(_cells(front))
+    light = lambda m: layers_.field(cells[m], size)
     found: dict[int, Tensor] = {}
 
     def bigs(m: int) -> Tensor:
@@ -368,43 +379,86 @@ def glide(frames: Tensor, tracks: list[Track], split: Callable[..., list[Layer]]
             found[m] = big(alphas[m])
         return found[m]
     drawings = follow(alphas, size)
-    seen = shown(back, alphas)
     tau = layers_.noise(frames, back)
-    decided = [_decide(d, _moves(frames, d, tau), back, bigs, seen, lambda m: _light(split(m)[-1], size)[0], size)
-               for d in drawings]
-    del found, alphas, seen
+    decided = [_decide(d, _moves(frames, d, tau), back, bigs, light, size) for d in drawings]
+    clears = [~layers_.dilate(a > 1 - SOLID, MARGIN) for a in alphas]
+    del found, alphas
     moving = [(g, d) for g, d in zip(decided, drawings) if g.glides]
     if not moving:
         def same(n: int, without: frozenset = frozenset()) -> list[Layer]:
             return split(n, without)
         same.drawings = report(decided)
         return same, list(tracks)
-    cache: dict[tuple[int, frozenset], list[Layer]] = {}
+    seen, every = shown(back, clears), list(tracks) + [g.track for g, _ in moving]
+    cache: dict[tuple[int, frozenset], tuple[list[Layer], Tensor, Tensor]] = {}
+
+    def drawn(n: int) -> list[Tensor | None]:
+        return [_mask(d.pieces[n - d.first], size) if d.first <= n < d.first + len(d.pieces) else None
+                for _, d in moving]
+
+    def backing(n: int, base: list[Layer], without: frozenset) -> tuple[Tensor, Tensor, Tensor]:
+        """Frame `n`'s back colour, the pixels of it under the gliding drawings that come from other frames or are
+        invented, and those invented."""
+        masks, none = [m for m in drawn(n) if m is not None], torch.zeros(size, dtype=torch.bool, device=frames.device)
+        need = layers_.dilate(torch.stack(masks).any(0), MARGIN) if masks else none
+        got = own = need & (base[-1].transmission.amin(0) >= SOLID)
+        behind = torch.where(own, io.to_float(frames[n]) - light(n), base[0].colour)
+        todo = need & ~own & plates.view(seen, back.matrices[n], size)[1]
+        for m in sorted(range(count), key=lambda m: (abs(m - n), m)):
+            if not todo.any():
+                break
+            if m == n or m in without:
+                continue
+            a = back.matrices[m] @ torch.linalg.inv(back.matrices[n])
+            clear, _ = geometry.sample(clears[m][None].float(), a, size, 'nearest')
+            take = todo & (clear[0] > 0.5) & render.shows(a, size, frames.device)
+            if take.any():
+                behind = torch.where(take, geometry.warp(io.to_float(frames[m]) - light(m), a)[0], behind)
+                todo, got = todo & ~take, got | take
+        unseen = need & ~got
+        return _invent(behind, unseen, got | clears[n]) if unseen.any() else behind, need & ~own, unseen
 
     def layers(n: int, without: frozenset = frozenset()) -> list[Layer]:
         """Frame `n`'s layers, back to front. Frames in `without` are not read to complete the back layer."""
-        if (n, without) in cache:
-            return cache[n, without]
-        base = split(n, without)
-        front = base[-1]
-        colour, transmission = front.colour, front.transmission
-        light, matte = _light(front, size)
-        low = matte & ~big(1 - transmission[0])
-        drawn = [_mask(d.pieces[n - d.first], size) if d.first <= n < d.first + len(d.pieces) else None
-                 for _, d in moving]
-        under = low | torch.stack([m for m in drawn if m is not None] or [low]).any(0)
-        out = [base[0], Layer(front.track, torch.where(low, colour - light, 0.0), torch.where(low, transmission, 1.0))]
-        for k, m in enumerate(drawn):
-            out.append(Layer(len(tracks) + k, torch.zeros_like(colour), torch.ones_like(transmission)) if m is None else
-                       Layer(len(tracks) + k, torch.where(m, colour - light, 0.0), torch.where(m, transmission, 1.0)))
-        out.append(Layer(front.track, torch.where(under, light, colour), torch.where(under, 1.0, transmission)))
-        while len(cache) >= KEEP:
-            cache.pop(next(iter(cache)))
-        cache[n, without] = out
-        return out
+        if (n, without) not in cache:
+            base = split(n, without)
+            (behind, taken, unseen), front = backing(n, base, without), base[-1]
+            transmission = front.transmission
+            colour, lit = front.colour + transmission * (base[0].colour - behind), light(n)
+            low = (transmission.amin(0) < SOLID) & ~big(1 - transmission[0])
+            masks = drawn(n)
+            under = low | torch.stack([m for m in masks if m is not None] or [low]).any(0)
+            out = [base[0]._replace(colour=behind),
+                   Layer(front.track, torch.where(low, colour - lit, 0.0), torch.where(low, transmission, 1.0))]
+            zero, one = colour.new_zeros(()).expand_as(colour), colour.new_ones(()).expand_as(colour)
+            for k, m in enumerate(masks):
+                out.append(Layer(len(tracks) + k, zero, one) if m is None else
+                           Layer(len(tracks) + k, torch.where(m, colour - lit, 0.0), torch.where(m, transmission, 1.0)))
+            out.append(Layer(front.track, torch.where(under, lit, colour), torch.where(under, 1.0, transmission)))
+            while len(cache) >= KEEP:
+                cache.pop(next(iter(cache)))
+            cache[n, without] = out, taken, unseen
+        return cache[n, without][0]
 
-    layers.drawings = report(decided)
-    return layers, list(tracks) + [g.track for g, _ in moving]
+    def free(t: float) -> Tensor:
+        n = render.nearest(t, count)
+        layers(n)
+        out, taken, unseen = cache[n, frozenset()]
+        a = back.matrices[n] @ torch.linalg.inv(tracks_.sample(back, t))
+        moved = lambda mask: geometry.sample(mask[None].float(), a, size, 'nearest')[0][0] > 0.5
+        solid = (out[1].transmission.amax(0) <= 1 - SOLID) | (out[-1].transmission.amax(0) <= 1 - SOLID)
+        soft = torch.zeros_like(solid)
+        for layer in out[2:-1]:
+            track = every[layer.track]
+            dx, dy = (tracks_.sample(track, t)[:2, 2] - track.matrices[n][:2, 2]).tolist()
+            solid |= _moved(layer.transmission.amax(0) <= 1 - SOLID, dx, dy)
+            soft |= _moved(layer.transmission.amin(0) < SOLID, dx, dy)
+        vouched = ~solid & layers_.dilate(moved(taken) | soft, 1)
+        layers.vouched.append([t, int(vouched.sum()), int((vouched & moved(unseen)).sum())])
+        return vouched
+
+    layers.drawings, layers.free, layers.vouched = report(decided), free, []
+    return layers, every
 
 
 def report(decided: list[Glide]) -> list[dict]:

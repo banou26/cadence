@@ -33,7 +33,6 @@ WHOLE = 0.01
 DRAGGED = 0.1
 JUDGED = 50
 BLOB = 100
-GLIDE = 3
 OVERLAP = 4
 Layers = Callable[..., list] | None
 
@@ -319,9 +318,9 @@ def _attempt(frames: Tensor, tracks: list[Track], mode: str, carried: list[float
              glide: bool = False) -> tuple[str, dict | None, Layers, str | None]:
     """`mode` over the shot a piece at a time, written through `sink` as it is scored: the mode it made, the made up
     scores of the piece that rules it out or else of the worst piece, the layers of the last piece, and why the mode
-    is ruled out (None when it is not). With `glide`, held drawings that travel glide (`slides.glide`), and the
-    scores and the last guard read GLIDE frames beyond the bracketing ones: a drawing that leaves its source
-    place uncovers backdrop that only the holds beside its own show."""
+    is ruled out (None when it is not). With `glide`, held drawings that travel glide (`slides.glide`): the backdrop
+    they uncover, which the variant draws itself, and their moving edges are not judged and are written as drawn
+    (its `free`)."""
     count, kind, worst, moved = len(frames), mode if mode == 'moved' else None, None, [0.0, 0]
     where = lambda p: 'this shot' if len(parts) == 1 else f'frames {p.first}-{p.last}'
     with ExitStack() as stack:
@@ -346,7 +345,8 @@ def _attempt(frames: Tensor, tracks: list[Track], mode: str, carried: list[float
             drawn, shown = [min(max(t, 0.0), len(sub) - 1.0) for t in own] if kind == 'layers' else own, iter(own)
             start, inner = time.time(), clock['render'] + clock['write']
             made = evaluate.made_up(sub, tr, draw, classes, drawn, lambda t, image: put(next(shown) + p.first, image),
-                                    still=_still(tr, split) if kind == 'planes' else None, reach=GLIDE if glide else 0)
+                                    still=_still(tr, split) if kind == 'planes' else None,
+                                    free=getattr(split, 'free', None))
             clock['score'] += time.time() - start - (clock['render'] + clock['write'] - inner)
             wrong = problem(made) if check else None
             if wrong or worst is None or made['made up'] > worst['made up']:
@@ -425,7 +425,8 @@ def convert(shot: str | Path, fps: Fraction = io.FPS_OUT, what: str = 'convert',
     `<shot>-<rate>-side-by-side.mp4` (plain repetition left, the conversion right, each labelled), tracks.json and
     summary.json (mode, why, the share of output pixels that moved, the scores), and with `lossless` a 16 bit
     `.mkv` (about 14 MB an output frame at 1080 lines). With `glide` the mode is 'layers' and held drawings that
-    travel glide (`slides.glide`); summary.json then says, per drawing followed, whether it glides and why not.
+    travel glide (`slides.glide`); summary.json then says, per drawing followed, whether it glides and why not, and
+    how many output pixels the variant vouches for and how many of those no frame shows, per output and in all.
     Returns the summary and the folder."""
     frames = io.load_shot(shot, _device(), first, count)
     name = Path(shot).name
@@ -455,7 +456,9 @@ def convert(shot: str | Path, fps: Fraction = io.FPS_OUT, what: str = 'convert',
                'converted': plan.mode != 'repeat', 'moved': plan.made['moved'] if plan.made else 0.0,
                'holds still': evaluate.still_share(tracks), 'tried': plan.tried, 'scores': scores}
     if glide:
+        rows = getattr(plan.split, 'vouched', [])
         summary['drawings'] = getattr(plan.split, 'drawings', [])
+        summary['vouched'] = {'pixels': sum(r[1] for r in rows), 'invented': sum(r[2] for r in rows), 'outputs': rows}
     (folder / 'tracks.json').write_text(json.dumps(tracks_json(tracks), indent=1) + '\n')
     (folder / 'summary.json').write_text(json.dumps(summary, indent=1) + '\n')
     return summary, folder

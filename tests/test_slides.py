@@ -4,7 +4,7 @@ from typing import NamedTuple
 import torch
 
 from cadence import geometry as g
-from cadence import render, slides
+from cadence import evaluate, render, slides
 from cadence.io import to_float, to_u16
 from cadence.layers import dilate
 from cadence.model import Layer, Track
@@ -24,13 +24,14 @@ class Case(NamedTuple):
     split: object
 
 
-def shot(device, places, speed=6.0, shape=None, count=COUNT, light=0.0, speck=None, glow=0.0):
+def shot(device, places, speed=6.0, shape=None, count=COUNT, light=0.0, speck=None, glow=0.0, grain=0.0):
     """A backdrop sliding `speed` px a frame to the right (darkened, so the red body stands out) under a held
     drawing redrawn on threes: drawing k, a red disc with a green hand whose angle changes with k, stands at
     `places(k)`. `shape(k, x, y)`, when given, draws drawing k instead. `light` is added to the whole frame and
     held by the front, as the layers carry a flash; `glow` adds a halo of that height around the drawing, which
     the front holds too. `speck` (x, y, last frame): a 3 px cyan speck of the front there, under the drawing, up to
-    that frame. Its exact layers are the split."""
+    that frame. `grain`: the deviation of a noise of the backdrop, new in every frame. Its exact layers are the
+    split."""
     backs, fronts = [], []
     for n in range(count):
         k = n // 3
@@ -45,7 +46,8 @@ def shot(device, places, speed=6.0, shape=None, count=COUNT, light=0.0, speck=No
             x0, y0 = speck[:2]
             dot, there = cel(device, [lambda u, v: torch.maximum((u - x0).abs() - 1.5, (v - y0).abs() - 1.5)], fill=SPECK, ink=0)
             colour, cover = colour + (1 - cover) * dot, cover + (1 - cover) * there
-        backs.append(0.7 * backdrop(device, n, speed=(speed, 0.0)))
+        noise = torch.randn(3, *SIZE, generator=torch.Generator(device).manual_seed(n), device=device)
+        backs.append(0.7 * backdrop(device, n, speed=(speed, 0.0)) + grain * noise)
         u, v = pixels(device)
         halo = light + glow * torch.exp(-((u - x) ** 2 + (v - y) ** 2) / HALO ** 2).float()
         fronts.append((colour + (1 - cover) * halo, 1 - cover.expand(3, -1, -1)))
@@ -57,6 +59,16 @@ def shot(device, places, speed=6.0, shape=None, count=COUNT, light=0.0, speck=No
     def split(n, without=frozenset()):
         return [Layer(0, backs[n], torch.zeros_like(backs[n])), Layer(1, *fronts[n])]
     return Case(frames, tracks, split)
+
+
+def blind(case):
+    """`case` with a split that does not know the backdrop under its front (grey there), the front's colour rebuilt
+    over it so every frame still recomposes."""
+    def split(n, without=frozenset()):
+        back, front = case.split(n)
+        grey = torch.where(front.transmission < 1, 0.5, back.colour)
+        return [back._replace(colour=grey), front._replace(colour=front.colour + front.transmission * (back.colour - grey))]
+    return case._replace(split=split)
 
 
 def travelling(k):
@@ -96,7 +108,7 @@ def test_a_drawing_redrawn_on_threes_that_travels_glides_and_meets_its_next_draw
 
 
 def test_the_glided_layers_recompose_every_frame(device):
-    case = shot(device, travelling)
+    case = blind(shot(device, travelling))
     layers, _ = slides.glide(case.frames, case.tracks, case.split)
     for n in range(COUNT):
         image = None
@@ -125,9 +137,83 @@ def test_a_drawing_whose_travel_cannot_be_measured_holds_as_today(device):
     assert all(d['frames'][1] - d['frames'][0] == 2 for d in unchanged(shot(device, travelling, shape=shape)))
 
 
-def test_a_drawing_that_would_uncover_backdrop_no_frame_shows_holds(device):
-    [row] = unchanged(shot(device, travelling, speed=0.0, count=6))
-    assert row['why'].startswith('would uncover') and len(row['path']) == 1
+def square(device, x, y):
+    return cel(device, [box(x - 40, y - 40, x + 40, y + 40)], fill=FILL)
+
+
+def boxed(device, grain=0.0, edge=288.5):
+    """Red squares 30 px apart a redraw over a backdrop sliding 4.5 px a frame to the right, with a noise of `grain`,
+    `blind`, and a green box held beside them in frames 6 to 11 and another, from x = `edge`, in frames 12 to 14. What
+    the square of frames 3 to 5 uncovers on its right as it glides to its redraw at 5.5 is under it or the first box
+    up to frame 11, under the second (from 288.5) or partly 2 to 4 px from it (from 299.5) in frame 12, under it in
+    13 and 14, and shown clear from 15 on."""
+    def shape(k, x, y):
+        moving, cover = square(device, x, y)
+        if k not in (2, 3, 4):
+            return moving, cover
+        held, there = cel(device, [box(258.0, 40.0, 310.0, 135.0) if k < 4 else box(edge, 40.0, 340.0, 135.0)], fill=HAND)
+        return held + (1 - there) * moving, torch.maximum(cover, there)
+    return blind(shot(device, lambda k: (260.0 - 30 * k, 87.0), speed=4.5, shape=shape, count=18, grain=grain))
+
+
+def written(case, tracks, layers, free):
+    """The outputs as the last guard writes them."""
+    out, count = {}, len(case.frames)
+    evaluate.made_up(case.frames, tracks, lambda t: render.at(case.frames, tracks, render.nearest(t, count), t, layers),
+                     out=lambda t, image: out.__setitem__(t, image), free=free)
+    return out
+
+
+def test_a_drawing_that_uncovers_backdrop_only_a_far_frame_shows_glides_and_shows_that_frames_backdrop(device):
+    t, n = 5.2, 5
+    for grain, edge in ((0.01, 288.5), (0.0, 299.5)):
+        case = boxed(device, grain, edge)
+        layers, tracks = slides.glide(case.frames, case.tracks, case.split)
+        assert [r['glides'] for r in layers.drawings if r['path']] == [True]
+        image = written(case, tracks, layers, layers.free)[t]
+        at = lambda x, m: g.sample(x, g.translation(4.5 * (m - t), 0.0, device), mode='nearest')[0]
+        covered = lambda m: at((case.split(m)[1].transmission[:1] < 1).float(), m)[0] > 0.5
+        hidden = lambda m: dilate(covered(m), slides.MARGIN)
+        x = torch.arange(SIZE[1], device=device)[None]
+        strip = (covered(n) & ~dilate(~covered(n), 4) & (x > body(image)[0] + 42) & ~hidden(15)
+                 & torch.stack([hidden(m) for m in range(n - 3, 12)]).all(0))
+        assert strip.sum() > 300
+        far = g.warp(to_float(case.frames[15]), g.translation(4.5 * (15 - t), 0.0, device))[0]
+        assert float((image - far)[:, strip].abs().max()) < 2 / 255
+        assert float((render.at(case.frames, case.tracks, n, t, case.split) - far)[:, strip].abs().mean()) > 20 / 255
+
+
+def test_the_last_guard_leaves_a_gliding_drawing_where_its_path_puts_it(device):
+    case = boxed(device)
+    layers, tracks = slides.glide(case.frames, case.tracks, case.split)
+    red = lambda image: ((image - torch.tensor(FILL, device=device)[:, None, None]).abs() < 0.06).all(0)
+    for t, image in written(case, tracks, layers, layers.free).items():
+        drawn = render.at(case.frames, tracks, render.nearest(t, len(case.frames)), t, layers)
+        near = dilate(red(drawn), 4)
+        assert torch.equal(image[:, near], drawn[:, near])
+    assert sum(v for _, v, _ in layers.vouched) > 0
+
+
+def test_a_drawing_that_uncovers_backdrop_no_frame_shows_glides_and_declares_what_it_invents(device):
+    case = blind(shot(device, travelling, speed=0.0, count=6, shape=lambda k, x, y: square(device, x, y)))
+    layers, tracks = slides.glide(case.frames, case.tracks, case.split)
+    assert [r['glides'] for r in layers.drawings] == [True]
+    fronts = [case.split(n)[1].transmission[0] < 1 for n in range(6)]
+    unseen = torch.stack([dilate(f, slides.MARGIN) for f in fronts]).all(0)
+    y, x = (torch.arange(s, device=device) for s in SIZE)
+    truth, total = 0.7 * backdrop(device, 0, speed=(0.0, 0.0)), 0
+    for t in render.times(6):
+        n = render.nearest(t, 6)
+        image = render.at(case.frames, tracks, n, t, layers)
+        cx, cy = body(image)
+        off = lambda r: ((x[None] - cx).abs() > r) | ((y[:, None] - cy).abs() > r)
+        free = layers.free(t)
+        invented = layers.vouched[-1][2]
+        bare = unseen & fronts[n] & off(41)
+        assert not (bare & ~free).any() and invented <= int((unseen & fronts[n] & off(39)).sum())
+        assert float((image - truth)[:, bare].abs().mean()) < 0.06 if bare.any() else True
+        total += invented
+    assert total > 500
 
 
 def left(image):
@@ -201,6 +287,7 @@ def test_the_lighting_stays_where_it_is_and_lights_what_the_drawing_uncovers(dev
     near = lambda x: ((x - torch.tensor(FILL, device=device)[:, None, None]).abs() < 0.06).all(0)
     bare = near(to_float(case.frames[n])) & ~dilate(near(image), 4)
     assert bare.sum() > 50 and float((image - behind - 0.06)[:, bare].abs().mean()) < 1 / 255
+    assert float((image - 0.7 * backdrop(device, t, speed=(6.0, 0.0)) - 0.06)[:, bare].abs().mean()) < 1 / 255
 
 
 def test_a_drawing_that_lights_what_lies_around_it_holds(device):

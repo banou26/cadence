@@ -280,9 +280,12 @@ def test_a_shot_of_several_moving_tracks_is_converted_as_planes(tmp_path, monkey
     monkeypatch.setattr(cli.planes_, 'solve', lambda f, tr: solved.append(len(tr)))
     monkeypatch.setattr(cli.planes_, 'layers', lambda f, tr, planes: halves)
     monkeypatch.setattr(cli, 'WHOLE', 0.05)
+    drawn, at = [], render.at
+    monkeypatch.setattr(render, 'at', lambda f, tr, n, t, layers=None: drawn.append(t) or at(f, tr, n, t, layers))
     lines, out = run('convert', str(folder_of(frames, tmp_path / 'forest')))
     summary = json.loads((out / 'summary.json').read_text())
     assert solved == [3] and summary['mode'] == 'planes', summary['why']  # two moving tracks and the still one
+    assert max(drawn) == len(frames) - 1  # between planes the picture holds still past the shot's last frame
     assert 'classes' not in summary['scores']['made up']
     assert lines[0].startswith('forest: planes, moved ')
 

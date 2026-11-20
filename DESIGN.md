@@ -126,7 +126,7 @@ frames -> tracks -> layers (plates, planes) -> render -> encode
 6. `sample(track, t)` gives `M(t)`: a C1 shape preserving cubic through the knots (no overshoot at a rest).
    Past its first and last knot the track goes on at the speed it has there while the shot's frames are shown
    (half a frame before the first, half a frame after the last), so a shot cut in mid motion moves up to the
-   cut. A layered shot is the exception: its backdrop holds still past the ends, since moving on would uncover
+   cut. A layered or planes shot is the exception: its backdrop holds still past the ends, since moving on would uncover
    paint that no frame near shows.
 
 **Interval test.** Frame `a` at `x` matches frame `b` under a warp when `a(x)` lies within the min and max of
@@ -193,7 +193,7 @@ frame does not follow the planes that carry it to the next and previous frame, a
 its planes. So falling snow holds its place inside a source frame instead of riding the plane behind it, and
 when a plane is missing its paint steps as the source does instead of wobbling on another plane. A piece is
 held or moved whole (one decision per connected piece, its matte its own soft shape), so a flake is never
-torn. A held piece whose residual is mostly soft (its 15 x 15 mean carries half its energy) is light: the still
+torn; but a pixel that provably moves with a plane is never held and never light. A held piece whose residual is mostly soft (its 15 x 15 mean carries half its energy) is light: the still
 layer adds that soft part and the planes under it keep moving. A plane is shown only where the frames show
 its painting: past a rest at either end of the shot it has left when the rest shows under half as many of its
 pixels as the nearest frame it moves through (a tracker ends a track whose region leaves the frame with a

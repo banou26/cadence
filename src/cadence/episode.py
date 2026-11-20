@@ -1,16 +1,19 @@
 """A time range of a video file in, the converted video with its sound out: `python -m cadence.episode`.
 
-Two streamed decodes of the range. The first finds the cuts on small frames. The second converts each shot whole,
-in the one mode `cadence.cli.choose` picks for it, and writes it to its own videos as it is scored; the shots'
-videos are joined and the sound added at the end.
+One streamed decode of the range. The cuts are found on small frames made from the decoded ones as they pass, and
+each shot is converted whole once its last frame is in, in the one mode `cadence.cli.choose` picks for it, and
+written to its own video as it is scored; the shots' videos are joined and the sound added at the end.
 """
 
 import argparse
+import gc
+import itertools
 import json
 import math
 import re
 import shutil
 import subprocess
+import sys
 import time
 from collections import Counter
 from fractions import Fraction
@@ -42,6 +45,7 @@ LONGEST = 48
 TRIES = 3
 WAIT = 30
 COLOUR = 'scale=in_color_matrix=bt709:in_range=tv:out_range=pc'
+CARD = ['-hwaccel', 'cuda', '-hwaccel_output_format', 'cuda']
 LUMA = (0.2126, 0.7152, 0.0722)
 
 
@@ -67,12 +71,12 @@ class Pair(NamedTuple):
 
 
 class Scan(NamedTuple):
-    """The first pass: `cuts` (the range indices where a shot starts, 0 first), `pairs[n - 1]` for the pair
-    (n - 1, n), `firsts` (each shot's first frame, small, `uint16` on the CPU) and the frame `count`."""
+    """The cuts of a range as `cuts` finds them: `cuts` (the range indices where a shot starts, 0 first),
+    `pairs[n - 1]` for the pair (n - 1, n) and `firsts` (each shot's first frame, small, `uint16` on the CPU). A
+    range of `len(pairs) + 1` frames."""
     cuts: list[int]
     pairs: list[Pair]
     firsts: list[Tensor]
-    count: int
 
 
 def seconds(text: str) -> float:
@@ -103,34 +107,47 @@ def _time(source: Source, n: float) -> float:
     return source.offset + float(Fraction(n) / source.fps)
 
 
-def decode(source: Source, size: tuple[int, int] | None = None, device: str = 'cpu') -> Iterator[Tensor]:
+def decode(source: Source, device: str = 'cpu') -> Iterator[Tensor]:
     """The range's frames in order, one `uint16` tensor (3, H, W) RGB at a time, never the range in memory.
 
     Converted as the shots in `work/shots` were (BT.709 limited range to full range RGB, 16 bit, ffmpeg's
     scaler), so a frame decoded here equals that shot's PNG bit for bit (all 117 of market-pan, decoded from
-    00:03:30). With `size` (H, W) ffmpeg also scales the frames down (area). Stops early, without an error, when
-    the file ends before the range does.
+    00:03:30). A 10 bit 4:2:0 stream is decoded on the graphics card's decoder, which gives the same frames bit for
+    bit (2000 of 2000 from 5:20 of Mushoku Tensei S2 01) for half the CPU time; where the card refuses the stream,
+    from the first frame or a later one, or cannot give it so, the rest is decoded in software, which is said on
+    stderr. Each frame reaches `device` through pinned memory. Stops early, without an error, when the file ends
+    before the range does.
     """
-    h, w = size or source.size
-    scale = COLOUR + (f',scale={w}:{h}:flags=area' if size else '')
-    # Every decoded frame exactly once: at a constant output rate ffmpeg drops and repeats frames whose millisecond
-    # timestamps collide after rounding (seen on an x265 file seeked mid GOP).
-    timing = ['-fps_mode', 'passthrough', '-enc_time_base', 'demux']
-    process = subprocess.Popen(
-        ['ffmpeg', '-v', 'error', '-nostdin', '-ss', f'{_time(source, source.first - Fraction(1, 2)):.6f}',
-         '-i', str(source.path), '-map', '0:v:0', '-frames:v', str(source.count), *timing, '-vf', scale,
-         '-f', 'rawvideo', '-pix_fmt', 'rgb48le', '-'],
-        stdout=subprocess.PIPE)
-    frame = np.empty((h, w, 3), '<u2')
-    try:
-        for _ in range(source.count):
-            if process.stdout.readinto(memoryview(frame).cast('B')) != frame.nbytes:
-                break
-            yield torch.from_numpy(frame.transpose(2, 0, 1).copy()).to(device)
-    finally:
-        process.stdout.close()
-        process.kill()
-        process.wait()
+    h, w = source.size
+    host = torch.empty((h, w, 3), dtype=torch.uint16, pin_memory=device != 'cpu')
+    view, done = memoryview(host.numpy()).cast('B'), 0
+    for card in (True, False):
+        part = source._replace(first=source.first + done, count=source.count - done)
+        # Every decoded frame exactly once: at a constant output rate ffmpeg drops and repeats frames whose millisecond
+        # timestamps collide after rounding (seen on an x265 file seeked mid GOP).
+        process = subprocess.Popen(
+            ['ffmpeg', '-v', 'error', '-nostdin', *(CARD if card else []), '-ss',
+             f'{_time(part, part.first - Fraction(1, 2)):.6f}', '-i', str(source.path), '-map', '0:v:0', '-frames:v',
+             str(part.count), '-fps_mode', 'passthrough', '-enc_time_base', 'demux', '-vf',
+             ('hwdownload,format=p010le,' if card else '') + COLOUR, '-f', 'rawvideo', '-pix_fmt', 'rgb48le', '-'],
+            stdout=subprocess.PIPE)
+        try:
+            while done < source.count and process.stdout.readinto(view) == len(view):
+                done += 1
+                yield host.to(device).permute(2, 0, 1).contiguous()
+            failed = done < source.count and process.wait() != 0
+        finally:
+            process.stdout.close()
+            process.kill()
+            process.wait()
+        if not (card and failed):
+            return
+        print(f'decode: the card decoder stopped before frame {source.first + done}, the rest is decoded in software',
+              file=sys.stderr, flush=True)
+
+
+def _small(frame: Tensor) -> Tensor:
+    return F.adaptive_avg_pool2d(frame[None].float(), SMALL)[0].round().to(torch.uint16)
 
 
 def _luma(frame: Tensor) -> Tensor:
@@ -185,51 +202,44 @@ def _judge(ya: Tensor, yb: Tensor, back: int = 1) -> Pair:
     return Pair(share, unexplained, share >= TELLS and unexplained >= CUT, back)
 
 
-def judge(a: Tensor, b: Tensor) -> Pair:
-    """Whether frames `a` and `b` (3, H, W, `uint16`, ideally of `SMALL` size) are a cut: no motion of the scene
-    explains at least `CUT` of the blocks that can tell.
+def cuts(frames: Iterable[Tensor], found: Scan) -> Iterator[tuple[Tensor, bool]]:
+    """Each frame of a range (`uint16` (3, H, W)) as it comes, with whether a shot starts at it (the first frame
+    does); `found`, its lists empty at first, gets the cuts, the pairs and the shots' first frames as they are found.
 
-    Per `BLOCK` x `BLOCK` block of luma at half resolution, less its local mean (so a smooth gradient cannot match
-    any other by chance), the best normalized cross correlation of `a`'s block with `b` moved by the identity or
-    within a pixel of one of the peaks of the frames' phase correlation; a block is explained when it reaches
-    `MATCH`. The correlation ignores a change of gain and offset, so a flash or a fade is no cut, and the few
-    motions on offer are the scene's, so a redrawn figure is not explained by chance. A block can tell when it
-    spreads over `FLAT` in both frames; with under `TELLS` of the blocks able to tell the pair is no cut.
+    A pair is judged on the frames made `SMALL` (the mean of the pixels each small pixel covers: a 4 x 4 block at
+    1080 lines). It is a cut when no motion of the scene explains at least `CUT` of the blocks that can tell: per
+    `BLOCK` x `BLOCK` block of luma at half resolution, less its local mean (so a smooth gradient cannot match any
+    other by chance), the best normalized cross correlation of the first frame's block with the second frame moved
+    by the identity or within a pixel of one of the peaks of the frames' phase correlation; a block is explained
+    when it reaches `MATCH`. The correlation ignores a change of gain and offset, so a flash or a fade is no cut,
+    and the few motions on offer are the scene's, so a redrawn figure is not explained by chance. A block can tell
+    when it spreads over `FLAT` in both frames. A pair where under `TELLS` of the blocks can tell (a flash to white,
+    black between two shots) is judged again against the last frame that could, so a cut hidden behind frames too
+    flat to tell is still found, at the first frame that can.
 
     Measured on 00:03:30 to 00:05:30 of Mushoku Tensei S2 01 (2878 frames, 31 cuts): every cut at 0.94 or more,
     every other pair at 0.69 or less (a crowd walking out of frame), a snowy night at 0.64.
     """
-    return _judge(_luma(a), _luma(b))
-
-
-def scan(frames: Iterable[Tensor]) -> Scan:
-    """The cuts of a range of frames (each `uint16` (3, H, W), ideally `SMALL`), judged pair by pair (`judge`).
-
-    A pair that cannot tell (a flash to white, black between two shots) is judged again against the last frame
-    that could, so a cut hidden behind frames too flat to tell is still found, at the first frame that can.
-    """
-    cuts, pairs, firsts = [0], [], []
     prev = last = None
-    count, since = 0, 0
+    since = 0
     for n, frame in enumerate(frames):
-        y = _luma(frame)
+        small = _small(frame)
+        y = _luma(small)
         rich = float(_textured(y).float().mean()) >= TELLS
-        if n == 0:
-            firsts.append(frame.cpu())
-        else:
+        pair = None
+        if n:
             pair = _judge(prev, y)
             if pair.tells < TELLS and rich and last is not None and since > 1:
                 pair = _judge(last, y, since)
-            pairs.append(pair)
-            if pair.cut:
-                cuts.append(n)
-                firsts.append(frame.cpu())
+            found.pairs.append(pair)
+        if not n or pair.cut:
+            found.cuts.append(n)
+            found.firsts.append(small.cpu())
+        yield frame, not n or pair.cut
         since = 1 if rich else since + 1
         if rich:
             last = y
         prev = y
-        count = n + 1
-    return Scan(cuts, pairs, firsts, count)
 
 
 def still(frames: Tensor) -> bool:
@@ -334,68 +344,109 @@ def _sheet(firsts: list[Tensor], labels: list[str], path: Path, cols: int = 6) -
     cv2.imwrite(str(path), sheet, [cv2.IMWRITE_JPEG_QUALITY, 85])
 
 
-def shots(source: Source, found: Scan, parts: Path, fps: Fraction = io.FPS_OUT, device: str = 'cpu') -> Iterator[dict]:
-    """Convert the range a shot at a time and yield, per shot, what was done (`convert_shot`), its frames, the
-    seconds per stage and the GPU memory it took. Shot `s` is written to `parts/NNN.mp4` and `parts/NNN-side.mp4`
-    (plain repetition left, the conversion right, each labelled with the shot and its mode), on the graphics card's
-    encoder.
+def _instants(k: int, step: Fraction, b: int, last: bool) -> list[float]:
+    """The output times `k * step`, from output `k` on (as `render.times` makes them), whose nearest frame lies
+    before `b`, or, in the range's last shot, all those before `b`."""
+    out = []
+    while (t := float((k + len(out)) * step)) < b and (last or render.nearest(t, b + 1) < b):
+        out.append(t)
+    return out
+
+
+def _stacked(held: list[Tensor]) -> Tensor:
+    """The frames of `held`, which is emptied, as one tensor: made on the card when it has room for them a second
+    time, else through the host (7 ms a frame), so that a card that is short of memory is never asked for a shot
+    twice (one decode holds a shot's frames before it knows how many there are)."""
+    tight = held[0].is_cuda and torch.cuda.mem_get_info()[0] < len(held) * held[0].nbytes
+    stack = torch.empty((len(held), *held[0].shape), dtype=held[0].dtype) if tight else torch.stack(held)
+    for k, frame in enumerate(held if tight else []):
+        stack[k] = frame
+    device = held[0].device
+    held.clear()
+    torch.cuda.empty_cache()
+    return stack.to(device)
+
+
+def shots(source: Source, parts: Path, fps: Fraction = io.FPS_OUT, device: str = 'cpu', side: bool = False,
+          found: Scan | None = None) -> Iterator[dict]:
+    """Decode the range once, finding its cuts on the way (`cuts`, into `found`), convert it a shot at a time and
+    yield, per shot, what was done (`convert_shot`), its frames, the seconds per stage and the GPU memory it took.
+    Shot `s` is written to `parts/NNN.mp4` and, with `side`, to `parts/NNN-side.mp4` (plain repetition left, the
+    conversion right, each labelled with the shot and its mode), on the graphics card's encoder.
 
     An output instant `t` (in source frames of the range, `k * fps_in / fps_out` at the source's own rate) belongs to
-    the shot of its nearest frame. The range is decoded once more, at full size; a shot's frames are on `device` only
-    while it is converted, and a shot longer than `SHOT` frames is passed through, a frame at a time.
+    the shot of its nearest frame. A shot's frames are on `device` only while it is converted, and a shot longer than
+    `SHOT` frames is passed through, a frame at a time.
     """
-    count, size, rate = found.count, source.size, cli.rate(fps)
-    instants = render.times(count, source.fps, fps)
-    frames = decode(source._replace(count=count), None, device)
+    found = Scan([], [], []) if found is None else found
+    size, rate, step = source.size, cli.rate(fps), Fraction(source.fps) / Fraction(fps)
+    frames = cuts(decode(source, device), found)
     bar = torch.ones(3, size[0], cli.DIVIDER, device=device)
-    before = None
-    for s, (a, b) in enumerate(zip(found.cuts, [*found.cuts[1:], count])):
-        clock: dict = {}
-        start = time.time()
-        own = [t - a for t in instants if a <= render.nearest(t, count) < b]
+    got, k, before = next(frames, None), 0, None
+    for s in itertools.count():
+        if got is None:
+            return
+        clock, start, card = {}, time.time(), True
+        pull = cli.timed(clock, 'decode', next)
+        if torch.cuda.is_available():
+            torch.cuda.reset_peak_memory_stats()
+        a, held, shown, got = found.cuts[s], [got[0]], {-1: before}, None
+        while len(held) <= SHOT and (got := pull(frames, None)) and not got[1]:
+            held.append(got[0])
+            got = None
         left = cli.caption(f'shot {s} | plain repetition | {rate} fps', size).to(device)
-        held = {-1: before}
-
-        card = [True]
 
         @contextmanager
         def sink(mode: str) -> Iterator[Callable[[float, Tensor], Tensor]]:
             right = cli.caption(f'shot {s} | {mode} | {rate} fps', size).to(device)
-            jobs = [(parts / f'{s:03d}.mp4', False, card[0]), (parts / f'{s:03d}-side.mp4', False, card[0])]
+            jobs = [(parts / f'{s:03d}.mp4', False, card)] + [(parts / f'{s:03d}-side.mp4', False, card)] * side
+            # The card's encoder needs 610 MiB at 1080 lines: what this process keeps cached and unused goes first.
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
             with cli.encoders(jobs, fps) as send:
                 def feed(t: float, image: Tensor) -> Tensor:
                     out = io.to_u16(image)
-                    plain = io.to_float(held[math.floor(t)])
-                    send([out, io.to_u16(torch.cat([cli.burn(plain, left), bar, cli.burn(io.to_float(out), right)], -1))])
+                    if side:
+                        plain = cli.burn(io.to_float(shown[math.floor(t)]), left)
+                        send([out, io.to_u16(torch.cat([plain, bar, cli.burn(io.to_float(out), right)], -1))])
+                    else:
+                        send([out])
                     return image
                 yield feed
 
-        if torch.cuda.is_available():
-            torch.cuda.reset_peak_memory_stats()
-        if b - a <= SHOT:
-            stack = torch.empty((b - a, 3, *size), dtype=torch.uint16, device=device)
-            for k in range(b - a):
-                stack[k] = cli.timed(clock, 'decode', next)(frames)
-            held |= dict(enumerate(stack))
+        if len(held) <= SHOT:
+            b = a + len(held)
+            own = _instants(k, step, b, got is None)
+            k, own, stack = k + len(own), [t - a for t in own], _stacked(held)
+            shown |= dict(enumerate(stack))
             try:
-                info = convert_shot(stack, own, sink, clock)
+                info, refused = convert_shot(stack, own, sink, clock), None
             except io.EncoderError as error:
+                refused = f'written by the software encoder: {error}'
+            if refused:
                 # The card's encoder is refused when other work fills the card: the shot is converted again and
-                # written by the software encoder, slower, rather than lost.
-                card[0] = False
+                # written by the software encoder, slower, rather than lost. The error's thread's future holds it, a
+                # cycle that kept the attempt's tensors on the card (3.3 GiB, 54 shots, three more refusals at 8710e06).
+                gc.collect()
+                card = False
                 info = convert_shot(stack, own, sink, clock)
-                info['why'] = [*info['why'], f'written by the software encoder: {error}']
+                info['why'] = [*info['why'], refused]
+            before, shown = stack[-1].clone(), None
             del stack
         else:
-            info = {'mode': 'repeat', 'why': [f'{b - a} frames, over {SHOT}: passed through']}
             with sink('repeat') as feed:
-                put, i = cli.timed(clock, 'write', feed), 0
-                for k in range(b - a):
-                    held = {k - 1: held[k - 1], k: cli.timed(clock, 'decode', next)(frames)}
-                    while i < len(own) and render.nearest(own[i], b - a) == k:
-                        put(own[i], io.to_float(held[k]))
-                        i += 1
-        before, held = held[b - a - 1].clone(), {}
+                put, b = cli.timed(clock, 'write', feed), a
+                while held:
+                    if len(held) == 1 and got is None and (got := pull(frames, None)) and not got[1]:
+                        held.append(got[0])
+                        got = None
+                    before = held.pop(0)
+                    shown = {b - a - 1: shown[b - a - 1], b - a: before}
+                    own = _instants(k, step, b + 1, not held and got is None)
+                    for t in own:
+                        put(t - a, io.to_float(before))
+                    k, b = k + len(own), b + 1
+            info = {'mode': 'repeat', 'why': [f'{b - a} frames, over {SHOT}: passed through']}
         gpu = torch.cuda.max_memory_allocated() / 2 ** 30 if torch.cuda.is_available() else 0.0
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
@@ -404,46 +455,43 @@ def shots(source: Source, found: Scan, parts: Path, fps: Fraction = io.FPS_OUT, 
 
 
 def convert(path: str | Path, start: float, duration: float, fps: Fraction = io.FPS_OUT,
-            what: str = 'episode') -> tuple[dict, Path]:
-    """Convert `duration` seconds of the video `path` from `start`: find the cuts, convert every shot, encode.
+            what: str = 'episode', side: bool = False) -> tuple[dict, Path]:
+    """Convert `duration` seconds of the video `path` from `start`: find the cuts and convert every shot in one
+    decode, encode.
 
-    Writes into a new run folder `<name>-<rate>.mp4` (the conversion with the source's sound for the range),
-    `<name>-<rate>-side-by-side.mp4` (plain repetition left, the conversion right, each labelled with its shot and
-    mode), `shots.jpg` (the first frame of every shot) and `shots.json` (per shot its frames, mode, why, tracks in
-    brief, made up shares and seconds; the cuts with their scores; the seconds per stage). Returns that summary and
-    the folder.
+    Writes into a new run folder `<name>-<rate>.mp4` (the conversion with the source's sound for the range), with
+    `side` `<name>-<rate>-side-by-side.mp4` (plain repetition left, the conversion right, each labelled with its shot
+    and mode), `shots.jpg` (the first frame of every shot) and `shots.json` (per shot its frames, mode, why, tracks in
+    brief, made up shares and seconds, 'decode' counting the cut scan; the cuts with their scores; the seconds per
+    stage). Returns that summary and the folder.
     """
     path = Path(path)
     device = 'cuda' if torch.cuda.is_available() else 'cpu'
     source = probe(path, start, duration)
-    began = time.time()
-    found = scan(decode(source, SMALL, device))
-    source = source._replace(count=found.count)
-    scanned = time.time() - began
-    name = _name(path, start)
+    began, name = time.time(), _name(path, start)
     folder = io.run_folder(name, what, {'video': str(path), 'start': start, 'duration': duration, 'fps': str(fps),
-                                        'first frame': source.first, 'frames': found.count})
-    parts = folder / 'parts'
-    done = []
-    for shot in shots(source, found, parts, fps, device):
+                                        'first frame': source.first, 'side by side': side})
+    parts, found, done = folder / 'parts', Scan([], [], []), []
+    for shot in shots(source, parts, fps, device, side, found):
         a, b = shot['frames']
         shot |= {'source frames': [source.first + a, source.first + b], 'start': round(_time(source, source.first + a), 3)}
         print(f'shot {shot["shot"]} [{a}-{b}]: {shot["mode"]} ({"; ".join(shot["why"])}) {json.dumps(shot["seconds"])} '
               f'{shot["gpu GiB"]} GiB', flush=True)
         done.append(shot)
+    source = source._replace(count=len(found.pairs) + 1)
     joined = time.time()
     stem = f'{name}-{cli.rate(fps)}'
-    for suffix, part in (('', ''), ('-side-by-side', '-side')):
+    for suffix, part in (('', ''), ('-side-by-side', '-side'))[:1 + side]:
         _mux([parts / f'{s:03d}{part}.mp4' for s in range(len(done))], source, folder / f'{stem}{suffix}.mp4')
     shutil.rmtree(parts)
     stages = Counter()
     for shot in done:
         stages.update({k: v for k, v in shot['seconds'].items() if k != 'total'})
     summary = {
-        'video': str(path), 'start': start, 'duration': duration, 'first frame': source.first, 'frames': found.count,
-        'fps in': str(source.fps), 'fps out': str(fps), 'outputs': len(render.times(found.count, source.fps, fps)),
-        'seconds': {'scan': round(scanned, 2), **{k: round(v, 2) for k, v in stages.items()},
-                    'mux': round(time.time() - joined, 2), 'total': round(time.time() - began, 2)},
+        'video': str(path), 'start': start, 'duration': duration, 'first frame': source.first, 'frames': source.count,
+        'fps in': str(source.fps), 'fps out': str(fps), 'outputs': len(render.times(source.count, source.fps, fps)),
+        'seconds': {**{k: round(v, 2) for k, v in stages.items()}, 'mux': round(time.time() - joined, 2),
+                    'total': round(time.time() - began, 2)},
         'modes': dict(Counter(s['mode'] for s in done)),
         'cuts': [{'frame': n, 'unexplained': round(found.pairs[n - 1].unexplained, 4),
                   'tells': round(found.pairs[n - 1].tells, 4), 'back': found.pairs[n - 1].back}
@@ -466,8 +514,10 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument('--duration', default='120', help='seconds, or [hh:]mm:ss')
     parser.add_argument('--fps', default=str(io.FPS_OUT))
     parser.add_argument('--what', default='episode')
+    parser.add_argument('--side', action='store_true', help='also write the side-by-side video')
     args = parser.parse_args(argv)
-    summary, folder = convert(args.video, seconds(args.start), seconds(args.duration), Fraction(args.fps), args.what)
+    summary, folder = convert(args.video, seconds(args.start), seconds(args.duration), Fraction(args.fps), args.what,
+                              args.side)
     print(json.dumps(summary['modes']), json.dumps(summary['seconds']))
     print(folder)
 

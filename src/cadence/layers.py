@@ -29,6 +29,8 @@ FRONT = 0.001
 AROUND = 4
 HELD = 0.8
 CARRY = 2.0
+SPANS = (2, 4, 8)
+SOFT = 4
 
 
 class Evidence(NamedTuple):
@@ -38,12 +40,14 @@ class Evidence(NamedTuple):
     backdrop to every neighbour; `once`: to at least one (a redrawn part can travel like the backdrop for one
     pair). `either`: no neighbour can tell the two readings apart (flat paint). `lost`: a neighbour can tell them
     apart but neither explains the pixel, and no neighbour explains it (a redraw, or its place there is covered).
+    `far`: no neighbour could tell, but frames further away prove it moves with the backdrop (soft paint).
     """
     front: Tensor
     back: Tensor
     once: Tensor
     either: Tensor
     lost: Tensor
+    far: Tensor
 
 
 def dilate(mask: Tensor, r: int) -> Tensor:
@@ -141,12 +145,12 @@ def _evidence(frames: Tensor, back: Track, n: int, thr: float,
     """`evidence`, and for each neighbour `m` the pixels it shows unchanged in the front's coordinates."""
     a = to_float(frames[n])
     eye = torch.eye(3, dtype=torch.float64, device=a.device)
-    ahead, once, told, passed = (torch.zeros(a.shape[-2:], dtype=torch.bool, device=a.device) for _ in range(4))
+    front = front or Track(eye.repeat(len(frames), 1, 1), 'identity', tuple(a.shape[-2:]))
+    ahead, once, far, told, passed = (torch.zeros(a.shape[-2:], dtype=torch.bool, device=a.device) for _ in range(5))
     every, kept = torch.ones_like(ahead), {}
     for m in (n - 1, n + 1):
         if 0 <= m < len(frames):
-            still = eye if front is None else _step(front, n, m)
-            rb, rf, apart, inside, kept[m] = _pair(a, to_float(frames[m]), _step(back, n, m), still, thr)
+            rb, rf, apart, inside, kept[m] = _pair(a, to_float(frames[m]), _step(back, n, m), _step(front, n, m), thr)
             tells = (apart > 2 * thr) & inside
             follows = tells & (rb < thr) & (rf >= thr)
             ahead |= tells & (rf < thr) & (rb >= thr)
@@ -154,8 +158,30 @@ def _evidence(frames: Tensor, back: Track, n: int, thr: float,
             every &= follows | ~inside
             told |= tells
             passed |= tells & ((rb < thr) | (rf < thr))
-    clash = ahead & once
-    return Evidence(ahead & ~clash, every & once & ~clash, once & ~clash, ~told, told & ~passed), kept
+            far |= _further(frames, back, front, n, m, thr, ~tells & (rb < thr))
+    clash = ahead & (once | far)
+    far &= ~told
+    return Evidence(ahead & ~clash, every & once & ~clash, once & ~clash, ~told & ~far, told & ~passed, far & ~clash), kept
+
+
+def _further(frames: Tensor, back: Track, front: Track, n: int, m: int, thr: float, todo: Tensor) -> Tensor:
+    """Of the pixels `todo` (neighbour `m` could not tell them, and they followed the backdrop to it), those frames
+    further on `m`'s side prove to move with the backdrop: the nearest that can tell sees them follow it and not hold.
+    A frame is read only where the paint's slope over the backdrop's travel can tell (flat paint matches flat paint
+    far away by chance) and never beside a rest (holds cannot be read there, so motion read further away would
+    outvote the drawings)."""
+    a, out = to_float(frames[n]), torch.zeros_like(todo)
+    blur = F.avg_pool2d(a[None], 2 * SOFT + 1, 1, SOFT, count_include_pad=False)[0]
+    rise = lambda d: F.pad((d[..., 2 * SOFT:] - d[..., :-2 * SOFT]).abs().amax(0), (SOFT, SOFT), mode='replicate')
+    slope = torch.maximum(rise(blur), rise(blur.transpose(1, 2)).T) / (2 * SOFT)
+    centre = torch.tensor([[a.shape[-1] / 2, a.shape[-2] / 2]], dtype=torch.float64, device=a.device)
+    travel = lambda o: float((geometry.apply(_step(back, n, o), centre) - geometry.apply(_step(front, n, o), centre)).norm())
+    for o in [n + (m - n) * k for k in SPANS if 0 <= n + (m - n) * k < len(frames)] if travel(m) > 0 else []:
+        rb, rf, apart, inside, _ = _pair(a, to_float(frames[o]), _step(back, n, o), _step(front, n, o), thr)
+        tells = (apart > 2 * thr) & inside & todo & (travel(o) * slope > 2 * thr)
+        out |= tells & (rb < thr) & (rf >= thr)
+        todo = todo & ~tells
+    return out
 
 
 def _regions(a: Tensor, front: Tensor, back: Tensor, thr: float) -> Tensor:
@@ -188,8 +214,9 @@ def _regions(a: Tensor, front: Tensor, back: Tensor, thr: float) -> Tensor:
 def _label(a: Tensor, ev: Evidence, b: Tensor, known: Tensor, ok: Tensor, thr: float) -> tuple[Tensor, Tensor, Tensor]:
     """A frame's front mask, lighting field and the pixels unlike the plate. Decided front: it held while the backdrop
     moved, or it is unlike the plate and `lost` or flat nearer a pixel that held than one that moved. Decided back: it
-    moved with the backdrop, or it is `lost` and like the plate. The rest is left to `_regions`. The lighting field is
-    read from the pixels `ok`, which must be backdrop."""
+    moved with the backdrop, or it is `lost` and like the plate, or `far` and not unlike it (paint lit by a held glow
+    is unlike it: read far away, its light's slope passes for motion). The rest is left to `_regions`. The lighting
+    field is read from the pixels `ok`, which must be backdrop."""
     light = lighting(a - b, ok & known)
     lit = b + field(light, tuple(a.shape[-2:]))
     off = (F.relu(-F.max_pool2d(-lit[None], 3, 1, 1)[0] - a) + F.relu(a - F.max_pool2d(lit[None], 3, 1, 1)[0])).amax(0)
@@ -197,7 +224,7 @@ def _label(a: Tensor, ev: Evidence, b: Tensor, known: Tensor, ok: Tensor, thr: f
     gap = lambda m: ndimage.distance_transform_edt(~m.cpu().numpy()) if m.any() else np.full(m.shape, np.inf)
     inside = torch.from_numpy(gap(ev.front) < gap(ev.once)).to(a.device)
     front = ev.front | ((ev.lost | (ev.either & inside)) & unlike)
-    return _moving(_regions(a, front, ev.once | (ev.lost & like), thr), unlike, ev), light, unlike
+    return _moving(_regions(a, front, ev.once | (ev.far & ~unlike) | (ev.lost & like), thr), unlike, ev), light, unlike
 
 
 def _moving(front: Tensor, unlike: Tensor, ev: Evidence) -> Tensor:
@@ -232,8 +259,10 @@ def _links(frame: Callable[[int], Tensor], fronts: list[Tensor], front: Track, k
 def _over_holds(count: int, value: Callable[[int], Tensor], front: Track,
                 kept: list[dict[int, Tensor]]) -> list[Tensor]:
     """Every frame's `value(n)` (C, H, W, in [0, 1]) averaged over the run of frames that `kept` links at the pixel, so
-    what holds on screen has one value for as long as it holds. Returned in half precision."""
-    own = [torch.cat([v, torch.ones_like(v[:1])]).half() for v in map(value, range(count))]
+    what holds on screen has one value for as long as it holds. Returned in half precision, in host memory: a whole
+    shot's running sums on the card took 5 GiB of a 144 frame shot (ep-a38 peaked at 11.1 GiB)."""
+    own = [torch.cat([v, torch.ones_like(v[:1])]).half().cpu() for v in map(value, range(count))]
+    card = lambda x: x.to(front.matrices.device)
 
     def carried(x: Tensor, n: int, m: int) -> Tensor:
         step = _step(front, n, m)
@@ -241,12 +270,12 @@ def _over_holds(count: int, value: Callable[[int], Tensor], front: Track,
 
     ahead = [own[0]]
     for n in range(1, count):
-        ahead.append(own[n] + carried(ahead[-1], n, n - 1))
-    out, behind = [None] * count, own[-1]
+        ahead.append((card(own[n]) + carried(card(ahead[-1]), n, n - 1)).cpu())
+    out, behind = [None] * count, card(own[-1])
     for n in range(count - 1, -1, -1):
-        behind = behind if n == count - 1 else own[n] + carried(behind, n, n + 1)
-        total = ahead[n].float() + behind.float() - own[n].float()
-        out[n], ahead[n], own[n] = (total[:-1] / total[-1]).half(), None, None
+        behind = behind if n == count - 1 else card(own[n]) + carried(behind, n, n + 1)
+        total = card(ahead[n]).float() + behind.float() - card(own[n]).float()
+        out[n], ahead[n], own[n] = (total[:-1] / total[-1]).half().cpu(), None, None
     return out
 
 
@@ -343,7 +372,9 @@ def split(frames: Tensor, tracks: list[Track]) -> Callable[..., list[Layer]] | N
             seen = plates.build(back, lambda n: (frame(n) - shine(n), ~dilate(fronts[n], 4) & told[n]))
             plate = plates.Plate(torch.where(seen.known[None], seen.colour, plate.colour), seen.known | plate.known, plate.origin)
     near = [{m: kept[n][m] & dilate(fronts[n], NEAR) for m in kept[n]} for n in range(count)]
-    fronts = [f | (e[0] > 0) for f, e in zip(fronts, _over_holds(count, lambda n: fronts[n][None].float(), front, near))]
+    carry = _over_holds(count, lambda n: fronts[n][None].float(), front, near)
+    fronts = [f | (e[0].to(f.device) > 0) for f, e in zip(fronts, carry)]
+    del near, carry
     clears = [~dilate(f, 3) for f in fronts]
     sures = [c & (~u | ev.back) & t for c, u, ev, t in zip(clears, unlike, proof, told)]
     surely = plates.build(back, lambda n: (frame(n) - shine(n), sures[n]))
@@ -409,7 +440,7 @@ def split(frames: Tensor, tracks: list[Track]) -> Callable[..., list[Layer]] | N
         """Frame `n`'s layers, back to front. Frames in `without` are not read to complete the back layer."""
         if (n, without) in cache:
             return cache[n, without]
-        mean, partly, ever = (x.float() for x in through[n])
+        mean, partly, ever = (x.to(frames.device).float() for x in through[n])
         a, trans = frame(n), torch.where(partly >= 0.5, mean, mean.round())
         behind = plates.view(surely, back.matrices[n], size)[0]
         takes, pockets, unseen, free = held(n, trans, without)

@@ -1,6 +1,7 @@
 import math
 from typing import NamedTuple
 
+import numpy as np
 import pytest
 import torch
 import torch.nn.functional as F
@@ -836,3 +837,70 @@ def test_trees_under_a_held_light_move_whole(device):
         _, cover, glow = lit_trees(device, n, n)
         inside = (cover > 0.5) & (distance(cover > 0.5) > 2) & (glow > 0.08) & (distance(s.alpha[n] > 0) > 4)
         assert int(((lay(n)[1].transmission.amax(0) < 0.5) & inside).sum()) <= 10, n
+
+
+def masks(device) -> list[torch.Tensor]:
+    """Random masks of a few densities, blobs, and the degenerate ones: empty, full, one pixel at the border."""
+    gen = torch.Generator().manual_seed(7)
+    one = torch.zeros(9, 13, dtype=torch.bool)
+    one[0, 12] = True
+    out = [torch.zeros(9, 13, dtype=torch.bool), torch.ones(9, 13, dtype=torch.bool), one]
+    out += [torch.rand(47, 61, generator=gen) < p for p in (0.05, 0.3, 0.5, 0.7)]
+    out.append(F.interpolate(torch.rand(1, 1, 12, 20, generator=gen), (96, 160), mode='bicubic')[0, 0] > 0.55)
+    return [m.to(device) for m in out]
+
+
+def same_pieces(a: np.ndarray, b: np.ndarray) -> bool:
+    """Whether two label maps cut the image into the same pieces: the same zeros, one label of each for the other."""
+    pairs = np.unique(np.stack([a.ravel(), b.ravel()]), axis=1)
+    return np.array_equal(a == 0, b == 0) and pairs.shape[1] == len(np.unique(a)) == len(np.unique(b))
+
+
+def test_components_are_the_pieces_scipy_labels(device):
+    for m in masks(device):
+        for eight in (False, True):
+            labels, count = layers.components(m, eight)
+            want, many = ndimage.label(m.cpu().numpy(), np.ones((3, 3)) if eight else None)
+            assert labels.device == m.device and count == many and same_pieces(labels.cpu().numpy(), want)
+
+
+def test_nearer_compares_exact_distances_and_a_tie_is_not_nearer(device):
+    gen = torch.Generator().manual_seed(3)
+    h, w = 23, 31
+    y, x = np.indices((h, w))
+
+    def far(m: np.ndarray) -> np.ndarray:
+        fy, fx = np.nonzero(m)
+        return ((y[..., None] - fy) ** 2 + (x[..., None] - fx) ** 2).min(-1) if len(fy) else np.full((h, w), np.inf)
+    mirror = torch.zeros(h, w, dtype=torch.bool)
+    mirror[5, 3] = True
+    cases = [(torch.rand(h, w, generator=gen) < p, torch.rand(h, w, generator=gen) < q)
+             for p, q in ((0.02, 0.02), (0.1, 0.01), (0.3, 0.3))]
+    cases += [(mirror, mirror.flip(1)), (mirror, torch.zeros_like(mirror)), (torch.zeros_like(mirror), mirror)]
+    for a, b in cases:
+        got = layers.nearer(a.to(device), b.to(device))
+        assert got.device.type == torch.device(device).type
+        assert np.array_equal(got.cpu().numpy(), far(a.numpy()) < far(b.numpy()))
+
+
+def test_nearest_is_the_label_scipy_finds_within_reach_ties_included(device):
+    tie = torch.zeros(9, 13, dtype=torch.int32)
+    tie[:4, :6], tie[:4, 7:], tie[5:, :6], tie[5:, 7:] = 1, 2, 3, 4
+    diagonal = torch.zeros(5, 5, dtype=torch.int32)
+    diagonal[0, 2], diagonal[2, 0] = 1, 2
+    maps = [layers.components(m)[0] for m in masks(device)] + [tie.to(device), diagonal.to(device)]
+    for labels in maps:
+        lab = labels.cpu().numpy()
+        want = np.zeros_like(lab)
+        if lab.any():
+            gap, (iy, ix) = ndimage.distance_transform_edt(lab == 0, return_indices=True)
+            want = np.where(gap <= layers.REACH, lab[iy, ix], 0)
+        assert np.array_equal(layers.nearest(labels, layers.REACH).cpu().numpy(), want)
+
+
+def test_labelling_in_threads_is_labelling_in_turn(device, monkeypatch):
+    s = scene(device, [disc(160, 80, 40), box(30, 20, 90, 60)], moves=lambda n: (0.0, 3.0 * (n // 3)), count=8)
+    together = run(s)
+    monkeypatch.setattr(layers, 'THREADS', 1)
+    for a, b in zip(together, run(s)):
+        assert all(torch.equal(x.colour, y.colour) and torch.equal(x.transmission, y.transmission) for x, y in zip(a, b))

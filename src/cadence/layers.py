@@ -1,7 +1,9 @@
 """Layers: a source frame split by track, only where tracks move differently. See DESIGN.md, section 4.2."""
 
+from concurrent.futures import ThreadPoolExecutor
 from typing import Callable, NamedTuple
 
+import cv2
 import numpy as np
 import torch
 import torch.nn.functional as F
@@ -29,6 +31,7 @@ FRONT = 0.001
 AROUND = 4
 HELD = 0.8
 CARRY = 2.0
+THREADS = 8
 
 
 class Evidence(NamedTuple):
@@ -49,6 +52,34 @@ class Evidence(NamedTuple):
 def dilate(mask: Tensor, r: int) -> Tensor:
     """The mask grown by `r` pixels (a square)."""
     return F.max_pool2d(mask[None, None].float(), 2 * r + 1, 1, r)[0, 0] > 0.5
+
+
+def components(mask: Tensor, eight: bool = False) -> tuple[Tensor, int]:
+    """The connected pieces of `mask` (bool, H x W), 4 connected or with `eight` 8 connected: an int32 label per
+    pixel on the mask's device, 0 outside the mask and 1 to `count` inside, and `count`. Numbers are only names."""
+    count, labels = cv2.connectedComponents(mask.cpu().numpy().view(np.uint8), connectivity=8 if eight else 4,
+                                            ltype=cv2.CV_32S)
+    return torch.from_numpy(labels).to(mask.device), count - 1
+
+
+def nearer(a: Tensor, b: Tensor) -> Tensor:
+    """Bool (H, W): where the nearest pixel of `a` is strictly nearer than the nearest pixel of `b`, exactly; an empty
+    mask is infinitely far."""
+    far = lambda m: ndimage.distance_transform_edt(~m) if m.any() else np.full(m.shape, np.inf)
+    return torch.from_numpy(far(a.cpu().numpy()) < far(b.cpu().numpy())).to(a.device)
+
+
+def nearest(labels: Tensor, reach: int) -> Tensor:
+    """Per pixel, the label of the nearest labelled (non zero) pixel of `labels` within `reach` px, 0 where there is
+    none. Of equally near ones, the one in the smallest column, then in the smallest row: SciPy's feature transform
+    breaks ties so (it finds the nearest in each column, the upper one on a tie, then the leftmost column)."""
+    h, w = labels.shape
+    padded = F.pad(labels, (reach,) * 4)
+    near = torch.zeros_like(labels)
+    for _, dx, dy in sorted((dx * dx + dy * dy, dx, dy) for dx in range(-reach, reach + 1)
+                            for dy in range(-reach, reach + 1) if dx * dx + dy * dy <= reach * reach):
+        near = torch.where(near > 0, near, padded[reach + dy:reach + dy + h, reach + dx:reach + dx + w])
+    return near
 
 
 def lighting(diff: Tensor, ok: Tensor) -> Tensor:
@@ -166,23 +197,21 @@ def _regions(a: Tensor, front: Tensor, back: Tensor, thr: float) -> Tensor:
     dy = ((a[:, 1:] - a[:, :-1]).abs().amax(0) >= thr).float()
     dx = ((a[:, :, 1:] - a[:, :, :-1]).abs().amax(0) >= thr).float()
     step = F.pad(dy, (0, 0, 1, 0)) + F.pad(dy, (0, 0, 0, 1)) + F.pad(dx, (1, 0)) + F.pad(dx, (0, 1)) > 0
-    f, k, edge = front.cpu().numpy(), (back & ~front).cpu().numpy(), step.cpu().numpy()
-    for part in (~edge, np.ones_like(edge)):
-        labels, count = ndimage.label(~(f | k) & part)
+    f, k = front, back & ~front
+    for part in (~step, torch.ones_like(step)):
+        labels, count = components(~(f | k) & part)
         if not count:
             continue
-        gap, (iy, ix) = ndimage.distance_transform_edt(labels == 0, return_indices=True)
-        near = labels[iy, ix]
-        beside = (gap <= REACH) & (f | k)
-        total = np.bincount(near[beside], minlength=count + 1)
-        fronts = np.bincount(near[beside], weights=f[beside], minlength=count + 1)
+        near = torch.where(f | k, nearest(labels, REACH), 0)
+        total = torch.bincount(near.flatten(), minlength=count + 1)
+        fronts = torch.bincount(near[f], minlength=count + 1)
         joins, told = 2 * fronts > total, total > 0
         joins[0] = told[0] = False
         f, k = f | joins[labels], k | (told & ~joins)[labels]
-    labels, _ = ndimage.label(f)
-    keep = np.bincount(labels.flatten()) >= SPECK
+    labels, _ = components(f)
+    keep = torch.bincount(labels.flatten()) >= SPECK
     keep[0] = False
-    return torch.from_numpy(keep[labels]).to(front.device)
+    return keep[labels]
 
 
 def _label(a: Tensor, ev: Evidence, b: Tensor, known: Tensor, ok: Tensor, thr: float) -> tuple[Tensor, Tensor, Tensor]:
@@ -194,9 +223,7 @@ def _label(a: Tensor, ev: Evidence, b: Tensor, known: Tensor, ok: Tensor, thr: f
     lit = b + field(light, tuple(a.shape[-2:]))
     off = (F.relu(-F.max_pool2d(-lit[None], 3, 1, 1)[0] - a) + F.relu(a - F.max_pool2d(lit[None], 3, 1, 1)[0])).amax(0)
     like, unlike = (off < PLATE * thr) & known, (off >= PLATE * thr) & known
-    gap = lambda m: ndimage.distance_transform_edt(~m.cpu().numpy()) if m.any() else np.full(m.shape, np.inf)
-    inside = torch.from_numpy(gap(ev.front) < gap(ev.once)).to(a.device)
-    front = ev.front | ((ev.lost | (ev.either & inside)) & unlike)
+    front = ev.front | ((ev.lost | (ev.either & nearer(ev.front, ev.once))) & unlike)
     return _moving(_regions(a, front, ev.once | (ev.lost & like), thr), unlike, ev), light, unlike
 
 
@@ -204,8 +231,7 @@ def _moving(front: Tensor, unlike: Tensor, ev: Evidence) -> Tensor:
     """`front` less every connected piece of front or of paint unlike the plate in which more pixels moved with the
     backdrop than held or were lost: one thing, one decision, so a glow riding the backdrop is not torn by its few
     pixels that read as held."""
-    pieces, count = ndimage.label((front | unlike).cpu().numpy(), np.ones((3, 3)))
-    pieces = torch.from_numpy(pieces).to(front.device)
+    pieces, count = components(front | unlike, eight=True)
     tally = lambda m: torch.bincount(pieces[m], minlength=count + 1)
     return front & ~(tally(ev.once) > tally(ev.front | ev.lost))[pieces]
 
@@ -235,11 +261,10 @@ def _over_holds(count: int, value: Callable[[int], Tensor], front: Track,
     what holds on screen has one value for as long as it holds. Returned in half precision, in host memory: a whole
     shot's running sums on the card took 5 GiB of a 144 frame shot (ep-a38 peaked at 11.1 GiB)."""
     own = [torch.cat([v, torch.ones_like(v[:1])]).half().cpu() for v in map(value, range(count))]
-    card = lambda x: x.to(front.matrices.device)
+    card, still = lambda x: x.to(front.matrices.device), len(tracks_.runs(front)) == 1
 
     def carried(x: Tensor, n: int, m: int) -> Tensor:
-        step = _step(front, n, m)
-        return kept[n][m].half() * (x if len(tracks_.runs(front)) == 1 else geometry.sample(x.float(), step)[0].half())
+        return kept[n][m].half() * (x if still else geometry.sample(x.float(), _step(front, n, m))[0].half())
 
     ahead = [own[0]]
     for n in range(1, count):
@@ -294,8 +319,7 @@ def _held(near: Tensor, reads: Tensor, shown: Tensor, reach: float, seen: Eviden
     that `reads` a point no frame surely shows. A pocket is a region of `shown` where a square half the backdrop's
     `reach` over those instants wide does not fit."""
     r = max(1, round(reach / 2))
-    pockets, count = ndimage.label((shown & ~dilate(~dilate(~shown, r), r)).cpu().numpy())
-    pockets = torch.from_numpy(pockets).to(shown.device)
+    pockets, count = components(shown & ~dilate(~dilate(~shown, r), r))
     tally = lambda mask: torch.bincount(pockets[mask & (pockets > 0)], minlength=count + 1)
     hold = ((tally(near) > 0) | (tally(seen.once) == 0)) & (tally(seen.back) == 0)
     hold[0] = False
@@ -338,8 +362,10 @@ def split(frames: Tensor, tracks: list[Track]) -> Callable[..., list[Layer]] | N
     for again in (True, True, False):
         ok = [proof[n].once if fronts is None else ~dilate(fronts[n], 4)
               for n in range(count)]
-        labelled = [_label(frame(n), proof[n], *plates.view(plate, back.matrices[n], size), ok[n], thr)
-                    for n in range(count)]
+        with ThreadPoolExecutor(THREADS) as pool:
+            views = (plates.view(plate, back.matrices[n], size) for n in range(count))
+            labelled = list(pool.map(lambda n, view: _label(frame(n), proof[n], *view, ok[n], thr), range(count), views,
+                                     buffersize=THREADS))
         fronts, lights, unlike = (list(x) for x in zip(*labelled))
         if again:
             seen = plates.build(back, lambda n: (frame(n) - shine(n), ~dilate(fronts[n], 4) & told[n]))

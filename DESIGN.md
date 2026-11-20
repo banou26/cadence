@@ -111,7 +111,7 @@ frames -> tracks -> layers (plates, planes) -> render -> encode
    the region out of the frame. A shot that steps is linked on consecutive frames. When that finds no moving track, the shot is linked
    again on frames 8 apart (if that leaves 4 pairs): a motion too slow, or on paint too soft, for close frames
    to tell from holding still is found there (a walk in the snow panning at 0.28 px a frame, trees sliding
-   behind a held face). The identity's support comes from the pairs the tracks come from, or from the first
+   behind a face redrawn on threes). The identity's support comes from the pairs the tracks come from, or from the first
    ones when nothing moves. A track needs coherent support over at least 3 pairs. The identity track always
    exists. A pair in which a track's own content is redrawn or hidden does not fix the track's step: it goes on
    at the speed of its neighbouring steps (continuity of velocity), never at the motion of whatever moved or hid
@@ -334,5 +334,11 @@ settings), so the highest number is the newest.
   on frames further apart finds it on shots that move on ones (long-pan's planes at 2.3 and 0.8 px a frame);
   on a shot that steps it is found only when nothing else there moves rigidly.
 - A camera shake that reverses every frame or two is not a track: its knots do not predict each other.
+- The second linking (frames 8 apart) finds only what its seeds carry, and is wrong in places: clouds moving
+  3.75 px a frame on ones are a candidate on 2 of 11 pairs and give no track (ep-a120); a backdrop track ends
+  at frame 191 of 248 for the same reason, and runs backwards for 16 frames where a coarse redraw judged frame
+  by frame took the motion of a figure in front (ep-a121); a line through two coarse moves extended over
+  redraws picks a wrong candidate (ep-a344, frames 48 to 56). None of these shots converts yet: the gate
+  refuses them. The second linking roughly doubles the estimator's time on shots where nothing moves.
 - Several zooms at different rates in one shot (a zoom with parallax): one zoom is found, the others are not,
   so the shot is left as it is.

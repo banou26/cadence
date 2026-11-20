@@ -702,9 +702,10 @@ def a_pair(device, side):
 
 def test_a_refined_trend_is_a_candidate_only_where_it_explains_as_much_as_a_seed(device):
     """The trend of a chain refined on its region is a new candidate where it explains decisively twice the share a seed
-    needs (a square of 160 px moved), not where it explains a sliver (a square of 24 px)."""
+    needs (a square of 160 px moved), not where it explains less (a square of 28 px: 0.005 of the frame, more than one
+    seed needs; junk proposals on ep-a344's blurred trees explained up to 0.006, the real ones 0.009 and more)."""
     trend = tracks._shift(g.translation(-10.0, 0.0), SIZE)
-    for side, found in ((24, False), (160, True)):
+    for side, found in ((28, False), (160, True)):
         lum, _, tau, pair, region = a_pair(device, side)
         got = tracks._proposed(lum, pair, 0, region, (trend, trend), 1.5, 'translation', tau, set())
         assert (got is not None) == found and (not found or len(got[0].matrices) == 2)

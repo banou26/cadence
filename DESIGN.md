@@ -194,7 +194,13 @@ its planes. So falling snow holds its place inside a source frame instead of rid
 when a plane is missing its paint steps as the source does instead of wobbling on another plane. A piece is
 held or moved whole (one decision per connected piece, its matte its own soft shape), so a flake is never
 torn. A held piece whose residual is mostly soft (its 15 x 15 mean carries half its energy) is light: the still
-layer adds that soft part and the planes under it keep moving.
+layer adds that soft part and the planes under it keep moving. A plane is shown only where the frames show
+its painting: past a rest at either end of the shot it has left when the rest shows under half as many of its
+pixels as the nearest frame it moves through (a tracker ends a track whose region leaves the frame with a
+rest, and a trunk "resting" off screen for 141 frames outvoted the 22 frames that showed its soft rim), and a
+painting is read from the frames its track moves through. A pixel that provably moves with a plane is never
+held and never light. Hidden paint never comes from a piece its frame holds. The fit's steps do not depend on
+the frame size (at 1080 lines the gradients fell under the optimiser's epsilon and the plates hardly moved).
 
 ### 4.4 Render (`cadence.render`)
 
@@ -244,7 +250,10 @@ No single score sees everything, so a change is judged on all of them together.
   instant, and gliding would have changed it. Made up pixels cannot see this (a source pixel held still is a
   source pixel) and neither can dragged motions (it does not move inside a source frame). Sees a plane's soft
   edge left behind by the plane, paint held under a held particle, backdrop held with a drawing. Counted as a
-  share and as the most in any 15 x 15 window. Measured: market-pan moved 0 (window 2), plain repetition 45% of
+  share and as the most in any 15 x 15 window. In planes mode, where the held layer lets at least half
+  through, the comparison is made behind it (light that rightly stays over paint that moves is not paint held
+  in place); where it lets less through the pixel is judged as it is, so a piece of a plane wrongly held on
+  that layer is still found. Measured: market-pan moved 0 (window 2), plain repetition 45% of
   the frame, long-pan while its fast trunk passes a whole window (its defocused fringe held on the still layer:
   a detached stripe a viewer sees), layered shots 60 to 96.
 - **Flips**: provably held pixels whose label or transmission changes between two frames of a hold. Sees crawl.

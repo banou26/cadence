@@ -274,25 +274,33 @@ def follows(frames: Tensor, tracks: list[Track], n: int, tau: float) -> dict[int
 
 
 def stuck(image: Tensor, frames: Tensor, tracks: list[Track], n: int, t: float, tau: float,
-          moving: dict[int, Tensor]) -> Tensor:
+          moving: dict[int, Tensor], still: Callable[[int], tuple[Tensor, Tensor] | None] | None = None) -> Tensor:
     """Output pixels (bool, H x W) held at their source place although the frames prove they move.
 
     The output at time `t` shows frame `n`'s own pixel there (within `tau`), the pixel follows a track (`moving`,
     from `follows`) that has carried it REACH px or more by `t`, and gliding with that track would have changed
     it by over `2 tau`. Neither `made_up` (a source pixel held still is a source pixel) nor `dragged` (it does not
     move inside a source frame) sees these: a plane's soft edge left behind by the plane, backdrop held with a
-    drawing. They show as a patch that judders beside paint that glides.
+    drawing. They show as a patch that judders beside paint that glides. With `still` (as in `made_up`), where frame
+    `n`'s held layer lets at least PEEL through, the output and the frame are compared behind it: light that
+    rightly stays over paint that moves is not paint held in place. Where it lets less through the pixel is
+    judged as it is, so a piece of a plane wrongly held on that layer is still found.
     """
+    def found(image: Tensor, src: Tensor) -> Tensor:
+        held = (image - src).abs().amax(0) <= tau
+        out = torch.zeros_like(held)
+        xs, ys = geometry.grid(_eye(src.device), tuple(src.shape[-2:]), src.device)
+        for i, mask in moving.items():
+            a = tracks[i].matrices[n] @ torch.linalg.inv(tracks_.sample(tracks[i], t))
+            sx, sy = geometry.grid(a, tuple(src.shape[-2:]), src.device)
+            far = (sx - xs) ** 2 + (sy - ys) ** 2 >= REACH ** 2
+            out |= mask & held & far & ((geometry.warp(src, a)[0] - src).abs().amax(0) > 2 * tau)
+        return out
+    layer = still(n) if still else None
     src = _image(frames[n])
-    held = (image - src).abs().amax(0) <= tau
-    out = torch.zeros_like(held)
-    xs, ys = geometry.grid(_eye(src.device), tuple(src.shape[-2:]), src.device)
-    for i, mask in moving.items():
-        a = tracks[i].matrices[n] @ torch.linalg.inv(tracks_.sample(tracks[i], t))
-        sx, sy = geometry.grid(a, tuple(src.shape[-2:]), src.device)
-        far = (sx - xs) ** 2 + (sy - ys) ** 2 >= REACH ** 2
-        out |= mask & held & far & ((geometry.warp(src, a)[0] - src).abs().amax(0) > 2 * tau)
-    return out
+    if layer is None:
+        return found(image, src)
+    return torch.where(layer[1].amin(0) >= PEEL, found(_peel(image, layer)[0], _peel(src, layer)[0]), found(image, src))
 
 
 def _patch(mask: Tensor) -> int:
@@ -378,7 +386,7 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
         apart = ((image - a).abs().amax(0) > tau) & ((image - b).abs().amax(0) > tau)
         if moving[0] != nearest:
             moving = (nearest, follows(frames, tracks, nearest, tau))
-        fixed = stuck(written, frames, tracks, nearest, t, tau, moving[1])
+        fixed = stuck(written, frames, tracks, nearest, t, tau, moving[1], still)
         under, shows = behind(a, n)
         row = {'t': t, 'made up': _share(bad), 'moved': _share(apart),
                'repetition': _share(_unexplained(under, readings) & shows), 'blob': _patch(bad),

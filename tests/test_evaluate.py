@@ -291,6 +291,28 @@ def test_a_held_glow_over_moving_paint_is_judged_behind_it(device):
     assert evaluate.made_up(paint * dense + glow, tracks, lambda t: under(t, paint), still=lambda n: (glow, dense))['blob'] < 50
 
 
+def test_light_that_stays_over_paint_that_moves_is_not_paint_held_in_place(device):
+    count = 6
+    tracks = [still(count), pan(-5.3, count)]
+    paint = 0.6 * shot(tracks[1], device)
+    paint[:, :, 14:50, 20:80] = 0.3                     # flat paint that moves, under the light
+    h, w = paint.shape[-2:]
+    y, x = torch.meshgrid(torch.arange(h, device=device), torch.arange(w, device=device), indexing='ij')
+    glow = 0.25 * torch.exp(-((x - 50.0) ** 2 + (y - 32.0) ** 2) / (2 * 4.0 ** 2)).expand(3, -1, -1)
+    clear = torch.ones(3, h, w, device=device)
+    frames = paint + glow
+    image = render.single(paint, tracks[1], 2.4) + glow
+    every = {1: torch.ones(h, w, dtype=torch.bool, device=device)}
+    tau = 3 / 255
+    assert int(evaluate.stuck(image, frames, tracks, 2, 2.4, tau, every).sum()) > 30
+    assert int(evaluate.stuck(image, frames, tracks, 2, 2.4, tau, every, lambda n: (glow, clear)).sum()) == 0
+    # a block of the moving paint held whole on that layer is still found
+    block = (x >= 4) & (x < 16) & (y >= 4) & (y < 12)
+    solid = (torch.where(block, paint[2], 0.0), torch.where(block, 0.0, clear))
+    held = torch.where(block, paint[2], render.single(paint, tracks[1], 2.4))
+    assert int(evaluate.stuck(held, paint, tracks, 2, 2.4, tau, every, lambda n: solid)[4:12, 4:16].sum()) > 40
+
+
 def test_backdrop_held_with_a_drawing_is_stuck_and_made_up_cannot_see_it(device):
     case = layered(8, device)
     grabbed = torch.zeros(SIZE, dtype=torch.bool, device=device)

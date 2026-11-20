@@ -170,7 +170,7 @@ def run_folder(shot: str, what: str, settings: dict | None = None, root: str | P
     """
     out = Path(root) if root else ROOT / 'out'
     out.mkdir(parents=True, exist_ok=True)
-    numbers = [int(p.name[:3]) for p in out.iterdir() if p.is_dir() and p.name[:3].isdigit()]
+    numbers = [int(n) for n in (p.name.split('-', 1)[0] for p in out.iterdir() if p.is_dir()) if n.isdigit()]
     folder = out / f'{max(numbers, default=0) + 1:03d}-{datetime.now():%Y%m%d-%H%M}-{shot}-{what}'
     folder.mkdir()
     (folder / 'run.json').write_text(json.dumps({

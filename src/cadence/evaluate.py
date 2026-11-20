@@ -160,14 +160,12 @@ def _peel(image: Tensor, layer: tuple[Tensor, Tensor] | None) -> tuple[Tensor, T
 
 
 def _readings(frames: Tensor, tracks: list[Track], t: float, tau: float,
-              still: Callable[[int], tuple[Tensor, Tensor] | None] | None = None, reach: int = 0) -> list[tuple]:
-    """Per bracketing frame (and the `reach` frames beyond on either side) and track moved to `t`: the low and
-    high bound an output pixel may take, where the reading lies inside the frame (and, with `still`, behind that
-    frame's held layer where it shows through), the frame, and whether the frame is read where it stands (a
-    track that has not moved it)."""
+              still: Callable[[int], tuple[Tensor, Tensor] | None] | None = None) -> list[tuple]:
+    """Per bracketing frame and track moved to `t`: the low and high bound an output pixel may take, where the
+    reading lies inside the frame (and, with `still`, behind that frame's held layer where it shows through), the
+    frame, and whether the frame is read where it stands (a track that has not moved it)."""
     out = []
-    n, m = _brackets(t, len(frames))
-    for m in range(max(n - reach, 0), min(m + reach, len(frames) - 1) + 1):
+    for m in dict.fromkeys(_brackets(t, len(frames))):
         b, shows = _peel(_image(frames[m]), still(m) if still else None)
         pooled = torch.cat([-F.max_pool2d(-b[None], 3, 1, 1)[0], F.max_pool2d(b[None], 3, 1, 1)[0]])
         for track in tracks:
@@ -311,7 +309,7 @@ def _patch(mask: Tensor) -> int:
 def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
             classes: Callable[[float], Tensor] | None = None, instants: list[float] | None = None,
             out: Callable[[float, Tensor], object] | None = None,
-            still: Callable[[int], tuple[Tensor, Tensor] | None] | None = None, reach: int = 0,
+            still: Callable[[int], tuple[Tensor, Tensor] | None] | None = None,
             free: Callable[[float], Tensor | None] | None = None) -> dict:
     """Output pixels that no source frame shows: the check that needs no ground truth.
 
@@ -349,10 +347,6 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
     their own taken off, where at least PEEL of what lies behind shows through; the rest is the held layer's own
     and is not judged here.
 
-    `reach` frames beyond the bracketing ones, on either side, may also hold an output pixel (not a ghost: those
-    are judged on the bracketing frames alone). For outputs that show paint the bracketing frames hide: a
-    drawing that glides away from its source place uncovers backdrop that only frames further off show.
-
     `free(t)`, when given, is a bool map (H, W) of output pixels the caller invented on purpose (or None): they
     are not judged and the guard leaves them as drawn. Only a variant the owner asked for may use it (backdrop
     that a gliding drawing uncovers and no frame shows); the converter's own modes never do.
@@ -369,12 +363,12 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
         last = (last + [(nearest, image)])[-3:]
         if len(last) == 3 and last[0][0] == last[1][0] != last[2][0]:
             drag = [a + b for a, b in zip(drag, dragged(*(x for _, x in last), tau))]
-        readings = _readings(frames, tracks, t, tau, still, reach)
+        readings = _readings(frames, tracks, t, tau, still)
         under, shows = behind(image, nearest)
         invented = free(t) if free else None
         shows = shows if invented is None else shows & ~invented
         bad = _unexplained(under, readings) & shows
-        ghost = _ghost(under, [r for r in readings if r[3] in _brackets(t, count)], nearest) & shows
+        ghost = _ghost(under, readings, nearest) & shows
         written = torch.where(bad | ghost, _image(frames[nearest]), image)
         if out is not None:
             out(t, written)

@@ -131,7 +131,7 @@ frames -> tracks -> layers (plates, planes) -> render -> encode
    Past its first and last knot the track goes on at the speed it has there while the shot's frames are shown
    (half a frame before the first, half a frame after the last), so a shot cut in mid motion moves up to the
    cut. A layered or planes shot is the exception: its backdrop holds still past the ends, since moving on would uncover
-   paint that no frame near shows.
+   paint that no frame near shows. A `Slide` (4.6) follows its path on the axes the path gives.
 
 **Interval test.** Frame `a` at `x` matches frame `b` under a warp when `a(x)` lies within the min and max of
 `b` over the 3 x 3 around the warped position, widened by the noise threshold. It ignores the resampling
@@ -319,6 +319,32 @@ work/            footage and old results (ignored, never deleted)
 
 Results go to `out/<NNN>-<date>-<time>-<shot>-<what>/` with a `run.json` (commit, dirty files, command,
 settings), so the highest number is the newest.
+
+### 4.6 A variant: travelling drawings that glide (`cadence.slides`, `convert --glide`, off by default)
+
+Asked for by the owner to compare against the default, in which a drawing redrawn on threes that also travels
+(a bear lunging across the frame) stands still through its hold and jumps at each redraw. In the variant each
+drawing is still shown whole, unchanged, and only while its own frame is the nearest one; only its place is
+smoothed. The front layer is cut into pieces, each followed through the shot by silhouette overlap, and a thing
+that travels gets a `Slide` track (a track with a path) through the measured place of each of its drawings, so
+that at a redraw the outgoing and the incoming drawing stand at one place. Along an axis that one frame edge
+cuts, the path meets each redraw at the place further out of the two drawings, so a drawing is never shown
+further in than it was drawn; cut at both ends, it does not move along that axis. A thing holds when part of
+it holds at a redraw (a bear and the boy in front of it are one piece), when its light spreads over 30 codes
+around it (a fireball), or when it lays over another drawing. See-through specks under 100 px inside a gliding
+drawing's matte are its paint and glide with it.
+
+Under a gliding drawing the back layer is the variant's own: each point from the source frame nearest in time,
+anywhere in the shot, that shows it 4 px clear of every front matte, else filled from the backdrop around it.
+That fill is the one place where the project shows pixels no source frame holds, and only here: the variant
+declares the region its drawings uncover, and their moving edges, to `evaluate.made_up` (`free`): not judged,
+not replaced by the last guard, counted in `summary.json`. The converter's own modes never use it.
+
+Known (2026-11-20, street-busy and its cut in the episode): where a drawing carries light with it (a burning
+spear's glow over a bear), the backdrop found in other frames is unlit and shows as dark patches; pixels taken
+from different frames meet in a jagged outline under an arm; a thing with little evidence can glide wrongly
+(a corner piece gliding 51 px on 324 pixels). At normal speed the reviewer read the gliding bears as better
+(jumps of 60 to 160 px become 8 to 22 px an output) and the half second of flame as worse.
 
 ## 6. Known limits
 

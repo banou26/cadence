@@ -96,4 +96,6 @@ def test_run_folders_count_up(tmp_path):
     a = io.run_folder('shot', 'first', {'k': 1}, root=tmp_path)
     b = io.run_folder('shot', 'second', root=tmp_path)
     assert a.name.startswith('001-') and b.name.startswith('002-')
+    (tmp_path / '1000-x').mkdir()   # past 999 the number has four digits: reading three of them stuck at 1000
+    assert io.run_folder('shot', 'third', root=tmp_path).name.startswith('1001-')
     assert json.loads((a / 'run.json').read_text())['settings'] == {'k': 1}

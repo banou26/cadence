@@ -511,16 +511,17 @@ class Chain(NamedTuple):
 
 
 def _follow(lum: Tensor, pairs: list[Pair], p0: int, k0: int, used: set, tau: float, size: tuple[int, int],
-            propose: bool, gap: int = 4, still: int = 8) -> Chain:
+            propose: bool, strict: bool, gap: int = 4, still: int = 8) -> Chain:
     """The chain from candidate `k0` of pair `p0`, forwards then backwards, on the track's region (its decisive cells,
     carried along). At each pair the unused candidate closest to the expected motion (`_fit`), within 1 px plus 5
-    percent of it on ones (else 2 px plus 100 percent: steps vary), is voted on that region against the identity
-    (`_vote`): it holds when the identity explains three quarters of the told pixels and predicts them no worse, moves
-    when the candidate explains most, else is redrawn, unless a candidate moving back against the expected motion
-    explains more (a snap back ends the chain before that pair). With `propose`, on ones, where neither holds nor moves
-    the region, the trend refined on it may (`_proposed`). It stops after `gap` redraws in a row, `still` pairs without
-    a move, or where its region is down to a tenth of the seed's (a sliver leaving the frame must not pick up what moves
-    there). It starts and ends with a move, or with redraws that reach the end of the shot."""
+    percent of it on ones (else 2 px plus 100 percent: steps vary; with `strict` further off only where `_speeds`), is
+    voted on that region against the identity (`_vote`): it holds when the identity explains three quarters of the told
+    pixels and predicts them no worse, moves when the candidate explains most, else is redrawn, unless a candidate moving
+    back against the expected motion explains more (a snap back ends the chain before that pair). With `propose`, on
+    ones, where neither holds nor moves the region, the trend refined on it may (`_proposed`). It stops after `gap`
+    redraws in a row, `still` pairs without a move, or where its region is down to a tenth of the seed's (a sliver
+    leaving the frame must not pick up what moves there). It starts and ends with a move, or with redraws that reach the
+    end of the shot."""
     eye, moves = torch.eye(3, dtype=torch.float64), {p0: _shift(pairs[p0].matrices[k0], size)}
     states, picks, regions = {p0: MOVE}, {p0: k0}, {p0: pairs[p0].decisive[k0]}
     least = max(1.0, 0.1 * float(pairs[p0].decisive[k0].sum()))
@@ -528,18 +529,19 @@ def _follow(lum: Tensor, pairs: list[Pair], p0: int, k0: int, used: set, tau: fl
         region = _carry(pairs[p0].decisive[k0], pairs[p0].matrices[k0]) if step == 1 else pairs[p0].decisive[k0]
         q, misses, last = p0 + step, 0, p0
         while 0 <= q < len(pairs) and misses < gap and abs(q - last) <= still and float(region.sum()) > least:
-            expected, ones = _fit(moves, q, states)
-            tol = (1 + 0.05 * np.abs(expected).max()) if ones else (2 + np.abs(expected).max())
+            (expected, ones), nearest = _fit(moves, q, states), moves[min(moves, key=lambda p: abs(p - q))]
+            tol, wide = 1 + 0.05 * np.abs(expected).max(), 2 + np.abs(expected).max()
             seen = region if step == 1 else _carry(region, torch.linalg.inv(_motion(expected, size)))
             off = {c: np.abs(_shift(pairs[q].matrices[c], size) - expected).max()
                    for c in range(1, len(pairs[q].matrices)) if (q, c) not in used}
-            cands = sorted((c for c in off if off[c] < tol), key=off.get)[:1]
+            cands = [c for c in sorted(off, key=off.get)[:1] if off[c] < (tol if ones or strict else wide)
+                     or strict and _speeds(lum, q, seen, pairs[q].matrices[c], expected, nearest, tol, tau)]
             m = pairs[q].matrices[cands[0]] if cands else _motion(expected, size)
             vote = _vote(lum[q:q + 1], lum[q + 1:q + 2], seen, m, tau)
             held = vote[2] >= 0.5 and vote[0] >= 0.75
             if propose and ones and not (held or cands and vote[1] >= 0.5):
-                found = _proposed(lum, pairs[q], q, seen, (expected, moves[min(moves, key=lambda p: abs(p - q))]), tol,
-                                  pairs[p0].models[k0], tau, {c for p, c in used if p == q})
+                found = _proposed(lum, pairs[q], q, seen, (expected, nearest), tol, pairs[p0].models[k0], tau,
+                                  {c for p, c in used if p == q})
                 if found:
                     (pairs[q], c, vote), cands = found, [found[1]]
                     m = pairs[q].matrices[c]
@@ -568,6 +570,18 @@ def _follow(lum: Tensor, pairs: list[Pair], p0: int, k0: int, used: set, tau: fl
         for q in cut if cut and (cut[0] != edge or any(states[q] != REDRAW for q in cut)) else []:
             del states[q]
     return Chain(dict(sorted(states.items())), picks, regions)
+
+
+def _speeds(lum: Tensor, q: int, region: Tensor, m: Tensor, expected: np.ndarray, nearest: np.ndarray, tol: float,
+            tau: float) -> bool:
+    """Whether `m` is the move `nearest` (a `_shift`) at another speed, within `tol` across it (a drawing redrawn aside
+    is no change of speed), that the frames on the cells `region` of pair `q` prefer to the trend `expected`: it
+    explains most of the told pixels and the trend is the closer on under a third."""
+    d = _shift(m, tuple(lum.shape[-2:]))
+    if np.abs(d - d @ nearest / max(nearest @ nearest, 1e-9) * nearest).max() >= tol:
+        return False
+    v = _vote(lum[q:q + 1], lum[q + 1:q + 2], region, m, tau, _motion(expected, tuple(lum.shape[-2:])))
+    return v[1] >= 0.5 and v[2] < 1 / 3
 
 
 def _proposed(lum: Tensor, pair: Pair, q: int, region: Tensor, near: tuple, tol: float, model: str, tau: float,
@@ -629,18 +643,20 @@ def _merge(chains: list[Chain], pairs: list[Pair], size: tuple[int, int]) -> lis
     return out
 
 
-def _chains(lum: Tensor, pairs: list[Pair], tau: float, size: tuple[int, int], propose: bool,
+def _chains(lum: Tensor, pairs: list[Pair], tau: float, size: tuple[int, int], propose: bool, strict: bool,
             moves: int = 3) -> list[Chain]:
     """The chains of the shot, the strongest seeds first; a candidate a chain moves with is not used again. A chain
     needs `moves` moves, and more moves than redraws (what moves only where the drawing changes is not a track). With
     `propose` (frames 8 apart, where a motion too soft for close frames is often no peak), a chain may take the trend
-    refined on its region (`_follow`); on close frames that made tracks of a tiled forest's alias and moved right ones."""
+    refined on its region (`_follow`); on close frames that made tracks of a tiled forest's alias and moved right ones.
+    `strict` is for a shot linked on consecutive frames that does not step: no frame of its pairs is judged later, and a
+    track on ones there may change speed by 15 px from one pair to the next (a tilt easing out)."""
     used, out = set(), []
     for _, p, k in sorted(((float(s), p, k) for p, pr in enumerate(pairs) for k, s in enumerate(pr.support)
                            if k and float(s) >= SEED), reverse=True):
         if (p, k) in used:
             continue
-        chain = _follow(lum, pairs, p, k, used, tau, size, propose)
+        chain = _follow(lum, pairs, p, k, used, tau, size, propose, strict)
         used.add((p, k))
         if len(chain.picks) >= moves and len(chain.picks) > list(chain.states.values()).count(REDRAW):
             used.update(chain.picks.items())
@@ -858,7 +874,8 @@ def estimate(frames: Tensor) -> list[Track]:
     for stride in [first] + [STRIDES[-1]] * (first < STRIDES[-1] and (count - 1) // STRIDES[-1] >= 4):
         lum, low = full[::stride], half[::stride]
         pairs = _pairs(lum, low, _seeds(low[:-1], low[1:], size), tau)
-        held, chains, tracks = np.zeros(len(pairs), dtype=bool), _chains(lum, pairs, tau, size, stride != first), []
+        held, chains, tracks = np.zeros(len(pairs), dtype=bool), _chains(lum, pairs, tau, size, stride != first,
+                                                                          stride == 1 and not stepped), []
         for chain in chains:
             support = sum(float(pairs[p].support[k]) for p, k in chain.picks.items()) / len(pairs)
             others = [[pairs[q].matrices[c.picks[q]] for c in chains if c is not chain and q in c.picks] for q in range(len(pairs))]

@@ -662,7 +662,7 @@ def test_a_trend_refined_off_the_line_lands_at_the_speed_of_the_nearest_move(dev
     pairs[2].matrices[k[2]] = g.translation(-11.2, 0.0)
     for q in (3, 4, 5):
         pairs[q] = tracks.Pair(pairs[q].matrices[:1], pairs[q].models[:1], pairs[q].support[:1], pairs[q].decisive[:1])
-    chain = tracks._follow(lum, pairs, 1, k[1], set(), tau, SIZE, True)
+    chain = tracks._follow(lum, pairs, 1, k[1], set(), tau, SIZE, True, False)
     assert all(chain.states.get(q) == tracks.MOVE for q in (3, 4, 5))
     assert all(abs(float(pairs[q].matrices[chain.picks[q]][0, 2]) + 10) < 0.25 for q in (3, 4, 5))
 
@@ -733,7 +733,7 @@ def test_a_chain_of_one_move_takes_no_refined_trend(device):
     pairs = tracks._pairs(lum, half, tracks._seeds(half[:-1], half[1:], SIZE), tau)
     pairs[1] = tracks.Pair(pairs[1].matrices[:1], pairs[1].models[:1], pairs[1].support[:1], pairs[1].decisive[:1])
     k = int(np.argmin([abs(float(m[0, 2]) + 10) for m in pairs[0].matrices]))
-    chain = tracks._follow(lum, pairs, 0, k, set(), tau, SIZE, True)
+    chain = tracks._follow(lum, pairs, 0, k, set(), tau, SIZE, True, False)
     assert chain.states.get(1) != tracks.MOVE
 
 
@@ -772,3 +772,35 @@ def test_a_coarse_redraw_takes_the_trend_not_the_slide_of_a_drawing_in_front(dev
     monkeypatch.setattr(tracks, '_proposed', lambda *args: None)
     found = moving(tracks.estimate(frames))
     assert len(found) == 1 and error(found[0], truth) < 1
+
+
+def test_a_short_tilt_that_slows_down_sharply_is_one_track(device):
+    """A tilt on ones short enough to be linked on consecutive frames speeds up to 60 px a frame, then drops to 40 between
+    two pairs: the line through its moves misses the next one by 18 px, and the frames, read under it, show the move."""
+    v = [-5.0 - 2.75 * k for k in range(20)] + [-58.0, -60.0, -60.0, -59.0, -40.0, -32.0, -25.0, -19.0, -14.0, -10.0, -7.0,
+                                                -4.0]
+    truth = [g.translation(-40, -40 + float(y)) for y in np.cumsum([0.0] + v)]
+    found = moving(tracks.estimate(frames_of([(texture(1300, 464, device, 90), None, truth)], len(truth), device)))
+    assert len(found) == 1 and error(found[0], truth) < 0.1
+
+
+def test_a_candidate_off_the_trend_the_frames_do_not_prefer_is_no_move(device):
+    """A chain of one move at -10 px whose region covers the whole frame, over a cel on 60 percent of it sliding at -16: where
+    its own seed is missing, the cel's motion explains most of the region, but the trend is the closer on 40 percent of
+    it, so on a short shot on ones the pair is not a move at the cel's speed."""
+    mask = torch.zeros(400, 900, device=device)
+    mask[:, 300:900] = 1
+    frames = frames_of([(texture(400, 900, device, 67), None, offset(-150, -30, pan([-10.0] * 2))),
+                        (texture(400, 900, device, 68), mask, offset(-150, -30, pan([-16.0] * 2)))], 3, device)
+    lum, half = tracks._levels(frames)
+    tau = tracks._noise(lum, half, SIZE)[0]
+    pairs = tracks._pairs(lum, half, tracks._seeds(half[:-1], half[1:], SIZE), tau)
+    near = [[abs(float(m[0, 2]) - v) for m in pr.matrices] for pr, v in zip(pairs, (-10, -10))]
+    k, front = int(np.argmin(near[0])), int(np.argmin([abs(float(m[0, 2]) + 16) for m in pairs[1].matrices]))
+    assert near[0][k] < 0.5 and abs(float(pairs[1].matrices[front][0, 2]) + 16) < 0.5
+    decisive = pairs[0].decisive.clone()
+    decisive[k] = 1.0
+    pairs[0] = pairs[0]._replace(decisive=decisive)
+    pairs[1] = tracks.Pair(pairs[1].matrices[[0, front]], [pairs[1].models[0], pairs[1].models[front]],
+                           pairs[1].support[[0, front]], pairs[1].decisive[[0, front]])
+    assert tracks._follow(lum, pairs, 0, k, set(), tau, SIZE, False, True).states.get(1) != tracks.MOVE

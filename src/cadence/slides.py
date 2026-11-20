@@ -501,36 +501,36 @@ def glide(frames: Tensor, tracks: list[Track], split: Callable[..., list[Layer]]
     cache: dict[int, tuple] = {}
 
     def state(n: int) -> tuple:
-        """Frame `n`'s base layers (its back colour, then the front's specks in no part and the lighting), its parts
-        back to front as (part, corner, crop), and the back's pixels from other frames and those invented."""
+        """Frame `n`'s base layers (its back colour, then the front's specks in no part and the lighting), its drawings
+        back to front as (the part whose path they follow, corner, crop), each one crop so no seam opens inside it, and
+        the back's pixels from other frames and those invented."""
         if n not in cache:
             base = split(n)
             front, lit, a = base[-1], light(n), io.to_float(frames[n])
             trans, here = front.transmission, labels[n]
-            ids = [i for i in here.unique().tolist() if i >= 0]
-            root = _hosts(here, found)
-            glides = {i: gliding[root[i]] for i in ids}
-            masks = {i: up(here == i) for i in ids}
-            anyone = torch.stack(list(masks.values())).any(0) if ids else torch.zeros(size, dtype=torch.bool, device=device)
+            root, masks = _hosts(here, found), {}
+            for i in [i for i in here.unique().tolist() if i >= 0]:
+                masks[root[i]] = masks.get(root[i], False) | (here == i)
+            masks = {r: up(m) for r, m in masks.items()}
+            anyone = torch.stack(list(masks.values())).any(0) if masks else torch.zeros(size, dtype=torch.bool, device=device)
             soft = trans.amin(0) < SOLID
             paints, rest = {}, soft.clone()
-            for i in ids:
-                core = masks[i] & ~layers_.dilate(~masks[i], RIM) if glides[i] else torch.zeros_like(soft)
-                paints[i] = core, (layers_.dilate(masks[i], RIM) & ~anyone | masks[i]) & soft & ~core
-                rest &= ~(paints[i][0] | paints[i][1])
-            moving = torch.stack([p[0] | p[1] for i, p in paints.items() if glides[i]] or [torch.zeros_like(soft)]).any(0)
+            for r, m in masks.items():
+                core = m & ~layers_.dilate(~m, RIM) if gliding[r] else torch.zeros_like(soft)
+                paints[r] = core, (layers_.dilate(m, RIM) & ~anyone | m) & soft & ~core
+                rest &= ~(paints[r][0] | paints[r][1])
+            moving = torch.stack([p[0] | p[1] for r, p in paints.items() if gliding[r]] or [torch.zeros_like(soft)]).any(0)
             colour, taken, unseen = behind(n, base, moving)
             painted = front.colour + trans * (base[0].colour - colour) - trans * lit
             low = Layer(front.track, torch.where(rest, painted + trans * lit, lit), torch.where(rest, trans, 1.0))
-            kept = [i for i in ids if (paints[i][0] | paints[i][1]).any()]
-            whose = {i: chains[root[i]] for i in kept}
+            kept = [r for r, p in paints.items() if (p[0] | p[1]).any()]
             ahead = lambda c, d: depth.get((c, d), 0) > depth.get((d, c), 0) + 2
-            rank = {i: sum(ahead(whose[i], whose[j]) - ahead(whose[j], whose[i]) for j in kept) for i in kept}
+            rank = {r: sum(ahead(chains[r], chains[s]) - ahead(chains[s], chains[r]) for s in kept) for r in kept}
             order = []
-            for i in sorted(kept, key=lambda i: (rank[i], root[i] != i)):
-                core, rim = paints[i]
+            for r in sorted(kept, key=rank.get):
+                core, rim = paints[r]
                 corner, crop = _crop(core | rim, torch.where(core, a, painted), torch.where(core, 0.0, trans[0]))
-                order.append((root[i], corner, crop))
+                order.append((r, corner, crop))
             while len(cache) >= KEEP:
                 cache.pop(next(iter(cache)))
             cache[n] = [base[0]._replace(colour=colour), low], order, taken, unseen

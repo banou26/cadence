@@ -237,6 +237,24 @@ def test_a_drawing_whose_halves_a_redraw_moves_a_little_differently_glides_as_on
     assert len(gaps) > 30 and max(gaps) < 1
 
 
+def test_no_seam_opens_between_two_parts_of_a_drawing_that_glide_together(device):
+    case = shot(device, [Drawn(lambda k: (250.0 - 28 * k, 90.0), bear(device))])
+
+    def flow(n):
+        out = case.flow(n)
+        if n % 3 == 2:
+            right = torch.arange(SIZE[1], device=device)[None]
+            out[0, 0][(out[0, 0] == -28.0) & (right >= 250 - 28 * (n // 3))] = -36.0
+            out[1, 0][(out[1, 0] == 28.0) & (right >= 250 - 28 * (n // 3 + 1))] = 36.0
+        return out
+    layers = slides.glide(case.frames, case.tracks, case.split, flow)
+    for t, image in zip(render.times(15), outputs(case, layers)):
+        frame = to_float(case.frames[render.nearest(t, 15)])
+        (x0, y0), (x1, y1) = spot(frame, EYE), spot(image, EYE)
+        inside = torch.roll(red(frame) & ~dilate(~red(frame), 5), (round(y1 - y0), round(x1 - x0)), (0, 1))
+        assert red(image)[inside].all()
+
+
 def test_a_drawing_whose_flow_is_mostly_not_trusted_glides_whole(device):
     case = shot(device, [Drawn(lambda k: (250.0 - 30 * k, 90.0), bear(device))])
 

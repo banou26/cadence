@@ -194,7 +194,7 @@ def test_glide_is_off_by_default_and_changes_nothing_where_no_drawing_travels(tm
     assert np.array_equal(decoded(out / 'held-59.94.mkv', SIZE), written)
 
 
-def test_glide_leaves_what_the_variant_vouches_for_unjudged_and_counts_it(tmp_path, monkeypatch, run, device):
+def test_glide_writes_the_variant_s_own_outputs_and_leaves_what_it_vouches_for_unjudged(tmp_path, monkeypatch, run, device):
     case = layered(9, device)
     folder = folder_of(case.frames, tmp_path / 'held')
     monkeypatch.setattr(tracks_, 'estimate', lambda f: case.tracks)
@@ -208,13 +208,15 @@ def test_glide_leaves_what_the_variant_vouches_for_unjudged_and_counts_it(tmp_pa
             layers.vouched.append([t, 3, 1])
             return torch.ones(SIZE, dtype=torch.bool, device=device)
         layers.drawings, layers.free, layers.vouched = [], free, []
+        layers.at = lambda t, n=None: torch.full((3, *SIZE), 0.25, device=device)
         return layers
     monkeypatch.setattr(slides, 'glide', glide)
-    _, out = run('convert', str(folder), '--glide')
+    _, out = run('convert', str(folder), '--glide', '--lossless')
     summary = json.loads((out / 'summary.json').read_text())
     count = len(render.times(9))
     assert summary['vouched']['pixels'] == 3 * count and summary['vouched']['invented'] == count
     assert len(summary['vouched']['outputs']) == count and summary['scores']['made up']['made up'] == 0
+    assert (decoded(out / 'held-59.94.mkv', SIZE) == 16384).all()
 
 
 def two_speeds(device):

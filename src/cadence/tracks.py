@@ -26,6 +26,7 @@ POINTS = 1 << 16
 MISSES = 5.0
 PRIOR = 0.1
 REDRAWN = 0.24
+SEED = 0.004
 
 
 def _corners(size: tuple[int, int]) -> np.ndarray:
@@ -510,15 +511,16 @@ class Chain(NamedTuple):
 
 
 def _follow(lum: Tensor, pairs: list[Pair], p0: int, k0: int, used: set, tau: float, size: tuple[int, int],
-            gap: int = 4, still: int = 8) -> Chain:
+            propose: bool, gap: int = 4, still: int = 8) -> Chain:
     """The chain from candidate `k0` of pair `p0`, forwards then backwards, on the track's region (its decisive cells,
     carried along). At each pair the unused candidate closest to the expected motion (`_fit`), within 1 px plus 5
     percent of it on ones (else 2 px plus 100 percent: steps vary), is voted on that region against the identity
     (`_vote`): it holds when the identity explains three quarters of the told pixels and predicts them no worse, moves
     when the candidate explains most, else is redrawn, unless a candidate moving back against the expected motion
-    explains more (a snap back ends the chain before that pair). It stops after `gap` redraws in a row, `still` pairs
-    without a move, or where its region is down to a tenth of the seed's (a sliver leaving the frame must not pick up
-    what moves there). It starts and ends with a move, or with redraws that reach the end of the shot."""
+    explains more (a snap back ends the chain before that pair). With `propose`, on ones, where neither holds nor moves
+    the region, the trend refined on it may (`_proposed`). It stops after `gap` redraws in a row, `still` pairs without
+    a move, or where its region is down to a tenth of the seed's (a sliver leaving the frame must not pick up what moves
+    there). It starts and ends with a move, or with redraws that reach the end of the shot."""
     eye, moves = torch.eye(3, dtype=torch.float64), {p0: _shift(pairs[p0].matrices[k0], size)}
     states, picks, regions = {p0: MOVE}, {p0: k0}, {p0: pairs[p0].decisive[k0]}
     least = max(1.0, 0.1 * float(pairs[p0].decisive[k0].sum()))
@@ -534,7 +536,14 @@ def _follow(lum: Tensor, pairs: list[Pair], p0: int, k0: int, used: set, tau: fl
             cands = sorted((c for c in off if off[c] < tol), key=off.get)[:1]
             m = pairs[q].matrices[cands[0]] if cands else _motion(expected, size)
             vote = _vote(lum[q:q + 1], lum[q + 1:q + 2], seen, m, tau)
-            if vote[2] >= 0.5 and vote[0] >= 0.75:
+            held = vote[2] >= 0.5 and vote[0] >= 0.75
+            if propose and ones and not (held or cands and vote[1] >= 0.5):
+                found = _proposed(lum, pairs[q], q, seen, (expected, moves[min(moves, key=lambda p: abs(p - q))]), tol,
+                                  pairs[p0].models[k0], tau, {c for p, c in used if p == q})
+                if found:
+                    (pairs[q], c, vote), cands = found, [found[1]]
+                    m = pairs[q].matrices[c]
+            if held:
                 states[q], motion, misses = HOLD, eye, 0
             elif cands and vote[1] >= 0.5:
                 states[q], picks[q], motion, misses, last = MOVE, cands[0], m, 0, q
@@ -561,10 +570,38 @@ def _follow(lum: Tensor, pairs: list[Pair], p0: int, k0: int, used: set, tau: fl
     return Chain(dict(sorted(states.items())), picks, regions)
 
 
+def _proposed(lum: Tensor, pair: Pair, q: int, region: Tensor, near: tuple, tol: float, model: str, tau: float,
+              taken: set) -> tuple[Pair, int, list[float]] | None:
+    """The trend `near[0]` (a `_shift`) refined on the cells `region` of pair `q` (luma `lum`) as `_pairs` refines (at
+    full resolution it drifted 0.7 px a pair on a dark wall), where it lands within `tol` px of one of `near` (the line
+    through a chain's nearest moves, or the nearest move's own speed where that line is bent by a misread move) and
+    explains most of the region (`_vote`): `pair`, the index and the vote of the candidate it lands on (within 0.6 px)
+    unless that one is `taken`, or of itself as one more candidate if it explains decisively at least twice the share
+    a chain's seed needs (a motion no peak showed: soft paint, a peak just under its bound). Else None."""
+    size = tuple(lum.shape[-2:])
+    a, b = F.avg_pool2d(lum[q:q + 2].float(), 2).split(1)
+    weight = _spread_cells(region.to(lum.device), a.shape[-2:], CELL)[None, None]
+    m = _finer(_align(a, b, _finer(_motion(near[0], size)[None], 0.5), weight, model, tau / 2), 2.0)[0].cpu()
+    vote = _vote(lum[q:q + 1], lum[q + 1:q + 2], region, m, tau)
+    if min(np.abs(_shift(m, size) - e).max() for e in near) >= tol or vote[1] < 0.5:
+        return None
+    on = [c for c in range(1, len(pair.matrices)) if np.abs(_shift(pair.matrices[c], size) - _shift(m, size)).max() < .6]
+    if on:
+        return None if on[0] in taken else (pair, on[0], vote)
+    ms = torch.cat([pair.matrices, m[None]])
+    r, shown, valid = _readings(lum[q:q + 1], lum[q + 1:q + 2], ms.to(lum.device))
+    d = _decisive(r, shown, valid, _energy(r, tau), tau)[-1].float()
+    if float(d.mean()) < 2 * SEED:
+        return None
+    return Pair(ms, pair.models + [model], torch.cat([pair.support, d.mean()[None].cpu()]),
+                torch.cat([pair.decisive, F.avg_pool2d(d[None, None], CELL)[0].cpu()])), len(pair.matrices), vote
+
+
 def _agree(a: Chain, b: Chain, pairs: list[Pair], size: tuple[int, int], gap: int = 10) -> bool:
     """Whether two chains follow one track: their moves agree within 1 px plus 5 percent on 80 percent of the pairs
     where both move, or the first move of the later one lies on the line of the earlier one's moves (`_fit`, within
-    2 px plus 10 percent on ones, else plus the motion), `gap` pairs apart at most."""
+    2 px plus 10 percent where either moves on ones, else plus the motion: a drawing that steps does not continue a
+    pan), `gap` pairs apart at most."""
     ma = {q: _shift(pairs[q].matrices[k], size) for q, k in a.picks.items()}
     mb = {q: _shift(pairs[q].matrices[k], size) for q, k in b.picks.items()}
     both = set(ma) & set(mb)
@@ -575,7 +612,7 @@ def _agree(a: Chain, b: Chain, pairs: list[Pair], size: tuple[int, int], gap: in
         return False
     q = min(later)
     expected, ones = _fit(first, q)
-    return np.abs(later[q] - expected).max() < 2 + (0.1 if ones else 1.0) * np.abs(expected).max()
+    return np.abs(later[q] - expected).max() < 2 + (0.1 if ones or q + 1 in later else 1.0) * np.abs(expected).max()
 
 
 def _merge(chains: list[Chain], pairs: list[Pair], size: tuple[int, int]) -> list[Chain]:
@@ -592,16 +629,18 @@ def _merge(chains: list[Chain], pairs: list[Pair], size: tuple[int, int]) -> lis
     return out
 
 
-def _chains(lum: Tensor, pairs: list[Pair], tau: float, size: tuple[int, int], seed: float = 0.004,
+def _chains(lum: Tensor, pairs: list[Pair], tau: float, size: tuple[int, int], propose: bool,
             moves: int = 3) -> list[Chain]:
     """The chains of the shot, the strongest seeds first; a candidate a chain moves with is not used again. A chain
-    needs `moves` moves, and more moves than redraws (what moves only where the drawing changes is not a track)."""
+    needs `moves` moves, and more moves than redraws (what moves only where the drawing changes is not a track). With
+    `propose` (frames 8 apart, where a motion too soft for close frames is often no peak), a chain may take the trend
+    refined on its region (`_follow`); on close frames that made tracks of a tiled forest's alias and moved right ones."""
     used, out = set(), []
     for _, p, k in sorted(((float(s), p, k) for p, pr in enumerate(pairs) for k, s in enumerate(pr.support)
-                           if k and float(s) >= seed), reverse=True):
+                           if k and float(s) >= SEED), reverse=True):
         if (p, k) in used:
             continue
-        chain = _follow(lum, pairs, p, k, used, tau, size)
+        chain = _follow(lum, pairs, p, k, used, tau, size, propose)
         used.add((p, k))
         if len(chain.picks) >= moves and len(chain.picks) > list(chain.states.values()).count(REDRAW):
             used.update(chain.picks.items())
@@ -710,7 +749,7 @@ def _motions(frames: Tensor, full: Tensor, chain: Chain, pairs: list[Pair], tau:
             states[q], moves[q] = MOVE, move
     for step in (-1, 1):
         q = (min(states) if step == -1 else max(states)) + step
-        ones = q - step in moves and q - 2 * step in moves
+        ones = q - step in moves and _fit(moves, q, states)[1]
         while ones and 0 <= q < len(frames) - 1:
             trend = _motion(_fit(moves, q, most=4)[0], size)
             region = _carry(regions[q - step], torch.linalg.matrix_power(trend, step))
@@ -818,7 +857,7 @@ def estimate(frames: Tensor) -> list[Track]:
     for stride in [first] + [STRIDES[-1]] * (first < STRIDES[-1] and (count - 1) // STRIDES[-1] >= 4):
         lum, low = full[::stride], half[::stride]
         pairs = _pairs(lum, low, _seeds(low[:-1], low[1:], size), tau)
-        held, chains, tracks = np.zeros(len(pairs), dtype=bool), _chains(lum, pairs, tau, size), []
+        held, chains, tracks = np.zeros(len(pairs), dtype=bool), _chains(lum, pairs, tau, size, stride != first), []
         for chain in chains:
             support = sum(float(pairs[p].support[k]) for p, k in chain.picks.items()) / len(pairs)
             others = [[pairs[q].matrices[c.picks[q]] for c in chains if c is not chain and q in c.picks] for q in range(len(pairs))]

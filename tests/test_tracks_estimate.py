@@ -614,3 +614,138 @@ def test_a_step_is_judged_on_the_lines_of_a_cel_not_on_its_flat_paint(device):
         region = torch.ones(h // 8, w // 8)
         shares.append(tracks._redrawn(tracks._levels(frames)[0], [eye, step], {0: tracks.MOVE}, {0: region}, 3 / 255))
     assert shares[0] < 0.05 and shares[1] > tracks.REDRAWN
+
+
+def test_a_pan_on_ones_does_not_continue_a_drawing_that_steps():
+    """A pan cut into two chains (pairs 0-8 and 10-14) and a weaker drawing stepping on threes (moves at 4 and 7) whose
+    last step lies 6 px from the later half's first move, inside the wide tolerance of a stepped chain: the later half
+    moves on ones, so it does not continue the drawing, and the two halves of the pan are one track."""
+    eye, pan = torch.eye(3, dtype=torch.float64), g.translation(-18.0, 5.0)
+    pairs = [tracks.Pair(torch.stack([eye, pan, g.translation(-12.0, 8.0), g.translation(-30.0, 4.0)]),
+                         ['identity'] + ['translation'] * 3, torch.zeros(4), torch.zeros(4, 1, 1)) for _ in range(15)]
+
+    def chain(states, picks):
+        return tracks.Chain(states, picks, {q: torch.zeros(1, 1) for q in states})
+    first = chain({q: tracks.MOVE for q in range(9)}, {q: 1 for q in range(9)})
+    later = chain({q: tracks.MOVE for q in range(10, 15)}, {q: 1 for q in range(10, 15)})
+    drawing = chain({4: tracks.MOVE, 5: tracks.HOLD, 6: tracks.HOLD, 7: tracks.MOVE}, {4: 3, 7: 2})
+    merged = tracks._merge([first, later, drawing], pairs, SIZE)
+    assert len(merged) == 2 and any(0 in c.picks and 14 in c.picks for c in merged)
+
+
+def test_a_pan_that_is_a_seed_on_half_the_pairs_eight_frames_apart_is_one_track(device, monkeypatch):
+    """A pan on ones that close frames do not show (no seed) and that is a seed on three of six pairs 8 frames apart (on
+    the others its peak is under its bound, as soft clouds are; three moves and three redraws are no track): the trend
+    refined on the track's region is a candidate on the other pairs, so the pan is one track over the whole shot."""
+    truth = offset(-150, -30, pan([-2.0] * 48))
+    frames = frames_of([(texture(400, 900, device, 60), None, truth)], 49, device)
+    pairs = tracks._pairs
+
+    def few(lum, half, seeds, tau, **kw):
+        keep = {1, 2, 3} if len(seeds) == 6 else set()
+        return pairs(lum, half, [s if p in keep else (s[0][:1], s[1][:1]) for p, s in enumerate(seeds)], tau, **kw)
+    monkeypatch.setattr(tracks, '_pairs', few)
+    found = moving(tracks.estimate(frames))
+    assert len(found) == 1 and error(found[0], truth) < 0.1
+
+
+def test_a_trend_refined_off_the_line_lands_at_the_speed_of_the_nearest_move(device):
+    """A pan on ones at -10 px a pair whose second move was read 1.2 px fast, then three pairs with no seed: the line
+    through the two moves misses the pan by 2.4 px and more, the trend refined on the region lands at the speed of the
+    nearest move, and the chain moves on those pairs at the pan's speed."""
+    truth = offset(-150, -30, pan([-10.0] * 8))
+    frames = frames_of([(texture(400, 900, device, 61), None, truth)], 9, device)
+    lum, half = tracks._levels(frames)
+    tau = tracks._noise(lum, half, SIZE)[0]
+    pairs = tracks._pairs(lum, half, tracks._seeds(half[:-1], half[1:], SIZE), tau)
+    k = [int(np.argmin([abs(float(m[0, 2]) + 10) for m in pr.matrices])) for pr in pairs]
+    pairs[2].matrices[k[2]] = g.translation(-11.2, 0.0)
+    for q in (3, 4, 5):
+        pairs[q] = tracks.Pair(pairs[q].matrices[:1], pairs[q].models[:1], pairs[q].support[:1], pairs[q].decisive[:1])
+    chain = tracks._follow(lum, pairs, 1, k[1], set(), tau, SIZE, True)
+    assert all(chain.states.get(q) == tracks.MOVE for q in (3, 4, 5))
+    assert all(abs(float(pairs[q].matrices[chain.picks[q]][0, 2]) + 10) < 0.25 for q in (3, 4, 5))
+
+
+def test_a_pan_that_ends_on_redraws_is_extended_to_the_end_of_the_shot(device, monkeypatch):
+    """A pan on ones whose seed is under its bound on pairs 8, 9 and 11 to 16 (its chain ends on a move after two
+    redraws, at pair 10): past the chain each frame is measured while it shows the pan moving, so the pan is one track
+    to the end of the shot, not held for its last seven frames."""
+    truth = offset(-150, -30, pan([-9.0] * 17))
+    frames = frames_of([(texture(400, 900, device, 62), None, truth)], 18, device)
+    pairs = tracks._pairs
+
+    def few(lum, half, seeds, tau, **kw):
+        gone = {8, 9, 11, 12, 13, 14, 15, 16}
+        return pairs(lum, half, [(s[0][:1], s[1][:1]) if p in gone else s for p, s in enumerate(seeds)], tau, **kw)
+    monkeypatch.setattr(tracks, '_pairs', few)
+    found = moving(tracks.estimate(frames))
+    assert len(found) == 1 and error(found[0], truth) < 0.1
+
+
+
+def a_pair(device, side):
+    """Luma of two frames over a still textured backdrop in which a square of `side` px of another painting slides -10
+    px, the threshold, their pair with the identity as its only candidate, and the cells of the square."""
+    mask = torch.zeros(400, 900, device=device)
+    mask[100:100 + side, 200:200 + side] = 1
+    eye = g.translation(-60, -60)
+    frames = frames_of([(texture(400, 900, device, 63), None, [eye, eye]),
+                        (texture(400, 900, device, 64), mask, [eye, g.translation(-70, -60)])], 2, device)
+    lum, half = tracks._levels(frames)
+    tau = tracks._noise(lum, half, SIZE)[0]
+    region = torch.zeros(SIZE[0] // 8, SIZE[1] // 8)
+    region[5:5 + side // 8, 18:18 + side // 8] = 1
+    eye = torch.eye(3, dtype=torch.float64)
+    return lum, half, tau, tracks._pairs(lum, half, [(eye[None], ['identity'])], tau)[0], region
+
+
+def test_a_refined_trend_is_a_candidate_only_where_it_explains_as_much_as_a_seed(device):
+    """The trend of a chain refined on its region is a new candidate where it explains decisively twice the share a seed
+    needs (a square of 160 px moved), not where it explains a sliver (a square of 24 px)."""
+    trend = tracks._shift(g.translation(-10.0, 0.0), SIZE)
+    for side, found in ((24, False), (160, True)):
+        lum, _, tau, pair, region = a_pair(device, side)
+        got = tracks._proposed(lum, pair, 0, region, (trend, trend), 1.5, 'translation', tau, set())
+        assert (got is not None) == found and (not found or len(got[0].matrices) == 2)
+
+
+def test_a_refined_trend_takes_the_seed_it_lands_on(device):
+    """A trend 1.5 px off a seed, refined, lands on it: the seed is the candidate (no copy of it is added), unless another
+    chain moves with it."""
+    lum, half, tau, _, region = a_pair(device, 160)
+    ms = torch.stack([torch.eye(3, dtype=torch.float64), g.translation(-10.0, 0.0)])
+    pair = tracks._pairs(lum, half, [(ms, ['identity', 'translation'])], tau)[0]
+    trend = tracks._shift(g.translation(-11.5, 0.0), SIZE)
+    got = tracks._proposed(lum, pair, 0, region, (trend, trend), 1.6, 'translation', tau, set())
+    assert got is not None and got[1] == 1 and len(got[0].matrices) == 2
+    assert tracks._proposed(lum, pair, 0, region, (trend, trend), 1.6, 'translation', tau, {1}) is None
+
+
+def test_a_chain_of_one_move_takes_no_refined_trend(device):
+    """From a single move there is no trend to refine: where the next pair's seed is missing and the paint moves 2 px
+    faster (inside the wide tolerance of a chain that is not on ones), the pair is not a move at that speed."""
+    truth = offset(-150, -30, pan([-10.0, -12.0]))
+    frames = frames_of([(texture(400, 900, device, 65), None, truth)], 3, device)
+    lum, half = tracks._levels(frames)
+    tau = tracks._noise(lum, half, SIZE)[0]
+    pairs = tracks._pairs(lum, half, tracks._seeds(half[:-1], half[1:], SIZE), tau)
+    pairs[1] = tracks.Pair(pairs[1].matrices[:1], pairs[1].models[:1], pairs[1].support[:1], pairs[1].decisive[:1])
+    k = int(np.argmin([abs(float(m[0, 2]) + 10) for m in pairs[0].matrices]))
+    chain = tracks._follow(lum, pairs, 0, k, set(), tau, SIZE, True)
+    assert chain.states.get(1) != tracks.MOVE
+
+
+def test_a_refined_trend_is_not_pulled_by_grain_fixed_to_the_screen(device):
+    """Soft paint (a tenth of the usual contrast) panning 10 px under grain of 2 codes fixed to the screen: the trend,
+    refined as candidates are (at half resolution, where the grain averages out), lands on the paint's motion."""
+    truth = offset(-150, -30, pan([-10.0]))
+    clean = frames_of([(0.3 + 0.1 * (texture(400, 900, device, 66) - 0.5), None, truth)], 2, device, noise=0.0).float()
+    grain = 2.0 * 65535 / 255 * torch.randn(clean.shape[1:], generator=torch.Generator().manual_seed(3)).to(device)
+    lum, half = tracks._levels((clean + grain).clamp(0, 65535).round().to(torch.uint16))
+    tau = tracks._noise(lum, half, SIZE)[0]
+    pair = tracks._pairs(lum, half, [(torch.eye(3, dtype=torch.float64)[None], ['identity'])], tau)[0]
+    trend = tracks._shift(g.translation(-11.0, 0.0), SIZE)
+    got = tracks._proposed(lum, pair, 0, torch.ones(SIZE[0] // 8, SIZE[1] // 8), (trend, trend), 1.6, 'translation',
+                           tau, set())
+    assert got is not None and abs(float(got[0].matrices[got[1]][0, 2]) + 10) < 0.1

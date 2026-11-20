@@ -804,3 +804,28 @@ def test_a_candidate_off_the_trend_the_frames_do_not_prefer_is_no_move(device):
     pairs[1] = tracks.Pair(pairs[1].matrices[[0, front]], [pairs[1].models[0], pairs[1].models[front]],
                            pairs[1].support[[0, front]], pairs[1].decisive[[0, front]])
     assert tracks._follow(lum, pairs, 0, k, set(), tau, SIZE, False, True).states.get(1) != tracks.MOVE
+
+
+def no_seeds_on(gone, count):
+    """A `_pairs` that drops every candidate but the identity on the pairs `gone` of the linking with `count` pairs."""
+    pairs = tracks._pairs
+
+    def few(lum, half, seeds, tau, **kw):
+        drop = gone if len(seeds) == count else set()
+        return pairs(lum, half, [(s[0][:1], s[1][:1]) if p in drop else s for p, s in enumerate(seeds)], tau, **kw)
+    return few
+
+
+def test_past_its_chain_a_pan_is_not_held_by_a_drawing_held_in_front(device, monkeypatch):
+    """A pan of 9 px a frame under a drawing that holds still over the left two thirds of the frame, its seeds under their
+    bound on the last twelve pairs: past its chain each frame is measured while the pan shows moving, and its region
+    carried along, which slides under the drawing, does not make the pan hold where the drawing does."""
+    truth = offset(-150, -30, pan([-9.0] * 29))
+    mask = torch.zeros(400, 900, device=device)
+    mask[:, 100:400] = 1
+    frames = frames_of([(texture(400, 900, device, 74), None, truth), (texture(400, 900, device, 75), mask,
+                                                                         [g.translation(-150, -30)] * 30)], 30, device)
+    monkeypatch.setattr(tracks, '_pairs', no_seeds_on(set(range(17, 29)), 29))
+    found = moving(tracks.estimate(frames))
+    assert len(found) == 1 and error(found[0], truth) < 0.1
+

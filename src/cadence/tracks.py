@@ -725,8 +725,10 @@ def _motions(frames: Tensor, full: Tensor, chain: Chain, pairs: list[Pair], tau:
     with `close` (not where close frames could not tell the track's motion: what they see move in a redraw there is the
     drawings), the frames of a redraw moving over a pixel a frame judged one by one (`_judge` on luma `full`, nearest a
     move first; hidden where its region shows less texture than its moves and its 8 nearest moves do); a chain that
-    starts or ends on ones extended while `_judge` says it moves or is hidden. A redraw takes the trend of the moves
-    around it, past them its own. The model is similarity when most moves are, else translation, every motion on it."""
+    starts or ends on ones extended while `_judge` says it moves or is hidden, on its region less what the identity
+    explains decisively against the trend (a drawing held in front, that the region slides under, does not hold it). A
+    redraw takes the trend of the moves around it, past them its own. The model is similarity when most moves are, else
+    translation, every motion on it."""
     size = tuple(frames.shape[-2:])
     models = [pairs[q].models[k] for q, k in chain.picks.items()]
     model = 'similarity' if 2 * models.count('similarity') > len(models) else 'translation'
@@ -769,7 +771,10 @@ def _motions(frames: Tensor, full: Tensor, chain: Chain, pairs: list[Pair], tau:
         ones = q - step in moves and _fit(moves, q, states)[1]
         while ones and 0 <= q < len(frames) - 1:
             trend = _motion(_fit(moves, q, most=4)[0], size)
-            region = _carry(regions[q - step], torch.linalg.matrix_power(trend, step))
+            r, shown, valid = _readings(full[q:q + 1], full[q + 1:q + 2],
+                                        torch.stack([torch.eye(3, dtype=torch.float64), trend]).to(full.device))
+            held = F.avg_pool2d(_decisive(r, shown, valid, _energy(r, tau), tau)[:1].float(), CELL)[0].cpu()
+            region = _carry(regions[q - step], torch.linalg.matrix_power(trend, step)) * (1 - held)
             state, move, spread[q] = judge(q, region, min(every, seen(sorted(moves, key=lambda p: abs(p - q))[:8])))
             if state is None:
                 break

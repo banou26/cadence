@@ -210,14 +210,17 @@ transparent fronts so paint the frames cannot assign settles on the backmost pla
 order is chosen by the fit. A plane hidden at frame `n` takes, where the motion uncovers it, the frame just
 before or after `n`'s hold where that frame shows the plane alone, opaque and followed, moved along its track.
 
-A track that never moves gets no painting: it carries, as one more layer on top, what the planes do not explain.
-Per pixel a weight says how much keeps source timing: it rises where the residual is more than grain and the
-frame does not follow the planes that carry it to the next and previous frame, and falls where the frame follows
-its planes. So falling snow holds its place inside a source frame instead of riding the plane behind it, and
-when a plane is missing its paint steps as the source does instead of wobbling on another plane. A piece is
-held or moved whole (one decision per connected piece, its matte its own soft shape), so a flake is never
-torn; but a pixel that provably moves with a plane is never held and never light. A held piece whose residual is mostly soft (its 15 x 15 mean carries half its energy) is light: the still
-layer adds that soft part and the planes under it keep moving. A plane is shown only where the frames show
+A track that never moves gets no painting: it carries, as one more layer on top, what the frames do not prove
+to move. A plane that travels 2 px in a frame is told by the frames just outside the hold; a slower one over
+the frames by which it travels 6 px (at most 8): a pixel moves only where it matches its place in none of
+those frames, each showing its plates' paint there, the plates explain it, and a side's layers moved to it
+explain it, either as it is or with light (the difference's 7 x 7 mean) taken off. A pixel moves by the proven
+share of the decided pixels in its 15 x 15 window, fully only where a tenth of it is decided. The rest keeps
+source timing, one decision per hold: credit text fading or not, held drawings, snow, a slower painting with
+no track. Light stays where only the light-free reading proves the paint under it moving. (Before 2026-11-20
+this was decided from one frame to the next, and under a pixel a frame a pair cannot tell paint that rides a
+painting from paint that stands still: one soft piece covering most of the frame was judged light, and the end
+credits' text rode the clouds behind it by up to 0.6 px, which the owner saw.) A plane is shown only where the frames show
 its painting: past a rest at either end of the shot it has left when the rest shows under half as many of its
 pixels as the nearest frame it moves through (a tracker ends a track whose region leaves the frame with a
 rest, and a trunk "resting" off screen for 141 frames outvoted the 22 frames that showed its soft rim), and a
@@ -390,11 +393,11 @@ that no frame shows (about 2% of the picture an output was filled in).
   give one track, the window's. A drift that turns behind a crossing hand is lost (ep-a363). The second linking
   adds 22 to 27% to the estimator's time on a shot where nothing moves: following seeds that go nowhere; no
   cheap sure skip exists.
-- In planes mode, what the source holds still can move with a painting by up to half a pixel in in-between
-  outputs (the episode's shots 527 and 528, drifts of 0.8 px a frame under the end credits: the credit text up
-  to 0.40 px back and forth, a hat 0.46 px; measured 2026-11-20, not seen at normal size nor in 8x crops side
-  by side). On drifts under a pixel a frame the conversion and plain repetition were judged equal by eye
-  (shots 394, 527, 528). The outermost row or column of an in-between output can come from a neighbouring
-  drawing (1 px wide, one output long).
+- In planes mode soft paint that no 6 px of travel proves moving keeps source timing. The end-credit shots
+  and ep-a394 (drifts under a pixel a frame) are then written as repetition: moved right, their paintings
+  change no pixel past the noise threshold (the 2.4% they changed before was still content riding). On ep-a358
+  part of a redrawn mouth is held for two outputs (a 1 px seam at 6x). Planes mode's render costs about twice
+  what it did, and two runs of the same code differ (the fit is not deterministic). The outermost row or column
+  of an in-between output can come from a neighbouring drawing (1 px wide, one output long).
 - Several zooms at different rates in one shot (a zoom with parallax): one zoom is found, the others are not,
   so the shot is left as it is.

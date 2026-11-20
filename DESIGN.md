@@ -108,7 +108,11 @@ frames -> tracks -> layers (plates, planes) -> render -> encode
    coarse inference there. A chain ends where its region inside the frame is down to a tenth of its seed's (a
    sliver leaving the frame is not trusted). Past a chain's ends a track is extended frame by frame while the
    frames show it moving; a frame where its region holds still ends it, even where the guessed step would carry
-   the region out of the frame. A shot that steps is linked on consecutive frames. A track needs coherent support over at least 3 pairs. The identity track always
+   the region out of the frame. A shot that steps is linked on consecutive frames. When that finds no moving track, the shot is linked
+   again on frames 8 apart (if that leaves 4 pairs): a motion too slow, or on paint too soft, for close frames
+   to tell from holding still is found there (a walk in the snow panning at 0.28 px a frame, trees sliding
+   behind a held face). The identity's support comes from the pairs the tracks come from, or from the first
+   ones when nothing moves. A track needs coherent support over at least 3 pairs. The identity track always
    exists. A pair in which a track's own content is redrawn or hidden does not fix the track's step: it goes on
    at the speed of its neighbouring steps (continuity of velocity), never at the motion of whatever moved or hid
    it. A pair where a motion against the trend explains the track's region ends the chain (a reset is not a
@@ -286,7 +290,10 @@ under held drawings, 1% of the frame otherwise), or, without held drawings, one 
 pixels or over 10% of the judged motions are dragged. Under held drawings the raw made up patch is not a bound:
 the last guard writes it as its frame has it, and that shows only where the patch is then stuck. Looked at on
 four layered shots with raw patches of 108 to 225 (2026-11-20): the two under the stuck bound were clean as
-written (street-busy, a battle pan), the two over it were not. A mode is also ruled out when its outputs differ
+written (street-busy, a battle pan), the two over it were not. A shot in which nothing moves faster than half a pixel a frame (over 8 frames,
+so that a shake does not count) is not converted at all: between two outputs the picture would move under a
+quarter of a pixel, which nobody sees, and a 1 px border row taken from the next drawing can be (a walk in the
+snow panning at 0.3 px a frame: converted exactly, gain invisible). A mode is also ruled out when its outputs differ
 from both source frames around them on under 0.5% of the picture: nothing to gain, and whatever goes wrong is
 pure loss (a shot whose only tracks followed a drawing changed 0.2% of the picture and made a face shimmer; no
 score saw it, since a track that follows a drawing explains that drawing). The whole shot then falls back, in
@@ -325,6 +332,7 @@ settings), so the highest number is the newest.
   one continuous track. Such a shot is left as it is until tracks can carry breaks.
 - Motion slower than about a pixel a frame cannot be told from standing still on one pair of frames. Linking
   on frames further apart finds it on shots that move on ones (long-pan's planes at 2.3 and 0.8 px a frame);
-  on a shot that steps it is still missed.
+  on a shot that steps it is found only when nothing else there moves rigidly.
+- A camera shake that reverses every frame or two is not a track: its knots do not predict each other.
 - Several zooms at different rates in one shot (a zoom with parallax): one zoom is found, the others are not,
   so the shot is left as it is.

@@ -102,6 +102,22 @@ def test_a_conversion_that_changes_next_to_nothing_is_not_made(tmp_path, monkeyp
     assert json.loads((run('convert', shot_folder, '--mode', 'moved')[1] / 'summary.json').read_text())['mode'] == 'moved'
 
 
+def test_a_move_under_half_a_pixel_a_frame_is_not_converted(tmp_path, monkeypatch, run, device):
+    slow = str(folder_of(to_u16(shot(pan(-0.3, 12), device)), tmp_path / 'slow'))
+    monkeypatch.setattr(tracks_, 'estimate', lambda f: [still(len(f)), pan(-0.3, len(f))])
+    summary = json.loads((run('convert', slow)[1] / 'summary.json').read_text())
+    assert summary['mode'] == 'repeat' and '0.30 px a frame' in summary['why'][0]
+    monkeypatch.setattr(tracks_, 'estimate', lambda f: [still(len(f)), pan(-0.6, len(f))])
+    quick = str(folder_of(to_u16(shot(pan(-0.6, 12), device)), tmp_path / 'quick'))
+    assert json.loads((run('convert', quick)[1] / 'summary.json').read_text())['mode'] == 'moved'
+    # a burst inside a slow shot is a move: its fastest second counts, not its mean
+    burst = torch.cat([torch.zeros(10), torch.linspace(0, 40, 9), torch.full((11,), 40.0)]) / torch.arange(30).clamp(min=1)
+    moves = pan(-1.0, 30).matrices.clone()
+    moves[:, 0, 2] = moves[:, 0, 2] * burst.to(moves)
+    track = pan(-1.0, 30)._replace(matrices=moves)
+    assert cli._speed(track, SIZE) > 4 and cli._speed(pan(-0.3, 30), SIZE) == pytest.approx(0.3, abs=0.01)
+
+
 def test_the_side_by_side_is_labelled_on_both_halves(tmp_path, monkeypatch, run, device):
     frames = to_u16(0.4 * torch.ones(6, 3, 64, 160, device=device))
     monkeypatch.setattr(tracks_, 'estimate', lambda f: [still(len(f))])

@@ -43,6 +43,7 @@ PAIR = 2.0          # layers: a plane that travels this far (px) in a frame is t
 REACH = 6.0         # layers: a slower one over the frames by which it has travelled this far, grain or not (credit text)
 SPAN = 8            # layers: at most this many frames on each side
 BLUR = 7            # layers: light, the soft part of a difference, is its mean over this square
+DECIDED = 0.1       # layers: a pixel moves fully with its plane only where this share of its window is decided
 
 
 class Planes(NamedTuple):
@@ -568,19 +569,21 @@ def layers(frames: Tensor, tracks: list[Track], planes: Planes) -> Callable[[int
     plates only where the frames prove it, one decision for the frames of a hold. A plane that travels PAIR px in a frame
     is told by the frames just outside the hold: what their layers moved to frame n explain moves with it. A slower one
     is told over its span (`_reach`: on each side, the frame by which it has travelled REACH px), where paint on it and
-    paint standing still are far apart: the pixel no longer matches where it stands on any side, the plates' composite
-    explains it, and the layers of a side moved to frame n explain it. Each reading may first take the light off (the
-    difference's mean over BLUR x BLUR), with nothing unexplained within BLUR px (a big soft flake is no light). A
-    pixel moves by the proven share of the decided pixels of its window; one the plates do not explain (on a fast
-    plane: nor its reading) counts against. The rest keeps source timing on the still layer (still paint or text,
-    fading or not, a held drawing, a particle, a plane slower than the span can tell), as does the light where only the
-    reading with light taken off proves the paint under it moving. A pixel that provably moves with a plane to both
-    neighbouring frames (`evaluate.follows`) is never held.
+    paint standing still are far apart: the pixel no longer matches where it stands on any side, each side's frame
+    showing its plates' paint there (a particle there leaves the pixel unproven), the plates' composite explains it,
+    and the layers of a side moved to frame n explain it. Each reading may first take the light off (the difference's
+    mean over BLUR x BLUR), with nothing unexplained within BLUR px (a big soft flake is no light). A pixel moves by the
+    proven share of the decided pixels of its window, fully only where DECIDED of the window is decided (chance proof
+    does not carry undecided soft paint); one the plates do not explain (on a fast plane: nor its reading) counts
+    against. The rest keeps source timing on the still layer (still paint or text, fading or not, a held drawing, a
+    particle, a plane slower than the span can tell), as does the light where only the reading with light taken off
+    proves the paint under it moving. A pixel that provably moves with a plane to both neighbouring frames
+    (`evaluate.follows`) is never held.
     """
     size, count = tuple(frames.shape[-2:]), len(frames)
     cache: dict[int, list[Layer]] = {}
     given: dict[int, tuple] = {}
-    residuals: dict[int, list[Tensor]] = {}
+    residuals: dict[int, tuple] = {}
     still = [g for g, t in enumerate(tracks) if len(tracks_.runs(t)) <= 1][:1]
     tau = evaluate.noise(frames, [tracks[g] for g in planes.order])
     frame = lambda n: frames[n] if frames.is_floating_point() else to_float(frames[n])
@@ -597,12 +600,14 @@ def layers(frames: Tensor, tracks: list[Track], planes: Planes) -> Callable[[int
         weights = [(weights[-1][1],) * 2] + weights[-2::-1]
         return image, parts, weights, sum(v * f * f for v, f in weights)
 
-    def carried(m: int) -> list[Tensor]:
+    def carried(m: int) -> tuple[list[Tensor], Tensor]:
         if m not in residuals:
             image, parts, weights, norm = split(m)
+            composite = _over(parts)
             while len(residuals) >= 8:
                 residuals.pop(next(iter(residuals)))
-            residuals[m] = [(v * f * (image - _over(parts)) / norm).half() for v, f in weights]
+            residuals[m] = ([(v * f * (image - composite) / norm).half() for v, f in weights],
+                            _passes(image, composite, tau)[0].amax(0).half())
         return residuals[m]
 
     def gives(n: int) -> tuple:
@@ -617,15 +622,16 @@ def layers(frames: Tensor, tracks: list[Track], planes: Planes) -> Callable[[int
                 sides = pair if fast else [m for m in {_reach(tracks[g], lo, -1), _reach(tracks[g], hi, 1)} - {None}]
                 for m in set(sides) - set(readings):
                     steps = [tracks[h].matrices[m] @ torch.linalg.inv(tracks[h].matrices[n]) for h, _, _ in parts]
-                    moved = _over([(h, p + geometry.warp(r.float(), a)[0], t) for (h, p, t), r, a in zip(parts, carried(m), steps)])
-                    readings[m] = 1 - _passes(image, frame(m), tau, False)[0], _passes(image, moved, tau)[0]
+                    shares, shows = carried(m)
+                    moved = _over([(h, p + geometry.warp(r.float(), a)[0], t) for (h, p, t), r, a in zip(parts, shares, steps)])
+                    readings[m] = (1 - _passes(image, frame(m), tau, False)[0]) * shows, _passes(image, moved, tau)[0]
                 follows.append(torch.stack([readings[m][1] for m in sides]).amax(0) if sides else 0 * explained)
                 follows[-1][1] *= -F.max_pool2d(-follows[-1][1:], 2 * BLUR + 1, 1, BLUR)[0]
                 p = follows[-1] * (explained * torch.stack([readings[m][0] for m in sides]).amin(0) if sides and not fast else float(fast))
                 support = (torch.maximum(explained, follows[-1]) if fast else explained).amax(0)
                 proof = proof + v * f * f / norm * torch.stack([p[0], p.amax(0), support])
             near = lambda x: F.avg_pool2d(x[None], 2 * BLUR + 1, 1, BLUR, count_include_pad=False)[0]
-            moves = proof[2] * near(proof[1]) / (near(proof[1]) + near(1 - proof[2])).clamp(min=SNAP)
+            moves = proof[2] * near(proof[1]) / (near(proof[1]) + near(1 - proof[2])).clamp(min=DECIDED)
             stays, light = (1 - moves if still else 0.0), (light * (moves - proof[0]).clamp(min=0)).half()
             for moving in evaluate.follows(frames, tracks, n, tau).values() if still else ():
                 stays = stays * ~moving

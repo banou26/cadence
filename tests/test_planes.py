@@ -666,21 +666,41 @@ def test_two_paintings_each_move_at_their_own_rate(device):
             assert moves_by(out, scene.frames[n], (scene.transmission[n, 1, 0] < 0.02) & inner, candidates) == candidates[2]
 
 
-def test_soft_paint_that_holds_still_beside_a_sliding_painting_stays_still(device):
+@pytest.mark.parametrize('snow', [0, 15])
+def test_soft_paint_that_holds_still_beside_a_sliding_painting_stays_still(device, snow):
     h, w = SIZE
     y, x = torch.meshgrid(torch.arange(h, dtype=torch.float64, device=device),
                           torch.arange(w, dtype=torch.float64, device=device), indexing='ij')
     soft = F.avg_pool2d(texture(x, y, 11)[None], 9, 1, 4, count_include_pad=False)[0]
     gen = torch.Generator(device=device).manual_seed(6)
+    at = torch.rand((COUNT, snow, 2, 1, 1), generator=gen, device=device) * torch.tensor([w, 40.0], device=device)[:, None, None]
+    flakes = (0.5 * (1.2 - ((x - at[:, :, 0]) ** 2 + (y - at[:, :, 1]) ** 2).sqrt() / 2.5).clamp(0, 1)).sum(1).clamp(max=0.5).float()
     frames = torch.stack([torch.where(y < 44, soft, texture(x + 0.8 * n, y, 10)) for n in range(COUNT)])
+    frames = flakes[:, None] * 0.9 + (1 - flakes[:, None]) * frames
     frames = (frames + CODE * torch.randn(frames.shape, generator=gen, device=device)).clamp(0, 1)
     tracks = [Track(torch.stack([g.translation(-0.8 * n, 0.0, device) for n in range(COUNT)]), 'translation', SIZE, 0.5),
               still(device)]
     split = planes.layers(frames, tracks, planes.solve(frames, tracks, USE))
     top, bottom = torch.zeros(SIZE, dtype=torch.bool, device=device), torch.zeros(SIZE, dtype=torch.bool, device=device)
     top[8:36, 8:-8], bottom[52:-8, 8:-8] = True, True
-    for n in range(2, COUNT - 2):
+    for n in range(COUNT):
+        away = top & (F.max_pool2d(flakes[n][None, None], 15, 1, 7)[0, 0] == 0)
         for t in between(n):
             out, step = output(frames, tracks, split, t), (-0.8 * (t - n), 0.0)
-            assert moves_by(out, frames[n], top, [(0.0, 0.0), step]) == (0.0, 0.0)
+            assert float((out - frames[n]).abs().amax(0)[away].max()) < CODE
             assert moves_by(out, frames[n], bottom, [(0.0, 0.0), step]) == step
+
+
+def test_a_fast_painting_whose_contrast_changes_moves_whole_as_its_neighbours_prove(device):
+    h, w = SIZE
+    y, x = torch.meshgrid(torch.arange(h, dtype=torch.float64, device=device),
+                          torch.arange(w, dtype=torch.float64, device=device), indexing='ij')
+    gen = torch.Generator(device=device).manual_seed(7)
+    paint = [texture(x + 3.1 * n, y - 0.1 * n, 10) for n in range(COUNT)]
+    frames = torch.stack([p.mean((1, 2), keepdim=True) + (0.5 + n / (COUNT - 1)) * (p - p.mean((1, 2), keepdim=True))
+                          for n, p in enumerate(paint)])
+    frames = (frames + CODE * torch.randn(frames.shape, generator=gen, device=device)).clamp(0, 1)
+    tracks = [Track(torch.stack([g.translation(-3.1 * n, 0.1 * n, device) for n in range(COUNT)]), 'translation', SIZE, 0.5),
+              still(device)]
+    split = planes.layers(frames, tracks, planes.solve(frames, tracks, USE))
+    assert max(float(kept(split, n)[8:-8, 8:-8].mean()) for n in range(COUNT)) < 0.02

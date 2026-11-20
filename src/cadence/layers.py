@@ -214,16 +214,17 @@ def _regions(a: Tensor, front: Tensor, back: Tensor, thr: float) -> Tensor:
     return keep[labels]
 
 
-def _label(a: Tensor, ev: Evidence, b: Tensor, known: Tensor, ok: Tensor, thr: float) -> tuple[Tensor, Tensor, Tensor]:
+def _label(a: Tensor, ev: Evidence, b: Tensor, known: Tensor, ok: Tensor, inside: Tensor,
+           thr: float) -> tuple[Tensor, Tensor, Tensor]:
     """A frame's front mask, lighting field and the pixels unlike the plate. Decided front: it held while the backdrop
-    moved, or it is unlike the plate and `lost` or flat nearer a pixel that held than one that moved. Decided back: it
-    moved with the backdrop, or it is `lost` and like the plate. The rest is left to `_regions`. The lighting field is
-    read from the pixels `ok`, which must be backdrop."""
+    moved, or it is unlike the plate and `lost` or flat nearer a pixel that held than one that moved (`inside`, from
+    `nearer`). Decided back: it moved with the backdrop, or it is `lost` and like the plate. The rest is left to
+    `_regions`. The lighting field is read from the pixels `ok`, which must be backdrop."""
     light = lighting(a - b, ok & known)
     lit = b + field(light, tuple(a.shape[-2:]))
     off = (F.relu(-F.max_pool2d(-lit[None], 3, 1, 1)[0] - a) + F.relu(a - F.max_pool2d(lit[None], 3, 1, 1)[0])).amax(0)
     like, unlike = (off < PLATE * thr) & known, (off >= PLATE * thr) & known
-    front = ev.front | ((ev.lost | (ev.either & nearer(ev.front, ev.once))) & unlike)
+    front = ev.front | ((ev.lost | (ev.either & inside)) & unlike)
     return _moving(_regions(a, front, ev.once | (ev.lost & like), thr), unlike, ev), light, unlike
 
 
@@ -359,17 +360,18 @@ def split(frames: Tensor, tracks: list[Track]) -> Callable[..., list[Layer]] | N
     told = [bool((~ev.either).any()) for ev in proof]
     plate = plates.build(back, lambda n: (frame(n), proof[n].once))
     fronts = None
-    for again in (True, True, False):
-        ok = [proof[n].once if fronts is None else ~dilate(fronts[n], 4)
-              for n in range(count)]
-        with ThreadPoolExecutor(THREADS) as pool:
+    with ThreadPoolExecutor(THREADS) as pool:
+        inside = list(pool.map(lambda ev: nearer(ev.front, ev.once), proof))
+        for again in (True, True, False):
+            ok = [proof[n].once if fronts is None else ~dilate(fronts[n], 4) for n in range(count)]
             views = (plates.view(plate, back.matrices[n], size) for n in range(count))
-            labelled = list(pool.map(lambda n, view: _label(frame(n), proof[n], *view, ok[n], thr), range(count), views,
-                                     buffersize=THREADS))
-        fronts, lights, unlike = (list(x) for x in zip(*labelled))
-        if again:
-            seen = plates.build(back, lambda n: (frame(n) - shine(n), ~dilate(fronts[n], 4) & told[n]))
-            plate = plates.Plate(torch.where(seen.known[None], seen.colour, plate.colour), seen.known | plate.known, plate.origin)
+            labelled = list(pool.map(lambda n, view: _label(frame(n), proof[n], *view, ok[n], inside[n], thr),
+                                     range(count), views, buffersize=THREADS))
+            fronts, lights, unlike = (list(x) for x in zip(*labelled))
+            if again:
+                seen = plates.build(back, lambda n: (frame(n) - shine(n), ~dilate(fronts[n], 4) & told[n]))
+                plate = plates.Plate(torch.where(seen.known[None], seen.colour, plate.colour), seen.known | plate.known,
+                                     plate.origin)
     near = [{m: kept[n][m] & dilate(fronts[n], NEAR) for m in kept[n]} for n in range(count)]
     carry = _over_holds(count, lambda n: fronts[n][None].float(), front, near)
     fronts = [f | (e[0].to(f.device) > 0) for f, e in zip(fronts, carry)]

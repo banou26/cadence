@@ -379,5 +379,11 @@ that no frame shows (about 2% of the picture an output was filled in).
   written as repetition, a stutter no score sees; a check on the picture's tiles was tried and cannot see it
   either, the wall is too faint). A drift that turns behind a crossing hand is lost (ep-a363). The second
   linking adds about 40% to the estimator's time on a shot where nothing moves.
+- In planes mode, what the source holds still can move with a painting by up to half a pixel in in-between
+  outputs (the episode's shots 527 and 528, drifts of 0.8 px a frame under the end credits: the credit text up
+  to 0.40 px back and forth, a hat 0.46 px; measured 2026-11-20, not seen at normal size nor in 8x crops side
+  by side). On drifts under a pixel a frame the conversion and plain repetition were judged equal by eye
+  (shots 394, 527, 528). The outermost row or column of an in-between output can come from a neighbouring
+  drawing (1 px wide, one output long).
 - Several zooms at different rates in one shot (a zoom with parallax): one zoom is found, the others are not,
   so the shot is left as it is.

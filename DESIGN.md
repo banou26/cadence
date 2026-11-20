@@ -376,9 +376,13 @@ that no frame shows (about 2% of the picture an output was filled in).
   on frames further apart finds it on shots that move on ones (long-pan's planes at 2.3 and 0.8 px a frame);
   on a shot that steps it is found only when nothing else there moves rigidly.
 - A camera shake that reverses every frame or two is not a track: its knots do not predict each other.
-- Soft clouds and a sky behind walking figures are tracked on frames 8 apart (ep-a120, ep-a121), but the
-  layers stage holds them (99.8% of the frame front: it cannot prove soft paint moves), so they are not
-  converted. ep-a92's track goes on to its last frame but drifts slow there (0.75 to 1.76 px a frame of 18.4
+- Soft clouds and a sky behind walking figures (ep-a120, ep-a121) are tracked on frames 8 apart, but the
+  layers stage holds them (99.8% of the frame front): neighbours cannot tell soft paint from holding still.
+  Proofs read on frames 2 to 8 apart moved them (9e99d1a), yet changed 0.11 to 0.13% of the picture, under the
+  gate's 0.5% (the sky glides 1.4 px an output and changes by 0.08 to 0.18 codes), and tore drawings (a redrawn
+  drawing proven by chance, then taken into the plate), so they were dropped (7d6277f). A soft light held over
+  a moving backdrop reads the paint under it as held (street-busy's firs, ep-a328's branch): a lighting field
+  per reading fixes those and pushes ep-a328 over the strip bound. ep-a92's track goes on to its last frame but drifts slow there (0.75 to 1.76 px a frame of 18.4
   over frames 54 to 57: within a pixel the frames hardly tell a measure from the trend it starts at, and the
   trend compounds each slow measure); the layers stage then holds more of those frames, and output 144 shows a
   torn mortar joint. s1-day-pan's background is right to frame 26 and holds from 28 while it moves 50 to 2.6 px

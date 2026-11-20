@@ -749,3 +749,25 @@ def test_a_refined_trend_is_not_pulled_by_grain_fixed_to_the_screen(device):
     got = tracks._proposed(lum, pair, 0, torch.ones(SIZE[0] // 8, SIZE[1] // 8), (trend, trend), 1.6, 'translation',
                            tau, set())
     assert got is not None and abs(float(got[0].matrices[got[1]][0, 2]) + 10) < 0.1
+
+
+def test_a_coarse_redraw_takes_the_trend_not_the_slide_of_a_drawing_in_front(device, monkeypatch):
+    """Soft paint panning 3 px a frame that only pairs 8 frames apart show, the pair over frames 8 to 16 a redraw (no
+    seed, as soft paint under its bound), and over frames 9 to 15 a sharp drawing over most of the frame sliding 1 px a
+    frame: those frames take the trend of the moves around them, not the drawing's slide (ep-a120: a cloud track slowed
+    to 0.9 px a frame under a head slid on threes, where frames judged one by one took the head's steps)."""
+    truth = offset(-150, -30, pan([3.0] * 32))
+    mask = torch.zeros(400, 900, device=device)
+    mask[20:380, 315:880] = 1
+    slide = [g.translation(-200.0 + n - 9 if 9 <= n <= 15 else 5000.0, -60.0) for n in range(33)]
+    frames = frames_of([(0.4 + 0.3 * (texture(400, 900, device, 70) - 0.5), None, truth),
+                        (texture(400, 900, device, 71), mask, slide)], 33, device)
+    pairs = tracks._pairs
+
+    def few(lum, half, seeds, tau, **kw):
+        keep = {0, 2, 3} if len(seeds) == 4 else set()
+        return pairs(lum, half, [s if p in keep else (s[0][:1], s[1][:1]) for p, s in enumerate(seeds)], tau, **kw)
+    monkeypatch.setattr(tracks, '_pairs', few)
+    monkeypatch.setattr(tracks, '_proposed', lambda *args: None)
+    found = moving(tracks.estimate(frames))
+    assert len(found) == 1 and error(found[0], truth) < 1

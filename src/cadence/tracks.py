@@ -703,13 +703,14 @@ def _judge(lum: Tensor, q: int, region: Tensor, m: Tensor, expected: np.ndarray,
 
 
 def _motions(frames: Tensor, full: Tensor, chain: Chain, pairs: list[Pair], tau: float,
-             stride: int) -> tuple[list[Tensor], dict[int, str], str, dict[int, Tensor]]:
+             stride: int, close: bool = True) -> tuple[list[Tensor], dict[int, str], str, dict[int, Tensor]]:
     """Per pair of consecutive frames, the track's motion and state, and the cells of its first frame that show it: the
     chain's pairs, `stride` frames apart, spread over the frames they span along the curve through its moves (`_fit`);
-    the frames of a redraw moving over a pixel a frame judged one by one (`_judge` on luma `full`, nearest a move first;
-    hidden where its region shows less texture than its moves and its 8 nearest moves do); a chain that starts or ends
-    on ones extended while `_judge` says it moves or is hidden. A redraw takes the trend of the moves around it, past
-    them its own. The model is similarity when most moves are, else translation; every motion is projected on it."""
+    with `close` (not where close frames could not tell the track's motion: what they see move in a redraw there is the
+    drawings), the frames of a redraw moving over a pixel a frame judged one by one (`_judge` on luma `full`, nearest a
+    move first; hidden where its region shows less texture than its moves and its 8 nearest moves do); a chain that
+    starts or ends on ones extended while `_judge` says it moves or is hidden. A redraw takes the trend of the moves
+    around it, past them its own. The model is similarity when most moves are, else translation, every motion on it."""
     size = tuple(frames.shape[-2:])
     models = [pairs[q].models[k] for q, k in chain.picks.items()]
     model = 'similarity' if 2 * models.count('similarity') > len(models) else 'translation'
@@ -740,7 +741,7 @@ def _motions(frames: Tensor, full: Tensor, chain: Chain, pairs: list[Pair], tau:
         expected = _fit(moves, q, most=4)[0]
         m = _measure(frames, [q], [_motion(expected, size)], [region], model, tau)[0]
         return _judge(full, q, region, m, expected, texture, tau, size), _shift(m, size), expected
-    left = [q for q in states if states[q] == REDRAW and stride > 1 and np.abs(spread[q]).max() >= 1]
+    left = [q for q in states if close and states[q] == REDRAW and stride > 1 and np.abs(spread[q]).max() >= 1]
     while left:
         q = min(left, key=lambda q: min(abs(q - p) for p in moves))
         left.remove(q)
@@ -765,7 +766,7 @@ def _motions(frames: Tensor, full: Tensor, chain: Chain, pairs: list[Pair], tau:
             q in inferred else torch.eye(3, dtype=torch.float64) for q in range(len(frames) - 1)], states, model, regions
 
 
-def _solve(frames: Tensor, full: Tensor, chain: Chain, pairs: list[Pair], tau: float, stride: int,
+def _solve(frames: Tensor, full: Tensor, chain: Chain, pairs: list[Pair], tau: float, stride: int, close: bool = True,
            baselines: tuple[int, ...] = (1, 2, 4)) -> tuple[list[Tensor], str, dict[int, str], dict[int, Tensor]]:
     """The track's matrix at every frame, one per run of held frames: the least correction (linear in where the corners
     land) to its pair motions (`_motions`) that fits motions measured on its region between frames `baselines` apart
@@ -773,7 +774,7 @@ def _solve(frames: Tensor, full: Tensor, chain: Chain, pairs: list[Pair], tau: f
     is redrawn and, weighed `PRIOR`, where it moves (so nothing unmeasured zigzags). The first frame's is the identity.
     With its model and the states and regions of `_motions`."""
     size = tuple(frames.shape[-2:])
-    motions, states, model, regions = _motions(frames, full, chain, pairs, tau, stride)
+    motions, states, model, regions = _motions(frames, full, chain, pairs, tau, stride, close)
     count = len(motions) + 1
     run = np.cumsum([0] + [states.get(q, HOLD) != HOLD for q in range(count - 1)])
     chained = [torch.eye(3, dtype=torch.float64)]
@@ -863,7 +864,7 @@ def estimate(frames: Tensor) -> list[Track]:
             others = [[pairs[q].matrices[c.picks[q]] for c in chains if c is not chain and q in c.picks] for q in range(len(pairs))]
             if support < SUPPORT or not _rigid(lum, pairs, chain, others, tau, size):
                 continue
-            matrices, model, states, regions = _solve(frames, full, chain, pairs, tau, stride)
+            matrices, model, states, regions = _solve(frames, full, chain, pairs, tau, stride, stride == first)
             track = Track(torch.stack(matrices).to(device), model, size, support)
             if _misses(track) > MISSES or _redrawn(full, matrices, states, regions, tau) > REDRAWN:
                 continue

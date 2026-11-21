@@ -33,6 +33,8 @@ AROUND = 4
 HELD = 0.8
 CARRY = 2.0
 THREADS = 8
+OFF = 24 / 255
+DRAWN = 0.02
 
 
 class Evidence(NamedTuple):
@@ -41,7 +43,8 @@ class Evidence(NamedTuple):
     `front`: it held still on screen with a neighbour while the backdrop moved. `back`: it moved with the
     backdrop to every neighbour; `once`: to at least one (a redrawn part can travel like the backdrop for one
     pair). `either`: no neighbour can tell the two readings apart (flat paint). `lost`: a neighbour can tell them
-    apart but neither explains the pixel, and no neighbour explains it (a redraw, or its place there is covered).
+    apart but neither explains the pixel, and no neighbour explains it (a redraw, or its place there is covered); a
+    neighbour across which a moving front is redrawn explains nothing by the backdrop's reading.
     """
     front: Tensor
     back: Tensor
@@ -140,8 +143,9 @@ def _range(c: Tensor, m: Tensor, size: tuple[int, int]) -> tuple[Tensor, Tensor,
 def _pair(a: Tensor, c: Tensor, back: Tensor, front: Tensor, thr: float, alone: bool = False) -> tuple[Tensor, ...]:
     """Frame `a` read in its neighbour `c` under the backdrop's step `back` and the front's step `front`: how far `a`
     (the lighting change removed) falls outside each reading's range, how far apart the two readings are, where both
-    lie inside `c`, and where `c` shows `a` unchanged in the front's coordinates (3 x 3 interval test), with `alone`
-    only where the backdrop's step does not show it unchanged too (flat paint matches under both)."""
+    lie inside `c`, where `a` lies over OFF outside `c`'s 3 x 3 in the front's coordinates, and where `c` shows `a`
+    unchanged there (3 x 3 interval test), with `alone` only where the backdrop's step does not show it unchanged too
+    (flat paint matches under both)."""
     size = tuple(a.shape[-2:])
     behind, inside_b = geometry.warp(c, back)
     ahead, inside_f = geometry.warp(c, front)
@@ -155,7 +159,7 @@ def _pair(a: Tensor, c: Tensor, back: Tensor, front: Tensor, thr: float, alone: 
     rb = (F.relu(lo_b - lit) + F.relu(lit - hi_b)).amax(0)
     rf = (F.relu(lo_f - lit) + F.relu(lit - hi_f)).amax(0)
     apart = (at_f - at_b).abs().amax(0)
-    return rb, rf, apart, inside, (rough_f < thr) & inside_f & ~(alone & (rough_b < thr))
+    return rb, rf, apart, inside, rough_f > OFF, (rough_f < thr) & inside_f & ~(alone & (rough_b < thr))
 
 
 def evidence(frames: Tensor, back: Track, n: int, thr: float, front: Track | None = None) -> Evidence:
@@ -173,23 +177,33 @@ def _evidence(frames: Tensor, back: Track, n: int, thr: float,
               front: Track | None) -> tuple[Evidence, dict[int, Tensor]]:
     """`evidence`, and for each neighbour `m` the pixels it shows unchanged in the front's coordinates; when the front
     moves, not in the backdrop's too: a link along the front's step there carried its label onto flat backdrop paint
-    of other frames, held there (s1-day-pan's sky and soft trees)."""
+    of other frames, held there (s1-day-pan's sky and soft trees). When the front moves, a neighbour across which it
+    is redrawn proves nothing moved with the backdrop, as the backdrop's reading passes by chance on the new drawing
+    (s1-day-pan: an 18k px hole in a flat cape, gaps along strokes in the rows only that neighbour shows): where only
+    that reading passes the pixel is lost, and the plate decides. It is redrawn when over DRAWN of what the other
+    neighbour proves front lies over OFF outside it, more than the other way round (a neighbour across a redraw
+    itself proves only chance pixels)."""
     a = to_float(frames[n])
     eye = torch.eye(3, dtype=torch.float64, device=a.device)
     alone = front is not None and len(tracks_.runs(front)) > 1
     ahead, once, told, passed = (torch.zeros(a.shape[-2:], dtype=torch.bool, device=a.device) for _ in range(4))
-    every, kept = torch.ones_like(ahead), {}
+    every, kept, pairs = torch.ones_like(ahead), {}, {}
     for m in (n - 1, n + 1):
         if 0 <= m < len(frames):
             still = eye if front is None else _step(front, n, m)
-            rb, rf, apart, inside, kept[m] = _pair(a, to_float(frames[m]), _step(back, n, m), still, thr, alone)
-            tells = (apart > 2 * thr) & inside
-            follows = tells & (rb < thr) & (rf >= thr)
-            ahead |= tells & (rf < thr) & (rb >= thr)
-            once |= follows
-            every &= follows | ~inside
-            told |= tells
-            passed |= tells & ((rb < thr) | (rf < thr))
+            *pairs[m], kept[m] = _pair(a, to_float(frames[m]), _step(back, n, m), still, thr, alone)
+    proven = {m: (apart > 2 * thr) & inside & (rf < thr) & (rb >= thr) for m, (rb, rf, apart, inside, _) in pairs.items()}
+    redrawn = {m: int((proven[2 * n - m] & inside & off).sum()) / max(int((proven[2 * n - m] & inside).sum()), 1)
+               for m, (*_, inside, off) in pairs.items() if alone and 2 * n - m in pairs}
+    for m, (rb, rf, apart, inside, _) in pairs.items():
+        proves = redrawn.get(m, 0.0) <= max(DRAWN, redrawn.get(2 * n - m, 0.0))
+        tells = (apart > 2 * thr) & inside
+        follows = tells & (rb < thr) & (rf >= thr)
+        ahead |= proven[m]
+        once |= follows & proves
+        every &= follows | ~inside
+        told |= tells
+        passed |= tells & (rf < thr) | follows & proves
     clash = ahead & once
     return Evidence(ahead & ~clash, every & once & ~clash, once & ~clash, ~told, told & ~passed), kept
 

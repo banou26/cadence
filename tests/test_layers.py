@@ -526,6 +526,67 @@ def test_two_paintings_at_nearly_one_speed_keep_the_order_their_support_gives(de
     assert [lay(n)[0].track for n in (3, 8)] == [0, 0]
 
 
+TILT = (0.1, -30.0)
+UNDER = (0.2, -20.0)
+
+
+def cape(device, n):
+    """A tall flat cel with a zigzag ink outline and ink strokes across it every 24 px, on a layer sliding TILT px a
+    frame and redrawn every third frame 10 px lower in its own place, so that across a redraw it travels with the
+    backdrop's step (s1-day-pan: the figure redrawn 22 to 26 px aside while the two tracks part by about 23): its
+    premultiplied colour (3, H, W), coverage and ink (H, W) at frame `n`."""
+    y, x = pixels(device, SS)
+    u, v = x - TILT[0] * n, y - TILT[1] * n + (TILT[1] - UNDER[1]) * (n // 3)
+    zig = 16 * ((v / 40) % 2 - 1).abs()
+    inside = (u > 100 + zig) & (u < 240 - zig)
+    ink = inside & ((u < 102.5 + zig) | (u > 237.5 - zig) | (v % 24 < 2))
+    colour = torch.where(ink, torch.tensor(INK, device=device, dtype=torch.float64)[:, None, None],
+                         torch.tensor(FILL, device=device, dtype=torch.float64)[:, None, None]) * inside
+    pool = lambda t: F.avg_pool2d(t[None].float(), SS)[0]
+    return pool(colour), pool(inside[None].double())[0], pool(ink[None].double())[0]
+
+
+@pytest.fixture(scope='module')
+def caped(device):
+    """The cape over texture sliding UNDER px a frame, both upward, so rows enter at the bottom and leave at the top:
+    beside a redraw the rows at the edge are shown only by the other drawing. The scene and every frame's front."""
+    y, x = pixels(device)
+    gen, frames, alphas = torch.Generator().manual_seed(0), [], []
+    for n in range(12):
+        p, a, _ = cape(device, n)
+        image = p + (1 - a) * texture(x - UNDER[0] * n, y - UNDER[1] * n).float()
+        frames.append(((image + CODE * torch.randn(image.shape, generator=gen).to(device)).clamp(0, 1) * 65535).round()
+                      .to(torch.uint16))
+        alphas.append(a)
+    move = lambda speed: torch.stack([g.translation(speed[0] * n, speed[1] * n, device) for n in range(12)])
+    eye = torch.eye(3, dtype=torch.float64, device=device).repeat(12, 1, 1)
+    tracks = [Track(move(UNDER), 'translation', SIZE, 0.5), Track(move(TILT), 'translation', SIZE, 0.4),
+              Track(eye, 'identity', SIZE, 0.01)]
+    s = Scene(torch.stack(frames), torch.stack(alphas), None, tracks, 0.0)
+    lay = layers.split(s.frames, s.tracks)
+    return s, [lay(n)[1].transmission.amax(0) < 0.5 for n in range(12)]
+
+
+def test_the_flat_inside_of_a_figure_redrawn_on_a_moving_layer_has_no_hole(device, caped):
+    """In the rows only the other drawing shows, the backdrop's reading passes on the new drawing's strokes by chance,
+    and those proofs voted the flat paint between them back (s1-day-pan: a hole of 18k px in her cape). Measured:
+    2008 to 9270 of about 12500 flat pixels back in the frames beside a redraw."""
+    s, fronts = caped
+    for n in range(1, 11):
+        flat = (s.alpha[n] >= 0.5) & (distance(s.alpha[n] >= 0.5) > 3) & ~layers.dilate(cape(device, n)[2] > 0.01, 2)
+        assert int((flat & ~fronts[n]).sum()) <= 20, n
+
+
+def test_strokes_keep_their_label_in_the_rows_only_the_other_drawing_shows(device, caped):
+    """The strokes there too, while the backdrop beside the figure stays back. Measured: 217 to 1017 of about 1250
+    stroke pixels back in the frames beside a redraw; 31 backdrop pixels over 8 px from the figure held at most (78
+    when a neighbour is judged redrawn against a neighbour that is itself across a redraw)."""
+    s, fronts = caped
+    for n in range(1, 11):
+        beside = (s.alpha[n] == 0) & (distance(s.alpha[n] > 0) > 8)
+        assert int(((cape(device, n)[2] > 0.99) & ~fronts[n]).sum()) <= 10 and int((beside & fronts[n]).sum()) <= 40, n
+
+
 def outline(device, with_back: list[bool]) -> tuple[list, Track, Track]:
     """The proof of two layers side by side that both move, the backdrop 6 px a frame and the front 1, and the edge
     between them carried by the backdrop's motion on the pairs `with_back` marks, by the front's on the others."""

@@ -362,16 +362,15 @@ def split(frames: Tensor, tracks: list[Track]) -> Callable[..., list[Layer]] | N
     fronts = None
     with ThreadPoolExecutor(THREADS) as pool:
         inside = list(pool.map(lambda ev: nearer(ev.front, ev.once), proof))
-        for again in (True, True, False):
-            ok = [proof[n].once if fronts is None else ~dilate(fronts[n], 4) for n in range(count)]
-            views = (plates.view(plate, back.matrices[n], size) for n in range(count))
-            labelled = list(pool.map(lambda n, view: _label(frame(n), proof[n], *view, ok[n], inside[n], thr),
-                                     range(count), views, buffersize=THREADS))
-            fronts, lights, unlike = (list(x) for x in zip(*labelled))
-            if again:
-                seen = plates.build(back, lambda n: (frame(n) - shine(n), ~dilate(fronts[n], 4) & told[n]))
-                plate = plates.Plate(torch.where(seen.known[None], seen.colour, plate.colour), seen.known | plate.known,
-                                     plate.origin)
+    for again in (True, True, False):
+        ok = [proof[n].once if fronts is None else ~dilate(fronts[n], 4) for n in range(count)]
+        labelled = [_label(frame(n), proof[n], *plates.view(plate, back.matrices[n], size), ok[n], inside[n], thr)
+                    for n in range(count)]
+        fronts, lights, unlike = (list(x) for x in zip(*labelled))
+        if again:
+            seen = plates.build(back, lambda n: (frame(n) - shine(n), ~dilate(fronts[n], 4) & told[n]))
+            plate = plates.Plate(torch.where(seen.known[None], seen.colour, plate.colour), seen.known | plate.known,
+                                 plate.origin)
     near = [{m: kept[n][m] & dilate(fronts[n], NEAR) for m in kept[n]} for n in range(count)]
     carry = _over_holds(count, lambda n: fronts[n][None].float(), front, near)
     fronts = [f | (e[0].to(f.device) > 0) for f, e in zip(fronts, carry)]

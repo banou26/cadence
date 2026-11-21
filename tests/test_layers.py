@@ -931,7 +931,7 @@ def test_nearest_is_the_label_scipy_finds_within_reach_ties_included(device):
         assert np.array_equal(layers.nearest(labels, layers.REACH).cpu().numpy(), want)
 
 
-def test_labelling_in_threads_is_labelling_in_turn(device, monkeypatch):
+def test_layers_made_with_threads_are_the_layers_made_in_turn(device, monkeypatch):
     s = scene(device, [disc(160, 80, 40), box(30, 20, 90, 60)], moves=lambda n: (0.0, 3.0 * (n // 3)), count=8)
     together = run(s)
     monkeypatch.setattr(layers, 'THREADS', 1)

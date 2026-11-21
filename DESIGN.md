@@ -143,7 +143,8 @@ frames -> tracks -> layers (plates, planes) -> render -> encode
    Past its first and last knot the track goes on at the speed it has there while the shot's frames are shown
    (half a frame before the first, half a frame after the last), so a shot cut in mid motion moves up to the
    cut. A layered or planes shot is the exception: its backdrop holds still past the ends, since moving on would uncover
-   paint that no frame near shows.
+   paint that no frame near shows. Knots and the cubic are made once per track and dropped with its
+   matrices.
 
 **Interval test.** Frame `a` at `x` matches frame `b` under a warp when `a(x)` lies within the min and max of
 `b` over the 3 x 3 around the warped position, widened by the noise threshold. It ignores the resampling
@@ -189,7 +190,9 @@ One moving backdrop under drawings that hold still on screen. Per frame `n`, wit
    connected piece of front, or of paint unlike the plate, in which more pixels moved with the backdrop than
    held or were lost is back whole (a soft flake is not split between a held part and a moved one).
    Every connected region of undecided pixels takes the label most of the decided pixels within 3 px of it
-   carry, flat regions first so a region never spreads across an edge of the picture. Specks of front are
+   carry, flat regions first so a region never spreads across an edge of the picture. Each decided pixel votes for the region nearest to it; of equally near ones, for the one in the
+   leftmost column, then the upper row (the upper row first changed 132 of ep-a38's 360 outputs). Pieces of
+   front or of unlike paint count pixels touching by a corner. Specks of front are
    dropped and small holes closed. A front label is carried to the next and previous frame where the pixel did
    not change.
 4. **Transmission.** 1 behind. Over the front and the band around it, the least squares slope of the frame on
@@ -200,6 +203,12 @@ One moving backdrop under drawings that hold still on screen. Per frame `n`, wit
    frames. The lighting field is read from backdrop pixels only.
 5. `P = I - T * B`. Where `T` is 1 away from the front, the back layer takes the source pixel itself, so its
    grain moves with it.
+
+The stage's work on the CPU is cutting masks into pieces (`layers.components`, OpenCV) and comparing exact
+distances to held and moved pixels (`layers.nearer`, SciPy, once a frame, 8 frames at a time in threads:
+OpenCV's precise distance transform is not exact); the nearest region within 3 px is read on the card. A study
+found an exact form of both on the card (out/agents/gpu1, out/agents/check-gpu1): worth about 2% of an episode,
+kept for the version that runs in a browser.
 
 ### 4.3 Planes (`cadence.planes`)
 

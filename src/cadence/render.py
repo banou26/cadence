@@ -147,8 +147,9 @@ def at(frames: Tensor, tracks: list[Track], n: int, t: float, layers: Layers | N
     moves with its own track, and its pixels that frame `n` does not show come from the same track's layers of the
     nearest frames that show them, the front one's (the last) only from frames of its drawing (`_drawn`, where it
     lets under CLEAR through): a figure redrawn on threes is never completed with another drawing. Where no frame
-    shows a layer the pixel keeps what frame `n` has there. Only the frames in `frames` are read, so a caller can
-    withhold those after `n`.
+    shows a layer in front, it keeps its own pixels of frame `n` there, unmoved, over the layers behind; where none
+    shows the back layer, the pixel keeps what frame `n` has there. Only the frames in `frames` are read, so a caller
+    can withhold those after `n`.
     """
     if layers is None:
         track = dominant(tracks)
@@ -161,8 +162,9 @@ def at(frames: Tensor, tracks: list[Track], n: int, t: float, layers: Layers | N
             same = (lambda m: _drawn(frames, track, n, m, alone)) if 0 < i == len(own) - 1 else None
             both, missing = _fill(torch.cat([colour, transmission]), missing, lambda m: _stacked(layers(m)[i]),
                                   len(frames), track, n, t, same)
+            both = torch.where(missing, _stacked(layer), both) if i else both
             colour, transmission = both[:3], both[3:].clamp(0, 1)
-        unseen = missing if i == 0 else unseen | missing
+        unseen = missing if i == 0 else unseen
         parts.append((colour, transmission, shown))
     return torch.where(unseen, _image(frames[n]), _over(parts)).clamp(0, 1)
 

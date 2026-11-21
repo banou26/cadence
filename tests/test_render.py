@@ -315,28 +315,31 @@ def test_true_tracks_and_layers_render_the_synthetic_truth(scene, device):
 
 
 def test_a_redrawn_layer_takes_its_border_only_from_frames_of_its_drawing(device):
-    still = track_of([torch.eye(3, dtype=torch.float64)] * 9, 'identity')
+    back = track_of([g.translation(-5.0 * n, 0) for n in range(9)])
     front = track_of([g.translation(-15.0 * n, 0) for n in range(9)])
 
     def case(redrawn):
-        def drawing(n, matrix):  # drawings A, B, A on threes, B 20 px to the side, as a figure that comes back
-            u, v = coords(matrix, device)
-            return pattern(u + 20.0 * (n // 3 % 2) * redrawn, v)
+        def drawing(n, t):  # drawings A, B, A on threes, B 20 px to the side, over the top rows only
+            u, v = coords(tracks.sample(front, t), device)
+            cover = (v < 36).float().expand(3, -1, -1)
+            return cover * pattern(u + 20.0 * (n // 3 % 2) * redrawn, v), 1 - cover
+
+        scenery = lambda t: pattern(*reversed(coords(tracks.sample(back, t), device)))
+        truth = lambda n, t: drawing(n, t)[0] + drawing(n, t)[1] * scenery(t)
 
         def layers(n, without=frozenset()):
-            paint = drawing(n, front.matrices[n])
-            return [Layer(0, torch.zeros_like(paint), torch.ones_like(paint)), Layer(1, paint, torch.zeros_like(paint))]
+            return [Layer(0, scenery(n), torch.zeros_like(scenery(n))), Layer(1, *drawing(n, n))]
 
-        frames = torch.stack([layers(n)[1].colour for n in range(9)])
-        return frames, lambda t: render.at(frames, [still, front], render.nearest(t, 9), t, layers), drawing
+        frames = torch.stack([truth(n, n) for n in range(9)])
+        return frames, lambda t: render.at(frames, [back, front], render.nearest(t, 9), t, layers), truth
 
     for redrawn in (True, False):
-        frames, at, drawing = case(redrawn)
+        frames, at, truth = case(redrawn)
         for t in (1.4, 2.4, 5.4):
             n, width = render.nearest(t, 9), 6
-            truth, out = drawing(n, tracks.sample(front, t)), at(t)
-            assert (out - truth)[:, 4:-4, 8:-width - 4].abs().max() < 2e-3
-            if redrawn and t == 5.4:  # no later frame shows drawing B there: the strip keeps what frame 5 has
-                assert torch.equal(out[:, :, -width:], frames[5][:, :, -width:])
+            error = (at(t) - truth(n, t)).abs()
+            assert error[:, 4:-4, 8:-width - 4].max() < 2e-3 and error[:, 40:-4, -width:].max() < 2e-3
+            if redrawn and t == 5.4:  # no later frame shows drawing B there: it keeps what frame 5 has, the back moves
+                assert torch.equal(at(t)[:, :32, -width:], frames[5][:, :32, -width:])
             else:  # from the nearest frame of the same drawing: frame n + 1, or at 2.4 frame 6, past drawing B
-                assert (out - truth)[:, 4:-4, -width:].abs().max() < 2e-3
+                assert error[:, 4:32, -width:].max() < 2e-3

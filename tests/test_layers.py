@@ -463,23 +463,23 @@ def test_the_front_is_the_best_supported_track_that_is_not_the_backdrop(device):
 PAINTED = (-2.0, 0.2)
 
 
-def paintings(device, shape, count=12, back=None) -> Scene:
-    """A textured painting moving PAINTED px a frame over another sliding SPEED px a frame (`back(n)`, the textured
+def paintings(device, shape, count=12, back=None, speed=PAINTED) -> Scene:
+    """A textured painting moving `speed` px a frame over another sliding SPEED px a frame (`back(n)`, the textured
     backdrop by default), both rigid, `shape` the front one's outline in its own coordinates. Tracks: the bigger
     layer's first (more support), then the other one, then the identity."""
     y, x = pixels(device)
     ys, xs = pixels(device, SS)
     gen, frames, alphas = torch.Generator().manual_seed(0), [], []
     for n in range(count):
-        a = F.avg_pool2d((shape(xs - PAINTED[0] * n, ys - PAINTED[1] * n) < 0)[None, None].float(), SS)[0, 0]
+        a = F.avg_pool2d((shape(xs - speed[0] * n, ys - speed[1] * n) < 0)[None, None].float(), SS)[0, 0]
         b = backdrop(device, n) if back is None else back(n)
-        image = a * texture(x - PAINTED[0] * n, y - PAINTED[1] * n, seed=9).float() + (1 - a) * b
+        image = a * texture(x - speed[0] * n, y - speed[1] * n, seed=9).float() + (1 - a) * b
         frames.append(((image + CODE * torch.randn(image.shape, generator=gen).to(device)).clamp(0, 1) * 65535).round()
                       .to(torch.uint16))
         alphas.append(a)
     move = lambda speed: torch.stack([g.translation(speed[0] * n, speed[1] * n, device) for n in range(count)])
     big = float(torch.stack(alphas).mean()) > 0.5
-    front = Track(move(PAINTED), 'translation', SIZE, 0.6 if big else 0.2)
+    front = Track(move(speed), 'translation', SIZE, 0.6 if big else 0.2)
     back = Track(move(SPEED), 'translation', SIZE, 0.2 if big else 0.6)
     eye = torch.eye(3, dtype=torch.float64, device=device).repeat(count, 1, 1)
     tracks = ([front, back] if big else [back, front]) + [Track(eye, 'identity', SIZE, 0.01)]
@@ -515,6 +515,34 @@ def test_soft_backdrop_beside_a_moving_painting_is_not_held_with_it(device):
         away = (distance(s.alpha[n] > 0.01) > 6) & (s.alpha[n] == 0)
         held.append(int(((front.transmission.amax(0) < 0.5) & away).sum()))
     assert max(held) <= 100, held
+
+
+def test_two_paintings_at_nearly_one_speed_keep_the_order_their_support_gives(device):
+    """The big painting in front of the small one again, but 2.3 px a frame apart: no pair votes, so the order stays
+    today's, the big one behind. ep-a457 converts today with its two layers 1.2 px a frame apart; counting every pair,
+    its outline votes 94 to 40 to swap them."""
+    s = paintings(device, box(80, -1e3, 1e4, 1e3), speed=(-7.0, 0.3))
+    lay = layers.split(s.frames, s.tracks)
+    assert [lay(n)[0].track for n in (3, 8)] == [0, 0]
+
+
+def outline(device, with_back: list[bool]) -> tuple[list, Track, Track]:
+    """The proof of two layers side by side that both move, the backdrop 6 px a frame and the front 1, and the edge
+    between them carried by the backdrop's motion on the pairs `with_back` marks, by the front's on the others."""
+    x = torch.arange(160, device=device)[None].expand(48, 160)
+    edges, none = [60], torch.zeros(48, 160, dtype=torch.bool, device=device)
+    for back in with_back:
+        edges.append(edges[-1] + (6 if back else 1))
+    move = lambda v: torch.stack([g.translation(v * n, 0.0, device) for n in range(len(edges))])
+    proof = [layers.Evidence(x < e, x >= e, x >= e, none, none) for e in edges]
+    return proof, Track(move(6.0), 'translation', (48, 160), 0.5), Track(move(1.0), 'translation', (48, 160), 0.1)
+
+
+@pytest.mark.parametrize('with_back, ahead', [([True] * 4 + [False], True), ([True] * 3 + [False] * 2, False)])
+def test_the_outline_swaps_two_moving_layers_only_on_a_clear_majority_of_pairs(device, with_back, ahead):
+    """4 pairs to 1 on which the edge travels with the backdrop put it in front; 3 to 2 is no clear majority, and the
+    proof of what follows the front, which reads the same under either motion here, keeps today's order."""
+    assert layers._ahead(*outline(device, with_back)) == ahead
 
 
 def stripes(device, speed, soft, count=12):

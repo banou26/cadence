@@ -373,7 +373,7 @@ def convert_shot(frames: Tensor, instants: list[float], sink: Callable, clock: d
     at `instants` (in the shot's frames) written through `sink` (as `cli.choose` takes it) as they are scored, and
     say what was done: mode, why, the tracks in brief, the made up shares. `clock` gets the seconds per stage.
 
-    Layers and planes are made `LONGEST` frames at a time. A shot in which nothing moves (`still`) is repeated
+    Layers are made `LONGEST` frames at a time. A shot in which nothing moves (`still`) is repeated
     without estimating tracks. Any error repeats the whole shot, with the error as the reason, never a failure,
     but for two that are the shared machine's and not the shot's: a card with no memory left is waited for
     (`TRIES` times, `WAIT` seconds apart) before the shot is given up, and an encoder that fails is the caller's

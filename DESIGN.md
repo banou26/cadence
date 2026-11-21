@@ -212,7 +212,8 @@ kept for the version that runs in a browser.
 
 ### 4.3 Planes (`cadence.planes`)
 
-Several rigid paintings at different speeds (a multiplane move). Each track's premultiplied colour and
+Only when asked for (`--mode planes`, see 4.5). Several rigid paintings at different speeds (a multiplane
+move). Each track's premultiplied colour and
 transmission are one still image in its own coordinates. They are fitted to the frames by gradient descent
 through the renderer (analysis by synthesis) with a robust loss, coarse to fine, with a small pull toward
 transparent fronts so paint the frames cannot assign settles on the backmost plane that explains it. Depth
@@ -322,8 +323,12 @@ none of it could be seen at normal size, and none of it is a pixel any source fr
 
 **Mode per shot (`cadence.cli`).** `moved` when the whole frame is one moving image, `layers` when part of the
 frame provably follows a second track (measured from the frames, not from track support: a pan that comes to
-rest holds still without anything being in front), `planes` when several moving tracks each carry part of the
-frame, `repeat` when nothing is trusted or no moving track explains 0.5% of the frame. A shot gets one mode for
+rest holds still without anything being in front), `repeat` when nothing is trusted or no moving track
+explains 0.5% of the frame. `planes` is tried only when asked for: its scores cannot see paint moved with the
+wrong painting (any track's reading of a neighbouring frame explains it), and every shot it converted with two
+or more moving paintings showed defects when looked at closely (ep-a366: outlines broken into dashes at 0.03%
+made up, which the owner saw at once as shimmer over the whole figure; ep-a499: a dotted hairline along a
+hand), so by principle 4 the automatic choice leaves it out. A shot gets one mode for
 its whole length. A mode is ruled out when, anywhere in the shot, a patch of what is written is stuck (over
 100 pixels of one 15 x 15 window), or its made up share passes its bound (5% of the edge band or of the strip
 under held drawings, 1% of the frame otherwise), or, without held drawings, one window holds over 100 made up
@@ -341,18 +346,26 @@ snow panning at 0.3 px a frame: converted exactly, gain invisible). A mode is al
 from both source frames around them on under 0.5% of the picture: nothing to gain, and whatever goes wrong is
 pure loss (a shot whose only tracks followed a drawing changed 0.2% of the picture and made a face shimmer; no
 score saw it, since a track that follows a drawing explains that drawing). The whole shot then falls back, in
-the end to `repeat`, never from `layers` to `moved`. The frames that are scored are the frames that are
+the end to `repeat`, never from `layers` to `moved`. Nor is a shot whose layers are ruled out then moved as one image: the moved
+attempt's own scores pass the end credits moved whole (ep-a527, ep-a528: no bound crossed, 5.9% of the picture
+changed, the text dragged with the clouds) and drawings held over a slow pan (ep-s3: 0.0% of 3954 motions
+taken back), and what reads as held in a picture that slides whole with redraws (ep-a358, ep-a516: 0.76%, all
+of it in the two frames beside a redraw) is not told from them by anything the gate reads. The frames that are scored are the frames that are
 written, at the output's own instants.
 `repeat` shows the nearest source frame, so its cuts and drawing changes fall where a converted shot's do. The
 video and `summary.json` say which mode a shot got and why; `repeat` is reported as not converted.
 
-**Episodes (`cadence.episode`).** A video is decoded once, on the card's decoder where it gives ffmpeg's own
-frames bit for bit (else in software, which the log says); the cuts are found on small frames made from the
-decoded ones as they pass; each shot is converted as above once its last frame is in, on one global timeline of
-output instants, and the sound copied. The side-by-side video is written only with `--side`; the main video is
-the same either way. When the card refuses its encoder a shot is converted again with the software encoder,
-and nothing of the refused attempt stays on the card. Layers and planes are built in overlapping pieces of
-a shot; a shot too long to hold is passed through.
+**Episodes (`cadence.episode`).** A video is decoded once, in a thread of its own up to 128 frames ahead of
+the shot being collected, on the card's decoder where it gives ffmpeg's own frames bit for bit (else in
+software, which the log says); the cuts are found on small frames made from the decoded ones as they pass; a
+shot's frames wait on the host until its last one is in, then go onto the card once; each shot is converted as
+above on one global timeline of output instants, and the sound copied. The side-by-side video is written only with `--side`; the main video is
+the same either way. Outputs go as 8 bit 4:2:0 to a thread that writes them behind the conversion (256 at
+most waiting); a shot's video is checked once the next shot is converted, and when the card's encoder failed on
+it the shot is decoded again and converted with the software encoder, nothing of the failed attempt staying on
+the card; the next shot asks the card's encoder again. A full card while a shot is decoded, scanned or moved
+onto the card is waited for as a conversion is; then the run stops, saying what was full. Layers are built in
+overlapping pieces of a shot; a shot too long to hold is passed through.
 
 ## 5. Layout
 
@@ -419,7 +432,11 @@ that no frame shows (about 2% of the picture an output was filled in).
   give one track, the window's. A drift that turns behind a crossing hand is lost (ep-a363). The second linking
   adds 22 to 27% to the estimator's time on a shot where nothing moves: following seeds that go nowhere; no
   cheap sure skip exists.
-- In planes mode soft paint that no 6 px of travel proves moving keeps source timing. The end-credit shots
+- Paintings at different speeds (a multiplane move, the end credits) are written as repetition, and so is a
+  picture that slides whole while its drawings are redrawn, when its redraws leave over 0.5% of the frame
+  reading as held (ep-a358, ep-a516: they lose a real glide of about a pixel an output): planes mode runs only
+  when asked for, and nothing the gate reads says such a shot may move as one image. Asked for: in planes mode
+  soft paint that no 6 px of travel proves moving keeps source timing. The end-credit shots
   and ep-a394 (drifts under a pixel a frame) are then written as repetition: moved right, their paintings
   change no pixel past the noise threshold (the 2.4% they changed before was still content riding). On ep-a358
   part of a redrawn mouth is held for two outputs (a 1 px seam at 6x). A planes attempt that stops at

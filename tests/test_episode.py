@@ -15,7 +15,6 @@ import torch
 
 from cadence import cli, episode, evaluate, io, render, synth
 from cadence import layers as layers_
-from cadence import planes as planes_
 from cadence import tracks as tracks_
 from cadence.model import Track
 from test_cli import recorder
@@ -243,19 +242,6 @@ def test_a_shot_that_raises_inside_the_converter_comes_out_as_repetition(source,
     assert [r['mode'] for r in reports] == ['repeat'] * 4
     assert sum('ZeroDivisionError' in why for why in whys) == 3 and 'nothing moves' in whys[1]
     assert not any('made up' in r for r in reports)
-
-
-def test_a_piece_of_several_moving_tracks_is_converted_as_planes(monkeypatch, device):
-    case = layered(9, device)
-    monkeypatch.setattr(tracks_, 'estimate', lambda f: [pan(-4.0, len(f), 0.4), pan(-1.0, len(f), 0.1), still(len(f))])
-    monkeypatch.setattr(layers_, 'split', lambda f, tr: None)
-    solved = []
-    monkeypatch.setattr(planes_, 'solve', lambda f, tr: solved.append(len(tr)))
-    monkeypatch.setattr(planes_, 'layers', lambda f, tr, planes: case.layers)
-    sink, attempts = recorder()
-    info = episode.convert_shot(case.frames, render.times(9), sink, {})
-    assert solved == [3] and info['mode'] == 'planes' and [m for m, _ in attempts] == ['planes']
-    assert info['made up'] < 0.01 and 'classes' not in info
 
 
 def test_a_still_shot_is_passed_through_bit_for_bit(source, scanned, decoded, device, written, monkeypatch, tmp_path):

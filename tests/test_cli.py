@@ -54,11 +54,6 @@ def run(tmp_path, monkeypatch, capsys):
     return call
 
 
-def no_planes(monkeypatch):
-    real = cli.layered
-    monkeypatch.setattr(cli, 'layered', lambda f, tr, mode, carried=None: real(f, tr, mode, carried) if mode == 'layers' else (None, None))
-
-
 def panning(monkeypatch, speed=-4.0, count=9):
     monkeypatch.setattr(tracks_, 'estimate', lambda f: [still(len(f)), pan(speed * (count - 1) / (len(f) - 1), len(f))])
 
@@ -163,11 +158,10 @@ def test_auto_takes_the_layers_and_falls_back_when_they_make_up_the_strip(tmp_pa
         return [back._replace(colour=back.colour * front.transmission), front]
 
     monkeypatch.setattr(layers_, 'split', lambda f, tr: holed)
-    no_planes(monkeypatch)
     lines, out = run('convert', str(folder))
     summary = json.loads((out / 'summary.json').read_text())
     assert summary['mode'] == 'repeat' and summary['why'][1].startswith('layers ruled out: made up strip 100.00% over')
-    assert summary['why'][2] == 'planes do not apply to this shot' and list(summary['tried']) == ['layers']
+    assert len(summary['why']) == 2 and list(summary['tried']) == ['layers']
     assert summary['tried']['layers']['classes']['strip'] == 1 and 'moved' not in summary['tried']
     assert lines[0].startswith('held: NOT CONVERTED, plain repetition only (') and 'layers ruled out' in lines[0]
     assert 'flips' not in summary['scores']
@@ -233,16 +227,16 @@ def test_a_shot_with_a_second_moving_track_is_never_moved_as_one_image(tmp_path,
     frames = two_speeds(device)
     monkeypatch.setattr(tracks_, 'estimate', lambda f: [pan(-4.0, len(f), 0.4), pan(2.5, len(f), 0.1), still(len(f))])
     asked = []
-    monkeypatch.setattr(cli, 'layered', lambda f, tr, mode, carried: asked.append(mode) or (None, None))
+    monkeypatch.setattr(cli, 'layered', lambda f, tr, mode: asked.append(mode) or (None, None))
     lines, out = run('convert', str(folder_of(frames, tmp_path / 'planes')))
     summary = json.loads((out / 'summary.json').read_text())
-    assert asked == ['layers', 'planes'] and summary['mode'] == 'repeat'
+    assert asked == ['layers'] and summary['mode'] == 'repeat'
     assert 'moves on a track of its own' in summary['why'][0]
-    assert summary['why'][1:] == ['layers do not apply to this shot', 'planes do not apply to this shot']
+    assert summary['why'][1:] == ['layers do not apply to this shot']
     assert lines[0].startswith('planes: NOT CONVERTED')
 
 
-def test_a_shot_of_several_moving_tracks_is_converted_as_planes(tmp_path, monkeypatch, run, device):
+def test_planes_are_tried_only_when_asked_for(tmp_path, monkeypatch, run, device):
     monkeypatch.setattr(tracks_, 'estimate', lambda f: [pan(-4.0, len(f), 0.4), pan(2.5, len(f), 0.1), still(len(f))])
     monkeypatch.setattr(layers_, 'split', lambda f, tr: None)
     solved = []
@@ -256,12 +250,13 @@ def test_a_shot_of_several_moving_tracks_is_converted_as_planes(tmp_path, monkey
 
     monkeypatch.setattr(cli.planes_, 'solve', lambda f, tr: solved.append(len(tr)))
     monkeypatch.setattr(cli.planes_, 'layers', lambda f, tr, planes: halves)
-    monkeypatch.setattr(cli, 'WHOLE', 0.05)
+    folder = str(folder_of(frames, tmp_path / 'forest'))
+    assert json.loads((run('convert', folder)[1] / 'summary.json').read_text())['mode'] == 'repeat' and solved == []
     drawn, at = [], render.at
     monkeypatch.setattr(render, 'at', lambda f, tr, n, t, layers=None: drawn.append(t) or at(f, tr, n, t, layers))
-    lines, out = run('convert', str(folder_of(frames, tmp_path / 'forest')))
+    lines, out = run('convert', folder, '--mode', 'planes')
     summary = json.loads((out / 'summary.json').read_text())
-    assert solved == [3] and summary['mode'] == 'planes', summary['why']  # two moving tracks and the still one
+    assert solved == [3] and summary['mode'] == 'planes' and summary['why'] == ['planes was asked for']  # 2 moving, 1 still
     assert max(drawn) == len(frames) - 1  # between planes the picture holds still past the shot's last frame
     assert 'classes' not in summary['scores']['made up']
     assert lines[0].startswith('forest: planes, moved ')
@@ -339,7 +334,6 @@ def test_a_patch_bound_stops_the_attempt_at_the_instant_it_is_crossed_and_a_shar
         back, front = case.layers(n)
         return [back, front._replace(colour=torch.where(front.transmission < 0.5, 1 - front.colour, front.colour))]
 
-    no_planes(monkeypatch)
     for split, rule, stops in ((greedy, 'held in place', True), (holed, 'made up strip', False), (garbled, 'made up edge', False)):
         full = evaluate.made_up(case.frames, case.tracks, lambda t: render.at(case.frames, case.tracks, render.nearest(t, 9), t, split),
                                 evaluate.layer_classes(9, case.tracks, split))
@@ -382,15 +376,13 @@ def test_a_mode_ruled_out_lets_go_of_its_layers_before_the_next_is_tried(monkeyp
         made.append(weakref.ref(holed))
         return holed
 
-    def solve(f, tr):
+    def repeat(*args):
         gc.collect()
         alive.append(made[0]() is not None)
-        raise StopIteration
 
     monkeypatch.setattr(layers_, 'split', split)
-    monkeypatch.setattr(cli.planes_, 'solve', solve)
-    with pytest.raises(StopIteration):
-        cli.choose(case.frames, case.tracks)
+    monkeypatch.setattr(cli, 'repeat', repeat)
+    assert cli.choose(case.frames, case.tracks, 'auto', None, recorder()[0]).mode == 'repeat'
     assert alive == [False]
 
 
@@ -423,13 +415,11 @@ def test_a_failing_piece_turns_the_whole_shot_into_repetition_and_says_so(monkey
 
     made = []
     monkeypatch.setattr(layers_, 'split', pieced(case._replace(layers=holed), made))
-    with pytest.MonkeyPatch.context() as only_layers:
-        no_planes(only_layers)
-        sink, attempts = recorder()
-        plan = cli.choose(case.frames, case.tracks, 'auto', None, sink, longest=16)
+    sink, attempts = recorder()
+    plan = cli.choose(case.frames, case.tracks, 'auto', None, sink, longest=16)
     assert plan.mode == 'repeat' and plan.made is None and made == [0, 4, 11]
     assert plan.why[1].startswith('layers ruled out on frames 11-25: made up strip 100.00% over')
-    assert plan.why[2] == 'planes do not apply to this shot' and plan.tried['layers']['classes']['strip'] == 1
+    assert len(plan.why) == 2 and plan.tried['layers']['classes']['strip'] == 1
     assert [m for m, _ in attempts] == ['layers', 'repeat'] and len(attempts[0][1]) < len(render.times(30))
     assert [t for t, _ in attempts[1][1]] == render.times(30)
     assert all(torch.equal(image, io.to_float(case.frames[render.nearest(t, 30)])) for t, image in attempts[1][1])
@@ -449,10 +439,12 @@ def test_a_failing_piece_turns_the_whole_shot_into_repetition_and_says_so(monkey
         return layers
 
     monkeypatch.setattr(cli.planes_, 'layers', planar)
+    tracks = [*case.tracks, pan(-1.0, 30, 0.1)]
+    plan = cli.choose(case.frames, tracks, 'auto', None, None, longest=16)
+    assert plan.mode == 'repeat' and plan.why[1:] == ['layers do not apply to frames 11-25'] and made == [0, 4, 11]
     sink, attempts = recorder()
-    plan = cli.choose(case.frames, [*case.tracks, pan(-1.0, 30, 0.1)], 'auto', None, sink, longest=16)
-    assert plan.mode == 'planes' and plan.why[1] == 'layers do not apply to frames 11-25' and made == [0, 4, 11]
-    assert solved == [3] and [m for m, _ in attempts] == ['layers', 'planes']  # planes take the whole shot
+    assert cli.choose(case.frames, tracks, 'planes', None, sink, longest=16).mode == 'planes'
+    assert solved == [3] and [m for m, _ in attempts] == ['planes']  # planes take the whole shot
 
 
 def test_evaluate_scores_the_chosen_mode_next_to_its_controls(tmp_path, monkeypatch, run, device):

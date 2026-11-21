@@ -221,28 +221,23 @@ def _apart(carried: list[float], tracks: list[Track]) -> tuple[float, str]:
     return share, 'moves on a track of its own' if render.moves(other) else 'holds still'
 
 
-def layered(frames: Tensor, tracks: list[Track], mode: str = 'auto',
-            carried: list[float] | None = None) -> tuple[Layers, str | None]:
-    """The layers `mode` makes of the shot, and their kind: 'layers' (a backdrop under a front, `layers.split`),
-    'planes' (rigid paintings, `planes.solve`, of the moving tracks that carry `evaluate.IDENTITY` of the frame by
-    `carried` (`shares`), or of every moving track without it), or 'auto', the first of the two that applies.
-    (None, None) when nothing moves or the kind does not apply. The first track that never moves carries what no
-    plane explains (`planes.layers`): falling snow, or paint whose plane was not found, keeps source timing. So
-    one moving track and a still one are planes too: a painting sliding under particles. The layers of the last
-    KEPT frames asked for are kept: the render reads a frame's back layer again up to `render.FAR` frames away, for
-    the border rows a shake leaves that the nearest frames do not show (an LRU of 16 made each frame's layers once
-    on five layered shots, where the layers' own few made them up to 2.4 times)."""
+def layered(frames: Tensor, tracks: list[Track], mode: str = 'layers') -> tuple[Layers, str | None]:
+    """The layers `mode` makes of the shot, and their kind: 'layers' (a backdrop under a front, `layers.split`) or
+    'planes' (rigid paintings of every moving track, `planes.solve`). (None, None) when nothing moves or the kind
+    does not apply. The first track that never moves carries what no plane explains (`planes.layers`): falling
+    snow, or paint whose plane was not found, keeps source timing. So one moving track and a still one are planes
+    too: a painting sliding under particles. The layers of the last KEPT frames asked for are kept: the render reads
+    a frame's back layer again up to `render.FAR` frames away, for the border rows a shake leaves that the nearest
+    frames do not show (an LRU of 16 made each frame's layers once on five layered shots, where the layers' own few
+    made them up to 2.4 times)."""
     if _lead(tracks) is None:
         return None, None
-    if mode in ('auto', 'layers'):
+    if mode == 'layers':
         split = layers_.split(frames, tracks)
-        if split is not None:
-            return lru_cache(KEPT)(split), 'layers'
-    if mode == 'auto' and carried is None:
-        carried = shares(frames, tracks)
-    used = [i for i, t in enumerate(tracks) if render.moves(t) and (carried is None or carried[i] >= evaluate.IDENTITY)]
+        return (None, None) if split is None else (lru_cache(KEPT)(split), 'layers')
+    used = [i for i, t in enumerate(tracks) if render.moves(t)]
     used += [i for i, t in enumerate(tracks) if not render.moves(t)][:1]
-    if mode not in ('auto', 'planes') or len(used) < 2:
+    if mode != 'planes' or len(used) < 2:
         return None, None
     planes = planes_.solve(frames, [tracks[i] for i in used])
     own = planes_.layers(frames, [tracks[i] for i in used], planes)
@@ -274,7 +269,8 @@ def _order(tracks: list[Track], carried: list[float] | None, mode: str, size: tu
     share, does = _apart(carried, tracks)
     if share < evaluate.IDENTITY:
         return ['moved', 'repeat'], f'{share:.2%} of the frame {does}, under {evaluate.IDENTITY:.1%}: one moving image'
-    return ['layers', 'planes', 'repeat'], f'{share:.2%} of the frame {does} over one moving track'
+    # Do no harm: planes are left out, as their scores cannot see paint moved with the wrong painting (ep-a366).
+    return ['layers', 'repeat'], f'{share:.2%} of the frame {does} over one moving track'
 
 
 def _still(tracks: list[Track], split: Layers) -> Callable[[int], tuple[Tensor, Tensor] | None]:
@@ -340,8 +336,8 @@ def repeat(frames: Tensor, instants: list[float], sink: Callable, clock: dict) -
             put(t, draw(t))
 
 
-def _attempt(frames: Tensor, tracks: list[Track], mode: str, carried: list[float] | None, instants: list[float],
-             sink: Callable | None, parts: list[Piece], check: bool, clock: dict) -> tuple[str, dict | None, Layers, str | None]:
+def _attempt(frames: Tensor, tracks: list[Track], mode: str, instants: list[float], sink: Callable | None,
+             parts: list[Piece], check: bool, clock: dict) -> tuple[str, dict | None, Layers, str | None]:
     """`mode` over the shot a piece at a time, written through `sink` as it is scored: the mode it made, the made up
     scores of the piece that rules it out or else of the worst piece, the layers of the last piece, and why the mode
     is ruled out (None when it is not)."""
@@ -354,7 +350,7 @@ def _attempt(frames: Tensor, tracks: list[Track], mode: str, carried: list[float
             sub = frames[p.first:p.last + 1]
             tr = [t._replace(matrices=t.matrices[p.first:p.last + 1]) for t in tracks]
             if kind != 'moved' and (kind is None or _lead(tr) is not None):
-                split, built = timed(clock, 'layers', layered)(sub, tr, kind or mode, carried)
+                split, built = timed(clock, 'layers', layered)(sub, tr, kind or mode)
                 if split is None:
                     return kind or mode, worst, None, f'{kind or mode} do not apply to {where(p)}'
                 kind = built
@@ -385,14 +381,14 @@ def _attempt(frames: Tensor, tracks: list[Track], mode: str, carried: list[float
 def choose(frames: Tensor, tracks: list[Track], mode: str = 'auto', instants: list[float] | None = None,
            sink: Callable | None = None, longest: int | None = None) -> Plan:
     """The one mode to convert the shot with, its outputs written as they are scored, so what is judged is what is
-    written. 'auto' tries 'layers' and then 'planes' (`layered`) when at least `evaluate.IDENTITY` of the frame
-    holds still or moves on a second track (`shares`), 'moved' when the whole frame is one moving image, 'repeat'
-    when no moving track carries `evaluate.IDENTITY` of the frame (its support), and goes on to the next, in the
-    end to 'repeat', while a mode does not apply, `problem` rules it out, or its outputs differ from both source
-    frames around them on under `evaluate.IDENTITY` of the picture (nothing to gain, and whatever goes wrong is
-    pure loss: a shot whose only tracks followed a drawing changed 0.2% of the picture and made a face shimmer).
-    A shot in which something follows another track is never moved as one image: that would drag it. An asked mode is kept whatever it makes up; asked layers or planes that do not
-    apply give 'moved'.
+    written. 'auto' tries 'layers' (`layered`) when at least `evaluate.IDENTITY` of the frame holds still or moves on
+    a second track (`shares`), 'moved' when the whole frame is one moving image, 'repeat' when no moving track
+    carries `evaluate.IDENTITY` of the frame (its support), and goes on to the next, in the end to 'repeat', while a
+    mode does not apply, `problem` rules it out, or its outputs differ from both source frames around them on under
+    `evaluate.IDENTITY` of the picture (nothing to gain, and whatever goes wrong is pure loss: a shot whose only
+    tracks followed a drawing changed 0.2% of the picture and made a face shimmer). A shot in which something holds
+    still or follows another track is never moved as one image: that would drag it. 'planes' only when asked for.
+    An asked mode is kept whatever it makes up; asked layers or planes that do not apply give 'moved'.
 
     Each of `instants` (output times in the shot's frames, by default `render.times`) is drawn once per mode tried,
     from its nearest frame. With `longest`, layers are made a piece (`pieces`) at a time, and a piece whose layers
@@ -413,7 +409,7 @@ def choose(frames: Tensor, tracks: list[Track], mode: str = 'auto', instants: li
                 repeat(frames, instants, sink, clock)
             return Plan(m, why, None, tried, None, clock)
         parts = pieces(count, longest if m == 'layers' else None)
-        kind, made, split, wrong = _attempt(frames, tracks, m, carried, instants, sink, parts, mode == 'auto', clock)
+        kind, made, split, wrong = _attempt(frames, tracks, m, instants, sink, parts, mode == 'auto', clock)
         if made is not None:
             tried[kind] = {k: v for k, v in made.items() if k != 'frames'}
         if wrong is None:

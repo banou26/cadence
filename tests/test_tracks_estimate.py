@@ -737,3 +737,16 @@ def test_the_end_of_a_fast_pan_on_faint_paint_is_measured(device, monkeypatch):
     monkeypatch.setattr(tracks, '_pairs', no_seeds_on(set(range(12, n - 1)), n - 1))
     found = moving(tracks.estimate((clean + grain).clamp(0, 65535).round().to(torch.uint16)))
     assert len(found) == 1 and error(found[0], truth) < 0.5
+
+
+def test_a_zoom_under_a_held_figure_is_not_a_translation_of_its_corner(device):
+    """Soft ground zooming out 2.6 percent a frame about a held figure, a textured band across its top (ep-a381): the
+    figure pins the zoom seed of the whole frame to scale 1 and pieces of the band are linked as translations at a
+    constant speed, but a similarity refined on such a track's region zooms, so it is no track."""
+    ground = [g.translation(-300, -200) @ g.about(g.similarity(0.974 ** k, 0.0, 0, 0), 500, 330) for k in range(8)]
+    paint = 0.4 + 0.12 * (texture(1000, 1000, device, 85) - 0.5)
+    paint[:, 180:270, 250:560] = 0.4 + 0.5 * (texture(1000, 1000, device, 86)[:, 180:270, 250:560] - 0.5)
+    mask = torch.zeros(400, 400, device=device)
+    mask[40:250, 140:260] = 1
+    frames = frames_of([(paint, None, ground), (texture(400, 400, device, 87), mask, [g.translation(0, 0)] * 8)], 8, device)
+    assert all(t.model != 'translation' for t in tracks.estimate(frames))

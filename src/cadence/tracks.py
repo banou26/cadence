@@ -28,6 +28,7 @@ MISSES = 5.0
 PRIOR = 0.1
 REDRAWN = 0.24
 SEED = 0.004
+ZOOMED = 0.01
 
 
 def _corners(size: tuple[int, int]) -> np.ndarray:
@@ -853,6 +854,18 @@ def _redrawn(full: Tensor, matrices: list[Tensor], states: dict[int, str], regio
     return float(np.median(shares)) if shares else 0.0
 
 
+def _zoomed(full: Tensor, matrices: list[Tensor], states: dict[int, str], regions: dict[int, Tensor], tau: float,
+            most: int = 8) -> float:
+    """How far from 1 the scale of a similarity refined on a track's region from its move lies, at the median over up to
+    `most` measured moves: a translation fits a piece of a zoom whose seed a figure held in front pins to scale 1."""
+    qs = [q for q in states if states[q] == MOVE and q in regions]
+    out = []
+    for q in qs[::max(1, len(qs) // most)]:
+        m = _refined(full, q, regions[q], matrices[q + 1] @ torch.linalg.inv(matrices[q]), 'similarity', tau)
+        out.append(abs(float(torch.linalg.det(m[:2, :2])) ** 0.5 - 1))
+    return float(np.median(out)) if out else 0.0
+
+
 def _project(m: np.ndarray, model: str, size: tuple[int, int]) -> np.ndarray:
     """The matrix of the model closest to `m` on where they put the screen corners."""
     u = _corners(size)
@@ -874,11 +887,11 @@ def estimate(frames: Tensor) -> list[Track]:
 
     `frames` (N, 3, H, W) `uint16` on the GPU. Returns the identity track and every track followed over at least 3
     rigid moves, linked on frames `STRIDES` apart unless the shot steps or is short, whose steps are rigid (`_rigid`)
-    and reproduce its content (`_redrawn`), whose knots predict each other (`_misses`) and whose mean decisive share is
-    at least `SUPPORT`, the largest support first. A track's matrix at the first frame is the identity; where it holds
-    its matrices are exactly equal. Where its content is redrawn or hidden, its motion is inferred from its moves, never
-    taken from whatever else moved. The identity's support leaves out the pairs where a moving track holds on its own
-    region.
+    and reproduce its content (`_redrawn`), whose knots predict each other (`_misses`), that is no translation of a
+    piece of a zoom (`_zoomed`) and whose mean decisive share is at least `SUPPORT`, the largest support first. A
+    track's matrix at the first frame is the identity; where it holds its matrices are exactly equal. Where its content
+    is redrawn or hidden, its motion is inferred from its moves, never taken from whatever else moved. The identity's
+    support leaves out the pairs where a moving track holds on its own region.
     """
     count, size, device = len(frames), tuple(frames.shape[-2:]), frames.device
     still = torch.eye(3, dtype=torch.float64, device=device).repeat(count, 1, 1)
@@ -897,7 +910,8 @@ def estimate(frames: Tensor) -> list[Track]:
             continue
         matrices, model, states, regions = _solve(frames, full, chain, pairs, tau, stride)
         track = Track(torch.stack(matrices).to(device), model, size, support)
-        if _misses(track) > MISSES or _redrawn(full, matrices, states, regions, tau) > REDRAWN:
+        if (_misses(track) > MISSES or _redrawn(full, matrices, states, regions, tau) > REDRAWN
+                or model == 'translation' and _zoomed(full, matrices, states, regions, tau) > ZOOMED):
             continue
         held |= np.array([q in chain.regions and torch.equal(matrices[stride * q], matrices[stride * q + stride])
                           for q in range(len(pairs))])

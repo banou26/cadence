@@ -374,7 +374,7 @@ def split(frames: Tensor, tracks: list[Track]) -> Callable[..., list[Layer]] | N
     near = [{m: kept[n][m] & dilate(fronts[n], NEAR) for m in kept[n]} for n in range(count)]
     carry = _over_holds(count, lambda n: fronts[n][None].float(), front, near)
     fronts = [f | (e[0].to(f.device) > 0) for f, e in zip(fronts, carry)]
-    del near, carry
+    del near, carry, inside
     clears = [~dilate(f, 3) for f in fronts]
     sures = [c & (~u | ev.back) & t for c, u, ev, t in zip(clears, unlike, proof, told)]
     surely = plates.build(back, lambda n: (frame(n) - shine(n), sures[n]))

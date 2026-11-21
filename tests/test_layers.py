@@ -1,5 +1,6 @@
 import math
 import time
+import weakref
 from typing import NamedTuple
 
 import numpy as np
@@ -937,3 +938,19 @@ def test_layers_made_with_threads_are_the_layers_made_in_turn(device, monkeypatc
     monkeypatch.setattr(layers, 'THREADS', 1)
     for a, b in zip(together, run(s)):
         assert all(torch.equal(x.colour, y.colour) and torch.equal(x.transmission, y.transmission) for x, y in zip(a, b))
+
+
+def test_the_distances_to_held_and_moved_paint_are_let_go_after_the_rounds(device, monkeypatch):
+    """Kept to the end of the build, they added 0.28 GiB to ep-a38's peak on the card (7.25 against 6.97 GiB)."""
+    made, plain, links = [], layers.nearer, layers._links
+
+    def kept(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
+        made.append(weakref.ref(out := plain(a, b)))
+        return out
+
+    def gone(*args):
+        assert made and all(r() is None for r in made)
+        return links(*args)
+    monkeypatch.setattr(layers, 'nearer', kept)
+    monkeypatch.setattr(layers, '_links', gone)
+    run(scene(device, [disc(160, 80, 40)], count=8))

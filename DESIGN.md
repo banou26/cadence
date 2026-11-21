@@ -254,7 +254,17 @@ Per output frame: `n = round(t)`, layers of frame `n`, one warp per layer, compo
 windowed sinc (Lanczos, 4 lobes); on this kind of footage its softening at half a pixel is below the grain.
 Pure translation is two separable passes. A layered shot keeps the layers of the last 16 frames asked for
 (`cli.KEPT`): the render reads a frame's layers again up to `FAR` frames away for the border rows a shake
-leaves, and street-busy made each frame's layers 2.3 times without it. The output rate is free (120000/1001 gives every drawing on twos or
+leaves, and street-busy made each frame's layers 2.3 times without it. The layer in front of the back one is
+completed at the frame's edge only from frames that show its drawing: frame m does when at most 2% of the
+pixels that layer covers alone in frame n (transmission under 0.05) lie over 24 codes outside frame m's 3 x 3
+under the layer's track (s1-day-pan's figure, redrawn on threes: 6 to 30% between drawings, under 0.1% within
+one); a drawing that comes back later completes it again. Where no frame of its drawing shows a pixel, the
+layer keeps its own pixel of frame n there, unmoved, over the back layer completed as usual: the drawing steps
+at the border as the source does (strokes across the seam line up and a band shows twice for one output, where
+a strip of the next drawing put them 20 to 40 px aside), and the backdrop behind it still glides (keeping frame
+n's whole pixel there held the trees in strips up to 37 rows tall, a seam through them at 0.82 and 1.07 s). The
+back layer and a shot moved as one image are completed from the nearest frames as before (4.1, market-pan).
+The output rate is free (120000/1001 gives every drawing on twos or
 threes an even number of frames).
 
 ### 4.5 Evaluate (`cadence.evaluate`)
@@ -296,8 +306,13 @@ No single score sees everything, so a change is judged on all of them together.
   pixel is a source pixel.
 - **Stuck pixels**, the third kind of error: an output pixel shown at its source place although the frames prove
   it moves. It shows frame `n`'s own pixel, the pixel follows a moving track to the frame before and to the frame
-  after (interval test, gated, the identity failing both times), the track has carried it 2 px or more by that
-  instant, and gliding would have changed it. Made up pixels cannot see this (a source pixel held still is a
+  after (interval test, gated, the identity failing both times), and gliding with that track, and with every other moving track that may carry it (its step explains the
+  pixel in each neighbour whose frame it reads inside), would have moved it 2 px or more by that instant and
+  changed it. Flat paint that two tracks both explain proves that it moves, not with which: counted against one
+  of them, s1-day-pan's cream coat between strokes made patches of 101 to 158 while the figure glided right.
+  Dropping every pixel two tracks claim instead passes paint held between two tracks that move alike (a
+  textured block held beside tracks of 12 and 12.6 px a frame: 224 pixels counted, none under that rule) and
+  passed s1-day-pan at 97 with a cream blotch on the cape at 1.07 s. Made up pixels cannot see this (a source pixel held still is a
   source pixel) and neither can dragged motions (it does not move inside a source frame). Sees a plane's soft
   edge left behind by the plane, paint held under a held particle, backdrop held with a drawing. Counted as a
   share and as the most in any 15 x 15 window. In planes mode, where the held layer lets at least half
@@ -438,7 +453,13 @@ that no frame shows (about 2% of the picture an output was filled in).
   steps 6.1 to 8.0 px between its last outputs (7.4 is even), and output 144, from the last frame, still shows
   a vertical mortar joint torn into specks. s1-day-pan's background is right to frame 27; on the sliver past it its measures run 1.6 to 7.5 px fast to
   frame 32, take the figure's tilt over 32 to 37 (9 to 16 px off) and it holds from 37 while it still moves 11
-  to 2.6 px a frame; the shot is refused. Three zoom layers that step together (s1-day-busy)
+  to 2.6 px a frame; the shot is refused. Given tracks measured from the paint, it is refused in layers mode at
+  1.07 s by a patch of 113 pixels held in place: the layers stage leaves a hole in the figure's flat cape at frame
+  26, the backdrop shows through its lower edge and the last guard writes that frame's coat there (a cream
+  blotch). Its strip is 6.66% made up (bound 5%): specks along strokes and the shadow's outline in the rows only
+  one neighbour shows (0.78 to 0.80 s), and a faint halo along her outline on the sky, which the last guard
+  writes as dark dashes (0.53 to 0.57 s). Its figure's strip at the frame's edge holds still for one output
+  beside each redraw (up to 16,000 pixels of the bottom 80 rows at 0.93 s). Three zoom layers that step together (s1-day-busy)
   give one track, the window's. A drift that turns behind a crossing hand is lost (ep-a363). Past a chain, a pan that eases out by more than 2 px a pair is not followed: ep-a79's camera pans 8, 20, 29,
   35, 37, 35, 33, 23 and 12 px a frame over pairs 2 to 10, then drifts back 1 to 2 px: two tracks, the pan's
   first and last pairs 9 to 19 px off, and the shot is refused. Without the 2 px bound pairs 4 and 9 come out

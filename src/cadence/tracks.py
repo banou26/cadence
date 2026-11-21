@@ -744,7 +744,7 @@ def _search(full: Tensor, a: int, b: int, start: np.ndarray, others: list[Tensor
     """The translation (a `_shift`) from frame `a` to frame `b` of what no other track explains (the `_free` points of
     frame `a`), and those points' share of each cell: the least robust difference at quarter resolution within 3 px
     plus half of `start` (a `_shift`), refined at half and full resolution. None unless `least` points (8000 pixels)
-    are free and three parts of them (along their longer side) agree within half a pixel plus 2 percent."""
+    are free and three parts of them (along their wider spread) agree within half a pixel plus 2 percent."""
     free = _free(full, a, others, tau)
     ys, xs = free.nonzero(as_tuple=True)
     if len(ys) < least:
@@ -763,7 +763,7 @@ def _search(full: Tensor, a: int, b: int, start: np.ndarray, others: list[Tensor
     best = int(torch.where(inside.sum(1) >= len(px) / 2, cost, torch.inf).argmin())
     if inside[best].sum() < len(px) / 2:
         return None
-    order = (ys if ys.max() - ys.min() >= xs.max() - xs.min() else xs).argsort()
+    order = (ys if ys.float().std() >= xs.float().std() else xs).argsort()
     parts = [free] + [torch.zeros_like(free).index_put_((ys[p], xs[p]), torch.tensor(True, device=full.device))
                       for p in order.tensor_split(3)]
     weight = F.interpolate(torch.stack(parts)[:, None].float(), scale_factor=2)[..., :size[0], :size[1]]
@@ -792,9 +792,9 @@ def _motions(frames: Tensor, full: Tensor, chain: Chain, pairs: list[Pair], tau:
     within a pixel of its trend is searched on what no other track explains (`_search`, from the line through its two
     nearest moves; a pair under 5 px a frame over two frames, from the move before it). On consecutive frames a move on
     ones over 1 px plus 5 percent off the curve through the moves around it, that holds under half the cells its
-    nearest move holds (`_holds`), is a redraw. A redraw takes the trend of the moves around it, past them its own, or
-    the candidate within that tolerance of the curve holding more of its cells than the curve does (the parts of its
-    drawing that held). The model is similarity when most moves are, else translation, every motion on it."""
+    nearest move holds (`_holds`), is a redraw at the candidate within that tolerance of the curve that holds the most
+    of its cells (the parts of its drawing that held). A redraw takes the trend of the moves around it, past them its
+    own. The model is similarity when most moves are, else translation, every motion on it."""
     size = tuple(frames.shape[-2:])
     models = [pairs[q].models[k] for q, k in chain.picks.items()]
     model = 'similarity' if 2 * models.count('similarity') > len(models) else 'translation'
@@ -808,10 +808,9 @@ def _motions(frames: Tensor, full: Tensor, chain: Chain, pairs: list[Pair], tau:
             continue
         del coarse[q]
         marks[q] = REDRAW
-        ms = [_motion(curve, size)] + [m for m in pairs[q].matrices[1:] if np.abs(_shift(m, size) - curve).max() <= tol]
-        best = int(np.argmax([_holds(full, q, chain.regions[q], m, tau) for m in ms]))
-        if best:
-            kept[q] = _shift(ms[best], size)
+        ms = [m for m in pairs[q].matrices[1:] if np.abs(_shift(m, size) - curve).max() <= tol]
+        if ms:
+            kept[q] = _shift(max(ms, key=lambda m: _holds(full, q, chain.regions[q], m, tau)), size)
     span, first, last = range(min(chain.states), max(chain.states) + 1), min(coarse), max(coarse)
     steps = [np.zeros(8) if marks[c] == HOLD else coarse[c] if c in coarse else kept.get(c, _fit(coarse, c)[0])
              if first < c < last else coarse[first if c < first else last] for c in span]

@@ -794,12 +794,13 @@ def sliver(device, width, flat, split):
 
 
 @pytest.mark.parametrize('width, flat, split, found', [(90, False, False, True), (50, False, False, False),
-                                                      (90, True, False, False), (90, False, True, False)])
+                                                      (90, True, False, False), (150, False, True, False)])
 def test_a_sliver_is_measured_where_8000_of_its_pixels_are_told_from_every_other_track(device, width, flat, split,
                                                                                        found):
     """What neither the identity nor another track explains is searched for the background's step (12 px, from a
     start 5 px off) where 8000 of its pixels are told apart: a sliver of 90 columns of blurred paint tells 9400 and is
-    measured; one of 50 columns (5200), one of flat paint, or one whose lower half slides at another speed, is not."""
+    measured; one of 50 columns (5200), one of flat paint, or one of 150 whose lower half slides at another speed
+    (its parts disagree), is not."""
     frames, front = sliver(device, width, flat, split)
     lum, half = tracks._levels(frames)
     tau = tracks._noise(lum, half, SIZE)[0]

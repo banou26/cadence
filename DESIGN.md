@@ -227,6 +227,11 @@ rest, and a trunk "resting" off screen for 141 frames outvoted the 22 frames tha
 painting is read from the frames its track moves through. A pixel that provably moves with a plane is never
 held and never light. Hidden paint never comes from a piece its frame holds. The fit's steps do not depend on
 the frame size (at 1080 lines the gradients fell under the optimiser's epsilon and the plates hardly moved).
+The fit is deterministic: two runs on the same tracks give the same plates and outputs to the last bit. A plate's
+edge is repeated past it by expanding its edge pixels: a replicating pad's gradient is added on the card with
+atomics in no fixed order, which made two runs differ on 200 of ep-a394's 253 planes outputs. Each frame is
+decided once while the render reads near it: the decisions of the last 2 `render.FAR` + 3 frames asked for are
+kept (keeping 8, ep-a6's 124 frames were decided 561 times).
 
 ### 4.4 Render (`cadence.render`)
 
@@ -408,8 +413,8 @@ that no frame shows (about 2% of the picture an output was filled in).
 - In planes mode soft paint that no 6 px of travel proves moving keeps source timing. The end-credit shots
   and ep-a394 (drifts under a pixel a frame) are then written as repetition: moved right, their paintings
   change no pixel past the noise threshold (the 2.4% they changed before was still content riding). On ep-a358
-  part of a redrawn mouth is held for two outputs (a 1 px seam at 6x). Planes mode's render costs about twice
-  what it did, and two runs of the same code differ (the fit is not deterministic). The outermost row or column
+  part of a redrawn mouth is held for two outputs (a 1 px seam at 6x). A planes attempt that stops at
+  its first outputs costs its fit: 77 to 104 s on the whole of long-pan. The outermost row or column
   of an in-between output can come from a neighbouring drawing (1 px wide, one output long).
 - Several zooms at different rates in one shot (a zoom with parallax): one zoom is found, the others are not,
   so the shot is left as it is.

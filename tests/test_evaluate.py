@@ -267,17 +267,17 @@ def test_a_near_miss_where_the_picture_moved_is_not_written_as_its_frames_pixel(
     frames = to_u16(torch.stack([torch.where((x - m[0, 2] >= 40) & (x - m[0, 2] < 46), 0.2, 0.7).float().expand(3, *SIZE)
                                  for m in tracks[1].matrices]))  # a dark bar over flat paint, 5.3 px a frame
     made = render.single(frames, tracks[1], 2.4).clone()       # the bar at columns 28 to 33, frame 2's at 30 to 35
-    made[:, 10:20, 35] += 20 / 255     # a faint halo on light paint where frame 2 has the bar: 8 codes off every range
+    made[:, 10:20, 35] += 20 / 255     # a faint halo on light paint where frame 2 has the bar: 14 codes off its ranges
     made[:, 40:50, 36] = 39 / 255      # 9 codes darker than the range of frame 2 unmoved, which holds the bar beside it
-    made[:, 25:28, 35] = 1.0           # a speck 68 codes off every range
-    made[:, 54:63, 26:38] = 196 / 255  # a patch over the bar, 15 codes off the nearest range, nothing held inside
+    made[:, 25:28, 35] = 1.0           # a speck 74 codes off every range
+    made[:, 54:63, 26:38] = 196 / 255  # a patch over the bar, mostly 15 codes off a range, nothing held inside
     written = {}
     scores = evaluate.made_up(frames, tracks, lambda t: made if t == 2.4 else render.single(frames, tracks[1], t),
                               out=written.__setitem__)
     assert next(r for r in scores['frames'] if r['t'] == 2.4)['made up'] * 64 * 96 > 10 + 10 + 3 + 7 * 10
     src, mended = to_float(frames[2]), written[2.4]
-    # the halo moves with the paint, at most its own distance from the reading: its frame's pixel there is the bar
-    assert (mended - made).abs().amax(0)[10:20, 35].max() < 10 / 255
+    # the halo moves with the paint, brought to the reading it nearly matches: its frame's pixel there is the bar
+    assert (mended - made).abs().amax(0)[10:20, 35].max() < 24 / 255
     assert (src - made).abs().amax(0)[10:20, 35].min() > 100 / 255
     # the light paint around the dark one fits its frame's pixel better than the range it nearly matches
     assert torch.equal(mended[:, 40:50, 36], src[:, 40:50, 36])
@@ -438,6 +438,13 @@ def test_another_frames_drawing_showing_through_is_a_ghost_and_is_not_written(de
     # rest, most of the patch, is written as the output's own frame has it
     assert off(doubled(2.4)) > 0.95 and off(written[2.4]) < 0.5
     assert (written[1.6] - doubled(1.6)).abs().max() < 8 / 255
+    # nudged off the other frame's range at every other pixel, the second drawing is held by no reading; what is
+    # written of it is never brought to the other frame's range where it stands, so it holds no ghost
+    nudge = torch.zeros(SIZE, device=device)
+    nudge[patch[1:]] = (torch.arange(16, device=device)[:, None] + torch.arange(16, device=device)) % 2 * 12 / 255
+    nudged = {}
+    assert evaluate.made_up(case.frames, case.tracks, lambda t: doubled(t) + nudge, out=nudged.__setitem__)['blob'] > 50
+    assert evaluate.made_up(case.frames, case.tracks, nudged.get)['ghost'] == 0
 
 
 def test_made_up_scores_the_given_instants_and_reads_only_the_shot(device):

@@ -108,23 +108,18 @@ frames -> tracks -> layers (plates, planes) -> render -> encode
    is a redraw, its frames are judged one by one, nearest a move first; a measure over a pixel off the trend of
    the moves around it counts only where the frames prefer it, and a track slower than a pixel a frame keeps its
    coarse inference there. On a shot linked on consecutive frames because it is short, and that does not step, a
-   candidate off the line is taken where the frames on the chain's region prefer it to the trend (s1-day-pan's
-   tilt eases out by 24 px a frame over one pair); a drawing redrawn aside is no change of speed. A chain ends where its region inside the frame is down to a tenth of its seed's (a
+   candidate off the line is taken where it is the nearest move at another speed (a quarter of it or more along
+   it, within 1 px plus 5% across it), the frames on the chain's region prefer it to the trend and a tenth of
+   that region shows texture (s1-day-pan's tilt eases out by 24 px a frame over one pair); a drawing redrawn
+   aside is no change of speed, nor is a stop (ep-a190's backdrop slides 100 px over two pairs while the rest
+   holds, then the whole frame drifts 2 px a frame), nor what a few pixels of soft ground prefer (ep-a381). A chain ends where its region inside the frame is down to a tenth of its seed's (a
    sliver leaving the frame is not trusted). Past a chain's ends a track is extended frame by frame while the
-   frames show it moving; a frame where its region holds still ends it, even where the guessed step would carry
+   frames show it moving; each frame is measured from its trend refined first at half resolution, where grain
+   fixed to the screen averages out, unless that moves it 2 px or more (from the trend at full resolution
+   ep-a92's wall came out 0.9 to 1.7 px slow a frame and the trend carried each lag on); a frame where its region holds still ends it, even where the guessed step would carry
    the region out of the frame. The region there leaves out what the identity explains decisively against the
-   trend (ep-a92's wall slid under a held head and stopped five frames early). A shot that steps is linked on consecutive frames. When that finds no moving track, the shot is linked
-   again on frames 8 apart (if that leaves 4 pairs): a motion too slow, or on paint too soft, for close frames
-   to tell from holding still is found there (a walk in the snow panning at 0.28 px a frame, trees sliding
-   behind a face redrawn on threes). There a motion is often no peak at all, so where no seed moves a chain on ones,
-   its trend refined on its region is a candidate when it lands within 1 px plus 5% of the line through its
-   nearest moves or of the nearest move's speed, explains most of the region, and explains decisively twice
-   the share a seed needs. On close frames this made tracks of a tiled forest's alias, so it is not done
-   there. In the second linking a coarse redraw is not judged frame by frame: close frames could not tell that
-   track's motion, and what they see move in a redraw there is the drawings (judged one by one, clouds' track
-   slowed to 0.9 px a frame under a head slid on threes). A chain that steps does not continue one that
-   starts on ones (a pan was split in two by a drawing on threes). The identity's support comes from the pairs the tracks come from, or from the first
-   ones when nothing moves. A track needs coherent support over at least 3 pairs. The identity track always
+   trend (ep-a92's wall slid under a held head and stopped five frames early). A shot that steps is linked on consecutive frames. A chain that steps does not continue one that
+   starts on ones (a pan was split in two by a drawing on threes). The identity's support comes from the linked pairs. A track needs coherent support over at least 3 pairs. The identity track always
    exists. A pair in which a track's own content is redrawn or hidden does not fix the track's step: it goes on
    at the speed of its neighbouring steps (continuity of velocity), never at the motion of whatever moved or hid
    it. A pair where a motion against the trend explains the track's region ends the chain (a reset is not a
@@ -139,6 +134,11 @@ frames -> tracks -> layers (plates, planes) -> render -> encode
    may lie over the threshold outside what the next frame shows within a quarter pixel of the read. A drawing
    retraced at every step fails this (a walking figure, a leaping archer, a seated figure's head); a painting
    or a cel that is slid passes (23 shots: kept 0.02 to 0.22, dropped 0.26 to 0.46; the margin is thin).
+   A translation track is dropped where a similarity refined on its region from its moves is over 1% from
+   scale 1 at the median: it fits a piece of a zoom whose seed a figure held in front pinned to scale 1
+   (ep-a381's ground zooms out 2.6% a frame about a boy who holds; a corner of it, moved as a translation,
+   tore rocks). Refined, such a corner reads 0.974 on a synthetic zoom; the 55 translation tracks of the
+   shot folders read at most 0.15%.
 6. `sample(track, t)` gives `M(t)`: a C1 shape preserving cubic through the knots (no overshoot at a rest).
    Past its first and last knot the track goes on at the speed it has there while the shot's frames are shown
    (half a frame before the first, half a frame after the last), so a shot cut in mid motion moves up to the
@@ -424,22 +424,27 @@ that no frame shows (about 2% of the picture an output was filled in).
   one continuous track. Such a shot is left as it is until tracks can carry breaks.
 - Motion slower than about a pixel a frame cannot be told from standing still on one pair of frames. Linking
   on frames further apart finds it on shots that move on ones (long-pan's planes at 2.3 and 0.8 px a frame);
-  on a shot that steps it is found only when nothing else there moves rigidly.
+  on a shot linked on consecutive frames (one that steps, or of 48 frames or fewer) it is not found. Linking
+  such a shot again on frames 8 apart, where nothing moved, found it on 31 episode shots and converted none
+  (under half a pixel a frame gains nothing; soft paint the layers stage holds), so it was removed.
 - A camera shake that reverses every frame or two is not a track: its knots do not predict each other.
-- Soft clouds and a sky behind walking figures (ep-a120, ep-a121) are tracked on frames 8 apart, but the
-  layers stage holds them (99.8% of the frame front): neighbours cannot tell soft paint from holding still.
+- Soft clouds and a sky behind walking figures (ep-a120, ep-a121) are not tracked; tracked on frames 8 apart, the
+  layers stage held them (99.8% of the frame front): neighbours cannot tell soft paint from holding still.
   Proofs read on frames 2 to 8 apart moved them (9e99d1a), yet changed 0.11 to 0.13% of the picture, under the
   gate's 0.5% (the sky glides 1.4 px an output and changes by 0.08 to 0.18 codes), and tore drawings (a redrawn
   drawing proven by chance, then taken into the plate), so they were dropped (7d6277f). A soft light held over
   a moving backdrop reads the paint under it as held (street-busy's firs, ep-a328's branch): a lighting field
-  per reading fixes those and pushes ep-a328 over the strip bound. ep-a92's track goes on to its last frame but drifts slow there (0.75 to 1.76 px a frame of 18.4
-  over frames 54 to 57: within a pixel the frames hardly tell a measure from the trend it starts at, and the
-  trend compounds each slow measure); the layers stage then holds more of those frames, and output 144 shows a
-  torn mortar joint. s1-day-pan's background is right to frame 26 and holds from 28 while it moves 50 to 2.6 px
-  a frame (it shows only as a sliver); the shot is refused. Three zoom layers that step together (s1-day-busy)
-  give one track, the window's. A drift that turns behind a crossing hand is lost (ep-a363). The second linking
-  adds 22 to 27% to the estimator's time on a shot where nothing moves: following seeds that go nowhere; no
-  cheap sure skip exists.
+  per reading fixes those and pushes ep-a328 over the strip bound. ep-a92's track goes on to its last frame, 0.2 to 0.8 px a frame slow of 18.4 over frames 52 to 57; the wall
+  steps 6.1 to 8.0 px between its last outputs (7.4 is even), and output 144, from the last frame, still shows
+  a vertical mortar joint torn into specks. s1-day-pan's background is right to frame 27; on the sliver past it its measures run 1.6 to 7.5 px fast to
+  frame 32, take the figure's tilt over 32 to 37 (9 to 16 px off) and it holds from 37 while it still moves 11
+  to 2.6 px a frame; the shot is refused. Three zoom layers that step together (s1-day-busy)
+  give one track, the window's. A drift that turns behind a crossing hand is lost (ep-a363). Past a chain, a pan that eases out by more than 2 px a pair is not followed: ep-a79's camera pans 8, 20, 29,
+  35, 37, 35, 33, 23 and 12 px a frame over pairs 2 to 10, then drifts back 1 to 2 px: two tracks, the pan's
+  first and last pairs 9 to 19 px off, and the shot is refused. Without the 2 px bound pairs 4 and 9 come out
+  within 0.2 px, but ep-a350 loses an inferred pair at the trend that keeps it converting (0.50% of the picture
+  changed, under 0.5%). A zoom whose seed a held figure pins to scale 1 is not tracked: ep-a381 is written as
+  repetition.
 - Paintings at different speeds (a multiplane move, the end credits) are written as repetition, and so is a
   picture that slides whole while its drawings are redrawn, when its redraws leave over 0.5% of the frame
   reading as held (ep-a358, ep-a516: they lose a real glide of about a pixel an output): planes mode runs only

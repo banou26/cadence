@@ -232,7 +232,9 @@ the frame size (at 1080 lines the gradients fell under the optimiser's epsilon a
 
 Per output frame: `n = round(t)`, layers of frame `n`, one warp per layer, composite, clamp. Warps use a
 windowed sinc (Lanczos, 4 lobes); on this kind of footage its softening at half a pixel is below the grain.
-Pure translation is two separable passes. The output rate is free (120000/1001 gives every drawing on twos or
+Pure translation is two separable passes. A layered shot keeps the layers of the last 16 frames asked for
+(`cli.KEPT`): the render reads a frame's layers again up to `FAR` frames away for the border rows a shake
+leaves, and street-busy made each frame's layers 2.3 times without it. The output rate is free (120000/1001 gives every drawing on twos or
 threes an even number of frames).
 
 ### 4.5 Evaluate (`cadence.evaluate`)
@@ -250,6 +252,8 @@ No single score sees everything, so a change is judged on all of them together.
   repetition) and 100% (the strip painted grey). Next to the shares, the most made up pixels in any 15 x 15
   window of one instant: one ghost of a few hundred pixels is nothing as a share of two million and is what the
   eye catches (street-busy 188 with a piece of a drawing flashing over the sky, clean layered shots 37 to 68).
+  The score keeps, for the two frames around an instant only, each frame's range and its readings under an
+  unchanged matrix.
   Sees holes, fills and wrong mixtures. In planes mode the comparison is made behind the held layer (frame `n`'s
   layer taken off the output and each bracketing frame's own taken off it, where at least half shows through):
   a held flake or glow over paint that moves is an honest mixture no source frame holds, and counting it made
@@ -309,7 +313,11 @@ frame, `repeat` when nothing is trusted or no moving track explains 0.5% of the 
 its whole length. A mode is ruled out when, anywhere in the shot, a patch of what is written is stuck (over
 100 pixels of one 15 x 15 window), or its made up share passes its bound (5% of the edge band or of the strip
 under held drawings, 1% of the frame otherwise), or, without held drawings, one window holds over 100 made up
-pixels or over 10% of the judged motions are dragged. Under held drawings the raw made up patch is not a bound:
+pixels or over 10% of the judged motions are dragged. A patch bound is a maximum over the instants, so an
+attempt stops at the first instant that crosses one: the mode, the modes tried and the video finally written
+are those of the whole attempt; the reason quotes the patch at that instant, a stuck patch where the whole
+attempt would name a made up one crossed later. A mode ruled out lets go of its layers before the next is
+tried. Under held drawings the raw made up patch is not a bound:
 the last guard writes it as its frame has it, and that shows only where the patch is then stuck. Looked at on
 four layered shots with raw patches of 108 to 225 (2026-11-20): the two under the stuck bound were clean as
 written (street-busy, a battle pan), the two over it were not. A shot in which nothing moves faster than half a pixel a frame (over 8 frames,

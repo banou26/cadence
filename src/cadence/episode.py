@@ -1,21 +1,24 @@
 """A time range of a video file in, the converted video with its sound out: `python -m cadence.episode`.
 
-One streamed decode of the range. The cuts are found on small frames made from the decoded ones as they pass, and
-each shot is converted whole once its last frame is in, in the one mode `cadence.cli.choose` picks for it, and
-written to its own video as it is scored; the shots' videos are joined and the sound added at the end.
+One streamed decode of the range, in a thread of its own that runs ahead of the conversion and finds the cuts as the
+frames pass. Each shot is converted whole once its last frame is in, in the one mode `cadence.cli.choose` picks for it,
+and its outputs are handed, as they are scored, to a thread that writes them to the shot's own video behind the
+conversion; the shots' videos are joined and the sound added at the end.
 """
 
 import argparse
-import gc
 import itertools
 import json
 import math
+import queue
 import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from collections import Counter
+from concurrent.futures import Future, ThreadPoolExecutor
 from fractions import Fraction
 from pathlib import Path
 from contextlib import contextmanager
@@ -41,7 +44,8 @@ CUT = 0.75
 TELLS = 0.1
 AROUND = 9
 SHOT = 360
-ROOM = 8 * 2 ** 30
+AHEAD = 128
+BEHIND = 256
 LONGEST = 48
 TRIES = 3
 WAIT = 30
@@ -108,20 +112,19 @@ def _time(source: Source, n: float) -> float:
     return source.offset + float(Fraction(n) / source.fps)
 
 
-def decode(source: Source, device: str = 'cpu') -> Iterator[Tensor]:
-    """The range's frames in order, one `uint16` tensor (3, H, W) RGB at a time, never the range in memory.
+def decode(source: Source, device: str | None = 'cpu') -> Iterator[Tensor]:
+    """The range's frames in order, one `uint16` tensor (3, H, W) RGB at a time on `device` (with None, a new one on the
+    host over (H, W, 3) memory as ffmpeg writes it), never the range in memory.
 
     Converted as the shots in `work/shots` were (BT.709 limited range to full range RGB, 16 bit, ffmpeg's
     scaler), so a frame decoded here equals that shot's PNG bit for bit (all 117 of market-pan, decoded from
     00:03:30). A 10 bit 4:2:0 stream is decoded on the graphics card's decoder, which gives the same frames bit for
     bit (2000 of 2000 from 5:20 of Mushoku Tensei S2 01) for half the CPU time; where the card refuses the stream,
     from the first frame or a later one, or cannot give it so, the rest is decoded in software, which is said on
-    stderr. Each frame reaches `device` through pinned memory. Stops early, without an error, when the file ends
-    before the range does.
+    stderr. Stops early, without an error, when the file ends before the range does.
     """
     h, w = source.size
-    host = torch.empty((h, w, 3), dtype=torch.uint16, pin_memory=device != 'cpu')
-    view, done = memoryview(host.numpy()).cast('B'), 0
+    done = 0
     for card in (True, False):
         part = source._replace(first=source.first + done, count=source.count - done)
         # Every decoded frame exactly once: at a constant output rate ffmpeg drops and repeats frames whose millisecond
@@ -133,9 +136,12 @@ def decode(source: Source, device: str = 'cpu') -> Iterator[Tensor]:
              ('hwdownload,format=p010le,' if card else '') + COLOUR, '-f', 'rawvideo', '-pix_fmt', 'rgb48le', '-'],
             stdout=subprocess.PIPE)
         try:
-            while done < source.count and process.stdout.readinto(view) == len(view):
+            while done < source.count:
+                host = torch.empty((h, w, 3), dtype=torch.uint16)
+                if process.stdout.readinto(memoryview(host.numpy()).cast('B')) != host.nbytes:
+                    break
                 done += 1
-                yield host.to(device).permute(2, 0, 1).contiguous()
+                yield host.permute(2, 0, 1) if device is None else _on(host.permute(2, 0, 1), device)
             failed = done < source.count and process.wait() != 0
         finally:
             process.stdout.close()
@@ -145,6 +151,23 @@ def decode(source: Source, device: str = 'cpu') -> Iterator[Tensor]:
             return
         print(f'decode: the card decoder stopped before frame {source.first + done}, the rest is decoded in software',
               file=sys.stderr, flush=True)
+
+
+def _on(frame: Tensor, device: str | torch.device) -> Tensor:
+    return frame.to(device).contiguous()
+
+
+def _patient(what: str, fn: Callable, *args):
+    """`fn(*args)`, asked again `WAIT` seconds later while the card has no memory left for it, `TRIES` times in all, as
+    a shot's conversion is; then an error that says the card stayed full `what`."""
+    for left in reversed(range(TRIES)):
+        try:
+            return fn(*args)
+        except torch.OutOfMemoryError as error:
+            if not left:
+                raise RuntimeError(f'the card stayed full {what} ({TRIES} tries {WAIT} s apart): {error}') from None
+        torch.cuda.empty_cache()
+        time.sleep(WAIT)
 
 
 def _small(frame: Tensor) -> Tensor:
@@ -203,9 +226,22 @@ def _judge(ya: Tensor, yb: Tensor, back: int = 1) -> Pair:
     return Pair(share, unexplained, share >= TELLS and unexplained >= CUT, back)
 
 
-def cuts(frames: Iterable[Tensor], found: Scan) -> Iterator[tuple[Tensor, bool]]:
+def _judged(frame: Tensor, device: str | None, prev: Tensor | None, last: Tensor | None,
+            since: int) -> tuple[Tensor, Tensor, bool, Pair | None]:
+    small = _small(_on(frame, device or frame.device))
+    y = _luma(small)
+    rich = float(_textured(y).float().mean()) >= TELLS
+    pair = None if prev is None else _judge(prev, y)
+    if pair is not None and pair.tells < TELLS and rich and last is not None and since > 1:
+        pair = _judge(last, y, since)
+    return small, y, rich, pair
+
+
+def cuts(frames: Iterable[Tensor], found: Scan, device: str | None = None) -> Iterator[tuple[Tensor, bool]]:
     """Each frame of a range (`uint16` (3, H, W)) as it comes, with whether a shot starts at it (the first frame
-    does); `found`, its lists empty at first, gets the cuts, the pairs and the shots' first frames as they are found.
+    does), judged on `device` (by default the frame's own: a frame on the host is moved there for the judging only);
+    `found`, its lists empty at first, gets the cuts, the pairs and the shots' first frames as they are found. A frame
+    the card has no memory for is waited for (`_patient`).
 
     A pair is judged on the frames made `SMALL` (the mean of the pixels each small pixel covers: a 4 x 4 block at
     1080 lines). It is a cut when no motion of the scene explains at least `CUT` of the blocks that can tell: per
@@ -224,14 +260,8 @@ def cuts(frames: Iterable[Tensor], found: Scan) -> Iterator[tuple[Tensor, bool]]
     prev = last = None
     since = 0
     for n, frame in enumerate(frames):
-        small = _small(frame)
-        y = _luma(small)
-        rich = float(_textured(y).float().mean()) >= TELLS
-        pair = None
+        small, y, rich, pair = _patient('while the cuts were sought', _judged, frame, device, prev, last, since)
         if n:
-            pair = _judge(prev, y)
-            if pair.tells < TELLS and rich and last is not None and since > 1:
-                pair = _judge(last, y, since)
             found.pairs.append(pair)
         if not n or pair.cut:
             found.cuts.append(n)
@@ -241,6 +271,77 @@ def cuts(frames: Iterable[Tensor], found: Scan) -> Iterator[tuple[Tensor, bool]]
         if rich:
             last = y
         prev = y
+
+
+def _put(q: queue.Queue, item, going: Callable[[], bool]) -> bool:
+    """Put `item` in `q`, waiting while it is full and `going()` holds; whether it was put."""
+    while going():
+        try:
+            q.put(item, timeout=0.1)
+            return True
+        except queue.Full:
+            pass
+    return False
+
+
+def ahead(items: Iterable, depth: int) -> Iterator:
+    """`items` in order, taken in a thread of their own up to `depth` ahead of the caller. An error there is raised
+    here, after the items before it; when the caller stops early, the thread ends, and `items` with it."""
+    q, stop = queue.Queue(depth), threading.Event()
+    going = lambda: not stop.is_set()
+
+    def run() -> None:
+        end = None
+        try:
+            for item in items:
+                if not _put(q, (True, item), going):
+                    return
+        except BaseException as error:
+            end = error
+        _put(q, (False, end), going)
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    try:
+        while (got := q.get())[0]:
+            yield got[1]
+        if got[1] is not None:
+            raise got[1]
+    finally:
+        stop.set()
+        thread.join()
+
+
+def _write(q: queue.Queue, fps: Fraction) -> None:
+    """Write the videos `q` hands on, in order: per video (path, on the card's encoder, size, a future), its frames as
+    `io.yuv420` makes them, on the host, then None; a None in place of a video ends. A video's future gets its
+    encoder's error, if it has one, and what is left of its frames is passed over."""
+    while (video := q.get()) is not None:
+        path, fast, size, done = video
+        frames = iter(q.get, None)
+        try:
+            io.encode(frames, path, fps, fast=fast, size=size)
+            done.set_result(None)
+        except Exception as error:
+            done.set_exception(error)
+        for _ in frames:
+            pass
+
+
+def _hand(q: queue.Queue, writing: Future, item) -> None:
+    """Put `item` in a writer's queue (`_put`); an error when the writer is gone (none for the None that would have
+    ended it)."""
+    if not _put(q, item, lambda: not writing.done()) and item is not None:
+        writing.result()
+        raise io.EncoderError('the writer stopped')
+
+
+def _stack(held: list[Tensor], device: str) -> Tensor:
+    """The frames of `held` (on the host) as one tensor on `device`, moved there one at a time: never twice there."""
+    stack = torch.empty((len(held), *held[0].shape), dtype=held[0].dtype, device=device)
+    for k, frame in enumerate(held):
+        stack[k] = frame.to(device)
+    return stack
 
 
 def still(frames: Tensor) -> bool:
@@ -354,106 +455,136 @@ def _instants(k: int, step: Fraction, b: int, last: bool) -> list[float]:
     return out
 
 
-def _stacked(held: list[Tensor]) -> Tensor:
-    """The frames of `held`, which is emptied, as one tensor: made on the card when it has room for them a second time
-    within this process's `ROOM`, else through the host (7 ms a frame), so that the card is never asked for a shot
-    twice beyond that (one decode holds a shot's frames before it knows how many there are)."""
-    tight = held[0].is_cuda and (min(torch.cuda.mem_get_info()[0], ROOM - torch.cuda.memory_allocated())
-                                 < len(held) * held[0].nbytes)
-    stack = torch.empty((len(held), *held[0].shape), dtype=held[0].dtype) if tight else torch.stack(held)
-    for k, frame in enumerate(held if tight else []):
-        stack[k] = frame
-    device = held[0].device
-    held.clear()
-    torch.cuda.empty_cache()
-    return stack.to(device)
-
-
 def shots(source: Source, parts: Path, fps: Fraction = io.FPS_OUT, device: str = 'cpu', side: bool = False,
           found: Scan | None = None) -> Iterator[dict]:
     """Decode the range once, finding its cuts on the way (`cuts`, into `found`), convert it a shot at a time and
-    yield, per shot, what was done (`convert_shot`), its frames, the seconds per stage and the GPU memory it took.
-    Shot `s` is written to `parts/NNN.mp4` and, with `side`, to `parts/NNN-side.mp4` (plain repetition left, the
-    conversion right, each labelled with the shot and its mode), on the graphics card's encoder.
+    yield, per shot, once its video is written, what was done (`convert_shot`), its frames, the seconds per stage and
+    the GPU memory it took. Shot `s` is written to `parts/NNN.mp4` and, with `side`, to `parts/NNN-side.mp4` (plain
+    repetition left, the conversion right, each labelled with the shot and its mode), on the graphics card's encoder.
 
     An output instant `t` (in source frames of the range, `k * fps_in / fps_out` at the source's own rate) belongs to
-    the shot of its nearest frame. A shot's frames are on `device` only while it is converted, and a shot longer than
-    `SHOT` frames is passed through, a frame at a time.
+    the shot of its nearest frame. The range is decoded in a thread of its own (`ahead`), up to `AHEAD` frames ahead of
+    the shot being collected; a shot waits on the host until its last frame is in, and is on `device` only while it is
+    converted. A shot longer than `SHOT` frames is passed through, a frame at a time. Each output goes, as 8 bit 4:2:0
+    on the host, to a thread per video (`_write`) that writes it behind the conversion; a conversion `BEHIND` outputs
+    ahead of it waits. A shot's video is checked once the next shot is converted: when the card's encoder failed on
+    it, the shot is decoded again and converted with the software encoder, as every shot after it is, and its reasons
+    say so (a shot passed through is not, as before: the error is raised).
     """
     found = Scan([], [], []) if found is None else found
     size, rate, step = source.size, cli.rate(fps), Fraction(source.fps) / Fraction(fps)
-    frames = cuts(decode(source, device), found)
     bar = torch.ones(3, size[0], cli.DIVIDER, device=device)
-    got, k, before = next(frames, None), 0, None
-    for s in itertools.count():
-        if got is None:
-            return
-        clock, start, card = {}, time.time(), True
-        pull = cli.timed(clock, 'decode', next)
-        if torch.cuda.is_available():
-            torch.cuda.reset_peak_memory_stats()
-        a, held, shown, got = found.cuts[s], [got[0]], {-1: before}, None
-        while len(held) <= SHOT and (got := pull(frames, None)) and not got[1]:
-            held.append(got[0])
-            got = None
+    queues, card = [queue.Queue(BEHIND) for _ in range(1 + side)], True
+
+    def sink_of(s: int, shown: dict, opened: list) -> Callable:
         left = cli.caption(f'shot {s} | plain repetition | {rate} fps', size).to(device)
 
         @contextmanager
         def sink(mode: str) -> Iterator[Callable[[float, Tensor], Tensor]]:
             right = cli.caption(f'shot {s} | {mode} | {rate} fps', size).to(device)
-            jobs = [(parts / f'{s:03d}.mp4', False, card)] + [(parts / f'{s:03d}-side.mp4', False, card)] * side
+            videos = [(f'{s:03d}.mp4', size), (f'{s:03d}-side.mp4', (size[0], 2 * size[1] + cli.DIVIDER))][:1 + side]
             # The card's encoder needs 610 MiB at 1080 lines: what this process keeps cached and unused goes first.
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
-            with cli.encoders(jobs, fps) as send:
+            futures = [Future() for _ in videos]
+            opened.append(futures)
+            try:
+                for q, w, (name, shape), done in zip(queues, writing, videos, futures):
+                    _hand(q, w, (parts / name, card, shape, done))
+
                 def feed(t: float, image: Tensor) -> Tensor:
-                    out = io.to_u16(image)
+                    out = [io.to_u16(image)]
                     if side:
                         plain = cli.burn(io.to_float(shown[math.floor(t)]), left)
-                        send([out, io.to_u16(torch.cat([plain, bar, cli.burn(io.to_float(out), right)], -1))])
-                    else:
-                        send([out])
+                        out.append(io.to_u16(torch.cat([plain, bar, cli.burn(io.to_float(out[0]), right)], -1)))
+                    for q, w, done, frame in zip(queues, writing, futures, out):
+                        if done.done():
+                            raise io.EncoderError(str(done.exception()))
+                        _hand(q, w, io.yuv420(frame).cpu())
                     return image
                 yield feed
+            finally:
+                for q, w in zip(queues, writing):
+                    _hand(q, w, None)
+        return sink
 
-        if len(held) <= SHOT:
-            b = a + len(held)
-            own = _instants(k, step, b, got is None)
-            k, own, stack = k + len(own), [t - a for t in own], _stacked(held)
-            shown |= dict(enumerate(stack))
-            try:
-                info, refused = convert_shot(stack, own, sink, clock), None
-            except io.EncoderError as error:
-                refused = f'written by the software encoder: {error}'
-            if refused:
-                # The card's encoder is refused when other work fills the card: the shot is converted again and
-                # written by the software encoder, slower, rather than lost. The error's thread's future holds it, a
-                # cycle that kept the attempt's tensors on the card (3.3 GiB, 54 shots, three more refusals at 8710e06).
-                gc.collect()
-                card = False
-                info = convert_shot(stack, own, sink, clock)
-                info['why'] = [*info['why'], refused]
-            before, shown = stack[-1].clone(), None
-            del stack
-        else:
-            with sink('repeat') as feed:
-                put, b = cli.timed(clock, 'write', feed), a
-                while held:
-                    if len(held) == 1 and got is None and (got := pull(frames, None)) and not got[1]:
-                        held.append(got[0])
-                        got = None
-                    before = held.pop(0)
-                    shown = {b - a - 1: shown[b - a - 1], b - a: before}
-                    own = _instants(k, step, b + 1, not held and got is None)
-                    for t in own:
-                        put(t - a, io.to_float(before))
-                    k, b = k + len(own), b + 1
-            info = {'mode': 'repeat', 'why': [f'{b - a} frames, over {SHOT}: passed through']}
-        gpu = torch.cuda.max_memory_allocated() / 2 ** 30 if torch.cuda.is_available() else 0.0
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
-        yield info | {'shot': s, 'frames': [a, b - 1], 'gpu GiB': round(gpu, 2), 'seconds': {
-            stage: round(spent, 2) for stage, spent in clock.items()} | {'total': round(time.time() - start, 2)}}
+    def settle(s: int, a: int, b: int, own: list[float] | None, info: dict | None, error: str | None,
+               videos: list[Future], clock: dict, spent: float, gpu: float) -> dict:
+        nonlocal card
+        start = time.time()
+        for done in videos:
+            error = error or done.exception() and str(done.exception())
+        clock['write'] = clock.get('write', 0.0) + time.time() - start
+        if error and own is None:
+            raise io.EncoderError(f'shot {s}, passed through: {error}')
+        if error:
+            card = False
+            again = list(decode(source._replace(first=source.first + max(a - 1, 0), count=b - max(a - 1, 0)), None))
+            shown, opened = {-1: _on(again[0], device)} if a else {}, []
+            stack = _patient(f'while shot {s} was moved onto it', _stack, again[min(a, 1):], device)
+            del again
+            info = convert_shot(stack, own, sink_of(s, shown | dict(enumerate(stack)), opened), clock)
+            del stack, shown
+            for done in opened[-1]:
+                done.result()
+            info['why'] = [*info['why'], f'written by the software encoder: {error}']
+        return info | {'shot': s, 'frames': [a, b - 1], 'gpu GiB': gpu, 'seconds': {
+            stage: round(took, 2) for stage, took in clock.items()} | {'total': round(spent + time.time() - start, 2)}}
+
+    frames = ahead(cuts(decode(source, None), found, device), AHEAD)
+    with ThreadPoolExecutor(len(queues)) as pool:
+        writing, waiting = [pool.submit(_write, q, fps) for q in queues], None
+        try:
+            got, k, before = next(frames, None), 0, None
+            for s in itertools.count():
+                if got is None:
+                    break
+                clock, start, opened, failed = {}, time.time(), [], None
+                pull = cli.timed(clock, 'decode', next)
+                if torch.cuda.is_available():
+                    torch.cuda.reset_peak_memory_stats()
+                a, held, got = found.cuts[s], [got[0]], None
+                while len(held) <= SHOT and (got := pull(frames, None)) and not got[1]:
+                    held.append(got[0])
+                    got = None
+                if len(held) <= SHOT:
+                    b = a + len(held)
+                    own = [t - a for t in _instants(k, step, b, got is None)]
+                    k, stack, held = k + len(own), _patient(f'while shot {s} was moved onto it', _stack, held, device), None
+                    try:
+                        info = convert_shot(stack, own, sink_of(s, {-1: before} | dict(enumerate(stack)), opened), clock)
+                    except io.EncoderError as error:
+                        # Its text only: the error holds the failed attempt's tensors (3.3 GiB at 8710e06).
+                        info, failed, card = None, str(error), False
+                    before = stack[-1].clone()
+                    del stack
+                else:
+                    shown, own = {-1: before}, None
+                    with sink_of(s, shown, opened)('repeat') as feed:
+                        put, b = cli.timed(clock, 'write', feed), a
+                        while held:
+                            if len(held) == 1 and got is None and (got := pull(frames, None)) and not got[1]:
+                                held.append(got[0])
+                                got = None
+                            before = shown[b - a] = _patient(f'while shot {s} was passed through', _on, held.pop(0), device)
+                            shown.pop(b - a - 2, None)
+                            instants = _instants(k, step, b + 1, not held and got is None)
+                            for t in instants:
+                                put(t - a, io.to_float(before))
+                            k, b = k + len(instants), b + 1
+                    info = {'mode': 'repeat', 'why': [f'{b - a} frames, over {SHOT}: passed through']}
+                gpu = torch.cuda.max_memory_allocated() / 2 ** 30 if torch.cuda.is_available() else 0.0
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+                if waiting:
+                    yield settle(*waiting)
+                waiting = s, a, b, own, info, failed, opened[-1], clock, time.time() - start, round(gpu, 2)
+            if waiting:
+                yield settle(*waiting)
+        finally:
+            frames.close()
+            for q, w in zip(queues, writing):
+                _hand(q, w, None)
 
 
 def convert(path: str | Path, start: float, duration: float, fps: Fraction = io.FPS_OUT,

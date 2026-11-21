@@ -1,8 +1,13 @@
 import json
 import math
+import queue
 import subprocess
-from contextlib import contextmanager
+import threading
+import time
+from concurrent.futures import Future
 from fractions import Fraction
+from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -119,6 +124,7 @@ def done(video, tmp_path_factory):
 
 def test_decode_starts_at_the_first_frame_after_start(video, source, decoded, device):
     whole = list(episode.decode(episode.probe(video, 0.0, 10.0), device))
+    assert torch.equal(torch.stack(list(episode.decode(source, None))).to(device), decoded)
     assert source.first == LEAD == math.ceil(START * FPS) and len(whole) == 81
     assert len(decoded) == 81 - LEAD
     assert all(torch.equal(decoded[n], whole[LEAD + n]) for n in range(len(decoded)))
@@ -181,18 +187,12 @@ def test_a_still_shot_costs_no_track_estimate(done):
 
 
 @pytest.fixture
-def written(monkeypatch):
-    """What the episode writes, per video name, through `cli.encoders`, with no encoder run: a video opened again
+def written(monkeypatch, device):
+    """What the episode hands its writers, per video name, as 16 bit frames, with no encoder run: a video opened again
     is written again, as a file would be."""
     out = {}
-
-    @contextmanager
-    def capture(jobs, fps):
-        got = [[] for _ in jobs]
-        yield lambda frames: [g.append(f) for g, f in zip(got, frames)]
-        out.update({path.name: g for (path, *_), g in zip(jobs, got)})
-
-    monkeypatch.setattr(cli, 'encoders', capture)
+    monkeypatch.setattr(io, 'yuv420', lambda frame: frame)
+    monkeypatch.setattr(io, 'encode', lambda frames, path, *args, **kw: out.update({path.name: [f.to(device) for f in frames]}))
     return out
 
 
@@ -327,25 +327,47 @@ def test_a_render_that_fails_repeats_the_whole_shot_and_says_so(pal, device, wri
         assert torch.equal(halves(both)[1], io.to_u16(cli.burn(io.to_float(image), label(0, 'repeat', device))))
 
 
-def test_a_refused_card_encoder_costs_time_not_the_shot(pal, device, monkeypatch, tmp_path):
+@pytest.mark.parametrize('after', [0, 5, None])
+def test_a_card_encoder_that_fails_costs_time_not_the_shot(pal, device, monkeypatch, tmp_path, after):
+    """Refused at the start, stopped mid shot, or failing once every frame is in: the error reaches the thread that
+    feeds the writer while it feeds it, the shot is written again by the software encoder with the same frames, and no
+    thread is left behind."""
     source, frames, estimate = pal
     monkeypatch.setattr(tracks_, 'estimate', estimate)
-    asked, got = [], {}
+    got, asked, raised, failing = {}, [], [], False
 
-    @contextmanager
-    def encoders(jobs, fps):
-        asked.append([fast for _, _, fast in jobs])
-        if jobs[0][2]:
+    def encode(images, path, fps, fast=False, size=None):
+        asked.append(fast)
+        got[path.name] = []
+        for n, image in enumerate(images):
+            if failing and fast and n == after:
+                raise io.EncoderError('the card is full')
+            got[path.name].append(image.to(device))
+        if failing and fast and after is None:
             raise io.EncoderError('the card is full')
-        frames_ = [[] for _ in jobs]
-        yield lambda images: [g.append(f) for g, f in zip(frames_, images)]
-        got.update({path.name: g for (path, *_), g in zip(jobs, frames_)})
 
-    monkeypatch.setattr(cli, 'encoders', encoders)
-    report = next(episode.shots(source, tmp_path, io.FPS_OUT, device))
-    assert asked[0] == [True] and asked[-1] == [False]
-    assert report['mode'] == 'moved' and 'software encoder' in report['why'][-1] and 'the card is full' in report['why'][-1]
-    assert len(got['000.mp4']) == len([t for t in render.times(32, 25, io.FPS_OUT) if render.nearest(t, 32) < 24])
+    def slow(frame):
+        time.sleep(0.05 * (failing and after is not None))
+        return frame
+
+    def watched(*args):
+        try:
+            return convert(*args)
+        except io.EncoderError as error:
+            raised.append(str(error))
+            raise
+
+    convert = episode.convert_shot
+    monkeypatch.setattr(io, 'encode', encode)
+    monkeypatch.setattr(io, 'yuv420', slow)
+    monkeypatch.setattr(episode, 'convert_shot', watched)
+    clean, want, threads = list(episode.shots(source, tmp_path, io.FPS_OUT, device)), dict(got), threading.active_count()
+    failing = True
+    reports = list(episode.shots(source, tmp_path, io.FPS_OUT, device))
+    assert asked[len(clean)] and not asked[-1] and raised == ['the card is full'] * (after is not None)
+    assert reports[0]['mode'] == 'moved' and reports[0]['why'] == clean[0]['why'] + ['written by the software encoder: the card is full']
+    assert sorted(got) == sorted(want) and all(torch.equal(a, b) for name in want for a, b in zip(got[name], want[name], strict=True))
+    assert threading.active_count() == threads
 
 
 def test_a_refused_card_encoder_leaves_nothing_of_the_attempt_on_the_card(pal, device, monkeypatch, tmp_path):
@@ -354,44 +376,27 @@ def test_a_refused_card_encoder_leaves_nothing_of_the_attempt_on_the_card(pal, d
     source, frames, estimate = pal
     encode = io.encode
 
-    def refused(images, path, fps, lossless=False, fast=False):
+    def refused(images, path, fps, lossless=False, fast=False, size=None):
         if not fast:
-            return encode(images, path, fps, lossless, fast)
+            return encode(images, path, fps, lossless, fast, size)
         next(iter(images))
         raise io.EncoderError('the card is full')
 
     def heavy(frames, instants, sink, clock):
+        torch.cuda.synchronize()
+        at.append(torch.cuda.memory_allocated())
         big = torch.ones(2 ** 27, device=device)
         with sink('heavy') as feed:
             for t in instants:
                 feed(t, io.to_float(frames[render.nearest(t, len(frames))]) + big[0] * 0)
         return {'mode': 'heavy', 'why': ['heavy']}
 
+    at = []
     monkeypatch.setattr(io, 'encode', refused)
     monkeypatch.setattr(episode, 'convert_shot', heavy)
-    torch.cuda.synchronize()
-    before = torch.cuda.memory_allocated()
     report = next(episode.shots(source, tmp_path, io.FPS_OUT, device))
     assert report['why'] == ['heavy', 'written by the software encoder: the card is full']
-    assert torch.cuda.memory_allocated() - before < 2 ** 26
-
-
-def test_a_shot_goes_through_the_host_when_the_card_or_the_process_has_no_room_for_it_twice(device, monkeypatch):
-    if device != 'cuda':
-        pytest.skip('the card is what is measured')
-    frames = torch.randint(0, 65536, (24, 3, 270, 480), dtype=torch.int32).to(torch.uint16)
-    over = {}
-    for free, room in ((2 ** 40, 0), (0, 0), (2 ** 40, -1)):
-        monkeypatch.setattr(torch.cuda, 'mem_get_info', lambda: (free, 2 ** 40))
-        held = [f.to(device) for f in frames]
-        torch.cuda.synchronize()
-        monkeypatch.setattr(episode, 'ROOM', torch.cuda.memory_allocated() + frames.nbytes + room)
-        torch.cuda.reset_peak_memory_stats()
-        stack = episode._stacked(held)
-        over[free, room] = torch.cuda.max_memory_allocated() - torch.cuda.memory_allocated()
-        assert held == [] and stack.is_cuda and torch.equal(stack.cpu(), frames)
-        del stack
-    assert over[2 ** 40, 0] >= frames.nbytes and max(over[0, 0], over[2 ** 40, -1]) < frames.nbytes / 10
+    assert len(at) == 3 and max(at[1:]) - at[0] < 2 ** 26
 
 
 def test_a_full_card_is_waited_for_before_a_shot_is_given_up(pal, device, written, monkeypatch, tmp_path):
@@ -413,6 +418,132 @@ def test_a_full_card_is_waited_for_before_a_shot_is_given_up(pal, device, writte
     report = next(episode.shots(source, tmp_path, io.FPS_OUT, device))
     assert report['mode'] == 'repeat' and len(tries) == episode.TRIES and 'OutOfMemoryError' in report['why'][0]
     assert len(written['000.mp4']) == len([t for t in render.times(32, 25, io.FPS_OUT) if render.nearest(t, 32) < 24])
+
+
+def test_a_full_card_is_asked_again_a_bounded_number_of_times(monkeypatch):
+    waits, calls = [], []
+    monkeypatch.setattr(episode, 'time', SimpleNamespace(time=time.time, sleep=waits.append))
+
+    def full(times):
+        calls.append(1)
+        if len(calls) <= times:
+            raise torch.OutOfMemoryError('the card is full')
+        return 'done'
+
+    assert episode._patient('while tested', full, episode.TRIES - 1) == 'done' and waits == [episode.WAIT] * (episode.TRIES - 1)
+    calls.clear()
+    with pytest.raises(RuntimeError, match=f'the card stayed full while tested .{episode.TRIES} tries'):
+        episode._patient('while tested', full, episode.TRIES)
+    assert len(calls) == episode.TRIES
+
+
+def test_a_full_card_while_a_shot_is_decoded_or_collected_is_waited_for(source, scanned, decoded, device, written,
+                                                                         monkeypatch, tmp_path):
+    waits = []
+    monkeypatch.setattr(episode, 'time', SimpleNamespace(time=time.time, sleep=waits.append))
+    monkeypatch.setattr(episode, 'convert_shot', spy)
+    for name in ('_judged', '_stack'):
+        def full(*args, real=getattr(episode, name), calls=[]):
+            calls.append(1)
+            if len(calls) in (3, 4):
+                raise torch.OutOfMemoryError('the card is full')
+            return real(*args)
+        monkeypatch.setattr(episode, name, full)
+    found = episode.Scan([], [], [])
+    reports = list(episode.shots(source, tmp_path, io.FPS_OUT, device, found=found))
+    assert waits == [episode.WAIT] * 4 and found.cuts == scanned.cuts and len(reports) == len(scanned.cuts)
+    out, times = [image for s in range(len(reports)) for image in written[f'{s:03d}.mp4']], render.times(len(decoded), FPS, io.FPS_OUT)
+    assert len(out) == len(times) and all(torch.equal(image, io.to_u16(io.to_float(decoded[render.nearest(t, len(decoded))]) * 0.5))
+                                          for image, t in zip(out, times))
+
+
+def test_a_shot_is_on_the_card_once_while_it_is_moved_there(device):
+    if device != 'cuda':
+        pytest.skip('the card is what is measured')
+    held = [torch.randint(0, 65536, (270, 480, 3), dtype=torch.int32).to(torch.uint16).permute(2, 0, 1) for _ in range(24)]
+    torch.cuda.synchronize()
+    torch.cuda.reset_peak_memory_stats()
+    before = torch.cuda.memory_allocated()
+    stack = episode._stack(held, device)
+    assert torch.equal(stack.cpu(), torch.stack(held))
+    assert torch.cuda.max_memory_allocated() - before < stack.nbytes + 2 * held[0].nbytes
+
+
+def test_the_decoder_thread_hands_on_every_frame_in_order_within_its_bound():
+    made, ended = [], []
+
+    def items(n, fail=False):
+        try:
+            for k in range(n):
+                made.append(k)
+                yield k
+            if fail:
+                raise RuntimeError('the decoder died')
+        finally:
+            ended.append(n)
+
+    for slow in (0.0, 0.002):
+        made.clear()
+        taken = []
+        for k in episode.ahead(items(300), 8):
+            assert len(made) - len(taken) <= 8 + 2
+            taken.append(k)
+            time.sleep(slow)
+        assert taken == list(range(300))
+    taken, threads = [], threading.active_count()
+    with pytest.raises(RuntimeError, match='the decoder died'):
+        for k in episode.ahead(items(20, True), 4):
+            taken.append(k)
+    assert taken == list(range(20))
+    early = episode.ahead(items(10 ** 6), 4)
+    next(early)
+    early.close()
+    assert ended[-1] == 10 ** 6 and threading.active_count() == threads
+
+
+def test_the_writer_keeps_order_and_holds_at_most_its_bound(monkeypatch, tmp_path):
+    got, go, handed, q, writing = [], threading.Semaphore(0), [], queue.Queue(4), Future()
+
+    def encode(frames, path, fps, fast=False, size=None):
+        for frame in frames:
+            go.acquire(timeout=10)
+            got.append(int(frame))
+
+    monkeypatch.setattr(io, 'encode', encode)
+    writer = threading.Thread(target=lambda: writing.set_result(episode._write(q, io.FPS_OUT)), daemon=True)
+    writer.start()
+    episode._hand(q, writing, (tmp_path / 'a.mp4', True, (2, 2), Future()))
+    feeder = threading.Thread(target=lambda: [episode._hand(q, writing, torch.tensor(k)) or handed.append(k) for k in range(20)],
+                              daemon=True)
+    feeder.start()
+    time.sleep(0.5)
+    held = len(handed), q.full()
+    for _ in range(20):
+        go.release()
+    feeder.join(10)
+    episode._hand(q, writing, None)
+    episode._hand(q, writing, None)
+    writer.join(10)
+    assert held == (1 + 4, True) and got == list(range(20)) and not writer.is_alive()
+
+
+def test_an_attempt_thrown_away_leaves_nothing_in_the_file(pal, device, monkeypatch, tmp_path):
+    source, frames, _ = pal
+
+    def thrown(stack, instants, sink, clock):
+        with sink('thrown') as feed:
+            for t in instants * 2:
+                feed(t, torch.ones(3, *SIZE, device=device))
+        cli.repeat(stack, instants, sink, clock)
+        return {'mode': 'repeat', 'why': ['thrown']}
+
+    monkeypatch.setattr(episode, 'convert_shot', thrown)
+    list(episode.shots(source, tmp_path, io.FPS_OUT, device))
+    own = [t for t in render.times(32, 25, io.FPS_OUT) if render.nearest(t, 32) < 24]
+    assert int(ffprobe(tmp_path / '000.mp4', 'v', 'nb_read_frames')['nb_read_frames']) == len(own)
+    raw = subprocess.run(['ffmpeg', '-v', 'error', '-i', str(tmp_path / '000.mp4'), '-f', 'rawvideo', '-pix_fmt', 'gray', '-'],
+                         capture_output=True, check=True).stdout
+    assert abs(np.frombuffer(raw, np.uint8).mean() - float(io.to_float(frames[:24]).mean()) * 255) < 30
 
 
 @pytest.mark.parametrize('longest', [10, 5])
@@ -447,8 +578,8 @@ def test_the_side_by_side_video_is_an_option_that_changes_nothing_else(source, d
 def test_an_episode_has_no_side_by_side_video_unless_asked(video, monkeypatch, tmp_path):
     monkeypatch.setattr(io, 'ROOT', tmp_path)
     monkeypatch.setattr(episode, 'convert_shot', spy)
-    opened, encoders = [], cli.encoders
-    monkeypatch.setattr(cli, 'encoders', lambda jobs, fps: opened.extend(p.name for p, *_ in jobs) or encoders(jobs, fps))
+    opened, encode = [], io.encode
+    monkeypatch.setattr(io, 'encode', lambda frames, path, *args, **kw: opened.append(path.name) or encode(frames, path, *args, **kw))
     summary, folder = episode.convert(video, START, 10.0)
     assert opened == [f'{s:03d}.mp4' for s in range(4)]
     assert sorted(p.name for p in folder.iterdir()) == ['clip-0000-59.94.mp4', 'run.json', 'shots.jpg', 'shots.json']

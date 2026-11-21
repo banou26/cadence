@@ -22,7 +22,6 @@ FPS_OUT = Fraction(60000, 1001)
 ROOT = Path(__file__).resolve().parents[2]
 THREADS = 4
 STALL = 120
-FINISH = 900
 BAYER = (0, 32, 8, 40, 2, 34, 10, 42, 48, 16, 56, 24, 50, 18, 58, 26, 12, 44, 4, 36, 14, 46, 6, 38, 60, 28, 52, 20, 62, 30,
          54, 22, 3, 35, 11, 43, 1, 33, 9, 41, 51, 19, 59, 27, 49, 17, 57, 25, 15, 47, 7, 39, 13, 45, 5, 37, 63, 31, 55, 23,
          61, 29, 53, 21)
@@ -100,17 +99,19 @@ def yuv420(frame: Tensor) -> Tensor:
 
 
 def encode(frames: Iterable[Tensor], path: str | Path, fps: Fraction = FPS_OUT, lossless: bool = False,
-           fast: bool = False) -> None:
+           fast: bool = False, size: tuple[int, int] | None = None) -> None:
     """Encode frames (3, H, W) to a video with ffmpeg.
 
     The default is H.264, 8 bit 4:2:0 at a quality meant for review in any player (x264, slow), converted from
     RGB on the frames' device (`yuv420`), which is several times quicker than letting ffmpeg do it. `fast` uses the
     graphics card's H.264 encoder at a matching quality, about ten times quicker, for long outputs. `lossless`
     writes FFV1 at 16 bit RGB instead (use a `.mkv` path). A software encoder takes `THREADS` threads: the
-    machine is shared. An ffmpeg that takes no frame for `STALL` seconds, or has not finished `FINISH` seconds
-    after the last one (a slow encoder still has its lookahead to encode then), is stopped and reported: the
-    card's encoder was seen spinning forever after a few frames, with the machine under load. Raises
-    `EncoderError` when ffmpeg fails or is stopped.
+    machine is shared. An ffmpeg that takes no frame for `STALL` seconds, or, once the last one is in, whose file
+    does not grow for as long (a slow encoder still has its lookahead to encode then, and writes as it goes), is
+    stopped and reported: the card's encoder was seen spinning forever after a few frames with the machine under
+    load, and hanging, asleep, after an error. Raises
+    `EncoderError` when ffmpeg fails or is stopped. With `size` (H, W) the frames come converted already, as
+    `yuv420` makes them, on the host: the thread that runs this then only feeds ffmpeg.
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -124,24 +125,28 @@ def encode(frames: Iterable[Tensor], path: str | Path, fps: Fraction = FPS_OUT, 
     else:
         source = ['-pix_fmt', 'yuv420p', *tags]
         codec = [*review, '-c:v', 'libx264', '-preset', 'slow', '-crf', '12', '-threads', str(THREADS)]
-    process, due = None, [None]
+    process, due, written = None, [None], [None]
 
     def watch() -> None:
         while process.poll() is None:
+            if written[0] is not None and (grown := path.stat().st_size if path.exists() else 0) > written[0]:
+                written[0], due[0] = grown, time.time() + STALL
             if due[0] is not None and time.time() > due[0]:
                 process.kill()
             time.sleep(min(5.0, STALL / 4))
     try:
         for frame in frames:
             if process is None:
-                h, w = frame.shape[-2:]
+                h, w = size or frame.shape[-2:]
                 process = subprocess.Popen(
                     ['ffmpeg', '-v', 'error', '-y', '-f', 'rawvideo', *source, '-s', f'{w}x{h}',
                      '-r', f'{fps.numerator}/{fps.denominator}', '-i', '-', *codec, str(path)],
                     stdin=subprocess.PIPE,
                 )
                 threading.Thread(target=watch, daemon=True).start()
-            if lossless:
+            if size:
+                data = frame.numpy()
+            elif lossless:
                 frame = frame if frame.dtype == torch.uint16 else to_u16(frame)
                 data = frame.permute(1, 2, 0).contiguous().cpu().numpy().astype('<u2').tobytes()
             else:
@@ -151,7 +156,7 @@ def encode(frames: Iterable[Tensor], path: str | Path, fps: Fraction = FPS_OUT, 
             due[0] = None
         if process is None:
             raise ValueError('no frames to encode')
-        due[0] = time.time() + FINISH
+        written[0], due[0] = -1, time.time() + STALL
         process.stdin.close()
     except BrokenPipeError:
         pass

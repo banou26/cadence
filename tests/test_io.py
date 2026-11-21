@@ -48,13 +48,24 @@ def test_an_encoder_that_stops_taking_frames_is_stopped_and_reported(tmp_path, m
     assert time.time() - start < 15
 
 
-def test_an_encoder_that_is_slow_to_finish_after_the_last_frame_is_left_to_finish(tmp_path, monkeypatch):
+def test_an_encoder_slow_to_finish_after_the_last_frame_is_left_to_finish_while_it_writes(tmp_path, monkeypatch):
     real = subprocess.Popen
+    slow = 'cat > /dev/null; for k in 1 2 3 4 5 6 7 8; do echo x >> "$0"; sleep 0.5; done'
     monkeypatch.setattr(io, 'STALL', 1)
-    monkeypatch.setattr(io.subprocess, 'Popen', lambda command, **kw: real(['sh', '-c', 'cat > /dev/null; sleep 4'], **kw))
+    monkeypatch.setattr(io.subprocess, 'Popen', lambda command, **kw: real(['sh', '-c', slow, command[-1]], **kw))
     start = time.time()
     io.encode((torch.rand(3, 64, 64) for _ in range(5)), tmp_path / 'slow.mp4')
     assert 3.5 < time.time() - start < 30
+
+
+def test_an_encoder_that_writes_nothing_once_the_last_frame_is_in_is_stopped_and_reported(tmp_path, monkeypatch):
+    real = subprocess.Popen
+    monkeypatch.setattr(io, 'STALL', 1)
+    monkeypatch.setattr(io.subprocess, 'Popen', lambda command, **kw: real(['sh', '-c', 'cat > /dev/null; sleep 30'], **kw))
+    start = time.time()
+    with pytest.raises(io.EncoderError, match='stalled'):
+        io.encode((torch.rand(3, 64, 64) for _ in range(5)), tmp_path / 'hung.mp4')
+    assert time.time() - start < 10
 
 
 def decoded(path, size):

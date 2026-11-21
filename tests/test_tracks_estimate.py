@@ -683,7 +683,6 @@ def test_a_pan_that_ends_on_redraws_is_extended_to_the_end_of_the_shot(device, m
     assert len(found) == 1 and error(found[0], truth) < 0.1
 
 
-
 def a_pair(device, side):
     """Luma of two frames over a still textured backdrop in which a square of `side` px of another painting slides -10
     px, the threshold, their pair with the identity as its only candidate, and the cells of the square."""
@@ -841,3 +840,37 @@ def test_a_chain_ends_before_a_snap_back(device):
     pairs = tracks._pairs(lum, half, tracks._seeds(half[:-1], half[1:], SIZE), tau)
     k = int(np.argmin([abs(float(m[0, 2]) - 10) for m in pairs[1].matrices]))
     assert max(tracks._follow(lum, pairs, 1, k, set(), tau, SIZE, False, False).states) == 2
+
+
+@pytest.mark.parametrize('soft, move, taken', [(False, 12.0, True), (False, 5.0, True), (False, 1.2, False),
+                                                (True, 12.0, False)])
+def test_a_change_of_speed_off_the_line(device, soft, move, taken):
+    """In a short shot on ones, a candidate far off the trend of a chain whose nearest move is 12 px down and right, and
+    that the frames prefer, is that move at another speed: at 0.42 of it (s1-day-pan's tilt eases in from 6.4 to 2.7 px
+    a frame), not at a tenth (a stop: ep-a190's 100 px slide did not slow to the 1.8 px drift of the whole frame), and
+    not on soft ground that shows texture on 2 percent of the region, where a few pixels prefer it (ep-a381: pieces of
+    a zoom over soft ground were linked as a translation of a corner)."""
+    paint = texture(400, 900, device, 82)
+    if soft:
+        coarse = torch.rand(1, 3, 11, 21, generator=torch.Generator().manual_seed(82))
+        paint = 0.3 + 0.15 * (F.interpolate(coarse, (400, 900), mode='bicubic', align_corners=True)[0].to(device) - 0.5)
+    frames = frames_of([(paint, None, [g.translation(-150, -60), g.translation(-150 - move, -60 - move)])], 2, device)
+    trend, nearest = (tracks._shift(g.translation(-12.0, v), SIZE) for v in (-7.0, -12.0))
+    region = torch.ones(SIZE[0] // 8, SIZE[1] // 8)
+    m = g.translation(-move, -move)
+    assert tracks._speeds(tracks._levels(frames)[0], 0, region, m, trend, nearest, 1.6, 2 / 255) == taken
+
+
+def test_a_short_shot_that_rests_and_then_moves_does_not_jump(device):
+    """A short shot on ones (linked on consecutive frames) whose backdrop slides (-30, 40) px under flat paint at its
+    first pair, the strongest seed of the shot, and that then drifts (2.5, 1.25) px a frame as one image (ep-a190): the
+    drift is no change of speed of the slide, so the track rests at the first pair and drifts after."""
+    drift = (2.5, 1.25)
+    front = [g.translation(-150 + drift[0] * max(k - 1, 0), -30 + drift[1] * max(k - 1, 0)) for k in range(12)]
+    back = [g.translation(-30.0 if k else 0.0, 40.0 if k else 0.0) @ f for k, f in enumerate(front)]
+    mask = torch.zeros(400, 900, device=device)
+    mask[:, :330] = 1
+    paint = 0.4 + 0.3 * (texture(400, 900, device, 80) - 0.5)
+    frames = frames_of([(paint, None, back), (torch.full((3, 400, 900), 0.35, device=device), mask, front)], 12, device)
+    found = moving(tracks.estimate(frames))
+    assert len(found) == 1 and abs(speeds(found[0])[0]).max() < 0.1 and abs(speeds(found[0])[1:] - drift).max() < 0.1

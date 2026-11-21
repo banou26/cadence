@@ -186,7 +186,11 @@ One moving backdrop under drawings that hold still on screen. Per frame `n`, wit
    reaches the output: its median holds every labelling mistake of the shot.
 3. **Labels.** Front: front by evidence, or lost and unlike the plate, or flat and unlike the plate with a pixel
    proven to hold nearer than one proven to move. Back: once, or lost and like the plate. The backdrop is the
-   best supported moving track, the front the best supported other one. Held or moved is decided per piece: a
+   best supported moving track, the front the best supported other one. When both move, every pair of frames on which they
+   move 4 px or more apart votes for the track that carries the outline between their proven pixels, and a 1.5
+   majority decides which is in front (s1-day-pan: the figure, 10% of the frame in support against 2.6%, was
+   taken for the backdrop and tore; the owner saw it). Pairs under 4 px apart do not vote (ep-a457: 1.2 px,
+   94 to 40 to swap if they did). Held or moved is decided per piece: a
    connected piece of front, or of paint unlike the plate, in which more pixels moved with the backdrop than
    held or were lost is back whole (a soft flake is not split between a held part and a moved one).
    Every connected region of undecided pixels takes the label most of the decided pixels within 3 px of it
@@ -194,7 +198,8 @@ One moving backdrop under drawings that hold still on screen. Per frame `n`, wit
    leftmost column, then the upper row (the upper row first changed 132 of ep-a38's 360 outputs). Pieces of
    front or of unlike paint count pixels touching by a corner. Specks of front are
    dropped and small holes closed. A front label is carried to the next and previous frame where the pixel did
-   not change.
+   not change. When the front moves, only where the backdrop's step does not explain it too: flat sky linked along
+   the figure's track held specks (made up 0.76% of s1-day-pan, 0.07% without).
 4. **Transmission.** 1 behind. Over the front and the band around it, the least squares slope of the frame on
    the backdrop from the neighbours that fit (a held edge, a soft rim, a light) and, in the band, from the
    frame itself, pulled toward the label (0 in the front), then averaged over the frames through which the

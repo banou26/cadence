@@ -364,7 +364,10 @@ the same either way. Outputs go as 8 bit 4:2:0 to a thread that writes them behi
 most waiting); a shot's video is checked once the next shot is converted, and when the card's encoder failed on
 it the shot is decoded again and converted with the software encoder, nothing of the failed attempt staying on
 the card; the next shot asks the card's encoder again. A full card while a shot is decoded, scanned or moved
-onto the card is waited for as a conversion is; then the run stops, saying what was full. Layers are built in
+onto the card is waited for as a conversion is (20 tries 30 s apart: other jobs share the card); then the run
+stops, saying what was full. A shot whose conversion still raised is repetition with the error as its reason,
+and the run names such shots at its end: they are lost to the machine, not refused by the gate (a battle pan
+was lost that way to three tries on a full card). Layers are built in
 overlapping pieces of a shot; a shot too long to hold is passed through.
 
 ## 5. Layout

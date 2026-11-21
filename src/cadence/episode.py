@@ -47,7 +47,7 @@ SHOT = 360
 AHEAD = 128
 BEHIND = 256
 LONGEST = 48
-TRIES = 3
+TRIES = 20
 WAIT = 30
 COLOUR = 'scale=in_color_matrix=bt709:in_range=tv:out_range=pc'
 CARD = ['-hwaccel', 'cuda', '-hwaccel_output_format', 'cuda']
@@ -585,6 +585,12 @@ def shots(source: Source, parts: Path, fps: Fraction = io.FPS_OUT, device: str =
                 _hand(q, w, None)
 
 
+def failed(shots: list[dict]) -> list[int]:
+    """The numbers of the shots that are repetition because their conversion raised (a card that stayed full, most
+    often): conversions lost to the machine, not refused by the gate."""
+    return [s['shot'] for s in shots if s['why'][0].startswith('error, repeated')]
+
+
 def convert(path: str | Path, start: float, duration: float, fps: Fraction = io.FPS_OUT,
             what: str = 'episode', side: bool = False) -> tuple[dict, Path]:
     """Convert `duration` seconds of the video `path` from `start`: find the cuts and convert every shot in one
@@ -623,7 +629,7 @@ def convert(path: str | Path, start: float, duration: float, fps: Fraction = io.
         'fps in': str(source.fps), 'fps out': str(fps), 'outputs': len(render.times(source.count, source.fps, fps)),
         'seconds': {**{k: round(v, 2) for k, v in stages.items()}, 'mux': round(time.time() - joined, 2),
                     'total': round(time.time() - began, 2)},
-        'modes': dict(Counter(s['mode'] for s in done)),
+        'modes': dict(Counter(s['mode'] for s in done)), 'errors': failed(done),
         'cuts': [{'frame': n, 'unexplained': round(found.pairs[n - 1].unexplained, 4),
                   'tells': round(found.pairs[n - 1].tells, 4), 'back': found.pairs[n - 1].back}
                  for n in found.cuts[1:]],
@@ -650,6 +656,8 @@ def main(argv: list[str] | None = None) -> None:
     summary, folder = convert(args.video, seconds(args.start), seconds(args.duration), Fraction(args.fps), args.what,
                               args.side)
     print(json.dumps(summary['modes']), json.dumps(summary['seconds']))
+    if summary['errors']:
+        print(f"REPEATED AFTER AN ERROR, not by the gate's choice: shots {summary['errors']} (see shots.json)", file=sys.stderr)
     print(folder)
 
 

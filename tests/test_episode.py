@@ -640,3 +640,16 @@ def test_frames_made_small_on_the_card_give_the_cuts_of_ffmpegs_small_frames(dev
     assert found.cuts == before.cuts == [0, 20] and len(found.pairs) == len(before.pairs) == 51
     assert all(abs(p.unexplained - q.unexplained) < 0.01 and abs(p.tells - q.tells) < 0.01
                for p, q in zip(found.pairs, before.pairs))
+
+
+def test_a_shot_lost_to_an_error_is_said_at_the_end_of_the_run(monkeypatch, capsys, tmp_path):
+    shots = [{'shot': 0, 'why': ['no moving track was found']}, {'shot': 1, 'why': ['error, repeated: OutOfMemoryError: full']},
+             {'shot': 2, 'why': ['12.00% of the frame holds still over one moving track', 'layers ruled out: a patch']}]
+    assert episode.failed(shots) == [1]
+    summary = {'modes': {'repeat': 3}, 'seconds': {}, 'errors': episode.failed(shots)}
+    monkeypatch.setattr(episode, 'convert', lambda *a: (summary, tmp_path))
+    episode.main(['video.mkv'])
+    assert 'REPEATED AFTER AN ERROR' in capsys.readouterr().err and '[1]' in str(summary['errors'])
+    monkeypatch.setattr(episode, 'convert', lambda *a: (summary | {'errors': []}, tmp_path))
+    episode.main(['video.mkv'])
+    assert capsys.readouterr().err == ''

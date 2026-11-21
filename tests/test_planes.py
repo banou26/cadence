@@ -276,6 +276,18 @@ def test_a_crop_past_the_plate_repeats_its_edge(device):
         assert torch.equal(crop, x[:, rows[:, None].to(device), columns.to(device)])
 
 
+def test_a_frames_layers_do_not_depend_on_what_was_kept_or_asked_before(three, device, monkeypatch):
+    scene, solved = three
+    tracks = scene.tracks + [still(device)]
+    every = planes.layers(scene.frames, tracks, solved)
+    expect = {n: every(n) for n in range(COUNT)}
+    monkeypatch.setattr(planes, 'DECISIONS', 1)
+    few = planes.layers(scene.frames, tracks, solved)
+    for n in (9, 0, 17, 3, 12, 5, 9, 16):
+        assert all(torch.equal(a.colour, b.colour) and torch.equal(a.transmission, b.transmission)
+                   for a, b in zip(few(n), expect[n]))
+
+
 def test_the_wrong_depth_order_fits_worse(two, device):
     scene, solved = two
     wrong = planes.solve(scene.frames, scene.tracks, USE, order=[1, 0])

@@ -8,6 +8,7 @@ starting from robust medians over time in each track's coordinates.
 
 import math
 import random
+from functools import lru_cache
 from typing import Callable, NamedTuple
 
 import numpy as np
@@ -16,7 +17,7 @@ import torch.nn.functional as F
 from scipy import ndimage
 from torch import Tensor
 
-from . import evaluate, geometry, plates
+from . import evaluate, geometry, plates, render
 from . import tracks as tracks_
 from .io import to_float
 from .model import Layer, Track
@@ -44,6 +45,7 @@ REACH = 6.0         # layers: a slower one over the frames by which it has trave
 SPAN = 8            # layers: at most this many frames on each side
 BLUR = 7            # layers: light, the soft part of a difference, is its mean over this square
 DECIDED = 0.1       # layers: a pixel moves fully with its plane only where this share of its window is decided
+DECISIONS = 2 * render.FAR + 3  # layers: frames whose decisions are kept: all the render reads around an output
 
 
 class Planes(NamedTuple):
@@ -580,9 +582,7 @@ def layers(frames: Tensor, tracks: list[Track], planes: Planes) -> Callable[[int
     (`evaluate.follows`) is never held.
     """
     size, count = tuple(frames.shape[-2:]), len(frames)
-    cache: dict[int, list[Layer]] = {}
-    given: dict[int, tuple] = {}
-    residuals: dict[int, tuple] = {}
+    host = [t._replace(matrices=t.matrices.cpu()) for t in tracks]
     still = [g for g, t in enumerate(tracks) if len(tracks_.runs(t)) <= 1][:1]
     tau = evaluate.noise(frames, [tracks[g] for g in planes.order])
     frame = lambda n: frames[n] if frames.is_floating_point() else to_float(frames[n])
@@ -600,52 +600,43 @@ def layers(frames: Tensor, tracks: list[Track], planes: Planes) -> Callable[[int
         return image, parts, weights, sum(v * f * f for v, f in weights)
 
     def carried(m: int) -> tuple[list[Tensor], Tensor]:
-        if m not in residuals:
-            image, parts, weights, norm = split(m)
-            composite = _over(parts)
-            while len(residuals) >= 8:
-                residuals.pop(next(iter(residuals)))
-            residuals[m] = ([(v * f * (image - composite) / norm).half() for v, f in weights],
-                            _passes(image, composite, tau)[0].amax(0).half())
-        return residuals[m]
+        image, parts, weights, norm = split(m)
+        composite = _over(parts)
+        return ([(v * f * (image - composite) / norm).half() for v, f in weights],
+                _passes(image, composite, tau)[0].amax(0).half())
 
+    @lru_cache(DECISIONS)
     def gives(n: int) -> tuple:
-        if n not in given:
-            image, parts, weights, norm = split(n)
-            explained, light = _passes(image, _over(parts), tau)
-            explained[1] *= -F.max_pool2d(-explained[1:], 2 * BLUR + 1, 1, BLUR)[0]
-            readings, follows, proof, (lo, hi) = {}, [], 0.0, _hold(tracks, n)
-            for (g, _, _), (v, f) in zip(parts, weights):
-                pair = [m for m in {_reach(tracks[g], lo, -1, PAIR), _reach(tracks[g], hi, 1, PAIR)} - {None}]
-                fast = bool(pair) and all(m in (lo - 1, hi + 1) for m in pair)
-                sides = pair if fast else [m for m in {_reach(tracks[g], lo, -1), _reach(tracks[g], hi, 1)} - {None}]
-                for m in set(sides) - set(readings):
-                    steps = [tracks[h].matrices[m] @ torch.linalg.inv(tracks[h].matrices[n]) for h, _, _ in parts]
-                    shares, shows = carried(m)
-                    moved = _over([(h, p + geometry.warp(r.float(), a)[0], t) for (h, p, t), r, a in zip(parts, shares, steps)])
-                    readings[m] = (1 - _passes(image, frame(m), tau, False)[0]) * shows, _passes(image, moved, tau)[0]
-                follows.append(torch.stack([readings[m][1] for m in sides]).amax(0) if sides else 0 * explained)
-                follows[-1][1] *= -F.max_pool2d(-follows[-1][1:], 2 * BLUR + 1, 1, BLUR)[0]
-                p = follows[-1] * (explained * torch.stack([readings[m][0] for m in sides]).amin(0) if sides and not fast else float(fast))
-                support = (torch.maximum(explained, follows[-1]) if fast else explained).amax(0)
-                proof = proof + v * f * f / norm * torch.stack([p[0], p.amax(0), support])
-            near = lambda x: F.avg_pool2d(x[None], 2 * BLUR + 1, 1, BLUR, count_include_pad=False)[0]
-            moves = proof[2] * near(proof[1]) / (near(proof[1]) + near(1 - proof[2])).clamp(min=DECIDED)
-            stays, light = (1 - moves if still else 0.0), (light * (moves - proof[0]).clamp(min=0)).half()
-            for moving in evaluate.follows(frames, tracks, n, tau).values() if still else ():
-                stays = stays * ~moving
-            while len(given) >= 8:
-                given.pop(next(iter(given)))
-            given[n] = stays, [(v * c[0] > 1 - SNAP) & (stays < SNAP) for (v, _), c in zip(weights, follows)], light
-        return given[n]
+        image, parts, weights, norm = split(n)
+        explained, light = _passes(image, _over(parts), tau)
+        explained[1] *= -F.max_pool2d(-explained[1:], 2 * BLUR + 1, 1, BLUR)[0]
+        readings, follows, proof, (lo, hi) = {}, [], 0.0, _hold(host, n)
+        for (g, _, _), (v, f) in zip(parts, weights):
+            pair = [m for m in {_reach(host[g], lo, -1, PAIR), _reach(host[g], hi, 1, PAIR)} - {None}]
+            fast = bool(pair) and all(m in (lo - 1, hi + 1) for m in pair)
+            sides = pair if fast else [m for m in {_reach(host[g], lo, -1), _reach(host[g], hi, 1)} - {None}]
+            for m in set(sides) - set(readings):
+                steps = [tracks[h].matrices[m] @ torch.linalg.inv(tracks[h].matrices[n]) for h, _, _ in parts]
+                shares, shows = carried(m)
+                moved = _over([(h, p + geometry.warp(r.float(), a)[0], t) for (h, p, t), r, a in zip(parts, shares, steps)])
+                readings[m] = (1 - _passes(image, frame(m), tau, False)[0]) * shows, _passes(image, moved, tau)[0]
+            follows.append(torch.stack([readings[m][1] for m in sides]).amax(0) if sides else 0 * explained)
+            follows[-1][1] *= -F.max_pool2d(-follows[-1][1:], 2 * BLUR + 1, 1, BLUR)[0]
+            p = follows[-1] * (explained * torch.stack([readings[m][0] for m in sides]).amin(0) if sides and not fast else float(fast))
+            support = (torch.maximum(explained, follows[-1]) if fast else explained).amax(0)
+            proof = proof + v * f * f / norm * torch.stack([p[0], p.amax(0), support])
+        near = lambda x: F.avg_pool2d(x[None], 2 * BLUR + 1, 1, BLUR, count_include_pad=False)[0]
+        moves = proof[2] * near(proof[1]) / (near(proof[1]) + near(1 - proof[2])).clamp(min=DECIDED)
+        stays, light = (1 - moves if still else 0.0), (light * (moves - proof[0]).clamp(min=0)).half()
+        for moving in evaluate.follows(frames, tracks, n, tau).values() if still else ():
+            stays = stays * ~moving
+        return stays, [(v * c[0] > 1 - SNAP) & (stays < SNAP) for (v, _), c in zip(weights, follows)], light
 
+    @lru_cache(4)
     @torch.no_grad()
     def at(n: int) -> list[Layer]:
-        if n in cache:
-            cache[n] = cache.pop(n)
-            return cache[n]
         image, parts, weights, norm = split(n)
-        stays, (lo, hi) = gives(n)[0], _hold(tracks, n)
+        stays, (lo, hi) = gives(n)[0], _hold(host, n)
         bases = []
         for k, ((g, p, t), (_, f)) in enumerate(zip(parts, weights)):
             need = f * (1 - stays) < 1 - SNAP
@@ -665,9 +656,6 @@ def layers(frames: Tensor, tracks: list[Track], planes: Planes) -> Callable[[int
                for k, ((g, p, t), (v, f)) in enumerate(zip(bases, weights))]
         out += [Layer(g, image - (1 - stays) * (composite + (1 - stays) * residual), (1 - stays).expand(3, -1, -1))
                 for g in still]
-        while len(cache) >= 4:
-            cache.pop(next(iter(cache)))
-        cache[n] = out
         return out
 
     return at

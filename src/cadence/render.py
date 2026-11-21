@@ -14,6 +14,9 @@ from .model import Layer, Track
 
 Layers = Callable[[int], list[Layer]]
 FAR = 12
+OFF = 24 / 255
+DRAWN = 0.02
+CLEAR = 0.05
 
 
 def times(count: int, fps_in: Fraction = FPS_IN, fps_out: Fraction = FPS_OUT) -> list[float]:
@@ -48,11 +51,19 @@ def shows(a: Tensor, size: tuple[int, int], device) -> Tensor:
     return (sx >= -e) & (sx <= w - 1 + e) & (sy >= -e) & (sy <= h - 1 + e)
 
 
+def _drawn(frames: Tensor, track: Track, n: int, m: int, judged: Tensor) -> bool:
+    """Whether frame `m` shows frame `n`'s drawing: at most DRAWN of `judged` lies over OFF outside frame `m`'s 3 x 3
+    under `track` (s1-day-pan's figure: 6 to 30% where it is redrawn on threes, under 0.1% where it holds)."""
+    off, inside = geometry.interval_residual(_image(frames[n]), _image(frames[m]),
+                                             track.matrices[m] @ torch.linalg.inv(track.matrices[n]))
+    return int((judged & inside & (off > OFF)).sum()) <= DRAWN * int((judged & inside).sum())
+
+
 def _fill(image: Tensor, missing: Tensor, source: Callable[[int], Tensor], count: int, track: Track, n: int,
-          t: float) -> tuple[Tensor, Tensor]:
+          t: float, same: Callable[[int], bool] | None = None) -> tuple[Tensor, Tensor]:
     """`image` with its `missing` pixels taken from the other frames that show those points of the track, nearest
     to `t` first, and what is still missing. Frames over FAR from `t` are not tried: they could add a border row
-    at most, at the price of every frame's layers."""
+    at most, at the price of every frame's layers. A frame for which `same` is false gives nothing."""
     back = torch.linalg.inv(tracks_.sample(track, t))
     size = tuple(image.shape[-2:])
     for m in sorted(range(count), key=lambda m: (abs(m - t), m)):
@@ -62,7 +73,7 @@ def _fill(image: Tensor, missing: Tensor, source: Callable[[int], Tensor], count
             continue
         a = track.matrices[m] @ back
         shown = shows(a, size, image.device)
-        if not (missing & shown).any():
+        if not (missing & shown).any() or (same and not same(m)):
             continue
         other, _ = geometry.warp(source(m), a)
         image = torch.where(missing & shown, other, image)
@@ -134,21 +145,24 @@ def at(frames: Tensor, tracks: list[Track], n: int, t: float, layers: Layers | N
     Without layers the frame moves with the dominant track as in `single`, or stays as it is when that track does
     not move. With layers (a function from a frame index to its layers, one per track in a fixed order) each layer
     moves with its own track, and its pixels that frame `n` does not show come from the same track's layers of the
-    nearest frames that show them; where no frame shows the back layer the pixel keeps what frame `n` has there.
-    Only the frames in `frames` are read, so a caller can withhold those after `n`.
+    nearest frames that show them, the front one's (the last) only from frames of its drawing (`_drawn`, where it
+    lets under CLEAR through): a figure redrawn on threes is never completed with another drawing. Where no frame
+    shows a layer the pixel keeps what frame `n` has there. Only the frames in `frames` are read, so a caller can
+    withhold those after `n`.
     """
     if layers is None:
         track = dominant(tracks)
         return (_image(frames[n]) if track is None else _single(frames, track, n, t)).clamp(0, 1)
-    parts, unseen = [], None
-    for i, layer in enumerate(layers(n)):
+    parts, unseen, own = [], None, layers(n)
+    for i, layer in enumerate(own):
         colour, transmission, shown = _moved_layer(layer, tracks, n, t)
-        missing = ~shown
+        missing, track, alone = ~shown, tracks[layer.track], layer.transmission.amax(0) < CLEAR
         if missing.any():
+            same = (lambda m: _drawn(frames, track, n, m, alone)) if 0 < i == len(own) - 1 else None
             both, missing = _fill(torch.cat([colour, transmission]), missing, lambda m: _stacked(layers(m)[i]),
-                                  len(frames), tracks[layer.track], n, t)
+                                  len(frames), track, n, t, same)
             colour, transmission = both[:3], both[3:].clamp(0, 1)
-        unseen = missing if i == 0 else unseen
+        unseen = missing if i == 0 else unseen | missing
         parts.append((colour, transmission, shown))
     return torch.where(unseen, _image(frames[n]), _over(parts)).clamp(0, 1)
 

@@ -312,3 +312,31 @@ def test_true_tracks_and_layers_render_the_synthetic_truth(scene, device):
     assert rendered['over4'] <= FLOOR[scene] * rendered['pixels']
     if scene != 'still':
         assert rendered['over4'] < control['over4'] / 2 and rendered['psnr'] > control['psnr'] + 5
+
+
+def test_a_redrawn_layer_takes_its_border_only_from_frames_of_its_drawing(device):
+    still = track_of([torch.eye(3, dtype=torch.float64)] * 9, 'identity')
+    front = track_of([g.translation(-15.0 * n, 0) for n in range(9)])
+
+    def case(redrawn):
+        def drawing(n, matrix):  # drawings A, B, A on threes, B 20 px to the side, as a figure that comes back
+            u, v = coords(matrix, device)
+            return pattern(u + 20.0 * (n // 3 % 2) * redrawn, v)
+
+        def layers(n, without=frozenset()):
+            paint = drawing(n, front.matrices[n])
+            return [Layer(0, torch.zeros_like(paint), torch.ones_like(paint)), Layer(1, paint, torch.zeros_like(paint))]
+
+        frames = torch.stack([layers(n)[1].colour for n in range(9)])
+        return frames, lambda t: render.at(frames, [still, front], render.nearest(t, 9), t, layers), drawing
+
+    for redrawn in (True, False):
+        frames, at, drawing = case(redrawn)
+        for t in (1.4, 2.4, 5.4):
+            n, width = render.nearest(t, 9), 6
+            truth, out = drawing(n, tracks.sample(front, t)), at(t)
+            assert (out - truth)[:, 4:-4, 8:-width - 4].abs().max() < 2e-3
+            if redrawn and t == 5.4:  # no later frame shows drawing B there: the strip keeps what frame 5 has
+                assert torch.equal(out[:, :, -width:], frames[5][:, :, -width:])
+            else:  # from the nearest frame of the same drawing: frame n + 1, or at 2.4 frame 6, past drawing B
+                assert (out - truth)[:, 4:-4, -width:].abs().max() < 2e-3

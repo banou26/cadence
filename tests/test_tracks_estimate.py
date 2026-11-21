@@ -750,3 +750,94 @@ def test_a_zoom_under_a_held_figure_is_not_a_translation_of_its_corner(device):
     mask[40:250, 140:260] = 1
     frames = frames_of([(paint, None, ground), (texture(400, 400, device, 87), mask, [g.translation(0, 0)] * 8)], 8, device)
     assert all(t.model != 'translation' for t in tracks.estimate(frames))
+
+
+@pytest.mark.parametrize('unchanged', [120, 0])
+def test_a_redraw_pair_takes_the_step_its_unchanged_parts_show(device, unchanged):
+    """A tilt on ones that slows sharply at pair 8, where its drawing is redrawn: the top rows retraced and slid 8 px
+    further, to the line through the moves before, which a chain followed forward picks (s1-day-pan's tilt at pair 28).
+    Where the bottom rows hold their drawing, the pair takes their step; where no part holds, the curve through the
+    moves around it (0.83 px from the truth)."""
+    v = [-4.0 - 3.0 * k for k in range(8)] + [-20.0, -14.0, -9.0, -5.0, -3.0]
+    ys = np.cumsum([0.0] + v)
+    tex = texture(700, 400, device, 61)
+    frames = frames_of([(tex, None, [g.translation(-8, -40 + float(y)) for y in ys])], len(ys), device)
+    slid = frames_of([(retraced(tex, 5, 1.5), None, [g.translation(-8, -48 + float(y)) for y in ys])], len(ys), device)
+    frames[9:, :, :SIZE[0] - unchanged] = slid[9:, :, :SIZE[0] - unchanged]
+    lum, half = tracks._levels(frames)
+    tau = tracks._noise(lum, half, SIZE)[0]
+    pairs = tracks._pairs(lum, half, tracks._seeds(half[:-1], half[1:], SIZE), tau)
+    picks = {q: int(np.argmin([abs(float(m[1, 2]) - v[q] + 8 * (q == 8)) for m in pr.matrices])) for q, pr in enumerate(pairs)}
+    assert abs(float(pairs[8].matrices[picks[8]][1, 2]) + 28) < 1, 'the slid part is a candidate'
+    chain = tracks.Chain({q: tracks.MOVE for q in picks}, picks, {q: torch.ones(SIZE[0] // 8, SIZE[1] // 8) for q in picks})
+    step = float(tracks._motions(frames, lum, chain, pairs, tau, 1)[0][8][1, 2])
+    assert abs(step - (-20.0 if unchanged else -20.83)) < 0.1
+
+
+def sliver(device, width, flat, split):
+    """Three frames of a figure sliding up 30 px a frame over all but `width` columns on the left, where blurred paint
+    (or flat paint) slides up 12 px a frame, its lower half (with `split`) under other paint sliding up 18 px a frame;
+    and the figure's matrices."""
+    paint = F.avg_pool2d(texture(600, 700, device, 2)[None], 5, 1, 2)[0]
+    if flat:
+        paint = torch.full_like(paint, 0.4)
+    mask = torch.zeros(700, 600, device=device)
+    mask[:, 100 + width:] = 1
+    front = [g.translation(-100, -30.0 * k) for k in range(3)]
+    back = [g.translation(-100, -40 - 12.0 * k) for k in range(3)]
+    lower = torch.zeros(700, 600, device=device)
+    lower[120:] = 1
+    other = [(F.avg_pool2d(texture(700, 600, device, 4)[None], 5, 1, 2)[0], lower, [g.translation(-100, -18.0 * k)
+                                                                                      for k in range(3)])] if split else []
+    frames = frames_of([(paint, None, back)] + other + [(texture(700, 600, device, 3), mask, front)], 3, device)
+    return frames, torch.stack(front).to(device)
+
+
+@pytest.mark.parametrize('width, flat, split, found', [(90, False, False, True), (50, False, False, False),
+                                                      (90, True, False, False), (90, False, True, False)])
+def test_a_sliver_is_measured_where_8000_of_its_pixels_are_told_from_every_other_track(device, width, flat, split,
+                                                                                       found):
+    """What neither the identity nor another track explains is searched for the background's step (12 px, from a
+    start 5 px off) where 8000 of its pixels are told apart: a sliver of 90 columns of blurred paint tells 9400 and is
+    measured; one of 50 columns (5200), one of flat paint, or one whose lower half slides at another speed, is not."""
+    frames, front = sliver(device, width, flat, split)
+    lum, half = tracks._levels(frames)
+    tau = tracks._noise(lum, half, SIZE)[0]
+    out = tracks._search(lum, 1, 2, tracks._shift(g.translation(0, -17.0), SIZE), [front], tau)
+    assert (out is not None) == found
+    if found:
+        assert abs(out[0] - tracks._shift(g.translation(0, -12.0), SIZE)).max() < 0.1
+
+
+def test_past_its_chain_a_background_is_found_on_what_no_other_track_explains(device, monkeypatch):
+    """A figure redrawn every third frame (in bands) tilts up 10 to 66 px a frame over all but a sliver on the left
+    (30000 px shrinking to 17000), where blurred paint pans up at another, changing speed: 4 to 24 px a frame, then 16,
+    10, 7, 5.5, 5 and 4.5 (s1-day-pan). Its seeds are under their bound from pair 8: past its chain the frames are
+    measured from the trend until it fails (the line through its last moves misses 16 by 10 px), then searched on what
+    no other track explains, the pairs under 5 px a frame over 2 frames. Both tracks are found."""
+    n = 30
+    vb = [-4.0 - 2.0 * k for k in range(11)] + [-16.0, -10.0, -7.0, -5.5, -5.0] + [-4.5] * 13
+    vf = [-10.0 - 2.0 * k for k in range(n - 1)]
+    back = [g.translation(-100, -40 + float(y)) for y in np.cumsum([0.0] + vb)]
+    front = [g.translation(0, float(y)) for y in np.cumsum([0.0] + vf)]
+    h = 280 - int(sum(vf))
+    ys, xs = torch.meshgrid(torch.arange(h, device=device), torch.arange(SIZE[1], device=device), indexing='ij')
+    figure, bands = texture(h, SIZE[1], device, 1), (ys // 40 % 2 == 0)[None]
+    paint = F.avg_pool2d(texture(600, 700, device, 2)[None], 5, 1, 2)[0]
+    frames = torch.cat([frames_of([(paint, None, [back[k]]), (torch.where(bands, retraced(figure, 10 + (k + 1) // 3, 1.5),
+                                   figure), (xs > 130 - 0.05 * ys).float(), [front[k]])], 1, device, seed=k)
+                        for k in range(n)])
+    pairs = tracks._pairs
+
+    def few(lum, half, seeds, tau, **kw):
+        out = pairs(lum, half, seeds, tau, **kw)
+        for p in range(8, len(out)):
+            keep = [k for k, m in enumerate(out[p].matrices) if k == 0 or abs(float(m[1, 2]) - vb[p]) > 3]
+            out[p] = tracks.Pair(out[p].matrices[keep], [out[p].models[k] for k in keep], out[p].support[keep],
+                                 out[p].decisive[keep])
+        return out
+    monkeypatch.setattr(tracks, '_pairs', few)
+    found = moving(tracks.estimate(frames))
+    assert len(found) == 2
+    for truth in (back, front):
+        assert min(error(t, truth) for t in found) < 0.5

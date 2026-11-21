@@ -366,6 +366,18 @@ def test_the_score_makes_each_reading_once_and_scores_as_if_it_made_them_every_t
         assert few < 0.7 * many
 
 
+def test_the_score_keeps_the_readings_of_the_two_frames_around_an_instant_only(monkeypatch, device):
+    case, seen, readings = layered(8, device), [], evaluate._readings
+
+    def kept_after(f, tr, t, tau, still, kept):
+        out = readings(f, tr, t, tau, still, kept)
+        seen.append((set(evaluate._brackets(t, 8)), set(kept)))
+        return out
+    monkeypatch.setattr(evaluate, '_readings', kept_after)
+    evaluate.made_up(case.frames, case.tracks, output(case))
+    assert len(seen) == len(render.times(8)) and all(kept == around for around, kept in seen)
+
+
 def test_another_frames_drawing_showing_through_is_a_ghost_and_is_not_written(device):
     case = layered(8, device, redrawn={3, 4})
     exact = output(case)

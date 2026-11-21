@@ -41,8 +41,9 @@ Layers = Callable[..., list] | None
 
 class Plan(NamedTuple):
     """The mode a shot is converted with, why (the first reason, then every mode ruled out), the made up scores of
-    its output (`evaluate.made_up`, of its worst piece; None for 'repeat'), those of every mode tried without the per
-    instant rows, the layers of its last piece, and the seconds spent on 'layers', 'render', 'score' and 'write'."""
+    its output (`evaluate.made_up`, of its worst piece; None for 'repeat'), those of every mode tried up to the
+    instant that ruled it out, without the per instant rows, the layers of its last piece, and the seconds spent on
+    'layers', 'render', 'score' and 'write'."""
     mode: str
     why: list[str]
     made: dict | None
@@ -398,8 +399,8 @@ def choose(frames: Tensor, tracks: list[Track], mode: str = 'auto', instants: li
     do not apply or that `problem` rules out rules the mode out for the whole shot. Planes are solved on the whole
     shot: a painting needs every frame that shows it (long-pan's first 38 frames alone made up 1.2% of the frame,
     the whole shot 0.1%), and they hold one image per track, not layers per frame. `sink(mode)`, when given, is a
-    context manager whose `feed(t, image)` takes every output of an attempt in order and returns the image; an
-    attempt ruled out is followed by a whole new one.
+    context manager whose `feed(t, image)` takes every output of an attempt in order, up to the instant whose patch
+    rules it out, and returns the image; an attempt ruled out is followed by a whole new one.
     """
     count = len(frames)
     instants = render.times(count) if instants is None else instants

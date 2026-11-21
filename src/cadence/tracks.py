@@ -702,6 +702,13 @@ def _measure(frames: Tensor, qs: list[int], init: list[Tensor], regions: list[Te
     return out
 
 
+def _refined(lum: Tensor, q: int, region: Tensor, m: Tensor, model: str, tau: float) -> Tensor:
+    """`m` refined on the cells `region` of pair `q` (luma `lum`) at half resolution, as `_pairs` refines."""
+    a, b = F.avg_pool2d(lum[q:q + 2].float(), 2).split(1)
+    weight = _spread_cells(region.to(lum.device), a.shape[-2:], CELL)[None, None]
+    return _finer(_align(a, b, _finer(m[None], 0.5), weight, model, tau / 2), 2.0)[0].cpu()
+
+
 def _judge(lum: Tensor, q: int, region: Tensor, m: Tensor, expected: np.ndarray, seen: float, tau: float,
            size: tuple[int, int]) -> str | None:
     """How the track goes on at pair `q` (luma `lum`), voted on its cells `region` (`_vote`): None where it holds or `m`
@@ -724,8 +731,11 @@ def _motions(frames: Tensor, full: Tensor, chain: Chain, pairs: list[Pair], tau:
     chain's pairs, `stride` frames apart, spread over the frames they span along the curve through its moves (`_fit`);
     the frames of a redraw moving over a pixel a frame judged one by one (`_judge` on luma `full`, nearest a move
     first; hidden where its region shows less texture than its moves and its 8 nearest moves do); a chain that
-    starts or ends on ones extended while `_judge` says it moves or is hidden, on its region less what the identity
-    explains decisively against the trend (a drawing held in front, that the region slides under, does not hold it). A
+    starts or ends on ones extended while `_judge` says it moves or is hidden, each frame measured from its trend refined
+    at half resolution where that moves it by under 2 px (`_refined`: at full resolution grain fixed to the screen held
+    ep-a92's dark wall back, and the trend carried each lag on; a refinement that went further found another motion on
+    a sliver: s1-day-pan's background took the figure's tilt), on its region less what the identity explains
+    decisively against the trend (a drawing held in front, that the region slides under, does not hold it). A
     redraw takes the trend of the moves around it, past them its own. The model is similarity when most moves are, else
     translation, every motion on it."""
     size = tuple(frames.shape[-2:])
@@ -754,9 +764,12 @@ def _motions(frames: Tensor, full: Tensor, chain: Chain, pairs: list[Pair], tau:
         return float(np.median([shares[p] for p in near]))
     every = seen(list(moves)[::max(1, len(moves) // 8)])
 
-    def judge(q: int, region: Tensor, texture: float) -> tuple[str | None, np.ndarray, np.ndarray]:
+    def judge(q: int, region: Tensor, texture: float, past: bool = False) -> tuple[str | None, np.ndarray, np.ndarray]:
         expected = _fit(moves, q, most=4)[0]
-        m = _measure(frames, [q], [_motion(expected, size)], [region], model, tau)[0]
+        init = _refined(full, q, region, _motion(expected, size), model, tau) if past else _motion(expected, size)
+        if np.abs(_shift(init, size) - expected).max() > 2:
+            init = _motion(expected, size)
+        m = _measure(frames, [q], [init], [region], model, tau)[0]
         return _judge(full, q, region, m, expected, texture, tau, size), _shift(m, size), expected
     left = [q for q in states if states[q] == REDRAW and stride > 1 and np.abs(spread[q]).max() >= 1]
     while left:
@@ -774,7 +787,7 @@ def _motions(frames: Tensor, full: Tensor, chain: Chain, pairs: list[Pair], tau:
                                         torch.stack([torch.eye(3, dtype=torch.float64), trend]).to(full.device))
             held = F.avg_pool2d(_decisive(r, shown, valid, _energy(r, tau), tau)[:1].float(), CELL)[0].cpu()
             region = _carry(regions[q - step], torch.linalg.matrix_power(trend, step)) * (1 - held)
-            state, move, spread[q] = judge(q, region, min(every, seen(sorted(moves, key=lambda p: abs(p - q))[:8])))
+            state, move, spread[q] = judge(q, region, min(every, seen(sorted(moves, key=lambda p: abs(p - q))[:8])), True)
             if state is None:
                 break
             states[q], regions[q] = state, region

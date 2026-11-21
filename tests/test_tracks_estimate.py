@@ -723,3 +723,17 @@ def test_a_short_shot_that_rests_and_then_moves_does_not_jump(device):
     frames = frames_of([(paint, None, back), (torch.full((3, 400, 900), 0.35, device=device), mask, front)], 12, device)
     found = moving(tracks.estimate(frames))
     assert len(found) == 1 and abs(speeds(found[0])[0]).max() < 0.1 and abs(speeds(found[0])[1:] - drift).max() < 0.1
+
+
+def test_the_end_of_a_fast_pan_on_faint_paint_is_measured(device, monkeypatch):
+    """A pan of 18 px a frame on faint paint (a tenth of the usual contrast) under grain of 2 codes fixed to the screen,
+    its seeds under their bound from pair 12, that slows to 14.4 px a frame over pairs 14 to 17: past its chain each
+    frame is measured from its trend refined at half resolution, where the grain averages out (ep-a92: measured at full
+    resolution from the trend, each frame came out slow and the trend through it carried the lag on)."""
+    n = 32
+    truth = offset(-150, -30, pan([-18.0] * 14 + [-17.1, -16.2, -15.3] + [-14.4] * (n - 18)))
+    clean = frames_of([(0.3 + 0.1 * (texture(400, 1400, device, 74) - 0.5), None, truth)], n, device).float()
+    grain = 2.0 * 65535 / 255 * torch.randn(clean.shape[1:], generator=torch.Generator().manual_seed(3)).to(device)
+    monkeypatch.setattr(tracks, '_pairs', no_seeds_on(set(range(12, n - 1)), n - 1))
+    found = moving(tracks.estimate((clean + grain).clamp(0, 65535).round().to(torch.uint16)))
+    assert len(found) == 1 and error(found[0], truth) < 0.5

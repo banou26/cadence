@@ -124,6 +124,11 @@ def _crops(x: Tensor, boxes: list[tuple[int, int, int, int]]) -> list[Tensor]:
     return [x[:, y0 + p:y0 + p + h, x0 + p:x0 + p + w] for x0, y0, w, h in boxes]
 
 
+def _to(x: Tensor, device) -> Tensor:
+    """`x` on `device`, to the card from pinned memory so the host does not wait (the fit is launch bound)."""
+    return x.pin_memory().to(device, non_blocking=True) if torch.device(device).type == 'cuda' else x.to(device)
+
+
 def _reads(origin: tuple[float, float], matrix: Tensor, corner: tuple[int, int]) -> Tensor:
     return plates.off(origin, matrix) @ geometry.translation(corner[1], corner[0], device=matrix.device)
 
@@ -146,7 +151,7 @@ def _moved(x: Tensor, fn: Callable[[Tensor], Tensor], origin: tuple[float, float
                                       for bx, by in base.tolist()])))
         b, c = s.shape[:2]
         s = s.reshape(1, b * c, h + k - 1, w + k - 1)
-        taps = _taps(frac.reshape(-1)).to(x.device).view(b, 2, 1, k).repeat_interleave(c, 0)
+        taps = _to(_taps(frac.reshape(-1)), x.device).view(b, 2, 1, k).repeat_interleave(c, 0)
         s = F.conv2d(s, taps[:, 0].view(b * c, 1, 1, k), groups=b * c)
         s = F.conv2d(s, taps[:, 1].view(b * c, 1, k, 1), groups=b * c)
         return s.view(b, c, h, w)
@@ -174,7 +179,7 @@ def _render(zs: dict[int, Tensor], order: list[int], origins: dict, tracks: list
     image, pull = None, 0
     for depth, g in enumerate(order):
         moved = _moved(zs[g], _values(depth == 0), origins[g], [tracks[g].matrices[n] for n in ns], corners, size)
-        on = torch.tensor([float(depth == 0 or n in spans[g]) for n in ns], device=moved.device)[:, None, None, None]
+        on = _to(torch.tensor([float(depth == 0 or n in spans[g]) for n in ns]), moved.device)[:, None, None, None]
         p, t = moved[:, :3] * on, 1 - (1 - moved[:, 3:]) * on
         t = t + (t.clamp(0, 1) - t).detach()
         image = p if image is None else p + t * image

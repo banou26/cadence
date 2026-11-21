@@ -1,4 +1,5 @@
 import math
+import time
 from typing import NamedTuple
 
 import numpy as np
@@ -595,6 +596,30 @@ def test_the_flat_inside_of_a_held_drawing_beside_a_band_of_its_colour_holds_wit
         assert int((err[cap] > 8 * CODE).sum()) <= 5, n
 
 
+def test_a_redrawn_drawing_reads_its_own_distances_to_held_and_moved_paint(device, monkeypatch):
+    """The drawing above, redrawn 60 px aside at frame 10: its flat cap stays front after the redraw, so each frame
+    reads its own distances to held and moved paint, whichever thread finishes first (the first asked answers last
+    here). Measured: with frame 0's in every frame, 59 of the cap's 1333 pixels were labelled back from frame 12 on,
+    while the render's error stayed under 5 pixels."""
+    plain, calls = layers.nearer, []
+
+    def late(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
+        calls.append(None)
+        time.sleep(0.01 * max(0, 20 - len(calls)))
+        return plain(a, b)
+    monkeypatch.setattr(layers, 'nearer', late)
+    monkeypatch.setattr(layers, 'THREADS', 20)
+    dark = (0.20, 0.16, 0.24)
+    band = lambda n: cel(device, [box(-1000, 60, 2000, 140)], SPEED[0] * n, SPEED[1] * n, dark, 0)
+    at = lambda n: (60.0 * (n >= 10), 0.0)
+    s = scene(device, [disc(160, 62, 34)], moves=at, world=band, fill=dark, ink=0, count=20)
+    lay = layers.split(s.frames, s.tracks)
+    y, _ = pixels(device)
+    for n in (4, 12, 15, 18):
+        cap = (cel(device, [disc(160, 62, 34)], *at(n), fill=dark, ink=0)[1] > 0.99) & (y < 56)
+        assert int((lay(n)[1].transmission.amax(0)[cap] >= 0.5).sum()) <= 5, n
+
+
 def test_a_wide_cel_keeps_the_outline_that_runs_along_the_slide(device):
     s = scene(device, [box(60, 50, 260, 110)], count=16)
     est = fronts(run(s))
@@ -862,6 +887,14 @@ def test_components_are_the_pieces_scipy_labels(device):
             labels, count = layers.components(m, eight)
             want, many = ndimage.label(m.cpu().numpy(), np.ones((3, 3)) if eight else None)
             assert labels.device == m.device and count == many and same_pieces(labels.cpu().numpy(), want)
+
+
+def test_a_held_speck_touching_moved_paint_by_a_corner_is_one_piece_with_it(device):
+    z = torch.zeros(12, 12, dtype=torch.bool, device=device)
+    held, moved = z.clone(), z.clone()
+    held[2:4, 2:4] = True
+    moved[4:8, 4:8] = True
+    assert not layers._moving(held, moved, layers.Evidence(held, z, moved, z, z)).any()
 
 
 def test_nearer_compares_exact_distances_and_a_tie_is_not_nearer(device):

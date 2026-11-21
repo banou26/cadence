@@ -94,7 +94,6 @@ def test_a_knot_of_a_smooth_track_is_where_the_others_put_it():
     assert tracks._misses(track_of(shuttle, 'translation')) > 5
 
 
-
 def test_a_cached_curve_is_the_curve_made_afresh_and_goes_with_its_matrices():
     def afresh(t: Track, x: float) -> torch.Tensor:
         tracks._KNOWN.clear()

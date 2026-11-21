@@ -115,7 +115,7 @@ def _taps(frac: Tensor) -> Tensor:
 
 def _crops(x: Tensor, boxes: list[tuple[int, int, int, int]]) -> list[Tensor]:
     """The boxes (x0, y0, w, h) of plate `x` (C, Hp, Wp), its edge repeated past it as `F.pad` would, but by
-    expanding: F.pad's gradient adds with atomics on the card, in no fixed order, so the fit was not deterministic."""
+    expanding: F.pad's gradient adds with atomics on the card, in no fixed order, and the fit would differ run to run."""
     hp, wp = x.shape[-2:]
     p = max([0] + [max(-x0, -y0, x0 + w - wp, y0 + h - hp) for x0, y0, w, h in boxes])
     if p:

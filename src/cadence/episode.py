@@ -468,15 +468,15 @@ def shots(source: Source, parts: Path, fps: Fraction = io.FPS_OUT, device: str =
     converted. A shot longer than `SHOT` frames is passed through, a frame at a time. Each output goes, as 8 bit 4:2:0
     on the host, to a thread per video (`_write`) that writes it behind the conversion; a conversion `BEHIND` outputs
     ahead of it waits. A shot's video is checked once the next shot is converted: when the card's encoder failed on
-    it, the shot is decoded again and converted with the software encoder, as every shot after it is, and its reasons
-    say so (a shot passed through is not, as before: the error is raised).
+    it, the shot is decoded again and converted with the software encoder, and its reasons say so; the next shot asks
+    the card again (a shot passed through is not converted again: the error is raised).
     """
     found = Scan([], [], []) if found is None else found
     size, rate, step = source.size, cli.rate(fps), Fraction(source.fps) / Fraction(fps)
     bar = torch.ones(3, size[0], cli.DIVIDER, device=device)
-    queues, card = [queue.Queue(BEHIND) for _ in range(1 + side)], True
+    queues = [queue.Queue(BEHIND) for _ in range(1 + side)]
 
-    def sink_of(s: int, shown: dict, opened: list) -> Callable:
+    def sink_of(s: int, shown: dict, opened: list, card: bool = True) -> Callable:
         left = cli.caption(f'shot {s} | plain repetition | {rate} fps', size).to(device)
 
         @contextmanager
@@ -510,7 +510,6 @@ def shots(source: Source, parts: Path, fps: Fraction = io.FPS_OUT, device: str =
 
     def settle(s: int, a: int, b: int, own: list[float] | None, info: dict | None, error: str | None,
                videos: list[Future], clock: dict, spent: float, gpu: float) -> dict:
-        nonlocal card
         start = time.time()
         for done in videos:
             error = error or done.exception() and str(done.exception())
@@ -518,12 +517,11 @@ def shots(source: Source, parts: Path, fps: Fraction = io.FPS_OUT, device: str =
         if error and own is None:
             raise io.EncoderError(f'shot {s}, passed through: {error}')
         if error:
-            card = False
             again = list(decode(source._replace(first=source.first + max(a - 1, 0), count=b - max(a - 1, 0)), None))
             shown, opened = {-1: _on(again[0], device)} if a else {}, []
             stack = _patient(f'while shot {s} was moved onto it', _stack, again[min(a, 1):], device)
             del again
-            info = convert_shot(stack, own, sink_of(s, shown | dict(enumerate(stack)), opened), clock)
+            info = convert_shot(stack, own, sink_of(s, shown | dict(enumerate(stack)), opened, False), clock)
             del stack, shown
             for done in opened[-1]:
                 done.result()
@@ -555,7 +553,7 @@ def shots(source: Source, parts: Path, fps: Fraction = io.FPS_OUT, device: str =
                         info = convert_shot(stack, own, sink_of(s, {-1: before} | dict(enumerate(stack)), opened), clock)
                     except io.EncoderError as error:
                         # Its text only: the error holds the failed attempt's tensors (3.3 GiB at 8710e06).
-                        info, failed, card = None, str(error), False
+                        info, failed = None, str(error)
                     before = stack[-1].clone()
                     del stack
                 else:

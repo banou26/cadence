@@ -327,27 +327,31 @@ def test_a_render_that_fails_repeats_the_whole_shot_and_says_so(pal, device, wri
         assert torch.equal(halves(both)[1], io.to_u16(cli.burn(io.to_float(image), label(0, 'repeat', device))))
 
 
-@pytest.mark.parametrize('after', [0, 5, None])
-def test_a_card_encoder_that_fails_costs_time_not_the_shot(pal, device, monkeypatch, tmp_path, after):
+@pytest.mark.parametrize('shot, after', [(0, 0), (1, 5), (0, None)])
+def test_a_card_encoder_that_fails_costs_time_not_the_shot(pal, device, monkeypatch, tmp_path, shot, after):
     """Refused at the start, stopped mid shot, or failing once every frame is in: the error reaches the thread that
-    feeds the writer while it feeds it, the shot is written again by the software encoder with the same frames, and no
-    thread is left behind."""
+    feeds the writer while it feeds it, the shot is written again by the software encoder with the same frames (the
+    frame before it on the left of its side by side), the next shot asks the card again, and no thread is left
+    behind."""
     source, frames, estimate = pal
     monkeypatch.setattr(tracks_, 'estimate', estimate)
-    got, asked, raised, failing = {}, [], [], False
+    got, asked, raised, failing, stopped = {}, {}, [], False, threading.Event()
 
     def encode(images, path, fps, fast=False, size=None):
-        asked.append(fast)
+        asked.setdefault(path.name, []).append(fast)
         got[path.name] = []
+        once = failing and fast and path.name == f'{shot:03d}.mp4' and asked[path.name] == [True, True]
         for n, image in enumerate(images):
-            if failing and fast and n == after:
+            if once and n == after:
+                stopped.set()
                 raise io.EncoderError('the card is full')
-            got[path.name].append(image.to(device))
-        if failing and fast and after is None:
+            got[path.name].append(image)
+        if once and after is None:
             raise io.EncoderError('the card is full')
 
     def slow(frame):
-        time.sleep(0.05 * (failing and after is not None))
+        if failing and after is not None:
+            stopped.wait(0.05)
         return frame
 
     def watched(*args):
@@ -361,11 +365,15 @@ def test_a_card_encoder_that_fails_costs_time_not_the_shot(pal, device, monkeypa
     monkeypatch.setattr(io, 'encode', encode)
     monkeypatch.setattr(io, 'yuv420', slow)
     monkeypatch.setattr(episode, 'convert_shot', watched)
-    clean, want, threads = list(episode.shots(source, tmp_path, io.FPS_OUT, device)), dict(got), threading.active_count()
+    clean = list(episode.shots(source, tmp_path, io.FPS_OUT, device, side=True))
+    want, threads = dict(got), threading.active_count()
     failing = True
-    reports = list(episode.shots(source, tmp_path, io.FPS_OUT, device))
-    assert asked[len(clean)] and not asked[-1] and raised == ['the card is full'] * (after is not None)
-    assert reports[0]['mode'] == 'moved' and reports[0]['why'] == clean[0]['why'] + ['written by the software encoder: the card is full']
+    reports = list(episode.shots(source, tmp_path, io.FPS_OUT, device, side=True))
+    redone = {f'{shot:03d}.mp4', f'{shot:03d}-side.mp4'}
+    assert asked == {name: [True, True] + [False] * (name in redone) for name in want}
+    assert raised == ['the card is full'] * (after is not None) and reports[0]['mode'] == 'moved'
+    assert [r['why'] for r in reports] == [r['why'] + ['written by the software encoder: the card is full'] * (r['shot'] == shot)
+                                           for r in clean]
     assert sorted(got) == sorted(want) and all(torch.equal(a, b) for name in want for a, b in zip(got[name], want[name], strict=True))
     assert threading.active_count() == threads
 
@@ -525,6 +533,29 @@ def test_the_writer_keeps_order_and_holds_at_most_its_bound(monkeypatch, tmp_pat
     episode._hand(q, writing, None)
     writer.join(10)
     assert held == (1 + 4, True) and got == list(range(20)) and not writer.is_alive()
+
+
+def test_a_writer_thread_that_dies_mid_shot_ends_the_run_with_its_error(pal, device, monkeypatch, tmp_path):
+    source, frames, estimate = pal
+    errors = []
+
+    def dies(q, fps):
+        q.get(), q.get()
+        raise RuntimeError('the writer died')
+
+    def run():
+        try:
+            list(episode.shots(source, tmp_path, io.FPS_OUT, device))
+        except RuntimeError as error:
+            errors.append(str(error))
+
+    monkeypatch.setattr(tracks_, 'estimate', estimate)
+    monkeypatch.setattr(episode, 'BEHIND', 2)
+    monkeypatch.setattr(episode, '_write', dies)
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    thread.join(120)
+    assert not thread.is_alive() and errors == ['the writer died']
 
 
 def test_an_attempt_thrown_away_leaves_nothing_in_the_file(pal, device, monkeypatch, tmp_path):

@@ -261,10 +261,12 @@ def dragged(before: Tensor, here: Tensor, after: Tensor, tau: float) -> tuple[in
     return int(bad.sum()), int(judged.sum())
 
 
-def follows(frames: Tensor, tracks: list[Track], n: int, tau: float) -> dict[int, Tensor]:
+def follows(frames: Tensor, tracks: list[Track], n: int, tau: float, readable: bool = False) -> dict[int, Tensor]:
     """Per moving track (by its index), the pixels of frame `n` (bool, H x W) that provably move with it: its step
     to the frame before and to the frame after explains them, the frame where they are does not, and the two
-    readings lie over `2 tau` apart. Nothing at the ends of the shot, where one neighbour alone cannot say."""
+    readings lie over `2 tau` apart. Nothing at the ends of the shot, where one neighbour alone cannot say. With
+    `readable`, the pixels that may move with it: a neighbour whose frame its step reads outside of does not count
+    against them."""
     if not 0 < n < len(frames) - 1:
         return {}
     a, out = _image(frames[n]), {}
@@ -277,19 +279,20 @@ def follows(frames: Tensor, tracks: list[Track], n: int, tau: float) -> dict[int
             step = track.matrices[m] @ torch.linalg.inv(track.matrices[n])
             there, valid = geometry.interval_residual(a, b, step)
             apart = (geometry.warp(b, step)[0] - b).abs().amax(0) > 2 * tau
-            hit = valid & inside & (there <= tau) & (here > tau) & apart
+            hit = inside & (here > tau) & ((valid & (there <= tau) & apart) | (readable & ~valid))
             out[i] = out[i] & hit if i in out else hit
     return out
 
 
 def stuck(image: Tensor, frames: Tensor, tracks: list[Track], n: int, t: float, tau: float,
           moving: dict[int, Tensor], still: Callable[[int], tuple[Tensor, Tensor] | None] | None = None,
-          read: dict[int, tuple] | None = None) -> Tensor:
+          read: dict[int, tuple] | None = None, may: dict[int, Tensor] | None = None) -> Tensor:
     """Output pixels (bool, H x W) held at their source place although the frames prove they move.
 
     The output at time `t` shows frame `n`'s own pixel there (within `tau`), the pixel follows a track (`moving`,
-    from `follows`) that has carried it REACH px or more by `t`, and gliding with that track would have changed
-    it by over `2 tau`. Neither `made_up` (a source pixel held still is a source pixel) nor `dragged` (it does not
+    from `follows`), and gliding with every track that may carry it (`may`, from `follows` with `readable`, else
+    `moving`) would have moved it REACH px or more by `t` and changed it by over `2 tau`: flat paint that two
+    tracks explain proves that it moves, not with which. Neither `made_up` (a source pixel held still is a source pixel) nor `dragged` (it does not
     move inside a source frame) sees these: a plane's soft edge left behind by the plane, backdrop held with a
     drawing. They show as a patch that judders beside paint that glides. With `still` (as in `made_up`), where frame
     `n`'s held layer lets at least PEEL through, the output and the frame are compared behind it: light that
@@ -299,8 +302,8 @@ def stuck(image: Tensor, frames: Tensor, tracks: list[Track], n: int, t: float, 
     `still`), as `_readings` made them.
     """
     def found(image: Tensor, src: Tensor, read: dict) -> Tensor:
-        held = (image - src).abs().amax(0) <= tau
-        out = torch.zeros_like(held)
+        out = (image - src).abs().amax(0) <= tau
+        claimed = torch.zeros_like(out)
         xs, ys = geometry.grid(_eye(src.device), tuple(src.shape[-2:]), src.device)
         for i, mask in moving.items():
             if i not in read:
@@ -309,8 +312,9 @@ def stuck(image: Tensor, frames: Tensor, tracks: list[Track], n: int, t: float, 
             a, moved = read[i][:2]
             sx, sy = geometry.grid(a, tuple(src.shape[-2:]), src.device)
             far = (sx - xs) ** 2 + (sy - ys) ** 2 >= REACH ** 2
-            out |= mask & held & far & ((moved - src).abs().amax(0) > 2 * tau)
-        return out
+            claimed |= mask
+            out &= ~(mask if may is None else may[i]) | (far & ((moved - src).abs().amax(0) > 2 * tau))
+        return out & claimed
     layer = still(n) if still else None
     src = _image(frames[n])
     if layer is None:
@@ -394,8 +398,8 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
         a, b = _image(frames[n]), _image(frames[m])
         apart = ((image - a).abs().amax(0) > tau) & ((image - b).abs().amax(0) > tau)
         if moving[0] != nearest:
-            moving = (nearest, follows(frames, tracks, nearest, tau))
-        fixed = stuck(written, frames, tracks, nearest, t, tau, moving[1], still, kept[nearest][3])
+            moving = (nearest, follows(frames, tracks, nearest, tau), follows(frames, tracks, nearest, tau, True))
+        fixed = stuck(written, frames, tracks, nearest, t, tau, moving[1], still, kept[nearest][3], moving[2])
         under, shows = behind(a, n)
         row = {'t': t, 'made up': _share(bad), 'moved': _share(apart),
                'repetition': _share(_unexplained(under, readings) & shows), 'blob': _patch(bad),

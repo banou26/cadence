@@ -582,3 +582,36 @@ def test_dropped_frames_score_the_interpolation(device):
     assert [s['frame'] for s in good['frames']] == [1, 3, 5, 7] and good['judged'] > 0.9
     assert good['total']['over4'] < 0.001 * good['total']['pixels']
     assert held['total']['over4'] > 0.5 * held['total']['pixels']
+
+
+def test_paint_two_moving_tracks_explain_is_not_held_but_paint_held_beside_one_track_is(device):
+    count = 5
+    slide = lambda dy, support: Track(torch.stack([g.translation(0, -dy * k) for k in range(count)]), 'translation',
+                                      SIZE, support)
+    back, front = slide(12.0, 0.4), slide(20.0, 0.5)
+    y, x = torch.meshgrid(torch.arange(SIZE[0], device=device, dtype=torch.float32),
+                          torch.arange(SIZE[1], device=device, dtype=torch.float32), indexing='ij')
+    cream, ink = (torch.tensor(c, device=device)[:, None, None] for c in ([0.95, 0.88, 0.72], [0.15, 0.12, 0.1]))
+    cover = (x >= 40).float().expand(3, -1, -1)
+
+    def layers_of(k, without=frozenset()):
+        u = (y + 20 * k) % 40  # flat cream between strokes 20 and 40 px apart: the backdrop's step lands on cream too
+        stroke = torch.clamp(2.5 - u.minimum(40 - u), 0, 1) + torch.clamp(1.5 - (u - 24.5).abs(), 0, 1)
+        paint = pattern(x, y + 12 * k)
+        return [Layer(1, paint, torch.zeros_like(paint)), Layer(2, cover * (cream + (ink - cream) * stroke), 1 - cover)]
+
+    frames = to_u16(torch.stack([layers_of(k)[1].colour + (1 - cover) * layers_of(k)[0].colour for k in range(count)]))
+    block = (x >= 8) & (x < 24) & (y >= 20) & (y < 36)
+
+    def scores(tracks, held):
+        def at(t):
+            n = render.nearest(t, count)
+            image = render.at(frames, tracks, n, t, layers_of)
+            return torch.where(block, to_float(frames[n]), image) if held else image
+        return evaluate.made_up(frames, tracks, at, instants=[1.6, 2.4])
+
+    tracks = [still(count, 0.1), back, front]
+    assert scores(tracks, False)['stuck'] == 0
+    assert scores(tracks, True)['stuck blob'] > 200
+    # two tracks that move alike both explain the backdrop: paint held there is wrong whichever it rides
+    assert scores([still(count, 0.1), back, slide(12.6, 0.3)], True)['stuck blob'] > 200

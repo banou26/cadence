@@ -460,6 +460,63 @@ def test_the_front_is_the_best_supported_track_that_is_not_the_backdrop(device):
         assert errors(s, front.transmission.amax(0) < 0.5, n)['missed away'] <= 5, n
 
 
+PAINTED = (-2.0, 0.2)
+
+
+def paintings(device, shape, count=12, back=None) -> Scene:
+    """A textured painting moving PAINTED px a frame over another sliding SPEED px a frame (`back(n)`, the textured
+    backdrop by default), both rigid, `shape` the front one's outline in its own coordinates. Tracks: the bigger
+    layer's first (more support), then the other one, then the identity."""
+    y, x = pixels(device)
+    ys, xs = pixels(device, SS)
+    gen, frames, alphas = torch.Generator().manual_seed(0), [], []
+    for n in range(count):
+        a = F.avg_pool2d((shape(xs - PAINTED[0] * n, ys - PAINTED[1] * n) < 0)[None, None].float(), SS)[0, 0]
+        b = backdrop(device, n) if back is None else back(n)
+        image = a * texture(x - PAINTED[0] * n, y - PAINTED[1] * n, seed=9).float() + (1 - a) * b
+        frames.append(((image + CODE * torch.randn(image.shape, generator=gen).to(device)).clamp(0, 1) * 65535).round()
+                      .to(torch.uint16))
+        alphas.append(a)
+    move = lambda speed: torch.stack([g.translation(speed[0] * n, speed[1] * n, device) for n in range(count)])
+    big = float(torch.stack(alphas).mean()) > 0.5
+    front = Track(move(PAINTED), 'translation', SIZE, 0.6 if big else 0.2)
+    back = Track(move(SPEED), 'translation', SIZE, 0.2 if big else 0.6)
+    eye = torch.eye(3, dtype=torch.float64, device=device).repeat(count, 1, 1)
+    tracks = ([front, back] if big else [back, front]) + [Track(eye, 'identity', SIZE, 0.01)]
+    frames = torch.stack(frames)
+    return Scene(frames, torch.stack(alphas), None, tracks, layers.noise(frames, tracks[0]))
+
+
+@pytest.mark.parametrize('big', [False, True])
+def test_of_two_sliding_paintings_the_one_whose_outline_moves_with_it_is_in_front(device, big):
+    """A small painting over a big one, and a big one (three quarters of the frame) over a small sliver of another
+    (s1-day-pan: a close figure over a blurred background, the figure's layer 10% of the frame in support, the
+    background's 2.6%): the front is the one whose outline travels with it, whichever has more support. Measured: the
+    pixels proven to follow the sliver keep their place about as well under the big painting's motion as under their
+    own (s1-day-pan 0.95 against the 1.5 needed), so the big one stayed the backdrop and the sliver was put in front."""
+    s = paintings(device, box(80, -1e3, 1e4, 1e3) if big else disc(160, 80, 40))
+    front = 0 if big else 1
+    for n, (back_layer, front_layer) in enumerate(run(s)[2:10], 2):
+        assert (back_layer.track, front_layer.track) == (1 - front, front), n
+        e = errors(s, front_layer.transmission.amax(0) < 0.5, n)
+        assert e['missed away'] <= 0.01 * e['area'] and e['extra away'] <= 200, (n, e)
+
+
+def test_soft_backdrop_beside_a_moving_painting_is_not_held_with_it(device):
+    """A soft sky (under a code a pixel) sliding behind a textured painting on a track of its own: the frames cannot
+    tell the sky from moving with the painting, so it matched under the painting's step too, and that link carried the
+    painting's label along the painting's track onto the sky of other frames, where it held opaque specks (s1-day-pan,
+    20% of a crop of sky in frame 16: their edges made up 0.76% of the picture, a sparkle over the trees and the sky).
+    Measured, 6 px or more from the painting: 257 to 280 sky pixels held a frame with the link, 23 to 56 without
+    (those the neighbours prove to hold, where the painting covers the next frame's reading)."""
+    s = paintings(device, disc(160, 80, 40), back=lambda n: soft_sky(device, n)[0])
+    held = []
+    for n, (_, front) in enumerate(run(s)[2:10], 2):
+        away = (distance(s.alpha[n] > 0.01) > 6) & (s.alpha[n] == 0)
+        held.append(int(((front.transmission.amax(0) < 0.5) & away).sum()))
+    assert max(held) <= 100, held
+
+
 def stripes(device, speed, soft, count=12):
     """Vertical stripes 12 px wide, edges blurred by `soft` px (0: box filtered), sliding `speed` px a frame under a
     held cel, with grain of one code."""

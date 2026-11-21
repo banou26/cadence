@@ -27,6 +27,7 @@ REACH = 3
 WINDOW = 0.25
 KEEP = 4
 SWAP = 1.5
+APART = 4.0
 FRONT = 0.001
 AROUND = 4
 HELD = 0.8
@@ -136,10 +137,11 @@ def _range(c: Tensor, m: Tensor, size: tuple[int, int]) -> tuple[Tensor, Tensor,
     return s[4], s.amin(0), s.amax(0)
 
 
-def _pair(a: Tensor, c: Tensor, back: Tensor, front: Tensor, thr: float) -> tuple[Tensor, ...]:
+def _pair(a: Tensor, c: Tensor, back: Tensor, front: Tensor, thr: float, alone: bool = False) -> tuple[Tensor, ...]:
     """Frame `a` read in its neighbour `c` under the backdrop's step `back` and the front's step `front`: how far `a`
     (the lighting change removed) falls outside each reading's range, how far apart the two readings are, where both
-    lie inside `c`, and where `c` shows `a` unchanged in the front's coordinates (3 x 3 interval test)."""
+    lie inside `c`, and where `c` shows `a` unchanged in the front's coordinates (3 x 3 interval test), with `alone`
+    only where the backdrop's step does not show it unchanged too (flat paint matches under both)."""
     size = tuple(a.shape[-2:])
     behind, inside_b = geometry.warp(c, back)
     ahead, inside_f = geometry.warp(c, front)
@@ -153,7 +155,7 @@ def _pair(a: Tensor, c: Tensor, back: Tensor, front: Tensor, thr: float) -> tupl
     rb = (F.relu(lo_b - lit) + F.relu(lit - hi_b)).amax(0)
     rf = (F.relu(lo_f - lit) + F.relu(lit - hi_f)).amax(0)
     apart = (at_f - at_b).abs().amax(0)
-    return rb, rf, apart, inside, (rough_f < thr) & inside_f
+    return rb, rf, apart, inside, (rough_f < thr) & inside_f & ~(alone & (rough_b < thr))
 
 
 def evidence(frames: Tensor, back: Track, n: int, thr: float, front: Track | None = None) -> Evidence:
@@ -169,15 +171,18 @@ def evidence(frames: Tensor, back: Track, n: int, thr: float, front: Track | Non
 
 def _evidence(frames: Tensor, back: Track, n: int, thr: float,
               front: Track | None) -> tuple[Evidence, dict[int, Tensor]]:
-    """`evidence`, and for each neighbour `m` the pixels it shows unchanged in the front's coordinates."""
+    """`evidence`, and for each neighbour `m` the pixels it shows unchanged in the front's coordinates; when the front
+    moves, not in the backdrop's too: a link along the front's step there carried its label onto flat backdrop paint
+    of other frames, held there (s1-day-pan's sky and soft trees)."""
     a = to_float(frames[n])
     eye = torch.eye(3, dtype=torch.float64, device=a.device)
+    alone = front is not None and len(tracks_.runs(front)) > 1
     ahead, once, told, passed = (torch.zeros(a.shape[-2:], dtype=torch.bool, device=a.device) for _ in range(4))
     every, kept = torch.ones_like(ahead), {}
     for m in (n - 1, n + 1):
         if 0 <= m < len(frames):
             still = eye if front is None else _step(front, n, m)
-            rb, rf, apart, inside, kept[m] = _pair(a, to_float(frames[m]), _step(back, n, m), still, thr)
+            rb, rf, apart, inside, kept[m] = _pair(a, to_float(frames[m]), _step(back, n, m), still, thr, alone)
             tells = (apart > 2 * thr) & inside
             follows = tells & (rb < thr) & (rf >= thr)
             ahead |= tells & (rf < thr) & (rb >= thr)
@@ -278,13 +283,35 @@ def _over_holds(count: int, value: Callable[[int], Tensor], front: Track,
     return out
 
 
+def _apart(a: Track, b: Track, n: int) -> float:
+    """How far apart the steps of `a` and `b` from frame `n` to `n + 1` put a corner of the screen, in px."""
+    (h, w), device = a.size, a.matrices.device
+    corners = torch.tensor([[0, 0], [w - 1, 0], [0, h - 1], [w - 1, h - 1]], dtype=torch.float64, device=device)
+    ends = [geometry.apply(_step(t, n, n + 1), corners) for t in (a, b)]
+    return float((ends[0] - ends[1]).norm(dim=-1).max())
+
+
 def _ahead(proof: list[Evidence], back: Track, front: Track) -> bool:
-    """Whether `back` is the one in front after all: the pixels proven to follow `front` keep their place under
-    `back`'s motion much better than under `front`'s own. A front stays in front on anything less."""
-    def hits(track: Track) -> float:
-        picks = range(0, len(proof) - 1, max(1, (len(proof) - 1) // 12))
-        moved = [geometry.sample(proof[n].front[None].float(), _step(track, n + 1, n), mode='nearest')[0][0] for n in picks]
-        return sum(float(((m > 0.5) & dilate(proof[n + 1].front, 1)).sum()) for m, n in zip(moved, picks))
+    """Whether `back` is the one in front after all. When both move, every pair of frames on which they move `APART` px
+    or more apart votes for the track that carries the outline between their proven pixels (the edge of the layer in
+    front travels with it, whatever the support of either), and a `SWAP` majority of those votes decides. Otherwise, or
+    on a split vote: whether the pixels proven to follow `front` keep their place under `back`'s motion `SWAP` times
+    better than under `front`'s own. A front stays in front on anything less."""
+    def lands(mask: Callable[[int], Tensor], track: Track, n: int) -> Tensor:
+        moved = geometry.sample(mask(n)[None].float(), _step(track, n + 1, n), mode='nearest')[0][0] > 0.5
+        return moved & dilate(mask(n + 1), 1)
+    if len(tracks_.runs(front)) > 1:
+        rim = lambda n: (proof[n].front & dilate(proof[n].once, 2)) | (proof[n].once & dilate(proof[n].front, 2))
+        votes = [0, 0]
+        for n in (n for n in range(len(proof) - 1) if _apart(back, front, n) >= APART):
+            b, f = lands(rim, back, n), lands(rim, front, n)
+            lead = int((b & ~f).sum()) - int((f & ~b).sum())
+            if lead:
+                votes[lead > 0] += 1
+        if max(votes) > SWAP * min(votes):
+            return votes[1] > votes[0]
+    picks = range(0, len(proof) - 1, max(1, (len(proof) - 1) // 12))
+    hits = lambda track: sum(float(lands(lambda k: proof[k].front, track, n).sum()) for n in picks)
     return hits(back) > SWAP * hits(front)
 
 

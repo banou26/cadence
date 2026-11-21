@@ -248,6 +248,8 @@ def test_one_small_ghost_in_one_output_shows_as_a_blob(device):
     written = {}
     scores = evaluate.made_up(frames, tracks, ghosted, out=written.__setitem__)
     assert clean['blob'] <= 15 and scores['blob'] > 100
+    # the patch is written as the source has it, held in place while the paint moves: the held pixels count it
+    assert clean['stuck blob'] <= 15 and scores['stuck blob'] > 100
     assert [r['blob'] > 100 for r in scores['frames']].count(True) == 1
     # what is written has no pixel that no source frame holds: the ghost keeps the source's own pixels, the rest
     # is the output as it was made
@@ -257,6 +259,43 @@ def test_one_small_ghost_in_one_output_shows_as_a_blob(device):
     changed = (mended != made).any(0)
     assert changed[20:32, 40:52].all() and changed.sum() < 144 + 30
     assert evaluate.made_up(frames, tracks, lambda t: written[t])['blob'] <= 15
+
+
+def test_a_near_miss_where_the_picture_moved_is_not_written_as_its_frames_pixel(device):
+    tracks = [still(6), pan(-5.3, 6)]
+    x = torch.arange(SIZE[1], device=device, dtype=torch.float64)
+    frames = to_u16(torch.stack([torch.where((x - m[0, 2] >= 40) & (x - m[0, 2] < 46), 0.2, 0.7).float().expand(3, *SIZE)
+                                 for m in tracks[1].matrices]))  # a dark bar over flat paint, 5.3 px a frame
+    made = render.single(frames, tracks[1], 2.4).clone()       # the bar at columns 28 to 33, frame 2's at 30 to 35
+    made[:, 10:20, 35] += 20 / 255     # a faint halo on light paint where frame 2 has the bar: 8 codes off every range
+    made[:, 40:50, 36] = 39 / 255      # 9 codes darker than the range of frame 2 unmoved, which holds the bar beside it
+    made[:, 25:28, 35] = 1.0           # a speck 68 codes off every range
+    made[:, 54:63, 26:38] = 196 / 255  # a patch over the bar, 15 codes off the nearest range, nothing held inside
+    written = {}
+    scores = evaluate.made_up(frames, tracks, lambda t: made if t == 2.4 else render.single(frames, tracks[1], t),
+                              out=written.__setitem__)
+    assert next(r for r in scores['frames'] if r['t'] == 2.4)['made up'] * 64 * 96 > 10 + 10 + 3 + 7 * 10
+    src, mended = to_float(frames[2]), written[2.4]
+    # the halo moves with the paint, at most its own distance from the reading: its frame's pixel there is the bar
+    assert (mended - made).abs().amax(0)[10:20, 35].max() < 10 / 255
+    assert (src - made).abs().amax(0)[10:20, 35].min() > 100 / 255
+    # the light paint around the dark one fits its frame's pixel better than the range it nearly matches
+    assert torch.equal(mended[:, 40:50, 36], src[:, 40:50, 36])
+    # a speck far from every range, and a patch with no held pixel around, are written as the source has them
+    assert torch.equal(mended[:, 25:28, 35], src[:, 25:28, 35])
+    assert torch.equal(mended[:, 55:62, 27:37], src[:, 55:62, 27:37])
+
+
+def test_a_near_miss_behind_a_held_layer_is_clamped_behind_it_and_the_layer_put_back(device):
+    under = torch.full((3, 8, 8), 0.5, device=device)
+    under[:, 4, 4] = 0.6                                       # 12.75 codes over the one reading's range
+    full = lambda v: torch.full_like(under, v)
+    image, bad = full(0.2) + full(0.5) * under, torch.zeros(8, 8, dtype=torch.bool, device=device)
+    bad[4, 4] = True
+    reading = (full(0.45), full(0.55), torch.ones_like(bad), 0, True)
+    written = evaluate._guard(image, under, bad, torch.zeros_like(bad), full(0.0), [reading], (full(0.2), full(0.5)))
+    assert torch.allclose(written[:, 4, 4], torch.full((3,), 0.2 + 0.5 * 0.55, device=device))
+    assert torch.equal(written[:, ~bad], image[:, ~bad])
 
 
 def test_a_held_glow_over_moving_paint_is_judged_behind_it(device):

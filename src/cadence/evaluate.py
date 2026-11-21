@@ -32,6 +32,7 @@ TEXTURED = 0.01
 WINDOW = 15
 PEEL = 0.5
 REACH = 2
+NEAR = 24 / 255
 
 Predict = Callable[[Tensor, int, float], Tensor]
 
@@ -190,11 +191,32 @@ def _readings(frames: Tensor, tracks: list[Track], t: float, tau: float,
     return out
 
 
+def _nearest(image: Tensor, readings: list[tuple]) -> tuple[Tensor, Tensor, Tensor]:
+    """How far each pixel of `image` lies outside the range of the reading nearest to it (H, W: 0 inside a range,
+    inf where no reading lies inside its frame), and that range (low and high, 3 x H x W)."""
+    off, lo, hi = torch.full(image.shape[-2:], math.inf, device=image.device), image, image
+    for low, high, valid, *_ in readings:
+        miss = torch.where(valid, (F.relu(low - image) + F.relu(image - high)).amax(0), math.inf)
+        nearer = miss < off
+        off, lo, hi = torch.where(nearer, miss, off), torch.where(nearer, low, lo), torch.where(nearer, high, hi)
+    return off, lo, hi
+
+
 def _unexplained(image: Tensor, readings: list[tuple]) -> Tensor:
-    held = torch.zeros(image.shape[-2:], dtype=torch.bool, device=image.device)
-    for lo, hi, valid, *_ in readings:
-        held |= valid & ((image >= lo) & (image <= hi)).all(0)
-    return ~held
+    return _nearest(image, readings)[0] > 0
+
+
+def _guard(image: Tensor, under: Tensor, bad: Tensor, ghost: Tensor, src: Tensor, readings: list[tuple],
+           layer: tuple[Tensor, Tensor] | None) -> Tensor:
+    """What is written of `image` (see `made_up`): its `bad` and `ghost` pixels take `src`, its frame's pixel there,
+    but a bad one within NEAR of the range of the nearest of `readings` (judged `under` the held `layer`) is
+    clamped to that range where this lies nearer than `src` to the mean of the held pixels in its 3 x 3."""
+    off, lo, hi = _nearest(under, readings)
+    near = under.clamp(lo, hi) if layer is None else layer[0] + layer[1].clamp(min=PEEL) * under.clamp(lo, hi)
+    held = (off == 0).float()[None, None]
+    around = (F.avg_pool2d(image[None] * held, 3, 1, 1) / F.avg_pool2d(held, 3, 1, 1))[0]  # NaN where none: src
+    fits = bad & (off <= NEAR) & ((near - around).abs().amax(0) < (src - around).abs().amax(0))
+    return torch.where((bad | ghost)[None], torch.where(fits, near, src), image)
 
 
 def _ghost(image: Tensor, readings: list[tuple], n: int) -> Tensor:
@@ -358,9 +380,11 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
 
     `out(t, image)`, when given, receives every output in order with its made up pixels and its ghosts replaced by
     what its nearest source frame has there: such a pixel keeps its source timing instead (a speck or a hairline
-    becomes a pixel that steps as the source does, a ghost the drawing of its own frame). The other scores are
-    those of the outputs as `at` made them; `stuck` is judged on what is written, since a replaced pixel is one
-    held in place.
+    becomes a pixel that steps as the source does, a ghost the drawing of its own frame). A made up pixel within NEAR
+    of a reading of its own frame, or of the other frame moved, is clamped to that reading's range instead where this
+    fits the pixels around it better (`_guard`): the place moved, and its frame's pixel there would turn a faint halo
+    into a dash. The other scores are those of the outputs as `at` made them; `stuck` is judged on what is written,
+    since a replaced pixel is one held in place.
 
     `still(n)`, when given, is frame `n`'s layer on a track that never moves, in front of everything else (its
     premultiplied colour and transmission; None when the frame has none): held particles, light. An output from
@@ -388,7 +412,8 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
         under, shows = behind(image, nearest)
         bad = _unexplained(under, readings) & shows
         ghost = _ghost(under, readings, nearest) & shows
-        written = torch.where(bad | ghost, _image(frames[nearest]), image)
+        written = _guard(image, under, bad, ghost, _image(frames[nearest]),
+                         [r for r in readings if r[3] == nearest or not r[4]], still(nearest) if still else None)
         if out is not None:
             out(t, written)
         if t == math.floor(t):

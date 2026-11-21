@@ -259,6 +259,23 @@ def test_a_large_soft_glow_keeps_source_timing_while_the_edges_under_it_move_on(
     assert e.mean() < 2 * CODE and (e > 12 * CODE).float().mean() < 0.01
 
 
+def test_two_fits_of_one_shot_give_the_same_plates_and_outputs(two, device):
+    scene, solved = two
+    again = planes.solve(scene.frames, scene.tracks, USE)
+    assert all(torch.equal(a, b) for a, b in zip(solved.colour + solved.transmission, again.colour + again.transmission))
+    tracks = scene.tracks + [still(device)]
+    first, second = (planes.layers(scene.frames, tracks, blank(s, device)) for s in (solved, again))
+    assert all(torch.equal(output(scene.frames, tracks, first, t), output(scene.frames, tracks, second, t)) for t in (4.4, 9.6))
+
+
+def test_a_crop_past_the_plate_repeats_its_edge(device):
+    x = torch.rand(4, 20, 30, device=device)
+    boxes = [(-5, -3, 12, 9), (25, 15, 10, 8), (3, 4, 10, 10), (40, -9, 6, 5)]
+    for (x0, y0, w, h), crop in zip(boxes, planes._crops(x, boxes)):
+        rows, columns = torch.arange(y0, y0 + h).clamp(0, 19), torch.arange(x0, x0 + w).clamp(0, 29)
+        assert torch.equal(crop, x[:, rows[:, None].to(device), columns.to(device)])
+
+
 def test_the_wrong_depth_order_fits_worse(two, device):
     scene, solved = two
     wrong = planes.solve(scene.frames, scene.tracks, USE, order=[1, 0])

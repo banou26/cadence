@@ -111,14 +111,15 @@ def _taps(frac: Tensor) -> Tensor:
     return (w / w.sum(1, keepdim=True)).float()
 
 
-def _crop(x: Tensor, x0: int, y0: int, w: int, h: int) -> Tensor:
+def _crops(x: Tensor, boxes: list[tuple[int, int, int, int]]) -> list[Tensor]:
+    """The boxes (x0, y0, w, h) of plate `x` (C, Hp, Wp), its edge repeated past it as `F.pad` would, but by
+    expanding: F.pad's gradient adds with atomics on the card, in no fixed order, so the fit was not deterministic."""
     hp, wp = x.shape[-2:]
-    a0, a1 = min(max(x0, 0), wp - 1), max(min(x0 + w, wp), 1)
-    b0, b1 = min(max(y0, 0), hp - 1), max(min(y0 + h, hp), 1)
-    a1, b1 = max(a1, a0 + 1), max(b1, b0 + 1)
-    out = x[..., b0:b1, a0:a1]
-    pad = (a0 - x0, x0 + w - a1, b0 - y0, y0 + h - b1)
-    return F.pad(out[None], pad, mode='replicate')[0] if any(pad) else out
+    p = max([0] + [max(-x0, -y0, x0 + w - wp, y0 + h - hp) for x0, y0, w, h in boxes])
+    if p:
+        x = torch.cat([x[:, :1].expand(-1, p, -1), x, x[:, -1:].expand(-1, p, -1)], 1)
+        x = torch.cat([x[..., :1].expand(-1, -1, p), x, x[..., -1:].expand(-1, -1, p)], 2)
+    return [x[:, y0 + p:y0 + p + h, x0 + p:x0 + p + w] for x0, y0, w, h in boxes]
 
 
 def _reads(origin: tuple[float, float], matrix: Tensor, corner: tuple[int, int]) -> Tensor:
@@ -139,24 +140,22 @@ def _moved(x: Tensor, fn: Callable[[Tensor], Tensor], origin: tuple[float, float
         at = torch.stack([(r / r[2, 2])[:2, 2] for r in reads])
         base = torch.floor(at + 1e-7)
         frac = (at - base).clamp(min=0)
-        crops = [_crop(x, int(bx) + 1 - geometry.LOBES, int(by) + 1 - geometry.LOBES, w + k - 1, h + k - 1)
-                 for bx, by in base.tolist()]
-        s = fn(torch.stack(crops))
+        s = fn(torch.stack(_crops(x, [(int(bx) + 1 - geometry.LOBES, int(by) + 1 - geometry.LOBES, w + k - 1, h + k - 1)
+                                      for bx, by in base.tolist()])))
         b, c = s.shape[:2]
         s = s.reshape(1, b * c, h + k - 1, w + k - 1)
         taps = _taps(frac.reshape(-1)).to(x.device).view(b, 2, 1, k).repeat_interleave(c, 0)
         s = F.conv2d(s, taps[:, 0].view(b * c, 1, 1, k), groups=b * c)
         s = F.conv2d(s, taps[:, 1].view(b * c, 1, k, 1), groups=b * c)
         return s.view(b, c, h, w)
-    out = []
     corners_xy = torch.tensor([[0, 0], [w - 1, 0], [0, h - 1], [w - 1, h - 1]], dtype=torch.float64)
+    boxes = []
     for r in reads:
         p = geometry.apply(r, corners_xy)
         x0, y0 = math.floor(float(p[:, 0].min())) - k, math.floor(float(p[:, 1].min())) - k
-        x1, y1 = math.ceil(float(p[:, 0].max())) + k, math.ceil(float(p[:, 1].max())) + k
-        crop = fn(_crop(x, x0, y0, x1 - x0, y1 - y0)[None])[0]
-        out.append(geometry.warp(crop, geometry.translation(-x0, -y0) @ r, size)[0])
-    return torch.stack(out)
+        boxes.append((x0, y0, math.ceil(float(p[:, 0].max())) + k - x0, math.ceil(float(p[:, 1].max())) + k - y0))
+    return torch.stack([geometry.warp(fn(crop[None])[0], geometry.translation(-x0, -y0) @ r, size)[0]
+                        for r, (x0, y0, _, _), crop in zip(reads, boxes, _crops(x, boxes))])
 
 
 def _values(back: bool) -> Callable[[Tensor], Tensor]:

@@ -1055,6 +1055,31 @@ def test_a_drawing_whose_place_no_other_frame_shows_holds_at_its_last_frame_befo
     assert int(((out - to_float(s.frames[0])).abs().amax(0)[inner] > 8 * CODE).sum()) <= 20
 
 
+def test_the_old_edge_of_a_drawing_that_jumps_at_a_redraw_shows_in_no_output(device):
+    """A soft-edged drawing held on threes that jumps 24 px at each redraw while the backdrop slides 28: the plate holds
+    the drawing, so some frames label only part of it while their transmission, averaged over the hold, covers it. Such
+    a frame counted as surely showing the backdrop there and gave the drawing's old edge to the band a jump uncovers, a
+    light line for one output (ep-a518: a coat's rim on 1041 px over the shot, 49 with the frame's own transmission
+    asked). Counted outside the drawing at n - 0.4 and n + 0.4: pixels over 8 codes off the truth that are not the
+    frame's own either (a held pixel steps as the source does). Measured: 2702 from the labels alone, 629."""
+    drawing = lambda n: soft(device, [box(200 - 24 * (n // 3), 30, 260 - 24 * (n // 3), 130)], 6, (0.8, 0.78, 0.7))
+    gen = torch.Generator().manual_seed(0)
+    frames = []
+    for n in range(15):
+        p, a = drawing(n)
+        image = p + (1 - a) * backdrop(device, n) + CODE * torch.randn(3, *SIZE, generator=gen).to(device)
+        frames.append((image.clamp(0, 1) * 65535).round().to(torch.uint16))
+    s = scene(device, count=15)._replace(frames=torch.stack(frames))
+    lay = layers.split(s.frames, s.tracks)
+    ghosts = 0
+    for n in range(2, 13):
+        p, a = drawing(n)
+        outs = [(render.at(s.frames, s.tracks, n, t, lay), p + (1 - a) * backdrop(device, t)) for t in (n - 0.4, n + 0.4)]
+        ghosts += max(int((((out - truth).abs().amax(0) > 8 * CODE) & (a < 0.02)
+                           & ((out - to_float(s.frames[n])).abs().amax(0) >= 2 * CODE)).sum()) for out, truth in outs)
+    assert ghosts <= 1200, ghosts
+
+
 def masks(device) -> list[torch.Tensor]:
     """Random masks of a few densities, blobs, and the degenerate ones: empty, full, one pixel at the border."""
     gen = torch.Generator().manual_seed(7)

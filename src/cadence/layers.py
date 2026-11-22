@@ -422,9 +422,6 @@ def split(frames: Tensor, tracks: list[Track]) -> Callable[..., list[Layer]] | N
     carry = _over_holds(count, lambda n: fronts[n][None].float(), front, near)
     fronts = [f | (e[0].to(f.device) > 0) for f, e in zip(fronts, carry)]
     del near, carry, inside
-    clears = [~dilate(f, 3) for f in fronts]
-    sures = [c & (~u | ev.back) & t for c, u, ev, t in zip(clears, unlike, proof, told)]
-    surely = plates.build(back, lambda n: (frame(n) - shine(n), sures[n]))
 
     def lit(n: int) -> tuple[Tensor, Tensor]:
         b, known = plates.view(plate, back.matrices[n], size)
@@ -443,10 +440,25 @@ def split(frames: Tensor, tracks: list[Track]) -> Callable[..., list[Layer]] | N
                 others.append((there[:3], there[3:], known & inside & (seen_m[0] > 0.5)))
         return _transmission(a, b, known, fronts[n], others, thr)
 
+    links = lambda: _links(frame, fronts, front, kept, thr)
+    own = [edge(n).half().cpu() for n in range(count)]
+    solved = _over_holds(count, lambda n: torch.stack([t := own[n].to(frames.device).float(), ((t > 0) & (t < 1)).float()]),
+                         front, links())
+
+    def through(n: int) -> Tensor:
+        mean, partly = solved[n].to(frames.device).float()
+        return torch.where(partly >= 0.5, mean, mean.round())
+
+    clears = [~dilate(f, 3) & (through(n) > 0.999) for n, f in enumerate(fronts)]
+    sures = [c & (~u | ev.back) & t for c, u, ev, t in zip(clears, unlike, proof, told)]
+    surely = plates.build(back, lambda n: (frame(n) - shine(n), sures[n]))
+
     def held(n: int, trans: Tensor, without: frozenset = frozenset()) -> tuple[list, Tensor, Tensor, Tensor]:
-        """The neighbours that complete frame `n`'s back layer where they surely show the point (`sures`), its pixels
-        that hold still with the front (`_held`): those that read a point neither they nor `surely` show (not `surely`
-        where a neighbour shows it clear of its front but not surely: the backdrop may have changed there), a point past
+        """The neighbours that complete frame `n`'s back layer where they surely show the point (`sures`: clear of their
+        front by their own transmission over the hold too, as a label can miss a drawing the hold holds: ep-a518's coat
+        came as backdrop into the band a redraw uncovers), its pixels that hold still with the front (`_held`): those
+        that read a point neither they nor `surely` show (not `surely` where a neighbour shows it clear of its front but
+        not surely: the backdrop may have changed there), a point past
         the frame's edge counting as shown where the next frame in time shows it clear of its front, and its pixels
         that never hold: those that moved with the backdrop to both neighbours, where it carries them `CARRY` px or
         more while the frame is shown (slower, a proof of motion is too weak to outrank a hold)."""
@@ -474,27 +486,25 @@ def split(frames: Tensor, tracks: list[Track]) -> Callable[..., list[Layer]] | N
         pockets, unseen = _held(reads(need), reads(need & ~known), trans > 0, reach, proof[n])
         return takes, pockets, unseen, proof[n].back & (reach >= CARRY)
 
-    def soft(n: int) -> Tensor:
-        t = edge(n)[None]
+    def pocket(n: int) -> Tensor:
         # Light a drawing lets through inside is no pocket: carried along the links of flat paint it held speckle.
-        rim = torch.where(dilate(~fronts[n], INSIDE), t[0], 0.0)
-        return torch.cat([t, ((t > 0) & (t < 1)).float(), held(n, rim)[1][None].float()])
+        rim = torch.where(dilate(~fronts[n], INSIDE), own[n].to(frames.device).float(), 0.0)
+        return held(n, rim)[1][None].float()
 
-    through = _over_holds(count, soft, front, _links(frame, fronts, front, kept, thr))
+    ever = _over_holds(count, pocket, front, links())
     cache: dict[tuple[int, frozenset], list[Layer]] = {}
 
     def layers(n: int, without: frozenset = frozenset()) -> list[Layer]:
         """Frame `n`'s layers, back to front. Frames in `without` are not read to complete the back layer."""
         if (n, without) in cache:
             return cache[n, without]
-        mean, partly, ever = (x.to(frames.device).float() for x in through[n])
-        a, trans = frame(n), torch.where(partly >= 0.5, mean, mean.round())
+        a, trans = frame(n), through(n)
         behind = plates.view(surely, back.matrices[n], size)[0]
         takes, pockets, unseen, free = held(n, trans, without)
         for m, take in takes:
             behind = torch.where(take[None], geometry.warp(frame(m) - shine(m), _step(back, n, m))[0], behind)
         behind = torch.where(((trans > 0.999) & ~dilate(fronts[n], 2))[None], a - shine(n), behind)
-        trans = torch.where((pockets | unseen | (ever > 0)) & ~free, 0.0, trans)[None].expand_as(a)
+        trans = torch.where((pockets | unseen | (ever[n][0].to(frames.device) > 0)) & ~free, 0.0, trans)[None].expand_as(a)
         out = [Layer(bi, behind, torch.zeros_like(a)), Layer(fi, a - trans * behind, trans)]
         while len(cache) >= KEEP:
             cache.pop(next(iter(cache)))

@@ -364,7 +364,8 @@ def _attempt(frames: Tensor, tracks: list[Track], mode: str, instants: list[floa
             start, inner = time.time(), clock['render'] + clock['write']
             made = evaluate.made_up(sub, tr, draw, classes, drawn, lambda t, image: put(next(shown) + p.first, image),
                                     still=_still(tr, split) if kind == 'planes' else None,
-                                    stop=lambda row: check and _patch(row, classes is not None))
+                                    stop=lambda row: check and _patch(row, classes is not None),
+                                    front=(lambda m: split(m)[-1]) if classes is not None else None)
             clock['score'] += time.time() - start - (clock['render'] + clock['write'] - inner)
             wrong = problem(made) if check else None
             if wrong or worst is None or made['made up'] > worst['made up']:

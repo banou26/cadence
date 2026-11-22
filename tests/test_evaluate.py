@@ -87,6 +87,32 @@ def layered(count, device, redrawn=(), shrunk=()):
     return Layered(frames, tracks, layers_of)
 
 
+def redrawn_aside(device, polluted, glide=0.0):
+    """A coat with a light rim on its left edge, held over a backdrop sliding right 4.5 px a frame and redrawn 12 px to
+    the right at frame 4, with layers whose front holds the coat and 3 px around it. `polluted`: frame 4's back layer
+    holds, in the band the redraw uncovers, what frame 3 shows there: the old rim (ep-a518's plate). With `glide`, the
+    coat is never redrawn and slides that many px a frame on a track of its own."""
+    count, x = 8, torch.arange(SIZE[1], device=device).expand(*SIZE)
+    tracks = [pan(glide, count, 0.2) if glide else still(count, 0.2), pan(4.5, count, 0.8)]
+    back = 0.05 + 0.15 * shot(tracks[1], device)
+    left = lambda n: 40 + glide * n if glide else 40 if n < 4 else 52
+    coat = lambda n: torch.where(x < left(n) + 2, 0.75, 0.4).expand(3, *SIZE)
+    clean = torch.stack([torch.where(x < left(n), back[n], coat(n)) for n in range(count)])
+    frames = to_u16(clean)
+    old = g.warp(clean[3], tracks[1].matrices[3] @ torch.linalg.inv(tracks[1].matrices[4]))[0]
+
+    def layers_of(n, without=frozenset()):
+        behind = torch.where((x >= 40) & (x < 56) & polluted & (n == 4), old, back[n])
+        clear = (x < left(n) - 3).float().expand(3, *SIZE)
+        return [Layer(1, behind, torch.zeros_like(behind)), Layer(0, to_float(frames[n]) - clear * behind, clear)]
+    return Layered(frames, tracks, layers_of)
+
+
+def rim(case, t, image):
+    """The pixels left of the coat over 40 codes off the output's own frame: its old rim."""
+    return int(((image - to_float(case.frames[render.nearest(t, 8)])).abs().amax(0)[:, 38:52] > 40 / 255).sum())
+
+
 def output(case):
     count = len(case.frames)
     return lambda t: render.at(case.frames, case.tracks, render.nearest(t, count), t, case.layers)
@@ -396,7 +422,7 @@ def test_the_score_makes_each_reading_once_and_scores_as_if_it_made_them_every_t
         runs = []
         for fresh in (False, True):
             if fresh:  # what the score made before it kept anything: every reading, every warp, at every instant
-                monkeypatch.setattr(evaluate, '_readings', lambda f, tr, t, tau, still, kept: kept.clear() or readings(f, tr, t, tau, still, kept))
+                monkeypatch.setattr(evaluate, '_readings', lambda *a: a[5].clear() or readings(*a))
                 monkeypatch.setattr(evaluate, 'stuck', lambda *a: stuck(*a[:8]))
             warps.clear()
             written = []
@@ -412,8 +438,8 @@ def test_the_score_makes_each_reading_once_and_scores_as_if_it_made_them_every_t
 def test_the_score_keeps_the_readings_of_the_two_frames_around_an_instant_only(monkeypatch, device):
     case, seen, readings = layered(8, device), [], evaluate._readings
 
-    def kept_after(f, tr, t, tau, still, kept):
-        out = readings(f, tr, t, tau, still, kept)
+    def kept_after(f, tr, t, tau, still, kept, *rest):
+        out = readings(f, tr, t, tau, still, kept, *rest)
         seen.append((set(evaluate._brackets(t, 8)), set(kept)))
         return out
     monkeypatch.setattr(evaluate, '_readings', kept_after)
@@ -665,3 +691,28 @@ def test_paint_two_moving_tracks_explain_is_not_held_but_paint_held_beside_one_t
     assert scores(tracks, True)['stuck blob'] > 200
     # two tracks that move alike both explain the backdrop: paint held there is wrong whichever it rides
     assert scores([still(count, 0.1), back, slide(12.6, 0.3)], True)['stuck blob'] > 200
+
+
+def test_a_drawing_redrawn_aside_leaves_no_old_rim_where_the_backdrop_carries_it(device):
+    for polluted in (False, True):
+        case = redrawn_aside(device, polluted)
+        written = {}
+        evaluate.made_up(case.frames, case.tracks, output(case), evaluate.layer_classes(8, case.tracks, case.layers),
+                         out=written.__setitem__, front=lambda m: case.layers(m)[-1])
+        # the old rim flashes in the first output of the new drawing; frame 3 moved holds it only through its drawing:
+        # it is a ghost and is written as the output's own frame has it
+        assert (rim(case, 3.6, output(case)(3.6)) > 100) == polluted and all(rim(case, t, written[t]) == 0 for t in written)
+        # what frames 3 and 5 show of the backdrop, in the strip and at the border, is theirs to explain
+        assert polluted or all(torch.equal(written[t][..., :48], output(case)(t)[..., :48]) for t in written)
+    # lit 20 codes over every range at every other pixel, the rim is held by no reading and never brought to it
+    nudge = (torch.arange(SIZE[0], device=device)[:, None] + torch.arange(SIZE[1], device=device)) % 2 * 20 / 255
+    nudged = {}
+    evaluate.made_up(case.frames, case.tracks, lambda t: output(case)(t) + nudge, evaluate.layer_classes(8, case.tracks, case.layers),
+                     out=nudged.__setitem__, front=lambda m: case.layers(m)[-1])
+    assert all(rim(case, t, nudged[t]) == 0 for t in nudged)
+    # a front sliding on a track of its own is read through by the backdrop's track only: on its own track it is
+    # the paint that is read
+    case = redrawn_aside(device, False, 2.0)
+    readings = evaluate._readings(case.frames, case.tracks, 2.4, 3 / 255, front=lambda m: case.layers(m)[-1])
+    coat = [r for r in readings if r[3] == 2]
+    assert torch.equal(coat[0][5], coat[0][2]) and not coat[1][5][:, 50:].any() and coat[1][5][:, :30].all()

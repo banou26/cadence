@@ -347,6 +347,15 @@ def test_a_patch_bound_stops_the_attempt_at_the_instant_it_is_crossed_and_a_shar
         assert [t for t, _ in attempts[0][1]] == written and (len(written) < 9) == stops
 
 
+def test_the_score_is_told_what_each_frame_holds_in_front_of_the_backdrop(monkeypatch, device):
+    case = layered(9, device)
+    monkeypatch.setattr(layers_, 'split', lambda f, tr: case.layers)
+    made_up, fronts = evaluate.made_up, []
+    monkeypatch.setattr(evaluate, 'made_up', lambda *a, **k: fronts.append(k['front']) or made_up(*a, **k))
+    assert cli.choose(case.frames, case.tracks, 'auto').mode == 'layers' and len(fronts) == 1
+    assert all(torch.equal(fronts[0](n).colour, case.layers(n)[-1].colour) for n in range(9))
+
+
 def test_a_frames_layers_are_made_once_though_the_render_reads_them_again_frames_away(monkeypatch, device):
     case = layered(16, device)
     shake = (torch.rand(16, generator=torch.Generator().manual_seed(4)) - 0.5).tolist()  # border rows far frames show

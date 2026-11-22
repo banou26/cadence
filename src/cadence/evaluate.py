@@ -161,12 +161,15 @@ def _peel(image: Tensor, layer: tuple[Tensor, Tensor] | None) -> tuple[Tensor, T
 
 
 def _readings(frames: Tensor, tracks: list[Track], t: float, tau: float,
-              still: Callable[[int], tuple[Tensor, Tensor] | None] | None = None, kept: dict | None = None) -> list[tuple]:
+              still: Callable[[int], tuple[Tensor, Tensor] | None] | None = None, kept: dict | None = None,
+              front: Callable[[int], Layer] | None = None) -> list[tuple]:
     """Per bracketing frame and track moved to `t`: the low and high bound an output pixel may take, where the
     reading lies inside the frame (and, with `still`, behind that frame's held layer where it shows through), the
-    frame, and whether the frame is read where it stands (a track that has not moved it). `kept` carries from one
-    instant to the next, for the frames bracketing `t` only, each frame's range and its last reading per track
-    with its matrix: a frame read under the same matrix again (a track that holds) is not read twice."""
+    frame, whether the frame is read where it stands (a track that has not moved it), and where it reads paint that
+    the frame's `front` layer lets at least PEEL of through (everywhere on that layer's own track, or without it).
+    `kept` carries from one instant to the next, for the frames bracketing `t` only, each frame's range and its last
+    reading per track with its matrix: a frame read under the same matrix again (a track that holds) is not read
+    twice."""
     kept = {} if kept is None else kept
     now = list(dict.fromkeys(_brackets(t, len(frames))))
     for m in [m for m in kept if m not in now]:
@@ -175,8 +178,10 @@ def _readings(frames: Tensor, tracks: list[Track], t: float, tau: float,
     for m in now:
         if m not in kept:
             b, shows = _peel(_image(frames[m]), still(m) if still else None)
-            kept[m] = b, shows, torch.cat([-F.max_pool2d(-b[None], 3, 1, 1)[0], F.max_pool2d(b[None], 3, 1, 1)[0]]), {}
-        b, shows, pooled, read = kept[m]
+            cover = front(m) if front else None
+            kept[m] = (b, shows, torch.cat([-F.max_pool2d(-b[None], 3, 1, 1)[0], F.max_pool2d(b[None], 3, 1, 1)[0]]), {},
+                       cover and (cover.track, cover.transmission.amin(0)[None]))
+        b, shows, pooled, read, cover = kept[m]
         for i, track in enumerate(tracks):
             a = track.matrices[m] @ back[i]
             if i not in read or not torch.equal(read[i][0], a):
@@ -185,8 +190,9 @@ def _readings(frames: Tensor, tracks: list[Track], t: float, tau: float,
                 if still:
                     valid = valid & (geometry.sample(shows[None].float(), a, mode='nearest')[0][0] > 0.5)
                 stands = bool(torch.allclose(a, _eye(a.device), atol=1e-6))
+                through = valid if cover is None or i == cover[0] else geometry.sample(cover[1], a)[0][0] >= PEEL
                 read[i] = a, moved, (torch.minimum(bounds[:3], moved) - tau, torch.maximum(bounds[3:], moved) + tau,
-                                     valid, m, stands)
+                                     valid, m, stands, through)
             out.append(read[i][2])
     return out
 
@@ -219,13 +225,20 @@ def _guard(image: Tensor, under: Tensor, bad: Tensor, held: Tensor, readings: li
     return torch.where(fits, near, held)
 
 
+def _carried(readings: list[tuple], n: int, drawn: bool) -> list[tuple]:
+    """The readings that move the frames other than `n`, where they read paint their front lets through, or with
+    `drawn`, where they read that frame's drawing."""
+    return [(*r[:2], r[2] & (~r[5] if drawn else r[5]), *r[3:]) for r in readings if r[3] != n and not r[4]]
+
+
 def _ghost(image: Tensor, readings: list[tuple], n: int) -> Tensor:
-    """Pixels (bool, H x W) that no reading of frame `n` holds and that another frame holds where it stands, and
-    only where it stands: that frame's drawing showing through, a second drawing in one output."""
+    """Pixels (bool, H x W) that no reading of frame `n` holds and that another frame holds only where its drawing is:
+    where it stands, or read through its front by a track that moves it. That frame's drawing showing through, a
+    second drawing in one output, a coat's rim the backdrop carries into the band a redraw uncovers (ep-a518)."""
     own = [r for r in readings if r[3] == n]
     stands = [r for r in readings if r[3] != n and r[4]]
-    carried = [r for r in readings if r[3] != n and not r[4]]
-    return _unexplained(image, own) & ~_unexplained(image, stands) & _unexplained(image, carried)
+    return (_unexplained(image, own) & ~_unexplained(image, stands + _carried(readings, n, True))
+            & _unexplained(image, _carried(readings, n, False)))
 
 
 def _share(mask: Tensor) -> float:
@@ -354,7 +367,7 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
             classes: Callable[[float], Tensor] | None = None, instants: list[float] | None = None,
             out: Callable[[float, Tensor], object] | None = None,
             still: Callable[[int], tuple[Tensor, Tensor] | None] | None = None,
-            stop: Callable[[dict], object] | None = None) -> dict:
+            stop: Callable[[dict], object] | None = None, front: Callable[[int], Layer] | None = None) -> dict:
     """Output pixels that no source frame shows: the check that needs no ground truth.
 
     `at(t)` is the converter's output at time `t`; it is called once for every one of `instants`, in order. They are
@@ -395,6 +408,11 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
 
     `stop(row)`, when given, ends the scoring after the first instant whose row it holds true for (a bound over the
     instants already crossed there): the scores are then those of the instants up to it.
+
+    `front(n)`, when given, is frame `n`'s layer in front of the backdrop under held drawings. What the other frame
+    holds read through that layer (where it lets under PEEL through) by a track that moves it is that frame's drawing
+    carried along: a ghost where no reading of the output's own frame holds the pixel, never a range the guard brings a
+    pixel to.
     """
     tau = noise(frames, tracks)
     count = len(frames)
@@ -408,13 +426,13 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
         last = (last + [(nearest, image)])[-3:]
         if len(last) == 3 and last[0][0] == last[1][0] != last[2][0]:
             drag = [a + b for a, b in zip(drag, dragged(*(x for _, x in last), tau))]
-        readings = _readings(frames, tracks, t, tau, still, kept)
+        readings = _readings(frames, tracks, t, tau, still, kept, front)
         under, shows = behind(image, nearest)
         bad = _unexplained(under, readings) & shows
         ghost = _ghost(under, readings, nearest) & shows
         held = torch.where((bad | ghost)[None], _image(frames[nearest]), image)
-        written = _guard(image, under, bad, held, [r for r in readings if r[3] == nearest or not r[4]],
-                         still(nearest) if still else None)
+        placed = [r for r in readings if r[3] == nearest] + _carried(readings, nearest, False)
+        written = _guard(image, under, bad, held, placed, still(nearest) if still else None)
         if out is not None:
             out(t, written)
         if t == math.floor(t):

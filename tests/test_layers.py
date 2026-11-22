@@ -530,30 +530,34 @@ TILT = (0.1, -30.0)
 UNDER = (0.2, -20.0)
 
 
-def cape(device, n):
+def cape(device, n, hole=False):
     """A tall flat cel with a zigzag ink outline and ink strokes across it every 24 px, on a layer sliding TILT px a
     frame and redrawn every third frame 10 px lower in its own place, so that across a redraw it travels with the
     backdrop's step (s1-day-pan: the figure redrawn 22 to 26 px aside while the two tracks part by about 23): its
-    premultiplied colour (3, H, W), coverage and ink (H, W) at frame `n`."""
+    premultiplied colour (3, H, W), coverage and ink (H, W) at frame `n`. With `hole`, a round hole rimmed with ink
+    through it every 80 px of its height."""
     y, x = pixels(device, SS)
     u, v = x - TILT[0] * n, y - TILT[1] * n + (TILT[1] - UNDER[1]) * (n // 3)
     zig = 16 * ((v / 40) % 2 - 1).abs()
     inside = (u > 100 + zig) & (u < 240 - zig)
     ink = inside & ((u < 102.5 + zig) | (u > 237.5 - zig) | (v % 24 < 2))
+    if hole:
+        r = torch.hypot(u - 170, v % 80 - 40)
+        inside = inside & (r >= 14)
+        ink = inside & (ink | (r < 16.5))
     colour = torch.where(ink, torch.tensor(INK, device=device, dtype=torch.float64)[:, None, None],
                          torch.tensor(FILL, device=device, dtype=torch.float64)[:, None, None]) * inside
     pool = lambda t: F.avg_pool2d(t[None].float(), SS)[0]
     return pool(colour), pool(inside[None].double())[0], pool(ink[None].double())[0]
 
 
-@pytest.fixture(scope='module')
-def caped(device):
+def capes(device, hole=False):
     """The cape over texture sliding UNDER px a frame, both upward, so rows enter at the bottom and leave at the top:
-    beside a redraw the rows at the edge are shown only by the other drawing. The scene and every frame's front."""
+    beside a redraw the rows at the edge are shown only by the other drawing. The scene and its layers."""
     y, x = pixels(device)
     gen, frames, alphas = torch.Generator().manual_seed(0), [], []
     for n in range(12):
-        p, a, _ = cape(device, n)
+        p, a, _ = cape(device, n, hole)
         image = p + (1 - a) * texture(x - UNDER[0] * n, y - UNDER[1] * n).float()
         frames.append(((image + CODE * torch.randn(image.shape, generator=gen).to(device)).clamp(0, 1) * 65535).round()
                       .to(torch.uint16))
@@ -563,7 +567,12 @@ def caped(device):
     tracks = [Track(move(UNDER), 'translation', SIZE, 0.5), Track(move(TILT), 'translation', SIZE, 0.4),
               Track(eye, 'identity', SIZE, 0.01)]
     s = Scene(torch.stack(frames), torch.stack(alphas), None, tracks, 0.0)
-    lay = layers.split(s.frames, s.tracks)
+    return s, layers.split(s.frames, s.tracks)
+
+
+@pytest.fixture(scope='module')
+def caped(device):
+    s, lay = capes(device)
     return s, [lay(n)[1].transmission.amax(0) < 0.5 for n in range(12)]
 
 
@@ -585,6 +594,23 @@ def test_strokes_keep_their_label_in_the_rows_only_the_other_drawing_shows(devic
     for n in range(1, 11):
         beside = (s.alpha[n] == 0) & (distance(s.alpha[n] > 0) > 8)
         assert int(((cape(device, n)[2] > 0.99) & ~fronts[n]).sum()) <= 10 and int((beside & fronts[n]).sum()) <= 40, n
+
+
+@pytest.mark.xfail(strict=True, reason='a redraw neighbour proves no backdrop motion, so the part of a hole only it '
+                   'shows is decided by a plate that hardly knows the points seen through a small moving hole')
+def test_backdrop_seen_through_a_hole_in_a_redrawn_moving_figure_glides_with_the_backdrop(device):
+    """Measured, pixels of the holes over 8 codes off the truth at n + 0.4 over frames 1 to 10: 1765 before the
+    redraw rule, 5978 with it (on a variant, 15% and 55% of the holes' pixels labelled front)."""
+    s, lay = capes(device, hole=True)
+    y, x = pixels(device)
+    wrong = 0
+    for n in range(1, 11):
+        p, a, _ = cape(device, n + 0.4, True)
+        hole = cape(device, n + 0.4)[1] - a > 0.99
+        truth = p + (1 - a) * texture(x - UNDER[0] * (n + 0.4), y - UNDER[1] * (n + 0.4)).float()
+        err = (render.at(s.frames, s.tracks, n, n + 0.4, lay) - truth).abs().amax(0)
+        wrong += int((err[hole & (distance(hole) > 2)] > 8 * CODE).sum())
+    assert wrong <= 2500, wrong
 
 
 def outline(device, with_back: list[bool]) -> tuple[list, Track, Track]:

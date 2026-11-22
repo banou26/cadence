@@ -377,17 +377,17 @@ def _dedupe(ms: Tensor, score: list[float], size: tuple[int, int], within: float
 
 def _cover(e: Tensor, least: float = LEAST) -> list[int]:
     """Candidates taken greedily from the identity by how many pixels they explain (`e`, K x h x w) that the ones
-    already taken do not, while that gain is at least `least` of the frame."""
-    taken, covered = [0], e[0].clone()
-    while len(taken) < len(e):
-        rest = [k for k in range(len(e)) if k not in taken]
-        gain = (e[_card(torch.tensor(rest), e.device)] & ~covered).float().mean((1, 2)).tolist()
-        best = max(range(len(gain)), key=gain.__getitem__)
-        if gain[best] < least:
-            break
-        taken.append(rest[best])
-        covered |= e[rest[best]]
-    return sorted(taken)
+    already taken do not, while that gain is at least `least` (over 0) of the frame. The steps run on the card and are
+    read once: a candidate taken gains nothing more, so a step that takes one again comes after the cover ends."""
+    covered, steps = e[0].clone(), []
+    for _ in range(len(e) - 1):
+        gain = (e & ~covered).float().mean((1, 2))
+        best = gain.argmax(0, keepdim=True)
+        steps.append(torch.cat([best.double(), gain[best].double()]))
+        covered |= e[best][0]
+    found = torch.stack(steps).tolist() if steps else []
+    end = next((i for i, (_, g) in enumerate(found) if g < least), len(found))
+    return sorted([0] + [int(k) for k, _ in found[:end]])
 
 
 def _pairs(lum: Tensor, half: Tensor, seeds: list[tuple[Tensor, list[str]]], tau: float, rounds: int = 2,

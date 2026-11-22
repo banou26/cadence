@@ -1037,6 +1037,24 @@ def test_trees_under_a_held_light_move_whole(device):
         assert int(((lay(n)[1].transmission.amax(0) < 0.5) & inside).sum()) <= 10, n
 
 
+def test_a_drawing_whose_place_no_other_frame_shows_holds_at_its_last_frame_before_a_redraw(device):
+    """A flat outlined drawing in frame 0 alone, redrawn at frame 1 as a wider one that covers its place in every frame
+    after: no neighbour and no plate can tell it, so it keeps its source timing. Street-busy's bear at frame 0 was held
+    by a vote of 50.5% front in the 47k px undecided region around it, and a change of a few hundred proofs elsewhere
+    tore its face at 0.4 s (16% of it front). Measured: 78 px of the drawing off at 0.4 when the region votes."""
+    gen = torch.Generator().manual_seed(0)
+    first, wide = cel(device, [disc(110, 80, 34)], fill=(0.85, 0.75, 0.7)), cel(device, [box(66, 36, 154, 124)])
+    frames = []
+    for n in range(8):
+        p, a = first if n == 0 else wide
+        image = p + (1 - a[None]) * backdrop(device, n) + CODE * torch.randn(3, *SIZE, generator=gen).to(device)
+        frames.append((image.clamp(0, 1) * 65535).round().to(torch.uint16))
+    s = scene(device, count=8)._replace(frames=torch.stack(frames))
+    inner = (first[1] >= 0.5) & (distance(first[1] >= 0.5) > 2)
+    out = render.at(s.frames, s.tracks, 0, 0.4, layers.split(s.frames, s.tracks))
+    assert int(((out - to_float(s.frames[0])).abs().amax(0)[inner] > 8 * CODE).sum()) <= 20
+
+
 def masks(device) -> list[torch.Tensor]:
     """Random masks of a few densities, blobs, and the degenerate ones: empty, full, one pixel at the border."""
     gen = torch.Generator().manual_seed(7)

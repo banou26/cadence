@@ -1,5 +1,6 @@
 """Layers: a source frame split by track, only where tracks move differently. See DESIGN.md, section 4.2."""
 
+import math
 from concurrent.futures import ThreadPoolExecutor
 from typing import Callable, NamedTuple
 
@@ -233,17 +234,22 @@ def _regions(a: Tensor, front: Tensor, back: Tensor, thr: float) -> Tensor:
     return keep[labels]
 
 
-def _label(a: Tensor, ev: Evidence, b: Tensor, known: Tensor, ok: Tensor, inside: Tensor,
-           thr: float) -> tuple[Tensor, Tensor, Tensor]:
+def _label(a: Tensor, ev: Evidence, b: Tensor, known: Tensor, ok: Tensor, inside: Tensor, thr: float,
+           reach: int | None = None) -> tuple[Tensor, Tensor, Tensor]:
     """A frame's front mask, lighting field and the pixels unlike the plate. Decided front: it held while the backdrop
     moved, or it is unlike the plate and `lost` or flat nearer a pixel that held than one that moved (`inside`, from
-    `nearer`). Decided back: it moved with the backdrop, or it is `lost` and like the plate. The rest is left to
-    `_regions`. The lighting field is read from the pixels `ok`, which must be backdrop."""
+    `nearer`), or, with `reach` (a frame with one neighbour), it is `lost` and the plate knows nothing within `reach` px
+    of it, the frame's edge counting as known: nothing can tell it, so it keeps its source timing. Decided back: it
+    moved with the backdrop, or it is `lost` and like the plate. The rest is left to `_regions`. The lighting field is
+    read from the pixels `ok`, which must be backdrop."""
     light = lighting(a - b, ok & known)
     lit = b + field(light, tuple(a.shape[-2:]))
     off = (F.relu(-F.max_pool2d(-lit[None], 3, 1, 1)[0] - a) + F.relu(a - F.max_pool2d(lit[None], 3, 1, 1)[0])).amax(0)
     like, unlike = (off < PLATE * thr) & known, (off >= PLATE * thr) & known
     front = ev.front | ((ev.lost | (ev.either & inside)) & unlike)
+    if reach is not None:
+        seen = F.max_pool2d(F.pad(known[None, None].float(), (reach,) * 4, value=1.0), 2 * reach + 1, 1)[0, 0]
+        front = front | (ev.lost & (seen < 0.5))
     return _moving(_regions(a, front, ev.once | (ev.lost & like), thr), unlike, ev), light, unlike
 
 
@@ -400,13 +406,14 @@ def split(frames: Tensor, tracks: list[Track]) -> Callable[..., list[Layer]] | N
     shine = lambda n: field(lights[n], size)
     told = [bool((~ev.either).any()) for ev in proof]
     plate = plates.build(back, lambda n: (frame(n), proof[n].once))
-    fronts = None
+    fronts, apart = None, [_apart(back, front, n) for n in range(count - 1)]
+    ends = {n: math.ceil(max(apart[max(n - 1, 0):n + 1], default=0.0)) for n in (0, count - 1)}
     with ThreadPoolExecutor(THREADS) as pool:
         inside = list(pool.map(lambda ev: nearer(ev.front, ev.once), proof))
     for again in (True, True, False):
         ok = [proof[n].once if fronts is None else ~dilate(fronts[n], 4) for n in range(count)]
-        labelled = [_label(frame(n), proof[n], *plates.view(plate, back.matrices[n], size), ok[n], inside[n], thr)
-                    for n in range(count)]
+        labelled = [_label(frame(n), proof[n], *plates.view(plate, back.matrices[n], size), ok[n], inside[n], thr,
+                           ends.get(n)) for n in range(count)]
         fronts, lights, unlike = (list(x) for x in zip(*labelled))
         if again:
             seen = plates.build(back, lambda n: (frame(n) - shine(n), ~dilate(fronts[n], 4) & told[n]))

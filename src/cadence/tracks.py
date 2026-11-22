@@ -744,7 +744,8 @@ def _search(full: Tensor, a: int, b: int, start: np.ndarray, others: list[Tensor
     """The translation (a `_shift`) from frame `a` to frame `b` of what no other track explains (the `_free` points of
     frame `a`), and those points' share of each cell: the least robust difference at quarter resolution within 3 px
     plus half of `start` (a `_shift`), refined at half and full resolution. None unless `least` points (8000 pixels)
-    are free and three parts of them (along their wider spread) agree within half a pixel plus 2 percent."""
+    are free, the least is not on the window's edge (refined from there, a step past it gave a wrong one that every
+    part agreed on) and three parts of them (along their wider spread) agree within half a pixel plus 2 percent."""
     free = _free(full, a, others, tau)
     ys, xs = free.nonzero(as_tuple=True)
     if len(ys) < least:
@@ -761,7 +762,7 @@ def _search(full: Tensor, a: int, b: int, start: np.ndarray, others: list[Tensor
     d = qb[gy.clamp(0, h - 1), gx.clamp(0, w - 1)] - qa[py, px]
     cost = (inside * d * d / (1 + (d / (2 * tau)) ** 2)).sum(1) / inside.sum(1).clamp(min=1)
     best = int(torch.where(inside.sum(1) >= len(px) / 2, cost, torch.inf).argmin())
-    if inside[best].sum() < len(px) / 2:
+    if inside[best].sum() < len(px) / 2 or (grid[best] - grid[len(grid) // 2]).abs().max() == reach:
         return None
     order = (ys if ys.float().std() >= xs.float().std() else xs).argsort()
     parts = [free] + [torch.zeros_like(free).index_put_((ys[p], xs[p]), torch.tensor(True, device=full.device))
@@ -808,9 +809,10 @@ def _motions(frames: Tensor, full: Tensor, chain: Chain, pairs: list[Pair], tau:
             continue
         del coarse[q]
         marks[q] = REDRAW
-        ms = [m for m in pairs[q].matrices[1:] if np.abs(_shift(m, size) - curve).max() <= tol]
-        if ms:
-            kept[q] = _shift(max(ms, key=lambda m: _holds(full, q, chain.regions[q], m, tau)), size)
+        held = max([(_holds(full, q, chain.regions[q], m, tau), _shift(m, size)) for m in pairs[q].matrices[1:]
+                    if np.abs(_shift(m, size) - curve).max() <= tol], key=lambda x: x[0], default=(0, None))
+        if held[0] > 0:
+            kept[q] = held[1]
     span, first, last = range(min(chain.states), max(chain.states) + 1), min(coarse), max(coarse)
     steps = [np.zeros(8) if marks[c] == HOLD else coarse[c] if c in coarse else kept.get(c, _fit(coarse, c)[0])
              if first < c < last else coarse[first if c < first else last] for c in span]

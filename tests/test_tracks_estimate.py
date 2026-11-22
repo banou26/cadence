@@ -752,12 +752,12 @@ def test_a_zoom_under_a_held_figure_is_not_a_translation_of_its_corner(device):
     assert all(t.model != 'translation' for t in tracks.estimate(frames))
 
 
-@pytest.mark.parametrize('unchanged', [120, 0])
-def test_a_redraw_pair_takes_the_step_its_unchanged_parts_show(device, unchanged):
+@pytest.mark.parametrize('unchanged, stray', [(120, False), (0, False), (0, True)])
+def test_a_redraw_pair_takes_the_step_its_unchanged_parts_show(device, unchanged, stray):
     """A tilt on ones that slows sharply at pair 8, where its drawing is redrawn: the top rows retraced and slid 8 px
     further, to the line through the moves before, which a chain followed forward picks (s1-day-pan's tilt at pair 28).
     Where the bottom rows hold their drawing, the pair takes their step; where no part holds, the curve through the
-    moves around it (0.83 px from the truth)."""
+    moves around it (0.83 px from the truth), even beside a candidate 1.5 px from the curve that no part shows."""
     v = [-4.0 - 3.0 * k for k in range(8)] + [-20.0, -14.0, -9.0, -5.0, -3.0]
     ys = np.cumsum([0.0] + v)
     tex = texture(700, 400, device, 61)
@@ -769,6 +769,8 @@ def test_a_redraw_pair_takes_the_step_its_unchanged_parts_show(device, unchanged
     pairs = tracks._pairs(lum, half, tracks._seeds(half[:-1], half[1:], SIZE), tau)
     picks = {q: int(np.argmin([abs(float(m[1, 2]) - v[q] + 8 * (q == 8)) for m in pr.matrices])) for q, pr in enumerate(pairs)}
     assert abs(float(pairs[8].matrices[picks[8]][1, 2]) + 28) < 1, 'the slid part is a candidate'
+    if stray:
+        pairs[8] = pairs[8]._replace(matrices=torch.cat([pairs[8].matrices, g.translation(0.0, -19.33)[None]]))
     chain = tracks.Chain({q: tracks.MOVE for q in picks}, picks, {q: torch.ones(SIZE[0] // 8, SIZE[1] // 8) for q in picks})
     step = float(tracks._motions(frames, lum, chain, pairs, tau, 1)[0][8][1, 2])
     assert abs(step - (-20.0 if unchanged else -20.83)) < 0.1
@@ -793,18 +795,20 @@ def sliver(device, width, flat, split):
     return frames, torch.stack(front).to(device)
 
 
-@pytest.mark.parametrize('width, flat, split, found', [(90, False, False, True), (50, False, False, False),
-                                                      (90, True, False, False), (150, False, True, False)])
+@pytest.mark.parametrize('width, flat, split, start, found', [
+    (90, False, False, -17.0, True), (50, False, False, -17.0, False), (90, True, False, -17.0, False),
+    (150, False, True, -17.0, False), (90, False, False, -2.0, False)])
 def test_a_sliver_is_measured_where_8000_of_its_pixels_are_told_from_every_other_track(device, width, flat, split,
-                                                                                       found):
+                                                                                       start, found):
     """What neither the identity nor another track explains is searched for the background's step (12 px, from a
     start 5 px off) where 8000 of its pixels are told apart: a sliver of 90 columns of blurred paint tells 9400 and is
     measured; one of 50 columns (5200), one of flat paint, or one of 150 whose lower half slides at another speed
-    (its parts disagree), is not."""
+    (its parts disagree), is not; nor is it from a start of 2 px, whose window (4 px) the step lies past (refined from
+    the window's edge it read 6.5 px)."""
     frames, front = sliver(device, width, flat, split)
     lum, half = tracks._levels(frames)
     tau = tracks._noise(lum, half, SIZE)[0]
-    out = tracks._search(lum, 1, 2, tracks._shift(g.translation(0, -17.0), SIZE), [front], tau)
+    out = tracks._search(lum, 1, 2, tracks._shift(g.translation(0, start), SIZE), [front], tau)
     assert (out is not None) == found
     if found:
         assert abs(out[0] - tracks._shift(g.translation(0, -12.0), SIZE)).max() < 0.1

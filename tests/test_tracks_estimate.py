@@ -819,13 +819,14 @@ def test_a_sliver_is_measured_where_8000_of_its_pixels_are_told_from_every_other
     """What neither the identity nor another track explains is searched for the background's step (12 px, from a
     start 5 px off) where 8000 of its pixels are told apart: a sliver of 90 columns of blurred paint tells 9400 and is
     measured; one of 50 columns (5200), one of flat paint, or one of 150 whose lower half slides at another speed
-    (its parts disagree), is not; nor is it from a start of 2 px, whose window (4 px) the step lies past (refined from
+    (its parts disagree), is not; nor is it from a start of 2 px, whose window (5 px) the step lies past (refined from
     the window's edge it read 6.5 px)."""
     frames, front = sliver(device, width, flat, split)
     lum, half = tracks._levels(frames)
     tau = tracks._noise(lum, half, SIZE)[0]
-    out = tracks._search(lum, 1, 2, tracks._shift(g.translation(0, start), SIZE), [front], tau)
-    assert (out is not None) == found
+    out = tracks._search(lum, 1, 2, g.translation(0, start), torch.ones(SIZE[0] // 8, SIZE[1] // 8), [front],
+                         'translation', tau)
+    assert (out is not None and out[1]) == found
     if found:
         assert abs(out[0] - tracks._shift(g.translation(0, -12.0), SIZE)).max() < 0.1
 
@@ -862,3 +863,59 @@ def test_past_its_chain_a_background_is_found_on_what_no_other_track_explains(de
     assert len(found) == 2
     for truth in (back, front):
         assert min(error(t, truth) for t in found) < 0.5
+
+
+def steps_of(v):
+    return np.array([[x, 0.0] for x in v])
+
+
+@pytest.mark.parametrize('ease', [3.0, 6.0, 12.0])
+def test_past_its_chain_a_pan_that_eases_out_is_followed(device, monkeypatch, ease):
+    """A pan of 30 px a frame on ones, its seeds under their bound from pair 16, that eases out by `ease` px a pair from
+    pair 18 to a rest: past its chain a measure from the trend misses each step by the ease, a search from standing
+    still to twice the trend finds it (ep-a79's pan slows by 9 to 13 px a pair), and the rest holds."""
+    n = 40
+    v = [-30.0] * 18 + [min(0.0, -30.0 + ease * k) for k in range(1, n - 18)]
+    frames = frames_of([(texture(400, 1300, device, 96), None, offset(-60, -60, pan(v)))], n, device)
+    monkeypatch.setattr(tracks, '_pairs', no_seeds_on(set(range(16, n - 1)), n - 1))
+    found = moving(tracks.estimate(frames))
+    assert len(found) == 1 and abs(speeds(found[0]) - steps_of(v)).max() < 0.25
+
+
+def test_the_last_pairs_of_a_short_pan_with_no_candidate_are_measured(device, monkeypatch):
+    """A short pan speeding up, with no candidate on its last two pairs: its chain ends on redraws that reach the end
+    of the shot, which nothing measured: they are judged frame by frame, not given its last move (shot 243's trees,
+    2.5 and 5.7 px short)."""
+    v = [-10.0, -11.5, -13.0, -14.5, -16.0, -18.5, -22.0]
+    frames = frames_of([(texture(400, 900, device, 97), None, offset(-60, -60, pan(v)))], len(v) + 1, device)
+    monkeypatch.setattr(tracks, '_pairs', no_seeds_on({5, 6}, len(v)))
+    found = moving(tracks.estimate(frames))
+    assert len(found) == 1 and abs(speeds(found[0]) - steps_of(v)).max() < 0.25
+
+
+@pytest.mark.parametrize('front', [0.0, -14.0])
+def test_past_its_chain_no_step_is_taken_from_what_moves_over_a_track(device, monkeypatch, front):
+    """Past its chain (seeds under their bound from pair 12): a cel sliding 9 px a frame over a still backdrop that
+    stops dead holds where it stops; a pan of 6 px a frame under a cel sliding 14 px a frame keeps its own speed."""
+    n = 30
+    back, cel, cols = (([0.0] * (n - 1), [-9.0] * 20 + [0.0] * (n - 21), (300, 700)) if front == 0 else
+                       ([-6.0] * (n - 1), [front] * (n - 1), (500, 640)))
+    mask = torch.zeros(400, 1400, device=device)
+    mask[:, cols[0]:cols[1]] = 1
+    frames = frames_of([(texture(400, 900, device, 98), None, offset(-150, -60, pan(back))),
+                        (texture(400, 1400, device, 99), mask, offset(-150, -60, pan(cel)))], n, device)
+    monkeypatch.setattr(tracks, '_pairs', no_seeds_on(set(range(12, n - 1)), n - 1))
+    found = moving(tracks.estimate(frames))
+    assert min(abs(speeds(t) - steps_of(cel if front == 0 else back)).max() for t in found) < 0.25
+
+
+def test_a_search_on_stripes_along_the_motion_is_no_measure(device):
+    """Searched from a trend 3 px off across vertical stripes, every shift along them fits as well: nothing is clearly
+    better, so nothing is found; on textured paint the step is."""
+    stripes = texture(400, 900, device, 72).mean(1, keepdim=True).expand(-1, 400, -1)
+    for tex, found in ((stripes, False), (texture(400, 900, device, 73), True)):
+        lum = tracks._levels(frames_of([(tex, None, [g.translation(-60, -60), g.translation(-80, -60)])], 2, device))[0]
+        out = tracks._search(lum, 0, 1, g.translation(-20.0, 3.0), torch.ones(SIZE[0] // 8, SIZE[1] // 8), [],
+                             'translation', 2 / 255)
+        assert (out is not None) == found
+        assert not found or out[1] and abs(out[0] - tracks._shift(g.translation(-20.0, 0.0), SIZE)).max() < 0.1

@@ -239,17 +239,16 @@ def _label(a: Tensor, ev: Evidence, b: Tensor, known: Tensor, ok: Tensor, inside
     """A frame's front mask, lighting field and the pixels unlike the plate. Decided front: it held while the backdrop
     moved, or it is unlike the plate and `lost` or flat nearer a pixel that held than one that moved (`inside`, from
     `nearer`), or, with `reach` (a frame with one neighbour), it is `lost` and the plate knows nothing within `reach` px
-    of it, the frame's edge counting as known: nothing can tell it, so it keeps its source timing. Decided back: it
-    moved with the backdrop, or it is `lost` and like the plate. The rest is left to `_regions`. The lighting field is
-    read from the pixels `ok`, which must be backdrop."""
+    of it: nothing can tell it, so it keeps its source timing. Decided back: it moved with the backdrop, or it is `lost`
+    and like the plate. The rest is left to `_regions`. The lighting field is read from the pixels `ok`, which must be
+    backdrop."""
     light = lighting(a - b, ok & known)
     lit = b + field(light, tuple(a.shape[-2:]))
     off = (F.relu(-F.max_pool2d(-lit[None], 3, 1, 1)[0] - a) + F.relu(a - F.max_pool2d(lit[None], 3, 1, 1)[0])).amax(0)
     like, unlike = (off < PLATE * thr) & known, (off >= PLATE * thr) & known
     front = ev.front | ((ev.lost | (ev.either & inside)) & unlike)
     if reach is not None:
-        seen = F.max_pool2d(F.pad(known[None, None].float(), (reach,) * 4, value=1.0), 2 * reach + 1, 1)[0, 0]
-        front = front | (ev.lost & (seen < 0.5))
+        front = front | (ev.lost & ~dilate(known, reach))
     return _moving(_regions(a, front, ev.once | (ev.lost & like), thr), unlike, ev), light, unlike
 
 

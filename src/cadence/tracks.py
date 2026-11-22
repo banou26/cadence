@@ -1,5 +1,6 @@
 """Tracks: the compositing motions of a shot, and their continuous form. See DESIGN.md, section 4.1."""
 
+import functools
 import math
 import weakref
 from typing import NamedTuple
@@ -29,6 +30,20 @@ PRIOR = 0.1
 REDRAWN = 0.24
 SEED = 0.004
 ZOOMED = 0.01
+
+
+def _card(x: Tensor, device: torch.device) -> Tensor:
+    """`x` on `device`: from the host through pinned memory, so the host does not wait for what the card has queued."""
+    if x.is_cuda or device.type != 'cuda':
+        return x.to(device)
+    return x.pin_memory().to(device, non_blocking=True)
+
+
+@functools.cache
+def _scale(f: float, x: float, y: float, dtype: torch.dtype, device: torch.device) -> tuple[Tensor, Tensor]:
+    """The matrix that scales by `f` and then moves by (x, y), and its inverse, made once."""
+    m = torch.tensor([[f, 0, x], [0, f, y], [0, 0, 1]], dtype=dtype, device=device)
+    return m, torch.linalg.inv(m)
 
 
 def _corners(size: tuple[int, int]) -> np.ndarray:
@@ -154,7 +169,7 @@ class Pair(NamedTuple):
 
 
 def _luma(frames: Tensor) -> Tensor:
-    w = torch.tensor(LUMA, device=frames.device).view(1, 3, 1, 1) / 65535
+    w = _card(torch.tensor(LUMA), frames.device).view(1, 3, 1, 1) / 65535
     return (frames.float() * w).sum(1, keepdim=True)
 
 
@@ -165,8 +180,8 @@ def _levels(frames: Tensor, chunk: int = 16) -> tuple[Tensor, Tensor]:
 
 
 def _finer(m: Tensor, f: float = 2.0) -> Tensor:
-    s = torch.tensor([[f, 0, (f - 1) / 2], [0, f, (f - 1) / 2], [0, 0, 1]], dtype=m.dtype, device=m.device)
-    return s @ m @ torch.linalg.inv(s)
+    s, inverse = _scale(f, (f - 1) / 2, (f - 1) / 2, m.dtype, m.device)
+    return s @ m @ inverse
 
 
 def _highpass(y: Tensor) -> Tensor:
@@ -213,13 +228,11 @@ def _windows(h: int, w: int) -> list[tuple[slice, slice, int, float]]:
 
 def _translations(a: Tensor, b: Tensor) -> list[list[tuple[float, float, float]]]:
     """Per pair of half resolution lumas (a[i], b[i]): translation seeds (dx, dy, height), full resolution, per window."""
-    a, b = _highpass(a)[:, 0], _highpass(b)[:, 0]
-    out = [[] for _ in a]
-    for rows, cols, count, least in _windows(*a.shape[-2:]):
-        shifts, heights = (x.tolist() for x in _peaks(a[:, rows, cols], b[:, rows, cols], count))
-        for i in range(len(a)):
-            out[i] += [(2 * s[0], 2 * s[1], v) for s, v in zip(shifts[i], heights[i]) if v >= least]
-    return out
+    a, b, windows = _highpass(a)[:, 0], _highpass(b)[:, 0], _windows(*a.shape[-2:])
+    found = torch.cat([torch.cat([s, h[..., None]], -1) for s, h in (_peaks(a[:, rows, cols], b[:, rows, cols], count)
+                                                                      for rows, cols, count, _ in windows)], 1)
+    least = [x for *_, count, x in windows for _ in range(count)]
+    return [[(2 * dx, 2 * dy, v) for (dx, dy, v), x in zip(row, least) if v >= x] for row in found.tolist()]
 
 
 def _sample(image: Tensor, m: Tensor, step: int = 1) -> tuple[Tensor, Tensor]:
@@ -228,7 +241,7 @@ def _sample(image: Tensor, m: Tensor, step: int = 1) -> tuple[Tensor, Tensor]:
     b, _, h, w = image.shape
     ys, xs = torch.meshgrid(torch.arange(0, h, step, device=image.device, dtype=torch.float64),
                             torch.arange(0, w, step, device=image.device, dtype=torch.float64), indexing='ij')
-    m = m.to(image.device, torch.float64)[:, :, :, None, None]
+    m = _card(m.to(torch.float64), image.device)[:, :, :, None, None]
     d = m[:, 2, 0] * xs + m[:, 2, 1] * ys + m[:, 2, 2]
     sx = (m[:, 0, 0] * xs + m[:, 0, 1] * ys + m[:, 0, 2]) / d
     sy = (m[:, 1, 0] * xs + m[:, 1, 1] * ys + m[:, 1, 2]) / d
@@ -245,14 +258,14 @@ def _zooms(a: Tensor, b: Tensor, scale: float = 2 / 255) -> list[Tensor]:
     ha, hb = _highpass(qa), _highpass(qb)
     c = ((qa.shape[-1] - 1) / 2, (qa.shape[-2] - 1) / 2)
     scales = [math.exp(0.01 * k) for k in range(-SCALES, SCALES + 1)]
-    zooms = torch.stack([geometry.about(geometry.similarity(k, 0, 0, 0), *c) for k in scales]).to(qa.device)
+    zooms = _card(torch.stack([geometry.about(geometry.similarity(k, 0, 0, 0), *c) for k in scales]), qa.device)
     init = []
     for i in range(len(a)):
         moved, _ = _sample(hb[i:i + 1].expand(len(scales), -1, -1, -1), zooms)
         shifts, heights = _peaks(ha[i:i + 1, 0].expand(len(scales), -1, -1), moved[:, 0], 1)
-        best = int(heights[:, 0].argmax())
-        m = zooms[best].clone()
-        m[:2, 2] += m[:2, :2] @ shifts[best, 0].double()
+        best = heights[:, 0].argmax().view(1)
+        m = zooms[best][0].clone()
+        m[:2, 2] += m[:2, :2] @ shifts[best, 0][0].double()
         init.append(m)
     found = _align(qa, qb, torch.stack(init), torch.ones_like(qa), 'similarity', scale)
     found = _align(a, b, _finer(found), torch.ones_like(a), 'similarity', scale)
@@ -267,8 +280,8 @@ def _update(q: Tensor, model: str, size: tuple[int, int]) -> Tensor:
     if model == 'similarity':
         d[:, 0, 0], d[:, 1, 1] = 1 + q[:, 2], 1 + q[:, 2]
         d[:, 0, 1], d[:, 1, 0] = -q[:, 3], q[:, 3]
-    c = torch.tensor([[s, 0, (w - 1) / 2], [0, s, (h - 1) / 2], [0, 0, 1]], dtype=torch.float64, device=q.device)
-    return c @ d @ torch.linalg.inv(c)
+    c, inverse = _scale(s, (w - 1) / 2, (h - 1) / 2, torch.float64, q.device)
+    return c @ d @ inverse
 
 
 def _align(a: Tensor, b: Tensor, m: Tensor, weight: Tensor, model: str, scale: float, iters: int = 10) -> Tensor:
@@ -281,7 +294,7 @@ def _align(a: Tensor, b: Tensor, m: Tensor, weight: Tensor, model: str, scale: f
     at = at[::max(1, len(at) // POINTS)]
     ys, xs = (at // w).float(), (at % w).float()
     a, weight = a.flatten(1)[:, at], weight.flatten(1)[:, at]
-    m = m.to(a.device, torch.float64).clone()
+    m = _card(m.to(torch.float64), a.device).clone()
     offset = torch.zeros(len(m), 1, device=a.device)
     for it in range(iters):
         c = scale * 8 ** (1 - it / max(iters - 1, 1))
@@ -303,7 +316,7 @@ def _align(a: Tensor, b: Tensor, m: Tensor, weight: Tensor, model: str, scale: f
         grad = (wj @ r[:, :, None]).double()
         eye = torch.eye(hess.shape[-1], dtype=hess.dtype, device=hess.device)
         hess = hess + eye * (1e-6 * hess.diagonal(0, 1, 2).mean(-1)[:, None, None] + 1e-12)
-        step = -torch.linalg.solve(hess, grad)[..., 0]
+        step = -torch.linalg.solve_ex(hess, grad)[0][..., 0]
         m = _update(step[:, :-1], model, (h, w)) @ m
         offset = offset + step[:, -1:].float()
     return m
@@ -368,9 +381,9 @@ def _cover(e: Tensor, least: float = LEAST) -> list[int]:
     taken, covered = [0], e[0].clone()
     while len(taken) < len(e):
         rest = [k for k in range(len(e)) if k not in taken]
-        gain = (e[rest] & ~covered).float().mean((1, 2))
-        best = int(gain.argmax())
-        if float(gain[best]) < least:
+        gain = (e[_card(torch.tensor(rest), e.device)] & ~covered).float().mean((1, 2)).tolist()
+        best = max(range(len(gain)), key=gain.__getitem__)
+        if gain[best] < least:
             break
         taken.append(rest[best])
         covered |= e[rest[best]]
@@ -383,7 +396,7 @@ def _pairs(lum: Tensor, half: Tensor, seeds: list[tuple[Tensor, list[str]]], tau
     decisively (luma `lum`, the weakest dropped first), refined `rounds` times on those pixels at half resolution."""
     out = []
     for first in range(0, len(seeds), chunk):
-        todo = [[ms.to(lum.device), list(models)] for ms, models in seeds[first:first + chunk]]
+        todo = [[_card(ms, lum.device), list(models)] for ms, models in seeds[first:first + chunk]]
         for it in range(rounds + 1):
             jobs = []
             for i, item in enumerate(todo):
@@ -392,19 +405,17 @@ def _pairs(lum: Tensor, half: Tensor, seeds: list[tuple[Tensor, list[str]]], tau
                 r, shown, valid = _readings(a, b, ms)
                 energy = _energy(r, tau)
                 keep = _cover((r <= tau) & valid & (energy <= 2 * energy.amin(0)))
-                ms, models = ms[keep], [models[k] for k in keep]
-                r, shown, valid, energy = r[keep], shown[keep], valid[keep], energy[keep]
-                d = _decisive(r, shown, valid, energy, tau)
-                while len(ms) > 1:
-                    support = d.float().mean((1, 2))
-                    weakest = int(support[1:].argmin()) + 1
-                    if float(support[weakest]) >= LEAST:
+                while True:
+                    at = _card(torch.tensor(keep), lum.device)
+                    ms, models = ms[at], [models[k] for k in keep]
+                    r, shown, valid, energy = r[at], shown[at], valid[at], energy[at]
+                    d = _decisive(r, shown, valid, energy, tau)
+                    support = d.float().mean((1, 2)).tolist()
+                    weakest = min(range(1, len(support)), key=support.__getitem__, default=0)
+                    if not weakest or support[weakest] >= LEAST:
                         break
                     keep = [k for k in range(len(ms)) if k != weakest]
-                    ms, models = ms[keep], [models[k] for k in keep]
-                    r, shown, valid, energy = r[keep], shown[keep], valid[keep], energy[keep]
-                    d = _decisive(r, shown, valid, energy, tau)
-                item[:] = [ms, models, [float(x) for x in d.float().mean((1, 2))], d]
+                item[:] = [ms, models, support, d]
                 jobs += [(i, k) for k in range(1, len(ms))]
             if it == rounds:
                 break
@@ -412,7 +423,7 @@ def _pairs(lum: Tensor, half: Tensor, seeds: list[tuple[Tensor, list[str]]], tau
                 these = [(i, k) for i, k in jobs if todo[i][1][k] == model]
                 if not these:
                     continue
-                at = torch.tensor([first + i for i, _ in these], device=half.device)
+                at = _card(torch.tensor([first + i for i, _ in these]), half.device)
                 weight = F.max_pool2d(torch.stack([todo[i][3][k] for i, k in these])[:, None].float(), 3, 1, 1)
                 init = _finer(torch.stack([todo[i][0][k] for i, k in these]), 0.5)
                 found = _finer(_align(half[at], half[at + 1], init, weight, model, tau / 2), 2.0)
@@ -434,7 +445,7 @@ def _noise(lum: Tensor, half: Tensor, size: tuple[int, int], count: int = 12) ->
     picks = sorted({p for q in starts for p in (q, q + 1) if p < len(lum) - 1})
     moves, rs = {}, []
     for p, (ms, _) in zip(picks, _seeds(half[picks], half[[p + 1 for p in picks]], size)):
-        r, _, valid = _readings(lum[p:p + 1], lum[p + 1:p + 2], ms.to(lum.device))
+        r, _, valid = _readings(lum[p:p + 1], lum[p + 1:p + 2], ms)
         r = torch.where(valid, r, 1.0)
         moves[p] = len(_cover(r <= 4 / 255, MOVES)) > 1
         if moves[p] and not torch.equal(lum[p], lum[p + 1]):
@@ -511,8 +522,8 @@ def _vote(a: Tensor, b: Tensor, region: Tensor, m: Tensor, tau: float, base: Ten
     every other row and column), over the pixels the two tell apart (`_told`): the share each explains (interval
     residual within `tau`), the share of those either explains where the value of `base` is the closer (1 where none),
     and the share of `region` that shows texture (a 3 x 3 range over `2 tau`) where `m` reads it inside frame `b`."""
-    r, shown, valid = _readings(a, b, torch.stack([torch.eye(3, dtype=torch.float64) if base is None else base, m]).to(a.device))
-    weight = _spread_cells(region.to(a.device), r.shape[-2:], CELL)
+    r, shown, valid = _readings(a, b, torch.stack([torch.eye(3, dtype=torch.float64) if base is None else base, m]))
+    weight = _spread_cells(_card(region, a.device), r.shape[-2:], CELL)
     told = weight * _told(shown[0, 3] - shown[1, 3], tau) * valid[1] * valid[0]
     e = ((r <= tau) & valid).float()
     either, x = told * torch.maximum(e[0], e[1]), a[0, 0, ::2, ::2].float()
@@ -527,8 +538,8 @@ def _explains(lum: Tensor, q: int, region: Tensor, ms: Tensor, tau: float) -> Te
     """Per motion of `ms` (K, 3, 3), in one reading of pair `q`: the share of the told pixels of `region` it explains
     against the identity (the second number of `_vote`)."""
     eye = torch.eye(3, dtype=torch.float64)[None]
-    r, shown, valid = _readings(lum[q:q + 1], lum[q + 1:q + 2], torch.cat([eye, ms]).to(lum.device))
-    told = _spread_cells(region.to(lum.device), r.shape[-2:], CELL) * _told(shown[:1, 3] - shown[1:, 3], tau)
+    r, shown, valid = _readings(lum[q:q + 1], lum[q + 1:q + 2], torch.cat([eye, ms]))
+    told = _spread_cells(_card(region, lum.device), r.shape[-2:], CELL) * _told(shown[:1, 3] - shown[1:, 3], tau)
     told = told * valid[1:] * valid[:1]
     return (told * ((r[1:] <= tau) & valid[1:])).sum((1, 2)) / told.sum((1, 2)).clamp(min=1e-9)
 
@@ -673,7 +684,7 @@ def _owned(lum: Tensor, pairs: list[Pair], chain: Chain, q: int, others: list[Te
     state = chain.states[q]
     own = pairs[q].matrices[chain.picks[q]] if state == MOVE else _motion(
         _fit({p: _shift(pairs[p].matrices[k], size) for p, k in chain.picks.items()}, q)[0], size)
-    r, shown, valid = _readings(lum[q:q + 1], lum[q + 1:q + 2], torch.stack([own, pairs[q].matrices[0]] + others).to(lum.device))
+    r, shown, valid = _readings(lum[q:q + 1], lum[q + 1:q + 2], torch.stack([own, pairs[q].matrices[0]] + others))
     told = ((shown[0, 3] - shown[1, 3]).abs() > 2 * tau) & valid[0] & valid[1]
     e = (r <= tau) & valid
     mine, claimed = (e[1], e[2:].any(0)) if state == HOLD else (e[0], e[1:].any(0))
@@ -698,7 +709,7 @@ def _measure(frames: Tensor, qs: list[int], init: list[Tensor], regions: list[Te
     for i in range(0, len(qs), chunk):
         a = _luma(torch.stack([frames[q] for q in qs[i:i + chunk]]))
         b = _luma(torch.stack([frames[q + s] for q, s in zip(qs[i:i + chunk], span[i:i + chunk])]))
-        weight = torch.stack([_spread_cells(x.to(frames.device), (h, w), 2 * CELL) for x in regions[i:i + chunk]])[:, None]
+        weight = torch.stack([_spread_cells(_card(x, frames.device), (h, w), 2 * CELL) for x in regions[i:i + chunk]])[:, None]
         out += list(_align(a, b, torch.stack(init[i:i + chunk]), weight, model, tau, 6).cpu())
     return out
 
@@ -706,7 +717,7 @@ def _measure(frames: Tensor, qs: list[int], init: list[Tensor], regions: list[Te
 def _refined(lum: Tensor, q: int, region: Tensor, m: Tensor, model: str, tau: float) -> Tensor:
     """`m` refined on the cells `region` of pair `q` (luma `lum`) at half resolution, as `_pairs` refines."""
     a, b = F.avg_pool2d(lum[q:q + 2].float(), 2).split(1)
-    weight = _spread_cells(region.to(lum.device), a.shape[-2:], CELL)[None, None]
+    weight = _spread_cells(_card(region, lum.device), a.shape[-2:], CELL)[None, None]
     return _finer(_align(a, b, _finer(m[None], 0.5), weight, model, tau / 2), 2.0)[0].cpu()
 
 
@@ -855,7 +866,7 @@ def _motions(frames: Tensor, full: Tensor, chain: Chain, pairs: list[Pair], tau:
         while ones and 0 <= q < len(frames) - 1:
             trend = _motion(_fit(moves, q, most=4)[0], size)
             r, shown, valid = _readings(full[q:q + 1], full[q + 1:q + 2],
-                                        torch.stack([torch.eye(3, dtype=torch.float64), trend]).to(full.device))
+                                        torch.stack([torch.eye(3, dtype=torch.float64), trend]))
             held = F.avg_pool2d(_decisive(r, shown, valid, _energy(r, tau), tau)[:1].float(), CELL)[0].cpu()
             region = _carry(regions[q - step], torch.linalg.matrix_power(trend, step)) * (1 - held)
             state, move, spread[q] = judge(q, region, min(every, seen(sorted(moves, key=lambda p: abs(p - q))[:8])), True)
@@ -933,7 +944,7 @@ def _holds(full: Tensor, q: int, region: Tensor, m: Tensor, tau: float) -> float
     seen, passed, off = _strict(full, q, m, tau)
     n = _cells(seen.float())
     held = (n >= CELL ** 2 / 2) & (_cells((seen & (off | ~passed)).float()) <= 0.1 * n)
-    return float((_spread_cells(region.to(full.device), seen.shape, CELL) * held).sum()) / CELL ** 2
+    return float((_spread_cells(_card(region, full.device), seen.shape, CELL) * held).sum()) / CELL ** 2
 
 
 def _redrawn(full: Tensor, matrices: list[Tensor], states: dict[int, str], regions: dict[int, Tensor], tau: float,
@@ -945,7 +956,7 @@ def _redrawn(full: Tensor, matrices: list[Tensor], states: dict[int, str], regio
     shares = []
     for q in qs[::max(1, len(qs) // most)]:
         seen, passed, off = _strict(full, q, matrices[q + 1] @ torch.linalg.inv(matrices[q]), tau)
-        w = _spread_cells(regions[q].to(full.device), seen.shape, CELL) * seen * passed
+        w = _spread_cells(_card(regions[q], full.device), seen.shape, CELL) * seen * passed
         shares.append(float((w * off).sum() / w.sum().clamp(min=1e-9)))
     return float(np.median(shares)) if shares else 0.0
 
@@ -1005,7 +1016,7 @@ def estimate(frames: Tensor) -> list[Track]:
         others = [[pairs[q].matrices[c.picks[q]] for c in chains if c is not chain and q in c.picks] for q in range(len(pairs))]
         if support < SUPPORT or not _rigid(lum, pairs, chain, others, tau, size):
             continue
-        matrices, model, states, regions = _solve(frames, full, chain, pairs, tau, stride, [t.matrices for t in tracks])
+        matrices, model, states, regions = _solve(frames, full, chain, pairs, tau, stride, [t.matrices.cpu() for t in tracks])
         track = Track(torch.stack(matrices).to(device), model, size, support)
         if (_misses(track) > MISSES or _redrawn(full, matrices, states, regions, tau) > REDRAWN
                 or model == 'translation' and _zoomed(full, matrices, states, regions, tau) > ZOOMED):

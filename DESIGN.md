@@ -309,9 +309,13 @@ No single score sees everything, so a change is judged on all of them together.
   paint an encoder leaves untouched from one frame to the next (a dark sky), read as taken back, and street-busy
   scores 34 to 40% for that reason alone.
 - **Ghosts**: an output pixel that no reading of its own (nearest) frame holds and that the other bracketing
-  frame holds where it stands, and only there: that frame's drawing showing through, a second drawing in one
-  output (an arm that enters at the next frame seen early inside a cloak). Made up pixels cannot see it: the
-  pixel is a source pixel.
+  frame holds only where its drawing is: where it stands or, under held drawings, read by a moving track
+  through its front layer (under half let through). That frame's drawing showing through, a second drawing in
+  one output (an arm that enters at the next frame seen early inside a cloak), a rim the back layer carries into
+  the gap a redraw uncovers (ep-a518: the layers stage took the coat of two frames for backdrop, and its rim lit
+  a 1 to 6 px line for one output after each of four redraws). Where a front holds backdrop too, backdrop read
+  under it is taken for a drawing: ep-a70 gains a 2 to 8 px sliver of a post's edge beside a held ring in one
+  output (a strict xfail). Made up pixels cannot see a ghost: the pixel is a source pixel.
 - **Stuck pixels**, the third kind of error: an output pixel shown at its source place although the frames prove
   it moves. It shows frame `n`'s own pixel, the pixel follows a moving track to the frame before and to the frame
   after (interval test, gated, the identity failing both times), and gliding with that track, and with every other moving track that may carry it (its step explains the
@@ -350,7 +354,8 @@ nearer than its frame's pixel to the mean of the explained pixels in its 3 x 3. 
 frame's pixel is something else (s1-day-pan: a faint halo on the sky along her outline was written as the
 outline's old pixels, dark dashes; over the shot the guard moved 21,053 pixels by over 24 codes, 10,141 with the
 exception). Past 24 codes, or with nothing explained around it (a hole), a pixel takes its frame's pixel, and
-nothing is brought to the other frame's range where it stands, so what is written holds no ghost. A replaced
+nothing is brought to the other frame's range where it stands, nor to what the other frame holds through its
+front, so what is written holds no ghost. A replaced
 pixel is a held one, brought to a reading or not: stuck pixels are counted with every replaced pixel at its
 frame's pixel, since a clamp of at most 24 codes leaves a held block held as seen (a block of backdrop held with
 a drawing 12 codes over its frame: 145 held pixels in a window, 97 if the clamped ones were let go). So the
@@ -480,7 +485,13 @@ that no frame shows (about 2% of the picture an output was filled in).
   pixel makes both sets of tracks convert alike and clears the collar's specks, but adds dots at 0.82 s, moves her picture 0.25 to 0.32 px
   off its track for three outputs and carries 7% more backdrop with her: not built. Backdrop seen through a
   small hole in a figure redrawn on a moving layer, where only the other drawing shows it, goes with the figure
-  (a strict xfail). Only a track found after another is searched past its chain. Its figure's strip at the frame's edge holds still for one output
+  (a strict xfail). Only a track found after another is searched past its chain. The in-between outputs nearest
+  a shot's first and last frame are not judged for held pixels (one neighbour); judged by a three frame proof
+  ep-a243's read 48 and 54, under the bound. ep-a518 keeps a 1 px hairline 2 px off a coat's edge in one output:
+  the redraw there moves the coat 5 px while the backdrop steps 4.6, the frames read it as backdrop, and every
+  reading holds the hairline. The layers stage calls a pixel surely backdrop wherever no front label lies within
+  3 px, whatever its transmission says: on ep-a518 that put a coat into the plate, and on ep-a70 a front holds
+  bookshelf paint up to 40 px beside a held ring (a post's edge torn over four outputs at 1.7 s). Its figure's strip at the frame's edge holds still for one output
   beside each redraw (up to 16,000 pixels of the bottom 80 rows at 0.93 s). Three zoom layers that step together (s1-day-busy)
   give one track, the window's. A drift that turns behind a crossing hand is lost (ep-a363). Past a chain, a pan that eases out by more than 2 px a pair is not followed: ep-a79's camera pans 8, 20, 29,
   35, 37, 35, 33, 23 and 12 px a frame over pairs 2 to 10, then drifts back 1 to 2 px: two tracks, the pan's

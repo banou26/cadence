@@ -314,6 +314,22 @@ def test_a_single_frame_is_the_identity(device):
     assert torch.equal(result[0].matrices, torch.eye(3, dtype=torch.float64, device=device)[None])
 
 
+def test_each_window_keeps_its_own_peaks_over_its_own_least(device):
+    """The translation seeds of a pair: each window's peaks over that window's least height, read back at once."""
+    mask = torch.zeros(400, 700, device=device)
+    mask[60:240, 220:420] = 1
+    layers = [(texture(400, 900, device, 2), None, offset(-150, -30, pan([-4.0] * 4))),
+              (texture(400, 700, device, 3), mask, offset(-60, -30, pan([7.5] * 4)))]
+    half = tracks._levels(frames_of(layers, 5, device))[1]
+    a, b = tracks._highpass(half[:-1])[:, 0], tracks._highpass(half[1:])[:, 0]
+    want = [[] for _ in a]
+    for rows, cols, count, least in tracks._windows(*a.shape[-2:]):
+        shifts, heights = tracks._peaks(a[:, rows, cols], b[:, rows, cols], count)
+        for i, (s, h) in enumerate(zip(shifts.tolist(), heights.tolist())):
+            want[i] += [(2 * x, 2 * y, v) for (x, y), v in zip(s, h) if v >= least]
+    assert tracks._translations(half[:-1], half[1:]) == want
+
+
 def corners_error(track, truth, size):
     est = relative(track)
     truth = truth.cpu()

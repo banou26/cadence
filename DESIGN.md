@@ -112,13 +112,13 @@ frames -> tracks -> layers (plates, planes) -> render -> encode
    it, within 1 px plus 5% across it), the frames on the chain's region prefer it to the trend and a tenth of
    that region shows texture (s1-day-pan's tilt eases out by 24 px a frame over one pair); a drawing redrawn
    aside is no change of speed, nor is a stop (ep-a190's backdrop slides 100 px over two pairs while the rest
-   holds, then the whole frame drifts 2 px a frame), nor what a few pixels of soft ground prefer (ep-a381). A chain ends where its region inside the frame is down to a tenth of its seed's (a
+   holds, then the whole frame drifts 2 px a frame), nor what a few pixels of soft ground prefer (ep-a381). There, a move whose neighbouring pairs move, over 1 px plus 5% off the curve through the moves on both sides and holding under half the cells its nearest move holds, is a redraw at the candidate within that tolerance holding the most cells, where one holds any (s1-day-pan's tilt at pair 28: -80.9, not -85.9), else at the curve. A chain ends where its region inside the frame is down to a tenth of its seed's (a
    sliver leaving the frame is not trusted). Past a chain's ends a track is extended frame by frame while the
    frames show it moving; each frame is measured from its trend refined first at half resolution, where grain
    fixed to the screen averages out, unless that moves it 2 px or more (from the trend at full resolution
    ep-a92's wall came out 0.9 to 1.7 px slow a frame and the trend carried each lag on); a frame where its region holds still ends it, even where the guessed step would carry
    the region out of the frame. The region there leaves out what the identity explains decisively against the
-   trend (ep-a92's wall slid under a held head and stopped five frames early). A shot that steps is linked on consecutive frames. A chain that steps does not continue one that
+   trend (ep-a92's wall slid under a held head and stopped five frames early). Where a track found before it moves, a frame not judged a move within a pixel of its trend is searched on what neither the identity nor those tracks explain: the least robust difference at quarter resolution within 3 px plus half the line through its two nearest moves, refined; kept where 8000 such pixels show, the least is off the window's edge and three parts agree within half a pixel plus 2%; under 5 px a frame, over two frames (s1-day-pan's background past frame 26, where it shows as a sliver beside the figure: within 0.2 px of crops to the last frame, held before). A shot that steps is linked on consecutive frames. A chain that steps does not continue one that
    starts on ones (a pan was split in two by a drawing on threes). The identity's support comes from the linked pairs. A track needs coherent support over at least 3 pairs. The identity track always
    exists. A pair in which a track's own content is redrawn or hidden does not fix the track's step: it goes on
    at the speed of its neighbouring steps (continuity of velocity), never at the motion of whatever moved or hid
@@ -467,15 +467,16 @@ that no frame shows (about 2% of the picture an output was filled in).
   a moving backdrop reads the paint under it as held (street-busy's firs, ep-a328's branch): a lighting field
   per reading fixes those and pushes ep-a328 over the strip bound. ep-a92's track goes on to its last frame, 0.2 to 0.8 px a frame slow of 18.4 over frames 52 to 57; the wall
   steps 6.1 to 8.0 px between its last outputs (7.4 is even), and output 144, from the last frame, still shows
-  a vertical mortar joint torn into specks. s1-day-pan converts in automatic mode with its own tracks, thinly: its strip is 4.7% made up (bound 5%; 4.2%
-  with tracks corrected by hand), of which her paint on the back layer 1.6 points (the rows frames 10 and 13
+  a vertical mortar joint torn into specks. s1-day-pan converts in automatic mode with its own tracks (both within 0.2 px of crops on every pair),
+  thinly: its strip is 4.7% made up (bound 5%; 4.2% with tracks corrected by hand), of which her paint on the back layer 1.6 points (the rows frames 10 and 13
   bring in), a halo on the sky filled from a neighbour 1.5, holes 0.8, plate 0.5, soft 0.4. Its layers part by
-  under a pixel a frame over the first pairs, where what is in front is chance: 0.03 px of track adds faint
-  specks along her collar at 0.15 to 0.18 s. Taking no proof from a neighbour whose two tracks part by under a
-  pixel makes both sets of tracks convert alike and clears those specks, but moves her picture 0.25 to 0.32 px
+  under a pixel a frame over the first pairs, where what is in front is chance: 0.05 px on the background's
+  first five pairs adds, for one or two outputs each, faint specks along her collar (0.15 to 0.18 s), a dark dash
+  at a stroke's junction (0.82 s) and a 25 px stroke broken into dashes (0.93 s). Taking no proof from a neighbour whose two tracks part by under a
+  pixel makes both sets of tracks convert alike and clears the collar's specks, but adds dots at 0.82 s, moves her picture 0.25 to 0.32 px
   off its track for three outputs and carries 7% more backdrop with her: not built. Backdrop seen through a
   small hole in a figure redrawn on a moving layer, where only the other drawing shows it, goes with the figure
-  (a strict xfail). Its figure's strip at the frame's edge holds still for one output
+  (a strict xfail). Only a track found after another is searched past its chain. Its figure's strip at the frame's edge holds still for one output
   beside each redraw (up to 16,000 pixels of the bottom 80 rows at 0.93 s). Three zoom layers that step together (s1-day-busy)
   give one track, the window's. A drift that turns behind a crossing hand is lost (ep-a363). Past a chain, a pan that eases out by more than 2 px a pair is not followed: ep-a79's camera pans 8, 20, 29,
   35, 37, 35, 33, 23 and 12 px a frame over pairs 2 to 10, then drifts back 1 to 2 px: two tracks, the pan's

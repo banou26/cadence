@@ -485,14 +485,14 @@ that no frame shows (about 2% of the picture an output was filled in).
   pixel makes both sets of tracks convert alike and clears the collar's specks, but adds dots at 0.82 s, moves her picture 0.25 to 0.32 px
   off its track for three outputs and carries 7% more backdrop with her: not built. Backdrop seen through a
   small hole in a figure redrawn on a moving layer, where only the other drawing shows it, goes with the figure
-  (a strict xfail). Only a track found after another is searched past its chain. The in-between outputs nearest
+  (a strict xfail). Only a track found after another is searched past its chain. Its figure's strip at the frame's edge holds still for one output
+  beside each redraw (up to 16,000 pixels of the bottom 80 rows at 0.93 s). The in-between outputs nearest
   a shot's first and last frame are not judged for held pixels (one neighbour); judged by a three frame proof
   ep-a243's read 48 and 54, under the bound. ep-a518 keeps a 1 px hairline 2 px off a coat's edge in one output:
   the redraw there moves the coat 5 px while the backdrop steps 4.6, the frames read it as backdrop, and every
   reading holds the hairline. The layers stage calls a pixel surely backdrop wherever no front label lies within
   3 px, whatever its transmission says: on ep-a518 that put a coat into the plate, and on ep-a70 a front holds
-  bookshelf paint up to 40 px beside a held ring (a post's edge torn over four outputs at 1.7 s). Its figure's strip at the frame's edge holds still for one output
-  beside each redraw (up to 16,000 pixels of the bottom 80 rows at 0.93 s). Three zoom layers that step together (s1-day-busy)
+  bookshelf paint up to 40 px beside a held ring (a post's edge torn over four outputs at 1.7 s). Three zoom layers that step together (s1-day-busy)
   give one track, the window's. A drift that turns behind a crossing hand is lost (ep-a363). Past a chain, a pan that eases out by more than 2 px a pair is not followed: ep-a79's camera pans 8, 20, 29,
   35, 37, 35, 33, 23 and 12 px a frame over pairs 2 to 10, then drifts back 1 to 2 px: two tracks, the pan's
   first and last pairs 9 to 19 px off, and the shot is refused. Without the 2 px bound pairs 4 and 9 come out

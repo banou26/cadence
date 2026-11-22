@@ -175,8 +175,12 @@ One moving backdrop under drawings that hold still on screen. Per frame `n`, wit
    position (a 3 x 3 range is so wide on texture that the wrong reading passes by chance). A neighbour counts only
    where the two readings differ by more than twice the threshold. A pixel is *front* when it held, *back* when
    it moved with the backdrop to every neighbour (*once*: to at least one), *lost* when a neighbour could tell
-   but no reading passes (a redraw, or its place there is covered), undecided otherwise. The lighting change
-   between the pair is removed first.
+   but no reading passes (a redraw, or its place there is covered), undecided otherwise. When the front moves, a
+   neighbour across which it is redrawn (over 2% of what the other neighbour proves front lies over 24 codes
+   outside its 3 x 3, and more than the other way round) proves nothing moved with the backdrop: the new drawing
+   stands where the backdrop's step puts it. It counts for no *once*, and a pixel only its backdrop reading
+   explains is *lost*, so the plate decides (s1-day-pan: an 18,000 px hole in her cape). Held drawings keep the
+   old rule. The lighting change between the pair is removed first.
 2. **Plate.** The backdrop's median over time: first from the pixels that moved with it (a flat undecided
    pixel may be a held drawing's inside: a sleeve covering one point of a bookshelf in 10 of the 15 frames that
    show it made the plate sleeve grey there, and the bookshelf was then held as unlike the plate), then rebuilt
@@ -336,8 +340,19 @@ No single score sees everything, so a change is judged on all of them together.
 **The last guard.** The scores judge the outputs as the stages made them. What is then written has every made
 up pixel and every ghost replaced by what its nearest source frame has at that place: a speck or a hairline the
 bounds let through becomes a pixel that steps as the source does (principle 4, per pixel), a ghost becomes its
-own frame's drawing. A replaced pixel is a held one, so stuck pixels are counted on what is written: the guard
-cannot hide a patch that should have moved. Looked at closely, a stretch
+own frame's drawing. One exception: a made up pixel within 24 codes of the range of a reading of its own frame,
+or of the other frame moved to the instant, is brought to the edge of the nearest such range where that lies
+nearer than its frame's pixel to the mean of the explained pixels in its 3 x 3. There the place moved, and its
+frame's pixel is something else (s1-day-pan: a faint halo on the sky along her outline was written as the
+outline's old pixels, dark dashes; over the shot the guard moved 21,053 pixels by over 24 codes, 10,141 with the
+exception). Past 24 codes, or with nothing explained around it (a hole), a pixel takes its frame's pixel, and
+nothing is brought to the other frame's range where it stands, so what is written holds no ghost. A replaced
+pixel is a held one, brought to a reading or not: stuck pixels are counted with every replaced pixel at its
+frame's pixel, since a clamp of at most 24 codes leaves a held block held as seen (a block of backdrop held with
+a drawing 12 codes over its frame: 145 held pixels in a window, 97 if the clamped ones were let go). So the
+exception changes what is written, never what the gate refuses. Where the other frame shows another light or
+another drawing, a near miss is brought toward it: in single outputs a few more dark pixels stay of a made up
+line (ep-a304 at 3.55 and 4.49 s, street-busy at 3.82 s). Looked at closely, a stretch
 that passed the gate still showed 1 px hairlines of up to 93 codes where a moving backdrop meets a held line;
 none of it could be seen at normal size, and none of it is a pixel any source frame holds.
 
@@ -349,7 +364,7 @@ wrong painting (any track's reading of a neighbouring frame explains it), and ev
 or more moving paintings showed defects when looked at closely (ep-a366: outlines broken into dashes at 0.03%
 made up, which the owner saw at once as shimmer over the whole figure; ep-a499: a dotted hairline along a
 hand), so by principle 4 the automatic choice leaves it out. A shot gets one mode for
-its whole length. A mode is ruled out when, anywhere in the shot, a patch of what is written is stuck (over
+its whole length. A mode is ruled out when, anywhere in the shot, a patch is stuck (over
 100 pixels of one 15 x 15 window), or its made up share passes its bound (5% of the edge band or of the strip
 under held drawings, 1% of the frame otherwise), or, without held drawings, one window holds over 100 made up
 pixels or over 10% of the judged motions are dragged. A patch bound is a maximum over the instants, so an
@@ -357,7 +372,8 @@ attempt stops at the first instant that crosses one: the mode, the modes tried a
 are those of the whole attempt; the reason quotes the patch at that instant, a stuck patch where the whole
 attempt would name a made up one crossed later. A mode ruled out lets go of its layers before the next is
 tried. Under held drawings the raw made up patch is not a bound:
-the last guard writes it as its frame has it, and that shows only where the patch is then stuck. Looked at on
+the last guard writes it as its frame has it (its near misses brought to a reading, and counted as held all the
+same), and that shows only where the patch is then stuck. Looked at on
 four layered shots with raw patches of 108 to 225 (2026-11-20): the two under the stuck bound were clean as
 written (street-busy, a battle pan), the two over it were not. A shot in which nothing moves faster than half a pixel a frame (over 8 frames,
 so that a shake does not count) is not converted at all: between two outputs the picture would move under a
@@ -451,14 +467,15 @@ that no frame shows (about 2% of the picture an output was filled in).
   a moving backdrop reads the paint under it as held (street-busy's firs, ep-a328's branch): a lighting field
   per reading fixes those and pushes ep-a328 over the strip bound. ep-a92's track goes on to its last frame, 0.2 to 0.8 px a frame slow of 18.4 over frames 52 to 57; the wall
   steps 6.1 to 8.0 px between its last outputs (7.4 is even), and output 144, from the last frame, still shows
-  a vertical mortar joint torn into specks. s1-day-pan's background is right to frame 27; on the sliver past it its measures run 1.6 to 7.5 px fast to
-  frame 32, take the figure's tilt over 32 to 37 (9 to 16 px off) and it holds from 37 while it still moves 11
-  to 2.6 px a frame; the shot is refused. Given tracks measured from the paint, it is refused in layers mode at
-  1.07 s by a patch of 113 pixels held in place: the layers stage leaves a hole in the figure's flat cape at frame
-  26, the backdrop shows through its lower edge and the last guard writes that frame's coat there (a cream
-  blotch). Its strip is 6.66% made up (bound 5%): specks along strokes and the shadow's outline in the rows only
-  one neighbour shows (0.78 to 0.80 s), and a faint halo along her outline on the sky, which the last guard
-  writes as dark dashes (0.53 to 0.57 s). Its figure's strip at the frame's edge holds still for one output
+  a vertical mortar joint torn into specks. s1-day-pan converts in automatic mode with its own tracks, thinly: its strip is 4.7% made up (bound 5%; 4.2%
+  with tracks corrected by hand), of which her paint on the back layer 1.6 points (the rows frames 10 and 13
+  bring in), a halo on the sky filled from a neighbour 1.5, holes 0.8, plate 0.5, soft 0.4. Its layers part by
+  under a pixel a frame over the first pairs, where what is in front is chance: 0.03 px of track adds faint
+  specks along her collar at 0.15 to 0.18 s. Taking no proof from a neighbour whose two tracks part by under a
+  pixel makes both sets of tracks convert alike and clears those specks, but moves her picture 0.25 to 0.32 px
+  off its track for three outputs and carries 7% more backdrop with her: not built. Backdrop seen through a
+  small hole in a figure redrawn on a moving layer, where only the other drawing shows it, goes with the figure
+  (a strict xfail). Its figure's strip at the frame's edge holds still for one output
   beside each redraw (up to 16,000 pixels of the bottom 80 rows at 0.93 s). Three zoom layers that step together (s1-day-busy)
   give one track, the window's. A drift that turns behind a crossing hand is lost (ep-a363). Past a chain, a pan that eases out by more than 2 px a pair is not followed: ep-a79's camera pans 8, 20, 29,
   35, 37, 35, 33, 23 and 12 px a frame over pairs 2 to 10, then drifts back 1 to 2 px: two tracks, the pan's

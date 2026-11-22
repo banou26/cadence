@@ -206,17 +206,17 @@ def _unexplained(image: Tensor, readings: list[tuple]) -> Tensor:
     return _nearest(image, readings)[0] > 0
 
 
-def _guard(image: Tensor, under: Tensor, bad: Tensor, ghost: Tensor, src: Tensor, readings: list[tuple],
+def _guard(image: Tensor, under: Tensor, bad: Tensor, held: Tensor, readings: list[tuple],
            layer: tuple[Tensor, Tensor] | None) -> Tensor:
-    """What is written of `image` (see `made_up`): its `bad` and `ghost` pixels take `src`, its frame's pixel there,
-    but a bad one within NEAR of the range of the nearest of `readings` (judged `under` the held `layer`) is
-    clamped to that range where this lies nearer than `src` to the mean of the held pixels in its 3 x 3."""
+    """What is written of `image` (see `made_up`): `held` (its made up pixels and ghosts taken from its frame), but a
+    `bad` one within NEAR of the range of the nearest of `readings` (judged `under` the held `layer`) is clamped to
+    that range where this lies nearer than its frame's pixel to the mean of the explained pixels in its 3 x 3."""
     off, lo, hi = _nearest(under, readings)
     near = under.clamp(lo, hi) if layer is None else layer[0] + layer[1].clamp(min=PEEL) * under.clamp(lo, hi)
-    held = (off == 0).float()[None, None]
-    around = (F.avg_pool2d(image[None] * held, 3, 1, 1) / F.avg_pool2d(held, 3, 1, 1))[0]  # NaN where none: src
-    fits = bad & (off <= NEAR) & ((near - around).abs().amax(0) < (src - around).abs().amax(0))
-    return torch.where((bad | ghost)[None], torch.where(fits, near, src), image)
+    told = (off == 0).float()[None, None]
+    around = (F.avg_pool2d(image[None] * told, 3, 1, 1) / F.avg_pool2d(told, 3, 1, 1))[0]  # NaN where none: held
+    fits = bad & (off <= NEAR) & ((near - around).abs().amax(0) < (held - around).abs().amax(0))
+    return torch.where(fits, near, held)
 
 
 def _ghost(image: Tensor, readings: list[tuple], n: int) -> Tensor:
@@ -383,8 +383,8 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
     becomes a pixel that steps as the source does, a ghost the drawing of its own frame). A made up pixel within NEAR
     of a reading of its own frame, or of the other frame moved, is clamped to that reading's range instead where this
     fits the pixels around it better (`_guard`): the place moved, and its frame's pixel there would turn a faint halo
-    into a dash. The other scores are those of the outputs as `at` made them; `stuck` is judged on what is written,
-    since a replaced pixel is one held in place.
+    into a dash. The other scores are those of the outputs as `at` made them; `stuck` is judged with every pixel the
+    guard replaces held at its frame's pixel, clamped or not: a clamp leaves a block held a few codes off held as seen.
 
     `still(n)`, when given, is frame `n`'s layer on a track that never moves, in front of everything else (its
     premultiplied colour and transmission; None when the frame has none): held particles, light. An output from
@@ -412,8 +412,9 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
         under, shows = behind(image, nearest)
         bad = _unexplained(under, readings) & shows
         ghost = _ghost(under, readings, nearest) & shows
-        written = _guard(image, under, bad, ghost, _image(frames[nearest]),
-                         [r for r in readings if r[3] == nearest or not r[4]], still(nearest) if still else None)
+        held = torch.where((bad | ghost)[None], _image(frames[nearest]), image)
+        written = _guard(image, under, bad, held, [r for r in readings if r[3] == nearest or not r[4]],
+                         still(nearest) if still else None)
         if out is not None:
             out(t, written)
         if t == math.floor(t):
@@ -424,7 +425,7 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
         apart = ((image - a).abs().amax(0) > tau) & ((image - b).abs().amax(0) > tau)
         if moving[0] != nearest:
             moving = (nearest, follows(frames, tracks, nearest, tau), follows(frames, tracks, nearest, tau, True))
-        fixed = stuck(written, frames, tracks, nearest, t, tau, moving[1], still, kept[nearest][3], moving[2])
+        fixed = stuck(held, frames, tracks, nearest, t, tau, moving[1], still, kept[nearest][3], moving[2])
         under, shows = behind(a, n)
         row = {'t': t, 'made up': _share(bad), 'moved': _share(apart),
                'repetition': _share(_unexplained(under, readings) & shows), 'blob': _patch(bad),

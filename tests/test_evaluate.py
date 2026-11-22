@@ -293,7 +293,7 @@ def test_a_near_miss_behind_a_held_layer_is_clamped_behind_it_and_the_layer_put_
     image, bad = full(0.2) + full(0.5) * under, torch.zeros(8, 8, dtype=torch.bool, device=device)
     bad[4, 4] = True
     reading = (full(0.45), full(0.55), torch.ones_like(bad), 0, True)
-    written = evaluate._guard(image, under, bad, torch.zeros_like(bad), full(0.0), [reading], (full(0.2), full(0.5)))
+    written = evaluate._guard(image, under, bad, torch.where(bad, 0.0, image), [reading], (full(0.2), full(0.5)))
     assert torch.allclose(written[:, 4, 4], torch.full((3,), 0.2 + 0.5 * 0.55, device=device))
     assert torch.equal(written[:, ~bad], image[:, ~bad])
 
@@ -357,9 +357,9 @@ def test_backdrop_held_with_a_drawing_is_stuck_and_made_up_cannot_see_it(device)
     grabbed = torch.zeros(SIZE, dtype=torch.bool, device=device)
     grabbed[2:18, 4:24] = True
 
-    def greedy(n):
+    def greedy(n, lit=0.0):
         back, front = case.layers(n)
-        frame = to_float(case.frames[n])
+        frame = to_float(case.frames[n]) + lit
         return [back, front._replace(colour=torch.where(grabbed, frame, front.colour),
                                      transmission=torch.where(grabbed, 0.0, front.transmission))]
 
@@ -367,6 +367,10 @@ def test_backdrop_held_with_a_drawing_is_stuck_and_made_up_cannot_see_it(device)
     held = evaluate.made_up(case.frames, case.tracks, output(case._replace(layers=greedy)))
     assert exact['stuck blob'] <= 10 and exact['stuck'] < 0.001
     assert held['stuck blob'] > 100 and held['blob'] <= exact['blob'] + 10
+    # held 12 codes over its frame, the block is mostly made up: what the guard brings to a reading moves by under
+    # NEAR and is still held as seen, so it counts as the pixels it writes from the frame do
+    lit = evaluate.made_up(case.frames, case.tracks, output(case._replace(layers=lambda n: greedy(n, 12 / 255))))
+    assert lit['blob'] > 100 and lit['stuck blob'] > 120
     repeated = evaluate.made_up(case.frames, case.tracks, lambda t: case.frames[render.nearest(t, 8)])
     assert repeated['stuck'] > 0.1
 

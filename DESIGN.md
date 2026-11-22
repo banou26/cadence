@@ -70,14 +70,14 @@ keeps its source timing.
 
 **Render** at `t`, `n = round(t)`: warp each layer's `P` and `T` by `M_g(t) M_g(n)^-1` and composite in the
 same order. A back layer is **completed** first where a front layer covers it at `n`: from the nearest source
-frames that surely show that point of its track uncovered (like the plate, or proven to move with the track
-to both their neighbours), then from the median of every frame that surely shows it. A pixel that would show a
+frames that surely show that point of its track uncovered (no front label within 3 px, the frame's own transmission over its hold letting everything
+through, and like the plate or proven to move with the track to both their neighbours), then from the median of every frame that surely shows it. A pixel that would show a
 point no frame surely shows holds still with the layer in front: it steps as the source does. A pixel that
 moved with the backdrop to both neighbours, while the backdrop carries it 2 px or more, never holds, and a
 pocket holding one is not held whole: proof of motion outranks the plate and every hold.
 
 **Transmission** covers three cases with one formula: an opaque cel (`T = 0`, `P = I`), an antialiased or
-defocused edge (`0 < T < 1`), and a glow or screen blend (`P = I - T * B`). The layer type carries it per
+defocused edge (`0 < T < 1`), and a light, a glow or a translucent layer (`P = I - T * B`, one T for three channels; a screen with one value fits none of the measured lights). The layer type carries it per
 channel; the layers stage solves one value for the three channels (a per channel glow rule measured the same
 with and without on the footage at hand, and was dropped).
 
@@ -193,7 +193,7 @@ One moving backdrop under drawings that hold still on screen. Per frame `n`, wit
    resampling kernel reads pixels it may use. It decides what the neighbours cannot when labelling, and never
    reaches the output: its median holds every labelling mistake of the shot.
 3. **Labels.** Front: front by evidence, or lost and unlike the plate, or flat and unlike the plate with a pixel
-   proven to hold nearer than one proven to move. Back: once, or lost and like the plate. The backdrop is the
+   proven to hold nearer than one proven to move. At the shot's first and last frame, also lost where the plate knows nothing within the backdrop's step: nothing can tell it, so it keeps its source timing (street-busy's bear at frame 0 was held by a 50.5% vote and its claws frayed at 0.4 s). Back: once, or lost and like the plate. The backdrop is the
    best supported moving track, the front the best supported other one. When both move, every pair of frames on which they
    move 4 px or more apart votes for the track that carries the outline between their proven pixels, and a 1.5
    majority decides which is in front (s1-day-pan: the figure, 10% of the frame in support against 2.6%, was
@@ -473,8 +473,10 @@ that no frame shows (about 2% of the picture an output was filled in).
   Proofs read on frames 2 to 8 apart moved them (9e99d1a), yet changed 0.11 to 0.13% of the picture, under the
   gate's 0.5% (the sky glides 1.4 px an output and changes by 0.08 to 0.18 codes), and tore drawings (a redrawn
   drawing proven by chance, then taken into the plate), so they were dropped (7d6277f). A soft light held over
-  a moving backdrop reads the paint under it as held (street-busy's firs, ep-a328's branch): a lighting field
-  per reading fixes those and pushes ep-a328 over the strip bound. ep-a92's track goes on to its last frame, 0.2 to 0.8 px a frame slow of 18.4 over frames 52 to 57; the wall
+  a moving backdrop reads the paint under it as held (street-busy's firs, ep-a328's branch): comparing
+  each backdrop reading after the light it shows itself moves street-busy's fir A whole, but under ep-a304's
+  translucent fire the shot's stuck patch goes from 88 to 100 of 100 in an episode's pieces: not built until a
+  held light is rendered with one transmission (out/agents/review-layers9). ep-a92's track goes on to its last frame, 0.2 to 0.8 px a frame slow of 18.4 over frames 52 to 57; the wall
   steps 6.1 to 8.0 px between its last outputs (7.4 is even), and output 144, from the last frame, still shows
   a vertical mortar joint torn into specks. s1-day-pan converts in automatic mode with its own tracks (both within 0.2 px of crops on every pair),
   thinly: its strip is 4.7% made up (bound 5%; 4.2% with tracks corrected by hand), of which her paint on the back layer 1.6 points (the rows frames 10 and 13
@@ -490,8 +492,8 @@ that no frame shows (about 2% of the picture an output was filled in).
   a shot's first and last frame are not judged for held pixels (one neighbour); judged by a three frame proof
   ep-a243's read 48 and 54, under the bound. ep-a518 keeps a 1 px hairline 2 px off a coat's edge in one output:
   the redraw there moves the coat 5 px while the backdrop steps 4.6, the frames read it as backdrop, and every
-  reading holds the hairline. The layers stage calls a pixel surely backdrop wherever no front label lies within
-  3 px, whatever its transmission says: on ep-a518 that put a coat into the plate, and on ep-a70 a front holds
+  reading holds the hairline. Where the plate holds a drawing that travels with the backdrop by redraws, the band a jump uncovers is held,
+  not completed. On ep-a70 a front holds
   bookshelf paint up to 40 px beside a held ring (a post's edge torn over four outputs at 1.7 s). Three zoom layers that step together (s1-day-busy)
   give one track, the window's. A drift that turns behind a crossing hand is lost (ep-a363). Past a chain, a pan that eases out by more than 2 px a pair is not followed: ep-a79's camera pans 8, 20, 29,
   35, 37, 35, 33, 23 and 12 px a frame over pairs 2 to 10, then drifts back 1 to 2 px: two tracks, the pan's

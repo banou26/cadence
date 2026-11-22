@@ -710,9 +710,27 @@ def test_a_drawing_redrawn_aside_leaves_no_old_rim_where_the_backdrop_carries_it
     evaluate.made_up(case.frames, case.tracks, lambda t: output(case)(t) + nudge, evaluate.layer_classes(8, case.tracks, case.layers),
                      out=nudged.__setitem__, front=lambda m: case.layers(m)[-1])
     assert all(rim(case, t, nudged[t]) == 0 for t in nudged)
-    # a front sliding on a track of its own is read through by the backdrop's track only: on its own track it is
-    # the paint that is read
+    # a front sliding on a track of its own is read through by the backdrop's track only, where that track reads the
+    # frame (1.8 px to the left: clear up to column 40, it is read up to column 42); on its own track it is the paint
     case = redrawn_aside(device, False, 2.0)
     readings = evaluate._readings(case.frames, case.tracks, 2.4, 3 / 255, front=lambda m: case.layers(m)[-1])
     coat = [r for r in readings if r[3] == 2]
-    assert torch.equal(coat[0][5], coat[0][2]) and not coat[1][5][:, 50:].any() and coat[1][5][:, :30].all()
+    assert torch.equal(coat[0][5], coat[0][2]) and coat[1][5][:, :43].all() and not coat[1][5][:, 43:].any()
+
+
+@pytest.mark.xfail(strict=True, reason='a front that holds flat backdrop too is read as a drawing (ep-a70, output 20222)')
+def test_backdrop_that_another_frames_front_holds_too_is_not_written_as_a_ghost(device):
+    count, x = 8, torch.arange(SIZE[1], device=device).expand(*SIZE)
+    tracks = [still(count, 0.2), pan(12.0, count, 0.8)]
+    edge = lambda n: 12 + 12 * n  # a light post slides right 12 px a frame and reaches the held block at frame 4
+    back = torch.stack([torch.where((x < edge(n)) & (x >= edge(n) - 30), 0.5, 0.1).expand(3, *SIZE) for n in range(count)])
+    block = (x >= 60) & (x < 80)
+    frames = to_u16(torch.where(block, 0.8, back))
+
+    def layers_of(n, without=frozenset()):  # exact, but each front also holds the flat dark paint between post and block
+        held = (block | ((x >= edge(n)) & (x < 60))).expand(3, *SIZE)
+        return [Layer(1, back[n], torch.zeros_like(back[n])), Layer(0, torch.where(held, to_float(frames[n]), 0.0), (~held).float())]
+    case, written = Layered(frames, tracks, layers_of), {}
+    evaluate.made_up(frames, tracks, output(case), out=written.__setitem__, front=lambda m: layers_of(m)[-1])
+    # at 3.6 the strip the post has not reached shows dark backdrop, which frame 3 holds under its front: no ghost
+    assert all((written[t] - output(case)(t)).abs().max() < 24 / 255 for t in written)

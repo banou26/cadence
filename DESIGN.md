@@ -145,6 +145,10 @@ frames -> tracks -> layers (plates, planes) -> render -> encode
    cut. A layered or planes shot is the exception: its backdrop holds still past the ends, since moving on would uncover
    paint that no frame near shows. Knots and the cubic are made once per track and dropped with its
    matrices.
+7. The tracker reads a value back from the card only where the host decides on it: uploads go through pinned
+   memory without waiting, the scale matrices and their inverses are made once, and the greedy cover runs on
+   the card and is read once a call (60 episode shots: 12 waits a source frame where there were 78, 0.64 of
+   the tracker's time, every track equal to the bit).
 
 **Interval test.** Frame `a` at `x` matches frame `b` under a warp when `a(x)` lies within the min and max of
 `b` over the 3 x 3 around the warped position, widened by the noise threshold. It ignores the resampling

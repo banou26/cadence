@@ -472,7 +472,7 @@ def write_complete(video: Path, source: Source, out: Path) -> None:
     Four things ffmpeg does by itself are kept out: its cut loses a subtitle event under way at the cut; where it seeks
     a sound track to the picture's key frame before the start (an mp4) it shifts every track later; given no default
     mark, it marks the first track of each kind default; and an attachment mapped from the sound's own input makes it
-    read that whole input first (the sound ahead of the picture, or held in memory): they come from one sought to its end.
+    read that whole input first (the sound ahead of the picture, or held in memory): the source is opened again for them.
     """
     start, length = _time(source, source.first), float(source.count / source.fps)
     run = lambda *args: subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-y', *args], capture_output=True, check=True)
@@ -492,7 +492,7 @@ def write_complete(video: Path, source: Source, out: Path) -> None:
             subs += ['-map', f'{k + 3}:s', f'-disposition:s:{k}', marks,
                      *[a for tag in s.get('tags', {}).items() for a in (f'-metadata:s:s:{k}', '='.join(tag))]]
         cut = (['-ss', f'{start:.6f}'], ['-copypriorss', '0']) if start else ([], [])
-        run('-i', str(video), *cut[0], '-i', str(source.path), '-sseof', '-0.001', '-i', str(source.path),
+        run('-i', str(video), *cut[0], '-i', str(source.path), '-i', str(source.path),
             *[a for text in texts for a in ('-i', str(text))], '-map', '0:v:0', '-map', '1:a?', *subs, '-map', '2:t?',
             '-map_metadata', '1', '-c', 'copy', *cut[1], '-t', f'{length:.6f}', '-disposition:v:0', 'default', '-f',
             'matroska', str(partial))

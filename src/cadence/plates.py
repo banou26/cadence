@@ -46,32 +46,37 @@ def off(origin: tuple[float, float], matrix: Tensor) -> Tensor:
     return geometry.translation(-origin[0], -origin[1], device=matrix.device) @ torch.linalg.inv(matrix)
 
 
-def build(track: Track, sample: Callable[[int], tuple[Tensor, Tensor]]) -> Plate:
+def build(track: Track, image: Callable[[int], Tensor], mask: Callable[[int], Tensor]) -> Plate:
     """The median over time of what the frames show of the track.
 
-    `sample(n)` returns frame `n` as float (3, H, W) and a bool mask (H, W) of the pixels to use, which
-    should leave out everything that might lie in front of the track. A frame gives a plate pixel only where the
-    whole resampling kernel reads pixels it may use, so nothing masked out bleeds in; a sample whose kernel
-    reaches past the frame's edge (where the edge is repeated) is used only where no frame shows the point
-    otherwise. Points nothing showed are filled from the nearest known plate pixel.
+    `image(n)` returns frame `n` as float (3, H, W) and `mask(n)` a bool mask (H, W) of the pixels to use, which
+    should leave out everything that might lie in front of the track (a mask is asked once, an image once per
+    `ROWS` rows of the plate). A frame gives a plate pixel only where the whole resampling kernel reads pixels it
+    may use, so nothing masked out bleeds in; a sample whose kernel reaches past the frame's edge (where the edge
+    is repeated) is used only where no frame shows the point otherwise. Points nothing showed are filled from the
+    nearest known plate pixel.
     """
     origin, (hp, wp) = extent(track)
     count = len(track.matrices)
     device = track.matrices.device
     colour = torch.zeros(3, hp, wp, device=device)
     known = torch.zeros(hp, wp, dtype=torch.bool, device=device)
-    for r0 in range(0, hp, ROWS):
+    clear, lobes = [], geometry.LOBES
+    for n in range(count):
+        used = mask(n)[None, None].float()
+        clear.append([-F.max_pool2d(-F.pad(used, (lobes,) * 4, value=edge), 2 * lobes + 1, 1)[0] > 0.5
+                      for edge in (0.0, 1.0)])
+    starts = range(0, hp, ROWS)
+    ms = torch.stack([onto((origin[0], origin[1] + r0), m) for r0 in starts for m in track.matrices])
+    rs = (ms / ms[:, 2:, 2:]).cpu()
+    for w, r0 in enumerate(starts):
         rows = min(ROWS, hp - r0)
-        window = (origin[0], origin[1] + r0)
         stacks = torch.full((2, count, 3, rows, wp), torch.nan, device=device)
         for n in range(count):
-            image, mask = sample(n)
-            m = onto(window, track.matrices[n])
-            moved, inside = geometry.warp(image, m, (rows, wp))
-            used = mask[None, None].float()
-            for k, edge in enumerate((0.0, 1.0)):
-                clear = -F.max_pool2d(-F.pad(used, (geometry.LOBES,) * 4, value=edge), 2 * geometry.LOBES + 1, 1)[0]
-                use, _ = geometry.sample(clear, m, (rows, wp), 'nearest')
+            m = ms[w * count + n]
+            moved, inside = geometry.warp(image(n), m, (rows, wp), rs[w * count + n])
+            for k in range(2):
+                use, _ = geometry.sample(clear[n][k].float(), m, (rows, wp), 'nearest')
                 stacks[k, n] = torch.where((inside & (use[0] > 0.5))[None], moved, stacks[k, n])
         best, rest = (x.nanmedian(0).values for x in stacks)
         colour[:, r0:r0 + rows] = torch.where(best.isnan(), rest, best)

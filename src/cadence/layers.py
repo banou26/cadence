@@ -419,18 +419,19 @@ def split(frames: Tensor, tracks: list[Track]) -> Callable[..., list[Layer]] | N
 
     shine = lambda n: field(lights[n], size)
     told = [bool((~ev.either).any()) for ev in proof]
-    plate = plates.build(back, lambda n: (frame(n), proof[n].once))
+    with ThreadPoolExecutor(THREADS) as pool:
+        far = pool.map(lambda m: nearer(*m), torch.stack([torch.stack([ev.front, ev.once]) for ev in proof]).cpu())
+        plate = plates.build(back, frame, lambda n: proof[n].once)
+        inside = [x.to(frames.device) for x in far]
     fronts, apart = None, [_apart(back, front, n) for n in range(count - 1)]
     ends = {n: math.ceil(max(apart[max(n - 1, 0):n + 1], default=0.0)) for n in (0, count - 1)}
-    with ThreadPoolExecutor(THREADS) as pool:
-        inside = list(pool.map(lambda ev: nearer(ev.front, ev.once), proof))
     for again in (True, True, False):
         ok = [proof[n].once if fronts is None else ~dilate(fronts[n], 4) for n in range(count)]
         labelled = [_label(frame(n), proof[n], *plates.view(plate, back.matrices[n], size), ok[n], inside[n], thr,
                            ends.get(n)) for n in range(count)]
         fronts, lights, unlike = (list(x) for x in zip(*labelled))
         if again:
-            seen = plates.build(back, lambda n: (frame(n) - shine(n), ~dilate(fronts[n], 4) & told[n]))
+            seen = plates.build(back, lambda n: frame(n) - shine(n), lambda n: ~dilate(fronts[n], 4) & told[n])
             plate = plates.Plate(torch.where(seen.known[None], seen.colour, plate.colour), seen.known | plate.known,
                                  plate.origin)
     near = [{m: kept[n][m] & dilate(fronts[n], NEAR) for m in kept[n]} for n in range(count)]
@@ -466,7 +467,7 @@ def split(frames: Tensor, tracks: list[Track]) -> Callable[..., list[Layer]] | N
 
     clears = [~dilate(f, 3) & (through(n) > 0.999) for n, f in enumerate(fronts)]
     sures = [c & (~u | ev.back) & t for c, u, ev, t in zip(clears, unlike, proof, told)]
-    surely = plates.build(back, lambda n: (frame(n) - shine(n), sures[n]))
+    surely = plates.build(back, lambda n: frame(n) - shine(n), lambda n: sures[n])
 
     def held(n: int, trans: Tensor, without: frozenset = frozenset()) -> tuple[list, Tensor, Tensor, Tensor]:
         """The neighbours that complete frame `n`'s back layer where they surely show the point (`sures`: clear of their

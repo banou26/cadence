@@ -84,7 +84,7 @@ def middle(plate, device, margin=14):
 def build(device, mask):
     t = track(device)
     cover = parked(device)
-    return plates.build(t, lambda n: (frame(device, n, cover), mask(cover))), t, cover
+    return plates.build(t, lambda n: frame(device, n, cover), lambda n: mask(cover)), t, cover
 
 
 def test_extent_covers_every_frame(device):
@@ -130,7 +130,7 @@ def test_median_leaves_out_a_cel_that_covers_a_point_in_few_frames(device):
     t = track(device)
     x, y = screen(device)
     small = (x >= 90) & (x < 110) & (y >= 50) & (y < 100)
-    plate = plates.build(t, lambda n: (frame(device, n, small), torch.ones_like(small)))
+    plate = plates.build(t, lambda n: frame(device, n, small), lambda n: torch.ones_like(small))
     u, v = plate_coords(plate, device)
     sure = shrink(plate.known, 2) & middle(plate, device)
     err = (plate.colour - texture(u, v)).abs().amax(0)[sure]

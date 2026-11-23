@@ -111,18 +111,20 @@ def _warp_general(image: Tensor, sx: Tensor, sy: Tensor, rows: int = 96) -> Tens
     return out.reshape(*image.shape[:-2], *sx.shape)
 
 
-def warp(image: Tensor, m: Tensor, size: tuple[int, int] | None = None) -> tuple[Tensor, Tensor]:
+def warp(image: Tensor, m: Tensor, size: tuple[int, int] | None = None,
+         r: Tensor | None = None) -> tuple[Tensor, Tensor]:
     """Resample `image` (..., H, W) with a 4 lobe Lanczos kernel.
 
     Output pixel `x` reads the source at `m @ x`. Returns the image and a bool mask (H, W) of the output
     pixels whose source position lies inside the source. Outside it the edge is repeated. A translation
     by whole pixels copies values exactly. The kernel does not prefilter: keep the scale change small.
+    `r`, when given, is `m / m[2, 2]` on the host, which saves reading it from the card.
     """
     size = size or tuple(image.shape[-2:])
     sx, sy = grid(m, size, image.device)
     valid = _inside(sx, sy, *image.shape[-2:])
-    if is_translation(m):
-        r = m / m[2, 2]
+    r = m / m[2, 2] if r is None else r
+    if is_translation(r):
         return _warp_translation(image, float(r[0, 2]), float(r[1, 2]), size), valid
     return _warp_general(image, sx, sy), valid
 

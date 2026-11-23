@@ -91,13 +91,12 @@ export const pipeline = async (
     device.createComputePipelineAsync({ label, layout: 'auto', compute: { module, entryPoint, constants } }))
 }
 
-export const bind = (device: GPUDevice, pipe: GPUComputePipeline, resources: (GPUBuffer | GPUBindingResource)[], group = 0) =>
+/** A bind group whose binding i is resources[i]; a hole is a binding the entry point does not use. */
+export const bind = (device: GPUDevice, pipe: GPUComputePipeline, resources: (GPUBuffer | GPUBindingResource | undefined)[], group = 0) =>
   device.createBindGroup({
     layout: pipe.getBindGroupLayout(group),
-    entries: resources.map((resource, binding) => ({
-      binding,
-      resource: resource instanceof GPUBuffer ? { buffer: resource } : resource,
-    })),
+    entries: resources.flatMap((resource, binding) =>
+      resource === undefined ? [] : [{ binding, resource: resource instanceof GPUBuffer ? { buffer: resource } : resource }]),
   })
 
 export const storage = (device: GPUDevice, data: ArrayBufferView | number, usage = 0) => {

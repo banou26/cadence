@@ -1,0 +1,76 @@
+/** The host's numbers, made with the reference's operations and roundings (doubles, then float32 where it rounds). */
+
+export const f32 = Math.fround
+
+export const W = 1920
+export const H = 1080
+export const PIXELS = W * H
+export const POINTS = (W / 2) * (H / 2)
+
+// src/cadence/tracks.py and evaluate.py at the snapshot; the tab stops a shot under IDENTITY plus a margin (spec 3.5)
+export const SUPPORT = 0.001
+export const MOVES = 0.01
+export const LEAST = 0.002
+export const IDENTITY = 0.005
+export const STOP = IDENTITY + 0.0002
+export const COARSE = 24
+export const STRIDES = [1, 2, 4, 8]
+export const LONGEST = 360
+
+/** grid_sample's position for a double source coordinate on an axis of `size` pixels: normalized in doubles, rounded
+ * to float32, unnormalized in float32 (align_corners), clipped to the border (geometry.sample, tracks._sample). */
+export const unnormalized = (s: number, size: number) => {
+  const g = f32(s * 2 / (size - 1) - 1)
+  return Math.min(size - 1, Math.max(f32(f32(f32(g + 1) / 2) * (size - 1)), 0))
+}
+
+/** The identity's positions on an axis: what every pixel reads, whose centre is at its own index. */
+export const positions = (size: number) => Float32Array.from({ length: size }, (_, x) => unnormalized(x, size))
+
+/** A float32 mean of `count` of `total` ones (torch's mean of a bool mask, as the reference compares it). */
+export const share = (count: number, total: number) => f32(count / total)
+
+/** numpy's median of a few doubles. */
+export const median = (values: number[]) => {
+  const v = [...values].sort((a, b) => a - b)
+  const m = v.length >> 1
+  return v.length % 2 ? v[m]! : (v[m - 1]! + v[m]!) / 2
+}
+
+export const clip = (x: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, x))
+
+/** torch.linspace(0, n - 2, k).long(): the float32 steps of the CUDA kernel, truncated. */
+export const linspaceLong = (stop: number, k: number) => {
+  const step = f32(stop / (k - 1))
+  return Array.from({ length: k }, (_, i) => Math.trunc(i < k / 2 ? f32(i * step) : f32(stop - f32((k - 1 - i) * step))))
+}
+
+/** numpy's round half to even. */
+export const roundEven = (x: number) => {
+  const r = Math.round(x)
+  return r - x === 0.5 && r % 2 !== 0 ? r - 1 : r
+}
+
+/** tracks._noise's threshold picks: couples of consecutive pairs spread over a shot of `n` frames. */
+export const noisePicks = (n: number, count = 12) => {
+  const stop = Math.max(n - 3, 0)
+  const step = stop / (count - 1)
+  const starts = [...new Set(Array.from({ length: count }, (_, i) => roundEven(i === count - 1 ? stop : i * step)))]
+  return { starts, picks: [...new Set(starts.flatMap((q) => [q, q + 1]).filter((p) => p < n - 1))].sort((a, b) => a - b) }
+}
+
+/** tracks.candidates' stride for a shot that does not step. */
+export const strideOf = (n: number) => Math.max(...STRIDES.filter((s) => s === 1 || Math.trunc((n - 1) / s) >= COARSE))
+
+/** The luma of a limited range Y code, as the reference's luma is: 65280 / 65535 of (Y - 64) / 876 at 10 bits
+ * (out/agents/carbon1/stopbound/luma_y.txt), rounded to half precision as tracks._levels stores it. One entry a code. */
+export const lumaTable = (bits: 8 | 10) => {
+  const top = bits === 10 ? 876 : 219, black = bits === 10 ? 64 : 16
+  return Uint16Array.from({ length: 1 << bits }, (_, y) => f16bits(Math.f16round(65280 / 65535 * (y - black) / top)))
+}
+
+const scratch = new DataView(new ArrayBuffer(2))
+export const f16bits = (x: number) => {
+  scratch.setFloat16(0, x, true)
+  return scratch.getUint16(0, true)
+}

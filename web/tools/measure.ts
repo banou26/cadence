@@ -1,0 +1,128 @@
+// Drives harness entries in the rig's Chrome and writes each answer, with the card's state beside it, to
+// $CADENCE_OUT/results/<label>-<step>.json. Run only through rig/run.sh: npm run measure -- <plan> [label]
+import { existsSync, readFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+
+import { call, openHarness, writeResult } from '../tests/rig.ts'
+
+type Step = [string, keyof Window['cadence'], unknown[], number]
+
+const SAMPLES = [0, 180, 360, 540, 720, 900, 1080, 1260, 1440, 1500, 1620, 1800, 1980, 2160, 2340, 2520, 2700, 2880, 3060, 3240, 3420, 3600, 3780, 3960, 4140]
+const SYNTH = [0, 1, 24, 47]
+
+const plans: Record<string, Step[]> = {
+  probe: [
+    ['adapters', 'adapters', [], 60_000],
+    ['support', 'support', [], 60_000],
+    ...(['no-preference', 'prefer-hardware', 'prefer-software'] as const).flatMap((accel): Step[] => [
+      [`formats-ep-${accel}`, 'formats', ['ep', accel, 240], 120_000],
+      [`formats-synth-hevc10-${accel}`, 'formats', ['synth-hevc10', accel, 48], 60_000],
+      [`formats-synth-h264-${accel}`, 'formats', ['synth-h264', accel, 48], 60_000],
+    ]),
+    ...(['prefer-hardware', 'prefer-software'] as const).flatMap((accel): Step[] => [
+      [`ways-synth-hevc10-${accel}`, 'ways', ['synth-hevc10', accel, SYNTH, 'default', 100, 48], 300_000],
+      [`ways-synth-h264-${accel}`, 'ways', ['synth-h264', accel, SYNTH, 'default', 100, 48], 300_000],
+    ]),
+    ['ways-ep-prefer-hardware', 'ways', ['ep', 'prefer-hardware', SAMPLES, 'default'], 900_000],
+    ['ways-ep-prefer-hardware-low-power', 'ways', ['ep', 'prefer-hardware', [0, 1500, 2880], 'low-power'], 600_000],
+  ],
+  rate: [
+    ['adapters', 'adapters', [], 60_000],
+    ['rate-alone', 'rate', ['ep', 'prefer-hardware', 4316, {}, 3], 900_000],
+    ['rate-canvas', 'rate', ['ep', 'prefer-hardware', 4316, { canvas: true }, 3], 900_000],
+    ['rate-load2', 'rate', ['ep', 'prefer-hardware', 1000, { loadMs: 2 }, 2], 900_000],
+    ['rate-load20', 'rate', ['ep', 'prefer-hardware', 1000, { loadMs: 20 }, 2], 900_000],
+    ['rate-canvas-load20', 'rate', ['ep', 'prefer-hardware', 1000, { canvas: true, loadMs: 20 }, 2], 900_000],
+    ['rate-load2-low-power', 'rate', ['ep', 'prefer-hardware', 1000, { loadMs: 2, power: 'low-power' }, 2], 900_000],
+    ['rate-load20-low-power', 'rate', ['ep', 'prefer-hardware', 500, { loadMs: 20, power: 'low-power' }, 2], 900_000],
+  ],
+}
+
+const CASES = [19, 191, 339, 47, 63]
+plans.cases = (['default', 'low-power'] as const).flatMap((power) => CASES.map((shot): Step => [`case-${shot}-${power}`, 'scoutCase', [shot, power, 2], 600_000]))
+
+// Timings (spec 5): per adapter and shot, rounds of a warm-up and three runs, kept only when the 5090 carries no other
+// job before and after the round (the AMD part is never shared); then one run with timestamp queries for the GPU clock.
+const TIMED = [9, 0, 113, 47, 63, 44, 334, 41, 6]
+const quiet = () => cardState().jobs.length === 0 && !existsSync('/home/banou/dev/cadence/out/agents/lead/CLEAN-RUN')
+  && !execFileSync('sh', ['-c', "pgrep -f 'cadence[.]episode|steamapp[s]/common' || true"], { encoding: 'utf8' }).trim()
+const timing = async (page: Parameters<typeof call>[0], label: string, wait: number) => {
+  for (const power of ['default', 'low-power'] as const) {
+    for (const shot of TIMED) {
+      const rounds: unknown[] = []
+      let kept: unknown
+      const until = Date.now() + wait * 1000
+      while (!kept && Date.now() < until) {
+        const before = cardState()
+        const ok = power === 'low-power' || quiet()
+        if (!ok) {
+          await new Promise((resolve) => setTimeout(resolve, 2000))
+          continue
+        }
+        const answer = await call(page, 'scoutCase', [shot, power, 4, false], 600_000)
+        const after = cardState()
+        const clean = power === 'low-power' || quiet()
+        rounds.push({ before, after, clean, walls: answer.walls, differences: answer.differences })
+        if (clean) kept = answer
+      }
+      // no quiet round in the wait: one round on the busy card, an upper bound and named one
+      const busy = kept ? null : { before: cardState(), answer: await call(page, 'scoutCase', [shot, power, 4, false], 600_000), after: cardState() }
+      const clocks = await call(page, 'scoutCase', [shot, power, 2, true], 600_000)
+      writeResult(`${label}-${power}-${shot}.json`, { shot, power, kept: kept ?? null, busy, rounds, clocks, quietFound: !!kept })
+      console.log(`${power} ${shot}: ${kept ? 'quiet' : 'NO QUIET ROUND'}`)
+    }
+  }
+}
+
+// the episode's shots from the reference's table, in calls of a few shots each
+const table = () => {
+  const rows = readFileSync(`${process.env.CADENCE_GOLDEN}/table.jsonl`, 'utf8').trim().split('\n').map((line) => JSON.parse(line))
+  const shots = rows.map((r) => ({ shot: r.shot, first: r.frames[0], n: r.n }))
+  const steps: Step[] = []
+  for (let i = 0; i < shots.length; i += 8) steps.push([`table-${String(i).padStart(3, '0')}`, 'scoutTable', [shots.slice(i, i + 8), 'default'], 1_200_000])
+  return steps
+}
+
+const cardState = () => {
+  const apps = execFileSync('nvidia-smi', ['--query-compute-apps=pid,used_memory', '--format=csv,noheader'], { encoding: 'utf8' })
+  const jobs = apps.trim().split('\n').filter(Boolean).map((line) => {
+    const pid = line.split(',')[0]!.trim()
+    let args = ''
+    try {
+      args = readFileSync(`/proc/${pid}/cmdline`, 'utf8').replaceAll('\0', ' ').slice(0, 90)
+    } catch {}
+    return `${line.trim()} ${args}`
+  }).filter((job) => /python|ffmpeg|\.exe/.test(job))
+  return { at: new Date().toISOString(), load: readFileSync('/proc/loadavg', 'utf8').trim(), jobs }
+}
+
+const [plan = 'probe', label = plan, only] = process.argv.slice(2)
+const steps = plan === 'table' ? table() : plan === 'timing' ? [] : plans[plan]
+if (!steps) throw new Error(`no plan ${plan}: ${Object.keys(plans).join(', ')}`)
+const { page, close } = await openHarness()
+if (plan === 'timing') {
+  await timing(page, label, Number(only ?? 900))
+  await close()
+  process.exit(0)
+}
+const consoleLines: string[] = []
+page.on('console', (message) => consoleLines.push(`${message.type()} ${message.text()}`))
+let failed = 0
+for (const [name, entry, args, ms] of steps) {
+  if (only && !name.includes(only)) continue
+  const before = cardState()
+  const t0 = Date.now()
+  try {
+    const answer = await call(page, entry, args as never, ms)
+    writeResult(`${label}-${name}.json`, { name, entry, args, before, after: cardState(), seconds: (Date.now() - t0) / 1000, answer })
+    console.log(`${name}: done in ${((Date.now() - t0) / 1000).toFixed(1)} s`)
+  } catch (error) {
+    failed++
+    writeResult(`${label}-${name}.json`, { name, entry, args, before, after: cardState(), error: String(error) })
+    console.log(`${name}: FAILED ${String(error).slice(0, 300)}`)
+    if (String(error).includes('no answer')) break
+  }
+}
+writeResult(`${label}-console.txt`, consoleLines)
+await close()
+process.exit(failed ? 1 : 0)

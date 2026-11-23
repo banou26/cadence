@@ -1,0 +1,170 @@
+import type { Gpu, Power } from '../src/device.ts'
+import type { Scouted } from '../src/scout/index.ts'
+
+import { bind, open, pipeline, scoped, storage } from '../src/device.ts'
+import { H, lumaTable, STOP, W } from '../src/host.ts'
+import { scout } from '../src/scout/index.ts'
+import arithmetic from '../src/wgsl/arithmetic.wgsl?raw'
+import levelsWgsl from '../src/wgsl/levels.wgsl?raw'
+
+// The scout against the reference's golden cases (its own luma, uploaded), and over the episode on the Y plane the dev
+// server decodes with ffmpeg (spec 2.3, rule 3: no way Chrome offers for the HEVC Main 10 source keeps its 10 bits).
+
+const gpus = new Map<Power, Promise<{ g: Gpu, s: Awaited<ReturnType<typeof scout>> }>>()
+const ready = (power: Power) => {
+  if (!gpus.has(power)) gpus.set(power, (async () => { const g = await open(power); return { g, s: await scout(g) } })())
+  return gpus.get(power)!
+}
+
+const fetchBytes = async (url: string) => {
+  const response = await fetch(url)
+  if (!response.ok) throw new Error(`${url}: ${response.status} ${await response.text()}`)
+  return response.arrayBuffer()
+}
+
+type Case = Record<string, unknown> & { n: number, 'still pairs': number[], 'still lows': number[], 'still tau': number, 'still counts': number[],
+  'luma still': boolean, picks: number[], m4: number[], free: boolean, 'B source'?: string, 'B tau'?: number, stride?: number, B?: number[], 'B mean'?: number }
+
+const verdictOf = (c: Case) =>
+  c.n < 2 ? 'one frame' : c.n <= 3 ? 'short' : c.n > 360 ? 'passed' : c['luma still'] ? 'still' : c.free && (c['B mean'] ?? 1) < STOP ? 'bound' : 'goes on'
+
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
+
+/** Differences between the scout's numbers and a golden case's, field by field (class 1: every one must be equal). */
+export const differences = (c: Case, got: Scouted) => {
+  const out: Record<string, unknown> = {}
+  const check = (name: string, want: unknown, have: unknown) => { if (!same(want, have)) out[name] = { want, have } }
+  check('verdict', verdictOf(c), got.verdict)
+  if (c.n > 3 && c.n <= 360) {
+    check('still pairs', c['still pairs'], got.still?.pairs)
+    check('still lows', c['still lows'], got.still?.lows)
+    check('still tau', c['still tau'], got.still?.tau)
+    check('still counts', c['still counts'], got.still?.counts)
+    check('luma still', c['luma still'], got.still?.still)
+    check('picks', c.picks, got.picks)
+    check('m4', c.m4, got.m4)
+    check('free', c.free, got.free)
+    if (c.B) {
+      check('stride', c.stride, got.bound?.stride)
+      check('B', c.B, got.bound?.counts)
+      check('B mean', c['B mean'], got.bound?.mean)
+    }
+  }
+  return out
+}
+
+/** One golden shot on one adapter: the reference's luma uploaded, the scout run, every number compared. */
+export const scoutCase = async (shot: number, power: Power, runs = 1, timed = false) => {
+  const { g, s } = await ready(power)
+  const c = await (await fetch(`/golden/cases/${shot}/case.json`)).json() as Case
+  const frames: GPUBuffer[] = []
+  const t0 = performance.now()
+  for (let i = 0; i < c.n; i++) frames.push(storage(g.device, new Uint16Array(await fetchBytes(`/golden/cases/${shot}/full-${i}.f16`))))
+  await g.device.queue.onSubmittedWorkDone()
+  const upload = performance.now() - t0
+  const given = c['B source'] === 'reference' ? { tau: c['B tau']!, stride: c.stride! } : undefined
+  const pick = c['r0 pick'] as number | undefined
+  let r0: { pick: number, differing: number, largest: number, first: number } | undefined
+  if (pick !== undefined) {
+    const want = new Float32Array(await fetchBytes(`/golden/cases/${shot}/r0-${pick}.f32`))
+    const have = await s.reading(frames[pick]!, frames[pick + 1]!)
+    const wantBits = new Uint32Array(want.buffer), haveBits = new Uint32Array(have.buffer)
+    let differing = 0, largest = 0, first = -1
+    for (let i = 0; i < want.length; i++) {
+      if (wantBits[i] !== haveBits[i]) {
+        differing++
+        largest = Math.max(largest, Math.abs(want[i]! - have[i]!))
+        if (first < 0) first = i
+      }
+    }
+    r0 = { pick, differing, largest, first }
+  }
+  const results: Scouted[] = []
+  for (let i = 0; i < runs; i++) results.push(await s.run(frames, given, timed))
+  for (const f of frames) f.destroy()
+  const last = results.at(-1)!
+  return {
+    shot,
+    power,
+    info: g.info,
+    n: c.n,
+    upload,
+    differences: results.map((r) => differences(c, r)),
+    r0,
+    verdict: last.verdict,
+    walls: results.map((r) => r.ms.wall),
+    gpu: results.map((r) => r.ms.gpu),
+    waits: last.waits,
+    longestSubmit: Math.max(...results.map((r) => r.longestSubmit)),
+    uncaptured: [...g.uncaptured],
+  }
+}
+
+const levelsFor = async (g: Gpu) => {
+  const pipe = await pipeline(g.device, 'levels', arithmetic + '\n' + levelsWgsl)
+  const table = storage(g.device, lumaTable(10))
+  return { pipe, table }
+}
+const levels = new Map<Power, ReturnType<typeof levelsFor>>()
+
+/** The scout on the episode's shots, on luma made on the card from the Y plane the dev server decodes. */
+export const scoutTable = async (shots: { shot: number, first: number, n: number }[], power: Power) => {
+  const { g, s } = await ready(power)
+  const { device } = g
+  if (!levels.has(power)) levels.set(power, levelsFor(g))
+  const { pipe, table } = await levels.get(power)!
+  const size = W * H * 2
+  const rows = []
+  for (const { shot, first, n } of shots) {
+    if (n <= 3 || n > 360) {
+      rows.push({ shot, n, verdict: (await s.run(Array.from({ length: n }, () => table))).verdict })
+      continue
+    }
+    const t0 = performance.now()
+    const frames = await scoped(device, 'levels', async () => {
+      const response = await fetch(`/y/${first}/${n}`)
+      if (!response.ok || !response.body) throw new Error(`/y/${first}/${n}: ${response.status}`)
+      const reader = response.body.getReader()
+      const out: GPUBuffer[] = []
+      const pending = new Uint8Array(size)
+      let filled = 0
+      while (out.length < n) {
+        const { done, value } = await reader.read()
+        if (done) break
+        let at = 0
+        while (at < value.length) {
+          const take = Math.min(size - filled, value.length - at)
+          pending.set(value.subarray(at, at + take), filled)
+          filled += take
+          at += take
+          if (filled === size) {
+            const codes = storage(device, pending)
+            const frame = storage(device, size)
+            const encoder = device.createCommandEncoder()
+            const pass = encoder.beginComputePass()
+            pass.setPipeline(pipe)
+            pass.setBindGroup(0, bind(device, pipe, [codes, table, frame]))
+            pass.dispatchWorkgroups(Math.min(65535, Math.ceil(size / 4 / 256)), Math.ceil(size / 4 / 256 / 65535))
+            pass.end()
+            device.queue.submit([encoder.finish()])
+            codes.destroy()
+            out.push(frame)
+            filled = 0
+          }
+        }
+      }
+      if (out.length !== n) throw new Error(`shot ${shot}: ${out.length} frames of ${n}`)
+      return out
+    })
+    await device.queue.onSubmittedWorkDone()
+    const decode = performance.now() - t0
+    const r = await s.run(frames)
+    for (const f of frames) f.destroy()
+    rows.push({
+      shot, n, verdict: r.verdict, decode, wall: r.ms.wall, waits: r.waits, longestSubmit: r.longestSubmit,
+      stillTau: r.still?.tau, stillLows: r.still?.lows, stillCounts: r.still?.counts, picks: r.picks, m4: r.m4, free: r.free,
+      stride: r.bound?.stride, B: r.bound?.counts, Bmean: r.bound?.mean,
+    })
+  }
+  return { power, info: g.info, rows, uncaptured: [...g.uncaptured] }
+}

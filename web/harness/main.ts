@@ -1,6 +1,8 @@
 import type { Gpu, Power } from '../src/device.ts'
 
 import { bind, dispatch, open, pipeline, read, scoped, storage } from '../src/device.ts'
+import { formats, rate, support, ways } from './probe.ts'
+import { scoutCase, scoutTable } from './scout.ts'
 import trivialWgsl from './trivial.wgsl?raw'
 
 // The page the rig's Chrome opens. Every entry takes and returns JSON, so a test drives it with page.evaluate.
@@ -49,7 +51,7 @@ const trivial = async (power: Power, count = 1 << 20) => {
   })
 }
 
-const entries = { adapters, trivial }
+const entries = { adapters, trivial, support, formats, rate, ways, scoutCase, scoutTable }
 
 declare global {
   interface Window {

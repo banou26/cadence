@@ -1,0 +1,69 @@
+/// <reference types="node" />
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { describe, expect, it } from 'vite-plus/test'
+
+import { f16bits, linspaceLong, lumaTable, MOVES, noisePicks, PIXELS, POINTS, share, STOP, strideOf, SUPPORT, unnormalized } from '../src/host.ts'
+
+// The host's numbers decide what the card is asked: which pairs, which threshold, which count is over a bound. Each is
+// held here to the reference's own answer on every shot of the episode (tests/golden/verdicts.json, tools/golden.py).
+
+type Row = { shot: number, n: number, kind: string, stillPairs?: number[], picks?: number[], free?: boolean, stride?: number, Bsource?: string }
+const rows = (JSON.parse(readFileSync(join(import.meta.dirname, 'golden', 'verdicts.json'), 'utf8')) as { shots: Row[] }).shots
+
+describe('thresholds on counts, as the reference compares a float32 mean with a double', () => {
+  it('a pick that leaves 5184 of 518400 points over 4 codes cannot move, 5185 can', () => {
+    expect(share(5184, POINTS) < MOVES).toBe(true)
+    expect(share(5185, POINTS) < MOVES).toBe(false)
+  })
+
+  it('a pair with 2073 pixels outside is still, 2074 is not', () => {
+    expect(share(2073, PIXELS) <= SUPPORT).toBe(true)
+    expect(share(2074, PIXELS) <= SUPPORT).toBe(false)
+  })
+
+  it('the tab stops a little over the reference\'s 0.5%, never under it', () => {
+    expect(STOP).toBeGreaterThan(0.005)
+    expect(STOP).toBeLessThan(0.00527)
+  })
+})
+
+describe('the pairs the scout reads are the reference\'s, on every shot of the episode', () => {
+  const scouted = rows.filter((r) => r.stillPairs)
+  it('covers the shots of 2 to 360 frames', () => expect(scouted.length).toBeGreaterThan(400))
+
+  it('the still test\'s eight pairs (torch.linspace(0, n - 2, 8).long())', () => {
+    const off = scouted.filter((r) => JSON.stringify(linspaceLong(r.n - 2, 8)) !== JSON.stringify(r.stillPairs)).map((r) => r.shot)
+    expect(off).toEqual([])
+  })
+
+  it('the threshold picks of tracks._noise', () => {
+    const off = scouted.filter((r) => JSON.stringify(noisePicks(r.n).picks) !== JSON.stringify(r.picks)).map((r) => r.shot)
+    expect(off).toEqual([])
+  })
+
+  it('the stride of a free shot', () => {
+    const free = scouted.filter((r) => r.Bsource === 'free')
+    expect(free.length).toBeGreaterThan(50)
+    expect(free.filter((r) => strideOf(r.n) !== r.stride).map((r) => r.shot)).toEqual([])
+  })
+})
+
+describe('positions and luma', () => {
+  it('grid_sample puts the identity\'s positions up to 1.2e-4 px off the pixel, never further', () => {
+    let off = 0
+    for (let x = 0; x < 1920; x++) {
+      const d = Math.abs(unnormalized(x, 1920) - x)
+      expect(d).toBeLessThanOrEqual(1.25e-4)
+      if (d) off++
+    }
+    expect(off).toBe(544)
+  })
+
+  it('black is 0 and white is 65280 / 65535, rounded to half precision', () => {
+    const t = lumaTable(10)
+    expect(t[64]).toBe(0)
+    expect(t[940]).toBe(f16bits(Math.f16round(65280 / 65535)))
+    expect(t[40]).toBe(f16bits(Math.f16round(65280 / 65535 * -24 / 876)))
+  })
+})

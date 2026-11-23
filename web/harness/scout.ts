@@ -2,7 +2,7 @@ import type { Gpu, Power } from '../src/device.ts'
 import type { Scouted } from '../src/scout/index.ts'
 
 import { bind, open, pipeline, scoped, storage } from '../src/device.ts'
-import { H, lumaTable, STOP, W } from '../src/host.ts'
+import { ended, H, lumaTable, W } from '../src/host.ts'
 import { pacer } from '../src/pace.ts'
 import { scout } from '../src/scout/index.ts'
 import arithmetic from '../src/wgsl/arithmetic.wgsl?raw'
@@ -38,7 +38,7 @@ type Case = Record<string, unknown> & { n: number, 'still pairs': number[], 'sti
   'luma still': boolean, picks: number[], m4: number[], free: boolean, 'B source'?: string, 'B tau'?: number, stride?: number, B?: number[], 'B mean'?: number }
 
 const verdictOf = (c: Case) =>
-  c.n < 2 ? 'one frame' : c.n <= 3 ? 'short' : c.n > 360 ? 'passed' : c['luma still'] ? 'still' : c.free && (c['B mean'] ?? 1) < STOP ? 'bound' : 'goes on'
+  c.n < 2 ? 'one frame' : c.n <= 3 ? 'short' : c.n > 360 ? 'passed' : c['luma still'] ? 'still' : ended(c.free, c['B mean'] ?? 1) ? 'bound' : 'goes on'
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 

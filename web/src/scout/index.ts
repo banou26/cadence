@@ -3,7 +3,7 @@ import type { Pace, Timed } from '../pace.ts'
 
 import { bind, pipeline, scoped, storage, uniform } from '../device.ts'
 import { clocked, pacer } from '../pace.ts'
-import { clip, f32, H, IDENTITY, LONGEST, median, MOVES, noisePicks, PIXELS, POINTS, positions, share, STOP, strideOf, SUPPORT, W, linspaceLong } from '../host.ts'
+import { clip, ended, f32, H, IDENTITY, LONGEST, median, MOVES, noisePicks, PIXELS, POINTS, positions, share, strideOf, SUPPORT, W, linspaceLong } from '../host.ts'
 import arithmetic from '../wgsl/arithmetic.wgsl?raw'
 import identityWgsl from '../wgsl/identity.wgsl?raw'
 import selectWgsl from '../wgsl/select.wgsl?raw'
@@ -11,7 +11,7 @@ import stillWgsl from '../wgsl/still.wgsl?raw'
 
 /** What the scout decides for a shot before any seed: one frame, `short` (3 frames or fewer: no chain of 3 moves fits),
  * `passed` (over LONGEST frames: the caller passes it through), `still` (the luma still test, spec 3.2), `bound` (no pick
- * can move, so tau is 8/3 codes, and the bound B over the linked pairs is under STOP), or `goes on` (seeds needed). */
+ * can move, so tau is 8/3 codes, and the bound B over the linked pairs is under STOP: `ended`), or `goes on` (seeds needed). */
 export type Verdict = 'one frame' | 'short' | 'passed' | 'still' | 'bound' | 'goes on'
 
 /** Every number the scout made, in the units the reference's golden cases hold (counts, float32 values). */
@@ -214,7 +214,7 @@ export const scout = async (g: Gpu, pace: Pace = pacer()) => {
       for (const c of bCounts) mean += share(c, POINTS)
       mean /= Math.max(1, linked)
       for (const b of made) b.destroy()
-      const verdict: Verdict = isStill ? 'still' : free && mean < STOP ? 'bound' : 'goes on'
+      const verdict: Verdict = isStill ? 'still' : ended(free, mean) ? 'bound' : 'goes on'
       const wall = performance.now() - t0
       const submits = await Promise.all(tally.submits)
       return {

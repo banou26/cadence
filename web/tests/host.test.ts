@@ -3,12 +3,12 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vite-plus/test'
 
-import { f16bits, linspaceLong, lumaTable, MOVES, noisePicks, PIXELS, POINTS, share, STOP, strideOf, SUPPORT, unnormalized } from '../src/host.ts'
+import { ended, f16bits, IDENTITY, linspaceLong, lumaTable, MOVES, noisePicks, PIXELS, POINTS, share, strideOf, SUPPORT, unnormalized } from '../src/host.ts'
 
 // The host's numbers decide what the card is asked: which pairs, which threshold, which count is over a bound. Each is
 // held here to the reference's own answer on every shot of the episode (tests/golden/verdicts.json, tools/golden.py).
 
-type Row = { shot: number, n: number, kind: string, stillPairs?: number[], picks?: number[], free?: boolean, stride?: number, Bsource?: string }
+type Row = { shot: number, n: number, kind: string, stillPairs?: number[], picks?: number[], free?: boolean, stride?: number, Bsource?: string, Bmean?: number }
 const rows = (JSON.parse(readFileSync(join(import.meta.dirname, 'golden', 'verdicts.json'), 'utf8')) as { shots: Row[] }).shots
 
 describe('thresholds on counts, as the reference compares a float32 mean with a double', () => {
@@ -22,9 +22,33 @@ describe('thresholds on counts, as the reference compares a float32 mean with a 
     expect(share(2074, PIXELS) <= SUPPORT).toBe(false)
   })
 
-  it('the tab stops a little over the reference\'s 0.5%, never under it', () => {
-    expect(STOP).toBeGreaterThan(0.005)
-    expect(STOP).toBeLessThan(0.00527)
+})
+
+// B bounds from above what the candidates allow: between the two the reference may still attempt the shot, so the tab
+// ends a free shot only under the reference's 0.5% less a margin, never over it.
+describe('the bound ends a shot on the side that repeats less', () => {
+  it('a free shot whose B is 0.5% or more goes on', () => {
+    expect(ended(true, share(2593, POINTS))).toBe(false)
+    expect(ended(true, share(2598, POINTS))).toBe(false)
+    expect(ended(true, IDENTITY)).toBe(false)
+  })
+
+  it('so does one inside the margin, under 0.5%', () => {
+    expect(ended(true, share(2592, POINTS))).toBe(false)
+    expect(ended(true, share(2591, POINTS))).toBe(false)
+    expect(ended(true, 0.0049)).toBe(false)
+  })
+
+  it('a free shot under the margin is ended, a shot that is not free never', () => {
+    expect(ended(true, share(2487, POINTS))).toBe(true)
+    expect(ended(true, 0)).toBe(true)
+    expect(ended(false, 0)).toBe(false)
+  })
+
+  it('on the reference\'s luma, it ends no free shot the reference attempts or links', () => {
+    const free = rows.filter((r) => r.Bsource === 'free' && r.Bmean !== undefined)
+    expect(free.length).toBeGreaterThan(50)
+    expect(free.filter((r) => !['stopped', 'still', 'one frame'].includes(r.kind) && ended(true, r.Bmean!)).map((r) => r.shot)).toEqual([])
   })
 })
 

@@ -7,12 +7,17 @@ export const H = 1080
 export const PIXELS = W * H
 export const POINTS = (W / 2) * (H / 2)
 
-// src/cadence/tracks.py and evaluate.py at the snapshot; the tab stops a shot under IDENTITY plus a margin (spec 3.5)
+// src/cadence/tracks.py and evaluate.py at the snapshot
 export const SUPPORT = 0.001
 export const MOVES = 0.01
 export const LEAST = 0.002
 export const IDENTITY = 0.005
-export const STOP = IDENTITY + 0.0002
+// The bound B is at least what the candidates allow on the same luma (every pair's count is at least each candidate's
+// support, over the same pairs at the same tau), so on the reference's luma B under IDENTITY already stops only shots
+// the reference stops. The margin is for the luma the tab reads, which moves B (by up to 0.34% of it on the served Y
+// plane), and lies on the side that repeats less: a shot ended between the reach and B could be one the reference
+// attempts, the one error a scout may not make.
+export const STOP = IDENTITY - 0.0002
 export const COARSE = 24
 export const STRIDES = [1, 2, 4, 8]
 export const LONGEST = 360
@@ -26,6 +31,9 @@ export const unnormalized = (s: number, size: number) => {
 
 /** The identity's positions on an axis: what every pixel reads, whose centre is at its own index. */
 export const positions = (size: number) => Float32Array.from({ length: size }, (_, x) => unnormalized(x, size))
+
+/** Whether a shot no pick can move (`free`) is ended by its bound: the mean B over its linked pairs under STOP. */
+export const ended = (free: boolean, mean: number) => free && mean < STOP
 
 /** A float32 mean of `count` of `total` ones (torch's mean of a bool mask, as the reference compares it). */
 export const share = (count: number, total: number) => f32(count / total)

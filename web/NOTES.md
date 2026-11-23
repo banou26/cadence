@@ -56,7 +56,7 @@ decoder. The cheapest exit to judge next: `copyExternalImageToTexture` into `rgb
 
 What it decides before any seed: `one frame`, `short` (3 frames or fewer), `passed` (over 360), `still` (spec 3.2: the
 still test on luma), `bound` (every threshold pick has m4 at most 5184 of 518,400 points, so tau is 8/3 codes and the
-shot does not step; the bound B of the verifier's proof over the linked pairs is under 0.0052), else `goes on`. Two
+shot does not step; the bound B of the verifier's proof over the linked pairs is under 0.0048, `host.STOP`), else `goes on`. Two
 read-backs a shot. Submits are cut by what they measure (`src/pace.ts`, below).
 
 - **Equal to the bit** on the reference's own luma, on both GPUs, on 12 golden shots (0, 6, 9, 19, 41, 44, 47, 63, 113,
@@ -118,3 +118,19 @@ Measured in the rig without the developer flag (`type` absent; `results/` in `ou
   in fresh rigs, the card carrying 1 to 5 other jobs at every sample (upper bounds), ms a source frame, best and median
   over 44 arms: shot 0 0.061 / 0.082 before, 0.062 / 0.085 now; shot 6 0.065 / 0.101, 0.064 / 0.094; shot 113 0.066 /
   0.096, 0.067 / 0.096. Over all nine timed shots, three alternations: the medians' geometric mean 0.97 of before.
+
+## The bound's margin, on the side that repeats less (second pass)
+
+The first pass ended a free shot when B was under 0.0052, but B is an upper bound of what the reference's candidates allow:
+between the reach and B the reference may still attempt the shot, and stopping a shot the reference attempts is the one
+error a scout may not make. By the code, on the same luma B is never under the reach: every linked pair's count is at
+least each candidate's decisive support, at the same tau (8/3 codes, which `_noise` gives when no pick can move) and the
+same stride, and the mean is over the same pairs. So on the reference's luma B under 0.005 itself ends only shots the
+reference stops; the margin is for the luma the tab reads, which moves B (by 1.3e-4 at most, 0.34% of it, on the served Y
+plane over the 49 shots free on both). `STOP` is therefore `IDENTITY - 0.0002` = 0.0048; `tests/host.test.ts` fails with
+the old 0.0052 and with 0.005 itself.
+
+The table again over all 548 shots (served Y, 5090, 2026-11-24 08:32 to 08:40): every verdict and every number (still
+counts, m4, B) equal to the first pass's; no shot the reference attempts is stopped; the bound still ends 47, 62 and 478
+(B 0.0019 to 0.0028). The change costs no shot: no free shot has B in 0.0045 to 0.0055 (the nearest over 0.0028 is
+0.0062). 6.2 s of scout for 32,846 frames on a busy card; 12 submits awaited over the episode, the longest 36 ms.

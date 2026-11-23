@@ -811,18 +811,17 @@ def _motions(frames: Tensor, full: Tensor, chain: Chain, pairs: list[Pair], tau:
     first and last move, where nothing measured them: shot 243's trees were given the last move, 2.5 and 5.7 px short;
     nearest a move first); a chain that starts or ends on ones extended frame by frame while the frames say it moves or
     is hidden, on its region less what the identity explains decisively against the trend (a drawing held in front,
-    that the region slides under, does not hold it). A frame judged is measured from its trend refined first at half
-    resolution (`_refined`: at full resolution grain fixed to the screen held ep-a92's dark wall back) and voted on
-    (`_judge` on luma `full`; hidden where its region shows less texture than its moves and its 8 nearest moves do);
-    where that is not a move within a pixel of the trend it is searched (`_search` from the trend; a pair under 5 px a
-    frame over two frames, from the move before it) on what neither the identity nor a moving track of `others`
+    that the region slides under, does not hold it). A frame judged is measured from its trend (past the moves refined
+    first at half resolution, `_refined`: at full resolution grain fixed to the screen held ep-a92's dark wall back) and
+    voted on (`_judge` on luma `full`; hidden where its region shows less texture than its moves and its 8 nearest moves
+    do); where that is not a move within a pixel of the trend it is searched (`_search` from the trend; a pair under 5
+    px a frame over two frames, from the move before it) on what neither the identity nor a moving track of `others`
     (matrices per frame, solved before) explains, in its region and what the trend brought into the frame since: a step
-    the search trusts is a move; one it finds clearly better but cannot trust, where the measure left the trend too,
-    ends the track (ep-a79's pan read 29 px for 20 on a bookshelf); elsewhere the guess stays. On consecutive frames a
-    move on ones over 1 px plus 5 percent off the curve through the moves around it, that holds under half the cells its
-    nearest move holds (`_holds`), is a redraw at the candidate within that tolerance of the curve that holds the most
-    of its cells (the parts of its drawing that held). A redraw takes the trend of the moves around it, past them its
-    own. The model is similarity when most moves are, else translation, every motion on it."""
+    the search trusts is a move, elsewhere the guess stays. On consecutive frames a move on ones over 1 px plus 5
+    percent off the curve through the moves around it, that holds under half the cells its nearest move holds
+    (`_holds`), is a redraw at the candidate within that tolerance of the curve that holds the most of its cells (the
+    parts of its drawing that held). A redraw takes the trend of the moves around it, past them its own. The model is
+    similarity when most moves are, else translation, every motion on it."""
     size = tuple(frames.shape[-2:])
     models = [pairs[q].models[k] for q, k in chain.picks.items()]
     model = 'similarity' if 2 * models.count('similarity') > len(models) else 'translation'
@@ -868,8 +867,7 @@ def _motions(frames: Tensor, full: Tensor, chain: Chain, pairs: list[Pair], tau:
                                                                                     model, tau)
         m = _measure(frames, [q], [init], [region], model, tau)[0]
         state, move = _judge(full, q, region, m, expected, texture, tau, size), _shift(m, size)
-        near = np.abs(move - expected).max() <= 1
-        if state == MOVE and near:
+        if state == MOVE and np.abs(move - expected).max() <= 1:
             return state, move, expected, region
         prior = moves.get(q - step) if np.abs(expected).max() < 5 else None
         a = q if prior is None else min(q, q - step)
@@ -877,7 +875,7 @@ def _motions(frames: Tensor, full: Tensor, chain: Chain, pairs: list[Pair], tau:
                         wide.get(a, region if a == q else regions[a]), [o for o in others if not torch.equal(o[q], o[q + 1])],
                         model, tau)
         if found is None or not found[1]:
-            return state if found is None or near else None, move, expected, region
+            return state, move, expected, region
         cells = found[2] if a == q else _carry(found[2], _motion(prior, size))
         return MOVE, found[0] - (0 if prior is None else prior), expected, cells
     wide = {}

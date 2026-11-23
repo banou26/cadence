@@ -471,8 +471,8 @@ def write_complete(video: Path, source: Source, out: Path) -> None:
 
     Four things ffmpeg does by itself are kept out: its cut loses a subtitle event under way at the cut; where it seeks
     a sound track to the picture's key frame before the start (an mp4) it shifts every track later; given no default
-    mark, it marks the first track of each kind default; and, with an attachment among the tracks, its interleaving
-    writes a subtitle line up to the gap before it ahead of its time, where a player that seeks does not find it.
+    mark, it marks the first track of each kind default; and an attachment mapped from the sound's own input makes it
+    read that whole input first (the sound ahead of the picture, or held in memory): they come from one sought to its end.
     """
     start, length = _time(source, source.first), float(source.count / source.fps)
     run = lambda *args: subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-y', *args], capture_output=True, check=True)
@@ -489,13 +489,13 @@ def write_complete(video: Path, source: Source, out: Path) -> None:
         for k, (text, s) in enumerate(zip(texts, found)):
             text.write_bytes(_retimed(text.read_bytes().decode(), start).encode())
             marks = '+'.join(d for d, on in s['disposition'].items() if on) or '0'
-            subs += ['-map', f'{k + 2}:s', f'-disposition:s:{k}', marks,
+            subs += ['-map', f'{k + 3}:s', f'-disposition:s:{k}', marks,
                      *[a for tag in s.get('tags', {}).items() for a in (f'-metadata:s:s:{k}', '='.join(tag))]]
         cut = (['-ss', f'{start:.6f}'], ['-copypriorss', '0']) if start else ([], [])
-        run('-i', str(video), *cut[0], '-i', str(source.path), *[a for text in texts for a in ('-i', str(text))],
-            '-map', '0:v:0', '-map', '1:a?', *subs, '-map', '1:t?', '-map_metadata', '1', '-c', 'copy', *cut[1], '-t',
-            f'{length:.6f}', '-disposition:v:0', 'default', '-max_interleave_delta', '0', '-f', 'matroska',
-            str(partial))
+        run('-i', str(video), *cut[0], '-i', str(source.path), '-sseof', '-0.001', '-i', str(source.path),
+            *[a for text in texts for a in ('-i', str(text))], '-map', '0:v:0', '-map', '1:a?', *subs, '-map', '2:t?',
+            '-map_metadata', '1', '-c', 'copy', *cut[1], '-t', f'{length:.6f}', '-disposition:v:0', 'default', '-f',
+            'matroska', str(partial))
         partial.rename(out)
     except subprocess.CalledProcessError as error:
         raise RuntimeError(error.stderr.decode(errors='replace').strip().split('\n')[0]) from None

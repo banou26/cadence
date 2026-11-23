@@ -6,6 +6,7 @@ import queue
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from concurrent.futures import Future
@@ -951,3 +952,34 @@ def test_the_complete_file_keeps_each_line_beside_its_picture_so_a_player_that_s
                           capture_output=True, text=True, check=True).stdout.split()
     times = [t for _, t in sorted((int(p), float(t)) for t, p in (row.strip(',').split(',')[:2] for row in rows))]
     assert len(times) > 4000 and max(w - t for w, t in zip(itertools.accumulate(times, max), times)) < 0.5
+
+
+def test_the_complete_file_bears_its_name_only_once_it_is_whole(completed, rich, monkeypatch, tmp_path):
+    """A run stopped while ffmpeg writes must leave no file that looks like a complete one."""
+    _, folder, _, _ = completed
+    out, run, early = tmp_path / 'clip.mkv', subprocess.run, []
+    monkeypatch.setattr(subprocess, 'run', lambda *a, **kw: [run(*a, **kw), early.append(out.exists())][0])
+    episode.write_complete(folder / 'rich-0000-59.94.mp4', episode.probe(rich[0], START, 10.0)._replace(count=81 - LEAD), out)
+    assert early and not any(early) and out.exists()
+
+
+def test_the_complete_file_is_written_as_it_is_read_never_held_in_memory(monkeypatch, tmp_path):
+    """A source with a font and 128 MiB of sound. A font mapped from the sound's own input never gets a packet, so ffmpeg
+    reads that whole input before any picture: written in strict order of time (which keeps the lines by their
+    pictures) the sound was held in memory, and so was all that follows a subtitle track's last line: 1.8 GiB on an
+    episode with one line. The peak is the kernel's, of ffmpeg alone (a child of this process inherits its size)."""
+    font, source, picture, out = (tmp_path / name for name in ('Test.ttf', 'fat.mkv', 'fat.mp4', 'complete.mkv'))
+    font.write_bytes(FONT)
+    made = ['ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i']
+    subprocess.run([*made, 'testsrc2=s=64x64:r=24000/1001:d=22', '-f', 'lavfi', '-i', 'anullsrc=r=192000:cl=7.1:d=22', '-c:v',
+                    'libx264', '-preset', 'ultrafast', '-threads', '2', '-c:a', 'pcm_s32le', '-attach', str(font),
+                    '-metadata:s:t', 'mimetype=font/ttf', str(source)], check=True)
+    subprocess.run([*made, 'testsrc2=s=64x64:r=60000/1001:d=22', '-c:v', 'libx264', '-preset', 'ultrafast', '-threads', '2',
+                    str(picture)], check=True)
+    weighed = ('import resource, subprocess, sys\ncode = subprocess.run(sys.argv[2:]).returncode\n'
+               'open(sys.argv[1], "w").write(str(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss))\nsys.exit(code)')
+    run = subprocess.run
+    monkeypatch.setattr(subprocess, 'run', lambda command, **kw: run(
+        [sys.executable, '-c', weighed, str(tmp_path / 'peak'), *command] if command[0] == 'ffmpeg' else command, **kw))
+    episode.write_complete(picture, episode.probe(source, 0, 22.0), out)
+    assert int((tmp_path / 'peak').read_text()) * 1024 < 2 ** 27 < source.stat().st_size < out.stat().st_size

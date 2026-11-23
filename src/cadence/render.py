@@ -171,8 +171,8 @@ def at(frames: Tensor, tracks: list[Track], n: int, t: float, layers: Layers | N
     lets under CLEAR through): a figure redrawn on threes is never completed with another drawing. Where no frame
     shows a layer in front, it keeps its own pixels of frame `n` there, unmoved, over the layers behind; where none
     shows the back layer, the pixel keeps what frame `n` has there. Only the frames in `frames` are read, so a caller
-    can withhold those after `n`. `warped`, when given, receives, without layers, frame `n` moved by its track as
-    {(n, t, id(track)): image} before any border is filled.
+    can withhold those after `n`. `warped`, when given, is left holding, without layers, frame `n` moved by its track
+    as {(n, t, id(track)): image} before any border is filled, and nothing an earlier call put there.
     """
     if layers is None:
         track = dominant(tracks)

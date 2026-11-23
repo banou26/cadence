@@ -236,6 +236,22 @@ def test_the_score_reads_the_frame_the_render_moved_and_scores_as_if_it_read_it_
     assert shared == evaluate.made_up(frames, tracks, at(None)) and shared['made up'] < 0.01 and warped
 
 
+def test_a_warp_left_for_another_frame_instant_or_track_is_not_read(device):
+    """The score takes a handed warp only for the frame, the instant and the track it was made for. Here three are left
+    at every instant, each off by one of them, and each is the output itself, which would explain every pixel."""
+    tracks = [still(6), pan(-5.3, 6)]
+    frames = to_u16(torch.rand(6, 3, *SIZE, device=device))
+    output, other, warped = torch.rand(3, *SIZE, device=device), object(), {}
+
+    def at(t):
+        n, track = render.nearest(t, 6), id(tracks[1])
+        warped.clear()
+        warped.update({(n + 3, t, track): output, (n, t + 1.0, track): output, (n, t, id(other)): output})
+        return output
+    scores = evaluate.made_up(frames, tracks, at, warped=warped)
+    assert scores == evaluate.made_up(frames, tracks, lambda t: output) and scores['made up'] > 0.01
+
+
 def test_a_plane_on_another_planes_track_is_dragged_and_made_up_cannot_see_it(device):
     made = synth.make('multiplane', (540, 960), 12, 0, device)
     back, middle, front, flakes = made.tracks

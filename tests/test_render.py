@@ -92,6 +92,18 @@ def test_border_pixels_come_from_the_nearest_frame_in_time(device):
     assert (out - truth - 0.05 * 2)[:, :, 4:-width - 4].abs().max() < 2e-3
 
 
+def test_the_warp_handed_on_is_the_frame_moved_alone_and_the_only_one_kept(device):
+    """`warped` holds one image, the frame just moved by its track before any border is filled: the fill does not write
+    into it, and what an earlier render left there is dropped, so nothing of another frame, instant or shot stays."""
+    track = track_of([g.translation(-7.5 * n, 0) for n in range(6)])
+    frames = shot(track, device)
+    warped = {'earlier': None}
+    out = render.at(frames, [track], 2, 2.4, warped=warped)
+    moved, _ = g.warp(frames[2], track.matrices[2] @ torch.linalg.inv(tracks.sample(track, 2.4)))
+    assert list(warped) == [(2, 2.4, id(track))] and torch.equal(warped[2, 2.4, id(track)], moved)
+    assert (out - moved).abs().amax() > 0.02
+
+
 def test_border_pixels_look_backwards_on_a_stepped_track(device):
     track = track_of([g.translation(x, 0) for x in [0.0] * 3 + [-30.0] * 3 + [-60.0] * 3])
     frames = shot(track, device, tag=0.05)

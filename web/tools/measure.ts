@@ -75,6 +75,28 @@ const timing = async (page: Parameters<typeof call>[0], label: string, wait: num
   }
 }
 
+// The measured pace against the first pass's way (every group of passes in one submit, never awaited) on the 5090, in
+// the same page: per shot, `rounds` rounds of both arms one after the other, each a warm-up and three runs, the card's
+// state before and after each arm; then the measured pace alone on the AMD part, where `whole` would make submits of a
+// second.
+const paceAB = async (page: Parameters<typeof call>[0], label: string, rounds: number) => {
+  for (const shot of TIMED) {
+    const arms: unknown[] = []
+    for (let round = 0; round < rounds; round++) {
+      for (const paced of round % 2 ? ['measured', 'whole'] as const : ['whole', 'measured'] as const) {
+        const before = cardState()
+        const quietBefore = quiet()
+        const answer = await call(page, 'scoutCase', [shot, 'default', 4, false, paced], 600_000)
+        arms.push({ round, paced, before, after: cardState(), clean: quietBefore && quiet(), walls: answer.walls, submits: answer.submits,
+          awaited: answer.awaited, longestSubmits: answer.longestSubmits, differences: answer.differences, info: answer.info })
+      }
+    }
+    const amd = await call(page, 'scoutCase', [shot, 'low-power', 4, false, 'measured'], 600_000)
+    writeResult(`${label}-${shot}.json`, { shot, arms, amd })
+    console.log(`pace ${shot}: ${arms.filter((a) => (a as { clean: boolean }).clean).length} of ${arms.length} arms on a quiet card`)
+  }
+}
+
 // the episode's shots from the reference's table, in calls of a few shots each
 const table = () => {
   const rows = readFileSync(`${process.env.CADENCE_GOLDEN}/table.jsonl`, 'utf8').trim().split('\n').map((line) => JSON.parse(line))
@@ -98,11 +120,11 @@ const cardState = () => {
 }
 
 const [plan = 'probe', label = plan, only] = process.argv.slice(2)
-const steps = plan === 'table' ? table() : plan === 'timing' ? [] : plans[plan]
+const steps = plan === 'table' ? table() : plan === 'timing' || plan === 'pace' ? [] : plans[plan]
 if (!steps) throw new Error(`no plan ${plan}: ${Object.keys(plans).join(', ')}`)
 const { page, close } = await openHarness()
-if (plan === 'timing') {
-  await timing(page, label, Number(only ?? 900))
+if (plan === 'timing' || plan === 'pace') {
+  await (plan === 'timing' ? timing(page, label, Number(only ?? 900)) : paceAB(page, label, Number(only ?? 4)))
   await close()
   process.exit(0)
 }

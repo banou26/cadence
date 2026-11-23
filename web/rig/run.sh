@@ -3,10 +3,13 @@
 # the owner's niri), the dev server on 127.0.0.1, and the owner's google-chrome-stable wrapper on that socket, muted,
 # with a throwaway profile, attached over CDP. The owner's flags only: the Vulkan or ANGLE switches, --enable-features
 # and playwright's own launch each removed hardware decode or changed the adapter (measured 2026-09-14).
+# Chrome runs as a viewer's does, without --enable-webgpu-developer-features: with it adapter.info carries fields (type,
+# driver, backend) a viewer's Chrome never gives, and the engine once relied on one. CADENCE_DEVELOPER=1 adds it, for a
+# measurement that wants them beside its numbers (timestamps are then also unquantized).
 # The command gets CADENCE_RIG_CDP, CADENCE_RIG_URL, CADENCE_RIG_PID and CADENCE_RIG_SOCKET. Exits non-zero when the
 # command failed, a window of the run ever reached niri, Chrome was not muted, a hold file appeared, or anything of the
 # run is left at the end ("left behind:" is printed either way).
-# usage: CADENCE_OUT=<dir> [CADENCE_HOLD=<file>:<file>] [CADENCE_GOLDEN=<dir>] rig/run.sh <command...>
+# usage: CADENCE_OUT=<dir> [CADENCE_HOLD=<file>:<file>] [CADENCE_GOLDEN=<dir>] [CADENCE_DEVELOPER=1] rig/run.sh <command...>
 set -u
 cd "$(dirname "$0")/.."
 export PATH="$PWD/node_modules/.bin:$PATH"
@@ -31,6 +34,8 @@ WESTON=${CADENCE_WESTON:-$(command -v weston || echo /nix/store/96yw9qnkghdnn9av
 
 log() { echo "$(date +%T.%N | cut -c1-12) $*" | tee -a "$res/rig.txt" >&2; }
 wpid='' spid='' cpid='' mpid='' status=0 port=none
+developer=()
+[ "${CADENCE_DEVELOPER:-}" = 1 ] && developer=(--enable-webgpu-developer-features)
 
 jobs_on_card() {
   for p in $(nvidia-smi --query-compute-apps=pid --format=csv,noheader 2>/dev/null); do
@@ -96,14 +101,14 @@ mpid=$!
 # can only reach the nested socket.
 setsid env -u DISPLAY WAYLAND_DISPLAY="$sock" NIXOS_OZONE_WL=1 google-chrome-stable --ozone-platform=wayland \
   --user-data-dir="$prof" --mute-audio --no-first-run --no-default-browser-check --disable-sync --password-store=basic \
-  --enable-webgpu-developer-features --disable-background-timer-throttling --disable-renderer-backgrounding \
+  "${developer[@]}" --disable-background-timer-throttling --disable-renderer-backgrounding \
   --disable-backgrounding-occluded-windows --remote-debugging-port=0 about:blank > "$res/chrome.log" 2>&1 &
 cpid=$!
 for _ in $(seq 200); do [ -s "$prof/DevToolsActivePort" ] && break; sleep 0.1; done
 [ -s "$prof/DevToolsActivePort" ] || { log "chrome gave no DevTools port"; status=7; exit; }
 cdp=$(head -1 "$prof/DevToolsActivePort")
 browser=$(pgrep -f -- "--user-data-dir=$prof" | while read -r p; do tr '\0' '\n' < "/proc/$p/cmdline" | grep -q '^--type=' || { echo "$p"; break; }; done)
-log "chrome group $cpid, browser $browser, CDP 127.0.0.1:$cdp"
+log "chrome group $cpid, browser $browser, CDP 127.0.0.1:$cdp, developer features: ${developer[*]:-no}"
 # Chrome rewrites its own title, so /proc holds its arguments joined by spaces, not NULs.
 tr '\0' ' ' < "/proc/$browser/cmdline" | grep -qE -- '(^| )--mute-audio( |$)' || { log "CHROME IS NOT MUTED"; status=11; exit; }
 sleep 0.4

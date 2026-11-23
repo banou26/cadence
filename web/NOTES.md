@@ -3,6 +3,9 @@
 Machine: Chrome 156.0.8078.47 (the owner's wrapper, `VaapiOnNvidiaGPUs`) in a nested headless weston. Default adapter:
 nvidia, blackwell, 0x2b85, RTX 5090, driver 615.78.08, Vulkan. Low-power adapter: amd, rdna-2, 0x13c0, RADV Mesa 26.2.5.
 Both real, both with `timestamp-query` and `shader-f16`. The raw answers are in `out/agents/scout1/results/` (not in git).
+Read with `--enable-webgpu-developer-features`. Since the second pass the rig runs Chrome as a viewer's, without it
+(`CADENCE_DEVELOPER=1` adds it): adapter.info then holds vendor and architecture only (nvidia, blackwell; amd, rdna-2),
+no type, device, description or driver; both adapters keep `timestamp-query`.
 
 ## The source's frames in this Chrome (the probe, `harness/probe.ts`, `npm run measure -- probe`)
 
@@ -54,7 +57,7 @@ decoder. The cheapest exit to judge next: `copyExternalImageToTexture` into `rgb
 What it decides before any seed: `one frame`, `short` (3 frames or fewer), `passed` (over 360), `still` (spec 3.2: the
 still test on luma), `bound` (every threshold pick has m4 at most 5184 of 518,400 points, so tau is 8/3 codes and the
 shot does not step; the bound B of the verifier's proof over the linked pairs is under 0.0052), else `goes on`. Two
-read-backs a shot. On the integrated GPU every submit holds at most 4 dispatches and is awaited.
+read-backs a shot. Submits are cut by what they measure (`src/pace.ts`, below).
 
 - **Equal to the bit** on the reference's own luma, on both GPUs, on 12 golden shots (0, 6, 9, 19, 41, 44, 47, 63, 113,
   191, 334, 339: stopped, still, short, refused and converted, 2 to 231 frames): the still
@@ -85,7 +88,33 @@ compute process before and after it; the other seven are upper bounds taken besi
 | 44, 334, 41, 6 (go on) | 0.078 to 0.385 | 0.051 to 0.055 | 5.5 to 8.1 | 4.8 to 6.3 | 0.18 to 0.55 / 6.42 to 23.91 / 1.08 to 3.20 |
 
 - Two read-backs a shot. The still test's count on every consecutive pair is 60 to 90% of the GPU time on both GPUs.
-- On the AMD part every submit holds at most 4 dispatches; the longest took 34 ms; no amdgpu message in the kernel log.
+- On the AMD part (developer flag on, so `type` read 'integrated GPU') every submit held at most 4 dispatches; the
+  longest took 34 ms; no amdgpu message in the kernel log.
 - The bound on a shot that is not free is timed at the reference's tau (the work phase 2 does once the seeds give tau).
 - Over the episode on the 5090 (busy): 7.3 s of scout for 32,846 frames, 0.223 ms a frame.
 - The reference's numbers carry 3 other jobs on the card before and after every shot: upper bounds.
+
+## Submits cut by what they measure (`src/pace.ts`, second pass, 2026-11-24 08:00 to 08:30)
+
+The first pass cut its submits only when `adapter.info.type` said 'integrated GPU', a field Chrome gives only with the
+developer flag: in a viewer's Chrome a whole phase went out as one submit (the check: 0.95 s for shot 0 on the AMD part,
+where the rule is about 100 ms and a 4 s submit reset the ring). Now nothing reads adapter.info. A kind of pass (still
+percentiles, picks, still counts, bound) not measured yet goes out one pass a submit, awaited; every submit, awaited or
+not, is timed from its submit (or the end of the one before) to `onSubmittedWorkDone`, wait included; the next submit
+holds as many passes as fit 25 ms at the measured cost. A submit at least as large as the one a cost came from replaces
+it, a smaller one only lowers it (its wait weighs more on each pass), and a time read behind other submits only raises it.
+`tests/pace.test.ts` drives it on simulated devices; returning the whole group, one pass, or always the latest time
+turns it red.
+
+Measured in the rig without the developer flag (`type` absent; `results/` in `out/agents/scout2a/`):
+
+- **AMD part**: the longest submit over the 12 golden shots 34.0 ms; over 9 shots, 3 runs, 3 rounds, 25.6 to 42.9 ms
+  (the target and one wait). Walls 4.8 to 7.4 ms a source frame (first pass 4.5 to 8.2). The same scout with every group
+  in one submit: 191 ms on shot 63, and the GPU test goes red (only that shot was run so: shot 0 would take over a
+  second). No amdgpu message in the kernel log.
+- **5090**: after the first shot every group goes out whole and unawaited, 6 submits a shot (4 groups, 2 read-backs), as
+  before; the first shot of a fresh device waits 7 times while it measures. Under other jobs a time read behind them can
+  raise a cost: 7 of 414 runs then split one group once. Against the first pass's code (d153090), alternated seven times
+  in fresh rigs, the card carrying 1 to 5 other jobs at every sample (upper bounds), ms a source frame, best and median
+  over 44 arms: shot 0 0.061 / 0.082 before, 0.062 / 0.085 now; shot 6 0.065 / 0.101, 0.064 / 0.094; shot 113 0.066 /
+  0.096, 0.067 / 0.096. Over all nine timed shots, three alternations: the medians' geometric mean 0.97 of before.

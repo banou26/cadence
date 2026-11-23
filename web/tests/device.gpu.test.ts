@@ -24,6 +24,10 @@ describe('the rig', () => {
     expect(process.env.CADENCE_RIG_SOCKET).toBeTruthy()
     expect(process.env.CADENCE_RIG_SOCKET).not.toBe('wayland-1')
   })
+
+  it('runs Chrome as a viewer\'s, with no WebGPU developer features unless CADENCE_DEVELOPER=1 asks', () => {
+    expect(chromeCommandLine().includes('--enable-webgpu-developer-features')).toBe(process.env.CADENCE_DEVELOPER === '1')
+  })
 })
 
 describe('the adapters', () => {

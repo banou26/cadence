@@ -3,6 +3,7 @@ import type { Scouted } from '../src/scout/index.ts'
 
 import { bind, open, pipeline, scoped, storage } from '../src/device.ts'
 import { H, lumaTable, STOP, W } from '../src/host.ts'
+import { pacer } from '../src/pace.ts'
 import { scout } from '../src/scout/index.ts'
 import arithmetic from '../src/wgsl/arithmetic.wgsl?raw'
 import levelsWgsl from '../src/wgsl/levels.wgsl?raw'
@@ -10,10 +11,21 @@ import levelsWgsl from '../src/wgsl/levels.wgsl?raw'
 // The scout against the reference's golden cases (its own luma, uploaded), and over the episode on the Y plane the dev
 // server decodes with ffmpeg (spec 2.3, rule 3: no way Chrome offers for the HEVC Main 10 source keeps its 10 bits).
 
-const gpus = new Map<Power, Promise<{ g: Gpu, s: Awaited<ReturnType<typeof scout>> }>>()
-const ready = (power: Power) => {
-  if (!gpus.has(power)) gpus.set(power, (async () => { const g = await open(power); return { g, s: await scout(g) } })())
-  return gpus.get(power)!
+// `whole` is the first pass's way on a card it did not know for integrated: every group of passes in one submit, never
+// awaited. It is kept to time the measured pace against, in the same page, on the same device.
+type Paced = 'measured' | 'whole'
+const devices = new Map<Power, Promise<Gpu>>()
+const gpus = new Map<string, Promise<{ g: Gpu, s: Awaited<ReturnType<typeof scout>> }>>()
+const ready = (power: Power, paced: Paced = 'measured') => {
+  if (!devices.has(power)) devices.set(power, open(power))
+  const key = `${power} ${paced}`
+  if (!gpus.has(key)) {
+    gpus.set(key, (async () => {
+      const g = await devices.get(power)!
+      return { g, s: await scout(g, paced === 'whole' ? { size: (_, left) => left, took: () => {} } : pacer()) }
+    })())
+  }
+  return gpus.get(key)!
 }
 
 const fetchBytes = async (url: string) => {
@@ -54,8 +66,8 @@ export const differences = (c: Case, got: Scouted) => {
 }
 
 /** One golden shot on one adapter: the reference's luma uploaded, the scout run, every number compared. */
-export const scoutCase = async (shot: number, power: Power, runs = 1, timed = false) => {
-  const { g, s } = await ready(power)
+export const scoutCase = async (shot: number, power: Power, runs = 1, timed = false, paced: Paced = 'measured') => {
+  const { g, s } = await ready(power, paced)
   const c = await (await fetch(`/golden/cases/${shot}/case.json`)).json() as Case
   const frames: GPUBuffer[] = []
   const t0 = performance.now()
@@ -94,7 +106,11 @@ export const scoutCase = async (shot: number, power: Power, runs = 1, timed = fa
     verdict: last.verdict,
     walls: results.map((r) => r.ms.wall),
     gpu: results.map((r) => r.ms.gpu),
+    paced,
     waits: last.waits,
+    submits: results.map((r) => r.submits),
+    awaited: results.map((r) => r.awaited),
+    longestSubmits: results.map((r) => r.longestSubmit),
     longestSubmit: Math.max(...results.map((r) => r.longestSubmit)),
     uncaptured: [...g.uncaptured],
   }
@@ -161,7 +177,7 @@ export const scoutTable = async (shots: { shot: number, first: number, n: number
     const r = await s.run(frames)
     for (const f of frames) f.destroy()
     rows.push({
-      shot, n, verdict: r.verdict, decode, wall: r.ms.wall, waits: r.waits, longestSubmit: r.longestSubmit,
+      shot, n, verdict: r.verdict, decode, wall: r.ms.wall, waits: r.waits, submits: r.submits, awaited: r.awaited, longestSubmit: r.longestSubmit,
       stillTau: r.still?.tau, stillLows: r.still?.lows, stillCounts: r.still?.counts, picks: r.picks, m4: r.m4, free: r.free,
       stride: r.bound?.stride, B: r.bound?.counts, Bmean: r.bound?.mean,
     })

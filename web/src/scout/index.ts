@@ -1,6 +1,8 @@
 import type { Gpu } from '../device.ts'
+import type { Pace, Timed } from '../pace.ts'
 
 import { bind, pipeline, scoped, storage, uniform } from '../device.ts'
+import { clocked, pacer } from '../pace.ts'
 import { clip, f32, H, IDENTITY, LONGEST, median, MOVES, noisePicks, PIXELS, POINTS, positions, share, STOP, strideOf, SUPPORT, W, linspaceLong } from '../host.ts'
 import arithmetic from '../wgsl/arithmetic.wgsl?raw'
 import identityWgsl from '../wgsl/identity.wgsl?raw'
@@ -23,15 +25,22 @@ export type Scouted = {
   bound?: { tau: number, stride: number, counts: number[], mean: number, source: 'free' | 'given' }
   waits: number
   ms: { wall: number, gpu: Record<string, number> }
+  /** Every submit of the run, the read-backs' included; `awaited` of them were waited for before the next one was made
+   * (the cuts the pace asked for, and every submit of a timed run). */
+  submits: number
+  awaited: number
+  /** The longest submit in wall time, from its submit (or the end of the one before it) to its work done. */
   longestSubmit: number
 }
 
 const STILL_LEN = Math.ceil(PIXELS / 7)
 const FOUR = f32(4 / 255)
 
-/** The seed-free scout on one adapter: pipelines and tables made once, then `run` a shot at a time. */
-export const scout = async (g: Gpu) => {
+/** The seed-free scout on one adapter: pipelines and tables made once, then `run` a shot at a time. Its submits are cut
+ * by `pace`, which learns from every submit of every run what a kind of pass costs on this device. */
+export const scout = async (g: Gpu, pace: Pace = pacer()) => {
   const { device } = g
+  const submit = clocked(device)
   const make = (code: string, entry: string) => pipeline(device, entry, arithmetic + '\n' + code, {}, entry)
   const pipes = {
     samples: await make(stillWgsl, 'samples'),
@@ -53,41 +62,41 @@ export const scout = async (g: Gpu) => {
   // resolveQuerySet writes at offsets that are multiples of 256
   const resolved = device.createBuffer({ size: 256 * 8, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC })
 
-  // On the integrated GPU every submit stays under about 100 ms (a 4 s one tripped the kernel's ring timeout): a group of
-  // passes is cut into submits of `per` dispatches, each awaited before the next.
-  const per = g.info.type === 'integrated GPU' ? 4 : 1 << 30
-
   type Job = (pass: GPUComputePassEncoder) => void
-  const group = async (name: string, jobs: Job[], slot: number, clock: Scouted['ms']['gpu'] | undefined, longest: { ms: number }) => {
+  type Tally = { submits: Promise<Timed>[], awaited: number }
+  // A group of passes goes out in submits of the size the pace gives; a submit with passes of the group after it is
+  // awaited (the measure the next size needs), the last one is not.
+  const group = async (name: string, jobs: Job[], slot: number, clock: Scouted['ms']['gpu'] | undefined, tally: Tally) => {
     const timed = querySet && clock
-    for (let first = 0; first < jobs.length; first += per) {
+    for (let first = 0; first < jobs.length;) {
+      const count = pace.size(name, jobs.length - first)
       const encoder = device.createCommandEncoder()
       const pass = encoder.beginComputePass(timed ? { timestampWrites: { querySet, beginningOfPassWriteIndex: 2 * slot, endOfPassWriteIndex: 2 * slot + 1 } } : undefined)
-      for (const job of jobs.slice(first, first + per)) job(pass)
+      for (const job of jobs.slice(first, first + count)) job(pass)
       pass.end()
+      first += count
       const read = timed ? device.createBuffer({ size: 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }) : undefined
       if (timed && read) {
         encoder.resolveQuerySet(querySet, 2 * slot, 2, resolved, 256 * slot)
         encoder.copyBufferToBuffer(resolved, 256 * slot, read, 0, 16)
       }
-      const t0 = performance.now()
-      device.queue.submit([encoder.finish()])
-      if (per < jobs.length || read) {
+      const done = submit([encoder.finish()]).then((t) => (pace.took(name, count, t.ms, t.clean), t))
+      tally.submits.push(done)
+      if (first < jobs.length || read) {
+        tally.awaited++
+        await done
         if (read && clock) {
           await read.mapAsync(GPUMapMode.READ)
           const [a, b] = new BigUint64Array(read.getMappedRange())
           clock[name] = (clock[name] ?? 0) + Number(b! - a!) / 1e6
           read.unmap()
           read.destroy()
-        } else {
-          await device.queue.onSubmittedWorkDone()
         }
-        longest.ms = Math.max(longest.ms, performance.now() - t0)
       }
     }
   }
 
-  const readBack = async (pairs: [GPUBuffer, number][]) => {
+  const readBack = async (tally: Tally, pairs: [GPUBuffer, number][]) => {
     const size = pairs.reduce((s, [, n]) => s + n, 0)
     const staging = device.createBuffer({ size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
     const encoder = device.createCommandEncoder()
@@ -96,7 +105,7 @@ export const scout = async (g: Gpu) => {
       encoder.copyBufferToBuffer(buffer, 0, staging, offset, n)
       offset += n
     }
-    device.queue.submit([encoder.finish()])
+    tally.submits.push(submit([encoder.finish()]))
     await staging.mapAsync(GPUMapMode.READ)
     const out = staging.getMappedRange().slice(0)
     staging.unmap()
@@ -110,8 +119,8 @@ export const scout = async (g: Gpu) => {
   const run = async (frames: GPUBuffer[], given?: { tau: number, stride: number }, timed = false): Promise<Scouted> => {
     const n = frames.length
     const gpu: Record<string, number> = {}
-    const longest = { ms: 0 }
-    const base = { n, waits: 0, ms: { wall: 0, gpu }, longestSubmit: 0 }
+    const tally: Tally = { submits: [], awaited: 0 }
+    const base = { n, waits: 0, ms: { wall: 0, gpu }, submits: 0, awaited: 0, longestSubmit: 0 }
     if (n < 2) return { ...base, verdict: 'one frame' }
     if (n <= 3) return { ...base, verdict: 'short' }
     if (n > LONGEST) return { ...base, verdict: 'passed' }
@@ -154,9 +163,9 @@ export const scout = async (g: Gpu) => {
         pass.setBindGroup(0, bind(device, pipes.reading, [frames[p]!, frames[p + 1]!, keep(params([FOUR, 0, 0, 0, zero], [slot])), xs, r0, m4s]))
         pass.dispatchWorkgroups(960 / 16, Math.ceil(540 / 16))
       })
-      await group('still percentiles', [...sampleJobs, ...selectJobs], 0, clock, longest)
-      await group('picks', pickJobs, 1, clock, longest)
-      const first = await readBack([[state, 8 * 16], [m4s, 4 * picks.length]])
+      await group('still percentiles', [...sampleJobs, ...selectJobs], 0, clock, tally)
+      await group('picks', pickJobs, 1, clock, tally)
+      const first = await readBack(tally, [[state, 8 * 16], [m4s, 4 * picks.length]])
       base.waits++
       const words = new Uint32Array(first)
       const lows = Array.from({ length: 8 }, (_, i) => new Float32Array(new Uint32Array([words[4 * i]!]).buffer)[0]!)
@@ -172,7 +181,7 @@ export const scout = async (g: Gpu) => {
         pass.setBindGroup(0, bind(device, pipes.count, [frames[k]!, frames[k + 1]!, keep(params([threshold, zero], [k, 0])), undefined, xs, counts]))
         pass.dispatchWorkgroups(W / 16, Math.ceil(H / 16))
       })
-      await group('still counts', countJobs, 2, clock, longest)
+      await group('still counts', countJobs, 2, clock, tally)
       const linked = bound ? Math.ceil(n / bound.stride) - 1 : 0
       const bs = storage(device, Math.max(16, 4 * linked))
       made.push(bs)
@@ -194,9 +203,9 @@ export const scout = async (g: Gpu) => {
             },
           ]
         }).flat()
-        await group('bound', boundJobs, 3, clock, longest)
+        await group('bound', boundJobs, 3, clock, tally)
       }
-      const second = new Uint32Array(await readBack([[counts, 4 * (n - 1)], [bs, 4 * linked]]))
+      const second = new Uint32Array(await readBack(tally, [[counts, 4 * (n - 1)], [bs, 4 * linked]]))
       base.waits++
       const stillCounts = [...second.subarray(0, n - 1)]
       const isStill = stillCounts.every((c) => share(c, PIXELS) <= SUPPORT)
@@ -206,6 +215,8 @@ export const scout = async (g: Gpu) => {
       mean /= Math.max(1, linked)
       for (const b of made) b.destroy()
       const verdict: Verdict = isStill ? 'still' : free && mean < STOP ? 'bound' : 'goes on'
+      const wall = performance.now() - t0
+      const submits = await Promise.all(tally.submits)
       return {
         ...base,
         verdict,
@@ -214,8 +225,10 @@ export const scout = async (g: Gpu) => {
         m4,
         free,
         bound: bound && { tau: bound.tau, stride: bound.stride, counts: bCounts, mean, source: bound.source },
-        ms: { wall: performance.now() - t0, gpu },
-        longestSubmit: longest.ms,
+        ms: { wall, gpu },
+        submits: submits.length,
+        awaited: tally.awaited,
+        longestSubmit: Math.max(...submits.map((t) => t.ms)),
       }
     })
   }
@@ -232,8 +245,8 @@ export const scout = async (g: Gpu) => {
     pass.setBindGroup(0, bind(device, pipes.reading, [a, b, p, xs, r0, counts]))
     pass.dispatchWorkgroups(960 / 16, Math.ceil(540 / 16))
     pass.end()
-    device.queue.submit([encoder.finish()])
-    const out = new Float32Array(await readBack([[r0, POINTS * 4]]))
+    const tally: Tally = { submits: [submit([encoder.finish()])], awaited: 0 }
+    const out = new Float32Array(await readBack(tally, [[r0, POINTS * 4]]))
     for (const x of [counts, p]) x.destroy()
     return out
   })

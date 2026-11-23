@@ -439,6 +439,85 @@ def _mux(videos: list[Path], source: Source, out: Path) -> None:
         path.unlink()
 
 
+def _stamp(t: float) -> str:
+    cs = round(t * 100)
+    return f'{cs // 360000}:{cs // 6000 % 60:02d}:{cs // 100 % 60:02d}.{cs % 100:02d}'
+
+
+def _retimed(ass: str, start: float) -> str:
+    """An ASS file with its events `start` seconds earlier: one over by then is dropped, one under way starts at 0."""
+    lines = []
+    for line in ass.splitlines(keepends=True):
+        if line.startswith('Dialogue:'):
+            head, a, b, rest = line.split(',', 3)
+            a, b = seconds(a) - start, seconds(b) - start
+            if b <= 0:
+                continue
+            line = ','.join([head, _stamp(max(a, 0)), _stamp(b), rest])
+        lines.append(line)
+    return ''.join(lines)
+
+
+def write_complete(video: Path, source: Source, out: Path) -> None:
+    """Write `out`, a Matroska file a viewer can use: the picture of `video` (the range's mp4) copied as it is, with
+    every sound track, subtitle track, attachment and chapter of the source's file, the tracks' tags and default marks,
+    on the range's clock (its first frame at 0).
+
+    Sound is copied from the first packet at or after the range's start (every packet when the range starts the file)
+    to the last before its end. Subtitles are read as ASS text from the file's start, so an event under way at the
+    range's start is shown from 0 to its end (its own animation restarts there); a text track of another form becomes
+    ASS. Chapters are moved and cut to the range. Where it cannot (a bitmap subtitle track, a sound codec Matroska
+    does not take) it raises RuntimeError with ffmpeg's first line of error and leaves nothing behind.
+
+    Four things ffmpeg does by itself are kept out: its cut loses a subtitle event under way at the cut; where it seeks
+    a sound track to the picture's key frame before the start (an mp4) it shifts every track later; given no default
+    mark, it marks the first track of each kind default; and, with an attachment among the tracks, its interleaving
+    writes a subtitle line up to the gap before it ahead of its time, where a player that seeks does not find it.
+    """
+    start, length = _time(source, source.first), float(source.count / source.fps)
+    run = lambda *args: subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-y', *args], capture_output=True, check=True)
+    texts, partial = [], out.with_suffix('.part')
+    try:
+        found = json.loads(subprocess.run(
+            ['ffprobe', '-v', 'error', '-select_streams', 's', '-show_entries', 'stream_tags:stream_disposition', '-of',
+             'json', str(source.path)], capture_output=True, check=True).stdout)['streams']
+        texts = [out.with_name(f'{out.stem}-{k}.ass') for k in range(len(found))]
+        if texts:
+            run('-i', str(source.path),
+                *[a for k, text in enumerate(texts) for a in ('-map', f'0:s:{k}', '-c:s', 'ass', str(text))])
+        subs = []
+        for k, (text, s) in enumerate(zip(texts, found)):
+            text.write_bytes(_retimed(text.read_bytes().decode(), start).encode())
+            marks = '+'.join(d for d, on in s['disposition'].items() if on) or '0'
+            subs += ['-map', f'{k + 2}:s', f'-disposition:s:{k}', marks,
+                     *[a for tag in s.get('tags', {}).items() for a in (f'-metadata:s:s:{k}', '='.join(tag))]]
+        cut = (['-ss', f'{start:.6f}'], ['-copypriorss', '0']) if start else ([], [])
+        run('-i', str(video), *cut[0], '-i', str(source.path), *[a for text in texts for a in ('-i', str(text))],
+            '-map', '0:v:0', '-map', '1:a?', *subs, '-map', '1:t?', '-map_metadata', '1', '-c', 'copy', *cut[1], '-t',
+            f'{length:.6f}', '-disposition:v:0', 'default', '-max_interleave_delta', '0', '-f', 'matroska',
+            str(partial))
+        partial.rename(out)
+    except subprocess.CalledProcessError as error:
+        raise RuntimeError(error.stderr.decode(errors='replace').strip().split('\n')[0]) from None
+    finally:
+        for path in [partial, *texts]:
+            path.unlink(missing_ok=True)
+
+
+def complete_run(folder: Path) -> tuple[Path, float]:
+    """The complete file (`write_complete`) of the run `convert` made in `folder`, from its mp4 and its source, written
+    into a new run folder, with no conversion; that folder and the seconds it took. `folder` is only read."""
+    began, summary = time.time(), json.loads((folder / 'shots.json').read_text())
+    path, start, fps = Path(summary['video']), summary['start'], Fraction(summary['fps out'])
+    source = probe(path, start, summary['duration'])._replace(first=summary['first frame'], count=summary['frames'])
+    name = _name(path, start)
+    out = io.run_folder(name, 'complete', {'from': str(folder), 'video': str(path), 'start': start,
+                                           'duration': summary['duration']})
+    stem = f'{name}-{cli.rate(fps)}'
+    write_complete(folder / f'{stem}.mp4', source, out / f'{stem}.mkv')
+    return out, round(time.time() - began, 2)
+
+
 def _sheet(firsts: list[Tensor], labels: list[str], path: Path, cols: int = 6) -> None:
     images = []
     for frame, text in zip(firsts, labels):
@@ -601,7 +680,7 @@ def failed(shots: list[dict]) -> list[int]:
 
 
 def convert(path: str | Path, start: float, duration: float, fps: Fraction = io.FPS_OUT,
-            what: str = 'episode', side: bool = False) -> tuple[dict, Path]:
+            what: str = 'episode', side: bool = False, complete: bool = False) -> tuple[dict, Path]:
     """Convert `duration` seconds of the video `path` from `start`: find the cuts and convert every shot in one
     decode, encode.
 
@@ -609,14 +688,16 @@ def convert(path: str | Path, start: float, duration: float, fps: Fraction = io.
     `side` `<name>-<rate>-side-by-side.mp4` (plain repetition left, the conversion right, each labelled with its shot
     and mode), `shots.jpg` (the first frame of every shot) and `shots.json` (per shot its frames, mode, why, what its
     candidates allow, tracks in brief, made up shares and seconds, 'decode' counting the cut scan; the cuts with their
-    scores; the seconds per stage). Returns that summary and the folder.
+    scores; the seconds per stage). With `complete`, once those are written, `<name>-<rate>.mkv` too
+    (`write_complete`), its seconds as 'complete' beside 'mux'; where it cannot be written the run says why in one line
+    and goes on. Returns that summary and the folder.
     """
     path = Path(path)
     device = 'cuda' if torch.cuda.is_available() else 'cpu'
     source = probe(path, start, duration)
     began, name = time.time(), _name(path, start)
     folder = io.run_folder(name, what, {'video': str(path), 'start': start, 'duration': duration, 'fps': str(fps),
-                                        'first frame': source.first, 'side by side': side})
+                                        'first frame': source.first, 'side by side': side, 'complete': complete})
     parts, found, done = folder / 'parts', Scan([], [], []), []
     for shot in shots(source, parts, fps, device, side, found):
         a, b = shot['frames']
@@ -649,21 +730,37 @@ def convert(path: str | Path, start: float, duration: float, fps: Fraction = io.
     }
     _sheet(found.firsts, [f'{s["shot"]} @{s["frames"][0]} {s["mode"]}' for s in done], folder / 'shots.jpg')
     (folder / 'shots.json').write_text(json.dumps(summary, indent=1) + '\n')
+    if complete:
+        started = time.time()
+        try:
+            write_complete(folder / f'{stem}.mp4', source, folder / f'{stem}.mkv')
+        except Exception as error:
+            print(f'the complete file was not written: {error}', file=sys.stderr, flush=True)
+        summary['seconds']['complete'] = round(time.time() - started, 2)
+        (folder / 'shots.json').write_text(json.dumps(summary, indent=1) + '\n')
     return summary, folder
 
 
 def main(argv: list[str] | None = None) -> None:
-    """Parse `argv` and convert a range of a video file."""
+    """Parse `argv` and convert a range of a video file, or make the complete file of a run already made."""
     parser = argparse.ArgumentParser(prog='cadence.episode', description='convert a time range of a video file')
-    parser.add_argument('video')
+    parser.add_argument('video', help='a video file, or a run folder of this command: its complete file is then made '
+                                      'from its mp4 and its source into a new run folder, with no conversion')
     parser.add_argument('--start', default='0', help='seconds, or [hh:]mm:ss')
     parser.add_argument('--duration', default='120', help='seconds, or [hh:]mm:ss')
     parser.add_argument('--fps', default=str(io.FPS_OUT))
     parser.add_argument('--what', default='episode')
     parser.add_argument('--side', action='store_true', help='also write the side-by-side video')
+    parser.add_argument('--complete', action='store_true', help="also write the complete file: the same picture with "
+                        "the source's own sound, subtitles, fonts and chapters, as Matroska")
     args = parser.parse_args(argv)
+    if Path(args.video).is_dir():
+        folder, took = complete_run(Path(args.video))
+        print(json.dumps({'complete': took}))
+        print(folder)
+        return
     summary, folder = convert(args.video, seconds(args.start), seconds(args.duration), Fraction(args.fps), args.what,
-                              args.side)
+                              args.side, args.complete)
     print(json.dumps(summary['modes']), json.dumps(summary['seconds']))
     if summary['errors']:
         print(f"REPEATED AFTER AN ERROR, not by the gate's choice: shots {summary['errors']} (see shots.json)", file=sys.stderr)

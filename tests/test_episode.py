@@ -1,6 +1,10 @@
+import hashlib
+import itertools
 import json
 import math
 import queue
+import re
+import shutil
 import subprocess
 import threading
 import time
@@ -711,3 +715,239 @@ def test_a_shot_lost_to_an_error_is_said_at_the_end_of_the_run(monkeypatch, caps
     monkeypatch.setattr(episode, 'convert', lambda *a: (summary | {'errors': []}, tmp_path))
     episode.main(['video.mkv'])
     assert capsys.readouterr().err == ''
+
+
+FONT = bytes(range(256)) * 9
+EVENTS = ((0.1, 0.4, 'gone'), (0.3, 1.2, 'across the start'), (1.0, 2.0, r'{\b1\c&H0000FF&}a styled sign'),
+          (3.2, 3.6, 'across the end'), (3.6, 4.0, 'after the end'))
+SHOWN = [r'Dialogue: 0,0:00:00.00,0:00:00.70,Default,,0,0,0,,across the start',
+         r'Dialogue: 0,0:00:00.50,0:00:01.50,Default,,0,0,0,,{\b1\c&H0000FF&}a styled sign',
+         r'Dialogue: 0,0:00:02.70,0:00:03.10,Default,,0,0,0,,across the end']
+STYLE = 'Style: Default,Test Sans,20,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,2,0,2,10,10,10,1'
+
+
+@pytest.fixture(scope='module')
+def rich(video):
+    """The clip with a second sound track in a codec an mp4 does not take (WavPack), two ASS tracks with a styled
+    line (one forced, one with no mark), a font attachment, two chapters and a title; and the same file with its clock
+    1 s late, chapters with it."""
+    d = video.parent
+    (d / 'events.ass').write_text(
+        f'[Script Info]\nScriptType: v4.00+\nPlayResX: 480\nPlayResY: 270\n\n[V4+ Styles]\nFormat: Name, Fontname, '
+        'Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, '
+        'ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n'
+        f'{STYLE}\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n'
+        + ''.join(f'Dialogue: 0,0:00:{a:05.2f},0:00:{b:05.2f},Default,,0,0,0,,{text}\n' for a, b, text in EVENTS))
+    (d / 'Test.ttf').write_bytes(FONT)
+    for name, late in (('rich', 0), ('late', 1000)):
+        (d / f'{name}.txt').write_text(';FFMETADATA1\ntitle=a clip\n' + ''.join(
+            f'[CHAPTER]\nTIMEBASE=1/1000\nSTART={a + late}\nEND={b + late}\ntitle={t}\n' for t, a, b in (('one', 0, 1000), ('two', 1000, 6000))))
+    marks = ['-disposition:s:0', 'forced', '-disposition:s:1', '0']
+    subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', str(video), '-f', 'lavfi', '-i', 'sine=f=440:r=44100:d=4', '-i',
+                    str(d / 'events.ass'), '-i', str(d / 'rich.txt'), '-map', '0:v', '-map', '0:a', '-map', '1:a', '-map', '2:s',
+                    '-map', '2:s', '-map_metadata', '3', '-map_chapters', '3', '-c', 'copy', '-c:a:1', 'wavpack',
+                    '-metadata:s:a:0', 'language=jpn', '-metadata:s:a:1', 'language=eng', '-metadata:s:a:1', 'title=commentary',
+                    '-metadata:s:s:0', 'language=eng', '-metadata:s:s:0', 'title=Signs', '-metadata:s:s:1', 'language=enm',
+                    '-metadata:s:s:1', 'title=Full', '-disposition:a:0', 'default', '-disposition:a:1', '0', '-attach',
+                    str(d / 'Test.ttf'), '-metadata:s:t', 'mimetype=font/ttf', *marks, str(d / 'rich.mkv')], check=True)
+    subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', str(d / 'rich.mkv'), '-i', str(d / 'late.txt'), '-map', '0',
+                    '-map_metadata', '1', '-map_chapters', '1', '-c', 'copy', '-output_ts_offset', '1', *marks,
+                    str(d / 'late.mkv')], check=True)
+    return d / 'rich.mkv', d / 'late.mkv'
+
+
+def packets(path, stream):
+    """(time in seconds, hash) of every packet of `stream`, in the file's order, as a stream copy reads them."""
+    out = subprocess.run(['ffmpeg', '-v', 'error', '-i', str(path), '-map', f'0:{stream}', '-c', 'copy', '-f', 'framemd5',
+                          '-'], capture_output=True, text=True, check=True).stdout.splitlines()
+    base = Fraction(next(line for line in out if line.startswith('#tb')).split(':')[1].strip())
+    return [(float(int(f[2]) * base), f[5].strip()) for f in (line.split(',') for line in out if not line.startswith('#'))]
+
+
+def held(path):
+    """What a file holds: per stream its type, codec, language, title and marks; its attachments' names and bytes'
+    hashes; its chapters and title; per subtitle track its styles and events; per stream its packets."""
+    info = json.loads(subprocess.run(['ffprobe', '-v', 'error', '-show_streams', '-show_chapters', '-show_format',
+                                      '-show_data_hash', 'SHA256', '-of', 'json', str(path)],
+                                     capture_output=True, text=True, check=True).stdout)
+    tag = lambda s, k: s.get('tags', {}).get(k)
+    kinds = [s['codec_type'] for s in info['streams']]
+    text = lambda k: subprocess.run(['ffmpeg', '-v', 'error', '-i', str(path), '-map', f'0:s:{k}', '-c:s', 'ass', '-f', 'ass',
+                                     '-'], capture_output=True, text=True, check=True).stdout.splitlines()
+    return {
+        'streams': [(s['codec_type'], s.get('codec_name'), tag(s, 'language'), tag(s, 'title'), s['disposition']['default'],
+                     s['disposition']['forced']) for s in info['streams'] if s['codec_type'] != 'attachment'],
+        'attachments': [(tag(s, 'filename'), tag(s, 'mimetype'), s['extradata_hash']) for s in info['streams']
+                        if s['codec_type'] == 'attachment'],
+        'chapters': [(c['tags']['title'], float(c['start_time']), float(c['end_time'])) for c in info['chapters']],
+        'title': info['format'].get('tags', {}).get('title'),
+        'events': [[line for line in text(k) if line.startswith(('Style:', 'Dialogue:'))] for k in range(kinds.count('subtitle'))],
+        'packets': {f'{kind}:{k}': packets(path, f'{kind[0]}:{k}') for kind in ('video', 'audio', 'subtitle')
+                    for k in range(kinds.count(kind))},
+    }
+
+
+@pytest.fixture(scope='module')
+def completed(rich, tmp_path_factory):
+    """One run with the complete file on the rich clip, the converter replaced by `spy`: the summary, the folder, the
+    parts its mp4 was joined from (copied as `_mux` got them) and the mp4's hash when the complete file was begun."""
+    parts, begun = tmp_path_factory.mktemp('parts'), []
+    mux, write = episode._mux, episode.write_complete
+
+    def kept(videos, source, out):
+        for video in videos:
+            shutil.copy(video, parts)
+        return mux(videos, source, out)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(io, 'ROOT', tmp_path_factory.mktemp('root'))
+        patch.setattr(episode, 'convert_shot', spy)
+        patch.setattr(episode, '_mux', kept)
+        patch.setattr(episode, 'write_complete', lambda video, *a: begun.append(hashlib.sha256(video.read_bytes()).digest()) or write(video, *a))
+        summary, folder = episode.convert(rich[0], START, 10.0, complete=True)
+    return summary, folder, parts, begun
+
+
+def test_the_complete_file_holds_the_mp4s_picture_and_the_sources_sound_subtitles_fonts_and_chapters(completed, rich, tmp_path):
+    summary, folder, parts, begun = completed
+    mp4, mkv = folder / 'rich-0000-59.94.mp4', folder / 'rich-0000-59.94.mkv'
+    assert sorted(p.name for p in folder.iterdir()) == [mkv.name, mp4.name, 'run.json', 'shots.jpg', 'shots.json']
+    start, length = float(LEAD / FPS), float(summary['frames'] / FPS)
+    got = held(mkv)
+    assert got['streams'] == [('video', 'h264', None, None, 1, 0), ('audio', 'opus', 'jpn', None, 1, 0),
+                              ('audio', 'wavpack', 'eng', 'commentary', 0, 0), ('subtitle', 'ass', 'eng', 'Signs', 0, 1),
+                              ('subtitle', 'ass', 'enm', 'Full', 0, 0)]
+    assert got['attachments'] == [('Test.ttf', 'font/ttf', f'SHA256:{hashlib.sha256(FONT).hexdigest()}')]
+    assert got['title'] == 'a clip' and [c[0] for c in got['chapters']] == ['one', 'two']
+    assert np.allclose([c[1:] for c in got['chapters']], [(0, 1 - start), (1 - start, length)], atol=1e-3)
+    assert got['events'] == [[STYLE, *SHOWN]] * 2
+    picture, theirs = got['packets']['video:0'], packets(mp4, 'v:0')
+    assert [h for _, h in picture] == [h for _, h in theirs] and min(picture)[0] == 0
+    assert np.allclose([t for t, _ in picture], [t for t, _ in theirs], atol=5e-4 + 1e-6)
+    for k in range(2):
+        sound, source = got['packets'][f'audio:{k}'], [(t - start, h) for t, h in packets(rich[0], f'a:{k}') if start <= t < start + length]
+        assert [h for _, h in sound] == [h for _, h in source] and 0 <= sound[0][0] < 0.025
+        assert np.allclose([t for t, _ in sound], [t for t, _ in source], atol=1e-3)
+    assert begun == [hashlib.sha256(mp4.read_bytes()).digest()]
+    copies = [Path(shutil.copy(p, tmp_path)) for p in sorted(parts.iterdir())]
+    episode._mux(copies, episode.probe(rich[0], START, 10.0)._replace(count=summary['frames']), tmp_path / 'again.mp4')
+    assert (tmp_path / 'again.mp4').read_bytes() == mp4.read_bytes()
+    assert json.loads((folder / 'shots.json').read_text())['seconds']['complete'] == summary['seconds']['complete'] < 30
+
+
+def test_a_source_whose_clock_starts_late_gives_the_same_complete_file(completed, rich, tmp_path):
+    summary, folder, _, _ = completed
+    late = episode.probe(rich[1], START, 10.0)._replace(count=summary['frames'])
+    episode.write_complete(folder / 'rich-0000-59.94.mp4', late, tmp_path / 'late.mkv')
+    assert held(tmp_path / 'late.mkv') == held(folder / 'rich-0000-59.94.mkv')
+
+
+@pytest.mark.parametrize('kind', ['bare', 'text', 'odd'])
+def test_a_source_with_less_or_other_forms_is_completed_right_or_not_at_all(completed, rich, tmp_path, kind):
+    """No subtitle, chapter or attachment and no sound track marked default, from the file's start (the sound's first
+    packet, before 0, is kept); an mp4 with its subtitles as mov_text (Matroska takes none: they become ASS; its sound
+    is read from a key frame before the start); a mov whose sound Matroska does not take (refused in one line, nothing
+    left behind)."""
+    _, folder, _, _ = completed
+    made = {'bare': ['-map', '0:a', '-map_chapters', '-1', '-c', 'copy', '-disposition:a:0', '0'],
+            'text': ['-map', '0:a:0', '-map', '0:s:0', '-c', 'copy', '-c:a', 'aac', '-c:s', 'mov_text'],
+            'odd': ['-map', '0:a:0', '-map', '0:s:0', '-c', 'copy', '-c:a', 'adpcm_ima_qt', '-c:s', 'mov_text']}[kind]
+    path = tmp_path / {'bare': 'bare.mkv', 'text': 'text.mp4', 'odd': 'odd.mov'}[kind]
+    subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', str(rich[0]), '-map', '0:v', *made, str(path)], check=True)
+    source, out = episode.probe(path, 0 if kind == 'bare' else START, 10.0), tmp_path / 'made' / 'clip.mkv'
+    source = source._replace(count=81 - source.first)
+    out.parent.mkdir()
+    if kind == 'odd':
+        with pytest.raises(RuntimeError, match='.') as error:
+            episode.write_complete(folder / 'rich-0000-59.94.mp4', source, out)
+        assert '\n' not in str(error.value) and list(out.parent.iterdir()) == []
+        return
+    episode.write_complete(folder / 'rich-0000-59.94.mp4', source, out)
+    got, start, length = held(out), episode._time(source, source.first), float(source.count / FPS)
+    for k in range(2 if kind == 'bare' else 1):
+        copied = [(t - start, h) for t, h in packets(path, f'a:{k}') if (start <= t or not start) and t < start + length]
+        assert [h for _, h in got['packets'][f'audio:{k}']] == [h for _, h in copied]
+        assert np.allclose([t for t, _ in got['packets'][f'audio:{k}']], [t for t, _ in copied], atol=1e-3)
+    assert min(got['packets']['video:0'])[0] == 0
+    if kind == 'bare':
+        assert got['packets']['audio:0'][0][0] < 0
+        assert got['streams'] == [('video', 'h264', None, None, 1, 0), ('audio', 'opus', 'jpn', None, 0, 0),
+                                  ('audio', 'wavpack', 'eng', 'commentary', 0, 0)]
+        assert got['chapters'] == got['attachments'] == got['events'] == []
+    else:
+        assert [s[:3] for s in got['streams']] == [('video', 'h264', None), ('audio', 'aac', 'jpn'), ('subtitle', 'ass', 'eng')]
+        assert [line.split(',', 3)[1:3] + [re.sub(r'{[^}]*}', '', line.split(',,')[-1])] for line in got['events'][0][1:]] == [
+            ['0:00:00.00', '0:00:00.50', 'across the start'], ['0:00:00.50', '0:00:01.50', 'a styled sign'],
+            ['0:00:02.70', '0:00:03.10', 'across the end']]
+
+
+def test_the_complete_file_is_an_option_that_changes_nothing_else(video, written, monkeypatch, tmp_path, capsys):
+    """With it and without: the same frames handed to the writers and the same join; with it, the complete file is
+    begun once the mp4 and shots.json are on disk, and one that fails says so in one line and ends nothing."""
+    monkeypatch.setattr(io, 'ROOT', tmp_path)
+    monkeypatch.setattr(episode, 'convert_shot', spy)
+    joined, begun, runs = [], [], []
+
+    def mux(videos, source, out):
+        videos[0].parent.mkdir(exist_ok=True)
+        out.write_bytes(b'the mp4')
+        joined.append(([v.name for v in videos], source, out.name))
+
+    def refused(video, source, out):
+        begun.append((video.read_bytes(), json.loads((video.parent / 'shots.json').read_text())['frames'], source, out.name))
+        raise RuntimeError('a codec Matroska does not take')
+
+    monkeypatch.setattr(episode, '_mux', mux)
+    monkeypatch.setattr(episode, 'write_complete', refused)
+    for complete in (False, True):
+        written.clear()
+        summary, folder = episode.convert(video, START, 10.0, complete=complete)
+        runs.append((dict(written), summary, json.loads((folder / 'run.json').read_text())['settings'],
+                     json.loads((folder / 'shots.json').read_text()), len(begun)))
+    (frames, off, before, _, none), (also, on, after, saved, once) = runs
+    assert sorted(frames) == sorted(also) == [f'{s:03d}.mp4' for s in range(4)]
+    assert all(torch.equal(a, b) for name in frames for a, b in zip(frames[name], also[name], strict=True))
+    assert joined[0] == joined[1] and (none, once) == (0, 1)
+    assert begun[0][:2] == (b'the mp4', off['frames']) and begun[0][2:] == (joined[1][1], 'clip-0000-59.94.mkv')
+    kept = lambda s: {k: v for k, v in s.items() if k not in ('seconds', 'shots')} | {
+        'shots': [{k: v for k, v in shot.items() if k not in ('seconds', 'gpu GiB')} for shot in s['shots']]}
+    assert kept(on) == kept(off) and set(on['seconds']) - set(off['seconds']) == {'complete'} == set(saved['seconds']) - set(off['seconds'])
+    assert {**before, 'complete': True} == after and before['complete'] is False
+    assert capsys.readouterr().err.splitlines() == ['the complete file was not written: a codec Matroska does not take']
+
+
+def test_the_complete_file_of_a_run_already_made_needs_no_conversion(completed, monkeypatch, tmp_path, capsys):
+    _, folder, _, _ = completed
+    listing = sorted(p.name for p in folder.iterdir())
+    monkeypatch.setattr(io, 'ROOT', tmp_path)
+    monkeypatch.setattr(episode, 'convert', lambda *a: pytest.fail('converted again'))
+    episode.main([str(folder)])
+    said = capsys.readouterr().out.splitlines()
+    made = Path(said[-1])
+    assert made.parent == tmp_path / 'out' and sorted(p.name for p in made.iterdir()) == ['rich-0000-59.94.mkv', 'run.json']
+    assert json.loads((made / 'run.json').read_text())['settings']['from'] == str(folder) and json.loads(said[-2])['complete'] < 30
+    assert held(made / 'rich-0000-59.94.mkv') == held(folder / 'rich-0000-59.94.mkv')
+    assert sorted(p.name for p in folder.iterdir()) == listing
+
+
+def test_the_complete_file_keeps_each_line_beside_its_picture_so_a_player_that_seeks_shows_it(tmp_path):
+    """A source with a font and subtitle lines 25 s apart: left to its own interleaving, ffmpeg wrote such a line up to
+    48 s before the picture of its time (the attachment among the tracks is what makes it), and a player that seeks
+    between them does not show it."""
+    events, font = tmp_path / 'sparse.ass', tmp_path / 'Test.ttf'
+    events.write_text('[Script Info]\nScriptType: v4.00+\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, '
+                      'MarginV, Effect, Text\n' + ''.join(f'Dialogue: 0,0:00:{a:02d}.00,0:00:{a + 2:02d}.00,Default,,0,0,0,,line\n'
+                                                         for a in (5, 30, 55)))
+    font.write_bytes(FONT)
+    source, picture, out = tmp_path / 'sparse.mkv', tmp_path / 'sparse.mp4', tmp_path / 'complete.mkv'
+    subprocess.run(['ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=64x64:r=24000/1001:d=60', '-f', 'lavfi', '-i',
+                    'sine=d=60', '-i', str(events), '-map', '0', '-map', '1', '-map', '2', '-c:v', 'libx264', '-preset', 'ultrafast',
+                    '-threads', '2', '-c:a', 'libopus', '-c:s', 'copy', '-attach', str(font), '-metadata:s:t', 'mimetype=font/ttf',
+                    str(source)], check=True)
+    subprocess.run(['ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=64x64:r=60000/1001:d=59', '-c:v', 'libx264',
+                    '-threads', '2', '-movflags', '+faststart', str(picture)], check=True)
+    episode.write_complete(picture, episode.probe(source, 0, 60.0), out)
+    rows = subprocess.run(['ffprobe', '-v', 'error', '-show_entries', 'packet=pos,pts_time', '-of', 'csv=p=0', str(out)],
+                          capture_output=True, text=True, check=True).stdout.split()
+    times = [t for _, t in sorted((int(p), float(t)) for t, p in (row.strip(',').split(',')[:2] for row in rows))]
+    assert len(times) > 4000 and max(w - t for w, t in zip(itertools.accumulate(times, max), times)) < 0.5

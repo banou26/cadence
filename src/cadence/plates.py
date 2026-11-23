@@ -83,7 +83,7 @@ def build(track: Track, image: Callable[[int], Tensor], mask: Callable[[int], Te
         del stacks
     if not known.all() and known.any():
         index = ndimage.distance_transform_edt(~known.cpu().numpy(), return_distances=False, return_indices=True)
-        iy, ix = (geometry.up(torch.from_numpy(np.ascontiguousarray(i)), device) for i in index)
+        iy, ix = (torch.from_numpy(np.ascontiguousarray(i)).to(device) for i in index)
         colour = colour.nan_to_num(0.0)[:, iy, ix]
     return Plate(colour.nan_to_num(0.0), known, origin)
 

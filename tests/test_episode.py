@@ -983,3 +983,11 @@ def test_the_complete_file_is_written_as_it_is_read_never_held_in_memory(monkeyp
         [sys.executable, '-c', weighed, str(tmp_path / 'peak'), *command] if command[0] == 'ffmpeg' else command, **kw))
     episode.write_complete(picture, episode.probe(source, 0, 22.0), out)
     assert int((tmp_path / 'peak').read_text()) * 1024 < 2 ** 27 < source.stat().st_size < out.stat().st_size
+
+
+def test_the_command_asks_for_the_complete_file_only_with_its_option(monkeypatch, tmp_path):
+    asked = []
+    monkeypatch.setattr(episode, 'convert', lambda *a: asked.append(a[-1]) or ({'modes': {}, 'seconds': {}, 'errors': []}, tmp_path))
+    episode.main(['video.mkv'])
+    episode.main(['video.mkv', '--complete'])
+    assert asked == [False, True]

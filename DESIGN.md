@@ -71,7 +71,7 @@ keeps its source timing.
 **Render** at `t`, `n = round(t)`: warp each layer's `P` and `T` by `M_g(t) M_g(n)^-1` and composite in the
 same order. A back layer is **completed** first where a front layer covers it at `n`: from the nearest source
 frames that surely show that point of its track uncovered (no front label within 3 px, the frame's own transmission over its hold letting everything
-through, and like the plate or proven to move with the track to both their neighbours), then from the median of every frame that surely shows it. A pixel that would show a
+through, and like the plate or proven to move with the track to both their neighbours), then from the median of every frame that surely shows it. Where the frame's own back pixels within 8 px lie, at their mean, over 24 codes from that median's, the frame is under a light the plate does not hold, and the median is shown under it: their mean and their one gain on it, pulled to 1 (ep-a304, ep-a328, shot 326: hairlines and cracks of unlit paint through trees). Under 24 codes it is the plate's own error and a neighbour's pixel completes better. A pixel that would show a
 point no frame surely shows holds still with the layer in front: it steps as the source does. A pixel that
 moved with the backdrop to both neighbours, while the backdrop carries it 2 px or more, never holds, and a
 pocket holding one is not held whole: proof of motion outranks the plate and every hold.
@@ -475,8 +475,7 @@ that no frame shows (about 2% of the picture an output was filled in).
   drawing proven by chance, then taken into the plate), so they were dropped (7d6277f). A soft light held over
   a moving backdrop reads the paint under it as held (street-busy's firs, ep-a328's branch): comparing
   each backdrop reading after the light it shows itself moves street-busy's fir A whole, but under ep-a304's
-  translucent fire the shot's stuck patch goes from 88 to 100 of 100 in an episode's pieces: not built until a
-  held light is rendered with one transmission (out/agents/review-layers9). ep-a92's track goes on to its last frame, 0.2 to 0.8 px a frame slow of 18.4 over frames 52 to 57; the wall
+  translucent fire the shot's stuck patch goes from 88 to 100 of 100 in an episode's pieces: the comparison is not built. Rendering the light from the plate is worse than moving the frame's own lit pixel. Counting lit paint as like the plate where its changes fit one gain of the plate's moves the trees only through a 4 px blur that takes rims and edges for light, and tears ep-a304's pine top at 4.7 s; decided at the pixel it moves nothing; hidden near what ignores the plate it keeps the snow and loses the pine: not built (out/agents/review-layers10). So trees under a held light are still part held, part moved: ep-a304 at 4.45 to 4.8 s, street-busy at 3.7 to 4.1 s and under its first fireball, ep-a328's branch, shot 326. ep-a92's track goes on to its last frame, 0.2 to 0.8 px a frame slow of 18.4 over frames 52 to 57; the wall
   steps 6.1 to 8.0 px between its last outputs (7.4 is even), and output 144, from the last frame, still shows
   a vertical mortar joint torn into specks. s1-day-pan converts in automatic mode with its own tracks (both within 0.2 px of crops on every pair),
   thinly: its strip is 4.7% made up (bound 5%; 4.2% with tracks corrected by hand), of which her paint on the back layer 1.6 points (the rows frames 10 and 13

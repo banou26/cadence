@@ -50,7 +50,8 @@ export const scout = async (g: Gpu) => {
   const rounds = [24, 16, 8, 0].map((shift) => uniform(device, new Uint32Array([STILL_LEN, Math.floor(0.3 * STILL_LEN), shift, 0])))
   const zero = 0
   const querySet = g.timestamps ? device.createQuerySet({ type: 'timestamp', count: 16 }) : undefined
-  const resolved = device.createBuffer({ size: 16 * 8, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC })
+  // resolveQuerySet writes at offsets that are multiples of 256
+  const resolved = device.createBuffer({ size: 256 * 8, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC })
 
   // On the integrated GPU every submit stays under about 100 ms (a 4 s one tripped the kernel's ring timeout): a group of
   // passes is cut into submits of `per` dispatches, each awaited before the next.
@@ -66,8 +67,8 @@ export const scout = async (g: Gpu) => {
       pass.end()
       const read = timed ? device.createBuffer({ size: 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }) : undefined
       if (timed && read) {
-        encoder.resolveQuerySet(querySet, 2 * slot, 2, resolved, 16 * slot)
-        encoder.copyBufferToBuffer(resolved, 16 * slot, read, 0, 16)
+        encoder.resolveQuerySet(querySet, 2 * slot, 2, resolved, 256 * slot)
+        encoder.copyBufferToBuffer(resolved, 256 * slot, read, 0, 16)
       }
       const t0 = performance.now()
       device.queue.submit([encoder.finish()])

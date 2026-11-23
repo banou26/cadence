@@ -11,8 +11,11 @@ import { call, openHarness, writeResult } from './rig.ts'
 // The residual map pins the bilinear read's fused accumulation: written as plain multiply-adds it differs on the AMD
 // part at 17,866 to 45,824 of 518,400 points (the NVIDIA driver fuses them by itself), 2026-11-24.
 
-const CASES = [19, 191, 339, 47, 63]
-const VERDICTS: Record<number, string> = { 19: 'goes on', 191: 'short', 339: 'short', 47: 'bound', 63: 'still' }
+const VERDICTS: Record<number, string> = {
+  19: 'goes on', 191: 'short', 339: 'short', 47: 'bound', 63: 'still',
+  9: 'goes on', 0: 'goes on', 113: 'goes on', 44: 'goes on', 334: 'goes on', 41: 'goes on', 6: 'goes on',
+}
+const CASES = Object.keys(VERDICTS).map(Number)
 
 let page: Page
 let close: () => Promise<void>

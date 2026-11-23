@@ -56,9 +56,36 @@ still test on luma), `bound` (every threshold pick has m4 at most 5184 of 518,40
 shot does not step; the bound B of the verifier's proof over the linked pairs is under 0.0052), else `goes on`. Two
 read-backs a shot. On the integrated GPU every submit holds at most 4 dispatches and is awaited.
 
-- **Equal to the bit** on the reference's own luma, on both GPUs, on golden shots 19, 191, 339, 47 and 63: the still
+- **Equal to the bit** on the reference's own luma, on both GPUs, on 12 golden shots (0, 6, 9, 19, 41, 44, 47, 63, 113,
+  191, 334, 339: stopped, still, short, refused and converted, 2 to 231 frames): the still
   test's eight percentiles, threshold and every pair's count; the picks, m4 and freedom; the bound's counts and mean; the
   identity's residual map (518,400 floats). The map pins the bilinear read's fused accumulation: written as plain
   multiply-adds it differs on the AMD part at 17,866 to 45,824 points; the NVIDIA driver fuses it anyway.
+- **Over the episode** (548 shots, NVIDIA, luma from the served Y plane; `tools/golden.py table` for the reference's side,
+  `tests/golden/verdicts.json`): no shot the reference attempts is stopped; of the 336 it stops before linking, 111 are
+  stopped here (37 one frame, 55 short, 16 still, 3 bound: 1,583 frames) and 225 go on to the seeds (24,148 frames); 83
+  shots it links and then repeats are short. Every verdict equals the same stage's on the reference's own luma. The luma
+  still test stops all 23 still shots of 2 frames or more and 10 shots the reference stops by its candidates.
 - Not built: seeds (transforms, peaks, scale search), refinement, readings of other candidates, cover, supports,
   `_noise` on a shot that is not free, `half` (only the seeds read it).
+
+## Timings of the seed-free scout (`npm run measure -- timing <label> 120`, 2026-11-24 06:55 to 07:14)
+
+Per shot: a warm-up and three runs, best wall (both read-backs included; upload not), and the GPU clock of the passes
+from timestamp queries. The 5090 was never free of other jobs for long: shots 113 and 47 got a round with no other
+compute process before and after it; the other seven are upper bounds taken beside speedI's and layers11's jobs.
+
+| ms a source frame | 5090 wall | 5090 GPU | AMD wall | AMD GPU | reference on the 5090, busy: `episode.still` / `candidates` and `reach` / the same seed-free stage in torch |
+| --- | ---: | ---: | ---: | ---: | --- |
+| 47, bound, 48 frames | 0.083 (quiet) | 0.049 | 8.2 | 6.0 | 0.48 / 11.56 / 5.54 |
+| 63, still, 48 | 0.119 | 0.082 | 8.0 | 6.2 | 1.65 / 12.00 / 4.68 |
+| 113, goes on, 140 | 0.071 (quiet) | 0.044 | 6.8 | 5.8 | 1.14 / 16.10 / 1.34 |
+| 0, goes on, 231 | 0.092 | 0.057 | 6.5 | 6.7 | 0.22 / 14.21 / 1.14 |
+| 9, goes on, 180 | 0.074 | 0.048 | 5.1 | 4.6 | 0.29 / 6.03 / 1.76 |
+| 44, 334, 41, 6 (go on) | 0.078 to 0.385 | 0.051 to 0.055 | 5.5 to 8.1 | 4.8 to 6.3 | 0.18 to 0.55 / 6.42 to 23.91 / 1.08 to 3.20 |
+
+- Two read-backs a shot. The still test's count on every consecutive pair is 60 to 90% of the GPU time on both GPUs.
+- On the AMD part every submit holds at most 4 dispatches; the longest took 34 ms; no amdgpu message in the kernel log.
+- The bound on a shot that is not free is timed at the reference's tau (the work phase 2 does once the seeds give tau).
+- Over the episode on the 5090 (busy): 7.3 s of scout for 32,846 frames, 0.223 ms a frame.
+- The reference's numbers carry 3 other jobs on the card before and after every shot: upper bounds.

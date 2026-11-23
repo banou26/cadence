@@ -268,7 +268,7 @@ def test_planes_are_tried_only_when_asked_for(tmp_path, monkeypatch, run, device
     folder = str(folder_of(frames, tmp_path / 'forest'))
     assert json.loads((run('convert', folder)[1] / 'summary.json').read_text())['mode'] == 'repeat' and solved == []
     drawn, at = [], render.at
-    monkeypatch.setattr(render, 'at', lambda f, tr, n, t, layers=None: drawn.append(t) or at(f, tr, n, t, layers))
+    monkeypatch.setattr(render, 'at', lambda f, tr, n, t, *rest: drawn.append(t) or at(f, tr, n, t, *rest))
     lines, out = run('convert', folder, '--mode', 'planes')
     summary = json.loads((out / 'summary.json').read_text())
     assert solved == [3] and summary['mode'] == 'planes' and summary['why'] == ['planes was asked for']  # 2 moving, 1 still

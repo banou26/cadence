@@ -154,18 +154,19 @@ def _lead(tracks: list[Track]) -> Track | None:
     return max((t for t in tracks if render.moves(t)), key=lambda t: t.support, default=None)
 
 
-def renderer(mode: str, frames: Tensor, tracks: list[Track], split: Layers = None) -> Callable[..., Tensor]:
+def renderer(mode: str, frames: Tensor, tracks: list[Track], split: Layers = None,
+             warped: dict | None = None) -> Callable[..., Tensor]:
     """`at(t, n=None)`: the output of `mode` at time `t` (float, 3 x H x W) built from source frame `n`, by default
     `render.nearest(t)`. 'repeat': frame `n` as it is, so a shot left as it is changes drawings and cuts at the
     instants a converted one does. 'moved': the shot moved as one image by its moving track with the most support
     (as `render.single`). 'layers' and 'planes': the layers of `split` (`render.at`), or 'moved' when there are
-    none."""
+    none. `warped` is handed to `render.at`."""
     lead, count = _lead(tracks), len(frames)
     pick = lambda t, n: render.nearest(t, count) if n is None else n
     if mode == 'repeat' or lead is None:
         return lambda t, n=None: _image(frames[pick(t, n)])
     used, layers = (tracks, split) if mode in ('layers', 'planes') and split is not None else ([lead], None)
-    return lambda t, n=None: render.at(frames, used, pick(t, n), t, layers)
+    return lambda t, n=None: render.at(frames, used, pick(t, n), t, layers, warped)
 
 
 def predictor(mode: str, tracks: list[Track], split: Layers = None) -> evaluate.Predict:
@@ -353,7 +354,8 @@ def _attempt(frames: Tensor, tracks: list[Track], mode: str, instants: list[floa
                     return kind or mode, worst, None, f'{kind or mode} do not apply to {where(p)}'
                 kind = built
             feed = feed or (stack.enter_context(sink(kind)) if sink else lambda t, image: image)
-            draw, put = timed(clock, 'render', renderer(kind, sub, tr, split)), timed(clock, 'write', feed)
+            warped = {}
+            draw, put = timed(clock, 'render', renderer(kind, sub, tr, split, warped)), timed(clock, 'write', feed)
             own = [t - p.first for t in instants if p.core[0] <= render.nearest(t, count) <= p.core[1]]
             classes = evaluate.layer_classes(len(sub), tr, split) if kind == 'layers' and split is not None else None
             # Under held drawings, and between planes, the picture holds still past the shot's ends: moving on to
@@ -363,7 +365,7 @@ def _attempt(frames: Tensor, tracks: list[Track], mode: str, instants: list[floa
             made = evaluate.made_up(sub, tr, draw, classes, drawn, lambda t, image: put(next(shown) + p.first, image),
                                     still=_still(tr, split) if kind == 'planes' else None,
                                     stop=lambda row: check and _patch(row, classes is not None),
-                                    front=(lambda m: split(m)[-1]) if classes is not None else None)
+                                    front=(lambda m: split(m)[-1]) if classes is not None else None, warped=warped)
             clock['score'] += time.time() - start - (clock['render'] + clock['write'] - inner)
             wrong = problem(made) if check else None
             if wrong or worst is None or made['made up'] > worst['made up']:

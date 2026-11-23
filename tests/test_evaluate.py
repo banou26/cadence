@@ -225,6 +225,17 @@ def test_made_up_of_a_moved_frame_is_zero_without_classes(device):
     assert repeated['made up'] == 0 and repeated['moved'] == 0
 
 
+def test_the_score_reads_the_frame_the_render_moved_and_scores_as_if_it_read_it_itself(device):
+    """In moved mode the render hands the score its warp of the output's own frame (`warped`). Frames of noise, so
+    only an output's own frame explains it: the scores are those of the score's own reading, to the bit."""
+    tracks = [still(6), pan(-5.3, 6)]
+    frames = to_u16(torch.rand(6, 3, *SIZE, device=device))
+    at = lambda warped: lambda t: render.at(frames, tracks[1:], render.nearest(t, 6), t, warped=warped)
+    warped = {}
+    shared = evaluate.made_up(frames, tracks, at(warped), warped=warped)
+    assert shared == evaluate.made_up(frames, tracks, at(None)) and shared['made up'] < 0.01 and warped
+
+
 def test_a_plane_on_another_planes_track_is_dragged_and_made_up_cannot_see_it(device):
     made = synth.make('multiplane', (540, 960), 12, 0, device)
     back, middle, front, flakes = made.tracks

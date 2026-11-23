@@ -97,9 +97,12 @@ def _box(mask: Tensor) -> tuple[int, int, int, int] | None:
     return None if r1 < 0 else (r0, r1 + 1, c0, c1 + 1)
 
 
-def _single(frames: Tensor, track: Track, n: int, t: float) -> Tensor:
+def _single(frames: Tensor, track: Track, n: int, t: float, warped: dict | None = None) -> Tensor:
     a = track.matrices[n] @ geometry.inv(tracks_.sample(track, t))
     image, _ = geometry.warp(_image(frames[n]), a)
+    if warped is not None:
+        warped.clear()
+        warped[n, t, id(track)] = image
     missing = ~shows(a, tuple(image.shape[-2:]), image.device)
     image, missing = _fill(image, missing, lambda m: _image(frames[m]), len(frames), track, n, t)
     return torch.where(missing, _image(frames[n]), image)
@@ -156,7 +159,8 @@ def dominant(tracks: list[Track]) -> Track | None:
     return best if moves(best) else None
 
 
-def at(frames: Tensor, tracks: list[Track], n: int, t: float, layers: Layers | None = None) -> Tensor:
+def at(frames: Tensor, tracks: list[Track], n: int, t: float, layers: Layers | None = None,
+       warped: dict | None = None) -> Tensor:
     """The output image at time `t` built from source frame `n` (float in [0, 1], 3 x H x W), as `convert` makes it
     before rounding.
 
@@ -167,11 +171,12 @@ def at(frames: Tensor, tracks: list[Track], n: int, t: float, layers: Layers | N
     lets under CLEAR through): a figure redrawn on threes is never completed with another drawing. Where no frame
     shows a layer in front, it keeps its own pixels of frame `n` there, unmoved, over the layers behind; where none
     shows the back layer, the pixel keeps what frame `n` has there. Only the frames in `frames` are read, so a caller
-    can withhold those after `n`.
+    can withhold those after `n`. `warped`, when given, receives, without layers, frame `n` moved by its track as
+    {(n, t, id(track)): image} before any border is filled.
     """
     if layers is None:
         track = dominant(tracks)
-        return (_image(frames[n]) if track is None else _single(frames, track, n, t)).clamp(0, 1)
+        return (_image(frames[n]) if track is None else _single(frames, track, n, t, warped)).clamp(0, 1)
     parts, unseen, own = [], None, layers(n)
     for i, layer in enumerate(own):
         colour, transmission, shown = _moved_layer(layer, tracks, n, t, i == 0)

@@ -2,6 +2,7 @@
 
 import math
 from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
 from typing import Callable, NamedTuple
 
 import cv2
@@ -438,7 +439,9 @@ def split(frames: Tensor, tracks: list[Track]) -> Callable[..., list[Layer]] | N
     fronts = [f | (geometry.up(e[0], f.device) > 0) for f, e in zip(fronts, carry)]
     del near, carry, inside
 
+    @lru_cache(3)
     def lit(n: int) -> tuple[Tensor, Tensor]:
+        """The plate under frame `n`'s light, and where it is known: asked for the frame and for both its neighbours."""
         b, known = plates.view(plate, back.matrices[n], size)
         return b + shine(n), known
 
@@ -457,6 +460,7 @@ def split(frames: Tensor, tracks: list[Track]) -> Callable[..., list[Layer]] | N
 
     links = lambda: _links(frame, fronts, front, kept, thr)
     own = [edge(n).half().cpu() for n in range(count)]
+    lit.cache_clear()
     solved = _over_holds(count, lambda n: torch.stack([t := geometry.up(own[n], frames.device).float(), ((t > 0) & (t < 1)).float()]),
                          front, links())
 
@@ -509,7 +513,7 @@ def split(frames: Tensor, tracks: list[Track]) -> Callable[..., list[Layer]] | N
                 out |= torch.where(inside, here[0] > 0.5, outside)
             return out
 
-        known = plates.view(surely, back.matrices[n], size)[1] & ~doubt
+        known = plates.known(surely, back.matrices[n], size) & ~doubt
         pockets, unseen = _held(reads(need), reads(need & ~known), trans > 0, reach, proof[n])
         return takes, pockets, unseen, proof[n].back & (reach >= CARRY)
 

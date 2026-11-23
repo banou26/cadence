@@ -90,7 +90,10 @@ def build(track: Track, image: Callable[[int], Tensor], mask: Callable[[int], Te
 
 def view(plate: Plate, matrix: Tensor, size: tuple[int, int]) -> tuple[Tensor, Tensor]:
     """The plate as a screen of `size` shows it when the track is at `matrix`, and where it is known."""
-    m = off(plate.origin, matrix)
-    colour, inside = geometry.warp(plate.colour, m, size)
-    known, _ = geometry.sample(plate.known[None].float(), m, size, 'nearest')
-    return colour, inside & (known[0] > 0.5)
+    return geometry.warp(plate.colour, off(plate.origin, matrix), size)[0], known(plate, matrix, size)
+
+
+def known(plate: Plate, matrix: Tensor, size: tuple[int, int]) -> Tensor:
+    """Where `view` knows the plate, without its colour."""
+    seen, inside = geometry.sample(plate.known[None].float(), off(plate.origin, matrix), size, 'nearest')
+    return inside & (seen[0] > 0.5)

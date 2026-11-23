@@ -832,10 +832,10 @@ def test_a_sliver_is_measured_where_8000_of_its_pixels_are_told_from_every_other
 
 
 def test_a_search_stays_on_the_cells_of_its_track(device):
-    """A sliver of 300 columns whose lower part lies under paint sliding 18 px a frame: searched on the cells of its
-    upper part alone, the background's 12 px are found (on the whole frame ep-a350's far plane took the near one's
-    step)."""
-    frames, front = sliver(device, 300, False, True)
+    """A sliver of 200 columns whose lower part lies under paint sliding 18 px a frame: searched on the cells of its
+    upper part alone, the background's 12 px are found; on all its cells its parts disagree (on the whole frame
+    ep-a350's far plane took the near one's step)."""
+    frames, front = sliver(device, 200, False, True)
     lum, half = tracks._levels(frames)
     region = torch.zeros(SIZE[0] // 8, SIZE[1] // 8)
     region[:12] = 1
@@ -848,7 +848,7 @@ def test_past_its_chain_a_background_is_found_on_what_no_other_track_explains(de
     (30000 px shrinking to 17000), where blurred paint pans up at another, changing speed: 4 to 24 px a frame, then 16,
     10, 7, 5.5, 5 and 4.5 (s1-day-pan). Its seeds are under their bound from pair 8: past its chain the frames are
     measured from the trend until it fails (the line through its last moves misses 16 by 10 px), then searched on what
-    no other track explains, the pairs under 5 px a frame over 2 frames. Both tracks are found."""
+    no other track explains. Both tracks are found."""
     n = 30
     vb = [-4.0 - 2.0 * k for k in range(11)] + [-16.0, -10.0, -7.0, -5.5, -5.0] + [-4.5] * 13
     vf = [-10.0 - 2.0 * k for k in range(n - 1)]

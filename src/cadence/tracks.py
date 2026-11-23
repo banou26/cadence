@@ -776,11 +776,14 @@ def _search(full: Tensor, a: int, b: int, start: Tensor, region: Tensor, others:
     sx, sy = (start[0, 0] * x + start[0, 1] * y + start[0, 2]) / d, (start[1, 0] * x + start[1, 1] * y + start[1, 2]) / d
     px, py = ((x - 1.5) / 4).round().long().clamp(0, w - 1), ((y - 1.5) / 4).round().long().clamp(0, h - 1)
     grid = torch.tensor([(i, j) for j in range(-reach, reach + 1) for i in range(-reach, reach + 1)], device=full.device)
-    gx, gy = ((sx - 1.5) / 4).round().long() + grid[:, :1], ((sy - 1.5) / 4).round().long() + grid[:, 1:]
-    inside = (gx >= 0) & (gx < w) & (gy >= 0) & (gy < h)
-    diff = qb[gy.clamp(0, h - 1), gx.clamp(0, w - 1)] - qa[py, px]
-    cost = (inside * diff * diff / (1 + (diff / (2 * tau)) ** 2)).sum(1) / inside.sum(1).clamp(min=1)
-    best = int(torch.where(inside.sum(1) >= len(px) / 2, cost, torch.inf).argmin())
+
+    def cost(shifts: Tensor) -> Tensor:
+        gx, gy = ((sx - 1.5) / 4).round().long() + shifts[:, :1], ((sy - 1.5) / 4).round().long() + shifts[:, 1:]
+        inside = (gx >= 0) & (gx < w) & (gy >= 0) & (gy < h)
+        diff = qb[gy.clamp(0, h - 1), gx.clamp(0, w - 1)] - qa[py, px]
+        mean = (inside * diff * diff / (1 + (diff / (2 * tau)) ** 2)).sum(1) / inside.sum(1).clamp(min=1)
+        return torch.where(inside.sum(1) >= len(px) / 2, mean, torch.inf)
+    best = int(torch.cat([cost(shifts) for shifts in grid.split(512)]).argmin())
     order = (ys if ys.float().std() >= xs.float().std() else xs).argsort()
     parts = [free] + [torch.zeros_like(free).index_put_((ys[p], xs[p]), torch.tensor(True, device=full.device))
                       for p in order.tensor_split(3)]
@@ -814,14 +817,13 @@ def _motions(frames: Tensor, full: Tensor, chain: Chain, pairs: list[Pair], tau:
     first at half resolution, `_refined`, where that moves it 2 px at most: at full resolution grain fixed to the screen
     held ep-a92's dark wall back; a refinement that went further left a region of 13 cells for another plane, ep-a33) and
     voted on (`_judge` on luma `full`; hidden where its region shows less texture than its moves and its 8 nearest moves
-    do); where that is not a move within a pixel of the trend it is searched (`_search` from the trend; a pair under 5
-    px a frame over two frames, from the move before it) on what neither the identity nor a moving track of `others`
-    (matrices per frame, solved before) explains, in its region and what the trend brought into the frame since: a step
-    the search finds is a move, elsewhere the guess stays. On consecutive frames a move on ones over 1 px plus 5
-    percent off the curve through the moves around it, that holds under half the cells its nearest move holds
-    (`_holds`), is a redraw at the candidate within that tolerance of the curve that holds the most of its cells (the
-    parts of its drawing that held). A redraw takes the trend of the moves around it, past them its own. The model is
-    similarity when most moves are, else translation, every motion on it."""
+    do); where that is not a move within a pixel of the trend it is searched (`_search` from the trend) on what neither
+    the identity nor a moving track of `others` (matrices per frame, solved before) explains, in its region and what the
+    trend brought into the frame since: a step the search finds is a move, elsewhere the guess stays. On consecutive
+    frames a move on ones over 1 px plus 5 percent off the curve through the moves around it, that holds under half the
+    cells its nearest move holds (`_holds`), is a redraw at the candidate within that tolerance of the curve that holds
+    the most of its cells (the parts of its drawing that held). A redraw takes the trend of the moves around it, past
+    them its own. The model is similarity when most moves are, else translation, every motion on it."""
     size = tuple(frames.shape[-2:])
     models = [pairs[q].models[k] for q, k in chain.picks.items()]
     model = 'similarity' if 2 * models.count('similarity') > len(models) else 'translation'
@@ -861,7 +863,7 @@ def _motions(frames: Tensor, full: Tensor, chain: Chain, pairs: list[Pair], tau:
         return float(np.median([shares[p] for p in near]))
     every = seen(list(moves)[::max(1, len(moves) // 8)])
 
-    def judge(q: int, region: Tensor, texture: float, step: int) -> tuple:
+    def judge(q: int, region: Tensor, texture: float) -> tuple:
         expected = _fit(moves, q, most=4)[0]
         init = _motion(expected, size)
         near = init if min(moves) < q < max(moves) else _refined(full, q, region, init, model, tau)
@@ -869,22 +871,16 @@ def _motions(frames: Tensor, full: Tensor, chain: Chain, pairs: list[Pair], tau:
         state, move = _judge(full, q, region, m, expected, texture, tau, size), _shift(m, size)
         if state == MOVE and np.abs(move - expected).max() <= 1:
             return state, move, expected, region
-        prior = moves.get(q - step) if np.abs(expected).max() < 5 else None
-        a = q if prior is None else min(q, q - step)
-        found = _search(full, a, a + 1 + (prior is not None), _motion(expected + (0 if prior is None else prior), size),
-                        wide.get(a, region if a == q else regions[a]), [o for o in others if not torch.equal(o[q], o[q + 1])],
-                        model, tau)
-        if found is None:
-            return state, move, expected, region
-        cells = found[1] if a == q else _carry(found[1], _motion(prior, size))
-        return MOVE, found[0] - (0 if prior is None else prior), expected, cells
+        found = _search(full, q, q + 1, _motion(expected, size), wide.get(q, region),
+                        [o for o in others if not torch.equal(o[q], o[q + 1])], model, tau)
+        return (state, move, expected, region) if found is None else (MOVE, found[0], expected, found[1])
     wide = {}
     left = [q for q in states if states[q] == REDRAW and np.abs(spread[q]).max() >= 1
             and (stride > 1 or not min(moves) < q < max(moves))]
     while left:
         q = min(left, key=lambda q: min(abs(q - p) for p in moves))
         left.remove(q)
-        state, move, _, _ = judge(q, regions[q], every, 1 if q - 1 in moves else -1)
+        state, move, _, _ = judge(q, regions[q], every)
         if state == MOVE:
             states[q], moves[q] = MOVE, move
     for step in (-1, 1):
@@ -898,7 +894,7 @@ def _motions(frames: Tensor, full: Tensor, chain: Chain, pairs: list[Pair], tau:
             trend = torch.linalg.matrix_power(trend, step)
             wide[q] = _carry(wide.get(q - step, regions[q - step]), trend, 1.0) * held
             state, move, spread[q], region = judge(q, _carry(regions[q - step], trend) * held,
-                                                   min(every, seen(sorted(moves, key=lambda p: abs(p - q))[:8])), step)
+                                                   min(every, seen(sorted(moves, key=lambda p: abs(p - q))[:8])))
             if state is None:
                 break
             states[q], regions[q] = state, region

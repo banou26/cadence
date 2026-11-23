@@ -1037,6 +1037,43 @@ def test_trees_under_a_held_light_move_whole(device):
         assert int(((lay(n)[1].transmission.amax(0) < 0.5) & inside).sum()) <= 10, n
 
 
+def test_a_back_pixel_completed_under_a_light_is_lit_as_the_frame_is_around_it(device):
+    """A soft glow over the held disc and the sliding backdrop, on in frames 8 to 15 of 24 only: the plate holds the
+    paint unlit, so what completes the back layer under the pieces of lit paint the frames hold must be shown under the
+    light the frame itself has around, never as the plate has it (ep-a304, ep-a328: blue hairlines and cracks of unlit
+    plate through trees under a fire and a green glow; in an episode's pieces ep-a304's stuck patch 88 of 100 and its
+    strip 4.05% of 5, 67 and 2.5% with the light put back). Measured: px under the glow over 40 codes too dark in
+    red, summed over the instants: 1033 without, 375 with."""
+    y, x = pixels(device)
+    p, a = cel(device, [disc(160, 80, 40)])
+    glow = 0.6 * torch.exp(-((x - 215) ** 2 + (y - 80) ** 2) / (2 * 22.0 ** 2)).float()
+    glow = glow * torch.tensor([1.0, 0.8, 0.5], device=device)[:, None, None]
+    lit = lambda image: image + glow * (1 - image)
+    gen = torch.Generator().manual_seed(0)
+    noisy = lambda image: ((image + CODE * torch.randn(3, *SIZE, generator=gen).to(device)).clamp(0, 1) * 65535)
+    plain = [p + (1 - a) * backdrop(device, n) for n in range(24)]
+    frames = torch.stack([noisy(lit(b) if 8 <= n <= 15 else b).round().to(torch.uint16) for n, b in enumerate(plain)])
+    s = scene(device, [disc(160, 80, 40)], count=24)._replace(frames=frames)
+    lay = layers.split(s.frames, s.tracks)
+    dark = [int((((lit(p + (1 - a) * backdrop(device, t)) - render.at(s.frames, s.tracks, n, t, lay))[0] > 40 * CODE)
+                 & (glow[0] > 0.2)).sum()) for n in range(9, 15) for t in (n - 0.4, n + 0.4)]
+    assert sum(dark) <= 600, str(dark)
+
+
+def test_the_plate_is_relit_with_the_gain_the_frame_shows_and_only_under_a_light(device):
+    """`_relit`: left of column 160 the frame shows its own back pixels, the plate under a light of gain 0.4 and 0.5 of
+    colour (ep-a304's fire: gains of 0.03 to 0.6); right of it nothing is the frame's own. Within LIGHT px of the edge
+    the plate comes back as that light shows it; farther no own pixel tells. A plate 12 codes off the frame is the
+    plate's own error and no light (ep-a38: strip 0.89% to 1.11% when over two thresholds counted as one)."""
+    y, x = pixels(device)
+    plate, seen = backdrop(device, 0), x < 160
+    lit, glows = layers._relit(plate, 0.5 + 0.4 * plate, seen, 5 * CODE)
+    near = (x >= 160) & (x < 166)
+    assert bool(glows[near].all()) and not bool(glows[x >= 170].any())
+    assert float((lit - 0.5 - 0.4 * plate).abs().amax(0)[near].max()) < 6 * CODE
+    assert not bool(layers._relit(plate, plate + 12 * CODE, seen, 5 * CODE)[1].any())
+
+
 def test_a_drawing_whose_place_no_other_frame_shows_holds_at_its_last_frame_before_a_redraw(device):
     """A flat outlined drawing in frame 0 alone, redrawn at frame 1 as a wider one that covers its place in every frame
     after: no neighbour and no plate can tell it, so it keeps its source timing. Street-busy's bear at frame 0 was held

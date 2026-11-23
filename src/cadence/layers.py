@@ -36,6 +36,7 @@ CARRY = 2.0
 THREADS = 8
 OFF = 24 / 255
 DRAWN = 0.02
+LIGHT = 8
 
 
 class Evidence(NamedTuple):
@@ -359,6 +360,19 @@ def _transmission(a: Tensor, lit: Tensor, known: Tensor, front: Tensor, others: 
     return torch.where(dilate(front, OUTSIDE), mixed, base)
 
 
+def _relit(plain: Tensor, own: Tensor, seen: Tensor, thr: float) -> tuple[Tensor, Tensor]:
+    """The plate `plain` under the light the frame itself shows: around each pixel (LIGHT px) the mean of the frame's own
+    back pixels `own` (where `seen`) and their one gain on the plate there, pulled to 1 by PRIOR. And where that is a
+    light: a row of own pixels around, their mean over OFF from the plate's (less is the plate's own error, and a
+    neighbour's pixel completes better)."""
+    k = 2 * LIGHT + 1
+    share = F.avg_pool2d(seen[None, None].float(), k, 1, LIGHT)[0]
+    mean = lambda x: F.avg_pool2d((x * seen)[None], k, 1, LIGHT)[0] / share.clamp(min=1e-6)
+    mo, mp, prior = mean(own), mean(plain), PRIOR * thr * thr
+    gain = ((mean(own * plain) - mo * mp).sum(0) + prior) / ((mean(plain * plain) - mp * mp).sum(0) + prior)
+    return mo + gain.clamp(0, 1) * (plain - mp), (share[0] * k >= 1) & ((mo - mp).abs().amax(0) > OFF)
+
+
 def _held(near: Tensor, reads: Tensor, shown: Tensor, reach: float, seen: Evidence) -> tuple[Tensor, Tensor]:
     """The pixels of a frame that hold still with the front: every pocket, whole, that reads a back point its `near`
     frames do not show at an instant the frame is shown or has no pixel that moved with the backdrop (`seen`), unless
@@ -379,8 +393,9 @@ def split(frames: Tensor, tracks: list[Track]) -> Callable[..., list[Layer]] | N
 
     The backdrop is the best supported moving track, the front the best supported other one; which is in front is
     read from the frames. Under the front the back layer is completed from the nearest frames that surely show the
-    point, then from the median of every frame that surely shows it: the plate of what was labelled back only tells
-    a drawing from the backdrop. A pixel that would show a point no frame surely shows, and a pocket the neighbours do
+    point, then from the median of every frame that surely shows it, and under a light the frame itself shows around,
+    from that median as the light shows it (`_relit`): the plate of what was labelled back only tells a drawing from
+    the backdrop. A pixel that would show a point no frame surely shows, and a pocket the neighbours do
     not complete, hold still with the front, decided once for as long as the drawing around holds. A low frequency
     lighting field stays on the front layer, so a flash or a glow's halo does not slide with the backdrop. Returns
     None when the shot is not of that kind, or when under `FRONT` of the frame is proven to stand in front.
@@ -499,11 +514,12 @@ def split(frames: Tensor, tracks: list[Track]) -> Callable[..., list[Layer]] | N
         if (n, without) in cache:
             return cache[n, without]
         a, trans = frame(n), through(n)
-        behind = plates.view(surely, back.matrices[n], size)[0]
+        (behind, known), own = plates.view(surely, back.matrices[n], size), (trans > 0.999) & ~dilate(fronts[n], 2)
+        lit, glows = _relit(behind, a - shine(n), own & known, thr)
         takes, pockets, unseen, free = held(n, trans, without)
         for m, take in takes:
             behind = torch.where(take[None], geometry.warp(frame(m) - shine(m), _step(back, n, m))[0], behind)
-        behind = torch.where(((trans > 0.999) & ~dilate(fronts[n], 2))[None], a - shine(n), behind)
+        behind = torch.where(own[None], a - shine(n), torch.where((glows & known)[None], lit, behind))
         trans = torch.where((pockets | unseen | (ever[n][0].to(frames.device) > 0)) & ~free, 0.0, trans)[None].expand_as(a)
         out = [Layer(bi, behind, torch.zeros_like(a)), Layer(fi, a - trans * behind, trans)]
         while len(cache) >= KEEP:

@@ -65,7 +65,7 @@ def _fill(image: Tensor, missing: Tensor, source: Callable[[int], Tensor], count
     to `t` first, and what is still missing. Frames over FAR from `t` are not tried: they could add a border row
     at most, at the price of every frame's layers. A frame for which `same` is false gives nothing."""
     back = torch.linalg.inv(tracks_.sample(track, t))
-    size = tuple(image.shape[-2:])
+    size, fresh = tuple(image.shape[-2:]), False
     for m in sorted(range(count), key=lambda m: (abs(m - t), m)):
         if not missing.any() or abs(m - t) > FAR:
             break
@@ -73,12 +73,28 @@ def _fill(image: Tensor, missing: Tensor, source: Callable[[int], Tensor], count
             continue
         a = track.matrices[m] @ back
         shown = shows(a, size, image.device)
-        if not (missing & shown).any() or (same and not same(m)):
+        take = missing & shown
+        box = _box(take)
+        if box is None or (same and not same(m)):
             continue
-        other, _ = geometry.warp(source(m), a)
-        image = torch.where(missing & shown, other, image)
+        r0, r1, c0, c1 = box
+        if not fresh:
+            image, fresh = image.clone(), True
+        image[..., r0:r1, c0:c1] = torch.where(take[r0:r1, c0:c1], geometry.warp_box(source(m), a, box),
+                                               image[..., r0:r1, c0:c1])
         missing = missing & ~shown
     return image, missing
+
+
+def _box(mask: Tensor) -> tuple[int, int, int, int] | None:
+    """The rows and columns (r0, r1, c0, c1, ends exclusive) that hold every pixel of `mask`, None when it is empty,
+    in one read."""
+    h, w = mask.shape
+    rows, cols = mask.any(1), mask.any(0)
+    ir, ic = torch.arange(h, device=mask.device), torch.arange(w, device=mask.device)
+    r0, r1, c0, c1 = torch.stack([torch.where(rows, ir, h).min(), torch.where(rows, ir, -1).max(),
+                                  torch.where(cols, ic, w).min(), torch.where(cols, ic, -1).max()]).tolist()
+    return None if r1 < 0 else (r0, r1 + 1, c0, c1 + 1)
 
 
 def _single(frames: Tensor, track: Track, n: int, t: float) -> Tensor:
@@ -104,11 +120,13 @@ def _stacked(layer: Layer) -> Tensor:
     return torch.cat([layer.colour, layer.transmission])
 
 
-def _moved_layer(layer: Layer, tracks: list[Track], n: int, t: float) -> tuple[Tensor, Tensor, Tensor]:
+def _moved_layer(layer: Layer, tracks: list[Track], n: int, t: float,
+                 back: bool = False) -> tuple[Tensor, Tensor | None, Tensor]:
+    """The layer moved to `t`; a `back` layer without its transmission, which nothing behind it reads."""
     track = tracks[layer.track]
     a = track.matrices[n] @ torch.linalg.inv(tracks_.sample(track, t))
-    moved, _ = geometry.warp(_stacked(layer), a)
-    return moved[:3], moved[3:].clamp(0, 1), shows(a, tuple(moved.shape[-2:]), moved.device)
+    moved, _ = geometry.warp(layer.colour if back else _stacked(layer), a)
+    return moved[:3], None if back else moved[3:].clamp(0, 1), shows(a, tuple(moved.shape[-2:]), moved.device)
 
 
 def _over(parts: list[tuple[Tensor, Tensor, Tensor]]) -> Tensor:
@@ -156,13 +174,15 @@ def at(frames: Tensor, tracks: list[Track], n: int, t: float, layers: Layers | N
         return (_image(frames[n]) if track is None else _single(frames, track, n, t)).clamp(0, 1)
     parts, unseen, own = [], None, layers(n)
     for i, layer in enumerate(own):
-        colour, transmission, shown = _moved_layer(layer, tracks, n, t)
+        colour, transmission, shown = _moved_layer(layer, tracks, n, t, i == 0)
         missing, track, alone = ~shown, tracks[layer.track], layer.transmission.amax(0) < CLEAR
-        if missing.any():
-            same = (lambda m: _drawn(frames, track, n, m, alone)) if 0 < i == len(own) - 1 else None
+        if not i and missing.any():
+            colour, missing = _fill(colour, missing, lambda m: layers(m)[0].colour, len(frames), track, n, t)
+        elif i and missing.any():
+            same = (lambda m: _drawn(frames, track, n, m, alone)) if i == len(own) - 1 else None
             both, missing = _fill(torch.cat([colour, transmission]), missing, lambda m: _stacked(layers(m)[i]),
                                   len(frames), track, n, t, same)
-            both = torch.where(missing, _stacked(layer), both) if i else both
+            both = torch.where(missing, _stacked(layer), both)
             colour, transmission = both[:3], both[3:].clamp(0, 1)
         unseen = missing if i == 0 else unseen
         parts.append((colour, transmission, shown))

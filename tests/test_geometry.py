@@ -65,3 +65,12 @@ def test_interval_residual_is_zero_on_a_moved_copy_and_not_on_a_change(device):
     changed[:, 20:30, 40:50] += 0.2
     r2, _ = g.interval_residual(a, changed, g.translation(5.5, 0))
     assert r2[22:28, 37:42].min() > 0.1
+
+
+def test_a_box_of_a_warp_is_that_box_of_the_whole_warp_to_the_bit(device):
+    image = smooth(48, 64, device, 4)
+    for m in (g.translation(3.4, -2.6), g.translation(-5, 2), g.translation(70.3, 0.5),
+              g.about(g.similarity(1.02, 0.01, 0.3, -0.2), 32, 24)):
+        whole, _ = g.warp(image, m)
+        for r0, r1, c0, c1 in ((0, 48, 0, 64), (5, 9, 0, 3), (40, 48, 60, 64), (10, 11, 30, 31)):
+            assert torch.equal(g.warp_box(image, m, (r0, r1, c0, c1)), whole[:, r0:r1, c0:c1])

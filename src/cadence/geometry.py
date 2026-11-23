@@ -71,23 +71,40 @@ def _inside(sx: Tensor, sy: Tensor, h: int, w: int) -> Tensor:
     return (sx >= -0.5) & (sx <= w - 0.5) & (sy >= -0.5) & (sy <= h - 0.5)
 
 
-def _shift_axis(image: Tensor, d: float, n_out: int, dim: int) -> Tensor:
-    n_in = image.shape[dim]
+def _shift_axis(image: Tensor, d: float, n_out: int, dim: int, lo: int = 0, first: int = 0,
+                n_in: int | None = None) -> Tensor:
+    """Output positions `lo` to `n_out` of the shift along `dim`. `image` may be the slice from `first` on of an input
+    `n_in` long, as long as it holds every position those outputs read."""
+    n_in = image.shape[dim] if n_in is None else n_in
     base = math.floor(d + 1e-7)
     frac = max(d - base, 0.0)
-    pos = torch.arange(n_out, device=image.device) + base
+    pos = torch.arange(lo, n_out, device=image.device) + base
     if frac < 1e-7:
-        return image.index_select(dim, pos.clamp(0, n_in - 1))
+        return image.index_select(dim, pos.clamp(0, n_in - 1) - first)
     weights = _taps(torch.tensor(frac, device=image.device, dtype=torch.float64)).to(image.dtype)
     out = None
     for k in range(2 * LOBES):
-        part = image.index_select(dim, (pos + k + 1 - LOBES).clamp(0, n_in - 1)) * weights[k]
+        part = image.index_select(dim, (pos + k + 1 - LOBES).clamp(0, n_in - 1) - first) * weights[k]
         out = part if out is None else out + part
     return out
 
 
 def _warp_translation(image: Tensor, dx: float, dy: float, size: tuple[int, int]) -> Tensor:
     return _shift_axis(_shift_axis(image, dy, size[0], -2), dx, size[1], -1)
+
+
+def warp_box(image: Tensor, m: Tensor, box: tuple[int, int, int, int]) -> Tensor:
+    """`warp(image, m)[0][..., r0:r1, c0:c1]` for `box` (r0, r1, c0, c1), the same numbers: a translation computes only
+    those pixels, each by the same sums."""
+    r0, r1, c0, c1 = box
+    r = m / m[2, 2]
+    if not is_translation(r):
+        return warp(image, m, r=r)[0][..., r0:r1, c0:c1]
+    dx, dy, w = float(r[0, 2]), float(r[1, 2]), image.shape[-1]
+    base = math.floor(dx + 1e-7)
+    first, last = (min(max(c + base + k, 0), w - 1) for c, k in ((c0, 1 - LOBES), (c1 - 1, LOBES)))
+    rows = _shift_axis(image[..., first:last + 1], dy, r1, -2, r0)
+    return _shift_axis(rows, dx, c1, -1, c0, first, w)
 
 
 def _warp_general(image: Tensor, sx: Tensor, sy: Tensor, rows: int = 96) -> Tensor:

@@ -199,12 +199,17 @@ def two_speeds(device):
 
 
 def test_a_moving_track_that_carries_too_little_of_the_frame_is_not_converted(monkeypatch, device):
+    """Fast tracks all just under `evaluate.IDENTITY` are repeated before what holds still is measured (`shares`), so a
+    shot whose candidates allow no more is repeated whatever they link (`episode`); a track at it is tried."""
     case = layered(9, device)
     monkeypatch.setattr(layers_, 'split', lambda f, tr: case.layers)
     weak = lambda support: [case.tracks[0], case.tracks[1]._replace(support=support)]
-    plan = cli.choose(case.frames, weak(0.003))
-    assert plan.mode == 'repeat' and plan.why == ['no moving track carries 0.5% of the frame (at most 0.30%)']
-    assert cli.choose(case.frames, weak(0.006)).mode == 'layers'
+    under, shares = math.nextafter(evaluate.IDENTITY, 0), cli.shares
+    monkeypatch.setattr(cli, 'shares', lambda f, tr: pytest.fail('what holds still was measured on a repeated shot'))
+    plan = cli.choose(case.frames, weak(under) + [pan(8.0, 9, under)])
+    assert plan.mode == 'repeat' and plan.why == ['no moving track carries 0.5% of the frame (at most 0.50%)']
+    monkeypatch.setattr(cli, 'shares', shares)
+    assert cli.choose(case.frames, weak(evaluate.IDENTITY)).mode == 'layers'
     assert cli.choose(case.frames, weak(0.003), 'layers').mode == 'layers'
 
 

@@ -254,7 +254,7 @@ def _speed(track: Track, size: tuple[int, int]) -> float:
     return max(float((geometry.apply(step, corners) - corners).norm(dim=-1).max()) for step in steps) / k
 
 
-def _order(tracks: list[Track], carried: list[float] | None, mode: str, size: tuple[int, int]) -> tuple[list[str], str]:
+def _order(tracks: list[Track], carried: Callable[[], list[float]], mode: str, size: tuple[int, int]) -> tuple[list[str], str]:
     lead = _lead(tracks)
     if lead is None:
         return ['repeat'], 'no moving track was found'
@@ -266,7 +266,7 @@ def _order(tracks: list[Track], carried: list[float] | None, mode: str, size: tu
                             f'(under a quarter of a pixel between two outputs)')
     if lead.support < evaluate.IDENTITY:
         return ['repeat'], f'no moving track carries {evaluate.IDENTITY:.1%} of the frame (at most {lead.support:.2%})'
-    share, does = _apart(carried, tracks)
+    share, does = _apart(carried(), tracks)
     if share < evaluate.IDENTITY:
         return ['moved', 'repeat'], f'{share:.2%} of the frame {does}, under {evaluate.IDENTITY:.1%}: one moving image'
     # Do no harm: planes are left out, as their scores cannot see paint moved with the wrong painting (ep-a366).
@@ -401,8 +401,7 @@ def choose(frames: Tensor, tracks: list[Track], mode: str = 'auto', instants: li
     """
     count = len(frames)
     instants = render.times(count) if instants is None else instants
-    carried = shares(frames, tracks) if mode == 'auto' and _lead(tracks) is not None else None
-    order, reason = _order(tracks, carried, mode, tuple(frames.shape[-2:]))
+    order, reason = _order(tracks, lambda: shares(frames, tracks), mode, tuple(frames.shape[-2:]))
     why, tried, clock = [reason], {}, dict.fromkeys(('layers', 'render', 'score', 'write'), 0.0)
     for m in order:
         if m == 'repeat':

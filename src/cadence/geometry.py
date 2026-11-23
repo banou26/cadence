@@ -9,12 +9,30 @@ from torch import Tensor
 LOBES = 4
 
 
+def up(x: Tensor, device) -> Tensor:
+    """`x` on `device`: from the host through pinned memory, so the host does not wait for what the card has queued."""
+    if x.is_cuda or torch.device(device).type != 'cuda':
+        return x.to(device)
+    return x.pin_memory().to(device, non_blocking=True)
+
+
+def inv(m: Tensor) -> Tensor:
+    """`torch.linalg.inv` without reading back whether a matrix was singular (the same kernels, so the same bits): every
+    entry point reads a shot's track matrices on the host first (`tracks.runs`), where a singular one raises."""
+    return torch.linalg.inv_ex(m)[0]
+
+
+def corners(size: tuple[int, int], device) -> Tensor:
+    """The (x, y) of the four corner pixels of a screen of `size` (H, W), float64 (4, 2) on `device`."""
+    h, w = size
+    return up(torch.tensor([[0, 0], [w - 1, 0], [0, h - 1], [w - 1, h - 1]], dtype=torch.float64), device)
+
+
 def translation(dx: float, dy: float, device=None) -> Tensor:
-    """The matrix that adds (dx, dy) to a point."""
-    m = torch.eye(3, dtype=torch.float64, device=device)
-    m[0, 2] = dx
-    m[1, 2] = dy
-    return m
+    """The matrix that adds (dx, dy) to a point, made on the host (writing into a matrix on the card waits for it)."""
+    m = torch.eye(3, dtype=torch.float64)
+    m[0, 2], m[1, 2] = dx, dy
+    return m if device is None else up(m, device)
 
 
 def similarity(scale: float, angle: float, tx: float, ty: float, device=None) -> Tensor:
@@ -81,7 +99,7 @@ def _shift_axis(image: Tensor, d: float, n_out: int, dim: int, lo: int = 0, firs
     pos = torch.arange(lo, n_out, device=image.device) + base
     if frac < 1e-7:
         return image.index_select(dim, pos.clamp(0, n_in - 1) - first)
-    weights = _taps(torch.tensor(frac, device=image.device, dtype=torch.float64)).to(image.dtype)
+    weights = _taps(up(torch.tensor(frac, dtype=torch.float64), image.device)).to(image.dtype)
     out = None
     for k in range(2 * LOBES):
         part = image.index_select(dim, (pos + k + 1 - LOBES).clamp(0, n_in - 1) - first) * weights[k]
@@ -97,7 +115,7 @@ def warp_box(image: Tensor, m: Tensor, box: tuple[int, int, int, int]) -> Tensor
     """`warp(image, m)[0][..., r0:r1, c0:c1]` for `box` (r0, r1, c0, c1), the same numbers: a translation computes only
     those pixels, each by the same sums."""
     r0, r1, c0, c1 = box
-    r = m / m[2, 2]
+    r = (m / m[2, 2]).cpu()
     if not is_translation(r):
         return warp(image, m, r=r)[0][..., r0:r1, c0:c1]
     dx, dy, w = float(r[0, 2]), float(r[1, 2]), image.shape[-1]
@@ -140,7 +158,7 @@ def warp(image: Tensor, m: Tensor, size: tuple[int, int] | None = None,
     size = size or tuple(image.shape[-2:])
     sx, sy = grid(m, size, image.device)
     valid = _inside(sx, sy, *image.shape[-2:])
-    r = m / m[2, 2] if r is None else r
+    r = (m / m[2, 2]).cpu() if r is None else r
     if is_translation(r):
         return _warp_translation(image, float(r[0, 2]), float(r[1, 2]), size), valid
     return _warp_general(image, sx, sy), valid

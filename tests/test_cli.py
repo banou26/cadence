@@ -213,6 +213,16 @@ def test_a_moving_track_that_carries_too_little_of_the_frame_is_not_converted(mo
     assert cli.choose(case.frames, weak(0.003), 'layers').mode == 'layers'
 
 
+def test_a_singular_track_matrix_still_raises(device):
+    """Inverses no longer read back whether a matrix was singular (`geometry.inv`), so a singular track matrix must be
+    found where the matrices are read on the host: the shot then still raises, and the episode repeats it saying so."""
+    case = layered(9, device)
+    tracks = [t._replace(matrices=t.matrices.to(device)) for t in case.tracks]
+    tracks[1].matrices[-1, 1] = 0.0
+    with pytest.raises((np.linalg.LinAlgError, torch.linalg.LinAlgError)):
+        cli.choose(case.frames, tracks)
+
+
 def test_one_frame_that_reads_as_held_does_not_make_a_pan_a_layered_shot(monkeypatch, device):
     frames = to_u16(shot(pan(-4.0, 12), device))
     tracks = [pan(-4.0, 12, 0.4), still(12)]

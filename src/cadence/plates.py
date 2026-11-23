@@ -28,9 +28,8 @@ class Plate(NamedTuple):
 
 def extent(track: Track) -> tuple[tuple[float, float], tuple[int, int]]:
     """The origin and (H, W) of the grid that covers everything the track's frames show."""
-    h, w = track.size
-    corners = torch.tensor([[0, 0], [w - 1, 0], [0, h - 1], [w - 1, h - 1]], dtype=torch.float64, device=track.matrices.device)
-    seen = torch.stack([geometry.apply(torch.linalg.inv(m), corners) for m in track.matrices])
+    corners = geometry.corners(track.size, track.matrices.device)
+    seen = torch.stack([geometry.apply(geometry.inv(m), corners) for m in track.matrices])
     lo = torch.floor(seen.amin((0, 1)))
     hi = torch.ceil(seen.amax((0, 1)))
     return (float(lo[0]), float(lo[1])), (int(hi[1] - lo[1]) + 1, int(hi[0] - lo[0]) + 1)
@@ -43,7 +42,7 @@ def onto(origin: tuple[float, float], matrix: Tensor) -> Tensor:
 
 def off(origin: tuple[float, float], matrix: Tensor) -> Tensor:
     """The warp matrix that reads the plate onto a screen: screen pixel to plate pixel under `matrix`."""
-    return geometry.translation(-origin[0], -origin[1], device=matrix.device) @ torch.linalg.inv(matrix)
+    return geometry.translation(-origin[0], -origin[1], device=matrix.device) @ geometry.inv(matrix)
 
 
 def build(track: Track, image: Callable[[int], Tensor], mask: Callable[[int], Tensor]) -> Plate:
@@ -84,7 +83,7 @@ def build(track: Track, image: Callable[[int], Tensor], mask: Callable[[int], Te
         del stacks
     if not known.all() and known.any():
         index = ndimage.distance_transform_edt(~known.cpu().numpy(), return_distances=False, return_indices=True)
-        iy, ix = (torch.from_numpy(np.ascontiguousarray(i)).to(device) for i in index)
+        iy, ix = (geometry.up(torch.from_numpy(np.ascontiguousarray(i)), device) for i in index)
         colour = colour.nan_to_num(0.0)[:, iy, ix]
     return Plate(colour.nan_to_num(0.0), known, origin)
 

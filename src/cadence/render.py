@@ -55,7 +55,7 @@ def _drawn(frames: Tensor, track: Track, n: int, m: int, judged: Tensor) -> bool
     """Whether frame `m` shows frame `n`'s drawing: at most DRAWN of `judged` lies over OFF outside frame `m`'s 3 x 3
     under `track` (s1-day-pan's figure: 6 to 30% where it is redrawn on threes, under 0.1% where it holds)."""
     off, inside = geometry.interval_residual(_image(frames[n]), _image(frames[m]),
-                                             track.matrices[m] @ torch.linalg.inv(track.matrices[n]))
+                                             track.matrices[m] @ geometry.inv(track.matrices[n]))
     return int((judged & inside & (off > OFF)).sum()) <= DRAWN * int((judged & inside).sum())
 
 
@@ -64,7 +64,7 @@ def _fill(image: Tensor, missing: Tensor, source: Callable[[int], Tensor], count
     """`image` with its `missing` pixels taken from the other frames that show those points of the track, nearest
     to `t` first, and what is still missing. Frames over FAR from `t` are not tried: they could add a border row
     at most, at the price of every frame's layers. A frame for which `same` is false gives nothing."""
-    back = torch.linalg.inv(tracks_.sample(track, t))
+    back = geometry.inv(tracks_.sample(track, t))
     size, fresh = tuple(image.shape[-2:]), False
     for m in sorted(range(count), key=lambda m: (abs(m - t), m)):
         if not missing.any() or abs(m - t) > FAR:
@@ -98,7 +98,7 @@ def _box(mask: Tensor) -> tuple[int, int, int, int] | None:
 
 
 def _single(frames: Tensor, track: Track, n: int, t: float) -> Tensor:
-    a = track.matrices[n] @ torch.linalg.inv(tracks_.sample(track, t))
+    a = track.matrices[n] @ geometry.inv(tracks_.sample(track, t))
     image, _ = geometry.warp(_image(frames[n]), a)
     missing = ~shows(a, tuple(image.shape[-2:]), image.device)
     image, missing = _fill(image, missing, lambda m: _image(frames[m]), len(frames), track, n, t)
@@ -124,7 +124,7 @@ def _moved_layer(layer: Layer, tracks: list[Track], n: int, t: float,
                  back: bool = False) -> tuple[Tensor, Tensor | None, Tensor]:
     """The layer moved to `t`; a `back` layer without its transmission, which nothing behind it reads."""
     track = tracks[layer.track]
-    a = track.matrices[n] @ torch.linalg.inv(tracks_.sample(track, t))
+    a = track.matrices[n] @ geometry.inv(tracks_.sample(track, t))
     moved, _ = geometry.warp(layer.colour if back else _stacked(layer), a)
     return moved[:3], None if back else moved[3:].clamp(0, 1), shows(a, tuple(moved.shape[-2:]), moved.device)
 

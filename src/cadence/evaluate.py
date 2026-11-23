@@ -50,7 +50,7 @@ def _eye(device) -> Tensor:
 
 
 def _step(track: Track, n: int, m: int) -> Tensor:
-    return track.matrices[n] @ torch.linalg.inv(track.matrices[m])
+    return track.matrices[n] @ geometry.inv(track.matrices[m])
 
 
 def error(predicted: Tensor, truth: Tensor, mask: Tensor | None = None) -> dict:
@@ -174,7 +174,7 @@ def _readings(frames: Tensor, tracks: list[Track], t: float, tau: float,
     now = list(dict.fromkeys(_brackets(t, len(frames))))
     for m in [m for m in kept if m not in now]:
         del kept[m]
-    out, back = [], [torch.linalg.inv(tracks_.sample(track, t)) for track in tracks]
+    out, back = [], [geometry.inv(tracks_.sample(track, t)) for track in tracks]
     for m in now:
         if m not in kept:
             b, shows = _peel(_image(frames[m]), still(m) if still else None)
@@ -320,7 +320,7 @@ def _follows(frames: Tensor, tracks: list[Track], n: int, tau: float) -> tuple[d
         for i, track in enumerate(tracks):
             if not render.moves(track):
                 continue
-            step = track.matrices[m] @ torch.linalg.inv(track.matrices[n])
+            step = track.matrices[m] @ geometry.inv(track.matrices[n])
             there, valid = geometry.interval_residual(a, b, step)
             apart = (geometry.warp(b, step)[0] - b).abs().amax(0) > 2 * tau
             base, sure = inside & (here > tau), valid & (there <= tau) & apart
@@ -352,7 +352,7 @@ def stuck(image: Tensor, frames: Tensor, tracks: list[Track], n: int, t: float, 
         xs, ys = geometry.grid(_eye(src.device), tuple(src.shape[-2:]), src.device)
         for i, mask in moving.items():
             if i not in read:
-                a = tracks[i].matrices[n] @ torch.linalg.inv(tracks_.sample(tracks[i], t))
+                a = tracks[i].matrices[n] @ geometry.inv(tracks_.sample(tracks[i], t))
                 read = read | {i: (a, geometry.warp(src, a)[0])}
             a, moved = read[i][:2]
             sx, sy = geometry.grid(a, tuple(src.shape[-2:]), src.device)
@@ -497,7 +497,7 @@ def layer_classes(count: int, tracks: list[Track], layers: Callable[[int], list[
 
         def moved(layer: Layer) -> Tensor:
             track = tracks[layer.track]
-            a = track.matrices[n] @ torch.linalg.inv(tracks_.sample(track, t))
+            a = track.matrices[n] @ geometry.inv(tracks_.sample(track, t))
             return geometry.sample(front, a, mode='nearest')[0][0] > 0.5
 
         now, covered = moved(frame[-1]), moved(frame[0])

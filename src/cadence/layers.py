@@ -65,7 +65,7 @@ def components(mask: Tensor, eight: bool = False) -> tuple[Tensor, int]:
     pixel on the mask's device, 0 outside the mask and 1 to `count` inside, and `count`. Numbers are only names."""
     count, labels = cv2.connectedComponents(mask.cpu().numpy().view(np.uint8), connectivity=8 if eight else 4,
                                             ltype=cv2.CV_32S)
-    return torch.from_numpy(labels).to(mask.device), count - 1
+    return geometry.up(torch.from_numpy(labels), mask.device), count - 1
 
 
 def nearer(a: Tensor, b: Tensor) -> Tensor:
@@ -122,7 +122,7 @@ def noise(frames: Tensor, track: Track, pairs: int = 8) -> float:
     """
     low = []
     for n in torch.linspace(0, len(frames) - 2, pairs).long().tolist():
-        step = track.matrices[n + 1] @ torch.linalg.inv(track.matrices[n])
+        step = track.matrices[n + 1] @ geometry.inv(track.matrices[n])
         moved, inside = geometry.warp(to_float(frames[n + 1]), step)
         d = (moved - to_float(frames[n])).abs().amax(0)[inside][::7]
         low.append(float(d.kthvalue(int(0.3 * len(d)) + 1).values))
@@ -131,7 +131,7 @@ def noise(frames: Tensor, track: Track, pairs: int = 8) -> float:
 
 def _step(track: Track, n: int, m: int) -> Tensor:
     """Where a pixel of frame `n` sits in frame `m` when it follows `track`."""
-    return track.matrices[m] @ torch.linalg.inv(track.matrices[n])
+    return track.matrices[m] @ geometry.inv(track.matrices[n])
 
 
 def _range(c: Tensor, m: Tensor, size: tuple[int, int]) -> tuple[Tensor, Tensor, Tensor]:
@@ -287,7 +287,7 @@ def _over_holds(count: int, value: Callable[[int], Tensor], front: Track,
     what holds on screen has one value for as long as it holds. Returned in half precision, in host memory: a whole
     shot's running sums on the card took 5 GiB of a 144 frame shot (ep-a38 peaked at 11.1 GiB)."""
     own = [torch.cat([v, torch.ones_like(v[:1])]).half().cpu() for v in map(value, range(count))]
-    card, still = lambda x: x.to(front.matrices.device), len(tracks_.runs(front)) == 1
+    card, still = lambda x: geometry.up(x, front.matrices.device), len(tracks_.runs(front)) == 1
 
     def carried(x: Tensor, n: int, m: int) -> Tensor:
         return kept[n][m].half() * (x if still else geometry.sample(x.float(), _step(front, n, m))[0].half())
@@ -305,8 +305,7 @@ def _over_holds(count: int, value: Callable[[int], Tensor], front: Track,
 
 def _apart(a: Track, b: Track, n: int) -> float:
     """How far apart the steps of `a` and `b` from frame `n` to `n + 1` put a corner of the screen, in px."""
-    (h, w), device = a.size, a.matrices.device
-    corners = torch.tensor([[0, 0], [w - 1, 0], [0, h - 1], [w - 1, h - 1]], dtype=torch.float64, device=device)
+    corners = geometry.corners(a.size, a.matrices.device)
     ends = [geometry.apply(_step(t, n, n + 1), corners) for t in (a, b)]
     return float((ends[0] - ends[1]).norm(dim=-1).max())
 
@@ -422,7 +421,7 @@ def split(frames: Tensor, tracks: list[Track]) -> Callable[..., list[Layer]] | N
     with ThreadPoolExecutor(THREADS) as pool:
         far = pool.map(lambda m: nearer(*m), torch.stack([torch.stack([ev.front, ev.once]) for ev in proof]).cpu())
         plate = plates.build(back, frame, lambda n: proof[n].once)
-        inside = [x.to(frames.device) for x in far]
+        inside = [geometry.up(x, frames.device) for x in far]
     fronts, apart = None, [_apart(back, front, n) for n in range(count - 1)]
     ends = {n: math.ceil(max(apart[max(n - 1, 0):n + 1], default=0.0)) for n in (0, count - 1)}
     for again in (True, True, False):
@@ -436,7 +435,7 @@ def split(frames: Tensor, tracks: list[Track]) -> Callable[..., list[Layer]] | N
                                  plate.origin)
     near = [{m: kept[n][m] & dilate(fronts[n], NEAR) for m in kept[n]} for n in range(count)]
     carry = _over_holds(count, lambda n: fronts[n][None].float(), front, near)
-    fronts = [f | (e[0].to(f.device) > 0) for f, e in zip(fronts, carry)]
+    fronts = [f | (geometry.up(e[0], f.device) > 0) for f, e in zip(fronts, carry)]
     del near, carry, inside
 
     def lit(n: int) -> tuple[Tensor, Tensor]:
@@ -458,11 +457,11 @@ def split(frames: Tensor, tracks: list[Track]) -> Callable[..., list[Layer]] | N
 
     links = lambda: _links(frame, fronts, front, kept, thr)
     own = [edge(n).half().cpu() for n in range(count)]
-    solved = _over_holds(count, lambda n: torch.stack([t := own[n].to(frames.device).float(), ((t > 0) & (t < 1)).float()]),
+    solved = _over_holds(count, lambda n: torch.stack([t := geometry.up(own[n], frames.device).float(), ((t > 0) & (t < 1)).float()]),
                          front, links())
 
     def through(n: int) -> Tensor:
-        mean, partly = solved[n].to(frames.device).float()
+        mean, partly = geometry.up(solved[n], frames.device).float()
         return torch.where(partly >= 0.5, mean, mean.round())
 
     clears = [~dilate(f, 3) & (through(n) > 0.999) for n, f in enumerate(fronts)]
@@ -474,9 +473,9 @@ def split(frames: Tensor, tracks: list[Track]) -> Callable[..., list[Layer]] | N
     def sweep(n: int) -> tuple[list[Tensor], float]:
         """The matrices that read frame `n` at the instants it is shown, and how far they carry its centre."""
         if n not in sweeps:
-            at = [back.matrices[n] @ torch.linalg.inv(tracks_.sample(back, min(max(n + k / SWEEP, 0), count - 1)))
+            at = [back.matrices[n] @ geometry.inv(tracks_.sample(back, min(max(n + k / SWEEP, 0), count - 1)))
                   for k in range(-SWEEP // 2, SWEEP // 2 + 1)]
-            centre = torch.tensor([[size[1] / 2, size[0] / 2]], dtype=torch.float64, device=back.matrices.device)
+            centre = geometry.up(torch.tensor([[size[1] / 2, size[0] / 2]], dtype=torch.float64), back.matrices.device)
             sweeps[n] = at, float(torch.stack([(geometry.apply(a, centre) - centre).norm() for a in at]).max())
         return sweeps[n]
 
@@ -516,7 +515,7 @@ def split(frames: Tensor, tracks: list[Track]) -> Callable[..., list[Layer]] | N
 
     def pocket(n: int) -> Tensor:
         # Light a drawing lets through inside is no pocket: carried along the links of flat paint it held speckle.
-        rim = torch.where(dilate(~fronts[n], INSIDE), own[n].to(frames.device).float(), 0.0)
+        rim = torch.where(dilate(~fronts[n], INSIDE), geometry.up(own[n], frames.device).float(), 0.0)
         return held(n, rim)[1][None].float()
 
     ever = _over_holds(count, pocket, front, links())
@@ -533,7 +532,7 @@ def split(frames: Tensor, tracks: list[Track]) -> Callable[..., list[Layer]] | N
         for m, take in takes:
             behind = torch.where(take[None], geometry.warp(frame(m) - shine(m), _step(back, n, m))[0], behind)
         behind = torch.where(own[None], a - shine(n), torch.where((glows & known)[None], lit, behind))
-        trans = torch.where((pockets | unseen | (ever[n][0].to(frames.device) > 0)) & ~free, 0.0, trans)[None].expand_as(a)
+        trans = torch.where((pockets | unseen | (geometry.up(ever[n][0], frames.device) > 0)) & ~free, 0.0, trans)[None].expand_as(a)
         out = [Layer(bi, behind, torch.zeros_like(a)), Layer(fi, a - trans * behind, trans)]
         while len(cache) >= KEEP:
             cache.pop(next(iter(cache)))

@@ -194,9 +194,8 @@ def shares(frames: Tensor, tracks: list[Track]) -> list[float]:
     if lead is None:
         return [0.0] * len(tracks)
     thr = evaluate.noise(frames, tracks)
-    (h, w), count = lead.size, len(frames)
-    corners = torch.tensor([[0, 0], [w - 1, 0], [0, h - 1], [w - 1, h - 1]], dtype=torch.float64, device=lead.matrices.device)
-    step = lambda track, n: track.matrices[n + 1] @ torch.linalg.inv(track.matrices[n])
+    corners, count = geometry.corners(lead.size, lead.matrices.device), len(frames)
+    step = lambda track, n: track.matrices[n + 1] @ geometry.inv(track.matrices[n])
     out = []
     for other in tracks:
         if other is lead:
@@ -247,10 +246,9 @@ def layered(frames: Tensor, tracks: list[Track], mode: str = 'layers') -> tuple[
 def _speed(track: Track, size: tuple[int, int]) -> float:
     """The track's fastest travel, in px a frame at the frame's corners, over SPAN frames (the whole shot when it
     is shorter): a few px of shake inside a second do not make a slow move a fast one."""
-    h, w = size
-    corners = torch.tensor([[0, 0], [w - 1, 0], [0, h - 1], [w - 1, h - 1]], dtype=torch.float64, device=track.matrices.device)
+    corners = geometry.corners(size, track.matrices.device)
     k = min(SPAN, len(track.matrices) - 1)
-    steps = track.matrices[k:] @ torch.linalg.inv(track.matrices[:len(track.matrices) - k])
+    steps = track.matrices[k:] @ geometry.inv(track.matrices[:len(track.matrices) - k])
     return max(float((geometry.apply(step, corners) - corners).norm(dim=-1).max()) for step in steps) / k
 
 

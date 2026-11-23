@@ -189,12 +189,14 @@ def test_a_still_shot_costs_no_track_estimate(done):
 
 @pytest.fixture(scope='module')
 def three(tmp_path_factory, device):
-    """The synthetic pan, a held picture with a 46 px window onto paint panning 5 px a frame (a track of 0.35% whose
-    candidates allow 0.43%) and a held frame, cut hard."""
-    (h, w), rows, cols = SIZE, slice(SIZE[0] // 3, SIZE[0] // 3 + 46), slice(SIZE[1] // 2, SIZE[1] // 2 + 46)
+    """The synthetic pan, a held picture with a 52 px window onto paint that pans 5 px a frame over frames 9 to 21 (a
+    track of 0.28%, all its candidates allow, their strongest 0.80%: twice a seed, half the gate; windows of 48 to 58 px
+    give such a track too, where one panning all through did at 46 px only) and a held frame, cut hard."""
+    (h, w), rows, cols = SIZE, slice(SIZE[0] // 3, SIZE[0] // 3 + 52), slice(SIZE[1] // 2, SIZE[1] // 2 + 52)
     back, window = texture(h, w + 158, device, 3), texture(h, w, device, 4).expand(30, -1, -1, -1).clone()
     for n in range(30):
-        window[n, :, rows, cols] = g.warp(back, torch.linalg.inv(g.translation(-5.0 * n, 0)), SIZE)[0][:, rows, cols]
+        at = torch.linalg.inv(g.translation(-5.0 * min(max(n - 9, 0), 12), 0))
+        window[n, :, rows, cols] = g.warp(back, at, SIZE)[0][:, rows, cols]
     pan = synth.make('pan', SIZE, 24, 0, device).frames.float() / 65535
     held = (synth.make('pan', SIZE, 1, 1, device).frames.float() / 65535).expand(8, -1, -1, -1)
     return episode.probe(write_video(torch.cat([pan, window, held]), tmp_path_factory.mktemp('three') / 'three.mkv'), 0, 10)
@@ -352,15 +354,17 @@ def test_a_render_that_fails_repeats_the_whole_shot_and_says_so(pal, device, wri
 
 def test_a_shot_is_linked_only_where_its_candidates_allow_the_gates_share(pal, device, written, monkeypatch, tmp_path):
     """No moving track carries more than its candidates allow (`tracks.reach`) and the gate repeats a shot whose tracks
-    all carry under `evaluate.IDENTITY`: allowed just under it, the shot is repeated unlinked and says so; at it, linked."""
+    all carry under `evaluate.IDENTITY`: allowed just under it, the shot is repeated unlinked and says so; at it, linked.
+    What they allow is said to five decimals: at four, 0.4956% reads as the gate's own 0.5%."""
     source, frames, estimate = pal
     linked = []
     monkeypatch.setattr(tracks_, 'estimate', lambda f, first: linked.append(len(f)) or estimate(f))
-    for allow, mode in ((evaluate.IDENTITY, 'moved'), (math.nextafter(evaluate.IDENTITY, 0), 'repeat')):
+    for allow, said, mode in ((evaluate.IDENTITY, 0.005, 'moved'), (0.004956, 0.00496, 'repeat'),
+                              (math.nextafter(evaluate.IDENTITY, 0), 0.005, 'repeat')):
         monkeypatch.setattr(tracks_, 'reach', lambda first: allow)
         written.clear()
         report = list(episode.shots(source, tmp_path, io.FPS_OUT, device))[0]
-        assert report['mode'] == mode and report['candidates allow'] == evaluate.IDENTITY and linked == [24]
+        assert report['mode'] == mode and report['candidates allow'] == said and linked == [24]
     assert report['why'] == ['no moving track can carry 0.5% of the frame (its candidates allow 0.50% at most)']
     own = [t for t in render.times(32, 25, io.FPS_OUT) if render.nearest(t, 32) < 24]
     assert 'tracks' not in report and 'holds still' not in report

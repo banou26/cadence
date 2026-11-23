@@ -116,9 +116,9 @@ frames -> tracks -> layers (plates, planes) -> render -> encode
    sliver leaving the frame is not trusted). Past a chain's ends a track is extended frame by frame while the
    frames show it moving; each frame is measured from its trend refined first at half resolution, where grain
    fixed to the screen averages out, unless that moves it 2 px or more (from the trend at full resolution
-   ep-a92's wall came out 0.9 to 1.7 px slow a frame and the trend carried each lag on); a frame where its region holds still ends it, even where the guessed step would carry
+   ep-a92's wall came out 0.9 to 1.7 px slow a frame and the trend carried each lag on; with no limit a region of 13 cells left ep-a33's weak track for the fast plane over 22 pairs); a frame where its region holds still ends it, even where the guessed step would carry
    the region out of the frame. The region there leaves out what the identity explains decisively against the
-   trend (ep-a92's wall slid under a held head and stopped five frames early). Where a track found before it moves, a frame not judged a move within a pixel of its trend is searched on what neither the identity nor those tracks explain: the least robust difference at quarter resolution within 3 px plus half the line through its two nearest moves, refined; kept where 8000 such pixels show, the least is off the window's edge and three parts agree within half a pixel plus 2%; under 5 px a frame, over two frames (s1-day-pan's background past frame 26, where it shows as a sliver beside the figure: within 0.2 px of crops to the last frame, held before). A shot that steps is linked on consecutive frames. A chain that steps does not continue one that
+   trend (ep-a92's wall slid under a held head and stopped five frames early). A frame judged that is not a move within a pixel of its trend is searched, for every track, on what neither the identity nor a track found before explains, in its region and what its trend brought into the frame: the least robust difference at quarter resolution within 3 px plus the trend (from standing still to twice as far), refined; kept where 8000 such pixels show, the least is off the window's edge, three parts agree within half a pixel plus 2% and, over a pixel off the trend, the frames prefer it to the trend (of the pixels that tell the two apart the trend is the closer on under a third: a smaller difference alone took a step 26 px along stripes); else the guess stays (s1-day-pan's background past frame 26: within 0.2 px of crops to the last frame). A chain's redraws past its first and last move are judged so too (shot 243's last two steps were its last move, 2.5 and 5.7 px short). A shot that steps is linked on consecutive frames. A chain that steps does not continue one that
    starts on ones (a pan was split in two by a drawing on threes). The identity's support comes from the linked pairs. A track needs coherent support over at least 3 pairs. The identity track always
    exists. A pair in which a track's own content is redrawn or hidden does not fix the track's step: it goes on
    at the speed of its neighbouring steps (continuity of velocity), never at the motion of whatever moved or hid
@@ -487,7 +487,7 @@ that no frame shows (about 2% of the picture an output was filled in).
   pixel makes both sets of tracks convert alike and clears the collar's specks, but adds dots at 0.82 s, moves her picture 0.25 to 0.32 px
   off its track for three outputs and carries 7% more backdrop with her: not built. Backdrop seen through a
   small hole in a figure redrawn on a moving layer, where only the other drawing shows it, goes with the figure
-  (a strict xfail). Only a track found after another is searched past its chain. Its figure's strip at the frame's edge holds still for one output
+  (a strict xfail). Its figure's strip at the frame's edge holds still for one output
   beside each redraw (up to 16,000 pixels of the bottom 80 rows at 0.93 s). The in-between outputs nearest
   a shot's first and last frame are not judged for held pixels (one neighbour); judged by a three frame proof
   ep-a243's read 48 and 54, under the bound. ep-a518 keeps a 1 px hairline 2 px off a coat's edge in one output:
@@ -495,11 +495,14 @@ that no frame shows (about 2% of the picture an output was filled in).
   reading holds the hairline. Where the plate holds a drawing that travels with the backdrop by redraws, the band a jump uncovers is held,
   not completed. On ep-a70 a front holds
   bookshelf paint up to 40 px beside a held ring (a post's edge torn over four outputs at 1.7 s). Three zoom layers that step together (s1-day-busy)
-  give one track, the window's. A drift that turns behind a crossing hand is lost (ep-a363). Past a chain, a pan that eases out by more than 2 px a pair is not followed: ep-a79's camera pans 8, 20, 29,
-  35, 37, 35, 33, 23 and 12 px a frame over pairs 2 to 10, then drifts back 1 to 2 px: two tracks, the pan's
-  first and last pairs 9 to 19 px off, and the shot is refused. Without the 2 px bound pairs 4 and 9 come out
-  within 0.2 px, but ep-a350 loses an inferred pair at the trend that keeps it converting (0.50% of the picture
-  changed, under 0.5%). A zoom whose seed a held figure pins to scale 1 is not tracked: ep-a381 is written as
+  give one track, the window's. A drift that turns behind a crossing hand is lost (ep-a363). ep-a79's pan is followed within 0.1 px of crops, but its drift back (1 to 2 px a frame) is a second track; joined by
+  hand into one the shot is still refused (a stuck patch of 174). ep-a350, measured, changes 0.48% of the picture and is
+  repetition (its 0.50% rested on five guessed steps 1.2 to 3.7 px fast); its first three moving pairs (1 to 3 px a
+  frame) are held. A search takes the step of another drawing that slides over its track's region (a strict xfail;
+  asking that the step beside the pair explain the points stops right searches under lights that change on twos,
+  ep-a328). The solve measures a searched pair again at full resolution and weighs that ten to one: ep-a328's first
+  step, searched at -11.49 (crops -11.52), comes out -10.53. Past its moves a hidden frame takes the line through its
+  four nearest moves, however far (ep-a6: up to 5.6 px a frame where the picture shakes by 1.2). A zoom whose seed a held figure pins to scale 1 is not tracked: ep-a381 is written as
   repetition.
 - Paintings at different speeds (a multiplane move, the end credits) are written as repetition, and so is a
   picture that slides whole while its drawings are redrawn, when its redraws leave over 0.5% of the frame

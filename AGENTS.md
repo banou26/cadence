@@ -22,6 +22,9 @@ Read `DESIGN.md` before changing anything. It is the contract between the module
 - Footage is in `work/shots/<shot>/f%05d.png` (16 bit RGB, 1920 x 1080, 24000/1001 fps). Never write to
   `work/` or `test/`; they hold the owner's assets and old results.
 - Results go to `out/<NNN>-<date>-<time>-<shot>-<what>/` through `cadence.io.run_folder`, never loose files.
+- A whole episode: `./run -m cadence.episode <video> --start 0 --duration <s>`. With `--complete` it also writes
+  the Matroska file with the source's sound, subtitles, fonts and chapters; `./run -m cadence.episode out/<run>`
+  makes that file for a run already made.
 - No media in git. Commits: `feat: ✨Title`, at most 72 characters, no body, no attribution. Stage by path.
   Run the tests to a log and read the exit code before a commit: a pipe into `tail` hides a failure.
   When several agents work here the index is shared: commit in one command with a pathspec

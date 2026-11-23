@@ -1,0 +1,25 @@
+{
+  "name": "cadence-web",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The browser engine of cadence in WebGPU and WebCodecs, held to the Python reference by golden cases",
+  "type": "module",
+  "scripts": {
+    "dev": "vp dev --host 127.0.0.1 --port 4560",
+    "check": "vp check --no-fmt",
+    "test": "vp test run --project unit",
+    "test:gpu": "rig/run.sh vp test run --project gpu",
+    "measure": "rig/run.sh node tools/measure.ts"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.1",
+    "playwright": "1.62.1",
+    "typescript": "7.0.2",
+    "vite": "npm:@voidzero-dev/vite-plus-core@0.3.3",
+    "vite-plus": "0.3.3"
+  },
+  "overrides": {
+    "vite": "npm:@voidzero-dev/vite-plus-core@0.3.3",
+    "vitest": "4.1.11"
+  }
+}

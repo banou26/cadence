@@ -1,0 +1,144 @@
+export type Power = 'default' | 'low-power'
+
+export type Info = Record<string, string | number | boolean | null>
+
+/** An adapter and its device, with what the engine reports beside every number it measures. */
+export type Gpu = {
+  power: Power
+  adapter: GPUAdapter
+  device: GPUDevice
+  info: Info
+  features: string[]
+  limits: Record<string, number>
+  timestamps: boolean
+  /** Errors no scope caught; a run that finds one here has failed, whatever it computed. */
+  uncaptured: string[]
+}
+
+const own = (object: object) => {
+  const out: Record<string, unknown> = {}
+  for (const key in object) {
+    const value = (object as Record<string, unknown>)[key]
+    if (typeof value !== 'function') out[key] = value
+  }
+  return out
+}
+
+export const infoOf = (adapter: GPUAdapter): Info => own(adapter.info) as Info
+
+/**
+ * Opens the adapter a power preference gives ('default' asks nothing, which is the discrete card here) and a device
+ * with `timestamp-query` when the adapter has it. Limits stay at WebGPU's defaults unless one is named in `limits`.
+ * Throws on no adapter and on a fallback adapter: a number measured on one would describe the wrong machine.
+ */
+export const open = async (power: Power, limits: string[] = []): Promise<Gpu> => {
+  const adapter = await navigator.gpu.requestAdapter(power === 'default' ? {} : { powerPreference: power })
+  if (!adapter) throw new Error(`no adapter for ${power}`)
+  const info = infoOf(adapter)
+  if (info.isFallbackAdapter) throw new Error(`fallback adapter for ${power}: ${JSON.stringify(info)}`)
+  const timestamps = adapter.features.has('timestamp-query')
+  const requiredLimits: Record<string, number> = {}
+  for (const name of limits) requiredLimits[name] = (adapter.limits as unknown as Record<string, number>)[name]!
+  const device = await adapter.requestDevice({ requiredFeatures: timestamps ? ['timestamp-query'] : [], requiredLimits })
+  const uncaptured: string[] = []
+  device.addEventListener('uncapturederror', (event) => uncaptured.push((event as GPUUncapturedErrorEvent).error.message))
+  void device.lost.then((lost) => uncaptured.push(`device lost: ${lost.reason} ${lost.message}`))
+  return {
+    power,
+    adapter,
+    device,
+    info,
+    features: [...adapter.features].sort(),
+    limits: own(adapter.limits) as Record<string, number>,
+    timestamps,
+    uncaptured,
+  }
+}
+
+/** Runs `fn` inside validation, out-of-memory and internal error scopes and throws the first error, labelled. */
+export const scoped = async <T>(device: GPUDevice, label: string, fn: () => T | Promise<T>): Promise<T> => {
+  device.pushErrorScope('internal')
+  device.pushErrorScope('out-of-memory')
+  device.pushErrorScope('validation')
+  let failure: unknown
+  let value: T | undefined
+  try {
+    value = await fn()
+  } catch (error) {
+    failure = error
+  }
+  const errors = [await device.popErrorScope(), await device.popErrorScope(), await device.popErrorScope()]
+  const error = errors.find((e) => e)
+  if (error) throw new Error(`${label}: ${error.constructor.name}: ${error.message}`)
+  if (failure) throw failure
+  return value as T
+}
+
+/** A compute pipeline from WGSL; any error or warning of the compiler throws, with its line. */
+export const pipeline = async (
+  device: GPUDevice,
+  label: string,
+  code: string,
+  constants: Record<string, number> = {},
+  entryPoint = 'main',
+): Promise<GPUComputePipeline> => {
+  const module = device.createShaderModule({ label, code })
+  const messages = (await module.getCompilationInfo()).messages.filter((m) => m.type !== 'info')
+  if (messages.length) {
+    throw new Error(`${label}: ${messages.map((m) => `${m.type} ${m.lineNum}:${m.linePos} ${m.message}`).join('; ')}`)
+  }
+  return scoped(device, label, () =>
+    device.createComputePipelineAsync({ label, layout: 'auto', compute: { module, entryPoint, constants } }))
+}
+
+export const bind = (device: GPUDevice, pipe: GPUComputePipeline, resources: (GPUBuffer | GPUBindingResource)[], group = 0) =>
+  device.createBindGroup({
+    layout: pipe.getBindGroupLayout(group),
+    entries: resources.map((resource, binding) => ({
+      binding,
+      resource: resource instanceof GPUBuffer ? { buffer: resource } : resource,
+    })),
+  })
+
+export const storage = (device: GPUDevice, data: ArrayBufferView | number, usage = 0) => {
+  const bytes = typeof data === 'number' ? data : data.byteLength
+  const buffer = device.createBuffer({
+    size: Math.max(16, Math.ceil(bytes / 4) * 4),
+    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC | usage,
+  })
+  if (typeof data !== 'number') device.queue.writeBuffer(buffer, 0, data.buffer, data.byteOffset, data.byteLength)
+  return buffer
+}
+
+export const uniform = (device: GPUDevice, data: ArrayBufferView) => {
+  const buffer = device.createBuffer({
+    size: Math.max(16, Math.ceil(data.byteLength / 16) * 16),
+    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+  })
+  device.queue.writeBuffer(buffer, 0, data.buffer, data.byteOffset, data.byteLength)
+  return buffer
+}
+
+/** Copies `size` bytes of a buffer to the host and waits for them: one read-back the host waits for. */
+export const read = async (device: GPUDevice, buffer: GPUBuffer, size: number, offset = 0): Promise<ArrayBuffer> => {
+  const staging = device.createBuffer({ size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
+  const encoder = device.createCommandEncoder()
+  encoder.copyBufferToBuffer(buffer, offset, staging, 0, size)
+  device.queue.submit([encoder.finish()])
+  await staging.mapAsync(GPUMapMode.READ)
+  const copy = staging.getMappedRange().slice(0)
+  staging.unmap()
+  staging.destroy()
+  return copy
+}
+
+/** One compute pass of `pipe` over `groups` workgroups, encoded and submitted at once. */
+export const dispatch = (device: GPUDevice, pipe: GPUComputePipeline, bindGroup: GPUBindGroup, groups: [number, number?, number?]) => {
+  const encoder = device.createCommandEncoder()
+  const pass = encoder.beginComputePass()
+  pass.setPipeline(pipe)
+  pass.setBindGroup(0, bindGroup)
+  pass.dispatchWorkgroups(...groups)
+  pass.end()
+  device.queue.submit([encoder.finish()])
+}

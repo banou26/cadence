@@ -1,0 +1,91 @@
+import type { Plugin } from 'vite-plus'
+
+import { createReadStream, mkdirSync, statSync, writeFileSync } from 'node:fs'
+import { join, normalize } from 'node:path'
+
+import { defineConfig } from 'vite-plus'
+
+const golden = process.env.CADENCE_GOLDEN
+const out = process.env.CADENCE_OUT
+
+// GET /golden/<path> serves the reference's arrays from $CADENCE_GOLDEN, POST /out/<name> writes a page's result under
+// $CADENCE_OUT/results: the arrays are never in git, and the page has no other way to the disk.
+const rig = (): Plugin => ({
+  name: 'cadence-rig',
+  configureServer: (server) => {
+    server.middlewares.use((req, res, next) => {
+      const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+      res.setHeader('Cache-Control', 'no-store')
+      if (req.method === 'GET' && url.pathname.startsWith('/golden/')) {
+        const path = normalize(decodeURIComponent(url.pathname.slice('/golden/'.length)))
+        if (!golden || path.startsWith('..')) return void res.writeHead(404).end()
+        const file = join(golden, path)
+        const size = (() => {
+          try {
+            return statSync(file).size
+          } catch {
+            return -1
+          }
+        })()
+        if (size < 0) return void res.writeHead(404).end(`missing ${path}: tools/golden.py writes it`)
+        res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': size })
+        return void createReadStream(file).pipe(res)
+      }
+      if (req.method === 'POST' && url.pathname.startsWith('/out/')) {
+        const name = url.pathname.slice('/out/'.length)
+        if (!out || !/^[\w.-]+(\/[\w.-]+)*$/.test(name) || name.includes('..')) return void res.writeHead(400).end()
+        const chunks: Buffer[] = []
+        req.on('data', (chunk: Buffer) => chunks.push(chunk))
+        req.on('end', () => {
+          const file = join(out, 'results', name)
+          mkdirSync(join(file, '..'), { recursive: true })
+          writeFileSync(file, Buffer.concat(chunks))
+          res.writeHead(204).end()
+        })
+        return
+      }
+      next()
+    })
+  },
+})
+
+export default defineConfig({
+  fmt: { semi: false, singleQuote: true },
+  lint: {
+    jsPlugins: [{ name: 'vite-plus', specifier: 'vite-plus/oxlint-plugin' }],
+    rules: {
+      'vite-plus/prefer-vite-plus-imports': 'error',
+      'no-var': 'error',
+      'prefer-const': 'error',
+    },
+    options: { typeAware: true, typeCheck: true },
+  },
+  plugins: [rig()],
+  server: { host: '127.0.0.1', strictPort: true },
+  test: {
+    projects: [
+      {
+        extends: true,
+        test: {
+          name: 'unit',
+          include: ['tests/**/*.test.ts'],
+          exclude: ['tests/**/*.gpu.test.ts'],
+        },
+      },
+      // Only inside rig/run.sh, which sets CADENCE_RIG_CDP: the runner by itself can never start a browser.
+      ...(process.env.CADENCE_RIG_CDP
+        ? [{
+          extends: true as const,
+          test: {
+            name: 'gpu',
+            include: ['tests/**/*.gpu.test.ts'],
+            fileParallelism: false,
+            maxWorkers: 1,
+            testTimeout: 120_000,
+            hookTimeout: 120_000,
+          },
+        }]
+        : []),
+    ],
+  },
+})

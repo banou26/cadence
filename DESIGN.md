@@ -148,7 +148,8 @@ frames -> tracks -> layers (plates, planes) -> render -> encode
 7. The tracker reads a value back from the card only where the host decides on it: uploads go through pinned
    memory without waiting, the scale matrices and their inverses are made once, and the greedy cover runs on
    the card and is read once a call (60 episode shots: 12 waits a source frame where there were 78, 0.64 of
-   the tracker's time, every track equal to the bit).
+   the tracker's time, every track equal to the bit). The first stage (`tracks.candidates`) is made apart and can be handed to
+   `estimate`.
 
 **Interval test.** Frame `a` at `x` matches frame `b` under a warp when `a(x)` lies within the min and max of
 `b` over the 3 x 3 around the warped position, widened by the noise threshold. It ignores the resampling
@@ -158,7 +159,11 @@ difference between two frames and so is far quieter on held pairs than a plain d
 kept candidates explain, on pairs that move (an exact copy says nothing about the noise). Never a constant, never a median absolute
 deviation (held pairs of encoded footage are bit identical over half the frame).
 
-**Support.** A track's support is the share of the frame it explains decisively, averaged over the pairs. The
+**Support.** A track's support is the share of the frame it explains decisively, averaged over the pairs. A moving
+track's support counts, per pair, only the candidate its chain moves with (`tracks._support`); steps gained past
+the chain, a redraw pair's step and a search change its matrices, never its support. So no moving track carries
+more than the mean over the pairs of their strongest candidate other than the identity (`tracks.reach`); whatever
+lets a track's support count anything else must change that bound in the same commit. The
 identity's leaves out the pairs where a moving track holds on its own region: that content follows both.
 
 A shot whose only track is the identity is passed through. A shot with one moving track and nothing decisive on
@@ -373,7 +378,7 @@ wrong painting (any track's reading of a neighbouring frame explains it), and ev
 or more moving paintings showed defects when looked at closely (ep-a366: outlines broken into dashes at 0.03%
 made up, which the owner saw at once as shimmer over the whole figure; ep-a499: a dotted hairline along a
 hand), so by principle 4 the automatic choice leaves it out. A shot gets one mode for
-its whole length. A mode is ruled out when, anywhere in the shot, a patch is stuck (over
+its whole length. `cli.shares` is measured only once the leading track passes the support test. A mode is ruled out when, anywhere in the shot, a patch is stuck (over
 100 pixels of one 15 x 15 window), or its made up share passes its bound (5% of the edge band or of the strip
 under held drawings, 1% of the frame otherwise), or, without held drawings, one window holds over 100 made up
 pixels or over 10% of the judged motions are dragged. A patch bound is a maximum over the instants, so an
@@ -404,7 +409,7 @@ video and `summary.json` say which mode a shot got and why; `repeat` is reported
 the shot being collected, on the card's decoder where it gives ffmpeg's own frames bit for bit (else in
 software, which the log says); the cuts are found on small frames made from the decoded ones as they pass; a
 shot's frames wait on the host until its last one is in, then go onto the card once; each shot is converted as
-above on one global timeline of output instants, and the sound copied. The side-by-side video is written only with `--side`; the main video is
+above on one global timeline of output instants, and the sound copied. A shot whose candidates allow no moving track 0.5% of the frame is repeated without linking: the gate would repeat it whatever the linking found (276 of 486 tracked shots, the tracker at 0.70 of its time, every output equal). What the candidates allow is written for every tracked shot, to five decimals; a stopped shot has no tracks and no 'holds still'. `cli.convert` keeps the full tracker. The side-by-side video is written only with `--side`; the main video is
 the same either way. Outputs go as 8 bit 4:2:0 to a thread that writes them behind the conversion (256 at
 most waiting); a shot's video is checked once the next shot is converted, and when the card's encoder failed on
 it the shot is decoded again and converted with the software encoder, nothing of the failed attempt staying on

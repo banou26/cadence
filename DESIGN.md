@@ -280,6 +280,13 @@ back layer and a shot moved as one image are completed from the nearest frames a
 The output rate is free (120000/1001 gives every drawing on twos or
 threes an even number of frames).
 
+The layers stage, the render and the scores wait for the card a third as often as before (shot 14: 397 waits a
+source frame, from 1193), and make nothing twice that the profiles showed. No inverse reads back whether its
+matrix was singular: every entry point reads a shot's track matrices on the host first (`tracks.runs`), where a
+singular one raises. Small matrices go to the card through pinned memory; large tensors do not, because torch
+keeps pinned blocks for the life of the process. In moved mode the score reads the frame the render moved
+(2026-11-24: every output equal to the bit on 45 episode shots, two stretches and the six shot folders).
+
 ### 4.5 Evaluate (`cadence.evaluate`)
 
 No single score sees everything, so a change is judged on all of them together.

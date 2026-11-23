@@ -1000,7 +1000,41 @@ def _project(m: np.ndarray, model: str, size: tuple[int, int]) -> np.ndarray:
     return np.array([[a, -b, tx], [b, a, ty], [0, 0, 1]])
 
 
-def estimate(frames: Tensor) -> list[Track]:
+class Candidates(NamedTuple):
+    """The first stage of `estimate` (`candidates`): luma at full resolution, the match threshold, whether the shot
+    steps, the stride of the frames it links and the candidate motions of each pair of them."""
+    full: Tensor
+    tau: float
+    stepped: bool
+    stride: int
+    pairs: list[Pair]
+
+
+def candidates(frames: Tensor) -> Candidates:
+    """The first stage of `estimate` on `frames` (two or more)."""
+    size = tuple(frames.shape[-2:])
+    full, half = _levels(frames)
+    tau, stepped = _noise(full, half, size)
+    stride = 1 if stepped else max(s for s in STRIDES if s == 1 or (len(frames) - 1) // s >= COARSE)
+    low = half[::stride]
+    return Candidates(full, tau, stepped, stride, _pairs(full[::stride], low, _seeds(low[:-1], low[1:], size), tau))
+
+
+def _support(pairs: list[Pair], picks: dict[int, int]) -> float:
+    """A chain's support: the supports of its candidates `picks[p]` of pairs `p`, summed exactly over the number of
+    pairs, so fewer or weaker picks never give more. A moving track's support is this alone; `reach` bounds it."""
+    return math.fsum(float(pairs[p].support[k]) for p, k in picks.items()) / len(pairs)
+
+
+def reach(first: Candidates) -> float:
+    """The most support a moving track `estimate` finds from `first` can have: `_support` of the strongest candidate
+    other than the identity of every pair. A chain picks one such candidate a pair at most and no pair changes after
+    `candidates`; what lets a track's support count anything else must change this in the same commit."""
+    return _support(first.pairs, {p: 1 + int(pr.support[1:].argmax()) for p, pr in enumerate(first.pairs)
+                                  if len(pr.support) > 1})
+
+
+def estimate(frames: Tensor, first: Candidates | None = None) -> list[Track]:
     """Every compositing motion of a shot. See DESIGN.md, section 4.1.
 
     `frames` (N, 3, H, W) `uint16` on the GPU. Returns the identity track and every track followed over at least 3
@@ -1011,20 +1045,17 @@ def estimate(frames: Tensor) -> list[Track]:
     is redrawn or hidden, its motion is inferred from its moves or the parts of it that held, never taken from whatever
     else moved; a step it does not measure as a move within a pixel of its trend is searched on what neither the
     identity nor the tracks found before explain. The identity's support leaves out the pairs where a moving track
-    holds on its own region.
+    holds on its own region. `first` is the frames' `candidates`, when made already.
     """
     count, size, device = len(frames), tuple(frames.shape[-2:]), frames.device
     still = torch.eye(3, dtype=torch.float64, device=device).repeat(count, 1, 1)
     if count < 2:
         return [Track(still, 'identity', size, 0.0)]
-    full, half = _levels(frames)
-    tau, stepped = _noise(full, half, size)
-    stride = 1 if stepped else max(s for s in STRIDES if s == 1 or (count - 1) // s >= COARSE)
-    lum, low = full[::stride], half[::stride]
-    pairs = _pairs(lum, low, _seeds(low[:-1], low[1:], size), tau)
+    full, tau, stepped, stride, pairs = first or candidates(frames)
+    lum = full[::stride]
     held, chains, tracks = np.zeros(len(pairs), dtype=bool), _chains(lum, pairs, tau, size, stride == 1 and not stepped), []
     for chain in chains:
-        support = sum(float(pairs[p].support[k]) for p, k in chain.picks.items()) / len(pairs)
+        support = _support(pairs, chain.picks)
         others = [[pairs[q].matrices[c.picks[q]] for c in chains if c is not chain and q in c.picks] for q in range(len(pairs))]
         if support < SUPPORT or not _rigid(lum, pairs, chain, others, tau, size):
             continue

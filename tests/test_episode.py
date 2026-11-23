@@ -14,11 +14,13 @@ import pytest
 import torch
 
 from cadence import cli, episode, evaluate, io, render, synth
+from cadence import geometry as g
 from cadence import layers as layers_
 from cadence import tracks as tracks_
 from cadence.model import Track
 from test_cli import recorder
 from test_evaluate import layered, pan, still
+from test_tracks_estimate import texture
 
 SIZE = (270, 480)
 FPS = Fraction(24000, 1001)
@@ -113,10 +115,10 @@ def scanned(source, device):
 @pytest.fixture(scope='module')
 def done(video, tmp_path_factory):
     seen = []
-    estimate = tracks_.estimate
+    candidates = tracks_.candidates
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(io, 'ROOT', tmp_path_factory.mktemp('root'))
-        patch.setattr(tracks_, 'estimate', lambda frames: seen.append(len(frames)) or estimate(frames))
+        patch.setattr(tracks_, 'candidates', lambda frames: seen.append(len(frames)) or candidates(frames))
         summary, folder = episode.convert(video, START, 10.0, side=True)
     return summary, folder, seen
 
@@ -185,6 +187,19 @@ def test_a_still_shot_costs_no_track_estimate(done):
     assert JOINS[1] - JOINS[0] not in seen and len(seen) == 3
 
 
+@pytest.fixture(scope='module')
+def three(tmp_path_factory, device):
+    """The synthetic pan, a held picture with a 46 px window onto paint panning 5 px a frame (a track of 0.35% whose
+    candidates allow 0.43%) and a held frame, cut hard."""
+    (h, w), rows, cols = SIZE, slice(SIZE[0] // 3, SIZE[0] // 3 + 46), slice(SIZE[1] // 2, SIZE[1] // 2 + 46)
+    back, window = texture(h, w + 158, device, 3), texture(h, w, device, 4).expand(30, -1, -1, -1).clone()
+    for n in range(30):
+        window[n, :, rows, cols] = g.warp(back, torch.linalg.inv(g.translation(-5.0 * n, 0)), SIZE)[0][:, rows, cols]
+    pan = synth.make('pan', SIZE, 24, 0, device).frames.float() / 65535
+    held = (synth.make('pan', SIZE, 1, 1, device).frames.float() / 65535).expand(8, -1, -1, -1)
+    return episode.probe(write_video(torch.cat([pan, window, held]), tmp_path_factory.mktemp('three') / 'three.mkv'), 0, 10)
+
+
 @pytest.fixture
 def written(monkeypatch, device):
     """What the episode hands its writers, per video name, as 16 bit frames, with no encoder run: a video opened again
@@ -232,7 +247,7 @@ def test_every_instant_is_written_once_by_the_shot_of_its_nearest_frame(source, 
 
 def test_a_shot_that_raises_inside_the_converter_comes_out_as_repetition(source, scanned, decoded, device, written,
                                                                           monkeypatch, tmp_path):
-    monkeypatch.setattr(tracks_, 'estimate', lambda frames: 1 / 0)
+    monkeypatch.setattr(tracks_, 'candidates', lambda frames: 1 / 0)
     reports = list(episode.shots(source, tmp_path, io.FPS_OUT, device))
     count = len(decoded)
     out = [image for s in range(4) for image in written[f'{s:03d}.mp4']]
@@ -245,13 +260,35 @@ def test_a_shot_that_raises_inside_the_converter_comes_out_as_repetition(source,
 
 
 def test_a_still_shot_is_passed_through_bit_for_bit(source, scanned, decoded, device, written, monkeypatch, tmp_path):
-    monkeypatch.setattr(tracks_, 'estimate', lambda frames: pytest.fail('a still shot reached the track estimator'))
+    monkeypatch.setattr(tracks_, 'candidates', lambda frames: pytest.fail('a still shot reached the track estimator'))
     a, b = scanned.cuts[1], scanned.cuts[2]
     reports = list(episode.shots(source._replace(first=source.first + a, count=b - a), tmp_path, io.FPS_OUT, device))
     out, times = written['000.mp4'], render.times(b - a, FPS, io.FPS_OUT)
     assert len(out) == math.ceil((b - a) * 2.5) == len(times)
     assert all(torch.equal(image, decoded[a + render.nearest(t, b - a)]) for t, image in zip(times, out))
     assert reports[0]['mode'] == 'repeat' and reports[0]['seconds']['total'] < 5
+
+
+def test_a_shot_whose_candidates_allow_no_track_the_gates_share_is_repeated_unlinked_and_shows_the_same(
+        three, device, written, monkeypatch, tmp_path):
+    """The stop on, and off (what the candidates allow taken as infinite): the same modes and every frame the same; on,
+    the window's shot is not linked and says what its candidates allow, and the other records are as they were."""
+    estimate, runs = tracks_.estimate, []
+    for reach in (tracks_.reach, lambda first: math.inf):
+        linked = []
+        monkeypatch.setattr(tracks_, 'reach', reach)
+        monkeypatch.setattr(tracks_, 'estimate', lambda f, first: linked.append(len(f)) or estimate(f, first))
+        written.clear()
+        runs.append((list(episode.shots(three, tmp_path, io.FPS_OUT, device)), dict(written), linked))
+    (on, shown, linked), (off, before, every) = runs
+    assert [r['mode'] for r in on] == [r['mode'] for r in off] == ['moved', 'repeat', 'repeat']
+    assert sorted(shown) == sorted(before) and all(torch.equal(a, b) for name in before
+                                                   for a, b in zip(shown[name], before[name], strict=True))
+    assert linked == [24] and every == [24, 30] and 'tracks' not in on[1] and on[1]['candidates allow'] < 0.005
+    assert on[1]['why'][0].startswith('no moving track can carry 0.5% of the frame (its candidates allow 0.')
+    assert off[1]['why'][0].startswith('no moving track carries 0.5% of the frame (at most 0.')
+    kept = lambda r: {k: v for k, v in r.items() if k not in ('seconds', 'gpu GiB', 'candidates allow')}
+    assert kept(on[0]) == kept(off[0]) and kept(on[2]) == kept(off[2])
 
 
 @pytest.fixture(scope='module')
@@ -264,7 +301,7 @@ def pal(tmp_path_factory, device):
     source = episode.probe(path, 0, 10)
     eye = lambda n: Track(torch.eye(3, dtype=torch.float64, device=device).repeat(n, 1, 1), 'identity', SIZE, 0.0)
     truth = [eye(24), *[t._replace(matrices=t.matrices.to(device)) for t in moving.tracks]]
-    return source, torch.stack(list(episode.decode(source, device))), lambda f: truth if len(f) == 24 else [eye(len(f))]
+    return source, torch.stack(list(episode.decode(source, device))), lambda f, first=None: truth if len(f) == 24 else [eye(len(f))]
 
 
 def test_a_25_fps_source_is_scored_at_its_own_instants_and_every_output_drawn_once(pal, device, written, monkeypatch,
@@ -311,6 +348,23 @@ def test_a_render_that_fails_repeats_the_whole_shot_and_says_so(pal, device, wri
     for t, image, both in zip(own, written['000.mp4'], written['000-side.mp4']):
         assert torch.equal(image, frames[render.nearest(t, 32)])
         assert torch.equal(halves(both)[1], io.to_u16(cli.burn(io.to_float(image), label(0, 'repeat', device))))
+
+
+def test_a_shot_is_linked_only_where_its_candidates_allow_the_gates_share(pal, device, written, monkeypatch, tmp_path):
+    """No moving track carries more than its candidates allow (`tracks.reach`) and the gate repeats a shot whose tracks
+    all carry under `evaluate.IDENTITY`: allowed just under it, the shot is repeated unlinked and says so; at it, linked."""
+    source, frames, estimate = pal
+    linked = []
+    monkeypatch.setattr(tracks_, 'estimate', lambda f, first: linked.append(len(f)) or estimate(f))
+    for allow, mode in ((evaluate.IDENTITY, 'moved'), (math.nextafter(evaluate.IDENTITY, 0), 'repeat')):
+        monkeypatch.setattr(tracks_, 'reach', lambda first: allow)
+        written.clear()
+        report = list(episode.shots(source, tmp_path, io.FPS_OUT, device))[0]
+        assert report['mode'] == mode and report['candidates allow'] == evaluate.IDENTITY and linked == [24]
+    assert report['why'] == ['no moving track can carry 0.5% of the frame (its candidates allow 0.50% at most)']
+    own = [t for t in render.times(32, 25, io.FPS_OUT) if render.nearest(t, 32) < 24]
+    assert 'tracks' not in report and 'holds still' not in report
+    assert all(torch.equal(image, frames[render.nearest(t, 32)]) for t, image in zip(own, written['000.mp4'], strict=True))
 
 
 @pytest.mark.parametrize('shot, after', [(0, 0), (1, 5), (0, None)])
@@ -397,7 +451,7 @@ def test_a_full_card_is_waited_for_before_a_shot_is_given_up(pal, device, writte
     source, frames, estimate = pal
     tries, waits = [], []
 
-    def full(f):
+    def full(f, first):
         tries.append(1)
         if len(tries) < 3:
             raise torch.OutOfMemoryError('the card is full')
@@ -408,7 +462,7 @@ def test_a_full_card_is_waited_for_before_a_shot_is_given_up(pal, device, writte
     report = next(episode.shots(source, tmp_path, io.FPS_OUT, device))
     assert report['mode'] == 'moved' and len(tries) == 3 and waits == [episode.WAIT] * 2
     tries.clear(), waits.clear()
-    monkeypatch.setattr(tracks_, 'estimate', lambda f: tries.append(1) or (_ for _ in ()).throw(torch.OutOfMemoryError('still full')))
+    monkeypatch.setattr(tracks_, 'estimate', lambda f, first: tries.append(1) or (_ for _ in ()).throw(torch.OutOfMemoryError('still full')))
     report = next(episode.shots(source, tmp_path, io.FPS_OUT, device))
     assert report['mode'] == 'repeat' and len(tries) == episode.TRIES and 'OutOfMemoryError' in report['why'][0]
     assert len(written['000.mp4']) == len([t for t in render.times(32, 25, io.FPS_OUT) if render.nearest(t, 32) < 24])
@@ -567,7 +621,7 @@ def test_an_attempt_thrown_away_leaves_nothing_in_the_file(pal, device, monkeypa
 def test_a_shot_too_long_to_hold_is_passed_through(pal, device, written, monkeypatch, tmp_path, longest):
     source, frames, estimate = pal
     monkeypatch.setattr(episode, 'SHOT', longest)
-    monkeypatch.setattr(tracks_, 'estimate', lambda f: estimate(f) if len(f) <= longest else pytest.fail('a long shot was held'))
+    monkeypatch.setattr(tracks_, 'estimate', lambda f, first: estimate(f) if len(f) <= longest else pytest.fail('a long shot was held'))
     reports = list(episode.shots(source, tmp_path, io.FPS_OUT, device, side=True))
     passed = [f'{n} frames, over {longest}: passed through' for n in (24, 8) if n > longest]
     assert [r['why'][0] for r in reports[:len(passed)]] == passed and len(reports) == 2

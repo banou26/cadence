@@ -69,6 +69,19 @@ def identity_of(result):
     return found[0]
 
 
+@pytest.fixture(autouse=True)
+def bounded(monkeypatch):
+    """Every moving track `estimate` returns in these tests carries at most what its candidates allow (`reach`)."""
+    made, candidates, estimate = [], tracks.candidates, tracks.estimate
+
+    def checked(frames):
+        found = estimate(frames)
+        assert all(t.support <= tracks.reach(made[-1]) for t in found if t.model != 'identity')
+        return found
+    monkeypatch.setattr(tracks, 'candidates', lambda frames: made.append(candidates(frames)) or made[-1])
+    monkeypatch.setattr(tracks, 'estimate', checked)
+
+
 def pan(speeds, dy=0.0):
     ms, x = [], 0.0
     for v in [0.0] + list(speeds):
@@ -79,11 +92,12 @@ def pan(speeds, dy=0.0):
 
 def test_one_layer_on_ones_is_one_track_to_a_twentieth_of_a_pixel(device):
     truth = offset(-200, -40, pan([-6.3 - 0.4 * k for k in range(11)], 0.37))
-    tex = texture(400, 900, device, 1)
-    result = tracks.estimate(frames_of([(tex, None, truth)], 12, device))
+    frames = frames_of([(texture(400, 900, device, 1), None, truth)], 12, device)
+    result = tracks.estimate(frames)
     assert len(moving(result)) == 1
     track = moving(result)[0]
     assert track.model == 'translation' and track.size == SIZE
+    assert track.support == tracks.reach(tracks.candidates(frames))  # the best candidate of every pair: the bound holds
     assert error(track, truth) < 0.05
     assert result[0] is track and identity_of(result).support < 0.01
 

@@ -373,11 +373,12 @@ def convert_shot(frames: Tensor, instants: list[float], sink: Callable, clock: d
     at `instants` (in the shot's frames) written through `sink` (as `cli.choose` takes it) as they are scored, and
     say what was done: mode, why, the tracks in brief, the made up shares. `clock` gets the seconds per stage.
 
-    Layers are made `LONGEST` frames at a time. A shot in which nothing moves (`still`) is repeated
-    without estimating tracks. Any error repeats the whole shot, with the error as the reason, never a failure,
-    but for two that are the shared machine's and not the shot's: a card with no memory left is waited for
-    (`TRIES` times, `WAIT` seconds apart) before the shot is given up, and an encoder that fails is the caller's
-    to replace (`io.EncoderError` is raised on).
+    Layers are made `LONGEST` frames at a time. A shot in which nothing moves (`still`) is repeated without estimating
+    tracks, and so is one whose candidates allow no moving track `evaluate.IDENTITY` of the frame (`tracks.reach`,
+    said as 'candidates allow' for every shot tracked): the gate would repeat it whatever the linking found. Any error
+    repeats the whole shot, with the error as the reason, never a failure, but for two that are the shared machine's
+    and not the shot's: a card with no memory left is waited for (`TRIES` times, `WAIT` seconds apart) before the shot
+    is given up, and an encoder that fails is the caller's to replace (`io.EncoderError` is raised on).
     """
     info: dict = {}
     for left in reversed(range(TRIES)):
@@ -400,7 +401,15 @@ def _converted(frames: Tensor, instants: list[float], sink: Callable, clock: dic
     if cli.timed(clock, 'still', still)(frames):
         cli.repeat(frames, instants, sink, clock)
         return info | {'mode': 'repeat', 'why': ['nothing moves: every pair matches under the identity']}
-    found = cli.timed(clock, 'tracks', tracks_.estimate)(frames)
+    first = cli.timed(clock, 'tracks', tracks_.candidates)(frames)
+    bound = tracks_.reach(first)
+    info['candidates allow'] = round(bound, 5)
+    found = cli.timed(clock, 'tracks', tracks_.estimate)(frames, first) if bound >= evaluate.IDENTITY else None
+    del first
+    if found is None:
+        cli.repeat(frames, instants, sink, clock)
+        return info | {'mode': 'repeat', 'why': [f'no moving track can carry {evaluate.IDENTITY:.1%} of the frame (its '
+                                                 f'candidates allow {bound:.2%} at most)']}
     info['tracks'] = [_brief(t) for t in found]
     plan = cli.choose(frames, found, 'auto', instants, sink, LONGEST)
     for stage, spent in plan.seconds.items():
@@ -598,9 +607,9 @@ def convert(path: str | Path, start: float, duration: float, fps: Fraction = io.
 
     Writes into a new run folder `<name>-<rate>.mp4` (the conversion with the source's sound for the range), with
     `side` `<name>-<rate>-side-by-side.mp4` (plain repetition left, the conversion right, each labelled with its shot
-    and mode), `shots.jpg` (the first frame of every shot) and `shots.json` (per shot its frames, mode, why, tracks in
-    brief, made up shares and seconds, 'decode' counting the cut scan; the cuts with their scores; the seconds per
-    stage). Returns that summary and the folder.
+    and mode), `shots.jpg` (the first frame of every shot) and `shots.json` (per shot its frames, mode, why, what its
+    candidates allow, tracks in brief, made up shares and seconds, 'decode' counting the cut scan; the cuts with their
+    scores; the seconds per stage). Returns that summary and the folder.
     """
     path = Path(path)
     device = 'cuda' if torch.cuda.is_available() else 'cpu'

@@ -813,14 +813,14 @@ def sliver(device, width, flat, split):
 
 @pytest.mark.parametrize('width, flat, split, start, found', [
     (90, False, False, -17.0, True), (50, False, False, -17.0, False), (90, True, False, -17.0, False),
-    (150, False, True, -17.0, False), (90, False, False, -2.0, False)])
+    (150, False, True, -17.0, False), (150, False, True, -12.5, False), (90, False, False, -2.0, False)])
 def test_a_sliver_is_measured_where_8000_of_its_pixels_are_told_from_every_other_track(device, width, flat, split,
                                                                                        start, found):
     """What neither the identity nor another track explains is searched for the background's step (12 px, from a
     start 5 px off) where 8000 of its pixels are told apart: a sliver of 90 columns of blurred paint tells 9400 and is
     measured; one of 50 columns (5200), one of flat paint, or one of 150 whose lower half slides at another speed
-    (its parts disagree), is not; nor is it from a start of 2 px, whose window (5 px) the step lies past (refined from
-    the window's edge it read 6.5 px)."""
+    (from 5 px off the frames do not prefer it, from half a pixel off its parts disagree), is not; nor is it from a start
+    of 2 px, whose window (5 px) the step lies past (refined from the window's edge it read 6.5 px)."""
     frames, front = sliver(device, width, flat, split)
     lum, half = tracks._levels(frames)
     tau = tracks._noise(lum, half, SIZE)[0]
@@ -922,15 +922,14 @@ def test_past_its_chain_no_step_is_taken_from_what_moves_over_a_track(device, mo
 
 
 def test_a_search_on_stripes_along_the_motion_is_no_measure(device):
-    """Searched from a trend 3 px off across vertical stripes, every shift along them fits as well: nothing is clearly
-    better, so nothing is found; on textured paint the step is."""
-    stripes = texture(400, 900, device, 72).mean(1, keepdim=True).expand(-1, 400, -1)
-    for tex, found in ((stripes, False), (texture(400, 900, device, 73), True)):
+    """Searched from a trend 6 px off across vertical stripes, every shift along them fits as well: the frames tell no
+    step from the trend, so none is taken over a pixel from it (one 26 px along the stripes had the smaller difference,
+    its reads being smoother); on textured paint the step is found."""
+    stripes, start = texture(400, 900, device, 77).mean(1, keepdim=True).expand(-1, 400, -1), g.translation(-20.0, 6.0)
+    for tex, truth in ((stripes, start), (texture(400, 900, device, 73), g.translation(-20.0, 0.0))):
         lum = tracks._levels(frames_of([(tex, None, [g.translation(-60, -60), g.translation(-80, -60)])], 2, device))[0]
-        out = tracks._search(lum, 0, 1, g.translation(-20.0, 3.0), torch.ones(SIZE[0] // 8, SIZE[1] // 8), [],
-                             'translation', 2 / 255)
-        assert (out is not None) == found
-        assert not found or abs(out[0] - tracks._shift(g.translation(-20.0, 0.0), SIZE)).max() < 0.1
+        out = tracks._search(lum, 0, 1, start, torch.ones(SIZE[0] // 8, SIZE[1] // 8), [], 'translation', 2 / 255)
+        assert out is None and tex is stripes or abs(out[0] - tracks._shift(truth, SIZE)).max() < (1 if tex is stripes else 0.1)
 
 
 @pytest.mark.xfail(strict=True, reason='a search cannot tell the points of its track from a drawing that slides over them')

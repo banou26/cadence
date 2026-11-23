@@ -759,8 +759,8 @@ def _search(full: Tensor, a: int, b: int, start: Tensor, region: Tensor, others:
     `model` at half and full resolution. None where the frames cannot tell: under `least` points (8000 pixels) are free,
     the least is on the window's edge (refined from there, a step past it gave a wrong one that every part agreed on),
     three parts of the points (along their wider spread) do not agree within half a pixel plus 2 percent, or it lies
-    over a pixel from `start` and is not clearly better (the robust difference at half resolution under `start` under
-    an eighth over the one under it: on stripes along the motion either fits)."""
+    over a pixel from `start` and the frames do not prefer it (`_vote`: of the pixels that tell the two apart, `start`
+    is the closer on a third or more; on stripes along the motion nothing tells them apart)."""
     size = tuple(full.shape[-2:])
     cells = _spread_cells(_card(region, full.device), ((size[0] + 1) // 2, (size[1] + 1) // 2), CELL)
     free = _free(full, a, b, others, tau) & (cells > 0.5)
@@ -792,17 +792,12 @@ def _search(full: Tensor, a: int, b: int, start: Tensor, region: Tensor, others:
     for f in (2, 1):
         ab = F.avg_pool2d(full[[a, b]].float(), f).expand(-1, 4, -1, -1).transpose(0, 1)
         m = _finer(_align(ab[:, :1], ab[:, 1:], _finer(m, 1 / f), F.max_pool2d(weight, f), model, tau / f), f)
-    found = [_shift(x, size) for x in m.cpu()]
-    half, near = F.avg_pool2d(full[[a, b]].float(), 2), F.max_pool2d(weight[0], 2)[0]
-
-    def robust(x: Tensor) -> float:
-        read, valid = _sample(half[1:], _finer(x[None], 0.5))
-        diff, w = (read - half[:1])[0, 0], near * valid[0]
-        return float((w * diff * diff / (1 + (diff / tau) ** 2)).sum() / w.sum().clamp(min=1e-9))
+    found, cells = [_shift(x, size) for x in m.cpu()], F.avg_pool2d(free[None, None].float(), CELL)[0, 0].cpu()
     agree = max(np.abs(x - y).max() for x in found[1:] for y in found[1:]) <= 0.5 + 0.02 * np.abs(found[0]).max()
-    if not agree or grid[best].abs().max() == reach or np.abs(found[0] - s).max() > 1 and robust(start) <= 9 / 8 * robust(m[0]):
+    if not agree or grid[best].abs().max() == reach or np.abs(found[0] - s).max() > 1 and _vote(
+            full[a:a + 1], full[b:b + 1], cells, m[0].cpu(), tau, start.cpu())[2] >= 1 / 3:
         return None
-    return found[0], F.avg_pool2d(free[None, None].float(), CELL)[0, 0].cpu()
+    return found[0], cells
 
 
 def _motions(frames: Tensor, full: Tensor, chain: Chain, pairs: list[Pair], tau: float,

@@ -752,15 +752,15 @@ def _free(full: Tensor, a: int, b: int, others: list[Tensor], tau: float) -> Ten
 
 
 def _search(full: Tensor, a: int, b: int, start: Tensor, region: Tensor, others: list[Tensor], model: str, tau: float,
-            least: int = 2000) -> tuple[np.ndarray, bool, Tensor] | None:
-    """The motion (a `_shift`) from frame `a` to frame `b` of the `_free` points of the cells `region` of frame `a`, found
-    without trusting the pixel motion `start`: the least robust difference at quarter resolution over shifts after it
-    within 3 px plus its own (from standing still to twice as far), refined on `model` at half and full resolution;
-    whether it is trusted: the least is not on the window's edge (refined from there, a step past it gave a wrong one
-    that every part agreed on) and three parts of the points (along their wider spread) agree within half a pixel plus
-    2 percent; and the points' share of each cell. None where the frames cannot tell it from `start`: under `least`
-    points (8000 pixels) are free, or it lies over a pixel from `start` and is not clearly better (the robust difference
-    at half resolution under `start` under an eighth over the one under it: on stripes along the motion either fits)."""
+            least: int = 2000) -> tuple[np.ndarray, Tensor] | None:
+    """The motion (a `_shift`) from frame `a` to frame `b` of the `_free` points of the cells `region` of frame `a`, with
+    those points' share of each cell, found without trusting the pixel motion `start`: the least robust difference at
+    quarter resolution over shifts after it within 3 px plus its own (from standing still to twice as far), refined on
+    `model` at half and full resolution. None where the frames cannot tell: under `least` points (8000 pixels) are free,
+    the least is on the window's edge (refined from there, a step past it gave a wrong one that every part agreed on),
+    three parts of the points (along their wider spread) do not agree within half a pixel plus 2 percent, or it lies
+    over a pixel from `start` and is not clearly better (the robust difference at half resolution under `start` under
+    an eighth over the one under it: on stripes along the motion either fits)."""
     size = tuple(full.shape[-2:])
     cells = _spread_cells(_card(region, full.device), ((size[0] + 1) // 2, (size[1] + 1) // 2), CELL)
     free = _free(full, a, b, others, tau) & (cells > 0.5)
@@ -796,11 +796,10 @@ def _search(full: Tensor, a: int, b: int, start: Tensor, region: Tensor, others:
         read, valid = _sample(half[1:], _finer(x[None], 0.5))
         diff, w = (read - half[:1])[0, 0], near * valid[0]
         return float((w * diff * diff / (1 + (diff / tau) ** 2)).sum() / w.sum().clamp(min=1e-9))
-    if np.abs(found[0] - s).max() > 1 and robust(start) <= 9 / 8 * robust(m[0]):
-        return None
     agree = max(np.abs(x - y).max() for x in found[1:] for y in found[1:]) <= 0.5 + 0.02 * np.abs(found[0]).max()
-    trusted = agree and grid[best].abs().max() < reach and inside[best].sum() >= len(px) / 2
-    return found[0], bool(trusted), F.avg_pool2d(free[None, None].float(), CELL)[0, 0].cpu()
+    if not agree or grid[best].abs().max() == reach or np.abs(found[0] - s).max() > 1 and robust(start) <= 9 / 8 * robust(m[0]):
+        return None
+    return found[0], F.avg_pool2d(free[None, None].float(), CELL)[0, 0].cpu()
 
 
 def _motions(frames: Tensor, full: Tensor, chain: Chain, pairs: list[Pair], tau: float,
@@ -812,12 +811,13 @@ def _motions(frames: Tensor, full: Tensor, chain: Chain, pairs: list[Pair], tau:
     nearest a move first); a chain that starts or ends on ones extended frame by frame while the frames say it moves or
     is hidden, on its region less what the identity explains decisively against the trend (a drawing held in front,
     that the region slides under, does not hold it). A frame judged is measured from its trend (past the moves refined
-    first at half resolution, `_refined`: at full resolution grain fixed to the screen held ep-a92's dark wall back) and
+    first at half resolution, `_refined`, where that moves it 2 px at most: at full resolution grain fixed to the screen
+    held ep-a92's dark wall back; a refinement that went further left a region of 13 cells for another plane, ep-a33) and
     voted on (`_judge` on luma `full`; hidden where its region shows less texture than its moves and its 8 nearest moves
     do); where that is not a move within a pixel of the trend it is searched (`_search` from the trend; a pair under 5
     px a frame over two frames, from the move before it) on what neither the identity nor a moving track of `others`
     (matrices per frame, solved before) explains, in its region and what the trend brought into the frame since: a step
-    the search trusts is a move, elsewhere the guess stays. On consecutive frames a move on ones over 1 px plus 5
+    the search finds is a move, elsewhere the guess stays. On consecutive frames a move on ones over 1 px plus 5
     percent off the curve through the moves around it, that holds under half the cells its nearest move holds
     (`_holds`), is a redraw at the candidate within that tolerance of the curve that holds the most of its cells (the
     parts of its drawing that held). A redraw takes the trend of the moves around it, past them its own. The model is
@@ -863,9 +863,9 @@ def _motions(frames: Tensor, full: Tensor, chain: Chain, pairs: list[Pair], tau:
 
     def judge(q: int, region: Tensor, texture: float, step: int) -> tuple:
         expected = _fit(moves, q, most=4)[0]
-        init = _motion(expected, size) if min(moves) < q < max(moves) else _refined(full, q, region, _motion(expected, size),
-                                                                                    model, tau)
-        m = _measure(frames, [q], [init], [region], model, tau)[0]
+        init = _motion(expected, size)
+        near = init if min(moves) < q < max(moves) else _refined(full, q, region, init, model, tau)
+        m = _measure(frames, [q], [near if np.abs(_shift(near, size) - expected).max() <= 2 else init], [region], model, tau)[0]
         state, move = _judge(full, q, region, m, expected, texture, tau, size), _shift(m, size)
         if state == MOVE and np.abs(move - expected).max() <= 1:
             return state, move, expected, region
@@ -874,9 +874,9 @@ def _motions(frames: Tensor, full: Tensor, chain: Chain, pairs: list[Pair], tau:
         found = _search(full, a, a + 1 + (prior is not None), _motion(expected + (0 if prior is None else prior), size),
                         wide.get(a, region if a == q else regions[a]), [o for o in others if not torch.equal(o[q], o[q + 1])],
                         model, tau)
-        if found is None or not found[1]:
+        if found is None:
             return state, move, expected, region
-        cells = found[2] if a == q else _carry(found[2], _motion(prior, size))
+        cells = found[1] if a == q else _carry(found[1], _motion(prior, size))
         return MOVE, found[0] - (0 if prior is None else prior), expected, cells
     wide = {}
     left = [q for q in states if states[q] == REDRAW and np.abs(spread[q]).max() >= 1

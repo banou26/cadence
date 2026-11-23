@@ -826,9 +826,21 @@ def test_a_sliver_is_measured_where_8000_of_its_pixels_are_told_from_every_other
     tau = tracks._noise(lum, half, SIZE)[0]
     out = tracks._search(lum, 1, 2, g.translation(0, start), torch.ones(SIZE[0] // 8, SIZE[1] // 8), [front],
                          'translation', tau)
-    assert (out is not None and out[1]) == found
+    assert (out is not None) == found
     if found:
         assert abs(out[0] - tracks._shift(g.translation(0, -12.0), SIZE)).max() < 0.1
+
+
+def test_a_search_stays_on_the_cells_of_its_track(device):
+    """A sliver of 300 columns whose lower part lies under paint sliding 18 px a frame: searched on the cells of its
+    upper part alone, the background's 12 px are found (on the whole frame ep-a350's far plane took the near one's
+    step)."""
+    frames, front = sliver(device, 300, False, True)
+    lum, half = tracks._levels(frames)
+    region = torch.zeros(SIZE[0] // 8, SIZE[1] // 8)
+    region[:12] = 1
+    out = tracks._search(lum, 1, 2, g.translation(0, -17.0), region, [front], 'translation', tracks._noise(lum, half, SIZE)[0])
+    assert out is not None and abs(out[0] - tracks._shift(g.translation(0, -12.0), SIZE)).max() < 0.1
 
 
 def test_past_its_chain_a_background_is_found_on_what_no_other_track_explains(device, monkeypatch):
@@ -918,4 +930,36 @@ def test_a_search_on_stripes_along_the_motion_is_no_measure(device):
         out = tracks._search(lum, 0, 1, g.translation(-20.0, 3.0), torch.ones(SIZE[0] // 8, SIZE[1] // 8), [],
                              'translation', 2 / 255)
         assert (out is not None) == found
-        assert not found or out[1] and abs(out[0] - tracks._shift(g.translation(-20.0, 0.0), SIZE)).max() < 0.1
+        assert not found or abs(out[0] - tracks._shift(g.translation(-20.0, 0.0), SIZE)).max() < 0.1
+
+
+@pytest.mark.xfail(strict=True, reason='a search cannot tell the points of its track from a drawing that slides over them')
+def test_past_its_chain_no_step_is_taken_from_a_drawing_that_slides_over_a_track(device, monkeypatch):
+    """A pan of 9 px a frame, its seeds under their bound from pair 12, behind another drawing over 84 percent of the
+    frame on frames 18 and 19, which slides (-4, 3) px between them: the pan takes no step from it. It does: that slide
+    is what the search finds on the pan's region. (Asking that the pan's step before bring the points from frame 17
+    stops it, and stops right searches under a light that changes on twos: ep-a328, ep-a304.)"""
+    n = 30
+    frames = frames_of([(texture(400, 1400, device, 98), None, offset(-150, -60, pan([-9.0] * (n - 1))))], n, device)
+    for k in range(2):
+        over = frames_of([(texture(400, 900, device, 55), None, [g.translation(-60 - 4.0 * k, -60 + 3.0 * k)])], 1, device, seed=k)
+        frames[18 + k, :, :, 30:354] = over[0, :, :, 30:354]
+    monkeypatch.setattr(tracks, '_pairs', no_seeds_on(set(range(12, n - 1)), n - 1))
+    steps = speeds(moving(tracks.estimate(frames))[0])
+    assert all(abs(s - [-9.0, 0.0]).max() < 0.25 or not s.any() for s in steps) and steps[17].any()
+
+
+def test_past_its_chain_a_refinement_that_leaves_the_trend_is_dropped(device, monkeypatch):
+    """A cel of 80 px (too few points for a search) slides 9 px a frame over a still backdrop, its seeds under their
+    bound from pair 12, and the refinement at half resolution comes back 7 px off the trend (on ep-a33 a region of 13
+    cells did, and the track rode another plane for 22 pairs): the frame is measured from the trend, to the last one."""
+    n = 24
+    mask = torch.zeros(400, 1400, device=device)
+    mask[100:180, 440:520] = 1
+    frames = frames_of([(texture(400, 900, device, 98), None, [g.translation(-150, -60)] * n),
+                        (texture(400, 1400, device, 99), mask, offset(-150, -60, pan([-9.0] * (n - 1))))], n, device)
+    refined = tracks._refined
+    monkeypatch.setattr(tracks, '_refined', lambda *a: g.translation(0.0, 7.0) @ refined(*a))
+    monkeypatch.setattr(tracks, '_pairs', no_seeds_on(set(range(12, n - 1)), n - 1))
+    found = moving(tracks.estimate(frames))
+    assert len(found) == 1 and abs(speeds(found[0]) - steps_of([-9.0] * (n - 1))).max() < 0.25

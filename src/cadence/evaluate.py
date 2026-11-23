@@ -197,27 +197,31 @@ def _readings(frames: Tensor, tracks: list[Track], t: float, tau: float,
     return out
 
 
-def _nearest(image: Tensor, readings: list[tuple]) -> tuple[Tensor, Tensor, Tensor]:
+def _nearest(image: Tensor, readings: list[tuple], memo: dict | None = None) -> tuple[Tensor, Tensor, Tensor]:
     """How far each pixel of `image` lies outside the range of the reading nearest to it (H, W: 0 inside a range,
-    inf where no reading lies inside its frame), and that range (low and high, 3 x H x W)."""
+    inf where no reading lies inside its frame), and that range (low and high, 3 x H x W). `memo` keeps each range's
+    distance to this `image`, by the range's identity, for the next call on the same image and readings."""
     off, lo, hi = torch.full(image.shape[-2:], math.inf, device=image.device), image, image
+    memo = {} if memo is None else memo
     for low, high, valid, *_ in readings:
-        miss = torch.where(valid, (F.relu(low - image) + F.relu(image - high)).amax(0), math.inf)
+        if id(low) not in memo:
+            memo[id(low)] = (F.relu(low - image) + F.relu(image - high)).amax(0)
+        miss = torch.where(valid, memo[id(low)], math.inf)
         nearer = miss < off
         off, lo, hi = torch.where(nearer, miss, off), torch.where(nearer, low, lo), torch.where(nearer, high, hi)
     return off, lo, hi
 
 
-def _unexplained(image: Tensor, readings: list[tuple]) -> Tensor:
-    return _nearest(image, readings)[0] > 0
+def _unexplained(image: Tensor, readings: list[tuple], memo: dict | None = None) -> Tensor:
+    return _nearest(image, readings, memo)[0] > 0
 
 
 def _guard(image: Tensor, under: Tensor, bad: Tensor, held: Tensor, readings: list[tuple],
-           layer: tuple[Tensor, Tensor] | None) -> Tensor:
+           layer: tuple[Tensor, Tensor] | None, memo: dict | None = None) -> Tensor:
     """What is written of `image` (see `made_up`): `held` (its made up pixels and ghosts taken from its frame), but a
     `bad` one within NEAR of the range of the nearest of `readings` (judged `under` the held `layer`) is clamped to
     that range where this lies nearer than its frame's pixel to the mean of the explained pixels in its 3 x 3."""
-    off, lo, hi = _nearest(under, readings)
+    off, lo, hi = _nearest(under, readings, memo)
     near = under.clamp(lo, hi) if layer is None else layer[0] + layer[1].clamp(min=PEEL) * under.clamp(lo, hi)
     told = (off == 0).float()[None, None]
     around = (F.avg_pool2d(image[None] * told, 3, 1, 1) / F.avg_pool2d(told, 3, 1, 1))[0]  # NaN where none: held
@@ -231,14 +235,14 @@ def _carried(readings: list[tuple], n: int, drawn: bool) -> list[tuple]:
     return [(*r[:2], r[2] & (~r[5] if drawn else r[5]), *r[3:]) for r in readings if r[3] != n and not r[4]]
 
 
-def _ghost(image: Tensor, readings: list[tuple], n: int) -> Tensor:
+def _ghost(image: Tensor, readings: list[tuple], n: int, memo: dict | None = None) -> Tensor:
     """Pixels (bool, H x W) that no reading of frame `n` holds and that another frame holds only where its drawing is:
     where it stands, or read through its front by a track that moves it. That frame's drawing showing through, a
     second drawing in one output, a coat's rim the backdrop carries into the band a redraw uncovers (ep-a518)."""
     own = [r for r in readings if r[3] == n]
     stands = [r for r in readings if r[3] != n and r[4]]
-    return (_unexplained(image, own) & ~_unexplained(image, stands + _carried(readings, n, True))
-            & _unexplained(image, _carried(readings, n, False)))
+    return (_unexplained(image, own, memo) & ~_unexplained(image, stands + _carried(readings, n, True), memo)
+            & _unexplained(image, _carried(readings, n, False), memo))
 
 
 def _share(mask: Tensor) -> float:
@@ -302,9 +306,14 @@ def follows(frames: Tensor, tracks: list[Track], n: int, tau: float, readable: b
     readings lie over `2 tau` apart. Nothing at the ends of the shot, where one neighbour alone cannot say. With
     `readable`, the pixels that may move with it: a neighbour whose frame its step reads outside of does not count
     against them."""
+    return _follows(frames, tracks, n, tau)[readable]
+
+
+def _follows(frames: Tensor, tracks: list[Track], n: int, tau: float) -> tuple[dict, dict]:
+    """`follows` without and with `readable`, from one reading of the neighbours."""
     if not 0 < n < len(frames) - 1:
-        return {}
-    a, out = _image(frames[n]), {}
+        return {}, {}
+    a, out, may = _image(frames[n]), {}, {}
     for m in (n - 1, n + 1):
         b = _image(frames[m])
         here, inside = geometry.interval_residual(a, b, _eye(a.device))
@@ -314,9 +323,10 @@ def follows(frames: Tensor, tracks: list[Track], n: int, tau: float, readable: b
             step = track.matrices[m] @ torch.linalg.inv(track.matrices[n])
             there, valid = geometry.interval_residual(a, b, step)
             apart = (geometry.warp(b, step)[0] - b).abs().amax(0) > 2 * tau
-            hit = inside & (here > tau) & ((valid & (there <= tau) & apart) | (readable & ~valid))
-            out[i] = out[i] & hit if i in out else hit
-    return out
+            base, sure = inside & (here > tau), valid & (there <= tau) & apart
+            for got, hit in ((out, base & sure), (may, base & (sure | ~valid))):
+                got[i] = got[i] & hit if i in got else hit
+    return out, may
 
 
 def stuck(image: Tensor, frames: Tensor, tracks: list[Track], n: int, t: float, tau: float,
@@ -428,11 +438,12 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
             drag = [a + b for a, b in zip(drag, dragged(*(x for _, x in last), tau))]
         readings = _readings(frames, tracks, t, tau, still, kept, front)
         under, shows = behind(image, nearest)
-        bad = _unexplained(under, readings) & shows
-        ghost = _ghost(under, readings, nearest) & shows
+        memo = {}
+        bad = _unexplained(under, readings, memo) & shows
+        ghost = _ghost(under, readings, nearest, memo) & shows
         held = torch.where((bad | ghost)[None], _image(frames[nearest]), image)
         placed = [r for r in readings if r[3] == nearest] + _carried(readings, nearest, False)
-        written = _guard(image, under, bad, held, placed, still(nearest) if still else None)
+        written = _guard(image, under, bad, held, placed, still(nearest) if still else None, memo)
         if out is not None:
             out(t, written)
         if t == math.floor(t):
@@ -442,7 +453,7 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
         a, b = _image(frames[n]), _image(frames[m])
         apart = ((image - a).abs().amax(0) > tau) & ((image - b).abs().amax(0) > tau)
         if moving[0] != nearest:
-            moving = (nearest, follows(frames, tracks, nearest, tau), follows(frames, tracks, nearest, tau, True))
+            moving = (nearest, *_follows(frames, tracks, nearest, tau))
         fixed = stuck(held, frames, tracks, nearest, t, tau, moving[1], still, kept[nearest][3], moving[2])
         under, shows = behind(a, n)
         row = {'t': t, 'made up': _share(bad), 'moved': _share(apart),

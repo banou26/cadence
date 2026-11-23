@@ -195,10 +195,10 @@ def _evidence(frames: Tensor, back: Track, n: int, thr: float,
             still = eye if front is None else _step(front, n, m)
             *pairs[m], kept[m] = _pair(a, to_float(frames[m]), _step(back, n, m), still, thr, alone)
     proven = {m: (apart > 2 * thr) & inside & (rf < thr) & (rb >= thr) for m, (rb, rf, apart, inside, _) in pairs.items()}
-    redrawn = {m: int((proven[2 * n - m] & inside & off).sum()) / max(int((proven[2 * n - m] & inside).sum()), 1)
+    redrawn = {m: (proven[2 * n - m] & inside & off).sum().double() / (proven[2 * n - m] & inside).sum().clamp(min=1)
                for m, (*_, inside, off) in pairs.items() if alone and 2 * n - m in pairs}
     for m, (rb, rf, apart, inside, _) in pairs.items():
-        proves = redrawn.get(m, 0.0) <= max(DRAWN, redrawn.get(2 * n - m, 0.0))
+        proves = redrawn[m] <= redrawn[2 * n - m].clamp(min=DRAWN) if m in redrawn else True
         tells = (apart > 2 * thr) & inside
         follows = tells & (rb < thr) & (rf >= thr)
         ahead |= proven[m]
@@ -469,6 +469,17 @@ def split(frames: Tensor, tracks: list[Track]) -> Callable[..., list[Layer]] | N
     sures = [c & (~u | ev.back) & t for c, u, ev, t in zip(clears, unlike, proof, told)]
     surely = plates.build(back, lambda n: frame(n) - shine(n), lambda n: sures[n])
 
+    sweeps: dict[int, tuple[list[Tensor], float]] = {}
+
+    def sweep(n: int) -> tuple[list[Tensor], float]:
+        """The matrices that read frame `n` at the instants it is shown, and how far they carry its centre."""
+        if n not in sweeps:
+            at = [back.matrices[n] @ torch.linalg.inv(tracks_.sample(back, min(max(n + k / SWEEP, 0), count - 1)))
+                  for k in range(-SWEEP // 2, SWEEP // 2 + 1)]
+            centre = torch.tensor([[size[1] / 2, size[0] / 2]], dtype=torch.float64, device=back.matrices.device)
+            sweeps[n] = at, float(torch.stack([(geometry.apply(a, centre) - centre).norm() for a in at]).max())
+        return sweeps[n]
+
     def held(n: int, trans: Tensor, without: frozenset = frozenset()) -> tuple[list, Tensor, Tensor, Tensor]:
         """The neighbours that complete frame `n`'s back layer where they surely show the point (`sures`: clear of their
         front by their own transmission over the hold too, as a label can miss a drawing the hold holds: ep-a518's coat
@@ -485,19 +496,20 @@ def split(frames: Tensor, tracks: list[Track]) -> Callable[..., list[Layer]] | N
                 (clear, inside), (shows, _) = pick(sures[m], _step(back, n, m)), pick(clears[m], _step(back, n, m))
                 takes.append((m, need & inside & (clear[0] > 0.5)))
                 need, doubt = need & ~takes[-1][1], doubt | (inside & (shows[0] > 0.5) & (clear[0] < 0.5))
-        at = [back.matrices[n] @ torch.linalg.inv(tracks_.sample(back, min(max(n + k / SWEEP, 0), count - 1)))
-              for k in range(-SWEEP // 2, SWEEP // 2 + 1)]
+        at, reach = sweep(n)
+        gone = []
+        for k, a in enumerate(at):
+            m = n + (1 if k > SWEEP // 2 else -1)
+            there, seen = pick(clears[m], _step(back, n, m) @ a) if 0 <= m < count and m not in without else (None, None)
+            gone.append(True if seen is None else ~(seen & (there[0] > 0.5)))
 
         def reads(unsure: Tensor) -> Tensor:
             out = torch.zeros_like(unsure)
-            for k, a in enumerate(at):
-                (here, inside), m = pick(unsure, a), n + (1 if k > SWEEP // 2 else -1)
-                there, seen = pick(clears[m], _step(back, n, m) @ a) if 0 <= m < count and m not in without else (here, inside)
-                out |= torch.where(inside, here[0] > 0.5, ~(seen & (there[0] > 0.5)))
+            for a, outside in zip(at, gone):
+                here, inside = pick(unsure, a)
+                out |= torch.where(inside, here[0] > 0.5, outside)
             return out
 
-        centre = torch.tensor([[size[1] / 2, size[0] / 2]], dtype=torch.float64, device=need.device)
-        reach = max(float((geometry.apply(a, centre) - centre).norm()) for a in at)
         known = plates.view(surely, back.matrices[n], size)[1] & ~doubt
         pockets, unseen = _held(reads(need), reads(need & ~known), trans > 0, reach, proof[n])
         return takes, pockets, unseen, proof[n].back & (reach >= CARRY)

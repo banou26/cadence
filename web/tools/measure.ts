@@ -44,7 +44,8 @@ plans.cases = (['default', 'low-power'] as const).flatMap((power) => CASES.map((
 // Timings (spec 5): per adapter and shot, rounds of a warm-up and three runs, kept only when the 5090 carries no other
 // job before and after the round (the AMD part is never shared); then one run with timestamp queries for the GPU clock.
 const TIMED = [9, 0, 113, 47, 63, 44, 334, 41, 6]
-const quiet = () => cardState().jobs.length === 0 && !existsSync('/home/banou/dev/cadence/out/agents/lead/CLEAN-RUN')
+const held = () => (process.env.CADENCE_HOLD ?? '').split(':').some((file) => file && existsSync(file))
+const quiet = () => cardState().jobs.length === 0 && !held()
   && !execFileSync('sh', ['-c', "pgrep -f 'cadence[.]episode|steamapp[s]/common' || true"], { encoding: 'utf8' }).trim()
 const timing = async (page: Parameters<typeof call>[0], label: string, wait: number) => {
   for (const power of ['default', 'low-power'] as const) {

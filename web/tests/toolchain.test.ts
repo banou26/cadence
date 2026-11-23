@@ -1,5 +1,5 @@
 /// <reference types="node" />
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vite-plus/test'
 
@@ -54,5 +54,17 @@ describe('the manifest and the lock', () => {
   it('reaches no package with an install script but the optional fsevents', () => {
     const scripted = installed(/./).filter(([, entry]) => entry.hasInstallScript)
     expect(scripted.filter(([path, entry]) => !(path.endsWith('/fsevents') && entry.optional))).toEqual([])
+  })
+})
+
+// The rig is told where its hold files and results are (CADENCE_HOLD, CADENCE_OUT): a path of one machine's home written
+// in a file would make a run on another checkout skip the hold, or name a person in the repository.
+describe('the tree', () => {
+  it('names no home directory in any file of its own', () => {
+    const home = new RegExp(['', 'home', '[a-z]'].join('/'))
+    const own = (readdirSync(ROOT, { recursive: true }) as string[])
+      .filter((path) => !path.startsWith('node_modules') && !path.endsWith('package-lock.json') && /\.(ts|json|md|sh|py|wgsl|html)$/.test(path))
+    expect(own.length, 'the scan found no file at all, so it proves nothing').toBeGreaterThan(20)
+    expect(own.filter((path) => home.test(readFileSync(join(ROOT, path), 'utf8')))).toEqual([])
   })
 })

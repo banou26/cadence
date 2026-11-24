@@ -38,7 +38,7 @@ type Case = Record<string, unknown> & { n: number, 'still pairs': number[], 'sti
   'luma still': boolean, picks: number[], m4: number[], free: boolean, 'B source'?: string, 'B tau'?: number, stride?: number, B?: number[], 'B mean'?: number }
 
 const verdictOf = (c: Case) =>
-  c.n < 2 ? 'one frame' : c.n <= 3 ? 'short' : c.n > 360 ? 'passed' : c['luma still'] ? 'still' : ended(c.free, c['B mean'] ?? 1) ? 'bound' : 'goes on'
+  c.n < 2 ? 'one frame' : c.n <= 3 ? 'short' : c.n > 360 ? 'passed' : c['luma still'] ? 'still' : ended(c.m4, c['B mean'] ?? 1) ? 'bound' : 'goes on'
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 

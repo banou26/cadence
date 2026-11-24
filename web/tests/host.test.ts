@@ -8,7 +8,7 @@ import { ended, f16bits, IDENTITY, linspaceLong, lumaTable, MOVES, noisePicks, P
 // The host's numbers decide what the card is asked: which pairs, which threshold, which count is over a bound. Each is
 // held here to the reference's own answer on every shot of the episode (tests/golden/verdicts.json, tools/golden.py).
 
-type Row = { shot: number, n: number, kind: string, stillPairs?: number[], picks?: number[], free?: boolean, stride?: number, Bsource?: string, Bmean?: number }
+type Row = { shot: number, n: number, kind: string, stillPairs?: number[], picks?: number[], m4max?: number, free?: boolean, stride?: number, Bsource?: string, Bmean?: number }
 const rows = (JSON.parse(readFileSync(join(import.meta.dirname, 'golden', 'verdicts.json'), 'utf8')) as { shots: Row[] }).shots
 
 describe('thresholds on counts, as the reference compares a float32 mean with a double', () => {
@@ -28,27 +28,36 @@ describe('thresholds on counts, as the reference compares a float32 mean with a 
 // ends a free shot only under the reference's 0.5% less a margin, never over it.
 describe('the bound ends a shot on the side that repeats less', () => {
   it('a free shot whose B is 0.5% or more goes on', () => {
-    expect(ended(true, share(2593, POINTS))).toBe(false)
-    expect(ended(true, share(2598, POINTS))).toBe(false)
-    expect(ended(true, IDENTITY)).toBe(false)
+    expect(ended([0], share(2593, POINTS))).toBe(false)
+    expect(ended([0], share(2598, POINTS))).toBe(false)
+    expect(ended([0], IDENTITY)).toBe(false)
   })
 
   it('so does one inside the margin, under 0.5%', () => {
-    expect(ended(true, share(2592, POINTS))).toBe(false)
-    expect(ended(true, share(2591, POINTS))).toBe(false)
-    expect(ended(true, 0.0049)).toBe(false)
+    expect(ended([0], share(2592, POINTS))).toBe(false)
+    expect(ended([0], share(2591, POINTS))).toBe(false)
+    expect(ended([0], share(2489, POINTS))).toBe(false)
   })
 
-  it('a free shot under the margin is ended, a shot that is not free never', () => {
-    expect(ended(true, share(2487, POINTS))).toBe(true)
-    expect(ended(true, 0)).toBe(true)
-    expect(ended(false, 0)).toBe(false)
+  it('a free shot under the margin is ended', () => {
+    expect(ended([0], share(2488, POINTS))).toBe(true)
+    expect(ended([0], 0)).toBe(true)
   })
 
-  it('on the reference\'s luma, it ends no free shot the reference attempts or links', () => {
+  // Free on the luma the tab reads is not free in the reference when a pick sits at the edge (refused shot 526: 5205
+  // points on the reference's luma, 5100 on the 8 bit luma Chrome gives), and there tau is no longer 8/3 codes.
+  it('a shot is ended only when no pick is near moving: under 1% less the same margin', () => {
+    expect(ended([62, 5080], 0)).toBe(true)
+    expect(ended([62, 5081], 0)).toBe(false)
+    expect(ended([5184], 0)).toBe(false)
+    expect(ended([5185], 0)).toBe(false)
+  })
+
+  it('on the reference\'s luma, it ends no free shot the reference attempts or links, and every shot it ended before', () => {
     const free = rows.filter((r) => r.Bsource === 'free' && r.Bmean !== undefined)
     expect(free.length).toBeGreaterThan(50)
-    expect(free.filter((r) => !['stopped', 'still', 'one frame'].includes(r.kind) && ended(true, r.Bmean!)).map((r) => r.shot)).toEqual([])
+    expect(free.filter((r) => !['stopped', 'still', 'one frame'].includes(r.kind) && ended([r.m4max!], r.Bmean!)).map((r) => r.shot)).toEqual([])
+    expect(free.filter((r) => r.Bmean! < IDENTITY - 0.0002 && !ended([r.m4max!], r.Bmean!)).map((r) => r.shot)).toEqual([])
   })
 })
 

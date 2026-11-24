@@ -18,6 +18,11 @@ export const IDENTITY = 0.005
 // plane), and lies on the side that repeats less: a shot ended between the reach and B could be one the reference
 // attempts, the one error a scout may not make.
 export const STOP = IDENTITY - 0.0002
+// The bound also rests on the shot being free in the reference: only then is tau 8/3 codes there and the stride the
+// frame count's. On the luma the tab reads m4 moves too (by 0.1% of it at most on the served Y plane; by 12% on the
+// 8 bit luma Chrome gives, where refused shot 526 turned free), and a shot free only here has another tau in the
+// reference, where B bounds nothing. So the bound ends a shot only when every pick is under MOVES less the same margin.
+export const SURE = MOVES - 0.0002
 export const COARSE = 24
 export const STRIDES = [1, 2, 4, 8]
 export const LONGEST = 360
@@ -32,8 +37,9 @@ export const unnormalized = (s: number, size: number) => {
 /** The identity's positions on an axis: what every pixel reads, whose centre is at its own index. */
 export const positions = (size: number) => Float32Array.from({ length: size }, (_, x) => unnormalized(x, size))
 
-/** Whether a shot no pick can move (`free`) is ended by its bound: the mean B over its linked pairs under STOP. */
-export const ended = (free: boolean, mean: number) => free && mean < STOP
+/** Whether the bound ends a shot: no pick is near moving (every `m4`, a count of POINTS, under SURE) and the mean B over
+ * its linked pairs is under STOP. */
+export const ended = (m4: number[], mean: number) => m4.every((c) => share(c, POINTS) < SURE) && mean < STOP
 
 /** A float32 mean of `count` of `total` ones (torch's mean of a bool mask, as the reference compares it). */
 export const share = (count: number, total: number) => f32(count / total)

@@ -46,6 +46,7 @@ AROUND = 9
 SHOT = 360
 AHEAD = 128
 BEHIND = 256
+PENDING = 16
 LONGEST = 48
 TRIES = 20
 WAIT = 30
@@ -555,9 +556,9 @@ def shots(source: Source, parts: Path, fps: Fraction = io.FPS_OUT, device: str =
     the shot being collected; a shot waits on the host until its last frame is in, and is on `device` only while it is
     converted. A shot longer than `SHOT` frames is passed through, a frame at a time. Each output goes, as 8 bit 4:2:0
     on the host, to a thread per video (`_write`) that writes it behind the conversion; a conversion `BEHIND` outputs
-    ahead of it waits. A shot's video is checked once the next shot is converted: when the card's encoder failed on
-    it, the shot is decoded again and converted with the software encoder, and its reasons say so; the next shot asks
-    the card again (a shot passed through is not converted again: the error is raised).
+    ahead of it waits. A shot's video is checked once written, up to `PENDING` shots converted meanwhile: when the
+    card's encoder failed on it, the shot is decoded again and converted with the software encoder, and its reasons say
+    so; the next shot asks the card again (a shot passed through is not converted again: the error is raised).
     """
     found = Scan([], [], []) if found is None else found
     size, rate, step = source.size, cli.rate(fps), Fraction(source.fps) / Fraction(fps)
@@ -619,7 +620,7 @@ def shots(source: Source, parts: Path, fps: Fraction = io.FPS_OUT, device: str =
 
     frames = ahead(cuts(decode(source, None), found, device), AHEAD)
     with ThreadPoolExecutor(len(queues)) as pool:
-        writing, waiting = [pool.submit(_write, q, fps) for q in queues], None
+        writing, waiting = [pool.submit(_write, q, fps) for q in queues], []
         try:
             got, k, before = next(frames, None), 0, None
             for s in itertools.count():
@@ -662,11 +663,11 @@ def shots(source: Source, parts: Path, fps: Fraction = io.FPS_OUT, device: str =
                 gpu = torch.cuda.max_memory_allocated() / 2 ** 30 if torch.cuda.is_available() else 0.0
                 if torch.cuda.is_available():
                     torch.cuda.empty_cache()
-                if waiting:
-                    yield settle(*waiting)
-                waiting = s, a, b, own, info, failed, opened[-1], clock, time.time() - start, round(gpu, 2)
-            if waiting:
-                yield settle(*waiting)
+                waiting.append((s, a, b, own, info, failed, opened[-1], clock, time.time() - start, round(gpu, 2)))
+                while len(waiting) > PENDING:
+                    yield settle(*waiting.pop(0))
+            while waiting:
+                yield settle(*waiting.pop(0))
         finally:
             frames.close()
             for q, w in zip(queues, writing):

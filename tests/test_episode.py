@@ -584,6 +584,37 @@ def test_the_writer_keeps_order_and_holds_at_most_its_bound(monkeypatch, tmp_pat
     assert held == (1 + 4, True) and got == list(range(20)) and not writer.is_alive()
 
 
+def test_the_shots_after_one_whose_video_is_not_written_go_on_up_to_a_bound(source, device, monkeypatch, tmp_path):
+    """The first shot's encoder held: the next `PENDING` shots are converted meanwhile, the one after only once that
+    video is written, and the shots come out in order."""
+    go, held, converted = threading.Event(), threading.Event(), []
+
+    def encode(frames, path, *args, **kw):
+        for _ in frames:
+            pass
+        if path.name == '000.mp4':
+            go.wait(30)
+
+    def counted(*args):
+        converted.append(go.is_set())
+        if len(converted) == 3:
+            held.set()
+        return spy(*args)
+
+    monkeypatch.setattr(episode, 'PENDING', 2)
+    monkeypatch.setattr(io, 'encode', encode)
+    monkeypatch.setattr(io, 'yuv420', lambda frame: frame)
+    monkeypatch.setattr(episode, 'convert_shot', counted)
+    reports = []
+    thread = threading.Thread(target=lambda: reports.extend(episode.shots(source, tmp_path, io.FPS_OUT, device)), daemon=True)
+    thread.start()
+    assert held.wait(30)
+    time.sleep(1)
+    go.set()
+    thread.join(30)
+    assert converted == [False] * 3 + [True] and [r['shot'] for r in reports] == [0, 1, 2, 3]
+
+
 def test_a_writer_thread_that_dies_mid_shot_ends_the_run_with_its_error(pal, device, monkeypatch, tmp_path):
     source, frames, estimate = pal
     errors = []

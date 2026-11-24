@@ -36,7 +36,7 @@ afterAll(async () => close?.())
 
 describe.for(['default', 'low-power'] as const)('the scout on %s', (power) => {
   it.for(CASES)('shot %i equals the reference', async (shot) => {
-    const answer = await call(page, 'scoutCase', [shot, power, 1], 300_000)
+    const answer = await call(page, 'scoutCase', [shot, power, 1, false, 'measured', true], 300_000)
     writeResult(`scout-case-${shot}-${power}.json`, answer)
     expect(answer.uncaptured).toEqual([])
     expect(answer.verdict).toBe(VERDICTS[shot])

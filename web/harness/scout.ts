@@ -89,8 +89,9 @@ export const differences = (c: Case, got: Scouted) => {
   return out
 }
 
-/** One golden shot on one adapter: the reference's luma uploaded, the scout run, every number compared. */
-export const scoutCase = async (shot: number, power: Power, runs = 1, timed = false, paced: Paced = 'measured') => {
+/** One golden shot on one adapter: the reference's luma uploaded, the scout run, every number compared. `stamp` times
+ * every submit here as well (a callback more a submit: a test asks for it, a timing does not). */
+export const scoutCase = async (shot: number, power: Power, runs = 1, timed = false, paced: Paced = 'measured', stamp = false) => {
   const { g, s } = await ready(power, paced)
   const c = await (await fetch(`/golden/cases/${shot}/case.json`)).json() as Case
   const frames: GPUBuffer[] = []
@@ -116,9 +117,9 @@ export const scoutCase = async (shot: number, power: Power, runs = 1, timed = fa
     r0 = { pick, differing, largest, first }
   }
   const results: Scouted[] = []
-  const stamps = stamped(g.device)
+  const stamps = stamp ? stamped(g.device) : undefined
   for (let i = 0; i < runs; i++) results.push(await s.run(frames, given, timed))
-  const longestStamped = await stamps()
+  const longestStamped = await stamps?.()
   for (const f of frames) f.destroy()
   const last = results.at(-1)!
   return {

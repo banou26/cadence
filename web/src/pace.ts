@@ -16,7 +16,9 @@ export type Pace = {
 // A kind's cost is a time a pass measured, latency included, so never under what a pass takes. A submit of at least as
 // many passes as the one the cost came from replaces it (a device that slowed shows there); a smaller one may only
 // lower it, since its wait weighs more on each pass (on a fast card a group of 3 would cut the next group of 359). A
-// time read behind other submits can read short (the one before it resolved late): it only raises.
+// time read behind other submits can read short, down to nothing (the one before it resolved late, or both resolved
+// in one turn of the page): it only raises a cost and never founds one, so a kind stays one pass a submit until a
+// submit from an idle queue has measured it.
 export const pacer = (target = TARGET): Pace => {
   const cost = new Map<string, { per: number, count: number }>()
   return {
@@ -27,7 +29,9 @@ export const pacer = (target = TARGET): Pace => {
     took: (name, count, ms, clean) => {
       const per = ms / count
       const known = cost.get(name)
-      if (!known || (count >= known.count && (clean || per > known.per))) cost.set(name, { per, count })
+      if (!known) {
+        if (clean) cost.set(name, { per, count })
+      } else if (count >= known.count && (clean || per > known.per)) cost.set(name, { per, count })
       else if (clean && per < known.per) cost.set(name, { per, count: known.count })
     },
   }

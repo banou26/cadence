@@ -75,6 +75,16 @@ describe('the pace cuts submits by what they measure, never by what the adapter 
     expect(pace.size('k', 1000)).toBe(250)
   })
 
+  // The first submit of a group goes out behind the last one of the group before it, which is never awaited. On the
+  // AMD part 6 of 11 scouts read 0 ms there for a pass of 1.2 ms, and the next submit held every pass that was left.
+  it('a first time read behind other submits founds no cost: it can read as short as nothing', () => {
+    const pace = pacer()
+    pace.took('k', 1, 0, false)
+    expect(pace.size('k', 300)).toBe(1)
+    pace.took('k', 1, 5, true)
+    expect(pace.size('k', 300)).toBe(5)
+  })
+
   it('a smaller submit than the one the cost came from only lowers it: its wait weighs more on each pass', () => {
     const pace = pacer()
     pace.took('k', 10, 1, true)

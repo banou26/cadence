@@ -3,7 +3,8 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 
-import { call, openHarness, writeResult } from '../tests/rig.ts'
+import { call, openHarness, rig, writeResult } from '../tests/rig.ts'
+import { rawPage } from './cdp.ts'
 
 type Step = [string, keyof Window['cadence'], unknown[], number]
 
@@ -97,6 +98,22 @@ const paceAB = async (page: Parameters<typeof call>[0], label: string, rounds: n
   }
 }
 
+// the owed measurement: every shot of the reference's table scouted on the luma the tab gets, the frames of the
+// shots in <set.json> (a list of { shot }) written for the reference's first stage; CADENCE_WAY names the way in (host).
+// The page posts gigabytes, so it is driven over plain CDP, with no playwright connected (tools/cdp.ts).
+const luma = async (label: string, set: string, way: string) => {
+  const rows = readFileSync(`${process.env.CADENCE_GOLDEN}/table.jsonl`, 'utf8').trim().split('\n').map((line) => JSON.parse(line))
+  const shots = rows.map((r) => ({ shot: r.shot, first: r.frames[0], n: r.n }))
+  const store = (JSON.parse(readFileSync(set, 'utf8')) as { shot: number }[]).map((r) => r.shot)
+  const page = await rawPage(rig().cdp, `${rig().url}/harness/`)
+  const before = cardState()
+  const t0 = Date.now()
+  const answer = await page.call('tabLuma', ['ep-all', shots, store, label, way], 3_600_000) as { decoded: number, stored: number, rows: unknown[], seconds: number }
+  writeResult(`${label}.json`, { before, after: cardState(), seconds: (Date.now() - t0) / 1000, answer })
+  console.log(`luma: ${answer.decoded} frames, ${answer.stored} stored, ${answer.rows.length} shots in ${answer.seconds.toFixed(0)} s`)
+  await page.close()
+}
+
 // the episode's shots from the reference's table, in calls of a few shots each
 const table = () => {
   const rows = readFileSync(`${process.env.CADENCE_GOLDEN}/table.jsonl`, 'utf8').trim().split('\n').map((line) => JSON.parse(line))
@@ -120,10 +137,14 @@ const cardState = () => {
 }
 
 const [plan = 'probe', label = plan, only] = process.argv.slice(2)
-const steps = plan === 'table' ? table() : plan === 'timing' || plan === 'pace' ? [] : plans[plan]
+if (plan === 'luma') {
+  await luma(label, only!, process.env.CADENCE_WAY ?? 'host')
+  process.exit(0)
+}
+const steps = plan === 'table' ? table() : ['timing', 'pace'].includes(plan) ? [] : plans[plan]
 if (!steps) throw new Error(`no plan ${plan}: ${Object.keys(plans).join(', ')}`)
 const { page, close } = await openHarness()
-if (plan === 'timing' || plan === 'pace') {
+if (['timing', 'pace'].includes(plan)) {
   await (plan === 'timing' ? timing(page, label, Number(only ?? 900)) : paceAB(page, label, Number(only ?? 4)))
   await close()
   process.exit(0)

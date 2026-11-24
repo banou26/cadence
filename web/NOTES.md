@@ -46,11 +46,61 @@ gamut patches), HEVC Main 10 and H.264 High.
 - H.264 control: the hardware `NV12` frame's `copyTo` Y differs from ffmpeg's Y on 53% of pixels by up to 22 codes; the
   software `I420` Y equals ffmpeg's exactly.
 
-**Decision (spec 2.3).** No way Chrome offers for this HEVC Main 10 source is eligible: none keeps 10 bits, the matrix is
-BT.601, and the reference's first stage was never run on the luma it gives (P6 is owed on an emulation of it; the
-verifier's 8 bit lattice, 75 shots, flipped no verdict, but this luma is not a lattice: its tail reaches 11.7 codes). So
-the scout runs on the Y plane the dev server decodes with ffmpeg (`GET /y/<first>/<count>`), standing for a correct
-decoder. The cheapest exit to judge next: `copyExternalImageToTexture` into `rgba16float` and BT.601's luma row.
+**Decision (spec 2.3), P6 measured in the second pass (below).** No way Chrome offers for this HEVC Main 10 source is
+eligible: none keeps 10 bits, the matrix is BT.601, the three ways into WebGPU leak the card's memory in this Chrome, and
+on the luma the one way that holds gives, the reference's first stage lets 2 of the 62 stopped shots sampled go on
+(condition (a)), though it stops none of the 59 it attempts (condition (b)). So the scout still runs on the Y plane the
+dev server decodes with ffmpeg (`GET /y/<first>/<count>`), standing for a correct decoder.
+
+## P6: the reference's first decisions on the luma the tab really gets (`harness/luma.ts`, `npm run measure -- luma`)
+
+Second pass, 2026-11-24 08:42 to 09:25, the 5090 carrying other jobs. **The ways into WebGPU leak.** In this Chrome
+`copyExternalImageToTexture` into `rgba16float` (three runs) and `importExternalTexture` (one run) of the hardware HEVC
+frames keep about 10 MB of the card and 4 file descriptors a frame in the GPU process: 7.6 to 27.4 GB and 92 to 8,583
+descriptors in 26 s, then `CreateSharedImage: could not create backing` and the device is lost, after about 2,000 frames,
+each frame closed at once (`rgba32float` was not tried). `VideoFrame.copyTo` as RGBA, then `writeTexture` into
+`rgba8unorm`, holds: 34,092 frames, the GPU process at 319 descriptors at most. It gives the 8 bit BT.601 values the GPU
+ways give (every summary equal to `rgba8unorm`'s, `rgba32float`'s and `importExternalTexture`'s on the probe's 25 of 25
+frames); `rgba16float` rounds them once more to half precision, under 0.06 codes a channel by its spacing (an estimate,
+not measured here). So the measurement took that way: every frame
+of the episode decoded in one pass by WebCodecs, BT.601's luma row times 65280 / 65535 on the card, rounded to half
+precision on the host (ties to even), the frames of 165 shots written out (10,899 frames, 43 GB, deleted after), the
+seed-free scout on every shot (686 s in all). The page posts gigabytes, so it is driven over plain CDP (`tools/cdp.ts`):
+under playwright the browser queued every posted frame for its request tracking (4 GB in 40 s).
+
+**On the reference's side**, from a snapshot (d153090, whose `src/` equals the golden cases' 6f511c3) through `./run`:
+the reference's own luma is `tracks._levels` of `episode.decode`'s frames; either luma is fed as frames of one channel
+whose luma is themselves (`tracks._luma` replaced by `frames.float()`, so `_levels` gives the same half precision bits
+and their 2 x 2 mean); then the luma still test (spec 3.2), `tracks.candidates` and `tracks.reach`. On its own luma the
+reach equals `shots.json`'s on 153 of 153 tracked shots, to 5 decimals.
+
+The set: the 59 shots the reference attempts, the two nearest the stop on each side, the 25 stopped shots of largest
+reach, and stopped, still, none and under shots of every kind (163 of two frames or more, 10,897 frames).
+
+| on the tab's luma | shots | |
+| --- | ---: | --- |
+| attempted, wrongly stopped | 0 of 59 | least reach 0.0086 (shot 535; 0.0090 on the reference's luma) |
+| stopped, wrongly going on | 2 of 62 | 166 (0.00487 to 0.00515) and 483 (0.00458 to 0.00574), both among the 11 of largest reach |
+| still, wrongly going on | 0 of 23 | every still test the same; its threshold moves on 15 of 163 shots, -0.22 to +0.45 codes |
+| linked then repeated, now stopped | 1 of 32 | 529, under (0.00606 to 0.00453): the frames written are the same |
+
+- The luma against the reference's, over the 10,897 frames: 0.362 codes at the mean, 24.2% of pixels over 0.5, 0.50% over
+  1.164, 0.0013% over 2, the largest 8.9 (the probe's 0.228 and 0.024% were on 25 frames and unclipped pixels only).
+- tau moves -0.83 to +0.54 codes (ratio 0.93 to 1.19); `stepped` and the stride never. The reach of an attempted shot moves
+  by a ratio of 0.91 to 1.06, of the rest 0.34 to 1.25. The 25 stopped shots of largest reach (0.00396 and over) were all
+  measured; under them a flip needs a ratio over 1.27, more than any measured: an estimate of 2 such shots in the episode.
+- The candidates, on the 91 shots that go on (3,307 pairs): 269 pairs hold another count of candidates, 297 other
+  models. The strongest moving candidate (what the reach counts) keeps its model on 2,440 of 2,456 pairs and is the
+  reference's strongest within 1 px at the frame's corners on 2,318 (94%); on 76 pairs no candidate of the reference lies
+  within 1 px of it. A moving candidate of the tab that has a partner within 1 px lies 0.063 px from it at the median,
+  0.40 px at the 90th percentile and 0.83 px at the 99th; 588 of 6,989 have none.
+- **The seed-free scout on this luma**: every verdict of the 548 equal to the served Y plane's (0 attempted stopped, 111 of
+  the 336 stopped before linking ended, 83 linked shots short); numbers differ on 371 shots. On the 49 shots free on
+  both, B rises by 0 to 52% (never falls); shot 526 (refused) turns free (its largest m4 5,205 to 5,100) and goes on with B
+  0.235; the bound ends the same three shots (B 0.0023 to 0.0033). 4.8 s of scout for 32,846 frames.
+- The way in cost 17.1 ms a frame here (`copyTo`, `writeTexture`, the luma pass, and the measurement's own read-back
+  and rounding on the host; busy card: an upper bound). On the AMD part only `copyTo` imports an NVIDIA-decoded frame
+  at all (the probe).
 
 ## The seed-free scout (`src/scout`, `src/wgsl`)
 

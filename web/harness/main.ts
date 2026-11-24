@@ -1,6 +1,7 @@
 import type { Gpu, Power } from '../src/device.ts'
 
 import { bind, dispatch, open, pipeline, read, scoped, storage } from '../src/device.ts'
+import { tabLuma } from './luma.ts'
 import { formats, rate, support, ways } from './probe.ts'
 import { scoutCase, scoutTable } from './scout.ts'
 import trivialWgsl from './trivial.wgsl?raw'
@@ -51,7 +52,7 @@ const trivial = async (power: Power, count = 1 << 20) => {
   })
 }
 
-const entries = { adapters, trivial, support, formats, rate, ways, scoutCase, scoutTable }
+const entries = { adapters, trivial, support, formats, rate, ways, scoutCase, scoutTable, tabLuma }
 
 declare global {
   interface Window {

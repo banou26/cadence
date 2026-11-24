@@ -143,8 +143,8 @@ frames -> tracks -> layers (plates, planes) -> render -> encode
    Past its first and last knot the track goes on at the speed it has there while the shot's frames are shown
    (half a frame before the first, half a frame after the last), so a shot cut in mid motion moves up to the
    cut. A layered or planes shot is the exception: its backdrop holds still past the ends, since moving on would uncover
-   paint that no frame near shows. Knots and the cubic are made once per track and dropped with its
-   matrices.
+   paint that no frame near shows. Knots and the cubic, and its holds (`tracks.runs`), are made once per track and dropped
+   with its matrices.
 7. The tracker reads a value back from the card only where the host decides on it: uploads go through pinned
    memory without waiting, the scale matrices and their inverses are made once, and the greedy cover runs on
    the card and is read once a call (60 episode shots: 12 waits a source frame where there were 78, 0.64 of
@@ -417,8 +417,14 @@ the shot being collected, on the card's decoder where it gives ffmpeg's own fram
 software, which the log says); the cuts are found on small frames made from the decoded ones as they pass; a
 shot's frames wait on the host until its last one is in, then go onto the card once; each shot is converted as
 above on one global timeline of output instants, and the mp4 takes the source's first sound track, encoded again (AAC), with no subtitle, font or chapter: it is the file the results page plays. With `--complete` the run also writes `<name>-<rate>.mkv`, the file a viewer can use, once the mp4 and `shots.json` are on disk. It holds the mp4's picture packets unchanged and every sound track of the source copied from its first packet at or after the range's start; every subtitle track (read as ASS from the file's start and moved to the range: a line on screen at the start shows from 0, and its animation starts again there); the attachments, the chapters cut to the range, the title, and each track's language and marks. Every track is written within 0.1 s of its time, so a player that seeks finds the line under way. The fonts come from the source opened a second time: mapped from the sound's own input they make ffmpeg read it whole first, the sound then held in memory or written ahead of the picture. A file that cannot be written (a bitmap subtitle, a sound codec Matroska does not take) costs one line, never the run, and a run stopped mid-write leaves no `.mkv`; an attached cover is not carried. `python -m cadence.episode <run folder>` makes the complete file of a run already made, into a new run folder, with no conversion (8 to 13 s for an episode). On the reference episode its picture packets are the mp4's, and its sound and subtitle packets and fonts are the source's bytes at the source's times (2026-11-24). A shot whose candidates allow no moving track 0.5% of the frame is repeated without linking: the gate would repeat it whatever the linking found (276 of 486 tracked shots, the tracker at 0.70 of its time, every output equal). What the candidates allow is written for every tracked shot, to five decimals; a stopped shot has no tracks and no 'holds still'. `cli.convert` keeps the full tracker. The side-by-side video is written only with `--side`; the main video is
-the same either way. Outputs go as 8 bit 4:2:0 to a thread that writes them behind the conversion (256 at
-most waiting); a shot's video is checked once the next shot is converted, and when the card's encoder failed on
+the same either way. Outputs go as 8 bit 4:2:0 to a thread that writes them behind the conversion. An output equal to the one before
+it in its video is converted and queued once, with a count (256 frames at most waiting). A shot of 3 frames or
+fewer is repeated with no still test and no candidates: no track is followed over fewer than 4 frames
+(`tracks.CHAIN`). A frame on the host is a mapping of its own, given back to the system when it is freed: malloc
+kept for good what the longest shot had held, and an episode then peaked at 11.3 to 11.8 GiB against the 12 GiB
+every run is capped at (9.6 GiB with the mappings; a change to the writer, the queue or the settle is judged on a
+whole episode under that cap, not on stretches). A shot's video is checked once 16 more shots are converted, or
+at the end of the range, and when the card's encoder failed on
 it the shot is decoded again and converted with the software encoder, nothing of the failed attempt staying on
 the card; the next shot asks the card's encoder again. A full card while a shot is decoded, scanned or moved
 onto the card is waited for as a conversion is (20 tries 30 s apart: other jobs share the card); then the run

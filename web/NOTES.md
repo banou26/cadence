@@ -61,8 +61,8 @@ descriptors in 26 s, then `CreateSharedImage: could not create backing` and the 
 each frame closed at once (`rgba32float` was not tried). `VideoFrame.copyTo` as RGBA, then `writeTexture` into
 `rgba8unorm`, holds: 34,092 frames, the GPU process at 319 descriptors at most. It gives the 8 bit BT.601 values the GPU
 ways give (every summary equal to `rgba8unorm`'s, `rgba32float`'s and `importExternalTexture`'s on the probe's 25 of 25
-frames); `rgba16float` rounds them once more to half precision, under 0.06 codes a channel by its spacing (an estimate,
-not measured here). So the measurement took that way: every frame
+frames); `rgba16float` holds the same values cut down to half precision, not rounded (the check below: 0.124 codes a
+channel at most). So the measurement took that way: every frame
 of the episode decoded in one pass by WebCodecs, BT.601's luma row times 65280 / 65535 on the card, rounded to half
 precision on the host (ties to even), the frames of 165 shots written out (10,899 frames, 43 GB, deleted after), the
 seed-free scout on every shot (686 s in all). The page posts gigabytes, so it is driven over plain CDP (`tools/cdp.ts`):
@@ -102,11 +102,46 @@ reach, and stopped, still, none and under shots of every kind (163 of two frames
   and rounding on the host; busy card: an upper bound). On the AMD part only `copyTo` imports an NVIDIA-decoded frame
   at all (the probe).
 
+### The check of P6 (2026-11-24 10:16 to 10:42, `out/agents/check-scout2a/`)
+
+By `copyExternalImageToTexture` into `rgba16float` itself, the way the probe found cheapest, and by `copyTo` again: twenty
+shots (ten attempted; 1,024 frames, each way decoded apart from the key frame before the shot, under 280 frames of the
+first way a browser so that its leak stays small), then by `copyTo` the ten stopped shots nearest the stop that P6 had
+not measured (1,273 frames). Every timestamp came in order (50 decodes, 3,321 frames); 60 frames were held against the
+reference's luma of the frame before, the frame itself and the frame after (own difference 0.84 codes at most, every
+neighbour farther), and ten first frames after a cut were looked at.
+
+- **The two ways.** A texel of `rgba16float` is the 8 bit value `copyTo` gives, cut down to half precision: on 9 frames
+  48% of the channels sit one step under the nearest half, 0.124 codes at most. The two lumas differ on 25 to 60% of a
+  shot's pixels by one half precision step at most (0.1245 codes). On `copyTo`'s luma the scout gave every number of
+  P6's whole-episode run again on 29 of 30 shots (the thirtieth held a wrong frame, below).
+- **The reference's first stage on the `rgba16float` luma** (fed as P6 fed it; fed its own luma so, `tracks.candidates`
+  gives its own candidates to the bit on 30 of 30 shots, and `episode.still` on the luma as three equal channels answers
+  as the luma form does): 0 of 10 attempted shots stopped (least reach 0.00859, shot 535); 166 and 483 go on, as in P6
+  (0.00513 and 0.0058); 529 is stopped; the still test the same on all; tau moves -2.20 to +0.22 codes (shot 19, not in
+  P6: 8.37 to 6.18, and `stepped` turns true there, the stride 1 either way); the strongest candidate is the
+  reference's within 1 px on 338 of 355 pairs (95%). Every decision equals `copyTo`'s. The ten stopped shots nearest the
+  stop all stay stopped (reach times 0.96 to 1.15): 2 of 72 stopped shots measured go on.
+- **The linking, on the ten attempted shots** (`tracks.estimate` fed the same way; fed the reference's own luma so, its
+  steps move by 0.001 px at most): all 12 moving tracks are found again, with the same model and the same held pairs;
+  steps within 0.17 px and the drift over a shot within 0.69 px on 11 of them, 2.0 and 2.6 px on one (shot 533). The
+  gate and the pictures shown are not measured.
+- **The leak, again.** `copyExternalImageToTexture`: 4.0 file descriptors and about 12 MB of the card a frame in the GPU
+  process (276 frames: 1,420 descriptors, 4.2 GB); `copyTo` alone over 1,273 frames: 315 descriptors, flat.
+- **Wrong frames (new).** A hardware frame is not always the picture its timestamp names. Read by both ways one after
+  the other, 3 of 1,024 frames came out as another picture by one way and right by the other
+  (`copyExternalImageToTexture` twice, `copyTo` once). Read by one way after a seek (decoded from the key frame before,
+  the frames up to the shot closed unread), the first frame `copyTo` gave was an earlier picture on 1 of 30 shots (shot
+  334: a step of 115 px in its track). The last frame decoded before a `flush` came out as garbage by both ways on 4 of
+  20 shots whose feed ended on a frame of theirs. One wrong frame took tau from 2.7 to 20 codes and a reach from 0.060 to 0.0064 (shot
+  526). P6's own run, the episode decoded in order by one way, held none (largest difference 8.9 codes).
+
 ## The seed-free scout (`src/scout`, `src/wgsl`)
 
 What it decides before any seed: `one frame`, `short` (3 frames or fewer), `passed` (over 360), `still` (spec 3.2: the
-still test on luma), `bound` (every threshold pick has m4 at most 5184 of 518,400 points, so tau is 8/3 codes and the
-shot does not step; the bound B of the verifier's proof over the linked pairs is under 0.0048, `host.STOP`), else `goes on`. Two
+still test on luma), `bound` (every threshold pick has m4 at most 5080 of 518,400 points, `host.SURE`: 1% less a margin,
+so the shot is free in the reference too, tau is 8/3 codes and the shot does not step; the bound B of the verifier's
+proof over the linked pairs is under 0.0048, `host.STOP`), else `goes on`. Two
 read-backs a shot. Submits are cut by what they measure (`src/pace.ts`, below).
 
 - **Equal to the bit** on the reference's own luma, on both GPUs, on 12 golden shots (0, 6, 9, 19, 41, 44, 47, 63, 113,
@@ -169,6 +204,29 @@ Measured in the rig without the developer flag (`type` absent; `results/` in `ou
   over 44 arms: shot 0 0.061 / 0.082 before, 0.062 / 0.085 now; shot 6 0.065 / 0.101, 0.064 / 0.094; shot 113 0.066 /
   0.096, 0.067 / 0.096. Over all nine timed shots, three alternations: the medians' geometric mean 0.97 of before.
 
+**The check (2026-11-24 10:16 to 10:50).** Every submit timed by the harness itself, without the developer flag. On the
+AMD part the longest submit over the ten scouted golden shots was 35.6 ms and over the episode's two longest shots (342
+and 333 frames, served Y) 29.4 ms, at 4.4 to 7.6 ms a frame; beside a second device on the same adapter (passes of 17 ms
+back to back) 43 ms, every `still counts` pass alone, 24 ms a frame. No amdgpu line in the kernel log.
+
+- **A defect, repaired.** The first submit of `picks` and of `bound` always goes out behind the last, unawaited submit
+  of the group before it, and its time can read as nothing: 0 ms on 6 of 11 fresh scouts for `picks` (a pass costs
+  1.2 ms), after which the pace sent every pass left in one submit (23 passes, 28 ms). On a busy page (the main thread
+  taken 30 ms of every 40) `bound` read 0 ms as well: all 459 passes of golden shot 0 were asked for in one submit on 3
+  of 3 fresh scouts (a cap in the check's harness held them to 120: 80 to 130 ms), and 93 passes of free shot 47 were
+  sent (80 ms). Now a time read behind other submits founds no cost: no group is asked for whole, the longest submit is
+  37.5 ms (40 ms on the busy page, its own 30 ms inside), and a fresh device waits about 4 times more on its first shot
+  (5090: 11 waits for 7; none after it, as before).
+- **What the pace still cannot do.** It reads a submit's time on the page's clock, so a page that is late makes every
+  pass look slow: on the busy page beside the second device every pass goes out alone, 126 ms a frame on the AMD part
+  (46 before the repair, by trusting the 0 ms readings). Timestamp queries would tell a pass's own time (both adapters
+  have them without the flag): not built.
+- **The GPU test read the engine's clock only.** With that clock made to read nothing the test stayed green while shot
+  63 went out in one submit of 192 ms. The harness now times every submit itself when a test asks (`longestStamped`).
+- **5090**, the first pass's code against the second's (before the repair), alternated three times in the same four
+  minutes beside one or two other jobs (upper bounds), 36 runs a shot: the second pass 0 to 12% slower by the best run
+  (the shots of 48 frames most), 5% at the geometric mean, about 0.3 ms a shot; 4% by the median (0.88 to 1.21 by shot).
+
 ## The bound's margin, on the side that repeats less (second pass)
 
 The first pass ended a free shot when B was under 0.0052, but B is an upper bound of what the reference's candidates allow:
@@ -184,3 +242,13 @@ The table again over all 548 shots (served Y, 5090, 2026-11-24 08:32 to 08:40): 
 counts, m4, B) equal to the first pass's; no shot the reference attempts is stopped; the bound still ends 47, 62 and 478
 (B 0.0019 to 0.0028). The change costs no shot: no free shot has B in 0.0045 to 0.0055 (the nearest over 0.0028 is
 0.0062). 6.2 s of scout for 32,846 frames on a busy card; 12 submits awaited over the episode, the longest 36 ms.
+
+**The check.** The table once more by the checker's own run (10:28 to 10:35, 5090): every number equal. Two gaps,
+repaired. The test let a margin of half pass (`STOP` at 0.0049): it now holds `STOP` to a count (2,488 points end a
+shot, 2,489 do not). And the bound rests on the shot being free in the reference, yet freedom was read on the tab's luma
+with no margin: m4 moves with the luma (0.1% of it at most on the served Y plane, 12% on the 8 bit luma of P6, where
+refused shot 526 turned free: 5,205 points to 5,100), and a shot free only in the tab has another tau in the reference,
+where B bounds nothing. The bound now ends a shot only when every pick is under 1% less the same 0.0002 (`host.SURE`: 5,080
+points). It costs no shot: the three it ends have 62, 176 and 353 points at most, and no free shot of the episode has over
+5,041. The still test's path has no proof at all, only its measured gap (the largest pair of an attempted shot has 13,853
+pixels outside or more, for a bound of 2,073).

@@ -559,6 +559,19 @@ def test_a_shot_is_on_the_card_once_while_it_is_moved_there(device):
     assert torch.cuda.max_memory_allocated() - before < stack.nbytes + 2 * held[0].nbytes
 
 
+def test_a_decoded_frame_gives_its_memory_back_when_it_is_freed(device, tmp_path):
+    """24 frames of 1080 lines from the decoder's thread, all but the last two freed: the process gives back what they
+    held. malloc, once a larger block was freed, serves such a frame from a heap it keeps while a later frame lives."""
+    large = torch.rand(1, 3, 1080, 1920, device=device).expand(24, -1, -1, -1)
+    source = episode.probe(write_video(large, tmp_path / 'large.mkv'), 0, 10)
+    resident = lambda: int(re.search(r'VmRSS:\s+(\d+)', Path('/proc/self/status').read_text())[1]) * 1024
+    torch.empty(2 ** 24, dtype=torch.uint8)
+    frames = list(episode.ahead(episode.decode(source, None), 4))
+    held = resident()
+    del frames[:-2]
+    assert len(frames) == 2 and held - resident() > 20 * frames[0].nbytes
+
+
 def test_the_decoder_thread_hands_on_every_frame_in_order_within_its_bound():
     made, ended = [], []
 
@@ -648,26 +661,32 @@ def test_the_shots_after_one_whose_video_is_not_written_go_on_up_to_a_bound(sour
     assert converted == [False] * 3 + [True] and [r['shot'] for r in reports] == [0, 1, 2, 3]
 
 
-def test_a_writer_thread_that_dies_mid_shot_ends_the_run_with_its_error(pal, device, monkeypatch, tmp_path):
+@pytest.mark.parametrize('side', [False, True])
+def test_a_writer_thread_that_dies_mid_shot_ends_the_run_with_its_error(pal, device, monkeypatch, tmp_path, side):
+    """The main video's writer dies on its second frame; the side video's writer lives, and is ended with the run."""
     source, frames, estimate = pal
     errors = []
 
-    def dies(q, fps):
-        q.get(), q.get()
-        raise RuntimeError('the writer died')
+    class Died(BaseException):
+        pass
+
+    def encode(images, path, *args, **kw):
+        for n, _ in enumerate(images):
+            if n and 'side' not in path.name:
+                raise Died('the writer died')
 
     def run():
         try:
-            list(episode.shots(source, tmp_path, io.FPS_OUT, device))
-        except RuntimeError as error:
+            list(episode.shots(source, tmp_path, io.FPS_OUT, device, side=side))
+        except Died as error:
             errors.append(str(error))
 
     monkeypatch.setattr(tracks_, 'estimate', estimate)
     monkeypatch.setattr(episode, 'BEHIND', 2)
-    monkeypatch.setattr(episode, '_write', dies)
+    monkeypatch.setattr(io, 'encode', encode)
     thread = threading.Thread(target=run, daemon=True)
     thread.start()
-    thread.join(120)
+    thread.join(60)
     assert not thread.is_alive() and errors == ['the writer died']
 
 

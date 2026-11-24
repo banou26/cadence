@@ -10,6 +10,7 @@ import argparse
 import itertools
 import json
 import math
+import mmap
 import queue
 import re
 import shutil
@@ -122,7 +123,9 @@ def decode(source: Source, device: str | None = 'cpu') -> Iterator[Tensor]:
     00:03:30). A 10 bit 4:2:0 stream is decoded on the graphics card's decoder, which gives the same frames bit for
     bit (2000 of 2000 from 5:20 of Mushoku Tensei S2 01) for half the CPU time; where the card refuses the stream,
     from the first frame or a later one, or cannot give it so, the rest is decoded in software, which is said on
-    stderr. Stops early, without an error, when the file ends before the range does.
+    stderr. Stops early, without an error, when the file ends before the range does. A frame on the host is a mapping
+    of its own, given back to the system when it is freed, at 2 ms a frame: malloc kept for good what the longest shot
+    had held (4 GiB lay free in its arena from the first long shot on, of the 10.5 an episode peaked at).
     """
     h, w = source.size
     done = 0
@@ -138,10 +141,11 @@ def decode(source: Source, device: str | None = 'cpu') -> Iterator[Tensor]:
             stdout=subprocess.PIPE)
         try:
             while done < source.count:
-                host = torch.empty((h, w, 3), dtype=torch.uint16)
-                if process.stdout.readinto(memoryview(host.numpy()).cast('B')) != host.nbytes:
+                buffer = mmap.mmap(-1, 6 * h * w)
+                if process.stdout.readinto(buffer) != len(buffer):
                     break
                 done += 1
+                host = torch.frombuffer(buffer, dtype=torch.uint16).view(h, w, 3)
                 yield host.permute(2, 0, 1) if device is None else _on(host.permute(2, 0, 1), device)
             failed = done < source.count and process.wait() != 0
         finally:
@@ -605,10 +609,11 @@ def shots(source: Source, parts: Path, fps: Fraction = io.FPS_OUT, device: str =
                         held[k] = [frame, io.yuv420(frame).cpu(), 1]
                     return image
                 yield feed
-            finally:
                 for q, w, last in zip(queues, writing, held):
                     if last:
                         _hand(q, w, tuple(last[1:]))
+            finally:
+                for q, w in zip(queues, writing):
                     _hand(q, w, None)
         return sink
 

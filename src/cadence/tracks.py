@@ -65,17 +65,6 @@ def _from_corners(track_points: np.ndarray, screen_points: np.ndarray) -> np.nda
     return np.append(np.linalg.solve(np.array(rows), np.array(rhs)), 1).reshape(3, 3)
 
 
-def runs(track: Track) -> list[tuple[int, int]]:
-    """The track's holds as (first frame, last frame): consecutive frames whose matrices are equal."""
-    seen = [_to_track(m, _corners(track.size)) for m in track.matrices.cpu().numpy()]
-    out, first = [], 0
-    for n in range(1, len(seen) + 1):
-        if n == len(seen) or np.abs(seen[n] - seen[first]).max() > EQUAL:
-            out.append((first, n - 1))
-            first = n
-    return out
-
-
 _KNOWN: dict = {}
 
 
@@ -90,6 +79,18 @@ def _once(fn):
             _KNOWN[key] = fn(track)
         return _KNOWN[key]
     return cached
+
+
+@_once
+def runs(track: Track) -> list[tuple[int, int]]:
+    """The track's holds as (first frame, last frame): consecutive frames whose matrices are equal."""
+    seen = [_to_track(m, _corners(track.size)) for m in track.matrices.cpu().numpy()]
+    out, first = [], 0
+    for n in range(1, len(seen) + 1):
+        if n == len(seen) or np.abs(seen[n] - seen[first]).max() > EQUAL:
+            out.append((first, n - 1))
+            first = n
+    return out
 
 
 @_once
@@ -138,7 +139,7 @@ def sample(track: Track, t: float) -> Tensor:
     """
     (times, values), device = knots(track), track.matrices.device
     if len(times) == 1:
-        return torch.from_numpy(values[0].copy()).to(device)
+        return _card(torch.from_numpy(values[0].copy()), device)
     inside = float(np.clip(t, times[0], times[-1]))
     reach = float(np.clip(t, -0.5, len(track.matrices) - 0.5)) - inside
     curve, slope = _curve(track)
@@ -146,8 +147,8 @@ def sample(track: Track, t: float) -> Tensor:
     if track.model in ('identity', 'translation'):
         m = np.eye(3)
         m[:2, 2] = at
-        return torch.from_numpy(m).to(device)
-    return torch.from_numpy(_from_corners(at.reshape(4, 2), _corners(track.size))).to(device)
+        return _card(torch.from_numpy(m), device)
+    return _card(torch.from_numpy(_from_corners(at.reshape(4, 2), _corners(track.size))), device)
 
 
 def _misses(track: Track) -> float:
@@ -263,7 +264,7 @@ def _zooms(a: Tensor, b: Tensor, scale: float = 2 / 255) -> list[Tensor]:
     init = []
     for i in range(len(a)):
         moved, _ = _sample(hb[i:i + 1].expand(len(scales), -1, -1, -1), zooms)
-        shifts, heights = _peaks(ha[i:i + 1, 0].expand(len(scales), -1, -1), moved[:, 0], 1)
+        shifts, heights = _peaks(ha[i:i + 1, 0], moved[:, 0], 1)
         best = heights[:, 0].argmax().view(1)
         m = zooms[best][0].clone()
         m[:2, 2] += m[:2, :2] @ shifts[best, 0][0].double()

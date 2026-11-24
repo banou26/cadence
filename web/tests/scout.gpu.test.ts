@@ -12,7 +12,8 @@ import { call, chromeCommandLine, openHarness, writeResult } from './rig.ts'
 // part at 17,866 to 45,824 of 518,400 points (the NVIDIA driver fuses them by itself), 2026-11-24.
 // On the integrated GPU no submit may take 100 ms (a 4 s one reset its ring, 2026-11-24). The rig's Chrome is a viewer's,
 // whose adapter.info names no type, so the engine has only what its own submits measured to cut them by: one run of a
-// phase in one submit took 0.95 s on shot 0 there.
+// phase in one submit took 0.95 s on shot 0 there. The harness times every submit itself as well (`longestStamped`):
+// with the engine's clock made to read nothing, every group went out whole (shot 63: 192 ms) and `longestSubmit` said 0.
 
 const VERDICTS: Record<number, string> = {
   19: 'goes on', 191: 'short', 339: 'short', 47: 'bound', 63: 'still',
@@ -41,7 +42,10 @@ describe.for(['default', 'low-power'] as const)('the scout on %s', (power) => {
     expect(answer.verdict).toBe(VERDICTS[shot])
     expect(answer.differences).toEqual([{}])
     expect(answer.r0?.differing).toBe(0)
-    if (power === 'low-power') expect(answer.longestSubmit).toBeLessThan(100)
+    if (power === 'low-power') {
+      expect(answer.longestSubmit).toBeLessThan(100)
+      expect(answer.longestStamped).toBeLessThan(100)
+    }
   })
 })
 

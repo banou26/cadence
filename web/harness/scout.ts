@@ -28,6 +28,30 @@ const ready = (power: Power, paced: Paced = 'measured') => {
   return gpus.get(key)!
 }
 
+// Every submit of a device timed by the harness, apart from the engine's own clock, from its submit (or the end of the
+// one before it) to its work done. The pace and `longestSubmit` both rest on that clock: one that read short would cut
+// nothing and report nothing long.
+const stamped = (device: GPUDevice) => {
+  const queue = device.queue
+  const submit = queue.submit.bind(queue)
+  let previous = 0
+  let longest = 0
+  queue.submit = (buffers) => {
+    const t0 = performance.now()
+    submit(buffers)
+    void queue.onSubmittedWorkDone().then(() => {
+      const t1 = performance.now()
+      longest = Math.max(longest, t1 - Math.max(t0, previous))
+      previous = t1
+    })
+  }
+  return async () => {
+    await queue.onSubmittedWorkDone()
+    queue.submit = submit
+    return longest
+  }
+}
+
 const fetchBytes = async (url: string) => {
   const response = await fetch(url)
   if (!response.ok) throw new Error(`${url}: ${response.status} ${await response.text()}`)
@@ -92,7 +116,9 @@ export const scoutCase = async (shot: number, power: Power, runs = 1, timed = fa
     r0 = { pick, differing, largest, first }
   }
   const results: Scouted[] = []
+  const stamps = stamped(g.device)
   for (let i = 0; i < runs; i++) results.push(await s.run(frames, given, timed))
+  const longestStamped = await stamps()
   for (const f of frames) f.destroy()
   const last = results.at(-1)!
   return {
@@ -112,6 +138,7 @@ export const scoutCase = async (shot: number, power: Power, runs = 1, timed = fa
     awaited: results.map((r) => r.awaited),
     longestSubmits: results.map((r) => r.longestSubmit),
     longestSubmit: Math.max(...results.map((r) => r.longestSubmit)),
+    longestStamped,
     uncaptured: [...g.uncaptured],
   }
 }

@@ -363,8 +363,9 @@ def still(frames: Tensor) -> bool:
 
 def _brief(track: Track) -> dict:
     h, w = track.size
-    centre = torch.tensor([(w - 1) / 2, (h - 1) / 2], dtype=torch.float64, device=track.matrices.device)
-    seen = torch.stack([geometry.apply(torch.linalg.inv(m), centre) for m in track.matrices])
+    centre = torch.tensor([(w - 1) / 2, (h - 1) / 2, 1], dtype=torch.float64, device=track.matrices.device)
+    seen = geometry.inv(track.matrices) @ centre
+    seen = seen[:, :2] / seen[:, 2:]
     steps = (seen[1:] - seen[:-1]).norm(dim=-1) if len(seen) > 1 else seen.new_zeros(1)
     return {'model': track.model, 'support': round(track.support, 4), 'holds': len(tracks_.runs(track)),
             'px per frame': round(float(steps.mean()), 2), 'largest step': round(float(steps.max()), 2)}

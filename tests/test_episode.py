@@ -192,6 +192,19 @@ def test_a_still_shot_costs_no_track_estimate(done):
     assert JOINS[1] - JOINS[0] not in seen and len(seen) == 3
 
 
+def test_a_track_in_brief_says_how_far_the_screens_centre_moves_in_its_space(device):
+    """The centre (100, 50) of a 101 x 201 screen: 5 px at frame 1, held at frame 2, at (100, 50) / 0.9 under the
+    perspective of frame 3."""
+    eye = torch.eye(3, dtype=torch.float64)
+    tilt = eye.clone()
+    tilt[2, 0] = 0.001
+    brief = episode._brief(Track(torch.stack([eye, g.translation(-3, -4), g.translation(-3, -4), tilt]).to(device),
+                                 'homography', (101, 201), 0.25))
+    far = math.hypot(100 / 0.9 - 103, 50 / 0.9 - 54)
+    assert brief == {'model': 'homography', 'support': 0.25, 'holds': 3, 'px per frame': round((5 + far) / 3, 2),
+                     'largest step': round(far, 2)}
+
+
 @pytest.fixture(scope='module')
 def three(tmp_path_factory, device):
     """The synthetic pan, a held picture with a 52 px window onto paint that pans 5 px a frame over frames 9 to 21 (a

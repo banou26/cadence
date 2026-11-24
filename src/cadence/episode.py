@@ -315,13 +315,14 @@ def ahead(items: Iterable, depth: int) -> Iterator:
 
 def _write(q: queue.Queue, fps: Fraction) -> None:
     """Write the videos `q` hands on, in order: per video (path, on the card's encoder, size, a future), its frames as
-    `io.yuv420` makes them, on the host, then None; a None in place of a video ends. A video's future gets its
-    encoder's error, if it has one, and what is left of its frames is passed over."""
+    `io.yuv420` makes them, on the host, each with how many outputs in a row it is, then None; a None in place of a
+    video ends. A video's future gets its encoder's error, if it has one, and what is left of its frames is passed
+    over."""
     while (video := q.get()) is not None:
         path, fast, size, done = video
         frames = iter(q.get, None)
         try:
-            io.encode(frames, path, fps, fast=fast, size=size)
+            io.encode((frame for frame, count in frames for _ in range(count)), path, fps, fast=fast, size=size)
             done.set_result(None)
         except Exception as error:
             done.set_exception(error)
@@ -555,10 +556,11 @@ def shots(source: Source, parts: Path, fps: Fraction = io.FPS_OUT, device: str =
     the shot of its nearest frame. The range is decoded in a thread of its own (`ahead`), up to `AHEAD` frames ahead of
     the shot being collected; a shot waits on the host until its last frame is in, and is on `device` only while it is
     converted. A shot longer than `SHOT` frames is passed through, a frame at a time. Each output goes, as 8 bit 4:2:0
-    on the host, to a thread per video (`_write`) that writes it behind the conversion; a conversion `BEHIND` outputs
-    ahead of it waits. A shot's video is checked once written, up to `PENDING` shots converted meanwhile: when the
-    card's encoder failed on it, the shot is decoded again and converted with the software encoder, and its reasons say
-    so; the next shot asks the card again (a shot passed through is not converted again: the error is raised).
+    on the host, to a thread per video (`_write`) that writes it behind the conversion, once with a count where it
+    equals the outputs before it; a conversion `BEHIND` frames ahead of it waits. A shot's video is checked once
+    written, up to `PENDING` shots converted meanwhile: when the card's encoder failed on it, the shot is decoded again
+    and converted with the software encoder, and its reasons say so; the next shot asks the card again (a shot passed
+    through is not converted again: the error is raised).
     """
     found = Scan([], [], []) if found is None else found
     size, rate, step = source.size, cli.rate(fps), Fraction(source.fps) / Fraction(fps)
@@ -575,7 +577,7 @@ def shots(source: Source, parts: Path, fps: Fraction = io.FPS_OUT, device: str =
             # The card's encoder needs 610 MiB at 1080 lines: what this process keeps cached and unused goes first.
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
-            futures = [Future() for _ in videos]
+            futures, held = [Future() for _ in videos], [None] * len(videos)
             opened.append(futures)
             try:
                 for q, w, (name, shape), done in zip(queues, writing, videos, futures):
@@ -586,14 +588,21 @@ def shots(source: Source, parts: Path, fps: Fraction = io.FPS_OUT, device: str =
                     if side:
                         plain = cli.burn(io.to_float(shown[math.floor(t)]), left)
                         out.append(io.to_u16(torch.cat([plain, bar, cli.burn(io.to_float(out[0]), right)], -1)))
-                    for q, w, done, frame in zip(queues, writing, futures, out):
+                    for k, (q, w, done, frame) in enumerate(zip(queues, writing, futures, out)):
                         if done.done():
                             raise io.EncoderError(str(done.exception()))
-                        _hand(q, w, io.yuv420(frame).cpu())
+                        if held[k] and torch.equal(held[k][0], frame):
+                            held[k][2] += 1
+                            continue
+                        if held[k]:
+                            _hand(q, w, tuple(held[k][1:]))
+                        held[k] = [frame, io.yuv420(frame).cpu(), 1]
                     return image
                 yield feed
             finally:
-                for q, w in zip(queues, writing):
+                for q, w, last in zip(queues, writing, held):
+                    if last:
+                        _hand(q, w, tuple(last[1:]))
                     _hand(q, w, None)
         return sink
 

@@ -232,8 +232,10 @@ def spy(frames, instants, sink, clock):
     return {'mode': 'spy', 'why': ['spy']}
 
 
-def test_every_instant_is_written_once_by_the_shot_of_its_nearest_frame(source, scanned, decoded, device, written,
-                                                                           monkeypatch, tmp_path):
+def test_every_instant_is_written_once_by_the_shot_of_its_nearest_frame_a_repeat_converted_once(
+        source, scanned, decoded, device, written, monkeypatch, tmp_path):
+    made = []
+    monkeypatch.setattr(io, 'yuv420', lambda frame: made.append(1) or frame)
     monkeypatch.setattr(episode, 'convert_shot', spy)
     reports = list(episode.shots(source, tmp_path, io.FPS_OUT, device, side=True))
     count = len(decoded)
@@ -243,6 +245,8 @@ def test_every_instant_is_written_once_by_the_shot_of_its_nearest_frame(source, 
     side = [side for s in range(len(spans)) for side in written[f'{s:03d}-side.mp4']]
     times = render.times(count, FPS, io.FPS_OUT)
     assert len(out) == len(side) == len(times)
+    runs = sum(1 + sum(not torch.equal(a, b) for a, b in zip(v, v[1:])) for v in written.values())
+    assert len(made) == runs < 1.5 * len(times)
     for (s, image), both, t in zip(out, side, times):
         n = render.nearest(t, count)
         assert s == max(k for k, c in enumerate(scanned.cuts) if c <= n)
@@ -379,9 +383,9 @@ def test_a_shot_is_linked_only_where_its_candidates_allow_the_gates_share(pal, d
 @pytest.mark.parametrize('shot, after', [(0, 0), (1, 5), (0, None)])
 def test_a_card_encoder_that_fails_costs_time_not_the_shot(pal, device, monkeypatch, tmp_path, shot, after):
     """Refused at the start, stopped mid shot, or failing once every frame is in: the error reaches the thread that
-    feeds the writer while it feeds it, the shot is written again by the software encoder with the same frames (the
-    frame before it on the left of its side by side), the next shot asks the card again, and no thread is left
-    behind."""
+    feeds the writer while it feeds it (but in the held shot, one frame handed once with its count at the shot's end),
+    the shot is written again by the software encoder with the same frames (the frame before it on the left of its side
+    by side), the next shot asks the card again, and no thread is left behind."""
     source, frames, estimate = pal
     monkeypatch.setattr(tracks_, 'estimate', estimate)
     got, asked, raised, failing, stopped = {}, {}, [], False, threading.Event()
@@ -420,7 +424,7 @@ def test_a_card_encoder_that_fails_costs_time_not_the_shot(pal, device, monkeypa
     reports = list(episode.shots(source, tmp_path, io.FPS_OUT, device, side=True))
     redone = {f'{shot:03d}.mp4', f'{shot:03d}-side.mp4'}
     assert asked == {name: [True, True] + [False] * (name in redone) for name in want}
-    assert raised == ['the card is full'] * (after is not None) and reports[0]['mode'] == 'moved'
+    assert raised == ['the card is full'] * (after is not None and shot == 0) and reports[0]['mode'] == 'moved'
     assert [r['why'] for r in reports] == [r['why'] + ['written by the software encoder: the card is full'] * (r['shot'] == shot)
                                            for r in clean]
     assert sorted(got) == sorted(want) and all(torch.equal(a, b) for name in want for a, b in zip(got[name], want[name], strict=True))
@@ -558,7 +562,7 @@ def test_the_decoder_thread_hands_on_every_frame_in_order_within_its_bound():
     assert ended[-1] == 10 ** 6 and threading.active_count() == threads
 
 
-def test_the_writer_keeps_order_and_holds_at_most_its_bound(monkeypatch, tmp_path):
+def test_the_writer_keeps_order_writes_a_frame_as_often_as_counted_and_holds_at_most_its_bound(monkeypatch, tmp_path):
     got, go, handed, q, writing = [], threading.Semaphore(0), [], queue.Queue(4), Future()
 
     def encode(frames, path, fps, fast=False, size=None):
@@ -570,18 +574,18 @@ def test_the_writer_keeps_order_and_holds_at_most_its_bound(monkeypatch, tmp_pat
     writer = threading.Thread(target=lambda: writing.set_result(episode._write(q, io.FPS_OUT)), daemon=True)
     writer.start()
     episode._hand(q, writing, (tmp_path / 'a.mp4', True, (2, 2), Future()))
-    feeder = threading.Thread(target=lambda: [episode._hand(q, writing, torch.tensor(k)) or handed.append(k) for k in range(20)],
-                              daemon=True)
+    feeder = threading.Thread(target=lambda: [episode._hand(q, writing, (torch.tensor(k), 1 + k % 3)) or handed.append(k)
+                                              for k in range(20)], daemon=True)
     feeder.start()
     time.sleep(0.5)
     held = len(handed), q.full()
-    for _ in range(20):
+    for _ in range(40):
         go.release()
     feeder.join(10)
     episode._hand(q, writing, None)
     episode._hand(q, writing, None)
     writer.join(10)
-    assert held == (1 + 4, True) and got == list(range(20)) and not writer.is_alive()
+    assert held == (1 + 4, True) and got == [k for k in range(20) for _ in range(1 + k % 3)] and not writer.is_alive()
 
 
 def test_the_shots_after_one_whose_video_is_not_written_go_on_up_to_a_bound(source, device, monkeypatch, tmp_path):

@@ -30,6 +30,7 @@ PRIOR = 0.1
 REDRAWN = 0.24
 SEED = 0.004
 ZOOMED = 0.01
+CHAIN = 3
 
 
 def _card(x: Tensor, device: torch.device) -> Tensor:
@@ -658,7 +659,7 @@ def _merge(chains: list[Chain], pairs: list[Pair], size: tuple[int, int]) -> lis
 
 
 def _chains(lum: Tensor, pairs: list[Pair], tau: float, size: tuple[int, int], strict: bool,
-            moves: int = 3) -> list[Chain]:
+            moves: int = CHAIN) -> list[Chain]:
     """The chains of the shot, the strongest seeds first; a candidate a chain moves with is not used again. A chain
     needs `moves` moves, and more moves than redraws (what moves only where the drawing changes is not a track).
     `strict` is for a shot linked on consecutive frames that does not step: no frame of its pairs is judged later, and a
@@ -1037,10 +1038,11 @@ def reach(first: Candidates) -> float:
 def estimate(frames: Tensor, first: Candidates | None = None) -> list[Track]:
     """Every compositing motion of a shot. See DESIGN.md, section 4.1.
 
-    `frames` (N, 3, H, W) `uint16` on the GPU. Returns the identity track and every track followed over at least 3
-    rigid moves, linked on frames `STRIDES` apart unless the shot steps or is short, whose steps are rigid (`_rigid`)
-    and reproduce its content (`_redrawn`), whose knots predict each other (`_misses`), that is no translation of a
-    piece of a zoom (`_zoomed`) and whose mean decisive share is at least `SUPPORT`, the largest support first. A
+    `frames` (N, 3, H, W) `uint16` on the GPU. Returns the identity track and every track followed over at least
+    `CHAIN` rigid moves (so a shot of `CHAIN` frames or fewer has none), linked on frames `STRIDES` apart unless the shot
+    steps or is short, whose steps are rigid (`_rigid`) and reproduce its content (`_redrawn`), whose knots predict each
+    other (`_misses`), that is no translation of a piece of a zoom (`_zoomed`) and whose mean decisive share is at least
+    `SUPPORT`, the largest support first. A
     track's matrix at the first frame is the identity; where it holds its matrices are exactly equal. Where its content
     is redrawn or hidden, its motion is inferred from its moves or the parts of it that held, never taken from whatever
     else moved; a step it does not measure as a move within a pixel of its trend is searched on what neither the

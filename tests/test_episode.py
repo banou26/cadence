@@ -280,6 +280,22 @@ def test_a_still_shot_is_passed_through_bit_for_bit(source, scanned, decoded, de
     assert reports[0]['mode'] == 'repeat' and reports[0]['seconds']['total'] < 5
 
 
+def test_a_shot_too_short_for_a_track_is_repeated_untested_and_one_frame_more_is_tested(source, decoded, device, written,
+                                                                                         monkeypatch, tmp_path):
+    """A range cut to the last `tracks.CHAIN` frames of the fast pan (the white one with them) and 4 of the next shot:
+    the first is repeated with no still test and no candidates, the second gets both."""
+    seen = {'still': [], 'candidates': []}
+    for name, module in (('still', episode), ('candidates', tracks_)):
+        monkeypatch.setattr(module, name, lambda f, real=getattr(module, name), name=name: seen[name].append(len(f)) or real(f))
+    a, short = JOINS[2] - LEAD - tracks_.CHAIN, tracks_.CHAIN
+    reports = list(episode.shots(source._replace(first=source.first + a, count=short + 4), tmp_path, io.FPS_OUT, device))
+    assert [r['frames'] for r in reports] == [[0, short - 1], [short, short + 3]] and seen == {'still': [4], 'candidates': [4]}
+    assert reports[0]['mode'] == 'repeat' and 'candidates allow' not in reports[0] and 'candidates allow' in reports[1]
+    assert reports[0]['why'] == [f'{short} frames: no track is followed over fewer than {short + 1}']
+    times = [t for t in render.times(short + 4, FPS, io.FPS_OUT) if render.nearest(t, short + 4) < short]
+    assert all(torch.equal(image, decoded[a + render.nearest(t, short)]) for t, image in zip(times, written['000.mp4'], strict=True))
+
+
 def test_a_shot_whose_candidates_allow_no_track_the_gates_share_is_repeated_unlinked_and_shows_the_same(
         three, device, written, monkeypatch, tmp_path):
     """The stop on, and off (what the candidates allow taken as infinite): the same modes and every frame the same; on,

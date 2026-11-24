@@ -328,6 +328,14 @@ def test_a_single_frame_is_the_identity(device):
     assert torch.equal(result[0].matrices, torch.eye(3, dtype=torch.float64, device=device)[None])
 
 
+def test_a_pan_of_as_many_frames_as_a_chain_has_moves_has_no_track_one_frame_more_has(device):
+    """`CHAIN` frames give a chain one move too few (an episode repeats such a shot untracked); one frame more is a track."""
+    truth = offset(-150, -30, pan([-9.0] * tracks.CHAIN))
+    tex = texture(400, 900, device, 11)
+    short, longer = (tracks.estimate(frames_of([(tex, None, truth)], n, device)) for n in (tracks.CHAIN, tracks.CHAIN + 1))
+    assert len(short) == 1 and short[0].model == 'identity' and len(moving(longer)) == 1
+
+
 def test_each_window_keeps_its_own_peaks_over_its_own_least(device):
     """The translation seeds of a pair: each window's peaks over that window's least height, read back at once."""
     mask = torch.zeros(400, 700, device=device)

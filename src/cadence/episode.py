@@ -375,12 +375,13 @@ def convert_shot(frames: Tensor, instants: list[float], sink: Callable, clock: d
     at `instants` (in the shot's frames) written through `sink` (as `cli.choose` takes it) as they are scored, and
     say what was done: mode, why, the tracks in brief, the made up shares. `clock` gets the seconds per stage.
 
-    Layers are made `LONGEST` frames at a time. A shot in which nothing moves (`still`) is repeated without estimating
-    tracks, and so is one whose candidates allow no moving track `evaluate.IDENTITY` of the frame (`tracks.reach`,
-    said as 'candidates allow' for every shot tracked): the gate would repeat it whatever the linking found. Any error
-    repeats the whole shot, with the error as the reason, never a failure, but for two that are the shared machine's
-    and not the shot's: a card with no memory left is waited for (`TRIES` times, `WAIT` seconds apart) before the shot
-    is given up, and an encoder that fails is the caller's to replace (`io.EncoderError` is raised on).
+    Layers are made `LONGEST` frames at a time. A shot too short for a track (`tracks.CHAIN` frames or fewer) or in
+    which nothing moves (`still`) is repeated without estimating tracks, and so is one whose candidates allow no moving
+    track `evaluate.IDENTITY` of the frame (`tracks.reach`, said as 'candidates allow' for every shot tracked): the gate
+    would repeat it whatever the linking found. Any error repeats the whole shot, with the error as the reason, never a
+    failure, but for two that are the shared machine's and not the shot's: a card with no memory left is waited for
+    (`TRIES` times, `WAIT` seconds apart) before the shot is given up, and an encoder that fails is the caller's to
+    replace (`io.EncoderError` is raised on).
     """
     info: dict = {}
     for left in reversed(range(TRIES)):
@@ -400,6 +401,10 @@ def convert_shot(frames: Tensor, instants: list[float], sink: Callable, clock: d
 
 
 def _converted(frames: Tensor, instants: list[float], sink: Callable, clock: dict, info: dict) -> dict:
+    if len(frames) <= tracks_.CHAIN:
+        cli.repeat(frames, instants, sink, clock)
+        return info | {'mode': 'repeat', 'why': [f'{len(frames)} frames: no track is followed over fewer than '
+                                                 f'{tracks_.CHAIN + 1}']}
     if cli.timed(clock, 'still', still)(frames):
         cli.repeat(frames, instants, sink, clock)
         return info | {'mode': 'repeat', 'why': ['nothing moves: every pair matches under the identity']}

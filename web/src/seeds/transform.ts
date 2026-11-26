@@ -155,8 +155,7 @@ export const transformOn = async (device: GPUDevice) => {
   })
   const zoomItems = items(device, Array.from({ length: SCALES.length }, (_, j) => ({ map: j * 129600, r0: 0, c0: 0, mean: j, a: QUARTER_SLOT, b: j, out: j })))
   const zoomPeakItems = storage(device, Uint32Array.from({ length: 4 * SCALES.length }, (_, i) => (i % 4 === 0 ? i / 4 : i % 4 === 1 ? 64 + (i - 1) / 4 : 0)))
-  const zoomItem = SCALES.map((_, j) => items(device, [{ map: j * 129600, r0: 0, c0: 0, mean: j, a: QUARTER_SLOT, b: j, out: j }]))
-  const zoomPeakItem = SCALES.map((_, j) => storage(device, new Uint32Array([j, 64 + j, 0, 0])))
+
   // where each window's peaks go among the 64 slots
   const slotBase = WINDOWS.map((_, i) => WINDOWS.slice(0, i).reduce((s, w) => s + w.count, 0))
   const surfacePeakItems = SHAPES.map((_, shape) => {
@@ -272,23 +271,27 @@ export const transformOn = async (device: GPUDevice) => {
   const pairUnits = (a: Frame, b: Frame, out: Surfaces, slotOffset = 0) => {
     const slots = { buffer: out.slots, offset: slotOffset, size: 112 * 16 } as unknown as GPUBuffer
     const windows: Job[] = []
-    SHAPES.forEach((s, shape) => {
-      const n = frameItems[shape]!.count
-      windows.push(...inverseJobs(s.h, s.w, pairItems[shape]!, n, a.specs[shape]!, b.specs[shape]!, work.cross[shape]!, out.surfaces[shape]!))
-    })
+    const windowShape: number[] = []
     SHAPES.forEach((s, shape) => {
       const n = frameItems[shape]!.count
       const count = WINDOWS[WINDOWS.findIndex((_, i) => PLACES[i]!.shape === shape)]!.count
-      windows.push(...peakJobs(s.h, s.w, count, surfacePeakItems[shape]!, n, out.surfaces[shape]!, work.best, slots))
+      for (const job of [...inverseJobs(s.h, s.w, pairItems[shape]!, n, a.specs[shape]!, b.specs[shape]!, work.cross[shape]!, out.surfaces[shape]!),
+        ...peakJobs(s.h, s.w, count, surfacePeakItems[shape]!, n, out.surfaces[shape]!, work.best, slots)]) {
+        windows.push(job)
+        windowShape.push(shape)
+      }
     })
-    const scales = SCALES.map((_, j): Job[] => [
-      zoomed(b.highQ, work.moved, j),
-      ...forwardJobs(270, 480, 480, zoomItem[j]!, 1, work.moved, work.movedMeans, work.movedSpec),
-      ...inverseJobs(270, 480, zoomItem[j]!, 1, a.specs[3]!, work.movedSpec, work.zoomCross, out.zoom),
-      ...peakJobs(270, 480, 1, zoomPeakItem[j]!, 1, out.zoom, work.best, slots),
-    ])
+    // the scale search a stage at a time over its 41 maps: one job a stage (on the AMD part the longest, the rows, is
+    // 12.6 ms; one scale a job made 8 dispatches of one to 270 workgroups each and left the 5090 idle)
+    const [means, rows, cols] = forwardJobs(270, 480, 480, zoomItems, SCALES.length, work.moved, work.movedMeans, work.movedSpec)
+    const [cross, inverse] = inverseJobs(270, 480, zoomItems, SCALES.length, a.specs[3]!, work.movedSpec, work.zoomCross, out.zoom)
     const all = (list: Job[]): Job => (pass) => { for (const job of list) job(pass) }
-    return { windows: all(windows), scales: scales.map(all) }
+    const byShape: [string, Job][] = SHAPES.map((s, shape) => [`windows ${s.h}x${s.w}`, all(windows.filter((_, i) => windowShape[i] === shape))])
+    const scales: [string, Job][] = [
+      ['scale maps', all([zoomed(b.highQ, work.moved), means!])], ['scale rows', rows!], ['scale cols', cols!], ['scale cross', cross!],
+      ['scale inverse', inverse!], ['scale peaks', all(peakJobs(270, 480, 1, zoomPeakItems, SCALES.length, out.zoom, work.best, slots))],
+    ]
+    return { windows: byShape, scales }
   }
 
   /** Half and quarter resolution luma of a frame (what a refinement reads), into buffers given. One job. */
@@ -314,11 +317,22 @@ export const transformOn = async (device: GPUDevice) => {
     return (pass) => dispatch(pass, pipes.cols.get(n)!, [u, list, t.perm, t.tw, undefined, undefined, undefined, undefined, data], 1, count)
   }
 
-  /** The frame's job as one unit: its levels and its forward transforms. */
-  const frameUnit = (luma: GPUBuffer) => {
-    const f = frame(luma)
-    return { frame: f.frame, job: ((pass) => { for (const job of f.jobs) job(pass) }) as Job }
+  /** A frame's work in units of a shape: its levels, then the forward transforms of each window shape (the tiles' with
+   * the quarter frame's). */
+  const frameUnits = (luma: GPUBuffer) => {
+    const lv = levels(luma)
+    const specs = SHAPES.map((s, shape) => storage(device, SLOTS_OF[shape]! * s.h * binsOf(s.w) * 8))
+    const means = storage(device, 25 * 4)
+    const all = (list: Job[]): Job => (pass) => { for (const job of list) job(pass) }
+    const jobs: [string, Job][] = [['levels', lv.job]]
+    SHAPES.forEach((s, shape) => {
+      const fi = frameItems[shape]!
+      const list = forwardJobs(s.h, s.w, 960, fi.list, fi.count, lv.buffers.highH, means, specs[shape]!)
+      if (shape === 3) list.push(...forwardJobs(270, 480, 480, quarterItem, 1, lv.buffers.highQ, means, specs[3]!))
+      jobs.push([`frame ${s.h}x${s.w}`, all(list)])
+    })
+    return { frame: { ...lv.buffers, specs, means } as Frame, jobs }
   }
 
-  return { levels, means3, zoomed, frame, frameUnit, pair, pairUnits, halves, surfaces, lines, work }
+  return { levels, means3, zoomed, frame, frameUnits, pair, pairUnits, halves, surfaces, lines, work }
 }

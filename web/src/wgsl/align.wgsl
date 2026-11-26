@@ -6,6 +6,7 @@
 // solve: the blocks added in order, the damping, a float32 Cholesky after scaling by the diagonal, the update.
 
 const LANES: u32 = 128u;
+const PER: u32 = 8u;   // points an invocation adds, in order, before the workgroup's sum
 
 struct Call {
   w: u32, h: u32, model: u32, every: u32,      // the level's size; 0 translation, 1 similarity; every > 0: every
@@ -13,7 +14,7 @@ struct Call {
   s: f32, cx: f32, cy: f32, invS: f32,
   zero: f32, damp: f32, tiny: f32, p1: f32,
 }
-struct Iter { inv: f32, it: u32, p0: u32, p1: u32 }   // inv = f32(1 / (scale 8^(1 - it / 9)))
+struct Iter { inv: f32, it: u32, first: u32, p1: u32 }   // inv = f32(1 / (scale 8^(1 - it / 9))); first: the piece's first block
 struct Job { six0: vec4f, six1: vec4f }   // (a, b, tx, c), (d, ty, offset, bit of the job in the mask)
 
 @group(0) @binding(0) var<uniform> call: Call;
@@ -97,7 +98,8 @@ fn sums(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
   let n = select(header[2], (call.w * call.h + call.every - 1u) / call.every, call.every > 0u);
   var mine: array<f32, 20>;
   for (var k = 0u; k < 20u; k++) { mine[k] = 0.0; }
-  let i = wg.x * LANES + li;
+  for (var e = 0u; e < PER; e++) {
+  let i = ((wg.x + iter.first) * LANES + li) * PER + e;
   if (i < n) {
     let p = select(points[i], i * call.every, call.every > 0u);
     let x = f32(p % call.w);
@@ -126,11 +128,12 @@ fn sums(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
     for (var a = 0u; a < m; a++) {
       let wa = prod(jac[a], wt, z);
       for (var c = a; c < m; c++) {
-        mine[k] = prod(wa, jac[c], z);
+        mine[k] = mine[k] + prod(wa, jac[c], z);
         k++;
       }
-      mine[15u + a] = prod(wa, r, z);
+      mine[15u + a] = mine[15u + a] + prod(wa, r, z);
     }
+  }
   }
   for (var k = 0u; k < 20u; k++) { acc[li][k] = mine[k]; }
   workgroupBarrier();
@@ -140,20 +143,26 @@ fn sums(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
     }
     workgroupBarrier();
   }
-  if (li < 20u) { partial[(wg.y * call.blocks + wg.x) * 20u + li] = acc[0][li]; }
+  if (li < 20u) { partial[(wg.y * call.blocks + wg.x + iter.first) * 20u + li] = acc[0][li]; }
 }
 
-@compute @workgroup_size(64)
-fn solve(@builtin(global_invocation_id) gid: vec3u) {
-  let j = gid.x;
-  if (j >= call.jobs) { return; }
+// a workgroup a job: each of 20 invocations adds one sum over the blocks in order, then the first solves
+var<workgroup> totals: array<f32, 20>;
+
+@compute @workgroup_size(32)
+fn solve(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
+  let j = wg.x;
+  if (li < 20u) {
+    var s = 0.0;
+    for (var b = 0u; b < call.blocks; b++) { s = s + partial[(j * call.blocks + b) * 20u + li]; }
+    totals[li] = s;
+  }
+  workgroupBarrier();
+  if (li != 0u) { return; }
   let z = call.zero;
   let m = select(3u, 5u, call.model == 1u);
   var t: array<f32, 20>;
-  for (var k = 0u; k < 20u; k++) { t[k] = 0.0; }
-  for (var b = 0u; b < call.blocks; b++) {
-    for (var k = 0u; k < 20u; k++) { t[k] = t[k] + partial[(j * call.blocks + b) * 20u + k]; }
-  }
+  for (var k = 0u; k < 20u; k++) { t[k] = totals[k]; }
   // the symmetric matrix from its upper triangle, row by row
   var hs: array<array<f32, 5>, 5>;
   var k = 0u;

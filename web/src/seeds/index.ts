@@ -1,0 +1,416 @@
+import type { Gpu } from '../device.ts'
+import type { Submitter, Tally, Weighted } from '../submit.ts'
+import type { Matrix, Model, Seed, Six, Slot } from './host.ts'
+import type { Frame } from './transform.ts'
+
+import { bind, pipeline, storage, uniform } from '../device.ts'
+import { f32, H, LEAST, median, noisePicks, POINTS, positions, share, strideOf, W } from '../host.ts'
+import arithmetic from '../wgsl/arithmetic.wgsl?raw'
+import identityWgsl from '../wgsl/identity.wgsl?raw'
+import pairsWgsl from '../wgsl/pairs.wgsl?raw'
+import selectWgsl from '../wgsl/select.wgsl?raw'
+import { alignOn, jobData, sixOfJob } from './align.ts'
+import { best, cover, IDENTITY_MATRIX, matrixOf, moves, quantile, reachOf, SCALES, seedsOf, sixOf, weakest, zoomStart } from './host.ts'
+import { transformOn } from './transform.ts'
+
+/** What a shot's candidates hold for the slices that follow (spec 9): per linked pair its frames, whether the bound
+ * skipped it (B under LEAST: the identity alone, by proof), its B, and its candidates (0 the identity) with their
+ * full resolution matrices in doubles and their supports as counts of POINTS. */
+export type Candidate = { model: Model, matrix: Matrix, support: number }
+export type Linked = { a: number, b: number, skipped: boolean, B: number, candidates: Candidate[] }
+/** tracks._noise: the threshold, whether the shot steps, which picks move (undefined: cannot, m4 under MOVES), and tau
+ * after each round. */
+export type Noise = { tau: number, stepped: boolean, picks: number[], moves: boolean[], gains: (number | undefined)[], rounds: number[] }
+export type Found = { noise: Noise, stride: number, pairs: Linked[], allows: number, cells?: GPUBuffer[] }
+
+const CELLS = 32400
+const MOST = 13
+const SLOT_BYTES = 112 * 16
+const JOB_STRIDE = 256
+const SEGMENT = 64
+const MODEL: Record<Model, number> = { identity: 0, translation: 1, similarity: 2 }
+
+// a pair's candidates as pairs.wgsl reads them: 13 (six numbers, model), then kept and alive, 16 each
+const candsData = (seeds: { model: Model, six: Six }[]) => {
+  const data = new ArrayBuffer(13 * 32 + 64 + 64)
+  const f = new Float32Array(data), u = new Uint32Array(data)
+  seeds.forEach(({ model, six }, k) => {
+    f.set([six[0], six[1], six[2], six[3], six[4], six[5], MODEL[model], 0], 8 * k)
+  })
+  return { data, f, u }
+}
+const IDENTITY_SIX: Six = [1, 0, 0, 0, 1, 0]
+const sixOfSeed = (s: Seed): Six => (s.model === 'identity' ? IDENTITY_SIX : sixOf(s.matrix))
+
+/** The seeds and the reach on one adapter: pipelines and tables made once. */
+export const seedsOn = async (g: Gpu) => {
+  const { device } = g
+  const t = await transformOn(device)
+  const al = await alignOn(device)
+  const make = (code: string, entry: string) => pipeline(device, entry, arithmetic + '\n' + code, {}, entry)
+  const pipes = {
+    energies: await make(pairsWgsl, 'energies'), pattern: await make(pairsWgsl, 'pattern'), decisive: await make(pairsWgsl, 'decisive'),
+    gains: await make(pairsWgsl, 'gains'), rbest: await make(pairsWgsl, 'rbest'), okKeys: await make(pairsWgsl, 'okKeys'), ranks: await make(pairsWgsl, 'ranks'),
+    histogram: await make(selectWgsl, 'histogram'), choose: await make(selectWgsl, 'choose'),
+    reading: await make(identityWgsl, 'reading'), bound: await make(identityWgsl, 'bound'),
+  }
+  const xs = storage(device, new Float32Array([...positions(W), ...positions(H)]))
+  const dummy = storage(device, 16)
+  const r0 = storage(device, POINTS * 4)
+  const keys = storage(device, POINTS * 4)
+  const hist = storage(device, 256 * 4)
+  const rounds = [24, 16, 8, 0].map((shift) => uniform(device, new Uint32Array([POINTS, 0, shift, 1])))
+  const work = { half: [storage(device, POINTS * 4), storage(device, POINTS * 4)], quarter: [storage(device, POINTS), storage(device, POINTS)] }
+  const dispatch = (pass: GPUComputePassEncoder, pipe: GPUComputePipeline, resources: (GPUBuffer | GPUBufferBinding | undefined)[], x: number, y = 1, z = 1) => {
+    pass.setPipeline(pipe)
+    pass.setBindGroup(0, bind(device, pipe, resources as (GPUBuffer | undefined)[]))
+    pass.dispatchWorkgroups(x, y, z)
+  }
+  const pairUniform = (tau: number, k: number, kept: number, cells: boolean, band: [number, number] = [0, 135]) => {
+    const d = new DataView(new ArrayBuffer(64))
+    ;[k, kept, cells ? 1 : 0, 0].forEach((v, i) => d.setUint32(4 * i, v, true))
+    ;[f32(tau), f32(2 * tau), f32(tau * tau), f32(1 / tau), f32((4 + 2 * 16 / 9) * (tau * tau)), f32(4 / 255), 0, 1, f32(3 * tau)]
+      .forEach((v, i) => d.setFloat32(16 + 4 * i, v, true))
+    d.setUint32(52, band[0], true)
+    d.setUint32(56, band[1], true)
+    return uniform(device, new Uint8Array(d.buffer))
+  }
+  // A pass over a pair of K candidates in bands of cell rows, about four candidates' worth of the frame a job, so that
+  // no job of a pair of 13 runs long (40 ms on the AMD part as one job). Each band: its rows and its weight.
+  const bands = (k: number): { band: [number, number], weight: number }[] => {
+    const n = Math.max(1, Math.ceil(k / 4))
+    const h = Math.ceil(135 / n)
+    return Array.from({ length: n }, (_, i): { band: [number, number], weight: number } => ({ band: [i * h, Math.min(135, (i + 1) * h)], weight: k / n }))
+      .filter((b) => b.band[0] < b.band[1])
+  }
+
+  /** The seeds of pairs of frames (tracks._seeds, spec 4.3 to 4.6): the 64 slots and the scale search on the card, read
+   * back (one wait); the best scale and its start on the host; the zoom refined on the card, read back (one wait); the
+   * dedupe on the host. Frames are made once though two pairs read them. */
+  const seedsFor = async (frames: GPUBuffer[], list: [number, number][], sub: Submitter, tally: Tally) => {
+    if (!list.length) return []
+    const slots = storage(device, list.length * SLOT_BYTES)
+    const s = t.surfaces()
+    const made = new Map<number, Frame>()
+    const drop = (f: Frame) => { for (const x of [f.half, f.quarter, f.highH, f.highQ, f.means, ...f.specs]) x.destroy() }
+    for (const [i, [a, b]] of list.entries()) {
+      for (const k of [a, b]) {
+        if (!made.has(k)) {
+          const u = t.frameUnits(frames[k]!)
+          made.set(k, u.frame)
+          for (const [name, job] of u.jobs) await sub.group(name, [job], tally)
+        }
+      }
+      const units = t.pairUnits(made.get(a)!, made.get(b)!, { ...s, slots }, i * SLOT_BYTES)
+      for (const [name, job] of units.windows) await sub.group(name, [job], tally)
+      for (const [name, job] of units.scales) await sub.group(name, [job], tally)
+      const next = list[i + 1]
+      for (const [k, f] of made) {
+        if (!next || (k !== next[0] && k !== next[1])) {
+          drop(f)
+          made.delete(k)
+        }
+      }
+    }
+    const raw = new Float32Array(await sub.readBack(tally, [[slots, list.length * SLOT_BYTES]]))
+    slots.destroy()
+    for (const x of [...s.surfaces, s.zoom, s.slots]) x.destroy()
+    const found = list.map((_, i) => {
+      const at = (k: number) => i * 112 * 4 + 4 * k
+      const slot: Slot[] = Array.from({ length: 64 }, (_, k): Slot => [raw[at(k)]!, raw[at(k) + 1]!, raw[at(k) + 2]!])
+      const heights = Array.from({ length: 41 }, (_, j) => raw[at(64 + j) + 2]!)
+      const j = best(heights)
+      return { slots: slot, best: j, start: zoomStart(SCALES[j]!, raw[at(64 + j)]!, raw[at(64 + j) + 1]!) }
+    })
+    // the zoom seeds refined: on the quarter lumas at every point, then on the half lumas at every 7th
+    const jobs = storage(device, list.length * JOB_STRIDE)
+    for (const [i, f] of found.entries()) device.queue.writeBuffer(jobs, i * JOB_STRIDE, jobData([{ six: f.start }]))
+    for (const [i, [a, b]] of list.entries()) {
+      const one = { buffer: jobs, offset: i * JOB_STRIDE, size: 32 } as unknown as GPUBuffer
+      await sub.group('halves', [t.halves(frames[a]!, work.half[0]!, work.quarter[0]!), t.halves(frames[b]!, work.half[1]!, work.quarter[1]!)], tally)
+      await sub.group('zoom Q', al.everywhere('Q', work.quarter[0]!, work.quarter[1]!, one, 1, 1, 2 / 255), tally)
+      await sub.group('zoom H', al.everywhere('H', work.half[0]!, work.half[1]!, one, 1, 7, 2 / 255), tally)
+    }
+    const zooms = new Float32Array(await sub.readBack(tally, [[jobs, list.length * JOB_STRIDE]]))
+    jobs.destroy()
+    al.release()
+    return found.map((f, i) => {
+      const zoom = matrixOf(sixOfJob(zooms.subarray(i * JOB_STRIDE / 4), 0))
+      return { ...f, zoom, seeds: seedsOf(f.slots, zoom) }
+    })
+  }
+
+  /** tracks._noise on a shot that is not free (spec 4.10): the picks that may move get their seeds; their gains, the
+   * residual under the seed of each cell and round 1 of the quantile on the card, read back once; round 2 on the picks
+   * that move, read back once. */
+  const noise = async (frames: GPUBuffer[], m4: number[], sub: Submitter, tally: Tally, pickSeeds: Map<number, Seed[]>) => {
+    const { starts, picks } = noisePicks(frames.length)
+    const may = picks.filter((_, i) => !(share(m4[i]!, POINTS) < 0.01))
+    const seeded = await seedsFor(frames, may.map((p) => [p, p + 1]), sub, tally)
+    may.forEach((p, i) => pickSeeds.set(p, seeded[i]!.seeds))
+    const tau0 = 8 / 3 / 255
+    const per = may.map((p) => {
+      const seeds = pickSeeds.get(p)!
+      const c = candsData(seeds.map((s) => ({ model: s.model, six: sixOfSeed(s) })))
+      return { p, k: seeds.length, cands: storage(device, new Uint8Array(c.data)), gains: storage(device, 64), rbest: storage(device, POINTS * 4),
+        count: storage(device, 16), state: storage(device, 512) }
+    })
+    await sub.group('gains', per.flatMap((x) => bands(x.k).map(({ band, weight }): Weighted => {
+      const u = pairUniform(tau0, x.k, 0, false, band)
+      return [(pass) => dispatch(pass, pipes.gains, [u, frames[x.p]!, frames[x.p + 1]!, xs, x.cands, undefined, undefined, x.gains], 60, Math.ceil(4 * (band[1] - band[0]) / 16)), weight]
+    })), tally)
+    await sub.group('rbest', per.flatMap((x) => bands(x.k).map(({ band, weight }): Weighted => {
+      const u = pairUniform(tau0, x.k, 0, false, band)
+      return [(pass) => dispatch(pass, pipes.rbest, [u, frames[x.p]!, frames[x.p + 1]!, xs, x.cands, undefined, undefined, undefined, x.rbest], 15, Math.ceil((band[1] - band[0]) / 16)), weight]
+    })), tally)
+    // a round: ok at 3 tau, its count, the two order statistics of rbest there by radix select
+    const round = async (tau: number, list: typeof per) => {
+      for (const x of list) device.queue.writeBuffer(x.count, 0, new Uint32Array(4))
+      await sub.group('quantile', list.map((x): Weighted => {
+        const u = pairUniform(tau, x.k, 0, false)
+        const lo = { buffer: x.state, offset: 0, size: 16 }, hi = { buffer: x.state, offset: 256, size: 16 }
+        return (pass) => {
+          dispatch(pass, pipes.okKeys, [u, undefined, undefined, undefined, undefined, undefined, undefined, x.count, x.rbest, undefined, keys], 60, 34)
+          dispatch(pass, pipes.ranks, [undefined, undefined, undefined, undefined, undefined, undefined, undefined, x.count, undefined, undefined, undefined, x.state], 1)
+          for (const state of [lo, hi]) {
+            for (const r of rounds) {
+              dispatch(pass, pipes.histogram, [keys, r, hist, state], 64, 1)
+              dispatch(pass, pipes.choose, [undefined, r, hist, state], 1)
+            }
+          }
+        }
+      }), tally)
+      const raw = new Uint32Array(await sub.readBack(tally, list.flatMap((x): [GPUBuffer, number][] => [[x.gains, 64], [x.count, 16], [x.state, 512]])))
+      return list.map((x, i) => {
+        const at = i * (16 + 4 + 128)
+        const n = raw[at + 16]!
+        const fl = (bits: number) => new Float32Array(new Uint32Array([bits]).buffer)[0]!
+        return { gain: Math.max(0, ...Array.from(raw.subarray(at + 1, at + x.k))), n, q: n ? quantile(n, fl(raw[at + 20]!), fl(raw[at + 20 + 64]!)) : 3 * tau }
+      })
+    }
+    const first = await round(tau0, per)
+    const moving = per.map((x, i) => moves(first[i]!.gain))
+    const taus = [tau0]
+    let tau = tau0
+    const movers = per.filter((_, i) => moving[i])
+    if (movers.length) {
+      tau = median(first.filter((_, i) => moving[i]).map((r) => r.q))
+      taus.push(tau)
+      const second = await round(tau, movers)
+      tau = median(second.map((r) => r.q))
+      taus.push(tau)
+    }
+    for (const x of per) for (const b of [x.cands, x.gains, x.rbest, x.count, x.state]) b.destroy()
+    const moveOf = new Map(may.map((p, i) => [p, moving[i]!]))
+    const movesAll = picks.map((p) => moveOf.get(p) ?? false)
+    const stepped = starts.filter((q) => (moveOf.get(q) ?? false) !== (picks.includes(q + 1) ? (moveOf.get(q + 1) ?? false) : (moveOf.get(q) ?? false))).length >= 3
+    return { tau: Math.max(tau, 0.25 / 255), stepped, picks, moves: movesAll, gains: picks.map((p) => (moveOf.has(p) ? first[may.indexOf(p)]!.gain : undefined)), rounds: taus }
+  }
+
+  /** B of every linked pair at tau (the bound of identity.wgsl): read back once. */
+  const bounds = async (frames: GPUBuffer[], linked: [number, number][], tau: number, sub: Submitter, tally: Tally) => {
+    const bs = storage(device, Math.max(16, 4 * linked.length))
+    const made: GPUBuffer[] = [bs]
+    const params = (q: number) => {
+      const d = new DataView(new ArrayBuffer(32))
+      ;[f32(4 / 255), f32(tau), f32(tau * tau), f32(1 / tau), 0].forEach((v, i) => d.setFloat32(4 * i, v, true))
+      d.setUint32(20, q, true)
+      const u = uniform(device, new Uint8Array(d.buffer))
+      made.push(u)
+      return u
+    }
+    await sub.group('bound', linked.map(([a, b], q): Weighted => {
+      const p = params(q)
+      return (pass) => {
+        dispatch(pass, pipes.reading, [frames[a]!, frames[b]!, p, xs, r0, dummy], 960 / 16, Math.ceil(540 / 16))
+        dispatch(pass, pipes.bound, [undefined, undefined, p, undefined, r0, bs], 240 / 16, Math.ceil(135 / 16))
+      }
+    }), tally)
+    const out = [...new Uint32Array(await sub.readBack(tally, [[bs, 4 * linked.length]]))]
+    for (const b of made) b.destroy()
+    return out
+  }
+
+  type Active = {
+    q: number, a: number, b: number, k: number, models: Model[], alive: number[], kept: number[], supports: number[],
+    cands: GPUBuffer, energy: GPUBuffer, table: GPUBuffer, sup: GPUBuffer, mask: GPUBuffer, cells: GPUBuffer, done: boolean,
+    final?: Float32Array,
+  }
+
+  /** tracks._pairs on the pairs that hold a candidate besides the identity (spec 4.8, 4.9), in segments of 64: three
+   * passes of energies, cover (on the host, from each pair's table of patterns), decisive and pruning (the host picks
+   * the weakest; a pair with one to drop is asked again), and between them the refinements of every chunk of 8. */
+  const pairsPasses = async (frames: GPUBuffer[], seeds: Seed[][], linked: [number, number][], tau: number, keep: boolean, sub: Submitter, tally: Tally, debug?: Record<string, unknown>[]) => {
+    const result: (Candidate[] | undefined)[] = linked.map(() => undefined)
+    const unions: Record<string, unknown>[] = []
+    const cellsOut: GPUBuffer[] = []
+    const which = linked.map((_, q) => q).filter((q) => seeds[q] && seeds[q]!.length > 1)
+    for (let s0 = 0; s0 < which.length; s0 += SEGMENT) {
+      const segment = which.slice(s0, s0 + SEGMENT)
+      const active: Active[] = segment.map((q) => {
+        const list = seeds[q]!
+        const c = candsData(list.map((s) => ({ model: s.model, six: sixOfSeed(s) })))
+        return {
+          q, a: linked[q]![0], b: linked[q]![1], k: list.length, models: list.map((s) => s.model), alive: list.map((_, i) => i), kept: [], supports: [],
+          cands: storage(device, new Uint8Array(c.data)), energy: storage(device, list.length * CELLS * 4), table: storage(device, Math.max(16, 4 << list.length)),
+          sup: storage(device, 64), mask: storage(device, POINTS * 4), cells: keep ? storage(device, MOST * CELLS * 4) : dummy, done: false,
+        }
+      })
+      const writeAlive = (p: Active) => {
+        const u = new Uint32Array(32)
+        p.kept.forEach((v, i) => { u[i] = v })
+        p.alive.forEach((v, i) => { u[16 + i] = v })
+        device.queue.writeBuffer(p.cands, 13 * 32, u)
+      }
+      const scale = tau / 2
+      for (let it = 0; it < 3; it++) {
+        const live = active.filter((p) => !p.done)
+        if (!live.length) break
+        for (const p of live) {
+          p.kept = []
+          writeAlive(p)
+          device.queue.writeBuffer(p.table, 0, new Uint32Array(Math.max(4, 1 << p.alive.length)))
+        }
+        const made: GPUBuffer[] = []
+        const uni = (k: number, kept: number, cells: boolean, band?: [number, number]) => {
+          const u = pairUniform(tau, k, kept, cells, band)
+          made.push(u)
+          return u
+        }
+        await sub.group('energies', live.flatMap((p) => bands(p.alive.length).map(({ band, weight }): Weighted => {
+          const u = uni(p.alive.length, 0, false, band)
+          return [(pass) => dispatch(pass, pipes.energies, [u, frames[p.a]!, frames[p.b]!, xs, p.cands, undefined, p.energy], 15, Math.ceil((band[1] - band[0]) / 16), p.alive.length), weight]
+        })), tally)
+        await sub.group('pattern', live.flatMap((p) => bands(p.alive.length).map(({ band, weight }): Weighted => {
+          const u = uni(p.alive.length, 0, false, band)
+          return [(pass) => dispatch(pass, pipes.pattern, [u, frames[p.a]!, frames[p.b]!, xs, p.cands, undefined, p.energy, p.table], 60, Math.ceil(4 * (band[1] - band[0]) / 16)), weight]
+        })), tally)
+        const tables = await sub.readBack(tally, live.map((p): [GPUBuffer, number] => [p.table, 4 << p.alive.length]))
+        let at = 0
+        for (const p of live) {
+          const table = new Uint32Array(tables, at, 1 << p.alive.length)
+          at += 4 << p.alive.length
+          p.kept = cover(table, p.alive.length).keep
+        }
+        // the pruning: decisive on the kept, the weakest dropped while under LEAST, every pair at once
+        let asking = live.filter((p) => p.kept.length > 1)
+        for (const p of live) if (p.kept.length <= 1) p.supports = []
+        while (asking.length) {
+          for (const p of asking) {
+            writeAlive(p)
+            device.queue.writeBuffer(p.sup, 0, new Uint32Array(16))
+          }
+          await sub.group('decisive', asking.flatMap((p) => bands(p.kept.length).map(({ band, weight }): Weighted => {
+            const u = uni(p.alive.length, p.kept.length, keep && it === 2, band)
+            return [(pass) => dispatch(pass, pipes.decisive, [u, frames[p.a]!, frames[p.b]!, xs, p.cands, undefined, p.energy, p.sup, p.mask, p.cells], 60, band[1] - band[0]), weight]
+          })), tally)
+          const sups = new Uint32Array(await sub.readBack(tally, asking.flatMap((p): [GPUBuffer, number][] => [[p.sup, 64], ...(it === 2 ? [[p.cands, 13 * 32] as [GPUBuffer, number]] : [])])))
+          const next: Active[] = []
+          let o = 0
+          for (const p of asking) {
+            p.supports = Array.from(sups.subarray(o, o + p.kept.length))
+            o += 16
+            if (it === 2) {
+              p.final = new Float32Array(sups.buffer.slice(o * 4, o * 4 + 13 * 32))
+              o += 13 * 8
+            }
+            const w = weakest(p.supports)
+            if (w !== undefined) {
+              p.kept = p.kept.filter((_, i) => i !== w)
+              if (p.kept.length > 1) next.push(p)
+              else p.supports = [p.supports[0]!]
+            }
+          }
+          asking = next
+        }
+        for (const p of live) {
+          // the candidates kept are the pair's from now on
+          p.alive = p.kept.map((i) => p.alive[i]!)
+          p.kept = p.alive.map((_, i) => i)
+          if (p.alive.length <= 1) p.done = true
+        }
+        if (it === 2) break
+        // the refinements: one call a model and chunk of 8 linked pairs, the chosen points shared over the call. Every
+        // call's union is made first and the lengths read back at once (one wait), so that each step is cut by its size.
+        const calls: { model: 'translation' | 'similarity', members: Active[], lists: ReturnType<typeof al.lists> }[] = []
+        for (const model of ['translation', 'similarity'] as const) {
+          const chunks = new Map<number, Active[]>()
+          for (const p of live.filter((x) => !x.done && x.alive.slice(1).some((k) => x.models[k] === model))) {
+            const c = Math.floor(p.q / 8)
+            chunks.set(c, [...(chunks.get(c) ?? []), p])
+          }
+          for (const members of chunks.values()) {
+            const lists = al.lists()
+            const bitsOf = (p: Active) => p.alive.reduce((bits, k, i) => (i > 0 && p.models[k] === model ? bits | (1 << i) : bits), 0)
+            await sub.group('union', [al.union(members.map((p) => ({ mask: p.mask, bits: bitsOf(p) })), lists.marks, lists.rows, lists.points, lists.header)], tally)
+            calls.push({ model, members, lists })
+          }
+        }
+        const heads = calls.length ? new Uint32Array(await sub.readBack(tally, calls.map((c): [GPUBuffer, number] => [c.lists.header, 16]))) : new Uint32Array(0)
+        for (const [ci, { model, members, lists }] of calls.entries()) {
+          if (debug) unions.push({ first: Math.floor(members[0]!.q / 8) * 8, pass: it, model, union: heads[4 * ci]!, k: heads[4 * ci + 1]! })
+          const length = heads[4 * ci + 2]!
+          for (const p of members) {
+            const jobs = p.alive.map((k, i) => ({ k, i })).filter(({ k, i }) => i > 0 && p.models[k] === model)
+            const jobsBuf = storage(device, Math.max(16, 32 * jobs.length))
+            const whichBuf = storage(device, Uint32Array.from(jobs.map(({ k, i }) => k | (i << 16))))
+            made.push(jobsBuf, whichBuf)
+            await sub.group('halves', [t.halves(frames[p.a]!, work.half[0]!, work.quarter[0]!), t.halves(frames[p.b]!, work.half[1]!, work.quarter[1]!)], tally)
+            const steps = al.chosen(model, work.half[0]!, work.half[1]!, p.mask, lists.points, lists.header, jobsBuf, jobs.length, scale, length)
+            const load = al.loadJobs(p.cands, whichBuf, jobsBuf, jobs.length), store = al.storeJobs(p.cands, whichBuf, jobsBuf, jobs.length)
+            const units: Weighted[] = steps.flatMap((pieces, step) => pieces.map(([job, weight], i): Weighted => [(pass) => {
+              if (step === 0 && i === 0) load(pass)
+              job(pass)
+              if (step === steps.length - 1 && i === pieces.length - 1) store(pass)
+            }, weight]))
+            await sub.group('refine', units, tally)
+          }
+          made.push(...Object.values(lists))
+        }
+        al.release()
+        for (const b of made) b.destroy()
+      }
+      for (const p of active) {
+        if (p.alive.length > 1 && p.final) {
+          result[p.q] = p.alive.map((k, i): Candidate => {
+            const six = Array.from(p.final!.subarray(8 * k, 8 * k + 6)) as Six
+            return { model: p.models[k]!, matrix: p.models[k] === 'identity' ? IDENTITY_MATRIX : matrixOf(six), support: p.supports[i]! }
+          })
+        }
+        for (const b of [p.cands, p.energy, p.table, p.sup, p.mask]) b.destroy()
+        if (keep) cellsOut[p.q] = p.cells
+      }
+    }
+    if (debug) debug.push(...unions)
+    return { result, cells: keep ? cellsOut : undefined }
+  }
+
+  /** The seeds and the reach of a shot that goes on past the seed-free scout. `m4` are the scout's counts of its picks;
+   * `free` whether every pick is under MOVES (tau is then 8/3 codes and the shot does not step); `B` the bound's counts
+   * when the scout made them (a free shot: at 8/3 codes and the frame count's stride). */
+  const run = async (frames: GPUBuffer[], m4: number[], free: boolean, B: number[] | undefined, sub: Submitter, tally: Tally, keep = false, debug?: Record<string, unknown>[]): Promise<Found> => {
+    const n = frames.length
+    const pickSeeds = new Map<number, Seed[]>()
+    const { picks } = noisePicks(n)
+    const nz: Noise = free
+      ? { tau: 8 / 3 / 255, stepped: false, picks, moves: picks.map(() => false), gains: picks.map(() => undefined), rounds: [8 / 3 / 255] }
+      : await noise(frames, m4, sub, tally, pickSeeds)
+    const stride = nz.stepped ? 1 : strideOf(n)
+    const linked = Array.from({ length: Math.ceil(n / stride) - 1 }, (_, q): [number, number] => [q * stride, (q + 1) * stride])
+    const bs = free && B ? B : await bounds(frames, linked, nz.tau, sub, tally)
+    const skipped = bs.map((c) => share(c, POINTS) < LEAST)
+    const seeds: (Seed[] | undefined)[] = linked.map(([a], q) => (skipped[q] ? undefined : stride === 1 ? pickSeeds.get(a) : undefined))
+    const todo = linked.map((_, q) => q).filter((q) => !skipped[q] && !seeds[q])
+    const made = await seedsFor(frames, todo.map((q) => linked[q]!), sub, tally)
+    todo.forEach((q, i) => { seeds[q] = made[i]!.seeds })
+    const { result, cells } = await pairsPasses(frames, seeds.map((s) => s ?? []), linked, nz.tau, keep, sub, tally, debug)
+    const pairs = linked.map(([a, b], q): Linked => ({
+      a, b, skipped: skipped[q]!, B: bs[q]!,
+      candidates: result[q] ?? [{ model: 'identity', matrix: IDENTITY_MATRIX, support: NaN }],
+    }))
+    const allows = reachOf(pairs.map((p) => (p.candidates.length > 1 ? Math.max(...p.candidates.slice(1).map((c) => c.support)) : undefined)))
+    return { noise: nz, stride, pairs, allows, cells }
+  }
+
+  return { run, seedsFor, noise, bounds, pairsPasses }
+}

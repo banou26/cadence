@@ -107,7 +107,7 @@ const luma = async (label: string, set: string, way: string) => {
   const page = await rawPage(rig().cdp, `${rig().url}/harness/`)
   const before = cardState()
   const t0 = Date.now()
-  const answer = await page.call('tabLuma', ['ep-all', shots, store, label, way], 3_600_000) as { decoded: number, stored: number, rows: unknown[], seconds: number }
+  const answer = await page.call('tabLuma', ['ep-all', shots, store, label, way, process.env.CADENCE_SEEDS === '1'], 7_200_000) as { decoded: number, stored: number, rows: unknown[], seconds: number }
   writeResult(`${label}.json`, { before, after: cardState(), seconds: (Date.now() - t0) / 1000, answer })
   console.log(`luma: ${answer.decoded} frames, ${answer.stored} stored, ${answer.rows.length} shots in ${answer.seconds.toFixed(0)} s`)
   await page.close()
@@ -118,7 +118,11 @@ const table = () => {
   const rows = readFileSync(`${process.env.CADENCE_GOLDEN}/table.jsonl`, 'utf8').trim().split('\n').map((line) => JSON.parse(line))
   const shots = rows.map((r) => ({ shot: r.shot, first: r.frames[0], n: r.n }))
   const steps: Step[] = []
-  for (let i = 0; i < shots.length; i += 8) steps.push([`table-${String(i).padStart(3, '0')}`, 'scoutTable', [shots.slice(i, i + 8), 'default'], 1_200_000])
+  const seeds = process.env.CADENCE_SEEDS === '1'
+  const power = process.env.CADENCE_POWER === 'low-power' ? 'low-power' : 'default'
+  const only = process.env.CADENCE_SHOTS ? new Set(process.env.CADENCE_SHOTS.split(',').map(Number)) : undefined
+  const chosen = only ? shots.filter((s) => only.has(s.shot)) : shots
+  for (let i = 0; i < chosen.length; i += 8) steps.push([`table-${String(i).padStart(3, '0')}`, 'scoutTable', [chosen.slice(i, i + 8), power, seeds], 1_800_000])
   return steps
 }
 

@@ -137,10 +137,10 @@ fn rowsInverse(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index
 // the mean of every window of the batch: each row added in order, then the rows in order, one division by h w
 var<workgroup> rowSums: array<f32, 540>;
 
-@compute @workgroup_size(64)
+@compute @workgroup_size(256)
 fn windowMeans(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
   let it = items[wg.x];
-  for (var y = li; y < batch.h; y += LANES) {
+  for (var y = li; y < batch.h; y += 256u) {
     let row = it.map + (it.r0 + y) * batch.mapW + it.c0;
     var s = 0.0;
     for (var x = 0u; x < batch.w; x++) { s = s + maps[row + x]; }

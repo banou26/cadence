@@ -9,6 +9,8 @@ import { stamps } from '../src/pace.ts'
 import { alignOn, jobData, sixOfJob } from '../src/seeds/align.ts'
 import { best, matrixOf, SCALES, seedsOf, shift, WINDOWS } from '../src/seeds/host.ts'
 import { PLACES, SHAPES, transformOn } from '../src/seeds/transform.ts'
+import { scout } from '../src/scout/index.ts'
+import type { Scouted } from '../src/scout/index.ts'
 
 // The seeds against the reference's golden cases (tools/golden.py seeds and smoke), piece by piece: the maps to the bit,
 // the transform against one in doubles, the surfaces and the peaks within the specification's bounds (spec 5).
@@ -361,4 +363,71 @@ export const seedsZooms = async (shot: number, power: Power, first = 0, count = 
       overDropped: distances.filter((d, i) => d > 0.05 && !kept[i]).length,
       moving: moves.filter((m) => m >= 1).length, distances, moves, zooms, seedsOff, translations, longestJob: longestJob(device), uncaptured: [...g.uncaptured] }
   })
+}
+
+const scouts = new Map<Power, ReturnType<typeof scout>>()
+const scoutOf = async (power: Power) => {
+  const g = await gpu(power)
+  if (!scouts.has(power)) scouts.set(power, scout(g))
+  return { g, s: await scouts.get(power)! }
+}
+
+type GoldenFinal = { models: string[], matrices: number[][], supports: number[] }
+type GoldenSeeds = SeedCase & { tau: string, stepped: boolean, stride: number, reach: string, picks: { p: number, moves: boolean, gain: number }[],
+  pairs: (GoldenPair & { final: GoldenFinal, B: number, seeds: [string, number[]][] })[] }
+
+/** Steps 7 to 9: a golden shot through the whole scout with its seeds, on the luma the case holds (the reference's,
+ * uploaded; or the tab's), against the reference's decision level: tau, stepped and the stride; every pair's final
+ * candidates and supports; the reach and the verdict (spec 5.5). `runs` > 1 times the shot (the first a warm-up). */
+export const seedsShot = async (shot: number, power: Power, runs = 1, luma: 'seeds' | 'tab' = 'seeds', stop?: number) => {
+  const { g, s } = await scoutOf(power)
+  const { device } = g
+  const c = await goldenCase(shot, luma) as GoldenSeeds
+  const frames: GPUBuffer[] = []
+  for (let k = 0; k < c.n; k++) frames.push(storage(device, new Uint16Array(await fetchBytes(`/golden/${luma}/${shot}/full-${k}.f16`))))
+  await device.queue.onSubmittedWorkDone()
+  const results: Scouted[] = []
+  const debug: Record<string, unknown>[] = []
+  for (let i = 0; i < runs; i++) results.push(await s.run(frames, undefined, { seeds: true, stop, debug: i === runs - 1 ? debug : undefined }))
+  for (const f of frames) f.destroy()
+  const r = results.at(-1)!
+  const tau = Number(c.tau)
+  const pairs = (r.pairs ?? []).map((p, q) => {
+    const want = c.pairs[q]!.final
+    const have = p.candidates
+    const strongest = (models: string[], supports: number[], matrices: number[][]) => {
+      if (supports.length < 2) return undefined
+      let b = 1
+      for (let k = 2; k < supports.length; k++) if (supports[k]! > supports[b]!) b = k
+      return { model: models[b]!, support: supports[b]!, matrix: matrices[b]! }
+    }
+    const ws = strongest(want.models, want.supports, want.matrices)
+    const hs = strongest(have.map((x) => x.model), have.map((x) => x.support), have.map((x) => x.matrix))
+    return {
+      q, skipped: p.skipped, B: [p.B, c.pairs[q]!.B], models: [have.map((x) => x.model).join(), want.models.join()],
+      supports: [have.map((x) => x.support), want.supports],
+      strongest: ws && hs ? { same: ws.model === hs.model, apart: ws.model === hs.model ? apart(hs.matrix, ws.matrix) : Infinity, support: [hs.support, ws.support] } : { one: !!ws !== !!hs },
+    }
+  })
+  const both = pairs.filter((p) => 'same' in p.strongest)
+  return {
+    shot, power, info: g.info, n: c.n, kind: c.kind, luma,
+    verdict: r.verdict, tau: [r.noise?.tau, tau], tauRatio: (r.noise?.tau ?? NaN) / tau, stepped: [r.noise?.stepped, c.stepped], stride: [r.stride, c.stride],
+    allows: [r.allows, Number(c.reach)], reachRatio: (r.allows ?? NaN) / Number(c.reach),
+    picks: { moves: [r.noise?.moves, c.picks.map((p) => p.moves)], gains: [r.noise?.gains, c.picks.map((p) => p.gain)] },
+    pairs: pairs.length, B: pairs.filter((p) => p.B[0] !== p.B[1]).length,
+    strongest: { both: both.length, sameModel: both.filter((p) => (p.strongest as { same: boolean }).same).length,
+      within005: both.filter((p) => (p.strongest as { apart: number }).apart <= 0.05).length, within025: both.filter((p) => (p.strongest as { apart: number }).apart <= 0.25).length,
+      oneSide: pairs.filter((p) => 'one' in p.strongest && p.strongest.one).length },
+    sameModels: pairs.filter((p) => p.models[0] === p.models[1]).length,
+    detail: pairs,
+    unions: debug.map((d) => {
+      const want = (c as unknown as { chunks: { first: number, pass: number, model: string, union: number, k: number }[] }).chunks
+        .find((x) => x.first === d.first && x.pass === d.pass && x.model === d.model)
+      return { ...d, want: want && [want.union, want.k] }
+    }),
+    walls: results.map((x) => x.ms.wall), gpu: results.map((x) => x.ms.gpu), longestByKind: r.ms.longest, waits: r.waits, submits: results.map((x) => x.submits),
+    longestSubmit: Math.max(...results.map((x) => x.longestSubmit)), longestGpu: Math.max(0, ...results.map((x) => x.longestGpu ?? 0)),
+    uncaptured: [...g.uncaptured],
+  }
 }

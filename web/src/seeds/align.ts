@@ -10,10 +10,11 @@ import arithmetic from '../wgsl/arithmetic.wgsl?raw'
  * width), the same six numbers serving both (spec 4.0). */
 export type Level = 'H' | 'Q'
 const LEVELS = { H: { w: 960, h: 540, s: 480, cx: 479.5, cy: 269.5 }, Q: { w: 480, h: 270, s: 240, cx: 239.5, cy: 134.5 } }
-const LANES = 128
+const LANES = 128 * 8
 /** At most this many chosen points (spec 4.9: k = max(1, union // 65536) leaves under 131072). */
 const CHOSEN = 131072
 export const MOST_JOBS = 16
+const PIECE = 8
 
 /** Jobs of a refinement as the card holds them: six numbers, the offset, the job's bit in its pair's decisive mask. */
 export const jobData = (jobs: { six: Six, bit?: number }[]) => {
@@ -44,10 +45,11 @@ export const alignOn = async (device: GPUDevice) => {
     ;[l.s, l.cx, l.cy, f32(1 / l.s), 0, f32(1e-6), f32(1e-12), 0].forEach((v, i) => d.setFloat32(32 + 4 * i, v, true))
     return uniform(device, new Uint8Array(d.buffer))
   }
-  const iterations = (scale: number) => Array.from({ length: 10 }, (_, it) => {
+  const iterations = (scale: number, first = 0) => Array.from({ length: 10 }, (_, it) => {
     const d = new DataView(new ArrayBuffer(16))
     d.setFloat32(0, f32(1 / (scale * 8 ** (1 - it / 9))), true)
     d.setUint32(4, it, true)
+    d.setUint32(8, first, true)
     return uniform(device, new Uint8Array(d.buffer))
   })
   const made: GPUBuffer[] = []
@@ -60,18 +62,29 @@ export const alignOn = async (device: GPUDevice) => {
     const u = keep(callUniform(level, 'similarity', every, false, count, blocks))
     return iterations(scale).map(keep).map((it): Job => (pass) => {
       dispatch(pass, pipes.sums, [u, it, a, b, none, none, jobs, partial, none], blocks, count)
-      dispatch(pass, pipes.solve, [u, undefined, undefined, undefined, undefined, undefined, jobs, partial], Math.ceil(count / 64))
+      dispatch(pass, pipes.solve, [u, undefined, undefined, undefined, undefined, undefined, jobs, partial], count)
     })
   }
 
-  /** Ten steps on a chosen list (`points`, its `header`) with each job's own weight from its pair's decisive `mask`. */
-  const chosen = (model: 'translation' | 'similarity', a: GPUBuffer, b: GPUBuffer, mask: GPUBuffer, points: GPUBuffer, header: GPUBuffer, jobs: GPUBuffer, count: number, scale: number): Job[] => {
-    const blocks = CHOSEN / LANES
-    const u = keep(callUniform('H', model, 0, true, count, blocks))
-    return iterations(scale).map(keep).map((it): Job => (pass) => {
-      dispatch(pass, pipes.sums, [u, it, a, b, points, mask, jobs, partial, header], blocks, count)
-      dispatch(pass, pipes.solve, [u, undefined, undefined, undefined, undefined, undefined, jobs, partial], Math.ceil(count / 64))
-    })
+  /** Ten steps on a chosen list (`points`, its `header`, `chosen` long: read back) with each job's own weight from its
+   * pair's decisive `mask`. A step is cut into pieces of at most PIECE blocks of 1024 points (a job each, weighing
+   * blocks times jobs), the solve with the last: one step of 12 jobs over 131,071 points went out as one job of
+   * 217 ms on the AMD part. */
+  const chosen = (model: 'translation' | 'similarity', a: GPUBuffer, b: GPUBuffer, mask: GPUBuffer, points: GPUBuffer, header: GPUBuffer, jobs: GPUBuffer,
+    count: number, scale: number, length: number): [Job, number][][] => {
+    // the partial sums of the blocks used only: the solve adds `blocks` of them, in order
+    const used = Math.max(1, Math.ceil(length / LANES))
+    const u = keep(callUniform('H', model, 0, true, count, used))
+    // about PIECE blocks of jobs a piece: one block of 12 jobs is 12 of them
+    const size = Math.max(1, Math.floor(PIECE / count))
+    const pieces = Array.from({ length: Math.ceil(used / size) }, (_, p) => ({ first: p * size, n: Math.min(size, used - p * size) }))
+    const its = pieces.map((p) => iterations(scale, p.first).map(keep))
+    return Array.from({ length: 10 }, (_, it) => pieces.map((p, i): [Job, number] => [(pass) => {
+      dispatch(pass, pipes.sums, [u, its[i]![it], a, b, points, mask, jobs, partial, header], p.n, count)
+      if (i === pieces.length - 1) {
+        dispatch(pass, pipes.solve, [u, undefined, undefined, undefined, undefined, undefined, jobs, partial], count)
+      }
+    }, p.n * count]))
   }
 
   /** The chosen list of a call: the union of the jobs' grown decisive points over the pairs of a chunk (`masks` and the

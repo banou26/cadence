@@ -170,7 +170,7 @@ const levelsFor = async (g: Gpu) => {
 const levels = new Map<Power, ReturnType<typeof levelsFor>>()
 
 /** The scout on the episode's shots, on luma made on the card from the Y plane the dev server decodes. */
-export const scoutTable = async (shots: { shot: number, first: number, n: number }[], power: Power) => {
+export const scoutTable = async (shots: { shot: number, first: number, n: number }[], power: Power, seeds = false) => {
   const { g, s } = await ready(power)
   const { device } = g
   if (!levels.has(power)) levels.set(power, levelsFor(g))
@@ -220,13 +220,26 @@ export const scoutTable = async (shots: { shot: number, first: number, n: number
     })
     await device.queue.onSubmittedWorkDone()
     const decode = performance.now() - t0
-    const r = await s.run(frames)
+    const r = await s.run(frames, undefined, { seeds })
     for (const f of frames) f.destroy()
     rows.push({
       shot, n, verdict: r.verdict, decode, wall: r.ms.wall, waits: r.waits, submits: r.submits, awaited: r.awaited, longestSubmit: r.longestSubmit,
+      longestGpu: r.longestGpu, gpu: r.ms.gpu,
       stillTau: r.still?.tau, stillLows: r.still?.lows, stillCounts: r.still?.counts, picks: r.picks, m4: r.m4, free: r.free,
-      stride: r.bound?.stride, B: r.bound?.counts, Bmean: r.bound?.mean,
+      stride: r.stride ?? r.bound?.stride, B: r.bound?.counts, Bmean: r.bound?.mean,
+      ...seedsRow(r),
     })
   }
   return { power, info: g.info, rows, uncaptured: [...g.uncaptured] }
+}
+
+/** What the seeds found for a shot, as a row of a table: tau, stepped, the reach, and per linked pair its B, whether it
+ * was skipped, and its strongest moving support (a count) with that candidate's model. */
+export const seedsRow = (r: Scouted) => r.pairs && {
+  tau: r.noise?.tau, stepped: r.noise?.stepped, moves: r.noise?.moves, rounds: r.noise?.rounds, allows: r.allows,
+  linked: r.pairs.map((p) => {
+    const moving = p.candidates.slice(1)
+    const best = moving.length ? moving.reduce((b, c) => (c.support > b.support ? c : b)) : undefined
+    return { B: p.B, skipped: p.skipped, k: p.candidates.length, best: best?.support, model: best?.model }
+  }),
 }

@@ -90,3 +90,37 @@ describe.for(['default', 'low-power'] as const)('the zoom seed on %s', (power) =
     if (power === 'low-power') expect(answer.longestJob).toBeLessThan(60)
   })
 })
+
+// the shot's verdict at the stop is the reference's reach's at it, but where that reach lies within 5% of the stop
+const STOP = 0.0045
+const ATTEMPTED = ['converted', 'refused']
+
+describe.for(['default', 'low-power'] as const)('the seeds and the reach on %s', (power) => {
+  const strongest = { both: 0, within025: 0, within005: 0, oneSide: 0, pairs: 0 }
+  it.for(SHOTS)('shot %i: tau, the stride, every pair\'s candidates and the reach as the reference\'s', { timeout: 900_000 }, async (shot) => {
+    const answer = await call(page, 'seedsShot', [shot, power], 890_000)
+    writeResult(`seeds-shot-${shot}-${power}.json`, answer)
+    for (const k of ['both', 'within025', 'within005', 'oneSide'] as const) strongest[k] += answer.strongest[k]
+    strongest.pairs += answer.pairs
+    expect(answer.uncaptured).toEqual([])
+    const [reach, want] = answer.allows as [number, number]
+    if (ATTEMPTED.includes(String(answer.kind))) expect(answer.verdict).toBe('goes on')
+    if (Math.abs(want - STOP) > 0.05 * STOP) expect(answer.verdict).toBe(want < STOP ? 'stopped' : 'goes on')
+    expect(answer.stepped[0]).toBe(answer.stepped[1])
+    expect(answer.stride[0]).toBe(answer.stride[1])
+    expect(Math.abs(answer.tauRatio - 1)).toBeLessThan(0.01)
+    if (want < 0.004) expect(Math.abs(reach - want)).toBeLessThan(0.0002)
+    else expect(Math.abs(answer.reachRatio - 1)).toBeLessThan(0.05)
+    if (power === 'low-power') expect(answer.longestGpu).toBeLessThan(60)
+  })
+
+  // A pair's strongest moving candidate is the reference's within 0.25 px on 97% of the pairs where both have one, over
+  // the golden shots together, as the band was measured (spec 5.5): a chunk whose union's stride k is 2 chooses the
+  // other half of its points when one point more lies in the union, and moves a candidate by a tenth of a pixel.
+  it('the strongest candidates of every pair of the shots, together', () => {
+    writeResult(`seeds-strongest-${power}.json`, strongest)
+    expect(strongest.both).toBeGreaterThan(200)
+    expect(strongest.within025 / strongest.both).toBeGreaterThanOrEqual(0.97)
+    expect(strongest.oneSide).toBeLessThanOrEqual(0.02 * strongest.pairs)
+  })
+})

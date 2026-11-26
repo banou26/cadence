@@ -1,6 +1,7 @@
 import { bind, open, pipeline, scoped, storage } from '../src/device.ts'
 import { f32, H, W } from '../src/host.ts'
 import { scout } from '../src/scout/index.ts'
+import { seedsRow } from './scout.ts'
 import lumaExternalWgsl from './luma-external.wgsl?raw'
 import lumaWgsl from './luma.wgsl?raw'
 
@@ -47,7 +48,7 @@ const streamed = async (url: string) => {
 
 type Way = 'copy16' | 'copy32' | 'external' | 'host'
 
-export const tabLuma = async (clipName: string, shots: Shot[], store: number[], label: string, way: Way = 'copy16') => {
+export const tabLuma = async (clipName: string, shots: Shot[], store: number[], label: string, way: Way = 'copy16', seeds = false) => {
   const g = await open('default')
   const { device } = g
   const s = await scout(g)
@@ -81,13 +82,13 @@ export const tabLuma = async (clipName: string, shots: Shot[], store: number[], 
   const t0 = performance.now()
 
   const finish = async (sh: Shot) => {
-    const r = scouted(sh) ? await s.run(frames) : await s.run(Array.from({ length: sh.n }, () => out))
+    const r = scouted(sh) ? await s.run(frames, undefined, { seeds }) : await s.run(Array.from({ length: sh.n }, () => out))
     for (const f of frames) f.destroy()
     frames = []
     const row = {
       shot: sh.shot, n: sh.n, verdict: r.verdict, wall: r.ms.wall, longestSubmit: r.longestSubmit, submits: r.submits, awaited: r.awaited,
       stillTau: r.still?.tau, stillLows: r.still?.lows, stillCounts: r.still?.counts, picks: r.picks, m4: r.m4, free: r.free,
-      stride: r.bound?.stride, B: r.bound?.counts, Bmean: r.bound?.mean,
+      stride: r.stride ?? r.bound?.stride, B: r.bound?.counts, Bmean: r.bound?.mean, longestGpu: r.longestGpu, ...seedsRow(r),
     }
     rows.push(row)
     await post(`${label}/scout-${sh.shot}.json`, JSON.stringify(row))

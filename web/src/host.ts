@@ -12,12 +12,14 @@ export const SUPPORT = 0.001
 export const MOVES = 0.01
 export const LEAST = 0.002
 export const IDENTITY = 0.005
+// A shot is stopped when what its candidates allow is under STOP_SEEDED, on the side that repeats less: a stop in the
+// tab must mean the reference does not attempt the shot. The tab's reach is not the reference's: the luma the tab gets
+// moved an attempted shot's reach by 0.905 at the least (P6), the port's arithmetic by 0.99 (spec 5.7), and 0.905 x
+// 0.99 of 0.005 is 0.00448. It costs 14 of the reference's 225 stopped shots, time only (they go on to the linking).
+export const STOP_SEEDED = 0.0045
 // The bound B is at least what the candidates allow on the same luma (every pair's count is at least each candidate's
-// support, over the same pairs at the same tau), so on the reference's luma B under IDENTITY already stops only shots
-// the reference stops. The margin is for the luma the tab reads, which moves B (by up to 0.34% of it on the served Y
-// plane), and lies on the side that repeats less: a shot ended between the reach and B could be one the reference
-// attempts, the one error a scout may not make.
-export const STOP = IDENTITY - 0.0002
+// support, over the same pairs at the same tau), so B under STOP_SEEDED implies the reach under it: one rule for both.
+export const STOP = STOP_SEEDED
 // The bound also rests on the shot being free in the reference: only then is tau 8/3 codes there and the stride the
 // frame count's. On the luma the tab reads m4 moves too (by 0.1% of it at most on the served Y plane; by 12% on the
 // 8 bit luma Chrome gives, where refused shot 526 turned free), and a shot free only here has another tau in the

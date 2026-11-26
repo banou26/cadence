@@ -1,0 +1,155 @@
+// The Fourier transform of the seeds (spec 6.2; out/agents/seeds1/fft_ref.py is its model in numpy): a complex
+// transform of a line of N = 2^a 3^b 5^c points in place in workgroup memory, decimation in time, one stage a radix
+// (every 2, then every 3, then every 5), float32, every product rounded before it is added (prod) so that both GPUs give
+// the same bits. One line a workgroup of 64. Never padded: a window keeps its own length, whose heights are thresholded.
+// A window of h x w real points: forward, every row (w points, imaginary part 0, bins 0 .. w/2 kept), then every one of
+// the w/2 + 1 columns (h points); inverse, the columns, then every row with bins w/2 + 1 .. w - 1 the conjugates of bins
+// w/2 - 1 .. 1, its real part times 1 / (h w).
+
+override N: u32 = 960u;
+const LANES: u32 = 64u;
+
+struct Batch { h: u32, w: u32, bins: u32, mapW: u32, inverse: u32, zero: f32, scale: f32, tiny: f32 }
+// a window of the batch: where it lies in its map (an offset in floats, its first row and column), its mean, and the
+// spectrum slots it reads (a, b) and writes (out)
+struct Item { map: u32, r0: u32, c0: u32, mean: u32, a: u32, b: u32, out: u32, p0: u32 }
+
+@group(0) @binding(0) var<uniform> batch: Batch;
+@group(0) @binding(1) var<storage, read> items: array<Item>;
+@group(0) @binding(2) var<storage, read> perm: array<u32>;      // N
+@group(0) @binding(3) var<storage, read> tw: array<vec2f>;      // N: cos(2 pi k / N), -sin(2 pi k / N)
+@group(0) @binding(4) var<storage, read> maps: array<f32>;      // rowsForward: the maps the windows lie in
+@group(0) @binding(5) var<storage, read> means: array<f32>;     // rowsForward
+@group(0) @binding(6) var<storage, read> hannH: array<f32>;     // rowsForward: h
+@group(0) @binding(7) var<storage, read> hannW: array<f32>;     // rowsForward: w
+@group(0) @binding(8) var<storage, read_write> spec: array<vec2f>;  // slot s, row y, bin x at (s h + y) bins + x
+@group(0) @binding(9) var<storage, read> specA: array<vec2f>;   // crossCols
+@group(0) @binding(10) var<storage, read> specB: array<vec2f>;  // crossCols
+@group(0) @binding(11) var<storage, read_write> surface: array<f32>;  // rowsInverse: slot s at s h w
+
+var<workgroup> line: array<vec2f, N>;
+
+fn cmul(a: vec2f, b: vec2f, z: f32) -> vec2f {
+  return vec2f(prod(a.x, b.x, z) - prod(a.y, b.y, z), prod(a.x, b.y, z) + prod(a.y, b.x, z));
+}
+
+fn twiddle(k: u32) -> vec2f {
+  let t = tw[k];
+  return select(t, vec2f(t.x, -t.y), batch.inverse == 1u);
+}
+
+// the stages, on `line` as loaded (permuted)
+fn transform(li: u32) {
+  let z = batch.zero;
+  var rest = N;
+  var m = 1u;
+  for (var stage = 0u; stage < 16u && rest > 1u; stage++) {
+    var p = 5u;
+    if (rest % 2u == 0u) { p = 2u; } else if (rest % 3u == 0u) { p = 3u; }
+    rest = rest / p;
+    let block = m * p;
+    let step = N / block;
+    for (var g = li; g < N / p; g += LANES) {
+      let at = (g / m) * block + (g % m);
+      let j = g % m;
+      var t: array<vec2f, 5>;
+      for (var q = 0u; q < p; q++) { t[q] = cmul(line[at + q * m], twiddle((q * j * step) % N), z); }
+      var out: array<vec2f, 5>;
+      for (var r = 0u; r < p; r++) {
+        var acc = t[0];
+        for (var q = 1u; q < p; q++) { acc = acc + cmul(t[q], twiddle(((q * r) % p) * (N / p)), z); }
+        out[r] = acc;
+      }
+      for (var r = 0u; r < p; r++) { line[at + r * m] = out[r]; }
+    }
+    workgroupBarrier();
+    m = block;
+  }
+}
+
+// a row of a window, windowed: (a - mean) * (hann_h[y] * hann_w[x]), each product rounded; bins 0 .. w/2 kept
+@compute @workgroup_size(64)
+fn rowsForward(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
+  let y = wg.x;
+  let it = items[wg.y];
+  let z = batch.zero;
+  let mean = means[it.mean];
+  let hy = hannH[y];
+  let row = it.map + (it.r0 + y) * batch.mapW + it.c0;
+  for (var i = li; i < N; i += LANES) {
+    let x = perm[i];
+    line[i] = vec2f(prod(maps[row + x] - mean, prod(hy, hannW[x], z), z), 0.0);
+  }
+  workgroupBarrier();
+  transform(li);
+  for (var i = li; i < batch.bins; i += LANES) { spec[(it.out * batch.h + y) * batch.bins + i] = line[i]; }
+}
+
+// a column of a spectrum, in place: forward, or inverse with conjugate twiddles and no scale
+@compute @workgroup_size(64)
+fn cols(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
+  let x = wg.x;
+  let it = items[wg.y];
+  for (var i = li; i < N; i += LANES) { line[i] = spec[(it.out * batch.h + perm[i]) * batch.bins + x]; }
+  workgroupBarrier();
+  transform(li);
+  for (var i = li; i < N; i += LANES) { spec[(it.out * batch.h + i) * batch.bins + x] = line[i]; }
+}
+
+// the inverse's columns, loaded as the normalized cross power of two spectra: c = fb conj(fa), then c / (|c| + 1e-12)
+// as torch divides a complex by a real (times the float reciprocal)
+@compute @workgroup_size(64)
+fn crossCols(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
+  let x = wg.x;
+  let it = items[wg.y];
+  let z = batch.zero;
+  for (var i = li; i < N; i += LANES) {
+    let y = perm[i];
+    let fa = specA[(it.a * batch.h + y) * batch.bins + x];
+    let fb = specB[(it.b * batch.h + y) * batch.bins + x];
+    let c = cmul(fb, vec2f(fa.x, -fa.y), z);
+    let mag = sqrt(prod(c.x, c.x, z) + prod(c.y, c.y, z)) + batch.tiny;
+    let inv = div(1.0, mag);
+    line[i] = vec2f(prod(c.x, inv, z), prod(c.y, inv, z));
+  }
+  workgroupBarrier();
+  transform(li);
+  for (var i = li; i < N; i += LANES) { spec[(it.out * batch.h + i) * batch.bins + x] = line[i]; }
+}
+
+// the inverse's rows: bins w/2 + 1 .. w - 1 the conjugates of bins w/2 - 1 .. 1, the real part times 1 / (h w)
+@compute @workgroup_size(64)
+fn rowsInverse(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
+  let y = wg.x;
+  let it = items[wg.y];
+  let z = batch.zero;
+  let base = (it.out * batch.h + y) * batch.bins;
+  for (var i = li; i < N; i += LANES) {
+    let k = perm[i];
+    let v = select(spec[base + N - k], spec[base + k], k < batch.bins);
+    line[i] = select(vec2f(v.x, -v.y), v, k < batch.bins);
+  }
+  workgroupBarrier();
+  transform(li);
+  for (var i = li; i < N; i += LANES) { surface[(it.out * batch.h + y) * N + i] = prod(line[i].x, batch.scale, z); }
+}
+
+// the mean of every window of the batch: each row added in order, then the rows in order, one division by h w
+var<workgroup> rowSums: array<f32, 540>;
+
+@compute @workgroup_size(64)
+fn windowMeans(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
+  let it = items[wg.x];
+  for (var y = li; y < batch.h; y += LANES) {
+    let row = it.map + (it.r0 + y) * batch.mapW + it.c0;
+    var s = 0.0;
+    for (var x = 0u; x < batch.w; x++) { s = s + maps[row + x]; }
+    rowSums[y] = s;
+  }
+  workgroupBarrier();
+  if (li == 0u) {
+    var s = 0.0;
+    for (var y = 0u; y < batch.h; y++) { s = s + rowSums[y]; }
+    surface[it.mean] = div(s, f32(batch.h * batch.w));
+  }
+}

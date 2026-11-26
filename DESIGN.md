@@ -509,6 +509,17 @@ that no frame shows (about 2% of the picture an output was filled in).
 - A background with true perspective change (a 3D camera) is outside the planar motion models; such a shot is
   passed through.
 - A region that never moved against its surroundings is not separated, by design.
+- A cel that drifts against its track by under 1.5 px a frame (ep-a38's canopy, 0.4 to 1.4 px) is lost at its
+  outline and held there in a band (a strict xfail): the tear the owner saw. The gate refuses such a shot (4.5,
+  torn pixels); the layers stage still makes the tear. Taking lost paint that a neighbour finds within a pixel of
+  the backdrop's step out of the front cleared the canopy, but one neighbour gives that proof for a held drawing
+  redrawn by about the backdrop's step too (it notched ep-a518's coat and ep-a362's drawings), and asking both
+  neighbours leaves the band where only one tells: taken back (`eef1956`). Why the other torn shots stay torn,
+  measured: on ep-a243 nine tenths of the pixels held in the torn window come from carried labels, `unseen` and
+  pockets and not from the frame's own label, while the paint beside them is proven to move; on ep-a328 flat lit
+  sky is labelled front for being unlike the plate and nearer a held pixel. Releasing what one neighbour proves to
+  move breaks the soft drawing that travels by redraws and the old edge of a drawing that jumps at a redraw: the
+  labelling needs a design that tells those apart, not a rule more.
 - A sliver hidden by a drawing at every source instant has no source pixel; it holds still with the drawing.
 - A camera move that the studio animated together with redrawn characters (the travel is in the drawings) is
   left as it is.

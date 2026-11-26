@@ -69,21 +69,31 @@ class Source(NamedTuple):
 
 class Pair(NamedTuple):
     """How a consecutive pair was judged: the share of the blocks that can tell (enough texture in both frames),
-    the share of those that no motion explains, whether that makes it a cut, and how many frames back the frame it
-    was judged against lies (1, or more across frames too flat to tell)."""
+    the share of those that no motion explains, whether it is a cut, how many frames back the frame it was judged
+    against lies (1, or more across frames too flat to tell), where two rich frames could not tell the share of each
+    one's own textured blocks that no motion explains in the other (`alone`), and the highest phase peak (`lead`,
+    rows and columns at half the small size, None when none lies within `FAR`) with the share of the blocks that can
+    tell it explains (`led`)."""
     tells: float
     unexplained: float
     cut: bool
     back: int = 1
+    alone: tuple[float, float] | None = None
+    lead: tuple[int, int] | None = None
+    led: float = 0.0
 
 
 class Scan(NamedTuple):
     """The cuts of a range as `cuts` finds them: `cuts` (the range indices where a shot starts, 0 first),
-    `pairs[n - 1]` for the pair (n - 1, n) and `firsts` (each shot's first frame, small, `uint16` on the CPU). A
-    range of `len(pairs) + 1` frames."""
+    `pairs[n - 1]` for the pair (n - 1, n), `firsts` (each shot's first frame, small, `uint16` on the CPU), `rich`
+    (each frame's share of textured blocks) and `around` (the luma `_luma` made, float16 on the CPU, of the two
+    frames before and the two from each cut, and of the frame it was judged against). A range of `len(pairs) + 1`
+    frames."""
     cuts: list[int]
     pairs: list[Pair]
     firsts: list[Tensor]
+    rich: list[float]
+    around: dict[int, Tensor]
 
 
 def seconds(text: str) -> float:
@@ -212,11 +222,15 @@ def _peaks(a: Tensor, b: Tensor) -> list[tuple[int, int]]:
     return out
 
 
-def _judge(ya: Tensor, yb: Tensor, back: int = 1) -> Pair:
+def _scores(ya: Tensor, yb: Tensor) -> tuple[Tensor, list[tuple[int, int]]]:
+    """Per shift on offer, per block of `ya`, its normalized cross correlation with `yb` moved by it: first the 9
+    within a pixel of the highest peak of `_peaks`, then those of the other peaks and the identity; and the peaks."""
     h, w = ya.shape
-    shifts = {(0, 0)} | {(py + dy, px + dx) for py, px in _peaks(ya, yb) for dy in (-1, 0, 1) for dx in (-1, 0, 1)}
-    shifts = torch.tensor(sorted(shifts), device=ya.device)
-    pad = int(shifts.abs().max())
+    peaks = _peaks(ya, yb)
+    offered = list(dict.fromkeys([(py + dy, px + dx) for py, px in peaks for dy in (-1, 0, 1) for dx in (-1, 0, 1)]
+                                 + [(0, 0)]))
+    shifts = torch.tensor(offered, device=ya.device)
+    pad = max(max(abs(dy), abs(dx)) for dy, dx in offered)
     padded = F.pad(yb[None, None], (pad, pad, pad, pad), mode='replicate')[0, 0]
     rows = (pad + shifts[:, 0])[:, None, None] + torch.arange(h, device=ya.device)[None, :, None]
     cols = (pad + shifts[:, 1])[:, None, None] + torch.arange(w, device=ya.device)[None, None, :]
@@ -224,29 +238,44 @@ def _judge(ya: Tensor, yb: Tensor, back: int = 1) -> Pair:
     a = ya[None, None]
     ma, mb = _pool(a), _pool(moved)
     va, vb = (_pool(a * a) - ma ** 2).clamp(min=0), (_pool(moved * moved) - mb ** 2).clamp(min=0)
-    best = ((_pool(a * moved) - ma * mb) / (va * vb).sqrt().clamp(min=1e-12)).amax(0)[0]
+    return ((_pool(a * moved) - ma * mb) / (va * vb).sqrt().clamp(min=1e-12))[:, 0], peaks
+
+
+def _judge(ya: Tensor, yb: Tensor, back: int = 1) -> Pair:
+    scores, peaks = _scores(ya, yb)
     tells = _textured(ya) & _textured(yb)
-    share = float(tells.float().mean())
-    unexplained = float((tells & (best < MATCH)).sum()) / max(int(tells.sum()), 1)
-    return Pair(share, unexplained, share >= TELLS and unexplained >= CUT, back)
+    counts = tells, tells & (scores.amax(0) < MATCH), tells & (scores[:9 * bool(peaks)] >= MATCH).any(0)
+    share, n, missed, led = torch.stack([tells.float().mean(), *(c.sum().float() for c in counts)]).tolist()
+    unexplained = missed / max(n, 1)
+    return Pair(share, unexplained, share >= TELLS and unexplained >= CUT, back, None, peaks[0] if peaks else None,
+                led / max(n, 1))
+
+
+def _alone(ya: Tensor, yb: Tensor) -> float:
+    own = _textured(ya)
+    missed, n = torch.stack([(own & (_scores(ya, yb)[0].amax(0) < MATCH)).sum(), own.sum()]).tolist()
+    return missed / max(n, 1)
 
 
 def _judged(frame: Tensor, device: str | None, prev: Tensor | None, last: Tensor | None,
-            since: int) -> tuple[Tensor, Tensor, bool, Pair | None]:
+            since: int) -> tuple[Tensor, Tensor, float, Pair | None]:
     small = _small(_on(frame, device or frame.device))
     y = _luma(small)
-    rich = float(_textured(y).float().mean()) >= TELLS
+    rich = float(_textured(y).float().mean())
     pair = None if prev is None else _judge(prev, y)
-    if pair is not None and pair.tells < TELLS and rich and last is not None and since > 1:
-        pair = _judge(last, y, since)
+    if pair is not None and pair.tells < TELLS and rich >= TELLS and last is not None:
+        pair = _judge(last, y, since) if since > 1 else pair
+        if pair.tells < TELLS:
+            alone = _alone(last, y), _alone(y, last)
+            pair = pair._replace(cut=min(alone) >= CUT, alone=alone)
     return small, y, rich, pair
 
 
 def cuts(frames: Iterable[Tensor], found: Scan, device: str | None = None) -> Iterator[tuple[Tensor, bool]]:
     """Each frame of a range (`uint16` (3, H, W)) as it comes, with whether a shot starts at it (the first frame
     does), judged on `device` (by default the frame's own: a frame on the host is moved there for the judging only);
-    `found`, its lists empty at first, gets the cuts, the pairs and the shots' first frames as they are found. A frame
-    the card has no memory for is waited for (`_patient`).
+    `found`, empty at first, gets the cuts, the pairs, the shots' first frames and the rest of a `Scan` as they come.
+    A frame the card has no memory for is waited for (`_patient`).
 
     A pair is judged on the frames made `SMALL` (the mean of the pixels each small pixel covers: a 4 x 4 block at
     1080 lines). It is a cut when no motion of the scene explains at least `CUT` of the blocks that can tell: per
@@ -257,25 +286,43 @@ def cuts(frames: Iterable[Tensor], found: Scan, device: str | None = None) -> It
     and the few motions on offer are the scene's, so a redrawn figure is not explained by chance. A block can tell
     when it spreads over `FLAT` in both frames. A pair where under `TELLS` of the blocks can tell (a flash to white,
     black between two shots) is judged again against the last frame that could, so a cut hidden behind frames too
-    flat to tell is still found, at the first frame that can.
+    flat to tell is still found, at the first frame that can. Two rich frames (`TELLS` of the blocks textured in
+    each) that still cannot tell, their textures apart (a figure left of a flat wall, then one right of another), are
+    a cut when `CUT` of each one's own textured blocks are unexplained in the other: so is a drawing redrawn out of
+    the peaks' reach on flat paint, at every redraw.
 
     Measured on 00:03:30 to 00:05:30 of Mushoku Tensei S2 01 (2878 frames, 31 cuts): every cut at 0.94 or more,
     every other pair at 0.69 or less (a crowd walking out of frame), a snowy night at 0.64.
     """
     prev = last = None
-    since = 0
+    since, recent = 0, {}
     for n, frame in enumerate(frames):
         small, y, rich, pair = _patient('while the cuts were sought', _judged, frame, device, prev, last, since)
+        found.rich.append(rich)
         if n:
             found.pairs.append(pair)
         if not n or pair.cut:
             found.cuts.append(n)
             found.firsts.append(small.cpu())
+        recent = {k: v for k, v in recent.items() if k > n - 3} | {n: y} | ({n - pair.back: last} if n and pair.cut else {})
+        if found.cuts[-1] >= max(n - 1, 1):
+            found.around.update({k: v.half().cpu() for k, v in recent.items() if k not in found.around})
         yield frame, not n or pair.cut
-        since = 1 if rich else since + 1
-        if rich:
+        since = 1 if rich >= TELLS else since + 1
+        if rich >= TELLS:
             last = y
         prev = y
+
+
+def _record(found: Scan, path: Path) -> None:
+    """What `cuts` saw, as an npz at `path`: `pairs`, a row per pair (n - 1, n) of the `columns` (its `Pair` but the cut,
+    NaN where not measured), `rich` per frame, `TELLS` and `CUT`, and the `lumas` (`Scan.around`) of the `frames`."""
+    at, nan = sorted(found.around), (math.nan, math.nan)
+    np.savez(path, columns=np.array(['tells', 'unexplained', 'back', 'alone first', 'alone second', 'lead rows',
+                                     'lead columns', 'led']), rich=np.array(found.rich), TELLS=TELLS, CUT=CUT,
+             pairs=np.array([(p.tells, p.unexplained, p.back, *(p.alone or nan), *(p.lead or nan), p.led)
+                             for p in found.pairs]).reshape(-1, 8), frames=np.array(at, int),
+             lumas=np.array([found.around[k].numpy() for k in at], np.float16))
 
 
 def _put(q: queue.Queue, item, going: Callable[[], bool]) -> bool:
@@ -572,7 +619,7 @@ def shots(source: Source, parts: Path, fps: Fraction = io.FPS_OUT, device: str =
     and converted with the software encoder, and its reasons say so; the next shot asks the card again (a shot passed
     through is not converted again: the error is raised).
     """
-    found = Scan([], [], []) if found is None else found
+    found = Scan([], [], [], [], {}) if found is None else found
     size, rate, step = source.size, cli.rate(fps), Fraction(source.fps) / Fraction(fps)
     bar = torch.ones(3, size[0], cli.DIVIDER, device=device)
     queues = [queue.Queue(BEHIND) for _ in range(1 + side)]
@@ -709,7 +756,8 @@ def convert(path: str | Path, start: float, duration: float, fps: Fraction = io.
     `side` `<name>-<rate>-side-by-side.mp4` (plain repetition left, the conversion right, each labelled with its shot
     and mode), `shots.jpg` (the first frame of every shot) and `shots.json` (per shot its frames, mode, why, what its
     candidates allow, tracks in brief, made up shares and seconds, 'decode' counting the cut scan; the cuts with their
-    scores; the seconds per stage). With `complete`, once those are written, `<name>-<rate>.mkv` too
+    scores; the seconds per stage) and `scan.npz` (what the scan saw of every pair: `_record`; the cuts follow from it
+    alone). With `complete`, once those are written, `<name>-<rate>.mkv` too
     (`write_complete`), its seconds as 'complete' beside 'mux'; where it cannot be written the run says why in one line
     and goes on. Returns that summary and the folder.
     """
@@ -719,7 +767,7 @@ def convert(path: str | Path, start: float, duration: float, fps: Fraction = io.
     began, name = time.time(), _name(path, start)
     folder = io.run_folder(name, what, {'video': str(path), 'start': start, 'duration': duration, 'fps': str(fps),
                                         'first frame': source.first, 'side by side': side, 'complete': complete})
-    parts, found, done = folder / 'parts', Scan([], [], []), []
+    parts, found, done = folder / 'parts', Scan([], [], [], [], {}), []
     for shot in shots(source, parts, fps, device, side, found):
         a, b = shot['frames']
         shot |= {'source frames': [source.first + a, source.first + b], 'start': round(_time(source, source.first + a), 3)}
@@ -744,12 +792,10 @@ def convert(path: str | Path, start: float, duration: float, fps: Fraction = io.
         'cuts': [{'frame': n, 'unexplained': round(found.pairs[n - 1].unexplained, 4),
                   'tells': round(found.pairs[n - 1].tells, 4), 'back': found.pairs[n - 1].back}
                  for n in found.cuts[1:]],
-        'closest non cuts': [{'frame': n + 1, 'unexplained': round(p.unexplained, 4), 'tells': round(p.tells, 4)}
-                             for n, p in sorted(enumerate(found.pairs), key=lambda x: -x[1].unexplained)
-                             if not p.cut][:5],
         'shots': done,
     }
     _sheet(found.firsts, [f'{s["shot"]} @{s["frames"][0]} {s["mode"]}' for s in done], folder / 'shots.jpg')
+    _record(found, folder / 'scan.npz')
     (folder / 'shots.json').write_text(json.dumps(summary, indent=1) + '\n')
     if complete:
         started = time.time()

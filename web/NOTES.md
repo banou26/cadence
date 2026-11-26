@@ -154,7 +154,7 @@ read-backs a shot. Submits are cut by what they measure (`src/pace.ts`, below).
   stopped here (37 one frame, 55 short, 16 still, 3 bound: 1,583 frames) and 225 go on to the seeds (24,148 frames); 83
   shots it links and then repeats are short. Every verdict equals the same stage's on the reference's own luma. The luma
   still test stops all 23 still shots of 2 frames or more and 10 shots the reference stops by its candidates.
-- Not built then: the seeds and the reach; built since (seeds1), at the end of this file.
+- Not built then: the seeds and the reach; built since (seeds1), further down, with their check at the end of this file.
 
 ## Timings of the seed-free scout (`npm run measure -- timing <label> 120`, 2026-11-24 06:55 to 07:14)
 
@@ -269,7 +269,7 @@ passes in one submit of 85 ms on the AMD part; repaired, one job a linked pair).
 - 5090, the nine timed shots, three alternations against the code before (busy card, an episode run beside: upper
   bounds): the median of the per-shot median ratios 1.09, their geometric mean 1.18 (334: 1.94, 41: 1.42), over the
   1.10 the specification set: each submit resolves and maps 16 bytes. Mapping every 8th submit of a measured kind is not
-  built.
+  built. (Not reproduced by the check below: the engines interleaved in one page give 1.02.)
 
 ## The seeds and the reach in the tab (seeds1, 2026-11-26 and 27)
 
@@ -398,3 +398,137 @@ seeds, peaks and zooms piece by piece instead); the middle card and the laptop.
   31,429 frames that reach the seeds at 6.7 ms is 3.5 minutes on the 5090; at 204 ms, 1.8 hours on the AMD part. The
   served table of the first build of the chain (pieces of one block on the 5090: 13 of its 18.9 ms a frame in the
   refinements) took 745 s for the 32,846 frames.
+
+## The check of the seeds (check-seeds1, 2026-11-27 05:05 to 07:00)
+
+By the checker's own runs, from a snapshot of the reference at 7be3e8b (its `tracks.py` is 8d18b5d's) and copies of
+`web/`; scripts, logs and results in `out/agents/check-seeds1/` (not in git). The machine carried other agents' jobs
+throughout (load 17 to 70; one to five other compute processes on the 5090 at every sample of every run): every 5090 time
+here is an upper bound.
+
+**The suite.** At 7be3e8b: `npm test` 50 of 50, `npm run check` clean, the GPU suite 154 of 154 on both adapters without
+the developer flag, 1,070 s, "left behind: none", 20 window checks with no window; no amdgpu line in the kernel log. With
+the repairs below: 187 of 187, 993 s. The pace's own GPU test still fails without the GPU's clock at this code (the clock
+made the page's again: 498 submits where at most 154 are allowed, and a submit of 107 ms on the page's clock).
+
+**The verdict table again, 124 shots** (the 59 attempted, the 34 nearest the two stops, 31 others; 9,734 frames; the served
+plane through `measure table`, the tab's luma by decoding the whole episode in order twice):
+
+| | served Y plane | the tab's luma |
+| --- | ---: | ---: |
+| attempted shots (59) stopped | 0 | 0 |
+| the least an attempted shot allows | 0.00896 (535) | 0.00863 (535) |
+| of the 47 the reference stops by its candidates, stopped at 0.0045 | 32 | 37 |
+| the same at 0.005 | 46 | 45 |
+| what the candidates allow, times the reference's fed the same luma | 0.993 to 1.007 (123 shots) | 0.995 to 1.014 (98 shots) |
+| verdict at 0.0045 other than the reference's on that luma | none | none |
+
+- The reference fed the served plane is the checker's own run (`mut_ref.py`, `served.jsonl`: every one of the 124, the
+  attempted shots 0.994 to 1.002; its `candidates` and `reach` took 14.7 ms a frame on its own luma on the busy card);
+  fed the tab's luma it is P6's (508 left out: its first frame was wrong in both decodes). Shot 538: the reference on the served plane allows 0.0064830 at 8/3 codes (no pick moves there), on its own luma
+  0.0038395 at 6.2 codes; the tab on the plane 0.00648. 544 alike (0.00411 for 0.00232). The plane, not the port.
+- The scout's results are the same to the last digit from one run to the next on one GPU (112 shots of 112 whose frames
+  were the same). Between the two GPUs tau and the reach differ in the last digits on some shots (shot 343: 0.9991 of the
+  reference's reach on the 5090, 1.0000 on the AMD part): the refinement's sums are not held to one rounding.
+
+**The first frame read after frames closed unread is sometimes an earlier picture.** The checker's two decodes read only
+the frames of its chosen shots; every other frame was closed at once, unread (the episode still decoded in order, at
+most 4 frames and 8 chunks waiting). In the first (33,219 frames, 124 shots read, one timestamp out of order) the FIRST
+frame of 12 of the 80 shots read right after unread frames was a picture from before the cut, and of none of the 44 read
+right after a shot that was read: 21, 41, 82, 111, 201, 340, 411, 463, 483, 489, 495, 508 (their first pair counts 1.4
+to 2.0 million pixels outside where the reference counts 27 to 149,071; the unread run before them was 3 to 185 frames).
+In the second (20 shots read and stored, each after unread frames, 1,009 frames, two timestamps out of order) the first
+frame of one shot again, 508: the picture of two frames earlier (61 codes from its own, 2.0 from that one, against the
+software decode: `frames_check.py`); the other 1,008 frames are their own pictures. No frame inside a shot was wrong:
+the other 112 shots of the first decode equal the builder's decode in every number, and the second gave the builder's
+numbers again on 11 of the 12. The builder's decode, which read every shot of 4 frames or more, shows no such first pair
+on any of its 371 shots. What a wrong first frame did: 111 went on (0.00475) where it is stopped (0.00391); the
+attempted shot 340 allowed 0.0388 for 0.0216, 495 0.0392 for 0.0451. No attempted shot was stopped. Nothing in the
+engine checks a frame yet; a seek is this same pattern (the second pass's check: 1 of 30).
+
+**The three cases of tab luma over the specification's 0.6 codes are right pictures.** 463: every frame 0.606 to 0.612
+codes from the reference's at the mean, all of one sign, every other frame 1.39 times farther or more; 526: 0.747 to
+0.750, 1.17 times; 166: its last frame alone (0.77; the frame before it is 86 codes away in the reference too). No pixel
+over 2 codes. The difference is a steady offset a shot, not noise: a mean of 0.6 was the wrong check, "nearer its own
+picture than any neighbour" the right one.
+
+**The transform against the reference's.**
+
+- Surfaces and maps on 13 pairs of the checker's choice, both GPUs (11 from other golden shots, and the two of the
+  episode where the reference's own surface lies farthest from one made in doubles: 500:38, 1.55e-5, and 26:11,
+  3.3e-6): the ten maps equal to the bit (9.98 M points a pair), every surface within 0.14 of the bound. On those two
+  the tab lies 3.2e-8 and 1.2e-6 from the doubles. Every other pair has the reference within 1.2e-7, so the bound that
+  was really tried is its floor of 1e-6. The surfaces are not the same bits on the two GPUs (the largest distance differs
+  on 3 of 11 pairs); the lines are.
+- The tab's own seeds of every linked pair of the 24 golden shots (1,296 pairs, 82,944 slots, at risk or not, 5090):
+  heights within 4.5e-7, shifts within 1.2e-4 px, no slot on the other side of its least (54 lie within 1e-4 of it), the
+  best scale the reference's on all, the seeds' models the reference's in the same order on 1,296 of 1,296. Translation
+  seeds within 1.3e-4 px; kept zoom seeds within 0.65 px (9 zooms of 1,296 over 0.05 px). A pair of equal frames has a
+  surface of zeros where every point is a top: its slots differ (height 0, under every least).
+- So the transform's differences end at the seeds: none comes or goes. What moves the candidates after is the float32
+  refinement. The specification's proof (noise of 1e-5 on every surface, no verdict of 272 shots) is a measurement on one
+  episode with one draw of noise, 8 to 80 times what the port really differs by; it is not a proof for other footage.
+
+**Three mutations the chain left green, decided by the reference** (`mut_ref.py`: the mutation made in the snapshot's own
+source, 16 golden shots; a copy of the quantile with no change gives the snapshot's values to the bit):
+
+| mutation | in the reference | the test that now turns red |
+| --- | --- | --- |
+| a cell needs 13 of its 16 points, not 12 | 683 of 1,768 supports move, by up to 2,323 points, on 15 shots; the reach by -0.9% to +0.05% | a pass fed the reference's candidates (4 of 15 fail) |
+| the cover's least energy without the identity's | candidates change on 2 shots (535, 113); the reach by up to +0.19% | the same (14 of 15 fail) |
+| the quantile's two ranks one higher | tau on 13 shots (up to 9.6e-4 of it), 678 of 1,761 supports; the reach by -0.46% to +0.12% | the ranks on the card fed the reference's counts |
+
+No verdict of the 16 changed, but each can change a candidate, so each is now held. Fed the reference's own candidates
+and tau (`harness/seeds.ts` `seedsPass`; `pairsPasses` takes the number of refinements), a pass of the tab gives most
+counts to the point: over 11 golden shots no gain or support moved by more than 31 points, where the first mutation
+moves a support by up to 144 and the second a gain by up to 224. The tests hold 40 points on shots 343, 19, 303, 1 and
+529, three passes, both GPUs.
+
+**Repaired.**
+
+- A chunk of 8 linked pairs was refined as two calls when a segment of 64 seeded pairs ended inside it (the segments ran
+  over the list of pairs that hold a seed besides the identity): shot 6, chunk 64, unions of 4,568 and 50,437 points for
+  the reference's one of 51,816; shot 0, chunk 192, 51,736 and 67,682 for 104,761. The stride k was 1 on both sides
+  there, so no point changed on the golden shots; where a cut union falls under 131,072 points and the whole does not,
+  the points change. A segment now holds whole chunks; the GPU test runs shot 6 and holds every chunk to one call a pass
+  with the reference's union within 1% and its stride.
+- `golden.py seedtable` on the reference's own luma raised (the shot's luma was made after `_luma` was replaced): it
+  runs now, 0.00211 and 0.05577 for shots 19 and 343.
+- The peaks' check skipped a slot without a peak whenever its window held another: it is held to have none here too.
+
+**The pace by the GPU's clock.**
+
+- AMD part, busy page (main thread taken 30 ms of every 40) beside a second device (17 ms passes back to back), the
+  scout WITH its seeds, each arm from a pace that has measured nothing: the cuts do not move (shot 41: 1,698 to 1,839
+  submits busy, 1,701 to 1,797 quiet; shot 113: 1,662 to 1,679, 1,692 to 1,710) and neither does the GPU's time (383 to
+  393 ms a frame for 399 to 401; 126.5 for 127 to 129). The wall does: 1.5 to 1.9 times the quiet wall (a third of the
+  submits are awaited, each through the late page). Longest pass on the GPU's clock 61.5 ms (shot 113, a first run; a
+  single job 36 at most), longest submit by the harness's own stamps 95.6 ms.
+- 5090, the engine on the GPU's clock against the same engine with the device's timestamps hidden (the page's clock),
+  interleaved in one page on the same frames, 36 runs an arm a shot, nine shots: 1.02 by the best run (0.82 to 1.42 by
+  shot), 0.985 by the median, 7 submits and none awaited in every arm; an engine that never asks the pace: 1.06 and
+  0.99. The builder's 1.09 and 1.18 came from six rig sessions of nine runs a shot (0.77 to 1.94 by shot): noise.
+
+**Time, ms a source frame, the scout with its seeds, the eleven timed golden shots (1,709 frames).** The harness read
+every pair of timestamps the page maps itself: its sums equal the engine's.
+
+| | wall | GPU | share of 41.7 ms | model |
+| --- | ---: | ---: | --- | ---: |
+| 5090 (2 to 3 other jobs at every sample: upper bounds) | 4.9 | 2.9 | 12% by the wall, 7% by the GPU | 2.1 |
+| AMD part | 178 | 158 | 4.3 times all of it by the wall, 3.8 by the GPU | 100 |
+
+- AMD by stage (GPU): the scale search 37.2, the refinements of `_pairs` 34.0, the zoom's refinement 29.4, readings,
+  energies, cover and decisive 23.7, inverses and peaks 14.3, forward transforms 12.1, the seed-free part 4.7, levels
+  1.6, `_noise` 0.9, the bound 0.7. 5090, in that order: 0.51, 0.51, 0.59, 0.31, 0.35, 0.51, 0.05, 0.03, 0.05, 0.01.
+- AMD: longest pass on the GPU's clock 58.8 ms (shot 44, a group in a first run), a single job 35.2 at most, longest
+  submit on the page's clock 64.2; the two longest shots (99, 5) 27.5 and 32.9; no amdgpu line in the kernel log.
+- Read-backs: 12 to 34 a shot, 20.5 at the mean. Submits: 701 to 4,196 a shot on the 5090 (7,759 on the AMD part for
+  shot 0, 3,566 of them awaited): on the 5090 the wall is 1.7 times the GPU's time, most of it the submits themselves.
+- The served table's 124 shots took 12.1 ms a frame on the 5090 (attempted 14.9, stopped 11.1, linked then repeated
+  8.9; a sample heavy with shots near the stop, beside another rig of the checker's). The episode's scout, never run end
+  to end with this code: 155 s by the timed shots' rate, 354 s by the table's rates by kind, on the 5090; 93 minutes on
+  the AMD part (178 ms for the 31,429 frames that reach the seeds). All three are estimates.
+
+**Left.** `verdicts.json` holds no tau, `stepped` or full reach (specification 8.4). `_noise` fed the reference's seeds
+(its gains, the residual under the best seed, the 5 x 5 test) has no check of its own. Nothing holds the scout to one
+result on both GPUs.

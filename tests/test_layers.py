@@ -11,6 +11,7 @@ from scipy import ndimage
 
 from cadence import geometry as g
 from cadence import layers, render, synth
+from cadence import tracks as tracks_
 from cadence.io import to_float
 from cadence.model import Track
 
@@ -621,7 +622,7 @@ def outline(device, with_back: list[bool]) -> tuple[list, Track, Track]:
     for back in with_back:
         edges.append(edges[-1] + (6 if back else 1))
     move = lambda v: torch.stack([g.translation(v * n, 0.0, device) for n in range(len(edges))])
-    proof = [layers.Evidence(x < e, x >= e, x >= e, none, none) for e in edges]
+    proof = [layers.Evidence(x < e, x >= e, x >= e, none, none, none) for e in edges]
     return proof, Track(move(6.0), 'translation', (48, 160), 0.5), Track(move(1.0), 'translation', (48, 160), 0.1)
 
 
@@ -976,6 +977,109 @@ def test_a_soft_flake_riding_the_backdrop_moves_whole(device):
         assert int((front & (flake(n)[1] > 0.05)).sum()) == 0, n
 
 
+TALL = (240, 320)
+SNOW = ((60, 30, 4), (250, 60, 4), (150, 120, 5), (290, 170, 4), (110, 200, 4), (200, 20, 3))
+
+
+def tall(device) -> tuple[torch.Tensor, torch.Tensor]:
+    return torch.meshgrid(*(torch.arange(s, device=device, dtype=torch.float64) for s in TALL), indexing='ij')
+
+
+def tilt(n: float) -> float:
+    """How far a backdrop tilting down 8 px a frame, 2 px faster each frame, has slid at frame `n`."""
+    k = int(n)
+    return k * (7 + k) + (n - k) * (8 + 2 * k)
+
+
+def canopy(device, n: int, at: float) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """A flat canopy outlined in ink 2 px wide, its edges ramps 2 px wide, riding a backdrop slid `at` px down, scaled
+    0.4% a frame about its left side, so its right outline drifts about 1 px a frame against the backdrop (ep-a38's
+    wagon): its premultiplied colour and coverage as frame `n` draws it, and its signed distance."""
+    y, x = tall(device)
+    s = 1 - 0.004 * n
+    qx, qy = (30 + (x - 30) / s - 155).abs() - 100, (40 + (y - at - 40) / s - 40).abs() - 5
+    sd = (torch.hypot(qx.clamp(min=0), qy.clamp(min=0)) + torch.maximum(qx, qy).clamp(max=0) - 25) * s
+    inside, inner = (0.5 - sd / 2).clamp(0, 1), (0.5 - sd / 2 - 1).clamp(0, 1)
+    rgb = lambda c: torch.tensor(c, device=device, dtype=torch.float64)[:, None, None]
+    return (rgb((0.55, 0.68, 0.8)) * inner + rgb(INK) * (inside - inner)).float(), inside.float(), sd
+
+
+def snow(device, n: int, places=SNOW) -> torch.Tensor:
+    """The coverage of soft flakes falling 2.5 px a frame on screen at frame `n`."""
+    y, x = tall(device)
+    return torch.stack([(1 - (torch.hypot(x - fx, y - fy - 2.5 * n) - r) / 3).clamp(0, 1) for fx, fy, r in places]).amax(0).float()
+
+
+def test_a_cel_that_drifts_a_pixel_a_frame_on_the_backdrop_moves_with_it_and_the_snow_holds(device):
+    """Frames 3 to 8 of 12, away from the shot's ends and 16 px from any flake. Measured with lost paint unlike the plate
+    front even where it rides the backdrop: 81 to 481 px held within 6 px of the outline a frame, 192 to 454 px of an
+    output over 24 codes off the truth."""
+    gen = torch.Generator().manual_seed(0)
+    y, x = tall(device)
+    night = lambda at: (texture(x, y - at) - 0.1).float()
+    frames = []
+    for n in range(12):
+        p, a, _ = canopy(device, n, tilt(n))
+        image = (p + (1 - a) * night(tilt(n))) * (1 - snow(device, n)) + 0.92 * snow(device, n)
+        frames.append(((image + CODE * torch.randn(image.shape, generator=gen).to(device)).clamp(0, 1) * 65535).round()
+                      .to(torch.uint16))
+    frames, eye = torch.stack(frames), torch.eye(3, dtype=torch.float64, device=device)
+    tracks = [Track(torch.stack([g.translation(0.0, float(tilt(n)), device) for n in range(12)]), 'translation', TALL, 0.6),
+              Track(eye.repeat(12, 1, 1), 'identity', TALL, 0.05)]
+    lay = layers.split(frames, tracks)
+    for n in range(3, 9):
+        front, near = lay(n)[1].transmission.amax(0) < 0.5, layers.dilate(snow(device, n) > 0, 16)
+        assert int((front & (canopy(device, n, tilt(n))[2].abs() < 6) & ~near).sum()) == 0, n
+        assert float(front[snow(device, n) > 0.5].float().mean()) > 0.95, n
+        for t in (n - 0.4, n + 0.4):
+            at = float(tracks_.sample(tracks[0], t)[1, 2])
+            p, a, sd = canopy(device, n, at)
+            err = (render.at(frames, tracks, n, t, lay) - p - (1 - a) * night(at)).abs().amax(0)
+            assert int((err[(sd < 6) & ~near] > 24 * CODE).sum()) == 0, (n, t)
+
+
+@pytest.mark.xfail(strict=True, reason='flat paint beside a flake matches where it stands while the backdrop\'s reading '
+                   'lands on the flake in the neighbour, so it is proven front; the label is carried along the flat band '
+                   'and the rows the band reads past the frame\'s bottom are held as unseen (ep-a38\'s snow bank, 0 of 156 '
+                   'held pixels proven to move: the gate is blind to it)')
+def test_a_pale_band_leaving_by_the_bottom_beside_a_flake_is_not_held_in_a_block(device):
+    """Measured: 46 to 199 px of the band held 3 px or more from a flake a frame, frames 0 to 6."""
+    gen = torch.Generator().manual_seed(1)
+    y, x = tall(device)
+    flakes = ((150, 196, 5), (60, 170, 4), (250, 120, 4))
+    band = lambda n: ((y - tilt(n) - 150).clamp(0, 1) * (190 - y + tilt(n)).clamp(0, 1)).float()
+    frames = []
+    for n in range(10):
+        image = (texture(x, y - tilt(n)) - 0.1).float() * (1 - band(n)) + torch.tensor([0.82, 0.85, 0.9], device=device)[:, None, None] * band(n)
+        image = image * (1 - snow(device, n, flakes)) + 0.95 * snow(device, n, flakes)
+        frames.append(((image + CODE * torch.randn(image.shape, generator=gen).to(device)).clamp(0, 1) * 65535).round()
+                      .to(torch.uint16))
+    eye = torch.eye(3, dtype=torch.float64, device=device)
+    tracks = [Track(torch.stack([g.translation(0.0, float(tilt(n)), device) for n in range(10)]), 'translation', TALL, 0.6),
+              Track(eye.repeat(10, 1, 1), 'identity', TALL, 0.05)]
+    lay = layers.split(torch.stack(frames), tracks)
+    for n in range(7):
+        held = (lay(n)[1].transmission.amax(0) < 0.5) & (band(n) > 0.5) & ~layers.dilate(snow(device, n, flakes) > 0, 3)
+        assert int(held.sum()) <= 10, n
+
+
+def test_held_credit_text_over_a_soft_moving_sky_stays_whole(device):
+    """Thin soft strokes held over a soft sky sliding 9.3 px a frame (the end credits, ep-a532): the text keeps its
+    source timing. Measured: at most 3 of its pixels over 8 codes off the truth an output."""
+    y, x = pixels(device)
+    strokes = [line(60 + 14 * i, 60, 60 + 14 * i + 8 * (i % 2), 100, 2.5) for i in range(14)] + [line(60, 80, 250, 80, 2.0)]
+    cover = (0.5 - torch.stack([s(x, y) for s in strokes]).amin(0) / 1.5).clamp(0, 1).float()
+    ink = torch.tensor((0.92, 0.9, 0.85), device=device)[:, None, None]
+    gen = torch.Generator().manual_seed(0)
+    frames = [cover * ink + (1 - cover) * soft_sky(device, n)[0] + CODE * torch.randn(3, *SIZE, generator=gen).to(device)
+              for n in range(14)]
+    s = scene(device, count=14)._replace(frames=torch.stack([(f.clamp(0, 1) * 65535).round().to(torch.uint16) for f in frames]))
+    lay = layers.split(s.frames, s.tracks)
+    for n in range(2, 12):
+        for t in (n - 0.4, n + 0.4):
+            err = (render.at(s.frames, s.tracks, n, t, lay) - cover * ink - (1 - cover) * soft_sky(device, t)[0]).abs().amax(0)
+            assert int((err[cover > 0.05] > 8 * CODE).sum()) <= 10, (n, t)
+
 def shaded(device, n):
     """A drawing filled with soft shading inside an ink outline, redrawn on twos two backdrop steps further each time
     (it travels with the backdrop by redraws): its premultiplied colour and coverage at frame `n`."""
@@ -1147,7 +1251,7 @@ def test_a_held_speck_touching_moved_paint_by_a_corner_is_one_piece_with_it(devi
     held, moved = z.clone(), z.clone()
     held[2:4, 2:4] = True
     moved[4:8, 4:8] = True
-    assert not layers._moving(held, moved, layers.Evidence(held, z, moved, z, z)).any()
+    assert not layers._moving(held, moved, layers.Evidence(held, z, moved, z, z, z)).any()
 
 
 def test_nearer_compares_exact_distances_and_a_tie_is_not_nearer(device):

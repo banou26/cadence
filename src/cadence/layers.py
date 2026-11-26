@@ -47,13 +47,16 @@ class Evidence(NamedTuple):
     backdrop to every neighbour; `once`: to at least one (a redrawn part can travel like the backdrop for one
     pair). `either`: no neighbour can tell the two readings apart (flat paint). `lost`: a neighbour can tell them
     apart but neither explains the pixel, and no neighbour explains it (a redraw, or its place there is covered); a
-    neighbour across which a moving front is redrawn explains nothing by the backdrop's reading.
+    neighbour across which a moving front is redrawn explains nothing by the backdrop's reading. `rides`: lost, yet
+    every neighbour that tells finds it within a pixel of the backdrop's step (the 3 x 3 interval test) and not where
+    it stands: a cel drifting on the backdrop by a pixel a frame (ep-a38's canopy).
     """
     front: Tensor
     back: Tensor
     once: Tensor
     either: Tensor
     lost: Tensor
+    rides: Tensor
 
 
 def dilate(mask: Tensor, r: int) -> Tensor:
@@ -146,9 +149,10 @@ def _range(c: Tensor, m: Tensor, size: tuple[int, int]) -> tuple[Tensor, Tensor,
 def _pair(a: Tensor, c: Tensor, back: Tensor, front: Tensor, thr: float, alone: bool = False) -> tuple[Tensor, ...]:
     """Frame `a` read in its neighbour `c` under the backdrop's step `back` and the front's step `front`: how far `a`
     (the lighting change removed) falls outside each reading's range, how far apart the two readings are, where both
-    lie inside `c`, where `a` lies over OFF outside `c`'s 3 x 3 in the front's coordinates, and where `c` shows `a`
-    unchanged there (3 x 3 interval test), with `alone` only where the backdrop's step does not show it unchanged too
-    (flat paint matches under both)."""
+    lie inside `c`, where `a` lies over OFF outside `c`'s 3 x 3 in the front's coordinates, where the 3 x 3 interval
+    test explains `a` under the backdrop's step and not the front's (it rides the backdrop within a pixel), and where
+    `c` shows `a` unchanged in the front's coordinates (that test), with `alone` only where the backdrop's step does not
+    show it unchanged too (flat paint matches under both)."""
     size = tuple(a.shape[-2:])
     behind, inside_b = geometry.warp(c, back)
     ahead, inside_f = geometry.warp(c, front)
@@ -162,7 +166,8 @@ def _pair(a: Tensor, c: Tensor, back: Tensor, front: Tensor, thr: float, alone: 
     rb = (F.relu(lo_b - lit) + F.relu(lit - hi_b)).amax(0)
     rf = (F.relu(lo_f - lit) + F.relu(lit - hi_f)).amax(0)
     apart = (at_f - at_b).abs().amax(0)
-    return rb, rf, apart, inside, rough_f > OFF, (rough_f < thr) & inside_f & ~(alone & (rough_b < thr))
+    return (rb, rf, apart, inside, rough_f > OFF, (rough_b < thr) & (rough_f >= thr),
+            (rough_f < thr) & inside_f & ~(alone & (rough_b < thr)))
 
 
 def evidence(frames: Tensor, back: Track, n: int, thr: float, front: Track | None = None) -> Evidence:
@@ -190,15 +195,15 @@ def _evidence(frames: Tensor, back: Track, n: int, thr: float,
     eye = torch.eye(3, dtype=torch.float64, device=a.device)
     alone = front is not None and len(tracks_.runs(front)) > 1
     ahead, once, told, passed = (torch.zeros(a.shape[-2:], dtype=torch.bool, device=a.device) for _ in range(4))
-    every, kept, pairs = torch.ones_like(ahead), {}, {}
+    every, rides, kept, pairs = torch.ones_like(ahead), torch.ones_like(ahead), {}, {}
     for m in (n - 1, n + 1):
         if 0 <= m < len(frames):
             still = eye if front is None else _step(front, n, m)
             *pairs[m], kept[m] = _pair(a, to_float(frames[m]), _step(back, n, m), still, thr, alone)
-    proven = {m: (apart > 2 * thr) & inside & (rf < thr) & (rb >= thr) for m, (rb, rf, apart, inside, _) in pairs.items()}
+    proven = {m: (apart > 2 * thr) & inside & (rf < thr) & (rb >= thr) for m, (rb, rf, apart, inside, *_) in pairs.items()}
     redrawn = {m: (proven[2 * n - m] & inside & off).sum().double() / (proven[2 * n - m] & inside).sum().clamp(min=1)
-               for m, (*_, inside, off) in pairs.items() if alone and 2 * n - m in pairs}
-    for m, (rb, rf, apart, inside, _) in pairs.items():
+               for m, (*_, inside, off, _) in pairs.items() if alone and 2 * n - m in pairs}
+    for m, (rb, rf, apart, inside, _, drift) in pairs.items():
         proves = redrawn[m] <= redrawn[2 * n - m].clamp(min=DRAWN) if m in redrawn else True
         tells = (apart > 2 * thr) & inside
         follows = tells & (rb < thr) & (rf >= thr)
@@ -207,8 +212,10 @@ def _evidence(frames: Tensor, back: Track, n: int, thr: float,
         every &= follows | ~inside
         told |= tells
         passed |= tells & (rf < thr) | follows & proves
+        rides &= drift & proves | ~tells
     clash = ahead & once
-    return Evidence(ahead & ~clash, every & once & ~clash, once & ~clash, ~told, told & ~passed), kept
+    lost = told & ~passed
+    return Evidence(ahead & ~clash, every & once & ~clash, once & ~clash, ~told, lost, lost & rides), kept
 
 
 def _regions(a: Tensor, front: Tensor, back: Tensor, thr: float) -> Tensor:
@@ -239,7 +246,8 @@ def _regions(a: Tensor, front: Tensor, back: Tensor, thr: float) -> Tensor:
 def _label(a: Tensor, ev: Evidence, b: Tensor, known: Tensor, ok: Tensor, inside: Tensor, thr: float,
            reach: int | None = None) -> tuple[Tensor, Tensor, Tensor]:
     """A frame's front mask, lighting field and the pixels unlike the plate. Decided front: it held while the backdrop
-    moved, or it is unlike the plate and `lost` or flat nearer a pixel that held than one that moved (`inside`, from
+    moved, or it is unlike the plate and `lost` (not riding the backdrop: what drifts on it by a pixel is no proof of
+    holding, and is left to `_regions`) or flat nearer a pixel that held than one that moved (`inside`, from
     `nearer`), or, with `reach` (a frame with one neighbour), it is `lost` and the plate knows nothing within `reach` px
     of it: nothing can tell it, so it keeps its source timing. Decided back: it moved with the backdrop, or it is `lost`
     and like the plate. The rest is left to `_regions`. The lighting field is read from the pixels `ok`, which must be
@@ -248,7 +256,7 @@ def _label(a: Tensor, ev: Evidence, b: Tensor, known: Tensor, ok: Tensor, inside
     lit = b + field(light, tuple(a.shape[-2:]))
     off = (F.relu(-F.max_pool2d(-lit[None], 3, 1, 1)[0] - a) + F.relu(a - F.max_pool2d(lit[None], 3, 1, 1)[0])).amax(0)
     like, unlike = (off < PLATE * thr) & known, (off >= PLATE * thr) & known
-    front = ev.front | ((ev.lost | (ev.either & inside)) & unlike)
+    front = ev.front | ((ev.lost & ~ev.rides | (ev.either & inside)) & unlike)
     if reach is not None:
         front = front | (ev.lost & ~dilate(known, reach))
     return _moving(_regions(a, front, ev.once | (ev.lost & like), thr), unlike, ev), light, unlike
@@ -536,7 +544,8 @@ def split(frames: Tensor, tracks: list[Track]) -> Callable[..., list[Layer]] | N
         for m, take in takes:
             behind = torch.where(take[None], geometry.warp(frame(m) - shine(m), _step(back, n, m))[0], behind)
         behind = torch.where(own[None], a - shine(n), torch.where((glows & known)[None], lit, behind))
-        trans = torch.where((pockets | unseen | (ever[n][0].to(frames.device) > 0)) & ~free, 0.0, trans)[None].expand_as(a)
+        ever_n = (ever[n][0].to(frames.device) > 0) & dilate(fronts[n], max(1, round(sweep(n)[1] / 2)))
+        trans = torch.where((pockets | unseen | ever_n) & ~free, 0.0, trans)[None].expand_as(a)
         out = [Layer(bi, behind, torch.zeros_like(a)), Layer(fi, a - trans * behind, trans)]
         while len(cache) >= KEEP:
             cache.pop(next(iter(cache)))

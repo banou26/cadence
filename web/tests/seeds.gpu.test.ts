@@ -96,10 +96,13 @@ const STOP = 0.0045
 const ATTEMPTED = ['converted', 'refused']
 
 describe.for(['default', 'low-power'] as const)('the seeds and the reach on %s', (power) => {
-  const strongest = { both: 0, within025: 0, within005: 0, oneSide: 0, support: 0, pairs: 0 }
+  const strongest = { both: 0, within025: 0, within005: 0, oneSide: 0, support: 0, pairs: 0, tauExact: 0 }
   it.for(SHOTS)('shot %i: tau, the stride, every pair\'s candidates and the reach as the reference\'s', { timeout: 900_000 }, async (shot) => {
     const answer = await call(page, 'seedsShot', [shot, power], 890_000)
     writeResult(`seeds-shot-${shot}-${power}.json`, answer)
+    strongest.tauExact += answer.tauExact ? 1 : 0
+    // the pairs the bound skips are the reference's (its B under LEAST), but where B moves with a tau not equal
+    expect(answer.skippedOff).toBeLessThanOrEqual(answer.tauExact ? 0 : 2)
     for (const k of ['both', 'within025', 'within005', 'oneSide', 'support'] as const) strongest[k] += answer.strongest[k]
     strongest.pairs += answer.pairs
     expect(answer.uncaptured).toEqual([])
@@ -129,6 +132,8 @@ describe.for(['default', 'low-power'] as const)('the seeds and the reach on %s',
     expect(strongest.oneSide).toBeLessThanOrEqual(0.02 * strongest.pairs)
     // chained, the candidates themselves move (class 2): 243 and 244 of 249 within the band, 2026-11-27
     expect(strongest.support / strongest.both).toBeGreaterThanOrEqual(0.95)
+    // tau is equal to the bit on 5 of the 11 shots (2026-11-27): reported, not held
+    writeResult(`seeds-tau-exact-${power}.json`, { shots: strongest.tauExact })
   })
 })
 

@@ -412,7 +412,8 @@ export const seedsShot = async (shot: number, power: Power, runs = 1, luma: 'see
   const both = pairs.filter((p) => 'same' in p.strongest)
   return {
     shot, power, info: g.info, n: c.n, kind: c.kind, luma,
-    verdict: r.verdict, tau: [r.noise?.tau, tau], tauRatio: (r.noise?.tau ?? NaN) / tau, stepped: [r.noise?.stepped, c.stepped], stride: [r.stride, c.stride],
+    verdict: r.verdict, tau: [r.noise?.tau, tau], tauRatio: (r.noise?.tau ?? NaN) / tau, tauExact: r.noise?.tau === tau,
+    skippedOff: (r.pairs ?? []).filter((p, q) => p.skipped !== (c.pairs[q]!.B < 1037)).length, stepped: [r.noise?.stepped, c.stepped], stride: [r.stride, c.stride],
     allows: [r.allows, Number(c.reach)], reachRatio: (r.allows ?? NaN) / Number(c.reach),
     picks: { moves: [r.noise?.moves, c.picks.map((p) => p.moves)], gains: [r.noise?.gains, c.picks.map((p) => p.gain)] },
     pairs: pairs.length, B: pairs.filter((p) => p.B[0] !== p.B[1]).length,

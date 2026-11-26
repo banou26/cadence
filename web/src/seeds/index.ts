@@ -28,6 +28,7 @@ const MOST = 13
 const SLOT_BYTES = 112 * 16
 const JOB_STRIDE = 256
 const SEGMENT = 64
+const CHUNK = 8
 const MODEL: Record<Model, number> = { identity: 0, translation: 1, similarity: 2 }
 
 // a pair's candidates as pairs.wgsl reads them: 13 (six numbers, model), then kept and alive, 16 each
@@ -231,22 +232,33 @@ export const seedsOn = async (g: Gpu) => {
     return out
   }
 
+  type PassLog = { q: number, pass: number, into: number, cover: [number, number][], keep: number[], prunes: number[][] }
   type Active = {
     q: number, a: number, b: number, k: number, models: Model[], alive: number[], kept: number[], supports: number[],
     cands: GPUBuffer, energy: GPUBuffer, table: GPUBuffer, sup: GPUBuffer, mask: GPUBuffer, cells: GPUBuffer, done: boolean,
-    final?: Float32Array,
+    final?: Float32Array, log?: PassLog,
   }
 
   /** tracks._pairs on the pairs that hold a candidate besides the identity (spec 4.8, 4.9), in segments of 64: three
    * passes of energies, cover (on the host, from each pair's table of patterns), decisive and pruning (the host picks
-   * the weakest; a pair with one to drop is asked again), and between them the refinements of every chunk of 8. */
-  const pairsPasses = async (frames: GPUBuffer[], seeds: Seed[][], linked: [number, number][], tau: number, keep: boolean, sub: Submitter, tally: Tally, debug?: Record<string, unknown>[]) => {
+   * the weakest; a pair with one to drop is asked again), and between them the refinements of every chunk of 8.
+   * `rounds` refinements, so `rounds` + 1 passes: the reference's 2, or 0 to judge the candidates given as they are (a
+   * check fed the reference's own). `debug` gets every pass of a pair (its cover's steps, what the cover kept, the
+   * supports of each pruning) and every refinement's union. */
+  const pairsPasses = async (frames: GPUBuffer[], seeds: Seed[][], linked: [number, number][], tau: number, keep: boolean, sub: Submitter, tally: Tally, debug?: Record<string, unknown>[], rounds = 2) => {
     const result: (Candidate[] | undefined)[] = linked.map(() => undefined)
     const unions: Record<string, unknown>[] = []
     const cellsOut: GPUBuffer[] = []
     const which = linked.map((_, q) => q).filter((q) => seeds[q] && seeds[q]!.length > 1)
-    for (let s0 = 0; s0 < which.length; s0 += SEGMENT) {
-      const segment = which.slice(s0, s0 + SEGMENT)
+    // a segment holds whole chunks: a chunk's refinement shares one list of points (spec 4.9), and cut in two it makes
+    // two unions (shot 6: 4,568 and 50,437 points for the reference's one of 51,816)
+    const segments: number[][] = []
+    for (const q of which) {
+      const last = segments.at(-1)
+      if (last && (Math.floor(last.at(-1)! / CHUNK) === Math.floor(q / CHUNK) || last.length + CHUNK <= SEGMENT)) last.push(q)
+      else segments.push([q])
+    }
+    for (const segment of segments) {
       const active: Active[] = segment.map((q) => {
         const list = seeds[q]!
         const c = candsData(list.map((s) => ({ model: s.model, six: sixOfSeed(s) })))
@@ -263,7 +275,7 @@ export const seedsOn = async (g: Gpu) => {
         device.queue.writeBuffer(p.cands, 13 * 32, u)
       }
       const scale = tau / 2
-      for (let it = 0; it < 3; it++) {
+      for (let it = 0; it <= rounds; it++) {
         const live = active.filter((p) => !p.done)
         if (!live.length) break
         for (const p of live) {
@@ -290,7 +302,10 @@ export const seedsOn = async (g: Gpu) => {
         for (const p of live) {
           const table = new Uint32Array(tables, at, 1 << p.alive.length)
           at += 4 << p.alive.length
-          p.kept = cover(table, p.alive.length).keep
+          const covered = cover(table, p.alive.length)
+          p.kept = covered.keep
+          p.log = { q: p.q, pass: it, into: p.alive.length, cover: covered.steps, keep: covered.keep, prunes: [] }
+          debug?.push(p.log)
         }
         // the pruning: decisive on the kept, the weakest dropped while under LEAST, every pair at once
         let asking = live.filter((p) => p.kept.length > 1)
@@ -301,16 +316,17 @@ export const seedsOn = async (g: Gpu) => {
             device.queue.writeBuffer(p.sup, 0, new Uint32Array(16))
           }
           await sub.group('decisive', asking.flatMap((p) => bands(p.kept.length).map(({ band, weight }): Weighted => {
-            const u = uni(p.alive.length, p.kept.length, keep && it === 2, band)
+            const u = uni(p.alive.length, p.kept.length, keep && it === rounds, band)
             return [(pass) => dispatch(pass, pipes.decisive, [u, frames[p.a]!, frames[p.b]!, xs, p.cands, undefined, p.energy, p.sup, p.mask, p.cells], 60, band[1] - band[0]), weight]
           })), tally)
-          const sups = new Uint32Array(await sub.readBack(tally, asking.flatMap((p): [GPUBuffer, number][] => [[p.sup, 64], ...(it === 2 ? [[p.cands, 13 * 32] as [GPUBuffer, number]] : [])])))
+          const sups = new Uint32Array(await sub.readBack(tally, asking.flatMap((p): [GPUBuffer, number][] => [[p.sup, 64], ...(it === rounds ? [[p.cands, 13 * 32] as [GPUBuffer, number]] : [])])))
           const next: Active[] = []
           let o = 0
           for (const p of asking) {
             p.supports = Array.from(sups.subarray(o, o + p.kept.length))
+            p.log?.prunes.push(p.supports)
             o += 16
-            if (it === 2) {
+            if (it === rounds) {
               p.final = new Float32Array(sups.buffer.slice(o * 4, o * 4 + 13 * 32))
               o += 13 * 8
             }
@@ -329,14 +345,14 @@ export const seedsOn = async (g: Gpu) => {
           p.kept = p.alive.map((_, i) => i)
           if (p.alive.length <= 1) p.done = true
         }
-        if (it === 2) break
+        if (it === rounds) break
         // the refinements: one call a model and chunk of 8 linked pairs, the chosen points shared over the call. Every
         // call's union is made first and the lengths read back at once (one wait), so that each step is cut by its size.
         const calls: { model: 'translation' | 'similarity', members: Active[], lists: ReturnType<typeof al.lists> }[] = []
         for (const model of ['translation', 'similarity'] as const) {
           const chunks = new Map<number, Active[]>()
           for (const p of live.filter((x) => !x.done && x.alive.slice(1).some((k) => x.models[k] === model))) {
-            const c = Math.floor(p.q / 8)
+            const c = Math.floor(p.q / CHUNK)
             chunks.set(c, [...(chunks.get(c) ?? []), p])
           }
           for (const members of chunks.values()) {
@@ -348,7 +364,7 @@ export const seedsOn = async (g: Gpu) => {
         }
         const heads = calls.length ? new Uint32Array(await sub.readBack(tally, calls.map((c): [GPUBuffer, number] => [c.lists.header, 16]))) : new Uint32Array(0)
         for (const [ci, { model, members, lists }] of calls.entries()) {
-          if (debug) unions.push({ first: Math.floor(members[0]!.q / 8) * 8, pass: it, model, union: heads[4 * ci]!, k: heads[4 * ci + 1]! })
+          if (debug) unions.push({ first: Math.floor(members[0]!.q / CHUNK) * CHUNK, pass: it, model, union: heads[4 * ci]!, k: heads[4 * ci + 1]! })
           const length = heads[4 * ci + 2]!
           for (const p of members) {
             const jobs = p.alive.map((k, i) => ({ k, i })).filter(({ k, i }) => i > 0 && p.models[k] === model)

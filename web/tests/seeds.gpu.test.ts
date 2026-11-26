@@ -2,8 +2,9 @@ import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test'
 
 import type { Page } from 'playwright'
 
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 
+import { rankInt } from '../src/seeds/host.ts'
 import { call, openHarness, writeResult } from './rig.ts'
 
 // The seeds against the reference's golden cases (tools/golden.py seeds and smoke) on both GPUs, at the equality the
@@ -134,6 +135,66 @@ describe.for(['default', 'low-power'] as const)('the seeds and the reach on %s',
     expect(strongest.support / strongest.both).toBeGreaterThanOrEqual(0.95)
     // tau is equal to the bit on 5 of the 11 shots (2026-11-27): reported, not held
     writeResult(`seeds-tau-exact-${power}.json`, { shots: strongest.tauExact })
+  })
+})
+
+// Steps 6 and 7 of the specification: each pass of _pairs fed the reference's own candidates into it and its tau, with no
+// refinement. Fed so, most counts are the reference's to the point and none of 11 golden shots moved by over 31
+// (2026-11-27). The chain above does not see what this holds: a cell that needs 13 of its 16 points within tau moves a
+// support by up to 128 points here, and the cover's least energy taken without the identity's a gain by up to 224.
+const FED = [343, 19, 303, 1, 529]
+
+describe.for(['default', 'low-power'] as const)('a pass of _pairs fed the reference\'s candidates on %s', (power) => {
+  it.for(FED.flatMap((shot) => [0, 1, 2].map((pass): [number, number] => [shot, pass])))('shot %i, pass %i: the cover\'s steps, what it keeps and every pruning\'s supports', { timeout: 600_000 }, async ([shot, pass]) => {
+    const answer = await call(page, 'seedsPass', [shot!, power, pass!], 590_000)
+    writeResult(`seeds-pass-${shot}-${pass}-${power}.json`, answer)
+    expect(answer.uncaptured).toEqual([])
+    expect(answer.gains).toBeGreaterThan(0)
+    expect(answer.supports).toBeGreaterThan(0)
+    expect(answer.stepsOff).toEqual([])
+    expect(answer.keepOff).toEqual([])
+    expect(answer.prunesOff).toEqual([])
+    expect(answer.gain).toBeLessThanOrEqual(40)
+    expect(answer.support).toBeLessThanOrEqual(40)
+    if (power === 'low-power') expect(answer.longestJob).toBeLessThan(60)
+  })
+})
+
+// torch.quantile's two ranks of 0.995 among n values, made on the card in 32 bit integers (spec 4.10): for the count of
+// `ok` of every pick and round of the reference's own thresholds, the reference's ranks. A low rank one higher moved the
+// reference's tau by up to 9.6e-4 of itself and 678 of 1,761 supports on 16 golden shots; the chain's 1% hides it.
+describe.for(['default', 'low-power'] as const)('the quantile\'s ranks on %s', (power) => {
+  it('are the reference\'s for every count of its own rounds', async () => {
+    const want: [number, number, number][] = []
+    for (const shot of SHOTS) {
+      const c = JSON.parse(readFileSync(`${process.env.CADENCE_GOLDEN}/seeds/${shot}/case.json`, 'utf8')) as { rounds: { per: Record<string, { ok: number, lo?: number, hi?: number }> }[] }
+      for (const round of c.rounds) for (const pick of Object.values(round.per)) if (pick.ok) want.push([pick.ok, pick.lo!, pick.hi!])
+    }
+    // and the ends, one value alone (its rank is whole), and a count where a float32 product gives another rank
+    const more = [1, 2, 3, 131802, 518400]
+    const answer = await call(page, 'seedsRanks', [power, [...want.map(([n]) => n), ...more]], 120_000)
+    writeResult(`seeds-ranks-${power}.json`, answer)
+    expect(answer.uncaptured).toEqual([])
+    expect(want.length).toBeGreaterThan(20)
+    expect(answer.ranks.slice(0, want.length)).toEqual(want.map(([, lo, hi]) => [lo, hi]))
+    expect(answer.ranks.slice(want.length)).toEqual(more.map((n) => [rankInt(n).lo, rankInt(n).hi]))
+  })
+})
+
+// A refinement's points are every k-th of the union over its chunk of 8 linked pairs (spec 4.9). The passes run in
+// segments of 64 seeded pairs; one that ended inside a chunk refined it as two calls with two unions. Shot 6 has one
+// pair with the identity alone before its 64th seeded pair.
+describe('a chunk of 8 linked pairs is refined in one call', () => {
+  it('shot 6: every chunk and model once a pass, its union and stride the reference\'s', { timeout: 900_000 }, async () => {
+    if (!existsSync(`${process.env.CADENCE_GOLDEN}/seeds/6/case.json`)) throw new Error('golden seeds case 6 is missing: golden.py seeds')
+    const answer = await call(page, 'seedsShot', [6, 'default'], 890_000)
+    writeResult('seeds-chunks-6.json', answer)
+    expect(answer.uncaptured).toEqual([])
+    const calls = answer.unions as { first: number, pass: number, model: string, union: number, k: number, want?: [number, number] }[]
+    expect(calls.length).toBeGreaterThan(20)
+    const keys = calls.map((u) => `${u.first} ${u.pass} ${u.model}`)
+    expect(keys.filter((key, i) => keys.indexOf(key) !== i)).toEqual([])
+    expect(calls.filter((u) => !u.want || u.k !== u.want[1] || Math.abs(u.union - u.want[0]) > 0.01 * u.want[0])).toEqual([])
   })
 })
 

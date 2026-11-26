@@ -1,16 +1,20 @@
 import type { Gpu, Power } from '../src/device.ts'
 import type { Job } from '../src/seeds/transform.ts'
 
-import { open, scoped, storage } from '../src/device.ts'
-import type { Matrix, Six, Slot } from '../src/seeds/host.ts'
+import { bind, open, pipeline, scoped, storage } from '../src/device.ts'
+import type { Matrix, Model, Seed, Six, Slot } from '../src/seeds/host.ts'
 
 import { f32 } from '../src/host.ts'
-import { stamps } from '../src/pace.ts'
+import { pacer, stamps } from '../src/pace.ts'
 import { alignOn, jobData, sixOfJob } from '../src/seeds/align.ts'
-import { best, matrixOf, SCALES, seedsOf, shift, WINDOWS } from '../src/seeds/host.ts'
+import { best, IDENTITY_MATRIX, matrixOf, SCALES, seedsOf, shift, WINDOWS } from '../src/seeds/host.ts'
+import { seedsOn } from '../src/seeds/index.ts'
 import { PLACES, SHAPES, transformOn } from '../src/seeds/transform.ts'
 import { scout } from '../src/scout/index.ts'
 import type { Scouted } from '../src/scout/index.ts'
+import { submitter, tally as newTally } from '../src/submit.ts'
+import arithmetic from '../src/wgsl/arithmetic.wgsl?raw'
+import pairsWgsl from '../src/wgsl/pairs.wgsl?raw'
 
 // The seeds against the reference's golden cases (tools/golden.py seeds and smoke), piece by piece: the maps to the bit,
 // the transform against one in doubles, the surfaces and the peaks within the specification's bounds (spec 5).
@@ -267,7 +271,8 @@ export const seedsPeaks = async (shot: number, power: Power, first = 0, count = 
         const [wdx, wdy, wh] = pair.slots[k]! as [number, number, number]
         const w = WINDOWS[windowOf[k]!]!
         const kin = pair.slots.filter((_, j) => windowOf[j] === windowOf[k] && j !== k).map((x) => x[2]!)
-        const risk = Math.abs(wh - least[k]!) < 1e-4 || Math.abs(wh - pair.next[windowOf[k]!]!) < 1e-4 || kin.some((v) => Math.abs(v - wh) < 1e-4)
+        // a slot with no peak (-1) is at no risk from another without one: both are held to be -1 here too
+        const risk = Math.abs(wh - least[k]!) < 1e-4 || (wh !== -1 && (Math.abs(wh - pair.next[windowOf[k]!]!) < 1e-4 || kin.some((v) => Math.abs(v - wh) < 1e-4)))
           || Math.abs(Math.abs(wdx) - w.w / 3) < 0.002 || Math.abs(Math.abs(wdy) - w.h / 3) < 0.002
         out.slots++
         if (risk) { out.atRisk++; continue }
@@ -424,7 +429,7 @@ export const seedsShot = async (shot: number, power: Power, runs = 1, luma: 'see
       support: both.filter((p) => { const [h, w] = (p.strongest as { support: number[] }).support; return Math.abs(h! - w!) <= Math.max(40, 0.01 * w!) }).length },
     sameModels: pairs.filter((p) => p.models[0] === p.models[1]).length,
     detail: pairs,
-    unions: debug.map((d) => {
+    unions: debug.filter((d) => 'union' in d).map((d) => {
       const want = (c as unknown as { chunks: { first: number, pass: number, model: string, union: number, k: number }[] }).chunks
         .find((x) => x.first === d.first && x.pass === d.pass && x.model === d.model)
       return { ...d, want: want && [want.union, want.k] }
@@ -434,4 +439,100 @@ export const seedsShot = async (shot: number, power: Power, runs = 1, luma: 'see
     longestJob: Math.max(0, ...results.map((x) => x.longestJob ?? 0)),
     uncaptured: [...g.uncaptured],
   }
+}
+
+const seedEngines = new Map<Power, ReturnType<typeof seedsOn>>()
+type GoldenPass = { into: number, cover: [number, number][], keep: number[], prunes: number[][], models: Model[], refined?: Record<string, number[]> }
+type PassLog = { q: number, into: number, cover: [number, number][], keep: number[], prunes: number[][] }
+
+/** Steps 6 and 7 of the specification: one pass of _pairs fed the reference's own candidates into it (its seeds into
+ * pass 0; what it kept and refined into the passes after) and its tau, with no refinement: the cover's steps (which
+ * candidate, its gain as a count), what the cover keeps and the supports of every pruning, against the reference's.
+ * The identity reads to the bit and a moving candidate at float32 places within 2e-4 px of the reference's, so a count
+ * moves by a point here and there, or by a cell's 16 (`gain`, `support`: the most one moved). */
+export const seedsPass = async (shot: number, power: Power, pass: number) => {
+  const g = await gpu(power)
+  const { device } = g
+  if (!seedEngines.has(power)) seedEngines.set(power, seedsOn(g))
+  const engine = await seedEngines.get(power)!
+  const sub = submitter(g, pacer())
+  const c = await goldenCase(shot) as unknown as { n: number, tau: string, pairs: { a: number, b: number, seeds: [Model, number[]][], passes: GoldenPass[] }[] }
+  const frames: GPUBuffer[] = []
+  for (let k = 0; k < c.n; k++) frames.push(storage(device, new Uint16Array(await fetchBytes(`/golden/seeds/${shot}/full-${k}.f16`))))
+  await device.queue.onSubmittedWorkDone()
+  const into = c.pairs.map((p): Seed[] => {
+    if (pass === 0) return p.seeds.map(([model, matrix]) => ({ model, matrix }))
+    const before = p.passes[pass - 1]!
+    return before.models.map((model, k) => ({ model, matrix: k === 0 ? IDENTITY_MATRIX : before.refined![String(k)]! }))
+  })
+  const debug: Record<string, unknown>[] = []
+  const tally = newTally()
+  await scoped(device, 'seeds pass', () => engine.pairsPasses(frames, into, c.pairs.map((p): [number, number] => [p.a, p.b]), Number(c.tau), false, sub, tally, debug, 0))
+  const settled = await sub.settle(tally)
+  for (const f of frames) f.destroy()
+  const out = { judged: 0, moving: 0, gains: 0, supports: 0, gain: 0, support: 0, gainsMoved: 0, supportsMoved: 0, stepsOff: [] as string[], keepOff: [] as string[], prunesOff: [] as string[] }
+  for (const d of debug as unknown as PassLog[]) {
+    const want = c.pairs[d.q]!.passes[pass]!
+    out.judged++
+    if (d.into !== want.into) {
+      out.stepsOff.push(`${d.q}: ${d.into} candidates for ${want.into}`)
+      continue
+    }
+    // the cover's steps while the reference's gains anything: a step that gains nothing takes any candidate
+    for (const [i, [taken, gain]] of want.cover.entries()) {
+      if (gain === 0) break
+      const have = d.cover[i]!
+      if (have[0] !== taken) {
+        out.stepsOff.push(`${d.q}: step ${i} takes ${have[0]} (${have[1]}) for ${taken} (${gain})`)
+        break
+      }
+      out.gains++
+      if (have[1] !== gain) out.gainsMoved++
+      out.gain = Math.max(out.gain, Math.abs(have[1] - gain))
+    }
+    if (d.keep.join() !== want.keep.join()) {
+      out.keepOff.push(`${d.q}: keeps ${d.keep.join()} for ${want.keep.join()}`)
+      continue
+    }
+    // the reference judges a pair once more when only the identity is left; the tab does not
+    const prunes = want.prunes.filter((supports) => supports.length > 1)
+    if (prunes.length) out.moving++
+    if (d.prunes.length !== prunes.length) {
+      out.prunesOff.push(`${d.q}: ${d.prunes.length} prunings for ${prunes.length}`)
+      continue
+    }
+    for (const [i, supports] of prunes.entries()) {
+      for (const [k, count] of supports.entries()) {
+        out.supports++
+        if (d.prunes[i]![k] !== count) out.supportsMoved++
+        out.support = Math.max(out.support, Math.abs(d.prunes[i]![k]! - count))
+      }
+    }
+  }
+  return { shot, power, info: g.info, pass, pairs: c.pairs.length, ...out, waits: tally.waits, longestGpu: settled.longestGpu ?? 0, longestJob: settled.longestJob, uncaptured: [...g.uncaptured] }
+}
+
+/** torch.quantile's two ranks of 0.995 among n values as the card makes them (pairs.wgsl `ranks`), for each count given:
+ * [low, high], 0-based. */
+export const seedsRanks = async (power: Power, counts: number[]) => {
+  const g = await gpu(power)
+  const { device } = g
+  return scoped(device, 'seeds ranks', async () => {
+    const pipe = await pipeline(device, 'ranks', arithmetic + '\n' + pairsWgsl, {}, 'ranks')
+    const count = storage(device, 16)
+    const state = storage(device, 512)
+    const ranks: [number, number][] = []
+    for (const n of counts) {
+      device.queue.writeBuffer(count, 0, new Uint32Array([n, 0, 0, 0]))
+      await runJobs(device, [(pass) => {
+        pass.setPipeline(pipe)
+        pass.setBindGroup(0, bind(device, pipe, [undefined, undefined, undefined, undefined, undefined, undefined, undefined, count, undefined, undefined, undefined, state]))
+        pass.dispatchWorkgroups(1)
+      }])
+      const words = new Uint32Array(await readBuffer(device, state))
+      ranks.push([words[1]!, words[65]!])
+    }
+    for (const b of [count, state]) b.destroy()
+    return { power, info: g.info, ranks, uncaptured: [...g.uncaptured] }
+  })
 }

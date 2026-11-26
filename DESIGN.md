@@ -345,6 +345,32 @@ No single score sees everything, so a change is judged on all of them together.
   that layer is still found. Measured: market-pan moved 0 (window 2), plain repetition 45% of
   the frame, long-pan while its fast trunk passes a whole window (its defocused fringe held on the still layer:
   a detached stripe a viewer sees), layered shots 60 to 96.
+- **Torn pixels**: held pixels that one neighbour proves. Flat cloth inside a travelling outline is told only by the
+  neighbour the outline crosses, so the stuck patch read 38 at the tear the owner saw (ep-a38's wagon: a band along
+  the canopy's outline held while the cloth glides up to 7.8 px). A pixel shown at its source place counts when one
+  neighbour proves that it moves with a track, no neighbour able to tell the two readings apart says otherwise,
+  nothing within 6 px (`evaluate.ALONE`) is proven to hold still against that track, and gliding with every moving
+  track would move it 2 px or more inside its frame and change it by over 24 codes. Counted on what is written, as
+  the most in any 15 x 15 window, at every in-between output, those of the shot's first and last frame too (one
+  neighbour is enough: ep-a326, 328 and 343 are torn from their first output, ep-a304 and 340 at their last). It
+  stands beside the stuck patch, which needs no isolation. What it counts, looked at on 16 shots: backdrop held with
+  a wrong front label, as a band, a block or a sliver beside a held drawing (ep-a38, 70, 304, 243, 331, 333, 334,
+  340, street-busy), and the frame's own pixels the last guard writes along a moving outline, as dots (ep-a457 in
+  every output 0.4 of a frame from its source frame, s1-day-pan, ep-a343's frayed tip). Against a look by eye of all
+  31 converted shots of the reference episode with the owner's standard (damage on anything drawn that shows in two
+  or more outputs is visible), every shot damaged at normal size reads 20 or more (ep-a70 191, ep-a38 119, down to
+  ep-a457 20) and every shot it reads under 5 on is clean, minor or damaged only when paused: so the bound is 16,
+  and 14 of the 23 layered shots are repetition until the layers stage stops making the tears. Blind by
+  construction to: a hold under 2 px (a track under 5 px a frame is never judged: ep-a41, 42, 362 and 518 read 0);
+  rows a track brings in from outside the frame (ep-a223's gradient at the frame's bottom, in blocks over four
+  outputs: 25 to 27, where the first measure counted 84 with those rows); paint no neighbour proves to move
+  (ep-a38's snow bank, a 20 x 12 notch at the frame's bottom: 0 of 156 held pixels proven, the track's step explains
+  a third of them); a piece torn by being moved (ep-a38's flake: its soft rim rides the backdrop, its core rightly
+  holds); a held drawing moved with the backdrop (ep-a326's staff, ep-a518's and 362's trim); and any pixel that a
+  moving track, ridden or not, would carry under 2 px by that instant (a block held beside tracks of 12 and 20 px a
+  frame reads 224, beside a front at 1 px a frame or an unused track at 0.7 it reads 0: a strict xfail). It
+  over-counts a held drawing redrawn across the shot's first or last pair, which one neighbour cannot tell from
+  paint that moves (street-busy's first output: 49 on the bear's claws, rightly held; a strict xfail).
 - **Flips**: provably held pixels whose label or transmission changes between two frames of a hold. Sees crawl.
   It counts redraws too (the true layers of a synthetic shot score over 1%), so it ranks versions only on holds
   whose content is unchanged, and it cannot see a rule that links holds with the same identity test it uses.
@@ -385,8 +411,7 @@ wrong painting (any track's reading of a neighbouring frame explains it), and ev
 or more moving paintings showed defects when looked at closely (ep-a366: outlines broken into dashes at 0.03%
 made up, which the owner saw at once as shimmer over the whole figure; ep-a499: a dotted hairline along a
 hand), so by principle 4 the automatic choice leaves it out. A shot gets one mode for
-its whole length. `cli.shares` is measured only once the leading track passes the support test. A mode is ruled out when, anywhere in the shot, a patch is stuck (over
-100 pixels of one 15 x 15 window), or its made up share passes its bound (5% of the edge band or of the strip
+its whole length. `cli.shares` is measured only once the leading track passes the support test. A mode is ruled out when, anywhere in the shot, a patch is stuck (over 100 pixels of one 15 x 15 window) or torn (over `cli.TORN`, 16: more than a 4 x 4 piece held wrongly; nothing in the reference episode reads between 5 and 19), or its made up share passes its bound (5% of the edge band or of the strip
 under held drawings, 1% of the frame otherwise), or, without held drawings, one window holds over 100 made up
 pixels or over 10% of the judged motions are dragged. A patch bound is a maximum over the instants, so an
 attempt stops at the first instant that crosses one: the mode, the modes tried and the video finally written
@@ -502,10 +527,11 @@ that no frame shows (about 2% of the picture an output was filled in).
   drawing proven by chance, then taken into the plate), so they were dropped (7d6277f). A soft light held over
   a moving backdrop reads the paint under it as held (street-busy's firs, ep-a328's branch): comparing
   each backdrop reading after the light it shows itself moves street-busy's fir A whole, but under ep-a304's
-  translucent fire the shot's stuck patch goes from 88 to 100 of 100 in an episode's pieces: the comparison is not built. Rendering the light from the plate is worse than moving the frame's own lit pixel. Counting lit paint as like the plate where its changes fit one gain of the plate's moves the trees only through a 4 px blur that takes rims and edges for light, and tears ep-a304's pine top at 4.7 s; decided at the pixel it moves nothing; hidden near what ignores the plate it keeps the snow and loses the pine: not built (out/agents/review-layers10). So trees under a held light are still part held, part moved: ep-a304 at 4.45 to 4.8 s, street-busy at 3.7 to 4.1 s and under its first fireball, ep-a328's branch, shot 326. ep-a92's track goes on to its last frame, 0.2 to 0.8 px a frame slow of 18.4 over frames 52 to 57; the wall
+  translucent fire the shot's stuck patch goes from 88 to 100 of 100 in an episode's pieces: the comparison is not built. street-busy is repetition in automatic mode for them (torn 68 against 16, 94 of 198 in-between outputs over the bound). Rendering the light from the plate is worse than moving the frame's own lit pixel. Counting lit paint as like the plate where its changes fit one gain of the plate's moves the trees only through a 4 px blur that takes rims and edges for light, and tears ep-a304's pine top at 4.7 s; decided at the pixel it moves nothing; hidden near what ignores the plate it keeps the snow and loses the pine: not built (out/agents/review-layers10). So trees under a held light are still part held, part moved: ep-a304 at 4.45 to 4.8 s, street-busy at 3.7 to 4.1 s and under its first fireball, ep-a328's branch, shot 326. ep-a92's track goes on to its last frame, 0.2 to 0.8 px a frame slow of 18.4 over frames 52 to 57; the wall
   steps 6.1 to 8.0 px between its last outputs (7.4 is even), and output 144, from the last frame, still shows
-  a vertical mortar joint torn into specks. s1-day-pan converts in automatic mode with its own tracks (both within 0.2 px of crops on every pair),
-  thinly: its strip is 4.7% made up (bound 5%; 4.2% with tracks corrected by hand), of which her paint on the back layer 1.6 points (the rows frames 10 and 13
+  a vertical mortar joint torn into specks. s1-day-pan is repetition in automatic mode since the torn bound (46 against 16: the dots the last guard writes
+along her outline, in 18 of its 84 in-between outputs); asked for, its layers convert with its own tracks (both
+within 0.2 px of crops on every pair), thinly: its strip is 4.7% made up (bound 5%; 4.2% with tracks corrected by hand), of which her paint on the back layer 1.6 points (the rows frames 10 and 13
   bring in), a halo on the sky filled from a neighbour 1.5, holes 0.8, plate 0.5, soft 0.4. Its layers part by
   under a pixel a frame over the first pairs, where what is in front is chance: 0.05 px on the background's
   first five pairs adds, for one or two outputs each, faint specks along her collar (0.15 to 0.18 s), a dark dash
@@ -514,9 +540,8 @@ that no frame shows (about 2% of the picture an output was filled in).
   off its track for three outputs and carries 7% more backdrop with her: not built. Backdrop seen through a
   small hole in a figure redrawn on a moving layer, where only the other drawing shows it, goes with the figure
   (a strict xfail). Its figure's strip at the frame's edge holds still for one output
-  beside each redraw (up to 16,000 pixels of the bottom 80 rows at 0.93 s). The in-between outputs nearest
-  a shot's first and last frame are not judged for held pixels (one neighbour); judged by a three frame proof
-  ep-a243's read 48 and 54, under the bound. ep-a518 keeps a 1 px hairline 2 px off a coat's edge in one output:
+  beside each redraw (up to 16,000 pixels of the bottom 80 rows at 0.93 s). The in-between outputs nearest a shot's first and last frame are judged by the torn patch alone (one neighbour);
+the stuck patch does not judge them. ep-a518 keeps a 1 px hairline 2 px off a coat's edge in one output:
   the redraw there moves the coat 5 px while the backdrop steps 4.6, the frames read it as backdrop, and every
   reading holds the hairline. Where the plate holds a drawing that travels with the backdrop by redraws, the band a jump uncovers is held,
   not completed. On ep-a70 a front holds

@@ -97,6 +97,26 @@ const paceAB = async (page: Parameters<typeof call>[0], label: string, rounds: n
   }
 }
 
+// The scout with its seeds timed (seeds1, spec 11), golden shots on the reference's luma: on the 5090 a warm-up and three
+// runs a shot, taken when the card shows no other compute process, no game and no episode run before and after (else
+// one round on the busy card, an upper bound and named one); on the AMD part a warm-up and one run.
+const SEED_TIMED = [42, 41, 334, 474, 9, 113, 44, 6, 0, 99, 5]
+const seedTiming = async (page: Parameters<typeof call>[0], label: string, wait: number) => {
+  for (const power of ['default', 'low-power'] as const) {
+    for (const shot of SEED_TIMED) {
+      const until = Date.now() + wait * 1000
+      while (power === 'default' && !quiet() && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 2000))
+      const before = cardState()
+      const quietBefore = power === 'low-power' || quiet()
+      const answer = await call(page, 'seedsShot', [shot, power, power === 'default' ? 4 : 2], 3_000_000)
+      const after = cardState()
+      const clean = power === 'low-power' || (quietBefore && quiet())
+      writeResult(`${label}-${power}-${shot}.json`, { shot, power, clean, before, after, answer })
+      console.log(`${power} ${shot}: ${clean ? 'quiet' : 'BUSY CARD'}`)
+    }
+  }
+}
+
 // the owed measurement: every shot of the reference's table scouted on the luma the tab gets, the frames of the
 // shots in <set.json> (a list of { shot }) written for the reference's first stage; CADENCE_WAY names the way in (host).
 // The page posts gigabytes, so it is driven over plain CDP, with no playwright connected (tools/cdp.ts).
@@ -144,11 +164,11 @@ if (plan === 'luma') {
   await luma(label, only!, process.env.CADENCE_WAY ?? 'host')
   process.exit(0)
 }
-const steps = plan === 'table' ? table() : ['timing', 'pace'].includes(plan) ? [] : plans[plan]
+const steps = plan === 'table' ? table() : ['timing', 'pace', 'seeds'].includes(plan) ? [] : plans[plan]
 if (!steps) throw new Error(`no plan ${plan}: ${Object.keys(plans).join(', ')}`)
 const { page, close } = await openHarness()
-if (['timing', 'pace'].includes(plan)) {
-  await (plan === 'timing' ? timing(page, label, Number(only ?? 900)) : paceAB(page, label, Number(only ?? 4)))
+if (['timing', 'pace', 'seeds'].includes(plan)) {
+  await (plan === 'timing' ? timing(page, label, Number(only ?? 900)) : plan === 'seeds' ? seedTiming(page, label, Number(only ?? 120)) : paceAB(page, label, Number(only ?? 4)))
   await close()
   process.exit(0)
 }

@@ -418,7 +418,9 @@ export const seedsShot = async (shot: number, power: Power, runs = 1, luma: 'see
     pairs: pairs.length, B: pairs.filter((p) => p.B[0] !== p.B[1]).length,
     strongest: { both: both.length, sameModel: both.filter((p) => (p.strongest as { same: boolean }).same).length,
       within005: both.filter((p) => (p.strongest as { apart: number }).apart <= 0.05).length, within025: both.filter((p) => (p.strongest as { apart: number }).apart <= 0.25).length,
-      oneSide: pairs.filter((p) => 'one' in p.strongest && p.strongest.one).length },
+      oneSide: pairs.filter((p) => 'one' in p.strongest && p.strongest.one).length,
+      // its support within max(40 points, 1%) of the reference's (spec 5.4)
+      support: both.filter((p) => { const [h, w] = (p.strongest as { support: number[] }).support; return Math.abs(h! - w!) <= Math.max(40, 0.01 * w!) }).length },
     sameModels: pairs.filter((p) => p.models[0] === p.models[1]).length,
     detail: pairs,
     unions: debug.map((d) => {
@@ -428,6 +430,7 @@ export const seedsShot = async (shot: number, power: Power, runs = 1, luma: 'see
     }),
     walls: results.map((x) => x.ms.wall), gpu: results.map((x) => x.ms.gpu), longestByKind: r.ms.longest, waits: r.waits, submits: results.map((x) => x.submits),
     longestSubmit: Math.max(...results.map((x) => x.longestSubmit)), longestGpu: Math.max(0, ...results.map((x) => x.longestGpu ?? 0)),
+    longestJob: Math.max(0, ...results.map((x) => x.longestJob ?? 0)),
     uncaptured: [...g.uncaptured],
   }
 }

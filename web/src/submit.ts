@@ -8,7 +8,7 @@ export type Job = (pass: GPUComputePassEncoder) => void
 /** A job and its weight: how many units of its kind it costs (a reading of a pair's K candidates is K). */
 export type Weighted = Job | [Job, number]
 
-export type Tally = { submits: Promise<Timed>[], gpu: Promise<{ name: string, ms: number } | undefined>[], awaited: number, waits: number }
+export type Tally = { submits: Promise<Timed>[], gpu: Promise<{ name: string, ms: number, jobs: number } | undefined>[], awaited: number, waits: number }
 export const tally = (): Tally => ({ submits: [], gpu: [], awaited: 0, waits: 0 })
 
 /** Submits on one device, cut by `pace`: a group of jobs of one kind goes out in submits of the size the pace gives, in
@@ -42,7 +42,7 @@ export const submitter = (g: Gpu, pace: Pace) => {
       const measured = Promise.all([wall, values]).then(([w, v]) => {
         const time = timeOf(v, w)
         if (time) pace.took(name, weight, time.ms, time.clean)
-        return v && v[1] >= v[0] ? { name, ms: Number(v[1] - v[0]) / 1e6 } : undefined
+        return v && v[1] >= v[0] ? { name, ms: Number(v[1] - v[0]) / 1e6, jobs: count } : undefined
       })
       t.submits.push(wall)
       t.gpu.push(measured)
@@ -86,6 +86,8 @@ export const submitter = (g: Gpu, pace: Pace) => {
       gpu, longest, submits: submits.length, awaited: t.awaited, waits: t.waits,
       longestSubmit: submits.length ? Math.max(...submits.map((s) => s.ms)) : 0,
       longestGpu: passes.length ? Math.max(...passes.map((p) => p.ms)) : undefined,
+      // the longest submit that held one job: what the pace cannot cut
+      longestJob: Math.max(0, ...passes.filter((p) => p.jobs === 1).map((p) => p.ms)),
     }
   }
 

@@ -48,8 +48,10 @@ export type Scouted = {
   /** The longest submit in wall time, from its submit (or the end of the one before it) to its work done: what the
    * page feels. */
   longestSubmit: number
-  /** The longest compute pass of a submit on the GPU's own clock (timestamp queries; undefined without them), ms. */
+  /** The longest compute pass of a submit on the GPU's own clock (timestamp queries; undefined without them), ms, and
+   * the longest that held one job (which the pace cannot cut). */
   longestGpu?: number
+  longestJob?: number
 }
 
 /** `seeds`: go on past the seed-free part to the seeds and the reach; `stop` the reach under which a shot is stopped;
@@ -204,6 +206,7 @@ export const scout = async (g: Gpu, pace: Pace = pacer()) => {
         awaited: settled.awaited,
         longestSubmit: settled.longestSubmit,
         longestGpu: settled.longestGpu,
+        longestJob: settled.longestJob,
       }
     })
   }

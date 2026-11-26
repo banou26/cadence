@@ -68,8 +68,8 @@ export const alignOn = async (device: GPUDevice) => {
 
   /** Ten steps on a chosen list (`points`, its `header`, `chosen` long: read back) with each job's own weight from its
    * pair's decisive `mask`. A step is cut into pieces of at most PIECE blocks of 1024 points (a job each, weighing
-   * blocks times jobs), the solve with the last: one step of 12 jobs over 131,071 points went out as one job of
-   * 217 ms on the AMD part. */
+   * the points of its blocks times jobs, so that a short piece at a list's end founds no low cost), the solve with the
+   * last: one step of 12 jobs over 131,071 points went out as one job of 217 ms on the AMD part. */
   const chosen = (model: 'translation' | 'similarity', a: GPUBuffer, b: GPUBuffer, mask: GPUBuffer, points: GPUBuffer, header: GPUBuffer, jobs: GPUBuffer,
     count: number, scale: number, length: number): [Job, number][][] => {
     // the partial sums of the blocks used only: the solve adds `blocks` of them, in order
@@ -84,7 +84,7 @@ export const alignOn = async (device: GPUDevice) => {
       if (i === pieces.length - 1) {
         dispatch(pass, pipes.solve, [u, undefined, undefined, undefined, undefined, undefined, jobs, partial], count)
       }
-    }, p.n * count]))
+    }, Math.max(0.05, Math.min(p.n * LANES, length - p.first * LANES) / LANES) * count]))
   }
 
   /** The chosen list of a call: the union of the jobs' grown decisive points over the pairs of a chunk (`masks` and the

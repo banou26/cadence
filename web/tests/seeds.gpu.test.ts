@@ -96,11 +96,11 @@ const STOP = 0.0045
 const ATTEMPTED = ['converted', 'refused']
 
 describe.for(['default', 'low-power'] as const)('the seeds and the reach on %s', (power) => {
-  const strongest = { both: 0, within025: 0, within005: 0, oneSide: 0, pairs: 0 }
+  const strongest = { both: 0, within025: 0, within005: 0, oneSide: 0, support: 0, pairs: 0 }
   it.for(SHOTS)('shot %i: tau, the stride, every pair\'s candidates and the reach as the reference\'s', { timeout: 900_000 }, async (shot) => {
     const answer = await call(page, 'seedsShot', [shot, power], 890_000)
     writeResult(`seeds-shot-${shot}-${power}.json`, answer)
-    for (const k of ['both', 'within025', 'within005', 'oneSide'] as const) strongest[k] += answer.strongest[k]
+    for (const k of ['both', 'within025', 'within005', 'oneSide', 'support'] as const) strongest[k] += answer.strongest[k]
     strongest.pairs += answer.pairs
     expect(answer.uncaptured).toEqual([])
     const [reach, want] = answer.allows as [number, number]
@@ -111,7 +111,12 @@ describe.for(['default', 'low-power'] as const)('the seeds and the reach on %s',
     expect(Math.abs(answer.tauRatio - 1)).toBeLessThan(0.01)
     if (want < 0.004) expect(Math.abs(reach - want)).toBeLessThan(0.0002)
     else expect(Math.abs(answer.reachRatio - 1)).toBeLessThan(0.05)
-    if (power === 'low-power') expect(answer.longestGpu).toBeLessThan(60)
+    // on the AMD part no submit nears 100 ms of GPU time, and no job the pace cannot cut takes 60 (spec 12, mark 1);
+    // a group of jobs may overrun the 25 ms target where its jobs cost more than the ones that measured the kind
+    if (power === 'low-power') {
+      expect(answer.longestGpu).toBeLessThan(90)
+      expect(answer.longestJob).toBeLessThan(60)
+    }
   })
 
   // A pair's strongest moving candidate is the reference's within 0.25 px on 97% of the pairs where both have one, over
@@ -122,5 +127,35 @@ describe.for(['default', 'low-power'] as const)('the seeds and the reach on %s',
     expect(strongest.both).toBeGreaterThan(200)
     expect(strongest.within025 / strongest.both).toBeGreaterThanOrEqual(0.97)
     expect(strongest.oneSide).toBeLessThanOrEqual(0.02 * strongest.pairs)
+    // chained, the candidates themselves move (class 2): 243 and 244 of 249 within the band, 2026-11-27
+    expect(strongest.support / strongest.both).toBeGreaterThanOrEqual(0.95)
+  })
+})
+
+// The same on the luma the tab really gets (VideoFrame.copyTo as RGBA, BT.601's luma row; the whole episode decoded in
+// order by the rig's Chrome, 12 shots stored), against the reference's own candidates on that luma (golden.py seeds
+// --luma): the verdicts, tau, the stride and the reach to the same bands.
+const TAB = [19, 343, 41, 1, 463, 166, 483, 529, 231, 535, 233, 526]
+
+describe.for(['default', 'low-power'] as const)('the seeds on the tab\'s luma on %s', (power) => {
+  it.for(TAB)('shot %i as the reference on the same luma', { timeout: 900_000 }, async (shot) => {
+    if (!existsSync(`${process.env.CADENCE_GOLDEN}/tab/${shot}/case.json`)) throw new Error(`tab case ${shot} is missing: golden.py seeds --luma`)
+    const answer = await call(page, 'seedsShot', [shot, power, 1, 'tab'], 890_000)
+    writeResult(`seeds-tab-${shot}-${power}.json`, answer)
+    expect(answer.uncaptured).toEqual([])
+    const [reach, want] = answer.allows as [number, number]
+    if (ATTEMPTED.includes(String(answer.kind))) expect(answer.verdict).toBe('goes on')
+    if (Math.abs(want - STOP) > 0.05 * STOP) expect(answer.verdict).toBe(want < STOP ? 'stopped' : 'goes on')
+    expect(answer.stepped[0]).toBe(answer.stepped[1])
+    expect(answer.stride[0]).toBe(answer.stride[1])
+    expect(Math.abs(answer.tauRatio - 1)).toBeLessThan(0.01)
+    if (want < 0.004) expect(Math.abs(reach - want)).toBeLessThan(0.0002)
+    else expect(Math.abs(answer.reachRatio - 1)).toBeLessThan(0.05)
+    // on the AMD part no submit nears 100 ms of GPU time, and no job the pace cannot cut takes 60 (spec 12, mark 1);
+    // a group of jobs may overrun the 25 ms target where its jobs cost more than the ones that measured the kind
+    if (power === 'low-power') {
+      expect(answer.longestGpu).toBeLessThan(90)
+      expect(answer.longestJob).toBeLessThan(60)
+    }
   })
 })

@@ -220,7 +220,7 @@ def main():
 SEEDS_DOC = """
   golden.py seeds <shots.json> <snapshot src> <out dir> [--luma <dir>] <shot> [<shot>...]
   golden.py smoke <shots.json> <snapshot src> <out dir> <shot>:<pair>[,<pair>...] [...]
-  golden.py seedtable <shots.json> <snapshot src> <verdicts.json> <out.jsonl> [--served <video>] [--from <shot>]
+  golden.py seedtable <shots.json> <snapshot src> <verdicts.json> <out.jsonl> [--served <video>] [--from <shot>] [--shots a,b,...]
   golden.py constants <snapshot src> <seeds dir> <out.json>
 
 seeds: per shot, under <out dir>/seeds/<shot>/: its luma (full-<k>.f16, unless --luma names stored tab luma, read from
@@ -474,7 +474,7 @@ def same_candidates(x, y) -> list[str]:
 def shot_luma(episode, tracks, summary, shot: dict, luma_dir: str | None):
     a, b = shot['frames']
     if luma_dir:
-        frames = [torch.from_numpy(np.fromfile(Path(luma_dir) / str(shot['shot']) / f'{k}.f16', dtype='<f2').reshape(1, 1080, 1920))
+        frames = [torch.from_numpy(np.fromfile(Path(luma_dir) / str(shot['shot']) / f'{k}.f16', dtype='<f2').reshape(1, 1, 1080, 1920))
                   for k in range(b - a + 1)]
         return torch.cat(frames).cuda()
     source = episode.probe(summary['video'], 0, summary['duration'])
@@ -682,6 +682,7 @@ def seedtable_main(argv: list[str]):
     shots_json, src, verdicts_json, out_path = argv[:4]
     served = argv[argv.index('--served') + 1] if '--served' in argv else None
     start = int(argv[argv.index('--from') + 1]) if '--from' in argv else 0
+    chosen = {int(x) for x in argv[argv.index('--shots') + 1].split(',')} if '--shots' in argv else None
     episode, geometry, tracks = load(src)
     torch.cuda.set_per_process_memory_fraction(7.5 / (torch.cuda.get_device_properties(0).total_memory / 2 ** 30))
     summary = json.loads(Path(shots_json).read_text())
@@ -691,7 +692,7 @@ def seedtable_main(argv: list[str]):
     tracks._luma = lambda frames: frames.float()
     for s in summary['shots']:
         r = rows[s['shot']]
-        if s['shot'] < start or s['shot'] in done or not reaches_seeds(r):
+        if s['shot'] < start or s['shot'] in done or not reaches_seeds(r) or (chosen is not None and s['shot'] not in chosen):
             continue
         a, b = s['frames']
         full = served_luma(served, a, b - a + 1) if served else shot_luma(episode, tracks, summary, s, None)

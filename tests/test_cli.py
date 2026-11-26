@@ -543,16 +543,19 @@ def test_cli_scores_a_synthetic_shot(tmp_path, monkeypatch, capsys, device):
 
 
 def test_a_tear_that_one_frame_proves_rules_the_layers_out_and_says_so(monkeypatch, device):
-    """ep-a38's wagon: a band about a travelling outline held at its source place, which the stuck patch cannot see
-    (flat cloth is told by one neighbour only), is refused; the same layers without it are kept."""
+    """ep-a38's wagon: paint about a travelling outline held at its source place, which the stuck patch cannot see
+    (flat cloth is told by one neighbour only), is refused from 5 x 5 pixels on; 4 x 4 or nothing held is kept."""
     monkeypatch.setattr(cli, 'shares', lambda f, tr: [0.2, 1.0])
-    plans = []
-    for held in (False, True):
+    plans = {}
+    for held in ((0, 0), (4, 4), (5, 5), (12, 40)):
         case = canopy(device, held)
         monkeypatch.setattr(layers_, 'split', lambda f, tr: case.layers)
-        plans.append(cli.choose(case.frames, case.tracks))
-    assert plans[0].mode == 'layers' and plans[0].made['torn blob'] <= cli.TORN
-    tear = plans[1].tried['layers']['torn blob']
-    assert plans[1].mode == 'repeat' and tear > cli.TORN >= plans[1].tried['layers']['stuck blob']
-    assert plans[1].why[1] == (f'layers ruled out: a tear of {tear} pixels held in place though a frame shows them '
-                               f'moving and nothing near them holds, in a {evaluate.WINDOW} px window, over {cli.TORN}')
+        plans[held] = cli.choose(case.frames, case.tracks)
+    assert plans[0, 0].mode == plans[4, 4].mode == 'layers'
+    assert (plans[0, 0].made['torn blob'], plans[4, 4].made['torn blob']) == (0, 16)
+    for held in ((5, 5), (12, 40)):
+        tried = plans[held].tried['layers']
+        assert plans[held].mode == 'repeat' and tried['torn blob'] > 16 and tried['stuck blob'] <= cli.BLOB
+        assert plans[held].why[1] == (f'layers ruled out: a tear of {tried["torn blob"]} pixels held in place though a '
+                                      f'frame shows them moving and nothing near them holds, in a {evaluate.WINDOW} px '
+                                      f'window, over 16')

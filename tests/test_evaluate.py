@@ -108,10 +108,11 @@ def redrawn_aside(device, polluted, glide=0.0):
     return Layered(frames, tracks, layers_of)
 
 
-def canopy(device, held=False, cloth=(0.62, 0.70, 0.80), ink=True):
+def canopy(device, held=(0, 0), cloth=(0.62, 0.70, 0.80), ink=True):
     """A flat cloth in a dark outline on a flat night, all on one track tilting down 8 to 24 px a frame (ep-a38's
     wagon), uint16 with 1 code of grain, and its layers: the frame behind, on the tilt, and in front, on the identity,
-    nothing, or with `held` a 40 x 12 band about the cloth's top outline held at its source place."""
+    a piece of `held` rows by columns kept at its source place, its lowest row 5 px under the cloth's top outline: up
+    to 4 rows are cloth, 12 x 40 is a band about the outline."""
     size, ys = (176, 128), [0.0, 8.0, 20.0, 36.0, 56.0, 80.0]
     tracks = [Track(torch.eye(3, dtype=torch.float64).expand(6, 3, 3).clone(), 'identity', size, 0.2),
               Track(torch.stack([g.translation(0, y) for y in ys]), 'translation', size, 0.8)]
@@ -128,22 +129,23 @@ def canopy(device, held=False, cloth=(0.62, 0.70, 0.80), ink=True):
     frames = to_u16(torch.stack(frames))
 
     def layers_of(n, without=frozenset()):
-        band = ((y >= ys[n] + 12) & (y < ys[n] + 24) & (x >= 44) & (x < 84) & held).expand(3, *size)
+        left = 64 - held[1] // 2
+        band = ((y >= ys[n] + 24 - held[0]) & (y < ys[n] + 24) & (x >= left) & (x < left + held[1])).expand(3, *size)
         frame = to_float(frames[n])
         return [Layer(1, frame, torch.zeros_like(frame)), Layer(0, torch.where(band, frame, 0.0), (~band).float())]
     return Layered(frames, tracks, layers_of)
 
 
-def figure(device, count=9):
+def figure(device, count=9, aside=2, first=0):
     """A flat brown figure creased every 9 px, held over a flat night sliding left 10 px a frame and redrawn on threes
-    2 px to the right and back, and its exact layers."""
+    `aside` px to the right and back (from frame `first` of that cycle on), and its exact layers."""
     tracks = [still(count, 0.2), pan(-10.0, count, 0.8)]
     y, x = torch.meshgrid(torch.arange(SIZE[0], device=device), torch.arange(SIZE[1], device=device), indexing='ij')
     night, brown = (torch.tensor(c, device=device)[:, None, None] for c in ((0.10, 0.12, 0.20), (0.55, 0.40, 0.30)))
     gen = torch.Generator(device=device).manual_seed(7)
     covers, frames = [], []
     for n in range(count):
-        left = 20 + 2 * ((n // 3) % 2)
+        left = 20 + aside * (((n + first) // 3) % 2)
         edge = torch.maximum(torch.maximum(left - x, x - left - 56), torch.maximum(10 - y, y - 54)).float()
         fold = ((x - left - 4) % 9 - 4.5).abs() - 3.5
         covers.append((0.5 - edge).clamp(0, 1).expand(3, *SIZE))
@@ -848,11 +850,27 @@ def test_a_band_held_on_cloth_that_one_frame_proves_moving_is_a_tear(device):
     band of them held at its source place; with nothing near them proven to hold, one neighbour is proof enough. Held
     12 codes off its surround, a band is not a tear an eye sees."""
     inner = [t for t in render.times(6) if 0.5 < t < 4.5]  # both neighbours there, so one proof is not both
-    held = scored(canopy(device, True), instants=inner)
+    held = scored(canopy(device, (12, 40)), instants=inner)
     assert held['torn blob'] > 100 > held['stuck blob']
     assert scored(canopy(device), instants=inner)['torn blob'] == 0
     night = (0.10 + 12 / 255, 0.12 + 12 / 255, 0.20 + 12 / 255)
-    assert scored(canopy(device, True, night, False), instants=inner)['torn blob'] == 0
+    assert scored(canopy(device, (12, 40), night, False), instants=inner)['torn blob'] == 0
+    # a shot's end frame has one neighbour, which tells: ep-a326, 328 and 343 are torn from their first output on
+    assert scored(canopy(device, (12, 40)), instants=[0.4])['torn blob'] > 16
+
+
+@pytest.mark.xfail(strict=True, reason="a held drawing redrawn across a shot's first or last pair reads as torn: one "
+                   'neighbour, whose backdrop step explains flat paint by chance (street-busy, output 1: 49)')
+def test_a_held_drawing_redrawn_across_the_shots_first_pair_is_not_a_tear(device):
+    assert scored(figure(device, 9, 7, 2), instants=[0.4])['torn blob'] <= 5
+
+
+@pytest.mark.xfail(strict=True, reason='a moving track that carries a pixel under REACH px by the instant excuses it, '
+                   'whatever rides that track: a tear beside one is not counted')
+def test_a_tear_beside_a_track_that_hardly_moves_is_counted(device):
+    case = canopy(device, (12, 40))
+    drift = Track(torch.stack([g.translation(0.7 * n, 0) for n in range(6)]), 'translation', (176, 128), 0.01)
+    assert scored(case._replace(tracks=case.tracks + [drift]), instants=[2.4, 3.4])['torn blob'] > 16
 
 
 def test_what_holds_with_a_held_drawing_is_not_a_tear(device):
@@ -864,6 +882,14 @@ def test_what_holds_with_a_held_drawing_is_not_a_tear(device):
         assert scores['torn blob'] <= 5 and scores['stuck blob'] <= 5
 
 
+def test_paint_within_six_pixels_of_a_proven_hold_is_not_alone(device):
+    """One neighbour's proof counts only ALONE px clear of anything proven to hold: nearer, paint may be held with it (a
+    drawing's soft edge, its layer's margin). The drawing of `layered` is rows 20 to 43, columns 36 to 59."""
+    case = layered(8, device)
+    lone = evaluate._follows(case.frames, case.tracks, 3, evaluate.noise(case.frames, case.tracks))[2][1]
+    assert not lone[14:50, 30:66].any() and lone[13, 30:66].float().mean() > 0.8
+
+
 def test_a_glide_is_judged_only_where_its_frame_shows_it(device):
     """A border strip that no frame of its drawing shows keeps its source pixels (`render.at`, s1-day-pan's figure at
     0.93 s): its frame moved there repeats its edge, which says nothing of what gliding would show."""
@@ -872,3 +898,4 @@ def test_a_glide_is_judged_only_where_its_frame_shows_it(device):
     every = {1: torch.ones(SIZE, dtype=torch.bool, device=device)}
     held = evaluate.stuck(frames[2], frames, tracks, 2, 2.4, 3 / 255, every, lone=True)
     assert not held[:8].any() and held[8:].float().mean() > 0.9  # 2.4 is 8 px down the tilt from frame 2
+    assert not evaluate.stuck(frames[2], frames, tracks, 2, 2.05, 3 / 255, every, lone=True).any()  # 1 px: under REACH

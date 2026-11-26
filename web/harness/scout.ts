@@ -5,6 +5,7 @@ import { bind, open, pipeline, scoped, storage } from '../src/device.ts'
 import { ended, H, lumaTable, W } from '../src/host.ts'
 import { pacer } from '../src/pace.ts'
 import { scout } from '../src/scout/index.ts'
+import { blocker, secondDevice } from './load.ts'
 import arithmetic from '../src/wgsl/arithmetic.wgsl?raw'
 import levelsWgsl from '../src/wgsl/levels.wgsl?raw'
 
@@ -89,10 +90,18 @@ export const differences = (c: Case, got: Scouted) => {
   return out
 }
 
+/** What runs beside the scout: the page's main thread taken `blockMs` of every `blockMs + idleMs`, and another device on
+ * the same adapter submitting passes of `busyMs` of GPU time back to back. `fresh` gives the runs a scout whose pace has
+ * measured nothing yet, as a viewer's tab starts: a pace that first learned on a quiet page keeps much of what it
+ * learned. */
+export type Load = { blockMs?: number, idleMs?: number, busyMs?: number, fresh?: boolean }
+
 /** One golden shot on one adapter: the reference's luma uploaded, the scout run, every number compared. `stamp` times
- * every submit here as well (a callback more a submit: a test asks for it, a timing does not). */
-export const scoutCase = async (shot: number, power: Power, runs = 1, timed = false, paced: Paced = 'measured', stamp = false) => {
-  const { g, s } = await ready(power, paced)
+ * every submit here as well (a callback more a submit: a test asks for it, a timing does not). `load` runs beside the
+ * runs, not beside the upload. */
+export const scoutCase = async (shot: number, power: Power, runs = 1, paced: Paced = 'measured', stamp = false, load: Load = {}) => {
+  const { g, s: cached } = await ready(power, paced)
+  const s = load.fresh ? await scout(g) : cached
   const c = await (await fetch(`/golden/cases/${shot}/case.json`)).json() as Case
   const frames: GPUBuffer[] = []
   const t0 = performance.now()
@@ -117,9 +126,13 @@ export const scoutCase = async (shot: number, power: Power, runs = 1, timed = fa
     r0 = { pick, differing, largest, first }
   }
   const results: Scouted[] = []
+  const stopBusy = load.busyMs ? await secondDevice(power, load.busyMs) : undefined
+  const stopBlock = load.blockMs ? blocker(load.blockMs, load.idleMs ?? load.blockMs) : undefined
   const stamps = stamp ? stamped(g.device) : undefined
-  for (let i = 0; i < runs; i++) results.push(await s.run(frames, given, timed))
+  for (let i = 0; i < runs; i++) results.push(await s.run(frames, given))
   const longestStamped = await stamps?.()
+  const blocked = stopBlock?.()
+  const busy = await stopBusy?.()
   for (const f of frames) f.destroy()
   const last = results.at(-1)!
   return {
@@ -139,7 +152,12 @@ export const scoutCase = async (shot: number, power: Power, runs = 1, timed = fa
     awaited: results.map((r) => r.awaited),
     longestSubmits: results.map((r) => r.longestSubmit),
     longestSubmit: Math.max(...results.map((r) => r.longestSubmit)),
+    longestGpus: results.map((r) => r.longestGpu),
+    longestGpu: Math.max(0, ...results.map((r) => r.longestGpu ?? 0)),
     longestStamped,
+    load,
+    blocked,
+    busy,
     uncaptured: [...g.uncaptured],
   }
 }

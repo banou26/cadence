@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vite-plus/test'
 
-import type { Pace } from '../src/pace.ts'
+import type { Pace, Timed } from '../src/pace.ts'
 
-import { pacer, TARGET } from '../src/pace.ts'
+import { pacer, STEP, TARGET, timeOf } from '../src/pace.ts'
 
 // The pace on simulated devices, driven as the scout drives it: a group's submits are awaited while passes of the group
 // remain, and each measures latency + count x cost. The integrated AMD part costs about 8 ms a full frame pass and
@@ -94,5 +94,74 @@ describe('the pace cuts submits by what they measure, never by what the adapter 
     expect(pace.size('k', 1000)).toBe(500)
     pace.took('k', 20, 100, true)
     expect(pace.size('k', 1000)).toBe(5)
+  })
+})
+
+// A page that is late reads every submit long on its own clock: on the AMD part beside a second device, with the main
+// thread taken 30 ms of every 40, every pass went out alone (126 ms a source frame, the check of the second pass). A
+// pass's own time comes from its timestamps, which Chrome cuts down to a step of 0.065536 ms without the developer flag.
+const QUANTUM = 65_536n
+const stamped = (startNs: bigint, ms: number): [bigint, bigint] => {
+  const end = startNs + BigInt(Math.round(ms * 1e6))
+  return [startNs - (startNs % QUANTUM), end - (end % QUANTUM)]
+}
+
+type Measure = (name: string, count: number, gpuMs: number, wallMs: number) => Timed | undefined
+const driveBy = (pace: Pace, device: Device, groups: [string, number][], measure: Measure) => {
+  const submits: { name: string, count: number, last: boolean }[] = []
+  for (const [name, jobs] of groups) {
+    for (let first = 0; first < jobs;) {
+      const count = pace.size(name, jobs - first)
+      first += count
+      submits.push({ name, count, last: first >= jobs })
+      const t = measure(name, count, count * device.cost, device.latency + count * device.cost + LATE)
+      if (t) pace.took(name, count, t.ms, t.clean)
+    }
+  }
+  return submits
+}
+const LATE = 30
+let clockNs = 123_456_789n
+const byStamps: Measure = (_, __, gpuMs, wallMs) => {
+  clockNs += 40_000_017n
+  return timeOf(stamped(clockNs, gpuMs), { ms: wallMs, clean: true })
+}
+const byWall: Measure = (_, __, ___, wallMs) => timeOf(undefined, { ms: wallMs, clean: true })
+
+describe('the pace reads a pass\'s own time on the GPU\'s clock where the device has one', () => {
+  it('a late page no longer starves it: after the first shot every group is cut as the cost of a pass says', () => {
+    const pace = pacer()
+    driveBy(pace, AMD, shot(140), byStamps)
+    const fit = Math.floor(TARGET / AMD.cost)
+    for (const n of [231, 360, 48]) {
+      const submits = driveBy(pace, AMD, shot(n), byStamps)
+      expect(submits.filter((s) => !s.last && s.count !== fit)).toEqual([])
+      expect(Math.max(...submits.map((s) => s.count * AMD.cost))).toBeLessThanOrEqual(TARGET)
+    }
+  })
+
+  it('the same drive on the page\'s clock sends every pass alone', () => {
+    const pace = pacer()
+    driveBy(pace, AMD, shot(140), byWall)
+    const submits = driveBy(pace, AMD, shot(231), byWall)
+    expect(submits.filter((s) => s.count !== 1)).toEqual([])
+  })
+
+  it('a reading of 0 is a time under one step: never 0, never a group of everything left', () => {
+    const pace = pacer()
+    const zero = timeOf([QUANTUM * 7n, QUANTUM * 7n], { ms: 50, clean: false })!
+    expect(zero).toEqual({ ms: STEP, clean: true })
+    pace.took('k', 1, zero.ms, zero.clean)
+    const size = pace.size('k', 100_000)
+    expect(size).toBe(Math.floor(TARGET / STEP))
+    const five = timeOf([0n, 5_000_000n], { ms: 0, clean: false })!
+    pace.took('k', size, five.ms, five.clean)
+    expect(pace.size('k', 100_000)).toBe(Math.floor(TARGET / ((5 + STEP) / size)))
+    expect(pace.size('k', 100_000) / size).toBeGreaterThan(4.9)
+  })
+
+  it('a reading whose end lies before its begin tells nothing; without timestamps the page\'s clock stays', () => {
+    expect(timeOf([10n, 9n], { ms: 3, clean: true })).toBeUndefined()
+    expect(timeOf(undefined, { ms: 3, clean: false })).toEqual({ ms: 3, clean: false })
   })
 })

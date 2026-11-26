@@ -43,7 +43,7 @@ const CASES = [19, 191, 339, 47, 63]
 plans.cases = (['default', 'low-power'] as const).flatMap((power) => CASES.map((shot): Step => [`case-${shot}-${power}`, 'scoutCase', [shot, power, 2], 600_000]))
 
 // Timings (spec 5): per adapter and shot, rounds of a warm-up and three runs, kept only when the 5090 carries no other
-// job before and after the round (the AMD part is never shared); then one run with timestamp queries for the GPU clock.
+// job before and after the round (the AMD part is never shared). Every run carries the GPU clock of its passes.
 const TIMED = [9, 0, 113, 47, 63, 44, 334, 41, 6]
 const held = () => (process.env.CADENCE_HOLD ?? '').split(':').some((file) => file && existsSync(file))
 const quiet = () => cardState().jobs.length === 0 && !held()
@@ -61,16 +61,15 @@ const timing = async (page: Parameters<typeof call>[0], label: string, wait: num
           await new Promise((resolve) => setTimeout(resolve, 2000))
           continue
         }
-        const answer = await call(page, 'scoutCase', [shot, power, 4, false], 600_000)
+        const answer = await call(page, 'scoutCase', [shot, power, 4], 600_000)
         const after = cardState()
         const clean = power === 'low-power' || quiet()
         rounds.push({ before, after, clean, walls: answer.walls, differences: answer.differences })
         if (clean) kept = answer
       }
       // no quiet round in the wait: one round on the busy card, an upper bound and named one
-      const busy = kept ? null : { before: cardState(), answer: await call(page, 'scoutCase', [shot, power, 4, false], 600_000), after: cardState() }
-      const clocks = await call(page, 'scoutCase', [shot, power, 2, true], 600_000)
-      writeResult(`${label}-${power}-${shot}.json`, { shot, power, kept: kept ?? null, busy, rounds, clocks, quietFound: !!kept })
+      const busy = kept ? null : { before: cardState(), answer: await call(page, 'scoutCase', [shot, power, 4], 600_000), after: cardState() }
+      writeResult(`${label}-${power}-${shot}.json`, { shot, power, kept: kept ?? null, busy, rounds, quietFound: !!kept })
       console.log(`${power} ${shot}: ${kept ? 'quiet' : 'NO QUIET ROUND'}`)
     }
   }
@@ -87,12 +86,12 @@ const paceAB = async (page: Parameters<typeof call>[0], label: string, rounds: n
       for (const paced of round % 2 ? ['measured', 'whole'] as const : ['whole', 'measured'] as const) {
         const before = cardState()
         const quietBefore = quiet()
-        const answer = await call(page, 'scoutCase', [shot, 'default', 4, false, paced], 600_000)
+        const answer = await call(page, 'scoutCase', [shot, 'default', 4, paced], 600_000)
         arms.push({ round, paced, before, after: cardState(), clean: quietBefore && quiet(), walls: answer.walls, submits: answer.submits,
           awaited: answer.awaited, longestSubmits: answer.longestSubmits, differences: answer.differences, info: answer.info })
       }
     }
-    const amd = await call(page, 'scoutCase', [shot, 'low-power', 4, false, 'measured'], 600_000)
+    const amd = await call(page, 'scoutCase', [shot, 'low-power', 4, 'measured'], 600_000)
     writeResult(`${label}-${shot}.json`, { shot, arms, amd })
     console.log(`pace ${shot}: ${arms.filter((a) => (a as { clean: boolean }).clean).length} of ${arms.length} arms on a quiet card`)
   }

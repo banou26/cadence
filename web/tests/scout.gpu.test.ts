@@ -36,7 +36,7 @@ afterAll(async () => close?.())
 
 describe.for(['default', 'low-power'] as const)('the scout on %s', (power) => {
   it.for(CASES)('shot %i equals the reference', async (shot) => {
-    const answer = await call(page, 'scoutCase', [shot, power, 1, false, 'measured', true], 300_000)
+    const answer = await call(page, 'scoutCase', [shot, power, 1, 'measured', true], 300_000)
     writeResult(`scout-case-${shot}-${power}.json`, answer)
     expect(answer.uncaptured).toEqual([])
     expect(answer.verdict).toBe(VERDICTS[shot])
@@ -45,7 +45,35 @@ describe.for(['default', 'low-power'] as const)('the scout on %s', (power) => {
     if (power === 'low-power') {
       expect(answer.longestSubmit).toBeLessThan(100)
       expect(answer.longestStamped).toBeLessThan(100)
+      expect(answer.longestGpu).toBeLessThan(60)
     }
+  })
+})
+
+// The pace reads a pass's own time from its timestamps. On the page's clock a late page made every pass look slow:
+// beside a second device on the same adapter, with the main thread taken 30 ms of every 40, every pass went out alone
+// on the AMD part (126 ms a source frame against 4.4 to 7.6 quiet; the check of the second pass). With the clock made
+// to read the page's time again, the busy run's submits are what goes red first. Each arm starts from a pace that has
+// measured nothing, as a viewer's tab does: one that learned on a quiet page first keeps most of it.
+describe('the pace on the AMD part, by the GPU\'s clock, on a busy page beside a second device', () => {
+  const BUSY = { blockMs: 30, idleMs: 10, busyMs: 17, fresh: true }
+  it.for([0, 113])('shot %i is cut as on a quiet page, and no submit runs long', { timeout: 600_000 }, async (shot) => {
+    const quiet = await call(page, 'scoutCase', [shot, 'low-power', 4, 'measured', true, { fresh: true }], 300_000)
+    const busy = await call(page, 'scoutCase', [shot, 'low-power', 4, 'measured', true, BUSY], 500_000)
+    writeResult(`scout-pace-${shot}.json`, { quiet, busy })
+    for (const answer of [quiet, busy]) {
+      expect(answer.uncaptured).toEqual([])
+      expect(answer.differences).toEqual([{}, {}, {}, {}])
+      expect(answer.longestGpu).toBeLessThan(60)
+      expect(answer.longestStamped).toBeLessThan(100)
+    }
+    expect(busy.busy?.passes).toBeGreaterThan(10)
+    expect(busy.blocked?.blocks).toBeGreaterThan(10)
+    const most = (submits: number[]) => Math.max(...submits.slice(1))
+    expect(most(busy.submits)).toBeLessThanOrEqual(2 * most(quiet.submits))
+    const perFrame = Math.min(...busy.walls.slice(1)) / busy.n
+    console.log(`shot ${shot}: quiet ${(Math.min(...quiet.walls.slice(1)) / quiet.n).toFixed(1)} ms a frame, ${quiet.submits.join(' ')} submits; busy ${perFrame.toFixed(1)} ms a frame, ${busy.submits.join(' ')} submits`)
+    expect(perFrame).toBeLessThan(80)
   })
 })
 

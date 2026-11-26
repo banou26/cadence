@@ -2,6 +2,11 @@
  * 2026-11-24), and the same GPU often draws the screen; 25 ms is a quarter of the 100 ms the engine allows itself. */
 export const TARGET = 25
 
+/** The step of the GPU's clock as Chrome gives it without --enable-webgpu-developer-features, in ms: every timestamp a
+ * multiple of 0.065536 ms on both adapters here (2026-11-26). A reading is a time within one step, so a submit that
+ * reads 0 took under one step, never nothing. */
+export const STEP = 0.066
+
 /** Cuts a run of passes into submits that each take about `target` ms on the device the engine was given, by what its
  * own submits measured there. Nothing in adapter.info decides it: a viewer's Chrome gives `type` only with
  * --enable-webgpu-developer-features. A kind of pass not yet measured goes out one at a time, each submit awaited; once
@@ -39,6 +44,18 @@ export const pacer = (target = TARGET): Pace => {
 
 export type Timed = { ms: number, clean: boolean }
 
+/** What the pace is told a submit took. With the two timestamps (ns) of its one compute pass, the pass's own time on the
+ * GPU: it does not depend on how late the page is nor on what was queued before it, so it is always clean. Each stamp is
+ * cut down to a STEP, so a reading of k steps is a time under k + 1 steps: the pace is told k + 1, never 0. A reading
+ * whose end lies before its begin tells nothing (undefined). Without timestamps, the page's clock (`wall`) with its own
+ * rules. */
+export const timeOf = (stamps: readonly [bigint, bigint] | undefined, wall: Timed): Timed | undefined => {
+  if (!stamps) return wall
+  const [begin, end] = stamps
+  if (end < begin) return undefined
+  return { ms: Number(end - begin) / 1e6 + STEP, clean: true }
+}
+
 /** Submits command buffers and measures each submit, awaited or not: from its submit (or the end of the submit before
  * it, when that came later) to its work done, which onSubmittedWorkDone gives in order. A submit is `clean` when none
  * of the ones before it was still running. The wall time holds the GPU's time and the wait, never less. */
@@ -58,4 +75,48 @@ export const clocked = (device: GPUDevice) => {
       return { ms, clean }
     })
   }
+}
+
+export type Slot = {
+  /** The timestampWrites of the submit's one compute pass. */
+  writes: GPUComputePassTimestampWrites
+  /** Encodes, after the pass, the resolve and the copy to the slot's buffer to map. */
+  encode: (encoder: GPUCommandEncoder) => void
+  /** Called once the submit is made: the two timestamps, once mapped. */
+  read: () => Promise<[bigint, bigint]>
+}
+
+/** Timestamp slots for one compute pass a submit, reused in turn: a query set of 2 x `slots`, one resolve buffer and
+ * `slots` buffers of 16 bytes to map. A submit takes the next slot; when that one is still being read it waits for it.
+ * No buffer is made a submit. */
+export const stamps = (device: GPUDevice, slots = 64) => {
+  const querySet = device.createQuerySet({ type: 'timestamp', count: 2 * slots })
+  // resolveQuerySet writes at offsets that are multiples of 256
+  const resolved = device.createBuffer({ size: 256 * slots, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC })
+  const reads = Array.from({ length: slots }, () => device.createBuffer({ size: 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }))
+  const pending: (Promise<unknown> | undefined)[] = Array.from({ length: slots }, () => undefined)
+  let next = 0
+  const take = async (): Promise<Slot> => {
+    const i = next
+    next = (next + 1) % slots
+    await pending[i]
+    const buffer = reads[i]!
+    return {
+      writes: { querySet, beginningOfPassWriteIndex: 2 * i, endOfPassWriteIndex: 2 * i + 1 },
+      encode: (encoder) => {
+        encoder.resolveQuerySet(querySet, 2 * i, 2, resolved, 256 * i)
+        encoder.copyBufferToBuffer(resolved, 256 * i, buffer, 0, 16)
+      },
+      read: () => {
+        const values = buffer.mapAsync(GPUMapMode.READ).then((): [bigint, bigint] => {
+          const [begin, end] = new BigUint64Array(buffer.getMappedRange())
+          buffer.unmap()
+          return [begin!, end!]
+        })
+        pending[i] = values.catch(() => undefined)
+        return values
+      },
+    }
+  }
+  return { take }
 }

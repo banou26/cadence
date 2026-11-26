@@ -144,24 +144,23 @@ export const scout = async (g: Gpu, pace: Pace = pacer()) => {
         pass.setBindGroup(0, bind(device, pipes.samples, [frames[k]!, frames[k + 1]!, keep(params([0, zero], [pick, STILL_LEN])), keys]))
         pass.dispatchWorkgroups(Math.min(65535, Math.ceil(STILL_LEN / 256)), Math.ceil(STILL_LEN / 256 / 65535))
       })
-      const selectJobs: Job[] = rounds.flatMap((u): Job[] => [
-        (pass) => {
-          pass.setPipeline(pipes.histogram)
-          pass.setBindGroup(0, bind(device, pipes.histogram, [keys, u, hist, state]))
-          pass.dispatchWorkgroups(64, 8)
-        },
-        (pass) => {
-          pass.setPipeline(pipes.choose)
-          pass.setBindGroup(0, bind(device, pipes.choose, [undefined, u, hist, state]))
-          pass.dispatchWorkgroups(8)
-        },
-      ])
+      // A kind's jobs cost alike: on the GPU's clock a group of a cheap pass alone would found a cost that a group of
+      // costly ones then overruns (the bound's readings and counts as two kinds of job: 85 ms on the AMD part).
+      const selectJobs: Job[] = rounds.map((u): Job => (pass) => {
+        pass.setPipeline(pipes.histogram)
+        pass.setBindGroup(0, bind(device, pipes.histogram, [keys, u, hist, state]))
+        pass.dispatchWorkgroups(64, 8)
+        pass.setPipeline(pipes.choose)
+        pass.setBindGroup(0, bind(device, pipes.choose, [undefined, u, hist, state]))
+        pass.dispatchWorkgroups(8)
+      })
       const pickJobs: Job[] = picks.map((p, slot) => (pass) => {
         pass.setPipeline(pipes.reading)
         pass.setBindGroup(0, bind(device, pipes.reading, [frames[p]!, frames[p + 1]!, keep(params([FOUR, 0, 0, 0, zero], [slot])), xs, r0, m4s]))
         pass.dispatchWorkgroups(960 / 16, Math.ceil(540 / 16))
       })
-      await group('still percentiles', [...sampleJobs, ...selectJobs], tally)
+      await group('still samples', sampleJobs, tally)
+      await group('still select', selectJobs, tally)
       await group('picks', pickJobs, tally)
       const first = await readBack(tally, [[state, 8 * 16], [m4s, 4 * picks.length]])
       base.waits++
@@ -186,21 +185,17 @@ export const scout = async (g: Gpu, pace: Pace = pacer()) => {
       if (bound) {
         const tau = f32(bound.tau)
         const u = (q: number) => keep(params([FOUR, tau, f32(bound.tau * bound.tau), f32(1 / tau), zero], [q]))
-        const boundJobs: Job[] = Array.from({ length: linked }, (_, q): Job[] => {
+        const boundJobs: Job[] = Array.from({ length: linked }, (_, q): Job => {
           const p = u(q)
-          return [
-            (pass) => {
-              pass.setPipeline(pipes.reading)
-              pass.setBindGroup(0, bind(device, pipes.reading, [frames[q * bound.stride]!, frames[(q + 1) * bound.stride]!, p, xs, r0, unused]))
-              pass.dispatchWorkgroups(960 / 16, Math.ceil(540 / 16))
-            },
-            (pass) => {
-              pass.setPipeline(pipes.bound)
-              pass.setBindGroup(0, bind(device, pipes.bound, [undefined, undefined, p, undefined, r0, bs]))
-              pass.dispatchWorkgroups(240 / 16, Math.ceil(135 / 16))
-            },
-          ]
-        }).flat()
+          return (pass) => {
+            pass.setPipeline(pipes.reading)
+            pass.setBindGroup(0, bind(device, pipes.reading, [frames[q * bound.stride]!, frames[(q + 1) * bound.stride]!, p, xs, r0, unused]))
+            pass.dispatchWorkgroups(960 / 16, Math.ceil(540 / 16))
+            pass.setPipeline(pipes.bound)
+            pass.setBindGroup(0, bind(device, pipes.bound, [undefined, undefined, p, undefined, r0, bs]))
+            pass.dispatchWorkgroups(240 / 16, Math.ceil(135 / 16))
+          }
+        })
         await group('bound', boundJobs, tally)
       }
       const second = new Uint32Array(await readBack(tally, [[counts, 4 * (n - 1)], [bs, 4 * linked]]))

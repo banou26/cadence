@@ -12,9 +12,9 @@ type Device = { cost: number, latency: number }
 const AMD: Device = { cost: 8, latency: 3.3 }
 const CARD: Device = { cost: 0.02, latency: 0.5 }
 
-// the scout's groups for a shot of n frames that is not free: 16 still percentile passes, 24 picks, n - 1 counts and
-// two passes a linked pair of the bound
-const shot = (n: number): [string, number][] => [['still percentiles', 16], ['picks', 24], ['still counts', n - 1], ['bound', 2 * (n - 1)]]
+// the scout's groups for a shot of n frames that is not free: 8 still samples, 4 rounds of their select, 24 picks,
+// n - 1 counts and a job a linked pair of the bound
+const shot = (n: number): [string, number][] => [['still samples', 8], ['still select', 4], ['picks', 24], ['still counts', n - 1], ['bound', n - 1]]
 
 const drive = (pace: Pace, device: Device, groups: [string, number][]) => {
   const submits: { name: string, count: number, ms: number, awaited: boolean }[] = []
@@ -35,7 +35,7 @@ describe('the pace cuts submits by what they measure, never by what the adapter 
     const pace = pacer()
     const submits = [231, 360, 4, 140].flatMap((n) => drive(pace, AMD, shot(n)))
     expect(Math.max(...submits.map((s) => s.ms))).toBeLessThanOrEqual(TARGET + AMD.latency)
-    expect(submits.reduce((sum, s) => sum + s.count, 0)).toBe([231, 360, 4, 140].reduce((sum, n) => sum + 16 + 24 + 3 * (n - 1), 0))
+    expect(submits.reduce((sum, s) => sum + s.count, 0)).toBe([231, 360, 4, 140].reduce((sum, n) => sum + 12 + 24 + 2 * (n - 1), 0))
   })
 
   it('on a fast card every group goes out whole and unawaited once a long shot was measured', () => {
@@ -45,7 +45,7 @@ describe('the pace cuts submits by what they measure, never by what the adapter 
     for (const n of [4, 360, 231, 3, 48, 360]) {
       const submits = drive(pace, CARD, shot(n))
       expect(submits.filter((s) => s.awaited)).toEqual([])
-      expect(submits.length).toBe(4)
+      expect(submits.length).toBe(5)
     }
   })
 

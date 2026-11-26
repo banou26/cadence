@@ -2,8 +2,13 @@ import type { Gpu, Power } from '../src/device.ts'
 import type { Job } from '../src/seeds/transform.ts'
 
 import { open, scoped, storage } from '../src/device.ts'
+import type { Matrix, Six, Slot } from '../src/seeds/host.ts'
+
+import { f32 } from '../src/host.ts'
+import { stamps } from '../src/pace.ts'
+import { alignOn, jobData, sixOfJob } from '../src/seeds/align.ts'
+import { best, matrixOf, SCALES, seedsOf, shift, WINDOWS } from '../src/seeds/host.ts'
 import { PLACES, SHAPES, transformOn } from '../src/seeds/transform.ts'
-import { WINDOWS } from '../src/seeds/host.ts'
 
 // The seeds against the reference's golden cases (tools/golden.py seeds and smoke), piece by piece: the maps to the bit,
 // the transform against one in doubles, the surfaces and the peaks within the specification's bounds (spec 5).
@@ -13,11 +18,11 @@ const gpu = (power: Power) => {
   if (!devices.has(power)) devices.set(power, open(power))
   return devices.get(power)!
 }
-const engines = new Map<Power, ReturnType<typeof transformOn>>()
+const engines = new Map<Power, Promise<{ t: Awaited<ReturnType<typeof transformOn>>, al: Awaited<ReturnType<typeof alignOn>> }>>()
 const engine = async (power: Power) => {
   const g = await gpu(power)
-  if (!engines.has(power)) engines.set(power, transformOn(g.device))
-  return { g, t: await engines.get(power)! }
+  if (!engines.has(power)) engines.set(power, (async () => ({ t: await transformOn(g.device), al: await alignOn(g.device) }))())
+  return { g, ...(await engines.get(power)!) }
 }
 
 const fetchBytes = async (url: string) => {
@@ -40,16 +45,29 @@ const array = async (shot: number, c: SeedCase, name: string) => {
 export const frameOf = async (g: Gpu, shot: number, k: number) =>
   storage(g.device, new Uint16Array(await fetchBytes(`/golden/seeds/${shot}/full-${k}.f16`)))
 
-/** Encodes jobs into one compute pass a job, one submit for all, and waits for them. */
+const longest = new Map<GPUDevice, number>()
+const clocks = new Map<GPUDevice, ReturnType<typeof stamps>>()
+/** Runs jobs one a submit, each awaited, timed by timestamp queries: no submit of a check holds more than one job, so
+ * none can run long on the AMD part. The longest job's GPU time is kept (`longestJob`). */
 export const runJobs = async (device: GPUDevice, jobs: Job[]) => {
-  const encoder = device.createCommandEncoder()
+  if (!clocks.has(device)) clocks.set(device, stamps(device, 8))
+  const clock = clocks.get(device)!
   for (const job of jobs) {
-    const pass = encoder.beginComputePass()
+    const slot = await clock.take()
+    const encoder = device.createCommandEncoder()
+    const pass = encoder.beginComputePass({ timestampWrites: slot.writes })
     job(pass)
     pass.end()
+    slot.encode(encoder)
+    device.queue.submit([encoder.finish()])
+    const [begin, end] = await slot.read()
+    longest.set(device, Math.max(longest.get(device) ?? 0, Number(end - begin) / 1e6))
   }
-  device.queue.submit([encoder.finish()])
-  await device.queue.onSubmittedWorkDone()
+}
+export const longestJob = (device: GPUDevice) => {
+  const ms = longest.get(device) ?? 0
+  longest.set(device, 0)
+  return ms
 }
 
 export const readBuffer = async (device: GPUDevice, buffer: GPUBuffer, size = buffer.size) => {
@@ -199,4 +217,148 @@ const distance = (have: Float32Array, r32: Float32Array, r64: Float32Array) => {
     top = Math.max(top, r64[i]!)
   }
   return { mine, theirs, bound: Math.max(1e-6, 8 * theirs), top }
+}
+
+/** Step 4: the 64 slots and the 41 peaks of the scale search of every linked pair of a golden shot against the
+ * reference's (spec 5.2): a slot not at risk within 2e-5 in height and 0.002 px in shift; the same slots pass their least;
+ * the same best scale unless the second lies within 1e-4 of the first. At risk: a height within 1e-4 of its window's
+ * least, of the next top the window left out or of another kept peak of its window; a shift within 0.002 px of a third
+ * of the window. */
+export const seedsPeaks = async (shot: number, power: Power, first = 0, count = Infinity) => {
+  const { g, t } = await engine(power)
+  const { device } = g
+  return scoped(device, 'seeds peaks', async () => {
+    const c = await goldenCase(shot)
+    const out = { pairs: 0, slots: 0, atRisk: 0, height: 0, shift: 0, far: [] as string[], passing: [] as string[], scaleHeight: 0, scaleShift: 0,
+      bestAtRisk: 0, bestOff: [] as string[], start: 0 }
+    const s = t.surfaces()
+    const kept = new Map<number, ReturnType<typeof t.frame>>()
+    const made = async (k: number) => {
+      if (!kept.has(k)) {
+        const luma = await frameOf(g, shot, k)
+        const m = t.frame(luma)
+        await runJobs(device, m.jobs)
+        luma.destroy()
+        kept.set(k, m)
+      }
+      return kept.get(k)!
+    }
+    const drop = (m: ReturnType<typeof t.frame>) => { for (const x of [m.frame.half, m.frame.quarter, m.frame.highH, m.frame.highQ, m.frame.means, ...m.frame.specs]) x.destroy() }
+    const least = WINDOWS.flatMap((w) => Array.from({ length: w.count }, () => w.least))
+    const windowOf = WINDOWS.flatMap((w, i) => Array.from({ length: w.count }, () => i))
+    const pairs = c.pairs.slice(first, first + Math.min(count, c.pairs.length))
+    for (const [i, pair] of pairs.entries()) {
+      const q = first + i
+      const a = await made(pair.a)
+      const b = await made(pair.b)
+      await runJobs(device, t.pair(a.frame, b.frame, s))
+      for (const [k, m] of kept) {
+        if (k < pair.b) {
+          drop(m)
+          kept.delete(k)
+        }
+      }
+      const slots = new Float32Array(await readBuffer(device, s.slots))
+      out.pairs++
+      for (let k = 0; k < 64; k++) {
+        const [dx, dy, h] = [slots[4 * k]!, slots[4 * k + 1]!, slots[4 * k + 2]!]
+        const [wdx, wdy, wh] = pair.slots[k]! as [number, number, number]
+        const w = WINDOWS[windowOf[k]!]!
+        const kin = pair.slots.filter((_, j) => windowOf[j] === windowOf[k] && j !== k).map((x) => x[2]!)
+        const risk = Math.abs(wh - least[k]!) < 1e-4 || Math.abs(wh - pair.next[windowOf[k]!]!) < 1e-4 || kin.some((v) => Math.abs(v - wh) < 1e-4)
+          || Math.abs(Math.abs(wdx) - w.w / 3) < 0.002 || Math.abs(Math.abs(wdy) - w.h / 3) < 0.002
+        out.slots++
+        if (risk) { out.atRisk++; continue }
+        if ((wh >= least[k]!) !== (h >= least[k]!)) out.passing.push(`${q}:${k}`)
+        if (wh === -1 || h === -1) {
+          if (wh !== h && Math.max(wh, h) >= 0.02) out.far.push(`${q}:${k} ${wh} ${h}`)
+          continue
+        }
+        out.height = Math.max(out.height, Math.abs(h - wh))
+        out.shift = Math.max(out.shift, Math.abs(dx - wdx), Math.abs(dy - wdy))
+      }
+      const heights = Array.from({ length: 41 }, (_, j) => slots[4 * (64 + j) + 2]!)
+      const want = pair.scale.map((x) => x[2]!)
+      for (let j = 0; j < 41; j++) {
+        out.scaleHeight = Math.max(out.scaleHeight, Math.abs(heights[j]! - want[j]!))
+        if (want[j]! > 0) out.scaleShift = Math.max(out.scaleShift, Math.abs(slots[4 * (64 + j)]! - pair.scale[j]![0]!), Math.abs(slots[4 * (64 + j) + 1]! - pair.scale[j]![1]!))
+      }
+      const sorted = [...want].sort((x, y) => y - x)
+      if (sorted[0]! - sorted[1]! < 1e-4) out.bestAtRisk++
+      else if (best(heights) !== pair.best) out.bestOff.push(`${q}: ${best(heights)} for ${pair.best}`)
+      else {
+        const k = SCALES[pair.best]!
+        const sx = slots[4 * (64 + pair.best)]!, sy = slots[4 * (64 + pair.best) + 1]!
+        out.start = Math.max(out.start, Math.abs(CXQ - k * CXQ + k * sx - pair.start[2]!), Math.abs(CYQ - k * CYQ + k * sy - pair.start[5]!))
+      }
+    }
+    for (const m of kept.values()) drop(m)
+    for (const x of [...s.surfaces, s.zoom, s.slots]) x.destroy()
+    return { shot, power, info: g.info, ...out, longestJob: longestJob(device), uncaptured: [...g.uncaptured] }
+  })
+}
+const CXQ = 239.5, CYQ = 134.5
+
+/** The largest distance in full resolution pixels between where two motions put the frame's four corners. */
+export const apart = (m1: Matrix, m2: Matrix) => {
+  const a = shift(m1), b = shift(m2)
+  let d = 0
+  for (let c = 0; c < 4; c++) d = Math.max(d, Math.hypot(a[2 * c]! - b[2 * c]!, a[2 * c + 1]! - b[2 * c + 1]!))
+  return d
+}
+
+// six numbers of a matrix of quarter resolution pixels (the reference's start)
+const sixOfQuarter = (m: number[]): Six => {
+  const [a, b, x, c, d, y] = m as [number, number, number, number, number, number]
+  return [a, b, (x - CXQ + CXQ * a + CYQ * b) / 240, c, d, (y - CYQ + CXQ * c + CYQ * d) / 240].map(f32) as Six
+}
+
+/** Step 5: the zoom seed of every linked pair refined from the reference's own start (at quarter resolution on every
+ * point, then at half resolution on every 7th), against the reference's zoom (spec 5.2: within 0.05 px at the corners);
+ * and the seeds made with it from the reference's slots, against the reference's seeds. After the quarter stage the two
+ * agree within 2e-4 px; a half stage that moves the zoom a pixel or more (a weak correlation, a long path) carries the
+ * float32 places' rounding further: those pairs are counted apart (`overMoving`), not held to 0.05 px; nor is a zoom the
+ * seeds drop (within 0.6 px of one kept), which never leaves _seeds (`overDropped`). */
+export const seedsZooms = async (shot: number, power: Power, first = 0, count = Infinity, quarterOnly = false) => {
+  const { g, t, al } = await engine(power)
+  const { device } = g
+  return scoped(device, 'seeds zooms', async () => {
+    const c = await goldenCase(shot)
+    const pairs = c.pairs.slice(first, first + Math.min(count, c.pairs.length))
+    const distances: number[] = []
+    const zooms: Matrix[] = []
+    const moves: number[] = []
+    const kept: boolean[] = []
+    const seedsOff: string[] = []
+    let translations = 0
+    const jobs = storage(device, 32)
+    for (const [i, pair] of pairs.entries()) {
+      const fa = await frameOf(g, shot, pair.a), fb = await frameOf(g, shot, pair.b)
+      const la = t.levels(fa), lb = t.levels(fb)
+      device.queue.writeBuffer(jobs, 0, jobData([{ six: sixOfQuarter(pair.start) }]))
+      await runJobs(device, [la.job, lb.job, ...al.everywhere('Q', la.buffers.quarter, lb.buffers.quarter, jobs, 1, 1, 2 / 255)])
+      const quarter = matrixOf(sixOfJob(new Float32Array(await readBuffer(device, jobs)), 0))
+      if (!quarterOnly) await runJobs(device, al.everywhere('H', la.buffers.half, lb.buffers.half, jobs, 1, 7, 2 / 255))
+      const zoom = matrixOf(sixOfJob(new Float32Array(await readBuffer(device, jobs)), 0))
+      moves.push(apart(zoom, quarter))
+      al.release()
+      for (const x of [fa, fb, ...Object.values(la.buffers), ...Object.values(lb.buffers)]) x.destroy()
+      distances.push(apart(zoom, pair.zoom))
+      zooms.push(zoom)
+      const slots = pair.slots.map((x) => [x[0]!, x[1]!, x[2]!] as Slot)
+      const have = seedsOf(slots, zoom), want = seedsOf(slots, pair.zoom)
+      const golden = (c.pairs[first + i] as unknown as { seeds: [string, number[]][] }).seeds
+      if (JSON.stringify(want.map((x) => [x.model, x.matrix])) !== JSON.stringify(golden)) seedsOff.push(`${first + i}: the host's seeds from the reference's zoom differ`)
+      if (have.map((x) => x.model).join() !== want.map((x) => x.model).join()) seedsOff.push(`${first + i}: ${have.map((x) => x.model).join()} for ${want.map((x) => x.model).join()}`)
+      translations += want.filter((x) => x.model === 'translation').length
+      kept.push(want.at(-1)!.model === 'similarity')
+    }
+    jobs.destroy()
+    const sorted = [...distances].sort((x, y) => x - y)
+    return { shot, power, info: g.info, pairs: pairs.length, largest: sorted.at(-1) ?? 0, median: sorted[sorted.length >> 1] ?? 0,
+      over: distances.filter((d, i) => d > 0.05 && moves[i]! < 1 && kept[i]).length,
+      overMoving: distances.filter((d, i) => d > 0.05 && moves[i]! >= 1 && kept[i]).length,
+      overDropped: distances.filter((d, i) => d > 0.05 && !kept[i]).length,
+      moving: moves.filter((m) => m >= 1).length, distances, moves, zooms, seedsOff, translations, longestJob: longestJob(device), uncaptured: [...g.uncaptured] }
+  })
 }

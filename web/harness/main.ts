@@ -4,7 +4,7 @@ import { bind, dispatch, open, pipeline, read, scoped, storage } from '../src/de
 import { tabLuma } from './luma.ts'
 import { formats, rate, support, ways } from './probe.ts'
 import { scoutCase, scoutTable } from './scout.ts'
-import { fftLines, seedsMaps, seedsSurfaces } from './seeds.ts'
+import { fftLines, seedsMaps, seedsPeaks, seedsSurfaces, seedsZooms } from './seeds.ts'
 import trivialWgsl from './trivial.wgsl?raw'
 
 // The page the rig's Chrome opens. Every entry takes and returns JSON, so a test drives it with page.evaluate.
@@ -53,7 +53,7 @@ const trivial = async (power: Power, count = 1 << 20) => {
   })
 }
 
-const entries = { adapters, trivial, support, formats, rate, ways, scoutCase, scoutTable, tabLuma, seedsMaps, fftLines, seedsSurfaces }
+const entries = { adapters, trivial, support, formats, rate, ways, scoutCase, scoutTable, tabLuma, seedsMaps, fftLines, seedsSurfaces, seedsPeaks, seedsZooms }
 
 declare global {
   interface Window {

@@ -2,7 +2,7 @@
 // four rounds of 8 bits, one histogram and one choice of bin a round (out/agents/slice1/www/wgsl/threshold.wgsl).
 
 struct State { prefix: u32, rank: u32, p0: u32, p1: u32 }
-struct Lists { len: u32, rank: u32, shift: u32, p0: u32 }
+struct Lists { len: u32, rank: u32, shift: u32, p0: u32 }   // p0: 1 when the rank comes from the state
 
 @group(0) @binding(0) var<storage, read> keys: array<u32>;             // list * len + sample
 @group(0) @binding(1) var<uniform> lists: Lists;                      // rank is 0-based; shift is 24, 16, 8 or 0
@@ -32,7 +32,8 @@ fn histogram(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_
 fn choose(@builtin(workgroup_id) wg: vec3u) {
   let list = wg.x;
   let shift = lists.shift;
-  let r = select(state[list].rank, lists.rank, shift == 24u);
+  // p0 = 1: the first round's rank is already in the state (a pass on the card made it)
+  let r = select(state[list].rank, lists.rank, shift == 24u && lists.p0 == 0u);
   let prefix = select(state[list].prefix, 0u, shift == 24u);
   var below = 0u;
   var bin = 255u;

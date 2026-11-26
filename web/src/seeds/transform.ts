@@ -103,15 +103,17 @@ export const transformOn = async (device: GPUDevice) => {
     }
   }
   const tables = new Map(LENGTHS.map((n) => [n, { perm: storage(device, permutation(n)), tw: storage(device, twiddles(n)), hann: storage(device, hann(n)) }]))
-  const size = (w: number, h: number, count = 0) => {
-    const d = new DataView(new ArrayBuffer(16))
+  const size = (w: number, h: number, count = 0, first = 0) => {
+    const d = new DataView(new ArrayBuffer(32))
     d.setUint32(0, w, true)
     d.setUint32(4, h, true)
     d.setUint32(8, count, true)
     d.setFloat32(12, zero, true)
+    d.setUint32(16, first, true)
     return uniform(device, new Uint8Array(d.buffer))
   }
   const sizes = { half: size(960, 540), quarter: size(480, 270), zoom: size(480, 270, SCALES.length) }
+  const zoomOne = SCALES.map((_, j) => size(480, 270, SCALES.length, j))
   const places = storage(device, zoomPlaces())
   const batchOf = new Map<string, GPUBuffer>()
   const batch = (h: number, w: number, mapW: number, inverse: boolean) => {
@@ -153,6 +155,8 @@ export const transformOn = async (device: GPUDevice) => {
   })
   const zoomItems = items(device, Array.from({ length: SCALES.length }, (_, j) => ({ map: j * 129600, r0: 0, c0: 0, mean: j, a: QUARTER_SLOT, b: j, out: j })))
   const zoomPeakItems = storage(device, Uint32Array.from({ length: 4 * SCALES.length }, (_, i) => (i % 4 === 0 ? i / 4 : i % 4 === 1 ? 64 + (i - 1) / 4 : 0)))
+  const zoomItem = SCALES.map((_, j) => items(device, [{ map: j * 129600, r0: 0, c0: 0, mean: j, a: QUARTER_SLOT, b: j, out: j }]))
+  const zoomPeakItem = SCALES.map((_, j) => storage(device, new Uint32Array([j, 64 + j, 0, 0])))
   // where each window's peaks go among the 64 slots
   const slotBase = WINDOWS.map((_, i) => WINDOWS.slice(0, i).reduce((s, w) => s + w.count, 0))
   const surfacePeakItems = SHAPES.map((_, shape) => {
@@ -185,9 +189,9 @@ export const transformOn = async (device: GPUDevice) => {
   /** The 3 x 3 mean of a frame (for the golden check; the readings make it where they read). */
   const means3 = (frame: GPUBuffer, out: GPUBuffer): Job => (pass) => dispatch(pass, pipes.means, [frame, undefined, out], W / 16, Math.ceil(H / 16))
 
-  /** The 41 zoomed maps of a quarter frame's high pass. */
-  const zoomed = (highQ: GPUBuffer, out: GPUBuffer): Job => (pass) =>
-    dispatch(pass, pipes.zoomed, [undefined, highQ, out, sizes.zoom, places], 480 / 16, Math.ceil(270 / 16), SCALES.length)
+  /** The 41 zoomed maps of a quarter frame's high pass, or the one of scale `j`. */
+  const zoomed = (highQ: GPUBuffer, out: GPUBuffer, j?: number): Job => (pass) =>
+    dispatch(pass, pipes.zoomed, [undefined, highQ, out, j === undefined ? sizes.zoom : zoomOne[j]!, places], 480 / 16, Math.ceil(270 / 16), j === undefined ? SCALES.length : 1)
 
   // a forward 2D transform of a batch of windows: their means, the rows, the columns
   const forwardJobs = (h: number, w: number, mapW: number, list: GPUBuffer, n: number, map: GPUBuffer, means: GPUBuffer, spec: GPUBuffer): Job[] => {
@@ -263,10 +267,40 @@ export const transformOn = async (device: GPUDevice) => {
     return jobs
   }
 
+  /** The same work in units the pace can cut: the 24 windows' inverses and peaks (one job), and each of the 41 scales
+   * (its zoomed map, its transforms, its peak: a job each). `slots` is bound at `slotOffset` bytes (a multiple of 256). */
+  const pairUnits = (a: Frame, b: Frame, out: Surfaces, slotOffset = 0) => {
+    const slots = { buffer: out.slots, offset: slotOffset, size: 112 * 16 } as unknown as GPUBuffer
+    const windows: Job[] = []
+    SHAPES.forEach((s, shape) => {
+      const n = frameItems[shape]!.count
+      windows.push(...inverseJobs(s.h, s.w, pairItems[shape]!, n, a.specs[shape]!, b.specs[shape]!, work.cross[shape]!, out.surfaces[shape]!))
+    })
+    SHAPES.forEach((s, shape) => {
+      const n = frameItems[shape]!.count
+      const count = WINDOWS[WINDOWS.findIndex((_, i) => PLACES[i]!.shape === shape)]!.count
+      windows.push(...peakJobs(s.h, s.w, count, surfacePeakItems[shape]!, n, out.surfaces[shape]!, work.best, slots))
+    })
+    const scales = SCALES.map((_, j): Job[] => [
+      zoomed(b.highQ, work.moved, j),
+      ...forwardJobs(270, 480, 480, zoomItem[j]!, 1, work.moved, work.movedMeans, work.movedSpec),
+      ...inverseJobs(270, 480, zoomItem[j]!, 1, a.specs[3]!, work.movedSpec, work.zoomCross, out.zoom),
+      ...peakJobs(270, 480, 1, zoomPeakItem[j]!, 1, out.zoom, work.best, slots),
+    ])
+    const all = (list: Job[]): Job => (pass) => { for (const job of list) job(pass) }
+    return { windows: all(windows), scales: scales.map(all) }
+  }
+
+  /** Half and quarter resolution luma of a frame (what a refinement reads), into buffers given. One job. */
+  const halves = (frame: GPUBuffer, half: GPUBuffer, quarter: GPUBuffer): Job => (pass) => {
+    dispatch(pass, pipes.halveFrame, [frame, undefined, half], 960 / 16, Math.ceil(540 / 16))
+    dispatch(pass, pipes.halveMap, [undefined, half, quarter, sizes.quarter], 480 / 16, Math.ceil(270 / 16))
+  }
+
   const surfaces = (): Surfaces => ({
     surfaces: SHAPES.map((s, shape) => storage(device, (SLOTS_OF[shape]! - (shape === 3 ? 1 : 0)) * s.h * s.w * 4)),
     zoom: storage(device, SCALES.length * 129600 * 4),
-    slots: storage(device, 105 * 16),
+    slots: storage(device, 112 * 16),
   })
 
   /** Lines of n complex points transformed in place (`lines` of them, one after another), forward or inverse: for the
@@ -280,5 +314,11 @@ export const transformOn = async (device: GPUDevice) => {
     return (pass) => dispatch(pass, pipes.cols.get(n)!, [u, list, t.perm, t.tw, undefined, undefined, undefined, undefined, data], 1, count)
   }
 
-  return { levels, means3, zoomed, frame, pair, surfaces, lines, work }
+  /** The frame's job as one unit: its levels and its forward transforms. */
+  const frameUnit = (luma: GPUBuffer) => {
+    const f = frame(luma)
+    return { frame: f.frame, job: ((pass) => { for (const job of f.jobs) job(pass) }) as Job }
+  }
+
+  return { levels, means3, zoomed, frame, frameUnit, pair, pairUnits, halves, surfaces, lines, work }
 }

@@ -4,7 +4,7 @@
 // separable or running sum, whose rounding on flat paint phase correlation would turn into a peak), the 3 x 3 mean of a
 // frame, and the 41 zoomed maps of the scale search (bilinear, as grid_sample reads).
 
-struct Size { w: u32, h: u32, count: u32, zero: f32 }
+struct Size { w: u32, h: u32, count: u32, zero: f32, first: u32, p0: u32, p1: u32, p2: u32 }   // zoomed: scales first + z
 
 @group(0) @binding(0) var<storage, read> frame: array<u32>;   // full resolution luma, two half precision values a word
 @group(0) @binding(1) var<storage, read> src: array<f32>;     // size.w x size.h, or (2 size.w) x (2 size.h) for halveMap
@@ -92,7 +92,7 @@ fn bilinear(m: ptr<storage, array<f32>, read>, w: u32, h: u32, ix: f32, iy: f32,
 @compute @workgroup_size(16, 16)
 fn zoomed(@builtin(global_invocation_id) g: vec3u) {
   if (g.x >= size.w || g.y >= size.h) { return; }
-  let j = g.z;
+  let j = g.z + size.first;
   let ix = places[j * size.w + g.x];
   let iy = places[size.count * size.w + j * size.h + g.y];
   dst[(j * size.h + g.y) * size.w + g.x] = bilinear(&src, size.w, size.h, ix, iy, size.zero);

@@ -1,0 +1,110 @@
+import type { Six } from './host.ts'
+import type { Job } from './transform.ts'
+
+import { bind, pipeline, storage, uniform } from '../device.ts'
+import { f32 } from '../host.ts'
+import alignWgsl from '../wgsl/align.wgsl?raw'
+import arithmetic from '../wgsl/arithmetic.wgsl?raw'
+
+/** A level of a frame: half resolution (540 x 960) or quarter (270 x 480), with its centre and its unit (half its
+ * width), the same six numbers serving both (spec 4.0). */
+export type Level = 'H' | 'Q'
+const LEVELS = { H: { w: 960, h: 540, s: 480, cx: 479.5, cy: 269.5 }, Q: { w: 480, h: 270, s: 240, cx: 239.5, cy: 134.5 } }
+const LANES = 128
+/** At most this many chosen points (spec 4.9: k = max(1, union // 65536) leaves under 131072). */
+const CHOSEN = 131072
+export const MOST_JOBS = 16
+
+/** Jobs of a refinement as the card holds them: six numbers, the offset, the job's bit in its pair's decisive mask. */
+export const jobData = (jobs: { six: Six, bit?: number }[]) => {
+  const data = new Float32Array(8 * jobs.length)
+  jobs.forEach(({ six, bit }, i) => data.set([six[0], six[1], six[2], six[3], six[4], six[5], 0, bit ?? 0], 8 * i))
+  return data
+}
+export const sixOfJob = (data: Float32Array, i: number): Six => [data[8 * i]!, data[8 * i + 1]!, data[8 * i + 2]!, data[8 * i + 3]!, data[8 * i + 4]!, data[8 * i + 5]!]
+
+/** tracks._align on the card (spec 4.5): ten steps, each a sums pass and a solve pass, one job of the pace a step. */
+export const alignOn = async (device: GPUDevice) => {
+  const make = (entry: string) => pipeline(device, entry, arithmetic + '\n' + alignWgsl, {}, entry)
+  const pipes = {
+    sums: await make('sums'), solve: await make('solve'), clearUnion: await make('clearUnion'), uniteJobs: await make('uniteJobs'),
+    rowCounts: await make('rowCounts'), scan: await make('scan'), listRows: await make('listRows'), load: await make('load'), store: await make('store'),
+  }
+  const partial = storage(device, MOST_JOBS * (CHOSEN / LANES) * 20 * 4)
+  const none = storage(device, 16)
+  const dispatch = (pass: GPUComputePassEncoder, pipe: GPUComputePipeline, resources: (GPUBuffer | undefined)[], x: number, y = 1) => {
+    pass.setPipeline(pipe)
+    pass.setBindGroup(0, bind(device, pipe, resources))
+    pass.dispatchWorkgroups(x, y)
+  }
+  const callUniform = (level: Level, model: 'translation' | 'similarity', every: number, weighted: boolean, jobs: number, blocks: number) => {
+    const l = LEVELS[level]
+    const d = new DataView(new ArrayBuffer(64))
+    ;[l.w, l.h, model === 'similarity' ? 1 : 0, every, weighted ? 1 : 0, jobs, blocks, 0].forEach((v, i) => d.setUint32(4 * i, v, true))
+    ;[l.s, l.cx, l.cy, f32(1 / l.s), 0, f32(1e-6), f32(1e-12), 0].forEach((v, i) => d.setFloat32(32 + 4 * i, v, true))
+    return uniform(device, new Uint8Array(d.buffer))
+  }
+  const iterations = (scale: number) => Array.from({ length: 10 }, (_, it) => {
+    const d = new DataView(new ArrayBuffer(16))
+    d.setFloat32(0, f32(1 / (scale * 8 ** (1 - it / 9))), true)
+    d.setUint32(4, it, true)
+    return uniform(device, new Uint8Array(d.buffer))
+  })
+  const made: GPUBuffer[] = []
+  const keep = (b: GPUBuffer) => (made.push(b), b)
+
+  /** Ten steps on every `every`-th point of the level (the zoom: weight 1 everywhere), jobs in `jobs`. */
+  const everywhere = (level: Level, a: GPUBuffer, b: GPUBuffer, jobs: GPUBuffer, count: number, every: number, scale: number): Job[] => {
+    const l = LEVELS[level]
+    const blocks = Math.ceil(Math.ceil(l.w * l.h / every) / LANES)
+    const u = keep(callUniform(level, 'similarity', every, false, count, blocks))
+    return iterations(scale).map(keep).map((it): Job => (pass) => {
+      dispatch(pass, pipes.sums, [u, it, a, b, none, none, jobs, partial, none], blocks, count)
+      dispatch(pass, pipes.solve, [u, undefined, undefined, undefined, undefined, undefined, jobs, partial], Math.ceil(count / 64))
+    })
+  }
+
+  /** Ten steps on a chosen list (`points`, its `header`) with each job's own weight from its pair's decisive `mask`. */
+  const chosen = (model: 'translation' | 'similarity', a: GPUBuffer, b: GPUBuffer, mask: GPUBuffer, points: GPUBuffer, header: GPUBuffer, jobs: GPUBuffer, count: number, scale: number): Job[] => {
+    const blocks = CHOSEN / LANES
+    const u = keep(callUniform('H', model, 0, true, count, blocks))
+    return iterations(scale).map(keep).map((it): Job => (pass) => {
+      dispatch(pass, pipes.sums, [u, it, a, b, points, mask, jobs, partial, header], blocks, count)
+      dispatch(pass, pipes.solve, [u, undefined, undefined, undefined, undefined, undefined, jobs, partial], Math.ceil(count / 64))
+    })
+  }
+
+  /** The chosen list of a call: the union of the jobs' grown decisive points over the pairs of a chunk (`masks` and the
+   * bits of the call's jobs in each), every k-th of it. One job. */
+  const union = (masks: { mask: GPUBuffer, bits: number }[], marks: GPUBuffer, rows: GPUBuffer, points: GPUBuffer, header: GPUBuffer): Job => {
+    const u = keep(callUniform('H', 'translation', 0, true, 0, 0))
+    const unites = masks.map(({ bits }) => keep(uniform(device, new Uint32Array([bits, 0, 0, 0]))))
+    return (pass) => {
+      dispatch(pass, pipes.clearUnion, [u, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, marks], 960 / 16, Math.ceil(540 / 16))
+      masks.forEach(({ mask }, i) => dispatch(pass, pipes.uniteJobs, [u, undefined, undefined, undefined, undefined, mask, undefined, undefined, undefined, unites[i], marks], 960 / 16, Math.ceil(540 / 16)))
+      dispatch(pass, pipes.rowCounts, [u, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, marks, rows], Math.ceil(540 / 64))
+      dispatch(pass, pipes.scan, [u, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, rows, undefined, header], 1)
+      dispatch(pass, pipes.listRows, [u, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, marks, rows, points, header], Math.ceil(540 / 64))
+    }
+  }
+
+  /** A pair's candidates into a call's jobs (`which`: the candidate's index, its mask bit from bit 16), and back. */
+  const loadJobs = (cands: GPUBuffer, which: GPUBuffer, jobs: GPUBuffer, count: number): Job => {
+    const u = keep(callUniform('H', 'translation', 0, true, count, 0))
+    return (pass) => dispatch(pass, pipes.load, [u, undefined, undefined, undefined, undefined, undefined, jobs, undefined, undefined, undefined, undefined, undefined, undefined, undefined, cands, which], Math.ceil(count / 64))
+  }
+  const storeJobs = (cands: GPUBuffer, which: GPUBuffer, jobs: GPUBuffer, count: number): Job => {
+    const u = keep(callUniform('H', 'translation', 0, true, count, 0))
+    return (pass) => dispatch(pass, pipes.store, [u, undefined, undefined, undefined, undefined, undefined, jobs, undefined, undefined, undefined, undefined, undefined, undefined, undefined, cands, which], Math.ceil(count / 64))
+  }
+
+  /** Buffers for a call's chosen list. */
+  const lists = () => ({ marks: storage(device, 518400 * 4), rows: storage(device, 2 * 540 * 4), points: storage(device, CHOSEN * 4), header: storage(device, 16) })
+
+  /** Frees the uniforms made since the last call. */
+  const release = () => {
+    for (const b of made.splice(0)) b.destroy()
+  }
+
+  return { everywhere, chosen, union, lists, loadJobs, storeJobs, release }
+}

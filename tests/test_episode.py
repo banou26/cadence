@@ -183,58 +183,82 @@ def spark():
 
 
 left, right, band = lambda: laid((0, cells(1, 144))), lambda: laid((336, cells(2, 144))), lambda x: (x, cells(3, 64))
+signed = lambda x, seed: laid((0, cells(5, 48)), (x, cells(seed, 192)))
+entering = lambda: [laid(band(256 - 64 * k)) for k in range(3)] + [laid(band(64), (192, cells(8, 288)))] * 3
 CASES = {
     'two rich shots with their textures apart (left 30%, right 30%)': (lambda: [left()] * 6 + [right()] * 6, [0, 6]),
     'the same behind two black frames': (lambda: [left()] * 4 + [laid(ground=0)] * 2 + [right()] * 4, [0, 6]),
     'a flash to white with a spark on it, and back': (lambda: [left()] * 4 + [spark()] * 2 + [left()] * 4, [0]),
     'a sparse band panning 256 px a frame at 1080 lines': (lambda: [laid(band(64 * k)) for k in range(6)], [0]),
-    'the band panning, then a figure entering the flat rest': (
-        lambda: [laid(band(256 - 64 * k)) for k in range(3)] + [laid(band(64), (192, cells(8, 288)))] * 3, [0]),
+    'the band panning, then a figure entering the flat rest': (entering, [0]),
+    'the same backwards: the figure gone and the band panning on': (lambda: entering()[::-1], [0]),
     'a figure entering a flat frame beside a small one': (
         lambda: [laid((0, cells(1, 64)))] * 4 + [laid((0, cells(1, 64)), (160, cells(9, 320)))] * 4, [0]),
     'a dissolve between the two shots': (lambda: [left()] * 3 + [io.to_u16(io.to_float(left()) * (1 - k / 7) + io.to_float(
         right()) * k / 7) for k in range(1, 7)] + [right()] * 3, [0]),
-    'a figure redrawn far away beside a sign that holds': (lambda: [laid((0, cells(5, 48)), (64, cells(6, 192)))] * 3 + [
-        laid((0, cells(5, 48)), (272, cells(7, 192)))] * 3, [0]),
+    'a figure redrawn far away beside a sign that holds': (lambda: [signed(64, 6)] * 3 + [signed(272, 7)] * 3, [0]),
+    'the figure redrawn beside the sign behind two black frames': (
+        lambda: [signed(64, 6)] * 3 + [laid(ground=0)] * 2 + [signed(272, 7)] * 3, [0]),
     'the price: a drawing redrawn far away on flat paint is a cut at every redraw': (
         lambda: [laid((x, cells(10 + k, 64))) for k, x in enumerate((0, 200, 400, 100))], [0, 1, 2, 3]),
 }
 
 
+def recut(path):
+    """The cuts that follow from a `scan.npz` alone, with numpy."""
+    with np.load(path) as z:
+        p = dict(zip(z['columns'], z['pairs'].T))
+        alone = np.minimum(p['alone first'], p['alone second'])
+        cut = np.where(np.isnan(alone), (p['tells'] >= z['TELLS']) & (p['unexplained'] >= z['CUT']), alone >= z['CUT'])
+    return [0, *(np.flatnonzero(cut) + 1)]
+
+
 @pytest.mark.parametrize('case', CASES)
-def test_two_rich_frames_that_cannot_tell_are_a_cut_when_neither_finds_its_own_texture_in_the_other(case, device):
+def test_two_rich_frames_that_cannot_tell_are_a_cut_when_neither_finds_its_own_texture_in_the_other(case, device, tmp_path):
     """A block tells only where both frames are textured, so two rich pictures whose textures lie apart cannot tell:
     each is then judged on its own textured blocks, next to the other or across frames too flat to tell. A frame that
-    finds itself in the other (a pan, something entering), one too flat to be rich and a pair that can tell are no
-    cut. The scan keeps the lumas of the two frames before and after each cut and of the frame it was judged
-    against."""
+    finds itself in the other (a pan, something entering), one too flat to be rich and a pair that can tell, next to
+    the other or across flat frames, are no cut. The scan keeps the lumas of the two frames before and after each cut
+    and of the frame it was judged against, and its record alone gives the cuts again."""
     builds, want = CASES[case]
     frames = [frame.to(device) for frame in builds()]
     found = scan(frames)
     assert found.cuts == want and all(min(found.pairs[n - 1].alone) >= episode.CUT for n in want[1:])
+    episode._record(found, tmp_path / 'scan.npz')
+    assert recut(tmp_path / 'scan.npz') == want
     kept = {k for n in want[1:] for k in (n - found.pairs[n - 1].back, n - 2, n - 1, n, n + 1) if 0 <= k < len(frames)}
     assert sorted(found.around) == sorted(kept) and all(
         torch.equal(found.around[k], episode._luma(episode._small(frames[k])).half().cpu()) for k in kept)
 
 
-def test_a_pairs_lead_motion_is_its_highest_peak_with_the_share_of_the_blocks_it_explains(device):
+def test_a_frame_judged_alone_is_sought_where_the_other_frame_shows_it(device):
+    """A band panning 256 px a frame shares no textured block with itself a frame on; each frame's own blocks are found
+    in the other moved by the pan, so under a fifth are unexplained on either side (the other frame's blocks at this
+    one's places are flat: 0.69 or more unexplained, which the bound on a cut alone lets pass)."""
+    pairs = scan([laid(band(64 * k)).to(device) for k in range(3)]).pairs
+    assert all(p.tells < episode.TELLS and max(p.alone) < 0.2 for p in pairs)
+
+
+def test_a_pairs_lead_motion_is_its_highest_peak_with_the_share_of_the_telling_blocks_it_explains(device):
     """Cells over the frame, then its left two thirds moved 16 px to the right and the rest held: the lead is that move
-    (8 px at half the scan's size) and explains the two thirds, the identity the rest."""
+    (8 px at half the scan's size). The leftmost of it is too faint to tell, so the lead explains half the blocks that
+    can tell (0.8 if the faint ones counted), the identity the held third. With no peak in reach (a figure redrawn
+    far away beside a sign that holds) there is no lead and nothing led, though the identity explains the sign."""
     whole = cells(11, SIZE[1] + 16)
+    whole[:, :112] = 0.5 + (whole[:, :112] - 0.5) / 100
     pair = scan([laid((0, whole[:, 16:])).to(device), laid((0, whole[:, :320]), (320, whole[:, 336:])).to(device)]).pairs[0]
-    assert pair.lead == (0, 8) and 0.6 < pair.led < 0.7 and pair.unexplained < 0.05 and pair.alone is None
+    assert pair.lead == (0, 8) and 0.45 < pair.led < 0.62 and pair.unexplained < 0.08 and pair.alone is None
+    apart = scan([signed(64, 6).to(device), signed(272, 7).to(device)]).pairs[0]
+    assert apart.lead is None and apart.led == 0 and apart.tells >= episode.TELLS and apart.unexplained < 0.2
 
 
 def test_the_run_records_what_the_scan_saw_and_its_cuts_follow_from_the_record_alone(done, scanned, decoded):
     """`scan.npz` holds every pair's numbers, each frame's richness and the lumas the scan kept; the cuts are found
     again from it with numpy alone."""
     summary, folder, _ = done
+    assert recut(folder / 'scan.npz') == scanned.cuts == [0, *(c['frame'] for c in summary['cuts'])]
     with np.load(folder / 'scan.npz') as z:
         record = dict(z)
-    p = dict(zip(record['columns'], record['pairs'].T))
-    alone = np.minimum(p['alone first'], p['alone second'])
-    cut = np.where(np.isnan(alone), (p['tells'] >= record['TELLS']) & (p['unexplained'] >= record['CUT']), alone >= record['CUT'])
-    assert [0, *(np.flatnonzero(cut) + 1)] == scanned.cuts == [0, *(c['frame'] for c in summary['cuts'])]
     nan = (math.nan, math.nan)
     rows = [(q.tells, q.unexplained, q.back, *(q.alone or nan), *(q.lead or nan), q.led) for q in scanned.pairs]
     assert np.array_equal(record['pairs'], rows, equal_nan=True)

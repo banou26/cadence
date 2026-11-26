@@ -108,6 +108,83 @@ def redrawn_aside(device, polluted, glide=0.0):
     return Layered(frames, tracks, layers_of)
 
 
+def canopy(device, held=False, cloth=(0.62, 0.70, 0.80), ink=True):
+    """A flat cloth in a dark outline on a flat night, all on one track tilting down 8 to 24 px a frame (ep-a38's
+    wagon), uint16 with 1 code of grain, and its layers: the frame behind, on the tilt, and in front, on the identity,
+    nothing, or with `held` a 40 x 12 band about the cloth's top outline held at its source place."""
+    size, ys = (176, 128), [0.0, 8.0, 20.0, 36.0, 56.0, 80.0]
+    tracks = [Track(torch.eye(3, dtype=torch.float64).expand(6, 3, 3).clone(), 'identity', size, 0.2),
+              Track(torch.stack([g.translation(0, y) for y in ys]), 'translation', size, 0.8)]
+    y, x = torch.meshgrid(torch.arange(size[0], device=device), torch.arange(size[1], device=device), indexing='ij')
+    night, cloth = (torch.tensor(c, device=device)[:, None, None] for c in ((0.10, 0.12, 0.20), cloth))
+    gen = torch.Generator(device=device).manual_seed(5)
+    frames = []
+    for top in ys:
+        edge = 30 * (((x - 64) / 44) ** 2 + ((y - top - 48) / 30) ** 2).sqrt() - 30  # px out of the ellipse
+        paint = night + (cloth - night) * (0.5 - edge).clamp(0, 1)
+        if ink:
+            paint = paint + (0.06 - paint) * (1.5 - edge.abs()).clamp(0, 1)
+        frames.append(paint + torch.randn(paint.shape, generator=gen, device=device) / 255)
+    frames = to_u16(torch.stack(frames))
+
+    def layers_of(n, without=frozenset()):
+        band = ((y >= ys[n] + 12) & (y < ys[n] + 24) & (x >= 44) & (x < 84) & held).expand(3, *size)
+        frame = to_float(frames[n])
+        return [Layer(1, frame, torch.zeros_like(frame)), Layer(0, torch.where(band, frame, 0.0), (~band).float())]
+    return Layered(frames, tracks, layers_of)
+
+
+def figure(device, count=9):
+    """A flat brown figure creased every 9 px, held over a flat night sliding left 10 px a frame and redrawn on threes
+    2 px to the right and back, and its exact layers."""
+    tracks = [still(count, 0.2), pan(-10.0, count, 0.8)]
+    y, x = torch.meshgrid(torch.arange(SIZE[0], device=device), torch.arange(SIZE[1], device=device), indexing='ij')
+    night, brown = (torch.tensor(c, device=device)[:, None, None] for c in ((0.10, 0.12, 0.20), (0.55, 0.40, 0.30)))
+    gen = torch.Generator(device=device).manual_seed(7)
+    covers, frames = [], []
+    for n in range(count):
+        left = 20 + 2 * ((n // 3) % 2)
+        edge = torch.maximum(torch.maximum(left - x, x - left - 56), torch.maximum(10 - y, y - 54)).float()
+        fold = ((x - left - 4) % 9 - 4.5).abs() - 3.5
+        covers.append((0.5 - edge).clamp(0, 1).expand(3, *SIZE))
+        paint = brown + (0.05 - brown) * torch.maximum((1.5 - edge.abs()).clamp(0, 1), (0.5 - fold).clamp(0, 1))
+        frames.append(night + covers[n] * (paint - night) + torch.randn(3, *SIZE, generator=gen, device=device) / 255)
+    frames = to_u16(torch.stack(frames))
+
+    def layers_of(n, without=frozenset()):
+        back = night.expand(3, *SIZE)
+        return [Layer(1, back, torch.zeros_like(back)), Layer(0, covers[n] * to_float(frames[n]), 1 - covers[n])]
+    return Layered(frames, tracks, layers_of)
+
+
+def credits(device, count=8):
+    """Thin white strokes in a dark rim held over soft clouds drifting left 3 px a frame, and layers whose front holds
+    the strokes and 3 px of cloud around them."""
+    tracks = [still(count, 0.2), pan(-3.0, count, 0.8)]
+    y, x = torch.meshgrid(torch.arange(SIZE[0], device=device), torch.arange(SIZE[1], device=device), indexing='ij')
+    box = (y >= 16) & (y < 48) & (x >= 8) & (x < 88)
+    stroke = box & (((x % 7 < 2) & (y % 12 < 9)) | ((y % 12 == 0) & (x % 14 < 7)))
+    rim, held = layers.dilate(stroke, 1) & ~stroke, layers.dilate(stroke, 4)
+    clouds = []
+    for m in tracks[1].matrices:
+        u, v = g.grid(torch.linalg.inv(m), SIZE, device)
+        sky = 0.35 + 0.12 * torch.sin(2 * math.pi * u / 40) * torch.cos(2 * math.pi * v / 30)
+        clouds.append(torch.stack([sky, sky + 0.05, sky + 0.15]).float())
+    clean = torch.stack([torch.where(stroke, 0.95, torch.where(rim, 0.08, c)) for c in clouds])
+    gen = torch.Generator(device=device).manual_seed(6)
+    frames = to_u16(clean + torch.randn(clean.shape, generator=gen, device=device) / 255)
+
+    def layers_of(n, without=frozenset()):
+        frame = to_float(frames[n])
+        clear = (~held).float().expand(3, *SIZE)
+        return [Layer(1, frame, torch.zeros_like(frame)), Layer(0, torch.where(held, frame, 0.0), clear)]
+    return Layered(frames, tracks, layers_of)
+
+
+def scored(case, **rest):
+    return evaluate.made_up(case.frames, case.tracks, output(case), front=lambda m: case.layers(m)[-1], **rest)
+
+
 def rim(case, t, image):
     """The pixels left of the coat over 40 codes off the output's own frame: its old rim."""
     return int(((image - to_float(case.frames[render.nearest(t, 8)])).abs().amax(0)[:, 38:52] > 40 / 255).sum())
@@ -450,7 +527,7 @@ def test_the_score_makes_each_reading_once_and_scores_as_if_it_made_them_every_t
         for fresh in (False, True):
             if fresh:  # what the score made before it kept anything: every reading, every warp, at every instant
                 monkeypatch.setattr(evaluate, '_readings', lambda *a: a[5].clear() or readings(*a))
-                monkeypatch.setattr(evaluate, 'stuck', lambda *a: stuck(*a[:8]))
+                monkeypatch.setattr(evaluate, 'stuck', lambda *a, **k: stuck(*a[:8], **k))
             warps.clear()
             written = []
             made = evaluate.made_up(case.frames, case.tracks, outputs.get, None, None, lambda t, image: written.append(image), still)
@@ -714,8 +791,10 @@ def test_paint_two_moving_tracks_explain_is_not_held_but_paint_held_beside_one_t
         return evaluate.made_up(frames, tracks, at, instants=[1.6, 2.4])
 
     tracks = [still(count, 0.1), back, front]
-    assert scores(tracks, False)['stuck'] == 0
-    assert scores(tracks, True)['stuck blob'] > 200
+    glided, held = scores(tracks, False), scores(tracks, True)
+    # the cream that one neighbour proves on the backdrop's track glides with its own: not torn either
+    assert glided['stuck'] == 0 and glided['torn blob'] == 0
+    assert held['stuck blob'] > 200 and held['torn blob'] > 150
     # two tracks that move alike both explain the backdrop: paint held there is wrong whichever it rides
     assert scores([still(count, 0.1), back, slide(12.6, 0.3)], True)['stuck blob'] > 200
 
@@ -761,3 +840,35 @@ def test_backdrop_that_another_frames_front_holds_too_is_not_written_as_a_ghost(
     evaluate.made_up(frames, tracks, output(case), out=written.__setitem__, front=lambda m: layers_of(m)[-1])
     # at 3.6 the strip the post has not reached shows dark backdrop, which frame 3 holds under its front: no ghost
     assert all((written[t] - output(case)(t)).abs().max() < 24 / 255 for t in written)
+
+
+def test_a_band_held_on_cloth_that_one_frame_proves_moving_is_a_tear(device):
+    """ep-a38's wagon. Flat cloth inside a travelling outline, and the night outside it, are told by the one neighbour
+    the outline crosses (toward the other both readings show the same flat paint), so the stuck patch cannot see a
+    band of them held at its source place; with nothing near them proven to hold, one neighbour is proof enough. Held
+    12 codes off its surround, a band is not a tear an eye sees."""
+    inner = [t for t in render.times(6) if 0.5 < t < 4.5]  # both neighbours there, so one proof is not both
+    held = scored(canopy(device, True), instants=inner)
+    assert held['torn blob'] > 100 > held['stuck blob']
+    assert scored(canopy(device), instants=inner)['torn blob'] == 0
+    night = (0.10 + 12 / 255, 0.12 + 12 / 255, 0.20 + 12 / 255)
+    assert scored(canopy(device, True, night, False), instants=inner)['torn blob'] == 0
+
+
+def test_what_holds_with_a_held_drawing_is_not_a_tear(device):
+    """Paint a neighbour proves moving beside a drawing proven to hold, or that a neighbour able to tell denies, is
+    held with the drawing, not torn from what moves: a figure redrawn on threes, credit text held with a margin of
+    soft cloud, a coat's edge across a redraw (ep-a518's plate or not)."""
+    for case in (figure(device), credits(device), redrawn_aside(device, False), redrawn_aside(device, True)):
+        scores = scored(case)
+        assert scores['torn blob'] <= 5 and scores['stuck blob'] <= 5
+
+
+def test_a_glide_is_judged_only_where_its_frame_shows_it(device):
+    """A border strip that no frame of its drawing shows keeps its source pixels (`render.at`, s1-day-pan's figure at
+    0.93 s): its frame moved there repeats its edge, which says nothing of what gliding would show."""
+    tracks = [still(6), Track(torch.stack([g.translation(0, 20.0 * n) for n in range(6)]), 'translation', SIZE, 1.0)]
+    frames = shot(tracks[1], device)
+    every = {1: torch.ones(SIZE, dtype=torch.bool, device=device)}
+    held = evaluate.stuck(frames[2], frames, tracks, 2, 2.4, 3 / 255, every, lone=True)
+    assert not held[:8].any() and held[8:].float().mean() > 0.9  # 2.4 is 8 px down the tilt from frame 2

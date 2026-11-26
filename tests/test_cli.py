@@ -17,7 +17,7 @@ from cadence import layers as layers_
 from cadence import tracks as tracks_
 from cadence.io import save_png, to_u16
 from cadence.model import Layer
-from test_evaluate import SIZE, layered, pan, shot, still
+from test_evaluate import SIZE, canopy, layered, pan, shot, still
 
 
 def probe(path, entries):
@@ -278,7 +278,7 @@ def test_planes_are_tried_only_when_asked_for(tmp_path, monkeypatch, run, device
 
 
 def test_a_mode_that_drags_is_ruled_out_only_on_enough_motions():
-    made = {'made up': 0.0, 'dragged': 0.2, 'judged': 400, 'blob': 0, 'stuck blob': 0}
+    made = {'made up': 0.0, 'dragged': 0.2, 'judged': 400, 'blob': 0, 'stuck blob': 0, 'torn blob': 0}
     assert 'taken back' in cli.problem(made)
     assert cli.problem(made | {'judged': 10}) is None
     assert cli.problem(made | {'dragged': 0.05}) is None
@@ -288,6 +288,10 @@ def test_a_mode_that_drags_is_ruled_out_only_on_enough_motions():
     assert cli.problem(made | {'classes': {'edge': 0.0, 'strip': 0.0}, 'blob': 150}) is None
     assert 'held in place' in cli.problem(made | {'dragged': 0.0, 'stuck blob': 150})
     assert 'held in place' in cli.problem(made | {'classes': {'edge': 0.0, 'strip': 0.0}, 'stuck blob': 150})
+    layered_ = made | {'dragged': 0.0, 'classes': {'edge': 0.0, 'strip': 0.0}}
+    assert cli.problem(layered_ | {'torn blob': cli.TORN}) is None
+    assert f'a tear of {cli.TORN + 1} pixels' in cli.problem(layered_ | {'torn blob': cli.TORN + 1})
+    assert cli.problem(layered_ | {'torn blob': cli.TORN + 1}).endswith(f'over {cli.TORN}')
 
 
 def test_an_asked_mode_is_kept(tmp_path, monkeypatch, run, device):
@@ -352,7 +356,7 @@ def test_a_patch_bound_stops_the_attempt_at_the_instant_it_is_crossed_and_a_shar
     for split, rule, stops in ((greedy, 'held in place', True), (holed, 'made up strip', False), (garbled, 'made up edge', False)):
         full = evaluate.made_up(case.frames, case.tracks, lambda t: render.at(case.frames, case.tracks, render.nearest(t, 9), t, split),
                                 evaluate.layer_classes(9, case.tracks, split))
-        crossed = [r['t'] for r in full['frames'] if r['stuck blob'] > cli.BLOB][:1]
+        crossed = [r['t'] for r in full['frames'] if cli._patch(r, True)][:1]
         assert rule in cli.problem(full) and bool(crossed) == stops and (split is not garbled or full['blob'] > cli.BLOB)
         monkeypatch.setattr(layers_, 'split', lambda f, tr: split)
         sink, attempts = recorder()
@@ -536,3 +540,19 @@ def test_cli_scores_a_synthetic_shot(tmp_path, monkeypatch, capsys, device):
     assert set(results) == {'true layers', 'true tracks, no layers', 'converter', 'repetition'}
     assert results['converter']['total']['psnr'] > results['repetition']['total']['psnr'] + 10
     assert len(results['converter']['frames']) == len(truth.truth) == 13
+
+
+def test_a_tear_that_one_frame_proves_rules_the_layers_out_and_says_so(monkeypatch, device):
+    """ep-a38's wagon: a band about a travelling outline held at its source place, which the stuck patch cannot see
+    (flat cloth is told by one neighbour only), is refused; the same layers without it are kept."""
+    monkeypatch.setattr(cli, 'shares', lambda f, tr: [0.2, 1.0])
+    plans = []
+    for held in (False, True):
+        case = canopy(device, held)
+        monkeypatch.setattr(layers_, 'split', lambda f, tr: case.layers)
+        plans.append(cli.choose(case.frames, case.tracks))
+    assert plans[0].mode == 'layers' and plans[0].made['torn blob'] <= cli.TORN
+    tear = plans[1].tried['layers']['torn blob']
+    assert plans[1].mode == 'repeat' and tear > cli.TORN >= plans[1].tried['layers']['stuck blob']
+    assert plans[1].why[1] == (f'layers ruled out: a tear of {tear} pixels held in place though a frame shows them '
+                               f'moving and nothing near them holds, in a {evaluate.WINDOW} px window, over {cli.TORN}')

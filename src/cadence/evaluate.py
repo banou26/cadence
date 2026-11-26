@@ -33,6 +33,7 @@ WINDOW = 15
 PEEL = 0.5
 REACH = 2
 NEAR = 24 / 255
+ALONE = 6
 
 Predict = Callable[[Tensor, int, float], Tensor]
 
@@ -310,12 +311,14 @@ def follows(frames: Tensor, tracks: list[Track], n: int, tau: float, readable: b
     return _follows(frames, tracks, n, tau)[readable]
 
 
-def _follows(frames: Tensor, tracks: list[Track], n: int, tau: float) -> tuple[dict, dict]:
-    """`follows` without and with `readable`, from one reading of the neighbours."""
-    if not 0 < n < len(frames) - 1:
-        return {}, {}
-    a, out, may = _image(frames[n]), {}, {}
+def _follows(frames: Tensor, tracks: list[Track], n: int, tau: float) -> tuple[dict, dict, dict]:
+    """`follows` without and with `readable`, from one reading of the neighbours, and the pixels one neighbour proves
+    to move with a track (the ends of the shot too) where none that can tell denies it and no pixel within ALONE px
+    is proven by a neighbour to hold still against it: holding needs proof, and a held drawing's edge is one."""
+    a, out, may, one, deny, held = _image(frames[n]), {}, {}, {}, {}, {}
     for m in (n - 1, n + 1):
+        if not 0 <= m < len(frames):
+            continue
         b = _image(frames[m])
         here, inside = geometry.interval_residual(a, b, _eye(a.device))
         for i, track in enumerate(tracks):
@@ -323,16 +326,19 @@ def _follows(frames: Tensor, tracks: list[Track], n: int, tau: float) -> tuple[d
                 continue
             step = track.matrices[m] @ geometry.inv(track.matrices[n])
             there, valid = geometry.interval_residual(a, b, step)
-            apart = (geometry.warp(b, step)[0] - b).abs().amax(0) > 2 * tau
-            base, sure = inside & (here > tau), valid & (there <= tau) & apart
-            for got, hit in ((out, base & sure), (may, base & (sure | ~valid))):
+            tells = valid & ((geometry.warp(b, step)[0] - b).abs().amax(0) > 2 * tau)
+            sure = inside & (here > tau) & (there <= tau) & tells
+            for got, hit in ((out, sure), (may, inside & (here > tau) & (sure | ~valid))):
                 got[i] = got[i] & hit if i in got else hit
-    return out, may
+            for got, hit in ((one, sure), (deny, tells & ~sure), (held, tells & inside & (here <= tau) & (there > tau))):
+                got[i] = got[i] | hit if i in got else hit
+    lone = {i: one[i] & ~deny[i] & ~layers_.dilate(held[i], ALONE) for i in one}
+    return (out, may, lone) if 0 < n < len(frames) - 1 else ({}, {}, lone)
 
 
 def stuck(image: Tensor, frames: Tensor, tracks: list[Track], n: int, t: float, tau: float,
           moving: dict[int, Tensor], still: Callable[[int], tuple[Tensor, Tensor] | None] | None = None,
-          read: dict[int, tuple] | None = None, may: dict[int, Tensor] | None = None) -> Tensor:
+          read: dict[int, tuple] | None = None, may: dict[int, Tensor] | None = None, lone: bool = False) -> Tensor:
     """Output pixels (bool, H x W) held at their source place although the frames prove they move.
 
     The output at time `t` shows frame `n`'s own pixel there (within `tau`), the pixel follows a track (`moving`,
@@ -346,6 +352,11 @@ def stuck(image: Tensor, frames: Tensor, tracks: list[Track], n: int, t: float, 
     judged as it is, so a piece of a plane wrongly held on that layer is still found. `read`, when given, maps a
     track's index to its matrix from frame `n` to `t` and frame `n` moved by it (behind the held layer with
     `still`), as `_readings` made them.
+
+    With `lone`, `moving` is the proof of one neighbour (`_follows`; ep-a38's wagon: flat cloth in a travelling
+    outline is told by the neighbour the outline crosses only), and a pixel counts where gliding with every moving
+    track would move it REACH px or more inside frame `n` and change it by over NEAR: what follows a front's own
+    track, or a border strip no frame of its drawing shows (`render.at`), is not held without proof.
     """
     def found(image: Tensor, src: Tensor, read: dict) -> Tensor:
         out = (image - src).abs().amax(0) <= tau
@@ -359,7 +370,10 @@ def stuck(image: Tensor, frames: Tensor, tracks: list[Track], n: int, t: float, 
             sx, sy = geometry.grid(a, tuple(src.shape[-2:]), src.device)
             far = (sx - xs) ** 2 + (sy - ys) ** 2 >= REACH ** 2
             claimed |= mask
-            out &= ~(mask if may is None else may[i]) | (far & ((moved - src).abs().amax(0) > 2 * tau))
+            if lone:
+                out &= far & render.shows(a, tuple(src.shape[-2:]), src.device) & ((moved - src).abs().amax(0) > NEAR)
+            else:
+                out &= ~(mask if may is None else may[i]) | (far & ((moved - src).abs().amax(0) > 2 * tau))
         return out & claimed
     layer = still(n) if still else None
     src = _image(frames[n])
@@ -401,7 +415,8 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
     in two million, and that is what the eye catches. `ghost` and `ghost blob` count the pixels that no reading of
     the output's own frame holds and that the other bracketing frame holds where it stands, and only there: that
     frame's drawing showing through, a second drawing in one output. `stuck` and `stuck blob` count, in what is
-    written, the pixels held at their source place although the frames prove they move (`stuck`).
+    written, the pixels held at their source place although the frames prove they move (`stuck`); `torn blob` those
+    one neighbour proves to move with nothing near them proven to hold (`stuck` with `lone`): a tear.
 
     `out(t, image)`, when given, receives every output in order with its made up pixels and its ghosts replaced by
     what its nearest source frame has there: such a pixel keeps its source timing instead (a speck or a hairline
@@ -460,10 +475,12 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
         if moving[0] != nearest:
             moving = (nearest, *_follows(frames, tracks, nearest, tau))
         fixed = stuck(held, frames, tracks, nearest, t, tau, moving[1], still, kept[nearest][3], moving[2])
+        torn = stuck(held, frames, tracks, nearest, t, tau, moving[3], still, kept[nearest][3], lone=True)
         under, shows = behind(a, n)
         row = {'t': t, 'made up': _share(bad), 'moved': _share(apart),
                'repetition': _share(_unexplained(under, readings) & shows), 'blob': _patch(bad),
-               'ghost': _share(ghost), 'ghost blob': _patch(ghost), 'stuck': _share(fixed), 'stuck blob': _patch(fixed)}
+               'ghost': _share(ghost), 'ghost blob': _patch(ghost), 'stuck': _share(fixed), 'stuck blob': _patch(fixed),
+               'torn blob': _patch(torn)}
         if classes is not None:
             labels = classes(t)
             strip = labels == CLASSES.index('strip')
@@ -479,6 +496,7 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
         'dragged': drag[0] / max(drag[1], 1), 'judged': drag[1], 'blob': max((r['blob'] for r in rows), default=0),
         'ghost': mean('ghost'), 'ghost blob': max((r['ghost blob'] for r in rows), default=0),
         'stuck': mean('stuck'), 'stuck blob': max((r['stuck blob'] for r in rows), default=0),
+        'torn blob': max((r['torn blob'] for r in rows), default=0),
         'worst': [r['t'] for r in sorted(rows, key=lambda r: -r['made up'])[:WORST]],
         'controls': {'whole t': sum(whole) / max(len(whole), 1), 'repetition': mean('repetition'),
                      'grey strip': _pooled(rows, 'grey strip') if classes is not None else None},

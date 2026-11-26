@@ -32,6 +32,7 @@ WHOLE = 0.01
 DRAGGED = 0.1
 JUDGED = 50
 BLOB = 100
+TORN = 100
 SLOW = 0.5
 SPAN = 8
 OVERLAP = 4
@@ -290,12 +291,16 @@ def _patch(made: dict, layered: bool) -> str | None:
     if made['stuck blob'] > BLOB:
         return (f'a patch of {made["stuck blob"]} pixels held in place though the frames show them moving, in a '
                 f'{evaluate.WINDOW} px window, over {BLOB}')
+    if made['torn blob'] > TORN:
+        return (f'a tear of {made["torn blob"]} pixels held in place though a frame shows them moving and nothing '
+                f'near them holds, in a {evaluate.WINDOW} px window, over {TORN}')
     return None
 
 
 def problem(made: dict) -> str | None:
     """Why a mode's scores rule it out, or None. In every mode: over BLOB pixels of one window of one instant held
-    in place, as written, though the frames show them moving (a patch that judders beside paint that glides).
+    in place, as written, though the frames show them moving (a patch that judders beside paint that glides), or
+    over TORN that one frame shows moving with nothing near them proven to hold (a tear: ep-a38's wagon).
     With classes (a backdrop under held drawings): made up shares over EDGE in the edge band or STRIP in the strip.
     Without: over BLOB made up pixels in one window (a ghost, a hole), over DRAGGED of at least JUDGED motions
     dragged (content on the wrong track), or WHOLE of the frame made up. Under held drawings neither of those two

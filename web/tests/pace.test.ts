@@ -115,7 +115,7 @@ const driveBy = (pace: Pace, device: Device, groups: [string, number][], measure
       first += count
       submits.push({ name, count, last: first >= jobs })
       const t = measure(name, count, count * device.cost, device.latency + count * device.cost + LATE)
-      if (t) pace.took(name, count, t.ms, t.clean)
+      if (t) pace.took(name, count, t.ms, t.clean, t.gpu)
     }
   }
   return submits
@@ -150,14 +150,30 @@ describe('the pace reads a pass\'s own time on the GPU\'s clock where the device
   it('a reading of 0 is a time under one step: never 0, never a group of everything left', () => {
     const pace = pacer()
     const zero = timeOf([QUANTUM * 7n, QUANTUM * 7n], { ms: 50, clean: false })!
-    expect(zero).toEqual({ ms: STEP, clean: true })
-    pace.took('k', 1, zero.ms, zero.clean)
+    expect(zero).toEqual({ ms: STEP, clean: true, gpu: true })
+    pace.took('k', 1, zero.ms, zero.clean, zero.gpu)
     const size = pace.size('k', 100_000)
     expect(size).toBe(Math.floor(TARGET / STEP))
     const five = timeOf([0n, 5_000_000n], { ms: 0, clean: false })!
-    pace.took('k', size, five.ms, five.clean)
+    pace.took('k', size, five.ms, five.clean, five.gpu)
     expect(pace.size('k', 100_000)).toBe(Math.floor(TARGET / ((5 + STEP) / size)))
     expect(pace.size('k', 100_000) / size).toBeGreaterThan(4.9)
+  })
+
+  // a cheap group on the GPU's clock must not lower a kind's cost: on the AMD part the refinements' groups ran to 181 ms
+  it('on the GPU\'s clock a cost rises to the dearest a unit has been; only a group eight times larger lowers it', () => {
+    const pace = pacer()
+    pace.took('k', 10, 50, true, true)
+    expect(pace.size('k', 1000)).toBe(5)
+    pace.took('k', 2, 1, true, true)
+    expect(pace.size('k', 1000)).toBe(5)
+    pace.took('k', 20, 1, true, true)
+    expect(pace.size('k', 1000)).toBe(5)
+    pace.took('k', 80, 40, true, true)
+    expect(pace.size('k', 1000)).toBe(50)
+    pace.took('k', 1, 25, true, true)
+    expect(pace.size('k', 1000)).toBe(1)
+    expect(timeOf([0n, 1_000_000n], { ms: 9, clean: false })?.gpu).toBe(true)
   })
 
   it('a reading whose end lies before its begin tells nothing; without timestamps the page\'s clock stays', () => {

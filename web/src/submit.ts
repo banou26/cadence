@@ -41,7 +41,7 @@ export const submitter = (g: Gpu, pace: Pace) => {
       const values = slot?.read()
       const measured = Promise.all([wall, values]).then(([w, v]) => {
         const time = timeOf(v, w)
-        if (time) pace.took(name, weight, time.ms, time.clean)
+        if (time) pace.took(name, weight, time.ms, time.clean, time.gpu)
         return v && v[1] >= v[0] ? { name, ms: Number(v[1] - v[0]) / 1e6, jobs: count } : undefined
       })
       t.submits.push(wall)
@@ -91,6 +91,10 @@ export const submitter = (g: Gpu, pace: Pace) => {
     }
   }
 
-  return { group, readBack, settle, submit }
+  /** How many units of kind `name` fit one submit as the pace knows it now (1 while unmeasured): what a job made of
+   * pieces may hold, so that a fast device gets few large dispatches and a slow one small ones. */
+  const fits = (name: string) => pace.size(name, Number.MAX_SAFE_INTEGER)
+
+  return { group, readBack, settle, submit, fits }
 }
 export type Submitter = ReturnType<typeof submitter>

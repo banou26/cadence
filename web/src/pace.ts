@@ -14,8 +14,9 @@ export const STEP = 0.066
 export type Pace = {
   /** How many of the `left` passes of kind `name` the next submit holds: one while the kind is unmeasured. */
   size: (name: string, left: number) => number
-  /** A submit of `count` passes of kind `name` took `ms`, from an idle queue (`clean`) or behind other submits. */
-  took: (name: string, count: number, ms: number, clean: boolean) => void
+  /** A submit of `count` passes of kind `name` took `ms`, from an idle queue (`clean`) or behind other submits; `gpu`:
+   * on the GPU's own clock. */
+  took: (name: string, count: number, ms: number, clean: boolean, gpu?: boolean) => void
 }
 
 // A kind's cost is a time a pass measured, latency included, so never under what a pass takes. A submit of at least as
@@ -23,7 +24,10 @@ export type Pace = {
 // lower it, since its wait weighs more on each pass (on a fast card a group of 3 would cut the next group of 359). A
 // time read behind other submits can read short, down to nothing (the one before it resolved late, or both resolved
 // in one turn of the page): it only raises a cost and never founds one, so a kind stays one pass a submit until a
-// submit from an idle queue has measured it.
+// submit from an idle queue has measured it. A time on the GPU's clock holds no wait: there a cost rises to the dearest a
+// unit has been, and only a group eight times larger lowers it. The same kind costs up to several times more on
+// other data (a refinement's jobs over scattered reads; a piece too small to fill the GPU), and a cost lowered by the
+// cheapest sent groups of 181 ms on the AMD part.
 export const pacer = (target = TARGET): Pace => {
   const cost = new Map<string, { per: number, count: number }>()
   return {
@@ -31,9 +35,15 @@ export const pacer = (target = TARGET): Pace => {
       const known = cost.get(name)
       return known ? Math.min(left, Math.max(1, Math.floor(target / known.per))) : 1
     },
-    took: (name, count, ms, clean) => {
+    took: (name, count, ms, clean, gpu = false) => {
       const per = ms / count
       const known = cost.get(name)
+      if (gpu) {
+        // dearer raises it; a group at least eight times the one that set it measures under the clock's step and over
+        // more of the kind's data, and replaces it (a first pass that read 0 founds a cost of one step a pass)
+        if (!known || per > known.per || count >= 8 * known.count) cost.set(name, { per, count })
+        return
+      }
       if (!known) {
         if (clean) cost.set(name, { per, count })
       } else if (count >= known.count && (clean || per > known.per)) cost.set(name, { per, count })
@@ -42,7 +52,7 @@ export const pacer = (target = TARGET): Pace => {
   }
 }
 
-export type Timed = { ms: number, clean: boolean }
+export type Timed = { ms: number, clean: boolean, gpu?: boolean }
 
 /** What the pace is told a submit took. With the two timestamps (ns) of its one compute pass, the pass's own time on the
  * GPU: it does not depend on how late the page is nor on what was queued before it, so it is always clean. Each stamp is
@@ -53,7 +63,7 @@ export const timeOf = (stamps: readonly [bigint, bigint] | undefined, wall: Time
   if (!stamps) return wall
   const [begin, end] = stamps
   if (end < begin) return undefined
-  return { ms: Number(end - begin) / 1e6 + STEP, clean: true }
+  return { ms: Number(end - begin) / 1e6 + STEP, clean: true, gpu: true }
 }
 
 /** Submits command buffers and measures each submit, awaited or not: from its submit (or the end of the submit before

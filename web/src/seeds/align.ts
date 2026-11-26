@@ -14,7 +14,9 @@ const LANES = 128 * 8
 /** At most this many chosen points (spec 4.9: k = max(1, union // 65536) leaves under 131072). */
 const CHOSEN = 131072
 export const MOST_JOBS = 16
-const PIECE = 8
+const PIECE = 8   // blocks of jobs a piece while the pace knows nothing
+// the least a piece weighs: a few blocks fill too little of a GPU to cost less than this many (the AMD part)
+const FLOOR = 16
 
 /** Jobs of a refinement as the card holds them: six numbers, the offset, the job's bit in its pair's decisive mask. */
 export const jobData = (jobs: { six: Six, bit?: number }[]) => {
@@ -71,12 +73,12 @@ export const alignOn = async (device: GPUDevice) => {
    * the points of its blocks times jobs, so that a short piece at a list's end founds no low cost), the solve with the
    * last: one step of 12 jobs over 131,071 points went out as one job of 217 ms on the AMD part. */
   const chosen = (model: 'translation' | 'similarity', a: GPUBuffer, b: GPUBuffer, mask: GPUBuffer, points: GPUBuffer, header: GPUBuffer, jobs: GPUBuffer,
-    count: number, scale: number, length: number): [Job, number][][] => {
+    count: number, scale: number, length: number, units = PIECE): [Job, number][][] => {
     // the partial sums of the blocks used only: the solve adds `blocks` of them, in order
     const used = Math.max(1, Math.ceil(length / LANES))
     const u = keep(callUniform('H', model, 0, true, count, used))
-    // about PIECE blocks of jobs a piece: one block of 12 jobs is 12 of them
-    const size = Math.max(1, Math.floor(PIECE / count))
+    // `units` blocks of jobs a piece at most (the pace's fit; one block of 12 jobs is 12 of them), never under one block
+    const size = Math.max(1, Math.floor(units / count))
     const pieces = Array.from({ length: Math.ceil(used / size) }, (_, p) => ({ first: p * size, n: Math.min(size, used - p * size) }))
     const its = pieces.map((p) => iterations(scale, p.first).map(keep))
     return Array.from({ length: 10 }, (_, it) => pieces.map((p, i): [Job, number] => [(pass) => {
@@ -84,7 +86,7 @@ export const alignOn = async (device: GPUDevice) => {
       if (i === pieces.length - 1) {
         dispatch(pass, pipes.solve, [u, undefined, undefined, undefined, undefined, undefined, jobs, partial], count)
       }
-    }, Math.max(0.05, Math.min(p.n * LANES, length - p.first * LANES) / LANES) * count]))
+    }, Math.max(FLOOR, Math.min(p.n * LANES, length - p.first * LANES) / LANES * count)]))
   }
 
   /** The chosen list of a call: the union of the jobs' grown decisive points over the pairs of a chunk (`masks` and the

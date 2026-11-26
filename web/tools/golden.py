@@ -689,13 +689,16 @@ def seedtable_main(argv: list[str]):
     rows = {r['shot']: r for r in json.loads(Path(verdicts_json).read_text())['shots']}
     out = Path(out_path)
     done = {json.loads(line)['shot'] for line in out.read_text().splitlines()} if out.exists() else set()
-    tracks._luma = lambda frames: frames.float()
+    # the shot's own luma is made by the reference's _luma; only then is luma fed as frames whose luma is themselves
+    own, fed = tracks._luma, lambda frames: frames.float()
     for s in summary['shots']:
         r = rows[s['shot']]
         if s['shot'] < start or s['shot'] in done or not reaches_seeds(r) or (chosen is not None and s['shot'] not in chosen):
             continue
         a, b = s['frames']
+        tracks._luma = own
         full = served_luma(served, a, b - a + 1) if served else shot_luma(episode, tracks, summary, s, None)
+        tracks._luma = fed
         first = tracks.candidates(full)
         reach = tracks.reach(first)
         lum = first.full[::first.stride]

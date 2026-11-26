@@ -108,11 +108,12 @@ def redrawn_aside(device, polluted, glide=0.0):
     return Layered(frames, tracks, layers_of)
 
 
-def canopy(device, held=(0, 0), cloth=(0.62, 0.70, 0.80), ink=True):
+def canopy(device, held=(0, 0), cloth=(0.62, 0.70, 0.80), ink=True, specks=0.0):
     """A flat cloth in a dark outline on a flat night, all on one track tilting down 8 to 24 px a frame (ep-a38's
     wagon), uint16 with 1 code of grain, and its layers: the frame behind, on the tilt, and in front, on the identity,
     a piece of `held` rows by columns kept at its source place, its lowest row 5 px under the cloth's top outline: up
-    to 4 rows are cloth, 12 x 40 is a band about the outline."""
+    to 4 rows are cloth, 12 x 40 is a band about the outline. `specks`: codes added to every eighth pixel of every
+    eighth row of the screen, the same in every frame."""
     size, ys = (176, 128), [0.0, 8.0, 20.0, 36.0, 56.0, 80.0]
     tracks = [Track(torch.eye(3, dtype=torch.float64).expand(6, 3, 3).clone(), 'identity', size, 0.2),
               Track(torch.stack([g.translation(0, y) for y in ys]), 'translation', size, 0.8)]
@@ -125,7 +126,8 @@ def canopy(device, held=(0, 0), cloth=(0.62, 0.70, 0.80), ink=True):
         paint = night + (cloth - night) * (0.5 - edge).clamp(0, 1)
         if ink:
             paint = paint + (0.06 - paint) * (1.5 - edge.abs()).clamp(0, 1)
-        frames.append(paint + torch.randn(paint.shape, generator=gen, device=device) / 255)
+        frames.append(paint + torch.randn(paint.shape, generator=gen, device=device) / 255
+                      + specks * ((y % 8 == 0) & (x % 8 == 0)) / 255)
     frames = to_u16(torch.stack(frames))
 
     def layers_of(n, without=frozenset()):
@@ -857,6 +859,8 @@ def test_a_band_held_on_cloth_that_one_frame_proves_moving_is_a_tear(device):
     assert scored(canopy(device, (12, 40), night, False), instants=inner)['torn blob'] == 0
     # a shot's end frame has one neighbour, which tells: ep-a326, 328 and 343 are torn from their first output on
     assert scored(canopy(device, (12, 40)), instants=[0.4])['torn blob'] > 16
+    # grain fixed to the screen, under twice the threshold, proves no hold (ep-a243 would read 47 for its 75)
+    assert scored(canopy(device, (12, 40), specks=8), instants=inner)['torn blob'] > 100
 
 
 @pytest.mark.xfail(strict=True, reason="a held drawing redrawn across a shot's first or last pair reads as torn: one "

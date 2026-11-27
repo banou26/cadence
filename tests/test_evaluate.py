@@ -956,6 +956,17 @@ def test_a_held_drawing_moved_with_the_picture_is_carried_and_no_other_score_see
     assert evaluate.made_up(rides.frames, rides.tracks, one_image(rides), instants=inner)['carried blob'] == 0
 
 
+def test_a_shot_of_one_pair_is_judged_by_its_one_neighbour(device):
+    """In a shot of two frames each frame has one neighbour, whose word stands: the held drawing is carried, the one
+    that rides the pan is not."""
+    inner = [t for t in render.times(2) if 0 < t < 1]
+    for rides, carried in ((False, True), (True, False)):
+        case = held_shape(device, (96, 240), count=2, step=99, rides=rides)
+        moved = evaluate.made_up(case.frames, case.tracks, one_image(case), instants=inner)
+        assert len(moved['frames']) == len(inner) > 0 and (moved['carried blob'] > 150) == carried
+        assert moved['carried blob'] > 150 or moved['carried blob'] == 0
+
+
 def test_a_drawing_is_carried_only_by_two_pixels_or_more(device):
     """0.4 of a frame from its source frame, a pan under 5 px a frame carries nothing REACH px: never judged. What it
     carries is counted where it changes the picture by over NEAR."""

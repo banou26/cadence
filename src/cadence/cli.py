@@ -33,6 +33,7 @@ DRAGGED = 0.1
 JUDGED = 50
 BLOB = 100
 TORN = 16
+CARRIED = 50
 SLOW = 0.5
 SPAN = 8
 OVERLAP = 4
@@ -294,6 +295,9 @@ def _patch(made: dict, layered: bool) -> str | None:
     if made['torn blob'] > TORN:
         return (f'a tear of {made["torn blob"]} pixels held in place though a frame shows them moving and nothing '
                 f'near them holds, in a {evaluate.WINDOW} px window, over {TORN}')
+    if not layered and made['carried blob'] > CARRIED:
+        return (f'a drawing of {made["carried blob"]} pixels moved with the picture though the frames show it holding '
+                f'still, in a {evaluate.WINDOW} px window, over {CARRIED}')
     return None
 
 
@@ -302,7 +306,8 @@ def problem(made: dict) -> str | None:
     in place, as written, though the frames show them moving (a patch that judders beside paint that glides), or
     over TORN, a 4 x 4 piece, that one frame shows moving with nothing near them proven to hold (ep-a38's wagon).
     With classes (a backdrop under held drawings): made up shares over EDGE in the edge band or STRIP in the strip.
-    Without: over BLOB made up pixels in one window (a ghost, a hole), over DRAGGED of at least JUDGED motions
+    Without: over CARRIED pixels of one window shown moved though the frames prove they hold (a held drawing carried
+    with the picture), over BLOB made up pixels in one window (a ghost, a hole), over DRAGGED of at least JUDGED motions
     dragged (content on the wrong track), or WHOLE of the frame made up. Under held drawings neither of those two
     rules a shot out: the last guard writes a made up patch as its frame has it, which shows only where it is
     then stuck (looked at on four shots with patches of 108 to 225: the two under the stuck bound were clean as
@@ -393,7 +398,8 @@ def choose(frames: Tensor, tracks: list[Track], mode: str = 'auto', instants: li
     mode does not apply, `problem` rules it out, or its outputs differ from both source frames around them on under
     `evaluate.IDENTITY` of the picture (nothing to gain, and whatever goes wrong is pure loss: a shot whose only
     tracks followed a drawing changed 0.2% of the picture and made a face shimmer). A shot in which something holds
-    still or follows another track is never moved as one image: that would drag it. 'planes' only when asked for.
+    still or follows another track is never moved as one image: that would drag it; nor is one in which a held drawing
+    would be carried (`problem`), however small: layers are tried for it next. 'planes' only when asked for.
     An asked mode is kept whatever it makes up; asked layers or planes that do not apply give 'moved'.
 
     Each of `instants` (output times in the shot's frames, by default `render.times`) is drawn once per mode tried,
@@ -420,6 +426,8 @@ def choose(frames: Tensor, tracks: list[Track], mode: str = 'auto', instants: li
         if wrong is None:
             return Plan(kind, why, made, tried, split, clock)
         why.append(wrong)
+        if kind == 'moved' and made['carried blob'] > CARRIED and 'layers' not in order:
+            order.insert(order.index(m) + 1, 'layers')
         del split
 
 

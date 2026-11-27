@@ -185,6 +185,41 @@ def credits(device, count=8):
     return Layered(frames, tracks, layers_of)
 
 
+def held_shape(device, size=(96, 160), shape=(30, 40), speed=20.0, count=8, step=2, rides=False, right=None, shade=0.25):
+    """A drawing of `shape` rows by columns (shaded yellow in a dark outline) held still on screen over the backdrop of
+    `pattern` panning left `speed` px a frame, redrawn every `step` frames 1 px smaller on each side, uint16 with 1
+    code of grain, and its exact layers. With `rides` it is painted on the backdrop and pans with it; `right` puts its
+    right edge at that column instead of the frame's middle; `shade` is the depth of its shading, a quarter by default
+    (up to 24 codes a pixel)."""
+    h, w = size
+    tracks = [Track(torch.eye(3, dtype=torch.float64).expand(count, 3, 3).clone(), 'identity', size, 0.004),
+              Track(torch.stack([g.translation(-speed * n, 0) for n in range(count)]), 'translation', size, 0.9)]
+    y, x = torch.meshgrid(torch.arange(h, device=device, dtype=torch.float32),
+                          torch.arange(w, device=device, dtype=torch.float32), indexing='ij')
+    gen = torch.Generator(device=device).manual_seed(4)
+    backs, covers, frames = [], [], []
+    for n, m in enumerate(tracks[1].matrices):
+        backs.append(pattern(*g.grid(torch.linalg.inv(m), size, device)))
+        cx = w / 2 if right is None else right - shape[1] / 2
+        cx, k = cx + speed * ((count - 1) / 2 - n) * rides, n // step
+        edge = torch.maximum((x - cx).abs() - shape[1] / 2 + k, (y - h / 2).abs() - shape[0] / 2 + k)
+        ink = torch.tensor((0.95, 0.9, 0.05), device=device)[:, None, None] * (1 - shade + shade * torch.sin(0.25 * (x - cx) + 0.3 * y))
+        covers.append(edge < 0)
+        frames.append(torch.where(covers[n], torch.where(edge < -1.5, ink, 0.02), backs[n])
+                      + torch.randn(3, h, w, generator=gen, device=device) / 255)
+    frames = to_u16(torch.stack(frames))
+
+    def layers_of(n, without=frozenset()):
+        clear = (~covers[n]).float().expand(3, h, w)
+        return [Layer(1, backs[n], torch.zeros_like(backs[n])), Layer(0, (1 - clear) * to_float(frames[n]), clear)]
+    return Layered(frames, tracks, layers_of)
+
+
+def one_image(case):
+    count = len(case.frames)
+    return lambda t: render.at(case.frames, case.tracks[1:], render.nearest(t, count), t)
+
+
 def scored(case, **rest):
     return evaluate.made_up(case.frames, case.tracks, output(case), front=lambda m: case.layers(m)[-1], **rest)
 
@@ -903,3 +938,60 @@ def test_a_glide_is_judged_only_where_its_frame_shows_it(device):
     held = evaluate.stuck(frames[2], frames, tracks, 2, 2.4, 3 / 255, every, lone=True)
     assert not held[:8].any() and held[8:].float().mean() > 0.9  # 2.4 is 8 px down the tilt from frame 2
     assert not evaluate.stuck(frames[2], frames, tracks, 2, 2.05, 3 / 255, every, lone=True).any()  # 1 px: under REACH
+
+
+def test_a_held_drawing_moved_with_the_picture_is_carried_and_no_other_score_sees_it(device):
+    """Log Horizon 757: a rock held on screen while the camera follows it over ground panning up to 85 px a frame was
+    moved as one image, carried up to 33 px and back at each source frame. Every pixel of such an output is its frame
+    moved by the one track, so made up pixels, ghosts and the held scores read 0."""
+    inner = [t for t in render.times(8) if t <= 7]
+    case = held_shape(device)
+    moved = evaluate.made_up(case.frames, case.tracks, one_image(case), instants=inner)
+    assert all(r['carried blob'] > 150 for r in moved['frames'])
+    assert moved['made up'] == moved['ghost blob'] == moved['stuck blob'] == moved['torn blob'] == 0
+    for right in (output(case), lambda t: case.frames[render.nearest(t, 8)]):  # held on its layer, or not moved at all
+        assert evaluate.made_up(case.frames, case.tracks, right, instants=inner)['carried blob'] <= 1
+    # painted on the backdrop and redrawn on threes, it rides the pan: nothing holds
+    rides = held_shape(device, (96, 240), rides=True, step=3)
+    assert evaluate.made_up(rides.frames, rides.tracks, one_image(rides), instants=inner)['carried blob'] == 0
+
+
+def test_a_drawing_is_carried_only_by_two_pixels_or_more(device):
+    """0.4 of a frame from its source frame, a pan under 5 px a frame carries nothing REACH px: never judged. What it
+    carries is counted where it changes the picture by over NEAR."""
+    inner = [t for t in render.times(8) if t <= 7]
+    for speed, carried in ((4.9, False), (5.1, True)):
+        case = held_shape(device, speed=speed)
+        assert (evaluate.made_up(case.frames, case.tracks, one_image(case), instants=inner)['carried blob'] > 50) == carried
+    # carried 2 px, soft shading changes by under NEAR (9 codes): its outline counts, its inside does not (89 if it did)
+    soft = held_shape(device, speed=5.1, shade=0.05)
+    assert 0 < evaluate.made_up(soft.frames, soft.tracks, one_image(soft), instants=inner)['carried blob'] <= 40
+
+
+def test_what_the_other_neighbour_shows_on_the_track_is_not_held(device):
+    """Stripes that repeat at the pan's step read the same held or moved, so a frame beside a pair whose track is 4 px
+    off is proven held by that pair alone; its other neighbour shows it where the track puts it, so it moves. On the
+    frame's own border band the other neighbour reads nothing and that pair's word stands."""
+    case = held_shape(device, shape=(0, 0))
+    x = torch.arange(160, device=device)
+    frames = to_u16(torch.stack([(0.3 + 0.4 * (torch.cos(2 * math.pi * (x + 20 * n) / 10) > 0)).float().expand(3, 96, 160)
+                                 for n in range(8)]))
+    off = case.tracks[1].matrices.clone()
+    off[3] = off[3] @ g.translation(4.0, 0)
+    track = case.tracks[1]._replace(matrices=off)
+    tau = evaluate.noise(frames, case.tracks)
+    assert layers.evidence(frames, track, 2, tau).front[:, 20:140].float().mean() > 0.5
+    assert not evaluate._holds(frames, track, 2, tau)[:, :140].any()
+    # on the backdrop of `pattern` such a pair proves next to nothing
+    off_case = case._replace(tracks=[case.tracks[0], track])
+    assert evaluate.made_up(case.frames, off_case.tracks, one_image(off_case))['carried blob'] < 16
+
+
+def test_a_drawing_is_carried_only_where_its_frame_shows_what_the_output_shows(device):
+    """Rows and columns the track brings in come from another frame (`render.at`): what holds there is not judged
+    (Log Horizon 793, Re:Zero 32: the border fill under a head at the frame's top). 3.4 is 8 px along the pan from
+    frame 3, so frame 3 shows columns up to 151."""
+    case = held_shape(device, right=160)
+    tau = evaluate.noise(case.frames, case.tracks)
+    held = evaluate.carried(one_image(case)(3.4), case.frames, case.tracks[1], 3, 3.4, tau)
+    assert not held[:, 152:].any() and held[40:56, 125:152].float().mean() > 0.5

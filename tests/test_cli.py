@@ -17,7 +17,7 @@ from cadence import layers as layers_
 from cadence import tracks as tracks_
 from cadence.io import save_png, to_u16
 from cadence.model import Layer
-from test_evaluate import SIZE, canopy, layered, pan, shot, still
+from test_evaluate import SIZE, canopy, held_shape, layered, pan, shot, still
 
 
 def probe(path, entries):
@@ -226,9 +226,11 @@ def test_a_singular_track_matrix_still_raises(device):
 def test_one_frame_that_reads_as_held_does_not_make_a_pan_a_layered_shot(monkeypatch, device):
     frames = to_u16(shot(pan(-4.0, 12), device))
     tracks = [pan(-4.0, 12, 0.4), still(12)]
-    held = iter([0.04] + [0.0002] * 20)
+    held, real = iter([0.04] + [0.0002] * 20), layers_.evidence
 
-    def evidence(f, lead, n, thr, other):
+    def evidence(f, lead, n, thr, other=None):  # without `other`, the carried score's proof: the pan's own
+        if other is None:
+            return real(f, lead, n, thr)
         front = torch.zeros(10000)
         front[:round(next(held) * 10000)] = 1
         return SimpleNamespace(front=front.bool())
@@ -278,7 +280,7 @@ def test_planes_are_tried_only_when_asked_for(tmp_path, monkeypatch, run, device
 
 
 def test_a_mode_that_drags_is_ruled_out_only_on_enough_motions():
-    made = {'made up': 0.0, 'dragged': 0.2, 'judged': 400, 'blob': 0, 'stuck blob': 0, 'torn blob': 0}
+    made = {'made up': 0.0, 'dragged': 0.2, 'judged': 400, 'blob': 0, 'stuck blob': 0, 'torn blob': 0, 'carried blob': 0}
     assert 'taken back' in cli.problem(made)
     assert cli.problem(made | {'judged': 10}) is None
     assert cli.problem(made | {'dragged': 0.05}) is None
@@ -292,6 +294,10 @@ def test_a_mode_that_drags_is_ruled_out_only_on_enough_motions():
     assert cli.problem(layered_ | {'torn blob': cli.TORN}) is None
     assert f'a tear of {cli.TORN + 1} pixels' in cli.problem(layered_ | {'torn blob': cli.TORN + 1})
     assert cli.problem(layered_ | {'torn blob': cli.TORN + 1}).endswith(f'over {cli.TORN}')
+    # a held drawing carried with the backdrop rules out a shot moved as one image only, not yet a layered one
+    assert cli.problem(made | {'dragged': 0.0, 'carried blob': cli.CARRIED}) is None
+    assert cli.problem(made | {'dragged': 0.0, 'carried blob': cli.CARRIED + 1}).startswith('a drawing of 51 pixels')
+    assert cli.problem(layered_ | {'carried blob': cli.CARRIED + 1}) is None
 
 
 def test_an_asked_mode_is_kept(tmp_path, monkeypatch, run, device):
@@ -559,3 +565,41 @@ def test_a_tear_that_one_frame_proves_rules_the_layers_out_and_says_so(monkeypat
         assert plans[held].why[1] == (f'layers ruled out: a tear of {tried["torn blob"]} pixels held in place though a '
                                       f'frame shows them moving and nothing near them holds, in a {evaluate.WINDOW} px '
                                       f'window, over 16')
+
+
+def test_a_held_drawing_carried_with_the_picture_rules_moved_out_and_layers_are_tried(monkeypatch, device):
+    """Log Horizon 757: a held rock, 0.29% of the frame by the median of what is proven to hold, was moved as one
+    image and carried up to 33 px with the ground. Held still over a pan of 20 px a frame, a drawing of 0.2% of the
+    frame now rules moved out at the first output that carries it; layers are tried next (DESIGN 4.1: moved only with
+    nothing decisive on the identity), and where they do not apply the shot is repetition with both reasons."""
+    case = held_shape(device, (240, 540), (16, 17), count=9, step=99)
+    assert cli.shares(case.frames, case.tracks)[0] < evaluate.IDENTITY
+    monkeypatch.setattr(layers_, 'split', lambda f, tr: None)
+    sink, attempts = recorder()
+    plan = cli.choose(case.frames, case.tracks, 'auto', None, sink)
+    moved = plan.tried['moved']
+    assert plan.mode == 'repeat' and [m for m, _ in attempts] == ['moved', 'repeat']
+    assert plan.why[1:] == [f'moved ruled out: a drawing of {moved["carried blob"]} pixels moved with the picture though '
+                            f'the frames show it holding still, in a {evaluate.WINDOW} px window, over {cli.CARRIED}',
+                            'layers do not apply to this shot']
+    assert moved['made up'] == moved['blob'] == moved['stuck blob'] == moved['torn blob'] == 0
+    assert [t for t, _ in attempts[0][1]] == render.times(9)[:2]  # stopped at its first in-between output
+    monkeypatch.setattr(layers_, 'split', lambda f, tr: case.layers)
+    plan = cli.choose(case.frames, case.tracks)
+    assert plan.mode == 'layers' and list(plan.tried) == ['moved', 'layers'] and plan.made['carried blob'] <= 1
+
+    def behind(n, without=frozenset()):  # the drawing taken for backdrop: carried, measured, not yet a bound
+        back, front = case.layers(n)
+        clear = torch.ones_like(front.transmission)
+        return [back._replace(colour=io.to_float(case.frames[n])), front._replace(colour=0 * clear, transmission=clear)]
+    monkeypatch.setattr(layers_, 'split', lambda f, tr: behind)
+    plan = cli.choose(case.frames, case.tracks)
+    assert plan.mode == 'layers' and plan.made['carried blob'] > cli.CARRIED
+
+
+def test_a_held_piece_just_over_the_carried_bound_is_refused(monkeypatch, device):
+    """A held textured block of 7 x 7 pixels carried whole reads 49 and is moved; 7 x 8 reads 56 and is not."""
+    monkeypatch.setattr(layers_, 'split', lambda f, tr: None)
+    plans = {hw: cli.choose(*held_shape(device, shape=hw, step=99, right=84.5)[:2]) for hw in ((7, 7), (7, 8))}
+    assert plans[7, 7].mode == 'moved' and plans[7, 7].made['carried blob'] == 49
+    assert plans[7, 8].mode == 'repeat' and plans[7, 8].tried['moved']['carried blob'] == 56

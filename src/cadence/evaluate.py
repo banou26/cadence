@@ -383,6 +383,41 @@ def stuck(image: Tensor, frames: Tensor, tracks: list[Track], n: int, t: float, 
                        found(image, src, {}))
 
 
+def _holds(frames: Tensor, track: Track, n: int, tau: float) -> Tensor:
+    """Frame `n`'s pixels (bool, H x W) proven to hold still on screen while `track` moves: `layers.evidence`'s front
+    (what `cli.shares` reads), where the track's step explains the pixel in no neighbour (3 x 3 interval test): a frame
+    beside a pair on which the track is a few px off is shown on it by its other neighbour. `frames` are uint16."""
+    a, out = _image(frames[n]), layers_.evidence(frames, track, n, tau).front
+    for m in (n - 1, n + 1):
+        if 0 <= m < len(frames):
+            out &= geometry.interval_residual(a, _image(frames[m]), _step(track, m, n))[0] > tau
+    return out
+
+
+def carried(image: Tensor, frames: Tensor, track: Track, n: int, t: float, tau: float,
+            proof: dict | None = None) -> Tensor:
+    """Output pixels (bool, H x W) shown moved though the frames prove they hold still on screen: the mirror of `stuck`.
+
+    Frame `n`'s pixel holds while `track` moves (`_holds`), frame `n` covers the output pixel under the track moved to
+    `t`, which brought what the output shows from REACH px or more away, and the output lies over NEAR from frame `n`'s
+    pixel there. A held drawing in a shot moved as one image: made up pixels, ghosts and the last guard cannot see it (a
+    pixel moved by the one track is that track's reading), nor can `stuck`, which counts the opposite error. `proof`
+    keeps frame `n`'s proof for the next instant; it is made only where the track carries a pixel REACH px or more.
+    `frames` are uint16.
+    """
+    size, device = tuple(frames.shape[-2:]), frames.device
+    a = track.matrices[n] @ geometry.inv(tracks_.sample(track, t))
+    (sx, sy), (xs, ys) = geometry.grid(a, size, device), geometry.grid(_eye(device), size, device)
+    out = render.shows(a, size, device) & ((sx - xs) ** 2 + (sy - ys) ** 2 >= REACH ** 2)
+    if not out.any():
+        return out
+    proof = {} if proof is None else proof
+    if n not in proof:
+        proof.clear()
+        proof[n] = _holds(frames, track, n, tau)
+    return out & proof[n] & ((_image(image) - _image(frames[n])).abs().amax(0) > NEAR)
+
+
 def _patch(mask: Tensor) -> int:
     """The most pixels of `mask` in any WINDOW x WINDOW window."""
     return round(float(F.avg_pool2d(mask[None, None].float(), WINDOW, 1, WINDOW // 2).max()) * WINDOW * WINDOW)
@@ -416,7 +451,8 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
     the output's own frame holds and that the other bracketing frame holds where it stands, and only there: that
     frame's drawing showing through, a second drawing in one output. `stuck` and `stuck blob` count, in what is
     written, the pixels held at their source place although the frames prove they move (`stuck`); `torn blob` those
-    one neighbour proves to move with nothing near them proven to hold (`stuck` with `lone`): a tear.
+    one neighbour proves to move with nothing near them proven to hold (`stuck` with `lone`): a tear; `carried blob`
+    those shown moved by the moving track with the most support though the frames prove they hold still (`carried`).
 
     `out(t, image)`, when given, receives every output in order with its made up pixels and its ghosts replaced by
     what its nearest source frame has there: such a pixel keeps its source timing instead (a speck or a hairline
@@ -446,7 +482,9 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
     """
     tau = noise(frames, tracks)
     count = len(frames)
-    rows, whole, last, drag, moving, kept = [], [], [], [0, 0], (None, {}), {}
+    rows, whole, last, drag, moving, kept, proof = [], [], [], [0, 0], (None, {}), {}, {}
+    lead = max((k for k in tracks if render.moves(k)), key=lambda k: k.support, default=None)
+    u16 = frames if frames.dtype == torch.uint16 else to_u16(frames)
 
     def behind(image: Tensor, n: int) -> tuple[Tensor, Tensor]:
         return _peel(image, still(n) if still else None)
@@ -476,11 +514,12 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
             moving = (nearest, *_follows(frames, tracks, nearest, tau))
         fixed = stuck(held, frames, tracks, nearest, t, tau, moving[1], still, kept[nearest][3], moving[2])
         torn = stuck(held, frames, tracks, nearest, t, tau, moving[3], still, kept[nearest][3], lone=True)
+        drawn = carried(held, u16, lead, nearest, t, tau, proof) if lead else torch.zeros_like(torn)
         under, shows = behind(a, n)
         row = {'t': t, 'made up': _share(bad), 'moved': _share(apart),
                'repetition': _share(_unexplained(under, readings) & shows), 'blob': _patch(bad),
                'ghost': _share(ghost), 'ghost blob': _patch(ghost), 'stuck': _share(fixed), 'stuck blob': _patch(fixed),
-               'torn blob': _patch(torn)}
+               'torn blob': _patch(torn), 'carried blob': _patch(drawn)}
         if classes is not None:
             labels = classes(t)
             strip = labels == CLASSES.index('strip')
@@ -497,6 +536,7 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
         'ghost': mean('ghost'), 'ghost blob': max((r['ghost blob'] for r in rows), default=0),
         'stuck': mean('stuck'), 'stuck blob': max((r['stuck blob'] for r in rows), default=0),
         'torn blob': max((r['torn blob'] for r in rows), default=0),
+        'carried blob': max((r['carried blob'] for r in rows), default=0),
         'worst': [r['t'] for r in sorted(rows, key=lambda r: -r['made up'])[:WORST]],
         'controls': {'whole t': sum(whole) / max(len(whole), 1), 'repetition': mean('repetition'),
                      'grey strip': _pooled(rows, 'grey strip') if classes is not None else None},

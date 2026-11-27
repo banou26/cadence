@@ -15,13 +15,15 @@ type World = {
   lateAfter: number
   /** frames whose every read, on every decoder, is the earlier picture (a wrong frame no second read can tell) */
   stuck: Set<number>
-  /** frames that stay the earlier picture until the decoder's next frame is out, on every decoder (late pixels) */
+  /** frames that show an earlier picture to their first read on every decoder, whatever was read before them */
   late: Set<number>
   /** the first decoder made fails after this many chunks */
   failAfter?: number
   /** a frame given while the decoder is flushed is the picture of the group before, to every read (the hardware H.264
    * decoder at the stream's end) */
   flushStale?: boolean
+  /** a new decoder's first frame is garbage to its first read (the hardware H.264 decoder) */
+  firstGarbage?: boolean
   open: number
   made: number
   closed: number
@@ -58,15 +60,14 @@ const frameOf = (n: number, shown: number): FakeFrame => {
 type Init = { output: (f: FakeFrame) => void, error: (e: Error) => void }
 
 // a decoder of the stream below: units in groups of 10 from a key frame, B pictures two ahead (decode order 0, 3, 1, 2,
-// 6, 4, 5, 9, 7, 8), each frame given once three more are decoded, one chunk a task
+// 6, 4, 5, 9, 7, 8), each frame given once three more are decoded
 function FakeDecoder(this: unknown, init: Init) {
   const id = world.made++
   const failAfter = id === 0 ? world.failAfter : undefined
   const chunks: { timestamp: number, type: string }[] = []
   const buffer: number[] = []
   let fed = 0
-  let unread = 0
-  let lastOut: FakeFrame | undefined
+  const given: FakeFrame[] = []
   let flushing: (() => void)[] = []
   const listeners: (() => void)[] = []
   const d = {
@@ -89,27 +90,35 @@ function FakeDecoder(this: unknown, init: Init) {
     },
     reset: () => { throw new Error('the reader never resets a decoder') },
   }
+  // a frame shows its own picture, except to its first read when the frames given just before it were closed unread
+  // (lateAfter of them), when it is one of the late ones, or when it is a new decoder's first (firstGarbage)
   const give = (n: number) => {
-    // was the frame before given closed unread?
-    if (lastOut && lastOut.closed && !(lastOut as FakeFrame & { read?: boolean }).read) unread++
-    else unread = 0
-    if (lastOut && world.late.has(lastOut.timestamp)) lastOut.shown = content(lastOut.timestamp)
-    const late = unread >= world.lateAfter || world.late.has(n)
-    const f = frameOf(n, late ? content(n - 3) : content(n))
+    const at = given.length
+    const f = frameOf(n, content(n))
+    given.push(f)
     const copy = f.copyTo
+    let read = false
     f.copyTo = async (dest) => {
-      (f as FakeFrame & { read?: boolean }).read = true
+      if (!read) {
+        read = true
+        let unread = 0
+        for (let i = at - 1; i >= 0 && given[i]!.closed && !(given[i] as FakeFrame & { read?: boolean }).read; i--) unread++
+        const late = unread >= world.lateAfter || world.late.has(n)
+        f.shown = world.firstGarbage && at === 0 ? 0 : late ? content(n - 3) : content(n)
+        ;(f as FakeFrame & { read?: boolean }).read = true
+        await copy(dest)
+        f.shown = content(n)
+        return
+      }
       await copy(dest)
-      // a late frame is its own picture once read
-      if (!world.late.has(n)) f.shown = content(n)
     }
-    lastOut = f
     init.output(f)
   }
+  // up to three chunks a task, so that several frames can wait in the page's queue at once
   const work = () => {
     if (d.state !== 'configured') return
-    const chunk = chunks.shift()
-    if (chunk) {
+    for (let k = 0; k < 3 && chunks.length; k++) {
+      const chunk = chunks.shift()!
       if (failAfter !== undefined && fed > failAfter) {
         d.state = 'closed'
         world.closed++
@@ -127,7 +136,6 @@ function FakeDecoder(this: unknown, init: Init) {
         if (world.flushStale) world.stuck.add(n)
         give(n)
       }
-      if (lastOut && world.late.has(lastOut.timestamp)) lastOut.shown = content(lastOut.timestamp)
       const done = flushing
       flushing = []
       for (const f of done) f()
@@ -223,6 +231,22 @@ describe('the reader hands on no frame that failed the check', () => {
     expect(r.reads.flatMap((x) => x.rejected).length).toBeGreaterThan(2)
   })
 
+  it('ranges in order carry one decoder on: the frame after a range stays for the next', async () => {
+    world = fresh({ lateAfter: 1 })
+    const r = await run([[0, 9], [10, 19], [20, 33], [34, 50], [51, 60]])
+    expect(r.wrong).toEqual([])
+    expect(r.reads.flatMap((x) => x.rejected)).toEqual([])
+    expect(world.made).toBe(1)
+  })
+
+  it('a new decoder whose first frame is garbage to its first read: a range that starts on a key frame is still had', async () => {
+    world = fresh({ firstGarbage: true })
+    const r = await run([[20, 25], [70, 70], [40, 42]])
+    expect(r.wrong).toEqual([])
+    expect(r.reads.every((x) => x.verdict === 'frames')).toBe(true)
+    expect(r.reads.flatMap((x) => x.rejected)).toEqual([])
+  })
+
   it('seeks back and forth: each a new decoder, the one it replaces closed', async () => {
     world = fresh({ lateAfter: 3 })
     const r = await run([[50, 52], [10, 12], [80, 80], [3, 3], [40, 47]])
@@ -256,7 +280,7 @@ describe('the reader hands on no frame that failed the check', () => {
     expect(r.wrong).toEqual([])
     expect(r.reads[0]!.verdict).toBe('refused')
     expect(r.reads[0]!.flushed).toEqual([97, 98, 99])
-    expect(r.reads[0]!.passes).toBe(1)
+    expect(r.reads[0]!.failed).toEqual([97, 98, 99])
     // the frames before them come by the decoder's own output, and are proven
     expect(r.reads[1]!.verdict).toBe('frames')
     expect(r.taken.size).toBe(3)

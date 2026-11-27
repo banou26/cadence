@@ -31,7 +31,7 @@ export const feedOf = async (name: string, accel: HardwareAcceleration): Promise
   }
 }
 
-type Judged = { n: number, passed: boolean, kind: string, by: number, own: number, best: number, second?: { kind: string, by: number, own: number } }
+type Judged = { n: number, passed: boolean, flushed?: boolean, kind: string, by: number, own: number, best: number, second?: { kind: string, by: number, own: number } }
 
 /** Every whole read the source makes, judged: the frame's luma at the thumbs' points from its RGBA, against the
  * reference's frames around it; where the check read the frame again and the two differ, the second read too. */
@@ -49,24 +49,27 @@ const observer = async (clip: string, same = 0.35) => {
     }
     return { kind: v.kind, by, own: d[8]!, best }
   }
-  const observe = async (n: number, rgba: Uint8Array, row: Row, passed: boolean, again?: Uint8Array) => {
+  const observe = async (n: number, rgba: Uint8Array, row: Row, passed: boolean, again?: Uint8Array, flushed?: boolean) => {
     const first = await judgeOne(n, rgba, row)
     const second = again && !passed ? await judgeOne(n, again, row) : undefined
-    judged.push({ n, passed, ...first, ...(second && { second: { kind: second.kind, by: second.by, own: second.own } }) })
+    judged.push({ n, passed, ...(flushed && { flushed }), ...first, ...(second && { second: { kind: second.kind, by: second.by, own: second.own } }) })
   }
   const tally = () => {
     const wrong = (j: Judged) => j.kind === 'wrong'
-    const rejectedRight = judged.filter((j) => !j.passed && !wrong(j))
+    // refused by the check (a frame a flush gave is counted apart)
+    const rejectedRight = judged.filter((j) => !j.passed && !j.flushed && !wrong(j))
     return {
       reads: judged.length,
       handedWrong: judged.filter((j) => j.passed && wrong(j)).length,
-      caught: judged.filter((j) => !j.passed && wrong(j)).length,
+      caught: judged.filter((j) => !j.passed && !j.flushed && wrong(j)).length,
+      flushedRefused: judged.filter((j) => j.flushed).length,
+      flushedWrong: judged.filter((j) => j.flushed && wrong(j)).length,
       rightRejected: rejectedRight.length,
       // of the right reads rejected, those whose second read differed and was itself right (both reads within the
       // ground truth's reach of the frame: the check is finer than the truth there) and those not read again
       rightRejectedBothRight: rejectedRight.filter((j) => j.second && j.second.kind !== 'wrong').length,
       rightRejectedUnread: rejectedRight.filter((j) => !j.second).length,
-      caughtSecondRight: judged.filter((j) => !j.passed && wrong(j) && j.second && j.second.kind !== 'wrong').length,
+      caughtSecondRight: judged.filter((j) => !j.passed && !j.flushed && wrong(j) && j.second && j.second.kind !== 'wrong').length,
       handedRight: judged.filter((j) => j.passed && j.kind === 'right').length,
       handedHeld: judged.filter((j) => j.passed && j.kind === 'held').length,
       handedUndecided: judged.filter((j) => j.passed && j.kind === 'undecided').length,

@@ -28,9 +28,9 @@ export type ReadOptions = {
   /** a frame the decoder gives only while it is flushed: never handed on (`refuse`: the hardware H.264 decoder gave the
    * stream's last frames as pictures of the group before, the same to every read; decode1) or proven like any other */
   flushed?: 'refuse' | 'check'
-  /** every whole read, with whether the check passed it and the check's own second read where it made one: for
-   * measurements against a ground truth */
-  observe?: (n: number, rgba: Uint8Array, row: Row, passed: boolean, again?: Uint8Array) => void | Promise<void>
+  /** every whole read, with whether it is handed on, the check's own second read where it made one, and whether it was
+   * refused for coming from a flush: for measurements against a ground truth */
+  observe?: (n: number, rgba: Uint8Array, row: Row, passed: boolean, again?: Uint8Array, flushed?: boolean) => void | Promise<void>
 }
 
 /** Where a range's time went, ms: waiting for the decoder, copyTo of whole frames, the check (the second read and the
@@ -142,7 +142,9 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}) => {
     const key = keyBefore(want[0]!)
     if (force || fresh || want[0]! <= handled || next < key) {
       reset()
-      next = key
+      // a new decoder's first picture is never one asked for: the hardware H.264 decoder gives it as garbage to its first
+      // read, on every new decoder (decode1), so a range that starts on a key frame starts one group earlier
+      next = feed.units[key]!.n === want[0]! && want[0]! > 0 ? keyBefore(want[0]! - 1) : key
     }
     let held: Pending | undefined
     // `later`: the second read comes after the decoder's next frame is out, or after a flush gave every frame; a frame
@@ -196,7 +198,7 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}) => {
       // given by a flush: read once for whoever observes, never handed on, and not decoded again (a new decoder gives it
       // by a flush again)
       if (flushed === 'refuse' && byFlush.has(frame)) {
-        await options.observe?.(n, rgba, pending.row, false)
+        await options.observe?.(n, rgba, pending.row, false, undefined, true)
         spare.push(rgba)
         reject(n, true)
         return
@@ -234,7 +236,9 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}) => {
       // make it decode the rest of the stream); a frame out is handled at once, so no frame waits in the queue
       const end = Math.min(feed.units.length, Math.max(...want.map((n) => unitOf[n]!)) + LEAD)
       while (wanted.size && next < end && ok()) {
-        while (queue.length) await takeOne()
+        // once the last frame asked for is taken, the frames out after it stay in the queue for the next range (the
+        // frame held is read again as soon as one is out, without taking it)
+        while (queue.length && wanted.size) await takeOne()
         if (wanted.size) await step()
       }
       // the end of the stream (or of the lead): the decoder gives every frame it holds, and is not used again

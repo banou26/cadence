@@ -60,7 +60,7 @@ PENDING = 16
 LONGEST = 48
 TRIES = 20
 WAIT = 30
-COLOUR = 'scale=in_color_matrix=bt709:in_range=tv:out_range=pc'
+COLOUR = 'scale=in_color_matrix=bt709:in_range=tv:out_range=pc:flags=accurate_rnd'
 CARD = ['-hwaccel', 'cuda', '-hwaccel_output_format', 'cuda']
 LUMA = (0.2126, 0.7152, 0.0722)
 
@@ -148,7 +148,9 @@ def decode(source: Source, device: str | None = 'cpu') -> Iterator[Tensor]:
 
     Converted as the shots in `work/shots` were (BT.709 limited range to full range RGB, 16 bit, ffmpeg's
     scaler), so a frame decoded here equals that shot's PNG bit for bit (all 117 of market-pan, decoded from
-    00:03:30). A 10 bit 4:2:0 stream is decoded on the graphics card's decoder, which gives the same frames bit for
+    00:03:30): the exact conversion of the stored planes, white at `io.WHITE`. An 8 bit stream decodes to the same
+    picture (`accurate_rnd`: without it the scaler took 8 bits by a fast path, 1.3 to 2.5 codes dark, white at
+    65535). A 10 bit 4:2:0 stream is decoded on the graphics card's decoder, which gives the same frames bit for
     bit (2000 of 2000 from 5:20 of Mushoku Tensei S2 01) for half the CPU time; where the card refuses the stream,
     from the first frame or a later one, or cannot give it so, the rest is decoded in software, which is said on
     stderr. Stops early, without an error, when the file ends before the range does. A frame on the host is a mapping

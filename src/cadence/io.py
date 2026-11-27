@@ -22,6 +22,7 @@ FPS_OUT = Fraction(60000, 1001)
 ROOT = Path(__file__).resolve().parents[2]
 THREADS = 4
 STALL = 120
+WHITE = 65283
 BAYER = (0, 32, 8, 40, 2, 34, 10, 42, 48, 16, 56, 24, 50, 18, 58, 26, 12, 44, 4, 36, 14, 46, 6, 38, 60, 28, 52, 20, 62, 30,
          54, 22, 3, 35, 11, 43, 1, 33, 9, 41, 51, 19, 59, 27, 49, 17, 57, 25, 15, 47, 7, 39, 13, 45, 5, 37, 63, 31, 55, 23,
          61, 29, 53, 21)
@@ -87,8 +88,10 @@ def yuv420(frame: Tensor) -> Tensor:
     other (uint8, 1.5 H W values), on the frame's device. It is what an H.264 file holds, so ffmpeg has nothing
     left to convert. Chroma is the mean of each 2 x 2, the siting ffmpeg's own conversion assumes when it decodes
     the source and when a player's does not say otherwise, so chroma ends where it started. The rounding to 8 bits
-    is dithered (ordered, 8 x 8) so that a slow gradient does not band, as ffmpeg's conversion does."""
-    r, g, b = frame if frame.is_floating_point() else to_float(frame)
+    is dithered (ordered, 8 x 8) so that a slow gradient does not band, as ffmpeg's conversion does. White is taken
+    at `WHITE`, where ffmpeg's scaler puts Y' 235 in 16 bit full range (its gain is 65282.5 / 219 a code within one
+    unit, not 65280 / 219), so a decoded frame is written with its source's own levels."""
+    r, g, b = (frame if frame.is_floating_point() else to_float(frame)) * (65535 / WHITE)
     h, w = r.shape
     if h % 2 or w % 2:
         raise ValueError(f'4:2:0 needs even sizes, got {w} x {h}')

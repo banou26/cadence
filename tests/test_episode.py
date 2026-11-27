@@ -154,6 +154,85 @@ def test_a_file_whose_clock_starts_late_is_read_from_its_own_start(video, source
     assert abs(ahead(tmp_path / 'both.mp4', video, LEAD / FPS)) < 1
 
 
+PATCH, INNER = 16, slice(4, 12)
+TAGS = ['-color_range', 'tv', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709']
+PRIMARIES = [tuple(v * c for c in rgb) for v in (1.0, 0.75, 0.5)
+             for rgb in ((1, 0, 0), (0, 1, 0), (0, 0, 1), (0, 1, 1), (1, 0, 1), (1, 1, 0))]
+MIXES = [(0.8, 0.1, 0.1), (0.1, 0.7, 0.2), (0.1, 0.2, 0.9), (0.9, 0.8, 0.1), (0.2, 0.6, 0.7), (0.25, 0.5, 0.75),
+         (0.9, 0.5, 0.3), (0.3, 0.2, 0.1), (0.05, 0.05, 0.1), (0.95, 0.9, 0.85), (0.6, 0.3, 0.8), (0.4, 0.8, 0.6),
+         (0.7, 0.7, 0.2), (0.15, 0.35, 0.25), (0.5, 0.1, 0.4), (0.85, 0.65, 0.55), (0.02, 0.4, 0.98), (0.98, 0.02, 0.4)]
+
+
+def planes_video(path, planes, size, bits):
+    """Two equal frames of 4:2:0 Y'CbCr planes (Y, Cb, Cr flattened, in codes of `bits`), limited range BT.709,
+    stored losslessly (x264 at 8 bits, x265 at 10). The input is tagged as the file is, so ffmpeg converts nothing."""
+    fmt = 'yuv420p10le' if bits == 10 else 'yuv420p'
+    codec = ['libx265', '-x265-params', 'lossless=1:log-level=error'] if bits == 10 else ['libx264', '-qp', '0']
+    subprocess.run(['ffmpeg', '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', fmt, '-s', f'{size[1]}x{size[0]}',
+                    '-r', '24000/1001', *TAGS, '-i', '-', '-c:v', *codec, str(path)],
+                   input=planes.astype('<u2' if bits == 10 else np.uint8).tobytes() * 2, check=True)
+    return episode.probe(path, 0.0, 1.0)
+
+
+@pytest.fixture(scope='module')
+def patches(tmp_path_factory):
+    """256 flat patches of 16 x 16 (Y', Cb, Cr): every grey from 16 to 235, then primaries and mixed colours; with
+    the 8 bit and the 10 bit video of them."""
+    def code(r, g, b):
+        y = 0.2126 * r + 0.7152 * g + 0.0722 * b
+        return round(16 + 219 * y), round(128 + 224 * (b - y) / 1.8556), round(128 + 224 * (r - y) / 1.5748)
+    values = np.array([(y, 128, 128) for y in range(16, 236)] + [code(*c) for c in PRIMARIES + MIXES])
+    grid = values.reshape(16, 16, 3)
+    planes = np.concatenate([grid[..., 0].repeat(PATCH, 0).repeat(PATCH, 1).ravel()] +
+                            [grid[..., k].repeat(PATCH // 2, 0).repeat(PATCH // 2, 1).ravel() for k in (1, 2)])
+    folder = tmp_path_factory.mktemp('patches')
+    return values, {bits: planes_video(folder / f'{bits}.mkv', planes * (1 << bits - 8), (256, 256), bits)
+                    for bits in (8, 10)}
+
+
+def middles(frame):
+    """Per patch, its middle 8 x 8 pixels (256, C, 64), where chroma interpolation reads that patch's own samples."""
+    c = frame.shape[0]
+    return frame.double().view(c, 16, -1, 16, frame.shape[-1] // 16)[:, :, INNER, :, INNER].permute(1, 3, 0, 2, 4).reshape(256, c, -1)
+
+
+def test_an_8_bit_source_decodes_as_exactly_as_a_10_bit_one(patches):
+    values, sources = patches
+    y, pb, pr = (values[:, 0] - 16) / 219, (values[:, 1] - 128) / 224, (values[:, 2] - 128) / 224
+    r, b = y + 1.5748 * pr, y + 1.8556 * pb
+    exact = torch.from_numpy(np.stack([r, (y - 0.2126 * r - 0.0722 * b) / 0.7152, b], -1) * 65280).clamp(0, 65535)
+    frames = {bits: next(episode.decode(source, 'cpu')) for bits, source in sources.items()}
+    for bits, frame in frames.items():
+        seen = middles(frame)
+        assert (seen - exact[..., None]).abs().max() < 0.02 * 256, bits
+        assert set(seen[235 - 16].flatten().tolist()) == {io.WHITE} and set(seen[0].flatten().tolist()) == {0}, bits
+    assert (middles(frames[8]) - middles(frames[10])).abs().max() < 0.02 * 256
+
+
+def test_the_writer_gives_a_source_frame_its_own_planes_back(patches):
+    values, sources = patches
+    out = io.yuv420(next(episode.decode(sources[8], 'cpu'))).long()
+    y, chroma = middles(out[:256 * 256].view(1, 256, 256)), out[256 * 256:].view(2, 128, 128)
+    assert all(set(y[k].flatten().tolist()) == {16 + k} for k in range(220))
+    cbcr = chroma.view(2, 16, 8, 16, 8)[:, :, 2:6, :, 2:6].permute(1, 3, 0, 2, 4).reshape(256, 2, -1)
+    assert (cbcr[220:] - torch.from_numpy(values[220:, 1:])[..., None]).abs().max() <= 1
+
+
+def test_a_10_bit_source_decodes_to_the_bits_it_did_before_8_bit_sources_were_made_exact(tmp_path, monkeypatch, capfd):
+    i, j = np.mgrid[:192, :256]
+    ci, cj = np.mgrid[:96, :128]
+    planes = np.concatenate([(64 + (i * 37 + j * 11) % 877).ravel(), (64 + (ci * 13 + cj * 29) % 897).ravel(),
+                             (64 + (ci * 31 + cj * 7) % 897).ravel()])
+    source = planes_video(tmp_path / 'ten.mkv', planes, (192, 256), 10)
+    capfd.readouterr()
+    card = hashlib.sha256(torch.stack(list(episode.decode(source, 'cpu'))).numpy().tobytes()).hexdigest()
+    assert not torch.cuda.is_available() or 'software' not in capfd.readouterr().err
+    monkeypatch.setattr(episode, 'CARD', [])
+    software = hashlib.sha256(torch.stack(list(episode.decode(source, 'cpu'))).numpy().tobytes()).hexdigest()
+    assert 'software' in capfd.readouterr().err
+    assert card == software == 'bfc601259644b80955ed9805081054809523d21c615111f8ad43cc61a490865e'
+
+
 def test_the_cuts_are_found_and_nothing_else(scanned):
     assert len(scanned.pairs) + 1 == 81 - LEAD
     assert scanned.cuts == [0] + [j - LEAD for j in JOINS]

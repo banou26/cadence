@@ -77,7 +77,7 @@ def decoded(path, size):
 def test_the_review_video_keeps_the_colours(tmp_path):
     colours = torch.tensor([[0.0, 0.0, 0.0], [1.0, 1.0, 1.0], [0.8, 0.1, 0.1], [0.1, 0.7, 0.2], [0.1, 0.2, 0.9],
                             [0.9, 0.8, 0.1], [0.5, 0.5, 0.5], [0.2, 0.6, 0.7]])
-    frame = colours.T[:, None, :].repeat_interleave(32, 2).expand(3, 64, 256).contiguous()
+    frame = colours.T[:, None, :].repeat_interleave(32, 2).expand(3, 64, 256) * (io.WHITE / 65535)
     for name, fast in (('slow.mp4', False), ('fast.mp4', True)):
         io.encode([frame] * 5, tmp_path / name, fast=fast)
         seen = decoded(tmp_path / name, (64, 256))[2]
@@ -93,11 +93,11 @@ def test_yuv420_is_what_ffmpeg_converts_to_and_dithers_without_a_bias():
          'scale=in_range=pc:out_range=tv:out_color_matrix=bt709,format=yuv420p', '-f', 'rawvideo', '-'],
         input=io.to_u16(smooth).permute(1, 2, 0).contiguous().numpy().astype('<u2').tobytes(), capture_output=True, check=True).stdout
     theirs = torch.frombuffer(bytearray(raw), dtype=torch.uint8).float()
-    ours = io.yuv420(smooth).float()
+    ours = io.yuv420(smooth * (io.WHITE / 65535)).float()
     assert len(ours) == len(theirs) == 72 * 96 * 3 // 2
     luma, chroma = (ours - theirs)[:72 * 96].abs(), (ours - theirs)[72 * 96:].abs()
     assert luma.max() <= 2 and luma.mean() < 0.6 and chroma.max() <= 2 and chroma.mean() < 0.6
-    half = io.yuv420(torch.full((3, 64, 64), (120.5 - 16) / 219))[:64 * 64].float()
+    half = io.yuv420(torch.full((3, 64, 64), (120.5 - 16) / 219 * io.WHITE / 65535))[:64 * 64].float()
     assert abs(float(half.mean()) - 120.5) < 0.02 and set(half.tolist()) == {120.0, 121.0}
     with pytest.raises(ValueError):
         io.yuv420(torch.zeros(3, 9, 8))

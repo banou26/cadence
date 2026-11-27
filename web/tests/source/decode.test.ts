@@ -1,0 +1,278 @@
+import { afterEach, describe, expect, it } from 'vite-plus/test'
+
+import type { Feed, ReadOptions } from '../../src/source/decode.ts'
+
+import { frameReader } from '../../src/source/decode.ts'
+
+// The decoding half of the frame source against a decoder made here, in which the wrong frames this Chrome hands over
+// can be provoked at will: a frame given after frames closed unread shows an earlier picture to a read made at once and
+// its own a moment later (web/NOTES.md, the frames). What the reader must hold on every path: no frame that failed the
+// check is handed on, a range that cannot be had right is refused, every VideoFrame is closed and every decoder it
+// replaced is closed.
+
+type World = {
+  /** a frame given after this many frames closed unread shows an earlier picture to its first read */
+  lateAfter: number
+  /** frames whose every read, on every decoder, is the earlier picture (a wrong frame no second read can tell) */
+  stuck: Set<number>
+  /** frames that stay the earlier picture until the decoder's next frame is out, on every decoder (late pixels) */
+  late: Set<number>
+  /** the first decoder made fails after this many chunks */
+  failAfter?: number
+  /** a frame given while the decoder is flushed is the picture of the group before, to every read (the hardware H.264
+   * decoder at the stream's end) */
+  flushStale?: boolean
+  open: number
+  made: number
+  closed: number
+  frames: number
+}
+
+const GROUP = 10
+const DELAY = 3
+const content = (n: number) => (n % 250) + 1
+
+let world: World
+const fresh = (over: Partial<World> = {}): World => ({ lateAfter: Infinity, stuck: new Set(), late: new Set(), open: 0, made: 0, closed: 0, frames: 0, ...over })
+
+type FakeFrame = { timestamp: number, format: null, colorSpace: { matrix: string }, closed: boolean, shown: number, copyTo: (dest: Uint8Array) => Promise<void>, close: () => void }
+
+const frameOf = (n: number, shown: number): FakeFrame => {
+  world.open++
+  world.frames++
+  const f: FakeFrame = {
+    timestamp: n, format: null, colorSpace: { matrix: 'bt709' }, closed: false, shown,
+    copyTo: async (dest: Uint8Array) => {
+      await Promise.resolve()
+      if (f.closed) throw new DOMException('closed', 'InvalidStateError')
+      dest.fill(world.stuck.has(n) ? content(n - 5) : f.shown)
+    },
+    close: () => {
+      if (!f.closed) world.open--
+      f.closed = true
+    },
+  }
+  return f
+}
+
+type Init = { output: (f: FakeFrame) => void, error: (e: Error) => void }
+
+// a decoder of the stream below: units in groups of 10 from a key frame, B pictures two ahead (decode order 0, 3, 1, 2,
+// 6, 4, 5, 9, 7, 8), each frame given once three more are decoded, one chunk a task
+function FakeDecoder(this: unknown, init: Init) {
+  const id = world.made++
+  const failAfter = id === 0 ? world.failAfter : undefined
+  const chunks: { timestamp: number, type: string }[] = []
+  const buffer: number[] = []
+  let fed = 0
+  let unread = 0
+  let lastOut: FakeFrame | undefined
+  let flushing: (() => void)[] = []
+  const listeners: (() => void)[] = []
+  const d = {
+    state: 'unconfigured' as string,
+    get decodeQueueSize() { return chunks.length },
+    configure: () => { d.state = 'configured' },
+    addEventListener: (_: string, f: () => void) => { listeners.push(f) },
+    decode: (chunk: { timestamp: number, type: string }) => {
+      if (d.state !== 'configured') throw new DOMException('closed', 'InvalidStateError')
+      if (fed === 0 && chunk.type !== 'key') throw new DOMException('key frame needed', 'DataError')
+      chunks.push(chunk)
+      fed++
+      setTimeout(work, 0)
+    },
+    flush: () => new Promise<void>((resolve) => { flushing.push(resolve); setTimeout(work, 0) }),
+    close: () => {
+      if (d.state !== 'closed') world.closed++
+      d.state = 'closed'
+      chunks.length = 0
+    },
+    reset: () => { throw new Error('the reader never resets a decoder') },
+  }
+  const give = (n: number) => {
+    // was the frame before given closed unread?
+    if (lastOut && lastOut.closed && !(lastOut as FakeFrame & { read?: boolean }).read) unread++
+    else unread = 0
+    if (lastOut && world.late.has(lastOut.timestamp)) lastOut.shown = content(lastOut.timestamp)
+    const late = unread >= world.lateAfter || world.late.has(n)
+    const f = frameOf(n, late ? content(n - 3) : content(n))
+    const copy = f.copyTo
+    f.copyTo = async (dest) => {
+      (f as FakeFrame & { read?: boolean }).read = true
+      await copy(dest)
+      // a late frame is its own picture once read
+      if (!world.late.has(n)) f.shown = content(n)
+    }
+    lastOut = f
+    init.output(f)
+  }
+  const work = () => {
+    if (d.state !== 'configured') return
+    const chunk = chunks.shift()
+    if (chunk) {
+      if (failAfter !== undefined && fed > failAfter) {
+        d.state = 'closed'
+        world.closed++
+        init.error(new DOMException('Decoding error.', 'EncodingError'))
+        return
+      }
+      buffer.push(chunk.timestamp)
+      buffer.sort((a, b) => a - b)
+      while (buffer.length > DELAY) give(buffer.shift()!)
+      for (const f of listeners) f()
+    }
+    if (!chunks.length && flushing.length) {
+      while (buffer.length) {
+        const n = buffer.shift()!
+        if (world.flushStale) world.stuck.add(n)
+        give(n)
+      }
+      if (lastOut && world.late.has(lastOut.timestamp)) lastOut.shown = content(lastOut.timestamp)
+      const done = flushing
+      flushing = []
+      for (const f of done) f()
+    }
+  }
+  return d
+}
+
+function FakeChunk(this: unknown, init: { type: string, timestamp: number }) {
+  return init
+}
+
+const g = globalThis as Record<string, unknown>
+g.VideoDecoder = FakeDecoder
+g.EncodedVideoChunk = FakeChunk
+
+const FRAMES = 100
+const order = (i: number) => {
+  const group = Math.floor(i / GROUP) * GROUP, k = i % GROUP
+  if (k === 0) return group
+  const mini = Math.floor((k - 1) / 3) * 3, at = (k - 1) % 3
+  return group + mini + (at === 0 ? 3 : at)
+}
+const feed: Feed = {
+  config: { codec: 'fake' },
+  units: Array.from({ length: FRAMES }, (_, i) => ({ n: order(i), key: i % GROUP === 0 })),
+  data: async () => new Uint8Array(1),
+}
+
+// what a run hands on: frame -> the byte its every pixel was
+const run = async (ranges: [number, number][], options: ReadOptions = {}) => {
+  const reader = frameReader(feed, options)
+  const taken = new Map<number, number>()
+  const reads = []
+  for (const [first, last] of ranges) {
+    const got = new Map<number, number>()
+    const read = await reader.range(first, last, async (n, rgba) => {
+      // every pixel the same picture: the first, the middle and the last byte stand for it
+      expect(rgba[0]).toBe(rgba[rgba.length >> 1])
+      // a frame is handed on once a range, after it passed
+      expect(got.has(n)).toBe(false)
+      got.set(n, rgba[0]!)
+    })
+    if (read.verdict === 'frames') {
+      expect([...got.keys()].sort((a, b) => a - b)).toEqual(Array.from({ length: last - first + 1 }, (_, k) => first + k))
+      for (const [n, v] of got) taken.set(n, v)
+    }
+    reads.push(read)
+    // nothing left open between ranges but the frames the decoder gives ahead of the range (the chunks in it, 8 at most)
+    expect(world.open).toBeLessThanOrEqual(8 + DELAY + 1)
+  }
+  reader.close()
+  return { taken, reads, wrong: [...taken].filter(([n, v]) => v !== content(n)).map(([n]) => n) }
+}
+
+const settleAll = async () => {
+  for (let i = 0; i < 4; i++) await new Promise((resolve) => setTimeout(resolve, 0))
+}
+
+afterEach(async () => {
+  await settleAll()
+  // every frame given was closed, and every decoder made was closed
+  expect(world.open).toBe(0)
+  expect(world.closed).toBe(world.made)
+})
+
+describe('the fake decoder stands for this Chrome', () => {
+  it('gives every frame in order, and with no check hands on earlier pictures after frames closed unread', async () => {
+    world = fresh({ lateAfter: 2 })
+    const ordered = await run([[0, 40]], { check: 'none' })
+    expect(ordered.wrong).toEqual([])
+    world = fresh({ lateAfter: 2 })
+    const skipped = await run([[5, 5], [9, 9], [20, 20], [33, 33], [60, 61]], { check: 'none' })
+    expect(skipped.wrong.length).toBeGreaterThan(2)
+  })
+})
+
+describe('the reader hands on no frame that failed the check', () => {
+  it('in order: every frame, each its own picture, none rejected', async () => {
+    world = fresh({ lateAfter: 2 })
+    const r = await run([[0, 30], [31, 70], [71, 89]])
+    expect(r.wrong).toEqual([])
+    expect(r.taken.size).toBe(90)
+    expect(r.reads.flatMap((x) => x.rejected)).toEqual([])
+  })
+
+  it('single frames after frames closed unread: the earlier pictures are rejected and decoded again, none handed on', async () => {
+    world = fresh({ lateAfter: 2 })
+    const ranges: [number, number][] = [[5, 5], [9, 9], [20, 20], [33, 33], [60, 61], [70, 70], [88, 89]]
+    const r = await run(ranges)
+    expect(r.wrong).toEqual([])
+    expect(r.reads.every((x) => x.verdict === 'frames')).toBe(true)
+    expect(r.reads.flatMap((x) => x.rejected).length).toBeGreaterThan(2)
+  })
+
+  it('seeks back and forth: each a new decoder, the one it replaces closed', async () => {
+    world = fresh({ lateAfter: 3 })
+    const r = await run([[50, 52], [10, 12], [80, 80], [3, 3], [40, 47]])
+    expect(r.wrong).toEqual([])
+    expect(world.made).toBeGreaterThanOrEqual(5)
+  })
+
+  it('a frame late at every try, in a range: the range is refused, the frames before it handed to no one', async () => {
+    world = fresh({ late: new Set([27]) })
+    const reader = frameReader(feed)
+    const read = await reader.range(24, 30, async () => undefined)
+    reader.close()
+    expect(read.verdict).toBe('refused')
+    expect(read.failed).toEqual([27])
+    expect(read.rejected).toEqual([27, 27, 27])
+    expect(read.passes).toBe(3)
+  })
+
+  it('a decoder that fails mid-range: the frames not given are decoded again on a new decoder', async () => {
+    world = fresh({ failAfter: 10 })
+    const r = await run([[0, 30]])
+    expect(r.wrong).toEqual([])
+    expect(r.reads[0]!.verdict).toBe('frames')
+    expect(r.reads[0]!.rejected.length).toBeGreaterThan(0)
+    expect(world.made).toBe(2)
+  })
+
+  it('the end of the stream: the frames only a flush gives are never handed on, nor decoded again', async () => {
+    world = fresh({ lateAfter: 2, flushStale: true })
+    const r = await run([[90, 99], [94, 96]])
+    expect(r.wrong).toEqual([])
+    expect(r.reads[0]!.verdict).toBe('refused')
+    expect(r.reads[0]!.flushed).toEqual([97, 98, 99])
+    expect(r.reads[0]!.passes).toBe(1)
+    // the frames before them come by the decoder's own output, and are proven
+    expect(r.reads[1]!.verdict).toBe('frames')
+    expect(r.taken.size).toBe(3)
+  })
+})
+
+describe('what the check cannot see', () => {
+  it('the frames a flush gives as the group before, to every read, are handed on when they are only checked', async () => {
+    world = fresh({ flushStale: true })
+    const r = await run([[94, 99]], { flushed: 'check' })
+    expect(r.wrong).toEqual([97, 98, 99])
+  })
+
+  it('a frame that is the earlier picture to every read is handed on: the check rests on the pixels arriving late', async () => {
+    world = fresh({ stuck: new Set([40]) })
+    const r = await run([[38, 42]])
+    expect(r.wrong).toEqual([40])
+  })
+})

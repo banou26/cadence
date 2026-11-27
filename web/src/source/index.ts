@@ -1,0 +1,123 @@
+import type { Gpu } from '../device.ts'
+import type { ReadOptions, Stages } from './decode.ts'
+import type { Row } from './host.ts'
+
+import { bind, pipeline, storage, uniform } from '../device.ts'
+import { stamps } from '../pace.ts'
+import { H, W } from '../host.ts'
+import arithmetic from '../wgsl/arithmetic.wgsl?raw'
+import rgbaWgsl from '../wgsl/rgba.wgsl?raw'
+import { frameReader, stages } from './decode.ts'
+import { FRAME_BYTES, GAIN, UNIT } from './host.ts'
+
+export type { Check, Feed, Stages, Unit } from './decode.ts'
+
+export type Options = ReadOptions & {
+  /** time the luma passes on the GPU's clock (timestamp queries, where the device has them) */
+  timed?: boolean
+}
+
+/** A range of frames as the source gives it: each frame's luma (W x H half precision, two pixels a word, as the scout
+ * reads it), the RGBA of the frames asked to be kept (rgba8unorm textures), or `refused`: the range's frames could not
+ * be had right within the tries, so nothing of it is handed on and the range is not to be converted (principle 4: a
+ * shot is repeated rather than shown with a defect). The caller destroys what it is given. */
+export type Got = {
+  first: number
+  last: number
+  verdict: 'frames' | 'refused'
+  luma: GPUBuffer[]
+  rgba: Map<number, GPUTexture>
+  /** frames rejected by the check (each decoded again), and those that failed every try */
+  rejected: number[]
+  failed: number[]
+  /** decoder passes run (a decode from a key frame on a new decoder each, or the decode carried on) */
+  passes: number
+  /** frames only a flush gave, so never handed on (decode.ts `flushed`) */
+  flushed: number[]
+  ms: Stages
+}
+
+/** The frame source on one adapter, for one stream. `range` gives frames first .. last, decoded in order from the key
+ * frame before, each read by VideoFrame.copyTo as RGBA (the one way in that does not leak here), proven by the check
+ * (src/source/decode.ts), its luma made on the card. Ranges asked in order carry the decode on; any other is a seek. */
+export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0], options: Options = {}) => {
+  const { device } = g
+  const reader = frameReader(feed, options)
+  const pipe = await pipeline(device, 'rgba', arithmetic + '\n' + rgbaWgsl)
+  const unit = storage(device, UNIT)
+  const clock = options.timed && g.timestamps ? stamps(device) : undefined
+  const timings: Promise<void>[] = []
+  const input = storage(device, FRAME_BYTES)
+  const rows = new Map<string, GPUBuffer>()
+  const rowBuffer = (row: Row) => {
+    const key = row.join()
+    if (!rows.has(key)) rows.set(key, uniform(device, new Float32Array([row[0], row[1], row[2], GAIN, 0, 0, 0, 0])))
+    return rows.get(key)!
+  }
+
+  // writeBuffer and writeTexture copy the bytes at once, so the reader may take them back when this resolves
+  const toLuma = async (rgba: Uint8Array, row: Row, keep: boolean, t: Stages) => {
+    const l0 = performance.now()
+    device.queue.writeBuffer(input, 0, rgba)
+    const luma = storage(device, W * H * 2)
+    const encoder = device.createCommandEncoder()
+    const slot = clock && (await clock.take())
+    const pass = encoder.beginComputePass(slot ? { timestampWrites: slot.writes } : undefined)
+    pass.setPipeline(pipe)
+    pass.setBindGroup(0, bind(device, pipe, [input, unit, rowBuffer(row), luma]))
+    pass.dispatchWorkgroups(Math.min(65535, Math.ceil(W * H / 2 / 256)), Math.ceil(W * H / 2 / 256 / 65535))
+    pass.end()
+    slot?.encode(encoder)
+    device.queue.submit([encoder.finish()])
+    if (slot) timings.push(slot.read().then(([a, b]) => { if (b >= a) t.lumaGpu += Number(b - a) / 1e6 }))
+    let texture: GPUTexture | undefined
+    if (keep) {
+      texture = device.createTexture({ size: [W, H], format: 'rgba8unorm', usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC })
+      device.queue.writeTexture({ texture }, rgba, { bytesPerRow: W * 4 }, [W, H])
+    }
+    t.luma += performance.now() - l0
+    return { luma, texture }
+  }
+
+  /** Frames first .. last; `keep` says which keep their RGBA. Nothing of a refused range is handed on. */
+  const range = async (first: number, last: number, keep: (n: number) => boolean = () => false): Promise<Got> => {
+    const t = stages()
+    const w0 = performance.now()
+    const luma = new Map<number, GPUBuffer>()
+    const rgba = new Map<number, GPUTexture>()
+    const drop = () => {
+      for (const b of luma.values()) b.destroy()
+      for (const x of rgba.values()) x.destroy()
+    }
+    let read
+    try {
+      read = await reader.range(first, last, async (n, bytes, row) => {
+        const made = await toLuma(bytes, row, keep(n), t)
+        luma.set(n, made.luma)
+        if (made.texture) rgba.set(n, made.texture)
+      }, t)
+    } catch (error) {
+      drop()
+      throw error
+    }
+    const l0 = performance.now()
+    await device.queue.onSubmittedWorkDone()
+    await Promise.all(timings.splice(0))
+    t.luma += performance.now() - l0
+    t.wall = performance.now() - w0
+    const { verdict, rejected, failed, passes, flushed } = read
+    if (verdict === 'refused') {
+      drop()
+      return { first, last, verdict, luma: [], rgba: new Map(), rejected, failed, passes, flushed, ms: t }
+    }
+    return { first, last, verdict, luma: Array.from({ length: last - first + 1 }, (_, k) => luma.get(first + k)!), rgba, rejected, failed, passes, flushed, ms: t }
+  }
+
+  const close = () => {
+    reader.close()
+    for (const b of [unit, input, ...rows.values()]) b.destroy()
+  }
+
+  return { range, close, keyBefore: reader.keyBefore }
+}
+export type FrameSource = Awaited<ReturnType<typeof frameSource>>

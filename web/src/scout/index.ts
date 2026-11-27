@@ -17,8 +17,10 @@ import stillWgsl from '../wgsl/still.wgsl?raw'
  * LONGEST frames: the caller passes it through), `still` (the luma still test, spec 3.2), `bound` (no pick is near
  * moving, so tau is 8/3 codes, and the bound B over the linked pairs is under STOP: `ended`), `stopped` (what its
  * candidates allow is under the stop, STOP_SEEDED: no moving track can carry 0.5% of the frame, on the side that
- * repeats less), or `goes on` (to the linking; without the seeds, every shot the seed-free part does not end). */
-export type Verdict = 'one frame' | 'short' | 'passed' | 'still' | 'bound' | 'stopped' | 'goes on'
+ * repeats less), or `goes on` (to the linking; without the seeds, every shot the seed-free part does not end).
+ * `unreadable`: the frame source could not give the shot's frames right (src/source refused the range), so it is
+ * repeated, never converted, and nothing is made from its frames (principle 4). */
+export type Verdict = 'one frame' | 'short' | 'passed' | 'still' | 'bound' | 'stopped' | 'goes on' | 'unreadable'
 
 /** Every number the scout made, in the units the reference's golden cases hold (counts, float32 values), and what the
  * slices that follow read of a shot that goes on: its threshold, its stride, its pairs' candidates (spec 9). */
@@ -57,6 +59,9 @@ export type Scouted = {
 /** `seeds`: go on past the seed-free part to the seeds and the reach; `stop` the reach under which a shot is stopped;
  * `keep` the decisive cells. */
 export type Options = { seeds?: boolean, stop?: number, keep?: boolean, debug?: Record<string, unknown>[] }
+
+/** The record of a shot whose frames the source refused: no pass ran on it. */
+export const unreadable = (n: number): Scouted => ({ n, verdict: 'unreadable', waits: 0, ms: { wall: 0, gpu: {} }, submits: 0, awaited: 0, longestSubmit: 0 })
 
 const STILL_LEN = Math.ceil(PIXELS / 7)
 const FOUR = f32(4 / 255)

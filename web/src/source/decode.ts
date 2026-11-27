@@ -1,0 +1,305 @@
+import type { Row } from './host.ts'
+
+import { FRAME_BYTES, rowOf } from './host.ts'
+
+/** A unit of the stream as the demuxer gives it, in decode order: the frame it shows (its presentation time in source
+ * frames) and whether it is a key frame. */
+export type Unit = { n: number, key: boolean }
+
+/** What the source takes from whoever demuxes (the player, later): the decoder's configuration, every unit's frame and
+ * key flag in decode order (a container's index; the frames run over 0 .. units.length - 1, each once), and a unit's
+ * bytes on request. */
+export type Feed = { config: VideoDecoderConfig, units: Unit[], data: (i: number) => Promise<BufferSource> }
+
+/** How a frame is proven to be the picture its time names before it is handed on (web/NOTES.md, the frames).
+ * `again`: the frame read whole is kept open until the decoder's next frame is out (or a flush has given every frame),
+ * then read whole again, and the two reads must be equal to the byte. Here an earlier picture is handed over only to a
+ * read made at once, and is the right one a moment later (every wrong frame provoked, decode1). `none` hands on what was
+ * read (for measurements only). */
+export type Check = 'again' | 'none'
+
+export type ReadOptions = {
+  check?: Check
+  /** decodes of a frame the check rejects before its range is given up */
+  tries?: number
+  /** the frames the decoder gives that are not asked for: read too (`read`: no frame is closed unread, which here never
+   * gave an earlier picture, at the cost of a copyTo a frame) or closed at once */
+  unread?: 'read' | 'close'
+  /** a frame the decoder gives only while it is flushed: never handed on (`refuse`: the hardware H.264 decoder gave the
+   * stream's last frames as pictures of the group before, the same to every read; decode1) or proven like any other */
+  flushed?: 'refuse' | 'check'
+  /** every whole read, with whether the check passed it and the check's own second read where it made one: for
+   * measurements against a ground truth */
+  observe?: (n: number, rgba: Uint8Array, row: Row, passed: boolean, again?: Uint8Array) => void | Promise<void>
+}
+
+/** Where a range's time went, ms: waiting for the decoder, copyTo of whole frames, the check (the second read and the
+ * comparison), the luma made on the card (the frame written and the pass submitted, and the range's work done at its
+ * end; `lumaGpu` the passes on the GPU's clock, when timed), and the wall time; frames out of the decoder and whole
+ * reads. */
+export type Stages = { decode: number, copy: number, check: number, luma: number, lumaGpu: number, wall: number, frames: number, reads: number }
+
+export const stages = (): Stages => ({ decode: 0, copy: 0, check: 0, luma: 0, lumaGpu: 0, wall: 0, frames: 0, reads: 0 })
+
+/** What a range came to: `frames` (every frame of it passed the check and was handed to `take`) or `refused` (some
+ * frame could not be had right within the tries: the frames handed to `take` must then be dropped, and the range is not
+ * to be converted); the frames the check rejected (each decoded again) and those that failed every try; decoder passes. */
+export type Read = { verdict: 'frames' | 'refused', rejected: number[], failed: number[], passes: number, flushed: number[] }
+
+const RGBA = { format: 'RGBA', colorSpace: 'srgb' } as VideoFrameCopyToOptions
+
+// two reads of a frame, word by word
+const equal = (a: Uint8Array, b: Uint8Array) => {
+  const x = new Uint32Array(a.buffer, a.byteOffset, a.byteLength >> 2), y = new Uint32Array(b.buffer, b.byteOffset, b.byteLength >> 2)
+  for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return false
+  return true
+}
+
+type Pending = { frame: VideoFrame, rgba: Uint8Array, row: Row, n: number }
+
+/** How many units past the last wanted frame's own the decoder is fed before it is flushed for the frames it holds: the
+ * reference episode's reorder reaches 12 frames ahead and 2 behind, the chunks waiting in the decoder 8. */
+const LEAD = 48
+
+/** Chunks waiting in the decoder before the feed waits. */
+const QUEUED = 8
+
+/** The decoding half of the frame source, for one stream: `range` decodes frames first .. last in order from the key
+ * frame before, reads each whole by VideoFrame.copyTo as RGBA, proves it by the check, and hands each frame that passed
+ * to `take` (its bytes are the reader's again once `take` resolves). Ranges asked in order carry the decode on; any
+ * other is a seek, made on a new decoder. Every VideoFrame is closed on every path, and a decoder replaced is closed. */
+export const frameReader = (feed: Feed, options: ReadOptions = {}) => {
+  const check = options.check ?? 'again'
+  const tries = options.tries ?? 3
+  const unread = options.unread ?? 'close'
+  const flushed = options.flushed ?? 'refuse'
+  const unitOf = new Int32Array(feed.units.length).fill(-1)
+  feed.units.forEach((u, i) => {
+    if (!(u.n >= 0 && u.n < feed.units.length && unitOf[u.n] === -1)) throw new Error(`unit ${i} shows frame ${u.n}: the frames must run over 0 .. ${feed.units.length - 1}, each once`)
+    unitOf[u.n] = i
+  })
+  // the last key unit at or before frame n's own that shows n or an earlier frame: a picture shown before its key
+  // frame but decoded after it (a leading picture of an open group) needs the group before
+  const keyBefore = (n: number) => {
+    for (let i = unitOf[n]!; i >= 0; i--) if (feed.units[i]!.key && feed.units[i]!.n <= n) return i
+    throw new Error(`no key frame before frame ${n}`)
+  }
+  const second = new Uint8Array(FRAME_BYTES)
+  const spare: Uint8Array[] = []
+  const fresh8 = () => spare.pop() ?? new Uint8Array(FRAME_BYTES)
+
+  // the decoder, its queue of frames out, and where its feed stands
+  const queue: VideoFrame[] = []
+  const byFlush = new WeakSet<VideoFrame>()
+  let flushing = false
+  const errors: string[] = []
+  let waiters: (() => void)[] = []
+  const poke = () => { const woken = waiters; waiters = []; for (const wake of woken) wake() }
+  const wait = () => new Promise<void>((resolve) => { waiters.push(resolve) })
+  // A seek is a new decoder: in this Chrome a hardware decoder decodes nothing after reset() or flush() (HEVC and H.264
+  // alike, every time: "Decoding error" after 16 chunks; findings, decode1), and a software one would not miss it.
+  const make = () => {
+    const d = new VideoDecoder({
+      output: (frame) => {
+        if (d !== decoder) frame.close()
+        else {
+          if (flushing) byFlush.add(frame)
+          queue.push(frame)
+        }
+        poke()
+      },
+      error: (error) => { if (d === decoder) errors.push(`${error.name}: ${error.message}`); poke() },
+    })
+    d.addEventListener('dequeue', poke)
+    d.configure(feed.config)
+    return d
+  }
+  let decoder = make()
+  let next = 0          // the next unit to feed
+  let handled = -1      // the highest frame taken from the queue since the decoder was made (frames come out in order)
+  let fresh = true      // nothing fed to this decoder yet, or flushed: the next pass makes a new one
+  let used = false      // the decoder has been fed
+  const reset = () => {
+    for (const f of queue.splice(0)) f.close()
+    if (used || decoder.state !== 'configured') {
+      if (decoder.state !== 'closed') decoder.close()
+      decoder = make()
+    }
+    errors.length = 0
+    used = false
+    next = 0
+    handled = -1
+    fresh = true
+  }
+  const ok = () => !errors.length && decoder.state === 'configured'
+
+  /** One pass of the decoder over frames `want` (ascending): from the key frame before the first, or carried on when
+   * none of them is taken yet and the feed stands at or past that key (`force`: always from the key, on a new decoder).
+   * Frames out that are not wanted are read too (`unread` 'read', or `readAll`) or closed. Each wanted frame is read
+   * whole and proven; `accept` takes those that pass, `reject` the rest. */
+  const decodePass = async (want: number[], force: boolean, readAll: boolean, accept: (p: Pending) => Promise<void>, reject: (n: number, final?: boolean) => void, t: Stages) => {
+    const wanted = new Set(want)
+    const key = keyBefore(want[0]!)
+    if (force || fresh || want[0]! <= handled || next < key) {
+      reset()
+      next = key
+    }
+    let held: Pending | undefined
+    // `later`: the second read comes after the decoder's next frame is out, or after a flush gave every frame; a frame
+    // held when the decoder failed has neither and is rejected unread (decoded again on a new decoder)
+    const settle = async (later = true) => {
+      if (!held) return
+      const h = held
+      held = undefined
+      let passed = later, again: Uint8Array | undefined
+      try {
+        if (check === 'again' && later) {
+          const c0 = performance.now()
+          await h.frame.copyTo(second, RGBA)
+          passed = equal(h.rgba, second)
+          again = second
+          t.check += performance.now() - c0
+        }
+      } catch {
+        passed = false
+      } finally {
+        h.frame.close()
+      }
+      await options.observe?.(h.n, h.rgba, h.row, passed, again)
+      if (passed) await accept(h)
+      else reject(h.n)
+      spare.push(h.rgba)
+    }
+    const handle = async (frame: VideoFrame) => {
+      const n = frame.timestamp
+      handled = Math.max(handled, n)
+      t.frames++
+      // the next frame is out: the frame held is read again now
+      await settle()
+      if (!wanted.has(n)) {
+        if (unread === 'read' || readAll) await frame.copyTo(second, RGBA).catch(() => undefined)
+        return
+      }
+      wanted.delete(n)
+      const rgba = fresh8()
+      const c0 = performance.now()
+      try {
+        await frame.copyTo(rgba, RGBA)
+      } catch {
+        spare.push(rgba)
+        reject(n)
+        return
+      }
+      t.copy += performance.now() - c0
+      t.reads++
+      const pending: Pending = { frame, rgba, row: rowOf(frame.format, frame.colorSpace.matrix), n }
+      // given by a flush: read once for whoever observes, never handed on, and not decoded again (a new decoder gives it
+      // by a flush again)
+      if (flushed === 'refuse' && byFlush.has(frame)) {
+        await options.observe?.(n, rgba, pending.row, false)
+        spare.push(rgba)
+        reject(n, true)
+        return
+      }
+      held = pending
+      if (check === 'none') await settle()
+    }
+    // a frame out of the queue: closed here unless it is the one held for its second read
+    const takeOne = async () => {
+      const frame = queue.shift()!
+      try {
+        await handle(frame)
+      } finally {
+        if (held?.frame !== frame) frame.close()
+      }
+    }
+    // one unit into the decoder, or a wait while QUEUED are in it
+    const step = async () => {
+      if (decoder.decodeQueueSize >= QUEUED) {
+        const d0 = performance.now()
+        await wait()
+        t.decode += performance.now() - d0
+        return
+      }
+      const u = feed.units[next]!
+      const data = await feed.data(next)
+      if (!ok()) return
+      decoder.decode(new EncodedVideoChunk({ type: u.key ? 'key' : 'delta', timestamp: u.n, data }))
+      next++
+      used = true
+      fresh = false
+    }
+    try {
+      // feed while frames are wanted, up to LEAD units past the last one's (a frame the decoder never gives must not
+      // make it decode the rest of the stream); a frame out is handled at once, so no frame waits in the queue
+      const end = Math.min(feed.units.length, Math.max(...want.map((n) => unitOf[n]!)) + LEAD)
+      while (wanted.size && next < end && ok()) {
+        while (queue.length) await takeOne()
+        if (wanted.size) await step()
+      }
+      // the end of the stream (or of the lead): the decoder gives every frame it holds, and is not used again
+      const flushAll = async () => {
+        const d0 = performance.now()
+        // the chunks fed are taken in first, and what they give is handled: only what the flush itself gives is marked
+        while (ok() && decoder.decodeQueueSize > 0) {
+          await wait()
+          while (queue.length) await takeOne()
+        }
+        flushing = true
+        await decoder.flush().catch((e: Error) => { errors.push(`flush ${e.name}: ${e.message}`) })
+        flushing = false
+        t.decode += performance.now() - d0
+        while (queue.length) await takeOne()
+        fresh = true
+      }
+      if (wanted.size && ok()) await flushAll()
+      // the frame held proven against the next frame out, or the end of a flush
+      if (held) {
+        const stop = Math.min(feed.units.length, next + LEAD)
+        while (!queue.length && next < stop && ok() && !fresh) await step()
+        if (!queue.length && ok() && !fresh) await flushAll()
+        await settle(queue.length > 0 || (fresh && ok()))
+      }
+    } finally {
+      // a frame still held (an exception on the way) is closed unread
+      if (held) {
+        held.frame.close()
+        spare.push(held.rgba)
+        reject(held.n)
+        held = undefined
+      }
+    }
+    // a frame not given (a decoder error closes the decoder: the next pass makes a new one) is rejected; frames out past
+    // the range are left in the queue for a range that carries the decode on
+    if (!ok()) fresh = true
+    for (const n of wanted) reject(n)
+  }
+
+  /** Frames first .. last, each that passed handed to `take` in order of its retries (frame order within a pass). */
+  const range = async (first: number, last: number, take: (n: number, rgba: Uint8Array, row: Row) => Promise<void>, t: Stages = stages()): Promise<Read> => {
+    const rejected: number[] = []
+    const final = new Set<number>()
+    let todo = Array.from({ length: last - first + 1 }, (_, k) => first + k)
+    let passes = 0
+    for (let attempt = 0; attempt < tries && todo.length && todo.some((n) => !final.has(n)); attempt++) {
+      const failed: number[] = []
+      passes++
+      // a frame rejected is decoded again on a new decoder that reads every frame it gives
+      await decodePass(todo, attempt > 0, attempt > 0, (p) => take(p.n, p.rgba, p.row), (n, last) => {
+        failed.push(n)
+        if (last) final.add(n)
+      }, t)
+      rejected.push(...failed)
+      todo = failed.sort((a, b) => a - b)
+    }
+    return { verdict: todo.length ? 'refused' : 'frames', rejected, failed: todo, passes, flushed: [...final].sort((a, b) => a - b) }
+  }
+
+  const close = () => {
+    for (const f of queue.splice(0)) f.close()
+    if (decoder.state !== 'closed') decoder.close()
+  }
+
+  return { range, close, keyBefore }
+}
+export type FrameReader = ReturnType<typeof frameReader>

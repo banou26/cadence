@@ -694,8 +694,8 @@ def complete_run(folder: Path) -> tuple[Path, float]:
 def _sheet(firsts: list[Tensor], labels: list[str], path: Path, cols: int = 6) -> None:
     images = []
     for frame, text in zip(firsts, labels):
-        im = np.ascontiguousarray((frame.float() / 257).round().clamp(0, 255).byte().permute(1, 2, 0).numpy()[..., ::-1])
-        im = cv2.resize(im, (240, 135), interpolation=cv2.INTER_AREA)
+        im = (frame.float() * (255 / io.WHITE)).round().clamp(0, 255).byte().permute(1, 2, 0).numpy()[..., ::-1]
+        im = cv2.resize(np.ascontiguousarray(im), (240, 135), interpolation=cv2.INTER_AREA)
         for colour, thick in (((0, 0, 0), 3), ((255, 255, 255), 1)):
             cv2.putText(im, text, (4, 14), cv2.FONT_HERSHEY_SIMPLEX, 0.4, colour, thick)
         images.append(im)

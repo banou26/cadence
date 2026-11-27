@@ -232,6 +232,13 @@ def test_a_10_bit_source_decodes_to_the_bits_it_did_before_8_bit_sources_were_ma
     assert 'software' in capfd.readouterr().err
     assert card == software == 'bfc601259644b80955ed9805081054809523d21c615111f8ad43cc61a490865e'
 
+def test_the_sheet_of_shots_shows_a_sources_white_as_white(tmp_path):
+    frame = torch.zeros(3, 54, 96, dtype=torch.uint16)
+    frame[:, :, :48] = io.WHITE
+    episode._sheet([frame], [''], tmp_path / 'shots.jpg')
+    sheet = cv2.imread(str(tmp_path / 'shots.jpg'))
+    assert (sheet[24:112, 8:104] == 255).all() and (sheet[24:112, 136:232] == 0).all()
+
 
 def test_the_cuts_are_found_and_nothing_else(scanned):
     assert len(scanned.pairs) + 1 == 81 - LEAD

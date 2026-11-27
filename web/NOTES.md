@@ -1,4 +1,4 @@
-# What was measured (2026-11-24 to 27)
+# What was measured (2026-11-24 to 28)
 
 Machine: Chrome 156.0.8078.47 (the owner's wrapper, `VaapiOnNvidiaGPUs`) in a nested headless weston. Default adapter:
 nvidia, blackwell, 0x2b85, RTX 5090, driver 615.78.08, Vulkan. Low-power adapter: amd, rdna-2, 0x13c0, RADV Mesa 26.2.5.
@@ -532,3 +532,135 @@ every pair of timestamps the page maps itself: its sums equal the engine's.
 **Left.** `verdicts.json` holds no tau, `stepped` or full reach (specification 8.4). `_noise` fed the reference's seeds
 (its gains, the residual under the best seed, the 5 x 5 test) has no check of its own. Nothing holds the scout to one
 result on both GPUs.
+
+## The source's frames, each proven (decode1, 2026-11-27 and 28)
+
+`src/source`: the frames of a stream for the engine, by WebCodecs and `VideoFrame.copyTo` as RGBA (the way in that does
+not leak), each proven to be the picture its time names before it is handed on. `decode.ts` decodes and checks (no GPU:
+`tests/source/decode.test.ts` runs it in node against a decoder made there, which gives the wrong frames below at will);
+`index.ts` makes each frame's luma on the card (`rgba.wgsl`: BT.601's row for a hardware frame, the frame's own matrix for
+a software one, times 65280 / 65535, half precision, ties to even; equal to the host's `lumaOf` to the bit on both GPUs,
+HEVC and both H.264 paths) and keeps the RGBA of the frames asked for. It takes chunks, key flags and the configuration
+from whoever demuxes (`Feed`); the harness feeds it both episodes as Annex B streams (`tools/clip.py episode`). A range is
+decoded in order from the key frame before; ranges asked in order carry one decoder on; any other is a seek, on a new
+decoder (a hardware decoder decodes nothing after `reset()` or `flush()` here: "Decoding error" after 16 chunks, HEVC
+and H.264, every time). A range whose frames cannot be had right in 3 tries is refused, and the scout gives it the
+verdict `unreadable`: it is repeated, and nothing is made from its frames (principle 4).
+
+**The ground truth** (`harness/frames.ts`): ffmpeg's software decode of every frame of both files, Y at every 4th row and
+column (`tools/clip.py thumbs`, 8.8 GB a file, not in git). A read is right when it lies within 8 codes of its own
+picture at the mean and nearer it than any frame within 8 that is another picture (over 0.35 codes from it in the
+reference); held when a twin is nearer still; undecided when it is nearer another picture by under 5% of its own
+distance (a still credit under grain, the same read in every run); wrong otherwise. Right reads: HEVC 0.24 codes at the
+median, 2.4 at most; H.264 hardware 4.2 at most. (The first form called a garbage read "held" or "right" when it lay
+nearest its own frame: one was, 51.6 codes from it.) Consecutive reference frames within 0.35 codes: 449 pairs of HEVC
+(its grain keeps most held drawings apart), 10,453 of H.264.
+
+**What this Chrome hands over wrong** (the page's own patterns, `harness/frames.ts`; then through the source):
+
+First seen in the page's own patterns (`harness/frames.ts`, every read judged; the first builder, 27 Nov): single frames
+read after 1 to 8 frames closed unread, over the whole reference episode, 82 wrong of 6,629 (none after 1 or 2 unread,
+12 to 48 of 947 after 4 to 8), every one an earlier picture (2 to 27 frames back) under the right time stamp; every
+frame read in order, 6,000: none wrong. The rest of part 1's patterns (a seek, pressure, frames kept alive, the latency
+hint, closing in the output callback) on both hardware paths and both adapters: below, under "The patterns of part 1".
+
+- **A frame read after frames closed unread**, or left in the queue while the page works, is sometimes an earlier
+  picture (2 to 39 frames back) under the right time stamp, and the right one to any read after (31 of 31 at once).
+- **A frame a flush gives** can be an earlier picture (9 to 39 frames back, from before its group's key frame) that EVERY
+  read gives: no second read can see it. HEVC and H.264 hardware alike, in mid-group and at a stream's end; never in
+  software. A flush in mid-group, 150 groups a run: HEVC 8 wrong of 8,489 reads (5090 page), 3 of 8,516 (AMD part); H.264
+  17 of 3,313 and 8 of 3,378; software 0 of 3,313. Every one was one of the last three frames of its group, given while
+  the flush ran, and the double read caught none of them.
+- **A new decoder's first frame**, on H.264 hardware, is garbage to its first read, some of the time.
+
+**The check** (`decode.ts`). A frame is read whole, kept open until the decoder's next frame is out (or a flush has given
+every frame), read whole again, and handed on only when the two reads are equal to the byte. A frame given while the
+decoder is flushed is never handed on, nor decoded again (`flushed: 'refuse'`): the last frames of every stream (what the
+decoder holds at its end) are therefore never handed on, and its last shot is refused. A new decoder never starts on the
+frame asked for: a range starting on a key frame starts one group earlier.
+
+**What the check caught.** Through the source (every read judged), single frames read right after 1 to 185 frames
+closed unread, whole episodes, both hardware paths: 34,240 such first reads (HEVC 20,444 of them, H.264 13,796), 1,209
+wrong, every one caught (its second read right on all 1,209), none handed on; with the pattern runs and the GPU tests,
+over 1,550 caught and none missed. 64 right reads were rejected (each read right twice by the truth, the bytes differing
+between the reads): each cost a decode again, not a frame. Software H.264, 6,620 such reads: nothing wrong, nothing
+rejected. A held drawing is never rejected for being one: the check compares a frame with itself (437 pairs of HEVC and
+10,453 of H.264 within 0.35 codes of each other went through it in order, none rejected).
+
+**The proofs, through the rig** (`harness/source.ts`, every read judged):
+
+| proof | reads | handed on | wrong handed on | caught | refused |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| (a) the reference episode in order (HEVC, 5090 page) | 34,092 | 34,080 | 0 | 0 | the last 12 frames (3 by the flush) |
+| (a) H.264 in order, hardware | 34,057 | 33,984 | 0 | 11 | the last 62 (7 by the flush) |
+| (a) H.264 in order, software | 34,046 | 33,984 | 0 | 0 | the last 62 (3 by the flush) |
+| (c) 300 seeks, HEVC, 5090 page | 305 | 300 | 0 | 5 | 0 |
+| (c) 300 seeks, HEVC, AMD part | 303 | 300 | 0 | 3 | 0 |
+| (c) 300 seeks, H.264 hardware | 307 | 300 | 0 | 7 | 0 |
+| (b) the scout with its seeds, the reference episode (5090 page) | 548 shots | 547 shots | 0 (shots 150 to 547: 14,462 reads judged) | 2 | the last shot (4 frames by the flush) |
+| (d) the patterns above (table) | 44,361 | 43,078 | 0 | 1,209 | 8 single frames at the stream's end |
+
+- (b): the verdict table fed by the source equals the one on stored tab luma on 547 of 548 shots; the one apart is the
+  last shot (288 frames), `unreadable` here (its last 4 frames only the flush gives) and `stopped` on the tab: repeated
+  either way. Of the 225 shots the reference stops by its candidates, 214 are stopped (215 on the tab; the 215th is that
+  last shot); no attempted shot is stopped or unreadable (the least attempted reach 0.0086, shot 535); each shot's reach
+  over the tab's 0.994 to 1.004, 203 of 343 equal. It ran in two halves: the first died at shot 150 when other jobs held
+  32.0 of the 5090's 32.6 GiB ("Invalid Buffer ... due to a previous error"); the second ran shots 150 to 547 judged:
+  0 wrong handed on, 2 caught, 0 right rejected. The rig's GPU process grew in steps over each half (2,439 to 2,614 MiB,
+  2,599 to 2,800 MiB, descriptors 382 to 414 in one step) where the source alone was flat (below): the scout's own
+  buffers is the guess, not measured; about 12 KB a frame, against the 10 MB a frame of the routes that leak.
+
+- (a) on H.264 hardware: the 11 caught are frame 0 (a new decoder's first, twice) and the first frame of the ranges at 96
+  to 864, which waited in the queue while the page judged the range before (stale by 6): the scout will work between
+  ranges the same way. The 9 undecided of HEVC are the end credits and one dark frame.
+- The leak, the rig's GPU process sampled every 2 s through (a) on HEVC (34,092 frames, 19 minutes): descriptors 291 at
+  the start, 281 at the end (158 to 321); its memory on the 5090 1,350 to 1,358 MiB from the first minute to the end;
+  resident memory 520 MB at the start, 482 MB at the end. Flat. The device was never lost on either adapter (no uncaptured
+  error in any run).
+
+**Time**
+(`npm run measure -- file` with plans of `sourceRun`, 64 ranges of 96 frames in order, not judged; the GPU clock from
+timestamp queries). On 28 Nov the 5090 carried one to four other agents' jobs at every sample (use 66 to 100%, load 34 to
+38), so every number of this table is an upper bound; copyTo runs through the host and the load weighs on it. The first
+builder's run on a quiet card (27 Nov, 3,072 frames, no other compute job by its sampler) gave 12.2 ms a source frame
+with the check on the 5090 path (copyTo 6.5, the check 4.8, decode wait 0.19, luma on the page 0.36) and 11.2 on the AMD
+path (5.4, 4.7, 0.23, 0.30); without the check 6.5 and 5.6.
+
+| ms a source frame, busy | HEVC, 5090 | HEVC, AMD | H.264 hw, 5090 | H.264 hw, AMD | H.264 sw, 5090 | H.264 sw, AMD |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| whole, the check on | 21.5 | 20.4 | 28.4 | 27.0 | 17.1 | 12.9 |
+| waiting for the decoder | 0.23 | 0.27 | 0.39 | 0.47 | 2.68 | 1.97 |
+| copyTo (the first read) | 11.3 | 9.7 | 14.7 | 12.5 | 4.0 | 3.3 |
+| the check (second read, compare) | 8.75 | 9.1 | 11.2 | 11.9 | 7.6 | 5.6 |
+| luma, the page's side | 0.84 | 0.92 | 1.67 | 1.70 | 2.16 | 1.62 |
+| luma pass, GPU clock | 0.02 | 0.73 | 0.02 | 0.79 | 0.01 | 0.79 |
+| whole, the check off | 11.8 | 11.3 | | | | |
+
+The check costs one more copyTo: it about doubles the source's time. **Ahead of the play head** (41.7 ms a source frame;
+estimates from the quiet numbers): on the 5090 the source and the scout with its seeds (4.9 ms, the seeds' check) take
+about 17.1 ms a frame, 2.4 times faster than play, so after the first shot the source gains 1.4 s on the play head every
+second it plays, as far as the frames kept allow (a frame's luma is 4.1 MB on the card, its RGBA 8.3 MB). On the busy
+card's numbers, 26.4 ms: 1.6 times faster. On the AMD part the source alone (11.2 ms) is 3.7 times faster than play, but
+with the scout's 178 ms the pair takes about 189 ms a frame, 0.22 of play: it falls 0.78 s behind every second; the scout
+decides there, not the source. A skip costs more: a seek (a new decoder from the key frame before) took 250 to 370 ms
+for one frame in proof (c), under load.
+
+**Repaired on the way.** Found by a run, each now with a test that fails without its repair: the reader drained its
+queue past a range when it settled the range's last frame, closing the next range's first frame unread, so every range
+"in order" restarted on a new decoder (the timings: 17 of 64 in-order ranges of H.264 refused on the AMD path); a range
+starting on a key frame met a new decoder's first frame on every try; a range at a stream's end had its right last frame
+refused (no next frame came, and no flush was asked: found by the fake decoder); without the flush rule the GPU test hands
+on the H.264 stream's last frames wrong (red before the rule). Taken without a failing test first (no run met them): a
+frame held when its decoder failed is rejected, not read again at once; a frame held when an exception passes is closed;
+a read that throws is a rejection; the key frame before a frame that an open group shows before its key. Mutations of
+`decode.test.ts`, red: no check, a rejected read handed on, a held frame not closed, a replaced decoder not closed, no
+refusal, a retry on the same decoder, unread frames not closed, the queue drained past a range, a new decoder started on
+the frame asked for, a flush's frames trusted, no flush for a held frame at a stream's end; green (equivalent here): the
+guard on a replaced decoder's output (a closed decoder gives no frames).
+
+**Left.** The timings on a quiet card (the 5090 carried other agents' jobs all through the second day). Proofs (a) and (b)
+on the AMD adapter. A way to have a stream's last frames without a flush (a chunk fed after the last unit so they come out
+before it): not built, so every stream's last shot is repeated. The source and the scout in a worker. Decoding in the tab
+in WebAssembly, the fallback: not measured. The check rests on this Chrome's behaviour as measured (an earlier picture to
+the first read, the right one after the next frame is out; a flushed frame wrong to every read), not on a reason: another
+Chrome or driver can break it, and the GPU test holds both rules on this machine.

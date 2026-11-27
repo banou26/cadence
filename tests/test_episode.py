@@ -345,6 +345,11 @@ MOTION = {
     'two star fields, the first panning': (lambda: [stars(7 + k // 6, 6 * k) for k in range(12)], [0, 6], []),
     'credits rolled over a cut between two paintings of another layout in green': (
         lambda: credits([green(20, False)] * 6 + [green(30, True)] * 6), [0, 6], []),
+    'two shots panning alike, their textures apart, a narrow band panning on across the cut: judged alone, not asked': (
+        lambda: [over(torch.full(SIZE, 0.5), (slice(None), slice(336 * (k >= 6), 336 * (k >= 6) + 144),
+                                              cells(1 + (k >= 6), 672)[:, 4 * k:4 * k + 144]),
+                      (slice(None), slice(192, 224), cells(3, 672)[:, 4 * k + 192:4 * k + 224])) for k in range(12)],
+        [0, 6], []),
 }
 
 
@@ -354,14 +359,31 @@ def test_a_cut_is_no_cut_where_the_cameras_motion_goes_on_across_it(case, device
     a part of the pair moved the picture before it too, the nearest pair with enough moving blocks within three, across
     black frames too. Two shots that move alike under a narrow band that moves on, a held title, a cut-in, lines that
     match themselves along their length, a chance motion that moved nothing before, and text that rolls over a cut
-    whose picture changes its layout in one channel stay cuts. The record alone gives the cuts again, and keeps the
-    lumas the rule read."""
+    whose picture changes its layout in one channel stay cuts. So does a cut judged alone: its few blocks that can
+    tell are all its moving blocks, a band that pans on says nothing of the rest. The record alone gives the cuts
+    again, and keeps the lumas the rule read."""
     builds, want, mended = MOTION[case]
     frames = [io.to_u16(f.expand(3, -1, -1)).to(device) for f in builds()]
     found = scan(frames)
     assert found.cuts == want and [n for n, p in enumerate(found.pairs, 1) if p.x is not None and not p.cut] == mended
     episode._record(found, tmp_path / 'scan.npz')
     assert recut(tmp_path / 'scan.npz') == want and sorted(found.around) == kept(found, len(frames))
+
+
+def test_the_one_motion_is_chosen_over_the_moving_blocks_whose_texture_is_two_dimensional(device):
+    """Streaks matched across themselves match under any shift along them, so counted with the rest they choose their
+    slide over the painting pushed in beside them; the one motion is the push-in, which moved the pair before, not
+    the slide, which did not."""
+    painting = big()
+
+    def luma(k, shift):
+        return episode._luma(episode._small(io.to_u16(over(lines(5, shift), (slice(None), slice(0, 200), view(
+            painting, 1.05 ** k)[:, :200])).expand(3, -1, -1)).to(device)))
+
+    y0, y1, y2 = luma(0, 0), luma(1, 0), luma(2, 6)
+    x, motion = episode._motion(y1, y2)
+    assert x >= episode.GOES and motion == (0.05, 0, 0) and episode._share(y0, y1, motion) >= episode.BEFORE
+    assert episode._share(y0, y1, (0.0, 3, 0)) < episode.BEFORE
 
 
 def test_the_run_records_what_the_scan_saw_and_its_cuts_follow_from_the_record_alone(done, scanned, decoded):

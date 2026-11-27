@@ -14,9 +14,11 @@ from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
 
+import cv2
 import numpy as np
 import pytest
 import torch
+import torch.nn.functional as F
 
 from cadence import cli, episode, evaluate, io, render, synth
 from cadence import geometry as g
@@ -161,10 +163,10 @@ def test_the_cuts_are_found_and_nothing_else(scanned):
         assert not scanned.pairs[n - LEAD - 1].cut and not scanned.pairs[n - LEAD].cut
 
 
-def cells(seed, width):
-    """Cells of 4 px in random greys, the frame's height and `width` columns."""
-    t = torch.rand(-(-SIZE[0] // 4), -(-width // 4), generator=torch.Generator().manual_seed(seed)) * 0.5 + 0.25
-    return t.repeat_interleave(4, 0).repeat_interleave(4, 1)[:SIZE[0], :width]
+def cells(seed, width, height=SIZE[0], lo=0.25, span=0.5):
+    """Cells of 4 px in random greys from `lo` to `lo + span`, `height` rows (the frame's) and `width` columns."""
+    t = torch.rand(-(-height // 4), -(-width // 4), generator=torch.Generator().manual_seed(seed)) * span + lo
+    return t.repeat_interleave(4, 0).repeat_interleave(4, 1)[:height, :width]
 
 
 def laid(*parts, ground=0.5):
@@ -210,7 +212,15 @@ def recut(path):
         p = dict(zip(z['columns'], z['pairs'].T))
         alone = np.minimum(p['alone first'], p['alone second'])
         cut = np.where(np.isnan(alone), (p['tells'] >= z['TELLS']) & (p['unexplained'] >= z['CUT']), alone >= z['CUT'])
-    return [0, *(np.flatnonzero(cut) + 1)]
+        goes = (p['x'] >= z['GOES']) & (p['before'] >= z['BEFORE']) & (p['layout'] >= z['LAID'])
+    return [0, *(np.flatnonzero(cut & ~goes) + 1)]
+
+
+def kept(found, count):
+    """The frames whose lumas the scan keeps: round every cut the detector called, mended or not, the two frames before
+    and the two from it, and the frame it was judged against with the three before that."""
+    return sorted({k for n, p in enumerate(found.pairs, 1) if p.cut or p.x is not None
+                   for k in (*range(n - p.back - 3, n - p.back + 1), n - 2, n - 1, n, n + 1) if 0 <= k < count})
 
 
 @pytest.mark.parametrize('case', CASES)
@@ -226,9 +236,8 @@ def test_two_rich_frames_that_cannot_tell_are_a_cut_when_neither_finds_its_own_t
     assert found.cuts == want and all(min(found.pairs[n - 1].alone) >= episode.CUT for n in want[1:])
     episode._record(found, tmp_path / 'scan.npz')
     assert recut(tmp_path / 'scan.npz') == want
-    kept = {k for n in want[1:] for k in (n - found.pairs[n - 1].back, n - 2, n - 1, n, n + 1) if 0 <= k < len(frames)}
-    assert sorted(found.around) == sorted(kept) and all(
-        torch.equal(found.around[k], episode._luma(episode._small(frames[k])).half().cpu()) for k in kept)
+    assert sorted(found.around) == kept(found, len(frames)) and all(
+        torch.equal(found.around[k], episode._luma(episode._small(frames[k])).half().cpu()) for k in found.around)
 
 
 def test_a_frame_judged_alone_is_sought_where_the_other_frame_shows_it(device):
@@ -252,6 +261,109 @@ def test_a_pairs_lead_motion_is_its_highest_peak_with_the_share_of_the_telling_b
     assert apart.lead is None and apart.led == 0 and apart.tells >= episode.TELLS and apart.unexplained < 0.2
 
 
+def view(big, scale=1.0, dx=0.0):
+    """The middle of `big` at the scan's small size, enlarged `scale` times about its centre and moved `dx` px."""
+    (h, w), (sh, sw) = big.shape, SIZE
+    rows, cols = torch.meshgrid(torch.arange(sh) - (sh - 1) / 2, torch.arange(sw) - (sw - 1) / 2, indexing='ij')
+    grid = torch.stack([(cols / scale + dx) / ((w - 1) / 2), rows / scale / ((h - 1) / 2)], -1)[None]
+    return F.grid_sample(big[None, None], grid, align_corners=True)[0, 0]
+
+
+def over(image, *parts):
+    """`image` with `parts` (rows, columns, cells) laid on it."""
+    image = image.clone()
+    for rows, cols, part in parts:
+        image[rows, cols] = part
+    return image
+
+
+def lines(seed, shift):
+    """Lines 2 px thick about every 8 px, drifting `shift` px down: a texture that matches itself along its lines."""
+    rows = torch.arange(-20, SIZE[0] + 20, 8) + torch.randint(0, 4, (39,), generator=torch.Generator().manual_seed(seed))
+    image = torch.full(SIZE, 0.2)
+    for r in (rows + shift).tolist():
+        if 0 <= r < SIZE[0] - 1:
+            image[r:r + 2] = 0.8
+    return image
+
+
+def stars(seed, dx):
+    """400 stars of 2 px on the night, moved `dx` px to the right."""
+    g, image = torch.Generator().manual_seed(seed), torch.full(SIZE, 0.1)
+    ys, xs = torch.randint(2, SIZE[0] - 2, (400,), generator=g), torch.randint(2, SIZE[1] - 2, (400,), generator=g)
+    for a, b in itertools.product((0, 1), (0, 1)):
+        image[ys + a, xs + b] = 0.9
+    return torch.roll(image, dx, 1)
+
+
+def credits(frames, width=144, speed=2):
+    """White lines of text with a dark edge rolled up `speed` px a frame (8 at 1080 lines) over the middle `width`
+    columns of `frames`."""
+    alpha, paint, r = np.zeros((4800, 4 * width), np.uint8), np.zeros((4800, 4 * width), np.uint8), np.random.default_rng(7)
+    for y in range(60, 4780, 140):
+        line = ' '.join(r.choice(['DIRECTOR', 'Studio', 'Hikari', 'Tanaka', 'Sound', 'Music', 'Art', 'Editing'], 2))
+        for image, thick in ((alpha, 14), (paint, 4)):
+            cv2.putText(image, line, (8, y), cv2.FONT_HERSHEY_DUPLEX, 2.4, 255, thick, cv2.LINE_AA)
+    alpha, paint = (torch.from_numpy(cv2.resize(v, (width, 1200), interpolation=cv2.INTER_AREA) / 255).float()
+                    for v in (alpha, paint))
+    left, out = (SIZE[1] - width) // 2, []
+    for k, frame in enumerate(frames):
+        a, p, frame = alpha[600 + speed * k:][:SIZE[0]], paint[600 + speed * k:][:SIZE[0]], frame.clone()
+        frame[..., left:left + width] = frame[..., left:left + width] * (1 - a) + (0.08 + 0.87 * p) * a
+        out.append(frame)
+    return out
+
+
+big = lambda: cells(1, 1440, 810)
+alike = lambda: [cells(1, 672)[:, 4 * k:4 * k + 480] for k in range(6)] + [cells(2, 672)[:, 4 * k:4 * k + 480] for k in range(6, 12)]
+green = lambda seed, flip: torch.stack([torch.full(SIZE, 0.4), torch.cat([cells(seed, 240, lo=0.15, span=0.1), cells(
+    seed + 1, 240, lo=0.65, span=0.1)][::1 - 2 * flip], 1), torch.full(SIZE, 0.4)])
+MOTION = {
+    'a painting pushed in 5% a frame: one shot': (lambda: [view(big(), 1.05 ** k) for k in range(12)], [0, 1], [2, 3, 4, 5, 6, 7]),
+    'the painting pulled back 5% a frame': (lambda: [view(big(), 1.6 / 1.05 ** k) for k in range(12)], [0], [2, 5]),
+    'the push-in through four black frames: judged across them, then asked of black pairs before': (
+        lambda: [view(big(), 1.05 ** k) for k in range(6)] + [torch.zeros(SIZE)] * 4 + [view(big(), 1.05 ** k) for k in range(6, 10)],
+        [0, 1, 11], [2, 3, 4, 5, 10]),
+    'the push-in under cells over its middle half redrawn on twos: where the one motion is the push': (
+        lambda: [over(view(big(), 1.05 ** k), (slice(None), slice(120, 360), cells(500 + k // 2, 240))) for k in range(12)],
+        [0, 2, 6], [4, 8, 10]),
+    'a pan of 8 px a frame under cells over its left 70% redrawn on twos': (
+        lambda: [over(view(big(), 1, 8 * k), (slice(None), slice(0, 336), cells(300 + k // 2, 336))) for k in range(12)], [0], [2, 6]),
+    'a push-in on threes under a small figure redrawn on ones: asked of the pairs before the hold': (
+        lambda: [over(view(big(), 1.05 ** (k // 3)), (slice(100, 164), slice(200, 264), cells(400 + k, 64)[:64]))
+                 for k in range(14)], [0], [6, 9, 12]),
+    'two paintings panning alike, a band of a tenth panning on across the cut': (
+        lambda: [over(f, (slice(None), slice(200, 248), cells(3, 672)[:, 4 * k + 200:4 * k + 248])) for k, f in enumerate(alike())],
+        [0, 6], []),
+    'two paintings panning alike under a title held over a quarter': (
+        lambda: [over(f, (slice(None), slice(180, 300), cells(9, 120))) for f in alike()], [0, 6], []),
+    'a cut-in to the same painting enlarged 1.19 times': (lambda: [view(big(), 1, 4 * k) for k in range(6)] + [view(big(), 1.19, 20)] * 6,
+                                                          [0, 6], []),
+    'two backgrounds of lines drifting alike under a band panning on': (
+        lambda: [over(lines(5 + k // 6, 2 * k), (slice(None), slice(200, 248), cells(3, 672)[:, 4 * k + 100:4 * k + 148]))
+                 for k in range(12)], [0, 6], []),
+    'two star fields, the first panning': (lambda: [stars(7 + k // 6, 6 * k) for k in range(12)], [0, 6], []),
+    'credits rolled over a cut between two paintings of another layout in green': (
+        lambda: credits([green(20, False)] * 6 + [green(30, True)] * 6), [0, 6], []),
+}
+
+
+@pytest.mark.parametrize('case', MOTION)
+def test_a_cut_is_no_cut_where_the_cameras_motion_goes_on_across_it(case, device, tmp_path):
+    """A push-in, a pull-back, a pan under a redrawn figure: the detector cuts them, and the one motion that explains
+    a part of the pair moved the picture before it too, the nearest pair with enough moving blocks within three, across
+    black frames too. Two shots that move alike under a narrow band that moves on, a held title, a cut-in, lines that
+    match themselves along their length, a chance motion that moved nothing before, and text that rolls over a cut
+    whose picture changes its layout in one channel stay cuts. The record alone gives the cuts again, and keeps the
+    lumas the rule read."""
+    builds, want, mended = MOTION[case]
+    frames = [io.to_u16(f.expand(3, -1, -1)).to(device) for f in builds()]
+    found = scan(frames)
+    assert found.cuts == want and [n for n, p in enumerate(found.pairs, 1) if p.x is not None and not p.cut] == mended
+    episode._record(found, tmp_path / 'scan.npz')
+    assert recut(tmp_path / 'scan.npz') == want and sorted(found.around) == kept(found, len(frames))
+
+
 def test_the_run_records_what_the_scan_saw_and_its_cuts_follow_from_the_record_alone(done, scanned, decoded):
     """`scan.npz` holds every pair's numbers, each frame's richness and the lumas the scan kept; the cuts are found
     again from it with numpy alone."""
@@ -259,8 +371,9 @@ def test_the_run_records_what_the_scan_saw_and_its_cuts_follow_from_the_record_a
     assert recut(folder / 'scan.npz') == scanned.cuts == [0, *(c['frame'] for c in summary['cuts'])]
     with np.load(folder / 'scan.npz') as z:
         record = dict(z)
-    nan = (math.nan, math.nan)
-    rows = [(q.tells, q.unexplained, q.back, *(q.alone or nan), *(q.lead or nan), q.led) for q in scanned.pairs]
+    nan, num = (math.nan,) * 3, lambda v: math.nan if v is None else v
+    rows = [(q.tells, q.unexplained, q.back, *(q.alone or nan[:2]), *(q.lead or nan[:2]), q.led, num(q.x),
+             *(q.motion or nan), num(q.before), num(q.at), num(q.layout)) for q in scanned.pairs]
     assert np.array_equal(record['pairs'], rows, equal_nan=True)
     assert np.array_equal(record['rich'], [float(episode._textured(episode._luma(episode._small(f))).float().mean())
                                            for f in decoded])

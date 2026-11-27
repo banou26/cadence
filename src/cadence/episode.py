@@ -44,6 +44,15 @@ MATCH = 0.8
 CUT = 0.75
 TELLS = 0.1
 AROUND = 9
+ZOOMS = (-0.05, -0.025, 0.025, 0.05)
+TWO = 0.05
+GOES = 0.12
+BEFORE = 0.1
+REACH = 3
+MOVES = 40
+CELLS = (6, 8)
+CODES = 12
+LAID = 0.25
 SHOT = 360
 AHEAD = 128
 BEHIND = 256
@@ -73,7 +82,11 @@ class Pair(NamedTuple):
     against lies (1, or more across frames too flat to tell), where two rich frames could not tell the share of each
     one's own textured blocks that no motion explains in the other (`alone`), and the highest phase peak (`lead`,
     rows and columns at half the small size, None when none lies within `FAR`) with the share of the blocks that can
-    tell it explains (`led`)."""
+    tell it explains (`led`). Where the detector called a cut it did not judge alone, `cuts` asks whether the camera's
+    motion goes on: `x`, the share of the moving blocks a translation or a zoom explains; `motion`, the one motion that
+    explains the most of them (log scale, rows, columns); `before`, the share of the moving blocks it explains in the
+    pair `at` pairs before (None when no pair there moves, or `x` is under `GOES`); `layout`, the share of the frames'
+    coarse colour cells that stay; `cut` is then the verdict after the rule."""
     tells: float
     unexplained: float
     cut: bool
@@ -81,14 +94,19 @@ class Pair(NamedTuple):
     alone: tuple[float, float] | None = None
     lead: tuple[int, int] | None = None
     led: float = 0.0
+    x: float | None = None
+    motion: tuple[float, int, int] | None = None
+    before: float | None = None
+    at: int | None = None
+    layout: float | None = None
 
 
 class Scan(NamedTuple):
     """The cuts of a range as `cuts` finds them: `cuts` (the range indices where a shot starts, 0 first),
     `pairs[n - 1]` for the pair (n - 1, n), `firsts` (each shot's first frame, small, `uint16` on the CPU), `rich`
     (each frame's share of textured blocks) and `around` (the luma `_luma` made, float16 on the CPU, of the two
-    frames before and the two from each cut, and of the frame it was judged against). A range of `len(pairs) + 1`
-    frames."""
+    frames before and the two from each cut the detector called, mended or not, and of the frame it was judged against
+    with the three before that). A range of `len(pairs) + 1` frames."""
     cuts: list[int]
     pairs: list[Pair]
     firsts: list[Tensor]
@@ -222,13 +240,18 @@ def _peaks(a: Tensor, b: Tensor) -> list[tuple[int, int]]:
     return out
 
 
-def _scores(ya: Tensor, yb: Tensor) -> tuple[Tensor, list[tuple[int, int]]]:
-    """Per shift on offer, per block of `ya`, its normalized cross correlation with `yb` moved by it: first the 9
-    within a pixel of the highest peak of `_peaks`, then those of the other peaks and the identity; and the peaks."""
-    h, w = ya.shape
+def _round(peak: tuple[int, int]) -> list[tuple[int, int]]:
+    return [(peak[0] + dy, peak[1] + dx) for dy in (-1, 0, 1) for dx in (-1, 0, 1)]
+
+
+def _offer(ya: Tensor, yb: Tensor) -> tuple[list[tuple[int, int]], list[tuple[int, int]]]:
     peaks = _peaks(ya, yb)
-    offered = list(dict.fromkeys([(py + dy, px + dx) for py, px in peaks for dy in (-1, 0, 1) for dx in (-1, 0, 1)]
-                                 + [(0, 0)]))
+    return peaks, list(dict.fromkeys([s for p in peaks for s in _round(p)] + [(0, 0)]))
+
+
+def _scores(ya: Tensor, yb: Tensor, offered: list[tuple[int, int]]) -> Tensor:
+    """Per shift of `offered`, per block of `ya`, its normalized cross correlation with `yb` moved by it."""
+    h, w = ya.shape
     shifts = torch.tensor(offered, device=ya.device)
     pad = max(max(abs(dy), abs(dx)) for dy, dx in offered)
     padded = F.pad(yb[None, None], (pad, pad, pad, pad), mode='replicate')[0, 0]
@@ -238,11 +261,12 @@ def _scores(ya: Tensor, yb: Tensor) -> tuple[Tensor, list[tuple[int, int]]]:
     a = ya[None, None]
     ma, mb = _pool(a), _pool(moved)
     va, vb = (_pool(a * a) - ma ** 2).clamp(min=0), (_pool(moved * moved) - mb ** 2).clamp(min=0)
-    return ((_pool(a * moved) - ma * mb) / (va * vb).sqrt().clamp(min=1e-12))[:, 0], peaks
+    return ((_pool(a * moved) - ma * mb) / (va * vb).sqrt().clamp(min=1e-12))[:, 0]
 
 
 def _judge(ya: Tensor, yb: Tensor, back: int = 1) -> Pair:
-    scores, peaks = _scores(ya, yb)
+    peaks, offered = _offer(ya, yb)
+    scores = _scores(ya, yb, offered)
     tells = _textured(ya) & _textured(yb)
     counts = tells, tells & (scores.amax(0) < MATCH), tells & (scores[:9 * bool(peaks)] >= MATCH).any(0)
     share, n, missed, led = torch.stack([tells.float().mean(), *(c.sum().float() for c in counts)]).tolist()
@@ -253,8 +277,75 @@ def _judge(ya: Tensor, yb: Tensor, back: int = 1) -> Pair:
 
 def _alone(ya: Tensor, yb: Tensor) -> float:
     own = _textured(ya)
-    missed, n = torch.stack([(own & (_scores(ya, yb)[0].amax(0) < MATCH)).sum(), own.sum()]).tolist()
+    missed, n = torch.stack([(own & (_scores(ya, yb, _offer(ya, yb)[1]).amax(0) < MATCH)).sum(), own.sum()]).tolist()
     return missed / max(n, 1)
+
+
+def _zoomed(y: Tensor, scale: float) -> Tensor:
+    """`y` read at its centre plus exp(`scale`) times the way from it, bilinear, the border repeated."""
+    if not scale:
+        return y
+    h, w = y.shape
+    rows, cols = (torch.linspace(-1, 1, k, device=y.device) * math.exp(scale) for k in (h, w))
+    grid = torch.stack(torch.meshgrid(cols, rows, indexing='xy'), -1)[None]
+    return F.grid_sample(y[None, None], grid, align_corners=True, padding_mode='border')[0, 0]
+
+
+def _two(y: Tensor) -> Tensor:
+    """Per block, the smaller over the larger eigenvalue of the mean outer product of the luma's gradient: near 0 on a
+    line or a streak, which matches itself anywhere along its length."""
+    gy, gx = torch.zeros_like(y), torch.zeros_like(y)
+    gy[1:-1], gx[:, 1:-1] = (y[2:] - y[:-2]) / 2, (y[:, 2:] - y[:, :-2]) / 2
+    a, b, c = (_pool(v[None, None])[0, 0] for v in (gx * gx, gy * gy, gx * gy))
+    mean, root = (a + b) / 2, (((a - b) / 2) ** 2 + c * c).sqrt()
+    return (mean - root) / (mean + root).clamp(min=1e-12)
+
+
+def _motion(ya: Tensor, yb: Tensor) -> tuple[float, tuple[float, int, int] | None]:
+    tells = _textured(ya) & _textured(yb)
+    wholes, counts, motions = [], [], []
+    for scale in (0.0, *ZOOMS):
+        yz = _zoomed(yb, scale)
+        peaks, offered = _offer(ya, yz)
+        ok = _scores(ya, yz, offered) >= MATCH
+        if not scale:
+            moving = tells & ~ok[offered.index((0, 0))]
+            good = moving & (torch.minimum(_two(ya), _two(yb)) >= TWO)
+        wholes.append(tells & ok.any(0))
+        counts += [(good & ok[[offered.index(s) for s in _round(p)]].any(0)).sum() for p in peaks]
+        motions += [(scale, *p) for p in peaks]
+    zooms = torch.stack(wholes[1:])
+    zoom = zooms[(zooms & moving).sum((1, 2)).argmax()]
+    explained, n = torch.stack([((wholes[0] | zoom) & good).sum(), moving.sum()]).tolist()
+    return explained / max(n, 1), motions[int(torch.stack(counts).argmax())] if counts else None
+
+
+def _share(yc: Tensor, yd: Tensor, motion: tuple[float, int, int]) -> float | None:
+    moving = _textured(yc) & _textured(yd) & (_scores(yc, yd, [(0, 0)])[0] < MATCH)
+    found = moving & (_scores(yc, _zoomed(yd, motion[0]), _round(motion[1:])) >= MATCH).any(0)
+    explained, n = torch.stack([found.sum(), moving.sum()]).tolist()
+    return explained / n if n >= MOVES else None
+
+
+def _layout(a: Tensor, b: Tensor) -> float:
+    # 8 bit codes on a thumbnail of 54 x 96 first, as the check measured the guard
+    cells = [F.adaptive_avg_pool2d((F.adaptive_avg_pool2d(s[None].float(), (54, 96)) / 257).round(), CELLS) for s in (a, b)]
+    return float(((cells[0] - cells[1]).abs().amax(1) <= CODES).float().mean())
+
+
+def _goes(pair: Pair, n: int, held: dict[int, tuple[Tensor, Tensor]], y: Tensor, small: Tensor) -> Pair:
+    a = n - pair.back
+    x, motion = _motion(held[a][0], y)
+    before = at = None
+    for j in range(REACH if motion is not None and x >= GOES else 0):
+        if a - j - 1 not in held:
+            break
+        if (before := _share(held[a - j - 1][0], held[a - j][0], motion)) is not None:
+            at = j + 1
+            break
+    layout = _layout(held[a][1], small)
+    mended = x >= GOES and before is not None and before >= BEFORE and layout >= LAID
+    return pair._replace(cut=not mended, x=x, motion=motion, before=before, at=at, layout=layout)
 
 
 def _judged(frame: Tensor, device: str | None, prev: Tensor | None, last: Tensor | None,
@@ -291,37 +382,58 @@ def cuts(frames: Iterable[Tensor], found: Scan, device: str | None = None) -> It
     a cut when `CUT` of each one's own textured blocks are unexplained in the other: so is a drawing redrawn out of
     the peaks' reach on flat paint, at every redraw.
 
+    Such a cut, not judged alone, is no cut where the camera's motion goes on across it: of the blocks that can tell
+    and that the identity does not explain (moving), at least `GOES` have a texture two-dimensional in both frames
+    (`TWO`: a streak matches itself anywhere along it) and are explained by the peaks at scale 1 or under the zoom
+    of `ZOOMS` (about the centre, a push-in or a pull-back) that explains the most moving blocks; the one motion
+    (scale and peak) that explains the most of those blocks explains `BEFORE` of the moving blocks of the nearest of
+    the `REACH` pairs before the frame judged against that has `MOVES` of them; and `LAID` of the frames' `CELLS`
+    cells of mean colour stay within `CODES` codes in every channel (text rolled over a cut moves as a camera does).
+    A redrawn figure over a pan or a push-in is then no cut, while a true cut's chance motion did not move the shot
+    before it. Measured by check-mend1 on five episodes of five series: 557 false cuts mended without the guard, which
+    keeps 44 of them; none of 456 labelled true cuts and none of 26,372 made ones lost.
+
     Measured on 00:03:30 to 00:05:30 of Mushoku Tensei S2 01 (2878 frames, 31 cuts): every cut at 0.94 or more,
     every other pair at 0.69 or less (a crowd walking out of frame), a snowy night at 0.64.
     """
     prev = last = None
-    since, recent = 0, {}
+    since, held, behind, called = 0, {}, {}, -2
     for n, frame in enumerate(frames):
         small, y, rich, pair = _patient('while the cuts were sought', _judged, frame, device, prev, last, since)
+        if n and pair.cut and pair.alone is None:
+            pair = _patient('while the cuts were sought', _goes, pair, n, held | behind, y, small)
         found.rich.append(rich)
         if n:
             found.pairs.append(pair)
         if not n or pair.cut:
             found.cuts.append(n)
             found.firsts.append(small.cpu())
-        recent = {k: v for k, v in recent.items() if k > n - 3} | {n: y} | ({n - pair.back: last} if n and pair.cut else {})
-        if found.cuts[-1] >= max(n - 1, 1):
-            found.around.update({k: v.half().cpu() for k, v in recent.items() if k not in found.around})
+        seen = held | behind | {n: (y, small)}
+        if n and (pair.cut or pair.x is not None):
+            called, a = n, n - pair.back
+            keep = {a - 3, a - 2, a - 1, a, n - 2, n - 1, n}
+        else:
+            keep = {n} if called == n - 1 else set()
+        found.around.update({k: seen[k][0].half().cpu() for k in keep if k in seen and k not in found.around})
         yield frame, not n or pair.cut
+        held = {k: v for k, v in held.items() if k > n - 4} | {n: (y, small)}
         since = 1 if rich >= TELLS else since + 1
         if rich >= TELLS:
-            last = y
+            last, behind = y, held
         prev = y
 
 
 def _record(found: Scan, path: Path) -> None:
     """What `cuts` saw, as an npz at `path`: `pairs`, a row per pair (n - 1, n) of the `columns` (its `Pair` but the cut,
-    NaN where not measured), `rich` per frame, `TELLS` and `CUT`, and the `lumas` (`Scan.around`) of the `frames`."""
-    at, nan = sorted(found.around), (math.nan, math.nan)
-    np.savez(path, columns=np.array(['tells', 'unexplained', 'back', 'alone first', 'alone second', 'lead rows',
-                                     'lead columns', 'led']), rich=np.array(found.rich), TELLS=TELLS, CUT=CUT,
-             pairs=np.array([(p.tells, p.unexplained, p.back, *(p.alone or nan), *(p.lead or nan), p.led)
-                             for p in found.pairs]).reshape(-1, 8), frames=np.array(at, int),
+    NaN where not measured), `rich` per frame, the bounds `TELLS`, `CUT`, `GOES`, `BEFORE` and `LAID`, and the `lumas`
+    (`Scan.around`) of the `frames`."""
+    at, nan, num = sorted(found.around), (math.nan,) * 3, lambda v: math.nan if v is None else v
+    columns = ['tells', 'unexplained', 'back', 'alone first', 'alone second', 'lead rows', 'lead columns', 'led', 'x',
+               'motion scale', 'motion rows', 'motion columns', 'before', 'before at', 'layout']
+    np.savez(path, columns=np.array(columns), rich=np.array(found.rich), TELLS=TELLS, CUT=CUT, GOES=GOES, BEFORE=BEFORE,
+             LAID=LAID, pairs=np.array([(p.tells, p.unexplained, p.back, *(p.alone or nan[:2]), *(p.lead or nan[:2]), p.led,
+                                         num(p.x), *(p.motion or nan), num(p.before), num(p.at), num(p.layout))
+                                        for p in found.pairs]).reshape(-1, len(columns)), frames=np.array(at, int),
              lumas=np.array([found.around[k].numpy() for k in at], np.float16))
 
 

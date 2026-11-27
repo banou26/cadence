@@ -8,6 +8,11 @@
   clip.py synth <out>                                         two 48 frame clips of ramps and gamut patches (nobody's
                                                               content), HEVC Main 10 and H.264 High, each with its .es,
                                                               its .json and its refs at frames 0, 1, 24 and 47
+  clip.py thumbs <video> <out> --name <name> --frames <n>     the ground truth of which picture a frame is: every frame
+                                                              decoded in software as episode.decode does, its Y plane at
+                                                              every 4th row and column from (2, 2) (480 x 270 codes,
+                                                              uint16 little endian, in presentation order), <name>.thumbs
+                                                              and <name>-thumbs.json
 
 The index lists every access unit in decode order: its offset and size in the .es, whether it is a key frame, and n,
 the frame it shows (its presentation time in source frames), which the page uses as the chunk's timestamp.
@@ -118,6 +123,38 @@ def synth(out: Path) -> None:
     raw.unlink()
 
 
+STEP, AT = 4, 2
+
+
+def thumbs(video: str, out: Path, name: str, frames: int) -> dict:
+    """Frame k of the file is the k-th picture in presentation order, which is source frame k when the index's n run
+    0 .. frames - 1 (checked by the page against the index)."""
+    info = stream(video)
+    bits = 10 if '10' in info['pix_fmt'] else 8
+    fmt, size = ('gray10le', 2) if bits == 10 else ('gray', 1)
+    ffmpeg = subprocess.Popen(['ffmpeg', '-v', 'error', '-nostdin', '-threads', '4', '-i', video, '-map', '0:v:0',
+                               '-frames:v', str(frames), '-fps_mode', 'passthrough', '-enc_time_base', 'demux',
+                               '-vf', 'extractplanes=y', '-f', 'rawvideo', '-pix_fmt', fmt, '-'], stdout=subprocess.PIPE)
+    count = 0
+    with (out / f'{name}.thumbs').open('wb') as f:
+        while True:
+            raw = ffmpeg.stdout.read(W * H * size)
+            if len(raw) < W * H * size:
+                break
+            plane = memoryview(raw).cast('H') if size == 2 else memoryview(raw)
+            thumb = array('H')
+            for row in range(AT, H, STEP):
+                thumb.extend(plane[row * W + AT:(row + 1) * W:STEP])
+            f.write(thumb.tobytes())
+            count += 1
+    if ffmpeg.wait() != 0 or count != frames:
+        raise SystemExit(f'thumbs: {count} frames of {frames}, ffmpeg {ffmpeg.returncode}')
+    meta = {'video': Path(video).name, 'frames': count, 'bits': bits, 'step': STEP, 'at': AT,
+            'width': len(range(AT, W, STEP)), 'height': len(range(AT, H, STEP)), 'type': 'uint16le'}
+    (out / f'{name}-thumbs.json').write_text(json.dumps(meta))
+    return meta
+
+
 def main() -> None:
     mode, rest = sys.argv[1], sys.argv[2:]
 
@@ -133,6 +170,10 @@ def main() -> None:
         out = Path(rest[1])
         out.mkdir(parents=True, exist_ok=True)
         refs(rest[0], out, option('--name'), [int(x) for x in option('--at').split(',')])
+    elif mode == 'thumbs':
+        out = Path(rest[1])
+        out.mkdir(parents=True, exist_ok=True)
+        print(thumbs(rest[0], out, option('--name'), int(option('--frames'))))
     elif mode == 'synth':
         out = Path(rest[0])
         out.mkdir(parents=True, exist_ok=True)

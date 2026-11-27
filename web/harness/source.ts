@@ -1,0 +1,225 @@
+import type { Power } from '../src/device.ts'
+import type { Feed, Got, Options, Stages } from '../src/source/index.ts'
+import type { Row } from '../src/source/host.ts'
+
+import { open, read, storage } from '../src/device.ts'
+import { H, W } from '../src/host.ts'
+import { scout, unreadable } from '../src/scout/index.ts'
+import { lumaOf } from '../src/source/host.ts'
+import { stages } from '../src/source/decode.ts'
+import { frameSource } from '../src/source/index.ts'
+import { clipOf, judge, lcg, lookBack, thumbOf, truthOf, verdictOf } from './frames.ts'
+import { seedsRow } from './scout.ts'
+
+// The frame source (src/source) driven as the engine will drive it, every read judged against the ground truth of
+// harness/frames.ts: the whole episode in order, the scout fed by it, seeks, and the patterns that gave wrong frames.
+
+const post = async (name: string, body: string) => {
+  const response = await fetch(`/out/${name}`, { method: 'POST', body })
+  if (!response.ok) throw new Error(`/out/${name}: ${response.status}`)
+}
+
+const codecOf = (codec: string) => (codec === 'hevc' ? 'hev1.2.4.L120.B0' : 'avc1.640028')
+
+/** A clip of the harness as the demuxer would hand it to the source. */
+export const feedOf = async (name: string, accel: HardwareAcceleration): Promise<Feed> => {
+  const clip = await clipOf(name)
+  return {
+    config: { codec: codecOf(clip.index.codec), hardwareAcceleration: accel, codedWidth: Number(clip.index.stream.width), codedHeight: Number(clip.index.stream.height) },
+    units: clip.index.units.map((u) => ({ n: u.n, key: u.key })),
+    data: clip.data,
+  }
+}
+
+type Judged = { n: number, passed: boolean, kind: string, by: number, own: number, best: number, second?: { kind: string, by: number, own: number } }
+
+/** Every whole read the source makes, judged: the frame's luma at the thumbs' points from its RGBA, against the
+ * reference's frames around it; where the check read the frame again and the two differ, the second read too. */
+const observer = async (clip: string, same = 0.35) => {
+  const truth = await truthOf(clip)
+  const judged: Judged[] = []
+  const judgeOne = async (n: number, rgba: Uint8Array, row: Row) => {
+    const thumb = thumbOf(rgba, row, truth.meta)
+    const { d, D } = await judge(truth, n, thumb)
+    const v = verdictOf(d, D, same)
+    let by = v.by, best = d[8 + v.by] ?? 0
+    if (v.kind === 'wrong') {
+      const back = await lookBack(truth, n, thumb)
+      if (back.d < best) { by = back.by; best = back.d }
+    }
+    return { kind: v.kind, by, own: d[8]!, best }
+  }
+  const observe = async (n: number, rgba: Uint8Array, row: Row, passed: boolean, again?: Uint8Array) => {
+    const first = await judgeOne(n, rgba, row)
+    const second = again && !passed ? await judgeOne(n, again, row) : undefined
+    judged.push({ n, passed, ...first, ...(second && { second: { kind: second.kind, by: second.by, own: second.own } }) })
+  }
+  const tally = () => {
+    const wrong = (j: Judged) => j.kind === 'wrong'
+    const rejectedRight = judged.filter((j) => !j.passed && !wrong(j))
+    return {
+      reads: judged.length,
+      handedWrong: judged.filter((j) => j.passed && wrong(j)).length,
+      caught: judged.filter((j) => !j.passed && wrong(j)).length,
+      rightRejected: rejectedRight.length,
+      // of the right reads rejected, those whose second read differed and was itself right (both reads within the
+      // ground truth's reach of the frame: the check is finer than the truth there) and those not read again
+      rightRejectedBothRight: rejectedRight.filter((j) => j.second && j.second.kind !== 'wrong').length,
+      rightRejectedUnread: rejectedRight.filter((j) => !j.second).length,
+      caughtSecondRight: judged.filter((j) => !j.passed && wrong(j) && j.second && j.second.kind !== 'wrong').length,
+      handedRight: judged.filter((j) => j.passed && j.kind === 'right').length,
+      handedHeld: judged.filter((j) => j.passed && j.kind === 'held').length,
+      handedUndecided: judged.filter((j) => j.passed && j.kind === 'undecided').length,
+      undecided: judged.filter((j) => j.kind === 'undecided').map((j) => ({ n: j.n, passed: j.passed, own: j.own, best: j.best })),
+      staleBy: judged.filter(wrong).reduce<Record<number, number>>((a, j) => { a[j.by] = (a[j.by] ?? 0) + 1; return a }, {}),
+      wrongReads: judged.filter(wrong).map((j) => ({ n: j.n, passed: j.passed, by: j.by, own: j.own, best: j.best, second: j.second })),
+      rejectedRight: rejectedRight.map((j) => ({ n: j.n, kind: j.kind, own: j.own, second: j.second })),
+    }
+  }
+  return { observe, tally, judged }
+}
+
+const add = (a: Stages, b: Stages) => {
+  for (const k of Object.keys(a) as (keyof Stages)[]) a[k] += b[k]
+}
+
+/** The card's luma of a frame against the host's from the same RGBA, every pixel: the source's own arithmetic. */
+export const sourceLuma = async (clip: string, accel: HardwareAcceleration, power: Power, frames: number[]) => {
+  const g = await open(power)
+  const kept = new Map<number, { rgba: Uint8Array, row: Row }>()
+  const src = await frameSource(g, await feedOf(clip, accel), {
+    observe: (n, rgba, row) => { kept.set(n, { rgba: rgba.slice(), row }) },
+  })
+  const out = []
+  for (const n of frames) {
+    const got = await src.range(n, n, () => true)
+    if (got.verdict !== 'frames') { out.push({ n, verdict: got.verdict }); continue }
+    const bits = new Uint16Array(await read(g.device, got.luma[0]!, W * H * 2))
+    const { rgba, row } = kept.get(n)!
+    let differing = 0
+    for (let i = 0; i < W * H; i++) if (bits[i] !== lumaOf(rgba, i, row)) differing++
+    // the RGBA kept for the pictures is the read the luma was made from
+    const texture = got.rgba.get(n)!
+    const staging = g.device.createBuffer({ size: W * H * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
+    const encoder = g.device.createCommandEncoder()
+    encoder.copyTextureToBuffer({ texture }, { buffer: staging, bytesPerRow: W * 4 }, [W, H])
+    g.device.queue.submit([encoder.finish()])
+    await staging.mapAsync(GPUMapMode.READ)
+    const back = new Uint8Array(staging.getMappedRange())
+    let kept4 = 0
+    for (let i = 0; i < back.length; i++) if (back[i] !== rgba[i]) kept4++
+    staging.unmap()
+    staging.destroy()
+    out.push({ n, verdict: got.verdict, differing, keptDiffering: kept4, row })
+    for (const b of got.luma) b.destroy()
+    for (const x of got.rgba.values()) x.destroy()
+  }
+  src.close()
+  g.device.destroy()
+  return { info: g.info, frames: out, uncaptured: [...g.uncaptured] }
+}
+
+type Plan = { first: number, last: number }[]
+
+const plans = async (clip: string, kind: string, seed = 1) => {
+  const index = (await clipOf(clip)).index
+  const total = index.units.length
+  if (kind === 'order') return Array.from({ length: Math.ceil(total / 96) }, (_, k) => ({ first: 96 * k, last: Math.min(total, 96 * k + 96) - 1 }))
+  if (kind.startsWith('skip')) {
+    // single frames after runs of 1 to 8 unread frames (skipS), or three after 10 to 185 (skipL): the frames' trigger
+    const [skips, reads] = kind === 'skipS' ? [[1, 2, 3, 4, 5, 6, 8], 1] : [[10, 20, 50, 100, 185, 13, 30], 3]
+    const out: Plan = []
+    let n = 0, c = 0
+    while (n < total) {
+      n += skips[c++ % skips.length]!
+      if (n + reads > total) break
+      out.push({ first: n, last: n + reads - 1 })
+      n += reads
+    }
+    return out
+  }
+  // the stream's first frames on a fresh decoder (the hardware H.264 decoder's first frame came out as garbage) and its
+  // last, which only a flush gives
+  if (kind === 'ends') return [{ first: 0, last: 23 }, { first: total - 24, last: total - 1 }]
+  if (kind.startsWith('seek')) {
+    const random = lcg(seed)
+    const count = Number(kind.slice(4) || 300)
+    return Array.from({ length: count }, () => {
+      const n = Math.floor(random() * (total - 1))
+      return { first: n, last: n }
+    })
+  }
+  throw new Error(`no plan ${kind}`)
+}
+
+/** The source over a plan of ranges (`order`: the episode in ranges of 96; `skipS`, `skipL`: the patterns that gave
+ * wrong frames; `seek300`: random single frames; `ends`: the first and last 24 frames), every read judged unless `blind`
+ * (then only timed). */
+export const sourceRun = async (clip: string, accel: HardwareAcceleration, power: Power, kind: string, options: Options = {}, label = kind, blind = false, limit = Infinity) => {
+  const g = await open(power)
+  const obs = blind ? undefined : await observer(clip)
+  const src = await frameSource(g, await feedOf(clip, accel), { ...options, ...(obs && { observe: obs.observe }) })
+  const t = stages()
+  const ranges = (await plans(clip, kind)).slice(0, limit)
+  let refused = 0, handed = 0, passes = 0, rejected = 0, flushed = 0
+  const refusedRanges: Got['first'][] = []
+  const t0 = performance.now()
+  for (const r of ranges) {
+    const got = await src.range(r.first, r.last)
+    add(t, got.ms)
+    passes += got.passes
+    rejected += got.rejected.length
+    flushed += got.flushed.length
+    if (got.verdict === 'refused') { refused++; refusedRanges.push(r.first) } else handed += got.luma.length
+    for (const b of got.luma) b.destroy()
+  }
+  const seconds = (performance.now() - t0) / 1000
+  src.close()
+  const answer = {
+    clip, accel, power, kind, options, info: g.info, ranges: ranges.length, handed, refused, refusedRanges: refusedRanges.slice(0, 50), passes, rejected, flushed,
+    seconds, stages: t, perFrame: Object.fromEntries((['wall', 'decode', 'copy', 'check', 'luma', 'lumaGpu'] as const).map((k) => [k, t[k] / Math.max(1, t.reads)])),
+    ...(obs && { judged: obs.tally() }), uncaptured: [...g.uncaptured],
+  }
+  await post(`source/${label}.json`, JSON.stringify(answer))
+  g.device.destroy()
+  const { judged, ...summary } = answer as typeof answer & { judged?: ReturnType<NonNullable<typeof obs>['tally']> }
+  return { ...summary, judged: judged && { ...judged, wrongReads: judged.wrongReads.slice(0, 40), rejectedRight: judged.rejectedRight.slice(0, 40) } }
+}
+
+type Shot = { shot: number, first: number, n: number }
+
+/** The scout with its seeds over the episode, every shot's frames from the source (proof b): a shot the source refuses
+ * gets the verdict `unreadable`. */
+export const sourceScout = async (clip: string, accel: HardwareAcceleration, shots: Shot[], label: string, seeds = true, judged = false) => {
+  const g = await open('default')
+  const s = await scout(g)
+  const obs = judged ? await observer(clip) : undefined
+  const src = await frameSource(g, await feedOf(clip, accel), obs ? { observe: obs.observe } : {})
+  const dummy = storage(g.device, 16)
+  const rows: Record<string, unknown>[] = []
+  const t = stages()
+  const t0 = performance.now()
+  for (const sh of shots) {
+    if (sh.n < 4 || sh.n > 360) {
+      const r = await s.run(Array.from({ length: sh.n }, () => dummy))
+      rows.push({ shot: sh.shot, n: sh.n, verdict: r.verdict })
+      continue
+    }
+    const got = await src.range(sh.first, sh.first + sh.n - 1)
+    add(t, got.ms)
+    if (got.verdict === 'refused') {
+      rows.push({ shot: sh.shot, n: sh.n, verdict: unreadable(sh.n).verdict, rejected: got.rejected, failed: got.failed, flushed: got.flushed })
+      continue
+    }
+    const r = await s.run(got.luma, undefined, { seeds })
+    for (const b of got.luma) b.destroy()
+    rows.push({ shot: sh.shot, n: sh.n, verdict: r.verdict, rejected: got.rejected, wall: r.ms.wall, stillTau: r.still?.tau, m4: r.m4, free: r.free, ...seedsRow(r) })
+    if (rows.length % 25 === 0) await post(`source/${label}-partial.json`, JSON.stringify({ rows }))
+  }
+  src.close()
+  dummy.destroy()
+  const answer = { clip, info: g.info, seconds: (performance.now() - t0) / 1000, stages: t, rows, ...(obs && { judged: obs.tally() }), uncaptured: [...g.uncaptured] }
+  await post(`source/${label}.json`, JSON.stringify(answer))
+  g.device.destroy()
+  return { seconds: answer.seconds, shots: rows.length, unreadable: rows.filter((r) => r.verdict === 'unreadable').length, judged: obs && { ...obs.tally(), wrongReads: [], rejectedRight: [] } }
+}

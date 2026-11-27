@@ -159,12 +159,15 @@ const cardState = () => {
   return { at: new Date().toISOString(), load: readFileSync('/proc/loadavg', 'utf8').trim(), jobs }
 }
 
+// a plan written out as JSON (a list of [name, entry, args, ms]), named by CADENCE_PLAN: the patterns of the frames
+const fromFile = () => JSON.parse(readFileSync(process.env.CADENCE_PLAN!, 'utf8')) as Step[]
+
 const [plan = 'probe', label = plan, only] = process.argv.slice(2)
 if (plan === 'luma') {
   await luma(label, only!, process.env.CADENCE_WAY ?? 'host')
   process.exit(0)
 }
-const steps = plan === 'table' ? table() : ['timing', 'pace', 'seeds'].includes(plan) ? [] : plans[plan]
+const steps = plan === 'table' ? table() : plan === 'file' ? fromFile() : ['timing', 'pace', 'seeds'].includes(plan) ? [] : plans[plan]
 if (!steps) throw new Error(`no plan ${plan}: ${Object.keys(plans).join(', ')}`)
 const { page, close } = await openHarness()
 if (['timing', 'pace', 'seeds'].includes(plan)) {

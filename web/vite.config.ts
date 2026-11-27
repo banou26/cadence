@@ -42,6 +42,14 @@ const rig = (): Plugin => ({
           }
         })()
         if (size < 0) return void res.writeHead(404).end(`missing ${path}: tools/golden.py writes it`)
+        // one range of bytes (`bytes=a-b`), for a page that reads a stream or its ground truth from a point it seeks to
+        const range = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range ?? '')
+        if (range) {
+          const start = Number(range[1]), end = Math.min(size - 1, range[2] ? Number(range[2]) : size - 1)
+          if (start > end) return void res.writeHead(416, { 'Content-Range': `bytes */${size}` }).end()
+          res.writeHead(206, { 'Content-Type': 'application/octet-stream', 'Content-Length': end - start + 1, 'Content-Range': `bytes ${start}-${end}/${size}` })
+          return void createReadStream(file, { start, end }).pipe(res)
+        }
         res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': size })
         return void createReadStream(file).pipe(res)
       }

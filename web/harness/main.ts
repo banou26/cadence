@@ -1,6 +1,8 @@
 import type { Gpu, Power } from '../src/device.ts'
 
 import { bind, dispatch, open, pipeline, read, scoped, storage } from '../src/device.ts'
+import { pattern, planned, seekProbe } from './frames.ts'
+import { sourceLuma, sourceRun, sourceScout } from './source.ts'
 import { tabLuma } from './luma.ts'
 import { formats, rate, support, ways } from './probe.ts'
 import { scoutCase, scoutTable } from './scout.ts'
@@ -53,7 +55,7 @@ const trivial = async (power: Power, count = 1 << 20) => {
   })
 }
 
-const entries = { adapters, trivial, support, formats, rate, ways, scoutCase, scoutTable, tabLuma, seedsMaps, fftLines, seedsSurfaces, seedsPeaks, seedsZooms, seedsShot, seedsPass, seedsRanks }
+const entries = { adapters, trivial, support, formats, rate, ways, scoutCase, scoutTable, tabLuma, seedsMaps, fftLines, seedsSurfaces, seedsPeaks, seedsZooms, seedsShot, seedsPass, seedsRanks, pattern, planned, seekProbe, sourceLuma, sourceRun, sourceScout }
 
 declare global {
   interface Window {

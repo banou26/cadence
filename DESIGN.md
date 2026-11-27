@@ -444,10 +444,21 @@ of their blocks textured but share too few textured blocks to tell, side by side
 tell, are a cut where three quarters of each frame's own textured blocks are explained by no motion in the
 other: on the reference episode 29 cuts more, 8 of them true, none in a converted shot; a lone drawing on flat
 paint redrawn on other blocks, or moving over 320 px a frame at 1080 lines, is then a cut at every such frame);
+a cut the detector calls, not judged alone, is no cut where the camera's motion goes on across it: at least 12% of
+its moving blocks (blocks that can tell and that the identity does not explain) have a texture two-dimensional in
+both frames and are explained by a translation or by a zoom of 2.5 or 5% about the centre; the one motion that
+explains most of those explains 10% of the moving blocks of the nearest of the three pairs before that has 40 of
+them; and a quarter of the frames' 6 x 8 cells of mean colour stay within 12 codes (text rolled over a cut moves as
+a camera does). On the reference episode 576 cuts become 547, on Log Horizon 01 1309 become 1070, on Youjo Senki S2
+01 1094 become 901: none of 456 labelled true cuts and none of 26,372 made ones is lost, and every one of 262 mends
+read from stills is a false cut; the guard keeps 2 true cuts and 17 false ones. One mode a shot can cost a right
+mend its conversion (Log Horizon 12204 to 12393). A picture change under credits that roll over it is still missed,
+as before the rule (Death Note 01's ending: four);
 beside `shots.json` the run writes `scan.npz`: per pair what the scan saw (the share of blocks that can tell,
 the share unexplained, how far back it was judged, both sides of the second scoring where it ran, the highest
 phase peak and the share it explains), per frame its share of textured blocks, and the half-size luma less its
-local mean of the two frames on each side of every cut (120 MiB for an episode), and the cut list follows from
+local mean of the two frames on each side of every cut and, at every cut the detector called, the rule's numbers and the luma of the frame it was judged against and of
+the three before it (167 MiB for the reference episode), and the cut list follows from
 it alone; a
 shot's frames wait on the host until its last one is in, then go onto the card once; each shot is converted as
 above on one global timeline of output instants, and the mp4 takes the source's first sound track, encoded again (AAC), with no subtitle, font or chapter: it is the file the results page plays. With `--complete` the run also writes `<name>-<rate>.mkv`, the file a viewer can use, once the mp4 and `shots.json` are on disk. It holds the mp4's picture packets unchanged and every sound track of the source copied from its first packet at or after the range's start; every subtitle track (read as ASS from the file's start and moved to the range: a line on screen at the start shows from 0, and its animation starts again there); the attachments, the chapters cut to the range, the title, and each track's language and marks. Every track is written within 0.1 s of its time, so a player that seeks finds the line under way. The fonts come from the source opened a second time: mapped from the sound's own input they make ffmpeg read it whole first, the sound then held in memory or written ahead of the picture. A file that cannot be written (a bitmap subtitle, a sound codec Matroska does not take) costs one line, never the run, and a run stopped mid-write leaves no `.mkv`; an attached cover is not carried. `python -m cadence.episode <run folder>` makes the complete file of a run already made, into a new run folder, with no conversion (8 to 13 s for an episode). On the reference episode its picture packets are the mp4's, and its sound and subtitle packets and fonts are the source's bytes at the source's times (2026-11-24). A shot whose candidates allow no moving track 0.5% of the frame is repeated without linking: the gate would repeat it whatever the linking found (276 of 486 tracked shots, the tracker at 0.70 of its time, every output equal). What the candidates allow is written for every tracked shot, to five decimals; a stopped shot has no tracks and no 'holds still'. `cli.convert` keeps the full tracker. The side-by-side video is written only with `--side`; the main video is

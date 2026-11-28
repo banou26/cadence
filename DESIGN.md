@@ -374,7 +374,8 @@ No single score sees everything, so a change is judged on all of them together.
   paint that moves (street-busy's first output: 49 on the bear's claws, rightly held; a strict xfail).
 - **Carried pixels**, the mirror of stuck ones: an output pixel shown moved though the frames prove it holds still on
   screen. Frame n's pixel is proven held by `layers.evidence`'s front against the moving track with the most support,
-  where the track's step explains it in neither neighbour (a neighbour read outside its frame counts too: the
+  where no moving track's step explains it in either neighbour (paint a second track carries is neither held nor
+  the lead's: s1-day-pan read 132 on its soft trees, 98 without; a neighbour read outside its frame counts too: the
   reference's shot 46 read 34 for a coat that rides the pan, 22 so). It counts where frame n covers the output, the
   track brought it 2 px or more and the output lies over 24 codes from frame n's pixel, as the most in any 15 x 15
   window, at every in-between output, in every mode (`carried blob`). One pair of frames cannot tell a held drawing
@@ -383,7 +384,16 @@ No single score sees everything, so a change is judged on all of them together.
   757's rock read 0 on every other score and 225 here. Of 214 moved attempts of six runs: 142 read 0, 53 read 1 to
   16, 10 read 17 to 47, none 48 to 60, 9 over 60. Blind to a pan under 5 px a frame (ep-a362 and ep-a518 read 0), to
   flat insides, to rows from outside the frame, and to a drawing torn by a 2.3 px move with little proof (ep-a326's
-  staff: 6); layered, it reads ep-a326's held embers at 48.
+  staff: 6). Layered, ep-a326's embers read 46 and Log Horizon 300's credits 204; every kept layered attempt of six
+  runs reads 12 or less (ep-a457). The proof against every moving track only lowers a reading: of the 214 moved
+  attempts, 41 have a second moving track, eight readings fell (Yani Neko 183 27 to 5) and no verdict moved.
+- **Torn edges**: under held drawings, the rows a front on a moving track brings in from outside frame n that no
+  reading of the other frame around the instant holds within 24 codes (`border blob`). Where no frame of its drawing
+  shows them the render keeps the front's pixels there unmoved (4.4): s1-day-pan reads up to 225 (output 41: a band
+  of 23 rows cut across her cape at the bottom), Log Horizon 74 120 (an 8 px column at the left edge through the
+  creature in 1329 and 1344), 300 89 and Yani Neko 328 40 (a jagged tear across a curtain in 42039). Every kept shot
+  reads 15 or less: one row at the frame's edge (Re:Zero 764 and Yani Neko 48 in row 0 or 1079), nothing to see. The
+  torn patch cannot see it.
 - **Flips**: provably held pixels whose label or transmission changes between two frames of a hold. Sees crawl.
   It counts redraws too (the true layers of a synthetic shot score over 1%), so it ranks versions only on holds
   whose content is unchanged, and it cannot see a rule that links holds with the same identity test it uses.
@@ -431,7 +441,9 @@ wrong painting (any track's reading of a neighbouring frame explains it), and ev
 or more moving paintings showed defects when looked at closely (ep-a366: outlines broken into dashes at 0.03%
 made up, which the owner saw at once as shimmer over the whole figure; ep-a499: a dotted hairline along a
 hand), so by principle 4 the automatic choice leaves it out. A shot gets one mode for
-its whole length. `cli.shares` is measured only once the leading track passes the support test. Under 0.5% held is no proof that nothing holds (Log Horizon 757: 0.29% by the median), so a moved attempt ruled out by the carried patch is followed by layers, then repetition. A mode is ruled out when, anywhere in the shot, a patch is stuck (over 100 pixels of one 15 x 15 window) or torn (over `cli.TORN`, 16: more than a 4 x 4 piece held wrongly; nothing in the reference episode reads between 5 and 19), or, moved as one image, a held drawing is carried over `cli.CARRIED` (50 pixels of one 15 x 15 window) in outputs of two frame pairs or more, or its made up share passes its bound (5% of the edge band or of the strip
+its whole length. `cli.shares` is measured only once the leading track passes the support test. Under 0.5% held is no proof that nothing holds (Log Horizon 757: 0.29% by the median), so a moved attempt ruled out by the carried patch is followed by layers, then repetition. A mode is ruled out when, anywhere in the shot, a patch is stuck (over 100 pixels of one 15 x 15 window) or torn (over `cli.TORN`, 16: more than a 4 x 4 piece held wrongly; nothing in the reference episode reads between 5 and 19), or a held drawing is carried, moved as one image or with a layer, over `cli.CARRIED` (50 pixels of one 15 x 15 window) in outputs of two frame pairs or more, or a moving front is torn at the frame's
+edge over `cli.BORDER` (16: more than one row; a bound one over the highest kept reading, not a measure of what shows:
+s1-day-pan's first crossing, two rows in output 4, shows nothing even at 4x, its visible tears read 40 to 225), or its made up share passes its bound (5% of the edge band or of the strip
 under held drawings, 1% of the frame otherwise), or, without held drawings, one window holds over 100 made up
 pixels or over 10% of the judged motions are dragged. A patch bound is a maximum over the instants, so an
 attempt stops at the first instant that crosses one: the mode, the modes tried and the video finally written
@@ -598,15 +610,14 @@ that no frame shows (about 2% of the picture an output was filled in).
   each backdrop reading after the light it shows itself moves street-busy's fir A whole, but under ep-a304's
   translucent fire the shot's stuck patch goes from 88 to 100 of 100 in an episode's pieces: the comparison is not built. street-busy is repetition in automatic mode for them (torn 68 against 16, 94 of 198 in-between outputs over the bound). Rendering the light from the plate is worse than moving the frame's own lit pixel. Counting lit paint as like the plate where its changes fit one gain of the plate's moves the trees only through a 4 px blur that takes rims and edges for light, and tears ep-a304's pine top at 4.7 s; decided at the pixel it moves nothing; hidden near what ignores the plate it keeps the snow and loses the pine: not built (out/agents/review-layers10). So trees under a held light are still part held, part moved: ep-a304 at 4.45 to 4.8 s, street-busy at 3.7 to 4.1 s and under its first fireball, ep-a328's branch, shot 326. ep-a92's track goes on to its last frame, 0.2 to 0.8 px a frame slow of 18.4 over frames 52 to 57; the wall
   steps 6.1 to 8.0 px between its last outputs (7.4 is even), and output 144, from the last frame, still shows
-  a vertical mortar joint torn into specks. s1-day-pan converts in automatic mode since the last guard writes moved
-  (torn 1 and stuck 57 against 16 and 100; before, 46: the guard's dots along her outline in 18 of its 84 in-between
-  outputs), with its own tracks (both within 0.2 px of crops on every pair), and is NOT FIT TO SHOW (looked at on
+  a vertical mortar joint torn into specks. s1-day-pan is repetition (torn edge: the gate stops at output 4, 30; it reads
+  225 beside each redraw; torn 1 and stuck 57 against 16 and 100 since the last guard writes moved), with its own tracks (both within 0.2 px of crops on every pair), and is NOT FIT TO SHOW (looked at on
   its edge strips, its seams and 1:1 runs, 2026-11-28): the strip her track brings in at the frame's edge holds still beside each
   redraw and tears the picture across its whole width, 15 to 37 rows at the top in outputs 34, 42, 49, 57, 64, 72
   and 79 (0.57 to 1.32 s) and 22 to 35 rows at the bottom in 41, 56 and 71, her hair, eye, collar, cape and hand cut
   and shifted; a light dash with a dark hairline beside her cape's outline on the sky in 44 and 46; a blocky light
-  patch of about 40 x 30 px in the dark trees at the right edge in 51. None is the guard's (the same before it) and
-  no score reads them: the torn patch is blind to rows a track brings in. Its layers are thin: its strip is 4.7% made up (bound 5%; 4.2% with tracks corrected by hand), of which her paint on the back layer 1.6 points (the rows frames 10 and 13
+  patch of about 40 x 30 px in the dark trees at the right edge in 51. None is the guard's (the same before it); the
+  dash and the block are read by no score. Its layers are thin: its strip is 4.7% made up (bound 5%; 4.2% with tracks corrected by hand), of which her paint on the back layer 1.6 points (the rows frames 10 and 13
   bring in), a halo on the sky filled from a neighbour 1.5, holes 0.8, plate 0.5, soft 0.4. Its layers part by
   under a pixel a frame over the first pairs, where what is in front is chance: 0.05 px on the background's
   first five pairs adds, for one or two outputs each, faint specks along her collar (0.15 to 0.18 s), a dark dash
@@ -642,12 +653,16 @@ the stuck patch does not judge them. ep-a518 keeps a 1 px hairline 2 px off a co
   of an in-between output can come from a neighbouring drawing (1 px wide, one output long).
 - Whips where every frame is another picture are moved (Yani Neko 181, Re:Zero 775, Log Horizon 490) or refused for a
   wrong reason (Yani Neko 182).
-- Under held drawings the gate does not read the carried patch. Log Horizon 300 (frames 3284 to 3348 of run 1868,
-  the opening credits), kept since the last guard writes moved, is NOT FIT TO SHOW: the credit text, held in every
-  source frame, is moved 5 to 10 px with the pan in the in-between outputs and snaps back at the next source
-  frame (seen in 8236 to 8249; carried lasting 209, where the nine clean layered shots of the
-  reference episode read 0 to 1). Log Horizon 74 (frames 531 to 549, its two tracks 0.14 px a frame apart), kept
-  the same way, shows white 1 px dashes and specks over the cat's eye and teeth outlines in outputs 1361 to 1364
-  (carried lasting 66, on lightning that changes every frame). Log Horizon 546 is clean at normal size.
+- Log Horizon 300 (frames 3284 to 3348 of run 1868, the opening credits) is repetition: its held credit text jumps
+  about 5 px back and forth with the pan between consecutive outputs (8236 to 8238; carried lasting 204), but the gate
+  stops first at a torn edge (83: a seam 6 px from the right edge in 8211). Log Horizon 74 (frames 531 to 549) is
+  repetition on torn edges (120; carried lasting 62, lightning moved with the pan). Yani Neko 328 is repetition (torn
+  edge 40). Log Horizon 546 is repetition: its layers do not apply to frames 73-115 (so at cb77731 too).
+- The lasting patch compares sizes, not places (a strict xfail): at one place Youjo Senki 177's held plane reads 39
+  for 53, so places are not compared.
+- `render._drawn` calls a frame of another drawing its own when the step reads none of the front inside that frame
+  (0 of 0): no output of the ten kept layered shots of the reference episode meets it. Moving the whole front only as
+  far as frames of its drawing show it would repair the torn edge, but would stop the drawing for an output wherever
+  one row or column is missing: 128 of ep-a457's 337 outputs (10 px at most), 103 of Yani Neko 48's 135.
 - Several zooms at different rates in one shot (a zoom with parallax): one zoom is found, the others are not,
   so the shot is left as it is.

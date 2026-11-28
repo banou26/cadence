@@ -41,7 +41,7 @@ Read `DESIGN.md` before changing anything. It is the contract between the module
 | market-pan | 117 | one pan on ones, 21 to 25 px a frame, drawings on threes that move with the camera: one moving image |
 | street-busy | 100 | backdrop slides 11.5 px a frame, drawings hold still on screen, glows, a flash: two layers; repetition in automatic mode (torn 68, bound 16: fir tips and snow patches cut beside the held bow and under the fireball) |
 | long-pan | 169 | six paintings at -66.2 (a trunk, frames 0 to 25), -22.9, -9.2, -5.3, -2.3 and -0.8 px a frame, falling snow: planes when asked for, the snow on the still layer; repetition in automatic mode |
-| s1-day-pan | 43 | a continuous tilt along a close figure, 3 to 96 px a frame, the figure redrawn every third pair 22 to 26 px to the side, over a blurred background about 15% slower: two moving tracks, layers, the figure in front; layers in automatic mode since the last guard writes moved (torn 1), not fit to show: the strip at the top and bottom edge tears across the frame in about ten outputs (DESIGN 6) |
+| s1-day-pan | 43 | a continuous tilt along a close figure, 3 to 96 px a frame, the figure redrawn every third pair 22 to 26 px to the side, over a blurred background about 15% slower: two moving tracks, layers, the figure in front; repetition in automatic mode: its edge strip tears beside each redraw (torn edge 225, bound 16; DESIGN 6) |
 | s1-day-busy | 56 | a zoom that steps on threes, then twos; three layers (the head in front, the window, the scenery through the glass) zoom at different rates: only the window's track is found, so left as it is |
 | cart-parallax | 105 | steps on threes, every step a redraw that carries the travel: animation, left as it is |
 

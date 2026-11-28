@@ -24,6 +24,10 @@ type World = {
   flushStale?: boolean
   /** a new decoder's first frame is garbage to its first read (the hardware H.264 decoder) */
   firstGarbage?: boolean
+  /** every frame the first decoder gives is an earlier picture to its first read */
+  lateOnFirst?: boolean
+  /** frames whose first read throws (once) */
+  throwOnce?: Set<number>
   open: number
   made: number
   closed: number
@@ -101,9 +105,10 @@ function FakeDecoder(this: unknown, init: Init) {
     f.copyTo = async (dest) => {
       if (!read) {
         read = true
+        if (world.throwOnce?.delete(n)) throw new DOMException('copyTo failed', 'OperationError')
         let unread = 0
         for (let i = at - 1; i >= 0 && given[i]!.closed && !(given[i] as FakeFrame & { read?: boolean }).read; i--) unread++
-        const late = unread >= world.lateAfter || world.late.has(n)
+        const late = unread >= world.lateAfter || world.late.has(n) || (world.lateOnFirst === true && id === 0)
         f.shown = world.firstGarbage && at === 0 ? 0 : late ? content(n - 3) : content(n)
         ;(f as FakeFrame & { read?: boolean }).read = true
         await copy(dest)
@@ -274,13 +279,33 @@ describe('the reader hands on no frame that failed the check', () => {
     expect(world.made).toBe(2)
   })
 
+  it('a frame held when its decoder fails is rejected unread, not handed on with its first read alone', async () => {
+    world = fresh({ failAfter: 10, lateOnFirst: true })
+    const r = await run([[0, 30]])
+    expect(r.wrong).toEqual([])
+    expect(r.reads[0]!.verdict).toBe('frames')
+    expect(world.made).toBe(2)
+  })
+
+  it('a read that throws is a rejection: the frame is decoded again, never lost from a range given whole', async () => {
+    world = fresh({ throwOnce: new Set([12, 13, 25]) })
+    const r = await run([[10, 20], [25, 25]])
+    expect(r.wrong).toEqual([])
+    expect(r.reads.map((x) => x.verdict)).toEqual(['frames', 'frames'])
+    expect(r.reads.flatMap((x) => x.rejected)).toEqual([12, 13, 25])
+    expect(r.taken.size).toBe(12)
+  })
+
   it('the end of the stream: the frames only a flush gives are never handed on, nor decoded again', async () => {
     world = fresh({ lateAfter: 2, flushStale: true })
     const r = await run([[90, 99], [94, 96]])
     expect(r.wrong).toEqual([])
     expect(r.reads[0]!.verdict).toBe('refused')
     expect(r.reads[0]!.flushed).toEqual([97, 98, 99])
-    expect(r.reads[0]!.failed).toEqual([97, 98, 99])
+    // refused at once: the frames only a flush gives are not decoded again, nor any other frame of the range
+    expect(r.reads[0]!.failed).toEqual(expect.arrayContaining([97, 98, 99]))
+    expect(r.reads[0]!.rejected.filter((n) => n >= 97)).toEqual([97, 98, 99])
+    expect(r.reads[0]!.passes).toBe(1)
     // the frames before them come by the decoder's own output, and are proven
     expect(r.reads[1]!.verdict).toBe('frames')
     expect(r.taken.size).toBe(3)

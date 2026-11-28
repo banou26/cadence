@@ -288,7 +288,8 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}) => {
     const final = new Set<number>()
     let todo = Array.from({ length: last - first + 1 }, (_, k) => first + k)
     let passes = 0
-    for (let attempt = 0; attempt < tries && todo.length && todo.some((n) => !final.has(n)); attempt++) {
+    // a frame only a flush gives refuses the range at once: nothing of it is decoded again
+    for (let attempt = 0; attempt < tries && todo.length && !todo.some((n) => final.has(n)); attempt++) {
       const failed: number[] = []
       passes++
       // a frame rejected is decoded again on a new decoder that reads every frame it gives

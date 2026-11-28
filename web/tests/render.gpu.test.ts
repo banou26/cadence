@@ -69,6 +69,7 @@ describe('the canvas', () => {
 // value: inside (frame n shows the pixel), filled (missing, neither bad nor a ghost), guarded; the map and the frame
 // that filled each pixel. One run of a shot on an adapter serves the three.
 const TRANSLATIONS: [string, number][] = [['ep', 348], ['ep', 205], ['ep', 44], ['ep', 227], ['ep', 40], ['ep', 45], ['ep', 498], ['ys', 177], ['ys', 1091], ['ys', 83], ['ys', 996]]
+const ZOOMS: [string, number][] = [['ep', 247], ['ys', 178], ['ys', 175]]
 type Run = Awaited<ReturnType<typeof runOf>>
 const runs = new Map<string, Promise<Run>>()
 const runOf = async (power: string, set: string, shot: number) => {
@@ -102,5 +103,17 @@ describe.for(POWERS)('a moved shot fed the reference\'s frames, on %s', (power) 
     expect(r.unequal).toEqual([])
     expect(r.codesUnequal).toEqual([])
     expect(r.details.map((d) => [d.differ.guarded, d.map.bad, d.map.ghost, d.map.fits])).toEqual(r.details.map(() => [0, 0, 0, 0]))
+  })
+
+  // class 2 (spec 7): positions and weights in float32 where the reference makes them in doubles
+  it.for(ZOOMS)('%s %i: a zoom: every stored value within 2 units of 16 bits but where the map differs, at most 4 pixels of it', { timeout: 1_800_000 }, async ([set, shot]) => {
+    const r = await run(power, set, shot)
+    expect(r.uncaptured).toEqual([])
+    expect(r.details.length).toBeGreaterThan(0)
+    for (const d of r.details) {
+      const map = d.map.missing + d.map.bad + d.map.ghost + d.map.fits
+      expect(map).toBeLessThanOrEqual(4)
+      if (!map) expect(d.over2).toBe(0)
+    }
   })
 })

@@ -25,7 +25,8 @@ export const DISPLAY = f32(65535 / WHITE)
 export type Axis = { d: number, base: number, frac: number, whole: boolean, w: Float32Array }
 
 /** How a frame is moved to the instant: a translation (rows by `y`, then columns by `x`, geometry._shift_axis) or any
- * other matrix, read per pixel from its displacement `e` = f32 of (r0 - 1, r1, r2, r3, r4 - 1, r5) (class 2). */
+ * other matrix, read per pixel from its displacement, made of `e` = f32 of (r0 - 1, r1, r2, r3, r4 - 1, r5, r6, r7)
+ * (class 2: a zoom's matrix at an instant is a homography, its corners interpolated one by one). */
 export type Move = { r: Matrix, translation: boolean, x: Axis, y: Axis, e: Float32Array }
 
 /** The output pixels a reading under `a` shows, where `a` is separable (a1, a3, a6, a7 exactly 0): every column whose
@@ -62,7 +63,7 @@ export const moveOf = (a: Matrix): Move => {
   const r = normalized(a)
   return {
     r, translation: isTranslation(r), x: axis(r[2]!), y: axis(r[5]!),
-    e: Float32Array.from([r[0]! - 1, r[1]!, r[2]!, r[3]!, r[4]! - 1, r[5]!]),
+    e: Float32Array.from([r[0]! - 1, r[1]!, r[2]!, r[3]!, r[4]! - 1, r[5]!, r[6]!, r[7]!]),
   }
 }
 

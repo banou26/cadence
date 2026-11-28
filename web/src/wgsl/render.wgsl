@@ -13,12 +13,13 @@ const INF: f32 = 3.0e38;
 struct Colour { r0: vec4f, r1: vec4f, r2: vec4f, o: vec4f, gain: f32, display: f32, zero: f32, pad: f32 }
 
 // How a frame is moved to the instant: kind 0 a translation (rows by y, then columns by x), 1 any other matrix, read
-// per pixel from its displacement e. rect: the output pixels it shows (x0, x1, y0, y1) when `known`, else decided per
+// per pixel from its displacement: e = (r0 - 1, r1, r2, r3, r4 - 1, r5, r6, r7) of r = a / a[2][2] (a zoom's matrix at
+// an instant is a homography: its corners are interpolated one by one). rect: the output pixels it shows (x0, x1, y0, y1) when `known`, else decided per
 // pixel from e.
 struct Move {
   kind: u32, wholeY: u32, wholeX: u32, known: u32,
   baseY: i32, baseX: i32, x0: i32, x1: i32, y0: i32, y1: i32, pad0: u32, pad1: u32,
-  wy: array<f32, 8>, wx: array<f32, 8>, e: array<f32, 6>, pad2: u32, pad3: u32,
+  wy: array<f32, 8>, wx: array<f32, 8>, e: array<f32, 8>,
 }
 struct Candidate { layer: u32, m: i32, pad0: u32, pad1: u32, mv: Move }
 // kind: 0 own (frame n), 1 stands (the other frame, read where it stands), 2 carried (the other frame, moved); lead: the
@@ -136,15 +137,20 @@ fn taps(frac: f32) -> array<f32, 8> {
   return w;
 }
 
-// a move's displacement at pixel (x, y), in float32 (class 2)
-fn displaced(e: array<f32, 6>, x: i32, y: i32, z: f32) -> vec2f {
+// a move's displacement at pixel (x, y), in float32 (class 2): the position less the pixel's own, made from the small
+// numbers so that it keeps its precision at x = 1919: ((r0 - 1) x + r1 y + r2 - x q) / (1 + q), q = r6 x + r7 y
+fn displaced(e: array<f32, 8>, x: i32, y: i32, z: f32) -> vec2f {
   let fx = f32(x);
   let fy = f32(y);
-  return vec2f((prod(e[0], fx, z) + prod(e[1], fy, z)) + e[2], (prod(e[3], fx, z) + prod(e[4], fy, z)) + e[5]);
+  let q = prod(e[6], fx, z) + prod(e[7], fy, z);
+  let d = 1.0 + q;
+  let nx = (prod(e[0], fx, z) + prod(e[1], fy, z)) + e[2] - prod(fx, q, z);
+  let ny = (prod(e[3], fx, z) + prod(e[4], fy, z)) + e[5] - prod(fy, q, z);
+  return vec2f(nx / d, ny / d);
 }
 
 // a frame moved by a matrix that is not a translation, at one pixel: 64 reads, the inner sum along x, then along y
-fn general(layer: u32, e: array<f32, 6>, x: i32, y: i32, fromMoved: bool) -> vec3f {
+fn general(layer: u32, e: array<f32, 8>, x: i32, y: i32, fromMoved: bool) -> vec3f {
   let z = plan.zero;
   let d = displaced(e, x, y, z);
   let fx = floor(d.x);

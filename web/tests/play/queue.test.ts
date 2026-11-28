@@ -1,0 +1,270 @@
+/// <reference types="node" />
+import { describe, expect, it } from 'vite-plus/test'
+
+import type { Costs, Job } from '../../src/play/queue.ts'
+
+import { dueOf, learn, outputAt, picturesOf, timelineOf as ofRecord } from '../../src/play/queue.ts'
+import { parse } from '../../src/record/index.ts'
+import { planOf, shotOf } from '../../src/render/host.ts'
+import { recordText } from '../cases.ts'
+import { modeShown, rulesOf, simulate, timelineOf } from './sim.ts'
+
+// The queue ahead of the play head, on a simulated clock: a producer doing its jobs at the costs each test gives, a
+// display refreshing at 60 Hz, the viewer's pause, resume and seeks. Every rule has a test that fails without it.
+
+// ms: a frame read 12 (a seek 300 more), a source picture 4, a pan output 5, a zoom output 8 (24.5 to 32 ms a source
+// frame: real time with room)
+const fast = (job: Job) =>
+  job.do === 'read' ? 12 * (job.to - job.from + 1) + (job.seek ? 300 : 0)
+    : job.do === 'make' ? { source: 4, pan: 5, zoom: 8 }[job.picture.kind] : 0
+// a zoom output of 20 ms: 62 ms a source frame, never real time
+const slowZoom = (job: Job) => (job.do === 'make' && job.picture.kind === 'zoom' ? 20 : fast(job))
+
+const SHOTS = [
+  { frames: 48 },
+  { frames: 96, wants: 'convert' as const, kind: 'pan' as const },
+  { frames: 24 },
+  { frames: 96, wants: 'convert' as const, kind: 'zoom' as const },
+  { frames: 48 },
+]
+const t = timelineOf(SHOTS)
+
+describe('the queue ahead of the play head', () => {
+  it('plays every moved shot converted when it fits: nothing late, every picture the one due, in order', () => {
+    const r = simulate(t, { cost: fast })
+    expect(rulesOf(r)).toEqual([])
+    expect(r.q.decisions.map((d) => d.mode)).toEqual(['source', 'convert', 'source', 'convert', 'source'])
+    expect(r.q.totals.late).toBe(0)
+    expect(r.q.totals.dropped).toBe(0)
+    expect(modeShown(r, 1)).toEqual(['convert'])
+    // a refresh at 60 Hz sees nearly every output at 59.94
+    expect(r.q.totals.shown).toBeGreaterThan(0.95 * (t.shots.at(-1)!.first + t.shots.at(-1)!.outputs))
+  })
+
+  it('shows a shot that cannot be converted in time whole at source timing, decided before its first output is due', () => {
+    const r = simulate(t, { cost: slowZoom })
+    expect(rulesOf(r)).toEqual([])
+    const d = r.q.decisions.find((x) => x.shot === 3)!
+    expect(d).toMatchObject({ mode: 'source', why: 'behind' })
+    expect(d.at).toBeLessThan(dueOf(t, t.shots[3]!.first))
+    expect(modeShown(r, 3)).toEqual(['source'])
+    expect(r.q.totals.late).toBe(0)
+    expect(r.q.decisions.filter((x) => x.shot === 3)).toHaveLength(1)
+  })
+
+  it('converts no shot that fits only on paper: 40 of 41.7 ms a source frame, 15% apart from one output to the next', () => {
+    let k = 0
+    const edge = (job: Job) => (job.do === 'make' && job.picture.kind === 'zoom' ? 11.2 * (1 + 0.15 * Math.sin(k++)) : fast(job))
+    const r = simulate(t, { cost: edge })
+    expect(rulesOf(r)).toEqual([])
+    expect(r.q.decisions.find((x) => x.shot === 3)).toMatchObject({ mode: 'source', why: 'behind' })
+    expect(r.q.totals.late).toBe(0)
+  })
+
+  it('spends nothing on a moved shot that its measured costs already rule out: no trial output made', () => {
+    const two = timelineOf([...SHOTS, { frames: 96, wants: 'convert', kind: 'zoom' }, { frames: 24 }])
+    const r = simulate(two, { cost: slowZoom })
+    expect(rulesOf(r)).toEqual([])
+    expect(r.q.decisions.find((x) => x.shot === 5)).toMatchObject({ mode: 'source', why: 'behind' })
+    expect(r.makes.filter((m) => m.job.do === 'make' && m.job.picture.shot === 5 && m.job.picture.kind === 'zoom')).toEqual([])
+    expect(r.q.totals.late).toBe(0)
+  })
+
+  it('never changes the mode inside a shot: a shot that slows after it is committed stays converted, its late outputs counted', () => {
+    const slowing = (job: Job, now: number) => (job.do === 'make' && job.picture.kind === 'pan' && now > dueOf(t, t.shots[1]!.first + 60) ? 30 : fast(job))
+    const r = simulate(t, { cost: slowing })
+    expect(rulesOf(r)).toEqual([])
+    expect(r.q.decisions.filter((x) => x.shot === 1).map((x) => x.mode)).toEqual(['convert'])
+    expect(modeShown(r, 1)).toEqual(['convert'])
+    expect(r.q.counts.get(1)!.late).toBeGreaterThan(0)
+    expect(r.q.totals.latest).toBeGreaterThan(0)
+  })
+
+  it('looks again once its first output is made, and falls back when that output took the room', () => {
+    // the moved shot's first output (its trial) takes 300 ms: the rest cannot be in time behind it
+    let first = true
+    const slowFirst = (job: Job) => {
+      if (job.do !== 'make' || job.picture.shot !== 1 || !first) return fast(job)
+      first = false
+      return 300
+    }
+    const r = simulate(t, { cost: slowFirst })
+    expect(rulesOf(r)).toEqual([])
+    expect(r.q.decisions.find((x) => x.shot === 1)).toMatchObject({ mode: 'source', why: 'behind' })
+    expect(r.q.totals.late).toBe(0)
+  })
+
+  it('reads ahead while it waits, as far as the store holds: a moved shot\'s first frames are read before it is reached', () => {
+    const r = simulate(t, { cost: fast })
+    expect(rulesOf(r)).toEqual([])
+    expect(r.violations).toEqual([])
+    // one frame a read but the first after the start: no burst of reads when a moved shot's trial begins
+    expect(r.reads.filter((x) => !x.seek && x.to > x.from)).toEqual([])
+    expect(r.q.decisions.filter((x) => x.mode === 'convert').map((x) => x.shot)).toEqual([1, 3])
+  })
+
+  it('issues a picture behind one still on the GPU: 1 ms to issue and 6 on the GPU an output keeps real time only so', () => {
+    const issue = (job: Job) => (job.do === 'make' ? 1 : fast(job))
+    const gpu = (job: Job) => (job.do === 'make' ? (job.picture.kind === 'source' ? 3 : 6) : 0)
+    const r = simulate(t, { cost: issue, gpu, refreshHz: 50 })
+    expect(rulesOf(r)).toEqual([])
+    expect(r.inFlight).toBeGreaterThan(1)
+    expect(r.q.decisions.filter((x) => x.mode === 'convert').map((x) => x.shot)).toEqual([1, 3])
+    expect(r.q.totals.late).toBe(0)
+  })
+
+  it('stays at most LEAD outputs ahead of the output due', () => {
+    const r = simulate(t, { cost: fast, tune: { lead: 24 } })
+    const ahead = r.makes.map((m) => (m.job.do === 'make' ? m.job.picture.k0 - m.head : 0))
+    expect(Math.max(...ahead)).toBe(23)
+  })
+
+  it('keeps at most its slots of pictures on the card, never one slot for two', () => {
+    const r = simulate(t, { cost: fast, tune: { lead: 1000, slots: 6 } })
+    expect(rulesOf(r)).toEqual([])
+    expect(Math.max(...r.makes.map((m) => m.inUse))).toBe(6)
+    for (const m of r.makes) if (m.job.do === 'make') expect(m.job.slot).toBeGreaterThanOrEqual(0)
+    const live = new Map<number, number>()
+    for (const m of r.makes) {
+      if (m.job.do !== 'make') continue
+      const p = m.job.picture
+      const other = live.get(m.job.slot)
+      // the slot's last picture must be past the play head when it is given again
+      if (other !== undefined) expect(other).toBeLessThanOrEqual(m.head)
+      live.set(m.job.slot, p.k1)
+    }
+    expect(r.q.free).toHaveLength(6)
+  })
+
+  it('reads in order only as far as the next picture reads, so no picture is made from a frame gone from the store', () => {
+    const r = simulate(t, { cost: fast, tune: { lead: 1000 }, layers: 32 })
+    expect(r.violations).toEqual([])
+    // the store of 32 frames is the bound: a converted output reads 27 frames at most
+    for (const s of t.shots.keys()) for (const p of picturesOf(t, s, 'convert')) expect(p.hi - p.lo + 1).toBeLessThanOrEqual(27)
+  })
+
+  it('drops what is behind: a stall of 1.5 s drops the pictures it passed, shows none of them, and gives their slots back', () => {
+    let stalled = false
+    const stall = (job: Job, now: number) => {
+      if (job.do !== 'make' || now < 3000 || stalled) return fast(job)
+      stalled = true
+      return 1500
+    }
+    const r = simulate(t, { cost: stall })
+    expect(rulesOf(r)).toEqual([])
+    expect(r.q.totals.dropped).toBeGreaterThan(30)
+    expect(r.q.totals.late).toBeGreaterThanOrEqual(r.q.totals.dropped)
+    const passed = r.q.pictures.filter((p) => p.state === 'dropped')
+    for (const p of passed) expect(r.shown.some((s) => s.picture === p)).toBe(false)
+    expect(r.q.free).toHaveLength(r.q.tune.slots)
+  })
+
+  it('never shows a frame the source refused: its outputs keep the picture before and are counted; a moved shot reading one falls back', () => {
+    const refused = t.shots[1]!.a + 3
+    const lone = t.shots[0]!.a + 20
+    const r = simulate(t, { cost: fast, refuse: new Set([refused, lone]) })
+    expect(rulesOf(r)).toEqual([])
+    expect(r.q.decisions.find((x) => x.shot === 1)).toMatchObject({ mode: 'source', why: 'unreadable' })
+    for (const s of r.shown) expect([refused, lone]).not.toContain(s.picture.frame)
+    expect(r.q.totals.unreadable).toBeGreaterThanOrEqual(4)
+    expect(r.q.totals.late).toBe(0)
+  })
+
+  it('lands a seek on the picture of the output due at the time asked, holds the clock until the preroll is made, and is late nowhere', () => {
+    const to = dueOf(t, t.shots[3]!.first + 40) + 3
+    const back = dueOf(t, t.shots[0]!.first + 17) + 5
+    const r = simulate(t, { cost: fast, events: [{ at: 2500, do: 'seek', to }, { at: 6000, do: 'seek', to: back }] })
+    expect(rulesOf(r)).toEqual([])
+    for (const [i, at] of [[1, to], [2, back]] as const) {
+      const first = r.shown.find((s) => s.epoch === i + 1)!
+      expect(first.picture.k0).toBeLessThanOrEqual(outputAt(t, at))
+      expect(first.picture.k1).toBeGreaterThan(outputAt(t, at))
+      expect(r.firstPicture[i]!.shownAt! - r.firstPicture[i]!.seekAt).toBeLessThan(1000)
+    }
+    // the moved shot under a seek is converted: the held clock gives it its room
+    expect(r.q.decisions.filter((x) => x.shot === 3).map((x) => x.mode)).toEqual(['convert', 'convert'])
+    expect(r.q.totals.late).toBe(0)
+  })
+
+  it('a pause holds everything: nothing late, nothing shown changes, the producer fills its lead and stops', () => {
+    const r = simulate(t, { cost: fast, events: [{ at: 2000, do: 'pause' }, { at: 5000, do: 'play' }] })
+    expect(rulesOf(r)).toEqual([])
+    expect(r.q.totals.late).toBe(0)
+    expect(r.shown.filter((s) => s.wall > 2000 && s.wall < 5000)).toEqual([])
+    const during = r.makes.filter((m) => m.job.do === 'make' && m.job.picture.k0 > outputAt(t, 2000))
+    for (const m of during) if (m.job.do === 'make') expect(m.job.picture.k0 - m.head).toBeLessThan(24)
+  })
+
+  it('holds the clock at the start until the preroll is made: a first read of 300 ms makes nothing late', () => {
+    const r = simulate(t, { cost: fast })
+    expect(r.q.counts.get(0)?.late ?? 0).toBe(0)
+    expect(r.firstPicture[0]!.shownAt!).toBeGreaterThan(300)
+  })
+
+  it('learns a cost: the first measure as it is, then the mean of the last 16, so that one slow measure moves it a little', () => {
+    const c: Costs = {}
+    const seen = {}
+    learn(c, seen, 'pan', 1)
+    expect(c.pan).toBe(1)
+    for (let i = 0; i < 15; i++) learn(c, seen, 'pan', 1)
+    learn(c, seen, 'pan', 33)
+    expect(c.pan).toBe(3)
+    for (let i = 0; i < 16; i++) learn(c, seen, 'pan', 5)
+    expect(c.pan).toBe(5)
+  })
+
+  it('a slow make once does not rule out the moved shot after it', () => {
+    let once = true
+    const spike = (job: Job) => {
+      if (job.do === 'make' && job.picture.shot === 1 && job.picture.k0 > t.shots[1]!.first + 230 && once) { once = false; return 40 }
+      return fast(job)
+    }
+    const r = simulate(timelineOf([...SHOTS.slice(0, 2), { frames: 96, wants: 'convert', kind: 'pan' }, ...SHOTS.slice(2)]), { cost: spike })
+    expect(rulesOf(r)).toEqual([])
+    expect(r.q.decisions.filter((x) => x.mode === 'convert').map((x) => x.shot)).toEqual([1, 2, 4])
+    expect(r.q.totals.late).toBe(0)
+  })
+})
+
+describe('the pictures of the reference episode', () => {
+  const record = parse(recordText('ep'))
+  const tl = ofRecord(record)
+
+  it('every frame a converted output of a moved shot reads lies in its picture, which fits the store', () => {
+    let checked = 0
+    record.shots.forEach((s, i) => {
+      if (s.verdict !== 'moved') return
+      const m = shotOf(s)
+      for (const p of picturesOf(tl, i, 'convert')) {
+        const plan = planOf(m, (p.k0 * tl.step[0]) / tl.step[1] - s.frames[0])
+        const frames = [plan.n, ...plan.candidates.map((c) => c.m), ...plan.readings.map((r) => r.frame)].map((f) => f + s.frames[0])
+        expect(Math.min(...frames)).toBeGreaterThanOrEqual(p.lo)
+        expect(Math.max(...frames)).toBeLessThanOrEqual(p.hi)
+        expect(p.hi - p.lo + 1).toBeLessThanOrEqual(27)
+        checked++
+      }
+    })
+    expect(checked).toBeGreaterThan(400)
+  })
+
+  it('a source picture is the frame render.nearest gives each of its outputs, and the pictures run in order over the episode', () => {
+    let k = 0
+    tl.shots.forEach((s, i) => {
+      for (const mode of ['source', 'convert'] as const) {
+        if (mode === 'convert' && s.wants !== 'convert') continue
+        let lo = s.a
+        for (const p of picturesOf(tl, i, mode)) {
+          if (mode === 'source') {
+            for (let j = p.k0; j < p.k1; j++) expect(p.frame).toBe(s.a + Math.min(s.b - s.a, Math.floor((j * 2) / 5 - s.a + 0.5)))
+            expect(p.k0).toBe(k)
+            k = p.k1
+          }
+          // the store keeps what is read last: what a picture reads never goes back
+          expect(p.lo).toBeGreaterThanOrEqual(lo)
+          lo = p.lo
+        }
+      }
+    })
+    expect(k).toBe(85230)
+  })
+})

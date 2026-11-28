@@ -295,9 +295,9 @@ def _patch(made: dict, layered: bool) -> str | None:
     if made['torn blob'] > TORN:
         return (f'a tear of {made["torn blob"]} pixels held in place though a frame shows them moving and nothing '
                 f'near them holds, in a {evaluate.WINDOW} px window, over {TORN}')
-    if not layered and made['carried blob'] > CARRIED:
-        return (f'a drawing of {made["carried blob"]} pixels moved with the picture though the frames show it holding '
-                f'still, in a {evaluate.WINDOW} px window, over {CARRIED}')
+    if not layered and made['carried lasting'] > CARRIED:
+        return (f'a drawing of {made["carried lasting"]} pixels moved with the picture though the frames show it '
+                f'holding still, in a {evaluate.WINDOW} px window, over {CARRIED} in two frame pairs or more')
     return None
 
 
@@ -306,13 +306,14 @@ def problem(made: dict) -> str | None:
     in place, as written, though the frames show them moving (a patch that judders beside paint that glides), or
     over TORN, a 4 x 4 piece, that one frame shows moving with nothing near them proven to hold (ep-a38's wagon).
     With classes (a backdrop under held drawings): made up shares over EDGE in the edge band or STRIP in the strip.
-    Without: over CARRIED pixels of one window shown moved though the frames prove they hold (a held drawing carried
-    with the picture), over BLOB made up pixels in one window (a ghost, a hole), over DRAGGED of at least JUDGED motions
-    dragged (content on the wrong track), or WHOLE of the frame made up. Under held drawings neither of those two
-    rules a shot out: the last guard writes a made up patch as its frame has it, which shows only where it is
-    then stuck (looked at on four shots with patches of 108 to 225: the two under the stuck bound were clean as
-    written, the two over it were not); and the drawings, with the flat paint an encoder leaves untouched from
-    frame to frame, read as taken back."""
+    Without: over CARRIED pixels of one window shown moved though the frames prove they hold, in outputs of source
+    frames two or more apart (a held drawing carried with the picture; one pair of frames cannot tell a hold from a
+    drawing redrawn where it stood: Log Horizon 12204's first frame), over BLOB made up pixels in one window (a ghost,
+    a hole), over DRAGGED of at least JUDGED motions dragged (content on the wrong track), or WHOLE of the frame made
+    up. Under held drawings neither of those two rules a shot out: the last guard writes a made up patch as its frame
+    has it, which shows only where it is then stuck (looked at on four shots with patches of 108 to 225: the two
+    under the stuck bound were clean as written, the two over it were not); and the drawings, with the flat paint an
+    encoder leaves untouched from frame to frame, read as taken back."""
     shares = made.get('classes')
     if patch := _patch(made, shares is not None):
         return patch
@@ -426,7 +427,7 @@ def choose(frames: Tensor, tracks: list[Track], mode: str = 'auto', instants: li
         if wrong is None:
             return Plan(kind, why, made, tried, split, clock)
         why.append(wrong)
-        if kind == 'moved' and made['carried blob'] > CARRIED and 'layers' not in order:
+        if kind == 'moved' and made['carried lasting'] > CARRIED and 'layers' not in order:
             order.insert(order.index(m) + 1, 'layers')
         del split
 

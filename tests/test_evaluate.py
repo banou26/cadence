@@ -215,6 +215,13 @@ def held_shape(device, size=(96, 160), shape=(30, 40), speed=20.0, count=8, step
     return Layered(frames, tracks, layers_of)
 
 
+def held_for(device, shown, size=(96, 160), shape=(30, 40), count=8):
+    """`held_shape`, held all along, in the frames of `shown` only; the others show the panning backdrop alone."""
+    case, bare = held_shape(device, size, shape, count=count, step=99), held_shape(device, size, (0, 0), count=count)
+    keep = torch.tensor([n in shown for n in range(count)], device=device)[:, None, None, None]
+    return case._replace(frames=torch.where(keep, case.frames, bare.frames))
+
+
 def one_image(case):
     count = len(case.frames)
     return lambda t: render.at(case.frames, case.tracks[1:], render.nearest(t, count), t)
@@ -965,6 +972,20 @@ def test_a_shot_of_one_pair_is_judged_by_its_one_neighbour(device):
         moved = evaluate.made_up(case.frames, case.tracks, one_image(case), instants=inner)
         assert len(moved['frames']) == len(inner) > 0 and (moved['carried blob'] > 150) == carried
         assert moved['carried blob'] > 150 or moved['carried blob'] == 0
+
+
+def test_a_carry_lasts_only_over_two_pairs_of_frames(device):
+    """One pair of frames cannot tell a held drawing from one redrawn where it stood (Log Horizon 12204, the shot's
+    first frame: a banner redrawn every frame stands 1.4 px from its next drawing on a pan of 5.7 px). Shown in frames
+    3 and 4 alone the drawing is carried in their outputs and nowhere else: its patch is over the bound, its lasting
+    patch is not; shown in frames 3 to 5 it holds over two pairs, and outputs of frames 3 and 5 both carry it."""
+    inner = [t for t in render.times(8) if t <= 7]
+    for shown, lasts in (((3, 4), False), ((3, 4, 5), True)):
+        case = held_for(device, shown)
+        moved = evaluate.made_up(case.frames, case.tracks, one_image(case), instants=inner)
+        assert moved['carried blob'] > 150
+        assert moved['carried lasting'] > 150 if lasts else moved['carried lasting'] <= 16
+        assert [r['carried lasting'] for r in moved['frames']][-1] == moved['carried lasting']
 
 
 def test_a_drawing_is_carried_only_by_two_pixels_or_more(device):

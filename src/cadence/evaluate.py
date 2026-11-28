@@ -418,6 +418,12 @@ def carried(image: Tensor, frames: Tensor, track: Track, n: int, t: float, tau: 
     return out & proof[n] & ((_image(image) - _image(frames[n])).abs().amax(0) > NEAR)
 
 
+def _lasting(peak: dict[int, int], n: int, lasting: int) -> int:
+    """`lasting`, the largest patch that outputs of two source frames two or more apart both reach, once frame `n`'s
+    outputs reach `peak[n]` (`peak`: the largest patch of each frame's outputs so far)."""
+    return max([lasting] + [min(peak[n], v) for m, v in peak.items() if abs(m - n) >= 2])
+
+
 def _patch(mask: Tensor) -> int:
     """The most pixels of `mask` in any WINDOW x WINDOW window."""
     return round(float(F.avg_pool2d(mask[None, None].float(), WINDOW, 1, WINDOW // 2).max()) * WINDOW * WINDOW)
@@ -452,7 +458,9 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
     frame's drawing showing through, a second drawing in one output. `stuck` and `stuck blob` count, in what is
     written, the pixels held at their source place although the frames prove they move (`stuck`); `torn blob` those
     one neighbour proves to move with nothing near them proven to hold (`stuck` with `lone`): a tear; `carried blob`
-    those shown moved by the moving track with the most support though the frames prove they hold still (`carried`).
+    those shown moved by the moving track with the most support though the frames prove they hold still (`carried`);
+    `carried lasting` the largest such patch that outputs of two source frames two or more apart both reach, in each
+    row up to its instant: one pair of frames cannot tell a held drawing from one redrawn where it stood.
 
     `out(t, image)`, when given, receives every output in order with its made up pixels and its ghosts replaced by
     what its nearest source frame has there: such a pixel keeps its source timing instead (a speck or a hairline
@@ -482,7 +490,7 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
     """
     tau = noise(frames, tracks)
     count = len(frames)
-    rows, whole, last, drag, moving, kept, proof = [], [], [], [0, 0], (None, {}), {}, {}
+    rows, whole, last, drag, moving, kept, proof, peak, lasting = [], [], [], [0, 0], (None, {}), {}, {}, {}, 0
     lead = max((k for k in tracks if render.moves(k)), key=lambda k: k.support, default=None)
     u16 = frames if frames.dtype == torch.uint16 else to_u16(frames)
 
@@ -516,10 +524,13 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
         torn = stuck(held, frames, tracks, nearest, t, tau, moving[3], still, kept[nearest][3], lone=True)
         drawn = carried(held, u16, lead, nearest, t, tau, proof) if lead else torch.zeros_like(torn)
         under, shows = behind(a, n)
+        blob = _patch(drawn)
+        peak[nearest] = max(peak.get(nearest, 0), blob)
+        lasting = _lasting(peak, nearest, lasting)
         row = {'t': t, 'made up': _share(bad), 'moved': _share(apart),
                'repetition': _share(_unexplained(under, readings) & shows), 'blob': _patch(bad),
                'ghost': _share(ghost), 'ghost blob': _patch(ghost), 'stuck': _share(fixed), 'stuck blob': _patch(fixed),
-               'torn blob': _patch(torn), 'carried blob': _patch(drawn)}
+               'torn blob': _patch(torn), 'carried blob': blob, 'carried lasting': lasting}
         if classes is not None:
             labels = classes(t)
             strip = labels == CLASSES.index('strip')
@@ -536,7 +547,7 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
         'ghost': mean('ghost'), 'ghost blob': max((r['ghost blob'] for r in rows), default=0),
         'stuck': mean('stuck'), 'stuck blob': max((r['stuck blob'] for r in rows), default=0),
         'torn blob': max((r['torn blob'] for r in rows), default=0),
-        'carried blob': max((r['carried blob'] for r in rows), default=0),
+        'carried blob': max((r['carried blob'] for r in rows), default=0), 'carried lasting': lasting,
         'worst': [r['t'] for r in sorted(rows, key=lambda r: -r['made up'])[:WORST]],
         'controls': {'whole t': sum(whole) / max(len(whole), 1), 'repetition': mean('repetition'),
                      'grey strip': _pooled(rows, 'grey strip') if classes is not None else None},

@@ -1025,3 +1025,210 @@ Where a source frame's 41.7 ms go, the defaults (two runs an adapter, ms, the 50
 - The AMD part's engine time of Chrome's GPU process never rose by more than 15.9 ms between two samples over these runs.
 - To see: `out/agents/check-web1/see/ep-shots43-46-tab-60fps.mp4` (the 805 outputs of the page's run with the defaults,
   every one the codes the canvas shows, made from the tab's own frames in the rig; x264 at crf 14 for viewing).
+
+## The player (play1, 2026-11-28)
+
+An episode played in the tab from its record, in real time, in a worker: `src/play/` (`queue.ts` the queue ahead of the
+play head, pure; `clock.ts` the clock; `mkv.ts` the viewer's own file; `player.ts` the loop; `worker.ts` and
+`worker-entry.ts` the worker), the owner's page `play/` (README, "The player"), the rig's `harness/player.ts`
+(`playRun`) and `tools/play.ts` (a run with the rig's memory sampled beside it). Scratch, logs and every result in
+`out/agents/play1/` (not in git). A game ran on the machine from 21:04 and another agent's `cadence.episode` beside
+it; 11 to 13 other processes held the 5090 at every sample of every long run (the game, other agents' jobs, the
+desktop's apps), at 96 to 99% use: every 5090 time here is an upper bound. Every rig run after 22:28 ran at nice 19,
+one at a time.
+
+### The queue's rules (`src/play/queue.ts`, `tests/play/queue.test.ts` on a simulated clock)
+
+- **A picture** is what a refresh shows: a converted output (one output), or a source frame (each output whose
+  `render.nearest` frame it is, two or three). Pictures are made in order into slots (26 of W x H x 4 bytes, 216 MB),
+  at most LEAD outputs ahead of the output due (60: one second; the slots bind first in a converted shot, 26 outputs).
+- **Reads** go in order, as far as the next picture reads (a converted output reads the frames within FAR + 1 of its
+  time, 27 at most; a source picture its frame), and, while the producer would wait, one frame ahead at a time as far
+  as the store of 32 frames holds without losing a frame a picture not made yet reads. Within 16 frames of the
+  stream's end the rest of the stream is read in one range (each read alone there would flush the decoder, and a
+  flushed hardware decoder decodes nothing more: a new decoder from the key frame, 1.2 s a frame on the AMD part).
+- **What is behind** is dropped at the refresh: a made picture whose outputs are past gives its slot back, one not made
+  is never made (counted dropped and late). A refresh shows the picture of the output due once it is made and nothing
+  else: never a picture ahead, never one whose outputs are past, never out of order.
+- **One mode a shot, decided before its first output is due.** A moved shot (no homography) is projected when the
+  producer reaches it: its outputs made in order at the measured costs (a frame read, an output of its kind), times
+  1.25 plus 35 ms, each by its due time. If that fails it is source at once (`behind`). Else its first output's frames
+  are read and its first output is made (the trial: it measures this device's cost of the kind), and the rest is
+  projected again: converted, its first output kept, or source (`behind`; `unreadable` when a frame it reads was
+  refused). Never changed after.
+- **The clock held for the queue**: after a start or a seek the clock waits until the preroll (12 outputs) is made; a
+  projection made then counts from the end of the preroll. A pause holds the clock; the producer fills its lead.
+
+Decided where the specification was silent: the trial (the first output made before the shot is committed, so that the
+decision rests on this device's own cost, not a default: before it, both moved shots of the first run fell back on
+the 5090 at a default of 12 ms an output, where an output costs 0.9); the cost of a make is the producer's time to
+issue it plus its passes' time on the GPU's clock, and makes are pipelined (a wait for each output's work cost the
+round trip of a submit, 4 to 8 ms on the 5090: shot 43 then had 81 late outputs); a cost is the mean of its last 16
+measures (one slow make once raised the estimate by half its step and dropped shot 45 on the 5090); a frame the source
+could not give is lost alone (each frame it gives passed its check), and its outputs keep the picture before, counted
+`unreadable`; the stream's last frames (only a flush gives them) are such frames.
+
+Every rule has a test that fails without it: 27 mutations of `queue.ts` (`out/agents/play1/mutq.py`), each red; one
+stays green, `Math.round` for `floor(x + 0.5)` in `render.nearest`, equal for every time at or over -0.5.
+
+### The viewer's file (`src/play/mkv.ts`)
+
+A Matroska file demuxed in the tab: the file read once in order (element headers only, 3.2 to 3.8 s for the 2.87 GB
+episode in the rig, by ranged fetches; a File reads the same way), each video block's frame (its time at the record's
+rate) and key flag, and HEVC as Annex B as ffmpeg 9's `hevc_mp4toannexb` writes it (the track's parameter sets first
+in a packet that holds an IRAP unit; not before the IRAP unit itself, as older ffmpeg did: 275 key units differed
+that way). Against `clips/ep-all.es`, the stream the frame source was proven on: 34,092 of 34,092 units equal in frame,
+key flag and every byte (`tests/play/mkv.test.ts`, with `$CADENCE_VIDEO`). Its codec string from hvcC:
+`hev1.2.4.L120.90` (the harness's clips named it `.B0`). H.264 is handed on with its avcC as description: not
+measured.
+
+### Repaired: a stream's first frame (`src/source/decode.ts`)
+
+The suite's H.264 test on the AMD part handed on a wrong frame 0 in 2 of 4 runs (before any change of mine to the
+source): a new hardware H.264 decoder's first picture was the picture of frame 8 to both reads, so the check passed it,
+and frame 0 has no group before it to start on. The stream's first key unit is now fed once more ahead of itself under
+a time no frame has, read and dropped: 6 of 6 runs green, and no wrong read of frame 0 in any. The node test
+(`firstStuck`) is red without it, and red when the warm picture is closed unread (a frame read after one closed
+unread can be an earlier picture).
+
+### In a worker, the main thread taken 200 ms of every second (`tests/play.gpu.test.ts`)
+
+The page's main thread transfers the canvas and posts the controls; the worker decodes, reads, makes and draws at its
+own requestAnimationFrame. Shots 43 to 46 (13 s, 805 outputs; 44 and 45 moved), 13 or 14 long tasks of 200 ms:
+
+| | late | dropped | refreshes held over 180 ms | longest refresh gap |
+| --- | ---: | ---: | ---: | ---: |
+| worker, 5090 (canvas) | 0 | 0 | 0 | 44 to 124 ms |
+| worker, AMD part (no canvas) | 0 | 0 | 0 | 27 to 88 ms |
+| the same player on the main thread (the control) | 0 to 28 | 0 to 16 | 8 of 9, 8 of 8, 9 of 9, 8 of 9 | 209 to 225 ms |
+
+- On the main thread the queue's lead (400 ms then) carries most outputs through a block, so "late" alone does not
+  tell the two apart; the refresh does: each long task holds the picture on the screen 200 ms there, never in the
+  worker. The test holds the worker to 0 late, 0 dropped and 0 refreshes held, and the control to one held refresh a
+  block.
+- The rig's compositor under this load gives refresh gaps of 50 to 141 ms with and without the long tasks (15 to 24 in
+  13 s on the 5090, 0 to 3 on the AMD part): not the player's, not tested.
+
+### The whole reference episode, played once at its pace
+
+From the record of run 1867 (`tests/golden/record-ep.json`, 548 shots, 8 moved) and the episode's own Matroska file,
+start to end at its pace (1,422 s, 85,230 outputs), the final code (snap9), each adapter once
+(`gpu/results/whole-default2.json`, `whole-low-power2.json`; the memory beside it every 10 s by `tools/play.ts`):
+
+| | 5090 (canvas drawn) | AMD part (no canvas) |
+| --- | ---: | ---: |
+| outputs late, the latest | 0 | 0 |
+| dropped | 0 | 0 |
+| unreadable (the last frames, only a flush gives them; the picture before held) | 16 | 16 |
+| moved shots converted | 8 of 8 | 7 of 8 (247, the zoom: `behind`, slack -2.9 s; a zoom output costs 25 ms there) |
+| the loop a source frame (its share of 41.7 ms) | 22.4 ms (54%) | 19.5 ms (47%) |
+| a frame read: decoder wait / copyTo / the check's second read / into the store | 0.04 / 9.7 / 8.3 / 0.5 | 0.04 / 8.3 / 8.3 / 0.6 |
+| the read in all (the producer's), a make issued | 22.2 / 0.19 | 19.3 / 0.21 |
+| GPU clock a source frame: prepare / repeat / pan / zoom | 0.037 / 0.020 / 0.002 / 0.001 | 1.20 / 1.27 / 0.11 / 0.00 |
+| draw (the page's side, a refresh) | 0.11 ms | not drawn |
+| longest pass on the GPU's clock | 71.8 ms (a busy card) | 17.0 ms |
+| longest submit on the page's clock | 205.6 ms | 209.1 ms (one over 100: below) |
+| renderer (page and worker), resident, by quarter of the run (MB) | 602, 588, 590, 589 | 599, 582, 584, 585 |
+| the GPU process's memory on the 5090 by quarter (MiB) | 1627, 1630, 1630, 1631 | 1585, 1588, 1589, 1587 (both cards: 906 to 913 on the 5090 for the decoder, 670 VRAM on the AMD part) |
+| refreshes, gaps over 50 ms, held over 180 ms | 77,217, 1,367, 3 | 84,005 (no canvas), 169, 1 |
+
+- No growth: the renderer stays within 588 to 602 MB from the first minute to the end (994 MB in the first 10 s, the
+  file's index read), the GPU process's card memory within 4 MiB. Two things grew in the first build and were
+  repaired before these runs: the submitter's tally kept every submit's promise of the run (68,000 here), and the
+  queue kept every picture of the episode (34,700); the player now sums as it goes and the queue lets go of pictures
+  256 behind its lowest kept one (a test holds the list short over a long timeline; red without the cut).
+- Every moved shot is decided once, before its first output is due; on the 5090 all are converted; on the AMD part
+  the zoom falls back, as spec 9.2 expected from its measured 41 ms a source frame (here 25 ms an output).
+- The first runs of the end of the stream: one frame a read there, each flushed the decoder and the next began a new
+  decoder from the key frame (1.2 to 1.4 s a read): 73 late and 71 dropped in the last shot on the AMD part. The tail
+  is now read in one range (775 ms), and a range the source refuses loses only the frames it names: 0 late, 0
+  dropped, the last 9 frames unreadable (the earlier form lost the range's 17).
+- **The one submit over 100 ms on the AMD part** (209.1 ms by the page's clock) was a source picture made at media
+  1,419.8 s, during that tail read; its passes took 3.08 ms on the GPU's clock. The end played again three times with
+  the AMD part's own engine time of Chrome's GPU process sampled every 5 ms from the kernel (`sampler.py`, the
+  check's): the longest submit by the page 27, 71 and 70 ms, every pass at most 19.5 ms on the GPU's clock, and the
+  engine time never rose by more than 16.5 ms between two samples (at most 39.5 ms apart): no job near 100 ms ran. As
+  in stop mark B, a submit's page clock (unawaited: the makes are pipelined) holds the frame source's work queued
+  before it in Chrome's GPU process. No amdgpu line in the kernel log in any run.
+- The machine all through: load 6 to 12, a game, 11 to 13 other processes on the 5090 at every sample; the read's
+  copyTo is 9.7 ms here against 6.6 to 8.5 in check-web1: upper bounds.
+
+### Twenty seeks
+
+Twenty times spread over the episode (one inside moved shot 44, one inside 247, one in the last minute), each
+followed by 1.5 s of play, on each adapter (`gpu/results/seeks-default.json`, `seeks-low-power.json`). After each
+seek the worker reads back the first picture it shows; a source picture is judged against ffmpeg's own decode (the
+thumbs of `clips/ep-all`, `harness/frames.ts`: right, held, undecided or wrong).
+
+| | 5090 | AMD part |
+| --- | ---: | ---: |
+| on the picture of the output the time names | 20 of 20 | 20 of 20 |
+| source pictures judged right / wrong | 19 / 0 (own distance 0.24 to 0.37 codes) | 20 / 0 |
+| converted outputs (not judged: checked by their output) | 1 (shot 44) | 0 (44 fell back) |
+| time to the first picture, median (least, most) | 338 ms (125, 1,183) | 261 ms (143, 1,409) |
+| time to the clock let go (the preroll made), median | 493 ms | 380 ms |
+| late, dropped | 0, 0 | 0, 0 |
+
+- A seek is a new decoder from the key frame before (the source's way), so the first picture's time follows how far
+  that key lies: 125 ms to 1.4 s.
+- After a seek the trial of a moved shot measures a cost inflated by the seek's own work in the GPU process (a zoom
+  output 5.1 ms on the 5090 where it costs 0.75 in play; a pan 14 ms on the AMD part for 5.8): 247 fell back on both,
+  44 and 45 on the AMD part, counted `behind`. Conservative, not repaired.
+
+### Ten minutes, the main thread taken 200 ms of every second
+
+From 200 s to 800 s of the episode (shots 37 to 159, moved 40, 44 and 45 among them), the page's main thread busy
+200 ms of every second (`gpu/results/block10-*.json`):
+
+| | 5090 (canvas) | AMD part |
+| --- | ---: | ---: |
+| long tasks of 200 ms | 601 | 600 |
+| late, dropped | 0, 0 | 0, 0 |
+| refreshes held over 180 ms (the longest gap) | 0 (158 ms) | 0 (167 ms) |
+| moved shots converted | 40, 44, 45 | 44, 45 (40 `behind`) |
+| the loop a source frame | 24.7 ms (59%) | 18.7 ms (45%) |
+| renderer resident (MB), from the first minute to the end | 567 to 587 | 575 to 583 |
+
+On the AMD part one submit read 166.6 ms by the page's clock (a source picture at media 645 s, its passes 2.16 ms on
+the GPU's clock): the same page-clock wait as at the end of the episode, above.
+
+**The video**: `out/agents/play1/see/ep-shots245-248-player-60fps.mp4`, shots 245 to 248 of the reference episode
+(8.7 s, 522 outputs at 60000/1001: 245, 246 and 248 at source timing, 247 the zoom converted on the 5090), every
+picture the worker made in the rig from the episode's own file, read back as the canvas got it (x264 at crf 14 for
+viewing). That run read every picture back and posted it, so 83 of its outputs were late: the capture's, not the
+play's.
+
+### A stall of Chrome's GPU process (the first 5090 run)
+
+The first run of the whole episode on the 5090 (before the last changes) stopped at media 1,264 s: from then the
+worker did not answer (an evaluate over CDP timed out), and its thread and the GPU process's main thread slept in
+futex waits, without CPU, for 13 minutes, with no kernel line; 11 other processes and the game held the card at 97 to
+99%.
+Until then 75,781 outputs: 1 late (3.25 ms), 0 dropped, 8 of 8 moved shots converted. The same stretch played again
+from 1,250 s (and the whole episode again on the final code) did not stall: not the film's place; not explained. The
+harness now ends a run whose worker gives no answer in 30 s, with what it measured.
+
+### What sound needs (none is made here)
+
+The clock (`src/play/clock.ts`) is the one thing the player asks for "now"; a clock of the sound takes its place with
+the same five calls. It needs: the audio track demuxed beside the video (Opus here, in the same Matroska file;
+`mkv.ts` indexes the video track only), decoded by WebCodecs' AudioDecoder (with Opus's pre-skip and the track's codec
+delay and seek pre-roll), played through an AudioContext (an AudioWorklet fed in order, or buffers scheduled), its
+media time the AudioContext's `getOutputTimestamp` plus `outputLatency` mapped to the record's time 0; pause and resume
+as the context suspended and resumed; a seek as the sound flushed and started again at the time, the queue held until
+both are ready. The display refreshes on its own clock: a picture is shown at the refresh nearest its time on the
+sound's clock (the queue already shows the output due at the clock's "now"). In the rig no sound may be heard: the
+rig's Chrome is muted (`--mute-audio`); whether an AudioContext's clock runs under it was not measured.
+
+### Not done
+
+- The owner's page was run only in the rig (`harness/player.ts` drives the same worker by ranged fetches of the file
+  where the page reads a File): the page's own controls and its line of numbers were not clicked by anyone.
+- No canvas on the AMD part: configuring one in the worker gives "Error creating wgpu::Texture" in this rig and the
+  run hangs (spec 5.5, in a worker too); everything else plays there.
+- The Youjo Senki record (H.264): the page takes it (avcC as the description), not played or measured.
+- After a seek the trial's cost is inflated by the seek (above); a moved shot right after one tends to fall back.
+- The stall of the GPU process in the first 5090 run: seen once in about 70 minutes of play, not explained.
+- Sound (above); a display rate other than the rig's; the first prepare's cost on a fresh engine on the AMD part
+  (16 to 22 ms, check-web1) is not separated from the trial's measure.
+- Times on a quiet machine: none was had.

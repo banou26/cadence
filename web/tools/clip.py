@@ -24,7 +24,7 @@ from array import array
 from fractions import Fraction
 from pathlib import Path
 
-COLOUR = 'scale=in_color_matrix=bt709:in_range=tv:out_range=pc'
+COLOUR = 'scale=in_color_matrix=bt709:in_range=tv:out_range=pc:flags=accurate_rnd'
 W, H = 1920, 1080
 
 

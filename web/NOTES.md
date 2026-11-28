@@ -806,6 +806,7 @@ the same on both adapters to every digit):
   7 hold for the frames (mean 0.6 / 0.45 / 0.6, 0.4% over 4) and for the outputs (0.9 / 0.6 / 0.9, 0.5% over 4) on all
   five shots; **the bound on guard pixels deciding otherwise (20 an output) is broken on ep 348** (59 of 1,294 in one
   output: the spec set it from shots with at most 285; each such pixel shows its own frame's pixel or the moved one).
+  The check found the bound wrong, not the code, and set it again: "Stop mark A" below.
 - The H.264 episode has no bias any more: the reference's 8 bit decode now uses `accurate_rnd` (bffcc9c), and the
   hardware path lies within 0.04 codes of it at the mean (spec 5.3 measured 1.5 to 1.9 against the old decode).
   The software path (I420, read with its own BT.709 matrix, R the identity) is +0.36 and +1.70 codes in blue on these
@@ -837,7 +838,7 @@ every sample (review-roll1, review-guard2), load 6 to 7: upper bounds; the AMD p
 - Longest single job on the AMD part, GPU clock: 19.9 ms (a zoom output fed the reference's frames), 8.5 ms a pan;
   the pace cuts nothing (one output is one job). **Longest submit by the page's clock 164 ms on the AMD part (188 on
   the 5090)**, while its GPU clock read 8.5 ms: a wait of the page, not the GPU's work; it crosses the spec's mark of
-  about 100 ms as written and is reported, not explained.
+  about 100 ms as written and is reported, not explained. Explained by the check: "Stop mark B" below.
 - One GPU process crash (exit 139) on the default adapter at the first run of a changed shader; not seen again in the
   more than 20 rig runs after it.
 
@@ -846,3 +847,181 @@ the page, a range the source refuses. **Not built** (a stop mark reached first, 
 plays a range (`harness/play.ts` `play` is written, never run), its count of late outputs, a canvas on the AMD part;
 and what spec 14 leaves out. **To look at**: `out/agents/render1b/see/ep45-tab-60fps.mp4` (ep 45, a fast pan, its 297
 outputs made from the tab's own frames, the codes the canvas shows) and five full outputs as PNG beside it.
+
+## The check of the first pictures and of the frame source (check-web1, 2026-11-28)
+
+By the checker's own runs, from copies of `web/` and a snapshot of the reference at 4cd700b (the cases' commit); scripts,
+logs and results in `out/agents/check-web1/` (not in git). The 5090 carried one or two other agents' jobs at most
+samples: every 5090 time here is an upper bound. The AMD part's own load is read from the kernel (below).
+
+**The suite.** At 0944a5d: `npm test` 103 of 103, `npm run check` clean, the GPU suite 286 of 286 on both adapters
+(1,064 s, "left behind: none", no window).
+
+**The golden cases are the reference's.** `tools/record.py case` as it is in the tree, from a snapshot of 4cd700b, made
+ep 348, ep 205 and ys 178 again: every file (frames, case.json, matrices, taps, the stored outputs and maps; 161 files)
+equal to the byte to the build's. ep 348 made from a snapshot of HEAD (f430c0e): equal too. Every output of ep 348, ep
+498 and ys 175 written by `cli.choose` in `moved` (the reference's own feed, `dump_ref.py`): every hash the case's.
+
+**Class 1 and 2 by a compare of my own** (`own_compare.py`: the reference's every output against the tab's, fed the
+reference's frames, value by value, both adapters): ep 348 (23 outputs) and ep 498 (135, three tracks) equal on every
+value; ys 175 (a zoom with a second similarity, 115 outputs) every value within 1 unit of 16 bits (2.48 M and 2.46 M
+values 1 off over the shot on the 5090 and the AMD part, 28,009 at most in one output), 23 outputs equal.
+
+**The Youjo Senki records.** Run 1863 decoded the 8 bit source before `accurate_rnd`; at HEAD every frame lies 1.3 to 2.5
+codes higher, so every moved shot tracks otherwise and was judged again (`--regate`): 16 stay moved, 83, 177 and 735
+are repetition, 175 layers, 1034 has no moving track (its translation held 1.4% of the frame then). Right as a source of
+cases: 1034 cannot be a moved case any more, and ys 83 (four tracks, 259 guard pixels) keeps what it stood for. What the
+record is not: the reference's at one commit. Its 1,073 other shots keep run 1863's verdicts and cut list, decided on
+the old decode; a record for the tab's player should come from a whole run at HEAD.
+
+### Stop mark A: the guard on ep 348
+
+The reference's own moved path (`render.at`, `evaluate._readings`, `_unexplained`, `_ghost`, `_guard`) run on the tab's
+own frames of ep 348 (the bytes the source handed on, put right on the host exactly as the card does: `stopA.py`) gives
+the tab's guard map and its outputs to the bit: 0 guard pixels and 0 values differ on all 23 outputs. The 33, 39, 44
+and 59 pixels (outputs 14 to 17) that decide otherwise against the reference's own frames are the frames' doing: at each
+the least miss over the readings lies within 1.0 code of the threshold on the reference's frames and within 1.9 on the
+tab's, where frame n differs by 0.55 codes at the median and 2.14 at most. All lie in the one row and one column the
+fill writes (2,999 missing pixels an output, 1,267 to 1,294 of them guarded): 46 of the 59 written 3 to 8 codes apart,
+5 over 8 (34 at most), single pixels on the picture's outermost row and column. At 4x, the tab's output beside the
+reference's (`stopA-default/ep348-k17-largest-4x.png`, `-densest-4x.png`) shows no difference a viewer could find.
+
+So the code is right and the bound was wrong: spec 7 set 20 from shots with at most 285 guard pixels, and the count of
+pixels within the frames' difference of the threshold follows how many guard pixels an output has. **The bound is now**
+(spec 7, class 3, in its words): *the guard deciding otherwise: at most 20 + 10% of the reference's guard pixels of the
+output; and on the tab's own frames the tab's guard is the reference's guard run on those same frames, to the pixel.*
+The first half is the GPU test (ep 348, both adapters: 59 of 1,267 at most, against 146); the second is measured, not
+tested (`stopA.py` needs the reference; ep 348, 23 outputs, the 5090's and the AMD part's dumps).
+
+### Stop mark B: 164 ms on the page's clock
+
+What a submit's 164 ms was, measured apart (`harness/lab.ts` `labTime` in the checker's copy: every submit's page time and
+its pass's two timestamps on one timeline with every range the source reads; beside it the AMD part's own engine time of
+the rig's Chrome GPU process from the kernel, `drm-engine-gfx` of its fdinfo every 5 ms, `sampler.py`):
+
+| ep 45 from the tab's own frames | longest submit, page clock | over 100 ms | longest pass, GPU clock |
+| --- | ---: | ---: | ---: |
+| AMD, as `renderTime` sends them (none awaited) | 233.1 | 11 | 21.8 (the first `prepare`) |
+| AMD, the same shot a second time in the same page (pipelines and buffers used once) | 235.9 | 14 | 19.6 |
+| AMD, every submit awaited before the page reads more frames | 21.1 | 0 | 16.1 |
+| 5090, none awaited | 152.1 | 5 | 27.3 (the first `prepare`) |
+
+- Every long one is a submit made just before the source reads a range of 5 to 11 frames; its own pass took 1 to 10
+  ms on the GPU's clock. Awaited before that range, the same submits read 21 ms at most.
+- Not first use (the second run has them too), not the AMD part (the 5090 has them, with passes of 0.13 ms), not a map
+  (awaited, each submit maps its stamps too), not the clock's step (0.1 ms).
+- Not a stall: the AMD part's engine time of Chrome's GPU process never rose by more than 16.2 ms between two samples
+  (17 ms apart at most) in any run, where one job of 100 ms would add 100 ms at once. Over the shot it was busy 2,044 ms of
+  4,161 (49%; 1,535 with every submit awaited).
+- So the page's clock of an unawaited submit holds the frame source's work the page starts behind it in Chrome's GPU
+  process (copyTo, the frames written to the card): a wait of the page, not a submit's time. Nothing of the engine to
+  repair. The harness can now time a shot with every submit awaited (`renderTime(..., awaited)`), and a GPU test holds
+  the AMD part to the rule: ep 45 from the tab's own frames, every submit under 100 ms by the page (9 ms measured),
+  every pass under 50 ms on the GPU's clock (8.1); an output made 8 times heavier turns it red (80.2 ms).
+- The first `prepare` of an engine is 16 to 22 ms on the AMD part (1.2 after; first output 9.8 against 4.6): likely the
+  browser clearing what was never written at its first use (the store's 32 layers, the pictures), not measured apart.
+  Under the pace's 25 ms; not repaired.
+
+### Repaired
+
+- **The frame source decoded a refused range again.** A frame only a flush gives refuses its range, but the reader still
+  decoded the range's other rejected frames again, with the flushed ones (the end-of-stream test asked "nor decoded
+  again" and did not hold it): a pass of the decoder for nothing. The range is now refused at once; the test holds the
+  flushed frames to one rejection each and the range to one pass, and is red without the repair.
+- **Three paths of the reader that no test met**, now each with a test red under its mutation: a frame held when its
+  decoder fails is rejected, not handed on with its first read alone; a read that throws rejects its frame (dropped
+  silently, a range came back `frames` without it); the flushed frames' refusal above.
+- **The luma's gain.** The scout's luma took white at 65280 of 65535; the reference's frames and luma put it at io.WHITE,
+  65283 (ffmpeg's gain is 65282.5 / 219 a code). Measured (`white.py`, three frames of the reference episode): the
+  reference's own luma has the bits of 65283 / 65535 of (Y - 64) / 876 on 99.06% of pixels, those of 65280 on 93.31%
+  (81 of the 1,024 ten bit codes and 23 of the 256 eight bit ones round to another half). `WHITE` now lives in
+  `src/host.ts` and every luma (the source's `GAIN`, `lumaTable`, the probe, the luma harness, golden.py's served plane)
+  takes it; the tests hold every code of both tables and the source's gain to the reference's `WHITE` in
+  `render-constants.json`. The scout's tables above were measured at 65280: a change of one half on those codes.
+- **The repair's numbers had no test.** `repairMatrix` is now held to Y'PbPr decoded by each matrix written out apart:
+  a hardware frame delivered with BT.601 from planes cut low by the offsets comes back as the BT.709 decode within 2e-6;
+  a software BT.709 frame is left as it is. A constant of the forward matrix, the offsets or a row of the back matrix
+  changed each turn it red. And class 3 had no test: ep 348 on both adapters now (spec 7's colour bounds and the guard's
+  bound above); the offsets left out turn it red.
+- **clip.py's colour** (`refs`, the probe's reference pictures; the thumbs are the Y plane and never went through it) now
+  carries `accurate_rnd` as `episode.COLOUR` does: an 8 bit frame of Youjo Senki equals the reference's decode on 100%
+  of values (0.005% before, 1.4 to 2.0 codes dark); the HEVC one was equal either way.
+
+**Not repaired: the H.264 software path's blue.** Its bias is not an offset: per frame +0.30 to +0.40 codes on ys 177
+and +1.41 to +2.05 on ys 83 (the build's class 3 runs), so it follows the picture, and no constant of `repairOf` can
+remove it. The hardware path lies within 0.04 codes. Left: a fit of the software path's matrix against the planes, as
+spec 5.1 did for the hardware one.
+
+### Mutations of my own
+
+The frame source (node, the fake decoder): red, three tries made two, the decoder carried on past a frame already
+handled, LEAD 8, the BT.709 row for a software frame, and the three above with their new tests. Green, and why: the
+check comparing every other word (a wrong picture differs on nearly every word: equivalent on real frames), QUEUED 1
+(speed only), no new decoder flagged after an error (the retry makes one anyway: a pass more), the frame held at a failed
+flush read again (both reads at once agreed on every provoked frame: a conservative rule), the key frame for a leading
+picture (neither stream has one: 276 and 710 key frames, no unit after a key shows an earlier frame).
+
+The renderer: red, the track order of the readings, rectangles without the 1e-6, the reach past the ends clipped to the
+frames, the last fill candidate in place of the first (ep 44; green on ep 348, whose outputs fill from one frame), a
+one-sided miss, a 2 x 3 range, the frame shown counted untold around a guarded pixel, a ghost not held, a zoom's taps
+swapped between the axes, a whole row read one row off, a rectangle one column wider, a reading valid on one axis
+alone, the repair's G row. Green, and why: `stands` at 1e-3 (no reading of a golden shot lies within 1e-3 of the
+identity without being it), `nearest` without its cap (no golden shot is a range's last), a position at w - 0.5 counted
+outside (none falls there).
+
+### One copyTo or two on reads in order
+
+The episode in ranges of 96 in order (`sourceRun` `order`, the first 209 ranges: 20,064 reads), every read judged against
+ffmpeg's own decode (the thumbs), HEVC on the hardware decoder, each way on each adapter:
+
+| | reads | wrong handed on | caught | right rejected | copyTo | the second read |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| two reads (the check), frames to the 5090 | 20,064 | 0 | 0 | 0 | 7.47 ms | 5.75 ms |
+| one read, frames to the 5090 | 20,064 | **29** | | | 8.09 | |
+| two reads, frames to the AMD part | 20,064 | 0 | 0 | 0 | 6.73 | 6.16 |
+| one read, frames to the AMD part | 20,064 | **18** | | | 6.45 | |
+
+Read once, an earlier picture comes through in order too (2 to 46 frames back, 8 and 21 most often), inside ranges as
+well as at their starts (offsets 7, 8, 39, 71 and 72 of 96 most often). Read twice, not one first read of the 40,128 was wrong (why the first read differs between the two ways
+was not measured). So the second read stays on every frame; the cheaper form was not landed. It costs 5.75 to 6.16 ms a source frame (busy 5090:
+upper bounds).
+
+### The first play in real time (`harness/play.ts` `play`)
+
+Shots 43 to 46 of the reference episode (805 outputs, 13.4 s at 60000/1001: 43 layers and 46 repetition, both shown
+repeated; 44 and 45 moved, 120 and 297 outputs), every frame from the tab's own decode (HEVC, hardware), the frame source
+with its check, the record's verdicts and tracks, drawn to a canvas at the default adapter (not drawn on the low-power
+one: its canvas loses the device in this rig, spec 5.5; everything else the same). An output is late when it is
+finished after its due time, the first output's finish plus k / 59.94 s. The rig's compositor refreshes at 53 to 57 Hz,
+so a refresh shows 607 to 738 of the 805 outputs whatever the engine does.
+
+| the page | late, of 805 (runs) | lateness, 99th percentile | the producer's own time an output |
+| --- | --- | ---: | ---: |
+| as built: 2 outputs ahead, the scout's luma made, 5090 / AMD | 582, 622, 662 / 559, 542, 604 | 562 / 121 ms | 13.3 / 11.3 ms |
+| no luma, 2 ahead | 514 / 633 | 119 / 152 ms | 9.6 / 10.1 ms |
+| no luma, 8 ahead | 11 / 18 | 5 / 17 ms | 10.2 / 10.2 ms |
+| **no luma, 24 ahead (the page's defaults now)** | **0, 0, 3 / 0, 0, 0** | none late / none | 10.2 to 13.2 / 9.9 to 11.9 ms |
+
+Where a source frame's 41.7 ms go, the defaults (two runs an adapter, ms, the 5090 busy with other agents' jobs):
+
+| | 5090 path | AMD part |
+| --- | ---: | ---: |
+| waiting for the decoder | 0.9 to 1.4 | 1.2 to 1.7 |
+| copyTo, the first read | 6.6 to 8.5 | 5.6 to 6.8 |
+| the check's second read | 6.3 to 7.9 | 5.7 to 7.0 |
+| the frame into the store (`writeTexture`, the page's side) | 0.2 to 0.5 | 0.3 |
+| the queue drained at a range's end | 1.6 to 2.5 | 1.0 to 1.2 |
+| prepare and 2.5 outputs, GPU clock | 0.1 to 0.3 | 12.7 to 12.9 |
+| the draw (the page's side; one render pass a refresh) | 0.1 to 0.2 | not drawn |
+| the producer in all, a source frame (2.5 outputs) | 25 to 33 (61 to 79%) | 25 to 30 (60 to 71%) |
+
+- What cost real time was the page, not the engine: two outputs ahead (33 ms) cannot hold a shot's first output, which
+  reads 13 frames before it (about 210 ms of the source), and the scout's luma, which a page that plays a record does not
+  need, took 3.4 to 8.0 ms a source frame. With 24 ahead (0.4 s, 26 code buffers of 8.3 MB) and no luma, both adapters
+  hold.
+- The margin is 21 to 39%. What would win more, in order of gain: the second copyTo (6 to 8 ms; needed, above), the
+  AMD part's outputs (4.6 ms each), the first copyTo (5.6 to 8.5 ms; inherent in the one way in that does not leak), the
+  round trip of an awaited submit an output on the 5090 (about 4 ms an output there: the producer awaits each).
+- The AMD part's engine time of Chrome's GPU process never rose by more than 15.9 ms between two samples over these runs.
+- To see: `out/agents/check-web1/see/ep-shots43-46-tab-60fps.mp4` (the 805 outputs of the page's run with the defaults,
+  every one the codes the canvas shows, made from the tab's own frames in the rig; x264 at crf 14 for viewing).

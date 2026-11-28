@@ -64,3 +64,43 @@ describe('the canvas', () => {
     expect(differing).toBe(0)
   })
 })
+
+// Steps 4 to 6: every output of the translation shots, by its uint16 and its codes; the outputs stored whole value by
+// value: inside (frame n shows the pixel), filled (missing, neither bad nor a ghost), guarded; the map and the frame
+// that filled each pixel. One run of a shot on an adapter serves the three.
+const TRANSLATIONS: [string, number][] = [['ep', 348], ['ep', 205], ['ep', 44], ['ep', 227], ['ep', 40], ['ep', 45], ['ep', 498], ['ys', 177], ['ys', 1091], ['ys', 83], ['ys', 996]]
+type Run = Awaited<ReturnType<typeof runOf>>
+const runs = new Map<string, Promise<Run>>()
+const runOf = async (power: string, set: string, shot: number) => {
+  const answer = await call(page, 'renderCase', [power as 'default', set, shot, true], 1_700_000)
+  writeResult(`render-case-${set}-${shot}-${power}.json`, answer)
+  return answer
+}
+const run = (power: string, set: string, shot: number) => {
+  const key = `${power} ${set} ${shot}`
+  if (!runs.has(key)) runs.set(key, runOf(power, set, shot))
+  return runs.get(key)!
+}
+
+describe.for(POWERS)('a moved shot fed the reference\'s frames, on %s', (power) => {
+  it.for(TRANSLATIONS)('%s %i: where frame n shows the output, every stored value is the reference\'s, the moved picture to the bit', { timeout: 1_800_000 }, async ([set, shot]) => {
+    const r = await run(power, set, shot)
+    expect(r.uncaptured).toEqual([])
+    expect(r.details.length).toBeGreaterThan(0)
+    expect(r.details.map((d) => d.differ.inside)).toEqual(r.details.map(() => 0))
+    for (const d of r.details) if (d.moved !== undefined) expect(d.moved).toBe(0)
+  })
+
+  it.for(TRANSLATIONS)('%s %i: the fill: every missing value outside the guard is the reference\'s, from the same frame', { timeout: 1_800_000 }, async ([set, shot]) => {
+    const r = await run(power, set, shot)
+    expect(r.details.map((d) => [d.differ.filled, d.from, d.map.missing])).toEqual(r.details.map(() => [0, 0, 0]))
+    for (const d of r.details) if (d.image !== undefined) expect(d.image).toBe(0)
+  })
+
+  it.for(TRANSLATIONS)('%s %i: the guard: every output equal by its hashes, the stored maps equal', { timeout: 1_800_000 }, async ([set, shot]) => {
+    const r = await run(power, set, shot)
+    expect(r.unequal).toEqual([])
+    expect(r.codesUnequal).toEqual([])
+    expect(r.details.map((d) => [d.differ.guarded, d.map.bad, d.map.ghost, d.map.fits])).toEqual(r.details.map(() => [0, 0, 0, 0]))
+  })
+})

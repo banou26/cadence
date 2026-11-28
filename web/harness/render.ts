@@ -114,6 +114,7 @@ type Detail = {
 export const renderCase = async (power: Power, set: string, shot: number, detail = true, only?: number[]) => {
   const { g, e } = await referenceEngine(power)
   const { device } = g
+  e.forget()
   const c = await (await fetch(caseUrl(set, shot, 'case.json'))).json() as Case
   const s = shotOf(parseShot(c.record, 0, [H, W]))
   const shotRecord = parseShot(c.record, 0, [H, W])
@@ -222,6 +223,7 @@ const compare = async (e: Engine, sub: ReturnType<typeof submitter>, t: ReturnTy
  * does not move them. */
 export const renderFrames = async (power: Power, set: string, shot: number, frames: number[]) => {
   const { g, e, table } = await referenceEngine(power)
+  e.forget()
   const sub = submitter(g, pacer())
   const t = tally()
   const c = await (await fetch(caseUrl(set, shot, 'case.json'))).json() as Case
@@ -255,6 +257,7 @@ export const renderFrames = async (power: Power, set: string, shot: number, fram
  * screenshot (default adapter only: on the low-power adapter a canvas loses the device in this rig, spec 5.5). */
 export const renderCanvas = async (set: string, shot: number, k: number, colorSpace: PredefinedColorSpace = 'srgb') => {
   const { g, e } = await referenceEngine('default')
+  e.forget()
   const sub = submitter(g, pacer())
   const t = tally()
   const c = await (await fetch(caseUrl(set, shot, 'case.json'))).json() as Case
@@ -296,6 +299,7 @@ const tabEngine = (power: Power) => {
  * values, and every value equals the host's model of texel() (repair, offsets and gain included) to the bit. */
 export const renderTab = async (power: Power, clip: string, accel: HardwareAcceleration, frames: number[]) => {
   const { g, e } = await tabEngine(power)
+  e.forget()
   const sub = submitter(g, pacer())
   const t = tally()
   const kept = new Map<number, { rgba: Uint8Array, kind: Kind }>()

@@ -94,6 +94,8 @@ export const engine = async (g: Gpu, source: Source, table?: Float32Array) => {
     device.queue.writeTexture({ texture: store, origin: [0, 0, layer] }, data, { bytesPerRow: W * (reference ? 8 : 4), rowsPerImage: H }, [W, H, 1])
     inStore[layer] = n
   }
+  /** Nothing in the store any more: a new shot or range whose frames are numbered from 0 again. */
+  const forget = () => inStore.fill(-1)
   const layerOf = (n: number) => {
     const layer = n % LAYERS
     if (inStore[layer] !== n) throw new Error(`render: frame ${n} is not in the store (layer ${layer} holds ${inStore[layer]})`)
@@ -226,7 +228,7 @@ export const engine = async (g: Gpu, source: Source, table?: Float32Array) => {
   }
 
   return {
-    put, inStore, prepare, output, u16, repeated, setColour, destroy,
+    put, inStore, forget, prepare, output, u16, repeated, setColour, destroy,
     /** for the tests: the border's side buffers (v and flags, then near or what is written) and the moved picture */
     sides: { v: sideV, n: sideN, moved: movedBuffer, P },
     buffer, source,

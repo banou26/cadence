@@ -87,6 +87,7 @@ const ownShot = async (power: Power, clip: string, accel: HardwareAcceleration, 
   each: (k: number, e: Engine, sub: ReturnType<typeof submitter>, t: ReturnType<typeof tally>, u16: GPUBuffer) => Promise<void>,
   values: (k: number) => boolean) => {
   const { g, e } = await tabEngine(power)
+  e.forget()
   const sub = submitter(g, pacer())
   const t = tally()
   const s = shotOf(parseShot(c.record, 0, [H, W]))
@@ -219,6 +220,7 @@ export const renderTime = async (power: Power, set: string, number: number, clip
 export const play = async (set: string, from: number, to: number, clip: string, accel: HardwareAcceleration, label: string, capture?: number) => {
   const LEAD = 2, RING = 4
   const { g, e } = await tabEngine('default')
+  e.forget()
   const { device } = g
   const record = parse(records[set as 'ep' | 'ys'])
   const shots = record.shots.slice(from, to + 1)

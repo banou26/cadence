@@ -371,6 +371,18 @@ No single score sees everything, so a change is judged on all of them together.
   frame reads 224, beside a front at 1 px a frame or an unused track at 0.7 it reads 0: a strict xfail). It
   over-counts a held drawing redrawn across the shot's first or last pair, which one neighbour cannot tell from
   paint that moves (street-busy's first output: 49 on the bear's claws, rightly held; a strict xfail).
+- **Carried pixels**, the mirror of stuck ones: an output pixel shown moved though the frames prove it holds still on
+  screen. Frame n's pixel is proven held by `layers.evidence`'s front against the moving track with the most support,
+  where the track's step explains it in neither neighbour (a neighbour read outside its frame counts too: the
+  reference's shot 46 read 34 for a coat that rides the pan, 22 so). It counts where frame n covers the output, the
+  track brought it 2 px or more and the output lies over 24 codes from frame n's pixel, as the most in any 15 x 15
+  window, at every in-between output, in every mode (`carried blob`). One pair of frames cannot tell a held drawing
+  from one redrawn where it stood (Log Horizon 12204: a banner of the shot's first frame, 65), so the gate reads
+  `carried lasting`, the largest patch that outputs of two source frames two or more apart both reach. Log Horizon
+  757's rock read 0 on every other score and 225 here. Of 214 moved attempts of six runs: 142 read 0, 53 read 1 to
+  16, 10 read 17 to 47, none 48 to 60, 9 over 60. Blind to a pan under 5 px a frame (ep-a362 and ep-a518 read 0), to
+  flat insides, to rows from outside the frame, and to a drawing torn by a 2.3 px move with little proof (ep-a326's
+  staff: 6); layered, it reads ep-a326's held embers at 48.
 - **Flips**: provably held pixels whose label or transmission changes between two frames of a hold. Sees crawl.
   It counts redraws too (the true layers of a synthetic shot score over 1%), so it ranks versions only on holds
   whose content is unchanged, and it cannot see a rule that links holds with the same identity test it uses.
@@ -411,7 +423,7 @@ wrong painting (any track's reading of a neighbouring frame explains it), and ev
 or more moving paintings showed defects when looked at closely (ep-a366: outlines broken into dashes at 0.03%
 made up, which the owner saw at once as shimmer over the whole figure; ep-a499: a dotted hairline along a
 hand), so by principle 4 the automatic choice leaves it out. A shot gets one mode for
-its whole length. `cli.shares` is measured only once the leading track passes the support test. A mode is ruled out when, anywhere in the shot, a patch is stuck (over 100 pixels of one 15 x 15 window) or torn (over `cli.TORN`, 16: more than a 4 x 4 piece held wrongly; nothing in the reference episode reads between 5 and 19), or its made up share passes its bound (5% of the edge band or of the strip
+its whole length. `cli.shares` is measured only once the leading track passes the support test. Under 0.5% held is no proof that nothing holds (Log Horizon 757: 0.29% by the median), so a moved attempt ruled out by the carried patch is followed by layers, then repetition. A mode is ruled out when, anywhere in the shot, a patch is stuck (over 100 pixels of one 15 x 15 window) or torn (over `cli.TORN`, 16: more than a 4 x 4 piece held wrongly; nothing in the reference episode reads between 5 and 19), or, moved as one image, a held drawing is carried over `cli.CARRIED` (50 pixels of one 15 x 15 window) in outputs of two frame pairs or more, or its made up share passes its bound (5% of the edge band or of the strip
 under held drawings, 1% of the frame otherwise), or, without held drawings, one window holds over 100 made up
 pixels or over 10% of the judged motions are dragged. A patch bound is a maximum over the instants, so an
 attempt stops at the first instant that crosses one: the mode, the modes tried and the video finally written
@@ -594,5 +606,7 @@ the stuck patch does not judge them. ep-a518 keeps a 1 px hairline 2 px off a co
   part of a redrawn mouth is held for two outputs (a 1 px seam at 6x). A planes attempt that stops at
   its first outputs costs its fit: 77 to 104 s on the whole of long-pan. The outermost row or column
   of an in-between output can come from a neighbouring drawing (1 px wide, one output long).
+- Whips where every frame is another picture are moved (Yani Neko 181, Re:Zero 775, Log Horizon 490) or refused for a
+  wrong reason (Yani Neko 182).
 - Several zooms at different rates in one shot (a zoom with parallax): one zoom is found, the others are not,
   so the shot is left as it is.

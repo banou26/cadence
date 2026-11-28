@@ -664,3 +664,81 @@ before it): not built, so every stream's last shot is repeated. The source and t
 in WebAssembly, the fallback: not measured. The check rests on this Chrome's behaviour as measured (an earlier picture to
 the first read, the right one after the next frame is out; a flushed frame wrong to every read), not on a reason: another
 Chrome or driver can break it, and the GPU test holds both rules on this machine.
+
+### The patterns of part 1 (decode1, 28 Nov 05:03 to 07:31; `harness/frames.ts`, every read judged)
+
+52 runs from `snap/s6` (the code of 7f09c23), 286,102 reads, 2,816 wrong. Each run reads frames of one episode the way
+its pattern says, with no check; "AMD" means the frames read go to the AMD device (the decoder is the same hardware
+decoder). The 5090 carried other agents' jobs throughout; the AMD side reads later than the 5090 side, which is the
+likely reason its rates are 5 to 10 times higher (not measured apart). Stale: frames back (negative) or ahead.
+
+| pattern | path | reads | wrong | per 1000 | first reads (after unread or a seek) | wrong of them | frames stale (most) | second read right |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | --- | ---: |
+| a seek: new decoder, key before, 3 reads | HEVC hw, 5090 | 3,732 | 22 | 5.9 | 925 | 22 | -5 (3), -6 (3), -11 (2) |  |
+| queue under pressure (64 chunks, 24 frames, read 10 ms late) | HEVC hw, 5090 | 5,000 | 0 | 0.0 | 1 | 0 |  |  |
+| 16 frames kept open | HEVC hw, 5090 | 5,000 | 0 | 0.0 | 1 | 0 |  |  |
+| skipS, optimizeForLatency on | HEVC hw, 5090 | 6,629 | 12 | 1.8 | 6,629 | 12 | -8 (3), -6 (2), -7 (2) |  |
+| skipS, optimizeForLatency off | HEVC hw, 5090 | 6,629 | 58 | 8.7 | 6,629 | 58 | -6 (8), -7 (8), -4 (8) |  |
+| skipS, unread closed in the output callback | HEVC hw, 5090 | 6,629 | 22 | 3.3 | 6,629 | 22 | -8 (5), -31 (3), -3 (3) |  |
+| skipS, one frame kept open | HEVC hw, 5090 | 6,629 | 7 | 1.1 | 6,629 | 7 | -5 (2), -9 (1), -3 (1) |  |
+| skipS, the read frame kept open until the next output | HEVC hw, 5090 | 6,629 | 12 | 1.8 | 6,629 | 12 | -2 (2), -3 (2), -16 (2) |  |
+| skipS, read twice 20 ms apart | HEVC hw, 5090 | 6,629 | 7 | 1.1 | 6,629 | 7 | -9 (2), -13 (1), -6 (1) | 7 of 7 |
+| skipS, read 5 ms late | HEVC hw, 5090 | 6,629 | 0 | 0.0 | 6,629 | 0 |  |  |
+| every frame read in order | HEVC hw, 5090 | 6,000 | 0 | 0.0 | 1 | 0 |  |  |
+| one read after 1 to 8 closed unread | HEVC hw, 5090 | 6,629 | 82 | 12.4 | 6,629 | 82 | -7 (11), -4 (10), -5 (9) |  |
+| three reads after 10 to 185 closed unread | HEVC hw, 5090 | 1,671 | 83 | 49.7 | 557 | 83 | -3 (16), -7 (13), -10 (8) |  |
+| every frame read in order | HEVC hw, AMD | 6,000 | 0 | 0.0 | 1 | 0 |  |  |
+| one read after 1 to 8 closed unread | HEVC hw, AMD | 6,629 | 192 | 29.0 | 6,629 | 192 | -3 (48), -4 (21), -2 (21) |  |
+| three reads after 10 to 185 closed unread | HEVC hw, AMD | 1,671 | 93 | 55.7 | 557 | 93 | -3 (28), -10 (10), -7 (10) |  |
+| a seek: new decoder, key before, 3 reads | HEVC hw, AMD | 3,581 | 119 | 33.2 | 889 | 119 | -3 (44), -7 (14), -4 (11) |  |
+| read twice at once | HEVC hw, AMD | 6,629 | 112 | 16.9 | 6,629 | 112 | -3 (42), -4 (17), -2 (12) | 112 of 112 |
+| queue under pressure (64 chunks, 24 frames, read 10 ms late) | HEVC hw, AMD | 5,000 | 0 | 0.0 | 1 | 0 |  |  |
+| 16 frames kept open | HEVC hw, AMD | 5,000 | 0 | 0.0 | 1 | 0 |  |  |
+| skipS, optimizeForLatency on | HEVC hw, AMD | 6,629 | 245 | 37.0 | 6,629 | 245 | -3 (73), -4 (36), -7 (28) |  |
+| every frame read in order | H.264 hw, 5090 | 6,000 | 5 | 0.8 | 1 | 0 | -6 (5) |  |
+| one read after 1 to 8 closed unread | H.264 hw, 5090 | 6,620 | 37 | 5.6 | 6,620 | 37 | -6 (26), -18 (2), -15 (2) |  |
+| three reads after 10 to 185 closed unread | H.264 hw, 5090 | 1,668 | 28 | 16.8 | 556 | 28 | -6 (25), -8 (1), -15 (1) |  |
+| a seek: new decoder, key before, 3 reads | H.264 hw, 5090 | 3,703 | 35 | 9.5 | 932 | 35 | -6 (24), -48 (3), 3 (1) |  |
+| read twice at once | H.264 hw, 5090 | 6,620 | 15 | 2.3 | 6,620 | 15 | -6 (8), -7 (3), -8 (2) | 15 of 15 |
+| queue under pressure (64 chunks, 24 frames, read 10 ms late) | H.264 hw, 5090 | 5,000 | 0 | 0.0 | 1 | 0 |  |  |
+| 16 frames kept open | H.264 hw, 5090 | 5,000 | 0 | 0.0 | 1 | 0 |  |  |
+| skipS, optimizeForLatency on | H.264 hw, 5090 | 6,620 | 14 | 2.1 | 6,620 | 14 | -6 (8), -8 (2), -9 (2) |  |
+| skipS, optimizeForLatency off | H.264 hw, 5090 | 6,620 | 54 | 8.2 | 6,620 | 54 | -6 (30), -8 (7), -7 (4) |  |
+| skipS, unread closed in the output callback | H.264 hw, 5090 | 6,620 | 15 | 2.3 | 6,620 | 15 | -6 (8), -7 (4), -16 (1) |  |
+| skipS, one frame kept open | H.264 hw, 5090 | 6,620 | 13 | 2.0 | 6,620 | 13 | -6 (6), -17 (3), -9 (2) |  |
+| skipS, the read frame kept open until the next output | H.264 hw, 5090 | 6,620 | 141 | 21.3 | 6,620 | 141 | -6 (79), -8 (16), -15 (11) |  |
+| skipS, read twice 20 ms apart | H.264 hw, 5090 | 6,620 | 132 | 19.9 | 6,620 | 132 | -6 (66), -7 (56), -11 (4) | 132 of 132 |
+| skipS, read 5 ms late | H.264 hw, 5090 | 6,620 | 0 | 0.0 | 6,620 | 0 |  |  |
+| every frame read in order | H.264 hw, AMD | 6,000 | 1 | 0.2 | 1 | 1 | 0 (1) |  |
+| one read after 1 to 8 closed unread | H.264 hw, AMD | 6,620 | 320 | 48.3 | 6,620 | 320 | -6 (306), -13 (3), -2 (3) |  |
+| three reads after 10 to 185 closed unread | H.264 hw, AMD | 1,668 | 145 | 86.9 | 556 | 145 | -6 (126), -5 (7), -8 (3) |  |
+| a seek: new decoder, key before, 3 reads | H.264 hw, AMD | 3,700 | 158 | 42.7 | 930 | 158 | -6 (131), -48 (7), -19 (2) |  |
+| read twice at once | H.264 hw, AMD | 6,620 | 211 | 31.9 | 6,620 | 211 | -6 (98), -7 (53), -11 (48) | 211 of 211 |
+| queue under pressure (64 chunks, 24 frames, read 10 ms late) | H.264 hw, AMD | 5,000 | 0 | 0.0 | 1 | 0 |  |  |
+| 16 frames kept open | H.264 hw, AMD | 5,000 | 0 | 0.0 | 1 | 0 |  |  |
+| skipS, optimizeForLatency on | H.264 hw, AMD | 6,620 | 426 | 64.4 | 6,620 | 426 | -6 (407), -7 (6), -2 (4) |  |
+| every frame read in order | H.264 sw, 5090 | 6,000 | 0 | 0.0 | 1 | 0 |  |  |
+| one read after 1 to 8 closed unread | H.264 sw, 5090 | 6,620 | 0 | 0.0 | 6,620 | 0 |  |  |
+| three reads after 10 to 185 closed unread | H.264 sw, 5090 | 1,668 | 0 | 0.0 | 556 | 0 |  |  |
+| a seek: new decoder, key before, 3 reads | H.264 sw, 5090 | 4,201 | 0 | 0.0 | 1,054 | 0 |  |  |
+| read twice at once | H.264 sw, 5090 | 6,620 | 0 | 0.0 | 6,620 | 0 |  |  |
+| queue under pressure (64 chunks, 24 frames, read 10 ms late) | H.264 sw, 5090 | 5,000 | 0 | 0.0 | 1 | 0 |  |  |
+| 16 frames kept open | H.264 sw, 5090 | 5,000 | 0 | 0.0 | 1 | 0 |  |  |
+| skipS, optimizeForLatency on | H.264 sw, 5090 | 6,620 | 0 | 0.0 | 6,620 | 0 |  |  |
+| skipS, unread closed in the output callback | H.264 sw, 5090 | 6,620 | 0 | 0.0 | 6,620 | 0 |  |  |
+
+What it says:
+- **Every wrong frame is a first read** after frames closed unread, after a seek, or of a frame left waiting in the
+  queue (H.264 hardware read in order: 5 of 6,000, each the picture of 6 frames before; HEVC in order: 0 of 6,000).
+  Pressure on the queue (64 chunks, 24 frames out, each read 10 ms late) and 16 frames kept open gave none (5,000 each,
+  every path).
+- **The second read is right**: every wrong first read of a run that read each frame twice was right to its second
+  read, at once or 20 ms later: 477 of 477 (five runs, four paths). The repeat is not the same frame: the HEVC skipS run made twice
+  through the source caught 215 and 159; the rate repeats, the frames do not.
+- **What lowers the rate without removing it**: optimizeForLatency on (HEVC 1.8 per 1000 against 8.7 off; H.264 2.1
+  against 8.2), one frame kept open (1.1, 2.0), unread frames closed in the output callback (3.3, 2.3). Keeping the read
+  frame open until the next output does not help (21.3 on H.264).
+- **Read 5 ms late**: no wrong frame on either 5090 path (6,629 HEVC, 6,620 H.264). A candidate order of operations, but
+  measured on 13,249 reads only, not on the AMD side (the runs were planned and could not start: the user's systemd
+  manager stopped starting scopes at 07:27), and it cannot see a flush's frames (wrong to every read). Not built.
+- **Software H.264**: 0 wrong in every pattern (48,349 reads).

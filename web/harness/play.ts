@@ -81,11 +81,14 @@ const tabEngine = (power: Power) => {
 
 /** A shot's own outputs from the tab's frames: the frame source reads its frames (in order, from the key frame before),
  * each into the store, as the outputs need them (up to FAR past the frame shown). `each(k, plan)` after each output is
- * made into `codes`, with `u16` also made where `values(k)`. */
+ * made into `codes`, with `u16` also made where `values(k)`. `awaited`: every submit is awaited before the page goes on,
+ * so that the page's clock of a submit holds that submit alone: unawaited, a submit's work done is told after the source
+ * work the page starts behind it in Chrome's GPU process (copyTo, the frames written), up to 236 ms by the page's clock for a pass of
+ * 1 to 10 ms on the GPU's (check-web1, both adapters). */
 const ownShot = async (power: Power, clip: string, accel: HardwareAcceleration, first: number, c: Case,
   onFrame: (n: number, rgba: Uint8Array, kind: Kind) => Promise<void> | void,
   each: (k: number, e: Engine, sub: ReturnType<typeof submitter>, t: ReturnType<typeof tally>, u16: GPUBuffer, codes: GPUBuffer) => Promise<void>,
-  values: (k: number) => boolean, repeat = false) => {
+  values: (k: number) => boolean, repeat = false, awaited = false) => {
   const { g, e } = await tabEngine(power)
   e.forget()
   const sub = submitter(g, pacer())
@@ -122,6 +125,7 @@ const ownShot = async (power: Power, clip: string, accel: HardwareAcceleration, 
       }
       if (plan.n !== prepared) {
         await sub.group('prepare', [e.prepare(plan.n)], t)
+        if (awaited) await t.submits.at(-1)
         prepared = plan.n
       }
       if (values(k)) {
@@ -132,9 +136,11 @@ const ownShot = async (power: Power, clip: string, accel: HardwareAcceleration, 
       }
       if (repeat) {
         await sub.group('repeat', [e.repeated(plan.n, codes)], t)
+        if (awaited) await t.submits.at(-1)
         continue
       }
       await sub.group(plan.lead.translation ? 'pan' : 'zoom', [e.output(plan, s.tau, codes)], t)
+      if (awaited) await t.submits.at(-1)
       if (values(k)) await sub.group('u16', [e.u16(plan, u16)], t)
       await each(k, e, sub, t, u16, codes)
     }
@@ -200,11 +206,11 @@ export const renderOwn = async (power: Power, set: string, number: number, clip:
 /** The built path's time on one shot: the frame source (its check on) into the store, prepare once a source frame, every
  * output to codes; the GPU's own time of each kind of pass by timestamp queries, the wall from the first range asked to
  * the last output's codes, and the source's stages. Per source frame and per output. */
-export const renderTime = async (power: Power, set: string, number: number, clip: string, accel: HardwareAcceleration, repeat = false) => {
+export const renderTime = async (power: Power, set: string, number: number, clip: string, accel: HardwareAcceleration, repeat = false, awaited = false) => {
   const c = await (await fetch(`/golden/cases/${set}/${number}/case.json`)).json() as Case
   const record = parse(records[set as 'ep' | 'ys'])
   const first = record.media.first + c.frames[0]
-  const run = await ownShot(power, clip, accel, first, c, () => undefined, async () => undefined, () => false, repeat)
+  const run = await ownShot(power, clip, accel, first, c, () => undefined, async () => undefined, () => false, repeat, awaited)
   const per = (x: number, n: number) => Math.round((x / n) * 1000) / 1000
   const gpu = Object.fromEntries(Object.entries(run.settled.gpu).map(([k, v]) => [k, per(v, k === 'prepare' ? run.frames : run.outputs)]))
   return {
@@ -216,15 +222,24 @@ export const renderTime = async (power: Power, set: string, number: number, clip
   }
 }
 
-/** The page: shots `from` .. `to` of a record played on a canvas from the tab's own frames, every frame of the film
- * drawn by the tab (spec 5.6), paced by requestAnimationFrame from the first output shown. A moved shot is converted
- * as the record says; any other is shown repeated, its drawings changing half a source frame early as the
- * reference's do. The page makes each output at most LEAD outputs ahead of the one due; at a refresh whose output is
- * not finished it keeps the picture shown, shows the newest finished next, and counts that output late, per shot.
- * `capture`: the index of one shot whose every output's codes are posted to $CADENCE_OUT/results/<label>/ (not timed). */
-export const play = async (set: string, from: number, to: number, clip: string, accel: HardwareAcceleration, label: string, capture?: number) => {
-  const LEAD = 2, RING = 4
-  const { g, e } = await tabEngine('default')
+/** The page: shots `from` .. `to` of a record played from the tab's own frames, every frame of the film made by the tab
+ * (spec 5.6), paced by requestAnimationFrame from the first output made. A moved shot is converted as the record says;
+ * any other is shown repeated, its drawings changing half a source frame early as the reference's do. The page makes
+ * each output at most LEAD outputs ahead of the one due (`tune.lead`, 24: a shot's first output reads 13 frames ahead, a
+ * burst of about 210 ms; with 2, 514 to 662 of 805 outputs were late, with 8, 11 and 18, with 24 none, check-web1), and
+ * makes no luma (`tune.luma`, false: the scout's, which a page that plays from a record does not need, 3.4 to 8.0 ms a
+ * source frame); at a refresh whose output is not finished it keeps the picture
+ * shown, shows the newest finished next, and counts that output late, per shot. Drawn to a canvas on the default
+ * adapter; on the low-power one no canvas is drawn (configuring one loses the device in this rig, spec 5.5), the rest is
+ * the same. What it reports: every output's time finished against its due time (t0 + (k - k0) / fps from the first
+ * output finished: late when after it), the outputs a refresh showed, and each stage's time a source frame: the
+ * decoder, copyTo, the check, the luma, the frames written into the store (`upload`, the page's side), the GPU's clock of
+ * each kind of pass, and the draw (the page's side). `capture`: the index of one shot (-1: every shot) whose every
+ * output's codes are posted gzip'd to $CADENCE_OUT/results/<label>/<k - k0>.rgba.gz (then the times are not the play's). */
+export const play = async (set: string, from: number, to: number, clip: string, accel: HardwareAcceleration, label: string, capture?: number, power: Power = 'default',
+  tune: { lead?: number, luma?: boolean } = {}) => {
+  const LEAD = tune.lead ?? 24, RING = LEAD + 2
+  const { g, e } = await tabEngine(power)
   e.forget()
   const { device } = g
   const record = parse(records[set as 'ep' | 'ys'])
@@ -234,25 +249,49 @@ export const play = async (set: string, from: number, to: number, clip: string, 
   const moved = shots.map((s) => (s.verdict === 'moved' && s.moved!.tracks.every((t) => t.model !== 'homography') ? shotOf(s) : undefined))
   const shotOfOutput = (k: number) => shots.findIndex((s) => k >= s.first && k < s.first + s.outputs)
   for (const old of document.querySelectorAll('canvas')) old.remove()
+  const draws = power === 'default'
   const canvas = document.createElement('canvas')
   canvas.width = W
   canvas.height = H
   canvas.style.cssText = 'position:fixed;left:0;top:0;width:960px;height:540px'
   document.body.append(canvas)
-  const d = await drawer(g, canvas)
+  const d = draws ? await drawer(g, canvas) : undefined
   const sub = submitter(g, pacer())
   const t = tally()
   const ring = Array.from({ length: RING }, () => e.buffer(W * H * 4))
   const done = new Map<number, number>()
+  const finished = new Float64Array(k1 - k0)
+  const ms = stages()
+  let upload = 0, uploads = 0, drawMs = 0, drawn = 0
   let kind: Kind | undefined
-  const src = await frameSource(g, await feedOf(clip, accel), { into: (n, rgba, _row, k) => { e.put(n, rgba); kind = k } })
+  const src = await frameSource(g, await feedOf(clip, accel), {
+    luma: tune.luma ?? false,
+    into: (n, rgba, _row, k) => {
+      const u0 = performance.now()
+      e.put(n, rgba)
+      upload += performance.now() - u0
+      uploads++
+      kind = k
+    },
+  })
+  const show = (b: GPUBuffer) => {
+    if (!d) return
+    const d0 = performance.now()
+    d.show(b)
+    drawMs += performance.now() - d0
+    drawn++
+  }
   const base = record.media.first
   let read = shots[0]!.frames[0], prepared = -1, due = k0, made = k0
   const late = shots.map(() => 0), refused: number[] = []
   const posted: Promise<void>[] = []
+  const w0 = performance.now()
+  let waiting = 0
   const produce = async () => {
     for (let k = k0; k < k1; k++) {
+      const a0 = performance.now()
       while (k - due >= LEAD && due < k1) await new Promise((r) => requestAnimationFrame(r))
+      waiting += performance.now() - a0
       const i = shotOfOutput(k)
       const s = shots[i]!
       const a = s.frames[0]
@@ -264,6 +303,7 @@ export const play = async (set: string, from: number, to: number, clip: string, 
       if (need >= read) {
         const got = await src.range(base + read, base + need)
         for (const b of got.luma) b.destroy()
+        for (const key of ['decode', 'copy', 'check', 'luma', 'lumaGpu', 'wall', 'frames', 'reads'] as const) ms[key] += got.ms[key]
         if (got.verdict !== 'frames') refused.push(read)
         read = need + 1
         e.setColour(repairOf(kind!))
@@ -276,11 +316,13 @@ export const play = async (set: string, from: number, to: number, clip: string, 
       if (plan) await sub.group(plan.lead.translation ? 'pan' : 'zoom', [e.output(plan, m!.tau, target, a)], t)
       else await sub.group('repeat', [e.repeated(n, target, false, a)], t)
       await device.queue.onSubmittedWorkDone()
+      finished[k - k0] = performance.now()
       done.set(k, k % RING)
       made = k
-      if (capture === i) {
+      if (capture === i || capture === -1) {
+        // gzip'd: a page's posted bodies are kept by the browser while the harness's CDP session watches the network
         const codes = await sub.readBack(t, [[target, W * H * 4]])
-        posted.push(post(`${label}/${String(k - s.first).padStart(4, '0')}.rgba`, codes))
+        await post(`${label}/${String(k - k0).padStart(5, '0')}.rgba.gz`, await new Response(new Blob([codes]).stream().pipeThrough(new CompressionStream('gzip'))).blob())
       }
     }
   }
@@ -290,37 +332,57 @@ export const play = async (set: string, from: number, to: number, clip: string, 
   const t0 = performance.now()
   let shown = -1, refreshes = 0
   const lateOutputs: number[] = []
+  const seen = new Set<number>()
   while (due < k1) {
     await new Promise((r) => requestAnimationFrame(r))
     refreshes++
     due = Math.min(k1, k0 + Math.floor(((performance.now() - t0) / 1000) * fps))
     if (due >= k1) break
     if (done.has(due) && due !== shown) {
-      d.show(ring[done.get(due)!]!)
+      show(ring[done.get(due)!]!)
       shown = due
+      seen.add(due)
     } else if (!done.has(due)) {
       if (!lateOutputs.includes(due)) {
         lateOutputs.push(due)
         late[shotOfOutput(due)]!++
       }
       if (made > shown && made <= due) {
-        d.show(ring[done.get(made)!]!)
+        show(ring[done.get(made)!]!)
         shown = made
+        seen.add(made)
       }
     }
     for (const k of done.keys()) if (k < due - RING) done.delete(k)
   }
   await producing
+  const seconds = (performance.now() - t0) / 1000
   await Promise.all(posted)
   src.close()
   const settled = await sub.settle(t)
   for (const b of ring) b.destroy()
-  d.unconfigure()
+  d?.unconfigure()
   canvas.remove()
+  // every output against its due time from the first one finished
+  const lateness = Array.from(finished, (f, j) => f - (finished[0]! + (j * 1000) / fps))
+  const lateBy = shots.map((s) => lateness.filter((_, j) => shotOfOutput(k0 + j) === shots.indexOf(s)).filter((x) => x > 0).length)
+  const r3 = (x: number) => Math.round(x * 1000) / 1000
+  const frames = ms.reads || 1
   return {
-    set, from, to, outputs: k1 - k0, seconds: (performance.now() - t0) / 1000, refreshes, refused, info: g.info,
-    shots: shots.map((s, i) => ({ frames: s.frames, verdict: s.verdict, shown: moved[i] ? 'moved' : 'repeated', outputs: s.outputs, late: late[i] })),
-    gpu: settled.gpu, longestSubmit: settled.longestSubmit, uncaptured: [...g.uncaptured],
+    set, from, to, power, outputs: k1 - k0, seconds, refreshes, refreshRate: r3(refreshes / seconds), refused, info: g.info,
+    shots: shots.map((s, i) => ({ frames: s.frames, verdict: s.verdict, shown: moved[i] ? 'moved' : 'repeated', outputs: s.outputs, late: late[i], finishedLate: lateBy[i] })),
+    finishedLate: lateness.filter((x) => x > 0).length, latest: r3(Math.max(...lateness)), shownByRefresh: seen.size,
+    lateAtRefresh: lateOutputs.length, wallPerOutput: r3((finished.at(-1)! - w0) / (k1 - k0)), lead: LEAD, luma: tune.luma ?? false,
+    // the producer's own time an output, its waits for the consumer left out: what the page can make flat out
+    busyPerOutput: r3((finished.at(-1)! - w0 - waiting) / (k1 - k0)),
+    lateness: [0.5, 0.9, 0.99].map((q) => r3([...lateness].sort((x, y) => x - y)[Math.floor(q * (lateness.length - 1))]!)),
+    perSourceFrame: {
+      frames: ms.reads, decode: r3(ms.decode / frames), copy: r3(ms.copy / frames), check: r3(ms.check / frames), luma: r3(ms.luma / frames),
+      lumaGpu: r3(ms.lumaGpu / frames), source: r3(ms.wall / frames), upload: r3(upload / Math.max(1, uploads)),
+      gpu: Object.fromEntries(Object.entries(settled.gpu).map(([k, v]) => [k, r3(v / frames)])), draw: r3(drawMs / frames), drawn,
+    },
+    gpuPerPass: Object.fromEntries(Object.entries(settled.gpu).map(([k, v]) => [k, r3(v)])),
+    longestSubmit: settled.longestSubmit, longestGpu: settled.longestGpu, uncaptured: [...g.uncaptured],
   }
 }
 

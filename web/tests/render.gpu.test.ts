@@ -117,3 +117,39 @@ describe.for(POWERS)('a moved shot fed the reference\'s frames, on %s', (power) 
     }
   })
 })
+
+// Class 3 (spec 7): the tab's own frames of ep 348 (HEVC, hardware decode) read by the frame source into the store, put
+// right, through the engine, against the reference's frames and written outputs. The guard deciding otherwise: the guard
+// on the tab's frames is the reference's own guard on those frames to the pixel (check-web1: stopA.py, 23 outputs, 0
+// pixels, 0 values); against the reference's own frames the pixels that decide otherwise lie within the frames' own
+// difference of the guard's threshold, so their count follows how many guard pixels an output has (ep 348: 33 of 420,
+// 39 of 388, 44 and 59 of 1,267): at most 20 + 10% of the reference's guard pixels of the output.
+describe.for(POWERS)('the tab\'s own frames, on %s', (power) => {
+  it('ep 348: frames and outputs within spec 7\'s colour bounds, the guard deciding otherwise on at most 20 + 10% of the reference\'s guard pixels', { timeout: 900_000 }, async () => {
+    const answer = await call(page, 'renderOwn', [power, 'ep', 348, 'ep-all', 'prefer-hardware'], 890_000)
+    writeResult(`render-own-ep-348-${power}.json`, answer)
+    expect(answer.uncaptured).toEqual([])
+    expect(answer.refused).toBe(0)
+    expect(answer.frames.mean.map((m, c) => m <= [0.6, 0.45, 0.6][c]!)).toEqual([true, true, true])
+    expect(answer.perFrame.flatMap((p) => p.bias).every((b) => Math.abs(b) <= 0.5)).toBe(true)
+    expect(answer.frames.over4).toBeLessThanOrEqual(0.004)
+    expect(answer.outputs.mean.map((m, c) => m <= [0.9, 0.6, 0.9][c]!)).toEqual([true, true, true])
+    expect(answer.outputs.over4).toBeLessThanOrEqual(0.005)
+    expect(answer.guard.some((g) => g.theirs > 1000)).toBe(true)
+    for (const g of answer.guard) expect(g.differing).toBeLessThanOrEqual(20 + 0.1 * g.theirs)
+  })
+})
+
+// The AMD part draws the owner's desktop: every submit there stays under about 100 ms. Timed by the page awaiting each
+// submit (unawaited, the page's clock of a submit also holds the frame source's work started behind it in Chrome's GPU
+// process: 164 to 236 ms for passes of 1 to 10 ms, check-web1), and each pass on the GPU's own clock under half that.
+describe('the AMD part', () => {
+  it('ep 45 from the tab\'s own frames: every submit under 100 ms by the page, every pass under 50 ms on the GPU\'s clock', { timeout: 900_000 }, async () => {
+    const answer = await call(page, 'renderTime', ['low-power', 'ep', 45, 'ep-all', 'prefer-hardware', false, true], 890_000)
+    writeResult('render-time-ep-45-low-power.json', answer)
+    expect(answer.uncaptured).toEqual([])
+    expect(answer.refused).toBe(0)
+    expect(answer.longestGpu).toBeLessThan(50)
+    expect(answer.longestSubmit).toBeLessThan(100)
+  })
+})

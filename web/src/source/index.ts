@@ -18,6 +18,8 @@ export type Options = ReadOptions & {
   /** every frame handed on, its bytes and the row it is read with, to a store of frames (src/render: `put`); the
    * bytes are the reader's again once this returns */
   into?: (n: number, rgba: Uint8Array, row: Row, kind: Kind) => void
+  /** make each frame's luma (the scout's; default true): a page that plays from a record needs none */
+  luma?: boolean
 }
 
 /** A range of frames as the source gives it: each frame's luma (W x H half precision, two pixels a word, as the scout
@@ -96,6 +98,7 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
     try {
       read = await reader.range(first, last, async (n, bytes, row, kind) => {
         options.into?.(n, bytes, row, kind)
+        if (options.luma === false) return
         const made = await toLuma(bytes, row, keep(n), t)
         luma.set(n, made.luma)
         if (made.texture) rgba.set(n, made.texture)
@@ -114,7 +117,7 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
       drop()
       return { first, last, verdict, luma: [], rgba: new Map(), rejected, failed, passes, flushed, ms: t }
     }
-    return { first, last, verdict, luma: Array.from({ length: last - first + 1 }, (_, k) => luma.get(first + k)!), rgba, rejected, failed, passes, flushed, ms: t }
+    return { first, last, verdict, luma: options.luma === false ? [] : Array.from({ length: last - first + 1 }, (_, k) => luma.get(first + k)!), rgba, rejected, failed, passes, flushed, ms: t }
   }
 
   const close = () => {

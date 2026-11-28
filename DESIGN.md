@@ -355,12 +355,13 @@ No single score sees everything, so a change is judged on all of them together.
   neighbour is enough: ep-a326, 328 and 343 are torn from their first output, ep-a304 and 340 at their last). It
   stands beside the stuck patch, which needs no isolation. What it counts, looked at on 16 shots: backdrop held with
   a wrong front label, as a band, a block or a sliver beside a held drawing (ep-a38, 70, 304, 243, 331, 333, 334,
-  340, street-busy), and the frame's own pixels the last guard writes along a moving outline, as dots (ep-a457 in
-  every output 0.4 of a frame from its source frame, s1-day-pan, ep-a343's frayed tip). Against a look by eye of all
+  340, street-busy), and the frame's own pixels the last guard wrote along a moving outline, as dots (ep-a457,
+  s1-day-pan, until the guard wrote them moved; ep-a343's frayed tip). Against a look by eye of all
   31 converted shots of the reference episode with the owner's standard (damage on anything drawn that shows in two
   or more outputs is visible), every shot damaged at normal size reads 20 or more (ep-a70 191, ep-a38 119, down to
-  ep-a457 20) and every shot it reads under 5 on is clean, minor or damaged only when paused: so the bound is 16,
-  and 14 of the 23 layered shots are repetition until the layers stage stops making the tears. Blind by
+  ep-a457 20, its dots, 2 since the guard writes them moved) and every shot it reads under 5 on is clean, minor or
+  damaged only when paused: so the bound is 16, and 13 of the 23 layered shots are repetition until the layers stage
+  stops making the tears. Blind by
   construction to: a hold under 2 px (a track under 5 px a frame is never judged: ep-a41, 42, 362 and 518 read 0);
   rows a track brings in from outside the frame (ep-a223's gradient at the frame's bottom, in blocks over four
   outputs: 25 to 27, where the first measure counted 84 with those rows); paint no neighbour proves to move
@@ -398,7 +399,14 @@ No single score sees everything, so a change is judged on all of them together.
 **The last guard.** The scores judge the outputs as the stages made them. What is then written has every made
 up pixel and every ghost replaced by what its nearest source frame has at that place: a speck or a hairline the
 bounds let through becomes a pixel that steps as the source does (principle 4, per pixel), a ghost becomes its
-own frame's drawing. One exception: a made up pixel within 24 codes of the range of a reading of its own frame,
+own frame's drawing. Where that frame's front layer is on a moving track nothing holds still there: such a pixel
+is that frame moved instead, by the moving track whose reading's range lies nearest it (`evaluate._glides`), its
+own pixel only where no moving track reads inside the frame; in place, the old pixels of a moving outline showed as
+a row of dots (ep-a457's snout: torn 20 to 2, stuck 25 to 9; s1-day-pan: torn 46 to 1; Log Horizon 74, 300 and 546:
+41, 42 and 43 to 8, 5 and 1, all five then kept). Every output of the 23 shots with a held front is the same to the
+bit. The track is chosen by a value no reading holds, so where two moving layers meet it is chance which one is
+taken: a magenta band about a coat's edge on a sharp synthetic backdrop is written over 24 codes off on 170 of 672
+pixels, 131 with the front's track alone, and no test tells the two apart. One exception: a made up pixel within 24 codes of the range of a reading of its own frame,
 or of the other frame moved to the instant, is brought to the edge of the nearest such range where that lies
 nearer than its frame's pixel to the mean of the explained pixels in its 3 x 3. There the place moved, and its
 frame's pixel is something else (s1-day-pan: a faint halo on the sky along her outline was written as the
@@ -406,8 +414,8 @@ outline's old pixels, dark dashes; over the shot the guard moved 21,053 pixels b
 exception). Past 24 codes, or with nothing explained around it (a hole), a pixel takes its frame's pixel, and
 nothing is brought to the other frame's range where it stands, nor to what the other frame holds through its
 front, so what is written holds no ghost. A replaced
-pixel is a held one, brought to a reading or not: stuck pixels are counted with every replaced pixel at its
-frame's pixel, since a clamp of at most 24 codes leaves a held block held as seen (a block of backdrop held with
+pixel where the front holds is a held one, brought to a reading or not: stuck pixels are counted with every
+replaced pixel at what replaced it, since a clamp of at most 24 codes leaves a held block held as seen (a block of backdrop held with
 a drawing 12 codes over its frame: 145 held pixels in a window, 97 if the clamped ones were let go). So the
 exception changes what is written, never what the gate refuses. Where the other frame shows another light or
 another drawing, a near miss is brought toward it: in single outputs a few more dark pixels stay of a made up
@@ -570,9 +578,15 @@ that no frame shows (about 2% of the picture an output was filled in).
   each backdrop reading after the light it shows itself moves street-busy's fir A whole, but under ep-a304's
   translucent fire the shot's stuck patch goes from 88 to 100 of 100 in an episode's pieces: the comparison is not built. street-busy is repetition in automatic mode for them (torn 68 against 16, 94 of 198 in-between outputs over the bound). Rendering the light from the plate is worse than moving the frame's own lit pixel. Counting lit paint as like the plate where its changes fit one gain of the plate's moves the trees only through a 4 px blur that takes rims and edges for light, and tears ep-a304's pine top at 4.7 s; decided at the pixel it moves nothing; hidden near what ignores the plate it keeps the snow and loses the pine: not built (out/agents/review-layers10). So trees under a held light are still part held, part moved: ep-a304 at 4.45 to 4.8 s, street-busy at 3.7 to 4.1 s and under its first fireball, ep-a328's branch, shot 326. ep-a92's track goes on to its last frame, 0.2 to 0.8 px a frame slow of 18.4 over frames 52 to 57; the wall
   steps 6.1 to 8.0 px between its last outputs (7.4 is even), and output 144, from the last frame, still shows
-  a vertical mortar joint torn into specks. s1-day-pan is repetition in automatic mode since the torn bound (46 against 16: the dots the last guard writes
-along her outline, in 18 of its 84 in-between outputs); asked for, its layers convert with its own tracks (both
-within 0.2 px of crops on every pair), thinly: its strip is 4.7% made up (bound 5%; 4.2% with tracks corrected by hand), of which her paint on the back layer 1.6 points (the rows frames 10 and 13
+  a vertical mortar joint torn into specks. s1-day-pan converts in automatic mode since the last guard writes moved
+  (torn 1 and stuck 57 against 16 and 100; before, 46: the guard's dots along her outline in 18 of its 84 in-between
+  outputs), with its own tracks (both within 0.2 px of crops on every pair), and is NOT FIT TO SHOW (looked at on
+  its edge strips, its seams and 1:1 runs, 2026-11-28): the strip her track brings in at the frame's edge holds still beside each
+  redraw and tears the picture across its whole width, 15 to 37 rows at the top in outputs 34, 42, 49, 57, 64, 72
+  and 79 (0.57 to 1.32 s) and 22 to 35 rows at the bottom in 41, 56 and 71, her hair, eye, collar, cape and hand cut
+  and shifted; a light dash with a dark hairline beside her cape's outline on the sky in 44 and 46; a blocky light
+  patch of about 40 x 30 px in the dark trees at the right edge in 51. None is the guard's (the same before it) and
+  no score reads them: the torn patch is blind to rows a track brings in. Its layers are thin: its strip is 4.7% made up (bound 5%; 4.2% with tracks corrected by hand), of which her paint on the back layer 1.6 points (the rows frames 10 and 13
   bring in), a halo on the sky filled from a neighbour 1.5, holes 0.8, plate 0.5, soft 0.4. Its layers part by
   under a pixel a frame over the first pairs, where what is in front is chance: 0.05 px on the background's
   first five pairs adds, for one or two outputs each, faint specks along her collar (0.15 to 0.18 s), a dark dash
@@ -608,5 +622,12 @@ the stuck patch does not judge them. ep-a518 keeps a 1 px hairline 2 px off a co
   of an in-between output can come from a neighbouring drawing (1 px wide, one output long).
 - Whips where every frame is another picture are moved (Yani Neko 181, Re:Zero 775, Log Horizon 490) or refused for a
   wrong reason (Yani Neko 182).
+- Under held drawings the gate does not read the carried patch. Log Horizon 300 (frames 3284 to 3348 of run 1868,
+  the opening credits), kept since the last guard writes moved, is NOT FIT TO SHOW: the credit text, held in every
+  source frame, is moved 5 to 10 px with the pan in the in-between outputs and snaps back at the next source
+  frame (seen in 8236 to 8249; carried lasting 209, where the nine clean layered shots of the
+  reference episode read 0 to 1). Log Horizon 74 (frames 531 to 549, its two tracks 0.14 px a frame apart), kept
+  the same way, shows white 1 px dashes and specks over the cat's eye and teeth outlines in outputs 1361 to 1364
+  (carried lasting 66, on lightning that changes every frame). Log Horizon 546 is clean at normal size.
 - Several zooms at different rates in one shot (a zoom with parallax): one zoom is found, the others are not,
   so the shot is left as it is.

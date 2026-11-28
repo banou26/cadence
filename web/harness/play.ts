@@ -84,8 +84,8 @@ const tabEngine = (power: Power) => {
  * made into `codes`, with `u16` also made where `values(k)`. */
 const ownShot = async (power: Power, clip: string, accel: HardwareAcceleration, first: number, c: Case,
   onFrame: (n: number, rgba: Uint8Array, kind: Kind) => Promise<void> | void,
-  each: (k: number, e: Engine, sub: ReturnType<typeof submitter>, t: ReturnType<typeof tally>, u16: GPUBuffer) => Promise<void>,
-  values: (k: number) => boolean) => {
+  each: (k: number, e: Engine, sub: ReturnType<typeof submitter>, t: ReturnType<typeof tally>, u16: GPUBuffer, codes: GPUBuffer) => Promise<void>,
+  values: (k: number) => boolean, repeat = false) => {
   const { g, e } = await tabEngine(power)
   e.forget()
   const sub = submitter(g, pacer())
@@ -99,7 +99,8 @@ const ownShot = async (power: Power, clip: string, accel: HardwareAcceleration, 
     into: (n, rgba, _row, k) => {
       e.put(n - first, rgba)
       kind = k
-      pending.push(Promise.resolve(onFrame(n - first, rgba, k)))
+      // the bytes are the reader's again once this returns: the measure reads its own copy
+      pending.push(Promise.resolve(onFrame(n - first, rgba.slice(), k)))
     },
   })
   const ms = stages()
@@ -109,7 +110,7 @@ const ownShot = async (power: Power, clip: string, accel: HardwareAcceleration, 
   try {
     for (let k = 0; k < ts.length; k++) {
       const plan = planOf(s, ts[k]!)
-      const need = Math.min(s.count - 1, Math.max(plan.n, ...plan.candidates.map((x) => x.m), ...plan.readings.map((r) => r.frame)))
+      const need = repeat ? plan.n : Math.min(s.count - 1, Math.max(plan.n, ...plan.candidates.map((x) => x.m), ...plan.readings.map((r) => r.frame)))
       if (need >= read) {
         const got = await src.range(first + read, first + need)
         for (const b of got.luma) b.destroy()
@@ -129,9 +130,13 @@ const ownShot = async (power: Power, clip: string, accel: HardwareAcceleration, 
         encoder.clearBuffer(e.sides.v)
         g.device.queue.submit([encoder.finish()])
       }
+      if (repeat) {
+        await sub.group('repeat', [e.repeated(plan.n, codes)], t)
+        continue
+      }
       await sub.group(plan.lead.translation ? 'pan' : 'zoom', [e.output(plan, s.tau, codes)], t)
       if (values(k)) await sub.group('u16', [e.u16(plan, u16)], t)
-      await each(k, e, sub, t, u16)
+      await each(k, e, sub, t, u16, codes)
     }
   } finally {
     src.close()
@@ -195,15 +200,15 @@ export const renderOwn = async (power: Power, set: string, number: number, clip:
 /** The built path's time on one shot: the frame source (its check on) into the store, prepare once a source frame, every
  * output to codes; the GPU's own time of each kind of pass by timestamp queries, the wall from the first range asked to
  * the last output's codes, and the source's stages. Per source frame and per output. */
-export const renderTime = async (power: Power, set: string, number: number, clip: string, accel: HardwareAcceleration) => {
+export const renderTime = async (power: Power, set: string, number: number, clip: string, accel: HardwareAcceleration, repeat = false) => {
   const c = await (await fetch(`/golden/cases/${set}/${number}/case.json`)).json() as Case
   const record = parse(records[set as 'ep' | 'ys'])
   const first = record.media.first + c.frames[0]
-  const run = await ownShot(power, clip, accel, first, c, () => undefined, async () => undefined, () => false)
+  const run = await ownShot(power, clip, accel, first, c, () => undefined, async () => undefined, () => false, repeat)
   const per = (x: number, n: number) => Math.round((x / n) * 1000) / 1000
   const gpu = Object.fromEntries(Object.entries(run.settled.gpu).map(([k, v]) => [k, per(v, k === 'prepare' ? run.frames : run.outputs)]))
   return {
-    set, number, power, clip, accel, info: run.g.info, frames: run.frames, outputs: run.outputs, refused: run.refused,
+    set, number, power, clip, accel, repeat, info: run.g.info, frames: run.frames, outputs: run.outputs, refused: run.refused,
     wallPerFrame: per(run.wall, run.frames), gpuPerOutput: gpu, gpuPerFrame: per(Object.values(run.settled.gpu).reduce((a, b) => a + b, 0), run.frames),
     source: Object.fromEntries((['wall', 'decode', 'copy', 'check', 'luma', 'lumaGpu'] as const).map((k) => [k, per(run.source[k], run.frames)])),
     submits: run.settled.submits, awaited: run.settled.awaited, longestSubmit: run.settled.longestSubmit, longestGpu: run.settled.longestGpu,
@@ -317,4 +322,16 @@ export const play = async (set: string, from: number, to: number, clip: string, 
     shots: shots.map((s, i) => ({ frames: s.frames, verdict: s.verdict, shown: moved[i] ? 'moved' : 'repeated', outputs: s.outputs, late: late[i] })),
     gpu: settled.gpu, longestSubmit: settled.longestSubmit, uncaptured: [...g.uncaptured],
   }
+}
+
+/** For looking at: every output's codes of one golden shot made from the tab's own frames (what the canvas shows,
+ * unchanged), posted as RGBA to $CADENCE_OUT/results/<label>/<k>.rgba. Not timed. */
+export const renderCapture = async (power: Power, set: string, number: number, clip: string, accel: HardwareAcceleration, label: string) => {
+  const c = await (await fetch(`/golden/cases/${set}/${number}/case.json`)).json() as Case
+  const record = parse(records[set as 'ep' | 'ys'])
+  const first = record.media.first + c.frames[0]
+  const run = await ownShot(power, clip, accel, first, c, () => undefined, async (k, _e, sub, t, _u16, codes) => {
+    await post(`${label}/${String(k).padStart(4, '0')}.rgba`, await sub.readBack(t, [[codes, W * H * 4]]))
+  }, () => false)
+  return { set, number, outputs: run.outputs, refused: run.refused, info: run.g.info, uncaptured: [...run.g.uncaptured] }
 }

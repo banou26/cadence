@@ -7,6 +7,7 @@ conversion; the shots' videos are joined and the sound added at the end.
 """
 
 import argparse
+import functools
 import itertools
 import json
 import math
@@ -288,7 +289,8 @@ def _judge(ya: Tensor, yb: Tensor, back: int = 1) -> tuple[Pair, tuple]:
     tells = _textured(ya) & _textured(yb)
     ok = scores >= MATCH
     shifts = [p for p in peaks if p != (0, 0)]
-    moved = [tells & ~ok[offered.index((0, 0))] & ok[[offered.index(s) for s in _round(p) if s != (0, 0)]].any(0)
+    still = tells & ~ok[offered.index((0, 0))]
+    moved = [still & functools.reduce(torch.logical_or, [ok[offered.index(s)] for s in _round(p) if s != (0, 0)])
              for p in shifts]
     counts = [tells, tells & ~ok.any(0), tells & ok[:9 * bool(peaks)].any(0), *moved]
     share, n, missed, led, *sizes = torch.stack([tells.float().mean(), *(c.sum().float() for c in counts)]).tolist()
@@ -415,7 +417,7 @@ def _peeled(pair: Pair, n: int, scene: Tensor, stage: tuple[int, Tensor, Tensor,
     if lost >= CUT and calm >= CALM:
         (ca, wa), (cb, _) = _cells(sa, scene), _cells(small, scene)
         kept = float((((ca - cb).abs().amax(0) <= CODES) & wa).sum() / wa.sum().clamp(min=1))
-    cut = pair.cut or kept is not None and kept < STAYS
+    cut = pair.cut or pair.x is None and kept is not None and kept < STAYS
     return pair._replace(cut=cut, cover=1 - area / scene.numel(), since=n - a, lost=lost, calm=calm, kept=kept)
 
 
@@ -450,20 +452,21 @@ def cuts(frames: Iterable[Tensor], found: Scan, device: str | None = None) -> It
     before it. Measured by check-mend1 on five episodes of five series: 557 false cuts mended without the guard, which
     keeps 44 of them; none of 456 labelled true cuts and none of 26,372 made ones lost.
 
-    A pair is also a cut where the picture changes under a steady overlay (credits rolled over a montage explain their
-    own blocks by their roll, and keep the frame rich through black). The overlay: a shift, not the identity, that
-    moves blocks the identity does not explain, the one moving the most of them in a pair, within a pixel in `STEADY`
-    of the `TRAIL` pairs before; its blocks are those it moved in `HITS` of those pairs, grown by a block (the text's
-    rim, explained by its roll, would explain the scene's change too), and must cover `COVER` of the grid. The rest
-    is the scene. A frame whose scene has `TELLS` of its blocks
-    textured is judged against the last one that did (across black behind the text, the picture before it): a cut
-    where `CUT` of the scene's blocks that can tell are explained by none of the pair's motions (or, where they cannot
-    tell, of each frame's own textured scene blocks), the scene held (under `HOLD` of it unexplained) or was too flat
-    to tell in each of the `CALM` pairs before, and under `STAYS` of its `CELLS` cells of mean colour (those it covers
-    half of) stay within `CODES`. A drawing redrawn under a backdrop that glides is the scene too: it never holds long
-    on twos or threes, and after a long hold it keeps its colours. Measured on Death Note 01's ending: the four
-    picture changes missed under its rolled credits are found, with two more out of black; on five episodes of five
-    series two cuts more, a lightning flash and a burst of smoke out of dark frames, both in repeated shots.
+    A pair the camera rule did not mend is also a cut where the picture changes under a steady overlay (credits rolled
+    over a montage explain their own blocks by their roll, and keep the frame rich through black). The overlay: a shift,
+    not the identity, that moves blocks the identity does not explain, the one moving the most of them in a pair, within
+    a pixel in `STEADY` of the `TRAIL` pairs before; its blocks are those it moved in `HITS` of those pairs, grown by a
+    block (the text's rim, explained by its roll, would explain the scene's change too), and must cover `COVER` of the
+    grid. The rest is the scene. A frame whose scene has `TELLS` of its blocks textured is judged against the last one
+    that did (across black behind the text, the picture before it): a cut where `CUT` of the scene's blocks that can
+    tell are explained by none of the pair's motions (or, where they cannot tell, of each frame's own textured scene
+    blocks), the scene held (under `HOLD` of it unexplained) or was too flat to tell in each of the `CALM` pairs before,
+    and under `STAYS` of its `CELLS` cells of mean colour (those it covers half of) stay within `CODES`. A drawing
+    redrawn under a backdrop that glides is the scene too: it never holds long on twos or threes, and after a long hold
+    it keeps its colours. Measured on Death Note 01's ending: the four picture changes missed under its rolled credits
+    are found, with two more out of black; on five episodes of five series two cuts more, a lightning flash and a burst
+    of smoke out of dark frames, both in repeated shots; on three more, a true cut, one 3 frames late and two false (a
+    foot redrawn in a walk; a fly-over judged 32 frames back).
 
     Measured on 00:03:30 to 00:05:30 of Mushoku Tensei S2 01 (2878 frames, 31 cuts): every cut at 0.94 or more,
     every other pair at 0.69 or less (a crowd walking out of frame), a snowy night at 0.64.
@@ -477,7 +480,8 @@ def cuts(frames: Iterable[Tensor], found: Scan, device: str | None = None) -> It
             pair = _patient('while the cuts were sought', _goes, pair, n, held | behind, y, small)
         mask = _overlay(trail) if len(trail) >= STEADY else None
         scene = None if mask is None else ~mask
-        shows = scene is not None and float((own & scene).sum()) >= TELLS * float(scene.sum())
+        told, area = (0, 0) if scene is None else torch.stack([(own & scene).sum(), scene.sum()]).tolist()
+        shows = scene is not None and told >= TELLS * area
         if shows and stage is not None:
             pair = _patient('while the cuts were sought', _peeled, pair, n, scene, stage, y, small, step, calm)
         calm = 0 if scene is None or shows and (pair.lost is None or pair.lost >= HOLD) else calm + 1

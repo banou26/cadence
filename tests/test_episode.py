@@ -299,7 +299,7 @@ def recut(path):
         alone = np.minimum(p['alone first'], p['alone second'])
         cut = np.where(np.isnan(alone), (p['tells'] >= z['TELLS']) & (p['unexplained'] >= z['CUT']), alone >= z['CUT'])
         goes = (p['x'] >= z['GOES']) & (p['before'] >= z['BEFORE']) & (p['layout'] >= z['LAID'])
-        rolled = (p['lost'] >= z['CUT']) & (p['calm'] >= z['CALM']) & (p['kept'] < z['STAYS'])
+        rolled = (p['lost'] >= z['CUT']) & (p['calm'] >= z['CALM']) & (p['kept'] < z['STAYS']) & np.isnan(p['x'])
     return [0, *(np.flatnonzero((cut & ~goes) | rolled) + 1)]
 
 
@@ -499,6 +499,9 @@ ROLLS = {
     'the montage black 14 frames, then a picture elsewhere: judged alone against the one before the black': (
         lambda: credits([montage(21, 0.15, slice(0, 130))] * 20 + [montage(0, 0.06, slice(0, 0))] * 14
                         + [montage(22, 0.55, slice(140, 270))] * 6, 200, 2), [0, 34]),
+    'a montage panned 4 px a frame under the roll, then held: the pan forgotten, a cut at 44': (
+        lambda: credits([over(torch.full(SIZE, 0.06), (slice(None), slice(300, 480), cells(21, 300, lo=0.15, span=0.3)[
+            :, 4 * min(k, 23):4 * min(k, 23) + 180])) for k in range(44)] + [montage(22, 0.55)] * 8, 200, 2), [0, 44]),
     'credits rolled over one picture': (lambda: credits([montage(21, 0.15)] * 30, 200, 2), [0]),
     'credits rolled over a picture whose light halves in one frame': (
         lambda: credits([montage(22, 0.55)] * 20 + [montage(22, 0.55) * 0.5] * 8, 200, 2), [0]),
@@ -530,6 +533,30 @@ def test_a_picture_that_changes_under_a_steady_overlay_is_a_cut_and_a_drawing_re
                                       for n in want[1:])
     episode._record(found, tmp_path / 'scan.npz')
     assert recut(tmp_path / 'scan.npz') == want and sorted(found.around) == kept(found, len(frames))
+
+
+def test_a_cut_the_detector_calls_under_a_steady_overlay_stays_one_before_the_scene_held(device):
+    """Credits rolled in a narrow column over a picture that cuts at 20 and again 3 frames later: the detector calls
+    both on the whole frame, and the second, before the scene held, is still a cut."""
+    pictures = [cells(seed, SIZE[1], lo=lo, span=0.3) for seed, lo in ((21, 0.15), (22, 0.55), (23, 0.35))]
+    frames = [io.to_u16(f.expand(3, -1, -1)).to(device) for f in credits(
+        [pictures[0]] * 20 + [pictures[1]] * 3 + [pictures[2]] * 5, 64, 2)]
+    found = scan(frames)
+    assert found.cuts == [0, 20, 23] and found.pairs[22].cover is not None and found.pairs[22].calm < episode.CALM
+
+
+def test_a_pair_the_camera_rule_mended_is_no_cut_under_a_steady_overlay(device):
+    """The scene's picture changes after it held, but the camera rule found the motion going on across the pair and
+    mended it (Megami 03, 29167: a sheet of paper pulled down while a sticker over it goes): no cut. Not mended, the
+    same pair is one."""
+    smalls = [episode._small(io.to_u16(montage(seed, lo).expand(3, -1, -1)).to(device)) for seed, lo in ((21, 0.15), (22, 0.55))]
+    ys = [episode._luma(s) for s in smalls]
+    scene = torch.zeros(ys[0].shape[0] // episode.BLOCK, ys[0].shape[1] // episode.BLOCK, dtype=torch.bool, device=device)
+    scene[:, 19:] = True
+    stage, step = (0, ys[0], smalls[0], episode._textured(ys[0])), episode._judge(ys[0], ys[1])[1]
+    judged = [episode._peeled(episode.Pair(0.5, 0.9, False, x=x), 1, scene, stage, ys[1], smalls[1], step, episode.CALM)
+              for x in (0.3, None)]
+    assert [p.cut for p in judged] == [False, True] and all(p.kept < episode.STAYS <= episode.CUT <= p.lost for p in judged)
 
 
 def test_a_steady_overlay_is_the_blocks_its_shift_moved_twice_grown_by_a_block():

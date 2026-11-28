@@ -742,3 +742,107 @@ What it says:
   measured on 13,249 reads only, not on the AMD side (the runs were planned and could not start: the user's systemd
   manager stopped starting scopes at 07:27), and it cannot see a flush's frames (wrong to every read). Not built.
 - **Software H.264**: 0 wrong in every pattern (48,349 reads).
+
+## The first pictures (render1, 2026-11-28)
+
+A moved shot shown from a record of the reference's verdicts and tracks, every output made by the tab: the nearest
+frame moved by the lead, the border filled from the frames that show it, the last guard on the border only, the codes,
+a canvas. The specification is `out/agents/render1/spec.md`; the build's folder `out/agents/render1b/` (its golden
+cases, 18 GB, in `golden/`, not in git; `progress.txt`; every log).
+
+**The reference, the records and the cases.** Snapshot `4cd700b` (HEAD at the start; `cb77731`, which landed during the
+build, changes the guard only in the layered mode: moved shots and these cases are unchanged by it). `tools/record.py`:
+
+- `record-ep.json` (77,755 bytes; 548 shots, 8 moved) from run 1867 (c779197, the cut list HEAD makes; the 10 bit
+  decode is the same bits since bffcc9c): every moved shot tracked again gives the run's tracks (`episode._brief`) on 8
+  of 8. Its shot numbers are 1867's: the specification's 41, 45, 46, 209, 231, 252, 372, 526 (run 1866) are 40, 44, 45,
+  205, 227, 247, 348, 498 here; 348 is 24480 to 24488, 9 frames (6 in 1866).
+- `record-ys.json` (243,432 bytes; 1,094 shots, 16 moved) from run 1863 (984dfca, before the 8 bit decode's repair and
+  the gate's changes): its 21 moved shots tracked again at HEAD all give other briefs (the decode moved every 8 bit
+  frame by 1.3 to 2.5 codes), so each was judged again by `cli.choose` in auto at HEAD (`--regate`): 16 stay moved, 83,
+  177 and 735 are repetition now, 175 layers, 1034 has no moving track. Its other shots keep 1863's verdicts and cut
+  list. `record-ys.changed.json` (in the build's folder) keeps the briefs then and now and the tracks made now of 83,
+  175, 177 and 735.
+- 14 golden shots: ep 348, 205, 44, 227, 40, 45, 498, 247; ys 177, 178, 175, 1091, 83, 996 (83, four tracks and eight
+  readings, 259 guard pixels, replaces 1034; 175 and 177 are cases of the moved path asked for). The tool's second
+  making of every output by the lines of spec section 1 equals `cli.choose`'s to the bit on 2,612 of 2,612 outputs, and
+  no pixel frame n shows is bad, a ghost or changed (spec 1.5's proof, asserted on every output).
+
+**Class 1, equal to the bit, both adapters** (`tests/render.gpu.test.ts`, the reference's frames through the store):
+the 11 shots a translation leads, 2,213 outputs, every one's uint16 and codes equal by SHA-256 on the 5090 and on the
+AMD part; the 233 outputs stored whole equal value by value (inside, filled and guarded pixels), their border maps
+(missing, bad, ghost, brought to a reading) and the frame that filled each pixel equal on every pixel, and the moved
+picture before the fill equal to the bit. Node tests: the record's doubles through JSON; every shot's first output and
+count of both records (their sums are the runs' 85,230 and 85,115); every output's time and frame, every track's matrix
+and every reading's (to the bit for translation and identity tracks, within 1e-11 for a similarity: LAPACK's bits),
+every kernel weight; the host's plan of every output (what frame n shows, the fill's frames and counts, the readings).
+The reference's `to_float` is `f32(u) * f32(1 / 65535)` (torch divides by a scalar as a multiply by its reciprocal),
+not the rounded quotient; the tab's table is the reference's own.
+
+**Class 2, the zooms** (ep 247, ys 178, ys 175; 399 outputs, 129 stored whole), both adapters: every stored value
+within 1 unit of 16 bits (at most 28,009 values an output 1 unit off), no pixel of a map or of the filling frame
+different; the outputs at whole instants (copies) equal by hash. A zoom's matrix at an instant is a homography (its
+corners are interpolated one by one, then solved by `_from_corners`): the displacement carries its perspective terms
+(without them, values up to 5,172 units off and 236 map pixels; spec 6.4 left them out).
+
+**Class 3, the tab's own frames** (`harness/play.ts` `renderOwn`: the frame source reads the shot into the store, put
+right by spec 5.2 with GAIN = 65283 / 65535 as the reference's decode now has it; against the reference's frames and
+its written outputs stored whole; 8 bit codes = uint16 / 256; mean |d|, mean d, 99.9th percentile, largest, r g b;
+the same on both adapters to every digit):
+
+| shot, path | frames: mean | bias | 99.9th | largest | over 4 | outputs: mean | over 4 | guard pixels ours / reference / differing, most an output |
+| --- | --- | --- | --- | --- | ---: | --- | ---: | --- |
+| ep 348, HEVC | 0.38 / 0.27 / 0.37 | +0.16 / +0.12 / +0.09 | 3.7 / 1.1 / 2.9 | 8.9 / 2.9 / 7.1 | 0.08% | 0.38 / 0.27 / 0.37 | 0.08% | 1294 / 1267 / **59** |
+| ep 205, HEVC | 0.48 / 0.27 / 0.46 | +0.24 / +0.15 / +0.08 | 3.8 / 1.0 / 4.2 | 13.7 / 4.2 / 11.7 | 0.15% | 0.45 / 0.26 / 0.43 | 0.13% | 0 / 0 / 0 |
+| ep 44, HEVC | 0.40 / 0.27 / 0.40 | -0.02 / +0.04 / +0.10 | 3.8 / 1.0 / 4.0 | 8.2 / 2.5 / 8.8 | 0.14% | 0.39 / 0.26 / 0.39 | 0.14% | 26 / 20 / 10 |
+| ep 45, HEVC | 0.45 / 0.29 / 0.46 | -0.12 / -0.08 / -0.05 | 4.4 / 1.2 / 4.2 | 12.1 / 3.8 / 15.3 | 0.22% | 0.45 / 0.29 / 0.46 | 0.27% | 15 / 12 / 5 |
+| ep 247, HEVC (zoom) | 0.40 / 0.25 / 0.37 | +0.25 / +0.10 / -0.05 | 3.8 / 1.0 / 4.5 | 8.0 / 2.3 / 8.6 | 0.22% | 0.39 / 0.24 / 0.36 | 0.17% | 285 / 283 / 5 |
+| ys 177, H.264 hardware | 0.34 / 0.22 / 0.31 | -0.03 / -0.03 / -0.04 | 1.6 / 0.7 / 1.2 | 7.3 / 2.0 / 7.3 | 0.001% | 0.31 / 0.21 / 0.29 | 0.002% | 0 / 0 / 0 |
+| ys 177, H.264 software | 0.32 / 0.26 / 0.46 | -0.06 / -0.02 / +0.36 | 1.6 / 0.8 / 1.6 | 7.5 / 2.0 / 7.4 | 0.001% | 0.30 / 0.24 / 0.44 | 0.002% | 0 / 0 / 0 |
+| ys 83, H.264 hardware | 0.40 / 0.29 / 0.41 | -0.02 / -0.08 / -0.03 | 4.8 / 8.6 / 7.1 | 24.0 / 14.1 / 30.2 | 1.13% | 0.38 / 0.27 / 0.39 | 0.83% | 104 / 99 / 15 |
+| ys 83, H.264 software | 0.38 / 0.28 / 1.75 | +0.05 / +0.08 / +1.70 | 4.8 / 1.8 / 11.3 | 23.8 / 8.0 / 34.0 | 4.21% | 0.36 / 0.27 / 1.70 | 3.43% | 98 / 99 / 7 |
+
+- Every frame's mean signed difference lies within 0.26 codes on the HEVC shots (spec 7: 0.5). The HEVC bounds of spec
+  7 hold for the frames (mean 0.6 / 0.45 / 0.6, 0.4% over 4) and for the outputs (0.9 / 0.6 / 0.9, 0.5% over 4) on all
+  five shots; **the bound on guard pixels deciding otherwise (20 an output) is broken on ep 348** (59 of 1,294 in one
+  output: the spec set it from shots with at most 285; each such pixel shows its own frame's pixel or the moved one).
+- The H.264 episode has no bias any more: the reference's 8 bit decode now uses `accurate_rnd` (bffcc9c), and the
+  hardware path lies within 0.04 codes of it at the mean (spec 5.3 measured 1.5 to 1.9 against the old decode).
+  The software path (I420, read with its own BT.709 matrix, R the identity) is +0.36 and +1.70 codes in blue on these
+  two shots, and ys 83's hardware path 8.6 codes in green at the 99.9th percentile: the H.264 paths have no offsets of
+  their own measured (spec 5.2's table has zeros there); not repaired, the bounds are the HEVC episode's.
+
+**Colour findings that outlive this slice** (spec 5, confirmed by the built path): a hardware frame is the BT.601
+conversion, a 10 bit one cut to 8 bits (offsets 0.40, 0.51, 0.49 codes of Y', Cb, Cr), chroma not interpolated;
+the repair is one matrix and one offset a frame kind (`source/host.ts` `repairOf`, keyed as `rowOf`); the canvas is the
+preferred format (`rgba8unorm` here), `srgb`, opaque, the codes written as c / 255: a screenshot equals the codes on
+every value (6.2 M); `bgra8unorm` with `display-p3` changes them (the test's mutation), `display-p3` with `rgba8unorm`
+does not here. On the AMD part no canvas is drawn in this rig (the device is lost; spec 5.5).
+
+**Time** (`renderTime`: the frame source with its check reading the shot, prepare once a source frame, every output to
+codes, nothing read back; the GPU's clock of each pass by timestamp queries; the 5090 carried two other agents' jobs at
+every sample (review-roll1, review-guard2), load 6 to 7: upper bounds; the AMD part idle):
+
+| ms | 5090, GPU an output | 5090, a source frame: GPU / wall | AMD, GPU an output | AMD, a source frame: GPU / wall (share of 41.7) |
+| --- | ---: | ---: | ---: | ---: |
+| prepare (once a source frame) | 0.02 | | 1.04 to 1.27 | |
+| ep 45, a pan (297 outputs) | 0.07 | 0.20 / 27.9 | 3.93 | 10.8 / 26.9 (64%) |
+| ep 40, a pan | 0.09 | 0.24 / 35.5 | 4.66 | 12.7 / 32.0 (77%) |
+| ys 177, a diagonal pan, H.264 | 0.09 | 0.25 / 38.4 | 5.71 | 15.5 / 39.0 (94%) |
+| ep 247, a zoom | 0.21 | 0.57 / 32.5 | 12.85 | 34.4 / 41.5 (100%) |
+| ep 45 shown repeated | 0.018 | 0.07 / 33.1 | 1.45 | 4.8 / 33.4 (80%) |
+
+- The wall is the frame source's (copyTo, the check, the decoder: 25 to 40 ms a frame here, on a busy machine; 11 to
+  12 on a quiet card, decode1): on the 5090 the render is under 1% of it, on the AMD part a pan's render a third.
+- Longest single job on the AMD part, GPU clock: 19.9 ms (a zoom output fed the reference's frames), 8.5 ms a pan;
+  the pace cuts nothing (one output is one job). **Longest submit by the page's clock 164 ms on the AMD part (188 on
+  the 5090)**, while its GPU clock read 8.5 ms: a wait of the page, not the GPU's work; it crosses the spec's mark of
+  about 100 ms as written and is reported, not explained.
+- One GPU process crash (exit 139) on the default adapter at the first run of a changed shader; not seen again in the
+  more than 20 rig runs after it.
+
+**What the engine repeats**: a shot whose verdict is not `moved`, one with a homography track (none occurs), and, in
+the page, a range the source refuses. **Not built** (a stop mark reached first, the guard bound above): the page that
+plays a range (`harness/play.ts` `play` is written, never run), its count of late outputs, a canvas on the AMD part;
+and what spec 14 leaves out. **To look at**: `out/agents/render1b/see/ep45-tab-60fps.mp4` (ep 45, a fast pan, its 297
+outputs made from the tab's own frames, the codes the canvas shows) and five full outputs as PNG beside it.

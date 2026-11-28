@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>cadence player</title>
+    <style>
+      :root { color-scheme: dark; --bg: #111; --fg: #ddd; --dim: #888; }
+      body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.4 system-ui, sans-serif; }
+      main { max-width: 1280px; margin: 0 auto; padding: 16px; }
+      #drop { border: 2px dashed var(--dim); padding: 32px; text-align: center; border-radius: 8px; }
+      #drop.over { border-color: var(--fg); }
+      canvas { display: block; width: 100%; aspect-ratio: 16 / 9; background: #000; }
+      .bar { display: flex; gap: 12px; align-items: center; margin: 8px 0; }
+      .bar input[type=range] { flex: 1; }
+      #numbers, #time { font-variant-numeric: tabular-nums; color: var(--dim); }
+      button { min-width: 72px; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <div id="drop">Choose or drop the episode's video file (its record is found by the file's name, or drop its record .json with it)<br /><br />
+        <input id="file" type="file" multiple accept=".mkv,.json,video/*,application/json" /></div>
+      <div id="player" hidden>
+        <canvas id="canvas" width="1920" height="1080"></canvas>
+        <div class="bar"><button id="toggle">Play</button><input id="seek" type="range" min="0" max="1" step="any" value="0" /><span id="time"></span></div>
+        <div id="numbers"></div>
+      </div>
+    </main>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

@@ -7,3 +7,11 @@ The browser engine of cadence (24 fps anime to 60 fps) in WebGPU and WebCodecs, 
 `npm run test:gpu` runs the GPU tests in real Chrome inside a nested headless compositor (`rig/run.sh`): no window, no sound. It needs `CADENCE_OUT` (results, profiles, logs), and reads `CADENCE_GOLDEN` (the golden arrays) and `CADENCE_HOLD` (files whose presence forbids a run, `:` between). Chrome runs as a viewer's, without WebGPU developer features, unless `CADENCE_DEVELOPER=1`.
 
 Golden arrays are not in git: `tools/golden.py` (the scout's) and `tools/record.py` (the render's records and moved shots) write them from the reference into `$CADENCE_GOLDEN`; the node tests that need them are skipped without it. `NOTES.md` holds what was measured.
+
+## The player: an episode played in your own Chrome
+
+1. `cd web && npm ci --ignore-scripts` once, then `npm run dev` (the dev server on 127.0.0.1:4560).
+2. Open http://127.0.0.1:4560/play/ in Chrome (`?power=low-power` plays on the integrated GPU).
+3. Choose the episode's .mkv with the picker, or drop it on the page: its record is found by the file's name among `tests/golden/record-*.json` (or drop its record .json together with it).
+4. Play and Pause (or Space), and the bar to seek to any time.
+5. The line below counts the outputs shown, those late (the latest, ms), the shots converted and those fallen back (and why), and the loop's ms of each 41.7 ms source frame.

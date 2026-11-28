@@ -300,8 +300,8 @@ def _patch(made: dict, layered: bool) -> str | None:
         return (f'a drawing of {made["carried lasting"]} pixels moved though the frames show it holding still, in a '
                 f'{evaluate.WINDOW} px window, over {CARRIED} in two frame pairs or more')
     if made['border blob'] > BORDER:
-        return (f"a moving drawing torn at the frame's edge: {made['border blob']} pixels held in place in the rows "
-                f'its track brings in, in a {evaluate.WINDOW} px window, over {BORDER}')
+        return (f"a moving drawing torn at the frame's edge: {made['border blob']} pixels in the rows its track "
+                f'brings in that the other frame does not show, in a {evaluate.WINDOW} px window, over {BORDER}')
     return None
 
 

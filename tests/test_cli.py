@@ -645,6 +645,6 @@ def test_a_drawing_torn_at_the_frames_edge_refuses_layers(monkeypatch, device):
     assert plans[99].mode == 'layers' and plans[99].made['border blob'] == 0
     edge = plans[2].tried['layers']['border blob']
     assert plans[2].mode == 'repeat' and edge > cli.BORDER
-    assert plans[2].why[-1] == (f"layers ruled out: a moving drawing torn at the frame's edge: {edge} pixels held in "
-                                f"place in the rows its track brings in, in a {evaluate.WINDOW} px window, over "
-                                f"{cli.BORDER}")
+    assert plans[2].why[-1] == (f"layers ruled out: a moving drawing torn at the frame's edge: {edge} pixels in the "
+                                f"rows its track brings in that the other frame does not show, in a {evaluate.WINDOW} "
+                                f"px window, over {cli.BORDER}")

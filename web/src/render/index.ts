@@ -1,0 +1,264 @@
+/** The tab's first pictures (spec 6): frames in a store on the card, a moved shot's output made from the store and a
+ * plan the host makes (host.ts), its codes left in a buffer the caller owns, and a canvas that shows them. */
+
+import type { Gpu } from '../device.ts'
+import type { Weighted } from '../submit.ts'
+import type { Move, Plan } from './host.ts'
+import type { Repair } from '../source/host.ts'
+
+import { H, W } from '../host.ts'
+import { repairMatrix, UNIT } from '../source/host.ts'
+import arithmetic from '../wgsl/arithmetic.wgsl?raw'
+import drawWgsl from '../wgsl/draw.wgsl?raw'
+import renderWgsl from '../wgsl/render.wgsl?raw'
+import { DISPLAY, GAIN, NEAR32 } from './host.ts'
+
+/** Frames live on the card in a texture array of LAYERS layers, frame n in layer n mod LAYERS: an output reads frames
+ * within FAR (12) of its time, so 25 are live. */
+export const LAYERS = 32
+const READINGS = 16
+const CANDIDATES = 24
+const MOVE_WORDS = 36
+const PLAN_WORDS = 8 + MOVE_WORDS + CANDIDATES * (4 + MOVE_WORDS) + READINGS * (8 + MOVE_WORDS)
+/** Per reading, its columns' and rows' positions and whether each lies inside: 2 (W + H) floats. */
+const POSITIONS = 2 * (W + H)
+/** Plans in flight: every job of one submit needs its own (writeBuffer lands before the submit runs). */
+const SLOTS = 32
+
+export type Source = 'reference' | 'tab'
+
+const STORAGE = 0x80, COPY_DST = 0x08, COPY_SRC = 0x04, UNIFORM = 0x40
+
+/** The engine on one device. `source` 'reference': frames are the reference's uint16 (rgba16uint, read through its own
+ * to_float table, given as `table`); 'tab': the bytes VideoFrame.copyTo gives (rgba8uint), put right by `repair`. */
+export const engine = async (g: Gpu, source: Source, table?: Float32Array) => {
+  const { device } = g
+  const reference = source === 'reference'
+  const code = arithmetic + '\n' + renderWgsl
+  const layout = device.createBindGroupLayout({
+    entries: [
+      { binding: 0, visibility: 4, texture: { sampleType: 'uint', viewDimension: '2d-array' } },
+      { binding: 1, visibility: 4, buffer: { type: 'read-only-storage' } },
+      { binding: 2, visibility: 4, buffer: { type: 'uniform' } },
+      { binding: 3, visibility: 4, buffer: { type: 'read-only-storage' } },
+      ...[5, 6, 7, 8, 9, 10].map((binding) => ({ binding, visibility: 4, buffer: { type: 'storage' as const } })),
+    ],
+  })
+  const pipes = new Map<string, GPUComputePipeline>()
+  const make = async (entry: string, constants: Record<string, number> = {}) => {
+    const module = device.createShaderModule({ label: 'render', code })
+    const messages = (await module.getCompilationInfo()).messages.filter((m) => m.type !== 'info')
+    if (messages.length) throw new Error(`render.wgsl: ${messages.map((m) => `${m.type} ${m.lineNum}:${m.linePos} ${m.message}`).join('; ')}`)
+    const pipe = await device.createComputePipelineAsync({
+      label: entry, layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
+      compute: { module, entryPoint: entry.split(':')[0]!, constants: { REFERENCE: reference ? 1 : 0, ...constants } },
+    })
+    pipes.set(entry, pipe)
+  }
+  await Promise.all(['prepare', 'rows', 'columns', 'zoom', 'borderA', 'borderB', 'codes', 'repeated', 'u16s'].map((e) => make(e)))
+  await make('u16s:repeat', { REPEAT: 1 })
+
+  const store = device.createTexture({
+    size: [W, H, LAYERS], format: reference ? 'rgba16uint' : 'rgba8uint',
+    usage: 0x02 /* COPY_DST */ | 0x04 /* TEXTURE_BINDING */,
+  })
+  const view = store.createView({ dimension: '2d-array' })
+  const inStore = new Int32Array(LAYERS).fill(-1)
+  const buffer = (size: number, usage = STORAGE | COPY_DST | COPY_SRC) => device.createBuffer({ size: Math.max(16, Math.ceil(size / 16) * 16), usage })
+  const values = reference ? table! : UNIT
+  if (values.length !== (reference ? 65536 : 256)) throw new Error('render: the table of values has the wrong length')
+  const tableBuffer = buffer(values.byteLength)
+  device.queue.writeBuffer(tableBuffer, 0, values)
+  const colour = buffer(80, UNIFORM | COPY_DST)
+  const picture = () => buffer(W * H * 16)
+  const P = picture(), tmp = picture(), movedBuffer = picture(), sideV = picture(), sideN = picture()
+  const dummies = Array.from({ length: 6 }, () => buffer(16))
+  const slots = Array.from({ length: SLOTS }, () => ({ plan: buffer((PLAN_WORDS + READINGS * POSITIONS) * 4) }))
+  let slot = 0
+
+  /** The repair of the tab's frames (ignored for the reference's). */
+  const setColour = (repair?: Repair) => {
+    const data = new Float32Array(20)
+    if (repair && !reference) {
+      const { m, o } = repairMatrix(repair)
+      data.set([...m[0]!, 0, ...m[1]!, 0, ...m[2]!, 0, ...o, 0])
+    }
+    data.set([GAIN, DISPLAY, 0, 0], 16)
+    device.queue.writeBuffer(colour, 0, data)
+  }
+  setColour(undefined)
+
+  /** Frame `n` into its layer: RGBA bytes (tab) or 4 uint16 a pixel (reference). */
+  const put = (n: number, data: Uint8Array | Uint16Array) => {
+    const layer = n % LAYERS
+    device.queue.writeTexture({ texture: store, origin: [0, 0, layer] }, data, { bytesPerRow: W * (reference ? 8 : 4), rowsPerImage: H }, [W, H, 1])
+    inStore[layer] = n
+  }
+  const layerOf = (n: number) => {
+    const layer = n % LAYERS
+    if (inStore[layer] !== n) throw new Error(`render: frame ${n} is not in the store (layer ${layer} holds ${inStore[layer]})`)
+    return layer
+  }
+
+  const writeMove = (u: Uint32Array, f: Float32Array, i: Int32Array, at: number, m: Move, rect?: [number, number, number, number]) => {
+    const general = !m.translation
+    u[at] = general ? 1 : 0
+    u[at + 1] = m.y.whole ? 1 : 0
+    u[at + 2] = m.x.whole ? 1 : 0
+    u[at + 3] = rect ? 1 : 0
+    i[at + 4] = m.y.base
+    i[at + 5] = m.x.base
+    if (rect) i.set(rect, at + 6)
+    f.set(m.y.w, at + 12)
+    f.set(m.x.w, at + 20)
+    f.set(m.e, at + 28)
+  }
+
+  /** The plan's words, into the next slot; `n` the frame whose layer is `plan.layer`. A plan's frames are its shot's,
+   * the store's are `base` + those. */
+  const writePlan = (n: number, plan?: Plan, tau = 0, base = 0) => {
+    const s = slots[slot]!
+    slot = (slot + 1) % SLOTS
+    const words = new ArrayBuffer(PLAN_WORDS * 4)
+    const u = new Uint32Array(words), f = new Float32Array(words), i = new Int32Array(words)
+    f[0] = 0
+    f[1] = tau
+    f[2] = NEAR32
+    u[3] = layerOf(base + n)
+    if (plan) {
+      if (plan.candidates.length > CANDIDATES || plan.readings.length > READINGS) throw new Error('render: too many candidates or readings')
+      u[4] = plan.candidates.length
+      u[5] = plan.readings.length
+      writeMove(u, f, i, 8, plan.lead, plan.rect)
+      plan.candidates.forEach((c, k) => {
+        const at = 8 + MOVE_WORDS + k * (4 + MOVE_WORDS)
+        u[at] = layerOf(base + c.m)
+        i[at + 1] = c.m - plan.n
+        writeMove(u, f, i, at + 4, c.move, c.rect)
+      })
+      const positions = new Float32Array(READINGS * POSITIONS)
+      plan.readings.forEach((r, k) => {
+        const at = 8 + MOVE_WORDS + CANDIDATES * (4 + MOVE_WORDS) + k * (8 + MOVE_WORDS)
+        u[at] = layerOf(base + r.frame)
+        u[at + 1] = r.kind === 'own' ? 0 : r.kind === 'stands' ? 1 : 2
+        u[at + 2] = r.frame === plan.n && r.track === plan.leadTrack ? 1 : 0
+        u[at + 3] = r.positions ? 1 : 0
+        u[at + 4] = k * POSITIONS
+        writeMove(u, f, i, at + 8, r.move)
+        if (r.positions) {
+          const p = r.positions
+          positions.set(p.xs, k * POSITIONS)
+          positions.set(p.ys, k * POSITIONS + W)
+          positions.set(Float32Array.from(p.inX), k * POSITIONS + W + H)
+          positions.set(Float32Array.from(p.inY), k * POSITIONS + 2 * W + H)
+        }
+      })
+      device.queue.writeBuffer(s.plan, PLAN_WORDS * 4, positions, 0, plan.readings.length * POSITIONS)
+    }
+    device.queue.writeBuffer(s.plan, 0, words)
+    return s
+  }
+
+  const group = (s: { plan: GPUBuffer }, b: { src?: GPUBuffer, dst?: GPUBuffer, moved?: GPUBuffer, v?: GPUBuffer, n?: GPUBuffer, out?: GPUBuffer }) =>
+    device.createBindGroup({
+      layout,
+      entries: [
+        { binding: 0, resource: view },
+        { binding: 1, resource: { buffer: tableBuffer } },
+        { binding: 2, resource: { buffer: colour } },
+        { binding: 3, resource: { buffer: s.plan } },
+        ...[b.src, b.dst, b.moved, b.v, b.n, b.out].map((x, k) => ({ binding: 5 + k, resource: { buffer: x ?? dummies[k]! } })),
+      ],
+    })
+  const run = (pass: GPUComputePassEncoder, entry: string, bindGroup: GPUBindGroup, groups: [number, number?]) => {
+    pass.setPipeline(pipes.get(entry)!)
+    pass.setBindGroup(0, bindGroup)
+    pass.dispatchWorkgroups(...groups)
+  }
+  const frame16: [number, number] = [Math.ceil(W / 16), Math.ceil(H / 16)]
+
+  /** The working values of frame n into P: once a source frame. */
+  const prepare = (n: number, base = 0): Weighted => {
+    const s = writePlan(n, undefined, 0, base)
+    const bindGroup = group(s, { dst: P })
+    return (pass) => run(pass, 'prepare', bindGroup, frame16)
+  }
+
+  /** Whether the lead's move of an output is no move at all: P is then the moved picture. */
+  const still = (plan: Plan) => plan.lead.translation && plan.lead.x.whole && plan.lead.y.whole && plan.lead.x.base === 0 && plan.lead.y.base === 0
+
+  /** One moved output (P must hold frame plan.n), its codes into `target` (W x H words). */
+  const output = (plan: Plan, tau: number, target: GPUBuffer, base = 0): Weighted => {
+    const s = writePlan(plan.n, plan, tau, base)
+    const passes: [string, GPUBindGroup, [number, number?]][] = []
+    let moved = movedBuffer
+    if (!plan.lead.translation) passes.push(['zoom', group(s, { src: P, dst: movedBuffer }), frame16])
+    else if (still(plan)) moved = P
+    else passes.push(['rows', group(s, { src: P, dst: tmp }), frame16], ['columns', group(s, { src: tmp, dst: movedBuffer }), frame16])
+    const borderCount = plan.rect ? W * H - (plan.rect[1] - plan.rect[0]) * (plan.rect[3] - plan.rect[2]) : W * H
+    if (borderCount) {
+      const b = group(s, { moved, v: sideV, n: sideN })
+      const groups: [number] = [Math.ceil(borderCount / 256)]
+      passes.push(['borderA', b, groups], ['borderB', b, groups])
+    }
+    passes.push(['codes', group(s, { moved, v: sideV, n: sideN, out: target }), frame16])
+    return [(pass) => { for (const [entry, b, groups] of passes) run(pass, entry, b, groups) }, 1]
+  }
+
+  /** The written picture of the output just made, as uint16 into `target` (W x H x 2 words): for the tests. */
+  const u16 = (plan: Plan, target: GPUBuffer, base = 0): Weighted => {
+    const s = writePlan(plan.n, plan, 0, base)
+    const moved = still(plan) ? P : movedBuffer
+    const b = group(s, { moved, v: sideV, n: sideN, out: target })
+    return (pass) => run(pass, 'u16s', b, frame16)
+  }
+
+  /** A repeated frame (P must hold it): its codes, or its uint16 values. */
+  const repeated = (n: number, target: GPUBuffer, values = false, base = 0): Weighted => {
+    const s = writePlan(n, undefined, 0, base)
+    const b = group(s, { src: P, out: target })
+    return (pass) => run(pass, values ? 'u16s:repeat' : 'repeated', b, frame16)
+  }
+
+  const destroy = () => {
+    for (const b of [tableBuffer, colour, P, tmp, movedBuffer, sideV, sideN, ...dummies, ...slots.map((x) => x.plan)]) b.destroy()
+    store.destroy()
+  }
+
+  return {
+    put, inStore, prepare, output, u16, repeated, setColour, destroy,
+    /** for the tests: the border's side buffers (v and flags, then near or what is written) and the moved picture */
+    sides: { v: sideV, n: sideN, moved: movedBuffer, P },
+    buffer, source,
+  }
+}
+export type Engine = Awaited<ReturnType<typeof engine>>
+
+/** A canvas that shows an output's codes: configured as spec 5.5 says (the preferred format, srgb, opaque, its backing
+ * store at the frame's size). `show(codes)` draws one; a view of `width` x `height` from (x0, y0) of the frame when
+ * the canvas is smaller. */
+export const drawer = async (g: Gpu, canvas: HTMLCanvasElement, colorSpace: PredefinedColorSpace = 'srgb') => {
+  const { device } = g
+  const context = canvas.getContext('webgpu') as GPUCanvasContext
+  const format = navigator.gpu.getPreferredCanvasFormat()
+  context.configure({ device, format, colorSpace, alphaMode: 'opaque' })
+  const module = device.createShaderModule({ label: 'draw', code: drawWgsl })
+  const messages = (await module.getCompilationInfo()).messages.filter((m) => m.type !== 'info')
+  if (messages.length) throw new Error(`draw.wgsl: ${messages.map((m) => `${m.lineNum}:${m.linePos} ${m.message}`).join('; ')}`)
+  const pipe = await device.createRenderPipelineAsync({
+    layout: 'auto', vertex: { module, entryPoint: 'vertex' }, fragment: { module, entryPoint: 'fragment', targets: [{ format }] },
+    primitive: { topology: 'triangle-list' },
+  })
+  const view = device.createBuffer({ size: 16, usage: UNIFORM | COPY_DST })
+  const show = (codes: GPUBuffer, x0 = 0, y0 = 0) => {
+    device.queue.writeBuffer(view, 0, new Uint32Array([W, H, x0, y0]))
+    const encoder = device.createCommandEncoder()
+    const pass = encoder.beginRenderPass({ colorAttachments: [{ view: context.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }] })
+    pass.setPipeline(pipe)
+    pass.setBindGroup(0, device.createBindGroup({ layout: pipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: codes } }, { binding: 1, resource: { buffer: view } }] }))
+    pass.draw(3)
+    pass.end()
+    device.queue.submit([encoder.finish()])
+  }
+  return { show, format, unconfigure: () => context.unconfigure() }
+}

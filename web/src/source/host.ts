@@ -30,3 +30,29 @@ export const lumaOf = (rgba: Uint8Array, i: number, row: Row) => {
 }
 
 export const FRAME_BYTES = W * H * 4
+
+/** How a delivered frame is put right (spec 5.2): back to Y'CbCr by the matrix the browser converted it with, the
+ * planes' offsets added (codes of Y', Cb, Cr), forward by BT.709. Measured in this Chrome (out/agents/render1/spec.md
+ * 5.1): a hardware frame is converted with BT.601; a 10 bit hardware frame (format null) is also cut to 8 bits, so its
+ * planes sit low by the film's mean of the bits cut; a software frame with its own matrix. Keyed as `rowOf` is. */
+export type Repair = { row: Row, offsets: [number, number, number] }
+
+export const repairOf = ({ format, matrix }: { format: VideoPixelFormat | null, matrix: VideoMatrixCoefficients | null | undefined }): Repair => {
+  const row = rowOf(format, matrix)
+  return { row, offsets: format === null ? [0.40, 0.51, 0.49] : [0, 0, 0] }
+}
+
+/** The repair folded in doubles into one 3 x 3 matrix R (rows r, g, b) and one offset o, each then rounded to float32:
+ * forward (BT.709) x back (the row's matrix), and forward x (oy / 219, ocb / 224, ocr / 224). */
+export const repairMatrix = ({ row, offsets }: Repair) => {
+  const [kr, kg, kb] = row
+  const back = [[kr, kg, kb], [-kr / (2 * (1 - kb)), -kg / (2 * (1 - kb)), (1 - kb) / (2 * (1 - kb))],
+    [(1 - kr) / (2 * (1 - kr)), -kg / (2 * (1 - kr)), -kb / (2 * (1 - kr))]]
+  // R' = Y' + 1.5748 Pr, B' = Y' + 1.8556 Pb, G' = (Y' - 0.2126 R' - 0.0722 B') / 0.7152
+  const forward = [[1, 0, 1.5748], [1, -0.0722 * 1.8556 / 0.7152, -0.2126 * 1.5748 / 0.7152], [1, 1.8556, 0]]
+  const mul = (a: number[][], b: number[][]) => a.map((r) => b[0]!.map((_, j) => r.reduce((s, v, k) => s + v * b[k]![j]!, 0)))
+  const m = mul(forward, back)
+  const d = [offsets[0] / 219, offsets[1] / 224, offsets[2] / 224]
+  const o = forward.map((r) => r.reduce((s, v, k) => s + v * d[k]!, 0))
+  return { m: m.map((r) => r.map(f32)), o: o.map(f32) }
+}

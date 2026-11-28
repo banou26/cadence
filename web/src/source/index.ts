@@ -1,5 +1,5 @@
 import type { Gpu } from '../device.ts'
-import type { ReadOptions, Stages } from './decode.ts'
+import type { Kind, ReadOptions, Stages } from './decode.ts'
 import type { Row } from './host.ts'
 
 import { bind, pipeline, storage, uniform } from '../device.ts'
@@ -10,11 +10,14 @@ import rgbaWgsl from '../wgsl/rgba.wgsl?raw'
 import { frameReader, stages } from './decode.ts'
 import { FRAME_BYTES, GAIN, UNIT } from './host.ts'
 
-export type { Check, Feed, Stages, Unit } from './decode.ts'
+export type { Check, Feed, Kind, Stages, Unit } from './decode.ts'
 
 export type Options = ReadOptions & {
   /** time the luma passes on the GPU's clock (timestamp queries, where the device has them) */
   timed?: boolean
+  /** every frame handed on, its bytes and the row it is read with, to a store of frames (src/render: `put`); the
+   * bytes are the reader's again once this returns */
+  into?: (n: number, rgba: Uint8Array, row: Row, kind: Kind) => void
 }
 
 /** A range of frames as the source gives it: each frame's luma (W x H half precision, two pixels a word, as the scout
@@ -91,7 +94,8 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
     }
     let read
     try {
-      read = await reader.range(first, last, async (n, bytes, row) => {
+      read = await reader.range(first, last, async (n, bytes, row, kind) => {
+        options.into?.(n, bytes, row, kind)
         const made = await toLuma(bytes, row, keep(n), t)
         luma.set(n, made.luma)
         if (made.texture) rgba.set(n, made.texture)

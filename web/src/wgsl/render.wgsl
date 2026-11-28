@@ -1,0 +1,446 @@
+// One output of a moved shot (spec 6): the frame shown moved to the instant, the border filled from the frames that show
+// it, the last guard on the border only (it can change no pixel frame n shows, spec 1.5), and the last step to codes.
+// Every product the reference rounds alone is a prod (arithmetic.wgsl), every sum in the reference's order. A picture is
+// one vec4f a pixel (r, g, b, unused), row major.
+
+// texel(): the reference's frames (rgba16uint, through its to_float table of 65,536 float32) or the tab's own bytes
+// (rgba8uint, through the repair of spec 5.2)
+override REFERENCE: bool = false;
+const READINGS: u32 = 16u;
+const CANDIDATES: u32 = 24u;
+const INF: f32 = 3.0e38;
+
+struct Colour { r0: vec4f, r1: vec4f, r2: vec4f, o: vec4f, gain: f32, display: f32, zero: f32, pad: f32 }
+
+// How a frame is moved to the instant: kind 0 a translation (rows by y, then columns by x), 1 any other matrix, read
+// per pixel from its displacement e. rect: the output pixels it shows (x0, x1, y0, y1) when `known`, else decided per
+// pixel from e.
+struct Move {
+  kind: u32, wholeY: u32, wholeX: u32, known: u32,
+  baseY: i32, baseX: i32, x0: i32, x1: i32, y0: i32, y1: i32, pad0: u32, pad1: u32,
+  wy: array<f32, 8>, wx: array<f32, 8>, e: array<f32, 6>, pad2: u32, pad3: u32,
+}
+struct Candidate { layer: u32, m: i32, pad0: u32, pad1: u32, mv: Move }
+// kind: 0 own (frame n), 1 stands (the other frame, read where it stands), 2 carried (the other frame, moved); lead: the
+// reading of frame n under the lead, which reads the moved picture; separable: its positions are the host's (`pos`)
+struct Reading { layer: u32, kind: u32, lead: u32, separable: u32, pos: u32, pad0: u32, pad1: u32, pad2: u32, mv: Move }
+struct Plan {
+  zero: f32, tau: f32, near: f32, layer: u32, candidates: u32, readings: u32, pad0: u32, pad1: u32,
+  // the border's boxes: top rows [0, y0), bottom rows [y1, H), left [0, x0) and right [x1, W) of rows [y0, y1); a lead
+  // that is not separable has x0 = x1 = y0 = y1 = 0: the whole frame is one box
+  lead: Move,
+  candidate: array<Candidate, CANDIDATES>,
+  reading: array<Reading, READINGS>,
+  // per separable reading, at its `pos`: the bilinear read's position of every column, of every row, and whether each
+  // lies inside the frame (1 or 0)
+  positions: array<f32>,
+}
+
+@group(0) @binding(0) var store: texture_2d_array<u32>;
+@group(0) @binding(1) var<storage, read> table: array<f32>;
+@group(0) @binding(2) var<uniform> colour: Colour;
+@group(0) @binding(3) var<storage, read> plan: Plan;
+@group(0) @binding(5) var<storage, read_write> src: array<vec4f>;      // P, or tmp in the second pass
+@group(0) @binding(6) var<storage, read_write> dst: array<vec4f>;      // tmp, or moved
+@group(0) @binding(7) var<storage, read_write> moved: array<vec4f>;    // frame n moved by the lead, not clamped
+@group(0) @binding(8) var<storage, read_write> sideV: array<vec4f>;    // a border pixel: its image, and its flags
+@group(0) @binding(9) var<storage, read_write> sideN: array<vec4f>;    // a border pixel: near, then what is written
+@group(0) @binding(10) var<storage, read_write> out: array<u32>;       // codes (one word a pixel), or uint16 (two)
+
+fn cx(x: i32) -> i32 { return clamp(x, 0, i32(W) - 1); }
+fn cy(y: i32) -> i32 { return clamp(y, 0, i32(H) - 1); }
+
+// The working value of a frame's pixel, the edge repeated.
+fn texel(layer: u32, x: i32, y: i32) -> vec3f {
+  let p = textureLoad(store, vec2i(cx(x), cy(y)), layer, 0);
+  if (REFERENCE) {
+    return vec3f(table[p.r], table[p.g], table[p.b]);
+  }
+  let z = colour.zero;
+  let u = vec3f(table[p.r], table[p.g], table[p.b]);
+  let r = prod(colour.r0.x, u.r, z) + prod(colour.r0.y, u.g, z) + prod(colour.r0.z, u.b, z) + colour.o.x;
+  let g = prod(colour.r1.x, u.r, z) + prod(colour.r1.y, u.g, z) + prod(colour.r1.z, u.b, z) + colour.o.y;
+  let b = prod(colour.r2.x, u.r, z) + prod(colour.r2.y, u.g, z) + prod(colour.r2.z, u.b, z) + colour.o.z;
+  let v = clamp(vec3f(r, g, b), vec3f(0.0), vec3f(1.0));
+  return vec3f(prod(v.r, colour.gain, z), prod(v.g, colour.gain, z), prod(v.b, colour.gain, z));
+}
+
+fn prod3(a: vec3f, b: f32, z: f32) -> vec3f { return vec3f(prod(a.r, b, z), prod(a.g, b, z), prod(a.b, b, z)); }
+
+fn pic(buffer: ptr<storage, array<vec4f>, read_write>, x: i32, y: i32) -> vec3f {
+  return (*buffer)[u32(cy(y)) * W + u32(cx(x))].rgb;
+}
+
+// ---- the whole frame
+
+@compute @workgroup_size(16, 16)
+fn prepare(@builtin(global_invocation_id) g: vec3u) {
+  if (g.x >= W || g.y >= H) { return; }
+  dst[g.y * W + g.x] = vec4f(texel(plan.layer, i32(g.x), i32(g.y)), 0.0);
+}
+
+// rows: tmp(x, y) from P along y
+@compute @workgroup_size(16, 16)
+fn rows(@builtin(global_invocation_id) g: vec3u) {
+  if (g.x >= W || g.y >= H) { return; }
+  let z = plan.zero;
+  let x = i32(g.x);
+  let base = i32(g.y) + plan.lead.baseY;
+  var acc: vec3f;
+  if (plan.lead.wholeY == 1u) {
+    acc = pic(&src, x, base);
+  } else {
+    acc = prod3(pic(&src, x, base - 3), plan.lead.wy[0], z);
+    for (var k = 1; k < 8; k++) { acc = acc + prod3(pic(&src, x, base + k - 3), plan.lead.wy[k], z); }
+  }
+  dst[g.y * W + g.x] = vec4f(acc, 0.0);
+}
+
+// columns: moved(x, y) from tmp along x
+@compute @workgroup_size(16, 16)
+fn columns(@builtin(global_invocation_id) g: vec3u) {
+  if (g.x >= W || g.y >= H) { return; }
+  let z = plan.zero;
+  let y = i32(g.y);
+  let base = i32(g.x) + plan.lead.baseX;
+  var acc: vec3f;
+  if (plan.lead.wholeX == 1u) {
+    acc = pic(&src, base, y);
+  } else {
+    acc = prod3(pic(&src, base - 3, y), plan.lead.wx[0], z);
+    for (var k = 1; k < 8; k++) { acc = acc + prod3(pic(&src, base + k - 3, y), plan.lead.wx[k], z); }
+  }
+  dst[g.y * W + g.x] = vec4f(acc, 0.0);
+}
+
+// sinc by its series about the nearest whole number (no library sine), and the 8 weights of a fraction, in float32
+fn sinc(x: f32) -> f32 {
+  if (x == 0.0) { return 1.0; }
+  let n = round(x);
+  let r = (x - n) * 3.14159265358979;
+  let r2 = r * r;
+  let s = r * fma(r2, fma(r2, fma(r2, fma(r2, fma(r2, -2.5052108e-8, 2.7557319e-6), -1.9841270e-4), 8.3333333e-3), -1.6666667e-1), 1.0);
+  let sgn = 1.0 - 2.0 * f32(i32(abs(n)) & 1);
+  return sgn * s / (x * 3.14159265358979);
+}
+
+fn taps(frac: f32) -> array<f32, 8> {
+  var w: array<f32, 8>;
+  var sum = 0.0;
+  for (var k = 0; k < 8; k++) {
+    let x = frac - f32(k - 3);
+    w[k] = select(0.0, sinc(x) * sinc(x * 0.25), abs(x) < 4.0);
+    sum = sum + w[k];
+  }
+  for (var k = 0; k < 8; k++) { w[k] = w[k] / sum; }
+  return w;
+}
+
+// a move's displacement at pixel (x, y), in float32 (class 2)
+fn displaced(e: array<f32, 6>, x: i32, y: i32, z: f32) -> vec2f {
+  let fx = f32(x);
+  let fy = f32(y);
+  return vec2f((prod(e[0], fx, z) + prod(e[1], fy, z)) + e[2], (prod(e[3], fx, z) + prod(e[4], fy, z)) + e[5]);
+}
+
+// a frame moved by a matrix that is not a translation, at one pixel: 64 reads, the inner sum along x, then along y
+fn general(layer: u32, e: array<f32, 6>, x: i32, y: i32, fromMoved: bool) -> vec3f {
+  let z = plan.zero;
+  let d = displaced(e, x, y, z);
+  let fx = floor(d.x);
+  let fy = floor(d.y);
+  let wx = taps(d.x - fx);
+  let wy = taps(d.y - fy);
+  let bx = x + i32(fx);
+  let by = y + i32(fy);
+  var acc = vec3f(0.0);
+  for (var k = 0; k < 8; k++) {
+    var row: vec3f;
+    for (var j = 0; j < 8; j++) {
+      var v: vec3f;
+      if (fromMoved) { v = pic(&src, bx + j - 3, by + k - 3); } else { v = texel(layer, bx + j - 3, by + k - 3); }
+      if (j == 0) { row = prod3(v, wx[0], z); } else { row = row + prod3(v, wx[j], z); }
+    }
+    acc = acc + prod3(row, wy[k], z);
+  }
+  return acc;
+}
+
+// the lead's move of a zoom: moved(x, y) from P
+@compute @workgroup_size(16, 16)
+fn zoom(@builtin(global_invocation_id) g: vec3u) {
+  if (g.x >= W || g.y >= H) { return; }
+  dst[g.y * W + g.x] = vec4f(general(0u, plan.lead.e, i32(g.x), i32(g.y), true), 0.0);
+}
+
+// a frame moved to the instant at one pixel, from the store: rows first, then columns, as the whole frame's passes
+fn movedAt(layer: u32, m: Move, x: i32, y: i32) -> vec3f {
+  if (m.kind == 1u) { return general(layer, m.e, x, y, false); }
+  let z = plan.zero;
+  let by = y + m.baseY;
+  let bx = x + m.baseX;
+  var acc: vec3f;
+  let columns = select(8, 1, m.wholeX == 1u);
+  for (var k = 0; k < columns; k++) {
+    let c = select(bx + k - 3, bx, m.wholeX == 1u);
+    var col: vec3f;
+    if (m.wholeY == 1u) {
+      col = texel(layer, c, by);
+    } else {
+      col = prod3(texel(layer, c, by - 3), m.wy[0], z);
+      for (var j = 1; j < 8; j++) { col = col + prod3(texel(layer, c, by + j - 3), m.wy[j], z); }
+    }
+    if (m.wholeX == 1u) { acc = col; } else if (k == 0) { acc = prod3(col, m.wx[0], z); } else { acc = acc + prod3(col, m.wx[k], z); }
+  }
+  return acc;
+}
+
+// whether a move shows output pixel (x, y): its position within the outer pixel centres, widened by 1e-6 (render.shows)
+fn shows(m: Move, x: i32, y: i32) -> bool {
+  if (m.known == 1u) { return x >= m.x0 && x < m.x1 && y >= m.y0 && y < m.y1; }
+  let d = displaced(m.e, x, y, plan.zero);
+  return d.x >= -f32(x) - 1e-6 && d.x <= f32(i32(W) - 1 - x) + 1e-6 && d.y >= -f32(y) - 1e-6 && d.y <= f32(i32(H) - 1 - y) + 1e-6;
+}
+
+// ---- the border
+
+// The border pixel of a linear index over the boxes; (-1, -1) past them.
+fn border(i: u32) -> vec2i {
+  let L = plan.lead;
+  if (L.known == 0u) {
+    if (i >= W * H) { return vec2i(-1); }
+    return vec2i(i32(i % W), i32(i / W));
+  }
+  let w = i32(W);
+  let h = i32(H);
+  var j = i32(i);
+  let top = w * L.y0;
+  if (j < top) { return vec2i(j % w, j / w); }
+  j -= top;
+  let bottom = w * (h - L.y1);
+  if (j < bottom) { return vec2i(j % w, L.y1 + j / w); }
+  j -= bottom;
+  let rowsBetween = L.y1 - L.y0;
+  let left = L.x0 * rowsBetween;
+  if (j < left) { return vec2i(j % L.x0, L.y0 + j / L.x0); }
+  j -= left;
+  let right = (w - L.x1) * rowsBetween;
+  if (j < right) { return vec2i(L.x1 + j % (w - L.x1), L.y0 + j / (w - L.x1)); }
+  return vec2i(-1);
+}
+
+struct Range { lo: vec3f, hi: vec3f }
+
+// the 3 x 3 low and high of a frame around a pixel, over the pixels inside (max_pool2d pads with -inf)
+fn range3c(layer: u32, x: u32, y: u32) -> Range {
+  var lo = vec3f(INF);
+  var hi = vec3f(-INF);
+  for (var dy = -1; dy <= 1; dy++) {
+    for (var dx = -1; dx <= 1; dx++) {
+      let px = i32(x) + dx;
+      let py = i32(y) + dy;
+      if (px >= 0 && px < i32(W) && py >= 0 && py < i32(H)) {
+        let v = texel(layer, px, py);
+        lo = min(lo, v);
+        hi = max(hi, v);
+      }
+    }
+  }
+  return Range(lo, hi);
+}
+
+// how far v lies outside a reading's range at (x, y), and the range: INF where the reading's position is outside
+struct Miss { miss: f32, low: vec3f, high: vec3f }
+
+fn missOf(r: Reading, v: vec3f, x: i32, y: i32) -> Miss {
+  let z = plan.zero;
+  var ix: f32;
+  var iy: f32;
+  var valid: bool;
+  if (r.separable == 1u) {
+    ix = plan.positions[r.pos + u32(x)];
+    iy = plan.positions[r.pos + W + u32(y)];
+    valid = plan.positions[r.pos + W + H + u32(x)] > 0.5 && plan.positions[r.pos + 2u * W + H + u32(y)] > 0.5;
+  } else {
+    let d = displaced(r.mv.e, x, y, z);
+    let sx = f32(x) + d.x;
+    let sy = f32(y) + d.y;
+    valid = sx >= -0.5 && sx <= f32(W) - 0.5 && sy >= -0.5 && sy <= f32(H) - 0.5;
+    let gx = sx * (2.0 / f32(W - 1u)) - 1.0;
+    let gy = sy * (2.0 / f32(H - 1u)) - 1.0;
+    ix = clamp(((gx + 1.0) / 2.0) * f32(W - 1u), 0.0, f32(W - 1u));
+    iy = clamp(((gy + 1.0) / 2.0) * f32(H - 1u), 0.0, f32(H - 1u));
+  }
+  let b = bi(ix, iy);
+  let nw = range3c(r.layer, b.x0, b.y0);
+  let ne = range3c(r.layer, b.x1, b.y0);
+  let sw = range3c(r.layer, b.x0, b.y1);
+  let se = range3c(r.layer, b.x1, b.y1);
+  let lo = vec3f(mix4(b, nw.lo.r, ne.lo.r, sw.lo.r, se.lo.r, z), mix4(b, nw.lo.g, ne.lo.g, sw.lo.g, se.lo.g, z), mix4(b, nw.lo.b, ne.lo.b, sw.lo.b, se.lo.b, z));
+  let hi = vec3f(mix4(b, nw.hi.r, ne.hi.r, sw.hi.r, se.hi.r, z), mix4(b, nw.hi.g, ne.hi.g, sw.hi.g, se.hi.g, z), mix4(b, nw.hi.b, ne.hi.b, sw.hi.b, se.hi.b, z));
+  var m3: vec3f;
+  if (r.lead == 1u) {
+    m3 = moved[u32(y) * W + u32(x)].rgb;
+  } else {
+    m3 = movedAt(r.layer, r.mv, x, y);
+  }
+  let low = min(lo, m3) - vec3f(plan.tau);
+  let high = max(hi, m3) + vec3f(plan.tau);
+  let d = max(low - v, vec3f(0.0)) + max(v - high, vec3f(0.0));
+  return Miss(select(INF, max(max(d.r, d.g), d.b), valid), low, high);
+}
+
+const TOLD: u32 = 1u;
+const BAD: u32 = 2u;
+const GHOST: u32 = 4u;
+const CLOSE: u32 = 8u;
+const FITS: u32 = 16u;
+const MISSING: u32 = 32u;
+
+// The first half, a border pixel at a time: its image (the fill), every reading, and what the guard needs aside.
+// flags: the bits above (MISSING marks a pixel the pass wrote), and in bits 8 to 15 the frame that filled it, m - n + 64 (0: none did)
+@compute @workgroup_size(256)
+fn borderA(@builtin(global_invocation_id) g: vec3u) {
+  let p = border(g.x + g.y * 65535u * 256u);
+  if (p.x < 0 || shows(plan.lead, p.x, p.y)) { return; }
+  var v = texel(plan.layer, p.x, p.y);
+  var came = 0u;
+  for (var c = 0u; c < plan.candidates; c++) {
+    let k = plan.candidate[c];
+    if (shows(k.mv, p.x, p.y)) {
+      v = movedAt(k.layer, k.mv, p.x, p.y);
+      came = u32(k.m + 64);
+      break;
+    }
+  }
+  v = clamp(v, vec3f(0.0), vec3f(1.0));
+  var offOwn = INF;
+  var offStands = INF;
+  var offCarried = INF;
+  var off = INF;
+  var lo = v;
+  var hi = v;
+  // own readings first, then carried ones, each in the record's order: the first with the least miss gives the range
+  for (var half = 0u; half < 2u; half++) {
+    for (var j = 0u; j < plan.readings; j++) {
+      let r = plan.reading[j];
+      if ((half == 0u) != (r.kind == 0u)) { continue; }
+      let m = missOf(r, v, p.x, p.y);
+      if (r.kind == 0u) { offOwn = min(offOwn, m.miss); }
+      if (r.kind == 1u) { offStands = min(offStands, m.miss); }
+      if (r.kind == 2u) { offCarried = min(offCarried, m.miss); }
+      if (r.kind != 1u && m.miss < off) {
+        off = m.miss;
+        lo = m.low;
+        hi = m.high;
+      }
+    }
+  }
+  let bad = min(min(offOwn, offStands), offCarried) > 0.0;
+  let ghost = offOwn > 0.0 && offStands == 0.0 && offCarried > 0.0;
+  var flags = (came << 8u) | MISSING;
+  if (off == 0.0) { flags |= TOLD; }
+  if (bad) { flags |= BAD; }
+  if (ghost) { flags |= GHOST; }
+  if (off <= plan.near) { flags |= CLOSE; }
+  let i = u32(p.y) * W + u32(p.x);
+  sideV[i] = vec4f(v, bitcast<f32>(flags));
+  sideN[i] = vec4f(clamp(v, lo, hi), 0.0);
+}
+
+// The second half: a bad pixel within NEAR of a reading is brought to its range where that lies nearer than its frame's
+// pixel to the mean of the explained pixels of its 3 x 3; every other border pixel is held (its frame's pixel where bad
+// or a ghost, its image else). What is written goes into sideN.
+@compute @workgroup_size(256)
+fn borderB(@builtin(global_invocation_id) g: vec3u) {
+  let p = border(g.x + g.y * 65535u * 256u);
+  if (p.x < 0 || shows(plan.lead, p.x, p.y)) { return; }
+  let i = u32(p.y) * W + u32(p.x);
+  let own = sideV[i];
+  let flags = bitcast<u32>(own.a);
+  let v = own.rgb;
+  let near = sideN[i].rgb;
+  var held = v;
+  if ((flags & (BAD | GHOST)) != 0u) { held = texel(plan.layer, p.x, p.y); }
+  var written = held;
+  var fits = 0u;
+  if ((flags & BAD) != 0u && (flags & CLOSE) != 0u) {
+    var s = vec3f(0.0);
+    var c = 0.0;
+    for (var dy = -1; dy <= 1; dy++) {
+      for (var dx = -1; dx <= 1; dx++) {
+        let qx = p.x + dx;
+        let qy = p.y + dy;
+        if (qx < 0 || qx >= i32(W) || qy < 0 || qy >= i32(H)) { continue; }
+        let q = u32(qy) * W + u32(qx);
+        var image: vec3f;
+        var told: f32;
+        if (shows(plan.lead, qx, qy)) {
+          image = clamp(moved[q].rgb, vec3f(0.0), vec3f(1.0));
+          told = 1.0;
+        } else {
+          image = sideV[q].rgb;
+          told = select(0.0, 1.0, (bitcast<u32>(sideV[q].a) & TOLD) != 0u);
+        }
+        s = s + image * told;
+        c = c + told;
+      }
+    }
+    if (c > 0.0) {
+      let cc = div(c, 9.0);
+      let around = vec3f(div(div(s.r, 9.0), cc), div(div(s.g, 9.0), cc), div(div(s.b, 9.0), cc));
+      let a = abs(near - around);
+      let b = abs(held - around);
+      if (max(max(a.r, a.g), a.b) < max(max(b.r, b.g), b.b)) {
+        written = near;
+        fits = FITS;
+      }
+    }
+  }
+  sideN[i] = vec4f(written, bitcast<f32>(fits));
+}
+
+// ---- the last step
+
+fn written(x: u32, y: u32) -> vec3f {
+  let i = y * W + x;
+  if (shows(plan.lead, i32(x), i32(y))) { return clamp(moved[i].rgb, vec3f(0.0), vec3f(1.0)); }
+  return sideN[i].rgb;
+}
+
+fn code(w: f32, z: f32) -> u32 {
+  return u32(round(prod(clamp(prod(w, colour.display, z), 0.0, 1.0), 255.0, z)));
+}
+
+fn codes4(w: vec3f) -> u32 {
+  let z = colour.zero;
+  return code(w.r, z) | (code(w.g, z) << 8u) | (code(w.b, z) << 16u) | (255u << 24u);
+}
+
+fn u16of(w: f32, z: f32) -> u32 { return u32(round(prod(clamp(w, 0.0, 1.0), 65535.0, z))); }
+
+// the moved output's codes (R in the low byte)
+@compute @workgroup_size(16, 16)
+fn codes(@builtin(global_invocation_id) g: vec3u) {
+  if (g.x >= W || g.y >= H) { return; }
+  out[g.y * W + g.x] = codes4(written(g.x, g.y));
+}
+
+// a repeated frame's codes: its working values as they are (P)
+@compute @workgroup_size(16, 16)
+fn repeated(@builtin(global_invocation_id) g: vec3u) {
+  if (g.x >= W || g.y >= H) { return; }
+  out[g.y * W + g.x] = codes4(src[g.y * W + g.x].rgb);
+}
+
+// for the tests: what is written as uint16, io.to_u16 (two words a pixel: R | G << 16, B); `repeat` reads P
+override REPEAT: bool = false;
+@compute @workgroup_size(16, 16)
+fn u16s(@builtin(global_invocation_id) g: vec3u) {
+  if (g.x >= W || g.y >= H) { return; }
+  let z = colour.zero;
+  var w: vec3f;
+  if (REPEAT) { w = src[g.y * W + g.x].rgb; } else { w = written(g.x, g.y); }
+  out[2u * (g.y * W + g.x)] = u16of(w.r, z) | (u16of(w.g, z) << 16u);
+  out[2u * (g.y * W + g.x) + 1u] = u16of(w.b, z);
+}

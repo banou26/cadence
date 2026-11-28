@@ -5,6 +5,8 @@ import { pattern, planned, seekProbe } from './frames.ts'
 import { sourceLuma, sourceRun, sourceScout } from './source.ts'
 import { tabLuma } from './luma.ts'
 import { formats, rate, support, ways } from './probe.ts'
+import { play, renderOwn, renderTime } from './play.ts'
+import { renderCanvas, renderCase, renderFrames, renderTab } from './render.ts'
 import { scoutCase, scoutTable } from './scout.ts'
 import { fftLines, seedsMaps, seedsPass, seedsPeaks, seedsRanks, seedsShot, seedsSurfaces, seedsZooms } from './seeds.ts'
 import trivialWgsl from './trivial.wgsl?raw'
@@ -55,7 +57,7 @@ const trivial = async (power: Power, count = 1 << 20) => {
   })
 }
 
-const entries = { adapters, trivial, support, formats, rate, ways, scoutCase, scoutTable, tabLuma, seedsMaps, fftLines, seedsSurfaces, seedsPeaks, seedsZooms, seedsShot, seedsPass, seedsRanks, pattern, planned, seekProbe, sourceLuma, sourceRun, sourceScout }
+const entries = { adapters, trivial, support, formats, rate, ways, scoutCase, scoutTable, tabLuma, seedsMaps, fftLines, seedsSurfaces, seedsPeaks, seedsZooms, seedsShot, seedsPass, seedsRanks, pattern, planned, seekProbe, sourceLuma, sourceRun, sourceScout, renderCase, renderFrames, renderCanvas, renderTab, renderOwn, renderTime, play }
 
 declare global {
   interface Window {

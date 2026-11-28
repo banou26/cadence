@@ -1,0 +1,340 @@
+import type { Gpu, Power } from '../src/device.ts'
+import type { Engine } from '../src/render/index.ts'
+import type { Plan } from '../src/render/host.ts'
+import type { Kind } from '../src/source/index.ts'
+
+import { open } from '../src/device.ts'
+import { H, W } from '../src/host.ts'
+import { pacer } from '../src/pace.ts'
+import { parseShot } from '../src/record/index.ts'
+import { instantsOf, stepOf } from '../src/record/timeline.ts'
+import { planOf, shotOf, texelOf } from '../src/render/host.ts'
+import { drawer, engine } from '../src/render/index.ts'
+import { repairMatrix, repairOf } from '../src/source/host.ts'
+import { frameSource } from '../src/source/index.ts'
+import { submitter, tally } from '../src/submit.ts'
+import { feedOf } from './source.ts'
+
+// The tab's first pictures held to the golden cases (tools/record.py case): a shot's frames as the reference read them
+// into the store, every output made and compared with the reference's by its hashes, the outputs stored whole value by
+// value with the border's map and the frame that filled each pixel. Every entry takes and returns JSON.
+
+const FRAME16 = W * H * 3 * 2
+
+const engines = new Map<string, Promise<{ g: Gpu, e: Engine, table?: Float32Array }>>()
+const gpus = new Map<Power, Promise<Gpu>>()
+const gpuOf = (power: Power) => {
+  if (!gpus.has(power)) gpus.set(power, open(power))
+  return gpus.get(power)!
+}
+
+const bytes = async (url: string, start?: number, length?: number) => {
+  const headers: Record<string, string> = start === undefined ? {} : { Range: `bytes=${start}-${start + length! - 1}` }
+  const r = await fetch(url, { headers })
+  if (!r.ok) throw new Error(`${url}: ${r.status} ${await r.text()}`)
+  return new Uint8Array(await r.arrayBuffer())
+}
+const gunzip = async (b: Uint8Array) =>
+  new Uint8Array(await new Response(new Blob([b as BlobPart]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer())
+const hex = (b: ArrayBuffer) => Array.from(new Uint8Array(b), (x) => x.toString(16).padStart(2, '0')).join('')
+const sha = async (b: Uint8Array) => hex(await crypto.subtle.digest('SHA-256', b as BufferSource))
+
+const referenceEngine = (power: Power) => {
+  const key = `reference ${power}`
+  if (!engines.has(key)) {
+    engines.set(key, (async () => {
+      const g = await gpuOf(power)
+      const table = new Float32Array((await bytes('/golden/to_float.f32')).buffer)
+      return { g, e: await engine(g, 'reference', table), table }
+    })())
+  }
+  return engines.get(key)!
+}
+
+type Case = {
+  set: string, shot: number, frames: [number, number], count: number, tau: number, zoom: boolean, stored: number[], floats: number[]
+  record: unknown, outputs: { k: number, t: number, n: number, u16: string, codes: string, missing: number, translation: boolean }[]
+}
+
+const caseUrl = (set: string, shot: number, file: string) => `/golden/cases/${set}/${shot}/${file}`
+
+/** frame n of a case as 4 uint16 a pixel (R, G, B, 0) for the store */
+const frameOf = async (set: string, shot: number, n: number) => {
+  const raw = new Uint16Array((await bytes(caseUrl(set, shot, 'frames.u16'), n * FRAME16, FRAME16)).buffer)
+  const out = new Uint16Array(W * H * 4)
+  for (let i = 0, j = 0; i < W * H; i++, j += 3) {
+    out[4 * i] = raw[j]!
+    out[4 * i + 1] = raw[j + 1]!
+    out[4 * i + 2] = raw[j + 2]!
+  }
+  return { raw, rgba: out }
+}
+
+// what the card wrote as uint16 (two words a pixel) and as codes (one word), row major R G B
+const hwc16 = (words: Uint32Array) => {
+  const out = new Uint16Array(W * H * 3)
+  for (let i = 0; i < W * H; i++) {
+    out[3 * i] = words[2 * i]! & 0xffff
+    out[3 * i + 1] = words[2 * i]! >>> 16
+    out[3 * i + 2] = words[2 * i + 1]! & 0xffff
+  }
+  return out
+}
+const rgbOf = (words: Uint32Array) => {
+  const out = new Uint8Array(W * H * 3)
+  for (let i = 0; i < W * H; i++) {
+    const w = words[i]!
+    out[3 * i] = w & 255
+    out[3 * i + 1] = (w >>> 8) & 255
+    out[3 * i + 2] = (w >>> 16) & 255
+  }
+  return out
+}
+
+/** The frames a plan reads: n, the fill's candidates, the readings' frames. */
+const framesOf = (plan: Plan) => [...new Set([plan.n, ...plan.candidates.map((c) => c.m), ...plan.readings.map((r) => r.frame)])]
+
+type Detail = {
+  k: number
+  // values that differ from the reference's uint16, by where the pixel is: inside (frame n shows it), filled (missing,
+  // neither bad nor a ghost in the reference's map), guarded (bad or a ghost); the largest difference of each
+  differ: { inside: number, filled: number, guarded: number }
+  largest: { inside: number, filled: number, guarded: number }
+  over2: number
+  // pixels whose map bit differs (1 missing, 2 bad, 4 ghost, 8 fits), and whose filling frame differs
+  map: { missing: number, bad: number, ghost: number, fits: number }
+  from: number
+  // the float pictures, bit for bit: moved inside, and the image (render.at's) on the border
+  moved?: number
+  image?: number
+}
+
+/** One golden shot through the tab's engine fed the reference's own frames: every output's uint16 and codes by their
+ * hashes; with `detail`, the outputs stored whole value by value. `only`: these outputs alone. */
+export const renderCase = async (power: Power, set: string, shot: number, detail = true, only?: number[]) => {
+  const { g, e } = await referenceEngine(power)
+  const { device } = g
+  const c = await (await fetch(caseUrl(set, shot, 'case.json'))).json() as Case
+  const s = shotOf(parseShot(c.record, 0, [H, W]))
+  const shotRecord = parseShot(c.record, 0, [H, W])
+  const ts = instantsOf(c.frames[0], shotRecord.first, shotRecord.outputs, stepOf([24000, 1001], [60000, 1001]))
+  const sub = submitter(g, pacer())
+  const t = tally()
+  const codesTarget = e.buffer(W * H * 4), u16Target = e.buffer(W * H * 8)
+  const raws = new Map<number, Uint16Array>()
+  let prepared = -1
+  const unequal: number[] = [], codesUnequal: number[] = [], details: Detail[] = []
+  const t0 = performance.now()
+  let outputs = 0
+  for (let k = 0; k < ts.length; k++) {
+    if (only && !only.includes(k)) continue
+    const plan = planOf(s, ts[k]!)
+    for (const m of framesOf(plan)) {
+      if (e.inStore[m % 32] !== m) {
+        const f = await frameOf(set, shot, m)
+        e.put(m, f.rgba)
+        if (detail) raws.set(m, f.raw)
+      }
+    }
+    if (plan.n !== prepared) {
+      await sub.group('prepare', [e.prepare(plan.n)], t)
+      prepared = plan.n
+    }
+    const stored = detail && c.stored.includes(k)
+    if (stored) {
+      const encoder = device.createCommandEncoder()
+      encoder.clearBuffer(e.sides.v)
+      device.queue.submit([encoder.finish()])
+    }
+    await sub.group(plan.lead.translation ? 'pan' : 'zoom', [e.output(plan, s.tau, codesTarget)], t)
+    await sub.group('u16', [e.u16(plan, u16Target)], t)
+    const back = await sub.readBack(t, [[u16Target, W * H * 8], [codesTarget, W * H * 4]])
+    const ours = hwc16(new Uint32Array(back, 0, W * H * 2))
+    const codes = rgbOf(new Uint32Array(back, W * H * 8, W * H))
+    const want = c.outputs[k]!
+    if (await sha(new Uint8Array(ours.buffer)) !== want.u16) unequal.push(k)
+    if (await sha(codes) !== want.codes) codesUnequal.push(k)
+    outputs++
+    if (stored) details.push(await compare(e, sub, t, set, shot, c, k, plan, ours))
+  }
+  const ms = performance.now() - t0
+  const settled = await sub.settle(t)
+  codesTarget.destroy()
+  u16Target.destroy()
+  return {
+    info: g.info, set, shot, outputs, zoom: c.zoom, unequal, codesUnequal, details, ms, longestSubmit: settled.longestSubmit,
+    longestGpu: settled.longestGpu, uncaptured: [...g.uncaptured],
+  }
+}
+
+const compare = async (e: Engine, sub: ReturnType<typeof submitter>, t: ReturnType<typeof tally>, set: string, shot: number, c: Case, k: number, plan: Plan, ours: Uint16Array): Promise<Detail> => {
+  const want = new Uint16Array((await bytes(caseUrl(set, shot, `out/${k}.u16`))).buffer)
+  const map = await gunzip(await bytes(caseUrl(set, shot, `out/${k}.map.gz`)))
+  const from = new Int8Array((await gunzip(await bytes(caseUrl(set, shot, `out/${k}.from.gz`)))).buffer)
+  const back = await sub.readBack(t, [[e.sides.v, W * H * 16], [e.sides.n, W * H * 16]])
+  const v = new Float32Array(back, 0, W * H * 4), vu = new Uint32Array(back, 0, W * H * 4)
+  const nu = new Uint32Array(back, W * H * 16, W * H * 4)
+  const d: Detail = {
+    k, differ: { inside: 0, filled: 0, guarded: 0 }, largest: { inside: 0, filled: 0, guarded: 0 }, over2: 0,
+    map: { missing: 0, bad: 0, ghost: 0, fits: 0 }, from: 0,
+  }
+  for (let i = 0; i < W * H; i++) {
+    const where = from[i] === -128 ? 'inside' : (map[i]! & 6) ? 'guarded' : 'filled'
+    for (let ch = 0; ch < 3; ch++) {
+      const diff = Math.abs(ours[3 * i + ch]! - want[3 * i + ch]!)
+      if (diff) {
+        d.differ[where]++
+        d.largest[where] = Math.max(d.largest[where], diff)
+        if (diff > 2) d.over2++
+      }
+    }
+    const flags = vu[4 * i + 3]!
+    const missing = (flags & 32) !== 0
+    const ourMap = (missing ? 1 : 0) | (missing && flags & 2 ? 2 : 0) | (missing && flags & 4 ? 4 : 0) | (missing && nu[4 * i + 3]! & 16 ? 8 : 0)
+    const diffMap = ourMap ^ map[i]!
+    if (diffMap & 1) d.map.missing++
+    if (diffMap & 2) d.map.bad++
+    if (diffMap & 4) d.map.ghost++
+    if (diffMap & 8) d.map.fits++
+    const came = (flags >>> 8) & 255
+    const ourFrom = !missing ? -128 : came === 0 ? 127 : came - 64
+    if (ourFrom !== from[i]) d.from++
+  }
+  if (c.floats.includes(k)) {
+    const movedWant = new Float32Array((await bytes(caseUrl(set, shot, `out/${k}.moved.f32`))).buffer)
+    const imageWant = new Float32Array((await bytes(caseUrl(set, shot, `out/${k}.image.f32`))).buffer)
+    const movedBack = new Float32Array(await sub.readBack(t, [[plan.lead.translation && plan.lead.x.whole && plan.lead.y.whole && !plan.lead.x.base && !plan.lead.y.base ? e.sides.P : e.sides.moved, W * H * 16]]))
+    let moved = 0, image = 0
+    for (let i = 0; i < W * H; i++) {
+      for (let ch = 0; ch < 3; ch++) {
+        if (from[i] === -128 && !Object.is(movedBack[4 * i + ch], movedWant[3 * i + ch])) moved++
+        if (from[i] !== -128 && !Object.is(v[4 * i + ch], imageWant[3 * i + ch])) image++
+      }
+    }
+    d.moved = moved
+    d.image = image
+  }
+  return d
+}
+
+/** Step 3: the reference's frames through the store come back as their uint16 (prepare, then the repeated frame's
+ * values), and the codes of a repeated frame equal the case's codes of the whole-instant outputs from it whose lead
+ * does not move them. */
+export const renderFrames = async (power: Power, set: string, shot: number, frames: number[]) => {
+  const { g, e, table } = await referenceEngine(power)
+  const sub = submitter(g, pacer())
+  const t = tally()
+  const c = await (await fetch(caseUrl(set, shot, 'case.json'))).json() as Case
+  const target = e.buffer(W * H * 8), codesTarget = e.buffer(W * H * 4)
+  const rows = []
+  for (const n of frames) {
+    const f = await frameOf(set, shot, n)
+    e.put(n, f.rgba)
+    await sub.group('prepare', [e.prepare(n)], t)
+    // the working values: the reference's to_float of each value, to the bit
+    const P = new Float32Array(await sub.readBack(t, [[e.sides.P, W * H * 16]]))
+    let off = 0
+    for (let i = 0; i < W * H; i++) for (let ch = 0; ch < 3; ch++) if (!Object.is(P[4 * i + ch], table![f.raw[3 * i + ch]!])) off++
+    await sub.group('repeat', [e.repeated(n, target, true), e.repeated(n, codesTarget)], t)
+    const back = await sub.readBack(t, [[target, W * H * 8], [codesTarget, W * H * 4]])
+    const ours = hwc16(new Uint32Array(back, 0, W * H * 2))
+    let differing = 0
+    for (let i = 0; i < ours.length; i++) if (ours[i] !== f.raw[i]) differing++
+    const codes = await sha(rgbOf(new Uint32Array(back, W * H * 8, W * H)))
+    const values = await sha(new Uint8Array(ours.buffer))
+    const still = c.outputs.filter((o) => o.n === n && o.t === Math.floor(o.t) && o.missing === 0)
+    rows.push({ n, differing, P: off, stillOutputs: still.map((o) => o.k), codesEqual: still.map((o) => o.codes === codes), u16Equal: still.map((o) => o.u16 === values) })
+  }
+  target.destroy()
+  codesTarget.destroy()
+  await sub.settle(t)
+  return { info: g.info, rows, uncaptured: [...g.uncaptured] }
+}
+
+/** The canvas: an output's codes drawn on a canvas of the frame's size at the page's top left, for the caller to
+ * screenshot (default adapter only: on the low-power adapter a canvas loses the device in this rig, spec 5.5). */
+export const renderCanvas = async (set: string, shot: number, k: number, colorSpace: PredefinedColorSpace = 'srgb') => {
+  const { g, e } = await referenceEngine('default')
+  const sub = submitter(g, pacer())
+  const t = tally()
+  const c = await (await fetch(caseUrl(set, shot, 'case.json'))).json() as Case
+  const s = shotOf(parseShot(c.record, 0, [H, W]))
+  const shotRecord = parseShot(c.record, 0, [H, W])
+  const ts = instantsOf(c.frames[0], shotRecord.first, shotRecord.outputs, stepOf([24000, 1001], [60000, 1001]))
+  const plan = planOf(s, ts[k]!)
+  for (const m of framesOf(plan)) if (e.inStore[m % 32] !== m) e.put(m, (await frameOf(set, shot, m)).rgba)
+  await sub.group('prepare', [e.prepare(plan.n)], t)
+  const codesTarget = e.buffer(W * H * 4)
+  await sub.group('pan', [e.output(plan, s.tau, codesTarget)], t)
+  const codes = rgbOf(new Uint32Array(await sub.readBack(t, [[codesTarget, W * H * 4]])))
+  for (const old of document.querySelectorAll('canvas')) old.remove()
+  const canvas = document.createElement('canvas')
+  canvas.width = W
+  canvas.height = H
+  canvas.style.cssText = `position:fixed;left:0;top:0;width:${W}px;height:${H}px`
+  document.body.style.margin = '0'
+  document.body.append(canvas)
+  const d = await drawer(g, canvas, colorSpace)
+  d.show(codesTarget)
+  await g.device.queue.onSubmittedWorkDone()
+  await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+  await sub.settle(t)
+  // the codes for the caller to compare with its screenshot, as base64 of R G B rows
+  let text = ''
+  for (let i = 0; i < codes.length; i += 0x8000) text += String.fromCharCode(...codes.subarray(i, i + 0x8000))
+  codesTarget.destroy()
+  return { info: g.info, format: d.format, devicePixelRatio, codes: btoa(text), uncaptured: [...g.uncaptured] }
+}
+
+const tabEngine = (power: Power) => {
+  const key = `tab ${power}`
+  if (!engines.has(key)) engines.set(key, (async () => { const g = await gpuOf(power); return { g, e: await engine(g, 'tab') } })())
+  return engines.get(key)!
+}
+
+/** Step 3 on the tab's own frames: the source reads `frames` of a clip into the store, `prepare` makes their working
+ * values, and every value equals the host's model of texel() (repair, offsets and gain included) to the bit. */
+export const renderTab = async (power: Power, clip: string, accel: HardwareAcceleration, frames: number[]) => {
+  const { g, e } = await tabEngine(power)
+  const sub = submitter(g, pacer())
+  const t = tally()
+  const kept = new Map<number, { rgba: Uint8Array, kind: Kind }>()
+  const src = await frameSource(g, await feedOf(clip, accel), {
+    into: (n, rgba, _row, kind) => {
+      e.put(n, rgba)
+      kept.set(n, { rgba: rgba.slice(), kind })
+    },
+  })
+  const rows = []
+  try {
+    for (const n of frames) {
+      const got = await src.range(n, n)
+      for (const b of got.luma) b.destroy()
+      const f = kept.get(n)
+      if (got.verdict !== 'frames' || !f) {
+        rows.push({ n, verdict: got.verdict })
+        continue
+      }
+      const repair = repairOf(f.kind)
+      e.setColour(repair)
+      const { m, o } = repairMatrix(repair)
+      await sub.group('prepare', [e.prepare(n)], t)
+      const P = new Float32Array(await sub.readBack(t, [[e.sides.P, W * H * 16]]))
+      let differing = 0, first = -1
+      for (let i = 0; i < W * H; i++) {
+        const want = texelOf(f.rgba, i, m, o)
+        for (let c = 0; c < 3; c++) {
+          if (!Object.is(P[4 * i + c], want[c])) {
+            differing++
+            if (first < 0) first = i
+          }
+        }
+      }
+      rows.push({ n, verdict: got.verdict, format: f.kind.format, matrix: f.kind.matrix, repair, differing, first })
+    }
+  } finally {
+    src.close()
+  }
+  await sub.settle(t)
+  return { info: g.info, rows, uncaptured: [...g.uncaptured] }
+}

@@ -55,7 +55,10 @@ const equal = (a: Uint8Array, b: Uint8Array) => {
   return true
 }
 
-type Pending = { frame: VideoFrame, rgba: Uint8Array, row: Row, n: number }
+/** What a frame says of how the browser converted it: the key of `rowOf` and `repairOf` (host.ts). */
+export type Kind = { format: VideoPixelFormat | null, matrix: VideoMatrixCoefficients | null | undefined }
+
+type Pending = { frame: VideoFrame, rgba: Uint8Array, row: Row, n: number, kind: Kind }
 
 /** How many units past the last wanted frame's own the decoder is fed before it is flushed for the frames it holds: the
  * reference episode's reorder reaches 12 frames ahead and 2 behind, the chunks waiting in the decoder 8. */
@@ -194,7 +197,7 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}) => {
       }
       t.copy += performance.now() - c0
       t.reads++
-      const pending: Pending = { frame, rgba, row: rowOf(frame.format, frame.colorSpace.matrix), n }
+      const pending: Pending = { frame, rgba, row: rowOf(frame.format, frame.colorSpace.matrix), n, kind: { format: frame.format, matrix: frame.colorSpace.matrix } }
       // given by a flush: read once for whoever observes, never handed on, and not decoded again (a new decoder gives it
       // by a flush again)
       if (flushed === 'refuse' && byFlush.has(frame)) {
@@ -280,7 +283,7 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}) => {
   }
 
   /** Frames first .. last, each that passed handed to `take` in order of its retries (frame order within a pass). */
-  const range = async (first: number, last: number, take: (n: number, rgba: Uint8Array, row: Row) => Promise<void>, t: Stages = stages()): Promise<Read> => {
+  const range = async (first: number, last: number, take: (n: number, rgba: Uint8Array, row: Row, kind: Kind) => Promise<void>, t: Stages = stages()): Promise<Read> => {
     const rejected: number[] = []
     const final = new Set<number>()
     let todo = Array.from({ length: last - first + 1 }, (_, k) => first + k)
@@ -289,7 +292,7 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}) => {
       const failed: number[] = []
       passes++
       // a frame rejected is decoded again on a new decoder that reads every frame it gives
-      await decodePass(todo, attempt > 0, attempt > 0, (p) => take(p.n, p.rgba, p.row), (n, last) => {
+      await decodePass(todo, attempt > 0, attempt > 0, (p) => take(p.n, p.rgba, p.row, p.kind), (n, last) => {
         failed.push(n)
         if (last) final.add(n)
       }, t)

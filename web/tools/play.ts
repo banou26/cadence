@@ -3,7 +3,7 @@
 // (amdgpu's drm-memory-vram in each process's fdinfo). Writes $CADENCE_OUT/results/<label>.json. Run only through
 // rig/run.sh: node tools/play.ts <label> '<plan as JSON>' [minutes]
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { rawPage } from './cdp.ts'
@@ -80,7 +80,10 @@ const sample = () => {
     if (v) s.amd[type] = Math.round((s.amd[type] ?? 0) + v)
   }
   samples.push(s)
+  // on the disk at once: a run that never ends keeps what it measured
+  appendFileSync(join(out, 'results', `${label}-memory.jsonl`), JSON.stringify(s) + '\n')
 }
+mkdirSync(join(out, 'results'), { recursive: true })
 sample()
 const timer = setInterval(sample, 10_000)
 

@@ -38,9 +38,11 @@ const client = (worker: Port) => {
     for (const l of listeners) l(m)
   }
   const send = (m: In, transfer: Transferable[] = []) => worker.postMessage(m, transfer)
-  const ask = <T extends Out>(m: { type: 'stats' | 'close' }) => new Promise<T>((resolve) => {
+  // an answer the worker does not give in `ms` ends the run with what it measured (a worker blocked on the GPU process)
+  const ask = <T extends Out>(m: { type: 'stats' | 'close' }, ms = 30_000) => new Promise<T>((resolve, reject) => {
     const n = ++id
-    waiting.set(n, (x) => resolve(x as T))
+    const timer = setTimeout(() => { waiting.delete(n); reject(new Error(`the worker gave no ${m.type} in ${ms} ms`)) }, ms)
+    waiting.set(n, (x) => { clearTimeout(timer); resolve(x as T) })
     send({ ...m, id: n })
   })
   const until = (test: (m: Out) => boolean, ms: number) => new Promise<Out>((resolve, reject) => {
@@ -116,10 +118,12 @@ export const playRun = async (plan: PlayPlan) => {
   const sample = async () => {
     const s = (await c.ask<Stats>({ type: 'stats' })).stats
     samples.push({ wall: Math.round(performance.now() - t0), stats: s })
-    if (plan.label) await post(`${plan.label}-sample.json`, JSON.stringify(samples.at(-1)))
+    if (plan.label) await post(`${plan.label}/sample-${String(samples.length).padStart(4, '0')}.json`, JSON.stringify(samples.at(-1)))
     return s
   }
   const seekResults: unknown[] = []
+  let stuck: string | undefined
+  let latest: Stats['stats'] | undefined
   try {
     if (plan.from) c.send({ type: 'seek', ms: plan.from })
     c.send({ type: 'play' })
@@ -153,8 +157,15 @@ export const playRun = async (plan: PlayPlan) => {
     } else {
       for (;;) {
         await sleep(500)
-        const s = (await c.ask<Stats>({ type: 'stats' })).stats
-        if (performance.now() - t0 - lastSample >= sampleEvery) { lastSample = performance.now() - t0; await sample() }
+        let s
+        try {
+          s = (await c.ask<Stats>({ type: 'stats' })).stats
+          latest = s
+          if (performance.now() - t0 - lastSample >= sampleEvery) { lastSample = performance.now() - t0; await sample() }
+        } catch (error) {
+          stuck = String(error)
+          break
+        }
         if (s.ended && s.head >= s.outputs - 1) break
         if (plan.seconds !== undefined && s.media >= (plan.from ?? 0) + plan.seconds * 1000) break
         if (c.failure()) throw new Error(c.failure())
@@ -163,9 +174,17 @@ export const playRun = async (plan: PlayPlan) => {
   } finally {
     if (blocker) clearInterval(blocker)
   }
-  const last = await c.ask<Stats>({ type: 'stats' })
-  samples.push({ wall: Math.round(performance.now() - t0), stats: last.stats })
-  await c.ask({ type: 'close' })
+  let last: Stats
+  try {
+    if (stuck) throw new Error(stuck)
+    last = await c.ask<Stats>({ type: 'stats' })
+    samples.push({ wall: Math.round(performance.now() - t0), stats: last.stats })
+    await c.ask({ type: 'close' })
+  } catch (error) {
+    stuck = String(error)
+    if (!latest) throw error
+    last = { type: 'stats', stats: latest }
+  }
   worker.terminate()
-  return { plan, openMs: Math.round(openMs), opened: open, blocks, final: last.stats, settled: last.settled, perShot: last.perShot, samples: samples.map((s) => ({ wall: s.wall, media: s.stats.media, head: s.stats.head, totals: s.stats.totals, share: s.stats.share, stages: s.stats.stages })), seeks: seekResults }
+  return { plan, stuck, openMs: Math.round(openMs), opened: open, blocks, final: last.stats, settled: last.settled, perShot: last.perShot, samples: samples.map((s) => ({ wall: s.wall, media: s.stats.media, head: s.stats.head, totals: s.stats.totals, share: s.stats.share, stages: s.stats.stages })), seeks: seekResults }
 }

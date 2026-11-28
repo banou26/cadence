@@ -65,7 +65,9 @@ export const player = async (o: Options) => {
   let buffering = true
   const now = (): Now => ({ now: clock.now(), playing: clock.running(), buffering })
   const sub = submitter(g, pacer())
-  const tl = tally()
+  // the submits' own times, summed as they come (a tally kept for the whole run would grow with every submit)
+  const gpuBy: Record<string, number> = {}
+  const submitted = { count: 0, longest: 0, longestGpu: 0, over100: 0, worst: [] as (string | number)[][] }
   const ring = Array.from({ length: q.tune.slots }, () => e.buffer(W * H * 4))
   const moved = new Map<number, Moved>()
   const movedOf = (i: number) => {
@@ -97,7 +99,7 @@ export const player = async (o: Options) => {
       got = await src.range(base + job.from, base + job.to)
     } catch (error) {
       errors.push(String(error))
-      readDone(q, job, false)
+      readDone(q, job, Array.from({ length: job.to - job.from + 1 }, (_, i) => job.from + i))
       return
     }
     const took = performance.now() - r0
@@ -106,7 +108,7 @@ export const player = async (o: Options) => {
     busy.read += took
     busy.reads += job.to - job.from + 1
     busy.longestRead = Math.max(busy.longestRead, took)
-    readDone(q, job, got.verdict === 'frames', took)
+    readDone(q, job, got.verdict === 'frames' ? [] : [...new Set([...got.failed, ...got.flushed])].map((n) => n - base), took)
     traced('read', job.from, job.to, r0)
   }
   // the jobs after each start or seek, for a look at where the time went: [what, first, last, ms from the seek to its
@@ -114,7 +116,9 @@ export const player = async (o: Options) => {
   const trace: (string | number)[][] = []
   const traced = (what: string, a: number, b: number, t0: number, more: number[] = []) => {
     const s = seeks.at(-1)!
-    if (trace.length < 600) trace.push([what, a, b, Math.round(t0 - s.at), Math.round(performance.now() - s.at), Math.round(clock.now()), ...more.map((x) => Math.round(x * 10) / 10)])
+    // the first 300 jobs after a start or a seek, and the last 300
+    if (trace.length >= 600) trace.splice(300, 1)
+    trace.push([what, a, b, Math.round(t0 - s.at), Math.round(performance.now() - s.at), Math.round(clock.now()), ...more.map((x) => Math.round(x * 10) / 10)])
   }
   // A make is issued and the producer goes on: the picture is made when the GPU has done its passes (in order), and the
   // cost learned is the producer's own time to issue it plus those passes' time on the GPU's clock (a wait for the GPU
@@ -124,7 +128,7 @@ export const player = async (o: Options) => {
     const p = job.picture
     const s = t.shots[p.shot]!
     const target = ring[job.slot]!
-    const passes = tl.gpu.length
+    const tl = tally()
     let ok = true
     try {
       if (p.kind === 'source') {
@@ -144,16 +148,30 @@ export const player = async (o: Options) => {
     const issued = performance.now() - m0
     busy.make += issued
     busy.makes++
-    const mine = tl.gpu.slice(passes)
     const done = device.queue.onSubmittedWorkDone().then(async () => {
-      const gpu = (await Promise.all(mine)).reduce((sum, x) => sum + (x?.ms ?? 0), 0)
+      const passes = await Promise.all(tl.gpu)
+      for (const x of passes) {
+        if (!x) continue
+        gpuBy[x.name] = (gpuBy[x.name] ?? 0) + x.ms
+        submitted.longestGpu = Math.max(submitted.longestGpu, x.ms)
+      }
+      for (const w of await Promise.all(tl.submits)) {
+        submitted.longest = Math.max(submitted.longest, w.ms)
+        // a submit over 100 ms by the page's clock: what it was, when, and its passes' own time on the GPU
+        if (w.ms > 100) {
+          submitted.over100++
+          if (submitted.worst.length < 20) submitted.worst.push([p.kind, p.k0, Math.round(w.ms * 10) / 10, Math.round(clock.now()), Math.round(passes.reduce((a, x) => a + (x?.ms ?? 0), 0) * 100) / 100])
+        }
+      }
+      submitted.count += tl.submits.length
+      const gpu = passes.reduce((sum, x) => sum + (x?.ms ?? 0), 0)
       const cost = g.timestamps ? issued + gpu : performance.now() - m0
       busy.gpu += gpu
       busy.longestMake = Math.max(busy.longestMake, cost)
       if (o.capture && job.epoch === q.epoch && dueOf(t, p.k0) >= o.capture.from && dueOf(t, p.k0) < o.capture.to) {
         // read back before the slot can be given again (the device's queue is in order), handed over behind the play;
         // when 6 wait, the picture waits for them (its outputs then count late: the capture's, not the play's)
-        const codes = sub.readBack(tl, [[target, W * H * 4]])
+        const codes = sub.readBack(tally(), [[target, W * H * 4]])
         capturing++
         captured = captured.then(async () => { await o.capture!.take(p, await codes); capturing-- })
         if (capturing > 6) await captured
@@ -212,7 +230,7 @@ export const player = async (o: Options) => {
       if (s && s.first === undefined) {
         s.first = performance.now() - s.at
         s.picture = { k0: p.k0, k1: p.k1, frame: p.frame, shot: p.shot }
-        s.codes = sub.readBack(tl, [[ring[p.slot]!, W * H * 4]])
+        s.codes = sub.readBack(tally(), [[ring[p.slot]!, W * H * 4]])
       }
     }
     if (buffering && ready(q)) {
@@ -267,8 +285,10 @@ export const player = async (o: Options) => {
   }
   const settled = async () => {
     await inflight
-    const s = await sub.settle(tl)
-    return { gpu: Object.fromEntries(Object.entries(s.gpu).map(([k, v]) => [k, r3(v)])), longestSubmit: r3(s.longestSubmit), longestGpu: s.longestGpu && r3(s.longestGpu), submits: s.submits, trace: [...trace] }
+    return {
+      gpu: Object.fromEntries(Object.entries(gpuBy).map(([k, v]) => [k, r3(v)])), longestSubmit: r3(submitted.longest), longestGpu: r3(submitted.longestGpu),
+      submits: submitted.count, over100: submitted.over100, worst: submitted.worst, trace: [...trace],
+    }
   }
 
   return {

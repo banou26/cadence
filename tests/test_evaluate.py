@@ -870,6 +870,40 @@ def test_a_drawing_redrawn_aside_leaves_no_old_rim_where_the_backdrop_carries_it
     assert torch.equal(coat[0][5], coat[0][2]) and coat[1][5][:, :43].all() and not coat[1][5][:, 43:].any()
 
 
+def test_a_pixel_the_guard_replaces_where_nothing_holds_is_written_moved(device):
+    """At 2.4 a band about the coat's edge is magenta and the column beside it a light grey 30 codes over frame 2's rim
+    there, which no reading holds: the guard replaces them. Sliding 9 px a frame on a track of its own over a backdrop
+    at 4.5, nothing holds still (the identity, as on footage, carries nothing): frame 2's pixel in place is its old
+    edge (ep-a457's dots), so they are written as frame 2 moved, but for the column at the edge's fraction (61.6), and
+    nothing is held. Where no moving track reads inside frame 2 (column 0 at 2.4) the pixel keeps frame 2's. Held, the
+    coat's band is written as frame 2 has it."""
+    off = lambda a, b: int(((a - b).abs().amax(0) > 24 / 255).sum())
+    for glide, edge in ((0.0, 40), (9.0, 61)):
+        case, written = redrawn_aside(device, False, glide), {}
+        case = case._replace(tracks=case.tracks + [still(8)] * bool(glide))
+        exact, src, band = output(case), to_float(case.frames[2]), (slice(None), slice(8, 56), slice(edge - 2, edge + 3))
+        rim, line = (slice(None), slice(8, 56), slice(58, 59)), src[:, 8:56, 58:59] + 30 / 255
+
+        def made(t):
+            image = exact(t).clone()
+            if abs(t - 2.4) < 1e-9:
+                image[band] = torch.tensor([1.0, 0.0, 1.0], device=device)[:, None, None]
+                image[:, 8:56, :1] = image[band][..., :1]
+                image[rim] = line if glide else image[rim]
+            return image
+        scores = evaluate.made_up(case.frames, case.tracks, made, out=written.__setitem__,
+                                  front=lambda m: case.layers(m)[-1])
+        mended, row = written[2.4], next(r for r in scores['frames'] if abs(r['t'] - 2.4) < 1e-9)
+        assert torch.equal(mended[:, 8:56, 0], src[:, 8:56, 0])
+        if glide:
+            assert off(exact(2.4)[band], src[band]) > 150 and off(mended[band], exact(2.4)[band]) <= 48
+            assert off(exact(2.4)[rim], src[rim]) == 48 and off(mended[rim], exact(2.4)[rim]) == 0
+            assert row['stuck blob'] == row['torn blob'] == 0
+        else:
+            assert off(g.warp(src, g.translation(-1.8, 0))[0][band], src[band]) > 100  # the backdrop's reading
+            assert torch.equal(mended[band], src[band])
+
+
 @pytest.mark.xfail(strict=True, reason='a front that holds flat backdrop too is read as a drawing (ep-a70, output 20222)')
 def test_backdrop_that_another_frames_front_holds_too_is_not_written_as_a_ghost(device):
     count, x = 8, torch.arange(SIZE[1], device=device).expand(*SIZE)

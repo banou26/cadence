@@ -231,6 +231,15 @@ def _guard(image: Tensor, under: Tensor, bad: Tensor, held: Tensor, readings: li
     return torch.where(fits, near, held)
 
 
+def _glides(image: Tensor, read: list[tuple], frame: Tensor, memo: dict) -> Tensor:
+    """Per pixel, the frame moved by the track whose reading's range lies nearest `image` (`read`: matrix, moved frame,
+    reading, as `_readings` keeps them); `frame` itself where none of them lies inside the frame."""
+    off, out = _nearest(image, [r for _, _, r in read], memo)[0], frame
+    for _, moved, (low, _, valid, *_) in read:
+        out = torch.where((valid & (memo[id(low)] == off))[None], moved, out)
+    return out
+
+
 def _carried(readings: list[tuple], n: int, drawn: bool) -> list[tuple]:
     """The readings that move the frames other than `n`, where they read paint their front lets through, or with
     `drawn`, where they read that frame's drawing."""
@@ -464,11 +473,14 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
 
     `out(t, image)`, when given, receives every output in order with its made up pixels and its ghosts replaced by
     what its nearest source frame has there: such a pixel keeps its source timing instead (a speck or a hairline
-    becomes a pixel that steps as the source does, a ghost the drawing of its own frame). A made up pixel within NEAR
-    of a reading of its own frame, or of the other frame moved, is clamped to that reading's range instead where this
-    fits the pixels around it better (`_guard`): the place moved, and its frame's pixel there would turn a faint halo
-    into a dash. The other scores are those of the outputs as `at` made them; `stuck` is judged with every pixel the
-    guard replaces held at its frame's pixel, clamped or not: a clamp leaves a block held a few codes off held as seen.
+    becomes a pixel that steps as the source does, a ghost the drawing of its own frame). Where frame `n`'s `front`
+    layer is on a moving track nothing holds still there, so such a pixel is frame `n` moved instead, by the moving
+    track whose reading's range lies nearest it (`_glides`; its frame's pixel where none reads inside the frame): in
+    place, the old pixels of a moving outline show as dots (ep-a457, s1-day-pan). A made up pixel within NEAR of a
+    reading of its own frame, or of the other frame moved, is clamped to that reading's range instead where this fits
+    the pixels around it better (`_guard`): the place moved, and its frame's pixel there would turn a faint halo into a
+    dash. The other scores are those of the outputs as `at` made them; `stuck` is judged with every pixel the guard
+    replaces at what replaced it, clamped or not: a clamp leaves a block held a few codes off held as seen.
 
     `still(n)`, when given, is frame `n`'s layer on a track that never moves, in front of everything else (its
     premultiplied colour and transmission; None when the frame has none): held particles, light. An output from
@@ -507,7 +519,10 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
         memo = {}
         bad = _unexplained(under, readings, memo) & shows
         ghost = _ghost(under, readings, nearest, memo) & shows
-        held = torch.where((bad | ghost)[None], _image(frames[nearest]), image)
+        pin = _image(frames[nearest])
+        if front is not None and render.moves(tracks[front(nearest).track]):
+            pin = _glides(under, [r for i, r in kept[nearest][3].items() if render.moves(tracks[i])], pin, memo)
+        held = torch.where((bad | ghost)[None], pin, image)
         placed = [r for r in readings if r[3] == nearest] + _carried(readings, nearest, False)
         written = _guard(image, under, bad, held, placed, still(nearest) if still else None, memo)
         if out is not None:

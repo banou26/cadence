@@ -222,6 +222,53 @@ def held_for(device, shown, size=(96, 160), shape=(30, 40), count=8):
     return case._replace(frames=torch.where(keep, case.frames, bare.frames))
 
 
+def striped(device, count=6):
+    """A block of upright stripes 10 px apart, 36 rows by 80 columns, sliding left 10 px a frame on a track of its own
+    over the backdrop of `pattern` panning left 25 px a frame (the most supported track), uint16 with 1 code of grain,
+    and its exact layers. The stripes repeat at their step: held still, they read the same."""
+    size = (96, 160)
+    tracks = [Track(torch.eye(3, dtype=torch.float64).expand(count, 3, 3).clone(), 'identity', size, 0.004),
+              Track(torch.stack([g.translation(-25.0 * n, 0) for n in range(count)]), 'translation', size, 0.8),
+              Track(torch.stack([g.translation(-10.0 * n, 0) for n in range(count)]), 'translation', size, 0.2)]
+    gen = torch.Generator(device=device).manual_seed(8)
+    backs, covers, colours = [], [], []
+    for n in range(count):
+        backs.append(pattern(*g.grid(torch.linalg.inv(tracks[1].matrices[n]), size, device)))
+        u, v = g.grid(torch.linalg.inv(tracks[2].matrices[n]), size, device)
+        covers.append(((u >= 70) & (u < 150) & (v >= 30) & (v < 66)).float().expand(3, *size))
+        colours.append((0.2 + 0.6 * (torch.cos(2 * math.pi * u / 10) > 0)).float().expand(3, *size) * covers[n])
+    clean = torch.stack([colours[n] + (1 - covers[n]) * backs[n] for n in range(count)])
+    frames = to_u16(clean + torch.randn(clean.shape, generator=gen, device=device) / 255)
+
+    def layers_of(n, without=frozenset()):
+        return [Layer(1, backs[n], torch.zeros_like(backs[n])), Layer(2, colours[n], 1 - covers[n])]
+    return Layered(frames, tracks, layers_of)
+
+
+def torn_edge(device, step=99, count=5):
+    """A drawing over the top of the frame, its lower edge at row 40, sliding down 40 px a frame on a track of its own
+    over the backdrop of `pattern` sliding down 34 px a frame (the most supported track), redrawn every `step` frames
+    (s1-day-pan: her figure redrawn on threes along a tilt), uint16 with 1 code of grain, and its exact layers. The
+    identity track reads each frame where it stands."""
+    size = (160, 160)
+    tracks = [Track(torch.stack([g.translation(0, 34.0 * n) for n in range(count)]), 'translation', size, 0.6),
+              Track(torch.stack([g.translation(0, 40.0 * n) for n in range(count)]), 'translation', size, 0.3),
+              Track(torch.eye(3, dtype=torch.float64).expand(count, 3, 3).clone(), 'identity', size, 0.004)]
+    gen = torch.Generator(device=device).manual_seed(9)
+    backs, covers, colours = [], [], []
+    for n in range(count):
+        backs.append(pattern(*g.grid(torch.linalg.inv(tracks[0].matrices[n]), size, device)))
+        u, v = g.grid(torch.linalg.inv(tracks[1].matrices[n]), size, device)
+        covers.append((v < 40).float().expand(3, *size))
+        colours.append(pattern(u + 53 * (n // step), 3 * v) * covers[n])
+    clean = torch.stack([colours[n] + (1 - covers[n]) * backs[n] for n in range(count)])
+    frames = to_u16(clean + torch.randn(clean.shape, generator=gen, device=device) / 255)
+
+    def layers_of(n, without=frozenset()):
+        return [Layer(0, backs[n], torch.zeros_like(backs[n])), Layer(1, colours[n], 1 - covers[n])]
+    return Layered(frames, tracks, layers_of)
+
+
 def one_image(case):
     count = len(case.frames)
     return lambda t: render.at(case.frames, case.tracks[1:], render.nearest(t, count), t)
@@ -1061,3 +1108,47 @@ def test_a_drawing_is_carried_only_where_its_frame_shows_what_the_output_shows(d
     tau = evaluate.noise(case.frames, case.tracks)
     held = evaluate.carried(one_image(case)(3.4), case.frames, case.tracks[1], 3, 3.4, tau)
     assert not held[:, 152:].any() and held[40:56, 125:152].float().mean() > 0.5
+
+
+def test_paint_another_track_carries_is_not_held(device):
+    """s1-day-pan read 132 carried on her soft trees and clouds, which ride a second track: against her own track
+    alone a pixel there was proven to hold whenever it read the same held still. Stripes that slide on their own
+    track, by their own period a frame, read so everywhere; they are neither held nor the lead's, and moved rightly
+    by their layer they are not carried."""
+    case = striped(device)
+    tau = evaluate.noise(case.frames, case.tracks)
+    block = (slice(34, 62), slice(54, 116))
+    assert evaluate._holds(case.frames, case.tracks[1], 2, tau)[block].float().mean() > 0.5
+    assert not evaluate._holds(case.frames, case.tracks[1], 2, tau, (case.tracks[2],)).any()
+    inner = [t for t in render.times(6) if t <= 5]
+    assert scored(case, instants=inner)['carried lasting'] <= 16
+
+
+@pytest.mark.xfail(strict=True, reason='the lasting patch compares the sizes of two frames\' patches, not their places: '
+                                       'at one place, Youjo Senki 177\'s plane, drifting on screen, reads 39 for 53')
+def test_two_drawings_carried_at_two_places_are_not_one_lasting_drawing(device):
+    """A drawing held in frames 2 and 3 at the left and another in frames 4 and 5 at the right are each held over one
+    pair of frames only, so neither lasts; outputs of frames 2 and 4, two apart, both carry one."""
+    inner = [t for t in render.times(8) if t <= 7]
+    left = held_shape(device, (96, 240), right=70, step=99)
+    right = held_shape(device, (96, 240), right=200, step=99)
+    bare = held_shape(device, (96, 240), (0, 0))
+    pick = torch.tensor([0, 0, 1, 1, 2, 2, 0, 0], device=device)[:, None, None, None]
+    frames = torch.where(pick == 1, left.frames, torch.where(pick == 2, right.frames, bare.frames))
+    case = left._replace(frames=frames)
+    moved = evaluate.made_up(case.frames, case.tracks, one_image(case), instants=inner)
+    assert moved['carried blob'] > 150 and moved['carried lasting'] <= 16
+
+
+def test_a_drawing_torn_at_the_frames_edge_is_seen_beside_its_redraws(device):
+    """s1-day-pan, beside each redraw: the rows her track brings in at the frame's edge show in no frame of her
+    drawing, so the render keeps her own pixels there unmoved (`render.at`), and a band 12 to 37 rows tall holds while
+    the rows under it move: her hair, eye and collar cut across the frame. No neighbour of that drawing shows those
+    rows, so the torn patch reads nothing. A drawing redrawn on twos is torn so beside its redraws; held, it is not."""
+    inner = [t for t in render.times(5) if t <= 4]
+    for step, torn in ((99, False), (2, True)):
+        made = scored(torn_edge(device, step), instants=inner)
+        rows = [r['border blob'] for r in made['frames']]
+        assert (made['border blob'] > 60) == torn and made['torn blob'] <= 16 and made['carried lasting'] <= 16
+        if torn:  # after frames 1 and 3, the top rows; before frame 4, the last of its drawing, the bottom ones
+            assert [t for t, r in zip([t for t in inner if t != int(t)], rows) if r > 60] == [1.2, 3.2, 3.6]

@@ -34,6 +34,7 @@ JUDGED = 50
 BLOB = 100
 TORN = 16
 CARRIED = 50
+BORDER = 16
 SLOW = 0.5
 SPAN = 8
 OVERLAP = 4
@@ -295,25 +296,30 @@ def _patch(made: dict, layered: bool) -> str | None:
     if made['torn blob'] > TORN:
         return (f'a tear of {made["torn blob"]} pixels held in place though a frame shows them moving and nothing '
                 f'near them holds, in a {evaluate.WINDOW} px window, over {TORN}')
-    if not layered and made['carried lasting'] > CARRIED:
-        return (f'a drawing of {made["carried lasting"]} pixels moved with the picture though the frames show it '
-                f'holding still, in a {evaluate.WINDOW} px window, over {CARRIED} in two frame pairs or more')
+    if made['carried lasting'] > CARRIED:
+        return (f'a drawing of {made["carried lasting"]} pixels moved though the frames show it holding still, in a '
+                f'{evaluate.WINDOW} px window, over {CARRIED} in two frame pairs or more')
+    if made['border blob'] > BORDER:
+        return (f"a moving drawing torn at the frame's edge: {made['border blob']} pixels held in place in the rows "
+                f'its track brings in, in a {evaluate.WINDOW} px window, over {BORDER}')
     return None
 
 
 def problem(made: dict) -> str | None:
     """Why a mode's scores rule it out, or None. In every mode: over BLOB pixels of one window of one instant held
-    in place, as written, though the frames show them moving (a patch that judders beside paint that glides), or
-    over TORN, a 4 x 4 piece, that one frame shows moving with nothing near them proven to hold (ep-a38's wagon).
-    With classes (a backdrop under held drawings): made up shares over EDGE in the edge band or STRIP in the strip.
-    Without: over CARRIED pixels of one window shown moved though the frames prove they hold, in outputs of source
-    frames two or more apart (a held drawing carried with the picture; one pair of frames cannot tell a hold from a
-    drawing redrawn where it stood: Log Horizon 12204's first frame), over BLOB made up pixels in one window (a ghost,
-    a hole), over DRAGGED of at least JUDGED motions dragged (content on the wrong track), or WHOLE of the frame made
-    up. Under held drawings neither of those two rules a shot out: the last guard writes a made up patch as its frame
-    has it, which shows only where it is then stuck (looked at on four shots with patches of 108 to 225: the two
-    under the stuck bound were clean as written, the two over it were not); and the drawings, with the flat paint an
-    encoder leaves untouched from frame to frame, read as taken back."""
+    in place, as written, though the frames show them moving (a patch that judders beside paint that glides), over
+    TORN, a 4 x 4 piece, that one frame shows moving with nothing near them proven to hold (ep-a38's wagon), or over
+    CARRIED pixels of one window shown moved though the frames prove they hold, in outputs of source frames two or
+    more apart (a held drawing carried with the picture or with a moving layer, Log Horizon 757 and 300; one pair of
+    frames cannot tell a hold from a drawing redrawn where it stood: Log Horizon 12204's first frame). With classes (a
+    backdrop under held drawings): over BORDER pixels of one window of a moving front held at the frame's edge while the
+    rows beside them move (s1-day-pan beside each redraw), or made up shares over EDGE in the edge band or STRIP in the
+    strip. Without: over BLOB made up pixels in one window (a ghost, a hole), over DRAGGED of at least JUDGED motions
+    dragged (content on the wrong track), or WHOLE of the frame made up. Under held drawings neither of those two rules
+    a shot out: the last guard writes a made up patch as its frame has it, which shows only where it is then stuck
+    (looked at on four shots with patches of 108 to 225: the two under the stuck bound were clean as written, the two
+    over it were not); and the drawings, with the flat paint an encoder leaves untouched from frame to frame, read as
+    taken back."""
     shares = made.get('classes')
     if patch := _patch(made, shares is not None):
         return patch

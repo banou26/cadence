@@ -1,0 +1,169 @@
+/** What the host makes for one output of a moved shot (spec 6.2): in doubles as the reference's host and card make them,
+ * then rounded to float32 once. The lead's move and what frame n shows, the border fill's candidates, and every reading
+ * of the last guard (evaluate._readings: each frame around t, each track in the record's order). */
+
+import type { Shot } from '../record/index.ts'
+import type { Curve, Matrix, Track } from '../record/track.ts'
+
+import { f32, unnormalized } from '../host.ts'
+import { UNIT } from '../source/host.ts'
+import { bracketsOf, nearest } from '../record/timeline.ts'
+import { axisOf, curveOf, isTranslation, normalized, readingOf, sample, stands, taps } from '../record/track.ts'
+
+/** render.FAR: frames over 12 from t never fill a border pixel. */
+export const FAR = 12
+/** evaluate.NEAR as the card compares it. */
+export const NEAR32 = f32(24 / 255)
+/** io.WHITE: where ffmpeg's scaler puts Y' 235 in 16 bit full range, so where white lies in the working values. */
+export const WHITE = 65283
+/** The working values' gain (the reference's scale: white at WHITE of 65535) and its inverse, which the last step
+ * divides out so that a viewer sees the source's levels. */
+export const GAIN = f32(WHITE / 65535)
+export const DISPLAY = f32(65535 / WHITE)
+
+/** One axis of a translation: whole pixels, and the 8 weights unless it is a copy. */
+export type Axis = { d: number, base: number, frac: number, whole: boolean, w: Float32Array }
+
+/** How a frame is moved to the instant: a translation (rows by `y`, then columns by `x`, geometry._shift_axis) or any
+ * other matrix, read per pixel from its displacement `e` = f32 of (r0 - 1, r1, r2, r3, r4 - 1, r5) (class 2). */
+export type Move = { r: Matrix, translation: boolean, x: Axis, y: Axis, e: Float32Array }
+
+/** The output pixels a reading under `a` shows, where `a` is separable (a1, a3, a6, a7 exactly 0): every column whose
+ * position lies within the outer pixel centres widened by 1e-6, and every row; [x0, x1) x [y0, y1). Else undefined:
+ * the card decides per pixel. */
+export type Rect = [number, number, number, number]
+
+export type Candidate = { m: number, move: Move, rect?: Rect }
+
+export type Kind = 'own' | 'stands' | 'carried'
+
+/** One reading of the last guard: frame `frame` under track `track` moved to t. `own` when frame is n, else `stands`
+ * (the reading is the identity within allclose) or `carried`. `positions`: where it is separable, the bilinear read's
+ * position of every column then every row (grid_sample's, float32), and whether each lies inside the frame. */
+export type Reading = {
+  frame: number, track: number, a: Matrix, kind: Kind, stands: boolean, move: Move
+  positions?: { xs: Float32Array, ys: Float32Array, inX: Uint8Array, inY: Uint8Array }
+}
+
+export type Plan = {
+  /** the lead's move, its index among the tracks, and what frame n shows under it where that is a rectangle */
+  t: number, n: number, other: number | undefined, lead: Move, leadTrack: number, rect?: Rect
+  candidates: Candidate[], readings: Reading[]
+  /** sample(track, t) of every track */
+  samples: Matrix[]
+}
+
+const axis = (d: number): Axis => {
+  const a = axisOf(d)
+  return { ...a, w: a.whole ? new Float32Array(8) : taps(a.frac) }
+}
+
+export const moveOf = (a: Matrix): Move => {
+  const r = normalized(a)
+  return {
+    r, translation: isTranslation(r), x: axis(r[2]!), y: axis(r[5]!),
+    e: Float32Array.from([r[0]! - 1, r[1]!, r[2]!, r[3]!, r[4]! - 1, r[5]!]),
+  }
+}
+
+export const separable = (a: Matrix) => a[1] === 0 && a[3] === 0 && a[6] === 0 && a[7] === 0
+
+/** geometry.grid's position of column x (and of row y) under a separable `a`: (a0 x + a1 y + a2) / (a6 x + a7 y + a8)
+ * in doubles, where a1 y, a6 x and a7 y are 0 and add nothing. */
+export const sxOf = (a: Matrix, x: number) => (a[0]! * x + a[2]!) / a[8]!
+export const syOf = (a: Matrix, y: number) => (a[4]! * y + a[5]!) / a[8]!
+
+/** render.shows over a separable `a`: the columns and rows whose positions lie in [-1e-6, size - 1 + 1e-6]. An empty
+ * rectangle when none does. */
+export const rectOf = (a: Matrix, [h, w]: [number, number]): Rect => {
+  const e = 1e-6
+  const span = (n: number, at: (i: number) => number, size: number) => {
+    let lo = n, hi = 0
+    for (let i = 0; i < n; i++) {
+      const s = at(i)
+      if (s >= -e && s <= size - 1 + e) {
+        lo = Math.min(lo, i)
+        hi = i + 1
+      }
+    }
+    return lo < hi ? [lo, hi] : [0, 0]
+  }
+  const [x0, x1] = span(w, (x) => sxOf(a, x), w), [y0, y1] = span(h, (y) => syOf(a, y), h)
+  return x0 === x1 || y0 === y1 ? [0, 0, 0, 0] : [x0!, x1!, y0!, y1!]
+}
+
+/** Whether rectangle `inner` lies inside `outer`. */
+const within = (inner: Rect, outer: Rect) =>
+  inner[0] === inner[1] || (inner[0] >= outer[0] && inner[1] <= outer[1] && inner[2] >= outer[2] && inner[3] <= outer[3])
+
+const positionsOf = (a: Matrix, [h, w]: [number, number]) => {
+  const xs = new Float32Array(w), ys = new Float32Array(h), inX = new Uint8Array(w), inY = new Uint8Array(h)
+  for (let x = 0; x < w; x++) {
+    const s = sxOf(a, x)
+    xs[x] = unnormalized(s, w)
+    inX[x] = s >= -0.5 && s <= w - 0.5 ? 1 : 0
+  }
+  for (let y = 0; y < h; y++) {
+    const s = syOf(a, y)
+    ys[y] = unnormalized(s, h)
+    inY[y] = s >= -0.5 && s <= h - 0.5 ? 1 : 0
+  }
+  return { xs, ys, inX, inY }
+}
+
+/** The shot's tracks with their curves, made once. */
+export const shotOf = (shot: Shot) => {
+  const { tracks, lead, tau } = shot.moved!
+  return { tracks, lead, tau, curves: tracks.map((t) => curveOf(t)), count: shot.frames[1] - shot.frames[0] + 1 }
+}
+export type Moved = ReturnType<typeof shotOf>
+
+const matrixAt = (tracks: Track[], curves: Curve[], t: number) => tracks.map((track, i) => sample(track, t, curves[i]))
+
+/** Everything the card needs of output at shot-local time `t`. */
+export const planOf = (s: Moved, t: number, keepAll = false): Plan => {
+  const { tracks, lead, curves, count } = s
+  const size = tracks[0]!.size
+  const n = nearest(t, count)
+  const now = bracketsOf(t, count)
+  const samples = matrixAt(tracks, curves, t)
+  const leadTrack = tracks[lead]!
+  const a = readingOf(leadTrack, n, samples[lead]!)
+  const move = moveOf(a)
+  const rect = separable(a) ? rectOf(a, size) : undefined
+  // render._fill: every frame but n within FAR of t, nearest first, the earlier of two equally near
+  const order = Array.from({ length: count }, (_, m) => m).filter((m) => m !== n && Math.abs(m - t) <= FAR)
+    .sort((p, q) => Math.abs(p - t) - Math.abs(q - t) || p - q)
+  const candidates: Candidate[] = []
+  for (const m of order) {
+    const am = readingOf(leadTrack, m, samples[lead]!)
+    const c: Candidate = { m, move: moveOf(am), rect: separable(am) ? rectOf(am, size) : undefined }
+    // a candidate whose rectangle lies inside frame n's, or inside a kept earlier one's, is never the first to show a
+    // missing pixel: dropped (only where both are rectangles)
+    const covered = c.rect && ((rect && within(c.rect, rect)) || candidates.some((p) => p.rect && within(c.rect!, p.rect)))
+    if (keepAll || !covered) candidates.push(c)
+  }
+  const readings: Reading[] = []
+  for (const f of now) {
+    tracks.forEach((track, i) => {
+      const am = readingOf(track, f, samples[i]!)
+      const still = stands(am)
+      readings.push({
+        frame: f, track: i, a: am, stands: still, kind: f === n ? 'own' : still ? 'stands' : 'carried', move: moveOf(am),
+        positions: separable(am) ? positionsOf(am, size) : undefined,
+      })
+    })
+  }
+  return { t, n, other: now.find((f) => f !== n), lead: move, leadTrack: lead, rect, candidates, readings, samples }
+}
+
+/** The host's model of the card's texel() for the tab's own bytes (render.wgsl): each byte through UNIT, each product
+ * rounded alone, the sums in order, the offset added, clipped, times GAIN. Pixel i of RGBA bytes. */
+export const texelOf = (rgba: Uint8Array, i: number, m: number[][], o: number[]) => {
+  const u = [UNIT[rgba[4 * i]!]!, UNIT[rgba[4 * i + 1]!]!, UNIT[rgba[4 * i + 2]!]!]
+  return [0, 1, 2].map((c) => {
+    const r = m[c]!
+    const s = f32(f32(f32(f32(r[0]! * u[0]!) + f32(r[1]! * u[1]!)) + f32(r[2]! * u[2]!)) + o[c]!)
+    return f32(Math.min(1, Math.max(0, s)) * GAIN)
+  })
+}

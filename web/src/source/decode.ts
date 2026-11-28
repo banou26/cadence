@@ -67,6 +67,9 @@ const LEAD = 48
 /** Chunks waiting in the decoder before the feed waits. */
 const QUEUED = 8
 
+/** The time of the stream's first key unit fed once more ahead of itself (no frame has it). */
+const WARM = -1
+
 /** The decoding half of the frame source, for one stream: `range` decodes frames first .. last in order from the key
  * frame before, reads each whole by VideoFrame.copyTo as RGBA, proves it by the check, and hands each frame that passed
  * to `take` (its bytes are the reader's again once `take` resolves). Ranges asked in order carry the decode on; any
@@ -122,6 +125,7 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}) => {
   let handled = -1      // the highest frame taken from the queue since the decoder was made (frames come out in order)
   let fresh = true      // nothing fed to this decoder yet, or flushed: the next pass makes a new one
   let used = false      // the decoder has been fed
+  let warm = false      // the next unit is fed twice: first under the time WARM, a picture no one asks for
   const reset = () => {
     for (const f of queue.splice(0)) f.close()
     if (used || decoder.state !== 'configured') {
@@ -148,6 +152,10 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}) => {
       // a new decoder's first picture is never one asked for: the hardware H.264 decoder gives it as garbage to its first
       // read, on every new decoder (decode1), so a range that starts on a key frame starts one group earlier
       next = feed.units[key]!.n === want[0]! && want[0]! > 0 ? keyBefore(want[0]! - 1) : key
+      // the stream's first group has none before it: its key unit is fed once more ahead of itself, under a time no
+      // frame has, so that this decoder's first picture is that one (the hardware H.264 decoder on the AMD part gave a
+      // new decoder's first picture wrong to both reads, frame 0 handed on wrong in 2 of 4 runs; play1)
+      warm = feed.units[next]!.n === want[0]!
     }
     let held: Pending | undefined
     // `later`: the second read comes after the decoder's next frame is out, or after a flush gave every frame; a frame
@@ -182,7 +190,8 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}) => {
       // the next frame is out: the frame held is read again now
       await settle()
       if (!wanted.has(n)) {
-        if (unread === 'read' || readAll) await frame.copyTo(second, RGBA).catch(() => undefined)
+        // the warm picture is read too: a frame read right after one closed unread can be an earlier picture
+        if (unread === 'read' || readAll || n === WARM) await frame.copyTo(second, RGBA).catch(() => undefined)
         return
       }
       wanted.delete(n)
@@ -229,6 +238,10 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}) => {
       const u = feed.units[next]!
       const data = await feed.data(next)
       if (!ok()) return
+      if (warm) {
+        decoder.decode(new EncodedVideoChunk({ type: 'key', timestamp: WARM, data }))
+        warm = false
+      }
       decoder.decode(new EncodedVideoChunk({ type: u.key ? 'key' : 'delta', timestamp: u.n, data }))
       next++
       used = true

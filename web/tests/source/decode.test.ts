@@ -24,6 +24,8 @@ type World = {
   flushStale?: boolean
   /** a new decoder's first frame is garbage to its first read (the hardware H.264 decoder) */
   firstGarbage?: boolean
+  /** a new decoder's first frame is garbage to every read (the same decoder on the AMD part, some of the time) */
+  firstStuck?: boolean
   /** every frame the first decoder gives is an earlier picture to its first read */
   lateOnFirst?: boolean
   /** frames whose first read throws (once) */
@@ -112,7 +114,7 @@ function FakeDecoder(this: unknown, init: Init) {
         f.shown = world.firstGarbage && at === 0 ? 0 : late ? content(n - 3) : content(n)
         ;(f as FakeFrame & { read?: boolean }).read = true
         await copy(dest)
-        f.shown = content(n)
+        f.shown = world.firstStuck && at === 0 ? 0 : content(n)
         return
       }
       await copy(dest)
@@ -250,6 +252,13 @@ describe('the reader hands on no frame that failed the check', () => {
     expect(r.wrong).toEqual([])
     expect(r.reads.every((x) => x.verdict === 'frames')).toBe(true)
     expect(r.reads.flatMap((x) => x.rejected)).toEqual([])
+  })
+
+  it('a new decoder whose first frame is garbage to every read: the stream\'s first frames are still had right', async () => {
+    world = fresh({ firstStuck: true })
+    const r = await run([[0, 5], [30, 32], [0, 0]])
+    expect(r.wrong).toEqual([])
+    expect(r.reads.every((x) => x.verdict === 'frames')).toBe(true)
   })
 
   it('seeks back and forth: each a new decoder, the one it replaces closed', async () => {

@@ -472,13 +472,33 @@ them; and a quarter of the frames' 6 x 8 cells of mean colour stay within 12 cod
 a camera does). On the reference episode 576 cuts become 547, on Log Horizon 01 1309 become 1070, on Youjo Senki S2
 01 1094 become 901: none of 456 labelled true cuts and none of 26,372 made ones is lost, and every one of 262 mends
 read from stills is a false cut; the guard keeps 2 true cuts and 17 false ones. One mode a shot can cost a right
-mend its conversion (Log Horizon 12204 to 12393). A picture change under credits that roll over it is still missed,
-as before the rule (Death Note 01's ending: four);
+mend its conversion (Log Horizon 12204 to 12393). A pair the camera rule did not mend is also a cut where the
+picture changes under a steady overlay (credits rolled over a montage explain their own blocks by their roll and keep
+the frame rich through black). The overlay is the shift, not the identity, that moves the most blocks the identity
+does not explain, in at least 6 of the last 12 pairs within a pixel; its blocks are those it moved in two of them,
+grown by one block, and they cover 10 to 75% of the grid; the rest is the scene. A frame whose scene has a tenth of
+its blocks textured is judged against the last one that had, however far back (across black behind the text, the
+picture before it). It is a cut where three quarters of the scene's blocks that can tell are unexplained (of each
+frame's own where they cannot tell), the scene held (under a quarter unexplained) or was too flat to tell in each of
+the 6 pairs before, and under 60% of its 6 x 8 colour cells stay within 12 codes. On Death Note 01's ending the four
+misses are found, with two more true pictures out of black; on 02's seven, all true; on 25's two true, one of them 2
+frames late, and one unclear, three changes still missed. On eight episodes of eight series (the three above, Re:Zero
+S3 04, Yani Neko 01, Wistoria 2nd 01, Tongari 01, Megami 03) it adds six cuts and loses none: one true, one true but
+3 frames late, and four false: a one-frame lightning flash, light coming up on smoke after 22 dark frames (judged 23
+frames back, across a cut), a foot redrawn in a walk, and a fly-over judged 32 frames back. The two in the converted
+runs (1862 to 1868) fall in repeated shots, and in their layered shots no scene that held loses more than 0.24 of its
+blocks. The colour bound separates nothing: the foot keeps 54% of its cells, as a true cut on Death Note 01 does; a
+still dark shot judged 157 frames back is held by it alone (67% kept). Ending the scene's memory at a cut the
+detector calls drops the smoke but loses five true pictures out of black on Death Note 01 and 02, and keeps the flash
+(judged against the frame before it). The scan takes 11 to 15% longer on a whole episode, up to 26% on a stretch of
+rolled credits (a shared card);
 beside `shots.json` the run writes `scan.npz`: per pair what the scan saw (the share of blocks that can tell,
 the share unexplained, how far back it was judged, both sides of the second scoring where it ran, the highest
 phase peak and the share it explains), per frame its share of textured blocks, and the half-size luma less its
 local mean of the two frames on each side of every cut and, at every cut the detector called, the rule's numbers and the luma of the frame it was judged against and of
-the three before it (167 MiB for the reference episode), and the cut list follows from
+the three before it, and where the overlay's scene was judged its cover, how far back, its share lost, its calm and,
+where those reach their bounds, its kept cells, with the luma of the frame it was judged against (167 MiB for the
+reference episode), and the cut list follows from
 it alone; a
 shot's frames wait on the host until its last one is in, then go onto the card once; each shot is converted as
 above on one global timeline of output instants, and the mp4 takes the source's first sound track, encoded again (AAC), with no subtitle, font or chapter: it is the file the results page plays. With `--complete` the run also writes `<name>-<rate>.mkv`, the file a viewer can use, once the mp4 and `shots.json` are on disk. It holds the mp4's picture packets unchanged and every sound track of the source copied from its first packet at or after the range's start; every subtitle track (read as ASS from the file's start and moved to the range: a line on screen at the start shows from 0, and its animation starts again there); the attachments, the chapters cut to the range, the title, and each track's language and marks. Every track is written within 0.1 s of its time, so a player that seeks finds the line under way. The fonts come from the source opened a second time: mapped from the sound's own input they make ffmpeg read it whole first, the sound then held in memory or written ahead of the picture. A file that cannot be written (a bitmap subtitle, a sound codec Matroska does not take) costs one line, never the run, and a run stopped mid-write leaves no `.mkv`; an attached cover is not carried. `python -m cadence.episode <run folder>` makes the complete file of a run already made, into a new run folder, with no conversion (8 to 13 s for an episode). On the reference episode its picture packets are the mp4's, and its sound and subtitle packets and fonts are the source's bytes at the source's times (2026-11-24). A shot whose candidates allow no moving track 0.5% of the frame is repeated without linking: the gate would repeat it whatever the linking found (276 of 486 tracked shots, the tracker at 0.70 of its time, every output equal). What the candidates allow is written for every tracked shot, to five decimals; a stopped shot has no tracks and no 'holds still'. `cli.convert` keeps the full tracker. The side-by-side video is written only with `--side`; the main video is

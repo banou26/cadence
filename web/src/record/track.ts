@@ -1,0 +1,249 @@
+/** The track at any instant, as the reference makes it on its host (tracks.runs, knots, _curve, sample; geometry._taps):
+ * plain doubles in the reference's order of operations, scipy's PchipInterpolator and PPoly arithmetic included. The
+ * model is out/agents/render1/track.mjs, measured equal to the reference on every translation and identity track of 29
+ * moved shots and within 6.2e-13 px on its zooms (spec 6.1). A matrix is 9 doubles, row major. */
+
+export const REST = 4
+export const EQUAL = 1e-3
+export const LOBES = 4
+
+export type Model = 'identity' | 'translation' | 'similarity' | 'homography'
+
+/** A track of a shot of `frames` frames: `matrices` holds 9 doubles a frame (none for the identity). */
+export type Track = { model: Model, support: number, size: [number, number], frames: number, matrices?: Float64Array }
+
+export type Matrix = number[]
+
+export const IDENTITY: Matrix = [1, 0, 0, 0, 1, 0, 0, 0, 1]
+
+export const matrixOf = (track: Track, n: number): Matrix =>
+  track.matrices ? Array.from(track.matrices.subarray(9 * n, 9 * n + 9)) : [...IDENTITY]
+
+const corners = ([h, w]: [number, number]): [number, number][] => [[0, 0], [w - 1, 0], [0, h - 1], [w - 1, h - 1]]
+
+/** Gaussian elimination with partial pivoting (the first largest pivot), then back substitution. */
+export const solve = (a: number[][], b: number[]): number[] => {
+  const n = b.length
+  const m = a.map((row, i) => [...row, b[i]!])
+  for (let c = 0; c < n; c++) {
+    let p = c
+    for (let r = c + 1; r < n; r++) if (Math.abs(m[r]![c]!) > Math.abs(m[p]![c]!)) p = r
+    if (m[p]![c] === 0) throw new Error('singular matrix')
+    ;[m[c], m[p]] = [m[p]!, m[c]!]
+    for (let r = c + 1; r < n; r++) {
+      const f = m[r]![c]! / m[c]![c]!
+      if (f !== 0) for (let k = c; k <= n; k++) m[r]![k] = m[r]![k]! - f * m[c]![k]!
+    }
+  }
+  const x = Array.from({ length: n }, () => 0)
+  for (let r = n - 1; r >= 0; r--) {
+    let s = m[r]![n]!
+    for (let k = r + 1; k < n; k++) s -= m[r]![k]! * x[k]!
+    x[r] = s / m[r]![r]!
+  }
+  return x
+}
+
+const rows3 = (m: Matrix) => [[m[0]!, m[1]!, m[2]!], [m[3]!, m[4]!, m[5]!], [m[6]!, m[7]!, m[8]!]]
+
+/** tracks._to_track: where screen points sit in track coordinates. */
+export const toTrack = (m: Matrix, points: [number, number][]): [number, number][] => points.map(([x, y]) => {
+  const p = solve(rows3(m), [x, y, 1])
+  return [p[0]! / p[2]!, p[1]! / p[2]!]
+})
+
+/** tracks._from_corners: the homography that takes four track points to the screen's corners. */
+export const fromCorners = (trackPoints: [number, number][], screenPoints: [number, number][]): Matrix => {
+  const rows: number[][] = [], rhs: number[] = []
+  trackPoints.forEach(([u, v], i) => {
+    const [x, y] = screenPoints[i]!
+    rows.push([u, v, 1, 0, 0, 0, -x * u, -x * v], [0, 0, 0, u, v, 1, -y * u, -y * v])
+    rhs.push(x, y)
+  })
+  return [...solve(rows, rhs), 1]
+}
+
+/** tracks.runs: the holds as [first, last] frames, consecutive frames whose corners lie within EQUAL in track space. */
+export const runs = (track: Track): [number, number][] => {
+  if (!track.matrices) return [[0, track.frames - 1]]
+  const c = corners(track.size)
+  const seen = Array.from({ length: track.frames }, (_, n) => toTrack(matrixOf(track, n), c).flat())
+  const out: [number, number][] = []
+  let first = 0
+  for (let n = 1; n <= seen.length; n++) {
+    if (n === seen.length || Math.max(...seen[n]!.map((v, i) => Math.abs(v - seen[first]![i]!))) > EQUAL) {
+      out.push([first, n - 1])
+      first = n
+    }
+  }
+  return out
+}
+
+/** render.moves: whether the track's matrices change over the shot. */
+export const moves = (track: Track) => runs(track).length > 1
+
+/** tracks.knots: a hold of up to REST frames gives a knot at its centre; a longer one a knot at each end, moved in by
+ * half the neighbouring hold's length less one frame, at most 1.5. A knot's matrix is its hold's first frame's. */
+export const knots = (track: Track) => {
+  const held = runs(track)
+  const times: number[] = [], values: Matrix[] = []
+  held.forEach(([first, last], k) => {
+    let ends: number[]
+    if (last - first + 1 > REST) {
+      const before = k ? Math.min(held[k - 1]![1] - held[k - 1]![0], REST - 1) : 0
+      const after = k + 1 < held.length ? Math.min(held[k + 1]![1] - held[k + 1]![0], REST - 1) : 0
+      ends = [first + before / 2, last - after / 2]
+    } else ends = [(first + last) / 2]
+    for (const e of ends) {
+      times.push(e)
+      values.push(matrixOf(track, first))
+    }
+  })
+  return { times, values }
+}
+
+const sign = (x: number) => (x > 0 ? 1 : x < 0 ? -1 : 0)
+
+// scipy's three point rule for the end slopes
+const edge = (h0: number, h1: number, m0: number, m1: number) => {
+  const d = ((2 * h0 + h1) * m0 - h0 * m1) / (h0 + h1)
+  if (sign(d) !== sign(m0)) return 0
+  if (sign(m0) !== sign(m1) && Math.abs(d) > 3 * Math.abs(m0)) return 3 * m0
+  return d
+}
+
+/** scipy's PchipInterpolator of one coordinate: PPoly's four coefficients of every interval, c[k][i]. */
+export const pchip = (x: number[], y: number[]): number[][] => {
+  const n = x.length
+  const h: number[] = [], m: number[] = []
+  for (let i = 0; i < n - 1; i++) {
+    h.push(x[i + 1]! - x[i]!)
+    m.push((y[i + 1]! - y[i]!) / h[i]!)
+  }
+  const d = Array.from({ length: n }, () => 0)
+  if (n === 2) d[0] = d[1] = m[0]!
+  else {
+    for (let i = 1; i < n - 1; i++) {
+      const condition = sign(m[i]!) !== sign(m[i - 1]!) || m[i] === 0 || m[i - 1] === 0
+      const w1 = 2 * h[i]! + h[i - 1]!, w2 = h[i]! + 2 * h[i - 1]!
+      d[i] = condition ? 0 : 1.0 / ((w1 / m[i - 1]! + w2 / m[i]!) / (w1 + w2))
+    }
+    d[0] = edge(h[0]!, h[1]!, m[0]!, m[1]!)
+    d[n - 1] = edge(h[n - 2]!, h[n - 3]!, m[n - 2]!, m[n - 3]!)
+  }
+  const c: number[][] = [[], [], [], []]
+  for (let i = 0; i < n - 1; i++) {
+    const t = (d[i]! + d[i + 1]! - 2 * m[i]!) / h[i]!
+    c[0]!.push(t / h[i]!)
+    c[1]!.push((m[i]! - d[i]!) / h[i]! - t)
+    c[2]!.push(d[i]!)
+    c[3]!.push(y[i]!)
+  }
+  return c
+}
+
+// the interval PPoly evaluates at: x[i] <= at < x[i + 1], the last one closed
+const interval = (x: number[], at: number) => {
+  let i = x.length - 2
+  while (i > 0 && at < x[i]!) i--
+  return i
+}
+
+// _ppoly.evaluate: c3 + c2 s + c1 (s s) + c0 ((s s) s), summed in that order
+const value = (c: number[][], x: number[], at: number) => {
+  const i = interval(x, at), s = at - x[i]!
+  let res = 0.0 + c[3]![i]! * 1.0, z = s
+  res = res + c[2]![i]! * z
+  z = z * s
+  res = res + c[1]![i]! * z
+  z = z * s
+  return res + c[0]![i]! * z
+}
+
+// the derivative's PPoly: 3 c0, 2 c1, c2
+const slope = (c: number[][], x: number[], at: number) => {
+  const i = interval(x, at), s = at - x[i]!
+  let res = 0.0 + c[2]![i]! * 1.0, z = s
+  res = res + (2 * c[1]![i]!) * z
+  z = z * s
+  return res + (3 * c[0]![i]!) * z
+}
+
+export type Curve = { times: number[], values: Matrix[], plain: boolean, cs: number[][][] }
+
+/** tracks._curve: the cubic through the knots, of (tx, ty) for a translation or the identity, else of the four
+ * corners' track coordinates. Made once a track. */
+export const curveOf = (track: Track): Curve => {
+  const { times, values } = knots(track)
+  const plain = track.model === 'identity' || track.model === 'translation'
+  const points = values.map((v) => (plain ? [v[2]!, v[5]!] : toTrack(v, corners(track.size)).flat()))
+  const cs = times.length > 1 ? points[0]!.map((_, j) => pchip(times, points.map((p) => p[j]!))) : []
+  return { times, values, plain, cs }
+}
+
+/** tracks.sample: the track's matrix at time `t` (source frames of the shot). Past its first and last knot it goes on
+ * at the speed it has there, from half a frame before the first frame to half a frame after the last, and holds beyond. */
+export const sample = (track: Track, t: number, curve: Curve = curveOf(track)): Matrix => {
+  const { times, values, plain, cs } = curve
+  if (times.length === 1) return [...values[0]!]
+  const inside = Math.min(Math.max(t, times[0]!), times[times.length - 1]!)
+  const reach = Math.min(Math.max(t, -0.5), track.frames - 0.5) - inside
+  const at = cs.map((c) => value(c, times, inside) + reach * slope(c, times, inside))
+  if (plain) return [1, 0, at[0]!, 0, 1, at[1]!, 0, 0, 1]
+  const c = corners(track.size)
+  return fromCorners([[at[0]!, at[1]!], [at[2]!, at[3]!], [at[4]!, at[5]!], [at[6]!, at[7]!]], c)
+}
+
+/** A 3 x 3 product in the plain order. */
+export const mul = (a: Matrix, b: Matrix): Matrix => {
+  const out = Array.from({ length: 9 }, () => 0)
+  for (let i = 0; i < 3; i++) {
+    for (let j = 0; j < 3; j++) {
+      let s = 0
+      for (let k = 0; k < 3; k++) s += a[3 * i + k]! * b[3 * k + j]!
+      out[3 * i + j] = s
+    }
+  }
+  return out
+}
+
+/** The inverse by `solve` of the three unit vectors. */
+export const inv3 = (m: Matrix): Matrix => {
+  const cols = [0, 1, 2].map((j) => solve(rows3(m), [0, 1, 2].map((i) => (i === j ? 1 : 0))))
+  return [0, 1, 2].flatMap((i) => [0, 1, 2].map((j) => cols[j]![i]!))
+}
+
+/** The matrix an output pixel at time t reads frame `n` with, before normalizing: M(n) inv(M(t)) (`mt` = sample(t)). */
+export const readingOf = (track: Track, n: number, mt: Matrix): Matrix => mul(matrixOf(track, n), inv3(mt))
+
+/** `a / a[2][2]`. */
+export const normalized = (a: Matrix): Matrix => a.map((v) => v / a[8]!)
+
+/** geometry.is_translation of a normalized matrix. */
+export const isTranslation = (r: Matrix, tol = 1e-9) =>
+  Math.max(Math.abs(r[0]! - 1), Math.abs(r[1]!), Math.abs(r[3]!), Math.abs(r[4]! - 1), Math.abs(r[6]!), Math.abs(r[7]!)) <= tol
+
+/** torch.allclose(a, identity, atol=1e-6): |a - I| <= 1e-6 + 1e-5 |I| on every entry. */
+export const stands = (a: Matrix) => a.every((v, i) => Math.abs(v - IDENTITY[i]!) <= 1e-6 + 1e-5 * Math.abs(IDENTITY[i]!))
+
+const sinc = (x: number) => (x === 0 ? 1 : Math.sin(Math.PI * x) / (Math.PI * x))
+
+/** geometry._taps of one fraction: the 8 weights of offsets -3 .. 4 in doubles, divided by their sum (made in order),
+ * then rounded to float32. */
+export const taps = (frac: number): Float32Array => {
+  const w: number[] = []
+  for (let o = 1 - LOBES; o <= LOBES; o++) {
+    const x = frac - o
+    w.push(Math.abs(x) < LOBES ? sinc(x) * sinc(x / LOBES) : 0)
+  }
+  let sum = 0
+  for (const v of w) sum += v
+  return Float32Array.from(w, (v) => v / sum)
+}
+
+/** How geometry._shift_axis reads a shift `d` along an axis: whole pixels, the fraction, and whether it is a copy. */
+export const axisOf = (d: number) => {
+  const base = Math.floor(d + 1e-7)
+  const frac = Math.max(d - base, 0.0)
+  return { d, base, frac, whole: frac < 1e-7 }
+}

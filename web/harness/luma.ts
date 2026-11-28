@@ -1,5 +1,5 @@
 import { bind, open, pipeline, scoped, storage } from '../src/device.ts'
-import { f32, H, W } from '../src/host.ts'
+import { f32, H, W, WHITE } from '../src/host.ts'
 import { scout } from '../src/scout/index.ts'
 import { seedsRow } from './scout.ts'
 import lumaExternalWgsl from './luma-external.wgsl?raw'
@@ -52,7 +52,7 @@ export const tabLuma = async (clipName: string, shots: Shot[], store: number[], 
   const g = await open('default')
   const { device } = g
   const s = await scout(g)
-  const constants = { GAIN: f32(65280 / 65535) }
+  const constants = { GAIN: f32(WHITE / 65535) }
   const pipe = await pipeline(device, 'luma', way === 'external' ? lumaExternalWgsl : lumaWgsl, constants)
   const format: GPUTextureFormat = way === 'copy32' ? 'rgba32float' : way === 'host' ? 'rgba8unorm' : 'rgba16float'
   const texture = device.createTexture({ size: [W, H], format, usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT })

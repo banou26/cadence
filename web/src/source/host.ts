@@ -1,7 +1,7 @@
 /** The host's side of the frame source: which luma row a frame's RGBA is read with, and the luma the card makes, made
  * here with the same roundings (rgba.wgsl), for the tests and the checks. */
 
-import { f16bits, f32, H, W } from '../host.ts'
+import { f16bits, f32, H, W, WHITE } from '../host.ts'
 
 export type Row = [number, number, number]
 
@@ -18,8 +18,8 @@ export const rowOf = (format: VideoPixelFormat | null, matrix: VideoMatrixCoeffi
 /** A byte's value c / 255 as the card reads it (one table for every byte). */
 export const UNIT = Float32Array.from({ length: 256 }, (_, c) => f32(c / 255))
 
-/** The reference's gain: its 16 bit RGB puts white at 65280 of 65535. */
-export const GAIN = f32(65280 / 65535)
+/** The reference's gain: its 16 bit RGB puts white at io.WHITE (65283) of 65535. */
+export const GAIN = f32(WHITE / 65535)
 
 /** The half precision bits of pixel i's luma from RGBA bytes, as rgba.wgsl makes them: every product rounded alone, the
  * sums in order, then rounded to half precision, ties to even. */

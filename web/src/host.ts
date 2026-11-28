@@ -78,11 +78,17 @@ export const noisePicks = (n: number, count = 12) => {
 /** tracks.candidates' stride for a shot that does not step. */
 export const strideOf = (n: number) => Math.max(...STRIDES.filter((s) => s === 1 || Math.trunc((n - 1) / s) >= COARSE))
 
-/** The luma of a limited range Y code, as the reference's luma is: 65280 / 65535 of (Y - 64) / 876 at 10 bits
- * (out/agents/carbon1/stopbound/luma_y.txt), rounded to half precision as tracks._levels stores it. One entry a code. */
+/** io.WHITE: where ffmpeg's scaler puts Y' 235 in 16 bit full range (its gain is 65282.5 / 219 a code), so where white
+ * lies in the reference's frames and luma. (Until 2026-11-28 the scout's luma took 65280: the reference's luma of its own
+ * decoded frames has the bits of 65283 / 65535 of (Y - 64) / 876 on 99.06% of pixels and those of 65280 on 93.31%,
+ * check-web1.) */
+export const WHITE = 65283
+
+/** The luma of a limited range Y code, as the reference's luma is: WHITE / 65535 of (Y - 64) / 876 at 10 bits, rounded
+ * to half precision as tracks._levels stores it. One entry a code. */
 export const lumaTable = (bits: 8 | 10) => {
   const top = bits === 10 ? 876 : 219, black = bits === 10 ? 64 : 16
-  return Uint16Array.from({ length: 1 << bits }, (_, y) => f16bits(Math.f16round(65280 / 65535 * (y - black) / top)))
+  return Uint16Array.from({ length: 1 << bits }, (_, y) => f16bits(Math.f16round(WHITE / 65535 * (y - black) / top)))
 }
 
 const scratch = new DataView(new ArrayBuffer(2))

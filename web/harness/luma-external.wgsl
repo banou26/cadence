@@ -1,6 +1,6 @@
 // luma.wgsl's row on an external texture (importExternalTexture of the frame): the same 8 bit BT.601 RGB, read in place.
 
-override GAIN: f32 = 0.99610895;
+override GAIN: f32 = 0.99615473;
 
 @group(0) @binding(0) var frame: texture_external;
 @group(0) @binding(1) var<storage, read_write> luma: array<f32>;

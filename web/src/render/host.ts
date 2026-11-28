@@ -5,7 +5,7 @@
 import type { Shot } from '../record/index.ts'
 import type { Curve, Matrix, Track } from '../record/track.ts'
 
-import { f32, unnormalized } from '../host.ts'
+import { f32, unnormalized, WHITE } from '../host.ts'
 import { UNIT } from '../source/host.ts'
 import { bracketsOf, nearest } from '../record/timeline.ts'
 import { axisOf, curveOf, isTranslation, normalized, readingOf, sample, stands, taps } from '../record/track.ts'
@@ -14,8 +14,6 @@ import { axisOf, curveOf, isTranslation, normalized, readingOf, sample, stands, 
 export const FAR = 12
 /** evaluate.NEAR as the card compares it. */
 export const NEAR32 = f32(24 / 255)
-/** io.WHITE: where ffmpeg's scaler puts Y' 235 in 16 bit full range, so where white lies in the working values. */
-export const WHITE = 65283
 /** The working values' gain (the reference's scale: white at WHITE of 65535) and its inverse, which the last step
  * divides out so that a viewer sees the source's levels. */
 export const GAIN = f32(WHITE / 65535)

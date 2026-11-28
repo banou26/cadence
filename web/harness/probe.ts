@@ -1,6 +1,7 @@
 import type { Gpu } from '../src/device.ts'
 
 import { bind, open, pipeline, scoped, storage } from '../src/device.ts'
+import { WHITE } from '../src/host.ts'
 import busyWgsl from './busy.wgsl?raw'
 import externalWgsl from './external.wgsl?raw'
 
@@ -237,7 +238,7 @@ export const rate = async (name: string, accel: Accel, count: number, condition:
 // ---- P4 and P5: what each way into WebGPU delivers, against the reference's frames ----
 
 const LUMA = [0.2126, 0.7152, 0.0722].map((w) => Math.fround(Math.fround(w) / Math.fround(65535)))
-const GAIN = 65280 / 65535
+const GAIN = WHITE / 65535
 const f16 = Math.f16round
 const MARKS = [0.0625, 0.146, 0.25, 0.291, 0.5, 1.164, 2]
 

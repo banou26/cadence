@@ -491,7 +491,7 @@ def served_luma(video: str, first: int, n: int) -> torch.Tensor:
                         '-frames:v', str(n), '-fps_mode', 'passthrough', '-enc_time_base', 'demux', '-vf', 'extractplanes=y',
                         '-f', 'rawvideo', '-pix_fmt', 'gray10le', '-'], capture_output=True, check=True).stdout
     codes = np.frombuffer(y, dtype='<u2').reshape(n, 1, 1080, 1920)
-    table = (65280 / 65535 * (np.arange(1024, dtype=np.float64) - 64) / 876).astype(np.float16)
+    table = (65283 / 65535 * (np.arange(1024, dtype=np.float64) - 64) / 876).astype(np.float16)
     return torch.from_numpy(table[codes]).cuda()
 
 

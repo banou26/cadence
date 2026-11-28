@@ -96,10 +96,15 @@ describe('positions and luma', () => {
     expect(off).toBe(544)
   })
 
-  it('black is 0 and white is 65280 / 65535, rounded to half precision', () => {
+  it('black is 0 and white is io.WHITE / 65535 (the reference\'s, 65283), rounded to half precision', () => {
+    const white = (JSON.parse(readFileSync(join(import.meta.dirname, 'golden', 'render-constants.json'), 'utf8')) as { WHITE: number }).WHITE
     const t = lumaTable(10)
     expect(t[64]).toBe(0)
-    expect(t[940]).toBe(f16bits(Math.f16round(65280 / 65535)))
-    expect(t[40]).toBe(f16bits(Math.f16round(65280 / 65535 * -24 / 876)))
+    expect(t[940]).toBe(f16bits(Math.f16round(white / 65535)))
+    expect(t[40]).toBe(f16bits(Math.f16round(white / 65535 * -24 / 876)))
+    // every code: at 65280 81 of the 1024 ten bit codes and 23 of the 256 eight bit ones round to another half
+    for (let y = 0; y < 1024; y++) expect(t[y]).toBe(f16bits(Math.f16round(white / 65535 * (y - 64) / 876)))
+    const t8 = lumaTable(8)
+    for (let y = 0; y < 256; y++) expect(t8[y]).toBe(f16bits(Math.f16round(white / 65535 * (y - 16) / 219)))
   })
 })

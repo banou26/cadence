@@ -1,6 +1,6 @@
 // A frame's luma from the RGBA bytes VideoFrame.copyTo gives (one pixel a word, R in the low byte): the luma row of the
 // matrix the browser converted with (hardware frames here: BT.601, whatever colorSpace says; host.ts `rowOf`) gives Y
-// back but for the 8 bit rounding, times the reference's gain (its 16 bit RGB puts white at 65280 of 65535), rounded to
+// back but for the 8 bit rounding, times the reference's gain (its 16 bit RGB puts white at io.WHITE, 65283, of 65535), rounded to
 // half precision, ties to even, as tracks._levels stores luma: two pixels a word. Every product is rounded alone (prod)
 // and the sums in order, so the host's `lumaOf` gives the same bits.
 

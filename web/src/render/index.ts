@@ -236,10 +236,10 @@ export const engine = async (g: Gpu, source: Source, table?: Float32Array) => {
 }
 export type Engine = Awaited<ReturnType<typeof engine>>
 
-/** A canvas that shows an output's codes: configured as spec 5.5 says (the preferred format, srgb, opaque, its backing
- * store at the frame's size). `show(codes)` draws one; a view of `width` x `height` from (x0, y0) of the frame when
+/** A canvas (on the page, or a worker's OffscreenCanvas) that shows an output's codes: configured as spec 5.5 says
+ * (the preferred format, srgb, opaque, its backing store at the frame's size). `show(codes)` draws one; a view of `width` x `height` from (x0, y0) of the frame when
  * the canvas is smaller. */
-export const drawer = async (g: Gpu, canvas: HTMLCanvasElement, colorSpace: PredefinedColorSpace = 'srgb') => {
+export const drawer = async (g: Gpu, canvas: HTMLCanvasElement | OffscreenCanvas, colorSpace: PredefinedColorSpace = 'srgb') => {
   const { device } = g
   const context = canvas.getContext('webgpu') as GPUCanvasContext
   const format = navigator.gpu.getPreferredCanvasFormat()

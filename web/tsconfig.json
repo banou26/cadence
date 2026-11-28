@@ -16,6 +16,6 @@
     "noEmit": true,
     "types": ["vite/client"]
   },
-  "include": ["src", "tests", "harness", "tools", "vite.config.ts"],
+  "include": ["src", "tests", "harness", "tools", "play", "vite.config.ts"],
   "exclude": ["node_modules"]
 }

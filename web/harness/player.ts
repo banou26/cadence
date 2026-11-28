@@ -1,0 +1,171 @@
+import type { In, Out } from '../src/play/worker.ts'
+import type { Power } from '../src/device.ts'
+import type { Tune } from '../src/play/queue.ts'
+
+import { H, W } from '../src/host.ts'
+import { BT709 } from '../src/source/host.ts'
+import recordEp from '../tests/golden/record-ep.json?raw'
+import { serve } from '../src/play/worker.ts'
+import { judge, thumbOf, truthOf, verdictOf } from './frames.ts'
+
+// The player in the rig (play1): the episode played by the worker of src/play/worker.ts from the viewer's own file
+// (served by the dev server as /golden/<file>, read by ranges as a File is read), its canvas transferred to the worker,
+// the page's main thread doing nothing but this script and, when asked, taking 200 ms of every second. What it
+// returns: the worker's numbers at each sample, and per seek the first picture's time and whether it is right.
+
+type Stats = Extract<Out, { type: 'stats' }>
+
+/** What the page talks to: the player's worker, or (`main`) the same player served on the page's own thread. */
+type Port = { postMessage: (m: In, transfer: Transferable[]) => void, onmessage: ((event: MessageEvent<Out>) => void) | null, terminate: () => void }
+const onPage = (): Port => {
+  const port: Port = { postMessage: (m) => void handle(m), onmessage: null, terminate: () => undefined }
+  const handle = serve((m) => setTimeout(() => port.onmessage?.({ data: m } as MessageEvent<Out>)))
+  return port
+}
+
+const client = (worker: Port) => {
+  let id = 0
+  const waiting = new Map<number, (m: Out) => void>()
+  const listeners: ((m: Out) => void)[] = []
+  let failure: string | undefined
+  worker.onmessage = (event: MessageEvent<Out>) => {
+    const m = event.data
+    if (m.type === 'error') failure = m.message
+    if ((m.type === 'stats' || m.type === 'closed') && m.id !== undefined) {
+      waiting.get(m.id)?.(m)
+      waiting.delete(m.id)
+    }
+    for (const l of listeners) l(m)
+  }
+  const send = (m: In, transfer: Transferable[] = []) => worker.postMessage(m, transfer)
+  const ask = <T extends Out>(m: { type: 'stats' | 'close' }) => new Promise<T>((resolve) => {
+    const n = ++id
+    waiting.set(n, (x) => resolve(x as T))
+    send({ ...m, id: n })
+  })
+  const until = (test: (m: Out) => boolean, ms: number) => new Promise<Out>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`no answer in ${ms} ms${failure ? `: ${failure}` : ''}`)), ms)
+    const l = (m: Out) => {
+      if (m.type === 'error') { clearTimeout(timer); reject(new Error(m.message)) }
+      if (test(m)) { clearTimeout(timer); listeners.splice(listeners.indexOf(l), 1); resolve(m) }
+    }
+    listeners.push(l)
+  })
+  return { send, ask, until, failure: () => failure }
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+export type PlayPlan = {
+  power?: Power
+  /** the file under /golden/ */
+  file?: string
+  canvas?: boolean
+  tune?: Partial<Tune>
+  /** play from `from` ms for `seconds` (to the end when absent) */
+  from?: number
+  seconds?: number
+  /** seeks: each to a time, then `after` ms of play */
+  seeks?: number[]
+  after?: number
+  /** the main thread taken `ms` of every `every` ms while it plays */
+  block?: { every: number, ms: number }
+  /** a sample of the numbers every `sample` ms */
+  sample?: number
+  capture?: { from: number, to: number, label: string }
+  /** where each sample is posted as it is taken (/out/<label>-sample.json) */
+  label?: string
+  /** the player on the page's own thread, not in a worker: what a long task there does to it */
+  main?: boolean
+}
+
+const post = async (name: string, body: string) => {
+  const r = await fetch(`/out/${name}`, { method: 'POST', body })
+  if (!r.ok) throw new Error(`/out/${name}: ${r.status}`)
+}
+
+export const playRun = async (plan: PlayPlan) => {
+  const worker: Port = plan.main ? onPage() : new Worker(new URL('../src/play/worker-entry.ts', import.meta.url), { type: 'module' }) as unknown as Port
+  const c = client(worker)
+  for (const old of document.querySelectorAll('canvas')) old.remove()
+  let canvas: OffscreenCanvas | undefined
+  if (plan.canvas ?? true) {
+    const el = document.createElement('canvas')
+    el.width = W
+    el.height = H
+    el.style.cssText = 'position:fixed;left:0;top:0;width:960px;height:540px'
+    document.body.append(el)
+    canvas = el.transferControlToOffscreen()
+  }
+  const opened = c.until((m) => m.type === 'opened', 600_000)
+  c.send({ type: 'open', url: `/golden/${plan.file ?? 'ep.mkv'}`, record: recordEp, canvas, power: plan.power, tune: plan.tune, capture: plan.capture, every: 1000 }, canvas ? [canvas] : [])
+  const o0 = performance.now()
+  const open = await opened as Extract<Out, { type: 'opened' }>
+  const openMs = performance.now() - o0
+  // the main thread's long tasks, when asked
+  let blocks = 0
+  const blocker = plan.block && setInterval(() => {
+    const t0 = performance.now()
+    while (performance.now() - t0 < plan.block!.ms) { /* the main thread taken */ }
+    blocks++
+  }, plan.block.every)
+  const samples: { wall: number, stats: Stats['stats'] }[] = []
+  const t0 = performance.now()
+  const sampleEvery = plan.sample ?? 60_000
+  let lastSample = 0
+  const sample = async () => {
+    const s = (await c.ask<Stats>({ type: 'stats' })).stats
+    samples.push({ wall: Math.round(performance.now() - t0), stats: s })
+    if (plan.label) await post(`${plan.label}-sample.json`, JSON.stringify(samples.at(-1)))
+    return s
+  }
+  const seekResults: unknown[] = []
+  try {
+    if (plan.from) c.send({ type: 'seek', ms: plan.from })
+    c.send({ type: 'play' })
+    if (plan.seeks) {
+      const truth = await truthOf('ep-all')
+      for (const to of plan.seeks) {
+        c.send({ type: 'seek', ms: to })
+        const n = (await c.ask<Stats>({ type: 'stats' })).stats.seeks.length
+        let s
+        for (;;) {
+          await sleep(20)
+          s = (await c.ask<Stats>({ type: 'stats' })).stats
+          if (s.seeks.length >= n && s.seeks[n - 1]!.ready !== undefined && s.seeks[n - 1]!.first !== undefined) break
+        }
+        const r = s.seeks[n - 1]!
+        const shown = await c.ask<Stats>({ type: 'stats' })
+        await sleep(plan.after ?? 2000)
+        // the picture first shown, read back by the worker at the seek (peek): judged against ffmpeg's own decode
+        const peeked = c.until((m) => m.type === 'peeked', 60_000)
+        c.send({ type: 'peek', seek: n - 1 })
+        const got = await peeked as Extract<Out, { type: 'peeked' }>
+        const peek = got.codes && got.picture ? { codes: got.codes, picture: got.picture } : undefined
+        let judged: unknown
+        if (peek?.picture.frame !== undefined) {
+          const thumb = thumbOf(new Uint8Array(peek.codes), BT709, truth.meta)
+          const { d, D } = await judge(truth, peek.picture.frame, thumb)
+          judged = { frame: peek.picture.frame, ...verdictOf(d, D, 0.35), own: d[8] }
+        }
+        seekResults.push({ to, first: r.first, ready: r.ready, picture: r.picture, judged, late: shown.stats.totals.late })
+      }
+    } else {
+      for (;;) {
+        await sleep(500)
+        const s = (await c.ask<Stats>({ type: 'stats' })).stats
+        if (performance.now() - t0 - lastSample >= sampleEvery) { lastSample = performance.now() - t0; await sample() }
+        if (s.ended && s.head >= s.outputs - 1) break
+        if (plan.seconds !== undefined && s.media >= (plan.from ?? 0) + plan.seconds * 1000) break
+        if (c.failure()) throw new Error(c.failure())
+      }
+    }
+  } finally {
+    if (blocker) clearInterval(blocker)
+  }
+  const last = await c.ask<Stats>({ type: 'stats' })
+  samples.push({ wall: Math.round(performance.now() - t0), stats: last.stats })
+  await c.ask({ type: 'close' })
+  worker.terminate()
+  return { plan, openMs: Math.round(openMs), opened: open, blocks, final: last.stats, settled: last.settled, perShot: last.perShot, samples: samples.map((s) => ({ wall: s.wall, media: s.stats.media, head: s.stats.head, totals: s.stats.totals, share: s.stats.share, stages: s.stats.stages })), seeks: seekResults }
+}

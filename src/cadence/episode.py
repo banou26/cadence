@@ -53,6 +53,13 @@ MOVES = 40
 CELLS = (6, 8)
 CODES = 12
 LAID = 0.25
+TRAIL = 12
+STEADY = 6
+HITS = 2
+COVER = (0.1, 0.75)
+HOLD = 0.25
+CALM = 6
+STAYS = 0.6
 SHOT = 360
 AHEAD = 128
 BEHIND = 256
@@ -86,7 +93,11 @@ class Pair(NamedTuple):
     motion goes on: `x`, the share of the moving blocks a translation or a zoom explains; `motion`, the one motion that
     explains the most of them (log scale, rows, columns); `before`, the share of the moving blocks it explains in the
     pair `at` pairs before (None when no pair there moves, or `x` is under `GOES`); `layout`, the share of the frames'
-    coarse colour cells that stay; `cut` is then the verdict after the rule."""
+    coarse colour cells that stay; `cut` is then the verdict after the rule. Under a steady overlay (`cuts`), where the
+    scene shows: `cover`, the overlay's share of the block grid; `since`, how many frames back the frame its scene was
+    judged against lies; `lost`, the share of the scene's blocks that can tell that no motion explains (or of each
+    frame's own, the smaller, where they cannot tell); `calm`, the pairs in a row before it whose scene held or was too
+    flat to tell; `kept`, where `lost` and `calm` reach their bounds, the share of the scene's colour cells that stay."""
     tells: float
     unexplained: float
     cut: bool
@@ -99,6 +110,11 @@ class Pair(NamedTuple):
     before: float | None = None
     at: int | None = None
     layout: float | None = None
+    cover: float | None = None
+    since: int | None = None
+    lost: float | None = None
+    calm: int | None = None
+    kept: float | None = None
 
 
 class Scan(NamedTuple):
@@ -266,19 +282,24 @@ def _scores(ya: Tensor, yb: Tensor, offered: list[tuple[int, int]]) -> Tensor:
     return ((_pool(a * moved) - ma * mb) / (va * vb).sqrt().clamp(min=1e-12))[:, 0]
 
 
-def _judge(ya: Tensor, yb: Tensor, back: int = 1) -> Pair:
+def _judge(ya: Tensor, yb: Tensor, back: int = 1) -> tuple[Pair, tuple]:
     peaks, offered = _offer(ya, yb)
     scores = _scores(ya, yb, offered)
     tells = _textured(ya) & _textured(yb)
-    counts = tells, tells & (scores.amax(0) < MATCH), tells & (scores[:9 * bool(peaks)] >= MATCH).any(0)
-    share, n, missed, led = torch.stack([tells.float().mean(), *(c.sum().float() for c in counts)]).tolist()
+    ok = scores >= MATCH
+    shifts = [p for p in peaks if p != (0, 0)]
+    moved = [tells & ~ok[offered.index((0, 0))] & ok[[offered.index(s) for s in _round(p) if s != (0, 0)]].any(0)
+             for p in shifts]
+    counts = [tells, tells & ~ok.any(0), tells & ok[:9 * bool(peaks)].any(0), *moved]
+    share, n, missed, led, *sizes = torch.stack([tells.float().mean(), *(c.sum().float() for c in counts)]).tolist()
     unexplained = missed / max(n, 1)
-    return Pair(share, unexplained, share >= TELLS and unexplained >= CUT, back, None, peaks[0] if peaks else None,
-                led / max(n, 1))
+    k = max(range(len(shifts)), key=sizes.__getitem__, default=None)
+    return (Pair(share, unexplained, share >= TELLS and unexplained >= CUT, back, None, peaks[0] if peaks else None,
+                 led / max(n, 1)), (None if k is None else shifts[k], None if k is None else moved[k], tells, counts[1]))
 
 
-def _alone(ya: Tensor, yb: Tensor) -> float:
-    own = _textured(ya)
+def _alone(ya: Tensor, yb: Tensor, scene: Tensor | bool = True) -> float:
+    own = _textured(ya) & scene
     missed, n = torch.stack([(own & (_scores(ya, yb, _offer(ya, yb)[1]).amax(0) < MATCH)).sum(), own.sum()]).tolist()
     return missed / max(n, 1)
 
@@ -351,17 +372,51 @@ def _goes(pair: Pair, n: int, held: dict[int, tuple[Tensor, Tensor]], y: Tensor,
 
 
 def _judged(frame: Tensor, device: str | None, prev: Tensor | None, last: Tensor | None,
-            since: int) -> tuple[Tensor, Tensor, float, Pair | None]:
+            since: int) -> tuple[Tensor, Tensor, Tensor, Pair | None, tuple | None]:
     small = _small(_on(frame, device or frame.device))
     y = _luma(small)
-    rich = float(_textured(y).float().mean())
-    pair = None if prev is None else _judge(prev, y)
+    own = _textured(y)
+    rich = float(own.float().mean())
+    pair, step = (None, None) if prev is None else _judge(prev, y)
     if pair is not None and pair.tells < TELLS and rich >= TELLS and last is not None:
-        pair = _judge(last, y, since) if since > 1 else pair
+        pair = _judge(last, y, since)[0] if since > 1 else pair
         if pair.tells < TELLS:
             alone = _alone(last, y), _alone(y, last)
             pair = pair._replace(cut=min(alone) >= CUT, alone=alone)
-    return small, y, rich, pair
+    return small, y, own, pair, step
+
+
+def _overlay(trail: list[tuple]) -> Tensor | None:
+    """The blocks of a steady overlay over the pairs of `trail` (per pair the shift, not the identity, that moves the
+    most blocks the identity does not explain, and those blocks), or None."""
+    near = lambda p, q: p is not None and max(abs(p[0] - q[0]), abs(p[1] - q[1])) <= 1
+    best = max({s[0] for s in trail if s[0] is not None}, key=lambda q: sum(near(s[0], q) for s in trail), default=None)
+    if best is None or sum(near(s[0], best) for s in trail) < STEADY:
+        return None
+    hits = torch.stack([s[1] for s in trail if near(s[0], best)]).sum(0) >= HITS
+    mask = F.max_pool2d(hits[None, None].float(), 3, 1, 1)[0, 0] > 0
+    return mask if COVER[0] <= float(mask.float().mean()) <= COVER[1] else None
+
+
+def _cells(small: Tensor, scene: Tensor) -> tuple[Tensor, Tensor]:
+    k = small.shape[-1] // scene.shape[-1]
+    m = F.pad(scene.float().repeat_interleave(k, 0).repeat_interleave(k, 1), (0, 0, 0, small.shape[-2] - k * scene.shape[0]))
+    share = F.adaptive_avg_pool2d(m[None, None], CELLS)[0, 0]
+    return F.adaptive_avg_pool2d(small[None].float() * m, CELLS)[0] / share.clamp(min=1e-6) / 257, share >= 0.5
+
+
+def _peeled(pair: Pair, n: int, scene: Tensor, stage: tuple[int, Tensor, Tensor, Tensor], y: Tensor, small: Tensor,
+            step: tuple, calm: int) -> Pair:
+    a, ya, sa, _ = stage
+    tells, missed = step[2:] if a == n - 1 else _judge(ya, y)[1][2:]
+    told, lost, area = torch.stack([(tells & scene).sum(), (missed & scene).sum(), scene.sum()]).tolist()
+    lost = lost / told if told >= TELLS * area else min(_alone(ya, y, scene), _alone(y, ya, scene))
+    kept = None
+    if lost >= CUT and calm >= CALM:
+        (ca, wa), (cb, _) = _cells(sa, scene), _cells(small, scene)
+        kept = float((((ca - cb).abs().amax(0) <= CODES) & wa).sum() / wa.sum().clamp(min=1))
+    cut = pair.cut or kept is not None and kept < STAYS
+    return pair._replace(cut=cut, cover=1 - area / scene.numel(), since=n - a, lost=lost, calm=calm, kept=kept)
 
 
 def cuts(frames: Iterable[Tensor], found: Scan, device: str | None = None) -> Iterator[tuple[Tensor, bool]]:
@@ -395,25 +450,49 @@ def cuts(frames: Iterable[Tensor], found: Scan, device: str | None = None) -> It
     before it. Measured by check-mend1 on five episodes of five series: 557 false cuts mended without the guard, which
     keeps 44 of them; none of 456 labelled true cuts and none of 26,372 made ones lost.
 
+    A pair is also a cut where the picture changes under a steady overlay (credits rolled over a montage explain their
+    own blocks by their roll, and keep the frame rich through black). The overlay: a shift, not the identity, that
+    moves blocks the identity does not explain, the one moving the most of them in a pair, within a pixel in `STEADY`
+    of the `TRAIL` pairs before; its blocks are those it moved in `HITS` of those pairs, grown by a block (the text's
+    rim, explained by its roll, would explain the scene's change too), and must cover `COVER` of the grid. The rest
+    is the scene. A frame whose scene has `TELLS` of its blocks
+    textured is judged against the last one that did (across black behind the text, the picture before it): a cut
+    where `CUT` of the scene's blocks that can tell are explained by none of the pair's motions (or, where they cannot
+    tell, of each frame's own textured scene blocks), the scene held (under `HOLD` of it unexplained) or was too flat
+    to tell in each of the `CALM` pairs before, and under `STAYS` of its `CELLS` cells of mean colour (those it covers
+    half of) stay within `CODES`. A drawing redrawn under a backdrop that glides is the scene too: it never holds long
+    on twos or threes, and after a long hold it keeps its colours. Measured on Death Note 01's ending: the four
+    picture changes missed under its rolled credits are found, with two more out of black; on five episodes of five
+    series two cuts more, a lightning flash and a burst of smoke out of dark frames, both in repeated shots.
+
     Measured on 00:03:30 to 00:05:30 of Mushoku Tensei S2 01 (2878 frames, 31 cuts): every cut at 0.94 or more,
     every other pair at 0.69 or less (a crowd walking out of frame), a snowy night at 0.64.
     """
-    prev = last = None
-    since, held, behind, called = 0, {}, {}, -2
+    prev = last = stage = None
+    since, held, behind, called, trail, calm = 0, {}, {}, -2, [], 0
     for n, frame in enumerate(frames):
-        small, y, rich, pair = _patient('while the cuts were sought', _judged, frame, device, prev, last, since)
+        small, y, own, pair, step = _patient('while the cuts were sought', _judged, frame, device, prev, last, since)
+        rich = float(own.float().mean())
         if n and pair.cut and pair.alone is None:
             pair = _patient('while the cuts were sought', _goes, pair, n, held | behind, y, small)
+        mask = _overlay(trail) if len(trail) >= STEADY else None
+        scene = None if mask is None else ~mask
+        shows = scene is not None and float((own & scene).sum()) >= TELLS * float(scene.sum())
+        if shows and stage is not None:
+            pair = _patient('while the cuts were sought', _peeled, pair, n, scene, stage, y, small, step, calm)
+        calm = 0 if scene is None or shows and (pair.lost is None or pair.lost >= HOLD) else calm + 1
+        judged, stage = stage, (n, y, small, own) if shows else stage if scene is not None else None
+        trail = [*trail, step][-TRAIL:] if n else trail
         found.rich.append(rich)
         if n:
             found.pairs.append(pair)
         if not n or pair.cut:
             found.cuts.append(n)
             found.firsts.append(small.cpu())
-        seen = held | behind | {n: (y, small)}
+        seen = held | behind | ({judged[0]: judged[1:3]} if judged else {}) | {n: (y, small)}
         if n and (pair.cut or pair.x is not None):
             called, a = n, n - pair.back
-            keep = {a - 3, a - 2, a - 1, a, n - 2, n - 1, n}
+            keep = {a - 3, a - 2, a - 1, a, n - 2, n - 1, n} | ({n - pair.since} if pair.kept is not None else set())
         else:
             keep = {n} if called == n - 1 else set()
         found.around.update({k: seen[k][0].half().cpu() for k in keep if k in seen and k not in found.around})
@@ -427,14 +506,16 @@ def cuts(frames: Iterable[Tensor], found: Scan, device: str | None = None) -> It
 
 def _record(found: Scan, path: Path) -> None:
     """What `cuts` saw, as an npz at `path`: `pairs`, a row per pair (n - 1, n) of the `columns` (its `Pair` but the cut,
-    NaN where not measured), `rich` per frame, the bounds `TELLS`, `CUT`, `GOES`, `BEFORE` and `LAID`, and the `lumas`
-    (`Scan.around`) of the `frames`."""
+    NaN where not measured), `rich` per frame, the bounds `TELLS`, `CUT`, `GOES`, `BEFORE`, `LAID`, `CALM` and `STAYS`,
+    and the `lumas` (`Scan.around`) of the `frames`."""
     at, nan, num = sorted(found.around), (math.nan,) * 3, lambda v: math.nan if v is None else v
     columns = ['tells', 'unexplained', 'back', 'alone first', 'alone second', 'lead rows', 'lead columns', 'led', 'x',
-               'motion scale', 'motion rows', 'motion columns', 'before', 'before at', 'layout']
+               'motion scale', 'motion rows', 'motion columns', 'before', 'before at', 'layout', 'cover', 'since', 'lost',
+               'calm', 'kept']
     np.savez(path, columns=np.array(columns), rich=np.array(found.rich), TELLS=TELLS, CUT=CUT, GOES=GOES, BEFORE=BEFORE,
-             LAID=LAID, pairs=np.array([(p.tells, p.unexplained, p.back, *(p.alone or nan[:2]), *(p.lead or nan[:2]), p.led,
-                                         num(p.x), *(p.motion or nan), num(p.before), num(p.at), num(p.layout))
+             LAID=LAID, CALM=CALM, STAYS=STAYS, pairs=np.array([(p.tells, p.unexplained, p.back, *(p.alone or nan[:2]), *(p.lead or nan[:2]), p.led,
+                                         num(p.x), *(p.motion or nan), num(p.before), num(p.at), num(p.layout),
+                                         *map(num, (p.cover, p.since, p.lost, p.calm, p.kept)))
                                         for p in found.pairs]).reshape(-1, len(columns)), frames=np.array(at, int),
              lumas=np.array([found.around[k].numpy() for k in at], np.float16))
 

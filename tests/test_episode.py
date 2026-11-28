@@ -299,14 +299,17 @@ def recut(path):
         alone = np.minimum(p['alone first'], p['alone second'])
         cut = np.where(np.isnan(alone), (p['tells'] >= z['TELLS']) & (p['unexplained'] >= z['CUT']), alone >= z['CUT'])
         goes = (p['x'] >= z['GOES']) & (p['before'] >= z['BEFORE']) & (p['layout'] >= z['LAID'])
-    return [0, *(np.flatnonzero(cut & ~goes) + 1)]
+        rolled = (p['lost'] >= z['CUT']) & (p['calm'] >= z['CALM']) & (p['kept'] < z['STAYS'])
+    return [0, *(np.flatnonzero((cut & ~goes) | rolled) + 1)]
 
 
 def kept(found, count):
     """The frames whose lumas the scan keeps: round every cut the detector called, mended or not, the two frames before
-    and the two from it, and the frame it was judged against with the three before that."""
+    and the two from it, and the frame it was judged against with the three before that; and the frame its scene was
+    judged against, where the overlay rule read the scene's layout."""
     return sorted({k for n, p in enumerate(found.pairs, 1) if p.cut or p.x is not None
-                   for k in (*range(n - p.back - 3, n - p.back + 1), n - 2, n - 1, n, n + 1) if 0 <= k < count})
+                   for k in (*range(n - p.back - 3, n - p.back + 1), n - 2, n - 1, n, n + 1,
+                             *([n - p.since] if p.kept is not None else [])) if 0 <= k < count})
 
 
 @pytest.mark.parametrize('case', CASES)
@@ -472,6 +475,75 @@ def test_the_one_motion_is_chosen_over_the_moving_blocks_whose_texture_is_two_di
     assert episode._share(y0, y1, (0.0, 3, 0)) < episode.BEFORE
 
 
+montage = lambda seed, lo, rows=slice(None), dx=0: over(torch.full(SIZE, 0.06), (rows, slice(300, 480), cells(
+    seed, 200, lo=lo, span=0.3)[:, dx:dx + 180][rows]))
+backdrop = lambda k: view(big(), 1, 2 * k)
+figure = lambda image, seed, lo=0.55, rows=slice(30, 260), cols=slice(120, 330): over(image, (rows, cols, cells(
+    seed, cols.stop - cols.start, rows.stop - rows.start, lo=lo, span=0.15)))
+
+
+def snow(image, k):
+    """500 flakes of 3 px falling 3 px a frame over `image`."""
+    g, image = torch.Generator().manual_seed(5), image.clone()
+    ys, xs = torch.randint(0, SIZE[0], (500,), generator=g), torch.randint(0, SIZE[1] - 3, (500,), generator=g)
+    for a, b in itertools.product(range(3), range(3)):
+        image[(ys + 3 * k + a) % SIZE[0], xs + b] = 0.95
+    return image
+
+
+ROLLS = {
+    'credits rolled 8 px a frame over a montage that cuts at 20': (
+        lambda: credits([montage(21, 0.15)] * 20 + [montage(22, 0.55)] * 8, 200, 2), [0, 20]),
+    'credits rolled 16 px a frame over the same': (
+        lambda: credits([montage(21, 0.15)] * 20 + [montage(22, 0.55)] * 8, 200, 4), [0, 20]),
+    'the montage black 14 frames, then a picture elsewhere: judged alone against the one before the black': (
+        lambda: credits([montage(21, 0.15, slice(0, 130))] * 20 + [montage(0, 0.06, slice(0, 0))] * 14
+                        + [montage(22, 0.55, slice(140, 270))] * 6, 200, 2), [0, 34]),
+    'credits rolled over one picture': (lambda: credits([montage(21, 0.15)] * 30, 200, 2), [0]),
+    'credits rolled over a picture whose light halves in one frame': (
+        lambda: credits([montage(22, 0.55)] * 20 + [montage(22, 0.55) * 0.5] * 8, 200, 2), [0]),
+    'credits rolled over a slow pan': (lambda: credits([montage(21, 0.15, dx=k // 2) for k in range(30)], 200, 2), [0]),
+    'a backdrop gliding under a figure redrawn on twos, darker and lighter': (
+        lambda: [figure(backdrop(k), 40 + k // 2, 0.2 + 0.4 * (k // 2 % 2)) for k in range(30)], [0]),
+    'the same on threes': (lambda: [figure(backdrop(k), 40 + k // 3, 0.2 + 0.4 * (k // 3 % 2)) for k in range(30)], [0]),
+    'a backdrop gliding under a figure held 20 frames, then redrawn in its colours': (
+        lambda: [figure(backdrop(k), 60 + k // 20) for k in range(30)], [0]),
+    'a figure walking across a still picture, redrawn on twos': (
+        lambda: [figure(view(big(), 1.3), 80 + k // 2, rows=slice(100, 230), cols=slice(20 + 6 * k, 120 + 6 * k))
+                 for k in range(30)], [0]),
+    'snow falling over a still picture': (lambda: [snow(view(big(), 1.3), k) for k in range(30)], [0]),
+}
+
+
+@pytest.mark.parametrize('case', ROLLS)
+def test_a_picture_that_changes_under_a_steady_overlay_is_a_cut_and_a_drawing_redrawn_under_one_is_not(case, device, tmp_path):
+    """Credits rolled over a montage explain their blocks by their motion, so a montage that cuts under them is no cut
+    to the detector; judged on the blocks the steady overlay leaves (the scene), it is, at 8 and 16 px a frame, and
+    a picture after black frames is judged against the one before them. The same roll over one picture, a pan or a
+    picture whose light halves (its colours go, its blocks are explained), a backdrop gliding under a figure redrawn (the scene never held: on twos, on threes) or redrawn after a long hold in
+    its colours (the scene's layout stays), a figure walking or snow falling over a still picture, are no cut. The
+    record alone gives the cuts again, and keeps the lumas the rule read."""
+    builds, want = ROLLS[case]
+    frames = [io.to_u16(f.expand(3, -1, -1)).to(device) for f in builds()]
+    found = scan(frames)
+    assert found.cuts == want and all(found.pairs[n - 1].kept is not None and not found.pairs[n - 1].x
+                                      for n in want[1:])
+    episode._record(found, tmp_path / 'scan.npz')
+    assert recut(tmp_path / 'scan.npz') == want and sorted(found.around) == kept(found, len(frames))
+
+
+def test_a_steady_overlay_is_the_blocks_its_shift_moved_twice_grown_by_a_block():
+    """The overlay is the shift that moved blocks in `STEADY` of the pairs, within a pixel; its blocks, those it moved
+    twice, grown by one: the text's rim that its shift explains would explain the scene's change too."""
+    moved, once = torch.zeros(16, 30, dtype=torch.bool), torch.zeros(16, 30, dtype=torch.bool)
+    moved[4:10, 10:16], once[4:10, 20] = True, True
+    trail = [((-2, 0), moved | once)] + [((-1 - k % 2, 0), moved) for k in range(5)] + [((0, 5), once)] * 4
+    grown = torch.zeros_like(moved)
+    grown[3:11, 9:17] = True
+    assert torch.equal(episode._overlay(trail), grown) and episode._overlay(trail[1:]) is None
+    assert episode._overlay([((-2, 0), torch.ones_like(moved))] * 6) is None
+
+
 def test_the_run_records_what_the_scan_saw_and_its_cuts_follow_from_the_record_alone(done, scanned, decoded):
     """`scan.npz` holds every pair's numbers, each frame's richness and the lumas the scan kept; the cuts are found
     again from it with numpy alone."""
@@ -481,7 +553,8 @@ def test_the_run_records_what_the_scan_saw_and_its_cuts_follow_from_the_record_a
         record = dict(z)
     nan, num = (math.nan,) * 3, lambda v: math.nan if v is None else v
     rows = [(q.tells, q.unexplained, q.back, *(q.alone or nan[:2]), *(q.lead or nan[:2]), q.led, num(q.x),
-             *(q.motion or nan), num(q.before), num(q.at), num(q.layout)) for q in scanned.pairs]
+             *(q.motion or nan), num(q.before), num(q.at), num(q.layout), *map(num, (q.cover, q.since, q.lost, q.calm, q.kept)))
+            for q in scanned.pairs]
     assert np.array_equal(record['pairs'], rows, equal_nan=True)
     assert np.array_equal(record['rich'], [float(episode._textured(episode._luma(episode._small(f))).float().mean())
                                            for f in decoded])

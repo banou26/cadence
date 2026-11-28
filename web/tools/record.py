@@ -1,0 +1,371 @@
+"""The reference's side of the tab's first pictures (render1): records of what the tracker and the gate decided, and the
+golden cases of moved shots, from a snapshot of the reference (never the working tree), on the card, through ../run under
+the memory cap. The specification is out/agents/render1/spec.md, section 8.
+
+  record.py record <shots.json> <snapshot src> <out.json> --commit <hash> [--regate]
+  record.py case <record.json> <shots.json> <snapshot src> <out dir> <set> <shot> [<shot>...]
+  record.py constants <snapshot src> <out dir> <constants.json> <record.json>
+
+record: the record (spec 3.2) of a run: its shots, their frames and verdicts as the run decided them; `first` and
+`outputs` made again with episode._instants over the run's cut list (their sum must be the run's). For each moved shot
+its frames by episode.decode, tracks.candidates, tracks.estimate, evaluate.noise and cli._lead. The tool proves it made
+the run's tracks again: episode._brief of each must equal the run's, else it stops with both printed. With --regate a
+moved shot is judged again by cli.choose in 'auto' on the tracks made now (a reference whose decode or gate changed
+since the run), and its verdict is the gate's now; the briefs then and now are printed and kept beside the record.
+
+case: one golden shot a <shot> (by the run's number) in <out dir>/<set>/<shot>/: its tracks from the RECORD, never
+tracked again (evaluate.noise on them must give the record's tau to the bit); the outputs by cli.choose in 'moved' (the
+mode asked for), and every output made a second time by the lines of spec section 1 (`mirror`), which gives the border's
+map: the two must be equal to the bit on every output. Files, little endian, pictures row major with R G B interleaved:
+frames.u16 (N x H x W x 3), case.json, matrices.f64 (per output, per track sample(track, t), then per reading its
+matrix), stands.u8 (a byte a reading), taps.f32 (16 a output: the lead's row and column weights, zeros where an axis
+is whole or the lead is not a translation), and for the outputs stored whole out/<k>.u16, out/<k>.map.gz (1 missing,
+2 bad, 4 ghost, 8 fits), out/<k>.from.gz (int8 m - n of the frame that filled a pixel, 127 none, -128 frame n shows it)
+and, for two of them, out/<k>.moved.f32 and out/<k>.image.f32 (the picture of 1.2 before the fill, render.at's).
+
+constants: to_float.f32 (the 65,536 float32 values of io.to_float on the card) into <out dir>, and the render's
+constants with three matrices of a record and their bits into <constants.json>.
+"""
+import gzip
+import hashlib
+import json
+import math
+import sys
+from contextlib import contextmanager
+from fractions import Fraction
+from pathlib import Path
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+
+H, W = 1080, 1920
+
+
+def load(src: str):
+    sys.path.insert(0, src)
+    import cadence
+    from cadence import cli, episode, evaluate, geometry, io, render
+    from cadence import tracks as tracks_
+    assert cadence.__file__.startswith(src), cadence.__file__
+    return cli, episode, evaluate, geometry, io, render, tracks_
+
+
+def instants_of(episode, summary: dict) -> list[tuple[int, list[float]]]:
+    """Per shot of the run, its first output and its outputs' global times, as episode.shots makes them."""
+    step = Fraction(summary['fps in']) / Fraction(summary['fps out'])
+    out, k, shots = [], 0, summary['shots']
+    for i, s in enumerate(shots):
+        a, b = s['frames']
+        own = episode._instants(k, step, b + 1, i == len(shots) - 1)
+        out.append((k, own))
+        k += len(own)
+    assert k == summary['outputs'], (k, summary['outputs'])
+    return out
+
+
+def shot_frames(episode, summary: dict, a: int, b: int) -> torch.Tensor:
+    source = episode.probe(summary['video'], summary['start'], summary['duration'])
+    frames = torch.stack(list(episode.decode(source._replace(first=source.first + a, count=b - a + 1), 'cuda')))
+    assert len(frames) == b - a + 1, (len(frames), a, b)
+    return frames
+
+
+def doubles(x) -> list[float]:
+    values = [float(v) for v in np.asarray(x, dtype=np.float64).reshape(-1)]
+    assert all(math.isfinite(v) and float(repr(v)) == v for v in values)
+    return values
+
+
+def track_entry(track) -> dict:
+    m = track.matrices.cpu().numpy()
+    entry = {'model': track.model, 'support': float(track.support)}
+    if track.model == 'identity':
+        assert (m == np.eye(3)).all(), 'an identity track whose matrices are not the identity'
+    else:
+        entry['matrices'] = doubles(m)
+    return entry
+
+
+def record_main(argv: list[str]):
+    shots_json, src, out = argv[:3]
+    commit = argv[argv.index('--commit') + 1]
+    regate = '--regate' in argv
+    cli, episode, evaluate, geometry, io, render, tracks_ = load(src)
+    torch.cuda.set_per_process_memory_fraction(7.5 / (torch.cuda.get_device_properties(0).total_memory / 2 ** 30))
+    summary = json.loads(Path(shots_json).read_text())
+    timeline = instants_of(episode, summary)
+    shots, changed = [], []
+    # what a stopped run of the same command made, a moved shot at a time
+    known = Path(out).with_suffix('.cache.jsonl')
+    cache = {x[0]: (x[1], x[2]) for x in map(json.loads, known.read_text().splitlines())} if known.exists() else {}
+    for s, (first, own) in zip(summary['shots'], timeline):
+        a, b = s['frames']
+        mode = s.get('mode', 'repeat')
+        assert mode in ('moved', 'layers', 'repeat'), mode
+        entry = {'frames': [a - summary['shots'][0]['frames'][0], b - summary['shots'][0]['frames'][0]],
+                 'first': first, 'outputs': len(own), 'verdict': mode}
+        if mode == 'moved' and s['shot'] in cache:
+            entry, done = cache[s['shot']]
+            if done:
+                changed.append(done)
+        elif mode == 'moved':
+            frames = shot_frames(episode, summary, a, b)
+            found = tracks_.estimate(frames, tracks_.candidates(frames))
+            briefs = [episode._brief(t) for t in found]
+            if briefs != s['tracks'] and not regate:
+                print(json.dumps({'shot': s['shot'], 'run': s['tracks'], 'now': briefs}), flush=True)
+                sys.exit(f'shot {s["shot"]}: the tracks made now are not the run\'s')
+            if regate:
+                # the gate now, on the tracks made now (the run's gate and decode were older)
+                plan = cli.choose(frames, found, 'auto', [t - a for t in own], None, episode.LONGEST)
+                changed.append({'shot': s['shot'], 'run': s['tracks'], 'now': briefs, 'same tracks': briefs == s['tracks'],
+                                'verdict now': plan.mode, 'why now': plan.why})
+                print(json.dumps(changed[-1]), flush=True)
+                entry['verdict'] = plan.mode
+            lead = cli._lead(found)
+            moved = lead and {'tau': float(evaluate.noise(frames, found)), 'tracks': [track_entry(t) for t in found],
+                              'lead': next(i for i, t in enumerate(found) if t is lead)}
+            if entry['verdict'] == 'moved':
+                entry['moved'] = moved
+            elif moved:
+                # the tracks made now, for a golden case of the moved path asked for (record.py case reads them)
+                changed[-1]['tracked'] = entry | {'verdict': 'moved', 'moved': moved}
+            with open(Path(out).with_suffix('.cache.jsonl'), 'a') as f:
+                f.write(json.dumps([s['shot'], entry, changed[-1] if changed and changed[-1]['shot'] == s['shot'] else None]) + '\n')
+            del frames, found
+            torch.cuda.empty_cache()
+            print(f'shot {s["shot"]} frames {a}-{b}: {entry["verdict"]}', flush=True)
+        shots.append(entry)
+    fin, fout = Fraction(summary['fps in']), Fraction(summary['fps out'])
+    first = summary['shots'][0]['frames'][0]
+    record = {'kind': 'cadence-record', 'version': 1,
+              'made': {'by': 'reference', 'commit': commit, 'run': Path(shots_json).parent.name},
+              'media': {'name': Path(summary['video']).name, 'first': first,
+                        'frames': summary['shots'][-1]['frames'][1] - first + 1, 'size': [H, W]},
+              'fpsIn': [fin.numerator, fin.denominator], 'fpsOut': [fout.numerator, fout.denominator], 'shots': shots}
+    Path(out).write_text(json.dumps(record, separators=(',', ':')))
+    if changed:
+        Path(out).with_suffix('.changed.json').write_text(json.dumps(changed, indent=1))
+    print(f'{out}: {len(shots)} shots, {sum(1 for s in shots if s["verdict"] == "moved")} moved, '
+          f'{len(changed)} judged again', flush=True)
+
+
+def tracks_of(entry: dict, n: int, Track):
+    out = []
+    for t in entry['moved']['tracks']:
+        if t['model'] == 'identity':
+            m = torch.eye(3, dtype=torch.float64).repeat(n, 1, 1)
+        else:
+            m = torch.tensor(t['matrices'], dtype=torch.float64).view(n, 3, 3)
+        out.append(Track(m.cuda(), t['model'], (H, W), t['support']))
+    return out
+
+
+def hwc(image: torch.Tensor) -> bytes:
+    return image.permute(1, 2, 0).contiguous().cpu().numpy().tobytes()
+
+
+def mirror(frames, tracks, lead, tau, instants, mods):
+    """Every output by the lines of spec section 1 (evaluate.made_up's moved path), with the border's map."""
+    cli, episode, evaluate, geometry, io, render, tracks_ = mods
+    count, kept, warped = len(frames), {}, {}
+    for t in instants:
+        n = render.nearest(t, count)
+        image = render.at(frames, [lead], n, t, None, warped)
+        moved = warped[(n, t, id(lead))]
+        a = lead.matrices[n] @ geometry.inv(tracks_.sample(lead, t))
+        missing = ~render.shows(a, (H, W), frames.device)
+        came = torch.full((H, W), -128, dtype=torch.int16, device=frames.device)
+        came[missing] = 127
+        left, back, fill = missing.clone(), geometry.inv(tracks_.sample(lead, t)), []
+        for m in sorted(range(count), key=lambda m: (abs(m - t), m)):
+            if not left.any() or abs(m - t) > render.FAR:
+                break
+            if m == n:
+                continue
+            shown = render.shows(lead.matrices[m] @ back, (H, W), frames.device)
+            take = left & shown
+            if take.any():
+                fill.append([m, int(take.sum())])
+                came[take] = m - n
+            left = left & ~shown
+        readings = evaluate._readings(frames, tracks, t, tau, None, kept, None, warped)
+        memo = {}
+        bad = evaluate._unexplained(image, readings, memo)
+        ghost = evaluate._ghost(image, readings, n, memo)
+        held = torch.where((bad | ghost)[None], io.to_float(frames[n]), image)
+        placed = [r for r in readings if r[3] == n] + evaluate._carried(readings, n, False)
+        written = evaluate._guard(image, image, bad, held, placed, None, memo)
+        # _guard's own choice, made again: where the pixel is brought to the nearest reading's range
+        off, lo, hi = evaluate._nearest(image, placed, memo)
+        near = image.clamp(lo, hi)
+        told = (off == 0).float()[None, None]
+        around = (F.avg_pool2d(image[None] * told, 3, 1, 1) / F.avg_pool2d(told, 3, 1, 1))[0]
+        fits = bad & (off <= evaluate.NEAR) & ((near - around).abs().amax(0) < (held - around).abs().amax(0))
+        assert torch.equal(torch.where(fits, near, held), written)
+        yield {'t': t, 'n': n, 'image': image, 'moved': moved, 'written': written, 'missing': missing, 'unfilled': left,
+               'came': came, 'fill': fill, 'bad': bad, 'ghost': ghost, 'fits': fits, 'a': a}
+
+
+def codes(written: torch.Tensor, display: torch.Tensor) -> torch.Tensor:
+    return torch.round((written * display).clamp(0, 1) * 255).to(torch.uint8)
+
+
+def case_main(argv: list[str]):
+    record_json, shots_json, src, out_dir, name = argv[:5]
+    numbers = [int(x) for x in argv[5:]]
+    mods = load(src)
+    cli, episode, evaluate, geometry, io, render, tracks_ = mods
+    from cadence.model import Track
+    torch.cuda.set_per_process_memory_fraction(7.5 / (torch.cuda.get_device_properties(0).total_memory / 2 ** 30))
+    record = json.loads(Path(record_json).read_text())
+    summary = json.loads(Path(shots_json).read_text())
+    timeline = instants_of(episode, summary)
+    first_frame = summary['shots'][0]['frames'][0]
+    display = torch.tensor(65535 / io.WHITE, dtype=torch.float32, device='cuda')
+    eye = torch.eye(3, dtype=torch.float64, device='cuda')
+    for number in numbers:
+        i = next(i for i, s in enumerate(summary['shots']) if s['shot'] == number)
+        s, (k0, own_global) = summary['shots'][i], timeline[i]
+        a, b = s['frames']
+        entry = next(e for e in record['shots'] if e['frames'] == [a - first_frame, b - first_frame])
+        if entry['verdict'] != 'moved':
+            # a shot the gate no longer moves (the reference changed since the run): its tracks made now, moved as asked
+            side = json.loads(Path(record_json).with_suffix('.changed.json').read_text())
+            entry = next(c['tracked'] for c in side if c['shot'] == number)
+        assert entry['verdict'] == 'moved' and entry['first'] == k0 and entry['outputs'] == len(own_global), entry['frames']
+        folder = Path(out_dir) / name / str(number)
+        (folder / 'out').mkdir(parents=True, exist_ok=True)
+        frames = shot_frames(episode, summary, a, b)
+        count = len(frames)
+        with open(folder / 'frames.u16', 'wb') as f:
+            for frame in frames:
+                f.write(hwc(frame))
+        tracks = tracks_of(entry, count, Track)
+        tau = evaluate.noise(frames, tracks)
+        assert tau == entry['moved']['tau'], (tau, entry['moved']['tau'])
+        lead = tracks[entry['moved']['lead']]
+        assert cli._lead(tracks) is lead
+        own = [t - a for t in own_global]
+        general = lambda r: not geometry.is_translation(torch.tensor(r).view(3, 3))
+
+        # pass 1: the mirror's counts and hashes, the matrices, the taps
+        rows, mats, stands, taps = [], [], [], []
+        for k, o in enumerate(mirror(frames, tracks, lead, tau, own, mods)):
+            t, n = o['t'], o['n']
+            now = list(dict.fromkeys(evaluate._brackets(t, count)))
+            r = (o['a'] / o['a'][2, 2]).cpu()
+            row = {'k': k, 't': t, 'thex': float(t).hex(), 'n': n, 'other': next((m for m in now if m != n), None),
+                   'r': doubles(r), 'translation': geometry.is_translation(r)}
+            tap = np.zeros(16, np.float32)
+            if row['translation']:
+                for j, (axis, d) in enumerate((('y', float(r[1, 2])), ('x', float(r[0, 2])))):
+                    base = math.floor(d + 1e-7)
+                    frac = max(d - base, 0.0)
+                    row[axis] = {'d': d, 'base': base, 'frac': frac, 'whole': frac < 1e-7}
+                    if frac >= 1e-7:
+                        w = geometry._taps(geometry.up(torch.tensor(frac, dtype=torch.float64), 'cuda')).to(torch.float32)
+                        tap[8 * j:8 * j + 8] = w.cpu().numpy()
+            taps.append(tap)
+            backs = [geometry.inv(tracks_.sample(tr, t)) for tr in tracks]
+            mats += [tracks_.sample(tr, t).cpu().numpy() for tr in tracks]
+            for m in now:
+                for j, tr in enumerate(tracks):
+                    am = tr.matrices[m] @ backs[j]
+                    mats.append(am.cpu().numpy())
+                    stands.append(int(bool(torch.allclose(am, eye, atol=1e-6))))
+            u16 = io.to_u16(o['written'])
+            far = int(((o['came'] != -128) & (o['came'] != 127) & ~torch.isin(o['came'] + n, torch.tensor(now, device='cuda'))).sum())
+            row |= {'fill': o['fill'], 'missing': int(o['missing'].sum()), 'unfilled': int(o['unfilled'].sum()),
+                    'bad': int(o['bad'].sum()), 'ghost': int(o['ghost'].sum()), 'fits': int(o['fits'].sum()),
+                    'changed': int((o['written'] != o['image']).any(0).sum()), 'far': far,
+                    'guarded': int((o['bad'] | o['ghost']).sum()),
+                    'u16': hashlib.sha256(hwc(u16)).hexdigest(),
+                    'codes': hashlib.sha256(hwc(codes(o['written'], display))).hexdigest()}
+            # the proof of spec 1.5: no pixel frame n shows is bad, a ghost or changed
+            assert not ((o['bad'] | o['ghost']) & ~o['missing']).any(), (number, k)
+            rows.append(row)
+        zoom = any(general(r['r']) for r in rows)
+        stored = {0, 1, len(rows) - 2, len(rows) - 1} | set(range(0, len(rows), 4 if zoom else 16))
+        stored |= {r['k'] for r in sorted((r for r in rows if r['changed']), key=lambda r: -r['changed'])[:12]}
+        stored |= {r['k'] for r in sorted((r for r in rows if r['far']), key=lambda r: -r['far'])[:4]}
+        stored = sorted(x for x in stored if 0 <= x < len(rows))
+        between = next((k for k in stored if rows[k]['t'] != math.floor(rows[k]['t'])), None)
+        guarded = next((k for k in stored if rows[k]['guarded']), None)
+        floats = {x for x in (between, guarded) if x is not None}
+
+        # pass 2: the outputs stored whole, from the mirror again
+        for k, o in enumerate(mirror(frames, tracks, lead, tau, own, mods)):
+            if k not in stored:
+                continue
+            u16 = io.to_u16(o['written'])
+            assert hashlib.sha256(hwc(u16)).hexdigest() == rows[k]['u16']
+            (folder / 'out' / f'{k}.u16').write_bytes(hwc(u16))
+            flags = (o['missing'].to(torch.uint8) | (o['bad'].to(torch.uint8) << 1) | (o['ghost'].to(torch.uint8) << 2)
+                     | (o['fits'].to(torch.uint8) << 3))
+            (folder / 'out' / f'{k}.map.gz').write_bytes(gzip.compress(flags.cpu().numpy().tobytes(), 6))
+            (folder / 'out' / f'{k}.from.gz').write_bytes(gzip.compress(o['came'].to(torch.int8).cpu().numpy().tobytes(), 6))
+            if k in floats:
+                (folder / 'out' / f'{k}.moved.f32').write_bytes(hwc(o['moved']))
+                (folder / 'out' / f'{k}.image.f32').write_bytes(hwc(o['image']))
+
+        # pass 3: the reference's own outputs, by cli.choose in the mode asked for, equal to the mirror's
+        sunk = []
+
+        @contextmanager
+        def sink(mode):
+            assert mode == 'moved', mode
+
+            def feed(t, image):
+                sunk.append(hashlib.sha256(hwc(io.to_u16(image))).hexdigest())
+                return image
+            yield feed
+        plan = cli.choose(frames, tracks, 'moved', own, sink, episode.LONGEST)
+        assert plan.mode == 'moved', plan.mode
+        equal = sum(x == r['u16'] for x, r in zip(sunk, rows))
+        assert len(sunk) == len(rows) and equal == len(rows), (number, len(sunk), len(rows), equal)
+
+        np.concatenate([m.reshape(-1) for m in mats]).astype('<f8').tofile(folder / 'matrices.f64')
+        np.array(stands, np.uint8).tofile(folder / 'stands.u8')
+        np.stack(taps).astype('<f4').tofile(folder / 'taps.f32')
+        case = {'set': name, 'shot': number, 'frames': [a, b], 'count': count, 'record': entry,
+                'tau': tau, 'tauhex': float(tau).hex(), 'zoom': zoom, 'stored': stored, 'floats': sorted(floats),
+                'readings': [len(dict.fromkeys(evaluate._brackets(r['t'], count))) * len(tracks) for r in rows],
+                'mirror equal': equal, 'outputs': rows}
+        (folder / 'case.json').write_text(json.dumps(case, indent=None, separators=(',', ':')))
+        print(f'{name} {number}: {count} frames, {len(rows)} outputs, mirror equal on {equal}, stored {len(stored)}, '
+              f'guard pixels {sum(r["guarded"] for r in rows)} in {sum(1 for r in rows if r["guarded"])} outputs, '
+              f'far {sum(r["far"] for r in rows)}, zoom {zoom}', flush=True)
+        del frames, tracks
+        torch.cuda.empty_cache()
+
+
+def constants_main(argv: list[str]):
+    src, out_dir, out_json, record_json = argv[:4]
+    cli, episode, evaluate, geometry, io, render, tracks_ = load(src)
+    table = io.to_float(torch.arange(65536, dtype=torch.int32, device='cuda').to(torch.uint16))
+    Path(out_dir).mkdir(parents=True, exist_ok=True)
+    table.cpu().numpy().astype('<f4').tofile(Path(out_dir) / 'to_float.f32')
+    f32 = lambda x: int(np.array(x, np.float32).view(np.uint32))
+    record = json.loads(Path(record_json).read_text())
+    picked = []
+    for s in record['shots']:
+        for t in (s.get('moved') or {}).get('tracks', []):
+            if 'matrices' in t and len(picked) < 3:
+                values = np.array(t['matrices'][9:18], '<f8')
+                picked.append({'frames': s['frames'], 'model': t['model'], 'matrix': values.tolist(),
+                               'hex': values.tobytes().hex()})
+    constants = {'about': 'render1: the reference\'s render constants (tools/record.py constants)',
+                 'FAR': render.FAR, 'REST': tracks_.REST, 'EQUAL': tracks_.EQUAL, 'LOBES': geometry.LOBES,
+                 'NEAR': evaluate.NEAR, 'WHITE': io.WHITE, 'gain f32': f32(io.WHITE / 65535),
+                 'display f32': f32(65535 / io.WHITE), 'near f32': f32(evaluate.NEAR),
+                 'to_float sha256': hashlib.sha256(table.cpu().numpy().astype('<f4').tobytes()).hexdigest(),
+                 'matrices': picked}
+    Path(out_json).write_text(json.dumps(constants, indent=1))
+    print(json.dumps(constants, indent=1))
+
+
+if __name__ == '__main__':
+    mode = sys.argv[1]
+    {'record': record_main, 'case': case_main, 'constants': constants_main}[mode](sys.argv[2:])

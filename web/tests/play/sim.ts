@@ -33,6 +33,10 @@ export type SimOptions = {
   events?: Event[]
   /** frames the source refuses */
   refuse?: Set<number>
+  /** the decoder at the stream's end (the hardware one here): its last `flushed` frames come only by a flush and are
+   * refused; a read that stops short of the end within `tail` of it flushes the decoder, so the next read decodes
+   * again from the key frame (`again` ms more) */
+  end?: { flushed: number, tail: number, again: number }
   until?: number
   tune?: Parameters<typeof queueOf>[1]
   costs?: Parameters<typeof queueOf>[2]
@@ -62,12 +66,13 @@ export const simulate = (t: Timeline, o: SimOptions) => {
   // makes issued, on the GPU: each done at its time, in order
   const onGpu: { job: Job, end: number, cost: number }[] = []
   let gpuFree = 0
+  let flushedBefore = false
   let inFlight = 0
   let idle = false
   let nextRefresh = 0
   const shown: Shown[] = []
   const violations: string[] = []
-  const makes: { job: Job, head: number, inUse: number }[] = []
+  const makes: { job: Job, head: number, inUse: number, listed: number }[] = []
   const reads: { from: number, to: number, seek: boolean, wall: number }[] = []
   const firstPicture: { seekAt: number, shownAt?: number }[] = [{ seekAt: 0 }]
   let ended = false
@@ -80,18 +85,27 @@ export const simulate = (t: Timeline, o: SimOptions) => {
     if (job.do === 'make') {
       const p = job.picture
       for (let f = p.lo; f <= p.hi; f++) if (!q.unreadable.has(f) && store[f % layers] !== f) violations.push(`picture ${p.k0} made with frame ${f} not in the store`)
-      makes.push({ job, head: q.head, inUse: q.tune.slots - q.free.length })
+      makes.push({ job, head: q.head, inUse: q.tune.slots - q.free.length, listed: q.pictures.length })
     }
-    const cost = o.cost(job, wall)
+    let cost = o.cost(job, wall)
+    if (job.do === 'read' && o.end) {
+      const last = t.shots.at(-1)!.b
+      if (flushedBefore) cost += o.end.again
+      flushedBefore = job.to >= last - o.end.tail && job.to < last
+    }
     busy = { job, end: wall + cost, cost }
   }
   const finish = () => {
     const { job, cost } = busy!
     busy = undefined
     if (job.do === 'read') {
-      const ok = ![...Array(job.to - job.from + 1).keys()].some((d) => o.refuse?.has(job.from + d))
-      if (ok) for (let f = job.from; f <= job.to; f++) store[f % layers] = f
-      readDone(q, job, ok, cost)
+      const last = t.shots.at(-1)!.b
+      const missing: number[] = []
+      for (let f = job.from; f <= job.to; f++) {
+        if (o.refuse?.has(f) || (o.end !== undefined && f > last - o.end.flushed)) missing.push(f)
+        else store[f % layers] = f
+      }
+      readDone(q, job, missing, cost)
     } else if (job.do === 'make') {
       if (o.gpu) {
         gpuFree = Math.max(gpuFree, wall) + o.gpu(job)

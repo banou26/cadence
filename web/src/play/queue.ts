@@ -56,7 +56,7 @@ export type Picture = {
 export type Costs = Partial<Record<'read' | Kind, number>>
 
 export type Tune = {
-  /** at most this many outputs ahead of the one due (24 held both adapters, check-web1) */
+  /** at most this many outputs ahead of the one due (1 s; the slots bind first in a converted shot: 26 outputs) */
   lead: number
   /** pictures kept on the card at most: slots of W x H x 4 bytes */
   slots: number
@@ -69,7 +69,7 @@ export type Tune = {
   preroll: number
 }
 
-export const TUNE: Tune = { lead: 24, slots: 26, layers: 32, margin: 1.25, guard: 35, preroll: 12 }
+export const TUNE: Tune = { lead: 60, slots: 26, layers: 32, margin: 1.25, guard: 35, preroll: 12 }
 /** What a projection takes for a cost not measured yet, but for the kind of the shot it decides: that one the trial
  * measures on this device (its first output made) before the shot is committed. */
 export const COSTS = { read: 25, pan: 12, zoom: 20, source: 6 }
@@ -250,6 +250,9 @@ export const project = (q: Queue, list: Picture[], c: Now, unknown?: Kind) => {
 /** The outputs of a picture that count (from the start or the seek on). */
 const counted = (q: Queue, p: Picture) => Math.max(0, p.k1 - Math.max(p.k0, q.count))
 
+/** Pictures behind the play head kept before the list is cut. */
+const KEEP = 256
+
 const resolve = (q: Queue, p: Picture, state: 'made' | 'missing' | 'dropped', c: Now) => {
   p.state = state
   const n = countOf(q, p.shot)
@@ -296,6 +299,12 @@ const behind = (q: Queue, c: Now) => {
     q.low++
   }
   if (q.next < q.low) q.next = q.low
+  // what is behind is let go of: the list holds what is ahead, not the episode
+  if (q.low >= KEEP) {
+    q.pictures.splice(0, q.low)
+    q.next -= q.low
+    q.low = 0
+  }
 }
 
 const decide = (q: Queue, shot: number, mode: Mode, c: Now, why?: Why, slack = Infinity, need?: number, list?: Picture[]) => {
@@ -310,11 +319,21 @@ const missingIn = (q: Queue, p: Picture) => {
   return false
 }
 
+/** Frames from the stream's end within which a read runs to the end: the decoder gives the last frames only when it is
+ * flushed, and a flushed decoder decodes nothing more, so each read there alone would decode its group again from the
+ * key frame (1.2 s a frame on the reference episode's last shot, the AMD part; play1). The reorder reaches 12. */
+export const TAIL = 16
+
 const readJob = (q: Queue, to: number, lo: number): Job => {
   const seek = q.read < 0
   if (seek) { q.read = lo; q.from = lo }
+  // near the end, the rest of the stream in one read when the store holds it with what is still to be made
+  const end = q.t.shots.at(-1)!.b
+  if (to >= end - TAIL && end <= lowestOr(q, lo) + q.tune.layers - 1) to = end
   return { do: 'read', from: q.read, to, epoch: q.epoch, seek }
 }
+
+const lowestOr = (q: Queue, lo: number) => Math.min(lo, lowest(q))
 
 /** The lowest frame a picture not made yet may read: the next to make, the shot on trial, or the next shot's first. */
 const lowest = (q: Queue) => {
@@ -328,7 +347,10 @@ const lowest = (q: Queue) => {
  * picture already issued reads its frames before a later frame is written over them (the device's queue is in order). */
 const idle = (q: Queue): Job => {
   if (q.read < 0) return { do: 'wait' }
-  const last = Math.min(q.t.shots.at(-1)!.b, lowest(q) + q.tune.layers - 1)
+  const end = q.t.shots.at(-1)!.b
+  const last = Math.min(end, lowest(q) + q.tune.layers - 1)
+  // ahead near the end only all of it at once
+  if (q.read >= end - TAIL && last < end) return { do: 'wait' }
   return q.read <= last ? readJob(q, q.read, q.read) : { do: 'wait' }
 }
 
@@ -397,12 +419,14 @@ export const next = (q: Queue, c: Now): Job => {
   }
 }
 
-/** A read job came back: its frames are in the store (each frame read evicts the one LAYERS before it), or the source
- * refused them: those frames are unreadable and no picture that reads one is made. `ms` the job's time, to learn from
- * (not a read that started at a seek: it carries the decoder's start). */
-export const readDone = (q: Queue, job: Extract<Job, { do: 'read' }>, ok: boolean, ms?: number) => {
+/** A read job came back: its frames are in the store (each frame read evicts the one LAYERS before it), but those
+ * the source could not give right (`missing`: failed every try, or given only by a flush), which are unreadable: no
+ * picture that reads one is made. Each frame the source gives has passed its own check, so a range it refuses loses
+ * those frames only. `ms` the job's time, to learn from (not a read that started at a seek: it carries the decoder's
+ * start). */
+export const readDone = (q: Queue, job: Extract<Job, { do: 'read' }>, missing: number[], ms?: number) => {
   if (job.epoch !== q.epoch) return
-  if (!ok) for (let f = job.from; f <= job.to; f++) q.unreadable.add(f)
+  for (const f of missing) q.unreadable.add(f)
   q.read = job.to + 1
   q.from = Math.max(q.from, q.read - q.tune.layers)
   q.totals.reads += job.to - job.from + 1

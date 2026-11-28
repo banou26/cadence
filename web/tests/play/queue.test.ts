@@ -55,7 +55,9 @@ describe('the queue ahead of the play head', () => {
   it('converts no shot that fits only on paper: 40 of 41.7 ms a source frame, 15% apart from one output to the next', () => {
     let k = 0
     const edge = (job: Job) => (job.do === 'make' && job.picture.kind === 'zoom' ? 11.2 * (1 + 0.15 * Math.sin(k++)) : fast(job))
-    const r = simulate(t, { cost: edge })
+    // a long zoom: the lead it starts with (up to a second) cannot carry it
+    const long = timelineOf([...SHOTS.slice(0, 3), { frames: 300, wants: 'convert', kind: 'zoom' }, SHOTS[4]!])
+    const r = simulate(long, { cost: edge })
     expect(rulesOf(r)).toEqual([])
     expect(r.q.decisions.find((x) => x.shot === 3)).toMatchObject({ mode: 'source', why: 'behind' })
     expect(r.q.totals.late).toBe(0)
@@ -98,8 +100,8 @@ describe('the queue ahead of the play head', () => {
     const r = simulate(t, { cost: fast })
     expect(rulesOf(r)).toEqual([])
     expect(r.violations).toEqual([])
-    // one frame a read but the first after the start: no burst of reads when a moved shot's trial begins
-    expect(r.reads.filter((x) => !x.seek && x.to > x.from)).toEqual([])
+    // one frame a read but the first after the start and the stream's tail: no burst when a moved shot's trial begins
+    expect(r.reads.filter((x) => !x.seek && x.to > x.from && x.to !== t.shots.at(-1)!.b)).toEqual([])
     expect(r.q.decisions.filter((x) => x.mode === 'convert').map((x) => x.shot)).toEqual([1, 3])
   })
 
@@ -111,6 +113,27 @@ describe('the queue ahead of the play head', () => {
     expect(r.inFlight).toBeGreaterThan(1)
     expect(r.q.decisions.filter((x) => x.mode === 'convert').map((x) => x.shot)).toEqual([1, 3])
     expect(r.q.totals.late).toBe(0)
+  })
+
+  it('keeps what is ahead, not the whole episode: the list of pictures stays short over a long timeline', () => {
+    const long = timelineOf(Array.from({ length: 40 }, (_, i) => (i % 4 === 1 ? { frames: 96, wants: 'convert' as const, kind: 'pan' as const } : { frames: 72 })))
+    let most = 0
+    const r = simulate(long, { cost: (job) => { return fast(job) }, tune: { lead: 24 } })
+    for (const m of r.makes) most = Math.max(most, m.listed)
+    expect(rulesOf(r)).toEqual([])
+    expect(r.q.totals.late).toBe(0)
+    expect(most).toBeLessThan(1000)
+  })
+
+  it('reads the stream\'s last frames in one range: each read alone there would decode its group again', () => {
+    const r = simulate(t, { cost: fast, end: { flushed: 3, tail: 12, again: 1200 } })
+    expect(rulesOf(r)).toEqual([])
+    expect(r.q.totals.late).toBe(0)
+    expect(r.q.totals.dropped).toBe(0)
+    // the frames only a flush gives are never shown: their outputs keep the picture before, counted; those alone
+    expect(r.q.totals.unreadable).toBeGreaterThan(0)
+    expect(r.q.totals.unreadable).toBeLessThanOrEqual(3 * 3)
+    expect(r.reads.filter((x) => x.to === t.shots.at(-1)!.b)).toHaveLength(1)
   })
 
   it('stays at most LEAD outputs ahead of the output due', () => {
@@ -192,7 +215,7 @@ describe('the queue ahead of the play head', () => {
     expect(r.q.totals.late).toBe(0)
     expect(r.shown.filter((s) => s.wall > 2000 && s.wall < 5000)).toEqual([])
     const during = r.makes.filter((m) => m.job.do === 'make' && m.job.picture.k0 > outputAt(t, 2000))
-    for (const m of during) if (m.job.do === 'make') expect(m.job.picture.k0 - m.head).toBeLessThan(24)
+    for (const m of during) if (m.job.do === 'make') expect(m.job.picture.k0 - m.head).toBeLessThan(60)
   })
 
   it('holds the clock at the start until the preroll is made: a first read of 300 ms makes nothing late', () => {

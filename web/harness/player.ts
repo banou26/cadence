@@ -62,6 +62,10 @@ export type PlayPlan = {
   power?: Power
   /** the file under /golden/ */
   file?: string
+  /** its record, a file under /golden/ (the reference episode's own when absent), and the clip of ffmpeg's decode a seek's
+   * picture is judged against */
+  record?: string
+  truth?: string
   canvas?: boolean
   tune?: Partial<Tune>
   /** play from `from` ms for `seconds` (to the end when absent) */
@@ -79,6 +83,8 @@ export type PlayPlan = {
   label?: string
   /** the player on the page's own thread, not in a worker: what a long task there does to it */
   main?: boolean
+  /** after `after` ms of play a pause of `hold` ms, a seek to `seek` while paused (`hold` ms more), then play again */
+  pause?: { after: number, hold: number, seek: number }
 }
 
 const post = async (name: string, body: string) => {
@@ -100,7 +106,8 @@ export const playRun = async (plan: PlayPlan) => {
     canvas = el.transferControlToOffscreen()
   }
   const opened = c.until((m) => m.type === 'opened', 600_000)
-  c.send({ type: 'open', url: `/golden/${plan.file ?? 'ep.mkv'}`, record: recordEp, canvas, power: plan.power, tune: plan.tune, capture: plan.capture, every: 1000 }, canvas ? [canvas] : [])
+  const record = plan.record ? await (await fetch(`/golden/${plan.record}`)).text() : recordEp
+  c.send({ type: 'open', url: `/golden/${plan.file ?? 'ep.mkv'}`, record, canvas, power: plan.power, tune: plan.tune, capture: plan.capture, every: 1000 }, canvas ? [canvas] : [])
   const o0 = performance.now()
   const open = await opened as Extract<Out, { type: 'opened' }>
   const openMs = performance.now() - o0
@@ -124,11 +131,29 @@ export const playRun = async (plan: PlayPlan) => {
   const seekResults: unknown[] = []
   let stuck: string | undefined
   let latest: Stats['stats'] | undefined
+  let pauseResult: unknown
   try {
     if (plan.from) c.send({ type: 'seek', ms: plan.from })
     c.send({ type: 'play' })
-    if (plan.seeks) {
-      const truth = await truthOf('ep-all')
+    if (plan.pause) {
+      const { after, hold, seek } = plan.pause
+      const look = async () => (await c.ask<Stats>({ type: 'stats' })).stats
+      await sleep(after)
+      c.send({ type: 'pause' })
+      await sleep(100)
+      const paused = await look()
+      await sleep(hold)
+      const held = await look()
+      c.send({ type: 'seek', ms: seek })
+      await sleep(hold)
+      const sought = await look()
+      c.send({ type: 'play' })
+      await sleep(after)
+      const resumed = await look()
+      const of = (s: Stats['stats']) => ({ media: s.media, playing: s.playing, shown: s.totals.shown, head: s.head, late: s.totals.late, seeks: s.seeks.length, first: s.seeks.at(-1)?.picture })
+      pauseResult = { paused: of(paused), held: of(held), sought: of(sought), resumed: of(resumed) }
+    } else if (plan.seeks) {
+      const truth = await truthOf(plan.truth ?? 'ep-all')
       for (const to of plan.seeks) {
         c.send({ type: 'seek', ms: to })
         const n = (await c.ask<Stats>({ type: 'stats' })).stats.seeks.length
@@ -152,7 +177,13 @@ export const playRun = async (plan: PlayPlan) => {
           const { d, D } = await judge(truth, peek.picture.frame, thumb)
           judged = { frame: peek.picture.frame, ...verdictOf(d, D, 0.35), own: d[8] }
         }
-        seekResults.push({ to, first: r.first, ready: r.ready, picture: r.picture, judged, late: shown.stats.totals.late })
+        const after = await c.ask<Stats>({ type: 'stats' })
+        const decided = after.stats.decided.filter((d) => d.epoch === n)
+        // the jobs since the seek (the player's trace): the first makes of a moved shot, their issue and GPU ms
+        const trace = after.settled?.trace ?? []
+        const makes = trace.filter((x) => x[0] === 'pan' || x[0] === 'zoom').slice(0, 8)
+        const reads = trace.filter((x) => x[0] === 'read').slice(0, 4)
+        seekResults.push({ to, first: r.first, ready: r.ready, picture: r.picture, judged, late: shown.stats.totals.late, decided, makes, reads })
       }
     } else {
       for (;;) {
@@ -186,5 +217,5 @@ export const playRun = async (plan: PlayPlan) => {
     last = { type: 'stats', stats: latest }
   }
   worker.terminate()
-  return { plan, stuck, openMs: Math.round(openMs), opened: open, blocks, final: last.stats, settled: last.settled, perShot: last.perShot, samples: samples.map((s) => ({ wall: s.wall, media: s.stats.media, head: s.stats.head, totals: s.stats.totals, share: s.stats.share, stages: s.stats.stages })), seeks: seekResults }
+  return { plan, stuck, openMs: Math.round(openMs), opened: open, blocks, final: last.stats, settled: last.settled, perShot: last.perShot, samples: samples.map((s) => ({ wall: s.wall, media: s.stats.media, head: s.stats.head, totals: s.stats.totals, share: s.stats.share, stages: s.stats.stages })), seeks: seekResults, pause: pauseResult }
 }

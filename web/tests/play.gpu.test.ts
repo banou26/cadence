@@ -63,6 +63,51 @@ describe.for(POWERS)('the player on %s', (power) => {
   })
 })
 
+// check-play1: the rules the tests above never reached (a pause, a shot the GPU decides, the stream's end)
+describe.for(POWERS)('the player on %s, further', (power) => {
+  it('decides the zoom 247 once, from the time this device takes: late nowhere; on the AMD part (25 ms an output) it falls back whole', async () => {
+    const r = await call(page, 'playRun', [{ power, canvas: power === 'default', from: at(244), seconds: 7 }], 300_000)
+    writeResult(`play-zoom-${power}.json`, r)
+    expect(r.final.errors).toEqual([])
+    expect(r.final.totals.late).toBe(0)
+    expect(r.final.totals.dropped).toBe(0)
+    const d = (r.final.decided as { shot: number, mode: string, why?: string, epoch: number }[]).filter((x) => x.shot === 247)
+    expect(d).toHaveLength(1)
+    if (power === 'low-power') expect(d[0]).toMatchObject({ mode: 'source', why: 'behind' })
+  })
+
+  it('plays the stream\'s end: the frames only a flush gives are counted unreadable, the rest on time', async () => {
+    const r = await call(page, 'playRun', [{ power, canvas: power === 'default', from: at(547, 200) }], 300_000)
+    writeResult(`play-end-${power}.json`, r)
+    expect(r.final.errors).toEqual([])
+    expect(r.final.ended).toBe(true)
+    expect(r.final.totals.unreadable).toBeGreaterThan(0)
+    expect(r.final.totals.unreadable).toBeLessThanOrEqual(40)
+    expect(r.final.totals.late).toBe(0)
+    expect(r.final.totals.dropped).toBe(0)
+  })
+})
+
+describe('the player paused', () => {
+  it('stands while paused, lands a seek made then on its picture and stays paused, and plays on from there', async () => {
+    const to = at(45, 20) + 3
+    const r = await call(page, 'playRun', [{ power: 'default', canvas: true, from: at(43), pause: { after: 1500, hold: 1200, seek: to } }], 300_000)
+    writeResult('play-pause.json', r)
+    const p = r.pause as Record<'paused' | 'held' | 'sought' | 'resumed', { media: number, playing: boolean, shown: number, late: number, first?: { k0: number, k1: number } }>
+    expect(r.final.errors).toEqual([])
+    expect(p.paused.playing).toBe(false)
+    expect(p.held).toMatchObject({ media: p.paused.media, shown: p.paused.shown, playing: false })
+    expect(p.sought.playing).toBe(false)
+    expect(p.sought.media).toBeCloseTo(to, 2)
+    const k = Math.floor((to * 60000) / 1001000)
+    expect(p.sought.first!.k0).toBeLessThanOrEqual(k)
+    expect(p.sought.first!.k1).toBeGreaterThan(k)
+    expect(p.resumed.playing).toBe(true)
+    expect(p.resumed.media).toBeGreaterThan(to + 1000)
+    expect(r.final.totals.late).toBe(0)
+  })
+})
+
 describe('the control', () => {
   it('the same player on the page\'s own thread holds a picture 200 ms at every long task', async () => {
     const r = await call(page, 'playRun', [{ power: 'default', canvas: true, from: at(43), seconds: 8, block: { every: 1000, ms: 200 }, main: true }], 300_000)

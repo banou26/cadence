@@ -250,7 +250,6 @@ export const player = async (o: Options) => {
     clock.set(to)
     lastNow = to
     seek(q, to)
-    e.forget()
     prepared = -1
     buffering = true
     seeks.push({ to, at: performance.now() })
@@ -270,6 +269,8 @@ export const player = async (o: Options) => {
       head: q.head, totals: { ...q.totals, latest: r3(q.totals.latest) },
       fellBack: q.decisions.filter((x) => t.shots[x.shot]!.wants === 'convert' && x.mode === 'source').map((x) => ({ shot: x.shot, why: x.why, slack: r3(x.slack), need: x.need && r3(x.need) })),
       converted: q.decisions.filter((x) => x.mode === 'convert' && t.shots[x.shot]!.outputs > 0).map((x) => x.shot),
+      // the last decisions, with their epoch and the cost they rested on
+      decided: q.decisions.slice(-12).map((x) => ({ ...x, slack: r3(x.slack), need: x.need && r3(x.need), cost: x.cost && r3(x.cost) })),
       costs: Object.fromEntries(Object.entries(q.costs).map(([k, v]) => [k, r3(v!)])),
       // the producer's time a source frame played, and its share of 41.7 ms
       sourceFrames: r3(frames), loop: perFrame(busy.read + busy.make), share: frames ? r3((busy.read + busy.make) / frames / frameMs) : 0,

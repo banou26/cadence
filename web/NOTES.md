@@ -1304,3 +1304,81 @@ in the same hour (3 of 5): the load's, not the code's. Every new test passed alo
 the source shown while a lost device's player starts again (7 s of black now); H.264 reads timed on a quiet machine
 (twice the HEVC cost here, the codec or the load not separated); a trial right after a seek on the AMD part (about 1.5
 times steady); a GPU process that hangs instead of crashing (not made in the rig); the page timed without screenshots.
+
+## The tab reads ahead of play, its record grows a shot at a time (ahead1, 2026-11-30)
+
+Slice 1 of `out/agents/analysis1/spec.md` (sections 4 to 6), with the owner's decisions of 2026-11-30 (the analysis
+starts when the file is opened, a weak GPU plays the original). Scratch, logs and every result in
+`out/agents/ahead1/` (not in git). Every run of the rig carried a game and 9 to 13 other compute processes on the 5090
+(two to four other agents' Python jobs at 100% use), the machine's load 8 to 33: EVERY TIME HERE IS AN UPPER BOUND.
+`node tools/ahead.ts all` inside `rig/run.sh` is the one command that makes every table below again.
+
+**Built.** The record version 2 (`src/record`: gaps, `withShot`, `outputsIn`, a decode; `stringify`). The analyst
+(`src/analyse`): a worker with its own frame source and device, one loop (`loop.ts`: a shot due within 1.5 s of the
+play head while it plays is passed, read through when within 48 frames, else seeked over; slower than play over its
+last window, the jump rule to 20 s ahead; at the file's end back to the first shot not analysed), the scout and its
+seeds for real on every shot of 4 to 360 frames, and the ORACLE (`oracle.ts`, `tools/oracle.ts`: the reference's
+record with each shot's `why`) for the verdict and tracks, after the waits of `waits.ts` (the one table: cuts 0.3,
+linking 13.5, gate 10 ms a source frame, scaled by a measure's parameter) and, for a shot the reference attempted
+moved, the shot read a second time. The store (`store.ts`, IndexedDB `cadence`/`records`). The rules of a weak device
+(`weak.ts`, `probe.ts`): a made panning shot of 12 frames scouted before the file's index is read gives the seeds' cost
+on the GPU's own clock (rule 1); under half of play over two windows of 30 s of play, windows with work only (rule 2);
+the player late in a window the analyst worked in pauses it two windows (rule 3); a record given stops it (the page,
+rule 4). The player takes `entry` messages (`queue.ts` `enter`: a gap is given its pictures a frame at a time as far
+as the lead, an entry for frames the producer has not reached is placed and decided as any shot, one for frames it
+has reached is kept for the next seek). The page analyses when no record is dropped.
+
+**Equal.** The pictures from 212.9 s to 219 s (shot 40 converted, the shots after it) made from the record the analyst
+grew are the ones made from the whole record, every SHA-256 (`tests/analyse/equal.gpu.test.ts`). After the whole
+episode played from the first frame with no seek, the store held 548 of 548 shots, every one the reference's (its
+frames, outputs, verdict, tracks to the bit) but the last (33948 to 34091, `unreadable`: its last frames come only by a
+flush, as the player's). The page opened again (the same browser): 548 entries from the store, shots 40, 44 and 45
+converted from the start, 0 late (shot 0 plays at source timing: the player gives its first pictures before the
+store's entries arrive, 5 s after open).
+
+**The bound of 1.5 s.** What sets it is the player's lead (`TUNE.lead`, 60 outputs, 1 s): the producer gives a gap's
+pictures that far ahead of the play head, and an entry whose first output it has given is kept (`grow.test.ts`, the
+bound held a frame's outputs either side). In the rig: entries posted 0.65 and 0.70 s before their shot was due were
+not taken, 1.26 s and more were. The analyst passes a shot due within 1.5 s (the lead and half a second for the
+producer's reads). The lead halved (30 outputs) played ten minutes of the reference episode with 0 late, 0 dropped
+and 3 of 3 moved shots converted (load 7 to 15): a shorter bound may hold, but on one run at a light load, while the
+lead of a second already failed to cover read stalls of up to 5 s in a load spike: NOT changed.
+
+**Measured** (`tools/ahead.ts`, results `out/agents/ahead1/gpu/results/ahead-*.json`; the 5090 unless named):
+
+| run | load (other jobs) | the analyst against play | the player: late / dropped, moved shots converted |
+| --- | --- | --- | --- |
+| alone, play head held (the least loaded run) | 5.5 to 10.8 (10 to 13) | 1.57 x; the built stages alone 1.77 x | |
+| alone, play head held | 8.2 to 13.7 (11 to 13) | 1.0 x; built stages 1.05 x | |
+| beside the player, whole record, 10 min | 11 to 20 (10 to 14) | 1.0 x, lead median 18 s | 0 / 0, 3 of 3 (alone: 0 / 0, 3 of 3) |
+| the whole episode from the first frame, no seek | 10 to 32 (9 to 13) | 1.07 x (built 1.18 x), lead median 50 s | 2,421 / 2,410, all at media 200 to 241 s while the load rose 18 to 32; 5 of 8 (40, 44 behind there; 45 lost: the analyst behind) |
+| the page opened again | 9 to 15 | (all kept) | 0 / 0, 3 of 3 in 5 min |
+| Log Horizon, 10 min | 11 to 30 (10 to 12) | 0.69 x, 14 jumps | 1,368 / 1,299; 5 of 21 (alone: 0 / 0, 19 of 21, load 15 to 27) |
+| Yani Neko (H.264), 3 min, Play 0, 3, 10 s after open | 13 to 33 (10 to 12) | 0.3 to 0.6 x; at Play 0 rule 2 ended it at 130 s | 927 / 889 at Play 0 (load to 32), 0 / 0 at 3 and 10 s; 0 of 6 each |
+| twenty seeks, 6 s of play each | 15 to 20 | | 0 / 0, first picture median 267 ms (without the analyst: 1 / 0, 278 ms) |
+| the AMD part, 60 s | 10 to 13 | ended 1.3 s after Play, 6.1 s after open: seeds 391 ms a frame on the GPU's clock; longest submit 86.7 ms | 0 / 0 (without: 0 / 0) |
+
+- Where the analyst's time goes (the least loaded run, ms a source frame of the frames each runs on): the frame
+  source 15.4 (copyTo 8.2, the check's second read 6.3, decode 0.1, luma 0.4), 60% of its time; the scout with its
+  seeds 7.4 by the wall (4.9 on the GPU's clock), 28%; the waits 11% (linking 9.4%); the second read of an attempted
+  shot 1.3%. Its speed is set by the reads and the scout one after the other on one thread: reading the next shot
+  while the scout runs on this one would bring it to the reads' 15 to 22 ms a frame (an estimate: 1.9 to 2.7 x); the
+  check's second read is 40% of a read and refused to be dropped (wrong frames); the scout's wall is 1.5 to 2.4 times
+  its GPU time (submits and read-backs). None of it built.
+- The memory over a shot of 360 frames (frames 5107 to 5466 made one shot, alone): Chrome's GPU process 330 MiB before
+  the analyst, 1,827 before the shot, 2,863 to 2,914 through it, 2,972 at most: the analyst's 2.5 to 2.6 GiB with its
+  decoder and the shot's luma (1.39 GiB by arithmetic, the one large thing it holds): AT the stop mark of 2.5 GiB.
+- The opening: the analyst is ready 2 to 8 s after the file is opened (its index read beside the player's: 2.2 s on a
+  light load, 10 s at load 29); its first entry 6.8 to 24 s after. On Yani Neko, whose moved shots begin at 5.5, 12.5 and
+  22.4 s, their entries came 2.2 to 9.1 s too late (or the shot was passed) at Play 0, 3 and 10 s; on the reference
+  episode the first moved shot (213 s) had its entry 28 s ahead.
+- The player late with the analyst and not without it (a stop mark), on Log Horizon: 350 of its late outputs at the
+  start (media 2 to 5.6 s, both workers reading the file's index and the analyst its first shot while the player
+  made its preroll; rule 3 then paused the analyst for 56 s), 820 at media 22 to 39 s WHILE the analyst was paused,
+  in a load spike to 30.5, and 96 at 239 to 241 s. Not separated from the load: the control ran at another hour.
+
+- The GPU suite on the final tree (load 6 to 10): 319 of 321 (2 skipped); the two failures are real time checks of the
+  player on the AMD part (shots 43 to 46 with the main thread taken: 2 late; twenty seeks: 53 late): the seeks passed
+  alone, the main thread test passed 2 of 3 runs alone, and the code before this slice failed it too (736 late at load
+  29). In an earlier run the zoom 247 test failed the other way: the AMD part made the zoom at 12.4 ms an output (25 in
+  play1) at load 6 to 10 and converted it, 0 late, where the test expects it to fall back.

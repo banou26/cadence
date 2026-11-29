@@ -3,9 +3,13 @@ import type { Tune } from '../../../src/analyse/loop.ts'
 import type { Stage } from '../../../src/analyse/waits.ts'
 import type { Power } from '../../../src/device.ts'
 import type { In as PIn, Out as POut } from '../../../src/play/worker.ts'
+import type { Tune as QTune } from '../../../src/play/queue.ts'
 
 import { H, W } from '../../../src/host.ts'
-import { parse, stringify } from '../../../src/record/index.ts'
+import type { Shot } from '../../../src/record/index.ts'
+
+import { outputsIn, parse, stringify } from '../../../src/record/index.ts'
+import { stepOf } from '../../../src/record/timeline.ts'
 
 // The analyst in the rig (ahead1): its worker (src/analyse/worker-entry.ts) on the viewer's own file served as
 // /golden/<file>, beside the player's worker (src/play/worker-entry.ts) or alone with a play head of its own that runs
@@ -30,6 +34,8 @@ type Plan = {
   after?: number
   waits?: Partial<Record<Stage, number>>
   tune?: Partial<Tune>
+  /** the player's queue tuned (its lead: what bounds how late an entry is taken) */
+  ptune?: Partial<QTune>
   /** the analyst not run at all (the player's control) */
   noAnalyst?: boolean
   store?: boolean
@@ -52,11 +58,21 @@ const r3 = (x: number) => Math.round(x * 1000) / 1000
 
 const joined = (text: string, [a, b]: [number, number]) => {
   const r = parse(text)
-  const before = r.shots.filter((s) => s.frames[1] < a), after = r.shots.filter((s) => s.frames[0] > b)
-  const lo = before.at(-1) ? before.at(-1)!.frames[1] + 1 : 0, hi = after[0] ? after[0].frames[0] - 1 : r.media.frames - 1
-  const mid = r.shots.filter((s) => s.frames[0] >= lo && s.frames[1] <= hi)
-  const outputs = mid.reduce((x, s) => x + s.outputs, 0)
-  return stringify({ ...r, shots: [...before, { frames: [lo, hi], first: mid[0]!.first, outputs, verdict: 'repeat', why: 'stopped' }, ...after] })
+  const step = stepOf(r.fpsIn, r.fpsOut)
+  // the shots cut at a and after b, the frames between one shot
+  const piece = (x: number, y: number, why: string): Shot => ({ frames: [x, y], ...outputsIn(x, y, r.media.frames, step), verdict: 'repeat', why })
+  const shots: Shot[] = []
+  for (const s of r.shots) {
+    const [x, y] = s.frames
+    if (y < a || x > b) shots.push(s)
+    else {
+      if (x < a) shots.push(piece(x, a - 1, 'stopped'))
+      if (y > b) shots.push(piece(b + 1, y, 'stopped'))
+    }
+  }
+  shots.push(piece(a, b, 'stopped'))
+  shots.sort((p, q) => p.frames[0] - q.frames[0])
+  return stringify({ ...r, shots })
 }
 
 export const aheadRun = async (plan: Plan) => {
@@ -98,7 +114,7 @@ export const aheadRun = async (plan: Plan) => {
     document.body.append(el)
     const canvas = plan.canvas === false ? undefined : el.transferControlToOffscreen()
     const record = plan.player === 'grow' ? stringify({ ...parse(oracle), version: 2, made: { by: 'tab', commit: '', run: '' }, shots: [] }) : await (await fetch(`/golden/${plan.player}`)).text()
-    psend({ type: 'open', url: file, record, canvas, power: plan.power, every: 500, capture: plan.capture, rate: plan.rate }, canvas ? [canvas] : [])
+    psend({ type: 'open', url: file, record, canvas, power: plan.power, every: 500, capture: plan.capture, rate: plan.rate, tune: plan.ptune }, canvas ? [canvas] : [])
   }
   const pask = (m: { type: 'stats' | 'close' }) => new Promise<POut>((resolve) => { const n = ++pid; pwait.set(n, resolve); player!.postMessage({ ...m, id: n }) })
 

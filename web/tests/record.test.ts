@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vite-plus/test'
 import type { Record } from '../src/record/index.ts'
 import type { Track } from '../src/record/track.ts'
 
-import { parse, parseShot } from '../src/record/index.ts'
+import { analysed, outputsIn, parse, parseShot, stringify, withShot } from '../src/record/index.ts'
 import { bracketsOf, instantsOf, nearest, outputsOf, stepOf } from '../src/record/timeline.ts'
 import { axisOf, curveOf, isTranslation, normalized, readingOf, sample, taps } from '../src/record/track.ts'
 import { bitsOf, caseOf, f32Of, f64Of, fromHex, GOLDEN, haveCase, recordText, SHOTS } from './cases.ts'
@@ -34,7 +34,8 @@ describe('the record', () => {
 
   it('another version, an unknown field, a gap or a wrong count of outputs throws', () => {
     const r = JSON.parse(recordText('ep')) as { version: number, shots: { first: number, frames: number[], extra?: number }[], extra?: number }
-    expect(() => parse(JSON.stringify({ ...r, version: 2 }))).toThrow('unknown record version 2')
+    expect(() => parse(JSON.stringify({ ...r, version: 3 }))).toThrow('unknown record version 3')
+    expect(() => parse(JSON.stringify({ ...r, decode: { codec: 'hev1', hardware: true, repair: 'bt601' } }))).toThrow('no decode')
     expect(() => parse(JSON.stringify({ ...r, extra: 1 }))).toThrow('unknown field extra')
     const shots = r.shots.map((s, i) => (i === 3 ? { ...s, extra: 1 } : s))
     expect(() => parse(JSON.stringify({ ...r, shots }))).toThrow('unknown field extra')
@@ -52,8 +53,63 @@ describe('the record', () => {
     expect(last.first + last.outputs).toBe(RUNS[set as 'ep' | 'ys'])
   })
 
+  it.for(['ep', 'ys'])('%s: a shot\'s outputs from its own frames are the whole cut list\'s', (set) => {
+    const r = records[set]!
+    const step = stepOf(r.fpsIn, r.fpsOut)
+    expect(r.shots.map((s) => outputsIn(s.frames[0], s.frames[1], r.media.frames, step))).toEqual(r.shots.map((s) => ({ first: s.first, outputs: s.outputs })))
+  })
+
   it('the constants the port uses are the reference\'s', () => {
     expect([constants.FAR, constants.REST, constants.EQUAL, constants.LOBES]).toEqual([12, 4, 1e-3, 4])
+  })
+})
+
+// Version 2 (analysis1 spec 6.1): the tab's record, a shot at a time, with gaps
+describe('the record, version 2', () => {
+  const whole = records.ep!
+  const empty = { ...whole, version: 2 as const, shots: [] }
+  const decode = { codec: 'hev1.2.4.L120.90', hardware: true, repair: 'bt601-cut' }
+  // every third shot, and the moved ones
+  const some = whole.shots.filter((s, i) => i % 3 === 0 || s.verdict === 'moved').map((s) => ({ ...s, why: s.verdict }))
+
+  it('parses with gaps, its decode and each shot\'s why, and comes back through its JSON equal', () => {
+    const r = { ...empty, decode, shots: some }
+    const back = parse(stringify(r))
+    expect(back).toEqual(r)
+    expect(back.shots.filter((s) => s.verdict === 'moved').length).toBe(8)
+    expect(parse(stringify(empty)).shots).toEqual([])
+    // version 1 through the same JSON
+    expect(parse(stringify(whole))).toEqual(whole)
+  })
+
+  it('shots out of order, overlapping or past the end throw; so does a count of outputs not the timeline\'s', () => {
+    const swap = [some[1]!, some[0]!, ...some.slice(2)]
+    expect(() => parse(stringify({ ...empty, shots: swap }))).toThrow('covers')
+    const over = some.map((s, i) => (i === 4 ? { ...s, frames: [some[3]!.frames[1], s.frames[1]] as [number, number] } : s))
+    expect(() => parse(stringify({ ...empty, shots: over }))).toThrow('covers')
+    const last = whole.shots.at(-1)!
+    expect(() => parse(stringify({ ...empty, shots: [{ ...last, frames: [last.frames[0], whole.media.frames] as [number, number] }] }))).toThrow('covers')
+    const off = some.map((s, i) => (i === 5 ? { ...s, outputs: s.outputs + 1 } : s))
+    expect(() => parse(stringify({ ...empty, shots: off }))).toThrow('the timeline gives')
+    // the range's last shot takes every output to its end; the same frames not at the end do not
+    const end = { ...empty, media: { ...whole.media, frames: whole.media.frames + 10 }, shots: [last] }
+    expect(() => parse(stringify(end))).toThrow('the timeline gives')
+  })
+
+  it('grows a shot at a time in any order to the whole record; an overlap or a wrong count throws', () => {
+    let r = empty as typeof whole
+    const order = whole.shots.map((_, i) => i).sort((a, b) => ((a * 7919) % 548) - ((b * 7919) % 548))
+    for (const i of order) r = withShot(r, whole.shots[i]!)
+    expect(r.shots).toEqual(whole.shots)
+    expect(analysed(r)).toEqual([[0, whole.media.frames - 1]])
+    const part = withShot(withShot(empty, whole.shots[5]!), whole.shots[7]!)
+    expect(analysed(part)).toEqual([whole.shots[5]!.frames, whole.shots[7]!.frames])
+    expect(analysed(withShot(part, whole.shots[6]!))).toEqual([[whole.shots[5]!.frames[0], whole.shots[7]!.frames[1]]])
+    expect(() => withShot(part, whole.shots[5]!)).toThrow('overlaps')
+    const s6 = whole.shots[6]!
+    expect(() => withShot(part, { ...s6, frames: [s6.frames[0], s6.frames[1] + 1] })).toThrow()
+    expect(() => withShot(part, { ...s6, frames: [s6.frames[0] - 1, s6.frames[1]] })).toThrow()
+    expect(() => withShot(part, { ...s6, first: s6.first + 1 })).toThrow('the timeline gives')
   })
 })
 

@@ -25,7 +25,7 @@ import { nextStep, planOf, TUNE } from './loop.ts'
 import { PROBE, probeShot } from './probe.ts'
 import { entryOf, reached } from './oracle.ts'
 import { scaled } from './waits.ts'
-import { finished, may, played, seedsCost, weakOf } from './weak.ts'
+import { busy, finished, may, played, seedsCost, weakOf } from './weak.ts'
 
 export type Options = {
   bytes: Bytes
@@ -226,6 +226,7 @@ export const analyst = async (o: Options) => {
       if (!may(weak)) { await sleep(); continue }
       const speed = weak.speeds.at(-1)
       const step = nextStep(plan, done, at, head, speed, tune)
+      weak = busy(weak, !!step)
       if (!step) {
         const w0 = performance.now()
         await sleep()

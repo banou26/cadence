@@ -17,11 +17,18 @@ export type Weak = {
   late: number
   /** windows still to sit out (rule 3) */
   pause: number
+  /** whether the analyst has a shot in hand now, and whether it had one at any time in the window: a window it spent
+   * with nothing left to analyse tells nothing of its speed */
+  busy: boolean
+  worked: boolean
   /** the speeds of the windows ended, the last last */
   speeds: number[]
 }
 
-export const weakOf = (late = 0): Weak => ({ played: 0, frames: 0, late, pause: 0, speeds: [] })
+export const weakOf = (late = 0): Weak => ({ played: 0, frames: 0, late, pause: 0, busy: false, worked: false, speeds: [] })
+
+/** The analyst took a shot in hand (true) or has none left to analyse (false). */
+export const busy = (w: Weak, b: boolean): Weak => ({ ...w, busy: b, worked: w.worked || b })
 
 /** Rule 1: the seeds' cost on the GPU's own clock, ms a source frame of the first shot that reaches them, over a
  * frame's time: the analyst cannot keep up whatever else is true. */
@@ -34,16 +41,17 @@ export const finished = (w: Weak, frames: number): Weak => ({ ...w, frames: w.fr
 /** The play head moved `ms` of media time while the film played, and the player has counted `late` late or dropped
  * outputs in all. Rule 3: outputs late in a window in which the analyst worked pause it for the rest of this window
  * and the next. Rule 2: at a window's end its speed (frames finished over frames played) is kept; under SLOWEST twice
- * in a row, the analyst ends. A window sat out counts no speed. */
+ * in a row, the analyst ends. A window sat out, or one with nothing to analyse, counts no speed. */
 export const played = (w: Weak, ms: number, late: number, frameMs: number): Weak => {
   if (w.ended) return w
   let x = { ...w, played: w.played + ms }
   if (late > x.late && x.frames > 0 && !x.pause) x = { ...x, pause: 2 }
   if (x.played < WINDOW) return x
-  const speeds = x.pause ? x.speeds : [...x.speeds, x.frames / (x.played / frameMs)]
+  const counted = !x.pause && x.worked
+  const speeds = counted ? [...x.speeds, x.frames / (x.played / frameMs)] : x.speeds
   const two = speeds.slice(-2)
-  const ended = !x.pause && two.length === 2 && two.every((s) => s < SLOWEST) ? `its speed was ${two.map((s) => s.toFixed(2)).join(' and ')} of play over two windows` : undefined
-  return { ...x, played: 0, frames: 0, late, pause: Math.max(0, x.pause - 1), speeds, ...(ended && { ended }) }
+  const ended = counted && two.length === 2 && two.every((s) => s < SLOWEST) ? `its speed was ${two.map((s) => s.toFixed(2)).join(' and ')} of play over two windows` : undefined
+  return { ...x, played: 0, frames: 0, late, pause: Math.max(0, x.pause - 1), worked: x.busy, speeds, ...(ended && { ended }) }
 }
 
 /** Whether the analyst may work now. */

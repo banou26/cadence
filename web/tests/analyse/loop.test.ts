@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vite-plus/test'
 import type { Plan } from '../../src/analyse/loop.ts'
 
 import { nextStep, planOf, TUNE } from '../../src/analyse/loop.ts'
-import { may, played, seedsCost, finished, weakOf, WINDOW } from '../../src/analyse/weak.ts'
+import { busy, may, played, seedsCost, finished, weakOf, WINDOW } from '../../src/analyse/weak.ts'
 import { parse } from '../../src/record/index.ts'
 import { recordText } from '../cases.ts'
 
@@ -91,22 +91,28 @@ describe('a weak device', () => {
   })
 
   it('rule 2: under half of play over two windows in a row ends it; one, or two apart, does not', () => {
-    const window = (w: ReturnType<typeof weakOf>, speed: number) => played(finished(w, Math.round((speed * WINDOW) / FRAME)), WINDOW, 0, FRAME)
+    const window = (w: ReturnType<typeof weakOf>, speed: number) => played(finished(busy(w, true), Math.round((speed * WINDOW) / FRAME)), WINDOW, 0, FRAME)
     let w = window(weakOf(), 0.4)
     expect(w.ended).toBeUndefined()
     expect(window(window(w, 0.6), 0.4).ended).toBeUndefined()
     w = window(w, 0.45)
     expect(w.ended).toMatch(/over two windows/)
     // half of play itself is not under half (frames of 1 ms: the speed is exactly 0.5)
-    const half = (w: ReturnType<typeof weakOf>) => played(finished(w, WINDOW / 2), WINDOW, 0, 1)
+    const half = (w: ReturnType<typeof weakOf>) => played(finished(busy(w, true), WINDOW / 2), WINDOW, 0, 1)
     expect(half(half(weakOf())).speeds).toEqual([0.5, 0.5])
     expect(half(half(weakOf())).ended).toBeUndefined()
     // a window is counted only once its play is in
-    expect(played(finished(weakOf(), 10), WINDOW - 1, 0, FRAME).speeds).toEqual([])
+    expect(played(finished(busy(weakOf(), true), 10), WINDOW - 1, 0, FRAME).speeds).toEqual([])
+    // windows with nothing left to analyse tell nothing (a record the store kept whole): no end
+    const idle = (w: ReturnType<typeof weakOf>) => played(busy(w, false), WINDOW, 0, FRAME)
+    expect(idle(idle(weakOf())).ended).toBeUndefined()
+    // a shot in hand over a whole window, none finished: its speed is 0
+    const stuck = (w: ReturnType<typeof weakOf>) => played(w, WINDOW, 0, FRAME)
+    expect(stuck(stuck(busy(weakOf(), true))).ended).toMatch(/over two windows/)
   })
 
   it('rule 3: the player late in a window the analyst worked in pauses it for the rest and the next window', () => {
-    let w = played(finished(weakOf(), 48), 1000, 1, FRAME)
+    let w = played(finished(busy(weakOf(), true), 48), 1000, 1, FRAME)
     expect(may(w)).toBe(false)
     w = played(w, WINDOW, 1, FRAME)
     expect(may(w)).toBe(false)

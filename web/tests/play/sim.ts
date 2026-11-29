@@ -1,6 +1,7 @@
 import type { Job, Picture, Queue, QShot, Timeline } from '../../src/play/queue.ts'
+import type { Shot } from '../../src/record/index.ts'
 
-import { made, next, outputAt, queueOf, readDone, ready, refresh, seek } from '../../src/play/queue.ts'
+import { enter, made, next, outputAt, queueOf, readDone, ready, refresh, seek } from '../../src/play/queue.ts'
 import { outputsOf, stepOf } from '../../src/record/timeline.ts'
 
 // A player simulated in node: a clock of its own (ms), one producer doing the queue's jobs at costs a test gives, a
@@ -24,7 +25,8 @@ export const timelineOf = (shots: { frames: number, wants?: 'convert' | 'source'
   return { shots: list, step: STEP, fpsOut: [60000, 1001] }
 }
 
-export type Event = { at: number, do: 'pause' | 'play' | 'seek', to?: number }
+/** the viewer's controls, and an entry of a record that grows arriving */
+export type Event = { at: number, do: 'pause' | 'play' | 'seek' | 'entry', to?: number, shot?: Shot }
 
 export type SimOptions = {
   /** a job's time in ms, at wall time `now` */
@@ -79,11 +81,14 @@ export const simulate = (t: Timeline, o: SimOptions) => {
   const reads: { from: number, to: number, seek: boolean, wall: number }[] = []
   const firstPicture: { seekAt: number, shownAt?: number }[] = [{ seekAt: 0 }]
   let ended = false
+  const entered: { at: number, head: number, as: string }[] = []
+  const jobs: Job[] = []
   const start = () => {
     const job = next(q, now())
     if (job.do === 'wait') { idle = true; return }
     if (job.do === 'end') { idle = true; ended = true; return }
     idle = false
+    jobs.push(job)
     if (job.do === 'read') reads.push({ from: job.from, to: job.to, seek: job.seek, wall })
     if (job.do === 'make') {
       const p = job.picture
@@ -128,6 +133,7 @@ export const simulate = (t: Timeline, o: SimOptions) => {
     wall = tNext
     if (ev && ev.at === wall) {
       events.shift()
+      if (ev.do === 'entry') { entered.push({ at: wall, head: outputAt(t, media()), as: enter(q, ev.shot!) }); if (idle && !busy) start() }
       if (ev.do === 'pause') { paused = true; hold() }
       if (ev.do === 'play') { paused = false; if (!buffering) go() }
       if (ev.do === 'seek') {
@@ -164,7 +170,7 @@ export const simulate = (t: Timeline, o: SimOptions) => {
     if (idle && !busy) start()
     if (ended && !busy && !onGpu.length && media() >= (t.shots.at(-1)!.first + t.shots.at(-1)!.outputs) * 1001 / 60) break
   }
-  return { q, shown, screen, violations, makes, reads, firstPicture, wall, inFlight }
+  return { q, shown, screen, violations, makes, reads, firstPicture, wall, inFlight, entered, jobs }
 }
 
 /** The rules a run is held to, whatever its costs: each shown picture is the one of the output due (its window holds

@@ -9,6 +9,7 @@ import type { Job, Now, Picture, Queue, Tune } from './queue.ts'
 import type { Power } from '../device.ts'
 import type { Kind } from '../source/index.ts'
 import type { Moved } from '../render/host.ts'
+import type { Shot } from '../record/index.ts'
 import type { SoundClock } from './clock.ts'
 import type { SoundOut } from './sound.ts'
 import type { Heard } from './speaker.ts'
@@ -25,7 +26,7 @@ import { frameSource } from '../source/index.ts'
 import { submitter, tally } from '../submit.ts'
 import { monotonic, soundClock } from './clock.ts'
 import { cached, feedOfMkv } from './mkv.ts'
-import { dueOf, made, next, outputAt, outputs, queueOf, readDone, ready, refresh, seek, timelineOf } from './queue.ts'
+import { dueOf, enter, made, next, outputAt, outputs, queueOf, readDone, ready, refresh, seek, timelineOf } from './queue.ts'
 import { soundOut } from './sound.ts'
 import { trackOf } from './track.ts'
 
@@ -91,9 +92,11 @@ export const player = async (o: Options) => {
   const submitted = { count: 0, longest: 0, longestGpu: 0, over100: 0, worst: [] as (string | number)[][] }
   const ring = Array.from({ length: q.tune.slots }, () => e.buffer(W * H * 4))
   const moved = new Map<number, Moved>()
+  // by the shot's first frame: a record that grows splits its gaps, and the timeline's indices after them move
   const movedOf = (i: number) => {
-    if (!moved.has(i)) moved.set(i, shotOf(record.shots[i]!))
-    return moved.get(i)!
+    const s = t.shots[i]!
+    if (!moved.has(s.a)) moved.set(s.a, shotOf(s.entry!))
+    return moved.get(s.a)!
   }
   let prepared = -1
   // the outputs due in the plays before the last start or seek, and in this one (from its first counted output)
@@ -334,8 +337,11 @@ export const player = async (o: Options) => {
     return {
       info: g.info, power: g.power, outputs: outputs(t), media: r3(clock.now()), playing: clock.running(), buffering, ended,
       head: q.head, due: dueBefore + dueNow(), totals: { ...q.totals, latest: r3(q.totals.latest) },
-      fellBack: q.decisions.filter((x) => t.shots[x.shot]!.wants === 'convert' && x.mode === 'source').map((x) => ({ shot: x.shot, why: x.why, slack: r3(x.slack), need: x.need && r3(x.need) })),
-      converted: q.decisions.filter((x) => x.mode === 'convert' && t.shots[x.shot]!.outputs > 0).map((x) => x.shot),
+      fellBack: q.decisions.filter((x) => x.wants === 'convert' && x.mode === 'source').map((x) => ({ shot: x.shot, a: x.a, why: x.why, slack: r3(x.slack), need: x.need && r3(x.need) })),
+      converted: q.decisions.filter((x) => x.mode === 'convert' && x.outputs > 0).map((x) => x.shot),
+      convertedAt: q.decisions.filter((x) => x.mode === 'convert' && x.outputs > 0).map((x) => x.a),
+      // a record that grows: entries taken in their place, and kept for the next seek
+      entries: { ...q.entries, pending: q.pending.length },
       // the last decisions, with their epoch and the cost they rested on
       decided: q.decisions.slice(-12).map((x) => ({ ...x, slack: r3(x.slack), need: x.need && r3(x.need), cost: x.cost && r3(x.cost) })),
       costs: Object.fromEntries(Object.entries(q.costs).map(([k, v]) => [k, r3(v!)])),
@@ -385,6 +391,14 @@ export const player = async (o: Options) => {
     play: () => { userPaused = false; if (!buffering) clock.run() },
     pause: () => { userPaused = true; clock.hold() },
     seek: seekTo,
+    /** an entry of a record that grows (src/play/queue.ts `enter`) */
+    enter: (s: Shot) => {
+      const as = enter(q, s)
+      const w = wake
+      wake = undefined
+      w?.()
+      return as
+    },
     stats,
     settled,
     shot: (i: number) => ({ ...t.shots[i]!, count: q.counts.get(i) }),

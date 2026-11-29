@@ -7,7 +7,9 @@ import type { Player } from './player.ts'
 import type { Picture, Tune } from './queue.ts'
 import type { Power } from '../device.ts'
 import type { Heard } from './speaker.ts'
+import type { Shot } from '../record/index.ts'
 
+import { parse, stringify, withShot } from '../record/index.ts'
 import { fileBytes, urlBytes } from './mkv.ts'
 import { player } from './player.ts'
 
@@ -15,6 +17,8 @@ export type In =
   | { type: 'open', file?: File, url?: string, record: string, canvas?: OffscreenCanvas, power?: Power, tune?: Partial<Tune>, capture?: { from: number, to: number, label: string }, every?: number, rate?: number }
   | { type: 'play' } | { type: 'pause' } | { type: 'seek', ms: number } | { type: 'stats', id: number } | { type: 'close', id: number }
   | { type: 'peek', seek: number } | { type: 'lose' }
+  /** an entry of the record the analyst grows (src/analyse): taken where the producer has not reached its frames */
+  | { type: 'entry', shot: Shot }
   /** a new canvas, after `lost`: the one before died with the GPU process (its refreshes stop with it) */
   | { type: 'canvas', canvas: OffscreenCanvas }
   /** the worker's end of the sound's worklet port (src/play/speaker.ts), once; and the context's time heard now, every
@@ -34,9 +38,12 @@ export type Out =
 
 // a captured picture's codes as they are to the rig's /out/ (driven over plain CDP, the page's posted bodies are not
 // kept), one at a time
+// one at a time; a label under hash/ posts each picture's SHA-256 only (a comparison of two plays, 8 MB a picture less)
 const capture = (label: string) => async (pic: Picture, codes: ArrayBuffer) => {
-  const name = `${label}/${String(pic.k0).padStart(6, '0')}-${String(pic.k1).padStart(6, '0')}-${pic.kind}.rgba`
-  const r = await fetch(`/out/${name}`, { method: 'POST', body: codes })
+  const hash = label.startsWith('hash/')
+  const name = `${label}/${String(pic.k0).padStart(6, '0')}-${String(pic.k1).padStart(6, '0')}-${pic.kind}.${hash ? 'sha' : 'rgba'}`
+  const body = hash ? [...new Uint8Array(await crypto.subtle.digest('SHA-256', codes))].map((x) => x.toString(16).padStart(2, '0')).join('') : codes
+  const r = await fetch(`/out/${name}`, { method: 'POST', body })
   if (!r.ok) throw new Error(`/out/${name}: ${r.status}`)
 }
 
@@ -53,12 +60,25 @@ export const serve = (post: (m: Out, transfer?: Transferable[]) => void) => {
   // the sound's port and what the page heard last: a player started again after a lost device takes them too
   let port: MessagePort | undefined
   let heard: Heard | undefined
+  // the entries so far: a player started again after a lost device, or one still opening, has them in its record
+  const entries: Shot[] = []
+  const grown = (record: string) => {
+    if (!entries.length) return record
+    let r = parse(record)
+    for (const e of entries) {
+      try { r = withShot(r, e) } catch { /* a shot the record holds already */ }
+    }
+    return stringify(r)
+  }
   const start = async (m: Extract<In, { type: 'open' }>, bytes: Bytes, at?: number) => {
+    const given = entries.length
     const q = await player({
-      bytes, record: m.record, canvas: m.canvas, power: m.power, tune: m.tune,
+      bytes, record: grown(m.record), canvas: m.canvas, power: m.power, tune: m.tune,
       capture: m.capture && { from: m.capture.from, to: m.capture.to, take: capture(m.capture.label) },
       progress: (what, done) => post({ type: 'progress', what, done }), rate: m.rate,
     })
+    // the entries that came while it opened
+    for (const e of entries.slice(given)) q.enter(e)
     if (at !== undefined) q.seek(at)
     if (port) q.attachSound(port)
     q.heard(heard)
@@ -87,6 +107,7 @@ export const serve = (post: (m: Out, transfer?: Transferable[]) => void) => {
       } else if (m.type === 'play') { playing = true; p?.play() }
       else if (m.type === 'pause') { playing = false; p?.pause() }
       else if (m.type === 'lose') p?.lose()
+      else if (m.type === 'entry') { entries.push(m.shot); p?.enter(m.shot) }
       else if (m.type === 'canvas') canvasGiven?.(m.canvas)
       else if (m.type === 'speaker') { port = m.port; p?.attachSound(port) }
       else if (m.type === 'heard') { heard = m.heard; p?.heard(heard) }

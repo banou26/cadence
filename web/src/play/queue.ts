@@ -7,24 +7,32 @@
  * frame it is: two or three). A shot has ONE MODE for its whole length: converted (each output made by the engine) or
  * source (each frame shown at its source's timing). A shot the record does not move, or moves with a homography, is
  * source. A moved shot is converted unless, before its first output is due, what is ready says its outputs cannot all
- * be ready at their times: then the whole shot is source and that is counted with its reason. */
+ * be ready at their times: then the whole shot is source and that is counted with its reason.
+ *
+ * THE RECORD MAY GROW (analysis1 spec 6.3): frames no shot of it covers are a GAP, not analysed, shown at source
+ * timing. A gap is decided as the producer reaches its frames, a frame at a time, only as far as its lead goes; an
+ * entry (`enter`) for frames the producer has not reached takes its place there, and is then decided as any shot. An
+ * entry for frames the producer has reached or passed changes nothing now: it is kept and placed at the next seek. */
 
-import type { Record as Film } from '../record/index.ts'
+import type { Record as Film, Shot } from '../record/index.ts'
 import type { Fraction } from '../record/timeline.ts'
 
 import { FAR } from '../render/host.ts'
-import { stepOf } from '../record/timeline.ts'
+import { outputsIn } from '../record/index.ts'
+import { stepOf, timeOf } from '../record/timeline.ts'
 
 export type Mode = 'convert' | 'source'
 /** Why a shot is shown at source timing: what the record says of it, or why a moved shot fell back. */
-export type Why = 'layers' | 'repeat' | 'homography' | 'behind' | 'unreadable'
+export type Why = 'layers' | 'repeat' | 'homography' | 'behind' | 'unreadable' | 'gap'
 export type Kind = 'pan' | 'zoom' | 'source'
 
-/** A shot as the queue needs it: frames a .. b of the range (inclusive), its outputs, what it wants. */
-export type QShot = { a: number, b: number, first: number, outputs: number, wants: Mode, why?: Why, kind: Kind }
+/** A shot as the queue needs it: frames a .. b of the range (inclusive), its outputs, what it wants; `gap`: frames not
+ * analysed; `entry`: the record's shot it is (its tracks, for the engine). */
+export type QShot = { a: number, b: number, first: number, outputs: number, wants: Mode, why?: Why, kind: Kind, gap?: true, entry?: Shot }
 
-/** The timeline the queue plays: the shots in order, source frames an output ([p, q]: 2 / 5) and the output rate. */
-export type Timeline = { shots: QShot[], step: Fraction, fpsOut: Fraction }
+/** The timeline the queue plays: the shots in order, gaps included, covering the range; source frames an output ([p,
+ * q]: 2 / 5), the output rate and the range's frames. */
+export type Timeline = { shots: QShot[], step: Fraction, fpsOut: Fraction, frames?: number }
 
 /** What the clock says now: media time in ms of the range (0 at its first frame), whether it runs, and whether it is
  * held for the queue (after a start or a seek, until `ready`). A clock held by the viewer (paused) is `playing` false
@@ -76,7 +84,7 @@ export const COSTS = { read: 25, pan: 12, zoom: 20, source: 6 }
 
 /** A shot's mode as decided: when (media ms), the least margin of its projection, the time it needed, the epoch (a seek
  * makes a new one) and the cost of an output of its kind then. */
-export type Decision = { shot: number, mode: Mode, why?: Why, at: number, slack: number, need?: number, epoch: number, cost?: number }
+export type Decision = { shot: number, a: number, wants: Mode, outputs: number, mode: Mode, why?: Why, at: number, slack: number, need?: number, epoch: number, cost?: number }
 
 export type ShotCount = { late: number, dropped: number, unreadable: number, shown: number }
 
@@ -111,6 +119,11 @@ export type Queue = {
   totals: { late: number, dropped: number, unreadable: number, shown: number, latest: number, made: number, reads: number }
   /** the outputs seen at a refresh (the display shows them), the last counted */
   seen: number
+  /** the gap being decided (q.shot): the next of its outputs to show; and the entries kept for the next seek */
+  gapAt?: number
+  pending: QShot[]
+  /** entries taken in their place, and kept for the next seek */
+  entries: { taken: number, kept: number }
 }
 
 export type Job =
@@ -130,19 +143,64 @@ export const outputAt = (t: Timeline, ms: number) => {
   return k
 }
 
-/** The timeline of a record: a moved shot wants converting unless a track of it is a homography (the engine has no
- * such move); every other shot is shown at source timing for its verdict. */
-export const timelineOf = (r: Film): Timeline => ({
-  step: stepOf(r.fpsIn, r.fpsOut),
-  fpsOut: r.fpsOut,
-  shots: r.shots.map((s): QShot => {
-    const base = { a: s.frames[0], b: s.frames[1], first: s.first, outputs: s.outputs }
-    if (s.verdict !== 'moved') return { ...base, wants: 'source', why: s.verdict, kind: 'source' }
-    const m = s.moved!
-    if (m.tracks.some((t) => t.model === 'homography')) return { ...base, wants: 'source', why: 'homography', kind: 'source' }
-    return { ...base, wants: 'convert', kind: m.tracks[m.lead]!.model === 'translation' ? 'pan' : 'zoom' }
-  }),
-})
+/** A record's shot as the queue's: a moved shot wants converting unless a track of it is a homography (the engine has
+ * no such move); every other shot is shown at source timing for its verdict. */
+export const qshotOf = (s: Shot): QShot => {
+  const base = { a: s.frames[0], b: s.frames[1], first: s.first, outputs: s.outputs, entry: s }
+  if (s.verdict !== 'moved') return { ...base, wants: 'source', why: s.verdict, kind: 'source' }
+  const m = s.moved!
+  if (m.tracks.some((t) => t.model === 'homography')) return { ...base, wants: 'source', why: 'homography', kind: 'source' }
+  return { ...base, wants: 'convert', kind: m.tracks[m.lead]!.model === 'translation' ? 'pan' : 'zoom' }
+}
+
+const gapOf = (a: number, b: number, frames: number, step: Fraction): QShot =>
+  ({ a, b, ...outputsIn(a, b, frames, step), wants: 'source', why: 'gap', kind: 'source', gap: true })
+
+/** The timeline of a record: its shots, and a gap wherever it holds none (a version 2 record grows). */
+export const timelineOf = (r: Film): Timeline => {
+  const step = stepOf(r.fpsIn, r.fpsOut)
+  const frames = r.media.frames
+  const shots: QShot[] = []
+  let next = 0
+  for (const s of r.shots) {
+    if (s.frames[0] > next) shots.push(gapOf(next, s.frames[0] - 1, frames, step))
+    shots.push(qshotOf(s))
+    next = s.frames[1] + 1
+  }
+  if (next < frames) shots.push(gapOf(next, frames - 1, frames, step))
+  return { step, fpsOut: r.fpsOut, frames, shots }
+}
+
+/** The entry in the timeline: the gap that holds its frames split around it, in place (shot i of the timeline is
+ * shot i until a gap before it is split). False when no gap holds them all. */
+const place = (t: Timeline, e: QShot) => {
+  // the shot whose frames hold the entry's first frame
+  let j = shotAt(t, Math.max(0, e.first))
+  while (j > 0 && t.shots[j]!.a > e.a) j--
+  while (j + 1 < t.shots.length && t.shots[j + 1]!.a <= e.a) j++
+  const g = t.shots[j]!
+  if (!g.gap || g.a > e.a || g.b < e.b) return false
+  const frames = t.frames ?? t.shots.at(-1)!.b + 1
+  t.shots.splice(j, 1, ...(g.a < e.a ? [gapOf(g.a, e.a - 1, frames, t.step)] : []), e, ...(e.b < g.b ? [gapOf(e.b + 1, g.b, frames, t.step)] : []))
+  return true
+}
+
+/** An entry of a record that grows: in its place when the producer has not reached its frames (a gap ahead of it, or
+ * the frames of the gap being decided it has not shown yet), else kept for the next seek. Returns where it went. */
+export const enter = (q: Queue, s: Shot): 'taken' | 'kept' => {
+  const e = qshotOf(s)
+  const g = q.t.shots[q.shot]
+  // the gap being decided: only from its first output not yet given a picture
+  const reached = g?.gap && q.gapAt !== undefined ? q.gapAt : g ? g.first : Infinity
+  if (e.first >= reached && place(q.t, e)) {
+    // a split of the gap being decided leaves its part before the entry at its index, what it has given its own
+    q.entries.taken++
+    return 'taken'
+  }
+  q.pending.push(e)
+  q.entries.kept++
+  return 'kept'
+}
 
 export const outputs = (t: Timeline) => t.shots.at(-1)!.first + t.shots.at(-1)!.outputs
 
@@ -160,12 +218,14 @@ export const shotAt = (t: Timeline, k: number) => {
 /** A shot's pictures in a mode, from output `from` on. A converted output reads frames within FAR of its time (the
  * fill's reach; frame n and the brackets lie inside it), one more each side for the doubles; a source picture reads
  * its frame, render.nearest of each output's time, clamped to the shot. */
-export const picturesOf = (t: Timeline, i: number, mode: Mode, from = 0): Picture[] => {
+export const picturesOf = (t: Timeline, i: number, mode: Mode, from = 0, to = Infinity): Picture[] => {
   const s = t.shots[i]!
   const count = s.b - s.a + 1
   const [p, q] = t.step
   const out: Picture[] = []
   for (let k = Math.max(s.first, from); k < s.first + s.outputs; k++) {
+    // up to `to`, and on to the end of the frame shown there
+    if (k >= to && (mode === 'convert' || out.at(-1)?.frame !== s.a + Math.min(count - 1, Math.floor((k * p) / q - s.a + 0.5)))) break
     const local = (k * p) / q - s.a
     if (mode === 'convert') {
       const lo = s.a + Math.max(0, Math.ceil(local - FAR) - 1), hi = s.a + Math.min(count - 1, Math.floor(local + FAR) + 1)
@@ -191,6 +251,7 @@ export const queueOf = (t: Timeline, tune: Partial<Tune> = {}, costs: Costs = {}
     t, tune: { ...TUNE, ...tune }, costs: { ...costs }, measures: {}, epoch: 0, pictures: [], next: 0, low: 0, shot: 0,
     read: -1, from: 0, unreadable: new Set(), free: [], head: 0, count: 0, decisions: [], counts: new Map(),
     totals: { late: 0, dropped: 0, unreadable: 0, shown: 0, latest: 0, made: 0, reads: 0 }, seen: -1,
+    pending: [], entries: { taken: 0, kept: 0 },
   }
   seek(q, 0)
   return q
@@ -201,6 +262,9 @@ export const queueOf = (t: Timeline, tune: Partial<Tune> = {}, costs: Costs = {}
  * due at `ms`. The caller holds the clock until `ready`. */
 export const seek = (q: Queue, ms: number) => {
   q.epoch++
+  // the entries kept for it: in their places now that nothing is decided
+  for (const e of q.pending.splice(0)) place(q.t, e)
+  q.gapAt = undefined
   q.head = q.count = outputAt(q.t, Math.max(0, ms))
   q.shot = shotAt(q.t, q.head)
   q.pictures = []
@@ -310,7 +374,8 @@ const behind = (q: Queue, c: Now) => {
 }
 
 const decide = (q: Queue, shot: number, mode: Mode, c: Now, why?: Why, slack = Infinity, need?: number, list?: Picture[]) => {
-  q.decisions.push({ shot, mode, why, at: c.now, slack, need, epoch: q.epoch, cost: q.costs[q.t.shots[shot]!.kind] })
+  const s = q.t.shots[shot]!
+  q.decisions.push({ shot, a: s.a, wants: s.wants, outputs: s.outputs, mode, why, at: c.now, slack, need, epoch: q.epoch, cost: q.costs[s.kind] })
   q.pictures.push(...(list ?? picturesOf(q.t, shot, mode, q.count)))
   q.trial = undefined
   q.shot = shot + 1
@@ -341,7 +406,9 @@ const lowestOr = (q: Queue, lo: number) => Math.min(lo, lowest(q))
 const lowest = (q: Queue) => {
   for (let i = q.next; i < q.pictures.length; i++) if (q.pictures[i]!.state === 'todo') return q.pictures[i]!.lo
   if (q.trial) return q.trial.pictures[0]!.lo
-  return q.shot < q.t.shots.length ? q.t.shots[q.shot]!.a : Infinity
+  const s = q.t.shots[q.shot]
+  if (s?.gap && q.gapAt !== undefined) return s.a + Math.min(s.b - s.a, Math.floor(timeOf(q.gapAt, q.t.step) - s.a + 0.5))
+  return s ? s.a : Infinity
 }
 
 /** While the producer would wait (its lead or its slots full), it reads the next frame ahead, as far as the store holds
@@ -408,6 +475,17 @@ export const next = (q: Queue, c: Now): Job => {
     }
     if (q.shot >= q.t.shots.length) return { do: 'end' }
     const s = q.t.shots[q.shot]!
+    if (s.gap) {
+      // frames not analysed: their pictures given, a frame at a time, only as far as the lead goes, so that an entry
+      // for the frames after them still finds its place
+      const from = Math.max(s.first, q.count, q.gapAt ?? 0)
+      if (from >= s.first + s.outputs) { q.shot++; q.gapAt = undefined; continue }
+      if (from - q.head >= lead) return idle(q)
+      const list = picturesOf(q.t, q.shot, 'source', from, q.head + lead)
+      q.pictures.push(...list)
+      q.gapAt = list.at(-1)!.k1
+      continue
+    }
     if (Math.max(s.first, q.count) - q.head >= lead) return idle(q)
     if (s.wants === 'source') { decide(q, q.shot, 'source', c, s.why); continue }
     const pictures = picturesOf(q.t, q.shot, 'convert', q.count)

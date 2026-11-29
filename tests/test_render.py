@@ -83,13 +83,13 @@ def test_single_reads_uint16_frames(device):
 
 def test_border_pixels_come_from_the_nearest_frame_in_time(device):
     track = track_of([g.translation(x, 0) for x in (0.0, 0.0, 60.0, 0.0, 0.0)])
-    frames = shot(track, device, tag=0.05)
+    frames = shot(track, device, tag=0.01)
     out = render.single(frames, track, 1.6)
     width = math.ceil(60 - float(tracks.sample(track, 1.6)[0, 2]))
     assert width > 4
     truth = picture(tracks.sample(track, 1.6), device)
-    assert (out - truth - 0.05 * 1)[:, :, -width:].abs().max() < 2e-3
-    assert (out - truth - 0.05 * 2)[:, :, 4:-width - 4].abs().max() < 2e-3
+    assert (out - truth - 0.01 * 1)[:, :, -width:].abs().max() < 2e-3
+    assert (out - truth - 0.01 * 2)[:, :, 4:-width - 4].abs().max() < 2e-3
 
 
 def test_the_warp_handed_on_is_the_frame_moved_alone_and_the_only_one_kept(device):
@@ -106,14 +106,14 @@ def test_the_warp_handed_on_is_the_frame_moved_alone_and_the_only_one_kept(devic
 
 def test_border_pixels_look_backwards_on_a_stepped_track(device):
     track = track_of([g.translation(x, 0) for x in [0.0] * 3 + [-30.0] * 3 + [-60.0] * 3])
-    frames = shot(track, device, tag=0.05)
+    frames = shot(track, device, tag=0.01)
     out = render.single(frames, track, 3.0)
     offset = float(tracks.sample(track, 3.0)[0, 2])
     width = math.ceil(offset + 30)
     assert width >= 5
     truth = picture(tracks.sample(track, 3.0), device)
-    assert (out - truth - 0.05 * 2)[:, :, :width].abs().max() < 2e-3
-    assert (out - truth - 0.05 * 3)[:, :, width + 4:-4].abs().max() < 2e-3
+    assert (out - truth - 0.01 * 2)[:, :, :width].abs().max() < 2e-3
+    assert (out - truth - 0.01 * 3)[:, :, width + 4:-4].abs().max() < 2e-3
 
 
 def zoomed(count):
@@ -163,6 +163,92 @@ def test_a_point_no_near_frame_shows_is_not_looked_for_in_every_frame(device, mo
     out = render.at(frames, [track], 39, 39.4)
     assert len(tried) <= render.FAR + 2
     assert torch.equal(out[:, :, -2:], frames[39][:, :, -2:])
+
+
+def before(frames, track, t):
+    """The moved output as it was made before a band was asked to agree: every bare pixel from the nearest frame that
+    shows it, else frame n's own."""
+    n = render.nearest(t, len(frames))
+    a = track.matrices[n] @ torch.linalg.inv(tracks.sample(track, t))
+    image, _ = g.warp(frames[n], a)
+    missing = ~render.shows(a, SIZE, frames.device)
+    image, missing = render._fill(image, missing, lambda m: frames[m], len(frames), track, n, t)
+    return torch.where(missing, frames[n], image)
+
+
+def bare(track, t, device, m=None):
+    """The output pixels frame `nearest(t)` does not show, or with `m` those frame `m` shows."""
+    n = render.nearest(t, len(track.matrices)) if m is None else m
+    shown = render.shows(track.matrices[n] @ torch.linalg.inv(tracks.sample(track, t)), SIZE, device)
+    return shown if m is not None else ~shown
+
+
+def diagonal(count):
+    return track_of([g.translation(-6.3 * n, 1.7 * n) for n in range(count)])
+
+
+def zoom_out(count):
+    h, w = SIZE
+    return track_of([g.about(g.similarity(0.96 ** n, 0.0, 0.0, 0.0), 0.45 * w, 0.55 * h) for n in range(count)],
+                    'similarity')
+
+
+@pytest.mark.parametrize('move', [diagonal, zoom_out])
+def test_a_band_shown_alike_by_another_frame_is_filled_from_it_to_the_bit_as_before(move, device):
+    track = move(8)
+    gen = torch.Generator(device=device).manual_seed(3)
+    frames = torch.stack([picture(m, device) + (torch.rand(3, *SIZE, generator=gen, device=device) - 0.5) * 4 / 255
+                          for m in track.matrices])
+    filled = 0
+    for t in [t for t in render.times(8) if t < 7]:
+        out, edge = render.single(frames, track, t), bare(track, t, device)
+        assert torch.equal(out, before(frames, track, t)), t
+        filled += int(edge.sum())
+        assert not edge.any() or (out - picture(tracks.sample(track, t), device))[:, edge].abs().median() < 4 / 255
+    assert filled > 2000
+
+
+def test_a_band_is_not_filled_from_a_flash(device):
+    track, light = track_of([g.translation(-6.3 * n, 0) for n in range(9)]), lambda n: 0.25 * (n % 2)
+    frames = torch.stack([picture(m, device) + light(n) for n, m in enumerate(track.matrices)])
+    for t in (2.4, 3.6, 4.4, 5.6):
+        n, edge = render.nearest(t, 9), bare(track, t, device)
+        truth = picture(tracks.sample(track, t), device) + light(n)
+        assert edge.sum() > 200 and (render.single(frames, track, t) - truth)[:, edge].abs().max() < 2e-3, t
+        assert (before(frames, track, t) - truth)[:, edge].abs().max() > 0.2
+
+
+def test_a_band_where_the_picture_fades_into_mist_holds_the_moved_edge(device):
+    track = diagonal(8)
+    frames = torch.stack([0.5 + 0.2 * (picture(m, device) - 0.5) + 0.035 * max(0, n - 3)
+                          for n, m in enumerate(track.matrices)])
+    a = track.matrices[3] @ torch.linalg.inv(tracks.sample(track, 3.4))
+    edge, moved = bare(track, 3.4, device) & bare(track, 3.4, device, 4), g.warp(frames[3], a)[0]
+    out = render.single(frames, track, 3.4)
+    assert edge.sum() > 200 and torch.equal(out[:, edge], moved[:, edge])
+    assert torch.equal(out[:, ~bare(track, 3.4, device)], moved[:, ~bare(track, 3.4, device)])
+    assert (before(frames, track, 3.4) - moved)[:, edge].mean() > 0.01
+
+
+INKS = torch.tensor([[0.9, 0.15, 0.1], [0.1, 0.15, 0.9]])
+
+
+def test_a_figure_redrawn_in_the_band_is_taken_only_from_a_frame_of_its_drawing_and_each_side_alone(device):
+    track = diagonal(9)
+
+    def drawn(matrix, drawing):  # drawings A and B on ones at frame 3's right edge, B in other inks of the same mean
+        u, v = coords(matrix, device)
+        alpha = disc(u, v, 128.0, 30.0, radius=14.0)
+        return alpha * INKS[drawing].to(device)[:, None, None] + (1 - alpha) * pattern(u, v)
+
+    frames = torch.stack([drawn(m, n % 2) for n, m in enumerate(track.matrices)])
+    out, old, edge = render.single(frames, track, 3.4), before(frames, track, 3.4), bare(track, 3.4, device)
+    right, top = edge.clone(), edge.clone()
+    right[:, :-4], right[60:], top[:, -12:], top[:, :12] = False, False, False, False
+    assert right.sum() > 150 and top.sum() > 50
+    fifth, _ = g.warp(frames[5], track.matrices[5] @ torch.linalg.inv(tracks.sample(track, 3.4)))
+    assert (out - fifth)[:, right].abs().max() < 2e-3 and (old - fifth)[:, right].abs().max() > 0.3
+    assert torch.equal(out[:, top], old[:, top])
 
 
 def disc(u, v, cx, cy, radius=14.0, soft=1.5):

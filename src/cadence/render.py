@@ -5,6 +5,7 @@ from fractions import Fraction
 from typing import Callable, Iterator
 
 import torch
+import torch.nn.functional as F
 from torch import Tensor
 
 from . import geometry
@@ -17,6 +18,9 @@ FAR = 12
 OFF = 24 / 255
 DRAWN = 0.02
 CLEAR = 0.05
+RING = 8
+OTHER = 0.2
+LEVEL = 4 / 255
 
 
 def times(count: int, fps_in: Fraction = FPS_IN, fps_out: Fraction = FPS_OUT) -> list[float]:
@@ -98,23 +102,53 @@ def _box(mask: Tensor) -> tuple[int, int, int, int] | None:
 
 
 def _single(frames: Tensor, track: Track, n: int, t: float, warped: dict | None = None) -> Tensor:
-    a = track.matrices[n] @ geometry.inv(tracks_.sample(track, t))
-    image, _ = geometry.warp(_image(frames[n]), a)
+    back, here = geometry.inv(tracks_.sample(track, t)), _image(frames[n])
+    a = track.matrices[n] @ back
+    image, _ = geometry.warp(here, a)
     if warped is not None:
         warped.clear()
         warped[n, t, id(track)] = image
-    missing = ~shows(a, tuple(image.shape[-2:]), image.device)
-    image, missing = _fill(image, missing, lambda m: _image(frames[m]), len(frames), track, n, t)
-    return torch.where(missing, _image(frames[n]), image)
+    size = tuple(image.shape[-2:])
+    (h, w), (sx, sy) = size, geometry.grid(a, size, image.device)
+    past = torch.stack([-sx, sx - (w - 1), -sy, sy - (h - 1)])
+    side, residuals, refused = torch.where(past.amax(0) > 1e-6, past.argmax(0), -1), {}, set()
+
+    def agrees(m: int, ring: tuple) -> bool:
+        if m not in residuals:
+            there = _image(frames[m])[None]
+            pooled = torch.cat([-F.max_pool2d(-there, 3, 1, 1)[0], F.max_pool2d(there, 3, 1, 1)[0]])
+            bounds, inside = geometry.sample(pooled, track.matrices[m] @ geometry.inv(track.matrices[n]))
+            above, below = (here - bounds[3:]).clamp(min=0), (bounds[:3] - here).clamp(min=0)
+            residuals[m] = (above + below).amax(0), inside, (above - below).mean(0)
+        off, inside, lift = (x[ring] for x in residuals[m])
+        count = int(inside.sum())
+        if int((inside & (off > OFF)).sum()) > OTHER * count or abs(float(lift[inside].sum())) > LEVEL * count:
+            refused.add(m)
+            return False
+        return True
+
+    missing = torch.zeros(size, dtype=torch.bool, device=image.device)
+    for i, ring in enumerate(((slice(None), slice(0, RING)), (slice(None), slice(w - RING, w)), (slice(0, RING),),
+                              (slice(h - RING, h),))):
+        image, left = _fill(image, side == i, lambda m: _image(frames[m]), len(frames), track, n, t,
+                            lambda m: agrees(m, ring))
+        missing |= left
+    for m in refused:
+        missing &= ~shows(track.matrices[m] @ back, size, image.device)
+    return torch.where(missing, here, image)
 
 
 def single(frames: Tensor, track: Track, t: float) -> Tensor:
     """The shot moved as one image by its only moving track, at time `t` (float, 3 x H x W).
 
     Frame `n = nearest(t)` is read at `M(n) M(t)^-1 x`. Output pixels it does not show come from the other frames
-    that show that point of the track, nearest to `t` first in either direction; where no frame shows it the
-    pixel keeps what frame `n` has there (a strip at the border that steps as the source does, never a smeared
-    edge). On a track that moves every frame the result at a whole `t` is the source frame.
+    that show that point of the track, nearest to `t` first in either direction, each only past an edge of frame `n`
+    where it shows the same picture: over OTHER of frame `n`'s RING outer pixels along that edge over OFF outside its
+    3 x 3, or those pixels over LEVEL above or below its 3 x 3 on average, make it another picture (lightning on and
+    off, a dissolve, a figure redrawn there: Wistoria 826, Log Horizon 490). A pixel only other pictures show holds
+    the moved frame's edge (the warp repeats it outward; frame `n`'s own pixel there would show its strip twice);
+    where no frame shows it the pixel keeps what frame `n` has there (a strip at the border that steps as the source
+    does). On a track that moves every frame the result at a whole `t` is the source frame.
     """
     return _single(frames, track, nearest(t, len(frames)), t)
 

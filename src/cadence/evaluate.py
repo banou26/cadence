@@ -32,6 +32,8 @@ TEXTURED = 0.01
 WINDOW = 15
 PEEL = 0.5
 REACH = 2
+CARRY = 3
+PERSIST = 24
 NEAR = 24 / 255
 ALONE = 6
 
@@ -411,17 +413,17 @@ def carried(image: Tensor, frames: Tensor, track: Track, n: int, t: float, tau: 
     """Output pixels (bool, H x W) shown moved though the frames prove they hold still on screen: the mirror of `stuck`.
 
     Frame `n`'s pixel holds while `track` and the moving `others` move (`_holds`), frame `n` covers the output pixel
-    under the track moved to `t`, which brought what the output shows from REACH px or more away, and the output lies
+    under the track moved to `t`, which brought what the output shows from CARRY px or more away, and the output lies
     over NEAR from frame `n`'s pixel there. A held drawing moved with the picture or with a moving layer: made up
     pixels, ghosts and the last guard cannot see it (a pixel moved by a track is that track's reading), nor can
     `stuck`, which counts the opposite error. `proof` keeps frame `n`'s proof for the next instant; it is made only
-    where the track carries a pixel REACH px or more.
+    where the track carries a pixel CARRY px or more.
     `frames` are uint16.
     """
     size, device = tuple(frames.shape[-2:]), frames.device
     a = track.matrices[n] @ geometry.inv(tracks_.sample(track, t))
     (sx, sy), (xs, ys) = geometry.grid(a, size, device), geometry.grid(_eye(device), size, device)
-    out = render.shows(a, size, device) & ((sx - xs) ** 2 + (sy - ys) ** 2 >= REACH ** 2)
+    out = render.shows(a, size, device) & ((sx - xs) ** 2 + (sy - ys) ** 2 >= CARRY ** 2)
     if not out.any():
         return out
     proof = {} if proof is None else proof
@@ -481,11 +483,14 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
     the output's own frame holds and that the other bracketing frame holds where it stands, and only there: that
     frame's drawing showing through, a second drawing in one output. `stuck` and `stuck blob` count, in what is
     written, the pixels held at their source place although the frames prove they move (`stuck`); `torn blob` those
-    one neighbour proves to move with nothing near them proven to hold (`stuck` with `lone`): a tear; `carried blob`
-    those shown moved by the moving track with the most support though the frames prove they hold still (`carried`);
-    `carried lasting` the largest such patch that outputs of two source frames two or more apart both reach, in each
-    row up to its instant: one pair of frames cannot tell a held drawing from one redrawn where it stood. With `front`,
-    `border blob` counts the rows a front layer on a moving track brings in at the frame's edge where the other frame
+    one neighbour proves to move with nothing near them proven to hold (`stuck` with `lone`): a tear; `torn twice` the
+    largest such patch that two outputs within PERSIST source frames both reach, in each row up to its instant (one
+    output's speck is not seen); `carried blob` those shown moved by the moving track with the most support though the
+    frames prove they hold still (`carried`); `carried lasting` the largest such patch that outputs of two source frames
+    two or more apart both reach, in each row up to its instant: one pair of frames cannot tell a held drawing from one
+    redrawn where it stood. Neither carried patch is read past the shot's first or last frame, where the picture moves
+    on at the track's last speed and that frame is on both sides of the instant (Yani Neko 6898-6906, a tilt of 67 px a
+    frame: 76 and 68 there on flat paint, 37 inside). With `front`, `border blob` counts the rows a front layer on a moving track brings in at the frame's edge where the other frame
     around the instant does not hold them (`_border`).
 
     `out(t, image)`, when given, receives every output in order with its made up pixels and its ghosts replaced by
@@ -520,6 +525,7 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
     tau = noise(frames, tracks)
     count = len(frames)
     rows, whole, last, drag, moving, kept, proof, peak, lasting = [], [], [], [0, 0], (None, {}), {}, {}, {}, 0
+    tears, twice = [], 0
     lead = max((k for k in tracks if render.moves(k)), key=lambda k: k.support, default=None)
     u16 = frames if frames.dtype == torch.uint16 else to_u16(frames)
 
@@ -556,15 +562,19 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
         torn = stuck(held, frames, tracks, nearest, t, tau, moving[3], still, kept[nearest][3], lone=True)
         edge = _border(held, tracks, front(nearest), nearest, t, readings) if front else torch.zeros_like(torn)
         others = tuple(k for k in tracks if k is not lead and render.moves(k))
-        drawn = carried(held, u16, lead, nearest, t, tau, proof, others) if lead else torch.zeros_like(torn)
+        inside = lead and 0 < t < count - 1
+        drawn = carried(held, u16, lead, nearest, t, tau, proof, others) if inside else torch.zeros_like(torn)
         under, shows = behind(a, n)
-        blob = _patch(drawn)
+        blob, tear = _patch(drawn), _patch(torn)
         peak[nearest] = max(peak.get(nearest, 0), blob)
         lasting = _lasting(peak, nearest, lasting)
+        tears = [(s, v) for s, v in tears if t - s <= PERSIST]
+        twice = max([twice] + [min(tear, v) for _, v in tears])
+        tears.append((t, tear))
         row = {'t': t, 'made up': _share(bad), 'moved': _share(apart),
                'repetition': _share(_unexplained(under, readings) & shows), 'blob': _patch(bad),
                'ghost': _share(ghost), 'ghost blob': _patch(ghost), 'stuck': _share(fixed), 'stuck blob': _patch(fixed),
-               'torn blob': _patch(torn), 'carried blob': blob, 'carried lasting': lasting,
+               'torn blob': tear, 'torn twice': twice, 'carried blob': blob, 'carried lasting': lasting,
                'border blob': _patch(edge)}
         if classes is not None:
             labels = classes(t)
@@ -581,7 +591,7 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
         'dragged': drag[0] / max(drag[1], 1), 'judged': drag[1], 'blob': max((r['blob'] for r in rows), default=0),
         'ghost': mean('ghost'), 'ghost blob': max((r['ghost blob'] for r in rows), default=0),
         'stuck': mean('stuck'), 'stuck blob': max((r['stuck blob'] for r in rows), default=0),
-        'torn blob': max((r['torn blob'] for r in rows), default=0),
+        'torn blob': max((r['torn blob'] for r in rows), default=0), 'torn twice': twice,
         'carried blob': max((r['carried blob'] for r in rows), default=0), 'carried lasting': lasting,
         'border blob': max((r['border blob'] for r in rows), default=0),
         'worst': [r['t'] for r in sorted(rows, key=lambda r: -r['made up'])[:WORST]],

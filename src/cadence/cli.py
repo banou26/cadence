@@ -293,9 +293,10 @@ def _patch(made: dict, layered: bool) -> str | None:
     if made['stuck blob'] > BLOB:
         return (f'a patch of {made["stuck blob"]} pixels held in place though the frames show them moving, in a '
                 f'{evaluate.WINDOW} px window, over {BLOB}')
-    if made['torn blob'] > TORN:
-        return (f'a tear of {made["torn blob"]} pixels held in place though a frame shows them moving and nothing '
-                f'near them holds, in a {evaluate.WINDOW} px window, over {TORN}')
+    if made['torn twice'] > TORN:
+        return (f'a tear of {made["torn twice"]} pixels held in place though a frame shows them moving and nothing '
+                f'near them holds, in a {evaluate.WINDOW} px window of two outputs within {evaluate.PERSIST} frames, '
+                f'over {TORN}')
     if made['carried lasting'] > CARRIED:
         return (f'a drawing of {made["carried lasting"]} pixels moved though the frames show it holding still, in a '
                 f'{evaluate.WINDOW} px window, over {CARRIED} in two frame pairs or more')
@@ -308,7 +309,8 @@ def _patch(made: dict, layered: bool) -> str | None:
 def problem(made: dict) -> str | None:
     """Why a mode's scores rule it out, or None. In every mode: over BLOB pixels of one window of one instant held
     in place, as written, though the frames show them moving (a patch that judders beside paint that glides), over
-    TORN, a 4 x 4 piece, that one frame shows moving with nothing near them proven to hold (ep-a38's wagon), or over
+    TORN, a 4 x 4 piece, that one frame shows moving with nothing near them proven to hold, in two outputs within
+    `evaluate.PERSIST` frames (ep-a38's wagon; one output's speck is not seen), or over
     CARRIED pixels of one window shown moved though the frames prove they hold, in outputs of source frames two or
     more apart (a held drawing carried with the picture or with a moving layer, Log Horizon 757 and 300; one pair of
     frames cannot tell a hold from a drawing redrawn where it stood: Log Horizon 12204's first frame). With classes (a

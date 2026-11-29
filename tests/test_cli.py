@@ -280,8 +280,8 @@ def test_planes_are_tried_only_when_asked_for(tmp_path, monkeypatch, run, device
 
 
 def test_a_mode_that_drags_is_ruled_out_only_on_enough_motions():
-    made = {'made up': 0.0, 'dragged': 0.2, 'judged': 400, 'blob': 0, 'stuck blob': 0, 'torn blob': 0, 'carried blob': 0,
-            'carried lasting': 0, 'border blob': 0}
+    made = {'made up': 0.0, 'dragged': 0.2, 'judged': 400, 'blob': 0, 'stuck blob': 0, 'torn blob': 0, 'torn twice': 0,
+            'carried blob': 0, 'carried lasting': 0, 'border blob': 0}
     assert 'taken back' in cli.problem(made)
     assert cli.problem(made | {'judged': 10}) is None
     assert cli.problem(made | {'dragged': 0.05}) is None
@@ -292,9 +292,10 @@ def test_a_mode_that_drags_is_ruled_out_only_on_enough_motions():
     assert 'held in place' in cli.problem(made | {'dragged': 0.0, 'stuck blob': 150})
     assert 'held in place' in cli.problem(made | {'classes': {'edge': 0.0, 'strip': 0.0}, 'stuck blob': 150})
     layered_ = made | {'dragged': 0.0, 'classes': {'edge': 0.0, 'strip': 0.0}}
-    assert cli.problem(layered_ | {'torn blob': cli.TORN}) is None
-    assert f'a tear of {cli.TORN + 1} pixels' in cli.problem(layered_ | {'torn blob': cli.TORN + 1})
-    assert cli.problem(layered_ | {'torn blob': cli.TORN + 1}).endswith(f'over {cli.TORN}')
+    assert cli.problem(layered_ | {'torn twice': cli.TORN}) is None
+    assert cli.problem(layered_ | {'torn blob': 225}) is None  # in one output only
+    assert f'a tear of {cli.TORN + 1} pixels' in cli.problem(layered_ | {'torn twice': cli.TORN + 1})
+    assert cli.problem(layered_ | {'torn twice': cli.TORN + 1}).endswith(f'over {cli.TORN}')
     # a held drawing carried with the picture or with a moving layer rules out either
     assert cli.problem(made | {'dragged': 0.0, 'carried lasting': cli.CARRIED}) is None
     assert cli.problem(made | {'dragged': 0.0, 'carried lasting': cli.CARRIED + 1}).startswith('a drawing of 51 pixels')
@@ -563,13 +564,13 @@ def test_a_tear_that_one_frame_proves_rules_the_layers_out_and_says_so(monkeypat
         monkeypatch.setattr(layers_, 'split', lambda f, tr: case.layers)
         plans[held] = cli.choose(case.frames, case.tracks)
     assert plans[0, 0].mode == plans[4, 4].mode == 'layers'
-    assert (plans[0, 0].made['torn blob'], plans[4, 4].made['torn blob']) == (0, 16)
+    assert (plans[0, 0].made['torn twice'], plans[4, 4].made['torn twice']) == (0, 16)
     for held in ((5, 5), (12, 40)):
         tried = plans[held].tried['layers']
-        assert plans[held].mode == 'repeat' and tried['torn blob'] > 16 and tried['stuck blob'] <= cli.BLOB
-        assert plans[held].why[1] == (f'layers ruled out: a tear of {tried["torn blob"]} pixels held in place though a '
+        assert plans[held].mode == 'repeat' and tried['torn twice'] > 16 and tried['stuck blob'] <= cli.BLOB
+        assert plans[held].why[1] == (f'layers ruled out: a tear of {tried["torn twice"]} pixels held in place though a '
                                       f'frame shows them moving and nothing near them holds, in a {evaluate.WINDOW} px '
-                                      f'window, over 16')
+                                      f'window of two outputs within {evaluate.PERSIST} frames, over 16')
 
 
 def test_a_held_drawing_carried_with_the_picture_rules_moved_out_and_layers_are_tried(monkeypatch, device):

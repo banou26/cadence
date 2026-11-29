@@ -1000,6 +1000,23 @@ def test_a_tear_beside_a_track_that_hardly_moves_is_counted(device):
     assert scored(case._replace(tracks=case.tracks + [drift]), instants=[2.4, 3.4])['torn blob'] > 16
 
 
+def test_a_tear_counts_where_two_outputs_within_a_second_show_it(monkeypatch, device):
+    """A speck in one output is not seen (Youjo Senki 26210-26245: 131 in its first output alone, on a fading glow;
+    26788-26859: 21 and 19, two seconds apart); a tear in two outputs within PERSIST frames is (the reference's shot
+    532: 52 and 20, four frames apart, the text's halo in the eight outputs between; Yani Neko 20348-20425: 21 and 19,
+    eight frames apart, a dotted fringe on an arm's shade edge). The gate reads `torn twice`."""
+    case = canopy(device, (12, 40))
+    bare = canopy(device)
+    once = case._replace(layers=lambda n, without=frozenset(): (case if n == 2 else bare).layers(n))
+    alone = scored(once, instants=[2.4])
+    assert alone['torn blob'] > 50 and alone['torn twice'] == 0
+    assert scored(once, instants=[2.4, 2.6])['torn twice'] == 0  # the next output shows none of it
+    assert scored(once, instants=[1.6, 2.4])['torn twice'] > 50
+    assert scored(case, instants=[1.4, 3.4])['torn twice'] > 50
+    monkeypatch.setattr(evaluate, 'PERSIST', 1.5)
+    assert scored(case, instants=[1.4, 3.4])['torn twice'] == 0
+
+
 def test_what_holds_with_a_held_drawing_is_not_a_tear(device):
     """Paint a neighbour proves moving beside a drawing proven to hold, or that a neighbour able to tell denies, is
     held with the drawing, not torn from what moves: a figure redrawn on threes, credit text held with a margin of
@@ -1069,16 +1086,29 @@ def test_a_carry_lasts_only_over_two_pairs_of_frames(device):
         assert [r['carried lasting'] for r in moved['frames']][-1] == moved['carried lasting']
 
 
-def test_a_drawing_is_carried_only_by_two_pixels_or_more(device):
-    """0.4 of a frame from its source frame, a pan under 5 px a frame carries nothing REACH px: never judged. What it
-    carries is counted where it changes the picture by over NEAR."""
+def test_a_drawing_is_not_carried_past_the_shots_ends(device):
+    """Moved as one image, an output half a frame before the shot's first frame or after its last shows that frame
+    moved on at the track's last speed, with that frame on both sides of the instant. Yani Neko 6898-6906, a tilt of
+    67 px a frame: its carried patch read over the bound there only, 76 and 68 on flat paint. It is read at the
+    instants between two frames of the shot that show the same frame."""
+    case = held_shape(device)
+    outside = evaluate.made_up(case.frames, case.tracks, one_image(case), instants=[-0.4, 7.4])
+    assert len(outside['frames']) == 2 and outside['carried blob'] == outside['carried lasting'] == 0
+    inside = evaluate.made_up(case.frames, case.tracks, one_image(case), instants=[0.4, 6.6])
+    assert len(inside['frames']) == 2 and inside['carried lasting'] > 150
+
+
+def test_a_drawing_is_carried_only_by_three_pixels_or_more(device):
+    """0.4 of a frame from its source frame, a pan under 7.5 px a frame carries nothing CARRY px: never judged (Log
+    Horizon 8810-9133: a defocused fin's rim carried 2.2 px, which nobody sees; the drawings seen carried went 5 to 33
+    px). What it carries is counted where it changes the picture by over NEAR."""
     inner = [t for t in render.times(8) if t <= 7]
-    for speed, carried in ((4.9, False), (5.1, True)):
+    for speed, carried in ((7.4, False), (7.6, True)):
         case = held_shape(device, speed=speed)
         assert (evaluate.made_up(case.frames, case.tracks, one_image(case), instants=inner)['carried blob'] > 50) == carried
-    # carried 2 px, soft shading changes by under NEAR (9 codes): its outline counts, its inside does not (89 if it did)
-    soft = held_shape(device, speed=5.1, shade=0.05)
-    assert 0 < evaluate.made_up(soft.frames, soft.tracks, one_image(soft), instants=inner)['carried blob'] <= 40
+    # carried 3 px, soft shading changes by under NEAR (9 codes): its outline counts, its inside does not (126 if it did)
+    soft = held_shape(device, speed=7.6, shade=0.05)
+    assert 0 < evaluate.made_up(soft.frames, soft.tracks, one_image(soft), instants=inner)['carried blob'] <= 60
 
 
 def test_what_the_other_neighbour_shows_on_the_track_is_not_held(device):

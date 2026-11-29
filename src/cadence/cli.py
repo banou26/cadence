@@ -33,6 +33,7 @@ DRAGGED = 0.1
 JUDGED = 50
 BLOB = 100
 TORN = 16
+TORN_ONCE = 64
 CARRIED = 50
 BORDER = 16
 SLOW = 0.5
@@ -297,6 +298,9 @@ def _patch(made: dict, layered: bool) -> str | None:
         return (f'a tear of {made["torn twice"]} pixels held in place though a frame shows them moving and nothing '
                 f'near them holds, in a {evaluate.WINDOW} px window of two outputs within {evaluate.PERSIST} frames, '
                 f'over {TORN}')
+    if made['torn blob'] > TORN_ONCE:
+        return (f'a tear of {made["torn blob"]} pixels held in place though a frame shows them moving and nothing '
+                f'near them holds, in a {evaluate.WINDOW} px window of one output, over {TORN_ONCE}')
     if made['carried lasting'] > CARRIED:
         return (f'a drawing of {made["carried lasting"]} pixels moved though the frames show it holding still, in a '
                 f'{evaluate.WINDOW} px window, over {CARRIED} in two frame pairs or more')
@@ -310,7 +314,8 @@ def problem(made: dict) -> str | None:
     """Why a mode's scores rule it out, or None. In every mode: over BLOB pixels of one window of one instant held
     in place, as written, though the frames show them moving (a patch that judders beside paint that glides), over
     TORN, a 4 x 4 piece, that one frame shows moving with nothing near them proven to hold, in two outputs within
-    `evaluate.PERSIST` frames (ep-a38's wagon; one output's speck is not seen), or over
+    `evaluate.PERSIST` frames (ep-a38's wagon; one output's speck is not seen), or over TORN_ONCE, an 8 x 8 piece, in
+    one (the reference's frames 23238-23242: 101 at its first output, its outline doubled in the next), or over
     CARRIED pixels of one window shown moved though the frames prove they hold, in outputs of source frames two or
     more apart (a held drawing carried with the picture or with a moving layer, Log Horizon 757 and 300; one pair of
     frames cannot tell a hold from a drawing redrawn where it stood: Log Horizon 12204's first frame). With classes (a

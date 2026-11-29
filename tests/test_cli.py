@@ -293,7 +293,9 @@ def test_a_mode_that_drags_is_ruled_out_only_on_enough_motions():
     assert 'held in place' in cli.problem(made | {'classes': {'edge': 0.0, 'strip': 0.0}, 'stuck blob': 150})
     layered_ = made | {'dragged': 0.0, 'classes': {'edge': 0.0, 'strip': 0.0}}
     assert cli.problem(layered_ | {'torn twice': cli.TORN}) is None
-    assert cli.problem(layered_ | {'torn blob': 225}) is None  # in one output only
+    # in one output only: a speck is not seen, an 8 x 8 piece is (the reference's 23238-23242: 101, NOT FIT)
+    assert cli.problem(layered_ | {'torn blob': cli.TORN_ONCE}) is None
+    assert cli.problem(layered_ | {'torn blob': cli.TORN_ONCE + 1}).endswith(f'of one output, over {cli.TORN_ONCE}')
     assert f'a tear of {cli.TORN + 1} pixels' in cli.problem(layered_ | {'torn twice': cli.TORN + 1})
     assert cli.problem(layered_ | {'torn twice': cli.TORN + 1}).endswith(f'over {cli.TORN}')
     # a held drawing carried with the picture or with a moving layer rules out either
@@ -565,12 +567,14 @@ def test_a_tear_that_one_frame_proves_rules_the_layers_out_and_says_so(monkeypat
         plans[held] = cli.choose(case.frames, case.tracks)
     assert plans[0, 0].mode == plans[4, 4].mode == 'layers'
     assert (plans[0, 0].made['torn twice'], plans[4, 4].made['torn twice']) == (0, 16)
-    for held in ((5, 5), (12, 40)):
+    for held, score, where in (((5, 5), 'torn twice', f'two outputs within {evaluate.PERSIST} frames, over 16'),
+                               ((12, 40), 'torn blob', f'one output, over {cli.TORN_ONCE}')):
         tried = plans[held].tried['layers']
-        assert plans[held].mode == 'repeat' and tried['torn twice'] > 16 and tried['stuck blob'] <= cli.BLOB
-        assert plans[held].why[1] == (f'layers ruled out: a tear of {tried["torn twice"]} pixels held in place though a '
+        assert plans[held].mode == 'repeat' and tried[score] > 16 and tried['stuck blob'] <= cli.BLOB
+        assert plans[held].why[1] == (f'layers ruled out: a tear of {tried[score]} pixels held in place though a '
                                       f'frame shows them moving and nothing near them holds, in a {evaluate.WINDOW} px '
-                                      f'window of two outputs within {evaluate.PERSIST} frames, over 16')
+                                      f'window of {where}')
+    assert plans[12, 40].tried['layers']['torn blob'] > cli.TORN_ONCE >= plans[5, 5].tried['layers']['torn blob']
 
 
 def test_a_held_drawing_carried_with_the_picture_rules_moved_out_and_layers_are_tried(monkeypatch, device):

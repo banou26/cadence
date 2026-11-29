@@ -171,6 +171,34 @@ describe('the sound\'s clock', () => {
     expect(c.stats().underruns).toBe(1)
   })
 
+  it('follows the sound heard through a long output (250 ms), and a latency that changes in play (check-sound1)', () => {
+    // the worklet renders context frame F at wall F / 48 ms; the page hears it `lat` ms later (getOutputTimestamp)
+    let wall = 0, lat = 250
+    const tell = (c: ReturnType<typeof soundClock>) => c.heard({ ctx: Math.max(0, (wall - lat) / 1000), at: wall })
+    const c = soundClock({ rate: 48000, wall: () => wall })
+    const f = fake()
+    c.attach(f.sound)
+    tell(c)
+    c.run()
+    // the span is rendered from frame 4800 (100 ms) on: heard from 350 ms
+    f.say({ type: 'start', epoch: f.epoch(), frame: 4800, sample: 0 })
+    const rendered = () => wall - 100
+    const seen: number[] = []
+    for (wall = 0; wall <= 3000; wall += 10) {
+      if (wall === 1000) lat = 350
+      if (wall === 2000) lat = 150
+      if (wall % 100 === 0) tell(c)
+      seen.push(c.now())
+      // the clock is the sample heard: rendered less the latency, at most a step of the page's 100 ms tell late
+      if (wall >= 360 && wall < 1000) expect(c.now()).toBeCloseTo(rendered() - 250, 6)
+      if (wall >= 1450 && wall < 2000) expect(c.now()).toBeCloseTo(rendered() - 350, 6)
+      if (wall >= 2000) expect(c.now()).toBeCloseTo(rendered() - 150, 6)
+    }
+    // never back: a latency grown by 100 ms holds the clock 100 ms, one shrunk by 200 ms moves it on at once
+    for (let i = 1; i < seen.length; i++) expect(seen[i]!).toBeGreaterThanOrEqual(seen[i - 1]!)
+    expect(seen[(1100 - 0) / 10]! - seen[1000 / 10]!).toBeCloseTo(0, 6)
+  })
+
   it('becomes the page\'s clock from where it stood when the page stops hearing, and the sound\'s again after', () => {
     let wall = 0
     const c = soundClock({ rate: 48000, wall: () => wall })

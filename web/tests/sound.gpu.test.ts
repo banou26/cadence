@@ -53,6 +53,17 @@ describe('the sound decoded in a worker', () => {
       expect(p.snr).toBeGreaterThan(100)
     }
   })
+
+  // check-sound1: the track's last five seconds, asked for ten: they end at ffmpeg's last sample, its padding dropped
+  it.for([['ep', 68_252_400, 48000], ['ys', 62_624_768, 44100]] as const)('ends %s at ffmpeg\'s last sample, %i', async ([name, samples, rate]) => {
+    const r = await call(page, 'soundSamples', [`${name}.mkv`, name, [samples / rate - 5], 10], 300_000) as { error?: string, results: (Place & { last: number, end: number })[] }
+    expect(r.error).toBeUndefined()
+    const p = r.results[0]!
+    expect(p.end).toBe(samples)
+    expect(p.last).toBe(samples)
+    expect(p.gaps).toBe(0)
+    expect(p.stats.errors).toEqual([])
+  })
 })
 
 describe('the sound through its output', () => {
@@ -189,6 +200,33 @@ describe('the player with its sound paused and moved', () => {
       expect(m.sound - m.picture).toBeLessThanOrEqual(OUTPUT + 0.01)
     })
     expect((r.final.sound!.clock as Sounded).underruns).toBe(0)
+  })
+})
+
+describe('the speaker\'s volume (check-sound1)', () => {
+  it('sets the gain to the volume, to 0 while muted whatever the volume, and back after', async () => {
+    // a string, so that the test's own transform leaves the page's import alone
+    const r = await page.evaluate(`(async () => {
+      const { speaker } = await import('/src/play/speaker.ts')
+      const s = await speaker({ rate: 48000, channels: 2, sink: 'none' })
+      await s.resume()
+      // the gain moves to its target with a 15 ms time constant: 150 ms is ten of them
+      const after = async () => { await new Promise((x) => setTimeout(x, 150)); return s.gain.gain.value }
+      s.volume(0.5)
+      const half = await after()
+      s.mute(true)
+      const muted = await after()
+      s.volume(0.8)
+      const mutedStill = await after()
+      s.mute(false)
+      const back = await after()
+      await s.close()
+      return { half, muted, mutedStill, back }
+    })()`) as { half: number, muted: number, mutedStill: number, back: number }
+    expect(r.half).toBeCloseTo(0.5, 3)
+    expect(r.muted).toBeLessThan(1e-3)
+    expect(r.mutedStill).toBeLessThan(1e-3)
+    expect(r.back).toBeCloseTo(0.8, 3)
   })
 })
 

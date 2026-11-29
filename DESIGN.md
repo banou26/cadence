@@ -276,7 +276,15 @@ layer keeps its own pixel of frame n there, unmoved, over the back layer complet
 at the border as the source does (strokes across the seam line up and a band shows twice for one output, where
 a strip of the next drawing put them 20 to 40 px aside), and the backdrop behind it still glides (keeping frame
 n's whole pixel there held the trees in strips up to 37 rows tall, a seam through them at 0.82 and 1.07 s). The
-back layer and a shot moved as one image are completed from the nearest frames as before (4.1, market-pan).
+back layer is completed from the nearest frames as before (4.1, market-pan). A shot moved as one image takes each
+border side only from a frame that shows the same picture along frame n's 8 outer pixels there: a frame tried
+(nearest t first, up to 12 away) fills a side unless over 20% of those pixels lie over 24 codes outside its 3 x 3,
+or they lie on average over 4 codes above or below it (signed, so a change of light counts and grain cancels);
+a frame refused leaves the side to frames farther away (Wistoria 826's lightning on and off every frame, filled
+from n+-2 of the same light; Log Horizon 490's dissolve; Re:Zero 752's 7 rows of the next picture, run 1872).
+Pixels only refused frames show hold the moved frame's edge, repeated outward; pixels no frame shows keep frame
+n's own, so a true pan stays to the bit (2026-11-30: 38 of the reference episode's 1,087 moved outputs change,
+each a line 1 to 6 px wide at the border, the same or better; 433 of 46,944 over seven episodes).
 The output rate is free (120000/1001 gives every drawing on twos or
 threes an even number of frames).
 
@@ -310,6 +318,11 @@ No single score sees everything, so a change is judged on all of them together.
   the right render (light that stays while the bark under it moves on) score worse than a wrong one. Blind to a halo and to a
   drawing dragged by the wrong track (a source pixel moved by the wrong track is still a source pixel), and it
   counts the honest new mixture of an antialiased edge over a new backdrop.
+  Under held drawings, a made up patch at one place (within 30 px) in outputs of frames two or more apart does not
+  tell damage from what the guard writes clean: Youjo Senki 6934 reads 116 (a mouth scratched in two outputs),
+  Wistoria 4315 112 (written within 6 codes of its source), Tongari 31676 107 at 30 px and 113 at 60 px (fit).
+  Counting only pixels over 12 or 24 codes from every reading does not separate them either (6934: 51 and 36;
+  Yani Neko 4092: 52 and 33; Wistoria 4315: 52 and 15). Not built.
 - **Dragged motions**, on the outputs alone: content on the wrong track is moved forward between two outputs of
   one source frame and snaps back at the next source frame. Per 256 px tile, each motion of a pixel or more
   between two such outputs (the three highest peaks of their phase correlation) must go on into the next output.
@@ -467,7 +480,8 @@ tried. Under held drawings the raw made up patch is not a bound:
 the last guard writes it as its frame has it (its near misses brought to a reading, and counted as held all the
 same), and that shows only where the patch is then stuck. Looked at on
 four layered shots with raw patches of 108 to 225 (2026-11-20): the two under the stuck bound were clean as
-written (street-busy, a battle pan), the two over it were not. A shot in which nothing moves faster than half a pixel a frame (over 8 frames,
+written (street-busy, a battle pan), the two over it were not. A patch that stays at one place does not separate
+either (4.5, made up pixels). A shot in which nothing moves faster than half a pixel a frame (over 8 frames,
 so that a shake does not count) is not converted at all: between two outputs the picture would move under a
 quarter of a pixel, which nobody sees, and a 1 px border row taken from the next drawing can be (a walk in the
 snow panning at 0.3 px a frame: converted exactly, gain invisible). A mode is also ruled out when its outputs differ
@@ -667,8 +681,20 @@ the stuck patch does not judge them. ep-a518 keeps a 1 px hairline 2 px off a co
   of an in-between output can come from a neighbouring drawing (1 px wide, one output long).
 - No moved shot is a whip where every frame is another picture: of 222 measured, none is unexplained by its track
   throughout. Yani Neko 181 and 182 are one tilt of 67 px a frame along a tall picture, every pair explained, rightly moved
-  (182 since 8208fee, its carried patch no longer read past the shot's ends); Log Horizon 490 is a real zoom out into
-  a dissolve; Re:Zero 775's track follows the figure while its flame streaks are redrawn every frame.
+  (182 since 8208fee, its carried patch no longer read past the shot's ends); the track of Re:Zero 775 (752 of run 1872)
+  follows the figure while its flame streaks are redrawn every frame. Log Horizon 490 is a real zoom out into a
+  dissolve and 512 brings in a figure redrawn as it enters (491 and 513 of run 1870): their deep border bands show
+  only the other picture, so the render holds the moved frame's edge there: on 490 a smear 16 to 28 px deep, seen at
+  normal size in consecutive outputs (21796 to 21806); on 512 a 19 px strip of smeared wall in one output (29111).
+  The held edge counts as made up (patches of 216 and 225, over 100), and both are written as repetition.
+- In border bands the gate keeps, the last guard judges the held edge against the bracketing frames only and writes
+  part of it as frame n's own: Wistoria 826 (run 1874) output 84956 has a dark dash 4 rows by 17 px at its top edge,
+  seen faintly at normal size, and 84951 specks seen at 4x. Re:Zero 311, Yani Neko 148 and Wistoria 702 (runs 1872
+  to 1874) are unchanged to the bit: their marginal bands, seen at 3x, come from frames that agree with frame n
+  along its edge.
+- Youjo Senki 6934-7032 (a redrawn face scratched with its other drawing's lines in 17424 and 17426) and 8009-8054
+  (tailplanes torn in 4 of 6 in-betweens) are kept under layers and are not fit to show: no score separates their
+  made up patches from those of fit shots.
 - Log Horizon 300 (frames 3284 to 3348 of run 1868, the opening credits) is repetition: its held credit text jumps
   about 5 px back and forth with the pan between consecutive outputs (8236 to 8238; carried lasting 204), but the gate
   stops first at a torn edge (83: a seam 6 px from the right edge in 8211). Log Horizon 74 (frames 531 to 549) is

@@ -441,3 +441,24 @@ def test_a_redrawn_layer_takes_its_border_only_from_frames_of_its_drawing(device
                 assert torch.equal(at(t)[:, :32, -width:], frames[5][:, :32, -width:])
             else:  # from the nearest frame of the same drawing: frame n + 1, or at 2.4 frame 6, past drawing B
                 assert error[:, 4:32, -width:].max() < 2e-3
+
+
+def test_a_figure_redrawn_a_few_pixels_over_at_the_edge_is_another_picture_though_the_outer_columns_agree(device):
+    """Frame 4 has the bar 5 px aside: frame 3's two outer columns agree with it, its columns 3 to 8 do not, so frame 4
+    is another picture past that edge and frame 5, of frame 3's drawing, fills the band (a ring of 2 columns would take
+    frame 4's bar ending into it)."""
+    track = diagonal(9)
+
+    def drawn(matrix, over):  # a bar of ink 9 px wide; odd frames have it redrawn 5 px over, at frame 3's right edge
+        u, v = coords(matrix, device)
+        alpha = (torch.sigmoid((u - 122.0 - over) / 0.7) * torch.sigmoid((131.0 + over - u) / 0.7)
+                 * torch.sigmoid((v - 10.0) / 0.7) * torch.sigmoid((62.0 - v) / 0.7)).float()
+        return alpha * INKS[0].to(device)[:, None, None] + (1 - alpha) * pattern(u, v)
+
+    frames = torch.stack([drawn(m, 5.0 * (n % 2)) for n, m in enumerate(track.matrices)])
+    right = bare(track, 3.4, device) & bare(track, 3.4, device, 5)
+    right[:, :-4] = False
+    out, old = render.single(frames, track, 3.4), before(frames, track, 3.4)
+    fifth, _ = g.warp(frames[5], track.matrices[5] @ torch.linalg.inv(tracks.sample(track, 3.4)))
+    assert right.sum() > 100
+    assert (out - fifth)[:, right].abs().max() < 2e-3 and (old - fifth)[:, right].abs().max() > 0.3

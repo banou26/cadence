@@ -8,6 +8,8 @@ import { soundOut } from '../src/play/sound.ts'
 import { trackOf } from '../src/play/track.ts'
 
 type Ask = { type: 'open', file: string } | { type: 'port', port: MessagePort } | { type: 'seek', at: number } | { type: 'play' } | { type: 'stop' } | { type: 'stats' }
+  /** the worker's own thread taken `ms` (check-sound1: a stall of the player's worker, which feeds the sound) */
+  | { type: 'block', ms: number }
 const scope = self as unknown as { postMessage: (m: unknown) => void, onmessage: (e: MessageEvent<Ask>) => void }
 
 let bytes: Awaited<ReturnType<typeof urlBytes>> | undefined
@@ -26,6 +28,7 @@ scope.onmessage = async (e) => {
     } else if (m.type === 'seek') out!.seek(m.at)
     else if (m.type === 'play') out!.play()
     else if (m.type === 'stop') out!.stop()
+    else if (m.type === 'block') { const t0 = performance.now(); while (performance.now() - t0 < m.ms) { /* the thread taken */ } }
     else scope.postMessage({ type: 'stats', stats: out!.stats() })
   } catch (error) {
     scope.postMessage({ type: 'error', message: String(error) })

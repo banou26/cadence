@@ -1,9 +1,10 @@
 /** The analyst's worker (analysis1 spec 6.3): the page posts `open` (the viewer's file or a URL of it, the oracle) and
- * the play head twice a second; the worker posts each entry the instant its verdict stands (first those the store kept
+ * the play head twice a second, and the file's video index once the player has read it (`index`: the file is walked
+ * once); the worker posts each entry the instant its verdict stands (first those the store kept
  * from before), `stats` every `every` ms, `ended` when the analyst ended itself (a weak device), and `error`. Entries
  * are written to the store as they come, one transaction each. */
 
-import type { Bytes } from '../play/mkv.ts'
+import type { Bytes, Index } from '../play/mkv.ts'
 import type { Power } from '../device.ts'
 import type { Shot } from '../record/index.ts'
 import type { Analyst } from './analyst.ts'
@@ -17,13 +18,15 @@ import { analyst } from './analyst.ts'
 import { emptyOf, keyOf, storeOf } from './store.ts'
 
 export type In =
-  | { type: 'open', file?: File, url?: string, oracle: string, power?: Power, waits?: Partial<Record<Stage, number>>, tune?: Partial<Tune>, store?: boolean, every?: number, head?: Head }
+  /** `index`: the file's video index comes in an `index` message (the player's), none is read here */
+  | { type: 'open', file?: File, url?: string, oracle: string, power?: Power, waits?: Partial<Record<Stage, number>>, tune?: Partial<Tune>, store?: boolean, every?: number, head?: Head, index?: boolean }
+  | { type: 'index', index: Index }
   /** the play head: media ms, whether it plays, and the player's late and dropped outputs so far */
   | { type: 'head', ms: number, playing: boolean, late?: number }
   | { type: 'stats', id: number } | { type: 'stop', id: number }
 
 export type Out =
-  /** the store's key and how many entries it kept from before (posted as entries first) */
+  /** the store's key and how many entries it kept from before (posted as entries just before it) */
   | { type: 'opened', key?: string, kept: number }
   | { type: 'entry', shot: Shot, i: number, kept?: boolean }
   | { type: 'stats', id?: number, stats: ReturnType<Analyst['stats']>, log?: ReturnType<Analyst['log']>, stored?: number }
@@ -42,8 +45,12 @@ export const serve = (post: (m: Out) => void) => {
   // what comes before the analyst is open waits for it (opening reads the file's index: seconds)
   let opening: Promise<unknown> = Promise.resolve()
   let opened: () => void = () => undefined
+  // the player's index, when the page hands it on
+  let given: (index: Index) => void = () => undefined
+  const index = new Promise<Index>((r) => { given = r })
   return async (m: In) => {
     try {
+      if (m.type === 'index') return given(m.index)
       if (m.type !== 'open' && m.type !== 'head') await opening
       if (m.type === 'open') {
         opening = new Promise<void>((r) => { opened = r })
@@ -51,13 +58,14 @@ export const serve = (post: (m: Out) => void) => {
         const empty = emptyOf(parse(m.oracle), undefined)
         if (m.store !== false) store = await storeOf()
         a = await analyst({
-          bytes, oracle: m.oracle, power: m.power, waits: m.waits, tune: m.tune, head: m.head,
+          bytes, oracle: m.oracle, power: m.power, waits: m.waits, tune: m.tune, head: m.head, ...(m.index && { index }),
           known: async (file) => {
             if (!store) { post({ type: 'opened', kept: 0 }); return [] }
             key = await keyOf(bytes, file.frames, file.codec, file.hardware)
             const kept = await store.open(key)
-            post({ type: 'opened', key, kept: kept?.shots.length ?? 0 })
+            // the entries kept first, then `opened`: the page lets the player start at it
             for (const shot of kept?.shots ?? []) post({ type: 'entry', shot, i: -1, kept: true })
+            post({ type: 'opened', key, kept: kept?.shots.length ?? 0 })
             return kept?.shots ?? []
           },
           entry: (shot, i) => {

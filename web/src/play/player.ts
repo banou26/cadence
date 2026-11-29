@@ -3,7 +3,7 @@
  * for into a slot of its own, and at each refresh of the worker's canvas the picture of the output due is drawn. The
  * page's main thread only hands over the canvas and the controls: nothing here waits on it. */
 
-import type { Bytes } from './mkv.ts'
+import type { Bytes, Index } from './mkv.ts'
 import type { Clock } from './clock.ts'
 import type { Job, Now, Picture, Queue, Tune } from './queue.ts'
 import type { Power } from '../device.ts'
@@ -41,11 +41,19 @@ export type Options = {
    * times are then not the play's) */
   capture?: { from: number, to: number, take: (p: Picture, codes: ArrayBuffer) => Promise<void> }
   progress?: (what: string, done: number) => void
+  /** the file's video index the moment it is read (check-ahead1: the page hands it to the analyst, which then reads
+   * no index of its own) */
+  indexed?: (index: Index) => void
+  /** the producer gives no picture before this (check-ahead1: the analyst's store has answered, its kept entries in) */
+  before?: Promise<unknown>
   clock?: Clock
   rate?: number
 }
 
 const r3 = (x: number) => Math.round(x * 1000) / 1000
+
+/** The index of the video alone: what another reader of the file's pictures needs (its blocks, codec and size). */
+export const videoIndex = (x: Index): Index => ({ codec: x.codec, priv: x.priv, width: x.width, height: x.height, blocks: x.blocks, scale: x.scale, audio: [] })
 
 export const player = async (o: Options) => {
   const record = parse(o.record)
@@ -55,6 +63,7 @@ export const player = async (o: Options) => {
   const e = await engine(g, 'tab')
   const d = o.canvas ? await drawer(g, o.canvas) : undefined
   const feed = await feedOfMkv(o.bytes, record.fpsIn, o.accel ?? 'prefer-hardware', (x) => o.progress?.('index', x))
+  o.indexed?.(videoIndex(feed.index))
   const base = record.media.first
   let kind: Kind | undefined
   let upload = 0
@@ -244,6 +253,7 @@ export const player = async (o: Options) => {
   let capturing = 0
 
   const produce = async () => {
+    await o.before
     while (!closed && !lost) {
       const job = next(q, now())
       if (job.do === 'read') await doRead(job)

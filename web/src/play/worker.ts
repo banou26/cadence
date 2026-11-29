@@ -2,7 +2,7 @@
  * transferred to the worker) and the controls; the worker posts `opened`, `stats` every half second, `lost` when the
  * device was lost (the player is then started again at the same time), and `error`. */
 
-import type { Bytes } from './mkv.ts'
+import type { Bytes, Index } from './mkv.ts'
 import type { Player } from './player.ts'
 import type { Picture, Tune } from './queue.ts'
 import type { Power } from '../device.ts'
@@ -14,7 +14,9 @@ import { fileBytes, urlBytes } from './mkv.ts'
 import { player } from './player.ts'
 
 export type In =
-  | { type: 'open', file?: File, url?: string, record: string, canvas?: OffscreenCanvas, power?: Power, tune?: Partial<Tune>, capture?: { from: number, to: number, label: string }, every?: number, rate?: number }
+  /** `hold`: no picture is made before `known` (the analyst's store has answered), or HOLD ms */
+  | { type: 'open', file?: File, url?: string, record: string, canvas?: OffscreenCanvas, power?: Power, tune?: Partial<Tune>, capture?: { from: number, to: number, label: string }, every?: number, rate?: number, hold?: boolean }
+  | { type: 'known' }
   | { type: 'play' } | { type: 'pause' } | { type: 'seek', ms: number } | { type: 'stats', id: number } | { type: 'close', id: number }
   | { type: 'peek', seek: number } | { type: 'lose' }
   /** an entry of the record the analyst grows (src/analyse): taken where the producer has not reached its frames */
@@ -28,6 +30,8 @@ export type In =
 export type Out =
   | { type: 'progress', what: string, done: number }
   | { type: 'opened', duration: number, outputs: number, info: unknown, sound: Player['sound'] }
+  /** the file's video index, the moment it is read (the page hands it to the analyst) */
+  | { type: 'index', index: Index }
   | { type: 'stats', id?: number, stats: ReturnType<Player['stats']>, settled?: Awaited<ReturnType<Player['settled']>>, perShot?: ReturnType<Player['perShot']>, rebuilt?: number }
   /** the device was lost: the player is started again at `at` (ms), playing if it played, on the canvas the page then
    * sends (when it gave one) */
@@ -50,6 +54,9 @@ const capture = (label: string) => async (pic: Picture, codes: ArrayBuffer) => {
 /** The player behind messages: `handle` takes what the page posts, `post` sends the answers. The worker serves it;
  * the rig can serve it on the page's own thread too (to show what a long task there does to a player that is not in a
  * worker). */
+/** ms a held player waits for the analyst's store at most */
+export const HOLD = 15_000
+
 export const serve = (post: (m: Out, transfer?: Transferable[]) => void) => {
   let p: Player | undefined
   let timer: ReturnType<typeof setInterval> | undefined
@@ -62,6 +69,11 @@ export const serve = (post: (m: Out, transfer?: Transferable[]) => void) => {
   let heard: Heard | undefined
   // the entries so far: a player started again after a lost device, or one still opening, has them in its record
   const entries: Shot[] = []
+  // the index told once (a player started again after a lost device reads it again)
+  let told = false
+  // the analyst's store answered (or it is not coming): the producer may start
+  let known: () => void = () => undefined
+  const answered = new Promise<void>((r) => { known = r })
   const grown = (record: string) => {
     if (!entries.length) return record
     let r = parse(record)
@@ -76,6 +88,8 @@ export const serve = (post: (m: Out, transfer?: Transferable[]) => void) => {
       bytes, record: grown(m.record), canvas: m.canvas, power: m.power, tune: m.tune,
       capture: m.capture && { from: m.capture.from, to: m.capture.to, take: capture(m.capture.label) },
       progress: (what, done) => post({ type: 'progress', what, done }), rate: m.rate,
+      indexed: (index) => { if (!told) { told = true; post({ type: 'index', index }) } },
+      ...(m.hold && { before: Promise.race([answered, new Promise((r) => setTimeout(r, HOLD))]) }),
     })
     // the entries that came while it opened
     for (const e of entries.slice(given)) q.enter(e)
@@ -108,6 +122,7 @@ export const serve = (post: (m: Out, transfer?: Transferable[]) => void) => {
       else if (m.type === 'pause') { playing = false; p?.pause() }
       else if (m.type === 'lose') p?.lose()
       else if (m.type === 'entry') { entries.push(m.shot); p?.enter(m.shot) }
+      else if (m.type === 'known') known()
       else if (m.type === 'canvas') canvasGiven?.(m.canvas)
       else if (m.type === 'speaker') { port = m.port; p?.attachSound(port) }
       else if (m.type === 'heard') { heard = m.heard; p?.heard(heard) }

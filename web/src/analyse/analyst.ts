@@ -6,7 +6,7 @@
  * moved the shot is really read a second time. What to read next is src/analyse/loop.ts's; when to give up,
  * src/analyse/weak.ts's. It runs in a worker: nothing here waits on the page. */
 
-import type { Bytes } from '../play/mkv.ts'
+import type { Bytes, Index } from '../play/mkv.ts'
 import type { Power } from '../device.ts'
 import type { Shot } from '../record/index.ts'
 import type { Scouted } from '../scout/index.ts'
@@ -29,6 +29,9 @@ import { busy, finished, may, played, seedsCost, weakOf } from './weak.ts'
 
 export type Options = {
   bytes: Bytes
+  /** the file's video index, read by the player (check-ahead1: the analyst then walks no index of its own: under a
+   * starved CPU its second walk of the whole file made the player late at the start) */
+  index?: Promise<Index>
   /** the reference's record of the file in its version 2 form (tools/oracle.ts): the oracle */
   oracle: string
   power?: Power
@@ -78,8 +81,15 @@ export const analyst = async (o: Options) => {
   const g = await open(o.power ?? 'default')
   mark('device')
   const accel = o.accel ?? 'prefer-hardware'
-  // the file's index read while the GPU's pipelines are made and the probe runs
-  const indexed = feedOfMkv(o.bytes, oracle.fpsIn, accel).then((f) => { mark('index'); return f })
+  // the bytes of the file read, counted
+  let bytesRead = 0
+  const bytes: Bytes = { size: o.bytes.size, read: (at, n) => { bytesRead += n; return o.bytes.read(at, n) } }
+  // the file's index, the player's or read here, while the GPU's pipelines are made and the probe runs
+  const indexed = (o.index ? o.index.then((x) => feedOfMkv(bytes, oracle.fpsIn, accel, undefined, x)) : feedOfMkv(bytes, oracle.fpsIn, accel)).then((f) => { mark('index'); return f })
+  // the store read the moment the index is in, beside the probe (check-ahead1: the player waits for it before its first
+  // picture, so that a shot kept from before converts from the file's first frame)
+  const kept = indexed.then((f) => o.known?.({ frames: f.units.length, codec: f.config.codec, hardware: accel !== 'prefer-software' }) ?? [])
+  kept.catch(() => undefined)
   const sc = await scout(g)
   mark('scout')
   let weak: Weak = weakOf()
@@ -97,7 +107,7 @@ export const analyst = async (o: Options) => {
   if (weak.ended) { told = true; o.ended?.(weak.ended) }
   // a device that cannot keep up reads nothing more
   const feed = weak.ended ? undefined : await indexed
-  for (const k of (feed && await o.known?.({ frames: feed.units.length, codec: feed.config.codec, hardware: accel !== 'prefer-software' })) ?? []) {
+  for (const k of feed ? await kept : []) {
     const i = oracle.shots.findIndex((s) => s.frames[0] === k.frames[0] && s.frames[1] === k.frames[1])
     if (i >= 0) done[i] = true
   }
@@ -276,7 +286,7 @@ export const analyst = async (o: Options) => {
         cuts: per(spent.cuts, frames.cuts), link: per(spent.link, frames.link), attempt: per(spent.attempt, frames.attempt),
       },
       spent: Object.fromEntries(Object.entries(spent).map(([k, v]) => [k, r3(v)])),
-      longestSubmit: r3(longestSubmit), longestGpu: r3(longestGpu), longestShot: r3(longestShot),
+      longestSubmit: r3(longestSubmit), longestGpu: r3(longestGpu), longestShot: r3(longestShot), bytes: bytesRead,
       agree: Object.fromEntries(agree), uncaptured: [...g.uncaptured],
     }
   }

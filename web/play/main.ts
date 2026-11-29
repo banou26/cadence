@@ -83,6 +83,8 @@ const start = async (files: File[]) => {
   worker = new Worker(new URL('../src/play/worker-entry.ts', import.meta.url), { type: 'module' })
   worker.onmessage = (event: MessageEvent<Out>) => {
     const m = event.data
+    // the file's index, read by the player: the analyst walks no index of its own
+    if (m.type === 'index') analyst?.postMessage({ type: 'index', index: m.index } satisfies AIn)
     if (m.type === 'progress') numbers.textContent = `reading the file: ${Math.round(m.done * 100)}%`
     if (m.type === 'opened') {
       duration = m.duration
@@ -116,17 +118,19 @@ const start = async (files: File[]) => {
         `${analysisText(oracle !== undefined)}${soundText(s)}`
     }
   }
-  send({ type: 'open', file: video, record, canvas, power, every: 250 }, [canvas])
+  send({ type: 'open', file: video, record, canvas, power, every: 250, hold: oracle !== undefined }, [canvas])
   if (oracle) {
     analyst = new Worker(new URL('../src/analyse/worker-entry.ts', import.meta.url), { type: 'module' })
     analyst.onmessage = (event: MessageEvent<AOut>) => {
       const m = event.data
       if (m.type === 'entry') send({ type: 'entry', shot: m.shot })
+      // the store has answered, its entries sent: the player may make its first pictures
+      if (m.type === 'opened' || m.type === 'error') send({ type: 'known' })
       if (m.type === 'stats') analysis = m.stats
       if (m.type === 'ended') analysisOff = /seeds cost|speed/.test(m.why) ? 'analysis: off, this GPU is too slow' : `analysis: off (${m.why})`
       if (m.type === 'error') analysisOff = `analysis: failed (${m.message.split('\n')[0]})`
     }
-    analyst.postMessage({ type: 'open', file: video, oracle, power, head: { ms: 0, playing: false } } satisfies AIn)
+    analyst.postMessage({ type: 'open', file: video, oracle, power, head: { ms: 0, playing: false }, index: true } satisfies AIn)
   }
 }
 

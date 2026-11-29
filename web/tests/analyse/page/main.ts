@@ -50,6 +50,12 @@ type Plan = {
   rate?: number
   /** the store's record of the file returned at the end */
   dump?: boolean
+  /** beside a player, the analyst reads its own index of the file (as before check-ahead1) rather than the player's */
+  ownIndex?: boolean
+  /** the player not held for the analyst's store (as before check-ahead1), and the analyst's messages to the player
+   * held back this many ms (a store that answers late) */
+  noHold?: boolean
+  relayDelay?: number
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -100,6 +106,7 @@ export const aheadRun = async (plan: Plan) => {
       const m = e.data
       if (m.type === 'error') pFailure = m.message
       if (m.type === 'opened') playerOpened = true
+      if (m.type === 'index' && !plan.ownIndex) analyst?.postMessage({ type: 'index', index: m.index } satisfies AIn)
       if (m.type === 'stats') {
         if (m.id !== undefined) { pwait.get(m.id)?.(m); pwait.delete(m.id) }
         latest = m.stats
@@ -114,12 +121,16 @@ export const aheadRun = async (plan: Plan) => {
     document.body.append(el)
     const canvas = plan.canvas === false ? undefined : el.transferControlToOffscreen()
     const record = plan.player === 'grow' ? stringify({ ...parse(oracle), version: 2, made: { by: 'tab', commit: '', run: '' }, shots: [] }) : await (await fetch(`/golden/${plan.player}`)).text()
-    psend({ type: 'open', url: file, record, canvas, power: plan.power, every: 500, capture: plan.capture, rate: plan.rate, tune: plan.ptune }, canvas ? [canvas] : [])
+    psend({ type: 'open', url: file, record, canvas, power: plan.power, every: 500, capture: plan.capture, rate: plan.rate, tune: plan.ptune, hold: !plan.noAnalyst && !plan.noHold }, canvas ? [canvas] : [])
   }
   const pask = (m: { type: 'stats' | 'close' }) => new Promise<POut>((resolve) => { const n = ++pid; pwait.set(n, resolve); player!.postMessage({ ...m, id: n }) })
 
-  // the analyst
+  // the analyst, and what it sends the player (held back `relayDelay` ms)
   let analyst: Worker | undefined
+  const relay = (m: PIn) => {
+    if (plan.relayDelay) setTimeout(() => player?.postMessage(m), plan.relayDelay)
+    else player?.postMessage(m)
+  }
   let aid = 0
   if (!plan.noAnalyst) {
     analyst = new Worker(new URL('../../../src/analyse/worker-entry.ts', import.meta.url), { type: 'module' })
@@ -127,17 +138,18 @@ export const aheadRun = async (plan: Plan) => {
       const m = e.data
       if (m.type === 'error') aFailure = m.message
       if (m.type === 'opened') opened = m
+      if (m.type === 'opened' || m.type === 'error') relay({ type: 'known' })
       if (m.type === 'ended') ended = { why: m.why, wall: r3(epoch() - t0) }
       if (m.type === 'entry') {
         entries.push({ i: m.i, a: m.shot.frames[0], b: m.shot.frames[1], verdict: m.shot.verdict, posted: r3(epoch() - t0), ...(m.kept && { kept: true }) })
-        player?.postMessage({ type: 'entry', shot: m.shot } as unknown as PIn)
+        relay({ type: 'entry', shot: m.shot })
       }
       if (m.type === 'stats') {
         if (m.id !== undefined) { answers.get(m.id)?.(m); answers.delete(m.id) } else astats.push({ wall: r3(epoch() - t0), stats: m.stats })
       }
       if (m.type === 'stopped') { answers.get(m.id)?.(m); answers.delete(m.id) }
     }
-    analyst.postMessage({ type: 'open', url: file, oracle, power: plan.power, waits: plan.waits, tune: plan.tune, store: plan.store ?? false, every: 1000, head: { ms: plan.from ?? 0, playing: false } } satisfies AIn)
+    analyst.postMessage({ type: 'open', url: file, oracle, power: plan.power, waits: plan.waits, tune: plan.tune, store: plan.store ?? false, every: 1000, head: { ms: plan.from ?? 0, playing: false }, index: !!plan.player && !plan.ownIndex } satisfies AIn)
   }
   const aask = (m: { type: 'stats' | 'stop' }) => new Promise<AOut>((resolve) => { const n = ++aid; answers.set(n, resolve); analyst!.postMessage({ ...m, id: n }) })
 

@@ -1,7 +1,7 @@
 /// <reference types="node" />
 import type { Browser, Page } from 'playwright'
 
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { chromium } from 'playwright'
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test'
@@ -16,14 +16,16 @@ import { rig, writeResult } from '../rig.ts'
 const GOLDEN = process.env.CADENCE_GOLDEN ?? ''
 const oracle = parse(readFileSync(join(import.meta.dirname, '..', 'golden', 'oracle-ep.json'), 'utf8'))
 const have = GOLDEN !== '' && existsSync(join(GOLDEN, 'ep.mkv')) && existsSync(join(GOLDEN, 'oracle-ep.json'))
+const haveYn = GOLDEN !== '' && existsSync(join(GOLDEN, 'yn.mkv')) && existsSync(join(GOLDEN, 'oracle-yn.json'))
 
 type Run = {
   entries: { i: number, a: number, b: number, verdict: string, posted: number, kept?: boolean }[]
   opened?: { kept: number }
   ended?: { why: string, wall: number }
   playWall: number
-  analyst: { stats: { counts: Record<string, number>, frames: Record<string, number>, spent: Record<string, number>, perFrame: Record<string, number>, longestSubmit: number, uncaptured: string[], probed?: string, ended?: string, info: Record<string, unknown> }, stored: number }
+  analyst: { stats: { counts: Record<string, number>, frames: Record<string, number>, spent: Record<string, number>, perFrame: Record<string, number>, longestSubmit: number, uncaptured: string[], probed?: string, ended?: string, info: Record<string, unknown>, bytes: number }, stored: number }
   failures: { analyst?: string }
+  player?: { final: { convertedAt: number[], totals: { late: number, dropped: number } } }
 }
 
 let browser: Browser, page: Page
@@ -91,6 +93,40 @@ describe.skipIf(!have).for(['default', 'low-power'] as const)('the analyst, %s a
     expect(keptEntries.map((e) => e.a)).toEqual(kept.shots.map((x) => x.frames[0]))
     const fresh = again.entries.filter((e) => !e.kept)
     expect(fresh.every((e) => e.i >= first + kept.shots.length)).toBe(true)
+  })
+
+  // check-ahead1: on a starved CPU (one core) the analyst's own walk of the whole file made the player late at the
+  // start (193 and 277 late outputs, all during that walk); beside a player it takes the player's index
+  it.skipIf(power === 'low-power')('beside a player it walks no index of its own: it reads its frames\' bytes, not the file', { timeout: 300_000 }, async () => {
+    const size = statSync(join(GOLDEN, 'ep.mkv')).size
+    const r = await run({ power, player: 'record-ep.json', from: FROM, pause: 20_000, seconds: 0, canvas: false })
+    writeResult(`analyst-index-${power}.json`, r)
+    expect(r.failures.analyst).toBeUndefined()
+    const first = oracle.shots.findIndex((x) => (x.first * 1001) / 60 >= FROM)
+    expect(r.entries.length).toBeGreaterThanOrEqual(2)
+    expect(r.entries.map((e) => e.i)).toEqual(r.entries.map((_, k) => first + k))
+    // its frames and the store's key: a few hundred MiB at most, where the walk reads the whole 2.9 GB
+    expect(r.analyst.stats.bytes).toBeGreaterThan(0)
+    expect(r.analyst.stats.bytes).toBeLessThan(size / 4)
+    // the control: told to read its own, it walks the whole file
+    const own = await run({ power, player: 'record-ep.json', from: FROM, pause: 12_000, seconds: 0, canvas: false, ownIndex: true })
+    expect(own.analyst.stats.bytes).toBeGreaterThanOrEqual(size)
+  })
+
+  // check-ahead1: opened again, the player gave its first pictures before the store's entries came, and a moved shot in
+  // its first second played at source timing; it now waits for the store's answer. Yani Neko's first moved shot (frames
+  // 132 to 239) is due 5.5 s in: the store's answer held back 8 s, the player would have passed it
+  it.skipIf(power === 'low-power' || !haveYn)('opened again, the player waits for the store: a kept shot in its first seconds converts', { timeout: 420_000 }, async () => {
+    const yn = { file: 'yn.mkv', oracle: 'oracle-yn.json' }
+    const filled = await run({ ...yn, power, pause: 45_000, seconds: 0, store: true, clear: true })
+    expect(filled.failures.analyst).toBeUndefined()
+    expect(filled.entries.some((e) => e.a === 132 && e.verdict === 'moved')).toBe(true)
+    const held = await run({ ...yn, power, player: 'grow', store: true, seconds: 10, canvas: false, relayDelay: 8000 })
+    expect(held.opened?.kept).toBeGreaterThanOrEqual(2)
+    expect(held.player!.final.convertedAt).toContain(132)
+    // the control: not held, the same late answer finds the shot passed
+    const not = await run({ ...yn, power, player: 'grow', store: true, seconds: 10, canvas: false, relayDelay: 8000, noHold: true })
+    expect(not.player!.final.convertedAt).not.toContain(132)
   })
 
   it.skipIf(power === 'default')('on the integrated GPU it ends itself by the seeds\' cost within 10 s of Play, every submit under 100 ms', { timeout: 180_000 }, async () => {

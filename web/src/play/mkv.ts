@@ -1,5 +1,6 @@
-/** The viewer's own file (play1): a Matroska file demuxed in the tab into what the frame source takes (`Feed`): the
- * video track's units in decode order, each with the frame it shows and its key flag, and each unit's bytes on request.
+/** The viewer's own file (play1, sound1): a Matroska file demuxed in the tab into what the frame source takes (`Feed`):
+ * the video track's units in decode order, each with the frame it shows and its key flag, and each unit's bytes on
+ * request; and the audio tracks (`Index.audio`), the default one's frames in order (`Index.sound`, laced blocks split).
  * HEVC is handed on as an Annex B stream, as ffmpeg's hevc_mp4toannexb writes it (the parameter sets of the track before
  * the first IRAP unit of a packet, a 4 byte start code before every unit): the stream the frame source was proven on
  * (`tools/clip.py episode`), equal to it byte for byte on the reference episode (tests/play/mkv.test.ts). H.264 is
@@ -32,7 +33,7 @@ export const urlBytes = async (url: string): Promise<Bytes> => {
 }
 
 /** Reads ahead in blocks, so that many small reads in order cost few. */
-const cached = (b: Bytes, block = 16 << 20) => {
+export const cached = (b: Bytes, block = 16 << 20) => {
   let start = 0, bytes: Uint8Array = new Uint8Array(0)
   return async (offset: number, length: number) => {
     if (offset < start || offset + length > start + bytes.length) {
@@ -47,8 +48,14 @@ const ID = {
   segment: 0x18538067, cluster: 0x1f43b675, tracks: 0x1654ae6b, trackEntry: 0xae, trackNumber: 0xd7, trackType: 0x83,
   codecId: 0x86, codecPrivate: 0x63a2, info: 0x1549a966, timecodeScale: 0x2ad7b1, timecode: 0xe7, simpleBlock: 0xa3,
   blockGroup: 0xa0, block: 0xa1, referenceBlock: 0xfb, video: 0xe0, pixelWidth: 0xb0, pixelHeight: 0xba,
+  audio: 0xe1, samplingFrequency: 0xb5, outputSamplingFrequency: 0x78b5, channels: 0x9f, bitDepth: 0x6264,
+  codecDelay: 0x56aa, seekPreRoll: 0x56bb, flagDefault: 0x88, flagEnabled: 0xb9, language: 0x22b59c, languageBCP47: 0x22b59d,
+  name: 0x536e, discardPadding: 0x75a2,
 }
-const MASTERS = new Set([ID.segment, ID.cluster, ID.tracks, ID.trackEntry, ID.info, ID.blockGroup, ID.video])
+const MASTERS = new Set([ID.segment, ID.cluster, ID.tracks, ID.trackEntry, ID.info, ID.blockGroup, ID.video, ID.audio])
+const FIELDS = new Set([ID.timecode, ID.timecodeScale, ID.trackNumber, ID.trackType, ID.codecId, ID.codecPrivate, ID.pixelWidth,
+  ID.pixelHeight, ID.samplingFrequency, ID.outputSamplingFrequency, ID.channels, ID.bitDepth, ID.codecDelay, ID.seekPreRoll,
+  ID.flagDefault, ID.flagEnabled, ID.language, ID.languageBCP47, ID.name, ID.discardPadding])
 
 /** An EBML variable length integer at `at`: its value and length; `id` keeps the marker bit. */
 const vint = (b: Uint8Array, at: number, id = false) => {
@@ -66,8 +73,75 @@ const vint = (b: Uint8Array, at: number, id = false) => {
 }
 
 const uint = (b: Uint8Array) => b.reduce((v, x) => v * 256 + x, 0)
+const float = (b: Uint8Array) => {
+  const v = new DataView(b.buffer, b.byteOffset, b.length)
+  return b.length === 4 ? v.getFloat32(0) : b.length === 8 ? v.getFloat64(0) : 0
+}
 
-/** Where each block of the video track lies, and the track's codec. */
+/** The frames of a laced block (Xiph, fixed size or EBML lacing; `flags` the block's), from its lace header `h` (the
+ * bytes after the flags, at least the whole header) and the block's payload size after the flags: each frame's offset
+ * from the payload's start and size. */
+export const laces = (h: Uint8Array, flags: number, size: number) => {
+  const kind = (flags >> 1) & 3
+  if (kind === 0) return [{ at: 0, size }]
+  const count = h[0]! + 1
+  let at = 1
+  const sizes: number[] = []
+  if (kind === 1) {
+    for (let i = 0; i < count - 1; i++) {
+      let n = 0
+      for (;;) {
+        const x = h[at++]
+        if (x === undefined) throw new Error('mkv: a lace header longer than read')
+        n += x
+        if (x !== 255) break
+      }
+      sizes.push(n)
+    }
+  } else if (kind === 3) {
+    for (let i = 0; i < count - 1; i++) {
+      if (at >= h.length) throw new Error('mkv: a lace header longer than read')
+      const x = vint(h, at)
+      // after the first, each size is a signed difference to the one before (its range's middle is 0)
+      sizes.push(i === 0 ? x.v : sizes[i - 1]! + x.v - (2 ** (7 * x.len - 1) - 1))
+      at += x.len
+    }
+  }
+  const rest = size - at - sizes.reduce((a, x) => a + x, 0)
+  if (kind === 2) {
+    if ((size - 1) % count) throw new Error('mkv: a fixed lace that does not divide')
+    sizes.push(...Array.from({ length: count - 1 }, () => (size - 1) / count))
+  }
+  const last = kind === 2 ? (size - 1) / count : rest
+  if (last < 0 || sizes.some((x) => x < 0)) throw new Error('mkv: a bad lace')
+  sizes.push(last)
+  const out: { at: number, size: number }[] = []
+  for (const n of sizes) { out.push({ at, size: n }); at += n }
+  return out
+}
+
+/** An audio track as the file describes it. `delay` and `preroll` are the CodecDelay and SeekPreRoll, in ns; `out`
+ * the output sampling frequency where the file gives one (HE-AAC), else 0. */
+export type AudioTrack = {
+  number: number
+  codec: string
+  priv: Uint8Array
+  rate: number
+  out: number
+  channels: number
+  bits: number
+  delay: number
+  preroll: number
+  default: boolean
+  enabled: boolean
+  language: string
+  name: string
+}
+
+/** Where each block of the video track lies, and the track's codec; the audio tracks, and the frames of the one played
+ * (the first enabled track flagged default, else the first): each frame's bytes, its first two bytes (`head`: an Opus
+ * packet's TOC), its block's time (ticks of `scale` ns; the frames of one laced block share it, `lace` their place in
+ * it) and the block's DiscardPadding (ns of the decoded end dropped, on its last frame). */
 export type Index = {
   codec: string
   priv: Uint8Array
@@ -75,26 +149,51 @@ export type Index = {
   height: number
   blocks: { offset: number, size: number, time: number, key: boolean }[]
   scale: number
+  audio: AudioTrack[]
+  sound?: { track: AudioTrack, frames: { offset: number, size: number, time: number, lace: number, head: number, discard?: number }[] }
 }
+
+const pickAudio = (tracks: AudioTrack[]) => tracks.find((x) => x.enabled && x.default) ?? tracks.find((x) => x.enabled) ?? tracks[0]
 
 /** The file read once in order, element headers only (and the payloads of the few small elements needed). */
 export const indexOf = async (b: Bytes, progress?: (done: number) => void): Promise<Index> => {
   const read = cached(b)
-  const tracks: { number: number, type: number, codec: string, priv: Uint8Array, width: number, height: number }[] = []
+  type Track = AudioTrack & { type: number, width: number, height: number }
+  const tracks: Track[] = []
   const blocks: Index['blocks'] = []
-  let scale = 1_000_000, cluster = 0, video = -1
-  let track: (typeof tracks)[number] | undefined
+  const frames: NonNullable<Index['sound']>['frames'] = []
+  let scale = 1_000_000, cluster = 0, video = -1, sound = -1
+  let track: Track | undefined
   // a block group's block is key unless the group holds a ReferenceBlock
   let group: { offset: number, size: number, time: number, key: boolean } | undefined
+  // the sound's frames from a block group's start, and its DiscardPadding (the elements may come in either order)
+  let groupFrom = 0, discard = 0
   const block = async (at: number, size: number, simple: boolean) => {
     const h = await read(at, Math.min(size, 16))
     const t = vint(h, 0)
-    if (video < 0) video = tracks.find((x) => x.type === 1)?.number ?? -2
-    if (t.v !== video) return undefined
+    if (video < 0) {
+      video = tracks.find((x) => x.type === 1)?.number ?? -2
+      sound = pickAudio(tracks.filter((x) => x.type === 2))?.number ?? -2
+    }
     const rel = (h[t.len]! << 24 >> 16) | h[t.len + 1]!
     const flags = h[t.len + 2]!
-    if (flags & 0x06) throw new Error('mkv: laced video blocks are not read')
     const head = t.len + 3
+    if (t.v === sound) {
+      // a lace header is at most a few hundred bytes (a size a frame, 255 frames at most)
+      let lace = await read(at + head, Math.min(size - head, 256))
+      let got
+      try { got = laces(lace, flags, size - head) } catch {
+        lace = await read(at + head, Math.min(size - head, 1 << 16))
+        got = laces(lace, flags, size - head)
+      }
+      for (const [i, f] of got.entries()) {
+        const two = await read(at + head + f.at, Math.min(2, f.size))
+        frames.push({ offset: at + head + f.at, size: f.size, time: cluster + rel, lace: i, head: ((two[0] ?? 0) << 8) | (two[1] ?? 0) })
+      }
+      return undefined
+    }
+    if (t.v !== video) return undefined
+    if (flags & 0x06) throw new Error('mkv: laced video blocks are not read')
     return { offset: at + head, size: size - head, time: cluster + rel, key: simple ? (flags & 0x80) !== 0 : true }
   }
   const walk = async (from: number, to: number, parent: number) => {
@@ -108,11 +207,15 @@ export const indexOf = async (b: Bytes, progress?: (done: number) => void): Prom
       const end = size.unknown ? to : body + size.v
       if (parent === ID.segment && id.v === ID.cluster) progress?.(at / b.size)
       if (MASTERS.has(id.v)) {
-        if (id.v === ID.trackEntry) track = { number: 0, type: 0, codec: '', priv: new Uint8Array(0), width: 0, height: 0 }
-        if (id.v === ID.blockGroup) group = undefined
+        if (id.v === ID.trackEntry) {
+          track = { number: 0, type: 0, codec: '', priv: new Uint8Array(0), width: 0, height: 0, rate: 8000, out: 0, channels: 1, bits: 0,
+            delay: 0, preroll: 0, default: true, enabled: true, language: 'eng', name: '' }
+        }
+        if (id.v === ID.blockGroup) { group = undefined; groupFrom = frames.length; discard = 0 }
         await walk(body, end, id.v)
         if (id.v === ID.trackEntry && track) tracks.push(track)
         if (id.v === ID.blockGroup && group) blocks.push(group)
+        if (id.v === ID.blockGroup && discard && frames.length > groupFrom) frames.at(-1)!.discard = discard
       } else if (id.v === ID.simpleBlock && parent === ID.cluster) {
         const x = await block(body, size.v, true)
         if (x) blocks.push(x)
@@ -120,19 +223,34 @@ export const indexOf = async (b: Bytes, progress?: (done: number) => void): Prom
         group = await block(body, size.v, false)
       } else if (id.v === ID.referenceBlock && parent === ID.blockGroup) {
         if (group) group.key = false
-      } else if (size.v <= 1 << 20 && [ID.timecode, ID.timecodeScale, ID.trackNumber, ID.trackType, ID.codecId, ID.codecPrivate, ID.pixelWidth, ID.pixelHeight].includes(id.v)) {
+      } else if (size.v <= 1 << 20 && FIELDS.has(id.v)) {
         const p = (await read(body, size.v)).slice()
+        const text = () => new TextDecoder().decode(p).replace(/\0+$/, '')
         if (id.v === ID.timecode && parent === ID.cluster) cluster = uint(p)
         if (id.v === ID.timecodeScale) scale = uint(p)
+        if (id.v === ID.discardPadding && parent === ID.blockGroup) discard = p.reduce((v, x) => v * 256 + x, p[0]! & 0x80 ? -1 : 0)
         if (track && parent === ID.trackEntry) {
           if (id.v === ID.trackNumber) track.number = uint(p)
           if (id.v === ID.trackType) track.type = uint(p)
-          if (id.v === ID.codecId) track.codec = new TextDecoder().decode(p).replace(/\0+$/, '')
+          if (id.v === ID.codecId) track.codec = text()
           if (id.v === ID.codecPrivate) track.priv = p
+          if (id.v === ID.codecDelay) track.delay = uint(p)
+          if (id.v === ID.seekPreRoll) track.preroll = uint(p)
+          if (id.v === ID.flagDefault) track.default = uint(p) !== 0
+          if (id.v === ID.flagEnabled) track.enabled = uint(p) !== 0
+          if (id.v === ID.language) track.language = text()
+          if (id.v === ID.languageBCP47) track.language = text()
+          if (id.v === ID.name) track.name = text()
         }
         if (track && parent === ID.video) {
           if (id.v === ID.pixelWidth) track.width = uint(p)
           if (id.v === ID.pixelHeight) track.height = uint(p)
+        }
+        if (track && parent === ID.audio) {
+          if (id.v === ID.samplingFrequency) track.rate = float(p)
+          if (id.v === ID.outputSamplingFrequency) track.out = float(p)
+          if (id.v === ID.channels) track.channels = uint(p)
+          if (id.v === ID.bitDepth) track.bits = uint(p)
         }
       }
       at = end
@@ -142,7 +260,9 @@ export const indexOf = async (b: Bytes, progress?: (done: number) => void): Prom
   const v = tracks.find((x) => x.type === 1)
   if (!v) throw new Error('mkv: no video track')
   progress?.(1)
-  return { codec: v.codec, priv: v.priv, width: v.width, height: v.height, blocks, scale }
+  const audio = tracks.filter((x) => x.type === 2).map(({ type: _t, width: _w, height: _h, ...a }): AudioTrack => a)
+  const played = audio.find((x) => x.number === sound)
+  return { codec: v.codec, priv: v.priv, width: v.width, height: v.height, blocks, scale, audio, sound: played && { track: played, frames } }
 }
 
 /** hvcC's parameter set units as Annex B, and its NAL length size. */

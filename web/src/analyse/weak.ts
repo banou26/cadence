@@ -1,0 +1,50 @@
+/** The rules of a weak device (analysis1 spec 5, rules 1 to 3; rule 4, a record given with the video, is the page's):
+ * the analyst times itself with what the engine already measures and ends itself, early, where it cannot help, so that
+ * a computer with weak graphics plays the original and nothing more. Nothing reads adapter.info. Pure. */
+
+/** Media ms of play a window of the speed and the lateness rules spans. */
+export const WINDOW = 30_000
+/** Frames analysed over frames played under which, over two windows in a row, the analyst ends. */
+export const SLOWEST = 0.5
+
+export type Weak = {
+  /** why the analyst ended for the session, once it has */
+  ended?: string
+  /** the window being counted: media ms played in it, frames analysed in it, and the player's late and dropped outputs
+   * at its start */
+  played: number
+  frames: number
+  late: number
+  /** windows still to sit out (rule 3) */
+  pause: number
+  /** the speeds of the windows ended, the last last */
+  speeds: number[]
+}
+
+export const weakOf = (late = 0): Weak => ({ played: 0, frames: 0, late, pause: 0, speeds: [] })
+
+/** Rule 1: the seeds' cost on the GPU's own clock, ms a source frame of the first shot that reaches them, over a
+ * frame's time: the analyst cannot keep up whatever else is true. */
+export const seedsCost = (w: Weak, gpuMs: number, frames: number, frameMs: number): Weak =>
+  (!w.ended && frames > 0 && gpuMs / frames > frameMs ? { ...w, ended: `the seeds cost ${(gpuMs / frames).toFixed(1)} ms a frame on the GPU's clock, a frame lasts ${frameMs.toFixed(1)}` } : w)
+
+/** Frames the analyst finished (a shot's, when its entry is posted). */
+export const finished = (w: Weak, frames: number): Weak => ({ ...w, frames: w.frames + frames })
+
+/** The play head moved `ms` of media time while the film played, and the player has counted `late` late or dropped
+ * outputs in all. Rule 3: outputs late in a window in which the analyst worked pause it for the rest of this window
+ * and the next. Rule 2: at a window's end its speed (frames finished over frames played) is kept; under SLOWEST twice
+ * in a row, the analyst ends. A window sat out counts no speed. */
+export const played = (w: Weak, ms: number, late: number, frameMs: number): Weak => {
+  if (w.ended) return w
+  let x = { ...w, played: w.played + ms }
+  if (late > x.late && x.frames > 0 && !x.pause) x = { ...x, pause: 2 }
+  if (x.played < WINDOW) return x
+  const speeds = x.pause ? x.speeds : [...x.speeds, x.frames / (x.played / frameMs)]
+  const two = speeds.slice(-2)
+  const ended = !x.pause && two.length === 2 && two.every((s) => s < SLOWEST) ? `its speed was ${two.map((s) => s.toFixed(2)).join(' and ')} of play over two windows` : undefined
+  return { ...x, played: 0, frames: 0, late, pause: Math.max(0, x.pause - 1), speeds, ...(ended && { ended }) }
+}
+
+/** Whether the analyst may work now. */
+export const may = (w: Weak) => !w.ended && w.pause === 0

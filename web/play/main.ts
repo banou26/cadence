@@ -1,20 +1,30 @@
 import type { In, Out } from '../src/play/worker.ts'
 
+import { soundFor } from '../src/play/speaker.ts'
+
 import recordEp from '../tests/golden/record-ep.json?raw'
 import recordYs from '../tests/golden/record-ys.json?raw'
 
-// The owner's page (play1): the viewer's file chosen or dropped, its record found by the file's name, the canvas handed
-// to the player's worker, and the controls. The main thread does nothing else: every picture is made and drawn by the
-// worker at its own refreshes.
+// The owner's page (play1, sound1): the viewer's file chosen or dropped, its record found by the file's name, the canvas
+// handed to the player's worker, the sound's output (src/play/speaker.ts: its context resumed by the click on Play, the
+// browser's rule) and the controls. The main thread does nothing else: every picture is made and drawn by the worker at
+// its own refreshes, and the worker feeds the sound's worklet itself.
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T
 const drop = $<HTMLDivElement>('drop'), input = $<HTMLInputElement>('file'), say = $<HTMLSpanElement>('say')
 const toggle = $<HTMLButtonElement>('toggle'), bar = $<HTMLInputElement>('seek'), time = $<HTMLSpanElement>('time'), numbers = $<HTMLDivElement>('numbers')
+const mute = $<HTMLButtonElement>('mute'), volume = $<HTMLInputElement>('volume')
 const known = [recordEp, recordYs]
-const power = new URLSearchParams(location.search).get('power') === 'low-power' ? 'low-power' : 'default'
+const params = new URLSearchParams(location.search)
+const power = params.get('power') === 'low-power' ? 'low-power' : 'default'
+// ?sink=none renders the sound to no device (the rig's runs of this page)
+const sink = params.get('sink') === 'none' ? 'none' : undefined
 
 let worker: Worker | undefined
 let duration = 1, playing = false, dragging = false, restarts = 0
+let speaker: Awaited<ReturnType<typeof soundFor>>
+let soundWhy: string | undefined
+let muted = false
 
 const clockText = (ms: number) => {
   const s = Math.floor(ms / 1000)
@@ -22,6 +32,14 @@ const clockText = (ms: number) => {
 }
 
 const send = (m: In, transfer: Transferable[] = []) => worker?.postMessage(m, transfer)
+
+// the sound's lead on the picture: the sound's time less the due time of the output on the screen, at each refresh
+const soundText = (s: Extract<Out, { type: 'stats' }>['stats']) => {
+  const clock = s.sound?.clock as { sounding: boolean, underruns: number } | undefined
+  if (!s.sound || s.sound.why || soundWhy) return `no sound: ${s.sound?.why ?? soundWhy ?? 'the file has none'}`
+  if (!clock?.sounding) return `sound ${s.sound.codec}: waiting for Play`
+  return `sound ${s.sound.codec} ${s.sound.rate / 1000} kHz leads the picture by ${s.lag.median} ms (99%: ${s.lag.p99}), underruns ${clock.underruns}`
+}
 
 const start = async (files: File[]) => {
   const video = files.find((f) => !f.name.endsWith('.json'))
@@ -33,6 +51,8 @@ const start = async (files: File[]) => {
   $<HTMLDivElement>('player').hidden = false
   // a file given again: the player before is ended, and a canvas handed to a worker once is replaced by a new one
   worker?.terminate()
+  void speaker?.close()
+  speaker = undefined
   playing = false
   toggle.textContent = 'Play'
   bar.value = '0'
@@ -49,6 +69,12 @@ const start = async (files: File[]) => {
       bar.max = String(duration)
       bar.disabled = false
       numbers.textContent = 'ready'
+      soundWhy = m.sound ? m.sound.why : 'the file has no sound'
+      void soundFor(send, m.sound, { volume: Number(volume.value), sink }).then((s) => {
+        speaker = s
+        speaker?.mute(muted)
+        if (playing) void speaker?.resume()
+      }, (error: unknown) => { soundWhy = String(error) })
     }
     if (m.type === 'error') numbers.textContent = `error: ${m.message}`
     if (m.type === 'lost') {
@@ -65,7 +91,8 @@ const start = async (files: File[]) => {
       time.textContent = `${clockText(s.media)} / ${clockText(duration)}`
       numbers.textContent = `${s.buffering ? 'buffering - ' : ''}outputs shown ${tt.shown} of ${s.due}, late ${tt.late} (latest ${Math.round(tt.latest)} ms), ` +
         `shots converted ${s.converted.length}, fallen back ${s.fellBack.length}${s.fellBack.length ? ` (${s.fellBack.map((f) => `${f.shot}: ${f.why}`).join(', ')})` : ''}, ` +
-        `unreadable ${tt.unreadable}, loop ${s.loop} ms of 41.7 (${Math.round(s.share * 100)}%)${restarts ? `, GPU lost and started again ${restarts}` : ''}`
+        `unreadable ${tt.unreadable}, loop ${s.loop} ms of 41.7 (${Math.round(s.share * 100)}%)${restarts ? `, GPU lost and started again ${restarts}` : ''}; ` +
+        soundText(s)
     }
   }
   send({ type: 'open', file: video, record, canvas, power, every: 250 }, [canvas])
@@ -82,12 +109,25 @@ document.ondrop = (e) => {
 }
 const flip = () => {
   playing = !playing
-  send({ type: playing ? 'play' : 'pause' })
   toggle.textContent = playing ? 'Pause' : 'Play'
+  if (!playing) {
+    send({ type: 'pause' })
+    return
+  }
+  // the context resumed in the click itself (the browser's rule)
+  void speaker?.resume()
+  send({ type: 'play' })
 }
 toggle.onclick = flip
 document.onkeydown = (e) => { if (e.code === 'Space' && worker) { e.preventDefault(); flip() } }
 bar.oninput = () => { dragging = true }
+volume.oninput = () => speaker?.volume(Number(volume.value))
+mute.onclick = () => {
+  muted = !muted
+  speaker?.mute(muted)
+  mute.textContent = muted ? 'Unmute' : 'Mute'
+  mute.setAttribute('aria-pressed', String(muted))
+}
 bar.onchange = () => {
   dragging = false
   send({ type: 'seek', ms: Number(bar.value) })

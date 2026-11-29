@@ -2,12 +2,12 @@ import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test'
 
 import type { Page } from 'playwright'
 
-import { existsSync } from 'node:fs'
+import { existsSync, realpathSync } from 'node:fs'
 
 import { dueOf, timelineOf } from '../src/play/queue.ts'
 import { parse } from '../src/record/index.ts'
 import { recordText } from './cases.ts'
-import { call, openHarness, writeResult } from './rig.ts'
+import { call, openHarness, rig, writeResult } from './rig.ts'
 
 // The sound (sound1) in the rig, which is muted and renders every context to no device: the default track of two
 // episodes of different codecs decoded in a worker as the player decodes it, each sample held to ffmpeg's decode of
@@ -157,5 +157,42 @@ describe('the player with its sound paused and moved', () => {
       expect(m.sound - m.picture).toBeLessThanOrEqual(OUTPUT + 0.01)
     })
     expect((r.final.sound!.clock as Sounded).underruns).toBe(0)
+  })
+})
+
+describe('the owner\'s page', () => {
+  it('plays the sound after the click on Play, says its lead on the picture, and mutes it', async () => {
+    const p = await page.context().newPage()
+    try {
+      const errors: string[] = []
+      p.on('pageerror', (e) => errors.push(String(e)))
+      // ?sink=none: the page's sound rendered to no device
+      await p.goto(`${rig().url}/play/?sink=none`)
+      // the file by its path over CDP (the browser runs here), as the picker gives it: its name finds its record
+      const cdp = await p.context().newCDPSession(p)
+      const { root } = await cdp.send('DOM.getDocument')
+      const { nodeId } = await cdp.send('DOM.querySelector', { nodeId: root.nodeId, selector: '#file' })
+      await cdp.send('DOM.setFileInputFiles', { nodeId, files: [realpathSync(`${GOLDEN}/ep.mkv`)] })
+      // read by plain CDP without a user gesture (playwright's own reads give the page the user's activation, and with
+      // it a context that runs without the click)
+      const read = async (expression: string) => ((await cdp.send('Runtime.evaluate', { expression, returnByValue: true, userGesture: false })).result.value) as unknown
+      const text = async () => String(await read(`document.querySelector('#numbers').textContent`))
+      for (let i = 0; i < 1200 && !/waiting for Play/.test(await text()); i++) await new Promise((r) => setTimeout(r, 100))
+      expect(await read('navigator.userActivation.hasBeenActive')).toBe(false)
+      expect(await text()).toMatch(/sound opus: waiting for Play$/)
+      await p.click('#toggle')
+      await p.waitForTimeout(5000)
+      const line = await text()
+      writeResult('sound-page.json', { line, errors })
+      expect(errors).toEqual([])
+      expect(line).toMatch(/late 0 /)
+      expect(line).toMatch(/sound opus 48 kHz leads the picture by [\d.]+ ms \(99%: [\d.]+\), underruns 0$/)
+      await p.click('#mute')
+      expect(await p.locator('#mute').textContent()).toBe('Unmute')
+      await p.click('#toggle')
+      expect(await p.locator('#toggle').textContent()).toBe('Play')
+    } finally {
+      await p.close()
+    }
   })
 })

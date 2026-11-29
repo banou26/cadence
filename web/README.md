@@ -14,4 +14,7 @@ Golden arrays are not in git: `tools/golden.py` (the scout's) and `tools/record.
 2. Open http://127.0.0.1:4560/play/ in Chrome (`?power=low-power` plays on the integrated GPU).
 3. Choose the episode's .mkv with the picker, or drop it on the page: its record is found by the file's name among `tests/golden/record-*.json` (or drop its record .json together with it).
 4. Play and Pause (or Space), and the bar to seek to any time.
+   The sound plays after the click on Play (the browser's rule); Mute and the slider set its volume.
+   The picture follows the sound's clock; a sound this Chrome cannot decode is named in the line, and the episode plays silent.
 5. The line below counts the outputs shown (of those due since the last seek or start), those late (the latest, ms), the shots converted and those fallen back (and why), and the loop's ms of each 41.7 ms source frame; after a lost GPU the player starts again at its time by itself, and the line says so.
+   It ends with the sound's codec, its lead on the picture in ms (median and 99%) and its underruns.

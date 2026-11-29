@@ -325,8 +325,9 @@ export const annexB = (packet: Uint8Array, extra: Uint8Array, lengthSize: number
 
 /** What a Matroska file gives the frame source: its video track's units (the frame each shows: its time at the
  * record's rate, rounded) and their bytes. */
-export const feedOfMkv = async (b: Bytes, fpsIn: Fraction, accel: HardwareAcceleration, progress?: (done: number) => void): Promise<Feed & { index: Index }> => {
-  const index = await indexOf(b, progress)
+export const feedOfMkv = async (b: Bytes, fpsIn: Fraction, accel: HardwareAcceleration, progress?: (done: number) => void, given?: Index): Promise<Feed & { index: Index }> => {
+  // an index read already (the player's, handed to the analyst: the file is walked once)
+  const index = given ?? await indexOf(b, progress)
   const units: Unit[] = index.blocks.map((x) => ({ n: Math.round((x.time * index.scale * fpsIn[0]) / (fpsIn[1] * 1e9)), key: x.key }))
   const read = cached(b, 8 << 20)
   if (index.codec === 'V_MPEGH/ISO/HEVC') {

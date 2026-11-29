@@ -19,6 +19,8 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 type Said = Extract<FromOut, { type: 'start' | 'stop' }>
 
 export type SoundEvent = { at: number, type: 'stop' | 'play' } | { at: number, type: 'seek', to: number }
+  /** the feeding worker's thread taken `ms` */
+  | { at: number, type: 'block', ms: number }
 
 export const soundRun = async (plan: { file: string, name: string, from: number, seconds: number, events: SoundEvent[], block?: { every: number, ms: number }, tolerance?: number, click?: number }) => {
   const { speaker } = await import('../src/play/speaker.ts')
@@ -62,6 +64,9 @@ export const soundRun = async (plan: { file: string, name: string, from: number,
     if (e.type === 'seek') {
       w.postMessage({ type: 'seek', at: sampleOf(e.to) })
       asked.push({ type: 'seek', sample: sampleOf(e.to), wall: Math.round(performance.now() - t0) })
+    } else if (e.type === 'block') {
+      w.postMessage({ type: 'block', ms: e.ms })
+      asked.push({ type: 'block', wall: Math.round(performance.now() - t0) })
     } else {
       w.postMessage({ type: e.type })
       asked.push({ type: e.type, wall: Math.round(performance.now() - t0) })

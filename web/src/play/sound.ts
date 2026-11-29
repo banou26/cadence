@@ -123,9 +123,11 @@ export type Decoding = ReturnType<typeof decoding>
 
 /** The sound fed to the output (src/play/out.ts) over `port`, from the player's worker: decoded from `seek`'s sample
  * on, kept `lead` seconds ahead of where the output reads (pumped at each of its status messages, every 21 ms or so),
- * so that at most `lead` seconds of samples (lead x rate x channels x 4 bytes: 768 KB at 48 kHz in stereo) and the
- * decoder's queue are held; what the output has played it drops. `listen` hears what the output says. */
-export const soundOut = (track: Track, read: (offset: number, size: number) => Promise<Uint8Array>, port: MessagePort, lead = 2) => {
+ * so that at most `lead` seconds of samples (lead x rate x channels x 4 bytes: 3 MB at 48 kHz in stereo) and the
+ * decoder's queue are held; what the output has played it drops. The lead is what the worklet plays on while the
+ * player's worker stalls: on a busy 5090 that worker stalled up to 3 s (check-sound1), and 2 s underran there. The
+ * output starts once 0.2 s lie ahead, so a longer lead costs a seek nothing. `listen` hears what the output says. */
+export const soundOut = (track: Track, read: (offset: number, size: number) => Promise<Uint8Array>, port: MessagePort, lead = 8) => {
   const listeners = new Set<(m: FromOut) => void>()
   let epoch = 0, from = 0, ended = -1
   let status: Extract<FromOut, { type: 'status' }> | undefined

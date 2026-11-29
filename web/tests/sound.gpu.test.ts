@@ -125,6 +125,22 @@ describe('the sound over five minutes (check-sound1)', () => {
   }, 700_000)
 })
 
+describe('the sound through a stall of the worker that feeds it (check-sound1)', () => {
+  // the player's worker feeds the sound; on a busy 5090 it stalled up to 3 s (24 reads of 0.26 to 1.7 s, the refreshes
+  // stopped 2,966 ms): what the worklet holds must outlast it
+  it('plays on through 3.5 s of the feeding worker taken, every sample once at its place', async () => {
+    const r = await call(page, 'soundRun', [{ file: 'ep.mkv', name: 'ep', from: 300.5, seconds: 20, events: [{ at: 9000, type: 'block', ms: 3500 }] }], 300_000)
+    writeResult('sound-stall-ep.json', r)
+    expect(r.failure).toBeUndefined()
+    expect(r.underruns).toBe(0)
+    expect(r.clicks).toBe(0)
+    expect(r.spans).toBe(1)
+    expect(r.misstarts).toBe(0)
+    expect(r.over).toBe(0)
+    expect(r.compared).toBeGreaterThan(18 * 48000)
+  })
+})
+
 type Sounded = { sounding: boolean, underruns: number, spans: number }
 
 describe.for(POWERS)('the player with its sound on %s', (power) => {

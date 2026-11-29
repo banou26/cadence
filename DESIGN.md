@@ -352,7 +352,16 @@ No single score sees everything, so a change is judged on all of them together.
   nothing within 6 px (`evaluate.ALONE`) is proven to hold still against that track, and gliding with every moving
   track would move it 2 px or more inside its frame and change it by over 24 codes. Counted on what is written, as
   the most in any 15 x 15 window, at every in-between output, those of the shot's first and last frame too (one
-  neighbour is enough: ep-a326, 328 and 343 are torn from their first output, ep-a304 and 340 at their last). It
+  neighbour is enough: ep-a326, 328 and 343 are torn from their first output, ep-a304 and 340 at their last). The
+  gate reads `torn twice`, the largest such patch that two outputs within a second (`evaluate.PERSIST`, 24 frames)
+  both reach, and one output alone over `cli.TORN_ONCE` (64, an 8 x 8 piece): a lone speck is not seen (Youjo Senki
+  26788: 21 and 19 two seconds apart, a chipped flake; Tongari 12924: 38 in its first output, a strap tip jagged at
+  3x), two outputs are (the reference's shot 532: 52 and 20, four frames apart; Yani Neko 20348: 21 and 19, eight
+  apart, a dotted shade edge), and so is a large tear in one (the reference's frames 23238 to 23242: 101 in the first
+  output, the beast's outline torn into sky blocks, then doubled in the next output, which reads 4). Size does not
+  tell a tear from a held glow: Youjo Senki 26210 reads 131 in its first output on a fading glow held 2 px, whole when
+  looked at, and is refused. Pairs are not matched across the 48-frame pieces of a layered shot; no shot looked at
+  depends on it. It
   stands beside the stuck patch, which needs no isolation. What it counts, looked at on 16 shots: backdrop held with
   a wrong front label, as a band, a block or a sliver beside a held drawing (ep-a38, 70, 304, 243, 331, 333, 334,
   340, street-busy), and the frame's own pixels the last guard wrote along a moving outline, as dots (ep-a457,
@@ -377,12 +386,17 @@ No single score sees everything, so a change is judged on all of them together.
   where no moving track's step explains it in either neighbour (paint a second track carries is neither held nor
   the lead's: s1-day-pan read 132 on its soft trees, 98 without; a neighbour read outside its frame counts too: the
   reference's shot 46 read 34 for a coat that rides the pan, 22 so). It counts where frame n covers the output, the
-  track brought it 2 px or more and the output lies over 24 codes from frame n's pixel, as the most in any 15 x 15
-  window, at every in-between output, in every mode (`carried blob`). One pair of frames cannot tell a held drawing
+  track brought it 3 px or more (`evaluate.CARRY`: Log Horizon 8810's defocused fin, carried 2.2 px, nobody sees;
+  Log Horizon 300's credits 5, Youjo Senki 16058's burn rim 4.6) and the output lies over 24 codes from frame n's
+  pixel, as the most in any 15 x 15 window, at every in-between output, in every mode (`carried blob`). Neither
+  carried patch is read past the shot's ends, where that frame is on both sides of the instant (Yani Neko 6898, a
+  tilt of 67 px a frame: 76 and 68 there on flat paint, 37 inside). One pair of frames cannot tell a held drawing
   from one redrawn where it stood (Log Horizon 12204: a banner of the shot's first frame, 65), so the gate reads
   `carried lasting`, the largest patch that outputs of two source frames two or more apart both reach. Log Horizon
   757's rock read 0 on every other score and 225 here. Of 214 moved attempts of six runs: 142 read 0, 53 read 1 to
-  16, 10 read 17 to 47, none 48 to 60, 9 over 60. Blind to a pan under 5 px a frame (ep-a362 and ep-a518 read 0), to
+  16, 10 read 17 to 47, none 48 to 60, 9 over 60. Blind to a pan under 7.5 px a frame (ep-a362 and ep-a518 read 0;
+  in the seven runs of 29 Nov the 3 px floor frees only Log Horizon 8810, and the 14 moved shots that pan 5 to 7.5 px
+  a frame were kept at 2 px already), to
   flat insides, to rows from outside the frame, and to a drawing torn by a 2.3 px move with little proof (ep-a326's
   staff: 6). Layered, ep-a326's embers read 46 and Log Horizon 300's credits 204; every kept layered attempt of six
   runs reads 12 or less (ep-a457). The proof against every moving track only lowers a reading: of the 214 moved
@@ -441,7 +455,7 @@ wrong painting (any track's reading of a neighbouring frame explains it), and ev
 or more moving paintings showed defects when looked at closely (ep-a366: outlines broken into dashes at 0.03%
 made up, which the owner saw at once as shimmer over the whole figure; ep-a499: a dotted hairline along a
 hand), so by principle 4 the automatic choice leaves it out. A shot gets one mode for
-its whole length. `cli.shares` is measured only once the leading track passes the support test. Under 0.5% held is no proof that nothing holds (Log Horizon 757: 0.29% by the median), so a moved attempt ruled out by the carried patch is followed by layers, then repetition. A mode is ruled out when, anywhere in the shot, a patch is stuck (over 100 pixels of one 15 x 15 window) or torn (over `cli.TORN`, 16: more than a 4 x 4 piece held wrongly; nothing in the reference episode reads between 5 and 19), or a held drawing is carried, moved as one image or with a layer, over `cli.CARRIED` (50 pixels of one 15 x 15 window) in outputs of two frame pairs or more, or a moving front is torn at the frame's
+its whole length. `cli.shares` is measured only once the leading track passes the support test. Under 0.5% held is no proof that nothing holds (Log Horizon 757: 0.29% by the median), so a moved attempt ruled out by the carried patch is followed by layers, then repetition. A mode is ruled out when, anywhere in the shot, a patch is stuck (over 100 pixels of one 15 x 15 window) or torn in two outputs within a second (over `cli.TORN`, 16: more than a 4 x 4 piece held wrongly; nothing in the reference episode reads between 5 and 19) or in one output over `cli.TORN_ONCE` (64), or a held drawing is carried, moved as one image or with a layer, over `cli.CARRIED` (50 pixels of one 15 x 15 window) in outputs of two frame pairs or more, or a moving front is torn at the frame's
 edge over `cli.BORDER` (16: more than one row; a bound one over the highest kept reading, not a measure of what shows:
 s1-day-pan's first crossing, two rows in output 4, shows nothing even at 4x, its visible tears read 40 to 225), or its made up share passes its bound (5% of the edge band or of the strip
 under held drawings, 1% of the frame otherwise), or, without held drawings, one window holds over 100 made up
@@ -651,8 +665,10 @@ the stuck patch does not judge them. ep-a518 keeps a 1 px hairline 2 px off a co
   part of a redrawn mouth is held for two outputs (a 1 px seam at 6x). A planes attempt that stops at
   its first outputs costs its fit: 77 to 104 s on the whole of long-pan. The outermost row or column
   of an in-between output can come from a neighbouring drawing (1 px wide, one output long).
-- Whips where every frame is another picture are moved (Yani Neko 181, Re:Zero 775, Log Horizon 490) or refused for a
-  wrong reason (Yani Neko 182).
+- No moved shot is a whip where every frame is another picture: of 222 measured, none is unexplained by its track
+  throughout. Yani Neko 181 and 182 are one tilt of 67 px a frame along a tall picture, every pair explained, rightly moved
+  (182 since 8208fee, its carried patch no longer read past the shot's ends); Log Horizon 490 is a real zoom out into
+  a dissolve; Re:Zero 775's track follows the figure while its flame streaks are redrawn every frame.
 - Log Horizon 300 (frames 3284 to 3348 of run 1868, the opening credits) is repetition: its held credit text jumps
   about 5 px back and forth with the pan between consecutive outputs (8236 to 8238; carried lasting 204), but the gate
   stops first at a torn edge (83: a seam 6 px from the right edge in 8211). Log Horizon 74 (frames 531 to 549) is

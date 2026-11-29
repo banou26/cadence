@@ -65,15 +65,21 @@ describe.for(POWERS)('the player on %s', (power) => {
 
 // check-play1: the rules the tests above never reached (a pause, a shot the GPU decides, the stream's end)
 describe.for(POWERS)('the player on %s, further', (power) => {
-  it('decides the zoom 247 once, from the time this device takes: late nowhere; on the AMD part (25 ms an output) it falls back whole', async () => {
+  // check-ahead1: the AMD part makes the zoom in 12 to 14 ms on a calm machine (converted, 28 ms to spare) and in 25
+  // under load (whole at source timing): either is right. What holds on both: one decision, made after its trial
+  // measured a zoom on this device, the mode its projection named, and nothing late.
+  it('decides the zoom 247 once, from the time this device measured on its trial: the mode its projection names, late nowhere', async () => {
     const r = await call(page, 'playRun', [{ power, canvas: power === 'default', from: at(244), seconds: 7 }], 300_000)
     writeResult(`play-zoom-${power}.json`, r)
     expect(r.final.errors).toEqual([])
     expect(r.final.totals.late).toBe(0)
     expect(r.final.totals.dropped).toBe(0)
-    const d = (r.final.decided as { shot: number, mode: string, why?: string, epoch: number }[]).filter((x) => x.shot === 247)
+    const d = (r.final.decided as { shot: number, mode: string, why?: string, slack: number, cost?: number, epoch: number }[]).filter((x) => x.shot === 247)
     expect(d).toHaveLength(1)
-    if (power === 'low-power') expect(d[0]).toMatchObject({ mode: 'source', why: 'behind' })
+    // the zoom's cost measured on this device before the decision (no zoom in shots 244 to 246: the trial's)
+    expect(d[0]!.cost).toBeGreaterThan(0)
+    if (d[0]!.mode === 'convert') expect(d[0]!.slack).toBeGreaterThanOrEqual(0)
+    else expect(d[0]).toMatchObject({ mode: 'source', why: 'behind' })
   })
 
   it('plays the stream\'s end: the frames only a flush gives are counted unreadable, the rest on time', async () => {

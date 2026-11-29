@@ -257,3 +257,65 @@ export const pauseHunt = async (plan: { times: number, hold?: number, file?: str
   await speaker.close()
   return { failed, cycles, final: { errors: final.errors, sound: final.sound, totals: final.totals } }
 }
+
+/** The player's clock against a made output latency (check-sound1): the player's own worker with its sound (to no
+ * device), the speaker's getOutputTimestamp shifted `latency` s later (a headphone's 150 to 300 ms that the rig's null
+ * sink never has), changed to `changes[i].latency` at `changes[i].at` ms of play. Every `every` ms: how far the clock
+ * stands behind the sample the worklet renders now (the span's first sample plus the context frames since its first
+ * frame, at the context's currentTime when the worker's answer comes), which should be the made latency plus the
+ * output's own. The player's lag (the picture against the clock) and its late outputs come with it. */
+export const latencyRun = async (plan: { from: number, seconds: number, latency: number, changes?: { at: number, latency: number }[], every?: number, power?: 'default' | 'low-power', record?: string, file?: string, baseMs?: number }) => {
+  const recordEp = (await import('../tests/golden/record-ep.json?raw')).default
+  const { soundFor } = await import('../src/play/speaker.ts')
+  type In = import('../src/play/worker.ts').In
+  type Out = import('../src/play/worker.ts').Out
+  type Stats = Extract<Out, { type: 'stats' }>['stats']
+  const w = new Worker(new URL('../src/play/worker-entry.ts', import.meta.url), { type: 'module' })
+  let id = 0
+  const waiting = new Map<number, (m: Out) => void>()
+  const listeners: ((m: Out) => void)[] = []
+  w.onmessage = (e: MessageEvent<Out>) => {
+    const m = e.data
+    if (m.type === 'stats' && m.id !== undefined) { waiting.get(m.id)?.(m); waiting.delete(m.id) }
+    for (const l of listeners) l(m)
+  }
+  const send = (m: In, transfer: Transferable[] = []) => w.postMessage(m, transfer)
+  const stats = () => new Promise<Stats>((resolve) => { const n = ++id; waiting.set(n, (m) => resolve((m as Extract<Out, { type: 'stats' }>).stats)); send({ type: 'stats', id: n }) })
+  const opened = new Promise<Extract<Out, { type: 'opened' }>>((resolve) => listeners.push((m) => { if (m.type === 'opened') resolve(m) }))
+  const record = plan.record ? await (await fetch(`/golden/${plan.record}`)).text() : recordEp
+  send({ type: 'open', url: `/golden/${plan.file ?? 'ep.mkv'}`, record, power: plan.power ?? 'default', every: 1000 })
+  const open = await opened
+  let latency = plan.latency
+  const speaker = (await soundFor(send, open.sound, { sink: 'none' }))!
+  // the made latency, on the output's own clock: the context time heard is `latency` s earlier than it says
+  const real = speaker.ctx.getOutputTimestamp.bind(speaker.ctx)
+  speaker.ctx.getOutputTimestamp = () => {
+    const t = real()
+    return t.contextTime ? { contextTime: Math.max(1e-6, t.contextTime - latency), performanceTime: t.performanceTime } : t
+  }
+  const rate = speaker.ctx.sampleRate
+  await speaker.resume()
+  speaker.tell()
+  send({ type: 'seek', ms: plan.from })
+  send({ type: 'play' })
+  const t0 = performance.now()
+  const changes = [...(plan.changes ?? [])]
+  const looks: { t: number, latency: number, behind?: number, media: number, outputLatency: number }[] = []
+  // the record's first frame's time: sample s is media time s / rate - base (0 for the reference episode)
+  const base = plan.baseMs ?? 0
+  while (performance.now() - t0 < plan.seconds * 1000) {
+    await sleep(plan.every ?? 250)
+    const t = performance.now() - t0
+    while (changes.length && changes[0]!.at <= t) latency = changes.shift()!.latency
+    const s = await stats()
+    const now = speaker.ctx.currentTime
+    const span = (s.sound?.clock as { span?: { frame: number, sample: number, end?: number } } | undefined)?.span
+    // the sample rendered now, in ms of media time
+    const rendered = span && span.end === undefined ? ((span.sample + now * rate - span.frame) * 1000) / rate : undefined
+    looks.push({ t: Math.round(t), latency, media: s.media, outputLatency: speaker.ctx.outputLatency, ...(rendered === undefined ? {} : { behind: rendered - base - s.media }) })
+  }
+  const final = await stats()
+  w.terminate()
+  await speaker.close()
+  return { looks, final: { errors: final.errors, totals: final.totals, lag: final.lag, seekLags: final.seekLags, sound: final.sound, refresh: final.refresh }, rate }
+}

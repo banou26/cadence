@@ -46,3 +46,31 @@ describe('the sound decoded in a worker', () => {
     }
   })
 })
+
+describe('the sound through its output', () => {
+  // every sample the worklet gave, tapped after it, at the sample the output said it played at that frame: a sample
+  // missing or doubled anywhere misplaces every one after it
+  it.for([
+    ['ep', 1000.25, 1e-5, { every: 1000, ms: 200 }],
+    ['ys', 412.3, 1e-6, undefined],
+  ] as const)('plays %s for a minute paused ten times, each sample as ffmpeg decodes it, silence between', async ([name, from, tolerance, block]) => {
+    const r = await call(page, 'soundJoins', [{ file: `${name}.mkv`, name, from, seconds: 60, pauses: 10, hold: 250, tolerance, block }], 300_000)
+    const stats = r.stats as { errors: string[], jumps: number }
+    writeResult(`sound-joins-${name}.json`, r)
+    expect(r.failure).toBeUndefined()
+    expect(stats.errors).toEqual([])
+    expect(stats.jumps).toBe(0)
+    expect(r.spans).toBe(11)
+    expect(r.compared).toBeGreaterThan(59 * (name === 'ep' ? 48000 : 44100))
+    expect(r.over).toBe(0)
+    expect(r.worst).toBeLessThan(tolerance)
+    expect(r.loud).toBe(0)
+    expect(r.underruns).toBe(0)
+    expect(r.resumes).toHaveLength(10)
+    for (const [stopped, resumed, underrun] of r.resumes) {
+      expect(resumed).toBe(stopped)
+      expect(underrun).toBe(false)
+    }
+    if (block) expect(r.blocks).toBeGreaterThanOrEqual(55)
+  })
+})

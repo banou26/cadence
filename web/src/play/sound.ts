@@ -8,6 +8,7 @@
  * output's timestamp. `jumps` counts outputs that do not begin where the one before ended, after a start. A decoder
  * that fails is made again at the next packet; its error is counted, never thrown. */
 
+import type { FromOut, ToOut } from './out.ts'
 import type { Track } from './track.ts'
 
 import { startOf } from './track.ts'
@@ -118,3 +119,49 @@ export const decoding = (track: Track, read: (offset: number, size: number) => P
   }
 }
 export type Decoding = ReturnType<typeof decoding>
+
+/** The sound fed to the output (src/play/out.ts) over `port`, from the player's worker: decoded from `seek`'s sample
+ * on, kept `lead` seconds ahead of where the output reads (pumped at each of its status messages, every 21 ms or so),
+ * so that at most `lead` seconds of samples (lead x rate x channels x 4 bytes: 768 KB at 48 kHz in stereo) and the
+ * decoder's queue are held; what the output has played it drops. `listen` hears what the output says. */
+export const soundOut = (track: Track, read: (offset: number, size: number) => Promise<Uint8Array>, port: MessagePort, lead = 2) => {
+  const listeners = new Set<(m: FromOut) => void>()
+  let epoch = 0, from = 0, ended = -1
+  let status: Extract<FromOut, { type: 'status' }> | undefined
+  const post = (m: ToOut, transfer: Transferable[] = []) => port.postMessage(m, transfer)
+  const d = decoding(track, read, (c, e) => post({ type: 'data', epoch: e, at: c.at, planes: c.planes }, c.planes.map((p) => p.buffer)))
+  const pump = () => {
+    const at = status && status.epoch === epoch ? status.read : from
+    const e = epoch
+    void d.pump(at + lead * track.rate).then(() => {
+      if (e === epoch && ended !== e && d.decoded() >= d.end) {
+        ended = e
+        post({ type: 'end', epoch: e, at: d.end })
+      }
+    })
+  }
+  port.onmessage = (event: MessageEvent<FromOut>) => {
+    const m = event.data
+    if (m.type === 'status') status = m
+    if (m.epoch === epoch) pump()
+    for (const l of listeners) l(m)
+  }
+  return {
+    /** the sound from sample `at`: what the output holds is dropped (after its fade out) */
+    seek: (at: number) => {
+      epoch = d.start(at)
+      from = at
+      status = undefined
+      post({ type: 'flush', epoch, at })
+      pump()
+      return epoch
+    },
+    play: () => post({ type: 'play' }),
+    stop: () => post({ type: 'stop' }),
+    listen: (l: (m: FromOut) => void) => { listeners.add(l); return () => listeners.delete(l) },
+    epoch: () => epoch,
+    stats: () => ({ ...d.stats(), status }),
+    close: () => { d.close(); port.onmessage = null; port.close() },
+  }
+}
+export type SoundOut = ReturnType<typeof soundOut>

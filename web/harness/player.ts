@@ -94,6 +94,12 @@ export type PlayPlan = {
   lose?: number
   /** after `after` ms of play a pause of `hold` ms, a seek to `seek` while paused (`hold` ms more), then play again */
   pause?: { after: number, hold: number, seek: number }
+  /** the sound played (to no device) and its clock the player's; `suspended`: its context never resumed */
+  sound?: { suspended?: boolean }
+  /** `times` pauses of `hold` ms, one every `every` ms of play: the clock's time and the sound's sample at each */
+  pauses?: { times: number, every: number, hold: number }
+  /** the page hidden (another tab in front) from `at` ms of play for `ms` */
+  hide?: { at: number, ms: number }
 }
 
 const post = async (name: string, body: string) => {
@@ -126,6 +132,13 @@ export const playRun = async (plan: PlayPlan) => {
   const o0 = performance.now()
   const open = await opened as Extract<Out, { type: 'opened' }>
   const openMs = performance.now() - o0
+  const { soundFor } = await import('../src/play/speaker.ts')
+  const speaker = plan.sound ? await soundFor(c.send, open.sound, { sink: 'none' }) : undefined
+  if (speaker) {
+    // the rig's page has the user's activation, so its context runs at once: a suspended one is made so
+    await (plan.sound?.suspended ? speaker.ctx.suspend() : speaker.resume())
+    speaker.tell()
+  }
   // the main thread's long tasks, when asked
   let blocks = 0
   const blocker = plan.block && setInterval(() => {
@@ -168,6 +181,24 @@ export const playRun = async (plan: PlayPlan) => {
       const resumed = await look()
       const of = (s: Stats['stats']) => ({ media: s.media, playing: s.playing, shown: s.totals.shown, head: s.head, late: s.totals.late, seeks: s.seeks.length, first: s.seeks.at(-1)?.picture })
       pauseResult = { paused: of(paused), held: of(held), sought: of(sought), resumed: of(resumed) }
+    } else if (plan.pauses) {
+      // each pause: the clock where it stood once the sound stopped, the sample the sound stopped at, and the sample
+      // it began again at when played
+      type S = Stats['stats']
+      const look = async () => (await c.ask<Stats>({ type: 'stats' })).stats
+      const span = (s: S) => (s.sound?.clock?.span ?? {}) as { sample?: number, endSample?: number }
+      const cycles: unknown[] = []
+      await sleep(plan.pauses.every)
+      for (let i = 0; i < plan.pauses.times; i++) {
+        c.send({ type: 'pause' })
+        await sleep(plan.pauses.hold)
+        const held = await look()
+        c.send({ type: 'play' })
+        await sleep(plan.pauses.every)
+        const again = await look()
+        cycles.push({ media: held.media, playing: held.playing, stopped: span(held).endSample, resumed: span(again).sample, after: again.media, late: again.totals.late })
+      }
+      pauseResult = cycles
     } else if (plan.seeks) {
       const truth = await truthOf(plan.truth ?? 'ep-all')
       for (const to of plan.seeks) {
@@ -221,6 +252,7 @@ export const playRun = async (plan: PlayPlan) => {
   } finally {
     if (blocker) clearInterval(blocker)
   }
+  const soundEnd = speaker && { state: speaker.ctx.state, base: speaker.ctx.baseLatency, output: speaker.ctx.outputLatency, heard: speaker.heard() }
   let last: Stats
   try {
     if (stuck) throw new Error(stuck)
@@ -233,5 +265,6 @@ export const playRun = async (plan: PlayPlan) => {
     last = { type: 'stats', stats: latest }
   }
   worker.terminate()
-  return { plan, stuck, openMs: Math.round(openMs), opened: open, blocks, final: last.stats, settled: last.settled, perShot: last.perShot, samples: samples.map((s) => ({ wall: s.wall, media: s.stats.media, head: s.stats.head, totals: s.stats.totals, share: s.stats.share, stages: s.stats.stages })), seeks: seekResults, pause: pauseResult, lost: c.lost, rebuilt: last.rebuilt, log: c.log }
+  await speaker?.close()
+  return { soundEnd, plan, stuck, openMs: Math.round(openMs), opened: open, blocks, final: last.stats, settled: last.settled, perShot: last.perShot, samples: samples.map((s) => ({ wall: s.wall, media: s.stats.media, head: s.stats.head, totals: s.stats.totals, share: s.stats.share, stages: s.stats.stages, sound: s.stats.sound?.clock, lag: s.stats.lag && { median: s.stats.lag.median, p99: s.stats.lag.p99, worst: s.stats.lag.worst } })), seeks: seekResults, pause: pauseResult, lost: c.lost, rebuilt: last.rebuilt, log: c.log }
 }

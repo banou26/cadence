@@ -6,6 +6,7 @@ import type { Bytes } from './mkv.ts'
 import type { Player } from './player.ts'
 import type { Picture, Tune } from './queue.ts'
 import type { Power } from '../device.ts'
+import type { Heard } from './speaker.ts'
 
 import { fileBytes, urlBytes } from './mkv.ts'
 import { player } from './player.ts'
@@ -16,10 +17,13 @@ export type In =
   | { type: 'peek', seek: number } | { type: 'lose' }
   /** a new canvas, after `lost`: the one before died with the GPU process (its refreshes stop with it) */
   | { type: 'canvas', canvas: OffscreenCanvas }
+  /** the worker's end of the sound's worklet port (src/play/speaker.ts), once; and the context's time heard now, every
+   * 100 ms or so (undefined while the context does not run) */
+  | { type: 'speaker', port: MessagePort } | { type: 'heard', heard?: Heard }
 
 export type Out =
   | { type: 'progress', what: string, done: number }
-  | { type: 'opened', duration: number, outputs: number, info: unknown }
+  | { type: 'opened', duration: number, outputs: number, info: unknown, sound: Player['sound'] }
   | { type: 'stats', id?: number, stats: ReturnType<Player['stats']>, settled?: Awaited<ReturnType<Player['settled']>>, perShot?: ReturnType<Player['perShot']>, rebuilt?: number }
   /** the device was lost: the player is started again at `at` (ms), playing if it played, on the canvas the page then
    * sends (when it gave one) */
@@ -46,6 +50,9 @@ export const serve = (post: (m: Out, transfer?: Transferable[]) => void) => {
   let playing = false
   let rebuilt = 0
   let canvasGiven: ((c: OffscreenCanvas) => void) | undefined
+  // the sound's port and what the page heard last: a player started again after a lost device takes them too
+  let port: MessagePort | undefined
+  let heard: Heard | undefined
   const start = async (m: Extract<In, { type: 'open' }>, bytes: Bytes, at?: number) => {
     const q = await player({
       bytes, record: m.record, canvas: m.canvas, power: m.power, tune: m.tune,
@@ -53,6 +60,8 @@ export const serve = (post: (m: Out, transfer?: Transferable[]) => void) => {
       progress: (what, done) => post({ type: 'progress', what, done }), rate: m.rate,
     })
     if (at !== undefined) q.seek(at)
+    if (port) q.attachSound(port)
+    q.heard(heard)
     if (playing) q.play()
     p = q
     void q.lost.then(async (why) => {
@@ -73,12 +82,14 @@ export const serve = (post: (m: Out, transfer?: Transferable[]) => void) => {
       if (m.type === 'open') {
         const bytes = m.file ? fileBytes(m.file) : await urlBytes(m.url!)
         const q = await start(m, bytes)
-        post({ type: 'opened', duration: q.duration, outputs: q.timeline.shots.at(-1)!.first + q.timeline.shots.at(-1)!.outputs, info: q.stats().info })
+        post({ type: 'opened', duration: q.duration, outputs: q.timeline.shots.at(-1)!.first + q.timeline.shots.at(-1)!.outputs, info: q.stats().info, sound: q.sound })
         timer = setInterval(() => { if (p) post({ type: 'stats', stats: p.stats(), rebuilt }) }, m.every ?? 500)
       } else if (m.type === 'play') { playing = true; p?.play() }
       else if (m.type === 'pause') { playing = false; p?.pause() }
       else if (m.type === 'lose') p?.lose()
       else if (m.type === 'canvas') canvasGiven?.(m.canvas)
+      else if (m.type === 'speaker') { port = m.port; p?.attachSound(port) }
+      else if (m.type === 'heard') { heard = m.heard; p?.heard(heard) }
       else if (m.type === 'seek') p?.seek(m.ms)
       else if (m.type === 'stats') {
         // while a lost device's player is started again, the answer waits for the new one

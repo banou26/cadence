@@ -6,6 +6,8 @@
  * origin common to the page and its worker (performance.timeOrigin + now). The page sends it to the worker every
  * 100 ms: a busy main thread only makes it older, the worker carries it on at the context's rate. */
 
+import type { In, Out } from './worker.ts'
+
 export type Heard = { ctx: number, at: number }
 
 export type SpeakerOptions = {
@@ -50,3 +52,16 @@ export const speaker = async (o: SpeakerOptions) => {
   }
 }
 export type Speaker = Awaited<ReturnType<typeof speaker>>
+
+/** The sound of an opened file given its output (the page's and the rig's way): a speaker at the track's rate, its port
+ * handed to the player's worker (`post`), and the context's time heard sent there every 100 ms and at each change of
+ * the context's state. Nothing when the file has no sound this browser decodes (`why` says why). */
+export const soundFor = async (post: (m: In, transfer?: Transferable[]) => void, sound: Extract<Out, { type: 'opened' }>['sound'], o: { sink?: 'none', volume?: number } = {}) => {
+  if (!sound || sound.why) return undefined
+  const s = await speaker({ rate: sound.rate, channels: sound.channels, sink: o.sink, volume: o.volume })
+  post({ type: 'speaker', port: s.port }, [s.port])
+  const tell = () => post({ type: 'heard', heard: s.heard() })
+  const timer = setInterval(tell, 100)
+  s.ctx.onstatechange = tell
+  return { ...s, tell, close: () => { clearInterval(timer); return s.close() } }
+}

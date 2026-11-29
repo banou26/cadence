@@ -32,15 +32,17 @@ export const urlBytes = async (url: string): Promise<Bytes> => {
   }
 }
 
-/** Reads ahead in blocks, so that many small reads in order cost few. */
+/** Reads ahead in blocks, so that many small reads in order cost few. Reads may overlap in time: each block's offset
+ * and bytes are set together, once read. */
 export const cached = (b: Bytes, block = 16 << 20) => {
-  let start = 0, bytes: Uint8Array = new Uint8Array(0)
+  let held: { start: number, bytes: Uint8Array } = { start: 0, bytes: new Uint8Array(0) }
   return async (offset: number, length: number) => {
-    if (offset < start || offset + length > start + bytes.length) {
-      start = offset
-      bytes = await b.read(offset, Math.min(b.size - offset, Math.max(length, block)))
+    let h = held
+    if (offset < h.start || offset + length > h.start + h.bytes.length) {
+      h = { start: offset, bytes: await b.read(offset, Math.min(b.size - offset, Math.max(length, block))) }
+      held = h
     }
-    return bytes.subarray(offset - start, offset - start + length)
+    return h.bytes.subarray(offset - h.start, offset - h.start + length)
   }
 }
 

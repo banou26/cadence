@@ -46,3 +46,17 @@ describe('a Matroska file of the parts the reference episode lacks', () => {
     expect([...annexB(Uint8Array.from(unit(1)), extra, 4)]).toEqual([0, 0, 0, 1, 2, 1, 0xaa])
   })
 })
+
+describe('the reads ahead', () => {
+  it('give each read its own bytes when reads overlap in time', async () => {
+    const { cached } = await import('../../src/play/mkv.ts')
+    const data = Uint8Array.from({ length: 4096 }, (_, i) => i & 0xff)
+    // a read of a far block answers late, one of a near block at once
+    const slow: Bytes = { size: data.length, read: async (o, n) => { await new Promise((r) => setTimeout(r, o >= 2048 ? 20 : 0)); return data.slice(o, o + n) } }
+    const read = cached(slow, 1024)
+    const [a, b] = await Promise.all([read(3000, 4), read(10, 4)])
+    expect([...a!]).toEqual([3000, 3001, 3002, 3003].map((x) => x & 0xff))
+    expect([...b!]).toEqual([10, 11, 12, 13])
+    expect([...await read(3001, 2)]).toEqual([3001 & 0xff, 3002 & 0xff])
+  })
+})

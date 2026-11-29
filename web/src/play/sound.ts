@@ -36,7 +36,8 @@ export const decoding = (track: Track, read: (offset: number, size: number) => P
   const fed: { ts: number, end: number }[] = []
   // the sample the packets fed so far end at, and the one the outputs placed so far end at
   let fedEnd = 0, decodedEnd = 0
-  let reading = false
+  // the epoch whose pump runs: one at a time, and an old one ending never lets a second of the new one start
+  let pumping: number | undefined
   const stats = { packets: 0, outputs: 0, jumps: 0, errors: [] as string[], samples: 0 }
   const output = (data: AudioData, e: number) => {
     try {
@@ -63,35 +64,35 @@ export const decoding = (track: Track, read: (offset: number, size: number) => P
   }
   const make = () => {
     const e = epoch
-    const d = new AudioDecoder({ output: (x) => output(x, e), error: (x) => { stats.errors.push(String(x)); if (decoder === d) decoder = undefined } })
+    // a failed decoder's packets in flight give nothing: the next decoder's outputs are placed by its own
+    const d = new AudioDecoder({ output: (x) => output(x, e), error: (x) => { stats.errors.push(String(x)); if (decoder === d) { decoder = undefined; fed.length = 0 } } })
     d.configure(config)
     return d
   }
   const pump = async (until: number) => {
-    if (reading) return
-    reading = true
+    const e = epoch
+    if (pumping === e) return
+    pumping = e
     try {
-      const e = epoch
       while (e === epoch && fedEnd < until && next < track.packets.length) {
         decoder ??= make()
         if (decoder.decodeQueueSize >= ahead) {
           await new Promise((r) => decoder!.addEventListener('dequeue', r, { once: true }))
           continue
         }
-        const p = track.packets[next]!
+        const p = track.packets[next++]!
         const bytes = await read(p.offset, p.size)
         if (e !== epoch) break
         const ts = Math.round((p.sample * 1e6) / track.rate)
         fed.push({ ts, end: p.sample + p.samples })
         decoder.decode(new EncodedAudioChunk({ type: 'key', timestamp: ts, duration: Math.round((p.samples * 1e6) / track.rate), data: bytes }))
         stats.packets++
-        next++
         fedEnd = p.sample + p.samples
       }
       // the stream's end: what the decoder holds is flushed out
       if (e === epoch && next >= track.packets.length && decoder && decoder.state === 'configured') await decoder.flush().catch(() => undefined)
     } finally {
-      reading = false
+      if (pumping === e) pumping = undefined
     }
   }
   return {
@@ -107,7 +108,7 @@ export const decoding = (track: Track, read: (offset: number, size: number) => P
       decodedEnd = fedEnd
       placed = undefined
       fed.length = 0
-      reading = false
+      pumping = undefined
       return epoch
     },
     pump,
@@ -161,7 +162,8 @@ export const soundOut = (track: Track, read: (offset: number, size: number) => P
     listen: (l: (m: FromOut) => void) => { listeners.add(l); return () => listeners.delete(l) },
     epoch: () => epoch,
     stats: () => ({ ...d.stats(), status }),
-    close: () => { d.close(); port.onmessage = null; port.close() },
+    /** the decode ended and the output stopped; the port is left open for the next player's sound */
+    close: () => { d.close(); post({ type: 'stop' }); port.onmessage = null },
   }
 }
 export type SoundOut = ReturnType<typeof soundOut>

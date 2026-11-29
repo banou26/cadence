@@ -9,6 +9,9 @@ import type { Job, Now, Picture, Queue, Tune } from './queue.ts'
 import type { Power } from '../device.ts'
 import type { Kind } from '../source/index.ts'
 import type { Moved } from '../render/host.ts'
+import type { SoundClock } from './clock.ts'
+import type { SoundOut } from './sound.ts'
+import type { Heard } from './speaker.ts'
 
 import { open } from '../device.ts'
 import { H, W } from '../host.ts'
@@ -20,9 +23,11 @@ import { stages } from '../source/decode.ts'
 import { repairOf } from '../source/host.ts'
 import { frameSource } from '../source/index.ts'
 import { submitter, tally } from '../submit.ts'
-import { monotonic } from './clock.ts'
-import { feedOfMkv } from './mkv.ts'
-import { dueOf, made, next, outputs, queueOf, readDone, ready, refresh, seek, timelineOf } from './queue.ts'
+import { monotonic, soundClock } from './clock.ts'
+import { cached, feedOfMkv } from './mkv.ts'
+import { dueOf, made, next, outputAt, outputs, queueOf, readDone, ready, refresh, seek, timelineOf } from './queue.ts'
+import { soundOut } from './sound.ts'
+import { trackOf } from './track.ts'
 
 export type Options = {
   bytes: Bytes
@@ -65,7 +70,19 @@ export const player = async (o: Options) => {
   // a capture's clock runs at `rate` of real time (every picture read back before it is due); the queue's costs are
   // then its media time, so that it decides as in play
   const rate = o.rate ?? 1
-  const clock = o.clock ?? monotonic(rate === 1 ? undefined : () => performance.now() * rate)
+  const frameMs = (1000 * record.fpsIn[1]) / record.fpsIn[0]
+  // The sound: the file's default audio track, when this browser decodes it; its clock is the player's (the page's
+  // until the page has an output for it and hears it), else the page's clock as before
+  const track = trackOf(feed.index)
+  const decodable = !!track?.config && rate === 1 && !!(await AudioDecoder.isConfigSupported(track.config).catch(() => undefined))?.supported
+  const soundInfo = track && {
+    codec: track.config?.codec ?? track.codec, rate: track.rate, channels: track.channels, language: track.language, name: track.name,
+    why: track.config ? (decodable ? undefined : `this browser does not decode ${track.config.codec}`) : track.why,
+    tracks: feed.index.audio.map((a) => ({ number: a.number, codec: a.codec, language: a.language, name: a.name, default: a.default, rate: a.out || a.rate, channels: a.channels })),
+  }
+  const sc: SoundClock | undefined = !o.clock && decodable ? soundClock({ rate: track!.rate, baseMs: base * frameMs }) : undefined
+  const clock = o.clock ?? sc ?? monotonic(rate === 1 ? undefined : () => performance.now() * rate)
+  let out: SoundOut | undefined
   let buffering = true
   const now = (): Now => ({ now: clock.now(), playing: clock.running(), buffering })
   const sub = submitter(g, pacer())
@@ -90,9 +107,15 @@ export const player = async (o: Options) => {
   // the refreshes while the clock runs: a gap of over 50 ms (three refreshes) holds a picture on the screen too long;
   // one of over 180 ms is what a long task of 200 ms on the thread that refreshes makes
   const refreshes = { count: 0, gaps: 0, held: 0, longest: 0, last: 0 }
+  // the picture against the clock at each refresh while it plays: the clock's time less the due time of the output on
+  // the screen (0 to one output when on time; more when a picture is held), in 0.1 ms bins up to 1 s, by minute of
+  // media time; and the clock against the page's at the first refresh of each minute of play
+  const lags = new Map<number, number[]>()
+  let lagWorst = 0
+  const pace: number[][] = []
   // per start or seek: the time to its first picture and to the clock let go, and that picture (its codes read back
   // once shown, for a check against the source)
-  const seeks: { to: number, at: number, first?: number, ready?: number, picture?: { k0: number, k1: number, frame?: number, shot: number }, codes?: Promise<ArrayBuffer> }[] = []
+  const seeks: { to: number, at: number, first?: number, ready?: number, picture?: { k0: number, k1: number, frame?: number, shot: number }, codes?: Promise<ArrayBuffer>, moved?: { sound: number, picture: number, after: number } }[] = []
   let userPaused = true
   let closed = false
   let ended = false
@@ -247,8 +270,22 @@ export const player = async (o: Options) => {
       refreshes.count++
       refreshes.last = w
     } else refreshes.last = 0
-    lastNow = c.now
     const p = refresh(q, c)
+    if (c.playing && q.shown && c.now > lastNow) {
+      const on = Math.min(outputAt(t, c.now), q.shown.k1 - 1)
+      const lag = c.now - dueOf(t, on)
+      const minute = Math.floor(c.now / 60_000)
+      if (!lags.has(minute)) {
+        lags.set(minute, Array.from({ length: 10_001 }, () => 0))
+        pace.push([Math.round(performance.now()), r3(c.now)])
+      }
+      lags.get(minute)![Math.min(10_000, Math.max(0, Math.round(lag * 10)))]!++
+      lagWorst = Math.max(lagWorst, lag)
+      // the first refresh after a start or seek at which the clock moved: the sound's time and the picture's
+      const s = seeks.at(-1)
+      if (s && !s.moved && c.now > s.to) s.moved = { sound: r3(c.now), picture: r3(dueOf(t, on)), after: r3(performance.now() - s.at) }
+    }
+    lastNow = c.now
     if (p && p.slot !== undefined) {
       if (d) {
         const d0 = performance.now()
@@ -292,7 +329,6 @@ export const player = async (o: Options) => {
 
   const stats = () => {
     // a source frame lasts 41.7 ms of media time
-    const frameMs = (1000 * record.fpsIn[1]) / record.fpsIn[0]
     const frames = played / frameMs
     const perFrame = (x: number) => (frames ? r3(x / frames) : 0)
     return {
@@ -314,6 +350,27 @@ export const player = async (o: Options) => {
       refresh: { count: refreshes.count, gaps: refreshes.gaps, held: refreshes.held, longest: r3(refreshes.longest) },
       seeks: seeks.map((s) => ({ to: s.to, first: s.first && r3(s.first), ready: s.ready && r3(s.ready), picture: s.picture })),
       errors: [...errors], uncaptured: [...g.uncaptured], lost,
+      sound: soundInfo && { ...soundInfo, clock: sc?.stats(), out: out?.stats() },
+      lag: lagOf(),
+      seekLags: seeks.map((s) => s.moved),
+    }
+  }
+  const lagOf = () => {
+    const at = (h: number[], f: number) => {
+      const n = h.reduce((a, x) => a + x, 0)
+      let seen = 0
+      for (let i = 0; i < h.length; i++) { seen += h[i]!; if (seen >= f * n) return i / 10 }
+      return 0
+    }
+    const all = Array.from({ length: 10_001 }, () => 0)
+    for (const h of lags.values()) h.forEach((x, i) => { all[i]! += x })
+    const minutes = [...lags.keys()].sort((a, b) => a - b)
+    const first = lags.get(minutes[0]!), last = lags.get(minutes.at(-1)!)
+    return {
+      refreshes: all.reduce((a, x) => a + x, 0), median: at(all, 0.5), p99: at(all, 0.99), worst: r3(lagWorst),
+      firstMinute: first && { minute: minutes[0], median: at(first, 0.5), p99: at(first, 0.99) },
+      lastMinute: last && { minute: minutes.at(-1), median: at(last, 0.5), p99: at(last, 0.99) },
+      pace: [...pace],
     }
   }
   const settled = async () => {
@@ -341,8 +398,20 @@ export const player = async (o: Options) => {
     lost: gone,
     /** the device lost on purpose (the rig's test of that path) */
     lose: () => device.destroy(),
+    /** the sound's output, by the port the page gives (the other end is its worklet's) */
+    attachSound: (port: MessagePort) => {
+      if (!sc || !track) return
+      out?.close()
+      const read = cached(o.bytes, 2 << 20)
+      out = soundOut(track, read, port)
+      sc.attach(out)
+    },
+    /** the context's time heard at a moment, or undefined while the page hears nothing */
+    heard: (h: Heard | undefined) => sc?.heard(h),
+    sound: soundInfo,
     close: async () => {
       closed = true
+      out?.close()
       wake?.()
       await producing
       await inflight

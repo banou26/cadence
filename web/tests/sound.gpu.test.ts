@@ -4,6 +4,9 @@ import type { Page } from 'playwright'
 
 import { existsSync } from 'node:fs'
 
+import { dueOf, timelineOf } from '../src/play/queue.ts'
+import { parse } from '../src/record/index.ts'
+import { recordText } from './cases.ts'
 import { call, openHarness, writeResult } from './rig.ts'
 
 // The sound (sound1) in the rig, which is muted and renders every context to no device: the default track of two
@@ -11,13 +14,17 @@ import { call, openHarness, writeResult } from './rig.ts'
 // the same track ($CADENCE_GOLDEN/sound/<name>.f32 by tools/sound.py; ep.mkv and ys.mkv links to the files).
 
 const GOLDEN = process.env.CADENCE_GOLDEN ?? ''
+const POWERS = ['default', 'low-power'] as const
+const t = timelineOf(parse(recordText('ep')))
+const at = (shot: number, k = 0) => dueOf(t, t.shots[shot]!.first + k)
+const OUTPUT = dueOf(t, 1)
 
 let page: Page
 let close: () => Promise<void>
 
 beforeAll(async () => {
-  for (const file of ['ep.mkv', 'ys.mkv', 'sound/ep.f32', 'sound/ys.f32']) {
-    if (!existsSync(`${GOLDEN}/${file}`)) throw new Error(`${file} is missing from $CADENCE_GOLDEN: the .mkv are links to the episodes, sound/ is tools/sound.py's`)
+  for (const file of ['ep.mkv', 'ys.mkv', 'ep-silent.mkv', 'sound/ep.f32', 'sound/ys.f32']) {
+    if (!existsSync(`${GOLDEN}/${file}`)) throw new Error(`${file} is missing from $CADENCE_GOLDEN: the .mkv are links to the episodes (ep-silent.mkv: ffmpeg -i ep.mkv -map 0:v:0 -c copy -t 240), sound/ is tools/sound.py's`)
   }
   ({ page, close } = await openHarness())
 })
@@ -72,5 +79,51 @@ describe('the sound through its output', () => {
       expect(underrun).toBe(false)
     }
     if (block) expect(r.blocks).toBeGreaterThanOrEqual(55)
+  })
+})
+
+type Sounded = { sounding: boolean, underruns: number, spans: number }
+
+describe.for(POWERS)('the player with its sound on %s', (power) => {
+  it('shows each output when the sound\'s clock says its time has come, the main thread taken 200 ms of every second', async () => {
+    const r = await call(page, 'playRun', [{ power, canvas: power === 'default', from: at(43), seconds: 13, sound: {}, block: { every: 1000, ms: 200 } }], 300_000)
+    writeResult(`sound-play-${power}.json`, r)
+    const f = r.final
+    expect(f.errors).toEqual([])
+    expect(r.blocks).toBeGreaterThanOrEqual(12)
+    const clock = f.sound!.clock as Sounded
+    expect(clock.sounding).toBe(true)
+    expect(clock.underruns).toBe(0)
+    expect((f.sound!.out as { errors: string[] }).errors).toEqual([])
+    expect(f.totals.late).toBe(0)
+    expect(f.totals.dropped).toBe(0)
+    // the output on the screen is the one due at the sound's time: never more than one output behind it
+    expect(f.lag.worst).toBeLessThanOrEqual(OUTPUT + 0.01)
+    expect(f.lag.median).toBeGreaterThan(2)
+    // the sound and the picture start together: the clock's first step after the start is the sound's first sample
+    const moved = f.seekLags.at(-1)!
+    expect(moved.sound - at(43)).toBeLessThan(OUTPUT)
+    expect(moved.sound - moved.picture).toBeLessThan(OUTPUT)
+  })
+})
+
+describe('the player\'s clock without the sound', () => {
+  it('is the page\'s, as before, when the file has no audio track', async () => {
+    const r = await call(page, 'playRun', [{ power: 'default', canvas: true, file: 'ep-silent.mkv', from: at(43), seconds: 8, sound: {} }], 300_000)
+    writeResult('sound-none.json', r)
+    expect(r.final.errors).toEqual([])
+    expect(r.final.sound).toBeUndefined()
+    expect(r.final.media).toBeGreaterThan(at(43) + 7000)
+    expect(r.final.totals.late).toBe(0)
+  })
+
+  it('is the page\'s while the context is suspended (never resumed: the autoplay rule without a click)', async () => {
+    const r = await call(page, 'playRun', [{ power: 'default', canvas: true, from: at(43), seconds: 8, sound: { suspended: true } }], 300_000)
+    writeResult('sound-suspended.json', r)
+    expect(r.final.errors).toEqual([])
+    expect(r.soundEnd!.state).toBe('suspended')
+    expect((r.final.sound!.clock as Sounded).sounding).toBe(false)
+    expect(r.final.media).toBeGreaterThan(at(43) + 7000)
+    expect(r.final.totals.late).toBe(0)
   })
 })

@@ -54,8 +54,9 @@ export type Sound = {
  * never runs back (monotonic within a seek). `hold` stops the sound and the clock runs on to where the sound really
  * stops (a fade of 5 ms after the latency of the output), `running` true until then; `run` plays from the very sample
  * it stopped at. Without a sound attached, or while the page hears nothing (`heard(undefined)`: no context, or one
- * not running), it is the page's clock (`monotonic`'s rules), on from where the sound's clock stood. `wall` is the
- * clock `heard` is stamped by, in ms. */
+ * not running), it is the page's clock (`monotonic`'s rules), on from where the sound's clock stood; so it is from the
+ * moment the track's last sample is heard (the output's `ended`) until a seek. `wall` is the clock `heard` is stamped
+ * by, in ms. */
 export const soundClock = (o: { rate: number, baseMs?: number, wall?: () => number }) => {
   const wall = o.wall ?? (() => performance.timeOrigin + performance.now())
   const base = o.baseMs ?? 0
@@ -64,17 +65,22 @@ export const soundClock = (o: { rate: number, baseMs?: number, wall?: () => numb
   let sound: Sound | undefined
   let map: Heard | undefined
   let want = false, last = 0, epoch = -1
+  // the sound's track has ended (its last sample played, or a seek past it): the clock goes on as the page's from
+  // the moment that sample is heard, until a seek asks for the sound again (a track's sound may end before its
+  // picture: the reference episode's by a second)
+  let over = false
   // the page's clock (while no sound is heard)
   let anchor = 0, since = 0
   let span: { frame: number, sample: number, end?: number, endSample?: number } | undefined
-  const stats = { switches: 0, spans: 0, underruns: 0 }
+  const stats = { switches: 0, spans: 0, underruns: 0, ended: 0 }
   // the last calls and messages, with the page's time: what a run that went wrong did
   const events: (string | number)[][] = []
   const note = (...e: (string | number)[]) => {
     events.push([Math.round(wall() % 1e7), ...e])
     if (events.length > 40) events.shift()
   }
-  const live = () => !!(sound && map)
+  const hearing = () => !!(sound && map)
+  const live = () => hearing() && !over
   const frameHeard = () => (map!.ctx + (wall() - map!.at) / 1000) * o.rate
   const value = () => {
     if (!live()) return want ? anchor + (wall() - since) : anchor
@@ -114,7 +120,8 @@ export const soundClock = (o: { rate: number, baseMs?: number, wall?: () => numb
     },
     set: (ms: number) => {
       last = ms
-      if (live()) {
+      if (hearing()) {
+        over = false
         span = undefined
         epoch = sound!.seek(sampleOf(ms))
       } else {
@@ -126,10 +133,18 @@ export const soundClock = (o: { rate: number, baseMs?: number, wall?: () => numb
     attach: (s: Sound) => {
       const at = now()
       sound = s
+      over = false
       s.listen((m) => {
         if (m.type !== 'status') note(m.type, m.epoch, epoch, m.frame, m.sample, map ? Math.round(frameHeard()) : -1)
         if (m.epoch !== epoch) return
         if (m.type === 'start') { span = { frame: m.frame, sample: m.sample }; stats.spans++ }
+        else if (m.type === 'ended' && map) {
+          // the page's clock from the end's sample, at the moment its frame is heard
+          over = true
+          anchor = msOf(m.sample)
+          since = map.at + (m.frame / o.rate - map.ctx) * 1000
+          stats.ended++
+        }
         else if (m.type === 'stop' && span) {
           span.end = m.frame
           span.endSample = m.sample

@@ -130,6 +130,19 @@ describe('the sound\'s output', () => {
     for (let i = 8; i < 700; i++) expect(left[i]).toBeCloseTo(value(i, 0), 6)
   })
 
+  it('says the track ended once its last sample is played, and at once when a seek lands past it (check-sound1)', () => {
+    const o = made()
+    o.queue.push(chunk(0, 500), { type: 'end', epoch: 0, at: 500 }, { type: 'play' })
+    const { posts } = run(o, 8)
+    const stop = posts.find((m) => m.type === 'stop') as { frame: number }
+    expect(posts.filter((m) => m.type === 'ended')).toEqual([{ type: 'ended', epoch: 0, frame: stop.frame, sample: 500 }])
+    // a seek past the track's end, while playing: nothing to play, the end said at once
+    o.queue.push({ type: 'flush', epoch: 1, at: 1000 }, { type: 'end', epoch: 1, at: 600 })
+    const after = run(o, 3, 8 * 128)
+    expect(after.posts.filter((m) => m.type === 'ended')).toEqual([{ type: 'ended', epoch: 1, frame: 8 * 128, sample: 1000 }])
+    expect(after.posts.filter((m) => m.type === 'start')).toEqual([])
+  })
+
   it('passes over a gap in the samples: fades out before it, starts again at the chunk after it', () => {
     // a start longer than a quantum and a fade, as the real one (0.2 s)
     const o = { ...made(), start: 200 }

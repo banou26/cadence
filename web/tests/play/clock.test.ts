@@ -199,6 +199,47 @@ describe('the sound\'s clock', () => {
     expect(seen[(1100 - 0) / 10]! - seen[1000 / 10]!).toBeCloseTo(0, 6)
   })
 
+  it('runs on past the sound\'s end as the page\'s clock, stands at a hold, and hears the sound again after a seek (check-sound1)', () => {
+    // a track's sound ends a second or so before its last picture (the reference episode: 1421.925 s, 1422.9 s)
+    let wall = 0
+    const c = soundClock({ rate: 48000, wall: () => wall })
+    const f = fake()
+    c.attach(f.sound)
+    c.heard({ ctx: 0, at: 0 })
+    c.run()
+    f.say({ type: 'start', epoch: f.epoch(), frame: 0, sample: 0 })
+    // the last sample is rendered at frame 48000 (1 s): heard then, here at once (no latency in this mapping)
+    wall = 900
+    f.say({ type: 'stop', epoch: f.epoch(), frame: 48_000, sample: 48_000, underrun: false })
+    f.say({ type: 'ended', epoch: f.epoch(), frame: 48_000, sample: 48_000 })
+    expect(c.now()).toBeCloseTo(900, 6)
+    wall = 1000
+    expect(c.now()).toBeCloseTo(1000, 6)
+    wall = 1600
+    expect(c.now()).toBeCloseTo(1600, 6)
+    expect(c.running()).toBe(true)
+    c.hold()
+    wall = 2000
+    expect(c.now()).toBeCloseTo(1600, 6)
+    expect(c.running()).toBe(false)
+    c.run()
+    wall = 2100
+    expect(c.now()).toBeCloseTo(1700, 6)
+    // no heard of the page while past the end moves it back to the sound
+    c.heard({ ctx: 2.1, at: wall })
+    expect(c.now()).toBeCloseTo(1700, 6)
+    // a seek back into the sound: the sound is asked for, and the clock is its again
+    c.hold()
+    c.set(500)
+    expect(f.calls.at(-1)).toEqual(['seek', 24_000])
+    c.run()
+    expect(f.calls.at(-1)).toEqual(['play'])
+    expect(c.now()).toBe(500)
+    f.say({ type: 'start', epoch: f.epoch(), frame: 2.2 * 48000, sample: 24_000 })
+    wall = 2300
+    expect(c.now()).toBeCloseTo(600, 6)
+  })
+
   it('becomes the page\'s clock from where it stood when the page stops hearing, and the sound\'s again after', () => {
     let wall = 0
     const c = soundClock({ rate: 48000, wall: () => wall })

@@ -10,7 +10,8 @@
  * - `flush` (a seek) drops every chunk and sets `read` to its sample, after the fade out a playing output takes
  *   first: messages after a flush wait until then. Chunks of an older epoch are dropped.
  * - It posts `start` (the frame a playing span begins at and its sample) and `stop` (the frame it ends at and the
- *   sample after its last) as they happen, and `status` (where it reads, where the samples ahead end) every
+ *   sample after its last) as they happen, `ended` once a playing output is at the track's end (it played the last
+ *   sample, or a seek put it past it), and `status` (where it reads, where the samples ahead end) every
  *   `every` quanta. A frame is the context's: currentFrame at a quantum's start plus the sample's place in it.
  */
 
@@ -25,6 +26,8 @@ export type FromOut =
   | { type: 'start', epoch: number, frame: number, sample: number }
   | { type: 'stop', epoch: number, frame: number, sample: number, underrun: boolean }
   | { type: 'status', epoch: number, frame: number, read: number, ahead: number, underruns: number, playing: boolean }
+  /** the track's last sample was played (or a seek landed past it) at `frame`: nothing more comes in this epoch */
+  | { type: 'ended', epoch: number, frame: number, sample: number }
 
 export type Out = {
   epoch: number
@@ -35,6 +38,8 @@ export type Out = {
   mode: 'silent' | 'in' | 'on' | 'out'
   ramp: number
   end: number
+  /** the track's end said in this epoch */
+  ended: boolean
   queue: ToOut[]
   underruns: number
   quanta: number
@@ -44,7 +49,7 @@ export type Out = {
 }
 
 export const outOf = (rate: number): Out => ({
-  epoch: 0, chunks: [], read: 0, want: false, mode: 'silent', ramp: 0, end: Infinity, queue: [], underruns: 0, quanta: 0,
+  epoch: 0, chunks: [], read: 0, want: false, mode: 'silent', ramp: 0, end: Infinity, ended: false, queue: [], underruns: 0, quanta: 0,
   fade: Math.round(rate * 0.005), start: Math.round(rate * 0.2), every: 8,
 })
 
@@ -67,7 +72,7 @@ const apply = (o: Out, m: ToOut) => {
   } else if (m.type === 'play') o.want = true
   else if (m.type === 'stop') o.want = false
   else if (m.type === 'end') { if (m.epoch === o.epoch) o.end = m.at }
-  else { o.epoch = m.epoch; o.chunks = []; o.read = m.at; o.end = Infinity }
+  else { o.epoch = m.epoch; o.chunks = []; o.read = m.at; o.end = Infinity; o.ended = false }
 }
 
 // a raised cosine from 0 to 1 over the fade
@@ -86,6 +91,8 @@ export const render = (o: Out, out: Float32Array[], frame: number, post: (m: Fro
   const pendingFlush = o.queue[0]?.type === 'flush'
   const n = out[0]!.length
   for (const ch of out) ch.fill(0)
+  // where in this quantum the output fell silent (its stop's frame)
+  let silentFrom = 0
   if (o.mode === 'silent' && o.want && !pendingFlush) {
     // a gap in the samples (a jump in the stream) is passed over: the output starts again at the chunk after it
     const e = o.read + ahead(o)
@@ -126,8 +133,13 @@ export const render = (o: Out, out: Float32Array[], frame: number, post: (m: Fro
       const underrun = o.want && !pendingFlush && o.read < o.end
       if (underrun) o.underruns++
       o.mode = 'silent'
+      silentFrom = i
       post({ type: 'stop', epoch: o.epoch, frame: frame + i, sample: o.read, underrun })
     }
+  }
+  if (o.mode === 'silent' && o.want && !pendingFlush && !o.ended && o.read >= o.end) {
+    o.ended = true
+    post({ type: 'ended', epoch: o.epoch, frame: frame + silentFrom, sample: o.read })
   }
   if (++o.quanta % o.every === 0) post({ type: 'status', epoch: o.epoch, frame, read: o.read, ahead: ahead(o), underruns: o.underruns, playing: o.mode !== 'silent' })
 }

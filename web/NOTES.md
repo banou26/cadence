@@ -1232,3 +1232,75 @@ rig's Chrome is muted (`--mute-audio`); whether an AudioContext's clock runs und
 - Sound (above); a display rate other than the rig's; the first prepare's cost on a fresh engine on the AMD part
   (16 to 22 ms, check-web1) is not separated from the trial's measure.
 - Times on a quiet machine: none was had.
+
+## The check of the player (check-play1, 2026-11-29)
+
+Every number below from my own runs (`out/agents/check-play1/`, account `check.md`), on snapshots of one tree, one job
+on the card at a time; the 5090 carried 9 to 12 other processes at every sample and the machine a load of 3 to 48
+(other agents): every time is an upper bound. No game ran.
+
+**As it was.** npm test 134 of 134 (with `$CADENCE_GOLDEN` and `$CADENCE_VIDEO`), check clean, the GPU suite 294 of
+294. Mutations of my own: of ten on `queue.ts` seven stayed green, of ten on `player.ts`, `worker.ts` and `mkv.ts`
+eight; each now red (tests below) or its rule taken out (the trial's own lead check, dead: a shot is put on trial only
+within the lead; `e.forget()` at a seek: a frame in the store is the same picture after a seek, the producer serial).
+The play test's "late 0" after seeks failed 3 of 8 runs for mutations that cannot touch it: flaky on a shared card.
+
+**The contract** (`tests/play/contract.test.ts`, the simulated screen at every refresh): one mode a shot by
+construction (a shot slowing in its middle stays converted, the screen never holds a source picture of it); never out
+of order by construction; an output whose refresh found another picture on the screen is always counted (late,
+dropped or unreadable): "a picture shown for two outputs" is kept only by that count; a picture 5 ms late is counted
+late (it was not, before); a seek lands on its picture, paused or not. Also tested now: a paused refresh, the clock
+held while the preroll is on the GPU, an old make failing after a seek, a homography shot, the GUARD, a made Matroska
+file (BlockGroups, a time before its cluster, a CRA unit), the player paused, the zoom 247 decided by this device, the
+stream's end.
+
+**Repaired.**
+- The first output of a kind on a fresh engine cost 8.3 ms on the 5090 (0.7 later) and 15.7 on the AMD part (about
+  5): a trial measured so ruled out its shot and, through the cost it left, the moved shots after it without a trial.
+  It is now made once untimed first (`player.ts`, `warm`). Forty seeks into moved shots: falls back 1 of 40 then 0 of
+  40 on the 5090; 7 of 40 then 5 of 40 on the AMD part (4 of them the zoom 247, which falls back in steady play
+  there too; 1 the first seek of a fresh page, whose trial right after the seek cost 7.4 ms for about 5).
+- A lost device: the player went on counting outputs as shown on a dead device. Now it stops, the worker posts `lost`
+  with the media time, the page hands it a NEW canvas (the old one dies with the GPU process: the worker's refreshes
+  stop with it, measured) and a new player starts at that time, playing if it played. Chrome's GPU process crashed on
+  purpose in the rig (CDP `Browser.crashGpuProcess`): the device lost ("A valid external Instance reference no longer
+  exists"), the GPU process back and the file indexed again in about 6 s, the first picture 1.4 s after, then 0 late.
+  The screen is blank (black on the page) for those 7 s. A hang of the GPU process (the first run's stall) could not be
+  made in the rig (CDP opens no chrome://gpuhang); the stall's own logs hold nothing (no kernel line, no Chrome line,
+  card memory under half).
+- The page: Play pressed while the file is read was lost (the button said Pause, nothing played); the numbers line
+  counted outputs from 0, not from the last seek ("shown 196 of 42616" after a seek); a file dropped again was not
+  taken (Chrome opened it in a new tab); a wrong file's message wiped the picker. All four repaired; the bar is
+  disabled until the file is open.
+
+**The whole reference episode, my runs** (HEAD 46fa27e, before the repairs above): 5090 and AMD part each 0 late, 0
+dropped, 16 unreadable (the stream's last frames, only a flush gives them: right by the source's rule, and the
+reference shows them), 8 of 8 and 7 of 8 moved shots converted (247 behind on the AMD part, a zoom output 17 ms), the
+loop 15.8 and 16.2 ms a source frame (38 and 39%), memory flat by quarter (renderer 573 to 592 MB; the 5090 GPU
+process 1622 to 1632 MiB, the AMD part's VRAM 670 to 678). Twenty seeks of mine (five into a moved shot's middle,
+five onto a cut): 20 of 20 on each adapter, every source picture right, the first picture at a median 218 and 366 ms.
+The main thread taken 200 ms of every second: ten minutes on the 5090, five on the AMD part, 0 late.
+
+**The H.264 episode** (Youjo Senki S2 01; its record from run 1871 at the pushed head 74ed55b: 899 shots, 18 moved),
+played whole with the machine's load at 17 to 54 (the HEVC runs: 3 to 6), so not comparable: the 5090 910 late, 781
+dropped (one stall of about 6 s in source shots 626 and 627, not on the AMD part, and the last shots), 15 of 18
+converted; the AMD part 36 late, 23 dropped (the last shot), 6 of 18 converted; reads cost about twice the HEVC ones
+(copyTo 12.7 to 12.9 ms against 6.5 to 7.0); memory flat; five seeks 5 of 5 on each, every source picture right. The
+player now keeps its reads over 250 ms (`stats.slowReads`), for the next such stall.
+
+**The video**: `out/agents/check-play1/see/ep-210-252s-shots40-44-45-player-60fps.mp4`, 42.0 s of the reference
+episode (2,518 outputs at 60000/1001, shots 39 to 51: 40, 44 and 45 converted, the shots between at source timing),
+every picture the worker made in the rig read back and assembled output by output. The capture ran the clock at 0.075
+of real time with the costs in that clock's time (`rate`), so that the queue decided as in play (40, 44 and 45
+converted, as in the real-time run) and no output was late (0 late, 0 dropped).
+
+**The suites.** npm test 147 of 147, check clean. The GPU suite on my tree before the lost-device and page repairs:
+299 of 299 (load 4); on the final tree: 7 failed of 306 with the machine's load at 31 to 50 and the 5090 at 99% from
+other agents' jobs: six real-time checks of the player (in-order reads up to 81 ms a frame, slower than real time) and
+the scout's "no submit runs long" (100.5 ms); the author's own player tests on the original HEAD failed the same way
+in the same hour (3 of 5): the load's, not the code's. Every new test passed alone at lower load.
+
+**Left**, in the order I would build it: the stream's last frames without a flush (a chunk fed after the last unit);
+the source shown while a lost device's player starts again (7 s of black now); H.264 reads timed on a quiet machine
+(twice the HEVC cost here, the codec or the load not separated); a trial right after a seek on the AMD part (about 1.5
+times steady); a GPU process that hangs instead of crashing (not made in the rig); the page timed without screenshots.

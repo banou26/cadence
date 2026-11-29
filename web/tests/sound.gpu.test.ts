@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test'
 
 import type { Page } from 'playwright'
+import type { SoundEvent } from '../harness/sound-check.ts'
 
 import { existsSync, realpathSync } from 'node:fs'
 
@@ -80,6 +81,37 @@ describe('the sound through its output', () => {
     }
     if (block) expect(r.blocks).toBeGreaterThanOrEqual(55)
   })
+})
+
+describe('the sound over five minutes (check-sound1)', () => {
+  // 30 events 9.5 s apart: two pauses of 250 ms, then a seek, and again; the 4th and 9th seeks made while paused. The
+  // places sought are spread over the episode, none near its end.
+  const events = (() => {
+    const out: SoundEvent[] = []
+    for (let i = 0; i < 30; i++) {
+      const at = 5000 + i * 9500
+      if (i % 3 !== 2) { out.push({ at, type: 'stop' }, { at: at + 250, type: 'play' }); continue }
+      const to = 20 + ((i * 7919) % 1380) + (i % 5) * 0.137
+      if (i === 11 || i === 26) out.push({ at, type: 'stop' }, { at: at + 100, type: 'seek', to }, { at: at + 350, type: 'play' })
+      else out.push({ at, type: 'seek', to })
+    }
+    return out
+  })()
+  it('plays every sample once at its place across 20 pauses and 10 seeks, the main thread taken, and never clicks', async () => {
+    const r = await call(page, 'soundRun', [{ file: 'ep.mkv', name: 'ep', from: 700.25, seconds: 300, events, block: { every: 1000, ms: 200 } }], 600_000)
+    writeResult('sound-run-ep.json', r)
+    expect(r.failure).toBeUndefined()
+    expect((r.stats as { errors: string[] }).errors).toEqual([])
+    expect(r.clicks).toBe(0)
+    // the first start, one after each pause, and one after each seek (the two made while paused start once)
+    expect(r.spans).toBe(1 + 20 + 10 - 2 + 2)
+    expect(r.misstarts).toBe(0)
+    expect(r.underruns).toBe(0)
+    expect(r.compared).toBeGreaterThan(290 * 48000)
+    expect(r.over).toBe(0)
+    expect(r.worst).toBeLessThan(1e-5)
+    expect(r.loud).toBe(0)
+  }, 700_000)
 })
 
 type Sounded = { sounding: boolean, underruns: number, spans: number }

@@ -88,7 +88,8 @@ scope.onmessage = async (e) => {
         expected = c.at + c.planes[0]!.length
       }
       const golden = new Float32Array((await want.read(at * track.channels * 4, count * track.channels * 4)).slice().buffer)
-      results.push({ place, at, first: chunks[0]?.at, chunks: chunks.length, gaps, decodeMs, ...compare(planes, golden, at, track.channels), stats: d.stats() })
+      // where the samples given end: never past the track's last sample (ffmpeg's count, its DiscardPadding dropped)
+      results.push({ place, at, first: chunks[0]?.at, last: expected, end: d.end, chunks: chunks.length, gaps, decodeMs, ...compare(planes, golden, at, track.channels), stats: d.stats() })
       d.close()
     }
     scope.postMessage({ codec: track.codec, config: { ...track.config, description: undefined }, rate: track.rate, channels: track.channels, packets: track.packets.length, jumps: track.jumps, indexMs, results })

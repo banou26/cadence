@@ -1017,6 +1017,18 @@ def test_a_tear_counts_where_two_outputs_within_a_second_show_it(monkeypatch, de
     assert scored(case, instants=[1.4, 3.4])['torn twice'] == 0
 
 
+def test_a_second_is_twenty_four_frames(device):
+    """The window of `torn twice` is one second of source: the shot's six frames again from frame 24 on, torn alike,
+    count from outputs 24 frames apart and not from 24.4."""
+    case = canopy(device, (12, 40))
+    pick = [*range(6), *[5] * 18, *range(6)]
+    frames = torch.stack([case.frames[k] for k in pick])
+    again = Layered(frames, [t._replace(matrices=t.matrices[pick]) for t in case.tracks],
+                    lambda n, without=frozenset(): case.layers(pick[n]))
+    assert scored(again, instants=[2.4, 26.4])['torn twice'] > 50
+    assert scored(again, instants=[2.4, 26.8])['torn twice'] == 0
+
+
 def test_what_holds_with_a_held_drawing_is_not_a_tear(device):
     """Paint a neighbour proves moving beside a drawing proven to hold, or that a neighbour able to tell denies, is
     held with the drawing, not torn from what moves: a figure redrawn on threes, credit text held with a margin of

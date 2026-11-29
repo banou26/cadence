@@ -13,7 +13,8 @@ export type Packet = {
   /** the first sample it gives, and how many */
   sample: number
   samples: number
-  /** samples dropped from its decoded end (the block's DiscardPadding) */
+  /** samples dropped from its decoded end (the block's DiscardPadding; a negative one, padding at the front, drops
+   * nothing) */
   trim: number
 }
 
@@ -114,7 +115,7 @@ export const trackOf = (index: Index): Track | undefined => {
     const samples = duration(f.head)
     if (samples === undefined && f.lace > 0) { why = `laced ${t.codec} blocks of unknown durations`; config = undefined }
     const n = samples ?? Math.round((((s.frames[i + 1]?.time ?? f.time) - f.time) * ns * rate) / 1e9)
-    packets.push({ offset: f.offset, size: f.size, sample: next, samples: n, trim: f.discard ? Math.round((f.discard * rate) / 1e9) : 0 })
+    packets.push({ offset: f.offset, size: f.size, sample: next, samples: n, trim: f.discard && f.discard > 0 ? Math.round((f.discard * rate) / 1e9) : 0 })
     next += n
   }
   return { codec: t.codec, language: t.language, name: t.name, rate, channels, config, why, packets, preroll, jumps }

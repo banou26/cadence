@@ -100,6 +100,31 @@ describe('the sound\'s track in a made Matroska file', () => {
     expect(ascOf(Uint8Array.from([0x2b, 0x11, 0x88, 0x00]))).toEqual({ aot: 5, core: 24000, out: 48000 })
   })
 
+  it('re-anchors at a packet missing (20 ms), never at a block time rounded to the ms (check-sound1)', async () => {
+    const { file } = made()
+    const index = await indexOf(bytesOf(file))
+    const shift = (from: number, ms: number) => ({ ...index, sound: { ...index.sound!, frames: index.sound!.frames.map((f, i) => (i >= from ? { ...f, time: f.time + ms } : f)) } })
+    // block 120 ms starts a block of its own (lace 0): 20 ms later, as if one Opus packet were not in the file
+    const gap = trackOf(shift(6, 20))!
+    expect(gap.jumps).toBe(1)
+    expect(gap.packets[6]!.sample).toBe(140 * 48 - 312)
+    const rounded = trackOf(shift(6, 1))!
+    expect(rounded.jumps).toBe(0)
+    expect(rounded.packets[6]!.sample).toBe(6 * 960 - 312)
+  })
+
+  it('reads a negative DiscardPadding as negative, and trims nothing by it (check-sound1)', async () => {
+    const { file } = made()
+    // the block group's DiscardPadding, 2.5 ms (0x2625a0), made -2.5 ms in the same three bytes (0xd9da60)
+    const at = file.findIndex((_, i) => file[i] === 0x75 && file[i + 1] === 0xa2 && file[i + 6] === 0x26 && file[i + 7] === 0x25 && file[i + 8] === 0xa0)
+    expect(at).toBeGreaterThan(0)
+    const neg = file.slice()
+    neg.set([0xd9, 0xda, 0x60], at + 6)
+    const index = await indexOf(bytesOf(neg))
+    expect(index.sound!.frames.at(-1)!.discard).toBe(-2_500_000)
+    expect(trackOf(index)!.packets.at(-1)!.trim).toBe(0)
+  })
+
   it('re-anchors the count where the block times jump (a gap in the stream), and says when a codec is not played', async () => {
     const { file } = made()
     const index = await indexOf(bytesOf(file))
@@ -113,9 +138,9 @@ describe('the sound\'s track in a made Matroska file', () => {
   })
 })
 
-// The track of two real episodes ($CADENCE_GOLDEN/<name>.mkv, links to the files) against what ffmpeg demuxes and
-// decodes of it (tools/sound.py into $CADENCE_GOLDEN/sound/): every packet's bytes, and each packet's first sample
-// against the count of the samples ffmpeg decodes before it. Skipped without them.
+// The track of three real episodes, Opus 48 kHz, AAC 44.1 and 48 kHz ($CADENCE_GOLDEN/<name>.mkv, links to the files),
+// against what ffmpeg demuxes and decodes of it (tools/sound.py into $CADENCE_GOLDEN/sound/): every packet's bytes,
+// and each packet's first sample against the count of the samples ffmpeg decodes before it. Skipped without them.
 const GOLDEN = process.env.CADENCE_GOLDEN ?? ''
 const diskBytes = (path: string): Bytes => {
   const fd = openSync(path, 'r')
@@ -134,7 +159,7 @@ const diskBytes = (path: string): Bytes => {
   }
 }
 
-describe.for(['ep', 'ys'])('the sound\'s track of the episode %s', (name) => {
+describe.for(['ep', 'ys', 'lh'])('the sound\'s track of the episode %s', (name) => {
   const have = !!GOLDEN && existsSync(join(GOLDEN, `${name}.mkv`)) && existsSync(join(GOLDEN, 'sound', `${name}.json`))
   it.skipIf(!have)('gives every packet ffmpeg gives, byte for byte, each at the sample ffmpeg\'s decode puts it', async () => {
     const want = JSON.parse(readFileSync(join(GOLDEN, 'sound', `${name}.json`), 'utf8')) as { sizes: number[], frames: number[], rate: number, channels: number, samples: number }

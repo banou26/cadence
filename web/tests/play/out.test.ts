@@ -109,6 +109,27 @@ describe('the sound\'s output', () => {
     expect(Math.abs(gain(second[1]![0]!, 32) - gain(first[1]![31]!, 31))).toBeLessThan(0.05)
   })
 
+  it('fades out whole before every underrun, whatever is left when the samples run short (check-sound1)', () => {
+    // a fade begun under a fade's length from the end would be cut off at the signal: a click
+    for (let length = 200; length < 700; length++) {
+      const o = made()
+      o.queue.push(chunk(0, length), { type: 'play' })
+      const { posts, left } = run(o, 8)
+      const stop = posts.find((m) => m.type === 'stop') as { frame: number, underrun: boolean }
+      expect(stop.underrun).toBe(true)
+      expect(Math.abs(left[stop.frame - 1]!)).toBeLessThan(0.05 * Math.abs(value(stop.frame - 1, 0)))
+    }
+  })
+
+  it('takes nothing of an older epoch after a flush: neither its samples nor its end (check-sound1)', () => {
+    const o = made()
+    o.queue.push({ type: 'flush', epoch: 1, at: 0 }, chunk(0, 300, 0, 0.25), { type: 'end', epoch: 0, at: 300 }, chunk(0, 2000, 1), { type: 'play' })
+    const { posts, left } = run(o, 6)
+    expect(o.end).toBe(Infinity)
+    expect(posts.filter((m) => m.type === 'stop')).toEqual([])
+    for (let i = 8; i < 700; i++) expect(left[i]).toBeCloseTo(value(i, 0), 6)
+  })
+
   it('passes over a gap in the samples: fades out before it, starts again at the chunk after it', () => {
     // a start longer than a quantum and a fade, as the real one (0.2 s)
     const o = { ...made(), start: 200 }

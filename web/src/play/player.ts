@@ -115,7 +115,7 @@ export const player = async (o: Options) => {
   const pace: number[][] = []
   // per start or seek: the time to its first picture and to the clock let go, and that picture (its codes read back
   // once shown, for a check against the source)
-  const seeks: { to: number, at: number, first?: number, ready?: number, picture?: { k0: number, k1: number, frame?: number, shot: number }, codes?: Promise<ArrayBuffer>, moved?: { sound: number, picture: number, after: number } }[] = []
+  const seeks: { to: number, at: number, first?: number, ready?: number, picture?: { k0: number, k1: number, frame?: number, shot: number }, codes?: Promise<ArrayBuffer>, moved?: { sound: number, picture: number, after: number, sample?: number } }[] = []
   let userPaused = true
   let closed = false
   let ended = false
@@ -283,7 +283,7 @@ export const player = async (o: Options) => {
       lagWorst = Math.max(lagWorst, lag)
       // the first refresh after a start or seek at which the clock moved: the sound's time and the picture's
       const s = seeks.at(-1)
-      if (s && !s.moved && c.now > s.to) s.moved = { sound: r3(c.now), picture: r3(dueOf(t, on)), after: r3(performance.now() - s.at) }
+      if (s && !s.moved && c.now > s.to) s.moved = { sound: r3(c.now), picture: r3(dueOf(t, on)), after: r3(performance.now() - s.at), sample: sc?.stats().span?.sample }
     }
     lastNow = c.now
     if (p && p.slot !== undefined) {

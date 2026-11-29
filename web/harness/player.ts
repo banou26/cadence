@@ -188,7 +188,8 @@ export const playRun = async (plan: PlayPlan) => {
       const look = async () => (await c.ask<Stats>({ type: 'stats' })).stats
       const span = (s: S) => (s.sound?.clock?.span ?? {}) as { sample?: number, endSample?: number }
       const cycles: unknown[] = []
-      await sleep(plan.pauses.every)
+      // the first pause once the sound plays (the picture's preroll and the sound's start take a second or so)
+      await sleep(plan.pauses.every + 1500)
       for (let i = 0; i < plan.pauses.times; i++) {
         c.send({ type: 'pause' })
         await sleep(plan.pauses.hold)
@@ -196,7 +197,8 @@ export const playRun = async (plan: PlayPlan) => {
         c.send({ type: 'play' })
         await sleep(plan.pauses.every)
         const again = await look()
-        cycles.push({ media: held.media, playing: held.playing, stopped: span(held).endSample, resumed: span(again).sample, after: again.media, late: again.totals.late })
+        const events = (held.sound?.clock as { events?: unknown[] } | undefined)?.events
+        cycles.push({ media: held.media, playing: held.playing, stopped: span(held).endSample, resumed: span(again).sample, after: again.media, late: again.totals.late, ...(span(held).endSample === undefined ? { events } : {}) })
       }
       pauseResult = cycles
     } else if (plan.seeks) {

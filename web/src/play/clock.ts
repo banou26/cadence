@@ -68,6 +68,12 @@ export const soundClock = (o: { rate: number, baseMs?: number, wall?: () => numb
   let anchor = 0, since = 0
   let span: { frame: number, sample: number, end?: number, endSample?: number } | undefined
   const stats = { switches: 0, spans: 0, underruns: 0 }
+  // the last calls and messages, with the page's time: what a run that went wrong did
+  const events: (string | number)[][] = []
+  const note = (...e: (string | number)[]) => {
+    events.push([Math.round(wall() % 1e7), ...e])
+    if (events.length > 40) events.shift()
+  }
   const live = () => !!(sound && map)
   const frameHeard = () => (map!.ctx + (wall() - map!.at) / 1000) * o.rate
   const value = () => {
@@ -93,12 +99,14 @@ export const soundClock = (o: { rate: number, baseMs?: number, wall?: () => numb
     now,
     running: () => want || (live() && !!span && (span.end === undefined || frameHeard() < span.end)),
     run: () => {
+      note('run', want ? 1 : 0, Math.round(now()))
       if (want) return
       want = true
       if (live()) sound!.play()
       else since = wall()
     },
     hold: () => {
+      note('hold', want ? 1 : 0, Math.round(now()))
       if (!want) return
       if (live()) sound!.stop()
       else anchor = now()
@@ -119,6 +127,7 @@ export const soundClock = (o: { rate: number, baseMs?: number, wall?: () => numb
       const at = now()
       sound = s
       s.listen((m) => {
+        if (m.type !== 'status') note(m.type, m.epoch, epoch, m.frame, m.sample, map ? Math.round(frameHeard()) : -1)
         if (m.epoch !== epoch) return
         if (m.type === 'start') { span = { frame: m.frame, sample: m.sample }; stats.spans++ }
         else if (m.type === 'stop' && span) {
@@ -137,7 +146,7 @@ export const soundClock = (o: { rate: number, baseMs?: number, wall?: () => numb
       if (!was && live()) toSound(at)
     },
     sounding: live,
-    stats: () => ({ ...stats, sounding: live(), span: span && { ...span } }),
+    stats: () => ({ ...stats, sounding: live(), span: span && { ...span }, events: [...events] }),
   }
 }
 export type SoundClock = ReturnType<typeof soundClock>

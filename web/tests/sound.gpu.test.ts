@@ -100,10 +100,11 @@ describe.for(POWERS)('the player with its sound on %s', (power) => {
     // the output on the screen is the one due at the sound's time: never more than one output behind it
     expect(f.lag.worst).toBeLessThanOrEqual(OUTPUT + 0.01)
     expect(f.lag.median).toBeGreaterThan(2)
-    // the sound and the picture start together: the clock's first step after the start is the sound's first sample
+    // the sound and the picture start together: the sound from the start's own sample, and at the first refresh after
+    // the clock moved the output on the screen is the one due at the sound's time
     const moved = f.seekLags.at(-1)!
-    expect(moved.sound - at(43)).toBeLessThan(OUTPUT)
-    expect(moved.sound - moved.picture).toBeLessThan(OUTPUT)
+    expect(moved.sample).toBe(Math.round(at(43) * 48))
+    expect(moved.sound - moved.picture).toBeLessThanOrEqual(OUTPUT + 0.01)
   })
 })
 
@@ -125,5 +126,36 @@ describe('the player\'s clock without the sound', () => {
     expect((r.final.sound!.clock as Sounded).sounding).toBe(false)
     expect(r.final.media).toBeGreaterThan(at(43) + 7000)
     expect(r.final.totals.late).toBe(0)
+  })
+})
+
+describe('the player with its sound paused and moved', () => {
+  it('stops the sound at a pause and plays it again from the very sample it stopped at, the clock held there', async () => {
+    const r = await call(page, 'playRun', [{ power: 'default', canvas: true, from: at(43), sound: {}, pauses: { times: 10, every: 700, hold: 250 } }], 300_000)
+    writeResult('sound-pauses.json', r)
+    expect(r.final.errors).toEqual([])
+    const cycles = r.pause as { media: number, playing: boolean, stopped?: number, resumed?: number }[]
+    expect(cycles).toHaveLength(10)
+    for (const x of cycles) {
+      expect(x.playing).toBe(false)
+      expect(x.resumed).toBe(x.stopped)
+      expect(Math.abs(x.media - (x.stopped! * 1000) / 48000)).toBeLessThan(0.01)
+    }
+    expect((r.final.sound!.clock as Sounded).underruns).toBe(0)
+  })
+
+  it.for(POWERS)('lands a seek\'s sound on its time, and its picture with it (%s)', async (power) => {
+    const seeks = [at(10, 3) + 5, at(44, 40) + 3, at(200, 7) + 9, at(300) + 1, at(540, 11) + 4]
+    const r = await call(page, 'playRun', [{ power, canvas: power === 'default', sound: {}, seeks, after: 800 }], 300_000)
+    writeResult(`sound-seeks-${power}.json`, r)
+    expect(r.final.errors).toEqual([])
+    const moved = r.final.seekLags.slice(1) as { sound: number, picture: number, sample?: number }[]
+    expect(moved).toHaveLength(seeks.length)
+    moved.forEach((m, i) => {
+      // the sound's first sample is the seek's, and the output on the screen is the one due at the sound's time
+      expect(m.sample).toBe(Math.round(seeks[i]! * 48))
+      expect(m.sound - m.picture).toBeLessThanOrEqual(OUTPUT + 0.01)
+    })
+    expect((r.final.sound!.clock as Sounded).underruns).toBe(0)
   })
 })

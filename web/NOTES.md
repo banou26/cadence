@@ -1295,7 +1295,7 @@ of real time with the costs in that clock's time (`rate`), so that the queue dec
 converted, as in the real-time run) and no output was late (0 late, 0 dropped).
 
 **The suites.** npm test 147 of 147, check clean. The GPU suite on my tree before the lost-device and page repairs:
-299 of 299 (load 4); on the final tree: 7 failed of 306 with the machine's load at 31 to 50 and the 5090 at 99% from
+299 of 299 (load 4); on the final tree: 7 failed of 301 with the machine's load at 31 to 50 and the 5090 at 99% from
 other agents' jobs: six real-time checks of the player (in-order reads up to 81 ms a frame, slower than real time) and
 the scout's "no submit runs long" (100.5 ms); the author's own player tests on the original HEAD failed the same way
 in the same hour (3 of 5): the load's, not the code's. Every new test passed alone at lower load.

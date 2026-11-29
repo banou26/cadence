@@ -74,7 +74,9 @@ export const TUNE: Tune = { lead: 60, slots: 26, layers: 32, margin: 1.25, guard
  * measures on this device (its first output made) before the shot is committed. */
 export const COSTS = { read: 25, pan: 12, zoom: 20, source: 6 }
 
-export type Decision = { shot: number, mode: Mode, why?: Why, at: number, slack: number, need?: number }
+/** A shot's mode as decided: when (media ms), the least margin of its projection, the time it needed, the epoch (a seek
+ * makes a new one) and the cost of an output of its kind then. */
+export type Decision = { shot: number, mode: Mode, why?: Why, at: number, slack: number, need?: number, epoch: number, cost?: number }
 
 export type ShotCount = { late: number, dropped: number, unreadable: number, shown: number }
 
@@ -308,7 +310,7 @@ const behind = (q: Queue, c: Now) => {
 }
 
 const decide = (q: Queue, shot: number, mode: Mode, c: Now, why?: Why, slack = Infinity, need?: number, list?: Picture[]) => {
-  q.decisions.push({ shot, mode, why, at: c.now, slack, need })
+  q.decisions.push({ shot, mode, why, at: c.now, slack, need, epoch: q.epoch, cost: q.costs[q.t.shots[shot]!.kind] })
   q.pictures.push(...(list ?? picturesOf(q.t, shot, mode, q.count)))
   q.trial = undefined
   q.shot = shot + 1
@@ -366,7 +368,6 @@ export const next = (q: Queue, c: Now): Job => {
       const { shot, pictures } = q.trial
       const first = pictures[0]!
       if (first.state === 'todo') {
-        if (first.k0 - q.head >= lead) return idle(q)
         if (q.read < 0 || q.read <= first.hi) return readJob(q, first.hi, first.lo)
         if (missingIn(q, first)) { decide(q, shot, 'source', c, 'unreadable'); continue }
         const slot = q.free.pop()

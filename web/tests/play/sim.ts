@@ -44,6 +44,8 @@ export type SimOptions = {
   /** a make's passes on the GPU: the producer goes on once it has issued them (its `cost`), the picture is made when
    * the GPU has done them, in order behind every pass before */
   gpu?: (job: Job) => number
+  /** a make whose passes fail (the engine threw): it comes back not made */
+  fail?: (job: Job) => boolean
 }
 
 export type Shown = { wall: number, media: number, head: number, picture: Picture, epoch: number }
@@ -71,6 +73,7 @@ export const simulate = (t: Timeline, o: SimOptions) => {
   let idle = false
   let nextRefresh = 0
   const shown: Shown[] = []
+  const screen: { head: number, on?: Picture, epoch: number }[] = []
   const violations: string[] = []
   const makes: { job: Job, head: number, inUse: number, listed: number }[] = []
   const reads: { from: number, to: number, seek: boolean, wall: number }[] = []
@@ -111,7 +114,7 @@ export const simulate = (t: Timeline, o: SimOptions) => {
         gpuFree = Math.max(gpuFree, wall) + o.gpu(job)
         onGpu.push({ job, end: gpuFree, cost: cost + o.gpu(job) })
         inFlight = Math.max(inFlight, onGpu.length)
-      } else made(q, job, now(), true, cost)
+      } else made(q, job, now(), !o.fail?.(job), cost)
     }
     start()
   }
@@ -143,7 +146,7 @@ export const simulate = (t: Timeline, o: SimOptions) => {
     if (busy && busy.end === wall) { finish(); continue }
     if (onGpu.length && onGpu[0]!.end === wall) {
       const done = onGpu.shift()!
-      if (done.job.do === 'make') made(q, done.job, now(), true, done.cost)
+      if (done.job.do === 'make') made(q, done.job, now(), !o.fail?.(done.job), done.cost)
       if (idle && !busy) start()
       continue
     }
@@ -155,11 +158,13 @@ export const simulate = (t: Timeline, o: SimOptions) => {
       const f = firstPicture.at(-1)!
       if (f.shownAt === undefined) f.shownAt = wall
     }
+    // what the screen holds at this refresh: the last picture shown (a refresh that shows none keeps it)
+    if (running) screen.push({ head: outputAt(t, media()), on: shown.at(-1)?.epoch === q.epoch ? shown.at(-1)!.picture : undefined, epoch: q.epoch })
     if (buffering && ready(q)) { buffering = false; if (!paused) go() }
     if (idle && !busy) start()
     if (ended && !busy && !onGpu.length && media() >= (t.shots.at(-1)!.first + t.shots.at(-1)!.outputs) * 1001 / 60) break
   }
-  return { q, shown, violations, makes, reads, firstPicture, wall, inFlight }
+  return { q, shown, screen, violations, makes, reads, firstPicture, wall, inFlight }
 }
 
 /** The rules a run is held to, whatever its costs: each shown picture is the one of the output due (its window holds

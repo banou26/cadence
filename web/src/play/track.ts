@@ -27,7 +27,9 @@ export type Track = {
   config?: AudioDecoderConfig
   why?: string
   packets: Packet[]
-  /** the samples decoded before a seek's time so that it is right there (Opus: the SeekPreRoll, 80 ms; AAC: two frames) */
+  /** the samples decoded before a seek's time so that it is right there: Opus half a second (after the file's 80 ms
+   * SeekPreRoll the first tenth of a second still differs from a decode from the start by up to 7e-3, measured; after
+   * half a second by 2e-7), AAC two frames (equal) */
   preroll: number
   /** block times and counted places that parted by more than 2 ms */
   jumps: number
@@ -79,7 +81,7 @@ export const trackOf = (index: Index): Track | undefined => {
   if (t.codec === 'A_OPUS') {
     rate = 48000
     channels = t.priv[9] ?? channels
-    preroll = Math.round(((t.preroll || 80_000_000) * rate) / 1e9)
+    preroll = Math.max(Math.round((t.preroll * rate) / 1e9), rate / 2)
     config = { codec: 'opus', sampleRate: rate, numberOfChannels: channels, description: t.priv }
     duration = (h) => opusSamples(h >> 8, h & 0xff)
   } else if (t.codec === 'A_AAC' || t.codec.startsWith('A_AAC/')) {

@@ -83,3 +83,14 @@ export const soundProbe = async (ms = 2000) => ({
   // the default sink: the rig's Chrome is muted, so nothing is heard; asked only to learn whether its clock runs
   device: await contextClock('default', ms).catch((e: unknown) => String(e)),
 })
+
+/** The sound of `file` decoded in a worker at each of `places` (s) for `seconds`, every sample held to ffmpeg's decode
+ * (harness/sound-worker.ts). */
+export const soundSamples = async (file: string, name: string, places: number[], seconds = 10) => {
+  const w = new Worker(new URL('./sound-worker.ts', import.meta.url), { type: 'module' })
+  const got = new Promise<unknown>((r) => { w.onmessage = (e) => r(e.data) })
+  w.postMessage({ file, name, places, seconds })
+  const out = await got
+  w.terminate()
+  return out
+}

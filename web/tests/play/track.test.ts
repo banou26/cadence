@@ -69,9 +69,9 @@ describe('the sound\'s track in a made Matroska file', () => {
     expect(t.packets.map((p) => p.sample)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8].map((i) => i * 960 - 312))
     expect(t.packets.at(-1)!.trim).toBe(120)
     expect(t.jumps).toBe(0)
-    expect(t.preroll).toBe(3840)
+    expect(t.preroll).toBe(24000)
     expect(startOf(t, 0)).toBe(0)
-    expect(startOf(t, 3840 + 1000)).toBe(1)
+    expect(startOf(t, 24000 + 1000)).toBe(1)
     expect(startOf(t, 1e9)).toBe(8)
   })
 

@@ -13,8 +13,11 @@ Golden arrays are not in git: `tools/golden.py` (the scout's) and `tools/record.
 1. `cd web && npm ci --ignore-scripts` once, then `npm run dev` (the dev server on 127.0.0.1:4560).
 2. Open http://127.0.0.1:4560/play/ in Chrome (`?power=low-power` plays on the integrated GPU).
 3. Choose the episode's .mkv with the picker, or drop it on the page: its record is found by the file's name among `tests/golden/record-*.json` (or drop its record .json together with it).
+   With no record dropped and an oracle of the file in `tests/golden/oracle-*.json` (the reference episode's), the tab makes the record itself: the analyst starts when the file is opened and reads ahead of the play head, also while paused; a shot it has not finished in time plays at source timing, whole (a record dropped with the file is played as it is, and nothing is analysed).
+   What it analysed is kept in this browser (IndexedDB) for this file: a seek back, or the page opened again, converts it at once.
 4. Play and Pause (or Space), and the bar to seek to any time.
    The sound plays after the click on Play (the browser's rule); Mute and the slider set its volume.
    The picture follows the sound's clock; a sound this Chrome cannot decode is named in the line, and the episode plays silent.
 5. The line below counts the outputs shown (of those due since the last seek or start), those late (the latest, ms), the shots converted and those fallen back (and why), and the loop's ms of each 41.7 ms source frame; after a lost GPU the player starts again at its time by itself, and the line says so.
+   Before the sound: the analysis, its lead on the play head in seconds and the share of the file analysed, or `analysis: off, this GPU is too slow` where it ended itself.
    It ends with the sound's codec, its lead on the picture in ms (median and 99%) and its underruns.

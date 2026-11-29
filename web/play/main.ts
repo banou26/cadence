@@ -1,26 +1,40 @@
+import type { In as AIn, Out as AOut } from '../src/analyse/worker.ts'
 import type { In, Out } from '../src/play/worker.ts'
 
+import { emptyOf } from '../src/analyse/store.ts'
 import { soundFor } from '../src/play/speaker.ts'
+import { parse, stringify } from '../src/record/index.ts'
 
+import oracleEp from '../tests/golden/oracle-ep.json?raw'
 import recordEp from '../tests/golden/record-ep.json?raw'
 import recordYs from '../tests/golden/record-ys.json?raw'
 
 // The owner's page (play1, sound1): the viewer's file chosen or dropped, its record found by the file's name, the canvas
 // handed to the player's worker, the sound's output (src/play/speaker.ts: its context resumed by the click on Play, the
 // browser's rule) and the controls. The main thread does nothing else: every picture is made and drawn by the worker at
-// its own refreshes, and the worker feeds the sound's worklet itself.
+// its own refreshes, and the worker feeds the sound's worklet itself. With no record given (ahead1), the tab makes its
+// own: the analyst's worker (src/analyse) starts when the file is opened, reads ahead of the play head the page passes
+// it twice a second, and each entry it posts goes to the player; slice 1 takes the verdicts of the stages not built yet
+// from the reference's record of the file (the oracle, found by the file's name). A record .json dropped with the file
+// is played as it is, and no analyst runs.
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T
 const drop = $<HTMLDivElement>('drop'), input = $<HTMLInputElement>('file'), say = $<HTMLSpanElement>('say')
 const toggle = $<HTMLButtonElement>('toggle'), bar = $<HTMLInputElement>('seek'), time = $<HTMLSpanElement>('time'), numbers = $<HTMLDivElement>('numbers')
 const mute = $<HTMLButtonElement>('mute'), volume = $<HTMLInputElement>('volume')
 const known = [recordEp, recordYs]
+const oracles = [oracleEp]
 const params = new URLSearchParams(location.search)
 const power = params.get('power') === 'low-power' ? 'low-power' : 'default'
 // ?sink=none renders the sound to no device (the rig's runs of this page)
 const sink = params.get('sink') === 'none' ? 'none' : undefined
 
 let worker: Worker | undefined
+let analyst: Worker | undefined
+let analysis: Extract<AOut, { type: 'stats' }>['stats'] | undefined
+let analysisOff: string | undefined
+let head = { ms: 0, playing: false, late: 0 }
+setInterval(() => analyst?.postMessage({ type: 'head', ...head } satisfies AIn), 500)
 let duration = 1, playing = false, dragging = false, restarts = 0
 let speaker: Awaited<ReturnType<typeof soundFor>>
 let soundWhy: string | undefined
@@ -45,12 +59,18 @@ const start = async (files: File[]) => {
   const video = files.find((f) => !f.name.endsWith('.json'))
   if (!video) return void (say.textContent = 'No video file among those given.')
   const given = await Promise.all(files.filter((f) => f.name.endsWith('.json')).map((f) => f.text()))
-  const record = [...given, ...known].find((r) => (JSON.parse(r) as { media?: { name?: string } }).media?.name === video.name)
+  const named = (r: string) => (JSON.parse(r) as { media?: { name?: string } }).media?.name === video.name
+  // a record given wins and stops the analysis; else the analyst makes it, from the oracle of the file; else a known one
+  const oracle = given.some(named) ? undefined : oracles.find(named)
+  const record = oracle ? stringify(emptyOf(parse(oracle), undefined)) : [...given, ...known].find(named)
   if (!record) return void (say.textContent = `No record for "${video.name}": drop its record .json together with it.`)
   drop.hidden = true
   $<HTMLDivElement>('player').hidden = false
   // a file given again: the player before is ended, and a canvas handed to a worker once is replaced by a new one
   worker?.terminate()
+  analyst?.terminate()
+  analyst = analysis = analysisOff = undefined
+  head = { ms: 0, playing: false, late: 0 }
   void speaker?.close()
   speaker = undefined
   playing = false
@@ -87,15 +107,34 @@ const start = async (files: File[]) => {
     }
     if (m.type === 'stats') {
       const s = m.stats, tt = s.totals
+      head = { ms: s.media, playing: s.playing, late: tt.late + tt.dropped }
       if (!dragging) bar.value = String(s.media)
       time.textContent = `${clockText(s.media)} / ${clockText(duration)}`
       numbers.textContent = `${s.buffering ? 'buffering - ' : ''}outputs shown ${tt.shown} of ${s.due}, late ${tt.late} (latest ${Math.round(tt.latest)} ms), ` +
         `shots converted ${s.converted.length}, fallen back ${s.fellBack.length}${s.fellBack.length ? ` (${s.fellBack.map((f) => `${f.shot}: ${f.why}`).join(', ')})` : ''}, ` +
         `unreadable ${tt.unreadable}, loop ${s.loop} ms of 41.7 (${Math.round(s.share * 100)}%)${restarts ? `, GPU lost and started again ${restarts}` : ''}; ` +
-        soundText(s)
+        `${analysisText(oracle !== undefined)}${soundText(s)}`
     }
   }
   send({ type: 'open', file: video, record, canvas, power, every: 250 }, [canvas])
+  if (oracle) {
+    analyst = new Worker(new URL('../src/analyse/worker-entry.ts', import.meta.url), { type: 'module' })
+    analyst.onmessage = (event: MessageEvent<AOut>) => {
+      const m = event.data
+      if (m.type === 'entry') send({ type: 'entry', shot: m.shot })
+      if (m.type === 'stats') analysis = m.stats
+      if (m.type === 'ended') analysisOff = /seeds cost|speed/.test(m.why) ? 'analysis: off, this GPU is too slow' : `analysis: off (${m.why})`
+      if (m.type === 'error') analysisOff = `analysis: failed (${m.message.split('\n')[0]})`
+    }
+    analyst.postMessage({ type: 'open', file: video, oracle, power, head: { ms: 0, playing: false } } satisfies AIn)
+  }
+}
+
+// the analysis: its lead on the play head and the share of the file analysed, or why it is off
+const analysisText = (on: boolean) => {
+  if (analysisOff) return `${analysisOff}; `
+  if (!analysis) return on ? 'analysis: starting; ' : ''
+  return `analysis: ${analysis.lead.toFixed(1)} s ahead, ${(analysis.share * 100).toFixed(1)}% of the file${analysis.paused ? ' (paused: the player was late)' : ''}; `
 }
 
 input.onchange = () => void start([...(input.files ?? [])])

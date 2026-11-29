@@ -38,6 +38,12 @@ type Plan = {
   /** the store emptied before the run */
   clear?: boolean
   canvas?: boolean
+  /** the player's pictures from media `from` to `to` ms posted as they are made (a label under hash/: their SHA-256),
+   * its clock at `rate` of real time */
+  capture?: { from: number, to: number, label: string }
+  rate?: number
+  /** the store's record of the file returned at the end */
+  dump?: boolean
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -92,7 +98,7 @@ export const aheadRun = async (plan: Plan) => {
     document.body.append(el)
     const canvas = plan.canvas === false ? undefined : el.transferControlToOffscreen()
     const record = plan.player === 'grow' ? stringify({ ...parse(oracle), version: 2, made: { by: 'tab', commit: '', run: '' }, shots: [] }) : await (await fetch(`/golden/${plan.player}`)).text()
-    psend({ type: 'open', url: file, record, canvas, power: plan.power, every: 500 }, canvas ? [canvas] : [])
+    psend({ type: 'open', url: file, record, canvas, power: plan.power, every: 500, capture: plan.capture, rate: plan.rate }, canvas ? [canvas] : [])
   }
   const pask = (m: { type: 'stats' | 'close' }) => new Promise<POut>((resolve) => { const n = ++pid; pwait.set(n, resolve); player!.postMessage({ ...m, id: n }) })
 
@@ -137,13 +143,13 @@ export const aheadRun = async (plan: Plan) => {
   try {
     if (player) for (let i = 0; i < 1200 && !playerOpened && !pFailure; i++) await sleep(50)
     if (pFailure) throw new Error(`player: ${pFailure}`)
+    // the player at its starting place before Play: the head the analyst is told
+    if (player && from) player.postMessage({ type: 'seek', ms: from } satisfies PIn)
     const wait = Math.max(0, (plan.pause ?? 0) - (epoch() - t0))
     await sleep(wait)
     const played = epoch()
-    if (player) {
-      if (from) player.postMessage({ type: 'seek', ms: from } satisfies PIn)
-      player.postMessage({ type: 'play' } satisfies PIn)
-    } else playAt = played
+    if (player) player.postMessage({ type: 'play' } satisfies PIn)
+    else playAt = played
     const playWall = r3(played - t0)
     const duration = (() => { const r = parse(oracle); const l = r.shots.at(-1)!; return ((l.first + l.outputs) * 1000 * r.fpsOut[1]) / r.fpsOut[0] })()
     const until = Math.min(duration, from + (plan.seconds ?? Infinity) * 1000)
@@ -170,7 +176,9 @@ export const aheadRun = async (plan: Plan) => {
     const afinal = analyst ? (await aask({ type: 'stats' })) as Extract<AOut, { type: 'stats' }> : undefined
     if (analyst) await aask({ type: 'stop' })
     if (player) await pask({ type: 'close' })
+    const stored = plan.dump ? await storeDump() : undefined
     return {
+      stored,
       plan, playWall, opened, ended, entries, heads: heads.filter((_, k) => k % 2 === 0),
       analyst: afinal && { stats: afinal.stats, log: afinal.log, stored: afinal.stored, samples: astats.map((s) => ({ wall: s.wall, head: s.stats.head.ms, lead: s.stats.lead, share: s.stats.share, entries: s.stats.counts.entries, frames: s.stats.frames.analysed, paused: s.stats.paused })) },
       player: pfinal && { final: pfinal.stats, settled: pfinal.settled, perShot: pfinal.perShot, samples: pstats.filter((_, k) => k % 2 === 0) },

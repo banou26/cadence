@@ -36,6 +36,7 @@ export type Options = {
   capture?: { from: number, to: number, take: (p: Picture, codes: ArrayBuffer) => Promise<void> }
   progress?: (what: string, done: number) => void
   clock?: Clock
+  rate?: number
 }
 
 const r3 = (x: number) => Math.round(x * 1000) / 1000
@@ -61,7 +62,10 @@ export const player = async (o: Options) => {
     },
   })
   const q: Queue = queueOf(t, o.tune)
-  const clock = o.clock ?? monotonic()
+  // a capture's clock runs at `rate` of real time (every picture read back before it is due); the queue's costs are
+  // then its media time, so that it decides as in play
+  const rate = o.rate ?? 1
+  const clock = o.clock ?? monotonic(rate === 1 ? undefined : () => performance.now() * rate)
   let buffering = true
   const now = (): Now => ({ now: clock.now(), playing: clock.running(), buffering })
   const sub = submitter(g, pacer())
@@ -75,6 +79,10 @@ export const player = async (o: Options) => {
     return moved.get(i)!
   }
   let prepared = -1
+  // the outputs due in the plays before the last start or seek, and in this one (from its first counted output)
+  let dueBefore = 0
+  const dueNow = () => Math.max(0, Math.min(q.seen, outputs(t) - 1) - q.count + 1)
+  const warm = new Set<string>()
   const ms = stages()
   // what the producer spends, by job kind, and the media time played
   const busy = { read: 0, make: 0, gpu: 0, wait: 0, reads: 0, makes: 0, longestRead: 0, longestMake: 0 }
@@ -91,6 +99,16 @@ export const player = async (o: Options) => {
   let wake: (() => void) | undefined
   const sleep = () => new Promise<void>((r) => { wake = r })
   const errors: string[] = []
+  const slowReads: number[][] = []
+  // A lost device (the GPU process gone, or the device destroyed) ends the play: nothing more is made, shown or
+  // counted, and `lost` says why (the worker then starts a new player at the same time)
+  let lost: string | undefined
+  const gone = device.lost.then((x) => {
+    if (closed) return undefined
+    lost = `${x.reason}: ${x.message}`
+    wake?.()
+    return lost
+  })
 
   const doRead = async (job: Extract<Job, { do: 'read' }>) => {
     const r0 = performance.now()
@@ -108,7 +126,9 @@ export const player = async (o: Options) => {
     busy.read += took
     busy.reads += job.to - job.from + 1
     busy.longestRead = Math.max(busy.longestRead, took)
-    readDone(q, job, got.verdict === 'frames' ? [] : [...new Set([...got.failed, ...got.flushed])].map((n) => n - base), took)
+    // a read over 250 ms: its frames, its time and the media time at its end (a stall's cause; at most 50 kept)
+    if (took > 250 && slowReads.length < 50) slowReads.push([job.from, job.to, Math.round(took), Math.round(clock.now()), got.passes, got.rejected.length])
+    readDone(q, job, got.verdict === 'frames' ? [] : [...new Set([...got.failed, ...got.flushed])].map((n) => n - base), took * rate)
     traced('read', job.from, job.to, r0)
   }
   // the jobs after each start or seek, for a look at where the time went: [what, first, last, ms from the seek to its
@@ -124,10 +144,19 @@ export const player = async (o: Options) => {
   // cost learned is the producer's own time to issue it plus those passes' time on the GPU's clock (a wait for the GPU
   // would make every output cost the round trip of a submit: 4 ms on the 5090)
   const doMake = async (job: Extract<Job, { do: 'make' }>) => {
-    const m0 = performance.now()
     const p = job.picture
     const s = t.shots[p.shot]!
     const target = ring[job.slot]!
+    // The first output of a kind on this engine costs several times a later one (check-play1, forty seeks into moved
+    // shots: a pan 8.3 ms on the 5090 for 0.7, 15.7 ms on the AMD part for 5), and a trial measured so ruled out its
+    // shot and the moved shots after it. It is made once untimed first: the trial measures what the kind costs.
+    if (p.kind !== 'source' && !warm.has(p.kind)) {
+      warm.add(p.kind)
+      const m = movedOf(p.shot)
+      await sub.group(p.kind, [e.output(planOf(m, (p.k0 * t.step[0]) / t.step[1] - s.a), m.tau, target, s.a)], tally()).catch(() => undefined)
+      await device.queue.onSubmittedWorkDone()
+    }
+    const m0 = performance.now()
     const tl = tally()
     let ok = true
     try {
@@ -176,9 +205,10 @@ export const player = async (o: Options) => {
         captured = captured.then(async () => { await o.capture!.take(p, await codes); capturing-- })
         if (capturing > 6) await captured
       }
-      made(q, job, now(), ok, cost)
+      if (lost) return
+      made(q, job, now(), ok, cost * rate)
       traced(p.kind, p.k0, p.k1, m0, [issued, gpu])
-    })
+    }).catch((error) => { errors.push(String(error)) })
     inflight = done
     // the first output of a moved shot on trial is what the decision waits for
     if (p.trial) await done
@@ -188,7 +218,7 @@ export const player = async (o: Options) => {
   let capturing = 0
 
   const produce = async () => {
-    while (!closed) {
+    while (!closed && !lost) {
       const job = next(q, now())
       if (job.do === 'read') await doRead(job)
       else if (job.do === 'make') await doMake(job)
@@ -203,7 +233,7 @@ export const player = async (o: Options) => {
   }
 
   const tick = () => {
-    if (closed) return
+    if (closed || lost) return
     const c = now()
     const w = performance.now()
     if (c.playing) {
@@ -246,6 +276,7 @@ export const player = async (o: Options) => {
   }
 
   const seekTo = (to: number) => {
+    dueBefore += dueNow()
     clock.hold()
     clock.set(to)
     lastNow = to
@@ -266,7 +297,7 @@ export const player = async (o: Options) => {
     const perFrame = (x: number) => (frames ? r3(x / frames) : 0)
     return {
       info: g.info, power: g.power, outputs: outputs(t), media: r3(clock.now()), playing: clock.running(), buffering, ended,
-      head: q.head, totals: { ...q.totals, latest: r3(q.totals.latest) },
+      head: q.head, due: dueBefore + dueNow(), totals: { ...q.totals, latest: r3(q.totals.latest) },
       fellBack: q.decisions.filter((x) => t.shots[x.shot]!.wants === 'convert' && x.mode === 'source').map((x) => ({ shot: x.shot, why: x.why, slack: r3(x.slack), need: x.need && r3(x.need) })),
       converted: q.decisions.filter((x) => x.mode === 'convert' && t.shots[x.shot]!.outputs > 0).map((x) => x.shot),
       // the last decisions, with their epoch and the cost they rested on
@@ -279,9 +310,10 @@ export const player = async (o: Options) => {
         decode: perFrame(ms.decode), copy: perFrame(ms.copy), check: perFrame(ms.check), upload: perFrame(upload),
         read: perFrame(busy.read), make: perFrame(busy.make), draw: drawn ? r3(drawMs / drawn) : 0, drawn,
       },
+      slowReads: [...slowReads],
       refresh: { count: refreshes.count, gaps: refreshes.gaps, held: refreshes.held, longest: r3(refreshes.longest) },
       seeks: seeks.map((s) => ({ to: s.to, first: s.first && r3(s.first), ready: s.ready && r3(s.ready), picture: s.picture })),
-      errors: [...errors], uncaptured: [...g.uncaptured],
+      errors: [...errors], uncaptured: [...g.uncaptured], lost,
     }
   }
   const settled = async () => {
@@ -305,6 +337,10 @@ export const player = async (o: Options) => {
       return s?.codes && s.picture ? { codes: await s.codes, picture: s.picture } : undefined
     },
     perShot: () => [...q.counts.entries()].map(([i, c]) => ({ shot: i, ...c })),
+    /** why the device was lost, once it is (never when closed) */
+    lost: gone,
+    /** the device lost on purpose (the rig's test of that path) */
+    lose: () => device.destroy(),
     close: async () => {
       closed = true
       wake?.()
@@ -313,7 +349,8 @@ export const player = async (o: Options) => {
       await captured
       src.close()
       for (const b of ring) b.destroy()
-      d?.unconfigure()
+      // the canvas of a lost device's player is the next player's
+      if (!lost) d?.unconfigure()
       e.destroy()
       device.destroy()
     },

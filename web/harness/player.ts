@@ -23,14 +23,19 @@ const onPage = (): Port => {
   return port
 }
 
-const client = (worker: Port) => {
+const client = (worker: Port, onLost?: () => void) => {
   let id = 0
   const waiting = new Map<number, (m: Out) => void>()
   const listeners: ((m: Out) => void)[] = []
   let failure: string | undefined
+  const lost: Extract<Out, { type: 'lost' }>[] = []
+  const log: (string | number)[][] = []
   worker.onmessage = (event: MessageEvent<Out>) => {
     const m = event.data
     if (m.type === 'error') failure = m.message
+    if (m.type === 'lost') { lost.push(m); onLost?.() }
+    // what the worker said besides its numbers, and when (a restart's steps)
+    if (m.type !== 'stats' && (m.type !== 'progress' || m.done === 0 || m.done === 1) && log.length < 200) log.push([Math.round(performance.now()), m.type, m.type === 'progress' ? m.what : m.type === 'error' ? m.message.slice(0, 200) : ''])
     if ((m.type === 'stats' || m.type === 'closed') && m.id !== undefined) {
       waiting.get(m.id)?.(m)
       waiting.delete(m.id)
@@ -53,7 +58,7 @@ const client = (worker: Port) => {
     }
     listeners.push(l)
   })
-  return { send, ask, until, failure: () => failure }
+  return { send, ask, until, failure: () => failure, lost, log }
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -79,10 +84,14 @@ export type PlayPlan = {
   /** a sample of the numbers every `sample` ms */
   sample?: number
   capture?: { from: number, to: number, label: string }
+  /** the clock at this fraction of real time, the costs in its time (a capture's) */
+  rate?: number
   /** where each sample is posted as it is taken (/out/<label>-sample.json) */
   label?: string
   /** the player on the page's own thread, not in a worker: what a long task there does to it */
   main?: boolean
+  /** the device lost on purpose `lose` ms after play starts */
+  lose?: number
   /** after `after` ms of play a pause of `hold` ms, a seek to `seek` while paused (`hold` ms more), then play again */
   pause?: { after: number, hold: number, seek: number }
 }
@@ -94,20 +103,26 @@ const post = async (name: string, body: string) => {
 
 export const playRun = async (plan: PlayPlan) => {
   const worker: Port = plan.main ? onPage() : new Worker(new URL('../src/play/worker-entry.ts', import.meta.url), { type: 'module' }) as unknown as Port
-  const c = client(worker)
-  for (const old of document.querySelectorAll('canvas')) old.remove()
-  let canvas: OffscreenCanvas | undefined
-  if (plan.canvas ?? true) {
+  // a canvas for the worker, a new one after a lost device (the one before dies with the GPU process)
+  const freshCanvas = () => {
+    for (const old of document.querySelectorAll('canvas')) old.remove()
     const el = document.createElement('canvas')
     el.width = W
     el.height = H
     el.style.cssText = 'position:fixed;left:0;top:0;width:960px;height:540px'
     document.body.append(el)
-    canvas = el.transferControlToOffscreen()
+    return el.transferControlToOffscreen()
   }
+  const c = client(worker, () => {
+    if (!(plan.canvas ?? true)) return
+    const again = freshCanvas()
+    c.send({ type: 'canvas', canvas: again }, [again])
+  })
+  for (const old of document.querySelectorAll('canvas')) old.remove()
+  const canvas = plan.canvas ?? true ? freshCanvas() : undefined
   const opened = c.until((m) => m.type === 'opened', 600_000)
   const record = plan.record ? await (await fetch(`/golden/${plan.record}`)).text() : recordEp
-  c.send({ type: 'open', url: `/golden/${plan.file ?? 'ep.mkv'}`, record, canvas, power: plan.power, tune: plan.tune, capture: plan.capture, every: 1000 }, canvas ? [canvas] : [])
+  c.send({ type: 'open', url: `/golden/${plan.file ?? 'ep.mkv'}`, record, canvas, power: plan.power, tune: plan.tune, capture: plan.capture, every: 1000, rate: plan.rate }, canvas ? [canvas] : [])
   const o0 = performance.now()
   const open = await opened as Extract<Out, { type: 'opened' }>
   const openMs = performance.now() - o0
@@ -135,6 +150,7 @@ export const playRun = async (plan: PlayPlan) => {
   try {
     if (plan.from) c.send({ type: 'seek', ms: plan.from })
     c.send({ type: 'play' })
+    if (plan.lose) setTimeout(() => c.send({ type: 'lose' }), plan.lose)
     if (plan.pause) {
       const { after, hold, seek } = plan.pause
       const look = async () => (await c.ask<Stats>({ type: 'stats' })).stats
@@ -217,5 +233,5 @@ export const playRun = async (plan: PlayPlan) => {
     last = { type: 'stats', stats: latest }
   }
   worker.terminate()
-  return { plan, stuck, openMs: Math.round(openMs), opened: open, blocks, final: last.stats, settled: last.settled, perShot: last.perShot, samples: samples.map((s) => ({ wall: s.wall, media: s.stats.media, head: s.stats.head, totals: s.stats.totals, share: s.stats.share, stages: s.stats.stages })), seeks: seekResults, pause: pauseResult }
+  return { plan, stuck, openMs: Math.round(openMs), opened: open, blocks, final: last.stats, settled: last.settled, perShot: last.perShot, samples: samples.map((s) => ({ wall: s.wall, media: s.stats.media, head: s.stats.head, totals: s.stats.totals, share: s.stats.share, stages: s.stats.stages })), seeks: seekResults, pause: pauseResult, lost: c.lost, rebuilt: last.rebuilt, log: c.log }
 }

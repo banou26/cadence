@@ -1,6 +1,8 @@
 /** The player's worker (play1): the page posts `open` (the viewer's file or a URL of it, the record, the canvas
- * transferred to the worker) and the controls; the worker posts `opened`, `stats` every half second, and `error`. */
+ * transferred to the worker) and the controls; the worker posts `opened`, `stats` every half second, `lost` when the
+ * device was lost (the player is then started again at the same time), and `error`. */
 
+import type { Bytes } from './mkv.ts'
 import type { Player } from './player.ts'
 import type { Picture, Tune } from './queue.ts'
 import type { Power } from '../device.ts'
@@ -9,14 +11,19 @@ import { fileBytes, urlBytes } from './mkv.ts'
 import { player } from './player.ts'
 
 export type In =
-  | { type: 'open', file?: File, url?: string, record: string, canvas?: OffscreenCanvas, power?: Power, tune?: Partial<Tune>, capture?: { from: number, to: number, label: string }, every?: number }
+  | { type: 'open', file?: File, url?: string, record: string, canvas?: OffscreenCanvas, power?: Power, tune?: Partial<Tune>, capture?: { from: number, to: number, label: string }, every?: number, rate?: number }
   | { type: 'play' } | { type: 'pause' } | { type: 'seek', ms: number } | { type: 'stats', id: number } | { type: 'close', id: number }
-  | { type: 'peek', seek: number }
+  | { type: 'peek', seek: number } | { type: 'lose' }
+  /** a new canvas, after `lost`: the one before died with the GPU process (its refreshes stop with it) */
+  | { type: 'canvas', canvas: OffscreenCanvas }
 
 export type Out =
   | { type: 'progress', what: string, done: number }
   | { type: 'opened', duration: number, outputs: number, info: unknown }
-  | { type: 'stats', id?: number, stats: ReturnType<Player['stats']>, settled?: Awaited<ReturnType<Player['settled']>>, perShot?: ReturnType<Player['perShot']> }
+  | { type: 'stats', id?: number, stats: ReturnType<Player['stats']>, settled?: Awaited<ReturnType<Player['settled']>>, perShot?: ReturnType<Player['perShot']>, rebuilt?: number }
+  /** the device was lost: the player is started again at `at` (ms), playing if it played, on the canvas the page then
+   * sends (when it gave one) */
+  | { type: 'lost', why: string, at: number }
   | { type: 'closed', id: number }
   | { type: 'peeked', codes?: ArrayBuffer, picture?: { k0: number, k1: number, frame?: number, shot: number } }
   | { type: 'error', message: string }
@@ -35,21 +42,50 @@ const capture = (label: string) => async (pic: Picture, codes: ArrayBuffer) => {
 export const serve = (post: (m: Out, transfer?: Transferable[]) => void) => {
   let p: Player | undefined
   let timer: ReturnType<typeof setInterval> | undefined
+  // what the viewer asked for before the player was open, or before a lost device's player was started again
+  let playing = false
+  let rebuilt = 0
+  let canvasGiven: ((c: OffscreenCanvas) => void) | undefined
+  const start = async (m: Extract<In, { type: 'open' }>, bytes: Bytes, at?: number) => {
+    const q = await player({
+      bytes, record: m.record, canvas: m.canvas, power: m.power, tune: m.tune,
+      capture: m.capture && { from: m.capture.from, to: m.capture.to, take: capture(m.capture.label) },
+      progress: (what, done) => post({ type: 'progress', what, done }), rate: m.rate,
+    })
+    if (at !== undefined) q.seek(at)
+    if (playing) q.play()
+    p = q
+    void q.lost.then(async (why) => {
+      if (!why || p !== q) return
+      const media = q.stats().media
+      post({ type: 'lost', why, at: media })
+      rebuilt++
+      p = undefined
+      // not awaited: a read on the lost GPU process may never end
+      void q.close().catch(() => undefined)
+      const canvas = m.canvas && await new Promise<OffscreenCanvas>((r) => { canvasGiven = r })
+      await start({ ...m, canvas }, bytes, media).catch((error: unknown) => post({ type: 'error', message: String(error) }))
+    })
+    return q
+  }
   return async (m: In) => {
     try {
       if (m.type === 'open') {
         const bytes = m.file ? fileBytes(m.file) : await urlBytes(m.url!)
-        p = await player({
-          bytes, record: m.record, canvas: m.canvas, power: m.power, tune: m.tune,
-          capture: m.capture && { from: m.capture.from, to: m.capture.to, take: capture(m.capture.label) },
-          progress: (what, done) => post({ type: 'progress', what, done }),
-        })
-        post({ type: 'opened', duration: p.duration, outputs: p.timeline.shots.at(-1)!.first + p.timeline.shots.at(-1)!.outputs, info: p.stats().info })
-        timer = setInterval(() => post({ type: 'stats', stats: p!.stats() }), m.every ?? 500)
-      } else if (m.type === 'play') p?.play()
-      else if (m.type === 'pause') p?.pause()
+        const q = await start(m, bytes)
+        post({ type: 'opened', duration: q.duration, outputs: q.timeline.shots.at(-1)!.first + q.timeline.shots.at(-1)!.outputs, info: q.stats().info })
+        timer = setInterval(() => { if (p) post({ type: 'stats', stats: p.stats(), rebuilt }) }, m.every ?? 500)
+      } else if (m.type === 'play') { playing = true; p?.play() }
+      else if (m.type === 'pause') { playing = false; p?.pause() }
+      else if (m.type === 'lose') p?.lose()
+      else if (m.type === 'canvas') canvasGiven?.(m.canvas)
       else if (m.type === 'seek') p?.seek(m.ms)
-      else if (m.type === 'stats') post({ type: 'stats', id: m.id, stats: p!.stats(), settled: await p!.settled(), perShot: p!.perShot() })
+      else if (m.type === 'stats') {
+        // while a lost device's player is started again, the answer waits for the new one
+        for (let i = 0; !p && i < 600; i++) await new Promise((r) => setTimeout(r, 50))
+        const q = p!
+        post({ type: 'stats', id: m.id, stats: q.stats(), settled: await q.settled(), perShot: q.perShot(), rebuilt })
+      }
       else if (m.type === 'peek') {
         const got = await p!.peek(m.seek)
         post({ type: 'peeked', ...got }, got ? [got.codes] : [])

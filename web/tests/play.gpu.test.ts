@@ -88,6 +88,37 @@ describe.for(POWERS)('the player on %s, further', (power) => {
   })
 })
 
+describe('a moved shot at once after the start', () => {
+  it('is converted on the 5090: its trial measures the kind, not the engine\'s first output of it (8 ms for 0.7)', async () => {
+    const r = await call(page, 'playRun', [{ power: 'default', canvas: true, from: at(40, 36), seconds: 4 }], 300_000)
+    writeResult('play-first-moved.json', r)
+    expect(r.final.errors).toEqual([])
+    const d = (r.final.decided as { shot: number, mode: string, cost?: number }[]).filter((x) => x.shot === 40)
+    expect(d).toHaveLength(1)
+    expect(d[0]!.mode).toBe('convert')
+    expect(r.final.totals.late).toBe(0)
+  })
+})
+
+describe('the device lost', () => {
+  it('starts the player again at the time it had, on its picture, and plays on: late nowhere after', async () => {
+    const r = await call(page, 'playRun', [{ power: 'default', canvas: true, from: at(43), seconds: 10, lose: 3000 }], 300_000)
+    writeResult('play-lost.json', r)
+    const lost = r.lost as { why: string, at: number }[]
+    expect(lost).toHaveLength(1)
+    expect(lost[0]!.why).toMatch(/^destroyed/)
+    expect(r.rebuilt).toBe(1)
+    expect(r.final.lost).toBeUndefined()
+    expect(r.final.errors).toEqual([])
+    const k = Math.floor((lost[0]!.at * 60000) / 1001000)
+    const again = r.final.seeks.at(-1)!.picture!
+    expect(again.k0).toBeLessThanOrEqual(k)
+    expect(again.k1).toBeGreaterThan(k)
+    expect(r.final.media).toBeGreaterThan(lost[0]!.at + 2000)
+    expect(r.final.totals.late).toBe(0)
+  })
+})
+
 describe('the player paused', () => {
   it('stands while paused, lands a seek made then on its picture and stays paused, and plays on from there', async () => {
     const to = at(45, 20) + 3

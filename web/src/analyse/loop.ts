@@ -62,6 +62,13 @@ export const firstFree = (s: Spans, f: number, last: number): number | undefined
  * scan started at `from` (`jump`: by the jump rule). */
 export type Step = { from: number, seek: boolean, jump?: boolean }
 
+/** Whether a shot whose frames run from `a` to `b` (its last frame read so far, while it is open) is lost for now: the
+ * film plays and its first frame is due within the bound, but it is not wholly behind the play head (wire1: a shot
+ * already played is what going back to the first frame not analysed reads, for a later viewing; counted lost, the first
+ * shot of the episode was read 23 times over a viewing and never kept). */
+export const lostAt = (a: number, b: number, head: Head, frameMs: number, t: Tune = TUNE) =>
+  head.playing && a * frameMs - head.ms < t.bound && (b + 1) * frameMs > head.ms
+
 /** The frame due at media ms `ms` or the first after it (a frame is shown at its own time). */
 export const frameAt = (ms: number, frameMs: number) => Math.max(0, Math.ceil(ms / frameMs - 1e-9))
 

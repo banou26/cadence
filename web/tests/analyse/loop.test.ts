@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vite-plus/test'
 
 import type { Where } from '../../src/analyse/loop.ts'
 
-import { firstFree, frameAt, nextRead, TUNE, withSpan } from '../../src/analyse/loop.ts'
+import { firstFree, frameAt, lostAt, nextRead, TUNE, withSpan } from '../../src/analyse/loop.ts'
 import { busy, finished, heldFor, lateNow, may, played, seedsCost, weakOf, WINDOW } from '../../src/analyse/weak.ts'
 
 // The analyst's order of work (src/analyse/loop.ts) and the rules of a weak device (src/analyse/weak.ts).
@@ -107,6 +107,20 @@ describe('what the analyst reads next', () => {
     expect(nextRead(where({ head, at: 261, taken: [[0, 199]], passed: [[220, 260]], keyBefore: () => 240 }))).toEqual({ from: 261, seek: false })
     // nothing left ahead: the first frame not analysed in the file, the passed shot's too
     expect(nextRead(where({ head, at: 30 * 48, taken: [[0, 219], [261, 30 * 48 - 1]], passed: [[220, 260]], keyBefore: () => 192 }))).toEqual({ from: 192, seek: true })
+  })
+
+  it('a shot is lost while the film plays and its first frame is due within the bound, unless it is wholly played (wire1)', () => {
+    const head = { ms: ms(1000), playing: true }
+    // due within the bound (1.5 s, 36 frames), or begun already with the head inside it: lost
+    expect(lostAt(1010, 1100, head, FRAME)).toBe(true)
+    expect(lostAt(990, 1100, head, FRAME)).toBe(true)
+    // due later, or paused: not
+    expect(lostAt(1040, 1100, head, FRAME)).toBe(false)
+    expect(lostAt(1010, 1100, { ...head, playing: false }, FRAME)).toBe(false)
+    // wholly played (what going back to the first frame not analysed reads): not lost; its last frame on the screen: lost
+    expect(lostAt(0, 238, head, FRAME)).toBe(false)
+    expect(lostAt(0, 999, head, FRAME)).toBe(false)
+    expect(lostAt(0, 1000, head, FRAME)).toBe(true)
   })
 
   it('the file\'s end: back to the first frame not analysed; then nothing', () => {

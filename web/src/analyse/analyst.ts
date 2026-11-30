@@ -28,7 +28,7 @@ import { stages } from '../source/decode.ts'
 import { repairOf } from '../source/host.ts'
 import { frameSource } from '../source/index.ts'
 import { AHEAD, cutScan } from './cuts-gpu.ts'
-import { firstFree, frameAt, nextRead, TUNE, withSpan } from './loop.ts'
+import { firstFree, frameAt, lostAt, nextRead, TUNE, withSpan } from './loop.ts'
 import { PROBE, probeShot } from './probe.ts'
 import { boundsOf, entryFor, reached } from './oracle.ts'
 import { scaled } from './waits.ts'
@@ -360,7 +360,7 @@ export const analyst = async (o: Options) => {
     let verdict: string = what.why
     // a shot due too soon now (its first frame within the bound of a playing head) is lost: passed, not judged, read again
     // later (ahead2's reads ahead counted such a shot read through)
-    if (h.gone === 'lost' || (head.playing && a * frameMs - head.ms < tune.bound)) {
+    if (h.gone === 'lost' || lostAt(a, b, head, frameMs, tune)) {
       counts.lost++
       verdict = 'lost'
       passed = withSpan(passed, [a, b])
@@ -480,7 +480,7 @@ export const analyst = async (o: Options) => {
       if (!may(weak)) { await sleep(); continue }
       const speed = weak.speeds.at(-1)
       // the open shot's first frame due too soon: lost for now (read on: the scan goes on to the next cut)
-      if (cur && !cur.gone && head.playing && cur.a * frameMs - head.ms < tune.bound) release(cur, 'lost')
+      if (cur && !cur.gone && at > cur.a && lostAt(cur.a, at - 1, head, frameMs, tune)) release(cur, 'lost')
       // the next frame is a cut known already (a bound of a shot in the record): the open shot ends before it, whether or
       // not the scan finds it (else a stretch that ends where kept entries begin stays open for ever: the analyst went
       // back and forth between it and the frames after them, 17 seeks and nothing judged)

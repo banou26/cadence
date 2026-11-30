@@ -1536,3 +1536,142 @@ is an upper bound, with the load beside it.
 - Multichannel tracks (5.1 Opus or AAC) are played at their channel count, untested. There is no choice of audio
   track (the default one plays). Codecs Chrome does not decode (AC-3, E-AC-3, DTS) play silent.
 - Times on a quiet machine: none was had.
+
+## The cut finder (cuts1, 2026-11-30)
+
+Slice 2 of `out/agents/analysis1/spec.md` (2.1, 7): the tab finds the cuts itself. Scratch, logs and every result in
+`out/agents/cuts1-web/` (not in git). The reference ported is HEAD at the start, **117bca2** (its `episode.py` is the
+whole runs' 74ed55b's). The machine carried other agents' jobs and a load of 9 to 30 throughout: every time here is an
+upper bound, and the cost is given as a ratio to the scout's in the same run.
+
+**Built.** `src/analyse/cuts.ts`: every constant of `episode.cuts` under its own name (`REF`), the host's rules
+(`judgeOf`, `aloneOf`, `motionOf`, `shareOf`, `layoutOf`, `keptOf`, `overlayOf`, `goes`, `peeled`) and the state the
+reference's `cuts` carries from frame to frame (`step`), over measurements an `Ops` interface gives. `src/wgsl/small.wgsl`
+and `src/analyse/cuts-gpu.ts`: those measurements on the card (the small frame from a uint16 frame or from the tab's RGBA
+put right as the renderer's texel() does, the luma less its 9 x 9 mean, the textured blocks, the layout cells, the phase
+correlation at 135 x 240 by the seeds' transform as it is (`fft.wgsl`, the tables of `seeds/transform.ts`), the peaks
+and offered shifts, the block scores, `_two`, `_zoomed`, `_cells`), one submit and one read-back a frame, and the one
+entry `cutScan`. `tools/analysis.py` (`cuts`, `scan`, `rejudge`, `constants`, `sheet`) makes every golden case from a
+snapshot of one commit: a change of the reference's cut rule is an edit of one function of `cuts.ts` and the cases made
+again. `harness/cuts.html` (its entries; with `?show=<name>` it draws the bar, `harness/bar.ts`).
+
+**The golden cases** (`analysis.py cuts`, 9.3 GB, in `out/agents/cuts1-web/golden/cuts/`): six ranges of 2,000 frames,
+each run alone as `episode.shots` runs it: the reference episode over its opening credits (22800, 21 mended pairs, two
+moved shots, a steady overlay of 0.5 to 0.6 of the grid), over its run of "alone" pairs and a moved shot (19500), over a
+steady overlay (2500); Log Horizon's mended pans (8600), its opening credits with an overlay's cut (2500, the cut at
+3907) and its long run of "alone" pairs with a second overlay cut (25000). Every small frame, luma, consecutive surface
+and block score, every pair's `Pair`, and every call the host's rules made of a measurement with its answer
+(`calls.jsonl`: 9,319 `_judge`, 394 `_motion` and `_layout`, 169 `_share`, 48 `_alone`, 18 `_cells`, 9,284 `_overlay`).
+From the seven whole runs' `scan.npz` as they are (`scan`), and the reference itself judging again, on those half
+precision lumas, every called pair whose two frames the run kept (`rejudge`: 547 pairs of run 1869, 1,266 of 1870).
+
+**Equal, class by class** (both GPUs: `tests/analyse/cuts.gpu.test.ts`; the host: `tests/analyse/cuts.test.ts`):
+
+| | 5090 | AMD part |
+| --- | --- | --- |
+| `_small` of whole frames (18), the luma and the textured blocks of 12,000 frames | to the bit | to the bit |
+| `_two` and the four `_zoomed` maps (24 frames) | to the bit | to the bit |
+| the surface (12,000 pairs) | within 7.8e-7 | within 7.8e-7 |
+| the peaks, the offered shifts, the blocks at MATCH | all the reference's | all the reference's |
+| every pair's `Pair`, every field (6 x 1,999 pairs) | exactly the reference's | exactly the reference's |
+| every cut | the reference's | the reference's |
+| called pairs of two whole runs on their stored lumas | 1,813 of 1,813 exact | 1,813 of 1,813 exact |
+
+The host alone, replayed against the reference's own answers (node, 16 tests): every pair, every cut and every call of
+the six ranges, the reference's calls and no other; `_judge` from the reference's block scores on all 11,994 consecutive
+pairs; CPython's set order (`_overlay` takes the first of a set's maxima) on 400 sets and on every trail.
+
+**What equal took** (each found by a golden case going red):
+
+- torch's mean of a bool mask on the card is the count times float32(1 / N), not the rounded quotient (411 of 480
+  differs by an ulp).
+- torch.linspace on the card is one fused multiply-add a point (`_zoomed`'s grid: 92 to 98 of 240 points otherwise).
+- torch.topk lists equal heights with the later point first (two black frames: a surface of zeros, three equal peaks,
+  14 pairs of Log Horizon at 25673 to 25686 gave `lead` (0, 0) for (0, 2)); measured on that one case.
+- **On the AMD part a fused multiply-add is not fused**: the correction steps of `div` and of the square root, which
+  read an exact remainder from `fma`, are an ulp off on 11% (a division by a literal) and 16% (roots) of 20,000 random
+  values; a division by a value the compiler cannot fold comes out right there, and every one on the 5090. So the
+  square root's midpoint test is made in 32 bit integer limbs (`againstSquare`) and every divisor is a runtime value
+  (a literal plus the uniform zero). Before that, one layout cell of one pair (ep 24495, a colour difference of
+  12.0000038 against the bound of 12) and 45 to 70 blocks of `_two` a frame differed on the AMD part. The renderer's and
+  the seeds' own `div` calls are not touched by this slice (their divisors are values).
+- `_overlay`'s `max` over a Python set: CPython 3.14's tuple hash and set table emulated (`setOrder`); insertion order
+  instead changes the path on two ranges.
+
+**A rule no test fails without** (each removed in turn; the replay): no judging against the last rich frame: Log Horizon
+8600 takes another path (an `_alone` of frames 8732 and 8748 the reference never made); no `_alone`: 15 cuts missed in ep
+19500 (20469 on), 32 in Log Horizon 25000, one at 3094; no `_goes`: 21 false cuts in ep 22800 (23241 on), 12 in Log
+Horizon 8600, 18 in 2500, 3 and 3 in the others; no `_overlay` or no `_peeled`: Log Horizon's overlay cut at 3907
+missed; insertion order for the set: another path on ep 22800 and Log Horizon 25000.
+
+**After a seek** (a range started fresh, against the whole run's pairs): equal from frame 13 at the latest on the six
+ranges (the trail of 12 steps: ep 22800 pairs 3 to 6, Log Horizon 2500 pairs 1 to 12 differ), no cut different.
+
+**On the tab's own frames** (class 3; `harness/cuts.ts` `cutsTab`: the file read through the frame source, both reads
+of its check, every frame's RGBA put right into the scan, 5090; `out/agents/cuts1-web/compare.py`, `spread.py`; every
+differing cut looked at on a sheet of the reference's frames around it, `analysis.py sheet`):
+
+| | the reference's cuts | the tab's | missed by the tab | found by the tab alone |
+| --- | ---: | ---: | ---: | ---: |
+| the reference episode, whole (34,080 frames; the last 12, which only a flush gives, refused) | 547 | 548 | 0 | 1 |
+| Log Horizon, the first ten minutes (14,386 frames) | 548 | 546 | 4 | 2 |
+
+- The episode: 20768 (unexplained 0.765 on the tab's frames, 0.608 on the reference's; 51 textured blocks; not mended,
+  `before` 0.044): a creature lunging through water, redrawn every frame, inside a run of "alone" cuts where the
+  reference cuts 20767 and 20769 itself; its shot there is 2 frames, repeated. 1 cut in 548 differs.
+- Log Horizon, missed: 395 (0.741 / 0.783: a whip past a dark trunk, either call holds), 408 (0.749 / 0.762: the
+  lightning orb redrawn in one scene, the tab's call holds), 2381 (mended on the tab's frames: x 0.1200 / 0.1129 at
+  GOES 0.12: a splash over the opening credits' one background, the tab's call holds), 3381 (0.749 / 0.753: a character
+  rising into the same sky, either); found alone: 2344 (not mended: x 0.1123 / 0.1200: the same bubble drifting, the
+  reference is right), 2843 (0.751 / 0.727: the same explosion swelling, the reference is right). 6 cuts in 548, every
+  one within 0.04 of a bound, none bounding or inside a shot the reference converts (each in shots of 1 to 14 frames it
+  repeats). Where the tab misses a cut its shot is longer: 406 to 409 and 3375 to 3382 reach the scout as one shot.
+- Every pair's first-rule score on the tab's frames against the reference's: equal on 90% of the episode's 33,835
+  pairs, within 0.004 on 99% (Log Horizon: 0.0021 at the 90th percentile, 0.0089 at the 99th), 1 and 8 pairs on the
+  other side of the bound (the mend or the overlay's rule then decides 4 of Log Horizon's 8 the same: 3596, 3907,
+  8719, 12325).
+
+**The cost** (`cutsCost`: shots of the reference's cut list, frames 5000 to 5600 of the reference episode, 411 frames,
+read through the frame source, each frame into the scan, then the shot to the scout with its seeds; one run an adapter;
+a loaded machine: upper bounds):
+
+| ms a frame | the scan, GPU clock | the scan, wall | the scout with seeds, GPU / wall | ratio (GPU) |
+| --- | ---: | ---: | ---: | ---: |
+| 5090 | 0.217 | 6.83 | 5.95 / 8.41 | 0.036 |
+| AMD part | 1.70 | 5.24 | 268 / 283 | 0.0063 |
+
+Over the golden ranges the scan took 0.19 ms of GPU time a frame on the 5090 and 1.1 to 1.6 on the AMD part (the
+specification's estimates: 0.3 and 1.5; its stop mark: 2). On the AMD part no submit over 7.1 ms here (the page's
+clock), the longest 62 ms over the golden ranges (a `_motion`: five pair measurements in one submit). By the wall the
+scan is its read-back a frame: 4 to 7 ms on a loaded 5090, 0.8 of the scout's own time. Submitting frame n + 1 before
+reading frame n's answer back would hide most of it (the frame's measurements do not wait on the host's decisions):
+not built.
+
+**How the analyst's loop calls it** (not wired here: ahead2 owns the loop).
+
+1. Once a device: `const cuts = await cutScan(g)` (24 frame slots, about 30 MB on the card).
+2. Every frame the source hands on, in order: `await cuts.push({ kind: 'rgba', bytes, repair: repairOf(kind) })`,
+   before the bytes go back to the reader (`into` is not awaited by the source today: copy them, or await it there).
+3. The answer, the moment frame n is judged and never changed after: `{ n, cut, pair, finished?: [a, b] }`.
+4. `finished` is a whole shot (its first frame a cut the rule found, its last n - 1): scout it and post its entry; at
+   the file's end `cuts.end(last)` gives the open shot.
+5. A shot's end is not known before it comes: read in chunks and hold the open shot's luma until a cut closes it
+   (over 360 frames: passed through, as now).
+6. A seek, the jump, a refused range: `cuts.restart(at)`. Nothing is carried; frame `at` is a cut by construction only,
+   so the stretch from it to the first cut the rule finds gets no entry, unless `at` is a cut already known.
+7. After a restart the pairs are the whole scan's from frame 13 at the latest (the trail of 12; measured on the six
+   ranges, no cut different), so a cut found within 12 frames of a restart is as certain as any.
+8. What it holds: the last four frames' small frame, luma and spectrum, the last rich frame's and the overlay's last
+   shown scene's, the trail of 12 steps, `calm` and `since`.
+9. One submit and one read-back a frame (0.2 and 1.7 ms of GPU time): read the next chunk while the scan judges this one.
+10. The oracle's cut list and the `cuts` wait of `waits.ts` (0.3 ms) go: the scan is the real work in their place.
+
+**The suites** (final tree, ab9a242 and this file): npm test 240 of 242 (2 skipped), check clean; the GPU suite once,
+both adapters, 342 passed, 4 skipped, 2 failed on the 5090, neither of this slice and both passing alone after: the
+player's shots 43 to 46 with the main thread taken (one late output) and the analyst's "walks no index of its own"
+(expected 2, got 1). The lead's CLEAN-RUN appeared at 10:33:38 while this slice's GPU tests ran; the rig saw it at once
+but its watcher had no pid (repaired since, 65e8a34): those tests ran on to 10:45:42 on both GPUs.
+
+**Not done.** The scan in the analyst (ahead2's loop). The read-back hidden behind the next frame. The tab's frames of
+H.264 (only HEVC was run), of the AMD adapter for the frames (the 5090 page only), and of more episodes. torch.topk's
+order of equal heights rests on one case (an all-zero surface).

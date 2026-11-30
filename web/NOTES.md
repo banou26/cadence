@@ -1382,3 +1382,60 @@ lead of a second already failed to cover read stalls of up to 5 s in a load spik
   alone, the main thread test passed 2 of 3 runs alone, and the code before this slice failed it too (736 late at load
   29). In an earlier run the zoom 247 test failed the other way: the AMD part made the zoom at 12.4 ms an output (25 in
   play1) at load 6 to 10 and converted it, 0 late, where the test expects it to fall back.
+
+### The check of ahead1 (check-ahead1, 2026-11-30): what my runs say where the author's differ
+
+Scratch, logs and results in `out/agents/check-ahead1/` (not in git). My rig runs had the machine's load 4 to 12 and 9
+to 10 other compute processes on the 5090 (no game): times are bounds, ratios within one run hold.
+
+- **The lateness at the start (Log Horizon) is not the two index reads at once.** At load 5 to 9 on all 16 threads, and
+  with the rig's Chrome on 3 cores (taskset), no run of the first 20 s was late, analyst or not (12 runs). On ONE core it
+  is: the player alone 0 late; with the analyst 372 to 1,014. Split on one core (the analyst opened after the player):
+  the probe alone 0 and 7 late; the probe and the analyst's own index 193 and 277, every one during that index; the
+  whole analyst 407 and 707, the rest during its first shot, until rule 3 paused it after its first entry. Each index
+  is a walk of the WHOLE file (827 MiB of Log Horizon, 2.9 GB of the reference episode, in 1 s calm and 3.5 to 7 s on a
+  core). The decoders were configured at other moments than the late outputs began. The cause is the CPU: the
+  analyst's walk and its frames (copyTo and the check, 15 to 30 ms of a core a frame) beside the player's start on a
+  starved machine (load 30 on 16 threads is that); and rule 3 pauses only once a shot is finished, between shots.
+  Beside the analyst the player's own loop goes from 27 to 38 to 42 ms of its 41.7 (the page, load 9, my and the
+  author's tree alike).
+- **Built since**: the player posts the file's video index the moment it has read it and the page hands it to the
+  analyst, which walks no index of its own (`feedOfMkv`'s `given`; 84 MiB read where its walk read 2.92 GB,
+  `tests/analyse/feed.test.ts`, the analyst's GPU test). On one core that did NOT remove the late start (56, 405, 329
+  against 156, 231, 152 with its own walk): its frames' work then starts earlier. Left: rule 3 as the specification
+  words it ("a window in which the analyst worked", not "finished frames"), and a pause that acts inside a shot.
+- **The page opened again**: the player gave its first pictures before the store's entries came. Now the analyst reads
+  the store the moment the index is in (beside the probe), posts the kept entries before `opened`, and the player's
+  producer waits for that answer (`hold`, at most 15 s). Proven on Yani Neko (its first moved shot at 5.5 s) with the
+  store's answer held back 8 s: converted; not held: at source timing (`tests/analyse/analyst.gpu.test.ts`). (Shot 0
+  of the reference episode is not a moved shot: the author's "shot 0 would not convert" was the order, not a loss.)
+- **H.264 is not slower a frame than HEVC** (the analyst alone, one rig session, load 4 to 16): the reference episode,
+  HEVC in hardware (frames of format null): the source 15.7 ms a frame (copyTo 8.5, the check 6.4), the scout 5.2, 1.7 x
+  play; Yani Neko, H.264 in hardware (`NV12`, bt709): the source 15.9 (copyTo 8.5, the check 5.9), the scout 6.4, 1.2 x;
+  in software (`prefer-software`: `I420`, coded 1920 x 1090): the source 7.4 (copyTo 1.7, the check 3.3, the decode 1.0),
+  1.5 x. Both workers ask `prefer-hardware` and get it. Yani Neko is slower by its shots: half its frames go on to the
+  linking (a fifth on the reference episode) and a sixth to a moved attempt (its wait and the second read, 16 ms a
+  frame). The author's 0.3 to 0.6 x was its load (13 to 33) and the player beside it.
+- **The memory**: over a shot of 360 frames the GPU process went 307 MiB before the analyst, 1,827 after two shots of 90
+  and 144 frames, 2,922 through the shot, and STAYED at 2,906 through the minute of short shots after it; over a shot
+  of 120 frames, 1,962. By my count about 1 GiB of the analyst is fixed (device, pipelines, decoder, the source's
+  textures) and 4.15 MB a frame is the shot's luma, held whole because the scout samples pairs across the shot and runs
+  its seeds on every linked pair. The memory is not given back after a long shot. A repair is the scout's design (a
+  shot read in pieces, or read twice), not a slip.
+- **"548 of 548 equal to the reference"**: the oracle hands the reference's entries, so this proves the path (every
+  entry posted, stored, read back to the bit, none lost, none for another shot), not that the tab decides as the
+  reference does. The tab's own scout agreed with the reference's stops on all but 2 shots, which it sent on (a link
+  wait spent the reference would not); every shot the reference moved went on in the tab's scout too.
+- **The jump rule as built** (only when the last window of play was slower than play), simulated over the seven cut
+  lists (`out/agents/check-ahead1/scratch/jump.py`, Play at open; the spec's rule and no jump beside it): converted
+  share of the convertible frames 4, 22, 45, 73, 88, 92, 98.4, 99.4% at 0.6, 0.8, 0.9, 1.0, 1.1, 1.2, 1.5, 2.0 x play;
+  the spec's rule 5, 23, 43, 76, 87, 92, 98.4, 99.4%; within 3 points everywhere, and above 1.2 x with no seek where the
+  spec's makes 63. What the analyst reads after its shot began playing: 1 to 2% at 1.2 x and over, 10% at 1.0, 30% at
+  0.8, 46% at 0.6.
+- **The zoom 247 test** now asks what holds on both machines: one decision, after its trial measured a zoom on this
+  device, the mode its projection named, nothing late (the AMD part converts it calm at 14 ms, falls back loaded).
+- **The page with no record** (clicks and keys in the rig): the analysis gains about a second a second while paused
+  (10 s ahead 10 s after open), follows a seek far ahead ("0.0 s ahead" at once, 4.8 s ahead 10 s later), opened again
+  starts 37 s ahead; a file with its record runs no analyst; `?power=low-power` says "analysis: off, this GPU is too
+  slow". "outputs shown N of M" falls 7 to 33% short of M with 0 late in 8 s of play from the start, with a record and
+  without, on the author's tree as on mine: older than this slice, not looked into.

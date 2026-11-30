@@ -66,7 +66,9 @@ const cutsGolden = async (range: string, power: Power, from = 0, count?: number)
     peaksOff: [] as { n: number, mine: Shift[], ref: Shift[] }[], scoresLargest: 0, okDiffering: 0, scoresNear: 0,
     pairsExact: 0, pairsOff: [] as { n: number, field: string, mine: unknown, ref: unknown }[], largest: {} as Record<string, number>,
     cutsOff: [] as { n: number, mine: boolean, ref: boolean }[], cuts: 0, stats: scan.stats, uncaptured: g.uncaptured,
+    shotsOff: [] as { n: number, finished: unknown }[],
   }
+  let shotAt = from
   const CHUNK = 20
   // the reference's state at `from` is not the one a scan started there has: only a run from the range's start is
   // compared pair by pair (from > 0 compares the measurements alone)
@@ -123,8 +125,13 @@ const cutsGolden = async (range: string, power: Power, from = 0, count?: number)
         if (v.cut !== want.has(n)) out.cutsOff.push({ n, mine: v.cut, ref: want.has(n) })
       }
       if (v.cut) out.cuts++
+      // wire1: the shot each cut found closes, whole but for the one the scan began in
+      if (from === 0 && (v.found ? !v.finished || v.finished.frames[0] !== shotAt || v.finished.frames[1] !== n - 1 || v.finished.whole !== (shotAt !== 0) : v.finished !== undefined)) out.shotsOff.push({ n, finished: v.finished ?? null })
+      if (v.found) shotAt = n
     }
   }
+  const end = scan.end(from + total - 1)
+  if (from === 0 && (end?.frames[0] !== shotAt || end.frames[1] !== total - 1 || end.whole !== (shotAt !== 0))) out.shotsOff.push({ n: -1, finished: end ?? null })
   scan.destroy()
   return out
 }
@@ -259,6 +266,94 @@ const cutsTab = async (plan: Plan) => {
   return { file: plan.file, frames: rows.length, cuts: doc.cuts.length, refused, wall, readMs: read, stats: scan.stats, uncaptured: g.uncaptured }
 }
 
+/** The scan's cost by the wall beside the reads (wire1): frames [from, to] of a file read through the frame source as
+ * the analyst reads them (CHUNK at a time, their luma made and let go), three ways in turn, `reps` times: the reads
+ * alone (`none`); each frame's bytes copied and the scan awaited a frame at a time after its range (`serial`, cuts1's
+ * way); each frame pushed as the source hands it on, up to AHEAD frames before their answers (`ahead`, the analyst's
+ * way). Per way: ms a frame by the wall, the scan's GPU time a frame, and whether every verdict is the serial way's. */
+const cutsBeside = async (plan: Plan & { reps?: number, ways?: ('none' | 'serial' | 'ahead')[] }) => {
+  const g = await gpu(plan.power ?? 'default')
+  const bytes = await urlBytes(`/golden/${plan.file}`)
+  const feed = await feedOfMkv(bytes, [24000, 1001], plan.accel ?? 'prefer-hardware')
+  const from = plan.from ?? 0, to = plan.to ?? from + 999
+  const chunk = plan.chunk ?? 24
+  const { AHEAD } = await import('../src/analyse/cuts-gpu.ts')
+  const runs: { way: string, frames: number, wallMs: number, scanGpuMs: number, readerMs: number, rows: string }[] = []
+  const ways = plan.ways ?? ['none', 'serial', 'ahead']
+  for (let rep = 0; rep < (plan.reps ?? 2); rep++) {
+    for (const way of ways) {
+      const scan = await cutScan(g)
+      scan.restart(from)
+      const held: { n: number, rgba: Uint8Array, kind: Parameters<typeof repairOf>[0] }[] = []
+      const rows: (number | boolean | null)[][] = []
+      let next = from, reader = 0
+      let room: (() => void) | undefined
+      const note = (v: Awaited<ReturnType<typeof scan.push>>) => {
+        rows.push([v.n, v.cut, v.pair?.tells ?? null, v.pair?.unexplained ?? null, v.pair?.x ?? null, v.pair?.kept ?? null])
+        const r = room
+        room = undefined
+        r?.()
+      }
+      let direct: number | undefined
+      const give = (input: Parameters<typeof scan.push>[0]) => {
+        const t0 = performance.now()
+        void scan.push(input).then(note)
+        next++
+        reader += performance.now() - t0
+      }
+      const src = await frameSource(g, feed, {
+        gate: way === 'ahead' ? () => (scan.waiting() >= AHEAD ? new Promise<void>((r) => { room = r }) : undefined) : undefined,
+        into: (n, rgba, _row, kind) => {
+          if (way === 'serial') held.push({ n, rgba: rgba.slice(), kind })
+          else if (way === 'ahead') {
+            if (n === next && scan.waiting() < AHEAD) direct = n
+            else held.push({ n, rgba: rgba.slice(), kind })
+          }
+        },
+        // the analyst's way: the frame due next given from the source's buffer on the card
+        onCard: (n, buffer, kind) => {
+          if (n !== direct) return
+          direct = undefined
+          give({ kind: 'card', buffer, repair: repairOf(kind) })
+        },
+      })
+      const t0 = performance.now()
+      for (let a = from; a <= to; a += chunk) {
+        const b = Math.min(a + chunk - 1, to)
+        const got = await src.range(a, b)
+        for (const x of got.luma) x.destroy()
+        if (got.verdict === 'refused') throw new Error(`frames ${a} to ${b} refused`)
+        held.sort((x, y) => x.n - y.n)
+        if (way === 'serial') {
+          const r0 = performance.now()
+          for (const h of held.splice(0)) note(await scan.push({ kind: 'rgba', bytes: h.rgba, repair: repairOf(h.kind) }))
+          reader += performance.now() - r0
+        } else if (way === 'ahead') {
+          while (held.length && held[0]!.n === next) {
+            if (scan.waiting() >= AHEAD) await new Promise<void>((r) => { room = r })
+            const h = held.shift()!
+            give({ kind: 'rgba', bytes: h.rgba, repair: repairOf(h.kind) })
+          }
+        }
+      }
+      const r0 = performance.now()
+      await scan.idle()
+      reader += performance.now() - r0
+      const wall = performance.now() - t0
+      const n = to - from + 1
+      const gpuMs = Object.values(scan.stats.gpu).reduce((x, y) => x + y, 0)
+      runs.push({ way, frames: n, wallMs: wall / n, scanGpuMs: gpuMs / n, readerMs: reader / n, rows: JSON.stringify(rows) })
+      src.close()
+      scan.destroy()
+    }
+  }
+  const serial = runs.find((r) => r.way === 'serial')?.rows
+  return {
+    file: plan.file, from, to, chunk, info: g.info, uncaptured: g.uncaptured,
+    runs: runs.map(({ rows, ...r }) => ({ ...r, sameAsSerial: serial === undefined ? null : rows === serial, cuts: (JSON.parse(rows) as unknown[][]).filter((x) => x[1]).length })),
+  }
+}
+
 /** a look at the first frames' measurements (for the builder) */
 const cutsProbe = async (range: string, power: Power, count = 3) => {
   const base = `/golden/cuts/${range}`
@@ -364,7 +459,7 @@ const cutsArith = async (power: Power, count = 20000) => {
   return { power, info: g.info, count, off, uncaptured: g.uncaptured }
 }
 
-const entries = { cutsArith, cutsCells, cutsCost, cutsProbe, cutsGolden, cutsUnits, cutsStored, cutsTab, showBar }
+const entries = { cutsArith, cutsBeside, cutsCells, cutsCost, cutsProbe, cutsGolden, cutsUnits, cutsStored, cutsTab, showBar }
 
 declare global {
   interface Window {

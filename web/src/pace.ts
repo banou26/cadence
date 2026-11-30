@@ -105,11 +105,10 @@ export const stamps = (device: GPUDevice, slots = 64) => {
   const resolved = device.createBuffer({ size: 256 * slots, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC })
   const reads = Array.from({ length: slots }, () => device.createBuffer({ size: 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }))
   const pending: (Promise<unknown> | undefined)[] = Array.from({ length: slots }, () => undefined)
+  // a slot whose timestamps are still being read (`takeNow` passes it over)
+  const reading: boolean[] = Array.from({ length: slots }, () => false)
   let next = 0
-  const take = async (): Promise<Slot> => {
-    const i = next
-    next = (next + 1) % slots
-    await pending[i]
+  const slotOf = (i: number): Slot => {
     const buffer = reads[i]!
     return {
       writes: { querySet, beginningOfPassWriteIndex: 2 * i, endOfPassWriteIndex: 2 * i + 1 },
@@ -118,15 +117,29 @@ export const stamps = (device: GPUDevice, slots = 64) => {
         encoder.copyBufferToBuffer(resolved, 256 * i, buffer, 0, 16)
       },
       read: () => {
+        reading[i] = true
         const values = buffer.mapAsync(GPUMapMode.READ).then((): [bigint, bigint] => {
           const [begin, end] = new BigUint64Array(buffer.getMappedRange())
           buffer.unmap()
           return [begin!, end!]
         })
-        pending[i] = values.catch(() => undefined)
+        pending[i] = values.catch(() => undefined).finally(() => { reading[i] = false })
         return values
       },
     }
   }
-  return { take }
+  const take = async (): Promise<Slot> => {
+    const i = next
+    next = (next + 1) % slots
+    await pending[i]
+    return slotOf(i)
+  }
+  /** The next slot at once, or none while it is still being read (a submit made without waiting goes untimed then). */
+  const takeNow = (): Slot | undefined => {
+    if (reading[next]) return undefined
+    const i = next
+    next = (next + 1) % slots
+    return slotOf(i)
+  }
+  return { take, takeNow }
 }

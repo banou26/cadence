@@ -25,6 +25,9 @@ import { aloneOf, BLOCKS, f32, judgeOf, layoutOf, LH, LW, motionOf, placesOf, RE
 /** A frame as the scan takes it: the reference's small frame (uint16, 3 x 270 x 480), a whole uint16 frame (3 x 1080 x
  * 1920), or the tab's RGBA bytes with the repair of its kind (one pixel a word, as VideoFrame.copyTo gives them). */
 export type Input = { kind: 'small', data: Uint16Array } | { kind: 'full', data: Uint16Array } | { kind: 'rgba', bytes: Uint8Array, repair: Repair }
+  /** the tab's RGBA bytes already on this device (a frame source's buffer, src/source/index.ts `onCard`): copied on the
+   * card in the frame's submit, in the queue's order, so that the bytes cross to the GPU process once (wire1) */
+  | { kind: 'card', buffer: GPUBuffer, repair: Repair }
   /** a luma made elsewhere (135 x 240, float32): for the checks on a run's stored lumas; no small frame, no layout */
   | { kind: 'luma', data: Float32Array }
 
@@ -153,9 +156,10 @@ export const cutsOn = async (g: Gpu, debug = false) => {
     run(pass, pipes.blockScores, paramsOf(a, b, m), Math.ceil(BLOCKS / 64), MOST)
   }
 
-  const submit = async (kind: string, encode: (pass: GPUComputePassEncoder, encoder: GPUCommandEncoder) => void, reads: [GPUBuffer, number, number][]) => {
+  /** One submit made at once (no wait before it: a timestamp slot still being read leaves it untimed); its read-back
+   * (or its work done) and its times taken in the background: the answer's promise. */
+  const send = (kind: string, encode: (pass: GPUComputePassEncoder, encoder: GPUCommandEncoder) => void, reads: [GPUBuffer, number, number][], slot = clock?.takeNow()): Promise<ArrayBuffer> => {
     const w0 = performance.now()
-    const slot = clock && await clock.take()
     const encoder = device.createCommandEncoder()
     encoder.clearBuffer(buf.okBits)
     const pass = encoder.beginComputePass(slot ? { timestampWrites: slot.writes } : undefined)
@@ -172,27 +176,36 @@ export const cutsOn = async (g: Gpu, debug = false) => {
     device.queue.submit([encoder.finish()])
     stats.submits++
     const times = slot?.read()
-    let data = new ArrayBuffer(0)
-    if (staging) {
-      await staging.mapAsync(GPUMapMode.READ)
-      data = staging.getMappedRange().slice(0)
-      staging.unmap()
-      staging.destroy()
-      stats.reads++
-    } else await device.queue.onSubmittedWorkDone()
-    const ms = performance.now() - w0
-    stats.wall[kind] = (stats.wall[kind] ?? 0) + ms
-    stats.longestSubmit = Math.max(stats.longestSubmit, ms)
-    if (times) {
-      const [t0, t1] = await times
-      if (t1 >= t0) {
-        const gms = Number(t1 - t0) / 1e6
-        stats.gpu[kind] = (stats.gpu[kind] ?? 0) + gms
-        stats.longestGpu = Math.max(stats.longestGpu, gms)
+    const answer = staging
+      ? staging.mapAsync(GPUMapMode.READ).then(() => {
+        const data = staging.getMappedRange().slice(0)
+        staging.unmap()
+        staging.destroy()
+        stats.reads++
+        return data
+      })
+      : device.queue.onSubmittedWorkDone().then(() => new ArrayBuffer(0))
+    return answer.then(async (data) => {
+      const ms = performance.now() - w0
+      stats.wall[kind] = (stats.wall[kind] ?? 0) + ms
+      stats.longestSubmit = Math.max(stats.longestSubmit, ms)
+      if (times) {
+        const [t0, t1] = await times
+        if (t1 >= t0) {
+          const gms = Number(t1 - t0) / 1e6
+          stats.gpu[kind] = (stats.gpu[kind] ?? 0) + gms
+          stats.longestGpu = Math.max(stats.longestGpu, gms)
+        }
       }
-    }
-    return data
+      return data
+    })
   }
+  /** A submit made at once and its answer awaited. No await may come between an op's writes (buf.input, buf.offered) and
+   * its submit: a frame pushed meanwhile would write over them first (wire1: waiting for a timestamp slot there let
+   * frames given ahead change the cells' scene and the share's shifts on the 5090). A slot still being read leaves the
+   * submit untimed. */
+  const submit = (kind: string, encode: (pass: GPUComputePassEncoder, encoder: GPUCommandEncoder) => void, reads: [GPUBuffer, number, number][]) =>
+    send(kind, encode, reads)
 
   // frames by index: their slots
   const slotOf = new Map<number, number>()
@@ -220,23 +233,31 @@ export const cutsOn = async (g: Gpu, debug = false) => {
   /** what the tests compare: the last frame's luma, textured blocks and pair measured, its surface and scores */
   const last = { luma: new Float32Array(0), surface: new Float32Array(0), scores: new Float32Array(0), own: new Uint8Array(0), measured: undefined as Measured | undefined }
 
-  const frame = async (n: number): Promise<Mask> => {
-    const input = pending
-    if (!input) throw new Error(`frame ${n} was not given`)
-    pending = undefined
+  // a frame's submit, made the moment it is given (wire1: frame n + 1's work is queued before frame n's answer is read
+  // back, so that the scan's read-backs overlap); its answer is read when the state asks for the frame
+  const sent = new Map<number, { answer: Promise<ArrayBuffer>, paired: boolean }>()
+  /** Frame n's measurements submitted now: its input written (the caller's bytes are its own again when this returns),
+   * its small frame, luma, textured blocks, layout cells, transform and the pair it makes with frame n - 1. */
+  const sendFrame = (n: number, input: Input) => {
     const s = free.pop()
     if (s === undefined) throw new Error('the cut finder holds too many frames')
     slotOf.set(n, s)
     if (input.kind === 'rgba') device.queue.writeBuffer(buf.input, 0, input.bytes)
+    else if (input.kind === 'card') {
+      const copy = device.createCommandEncoder()
+      copy.copyBufferToBuffer(input.buffer, 0, buf.input, 0, Math.min(input.buffer.size, buf.input.size))
+      device.queue.submit([copy.finish()])
+    }
     else if (input.kind === 'full') device.queue.writeBuffer(buf.input, 0, input.data)
     else if (input.kind === 'small') device.queue.writeBuffer(buf.small, s * SMALL_WORDS * 4, input.data)
     else device.queue.writeBuffer(buf.lumas, s * LUMA * 4, input.data)
-    const p = paramsOf(s, 0, 0, input.kind === 'rgba' ? input.repair : undefined)
+    const rgba = input.kind === 'rgba' || input.kind === 'card'
+    const p = paramsOf(s, 0, 0, rgba ? input.repair : undefined)
     const before = slotOf.get(n - 1)
     const reads: [GPUBuffer, number, number][] = [[buf.info, s * INFO * 4, INFO * 4], ...resultReads()]
     if (debug) reads.push([buf.lumas, s * LUMA * 4, LUMA * 4], [buf.surface, 0, LUMA * 4], [buf.scores, 0, MOST * BLOCKS * 4])
-    const data = await submit('frame', (pass) => {
-      if (input.kind === 'rgba') run(pass, pipes.smallRgba, p, 240 / 16, Math.ceil(270 / 16))
+    sent.set(n, { paired: before !== undefined, answer: send('frame', (pass) => {
+      if (rgba) run(pass, pipes.smallRgba, p, 240 / 16, Math.ceil(270 / 16))
       if (input.kind === 'full') run(pass, pipes.smallFull, p, 240 / 16, Math.ceil(3 * 270 / 16))
       if (input.kind !== 'luma') {
         run(pass, pipes.lumaHalf, p, LW / 16, Math.ceil(LH / 16))
@@ -249,7 +270,18 @@ export const cutsOn = async (g: Gpu, debug = false) => {
       }
       forward(pass, s)
       if (before !== undefined) measure(pass, before, s, 0)
-    }, reads)
+    }, reads) })
+  }
+
+  const frame = async (n: number): Promise<Mask> => {
+    if (pending) {
+      sendFrame(n, pending)
+      pending = undefined
+    }
+    const given = sent.get(n)
+    if (!given) throw new Error(`frame ${n} was not given`)
+    sent.delete(n)
+    const data = await given.answer
     stats.frames++
     const info = new Uint32Array(data, 0, INFO)
     const mask = Uint8Array.from(info.subarray(0, BLOCKS))
@@ -264,7 +296,7 @@ export const cutsOn = async (g: Gpu, debug = false) => {
     }
     last.own = mask
     last.measured = undefined
-    if (before !== undefined) {
+    if (given.paired) {
       const { peaks, offered } = offeredOf(r.offered, 0)
       last.measured = { peaks, offered, ok: okOf(r.bits, 0, offered.length), tells: tellsOf(n - 1, n) }
       measured.set(`${n - 1} ${n}`, last.measured)
@@ -342,7 +374,8 @@ export const cutsOn = async (g: Gpu, debug = false) => {
     keep: (alive) => {
       const keep = new Set(alive)
       for (const [n, s] of slotOf) {
-        if (keep.has(n)) continue
+        // a frame given ahead (its answer not read yet) is the state's next
+        if (keep.has(n) || sent.has(n)) continue
         slotOf.delete(n)
         own.delete(n)
         cellsOf.delete(n)
@@ -372,6 +405,7 @@ export const cutsOn = async (g: Gpu, debug = false) => {
   }
   const give = (input: Input) => { pending = input }
   const forget = () => {
+    if (sent.size) throw new Error('the cut finder forgets frames whose answers are not read')
     for (const s of slotOf.values()) free.push(s)
     slotOf.clear()
     own.clear()
@@ -383,43 +417,70 @@ export const cutsOn = async (g: Gpu, debug = false) => {
     for (const b of Object.values(buf)) for (const x of Array.isArray(b) ? b : [b]) x.destroy()
     for (const b of [...params.values(), ...items.values(), forwardBatch, inverseBatch]) b.destroy()
   }
-  return { ops, give, forget, destroy, stats, last, peek }
+  return { ops, give, send: sendFrame, forget, destroy, stats, last, peek }
 }
 
 
-/** What a frame's verdict tells the loop: whether a shot starts at it, the pair it closed, and the shot it finishes
- * (frames [a, b] of the file, whole: its first frame was a cut, its last is the frame before this one). */
-export type Verdict = { n: number, cut: boolean, pair: Pair | null, rich: number, finished?: [number, number] }
+/** What a frame's verdict tells the loop: whether a shot starts at it (`cut`: by the rule, or by construction at the
+ * scan's first frame; `found`: by the rule), the pair it closed, and the shot it finishes: frames [a, b] of the file
+ * (its last the frame before this one), `whole` when its first frame is a cut the rule found or one known when the
+ * scan was started there (a bound of a shot in the record). */
+export type Verdict = { n: number, cut: boolean, found: boolean, pair: Pair | null, rich: number, finished?: { frames: [number, number], whole: boolean } }
 
-/** The one entry: frames of the file in order from `first`, each judged at once. A shot's first frame is a cut found by
- * the reference's rule, but for the first frame read after `restart` (a seek, the analyst's jump, the file's first
- * frame): the scan starts there as the reference starts a range, and that frame is a cut only by construction. */
-export const cutScan = async (g: Gpu, debug = false) => {
+/** Frames the scan may be given ahead of their verdicts: their submits overlap their read-backs (each a slot of the 20,
+ * the state holding at most eleven). */
+export const AHEAD = 6
+
+/** The one entry: frames of the file in order from the frame of the last `restart`, each judged at once. `push` makes
+ * the frame's submit before it returns (the bytes are the caller's again then) and answers once the frame is judged;
+ * up to AHEAD frames may be pushed before the first of them is answered (wire1: the scan's wall was its read-back, a
+ * frame at a time). The verdicts come in order and none changes after. A shot's first frame is a cut found by the
+ * reference's rule, but for the frame of a `restart` (a seek, the analyst's jump, a refused range, the file's first
+ * frame): the scan starts there as the reference starts a range, and that frame is a cut only by construction (unless
+ * the caller knows it is one). `hold` is waited on before each frame is judged (the player's word,
+ * src/analyse/yield.ts). */
+export const cutScan = async (g: Gpu, debug = false, hold?: () => Promise<void> | undefined) => {
   const on = await cutsOn(g, debug)
   let state: State = start()
-  let first = 0
-  let open: number | undefined
-  const restart = (at: number) => {
+  let first = 0, given = 0, waiting = 0
+  let open: { at: number, whole: boolean } | undefined
+  let chain: Promise<unknown> = Promise.resolve()
+  /** frames `at` on; `whole`: frame `at` is a cut known already (a bound of a shot in the record) */
+  const restart = (at: number, whole = false) => {
+    if (waiting) throw new Error('the cut finder restarted with frames not answered: await idle() first')
     on.forget()
     state = start()
     first = at
-    open = undefined
+    given = 0
+    open = { at, whole }
   }
-  /** frame `first + state.n` judged */
-  const push = async (input: Input): Promise<Verdict> => {
-    on.give(input)
-    const r = await step(state, on.ops)
-    const n = first + state.n
-    state = r.state
-    let finished: [number, number] | undefined
-    if (r.cut) {
-      if (open !== undefined) finished = [open, n - 1]
-      open = n
-    }
-    return { n, cut: r.cut, pair: r.pair, rich: r.rich, finished }
+  /** frame `first + given` given; its verdict once it is judged */
+  const push = (input: Input): Promise<Verdict> => {
+    if (waiting >= AHEAD) throw new Error(`the cut finder was given more than ${AHEAD} frames ahead`)
+    const k = given++
+    on.send(k, input)
+    waiting++
+    const judged = chain.then(async (): Promise<Verdict> => {
+      const h = hold?.()
+      if (h) await h
+      const r = await step(state, on.ops)
+      state = r.state
+      const n = first + k
+      const found = r.cut && k > 0
+      let finished: Verdict['finished']
+      if (found) {
+        if (open) finished = { frames: [open.at, n - 1], whole: open.whole }
+        open = { at: n, whole: true }
+      }
+      return { n, cut: r.cut, found, pair: r.pair, rich: r.rich, finished }
+    })
+    chain = judged.finally(() => { waiting-- })
+    return judged
   }
+  /** every frame given judged */
+  const idle = async () => { await chain.catch(() => undefined) }
   /** the shot open when the reading stops at frame `last` (the file's end): whole only if the file ends there */
-  const end = (last: number): [number, number] | undefined => (open === undefined ? undefined : [open, last])
-  return { push, restart, end, stats: on.stats, last: on.last, destroy: on.destroy, state: () => state }
+  const end = (last: number): Verdict['finished'] => (open === undefined ? undefined : { frames: [open.at, last], whole: open.whole })
+  return { push, restart, idle, end, waiting: () => waiting, stats: on.stats, last: on.last, destroy: on.destroy, state: () => state }
 }
 export type CutScan = Awaited<ReturnType<typeof cutScan>>

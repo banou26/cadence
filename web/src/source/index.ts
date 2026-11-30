@@ -18,6 +18,9 @@ export type Options = ReadOptions & {
   /** every frame handed on, its bytes and the row it is read with, to a store of frames (src/render: `put`); the
    * bytes are the reader's again once this returns */
   into?: (n: number, rgba: Uint8Array, row: Row, kind: Kind) => void
+  /** each frame handed on, once its RGBA is in this source's buffer on the card: a caller on the same device may copy it
+   * in a submit of its own made before this returns (the next frame is written over it after; wire1: the cut scan) */
+  onCard?: (n: number, rgba: GPUBuffer, kind: Kind) => void
   /** make each frame's luma (the scout's; default true): a page that plays from a record needs none */
   luma?: boolean
 }
@@ -100,6 +103,7 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
         options.into?.(n, bytes, row, kind)
         if (options.luma === false) return
         const made = await toLuma(bytes, row, keep(n), t)
+        options.onCard?.(n, input, kind)
         luma.set(n, made.luma)
         if (made.texture) rgba.set(n, made.texture)
       }, t)

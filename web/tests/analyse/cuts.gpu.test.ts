@@ -28,13 +28,13 @@ beforeAll(async () => {
 })
 afterAll(async () => { await page?.close(); await browser?.close() })
 
-type Entries = { cutsArith: (...a: unknown[]) => unknown, cutsGolden: (...a: unknown[]) => unknown, cutsUnits: (...a: unknown[]) => unknown, cutsStored: (...a: unknown[]) => unknown }
+type Entries = { cutsArith: (...a: unknown[]) => unknown, cutsBeside: (...a: unknown[]) => unknown, cutsGolden: (...a: unknown[]) => unknown, cutsUnits: (...a: unknown[]) => unknown, cutsStored: (...a: unknown[]) => unknown }
 const call = async <T>(name: keyof Entries, ...args: unknown[]) =>
   (await page.evaluate(([n, a]) => ((window as unknown as { cuts: Entries }).cuts[n as keyof Entries])(...(a as unknown[])), [name, args] as const)) as T
 
 type Golden = {
   frames: number, lumaDiffering: number, ownDiffering: number, surfaceLargest: number, peaksOff: unknown[], scoresLargest: number,
-  okDiffering: number, pairsExact: number, pairsOff: unknown[], largest: Record<string, number>, cutsOff: unknown[], cuts: number,
+  okDiffering: number, pairsExact: number, pairsOff: unknown[], largest: Record<string, number>, cutsOff: unknown[], cuts: number, shotsOff: unknown[],
   stats: { longestSubmit: number, longestGpu: number, gpu: Record<string, number> }, uncaptured: string[]
 }
 
@@ -59,8 +59,9 @@ describe.for(['default', 'low-power'] as const)('the cut finder on %s', (power) 
     expect(r.surfaceLargest).toBeLessThan(1e-5)
     expect(r.peaksOff).toEqual([])
     for (const [field, d] of Object.entries(r.largest)) expect(d, field).toBeLessThanOrEqual(1 / 480)
-    // class V: every pair's cut the reference's
+    // class V: every pair's cut the reference's; and each shot a cut closes (wire1: `finished`, whole but the first)
     expect(r.cutsOff).toEqual([])
+    expect(r.shotsOff).toEqual([])
     // the AMD part also draws the desktop: no submit near 100 ms of its GPU time (the page's clock holds the page's own
     // waits between frames, here the golden files' reads: it is reported, not held)
     if (power === 'low-power') expect(r.stats.longestGpu).toBeLessThan(100)
@@ -86,5 +87,19 @@ describe.for(['default', 'low-power'] as const)('the cut finder on %s', (power) 
     // the reference's own _judge and _motion on the same half precision lumas: every number
     expect(r.off).toEqual([])
     expect(r.exact).toBe(r.judged)
+  })
+
+  // wire1: frame n + 1 submitted before frame n's answer is read back (up to AHEAD frames), each frame pushed as the
+  // source hands it on: every verdict and pair the one-at-a-time scan's, on the tab's own frames of the episode's
+  // opening credits (mended pairs, a steady overlay) and a moved shot
+  it('frames pushed ahead of their answers: every verdict the scan\'s a frame at a time', { timeout: 600_000 }, async () => {
+    if (!GOLDEN || !existsSync(join(GOLDEN, 'ep.mkv'))) return
+    type Beside = { runs: { way: string, sameAsSerial: boolean | null, cuts: number, wallMs: number, readerMs: number, scanGpuMs: number }[], uncaptured: string[] }
+    const r = await call<Beside>('cutsBeside', { file: 'ep.mkv', power, from: 22800, to: 23399, reps: 1, ways: ['serial', 'ahead'] })
+    writeResult(`cuts-beside-${power}.json`, r)
+    expect(r.uncaptured).toEqual([])
+    const ahead = r.runs.find((x) => x.way === 'ahead')!
+    expect(ahead.sameAsSerial).toBe(true)
+    expect(ahead.cuts).toBeGreaterThan(5)
   })
 })

@@ -139,6 +139,12 @@ frames -> tracks -> layers (plates, planes) -> render -> encode
    (ep-a381's ground zooms out 2.6% a frame about a boy who holds; a corner of it, moved as a translation,
    tore rocks). Refined, such a corner reads 0.974 on a synthetic zoom; the 55 translation tracks of the
    shot folders read at most 0.15%.
+   Two kept tracks whose steps agree within 1 px plus 5% of the first's on 80% of the frames where both move (at
+   least 3), and whose travel over each run of such frames agrees as closely, are one track the linking split: their
+   chains are joined, solved again after every other kept track and kept if they pass the checks above (on seven
+   episodes the join fires on 47 of the 445 shots with two or more moving tracks: 5 shots newly kept, all fit; 6
+   kept shots move a fraction of a pixel; 3 fit shots are lost, the joined track then leading the gate's shares, and
+   one of the three joins two weak tracks 9.7 px apart vertically, within 5% of their 366 px horizontal travel).
 6. `sample(track, t)` gives `M(t)`: a C1 shape preserving cubic through the knots (no overshoot at a rest).
    Past its first and last knot the track goes on at the speed it has there while the shot's frames are shown
    (half a frame before the first, half a frame after the last), so a shot cut in mid motion moves up to the
@@ -512,7 +518,7 @@ them; and a quarter of the frames' 6 x 8 cells of mean colour stay within 12 cod
 a camera does). On the reference episode 576 cuts become 547, on Log Horizon 01 1309 become 1070, on Youjo Senki S2
 01 1094 become 901: none of 456 labelled true cuts and none of 26,372 made ones is lost, and every one of 262 mends
 read from stills is a false cut; the guard keeps 2 true cuts and 17 false ones. One mode a shot can cost a right
-mend its conversion (Log Horizon 12204 to 12393). A pair the camera rule did not mend is also a cut where the
+mend its conversion (Log Horizon 12204 to 12393). The motions on offer are, with each of the three peaks, its top: every point within 2 of it (wrapped) that reaches 0.9 of its height, since a flat top's highest point moves with a code of noise; the camera rule's share reads them too. On seven episodes 111 cuts fewer and none added (91 under the bound, 16 mended by the camera rule, 4 by the rule for rich frames that cannot tell; 56 looked at, all false), all 465 labelled true cuts kept, one merged shot newly marginal at 1:1 (Log Horizon 22944 to 22999). A pair the camera rule did not mend is also a cut where the
 picture changes under a steady overlay (credits rolled over a montage explain their own blocks by their roll and keep
 the frame rich through black). The overlay is the shift, not the identity, that moves the most blocks the identity
 does not explain, in at least 6 of the last 12 pairs within a pixel; its blocks are those it moved in two of them,

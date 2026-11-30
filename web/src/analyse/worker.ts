@@ -51,12 +51,15 @@ export const serve = (post: (m: Out) => void) => {
   let given: (index: Index) => void = () => undefined
   const index = new Promise<Index>((r) => { given = r })
   let last: { hold: boolean, late: number } | undefined
+  let listener: ((hold: boolean, late: number) => void) | undefined
+  let yielding = false
   return async (m: In) => {
     try {
       if (m.type === 'index') return given(m.index)
       if (m.type === 'yield') {
+        yielding = true
         // what the player says before the analyst is open is kept for it
-        m.port.onmessage = (e: MessageEvent<{ hold: boolean, late: number }>) => { last = e.data; a?.hold(e.data.hold, e.data.late) }
+        m.port.onmessage = (e: MessageEvent<{ hold: boolean, late: number }>) => { last = e.data; listener?.(e.data.hold, e.data.late) }
         return
       }
       if (m.type !== 'open' && m.type !== 'head') await opening
@@ -66,7 +69,10 @@ export const serve = (post: (m: Out) => void) => {
         const empty = emptyOf(parse(m.oracle), undefined)
         if (m.store !== false) store = await storeOf()
         a = await analyst({
-          bytes, oracle: m.oracle, power: m.power, waits: m.waits, tune: m.tune, head: m.head, cut: m.cut, ...(m.index && { index }),
+          bytes, oracle: m.oracle, power: m.power, waits: m.waits, tune: m.tune, head: m.head, cut: m.cut,
+          // only with a player to hear (its port given before `open`): an analyst held for a word that never comes
+          // would never open
+          ...(yielding && { listen: (to: (hold: boolean, late: number) => void) => { listener = to; if (last) to(last.hold, last.late) } }), ...(m.index && { index }),
           known: async (file) => {
             if (!store) { post({ type: 'opened', kept: 0 }); return [] }
             key = await keyOf(bytes, file.frames, file.codec, file.hardware)
@@ -82,7 +88,6 @@ export const serve = (post: (m: Out) => void) => {
           },
           ended: (why) => post({ type: 'ended', why }),
         })
-        if (last) a.hold(last.hold, last.late)
         opened()
         timer = setInterval(() => { if (a) post({ type: 'stats', stats: a.stats(), stored }) }, m.every ?? 500)
       } else if (m.type === 'head') a?.tell({ ms: m.ms, playing: m.playing }, m.late)

@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vite-plus/test'
 import type { Plan } from '../../src/analyse/loop.ts'
 
 import { nextStep, planOf, TUNE } from '../../src/analyse/loop.ts'
-import { busy, lateNow, may, played, seedsCost, finished, weakOf, WINDOW } from '../../src/analyse/weak.ts'
+import { busy, finished, heldFor, lateNow, may, played, seedsCost, weakOf, WINDOW } from '../../src/analyse/weak.ts'
 import { parse } from '../../src/record/index.ts'
 import { recordText } from '../cases.ts'
 
@@ -122,6 +122,16 @@ describe('a weak device', () => {
     expect(w.speeds).toEqual([])
     // late while the analyst did nothing in the window: no pause
     expect(may(played(weakOf(), 1000, 3, FRAME))).toBe(true)
+  })
+
+  it('a window the player held the analyst for half its play counts no speed: a load of a minute ends nothing (ahead2)', () => {
+    const held = (w: ReturnType<typeof weakOf>) => played(heldFor(busy(w, true), WINDOW / 2), WINDOW, 0, FRAME)
+    const twice = held(held(weakOf()))
+    expect(twice.ended).toBeUndefined()
+    expect(twice.speeds).toEqual([])
+    // held a little under half: counted, and two such windows of nothing end it
+    const some = (w: ReturnType<typeof weakOf>) => played(heldFor(busy(w, true), WINDOW / 2 - 1), WINDOW, 0, FRAME)
+    expect(some(some(weakOf())).ended).toMatch(/over two windows/)
   })
 
   it('rule 3 as worded (ahead2): a window the analyst worked in, a shot in hand and none finished, pauses it at once', () => {

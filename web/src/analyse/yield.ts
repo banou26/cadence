@@ -9,8 +9,12 @@
  * - while it starts or seeks (its clock held for the preroll), and while the viewer's play is late on its slack;
  * - from the moment its slack (the media time it has made ahead of the clock, src/play/queue.ts `slackOf`) falls under
  *   LOW until it has made everything it may make ahead (its producer waits for the clock or for a slot);
- * - in `busy` mode, also whenever its producer is at work (a frame read or a picture made): the analyst's reads then
- *   fall into the time the player's do not use.
+ * - whenever its producer is at work while its loop over the last second of play is over LOOP ms a source frame (on
+ *   one or two cores, where the analyst's work takes the player's own: measured, the slack rule alone left the loop at
+ *   1.4 to 2 times its loop alone there), and in `busy` mode whenever it is at work at all: the analyst's reads then
+ *   fall into the time the player's do not use. Measured (web/NOTES.md): `busy` keeps the loop nearer its loop alone
+ *   everywhere and costs the analyst a fifth to a quarter of its speed beside the player, which is a fifth of the
+ *   shots it converts at those speeds: the line between the two aims.
  * Pure but for the gate, which is the analyst's end of the message. */
 
 /** ms of slack under which the player is short. A converted shot keeps at most its 26 slots ahead (434 ms of
@@ -20,14 +24,18 @@ export const LOW = 300
 
 export type Mode = 'slack' | 'busy'
 
+/** ms of the producer's work a source frame (of 41.7) over which the analyst also holds while the player works: 0.6 of
+ * a frame. On four cores and more the loop beside the analyst stays under it (18 to 23 ms measured). */
+export const LOOP = 25
+
 /** What the player knows at a moment: its slack (ms), whether its clock is held for a start or a seek, whether its
- * producer is at work and whether it waits with everything it may make made. */
-export type State = { slack: number, buffering: boolean, working: boolean, full: boolean }
+ * producer is at work and whether it waits with everything it may make made, and its loop over the last second. */
+export type State = { slack: number, buffering: boolean, working: boolean, full: boolean, loop?: number }
 
 /** Whether the player asks the analyst to hold now, given what it asked last (`was`). */
-export const holdOf = (was: boolean, s: State, mode: Mode = 'busy', low = LOW): boolean => {
+export const holdOf = (was: boolean, s: State, mode: Mode = 'slack', low = LOW): boolean => {
   if (s.buffering || s.slack < low) return true
-  if (mode === 'busy' && s.working) return true
+  if (s.working && (mode === 'busy' || (s.loop !== undefined && s.loop > LOOP))) return true
   // short since its slack fell under LOW: held until the player has made what it may
   return was && !s.full
 }

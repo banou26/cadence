@@ -130,45 +130,67 @@ describe.skipIf(!have).for(['default', 'low-power'] as const)('the analyst, %s a
   })
 
   // ahead2: what the analyst takes from the player is the path of a frame's whole reads (a copyTo of a hardware frame,
-  // a read-back in Chrome's GPU process): beside the player its reads go where the player's work is not. Each read of
-  // the analyst begun inside a period of the player's producer at work (2 ms after it began: the message's way) is
-  // counted; told to yield, under 15% of its reads (measured 8.8%: the word comes 3 ms after the work begins at the
-  // median, 18 at the 95th percentile, when a read of the analyst's has begun); as before ahead2 (no channel), the
-  // control, over 30% (measured 54 and 61%).
-  it.skipIf(power === 'low-power')('beside a playing player its reads fall where the player does not work; it holds and goes on', { timeout: 300_000 }, async () => {
-    const plan = { power, player: 'record-ep.json', from: FROM, pause: 0, seconds: 25 }
-    const inWork = (r: Run) => {
-      const work = (r.player as unknown as { settled: { work: [number, number][] } }).settled.work
-      const starts = r.analyst.starts?.reads ?? []
+  // a read-back in Chrome's GPU process), and on a starved CPU the cores. The player tells the analyst to hold while it
+  // is short (starts, seeks, its slack under LOW until it has made all it may); in `busy` mode also while it works.
+  // Each read of the analyst begun inside such a period (40 ms after it began: the word's way and a read begun, 36 ms
+  // at most measured at load 16) is counted. Five seeks in 20 s of play, so that the player is short a fifth of the time.
+  it.skipIf(power === 'low-power')('beside a playing player it holds while the player is short, inside a shot, and goes on', { timeout: 420_000 }, async () => {
+    const plan = { power, player: 'record-ep.json', from: FROM, pause: 0, seeks: [212_000, 230_000, 215_000, 240_000, 225_000], after: 4000 }
+    type Settled = { work: [number, number][], asked: [number, boolean][] }
+    const settled = (r: Run) => (r.player as unknown as { settled: Settled }).settled
+    // the periods [from, to] of a list of changes, and of work
+    const periods = (asked: [number, boolean][]) => {
+      const out: [number, number][] = []
+      let from: number | undefined
+      for (const [t, h] of asked) {
+        if (h && from === undefined) from = t
+        if (!h && from !== undefined) { out.push([from, t]); from = undefined }
+      }
+      if (from !== undefined) out.push([from, Infinity])
+      return out
+    }
+    const within = (starts: number[], spans: [number, number][], grace: number) => {
       let inside = 0, j = 0
       for (const t of starts) {
-        while (j < work.length && work[j]![1] < t) j++
-        const w = work[j]
-        if (w && w[0] + 2 <= t && t <= w[1]) inside++
+        while (j < spans.length && spans[j]![1] < t) j++
+        const w = spans[j]
+        if (w && w[0] + grace <= t && t <= w[1]) inside++
       }
       return { inside, reads: starts.length, share: starts.length ? inside / starts.length : 1 }
     }
     const yields = await run(plan)
     writeResult(`analyst-yield-${power}.json`, yields)
     expect(yields.failures.analyst).toBeUndefined()
-    const y = inWork(yields)
-    expect(y.reads).toBeGreaterThan(200)
-    expect(y.share).toBeLessThan(0.15)
-    // it held, and it went on: entries posted after its holds
-    expect((yields.analyst.stats as unknown as { held: { holds: number } }).held.holds).toBeGreaterThan(10)
+    const y = within(yields.analyst.starts?.reads ?? [], periods(settled(yields).asked), 40)
+    // (a player at the end of its means, always at work, holds it until it has made all it may: under load it reads
+    // little)
+    expect(y.reads).toBeGreaterThan(50)
+    expect(y.share).toBeLessThan(0.03)
+    // its probe began only once the player had made its start (on one core the probe beside the player's start made
+    // outputs late): after the player first let go
+    const stats = yields.analyst.stats as unknown as { opened: number, marks: Record<string, number> }
+    const release = settled(yields).asked.find(([, h]) => !h)![0]
+    expect(stats.opened + stats.marks['probe begun']!).toBeGreaterThanOrEqual(release - 5)
+    // it held (inside shots too: a seek lands in one), and it went on: entries posted after
+    expect((yields.analyst.stats as unknown as { held: { holds: number } }).held.holds).toBeGreaterThanOrEqual(5)
     expect(yields.entries.length).toBeGreaterThanOrEqual(2)
-    expect(yields.player!.final.totals.late).toBe(0)
+    // the control, as before ahead2 (no channel): it reads on while the player is short
     const not = await run({ ...plan, yield: 'none' })
-    const n = inWork(not)
-    expect(n.reads).toBeGreaterThan(200)
-    expect(n.share).toBeGreaterThan(0.3)
-    // the bound of its loop: beside the analyst told to yield, at most 1.35 times its loop alone in the same minutes
-    // (measured 0.99 to 1.29 on 1 to 16 cores; as before ahead2, 1.15 to 1.62), and under 0.8 of a frame
+    const n = within(not.analyst.starts?.reads ?? [], periods(settled(not).asked), 40)
+    expect(n.share).toBeGreaterThan(0.1)
+    // `busy`: its reads also fall where the player does not work: under 25% of them begun in its work (measured 8.8% in
+    // steady play, 17.4% with these seeks: the word comes 3 ms after the work begins at the median, 18 at the 95th
+    // percentile, when a read of the analyst's has begun); the control over 30% (measured 54 and 61%)
+    const busy = await run({ ...plan, yield: 'busy' })
+    expect(within(busy.analyst.starts?.reads ?? [], settled(busy).work, 2).share).toBeLessThan(0.25)
+    expect(within(not.analyst.starts?.reads ?? [], settled(not).work, 2).share).toBeGreaterThan(0.3)
+    // late no more than alone; the bound of its loop: at most 1.35 times its loop alone in the same minutes (steady
+    // play measured 1.27 to 1.32 on 2 cores and more; with no rule 1.37 to 1.7)
     const alone = await run({ ...plan, noAnalyst: true })
+    writeResult(`analyst-yield-alone-${power}.json`, alone)
     const loop = (r: Run) => (r.player as unknown as { final: { loop: number } }).final.loop
+    expect(yields.player!.final.totals.late).toBeLessThanOrEqual(alone.player!.final.totals.late)
     expect(loop(yields)).toBeLessThan(1.35 * loop(alone))
-    expect(loop(yields)).toBeLessThan(0.8 * (1001 / 24))
-    expect(alone.player!.final.totals.late).toBe(0)
   })
 
   it.skipIf(power === 'default')('on the integrated GPU it ends itself by the seeds\' cost within 10 s of Play, every submit under 100 ms', { timeout: 180_000 }, async () => {

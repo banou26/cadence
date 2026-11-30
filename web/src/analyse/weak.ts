@@ -23,9 +23,16 @@ export type Weak = {
   worked: boolean
   /** the speeds of the windows ended, the last last */
   speeds: number[]
+  /** ms of the window the analyst was held by the player (src/analyse/yield.ts) */
+  held: number
 }
 
-export const weakOf = (late = 0): Weak => ({ played: 0, frames: 0, late, pause: 0, busy: false, worked: false, speeds: [] })
+export const weakOf = (late = 0): Weak => ({ played: 0, frames: 0, late, pause: 0, busy: false, worked: false, speeds: [], held: 0 })
+
+/** The analyst was held `ms` by the player. A window held for half its play or more counts no speed (ahead2): the
+ * player, loaded by others, holds it, and that says nothing of what this device can do; rule 2 would end it for the
+ * session after a load of a minute. */
+export const heldFor = (w: Weak, ms: number): Weak => ({ ...w, held: w.held + ms })
 
 /** The analyst took a shot in hand (true) or has none left to analyse (false). */
 export const busy = (w: Weak, b: boolean): Weak => ({ ...w, busy: b, worked: w.worked || b })
@@ -51,11 +58,11 @@ export const played = (w: Weak, ms: number, late: number, frameMs: number): Weak
   if (w.ended) return w
   const x = lateNow({ ...w, played: w.played + ms }, late)
   if (x.played < WINDOW) return x
-  const counted = !x.pause && x.worked
+  const counted = !x.pause && x.worked && x.held < x.played / 2
   const speeds = counted ? [...x.speeds, x.frames / (x.played / frameMs)] : x.speeds
   const two = speeds.slice(-2)
   const ended = counted && two.length === 2 && two.every((s) => s < SLOWEST) ? `its speed was ${two.map((s) => s.toFixed(2)).join(' and ')} of play over two windows` : undefined
-  return { ...x, played: 0, frames: 0, late, pause: Math.max(0, x.pause - 1), worked: x.busy, speeds, ...(ended && { ended }) }
+  return { ...x, played: 0, frames: 0, late, pause: Math.max(0, x.pause - 1), worked: x.busy, speeds, held: 0, ...(ended && { ended }) }
 }
 
 /** Whether the analyst may work now. */

@@ -269,20 +269,25 @@ export const player = async (o: Options) => {
 
   // ahead2: what the analyst is told (src/analyse/yield.ts): the producer at work, or waiting with all it may made
   let working = false, full = false, holding = false, toldLate = 0
+  // the producer's ms a source frame over the last second of play (undefined while paused or just begun)
+  let recent: number | undefined
   // the producer's periods at work, [from, to] on the epoch's clock (performance.timeOrigin + now: the analyst's too),
   // the first 4,000: a test holds the analyst's reads out of them
   const work: number[][] = []
   let workFrom = 0
   const epochNow = () => performance.timeOrigin + performance.now()
+  // what it asked, [epoch ms, hold] at each change, the first 4,000, with or without an analyst to tell (a test lays
+  // the analyst's reads beside them)
+  const asked: [number, boolean][] = []
   const yields = () => {
-    if (!o.hold) return
     const c = now()
-    const h = holdOf(holding, { slack: slackOf(q, c), buffering: c.buffering, working, full }, o.yields)
+    const h = holdOf(holding, { slack: slackOf(q, c), buffering: c.buffering, working, full, loop: recent }, o.yields)
     const l = q.totals.late + q.totals.dropped
+    if (h !== holding && asked.length < 4000) asked.push([r3(epochNow()), h])
     if (h !== holding || l > toldLate) {
       holding = h
       toldLate = l
-      o.hold(h, l)
+      o.hold?.(h, l)
     }
   }
   const produce = async () => {
@@ -347,6 +352,9 @@ export const player = async (o: Options) => {
     }
     if (w - second.at >= 1000) {
       const now = { at: w, played, read: busy.read, copy: ms.copy, check: ms.check, decode: ms.decode, upload, make: busy.make, gpu: busy.gpu, wait: busy.wait, least: Infinity }
+      // the loop over the last second of play, what the analyst is told by (src/analyse/yield.ts); none while paused
+      const frames = (played - second.played) / frameMs
+      recent = second.at && frames > 12 ? (now.read + now.make - second.read - second.make) / frames : undefined
       if (second.at && seconds.length < 3600) {
         const d = (k: keyof typeof now) => r3(now[k] - second[k])
         seconds.push([r3(w), r3(clock.now()), r3((played - second.played) / frameMs), d('read'), d('copy'), d('check'), d('decode'), d('upload'), d('make'), d('gpu'), d('wait'), Number.isFinite(second.least) ? r3(second.least) : -1e9])
@@ -478,6 +486,7 @@ export const player = async (o: Options) => {
       // issued, make GPU, producer waiting, least slack]
       seconds: [...seconds],
       work: [...work],
+      asked: [...asked],
       screens: { first: [...screens.first], last: [...screens.last] },
     }
   }

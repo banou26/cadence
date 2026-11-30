@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vite-plus/test'
 
-import { gateOf, holdOf, LOW, turnOf } from '../../src/analyse/yield.ts'
+import { gateOf, holdOf, LOOP, LOW, turnOf } from '../../src/analyse/yield.ts'
 
 // The analyst yields to the player (src/analyse/yield.ts): what the player asks, and the analyst's gate.
 
-const at = (slack: number, o: Partial<{ buffering: boolean, working: boolean, full: boolean }> = {}) => ({ slack, buffering: false, working: false, full: false, ...o })
+const at = (slack: number, o: Partial<{ buffering: boolean, working: boolean, full: boolean, loop: number }> = {}) => ({ slack, buffering: false, working: false, full: false, ...o })
 
 describe('what the player asks of the analyst', () => {
   it('a start or a seek holds it, and a late play', () => {
@@ -26,7 +26,15 @@ describe('what the player asks of the analyst', () => {
   it('busy mode: also whenever the producer is at work', () => {
     expect(holdOf(false, at(900, { working: true }), 'busy')).toBe(true)
     expect(holdOf(true, at(900, { full: true }), 'busy')).toBe(false)
-    expect(holdOf(false, at(900, { working: true }))).toBe(true)
+    // the default is the slack rule alone: a player at work with room is not short
+    expect(holdOf(false, at(900, { working: true }))).toBe(false)
+  })
+
+  it('a loop over LOOP a frame: held while the player works, free while it waits; at LOOP or unknown, not', () => {
+    expect(holdOf(false, at(900, { working: true, loop: LOOP + 0.1 }))).toBe(true)
+    expect(holdOf(true, at(900, { full: true, loop: LOOP + 10 }))).toBe(false)
+    expect(holdOf(false, at(900, { working: true, loop: LOOP }))).toBe(false)
+    expect(holdOf(false, at(900, { working: true }))).toBe(false)
   })
 
   it('a converted shot holds at most its slots ahead (26 outputs, 434 ms): made, it is never short', () => {

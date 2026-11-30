@@ -1936,3 +1936,104 @@ at the key frame or at a cut known between it and the frame wanted.
   back with a larger MOST, and every golden range is made again from a snapshot of it.
 - A long shot read twice (ahead2's design) to buy back the shots over 360 frames.
 - No quiet numbers: the lead's.
+
+## The analyst checked; the border repair in the tab; the page says plainly (band1, 2026-12-01)
+
+Scratch, logs and every result in `out/agents/band1/` (not in git). The machine carried the lead's conversions (the 5090
+at 95% use), another agent's jobs and, from 04:50 to about 06:15, the owner's game: every time is a bound, and every
+before and after was measured in one run, the arms alternated.
+
+### The check of the analyst as wire1 left it
+
+- `npm test`, `npm run check` green at a7ffae4; the analyst's, player's and cut finder's GPU tests failed only on real
+  time checks at loads of 15 to 27, and HEAD fails the same ones at the same load (alternated, `ab1`): the load, not a
+  rule.
+- Mutations of my own: 12 on loop.ts (what is read next, what is lost), 4 on oracle.ts (the answer by bounds), 8 on
+  yield.ts, 5 on the page's choice of what plays (now `src/play/choose.ts`, a function with its test). Two stayed green
+  and have a test now: reading on from the key frame itself (`at >= key`) and an unreadable shot given the reference's
+  entry (`entryOf`'s `unreadable`).
+- The contract, through the whole analyst and player in the rig (`tests/analyse/contract.gpu.test.ts`):
+  (a) twenty places drawn evenly over the reference episode, 3 s of play and 12 s paused at each: 92 entries, every one
+  in the store the reference's shot and slice 1's entry to the bit; 20 stretches begun at a key frame (a restart), none
+  with an entry. (b) shot 40's entry posted by the page at a chosen moment of play: 1 s or more before its first
+  output it converts whole (147 to 166 pictures, every one converted), 0.7 s or less or inside the shot it plays whole at
+  its source's timing (0 of 144 to 176), and after a seek back the kept entry converts it whole. (c) Log Horizon read
+  ahead over its three stretches of differing cuts (missed 395, 408, 2381, 3381, 25762, 25763, 29626, 30181; added
+  2344, 2843, 25734, 25693 here): 388 entries, none spans a differing cut, begins at it or ends before it.
+- **Repaired: rule 3 held the analyst while the film was paused.** One late start (a seek, 92 late) paused it for two
+  windows of play; with the film paused those windows never ended, and the analyst sat idle for the rest of the session
+  (190 s of 300). Rule 3 protects a playing film: its pause now holds only while the film plays (`weak.ts` `may`),
+  as the specification has it ("paused, the analyst goes on"). Test (a) went from 11 entries to 92.
+- **The sound before Play, its cause.** A person always touches the page before Play (the click that opens the file
+  chooser); with that activation Chrome runs a sound's context the moment it is made. Before Play the context ran and
+  the line said "leads the picture by 0 ms"; no sample reached the output (the worklet is silent until Play: the
+  loudest sample tapped before Play was 0). Repaired: the context is suspended until Play; the test (a click on the
+  page, then the file) failed without it and passes with it.
+- **Repaired: the film's end.** The player's clock runs on after its last picture: the line said 24:06 / 23:41 and the
+  button Pause. Now the page pauses there and the time stops at the film's length (`tests/page.gpu.test.ts`).
+- The page used hard (`out/agents/band1/hard.ts`, real input, load 3 to 6): twenty clicks on the bar in 10 s, late
+  0, the analyst's own source seeked once, 6.9 s ahead 15 s after; paused 5 s, 24 s ahead; a seek back 20 s
+  converts from what was analysed (48 s ahead); the last minute, late 0, the time stops at the end; reloaded, ready in
+  1.3 s and 87 s ahead from the store; a second file while the first plays, ready in 0.6 s, as the original with its
+  sound; the episode with its record, no analyst; Yani Neko, unknown to the page, as the original with its sound. The
+  GPU process held 3.2 to 4.5 GB through it, not growing with the seeks.
+
+### The border repair in the tab (72d69fd, `out/agents/review-border1/browser.md`)
+
+The renderer fills a side of the moved band only from a frame that shows frame n's picture along that side's 8 outer
+pixels, as `render._single` does: per candidate frame and side, frame n's ring read in the frame (its 3 x 3 low and
+high, bilinearly) gives the pixels over OFF and the lift (`judge` in render.wgsl, the counts on the card, the lift in
+fixed point); a pixel takes the first candidate that shows it and is accepted for its side (`fill`); one no frame
+filled keeps the moved frame where a refused frame shows it, else frame n's own. A frame's judging depends on frames n
+and m only, so it is made once a source frame (cleared when frame n is prepared). A candidate inside an earlier one's
+rectangle is no longer dropped (that one may be refused). A zoom's border passes visit only the frame less a rectangle
+the lead surely shows (`innerOf`, 2 px inside its quad).
+
+- The golden cases made again by `tools/record.py` (its `mirror` follows the new fill and stores the refused frames)
+  from a snapshot of 117bca2: every output of the 14 cases equals the reviewer's hashes at 72d69fd, and against the
+  cases before, exactly browser.md's line 10 changes: ep/45 2, ep/205 3, ep/247 28, ep/348 5, ys/83 7, ys/175 2,
+  ys/177 4; ep/40, 44, 227, 498 and ys/178, 996, 1091 unchanged. The new case wi/826 (Wistoria, run 1874's record made
+  at 117bca2, 52 outputs, frames refused on 30 of them).
+- Equal as before, both adapters: the 12 translations to the bit (wi/826 included), the three zooms within their class;
+  the tab's own frames of ep 348 within their bounds (the case now guards at most 699 pixels an output, 1,267 before:
+  the test's premise said over 1,000).
+- Wistoria 826 looked at (`out/agents/band1/look/wi826-top.png`): the reference before the repair draws a bright line
+  along the top of its dark in-between outputs; the tab's outputs, like the reference's after, have none.
+- The cost, GPU time an output before and after in one run (`cost.ts`, alternated output by output, 3 times, load 8
+  to 12): 5090 ep/247 (a zoom) 0.18 to 0.23 ms, ep/40 0.10 to 0.15, ep/45 0.09 to 0.13 (1.29 to 1.52 times); AMD part
+  ep/247 11.9 to 13.8 ms (1.16), ep/40 4.3 to 6.8 (1.59), ep/45 4.4 to 6.5 (1.47); the first output of a source frame
+  carries the judging (32 ms at most on the AMD part, one submit). Judging every output and every candidate first cost
+  the AMD zoom 29.9 ms; judging in rounds as the reference does (lazily) 20.8: more passes than the judging they saved.
+
+### The page where it cannot go on
+
+One sentence in the page's line, what happened and what to do (`src/play/say.ts`, tests on node and in the rig): no
+WebGPU (navigator.gpu absent: "This browser has no WebGPU here, so the page cannot convert the video: open it in Chrome
+or Edge.") and no adapter, both checked before any worker starts (none is made); a file that is not Matroska; a video
+codec the page does not read; a codec the browser's decoder refuses (asked before the first frame); a record that cannot
+be used; a record of another file or a .json that is none (said beside the line, not used); a lost GPU that could not
+be started again; anything else in one line with no stack. On a fatal one the workers are ended.
+
+To play the original without WebGPU (not built): a second way to draw, the decoded VideoFrame to a 2D canvas
+(drawImage) paced by the sound's clock, no renderer, no analyst; the player's queue and sound kept, its GPU parts behind
+a choice made at open.
+
+### The rig's hold
+
+`rig/run.sh` runs the command in a process group of its own; a hold file ends Chrome, then the group (TERM, KILL 5 s
+later), and the run ends with status 13 also when the command saw the hold first. Proven by a hold written in the
+middle of `node tools/ahead.ts pass2` (ended 0.7 s after it), of a vitest run (1.0 s), and of a command that ignores
+TERM (killed 10.5 s after it); nothing left behind; with the watcher's kill taken out the command ran on.
+
+### The suites
+
+At 4cbd4be: `npm test` 274 passed (2 skipped), `npm run check` clean. The whole GPU suite, both adapters (load 4 to
+15): 339 passed, 34 skipped, 1 failed, the analyst's yield test (the player's loop beside it 38.2 ms, its bound 36.5);
+alone it passed twice at HEAD, and the commit before band1's failed it once of two (36.98). The scout's file did not
+load in that run (its cases were missing from my golden folder): 27 of 27 alone.
+
+### Not done
+
+- No quiet numbers. The zoom 247 converting on the AMD part on a calm machine was not seen (its GPU time an output is
+  13.8 ms, under 16.7).
+- Playing the original in a browser without WebGPU.

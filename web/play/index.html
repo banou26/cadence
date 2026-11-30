@@ -12,19 +12,20 @@
       #drop.over { border-color: var(--fg); }
       canvas { display: block; width: 100%; aspect-ratio: 16 / 9; background: #000; }
       .bar { display: flex; gap: 12px; align-items: center; margin: 8px 0; }
-      .bar #seek { flex: 1; }
+      .bar .seekbox { flex: 1; display: flex; flex-direction: column; }
       .bar #volume { width: 96px; }
       #numbers, #time { font-variant-numeric: tabular-nums; color: var(--dim); }
       button { min-width: 72px; }
+      #ticks { display: block; width: 100%; height: 12px; aspect-ratio: auto; background: transparent; }
     </style>
   </head>
   <body>
     <main>
-      <div id="drop">Choose or drop the episode's video file (its record is found by the file's name, or drop its record .json with it)<br /><span id="say"></span><br />
+      <div id="drop">Choose or drop the episode's video file (its record is found by the file's name, or drop its record .json with it; a file with neither plays as the original)<br /><span id="say"></span><br />
         <input id="file" type="file" multiple accept=".mkv,.json,video/*,application/json" /></div>
       <div id="player" hidden>
         <canvas id="canvas" width="1920" height="1080"></canvas>
-        <div class="bar"><button id="toggle">Play</button><input id="seek" type="range" min="0" max="1" step="any" value="0" disabled /><span id="time"></span>
+        <div class="bar"><button id="toggle">Play</button><span class="seekbox"><input id="seek" type="range" min="0" max="1" step="any" value="0" disabled /><canvas id="ticks" aria-label="The cuts: the reference's above, those the tab found below"></canvas></span><span id="time"></span>
           <button id="mute" aria-pressed="false">Mute</button><input id="volume" type="range" min="0" max="1" step="0.01" value="1" aria-label="Volume" /></div>
         <div id="numbers"></div>
       </div>

@@ -15,8 +15,10 @@ import recordYs from '../tests/golden/record-ys.json?raw'
 // its own refreshes, and the worker feeds the sound's worklet itself. With no record given (ahead1), the tab makes its
 // own: the analyst's worker (src/analyse) starts when the file is opened, reads ahead of the play head the page passes
 // it twice a second, and each entry it posts goes to the player; slice 1 takes the verdicts of the stages not built yet
-// from the reference's record of the file (the oracle, found by the file's name). A record .json dropped with the file
-// is played as it is, and no analyst runs.
+// from the reference's record of the file (the oracle, found by the file's name); it finds the shots' cuts itself, and
+// the page draws them on the bar as it goes (wire1). A record .json dropped with the file is played as it is, and no
+// analyst runs. A file with neither (no record, no oracle of its name) plays as the original, with its sound: the tab
+// cannot judge a shot by itself yet.
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T
 const drop = $<HTMLDivElement>('drop'), input = $<HTMLInputElement>('file'), say = $<HTMLSpanElement>('say')
@@ -39,6 +41,10 @@ let duration = 1, playing = false, dragging = false, restarts = 0
 let speaker: Awaited<ReturnType<typeof soundFor>>
 let soundWhy: string | undefined
 let muted = false
+// a file played as the original, and why; the reference's cuts (the oracle's) and the frame's time, for the bar's ticks
+let plainWhy: string | undefined
+let refCuts: number[] = []
+let frameMs = 1001 / 24
 
 const clockText = (ms: number) => {
   const s = Math.floor(ms / 1000)
@@ -63,13 +69,17 @@ const start = async (files: File[]) => {
   // a record given wins and stops the analysis; else the analyst makes it, from the oracle of the file; else a known one
   const oracle = given.some(named) ? undefined : oracles.find(named)
   const record = oracle ? stringify(emptyOf(parse(oracle), undefined)) : [...given, ...known].find(named)
-  if (!record) return void (say.textContent = `No record for "${video.name}": drop its record .json together with it.`)
+  // neither: the original, every frame at its own time (the player makes a record that converts nothing)
+  plainWhy = record ? undefined : `"${video.name}" plays as the original: there is no record of it, and the tab cannot yet judge a shot by itself`
+  refCuts = oracle ? parse(oracle).shots.map((x) => x.frames[0]) : []
+  frameMs = oracle ? (1000 * parse(oracle).fpsIn[1]) / parse(oracle).fpsIn[0] : frameMs
   drop.hidden = true
   $<HTMLDivElement>('player').hidden = false
   // a file given again: the player before is ended, and a canvas handed to a worker once is replaced by a new one
   worker?.terminate()
   analyst?.terminate()
   analyst = analysis = analysisOff = undefined
+  drawTicks([])
   head = { ms: 0, playing: false, late: 0 }
   void speaker?.close()
   speaker = undefined
@@ -118,7 +128,7 @@ const start = async (files: File[]) => {
         `passed by the display ${tt.passed} (it refreshes ${Math.round(s.refresh.hz)} times a second), late ${tt.late} (latest ${Math.round(tt.latest)} ms), ` +
         `shots converted ${s.converted.length}, fallen back ${s.fellBack.length}${s.fellBack.length ? ` (${s.fellBack.map((f) => `${f.shot}: ${f.why}`).join(', ')})` : ''}, ` +
         `unreadable ${tt.unreadable}, loop ${s.loop} ms of 41.7 (${Math.round(s.share * 100)}%)${restarts ? `, GPU lost and started again ${restarts}` : ''}; ` +
-        `${analysisText(oracle !== undefined)}${soundText(s)}`
+        `${plainWhy ? `${plainWhy}; ` : analysisText(oracle !== undefined)}${soundText(s)}`
     }
   }
   // the player tells the analyst itself when to hold, on a channel between the two workers (src/analyse/yield.ts)
@@ -133,7 +143,10 @@ const start = async (files: File[]) => {
       if (m.type === 'entry') send({ type: 'entry', shot: m.shot })
       // the store has answered, its entries sent: the player may make its first pictures
       if (m.type === 'opened' || m.type === 'error') send({ type: 'known' })
-      if (m.type === 'stats') analysis = m.stats
+      if (m.type === 'stats') {
+        analysis = m.stats
+        drawTicks(m.stats.cuts)
+      }
       if (m.type === 'ended') analysisOff = /seeds cost|speed/.test(m.why) ? 'analysis: off, this GPU is too slow' : `analysis: off (${m.why})`
       if (m.type === 'error') analysisOff = `analysis: failed (${m.message.split('\n')[0]})`
     }
@@ -141,14 +154,38 @@ const start = async (files: File[]) => {
   }
 }
 
-// the analysis: its lead on the play head and the share of the file analysed, or why it is off
+// the analysis: its lead on the play head and the share of the file analysed, or why it is off; the cuts it found, against
+// the reference's over the frames it read
 const analysisText = (on: boolean) => {
   if (analysisOff) return `${analysisOff}; `
   if (!analysis) return on ? 'analysis: starting; ' : ''
-  return `analysis: ${analysis.lead.toFixed(1)} s ahead, ${(analysis.share * 100).toFixed(1)}% of the file${analysis.paused ? ' (paused: the player was late)' : ''}; `
+  const c = analysis.against
+  return `analysis: ${analysis.lead.toFixed(1)} s ahead, ${(analysis.share * 100).toFixed(1)}% of the file${analysis.paused ? ' (paused: the player was late)' : ''}; ` +
+    `cuts found ${c.found}: of the reference's ${c.reference} in the frames read, ${c.both} found, ${c.missed} missed, ${c.added} more; `
+}
+
+// the cuts on the bar, as the analyst finds them (wire1): its own under the bar, the reference's above them, dimmer
+const ticks = $<HTMLCanvasElement>('ticks')
+const drawTicks = (cuts: number[]) => {
+  const w = ticks.clientWidth, h = ticks.clientHeight
+  if (ticks.width !== w || ticks.height !== h) { ticks.width = w; ticks.height = h }
+  const c = ticks.getContext('2d')!
+  c.clearRect(0, 0, w, h)
+  const x = (f: number) => Math.round(((f * frameMs) / duration) * (w - 1)) + 0.5
+  c.strokeStyle = '#666'
+  c.beginPath()
+  for (const f of refCuts) { c.moveTo(x(f), 0); c.lineTo(x(f), h / 2 - 1) }
+  c.stroke()
+  c.strokeStyle = '#ddd'
+  c.beginPath()
+  for (const f of cuts) { c.moveTo(x(f), h / 2 + 1); c.lineTo(x(f), h) }
+  c.stroke()
 }
 
 input.onchange = () => void start([...(input.files ?? [])])
+// a file chosen before this script ran (a cold dev server takes seconds to hand it over) fired its change with no one
+// listening: it is taken now (wire1; the lead's click test met a page that said nothing for ever)
+if (input.files?.length) void start([...input.files])
 // a file dropped anywhere on the page is taken (the browser would otherwise open it in place of the page)
 document.ondragover = (e) => { e.preventDefault(); drop.classList.add('over') }
 document.ondragleave = () => drop.classList.remove('over')

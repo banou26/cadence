@@ -6,6 +6,7 @@
  * (`tools/clip.py episode`), equal to it byte for byte on the reference episode (tests/play/mkv.test.ts). H.264 is
  * handed on as it is stored, with its avcC as the decoder's description (not measured in this slice). */
 
+import type { Record as Rec } from '../record/index.ts'
 import type { Feed, Unit } from '../source/decode.ts'
 import type { Fraction } from '../record/timeline.ts'
 
@@ -348,4 +349,27 @@ export const feedOfMkv = async (b: Bytes, fpsIn: Fraction, accel: HardwareAccele
     }
   }
   throw new Error(`mkv: the video track is ${index.codec}: only HEVC and H.264 are read`)
+}
+
+const gcd = (a: number, b: number): number => (b ? gcd(b, a % b) : a)
+const reduced = ([p, q]: Fraction): Fraction => [p / gcd(p, q), q / gcd(p, q)]
+
+/** The frame rates a video's mean frame time is read as: the nearest, within 0.5% of it (else the mean itself). */
+const RATES: Fraction[] = [[24000, 1001], [24, 1], [25, 1], [30000, 1001], [30, 1], [48, 1], [50, 1], [60000, 1001], [60, 1]]
+
+/** A record that converts nothing (wire1): the file played as the original, every frame at its own time, for a file
+ * with no record given and no reference analysis known (the tab cannot judge a shot by itself yet). Its frame rate is
+ * the video track's mean frame time over all its blocks (a block's time is rounded to the track's ticks). */
+export const plainOf = (x: Index, name: string): Rec => {
+  const times = x.blocks.map((b) => b.time)
+  const n = times.length
+  const mean = n > 1 ? ((Math.max(...times) - Math.min(...times)) * x.scale) / (n - 1) / 1e9 : 1001 / 24000
+  const off = ([p, q]: Fraction) => Math.abs(q / p / mean - 1)
+  const near = RATES.reduce((x, y) => (off(y) < off(x) ? y : x))
+  const fpsIn: Fraction = off(near) < 0.005 ? near : [Math.round(1000 / mean), 1000]
+  return {
+    kind: 'cadence-record', version: 2, made: { by: 'tab', commit: '', run: '' },
+    media: { name, first: 0, frames: n, size: [x.height, x.width] },
+    fpsIn, fpsOut: reduced([fpsIn[0] * 5, fpsIn[1] * 2]), shots: [],
+  }
 }

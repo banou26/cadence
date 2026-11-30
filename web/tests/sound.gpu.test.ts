@@ -247,6 +247,55 @@ describe('the speaker\'s volume (check-sound1)', () => {
 })
 
 describe('the owner\'s page', () => {
+  // wire1: a file the page does not know (no record given, no oracle of its name) plays as the original, with its sound,
+  // and the line says why; and a file chosen before the page's script has run (its change event fired with no one
+  // listening: the lead met a page that said nothing for ever) is taken when the script starts. The page's script held
+  // back until the file is in the input; the episode handed over under a name the page does not know
+  it('a file it does not know, chosen before its script ran, plays as the original with its sound', { timeout: 300_000 }, async () => {
+    const p = await page.context().newPage()
+    const errors: string[] = [], seen: string[] = []
+    p.on('console', (m) => { if (m.type() === 'error' || m.type() === 'warning') errors.push(m.text()) })
+    try {
+      p.on('pageerror', (e) => errors.push(String(e)))
+      let release: () => void = () => undefined
+      const held = new Promise<void>((r) => { release = r })
+      await p.route(/\/play\/main\.ts/, async (route) => { await held; await route.continue() })
+      // (a module script holds DOMContentLoaded back: the page is had once its input is parsed)
+      await p.goto(`${rig().url}/play/?sink=none`, { waitUntil: 'commit' })
+      await p.waitForSelector('#file', { state: 'attached' })
+      const cdp = await p.context().newCDPSession(p)
+      const { root } = await cdp.send('DOM.getDocument')
+      const { nodeId } = await cdp.send('DOM.querySelector', { nodeId: root.nodeId, selector: '#file' })
+      await cdp.send('DOM.setFileInputFiles', { nodeId, files: [realpathSync(`${GOLDEN}/ep.mkv`)] })
+      // (by plain CDP without a user gesture: playwright's own evaluate gives the page the user's activation, and its
+      // sound would start before Play)
+      const read = async (expression: string) => ((await cdp.send('Runtime.evaluate', { expression, returnByValue: true, userGesture: false })).result.value) as unknown
+      await read(`(() => {
+        const input = document.querySelector('#file')
+        const named = new DataTransfer()
+        named.items.add(new File([input.files[0]], 'mine.mkv'))
+        input.files = named.files
+      })()`)
+      release()
+      const text = async () => String(await read(`document.querySelector('#numbers').textContent`))
+      for (let i = 0; i < 1200 && !/; sound opus/.test(await text()); i++) {
+        await new Promise((r) => setTimeout(r, 100))
+        if (i % 50 === 0) seen.push(`${i / 10} s: ${await text()} | ${String(await read(`document.querySelector('#say').textContent`))}`)
+      }
+      expect(await text()).toMatch(/"mine\.mkv" plays as the original: there is no record of it, and the tab cannot yet judge a shot by itself; sound opus/)
+      await p.click('#toggle')
+      await p.waitForTimeout(5000)
+      const line = await text()
+      expect(errors).toEqual([])
+      expect(line).toMatch(/late 0 /)
+      expect(line).toMatch(/shots converted 0, fallen back 0, /)
+      expect(line).toMatch(/sound opus 48 kHz leads the picture by [\d.]+ ms \(99%: [\d.]+\), underruns 0$/)
+    } finally {
+      writeResult('page-plain.json', { seen, errors })
+      await p.close()
+    }
+  })
+
   it('plays the sound after the click on Play, says its lead on the picture, and mutes it', async () => {
     const p = await page.context().newPage()
     try {

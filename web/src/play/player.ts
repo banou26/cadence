@@ -35,6 +35,8 @@ import { trackOf } from './track.ts'
 export type Options = {
   bytes: Bytes
   record: string
+  /** the file's index, read already (a file played with no record: its record was made from it) */
+  index?: Index
   canvas?: OffscreenCanvas
   power?: Power
   accel?: HardwareAcceleration
@@ -68,7 +70,7 @@ export const player = async (o: Options) => {
   const { device } = g
   const e = await engine(g, 'tab')
   const d = o.canvas ? await drawer(g, o.canvas) : undefined
-  const feed = await feedOfMkv(o.bytes, record.fpsIn, o.accel ?? 'prefer-hardware', (x) => o.progress?.('index', x))
+  const feed = await feedOfMkv(o.bytes, record.fpsIn, o.accel ?? 'prefer-hardware', (x) => o.progress?.('index', x), o.index)
   o.indexed?.(videoIndex(feed.index))
   const base = record.media.first
   let kind: Kind | undefined

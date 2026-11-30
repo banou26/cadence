@@ -11,12 +11,13 @@ import type { Shot } from '../record/index.ts'
 import type { Mode as YieldMode } from '../analyse/yield.ts'
 
 import { parse, stringify, withShot } from '../record/index.ts'
-import { fileBytes, urlBytes } from './mkv.ts'
+import { fileBytes, indexOf, plainOf, urlBytes } from './mkv.ts'
 import { player } from './player.ts'
 
 export type In =
   /** `hold`: no picture is made before `known` (the analyst's store has answered), or HOLD ms */
-  | { type: 'open', file?: File, url?: string, record: string, canvas?: OffscreenCanvas, power?: Power, tune?: Partial<Tune>, capture?: { from: number, to: number, label: string }, every?: number, rate?: number, hold?: boolean, yields?: YieldMode }
+  /** `record` absent: the file played as the original (src/play/mkv.ts plainOf) */
+  | { type: 'open', file?: File, url?: string, record?: string, canvas?: OffscreenCanvas, power?: Power, tune?: Partial<Tune>, capture?: { from: number, to: number, label: string }, every?: number, rate?: number, hold?: boolean, yields?: YieldMode }
   | { type: 'known' }
   /** ahead2: the analyst's end of a channel between the two workers: the player tells it when to hold (posted before
    * `open`; src/analyse/yield.ts) */
@@ -88,10 +89,16 @@ export const serve = (post: (m: Out, transfer?: Transferable[]) => void) => {
     }
     return stringify(r)
   }
+  // a file with no record: its own index read once, a record that converts nothing made from it
+  let plain: { record: string, index: Index } | undefined
   const start = async (m: Extract<In, { type: 'open' }>, bytes: Bytes, at?: number) => {
     const given = entries.length
+    if (!m.record && !plain) {
+      const index = await indexOf(bytes, (done) => post({ type: 'progress', what: 'index', done }))
+      plain = { record: stringify(plainOf(index, m.file?.name ?? m.url ?? 'file')), index }
+    }
     const q = await player({
-      bytes, record: grown(m.record), canvas: m.canvas, power: m.power, tune: m.tune,
+      bytes, record: grown(m.record ?? plain!.record), ...(plain && { index: plain.index }), canvas: m.canvas, power: m.power, tune: m.tune,
       capture: m.capture && { from: m.capture.from, to: m.capture.to, take: capture(m.capture.label) },
       progress: (what, done) => post({ type: 'progress', what, done }), rate: m.rate,
       indexed: (index) => { if (!told) { told = true; post({ type: 'index', index }) } },

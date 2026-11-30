@@ -1,24 +1,27 @@
-/** What the analyst reads next, and when it gives up (analysis1 spec 4.3, 5 and 6.3, with the owner's decision of
- * 2026-11-30: the analysis starts when the file is opened and goes on while the page is paused). Pure: plain data and
- * functions; the analyst (src/analyse/analyst.ts) does what this says and tells it what came of it.
+/** What the analyst reads next (analysis1 spec 4.3, 5 and 6.3, with the owner's decision of 2026-11-30: the analysis
+ * starts when the file is opened and goes on while the page is paused). Pure: plain data and functions; the analyst
+ * (src/analyse/analyst.ts) does what this says and tells it what came of it.
  *
- * The analyst works a shot at a time in the file's order from where it stands. A shot whose first output is due within
- * BOUND of the play head while the film plays is LOST for now: the player decides a shot when its producer reaches
- * it, up to a second ahead of the play head, and an entry after that changes nothing. A lost shot is passed: read
- * through when the next shot worth analysing starts within NEAR frames (reading on in order costs less than a seek),
- * else the analyst seeks to it. An analyst slower than play over its last window JUMPS instead: to the first shot due
- * JUMP after the play head (the specification's jump rule), since reading on behind a play head it cannot catch would
- * convert nothing. With every shot ahead of the play head analysed, the analyst goes back to the first shot not
- * analysed (a seek back, or a second viewing, then converts it). */
+ * The analyst reads the file's frames in order and finds its shots itself (the cut scan, wire1): it knows where a shot
+ * ends only when the next cut is found, so what it decides is a FRAME to read from. A frame due within BOUND of the
+ * play head while the film plays is LOST for now: the player decides a shot when its producer reaches it, up to a
+ * second ahead of the play head, and an entry after that changes nothing. So the analyst wants the first frame not
+ * analysed (nor in its hands) at BOUND past the play head; it reads on in order to it when that is within NEAR frames
+ * or inside the key frame's group it reads already (reading on costs less than a seek), else it seeks: the scan starts
+ * again at the key frame before it, or at a cut known already between that key frame and it. An analyst slower than
+ * play over its last window JUMPS instead: to the first frame due JUMP after the play head (the specification's jump
+ * rule), since reading on behind a play head it cannot catch would convert nothing. With every frame ahead of the
+ * play head analysed, the analyst goes back to the first frame not analysed (a seek back, or a second viewing, then
+ * converts it). */
 
 export type Tune = {
-  /** ms before its first output is due within which a shot's entry can no longer be taken (the player's lead: 60
-   * outputs, a second; and its reads ahead) */
+  /** ms before it is due within which a frame's shot can no longer be taken (the player's lead: 60 outputs, a second;
+   * and its reads ahead) */
   bound: number
-  /** frames a lost stretch may span and still be read through rather than seeked over */
+  /** frames a stretch may span and still be read through rather than seeked over */
   near: number
-  /** the jump rule, for an analyst slower than play: when the next shot is due within `soon` ms, to the first shot due
-   * `jump` ms after the play head (0: never) */
+  /** the jump rule, for an analyst slower than play: when the frame it wants is due within `soon` ms, to the first
+   * frame due `jump` ms after the play head (0: never) */
   soon: number
   jump: number
   /** the speed (frames analysed over frames played, last window) under which the analyst jumps */
@@ -27,43 +30,75 @@ export type Tune = {
 
 export const TUNE: Tune = { bound: 1500, near: 48, soon: 3000, jump: 20_000, slow: 1 }
 
-/** The cut list as the analyst needs it: each shot's frames and the media time (ms) its first output is due. */
-export type Plan = { shots: { a: number, b: number, due: number }[] }
-
 /** Where the play head is: media ms, and whether the film plays. */
 export type Head = { ms: number, playing: boolean }
 
-/** What to read next: shot `shot`, read from frame `from` (its own first frame, or earlier: the frames between are read
- * through and dropped), and whether that is a seek (not where the decoder stands). */
-export type Step = { shot: number, from: number, seek: boolean }
+/** Frames, as ranges [a, b] (both in), in order, apart and not touching. */
+export type Spans = [number, number][]
 
-const lost = (t: Tune, s: Plan['shots'][number], head: Head) => head.playing && s.due - head.ms < t.bound
-
-/** The next shot to analyse, or none (every shot is). `done[i]`: shot i analysed; `at`: the frame the decoder reads
- * next in order (-1: none yet); `speed`: frames analysed over frames played in the last window, when one ended. */
-export const nextStep = (plan: Plan, done: boolean[], at: number, head: Head, speed?: number, t: Tune = TUNE): Step | undefined => {
-  const { shots } = plan
-  const usable = (i: number) => !done[i] && !lost(t, shots[i]!, head)
-  // the first shot whose first output is not yet due: those before it have begun playing
-  let i = shots.findIndex((s) => s.due >= head.ms)
-  if (i < 0) i = shots.length
-  while (i < shots.length && !usable(i)) i++
-  if (i < shots.length && t.jump > 0 && head.playing && speed !== undefined && speed < t.slow && shots[i]!.due - head.ms < t.soon) {
-    let j = i
-    while (j < shots.length && (done[j] || shots[j]!.due - head.ms < t.jump)) j++
-    i = j
+/** The spans with frames [a, b] added. */
+export const withSpan = (s: Spans, [a, b]: [number, number]): Spans => {
+  const out: Spans = []
+  let x = a, y = b
+  for (const [p, q] of s) {
+    if (q < x - 1 || p > y + 1) out.push([p, q])
+    else {
+      x = Math.min(x, p)
+      y = Math.max(y, q)
+    }
   }
-  if (i >= shots.length) {
-    // nothing ahead is left: the first shot not analysed in the file
-    i = done.findIndex((x, k) => !x && k < shots.length)
-    if (i < 0) return undefined
-  }
-  const s = shots[i]!
-  if (at >= 0 && at <= s.a && s.a - at <= t.near) return { shot: i, from: at, seek: false }
-  return { shot: i, from: s.a, seek: at !== s.a }
+  out.push([x, y])
+  return out.sort((u, v) => u[0] - v[0])
 }
 
-/** The plan of a cut list: shot i's frames and its first output's due time (first outputs a record's timeline gives). */
-export const planOf = (shots: { frames: [number, number], first: number }[], fpsOut: [number, number]): Plan => ({
-  shots: shots.map((s) => ({ a: s.frames[0], b: s.frames[1], due: (s.first * fpsOut[1] * 1000) / fpsOut[0] })),
-})
+/** The first frame at or after `f`, up to `last`, that the spans do not hold. */
+export const firstFree = (s: Spans, f: number, last: number): number | undefined => {
+  let x = f
+  for (const [p, q] of s) if (p <= x && x <= q) x = q + 1
+  return x <= last ? x : undefined
+}
+
+/** What to read next: frames on in order from `from` (`seek` false: where the decoder stands), or after a seek, the
+ * scan started at `from` (`jump`: by the jump rule). */
+export type Step = { from: number, seek: boolean, jump?: boolean }
+
+/** The frame due at media ms `ms` or the first after it (a frame is shown at its own time). */
+export const frameAt = (ms: number, frameMs: number) => Math.max(0, Math.ceil(ms / frameMs - 1e-9))
+
+/** What to read next. `taken`: frames analysed, or in the analyst's hands (the shot it reads, the shots it judges);
+ * `passed`: frames of shots passed as lost while the film plays, taken too for what lies ahead (wire1: else the frame
+ * wanted next fell inside the shot just lost, and the analyst read it again and lost it again, four times running),
+ * not for the first frame not analysed in the file;
+ * `at`: the frame the decoder reads next in order (-1: none yet); `last`: the file's last frame; `speed`: frames
+ * analysed over frames played in the last window, when one ended; `keyBefore(f)`: the key frame at or before f;
+ * `known(f)`: whether f is a cut known already (a bound of a shot in the record, or a cut the scan found). */
+export type Where = { taken: Spans, passed?: Spans, at: number, last: number, frameMs: number, head: Head, speed?: number, keyBefore: (f: number) => number, known: (f: number) => boolean }
+
+export const nextRead = (w: Where, t: Tune = TUNE): Step | undefined => {
+  const { taken, at, last, frameMs, head, speed } = w
+  let ahead = taken
+  for (const x of w.passed ?? []) ahead = withSpan(ahead, x)
+  // the first frame whose shot can still be taken
+  let from = frameAt(head.playing ? head.ms + t.bound : head.ms, frameMs)
+  let want = firstFree(ahead, from, last)
+  let jump = false
+  if (want !== undefined && t.jump > 0 && head.playing && speed !== undefined && speed < t.slow && want * frameMs - head.ms < t.soon) {
+    from = frameAt(head.ms + t.jump, frameMs)
+    want = firstFree(ahead, from, last)
+    jump = true
+  }
+  // nothing ahead is left: the first frame not analysed in the file
+  want ??= firstFree(taken, 0, last)
+  if (want === undefined) return undefined
+  const key = w.keyBefore(want)
+  if (at >= 0 && at <= want && (want - at <= t.near || at >= key)) return { from: at, seek: false }
+  // the scan starts at the key frame, or at the last cut known between it and the frame wanted
+  let start = key
+  for (let f = want; f > key; f--) {
+    if (w.known(f)) {
+      start = f
+      break
+    }
+  }
+  return { from: start, seek: true, ...(jump && { jump }) }
+}

@@ -1,17 +1,21 @@
-/** The analyst (analysis1 spec 6.3, slice 1): reads the viewer's file ahead of the play head with a frame source and a
- * GPU device of its own, and posts the record's entries a shot at a time, each the instant its verdict stands. Per
- * shot: the frames read in order (both reads of the source's check), the scout with its seeds run for real; in place
- * of the stages not built yet, the oracle (src/analyse/oracle.ts) gives the verdict and tracks after the analyst has
- * spent the time those stages are estimated to take (src/analyse/waits.ts), and for a shot the reference attempted
- * moved the shot is really read a second time. What to read next is src/analyse/loop.ts's; when to give up,
- * src/analyse/weak.ts's. It runs in a worker: nothing here waits on the page. */
+/** The analyst (analysis1 spec 6.3, slices 1 and 2): reads the viewer's file ahead of the play head with a frame source
+ * and a GPU device of its own, finds the shots itself, and posts the record's entries a shot at a time, each the
+ * instant its verdict stands. Every frame the source hands on goes, in order, into the cut scan (src/analyse/cuts-gpu.ts,
+ * wire1); a shot is known whole when the next cut is found, and its luma is held from its first frame until then. Per
+ * shot: the scout with its seeds run for real; in place of the stages not built yet, the oracle (src/analyse/oracle.ts)
+ * gives the verdict and tracks of a shot whose two bounds are the reference's, after the analyst has spent the time
+ * those stages are estimated to take (src/analyse/waits.ts), and for a shot the reference attempted moved the shot is
+ * really read a second time. A shot whose bounds are not both the reference's gets no entry: it plays at its source's
+ * timing. Where to read next is src/analyse/loop.ts's; when to give up, src/analyse/weak.ts's. It runs in a worker:
+ * nothing here waits on the page. */
 
 import type { Bytes, Index } from '../play/mkv.ts'
 import type { Power } from '../device.ts'
 import type { Shot } from '../record/index.ts'
 import type { Scouted } from '../scout/index.ts'
-import type { Head, Step, Tune } from './loop.ts'
-import type { FrameSource } from '../source/index.ts'
+import type { Input } from './cuts-gpu.ts'
+import type { Head, Spans, Tune } from './loop.ts'
+import type { FrameSource, Kind } from '../source/index.ts'
 import type { Stage } from './waits.ts'
 import type { Weak } from './weak.ts'
 
@@ -21,10 +25,12 @@ import { feedOfMkv } from '../play/mkv.ts'
 import { parse } from '../record/index.ts'
 import { scout } from '../scout/index.ts'
 import { stages } from '../source/decode.ts'
+import { repairOf } from '../source/host.ts'
 import { frameSource } from '../source/index.ts'
-import { nextStep, planOf, TUNE } from './loop.ts'
+import { AHEAD, cutScan } from './cuts-gpu.ts'
+import { firstFree, frameAt, nextRead, TUNE, withSpan } from './loop.ts'
 import { PROBE, probeShot } from './probe.ts'
-import { entryOf, reached } from './oracle.ts'
+import { boundsOf, entryFor, reached } from './oracle.ts'
 import { scaled } from './waits.ts'
 import { busy, finished, heldFor, lateNow, may, played, seedsCost, weakOf } from './weak.ts'
 import { gateOf, turnOf } from './yield.ts'
@@ -44,7 +50,7 @@ export type Options = {
   /** entries already in hand (the store's), asked once the file's index is read (the store's key needs its frames and
    * codec): their shots are not analysed again */
   known?: (file: { frames: number, codec: string, hardware: boolean }) => Promise<Shot[]>
-  /** each entry the instant its verdict stands, with the shot's index in the cut list */
+  /** each entry the instant its verdict stands, with the shot's index in the oracle's list */
   entry: (shot: Shot, i: number) => void
   /** the play head when the file is opened */
   head?: Head
@@ -52,14 +58,26 @@ export type Options = {
   /** what the player says (src/analyse/yield.ts), from the moment the analyst opens: `to` is called with each word */
   listen?: (to: (hold: boolean, late: number) => void) => void
   /** a measure's analyst cut down (ahead2: what it takes from the player, stage by stage): `reads` its frames read and
-   * nothing else, `scout` read and scouted with no wait and no second read, `nocheck` whole but its frames read once */
+   * scanned and nothing else, `scout` read and scouted with no wait and no second read, `nocheck` whole but its frames
+   * read once */
   cut?: 'reads' | 'scout' | 'nocheck'
+  /** a measure's question: frames a..b read as one shot, a cut at b + 1 and none the scan finds between taken (the
+   * memory over a shot of 360 frames) */
+  join?: [number, number]
 }
 
 /** ms the analyst waits, after the player beside it first lets go, before its probe and its first reads. */
 const SETTLE = 2000
-/** Frames a read through, or a shot not scouted (short, or over LONGEST), takes at a time: their luma is dropped. */
-const CHUNK = 96
+/** Frames read at a time. */
+const CHUNK = 24
+/** The longest shot the analyst holds (frames): one longer is given up, its luma let go, and read through to the next
+ * cut with no entry (it plays at its source's timing). The reference's own bound (episode.SHOT, the scout's LONGEST):
+ * it converts no longer shot. */
+export const LONG = LONGEST
+/** Frames of luma the analyst holds at most (4.15 MB each): the shots being judged, the open shot, the reads under
+ * way. The peak at the commit before the cut scan was a shot of LONGEST frames and 48 read ahead beside it; the scan
+ * holds about 30 MB more on the card, 8 frames' worth. */
+export const BUDGET = LONGEST + 48 - 8
 /** The scout's passes that run before any seed: the rest of its GPU time is the seeds'. */
 const SEED_FREE = new Set(['still samples', 'still select', 'picks', 'still counts', 'bound'])
 
@@ -75,14 +93,21 @@ const seedsMs = (r: Scouted) => {
 const r3 = (x: number) => Math.round(x * 1000) / 1000
 const now = () => performance.timeOrigin + performance.now()
 
+/** A shot as the analyst holds it: its first frame, whether that is a cut found or known (else a restart's frame: the
+ * shot began before it, and gets no entry), the luma of its frames so far in order, its last frame once the next cut
+ * is found, and why it was let go (lost: due too soon; long: over LONG; refused: a range of it unreadable; left: a seek
+ * away from it). */
+type Held = { a: number, whole: boolean, luma: GPUBuffer[], b?: number, gone?: 'lost' | 'long' | 'refused' | 'left' }
+
 export const analyst = async (o: Options) => {
   const oracle = parse(o.oracle)
   const tune = { ...TUNE, ...o.tune }
   const waits = scaled(o.waits)
   const frameMs = (1000 * oracle.fpsIn[1]) / oracle.fpsIn[0]
-  const plan = planOf(oracle.shots, oracle.fpsOut)
-  const n = oracle.shots.length
-  const done = Array.from({ length: n }, () => false)
+  const last = oracle.media.frames - 1
+  // the oracle, by a shot's two bounds
+  const find = boundsOf(oracle.shots)
+  const refCuts = new Set(oracle.shots.map((s) => s.frames[0]))
   let longestSubmit = 0, longestGpu = 0, longestShot = 0
   const opened = now()
   const marks: Record<string, number> = {}
@@ -145,24 +170,79 @@ export const analyst = async (o: Options) => {
   if (weak.ended) { told = true; o.ended?.(weak.ended) }
   // a device that cannot keep up reads nothing more
   const feed = weak.ended ? undefined : await indexed
+  // frames analysed (an entry posted, or the shot judged to have none), and the cuts known: bounds of entries, and the
+  // cuts the scan found
+  let analysed: Spans = []
+  // the frames of shots passed as lost while the film plays (src/analyse/loop.ts `passed`): forgotten when the play
+  // head goes back or stops
+  let passed: Spans = []
+  const known = new Set<number>([0])
   for (const k of feed ? await kept : []) {
-    const i = oracle.shots.findIndex((s) => s.frames[0] === k.frames[0] && s.frames[1] === k.frames[1])
-    if (i >= 0) done[i] = true
+    analysed = withSpan(analysed, k.frames)
+    known.add(k.frames[0])
+    known.add(k.frames[1] + 1)
   }
   // when each whole read of a frame began, on the epoch's clock (the player's too), the first 20,000: a test holds them out
   // of the player's work
   const starts: number[] = []
   const begun = () => { if (starts.length < 20_000) starts.push(r3(now())) }
+
+  // the cut scan: each frame the source hands on, in order; its steps wait for the player's word too
+  const scan = feed && await cutScan(g, false, () => gate.pass())
+  const base = oracle.media.first
+  // the scan's next frame, the frames handed on ahead of it (a frame the check rejected comes in the reader's next pass,
+  // after later ones: their bytes kept until it comes), and room in the scan
+  let scanAt = 0
+  const early = new Map<number, { bytes: Uint8Array, kind: Kind }>()
+  let room: (() => void) | undefined
+  let failure: unknown
+  const roomed = () => { const r = room; room = undefined; r?.() }
+
   const readGate = () => {
+    const w = gate.pass()
+    const full = scan && scan.waiting() >= AHEAD ? new Promise<void>((r) => { room = r }) : undefined
+    if (!w && !full) { begun(); return undefined }
+    return Promise.all([w, full]).then(begun)
+  }
+  const againGate = () => {
     const w = gate.pass()
     if (!w) { begun(); return undefined }
     return w.then(begun)
   }
-  const options = { gate: readGate, ...(o.cut === 'nocheck' && { check: 'none' as const }) }
+  const spentScan = { push: 0, idle: 0 }
+  const give = (f: number, input: Input) => {
+    const t0 = performance.now()
+    scan!.push(input).then(verdict, (e: unknown) => { failure ??= e })
+    scanAt = f + 1
+    spentScan.push += performance.now() - t0
+  }
+  const pump = () => {
+    for (let e = early.get(scanAt); e && scan!.waiting() < AHEAD; e = early.get(scanAt)) {
+      early.delete(scanAt)
+      give(scanAt, { kind: 'rgba', bytes: e.bytes, repair: repairOf(e.kind) })
+    }
+  }
+  // the scan's next frame, given from the source's own buffer on the card once its bytes are there (`onCard` comes
+  // after `into`): its 8 MB cross to the GPU process once, not twice (wire1: the second upload slowed the reads'
+  // copies by 3.8 ms a frame)
+  let direct: number | undefined
+  const into = (n: number, b: Uint8Array, kind: Kind) => {
+    const f = n - base
+    if (f === scanAt && !early.size && scan!.waiting() < AHEAD) direct = f
+    else if (f >= scanAt) {
+      early.set(f, { bytes: b.slice(), kind })
+      pump()
+    }
+  }
+  const onCard = (n: number, buffer: GPUBuffer, kind: Kind) => {
+    if (n - base !== direct) return
+    direct = undefined
+    give(n - base, { kind: 'card', buffer, repair: repairOf(kind) })
+  }
+  const options = { gate: readGate, into: (n: number, b: Uint8Array, _row: unknown, kind: Kind) => into(n, b, kind), onCard, ...(o.cut === 'nocheck' && { check: 'none' as const }) }
   const src = feed && await frameSource(g, feed, options)
   mark('ready')
   const ready = now()
-  const base = oracle.media.first
 
   let head: Head = o.head ?? { ms: 0, playing: false }
   let stopped = false
@@ -174,27 +254,83 @@ export const analyst = async (o: Options) => {
 
   // where the time went, ms in all, and the frames each stage ran on
   const ms = stages()
-  const spent = { read: 0, through: 0, again: 0, scout: 0, seedFree: 0, seeds: 0, cuts: 0, link: 0, attempt: 0, idle: 0, seeks: 0 }
-  const frames = { read: 0, through: 0, again: 0, scouted: 0, seeded: 0, cuts: 0, link: 0, attempt: 0, analysed: 0 }
-  const counts = { entries: 0, moved: 0, unreadable: 0, seeks: 0, jumps: 0, steps: 0 }
+  const spent = { read: 0, again: 0, scout: 0, seedFree: 0, seeds: 0, link: 0, attempt: 0, idle: 0, seeks: 0, room: 0 }
+  const frames = { read: 0, again: 0, scouted: 0, seeded: 0, link: 0, attempt: 0, analysed: 0, scanned: 0 }
+  const counts = { entries: 0, moved: 0, unreadable: 0, seeks: 0, jumps: 0, shots: 0, differ: 0, restarts: 0, long: 0, lost: 0, refused: 0 }
   const agree = new Map<string, number>()
-  const log: { i: number, a: number, b: number, posted: number, head: number, playing: boolean, verdict: string, scout: string, ms: number }[] = []
+  const log: { a: number, b: number, i: number, posted: number, head: number, playing: boolean, verdict: string, scout: string, ms: number }[] = []
+  // the cuts the scan found, and where it ran (its frames from each restart on)
+  const found: number[] = []
+  let scanned: Spans = []
+
+  // the luma held: the open shot's, the shots closed and not yet judged; and the frames read whose verdicts have not
+  // come (their luma waits for its shot), or judged before their luma came (their shot waits for it)
+  let cur: Held | undefined
+  const lumaEarly = new Map<number, GPUBuffer>()
+  const owner = new Map<number, Held>()
+  const queue: Held[] = []
+  // the shots closed and not judged yet
+  const hands: Held[] = []
+  // the frames each restart of the scan began at (a cut there is one by construction)
+  const begins = new Set<number>()
+  let judging: Held | undefined
+  let heldLuma = 0, mostLuma = 0
   let at = -1
+  let roomFor: (() => void) | undefined
+
+  const release = (h: Held, why: Held['gone']) => {
+    for (const l of h.luma) l.destroy()
+    heldLuma -= h.luma.length
+    h.luma = []
+    h.gone ??= why
+  }
+  const take = (h: Held, l: GPUBuffer) => {
+    if (h.gone) {
+      l.destroy()
+      heldLuma--
+    } else h.luma.push(l)
+    toJudge(h)
+  }
+  /** a shot closed and all its luma in hand (or let go): to the judge */
+  const toJudge = (h: Held) => {
+    if (h.b === undefined || queue.includes(h) || h === judging) return
+    if (!h.gone && h.luma.length < h.b - h.a + 1) return
+    queue.push(h)
+    nudge()
+  }
+  /** a shot closed: in hand until it is judged */
+  const close = (h: Held, b: number) => {
+    h.b = b
+    hands.push(h)
+    toJudge(h)
+  }
+  const verdict = (v: { n: number, found: boolean, finished?: { frames: [number, number], whole: boolean } }) => {
+    const f = v.n
+    const joined = o.join && o.join[0] < f && f <= o.join[1] + 1
+    if (joined ? f === o.join![1] + 1 : v.found) {
+      found.push(f)
+      known.add(f)
+      // (a cut known already may have closed the open shot here: see `run`)
+      if (cur?.a !== f) {
+        if (cur) close(cur, f - 1)
+        cur = { a: f, whole: true, luma: [] }
+      }
+    }
+    // frame f is cur's: its luma now, or when its range is in
+    if (cur && f - cur.a + 1 > LONG && !cur.gone) release(cur, 'long')
+    const l = lumaEarly.get(f)
+    if (l) {
+      lumaEarly.delete(f)
+      take(cur!, l)
+    } else owner.set(f, cur!)
+    pump()
+    roomed()
+  }
 
   const read = async (a: number, b: number) => {
     const got = await src!.range(base + a, base + b)
     for (const k of ['decode', 'copy', 'check', 'luma', 'wall', 'frames', 'reads'] as const) ms[k] += got.ms[k]
     return got
-  }
-  /** Frames read and dropped, a chunk at a time (a stretch passed, or a shot the scout does not run on). */
-  const through = async (a: number, b: number) => {
-    let refused = false
-    for (let x = a; x <= b; x += CHUNK) {
-      const got = await read(x, Math.min(b, x + CHUNK - 1))
-      for (const l of got.luma) l.destroy()
-      if (got.verdict === 'refused') refused = true
-    }
-    return refused
   }
   const wait = async (stage: Stage, count: number) => {
     const w = waits[stage] * count
@@ -206,180 +342,231 @@ export const analyst = async (o: Options) => {
     longestSubmit = Math.max(longestSubmit, r.longestSubmit)
     longestGpu = Math.max(longestGpu, r.longestGpu ?? 0)
   }
-
-  /** A shot's frames as read so far: frames `from` .. `upTo` of the file read (the stretch before the shot read through and
-   * dropped; `from` the first frame its cut scan is spent on), the luma of the shot's frames among them, and whether a
-   * read of the shot was refused. */
-  type Fetched = { step: Step, upTo: number, luma: GPUBuffer[], refused: boolean, ms: number, from: number }
   const scouted = (count: number) => count > 3 && count <= LONGEST
-  /** Step's frames read, of its shot's at most `limit` (the rest read by `complete`). */
-  const fetch = async (step: Step, limit = Infinity): Promise<Fetched> => {
-    const s = oracle.shots[step.shot]!
-    const [a, b] = s.frames
-    const count = b - a + 1
-    const t0 = performance.now()
-    if (step.seek) counts.seeks++
-    if (step.from < a) {
-      await through(step.from, a - 1)
-      spent.through += performance.now() - t0
-      frames.through += a - step.from
-    }
-    const f: Fetched = { step, upTo: a - 1, luma: [], refused: false, ms: 0, from: step.from }
-    const r0 = performance.now()
-    if (!scouted(count)) {
-      f.refused = await through(a, b)
-      f.upTo = b
-    } else {
-      const to = Math.min(b, a + Math.max(1, limit) - 1)
-      const got = await read(a, to)
-      f.luma = got.luma
-      f.refused = got.verdict === 'refused'
-      f.upTo = to
-    }
-    spent.read += performance.now() - r0
-    f.ms = performance.now() - t0
-    return f
-  }
-  /** The rest of a shot read ahead in part: read on in order. */
-  const complete = async (f: Fetched) => {
-    const [, b] = oracle.shots[f.step.shot]!.frames
-    if (f.upTo >= b) return
-    const r0 = performance.now()
-    const got = await read(f.upTo + 1, b)
-    f.luma.push(...got.luma)
-    f.refused ||= got.verdict === 'refused'
-    f.upTo = b
-    const d = performance.now() - r0
-    spent.read += d
-    f.ms += d
-  }
-  const drop = (f: Fetched) => { for (const l of f.luma) l.destroy(); f.luma = [] }
   // the second read of a moved attempt's shot, on a frame source of its own: the first reads on ahead meanwhile
   let againSrc: FrameSource | undefined
 
-  /** Everything after the reads: the scout, the waits, the second read of an attempt, the entry posted. */
-  const judge = async (f: Fetched) => {
-    const step = f.step
-    const i = step.shot
-    const s = oracle.shots[i]!
-    const [a, b] = s.frames
+  /** A shot closed: the scout, the waits, the second read of an attempt, its entry posted when its bounds are the
+   * reference's; its frames analysed (but a shot lost: it is due too soon, and read again later). */
+  const judge = async (h: Held) => {
+    const a = h.a, b = h.b!
     const count = b - a + 1
     const t0 = performance.now()
-    frames.read += count
-    let verdict = 'not scouted'
-    const unreadable = f.refused
-    if (!scouted(count)) verdict = count <= 3 ? 'short' : 'passed'
-    else if (f.refused) {
-      drop(f)
-      verdict = 'unreadable'
-    } else if (o.cut === 'reads') drop(f)
-    else {
-      const held = gate.pass()
-      if (held) await held
-      const s0 = performance.now()
-      const r = await sc.run(f.luma, undefined, { seeds: true })
-      drop(f)
-      tallied(r)
-      verdict = r.verdict
-      const gpu = seedsMs(r)
-      spent.scout += performance.now() - s0
-      spent.seedFree += gpu.free
-      frames.scouted += count
-      if (r.pairs) {
-        spent.seeds += gpu.seeds
-        frames.seeded += count
+    const unreadable = h.gone === 'refused'
+    const what = entryFor(oracle.shots, find, a, b, h.whole, LONG, unreadable)
+    const i = what.why === 'reference' ? what.i : undefined
+    counts.shots++
+    let scoutSaid = 'not scouted'
+    let verdict: string = what.why
+    // a shot due too soon now (its first frame within the bound of a playing head) is lost: passed, not judged, read again
+    // later (ahead2's reads ahead counted such a shot read through)
+    if (h.gone === 'lost' || (head.playing && a * frameMs - head.ms < tune.bound)) {
+      counts.lost++
+      verdict = 'lost'
+      passed = withSpan(passed, [a, b])
+    } else if (analysed.some(([p, q]) => p <= b && a <= q)) {
+      // read again on the way to where the analyst seeks: judged before
+      verdict = 'known'
+    } else if (what.why === 'restart') counts.restarts++
+    else if (what.why !== 'long') {
+      frames.read += count
+      if (unreadable) counts.refused++
+      else if (!scouted(count)) scoutSaid = count <= 3 ? 'short' : 'passed'
+      else if (o.cut !== 'reads') {
+        const held = gate.pass()
+        if (held) await held
+        const s0 = performance.now()
+        const r = await sc.run(h.luma, undefined, { seeds: true })
+        tallied(r)
+        scoutSaid = r.verdict
+        const gpu = seedsMs(r)
+        spent.scout += performance.now() - s0
+        spent.seedFree += gpu.free
+        frames.scouted += count
+        if (r.pairs) {
+          spent.seeds += gpu.seeds
+          frames.seeded += count
+        }
       }
+      release(h, undefined)
+      const s = i === undefined ? undefined : oracle.shots[i]!
+      const goes = reached(s?.why)
+      const cut = o.cut === 'reads' || o.cut === 'scout'
+      if (!cut && !unreadable && (scoutSaid === 'goes on' || goes.attempt)) await wait('link', count)
+      if (!cut && !unreadable && goes.attempt) {
+        await wait('attempt', count)
+        const g0 = performance.now()
+        againSrc ??= await frameSource(g, feed!, { gate: againGate, ...(o.cut === 'nocheck' && { check: 'none' as const }) })
+        for (let x = a; x <= b; x += CHUNK) {
+          const got = await againSrc.range(base + x, base + Math.min(b, x + CHUNK - 1))
+          for (const k of ['decode', 'copy', 'check', 'luma', 'wall', 'frames', 'reads'] as const) ms[k] += got.ms[k]
+          for (const l of got.luma) l.destroy()
+        }
+        spent.again += performance.now() - g0
+        frames.again += count
+      }
+      if (what.why === 'reference') {
+        counts.entries++
+        if (what.entry.verdict === 'moved') counts.moved++
+        if (unreadable) counts.unreadable++
+        verdict = what.entry.verdict
+        o.entry(what.entry, what.i)
+      } else counts.differ++
+      const key = `${s?.why ?? 'not the reference\'s bounds'} / ${scoutSaid}`
+      agree.set(key, (agree.get(key) ?? 0) + 1)
+    } else counts.long++
+    release(h, undefined)
+    if (verdict !== 'lost' && verdict !== 'known') {
+      analysed = withSpan(analysed, [a, b])
+      known.add(a)
+      known.add(b + 1)
+      frames.analysed += count
+      weak = finished(weak, count)
     }
-    const cut = o.cut === 'reads' || o.cut === 'scout'
-    if (!cut) await wait('cuts', b + 1 - Math.min(a, f.from))
-    const goes = reached(s.why)
-    if (!cut && !unreadable && (verdict === 'goes on' || goes.attempt)) await wait('link', count)
-    if (!cut && !unreadable && goes.attempt) {
-      await wait('attempt', count)
-      const g0 = performance.now()
-      againSrc ??= await frameSource(g, feed!, options)
-      const got = await againSrc.range(base + a, base + b)
-      for (const k of ['decode', 'copy', 'check', 'luma', 'wall', 'frames', 'reads'] as const) ms[k] += got.ms[k]
-      for (const l of got.luma) l.destroy()
-      spent.again += performance.now() - g0
-      frames.again += count
-    }
-    const entry = entryOf(s, unreadable)
-    done[i] = true
-    counts.entries++
-    if (entry.verdict === 'moved') counts.moved++
-    if (unreadable) counts.unreadable++
-    frames.analysed += count
-    weak = finished(weak, count)
-    const key = `${s.why ?? '?'} / ${verdict}`
-    agree.set(key, (agree.get(key) ?? 0) + 1)
-    const took = f.ms + performance.now() - t0
+    const took = performance.now() - t0
     longestShot = Math.max(longestShot, took)
-    log.push({ i, a, b, posted: r3(now()), head: r3(head.ms), playing: head.playing, verdict: entry.verdict, scout: verdict, ms: r3(took) })
-    o.entry(entry, i)
+    log.push({ a, b, i: i ?? -1, posted: r3(now()), head: r3(head.ms), playing: head.playing, verdict, scout: scoutSaid, ms: r3(took) })
   }
 
-  /** Frames of the next shot read while this one is judged (ahead2: the reads beside the scout): as many as keep the
-   * luma held at once within a longest shot's and AHEAD frames more. */
-  const AHEAD = 48
-  // the next step's reads, begun while the step before was judged
-  let ahead: { step: Step, fetched: Promise<Fetched> } | undefined
-  const forget = async () => {
-    if (!ahead) return
-    const f = await ahead.fetched
-    ahead = undefined
-    drop(f)
+  // the judge: the shots closed, one after another, while the reads go on
+  let nudged: (() => void) | undefined
+  const nudge = () => { const r = nudged; nudged = undefined; r?.() }
+  const judged = (async () => {
+    while (!stopped) {
+      const h = queue.shift()
+      if (!h) {
+        await new Promise<void>((r) => { nudged = r })
+        continue
+      }
+      judging = h
+      await judge(h)
+      judging = undefined
+      hands.splice(hands.indexOf(h), 1)
+      roomFor?.()
+    }
+  })()
+
+  /** The frames analysed or in hand: the plan's `taken`. */
+  const taken = () => {
+    let t = analysed
+    for (const h of hands) t = withSpan(t, [h.a, h.b!])
+    if (cur && at > cur.a) t = withSpan(t, [cur.a, at - 1])
+    return t
+  }
+  /** Every frame given to the scan judged; the verdicts in. */
+  const settle = async () => {
+    const t0 = performance.now()
+    while (early.size && early.has(scanAt)) { pump(); await scan!.idle() }
+    await scan!.idle()
+    spentScan.idle += performance.now() - t0
+  }
+  /** The scan started again at frame `f`: the open shot let go (it is read again from its start later). */
+  const restart = async (f: number) => {
+    await settle()
+    for (const e of early.keys()) early.delete(e)
+    direct = undefined
+    if (cur) release(cur, 'left')
+    for (const [k, l] of lumaEarly) { l.destroy(); heldLuma--; lumaEarly.delete(k) }
+    owner.clear()
+    scan!.restart(f, known.has(f))
+    cur = { a: f, whole: known.has(f), luma: [] }
+    scanAt = f
+    at = f
+    begins.add(f)
   }
 
   const run = async () => {
-    while (!stopped && !weak.ended) {
+    while (!stopped && !weak.ended && !failure) {
       if (!may(weak)) { await sleep(); continue }
       const speed = weak.speeds.at(-1)
-      const step = nextStep(plan, done, at, head, speed, tune)
-      weak = busy(weak, !!step)
+      // the open shot's first frame due too soon: lost for now (read on: the scan goes on to the next cut)
+      if (cur && !cur.gone && head.playing && cur.a * frameMs - head.ms < tune.bound) release(cur, 'lost')
+      // the next frame is a cut known already (a bound of a shot in the record): the open shot ends before it, whether or
+      // not the scan finds it (else a stretch that ends where kept entries begin stays open for ever: the analyst went
+      // back and forth between it and the frames after them, 17 seeks and nothing judged)
+      if (cur && at > cur.a && at <= last && known.has(at)) {
+        await settle()
+        if (cur.a < at) {
+          close(cur, at - 1)
+          cur = { a: at, whole: true, luma: [] }
+        }
+      }
+      const step = at > last ? undefined : nextRead({ taken: taken(), passed, at, last, frameMs, head, speed, keyBefore: (f) => src!.keyBefore(base + f) - base, known: (f) => known.has(f) }, tune)
+      weak = busy(weak, !!step || queue.length > 0 || judging !== undefined)
       if (!step) {
-        await forget()
+        if (at > last && cur) {
+          // the file's end closes the open shot
+          await settle()
+          close(cur, last)
+          cur = undefined
+          at = -1
+          continue
+        }
         const w0 = performance.now()
         await sleep()
         spent.idle += performance.now() - w0
         continue
       }
-      counts.steps++
-      if (step.seek && plan.shots[step.shot]!.due - head.ms >= tune.jump && speed !== undefined && speed < tune.slow) counts.jumps++
-      let fetched: Promise<Fetched>
-      const a = oracle.shots[step.shot]!.frames[0]
-      if (ahead && ahead.step.shot === step.shot && ahead.step.from === step.from) fetched = ahead.fetched
-      else if (ahead && ahead.step.from === step.from && ahead.step.shot < step.shot) {
-        // the shot read ahead is passed now (its first output came too near): what of it was read counts as read
-        // through, and the reads go on from there in order
-        const f = await ahead.fetched
-        drop(f)
-        const passed = oracle.shots[ahead.step.shot]!.frames[0]
-        frames.through += f.upTo + 1 - passed
-        spent.through += f.ms
-        fetched = fetch({ ...step, from: Math.min(a, f.upTo + 1), seek: false }).then((x) => ({ ...x, from: step.from }))
-      } else {
-        await forget()
-        fetched = fetch(step)
+      if (step.seek) {
+        const s0 = performance.now()
+        counts.seeks++
+        if (step.jump) counts.jumps++
+        await restart(step.from)
+        spent.seeks += performance.now() - s0
       }
-      ahead = undefined
-      const f = await fetched
-      await complete(f)
-      const [, b] = oracle.shots[step.shot]!.frames
+      // room in the luma held for a chunk more (the judge frees it)
+      // (not once stopped: the judge then frees nothing more, and the analyst's stop waited here for ever, 480 s)
+      while (!stopped && heldLuma + CHUNK > BUDGET && (queue.length || judging)) {
+        const r0 = performance.now()
+        await new Promise<void>((r) => { roomFor = r })
+        roomFor = undefined
+        spent.room += performance.now() - r0
+      }
+      if (stopped) break
+      const a = at, b = Math.min(last, at + CHUNK - 1)
+      const r0 = performance.now()
+      const got = await read(a, b)
+      spent.read += performance.now() - r0
       at = b + 1
-      // the next shot as it stands now, read while this one is judged
-      if (!stopped && may(weak)) {
-        const will = done.slice()
-        will[step.shot] = true
-        const next = nextStep(plan, will, at, head, speed, tune)
-        if (next) ahead = { step: next, fetched: fetch(next, Math.max(AHEAD, LONGEST - (b + 1 - oracle.shots[step.shot]!.frames[0]))) }
+      scanned = withSpan(scanned, [a, b])
+      frames.scanned += b - a + 1
+      if (got.verdict === 'refused') {
+        // nothing of the range is had right: the shots it touches are unreadable, and the scan starts again after it
+        // with the shot open there carried on (a refused range breaks the reading, not the shot)
+        await settle()
+        for (let f = a; f <= b; f++) {
+          const h = owner.get(f) ?? cur
+          owner.delete(f)
+          if (h && !h.gone) {
+            release(h, 'refused')
+            toJudge(h)
+          }
+        }
+        for (const e of early.keys()) early.delete(e)
+        direct = undefined
+        // the open shot goes on (a refused range breaks the reading, not the shot): it is unreadable
+        scan!.restart(b + 1)
+        scanAt = b + 1
+        begins.add(b + 1)
+        continue
       }
-      await judge(f)
+      got.luma.forEach((l, k) => {
+        const f = a + k
+        heldLuma++
+        const h = owner.get(f)
+        if (h) {
+          owner.delete(f)
+          take(h, l)
+        } else lumaEarly.set(f, l)
+      })
+      mostLuma = Math.max(mostLuma, heldLuma)
     }
-    await forget()
     if (weak.ended && !told) o.ended?.(weak.ended)
+    if (failure) throw failure
   }
-  const running = run()
+  const running = feed
+    ? run().catch((e: unknown) => { if (!stopped) o.ended?.(`the analysis failed: ${e instanceof Error ? e.message : String(e)}`) }).finally(() => { stopped = true; nudge() })
+    : Promise.resolve()
 
   /** Where the play head is now: media ms, whether it plays, and the player's late and dropped outputs so far. */
   let heldBefore = 0
@@ -390,6 +577,7 @@ export const analyst = async (o: Options) => {
     weak = heldFor(weak, heldNow - heldBefore)
     heldBefore = heldNow
     if (h.playing && head.playing && h.ms > head.ms && h.ms - head.ms < 5000) weak = played(weak, h.ms - head.ms, late, frameMs)
+    if (!h.playing || h.ms < head.ms) passed = []
     head = h
     regate()
     const w = wake
@@ -397,32 +585,44 @@ export const analyst = async (o: Options) => {
     w?.()
   }
 
-  /** The analysed frames ahead of the play head, as media seconds: from the head to the first shot not analysed. */
+  /** The analysed frames ahead of the play head, as media seconds: from the head to the first frame not analysed. */
   const lead = () => {
-    let i = plan.shots.findIndex((s) => s.due > head.ms) - 1
-    if (i < -1) i = n - 1
-    i = Math.max(0, i)
-    while (i < n && done[i]) i++
-    const to = i < n ? plan.shots[i]!.due : (oracle.shots.at(-1)!.first + oracle.shots.at(-1)!.outputs) * 1000 * oracle.fpsOut[1] / oracle.fpsOut[0]
-    return r3(Math.max(0, to - head.ms) / 1000)
+    const x = firstFree(analysed, frameAt(head.ms, frameMs), last) ?? last + 1
+    return r3(Math.max(0, x * frameMs - head.ms) / 1000)
+  }
+
+  /** The cuts found against the reference's, over the frames the scan ran on (each restart's own frame left out: a cut
+   * there is one by construction). */
+  const against = () => {
+    const inScan = (f: number) => !begins.has(f) && scanned.some(([p, q]) => p <= f && f <= q)
+    const mine = new Set(found)
+    let both = 0, missed = 0
+    for (const c of refCuts) if (inScan(c)) { if (mine.has(c)) both++; else missed++ }
+    return { found: found.length, reference: both + missed, both, missed, added: found.filter((c) => !refCuts.has(c)).length }
   }
 
   const stats = () => {
     const per = (x: number, f: number) => (f ? r3(x / f) : 0)
-    const analysedFrames = oracle.shots.reduce((sum, s, i) => sum + (done[i] ? s.frames[1] - s.frames[0] + 1 : 0), 0)
+    const analysedFrames = analysed.reduce((sum, [p, q]) => sum + q - p + 1, 0)
+    const ss = scan?.stats
+    const sum = (r: Record<string, number> | undefined) => Object.values(r ?? {}).reduce((x, y) => x + y, 0)
     return {
       info: g.info, power: g.power, timestamps: g.timestamps, opened: r3(opened), ready: r3(ready - opened), marks, head, lead: lead(),
       share: r3(analysedFrames / oracle.media.frames), ended: weak.ended, paused: !may(weak) && !weak.ended, speeds: weak.speeds.map(r3), probed,
       counts: { ...counts }, frames: { ...frames },
-      // ms a source frame of the frames each stage ran on
+      // ms a source frame of the frames each stage ran on; the scan's: its submits' GPU time, the wall from a frame's
+      // submit to its answer (overlapped), and the reader's own time in it (the submits made, the waits for its answers)
       perFrame: {
         decode: per(ms.decode, ms.frames), copy: per(ms.copy, ms.reads), check: per(ms.check, ms.frames), luma: per(ms.luma, ms.frames),
-        read: per(spent.read, frames.read), through: per(spent.through, frames.through), again: per(spent.again, frames.again),
+        read: per(spent.read, frames.scanned), again: per(spent.again, frames.again),
         scout: per(spent.scout, frames.scouted), seedFreeGpu: per(spent.seedFree, frames.scouted), seedsGpu: per(spent.seeds, frames.seeded),
-        cuts: per(spent.cuts, frames.cuts), link: per(spent.link, frames.link), attempt: per(spent.attempt, frames.attempt),
+        link: per(spent.link, frames.link), attempt: per(spent.attempt, frames.attempt),
+        scanGpu: per(sum(ss?.gpu), ss?.frames ?? 0), scanAnswer: per(ss?.wall.frame ?? 0, ss?.frames ?? 0), scanReader: per(spentScan.push + spentScan.idle, frames.scanned),
       },
-      spent: Object.fromEntries(Object.entries(spent).map(([k, v]) => [k, r3(v)])),
-      longestSubmit: r3(longestSubmit), longestGpu: r3(longestGpu), longestShot: r3(longestShot), bytes: bytesRead,
+      spent: Object.fromEntries(Object.entries({ ...spent, scanPush: spentScan.push, scanIdle: spentScan.idle }).map(([k, v]) => [k, r3(v)])),
+      longestSubmit: r3(Math.max(longestSubmit, ss?.longestSubmit ?? 0)), longestGpu: r3(Math.max(longestGpu, ss?.longestGpu ?? 0)), longestShot: r3(longestShot), bytes: bytesRead,
+      luma: { held: heldLuma, most: mostLuma, budget: BUDGET },
+      cuts: [...found], against: against(),
       agree: Object.fromEntries(agree), uncaptured: [...g.uncaptured],
       // held for the player (or rule 3): times, ms in all, the longest, and the ms a read of it waited
       held: Object.fromEntries(Object.entries(gate.stats()).map(([k, v]) => [k, r3(v)])),
@@ -435,14 +635,22 @@ export const analyst = async (o: Options) => {
     stats,
     log: () => [...log],
     starts: () => ({ reads: [...starts], gate: gate.changes() }),
-    done: () => [...done],
+    analysed: () => analysed.map((x) => [...x] as [number, number]),
     stop: async () => {
       stopped = true
       gate.close()
       wake?.()
-      await running
+      roomed()
+      roomFor?.()
+      nudge()
+      await running.catch(() => undefined)
+      await judged.catch(() => undefined)
+      await scan?.idle()
+      for (const h of [cur, ...hands]) if (h) release(h, 'left')
+      for (const l of lumaEarly.values()) l.destroy()
       src?.close()
       againSrc?.close()
+      scan?.destroy()
       g.device.destroy()
     },
     ran: running,

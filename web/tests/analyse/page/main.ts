@@ -39,7 +39,8 @@ type Plan = {
   /** the analyst not run at all (the player's control) */
   noAnalyst?: boolean
   store?: boolean
-  /** shots of the oracle joined into one shot of frames [a, b] (the memory over a shot of 360 frames) */
+  /** frames [a, b] read as one shot: the cuts the scan finds inside not taken, and the oracle's shots joined there (the
+   * memory over a shot of 360 frames) */
   join?: [number, number]
   /** the store emptied before the run */
   clear?: boolean
@@ -158,7 +159,7 @@ export const aheadRun = async (plan: Plan) => {
       }
       if (m.type === 'stopped') { answers.get(m.id)?.(m); answers.delete(m.id) }
     }
-    analyst.postMessage({ type: 'open', url: file, oracle, power: plan.power, waits: plan.waits, tune: plan.tune, store: plan.store ?? false, every: 1000, cut: plan.cut, head: { ms: plan.from ?? 0, playing: false }, index: !!plan.player && !plan.ownIndex } satisfies AIn)
+    analyst.postMessage({ type: 'open', url: file, oracle, power: plan.power, waits: plan.waits, tune: plan.tune, store: plan.store ?? false, every: 1000, cut: plan.cut, join: plan.join, head: { ms: plan.from ?? 0, playing: false }, index: !!plan.player && !plan.ownIndex } satisfies AIn)
   }
   const aask = (m: { type: 'stats' | 'stop' }) => new Promise<AOut>((resolve) => { const n = ++aid; answers.set(n, resolve); analyst!.postMessage({ ...m, id: n }) })
 

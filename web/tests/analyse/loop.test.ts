@@ -1,85 +1,119 @@
 import { describe, expect, it } from 'vite-plus/test'
 
-import type { Plan } from '../../src/analyse/loop.ts'
+import type { Where } from '../../src/analyse/loop.ts'
 
-import { nextStep, planOf, TUNE } from '../../src/analyse/loop.ts'
+import { firstFree, frameAt, nextRead, TUNE, withSpan } from '../../src/analyse/loop.ts'
 import { busy, finished, heldFor, lateNow, may, played, seedsCost, weakOf, WINDOW } from '../../src/analyse/weak.ts'
-import { parse } from '../../src/record/index.ts'
-import { recordText } from '../cases.ts'
 
 // The analyst's order of work (src/analyse/loop.ts) and the rules of a weak device (src/analyse/weak.ts).
 
-// shots of 48 frames (2 s), each due at 2 s times its index
-const plan: Plan = { shots: Array.from({ length: 30 }, (_, i) => ({ a: 48 * i, b: 48 * i + 47, due: 2002 * i })) }
-const none = () => Array.from({ length: plan.shots.length }, () => false)
 const FRAME = 1001 / 24
+// a file of 30 key frames' groups of 48 frames; frames analysed or in hand none; the decoder nowhere; the head at 0
+const where = (w: Partial<Where> = {}): Where => ({
+  taken: [], at: -1, last: 30 * 48 - 1, frameMs: FRAME, head: { ms: 0, playing: false },
+  keyBefore: (f) => f - (f % 48), known: () => false, ...w,
+})
+const ms = (f: number) => f * FRAME
+
+describe('frames analysed, as spans', () => {
+  it('joined where they meet or overlap, apart where they do not', () => {
+    let s = withSpan([], [10, 19])
+    s = withSpan(s, [30, 39])
+    expect(s).toEqual([[10, 19], [30, 39]])
+    expect(withSpan(s, [20, 29])).toEqual([[10, 39]])
+    expect(withSpan(s, [21, 28])).toEqual([[10, 19], [21, 28], [30, 39]])
+    expect(withSpan(s, [0, 50])).toEqual([[0, 50]])
+    expect(withSpan(s, [5, 12])).toEqual([[5, 19], [30, 39]])
+  })
+  it('the first frame free at or after one, within the file', () => {
+    const s: [number, number][] = [[10, 19], [20, 29], [40, 49]]
+    expect(firstFree(s, 0, 99)).toBe(0)
+    expect(firstFree(s, 10, 99)).toBe(30)
+    expect(firstFree(s, 45, 99)).toBe(50)
+    expect(firstFree(s, 45, 49)).toBeUndefined()
+  })
+  it('a frame is due at its own time: the first at or after a time', () => {
+    expect(frameAt(0, FRAME)).toBe(0)
+    expect(frameAt(ms(7), FRAME)).toBe(7)
+    expect(frameAt(ms(7) + 1, FRAME)).toBe(8)
+  })
+})
 
 describe('what the analyst reads next', () => {
-  it('opened and paused: the first shot, read from its first frame; then each in order, carried on', () => {
-    const done = none()
-    expect(nextStep(plan, done, -1, { ms: 0, playing: false })).toEqual({ shot: 0, from: 0, seek: true })
-    done[0] = true
-    expect(nextStep(plan, done, 48, { ms: 0, playing: false })).toEqual({ shot: 1, from: 48, seek: false })
+  it('opened and paused: the scan starts at the first frame; then reads on in order', () => {
+    expect(nextRead(where())).toEqual({ from: 0, seek: true })
+    expect(nextRead(where({ taken: [[0, 23]], at: 24 }))).toEqual({ from: 24, seek: false })
   })
 
-  it('playing: a shot due within the bound is passed, read through when near, seeked over when far', () => {
-    const done = none()
-    // the play head 1 s into shot 3: shot 4 is due in 1 s, under the bound: shot 5 next
-    const head = { ms: 2002 * 3 + 1000, playing: true }
-    expect(nextStep(plan, done, 4 * 48, head)).toEqual({ shot: 5, from: 4 * 48, seek: false })
-    // from far behind, a seek
-    expect(nextStep(plan, done, 48, head)).toEqual({ shot: 5, from: 5 * 48, seek: true })
-    // paused at the same place, shot 4 is not lost
-    expect(nextStep(plan, done, 4 * 48, { ...head, playing: false })).toEqual({ shot: 4, from: 4 * 48, seek: false })
-    // the bound itself: a shot due at it is taken, one due a ms before it is not
-    expect(nextStep(plan, done, 4 * 48, { ms: 2002 * 4 - TUNE.bound, playing: true })?.shot).toBe(4)
-    expect(nextStep(plan, done, 4 * 48, { ms: 2002 * 4 - TUNE.bound + 1, playing: true })?.shot).toBe(5)
+  it('playing: frames due within the bound are passed, read through when near, seeked over when far', () => {
+    // the head at frame 200: the first frame that can still be taken is due 1.5 s later
+    const head = { ms: ms(200), playing: true }
+    const first = frameAt(ms(200) + TUNE.bound, FRAME)
+    expect(first).toBe(236)
+    // reading at 200: read on (within the key frame's group and NEAR)
+    expect(nextRead(where({ head, at: 200, taken: [[0, 199]] }))).toEqual({ from: 200, seek: false })
+    // from far behind, a seek to the key frame before it
+    expect(nextRead(where({ head, at: 48, taken: [[0, 47]] }))).toEqual({ from: 192, seek: true })
+    // NEAR frames behind it, read on; one more, and not in its group: a seek
+    expect(nextRead(where({ head, at: first - TUNE.near, taken: [] }))).toEqual({ from: first - TUNE.near, seek: false })
+    expect(nextRead(where({ head, at: first - TUNE.near - 1, taken: [], keyBefore: () => first }))).toEqual({ from: first, seek: true })
+    // more than NEAR frames behind it but inside the key frame's group it reads already: read on (a seek would decode
+    // from the same key frame)
+    expect(nextRead(where({ head, at: 100, taken: [[0, 99]], keyBefore: () => 96 }))).toEqual({ from: 100, seek: false })
+    expect(nextRead(where({ head, at: 100, taken: [[0, 99]], keyBefore: () => 101 }))).toEqual({ from: 101, seek: true })
+    // paused at the same place, the head's own frame is not lost
+    expect(nextRead(where({ head: { ...head, playing: false }, at: 48, taken: [[0, 47]] }))).toEqual({ from: 192, seek: true })
+    expect(nextRead(where({ head: { ...head, playing: false }, at: 200, taken: [[0, 199]] }))).toEqual({ from: 200, seek: false })
   })
 
-  it('a shot already analysed is never read again; a stretch read through is at most NEAR frames', () => {
-    const done = none()
-    for (let i = 0; i < 7; i++) done[i] = true
-    expect(nextStep(plan, done, 5 * 48, { ms: 0, playing: false })).toEqual({ shot: 7, from: 7 * 48, seek: true })
-    expect(nextStep(plan, done, 7 * 48 - TUNE.near, { ms: 2002 * 5, playing: false })).toEqual({ shot: 7, from: 7 * 48 - TUNE.near, seek: false })
-    expect(nextStep(plan, done, 7 * 48 - TUNE.near - 1, { ms: 2002 * 5, playing: false })?.seek).toBe(true)
+  it('a seek starts the scan at the last cut known between the key frame and the frame wanted, else at the key frame', () => {
+    const head = { ms: ms(500), playing: false }
+    expect(nextRead(where({ head, at: 48 }))).toEqual({ from: 480, seek: true })
+    expect(nextRead(where({ head, at: 48, known: (f) => f === 490 || f === 497 }))).toEqual({ from: 497, seek: true })
+    expect(nextRead(where({ head, at: 48, known: (f) => f === 500 }))).toEqual({ from: 500, seek: true })
+    // a cut past the frame wanted is no start for it
+    expect(nextRead(where({ head, at: 48, known: (f) => f === 501 }))).toEqual({ from: 480, seek: true })
   })
 
-  it('slower than play: the jump rule, to the first shot due 20 s after the play head', () => {
-    const done = none()
-    const head = { ms: 2002 * 3, playing: true }
-    // shot 4 is due in 2 s, under 3 s
-    expect(nextStep(plan, done, 4 * 48, head, 0.9)).toEqual({ shot: 13, from: 13 * 48, seek: true })
-    // as fast as play: no jump
-    expect(nextStep(plan, done, 4 * 48, head, 1)).toEqual({ shot: 4, from: 4 * 48, seek: false })
-    // no window ended yet: no jump
-    expect(nextStep(plan, done, 4 * 48, head)).toEqual({ shot: 4, from: 4 * 48, seek: false })
-    // the next shot due in 3 s or more: no jump
-    expect(nextStep(plan, done, 5 * 48, { ms: 2002 * 5 - 3000, playing: true }, 0.9)?.shot).toBe(5)
-    // paused: no jump
-    expect(nextStep(plan, done, 4 * 48, { ...head, playing: false }, 0.9)?.shot).toBe(3)
+  it('frames analysed or in hand are never read again: the first free one is wanted', () => {
+    expect(nextRead(where({ taken: [[0, 335]], at: 240 }))).toEqual({ from: 336, seek: true })
+    expect(nextRead(where({ taken: [[0, 335]], at: 336 - TUNE.near }))).toEqual({ from: 336 - TUNE.near, seek: false })
   })
 
-  it('a seek: the first shot not analysed after the new play head', () => {
-    const done = none()
-    for (let i = 0; i < 10; i++) done[i] = true
-    // back into what was analysed: the analyst carries on where it was
-    expect(nextStep(plan, done, 480, { ms: 2002 * 2 + 100, playing: true })).toEqual({ shot: 10, from: 480, seek: false })
-    // forward past it
-    expect(nextStep(plan, done, 480, { ms: 2002 * 20 + 100, playing: true })).toEqual({ shot: 21, from: 21 * 48, seek: true })
+  it('slower than play: the jump rule, to the first frame due 20 s after the play head', () => {
+    const head = { ms: ms(192), playing: true }
+    const jumped = frameAt(ms(192) + TUNE.jump, FRAME)
+    // the frame wanted is due within 3 s
+    expect(nextRead(where({ head, at: 228 }), TUNE)).toEqual({ from: 228, seek: false })
+    expect(nextRead(where({ head, at: 228, speed: 0.9 }))).toEqual({ from: jumped - (jumped % 48), seek: true, jump: true })
+    // as fast as play, no window ended yet, or paused: no jump
+    expect(nextRead(where({ head, at: 228, speed: 1 }))?.jump).toBeUndefined()
+    expect(nextRead(where({ head, at: 228 }))?.jump).toBeUndefined()
+    expect(nextRead(where({ head: { ...head, playing: false }, at: 228, speed: 0.9 }))?.jump).toBeUndefined()
+    // the frame wanted due in 3 s or more: no jump
+    expect(nextRead(where({ head, at: 300, taken: [[0, 299]], speed: 0.9 }))).toEqual({ from: 300, seek: false })
   })
 
-  it('the file\'s end: back to the first shot not analysed; then nothing', () => {
-    const done = none().map(() => true)
-    done[2] = done[3] = false
-    expect(nextStep(plan, done, 30 * 48, { ms: 2002 * 29, playing: true })).toEqual({ shot: 2, from: 96, seek: true })
-    expect(nextStep(plan, none().map(() => true), 30 * 48, { ms: 0, playing: false })).toBeUndefined()
+  it('a seek back into what was analysed: the analyst carries on where it was; forward past it: a seek', () => {
+    const taken: [number, number][] = [[0, 479]]
+    expect(nextRead(where({ taken, at: 480, head: { ms: ms(100), playing: true } }))).toEqual({ from: 480, seek: false })
+    expect(nextRead(where({ taken, at: 480, head: { ms: ms(1000), playing: true } }))).toEqual({ from: 1008, seek: true })
   })
 
-  it('the plan of the episode\'s record: its shots, each due at its first output', () => {
-    const r = parse(recordText('ep'))
-    const p = planOf(r.shots, r.fpsOut)
-    expect(p.shots.length).toBe(548)
-    expect(p.shots[40]).toEqual({ a: 5107, b: 5178, due: (r.shots[40]!.first * 1001) / 60 })
+  it('a shot passed as lost is not read again while the film plays (wire1): the frame wanted lies past it; at the end, it is', () => {
+    // the head at 200 plays: the frame wanted (236) lies in a shot 220..260 just passed as lost
+    const head = { ms: ms(200), playing: true }
+    expect(nextRead(where({ head, at: 261, taken: [[0, 199]], keyBefore: () => 192 }))).toEqual({ from: 192, seek: true })
+    expect(nextRead(where({ head, at: 261, taken: [[0, 199]], passed: [[220, 260]], keyBefore: () => 240 }))).toEqual({ from: 261, seek: false })
+    // nothing left ahead: the first frame not analysed in the file, the passed shot's too
+    expect(nextRead(where({ head, at: 30 * 48, taken: [[0, 219], [261, 30 * 48 - 1]], passed: [[220, 260]], keyBefore: () => 192 }))).toEqual({ from: 192, seek: true })
+  })
+
+  it('the file\'s end: back to the first frame not analysed; then nothing', () => {
+    const taken: [number, number][] = [[0, 99], [200, 30 * 48 - 1]]
+    expect(nextRead(where({ taken, at: 30 * 48, head: { ms: ms(1400), playing: true } }))).toEqual({ from: 96, seek: true })
+    expect(nextRead(where({ taken, at: 30 * 48, head: { ms: ms(1400), playing: true }, known: (f) => f === 100 }))).toEqual({ from: 100, seek: true })
+    expect(nextRead(where({ taken: [[0, 30 * 48 - 1]], at: 30 * 48 }))).toBeUndefined()
   })
 })
 

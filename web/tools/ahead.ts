@@ -263,7 +263,7 @@ for (const arg of args.flatMap((a) => (a === 'all' ? ALL : a === 'pass2' ? PASS2
   rows.push([
     name, a?.info?.vendor ?? p?.info?.vendor ?? '-', `${summary.load[0]}-${summary.load[1]}`, `${summary.otherJobs[0]}-${summary.otherJobs[1]}`,
     f1(speed), a ? `${a.perFrame.read}/${a.perFrame.copy}/${a.perFrame.check}` : '-', a ? `${a.perFrame.scout}/${a.perFrame.seedsGpu}` : '-',
-    a ? `${a.perFrame.cuts}/${a.perFrame.link}/${a.perFrame.attempt}/${a.perFrame.again}` : '-',
+    a ? `${a.perFrame.scanGpu}/${a.perFrame.scanReader}/${a.perFrame.link}/${a.perFrame.attempt}/${a.perFrame.again}` : '-',
     leads.length ? `${f1(q(leads, 0.1))}/${f1(q(leads, 0.5))}/${f1(leads.at(-1))}` : '-', a ? `${a.counts.entries} (${a.counts.moved} moved)` : '-',
     p ? `${p.converted.length}/${p.fellBack.length}` : '-', p ? `${p.totals.late}/${p.totals.dropped}` : '-',
     `${summary.gpuProcessMiB[1]}${summary.amdMiB[1] ? ` amd ${summary.amdMiB[1]}` : ''}`,
@@ -276,7 +276,7 @@ for (const arg of args.flatMap((a) => (a === 'all' ? ALL : a === 'pass2' ? PASS2
   if (heldBy()) { console.log(`${heldBy()} exists: no more runs`); break }
 }
 writeFileSync(join(out, 'results', `ahead-${Date.now()}.json`), JSON.stringify(all, null, 1))
-const head = ['run', 'gpu', 'load', 'other jobs', 'speed x play', 'read/copy/check ms', 'scout/seeds GPU ms', 'waits cuts/link/attempt, read again ms', 'lead s p10/p50/last', 'entries', 'converted/fell back', 'late/dropped', 'GPU process MiB', 'player loop/read/copy/check/make ms', 'slack p1 start/steady, least ms', 'cores', 'GPU process busiest threads', 'ended after Play', '']
+const head = ['run', 'gpu', 'load', 'other jobs', 'speed x play', 'read/copy/check ms', 'scout/seeds GPU ms', 'scan GPU/reader, waits link/attempt, read again ms', 'lead s p10/p50/last', 'entries', 'converted/fell back', 'late/dropped', 'GPU process MiB', 'player loop/read/copy/check/make ms', 'slack p1 start/steady, least ms', 'cores', 'GPU process busiest threads', 'ended after Play', '']
 const table = [head, ...rows]
 const width = head.map((_, i) => Math.max(...table.map((r) => (r[i] ?? '').length)))
 for (const r of table) console.log(r.map((c, i) => (c ?? '').padEnd(width[i]!)).join('  '))

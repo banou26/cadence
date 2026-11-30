@@ -23,7 +23,7 @@ type Run = {
   opened?: { kept: number }
   ended?: { why: string, wall: number }
   playWall: number
-  analyst: { starts?: { reads: number[], gate: [number, boolean][] }, stats: { counts: Record<string, number>, frames: Record<string, number>, spent: Record<string, number>, perFrame: Record<string, number>, longestSubmit: number, uncaptured: string[], probed?: string, ended?: string, info: Record<string, unknown>, bytes: number }, stored: number }
+  analyst: { starts?: { reads: number[], gate: [number, boolean][] }, stats: { against: { found: number, reference: number, both: number, missed: number, added: number }, counts: Record<string, number>, frames: Record<string, number>, spent: Record<string, number>, perFrame: Record<string, number>, longestSubmit: number, uncaptured: string[], probed?: string, ended?: string, info: Record<string, unknown>, bytes: number }, stored: number }
   failures: { analyst?: string }
   player?: { final: { convertedAt: number[], totals: { late: number, dropped: number } } }
 }
@@ -60,20 +60,34 @@ describe.skipIf(!have)('the store, in this Chrome\'s IndexedDB', () => {
 })
 
 describe.skipIf(!have).for(['default', 'low-power'] as const)('the analyst, %s adapter', (power) => {
-  it.skipIf(power === 'low-power')('reads ahead of a held play head: entries in order from it, each the oracle\'s, the scout and the waits spent', { timeout: 300_000 }, async () => {
+  it.skipIf(power === 'low-power')('reads ahead of a held play head: finds the cuts itself, entries in order from it, each the oracle\'s, the scout and the waits spent', { timeout: 300_000 }, async () => {
     const r = await run({ power, from: FROM, pause: 30_000, seconds: 0, store: true, clear: true })
     writeResult(`analyst-ahead-${power}.json`, r)
     expect(r.failures.analyst).toBeUndefined()
     const s = r.analyst.stats
     expect(s.uncaptured).toEqual([])
+    // wire1: the shots are the cut scan's. Its first frame is the key frame before the head: the stretch from it to
+    // the first cut it finds is a cut only by construction and gets no entry, unless that frame is a cut known already
+    const log = (r as unknown as { analyst: { log: { a: number, b: number, i: number, verdict: string }[] } }).analyst.log
+    // (the store emptied: no cut is known but the file's first frame; the key frame 4963 is a cut of the reference's,
+    // which the tab does not know)
+    expect(log[0]).toMatchObject({ a: 4963, verdict: 'restart' })
+    expect(log.slice(1).every((x) => x.verdict !== 'restart')).toBe(true)
+    // every cut over the frames it read is the reference's here (the one differing cut is at 20768), so every shot after
+    // the first gets the oracle's entry, in order
+    expect(s.against.missed).toBe(0)
+    expect(s.against.added).toBe(0)
+    expect(s.against.both).toBeGreaterThanOrEqual(3)
+    const i0 = r.entries[0]!.i
     const first = oracle.shots.findIndex((x) => (x.first * 1001) / 60 >= FROM)
+    expect(i0 === first || i0 === first - 1).toBe(true)
     expect(r.entries.length).toBeGreaterThanOrEqual(3)
-    expect(r.entries.map((e) => e.i)).toEqual(r.entries.map((_, k) => first + k))
-    expect(r.entries.filter((e) => e.verdict === 'moved').map((e) => e.i)).toEqual([40, 44, 45].filter((i) => i < first + r.entries.length))
-    // the scout and its seeds ran for real; each wait is the table's, a source frame
+    expect(r.entries.map((e) => e.i)).toEqual(r.entries.map((_, k) => i0 + k))
+    expect(r.entries.filter((e) => e.verdict === 'moved').map((e) => e.i)).toEqual([40, 44, 45].filter((i) => i >= i0 && i < i0 + r.entries.length))
+    // the scout and its seeds ran for real; the scan on every frame read; each wait the table's, a source frame
     expect(s.frames.seeded).toBeGreaterThan(0)
     expect(s.perFrame.seedsGpu).toBeGreaterThan(0)
-    expect(s.perFrame.cuts).toBeCloseTo(0.3, 5)
+    expect(s.perFrame.scanGpu).toBeGreaterThan(0)
     expect(s.perFrame.link).toBeCloseTo(13.5, 5)
     // the moved attempt's shot read a second time: shot 40 (72 frames) at least
     expect(s.perFrame.attempt).toBeCloseTo(10, 5)
@@ -85,32 +99,83 @@ describe.skipIf(!have).for(['default', 'low-power'] as const)('the analyst, %s a
     const kept = parse(stored[0]!.record)
     expect(kept.made.by).toBe('tab')
     expect(stringify({ ...kept, shots: kept.shots })).toBe(stringify({ ...kept, shots: r.entries.map((e) => entryOf(oracle.shots[e.i]!)) }))
-    // opened again: what the store kept comes first, and is not analysed again
-    const again = await run({ power, from: FROM, pause: 8000, seconds: 0, store: true })
+    // opened again: what the store kept comes first, and is not analysed again; the scan starts at the cut the kept
+    // entries end at (known): no stretch without an entry
+    // (30 s: its own index walk takes 7, and it reads the stretch before the kept entries and their frames again on the
+    // way to the first frame not analysed)
+    const again = await run({ power, from: FROM, pause: 30_000, seconds: 0, store: true })
     writeResult(`analyst-again-${power}.json`, again)
     expect(again.opened?.kept).toBe(kept.shots.length)
     const keptEntries = again.entries.filter((e) => e.kept)
     expect(keptEntries.map((e) => e.a)).toEqual(kept.shots.map((x) => x.frames[0]))
     const fresh = again.entries.filter((e) => !e.kept)
-    expect(fresh.every((e) => e.i >= first + kept.shots.length)).toBe(true)
+    expect(fresh.length).toBeGreaterThan(0)
+    expect(fresh.map((e) => e.i)).toEqual(fresh.map((_, k) => i0 + kept.shots.length + k))
+    // (the play head's frame lies in the stretch before the first kept entry, which no kept bound starts: that stretch
+    // is read again and is again a restart; none after it)
+    const againLog = (again as unknown as { analyst: { log: { a: number, b: number, verdict: string }[] } }).analyst.log
+    expect(againLog.filter((x) => x.verdict === 'restart').map((x) => [x.a, x.b])).toEqual([[4963, kept.shots[0]!.frames[0] - 1]])
+  })
+
+  // wire1: a shot over LONG frames is given up (its luma let go, read through to the next cut, no entry); the luma held
+  // never passes BUDGET. Frames 5107 on read as one shot (the scan's cuts inside not taken, one taken after it)
+  it.skipIf(power === 'low-power')('a shot over 360 frames is given up, one of 360 is judged; the luma held stays within its budget', { timeout: 300_000 }, async () => {
+    const long = await run({ power, from: 200_000, pause: 60_000, seconds: 0, join: [5107, 5107 + 360] })
+    const at = await run({ power, from: 200_000, pause: 60_000, seconds: 0, join: [5107, 5107 + 359] })
+    writeResult(`analyst-long-${power}.json`, { long, at })
+    for (const r of [long, at]) expect(r.failures.analyst).toBeUndefined()
+    const logOf = (r: Run) => (r as unknown as { analyst: { log: { a: number, b: number, verdict: string }[] } }).analyst.log
+    expect(logOf(long).find((x) => x.a === 5107)).toMatchObject({ b: 5107 + 360, verdict: 'long' })
+    expect(long.entries.some((e) => e.a === 5107)).toBe(false)
+    expect(logOf(at).find((x) => x.a === 5107)).toMatchObject({ b: 5107 + 359, verdict: 'repeat' })
+    expect(at.entries.some((e) => e.a === 5107 && e.b === 5107 + 359)).toBe(true)
+    for (const r of [long, at]) {
+      const luma = (r.analyst.stats as unknown as { luma: { most: number, budget: number } }).luma
+      expect(luma.most).toBeLessThanOrEqual(luma.budget)
+      expect(luma.most).toBeGreaterThan(300)
+    }
+  })
+
+  // wire1: the shots the analyst cannot have in time while the film plays are passed, not judged (its link waits
+  // scaled thirty times: it falls behind the play head); and at the file's end, the frames only a flush gives are refused:
+  // the last shot (33948 to 34091), found from the cut at 33948, gets the oracle's entry as unreadable
+  it.skipIf(power === 'low-power')('behind a playing head it passes the shots due too soon; the last shot, its tail refused, unreadable', { timeout: 300_000 }, async () => {
+    type Logged = { a: number, b: number, i: number, verdict: string }
+    const logOf = (r: Run) => (r as unknown as { analyst: { log: Logged[] } }).analyst.log
+    const behind = await run({ power, from: FROM, pause: 0, seconds: 30, waits: { link: 30 } })
+    writeResult(`analyst-behind-${power}.json`, behind)
+    expect(behind.failures.analyst).toBeUndefined()
+    const lost = logOf(behind).filter((x) => x.verdict === 'lost')
+    expect(lost.length).toBeGreaterThan(0)
+    expect(behind.entries.filter((e) => lost.some((x) => x.a === e.a))).toEqual([])
+    const end = await run({ power, from: 1_415_000, pause: 30_000, seconds: 0 })
+    writeResult(`analyst-end-${power}.json`, end)
+    expect(end.failures.analyst).toBeUndefined()
+    // (then it goes back to the file's first frame not analysed: the start)
+    expect(logOf(end).slice(0, 2).map((x) => [x.a, x.b, x.verdict])).toEqual([[33922, 33947, 'restart'], [33948, 34091, 'repeat']])
+    expect(end.analyst.stats.counts.unreadable).toBe(1)
+    expect(end.entries[0]).toMatchObject({ i: oracle.shots.length - 1, a: 33948, b: 34091 })
+    expect(logOf(end)[2]).toMatchObject({ a: 0 })
   })
 
   // check-ahead1: on a starved CPU (one core) the analyst's own walk of the whole file made the player late at the
   // start (193 and 277 late outputs, all during that walk); beside a player it takes the player's index
   it.skipIf(power === 'low-power')('beside a player it walks no index of its own: it reads its frames\' bytes, not the file', { timeout: 300_000 }, async () => {
     const size = statSync(join(GOLDEN, 'ep.mkv')).size
-    const r = await run({ power, player: 'record-ep.json', from: FROM, pause: 20_000, seconds: 0, canvas: false })
+    // (30 s: the player holds it 8 s at its start, and the stretch from the key frame to the first cut gets no entry)
+    const r = await run({ power, player: 'record-ep.json', from: FROM, pause: 30_000, seconds: 0, canvas: false })
     writeResult(`analyst-index-${power}.json`, r)
     expect(r.failures.analyst).toBeUndefined()
-    const first = oracle.shots.findIndex((x) => (x.first * 1001) / 60 >= FROM)
-    expect(r.entries.length).toBeGreaterThanOrEqual(2)
-    expect(r.entries.map((e) => e.i)).toEqual(r.entries.map((_, k) => first + k))
+    expect(r.entries.length).toBeGreaterThanOrEqual(1)
+    expect(r.entries.map((e) => e.i)).toEqual(r.entries.map((_, k) => r.entries[0]!.i + k))
     // its frames and the store's key: a few hundred MiB at most, where the walk reads the whole 2.9 GB
     expect(r.analyst.stats.bytes).toBeGreaterThan(0)
     expect(r.analyst.stats.bytes).toBeLessThan(size / 4)
-    // the control: told to read its own, it walks the whole file
+    // the control: told to read its own index, it walks most of the file (the walk alone reads all but the blocks'
+    // payloads it skips, 853,911 bytes short at f9d726b: whether it also reads frames within its 12 s depends on the
+    // machine's load, so "the whole file" is not what this holds)
     const own = await run({ power, player: 'record-ep.json', from: FROM, pause: 12_000, seconds: 0, canvas: false, ownIndex: true })
-    expect(own.analyst.stats.bytes).toBeGreaterThanOrEqual(size)
+    expect(own.analyst.stats.bytes).toBeGreaterThan(size * 0.9)
   })
 
   // check-ahead1: opened again, the player gave its first pictures before the store's entries came, and a moved shot in
@@ -173,7 +238,11 @@ describe.skipIf(!have).for(['default', 'low-power'] as const)('the analyst, %s a
     expect(stats.opened + stats.marks['probe begun']!).toBeGreaterThanOrEqual(release + 1990)
     // it held (inside shots too: a seek lands in one), and it went on: entries posted after
     expect((yields.analyst.stats as unknown as { held: { holds: number } }).held.holds).toBeGreaterThanOrEqual(5)
-    expect(yields.entries.length).toBeGreaterThanOrEqual(2)
+    // (wire1: it follows each seek, its scan started again at the key frame; in 4 s after the last seek, most of them held,
+    // it reaches no shot whole: the stretch to the first cut gets no entry, so what it read is held here, not entries)
+    const ys = yields.analyst.stats as unknown as { counts: { seeks: number }, frames: { scanned: number } }
+    expect(ys.counts.seeks).toBeGreaterThanOrEqual(3)
+    expect(ys.frames.scanned).toBeGreaterThan(100)
     // the control, as before ahead2 (no channel): it reads on while the player is short
     const not = await run({ ...plan, yield: 'none' })
     const n = within(not.analyst.starts?.reads ?? [], periods(settled(not).asked), 40)

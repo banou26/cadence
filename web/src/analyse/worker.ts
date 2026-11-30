@@ -19,8 +19,10 @@ import { emptyOf, keyOf, storeOf } from './store.ts'
 
 export type In =
   /** `index`: the file's video index comes in an `index` message (the player's), none is read here */
-  | { type: 'open', file?: File, url?: string, oracle: string, power?: Power, waits?: Partial<Record<Stage, number>>, tune?: Partial<Tune>, store?: boolean, every?: number, head?: Head, index?: boolean }
+  | { type: 'open', file?: File, url?: string, oracle: string, power?: Power, waits?: Partial<Record<Stage, number>>, tune?: Partial<Tune>, store?: boolean, every?: number, head?: Head, index?: boolean, cut?: 'reads' | 'scout' | 'nocheck' }
   | { type: 'index', index: Index }
+  /** ahead2: this worker's end of a channel to the player, which says on it when to hold: { hold, late } */
+  | { type: 'yield', port: MessagePort }
   /** the play head: media ms, whether it plays, and the player's late and dropped outputs so far */
   | { type: 'head', ms: number, playing: boolean, late?: number }
   | { type: 'stats', id: number } | { type: 'stop', id: number }
@@ -29,7 +31,7 @@ export type Out =
   /** the store's key and how many entries it kept from before (posted as entries just before it) */
   | { type: 'opened', key?: string, kept: number }
   | { type: 'entry', shot: Shot, i: number, kept?: boolean }
-  | { type: 'stats', id?: number, stats: ReturnType<Analyst['stats']>, log?: ReturnType<Analyst['log']>, stored?: number }
+  | { type: 'stats', id?: number, stats: ReturnType<Analyst['stats']>, log?: ReturnType<Analyst['log']>, starts?: ReturnType<Analyst['starts']>, stored?: number }
   | { type: 'ended', why: string }
   | { type: 'stopped', id: number }
   | { type: 'error', message: string }
@@ -48,9 +50,15 @@ export const serve = (post: (m: Out) => void) => {
   // the player's index, when the page hands it on
   let given: (index: Index) => void = () => undefined
   const index = new Promise<Index>((r) => { given = r })
+  let last: { hold: boolean, late: number } | undefined
   return async (m: In) => {
     try {
       if (m.type === 'index') return given(m.index)
+      if (m.type === 'yield') {
+        // what the player says before the analyst is open is kept for it
+        m.port.onmessage = (e: MessageEvent<{ hold: boolean, late: number }>) => { last = e.data; a?.hold(e.data.hold, e.data.late) }
+        return
+      }
       if (m.type !== 'open' && m.type !== 'head') await opening
       if (m.type === 'open') {
         opening = new Promise<void>((r) => { opened = r })
@@ -58,7 +66,7 @@ export const serve = (post: (m: Out) => void) => {
         const empty = emptyOf(parse(m.oracle), undefined)
         if (m.store !== false) store = await storeOf()
         a = await analyst({
-          bytes, oracle: m.oracle, power: m.power, waits: m.waits, tune: m.tune, head: m.head, ...(m.index && { index }),
+          bytes, oracle: m.oracle, power: m.power, waits: m.waits, tune: m.tune, head: m.head, cut: m.cut, ...(m.index && { index }),
           known: async (file) => {
             if (!store) { post({ type: 'opened', kept: 0 }); return [] }
             key = await keyOf(bytes, file.frames, file.codec, file.hardware)
@@ -74,12 +82,13 @@ export const serve = (post: (m: Out) => void) => {
           },
           ended: (why) => post({ type: 'ended', why }),
         })
+        if (last) a.hold(last.hold, last.late)
         opened()
         timer = setInterval(() => { if (a) post({ type: 'stats', stats: a.stats(), stored }) }, m.every ?? 500)
       } else if (m.type === 'head') a?.tell({ ms: m.ms, playing: m.playing }, m.late)
       else if (m.type === 'stats') {
         await writes
-        post({ type: 'stats', id: m.id, stats: a!.stats(), log: a!.log(), stored })
+        post({ type: 'stats', id: m.id, stats: a!.stats(), log: a!.log(), starts: a!.starts(), stored })
       } else if (m.type === 'stop') {
         if (timer) clearInterval(timer)
         await a?.stop()

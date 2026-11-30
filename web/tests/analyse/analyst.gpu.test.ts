@@ -23,7 +23,7 @@ type Run = {
   opened?: { kept: number }
   ended?: { why: string, wall: number }
   playWall: number
-  analyst: { stats: { counts: Record<string, number>, frames: Record<string, number>, spent: Record<string, number>, perFrame: Record<string, number>, longestSubmit: number, uncaptured: string[], probed?: string, ended?: string, info: Record<string, unknown>, bytes: number }, stored: number }
+  analyst: { starts?: { reads: number[], gate: [number, boolean][] }, stats: { counts: Record<string, number>, frames: Record<string, number>, spent: Record<string, number>, perFrame: Record<string, number>, longestSubmit: number, uncaptured: string[], probed?: string, ended?: string, info: Record<string, unknown>, bytes: number }, stored: number }
   failures: { analyst?: string }
   player?: { final: { convertedAt: number[], totals: { late: number, dropped: number } } }
 }
@@ -127,6 +127,48 @@ describe.skipIf(!have).for(['default', 'low-power'] as const)('the analyst, %s a
     // the control: not held, the same late answer finds the shot passed
     const not = await run({ ...yn, power, player: 'grow', store: true, seconds: 10, canvas: false, relayDelay: 8000, noHold: true })
     expect(not.player!.final.convertedAt).not.toContain(132)
+  })
+
+  // ahead2: what the analyst takes from the player is the path of a frame's whole reads (a copyTo of a hardware frame,
+  // a read-back in Chrome's GPU process): beside the player its reads go where the player's work is not. Each read of
+  // the analyst begun inside a period of the player's producer at work (2 ms after it began: the message's way) is
+  // counted; told to yield, under 15% of its reads (measured 8.8%: the word comes 3 ms after the work begins at the
+  // median, 18 at the 95th percentile, when a read of the analyst's has begun); as before ahead2 (no channel), the
+  // control, over 30% (measured 54 and 61%).
+  it.skipIf(power === 'low-power')('beside a playing player its reads fall where the player does not work; it holds and goes on', { timeout: 300_000 }, async () => {
+    const plan = { power, player: 'record-ep.json', from: FROM, pause: 0, seconds: 25 }
+    const inWork = (r: Run) => {
+      const work = (r.player as unknown as { settled: { work: [number, number][] } }).settled.work
+      const starts = r.analyst.starts?.reads ?? []
+      let inside = 0, j = 0
+      for (const t of starts) {
+        while (j < work.length && work[j]![1] < t) j++
+        const w = work[j]
+        if (w && w[0] + 2 <= t && t <= w[1]) inside++
+      }
+      return { inside, reads: starts.length, share: starts.length ? inside / starts.length : 1 }
+    }
+    const yields = await run(plan)
+    writeResult(`analyst-yield-${power}.json`, yields)
+    expect(yields.failures.analyst).toBeUndefined()
+    const y = inWork(yields)
+    expect(y.reads).toBeGreaterThan(200)
+    expect(y.share).toBeLessThan(0.15)
+    // it held, and it went on: entries posted after its holds
+    expect((yields.analyst.stats as unknown as { held: { holds: number } }).held.holds).toBeGreaterThan(10)
+    expect(yields.entries.length).toBeGreaterThanOrEqual(2)
+    expect(yields.player!.final.totals.late).toBe(0)
+    const not = await run({ ...plan, yield: 'none' })
+    const n = inWork(not)
+    expect(n.reads).toBeGreaterThan(200)
+    expect(n.share).toBeGreaterThan(0.3)
+    // the bound of its loop: beside the analyst told to yield, at most 1.35 times its loop alone in the same minutes
+    // (measured 0.99 to 1.29 on 1 to 16 cores; as before ahead2, 1.15 to 1.62), and under 0.8 of a frame
+    const alone = await run({ ...plan, noAnalyst: true })
+    const loop = (r: Run) => (r.player as unknown as { final: { loop: number } }).final.loop
+    expect(loop(yields)).toBeLessThan(1.35 * loop(alone))
+    expect(loop(yields)).toBeLessThan(0.8 * (1001 / 24))
+    expect(alone.player!.final.totals.late).toBe(0)
   })
 
   it.skipIf(power === 'default')('on the integrated GPU it ends itself by the seeds\' cost within 10 s of Play, every submit under 100 ms', { timeout: 180_000 }, async () => {

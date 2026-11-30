@@ -13,6 +13,7 @@ import type { Shot } from '../record/index.ts'
 import type { SoundClock } from './clock.ts'
 import type { SoundOut } from './sound.ts'
 import type { Heard } from './speaker.ts'
+import type { Mode as YieldMode } from '../analyse/yield.ts'
 
 import { open } from '../device.ts'
 import { H, W } from '../host.ts'
@@ -25,8 +26,9 @@ import { repairOf } from '../source/host.ts'
 import { frameSource } from '../source/index.ts'
 import { submitter, tally } from '../submit.ts'
 import { monotonic, soundClock } from './clock.ts'
+import { holdOf } from '../analyse/yield.ts'
 import { cached, feedOfMkv } from './mkv.ts'
-import { dueOf, enter, made, next, outputAt, outputs, queueOf, readDone, ready, refresh, seek, timelineOf } from './queue.ts'
+import { dueOf, enter, made, next, outputAt, outputs, queueOf, readDone, ready, refresh, seek, slackOf, timelineOf } from './queue.ts'
 import { soundOut } from './sound.ts'
 import { trackOf } from './track.ts'
 
@@ -48,6 +50,10 @@ export type Options = {
   before?: Promise<unknown>
   clock?: Clock
   rate?: number
+  /** ahead2: whether the analyst beside it is to hold (src/analyse/yield.ts), told the moment it changes, with the late
+   * and dropped outputs so far (and again when they grow); `yields` the rule's mode */
+  hold?: (hold: boolean, late: number) => void
+  yields?: YieldMode
 }
 
 const r3 = (x: number) => Math.round(x * 1000) / 1000
@@ -125,6 +131,15 @@ export const player = async (o: Options) => {
   const lags = new Map<number, number[]>()
   let lagWorst = 0
   const pace: number[][] = []
+  // ahead2: the slack at each refresh while it plays (src/play/queue.ts slackOf), 10 ms bins from -1 s to 3 s, in the
+  // first 20 s of media after a start or a seek and after; and the producer by stage, each second of the page's clock
+  const slacks = { start: Array.from({ length: 401 }, () => 0), steady: Array.from({ length: 401 }, () => 0), least: Infinity }
+  const seconds: number[][] = []
+  // ahead2: what each refresh put on the canvas while it played, the first 1,500 after the start (or the last seek) and
+  // the last 1,500: [page ms, media ms, the output due, the picture on the screen after it (k0, k1; -1 none), 1 when
+  // it was drawn at this refresh, the media ms its picture was finished at]
+  const screens: { first: number[][], last: number[][] } = { first: [], last: [] }
+  let second = { at: 0, played: 0, read: 0, copy: 0, check: 0, decode: 0, upload: 0, make: 0, gpu: 0, wait: 0, least: Infinity }
   // per start or seek: the time to its first picture and to the clock let go, and that picture (its codes read back
   // once shown, for a check against the source)
   const seeks: { to: number, at: number, first?: number, ready?: number, picture?: { k0: number, k1: number, frame?: number, shot: number }, codes?: Promise<ArrayBuffer>, moved?: { sound: number, picture: number, after: number, sample?: number } }[] = []
@@ -252,10 +267,34 @@ export const player = async (o: Options) => {
   let captured: Promise<void> = Promise.resolve()
   let capturing = 0
 
+  // ahead2: what the analyst is told (src/analyse/yield.ts): the producer at work, or waiting with all it may made
+  let working = false, full = false, holding = false, toldLate = 0
+  // the producer's periods at work, [from, to] on the epoch's clock (performance.timeOrigin + now: the analyst's too),
+  // the first 4,000: a test holds the analyst's reads out of them
+  const work: number[][] = []
+  let workFrom = 0
+  const epochNow = () => performance.timeOrigin + performance.now()
+  const yields = () => {
+    if (!o.hold) return
+    const c = now()
+    const h = holdOf(holding, { slack: slackOf(q, c), buffering: c.buffering, working, full }, o.yields)
+    const l = q.totals.late + q.totals.dropped
+    if (h !== holding || l > toldLate) {
+      holding = h
+      toldLate = l
+      o.hold(h, l)
+    }
+  }
   const produce = async () => {
     await o.before
     while (!closed && !lost) {
       const job = next(q, now())
+      const was = working
+      working = job.do === 'read' || job.do === 'make'
+      full = job.do === 'wait' || job.do === 'end'
+      if (working && !was) workFrom = epochNow()
+      if (!working && was && work.length < 4000) work.push([r3(workFrom), r3(epochNow())])
+      yields()
       if (job.do === 'read') await doRead(job)
       else if (job.do === 'make') await doMake(job)
       else {
@@ -299,6 +338,30 @@ export const player = async (o: Options) => {
       if (s && !s.moved && c.now > s.to) s.moved = { sound: r3(c.now), picture: r3(dueOf(t, on)), after: r3(performance.now() - s.at), sample: sc?.stats().span?.sample }
     }
     lastNow = c.now
+    if (c.playing) {
+      const slack = slackOf(q, c)
+      const s0 = seeks.at(-1)
+      slacks[s0 && c.now - s0.to < 20_000 ? 'start' : 'steady'][Math.min(400, Math.max(0, Math.round(slack / 10) + 100))]!++
+      slacks.least = Math.min(slacks.least, slack)
+      second.least = Math.min(second.least, slack)
+    }
+    if (w - second.at >= 1000) {
+      const now = { at: w, played, read: busy.read, copy: ms.copy, check: ms.check, decode: ms.decode, upload, make: busy.make, gpu: busy.gpu, wait: busy.wait, least: Infinity }
+      if (second.at && seconds.length < 3600) {
+        const d = (k: keyof typeof now) => r3(now[k] - second[k])
+        seconds.push([r3(w), r3(clock.now()), r3((played - second.played) / frameMs), d('read'), d('copy'), d('check'), d('decode'), d('upload'), d('make'), d('gpu'), d('wait'), Number.isFinite(second.least) ? r3(second.least) : -1e9])
+      }
+      second = now
+    }
+    if (c.playing) {
+      const on = p && p.slot !== undefined ? p : q.shown
+      const row = [r3(w), r3(c.now), outputAt(t, Math.max(0, c.now)), on?.k0 ?? -1, on?.k1 ?? -1, p && p.slot !== undefined ? 1 : 0, on?.at !== undefined ? r3(on.at) : -1]
+      if (screens.first.length < 1500) screens.first.push(row)
+      else {
+        screens.last.push(row)
+        if (screens.last.length > 1500) screens.last.shift()
+      }
+    }
     if (p && p.slot !== undefined) {
       if (d) {
         const d0 = performance.now()
@@ -319,6 +382,7 @@ export const player = async (o: Options) => {
       if (s && s.ready === undefined) s.ready = performance.now() - s.at
       if (!userPaused) clock.run()
     }
+    yields()
     const wakeUp = wake
     wake = undefined
     wakeUp?.()
@@ -334,7 +398,11 @@ export const player = async (o: Options) => {
     prepared = -1
     buffering = true
     seeks.push({ to, at: performance.now() })
+    full = false
+    yields()
     trace.length = 0
+    screens.first = []
+    screens.last = []
   }
   seeks.push({ to: 0, at: performance.now() })
   const producing = produce()
@@ -363,13 +431,25 @@ export const player = async (o: Options) => {
         read: perFrame(busy.read), make: perFrame(busy.make), draw: drawn ? r3(drawMs / drawn) : 0, drawn,
       },
       slowReads: [...slowReads],
-      refresh: { count: refreshes.count, gaps: refreshes.gaps, held: refreshes.held, longest: r3(refreshes.longest) },
+      refresh: { count: refreshes.count, gaps: refreshes.gaps, held: refreshes.held, longest: r3(refreshes.longest), hz: played ? r3(refreshes.count / (played / 1000)) : 0 },
       seeks: seeks.map((s) => ({ to: s.to, first: s.first && r3(s.first), ready: s.ready && r3(s.ready), picture: s.picture })),
       errors: [...errors], uncaptured: [...g.uncaptured], lost,
       sound: soundInfo && { ...soundInfo, clock: sc?.stats(), out: out?.stats() },
       lag: lagOf(),
+      wait: perFrame(busy.wait),
+      slack: slackStats(),
       seekLags: seeks.map((s) => s.moved),
     }
+  }
+  const slackStats = () => {
+    const at = (h: number[], f: number) => {
+      const n = h.reduce((a, x) => a + x, 0)
+      let seen = 0
+      for (let i = 0; i < h.length; i++) { seen += h[i]!; if (n && seen >= f * n) return (i - 100) * 10 }
+      return undefined
+    }
+    const of = (h: number[]) => ({ refreshes: h.reduce((a, x) => a + x, 0), p01: at(h, 0.001), p1: at(h, 0.01), p5: at(h, 0.05), median: at(h, 0.5) })
+    return { start: of(slacks.start), steady: of(slacks.steady), least: Number.isFinite(slacks.least) ? r3(slacks.least) : undefined }
   }
   const lagOf = () => {
     const at = (h: number[], f: number) => {
@@ -394,6 +474,11 @@ export const player = async (o: Options) => {
     return {
       gpu: Object.fromEntries(Object.entries(gpuBy).map(([k, v]) => [k, r3(v)])), longestSubmit: r3(submitted.longest), longestGpu: r3(submitted.longestGpu),
       submits: submitted.count, over100: submitted.over100, worst: submitted.worst, trace: [...trace],
+      // each second: [page ms, media ms, source frames played, ms of read, copy, check, decode wait, upload, make
+      // issued, make GPU, producer waiting, least slack]
+      seconds: [...seconds],
+      work: [...work],
+      screens: { first: [...screens.first], last: [...screens.last] },
     }
   }
 

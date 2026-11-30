@@ -18,6 +18,6 @@ Golden arrays are not in git: `tools/golden.py` (the scout's) and `tools/record.
 4. Play and Pause (or Space), and the bar to seek to any time.
    The sound plays after the click on Play (the browser's rule); Mute and the slider set its volume.
    The picture follows the sound's clock; a sound this Chrome cannot decode is named in the line, and the episode plays silent.
-5. The line below counts the outputs shown (of those due since the last seek or start), those late (the latest, ms), the shots converted and those fallen back (and why), and the loop's ms of each 41.7 ms source frame; after a lost GPU the player starts again at its time by itself, and the line says so.
+5. The line below counts the outputs due since the last seek or start: those on the screen (and of them, those due between two refreshes whose picture was on the screen anyway: a source frame lasts two or three outputs), those the display passed (made in time, replaced before it refreshed: only a display slower than 60 Hz passes any), those late (the latest, ms), the shots converted and those fallen back (and why), and the loop's ms of each 41.7 ms source frame; after a lost GPU the player starts again at its time by itself, and the line says so.
    Before the sound: the analysis, its lead on the play head in seconds and the share of the file analysed, or `analysis: off, this GPU is too slow` where it ended itself.
    It ends with the sound's codec, its lead on the picture in ms (median and 99%) and its underruns.

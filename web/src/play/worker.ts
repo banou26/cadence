@@ -8,6 +8,7 @@ import type { Picture, Tune } from './queue.ts'
 import type { Power } from '../device.ts'
 import type { Heard } from './speaker.ts'
 import type { Shot } from '../record/index.ts'
+import type { Mode as YieldMode } from '../analyse/yield.ts'
 
 import { parse, stringify, withShot } from '../record/index.ts'
 import { fileBytes, urlBytes } from './mkv.ts'
@@ -15,8 +16,11 @@ import { player } from './player.ts'
 
 export type In =
   /** `hold`: no picture is made before `known` (the analyst's store has answered), or HOLD ms */
-  | { type: 'open', file?: File, url?: string, record: string, canvas?: OffscreenCanvas, power?: Power, tune?: Partial<Tune>, capture?: { from: number, to: number, label: string }, every?: number, rate?: number, hold?: boolean }
+  | { type: 'open', file?: File, url?: string, record: string, canvas?: OffscreenCanvas, power?: Power, tune?: Partial<Tune>, capture?: { from: number, to: number, label: string }, every?: number, rate?: number, hold?: boolean, yields?: YieldMode }
   | { type: 'known' }
+  /** ahead2: the analyst's end of a channel between the two workers: the player tells it when to hold (posted before
+   * `open`; src/analyse/yield.ts) */
+  | { type: 'yield', port: MessagePort }
   | { type: 'play' } | { type: 'pause' } | { type: 'seek', ms: number } | { type: 'stats', id: number } | { type: 'close', id: number }
   | { type: 'peek', seek: number } | { type: 'lose' }
   /** an entry of the record the analyst grows (src/analyse): taken where the producer has not reached its frames */
@@ -74,6 +78,8 @@ export const serve = (post: (m: Out, transfer?: Transferable[]) => void) => {
   // the analyst's store answered (or it is not coming): the producer may start
   let known: () => void = () => undefined
   const answered = new Promise<void>((r) => { known = r })
+  // the analyst's port, when one runs beside: { hold, late } the moment the player's answer changes
+  let analyst: MessagePort | undefined
   const grown = (record: string) => {
     if (!entries.length) return record
     let r = parse(record)
@@ -90,6 +96,7 @@ export const serve = (post: (m: Out, transfer?: Transferable[]) => void) => {
       progress: (what, done) => post({ type: 'progress', what, done }), rate: m.rate,
       indexed: (index) => { if (!told) { told = true; post({ type: 'index', index }) } },
       ...(m.hold && { before: Promise.race([answered, new Promise((r) => setTimeout(r, HOLD))]) }),
+      ...(analyst && { hold: (hold: boolean, late: number) => analyst?.postMessage({ hold, late }), yields: m.yields }),
     })
     // the entries that came while it opened
     for (const e of entries.slice(given)) q.enter(e)
@@ -123,6 +130,7 @@ export const serve = (post: (m: Out, transfer?: Transferable[]) => void) => {
       else if (m.type === 'lose') p?.lose()
       else if (m.type === 'entry') { entries.push(m.shot); p?.enter(m.shot) }
       else if (m.type === 'known') known()
+      else if (m.type === 'yield') analyst = m.port
       else if (m.type === 'canvas') canvasGiven?.(m.canvas)
       else if (m.type === 'speaker') { port = m.port; p?.attachSound(port) }
       else if (m.type === 'heard') { heard = m.heard; p?.heard(heard) }

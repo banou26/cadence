@@ -25,7 +25,8 @@ import { nextStep, planOf, TUNE } from './loop.ts'
 import { PROBE, probeShot } from './probe.ts'
 import { entryOf, reached } from './oracle.ts'
 import { scaled } from './waits.ts'
-import { busy, finished, may, played, seedsCost, weakOf } from './weak.ts'
+import { busy, finished, lateNow, may, played, seedsCost, weakOf } from './weak.ts'
+import { gateOf, turnOf } from './yield.ts'
 
 export type Options = {
   bytes: Bytes
@@ -47,6 +48,9 @@ export type Options = {
   /** the play head when the file is opened */
   head?: Head
   ended?: (why: string) => void
+  /** a measure's analyst cut down (ahead2: what it takes from the player, stage by stage): `reads` its frames read and
+   * nothing else, `scout` read and scouted with no wait and no second read, `nocheck` whole but its frames read once */
+  cut?: 'reads' | 'scout' | 'nocheck'
 }
 
 /** Frames a read through, or a shot not scouted (short, or over LONGEST), takes at a time: their luma is dropped. */
@@ -111,7 +115,20 @@ export const analyst = async (o: Options) => {
     const i = oracle.shots.findIndex((s) => s.frames[0] === k.frames[0] && s.frames[1] === k.frames[1])
     if (i >= 0) done[i] = true
   }
-  const src = feed && await frameSource(g, feed)
+  // ahead2: the analyst holds at its next read of a frame while the player asks it to, or while rule 3 pauses it
+  const gate = gateOf(undefined, turnOf())
+  let playerHolds = false
+  const regate = () => gate.set(playerHolds || (!weak.ended && !may(weak)))
+  // when each whole read of a frame began, on the epoch's clock (the player's too), the first 20,000: a test holds them out
+  // of the player's work
+  const starts: number[] = []
+  const begun = () => { if (starts.length < 20_000) starts.push(r3(now())) }
+  const readGate = () => {
+    const w = gate.pass()
+    if (!w) { begun(); return undefined }
+    return w.then(begun)
+  }
+  const src = feed && await frameSource(g, feed, { gate: readGate, ...(o.cut === 'nocheck' && { check: 'none' as const }) })
   mark('ready')
   const ready = now()
   const base = oracle.media.first
@@ -189,7 +206,11 @@ export const analyst = async (o: Options) => {
       if (got.verdict === 'refused') {
         unreadable = true
         verdict = 'unreadable'
+      } else if (o.cut === 'reads') {
+        for (const l of got.luma) l.destroy()
       } else {
+        const held = gate.pass()
+        if (held) await held
         const s0 = performance.now()
         const r = await sc.run(got.luma, undefined, { seeds: true })
         for (const l of got.luma) l.destroy()
@@ -206,10 +227,11 @@ export const analyst = async (o: Options) => {
       }
     }
     at = b + 1
-    await wait('cuts', count)
+    const cut = o.cut === 'reads' || o.cut === 'scout'
+    if (!cut) await wait('cuts', count)
     const goes = reached(s.why)
-    if (!unreadable && (verdict === 'goes on' || goes.attempt)) await wait('link', count)
-    if (!unreadable && goes.attempt) {
+    if (!cut && !unreadable && (verdict === 'goes on' || goes.attempt)) await wait('link', count)
+    if (!cut && !unreadable && goes.attempt) {
       await wait('attempt', count)
       const g0 = performance.now()
       for (const l of (await read(a, b)).luma) l.destroy()
@@ -252,10 +274,11 @@ export const analyst = async (o: Options) => {
   const running = run()
 
   /** Where the play head is now: media ms, whether it plays, and the player's late and dropped outputs so far. */
-  const tell = (h: Head, lateNow = late) => {
-    if (h.playing && head.playing && h.ms > head.ms && h.ms - head.ms < 5000) weak = played(weak, h.ms - head.ms, lateNow, frameMs)
+  const tell = (h: Head, lateSoFar = late) => {
+    late = Math.max(late, lateSoFar)
+    if (h.playing && head.playing && h.ms > head.ms && h.ms - head.ms < 5000) weak = played(weak, h.ms - head.ms, late, frameMs)
     head = h
-    late = lateNow
+    regate()
     const w = wake
     wake = undefined
     w?.()
@@ -288,16 +311,30 @@ export const analyst = async (o: Options) => {
       spent: Object.fromEntries(Object.entries(spent).map(([k, v]) => [k, r3(v)])),
       longestSubmit: r3(longestSubmit), longestGpu: r3(longestGpu), longestShot: r3(longestShot), bytes: bytesRead,
       agree: Object.fromEntries(agree), uncaptured: [...g.uncaptured],
+      // held for the player (or rule 3): times, ms in all, the longest, and the ms a read of it waited
+      held: Object.fromEntries(Object.entries(gate.stats()).map(([k, v]) => [k, r3(v)])),
     }
+  }
+
+  /** What the player says, the moment it changes (src/analyse/yield.ts): hold or go on, and its late and dropped
+   * outputs so far (rule 3 at once) */
+  const hold = (h: boolean, lateSoFar: number) => {
+    late = Math.max(late, lateSoFar)
+    weak = lateNow(weak, late)
+    playerHolds = h
+    regate()
   }
 
   return {
     tell,
+    hold,
     stats,
     log: () => [...log],
+    starts: () => ({ reads: [...starts], gate: gate.changes() }),
     done: () => [...done],
     stop: async () => {
       stopped = true
+      gate.close()
       wake?.()
       await running
       src?.close()

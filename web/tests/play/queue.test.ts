@@ -291,3 +291,109 @@ describe('the pictures of the reference episode', () => {
     expect(k).toBe(85230)
   })
 })
+
+describe('the player\'s slack (ahead2: what it tells the analyst)', () => {
+  it('the media time made ahead of the clock: to the first output from the one due whose picture is not made', async () => {
+    const { made, next, queueOf, readDone, slackOf } = await import('../../src/play/queue.ts')
+    const q = queueOf(timelineOf([{ frames: 96 }]))
+    const c = { now: 0, playing: false, buffering: true }
+    // nothing made: no slack
+    expect(slackOf(q, c)).toBe(0)
+    const makes: Extract<Job, { do: 'make' }>[] = []
+    for (let i = 0; i < 400; i++) {
+      const job = next(q, c)
+      if (job.do === 'read') readDone(q, job, [])
+      else if (job.do === 'make') makes.push(job)
+      else break
+    }
+    // every listed picture issued, none made yet: still none
+    expect(makes.length).toBeGreaterThan(10)
+    expect(slackOf(q, c)).toBe(0)
+    for (const m of makes) made(q, m, c)
+    const reach = makes.at(-1)!.picture.k1
+    expect(slackOf(q, c)).toBeCloseTo(dueOf(q.t, reach), 6)
+    // a picture in the middle not made: the slack stops at its first output
+    const mid = makes[5]!.picture
+    mid.state = 'making'
+    expect(slackOf(q, c)).toBeCloseTo(dueOf(q.t, mid.k0), 6)
+    // the clock on: less what has played
+    const later = { now: dueOf(q.t, 3) + 1, playing: true, buffering: false }
+    expect(slackOf(q, later)).toBeCloseTo(dueOf(q.t, mid.k0) - later.now, 6)
+    // past the picture not made: negative, the play late
+    const past = { now: dueOf(q.t, mid.k0) + 5, playing: true, buffering: false }
+    expect(slackOf(q, past)).toBeCloseTo(-5, 6)
+  })
+})
+
+describe('what a refresh puts on the screen (ahead2: "shown N of M")', () => {
+  it('a display at 60 Hz has every output on the screen at a refresh of its own: none between, none passed', () => {
+    const r = simulate(t, { cost: fast, refreshHz: 60 })
+    const due = dueIn(r)
+    expect(r.q.totals.late).toBe(0)
+    expect(r.q.totals.passed).toBe(0)
+    expect(r.q.totals.between).toBe(0)
+    // a refresh at 60 Hz has one output in a thousand twice on the screen, none missing
+    expect(r.q.totals.shown).toBe(due)
+  })
+
+  it('a display slower than the outputs: each output due is on the screen at its refresh, between two, or passed', () => {
+    const r = simulate(t, { cost: fast, refreshHz: 50 })
+    const due = dueIn(r)
+    expect(rulesOf(r)).toEqual([])
+    expect(r.q.totals.late).toBe(0)
+    // every output due accounted for: shown, its picture on the screen between two refreshes, or passed unseen
+    expect(r.q.totals.shown + r.q.totals.between + r.q.totals.passed).toBe(due)
+    expect(r.q.totals.shown).toBeGreaterThan(0.8 * due)
+    // a source frame lasts two or three outputs, longer than a refresh at 50 Hz: none passes; a converted output
+    // lasts one, and about one in six passes
+    const converted = r.q.decisions.filter((d) => d.mode === 'convert').reduce((a, d) => a + d.outputs, 0)
+    expect(r.q.totals.passed).toBeGreaterThan(0.12 * converted)
+    expect(r.q.totals.passed).toBeLessThan(0.21 * converted)
+    expect(r.q.totals.between).toBeGreaterThan(0)
+  })
+
+  it('a picture made late is not passed: it is late', () => {
+    // a pan output that costs 5 ms when the shot is decided and 60 ms after: its pictures come late, never passed
+    const slowAfter = (job: Job, now: number) => (job.do === 'make' && job.picture.kind === 'pan' && now > 2600 ? 60 : fast(job))
+    const r = simulate(t, { cost: slowAfter, refreshHz: 50 })
+    expect(r.q.totals.late).toBeGreaterThan(0)
+    const slow = simulate(t, { cost: fast, refreshHz: 50 })
+    expect(r.q.totals.passed).toBeLessThan(slow.q.totals.passed)
+    expect(r.q.totals.shown + r.q.totals.between + r.q.totals.passed).toBeLessThan(dueIn(r))
+  })
+})
+
+describe('the counts of a refresh against what each refresh had on the screen', () => {
+  // each output due: its picture drawn at some refresh (on the screen at its own refresh, or between two), else passed
+  // when its picture was made by its due time, else late; told from the run's own record of every picture drawn and
+  // every make
+  const truth = (r: ReturnType<typeof simulate>) => {
+    const pictures = r.makes.map((m) => (m.job.do === 'make' ? m.job.picture : undefined)).filter((p) => p !== undefined)
+    const onScreen = new Set<number>()
+    for (const s of r.shown) if (s.epoch === r.q.epoch) for (let k = s.picture.k0; k < s.picture.k1; k++) onScreen.add(k)
+    let passed = 0, seen = 0
+    for (let k = r.q.count; k < r.q.count + dueIn(r); k++) {
+      if (onScreen.has(k)) { seen++; continue }
+      const p = pictures.find((x) => x.k0 <= k && k < x.k1)
+      if (p && p.state === 'made' && p.at !== undefined && p.at <= dueOf(r.q.t, k)) passed++
+    }
+    return { seen, passed }
+  }
+  for (const hz of [25, 40, 50, 60]) {
+    it(`at ${hz} Hz, in time and with pictures made late`, () => {
+      const r = simulate(t, { cost: fast, refreshHz: hz })
+      const x = truth(r)
+      expect(r.q.totals.late).toBe(0)
+      expect(r.q.totals.shown + r.q.totals.between).toBe(x.seen)
+      expect(r.q.totals.passed).toBe(x.passed)
+      expect(x.seen + x.passed).toBe(dueIn(r))
+      const slowAfter = (job: Job, now: number) => (job.do === 'make' && job.picture.kind === 'pan' && now > 2600 ? 60 : fast(job))
+      const l = simulate(t, { cost: slowAfter, refreshHz: hz })
+      expect(l.q.totals.late).toBeGreaterThan(0)
+      expect(l.q.totals.passed).toBe(truth(l).passed)
+    })
+  }
+})
+
+/** Outputs due in a simulated run, counted as the player counts them (src/play/player.ts `dueNow`). */
+const dueIn = (r: ReturnType<typeof simulate>) => Math.min(r.q.seen, r.q.t.shots.at(-1)!.first + r.q.t.shots.at(-1)!.outputs - 1) - r.q.count + 1

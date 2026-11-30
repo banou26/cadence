@@ -38,14 +38,18 @@ export const seedsCost = (w: Weak, gpuMs: number, frames: number, frameMs: numbe
 /** Frames the analyst finished (a shot's, when its entry is posted). */
 export const finished = (w: Weak, frames: number): Weak => ({ ...w, frames: w.frames + frames })
 
+/** Rule 3 as the specification words it (ahead2): the player counts late or dropped outputs (`late`, in all) in a
+ * window in which the analyst worked (had a shot in hand at any time in it, finished or not): the analyst pauses for
+ * the rest of this window and the next. Told by the player itself the moment its count grows, the pause holds the
+ * analyst at its next read (src/analyse/yield.ts), inside a shot. */
+export const lateNow = (w: Weak, late: number): Weak => (!w.ended && !w.pause && late > w.late && (w.worked || w.busy) ? { ...w, pause: 2 } : w)
+
 /** The play head moved `ms` of media time while the film played, and the player has counted `late` late or dropped
- * outputs in all. Rule 3: outputs late in a window in which the analyst worked pause it for the rest of this window
- * and the next. Rule 2: at a window's end its speed (frames finished over frames played) is kept; under SLOWEST twice
+ * outputs in all. Rule 3 (`lateNow`). Rule 2: at a window's end its speed (frames finished over frames played) is kept; under SLOWEST twice
  * in a row, the analyst ends. A window sat out, or one with nothing to analyse, counts no speed. */
 export const played = (w: Weak, ms: number, late: number, frameMs: number): Weak => {
   if (w.ended) return w
-  let x = { ...w, played: w.played + ms }
-  if (late > x.late && x.frames > 0 && !x.pause) x = { ...x, pause: 2 }
+  const x = lateNow({ ...w, played: w.played + ms }, late)
   if (x.played < WINDOW) return x
   const counted = !x.pause && x.worked
   const speeds = counted ? [...x.speeds, x.frames / (x.played / frameMs)] : x.speeds

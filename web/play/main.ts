@@ -112,15 +112,22 @@ const start = async (files: File[]) => {
       head = { ms: s.media, playing: s.playing, late: tt.late + tt.dropped }
       if (!dragging) bar.value = String(s.media)
       time.textContent = `${clockText(s.media)} / ${clockText(duration)}`
-      numbers.textContent = `${s.buffering ? 'buffering - ' : ''}outputs shown ${tt.shown} of ${s.due}, late ${tt.late} (latest ${Math.round(tt.latest)} ms), ` +
+      // ahead2: an output due between two refreshes is no picture lost: its picture was on the screen (a source frame
+      // lasts two or three outputs), or the display, refreshing slower than the outputs come, passed it
+      numbers.textContent = `${s.buffering ? 'buffering - ' : ''}outputs due ${s.due}: on the screen ${tt.shown + tt.between} (${tt.between} between refreshes), ` +
+        `passed by the display ${tt.passed} (it refreshes ${Math.round(s.refresh.hz)} times a second), late ${tt.late} (latest ${Math.round(tt.latest)} ms), ` +
         `shots converted ${s.converted.length}, fallen back ${s.fellBack.length}${s.fellBack.length ? ` (${s.fellBack.map((f) => `${f.shot}: ${f.why}`).join(', ')})` : ''}, ` +
         `unreadable ${tt.unreadable}, loop ${s.loop} ms of 41.7 (${Math.round(s.share * 100)}%)${restarts ? `, GPU lost and started again ${restarts}` : ''}; ` +
         `${analysisText(oracle !== undefined)}${soundText(s)}`
     }
   }
+  // the player tells the analyst itself when to hold, on a channel between the two workers (src/analyse/yield.ts)
+  const channel = oracle ? new MessageChannel() : undefined
+  if (channel) send({ type: 'yield', port: channel.port1 }, [channel.port1])
   send({ type: 'open', file: video, record, canvas, power, every: 250, hold: oracle !== undefined }, [canvas])
-  if (oracle) {
+  if (oracle && channel) {
     analyst = new Worker(new URL('../src/analyse/worker-entry.ts', import.meta.url), { type: 'module' })
+    analyst.postMessage({ type: 'yield', port: channel.port2 } satisfies AIn, [channel.port2])
     analyst.onmessage = (event: MessageEvent<AOut>) => {
       const m = event.data
       if (m.type === 'entry') send({ type: 'entry', shot: m.shot })

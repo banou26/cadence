@@ -57,6 +57,9 @@ export type Picture = {
   when?: Now
   /** the first output of a moved shot on trial: made before the shot is committed, kept when it is */
   trial?: boolean
+  /** drawn at a refresh, and how many of its outputs were on the screen at a refresh of their own (ahead2) */
+  drawn?: boolean
+  seen?: number
 }
 
 /** Measured costs, ms of the producer: a frame read (decode, copyTo, the check, into the store) and a picture made of
@@ -116,7 +119,10 @@ export type Queue = {
   decisions: Decision[]
   /** per shot */
   counts: Map<number, ShotCount>
-  totals: { late: number, dropped: number, unreadable: number, shown: number, latest: number, made: number, reads: number }
+  /** `shown`: outputs on the screen at a refresh while due; `between`: outputs due between two refreshes whose picture
+   * was on the screen then or reached it at the next one; `passed`: outputs due between two refreshes whose picture,
+   * made in time, was replaced before any refresh showed it (the display refreshes slower than the outputs come) */
+  totals: { late: number, dropped: number, unreadable: number, shown: number, between: number, passed: number, latest: number, made: number, reads: number }
   /** the outputs seen at a refresh (the display shows them), the last counted */
   seen: number
   /** the gap being decided (q.shot): the next of its outputs to show; and the entries kept for the next seek */
@@ -250,7 +256,7 @@ export const queueOf = (t: Timeline, tune: Partial<Tune> = {}, costs: Costs = {}
   const q: Queue = {
     t, tune: { ...TUNE, ...tune }, costs: { ...costs }, measures: {}, epoch: 0, pictures: [], next: 0, low: 0, shot: 0,
     read: -1, from: 0, unreadable: new Set(), free: [], head: 0, count: 0, decisions: [], counts: new Map(),
-    totals: { late: 0, dropped: 0, unreadable: 0, shown: 0, latest: 0, made: 0, reads: 0 }, seen: -1,
+    totals: { late: 0, dropped: 0, unreadable: 0, shown: 0, between: 0, passed: 0, latest: 0, made: 0, reads: 0 }, seen: -1,
     pending: [], entries: { taken: 0, kept: 0 },
   }
   seek(q, 0)
@@ -349,6 +355,16 @@ const resolve = (q: Queue, p: Picture, state: 'made' | 'missing' | 'dropped', c:
   }
 }
 
+/** A picture behind the play head, its outputs told (ahead2: what the screen had): of those its picture was made in time
+ * for (made late or not made, they are counted late), `between` the ones with no refresh of their own when it was drawn,
+ * all of them `passed` when it never was. */
+const passing = (q: Queue, p: Picture) => {
+  let inTime = 0
+  for (let k = Math.max(p.k0, q.count); k < p.k1; k++) if (p.state === 'made' && p.at !== undefined && p.at <= dueOf(q.t, k)) inTime++
+  if (p.drawn) q.totals.between += Math.max(0, inTime - (p.seen ?? 0))
+  else q.totals.passed += inTime
+}
+
 /** Pictures whose every output is past: a made one gives its slot back, one not made is dropped (never made). */
 const behind = (q: Queue, c: Now) => {
   if (!c.playing) return
@@ -356,6 +372,7 @@ const behind = (q: Queue, c: Now) => {
   q.head = Math.max(q.head, head)
   while (q.low < q.pictures.length && q.pictures[q.low]!.k1 <= q.head) {
     const p = q.pictures[q.low]!
+    passing(q, p)
     if (p.state === 'made' && p.slot !== undefined) {
       q.free.push(p.slot)
       p.slot = undefined
@@ -547,10 +564,10 @@ export const refresh = (q: Queue, c: Now): Picture | undefined => {
   }
   const showing = p && p.state === 'made' ? p : undefined
   if (c.playing && head > q.seen) {
-    // the outputs due since the last refresh: seen when the picture on the screen is theirs
     if (showing || q.shown) {
       const on = showing ?? q.shown!
       if (head >= on.k0 && head < on.k1 && head >= q.count) {
+        on.seen = (on.seen ?? 0) + 1
         q.totals.shown++
         countOf(q, on.shot).shown++
       }
@@ -558,8 +575,22 @@ export const refresh = (q: Queue, c: Now): Picture | undefined => {
     q.seen = head
   }
   if (!showing || showing === q.shown) return undefined
+  showing.drawn = true
   q.shown = showing
   return showing
+}
+
+/** The player's slack (ahead2): ms of media time from the clock's now to the due time of the first output, from the
+ * one due on, whose picture is not made yet; a picture not listed yet is not made. Under 0 an output is late. */
+export const slackOf = (q: Queue, c: Now) => {
+  let k = Math.max(q.head, q.count)
+  for (let i = q.low; i < q.pictures.length; i++) {
+    const p = q.pictures[i]!
+    if (p.k1 <= k) continue
+    if (p.k0 > k || p.state !== 'made') break
+    k = p.k1
+  }
+  return dueOf(q.t, k) - c.now
 }
 
 /** Whether a clock held for the queue can be let go: the pictures of the preroll's outputs are made (or will never

@@ -56,6 +56,11 @@ type Plan = {
    * held back this many ms (a store that answers late) */
   noHold?: boolean
   relayDelay?: number
+  /** the analyst cut down (src/analyse/analyst.ts `cut`) */
+  cut?: 'reads' | 'scout' | 'nocheck'
+  /** ahead2: the player tells the analyst when to hold, in this mode (src/analyse/yield.ts); `none`: no channel, the
+   * analyst never holds for it (as before ahead2) */
+  yield?: 'slack' | 'busy' | 'none'
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -94,6 +99,8 @@ export const aheadRun = async (plan: Plan) => {
   let opened: Extract<AOut, { type: 'opened' }> | undefined
   const answers = new Map<number, (m: AOut) => void>()
 
+  // the channel on which the player tells the analyst when to hold
+  const channel = plan.player && !plan.noAnalyst && plan.yield !== 'none' ? new MessageChannel() : undefined
   // the player
   let player: Worker | undefined
   let latest: Extract<POut, { type: 'stats' }>['stats'] | undefined
@@ -121,7 +128,8 @@ export const aheadRun = async (plan: Plan) => {
     document.body.append(el)
     const canvas = plan.canvas === false ? undefined : el.transferControlToOffscreen()
     const record = plan.player === 'grow' ? stringify({ ...parse(oracle), version: 2, made: { by: 'tab', commit: '', run: '' }, shots: [] }) : await (await fetch(`/golden/${plan.player}`)).text()
-    psend({ type: 'open', url: file, record, canvas, power: plan.power, every: 500, capture: plan.capture, rate: plan.rate, tune: plan.ptune, hold: !plan.noAnalyst && !plan.noHold }, canvas ? [canvas] : [])
+    if (channel) psend({ type: 'yield', port: channel.port1 }, [channel.port1])
+    psend({ type: 'open', url: file, record, canvas, power: plan.power, every: 500, capture: plan.capture, rate: plan.rate, tune: plan.ptune, hold: !plan.noAnalyst && !plan.noHold, ...(plan.yield !== 'none' && plan.yield && { yields: plan.yield }) }, canvas ? [canvas] : [])
   }
   const pask = (m: { type: 'stats' | 'close' }) => new Promise<POut>((resolve) => { const n = ++pid; pwait.set(n, resolve); player!.postMessage({ ...m, id: n }) })
 
@@ -134,6 +142,7 @@ export const aheadRun = async (plan: Plan) => {
   let aid = 0
   if (!plan.noAnalyst) {
     analyst = new Worker(new URL('../../../src/analyse/worker-entry.ts', import.meta.url), { type: 'module' })
+    if (channel) analyst.postMessage({ type: 'yield', port: channel.port2 } satisfies AIn, [channel.port2])
     analyst.onmessage = (e: MessageEvent<AOut>) => {
       const m = e.data
       if (m.type === 'error') aFailure = m.message
@@ -149,7 +158,7 @@ export const aheadRun = async (plan: Plan) => {
       }
       if (m.type === 'stopped') { answers.get(m.id)?.(m); answers.delete(m.id) }
     }
-    analyst.postMessage({ type: 'open', url: file, oracle, power: plan.power, waits: plan.waits, tune: plan.tune, store: plan.store ?? false, every: 1000, head: { ms: plan.from ?? 0, playing: false }, index: !!plan.player && !plan.ownIndex } satisfies AIn)
+    analyst.postMessage({ type: 'open', url: file, oracle, power: plan.power, waits: plan.waits, tune: plan.tune, store: plan.store ?? false, every: 1000, cut: plan.cut, head: { ms: plan.from ?? 0, playing: false }, index: !!plan.player && !plan.ownIndex } satisfies AIn)
   }
   const aask = (m: { type: 'stats' | 'stop' }) => new Promise<AOut>((resolve) => { const n = ++aid; answers.set(n, resolve); analyst!.postMessage({ ...m, id: n }) })
 
@@ -208,7 +217,7 @@ export const aheadRun = async (plan: Plan) => {
     return {
       stored,
       plan, playWall, opened, ended, entries, heads: heads.filter((_, k) => k % 2 === 0),
-      analyst: afinal && { stats: afinal.stats, log: afinal.log, stored: afinal.stored, samples: astats.map((s) => ({ wall: s.wall, head: s.stats.head.ms, lead: s.stats.lead, share: s.stats.share, entries: s.stats.counts.entries, frames: s.stats.frames.analysed, paused: s.stats.paused })) },
+      analyst: afinal && { stats: afinal.stats, log: afinal.log, starts: afinal.starts, stored: afinal.stored, samples: astats.map((s) => ({ wall: s.wall, head: s.stats.head.ms, lead: s.stats.lead, share: s.stats.share, entries: s.stats.counts.entries, frames: s.stats.frames.analysed, paused: s.stats.paused })) },
       player: pfinal && { final: pfinal.stats, settled: pfinal.settled, perShot: pfinal.perShot, samples: pstats.filter((_, k) => k % 2 === 0) },
       seeks: seekResults, failures: { analyst: aFailure, player: pFailure },
     }

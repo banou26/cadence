@@ -31,6 +31,9 @@ export type ReadOptions = {
   /** every whole read, with whether it is handed on, the check's own second read where it made one, and whether it was
    * refused for coming from a flush: for measurements against a ground truth */
   observe?: (n: number, rgba: Uint8Array, row: Row, passed: boolean, again?: Uint8Array, flushed?: boolean) => void | Promise<void>
+  /** awaited before each whole read of a frame when it gives a promise (the analyst holding while the player is short:
+   * src/analyse/yield.ts); the frame stays open meanwhile */
+  gate?: () => Promise<void> | undefined
 }
 
 /** Where a range's time went, ms: waiting for the decoder, copyTo of whole frames, the check (the second read and the
@@ -167,6 +170,8 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}) => {
       let passed = later, again: Uint8Array | undefined
       try {
         if (check === 'again' && later) {
+          const g = options.gate?.()
+          if (g) await g
           const c0 = performance.now()
           await h.frame.copyTo(second, RGBA)
           passed = equal(h.rgba, second)
@@ -195,6 +200,8 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}) => {
         return
       }
       wanted.delete(n)
+      const g = options.gate?.()
+      if (g) await g
       const rgba = fresh8()
       const c0 = performance.now()
       try {

@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vite-plus/test'
 import type { Plan } from '../../src/analyse/loop.ts'
 
 import { nextStep, planOf, TUNE } from '../../src/analyse/loop.ts'
-import { busy, may, played, seedsCost, finished, weakOf, WINDOW } from '../../src/analyse/weak.ts'
+import { busy, lateNow, may, played, seedsCost, finished, weakOf, WINDOW } from '../../src/analyse/weak.ts'
 import { parse } from '../../src/record/index.ts'
 import { recordText } from '../cases.ts'
 
@@ -122,5 +122,18 @@ describe('a weak device', () => {
     expect(w.speeds).toEqual([])
     // late while the analyst did nothing in the window: no pause
     expect(may(played(weakOf(), 1000, 3, FRAME))).toBe(true)
+  })
+
+  it('rule 3 as worded (ahead2): a window the analyst worked in, a shot in hand and none finished, pauses it at once', () => {
+    // a shot in hand, no frame finished yet: the player's late count grows
+    const w = lateNow(busy(weakOf(), true), 2)
+    expect(may(w)).toBe(false)
+    // had a shot earlier in the window and has none now: worked
+    expect(may(lateNow(busy(busy(weakOf(), true), false), 1))).toBe(false)
+    // never had one: no pause; nothing new late: no pause
+    expect(may(lateNow(weakOf(), 5))).toBe(true)
+    expect(may(lateNow(busy(weakOf(3), true), 3))).toBe(true)
+    // the same rule at a window's end by the page's play head
+    expect(may(played(busy(weakOf(), true), 1000, 1, FRAME))).toBe(false)
   })
 })

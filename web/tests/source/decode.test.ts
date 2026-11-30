@@ -30,6 +30,10 @@ type World = {
   lateOnFirst?: boolean
   /** frames whose first read throws (once) */
   throwOnce?: Set<number>
+  /** a gate (ReadOptions `gate`) holds the reader: reads made meanwhile, and reads in all */
+  held?: boolean
+  readsHeld?: number
+  reads?: number
   open: number
   made: number
   closed: number
@@ -51,6 +55,8 @@ const frameOf = (n: number, shown: number): FakeFrame => {
   const f: FakeFrame = {
     timestamp: n, format: null, colorSpace: { matrix: 'bt709' }, closed: false, shown,
     copyTo: async (dest: Uint8Array) => {
+      world.reads = (world.reads ?? 0) + 1
+      if (world.held) world.readsHeld = (world.readsHeld ?? 0) + 1
       await Promise.resolve()
       if (f.closed) throw new DOMException('closed', 'InvalidStateError')
       dest.fill(world.stuck.has(n) ? content(n - 5) : f.shown)
@@ -332,5 +338,27 @@ describe('what the check cannot see', () => {
     world = fresh({ stuck: new Set([40]) })
     const r = await run([[38, 42]])
     expect(r.wrong).toEqual([40])
+  })
+})
+
+describe('a gate before each read (the analyst holding for the player, ahead2)', () => {
+  it('awaited before every whole read, both of the check\'s; no read while it holds; every frame right, in order', async () => {
+    world = fresh({ lateAfter: 2 })
+    let gates = 0
+    const gate = () => {
+      gates++
+      world.held = true
+      return new Promise<void>((r) => setTimeout(() => { world.held = false; r() }, 1))
+    }
+    const r = await run([[0, 20], [21, 33]], { gate })
+    expect(r.wrong).toEqual([])
+    expect(r.taken.size).toBe(34)
+    expect(world.readsHeld ?? 0).toBe(0)
+    // two reads of each frame handed on, each behind the gate (and the warm picture's, not)
+    expect(gates).toBe(2 * 34)
+    // open, it changes nothing
+    world = fresh({ lateAfter: 2 })
+    const open = await run([[0, 20], [21, 33]], { gate: () => undefined })
+    expect(open.taken).toEqual(r.taken)
   })
 })

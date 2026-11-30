@@ -167,10 +167,10 @@ describe.skipIf(!have).for(['default', 'low-power'] as const)('the analyst, %s a
     expect(y.reads).toBeGreaterThan(50)
     expect(y.share).toBeLessThan(0.03)
     // its probe began only once the player had made its start (on one core the probe beside the player's start made
-    // outputs late): after the player first let go
+    // outputs late): 2 s after the player first let go
     const stats = yields.analyst.stats as unknown as { opened: number, marks: Record<string, number> }
     const release = settled(yields).asked.find(([, h]) => !h)![0]
-    expect(stats.opened + stats.marks['probe begun']!).toBeGreaterThanOrEqual(release - 5)
+    expect(stats.opened + stats.marks['probe begun']!).toBeGreaterThanOrEqual(release + 1990)
     // it held (inside shots too: a seek lands in one), and it went on: entries posted after
     expect((yields.analyst.stats as unknown as { held: { holds: number } }).held.holds).toBeGreaterThanOrEqual(5)
     expect(yields.entries.length).toBeGreaterThanOrEqual(2)
@@ -184,13 +184,15 @@ describe.skipIf(!have).for(['default', 'low-power'] as const)('the analyst, %s a
     const busy = await run({ ...plan, yield: 'busy' })
     expect(within(busy.analyst.starts?.reads ?? [], settled(busy).work, 2).share).toBeLessThan(0.25)
     expect(within(not.analyst.starts?.reads ?? [], settled(not).work, 2).share).toBeGreaterThan(0.3)
-    // late no more than alone; the bound of its loop: at most 1.35 times its loop alone in the same minutes (steady
-    // play measured 1.27 to 1.32 on 2 cores and more; with no rule 1.37 to 1.7)
+    // late no more than alone; the bound of its loop: under 0.8 of a frame (the rule aims at LOOP, 0.6; measured 19 to
+    // 31 ms on 1 to 16 cores, with no rule up to 37), or, where the player alone is over 0.6 of a frame already (a
+    // loaded machine, these seeks), under 1.35 times its loop alone
     const alone = await run({ ...plan, noAnalyst: true })
     writeResult(`analyst-yield-alone-${power}.json`, alone)
     const loop = (r: Run) => (r.player as unknown as { final: { loop: number } }).final.loop
+    const frame = 1001 / 24
     expect(yields.player!.final.totals.late).toBeLessThanOrEqual(alone.player!.final.totals.late)
-    expect(loop(yields)).toBeLessThan(1.35 * loop(alone))
+    expect(loop(yields)).toBeLessThan(loop(alone) > 0.6 * frame ? 1.35 * loop(alone) : 0.8 * frame)
   })
 
   it.skipIf(power === 'default')('on the integrated GPU it ends itself by the seeds\' cost within 10 s of Play, every submit under 100 ms', { timeout: 180_000 }, async () => {

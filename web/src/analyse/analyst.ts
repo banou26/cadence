@@ -56,6 +56,8 @@ export type Options = {
   cut?: 'reads' | 'scout' | 'nocheck'
 }
 
+/** ms the analyst waits, after the player beside it first lets go, before its probe and its first reads. */
+const SETTLE = 2000
 /** Frames a read through, or a shot not scouted (short, or over LONGEST), takes at a time: their luma is dropped. */
 const CHUNK = 96
 /** The scout's passes that run before any seed: the rest of its GPU time is the seeds'. */
@@ -122,6 +124,13 @@ export const analyst = async (o: Options) => {
   // core the probe's work beside the player's start made outputs late)
   const waited = gate.pass()
   if (waited) await waited
+  // and a little after: the player lets go the moment its lead is first made, and the probe (a burst of the GPU's work)
+  // and the analyst's decoder right then left it late once (64 late, 0.8 s after it let go, the analyst not yet reading)
+  if (o.listen) {
+    await new Promise((r) => setTimeout(r, SETTLE))
+    const again = gate.pass()
+    if (again) await again
+  }
   mark('probe begun')
   const shot = probeShot(g.device)
   const p = await sc.run(shot, undefined, { seeds: true })

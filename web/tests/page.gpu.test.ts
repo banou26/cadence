@@ -95,6 +95,28 @@ describe.skipIf(!have)('the owner\'s page where it cannot go on', () => {
     }
   })
 
+  it('the film\'s end: paused there, the button says Play, the time no further than the film\'s length', { timeout: 180_000 }, async () => {
+    const p = await open()
+    try {
+      await give(p, [realpathSync(`${GOLDEN}/ep.mkv`)])
+      await until(p, '#numbers', /^ready$|outputs due/)
+      const length = await until(p, '#time', /\d+:\d+ \/ \d+:\d+/)
+      // a click on the bar's last hundredth, then Play: 14 s of film left at most
+      const box = (await p.locator('#seek').boundingBox())!
+      await p.mouse.click(box.x + box.width * 0.995, box.y + box.height / 2)
+      await p.waitForTimeout(1500)
+      await p.click('#toggle')
+      await p.waitForTimeout(25_000)
+      const time = (await p.locator('#time').textContent()) ?? ''
+      writeResult('page-end.json', { length, time, toggle: await p.locator('#toggle').textContent() })
+      const [now, all] = time.split(' / ')
+      expect(now).toBe(all)
+      expect(await p.locator('#toggle').textContent()).toBe('Play')
+    } finally {
+      await p.close()
+    }
+  })
+
   it('a record of another file given with the episode: said, not used; the episode is analysed', { timeout: 120_000 }, async () => {
     const p = await open()
     try {

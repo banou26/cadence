@@ -135,9 +135,13 @@ const start = async (files: File[]) => {
     }
     if (m.type === 'stats') {
       const s = m.stats, tt = s.totals
-      head = { ms: s.media, playing: s.playing, late: tt.late + tt.dropped }
-      if (!dragging) bar.value = String(s.media)
-      time.textContent = `${clockText(s.media)} / ${clockText(duration)}`
+      // the film's end (band1): paused there, the button says Play again, and the time goes no further than its length
+      // (the player's clock runs on after its last picture)
+      if (s.ended && s.media >= duration && playing) flip()
+      const media = Math.min(s.media, duration)
+      head = { ms: media, playing: s.playing && playing, late: tt.late + tt.dropped }
+      if (!dragging) bar.value = String(media)
+      time.textContent = `${clockText(media)} / ${clockText(duration)}`
       // ahead2: an output due between two refreshes is no picture lost: its picture was on the screen (a source frame
       // lasts two or three outputs), or the display, refreshing slower than the outputs come, passed it
       numbers.textContent = `${s.buffering ? 'buffering - ' : ''}outputs due ${s.due}: on the screen ${tt.shown + tt.between} (${tt.between} between refreshes), ` +

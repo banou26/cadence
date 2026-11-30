@@ -94,9 +94,6 @@ for _ in $(seq 300); do curl -sf -o /dev/null "http://127.0.0.1:$port/harness/" 
 curl -sf -o /dev/null "http://127.0.0.1:$port/harness/" || { log "dev server did not start"; status=5; exit; }
 log "dev server $spid on 127.0.0.1:$port"
 
-( while true; do state during; if h=$(held); then echo "$h" > "$res/held"; kill -TERM -- "-$cpid" 2>/dev/null; fi; sleep 1; done ) &
-mpid=$!
-
 # setsid: Chrome and its children in one process group, ended together. DISPLAY unset and the platform named, so it
 # can only reach the nested socket.
 setsid env -u DISPLAY WAYLAND_DISPLAY="$sock" NIXOS_OZONE_WL=1 google-chrome-stable --ozone-platform=wayland \
@@ -104,6 +101,10 @@ setsid env -u DISPLAY WAYLAND_DISPLAY="$sock" NIXOS_OZONE_WL=1 google-chrome-sta
   "${developer[@]}" --disable-background-timer-throttling --disable-renderer-backgrounding \
   --disable-backgrounding-occluded-windows --remote-debugging-port=0 about:blank > "$res/chrome.log" 2>&1 &
 cpid=$!
+# The watcher starts AFTER Chrome: a subshell keeps the cpid it was forked with, and one forked before Chrome held an
+# empty one, so a hold file never stopped a run (found 2026-11-30: a run went on 12 minutes into a clean run).
+( while true; do state during; if h=$(held); then echo "$h" > "$res/held"; kill -TERM -- "-$cpid" 2>/dev/null; fi; sleep 1; done ) &
+mpid=$!
 for _ in $(seq 200); do [ -s "$prof/DevToolsActivePort" ] && break; sleep 0.1; done
 [ -s "$prof/DevToolsActivePort" ] || { log "chrome gave no DevTools port"; status=7; exit; }
 cdp=$(head -1 "$prof/DevToolsActivePort")

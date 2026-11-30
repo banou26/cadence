@@ -226,7 +226,13 @@ export const pauseHunt = async (plan: { times: number, hold?: number, file?: str
     // the worklet's status is at most 8 quanta old (21 ms): `hold` after the pause it must not render
     const bad = !!out?.status?.playing || !!s.playing
     if (bad) failed++
-    cycles.push({ kind, r, to, media: s.media, playing: s.playing, outPlaying: out?.status?.playing, span: clock?.span, sounding: clock?.sounding, ...(bad ? { events: clock?.events } : {}) })
+    // the clock's log: from the last hold to the output's stop that followed it (when the sound had started), in ms of
+    // the page's time: how long the clock ran on before the worker took the output's word that the sound stopped
+    const ev = (clock?.events ?? []) as (string | number)[][]
+    const h = ev.map((x) => x[1]).lastIndexOf('hold')
+    const stop = h >= 0 ? ev.slice(h).find((x) => x[1] === 'stop') : undefined
+    const stopAfter = stop ? (stop[0] as number) - (ev[h]![0] as number) : undefined
+    cycles.push({ kind, r, to, media: s.media, playing: s.playing, outPlaying: out?.status?.playing, span: clock?.span, sounding: clock?.sounding, stopAfter, ...(bad ? { events: clock?.events } : {}) })
   }
   // the places sought: spread over the episode, in shots of every kind
   const place = (i: number) => Math.round((30 + ((i * 7919) % 1350)) * 1000 + (i % 7) * 13.7)

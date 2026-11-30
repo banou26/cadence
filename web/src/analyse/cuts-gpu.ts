@@ -1,0 +1,425 @@
+/** The cut finder on the card (analysis1 spec 2.1, slice 2): the measurements of src/analyse/cuts.ts made by
+ * src/wgsl/small.wgsl and the phase correlation at 135 x 240 by the seeds' transform (src/wgsl/fft.wgsl, the tables of
+ * src/seeds/transform.ts), and the one plain entry the analyst's loop calls: frames in, in order; each frame's verdict
+ * out the moment it is certain (no later frame changes it), with the shot it finishes.
+ *
+ * A frame costs one submit and one read-back: its small frame, luma, textured blocks and layout cells, the forward
+ * transform of its luma, and the measurements of the pair it makes with the frame before (the state always judges
+ * that pair). The rarer questions (a pair against the last rich frame, alone, the camera's motion across a called cut,
+ * the scene's colours under an overlay) cost a submit and a read-back each. */
+
+import type { Gpu } from '../device.ts'
+import type { Repair } from '../source/host.ts'
+import type { Cells, Mask, Measured, Motion, Ops, Pair, Shift, State, Zoomed } from './cuts.ts'
+
+import { bind, pipeline, storage, uniform } from '../device.ts'
+import { stamps } from '../pace.ts'
+import { hann } from '../seeds/host.ts'
+import { permutation, twiddles } from '../seeds/transform.ts'
+import { repairMatrix, UNIT } from '../source/host.ts'
+import arithmetic from '../wgsl/arithmetic.wgsl?raw'
+import fftWgsl from '../wgsl/fft.wgsl?raw'
+import smallWgsl from '../wgsl/small.wgsl?raw'
+import { aloneOf, BLOCKS, f32, judgeOf, layoutOf, LH, LW, motionOf, placesOf, REF, round, shareOf, start, step, WEIGHTS } from './cuts.ts'
+
+/** A frame as the scan takes it: the reference's small frame (uint16, 3 x 270 x 480), a whole uint16 frame (3 x 1080 x
+ * 1920), or the tab's RGBA bytes with the repair of its kind (one pixel a word, as VideoFrame.copyTo gives them). */
+export type Input = { kind: 'small', data: Uint16Array } | { kind: 'full', data: Uint16Array } | { kind: 'rgba', bytes: Uint8Array, repair: Repair }
+  /** a luma made elsewhere (135 x 240, float32): for the checks on a run's stored lumas; no small frame, no layout */
+  | { kind: 'luma', data: Float32Array }
+
+const SMALL_WORDS = 194400
+const LUMA = LH * LW
+const INFO = 624
+const BINS = LW / 2 + 1
+/** Frames the state may hold at once (four held, four behind, the last rich one, the stage, and the one coming in),
+ * and the slots of the four zoomed maps after them. */
+const FRAMES = 20
+const ZOOM0 = FRAMES
+const SLOTS = FRAMES + 4
+const MOST = 28
+const MEASURES = 5
+
+const bitsToMask = (words: Uint32Array, at: number): Mask => {
+  const m = new Uint8Array(BLOCKS)
+  for (let b = 0; b < BLOCKS; b++) m[b] = (words[at + (b >> 5)]! >>> (b & 31)) & 1
+  return m
+}
+
+/** The scan's submits: their GPU time by kind (timestamps), their wall time by kind (submit to read-back, the page's own
+ * waits included), the longest of each. */
+export type Stats = { frames: number, submits: number, reads: number, gpu: Record<string, number>, wall: Record<string, number>, longestSubmit: number, longestGpu: number }
+
+/** The measurements on one device. `debug` keeps what the tests compare: the surfaces, scores and lumas. */
+export const cutsOn = async (g: Gpu, debug = false) => {
+  const { device } = g
+  const code = arithmetic + '\n' + smallWgsl
+  const names = ['smallFull', 'smallRgba', 'lumaHalf', 'highpass', 'textured', 'thumbCodes', 'layoutCells', 'cells', 'peaks', 'blockScores', 'two', 'zoomed', 'arith'] as const
+  const pipes = Object.fromEntries(await Promise.all(names.map(async (n) => [n, await pipeline(device, `cuts ${n}`, code, {}, n)] as const))) as Record<typeof names[number], GPUComputePipeline>
+  const fft = (entry: string, n: number) => pipeline(device, `cuts ${entry} ${n}`, arithmetic + '\n' + fftWgsl, { N: n }, entry)
+  const ff = { means: await fft('windowMeans', 240), rows: await fft('rowsForward', 240), cols: await fft('cols', 135), cross: await fft('crossCols', 135), inverse: await fft('rowsInverse', 240) }
+
+  const buf = {
+    small: storage(device, SLOTS * SMALL_WORDS * 4),
+    lumas: storage(device, SLOTS * LUMA * 4),
+    info: storage(device, SLOTS * INFO * 4),
+    input: storage(device, 3 * 1080 * 1920 * 2),
+    unit: storage(device, UNIT),
+    thumb: storage(device, (LUMA + 3 * 54 * 96) * 4),
+    surface: storage(device, LUMA * 4),
+    offered: storage(device, MEASURES * 64 * 4),
+    okBits: storage(device, MEASURES * MOST * 15 * 4),
+    scores: storage(device, MEASURES * MOST * BLOCKS * 4),
+    out: storage(device, 1024 * 4),
+    spec: storage(device, SLOTS * LH * BINS * 8),
+    cross: storage(device, LH * BINS * 8),
+    means: storage(device, SLOTS * 4),
+    perm240: storage(device, permutation(240)), tw240: storage(device, twiddles(240)), hann240: storage(device, hann(240)),
+    perm135: storage(device, permutation(135)), tw135: storage(device, twiddles(135)), hann135: storage(device, hann(135)),
+    places: REF.ZOOMS.map((s) => storage(device, placesOf(s))),
+  }
+  const clock = g.timestamps ? stamps(device) : undefined
+  const stats: Stats = { frames: 0, submits: 0, reads: 0, gpu: {}, wall: {}, longestSubmit: 0, longestGpu: 0 }
+
+  // the uniforms of small.wgsl: one a (slot, other, out, repair) used
+  const params = new Map<string, GPUBuffer>()
+  const paramsOf = (slot: number, other = 0, out = 0, repair?: Repair, count = 0) => {
+    const key = `${slot} ${other} ${out} ${repair ? JSON.stringify(repair) : ''} ${count}`
+    if (!params.has(key)) {
+      const d = new DataView(new ArrayBuffer(128))
+      ;[slot, other, out, count].forEach((v, i) => d.setUint32(4 * i, v, true))
+      ;[0, f32(REF.FLAT ** 2), f32(REF.MATCH), f32(REF.TWO), ...WEIGHTS, f32(65283 / 65535)].forEach((v, i) => d.setFloat32(16 + 4 * i, v, true))
+      d.setInt32(48, REF.FAR, true)
+      const { m, o } = repair ? repairMatrix(repair) : { m: [[0, 0, 0], [0, 0, 0], [0, 0, 0]], o: [0, 0, 0] }
+      ;[...m[0]!, 0, ...m[1]!, 0, ...m[2]!, 0, ...o, 0].forEach((v, i) => d.setFloat32(64 + 4 * i, v, true))
+      params.set(key, uniform(device, new Uint8Array(d.buffer)))
+    }
+    return params.get(key)!
+  }
+  // the bindings each entry point reads (a layout made by the compiler holds those alone)
+  const USES: Record<typeof names[number], number[]> = {
+    smallFull: [1, 4], smallRgba: [1, 4, 5], lumaHalf: [1, 6], highpass: [2, 6], textured: [2, 3], thumbCodes: [1, 6],
+    layoutCells: [3, 6], cells: [1, 4, 12], peaks: [7, 8], blockScores: [2, 8, 9, 10], two: [2, 12], zoomed: [2, 11], arith: [4, 10],
+  }
+  const entryOf = new Map<GPUComputePipeline, typeof names[number]>(names.map((n) => [pipes[n], n]))
+  const resources = (pipe: GPUComputePipeline, p: GPUBuffer, places?: GPUBuffer) => {
+    const all = [p, buf.small, buf.lumas, buf.info, buf.input, buf.unit, buf.thumb, buf.surface, buf.offered, buf.okBits, buf.scores, places, buf.out]
+    const used = new Set([0, ...USES[entryOf.get(pipe)!]])
+    return all.map((b, i) => (used.has(i) ? b : undefined))
+  }
+  const run = (pass: GPUComputePassEncoder, pipe: GPUComputePipeline, p: GPUBuffer, x: number, y = 1, places?: GPUBuffer) => {
+    pass.setPipeline(pipe)
+    pass.setBindGroup(0, bind(device, pipe, resources(pipe, p, places)))
+    pass.dispatchWorkgroups(x, y)
+  }
+
+  // the transform's uniforms and items
+  const batchOf = (inverse: boolean) => {
+    const d = new DataView(new ArrayBuffer(32))
+    ;[LH, LW, BINS, LW, inverse ? 1 : 0].forEach((v, i) => d.setUint32(4 * i, v, true))
+    d.setFloat32(20, 0, true)
+    d.setFloat32(24, f32(1 / (LH * LW)), true)
+    d.setFloat32(28, f32(1e-12), true)
+    return uniform(device, new Uint8Array(d.buffer))
+  }
+  const forwardBatch = batchOf(false), inverseBatch = batchOf(true)
+  const items = new Map<string, GPUBuffer>()
+  const itemOf = (map: number, mean: number, a: number, b: number, out: number) => {
+    const key = `${map} ${mean} ${a} ${b} ${out}`
+    if (!items.has(key)) items.set(key, storage(device, Uint32Array.from([map, 0, 0, mean, a, b, out, 0])))
+    return items.get(key)!
+  }
+  const ffRun = (pass: GPUComputePassEncoder, pipe: GPUComputePipeline, r: (GPUBuffer | undefined)[], x: number, y = 1) => {
+    pass.setPipeline(pipe)
+    pass.setBindGroup(0, bind(device, pipe, r))
+    pass.dispatchWorkgroups(x, y)
+  }
+  /** the windowed spectrum of luma slot s into spectrum slot s */
+  const forward = (pass: GPUComputePassEncoder, s: number) => {
+    const it = itemOf(s * LUMA, s, 0, 0, s)
+    ffRun(pass, ff.means, [forwardBatch, it, undefined, undefined, buf.lumas, undefined, undefined, undefined, undefined, undefined, undefined, buf.means], 1)
+    ffRun(pass, ff.rows, [forwardBatch, it, buf.perm240, buf.tw240, buf.lumas, buf.means, buf.hann135, buf.hann240, buf.spec], LH)
+    ffRun(pass, ff.cols, [forwardBatch, it, buf.perm135, buf.tw135, undefined, undefined, undefined, undefined, buf.spec], BINS)
+  }
+  /** a pair's surface, its peaks and offered shifts, and its block scores, as measurement m; or the scores of shifts
+   * the host wrote into measurement m's offered list (`given`) */
+  const measure = (pass: GPUComputePassEncoder, a: number, b: number, m: number, given = false) => {
+    if (!given) {
+      const it = itemOf(0, 0, a, b, 0)
+      ffRun(pass, ff.cross, [inverseBatch, it, buf.perm135, buf.tw135, undefined, undefined, undefined, undefined, buf.cross, buf.spec, buf.spec], BINS)
+      ffRun(pass, ff.inverse, [inverseBatch, it, buf.perm240, buf.tw240, undefined, undefined, undefined, undefined, buf.cross, undefined, undefined, buf.surface], LH)
+      run(pass, pipes.peaks, paramsOf(0, 0, m), 1)
+    }
+    run(pass, pipes.blockScores, paramsOf(a, b, m), Math.ceil(BLOCKS / 64), MOST)
+  }
+
+  const submit = async (kind: string, encode: (pass: GPUComputePassEncoder, encoder: GPUCommandEncoder) => void, reads: [GPUBuffer, number, number][]) => {
+    const w0 = performance.now()
+    const slot = clock && await clock.take()
+    const encoder = device.createCommandEncoder()
+    encoder.clearBuffer(buf.okBits)
+    const pass = encoder.beginComputePass(slot ? { timestampWrites: slot.writes } : undefined)
+    encode(pass, encoder)
+    pass.end()
+    slot?.encode(encoder)
+    const size = reads.reduce((s, [, , n]) => s + n, 0)
+    const staging = size ? device.createBuffer({ size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }) : undefined
+    let at = 0
+    for (const [b, offset, n] of reads) {
+      encoder.copyBufferToBuffer(b, offset, staging!, at, n)
+      at += n
+    }
+    device.queue.submit([encoder.finish()])
+    stats.submits++
+    const times = slot?.read()
+    let data = new ArrayBuffer(0)
+    if (staging) {
+      await staging.mapAsync(GPUMapMode.READ)
+      data = staging.getMappedRange().slice(0)
+      staging.unmap()
+      staging.destroy()
+      stats.reads++
+    } else await device.queue.onSubmittedWorkDone()
+    const ms = performance.now() - w0
+    stats.wall[kind] = (stats.wall[kind] ?? 0) + ms
+    stats.longestSubmit = Math.max(stats.longestSubmit, ms)
+    if (times) {
+      const [t0, t1] = await times
+      if (t1 >= t0) {
+        const gms = Number(t1 - t0) / 1e6
+        stats.gpu[kind] = (stats.gpu[kind] ?? 0) + gms
+        stats.longestGpu = Math.max(stats.longestGpu, gms)
+      }
+    }
+    return data
+  }
+
+  // frames by index: their slots
+  const slotOf = new Map<number, number>()
+  const free = Array.from({ length: FRAMES }, (_, i) => FRAMES - 1 - i)
+  const own = new Map<number, Mask>()
+  const cellsOf = new Map<number, Cells>()
+  const measured = new Map<string, Measured>()
+  let pending: Input | undefined
+
+  const offeredOf = (words: Int32Array, m: number): { peaks: Shift[], offered: Shift[] } => {
+    const o = m * 64
+    const count = words[o]!, found = words[o + 1]!
+    const peaks = Array.from({ length: found }, (_, q): Shift => [words[o + 2 + 2 * q]!, words[o + 3 + 2 * q]!])
+    const offered = Array.from({ length: count }, (_, q): Shift => [words[o + 8 + 2 * q]!, words[o + 9 + 2 * q]!])
+    return { peaks, offered }
+  }
+  const okOf = (bits: Uint32Array, m: number, count: number) => Array.from({ length: count }, (_, s) => bitsToMask(bits, (m * MOST + s) * 15))
+  const tellsOf = (a: number, b: number) => own.get(a)!.map((v, i) => v & own.get(b)![i]!)
+  const results = (data: ArrayBuffer, at: number) => ({
+    offered: new Int32Array(data, at, MEASURES * 64),
+    bits: new Uint32Array(data, at + MEASURES * 64 * 4, MEASURES * MOST * 15),
+  })
+  const resultReads = (): [GPUBuffer, number, number][] => [[buf.offered, 0, MEASURES * 64 * 4], [buf.okBits, 0, MEASURES * MOST * 15 * 4]]
+
+  /** what the tests compare: the last frame's luma, textured blocks and pair measured, its surface and scores */
+  const last = { luma: new Float32Array(0), surface: new Float32Array(0), scores: new Float32Array(0), own: new Uint8Array(0), measured: undefined as Measured | undefined }
+
+  const frame = async (n: number): Promise<Mask> => {
+    const input = pending
+    if (!input) throw new Error(`frame ${n} was not given`)
+    pending = undefined
+    const s = free.pop()
+    if (s === undefined) throw new Error('the cut finder holds too many frames')
+    slotOf.set(n, s)
+    if (input.kind === 'rgba') device.queue.writeBuffer(buf.input, 0, input.bytes)
+    else if (input.kind === 'full') device.queue.writeBuffer(buf.input, 0, input.data)
+    else if (input.kind === 'small') device.queue.writeBuffer(buf.small, s * SMALL_WORDS * 4, input.data)
+    else device.queue.writeBuffer(buf.lumas, s * LUMA * 4, input.data)
+    const p = paramsOf(s, 0, 0, input.kind === 'rgba' ? input.repair : undefined)
+    const before = slotOf.get(n - 1)
+    const reads: [GPUBuffer, number, number][] = [[buf.info, s * INFO * 4, INFO * 4], ...resultReads()]
+    if (debug) reads.push([buf.lumas, s * LUMA * 4, LUMA * 4], [buf.surface, 0, LUMA * 4], [buf.scores, 0, MOST * BLOCKS * 4])
+    const data = await submit('frame', (pass) => {
+      if (input.kind === 'rgba') run(pass, pipes.smallRgba, p, 240 / 16, Math.ceil(270 / 16))
+      if (input.kind === 'full') run(pass, pipes.smallFull, p, 240 / 16, Math.ceil(3 * 270 / 16))
+      if (input.kind !== 'luma') {
+        run(pass, pipes.lumaHalf, p, LW / 16, Math.ceil(LH / 16))
+        run(pass, pipes.highpass, p, LW / 16, Math.ceil(LH / 16))
+      }
+      run(pass, pipes.textured, p, Math.ceil(BLOCKS / 64))
+      if (input.kind !== 'luma') {
+        run(pass, pipes.thumbCodes, p, 96 / 16, Math.ceil(3 * 54 / 16))
+        run(pass, pipes.layoutCells, p, 3)
+      }
+      forward(pass, s)
+      if (before !== undefined) measure(pass, before, s, 0)
+    }, reads)
+    stats.frames++
+    const info = new Uint32Array(data, 0, INFO)
+    const mask = Uint8Array.from(info.subarray(0, BLOCKS))
+    own.set(n, mask)
+    cellsOf.set(n, new Float32Array(info.buffer.slice(BLOCKS * 4, INFO * 4)))
+    const r = results(data, INFO * 4)
+    if (debug) {
+      const at = INFO * 4 + (MEASURES * 64 + MEASURES * MOST * 15) * 4
+      last.luma = new Float32Array(data.slice(at, at + LUMA * 4))
+      last.surface = new Float32Array(data.slice(at + LUMA * 4, at + 2 * LUMA * 4))
+      last.scores = new Float32Array(data.slice(at + 2 * LUMA * 4, at + 2 * LUMA * 4 + MOST * BLOCKS * 4))
+    }
+    last.own = mask
+    last.measured = undefined
+    if (before !== undefined) {
+      const { peaks, offered } = offeredOf(r.offered, 0)
+      last.measured = { peaks, offered, ok: okOf(r.bits, 0, offered.length), tells: tellsOf(n - 1, n) }
+      measured.set(`${n - 1} ${n}`, last.measured)
+    }
+    return mask
+  }
+
+  /** the peaks, offered shifts and blocks at MATCH of the pair (a, b), measured once */
+  const pairOf = async (a: number, b: number, kind: string): Promise<Measured> => {
+    const key = `${a} ${b}`
+    if (!measured.has(key)) {
+      const data = await submit(kind, (pass) => measure(pass, slotOf.get(a)!, slotOf.get(b)!, 0), resultReads())
+      const r = results(data, 0)
+      const { peaks, offered } = offeredOf(r.offered, 0)
+      measured.set(key, { peaks, offered, ok: okOf(r.bits, 0, offered.length), tells: tellsOf(a, b) })
+    }
+    return measured.get(key)!
+  }
+
+  const write = (m: number, shifts: Shift[]) =>
+    device.queue.writeBuffer(buf.offered, m * 64 * 4, Int32Array.from([shifts.length, 0, 0, 0, 0, 0, 0, 0, ...shifts.flat()]))
+
+  const ops: Ops = {
+    frame,
+    judge: async (a, b, back) => judgeOf(await pairOf(a, b, 'judge'), back),
+    alone: async (a, b, scene) => {
+      const m = await pairOf(a, b, 'alone')
+      const mine = scene ? own.get(a)!.map((v, i) => v & scene[i]!) : own.get(a)!
+      return aloneOf(mine, m.ok)
+    },
+    motion: async (a, b) => {
+      const sa = slotOf.get(a)!, sb = slotOf.get(b)!
+      const data = await submit('motion', (pass) => {
+        run(pass, pipes.two, paramsOf(sa, 0, 0), Math.ceil(BLOCKS / 64))
+        run(pass, pipes.two, paramsOf(sb, 0, 1), Math.ceil(BLOCKS / 64))
+        measure(pass, sa, sb, 0)
+        REF.ZOOMS.forEach((_, j) => {
+          run(pass, pipes.zoomed, paramsOf(sb, 0, ZOOM0 + j), LW / 16, Math.ceil(LH / 16), buf.places[j])
+          forward(pass, ZOOM0 + j)
+          measure(pass, sa, ZOOM0 + j, 1 + j)
+        })
+      }, [...resultReads(), [buf.out, 0, 2 * BLOCKS * 4]])
+      const r = results(data, 0)
+      const twos = new Float32Array(data, (MEASURES * 64 + MEASURES * MOST * 15) * 4, 2 * BLOCKS)
+      const two = new Uint8Array(BLOCKS).map((_, i) => (Math.min(twos[i]!, twos[BLOCKS + i]!) >= f32(REF.TWO) ? 1 : 0))
+      const zooms: Zoomed[] = Array.from({ length: 5 }, (_, m) => {
+        const { peaks, offered } = offeredOf(r.offered, m)
+        return { peaks, offered, ok: okOf(r.bits, m, offered.length) }
+      })
+      return motionOf(tellsOf(a, b), two, zooms)
+    },
+    share: async (c, d, motion: Motion) => {
+      const sc = slotOf.get(c)!, sd = slotOf.get(d)!
+      write(0, [[0, 0]])
+      const shifts = round([motion[1], motion[2]])
+      write(1, shifts)
+      const j = REF.ZOOMS.findIndex((z) => z === motion[0])
+      const data = await submit('share', (pass) => {
+        measure(pass, sc, sd, 0, true)
+        if (j >= 0) {
+          run(pass, pipes.zoomed, paramsOf(sd, 0, ZOOM0 + j), LW / 16, Math.ceil(LH / 16), buf.places[j])
+          measure(pass, sc, ZOOM0 + j, 1, true)
+        } else measure(pass, sc, sd, 1, true)
+      }, resultReads())
+      const r = results(data, 0)
+      return shareOf(tellsOf(c, d), okOf(r.bits, 0, 1)[0]!, okOf(r.bits, 1, shifts.length))
+    },
+    layout: async (a, b) => layoutOf(cellsOf.get(a)!, cellsOf.get(b)!),
+    cells: async (a, scene) => {
+      device.queue.writeBuffer(buf.input, 0, Uint32Array.from(scene))
+      const data = await submit('cells', (pass) => run(pass, pipes.cells, paramsOf(slotOf.get(a)!), 3), [[buf.out, 0, 192 * 4]])
+      const v = new Float32Array(data)
+      return { colours: v.slice(0, 144), weights: Uint8Array.from(v.subarray(144, 192), (x) => (x >= 0.5 ? 1 : 0)) }
+    },
+    keep: (alive) => {
+      const keep = new Set(alive)
+      for (const [n, s] of slotOf) {
+        if (keep.has(n)) continue
+        slotOf.delete(n)
+        own.delete(n)
+        cellsOf.delete(n)
+        free.push(s)
+      }
+      for (const k of measured.keys()) {
+        const [a, b] = k.split(' ').map(Number)
+        if (!keep.has(a!) || !keep.has(b!)) measured.delete(k)
+      }
+    },
+  }
+
+  /** the tests' reads of a frame's slot: its small frame, its `_two`, its luma zoomed by ZOOMS[j] */
+  const peek = {
+    cells: (n: number) => cellsOf.get(n)!,
+    thumb: async () => new Float32Array(await submit('peek', () => undefined, [[buf.thumb, LUMA * 4, 3 * 54 * 96 * 4]])),
+    /** sqrtRn(a), div(a, b) and div(a, 9) on the card for pairs (a, b) of float32 */
+    arith: async (pairs: Float32Array) => {
+      const count = pairs.length / 2
+      device.queue.writeBuffer(buf.input, 0, pairs)
+      return new Float32Array(await submit('peek', (pass) => run(pass, pipes.arith, paramsOf(0, 0, 0, undefined, count), Math.ceil(count / 64)), [[buf.scores, 0, 3 * count * 4]]))
+    },
+    small: async (n: number) => new Uint16Array(await submit('peek', () => undefined, [[buf.small, slotOf.get(n)! * SMALL_WORDS * 4, SMALL_WORDS * 4]])),
+    two: async (n: number) => new Float32Array(await submit('peek', (pass) => run(pass, pipes.two, paramsOf(slotOf.get(n)!, 0, 0), Math.ceil(BLOCKS / 64)), [[buf.out, 0, BLOCKS * 4]])),
+    zoomed: async (n: number, j: number) => new Float32Array(await submit('peek', (pass) =>
+      run(pass, pipes.zoomed, paramsOf(slotOf.get(n)!, 0, ZOOM0 + j), LW / 16, Math.ceil(LH / 16), buf.places[j]), [[buf.lumas, (ZOOM0 + j) * LUMA * 4, LUMA * 4]])),
+  }
+  const give = (input: Input) => { pending = input }
+  const forget = () => {
+    for (const s of slotOf.values()) free.push(s)
+    slotOf.clear()
+    own.clear()
+    cellsOf.clear()
+    measured.clear()
+    pending = undefined
+  }
+  const destroy = () => {
+    for (const b of Object.values(buf)) for (const x of Array.isArray(b) ? b : [b]) x.destroy()
+    for (const b of [...params.values(), ...items.values(), forwardBatch, inverseBatch]) b.destroy()
+  }
+  return { ops, give, forget, destroy, stats, last, peek }
+}
+
+
+/** What a frame's verdict tells the loop: whether a shot starts at it, the pair it closed, and the shot it finishes
+ * (frames [a, b] of the file, whole: its first frame was a cut, its last is the frame before this one). */
+export type Verdict = { n: number, cut: boolean, pair: Pair | null, rich: number, finished?: [number, number] }
+
+/** The one entry: frames of the file in order from `first`, each judged at once. A shot's first frame is a cut found by
+ * the reference's rule, but for the first frame read after `restart` (a seek, the analyst's jump, the file's first
+ * frame): the scan starts there as the reference starts a range, and that frame is a cut only by construction. */
+export const cutScan = async (g: Gpu, debug = false) => {
+  const on = await cutsOn(g, debug)
+  let state: State = start()
+  let first = 0
+  let open: number | undefined
+  const restart = (at: number) => {
+    on.forget()
+    state = start()
+    first = at
+    open = undefined
+  }
+  /** frame `first + state.n` judged */
+  const push = async (input: Input): Promise<Verdict> => {
+    on.give(input)
+    const r = await step(state, on.ops)
+    const n = first + state.n
+    state = r.state
+    let finished: [number, number] | undefined
+    if (r.cut) {
+      if (open !== undefined) finished = [open, n - 1]
+      open = n
+    }
+    return { n, cut: r.cut, pair: r.pair, rich: r.rich, finished }
+  }
+  /** the shot open when the reading stops at frame `last` (the file's end): whole only if the file ends there */
+  const end = (last: number): [number, number] | undefined => (open === undefined ? undefined : [open, last])
+  return { push, restart, end, stats: on.stats, last: on.last, destroy: on.destroy, state: () => state }
+}
+export type CutScan = Awaited<ReturnType<typeof cutScan>>

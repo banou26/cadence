@@ -296,6 +296,68 @@ describe('the owner\'s page', () => {
     }
   })
 
+  // band1: a person has always touched the page before Play (the click that opened the file chooser), and with that
+  // activation Chrome lets a sound's context run the moment it is made. Before Play nothing reaches the output, the
+  // context is not running and the line says so; after the click on Play the sound flows. Every node connected to the
+  // output is tapped by an analyser made beside it.
+  it('a person who clicked the page before choosing the file hears nothing before Play, and the sound after it', { timeout: 300_000 }, async () => {
+    const p = await page.context().newPage()
+    try {
+      await p.addInitScript(() => {
+        const taps: AnalyserNode[] = []
+        const contexts: AudioContext[] = []
+        const connect = Object.getOwnPropertyDescriptor(AudioNode.prototype, 'connect')!.value as (this: AudioNode, ...a: unknown[]) => unknown
+        AudioNode.prototype.connect = function (this: AudioNode, ...a: unknown[]) {
+          if (a[0] instanceof AudioDestinationNode) {
+            const tap = this.context.createAnalyser()
+            tap.fftSize = 2048
+            connect.call(this, tap)
+            taps.push(tap)
+            contexts.push(this.context as AudioContext)
+          }
+          return connect.apply(this, a)
+        } as typeof AudioNode.prototype.connect
+        const loudest = () => {
+          let m = 0
+          const b = new Float32Array(2048)
+          for (const t of taps) { t.getFloatTimeDomainData(b); for (const x of b) m = Math.max(m, Math.abs(x)) }
+          return m
+        }
+        let most = 0
+        setInterval(() => { most = Math.max(most, loudest()) }, 20)
+        ;(window as unknown as { soundTap: unknown }).soundTap = { most: () => { const m = most; most = 0; return m }, taps: () => taps.length, states: () => contexts.map((c) => c.state) }
+      })
+      await p.goto(`${rig().url}/play/?sink=none`)
+      // the person's click on the page (the drop area, as on the way to the file chooser): its sticky activation
+      await p.click('#drop', { position: { x: 4, y: 4 } })
+      const cdp = await p.context().newCDPSession(p)
+      const read = async (expression: string) => ((await cdp.send('Runtime.evaluate', { expression, returnByValue: true })).result.value) as unknown
+      expect(await read('navigator.userActivation.hasBeenActive')).toBe(true)
+      const { root } = await cdp.send('DOM.getDocument')
+      const { nodeId } = await cdp.send('DOM.querySelector', { nodeId: root.nodeId, selector: '#file' })
+      await cdp.send('DOM.setFileInputFiles', { nodeId, files: [realpathSync(`${GOLDEN}/ep.mkv`)] })
+      const text = async () => String(await read(`document.querySelector('#numbers').textContent`))
+      for (let i = 0; i < 1200 && !/; (no )?sound/.test(await text()); i++) await new Promise((r) => setTimeout(r, 100))
+      // ten seconds before Play, the sound's samples ready in the worklet
+      await read('window.soundTap.most()')
+      await p.waitForTimeout(10_000)
+      const before = { most: await read('window.soundTap.most()'), taps: await read('window.soundTap.taps()'), states: await read('window.soundTap.states()'), line: await text() }
+      await p.click('#toggle')
+      await p.waitForTimeout(5000)
+      const after = { most: await read('window.soundTap.most()'), states: await read('window.soundTap.states()'), line: await text() }
+      writeResult('sound-before-play.json', { before, after })
+      expect(before.taps).toBe(1)
+      expect(before.most).toBe(0)
+      expect(before.states).toEqual(['suspended'])
+      expect(before.line).toMatch(/sound opus: waiting for Play$/)
+      expect(after.states).toEqual(['running'])
+      expect(after.most).toBeGreaterThan(0.01)
+      expect(after.line).toMatch(/sound opus 48 kHz leads the picture by/)
+    } finally {
+      await p.close()
+    }
+  })
+
   it('plays the sound after the click on Play, says its lead on the picture, and mutes it', async () => {
     const p = await page.context().newPage()
     try {

@@ -1,0 +1,36 @@
+import { describe, expect, it } from 'vite-plus/test'
+
+import { NO_ADAPTER, NO_WEBGPU, sayOf, webgpuMissing } from '../../src/play/say.ts'
+
+// What the owner's page says a person when it cannot go on (src/play/say.ts, band1): one plain sentence, no stack.
+
+describe('the page\'s plain sentences', () => {
+  it('no WebGPU, or no adapter: said before anything starts', async () => {
+    expect(await webgpuMissing(undefined, 'default')).toBe(NO_WEBGPU)
+    const none = { requestAdapter: async () => null } as unknown as GPU
+    expect(await webgpuMissing(none, 'default')).toBe(NO_ADAPTER)
+    const fails = { requestAdapter: async () => { throw new Error('blocked') } } as unknown as GPU
+    expect(await webgpuMissing(fails, 'default')).toBe(NO_ADAPTER)
+    let asked: unknown
+    const one = { requestAdapter: async (o: unknown) => { asked = o; return {} } } as unknown as GPU
+    expect(await webgpuMissing(one, 'low-power')).toBeUndefined()
+    expect(asked).toEqual({ powerPreference: 'low-power' })
+  })
+
+  it('every error the page can meet, as a sentence that says what to do', () => {
+    const say = (m: string) => sayOf(m, 'ep.mkv')
+    // Firefox's own words, as the owner met them
+    expect(say('can\'t access property "requestAdapter", navigator.gpu is undefined\nopen@http://127.0.0.1:4560/src/device.ts:35')).toBe(NO_WEBGPU)
+    expect(say('no adapter for default\nopen@x')).toBe(NO_ADAPTER)
+    expect(say('mkv: the video track is V_AV1: only HEVC and H.264 are read')).toBe('"ep.mkv" has V_AV1 video, which this page does not read: it plays HEVC and H.264 video in .mkv files.')
+    expect(say('mkv: no video track')).toBe('"ep.mkv" has no video track: choose the episode\'s video file.')
+    expect(say('mkv: a bad variable length integer\n at x')).toBe('"ep.mkv" cannot be read as a Matroska video: choose the episode\'s .mkv file.')
+    expect(say('RangeError: Offset is outside the bounds of the DataView')).toBe('"ep.mkv" cannot be read as a Matroska video: choose the episode\'s .mkv file.')
+    expect(say('codec: hev1.2.4.L120.90, which this browser\'s video decoder refuses')).toBe('This browser cannot decode the video of "ep.mkv" (hev1.2.4.L120.90): open it in Chrome or Edge on a machine that decodes it in hardware.')
+    expect(say('record: shot 3 overlaps the one before')).toBe('The record given with "ep.mkv" cannot be used (shot 3 overlaps the one before): drop the video alone, or with its own record.')
+    expect(say('unknown record version 3')).toBe('The record given with "ep.mkv" cannot be used (unknown record version 3): drop the video alone, or with its own record.')
+    expect(say('device lost: destroyed GPU lost again')).toBe('The GPU stopped answering and the page could not start it again: reload the page.')
+    expect(say('something else\n at y')).toBe('The page stopped while playing "ep.mkv" (something else): reload the page and choose the file again.')
+    for (const m of ['a\nb\nc', 'mkv: x\n@y']) expect(say(m)).not.toMatch(/\n|@/)
+  })
+})

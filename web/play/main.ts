@@ -1,9 +1,10 @@
 import type { In as AIn, Out as AOut } from '../src/analyse/worker.ts'
 import type { In, Out } from '../src/play/worker.ts'
 
-import { emptyOf } from '../src/analyse/store.ts'
+import { choose } from '../src/play/choose.ts'
+import { sayOf, webgpuMissing } from '../src/play/say.ts'
 import { soundFor } from '../src/play/speaker.ts'
-import { parse, stringify } from '../src/record/index.ts'
+import { parse } from '../src/record/index.ts'
 
 import oracleEp from '../tests/golden/oracle-ep.json?raw'
 import recordEp from '../tests/golden/record-ep.json?raw'
@@ -43,6 +44,8 @@ let soundWhy: string | undefined
 let muted = false
 // a file played as the original, and why; the reference's cuts (the oracle's) and the frame's time, for the bar's ticks
 let plainWhy: string | undefined
+// the .json files given and not used, and why
+let unused = ''
 let refCuts: number[] = []
 let frameMs = 1001 / 24
 
@@ -62,15 +65,18 @@ const soundText = (s: Extract<Out, { type: 'stats' }>['stats']) => {
 }
 
 const start = async (files: File[]) => {
-  const video = files.find((f) => !f.name.endsWith('.json'))
-  if (!video) return void (say.textContent = 'No video file among those given.')
-  const given = await Promise.all(files.filter((f) => f.name.endsWith('.json')).map((f) => f.text()))
-  const named = (r: string) => (JSON.parse(r) as { media?: { name?: string } }).media?.name === video.name
-  // a record given wins and stops the analysis; else the analyst makes it, from the oracle of the file; else a known one
-  const oracle = given.some(named) ? undefined : oracles.find(named)
-  const record = oracle ? stringify(emptyOf(parse(oracle), undefined)) : [...given, ...known].find(named)
+  const given = await Promise.all(files.filter((f) => f.name.endsWith('.json')).map(async (f) => ({ name: f.name, text: await f.text() })))
+  // a record given wins and stops the analysis; else the analyst makes it, from the oracle of the file; else a known one;
   // neither: the original, every frame at its own time (the player makes a record that converts nothing)
-  plainWhy = record ? undefined : `"${video.name}" plays as the original: there is no record of it, and the tab cannot yet judge a shot by itself`
+  const choice = choose(files.map((f) => f.name), given, known, oracles)
+  if (choice.video === undefined) return void (say.textContent = choice.say)
+  const video = files.find((f) => f.name === choice.video)!
+  const { oracle, record } = choice
+  // no WebGPU here (Firefox on Linux by default), or no adapter: one plain sentence, and nothing started
+  const missing = await webgpuMissing((navigator as { gpu?: GPU }).gpu, power)
+  if (missing) return void (say.textContent = missing)
+  unused = choice.unused.map((u) => `${u}; `).join('')
+  plainWhy = choice.plain
   refCuts = oracle ? parse(oracle).shots.map((x) => x.frames[0]) : []
   frameMs = oracle ? (1000 * parse(oracle).fpsIn[1]) / parse(oracle).fpsIn[0] : frameMs
   drop.hidden = true
@@ -105,10 +111,20 @@ const start = async (files: File[]) => {
       void soundFor(send, m.sound, { volume: Number(volume.value), sink }).then((s) => {
         speaker = s
         speaker?.mute(muted)
+        // with the person's activation from an earlier click the context runs from the start: held until Play (band1)
         if (playing) void speaker?.resume()
+        else void speaker?.suspend()
       }, (error: unknown) => { soundWhy = String(error) })
     }
-    if (m.type === 'error') numbers.textContent = `error: ${m.message}`
+    if (m.type === 'error') {
+      // what went wrong, in one plain sentence; the workers are ended (nothing more comes from them)
+      worker?.terminate()
+      analyst?.terminate()
+      worker = analyst = undefined
+      void speaker?.close()
+      speaker = undefined
+      numbers.textContent = sayOf(m.message, video.name)
+    }
     if (m.type === 'lost') {
       restarts++
       // the canvas died with the GPU process: the worker draws on a new one
@@ -128,7 +144,7 @@ const start = async (files: File[]) => {
         `passed by the display ${tt.passed} (it refreshes ${Math.round(s.refresh.hz)} times a second), late ${tt.late} (latest ${Math.round(tt.latest)} ms), ` +
         `shots converted ${s.converted.length}, fallen back ${s.fellBack.length}${s.fellBack.length ? ` (${s.fellBack.map((f) => `${f.shot}: ${f.why}`).join(', ')})` : ''}, ` +
         `unreadable ${tt.unreadable}, loop ${s.loop} ms of 41.7 (${Math.round(s.share * 100)}%)${restarts ? `, GPU lost and started again ${restarts}` : ''}; ` +
-        `${plainWhy ? `${plainWhy}; ` : analysisText(oracle !== undefined)}${soundText(s)}`
+        `${unused}${plainWhy ? `${plainWhy}; ` : analysisText(oracle !== undefined)}${soundText(s)}`
     }
   }
   // the player tells the analyst itself when to hold, on a channel between the two workers (src/analyse/yield.ts)
@@ -148,7 +164,7 @@ const start = async (files: File[]) => {
         drawTicks(m.stats.cuts)
       }
       if (m.type === 'ended') analysisOff = /seeds cost|speed/.test(m.why) ? 'analysis: off, this GPU is too slow' : `analysis: off (${m.why})`
-      if (m.type === 'error') analysisOff = `analysis: failed (${m.message.split('\n')[0]})`
+      if (m.type === 'error') analysisOff = `analysis: off, it stopped (${m.message.split('\n')[0]}): the film plays on at its own timing`
     }
     analyst.postMessage({ type: 'open', file: video, oracle, power, head: { ms: 0, playing: false }, index: true } satisfies AIn)
   }
@@ -181,6 +197,9 @@ const drawTicks = (cuts: number[]) => {
   for (const f of cuts) { c.moveTo(x(f), h / 2 + 1); c.lineTo(x(f), h) }
   c.stroke()
 }
+
+// the rig's runs read the analyst's last numbers here (its seeks, its counts): nothing on the page uses it
+;(globalThis as { cadencePage?: unknown }).cadencePage = { analysis: () => analysis }
 
 input.onchange = () => void start([...(input.files ?? [])])
 // a file chosen before this script ran (a cold dev server takes seconds to hand it over) fired its change with no one

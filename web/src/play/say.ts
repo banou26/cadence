@@ -1,0 +1,30 @@
+/** What the owner's page says a person when it cannot go on (band1): one plain sentence, what happened and what to do,
+ * never a stack. The workers post their errors as messages; `sayOf` turns each into its sentence. */
+
+/** The browser has no WebGPU (Firefox on Linux by default) or gives no adapter: the page starts nothing. */
+export const NO_WEBGPU = 'This browser has no WebGPU here, so the page cannot convert the video: open it in Chrome or Edge.'
+export const NO_ADAPTER = 'This browser gives the page no graphics adapter (WebGPU is turned off or the GPU is blocked), so it cannot convert the video: open it in Chrome or Edge with hardware acceleration on.'
+
+/** Why WebGPU is missing here, or undefined when an adapter is had. */
+export const webgpuMissing = async (gpu: GPU | undefined, power: 'default' | 'low-power'): Promise<string | undefined> => {
+  if (!gpu) return NO_WEBGPU
+  const adapter = await gpu.requestAdapter(power === 'default' ? {} : { powerPreference: power }).catch(() => null)
+  return adapter ? undefined : NO_ADAPTER
+}
+
+/** The sentence for an error a worker posted (`message`: its text, maybe with a stack after a newline) about `file`. */
+export const sayOf = (message: string, file: string): string => {
+  const first = message.split('\n')[0]!.trim()
+  const named = `"${file}"`
+  if (/navigator\.gpu|requestAdapter/.test(first)) return NO_WEBGPU
+  if (/^(no adapter|fallback adapter)/.test(first)) return NO_ADAPTER
+  const codec = /^mkv: the video track is (\S+?):/.exec(first)
+  if (codec) return `${named} has ${codec[1]} video, which this page does not read: it plays HEVC and H.264 video in .mkv files.`
+  if (first.startsWith('mkv: no video track')) return `${named} has no video track: choose the episode's video file.`
+  if (/^(mkv:|RangeError)/.test(first)) return `${named} cannot be read as a Matroska video: choose the episode's .mkv file.`
+  const refused = /^codec: ([^,]+)/.exec(first)
+  if (refused) return `This browser cannot decode the video of ${named} (${refused[1]}): open it in Chrome or Edge on a machine that decodes it in hardware.`
+  if (/^(record:|unknown record version)/.test(first)) return `The record given with ${named} cannot be used (${first.replace(/^record: /, '')}): drop the video alone, or with its own record.`
+  if (/device (was )?lost|GPU lost/i.test(first)) return 'The GPU stopped answering and the page could not start it again: reload the page.'
+  return `The page stopped while playing ${named} (${first.slice(0, 160)}): reload the page and choose the file again.`
+}

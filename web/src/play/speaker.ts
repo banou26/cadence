@@ -46,6 +46,9 @@ export const speaker = async (o: SpeakerOptions) => {
     heard,
     /** the context resumed: call it from the viewer's click (the browser's autoplay rule) */
     resume: () => ctx.resume(),
+    /** the context stopped: a person who touched the page before (the click that opened the file chooser) gives it
+     * the browser's leave to run the moment it is made; before Play it is not to (band1) */
+    suspend: () => ctx.suspend(),
     volume: (v: number) => { volume = v; set() },
     mute: (m: boolean) => { muted = m; set() },
     close: () => ctx.close(),

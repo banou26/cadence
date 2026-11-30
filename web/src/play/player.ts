@@ -72,6 +72,8 @@ export const player = async (o: Options) => {
   const d = o.canvas ? await drawer(g, o.canvas) : undefined
   const feed = await feedOfMkv(o.bytes, record.fpsIn, o.accel ?? 'prefer-hardware', (x) => o.progress?.('index', x), o.index)
   o.indexed?.(videoIndex(feed.index))
+  // a video this browser's decoder refuses (HEVC with no hardware decoder): said at once, not as frames that never come
+  if (!(await VideoDecoder.isConfigSupported(feed.config).catch(() => undefined))?.supported) throw new Error(`codec: ${feed.config.codec}, which this browser's video decoder refuses`)
   const base = record.media.first
   let kind: Kind | undefined
   let upload = 0

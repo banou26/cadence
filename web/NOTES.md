@@ -1861,3 +1861,78 @@ the analyst alone on both files (`alone-paused`, `alone-yn`); the GPU process's 
 - Beside the player on one core the loop with the rule is 0.66 to 0.72 of a frame: the CPU is shared, and only the
   OS could put the player first; the rule keeps it from being late, not from working harder.
 - The scout's read-backs (its wall twice its GPU time beside the reads) are src/scout's.
+
+## The analyst finds its own cuts (wire1, 2026-11-30)
+
+The cut finder of cuts1 checked, then wired into the analyst: the oracle's cut list is gone. Two agents did this pass
+one after the other (the first was stopped by the usage limit); this is the whole of it.
+
+### The check of the cut finder
+
+- On the reference's own frames: a range the author did not use (Yani Neko, frames 3000 to 4999, H.264, made from the
+  reference at 117bca2) is now a golden range (`yn-3000`): its 1,999 pairs and 71 cuts are the reference's to the bit on
+  both adapters.
+- On the tab's own frames: Log Horizon whole, 1,066 cuts against the reference's 1,071 (8 missed, 3 added); Yani Neko
+  whole, 538 against 539 (2 missed, 1 added). No differing cut bounds or lies inside a shot the reference converts. Every
+  differing cut was looked at on a sheet of its frames: four are true picture changes the tab scores just under the
+  rule (LH 408, 3381, 29626; YN 25345, where the true change is one frame earlier and the reference itself misses it at
+  0.745), the rest flashes, flicker and effects inside one picture. Each range a missed cut merges, converted through the
+  reference as one shot: all nine repeat (the gate keeps none).
+- The low-power device's frames (2,000 of the episode from 22800) are the 5090's to the bit: the frames' bytes are the
+  decoder's, the card does not change them.
+- Mutations: `_goes`'s stop at a frame not held stayed green (no golden range reaches it): two tests of `goes` with
+  measurements made up hold it now. The motion's zoom chosen by the last maximum stays green on the host (the replay
+  never runs the motion rule) and goes red on the GPU. All others red, the share's zoom included.
+
+### The scan beside the reads
+
+`cutScan` takes up to `AHEAD` (6) frames before their answers: frame n + 1's submit is queued before frame n is read
+back, and every verdict is the one-at-a-time scan's (a test on the tab's frames, both adapters). Its frames come from
+the frame source's own buffer on the card (`onCard`, a copy on the GPU in the queue's order), not as bytes a second
+time: the second 8 MB upload a frame made the decoder's copies 3.8 ms a frame slower. By the reader's wall beside the
+reads (`cutsBeside`, 600 frames of the episode): 5.7 ms a frame waiting for the read-backs one at a time, 0.10 ms
+pipelined; the 5090's time 0.24 ms.
+
+An op's buffer writes and its submit have no await between them: waiting for a timestamp slot there let a frame
+pushed meanwhile write over the cells' scene and the share's shifts (only on the 5090, which has timestamps).
+
+### The loop
+
+Every frame the source hands on goes, in order, into the scan; a cut found closes the open shot, which goes to the
+judge (the scout, the waits, the second read of an attempt) while the reading goes on. The oracle gives a shot its
+verdict and tracks only when both bounds are the reference's (`entryFor`): a shot the tab cut otherwise plays whole at
+its source's timing. `nextRead` (src/analyse/loop.ts) decides a frame to read from, not a shot: the first frame not
+taken at the bound past the play head; read on when near or in the key frame's group, else a seek, the scan started
+at the key frame or at a cut known between it and the frame wanted.
+
+- After a seek or the jump the stretch from the key frame to the first cut gets no entry, unless its first frame is a
+  cut known already (a bound of a shot in the record or the store). By the cut lists, 20 seeks lose 0.2% of the
+  reference episode's convertible frames, 2.0% of Log Horizon's, 2.3% of Youjo Senki's, 4.5% of Yani Neko's.
+- A cut known already closes the open shot even if the scan would not find it there: else a stretch ending where kept
+  entries begin stayed open for ever, and the analyst went back and forth between it and the frames after them.
+- A shot passed as lost (due too soon while the film plays) is taken for what lies ahead (`passed`): else the frame
+  wanted next fell inside it and the analyst read it again and lost it again (one shot four times, 16 seeks in a minute).
+- A shot over `LONG` (360, the reference's own bound: it converts no longer shot) is given up: its luma let go, read
+  through to the next cut, no entry. At most `BUDGET` (400) frames of luma are held. Over the seven runs, of 18,778
+  converted frames 19.8% lie in shots over 180 frames, 6.5% over 240, none over 360 (the longest 356).
+- A shot already played is not lost (`lostAt`): going back to the first frame not analysed while the film plays read
+  the episode's first shot 23 times over a viewing and never kept it.
+- The card's peak over a shot of 360 frames (`memory-after`): 3,436 MiB before this pass and after.
+
+### Measured (one session each way, alternated, load 3.7 to 15: bounds, not quiet numbers)
+
+- Frames analysed in the same time, after this pass over before: alone 1.07 (pairs 0.99 and 1.16), beside the playing
+  player 1.00 (0.98 and 1.01); 29 and 27 entries before, 29 and 28 after, three moved each.
+- The player's late and dropped outputs, with the analyst and without, on 1, 2, 4 and all cores, at the start (Log
+  Horizon, 20 s) and in steady play (45 s): 0 in all 16 runs.
+- The reference episode played whole with no record given: the store holds 545 of its 548 shots, each the entry slice 1
+  stored; no entry for the two one-frame pieces around the cut added at 20768 and the two shots over 360 frames (26359
+  to 26838, 30291 to 30691); 0 late. The cuts over the frames read: 547 of the reference's found, none missed, one more.
+
+### Not done
+
+- The port of 41e39a5 (the flat-topped peak offered whole) once it is reviewed: `offerOf` in cuts.ts takes the peaks'
+  tops, the peaks kernel writes each kept peak's points within 2 that reach TOP of its height, cuts-gpu.ts reads them
+  back with a larger MOST, and every golden range is made again from a snapshot of it.
+- A long shot read twice (ahead2's design) to buy back the shots over 360 frames.
+- No quiet numbers: the lead's.

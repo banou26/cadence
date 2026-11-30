@@ -375,6 +375,8 @@ def test_a_flat_topped_peak_is_offered_whole_so_a_code_of_noise_does_not_move_wh
     ys = [[episode._luma(episode._small(noisy(f.to(device), 2 * seed + k))) for k, f in enumerate(pair)] for seed in range(8)]
     judged = [episode._judge(*y)[0] for y in ys]
     assert {p.lead for p in judged} == {(3, 5), (5, 4)}
+    peaks, offered = episode._offer(*ys[0])
+    assert len(offered) > 9 * len(peaks) + 1 and offered[:9] == episode._round(peaks[0])
     assert max(p.unexplained for p in judged) - min(p.unexplained for p in judged) < 0.005
     assert max(p.unexplained for p in judged) < 0.15
 

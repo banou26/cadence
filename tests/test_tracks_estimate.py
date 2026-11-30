@@ -1037,3 +1037,52 @@ def test_tracks_that_do_not_move_alike_are_what_they_were_without_the_join(devic
     before = tracks.estimate(frames)
     assert len(moving(found)) == layers and len(calls) == 2 * layers
     assert all(torch.equal(t.matrices, u.matrices) and t.support == u.support for t, u in zip(found, before))
+
+
+def test_alike_holds_on_80_percent_of_the_steps_within_1_px_and_5_percent_and_on_the_travel_as_closely():
+    """At 10 px a frame, steps 1.2 px apart (under 1 + 5%) are alike, 1.6 px apart are not. Steps 3 px off on 5 of 40
+    frames, back and forth so the travel holds, are alike; off on 10 of 40, they are not. Over 4 steps of 8 px, a plane
+    that parts by 2 px is alike, by 3 px (over 1 + 5% of the 32 px travel) it is not. Two tracks that move together on
+    2 frames only (under `CHAIN`) are not alike."""
+    flip = lambda d: pan([-10.0 + d * (-1) ** k for k in range(40)])
+    ten = pan([-10.0] * 40)
+    assert tracks._alike(ten, flip(1.2), SIZE) and not tracks._alike(ten, flip(1.6), SIZE)
+    five, many = {3, 11, 19, 27, 35}, set(range(0, 40, 4))
+    assert tracks._alike(ten, pan([-10.0 + 3.0 * (-1) ** (k // 8 + 1) if k in five else -10.0 for k in range(40)]), SIZE)
+    assert not tracks._alike(ten, pan([-10.0 + (3.0 if k % 8 else -3.0) if k in many else -10.0 for k in range(40)]), SIZE)
+    assert tracks._alike(pan([-8.0] * 4), pan([-8.5] * 4), SIZE) and not tracks._alike(pan([-8.0] * 4), pan([-8.75] * 4), SIZE)
+    two = pan([-5.0, -5.0] + [0.0] * 20)
+    assert not tracks._alike(two, two, SIZE)
+
+
+def test_a_joined_track_that_fails_the_checks_leaves_the_two_as_they_were(device, monkeypatch):
+    """The easing pan's chain cut in two, and the joined track's knots made not to predict each other: no join, the
+    two tracks are those found without it."""
+    v = [-12.0 + 0.1 * k for k in range(96)]
+    frames = frames_of([(texture(400, 1200, device, 41), None, offset(-60, -60, pan(v)))], 97, device)
+    monkeypatch.setattr(tracks, '_chains', halves(12))
+    monkeypatch.setattr(tracks, '_alike', lambda *a: False)
+    apart = moving(tracks.estimate(frames))
+    monkeypatch.undo()
+    monkeypatch.setattr(tracks, '_chains', halves(12))
+    misses, most = tracks._misses, max(t.support for t in apart)
+    monkeypatch.setattr(tracks, '_misses', lambda t: tracks.MISSES + 1 if t.support > most + 1e-9 else misses(t))
+    found = moving(tracks.estimate(frames))
+    assert len(apart) == 2 and len(found) == 2
+    assert all(torch.equal(t.matrices, u.matrices) for t, u in zip(found, apart))
+
+
+def test_only_kept_tracks_are_joined(device, monkeypatch):
+    """The easing pan's chain cut in two, the weaker piece failing the checks alone: it is joined to nothing, and the
+    stronger piece is the track found without the join."""
+    v = [-12.0 + 0.1 * k for k in range(96)]
+    frames = frames_of([(texture(400, 1200, device, 41), None, offset(-60, -60, pan(v)))], 97, device)
+    monkeypatch.setattr(tracks, '_chains', halves(12))
+    monkeypatch.setattr(tracks, '_alike', lambda *a: False)
+    weak = min(t.support for t in moving(tracks.estimate(frames)))
+    misses = tracks._misses
+    monkeypatch.setattr(tracks, '_misses', lambda t: tracks.MISSES + 1 if abs(t.support - weak) < 1e-12 else misses(t))
+    apart = moving(tracks.estimate(frames))
+    monkeypatch.setattr(tracks, '_alike', lambda *a: True)
+    found = moving(tracks.estimate(frames))
+    assert len(apart) == 1 and len(found) == 1 and torch.equal(found[0].matrices, apart[0].matrices)

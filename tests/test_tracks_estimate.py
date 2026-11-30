@@ -984,3 +984,56 @@ def test_past_its_chain_a_refinement_that_leaves_the_trend_is_dropped(device, mo
     monkeypatch.setattr(tracks, '_pairs', no_seeds_on(set(range(12, n - 1)), n - 1))
     found = moving(tracks.estimate(frames))
     assert len(found) == 1 and abs(speeds(found[0]) - steps_of([-9.0] * (n - 1))).max() < 0.25
+
+
+def halves(at):
+    """A `_chains` that cuts its one chain in two at pair `at` (which neither keeps): one track the linking split, as
+    on Yani Neko 01 at 16134 (an easing pan linked on frames 4 apart, its pieces too far apart for `_agree`)."""
+    chains = tracks._chains
+
+    def split(*args):
+        (chain,) = chains(*args)
+        return [tracks.Chain(*({q: v for q, v in d.items() if keep(q)} for d in chain))
+                for keep in (lambda q: q < at, lambda q: q > at)]
+    return split
+
+
+def test_two_tracks_of_one_easing_pan_linked_on_frames_4_apart_are_one(device, monkeypatch):
+    """A pan easing from 12 to 2.5 px a frame over 97 frames, its chain cut in two: each piece solved alone is a track
+    over the whole shot, the two alike; joined, they are one track at the pan's own speed."""
+    v = [-12.0 + 0.1 * k for k in range(96)]
+    frames = frames_of([(texture(400, 1200, device, 41), None, offset(-60, -60, pan(v)))], 97, device)
+    monkeypatch.setattr(tracks, '_chains', halves(12))
+    found = moving(tracks.estimate(frames))
+    assert len(found) == 1 and abs(speeds(found[0]) - steps_of(v)).max() < 0.25
+
+
+def test_planes_a_pixel_a_frame_apart_are_not_alike():
+    """Two planes at 8.4 and 9.6 px a frame (the reference episode's shot 457) step within 1 px plus 5 percent of each
+    other, but part by 1.2 px a frame: two tracks. A pan easing in and one easing out travel as far over the shot, but
+    their steps part: two tracks. So are two pans that never move on the same frames. One plane read again with 0.3 px
+    of jitter is the same track."""
+    jitter = pan([-9.6 + 0.3 * (-1) ** k for k in range(47)])
+    ease = [-2.0 - 0.25 * k for k in range(41)]
+    assert not tracks._alike(pan([-8.4] * 47), pan([-9.6] * 47), SIZE)
+    assert not tracks._alike(pan([-8.4] * 3), pan([-9.6] * 3), SIZE)
+    assert not tracks._alike(pan(ease), pan(ease[::-1]), SIZE)
+    assert not tracks._alike(pan([-5.0] * 20 + [0.0] * 20), pan([0.0] * 20 + [-5.0] * 20), SIZE)
+    assert tracks._alike(jitter, pan([-9.6] * 47), SIZE)
+
+
+@pytest.mark.parametrize('layers', [1, 2])
+def test_tracks_that_do_not_move_alike_are_what_they_were_without_the_join(device, monkeypatch, layers):
+    """One pan, and two layers at -4 and 7.5 px a frame: nothing is solved again and every track is as it was."""
+    back, front = offset(-150, -30, pan([-4.0] * 11)), offset(-60, -30, pan([7.5] * 11))
+    mask = torch.zeros(400, 700, device=device)
+    mask[60:240, 220:420] = 1
+    frames = frames_of([(texture(400, 900, device, 2), None, back), (texture(400, 700, device, 3), mask, front)][:layers], 12,
+                       device)
+    solve, calls = tracks._solve, []
+    monkeypatch.setattr(tracks, '_solve', lambda *a: calls.append(1) or solve(*a))
+    found = tracks.estimate(frames)
+    monkeypatch.setattr(tracks, '_alike', lambda *a: False)
+    before = tracks.estimate(frames)
+    assert len(moving(found)) == layers and len(calls) == 2 * layers
+    assert all(torch.equal(t.matrices, u.matrices) and t.support == u.support for t, u in zip(found, before))

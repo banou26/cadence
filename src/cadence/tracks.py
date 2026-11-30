@@ -645,17 +645,20 @@ def _agree(a: Chain, b: Chain, pairs: list[Pair], size: tuple[int, int], gap: in
     return np.abs(later[q] - expected).max() < 2 + (0.1 if ones or q + 1 in later else 1.0) * np.abs(expected).max()
 
 
+def _join(a: Chain, b: Chain) -> Chain:
+    """Two chains as one, `a`'s states first; pairs between them are redraws."""
+    states = {q: REDRAW for q in range(min(*a.states, *b.states), max(*a.states, *b.states) + 1)} | b.states | a.states
+    picks = {q: (a.picks if q in a.picks else b.picks)[q] for q, st in states.items() if st == MOVE}
+    return Chain(states, picks, b.regions | a.regions)
+
+
 def _merge(chains: list[Chain], pairs: list[Pair], size: tuple[int, int]) -> list[Chain]:
-    """Chains that follow one track (`_agree`) joined, the stronger's states first; pairs between them are redraws."""
+    """Chains that follow one track (`_agree`) joined (`_join`), the stronger first."""
     out = list(chains)
     for i in range(len(out) - 1, -1, -1):
         for j in range(len(out) - 1, i, -1):
             if _agree(out[i], out[j], pairs, size):
-                a, b = out[i], out.pop(j)
-                states = {q: REDRAW for q in range(min(*a.states, *b.states), max(*a.states, *b.states) + 1)}
-                states |= b.states | a.states
-                picks = {q: (a.picks if q in a.picks else b.picks)[q] for q, st in states.items() if st == MOVE}
-                out[i] = Chain(states, picks, b.regions | a.regions)
+                out[i] = _join(out[i], out.pop(j))
     return out
 
 
@@ -1043,10 +1046,10 @@ def estimate(frames: Tensor, first: Candidates | None = None) -> list[Track]:
     `CHAIN` rigid moves (so a shot of `CHAIN` frames or fewer has none), linked on frames `STRIDES` apart unless the shot
     steps or is short, whose steps are rigid (`_rigid`) and reproduce its content (`_redrawn`), whose knots predict each
     other (`_misses`), that is no translation of a piece of a zoom (`_zoomed`) and whose mean decisive share is at least
-    `SUPPORT`, the largest support first. A
-    track's matrix at the first frame is the identity; where it holds its matrices are exactly equal. Where its content
-    is redrawn or hidden, its motion is inferred from its moves or the parts of it that held, never taken from whatever
-    else moved; a step it does not measure as a move within a pixel of its trend is searched on what neither the
+    `SUPPORT`, the largest support first. Two tracks that move alike (`_alike`) are one, their chains joined and solved
+    again. A track's matrix at the first frame is the identity; where it holds its matrices are exactly equal. Where its
+    content is redrawn or hidden, its motion is inferred from its moves or the parts of it that held, never taken from
+    whatever else moved; a step it does not measure as a move within a pixel of its trend is searched on what neither the
     identity nor the tracks found before explain. The identity's support leaves out the pairs where a moving track
     holds on its own region. `first` is the frames' `candidates`, when made already.
     """
@@ -1056,19 +1059,51 @@ def estimate(frames: Tensor, first: Candidates | None = None) -> list[Track]:
         return [Track(still, 'identity', size, 0.0)]
     full, tau, stepped, stride, pairs = first or candidates(frames)
     lum = full[::stride]
-    held, chains, tracks = np.zeros(len(pairs), dtype=bool), _chains(lum, pairs, tau, size, stride == 1 and not stepped), []
+    held, chains, kept = np.zeros(len(pairs), dtype=bool), _chains(lum, pairs, tau, size, stride == 1 and not stepped), []
+    solved = lambda chain, others: _kept(frames, full, chain, pairs, tau, stride, [t.matrices.cpu() for *_, t in others])
     for chain in chains:
-        support = _support(pairs, chain.picks)
         others = [[pairs[q].matrices[c.picks[q]] for c in chains if c is not chain and q in c.picks] for q in range(len(pairs))]
-        if support < SUPPORT or not _rigid(lum, pairs, chain, others, tau, size):
-            continue
-        matrices, model, states, regions = _solve(frames, full, chain, pairs, tau, stride, [t.matrices.cpu() for t in tracks])
-        track = Track(torch.stack(matrices).to(device), model, size, support)
-        if (_misses(track) > MISSES or _redrawn(full, matrices, states, regions, tau) > REDRAWN
-                or model == 'translation' and _zoomed(full, matrices, states, regions, tau) > ZOOMED):
-            continue
+        if _support(pairs, chain.picks) >= SUPPORT and _rigid(lum, pairs, chain, others, tau, size):
+            kept += [k for k in [solved(chain, kept)] if k]
+    for i in range(len(kept) - 1, -1, -1):
+        for j in range(len(kept) - 1, i, -1):
+            if _alike(kept[i][1], kept[j][1], size):
+                joined = solved(_join(kept[i][0], kept[j][0]), [k for n, k in enumerate(kept) if n not in (i, j)])
+                if joined:
+                    kept[i] = joined
+                    kept.pop(j)
+    for chain, matrices, _ in kept:
         held |= np.array([q in chain.regions and torch.equal(matrices[stride * q], matrices[stride * q + stride])
                           for q in range(len(pairs))])
-        tracks.append(track)
     identity = float(np.mean([0.0 if held[p] else float(pr.support[0]) for p, pr in enumerate(pairs)]))
-    return sorted([Track(still, 'identity', size, identity)] + tracks, key=lambda t: -t.support)
+    return sorted([Track(still, 'identity', size, identity)] + [t for *_, t in kept], key=lambda t: -t.support)
+
+
+def _kept(frames: Tensor, full: Tensor, chain: Chain, pairs: list[Pair], tau: float, stride: int,
+          done: list[Tensor]) -> tuple[Chain, list[Tensor], Track] | None:
+    """`chain` solved (`_solve`, after the tracks `done`) as a track, with its matrices; None where its knots do not
+    predict each other, it does not reproduce its content or it is a translation of a piece of a zoom."""
+    matrices, model, states, regions = _solve(frames, full, chain, pairs, tau, stride, done)
+    track = Track(torch.stack(matrices).to(frames.device), model, tuple(frames.shape[-2:]), _support(pairs, chain.picks))
+    if (_misses(track) > MISSES or _redrawn(full, matrices, states, regions, tau) > REDRAWN
+            or model == 'translation' and _zoomed(full, matrices, states, regions, tau) > ZOOMED):
+        return None
+    return chain, matrices, track
+
+
+def _alike(a: list[Tensor], b: list[Tensor], size: tuple[int, int]) -> bool:
+    """Whether two solved tracks (matrices per frame) are one motion the linking split: on 80 percent of the frames
+    where both move (at least `CHAIN`) their steps lie within 1 px plus 5 percent of each other, as `_agree` asks of
+    two chains, and so do their whole motions over each run of frames where both move, so that two planes a pixel a
+    frame apart part."""
+    pa, pb = (np.stack([_shift(m, size) for m in ms]) for ms in (a, b))
+    sa, sb = np.diff(pa, axis=0), np.diff(pb, axis=0)
+    moves = (np.abs(sa).max(-1) > EQUAL) & (np.abs(sb).max(-1) > EQUAL)
+    if moves.sum() < CHAIN or np.mean(np.abs(sa - sb).max(-1)[moves] < 1 + 0.05 * np.abs(sa).max(-1)[moves]) < 0.8:
+        return False
+    run = np.cumsum(np.r_[0, ~moves])
+    for at in (np.flatnonzero(run == r) for r in np.unique(run[:-1][moves])):
+        da, db = pa[at[-1]] - pa[at[0]], pb[at[-1]] - pb[at[0]]
+        if np.abs(da - db).max() >= 1 + 0.05 * np.abs(da).max():
+            return False
+    return True

@@ -11,8 +11,10 @@ import { BLOCKS } from '../../src/analyse/cuts.ts'
 
 export const GOLDEN = process.env.CADENCE_GOLDEN ?? ''
 /** The six ranges of 2,000 frames: the reference episode over its opening credits, its "alone" run and a moved shot,
- * a steady overlay; Log Horizon's mended pans, its opening credits with an overlay's cut, its long "alone" run. */
-export const RANGES = ['ep-22800', 'ep-19500', 'ep-2500', 'lh-8600', 'lh-2500', 'lh-25000']
+ * a steady overlay; Log Horizon's mended pans, its opening credits with an overlay's cut, its long "alone" run. And
+ * the checker's (wire1), one the author did not use: Yani Neko (H.264) from 3000, its run's busiest stretch of cuts
+ * (71) with a moved shot (3195 to 3308). */
+export const RANGES = ['ep-22800', 'ep-19500', 'ep-2500', 'lh-8600', 'lh-2500', 'lh-25000', 'yn-3000']
 export const folder = (range: string) => join(GOLDEN, 'cuts', range)
 export const have = (range: string) => GOLDEN !== '' && existsSync(join(folder(range), 'range.json'))
 

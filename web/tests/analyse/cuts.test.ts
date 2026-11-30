@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vite-plus/test'
 
-import { gridOf, judgeOf, offerOf, overlayOf, REF, setOrder, start, step, WEIGHTS } from '../../src/analyse/cuts.ts'
+import { blank, goes, gridOf, judgeOf, offerOf, overlayOf, REF, setOrder, start, step, WEIGHTS } from '../../src/analyse/cuts.ts'
 import { callsOf, f32File, framesOf, have, hexOf, maskOf, pairsOf, RANGES, rangeOf, replay, stepOf } from './cuts-golden.ts'
 
 // The cut finder's host rules (src/analyse/cuts.ts) against the reference at the golden cases' commit: its constants,
@@ -97,6 +97,29 @@ describe.for(RANGES)('the golden range %s', (range) => {
     }
     expect(cuts).toEqual(meta.cuts)
     expect([...book.keys()].filter((k) => !used.has(k))).toEqual([])
+  })
+})
+
+describe('_goes', () => {
+  // `if a - j - 1 not in held: break`: no golden range reaches it (wire1's mutation stayed green), so it is held here
+  const asked: [number, number][] = []
+  const ops = {
+    motion: async () => ({ x: 0.5, motion: [0, 1, 1] as [number, number, number] }),
+    share: async (c: number, d: number) => { asked.push([c, d]); return 0.9 },
+    layout: async () => 1,
+  } as unknown as Parameters<typeof goes>[3]
+  const called = { ...blank(), tells: 0.5, unexplained: 0.9, cut: true, back: 3 }
+  it('stops at a frame before the pair that is not held: no share asked, the cut stands', async () => {
+    asked.length = 0
+    const p = await goes(called, 20, new Set([17, 18, 19]), ops)
+    expect(asked).toEqual([])
+    expect([p.cut, p.before, p.at]).toEqual([true, null, null])
+  })
+  it('asks the nearest pair before that is held, and mends', async () => {
+    asked.length = 0
+    const p = await goes(called, 20, new Set([16, 17, 18, 19]), ops)
+    expect(asked).toEqual([[16, 17]])
+    expect([p.cut, p.before, p.at]).toEqual([false, 0.9, 1])
   })
 })
 

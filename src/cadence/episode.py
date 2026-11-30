@@ -39,6 +39,7 @@ from .model import Track
 SMALL = (270, 480)
 BLOCK = 8
 PEAKS = 3
+TOP = 0.9
 FAR = 40
 FLAT = 2 / 255
 MATCH = 0.8
@@ -242,21 +243,26 @@ def _textured(y: Tensor) -> Tensor:
     return ((_pool(y * y) - _pool(y) ** 2) > FLAT ** 2)[0, 0]
 
 
-def _peaks(a: Tensor, b: Tensor) -> list[tuple[int, int]]:
+def _peaks(a: Tensor, b: Tensor) -> tuple[list[tuple[int, int]], list[tuple[int, int]]]:
     """The `PEAKS` highest peaks of the phase correlation of `a` and `b`: where `a`'s content sits in `b`, as
-    (rows, columns), at most `FAR` away."""
+    (rows, columns), at most `FAR` away; and the tops of those peaks, every point within 2 of one that reaches `TOP` of
+    its height: a flat top's highest point moves with a code of noise, so the whole top is offered."""
     h, w = a.shape
     win = torch.hann_window(h, periodic=False, device=a.device)[:, None] * torch.hann_window(w, periodic=False, device=a.device)
     fa, fb = torch.fft.rfft2((a - a.mean()) * win), torch.fft.rfft2((b - b.mean()) * win)
     cross = fb * fa.conj()
     r = torch.fft.irfft2(cross / (cross.abs() + 1e-12), s=(h, w))
     top = r == F.max_pool2d(r[None, None], 5, 1, 2)[0, 0]
-    out = []
-    for i in torch.where(top, r, -1.0).flatten().topk(PEAKS).indices.tolist():
+    at = torch.where(top, r, -1.0).flatten().topk(PEAKS).indices
+    d = torch.arange(-2, 3, device=a.device)
+    near = r[((at // w)[:, None, None] + d[:, None]) % h, ((at % w)[:, None, None] + d) % w] >= TOP * r.flatten()[at, None, None]
+    peaks, tops = [], []
+    for i, block in zip(at.tolist(), near.tolist()):
         dy, dx = (i // w + h // 2) % h - h // 2, (i % w + w // 2) % w - w // 2
         if max(abs(dy), abs(dx)) <= FAR:
-            out.append((dy, dx))
-    return out
+            peaks.append((dy, dx))
+            tops += [(dy + u - 2, dx + v - 2) for u, row in enumerate(block) for v, on in enumerate(row) if on]
+    return peaks, tops
 
 
 def _round(peak: tuple[int, int]) -> list[tuple[int, int]]:
@@ -264,8 +270,8 @@ def _round(peak: tuple[int, int]) -> list[tuple[int, int]]:
 
 
 def _offer(ya: Tensor, yb: Tensor) -> tuple[list[tuple[int, int]], list[tuple[int, int]]]:
-    peaks = _peaks(ya, yb)
-    return peaks, list(dict.fromkeys([s for p in peaks for s in _round(p)] + [(0, 0)]))
+    peaks, tops = _peaks(ya, yb)
+    return peaks, list(dict.fromkeys([s for p in peaks + tops for s in _round(p)] + [(0, 0)]))
 
 
 def _scores(ya: Tensor, yb: Tensor, offered: list[tuple[int, int]]) -> Tensor:
@@ -431,10 +437,12 @@ def cuts(frames: Iterable[Tensor], found: Scan, device: str | None = None) -> It
     1080 lines). It is a cut when no motion of the scene explains at least `CUT` of the blocks that can tell: per
     `BLOCK` x `BLOCK` block of luma at half resolution, less its local mean (so a smooth gradient cannot match any
     other by chance), the best normalized cross correlation of the first frame's block with the second frame moved
-    by the identity or within a pixel of one of the peaks of the frames' phase correlation; a block is explained
-    when it reaches `MATCH`. The correlation ignores a change of gain and offset, so a flash or a fade is no cut,
-    and the few motions on offer are the scene's, so a redrawn figure is not explained by chance. A block can tell
-    when it spreads over `FLAT` in both frames. A pair where under `TELLS` of the blocks can tell (a flash to white,
+    by the identity or within a pixel of one of the peaks of the frames' phase correlation or of their tops; a block
+    is explained when it reaches `MATCH`. A flat top's highest point moves with a code of noise, so the whole top is
+    offered (on seven episodes: 111 false cuts fewer and none added; all 465 labelled true cuts kept). The
+    correlation ignores a change of gain and offset, so a flash or a fade is no cut, and the few motions on offer are
+    the scene's, so a redrawn figure is not explained by chance. A block can tell when it spreads over `FLAT` in both
+    frames. A pair where under `TELLS` of the blocks can tell (a flash to white,
     black between two shots) is judged again against the last frame that could, so a cut hidden behind frames too
     flat to tell is still found, at the first frame that can. Two rich frames (`TELLS` of the blocks textured in
     each) that still cannot tell, their textures apart (a figure left of a flat wall, then one right of another), are

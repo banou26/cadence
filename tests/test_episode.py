@@ -350,6 +350,55 @@ def test_a_pairs_lead_motion_is_its_highest_peak_with_the_share_of_the_telling_b
     assert apart.lead is None and apart.led == 0 and apart.tells >= episode.TELLS and apart.unexplained < 0.2
 
 
+def noisy(frame, seed):
+    """`frame` with -1, 0 or +1 code of 8 bits added to each value."""
+    codes = torch.randint(-1, 2, frame.shape, generator=torch.Generator().manual_seed(seed))
+    return (frame.int() + 257 * codes.to(frame.device)).clamp(0, 65535).to(torch.uint16)
+
+
+def strips(shifts, seed=1):
+    """Cells over the frame, and the frame again cut in columns at the `shifts`' first columns, each piece moved by its
+    shift (rows, columns, in the scan's pixels)."""
+    whole = cells(seed, SIZE[1] + 64, SIZE[0] + 64)
+    at = lambda dy, dx, x0, x1: whole[32 - dy:32 - dy + SIZE[0], 32 - dx + x0:32 - dx + x1]
+    ends = [x for _, _, x in shifts[1:]] + [SIZE[1]]
+    return [io.to_u16(f.expand(3, -1, -1)) for f in (at(0, 0, 0, SIZE[1]), torch.cat(
+        [at(dy, dx, x, end) for (dy, dx, x), end in zip(shifts, ends)], 1))]
+
+
+def test_a_flat_topped_peak_is_offered_whole_so_a_code_of_noise_does_not_move_what_it_explains(device):
+    """The left half of the frame moves (6, 10) px, the middle (10, 8) and the right (12, 6): the correlation's peaks at
+    (3, 5) and (5, 4) of the luma are 2 apart and of one height, so a code of noise picks the higher, and its 3 x 3
+    round explains its strips alone (0.525 or 0.556 unexplained). The whole top is offered: the same share under
+    every noise, and a small one."""
+    pair = strips([(6, 10, 0), (10, 8, 229), (12, 6, 320)])
+    ys = [[episode._luma(episode._small(noisy(f.to(device), 2 * seed + k))) for k, f in enumerate(pair)] for seed in range(8)]
+    judged = [episode._judge(*y)[0] for y in ys]
+    assert {p.lead for p in judged} == {(3, 5), (5, 4)}
+    assert max(p.unexplained for p in judged) - min(p.unexplained for p in judged) < 0.005
+    assert max(p.unexplained for p in judged) < 0.15
+
+
+def test_the_shifts_offered_for_a_sharp_peak_are_its_round_as_before(device):
+    """A pan of (8, 12) px over the whole frame, and the lead pair's two thirds moved beside a third held: each peak's
+    top is the peak alone, so what is offered is the rounds of the peaks and the identity, as before tops were."""
+    whole = cells(11, SIZE[1] + 16)
+    for pair in (strips([(8, 12, 0)]), [laid((0, whole[:, 16:])), laid((0, whole[:, :320]), (320, whole[:, 336:]))]):
+        ya, yb = (episode._luma(episode._small(f.to(device))) for f in pair)
+        peaks, offered = episode._offer(ya, yb)
+        assert episode._peaks(ya, yb)[1] == peaks
+        assert offered == list(dict.fromkeys([s for p in peaks for s in episode._round(p)] + [(0, 0)]))
+
+
+def test_a_true_cut_stays_a_cut_with_the_tops_offered(device):
+    """Two unrelated pictures of cells, and the same with the second's cells grown to 8 px: the tops of their noise
+    peaks explain next to nothing."""
+    for second in (cells(2, SIZE[1]), cells(2, SIZE[1] // 2, SIZE[0] // 2).repeat_interleave(2, 0).repeat_interleave(2, 1)):
+        ya, yb = (episode._luma(episode._small(io.to_u16(f.expand(3, -1, -1)).to(device))) for f in (cells(1, SIZE[1]), second))
+        pair = episode._judge(ya, yb)[0]
+        assert pair.cut and pair.unexplained > 0.95, pair
+
+
 def view(big, scale=1.0, dx=0.0):
     """The middle of `big` at the scan's small size, enlarged `scale` times about its centre and moved `dx` px."""
     (h, w), (sh, sw) = big.shape, SIZE
@@ -408,11 +457,13 @@ alike = lambda: [cells(1, 672)[:, 4 * k:4 * k + 480] for k in range(6)] + [cells
 green = lambda seed, flip: torch.stack([torch.full(SIZE, 0.4), torch.cat([cells(seed, 240, lo=0.15, span=0.1), cells(
     seed + 1, 240, lo=0.65, span=0.1)][::1 - 2 * flip], 1), torch.full(SIZE, 0.4)])
 MOTION = {
-    'a painting pushed in 5% a frame: one shot': (lambda: [view(big(), 1.05 ** k) for k in range(12)], [0, 1], [2, 3, 4, 5, 6, 7]),
-    'the painting pulled back 5% a frame': (lambda: [view(big(), 1.6 / 1.05 ** k) for k in range(12)], [0], [2, 5]),
+    'a painting pushed in 5% a frame: one shot, its first pair too (the flat top of the push offered whole)': (
+        lambda: [view(big(), 1.05 ** k) for k in range(12)], [0], [4, 6]),
+    'the painting pushed in 7% a frame': (lambda: [view(big(), 1.07 ** k) for k in range(12)], [0, 1], list(range(2, 12))),
+    'the painting pulled back 7% a frame': (lambda: [view(big(), 1.6 / 1.07 ** k) for k in range(12)], [0, 1], [2, *range(5, 12)]),
     'the push-in through four black frames: judged across them, then asked of black pairs before': (
-        lambda: [view(big(), 1.05 ** k) for k in range(6)] + [torch.zeros(SIZE)] * 4 + [view(big(), 1.05 ** k) for k in range(6, 10)],
-        [0, 1, 11], [2, 3, 4, 5, 10]),
+        lambda: [view(big(), 1.07 ** k) for k in range(6)] + [torch.zeros(SIZE)] * 4 + [view(big(), 1.07 ** k) for k in range(6, 10)],
+        [0, 1, 11], [2, 3, 4, 5, 10, 12, 13]),
     'the push-in under cells over its middle half redrawn on twos: where the one motion is the push': (
         lambda: [over(view(big(), 1.05 ** k), (slice(None), slice(120, 360), cells(500 + k // 2, 240))) for k in range(12)],
         [0, 2, 6], [4, 8, 10]),

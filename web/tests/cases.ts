@@ -7,16 +7,18 @@ import { join } from 'node:path'
 
 export const GOLDEN = process.env.CADENCE_GOLDEN ?? ''
 
-/** The 14 golden shots by set, with the run's shot numbers (ep: run 1867, ys: run 1863). */
+/** The 15 golden shots by set, with the run's shot numbers (ep: run 1867, ys: run 1863, wi: run 1874, Wistoria 826, the
+ * case the border repair of 72d69fd was made for: a flash next door left a line along the moved band). */
 export const SHOTS: [string, number][] = [
   ['ep', 40], ['ep', 44], ['ep', 45], ['ep', 205], ['ep', 227], ['ep', 247], ['ep', 348], ['ep', 498],
-  ['ys', 175], ['ys', 177], ['ys', 178], ['ys', 996], ['ys', 1091], ['ys', 83],
+  ['ys', 175], ['ys', 177], ['ys', 178], ['ys', 996], ['ys', 1091], ['ys', 83], ['wi', 826],
 ]
 
 export type Axis = { d: number, base: number, frac: number, whole: boolean }
 export type Output = {
   k: number, t: number, thex: string, n: number, other: number | null, r: number[], translation: boolean, x?: Axis, y?: Axis
-  fill: [number, number][], missing: number, unfilled: number, bad: number, ghost: number, fits: number, changed: number
+  /** the frames refused somewhere on the border (since the border repair) */
+  fill: [number, number][], refused?: number[], missing: number, unfilled: number, bad: number, ghost: number, fits: number, changed: number
   far: number, guarded: number, u16: string, codes: string
 }
 export type Case = {

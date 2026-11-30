@@ -8,7 +8,7 @@ import type { Rect } from '../../src/render/host.ts'
 
 import { parseShot } from '../../src/record/index.ts'
 import { instantsOf, stepOf } from '../../src/record/timeline.ts'
-import { planOf, rectOf, shotOf } from '../../src/render/host.ts'
+import { planOf, rectOf, shotOf, sidesOf } from '../../src/render/host.ts'
 import { bitsOf, caseOf, GOLDEN, haveCase, SHOTS, u8Of } from '../cases.ts'
 
 // What the host makes for an output, against the golden cases (tools/record.py case): what frame n shows of a
@@ -51,8 +51,9 @@ describe.skipIf(!GOLDEN)('the host\'s plan of every output of the golden shots',
         if (s.tracks[s.lead]!.model === 'translation') expect(bitsOf(plan.lead.x.frac)).toBe(bitsOf(o.x!.frac))
         else expect(Math.abs(plan.lead.x.frac - o.x!.frac)).toBeLessThanOrEqual(1e-11)
       }
-      if (plan.rect) {
-        expect(W * H - area(plan.rect)).toBe(o.missing)
+      if (plan.rect) expect(W * H - area(plan.rect)).toBe(o.missing)
+      // (since the border repair a frame may be refused on a side, which the card judges: the replay holds where none is)
+      if (plan.rect && !o.refused?.length) {
         const { fill, unfilled } = replay(plan.rect, plan.candidates)
         expect(fill).toEqual(o.fill)
         expect(unfilled).toBe(o.unfilled)
@@ -95,6 +96,43 @@ describe('a made-up shot of four tracks', () => {
     const plan = planOf(s, frames - 1 + 0.4)
     expect(plan.readings.map((r) => r.frame)).toEqual([9, 9, 9, 9])
     expect(plan.lead.x.d).toBeCloseTo(-0.4 * 7.25, 12)
+  })
+
+  it('the border repair (band1): every frame within FAR tried, nearest first, kept unless frame n shows all it shows; each judged by M(m) M(n)^-1', () => {
+    const plan = planOf(s, 4.4)
+    // t 4.4, n 4: the frames of the shot but n, nearest first (the lead pans 7.25 px a frame: what the frames before n
+    // show, frame n shows; the keepAll list has them in order)
+    expect(plan.candidates.map((c) => c.m)).toEqual([5, 6, 7, 8, 9])
+    expect(planOf(s, 4.4, true).candidates.map((c) => c.m)).toEqual([5, 3, 6, 2, 7, 1, 8, 0, 9])
+    for (const c of plan.candidates) {
+      expect([c.judge.r[2], c.judge.r[5]]).toEqual([7.25 * (c.m - 4), 0.5 * (c.m - 4)])
+      expect(c.positions?.xs.length).toBe(W)
+    }
+    // a candidate inside an earlier one's rectangle is kept (that one may be refused); inside frame n's, dropped
+    const still = shotOf(parseShot({ frames: [0, 2], first: 0, outputs: 7, verdict: 'moved', moved: { tau: 0, lead: 0, tracks: [{ model: 'translation', support: 1, matrices: [1, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0, 2, 0, 1, 0, 0, 0, 1, 1, 0, 2.5, 0, 1, 0, 0, 0, 1].flat() }] } }, 0, [H, W]))
+    expect(planOf(still, 0.4).candidates.map((c) => c.m)).toEqual([1, 2])
+  })
+
+  it('the side of a bare pixel: the largest of -sx, sx - (w - 1), -sy, sy - (h - 1), the first on a tie, as doubles', () => {
+    // a move 2.5 px left and 2.5 px down: columns past the right edge, rows past the top; on the corner's diagonal a tie
+    const a = [1, 0, 2.5, 0, 1, -2.5, 0, 0, 1]
+    const { x, y } = sidesOf(a, [H, W])
+    const sideAt = (px: number, py: number) => {
+      const [xh, xl, xs] = [x[3 * px]!, x[3 * px + 1]!, x[3 * px + 2]!], [yh, yl, ys] = [y[3 * py]!, y[3 * py + 1]!, y[3 * py + 2]!]
+      return xh > yh || (xh === yh && xl >= yl) ? xs : ys
+    }
+    const truth = (px: number, py: number) => {
+      const sx = px + 2.5, sy = py - 2.5
+      const past = [-sx, sx - (W - 1), -sy, sy - (H - 1)]
+      return past.indexOf(Math.max(...past))
+    }
+    for (const [px, py] of [[W - 1, 0], [W - 2, 1], [W - 3, 0], [W - 1, 2], [W - 1, 500], [900, 0], [W - 2, 0], [W - 1, 1]]) expect(sideAt(px!, py!)).toBe(truth(px!, py!))
+    // the tie on the diagonal goes to the column's side (right comes before top)
+    expect(sideAt(W - 2, 1)).toBe(1)
+    // a past beyond float32's precision is still ordered: hi equal, lo apart
+    const fine = sidesOf([1, 0, 1 + 1e-9, 0, 1, -(1 + 0.5e-9), 0, 0, 1], [H, W])
+    expect(fine.x[3 * (W - 1)]).toBe(fine.y[0])
+    expect(fine.x[3 * (W - 1) + 1]! > fine.y[1]!).toBe(true)
   })
 
   it('the lead\'s rectangle: a shift of a tenth of a pixel makes a whole column missing, 1e-6 does not', () => {

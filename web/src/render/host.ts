@@ -8,10 +8,17 @@ import type { Curve, Matrix, Track } from '../record/track.ts'
 import { f32, unnormalized, WHITE } from '../host.ts'
 import { UNIT } from '../source/host.ts'
 import { bracketsOf, nearest } from '../record/timeline.ts'
-import { axisOf, curveOf, isTranslation, normalized, readingOf, sample, stands, taps } from '../record/track.ts'
+import { axisOf, curveOf, isTranslation, matrixOf, normalized, readingOf, sample, stands, taps } from '../record/track.ts'
 
 /** render.FAR: frames over 12 from t never fill a border pixel. */
 export const FAR = 12
+/** render.RING, OTHER, OFF, LEVEL (72d69fd, out/agents/review-border1/browser.md): a frame fills a side of the border
+ * only where it shows frame n's picture along that side's RING outer pixels: refused when over OTHER of them lie over
+ * OFF outside its 3 x 3, or when their mean lift is over LEVEL. */
+export const RING = 8
+export const OTHER = 0.2
+export const OFF32 = f32(24 / 255)
+export const LEVEL = 4 / 255
 /** evaluate.NEAR as the card compares it. */
 export const NEAR32 = f32(24 / 255)
 /** The working values' gain (the reference's scale: white at WHITE of 65535) and its inverse, which the last step
@@ -32,7 +39,15 @@ export type Move = { r: Matrix, translation: boolean, x: Axis, y: Axis, e: Float
  * the card decides per pixel. */
 export type Rect = [number, number, number, number]
 
-export type Candidate = { m: number, move: Move, rect?: Rect }
+/** A frame that may fill the border: how it is moved to the instant (and the output pixels it shows, where that is a
+ * rectangle), and how frame n's pixels are read in it to judge it (`judge`: M(m) M(n)^-1, its bilinear positions where
+ * separable, as a reading's). */
+export type Candidate = { m: number, move: Move, rect?: Rect, judge: Move, positions?: Positions }
+export type Positions = { xs: Float32Array, ys: Float32Array, inX: Uint8Array, inY: Uint8Array }
+/** The side of a bare output pixel under a separable lead (render._single: the argmax of -sx, sx - (w - 1), -sy,
+ * sy - (h - 1), the first on a tie): per column its larger past and which (0 left, 1 right), per row (2 top, 3
+ * bottom); each past as two float32 (hi, lo) so that the card compares the doubles. */
+export type Sides = { x: Float32Array, y: Float32Array }
 
 export type Kind = 'own' | 'stands' | 'carried'
 
@@ -41,12 +56,14 @@ export type Kind = 'own' | 'stands' | 'carried'
  * position of every column then every row (grid_sample's, float32), and whether each lies inside the frame. */
 export type Reading = {
   frame: number, track: number, a: Matrix, kind: Kind, stands: boolean, move: Move
-  positions?: { xs: Float32Array, ys: Float32Array, inX: Uint8Array, inY: Uint8Array }
+  positions?: Positions
 }
 
 export type Plan = {
   /** the lead's move, its index among the tracks, and what frame n shows under it where that is a rectangle */
   t: number, n: number, other: number | undefined, lead: Move, leadTrack: number, rect?: Rect
+  /** where the lead is separable: the side of every bare pixel, by its column and its row */
+  sides?: Sides
   candidates: Candidate[], readings: Reading[]
   /** sample(track, t) of every track */
   samples: Matrix[]
@@ -95,7 +112,7 @@ export const rectOf = (a: Matrix, [h, w]: [number, number]): Rect => {
 const within = (inner: Rect, outer: Rect) =>
   inner[0] === inner[1] || (inner[0] >= outer[0] && inner[1] <= outer[1] && inner[2] >= outer[2] && inner[3] <= outer[3])
 
-const positionsOf = (a: Matrix, [h, w]: [number, number]) => {
+const positionsOf = (a: Matrix, [h, w]: [number, number]): Positions => {
   const xs = new Float32Array(w), ys = new Float32Array(h), inX = new Uint8Array(w), inY = new Uint8Array(h)
   for (let x = 0; x < w; x++) {
     const s = sxOf(a, x)
@@ -108,6 +125,28 @@ const positionsOf = (a: Matrix, [h, w]: [number, number]) => {
     inY[y] = s >= -0.5 && s <= h - 0.5 ? 1 : 0
   }
   return { xs, ys, inX, inY }
+}
+
+/** A double as two float32: hi, then what is left of it. */
+const split = (v: number) => {
+  const hi = f32(v)
+  return [hi, f32(v - hi)]
+}
+
+/** The sides of a separable lead's bare pixels, by column and by row (`Sides`). */
+export const sidesOf = (a: Matrix, [h, w]: [number, number]): Sides => {
+  const x = new Float32Array(3 * w), y = new Float32Array(3 * h)
+  for (let i = 0; i < w; i++) {
+    const s = sxOf(a, i), left = -s, right = s - (w - 1)
+    const [hi, lo] = split(Math.max(left, right))
+    x.set([hi!, lo!, left >= right ? 0 : 1], 3 * i)
+  }
+  for (let i = 0; i < h; i++) {
+    const s = syOf(a, i), top = -s, bottom = s - (h - 1)
+    const [hi, lo] = split(Math.max(top, bottom))
+    y.set([hi!, lo!, top >= bottom ? 2 : 3], 3 * i)
+  }
+  return { x, y }
 }
 
 /** The shot's tracks with their curves, made once. */
@@ -133,14 +172,19 @@ export const planOf = (s: Moved, t: number, keepAll = false): Plan => {
   // render._fill: every frame but n within FAR of t, nearest first, the earlier of two equally near
   const order = Array.from({ length: count }, (_, m) => m).filter((m) => m !== n && Math.abs(m - t) <= FAR)
     .sort((p, q) => Math.abs(p - t) - Math.abs(q - t) || p - q)
+  const back = matrixOf(leadTrack, n)
   const candidates: Candidate[] = []
   for (const m of order) {
     const am = readingOf(leadTrack, m, samples[lead]!)
-    const c: Candidate = { m, move: moveOf(am), rect: separable(am) ? rectOf(am, size) : undefined }
-    // a candidate whose rectangle lies inside frame n's, or inside a kept earlier one's, is never the first to show a
-    // missing pixel: dropped (only where both are rectangles)
-    const covered = c.rect && ((rect && within(c.rect, rect)) || candidates.some((p) => p.rect && within(c.rect!, p.rect)))
-    if (keepAll || !covered) candidates.push(c)
+    const j = readingOf(leadTrack, m, back)
+    const c: Candidate = { m, move: moveOf(am), rect: separable(am) ? rectOf(am, size) : undefined, judge: moveOf(j) }
+    // a candidate whose rectangle lies inside frame n's shows no bare pixel: it is never tried, never judged (since the
+    // border repair one inside an earlier candidate's is kept: that one may be refused)
+    const covered = c.rect && rect && within(c.rect, rect)
+    if (keepAll || !covered) {
+      if (separable(j)) c.positions = positionsOf(j, size)
+      candidates.push(c)
+    }
   }
   const readings: Reading[] = []
   for (const f of now) {
@@ -153,7 +197,7 @@ export const planOf = (s: Moved, t: number, keepAll = false): Plan => {
       })
     })
   }
-  return { t, n, other: now.find((f) => f !== n), lead: move, leadTrack: lead, rect, candidates, readings, samples }
+  return { t, n, other: now.find((f) => f !== n), lead: move, leadTrack: lead, rect, ...(rect && { sides: sidesOf(a, size) }), candidates, readings, samples }
 }
 
 /** The host's model of the card's texel() for the tab's own bytes (render.wgsl): each byte through UNIT, each product

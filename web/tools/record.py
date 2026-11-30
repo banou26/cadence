@@ -178,18 +178,59 @@ def mirror(frames, tracks, lead, tau, instants, mods):
         missing = ~render.shows(a, (H, W), frames.device)
         came = torch.full((H, W), -128, dtype=torch.int16, device=frames.device)
         came[missing] = 127
-        left, back, fill = missing.clone(), geometry.inv(tracks_.sample(lead, t)), []
-        for m in sorted(range(count), key=lambda m: (abs(m - t), m)):
-            if not left.any() or abs(m - t) > render.FAR:
-                break
-            if m == n:
-                continue
-            shown = render.shows(lead.matrices[m] @ back, (H, W), frames.device)
-            take = left & shown
-            if take.any():
-                fill.append([m, int(take.sum())])
-                came[take] = m - n
-            left = left & ~shown
+        back = geometry.inv(tracks_.sample(lead, t))
+        order = [m for m in sorted(range(count), key=lambda m: (abs(m - t), m)) if m != n and abs(m - t) <= render.FAR]
+        if hasattr(render, 'RING'):
+            # render._single since 72d69fd: a side at a time, a frame taken only where it shows frame n's picture along
+            # that side's RING outer pixels; what only refused frames show keeps the moved frame (out/agents/
+            # review-border1/browser.md). render._single's own judging, made again here for the map
+            here = io.to_float(frames[n])
+            sx, sy = geometry.grid(a, (H, W), frames.device)
+            past = torch.stack([-sx, sx - (W - 1), -sy, sy - (H - 1)])
+            side = torch.where(past.amax(0) > 1e-6, past.argmax(0), -1)
+            residuals, refused = {}, set()
+
+            def agrees(m, ring):
+                if m not in residuals:
+                    there = io.to_float(frames[m])[None]
+                    pooled = torch.cat([-F.max_pool2d(-there, 3, 1, 1)[0], F.max_pool2d(there, 3, 1, 1)[0]])
+                    bounds, inside = geometry.sample(pooled, lead.matrices[m] @ geometry.inv(lead.matrices[n]))
+                    above, below = (here - bounds[3:]).clamp(min=0), (bounds[:3] - here).clamp(min=0)
+                    residuals[m] = (above + below).amax(0), inside, (above - below).mean(0)
+                off, inside, lift = (x[ring] for x in residuals[m])
+                c = int(inside.sum())
+                if int((inside & (off > render.OFF)).sum()) > render.OTHER * c or abs(float(lift[inside].sum())) > render.LEVEL * c:
+                    refused.add(m)
+                    return False
+                return True
+
+            left = torch.zeros((H, W), dtype=torch.bool, device=frames.device)
+            R = render.RING
+            for i, ring in enumerate(((slice(None), slice(0, R)), (slice(None), slice(W - R, W)), (slice(0, R),), (slice(H - R, H),))):
+                open_ = side == i
+                for m in order:
+                    if not open_.any():
+                        break
+                    shown = render.shows(lead.matrices[m] @ back, (H, W), frames.device)
+                    take = open_ & shown
+                    if not take.any() or not agrees(m, ring):
+                        continue
+                    came[take] = m - n
+                    open_ = open_ & ~shown
+                left |= open_
+            fill = [[m, int((came == m - n).sum())] for m in order if int((came == m - n).sum())]
+            refused = sorted(refused)
+        else:
+            left, fill, refused = missing.clone(), [], []
+            for m in order:
+                if not left.any():
+                    break
+                shown = render.shows(lead.matrices[m] @ back, (H, W), frames.device)
+                take = left & shown
+                if take.any():
+                    fill.append([m, int(take.sum())])
+                    came[take] = m - n
+                left = left & ~shown
         readings = evaluate._readings(frames, tracks, t, tau, None, kept, None, warped)
         memo = {}
         bad = evaluate._unexplained(image, readings, memo)
@@ -205,7 +246,7 @@ def mirror(frames, tracks, lead, tau, instants, mods):
         fits = bad & (off <= evaluate.NEAR) & ((near - around).abs().amax(0) < (held - around).abs().amax(0))
         assert torch.equal(torch.where(fits, near, held), written)
         yield {'t': t, 'n': n, 'image': image, 'moved': moved, 'written': written, 'missing': missing, 'unfilled': left,
-               'came': came, 'fill': fill, 'bad': bad, 'ghost': ghost, 'fits': fits, 'a': a}
+               'came': came, 'fill': fill, 'refused': refused, 'bad': bad, 'ghost': ghost, 'fits': fits, 'a': a}
 
 
 def codes(written: torch.Tensor, display: torch.Tensor) -> torch.Tensor:
@@ -277,7 +318,7 @@ def case_main(argv: list[str]):
                     stands.append(int(bool(torch.allclose(am, eye, atol=1e-6))))
             u16 = io.to_u16(o['written'])
             far = int(((o['came'] != -128) & (o['came'] != 127) & ~torch.isin(o['came'] + n, torch.tensor(now, device='cuda'))).sum())
-            row |= {'fill': o['fill'], 'missing': int(o['missing'].sum()), 'unfilled': int(o['unfilled'].sum()),
+            row |= {'fill': o['fill'], 'refused': o['refused'], 'missing': int(o['missing'].sum()), 'unfilled': int(o['unfilled'].sum()),
                     'bad': int(o['bad'].sum()), 'ghost': int(o['ghost'].sum()), 'fits': int(o['fits'].sum()),
                     'changed': int((o['written'] != o['image']).any(0).sum()), 'far': far,
                     'guarded': int((o['bad'] | o['ghost']).sum()),

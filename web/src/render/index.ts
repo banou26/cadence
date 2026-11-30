@@ -19,9 +19,17 @@ export const LAYERS = 32
 const READINGS = 16
 const CANDIDATES = 24
 const MOVE_WORDS = 36
-const PLAN_WORDS = 8 + MOVE_WORDS + CANDIDATES * (4 + MOVE_WORDS) + READINGS * (8 + MOVE_WORDS)
-/** Per reading, its columns' and rows' positions and whether each lies inside: 2 (W + H) floats. */
+const CANDIDATE_WORDS = 4 + 2 * MOVE_WORDS
+const PLAN_WORDS = 8 + MOVE_WORDS + CANDIDATES * CANDIDATE_WORDS + READINGS * (8 + MOVE_WORDS)
+/** Per reading, and per candidate to judge it, its columns' and rows' positions and whether each lies inside: 2 (W + H)
+ * floats. After them the sides of a separable lead's bare pixels: 3 (W + H). */
 const POSITIONS = 2 * (W + H)
+const SIDES_AT = (READINGS + CANDIDATES) * POSITIONS
+const POSITION_WORDS = SIDES_AT + 3 * (W + H)
+/** The border's judging (render.wgsl `tally`): 8 words, then 4 a candidate and side. */
+const TALLY_WORDS = 8 + 4 * 4 * CANDIDATES
+/** The longest ring of a side (RING rows of W), in workgroups of 256. */
+const RING_GROUPS = Math.ceil((8 * W) / 256)
 /** Plans in flight: every job of one submit needs its own (writeBuffer lands before the submit runs). */
 const SLOTS = 32
 
@@ -55,7 +63,7 @@ export const engine = async (g: Gpu, source: Source, table?: Float32Array) => {
     })
     pipes.set(entry, pipe)
   }
-  await Promise.all(['prepare', 'rows', 'columns', 'zoom', 'borderA', 'borderB', 'codes', 'repeated', 'u16s'].map((e) => make(e)))
+  await Promise.all(['prepare', 'rows', 'columns', 'zoom', 'clearTally', 'need', 'judge', 'fill', 'borderA', 'borderB', 'codes', 'repeated', 'u16s'].map((e) => make(e)))
   await make('u16s:repeat', { REPEAT: 1 })
 
   const store = device.createTexture({
@@ -73,7 +81,9 @@ export const engine = async (g: Gpu, source: Source, table?: Float32Array) => {
   const picture = () => buffer(W * H * 16)
   const P = picture(), tmp = picture(), movedBuffer = picture(), sideV = picture(), sideN = picture()
   const dummies = Array.from({ length: 6 }, () => buffer(16))
-  const slots = Array.from({ length: SLOTS }, () => ({ plan: buffer((PLAN_WORDS + READINGS * POSITIONS) * 4) }))
+  const slots = Array.from({ length: SLOTS }, () => ({ plan: buffer((PLAN_WORDS + POSITION_WORDS) * 4) }))
+  const tally = buffer(TALLY_WORDS * 4)
+  const positions = new Float32Array(POSITION_WORDS)
   let slot = 0
 
   /** The repair of the tab's frames (ignored for the reference's). */
@@ -133,14 +143,29 @@ export const engine = async (g: Gpu, source: Source, table?: Float32Array) => {
       u[5] = plan.readings.length
       writeMove(u, f, i, 8, plan.lead, plan.rect)
       plan.candidates.forEach((c, k) => {
-        const at = 8 + MOVE_WORDS + k * (4 + MOVE_WORDS)
+        const at = 8 + MOVE_WORDS + k * CANDIDATE_WORDS
         u[at] = layerOf(base + c.m)
         i[at + 1] = c.m - plan.n
+        u[at + 2] = c.positions ? 1 : 0
+        u[at + 3] = (READINGS + k) * POSITIONS
         writeMove(u, f, i, at + 4, c.move, c.rect)
+        writeMove(u, f, i, at + 4 + MOVE_WORDS, c.judge)
+        if (c.positions) {
+          const p = c.positions, o = (READINGS + k) * POSITIONS
+          positions.set(p.xs, o)
+          positions.set(p.ys, o + W)
+          positions.set(Float32Array.from(p.inX), o + W + H)
+          positions.set(Float32Array.from(p.inY), o + 2 * W + H)
+        }
       })
-      const positions = new Float32Array(READINGS * POSITIONS)
+      if (plan.sides) {
+        u[6] = 1
+        u[7] = SIDES_AT
+        positions.set(plan.sides.x, SIDES_AT)
+        positions.set(plan.sides.y, SIDES_AT + 3 * W)
+      }
       plan.readings.forEach((r, k) => {
-        const at = 8 + MOVE_WORDS + CANDIDATES * (4 + MOVE_WORDS) + k * (8 + MOVE_WORDS)
+        const at = 8 + MOVE_WORDS + CANDIDATES * CANDIDATE_WORDS + k * (8 + MOVE_WORDS)
         u[at] = layerOf(base + r.frame)
         u[at + 1] = r.kind === 'own' ? 0 : r.kind === 'stands' ? 1 : 2
         u[at + 2] = r.frame === plan.n && r.track === plan.leadTrack ? 1 : 0
@@ -156,6 +181,8 @@ export const engine = async (g: Gpu, source: Source, table?: Float32Array) => {
         }
       })
       device.queue.writeBuffer(s.plan, PLAN_WORDS * 4, positions, 0, plan.readings.length * POSITIONS)
+      if (plan.candidates.length) device.queue.writeBuffer(s.plan, (PLAN_WORDS + READINGS * POSITIONS) * 4, positions, READINGS * POSITIONS, plan.candidates.length * POSITIONS)
+      if (plan.sides) device.queue.writeBuffer(s.plan, (PLAN_WORDS + SIDES_AT) * 4, positions, SIDES_AT, 3 * (W + H))
     }
     device.queue.writeBuffer(s.plan, 0, words)
     return s
@@ -199,8 +226,12 @@ export const engine = async (g: Gpu, source: Source, table?: Float32Array) => {
     else passes.push(['rows', group(s, { src: P, dst: tmp }), frame16], ['columns', group(s, { src: tmp, dst: movedBuffer }), frame16])
     const borderCount = plan.rect ? W * H - (plan.rect[1] - plan.rect[0]) * (plan.rect[3] - plan.rect[2]) : W * H
     if (borderCount) {
-      const b = group(s, { moved, v: sideV, n: sideN })
+      // (the judging is held in the `out` binding, which the border's passes do not write otherwise)
+      const b = group(s, { moved, v: sideV, n: sideN, out: tally })
       const groups: [number] = [Math.ceil(borderCount / 256)]
+      // the fill (render._single at 72d69fd): which candidates each side needs judged, their judging on the ring, the
+      // fill a pixel at a time; then the guard
+      passes.push(['clearTally', b, [Math.ceil(TALLY_WORDS / 256)]], ['need', b, groups], ['judge', b, [RING_GROUPS, CANDIDATES * 4]], ['fill', b, groups])
       passes.push(['borderA', b, groups], ['borderB', b, groups])
     }
     passes.push(['codes', group(s, { moved, v: sideV, n: sideN, out: target }), frame16])
@@ -223,14 +254,14 @@ export const engine = async (g: Gpu, source: Source, table?: Float32Array) => {
   }
 
   const destroy = () => {
-    for (const b of [tableBuffer, colour, P, tmp, movedBuffer, sideV, sideN, ...dummies, ...slots.map((x) => x.plan)]) b.destroy()
+    for (const b of [tableBuffer, colour, P, tmp, movedBuffer, sideV, sideN, tally, ...dummies, ...slots.map((x) => x.plan)]) b.destroy()
     store.destroy()
   }
 
   return {
     put, inStore, forget, prepare, output, u16, repeated, setColour, destroy,
     /** for the tests: the border's side buffers (v and flags, then near or what is written) and the moved picture */
-    sides: { v: sideV, n: sideN, moved: movedBuffer, P },
+    sides: { v: sideV, n: sideN, moved: movedBuffer, P, tally },
     buffer, source,
   }
 }

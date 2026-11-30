@@ -21,12 +21,15 @@ struct Move {
   baseY: i32, baseX: i32, x0: i32, x1: i32, y0: i32, y1: i32, pad0: u32, pad1: u32,
   wy: array<f32, 8>, wx: array<f32, 8>, e: array<f32, 8>,
 }
-struct Candidate { layer: u32, m: i32, pad0: u32, pad1: u32, mv: Move }
+// a frame that may fill the border: mv moves it to the instant; judge reads frame n's pixels in it (M(m) M(n)^-1), from
+// the host's positions at `pos` when separable (as a reading's), else per pixel from judge.e
+struct Candidate { layer: u32, m: i32, separable: u32, pos: u32, mv: Move, judge: Move }
 // kind: 0 own (frame n), 1 stands (the other frame, read where it stands), 2 carried (the other frame, moved); lead: the
 // reading of frame n under the lead, which reads the moved picture; separable: its positions are the host's (`pos`)
 struct Reading { layer: u32, kind: u32, lead: u32, separable: u32, pos: u32, pad0: u32, pad1: u32, pad2: u32, mv: Move }
 struct Plan {
-  zero: f32, tau: f32, near: f32, layer: u32, candidates: u32, readings: u32, pad0: u32, pad1: u32,
+  // sides: 1 when the lead is separable and the sides of its bare pixels are the host's, at `sidesAt` of positions
+  zero: f32, tau: f32, near: f32, layer: u32, candidates: u32, readings: u32, sides: u32, sidesAt: u32,
   // the border's boxes: top rows [0, y0), bottom rows [y1, H), left [0, x0) and right [x1, W) of rows [y0, y1); a lead
   // that is not separable has x0 = x1 = y0 = y1 = 0: the whole frame is one box
   lead: Move,
@@ -46,7 +49,9 @@ struct Plan {
 @group(0) @binding(7) var<storage, read_write> moved: array<vec4f>;    // frame n moved by the lead, not clamped
 @group(0) @binding(8) var<storage, read_write> sideV: array<vec4f>;    // a border pixel: its image, and its flags
 @group(0) @binding(9) var<storage, read_write> sideN: array<vec4f>;    // a border pixel: near, then what is written
-@group(0) @binding(10) var<storage, read_write> out: array<u32>;       // codes (one word a pixel), or uint16 (two)
+// codes (one word a pixel), or uint16 (two); in the border's passes the judging (`tally` below). Atomic so that one
+// binding serves both: a layout holds at most 8 storage buffers (WebGPU's default limit) and this one has 8
+@group(0) @binding(10) var<storage, read_write> out: array<atomic<u32>>;
 
 fn cx(x: i32) -> i32 { return clamp(x, 0, i32(W) - 1); }
 fn cy(y: i32) -> i32 { return clamp(y, 0, i32(H) - 1); }
@@ -296,6 +301,198 @@ fn missOf(r: Reading, v: vec3f, x: i32, y: i32) -> Miss {
   return Miss(select(INF, max(max(d.r, d.g), d.b), valid), low, high);
 }
 
+// ---- the border's fill (render._single at 72d69fd; out/agents/review-border1/browser.md, lines 1 to 9)
+// A bare pixel belongs to one side (left, right, top, bottom: where its position lies farthest past the frame). Per
+// side, the frames are tried nearest first: a frame that shows a pixel still left is judged for that side once, by
+// frame n's RING outer pixels along it read in the frame, and fills what it shows only when it shows the same picture
+// there; else it fills nothing and is marked refused. A pixel no frame filled keeps the moved frame when a refused
+// frame shows it, else frame n's own pixel.
+// the tally (in `out`): [0, 4) the candidates each side needs judged (bits: a candidate that shows a bare pixel of the side), 4 the
+// candidates refused where they were tried, then per candidate c and side s at 8 + 4 (4 c + s): the ring's pixels
+// inside the frame, those over OFF, and their lift summed in fixed point (FIXED a unit)
+const RING: i32 = 8;
+const OFF: f32 = 24.0 / 255.0;   // torch compares a float32 tensor with the Python float in float32
+const LEVEL: f32 = 4.0 / 255.0;
+const FIXED: f32 = 16384.0;
+const LEFT_OPEN: u32 = 64u;
+const TALLY: u32 = 8u + 4u * 4u * CANDIDATES;
+
+fn tallyAt(c: u32, s: u32) -> u32 { return 8u + 4u * (4u * c + s); }
+
+// a double held as two float32: a >= b
+fn atLeast(ah: f32, al: f32, bh: f32, bl: f32) -> bool { return ah > bh || (ah == bh && al >= bl); }
+
+// the side of a bare pixel (0 left, 1 right, 2 top, 3 bottom)
+fn sideOf(x: i32, y: i32) -> u32 {
+  if (plan.sides == 1u) {
+    let cx3 = plan.sidesAt + 3u * u32(x);
+    let cy3 = plan.sidesAt + 3u * W + 3u * u32(y);
+    if (atLeast(plan.positions[cx3], plan.positions[cx3 + 1u], plan.positions[cy3], plan.positions[cy3 + 1u])) { return u32(plan.positions[cx3 + 2u]); }
+    return u32(plan.positions[cy3 + 2u]);
+  }
+  let d = displaced(plan.lead.e, x, y, plan.zero);
+  let sx = f32(x) + d.x;
+  let sy = f32(y) + d.y;
+  let past = array<f32, 4>(-sx, sx - f32(W - 1u), -sy, sy - f32(H - 1u));
+  var best = 0u;
+  for (var k = 1u; k < 4u; k++) { if (past[k] > past[best]) { best = k; } }
+  return best;
+}
+
+// whether candidate c fills side s (its judging summed by `judge`): refused when over OTHER of the ring's pixels inside
+// the frame lie over OFF outside its 3 x 3, or when their lift, summed, is over LEVEL a pixel (both strict; none inside
+// accepts)
+fn accepted(c: u32, s: u32) -> bool {
+  let at = tallyAt(c, s);
+  let count = bitcast<i32>(atomicLoad(&out[at]));
+  let off = bitcast<i32>(atomicLoad(&out[at + 1u]));
+  let lift = abs(f32(bitcast<i32>(atomicLoad(&out[at + 2u]))));
+  return !(5 * off > count || lift > FIXED * LEVEL * f32(count));
+}
+
+fn ringCount(s: u32) -> u32 { return select(u32(RING) * W, u32(RING) * H, s < 2u); }
+fn ringPixel(s: u32, i: u32) -> vec2i {
+  let r = u32(RING);
+  if (s == 0u) { return vec2i(i32(i % r), i32(i / r)); }
+  if (s == 1u) { return vec2i(i32(W - r + i % r), i32(i / r)); }
+  if (s == 2u) { return vec2i(i32(i % W), i32(i / W)); }
+  return vec2i(i32(i % W), i32(H - r + i / W));
+}
+
+@compute @workgroup_size(256)
+fn clearTally(@builtin(global_invocation_id) g: vec3u) {
+  if (g.x < TALLY) { atomicStore(&out[g.x], 0u); }
+}
+
+var<workgroup> wneed: array<atomic<u32>, 4>;
+var<workgroup> wrefused: atomic<u32>;
+
+// which candidates each side needs judged: those that show one of its bare pixels
+@compute @workgroup_size(256)
+fn need(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_index) l: u32) {
+  if (l < 4u) { atomicStore(&wneed[l], 0u); }
+  workgroupBarrier();
+  let p = border(g.x + g.y * 65535u * 256u);
+  if (p.x >= 0 && !shows(plan.lead, p.x, p.y)) {
+    var bits = 0u;
+    for (var c = 0u; c < plan.candidates; c++) { if (shows(plan.candidate[c].mv, p.x, p.y)) { bits |= 1u << c; } }
+    if (bits != 0u) { atomicOr(&wneed[sideOf(p.x, p.y)], bits); }
+  }
+  workgroupBarrier();
+  if (l < 4u) {
+    let b = atomicLoad(&wneed[l]);
+    if (b != 0u) { atomicOr(&out[l], b); }
+  }
+}
+
+var<workgroup> wcount: array<u32, 256>;
+var<workgroup> woff: array<u32, 256>;
+var<workgroup> wlift: array<f32, 256>;
+
+// one candidate (g.y / 4) judged on one side (g.y % 4), a ring pixel q of frame n a thread: frame n's value against the
+// 3 x 3 low and high of the candidate's frame read bilinearly where q lies in it
+@compute @workgroup_size(256)
+fn judge(@builtin(workgroup_id) w: vec3u, @builtin(local_invocation_index) l: u32) {
+  let c = w.y / 4u;
+  let s = w.y % 4u;
+  let i = w.x * 256u + l;
+  // (no return before the barriers: they are met in uniform control flow, the work skipped where not asked)
+  let asked = c < plan.candidates && w.x * 256u < ringCount(s) && (atomicLoad(&out[s]) & (1u << c)) != 0u;
+  var inside = 0u;
+  var off = 0u;
+  var lift = 0.0;
+  if (asked && i < ringCount(s)) {
+    let q = ringPixel(s, i);
+    let k = plan.candidate[c];
+    let z = plan.zero;
+    var ix: f32;
+    var iy: f32;
+    var valid: bool;
+    if (k.separable == 1u) {
+      ix = plan.positions[k.pos + u32(q.x)];
+      iy = plan.positions[k.pos + W + u32(q.y)];
+      valid = plan.positions[k.pos + W + H + u32(q.x)] > 0.5 && plan.positions[k.pos + 2u * W + H + u32(q.y)] > 0.5;
+    } else {
+      let d = displaced(k.judge.e, q.x, q.y, z);
+      let sx = f32(q.x) + d.x;
+      let sy = f32(q.y) + d.y;
+      valid = sx >= -0.5 && sx <= f32(W) - 0.5 && sy >= -0.5 && sy <= f32(H) - 0.5;
+      let gx = sx * (2.0 / f32(W - 1u)) - 1.0;
+      let gy = sy * (2.0 / f32(H - 1u)) - 1.0;
+      ix = clamp(((gx + 1.0) / 2.0) * f32(W - 1u), 0.0, f32(W - 1u));
+      iy = clamp(((gy + 1.0) / 2.0) * f32(H - 1u), 0.0, f32(H - 1u));
+    }
+    if (valid) {
+      let b = bi(ix, iy);
+      let nw = range3c(k.layer, b.x0, b.y0);
+      let ne = range3c(k.layer, b.x1, b.y0);
+      let sw = range3c(k.layer, b.x0, b.y1);
+      let se = range3c(k.layer, b.x1, b.y1);
+      let lo = vec3f(mix4(b, nw.lo.r, ne.lo.r, sw.lo.r, se.lo.r, z), mix4(b, nw.lo.g, ne.lo.g, sw.lo.g, se.lo.g, z), mix4(b, nw.lo.b, ne.lo.b, sw.lo.b, se.lo.b, z));
+      let hi = vec3f(mix4(b, nw.hi.r, ne.hi.r, sw.hi.r, se.hi.r, z), mix4(b, nw.hi.g, ne.hi.g, sw.hi.g, se.hi.g, z), mix4(b, nw.hi.b, ne.hi.b, sw.hi.b, se.hi.b, z));
+      let v = texel(plan.layer, q.x, q.y);
+      let above = max(v - hi, vec3f(0.0));
+      let below = max(lo - v, vec3f(0.0));
+      let sum = above + below;
+      inside = 1u;
+      off = select(0u, 1u, max(max(sum.r, sum.g), sum.b) > OFF);
+      let d3 = above - below;
+      lift = ((d3.r + d3.g) + d3.b) * (1.0 / 3.0);
+    }
+  }
+  wcount[l] = inside;
+  woff[l] = off;
+  wlift[l] = lift;
+  workgroupBarrier();
+  for (var step = 128u; step > 0u; step >>= 1u) {
+    if (l < step) {
+      wcount[l] += wcount[l + step];
+      woff[l] += woff[l + step];
+      wlift[l] += wlift[l + step];
+    }
+    workgroupBarrier();
+  }
+  if (asked && l == 0u) {
+    let at = tallyAt(c, s);
+    atomicAdd(&out[at], wcount[0]);
+    atomicAdd(&out[at + 1u], woff[0]);
+    atomicAdd(&out[at + 2u], bitcast<u32>(i32(round(wlift[0] * FIXED))));
+  }
+}
+
+// the fill: a bare pixel's side, its candidates in order; the first that shows it and fills its side gives its value;
+// one that shows it and is refused there is marked. A pixel none filled is left open (LEFT_OPEN) for borderA.
+@compute @workgroup_size(256)
+fn fill(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_index) l: u32) {
+  if (l == 0u) { atomicStore(&wrefused, 0u); }
+  workgroupBarrier();
+  let p = border(g.x + g.y * 65535u * 256u);
+  if (p.x >= 0 && !shows(plan.lead, p.x, p.y)) {
+    let s = sideOf(p.x, p.y);
+    var v = vec3f(0.0);
+    var came = 0u;
+    var refused = 0u;
+    for (var c = 0u; c < plan.candidates; c++) {
+      let k = plan.candidate[c];
+      if (!shows(k.mv, p.x, p.y)) { continue; }
+      if (accepted(c, s)) {
+        v = movedAt(k.layer, k.mv, p.x, p.y);
+        came = u32(k.m + 64);
+        break;
+      }
+      refused |= 1u << c;
+    }
+    if (refused != 0u) { atomicOr(&wrefused, refused); }
+    let i = u32(p.y) * W + u32(p.x);
+    sideV[i] = vec4f(v, bitcast<f32>(select(came << 8u, LEFT_OPEN, came == 0u)));
+  }
+  workgroupBarrier();
+  if (l == 0u) {
+    let r = atomicLoad(&wrefused);
+    if (r != 0u) { atomicOr(&out[4], r); }
+  }
+}
+
 const TOLD: u32 = 1u;
 const BAD: u32 = 2u;
 const GHOST: u32 = 4u;
@@ -309,14 +506,20 @@ const MISSING: u32 = 32u;
 fn borderA(@builtin(global_invocation_id) g: vec3u) {
   let p = border(g.x + g.y * 65535u * 256u);
   if (p.x < 0 || shows(plan.lead, p.x, p.y)) { return; }
-  var v = texel(plan.layer, p.x, p.y);
-  var came = 0u;
-  for (var c = 0u; c < plan.candidates; c++) {
-    let k = plan.candidate[c];
-    if (shows(k.mv, p.x, p.y)) {
-      v = movedAt(k.layer, k.mv, p.x, p.y);
-      came = u32(k.m + 64);
-      break;
+  let i0 = u32(p.y) * W + u32(p.x);
+  let filled = sideV[i0];
+  var v = filled.rgb;
+  var came = bitcast<u32>(filled.a) >> 8u;
+  if ((bitcast<u32>(filled.a) & LEFT_OPEN) != 0u) {
+    // no frame filled it: the moved frame where a refused frame shows it (its edge repeated outward), else frame n's own
+    came = 0u;
+    v = texel(plan.layer, p.x, p.y);
+    let refused = atomicLoad(&out[4]);
+    for (var c = 0u; c < plan.candidates; c++) {
+      if ((refused & (1u << c)) != 0u && shows(plan.candidate[c].mv, p.x, p.y)) {
+        v = moved[i0].rgb;
+        break;
+      }
     }
   }
   v = clamp(v, vec3f(0.0), vec3f(1.0));
@@ -429,14 +632,14 @@ fn u16of(w: f32, z: f32) -> u32 { return u32(round(prod(clamp(w, 0.0, 1.0), 6553
 @compute @workgroup_size(16, 16)
 fn codes(@builtin(global_invocation_id) g: vec3u) {
   if (g.x >= W || g.y >= H) { return; }
-  out[g.y * W + g.x] = codes4(written(g.x, g.y));
+  atomicStore(&out[g.y * W + g.x], codes4(written(g.x, g.y)));
 }
 
 // a repeated frame's codes: its working values as they are (P)
 @compute @workgroup_size(16, 16)
 fn repeated(@builtin(global_invocation_id) g: vec3u) {
   if (g.x >= W || g.y >= H) { return; }
-  out[g.y * W + g.x] = codes4(src[g.y * W + g.x].rgb);
+  atomicStore(&out[g.y * W + g.x], codes4(src[g.y * W + g.x].rgb));
 }
 
 // for the tests: what is written as uint16, io.to_u16 (two words a pixel: R | G << 16, B); `repeat` reads P
@@ -447,6 +650,6 @@ fn u16s(@builtin(global_invocation_id) g: vec3u) {
   let z = colour.zero;
   var w: vec3f;
   if (REPEAT) { w = src[g.y * W + g.x].rgb; } else { w = written(g.x, g.y); }
-  out[2u * (g.y * W + g.x)] = u16of(w.r, z) | (u16of(w.g, z) << 16u);
-  out[2u * (g.y * W + g.x) + 1u] = u16of(w.b, z);
+  atomicStore(&out[2u * (g.y * W + g.x)], u16of(w.r, z) | (u16of(w.g, z) << 16u));
+  atomicStore(&out[2u * (g.y * W + g.x) + 1u], u16of(w.b, z));
 }

@@ -68,7 +68,8 @@ describe('the canvas', () => {
 // Steps 4 to 6: every output of the translation shots, by its uint16 and its codes; the outputs stored whole value by
 // value: inside (frame n shows the pixel), filled (missing, neither bad nor a ghost), guarded; the map and the frame
 // that filled each pixel. One run of a shot on an adapter serves the three.
-const TRANSLATIONS: [string, number][] = [['ep', 348], ['ep', 205], ['ep', 44], ['ep', 227], ['ep', 40], ['ep', 45], ['ep', 498], ['ys', 177], ['ys', 1091], ['ys', 83], ['ys', 996]]
+// wi 826 (band1): the case the border repair was made for (Wistoria, a flash next door left a line along the band)
+const TRANSLATIONS: [string, number][] = [['ep', 348], ['ep', 205], ['ep', 44], ['ep', 227], ['ep', 40], ['ep', 45], ['ep', 498], ['ys', 177], ['ys', 1091], ['ys', 83], ['ys', 996], ['wi', 826]]
 const ZOOMS: [string, number][] = [['ep', 247], ['ys', 178], ['ys', 175]]
 type Run = Awaited<ReturnType<typeof runOf>>
 const runs = new Map<string, Promise<Run>>()
@@ -135,7 +136,9 @@ describe.for(POWERS)('the tab\'s own frames, on %s', (power) => {
     expect(answer.frames.over4).toBeLessThanOrEqual(0.004)
     expect(answer.outputs.mean.map((m, c) => m <= [0.9, 0.6, 0.9][c]!)).toEqual([true, true, true])
     expect(answer.outputs.over4).toBeLessThanOrEqual(0.005)
-    expect(answer.guard.some((g) => g.theirs > 1000)).toBe(true)
+    // (a case that works the guard hard: since the border repair the reference guards at most 699 pixels of an output
+    // here, 1,267 before it: the band it rewrote had been filled from a frame of another picture)
+    expect(answer.guard.some((g) => g.theirs > 600)).toBe(true)
     for (const g of answer.guard) expect(g.differing).toBeLessThanOrEqual(20 + 0.1 * g.theirs)
   })
 })

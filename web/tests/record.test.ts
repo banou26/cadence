@@ -1,5 +1,5 @@
 /// <reference types="node" />
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vite-plus/test'
 
@@ -19,7 +19,12 @@ type Constants = { FAR: number, REST: number, EQUAL: number, LOBES: number, matr
 const constants = JSON.parse(readFileSync(join(import.meta.dirname, 'golden', 'render-constants.json'), 'utf8')) as Constants
 const RUNS = { ep: 85230, ys: 85115 }
 
-const records: { [set: string]: Record } = { ep: parse(recordText('ep')), ys: parse(recordText('ys')) }
+// (wi: Wistoria's record from run 1874, made by tools/record.py beside its case, in $CADENCE_GOLDEN: not in git)
+const wiRecord = join(GOLDEN, 'record-wi.json')
+const records: { [set: string]: Record } = {
+  ep: parse(recordText('ep')), ys: parse(recordText('ys')),
+  ...(GOLDEN && existsSync(wiRecord) && { wi: parse(readFileSync(wiRecord, 'utf8')) }),
+}
 
 const hexOf = (values: Float64Array) => Buffer.from(values.buffer, values.byteOffset, values.byteLength).toString('hex')
 

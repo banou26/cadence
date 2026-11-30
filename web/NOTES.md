@@ -1675,3 +1675,189 @@ but its watcher had no pid (repaired since, 65e8a34): those tests ran on to 10:4
 **Not done.** The scan in the analyst (ahead2's loop). The read-back hidden behind the next frame. The tab's frames of
 H.264 (only HEVC was run), of the AMD adapter for the frames (the 5090 page only), and of more episodes. torch.topk's
 order of equal heights rests on one case (an all-zero surface).
+
+## The analyst never costs the viewer a picture, and it outruns play (ahead2, 2026-11-30)
+
+Scratch, logs and every result in `out/agents/ahead2/` (not in git). Every rig run from a snapshot of HEAD with my
+files, under the cap. The machine was shared all day: other agents' jobs on the 5090 (a `cadence.episode` and two
+`ffmpeg -hwaccel cuda` for an hour), the load from 2 to 80. EVERY TIME HERE IS AN UPPER BOUND; the arms of each
+comparison ran one after another in one rig session (`abab.sh`), repeated, so that like loads meet.
+`node tools/ahead.ts pass2` inside `rig/run.sh` makes every table below again.
+
+### What the analyst takes from the player
+
+Steady play (the reference episode from 200 s, the player playing the whole record), the analyst cut down stage by
+stage, 16 threads, three repetitions alternated (load 9 to 24), the player's loop (its producer's ms a source frame):
+alone 30.8; beside the whole analyst 34.4 (its copy +1.6, its check +1.4: its reads); beside an analyst that only
+reads (at 0.8 to 1.7 times play) 35.6; reading and scouting 33.0. At a calmer hour (load 10 to 16) the player's copy
+went from 8.8 to 15.8 ms and its check from 8.2 to 13.1 beside the analyst. The scout, the luma and the waits take
+nothing measurable at 16 threads: what the analyst takes is THE PATH OF A FRAME'S WHOLE READS, a `copyTo` of a
+hardware frame, which this Chrome serves as a read-back in its GPU process; the sum of both workers' copy and check
+reached about 1 s a second beside the analyst. The GPU process's main thread stayed at 0.23 to 0.6 of a core: it waits
+(on the read-backs), it is not short of CPU. On one and two cores the analyst's work also takes the player's cores:
+the player's own read doubled (500 to 950 ms of every second) though the analyst was held while it read.
+
+### The rule (src/analyse/yield.ts)
+
+The player tells the analyst directly, on a MessagePort between the two workers (`yield`), whether to HOLD, the moment
+its answer changes, with its late and dropped outputs. It asks to hold while it starts or seeks, from the moment its
+slack (`slackOf`: the media time made ahead of its clock) falls under LOW (300 ms) until it has made all it may (its
+producer waits), and, while its own loop over its last second of play is over LOOP (25 ms, 0.6 of a frame), whenever it
+is at work. The analyst holds at its next whole read of a frame (a gate before each `copyTo` in the frame reader, both
+of the check's) and before each scout, inside a shot, and goes on where it stopped; its probe waits for the player's
+start too. Rule 3 as the specification words it: late or dropped outputs in a window in which the analyst had a shot
+in hand pause it, at once (the player's word), at its next read.
+
+- **The word came late at first.** 54 to 61% of the analyst's reads began inside the player's work in `busy` mode: a
+  frame's reads run on as microtasks, so the player's message waited behind them (7 ms at the median, 99 ms at the 95th
+  percentile). The gate now takes a turn of the event loop before it decides (`turnOf`): 8.8% of its reads, the word 3
+  ms after the work began at the median, 18 at the 95th percentile.
+- **A stop behind a held gate hung a run** (a pause of rule 3 lasts a minute): a stopped analyst's gate is open for good.
+- **`busy` mode** (held whenever the player works) is kept as a mode, not the default: it kept the loop nearer alone
+  (ratio 0.99 to 1.29 against 1.15 to 1.62 with no rule) but cost the analyst a fifth to a quarter of its speed beside the
+  player (0.82 to 0.63 times play, then 1.32 and 1.19 to 1.07 and 0.98 with the reads ahead): THE LINE BETWEEN THE TWO
+  AIMS, a fifth of the convertible frames at those speeds by the check's table. The loop rule holds the analyst as
+  `busy` does only where the loop needs it.
+
+### The proof: late outputs and the loop, the player alone / beside the analyst with no rule / with the rule
+
+The start (Log Horizon's first 20 s, Play at once, the player making from the record the analyst grows) and steady play
+(the reference episode from 200 s for 25 to 30 s), the rig's Chrome held to n cores by taskset (every process and
+thread of it). Late outputs, every run of the code as committed (`m20`, load 4 to 14) and of the rule's earlier forms
+where they agree (the rule as slack only, `m11` and `m12`, load 3 to 18; runs at a load over 40 named):
+
+| | 1 core | 2 cores | 4 cores | 16 threads |
+| --- | --- | --- | --- | --- |
+| start, alone | 0 (6 runs) | 0 (3) | 0 (3) | 0 (3) |
+| start, no rule | 21, 38, 72, 0, 0, 0 | 0, 0, 0 | 0, 0, 0 | 0, 50 (load 18), 0 |
+| start, the rule | 0, 13 (slack only, its probe not held), 0, 0, 0, 0 | 0, 0, 0 | 0, 0, 0 | 0, 0, 0 |
+| steady, alone | 0, 1,236 (load 11, a spike), 0, 0, 0 | 0, 0, 0, 0, 531 (load 80) | 0, 0, 0 | 0, 0, 0, 0, 0 |
+| steady, no rule | 0, 8, 0, 0, 38 (load 73) | 0, 0, 0, 0, 0 | 0, 0, 0 | 0, 0, 0, 0, 150 (load 29) |
+| steady, the rule | 0, 0, 0, 0, 0 (load 67) | 0, 0, 0, 0, 0 (load 78) | 0, 0, 0 | 0, 0, 0, 0, 0 |
+
+One steady run with the rule of `c4958a7` (before SETTLE) was late 64 at its start (load 11 to 17): 0.8 s after the
+player first let go, while the analyst ran its probe and opened its decoder, reading no frame yet; rule 3 then paused it
+for the run. The analyst now waits 2 s more (SETTLE) before its probe and its first reads.
+
+The player's loop (its producer's ms a source frame of 41.7), the code as committed, alone / no rule / the rule: start,
+1 core 25.6 / 23.7 / 30.0; 2 cores 15.6 / 26.2 / 19.4; 4 cores 20.7 / 23.6 / 22.9; 16 threads 15.7 / 24.1 / 19.6.
+Steady, 1 core 19.3 / 37.1 / 27.6; 2 cores 16.0 / 25.6 / 22.1; 4 cores 14.3 / 23.2 / 21.6; 16 threads 18.8 / 19.6 /
+19.5. THE BOUND, stated and tested (`tests/analyse/analyst.gpu.test.ts`): beside the analyst the player's loop stays
+under 0.8 of a frame (33 ms; the rule aims at LOOP, 25; measured 19 to 31 on 1 to 16 cores at a load under 16, with no
+rule up to 37), or under 1.35 times its loop alone where that alone is over 0.6 of a frame already (a loaded machine).
+Against its loop alone the ratio is 1.04 to 1.51: the rule holds the loop near LOOP, not near the loop alone.
+
+The test: five seeks in 20 s of play, so that the player is short a fifth of the time; the analyst's reads begun inside
+the player's periods of HOLD (40 ms after they began) under 3% of them, the control with no channel over 10%; its probe
+2 s after the player first lets go; in `busy` mode under 25% of its reads begun inside the player's work, the control
+over 30%; late no more than alone; the loop bound.
+
+### The missing outputs ("shown N of M")
+
+What reached the canvas at each refresh (the player's `screens`: the output due and the picture on the screen),
+against what was due, start and steady, both adapters (AMD part without a canvas: its refreshes are the worker's
+`requestAnimationFrame`):
+
+| run | refreshes a second | outputs due | at their own refresh | between two refreshes, their picture on the screen | passed: made in time, never on the screen | late, dropped |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 5090, start, 4 cores | 54.2 | 1,200 | 1,013 | 160 | 27 | 0, 0 |
+| 5090, start, load 29 | 40.9 | 1,219 | 705 | 424 | 90 | 0, 0 |
+| AMD part, start | 53.7 | 1,201 | 988 | 209 | 4 | 0, 0 |
+| AMD part, steady | 52.2 | 1,523 | 1,227 | 217 | 79 | 0, 0 |
+
+No output is lost by the player: every picture was made by its due time (0 late, 0 dropped). The count counted
+refreshes: an output with no refresh of its own was never counted, though its picture was on the screen (a source frame
+lasts two or three outputs) or the display, refreshing at 41 to 54 Hz with gaps to 111 ms in this rig, passed it (a
+converted output lasts one, 16.7 ms). On a 60 Hz display an output has a refresh of its own (one in a thousand twice):
+the simulated display holds it (`tests/play/queue.test.ts`: at 60 Hz none between, none passed; at 25, 40, 50 Hz every
+output due is on the screen at its refresh, between two or passed, each counted against the run's own record of every
+picture drawn and every make). The line now says what is true: `outputs due M: on the screen N (B between refreshes),
+passed by the display P (it refreshes H times a second), late L`. Mutations: 7 tried on the counts and the slack, 6
+red, one bound equivalent and deleted.
+
+### The speed
+
+Reads beside the scout (`src/analyse/analyst.ts`): the next shot's frames are read while this one is scouted and its
+stand-in waits are spent, as many as keep the luma held at once within a longest shot's and 48 frames more; a shot
+read ahead that is passed meanwhile counts as read through; a moved attempt's second read is on a frame source of its
+own (the first reads on). Every verdict and entry the oracle's (the analyst's GPU tests; the pictures of 212.9 to 219 s
+from the grown record the whole record's, every SHA-256).
+
+Before (HEAD at the start of this pass, 117bca2) and after, one rig session each way, alternated twice (load 6 to 14):
+
+| | before | after |
+| --- | ---: | ---: |
+| the analyst alone, play head held (90 s) | 1.72, 1.78 x play | 2.22, 2.03 x |
+| beside the player (60 s from 200 s), `busy` mode | 1.32, 1.19 x | 1.07, 0.98 x |
+| beside the player, the rule as built (slack and loop) | 1.07, 1.56 | 1.52 (and 1.48, 1.66, 1.62 in the matrices) |
+
+The analyst's speed beside the player, the rule against no rule (the code as committed): steady play, 16 threads 1.62
+/ 1.66 x play, 4 cores 1.38 / 1.43, 2 cores 1.32 / 0.87, 1 core 0.66 / 0.60; the start (the first 20 s, its index and
+probe included) 1.05 / 0.83, 0.91 / 0.78, 1.16 / 0.99, 0.53 / 0.15. Yani Neko (H.264) alone: 1.4 x (the checker's
+1.2 x before), its read 15.2 ms a frame (copy 7.5, the check 5.8), its scout 13.7 by the wall (6.7 on the GPU's clock).
+By the checker's table (a plain viewing, seven episodes, Play at open: 1.0 x 72.8%, 1.2 x 91.8%, 1.5 x 98.4%, 2.0 x
+99.4% of the convertible frames), beside the player on 16 threads before this pass 1.07 to 1.56 x (four runs: about 80 to 98% by interpolation, an
+estimate), after it 1.48 to 1.66 x (four runs: about 98 to 99%).
+
+Alone, the read is now the bound: 16 to 19 ms a frame (copy 8.3 to 10, the check 6.2 to 7.4) against 19.6 ms a frame
+finished at 2.12 x; the scout's wall a frame rose from 3.0 to 6.2 to 7.2 ms beside the reads (its read-backs wait behind
+the reads' uploads on one device queue), hidden behind them.
+Refused: dropping the check's second read, software decode, any reduced size, any change of what the scout or the seeds
+compute (the brief); the scout's own read-backs are src/scout's, not touched.
+
+### The memory of a long shot: a design (nothing built)
+
+What the scout needs of a shot's luma at once (src/scout/index.ts, src/seeds; read, not changed):
+
+- Phase 1 reads pairs spread over the whole shot: the still test's 8 pairs (linspaceLong(n - 2, 8)) and the 12
+  threshold picks (noisePicks(n)): up to 40 frames, anywhere in the shot. Its answers (the still threshold, the picks'
+  m4, so whether the shot is free) decide everything after.
+- Phase 2 reads every consecutive pair (k, k + 1) at the threshold phase 1 gave, and the bound reads every linked pair
+  (q s, (q + 1) s) at the stride s: in order, two frames (or s + 1) at a time.
+- The seeds (`_noise`, `_seeds`, `_pairs`) read the picks again and every linked pair, chunk by chunk of 8 pairs.
+
+So only phase 1 and the picks need frames from across the shot; everything else could stream. Today the analyst holds
+the whole shot (4.15 MB a frame, f16 luma 1920 x 1080: 1.5 GB at 360 frames) because phase 1 cannot start before the
+last frame is read, and phase 2 cannot start before phase 1 ends.
+
+Reading it in pieces, two ways:
+
+1. **The shot read twice** (the long shots only, say over 120 frames). The first read keeps the ~40 frames phase 1 and
+   the picks name (they are known from n alone) and drops the rest; phase 1 runs; a seek back to the shot's key frame
+   and a second read in order feed phase 2, the bound and the seeds' linked pairs with a window of s + 1 frames (at
+   most 9, 37 MB). Held at once: about 50 frames (200 MB) whatever the shot's length. Cost: the long shots' frames read
+   twice: 41 to 49% of the episodes' frames lie in scouted shots over 120 frames (reference episode 48.6%, Log Horizon
+   41.3%, Yani Neko 40.3%; over 180 frames 15 to 24%), and a read is 60% of the analyst's time alone, so the analyst
+   would be about 25 to 30% slower over 120 frames, 10 to 15% over 180 (an estimate from those shares). It changes no
+   number: the same passes on the same frames (the check proves each read again, a hardware decode is the same picture
+   to the bit). It changes the scout's interface (frames handed as a stream in two passes, its phases callable apart)
+   and the seeds' (their pairs fed in order).
+2. **One read, the still counts kept as histograms.** Phase 2's count at a threshold not known yet is the count of
+   pixels whose difference exceeds it: a histogram per consecutive pair of the half precision differences (about 16
+   thousand distinct values in [0, 1], 64 KB a pair, 23 MB for 360 pairs) gives every count at any threshold exactly.
+   The bound and the seeds' pairs need the stride and tau, which phase 1 and `_noise` give only once the shot is
+   whole: they would still need the frames again (a second read of the linked pairs only, a sixth to a half of the
+   shot by the stride). Less read than (1), more GPU work, and a new pass whose equality to the counts must be proved.
+
+Measured now (`memory-after`, a shot of 360 frames joined, then a minute of short shots): the GPU process at 3,465 MiB
+at most, 3,072 to 3,078 through the minute after, 3,432 at the end (the checker's, before this pass: 2,922 and 2,906):
+the reads ahead (48 frames more at most) and the second read's own frame source cost about 0.5 GiB at the peak.
+Recommended when it is built: (1), for shots over 180 frames (10 to 15% slower), which would bring the peak to about
+1 GiB fixed plus 180 + 48 frames of luma, about 2 GiB.
+
+### `tools/ahead.ts` (what the checker said it lacked)
+
+`pass2`: the start on 1, 2, 4 and all cores, the player alone, beside the analyst with the rule and with no rule
+(`cores`: taskset on every process and thread of the rig's Chrome, again every 2 s); steady play the same; the player's
+loop by stage in each result (`player.final.stages`, `settled.seconds`: each second's read, copy, check, decode wait,
+upload, make, GPU and wait) and its slack; the busiest threads of the GPU process and the renderers (share of a core);
+the analyst alone on both files (`alone-paused`, `alone-yn`); the GPU process's memory after a long shot
+(`memory-after`, `gpuProcessEndMiB`). It stops within 2 s when a hold file appears, and starts no run while one exists.
+
+### Not done
+
+- No quiet machine: every number is a bound, the pairs alternated in one session.
+- The memory design (above) is not built; the peak is 0.5 GiB higher than before this pass.
+- Beside the player on one core the loop with the rule is 0.66 to 0.72 of a frame: the CPU is shared, and only the
+  OS could put the player first; the rule keeps it from being late, not from working harder.
+- The scout's read-backs (its wall twice its GPU time beside the reads) are src/scout's.

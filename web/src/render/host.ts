@@ -8,7 +8,7 @@ import type { Curve, Matrix, Track } from '../record/track.ts'
 import { f32, unnormalized, WHITE } from '../host.ts'
 import { UNIT } from '../source/host.ts'
 import { bracketsOf, nearest } from '../record/timeline.ts'
-import { axisOf, curveOf, isTranslation, matrixOf, normalized, readingOf, sample, stands, taps } from '../record/track.ts'
+import { axisOf, curveOf, inv3, isTranslation, matrixOf, normalized, readingOf, sample, stands, taps } from '../record/track.ts'
 
 /** render.FAR: frames over 12 from t never fill a border pixel. */
 export const FAR = 12
@@ -64,6 +64,8 @@ export type Plan = {
   t: number, n: number, other: number | undefined, lead: Move, leadTrack: number, rect?: Rect
   /** where the lead is separable: the side of every bare pixel, by its column and its row */
   sides?: Sides
+  /** where it is not (a zoom): output pixels it surely shows (`innerOf`), which the border's passes need not visit */
+  inner?: Rect
   candidates: Candidate[], readings: Reading[]
   /** sample(track, t) of every track */
   samples: Matrix[]
@@ -125,6 +127,24 @@ const positionsOf = (a: Matrix, [h, w]: [number, number]): Positions => {
     inY[y] = s >= -0.5 && s <= h - 0.5 ? 1 : 0
   }
   return { xs, ys, inX, inY }
+}
+
+/** Where the lead is not separable (a zoom): a rectangle of output pixels it surely shows, the quad its frame's outer
+ * pixel centres are carried back to, MARGIN pixels in (the card decides a pixel's `shows` in float32, within a
+ * thousandth of a pixel): the border's passes visit the frame less it, every value the same. Undefined when the quad is
+ * not one or the rectangle is empty. */
+export const innerOf = (a: Matrix, [h, w]: [number, number]): Rect | undefined => {
+  const MARGIN = 2
+  const b = inv3(a)
+  const back = (sx: number, sy: number) => {
+    const z = b[6]! * sx + b[7]! * sy + b[8]!
+    return [(b[0]! * sx + b[1]! * sy + b[2]!) / z, (b[3]! * sx + b[4]! * sy + b[5]!) / z, z] as const
+  }
+  const tl = back(0, 0), tr = back(w - 1, 0), bl = back(0, h - 1), br = back(w - 1, h - 1)
+  if ([tl, tr, bl, br].some((p) => !(p[2] > 0)) || !(tl[0] < tr[0] && bl[0] < br[0] && tl[1] < bl[1] && tr[1] < br[1])) return undefined
+  const x0 = Math.max(0, Math.ceil(Math.max(tl[0], bl[0]) + MARGIN)), x1 = Math.min(w, Math.floor(Math.min(tr[0], br[0]) - MARGIN) + 1)
+  const y0 = Math.max(0, Math.ceil(Math.max(tl[1], tr[1]) + MARGIN)), y1 = Math.min(h, Math.floor(Math.min(bl[1], br[1]) - MARGIN) + 1)
+  return x0 < x1 && y0 < y1 ? [x0, x1, y0, y1] : undefined
 }
 
 /** A double as two float32: hi, then what is left of it. */
@@ -197,7 +217,8 @@ export const planOf = (s: Moved, t: number, keepAll = false): Plan => {
       })
     })
   }
-  return { t, n, other: now.find((f) => f !== n), lead: move, leadTrack: lead, rect, ...(rect && { sides: sidesOf(a, size) }), candidates, readings, samples }
+  const inner = rect ? undefined : innerOf(a, size)
+  return { t, n, other: now.find((f) => f !== n), lead: move, leadTrack: lead, rect, ...(rect && { sides: sidesOf(a, size) }), ...(inner && { inner }), candidates, readings, samples }
 }
 
 /** The host's model of the card's texel() for the tab's own bytes (render.wgsl): each byte through UNIT, each product

@@ -26,8 +26,8 @@ const PLAN_WORDS = 8 + MOVE_WORDS + CANDIDATES * CANDIDATE_WORDS + READINGS * (8
 const POSITIONS = 2 * (W + H)
 const SIDES_AT = (READINGS + CANDIDATES) * POSITIONS
 const POSITION_WORDS = SIDES_AT + 3 * (W + H)
-/** The border's judging (render.wgsl `tally`): 8 words, then 4 a candidate and side. */
-const TALLY_WORDS = 8 + 4 * 4 * CANDIDATES
+/** The border's judging (render.wgsl `tally`): 12 words, then 4 a frame's offset from n (25 of them) and side. */
+const TALLY_WORDS = 12 + 4 * 4 * 25
 /** The longest ring of a side (RING rows of W), in workgroups of 256. */
 const RING_GROUPS = Math.ceil((8 * W) / 256)
 /** Plans in flight: every job of one submit needs its own (writeBuffer lands before the submit runs). */
@@ -63,7 +63,7 @@ export const engine = async (g: Gpu, source: Source, table?: Float32Array) => {
     })
     pipes.set(entry, pipe)
   }
-  await Promise.all(['prepare', 'rows', 'columns', 'zoom', 'clearTally', 'need', 'judge', 'fill', 'borderA', 'borderB', 'codes', 'repeated', 'u16s'].map((e) => make(e)))
+  await Promise.all(['prepare', 'rows', 'columns', 'zoom', 'clearTally', 'clearRefused', 'need', 'judge', 'fill', 'borderA', 'borderB', 'codes', 'repeated', 'u16s'].map((e) => make(e)))
   await make('u16s:repeat', { REPEAT: 1 })
 
   const store = device.createTexture({
@@ -112,7 +112,7 @@ export const engine = async (g: Gpu, source: Source, table?: Float32Array) => {
     return layer
   }
 
-  const writeMove = (u: Uint32Array, f: Float32Array, i: Int32Array, at: number, m: Move, rect?: [number, number, number, number]) => {
+  const writeMove = (u: Uint32Array, f: Float32Array, i: Int32Array, at: number, m: Move, rect?: [number, number, number, number], inner?: [number, number, number, number]) => {
     const general = !m.translation
     u[at] = general ? 1 : 0
     u[at + 1] = m.y.whole ? 1 : 0
@@ -121,6 +121,10 @@ export const engine = async (g: Gpu, source: Source, table?: Float32Array) => {
     i[at + 4] = m.y.base
     i[at + 5] = m.x.base
     if (rect) i.set(rect, at + 6)
+    else if (inner) {
+      i.set(inner, at + 6)
+      u[at + 10] = 1
+    }
     f.set(m.y.w, at + 12)
     f.set(m.x.w, at + 20)
     f.set(m.e, at + 28)
@@ -141,7 +145,7 @@ export const engine = async (g: Gpu, source: Source, table?: Float32Array) => {
       if (plan.candidates.length > CANDIDATES || plan.readings.length > READINGS) throw new Error('render: too many candidates or readings')
       u[4] = plan.candidates.length
       u[5] = plan.readings.length
-      writeMove(u, f, i, 8, plan.lead, plan.rect)
+      writeMove(u, f, i, 8, plan.lead, plan.rect, plan.inner)
       plan.candidates.forEach((c, k) => {
         const at = 8 + MOVE_WORDS + k * CANDIDATE_WORDS
         u[at] = layerOf(base + c.m)
@@ -206,11 +210,16 @@ export const engine = async (g: Gpu, source: Source, table?: Float32Array) => {
   }
   const frame16: [number, number] = [Math.ceil(W / 16), Math.ceil(H / 16)]
 
-  /** The working values of frame n into P: once a source frame. */
+  /** The working values of frame n into P: once a source frame. The border's judging starts afresh with it (a frame's
+   * judging holds for every output of frame n, render.wgsl). */
   const prepare = (n: number, base = 0): Weighted => {
     const s = writePlan(n, undefined, 0, base)
     const bindGroup = group(s, { dst: P })
-    return (pass) => run(pass, 'prepare', bindGroup, frame16)
+    const clear = group(s, { out: tally })
+    return (pass) => {
+      run(pass, 'prepare', bindGroup, frame16)
+      run(pass, 'clearTally', clear, [Math.ceil(TALLY_WORDS / 256)])
+    }
   }
 
   /** Whether the lead's move of an output is no move at all: P is then the moved picture. */
@@ -224,14 +233,15 @@ export const engine = async (g: Gpu, source: Source, table?: Float32Array) => {
     if (!plan.lead.translation) passes.push(['zoom', group(s, { src: P, dst: movedBuffer }), frame16])
     else if (still(plan)) moved = P
     else passes.push(['rows', group(s, { src: P, dst: tmp }), frame16], ['columns', group(s, { src: tmp, dst: movedBuffer }), frame16])
-    const borderCount = plan.rect ? W * H - (plan.rect[1] - plan.rect[0]) * (plan.rect[3] - plan.rect[2]) : W * H
+    const box = plan.rect ?? plan.inner
+    const borderCount = box ? W * H - (box[1] - box[0]) * (box[3] - box[2]) : W * H
     if (borderCount) {
       // (the judging is held in the `out` binding, which the border's passes do not write otherwise)
       const b = group(s, { moved, v: sideV, n: sideN, out: tally })
       const groups: [number] = [Math.ceil(borderCount / 256)]
       // the fill (render._single at 72d69fd): which candidates each side needs judged, their judging on the ring, the
       // fill a pixel at a time; then the guard
-      passes.push(['clearTally', b, [Math.ceil(TALLY_WORDS / 256)]], ['need', b, groups], ['judge', b, [RING_GROUPS, CANDIDATES * 4]], ['fill', b, groups])
+      passes.push(['clearRefused', b, [1]], ['need', b, groups], ['judge', b, [RING_GROUPS, CANDIDATES * 4]], ['fill', b, groups])
       passes.push(['borderA', b, groups], ['borderB', b, groups])
     }
     passes.push(['codes', group(s, { moved, v: sideV, n: sideN, out: target }), frame16])

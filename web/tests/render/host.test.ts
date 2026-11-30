@@ -8,7 +8,7 @@ import type { Rect } from '../../src/render/host.ts'
 
 import { parseShot } from '../../src/record/index.ts'
 import { instantsOf, stepOf } from '../../src/record/timeline.ts'
-import { planOf, rectOf, shotOf, sidesOf } from '../../src/render/host.ts'
+import { innerOf, planOf, rectOf, shotOf, sidesOf } from '../../src/render/host.ts'
 import { bitsOf, caseOf, GOLDEN, haveCase, SHOTS, u8Of } from '../cases.ts'
 
 // What the host makes for an output, against the golden cases (tools/record.py case): what frame n shows of a
@@ -133,6 +133,20 @@ describe('a made-up shot of four tracks', () => {
     const fine = sidesOf([1, 0, 1 + 1e-9, 0, 1, -(1 + 0.5e-9), 0, 0, 1], [H, W])
     expect(fine.x[3 * (W - 1)]).toBe(fine.y[0])
     expect(fine.x[3 * (W - 1) + 1]! > fine.y[1]!).toBe(true)
+  })
+
+  it('a zoom\'s inner rectangle (band1): every pixel of it shown by the lead, 2 px clear of its quad; none for a rectangle', () => {
+    // 2% bigger about a point off the centre, a little turned: the lead reads output p at a p
+    const c = Math.cos(0.01), sn = Math.sin(0.01)
+    const a = [1.02 * c, -1.02 * sn, -15.3, 1.02 * sn, 1.02 * c, -8.7, 1e-6, -2e-6, 1]
+    const r = innerOf(a, [H, W])!
+    const at = (x: number, y: number): [number, number] => { const z = a[6]! * x + a[7]! * y + a[8]!; return [(a[0]! * x + a[1]! * y + a[2]!) / z, (a[3]! * x + a[4]! * y + a[5]!) / z] }
+    let least = Infinity
+    for (const y of [r[2], r[3] - 1]) for (let x = r[0]; x < r[1]; x++) { const [sx, sy] = at(x, y); least = Math.min(least, sx, sy, W - 1 - sx, H - 1 - sy) }
+    for (const x of [r[0], r[1] - 1]) for (let y = r[2]; y < r[3]; y++) { const [sx, sy] = at(x, y); least = Math.min(least, sx, sy, W - 1 - sx, H - 1 - sy) }
+    expect(least).toBeGreaterThan(1.5)
+    // and it is most of the frame: the passes visit a band
+    expect((r[1] - r[0]) * (r[3] - r[2])).toBeGreaterThan(0.9 * W * H)
   })
 
   it('the lead\'s rectangle: a shift of a tenth of a pixel makes a whole column missing, 1e-6 does not', () => {

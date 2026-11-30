@@ -33,7 +33,7 @@ WESTON=${CADENCE_WESTON:-$(command -v weston || echo /nix/store/96yw9qnkghdnn9av
 [ -x "$WESTON" ] || { echo "rig: no weston (set CADENCE_WESTON)" >&2; exit 4; }
 
 log() { echo "$(date +%T.%N | cut -c1-12) $*" | tee -a "$res/rig.txt" >&2; }
-wpid='' spid='' cpid='' mpid='' status=0 port=none
+wpid='' spid='' cpid='' mpid='' xpid='' status=0 port=none
 developer=()
 [ "${CADENCE_DEVELOPER:-}" = 1 ] && developer=(--enable-webgpu-developer-features)
 
@@ -57,8 +57,18 @@ windows() {
   [ "${on:-1}" = 0 ] || echo "$1 ${on:-?}" >> "$res/windows-seen"
 }
 
+# the command's process group: TERM, then KILL some seconds later if any of it is left (band1: a hold file stopped
+# Chrome and `node tools/ahead.ts pass2` hung on until it was ended by hand, 2026-11-30)
+endCommand() {
+  [ -n "$xpid" ] || return 0
+  kill -TERM -- "-$xpid" 2>/dev/null || return 0
+  for _ in $(seq 50); do pgrep -g "$xpid" >/dev/null || return 0; sleep 0.1; done
+  kill -KILL -- "-$xpid" 2>/dev/null
+}
+
 cleanup() {
   [ -n "$mpid" ] && kill "$mpid" 2>/dev/null
+  endCommand
   [ -n "$cpid" ] && { windows end; kill -TERM -- "-$cpid" 2>/dev/null; }
   for _ in $(seq 50); do pgrep -f -- "--user-data-dir=$prof" >/dev/null || break; sleep 0.1; done
   pkill -KILL -f -- "--user-data-dir=$prof" 2>/dev/null
@@ -69,10 +79,13 @@ cleanup() {
   rm -rf "$prof"
   state after
   left=$(pgrep -af -- "$prof|$sock|--port $port --strictPort" | grep -v -e pgrep -e 'rig/run.sh')
+  [ -n "$xpid" ] && pgrep -g "$xpid" >/dev/null && left="$left command group $xpid: $(pgrep -g "$xpid" | tr '\n' ' ')"
   [ -e "$XDG_RUNTIME_DIR/$sock" ] && left="$left socket"
   log "left behind: ${left:-none}"
   [ -z "$left" ] || status=12
   [ -e "$res/windows-seen" ] && { log "A WINDOW OF THIS RUN REACHED NIRI: $(cat "$res/windows-seen")"; status=10; }
+  # a hold the command saw first (tools/ahead.ts stops itself within 2 s) is a hold all the same
+  [ -e "$res/held" ] || { h=$(held) && echo "$h" > "$res/held"; }
   [ -e "$res/held" ] && { log "stopped: $(cat "$res/held") appeared"; status=13; }
   exit "$status"
 }
@@ -103,7 +116,23 @@ setsid env -u DISPLAY WAYLAND_DISPLAY="$sock" NIXOS_OZONE_WL=1 google-chrome-sta
 cpid=$!
 # The watcher starts AFTER Chrome: a subshell keeps the cpid it was forked with, and one forked before Chrome held an
 # empty one, so a hold file never stopped a run (found 2026-11-30: a run went on 12 minutes into a clean run).
-( while true; do state during; if h=$(held); then echo "$h" > "$res/held"; kill -TERM -- "-$cpid" 2>/dev/null; fi; sleep 1; done ) &
+# A hold file stops Chrome, then the command's whole group: TERM, and KILL 5 s later (the command's group is known once
+# it runs: the watcher reads it from $res/command.pgid).
+( while true; do
+    state during
+    if h=$(held); then
+      echo "$h" > "$res/held"
+      kill -TERM -- "-$cpid" 2>/dev/null
+      x=$(cat "$res/command.pgid" 2>/dev/null)
+      if [ -n "$x" ]; then
+        kill -TERM -- "-$x" 2>/dev/null
+        for _ in $(seq 50); do pgrep -g "$x" >/dev/null || break; sleep 0.1; done
+        kill -KILL -- "-$x" 2>/dev/null
+        break
+      fi
+    fi
+    sleep 1
+  done ) &
 mpid=$!
 for _ in $(seq 200); do [ -s "$prof/DevToolsActivePort" ] && break; sleep 0.1; done
 [ -s "$prof/DevToolsActivePort" ] || { log "chrome gave no DevTools port"; status=7; exit; }
@@ -119,7 +148,11 @@ export CADENCE_RIG_CDP="http://127.0.0.1:$cdp" CADENCE_RIG_URL="http://127.0.0.1
   CADENCE_RIG_SOCKET="$sock" CADENCE_RIG_RESULTS="$res"
 ( sleep 2.6; windows at-3s; while sleep 60; do windows later; done ) &
 wloop=$!
-"$@"
+# the command in a process group of its own, so that a hold ends all of it (vitest's workers, a tool's children)
+setsid "$@" &
+xpid=$!
+echo "$xpid" > "$res/command.pgid"
+wait "$xpid"
 status=$?
 kill "$wloop" 2>/dev/null
 log "command exit $status: $*"

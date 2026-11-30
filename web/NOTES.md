@@ -1210,6 +1210,8 @@ harness now ends a run whose worker gives no answer in 30 s, with what it measur
 
 ### What sound needs (none is made here)
 
+(Built since, by sound1, and checked: "The sound", at the end of this file.)
+
 The clock (`src/play/clock.ts`) is the one thing the player asks for "now"; a clock of the sound takes its place with
 the same five calls. It needs: the audio track demuxed beside the video (Opus here, in the same Matroska file;
 `mkv.ts` indexes the video track only), decoded by WebCodecs' AudioDecoder (with Opus's pre-skip and the track's codec
@@ -1439,3 +1441,98 @@ to 10 other compute processes on the 5090 (no game): times are bounds, ratios wi
   starts 37 s ahead; a file with its record runs no analyst; `?power=low-power` says "analysis: off, this GPU is too
   slow". "outputs shown N of M" falls 7 to 33% short of M with 0 late in 8 s of play from the start, with a record and
   without, on the author's tree as on mine: older than this slice, not looked into.
+
+## The sound (sound1, checked by check-sound1, 2026-11-30)
+
+Every number here was measured by check-sound1 in the rig. The rig is muted and renders every context to no device
+(`sinkId: 'none'`). The runs came from a snapshot of one tree (`out/agents/check-sound1/`, account `check.md`). The
+machine was shared with converting agents (the 5090 busy at a median of 73 to 95%) and with ahead1's rig: every time
+is an upper bound, with the load beside it.
+
+### What is built, and where
+
+- **The track** (`src/play/mkv.ts`, `src/play/track.ts`): the file's audio tracks and the default one's frames,
+  laced blocks split (Xiph, fixed, EBML) and DiscardPadding read. Each packet's place is counted in samples from the
+  codec's own durations (an Opus TOC, 1024 for an AAC frame). The count is anchored at the block time less CodecDelay,
+  and anchored again where the two part by more than 2 ms (a missing packet). Opus, AAC (LC and HE), FLAC and MP3 are
+  configured. Any other codec is named in the line and plays silent. The pre-roll is half a second for Opus and two
+  frames for AAC.
+- **The decode** (`src/play/sound.ts`): WebCodecs' AudioDecoder in the player's worker. An output is placed at the end
+  of the packet whose span holds its timestamp: Chrome drops Opus's pre-skip on every new decoder and keeps the
+  packet's stamp. Samples before the start and after the track's end are dropped.
+- **The output** (`src/play/out.ts`, `src/play/worklet.ts`, `src/play/speaker.ts`): an AudioWorklet at the track's
+  own rate, fed by the worker over a MessagePort. The main thread is not on that path: an AudioContext exists only on
+  the main thread, so buffers scheduled from there would stall with it. The feeder keeps 8 s ahead (3 MB at 48 kHz
+  stereo). The output starts once 0.2 s lie ahead, fades in and out over 5 ms (a raised cosine), fades out before an
+  underrun and starts again at the same sample, and says `start`, `stop`, `ended` and its `status`.
+- **The clock** (`src/play/clock.ts`): the sample heard now is the span's first sample plus the context frames heard
+  since its first frame. "Heard" is `getOutputTimestamp`, sent by the page every 100 ms and carried on by the worker
+  at the context's rate. The clock stands until a span is heard and again after its end, and never runs back. A pause
+  runs on to the real stop. Without a running context, and from the moment the track's last sample is heard, it is
+  the page's clock.
+- **The page**: the context is resumed in the click on Play (the browser's rule), and before that the line says
+  `waiting for Play`. Mute and the slider set a gain.
+
+### The proofs, with their numbers
+
+- **The track**: three files (the reference episode's Opus 48 kHz, Youjo Senki's AAC 44.1 kHz, Log Horizon 01's AAC
+  48 kHz). Every packet is byte-equal to ffmpeg's demux and at the sample ffmpeg's decode puts it (node,
+  `tests/play/track.test.ts`).
+- **The samples**: ten places in each of the three files, 10 s each, among them the first second and the last ten
+  seconds; every place but 0 is a fresh decode, as after a seek. Opus worst 1.8e-7 (SNR 134 to 140 dB); both AAC files
+  bit exact. 10 s decode in 0.38 to 0.78 s. The track ends at ffmpeg's last sample.
+- **After a seek**: right from the first sample with the half second of pre-roll. With only the file's own 80 ms
+  of pre-roll, the first tenth of a second is off by up to 1.4e-2 (SNR 55 to 73 dB), and the 5 ms fade would hide
+  almost none of it. The fade hides no decode error: it only takes 5 ms of sound at each start, seek and resume.
+- **No click**: a click is a step between neighbouring samples that is larger than the golden's step at the same
+  place by more than 0.02 (defined before looking; `harness/sound-check.ts`). Five minutes with 20 pauses, 10 seeks
+  and the main thread taken 200 ms of every second: 31 spans, every one starting at its sample, 0 underruns, worst
+  2.4e-7, 0 clicks (the worst excess is 0.0021). With the fade removed the same test counts 21 clicks.
+- **The whole reference episode** (0 to 1419 s, with the 8 s lead), the picture against the sound's clock at every
+  refresh: AMD part (load 4 to 12) 0 late, 0 dropped, 0 underruns, lag median 8.4 ms, p99 16.5, worst 16.683 (one
+  output), the clock's drift against the page's from the first minute to the last +0.19 ms. 5090 (load 4 to 17, the
+  card at a median 73% from other jobs) 0 late, 0 dropped, 0 underruns, 9.0 / 16.5 / 16.683, -0.07 ms. Each played as
+  one span of sound, all 68,252,400 samples. The file's end: the episode ends (after the repair below).
+- **Twenty seeks** on each adapter (five into a moved shot's middle): the sound's first sample is the seek's in 20 of
+  20, and the picture is within one output of the sound at the first refresh after the clock moves (0.1 to 16.6 ms).
+  The clock moves a median 389 and 427 ms after the seek. **Fifty pauses** on each: every one resumes at its stop
+  sample, the clock held there within 0.0003 ms. **The main thread taken 200 ms of every second** for five minutes on
+  each: 0 underruns, 0 late. **The pause hunt**: 600 pauses within the first second after Play or after a seek, 0 that
+  left the sound on; the output's stop reaches the clock 14 to 16 ms after the pause (median; worst 59). All with 0
+  late and 0 underruns.
+- **A second rate**: Youjo Senki S2 01 whole (AAC 44.1 kHz, H.264), one span of sound, 0 underruns on both adapters.
+  On the AMD part 0 late (lag 8.1 / 16.5 / 16.683). On the 5090, 254 late in one picture stall of 4.3 s (H.264 under
+  load; the sound went on through it). The 44.1 kHz clock ran 23 ms behind the page's over 23 minutes (17 ppm); the
+  picture follows the sound, so the two never part.
+- **The page by clicks and keys**: Play resumes the context (before it the line says `waiting for Play`). The slider
+  sets the gain, Mute sets 0 whatever the slider, Space pauses even with the focus on a button, and the bar seeks
+  while playing and while paused. A second file dropped with AC-3 sound says `no sound: its sound is AC3, which this
+  player does not decode` and plays silent; a file with no audio track says so and plays.
+- **A long output latency** (Bluetooth adds 150 to 300 ms that the null sink never shows): `getOutputTimestamp`
+  shifted by a made latency (`latencyRun`). With none made, the clock stands 53 ms (median, 43 to 69) behind the
+  sample rendered; the null sink says 40 ms. Made 250, 350 and 150 ms (changed in play): 304, 403 and 203 ms behind.
+  The picture still follows the clock (lag median 7.3 ms, worst one output), with 0 late and 0 underruns. A latency
+  that grows by 100 ms holds the clock 100 ms; one that shrinks moves it on at once, never back (`clock.test.ts`).
+  On a viewer's headphones the picture follows what Chrome reports. If a platform reports less than the real
+  latency, the picture leads the sound by the difference: not measurable in the rig.
+
+### Repaired by the check
+
+- The clock stood at the sound's last sample (1421.925 s) while the picture runs to 1422.9 s: the episode never
+  ended, and a seek past the sound's end stood the same way. Now `ended`, and the page's clock from there.
+- The player's worker stalled for up to 3 s on a busy 5090 (reads of 0.26 to 1.7 s each), and with 2 s ahead the
+  sound underran 3 times in a minute. The lead is now 8 s; a test stalls the feeding worker 3.5 s with 0 underruns.
+- A negative DiscardPadding gave a negative trim; it now drops nothing.
+- Tests for rules nothing held: the underrun fade begun too late, an older epoch's end, a 20 ms gap's re-anchor, the
+  volume and Mute at the gain, the track's last sample.
+
+### Not done
+
+- Real headphones, a real device, a real Bluetooth latency: the rig has none, and never a sound. The tab hidden: no
+  way in the rig hides it (`visibilityState` stays `visible`), so Chrome's throttling of a hidden page is not
+  measured.
+- The sound fed from a worker of its own. Today it shares the player's worker, so a stall over 8 s of that worker
+  still underruns.
+- Multichannel tracks (5.1 Opus or AAC) are played at their channel count, untested. There is no choice of audio
+  track (the default one plays). Codecs Chrome does not decode (AC-3, E-AC-3, DTS) play silent.
+- Times on a quiet machine: none was had.

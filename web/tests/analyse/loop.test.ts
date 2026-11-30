@@ -61,6 +61,9 @@ describe('what the analyst reads next', () => {
     // from the same key frame)
     expect(nextRead(where({ head, at: 100, taken: [[0, 99]], keyBefore: () => 96 }))).toEqual({ from: 100, seek: false })
     expect(nextRead(where({ head, at: 100, taken: [[0, 99]], keyBefore: () => 101 }))).toEqual({ from: 101, seek: true })
+    // (band1) the decoder stands at the key frame itself, more than NEAR frames before the frame wanted: read on (a
+    // seek would decode from that very key frame)
+    expect(nextRead(where({ head, at: 96, taken: [[0, 95]], keyBefore: () => 96 }))).toEqual({ from: 96, seek: false })
     // paused at the same place, the head's own frame is not lost
     expect(nextRead(where({ head: { ...head, playing: false }, at: 48, taken: [[0, 47]] }))).toEqual({ from: 192, seek: true })
     expect(nextRead(where({ head: { ...head, playing: false }, at: 200, taken: [[0, 199]] }))).toEqual({ from: 200, seek: false })
@@ -157,6 +160,16 @@ describe('a weak device', () => {
     // a shot in hand over a whole window, none finished: its speed is 0
     const stuck = (w: ReturnType<typeof weakOf>) => played(w, WINDOW, 0, FRAME)
     expect(stuck(stuck(busy(weakOf(), true))).ended).toMatch(/over two windows/)
+  })
+
+  it('rule 3\'s pause holds the analyst only while the film plays: a paused film cannot be late (band1)', () => {
+    let w = busy(weakOf(), true)
+    w = lateNow(w, 5)
+    expect(w.pause).toBe(2)
+    expect(may(w)).toBe(false)
+    expect(may(w, true)).toBe(false)
+    expect(may(w, false)).toBe(true)
+    expect(may({ ...w, ended: 'slow' }, false)).toBe(false)
   })
 
   it('rule 3: the player late in a window the analyst worked in pauses it for the rest and the next window', () => {

@@ -8,6 +8,7 @@ import type { Tune as QTune } from '../../../src/play/queue.ts'
 import { H, W } from '../../../src/host.ts'
 import type { Shot } from '../../../src/record/index.ts'
 
+import { entryOf } from '../../../src/analyse/oracle.ts'
 import { outputsIn, parse, stringify } from '../../../src/record/index.ts'
 import { stepOf } from '../../../src/record/timeline.ts'
 
@@ -62,6 +63,12 @@ type Plan = {
   /** ahead2: the player tells the analyst when to hold, in this mode (src/analyse/yield.ts); `none`: no channel, the
    * analyst never holds for it (as before ahead2) */
   yield?: 'slack' | 'busy' | 'none'
+  /** band1: entries of the oracle's shots (`i`) posted to the player by the page itself, each once the player's media time
+   * reaches `at` ms (the race of an entry and the shot it is for); the player's stats every `every` ms (500) */
+  inject?: { i: number, at: number }[]
+  every?: number
+  /** band1: after each seek's `after` ms of play, paused this many ms (the analyst works on), then played again */
+  pauseFor?: number
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -130,7 +137,7 @@ export const aheadRun = async (plan: Plan) => {
     const canvas = plan.canvas === false ? undefined : el.transferControlToOffscreen()
     const record = plan.player === 'grow' ? stringify({ ...parse(oracle), version: 2, made: { by: 'tab', commit: '', run: '' }, shots: [] }) : await (await fetch(`/golden/${plan.player}`)).text()
     if (channel) psend({ type: 'yield', port: channel.port1 }, [channel.port1])
-    psend({ type: 'open', url: file, record, canvas, power: plan.power, every: 500, capture: plan.capture, rate: plan.rate, tune: plan.ptune, hold: !plan.noAnalyst && !plan.noHold, ...(plan.yield !== 'none' && plan.yield && { yields: plan.yield }) }, canvas ? [canvas] : [])
+    psend({ type: 'open', url: file, record, canvas, power: plan.power, every: plan.every ?? 500, capture: plan.capture, rate: plan.rate, tune: plan.ptune, hold: !plan.noAnalyst && !plan.noHold, ...(plan.yield !== 'none' && plan.yield && { yields: plan.yield }) }, canvas ? [canvas] : [])
   }
   const pask = (m: { type: 'stats' | 'close' }) => new Promise<POut>((resolve) => { const n = ++pid; pwait.set(n, resolve); player!.postMessage({ ...m, id: n }) })
 
@@ -178,6 +185,16 @@ export const aheadRun = async (plan: Plan) => {
   }, 500)
 
   const seekResults: unknown[] = []
+  // band1: the entries the page posts itself, when the player's media time reaches theirs
+  const injected: { i: number, at: number, media: number, wall: number }[] = []
+  const injector = plan.inject && setInterval(() => {
+    for (const x of plan.inject!) {
+      if (injected.some((y) => y.i === x.i) || !latest?.playing || latest.media < x.at) continue
+      const s = parse(oracle).shots[x.i]!
+      player?.postMessage({ type: 'entry', shot: entryOf(s) } satisfies PIn)
+      injected.push({ ...x, media: r3(latest.media), wall: r3(epoch() - t0) })
+    }
+  }, 5)
   try {
     if (player) for (let i = 0; i < 1200 && !playerOpened && !pFailure; i++) await sleep(50)
     if (pFailure) throw new Error(`player: ${pFailure}`)
@@ -197,6 +214,11 @@ export const aheadRun = async (plan: Plan) => {
         if (player) player.postMessage({ type: 'seek', ms: to } satisfies PIn)
         else { from = to; playAt = epoch() }
         await sleep(plan.after ?? 2000)
+        if (plan.pauseFor) {
+          player?.postMessage({ type: 'pause' } satisfies PIn)
+          await sleep(plan.pauseFor)
+          player?.postMessage({ type: 'play' } satisfies PIn)
+        }
         const s = player ? ((await pask({ type: 'stats' })) as Extract<POut, { type: 'stats' }>).stats : undefined
         seekResults.push({ to, late: s && before && s.totals.late - before.late, dropped: s && before && s.totals.dropped - before.dropped, converted: s?.converted.length, first: s?.seeks.at(-1)?.first, entries: entries.length })
       }
@@ -210,6 +232,7 @@ export const aheadRun = async (plan: Plan) => {
       }
     }
     clearInterval(feeder)
+    if (injector) clearInterval(injector)
     const pfinal = player ? (await pask({ type: 'stats' })) as Extract<POut, { type: 'stats' }> : undefined
     const afinal = analyst ? (await aask({ type: 'stats' })) as Extract<AOut, { type: 'stats' }> : undefined
     if (analyst) await aask({ type: 'stop' })
@@ -220,10 +243,11 @@ export const aheadRun = async (plan: Plan) => {
       plan, playWall, opened, ended, entries, heads: heads.filter((_, k) => k % 2 === 0),
       analyst: afinal && { stats: afinal.stats, log: afinal.log, starts: afinal.starts, stored: afinal.stored, samples: astats.map((s) => ({ wall: s.wall, head: s.stats.head.ms, lead: s.stats.lead, share: s.stats.share, entries: s.stats.counts.entries, frames: s.stats.frames.analysed, paused: s.stats.paused })) },
       player: pfinal && { final: pfinal.stats, settled: pfinal.settled, perShot: pfinal.perShot, samples: pstats.filter((_, k) => k % 2 === 0) },
-      seeks: seekResults, failures: { analyst: aFailure, player: pFailure },
+      seeks: seekResults, failures: { analyst: aFailure, player: pFailure }, injected,
     }
   } finally {
     clearInterval(feeder)
+    if (injector) clearInterval(injector)
     analyst?.terminate()
     player?.terminate()
   }

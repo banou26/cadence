@@ -65,5 +65,7 @@ export const played = (w: Weak, ms: number, late: number, frameMs: number): Weak
   return { ...x, played: 0, frames: 0, late, pause: Math.max(0, x.pause - 1), worked: x.busy, speeds, held: 0, ...(ended && { ended }) }
 }
 
-/** Whether the analyst may work now. */
-export const may = (w: Weak) => !w.ended && w.pause === 0
+/** Whether the analyst may work now. Rule 3's pause holds it only while the film plays (band1): a paused film has no
+ * output to make late, and the analyst goes on while the film is paused (analysis1 spec 4.4); its windows are of play,
+ * so with the film paused after a late start the pause lasted the whole session's pauses (190 s of a seek test). */
+export const may = (w: Weak, playing = true) => !w.ended && (w.pause === 0 || !playing)

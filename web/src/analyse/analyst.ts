@@ -126,11 +126,13 @@ export const analyst = async (o: Options) => {
   kept.catch(() => undefined)
   let weak: Weak = weakOf()
   let late = 0
+  // where the play head is (the page tells it twice a second): rule 3's pause holds only while the film plays
+  let head: Head = o.head ?? { ms: 0, playing: false }
   // ahead2: the analyst holds at its next read of a frame while the player asks it to, or while rule 3 pauses it; it
   // hears the player from the start, so that its probe too waits while the player starts
   const gate = gateOf(undefined, turnOf())
   let playerHolds = false
-  const regate = () => gate.set(playerHolds || (!weak.ended && !may(weak)))
+  const regate = () => gate.set(playerHolds || (!weak.ended && !may(weak, head.playing)))
   /** What the player says, the moment it changes (src/analyse/yield.ts): hold or go on, and its late and dropped
    * outputs so far (rule 3 at once) */
   const hold = (h: boolean, lateSoFar: number) => {
@@ -244,7 +246,6 @@ export const analyst = async (o: Options) => {
   mark('ready')
   const ready = now()
 
-  let head: Head = o.head ?? { ms: 0, playing: false }
   let stopped = false
   let wake: (() => void) | undefined
   const sleep = (ms?: number) => new Promise<void>((r) => {
@@ -477,7 +478,7 @@ export const analyst = async (o: Options) => {
 
   const run = async () => {
     while (!stopped && !weak.ended && !failure) {
-      if (!may(weak)) { await sleep(); continue }
+      if (!may(weak, head.playing)) { await sleep(); continue }
       const speed = weak.speeds.at(-1)
       // the open shot's first frame due too soon: lost for now (read on: the scan goes on to the next cut)
       if (cur && !cur.gone && at > cur.a && lostAt(cur.a, at - 1, head, frameMs, tune)) release(cur, 'lost')
@@ -608,7 +609,7 @@ export const analyst = async (o: Options) => {
     const sum = (r: Record<string, number> | undefined) => Object.values(r ?? {}).reduce((x, y) => x + y, 0)
     return {
       info: g.info, power: g.power, timestamps: g.timestamps, opened: r3(opened), ready: r3(ready - opened), marks, head, lead: lead(),
-      share: r3(analysedFrames / oracle.media.frames), ended: weak.ended, paused: !may(weak) && !weak.ended, speeds: weak.speeds.map(r3), probed,
+      share: r3(analysedFrames / oracle.media.frames), ended: weak.ended, paused: !may(weak, head.playing) && !weak.ended, speeds: weak.speeds.map(r3), probed,
       counts: { ...counts }, frames: { ...frames },
       // ms a source frame of the frames each stage ran on; the scan's: its submits' GPU time, the wall from a frame's
       // submit to its answer (overlapped), and the reader's own time in it (the submits made, the waits for its answers)

@@ -24,6 +24,13 @@ describe('the entry of a shot the tab found', () => {
     expect(entryFor(r.shots, find, ...at(40), true, LONG, true)).toEqual({ why: 'reference', i: 40, entry: entryOf(r.shots[40]!, true) })
   })
 
+  it('a shot whose frames the source refused: shown at its source\'s timing, whatever the reference made of it (band1)', () => {
+    // shot 40 is moved in the reference: nothing is ever made from frames that were not had right
+    expect(r.shots[40]!.verdict).toBe('moved')
+    const got = entryFor(r.shots, find, ...at(40), true, LONG, true)
+    expect(got.why === 'reference' && got.entry).toEqual({ frames: at(40), first: r.shots[40]!.first, outputs: r.shots[40]!.outputs, verdict: 'repeat', why: 'unreadable' })
+  })
+
   it('a cut the tab missed: the two shots it merges get none', () => {
     const [a] = at(40), [, b] = at(41)
     expect(entryFor(r.shots, find, a, b, true, LONG)).toEqual({ why: 'differs' })

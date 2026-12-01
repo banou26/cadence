@@ -69,6 +69,10 @@ type Plan = {
   every?: number
   /** band1: after each seek's `after` ms of play, paused this many ms (the analyst works on), then played again */
   pauseFor?: number
+  /** follow1, with the page's own play head: the head says 5 outputs late once `lateAt` ms of play are past (rule 3),
+   * and after its `seconds` of play it stops there `pausedFor` ms more (the film paused) before the run ends */
+  lateAt?: number
+  pausedFor?: number
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -173,9 +177,12 @@ export const aheadRun = async (plan: Plan) => {
   // the play head: the player's, or the page's own (real time from Play)
   let playAt: number | undefined
   let from = plan.from ?? 0
+  let saidLate = 0
+  let pausedWall: number | undefined
   const head = () => {
     if (player) return latest ? { ms: latest.media, playing: latest.playing, late: latest.totals.late + latest.totals.dropped } : { ms: 0, playing: false, late: 0 }
-    return playAt === undefined ? { ms: from, playing: false, late: 0 } : { ms: from + (epoch() - playAt), playing: true, late: 0 }
+    if (playAt !== undefined && plan.lateAt !== undefined && epoch() - playAt >= plan.lateAt) saidLate = 5
+    return playAt === undefined ? { ms: from, playing: false, late: saidLate } : { ms: from + (epoch() - playAt), playing: true, late: saidLate }
   }
   const heads: { wall: number, ms: number, playing: boolean }[] = []
   const feeder = setInterval(() => {
@@ -230,6 +237,12 @@ export const aheadRun = async (plan: Plan) => {
         const h = head()
         if (h.ms >= until - 100 || (player && latest?.ended)) break
       }
+      if (plan.pausedFor && !player) {
+        from = head().ms
+        playAt = undefined
+        pausedWall = r3(epoch() - t0)
+        await sleep(plan.pausedFor)
+      }
     }
     clearInterval(feeder)
     if (injector) clearInterval(injector)
@@ -243,7 +256,7 @@ export const aheadRun = async (plan: Plan) => {
       plan, playWall, opened, ended, entries, heads: heads.filter((_, k) => k % 2 === 0),
       analyst: afinal && { stats: afinal.stats, log: afinal.log, starts: afinal.starts, stored: afinal.stored, samples: astats.map((s) => ({ wall: s.wall, head: s.stats.head.ms, lead: s.stats.lead, share: s.stats.share, entries: s.stats.counts.entries, frames: s.stats.frames.analysed, paused: s.stats.paused })) },
       player: pfinal && { final: pfinal.stats, settled: pfinal.settled, perShot: pfinal.perShot, samples: pstats.filter((_, k) => k % 2 === 0) },
-      seeks: seekResults, failures: { analyst: aFailure, player: pFailure }, injected,
+      seeks: seekResults, failures: { analyst: aFailure, player: pFailure }, injected, pausedWall,
     }
   } finally {
     clearInterval(feeder)

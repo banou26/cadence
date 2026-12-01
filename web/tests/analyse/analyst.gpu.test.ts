@@ -245,23 +245,44 @@ describe.skipIf(!have).for(['default', 'low-power'] as const)('the analyst, %s a
     expect(ys.frames.scanned).toBeGreaterThan(100)
     // the control, as before ahead2 (no channel): it reads on while the player is short
     const not = await run({ ...plan, yield: 'none' })
+    writeResult(`analyst-yield-none-${power}.json`, not)
     const n = within(not.analyst.starts?.reads ?? [], periods(settled(not).asked), 40)
     expect(n.share).toBeGreaterThan(0.1)
     // `busy`: its reads also fall where the player does not work: under 25% of them begun in its work (measured 8.8% in
     // steady play, 17.4% with these seeks: the word comes 3 ms after the work begins at the median, 18 at the 95th
     // percentile, when a read of the analyst's has begun); the control over 30% (measured 54 and 61%)
     const busy = await run({ ...plan, yield: 'busy' })
+    writeResult(`analyst-yield-busy-${power}.json`, busy)
     expect(within(busy.analyst.starts?.reads ?? [], settled(busy).work, 2).share).toBeLessThan(0.25)
     expect(within(not.analyst.starts?.reads ?? [], settled(not).work, 2).share).toBeGreaterThan(0.3)
-    // late no more than alone; the bound of its loop: under 0.8 of a frame (the rule aims at LOOP, 0.6; measured 19 to
-    // 31 ms on 1 to 16 cores, with no rule up to 37), or, where the player alone is over 0.6 of a frame already (a
-    // loaded machine, these seeks), under 1.35 times its loop alone
+    // late no more than alone; the bound of its loop, within the run (follow1: an absolute bound cried wolf, 38.2 ms
+    // against 36.5 under load, and failed once of two before band1 too): its excess over the player alone under 0.75
+    // of the excess with no rule (measured at load 2: 3.0 of 7.5 ms and 2.5 of 8.8, the loop 22.9 and 23.3 ms, alone
+    // 19.9 and 20.8, no rule 27.4 and 29.6; two arms with no rule are alike within about 0.15 of that excess), and 2 ms
+    // at least where no rule costs the player little
     const alone = await run({ ...plan, noAnalyst: true })
     writeResult(`analyst-yield-alone-${power}.json`, alone)
     const loop = (r: Run) => (r.player as unknown as { final: { loop: number } }).final.loop
-    const frame = 1001 / 24
     expect(yields.player!.final.totals.late).toBeLessThanOrEqual(alone.player!.final.totals.late)
-    expect(loop(yields)).toBeLessThan(loop(alone) > 0.6 * frame ? 1.35 * loop(alone) : 0.8 * frame)
+    expect(loop(yields) - loop(alone)).toBeLessThan(Math.max(2, 0.75 * (loop(not) - loop(alone))))
+  })
+
+  // follow1: rule 3 (the player late in a window the analyst worked in) pauses it while the film plays and never while it
+  // is paused (band1's repair of weak.ts, wired in analyst.ts): the contract test met a late output only by chance (a
+  // seek on a loaded machine), so with the wiring taken out it stayed green; here the play head says 5 late after 6 s of
+  // play, plays 4 s more (paused there), then stops for 20 s: the analyst goes on in that pause
+  it.skipIf(power === 'low-power')('rule 3 pauses it while the film plays, never while the film is paused', { timeout: 180_000 }, async () => {
+    const r = await run({ power, from: FROM, pause: 0, seconds: 10, lateAt: 6000, pausedFor: 20_000 })
+    writeResult(`analyst-rule3-${power}.json`, r)
+    expect(r.failures.analyst).toBeUndefined()
+    const at = (r as unknown as { pausedWall: number }).pausedWall
+    const samples = (r.analyst as unknown as { samples: { wall: number, paused: boolean, frames: number }[] }).samples
+    // paused by rule 3 while the film played
+    expect(samples.some((s) => s.wall > r.playWall + 6500 && s.wall < at && s.paused)).toBe(true)
+    // and at work again in the film's pause: frames analysed there, not paused at its end
+    const inPause = samples.filter((s) => s.wall > at + 1500)
+    expect(inPause.at(-1)!.paused).toBe(false)
+    expect(inPause.at(-1)!.frames - samples.filter((s) => s.wall <= at).at(-1)!.frames).toBeGreaterThan(48)
   })
 
   it.skipIf(power === 'default')('on the integrated GPU it ends itself by the seeds\' cost within 10 s of Play, every submit under 100 ms', { timeout: 180_000 }, async () => {

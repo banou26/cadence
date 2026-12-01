@@ -2037,3 +2037,52 @@ load in that run (its cases were missing from my golden folder): 27 of 27 alone.
 - No quiet numbers. The zoom 247 converting on the AMD part on a calm machine was not seen (its GPU time an output is
   13.8 ms, under 16.7).
 - Playing the original in a browser without WebGPU.
+
+## band1's work checked; the tab follows the reviewed cut rule (follow1, 2026-12-01)
+
+Scratch, logs, sheets and every result in `out/agents/follow1/` (not in git). Times are bounds (the lead's conversions
+and gate ran beside), each before and after measured in one run, the arms alternated.
+
+### The check of band1's seven commits
+
+- What was there, at a03a10e: `npm test` 274 passed, `npm run check` clean; the renderer's, player's, page's, sound's
+  and analyst's GPU tests on both adapters 136 passed, 7 skipped, 1 failed (the player's stream end, 14 late at load
+  8); alone it passed twice at a03a10e and twice at a7ffae4 (late 0, both adapters): the run's load.
+- Mutations: 10 on the border rule (host.ts, render.wgsl: the order, the ring, the two bounds, what a refused frame
+  leaves, the judging held a frame, the skipped middle, the side), 10 on the page's choices (which sentence, the sound
+  held until Play, the film's end, the workers ended, the codec asked, no WebGPU, rule 3 in a pause). Green, each now
+  held by a test that fails without it: two frames equally near the instant (the lower first: no instant of 24 to 60
+  fps is half way, a made-up one is), a ring of 7 (every output of four cases equal: the card's judging counts are now
+  read against the host's, `renderTally`), and analyst.ts's wiring of rule 3 (the contract test met a late output only
+  by chance: the page's own play head now says 5 late after 6 s, `lateAt`, `pausedFor`).
+- The border repair by my own look (`out/agents/follow1/look/border-crops.png`, the reference's outputs at 117bca2
+  beside the tab's after and before band1, fed the reference's frames): Wistoria 826 before band1 had a dark line along
+  the top of output 9 (246 codes) and a bright one in output 21 (237); after, none, and the tab's codes are the
+  reference's (the render tests' hashes). The premise "over 600" guard pixels: the reference now guards 699 at most on
+  ep 348 (band1's count, which the test reads).
+- A zoom's skipped middle (`innerOf`): a rectangle inside the convex quad of the lead's frame, 2 px in; 400 made-up
+  leads (zooms out to 0.6 that bare a wide band, pans of 300 px, turns, perspective) keep every pixel of it 1.5 px or
+  more inside frame n (`tests/render/host.test.ts`).
+- The AMD part and the zoom 247: before band1 the player's trial measured 14.0 ms an output and converted it; after,
+  17.9 and 18.0 ms, and the player plays the shot whole at its source's timing ("behind"; late 0), two alternated pairs
+  at load 2. The 5090 converts it as before. Not repaired: the judging a source frame is the cost (band1 measured the
+  lazy form slower).
+- The page made to fail for real in the rig: no navigator.gpu, a null adapter, a file that is not Matroska, a codec the
+  decoder refuses (H.264 High 10, `hi10.mkv`, made by ffmpeg into the golden folder), a record of another file, and
+  Chrome's GPU process crashed twice under a playing film. Repaired: after a sentence the chooser was hidden (another file
+  could only be dropped): it is shown again with the sentence, the player hidden. Repaired: when the player could not be
+  started again after a lost device the line read "(Error: no adapter for default)": the worker says the GPU was lost,
+  and `sayOf` drops an error's name. The crash test is opt-in (`CADENCE_GPU_CRASH=1`): after it this Chrome has no GPU.
+- The sound held until Play: before any gesture nothing reached the output (loudest 0, the context suspended); with the
+  Space key as the first gesture it runs, the sound leads the picture by 9.5 ms (99%: 16.4), 0 underruns; after a pause
+  9.1 ms, after seeks to 40% and back 9.1 and 8.9 ms, 0 underruns; nothing heard while paused.
+- The analyst in a pause (the film never played, 5090): it reads on at about three times play, 51% of the file and 146
+  entries in 4 minutes; its memory is the luma budget (400 frames), the store one entry a shot. On the AMD part it waits
+  for the player's word and does nothing in a pause; after Play it ends by the seeds' cost (the suite's test).
+- The rig's hold, tried once: a command that ignores TERM, a hold file of mine written 20 s in: killed 8.1 s after
+  (137), the rig's status 13, nothing left behind.
+- The yield test's bound is now within the run: the player's loop over its loop alone under 0.75 of that excess with
+  no rule (2 ms at least). Measured at load 2: 3.0 of 7.5, 2.5 of 8.8 and 3.3 of 8.5 ms; a second arm with no rule read
+  in its place fails it (5.8 against 4.8).
+- Not band1's, seen: the page with `?power=low-power` loses its device every 1.4 s in the rig (Chrome: "Error creating
+  wgpu::Texture", the canvas on the low-power adapter), at a7ffae4 too.

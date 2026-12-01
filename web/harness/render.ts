@@ -8,7 +8,7 @@ import { H, W } from '../src/host.ts'
 import { pacer } from '../src/pace.ts'
 import { parseShot } from '../src/record/index.ts'
 import { instantsOf, stepOf } from '../src/record/timeline.ts'
-import { planOf, shotOf, texelOf } from '../src/render/host.ts'
+import { planOf, RING, shotOf, texelOf } from '../src/render/host.ts'
 import { drawer, engine } from '../src/render/index.ts'
 import { repairMatrix, repairOf } from '../src/source/host.ts'
 import { frameSource } from '../src/source/index.ts'
@@ -93,6 +93,39 @@ const rgbOf = (words: Uint32Array) => {
 
 /** The frames a plan reads: n, the fill's candidates, the readings' frames. */
 const framesOf = (plan: Plan) => [...new Set([plan.n, ...plan.candidates.map((c) => c.m), ...plan.readings.map((r) => r.frame)])]
+
+/** follow1: the border's judging of output k of a case (render.wgsl's tally): per frame judged and side, the ring's pixels
+ * that lie inside the frame as the card counted them, and as the host counts them from the frame's judging positions
+ * (frame n's RING outer columns or rows, read at M(m) M(n)^-1, inside where both its column and its row are). */
+export const renderTally = async (power: Power, set: string, shot: number, k: number) => {
+  const { g, e } = await referenceEngine(power)
+  e.forget()
+  const c = await (await fetch(caseUrl(set, shot, 'case.json'))).json() as Case
+  const s = shotOf(parseShot(c.record, 0, [H, W]))
+  const shotRecord = parseShot(c.record, 0, [H, W])
+  const ts = instantsOf(c.frames[0], shotRecord.first, shotRecord.outputs, stepOf([24000, 1001], [60000, 1001]))
+  const plan = planOf(s, ts[k]!)
+  for (const m of framesOf(plan)) e.put(m, (await frameOf(set, shot, m)).rgba)
+  const sub = submitter(g, pacer())
+  const t = tally()
+  const target = e.buffer(W * H * 4)
+  await sub.group('prepare', [e.prepare(plan.n)], t)
+  await sub.group(plan.lead.translation ? 'pan' : 'zoom', [e.output(plan, s.tau, target)], t)
+  const words = new Uint32Array(await sub.readBack(t, [[e.sides.tally, e.sides.tally.size]]))
+  target.destroy()
+  const count = (from: number, to: number, inside: Uint8Array) => { let n = 0; for (let i = from; i < to; i++) n += inside[i]!; return n }
+  const rows: { m: number, side: number, card: number, host: number | null }[] = []
+  for (const cand of plan.candidates) {
+    const o = cand.m - plan.n + 12
+    for (let side = 0; side < 4; side++) {
+      if (!((words[5 + side]! >>> o) & 1)) continue
+      const p = cand.positions
+      const host = p ? (side < 2 ? count(side === 0 ? 0 : W - RING, side === 0 ? RING : W, p.inX) * count(0, H, p.inY) : count(0, W, p.inX) * count(side === 2 ? 0 : H - RING, side === 2 ? RING : H, p.inY)) : null
+      rows.push({ m: cand.m, side, card: words[12 + 4 * (4 * o + side)]!, host })
+    }
+  }
+  return { n: plan.n, refused: words[4], rows, uncaptured: [...g.uncaptured] }
+}
 
 type Detail = {
   k: number

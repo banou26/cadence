@@ -104,6 +104,9 @@ describe('a made-up shot of four tracks', () => {
     // show, frame n shows; the keepAll list has them in order)
     expect(plan.candidates.map((c) => c.m)).toEqual([5, 6, 7, 8, 9])
     expect(planOf(s, 4.4, true).candidates.map((c) => c.m)).toEqual([5, 3, 6, 2, 7, 1, 8, 0, 9])
+    // two frames equally near the instant: the lower first (render._fill's (|m - t|, m)); at 24 to 60 fps an instant is
+    // never half way between frames, so only a made-up one shows it (follow1: the order reversed on ties stayed green)
+    expect(planOf(s, 4.5, true).candidates.map((c) => c.m)).toEqual([4, 3, 6, 2, 7, 1, 8, 0, 9])
     for (const c of plan.candidates) {
       expect([c.judge.r[2], c.judge.r[5]]).toEqual([7.25 * (c.m - 4), 0.5 * (c.m - 4)])
       expect(c.positions?.xs.length).toBe(W)
@@ -147,6 +150,27 @@ describe('a made-up shot of four tracks', () => {
     expect(least).toBeGreaterThan(1.5)
     // and it is most of the frame: the passes visit a band
     expect((r[1] - r[0]) * (r[3] - r[2])).toBeGreaterThan(0.9 * W * H)
+  })
+
+  it('a zoom\'s inner rectangle never holds a bare pixel (follow1): zooms out that bare a wide band, with pans, turns and perspective', () => {
+    // a small generator of its own (no seed from the clock): the same 400 leads every run
+    let x = 12345
+    const rand = () => (x = (x * 1103515245 + 12345) % 2147483648) / 2147483648
+    let made = 0
+    for (let k = 0; k < 400; k++) {
+      const z = 0.6 + 0.8 * rand(), turn = (rand() - 0.5) * 0.2, c = Math.cos(turn) * z, sn = Math.sin(turn) * z
+      const a = [c, -sn, (rand() - 0.5) * 600, sn, c, (rand() - 0.5) * 400, (rand() - 0.5) * 4e-5, (rand() - 0.5) * 4e-5, 1]
+      const r = innerOf(a, [H, W])
+      if (!r) continue
+      made++
+      // the rectangle's outer pixels (its inside follows: the quad is convex) read frame n 1.5 px or more inside its centres
+      const at = (px: number, py: number) => { const w = a[6]! * px + a[7]! * py + a[8]!; return [(a[0]! * px + a[1]! * py + a[2]!) / w, (a[3]! * px + a[4]! * py + a[5]!) / w] as const }
+      let least = Infinity
+      for (const py of [r[2], r[3] - 1]) for (let px = r[0]; px < r[1]; px++) { const [sx, sy] = at(px, py); least = Math.min(least, sx, sy, W - 1 - sx, H - 1 - sy) }
+      for (const px of [r[0], r[1] - 1]) for (let py = r[2]; py < r[3]; py++) { const [sx, sy] = at(px, py); least = Math.min(least, sx, sy, W - 1 - sx, H - 1 - sy) }
+      expect(least).toBeGreaterThan(1.5)
+    }
+    expect(made).toBeGreaterThan(300)
   })
 
   it('the lead\'s rectangle: a shift of a tenth of a pixel makes a whole column missing, 1e-6 does not', () => {

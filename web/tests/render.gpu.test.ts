@@ -119,6 +119,21 @@ describe.for(POWERS)('a moved shot fed the reference\'s frames, on %s', (power) 
   })
 })
 
+// follow1: the border's judging counts the ring it should (RING outer pixels of frame n along each side, those inside
+// the frame tried): a ring of 7 left every case's outputs equal on the four cases tried, so its counts are held here, on
+// outputs of wi 826 that refuse frames, every frame judged on every side, against the host's count from its positions
+describe.for(POWERS)('the border\'s judging, on %s', (power) => {
+  it.for([9, 21])('wi 826 output %i: per frame and side judged, the ring\'s pixels inside the frame as the host counts them', { timeout: 600_000 }, async (k) => {
+    if (!existsSync(`${GOLDEN}/cases/wi/826/case.json`)) return
+    const r = await call(page, 'renderTally', [power as 'default', 'wi', 826, k], 500_000)
+    writeResult(`render-tally-wi-826-${k}-${power}.json`, r)
+    expect(r.uncaptured).toEqual([])
+    const separable = r.rows.filter((x) => x.host !== null)
+    expect(separable.length).toBeGreaterThan(3)
+    expect(separable.map((x) => x.card)).toEqual(separable.map((x) => x.host))
+  })
+})
+
 // Class 3 (spec 7): the tab's own frames of ep 348 (HEVC, hardware decode) read by the frame source into the store, put
 // right, through the engine, against the reference's frames and written outputs. The guard deciding otherwise: the guard
 // on the tab's frames is the reference's own guard on those frames to the pixel (check-web1: stopA.py, 23 outputs, 0

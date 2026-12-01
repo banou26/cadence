@@ -124,6 +124,10 @@ const start = async (files: File[]) => {
       void speaker?.close()
       speaker = undefined
       numbers.textContent = sayOf(m.message, video.name)
+      // and the page usable again (follow1): the chooser shown with the sentence, for another file
+      say.textContent = numbers.textContent
+      $<HTMLDivElement>('player').hidden = true
+      drop.hidden = false
     }
     if (m.type === 'lost') {
       restarts++

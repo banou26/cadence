@@ -121,7 +121,10 @@ export const serve = (post: (m: Out, transfer?: Transferable[]) => void) => {
       // not awaited: a read on the lost GPU process may never end
       void q.close().catch(() => undefined)
       const canvas = m.canvas && await new Promise<OffscreenCanvas>((r) => { canvasGiven = r })
-      await start({ ...m, canvas }, bytes, media).catch((error: unknown) => post({ type: 'error', message: String(error) }))
+      // a player that cannot be started again after a lost device (Chrome gives no adapter after a second crash of its GPU
+      // process): said as the lost GPU it is (follow1: it read "Error: no adapter for default" in the page's line)
+      await start({ ...m, canvas }, bytes, media).catch((error: unknown) =>
+        post({ type: 'error', message: `GPU lost and not started again: ${error instanceof Error ? error.message : String(error)}` }))
     })
     return q
   }

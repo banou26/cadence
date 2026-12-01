@@ -25,14 +25,20 @@ const open = async (init?: () => void) => {
   const p = await (browser.contexts()[0] ?? await browser.newContext()).newPage()
   await p.addInitScript(() => {
     const made: Worker[] = []
+    let ended = 0
     const Original = window.Worker
     window.Worker = class extends Original {
       constructor(url: string | URL, options?: WorkerOptions) {
         super(url, options)
         made.push(this)
       }
+
+      override terminate() {
+        ended++
+        super.terminate()
+      }
     }
-    ;(window as unknown as { workers: unknown }).workers = { made: () => made.length }
+    ;(window as unknown as { workers: unknown }).workers = { made: () => made.length, ended: () => ended }
   })
   if (init) await p.addInitScript(init)
   await p.goto(`${rig().url}/play/?sink=none`)
@@ -54,6 +60,21 @@ const until = async (p: Page, sel: string, re: RegExp, ms = 60_000) => {
     await p.waitForTimeout(200)
   }
   return text
+}
+
+/** The workers made and not ended. */
+const running = async (p: Page) => p.evaluate(() => {
+  const w = (window as unknown as { workers: { made: () => number, ended: () => number } }).workers
+  return w.made() - w.ended()
+})
+/** After a sentence: no worker left, the chooser shown with the sentence, and another file plays (follow1). */
+const usableAfter = async (p: Page, sentence: string) => {
+  expect(await running(p)).toBe(0)
+  expect(await p.locator('#drop').isVisible()).toBe(true)
+  expect(await p.locator('#say').textContent()).toBe(sentence)
+  await give(p, [realpathSync(`${GOLDEN}/ep.mkv`)])
+  expect(await until(p, '#numbers', /^ready$|outputs due/)).toMatch(/^ready$|outputs due/)
+  expect(await p.locator('#player').isVisible()).toBe(true)
 }
 
 describe.skipIf(!have)('the owner\'s page where it cannot go on', () => {
@@ -90,6 +111,22 @@ describe.skipIf(!have)('the owner\'s page where it cannot go on', () => {
       const line = await until(p, '#numbers', /Matroska|stopped/)
       writeResult('page-unreadable.json', { line })
       expect(line).toBe('"to_float.f32" cannot be read as a Matroska video: choose the episode\'s .mkv file.')
+      await usableAfter(p, line)
+    } finally {
+      await p.close()
+    }
+  })
+
+  // a video the browser's decoder refuses, made for real: H.264 High 10 (`ffmpeg -f lavfi -i testsrc2=size=640x360:rate=
+  // 24000/1001 -t 3 -c:v libx264 -pix_fmt yuv420p10le -profile:v high10 hi10.mkv`, in $CADENCE_GOLDEN)
+  it.skipIf(!existsSync(join(GOLDEN, 'hi10.mkv')))('a video the browser cannot decode: one plain sentence, no worker left, another file plays after', { timeout: 180_000 }, async () => {
+    const p = await open()
+    try {
+      await give(p, [realpathSync(`${GOLDEN}/hi10.mkv`)])
+      const line = await until(p, '#numbers', /decode|stopped|Matroska/)
+      writeResult('page-refused.json', { line })
+      expect(line).toMatch(/^This browser cannot decode the video of "hi10\.mkv" \(avc1\.\w+\): open it in Chrome or Edge on a machine that decodes it in hardware\.$/)
+      await usableAfter(p, line)
     } finally {
       await p.close()
     }
@@ -112,6 +149,36 @@ describe.skipIf(!have)('the owner\'s page where it cannot go on', () => {
       const [now, all] = time.split(' / ')
       expect(now).toBe(all)
       expect(await p.locator('#toggle').textContent()).toBe('Play')
+    } finally {
+      await p.close()
+    }
+  })
+
+  // a lost device made for real (follow1): Chrome's GPU process crashed under a playing film, once (the player is started
+  // again where it was) and again (this Chrome then gives no adapter: one sentence, the chooser shown, no worker left).
+  // Opt-in (CADENCE_GPU_CRASH=1), run alone: after the second crash this browser has no GPU for the rest of the rig's run.
+  it.skipIf(!process.env.CADENCE_GPU_CRASH)('the GPU process crashed under a playing film: started again once; when it cannot be, one plain sentence', { timeout: 180_000 }, async () => {
+    const p = await open()
+    try {
+      await give(p, [realpathSync(`${GOLDEN}/ep.mkv`), join(import.meta.dirname, 'golden', 'record-ep.json')])
+      await until(p, '#numbers', /^ready$|outputs due/)
+      await p.click('#toggle')
+      await p.waitForTimeout(4000)
+      const cdp = await browser.newBrowserCDPSession()
+      await cdp.send('Browser.crashGpuProcess')
+      const once = await until(p, '#numbers', /GPU lost and started again 1;/, 30_000)
+      await p.waitForTimeout(3000)
+      const played = (await p.locator('#time').textContent()) ?? ''
+      await cdp.send('Browser.crashGpuProcess')
+      const twice = await until(p, '#numbers', /GPU lost and started again 2;|GPU stopped/, 30_000)
+      writeResult('page-lost.json', { once, played, twice })
+      expect(once).toMatch(/late 0 .*GPU lost and started again 1;/)
+      expect(played).not.toMatch(/^0:0[0-3] /)
+      if (!/started again 2;/.test(twice)) {
+        expect(twice).toBe('The GPU stopped answering and the page could not start it again: reload the page.')
+        expect(await running(p)).toBe(0)
+        expect(await p.locator('#drop').isVisible()).toBe(true)
+      }
     } finally {
       await p.close()
     }

@@ -30,6 +30,9 @@ describe('the page\'s plain sentences', () => {
     expect(say('record: shot 3 overlaps the one before')).toBe('The record given with "ep.mkv" cannot be used (shot 3 overlaps the one before): drop the video alone, or with its own record.')
     expect(say('unknown record version 3')).toBe('The record given with "ep.mkv" cannot be used (unknown record version 3): drop the video alone, or with its own record.')
     expect(say('device lost: destroyed GPU lost again')).toBe('The GPU stopped answering and the page could not start it again: reload the page.')
+    // follow1: what the worker posts when the player cannot be started again after a lost device, and an error's name
+    expect(say('GPU lost and not started again: no adapter for default')).toBe('The GPU stopped answering and the page could not start it again: reload the page.')
+    expect(say('Error: no adapter for default')).toBe(NO_ADAPTER)
     expect(say('something else\n at y')).toBe('The page stopped while playing "ep.mkv" (something else): reload the page and choose the file again.')
     for (const m of ['a\nb\nc', 'mkv: x\n@y']) expect(say(m)).not.toMatch(/\n|@/)
   })

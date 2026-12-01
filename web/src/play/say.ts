@@ -14,7 +14,8 @@ export const webgpuMissing = async (gpu: GPU | undefined, power: 'default' | 'lo
 
 /** The sentence for an error a worker posted (`message`: its text, maybe with a stack after a newline) about `file`. */
 export const sayOf = (message: string, file: string): string => {
-  const first = message.split('\n')[0]!.trim()
+  // (an error turned to text by String() begins with its name: "Error: no adapter for default")
+  const first = message.split('\n')[0]!.trim().replace(/^Error: /, '')
   const named = `"${file}"`
   if (/navigator\.gpu|requestAdapter/.test(first)) return NO_WEBGPU
   if (/^(no adapter|fallback adapter)/.test(first)) return NO_ADAPTER

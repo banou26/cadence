@@ -1931,9 +1931,9 @@ at the key frame or at a cut known between it and the frame wanted.
 
 ### Not done
 
-- The port of 41e39a5 (the flat-topped peak offered whole) once it is reviewed: `offerOf` in cuts.ts takes the peaks'
-  tops, the peaks kernel writes each kept peak's points within 2 that reach TOP of its height, cuts-gpu.ts reads them
-  back with a larger MOST, and every golden range is made again from a snapshot of it.
+- (Done by follow2, 2026-12-05: the port of 41e39a5, the flat-topped peak offered whole, with MOST 148 and every golden
+  range made again; see its section. The cut lists, golden ranges and stored runs this section names are the rule of
+  117bca2.)
 - A long shot read twice (ahead2's design) to buy back the shots over 360 frames.
 - No quiet numbers: the lead's.
 
@@ -2086,3 +2086,87 @@ and gate ran beside), each before and after measured in one run, the arms altern
   in its place fails it (5.8 against 4.8).
 - Not band1's, seen: the page with `?power=low-power` loses its device every 1.4 s in the rig (Chrome: "Error creating
   wgpu::Texture", the canvas on the low-power adapter), at a7ffae4 too.
+
+## The cut rule f5 in the tab; the records and oracles of the runs at 2d1ec49 (follow2, 2026-12-05)
+
+Successor of follow1 for its Part B. Scratch, logs, sheets and every result in `out/agents/follow1/` (not in git). The
+machine carried other projects (load 5 to 27) and for a while the owner's game (Slotbound, allowed on the card by the
+owner's word): every time is a bound, each before and after measured in one run, the arms alternated.
+
+### The port read as its reviewer
+
+- `cuts.ts`, `small.wgsl` and `cuts-gpu.ts` against `episode.py` at HEAD, line by line: the three highest local maxima
+  are taken first and only then are those beyond FAR dropped; a dropped peak gives no tops; a kept peak's tops are the
+  points of its 5 x 5, wrapped, that reach float32(0.9) times the surface's value at it, row major, peak by peak; the
+  offer is the peaks' rounds, the tops' rounds and the identity, each once in that order (a bitmap of 87 x 87 shifts
+  in the workgroup, zeroed before the barrier, read by one invocation after it). `_judge`'s unexplained share, `_alone`
+  and `_motion`'s wholes take every shift offered; `moved`, `_motion`'s counts and `_share` the rounds alone.
+- MOST = 148 is the true bound: a top lies within 2 of one of at most three kept peaks, so every shift offered lies in
+  three 7 x 7 squares, and the identity. The note that an all-zero surface reaches it was false (it offers 63); three
+  lone peaks apart whose windows all reach TOP reach it. The host now throws when a measurement offers more than MOST
+  shifts or 75 tops (with MOST one lower on the host the test below fails by that sentence; without the check it would
+  read the next measurement's blocks silently). `peek.offer` runs the peaks kernel on a surface given; the GPU test
+  "the peaks kernel on made-up surfaces" holds the 148, the all-zero surface (63, each shift once, torch's order of
+  equal heights) and a surface whose highest peak lies beyond FAR (dropped with its tops) beside a kept one at row 0
+  whose window wraps (14). Red, each: MOST one lower, the window clamped, the bitmap never read, a dropped peak's tops
+  kept.
+- follow1's four commits: five mutations of mine on the page's chooser and the sentences, all red; taking out "the
+  player hidden after a sentence" stayed green until `usableAfter` checked it (a test now). The worker's "GPU lost and
+  not started again" is held only by the opt-in crash test.
+
+### Equal
+
+- Both adapters, every golden range made again at 2d1ec49 (`tools/analysis.py`, `TOP` in the constants, the tops in
+  `pairs.jsonl`): every pair's numbers and every cut the reference's (1,999 of 1,999 pairs in each of seven ranges), the
+  surfaces within 7.8e-7; the stored called pairs of runs 1877 (537) and 1878 (1,238) judged again to the bit.
+- The cuts f5 drops on the golden ranges are the reviewer's list exactly, and each kind turns red without its part:
+  the unexplained share without the tops brings back ep-19500's 20473 (pair 973: 0.738 with the tops, 0.786
+  without; the replay of every range red); `_motion`'s wholes without the tops bring back 24024, 25763 and 4136 (the
+  camera rule); `_alone` without the tops brings back 25718 and 25731 (two rich frames that cannot tell). No tops at
+  all, or the window not wrapped: red. TOP times the -1 of a point that is no maximum stays green: it differs only on
+  a surface with fewer than three local maxima, where torch's pick is not defined.
+- The tab's own frames against the runs at 2d1ec49: the reference episode whole, 541 cuts against 540 (none missed;
+  one more, 20768, a fast move with streaks inside one shot: 0.608 in the reference, 0.765 here); Log Horizon whole,
+  1,049 against 1,052 (missed 395, 408, 2348, 3381, 25762, 29626; added 2344, 2843, 25734), each unexplained share
+  within 0.03 of CUT on one side or the other (25734 is decided by the rule for rich frames on both sides), none
+  bounding or inside a shot the run converts. Looked at (`look/f2-*.png`): flashes, bursts and effects inside one picture; 3381 a drawn change in one
+  framing.
+- The scan's GPU time a frame, after over before, alternated in one run: 5090 0.94 (0.182 against 0.195 ms; the
+  bitmap replaces the search of the offer), AMD part 1.01 (ep-22800) and 0.98 on lh-2500, its busiest range (1.53
+  against 1.56 ms).
+
+### The records and oracles of the runs at 2d1ec49
+
+By `tools/record.py record` and `tools/oracle.ts` from a snapshot of HEAD (src at 2d1ec49): the reference episode
+(1877: 541 shots, 8 moved, before 548), Log Horizon (1878: 1,053, 59), Yani Neko (1879: 529, 26), Youjo Senki (1880:
+876, 18; the repository's was run 1863's, 1,094 shots). Every moved shot's tracks are the run's (the tool stops
+otherwise). `shot_frames` fills one tensor now: Log Horizon's shot 484 (324 frames, one track by f1) passed the tool's
+7.5 GiB as a stack of the decoded list.
+
+- In git: `tests/golden/record-ep.json`, `record-ys.json` and `oracle-ep.json` replaced. The golden shots by their
+  frames (first and last frame, first output and count the same): ep 205, 227, 247, 348, 498 are now 204, 226, 246,
+  342, 491 (the seven cuts f5 drops before them); ys 175, 177, 178, 996, 1091, 83 are now 154, 156, 157, 785, 873, 73.
+  The cases whose tracks did not change are linked under their new numbers (their case.json keeps the old number);
+  ep/491 was made again by the tool: two translations are one by f1, and 108 of its 135 outputs differ from ep/498's.
+  `tools/ahead.ts` plays Log Horizon with `record-lh1878.json`.
+- The reference episode played whole with no record given (`ahead.ts view-ep`, 5090): 538 entries of 541 shots, every
+  one the new oracle's; none for shot 194 (20767 to 20768: the cut the tab adds at 20768 splits it) and the two shots
+  over 360 frames (448: 26359 to 26838; 497: 30291 to 30691); the last shot kept as unreadable; 0 late.
+
+### The suites and the page
+
+- At 6a4b392: `npm test` 275 passed (2 skipped), `npm run check` clean. The whole GPU suite on both adapters (load 5 to
+  27): 348 passed, 36 skipped, 0 failed; the scout's file did not load (its cases were left out of my golden folder:
+  linked now) and passed 27 of 27 alone. Before step 1's commit, the analyst's yield test, rule 3 in a pause and the AMD
+  part's end by the seeds' cost failed once at load 22 beside the game; alone at load 5 to 7, alternated with HEAD
+  (A B B A), 3 of 3 in each of the four arms.
+- `tools/ahead.ts pass2` once: 0 late in every arm with the analyst's rule; the arms with no rule on one core 4 late at
+  Log Horizon's start and 195 late, 183 dropped in steady play (load 17 to 22), as they are meant to show. The lead's
+  click test (`out/agents/lead/view-smoke.sh`, the reference episode with its new record): Play, a click on the bar at
+  half and Space, late 0, the line as before.
+
+### Not done
+
+- f1 in the tab (slices 3 and 4: the tab has no tracker yet). The case of Wistoria 826 is still run 1874's record.
+- The AMD part's zoom (now shot 246) plays at its source's timing there since band1 (follow1's finding).
+- A long shot read in pieces (shots 448 and 497 of the reference episode have no entry).

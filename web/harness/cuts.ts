@@ -41,10 +41,10 @@ const post = async (name: string, body: string) => {
   if (!r.ok) throw new Error(`/out/${name}: ${r.status}`)
 }
 
-type Logged = Pair & { n: number, offered?: Shift[], offset?: number, peaks?: Shift[] }
+type Logged = Pair & { n: number, offered?: Shift[], offset?: number, peaks?: Shift[], tops?: Shift[] }
 const NUMBERS = ['tells', 'unexplained', 'led', 'x', 'before', 'layout', 'lost', 'kept', 'cover'] as const
 const strip = (p: Logged): Pair => {
-  const { n: _n, offered: _o, offset: _a, peaks: _p, ...rest } = p
+  const { n: _n, offered: _o, offset: _a, peaks: _p, tops: _t, ...rest } = p
   return rest
 }
 const f32bits = (x: number) => new Uint32Array(Float32Array.of(x).buffer)[0]!
@@ -63,7 +63,7 @@ const cutsGolden = async (range: string, power: Power, from = 0, count?: number)
   const want = new Set(meta.cuts)
   const out = {
     range, power, info: g.info, from, frames: 0, lumaDiffering: 0, lumaLargest: 0, ownDiffering: 0, surfaceLargest: 0,
-    peaksOff: [] as { n: number, mine: Shift[], ref: Shift[] }[], scoresLargest: 0, okDiffering: 0, scoresNear: 0,
+    peaksOff: [] as { n: number, mine: Shift[], ref: Shift[], tops: [Shift[], Shift[]] }[], scoresLargest: 0, okDiffering: 0, scoresNear: 0,
     pairsExact: 0, pairsOff: [] as { n: number, field: string, mine: unknown, ref: unknown }[], largest: {} as Record<string, number>,
     cutsOff: [] as { n: number, mine: boolean, ref: boolean }[], cuts: 0, stats: scan.stats, uncaptured: g.uncaptured,
     shotsOff: [] as { n: number, finished: unknown }[],
@@ -96,7 +96,8 @@ const cutsGolden = async (range: string, power: Power, from = 0, count?: number)
       const meas = scan.last.measured!
       const surf = surfaces.subarray((n - 1 - lo) * 32400, (n - lo) * 32400)
       scan.last.surface.forEach((x, i) => { out.surfaceLargest = Math.max(out.surfaceLargest, Math.abs(x - surf[i]!)) })
-      if (JSON.stringify(meas.peaks) !== JSON.stringify(p.peaks)) out.peaksOff.push({ n, mine: meas.peaks, ref: p.peaks! })
+      // the peaks, their tops (41e39a5) and the shifts offered, each the reference's in its order
+      if (JSON.stringify([meas.peaks, meas.tops, meas.offered]) !== JSON.stringify([p.peaks, p.tops, p.offered])) out.peaksOff.push({ n, mine: meas.peaks, ref: p.peaks!, tops: [meas.tops, p.tops!] })
       else {
         const sc = new Float32Array(await ranged(`${base}/scores.f32`, p.offset! * 4, p.offered!.length * 480 * 4))
         for (let i = 0; i < sc.length; i++) {
@@ -376,7 +377,7 @@ const cutsCost = async (plan: Plan & { run?: string, shots?: number }) => {
   const g = await gpu(plan.power ?? 'default')
   const bytes = await urlBytes(`/golden/${plan.file}`)
   const feed = await feedOfMkv(bytes, [24000, 1001], plan.accel ?? 'prefer-hardware')
-  const doc = JSON.parse(await text(`/golden/cuts/scan-${plan.run ?? '1869'}/pairs.json`)) as { cuts: number[] }
+  const doc = JSON.parse(await text(`/golden/cuts/scan-${plan.run ?? '1877'}/pairs.json`)) as { cuts: number[] }
   const starts = [0, ...doc.cuts]
   const held: { n: number, rgba: Uint8Array, kind: Parameters<typeof repairOf>[0] }[] = []
   const src = await frameSource(g, feed, { into: (n, rgba, _row, kind) => { held.push({ n, rgba: rgba.slice(), kind }) } })
@@ -459,7 +460,21 @@ const cutsArith = async (power: Power, count = 20000) => {
   return { power, info: g.info, count, off, uncaptured: g.uncaptured }
 }
 
-const entries = { cutsArith, cutsBeside, cutsCells, cutsCost, cutsProbe, cutsGolden, cutsUnits, cutsStored, cutsTab, showBar }
+// follow2: the peaks kernel alone on made-up surfaces, each a fill and its points [row, column, value]
+const cutsOffer = async (power: Power, surfaces: { fill: number, points: [number, number, number][] }[]) => {
+  const g = await gpu(power)
+  const on = await cutsOn(g)
+  const out = []
+  for (const s of surfaces) {
+    const r = new Float32Array(135 * 240).fill(s.fill)
+    for (const [y, x, v] of s.points) r[y * 240 + x] = v
+    out.push(await on.peek.offer(r))
+  }
+  on.destroy()
+  return { power, info: g.info, out, uncaptured: g.uncaptured }
+}
+
+const entries = { cutsArith, cutsOffer, cutsBeside, cutsCells, cutsCost, cutsProbe, cutsGolden, cutsUnits, cutsStored, cutsTab, showBar }
 
 declare global {
   interface Window {
@@ -470,4 +485,4 @@ window.cuts = entries
 
 // ?show=<name>&run=<run>: the bar of a file's cuts, the reference's and the tab's
 const shown = new URLSearchParams(location.search)
-if (shown.get('show')) void showBar(shown.get('show')!, shown.get('run') ?? '1869')
+if (shown.get('show')) void showBar(shown.get('show')!, shown.get('run') ?? '1877')

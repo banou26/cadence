@@ -35,7 +35,7 @@ export type Range = { first: number, count: number, cuts: number[], commit: stri
 const lines = <T>(path: string) => readFileSync(path, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as T)
 
 export const rangeOf = (range: string) => JSON.parse(readFileSync(join(folder(range), 'range.json'), 'utf8')) as Range
-export const pairsOf = (range: string) => lines<Pair & { n: number, offered?: Shift[], offset?: number, peaks?: Shift[] }>(join(folder(range), 'pairs.jsonl'))
+export const pairsOf = (range: string) => lines<Pair & { n: number, offered?: Shift[], offset?: number, peaks?: Shift[], tops?: Shift[] }>(join(folder(range), 'pairs.jsonl'))
 export const framesOf = (range: string) => lines<{ n: number, rich: number, own: string }>(join(folder(range), 'frames.jsonl'))
 export const callsOf = (range: string) => lines<Logged>(join(folder(range), 'calls.jsonl'))
 export const f32File = (range: string, name: string) => {

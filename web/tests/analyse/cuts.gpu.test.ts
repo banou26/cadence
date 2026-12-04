@@ -1,5 +1,6 @@
 /// <reference types="node" />
 import type { Browser, Page } from 'playwright'
+import type { Shift } from '../../src/analyse/cuts.ts'
 
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
@@ -7,6 +8,7 @@ import { chromium } from 'playwright'
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test'
 
 import { rig, writeResult } from '../rig.ts'
+import { offerOf } from '../../src/analyse/cuts.ts'
 import { RANGES } from './cuts-golden.ts'
 
 // The cut finder on the card (src/analyse/cuts-gpu.ts, src/wgsl/small.wgsl) against the reference's golden ranges
@@ -28,7 +30,7 @@ beforeAll(async () => {
 })
 afterAll(async () => { await page?.close(); await browser?.close() })
 
-type Entries = { cutsArith: (...a: unknown[]) => unknown, cutsBeside: (...a: unknown[]) => unknown, cutsGolden: (...a: unknown[]) => unknown, cutsUnits: (...a: unknown[]) => unknown, cutsStored: (...a: unknown[]) => unknown }
+type Entries = { cutsArith: (...a: unknown[]) => unknown, cutsOffer: (...a: unknown[]) => unknown, cutsBeside: (...a: unknown[]) => unknown, cutsGolden: (...a: unknown[]) => unknown, cutsUnits: (...a: unknown[]) => unknown, cutsStored: (...a: unknown[]) => unknown }
 const call = async <T>(name: keyof Entries, ...args: unknown[]) =>
   (await page.evaluate(([n, a]) => ((window as unknown as { cuts: Entries }).cuts[n as keyof Entries])(...(a as unknown[])), [name, args] as const)) as T
 
@@ -44,6 +46,27 @@ describe.for(['default', 'low-power'] as const)('the cut finder on %s', (power) 
     writeResult(`cuts-arith-${power}.json`, r)
     expect(r.uncaptured).toEqual([])
     expect([r.off.sqrt, r.off.div, r.off.div9]).toEqual([0, 0, 0])
+  })
+
+  // (follow2) `_peaks` and `_offer` of 41e39a5 on surfaces made up for them: three lone peaks apart whose 5 x 5 windows all
+  // reach TOP (the 148 shifts MOST bounds); an all-zero surface (equal heights, windows overlapping: each shift once);
+  // the highest peak beyond FAR (dropped with its tops) and a kept one at row 0 whose window wraps to the last rows (the
+  // max pool does not wrap: the point there is a peak of its own)
+  it('the peaks kernel on made-up surfaces: MOST reached, a wrapped window, a dropped peak, the order offered', async () => {
+    const lone = (y: number, x: number, v: number): [number, number, number][] =>
+      [-2, -1, 0, 1, 2].flatMap((u) => [-2, -1, 0, 1, 2].map((w): [number, number, number] => [(y + u + 135) % 135, (x + w + 240) % 240, u || w ? 0.46 : v]))
+    const windows = (peaks: Shift[]) => peaks.flatMap(([y, x]) => [-2, -1, 0, 1, 2].flatMap((u) => [-2, -1, 0, 1, 2].map((w): Shift => [y + u, x + w])))
+    const surfaces = [
+      { fill: 0, points: [...lone(10, 10, 0.5), ...lone(125, 230, 0.49), ...lone(10, 230, 0.48)] },
+      { fill: 0, points: [] },
+      { fill: 0, points: [[60, 0, 0.9], [61, 0, 0.85], [0, 0, 0.8], [134, 1, 0.76]] },
+    ]
+    const peaks: Shift[][] = [[[10, 10], [-10, -10], [10, -10]], [[0, 2], [0, 1], [0, 0]], [[0, 0], [-1, 1]]]
+    const tops: Shift[][] = [windows(peaks[0]!), windows(peaks[1]!), [[-1, 1], [0, 0], [-1, 1], [0, 0]]]
+    const r = await call<{ out: { peaks: Shift[], tops: Shift[], offered: Shift[] }[], uncaptured: string[] }>('cutsOffer', power, surfaces)
+    expect(r.uncaptured).toEqual([])
+    expect(r.out).toEqual(peaks.map((p, k) => ({ peaks: p, tops: tops[k], offered: offerOf(p, tops[k]!) })))
+    expect(r.out.map((o) => o.offered.length)).toEqual([148, 63, 14])
   })
 
   it.for(RANGES)('the golden range %s: every pair\'s numbers and cut the reference\'s', { timeout: 1_200_000 }, async (range) => {
@@ -78,7 +101,8 @@ describe.for(['default', 'low-power'] as const)('the cut finder on %s', (power) 
     }
   })
 
-  it.for(['1869', '1870'])('run %s: every called pair judged again from its stored lumas as the reference judges them', { timeout: 1_200_000 }, async (run) => {
+  // (follow1: the whole runs at 2d1ec49, the cut rule of 41e39a5: 1877 the reference episode, 1878 Log Horizon)
+  it.for(['1877', '1878'])('run %s: every called pair judged again from its stored lumas as the reference judges them', { timeout: 1_200_000 }, async (run) => {
     if (!haveScan(run)) return
     const r = await call<{ judged: number, exact: number, off: unknown[], uncaptured: string[] }>('cutsStored', run, power)
     writeResult(`cuts-stored-${run}-${power}.json`, r)

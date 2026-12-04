@@ -40,7 +40,13 @@ const BINS = LW / 2 + 1
 const FRAMES = 20
 const ZOOM0 = FRAMES
 const SLOTS = FRAMES + 4
-const MOST = 28
+/** Shifts offered at most (41e39a5, small.wgsl MOST): a top lies within 2 of its kept peak, so every peak's and top's
+ * nine lie in three 7 x 7 squares: 147 and the identity, reached by three lone peaks apart whose windows all reach TOP
+ * (the made-up surfaces of cuts.gpu.test.ts). Words of a measurement's offer (count, peaks count, 3 peaks, MOST shifts,
+ * then at TOPS the count of the tops and up to 75 of them). */
+const MOST = 148
+const OFFER = 456
+const TOPS = 304
 const MEASURES = 5
 
 const bitsToMask = (words: Uint32Array, at: number): Mask => {
@@ -70,7 +76,7 @@ export const cutsOn = async (g: Gpu, debug = false) => {
     unit: storage(device, UNIT),
     thumb: storage(device, (LUMA + 3 * 54 * 96) * 4),
     surface: storage(device, LUMA * 4),
-    offered: storage(device, MEASURES * 64 * 4),
+    offered: storage(device, MEASURES * OFFER * 4),
     okBits: storage(device, MEASURES * MOST * 15 * 4),
     scores: storage(device, MEASURES * MOST * BLOCKS * 4),
     out: storage(device, 1024 * 4),
@@ -215,20 +221,22 @@ export const cutsOn = async (g: Gpu, debug = false) => {
   const measured = new Map<string, Measured>()
   let pending: Input | undefined
 
-  const offeredOf = (words: Int32Array, m: number): { peaks: Shift[], offered: Shift[] } => {
-    const o = m * 64
-    const count = words[o]!, found = words[o + 1]!
+  const offeredOf = (words: Int32Array, m: number): { peaks: Shift[], tops: Shift[], offered: Shift[] } => {
+    const o = m * OFFER
+    const count = words[o]!, found = words[o + 1]!, tops = words[o + TOPS]!
+    if (count > MOST || tops > 75) throw new Error(`the cut finder offered ${count} shifts and ${tops} tops: over ${MOST} and 75`)
     const peaks = Array.from({ length: found }, (_, q): Shift => [words[o + 2 + 2 * q]!, words[o + 3 + 2 * q]!])
     const offered = Array.from({ length: count }, (_, q): Shift => [words[o + 8 + 2 * q]!, words[o + 9 + 2 * q]!])
-    return { peaks, offered }
+    return { peaks, tops: Array.from({ length: tops }, (_, q): Shift => [words[o + TOPS + 1 + 2 * q]!, words[o + TOPS + 2 + 2 * q]!]), offered }
   }
   const okOf = (bits: Uint32Array, m: number, count: number) => Array.from({ length: count }, (_, s) => bitsToMask(bits, (m * MOST + s) * 15))
   const tellsOf = (a: number, b: number) => own.get(a)!.map((v, i) => v & own.get(b)![i]!)
-  const results = (data: ArrayBuffer, at: number) => ({
-    offered: new Int32Array(data, at, MEASURES * 64),
-    bits: new Uint32Array(data, at + MEASURES * 64 * 4, MEASURES * MOST * 15),
+  // the offers and blocks at MATCH of the first n measurements (a frame's pair reads one, the share two, the motion five)
+  const results = (data: ArrayBuffer, at: number, n = 1) => ({
+    offered: new Int32Array(data, at, n * OFFER),
+    bits: new Uint32Array(data, at + n * OFFER * 4, n * MOST * 15),
   })
-  const resultReads = (): [GPUBuffer, number, number][] => [[buf.offered, 0, MEASURES * 64 * 4], [buf.okBits, 0, MEASURES * MOST * 15 * 4]]
+  const resultReads = (n = 1): [GPUBuffer, number, number][] => [[buf.offered, 0, n * OFFER * 4], [buf.okBits, 0, n * MOST * 15 * 4]]
 
   /** what the tests compare: the last frame's luma, textured blocks and pair measured, its surface and scores */
   const last = { luma: new Float32Array(0), surface: new Float32Array(0), scores: new Float32Array(0), own: new Uint8Array(0), measured: undefined as Measured | undefined }
@@ -289,7 +297,7 @@ export const cutsOn = async (g: Gpu, debug = false) => {
     cellsOf.set(n, new Float32Array(info.buffer.slice(BLOCKS * 4, INFO * 4)))
     const r = results(data, INFO * 4)
     if (debug) {
-      const at = INFO * 4 + (MEASURES * 64 + MEASURES * MOST * 15) * 4
+      const at = INFO * 4 + (OFFER + MOST * 15) * 4
       last.luma = new Float32Array(data.slice(at, at + LUMA * 4))
       last.surface = new Float32Array(data.slice(at + LUMA * 4, at + 2 * LUMA * 4))
       last.scores = new Float32Array(data.slice(at + 2 * LUMA * 4, at + 2 * LUMA * 4 + MOST * BLOCKS * 4))
@@ -297,8 +305,8 @@ export const cutsOn = async (g: Gpu, debug = false) => {
     last.own = mask
     last.measured = undefined
     if (given.paired) {
-      const { peaks, offered } = offeredOf(r.offered, 0)
-      last.measured = { peaks, offered, ok: okOf(r.bits, 0, offered.length), tells: tellsOf(n - 1, n) }
+      const { peaks, tops, offered } = offeredOf(r.offered, 0)
+      last.measured = { peaks, tops, offered, ok: okOf(r.bits, 0, offered.length), tells: tellsOf(n - 1, n) }
       measured.set(`${n - 1} ${n}`, last.measured)
     }
     return mask
@@ -310,14 +318,14 @@ export const cutsOn = async (g: Gpu, debug = false) => {
     if (!measured.has(key)) {
       const data = await submit(kind, (pass) => measure(pass, slotOf.get(a)!, slotOf.get(b)!, 0), resultReads())
       const r = results(data, 0)
-      const { peaks, offered } = offeredOf(r.offered, 0)
-      measured.set(key, { peaks, offered, ok: okOf(r.bits, 0, offered.length), tells: tellsOf(a, b) })
+      const { peaks, tops, offered } = offeredOf(r.offered, 0)
+      measured.set(key, { peaks, tops, offered, ok: okOf(r.bits, 0, offered.length), tells: tellsOf(a, b) })
     }
     return measured.get(key)!
   }
 
   const write = (m: number, shifts: Shift[]) =>
-    device.queue.writeBuffer(buf.offered, m * 64 * 4, Int32Array.from([shifts.length, 0, 0, 0, 0, 0, 0, 0, ...shifts.flat()]))
+    device.queue.writeBuffer(buf.offered, m * OFFER * 4, Int32Array.from([shifts.length, 0, 0, 0, 0, 0, 0, 0, ...shifts.flat()]))
 
   const ops: Ops = {
     frame,
@@ -338,9 +346,9 @@ export const cutsOn = async (g: Gpu, debug = false) => {
           forward(pass, ZOOM0 + j)
           measure(pass, sa, ZOOM0 + j, 1 + j)
         })
-      }, [...resultReads(), [buf.out, 0, 2 * BLOCKS * 4]])
-      const r = results(data, 0)
-      const twos = new Float32Array(data, (MEASURES * 64 + MEASURES * MOST * 15) * 4, 2 * BLOCKS)
+      }, [...resultReads(MEASURES), [buf.out, 0, 2 * BLOCKS * 4]])
+      const r = results(data, 0, MEASURES)
+      const twos = new Float32Array(data, (MEASURES * OFFER + MEASURES * MOST * 15) * 4, 2 * BLOCKS)
       const two = new Uint8Array(BLOCKS).map((_, i) => (Math.min(twos[i]!, twos[BLOCKS + i]!) >= f32(REF.TWO) ? 1 : 0))
       const zooms: Zoomed[] = Array.from({ length: 5 }, (_, m) => {
         const { peaks, offered } = offeredOf(r.offered, m)
@@ -360,8 +368,8 @@ export const cutsOn = async (g: Gpu, debug = false) => {
           run(pass, pipes.zoomed, paramsOf(sd, 0, ZOOM0 + j), LW / 16, Math.ceil(LH / 16), buf.places[j])
           measure(pass, sc, ZOOM0 + j, 1, true)
         } else measure(pass, sc, sd, 1, true)
-      }, resultReads())
-      const r = results(data, 0)
+      }, resultReads(2))
+      const r = results(data, 0, 2)
       return shareOf(tellsOf(c, d), okOf(r.bits, 0, 1)[0]!, okOf(r.bits, 1, shifts.length))
     },
     layout: async (a, b) => layoutOf(cellsOf.get(a)!, cellsOf.get(b)!),
@@ -397,6 +405,11 @@ export const cutsOn = async (g: Gpu, debug = false) => {
       const count = pairs.length / 2
       device.queue.writeBuffer(buf.input, 0, pairs)
       return new Float32Array(await submit('peek', (pass) => run(pass, pipes.arith, paramsOf(0, 0, 0, undefined, count), Math.ceil(count / 64)), [[buf.scores, 0, 3 * count * 4]]))
+    },
+    /** the peaks kernel alone on a surface given (LH x LW): its peaks, their tops and the shifts offered */
+    offer: async (surface: Float32Array) => {
+      device.queue.writeBuffer(buf.surface, 0, surface)
+      return offeredOf(new Int32Array(await submit('peek', (pass) => run(pass, pipes.peaks, paramsOf(0), 1), [[buf.offered, 0, OFFER * 4]])), 0)
     },
     small: async (n: number) => new Uint16Array(await submit('peek', () => undefined, [[buf.small, slotOf.get(n)! * SMALL_WORDS * 4, SMALL_WORDS * 4]])),
     two: async (n: number) => new Float32Array(await submit('peek', (pass) => run(pass, pipes.two, paramsOf(slotOf.get(n)!, 0, 0), Math.ceil(BLOCKS / 64)), [[buf.out, 0, BLOCKS * 4]])),

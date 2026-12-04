@@ -1,4 +1,4 @@
-// The cut finder's measurements (episode.cuts at 117bca2; analysis1 spec 2.1), each with the reference's roundings as
+// The cut finder's measurements (episode.cuts at 41e39a5, the tops of the peaks offered; analysis1 spec 2.1), each with the reference's roundings as
 // CUDA makes them: every product rounded alone (prod), sums in the order the kernel adds, divisions and square roots
 // correctly rounded (div, by a value no compiler can fold; sqrtRn), pools as avg_pool2d and adaptive_avg_pool2d add (rows outer, columns inner, then
 // one division by the count, or by the height and then the width). Frames live in slots of three buffers: the small
@@ -14,7 +14,17 @@ const GW: u32 = 30u;
 const BLOCKS: u32 = 480u;
 const SMALL_WORDS: u32 = 194400u;  // 3 x 270 x 480 / 2
 const LUMA: u32 = 32400u;
-const MOST: u32 = 28u;              // shifts offered at most: three peaks' nine and the identity
+// shifts offered at most (41e39a5): every peak's and top's nine and the identity; a top lies within 2 of its peak, so
+// they all lie in three 7 x 7 squares: 147 and the identity (reached by three lone peaks apart whose windows reach TOP)
+const MOST: u32 = 148u;
+// words of `offered` a measurement: count, peaks count, 3 peaks (2 .. 7), MOST shifts (8 ..), then at TOPS the count of
+// the tops and up to 75 of them (three 5 x 5 squares)
+const OFFER: u32 = 456u;
+const TOPS: u32 = 304u;
+const TOP: f32 = 0.9;
+// a shift offered lies within FAR + 3 of the identity (FAR 40): one bit of `seen` each, in a square of 87
+const REACH: i32 = 43;
+const SIDE: i32 = 87;
 
 struct Params {
   slot: u32, other: u32, out: u32, count: u32,
@@ -33,7 +43,7 @@ struct Params {
 @group(0) @binding(5) var<storage, read> unit: array<f32>;            // a byte's value c / 255
 @group(0) @binding(6) var<storage, read_write> thumb: array<f32>;     // the luma before its high pass, then 3 x 54 x 96 codes
 @group(0) @binding(7) var<storage, read> surface: array<f32>;         // a pair's phase correlation, LH x LW
-@group(0) @binding(8) var<storage, read_write> offered: array<i32>;   // per measurement 64: count, peaks count, 3 peaks, MOST shifts
+@group(0) @binding(8) var<storage, read_write> offered: array<i32>;   // per measurement OFFER: count, peaks count, 3 peaks, MOST shifts, tops
 @group(0) @binding(9) var<storage, read_write> okBits: array<atomic<u32>>;  // per measurement MOST x 15 words: blocks at MATCH
 @group(0) @binding(10) var<storage, read_write> scores: array<f32>;   // per measurement MOST x BLOCKS
 @group(0) @binding(11) var<storage, read> places: array<f32>;         // _zoomed: LW columns then LH rows, unnormalized
@@ -272,10 +282,12 @@ fn cells(@builtin(global_invocation_id) g: vec3u) {
 }
 
 // the three highest local maxima (5 x 5, the window clipped to the map) of a pair's surface, the highest first (of equal
-// heights the earliest points are chosen), those within FAR as shifts; then the shifts offered: each peak's nine, then
-// the identity, each once
+// heights the earliest points are chosen), those within FAR as shifts, and the tops of each of those (41e39a5: the
+// points of its 5 x 5, the window wrapped, that reach TOP of its height); then the shifts offered: each peak's nine,
+// then each top's, then the identity, each once
 var<workgroup> bestV: array<f32, 768>;
 var<workgroup> bestI: array<i32, 768>;
+var<workgroup> seen: array<u32, 237>;
 
 fn better(v: f32, i: i32, w: f32, j: i32) -> bool {
   return v > w || (v == w && i < j);
@@ -285,6 +297,7 @@ fn better(v: f32, i: i32, w: f32, j: i32) -> bool {
 fn peaks(@builtin(local_invocation_index) li: u32) {
   var v = array<f32, 3>(-3.0e38, -3.0e38, -3.0e38);
   var k = array<i32, 3>(0x7fffffff, 0x7fffffff, 0x7fffffff);
+  for (var w = li; w < 237u; w += 256u) { seen[w] = 0u; }
   for (var p = li; p < LUMA; p += 256u) {
     let y = i32(p / LW);
     let x = i32(p % LW);
@@ -327,7 +340,7 @@ fn peaks(@builtin(local_invocation_index) li: u32) {
       }
     }
   }
-  let o = i32(pr.out) * 64;
+  let o = i32(pr.out * OFFER);
   // torch.topk lists equal heights with the later point first (an all-zero surface of two black frames gives (0, 2),
   // (0, 1), (0, 0)): the chosen three reordered so
   for (var round2 = 0; round2 < 2; round2++) {
@@ -338,35 +351,61 @@ fn peaks(@builtin(local_invocation_index) li: u32) {
     }
   }
   var found = 0;
-  var shifts = 0;
+  var tops = 0;
+  let t0 = o + i32(TOPS) + 1;
   for (var q = 0u; q < 3u; q++) {
     let i = tk[q];
-    let dy = (i / i32(LW) + i32(LH) / 2) % i32(LH) - i32(LH) / 2;
-    let dx = (i % i32(LW) + i32(LW) / 2) % i32(LW) - i32(LW) / 2;
+    let py = i / i32(LW);
+    let px = i % i32(LW);
+    let dy = (py + i32(LH) / 2) % i32(LH) - i32(LH) / 2;
+    let dx = (px + i32(LW) / 2) % i32(LW) - i32(LW) / 2;
     if (max(abs(dy), abs(dx)) <= pr.far) {
       offered[o + 2 + 2 * found] = dy;
       offered[o + 3 + 2 * found] = dx;
       found++;
-    }
-  }
-  for (var q = 0; q < found; q++) {
-    for (var ry = -1; ry <= 1; ry++) {
-      for (var rx = -1; rx <= 1; rx++) {
-        let sy = offered[o + 2 + 2 * q] + ry;
-        let sx = offered[o + 3 + 2 * q] + rx;
-        var seen = false;
-        for (var t = 0; t < shifts; t++) {
-          if (offered[o + 8 + 2 * t] == sy && offered[o + 9 + 2 * t] == sx) { seen = true; }
+      // its tops, row major: TOP times its height as torch makes it (a float32 product), the surface's own value at it
+      let least = TOP * surface[u32(i)];
+      for (var u = -2; u <= 2; u++) {
+        for (var w = -2; w <= 2; w++) {
+          let yy = (py + u + i32(LH)) % i32(LH);
+          let xx = (px + w + i32(LW)) % i32(LW);
+          if (surface[u32(yy) * LW + u32(xx)] >= least) {
+            offered[t0 + 2 * tops] = dy + u;
+            offered[t0 + 1 + 2 * tops] = dx + w;
+            tops++;
+          }
         }
-        if (!seen) { offered[o + 8 + 2 * shifts] = sy; offered[o + 9 + 2 * shifts] = sx; shifts++; }
       }
     }
   }
-  var seen0 = false;
-  for (var t = 0; t < shifts; t++) {
-    if (offered[o + 8 + 2 * t] == 0 && offered[o + 9 + 2 * t] == 0) { seen0 = true; }
+  offered[o + i32(TOPS)] = tops;
+  var shifts = 0;
+  for (var q = 0; q < found + tops; q++) {
+    var cy: i32;
+    var cx: i32;
+    if (q < found) {
+      cy = offered[o + 2 + 2 * q];
+      cx = offered[o + 3 + 2 * q];
+    } else {
+      cy = offered[t0 + 2 * (q - found)];
+      cx = offered[t0 + 1 + 2 * (q - found)];
+    }
+    for (var ry = -1; ry <= 1; ry++) {
+      for (var rx = -1; rx <= 1; rx++) {
+        let sy = cy + ry;
+        let sx = cx + rx;
+        let bit = u32((sy + REACH) * SIDE + sx + REACH);
+        if ((seen[bit / 32u] & (1u << (bit % 32u))) == 0u) {
+          seen[bit / 32u] |= 1u << (bit % 32u);
+          offered[o + 8 + 2 * shifts] = sy;
+          offered[o + 9 + 2 * shifts] = sx;
+          shifts++;
+        }
+      }
+    }
   }
-  if (!seen0) { offered[o + 8 + 2 * shifts] = 0; offered[o + 9 + 2 * shifts] = 0; shifts++; }
+  let zero = u32(REACH * SIDE + REACH);
+  if ((seen[zero / 32u] & (1u << (zero % 32u))) == 0u) { offered[o + 8 + 2 * shifts] = 0; offered[o + 9 + 2 * shifts] = 0; shifts++; }
   offered[o + 0] = shifts;
   offered[o + 1] = found;
 }
@@ -383,7 +422,7 @@ fn moved(y: i32, x: i32) -> f32 {
 fn blockScores(@builtin(global_invocation_id) g: vec3u) {
   let b = g.x;
   let s = g.y;
-  let o = pr.out * 64u;
+  let o = pr.out * OFFER;
   if (b >= BLOCKS || i32(s) >= offered[o]) { return; }
   let z = pr.zero;
   let dy = offered[o + 8u + 2u * s];

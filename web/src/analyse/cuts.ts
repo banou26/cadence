@@ -1,18 +1,21 @@
-/** The cut finder's host (analysis1 spec 2.1, slice 2): episode.cuts of the reference as it is at 117bca2, its rules on
+/** The cut finder's host (analysis1 spec 2.1, slice 2): episode.cuts of the reference as it is at 41e39a5 (a flat-topped
+ * peak offered whole; follow1, out/agents/review-steady1/browser.md), its rules on
  * the host and the state it carries from frame to frame, over measurements made elsewhere (src/analyse/cuts-gpu.ts on
  * the card; a replay of the reference's own answers in the node tests). Functions and plain data. A change of the
  * reference's rule is an edit of one function here and the golden cases made again (web/tools/analysis.py cuts).
  *
  * A frame's measurements (episode.py): the small frame (the mean of each 4 x 4 block, 270 x 480, rounded to 16 bits),
  * its luma at 135 x 240 less the 9 x 9 mean (`_luma`), the textured blocks of the 16 x 30 grid of 8 x 8 blocks
- * (`_textured`). A pair's (`_judge`): the three highest peaks of the phase correlation within FAR, the block scores of
- * the identity and of every shift within a pixel of a peak, each block explained when it reaches MATCH. */
+ * (`_textured`). A pair's (`_judge`): the three highest peaks of the phase correlation within FAR and their tops (the
+ * points within 2 of a peak that reach TOP of its height), the block scores of the identity and of every shift within a
+ * pixel of a peak or of a top, each block explained when it reaches MATCH. */
 
-/** Every constant of episode.cuts, by the reference's own name (src/cadence/episode.py, 117bca2). */
+/** Every constant of episode.cuts, by the reference's own name (src/cadence/episode.py, 41e39a5). */
 export const REF = {
   SMALL: [270, 480],
   BLOCK: 8,
   PEAKS: 3,
+  TOP: 0.9,
   FAR: 40,
   FLAT: 2 / 255,
   MATCH: 0.8,
@@ -100,9 +103,10 @@ export type Pair = {
  * blocks, the blocks that can tell, and those no motion explains. */
 export type Step = { shift: Shift | null, moved: Mask | null, tells: Mask, missed: Mask }
 
-/** A pair's measurements on the card: the peaks (within FAR, highest first), the shifts offered (`_offer`), per shift
- * the blocks that reach MATCH, and the blocks textured in both frames. */
-export type Measured = { peaks: Shift[], offered: Shift[], ok: Mask[], tells: Mask }
+/** A pair's measurements on the card: the peaks (within FAR, highest first), their tops (`_peaks` at 41e39a5: each kept
+ * peak's points of its 5 x 5, wrapped, that reach TOP of its height, row major, peak by peak), the shifts offered
+ * (`_offer`), per shift the blocks that reach MATCH, and the blocks textured in both frames. */
+export type Measured = { peaks: Shift[], tops: Shift[], offered: Shift[], ok: Mask[], tells: Mask }
 
 /** torch's mean of a bool mask on the card, as the reference reads it back: the count times float32 1 / total, rounded
  * to float32 (MeanOps' factor; the rounded quotient differs, 411 of 480 blocks by an ulp). */
@@ -121,10 +125,11 @@ const same = (p: Shift, q: Shift) => p[0] === q[0] && p[1] === q[1]
 /** `_round`: the nine shifts within a pixel of a peak, rows outer. */
 export const round = (p: Shift): Shift[] => [-1, 0, 1].flatMap((dy) => [-1, 0, 1].map((dx): Shift => [p[0] + dy, p[1] + dx]))
 
-/** `_offer`'s shifts: every peak's nine, then the identity, each once, in order. */
-export const offerOf = (peaks: Shift[]): Shift[] => {
+/** `_offer`'s shifts: every peak's nine, then every top's nine (41e39a5: a flat top's highest point moves with a code of
+ * noise, so the whole top is offered), then the identity, each once, in order. */
+export const offerOf = (peaks: Shift[], tops: Shift[]): Shift[] => {
   const out: Shift[] = []
-  for (const s of [...peaks.flatMap(round), [0, 0] as Shift]) if (!out.some((o) => same(o, s))) out.push(s)
+  for (const s of [...peaks.flatMap(round), ...tops.flatMap(round), [0, 0] as Shift]) if (!out.some((o) => same(o, s))) out.push(s)
   return out
 }
 
@@ -136,6 +141,8 @@ export const judgeOf = (m: Measured, back = 1): { pair: Pair, step: Step } => {
   const { peaks, offered, ok, tells } = m
   const shifts = peaks.filter((p) => !same(p, [0, 0]))
   const still = and(tells, not(ok[indexOf(offered, [0, 0])]!))
+  // (41e39a5) the counts a shift moves take the peaks' rounds alone; what no motion explains takes every shift offered,
+  // the tops' included
   const moved = shifts.map((p) => and(still, any(round(p).filter((s) => !same(s, [0, 0])).map((s) => ok[indexOf(offered, s)]!))))
   const missed = and(tells, not(any(ok)))
   const led = and(tells, any(ok.slice(0, peaks.length ? 9 : 0)))
@@ -172,6 +179,7 @@ export const motionOf = (tells: Mask, two: Mask, zooms: Zoomed[]): { x: number, 
   const good = and(moving, two)
   const wholes: Mask[] = [], counts: number[] = [], motions: Motion[] = []
   zooms.forEach((z, j) => {
+    // (41e39a5) a zoom's whole takes every shift offered, the tops' included (x rises); the one motion, the peaks alone
     wholes.push(and(tells, any(z.ok)))
     for (const p of z.peaks) {
       counts.push(count(and(good, any(round(p).map((s) => z.ok[indexOf(z.offered, s)]!)))))

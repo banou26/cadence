@@ -63,9 +63,9 @@ describe.for(RANGES)('the golden range %s', (range) => {
       const b = maskOf(frames[n]!.own)
       const tells = maskOf(frames[n - 1]!.own).map((v, i) => v & b[i]!)
       const c = judged.get(n)!
-      const peaks = p.peaks!
-      expect(offerOf(peaks), `pair ${n}`).toEqual(p.offered)
-      const { pair, step: s } = judgeOf({ peaks, offered: p.offered, ok, tells }, 1)
+      const peaks = p.peaks!, tops = p.tops!
+      expect(offerOf(peaks, tops), `pair ${n}`).toEqual(p.offered)
+      const { pair, step: s } = judgeOf({ peaks, tops, offered: p.offered, ok, tells }, 1)
       expect(pair, `pair ${n}`).toEqual(c.pair)
       const want = stepOf(c.step!)
       expect([s.shift, s.moved && hexOf(s.moved), hexOf(s.tells), hexOf(s.missed)], `step ${n}`).toEqual([want.shift, want.moved && hexOf(want.moved), hexOf(want.tells), hexOf(want.missed)])
@@ -124,7 +124,7 @@ describe('_goes', () => {
 })
 
 /** A logged pair without the tool's index fields. */
-const strip = (p: Pair & { n?: number, offered?: Shift[], offset?: number, peaks?: Shift[] }): Pair => {
-  const { n: _n, offered: _o, offset: _a, peaks: _p, ...rest } = p
+const strip = (p: Pair & { n?: number, offered?: Shift[], offset?: number, peaks?: Shift[], tops?: Shift[] }): Pair => {
+  const { n: _n, offered: _o, offset: _a, peaks: _p, tops: _t, ...rest } = p
   return rest
 }

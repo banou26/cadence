@@ -46,7 +46,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-NAMES = ['SMALL', 'BLOCK', 'PEAKS', 'FAR', 'FLAT', 'MATCH', 'CUT', 'TELLS', 'AROUND', 'ZOOMS', 'TWO', 'GOES', 'BEFORE',
+NAMES = ['SMALL', 'BLOCK', 'PEAKS', 'TOP', 'FAR', 'FLAT', 'MATCH', 'CUT', 'TELLS', 'AROUND', 'ZOOMS', 'TWO', 'GOES', 'BEFORE',
          'REACH', 'MOVES', 'CELLS', 'CODES', 'LAID', 'TRAIL', 'STEADY', 'HITS', 'COVER', 'HOLD', 'CALM', 'STAYS', 'LUMA']
 
 
@@ -80,19 +80,24 @@ def pairdict(p) -> dict:
 
 
 def peaks_and_surface(ep, a, b):
-    """episode._peaks, line for line, with its surface: the copy is held to the original's answer on every call."""
+    """episode._peaks (41e39a5: the peaks and their tops), line for line, with its surface: the copy is held to the
+    original's answer on every call."""
     h, w = a.shape
     win = torch.hann_window(h, periodic=False, device=a.device)[:, None] * torch.hann_window(w, periodic=False, device=a.device)
     fa, fb = torch.fft.rfft2((a - a.mean()) * win), torch.fft.rfft2((b - b.mean()) * win)
     cross = fb * fa.conj()
     r = torch.fft.irfft2(cross / (cross.abs() + 1e-12), s=(h, w))
     top = r == F.max_pool2d(r[None, None], 5, 1, 2)[0, 0]
-    out = []
-    for i in torch.where(top, r, -1.0).flatten().topk(ep.PEAKS).indices.tolist():
+    at = torch.where(top, r, -1.0).flatten().topk(ep.PEAKS).indices
+    d = torch.arange(-2, 3, device=a.device)
+    near = r[((at // w)[:, None, None] + d[:, None]) % h, ((at % w)[:, None, None] + d) % w] >= ep.TOP * r.flatten()[at, None, None]
+    peaks, tops = [], []
+    for i, block in zip(at.tolist(), near.tolist()):
         dy, dx = (i // w + h // 2) % h - h // 2, (i % w + w // 2) % w - w // 2
         if max(abs(dy), abs(dx)) <= ep.FAR:
-            out.append((dy, dx))
-    return out, r
+            peaks.append((dy, dx))
+            tops += [(dy + u - 2, dx + v - 2) for u, row in enumerate(block) for v, on in enumerate(row) if on]
+    return (peaks, tops), r
 
 
 def cuts(src: str, commit: str, out: str, name: str, video: str, ranges: list[str]) -> None:
@@ -150,7 +155,8 @@ def cuts(src: str, commit: str, out: str, name: str, video: str, ranges: list[st
                 mine, r = peaks_and_surface(ep, a, b)
                 assert mine == got, (n, mine, got)
                 state['peaked'] = n
-                index.setdefault(n, {})['peaks'] = [list(q) for q in got]
+                index.setdefault(n, {})['peaks'] = [list(q) for q in got[0]]
+                index.setdefault(n, {})['tops'] = [list(q) for q in got[1]]
                 files['surface.f32'].write(r.cpu().numpy().astype(np.float32).tobytes())
             return got
 
@@ -219,7 +225,7 @@ def cuts(src: str, commit: str, out: str, name: str, video: str, ranges: list[st
         assert seen == count, (seen, count)
         with open(folder / 'pairs.jsonl', 'w') as p:
             for n, pair in enumerate(found.pairs, 1):
-                p.write(json.dumps({'n': n, **pairdict(pair), **{k: v for k, v in index.get(n, {}).items() if k in ('offered', 'offset', 'peaks')}}) + '\n')
+                p.write(json.dumps({'n': n, **pairdict(pair), **{k: v for k, v in index.get(n, {}).items() if k in ('offered', 'offset', 'peaks', 'tops')}}) + '\n')
         with open(folder / 'frames.jsonl', 'w') as fr:
             for n in range(count):
                 fr.write(json.dumps({'n': n, 'rich': found.rich[n], 'own': index[n]['own']}) + '\n')

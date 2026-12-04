@@ -7,11 +7,11 @@ import { join } from 'node:path'
 
 export const GOLDEN = process.env.CADENCE_GOLDEN ?? ''
 
-/** The 15 golden shots by set, with the run's shot numbers (ep: run 1867, ys: run 1863, wi: run 1874, Wistoria 826, the
- * case the border repair of 72d69fd was made for: a flash next door left a line along the moved band). */
+/** The 15 golden shots by set, with the run's shot numbers (ep: run 1877, ys: run 1880, both at 2d1ec49; wi: run 1874,
+ * Wistoria 826, the case the border repair of 72d69fd was made for: a flash next door left a line along the moved band). */
 export const SHOTS: [string, number][] = [
-  ['ep', 40], ['ep', 44], ['ep', 45], ['ep', 205], ['ep', 227], ['ep', 247], ['ep', 348], ['ep', 498],
-  ['ys', 175], ['ys', 177], ['ys', 178], ['ys', 996], ['ys', 1091], ['ys', 83], ['wi', 826],
+  ['ep', 40], ['ep', 44], ['ep', 45], ['ep', 204], ['ep', 226], ['ep', 246], ['ep', 342], ['ep', 491],
+  ['ys', 154], ['ys', 156], ['ys', 157], ['ys', 785], ['ys', 873], ['ys', 73], ['wi', 826],
 ]
 
 export type Axis = { d: number, base: number, frac: number, whole: boolean }

@@ -29,7 +29,7 @@ const RUNS: Record<string, { plan: Record<string, unknown>, minutes: number }> =
   // the page opened again (the same browser, its store): converts from the first frame
   'reload-ep': { plan: { ...EP, player: 'grow', store: true, seconds: 300 }, minutes: 8 },
   'view-lh-10min': { plan: { ...LH, player: 'grow', seconds: 600 }, minutes: 14 },
-  'player-lh-10min': { plan: { ...LH, player: 'record-lh1870.json', seconds: 600, noAnalyst: true }, minutes: 14 },
+  'player-lh-10min': { plan: { ...LH, player: 'record-lh1878.json', seconds: 600, noAnalyst: true }, minutes: 14 },
   'open-yn-0': { plan: { ...YN, player: 'grow', seconds: 180 }, minutes: 6 },
   'open-yn-3': { plan: { ...YN, player: 'grow', seconds: 180, pause: 3000 }, minutes: 6 },
   'open-yn-10': { plan: { ...YN, player: 'grow', seconds: 180, pause: 10_000 }, minutes: 6 },

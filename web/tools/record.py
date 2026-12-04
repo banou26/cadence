@@ -66,8 +66,14 @@ def instants_of(episode, summary: dict) -> list[tuple[int, list[float]]]:
 
 def shot_frames(episode, summary: dict, a: int, b: int) -> torch.Tensor:
     source = episode.probe(summary['video'], summary['start'], summary['duration'])
-    frames = torch.stack(list(episode.decode(source._replace(first=source.first + a, count=b - a + 1), 'cuda')))
-    assert len(frames) == b - a + 1, (len(frames), a, b)
+    # filled in place: a stack of the decoded list holds the shot twice (Log Horizon's shot 484 of run 1878, 324 frames,
+    # 3.8 GiB, passed the 7.5 GiB this tool allows itself)
+    frames, k = None, 0
+    for k, frame in enumerate(episode.decode(source._replace(first=source.first + a, count=b - a + 1), 'cuda'), 1):
+        if frames is None:
+            frames = torch.empty((b - a + 1, *frame.shape), dtype=frame.dtype, device=frame.device)
+        frames[k - 1] = frame
+    assert k == b - a + 1, (k, a, b)
     return frames
 
 

@@ -69,8 +69,8 @@ describe('the canvas', () => {
 // value: inside (frame n shows the pixel), filled (missing, neither bad nor a ghost), guarded; the map and the frame
 // that filled each pixel. One run of a shot on an adapter serves the three.
 // wi 826 (band1): the case the border repair was made for (Wistoria, a flash next door left a line along the band)
-const TRANSLATIONS: [string, number][] = [['ep', 348], ['ep', 205], ['ep', 44], ['ep', 227], ['ep', 40], ['ep', 45], ['ep', 498], ['ys', 177], ['ys', 1091], ['ys', 83], ['ys', 996], ['wi', 826]]
-const ZOOMS: [string, number][] = [['ep', 247], ['ys', 178], ['ys', 175]]
+const TRANSLATIONS: [string, number][] = [['ep', 342], ['ep', 204], ['ep', 44], ['ep', 226], ['ep', 40], ['ep', 45], ['ep', 491], ['ys', 156], ['ys', 873], ['ys', 73], ['ys', 785], ['wi', 826]]
+const ZOOMS: [string, number][] = [['ep', 246], ['ys', 157], ['ys', 154]]
 type Run = Awaited<ReturnType<typeof runOf>>
 const runs = new Map<string, Promise<Run>>()
 const runOf = async (power: string, set: string, shot: number) => {
@@ -134,16 +134,16 @@ describe.for(POWERS)('the border\'s judging, on %s', (power) => {
   })
 })
 
-// Class 3 (spec 7): the tab's own frames of ep 348 (HEVC, hardware decode) read by the frame source into the store, put
+// Class 3 (spec 7): the tab's own frames of ep 342 (HEVC, hardware decode) read by the frame source into the store, put
 // right, through the engine, against the reference's frames and written outputs. The guard deciding otherwise: the guard
 // on the tab's frames is the reference's own guard on those frames to the pixel (check-web1: stopA.py, 23 outputs, 0
 // pixels, 0 values); against the reference's own frames the pixels that decide otherwise lie within the frames' own
-// difference of the guard's threshold, so their count follows how many guard pixels an output has (ep 348: 33 of 420,
+// difference of the guard's threshold, so their count follows how many guard pixels an output has (ep 342: 33 of 420,
 // 39 of 388, 44 and 59 of 1,267): at most 20 + 10% of the reference's guard pixels of the output.
 describe.for(POWERS)('the tab\'s own frames, on %s', (power) => {
-  it('ep 348: frames and outputs within spec 7\'s colour bounds, the guard deciding otherwise on at most 20 + 10% of the reference\'s guard pixels', { timeout: 900_000 }, async () => {
-    const answer = await call(page, 'renderOwn', [power, 'ep', 348, 'ep-all', 'prefer-hardware'], 890_000)
-    writeResult(`render-own-ep-348-${power}.json`, answer)
+  it('ep 342: frames and outputs within spec 7\'s colour bounds, the guard deciding otherwise on at most 20 + 10% of the reference\'s guard pixels', { timeout: 900_000 }, async () => {
+    const answer = await call(page, 'renderOwn', [power, 'ep', 342, 'ep-all', 'prefer-hardware'], 890_000)
+    writeResult(`render-own-ep-342-${power}.json`, answer)
     expect(answer.uncaptured).toEqual([])
     expect(answer.refused).toBe(0)
     expect(answer.frames.mean.map((m, c) => m <= [0.6, 0.45, 0.6][c]!)).toEqual([true, true, true])

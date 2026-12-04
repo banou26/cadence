@@ -103,7 +103,7 @@ describe('the record, version 2', () => {
 
   it('grows a shot at a time in any order to the whole record; an overlap or a wrong count throws', () => {
     let r = empty as typeof whole
-    const order = whole.shots.map((_, i) => i).sort((a, b) => ((a * 7919) % 548) - ((b * 7919) % 548))
+    const order = whole.shots.map((_, i) => i).sort((a, b) => ((a * 7919) % 541) - ((b * 7919) % 541))
     for (const i of order) r = withShot(r, whole.shots[i]!)
     expect(r.shots).toEqual(whole.shots)
     expect(analysed(r)).toEqual([[0, whole.media.frames - 1]])

@@ -72,6 +72,7 @@ const usableAfter = async (p: Page, sentence: string) => {
   expect(await running(p)).toBe(0)
   expect(await p.locator('#drop').isVisible()).toBe(true)
   expect(await p.locator('#say').textContent()).toBe(sentence)
+  expect(await p.locator('#player').isVisible()).toBe(false)
   await give(p, [realpathSync(`${GOLDEN}/ep.mkv`)])
   expect(await until(p, '#numbers', /^ready$|outputs due/)).toMatch(/^ready$|outputs due/)
   expect(await p.locator('#player').isVisible()).toBe(true)

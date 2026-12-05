@@ -65,7 +65,8 @@ spread when only the chunking changes (the chosen points of `_align` are a chunk
 recorded tracks to the bit (the tracer changes nothing) and the second the first's (the same on two runs), and per track
 the largest corner distance (the largest of the 8 corner coordinates, px) of arms 1 and 2 from arm 4: `spread`, the
 largest, is what the tab's tracks are allowed beyond 0.05 px on a shot where it is over 0.01 (the lead's decision of
-2026-12-05); null when the arms' tracks differ in count, model or held frames.
+2026-12-05), and the same of a frame's step (`step spread`); null when the arms' tracks differ in count, model or held
+frames.
 
 Masks are written as hex of their bits, row major over the 16 x 30 block grid, bit i in byte i >> 3 at bit i & 7.
 """
@@ -1041,7 +1042,9 @@ def spread(src: str, commit: str, out: str, gold: str, names: list[str]) -> None
         for i, (model, support, ms) in enumerate(base):
             apart = {arm: float(max(np.abs(shift(a) - shift(b)).max() for a, b in zip(ms, arms[arm][i][2])))
                      for arm in ('1', '2') if alike(base, arms[arm])}
-            tracks.append({'model': model, 'support': support, 'held': sum(held(ms)), 'apart': apart})
+            steps = lambda xs: np.diff(np.stack([shift(m) for m in xs]), axis=0) if len(xs) > 1 else np.zeros((1, 8))
+            step = {arm: float(np.abs(steps(ms) - steps(arms[arm][i][2])).max()) for arm in ('1', '2') if alike(base, arms[arm])}
+            tracks.append({'model': model, 'support': support, 'held': sum(held(ms)), 'apart': apart, 'steps apart': step})
         whole = all(alike(base, arms[a]) for a in ('1', '2'))
         result = {
             'commit': commit, 'case': name, 'n': n, 'stride': case['stride'],
@@ -1052,11 +1055,12 @@ def spread(src: str, commit: str, out: str, gold: str, names: list[str]) -> None
             'arms': {a: [{'model': m, 'support': sup, 'held': sum(held(ms))} for m, sup, ms in v] for a, v in arms.items()},
             'tracks': tracks,
             'spread': max([0.0] + [x for t in tracks for x in t['apart'].values()]) if whole else None,
+            'step spread': max([0.0] + [x for t in tracks for x in t['steps apart'].values()]) if whole else None,
             'seconds': round(time.time() - t0, 1)}
         folder = Path(out) / 'link' / name
         folder.mkdir(parents=True, exist_ok=True)
         (folder / 'spread.json').write_text(json.dumps(result, indent=1) + '\n')
-        print(json.dumps({k: result[k] for k in ('case', 'tracer changes nothing', 'same on two runs', 'arms alike', 'spread', 'seconds')}), flush=True)
+        print(json.dumps({k: result[k] for k in ('case', 'tracer changes nothing', 'same on two runs', 'arms alike', 'spread', 'step spread', 'seconds')}), flush=True)
         del full, lum32, lum, pairs, first, arms
         torch.cuda.empty_cache()
 

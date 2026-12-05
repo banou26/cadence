@@ -2315,7 +2315,7 @@ Scratch, logs, scripts and results in `out/agents/link2/` (not in git); the trac
 - The card's side (`src/link/tracks.ts`, `measure.ts`, `src/wgsl/measure.wgsl`, `tracks.wgsl`; NOT committed: its
   test is red on one shot, below; kept in `out/agents/link2/tmp/partB-card`): fed the reference's inputs, on the
   5090, every `_measure` within 3.2e-4 px, `_refined` 3.6e-4 px, votes 2.5e-7, held maps and carries exact, `_search`
-  the reference's on 61 of 62 calls; `estimate` fed the reference's chains: 23 of 24 shots within 0.017 px.
+  the reference's on 43 of 43 calls; `estimate` fed the reference's chains: 23 of 24 shots within 0.017 px.
 - THE STOP MARK: 1877-27404 (the zoom, shot 458): model, held frames, tests and verdicts the reference's, but the
   matrices 0.42 px and a step 0.25 px off (bound 0.05). Measured why: the reference's own `_measure` moves up to 0.65
   px when only its chosen points change (the same job alone instead of in its chunk of four) and 0.000 px when its

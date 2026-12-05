@@ -8,6 +8,7 @@ git but the small constants file.
   analysis.py rejudge <snapshot src> <commit> <out dir> <name>
   analysis.py sheet <snapshot src> <video> <out jpg> <frame>[:<label>] [...]
   analysis.py link <snapshot src> <commit> <out dir> <run folder> [--survey] <shot>[:<first>-<last>] [...] | attempts
+  analysis.py tracks <snapshot src> <commit> <out dir> <link golden dir> <run folder> <case name> [...]
 
 cuts: for each range, episode.cuts run on the range alone as episode.shots runs it (episode.decode, the card), every
 small frame as `_small` made it (uint16, 3 x 270 x 480, `small.u16`), every frame's luma as `_luma` made it (float32, 135
@@ -45,6 +46,15 @@ candidate chosen, the region the vote read, the vote's four numbers with its sev
 region, _speeds, the snap back's _explains, the state, the region kept), the chains kept and after the merge, every
 _agree, every _carry (region in, matrix, region out), and each merged chain's support and _owned over its states with
 its counts, and _rigid. With --survey, one line a shot of what the chains hold (no arrays) into <out dir>/survey-<run>.jsonl.
+
+tracks (link2, slice 4): per golden shot of `link` (<link golden dir>/<run>-<first>: its candidates, its float16 luma),
+the shot decoded again for its float32 luma (`_luma` frame by frame, held to the float16 luma and to `_luma` of a stack),
+then tracks.estimate run UNCHANGED on those candidates with every function the tracks call wrapped (its inputs and
+answer recorded in order: _measure, _refined, _holds, _judge, _vote, _search, _carry, _decisive, _misses, _redrawn,
+_zoomed, _alike, _kept, _project, and the least squares of _solve) and the locals of _motions, _solve, _search, _redrawn,
+_zoomed, _alike and estimate read as each returns. Into <out dir>/link/<case>/: `luma.f32` (every frame), `tracks.f32`
+(every region and cell map, by offset in floats) and `tracks.json` (the events in order, the tracks returned, the run's
+own record of the shot); `tracks-constants.json` beside.
 
 Masks are written as hex of their bits, row major over the 16 x 30 block grid, bit i in byte i >> 3 at bit i & 7.
 """
@@ -693,6 +703,282 @@ def link_shot(T, commit: str, run: str, s: dict, full, half, folder: Path, lines
         del lum, pairs, kept, merged, blobs, rec, R
 
 
+
+# tracks (link2, slice 4: the tracks). tracks.estimate run unchanged on a golden shot of `link` (its candidates and
+# luma as link1's case holds them), every function the tracks call wrapped to record its inputs and answer, and the
+# locals of _motions, _solve, _search, _redrawn, _zoomed, _alike and estimate read as each returns (sys.settrace): what
+# a port fed the same inputs must give, stage by stage.
+
+class Frames:
+    """What estimate reads of `frames`: its length, size and device, and each frame (its index here: _measure's luma is
+    made by `_luma` of a stack of frames, patched to give the shot's float32 luma as `_luma` made it frame by frame)."""
+
+    def __init__(self, n: int, size, device):
+        self.n, self.shape, self.device = n, (n, 3, *size), device
+
+    def __len__(self):
+        return self.n
+
+    def __getitem__(self, q):
+        assert isinstance(q, int) and 0 <= q < self.n, q
+        return torch.tensor(q)
+
+
+def tracks_luma(episode, T, summary: dict, a: int, b: int, want_f16: Path):
+    """The shot's float32 luma a frame at a time as `_luma` makes it (on the host), held to link1's float16 luma (its
+    half) and, on the first four frames, to `_luma` of their stack."""
+    source = episode.probe(summary['video'], summary['start'], summary['duration'])
+    out, stack = [], []
+    f16 = np.memmap(want_f16, dtype='<f2', mode='r')
+    for k, frame in enumerate(episode.decode(source._replace(first=source.first + a, count=b - a + 1), 'cuda')):
+        y = T._luma(frame[None])
+        size = y.shape[-2:]
+        assert np.array_equal(y.half().cpu().numpy().reshape(-1).view('<u2'), np.asarray(f16[k * size[0] * size[1]:(k + 1) * size[0] * size[1]]).view('<u2')), k
+        if k < 4:
+            stack.append(frame)
+        if k == 3:
+            assert torch.equal(T._luma(torch.stack(stack)), torch.cat([o.cuda() for o in out] + [y])), 'the luma of a stack'
+            stack = []
+        out.append(y.cpu())
+    assert len(out) == b - a + 1, (len(out), a, b)
+    return out
+
+
+def tracks_trace(T, blobs: Blobs, lum32, full):
+    """Wrappers on the tracks' functions and a tracer of the locals: (install, remove, events, locals)."""
+    events, saved, frames_seen = [], {}, {}
+    state = {'phase': 'chains'}
+
+    def rid(t):
+        return None if t is None else blobs.put(t)
+
+    def frame_of(a):
+        # a slice of `full` (a frame of the shot): its index
+        return (a.data_ptr() - full.data_ptr()) // (a.shape[-1] * a.shape[-2] * a.element_size())
+
+    def mat(m):
+        return None if m is None else m9(m.cpu() if hasattr(m, 'cpu') else m)
+
+    def wrap(name, record):
+        orig = getattr(T, name)
+        saved[name] = orig
+
+        def w(*a, **k):
+            if state['phase'] != 'tracks':
+                return orig(*a, **k)
+            ev = {'fn': name}
+            events.append(ev)
+            got = orig(*a, **k)
+            ev |= record(got, *a, **k)
+            return got
+        setattr(T, name, w)
+
+    def chains_wrap():
+        orig = T._chains
+        saved['_chains'] = orig
+
+        def w(*a, **k):
+            state['phase'] = 'chains'
+            out = orig(*a, **k)
+            state['phase'] = 'tracks'
+            return out
+        T._chains = w
+
+    def luma(x):
+        if x.dtype == torch.int64:
+            return torch.cat([lum32[int(i)] for i in x.tolist()]).cuda()
+        return saved['_luma'](x)
+
+    def install():
+        saved['_luma'] = T._luma
+        T._luma = luma
+        chains_wrap()
+        wrap('_measure', lambda got, frames, qs, init, regions, model, tau, chunk=4, span=None:
+             {'qs': list(qs), 'span': span, 'init': [mat(m) for m in init], 'regions': [rid(r) for r in regions], 'model': model,
+              'out': [mat(m) for m in got]})
+        wrap('_refined', lambda got, lum, q, region, m, model, tau: {'q': q, 'region': rid(region), 'm': mat(m), 'model': model, 'out': mat(got)})
+        wrap('_holds', lambda got, full, q, region, m, tau: {'q': q, 'region': rid(region), 'm': mat(m), 'out': got})
+        wrap('_judge', lambda got, lum, q, region, m, expected, seen, tau, size:
+             {'q': q, 'region': rid(region), 'm': mat(m), 'expected': [float(v) for v in expected], 'seen': seen, 'out': got})
+        wrap('_vote', lambda got, a, b, region, m, tau, base=None: {'q': frame_of(a), 'region': rid(region), 'm': mat(m), 'base': mat(base), 'out': got})
+        wrap('_search', lambda got, full, a, b, start, region, others, model, tau, least=2000:
+             {'a': a, 'b': b, 'start': mat(start), 'region': rid(region), 'others': [mat_list(o) for o in others], 'model': model,
+              'out': None if got is None else {'shift': [float(v) for v in got[0]], 'cells': rid(got[1])}})
+        wrap('_carry', lambda got, region, m, enter=0.0: {'in': rid(region), 'm': mat(m), 'enter': enter, 'out': rid(got)})
+        wrap('_decisive', lambda got, r, shown, valid, energy, tau: {'k': int(r.shape[0]), 'q': state.get('readings', (None, None))[0],
+                                                                   'ms': state.get('readings', (None, None))[1],
+                                                                   'first': rid(F.avg_pool2d(got[:1].float(), T.CELL)[0])})
+        saved['_readings'] = T._readings
+
+        def readings(a, b, ms):
+            # the last reading's frame and matrices, for the _decisive that follows it (no event of its own)
+            if state['phase'] == 'tracks':
+                state['readings'] = (frame_of(a), [m9(m) for m in ms.cpu()])
+            return saved['_readings'](a, b, ms)
+        T._readings = readings
+        wrap('_misses', lambda got, track: {'out': got})
+        wrap('_redrawn', lambda got, full, matrices, states, regions, tau, most=16: {'out': got})
+        wrap('_zoomed', lambda got, full, matrices, states, regions, tau, most=8: {'out': got})
+        wrap('_alike', lambda got, a, b, size: {'out': bool(got)})
+        wrap('_kept', lambda got, frames, full, chain, pairs, tau, stride, done:
+             {'chain': chain_dict(chain, blobs), 'done': len(done), 'out': got is not None})
+        wrap('_project', lambda got, m, model, size: {'m': mat(torch.from_numpy(np.asarray(m))), 'model': model, 'out': mat(torch.from_numpy(got))})
+        saved['lstsq'] = np.linalg.lstsq
+
+        def lstsq(a_, b_, rcond=None):
+            got = saved['lstsq'](a_, b_, rcond=rcond)
+            if state['phase'] == 'tracks' and a_.shape[1] != 4:
+                events.append({'fn': 'lstsq', 'shape': list(a_.shape), 'x': [float(v) for v in got[0]]})
+            return got
+        np.linalg.lstsq = lstsq
+        sys.settrace(tracer)
+
+    def mat_list(o):
+        return blobs.put(torch.as_tensor(o).to(torch.float64).reshape(-1, 9).to(torch.float32)) if False else [m9(m) for m in o]
+
+    def remove():
+        sys.settrace(None)
+        for k, v in saved.items():
+            if k == 'lstsq':
+                np.linalg.lstsq = v
+            else:
+                setattr(T, k, v)
+
+    wanted = {'_motions', '_solve', '_search', '_redrawn', '_zoomed', '_alike', 'estimate'}
+    code_ids = {getattr(T, n).__code__: n for n in wanted}
+
+    def tracer(frame, event, arg):
+        if event != 'call' or frame.f_code not in code_ids:
+            return None
+
+        def local(f, ev, a):
+            if ev == 'return':
+                events.append({'fn': code_ids[f.f_code] + ' locals', 'locals': dict(f.f_locals), 'returned': a})
+            return local
+        return local
+
+    return install, remove, events
+
+
+def plain(x, blobs: Blobs):
+    """A local of the reference as JSON: tensors of 135 x 240 cells as blobs, matrices as 9 numbers, arrays as lists."""
+    if isinstance(x, torch.Tensor):
+        if tuple(x.shape) == (135, 240):
+            return {'blob': blobs.put(x)}
+        if tuple(x.shape) == (3, 3):
+            return m9(x)
+        if x.numel() <= 4096:
+            return x.cpu().double().tolist()
+        return {'shape': list(x.shape)}
+    if isinstance(x, np.ndarray):
+        return x.tolist() if x.size <= 200000 else {'shape': list(x.shape)}
+    if isinstance(x, (np.floating, np.integer, np.bool_)):
+        return x.item()
+    if isinstance(x, dict):
+        return {'dict': [[plain(k, blobs), plain(v, blobs)] for k, v in x.items()]}
+    if isinstance(x, (list, tuple)):
+        return [plain(v, blobs) for v in x]
+    if isinstance(x, (int, float, str, bool)) or x is None:
+        return x
+    if hasattr(x, '_asdict'):
+        return {type(x).__name__: {k: plain(v, blobs) for k, v in x._asdict().items()}}
+    return repr(type(x))
+
+
+LOCALS = {
+    '_motions': ['model', 'coarse', 'marks', 'kept', 'span', 'first', 'last', 'steps', 'spread', 'states', 'regions', 'moves',
+                 'shares', 'every', 'wide', 'inferred'],
+    '_solve': ['count', 'run', 'measured', 'todo', 'runs_', 'guess', 'x', 'model', 'states'],
+    '_search': ['ys', 'reach', 'best', 'found', 'agree', 'cells', 's', 'm'],
+    '_redrawn': ['qs', 'shares'],
+    '_zoomed': ['qs', 'out'],
+    '_alike': ['moves', 'sa', 'sb'],
+    'estimate': ['held', 'identity'],
+}
+
+
+def tracks(src: str, commit: str, out: str, link_dir: str, run: str, names: list[str]) -> None:
+    """See the module's head: `tracks`."""
+    sys.path.insert(0, src)
+    import cadence
+    from cadence import episode
+    from cadence import tracks as T
+    assert cadence.__file__.startswith(src), cadence.__file__
+    torch.cuda.set_per_process_memory_fraction(7.5 / (torch.cuda.get_device_properties(0).total_memory / 2 ** 30))
+    summary = json.loads((Path(run) / 'shots.json').read_text())
+    import inspect
+    default = lambda fn, arg: inspect.signature(fn).parameters[arg].default
+    constants = {'commit': commit, 'REST': T.REST, 'EQUAL': T.EQUAL, 'CELL': T.CELL, 'SUPPORT': T.SUPPORT, 'POINTS': T.POINTS,
+                 'MISSES': T.MISSES, 'PRIOR': T.PRIOR, 'REDRAWN': T.REDRAWN, 'ZOOMED': T.ZOOMED, 'CHAIN': T.CHAIN,
+                 'BASELINES': list(default(T._solve, 'baselines')), 'SEARCH_LEAST': default(T._search, 'least'),
+                 'REDRAWN_MOST': default(T._redrawn, 'most'), 'ZOOMED_MOST': default(T._zoomed, 'most'),
+                 'MEASURE_CHUNK': default(T._measure, 'chunk')}
+    (Path(out) / 'tracks-constants.json').write_text(json.dumps(constants, indent=1) + '\n')
+    for name in names:
+        t0 = time.time()
+        here = Path(link_dir) / name
+        case = json.loads((here / 'case.json').read_text())
+        a, b = case['frames']
+        s = next(x for x in summary['shots'] if x['frames'] == [a, b])
+        folder = Path(out) / 'link' / name
+        folder.mkdir(parents=True, exist_ok=True)
+        lum32 = tracks_luma(episode, T, summary, a, b, here / 'luma.f16')
+        size = tuple(lum32[0].shape[-2:])
+        with open(folder / 'luma.f32', 'wb') as f:
+            for y in lum32:
+                f.write(y.numpy().astype('<f4').tobytes())
+        arrays = np.fromfile(here / 'arrays.f32', dtype='<f4')
+        cells = size[0] // 8 * (size[1] // 8)
+        pairs = [T.Pair(torch.tensor(p['matrices'], dtype=torch.float64).reshape(-1, 3, 3), list(p['models']),
+                        torch.tensor(p['supports'], dtype=torch.float32),
+                        torch.from_numpy(arrays[p['decisive']:p['decisive'] + len(p['models']) * cells].reshape(-1, size[0] // 8, size[1] // 8).copy()))
+                 for p in case['pairs']]
+        assert all(float(np.float32(x)) == x for p in case['pairs'] for x in p['supports'])
+        full = torch.cat([y.half() for y in lum32]).cuda()
+        first = T.Candidates(full, case['tau'], case['stepped'], case['stride'], pairs)
+        blobs = Blobs(folder / 'tracks.f32')
+        install, remove, events = tracks_trace(T, blobs, lum32, full)
+        install()
+        try:
+            got = T.estimate(Frames(len(lum32), size, torch.device('cuda')), first)
+        finally:
+            remove()
+        # the chains estimate made: link1's merged chains
+        chains = T._chains(full[::case['stride']], pairs, case['tau'], size, case['stride'] == 1 and not case['stepped'])
+        assert [json.dumps([c.states, {str(q): k for q, k in c.picks.items()}]) for c in chains] == \
+               [json.dumps([{int(q): v for q, v in m['states'].items()}, m['picks']]) for m in case['merged']], 'the chains are not link1\'s'
+        # the locals asked, as JSON
+        trace = []
+        for ev in events:
+            if ev['fn'].endswith(' locals'):
+                fn = ev['fn'][:-7]
+                loc = {k: plain(ev['locals'][k], blobs) for k in LOCALS[fn] if k in ev['locals']}
+                if fn == '_search' and 'cost' in ev['locals'] and 'grid' in ev['locals']:
+                    L = ev['locals']
+                    loc['costs'] = torch.cat([L['cost'](x) for x in L['grid'].split(512)]).tolist()
+                    loc['grid'] = L['grid'].tolist()
+                    loc['free'] = len(L['ys'])
+                    loc.pop('ys', None)
+                if fn == '_search' and 'ys' in loc:
+                    loc['free'] = len(ev['locals']['ys'])
+                    loc.pop('ys')
+                trace.append({'fn': ev['fn'], 'locals': loc, 'returned': plain(ev['returned'], blobs) if fn in ('_redrawn', '_zoomed', '_alike') else None})
+            else:
+                trace.append(ev)
+        result = [{'model': t.model, 'support': t.support, 'matrices': [m9(m) for m in t.matrices.cpu()]} for t in got]
+        brief = [{'model': t.model, 'support': t.support, 'holds': len(T.runs(t)), 'last': m9(t.matrices[-1].cpu())} for t in got]
+        doc = {'commit': commit, 'run': Path(run).name, 'shot': s['shot'], 'frames': [a, b], 'n': len(lum32), 'tau': case['tau'],
+               'stride': case['stride'], 'mode': s.get('mode'), 'why': s.get('why'), 'run tracks': s.get('tracks'),
+               'tracks': result, 'events': trace, 'seconds': round(time.time() - t0, 1)}
+        (folder / 'tracks.json').write_text(json.dumps(doc))
+        blobs.f.close()
+        kept = [e for e in events if e['fn'] == '_kept']
+        print(json.dumps({'name': name, 'tracks': [(x['model'], round(x['support'], 5), x['holds']) for x in brief],
+                          'kept calls': [e['out'] for e in kept], 'alike': [e['out'] for e in events if e['fn'] == '_alike'],
+                          'events': len(trace), 'seconds': doc['seconds']}), flush=True)
+        del full, lum32, pairs, first, got, events, trace, blobs
+        torch.cuda.empty_cache()
+
 if __name__ == '__main__':
     command, *rest = sys.argv[1:]
     if command == 'cuts':
@@ -705,6 +991,8 @@ if __name__ == '__main__':
         rejudge(*rest)
     elif command == 'sheet':
         sheet(rest[0], rest[1], rest[2], rest[3:])
+    elif command == 'tracks':
+        tracks(rest[0], rest[1], rest[2], rest[3], rest[4], rest[5:])
     elif command == 'link':
         survey = '--survey' in rest
         rest = [x for x in rest if x != '--survey']

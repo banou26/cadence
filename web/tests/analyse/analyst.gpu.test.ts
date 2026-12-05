@@ -286,14 +286,19 @@ describe.skipIf(!have).for(['default', 'low-power'] as const)('the analyst, %s a
   })
 
   // link2: the card's arithmetic checked at the start (src/link/exact.ts); with the XOR barrier taken out of its
-  // double-float (both adapters then give inexact sums, products and quotients), the analysis ends before its probe and
-  // the film plays at its source's timing
-  it('a card whose arithmetic is not exact ends the analysis at its start, with the reason', { timeout: 180_000 }, async () => {
-    const r = await run({ power, from: FROM, pause: 0, seconds: 6, plain: true })
+  // double-float (both adapters then give inexact sums, products and quotients) the check fails. link3: that ends only
+  // what needs the arithmetic (the tab's own linking, not wired yet): the analysis goes on, its stats say why
+  // (the AMD part ends its analysis by the seeds' cost at its probe, before the check: card.gpu.test catches its plain
+  // arithmetic)
+  it.skipIf(power === 'low-power')('a card whose arithmetic is not exact keeps its analysis; the check\'s failure is said', { timeout: 180_000 }, async () => {
+    const r = await run({ power, from: FROM, pause: 0, seconds: 20, plain: true })
     writeResult(`analyst-plain-${power}.json`, r)
     expect(r.failures.analyst).toBeUndefined()
-    expect(r.ended?.why).toMatch(/the card's arithmetic is not exact/)
-    expect(r.entries).toEqual([])
+    expect(r.ended).toBeUndefined()
+    const s = r.analyst.stats as unknown as { exact?: { off: number, why?: string }, frames: { scanned: number } }
+    expect(s.exact?.off).toBeGreaterThan(0)
+    expect(s.exact?.why).toMatch(/the card's arithmetic is not exact/)
+    expect(s.frames.scanned).toBeGreaterThan(48)
   })
 
   it.skipIf(power === 'default')('on the integrated GPU it ends itself by the seeds\' cost within 10 s of Play, every submit under 100 ms', { timeout: 180_000 }, async () => {

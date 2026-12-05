@@ -72,5 +72,8 @@ describe('the card\'s arithmetic check', () => {
     p[3 * 7256 + 1] = Math.min(Math.max(f32(f32(f32(far + 1) / 2) * 134), 0), 134)
     expect(p[3 * 7256 + 1]).not.toBe(exactPlaces()[3 * 7256 + 1])
     expect(offOf(pairs, exactWords(pairs), p, M)).toEqual([])
+    // (link3) and no third value there: a place an ulp of the place beyond either neighbour is caught
+    p[3 * 7256 + 1] = f32(p[3 * 7256 + 1]! + 2 ** -8)
+    expect(offOf(pairs, exactWords(pairs), p, M)).toEqual(['1 places of 32400'])
   })
 })

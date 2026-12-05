@@ -65,7 +65,8 @@ export type Options = {
   /** a measure's question: frames a..b read as one shot, a cut at b + 1 and none the scan finds between taken (the
    * memory over a shot of 360 frames) */
   join?: [number, number]
-  /** a test's question: the card's arithmetic checked with the XOR barrier taken out of its double-float (link2) */
+  /** a test's question: the card's arithmetic checked with the XOR barrier taken out of its double-float (link2): the
+   * check fails, the analysis goes on (link3) */
   plain?: boolean
 }
 
@@ -148,11 +149,6 @@ export const analyst = async (o: Options) => {
   // is made
   if (o.listen) { playerHolds = true; regate() }
   o.listen?.(hold)
-  // link2: the card's arithmetic checked once (src/link/exact.ts): a card that does not give the exact results the
-  // chains' places rest on is not trusted with an analysis; the film then plays at its source's timing
-  const exact = await exactOf(g, o.plain)
-  mark('exact')
-  if (!exact.exact) weak = { ...weak, ended: exact.why }
   const sc = await scout(g)
   mark('scout')
   // rule 1, on the probe: the seeds' cost on this GPU's own clock, a frame (once the player has made its start: on one
@@ -167,7 +163,6 @@ export const analyst = async (o: Options) => {
     if (again) await again
   }
   mark('probe begun')
-  // (a card whose arithmetic is not exact probes nothing: it ends here)
   let probed: { verdict: string, seeded: boolean, ms: number, clock: string, longestSubmit: number } | undefined
   if (!weak.ended) {
     const shot = probeShot(g.device)
@@ -180,6 +175,12 @@ export const analyst = async (o: Options) => {
     weak = p.pairs ? seedsCost(weak, probeMs, PROBE, frameMs) : { ...weak, ended: `the probe did not reach the seeds (${p.verdict})` }
   }
   mark('probe')
+  // the card's arithmetic checked once (link2's src/link/exact.ts), behind the player's start like the probe: the
+  // chains' places rest on it. Only what needs that arithmetic is off on a card that fails it (link3: the tab's own
+  // linking, once a later slice wires it); the analysis that does not (the cuts, the scout, the oracle's entries) goes
+  // on, and the page says the check failed
+  const exact = weak.ended ? undefined : await exactOf(g, o.plain)
+  mark('exact')
   let told = false
   if (weak.ended) { told = true; o.ended?.(weak.ended) }
   // a device that cannot keep up reads nothing more
@@ -621,7 +622,7 @@ export const analyst = async (o: Options) => {
     const sum = (r: Record<string, number> | undefined) => Object.values(r ?? {}).reduce((x, y) => x + y, 0)
     return {
       info: g.info, power: g.power, timestamps: g.timestamps, opened: r3(opened), ready: r3(ready - opened), marks, head, lead: lead(),
-      share: r3(analysedFrames / oracle.media.frames), ended: weak.ended, paused: !may(weak, head.playing) && !weak.ended, speeds: weak.speeds.map(r3), probed, exact: { ms: r3(exact.ms), off: exact.off.length },
+      share: r3(analysedFrames / oracle.media.frames), ended: weak.ended, paused: !may(weak, head.playing) && !weak.ended, speeds: weak.speeds.map(r3), probed, exact: exact && { ms: r3(exact.ms), off: exact.off.length, why: exact.why },
       counts: { ...counts }, frames: { ...frames },
       // ms a source frame of the frames each stage ran on; the scan's: its submits' GPU time, the wall from a frame's
       // submit to its answer (overlapped), and the reader's own time in it (the submits made, the waits for its answers)

@@ -97,6 +97,14 @@ describe('a follow\'s rules on made-up pairs', () => {
     expect((await follow(scripted(10.5, (_q, asks) => asks.map((a) => a.ms.map(() => MOVES))), pairs, 0, 1, new Set(), false)).steps.length).toBe(1)
     expect((await follow(scripted(10, (_q, asks) => asks.map((a) => a.ms.map(() => MOVES))), pairs, 0, 1, new Set(), false)).steps.length).toBe(0)
   })
+  it('_rigid: a median of steps exactly 0.8 of the holds\' is rigid (link2: no golden median lies on it)', async () => {
+    // 0.8 * 0.625 is 0.5 in doubles: the holds' share 5 / 8, the steps' 1 / 2
+    const pairs = [0, 1].map(() => ({ matrices: [T(0), T(5)], supports: [1, 0.01] }))
+    const chain = { states: new Map<number, State>([[0, 'hold'], [1, 'move']]), picks: new Map([[1, 1]]), regions: new Map<number, number>() }
+    const ops = (counts: [number, number][]): Ops<number> => ({ ...scripted(50, () => []), owned: async () => counts })
+    expect((await rigidOf(ops([[5, 8], [1, 2]]), pairs, [chain]))[0]!.rigid).toBe(true)
+    expect((await rigidOf(ops([[5, 8], [49, 100]]), pairs, [chain]))[0]!.rigid).toBe(false)
+  })
   it('_agree: chains that move together on 80% of their common pairs follow one track, on 75% not', () => {
     const pairs = Array.from({ length: 5 }, () => ({ matrices: [T(0), T(5), T(9)], supports: [1, 0.01, 0.01] }))
     const ch = (ks: number[]) => ({ states: new Map(ks.map((_, q): [number, State] => [q, 'move'])), picks: new Map(ks.map((k, q): [number, number] => [q, k])), regions: new Map<number, number>() })

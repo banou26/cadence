@@ -3,8 +3,10 @@ import type { Chain, LinkPair, Ops } from '../src/link/chains.ts'
 import type { Card } from '../src/link/card.ts'
 
 import { open, storage } from '../src/device.ts'
+import { f16bits } from '../src/host.ts'
 import { cardOn } from '../src/link/card.ts'
-import { chains, rigidOf, shareOf } from '../src/link/chains.ts'
+import { chains, finer, inverse, rigidOf, shareOf } from '../src/link/chains.ts'
+import { exactOf } from '../src/link/exact.ts'
 import { feedOfMkv, urlBytes } from '../src/play/mkv.ts'
 import { frameSource } from '../src/source/index.ts'
 import { scout } from '../src/scout/index.ts'
@@ -62,6 +64,11 @@ const load = async (g: Gpu, name: string, frames: 'linked' | 'all' = 'linked') =
   return { c, arrays, lum, decisive, pairs }
 }
 
+const bits = new DataView(new ArrayBuffer(4))
+/** The next f32 above (below) an f32 value. */
+const nextUp = (f: number) => { bits.setFloat32(0, f); const u = bits.getUint32(0); bits.setUint32(0, f >= 0 ? u + 1 : u - 1); return f === 0 ? 2 ** -149 : bits.getFloat32(0) }
+const nextDown = (f: number) => -nextUp(-f)
+
 const sameCells = (a: Float32Array, b: Float32Array) => {
   let n = 0, largest = 0
   // (two values under 1e-27 apart are the card's flush to zero of subnormals on the way: not counted)
@@ -79,7 +86,7 @@ const linkParts = async (power: Power, name: string, every = 1) => {
   const region = (at: number) => arrays.subarray(at, at + CELLS)
   const out = {
     name, power, info: g.info, votes: 0, voteLargest: 0, votesOver: [] as unknown[], countsEqual: 0, countsSubnormal: 0, countsOff: [] as unknown[],
-    sumsLargest: 0, explains: 0, explainsLargest: 0, carries: 0, carriesOff: 0, carryCellsOff: 0, carryLargest: 0, carryCellsSubnormal: 0, carryOff: [] as unknown[], owned: 0, ownedOff: [] as unknown[],
+    sumsLargest: 0, explains: 0, explainsLargest: 0, explainsFlushed: 0, carries: 0, carriesOff: 0, carryCellsOff: 0, carryLargest: 0, carryCellsSubnormal: 0, carryNearTies: 0, carryOther: 0, carryOff: [] as unknown[], owned: 0, ownedOff: [] as unknown[],
     ms: 0, uncaptured: g.uncaptured,
   }
   const t0 = performance.now()
@@ -88,15 +95,37 @@ const linkParts = async (power: Power, name: string, every = 1) => {
   // 1e-37 to any sum)
   const TINY = 1.1754943508222875e-38, FLUSHED = 1e-27
   const subnormal = (at: number) => { let n = 0; for (const w of region(at)) if (w > 0 && w < TINY) n += 16; return n }
-  const check = (got: number[], parts: { sums: number[], counts: number[] }, want: Vote, where: string) => {
+  // (link2) a vote whose counts differ is asked again on a region whose subnormal cells are 1 and every other 0: the
+  // points the card flushed, counted; its counts plus these must be the reference's to the unit, all seven
+  const flushed = async (q: number, want: Vote, got: number[]) => {
+    if (!subnormal(want.region)) return false
+    const f = card.put(Float32Array.from(region(want.region), (w) => (w > 0 && w < TINY ? 1 : 0)))
+    await card.ask(q, f, [{ seen: f, base: want.base, ms: [want.m] }])
+    const extra = card.last.parts[0]![0]!.counts
+    return got.every((x, i) => x + extra[i]! === want.counts![i])
+  }
+  const check = async (q: number, got: number[], parts: { sums: number[], counts: number[] }, want: Vote, where: string) => {
     out.votes++
     const d = Math.max(...got.map((x, i) => Math.abs(x - want.vote[i]!)))
     out.voteLargest = Math.max(out.voteLargest, d)
     if (d > 1e-4) out.votesOver.push({ where, got, want: want.vote, counts: parts.counts, wantCounts: want.counts })
     if (want.counts && parts.counts.every((x, i) => x === want.counts![i])) out.countsEqual++
-    else if (want.counts && parts.counts.every((x, i) => Math.abs(x - want.counts![i]!) <= subnormal(want.region))) out.countsSubnormal++
+    else if (want.counts && await flushed(q, want, parts.counts)) out.countsSubnormal++
     else if (out.countsOff.length < 20) out.countsOff.push({ where, got: parts.counts, want: want.counts, subnormal: subnormal(want.region) })
     if (want.sums) parts.sums.forEach((x, i) => { out.sumsLargest = Math.max(out.sumsLargest, Math.abs(x - want.sums![i]!) / Math.max(1, Math.abs(want.sums![i]!))) })
+  }
+  // (link2) a carried cell may differ only where its grid position in doubles lies within a double-float's rounding
+  // (2^-44 relative, the card's 48 bits) of the middle of two f32 values: the reference rounds the double, the card
+  // the double-float, and they may land on either side
+  const nearTie = (m: number[], cell: number) => {
+    const p = finer(inverse(m), 0.5 / 4), x = cell % 240, y = Math.floor(cell / 240)
+    const d = ((p[6]! * x) + (p[7]! * y)) + p[8]!
+    const sx = (((p[0]! * x) + (p[1]! * y)) + p[2]!) / d, sy = (((p[3]! * x) + (p[4]! * y)) + p[5]!) / d
+    const tie = (g: number) => {
+      const f = Math.fround(g), other = g > f ? nextUp(f) : nextDown(f)
+      return Math.abs(g - (f + other) / 2) <= 2 ** -44 * Math.abs(g)
+    }
+    return tie(((sx * 2) / 239) - 1) || tie(((sy * 2) / 134) - 1)
   }
   let k = 0
   for (const [fi, f] of c.follows.entries()) {
@@ -109,18 +138,28 @@ const linkParts = async (power: Power, name: string, every = 1) => {
       if (sp) asks.push({ seen: card.put(region(sp.region)), base: sp.base, ms: [sp.m] })
       if (s.explains) asks.push({ seen: card.put(region(s.explains.region)), base: null, ms: s.explains.ms })
       const { answers } = await card.ask(s.q, seen, asks)
-      check(answers[0]![0]!, card.last.parts[0]![0]!, s.v, where)
-      if (sp) check(answers[1]![0]!, card.last.parts[1]![0]!, sp, `${where} speeds`)
+      const parts = card.last.parts
+      await check(s.q, answers[0]![0]!, parts[0]![0]!, s.v, where)
+      if (sp) await check(s.q, answers[1]![0]!, parts[1]![0]!, sp, `${where} speeds`)
       if (s.explains) {
+        const ex = s.explains
         const list = answers[answers.length - 1]!
-        list.forEach((v, i) => {
+        const want = ex.counts
+        // the explains' counts (told, told e_k) the reference's, or so once the flushed points are added (as the votes')
+        let extra: number[][] | undefined
+        for (const [i, v] of list.entries()) {
           out.explains++
-          out.explainsLargest = Math.max(out.explainsLargest, Math.abs(v[1]! - s.explains!.values[i]!))
-          const want = s.explains!.counts
-          const got = card.last.parts[answers.length - 1]![i]!.counts
-          const sub = subnormal(s.explains!.region)
-          if (want && (Math.abs(got[0]! - want[0]![i]!) > sub || Math.abs(got[2]! - want[1]![i]!) > sub) && out.countsOff.length < 20) out.countsOff.push({ where: `${where} explains ${i}`, got: [got[0], got[2]], want: [want[0]![i], want[1]![i]], subnormal: sub })
-        })
+          out.explainsLargest = Math.max(out.explainsLargest, Math.abs(v[1]! - ex.values[i]!))
+          const got = parts[answers.length - 1]![i]!.counts
+          if (!want || (got[0] === want[0]![i] && got[2] === want[1]![i])) continue
+          if (!extra && subnormal(ex.region)) {
+            const f = card.put(Float32Array.from(region(ex.region), (w) => (w > 0 && w < TINY ? 1 : 0)))
+            await card.ask(s.q, f, [{ seen: f, base: null, ms: ex.ms }])
+            extra = card.last.parts[0]!.map((x) => x.counts)
+          }
+          if (extra && got[0]! + extra[i]![0]! === want[0]![i] && got[2]! + extra[i]![2]! === want[1]![i]) out.explainsFlushed++
+          else if (out.countsOff.length < 20) out.countsOff.push({ where: `${where} explains ${i}`, got: [got[0], got[2]], want: [want[0]![i], want[1]![i]], subnormal: subnormal(ex.region) })
+        }
       }
       await card.settle([])
     }
@@ -133,7 +172,14 @@ const linkParts = async (power: Power, name: string, every = 1) => {
     // CPU keeps them: measured, the largest such value 4e-28 over the 24 shots' carries)
     const want = region(x.out)
     let n = 0, tiny = 0
-    got.forEach((v, c) => { if (v !== want[c]) { if (Math.abs(v - want[c]!) < FLUSHED) tiny++; else { n++; out.carryLargest = Math.max(out.carryLargest, Math.abs(v - want[c]!)) } } })
+    got.forEach((v, c) => {
+      if (v === want[c]) return
+      if (Math.abs(v - want[c]!) < FLUSHED) { tiny++; return }
+      n++
+      out.carryLargest = Math.max(out.carryLargest, Math.abs(v - want[c]!))
+      if (nearTie(x.m, c)) out.carryNearTies++
+      else out.carryOther++
+    })
     out.carries++
     out.carryCellsSubnormal += tiny
     if (n) {
@@ -419,7 +465,124 @@ const linkArith = async (power: Power, n = 4096) => {
   return { power, info: g.info, n, off, uncaptured: g.uncaptured }
 }
 
-const entries = { linkArith, linkParts, linkChains, linkOwn, linkTab, linkCost, linkPlaces }
+/** (link2, Part A) The card's arithmetic check of the analyst's start (src/link/exact.ts), as made or with its XOR
+ * barrier taken out. */
+const linkExact = async (power: Power, plain = false) => {
+  const g = await gpu(power)
+  const r = await exactOf(g, plain)
+  return { power, info: g.info, plain, ...r, uncaptured: g.uncaptured }
+}
+
+/** (link2, Part A 1) Every vote count of a golden shot that differs from the reference's, explained exactly: the same
+ * vote on a region whose subnormal cells are 1 and every other cell 0 counts the points the card flushed; the card's
+ * counts plus these must be the reference's, all seven, to the unit. */
+const linkFlush = async (power: Power, name: string) => {
+  const g = await gpu(power)
+  const { c, arrays, lum, decisive } = await load(g, name)
+  const card = await cardOn(g, lum, c.tau, decisive)
+  const TINY = 1.1754943508222875e-38
+  const region = (at: number) => arrays.subarray(at, at + CELLS)
+  const out = { name, power, info: g.info, votes: 0, equal: 0, differing: 0, explained: 0, unexplained: [] as unknown[], subnormalCells: 0, uncaptured: g.uncaptured }
+  const one = async (q: number, v: Vote, where: string) => {
+    out.votes++
+    const seen = card.put(region(v.region))
+    await card.ask(q, seen, [{ seen, base: v.base, ms: [v.m] }])
+    const got = card.last.parts[0]![0]!.counts
+    if (got.every((x, i) => x === v.counts![i])) { out.equal++; await card.settle([]); return }
+    out.differing++
+    const flushed = Float32Array.from(region(v.region), (w) => (w > 0 && w < TINY ? 1 : 0))
+    out.subnormalCells += flushed.reduce((a, b) => a + b, 0)
+    const f = card.put(flushed)
+    await card.ask(q, f, [{ seen: f, base: v.base, ms: [v.m] }])
+    const extra = card.last.parts[0]![0]!.counts
+    if (got.every((x, i) => x + extra[i]! === v.counts![i])) out.explained++
+    else if (out.unexplained.length < 20) out.unexplained.push({ where, got, extra, want: v.counts })
+    await card.settle([])
+  }
+  for (const [fi, f] of c.follows.entries()) {
+    for (const [si, s] of (f.steps ?? []).entries()) {
+      await one(s.q, s.v, `follow ${fi} step ${si}`)
+      const sp = s.speeds[0]?.v
+      if (sp) await one(s.q, sp, `follow ${fi} step ${si} speeds`)
+    }
+  }
+  card.destroy()
+  for (const b of lum) b.destroy()
+  return out
+}
+
+/** (link2, Part A 4) _owned of every merged chain of the golden shots fed the reference's asks, its states `batch` a
+ * submit: the longest submit on the GPU's clock, a shot, and every count the reference's. */
+const linkOwnedBatch = async (power: Power, names: string[], batch: number) => {
+  const g = await gpu(power)
+  const rows = []
+  for (const name of names) {
+    const { c, lum, decisive } = await load(g, name)
+    const card = await cardOn(g, lum, c.tau, decisive, batch)
+    const asks = c.rigid.flatMap((r) => r.owned.map((o) => ({ q: o.q, own: o.own, others: o.others, hold: o.state === 'hold' })))
+    const want = c.rigid.flatMap((r) => r.owned.map((o) => o.counts))
+    const t0 = performance.now()
+    const got = asks.length ? await card.owned(asks) : []
+    rows.push({ name, asks: asks.length, submits: card.stats.submits, longestGpu: card.stats.longestGpu, ownedLongest: card.stats.ownedLongest, gpuMs: card.stats.gpuMs, wall: performance.now() - t0, off: got.filter((x, i) => x[0] !== want[i]![0] || x[1] !== want[i]![1]).length })
+    card.destroy()
+    for (const b of lum) b.destroy()
+  }
+  return { power, info: g.info, batch, rows, longest: Math.max(0, ...rows.map((r) => r.longestGpu)), uncaptured: g.uncaptured }
+}
+
+/** (link2, Part A 3) The scout before link1's change (f52b1b0, a scratch copy in harness/before/, not committed) and
+ * after, on every frame of the golden shots, alternated within one run (the order flipped each rep): the wall and the
+ * GPU's clock a source frame, and whether the verdict, the reach and every candidate are the same to the bit. */
+const linkScoutCost = async (power: Power, names: string[], reps = 2) => {
+  const g = await gpu(power)
+  const { scout: before } = await import('./before/scout.ts')
+  const scouts = { before: await before(g), after: await scout(g) }
+  const rows: Record<string, unknown>[] = []
+  const sameOf = (a: Awaited<ReturnType<typeof scouts.after.run>>, b: Awaited<ReturnType<typeof scouts.after.run>>) =>
+    a.verdict === b.verdict && a.allows === b.allows && JSON.stringify((a.pairs ?? []).map((p) => p.candidates.slice(p.candidates.length > 1 ? 0 : 1)))
+      === JSON.stringify((b.pairs ?? []).map((p) => p.candidates.slice(p.candidates.length > 1 ? 0 : 1)))
+  for (const name of names) {
+    const { c, lum } = await load(g, name, 'all')
+    for (let r = 0; r < reps; r++) {
+      const got: Record<string, Awaited<ReturnType<typeof scouts.after.run>>> = {}
+      for (const arm of (r % 2 ? ['after', 'before'] : ['before', 'after']) as ('before' | 'after')[]) {
+        const t0 = performance.now()
+        const x = await scouts[arm].run(lum, undefined, { seeds: true }) as Awaited<ReturnType<typeof scouts.after.run>>
+        const wall = performance.now() - t0
+        got[arm] = x
+        rows.push({ name, rep: r, arm, n: c.n, wall, msFrame: wall / c.n, gpuFrame: Object.values(x.ms.gpu).reduce((s, v) => s + v, 0) / c.n, verdict: x.verdict, allows: x.allows, longestSubmit: x.longestSubmit })
+      }
+      rows.push({ name, rep: r, same: sameOf(got.before!, got.after!) })
+    }
+    for (const b of lum) b.destroy()
+  }
+  return { power, info: g.info, rows, uncaptured: g.uncaptured }
+}
+
+/** (link2, Part A 5) The texture test of _vote (`shown[1, 1] - shown[1, 0] > 2 tau`) on made-up frames where a point's
+ * 3 x 3 range is EXACTLY f32(2 tau) (tau = 1/128: a bump of 1/64 in an f16 frame of 0.5, read by the identity at a
+ * whole pixel) and, in another cell, one f16 ulp over it: the reference's strict rule shows the second only. */
+const linkTie = async (power: Power) => {
+  const g = await gpu(power)
+  const frame = (bumps: [number, number, number][]) => {
+    const px = new Uint16Array(1920 * 1080).fill(f16bits(0.5))
+    for (const [x, y, v] of bumps) px[y * 1920 + x] = f16bits(v)
+    return storage(g.device, px)
+  }
+  const a = frame([]), b = frame([[100, 100, 0.5 + 1 / 64], [322, 98, 0.5 + 1 / 64 + 2 ** -11]])
+  const card = await cardOn(g, [a, b], 1 / 128, () => new Float32Array(CELLS))
+  const cells = new Float32Array(CELLS)
+  cells[12 * 240 + 12] = 1
+  cells[12 * 240 + 40] = 1
+  const r = card.put(cells)
+  const { answers } = await card.ask(0, r, [{ seen: r, base: null, ms: [[1, 0, 0, 0, 1, 0, 0, 0, 1]] }])
+  const parts = card.last.parts[0]![0]!
+  card.destroy()
+  for (const x of [a, b]) x.destroy()
+  return { power, info: g.info, vote: answers[0]![0]!, shows: parts.sums[5], showsCount: parts.counts[5], area: parts.sums[6], uncaptured: g.uncaptured }
+}
+
+const entries = { linkTie, linkArith, linkParts, linkChains, linkOwn, linkTab, linkCost, linkPlaces, linkExact, linkFlush, linkOwnedBatch, linkScoutCost }
 
 declare global {
   interface Window {

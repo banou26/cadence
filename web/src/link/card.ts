@@ -17,6 +17,8 @@ const CELLS = 32400
 const GROUPS = 8100
 const SLOTS = 32
 const MATS = 1024
+/** ms of the card's time a submit of _owned aims at (link2: the AMD part's 100 ms rule, with room) */
+const OWNED_AIM = 40
 
 /** A matrix as the card reads it: 9 f32 high parts, then 9 low parts (the double less its high part, rounded). */
 export const matrixWords = (m: Matrix) => {
@@ -42,13 +44,14 @@ export type Card = Ops<number> & {
   places: (m: Matrix, cells: boolean) => Promise<Float32Array>
   /** (tests) two-sum, product and quotient of pairs (a, b) in double-float: (hi, lo) of each */
   arith: (pairs: Float32Array) => Promise<Float32Array>
-  stats: { asks: number, reads: number, submits: number, gpuMs: number, longestGpu: number }
+  stats: { asks: number, reads: number, submits: number, gpuMs: number, longestGpu: number, lastGpu: number, ownedLongest: number }
   destroy: () => void
 }
 
 /** The ops over `lum` (the linked frames' luma buffers, two halves a word) of a shot whose pairs' decisive cells are
  * `decisive(q, k)` (f32, 135 x 240) with their sums. `tau` the shot's threshold. */
-export const cardOn = async (g: Gpu, lum: GPUBuffer[], tau: number, decisive: (q: number, k: number) => Float32Array) => {
+export const cardOn = async (g: Gpu, lum: GPUBuffer[], tau: number, decisive: (q: number, k: number) => Float32Array, batch = SLOTS) => {
+  if (batch < 1 || batch > SLOTS) throw new Error(`_owned's batch ${batch}: 1 to ${SLOTS}`)
   const { device } = g
   const code = arithmetic + '\n' + voteWgsl
   const pipes = Object.fromEntries(await Promise.all(['vote', 'reduce', 'total', 'owned', 'carry', 'keep', 'places', 'zero', 'arith'].map(async (e) => [e, await pipeline(device, e, code, {}, e)] as const))) as Record<string, GPUComputePipeline>
@@ -93,7 +96,7 @@ export const cardOn = async (g: Gpu, lum: GPUBuffer[], tau: number, decisive: (q
     p.setBindGroup(0, bind(device, pipes[entry]!, resources))
     p.dispatchWorkgroups(x, y, z)
   }
-  const stats = { asks: 0, reads: 0, submits: 0, gpuMs: 0, longestGpu: 0 }
+  const stats = { asks: 0, reads: 0, submits: 0, gpuMs: 0, longestGpu: 0, lastGpu: 0, ownedLongest: 0 }
   /** submit what is queued with copies of `reads` and wait for them */
   const flush = async (asked: [GPUBuffer, number, number][]) => {
     const timed = pass !== undefined && query !== undefined && asked.length > 0
@@ -127,6 +130,7 @@ export const cardOn = async (g: Gpu, lum: GPUBuffer[], tau: number, decisive: (q
       const t = new BigUint64Array(data.slice(data.byteLength - 16))
       if (t[1]! >= t[0]!) {
         stats.gpuMs += Number(t[1]! - t[0]!) / 1e6
+        stats.lastGpu = Number(t[1]! - t[0]!) / 1e6
         stats.longestGpu = Math.max(stats.longestGpu, Number(t[1]! - t[0]!) / 1e6)
       }
       return data.slice(0, data.byteLength - 16)
@@ -198,9 +202,16 @@ export const cardOn = async (g: Gpu, lum: GPUBuffer[], tau: number, decisive: (q
       return { sum: s[7]!, answers }
     },
     owned: async (asks) => {
+      // link2: the states of a submit follow the card: the first submit one state, then as many as its measured time a
+      // reading (the GPU's clock where the adapter has one, else the wall) lets under AIM ms, at most `batch` (on the AMD
+      // part a batch of 32 states took 439 ms of its clock on shot 1877-22872, 16 took 226: over the 100 ms rule)
       const out: [number, number][] = []
-      for (let first = 0; first < asks.length; first += SLOTS) {
-        const these = asks.slice(first, first + SLOTS)
+      const readings = (a: { others: Matrix[] }) => 2 + a.others.length
+      let perReading = Infinity
+      for (let first = 0; first < asks.length;) {
+        let n = 1, sum = readings(asks[first]!)
+        while (first + n < asks.length && n < batch && (sum + readings(asks[first + n]!)) * perReading <= OWNED_AIM) sum += readings(asks[first + n++]!)
+        const these = asks.slice(first, first + n)
         run('zero', [params({ slot: 0, count: SLOTS }), undefined, undefined, undefined, undefined, undefined, counts], 1)
         these.forEach((a, i) => {
           const at = matrix(a.own)
@@ -208,8 +219,14 @@ export const cardOn = async (g: Gpu, lum: GPUBuffer[], tau: number, decisive: (q
           for (const m of a.others) matrix(m)
           run('owned', [params({ slot: i, mats: at, count: 2 + a.others.length, hold: a.hold ? 1 : 0 }), lum[a.q], lum[a.q + 1], mats, undefined, undefined, counts], 60, 135)
         })
+        const t0 = performance.now()
+        stats.lastGpu = -1
         const c = new Uint32Array(await flush([[counts, 0, these.length * 32]]))
+        const ms = stats.lastGpu >= 0 ? stats.lastGpu : performance.now() - t0
+        perReading = Math.max(1e-3, ms / sum)
+        stats.ownedLongest = Math.max(stats.ownedLongest, ms)
         these.forEach((_, i) => out.push([c[8 * i]!, c[8 * i + 1]!]))
+        first += n
       }
       return out
     },

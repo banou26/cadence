@@ -1,0 +1,68 @@
+/// <reference types="node" />
+import type { Browser, Page } from 'playwright'
+
+import { chromium } from 'playwright'
+import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test'
+
+import { rig, writeResult } from '../rig.ts'
+import { CASES } from './golden.ts'
+
+// (link2, Part A) The card under the chains, on both adapters: its arithmetic check of the analyst's start
+// (src/link/exact.ts) exact as made and catching the double-float with its XOR barrier taken out; and _vote's texture
+// test on a made-up point that lies EXACTLY on it (no golden point does: link1's `>` against `>=` stayed green).
+
+let browser: Browser, page: Page
+beforeAll(async () => {
+  const { cdp, url } = rig()
+  browser = await chromium.connectOverCDP(cdp, { timeout: 20_000 })
+  page = await (browser.contexts()[0] ?? await browser.newContext()).newPage()
+  await page.goto(`${url}/harness/link.html`, { timeout: 30_000 })
+  await page.waitForFunction(() => 'link' in window, undefined, { timeout: 30_000 })
+})
+afterAll(async () => { await page?.close(); await browser?.close() })
+
+type Entries = Record<'linkExact' | 'linkTie' | 'linkOwnedBatch', (...a: unknown[]) => unknown>
+const call = async <T>(name: keyof Entries, ...args: unknown[]) =>
+  (await page.evaluate(([n, a]) => ((window as unknown as { link: Entries }).link[n as keyof Entries])(...(a as unknown[])), [name, args] as const)) as T
+
+type Exact = { exact: boolean, why?: string, off: string[], ms: number, uncaptured: string[] }
+
+describe('the card\'s arithmetic', () => {
+  it('exact on both adapters as made; with the XOR barrier taken out, caught on at least one', { timeout: 120_000 }, async () => {
+    const got: Record<string, Exact> = {}
+    for (const power of ['default', 'low-power']) {
+      for (const plain of [false, true]) got[`${power}${plain ? ' plain' : ''}`] = await call<Exact>('linkExact', power, plain)
+    }
+    writeResult('link-exact.json', got)
+    for (const r of Object.values(got)) expect(r.uncaptured).toEqual([])
+    expect(got['default']!.off).toEqual([])
+    expect(got['low-power']!.off).toEqual([])
+    expect([got['default plain']!.exact, got['low-power plain']!.exact]).toContain(false)
+  })
+})
+
+describe.for(['default', 'low-power'] as const)('_vote on %s', (power) => {
+  it('a point whose 3 x 3 range is exactly 2 tau shows no texture; one an f16 ulp over it does', { timeout: 60_000 }, async () => {
+    const r = await call<{ vote: number[], shows: number, showsCount: number, area: number, uncaptured: string[] }>('linkTie', power)
+    writeResult(`link-tie-${power}.json`, r)
+    expect(r.uncaptured).toEqual([])
+    expect([r.shows, r.showsCount, r.area]).toEqual([1, 1, 32])
+    expect(r.vote[3]).toBe(1 / 32)
+  })
+})
+
+// link2: _owned's states a submit follow the card's measured time (link1's batch of 32 took 439 ms of the AMD part's
+// clock on 1877-22872, 16 took 226): on the shots of the most states and other chains, every submit under 100 ms there,
+// every count the reference's
+describe('_owned on the integrated GPU', () => {
+  const heavy = ['1877-22872', '1881-3745', '1877-32630', '1877-27320'].filter((n) => CASES.includes(n))
+  it.skipIf(!heavy.length)('every submit under 100 ms, every count the reference\'s', { timeout: 600_000 }, async () => {
+    const r = await call<{ rows: { name: string, ownedLongest: number, off: number }[], uncaptured: string[] }>('linkOwnedBatch', 'low-power', heavy, 32)
+    writeResult('link-owned-low-power.json', r)
+    expect(r.uncaptured).toEqual([])
+    for (const x of r.rows) {
+      expect(x.off, x.name).toBe(0)
+      expect(x.ownedLongest, x.name).toBeLessThan(100)
+    }
+  })
+})

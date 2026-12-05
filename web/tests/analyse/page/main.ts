@@ -60,6 +60,8 @@ type Plan = {
   relayDelay?: number
   /** the analyst cut down (src/analyse/analyst.ts `cut`) */
   cut?: 'reads' | 'scout' | 'nocheck'
+  /** (link2) the card's arithmetic checked with its XOR barrier taken out (src/link/exact.ts) */
+  plain?: boolean
   /** ahead2: the player tells the analyst when to hold, in this mode (src/analyse/yield.ts); `none`: no channel, the
    * analyst never holds for it (as before ahead2) */
   yield?: 'slack' | 'busy' | 'none'
@@ -170,7 +172,7 @@ export const aheadRun = async (plan: Plan) => {
       }
       if (m.type === 'stopped') { answers.get(m.id)?.(m); answers.delete(m.id) }
     }
-    analyst.postMessage({ type: 'open', url: file, oracle, power: plan.power, waits: plan.waits, tune: plan.tune, store: plan.store ?? false, every: 1000, cut: plan.cut, join: plan.join, head: { ms: plan.from ?? 0, playing: false }, index: !!plan.player && !plan.ownIndex } satisfies AIn)
+    analyst.postMessage({ type: 'open', url: file, oracle, power: plan.power, waits: plan.waits, tune: plan.tune, store: plan.store ?? false, every: 1000, cut: plan.cut, join: plan.join, plain: plan.plain, head: { ms: plan.from ?? 0, playing: false }, index: !!plan.player && !plan.ownIndex } satisfies AIn)
   }
   const aask = (m: { type: 'stats' | 'stop' }) => new Promise<AOut>((resolve) => { const n = ++aid; answers.set(n, resolve); analyst!.postMessage({ ...m, id: n }) })
 

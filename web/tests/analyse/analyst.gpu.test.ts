@@ -285,6 +285,17 @@ describe.skipIf(!have).for(['default', 'low-power'] as const)('the analyst, %s a
     expect(inPause.at(-1)!.frames - samples.filter((s) => s.wall <= at).at(-1)!.frames).toBeGreaterThan(48)
   })
 
+  // link2: the card's arithmetic checked at the start (src/link/exact.ts); with the XOR barrier taken out of its
+  // double-float (both adapters then give inexact sums, products and quotients), the analysis ends before its probe and
+  // the film plays at its source's timing
+  it('a card whose arithmetic is not exact ends the analysis at its start, with the reason', { timeout: 180_000 }, async () => {
+    const r = await run({ power, from: FROM, pause: 0, seconds: 6, plain: true })
+    writeResult(`analyst-plain-${power}.json`, r)
+    expect(r.failures.analyst).toBeUndefined()
+    expect(r.ended?.why).toMatch(/the card's arithmetic is not exact/)
+    expect(r.entries).toEqual([])
+  })
+
   it.skipIf(power === 'default')('on the integrated GPU it ends itself by the seeds\' cost within 10 s of Play, every submit under 100 ms', { timeout: 180_000 }, async () => {
     const r = await run({ power, from: 0, pause: 0, seconds: 20 })
     writeResult(`analyst-weak-${power}.json`, r)

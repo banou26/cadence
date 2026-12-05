@@ -1,0 +1,124 @@
+/** The card's exact arithmetic, checked before the analysis trusts it (link2, Part A 2). The chains place their points
+ * in double-float made of f32 (src/wgsl/vote.wgsl), held exact against two drivers by tricks (an integer XOR barrier,
+ * Dekker's product, a four-term division; out/agents/link1/browser.md); the carry's reads need a fused multiply-add. A
+ * card or a driver nobody here has tried may break one silently: wrong grid positions, wrong counts, chains that are
+ * not the reference's. So at the analyst's start one pass and one read-back: made-up operands whose exact results the
+ * host knows in doubles (a sum that cancels, a product, a quotient, a fused multiply-add) and the places of a carry's
+ * 32,400 cells under a matrix of a golden shot. Any that is not exact ends the analysis with a plain reason: the film
+ * plays at its source's timing, as on a weak device. Functions and plain data. */
+
+import type { Gpu } from '../device.ts'
+import type { Matrix } from '../seeds/host.ts'
+
+import { bind, pipeline, storage, uniform } from '../device.ts'
+import { f32 } from '../host.ts'
+import arithmetic from '../wgsl/arithmetic.wgsl?raw'
+import voteWgsl from '../wgsl/vote.wgsl?raw'
+import { finer, inverse } from './chains.ts'
+import { matrixWords } from './card.ts'
+
+const CELLS = 32400
+
+/** The operands (a, b): sums whose rounding error is not zero and some that cancel, products with an error, quotients
+ * that do not end, and random ones over the ranges the places meet. */
+export const operands = (n = 64) => {
+  const fixed: [number, number][] = [
+    [1, 2 ** -30], [1 + 2 ** -20, -1], [3, 2 ** -25 + 2 ** -40], [1919, -1918.9999], [f32(0.1), f32(0.2)],
+    [1 + 2 ** -12, 1 + 2 ** -12], [f32(1 / 3), 3], [f32(0.9999826), f32(1.735)], [1, 3], [2, 7], [f32(239.5), f32(-0.0805)],
+    [-(1 + 2 ** -23), 1 + 2 ** -22],
+  ]
+  let seed = 7
+  const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648 }
+  const out = new Float32Array(3 * n)
+  for (let i = 0; i < n; i++) {
+    const [a, b] = fixed[i] ?? [f32((rnd() - 0.5) * 4000), f32(i % 2 ? (rnd() - 0.5) * 2e-3 : (rnd() + 0.5) * 2000)]
+    out.set([a, b, f32(f32(a) * f32(b))], 3 * i)
+  }
+  return out
+}
+
+/** A golden shot's carry (1877-5255, carry 15: link1's near tie) as _carry places it: finer(inv(m), 1/8). */
+const MATRIX: Matrix = finer(inverse([0.999982599445375, -3.511974633532521e-05, 1.735008742563133, 3.511974633532521e-05, 0.999982599445375, -0.0805093411728483, 0, 0, 1]), 0.5 / 4)
+
+const bits = new DataView(new ArrayBuffer(4))
+/** The next f32 above an f32 value. */
+const nextUp = (f: number) => {
+  if (f === 0) return 2 ** -149
+  bits.setFloat32(0, f)
+  const u = bits.getUint32(0)
+  bits.setUint32(0, f > 0 ? u + 1 : u - 1)
+  return bits.getFloat32(0)
+}
+
+/** Where the card's answers are not the exact ones: the first few, as plain words; empty when exact. `words` are the
+ * arith entry's eight numbers a pair, `places` the places entry's three a cell. */
+export const offOf = (pairs: Float32Array, words: Float32Array, places: Float32Array, m: Matrix = MATRIX) => {
+  const off: string[] = []
+  const n = pairs.length / 3
+  for (let i = 0; i < n; i++) {
+    const a = pairs[3 * i]!, b = pairs[3 * i + 1]!, p = pairs[3 * i + 2]!
+    const [sh, sl, ph, pl, qh, ql, rem] = Array.from(words.subarray(8 * i, 8 * i + 7))
+    if (sh! + sl! !== a + b) off.push(`a sum (${a} + ${b})`)
+    if (ph! + pl! !== a * b) off.push(`a product (${a} x ${b})`)
+    if (Math.abs((qh! + ql!) - a / b) > 2 ** -44 * Math.abs(a / b)) off.push(`a quotient (${a} / ${b})`)
+    if (rem !== a * b - p) off.push(`a fused multiply-add (${a} x ${b})`)
+  }
+  // tracks._sample's places, exact doubles rounded as torch rounds (out/agents/link1/browser.md "Places")
+  const w = 240, h = 135
+  let cells = 0
+  for (let c = 0; c < CELLS; c++) {
+    const x = c % w, y = Math.floor(c / w)
+    const d = ((m[6]! * x) + (m[7]! * y)) + m[8]!
+    const sx = (((m[0]! * x) + (m[1]! * y)) + m[2]!) / d, sy = (((m[3]! * x) + (m[4]! * y)) + m[5]!) / d
+    const gx = f32(((sx * 2) / (w - 1)) - 1), gy = f32(((sy * 2) / (h - 1)) - 1)
+    const ux = Math.min(Math.max(f32(f32(f32(gx + 1) / 2) * (w - 1)), 0), w - 1), uy = Math.min(Math.max(f32(f32(f32(gy + 1) / 2) * (h - 1)), 0), h - 1)
+    const inside = sx >= 0 && sx <= w - 1 && sy >= 0 && sy <= h - 1 ? 1 : 0
+    // a grid value within a double-float's rounding (2^-44 relative) of the middle of two f32 values may round either
+    // way on an exact card (link1's near tie, shot 42's carry 15 cell 7256): such a place is not counted
+    const tie = (g: number, f: number) => { const o = g > f ? nextUp(f) : -nextUp(-f); return Math.abs(g - (f + o) / 2) <= 2 ** -44 * Math.abs(g) }
+    const gxd = ((sx * 2) / (w - 1)) - 1, gyd = ((sy * 2) / (h - 1)) - 1
+    if (places[3 * c + 2] !== inside || (places[3 * c] !== ux && !tie(gxd, gx)) || (places[3 * c + 1] !== uy && !tie(gyd, gy))) cells++
+  }
+  if (cells) off.push(`${cells} places of ${CELLS}`)
+  return off
+}
+
+/** The check on the card: one submit, one read-back. `plain` (a test's question) takes the XOR barrier out of the
+ * double-float, as the shader was before link1 found the drivers simplifying through it. */
+export const exactOf = async (g: Gpu, plain = false) => {
+  const t0 = performance.now()
+  const { device } = g
+  let code = arithmetic + '\n' + voteWgsl
+  if (plain) code = code.replace(/fn opaque\(x: f32\) -> f32 \{[^}]*\}/, 'fn opaque(x: f32) -> f32 { return x; }')
+  const [arith, places] = await Promise.all([pipeline(device, 'exact arith', code, {}, 'arith'), pipeline(device, 'exact places', code, {}, 'places')])
+  const pairs = operands()
+  const n = pairs.length / 3
+  const params = (count: number, hold: number) => {
+    const d = new DataView(new ArrayBuffer(48))
+    ;[count, 0, hold, 0].forEach((v, i) => d.setUint32(4 * i, v, true))
+    ;[0, 0, 0, 0, 0, 1].forEach((v, i) => d.setFloat32(16 + 4 * i, v, true))
+    return uniform(device, new Uint8Array(d.buffer))
+  }
+  const input = storage(device, pairs), mats = storage(device, matrixWords(MATRIX))
+  const words = storage(device, n * 32), at = storage(device, CELLS * 12)
+  const u1 = params(n, 0), u2 = params(0, 1)
+  const staging = device.createBuffer({ size: n * 32 + CELLS * 12, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
+  const e = device.createCommandEncoder()
+  const pass = e.beginComputePass()
+  pass.setPipeline(arith)
+  pass.setBindGroup(0, bind(device, arith, [u1, undefined, undefined, undefined, input, undefined, undefined, undefined, words]))
+  pass.dispatchWorkgroups(Math.ceil(n / 64))
+  pass.setPipeline(places)
+  pass.setBindGroup(0, bind(device, places, [u2, undefined, undefined, mats, undefined, undefined, undefined, undefined, at]))
+  pass.dispatchWorkgroups(Math.ceil(CELLS / 256))
+  pass.end()
+  e.copyBufferToBuffer(words, 0, staging, 0, n * 32)
+  e.copyBufferToBuffer(at, 0, staging, n * 32, CELLS * 12)
+  device.queue.submit([e.finish()])
+  await staging.mapAsync(GPUMapMode.READ)
+  const data = staging.getMappedRange().slice(0)
+  staging.unmap()
+  for (const b of [staging, input, mats, words, at, u1, u2]) b.destroy()
+  const off = offOf(pairs, new Float32Array(data, 0, n * 8), new Float32Array(data, n * 32, CELLS * 3))
+  return { exact: off.length === 0, why: off.length ? `the card's arithmetic is not exact (${off.slice(0, 3).join('; ')}${off.length > 3 ? `; ${off.length - 3} more` : ''})` : undefined, off, ms: performance.now() - t0 }
+}

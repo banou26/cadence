@@ -7,6 +7,7 @@ git but the small constants file.
   analysis.py constants <snapshot src> <commit> <out json>
   analysis.py rejudge <snapshot src> <commit> <out dir> <name>
   analysis.py sheet <snapshot src> <video> <out jpg> <frame>[:<label>] [...]
+  analysis.py link <snapshot src> <commit> <out dir> <run folder> [--survey] <shot>[:<first>-<last>] [...] | attempts
 
 cuts: for each range, episode.cuts run on the range alone as episode.shots runs it (episode.decode, the card), every
 small frame as `_small` made it (uint16, 3 x 270 x 480, `small.u16`), every frame's luma as `_luma` made it (float32, 135
@@ -33,12 +34,26 @@ against, `_motion`): what a port fed the same lumas must give (`rejudged.json` b
 sheet: for each frame named, the four frames n - 2 .. n + 1 of the reference's own decode side by side, each labelled with
 its number (and the label given), one row a frame: what a cut that differs is looked at with.
 
+link (link1, slice 3): per shot of a run (by the run's number, its frames checked when given; `attempts`: every shot the
+run gave a moved attempt), its luma made a frame at a time as tracks._levels makes it, tracks.candidates line for line,
+then tracks._chains, _follow, _merge, _owned and _rigid as copies that record every number they read and decide, each
+copy held to the original's answer. Into <out dir>/link/<run>-<first>/: `luma.f16` (every frame, full resolution),
+`arrays.f32` (every decisive map and region, by offset in floats) and `case.json`: tau, stepped, the stride, strict, the
+pairs' candidates (models, matrices in doubles, supports and their counts of 518,400 points, the decisive maps), the seeds
+in order, every follow with every step (the expected motion, ones, the tolerances, each candidate's distance, the
+candidate chosen, the region the vote read, the vote's four numbers with its seven sums and their counts of points in the
+region, _speeds, the snap back's _explains, the state, the region kept), the chains kept and after the merge, every
+_agree, every _carry (region in, matrix, region out), and each merged chain's support and _owned over its states with
+its counts, and _rigid. With --survey, one line a shot of what the chains hold (no arrays) into <out dir>/survey-<run>.jsonl.
+
 Masks are written as hex of their bits, row major over the 16 x 30 block grid, bit i in byte i >> 3 at bit i & 7.
 """
+import itertools
 import json
 import math
 import random
 import sys
+import time
 import weakref
 from pathlib import Path
 
@@ -322,6 +337,362 @@ def sheet(src: str, video: str, out: str, frames: list[str]) -> None:
     print(f'{out}: {len(rows)} rows', flush=True)
 
 
+# link (link1, slice 3: the chains). The reference's tracks._chains, _follow, _merge, _owned and _rigid copied line for
+# line with every number they read and decide recorded, each copy held to the original's answer (the chains after the
+# merge, every state, pick and region to the bit; every vote, _explains and _owned value).
+
+def m9(m) -> list[float]:
+    return [float(v) for v in np.asarray(m, dtype=np.float64).reshape(-1)]
+
+
+class Blobs:
+    """float32 arrays appended to one file (none in a survey), each named by its offset in floats; a tensor stored once."""
+
+    def __init__(self, path):
+        self.f, self.at, self.ids, self.alive = (open(path, 'wb') if path else None), 0, {}, []
+
+    @staticmethod
+    def key(t):
+        # a view (pairs[q].decisive[k] is a new tensor each time) is known by where its data lies
+        return (t.data_ptr(), tuple(t.shape), tuple(t.stride()), str(t.dtype), t.device.type)
+
+    def put(self, t) -> int:
+        if self.key(t) in self.ids:
+            return self.ids[self.key(t)]
+        x = t.detach().to('cpu', torch.float32).contiguous().numpy()
+        at = self.at
+        if self.f:
+            self.f.write(x.astype('<f4').tobytes())
+        self.at += x.size
+        self.ids[self.key(t)] = at
+        self.alive.append(t)
+        if t.dim() == 3:
+            # its slices too, each a region of its own
+            for k in range(t.shape[0]):
+                self.ids[self.key(t[k])] = at + k * t.shape[1] * t.shape[2]
+        return at
+
+
+def link_recorder(T, blobs: Blobs, parts: bool):
+    """What the copies call in place of _vote, _explains, _carry and _owned: the original's answer, recorded with its
+    inputs, and (`parts`) the sums and counts it is made of, made again here and held to it."""
+    rec = {'carries': []}
+
+    def vote(a, b, region, m, tau, base=None):
+        got = T._vote(a, b, region, m, tau, base)
+        out = {'region': blobs.put(region), 'm': m9(m), 'base': None if base is None else m9(base), 'vote': got}
+        if parts:
+            r, shown, valid = T._readings(a, b, torch.stack([torch.eye(3, dtype=torch.float64) if base is None else base, m]))
+            weight = T._spread_cells(T._card(region, a.device), r.shape[-2:], T.CELL)
+            told = weight * T._told(shown[0, 3] - shown[1, 3], tau) * valid[1] * valid[0]
+            e = ((r <= tau) & valid).float()
+            either, x = told * torch.maximum(e[0], e[1]), a[0, 0, ::2, ::2].float()
+            closer = ((x - shown[0, 2]).abs() <= (x - shown[1, 2]).abs()).float()
+            terms = [told, told * e[0], told * e[1], either * closer, either,
+                     weight * valid[1] * (shown[1, 1] - shown[1, 0] > 2 * tau), weight]
+            sums = torch.stack([t.sum() for t in terms]).tolist()
+            t_, b_, o_, n_, ei_, s_, ar_ = sums
+            again = [b_ / max(t_, 1e-9), o_ / max(t_, 1e-9), n_ / ei_ if ei_ else 1.0, s_ / max(ar_, 1e-9)]
+            assert again == got, (again, got)
+            out |= {'sums': sums, 'counts': [int((t > 0).sum()) for t in terms]}
+        return got, out
+
+    def explains(lum, q, region, ms, tau):
+        got = T._explains(lum, q, region, ms, tau)
+        out = {'region': blobs.put(region), 'ms': [m9(m) for m in ms], 'values': got.tolist()}
+        if parts:
+            eye = torch.eye(3, dtype=torch.float64)[None]
+            r, shown, valid = T._readings(lum[q:q + 1], lum[q + 1:q + 2], torch.cat([eye, ms]))
+            told = T._spread_cells(T._card(region, lum.device), r.shape[-2:], T.CELL) * T._told(shown[:1, 3] - shown[1:, 3], tau)
+            told = told * valid[1:] * valid[:1]
+            hit = told * ((r[1:] <= tau) & valid[1:])
+            assert torch.equal(hit.sum((1, 2)) / told.sum((1, 2)).clamp(min=1e-9), got)
+            out |= {'sums': [told.sum((1, 2)).tolist(), hit.sum((1, 2)).tolist()],
+                    'counts': [(told > 0).sum((1, 2)).tolist(), (hit > 0).sum((1, 2)).tolist()]}
+        return got, out
+
+    def carry(region, m, enter=0.0):
+        got = T._carry(region, m, enter)
+        rec['carries'].append({'in': blobs.put(region), 'm': m9(m), 'out': blobs.put(got)})
+        return got
+
+    def owned(lum, pairs, chain, q, others, tau, size):
+        got = T._owned(lum, pairs, chain, q, others, tau, size)
+        state = chain.states[q]
+        own = pairs[q].matrices[chain.picks[q]] if state == T.MOVE else T._motion(
+            T._fit({p: T._shift(pairs[p].matrices[k], size) for p, k in chain.picks.items()}, q)[0], size)
+        out = {'q': q, 'state': state, 'own': m9(own), 'others': [m9(o) for o in others], 'value': got}
+        if parts:
+            r, shown, valid = T._readings(lum[q:q + 1], lum[q + 1:q + 2], torch.stack([own, pairs[q].matrices[0]] + others))
+            told = ((shown[0, 3] - shown[1, 3]).abs() > 2 * tau) & valid[0] & valid[1]
+            e = (r <= tau) & valid
+            mine, claimed = (e[1], e[2:].any(0)) if state == T.HOLD else (e[0], e[1:].any(0))
+            num_, den_ = int((told & mine).sum()), int((told & (mine | ~claimed)).sum())
+            # an integer tensor's true division: f32 operands, one rounding
+            assert float(np.float32(num_) / np.float32(max(den_, 1))) == got, (num_, den_, got)
+            out |= {'counts': [num_, den_]}
+        return got, out
+
+    return rec, vote, explains, carry, owned
+
+
+def follow_traced(T, lum, pairs, p0, k0, used, tau, size, strict, R, gap=4, still=8):
+    """tracks._follow line for line, every step recorded."""
+    rec, vote_, explains_, carry, _ = R
+    steps, ends = [], {}
+    eye, moves = torch.eye(3, dtype=torch.float64), {p0: T._shift(pairs[p0].matrices[k0], size)}
+    states, picks, regions = {p0: T.MOVE}, {p0: k0}, {p0: pairs[p0].decisive[k0]}
+    least = max(1.0, 0.1 * float(pairs[p0].decisive[k0].sum()))
+    for step in (1, -1):
+        region = carry(pairs[p0].decisive[k0], pairs[p0].matrices[k0]) if step == 1 else pairs[p0].decisive[k0]
+        q, misses, last = p0 + step, 0, p0
+        broke = False
+        while 0 <= q < len(pairs) and misses < gap and abs(q - last) <= still and float(region.sum()) > least:
+            ev = {'q': q, 'step': step, 'sum': float(region.sum())}
+            (expected, ones), nearest = T._fit(moves, q, states), moves[min(moves, key=lambda p: abs(p - q))]
+            tol, wide = 1 + 0.05 * np.abs(expected).max(), 2 + np.abs(expected).max()
+            seen = region if step == 1 else carry(region, torch.linalg.inv(T._motion(expected, size)))
+            off = {c: np.abs(T._shift(pairs[q].matrices[c], size) - expected).max()
+                   for c in range(1, len(pairs[q].matrices)) if (q, c) not in used}
+            ev |= {'expected': expected.tolist(), 'ones': bool(ones), 'nearest': nearest.tolist(), 'tol': float(tol),
+                   'wide': float(wide), 'off': {str(c): float(v) for c, v in off.items()}, 'speeds': []}
+            first = sorted(off, key=off.get)[:1]
+            cands = []
+            for c in first:
+                if off[c] < (tol if ones or strict else wide):
+                    cands.append(c)
+                elif strict:
+                    s, sev = speeds_traced(T, lum, q, seen, pairs[q].matrices[c], expected, nearest, tol, tau, size, vote_)
+                    ev['speeds'].append({'c': c, **sev})
+                    if s:
+                        cands.append(c)
+            m = pairs[q].matrices[cands[0]] if cands else T._motion(expected, size)
+            vote, vev = vote_(lum[q:q + 1], lum[q + 1:q + 2], seen, m, tau)
+            ev |= {'cands': cands, 'seen': blobs_of(R).put(seen), 'v': vev}
+            held = vote[2] >= 0.5 and vote[0] >= 0.75
+            if held:
+                states[q], motion, misses = T.HOLD, eye, 0
+            elif cands and vote[1] >= 0.5:
+                states[q], picks[q], motion, misses, last = T.MOVE, cands[0], m, 0, q
+                moves[q] = T._shift(motion, size)
+            else:
+                back = [c for c in range(1, len(pairs[q].matrices))
+                        if T._shift(pairs[q].matrices[c], size) @ expected < -0.5 * expected @ expected]
+                ev['back'] = back
+                if back:
+                    ex, eev = explains_(lum, q, seen, pairs[q].matrices[back], tau)
+                    ev['explains'] = eev
+                    if ex.max() >= max(0.5, vote[1]):
+                        ev['state'] = 'snap back'
+                        steps.append(ev)
+                        broke = True
+                        break
+                states[q], motion = T.REDRAW, T._motion(expected, size)
+                misses += 1
+            ev['state'] = states[q]
+            if step == -1:
+                region = carry(region, torch.linalg.inv(motion))
+            if q in picks:
+                region = torch.maximum(region * 0.9, pairs[q].decisive[picks[q]])
+            regions[q] = region
+            ev['region'] = blobs_of(R).put(region)
+            if step == 1:
+                region = carry(region, motion)
+            steps.append(ev)
+            q += step
+        why = ('snap back' if broke else 'edge' if not 0 <= q < len(pairs) else 'redraws' if misses >= gap
+               else 'still' if abs(q - last) > still else 'sliver')
+        ends['forward' if step == 1 else 'backward'] = {'q': q, 'why': why}
+    for down, edge in ((True, len(pairs) - 1), (False, 0)):
+        cut = sorted(states, reverse=down)[:[states[q] for q in sorted(states, reverse=down)].index(T.MOVE)]
+        for q in cut if cut and (cut[0] != edge or any(states[q] != T.REDRAW for q in cut)) else []:
+            del states[q]
+    return T.Chain(dict(sorted(states.items())), picks, regions), {'p0': p0, 'k0': k0, 'least': least, 'steps': steps, 'ends': ends}
+
+
+def blobs_of(R):
+    return R[0]['blobs']
+
+
+def speeds_traced(T, lum, q, region, m, expected, nearest, tol, tau, size, vote_):
+    """tracks._speeds line for line: its answer and what decided it."""
+    d = T._shift(m, tuple(lum.shape[-2:]))
+    along = d @ nearest / max(nearest @ nearest, 1e-9)
+    across = np.abs(d - along * nearest).max()
+    ev = {'along': float(along), 'across': float(across)}
+    if along < 0.25 or across >= tol:
+        return False, ev
+    v, vev = vote_(lum[q:q + 1], lum[q + 1:q + 2], region, m, tau, T._motion(expected, tuple(lum.shape[-2:])))
+    got = v[2] < 1 / 3 and v[3] >= 0.1
+    assert got == T._speeds(lum, q, region, m, expected, nearest, tol, tau)
+    return got, ev | {'v': vev, 'result': bool(got)}
+
+
+def chain_dict(chain, blobs: Blobs) -> dict:
+    return {'states': {str(q): s for q, s in chain.states.items()}, 'picks': {str(q): int(k) for q, k in chain.picks.items()},
+            'regions': {str(q): blobs.put(r) for q, r in chain.regions.items()}}
+
+
+def chains_traced(T, lum, pairs, tau, size, strict, R, moves_=None):
+    """tracks._chains and _merge line for line: the seeds in order, every follow, the chains kept, every _agree."""
+    moves_ = T.CHAIN if moves_ is None else moves_
+    used, out, follows = set(), [], []
+    order = sorted(((float(s), p, k) for p, pr in enumerate(pairs) for k, s in enumerate(pr.support)
+                    if k and float(s) >= T.SEED), reverse=True)
+    for _, p, k in order:
+        if (p, k) in used:
+            follows.append({'p0': p, 'k0': k, 'used': True})
+            continue
+        chain, ev = follow_traced(T, lum, pairs, p, k, used, tau, size, strict, R)
+        if R[0]['check']:
+            assert_chain(T, chain, T._follow(lum, pairs, p, k, used, tau, size, strict))
+        used.add((p, k))
+        ok = len(chain.picks) >= moves_ and len(chain.picks) > list(chain.states.values()).count(T.REDRAW)
+        if ok:
+            used.update(chain.picks.items())
+            out.append(chain)
+        follows.append(ev | {'kept': ok, 'chain': chain_dict(chain, blobs_of(R))})
+    agrees = []
+    merged = list(out)
+    for i in range(len(merged) - 1, -1, -1):
+        for j in range(len(merged) - 1, i, -1):
+            a = T._agree(merged[i], merged[j], pairs, size)
+            agrees.append({'i': i, 'j': j, 'agree': bool(a)})
+            if a:
+                merged[i] = T._join(merged[i], merged.pop(j))
+    return out, merged, {'seeds': [[p, k, s] for s, p, k in order], 'follows': follows, 'agrees': agrees}
+
+
+def assert_chain(T, a, b):
+    assert a.states == b.states and a.picks == b.picks, (a.states, b.states, a.picks, b.picks)
+    assert a.regions.keys() == b.regions.keys() and all(torch.equal(a.regions[q], b.regions[q]) for q in a.regions)
+
+
+def link_luma(episode, T, summary: dict, a: int, b: int):
+    """The shot's luma at full (float16) and half resolution as tracks._levels makes them, a frame at a time (the shot's
+    frames are never held whole: 360 of them are 4.5 GB)."""
+    source = episode.probe(summary['video'], summary['start'], summary['duration'])
+    full = [T._levels(frame[None])[0] for frame in episode.decode(source._replace(first=source.first + a, count=b - a + 1), 'cuda')]
+    assert len(full) == b - a + 1, (len(full), a, b)
+    full = torch.cat(full)
+    return full, torch.cat([F.avg_pool2d(full[i:i + 16].float(), 2) for i in range(0, len(full), 16)])
+
+
+def link(src: str, commit: str, out: str, run: str, shots: list[str], survey: bool) -> None:
+    """See the module's head: `link`."""
+    sys.path.insert(0, src)
+    import cadence
+    from cadence import episode
+    from cadence import tracks as T
+    assert cadence.__file__.startswith(src), cadence.__file__
+    torch.cuda.set_per_process_memory_fraction(7.5 / (torch.cuda.get_device_properties(0).total_memory / 2 ** 30))
+    summary = json.loads((Path(run) / 'shots.json').read_text())
+    name = Path(run).name[:4]
+    import inspect
+    default = lambda fn, arg: inspect.signature(fn).parameters[arg].default
+    constants = {'commit': commit, 'CELL': T.CELL, 'SEED': T.SEED, 'CHAIN': T.CHAIN, 'SUPPORT': T.SUPPORT,
+                 'GAP': default(T._follow, 'gap'), 'STILL': default(T._follow, 'still'), 'AGREE_GAP': default(T._agree, 'gap'),
+                 'RATIO': default(T._rigid, 'ratio'), 'FIT_MOST': default(T._fit, 'most'), 'MOVES': default(T._chains, 'moves')}
+    (Path(out) / 'link-constants.json').write_text(json.dumps(constants, indent=1) + '\n')
+    if shots == ['attempts']:
+        shots = [str(s['shot']) for s in summary['shots'] if s['why'] and s['why'][0].endswith('one moving image')]
+    lines = open(Path(out) / f'survey-{name}.jsonl', 'a') if survey else None
+    for spec in shots:
+        number, _, want = spec.partition(':')
+        s = summary['shots'][int(number)]
+        a, b = s['frames']
+        if want:
+            assert want == f'{a}-{b}', (spec, a, b)
+        folder = Path(out) / 'link' / f'{name}-{a}'
+        t0 = time.time()
+        full, half = link_luma(episode, T, summary, a, b)
+        link_shot(T, commit, Path(run).name, s, full, half, folder, lines, t0)
+        del full, half
+        torch.cuda.empty_cache()
+
+
+def link_shot(T, commit: str, run: str, s: dict, full, half, folder: Path, lines, t0: float) -> None:
+    """One shot of `link` from its luma (full, half as tracks._levels makes them): a case into `folder`, or with
+    `lines` (a survey) its line."""
+    survey = lines is not None
+    name, (a, b) = run[:4], s['frames']
+    if True:
+        if not survey:
+            folder.mkdir(parents=True, exist_ok=True)
+        size = tuple(full.shape[-2:])
+        # tracks.candidates on the luma made above, line for line
+        tau, stepped = T._noise(full, half, size)
+        stride = 1 if stepped else max(x for x in T.STRIDES if x == 1 or (len(full) - 1) // x >= T.COARSE)
+        low = half[::stride]
+        pairs = T._pairs(full[::stride], low, T._seeds(low[:-1], low[1:], size), tau)
+        lum = full[::stride]
+        strict = stride == 1 and not stepped
+        blobs = Blobs(None if survey else folder / 'arrays.f32')
+        decisive = [blobs.put(p.decisive) for p in pairs]
+        rec, vote_, explains_, carry, owned = link_recorder(T, blobs, not survey)
+        rec['blobs'], rec['check'] = blobs, not survey
+        R = (rec, vote_, explains_, carry, owned)
+        kept, merged, trace = chains_traced(T, lum, pairs, tau, size, strict, R)
+        if not survey:
+            ref = T._chains(lum, pairs, tau, size, strict)
+            assert len(ref) == len(merged), (len(ref), len(merged))
+            for x, y in zip(merged, ref):
+                assert_chain(T, x, y)
+        # what estimate asks of each chain after the merge before it is solved: its support, and _rigid on its steps
+        rigid = []
+        for chain in merged:
+            others = [[pairs[q].matrices[c.picks[q]] for c in merged if c is not chain and q in c.picks] for q in range(len(pairs))]
+            shares = [owned(lum, pairs, chain, q, others[q], tau, size) for q in chain.states]
+            held = [x for (x, _), q in zip(shares, chain.states) if chain.states[q] == T.HOLD]
+            steps = [x for (x, _), q in zip(shares, chain.states) if chain.states[q] != T.HOLD]
+            is_rigid = not held or float(np.median(steps)) >= 0.8 * float(np.median(held))
+            assert is_rigid == T._rigid(lum, pairs, chain, others, tau, size)
+            rigid.append({'support': T._support(pairs, chain.picks), 'rigid': bool(is_rigid), 'owned': [o for _, o in shares]})
+        seconds = time.time() - t0
+        states = [list(c.states.values()) for c in merged]
+        runs_ = [max((len(list(g)) for k, g in itertools.groupby(st) if k == T.REDRAW), default=0) for st in states]
+        feature = {
+            'run': name, 'shot': s['shot'], 'frames': [a, b], 'n': len(full), 'mode': s.get('mode'), 'tracks': s.get('tracks', []),
+            'tau': tau, 'stepped': bool(stepped), 'stride': stride, 'strict': strict, 'pairs': len(pairs),
+            'follows': sum(1 for f in trace['follows'] if 'steps' in f), 'kept': len(kept), 'merged': len(merged),
+            'joins': len(kept) - len(merged), 'redraw run': max(runs_, default=0),
+            'snap backs': sum(1 for f in trace['follows'] if any(st.get('state') == 'snap back' for st in f.get('steps', []))),
+            'snap backs kept': sum(1 for f in trace['follows'] if f.get('kept') and any(st.get('state') == 'snap back' for st in f['steps'])),
+            'similar picks': sum(1 for c in merged for q, k in c.picks.items() if pairs[q].models[k] == 'similarity'),
+            'chains': [{'first': min(c.states), 'last': max(c.states), 'moves': len(c.picks),
+                        'redraws': list(c.states.values()).count(T.REDRAW), 'holds': list(c.states.values()).count(T.HOLD),
+                        **rg} for c, rg in zip(merged, rigid)],
+            'speeds': sum(len(st['speeds']) for f in trace['follows'] for st in f.get('steps', [])),
+            'seconds': round(seconds, 1),
+        }
+        for c in feature['chains']:
+            c.pop('owned')
+        if survey:
+            lines.write(json.dumps(feature) + '\n')
+            lines.flush()
+        else:
+            # every frame of the shot (the tab's own scout reads them all); the chains read every stride-th
+            with open(folder / 'luma.f16', 'wb') as f:
+                for frame in full:
+                    f.write(frame.cpu().numpy().astype('<f2').tobytes())
+            case = {
+                'commit': commit, 'run': run, 'shot': s['shot'], 'frames': [a, b], 'n': len(full), 'size': list(size),
+                'tau': tau, 'tauhex': float.hex(tau), 'stepped': bool(stepped), 'stride': stride, 'strict': strict,
+                'linked': len(lum),
+                'pairs': [{'a': q * stride, 'b': (q + 1) * stride, 'models': list(p.models), 'matrices': [m9(m) for m in p.matrices],
+                           'supports': [float(x) for x in p.support], 'counts': [round(float(x) * 518400) for x in p.support],
+                           'decisive': decisive[q]} for q, p in enumerate(pairs)],
+                **trace,
+                'kept': [chain_dict(c, blobs) for c in kept], 'merged': [chain_dict(c, blobs) for c in merged], 'rigid': rigid,
+                'carries': rec['carries'], 'feature': feature,
+            }
+            (folder / 'case.json').write_text(json.dumps(case))
+            blobs.f.close()
+        print(json.dumps({k: feature[k] for k in ('run', 'shot', 'frames', 'n', 'stride', 'stepped', 'follows', 'kept', 'merged',
+                                                   'redraw run', 'snap backs', 'seconds')}), flush=True)
+        del lum, pairs, kept, merged, blobs, rec, R
+
+
 if __name__ == '__main__':
     command, *rest = sys.argv[1:]
     if command == 'cuts':
@@ -334,5 +705,9 @@ if __name__ == '__main__':
         rejudge(*rest)
     elif command == 'sheet':
         sheet(rest[0], rest[1], rest[2], rest[3:])
+    elif command == 'link':
+        survey = '--survey' in rest
+        rest = [x for x in rest if x != '--survey']
+        link(rest[0], rest[1], rest[2], rest[3], rest[4:], survey)
     else:
         raise SystemExit(__doc__)

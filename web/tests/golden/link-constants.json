@@ -1,0 +1,13 @@
+{
+ "commit": "2d1ec49",
+ "CELL": 4,
+ "SEED": 0.004,
+ "CHAIN": 3,
+ "SUPPORT": 0.001,
+ "GAP": 4,
+ "STILL": 8,
+ "AGREE_GAP": 10,
+ "RATIO": 0.8,
+ "FIT_MOST": 2,
+ "MOVES": 3
+}

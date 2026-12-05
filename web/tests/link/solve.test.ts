@@ -96,6 +96,14 @@ describe('the tracks\' host at its edges', () => {
     expect(alike(steps([8, 6, 6]), steps([7, 5.5, 5.5]))).toBe(false)
     expect(alike(steps([8, 6, 6]), steps([7, 5.5, 5.75]))).toBe(true)
   })
+  // (the review of b9ab7d3; each case's answer is the reference's own tracks._alike, run on it)
+  it('_alike: a step exactly 1 px plus 5% of a\'s step off is not near (<)', () => {
+    expect(alike(steps([20, 20, 20, 20, 20]), steps([22, 22, 20, 20, 20]))).toBe(false)
+    expect(alike(steps([20, 20, 20, 20, 20]), steps([21.9, 21.9, 20, 20, 20]))).toBe(true)
+  })
+  it('_alike: a step where only one track moves is no moving step, and parts the runs', () => {
+    expect(alike(steps([5, 5, 5, 10, 5, 5, 5]), steps([5, 5, 5, 0, 5, 5, 5]))).toBe(true)
+  })
   it('_solve: a motion measured between frames is kept strictly within 1 px plus 5% of the chained one', () => {
     expect(agrees(T(22), T(20))).toBe(false)
     expect(agrees(T(21.999), T(20))).toBe(true)
@@ -126,6 +134,14 @@ describe('the tracks\' host at its edges', () => {
     expect(calls).toEqual(['1 3 [A C]', '1 2 [A]'])
     // a join that is not kept leaves both
     expect(await joinAll(['A', 'B'], () => true, async () => null)).toEqual(['A', 'B'])
+    // a track is never offered to itself, and a join into the first one is tried (the review of b9ab7d3)
+    const into: string[] = []
+    const first = await joinAll(['A', 'B', 'C'], (a, b) => a === b || (a === 'A' && b === 'C'), async (i, j, rest) => {
+      into.push(`${i} ${j} [${rest.join(' ')}]`)
+      return 'A+C'
+    })
+    expect(first).toEqual(['A+C', 'B'])
+    expect(into).toEqual(['0 2 [B]'])
   })
   it('the held pairs: frames stride q and stride (q + 1) exactly equal, on the chain\'s own regions', () => {
     const ms = [T(0), T(1), T(1), T(1), T(0), T(2), T(3), T(4), T(5)]

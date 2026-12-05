@@ -2170,3 +2170,113 @@ otherwise). `shot_frames` fills one tensor now: Log Horizon's shot 484 (324 fram
 - f1 in the tab (slices 3 and 4: the tab has no tracker yet). The case of Wistoria 826 is still run 1874's record.
 - The AMD part's zoom (now shot 246) plays at its source's timing there since band1 (follow1's finding).
 - A long shot read in pieces (shots 448 and 497 of the reference episode have no entry).
+
+## follow2's work checked; the chains in the tab, slice 3 (link1, 2026-12-05)
+
+Scratch, logs, scripts and every result in `out/agents/link1/` (not in git). The machine carried other projects (load 3
+to 27): every time is a bound, the arms alternated in one run. The contract of the port, function by function, with
+every tie and number width: `out/agents/link1/browser.md`.
+
+### The check of follow2's four commits (Part A: STANDS at f52b1b0, `out/agents/link1/partA.txt`)
+
+- By scripts of mine: every record and oracle (git and the golden folder, runs 1877 to 1880) is its run's shot for shot
+  (frames, outputs, verdict, why, each moved shot's tracks by `episode._brief` of its matrices); every renumbered index
+  names the same frames; nothing reads a linked case's old number; ep/491's stored outputs are run 1877's own (its mp4)
+  and pass the renderer on both adapters; record.py's fill gives the stack's frames to the bit.
+- The guard of the offer: on both whole episodes the most a measurement offers is 63 shifts and 75 tops (two black
+  frames: a flat surface, every point a top); 75 is all three kept peaks can have. 2,896 and 5,101 measurements offered
+  more than the old 28. My three mutations on the tops are red.
+- 20768 (the tab's one extra cut on the reference episode): the run's surface has a third peak at (1, -40), on FAR's
+  bound, whose round explains 8 of the 51 telling blocks; on the tab's luma (within 0.0006 of the run's) that peak is
+  not kept. Every differing cut of both episodes touches only shots the runs repeat.
+- Left, repaired here: the player's zoom test started at at(244), two shots before the zoom 246; at(243) is the frames
+  it was proven on.
+
+### What moved in tracks.py since the specification
+
+`_join` (the merge's join as a function), `_kept` and `_alike` (f1: two solved tracks that move alike joined and solved
+again). The chains themselves (`_follow`, `_vote`, `_explains`, `_carry`, `_fit`, `_speeds`, `_agree`, `_merge`,
+`_owned`, `_rigid`) are as the specification read them. Slice 3 ends where `estimate` calls `_kept`.
+
+### Built
+
+- `src/link/chains.ts`: every decision on the host in doubles (`follow`, `fit` with numpy's polyfit as a scaled QR,
+  `agree`, `join`, `merge`, the seeds' order, `chains`, `rigidOf` with `_support` by an exact sum); over `Ops`.
+- `src/link/card.ts`, `src/wgsl/vote.wgsl`: readings of any list of matrices on a pair, `_vote`'s seven sums and their
+  counts, `_explains`, `_owned`'s counts, `_carry` (the CPU's arithmetic: its multiply-adds are fused, measured on the
+  reference's torch: 0 of 1,296,000 cells differ so), the region kept. Places in double-float. One read-back a pair:
+  the region's sum, the vote, and speculatively the snap back's `_explains` and `_speeds`' vote.
+- The scout keeps, for a pair left with the identity alone, the identity's support (its points within tau), counted by
+  the bound's own reading pass: no read-back more, no verdict moved (the seeds' test holds it equal to the reference's
+  where tau is).
+- `tools/analysis.py link`: the reference's `_chains`, `_follow`, `_merge`, `_owned`, `_rigid` as copies that record
+  every number, each held to the original on every call; `--survey` one line a shot. `tests/golden/link-constants.json`.
+- `harness/link.ts`: `linkParts`, `linkChains`, `linkOwn`, `linkTab`, `linkCost`, `linkPlaces`, `linkArith`, and the
+  drawing (`?show=all`).
+
+### Double-float in WGSL, measured
+
+Written plainly, the NVIDIA driver simplified `(a + b) - a` to `b` (27% of the identity's grid positions an ulp off);
+a multiply by a uniform 1 as a barrier held there but not on the AMD part, whose optimizer cancelled through it; the
+barrier that holds on both is the bits XOR a uniform 0. The AMD part's compiler also emits an UNFUSED multiply-add for
+some `fma(a, b, -p)` (every remainder 0 inside the function, exact in a lone `fma` of a product the host gave): the
+exact product is Dekker's split. Its division is less precise: four quotient terms. Then on both adapters every grid
+position and `inside` of the golden matrices is the host's exact double's (`linkPlaces`).
+
+### Equal, fed the reference's inputs (24 golden shots, both adapters, the same numbers on both)
+
+- 5,200 votes: every number within 3.2e-7 of the reference's (the bound is 1e-4); the seven sums within 2.7e-7
+  relative. Their counts of points: 4,809 equal to the unit; the other 391 differ only by points of cells whose weight
+  is a subnormal f32 (the card flushes them to 0; their terms add under 1e-37). 970 `_explains` within 2.2e-7.
+- 1,458 `_owned`: every count the reference's.
+- 7,774 carries: every cell the reference's but one (shot 42, carry 15, cell 7256: its grid row value lies 2.98e-8 from
+  both f32 neighbours, a double's rounding from their middle; the reference rounds through a double, the card from 48
+  bits: an ulp) and 73,843 cells whose values are under 1e-27 (flushed subnormals on the way).
+- The whole chains on the card: every follow (seed, states, picks, kept or not), the chains kept and after the merge,
+  every `_agree`, every support and `_rigid` verdict and `_owned` count: the reference's on all 24 shots. Regions: the
+  reference's but shot 42's 138 cells that carry the ulp above (6e-8).
+- The host alone (node, `tests/link/chains.test.ts`): replayed on the reference's recorded answers, every step's
+  expected motion within 1e-9 px, every state, pick, region, merge and `_rigid` the reference's. Mutations of my own,
+  red: 21 of 22 (thresholds of hold, move, snap back, speeds, `_agree`, `_rigid`, the tolerances, gap, still, the sliver,
+  the 0.9 kept, CHAIN, the seeds' order, the trim, ones over redraws, `_join`'s order, the first of equal candidates,
+  polyfit's degree); green: the nearest move's tie (none can happen: each pass has moves on one side).
+
+### Fed the tab's own (reported, not a bound)
+
+- The tab's scout of the reference's luma, then the chains: the reference's merged chains on 21 of 24 shots; 1877-20352
+  (shot 169, the reference allows 0.00495) is stopped by the tab's scout; 1877-22872 one chain picks 6 moves where the
+  reference picks 5; 1881-3745 (356 frames) two chains part by a pick. The first follow that parts, each shot:
+  `out/agents/link1/gpu/results/link-own-*.json`.
+- The tab's own frames of the reference episode's 11 moved attempts (the frame source, hardware decode): the
+  reference's merged chains on 7 (40, 44, 45, 226, 246, 342, 491); 116 has a third chain, 204 a pick apart, 225 one
+  chain 17 to 25 with 4 moves for the reference's 18 to 25 with 3, 458 one chain 25 to 32 (8 moves) for 21 to 32 (12).
+  None of these is a verdict yet: slice 4 makes tracks of them and the gate judges.
+
+### The cost (24 golden shots, both adapters alternated A B B A in one run, load 4 to 5)
+
+- Read-backs: 1.02 a pair of a chain (one a pair, one a chain kept for its regions).
+- The 5090: 2.6 to 2.7 ms a pair by the wall, 0.08 ms on the GPU's clock (the wall is the read-back). The AMD part:
+  4.7 ms by the wall, 3.7 on its clock, its longest submit 77 ms (shot 457's, 1877-27320): under the 100 ms rule.
+- A whole viewing of the reference episode (23.7 minutes; 4.54 follow steps a linked pair on the golden shots): the
+  chains of its 11 moved attempts (337 pairs) 4.0 s on the 5090 and 7.3 s on the AMD part, 0.17 and 0.31 s a minute of
+  film; of the 136 shots the tab sends on (about 3,600 pairs, an estimate by the stride rule) 43 s and 77 s, 1.8 and
+  3.3 s a minute of film.
+
+### The suites
+
+- `npm test` 311 passed (2 skipped; with my golden folder), `npm run check` clean.
+- The whole GPU suite, both adapters, my tree (load 2 to 15): 472 passed, 9 skipped, 1 failed: the player's "is
+  converted on the 5090" (shot 40 decided at source timing, "behind"). Alone, alternated with f52b1b0 over eight runs at
+  load 15 to 23: mine passed 2 of 4, f52b1b0 2 of 4 (its failures: cost 4.8 and 7.0 ms an output, slack -9 and -285
+  ms); late 0 in every arm: the test's load.
+
+### The page
+
+from the repository: `cd web && CADENCE_GOLDEN=$PWD/../out/agents/link1/golden npm run dev`, then
+`http://127.0.0.1:4560/harness/link.html?show=all`: each golden shot's chains after the merge, the reference's above the
+tab's (computed on the card as the page opens), a column a pair (hold grey, move green, redraw orange).
+
+### Not done
+
+The chains are not wired into the analyst (its verdicts still come from the oracle). `_solve`, the tracks, f1's
+`_alike` (slice 4). The golden folder is 9.9 GB (out/agents/link1/gold/link, not in git).

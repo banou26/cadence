@@ -530,35 +530,6 @@ const linkOwnedBatch = async (power: Power, names: string[], batch: number) => {
   return { power, info: g.info, batch, rows, longest: Math.max(0, ...rows.map((r) => r.longestGpu)), uncaptured: g.uncaptured }
 }
 
-/** (link2, Part A 3) The scout before link1's change (f52b1b0, a scratch copy in harness/before/, not committed) and
- * after, on every frame of the golden shots, alternated within one run (the order flipped each rep): the wall and the
- * GPU's clock a source frame, and whether the verdict, the reach and every candidate are the same to the bit. */
-const linkScoutCost = async (power: Power, names: string[], reps = 2) => {
-  const g = await gpu(power)
-  const { scout: before } = await import('./before/scout.ts')
-  const scouts = { before: await before(g), after: await scout(g) }
-  const rows: Record<string, unknown>[] = []
-  const sameOf = (a: Awaited<ReturnType<typeof scouts.after.run>>, b: Awaited<ReturnType<typeof scouts.after.run>>) =>
-    a.verdict === b.verdict && a.allows === b.allows && JSON.stringify((a.pairs ?? []).map((p) => p.candidates.slice(p.candidates.length > 1 ? 0 : 1)))
-      === JSON.stringify((b.pairs ?? []).map((p) => p.candidates.slice(p.candidates.length > 1 ? 0 : 1)))
-  for (const name of names) {
-    const { c, lum } = await load(g, name, 'all')
-    for (let r = 0; r < reps; r++) {
-      const got: Record<string, Awaited<ReturnType<typeof scouts.after.run>>> = {}
-      for (const arm of (r % 2 ? ['after', 'before'] : ['before', 'after']) as ('before' | 'after')[]) {
-        const t0 = performance.now()
-        const x = await scouts[arm].run(lum, undefined, { seeds: true }) as Awaited<ReturnType<typeof scouts.after.run>>
-        const wall = performance.now() - t0
-        got[arm] = x
-        rows.push({ name, rep: r, arm, n: c.n, wall, msFrame: wall / c.n, gpuFrame: Object.values(x.ms.gpu).reduce((s, v) => s + v, 0) / c.n, verdict: x.verdict, allows: x.allows, longestSubmit: x.longestSubmit })
-      }
-      rows.push({ name, rep: r, same: sameOf(got.before!, got.after!) })
-    }
-    for (const b of lum) b.destroy()
-  }
-  return { power, info: g.info, rows, uncaptured: g.uncaptured }
-}
-
 /** (link2, Part A 5) The texture test of _vote (`shown[1, 1] - shown[1, 0] > 2 tau`) on made-up frames where a point's
  * 3 x 3 range is EXACTLY f32(2 tau) (tau = 1/128: a bump of 1/64 in an f16 frame of 0.5, read by the identity at a
  * whole pixel) and, in another cell, one f16 ulp over it: the reference's strict rule shows the second only. */
@@ -582,7 +553,7 @@ const linkTie = async (power: Power) => {
   return { power, info: g.info, vote: answers[0]![0]!, shows: parts.sums[5], showsCount: parts.counts[5], area: parts.sums[6], uncaptured: g.uncaptured }
 }
 
-const entries = { linkTie, linkArith, linkParts, linkChains, linkOwn, linkTab, linkCost, linkPlaces, linkExact, linkFlush, linkOwnedBatch, linkScoutCost }
+const entries = { linkTie, linkArith, linkParts, linkChains, linkOwn, linkTab, linkCost, linkPlaces, linkExact, linkFlush, linkOwnedBatch }
 
 declare global {
   interface Window {

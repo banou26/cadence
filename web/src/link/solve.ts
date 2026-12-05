@@ -1,0 +1,527 @@
+/** The tracks (analysis1 spec 2.3, slice 4): what tracks.estimate does after the chains (link1's src/link/chains.ts),
+ * on the host in doubles. This file: the host's numbers of `_solve` (its least squares, banded, by Givens rotations),
+ * `_project`, `_misses`, `_alike`, the identity's support (numpy's pairwise mean) and the order of the tracks. The
+ * contract, function by function: out/agents/link2/browser.md. Functions and plain data. */
+
+import type { Track } from '../record/track.ts'
+import type { Matrix } from '../seeds/host.ts'
+import type { Chain, State } from './chains.ts'
+
+import { fromCorners, knots, pchip, toTrack } from '../record/track.ts'
+import { shift } from '../seeds/host.ts'
+import { fit, inverse, join, motionOf, mul, REF, supportOf } from './chains.ts'
+
+/** The reference's constants of the tracks, by name (tracks.py and its functions' defaults at 2d1ec49). */
+export const TRACKS = { REST: 4, EQUAL: 1e-3, MISSES: 5.0, PRIOR: 0.1, REDRAWN: 0.24, ZOOMED: 0.01, BASELINES: [1, 2, 4], CHAIN: REF.CHAIN }
+
+const H = 1080, W = 1920
+/** The screen's corners (tracks._corners): (0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1). */
+export const CORNERS: [number, number][] = [[0, 0], [W - 1, 0], [0, H - 1], [W - 1, H - 1]]
+const maxAbs = (v: number[]) => v.reduce((a, x) => Math.max(a, Math.abs(x)), 0)
+
+/** tracks._project: the matrix of the model closest to m on where they put the corners: a translation, the mean of
+ * the corners' shifts; a similarity [[a, -b, tx], [b, a, ty]], the least squares of eight equations (by QR in doubles:
+ * numpy's gelsd within 1e-12). */
+export const project = (m: Matrix, model: string): Matrix => {
+  const x = CORNERS.map(([u, v]) => {
+    const d = u * m[6]! + v * m[7]! + m[8]!
+    return [(u * m[0]! + v * m[1]! + m[2]!) / d, (u * m[3]! + v * m[4]! + m[5]!) / d]
+  })
+  if (model === 'translation') {
+    // numpy's mean over the four rows: ((d0 + d1) + d2) + d3, over 4
+    let tx = 0, ty = 0
+    x.forEach(([px, py], i) => { tx += px! - CORNERS[i]![0]; ty += py! - CORNERS[i]![1] })
+    return [1, 0, tx / 4, 0, 1, ty / 4, 0, 0, 1]
+  }
+  const rows: number[][] = [], rhs: number[] = []
+  CORNERS.forEach(([u, v], i) => {
+    rows.push([u, -v, 1, 0], [v, u, 0, 1])
+    rhs.push(x[i]![0]!, x[i]![1]!)
+  })
+  const [a, b, tx, ty] = leastSquares(rows, rhs)
+  return [a!, -b!, tx!, b!, a!, ty!, 0, 0, 1]
+}
+
+/** A dense least squares by Householder QR in doubles (small systems: _project's 8 x 4). */
+export const leastSquares = (a: number[][], b: number[]): number[] => {
+  const n = a.length, m = a[0]!.length
+  const r = a.map((row) => [...row]), y = [...b]
+  for (let k = 0; k < m; k++) {
+    let norm = 0
+    for (let i = k; i < n; i++) norm += r[i]![k]! * r[i]![k]!
+    norm = Math.sqrt(norm)
+    if (norm === 0) continue
+    const alpha = r[k]![k]! > 0 ? -norm : norm
+    const v = Array.from({ length: n }, (_, i) => (i < k ? 0 : r[i]![k]!))
+    v[k] = v[k]! - alpha
+    const vv = v.reduce((s, t) => s + t * t, 0)
+    if (vv === 0) continue
+    for (let j = k; j < m; j++) {
+      let s = 0
+      for (let i = k; i < n; i++) s += v[i]! * r[i]![j]!
+      for (let i = k; i < n; i++) r[i]![j] = r[i]![j]! - (2 * s / vv) * v[i]!
+    }
+    let s = 0
+    for (let i = k; i < n; i++) s += v[i]! * y[i]!
+    for (let i = k; i < n; i++) y[i] = y[i]! - (2 * s / vv) * v[i]!
+  }
+  const x = Array.from({ length: m }, () => 0)
+  for (let j = m - 1; j >= 0; j--) {
+    let s = y[j]!
+    for (let k = j + 1; k < m; k++) s -= r[j]![k]! * x[k]!
+    x[j] = s / r[j]![j]!
+  }
+  return x
+}
+
+/** A measure of _solve: frames n to e, the measured motion m, its weight. */
+export type Measure = { n: number, e: number, m: Matrix, w: number }
+
+/** _solve's least squares: unknowns the 8 corner coordinates of each run but the first (fixed), one equation a corner
+ * coordinate a measure: w (x_e - A x_n) = w (t - (guess_e - A guess_n)), A the measure's 2 x 2, t its translation.
+ * Rows ordered by their first column and rotated by Givens into a banded upper triangle (each row has three entries in
+ * at most two blocks), then back substitution: the least squares solution, as numpy's lstsq gives it (gelsd) where
+ * every run is tied. `guess` 8 numbers a run (corner x, y in order), `run` each frame's run. Returns the corrections of
+ * runs 1.. (8 each) and the rotations' count. */
+export const banded = (measures: Measure[], run: number[], guess: number[][]) => {
+  const runs = guess.length, cols = 8 * (runs - 1)
+  // the rows as (columns, values) and the right side, made as numpy's rows @ guess and rhs make them
+  type Row = { at: number[], v: number[], b: number }
+  const rows: Row[] = []
+  for (const { n, e, m, w } of measures) {
+    const rn = run[n]!, re = run[e]!
+    for (let k = 0; k < 4; k++) {
+      for (let c = 0; c < 2; c++) {
+        // the full row: +w at (re, 2k + c), -w a[c][c'] at (rn, 2k + c')
+        const full = [[8 * re + 2 * k + c, w], [8 * rn + 2 * k, -w * m[3 * c]!], [8 * rn + 2 * k + 1, -w * m[3 * c + 1]!]] as const
+        // rows @ guess in column order (zeros add nothing)
+        const terms = [...full].sort((x, y) => x[0] - y[0])
+        let dot = 0
+        for (const [col, val] of terms) dot += val * guess[Math.floor(col / 8)]![col % 8]!
+        const b = w * m[3 * c + 2]! - dot
+        const at: number[] = [], v: number[] = []
+        for (const [col, val] of terms) if (col >= 8 && val !== 0) { at.push(col - 8); v.push(val) }
+        rows.push({ at, v, b })
+      }
+    }
+  }
+  rows.sort((x, y) => (x.at[0] ?? Infinity) - (y.at[0] ?? Infinity))
+  // the band: a row sorted by its first column stays within its span of each column it is rotated at, and so does R
+  let band = 1
+  for (const r of rows) if (r.at.length) band = Math.max(band, r.at.at(-1)! - r.at[0]! + 1)
+  const R = Array.from({ length: cols }, () => undefined as Float64Array | undefined)
+  const rhs = new Float64Array(cols)
+  const v = new Float64Array(cols + band)
+  let rotations = 0
+  for (const r of rows) {
+    if (!r.at.length) continue
+    const first = r.at[0]!
+    r.at.forEach((c, i) => { v[c] = v[c]! + r.v[i]! })
+    let b = r.b
+    let j = first
+    for (; j < cols; j++) {
+      if (v[j] === 0) {
+        // nothing left of the row within the band ahead: done (its residual b is dropped)
+        let any = false
+        for (let k = 1; k < band; k++) if (v[j + k] !== 0) { any = true; break }
+        if (!any) break
+        continue
+      }
+      const row = R[j]
+      if (!row) {
+        const own = new Float64Array(band)
+        for (let k = 0; k < band; k++) { own[k] = v[j + k]!; v[j + k] = 0 }
+        R[j] = own
+        rhs[j] = b
+        break
+      }
+      const p = row[0]!, q = v[j]!
+      const h = Math.hypot(p, q), c = p / h, s = q / h
+      for (let k = 0; k < band; k++) {
+        const x = row[k]!, y = v[j + k]!
+        row[k] = c * x + s * y
+        v[j + k] = -s * x + c * y
+      }
+      v[j] = 0
+      const rb = rhs[j]!
+      rhs[j] = c * rb + s * b
+      b = -s * rb + c * b
+      rotations++
+    }
+    v.fill(0, first, Math.min(cols + band, j + band))
+  }
+  const x = new Float64Array(cols)
+  for (let j = cols - 1; j >= 0; j--) {
+    const row = R[j]
+    if (!row || row[0] === 0) { x[j] = 0; continue }
+    let s = rhs[j]!
+    for (let k = 1; k < band && j + k < cols; k++) s -= row[k]! * x[j + k]!
+    x[j] = s / row[0]!
+  }
+  return { x: Array.from(x), rotations, rows: rows.length }
+}
+
+/** tracks._misses: the median over the inner knots of the largest corner distance (track coordinates) from the knot
+ * to the PCHIP through the other knots at its time; 0 with none. */
+export const misses = (track: Track) => {
+  const { times, values } = knots(track)
+  const seen = values.map((v) => toTrack(v, CORNERS).flat())
+  const out: number[] = []
+  for (let k = 1; k < times.length - 1; k++) {
+    const t = times.filter((_, i) => i !== k), ys = seen.filter((_, i) => i !== k)
+    let d = 0
+    for (let j = 0; j < 8; j++) d = Math.max(d, Math.abs(pchipAt(t, ys.map((y) => y[j]!), times[k]!) - seen[k]![j]!))
+    out.push(d)
+  }
+  return out.length ? median(out) : 0
+}
+
+/** scipy's PchipInterpolator at a time inside its knots (record/track.ts's coefficients, PPoly's evaluation order). */
+export const pchipAt = (x: number[], y: number[], at: number) => {
+  const c = pchip(x, y)
+  let i = x.length - 2
+  while (i > 0 && at < x[i]!) i--
+  const s = at - x[i]!
+  let res = 0.0 + c[3]![i]! * 1.0, z = s
+  res = res + c[2]![i]! * z
+  z = z * s
+  res = res + c[1]![i]! * z
+  z = z * s
+  return res + c[0]![i]! * z
+}
+
+/** numpy's median: the mean of the two middle values of an even count. */
+export const median = (xs: number[]) => {
+  const s = [...xs].sort((a, b) => a - b), h = s.length >> 1
+  return s.length % 2 ? s[h]! : (s[h - 1]! + s[h]!) / 2
+}
+
+/** numpy's sum of doubles as np.mean makes it: the first value, plus the pairwise sum of the rest (blocks of eight
+ * accumulators up to 128 values, halves above). */
+export const pairwise = (a: number[], from = 0, n = a.length - from): number => {
+  if (n < 8) {
+    let r = 0.0
+    for (let i = 0; i < n; i++) r += a[from + i]!
+    return r
+  }
+  if (n <= 128) {
+    const r = a.slice(from, from + 8)
+    let i = 8
+    for (; i < n - (n % 8); i += 8) for (let j = 0; j < 8; j++) r[j] = r[j]! + a[from + i + j]!
+    let res = ((r[0]! + r[1]!) + (r[2]! + r[3]!)) + ((r[4]! + r[5]!) + (r[6]! + r[7]!))
+    for (; i < n; i++) res += a[from + i]!
+    return res
+  }
+  let n2 = Math.floor(n / 2)
+  n2 -= n2 % 8
+  return pairwise(a, from, n2) + pairwise(a, from + n2, n - n2)
+}
+export const npMean = (a: number[]) => (a.length ? (a[0]! + pairwise(a, 1)) / a.length : NaN)
+
+/** tracks._alike: whether two solved tracks (a matrix a frame) are one motion: on 80% of the steps where both move (at
+ * least CHAIN) within 1 px plus 5% of a's step, and over each run of steps where both move, their whole motions too. */
+export const alike = (a: Matrix[], b: Matrix[]) => {
+  const pa = a.map(shift), pb = b.map(shift)
+  const sa = pa.slice(1).map((p, i) => p.map((v, j) => v - pa[i]![j]!)), sb = pb.slice(1).map((p, i) => p.map((v, j) => v - pb[i]![j]!))
+  const moves = sa.map((s, i) => maxAbs(s) > TRACKS.EQUAL && maxAbs(sb[i]!) > TRACKS.EQUAL)
+  const both = moves.filter(Boolean).length
+  if (both < TRACKS.CHAIN) return false
+  const near: boolean[] = []
+  sa.forEach((s, i) => { if (moves[i]) near.push(maxAbs(s.map((v, j) => v - sb[i]![j]!)) < 1 + 0.05 * maxAbs(s)) })
+  // np.mean of bools: the count over the number (the count is exact)
+  if (near.filter(Boolean).length / near.length < 0.8) return false
+  // runs of frames joined by steps both move: frames k, k + 1 share a run where step k moves
+  let start = 0
+  for (let k = 0; k <= moves.length; k++) {
+    if (k < moves.length && moves[k]) continue
+    if (k > start) {
+      const da = pa[k]!.map((v, j) => v - pa[start]![j]!), db = pb[k]!.map((v, j) => v - pb[start]![j]!)
+      if (maxAbs(da.map((v, j) => v - db[j]!)) >= 1 + 0.05 * maxAbs(da)) return false
+    }
+    start = k + 1
+  }
+  return true
+}
+
+// ---- _motions, _solve, _kept, estimate: the decisions on the host over what the card measures (`TrackOps`) ----
+
+/** A linked pair as the tracks read it: its candidates' matrices, models and supports (0 the identity). */
+export type TrackPair = { matrices: Matrix[], models: string[], supports: number[] }
+
+/** What the card measures for the tracks, on the shot's every frame (`full`; `_measure` on its f32 luma). Regions are
+ * handles (`R`): a card buffer, or the reference's own in a replay. */
+export type TrackOps<R> = {
+  /** tracks._vote of frames q, q + 1 on `region`: m against base (the identity when null) */
+  vote: (q: number, region: R, m: Matrix, base: Matrix | null) => Promise<number[]>
+  /** tracks._holds */
+  holds: (q: number, region: R, m: Matrix) => Promise<number>
+  /** tracks._refined */
+  refined: (q: number, region: R, m: Matrix, model: string) => Promise<Matrix>
+  /** tracks._measure of every job in order (the reference's chunks of 4: the chosen points a chunk's union) */
+  measure: (jobs: { q: number, span: number, init: Matrix, region: R }[], model: string) => Promise<Matrix[]>
+  /** tracks._search's measurements: null under its least of free points; else the window, the least's shift, the
+   * four refined motions (all free points, then the three parts) and the free points' share of each cell */
+  search: (q: number, start: Matrix, region: R, others: Matrix[][], model: string) => Promise<{ reach: number, best: [number, number], found: Matrix[], cells: R } | null>
+  /** tracks._carry(region, m, enter) */
+  carry: (region: R, m: Matrix, enter: number) => R
+  /** 1 less the identity's decisive share of each cell of pair q against `trend` (avgpool4 of _decisive's first) */
+  heldOf: (q: number, trend: Matrix) => Promise<R>
+  /** the cells' f32 product */
+  times: (a: R, b: R) => R
+  /** _redrawn's share at frame q of the step m on `region` */
+  redrawnShare: (q: number, m: Matrix, region: R) => Promise<number>
+}
+
+const HOLD: State = 'hold', MOVE: State = 'move', REDRAW: State = 'redraw'
+const sub = (a: number[], b: number[]) => a.map((x, i) => x - b[i]!)
+
+/** The key of `keys` nearest q, the first in their order of equal distances (Python's min with a key). */
+const nearestOf = (keys: Iterable<number>, q: number) => {
+  let best: number | undefined
+  for (const p of keys) if (best === undefined || Math.abs(p - q) < Math.abs(best - q)) best = p
+  return best!
+}
+
+export type Motions<R> = { motions: Matrix[], states: Map<number, State>, model: string, regions: Map<number, R> }
+
+/** tracks._motions: per pair of consecutive frames the track's motion and state, and the region of its first frame. */
+export const motionsOf = async <R>(ops: TrackOps<R>, pairs: TrackPair[], chain: Chain<R>, stride: number, n: number, others: Matrix[][]): Promise<Motions<R>> => {
+  const picks = [...chain.picks]
+  const models = picks.map(([q, k]) => pairs[q]!.models[k]!)
+  const model = 2 * models.filter((m) => m === 'similarity').length > models.length ? 'similarity' : 'translation'
+  const coarse = new Map(picks.map(([q, k]) => [q, shift(pairs[q]!.matrices[k]!)]))
+  const marks = new Map(chain.states)
+  const kept = new Map<number, number[]>()
+  const pickOf = (q: number) => pairs[q]!.matrices[chain.picks.get(q)!]!
+  if (stride === 1) {
+    const qs = [...chain.picks.keys()].sort((a, b) => a - b).filter((q) => (marks.get(q - 1) ?? HOLD) !== HOLD && (marks.get(q + 1) ?? HOLD) !== HOLD)
+    for (const q of qs) {
+      const rest = new Map([...coarse].filter(([p]) => p !== q))
+      const curve = fit(rest, q).expected
+      const tol = 1 + 0.05 * maxAbs(curve)
+      const near = nearestOf(rest.keys(), q)
+      if (maxAbs(sub(coarse.get(q)!, curve)) <= tol) continue
+      if (2 * await ops.holds(q, chain.regions.get(q)!, pickOf(q)) >= await ops.holds(near, chain.regions.get(near)!, pickOf(near))) continue
+      coarse.delete(q)
+      marks.set(q, REDRAW)
+      let best: [number, number[] | undefined] = [0, undefined]
+      for (const m of pairs[q]!.matrices.slice(1)) {
+        if (maxAbs(sub(shift(m), curve)) > tol) continue
+        const h = await ops.holds(q, chain.regions.get(q)!, m)
+        if (best[1] === undefined || h > best[0]) best = [h, shift(m)]
+      }
+      if (best[0] > 0) kept.set(q, best[1]!)
+    }
+  }
+  const lo = Math.min(...chain.states.keys()), hi = Math.max(...chain.states.keys())
+  const ck = [...coarse.keys()]
+  const first = Math.min(...ck), last = Math.max(...ck)
+  const steps: number[][] = []
+  for (let c = lo; c <= hi; c++) {
+    steps.push(marks.get(c) === HOLD ? Array.from({ length: 8 }, () => 0) : coarse.has(c) ? coarse.get(c)!
+      : first < c && c < last ? (kept.get(c) ?? fit(coarse, c).expected) : coarse.get(c < first ? first : last)!)
+  }
+  const spread = new Map<number, number[]>(), states = new Map<number, State>(), regions = new Map<number, R>()
+  for (let q = 0; q < n - 1; q++) {
+    const c = Math.min(Math.floor(q / stride), pairs.length - 1)
+    if (!marks.has(c)) continue
+    const x = (q + 0.5) / stride - 0.5
+    states.set(q, marks.get(c)!)
+    spread.set(q, (coarse.has(c) && stride > 1 ? fit(coarse, x).expected : steps[c - lo]!).map((v) => v / stride))
+    if (q % stride === 0 && q < stride * pairs.length && chain.regions.has(c)) regions.set(q, chain.regions.get(c)!)
+    else if (regions.has(q - 1)) regions.set(q, ops.carry(regions.get(q - 1)!, motionOf(spread.get(q - 1)!), 0))
+  }
+  const moves = new Map<number, number[]>()
+  for (const [q, s] of states) if (s === MOVE) moves.set(q, spread.get(q)!)
+  const shares = new Map<number, number>()
+  const seen = async (near: number[]) => {
+    for (const p of near) if (!shares.has(p)) shares.set(p, (await ops.vote(p, regions.get(p)!, motionOf(moves.get(p)!), null))[3]!)
+    return median(near.map((p) => shares.get(p)!))
+  }
+  const mk = [...moves.keys()]
+  const every = await seen(mk.filter((_, i) => i % Math.max(1, Math.floor(mk.length / 8)) === 0))
+  const wide = new Map<number, R>()
+  const span = () => [Math.min(...moves.keys()), Math.max(...moves.keys())] as const
+  const judge = async (q: number, region: R, texture: number): Promise<{ state: State | null, move: number[], expected: number[], region: R }> => {
+    const expected = fit(moves, q, undefined, 4).expected
+    const init = motionOf(expected)
+    const [a, b] = span()
+    const near = a < q && q < b ? init : await ops.refined(q, region, init, model)
+    const m = (await ops.measure([{ q, span: 1, init: maxAbs(sub(shift(near), expected)) <= 2 ? near : init, region }], model))[0]!
+    const state = await judgeOf(ops, q, region, m, expected, texture)
+    const move = shift(m)
+    if (state === MOVE && maxAbs(sub(move, expected)) <= 1) return { state, move, expected, region }
+    const moving = others.filter((o) => o[q]!.some((v, i) => v !== o[q + 1]![i]))
+    const found = await searchOf(ops, q, motionOf(expected), wide.get(q) ?? region, moving, model)
+    return found ? { state: MOVE, move: found.shift, expected, region: found.cells } : { state, move, expected, region }
+  }
+  const left = [...states].filter(([q, s]) => s === REDRAW && maxAbs(spread.get(q)!) >= 1 && (stride > 1 || !(span()[0] < q && q < span()[1]))).map(([q]) => q)
+  while (left.length) {
+    let at = 0, d = Infinity
+    left.forEach((q, i) => {
+      let e = Infinity
+      for (const p of moves.keys()) e = Math.min(e, Math.abs(q - p))
+      if (e < d) { d = e; at = i }
+    })
+    const q = left.splice(at, 1)[0]!
+    const j = await judge(q, regions.get(q)!, every)
+    if (j.state === MOVE) { states.set(q, MOVE); moves.set(q, j.move) }
+  }
+  for (const step of [-1, 1] as const) {
+    let q = (step === -1 ? Math.min(...states.keys()) : Math.max(...states.keys())) + step
+    const ones = moves.has(q - step) && fit(moves, q, states).ones
+    while (ones && q >= 0 && q < n - 1) {
+      let trend = motionOf(fit(moves, q, undefined, 4).expected)
+      const held = await ops.heldOf(q, trend)
+      trend = step === -1 ? inverse(trend) : trend
+      wide.set(q, ops.times(ops.carry(wide.get(q - step) ?? regions.get(q - step)!, trend, 1.0), held))
+      const nearest = [...moves.keys()].map((p, i) => [p, i] as const).sort((x, y) => Math.abs(x[0] - q) - Math.abs(y[0] - q) || x[1] - y[1]).slice(0, 8).map(([p]) => p)
+      const j = await judge(q, ops.times(ops.carry(regions.get(q - step)!, trend, 0), held), Math.min(every, await seen(nearest)))
+      spread.set(q, j.expected)
+      if (j.state === null) break
+      states.set(q, j.state)
+      regions.set(q, j.region)
+      if (j.state === MOVE) moves.set(q, j.move)
+      q += step
+    }
+  }
+  const [a, b] = span()
+  const inferred = new Map<number, number[]>()
+  for (const [q, s] of states) if (s === REDRAW) inferred.set(q, kept.get(q) ?? (a < q && q < b ? fit(moves, q).expected : spread.get(q)!))
+  const motions = Array.from({ length: n - 1 }, (_, q) => {
+    const v = moves.get(q) ?? inferred.get(q)
+    return v ? project(motionOf(v), model) : [1, 0, 0, 0, 1, 0, 0, 0, 1]
+  })
+  return { motions, states, model, regions }
+}
+
+/** tracks._judge: how the track goes on at pair q, voted on its cells. */
+export const judgeOf = async <R>(ops: TrackOps<R>, q: number, region: R, m: Matrix, expected: number[], seen: number): Promise<State | null> => {
+  const vote = await ops.vote(q, region, m, null)
+  const off = maxAbs(sub(shift(m), expected))
+  if ((vote[2]! >= 0.5 && vote[0]! >= 0.75) || vote[1]! < 0.5) return null
+  if (vote[3]! < 0.85 * seen) return REDRAW
+  return off <= 1 || (await ops.vote(q, region, m, motionOf(expected)))[2]! < 1 / 3 ? MOVE : REDRAW
+}
+
+/** tracks._search's decisions over the card's measurements. */
+export const searchOf = async <R>(ops: TrackOps<R>, q: number, start: Matrix, region: R, others: Matrix[][], model: string) => {
+  const got = await ops.search(q, start, region, others, model)
+  if (!got) return null
+  const found = got.found.map(shift), s = shift(start)
+  let spread = 0
+  for (const x of found.slice(1)) for (const y of found.slice(1)) spread = Math.max(spread, maxAbs(sub(x, y)))
+  const agree = spread <= 0.5 + 0.02 * maxAbs(found[0]!)
+  const edge = Math.max(Math.abs(got.best[0]), Math.abs(got.best[1])) === got.reach
+  if (!agree || edge) return null
+  if (maxAbs(sub(found[0]!, s)) > 1 && (await ops.vote(q, got.cells, got.found[0]!, start))[2]! >= 1 / 3) return null
+  return { shift: found[0]!, cells: got.cells }
+}
+
+/** What _solve made: the matrices a frame (one a run), and the system it solved (what the tests compare). */
+export type Solved<R> = Motions<R> & { matrices: Matrix[], run: number[], measures: Measure[], todo: [number, number][], guess: number[][], x: number[][] }
+
+/** tracks._solve: the track's matrix at every frame, one a run of held frames: the least correction to its pair
+ * motions that fits the motions measured between frames 1, 2 and 4 apart on its region. */
+export const solveOf = async <R>(ops: TrackOps<R>, pairs: TrackPair[], chain: Chain<R>, stride: number, n: number, others: Matrix[][]): Promise<Solved<R>> => {
+  const mo = await motionsOf(ops, pairs, chain, stride, n, others)
+  const { motions, states, model, regions } = mo
+  const count = motions.length + 1
+  const run = [0]
+  for (let q = 0; q < count - 1; q++) run.push(run[q]! + ((states.get(q) ?? HOLD) !== HOLD ? 1 : 0))
+  const chained: Matrix[] = [[1, 0, 0, 0, 1, 0, 0, 0, 1]]
+  for (const m of motions) chained.push(mul(m, chained.at(-1)!))
+  const measures: Measure[] = []
+  motions.forEach((m, q) => { const s = states.get(q) ?? HOLD; if (s !== HOLD) measures.push({ n: q, e: q + 1, m, w: s === REDRAW ? 1.0 : TRACKS.PRIOR }) })
+  const todo: [number, number][] = []
+  for (const b of TRACKS.BASELINES) {
+    for (let k = 0; k < count - b; k++) {
+      if (run[k] === run[k + b] || !regions.has(k)) continue
+      let ok = true
+      for (let q = k; q < k + b; q++) { const s = states.get(q); if (s !== HOLD && s !== MOVE) { ok = false; break } }
+      if (ok) todo.push([k, k + b])
+    }
+  }
+  if (todo.length) {
+    const init = todo.map(([k, e]) => mul(chained[e]!, inverse(chained[k]!)))
+    const found = await ops.measure(todo.map(([k, e], i) => ({ q: k, span: e - k, init: init[i]!, region: regions.get(k)! })), model)
+    todo.forEach(([k, e], i) => {
+      const s = shift(found[i]!), s0 = shift(init[i]!)
+      if (maxAbs(sub(s, s0)) < 1 + 0.05 * maxAbs(s0)) measures.push({ n: k, e, m: found[i]!, w: 1.0 })
+    })
+  }
+  const runs = run.at(-1)! + 1
+  const guess = Array.from({ length: runs }, (_, r) => toTrack(inverse(chained[run.indexOf(r)]!), CORNERS).flat())
+  const { x: corr } = banded(measures, run, guess)
+  const x = guess.map((g, r) => (r ? g.map((v, j) => v + corr[8 * (r - 1) + j]!) : [...g]))
+  const byRun = x.map((c) => project(fromCorners(CORNERS, [[c[0]!, c[1]!], [c[2]!, c[3]!], [c[4]!, c[5]!], [c[6]!, c[7]!]]), model))
+  const matrices = Array.from({ length: count }, (_, k) => [...byRun[run[k]!]!])
+  return { ...mo, matrices, run, measures, todo, guess, x }
+}
+
+/** tracks._redrawn: the median over up to 16 measured moves (in states' order) of the share of the region's textured
+ * points that pass the interval test and lie off what the next frame shows. */
+export const redrawnOf = async <R>(ops: TrackOps<R>, matrices: Matrix[], states: Map<number, State>, regions: Map<number, R>, most = 16) => {
+  const qs = [...states].filter(([q, s]) => s === MOVE && regions.has(q)).map(([q]) => q)
+  const k = Math.max(1, Math.floor(qs.length / most))
+  const shares: number[] = []
+  for (let i = 0; i < qs.length; i += k) shares.push(await ops.redrawnShare(qs[i]!, mul(matrices[qs[i]! + 1]!, inverse(matrices[qs[i]!]!)), regions.get(qs[i]!)!))
+  return shares.length ? median(shares) : 0
+}
+
+/** tracks._zoomed: the median over up to 8 measured moves of how far from 1 a similarity refined on the region from
+ * the step scales. */
+export const zoomedOf = async <R>(ops: TrackOps<R>, matrices: Matrix[], states: Map<number, State>, regions: Map<number, R>, most = 8) => {
+  const qs = [...states].filter(([q, s]) => s === MOVE && regions.has(q)).map(([q]) => q)
+  const k = Math.max(1, Math.floor(qs.length / most))
+  const out: number[] = []
+  for (let i = 0; i < qs.length; i += k) {
+    const m = await ops.refined(qs[i]!, regions.get(qs[i]!)!, mul(matrices[qs[i]! + 1]!, inverse(matrices[qs[i]!]!)), 'similarity')
+    out.push(Math.abs(Math.sqrt(m[0]! * m[4]! - m[1]! * m[3]!) - 1))
+  }
+  return out.length ? median(out) : 0
+}
+
+export type Kept<R> = { chain: Chain<R>, matrices: Matrix[], track: Track, solved: Solved<R>, tests: { misses: number, redrawn?: number, zoomed?: number } }
+
+/** tracks._kept: the chain solved after the tracks `done`, kept unless its knots do not predict each other, it does
+ * not reproduce its content or it is a translation of a piece of a zoom (in that order). */
+export const keptOf = async <R>(ops: TrackOps<R>, pairs: TrackPair[], chain: Chain<R>, stride: number, n: number, done: Matrix[][], support: number) => {
+  const solved = await solveOf(ops, pairs, chain, stride, n, done)
+  const track: Track = { model: solved.model as Track['model'], support, size: [H, W], frames: n, matrices: Float64Array.from(solved.matrices.flat()) }
+  const tests: Kept<R>['tests'] = { misses: misses(track) }
+  let ok = tests.misses <= TRACKS.MISSES
+  if (ok) { tests.redrawn = await redrawnOf(ops, solved.matrices, solved.states, solved.regions); ok = tests.redrawn <= TRACKS.REDRAWN }
+  if (ok && solved.model === 'translation') { tests.zoomed = await zoomedOf(ops, solved.matrices, solved.states, solved.regions); ok = tests.zoomed <= TRACKS.ZOOMED }
+  return { kept: ok ? { chain, matrices: solved.matrices, track, solved, tests } as Kept<R> : null, solved, tests }
+}
+
+/** tracks.estimate after the chains: each merged chain whose support reaches SUPPORT and that is rigid solved through
+ * _kept after the tracks kept before it; then the join of two kept tracks that move alike (solved again after every
+ * other); the identity's support less the pairs a moving track holds on its own region; the tracks by falling support
+ * (a stable sort, the identity first among equals). `rigid[i]`: the merged chain i's support and _rigid (link1's). */
+export const estimateOf = async <R>(ops: TrackOps<R>, pairs: TrackPair[], merged: Chain<R>[], rigid: { support: number, rigid: boolean }[], stride: number, n: number, log?: { kept: { chain: number | [number, number], ok: boolean, tests: Kept<R>['tests'] }[], alike: { i: number, j: number, alike: boolean }[] }) => {
+  const kept: Kept<R>[] = []
+  for (const [i, chain] of merged.entries()) {
+    if (!(rigid[i]!.support >= REF.SUPPORT && rigid[i]!.rigid)) continue
+    const r = await keptOf(ops, pairs, chain, stride, n, kept.map((k) => k.matrices), rigid[i]!.support)
+    log?.kept.push({ chain: i, ok: !!r.kept, tests: r.tests })
+    if (r.kept) kept.push(r.kept)
+  }
+  for (let i = kept.length - 1; i >= 0; i--) {
+    for (let j = kept.length - 1; j > i; j--) {
+      const same = alike(kept[i]!.matrices, kept[j]!.matrices)
+      log?.alike.push({ i, j, alike: same })
+      if (!same) continue
+      const chain = join(kept[i]!.chain, kept[j]!.chain)
+      const r = await keptOf(ops, pairs, chain, stride, n, kept.filter((_, k) => k !== i && k !== j).map((k) => k.matrices), supportOf(pairs, chain.picks))
+      log?.kept.push({ chain: [i, j], ok: !!r.kept, tests: r.tests })
+      if (r.kept) { kept[i] = r.kept; kept.splice(j, 1) }
+    }
+  }
+  const held = pairs.map((_, q) => kept.some((k) => k.chain.regions.has(q) && k.matrices[stride * q]!.every((v, i) => v === k.matrices[stride * q + stride]![i])))
+  const identity = npMean(pairs.map((p, q) => (held[q] ? 0.0 : p.supports[0]!)))
+  const tracks: Track[] = [{ model: 'identity', support: identity, size: [H, W], frames: n }, ...kept.map((k) => k.track)]
+  const order = tracks.map((t, i) => [t, i] as const).sort((a, b) => b[0].support - a[0].support || a[1] - b[1]).map(([t]) => t)
+  return { tracks: order, kept, held, identity }
+}

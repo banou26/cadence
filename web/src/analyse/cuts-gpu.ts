@@ -89,6 +89,9 @@ export const cutsOn = async (g: Gpu, debug = false) => {
   }
   const clock = g.timestamps ? stamps(device) : undefined
   const stats: Stats = { frames: 0, submits: 0, reads: 0, gpu: {}, wall: {}, longestSubmit: 0, longestGpu: 0 }
+  /** the most shifts and tops any measurement offered, how many were read, and how many offered more than the 28 of the
+   * rule before 41e39a5 (link1: what a real film asks of MOST) */
+  const largest = { shifts: 0, tops: 0, measured: 0, over28: 0 }
 
   // the uniforms of small.wgsl: one a (slot, other, out, repair) used
   const params = new Map<string, GPUBuffer>()
@@ -225,6 +228,10 @@ export const cutsOn = async (g: Gpu, debug = false) => {
     const o = m * OFFER
     const count = words[o]!, found = words[o + 1]!, tops = words[o + TOPS]!
     if (count > MOST || tops > 75) throw new Error(`the cut finder offered ${count} shifts and ${tops} tops: over ${MOST} and 75`)
+    largest.shifts = Math.max(largest.shifts, count)
+    largest.tops = Math.max(largest.tops, tops)
+    largest.measured++
+    if (count > 28) largest.over28++
     const peaks = Array.from({ length: found }, (_, q): Shift => [words[o + 2 + 2 * q]!, words[o + 3 + 2 * q]!])
     const offered = Array.from({ length: count }, (_, q): Shift => [words[o + 8 + 2 * q]!, words[o + 9 + 2 * q]!])
     return { peaks, tops: Array.from({ length: tops }, (_, q): Shift => [words[o + TOPS + 1 + 2 * q]!, words[o + TOPS + 2 + 2 * q]!]), offered }
@@ -430,7 +437,7 @@ export const cutsOn = async (g: Gpu, debug = false) => {
     for (const b of Object.values(buf)) for (const x of Array.isArray(b) ? b : [b]) x.destroy()
     for (const b of [...params.values(), ...items.values(), forwardBatch, inverseBatch]) b.destroy()
   }
-  return { ops, give, send: sendFrame, forget, destroy, stats, last, peek }
+  return { ops, give, send: sendFrame, forget, destroy, stats, last, peek, largest }
 }
 
 
@@ -494,6 +501,6 @@ export const cutScan = async (g: Gpu, debug = false, hold?: () => Promise<void> 
   const idle = async () => { await chain.catch(() => undefined) }
   /** the shot open when the reading stops at frame `last` (the file's end): whole only if the file ends there */
   const end = (last: number): Verdict['finished'] => (open === undefined ? undefined : { frames: [open.at, last], whole: open.whole })
-  return { push, restart, idle, end, waiting: () => waiting, stats: on.stats, last: on.last, destroy: on.destroy, state: () => state }
+  return { push, restart, idle, end, waiting: () => waiting, stats: on.stats, last: on.last, largest: on.largest, destroy: on.destroy, state: () => state }
 }
 export type CutScan = Awaited<ReturnType<typeof cutScan>>

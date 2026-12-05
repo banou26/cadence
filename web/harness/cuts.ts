@@ -36,7 +36,7 @@ const text = async (url: string) => {
   return r.text()
 }
 const lines = async <T>(url: string) => (await text(url)).split('\n').filter(Boolean).map((l) => JSON.parse(l) as T)
-const post = async (name: string, body: string) => {
+const post = async (name: string, body: BodyInit) => {
   const r = await fetch(`/out/${name}`, { method: 'POST', body })
   if (!r.ok) throw new Error(`/out/${name}: ${r.status}`)
 }
@@ -213,7 +213,7 @@ const cutsStored = async (run: string, power: Power) => {
   return { run, power, info: g.info, judged: again.rows.length, exact, off, firstRuleAsRun: fromRun, runOff, uncaptured: g.uncaptured }
 }
 
-type Plan = { file: string, power?: Power, from?: number, to?: number, label?: string, accel?: HardwareAcceleration, chunk?: number }
+type Plan = { file: string, power?: Power, from?: number, to?: number, label?: string, accel?: HardwareAcceleration, chunk?: number, dump?: number[] }
 
 /** The scan on the tab's own frames: a file read through the frame source (both reads of its check), frame by frame
  * into the cut finder; every pair's numbers posted to /out/cuts-tab-<label>.json. */
@@ -224,9 +224,11 @@ const cutsTab = async (plan: Plan) => {
   const last = plan.to ?? feed.units.length - 1
   const held: { n: number, rgba: Uint8Array, kind: Parameters<typeof repairOf>[0] }[] = []
   const src = await frameSource(g, feed, { luma: false, into: (n, rgba, _row, kind) => { held.push({ n, rgba: rgba.slice(), kind }) } })
-  const scan = await cutScan(g)
+  // link1: `dump` posts the luma of the frames it names (the scan in debug), cuts-tab-<label>-<n>.f32
+  const scan = await cutScan(g, (plan.dump?.length ?? 0) > 0)
   const from = plan.from ?? 0
   scan.restart(from)
+  const most: { shifts: number, tops: number, at: number[] } = { shifts: 0, tops: 0, at: [] }
   const chunk = plan.chunk ?? 16
   const rows: (number | boolean | null | number[])[][] = []
   const refused: [number, number][] = []
@@ -252,6 +254,12 @@ const cutsTab = async (plan: Plan) => {
       const p = v.pair
       rows.push([v.n, v.cut, p ? p.tells : null, p ? p.unexplained : null, p ? p.back : null, p?.alone ?? null, p?.x ?? null, p?.before ?? null,
         p?.layout ?? null, p?.cover ?? null, p?.lost ?? null, p?.kept ?? null, v.rich])
+      if (scan.largest.shifts > most.shifts || scan.largest.tops > most.tops) {
+        most.shifts = scan.largest.shifts
+        most.tops = scan.largest.tops
+        most.at.push(v.n)
+      }
+      if (plan.dump?.includes(v.n)) await post(`cuts-tab-${plan.label ?? plan.file}-${v.n}.f32`, scan.last.luma.slice())
       expect++
     }
   }
@@ -259,7 +267,7 @@ const cutsTab = async (plan: Plan) => {
   const doc = {
     file: plan.file, power: g.info, from, to: last, refused, wall, readMs: read, stats: scan.stats,
     columns: ['n', 'cut', 'tells', 'unexplained', 'back', 'alone', 'x', 'before', 'layout', 'cover', 'lost', 'kept', 'rich'],
-    cuts: rows.filter((r) => r[1]).map((r) => r[0]), rows, uncaptured: g.uncaptured,
+    cuts: rows.filter((r) => r[1]).map((r) => r[0]), rows, uncaptured: g.uncaptured, largest: { ...scan.largest, at: most.at },
   }
   await post(`cuts-tab-${plan.label ?? plan.file}.json`, JSON.stringify(doc))
   src.close()

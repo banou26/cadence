@@ -418,6 +418,13 @@ export const searchOf = async <R>(ops: TrackOps<R>, q: number, start: Matrix, re
   return { shift: found[0]!, cells: got.cells }
 }
 
+/** _solve's rule for a motion measured between frames: kept where it lies within 1 px plus 5% of the chained one
+ * (`m0`) at every corner, strictly. */
+export const agrees = (m: Matrix, m0: Matrix) => {
+  const s0 = shift(m0)
+  return maxAbs(sub(shift(m), s0)) < 1 + 0.05 * maxAbs(s0)
+}
+
 /** What _solve made: the matrices a frame (one a run), and the system it solved (what the tests compare). */
 export type Solved<R> = Motions<R> & { matrices: Matrix[], run: number[], measures: Measure[], todo: [number, number][], guess: number[][], x: number[][] }
 
@@ -445,10 +452,7 @@ export const solveOf = async <R>(ops: TrackOps<R>, pairs: TrackPair[], chain: Ch
   if (todo.length) {
     const init = todo.map(([k, e]) => mul(chained[e]!, inverse(chained[k]!)))
     const found = await ops.measure(todo.map(([k, e], i) => ({ q: k, span: e - k, init: init[i]!, region: regions.get(k)! })), model)
-    todo.forEach(([k, e], i) => {
-      const s = shift(found[i]!), s0 = shift(init[i]!)
-      if (maxAbs(sub(s, s0)) < 1 + 0.05 * maxAbs(s0)) measures.push({ n: k, e, m: found[i]!, w: 1.0 })
-    })
+    todo.forEach(([k, e], i) => { if (agrees(found[i]!, init[i]!)) measures.push({ n: k, e, m: found[i]!, w: 1.0 }) })
   }
   const runs = run.at(-1)! + 1
   const guess = Array.from({ length: runs }, (_, r) => toTrack(inverse(chained[run.indexOf(r)]!), CORNERS).flat())
@@ -508,20 +512,40 @@ export const estimateOf = async <R>(ops: TrackOps<R>, pairs: TrackPair[], merged
     log?.kept.push({ chain: i, ok: !!r.kept, tests: r.tests })
     if (r.kept) kept.push(r.kept)
   }
+  await joinAll(kept, (a, b) => alike(a.matrices, b.matrices), async (i, j, rest) => {
+    const chain = join(kept[i]!.chain, kept[j]!.chain)
+    // a joined track is not checked again for SUPPORT (its picks hold all of kept[i]'s, so its support is no less) or
+    // _rigid: the reference's
+    const r = await keptOf(ops, pairs, chain, stride, n, rest.map((k) => k.matrices), supportOf(pairs, chain.picks))
+    log?.kept.push({ chain: [i, j], ok: !!r.kept, tests: r.tests })
+    return r.kept
+  }, log?.alike)
+  const held = heldPairs(kept, pairs.length, stride)
+  const identity = npMean(pairs.map((p, q) => (held[q] ? 0.0 : p.supports[0]!)))
+  const tracks = ordered<Track>([{ model: 'identity', support: identity, size: [H, W], frames: n }, ...kept.map((k) => k.track)])
+  return { tracks, kept, held, identity }
+}
+
+/** estimate's join: for i from the last kept track down, for j from the last down to i + 1 (the bound read once, as
+ * Python's range), two that move alike are solved again as one (`again(i, j, the others in order)`); a joined one takes
+ * i's place and j is dropped, and the loop goes on with the joined one at i. */
+export const joinAll = async <K>(kept: K[], same: (a: K, b: K) => boolean, again: (i: number, j: number, rest: K[]) => Promise<K | null>, log?: { i: number, j: number, alike: boolean }[]) => {
   for (let i = kept.length - 1; i >= 0; i--) {
     for (let j = kept.length - 1; j > i; j--) {
-      const same = alike(kept[i]!.matrices, kept[j]!.matrices)
-      log?.alike.push({ i, j, alike: same })
-      if (!same) continue
-      const chain = join(kept[i]!.chain, kept[j]!.chain)
-      const r = await keptOf(ops, pairs, chain, stride, n, kept.filter((_, k) => k !== i && k !== j).map((k) => k.matrices), supportOf(pairs, chain.picks))
-      log?.kept.push({ chain: [i, j], ok: !!r.kept, tests: r.tests })
-      if (r.kept) { kept[i] = r.kept; kept.splice(j, 1) }
+      const alikeNow = same(kept[i]!, kept[j]!)
+      log?.push({ i, j, alike: alikeNow })
+      if (!alikeNow) continue
+      const r = await again(i, j, kept.filter((_, k) => k !== i && k !== j))
+      if (r) { kept[i] = r; kept.splice(j, 1) }
     }
   }
-  const held = pairs.map((_, q) => kept.some((k) => k.chain.regions.has(q) && k.matrices[stride * q]!.every((v, i) => v === k.matrices[stride * q + stride]![i])))
-  const identity = npMean(pairs.map((p, q) => (held[q] ? 0.0 : p.supports[0]!)))
-  const tracks: Track[] = [{ model: 'identity', support: identity, size: [H, W], frames: n }, ...kept.map((k) => k.track)]
-  const order = tracks.map((t, i) => [t, i] as const).sort((a, b) => b[0].support - a[0].support || a[1] - b[1]).map(([t]) => t)
-  return { tracks: order, kept, held, identity }
+  return kept
 }
+
+/** The pairs a moving track holds on its own region (left out of the identity's support): pair q is in the chain's
+ * regions and the track's matrices at frames stride q and stride (q + 1) are exactly equal. */
+export const heldPairs = (kept: { chain: { regions: Map<number, unknown> }, matrices: Matrix[] }[], count: number, stride: number) =>
+  Array.from({ length: count }, (_, q) => kept.some((k) => k.chain.regions.has(q) && k.matrices[stride * q]!.every((v, i) => v === k.matrices[stride * q + stride]![i])))
+
+/** The tracks by falling support, a stable sort (the identity, first, stays first among equals). */
+export const ordered = <T extends { support: number }>(tracks: T[]) => tracks.map((t, i) => [t, i] as const).sort((a, b) => b[0].support - a[0].support || a[1] - b[1]).map(([t]) => t)

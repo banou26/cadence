@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vite-plus/test'
 
-import { alike, banded, leastSquares, median, npMean, pairwise, project } from '../../src/link/solve.ts'
+import type { TrackOps } from '../../src/link/solve.ts'
+
+import { agrees, alike, banded, heldPairs, joinAll, leastSquares, median, npMean, ordered, pairwise, project, redrawnOf, TRACKS, zoomedOf } from '../../src/link/solve.ts'
 
 // The host's numbers of the tracks (src/link/solve.ts, link2): the banded least squares against a dense one, numpy's
 // pairwise sum against its own numbers, _project, _alike's asymmetry and its runs.
@@ -74,3 +76,66 @@ describe('the tracks\' host', () => {
     expect(median([3, 1, 2, 4])).toBe(2.5)
   })
 })
+
+// link3: each rule of the host at its edge, so that a mutation of it turns a test red (the golden replays left eight
+// green: no golden shot lands on these edges)
+describe('the tracks\' host at its edges', () => {
+  const steps = (xs: number[]) => xs.reduce((ms, x) => [...ms, T(shift0(ms.at(-1)!) + x)], [T(0)])
+  const shift0 = (m: number[]) => m[2]!
+  it('_alike: exactly 80% of the moving steps near is enough (np.mean < 0.8 refuses)', () => {
+    // one run of five steps of 10; b's first 2 off (over 1.5), the rest near; whole motions 50 and 51 (under 3.5)
+    expect(alike(steps([10, 10, 10, 10, 10]), steps([12, 9, 10, 10, 10]))).toBe(true)
+  })
+  it('_alike: exactly CHAIN steps moving in both are enough', () => {
+    const n = TRACKS.CHAIN
+    expect(alike(steps(Array(n).fill(5)), steps(Array(n).fill(5)))).toBe(true)
+    expect(alike(steps(Array(n - 1).fill(5)), steps(Array(n - 1).fill(5)))).toBe(false)
+  })
+  it('_alike: whole motions exactly 1 px plus 5% apart part (>=)', () => {
+    // a's run 8 + 6 + 6 = 20 (tolerance 1 + 0.05 x 20 = 2), b's 7 + 5.5 + 5.5 = 18: each step near, the run 2 apart
+    expect(alike(steps([8, 6, 6]), steps([7, 5.5, 5.5]))).toBe(false)
+    expect(alike(steps([8, 6, 6]), steps([7, 5.5, 5.75]))).toBe(true)
+  })
+  it('_solve: a motion measured between frames is kept strictly within 1 px plus 5% of the chained one', () => {
+    expect(agrees(T(22), T(20))).toBe(false)
+    expect(agrees(T(21.999), T(20))).toBe(true)
+    expect(agrees(T(20, 1.9), T(20))).toBe(true)
+    expect(agrees(T(20, 2.1), T(20))).toBe(false)
+  })
+  it('_redrawn and _zoomed: every floor(n / most)-th measured move, in the states\' order', async () => {
+    const moves = (n: number) => new Map(Array.from({ length: n }, (_, q) => [q, 'move' as const]))
+    const regions = (n: number) => new Map(Array.from({ length: n }, (_, q) => [q, q]))
+    const eye = (n: number) => Array.from({ length: n + 1 }, () => T(0))
+    const ops = {
+      redrawnShare: async (q: number) => q,
+      refined: async (q: number) => S(1 + 0.01 * q, 0, 0, 0),
+    } as unknown as TrackOps<number>
+    // 20 moves, at most 16: every one (floor 1.25), the median of 0 .. 19
+    expect(await redrawnOf(ops, eye(20), moves(20), regions(20))).toBe(9.5)
+    // 17 moves, at most 8: every second (floor 2.125): 0, 2, .. 16, the median 8
+    expect(await zoomedOf(ops, eye(17), moves(17), regions(17))).toBeCloseTo(0.08, 12)
+  })
+  it('the join: i from the last down, j from the last down to i + 1; the joined one takes i\'s place', async () => {
+    const same = new Set(['B|D', 'B+D|C'])
+    const calls: string[] = []
+    const got = await joinAll(['A', 'B', 'C', 'D'], (a, b) => same.has(`${a}|${b}`), async (i, j, rest) => {
+      calls.push(`${i} ${j} [${rest.join(' ')}]`)
+      return i === 1 && j === 3 ? 'B+D' : 'B+D+C'
+    })
+    expect(got).toEqual(['A', 'B+D+C'])
+    expect(calls).toEqual(['1 3 [A C]', '1 2 [A]'])
+    // a join that is not kept leaves both
+    expect(await joinAll(['A', 'B'], () => true, async () => null)).toEqual(['A', 'B'])
+  })
+  it('the held pairs: frames stride q and stride (q + 1) exactly equal, on the chain\'s own regions', () => {
+    const ms = [T(0), T(1), T(1), T(1), T(0), T(2), T(3), T(4), T(5)]
+    const k = { chain: { regions: new Map([[0, 0], [1, 0]]) }, matrices: ms }
+    expect(heldPairs([k], 3, 4)).toEqual([true, false, false])
+    expect(heldPairs([{ ...k, chain: { regions: new Map([[1, 0]]) } }], 2, 4)).toEqual([false, false])
+  })
+  it('the order: falling support, equal supports in their order (the identity first)', () => {
+    const got = ordered([{ support: 0.5, n: 'identity' }, { support: 0.5, n: 'a' }, { support: 0.7, n: 'b' }, { support: 0.5, n: 'c' }])
+    expect(got.map((t) => t.n)).toEqual(['b', 'identity', 'a', 'c'])
+  })
+})
+

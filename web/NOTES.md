@@ -2280,3 +2280,49 @@ tab's (computed on the card as the page opens), a column a pair (hold grey, move
 
 The chains are not wired into the analyst (its verdicts still come from the oracle). `_solve`, the tracks, f1's
 `_alike` (slice 4). The golden folder is 9.9 GB (out/agents/link1/gold/link, not in git).
+
+## link1's chains checked; the tracks of slice 4 up to a stop mark (link2, 2026-12-05)
+
+Scratch, logs, scripts and results in `out/agents/link2/` (not in git); the tracks' contract, function by function
+(every tie, loop order and number width): `out/agents/link2/browser.md`. Load 3 to 6: every time is a bound.
+
+### The check of link1's commits (Part A: STANDS WITH REPAIRS at a2b146f, `out/agents/link2/partA.txt`)
+
+- The bounds made exact: a vote's counts are the reference's, or are once the card counts the points of the subnormal
+  cells it flushed (all seven, to the unit); a carried cell may differ only on a near tie of its grid's rounding;
+  regions 1.2e-7 (was 1e-6), supports equal. The nearest of 12,240 decisions lies 3.6e-5 from its threshold; flushed
+  cells move a vote by 1.9e-28.
+- `src/link/exact.ts`: the card's double-float and fused multiply-add checked once at the analyst's start (one pass,
+  one read-back, 10 to 19 ms; a near tie allowed). A card that fails ends the analysis ("the card's arithmetic is not
+  exact"): the film plays at its source's timing. With the XOR barrier taken out both adapters fail it.
+- `_owned` took 439 ms a submit on the AMD part at link1's batch of 32 (1877-22872; link1's 77 ms were the follows'):
+  its states a submit now follow the card's measured time (aim 40 ms): 56 ms at most, every count equal.
+- The scout's change (6760dd1): the same answers to the bit and the same cost (1.000 to 1.006). Shot 169: the run
+  stops it too (allows 0.00242).
+- My slip: link.ts once imported a scratch copy (the old scout, for timing); the gate at 29cb26b failed both link GPU
+  files on it; a2b146f removed it.
+
+### The tracks (slice 4): what is built, and the stop mark
+
+- `tools/analysis.py tracks` (ed2b3e4): the reference's `estimate` run UNCHANGED on link1's 24 shots, every function
+  it calls wrapped and recorded, the locals of `_motions`, `_solve`, `_search` and the tests read as they return, and
+  the f32 luma `_measure` reads (`luma.f32`). f1 joins 1877-29984 and refuses six pairs (1879-6907, 1881-3745 three,
+  1877-21633, 1877-32133, 1877-32436). Golden: `out/agents/link2/gold/link` (18 GB), `out/agents/link2/golden`.
+- `src/link/solve.ts` (e271579): `_motions`, `_judge`, `_search`'s decisions, `_solve` (its least squares banded, by
+  Givens rotations), `_redrawn`, `_zoomed`, `_misses`, `_project`, `_alike`, the join, the identity's support (numpy's
+  pairwise mean) and the order, over `TrackOps`. Replayed on the reference's recorded answers (node): every system
+  within 1e-9 px of numpy's, every track, model, held frame, verdict, join and support the reference's, 24 of 24.
+- The card's side (`src/link/tracks.ts`, `measure.ts`, `src/wgsl/measure.wgsl`, `tracks.wgsl`; NOT committed: its
+  test is red on one shot, below; kept in `out/agents/link2/tmp/partB-card`): fed the reference's inputs, on the
+  5090, every `_measure` within 3.2e-4 px, `_refined` 3.6e-4 px, votes 2.5e-7, held maps and carries exact, `_search`
+  the reference's on 61 of 62 calls; `estimate` fed the reference's chains: 23 of 24 shots within 0.017 px.
+- THE STOP MARK: 1877-27404 (the zoom, shot 458): model, held frames, tests and verdicts the reference's, but the
+  matrices 0.42 px and a step 0.25 px off (bound 0.05). Measured why: the reference's own `_measure` moves up to 0.65
+  px when only its chosen points change (the same job alone instead of in its chunk of four) and 0.000 px when its
+  start moves 1e-3 px; its points are every k-th of the union of weights over 0.05, so one point more shifts them all.
+  The tab's motion matrices differ from numpy's by up to 4.4e-16 (every carry: Gaussian elimination against LAPACK);
+  near the 0.05 edge such an ulp changes the union. Holding 0.05 px there needs LAPACK's and BLAS's bits.
+- Cost on the 5090 (this first form: one read-back a Gauss-Newton step): 8.6 read-backs and 20.9 ms a source frame of
+  a linked shot. The reference episode's 11 attempts (892 frames): about 19 s, 0.8 s a minute of film; every shot the
+  run linked (366 shots, 32,272 frames): about 670 s, 28 s a minute of film: the solve must move to the card (one
+  read-back a call) before the tracks run on every linked shot. The AMD part was not measured.

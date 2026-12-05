@@ -428,6 +428,11 @@ export const seedsShot = async (shot: number, power: Power, runs = 1, luma: 'see
       // its support within max(40 points, 1%) of the reference's (spec 5.4)
       support: both.filter((p) => { const [h, w] = (p.strongest as { support: number[] }).support; return Math.abs(h! - w!) <= Math.max(40, 0.01 * w!) }).length },
     sameModels: pairs.filter((p) => p.models[0] === p.models[1]).length,
+    // (link1) the pairs left with the identity alone on both sides: its support, the points within tau
+    alone: (() => {
+      const both = pairs.map((p) => ({ q: p.q, have: p.supports[0]!, want: p.supports[1]! })).filter((p) => p.have.length === 1 && p.want.length === 1)
+      return { pairs: both.length, off: both.filter((p) => p.have[0] !== p.want[0]).map((p) => ({ q: p.q, have: p.have[0], want: p.want[0] })) }
+    })(),
     detail: pairs,
     unions: debug.filter((d) => 'union' in d).map((d) => {
       const want = (c as unknown as { chunks: { first: number, pass: number, model: string, union: number, k: number }[] }).chunks

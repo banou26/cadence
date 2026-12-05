@@ -113,6 +113,8 @@ describe.for(['default', 'low-power'] as const)('the seeds and the reach on %s',
     expect(answer.stepped[0]).toBe(answer.stepped[1])
     expect(answer.stride[0]).toBe(answer.stride[1])
     expect(Math.abs(answer.tauRatio - 1)).toBeLessThan(0.01)
+    // (link1) a pair left with the identity alone holds its support: the points within tau, the reference's where tau is
+    if (answer.tauExact) expect(answer.alone.off).toEqual([])
     if (want < 0.004) expect(Math.abs(reach - want)).toBeLessThan(0.0002)
     else expect(Math.abs(answer.reachRatio - 1)).toBeLessThan(0.05)
     // on the AMD part no submit nears 100 ms of GPU time, and no job the pace cannot cut takes 60 (spec 12, mark 1);

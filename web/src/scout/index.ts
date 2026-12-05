@@ -85,7 +85,6 @@ export const scout = async (g: Gpu, pace: Pace = pacer()) => {
   const hist = storage(device, 8 * 256 * 4)
   const state = storage(device, 8 * 16)
   const r0 = storage(device, POINTS * 4)
-  const unused = storage(device, 16)
   const rounds = [24, 16, 8, 0].map((shift) => uniform(device, new Uint32Array([STILL_LEN, Math.floor(0.3 * STILL_LEN), shift, 0])))
   const zero = 0
   let seeds: Awaited<ReturnType<typeof seedsOn>> | undefined
@@ -160,16 +159,19 @@ export const scout = async (g: Gpu, pace: Pace = pacer()) => {
       await group('still counts', countJobs, tally)
       const linked = bound ? Math.ceil(n / bound.stride) - 1 : 0
       const bs = storage(device, Math.max(16, 4 * linked))
-      made.push(bs)
+      // (link1) the points the identity fails at tau, a linked pair: the identity's support of a pair left with it alone
+      const fails = storage(device, Math.max(16, 4 * linked))
+      made.push(bs, fails)
       if (bound) {
         const tau = f32(bound.tau)
-        // torch divides by a Python number as a multiply by its reciprocal made in doubles (spec 2.4), not f32(1 / f32(tau))
-        const u = (q: number) => keep(params([FOUR, tau, f32(bound.tau * bound.tau), f32(1 / bound.tau), zero], [q]))
+        // torch divides by a Python number as a multiply by its reciprocal made in doubles (spec 2.4), not f32(1 / f32(tau));
+        // the reading counts its points over its first number, here tau
+        const u = (q: number) => keep(params([tau, tau, f32(bound.tau * bound.tau), f32(1 / bound.tau), zero], [q]))
         const boundJobs: Job[] = Array.from({ length: linked }, (_, q): Job => {
           const p = u(q)
           return (pass) => {
             pass.setPipeline(pipes.reading)
-            pass.setBindGroup(0, bind(device, pipes.reading, [frames[q * bound.stride]!, frames[(q + 1) * bound.stride]!, p, xs, r0, unused]))
+            pass.setBindGroup(0, bind(device, pipes.reading, [frames[q * bound.stride]!, frames[(q + 1) * bound.stride]!, p, xs, r0, fails]))
             pass.dispatchWorkgroups(960 / 16, Math.ceil(540 / 16))
             pass.setPipeline(pipes.bound)
             pass.setBindGroup(0, bind(device, pipes.bound, [undefined, undefined, p, undefined, r0, bs]))
@@ -178,10 +180,11 @@ export const scout = async (g: Gpu, pace: Pace = pacer()) => {
         })
         await group('bound', boundJobs, tally)
       }
-      const second = new Uint32Array(await readBack(tally, [[counts, 4 * (n - 1)], [bs, 4 * linked]]))
+      const second = new Uint32Array(await readBack(tally, [[counts, 4 * (n - 1)], [bs, 4 * linked], [fails, 4 * linked]]))
       const stillCounts = [...second.subarray(0, n - 1)]
       const isStill = stillCounts.every((c) => share(c, PIXELS) <= SUPPORT)
       const bCounts = [...second.subarray(n - 1, n - 1 + linked)]
+      const failCounts = [...second.subarray(n - 1 + linked, n - 1 + 2 * linked)]
       let mean = 0
       for (const c of bCounts) mean += share(c, POINTS)
       mean /= Math.max(1, linked)
@@ -190,7 +193,7 @@ export const scout = async (g: Gpu, pace: Pace = pacer()) => {
       let found: Found | undefined
       if (verdict === 'goes on' && options.seeds) {
         seeds ??= await seedsOn(g)
-        found = await seeds.run(frames, m4, free, free ? bCounts : undefined, sub, tally, options.keep, options.debug)
+        found = await seeds.run(frames, m4, free, free ? bCounts : undefined, sub, tally, options.keep, options.debug, free ? failCounts : undefined)
         verdict = found.allows < (options.stop ?? STOP_SEEDED) ? 'stopped' : 'goes on'
       }
       const wall = performance.now() - t0

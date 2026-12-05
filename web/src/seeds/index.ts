@@ -15,7 +15,9 @@ import { transformOn } from './transform.ts'
 
 /** What a shot's candidates hold for the slices that follow (spec 9): per linked pair its frames, whether the bound
  * skipped it (B under LEAST: the identity alone, by proof), its B, and its candidates (0 the identity) with their
- * full resolution matrices in doubles and their supports as counts of POINTS. */
+ * full resolution matrices in doubles and their supports as counts of POINTS. A pair left with the identity alone
+ * (skipped, or every other candidate pruned) holds the identity's support as tracks._decisive gives it for one
+ * candidate: its points within tau (link1: what estimate's identity track reads). */
 export type Candidate = { model: Model, matrix: Matrix, support: number }
 export type Linked = { a: number, b: number, skipped: boolean, B: number, candidates: Candidate[] }
 /** tracks._noise: the threshold, whether the shot steps, which picks move (undefined: cannot, m4 under MOVES), and tau
@@ -208,13 +210,16 @@ export const seedsOn = async (g: Gpu) => {
     return { tau: Math.max(tau, 0.25 / 255), stepped, picks, moves: movesAll, gains: picks.map((p) => (moveOf.has(p) ? first[may.indexOf(p)]!.gain : undefined)), rounds: taus }
   }
 
-  /** B of every linked pair at tau (the bound of identity.wgsl): read back once. */
+  /** B of every linked pair at tau (the bound of identity.wgsl), and the points the identity fails at tau: read back
+   * once. */
   const bounds = async (frames: GPUBuffer[], linked: [number, number][], tau: number, sub: Submitter, tally: Tally) => {
     const bs = storage(device, Math.max(16, 4 * linked.length))
-    const made: GPUBuffer[] = [bs]
+    const fails = storage(device, Math.max(16, 4 * linked.length))
+    const made: GPUBuffer[] = [bs, fails]
     const params = (q: number) => {
       const d = new DataView(new ArrayBuffer(32))
-      ;[f32(4 / 255), f32(tau), f32(tau * tau), f32(1 / tau), 0].forEach((v, i) => d.setFloat32(4 * i, v, true))
+      // the reading counts its points over its first number: tau
+      ;[f32(tau), f32(tau), f32(tau * tau), f32(1 / tau), 0].forEach((v, i) => d.setFloat32(4 * i, v, true))
       d.setUint32(20, q, true)
       const u = uniform(device, new Uint8Array(d.buffer))
       made.push(u)
@@ -223,13 +228,13 @@ export const seedsOn = async (g: Gpu) => {
     await sub.group('bound', linked.map(([a, b], q): Weighted => {
       const p = params(q)
       return (pass) => {
-        dispatch(pass, pipes.reading, [frames[a]!, frames[b]!, p, xs, r0, dummy], 960 / 16, Math.ceil(540 / 16))
+        dispatch(pass, pipes.reading, [frames[a]!, frames[b]!, p, xs, r0, fails], 960 / 16, Math.ceil(540 / 16))
         dispatch(pass, pipes.bound, [undefined, undefined, p, undefined, r0, bs], 240 / 16, Math.ceil(135 / 16))
       }
     }), tally)
-    const out = [...new Uint32Array(await sub.readBack(tally, [[bs, 4 * linked.length]]))]
+    const words = new Uint32Array(await sub.readBack(tally, [[bs, 4 * linked.length], [fails, 4 * linked.length]]))
     for (const b of made) b.destroy()
-    return out
+    return { bs: [...words.subarray(0, linked.length)], fails: [...words.subarray(linked.length)] }
   }
 
   type PassLog = { q: number, pass: number, into: number, cover: [number, number][], keep: number[], prunes: number[][] }
@@ -404,7 +409,7 @@ export const seedsOn = async (g: Gpu) => {
   /** The seeds and the reach of a shot that goes on past the seed-free scout. `m4` are the scout's counts of its picks;
    * `free` whether every pick is under MOVES (tau is then 8/3 codes and the shot does not step); `B` the bound's counts
    * when the scout made them (a free shot: at 8/3 codes and the frame count's stride). */
-  const run = async (frames: GPUBuffer[], m4: number[], free: boolean, B: number[] | undefined, sub: Submitter, tally: Tally, keep = false, debug?: Record<string, unknown>[]): Promise<Found> => {
+  const run = async (frames: GPUBuffer[], m4: number[], free: boolean, B: number[] | undefined, sub: Submitter, tally: Tally, keep = false, debug?: Record<string, unknown>[], fails?: number[]): Promise<Found> => {
     const n = frames.length
     const pickSeeds = new Map<number, Seed[]>()
     const { picks } = noisePicks(n)
@@ -413,7 +418,8 @@ export const seedsOn = async (g: Gpu) => {
       : await noise(frames, m4, sub, tally, pickSeeds)
     const stride = nz.stepped ? 1 : strideOf(n)
     const linked = Array.from({ length: Math.ceil(n / stride) - 1 }, (_, q): [number, number] => [q * stride, (q + 1) * stride])
-    const bs = free && B ? B : await bounds(frames, linked, nz.tau, sub, tally)
+    const made0 = free && B && fails ? { bs: B, fails } : await bounds(frames, linked, nz.tau, sub, tally)
+    const bs = made0.bs
     const skipped = bs.map((c) => share(c, POINTS) < LEAST)
     const seeds: (Seed[] | undefined)[] = linked.map(([a], q) => (skipped[q] ? undefined : stride === 1 ? pickSeeds.get(a) : undefined))
     const todo = linked.map((_, q) => q).filter((q) => !skipped[q] && !seeds[q])
@@ -422,7 +428,7 @@ export const seedsOn = async (g: Gpu) => {
     const { result, cells } = await pairsPasses(frames, seeds.map((s) => s ?? []), linked, nz.tau, keep, sub, tally, debug)
     const pairs = linked.map(([a, b], q): Linked => ({
       a, b, skipped: skipped[q]!, B: bs[q]!,
-      candidates: result[q] ?? [{ model: 'identity', matrix: IDENTITY_MATRIX, support: NaN }],
+      candidates: result[q] ?? [{ model: 'identity', matrix: IDENTITY_MATRIX, support: POINTS - made0.fails[q]! }],
     }))
     const allows = reachOf(pairs.map((p) => (p.candidates.length > 1 ? Math.max(...p.candidates.slice(1).map((c) => c.support)) : undefined)))
     return { noise: nz, stride, pairs, allows, cells }

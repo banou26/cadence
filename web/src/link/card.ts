@@ -1,0 +1,254 @@
+/** The chains' measurements on the card (src/wgsl/vote.wgsl): the `Ops` of src/link/chains.ts over a shot's linked
+ * luma frames. Carries and keeps are queued and go with the next read-back; `ask` is one submit and one read-back: the
+ * region's sum and every vote asked. Contract: out/agents/link1/browser.md. */
+
+import type { Gpu } from '../device.ts'
+import type { Matrix } from '../seeds/host.ts'
+import type { Ask, Ops } from './chains.ts'
+
+import { bind, pipeline, storage, uniform } from '../device.ts'
+import { f32 } from '../host.ts'
+import { IDENTITY_MATRIX } from '../seeds/host.ts'
+import arithmetic from '../wgsl/arithmetic.wgsl?raw'
+import voteWgsl from '../wgsl/vote.wgsl?raw'
+import { finer, inverse } from './chains.ts'
+
+const CELLS = 32400
+const GROUPS = 8100
+const SLOTS = 32
+const MATS = 1024
+
+/** A matrix as the card reads it: 9 f32 high parts, then 9 low parts (the double less its high part, rounded). */
+export const matrixWords = (m: Matrix) => {
+  const out = new Float32Array(18)
+  m.forEach((v, i) => {
+    out[i] = f32(v)
+    out[9 + i] = f32(v - out[i]!)
+  })
+  return out
+}
+
+/** What the card counted and summed for one ask's motion: _vote's seven sums and their counts of points. */
+export type Parts = { sums: number[], counts: number[] }
+
+export type Card = Ops<number> & {
+  /** the region's cells read back */
+  region: (r: number) => Promise<Float32Array>
+  /** a region given by the host */
+  put: (cells: Float32Array) => number
+  /** the seven sums and counts of each motion of the last ask (what the tests compare) */
+  last: { parts: Parts[][] }
+  /** (tests) the places of every point under m: ix, iy, inside; `cells` on the 135 x 240 grid of cells */
+  places: (m: Matrix, cells: boolean) => Promise<Float32Array>
+  /** (tests) two-sum, product and quotient of pairs (a, b) in double-float: (hi, lo) of each */
+  arith: (pairs: Float32Array) => Promise<Float32Array>
+  stats: { asks: number, reads: number, submits: number, gpuMs: number, longestGpu: number }
+  destroy: () => void
+}
+
+/** The ops over `lum` (the linked frames' luma buffers, two halves a word) of a shot whose pairs' decisive cells are
+ * `decisive(q, k)` (f32, 135 x 240) with their sums. `tau` the shot's threshold. */
+export const cardOn = async (g: Gpu, lum: GPUBuffer[], tau: number, decisive: (q: number, k: number) => Float32Array) => {
+  const { device } = g
+  const code = arithmetic + '\n' + voteWgsl
+  const pipes = Object.fromEntries(await Promise.all(['vote', 'reduce', 'total', 'owned', 'carry', 'keep', 'places', 'zero', 'arith'].map(async (e) => [e, await pipeline(device, e, code, {}, e)] as const))) as Record<string, GPUComputePipeline>
+  const mats = storage(device, MATS * 72)
+  const parts = storage(device, SLOTS * GROUPS * 7 * 4)
+  const counts = storage(device, SLOTS * 8 * 4)
+  const sums = storage(device, SLOTS * 8 * 4)
+  const regions = new Map<number, GPUBuffer>()
+  let next = 0
+  const pool: GPUBuffer[] = []
+  const fresh = () => {
+    const id = next++
+    regions.set(id, pool.pop() ?? storage(device, CELLS * 4))
+    return id
+  }
+  const bufOf = (r: number) => regions.get(r)!
+  // the work queued for the next submit, and what it holds alive until then
+  let encoder = device.createCommandEncoder()
+  let pass: GPUComputePassEncoder | undefined
+  let cursor = 0
+  let made: GPUBuffer[] = []
+  // the GPU's clock over each submit's one pass, where the adapter has timestamps (read with the submit's read-back)
+  const query = g.timestamps ? device.createQuerySet({ type: 'timestamp', count: 2 }) : undefined
+  const stamps = query ? device.createBuffer({ size: 16, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC }) : undefined
+  const passOf = () => (pass ??= encoder.beginComputePass(query ? { timestampWrites: { querySet: query, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 } } : undefined))
+  const matrix = (m: Matrix) => {
+    if (cursor >= MATS) throw new Error('the chains asked more matrices of one submit than the card holds')
+    device.queue.writeBuffer(mats, cursor * 72, matrixWords(m))
+    return cursor++
+  }
+  const params = (p: { count?: number, slot?: number, hold?: number, mats?: number }) => {
+    const d = new DataView(new ArrayBuffer(48))
+    ;[p.count ?? 0, p.slot ?? 0, p.hold ?? 0, p.mats ?? 0].forEach((v, i) => d.setUint32(4 * i, v, true))
+    ;[f32(tau), f32(2 * tau), f32((4 + 2 * 16 / 9) * tau ** 2), 0, f32(0.9), 1].forEach((v, i) => d.setFloat32(16 + 4 * i, v, true))
+    const u = uniform(device, new Uint8Array(d.buffer))
+    made.push(u)
+    return u
+  }
+  const run = (entry: string, resources: (GPUBuffer | undefined)[], x: number, y = 1, z = 1) => {
+    const p = passOf()
+    p.setPipeline(pipes[entry]!)
+    p.setBindGroup(0, bind(device, pipes[entry]!, resources))
+    p.dispatchWorkgroups(x, y, z)
+  }
+  const stats = { asks: 0, reads: 0, submits: 0, gpuMs: 0, longestGpu: 0 }
+  /** submit what is queued with copies of `reads` and wait for them */
+  const flush = async (asked: [GPUBuffer, number, number][]) => {
+    const timed = pass !== undefined && query !== undefined && asked.length > 0
+    pass?.end()
+    pass = undefined
+    if (timed) encoder.resolveQuerySet(query!, 0, 2, stamps!, 0)
+    const reads: [GPUBuffer, number, number][] = timed ? [...asked, [stamps!, 0, 16]] : asked
+    const total = reads.reduce((s, [, , n]) => s + n, 0)
+    const staging = total ? device.createBuffer({ size: total, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }) : undefined
+    let at = 0
+    for (const [b, offset, n] of reads) {
+      encoder.copyBufferToBuffer(b, offset, staging!, at, n)
+      at += n
+    }
+    device.queue.submit([encoder.finish()])
+    stats.submits++
+    encoder = device.createCommandEncoder()
+    cursor = 0
+    const held = made
+    made = []
+    let data = new ArrayBuffer(0)
+    if (staging) {
+      await staging.mapAsync(GPUMapMode.READ)
+      data = staging.getMappedRange().slice(0)
+      staging.unmap()
+      staging.destroy()
+      stats.reads++
+    }
+    for (const b of held) b.destroy()
+    if (timed) {
+      const t = new BigUint64Array(data.slice(data.byteLength - 16))
+      if (t[1]! >= t[0]!) {
+        stats.gpuMs += Number(t[1]! - t[0]!) / 1e6
+        stats.longestGpu = Math.max(stats.longestGpu, Number(t[1]! - t[0]!) / 1e6)
+      }
+      return data.slice(0, data.byteLength - 16)
+    }
+    return data
+  }
+  const decisiveIds = new Map<string, number>()
+  const host = new Map<number, Float32Array>()
+  const decisiveSums = new Map<string, number>()
+  const last: { parts: Parts[][] } = { parts: [] }
+
+  const put = (cells: Float32Array) => {
+    const id = fresh()
+    device.queue.writeBuffer(bufOf(id), 0, cells.buffer, cells.byteOffset, cells.byteLength)
+    return id
+  }
+
+  const ops: Card = {
+    decisive: (q, k) => {
+      const key = `${q} ${k}`
+      if (!decisiveIds.has(key)) decisiveIds.set(key, put(decisive(q, k)))
+      return decisiveIds.get(key)!
+    },
+    decisiveSum: (q, k) => {
+      const key = `${q} ${k}`
+      if (!decisiveSums.has(key)) {
+        // torch's f32 sum of multiples of 1/16 under 2^15 is exact: any order gives it
+        let s = 0
+        for (const v of decisive(q, k)) s += v
+        decisiveSums.set(key, s)
+      }
+      return decisiveSums.get(key)!
+    },
+    carry: (region, m) => {
+      const out = fresh()
+      const at = matrix(finer(inverse(m), 0.5 / 4))
+      run('carry', [params({ mats: at }), undefined, undefined, mats, bufOf(region), undefined, undefined, undefined, bufOf(out)], 15, 9)
+      return out
+    },
+    keep: (region, q, k) => {
+      const out = fresh()
+      run('keep', [params({}), undefined, undefined, undefined, bufOf(region), undefined, undefined, undefined, bufOf(out), bufOf(ops.decisive(q, k))], Math.ceil(CELLS / 256))
+      return out
+    },
+    ask: async (q, region, asks: Ask<number>[]) => {
+      stats.asks++
+      const motions = asks.reduce((s, a) => s + a.ms.length, 0)
+      if (1 + motions > SLOTS) throw new Error(`the chains asked ${motions} motions of one pair: over ${SLOTS - 1}`)
+      run('zero', [params({ slot: 0, count: SLOTS }), undefined, undefined, undefined, undefined, undefined, counts], 1)
+      run('total', [params({ slot: 0 }), undefined, undefined, undefined, bufOf(region), undefined, undefined, sums], 1)
+      let slot = 1
+      const slots: number[] = []
+      for (const a of asks) {
+        const at = matrix(a.base ?? IDENTITY_MATRIX)
+        for (const m of a.ms) matrix(m)
+        slots.push(slot)
+        if (a.ms.length) run('vote', [params({ slot, mats: at, count: 1 + a.ms.length }), lum[q], lum[q + 1], mats, bufOf(a.seen), parts, counts], 60, 135, a.ms.length)
+        slot += a.ms.length
+      }
+      if (slot > 1) run('reduce', [params({ slot: 1 }), undefined, undefined, undefined, undefined, parts, undefined, sums], slot - 1)
+      const data = await flush([[sums, 0, slot * 32], [counts, 0, slot * 32]])
+      const s = new Float32Array(data, 0, slot * 8), c = new Uint32Array(data, slot * 32, slot * 8)
+      last.parts = asks.map((a, i) => a.ms.map((_, j) => {
+        const o = (slots[i]! + j) * 8
+        return { sums: Array.from(s.subarray(o, o + 7)), counts: Array.from(c.subarray(o, o + 7)) }
+      }))
+      const answers = last.parts.map((list) => list.map(({ sums: [told, base, own, near, either, shows, area] }) =>
+        [base! / Math.max(told!, 1e-9), own! / Math.max(told!, 1e-9), either ? near! / either : 1.0, shows! / Math.max(area!, 1e-9)]))
+      return { sum: s[7]!, answers }
+    },
+    owned: async (asks) => {
+      const out: [number, number][] = []
+      for (let first = 0; first < asks.length; first += SLOTS) {
+        const these = asks.slice(first, first + SLOTS)
+        run('zero', [params({ slot: 0, count: SLOTS }), undefined, undefined, undefined, undefined, undefined, counts], 1)
+        these.forEach((a, i) => {
+          const at = matrix(a.own)
+          matrix(IDENTITY_MATRIX)
+          for (const m of a.others) matrix(m)
+          run('owned', [params({ slot: i, mats: at, count: 2 + a.others.length, hold: a.hold ? 1 : 0 }), lum[a.q], lum[a.q + 1], mats, undefined, undefined, counts], 60, 135)
+        })
+        const c = new Uint32Array(await flush([[counts, 0, these.length * 32]]))
+        these.forEach((_, i) => out.push([c[8 * i]!, c[8 * i + 1]!]))
+      }
+      return out
+    },
+    settle: async (kept) => {
+      // the regions kept read back at once (one read-back a chain kept); every other buffer of the follow goes
+      const ids = [...new Set(kept)].filter((id) => regions.has(id) && !host.has(id))
+      const data = await flush(ids.map((id): [GPUBuffer, number, number] => [bufOf(id), 0, CELLS * 4]))
+      ids.forEach((id, i) => host.set(id, new Float32Array(data.slice(i * CELLS * 4, (i + 1) * CELLS * 4))))
+      const decisives = new Set(decisiveIds.values())
+      for (const [id, b] of regions) {
+        if (!decisives.has(id)) {
+          pool.push(b)
+          regions.delete(id)
+        }
+      }
+    },
+    region: async (r) => host.get(r) ?? new Float32Array(await flush([[bufOf(r), 0, CELLS * 4]])),
+    put,
+    last,
+    places: async (m, cells) => {
+      const n = cells ? CELLS : 518400
+      const out = storage(device, n * 12)
+      made.push(out)
+      const at = matrix(m)
+      run('places', [params({ mats: at, hold: cells ? 1 : 0 }), undefined, undefined, mats, undefined, undefined, undefined, undefined, out], Math.ceil(n / 256))
+      return new Float32Array(await flush([[out, 0, n * 12]]))
+    },
+    arith: async (pairs: Float32Array) => {
+      const n = pairs.length / 3
+      const input = storage(device, pairs), out = storage(device, n * 32)
+      made.push(input, out)
+      run('arith', [params({ count: n }), undefined, undefined, undefined, input, undefined, undefined, undefined, out], Math.ceil(n / 64))
+      return new Float32Array(await flush([[out, 0, n * 32]]))
+    },
+    stats,
+    destroy: () => {
+      for (const b of [mats, parts, counts, sums, ...regions.values(), ...pool, ...(stamps ? [stamps] : [])]) b.destroy()
+      query?.destroy()
+    },
+  }
+  return ops
+}

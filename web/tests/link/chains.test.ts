@@ -1,0 +1,143 @@
+/// <reference types="node" />
+import { readFileSync } from 'node:fs'
+import { join as joinPath } from 'node:path'
+import { describe, expect, it } from 'vite-plus/test'
+
+import type { Ask, Ops, State } from '../../src/link/chains.ts'
+
+import { agree, chains, finer, fit, follow, fsum, inverse, join, merge, motionOf, polyfit, REF, rigidOf, seedsOf, shareOf, supportOf } from '../../src/link/chains.ts'
+import { shift } from '../../src/seeds/host.ts'
+import { arraysOf, asG, caseOf, CASES, pairsOf, replayOf } from './golden.ts'
+
+// The chains' host (src/link/chains.ts) replayed against the reference's own chains of the golden shots (web/tools/
+// analysis.py link): every measurement answered by the reference's recorded answer once its inputs are held to the
+// reference's, so that every state, pick, region, follow, merge and _rigid verdict is the host's logic alone.
+
+describe('the host\'s numbers', () => {
+  it('the constants are the reference\'s, by name (tools/analysis.py link, from the snapshot)', () => {
+    const c = JSON.parse(readFileSync(joinPath(import.meta.dirname, '..', 'golden', 'link-constants.json'), 'utf8')) as Record<string, number>
+    expect([REF.CELL, REF.SEED, REF.CHAIN, REF.SUPPORT, REF.GAP, REF.STILL, REF.AGREE_GAP, REF.RATIO]).toEqual([c.CELL, c.SEED, c.CHAIN, c.SUPPORT, c.GAP, c.STILL, c.AGREE_GAP, c.RATIO])
+    expect([c.FIT_MOST, c.MOVES]).toEqual([2, REF.CHAIN])
+  })
+  it('fsum is exact where a plain sum is not', () => {
+    expect(fsum([1e16, 1, -1e16])).toBe(1)
+    expect(fsum([0.1, 0.2, 0.3])).toBe(0.6)
+    expect(fsum([])).toBe(0)
+  })
+  it('a 3 x 3 inverse and the finer grid of _carry', () => {
+    const m = [1.01, 0.02, 3.5, -0.03, 0.99, -7.25, 1e-7, -2e-7, 1]
+    const p = inverse(m)
+    const e = [0, 1, 2].flatMap((r) => [0, 1, 2].map((c) => m[3 * r]! * p[c]! + m[3 * r + 1]! * p[3 + c]! + m[3 * r + 2]! * p[6 + c]!))
+    e.forEach((v, i) => expect(Math.abs(v - (i % 4 === 0 ? 1 : 0))).toBeLessThan(1e-14))
+    // _finer(I, 1/8) is the identity exactly: S S^-1 with S^-1 [[8, 0, 3.5], [0, 8, 3.5], [0, 0, 1]]
+    expect(finer([1, 0, 0, 0, 1, 0, 0, 0, 1], 0.125)).toEqual([1, 0, 0, 0, 1, 0, 0, 0, 1])
+  })
+  it('_motion of a shift moves the corners by it', () => {
+    const s = [3, -2, 3.5, -2.2, 2.9, -1.8, 3.4, -2.1]
+    shift(motionOf(s)).forEach((v, i) => expect(Math.abs(v - s[i]!)).toBeLessThan(1e-9))
+  })
+  it('polyfit: an exact line and parabola, and a least squares through four points', () => {
+    const line = polyfit([3, 5], [[1, 2], [5, 6]], 1)
+    expect(line.map((r) => r.map((v) => Math.round(v * 1e12) / 1e12))).toEqual([[2, 2], [-5, -4]])
+    const four = polyfit([0, 1, 2, 3], [[0], [1], [4], [9.5]], 2)
+    // numpy.polyfit([0, 1, 2, 3], [0, 1, 4, 9.5], 2)
+    ;[1.125000000000001, -0.22500000000000475, 0.025000000000003655].forEach((v, i) => expect(Math.abs(four[i]![0]! - v)).toBeLessThan(1e-12))
+  })
+  it('_fit on ones, between redraws and off them', () => {
+    const v = (x: number) => [x, 0, x, 0, x, 0, x, 0]
+    const moves = new Map([[2, v(2)], [3, v(3)]])
+    expect(fit(moves, 4).ones).toBe(true)
+    expect(fit(moves, 4).expected[0]).toBeCloseTo(4, 12)
+    const gap = new Map([[2, v(2)], [5, v(5)]])
+    expect(fit(gap, 7)).toEqual({ expected: v(5), ones: false })
+    expect(fit(gap, 7, new Map([[3, 'redraw'], [4, 'redraw']])).ones).toBe(true)
+  })
+  it('the seeds: by support, then the later pair, then the later candidate; under SEED none', () => {
+    const p = (s: number[]) => ({ matrices: s.map(() => [1, 0, 0, 0, 1, 0, 0, 0, 1]), supports: s })
+    expect(seedsOf([p([1, 0.01, 0.02]), p([1, 0.02, 0.003]), p([1, 0.01])])).toEqual([[0.02, 1, 1], [0.02, 0, 2], [0.01, 2, 1], [0.01, 0, 1]])
+    expect(REF.SEED).toBe(0.004)
+  })
+  it('a support from its count as torch\'s mean makes it, and a chain\'s support', () => {
+    expect(shareOf(518400)).toBe(Math.fround(518400 * Math.fround(1 / 518400)))
+    const pairs = [{ matrices: [], supports: [0, 0.25] }, { matrices: [], supports: [0, 0.5] }]
+    expect(supportOf(pairs, new Map([[0, 1], [1, 1]]))).toBe(0.375)
+  })
+  it('_join and _merge: a\'s states first, the pairs between redraws', () => {
+    const ch = (s: [number, State][], p: [number, number][]) => ({ states: new Map(s), picks: new Map(p), regions: new Map<number, number>() })
+    const j = join(ch([[0, 'move'], [1, 'hold']], [[0, 1]]), ch([[1, 'move'], [4, 'move']], [[1, 2], [4, 1]]))
+    expect([...j.states]).toEqual([[0, 'move'], [1, 'hold'], [2, 'redraw'], [3, 'redraw'], [4, 'move']])
+    expect([...j.picks]).toEqual([[0, 1], [4, 1]])
+    expect(typeof agree).toBe('function')
+    expect(merge([], [])).toEqual([])
+  })
+})
+
+// A follow over made-up pairs whose card answers are scripted: the rules no golden step comes near (link1's mutations
+// that stayed green on the 24 shots: the first of equal candidates, _speeds' third, the sliver's tenth, _agree's 0.8)
+const T = (x: number) => [1, 0, x, 0, 1, 0, 0, 0, 1]
+const scripted = (sum: number, answer: (q: number, asks: Ask<number>[]) => number[][][]): Ops<number> => ({
+  decisive: () => 0, decisiveSum: () => 100, carry: () => 0, keep: () => 0, settle: async () => undefined, owned: async () => [],
+  ask: async (q, _r, asks) => ({ sum, answers: answer(q, asks) }),
+})
+const MOVES = [0, 0.9, 0.2, 0.5]
+describe('a follow\'s rules on made-up pairs', () => {
+  it('of two candidates equally near the trend, the first is picked', async () => {
+    const pairs = [0, 1].map(() => ({ matrices: [T(0), T(5), T(5)], supports: [1, 0.01, 0.01] }))
+    const f = await follow(scripted(50, (_q, asks) => asks.map((a) => a.ms.map(() => MOVES))), pairs, 0, 1, new Set(), false)
+    expect(f.chain.picks.get(1)).toBe(1)
+  })
+  it('strict: a candidate off the trend is taken only when _speeds\' vote puts the trend closer on under a third', async () => {
+    const pairs = [0, 1].map(() => ({ matrices: [T(0), T(5), T(10)], supports: [1, 0.01, 0.01] }))
+    const run = (closer: number) => follow(scripted(50, (_q, asks) => asks.map((a, i) => a.ms.map(() => (i === 1 ? [0, 0, closer, 0.2] : MOVES)))), pairs, 0, 1, new Set(['1 1']), true)
+    expect((await run(0.34)).chain.picks.get(1)).toBeUndefined()
+    expect((await run(0.33)).chain.picks.get(1)).toBe(2)
+  })
+  it('a pass ends where the region\'s sum is down to a tenth of the seed\'s decisive sum', async () => {
+    const pairs = [0, 1].map(() => ({ matrices: [T(0), T(5)], supports: [1, 0.01] }))
+    expect((await follow(scripted(10.5, (_q, asks) => asks.map((a) => a.ms.map(() => MOVES))), pairs, 0, 1, new Set(), false)).steps.length).toBe(1)
+    expect((await follow(scripted(10, (_q, asks) => asks.map((a) => a.ms.map(() => MOVES))), pairs, 0, 1, new Set(), false)).steps.length).toBe(0)
+  })
+  it('_agree: chains that move together on 80% of their common pairs follow one track, on 75% not', () => {
+    const pairs = Array.from({ length: 5 }, () => ({ matrices: [T(0), T(5), T(9)], supports: [1, 0.01, 0.01] }))
+    const ch = (ks: number[]) => ({ states: new Map(ks.map((_, q): [number, State] => [q, 'move'])), picks: new Map(ks.map((k, q): [number, number] => [q, k])), regions: new Map<number, number>() })
+    expect(agree(ch([1, 1, 1, 1, 1]), ch([1, 1, 1, 1, 2]), pairs)).toBe(true)
+    expect(agree(ch([1, 1, 1, 1]), ch([1, 1, 1, 2]), pairs.slice(0, 4))).toBe(false)
+  })
+})
+
+describe.skipIf(!CASES.length).for(CASES)('the golden shot %s, replayed', (name) => {
+  it('every follow, state, pick and region, the merge and _rigid: the reference\'s', { timeout: 300_000 }, async () => {
+    const c = caseOf(name)
+    const arrays = arraysOf(name)
+    const pairs = pairsOf(c)
+    expect(seedsOf(pairs).map(([s, p, k]) => [p, k, s])).toEqual(c.seeds)
+    const { ops, off } = replayOf(c, arrays)
+    const got = await chains(ops, pairs, c.strict)
+    expect(off).toEqual([])
+    const want = c.follows.filter((f) => f.steps)
+    expect(got.follows.map((f) => [f.p0, f.k0, f.kept])).toEqual(want.map((f) => [f.p0, f.k0, f.kept]))
+    got.follows.forEach((f, i) => {
+      const w = want[i]!
+      expect(asG(f.chain), `follow ${i}`).toEqual(w.chain)
+      expect([f.ends.forward, f.ends.backward], `follow ${i} ends`).toEqual([w.ends!.forward!.why, w.ends!.backward!.why])
+      expect(f.steps.map((s) => [s.q, s.state, s.cands]), `follow ${i} steps`).toEqual(w.steps!.map((s) => [s.q, s.state, s.cands]))
+      f.steps.forEach((s, k) => {
+        const r = w.steps![k]!
+        expect(s.ones).toBe(r.ones)
+        s.expected.forEach((v, j) => expect(Math.abs(v - r.expected[j]!), `follow ${i} step ${k}`).toBeLessThanOrEqual(1e-9 * Math.max(1, Math.abs(r.expected[j]!))))
+        expect(Math.abs(s.tol - r.tol)).toBeLessThan(1e-12)
+        expect([...s.off.keys()].map(String)).toEqual(Object.keys(r.off))
+      })
+    })
+    expect(got.kept.map(asG)).toEqual(c.kept)
+    expect(got.merged.map(asG)).toEqual(c.merged)
+    expect(got.agrees).toEqual(c.agrees)
+    const rigid = await rigidOf(ops, pairs, got.merged)
+    expect(off).toEqual([])
+    expect(rigid.map((r) => r.rigid)).toEqual(c.rigid.map((r) => r.rigid))
+    rigid.forEach((r, i) => {
+      expect(Math.abs(r.support - c.rigid[i]!.support)).toBeLessThanOrEqual(1e-15)
+      expect(r.owned.map((o) => o.value)).toEqual(c.rigid[i]!.owned.map((o) => o.value))
+    })
+  })
+})

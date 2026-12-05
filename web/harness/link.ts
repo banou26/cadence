@@ -1,0 +1,433 @@
+import type { Gpu, Power } from '../src/device.ts'
+import type { Chain, LinkPair, Ops } from '../src/link/chains.ts'
+import type { Card } from '../src/link/card.ts'
+
+import { open, storage } from '../src/device.ts'
+import { cardOn } from '../src/link/card.ts'
+import { chains, rigidOf, shareOf } from '../src/link/chains.ts'
+import { feedOfMkv, urlBytes } from '../src/play/mkv.ts'
+import { frameSource } from '../src/source/index.ts'
+import { scout } from '../src/scout/index.ts'
+
+// The chains' page of the harness (link1, slice 3): the tab's chains held to the reference's golden shots
+// (web/tools/analysis.py link, served from $CADENCE_GOLDEN/link/): every measurement fed the reference's inputs
+// (`linkParts`), the whole chains fed the reference's candidates and luma (`linkChains`), fed the tab's own scout of the
+// reference's luma (`linkOwn`) or of the tab's own frames of a file (`linkTab`), the cost (`linkCost`), and the drawing
+// of each shot's chains beside the reference's (?show=all or ?show=<case>).
+
+const CELLS = 32400
+const FRAME = 1920 * 1080 * 2
+const gpus = new Map<Power, Promise<Gpu>>()
+const gpu = (power: Power) => {
+  if (!gpus.has(power)) gpus.set(power, open(power))
+  return gpus.get(power)!
+}
+const json = async <T>(url: string) => {
+  const r = await fetch(url)
+  if (!r.ok) throw new Error(`${url}: ${r.status}`)
+  return r.json() as Promise<T>
+}
+const ranged = async (url: string, start: number, length: number) => {
+  const r = await fetch(url, { headers: { Range: `bytes=${start}-${start + length - 1}` } })
+  if (!r.ok) throw new Error(`${url}: ${r.status}`)
+  return r.arrayBuffer()
+}
+const post = async (name: string, body: string) => {
+  const r = await fetch(`/out/${name}`, { method: 'POST', body })
+  if (!r.ok) throw new Error(`/out/${name}: ${r.status}`)
+}
+
+type Vote = { region: number, m: number[], base: number[] | null, vote: number[], sums?: number[], counts?: number[] }
+type GStep = { q: number, seen: number, v: Vote, speeds: { v?: Vote }[], explains?: { region: number, ms: number[][], values: number[], counts?: number[][] }, state: string, region?: number }
+type GChain = { states: Record<string, string>, picks: Record<string, number>, regions: Record<string, number> }
+type Case = {
+  shot: number, run: string, frames: [number, number], n: number, tau: number, stride: number, strict: boolean, linked: number,
+  pairs: { matrices: number[][], supports: number[], counts: number[], decisive: number }[],
+  follows: { p0: number, k0: number, steps?: GStep[], kept?: boolean, chain?: GChain, ends?: Record<string, { why: string }> }[],
+  kept: GChain[], merged: GChain[], agrees: { i: number, j: number, agree: boolean }[],
+  rigid: { support: number, rigid: boolean, owned: { q: number, state: string, own: number[], others: number[][], value: number, counts: [number, number] }[] }[],
+  carries: { in: number, m: number[], out: number }[],
+}
+
+/** A golden shot loaded: its case, its arrays, every frame's luma on the card. */
+const load = async (g: Gpu, name: string, frames: 'linked' | 'all' = 'linked') => {
+  const base = `/golden/link/${name}`
+  const c = await json<Case>(`${base}/case.json`)
+  const arrays = new Float32Array(await (await fetch(`${base}/arrays.f32`)).arrayBuffer())
+  const which = frames === 'all' ? Array.from({ length: c.n }, (_, k) => k) : Array.from({ length: c.linked }, (_, q) => q * c.stride)
+  const lum: GPUBuffer[] = []
+  for (const k of which) lum.push(storage(g.device, new Uint8Array(await ranged(`${base}/luma.f16`, k * FRAME, FRAME))))
+  const decisive = (q: number, k: number) => arrays.subarray(c.pairs[q]!.decisive + k * CELLS, c.pairs[q]!.decisive + (k + 1) * CELLS)
+  const pairs: LinkPair[] = c.pairs.map((p) => ({ matrices: p.matrices, supports: p.supports }))
+  return { c, arrays, lum, decisive, pairs }
+}
+
+const sameCells = (a: Float32Array, b: Float32Array) => {
+  let n = 0, largest = 0
+  // (two values under 1e-27 apart are the card's flush to zero of subnormals on the way: not counted)
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i] && !(Math.abs(a[i]! - b[i]!) < 1e-27)) { n++; largest = Math.max(largest, Math.abs(a[i]! - b[i]!)) }
+  return { n, largest }
+}
+
+/** Every measurement of a golden shot fed the reference's own inputs: each vote, _speeds and _explains (the region it
+ * read, its motions) against the reference's numbers and counts, each _carry against its region, each _owned against its
+ * counts. `every`: one step in so many (all by default). */
+const linkParts = async (power: Power, name: string, every = 1) => {
+  const g = await gpu(power)
+  const { c, arrays, lum, decisive } = await load(g, name)
+  const card = await cardOn(g, lum, c.tau, decisive)
+  const region = (at: number) => arrays.subarray(at, at + CELLS)
+  const out = {
+    name, power, info: g.info, votes: 0, voteLargest: 0, votesOver: [] as unknown[], countsEqual: 0, countsSubnormal: 0, countsOff: [] as unknown[],
+    sumsLargest: 0, explains: 0, explainsLargest: 0, carries: 0, carriesOff: 0, carryCellsOff: 0, carryLargest: 0, carryCellsSubnormal: 0, carryOff: [] as unknown[], owned: 0, ownedOff: [] as unknown[],
+    ms: 0, uncaptured: g.uncaptured,
+  }
+  const t0 = performance.now()
+  // the points of a region's cells whose weight is a subnormal f32: the card flushes them to 0, the reference's CPU
+  // and CUDA keep them, so a count of points with a term over 0 may differ by these and no other (their terms add under
+  // 1e-37 to any sum)
+  const TINY = 1.1754943508222875e-38, FLUSHED = 1e-27
+  const subnormal = (at: number) => { let n = 0; for (const w of region(at)) if (w > 0 && w < TINY) n += 16; return n }
+  const check = (got: number[], parts: { sums: number[], counts: number[] }, want: Vote, where: string) => {
+    out.votes++
+    const d = Math.max(...got.map((x, i) => Math.abs(x - want.vote[i]!)))
+    out.voteLargest = Math.max(out.voteLargest, d)
+    if (d > 1e-4) out.votesOver.push({ where, got, want: want.vote, counts: parts.counts, wantCounts: want.counts })
+    if (want.counts && parts.counts.every((x, i) => x === want.counts![i])) out.countsEqual++
+    else if (want.counts && parts.counts.every((x, i) => Math.abs(x - want.counts![i]!) <= subnormal(want.region))) out.countsSubnormal++
+    else if (out.countsOff.length < 20) out.countsOff.push({ where, got: parts.counts, want: want.counts, subnormal: subnormal(want.region) })
+    if (want.sums) parts.sums.forEach((x, i) => { out.sumsLargest = Math.max(out.sumsLargest, Math.abs(x - want.sums![i]!) / Math.max(1, Math.abs(want.sums![i]!))) })
+  }
+  let k = 0
+  for (const [fi, f] of c.follows.entries()) {
+    for (const [si, s] of (f.steps ?? []).entries()) {
+      if (k++ % every) continue
+      const where = `follow ${fi} step ${si} pair ${s.q}`
+      const seen = card.put(region(s.seen))
+      const asks = [{ seen, base: s.v.base, ms: [s.v.m] }]
+      const sp = s.speeds[0]?.v
+      if (sp) asks.push({ seen: card.put(region(sp.region)), base: sp.base, ms: [sp.m] })
+      if (s.explains) asks.push({ seen: card.put(region(s.explains.region)), base: null, ms: s.explains.ms })
+      const { answers } = await card.ask(s.q, seen, asks)
+      check(answers[0]![0]!, card.last.parts[0]![0]!, s.v, where)
+      if (sp) check(answers[1]![0]!, card.last.parts[1]![0]!, sp, `${where} speeds`)
+      if (s.explains) {
+        const list = answers[answers.length - 1]!
+        list.forEach((v, i) => {
+          out.explains++
+          out.explainsLargest = Math.max(out.explainsLargest, Math.abs(v[1]! - s.explains!.values[i]!))
+          const want = s.explains!.counts
+          const got = card.last.parts[answers.length - 1]![i]!.counts
+          const sub = subnormal(s.explains!.region)
+          if (want && (Math.abs(got[0]! - want[0]![i]!) > sub || Math.abs(got[2]! - want[1]![i]!) > sub) && out.countsOff.length < 20) out.countsOff.push({ where: `${where} explains ${i}`, got: [got[0], got[2]], want: [want[0]![i], want[1]![i]], subnormal: sub })
+        })
+      }
+      await card.settle([])
+    }
+  }
+  for (const [i, x] of c.carries.entries()) {
+    if (i % every) continue
+    const r = card.carry(card.put(region(x.in)), x.m)
+    const got = await card.region(r)
+    // a cell whose two values lie under FLUSHED apart is the card's flush to zero of a subnormal on the way (the
+    // CPU keeps them: measured, the largest such value 4e-28 over the 24 shots' carries)
+    const want = region(x.out)
+    let n = 0, tiny = 0
+    got.forEach((v, c) => { if (v !== want[c]) { if (Math.abs(v - want[c]!) < FLUSHED) tiny++; else { n++; out.carryLargest = Math.max(out.carryLargest, Math.abs(v - want[c]!)) } } })
+    out.carries++
+    out.carryCellsSubnormal += tiny
+    if (n) {
+      out.carriesOff++
+      out.carryCellsOff += n
+      if (out.carryOff.length < 8) got.forEach((v, c) => { if (v !== want[c] && Math.abs(v - want[c]!) >= FLUSHED) out.carryOff.push({ carry: i, cell: c, m: x.m, got: v, want: want[c] }) })
+    }
+    if (i % 32 === 31) await card.settle([])
+  }
+  await card.settle([])
+  for (const r of c.rigid) {
+    const counts = await card.owned(r.owned.map((o) => ({ q: o.q, own: o.own, others: o.others, hold: o.state === 'hold' })))
+    r.owned.forEach((o, i) => {
+      out.owned++
+      if (counts[i]![0] !== o.counts[0] || counts[i]![1] !== o.counts[1]) out.ownedOff.push({ q: o.q, got: counts[i], want: o.counts })
+    })
+  }
+  out.ms = performance.now() - t0
+  card.destroy()
+  for (const b of lum) b.destroy()
+  await post(`link-parts-${name}-${power}.json`, JSON.stringify(out))
+  return out
+}
+
+const asG = (ch: Chain<number>): GChain => ({
+  states: Object.fromEntries([...ch.states].map(([q, s]) => [String(q), s])),
+  picks: Object.fromEntries([...ch.picks].map(([q, k]) => [String(q), k])),
+  regions: {},
+})
+const statesOf = (ch: GChain) => JSON.stringify([ch.states, ch.picks])
+
+/** The chains on the card fed the reference's candidates and luma, against the reference's: every follow, its states
+ * and picks, the chains kept and merged with their regions, every _agree, the support and _rigid; and the cost: the
+ * wall and the GPU's clock, read-backs, a pair. */
+const linkChains = async (power: Power, name: string) => {
+  const g = await gpu(power)
+  const { c, arrays, lum, decisive, pairs } = await load(g, name)
+  const card = await cardOn(g, lum, c.tau, decisive)
+  const t0 = performance.now()
+  const got = await chains(card as Ops<number>, pairs, c.strict)
+  const wall = performance.now() - t0
+  const stats = { ...card.stats }
+  const rigid = await rigidOf(card as Ops<number>, pairs, got.merged)
+  const want = c.follows.filter((f) => f.steps)
+  const steps = got.follows.reduce((s, f) => s + f.steps.length, 0)
+  const followsOff = got.follows.flatMap((f, i): Record<string, unknown>[] => {
+    const w = want[i]
+    if (!w) return [{ i, p0: f.p0, k0: f.k0, missing: true }]
+    const mine = statesOf(asG(f.chain)), theirs = statesOf(w.chain!)
+    if (f.p0 === w.p0 && f.k0 === w.k0 && f.kept === w.kept && mine === theirs) return []
+    const firstStep = f.steps.findIndex((s, k) => !w.steps![k] || s.q !== w.steps![k]!.q || s.state !== w.steps![k]!.state)
+    return [{ i, p0: f.p0, k0: f.k0, kept: [f.kept, w.kept], firstStep, mine: f.steps[firstStep], theirs: w.steps![firstStep] && { q: w.steps![firstStep]!.q, state: w.steps![firstStep]!.state, vote: w.steps![firstStep]!.v.vote } }]
+  })
+  const regionsOff = { compared: 0, cellsOff: 0, largest: 0 }
+  for (const [ci, ch] of got.merged.entries()) {
+    const w = c.merged[ci]
+    if (!w) continue
+    for (const [q, r] of ch.regions) {
+      const at = w.regions[String(q)]
+      if (at === undefined) continue
+      const d = sameCells(await card.region(r), arrays.subarray(at, at + CELLS))
+      regionsOff.compared++
+      regionsOff.cellsOff += d.n
+      regionsOff.largest = Math.max(regionsOff.largest, d.largest)
+    }
+  }
+  const result = {
+    name, power, info: g.info, pairs: c.pairs.length, follows: [got.follows.length, want.length], followsOff,
+    kept: got.kept.map(asG).map(statesOf).join() === c.kept.map(statesOf).join(), merged: got.merged.map(asG).map(statesOf).join() === c.merged.map(statesOf).join(),
+    mergedCount: [got.merged.length, c.merged.length], agrees: JSON.stringify(got.agrees) === JSON.stringify(c.agrees), regionsOff,
+    rigid: rigid.map((r, i) => ({ rigid: [r.rigid, c.rigid[i]?.rigid], support: [r.support, c.rigid[i]?.support], ownedOff: r.owned.filter((o, k) => o.counts[0] !== c.rigid[i]?.owned[k]?.counts[0] || o.counts[1] !== c.rigid[i]?.owned[k]?.counts[1]).length })),
+    cost: { wall, steps, asks: stats.asks, reads: stats.reads, submits: stats.submits, gpuMs: stats.gpuMs, msPair: wall / Math.max(steps, 1), gpuPair: stats.gpuMs / Math.max(steps, 1), readsPair: stats.reads / Math.max(steps, 1) },
+    uncaptured: g.uncaptured,
+  }
+  await post(`link-chains-${name}-${power}.json`, JSON.stringify({ ...result, chains: got.merged.map(asG), follows: got.follows.map((f) => ({ p0: f.p0, k0: f.k0, kept: f.kept, chain: asG(f.chain) })) }))
+  card.destroy()
+  for (const b of lum) b.destroy()
+  return result
+}
+
+/** The chains of a scout's record (src/scout: its stride, its pairs' candidates and decisive cells) on the card. */
+const chainsOfScout = async (g: Gpu, frames: GPUBuffer[]) => {
+  const sc = await scout(g)
+  const s = await sc.run(frames, undefined, { seeds: true, keep: true })
+  if (s.verdict !== 'goes on' || !s.pairs || !s.noise || !s.stride) return { scouted: { verdict: s.verdict, allows: s.allows } }
+  const cells: Float32Array[][] = []
+  for (const [q, p] of s.pairs.entries()) {
+    const b = s.cells?.[q]
+    if (!b || p.candidates.length < 2) { cells.push([]); continue }
+    const words = new Uint32Array(await (async () => {
+      const staging = g.device.createBuffer({ size: p.candidates.length * CELLS * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
+      const e = g.device.createCommandEncoder()
+      e.copyBufferToBuffer(b, 0, staging, 0, p.candidates.length * CELLS * 4)
+      g.device.queue.submit([e.finish()])
+      await staging.mapAsync(GPUMapMode.READ)
+      const copy = staging.getMappedRange().slice(0)
+      staging.destroy()
+      return copy
+    })())
+    cells.push(p.candidates.map((_, k) => Float32Array.from(words.subarray(k * CELLS, (k + 1) * CELLS), (v) => v / 16)))
+  }
+  for (const b of s.cells ?? []) b?.destroy()
+  const pairs: LinkPair[] = s.pairs.map((p) => ({ matrices: p.candidates.map((x) => x.matrix), supports: p.candidates.map((x, k) => (k ? shareOf(x.support) : NaN)) }))
+  const lum = Array.from({ length: s.pairs.length + 1 }, (_, q) => frames[q * s.stride!]!)
+  const zero = new Float32Array(CELLS)
+  const card = await cardOn(g, lum, s.noise.tau, (q, k) => cells[q]?.[k] ?? zero)
+  const t0 = performance.now()
+  const got = await chains(card as Ops<number>, pairs, s.stride === 1 && !s.noise.stepped)
+  const wall = performance.now() - t0
+  const stats = { ...card.stats }
+  card.destroy()
+  return { scouted: { verdict: s.verdict, allows: s.allows, tau: s.noise.tau, stride: s.stride, stepped: s.noise.stepped }, got, wall, stats }
+}
+
+/** Where the tab's chains first part from the reference's: the first follow whose seed, verdict or states differ. */
+const parting = (got: Awaited<ReturnType<typeof chains<number>>>, c: Case) => {
+  const want = c.follows.filter((f) => f.steps)
+  const i = got.follows.findIndex((f, k) => !want[k] || f.p0 !== want[k]!.p0 || f.k0 !== want[k]!.k0 || f.kept !== want[k]!.kept || statesOf(asG(f.chain)) !== statesOf(want[k]!.chain!))
+  const f = i < 0 ? undefined : got.follows[i], w = i < 0 ? undefined : want[i]
+  return {
+    same: i < 0 && got.follows.length === want.length, follows: [got.follows.length, want.length], merged: [got.merged.length, c.merged.length],
+    mergedSame: got.merged.map(asG).map(statesOf).join() === c.merged.map(statesOf).join(),
+    first: f && { follow: i, mine: { p0: f.p0, k0: f.k0, kept: f.kept, states: Object.keys(asG(f.chain).states).length }, theirs: w && { p0: w.p0, k0: w.k0, kept: w.kept, states: Object.keys(w.chain!.states).length } },
+    mergedSpans: got.merged.map((ch) => [Math.min(...ch.states.keys()), Math.max(...ch.states.keys()), ch.picks.size]),
+    theirSpans: c.merged.map((ch) => { const qs = Object.keys(ch.states).map(Number); return [Math.min(...qs), Math.max(...qs), Object.keys(ch.picks).length] }),
+  }
+}
+
+/** The tab's own scout of the reference's luma of a golden shot, then the chains: against the reference's chains. */
+const linkOwn = async (power: Power, name: string) => {
+  const g = await gpu(power)
+  const { c, lum } = await load(g, name, 'all')
+  const r = await chainsOfScout(g, lum)
+  for (const b of lum) b.destroy()
+  const out = { name, power, info: g.info, ref: { tau: c.tau, stride: c.stride, strict: c.strict }, ...r.scouted, ...(r.got && { parting: parting(r.got, c), wall: r.wall, stats: r.stats }), uncaptured: g.uncaptured }
+  await post(`link-own-${name}-${power}.json`, JSON.stringify(out))
+  return out
+}
+
+/** The tab's own frames of a file's frames [a, b] (the frame source, as the analyst reads them), its scout, its chains;
+ * against the reference's golden shot `name` when given. */
+const linkTab = async (power: Power, file: string, a: number, b: number, name?: string) => {
+  const g = await gpu(power)
+  const feed = await feedOfMkv(await urlBytes(`/golden/${file}`), [24000, 1001], 'prefer-hardware')
+  const src = await frameSource(g, feed)
+  const got = await src.range(a, b)
+  src.close()
+  if (got.verdict === 'refused') return { file, a, b, refused: true }
+  const r = await chainsOfScout(g, got.luma)
+  for (const x of got.luma) x.destroy()
+  const c = name ? await json<Case>(`/golden/link/${name}/case.json`) : undefined
+  const out = { file, a, b, name, power, info: g.info, ...r.scouted, ...(r.got && c && { parting: parting(r.got, c) }), ...(r.got && { chains: r.got.merged.map((ch) => [Math.min(...ch.states.keys()), Math.max(...ch.states.keys()), ch.picks.size]), wall: r.wall, stats: r.stats }), uncaptured: g.uncaptured }
+  await post(`link-tab-${file}-${a}-${power}.json`, JSON.stringify(out))
+  return out
+}
+
+/** The cost of the chains of the golden shots on both adapters in one run, the arms alternated (A B B A ...): ms a pair
+ * by the wall and on the GPU's clock, read-backs a pair. */
+const linkCost = async (names: string[], reps = 2) => {
+  const rows: Record<string, unknown>[] = []
+  for (let r = 0; r < reps; r++) {
+    for (const power of (r % 2 ? ['low-power', 'default'] : ['default', 'low-power']) as Power[]) {
+      for (const name of names) {
+        const g = await gpu(power)
+        const { c, lum, decisive, pairs } = await load(g, name)
+        const card = await cardOn(g, lum, c.tau, decisive)
+        const t0 = performance.now()
+        const got = await chains(card as Ops<number>, pairs, c.strict)
+        const wall = performance.now() - t0
+        const steps = got.follows.reduce((s, f) => s + f.steps.length, 0)
+        rows.push({ rep: r, power, name, pairs: c.pairs.length, steps, wall, gpuMs: card.stats.gpuMs, longestGpu: card.stats.longestGpu, reads: card.stats.reads, msPair: wall / steps, gpuPair: card.stats.gpuMs / steps, readsPair: card.stats.reads / steps, same: got.merged.map(asG).map(statesOf).join() === c.merged.map(statesOf).join() })
+        card.destroy()
+        for (const b of lum) b.destroy()
+      }
+    }
+  }
+  const out = { rows, info: { default: (await gpu('default')).info, low: (await gpu('low-power')).info } }
+  await post('link-cost.json', JSON.stringify(out))
+  return out
+}
+
+// ?show=all or ?show=<case>: each golden shot's chains after the merge, the reference's above the tab's (on the default
+// adapter, computed when the page opens), a row a chain, a column a pair: hold grey, move green, redraw orange
+const COLOURS: Record<string, string> = { hold: '#888', move: '#3c3', redraw: '#e90' }
+const draw = (title: string, rows: { label: string, chain: GChain }[], n: number) => {
+  const box = document.createElement('div')
+  box.style.margin = '12px'
+  const h = document.createElement('div')
+  h.textContent = title
+  box.append(h)
+  const cell = Math.max(2, Math.min(8, Math.floor(1200 / Math.max(n, 1))))
+  const canvas = document.createElement('canvas')
+  canvas.width = 140 + n * cell
+  canvas.height = rows.length * 14 + 4
+  const x = canvas.getContext('2d')!
+  x.font = '11px system-ui'
+  rows.forEach((r, i) => {
+    x.fillStyle = '#ddd'
+    x.fillText(r.label, 2, 12 + i * 14)
+    for (const [q, s] of Object.entries(r.chain.states)) {
+      x.fillStyle = COLOURS[s] ?? '#f0f'
+      x.fillRect(140 + Number(q) * cell, 2 + i * 14, cell - (cell > 3 ? 1 : 0), 11)
+    }
+    for (const q of Object.keys(r.chain.picks)) {
+      x.fillStyle = '#000'
+      x.fillRect(140 + Number(q) * cell + Math.floor(cell / 2) - 1, 6 + i * 14, 2, 3)
+    }
+  })
+  box.append(canvas)
+  document.body.append(box)
+}
+const show = async (which: string) => {
+  const names = which === 'all' ? await json<string[]>('/golden/link/index.json') : [which]
+  const g = await gpu('default')
+  for (const name of names) {
+    const { c, lum, decisive, pairs } = await load(g, name)
+    const card = await cardOn(g, lum, c.tau, decisive)
+    const got = await chains(card as Ops<number>, pairs, c.strict)
+    card.destroy()
+    for (const b of lum) b.destroy()
+    const mine = got.merged.map(asG)
+    const same = mine.map(statesOf).join() === c.merged.map(statesOf).join()
+    draw(`${name}: run ${c.run.slice(0, 4)} shot ${c.shot}, frames ${c.frames[0]} to ${c.frames[1]}, ${c.pairs.length} pairs, stride ${c.stride}: ${same ? 'the same chains' : 'the chains DIFFER'}`,
+      [...c.merged.map((ch, i) => ({ label: `reference ${i}`, chain: ch })), ...mine.map((ch, i) => ({ label: `tab ${i}`, chain: ch }))], c.pairs.length)
+  }
+}
+
+/** The places of every point under each matrix on the card against the host's exact doubles (tracks._sample: f64
+ * products and sums each rounded, the grid rounded to f32, grid_sample's unnormalizing in f32): the points whose
+ * f32 position or inside differs. `cells`: the 135 x 240 grid of _carry, else the readings' 540 x 960. */
+const linkPlaces = async (power: Power, ms: number[][], cells: boolean) => {
+  const g = await gpu(power)
+  const card = await cardOn(g, [], 0.01, () => new Float32Array(CELLS))
+  const [w, h, step, cols, rows] = cells ? [240, 135, 1, 240, 135] : [1920, 1080, 2, 960, 540]
+  const f = Math.fround
+  const out = []
+  for (const m of ms) {
+    const got = await card.places(m, cells)
+    let ix = 0, iy = 0, inside = 0
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const x = c * step, y = r * step, p = 3 * (r * cols + c)
+        const d = ((m[6]! * x) + (m[7]! * y)) + m[8]!
+        const sx = (((m[0]! * x) + (m[1]! * y)) + m[2]!) / d, sy = (((m[3]! * x) + (m[4]! * y)) + m[5]!) / d
+        const gx = f(((sx * 2) / (w - 1)) - 1), gy = f(((sy * 2) / (h - 1)) - 1)
+        const ux = Math.min(Math.max(f(f(f(gx + 1) / 2) * (w - 1)), 0), w - 1), uy = Math.min(Math.max(f(f(f(gy + 1) / 2) * (h - 1)), 0), h - 1)
+        const ins = sx >= 0 && sx <= w - 1 && sy >= 0 && sy <= h - 1 ? 1 : 0
+        if (got[p] !== ux) ix++
+        if (got[p + 1] !== uy) iy++
+        if (got[p + 2] !== ins) inside++
+      }
+    }
+    out.push({ ix, iy, inside, points: rows * cols })
+  }
+  card.destroy()
+  return { power, info: g.info, out, uncaptured: g.uncaptured }
+}
+
+/** (tests) the double-float arithmetic on the card against exact doubles: two-sum and the product must be exact
+ * (hi + lo the double result), the quotient within 2^-44 of it. */
+const linkArith = async (power: Power, n = 4096) => {
+  const g = await gpu(power)
+  const card = await cardOn(g, [], 0.01, () => new Float32Array(CELLS))
+  const pairs = new Float32Array(3 * n)
+  let seed = 1
+  const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648 }
+  for (let i = 0; i < n; i++) { pairs[3 * i] = Math.fround((rnd() - 0.5) * 4000); pairs[3 * i + 1] = Math.fround(i % 2 ? rnd() * 1e-4 : (rnd() + 0.5) * 2000); pairs[3 * i + 2] = Math.fround(pairs[3 * i]! * pairs[3 * i + 1]!) }
+  const out = await card.arith(pairs)
+  const off = { sum: 0, prod: 0, div: 0, divLargest: 0, sumLoZero: 0, fmaNotFused: 0, twoProdOff: 0, examples: [] as unknown[] }
+  for (let i = 0; i < n; i++) {
+    const a = pairs[3 * i]!, b = pairs[3 * i + 1]!
+    const [sh, sl, ph, pl, qh, ql, rem, plus] = Array.from(out.subarray(8 * i, 8 * i + 8))
+    if (rem !== Math.fround(a * b - pairs[3 * i + 2]!)) off.fmaNotFused++
+    if (plus !== a * b - pairs[3 * i + 2]!) off.twoProdOff++
+    if (sh! + sl! !== a + b) { off.sum++; if (off.examples.length < 6) off.examples.push({ a, b, sh, sl }) }
+    if (sl === 0 && Math.fround(a + b) !== a + b) off.sumLoZero++
+    if (ph! + pl! !== a * b) off.prod++
+    const e = Math.abs((qh! + ql!) - a / b) / Math.abs(a / b)
+    off.divLargest = Math.max(off.divLargest, e)
+    if (e > 2 ** -44) off.div++
+  }
+  card.destroy()
+  return { power, info: g.info, n, off, uncaptured: g.uncaptured }
+}
+
+const entries = { linkArith, linkParts, linkChains, linkOwn, linkTab, linkCost, linkPlaces }
+
+declare global {
+  interface Window {
+    link: typeof entries
+  }
+}
+window.link = entries
+const shown = new URLSearchParams(location.search).get('show')
+if (shown) void show(shown)
+
+export type { Card }

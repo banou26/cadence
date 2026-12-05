@@ -302,6 +302,21 @@ describe.skipIf(!have).for(['default', 'low-power'] as const)('the analyst, %s a
     expect(s.frames.scanned).toBeGreaterThan(48)
   })
 
+  // link3 (the review of b9ab7d3): on a card whose arithmetic is exact the check passes in the analyst too (no false
+  // failure a viewer would read), and it runs after the probe, behind the player's start (the order f46fd36 set)
+  it.skipIf(power === 'low-power')('the check passes on this card, after the scout and the probe', { timeout: 180_000 }, async () => {
+    const r = await run({ power, from: FROM, pause: 0, seconds: 8 })
+    writeResult(`analyst-exact-${power}.json`, r)
+    expect(r.failures.analyst).toBeUndefined()
+    const s = r.analyst.stats as unknown as { exact?: { off: number, why?: string, ran?: boolean }, marks: Record<string, number> }
+    expect(s.exact).toMatchObject({ off: 0, ran: true })
+    expect(s.exact?.why).toBeUndefined()
+    const m = s.marks
+    expect(m.scout).toBeLessThan(m['probe begun']!)
+    expect(m['probe begun']).toBeLessThan(m.probe!)
+    expect(m.probe).toBeLessThanOrEqual(m.exact!)
+  })
+
   // link3 (the review of b9ab7d3): a check that THROWS (its module does not compile on the driver) is a check that
   // failed: the analysis goes on, the stats keep the compiler's words, and the check is said not to have run
   it.skipIf(power === 'low-power')('a check that cannot run keeps the analysis too; the stats say it did not run', { timeout: 180_000 }, async () => {

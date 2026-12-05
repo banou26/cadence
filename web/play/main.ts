@@ -2,7 +2,7 @@ import type { In as AIn, Out as AOut } from '../src/analyse/worker.ts'
 import type { In, Out } from '../src/play/worker.ts'
 
 import { choose } from '../src/play/choose.ts'
-import { sayOf, webgpuMissing } from '../src/play/say.ts'
+import { exactLine, sayOf, webgpuMissing } from '../src/play/say.ts'
 import { soundFor } from '../src/play/speaker.ts'
 import { parse } from '../src/record/index.ts'
 
@@ -186,8 +186,9 @@ const analysisText = (on: boolean) => {
   const c = analysis.against
   return `analysis: ${analysis.lead.toFixed(1)} s ahead, ${(analysis.share * 100).toFixed(1)}% of the file${analysis.paused ? ' (paused: the player was late)' : ''}; ` +
     `cuts found ${c.found}: of the reference's ${c.reference} in the frames read, ${c.both} found, ${c.missed} missed, ${c.added} more; ` +
-    // link3: a card that fails the arithmetic check keeps its analysis; only the tab's own linking stays off
-    (analysis.exact?.why ? `the card's arithmetic check failed, so the tab's own linking stays off (${analysis.exact.why}); ` : '')
+    // link3: a card that fails the arithmetic check, or cannot run it, keeps its analysis; only the tab's own linking
+    // stays off
+    exactLine(analysis.exact)
 }
 
 // the cuts on the bar, as the analyst finds them (wire1): its own under the bar, the reference's above them, dimmer

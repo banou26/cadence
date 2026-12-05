@@ -66,8 +66,8 @@ export type Options = {
    * memory over a shot of 360 frames) */
   join?: [number, number]
   /** a test's question: the card's arithmetic checked with the XOR barrier taken out of its double-float (link2): the
-   * check fails, the analysis goes on (link3) */
-  plain?: boolean
+   * check fails, the analysis goes on (link3); `broken`: its module does not compile, the check cannot run */
+  plain?: boolean | 'broken'
 }
 
 /** ms the analyst waits, after the player beside it first lets go, before its probe and its first reads. */
@@ -103,7 +103,18 @@ const now = () => performance.timeOrigin + performance.now()
  * away from it). */
 type Held = { a: number, whole: boolean, luma: GPUBuffer[], b?: number, gone?: 'lost' | 'long' | 'refused' | 'left' }
 
+/** The analyst on its own GPU device; (link3) a start that fails for any reason releases the device it opened (the
+ * worker's `a` is then never set, so its stop() cannot). */
 export const analyst = async (o: Options) => {
+  const opened = now()
+  const g = await open(o.power ?? 'default')
+  return analystOn(o, g, opened).catch((error: unknown) => {
+    g.device.destroy()
+    throw error
+  })
+}
+
+const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened: number) => {
   const oracle = parse(o.oracle)
   const tune = { ...TUNE, ...o.tune }
   const waits = scaled(o.waits)
@@ -113,10 +124,8 @@ export const analyst = async (o: Options) => {
   const find = boundsOf(oracle.shots)
   const refCuts = new Set(oracle.shots.map((s) => s.frames[0]))
   let longestSubmit = 0, longestGpu = 0, longestShot = 0
-  const opened = now()
   const marks: Record<string, number> = {}
   const mark = (what: string) => { marks[what] = r3(now() - opened) }
-  const g = await open(o.power ?? 'default')
   mark('device')
   const accel = o.accel ?? 'prefer-hardware'
   // the bytes of the file read, counted
@@ -178,8 +187,12 @@ export const analyst = async (o: Options) => {
   // the card's arithmetic checked once (link2's src/link/exact.ts), behind the player's start like the probe: the
   // chains' places rest on it. Only what needs that arithmetic is off on a card that fails it (link3: the tab's own
   // linking, once a later slice wires it); the analysis that does not (the cuts, the scout, the oracle's entries) goes
-  // on, and the page says the check failed
-  const exact = weak.ended ? undefined : await exactOf(g, o.plain)
+  // on, and the page says the check failed. A check that cannot run (its module does not compile on this driver, a
+  // pipeline fails, the device is lost) is a check that failed, its reason kept: it never ends the analysis
+  const e0 = now()
+  const exact = weak.ended ? undefined : await exactOf(g, o.plain).catch((error: unknown) => ({
+    exact: false, ran: false, why: (error instanceof Error ? error.message : String(error)).split('\n')[0]!, off: [] as string[], ms: now() - e0,
+  }))
   mark('exact')
   let told = false
   if (weak.ended) { told = true; o.ended?.(weak.ended) }
@@ -622,7 +635,7 @@ export const analyst = async (o: Options) => {
     const sum = (r: Record<string, number> | undefined) => Object.values(r ?? {}).reduce((x, y) => x + y, 0)
     return {
       info: g.info, power: g.power, timestamps: g.timestamps, opened: r3(opened), ready: r3(ready - opened), marks, head, lead: lead(),
-      share: r3(analysedFrames / oracle.media.frames), ended: weak.ended, paused: !may(weak, head.playing) && !weak.ended, speeds: weak.speeds.map(r3), probed, exact: exact && { ms: r3(exact.ms), off: exact.off.length, why: exact.why },
+      share: r3(analysedFrames / oracle.media.frames), ended: weak.ended, paused: !may(weak, head.playing) && !weak.ended, speeds: weak.speeds.map(r3), probed, exact: exact && { ms: r3(exact.ms), off: exact.off.length, why: exact.why, ran: exact.ran },
       counts: { ...counts }, frames: { ...frames },
       // ms a source frame of the frames each stage ran on; the scan's: its submits' GPU time, the wall from a frame's
       // submit to its answer (overlapped), and the reader's own time in it (the submits made, the waits for its answers)

@@ -1,11 +1,12 @@
-/** The card's exact arithmetic, checked before the analysis trusts it (link2, Part A 2). The chains place their points
+/** The card's exact arithmetic, checked before the tab's own linking trusts it (link2, Part A 2). The chains place their points
  * in double-float made of f32 (src/wgsl/vote.wgsl), held exact against two drivers by tricks (an integer XOR barrier,
  * Dekker's product, a four-term division; out/agents/link1/browser.md); the carry's reads need a fused multiply-add. A
  * card or a driver nobody here has tried may break one silently: wrong grid positions, wrong counts, chains that are
  * not the reference's. So at the analyst's start one pass and one read-back: made-up operands whose exact results the
  * host knows in doubles (a sum that cancels, a product, a quotient, a fused multiply-add) and the places of a carry's
- * 32,400 cells under a matrix of a golden shot. Any that is not exact ends the analysis with a plain reason: the film
- * plays at its source's timing, as on a weak device. Functions and plain data. */
+ * 32,400 cells under a matrix of a golden shot. (link3) A card that is not exact, or on which the check cannot run,
+ * keeps its analysis (the cuts, the scout, the oracle's entries need none of this): only the tab's own linking stays
+ * off once a later slice wires it, and the page says why (src/analyse/analyst.ts). Functions and plain data. */
 
 import type { Gpu } from '../device.ts'
 import type { Matrix } from '../seeds/host.ts'
@@ -87,12 +88,15 @@ export const offOf = (pairs: Float32Array, words: Float32Array, places: Float32A
 }
 
 /** The check on the card: one submit, one read-back. `plain` (a test's question) takes the XOR barrier out of the
- * double-float, as the shader was before link1 found the drivers simplifying through it. */
-export const exactOf = async (g: Gpu, plain = false) => {
+ * double-float, as the shader was before link1 found the drivers simplifying through it; `broken` adds a line no
+ * compiler takes (a driver that does not compile the module): the check then throws. Whatever it made on the device
+ * is released whether it ends or throws. */
+export const exactOf = async (g: Gpu, plain: boolean | 'broken' = false) => {
   const t0 = performance.now()
   const { device } = g
   let code = arithmetic + '\n' + voteWgsl
-  if (plain) code = code.replace(/fn opaque\(x: f32\) -> f32 \{[^}]*\}/, 'fn opaque(x: f32) -> f32 { return x; }')
+  if (plain === true) code = code.replace(/fn opaque\(x: f32\) -> f32 \{[^}]*\}/, 'fn opaque(x: f32) -> f32 { return x; }')
+  if (plain === 'broken') code += '\nfn broken( {'
   const [arith, places] = await Promise.all([pipeline(device, 'exact arith', code, {}, 'arith'), pipeline(device, 'exact places', code, {}, 'places')])
   const pairs = operands()
   const n = pairs.length / 3
@@ -106,22 +110,27 @@ export const exactOf = async (g: Gpu, plain = false) => {
   const words = storage(device, n * 32), at = storage(device, CELLS * 12)
   const u1 = params(n, 0), u2 = params(0, 1)
   const staging = device.createBuffer({ size: n * 32 + CELLS * 12, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
-  const e = device.createCommandEncoder()
-  const pass = e.beginComputePass()
-  pass.setPipeline(arith)
-  pass.setBindGroup(0, bind(device, arith, [u1, undefined, undefined, undefined, input, undefined, undefined, undefined, words]))
-  pass.dispatchWorkgroups(Math.ceil(n / 64))
-  pass.setPipeline(places)
-  pass.setBindGroup(0, bind(device, places, [u2, undefined, undefined, mats, undefined, undefined, undefined, undefined, at]))
-  pass.dispatchWorkgroups(Math.ceil(CELLS / 256))
-  pass.end()
-  e.copyBufferToBuffer(words, 0, staging, 0, n * 32)
-  e.copyBufferToBuffer(at, 0, staging, n * 32, CELLS * 12)
-  device.queue.submit([e.finish()])
-  await staging.mapAsync(GPUMapMode.READ)
-  const data = staging.getMappedRange().slice(0)
-  staging.unmap()
-  for (const b of [staging, input, mats, words, at, u1, u2]) b.destroy()
+  const made = [staging, input, mats, words, at, u1, u2]
+  let data: ArrayBuffer
+  try {
+    const e = device.createCommandEncoder()
+    const pass = e.beginComputePass()
+    pass.setPipeline(arith)
+    pass.setBindGroup(0, bind(device, arith, [u1, undefined, undefined, undefined, input, undefined, undefined, undefined, words]))
+    pass.dispatchWorkgroups(Math.ceil(n / 64))
+    pass.setPipeline(places)
+    pass.setBindGroup(0, bind(device, places, [u2, undefined, undefined, mats, undefined, undefined, undefined, undefined, at]))
+    pass.dispatchWorkgroups(Math.ceil(CELLS / 256))
+    pass.end()
+    e.copyBufferToBuffer(words, 0, staging, 0, n * 32)
+    e.copyBufferToBuffer(at, 0, staging, n * 32, CELLS * 12)
+    device.queue.submit([e.finish()])
+    await staging.mapAsync(GPUMapMode.READ)
+    data = staging.getMappedRange().slice(0)
+    staging.unmap()
+  } finally {
+    for (const b of made) b.destroy()
+  }
   const off = offOf(pairs, new Float32Array(data, 0, n * 8), new Float32Array(data, n * 32, CELLS * 3))
-  return { exact: off.length === 0, why: off.length ? `the card's arithmetic is not exact (${off.slice(0, 3).join('; ')}${off.length > 3 ? `; ${off.length - 3} more` : ''})` : undefined, off, ms: performance.now() - t0 }
+  return { exact: off.length === 0, ran: true, why: off.length ? `the card's arithmetic is not exact (${off.slice(0, 3).join('; ')}${off.length > 3 ? `; ${off.length - 3} more` : ''})` : undefined, off, ms: performance.now() - t0 }
 }

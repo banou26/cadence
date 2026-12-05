@@ -29,3 +29,9 @@ export const sayOf = (message: string, file: string): string => {
   if (/device (was )?lost|GPU lost/i.test(first)) return 'The GPU stopped answering and the page could not start it again: reload the page.'
   return `The page stopped while playing ${named} (${first.slice(0, 160)}): reload the page and choose the file again.`
 }
+
+/** (link3) The page's words on the card's arithmetic check (src/link/exact.ts), from the analyst's stats: nothing on a
+ * card whose check passed (or never ran: an analysis the probe ended); else that it failed or could not run, and that
+ * the tab's own linking stays off for it. */
+export const exactLine = (exact: { why?: string, ran?: boolean } | undefined): string =>
+  exact?.why === undefined ? '' : `the card's arithmetic check ${exact.ran === false ? 'could not run' : 'failed'}, so the tab's own linking stays off (${exact.why}); `

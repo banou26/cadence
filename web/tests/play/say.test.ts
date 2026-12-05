@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vite-plus/test'
 
-import { NO_ADAPTER, NO_WEBGPU, sayOf, webgpuMissing } from '../../src/play/say.ts'
+import { exactLine, NO_ADAPTER, NO_WEBGPU, sayOf, webgpuMissing } from '../../src/play/say.ts'
 
 // What the owner's page says a person when it cannot go on (src/play/say.ts, band1): one plain sentence, no stack.
 
@@ -35,5 +35,16 @@ describe('the page\'s plain sentences', () => {
     expect(say('Error: no adapter for default')).toBe(NO_ADAPTER)
     expect(say('something else\n at y')).toBe('The page stopped while playing "ep.mkv" (something else): reload the page and choose the file again.')
     for (const m of ['a\nb\nc', 'mkv: x\n@y']) expect(say(m)).not.toMatch(/\n|@/)
+  })
+})
+
+// (link3) the card's arithmetic check on the page's line (play/main.ts): shown only when the check failed or could not
+// run, never on a card that passed it
+describe('the page\'s line on the card\'s arithmetic check', () => {
+  it('nothing when the check passed or did not run; that it failed, or could not run, and why, else', () => {
+    expect(exactLine(undefined)).toBe('')
+    expect(exactLine({ ran: true })).toBe('')
+    expect(exactLine({ ran: true, why: 'the card\'s arithmetic is not exact (a sum (1 + 2))' })).toBe('the card\'s arithmetic check failed, so the tab\'s own linking stays off (the card\'s arithmetic is not exact (a sum (1 + 2))); ')
+    expect(exactLine({ ran: false, why: 'exact arith: error 452:13 expected' })).toBe('the card\'s arithmetic check could not run, so the tab\'s own linking stays off (exact arith: error 452:13 expected); ')
   })
 })

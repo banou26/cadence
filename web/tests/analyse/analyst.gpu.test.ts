@@ -285,9 +285,10 @@ describe.skipIf(!have).for(['default', 'low-power'] as const)('the analyst, %s a
     expect(inPause.at(-1)!.frames - samples.filter((s) => s.wall <= at).at(-1)!.frames).toBeGreaterThan(48)
   })
 
-  // link2: the card's arithmetic checked at the start (src/link/exact.ts); with the XOR barrier taken out of its
-  // double-float (both adapters then give inexact sums, products and quotients) the check fails. link3: that ends only
-  // what needs the arithmetic (the tab's own linking, not wired yet): the analysis goes on, its stats say why
+  // the card's arithmetic checked after the probe (src/link/exact.ts; link2 put it at the start); with the XOR barrier
+  // taken out of its double-float (both adapters then give inexact sums, products and quotients) the check fails.
+  // link3: that ends only what needs the arithmetic (the tab's own linking, not wired yet): the analysis goes on, its
+  // stats say why
   // (the AMD part ends its analysis by the seeds' cost at its probe, before the check: card.gpu.test catches its plain
   // arithmetic)
   it.skipIf(power === 'low-power')('a card whose arithmetic is not exact keeps its analysis; the check\'s failure is said', { timeout: 180_000 }, async () => {
@@ -298,6 +299,19 @@ describe.skipIf(!have).for(['default', 'low-power'] as const)('the analyst, %s a
     const s = r.analyst.stats as unknown as { exact?: { off: number, why?: string }, frames: { scanned: number } }
     expect(s.exact?.off).toBeGreaterThan(0)
     expect(s.exact?.why).toMatch(/the card's arithmetic is not exact/)
+    expect(s.frames.scanned).toBeGreaterThan(48)
+  })
+
+  // link3 (the review of b9ab7d3): a check that THROWS (its module does not compile on the driver) is a check that
+  // failed: the analysis goes on, the stats keep the compiler's words, and the check is said not to have run
+  it.skipIf(power === 'low-power')('a check that cannot run keeps the analysis too; the stats say it did not run', { timeout: 180_000 }, async () => {
+    const r = await run({ power, from: FROM, pause: 0, seconds: 20, plain: 'broken' })
+    writeResult(`analyst-broken-${power}.json`, r)
+    expect(r.failures.analyst).toBeUndefined()
+    expect(r.ended).toBeUndefined()
+    const s = r.analyst.stats as unknown as { exact?: { off: number, why?: string, ran?: boolean }, frames: { scanned: number } }
+    expect(s.exact?.ran).toBe(false)
+    expect(s.exact?.why).toMatch(/exact arith|exact places/)
     expect(s.frames.scanned).toBeGreaterThan(48)
   })
 

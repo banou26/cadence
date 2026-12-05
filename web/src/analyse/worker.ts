@@ -19,7 +19,7 @@ import { emptyOf, keyOf, storeOf } from './store.ts'
 
 export type In =
   /** `index`: the file's video index comes in an `index` message (the player's), none is read here */
-  | { type: 'open', file?: File, url?: string, oracle: string, power?: Power, waits?: Partial<Record<Stage, number>>, tune?: Partial<Tune>, store?: boolean, every?: number, head?: Head, index?: boolean, cut?: 'reads' | 'scout' | 'nocheck', join?: [number, number], plain?: boolean }
+  | { type: 'open', file?: File, url?: string, oracle: string, power?: Power, waits?: Partial<Record<Stage, number>>, tune?: Partial<Tune>, store?: boolean, every?: number, head?: Head, index?: boolean, cut?: 'reads' | 'scout' | 'nocheck', join?: [number, number], plain?: boolean | 'broken' }
   | { type: 'index', index: Index }
   /** ahead2: this worker's end of a channel to the player, which says on it when to hold: { hold, late } */
   | { type: 'yield', port: MessagePort }

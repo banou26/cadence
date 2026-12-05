@@ -60,8 +60,9 @@ type Plan = {
   relayDelay?: number
   /** the analyst cut down (src/analyse/analyst.ts `cut`) */
   cut?: 'reads' | 'scout' | 'nocheck'
-  /** (link2) the card's arithmetic checked with its XOR barrier taken out (src/link/exact.ts) */
-  plain?: boolean
+  /** (link2) the card's arithmetic checked with its XOR barrier taken out (src/link/exact.ts); (link3) `broken`: its
+   * module does not compile */
+  plain?: boolean | 'broken'
   /** ahead2: the player tells the analyst when to hold, in this mode (src/analyse/yield.ts); `none`: no channel, the
    * analyst never holds for it (as before ahead2) */
   yield?: 'slack' | 'busy' | 'none'

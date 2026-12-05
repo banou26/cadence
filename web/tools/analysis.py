@@ -9,6 +9,7 @@ git but the small constants file.
   analysis.py sheet <snapshot src> <video> <out jpg> <frame>[:<label>] [...]
   analysis.py link <snapshot src> <commit> <out dir> <run folder> [--survey] <shot>[:<first>-<last>] [...] | attempts
   analysis.py tracks <snapshot src> <commit> <out dir> <link golden dir> <run folder> <case name> [...]
+  analysis.py spread <snapshot src> <commit> <out dir> <tracks golden dir> <case name> [...]
 
 cuts: for each range, episode.cuts run on the range alone as episode.shots runs it (episode.decode, the card), every
 small frame as `_small` made it (uint16, 3 x 270 x 480, `small.u16`), every frame's luma as `_luma` made it (float32, 135
@@ -55,6 +56,16 @@ _zoomed, _alike, _kept, _project, and the least squares of _solve) and the local
 _zoomed, _alike and estimate read as each returns. Into <out dir>/link/<case>/: `luma.f32` (every frame), `tracks.f32`
 (every region and cell map, by offset in floats) and `tracks.json` (the events in order, the tracks returned, the run's
 own record of the shot); `tracks-constants.json` beside.
+
+spread (link3, slice 4): per golden shot of `tracks` (<tracks golden dir>/<case>: link1's case.json, link2's luma.f32 and
+tracks.json), tracks.estimate run UNCHANGED (no tracer) four times on those candidates and that float32 luma, `_measure`'s
+jobs chunked as the reference chunks them (4), as it does again, one job at a time (1) and in chunks of two (2): its own
+spread when only the chunking changes (the chosen points of `_align` are a chunk's union). Into
+<out dir>/link/<case>/spread.json: each arm's tracks (model, support, held frames), whether the first arm is the tool's
+recorded tracks to the bit (the tracer changes nothing) and the second the first's (the same on two runs), and per track
+the largest corner distance (the largest of the 8 corner coordinates, px) of arms 1 and 2 from arm 4: `spread`, the
+largest, is what the tab's tracks are allowed beyond 0.05 px on a shot where it is over 0.01 (the lead's decision of
+2026-12-05); null when the arms' tracks differ in count, model or held frames.
 
 Masks are written as hex of their bits, row major over the 16 x 30 block grid, bit i in byte i >> 3 at bit i & 7.
 """
@@ -979,6 +990,76 @@ def tracks(src: str, commit: str, out: str, link_dir: str, run: str, names: list
         del full, lum32, pairs, first, got, events, trace, blobs
         torch.cuda.empty_cache()
 
+
+def spread(src: str, commit: str, out: str, gold: str, names: list[str]) -> None:
+    """See the module's head: `spread`."""
+    sys.path.insert(0, src)
+    import cadence
+    from cadence import tracks as T
+    assert cadence.__file__.startswith(src), cadence.__file__
+    torch.cuda.set_per_process_memory_fraction(7.5 / (torch.cuda.get_device_properties(0).total_memory / 2 ** 30))
+    corners = np.array([[0, 0], [1919, 0], [0, 1079], [1919, 1079]], float)
+
+    def shift(m):
+        p = np.c_[corners, np.ones(4)] @ np.asarray(m, float).reshape(3, 3).T
+        return (p[:, :2] / p[:, 2:] - corners).reshape(-1)
+
+    def held(ms):
+        return [bool(np.array_equal(ms[n], ms[n + 1])) for n in range(len(ms) - 1)]
+
+    measure, luma = T._measure, T._luma
+    for name in names:
+        t0 = time.time()
+        here = Path(gold) / name
+        case = json.loads((here / 'case.json').read_text())
+        doc = json.loads((here / 'tracks.json').read_text())
+        n = doc['n']
+        lum = np.fromfile(here / 'luma.f32', dtype='<f4').reshape(n, 1, 1, 1080, 1920)
+        lum32 = [torch.from_numpy(lum[k].copy()) for k in range(n)]
+        arrays = np.fromfile(here / 'arrays.f32', dtype='<f4')
+        cells = 135 * 240
+        pairs = [T.Pair(torch.tensor(p['matrices'], dtype=torch.float64).reshape(-1, 3, 3), list(p['models']),
+                        torch.tensor(p['supports'], dtype=torch.float32),
+                        torch.from_numpy(arrays[p['decisive']:p['decisive'] + len(p['models']) * cells].reshape(-1, 135, 240).copy()))
+                 for p in case['pairs']]
+        full = torch.cat([y.half() for y in lum32]).cuda()
+        first = T.Candidates(full, case['tau'], case['stepped'], case['stride'], pairs)
+        arms = {}
+        T._luma = lambda x: torch.cat([lum32[int(i)] for i in x.tolist()]).cuda() if x.dtype == torch.int64 else luma(x)
+        try:
+            for arm, chunk in (('4', 4), ('4 again', 4), ('1', 1), ('2', 2)):
+                T._measure = lambda *a, chunk_=chunk, **k: measure(*a, **(k | {'chunk': chunk_}))
+                got = T.estimate(Frames(n, (1080, 1920), torch.device('cuda')), first)
+                arms[arm] = [(t.model, t.support, t.matrices.cpu().numpy()) for t in got]
+        finally:
+            T._measure, T._luma = measure, luma
+        base = arms['4']
+        recorded = [np.array(t['matrices'], dtype=np.float64).reshape(-1, 3, 3) for t in doc['tracks']]
+        same = lambda a, b: len(a) == len(b) and all(x[0] == y[0] and x[1] == y[1] and np.array_equal(x[2], y[2]) for x, y in zip(a, b))
+        alike = lambda a, b: len(a) == len(b) and all(x[0] == y[0] and held(x[2]) == held(y[2]) for x, y in zip(a, b))
+        tracks = []
+        for i, (model, support, ms) in enumerate(base):
+            apart = {arm: float(max(np.abs(shift(a) - shift(b)).max() for a, b in zip(ms, arms[arm][i][2])))
+                     for arm in ('1', '2') if alike(base, arms[arm])}
+            tracks.append({'model': model, 'support': support, 'held': sum(held(ms)), 'apart': apart})
+        whole = all(alike(base, arms[a]) for a in ('1', '2'))
+        result = {
+            'commit': commit, 'case': name, 'n': n, 'stride': case['stride'],
+            'tracer changes nothing': len(base) == len(recorded) and all(x[0] == t['model'] and x[1] == t['support'] and np.array_equal(x[2], r)
+                                                                       for x, t, r in zip(base, doc['tracks'], recorded)),
+            'same on two runs': same(base, arms['4 again']),
+            'arms alike': {a: alike(base, arms[a]) for a in ('1', '2')},
+            'arms': {a: [{'model': m, 'support': sup, 'held': sum(held(ms))} for m, sup, ms in v] for a, v in arms.items()},
+            'tracks': tracks,
+            'spread': max([0.0] + [x for t in tracks for x in t['apart'].values()]) if whole else None,
+            'seconds': round(time.time() - t0, 1)}
+        folder = Path(out) / 'link' / name
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / 'spread.json').write_text(json.dumps(result, indent=1) + '\n')
+        print(json.dumps({k: result[k] for k in ('case', 'tracer changes nothing', 'same on two runs', 'arms alike', 'spread', 'seconds')}), flush=True)
+        del full, lum32, lum, pairs, first, arms
+        torch.cuda.empty_cache()
+
 if __name__ == '__main__':
     command, *rest = sys.argv[1:]
     if command == 'cuts':
@@ -993,6 +1074,8 @@ if __name__ == '__main__':
         sheet(rest[0], rest[1], rest[2], rest[3:])
     elif command == 'tracks':
         tracks(rest[0], rest[1], rest[2], rest[3], rest[4], rest[5:])
+    elif command == 'spread':
+        spread(rest[0], rest[1], rest[2], rest[3], rest[4:])
     elif command == 'link':
         survey = '--survey' in rest
         rest = [x for x in rest if x != '--survey']

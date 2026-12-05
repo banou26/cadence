@@ -15,7 +15,7 @@ const GROUPS: u32 = 8100u;   // workgroups of a reading: 60 x 135, four cells ea
 struct Params {
   count: u32, slot: u32, hold: u32, mats: u32,   // matrices in the list, the first output slot, _owned's hold, offset of the list
   t1: f32, t2: f32, told: f32, zero: f32,        // f32(tau), f32(2 tau), f32((4 + 2 * 16 / 9) tau ** 2), 0 (not foldable)
-  keep: f32, one: f32, p2: f32, p3: f32,        // f32(0.9), 1 (not foldable)
+  keep: f32, one: f32, p2: f32, p3: f32,        // f32(0.9), 1 (not foldable), carry's enter (link2), -
 }
 
 @group(0) @binding(0) var<uniform> pr: Params;
@@ -290,7 +290,8 @@ fn carry(@builtin(global_invocation_id) g: vec3u) {
   if (g.x >= CW || g.y >= CH) { return; }
   let z = pr.zero;
   let p = place(pr.mats, f32(g.x), f32(g.y), f32(CW - 1u), f32(CH - 1u));
-  var v = 0.0;
+  // (link2) `enter` where the place is not inside: 0 for the chains, 1 for _motions' wide region
+  var v = pr.p2;
   if (p.inside) {
     let fx = floor(p.ix);
     let fy = floor(p.iy);

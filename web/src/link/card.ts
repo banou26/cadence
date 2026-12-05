@@ -38,6 +38,17 @@ export type Card = Ops<number> & {
   region: (r: number) => Promise<Float32Array>
   /** a region given by the host */
   put: (cells: Float32Array) => number
+  /** (link2) a region's buffer, and a new region whose buffer the caller fills (both kept until the next settle) */
+  bufferOf: (r: number) => GPUBuffer
+  fresh: () => number
+  /** (link2) what is queued, submitted (the caller's own passes go after it) */
+  flushQueued: () => Promise<void>
+  /** (link2) the card's matrices of one submit and its passes, for the tracks' entries over vote.wgsl */
+  matrix: (m: Matrix) => number
+  matsBuffer: GPUBuffer
+  params: (p: { count?: number, slot?: number, hold?: number, mats?: number, enter?: number }) => GPUBuffer
+  passOf: () => GPUComputePassEncoder
+  flush: (asked: [GPUBuffer, number, number][]) => Promise<ArrayBuffer>
   /** the seven sums and counts of each motion of the last ask (what the tests compare) */
   last: { parts: Parts[][] }
   /** (tests) the places of every point under m: ix, iy, inside; `cells` on the 135 x 240 grid of cells */
@@ -82,10 +93,10 @@ export const cardOn = async (g: Gpu, lum: GPUBuffer[], tau: number, decisive: (q
     device.queue.writeBuffer(mats, cursor * 72, matrixWords(m))
     return cursor++
   }
-  const params = (p: { count?: number, slot?: number, hold?: number, mats?: number }) => {
+  const params = (p: { count?: number, slot?: number, hold?: number, mats?: number, enter?: number }) => {
     const d = new DataView(new ArrayBuffer(48))
     ;[p.count ?? 0, p.slot ?? 0, p.hold ?? 0, p.mats ?? 0].forEach((v, i) => d.setUint32(4 * i, v, true))
-    ;[f32(tau), f32(2 * tau), f32((4 + 2 * 16 / 9) * tau ** 2), 0, f32(0.9), 1].forEach((v, i) => d.setFloat32(16 + 4 * i, v, true))
+    ;[f32(tau), f32(2 * tau), f32((4 + 2 * 16 / 9) * tau ** 2), 0, f32(0.9), 1, p.enter ?? 0].forEach((v, i) => d.setFloat32(16 + 4 * i, v, true))
     const u = uniform(device, new Uint8Array(d.buffer))
     made.push(u)
     return u
@@ -164,10 +175,10 @@ export const cardOn = async (g: Gpu, lum: GPUBuffer[], tau: number, decisive: (q
       }
       return decisiveSums.get(key)!
     },
-    carry: (region, m) => {
+    carry: (region, m, enter = 0) => {
       const out = fresh()
       const at = matrix(finer(inverse(m), 0.5 / 4))
-      run('carry', [params({ mats: at }), undefined, undefined, mats, bufOf(region), undefined, undefined, undefined, bufOf(out)], 15, 9)
+      run('carry', [params({ mats: at, enter }), undefined, undefined, mats, bufOf(region), undefined, undefined, undefined, bufOf(out)], 15, 9)
       return out
     },
     keep: (region, q, k) => {
@@ -245,6 +256,14 @@ export const cardOn = async (g: Gpu, lum: GPUBuffer[], tau: number, decisive: (q
     },
     region: async (r) => host.get(r) ?? new Float32Array(await flush([[bufOf(r), 0, CELLS * 4]])),
     put,
+    bufferOf: bufOf,
+    fresh,
+    flushQueued: async () => { await flush([]) },
+    matrix,
+    matsBuffer: mats,
+    params,
+    passOf,
+    flush,
     last,
     places: async (m, cells) => {
       const n = cells ? CELLS : 518400

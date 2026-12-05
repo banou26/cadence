@@ -1,0 +1,197 @@
+/** The tracks' measurements on the card (src/wgsl/tracks.wgsl over link1's vote.wgsl, src/wgsl/measure.wgsl): the
+ * `TrackOps` of src/link/solve.ts over a shot's every frame. Regions are link1's card's (src/link/card.ts). The
+ * contract: out/agents/link2/browser.md. */
+
+import type { Gpu } from '../device.ts'
+import type { Matrix } from '../seeds/host.ts'
+import type { Card } from './card.ts'
+import type { TrackOps } from './solve.ts'
+
+import { bind, pipeline, storage, uniform } from '../device.ts'
+import { f32 } from '../host.ts'
+import arithmetic from '../wgsl/arithmetic.wgsl?raw'
+import tracksWgsl from '../wgsl/tracks.wgsl?raw'
+import voteWgsl from '../wgsl/vote.wgsl?raw'
+import { finer, inverse, mul } from './chains.ts'
+import { alignOn } from './measure.ts'
+
+const CELLS = 32400
+const PW = 960, PH = 540
+const translation = (dx: number, dy: number): Matrix => [1, 0, dx, 0, 1, dy, 0, 0, 1]
+
+/** torch.round: half to even. */
+export const roundEven = (x: number) => {
+  const r = Math.round(x)
+  return Math.abs(x % 1) === 0.5 && r % 2 !== 0 ? r - 1 : r
+}
+
+/** The ops over `frames` (every frame's f16 luma buffer, two halves a word), their f32 luma (`_measure`'s, one buffer
+ * a frame, 1920 x 1080), on `card` (link1's, made over the same frames). */
+export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: (q: number) => GPUBuffer, tau: number) => {
+  const { device } = g
+  const code = arithmetic + '\n' + voteWgsl + '\n' + tracksWgsl
+  const make = (e: string) => pipeline(device, `tracks ${e}`, code, {}, e)
+  const pipes = { strict: await make('strict'), free: await make('free'), quarter: await make('quarter'), level: await make('level'), cost: await make('cost'), held: await make('held'), times: await make('times') }
+  const al = await alignOn(g)
+  const parts = storage(device, 8100 * 3 * 4)
+  const mask = storage(device, PW * PH * 4)
+  const maps = { a: storage(device, 1920 * 1080 * 4), b: storage(device, 1920 * 1080 * 4) }
+  const q4 = { a: storage(device, 480 * 270 * 4), b: storage(device, 480 * 270 * 4) }
+  const stats = { holds: 0, strict: 0, refined: 0, measures: 0, searches: 0, held: 0, reads: 0 }
+  const made: GPUBuffer[] = []
+  const params = (over: { mats?: number, count?: number, hold?: number, keep?: number, p2?: number, p3?: number }) => {
+    const d = new DataView(new ArrayBuffer(48))
+    ;[over.count ?? 0, 0, over.hold ?? 0, over.mats ?? 0].forEach((v, i) => d.setUint32(4 * i, v, true))
+    ;[f32(tau), f32(2 * tau), f32((4 + 2 * 16 / 9) * tau ** 2), 0, over.keep ?? 0, 1, over.p2 ?? 0, over.p3 ?? 0].forEach((v, i) => d.setFloat32(16 + 4 * i, v, true))
+    const u = uniform(device, new Uint8Array(d.buffer))
+    made.push(u)
+    return u
+  }
+  const run = (entry: keyof typeof pipes, res: (GPUBuffer | undefined)[], x: number, y = 1) => {
+    const p = card.passOf()
+    p.setPipeline(pipes[entry])
+    p.setBindGroup(0, bind(device, pipes[entry], res))
+    p.dispatchWorkgroups(x, y)
+  }
+  const settle = () => { for (const b of made.splice(0)) b.destroy() }
+
+  /** _strict on pair q of the nine readings a quarter pixel about m, and the sums of _holds and _redrawn on `region` */
+  const strictSums = async (q: number, m: Matrix, region: number) => {
+    stats.strict++
+    const at = card.matrix(mul(translation(-0.25, -0.25), m))
+    for (const dx of [-0.25, 0, 0.25]) for (const dy of [-0.25, 0, 0.25]) if (dx !== -0.25 || dy !== -0.25) card.matrix(mul(translation(dx, dy), m))
+    run('strict', [params({ mats: at, keep: f32(0.1) }), frames[q], frames[q + 1], card.matsBuffer, card.bufferOf(region), parts], 60, 135)
+    const data = new Float32Array(await card.flush([[parts, 0, 8100 * 3 * 4]]))
+    stats.reads++
+    settle()
+    let held = 0, off = 0, w = 0
+    for (let k = 0; k < 8100; k++) { held += data[3 * k]!; off += data[3 * k + 1]!; w += data[3 * k + 2]! }
+    return { held: f32(held) / 16, share: f32(off) / Math.max(f32(w), 1e-9) }
+  }
+
+  const levelOf = (frame: GPUBuffer, out: GPUBuffer, full: boolean) => {
+    run('level', [params({ hold: full ? 1 : 0 }), frame, undefined, undefined, undefined, undefined, undefined, undefined, out], full ? 120 : 60, full ? 68 : 34)
+  }
+
+  const ops: TrackOps<number> = {
+    vote: async (q, region, m, base) => (await card.ask(q, region, [{ seen: region, base, ms: [m] }])).answers[0]![0]!,
+    holds: async (q, region, m) => { stats.holds++; return (await strictSums(q, m, region)).held },
+    redrawnShare: async (q, m, region) => (await strictSums(q, m, region)).share,
+    refined: async (q, region, m, model) => {
+      stats.refined++
+      levelOf(frames[q]!, maps.a, false)
+      levelOf(frames[q + 1]!, maps.b, false)
+      await card.flushQueued()
+      const [r] = await al.align({ w: PW, h: PH, a: maps.a, b: maps.b }, [{ m: finer(m, 0.5), map: card.bufferOf(region), width: 240, factor: 4, cells: CELLS }], model, tau / 2, 10)
+      return finer(r!, 2.0)
+    },
+    measure: async (jobs, model) => {
+      // the reference's chunks of 4 (each chunk's chosen points its jobs' union), every chunk in as few submits as the
+      // card's measured time allows (link3; link2 read back each step of each chunk)
+      const chunks = []
+      for (let i = 0; i < jobs.length; i += 4) chunks.push(jobs.slice(i, i + 4).map((j) => ({ a: luma32(j.q), b: luma32(j.q + j.span), m: j.init, map: card.bufferOf(j.region), width: 240, factor: 8, cells: CELLS })))
+      stats.measures += chunks.length
+      await card.flushQueued()
+      return (await al.alignMany({ w: 1920, h: 1080 }, chunks, model, tau, 6)).flat()
+    },
+    search: async (q, start, region, others, model) => {
+      stats.searches++
+      // _free: textured and not explained by the identity to q + 1, nor by another track to a neighbour
+      run('free', [params({ mats: card.matrix([1, 0, 0, 0, 1, 0, 0, 0, 1]) }), frames[q], frames[q + 1], card.matsBuffer, undefined, undefined, undefined, undefined, undefined, undefined, mask], 60, 34)
+      for (const e of [q - 1, q + 1]) {
+        if (!others.length || e < 0 || e >= frames.length) continue
+        const at = card.matrix(mul(others[0]![e]!, inverse(others[0]![q]!)))
+        for (const o of others.slice(1)) card.matrix(mul(o[e]!, inverse(o[q]!)))
+        run('free', [params({ mats: at, hold: 1, count: others.length }), frames[q], frames[e], card.matsBuffer, undefined, undefined, undefined, undefined, undefined, undefined, mask], 60, 34)
+      }
+      const free = new Uint32Array(await card.flush([[mask, 0, PW * PH * 4]]))
+      stats.reads++
+      settle()
+      const cells = await card.region(region)
+      const ys: number[] = [], xs: number[] = []
+      for (let y = 0; y < PH; y++) for (let x = 0; x < PW; x++) if (free[y * PW + x] && cells[Math.floor(y / 4) * 240 + Math.floor(x / 4)]! > 0.5) { ys.push(y); xs.push(x) }
+      if (ys.length < 2000) return null
+      const s = start
+      const sh = shiftOf(s)
+      const reach = Math.ceil((3 + sh.reduce((a, v) => Math.max(a, Math.abs(v)), 0)) / 4)
+      const k = Math.max(1, Math.floor(ys.length / 16384))
+      const pts: number[] = []
+      for (let i = 0; i < ys.length; i += k) {
+        const x = 2 * xs[i]! + 0.5, y = 2 * ys[i]! + 0.5
+        const d = s[6]! * x + s[7]! * y + s[8]!
+        const sx = (s[0]! * x + s[1]! * y + s[2]!) / d, sy = (s[3]! * x + s[4]! * y + s[5]!) / d
+        pts.push(Math.min(Math.max(roundEven((x - 1.5) / 4), 0), 479), Math.min(Math.max(roundEven((y - 1.5) / 4), 0), 269), roundEven((sx - 1.5) / 4), roundEven((sy - 1.5) / 4))
+      }
+      const n = pts.length / 4
+      const side = 2 * reach + 1
+      const ptsBuf = storage(device, new Int32Array(pts)), costs = storage(device, side * side * 8), win = uniform(device, new Int32Array([reach, n, 0, 0]))
+      made.push(ptsBuf, costs, win)
+      run('quarter', [undefined, frames[q], undefined, undefined, undefined, undefined, undefined, undefined, q4.a], 30, 17)
+      run('quarter', [undefined, frames[q + 1], undefined, undefined, undefined, undefined, undefined, undefined, q4.b], 30, 17)
+      await card.flushQueued()
+      run('cost', [params({ p2: f32(1 / (2 * tau)) }), undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, q4.a, q4.b, ptsBuf, costs, win], side * side)
+      const c = new Float32Array(await card.flush([[costs, 0, side * side * 8]]))
+      stats.reads++
+      settle()
+      let best = 0, least = Infinity
+      for (let i = 0; i < side * side; i++) {
+        const v = c[2 * i + 1]! >= n / 2 ? f32(c[2 * i]! / Math.max(c[2 * i + 1]!, 1)) : Infinity
+        if (v < least) { least = v; best = i }
+      }
+      const grid: [number, number] = [best % side - reach, Math.floor(best / side) - reach]
+      // the parts: the free points by y when they spread as far in y as in x (unbiased std), else by x; three
+      const std = (v: number[]) => { const m = v.reduce((a, b) => a + b, 0) / v.length; return Math.sqrt(v.reduce((a, b) => a + (b - m) ** 2, 0) / (v.length - 1)) }
+      const by = std(ys) >= std(xs) ? ys : xs
+      const order = by.map((v, i) => [v, i] as const).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map(([, i]) => i)
+      const third = Math.floor(order.length / 3), extra = order.length % 3
+      const masks = [new Float32Array(PW * PH), new Float32Array(PW * PH), new Float32Array(PW * PH), new Float32Array(PW * PH)]
+      ys.forEach((y, i) => { masks[0]![y * PW + xs[i]!] = 1 })
+      let from = 0
+      for (let p = 0; p < 3; p++) {
+        const len = third + (p < extra ? 1 : 0)
+        for (const i of order.slice(from, from + len)) masks[p + 1]![ys[i]! * PW + xs[i]!] = 1
+        from += len
+      }
+      const maskBufs = masks.map((m) => storage(device, m))
+      made.push(...maskBufs)
+      let ms: Matrix[] = Array.from({ length: 4 }, () => mul(translation(4 * grid[0], 4 * grid[1]), s))
+      for (const f of [2, 1]) {
+        if (f === 2) { levelOf(frames[q]!, maps.a, false); levelOf(frames[q + 1]!, maps.b, false) } else { levelOf(frames[q]!, maps.a, true); levelOf(frames[q + 1]!, maps.b, true) }
+        await card.flushQueued()
+        const lv = f === 2 ? { w: PW, h: PH } : { w: 1920, h: 1080 }
+        const got = await al.align({ ...lv, a: maps.a, b: maps.b }, ms.map((m, i) => ({ m: finer(m, 1 / f), map: maskBufs[i]!, width: PW, factor: f === 2 ? 1 : 2, cells: PW * PH })), model, tau / f, 10)
+        ms = got.map((m) => finer(m, f))
+      }
+      // the free points' share of each cell (avg_pool2d of the free map by 4)
+      const share = new Float32Array(CELLS)
+      ys.forEach((y, i) => { const c2 = Math.floor(y / 4) * 240 + Math.floor(xs[i]! / 4); share[c2] = share[c2]! + 1 })
+      for (let c2 = 0; c2 < CELLS; c2++) share[c2] = share[c2]! * 0.0625
+      settle()
+      return { reach, best: grid, found: ms, cells: card.put(share) }
+    },
+    carry: (region, m, enter) => card.carry(region, m, enter),
+    heldOf: async (q, trend) => {
+      stats.held++
+      const out = card.fresh()
+      const at = card.matrix([1, 0, 0, 0, 1, 0, 0, 0, 1])
+      card.matrix(trend)
+      run('held', [params({ mats: at, p2: f32(1 / tau), p3: f32(tau ** 2) }), frames[q], frames[q + 1], card.matsBuffer, undefined, undefined, undefined, undefined, card.bufferOf(out)], Math.ceil(CELLS / 64))
+      return out
+    },
+    times: (a, b) => {
+      const out = card.fresh()
+      run('times', [params({}), undefined, undefined, undefined, card.bufferOf(a), undefined, undefined, undefined, card.bufferOf(out), card.bufferOf(b)], Math.ceil(CELLS / 256))
+      return out
+    },
+  }
+  const destroy = () => { for (const b of [parts, mask, maps.a, maps.b, q4.a, q4.b]) b.destroy(); al.destroy() }
+  return { ops, stats, align: al, destroy }
+}
+
+const shiftOf = (m: Matrix) => {
+  const c = [[0, 0], [1919, 0], [0, 1079], [1919, 1079]]
+  return c.flatMap(([x, y]) => {
+    const d = x! * m[6]! + y! * m[7]! + m[8]!
+    return [(x! * m[0]! + y! * m[1]! + m[2]!) / d - x!, (x! * m[3]! + y! * m[4]! + m[5]!) / d - y!]
+  })
+}

@@ -1,0 +1,121 @@
+/// <reference types="node" />
+import type { Browser, Page } from 'playwright'
+
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { chromium } from 'playwright'
+import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test'
+
+import { rig, writeResult } from '../rig.ts'
+import { GOLDEN, TRACK_CASES } from './tracks-golden.ts'
+
+// The tracks on the card (src/link/tracks.ts, measure.ts, src/wgsl/measure.wgsl, tracks.wgsl) against the reference's
+// golden shots (web/tools/analysis.py tracks), on both adapters, at the equality of slice 4 (analysis1 spec 2.3): fed
+// the reference's inputs every pair motion of _motions within 0.02 px at the corners, every vote within 1e-4; fed the
+// reference's chains, candidates and luma, every track's model, held frames and verdicts the reference's, its matrices
+// within 0.05 px, _misses within 0.01 px, _redrawn and _zoomed within 0.002, the join's decisions the reference's.
+// (link3, the lead's decision of 2026-12-05 on link2's stop mark) A shot whose reference's own tracks move by more than
+// 0.01 px when only the chunking of _measure's jobs changes (its chosen points are a chunk's union: web/tools/
+// analysis.py spread, `spread.json` beside the case) holds its matrices within ITS SPREAD PLUS 0.05 px; nothing else is
+// loosened. The shots that take the wider bound are named in the test's title with their spread. The same of (b)'s
+// steps: 0.25 px, or the shot's step spread (the same, of a frame's step) plus 0.25 where its spread is over 0.01.
+
+/** A shot's bound on its tracks' matrices (px at the corners): 0.05, or its spread plus 0.05 where the spread is over
+ * 0.01. A shot with no spread recorded, or whose chunkings differ in more than the matrices, takes 0.05. */
+const boundOf = (name: string) => {
+  const f = join(GOLDEN, 'link', name, 'spread.json')
+  const { spread, 'step spread': steps } = existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) as { spread: number | null, 'step spread': number | null } : { spread: null, 'step spread': null }
+  return spread !== null && spread > 0.01 ? { bound: spread + 0.05, spread, stepBound: (steps ?? 0) + 0.25, steps } : { bound: 0.05, spread, stepBound: 0.25, steps }
+}
+const WHOLE = TRACK_CASES.map((name) => ({ name, ...boundOf(name) }))
+const titled = WHOLE.map((w) => [w.name, w.bound > 0.05 ? `within ${w.bound.toFixed(3)} px (its spread ${w.spread!.toFixed(3)} plus 0.05)` : 'within 0.05 px'] as const)
+
+let browser: Browser, page: Page
+beforeAll(async () => {
+  const { cdp, url } = rig()
+  browser = await chromium.connectOverCDP(cdp, { timeout: 20_000 })
+  page = await (browser.contexts()[0] ?? await browser.newContext()).newPage()
+  await page.goto(`${url}/harness/tracks.html`, { timeout: 30_000 })
+  await page.waitForFunction(() => 'tracks' in window, undefined, { timeout: 30_000 })
+})
+afterAll(async () => { await page?.close(); await browser?.close() })
+
+type Entries = Record<'tracksParts' | 'tracksWhole' | 'tracksOwn', (...a: unknown[]) => unknown>
+const call = async <T>(name: keyof Entries, ...args: unknown[]) =>
+  (await page.evaluate(([n, a]) => ((window as unknown as { tracks: Entries }).tracks[n as keyof Entries])(...(a as unknown[])), [name, args] as const)) as T
+
+type Parts = { measures: number, measureLargest: number, refinedLargest: number, holdsRel: number, voteLargest: number, searches: number, searchesSame: number, searchLargest: number, heldOff: number, carryLargest: number, uncaptured: string[] }
+type Cost = { align: { longestGpu: number }, card: { longestGpu: number }, chains?: { longestGpu: number } }
+type Whole = {
+  count: [number, number], tracks: { model: [string, string], support: [number, number], matrices?: number, steps?: number, heldSame?: boolean }[],
+  kept: [boolean[], boolean[]], alike: [boolean[], boolean[]], tests: Record<'misses' | 'redrawn' | 'zoomed', [number[], number[]]>, identity: [number, number], cost: Cost, uncaptured: string[]
+}
+
+describe.skipIf(!TRACK_CASES.length).for(['default', 'low-power'] as const)('the tracks on %s', (power) => {
+  it.for(TRACK_CASES)('%s: every measurement fed the reference\'s inputs', { timeout: 1_800_000 }, async (name) => {
+    const r = await call<Parts>('tracksParts', power, name)
+    writeResult(`tracks-parts-${name}-${power}.json`, r)
+    expect(r.uncaptured).toEqual([])
+    expect(r.measureLargest).toBeLessThanOrEqual(0.02)
+    expect(r.refinedLargest).toBeLessThanOrEqual(0.02)
+    expect(r.voteLargest).toBeLessThanOrEqual(1e-4)
+    expect(r.heldOff).toBe(0)
+    expect(r.carryLargest).toBeLessThanOrEqual(1.2e-7)
+    expect(r.searchesSame).toBe(r.searches)
+    expect(r.searchLargest).toBeLessThanOrEqual(0.02)
+  })
+
+  it.for(titled)('%s: estimate after the chains fed the reference\'s chains, candidates and luma, its matrices %s', { timeout: 1_800_000 }, async ([name]) => {
+    const { bound } = WHOLE.find((w) => w.name === name)!
+    const r = await call<Whole>('tracksWhole', power, name)
+    writeResult(`tracks-whole-${name}-${power}.json`, r)
+    expect(r.uncaptured).toEqual([])
+    expect(r.count[0]).toBe(r.count[1])
+    expect(r.kept[0]).toEqual(r.kept[1])
+    expect(r.alike[0]).toEqual(r.alike[1])
+    for (const t of r.tracks) {
+      expect(t.model[0]).toBe(t.model[1])
+      expect(t.support[0]).toBe(t.support[1])
+      if (t.matrices === undefined) continue
+      expect(t.heldSame).toBe(true)
+      expect(t.matrices).toBeLessThanOrEqual(bound)
+    }
+    // the integrated GPU: every submit awaited, on its clock under 100 ms (the alignments' and the card's)
+    if (power === 'low-power') {
+      expect(r.cost.align.longestGpu).toBeLessThan(100)
+      expect(r.cost.card.longestGpu).toBeLessThan(100)
+    }
+    const [mine, ref] = [r.tests.misses[0], r.tests.misses[1]]
+    expect(mine.length).toBe(ref.length)
+    mine.forEach((v, i) => expect(Math.abs(v - ref[i]!)).toBeLessThanOrEqual(0.01))
+    for (const k of ['redrawn', 'zoomed'] as const) {
+      expect(r.tests[k][0].length).toBe(r.tests[k][1].length)
+      r.tests[k][0].forEach((v, i) => expect(Math.abs(v - r.tests[k][1][i]!)).toBeLessThanOrEqual(0.002))
+    }
+  })
+
+  // (link3, slice 4 (b)) fed the tab's own chains (link1's, of the reference's candidates and luma): the same tracks
+  // found, every step within 0.25 px
+  const owned = WHOLE.map((w) => [w.name, w.stepBound > 0.25 ? `within ${w.stepBound.toFixed(3)} px (its step spread ${w.steps!.toFixed(3)} plus 0.25)` : 'within 0.25 px'] as const)
+  it.for(owned)('%s: estimate after the tab\'s own chains: the same tracks, every step %s', { timeout: 1_800_000 }, async ([name]) => {
+    const { stepBound } = WHOLE.find((w) => w.name === name)!
+    const r = await call<Whole & { chainsSame: boolean }>('tracksOwn', power, name)
+    writeResult(`tracks-own-${name}-${power}.json`, r)
+    expect(r.uncaptured).toEqual([])
+    expect(r.chainsSame).toBe(true)
+    expect(r.count[0]).toBe(r.count[1])
+    expect(r.kept[0]).toEqual(r.kept[1])
+    expect(r.alike[0]).toEqual(r.alike[1])
+    for (const t of r.tracks) {
+      expect(t.model[0]).toBe(t.model[1])
+      if (t.matrices === undefined) continue
+      expect(t.heldSame).toBe(true)
+      expect(t.steps).toBeLessThanOrEqual(stepBound)
+    }
+    if (power === 'low-power') {
+      expect(r.cost.align.longestGpu).toBeLessThan(100)
+      expect(r.cost.card.longestGpu).toBeLessThan(100)
+      expect(r.cost.chains!.longestGpu).toBeLessThan(100)
+    }
+  })
+})

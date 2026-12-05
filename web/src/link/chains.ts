@@ -43,8 +43,8 @@ export type Ops<R> = {
   /** pair q's candidate k's decisive cells as a region, and their sum */
   decisive: (q: number, k: number) => R
   decisiveSum: (q: number, k: number) => number
-  /** tracks._carry(region, m) */
-  carry: (region: R, m: Matrix) => R
+  /** tracks._carry(region, m, enter): `enter` (0 by default) where the place is not inside */
+  carry: (region: R, m: Matrix, enter?: number) => R
   /** max(region * f32(0.9), decisive(q, k)) */
   keep: (region: R, q: number, k: number) => R
   ask: (q: number, region: R, asks: Ask<R>[]) => Promise<{ sum: number, answers: number[][][] }>

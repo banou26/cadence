@@ -105,6 +105,8 @@ describe('the order on made up tracks', () => {
     expect(frontOf([10, 20, 30, 40, 50, 100, 0, 100], true)).toMatchObject({ count: 30, proves: [false, true] })
     // both under DRAWN: both prove
     expect(frontOf([10, 20, 30, 40, 1, 100, 2, 100], true).count).toBe(40)
+    // both over DRAWN and equal: each is at most the other's, both prove
+    expect(frontOf([10, 20, 30, 40, 50, 100, 50, 100], true)).toMatchObject({ count: 40, proves: [true, true] })
   })
 })
 

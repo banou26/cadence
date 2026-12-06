@@ -18,14 +18,19 @@ import { GOLDEN, TRACK_CASES } from './tracks-golden.ts'
 // 0.01 px when only the chunking of _measure's jobs changes (its chosen points are a chunk's union: web/tools/
 // analysis.py spread, `spread.json` beside the case) holds its matrices within ITS SPREAD PLUS 0.05 px; nothing else is
 // loosened. The shots that take the wider bound are named in the test's title with their spread. The same of (b)'s
-// steps: 0.25 px, or the shot's step spread (the same, of a frame's step) plus 0.25 where its spread is over 0.01.
+// steps (the lead's decision of 2026-12-06): 0.25 px, or the shot's STEP spread (the same, of a frame's step) plus 0.25
+// where that step spread is over 0.01, whatever its matrices' spread.
 
-/** A shot's bound on its tracks' matrices (px at the corners): 0.05, or its spread plus 0.05 where the spread is over
- * 0.01. A shot with no spread recorded, or whose chunkings differ in more than the matrices, takes 0.05. */
+/** A shot's bounds (px at the corners): on its tracks' matrices 0.05, or its spread plus 0.05 where the spread is over
+ * 0.01; on its steps 0.25, or its step spread plus 0.25 where the step spread is over 0.01. A shot with no spread
+ * recorded, or whose chunkings differ in more than the matrices, takes 0.05 and 0.25. */
 const boundOf = (name: string) => {
   const f = join(GOLDEN, 'link', name, 'spread.json')
   const { spread, 'step spread': steps } = existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) as { spread: number | null, 'step spread': number | null } : { spread: null, 'step spread': null }
-  return spread !== null && spread > 0.01 ? { bound: spread + 0.05, spread, stepBound: (steps ?? 0) + 0.25, steps } : { bound: 0.05, spread, stepBound: 0.25, steps }
+  return {
+    bound: spread !== null && spread > 0.01 ? spread + 0.05 : 0.05, spread,
+    stepBound: steps !== null && steps > 0.01 ? steps + 0.25 : 0.25, steps,
+  }
 }
 const WHOLE = TRACK_CASES.map((name) => ({ name, ...boundOf(name) }))
 const titled = WHOLE.map((w) => [w.name, w.bound > 0.05 ? `within ${w.bound.toFixed(3)} px (its spread ${w.spread!.toFixed(3)} plus 0.05)` : 'within 0.05 px'] as const)

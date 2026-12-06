@@ -13,12 +13,16 @@ import { caseOf, GOLDEN, ORDER_CASES } from './order-golden.ts'
 // reference's golden shots (web/tools/analysis.py order), on both adapters, at the equality of slice 5 (analysis1 spec
 // 2.4, 2.5), fed the reference's frames and tracks: tau to the bit where its track's steps are translations; every
 // sampled frame's front count within 200 pixels (0.01% of the frame); the share's side of 0.5% and the order with its
-// reason the reference's, but on a shot whose share lies within 0.05% of the bound (`near`: named in the title, not
+// reason the reference's, but on a shot whose share lies within 200 pixels' mean of the bound (named in the title, not
 // held to a side). On the integrated GPU every submit is awaited and under 100 ms of its clock.
+// (wire2) The naming width is what the counts' bound allows a share to move: each sampled frame's mean within 200 / N,
+// so their median too. The case's `near` (the spec's 0.05%, 1,037 pixels) named 24 of the 40 golden shots, while the
+// card's shares lie within 4 pixels' mean (1.9e-6) of the reference's on every case: this width names 5.
 
+const nearOf = (share: number, size: [number, number]) => Math.abs(share - 0.005) <= 200 / (size[0] * size[1])
 const titled = ORDER_CASES.map((name) => {
   const c = caseOf(name)
-  return [name, c.near ? `NEAR the bound (share ${(100 * c.share).toFixed(3)}%): not held to a side` : `share ${(100 * c.share).toFixed(3)}%, held to its side`] as const
+  return [name, nearOf(c.share, c.size) ? `NEAR the bound (share ${(100 * c.share).toFixed(4)}%): not held to a side` : `share ${(100 * c.share).toFixed(4)}%, held to its side`] as const
 })
 
 // (slice 5, 3) the golden shots that are also golden shots of the tracks (link3's, $CADENCE_GOLDEN/link/<name>): the
@@ -86,7 +90,7 @@ describe.skipIf(!ORDER_CASES.length).for(['default', 'low-power'] as const)('the
       }
     }
     // the order (and so the share's side) held; the reason's two decimals of a percent are reported, not held
-    if (!r.order.near) expect(r.order.mine.order).toEqual(r.order.ref.order)
+    if (!nearOf(r.order.share, caseOf(name).size)) expect(r.order.mine.order).toEqual(r.order.ref.order)
     if (power === 'low-power') expect(r.cost.longestGpu).toBeLessThan(100)
   })
 

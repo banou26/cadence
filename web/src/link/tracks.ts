@@ -116,18 +116,10 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
       for (let y = 0; y < PH; y++) for (let x = 0; x < PW; x++) if (free[y * PW + x] && cells[Math.floor(y / 4) * 240 + Math.floor(x / 4)]! > 0.5) { ys.push(y); xs.push(x) }
       // (order1) every search's free points, and the ones under `least` counted: what the reference's locals record
       stats.free.push(ys.length)
-      if (ys.length < 2000) { stats.least++; return null }
+      if (tooFew(ys.length)) { stats.least++; return null }
       const s = start
-      const sh = shiftOf(s)
-      const reach = Math.ceil((3 + sh.reduce((a, v) => Math.max(a, Math.abs(v)), 0)) / 4)
-      const k = Math.max(1, Math.floor(ys.length / 16384))
-      const pts: number[] = []
-      for (let i = 0; i < ys.length; i += k) {
-        const x = 2 * xs[i]! + 0.5, y = 2 * ys[i]! + 0.5
-        const d = s[6]! * x + s[7]! * y + s[8]!
-        const sx = (s[0]! * x + s[1]! * y + s[2]!) / d, sy = (s[3]! * x + s[4]! * y + s[5]!) / d
-        pts.push(Math.min(Math.max(roundEven((x - 1.5) / 4), 0), 479), Math.min(Math.max(roundEven((y - 1.5) / 4), 0), 269), roundEven((sx - 1.5) / 4), roundEven((sy - 1.5) / 4))
-      }
+      const reach = reachOf(s)
+      const pts = pointsOf(ys, xs, s)
       const n = pts.length / 4
       const side = 2 * reach + 1
       // (wire2) the window's rows in bands, each band its own submit, awaited and timed: its height by the slowest ms a
@@ -153,25 +145,11 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
       const c = new Float32Array(await card.flush([[costs, 0, side * side * 8]]))
       stats.reads++
       settle()
-      let best = 0, least = Infinity
-      for (let i = 0; i < side * side; i++) {
-        const v = c[2 * i + 1]! >= n / 2 ? f32(c[2 * i]! / Math.max(c[2 * i + 1]!, 1)) : Infinity
-        if (v < least) { least = v; best = i }
-      }
+      const best = bestOf(c, n)
       const grid: [number, number] = [best % side - reach, Math.floor(best / side) - reach]
-      // the parts: the free points by y when they spread as far in y as in x (unbiased std), else by x; three
-      const std = (v: number[]) => { const m = v.reduce((a, b) => a + b, 0) / v.length; return Math.sqrt(v.reduce((a, b) => a + (b - m) ** 2, 0) / (v.length - 1)) }
-      const by = std(ys) >= std(xs) ? ys : xs
-      const order = by.map((v, i) => [v, i] as const).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map(([, i]) => i)
-      const third = Math.floor(order.length / 3), extra = order.length % 3
       const masks = [new Float32Array(PW * PH), new Float32Array(PW * PH), new Float32Array(PW * PH), new Float32Array(PW * PH)]
       ys.forEach((y, i) => { masks[0]![y * PW + xs[i]!] = 1 })
-      let from = 0
-      for (let p = 0; p < 3; p++) {
-        const len = third + (p < extra ? 1 : 0)
-        for (const i of order.slice(from, from + len)) masks[p + 1]![ys[i]! * PW + xs[i]!] = 1
-        from += len
-      }
+      partsOf(ys, xs).forEach((part, p) => { for (const i of part) masks[p + 1]![ys[i]! * PW + xs[i]!] = 1 })
       const maskBufs = masks.map((m) => storage(device, m))
       made.push(...maskBufs)
       let ms: Matrix[] = Array.from({ length: 4 }, () => mul(translation(4 * grid[0], 4 * grid[1]), s))
@@ -206,6 +184,55 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
   }
   const destroy = () => { for (const b of [parts, mask, maps.a, maps.b, q4.a, q4.b]) b.destroy(); al.destroy() }
   return { ops, stats, align: al, destroy }
+}
+
+/** _search stops under LEAST free points. */
+export const LEAST = 2000
+export const tooFew = (points: number) => points < LEAST
+
+/** _search's window: ceil((3 + the start's largest shift at a corner) / 4) quarter pixels each way. */
+export const reachOf = (s: Matrix) => Math.ceil((3 + shiftOf(s).reduce((a, v) => Math.max(a, Math.abs(v)), 0)) / 4)
+
+/** _search's points: every k-th free point (k = max(1, len // 16384)), each (x, y) of its quarter size place and of
+ * the start's moved place, rounded half to even (the first two clipped to the quarter frame). */
+export const pointsOf = (ys: number[], xs: number[], s: Matrix) => {
+  const k = Math.max(1, Math.floor(ys.length / 16384))
+  const pts: number[] = []
+  for (let i = 0; i < ys.length; i += k) {
+    const x = 2 * xs[i]! + 0.5, y = 2 * ys[i]! + 0.5
+    const d = s[6]! * x + s[7]! * y + s[8]!
+    const sx = (s[0]! * x + s[1]! * y + s[2]!) / d, sy = (s[3]! * x + s[4]! * y + s[5]!) / d
+    pts.push(Math.min(Math.max(roundEven((x - 1.5) / 4), 0), 479), Math.min(Math.max(roundEven((y - 1.5) / 4), 0), 269), roundEven((sx - 1.5) / 4), roundEven((sy - 1.5) / 4))
+  }
+  return pts
+}
+
+/** _search's least cost: over the shifts whose inside count is at least half the `n` points, the least mean (the
+ * first of equals); its index (j side + i). `c`: per shift its sum and its count. */
+export const bestOf = (c: Float32Array, n: number) => {
+  let best = 0, least = Infinity
+  for (let i = 0; i < c.length / 2; i++) {
+    const v = c[2 * i + 1]! >= n / 2 ? f32(c[2 * i]! / Math.max(c[2 * i + 1]!, 1)) : Infinity
+    if (v < least) { least = v; best = i }
+  }
+  return best
+}
+
+/** _search's three parts of the free points: sorted by y when they spread at least as far in y as in x (unbiased
+ * standard deviation), else by x (ties by index), cut in thirds, the first ones a point longer. */
+export const partsOf = (ys: number[], xs: number[]) => {
+  const std = (v: number[]) => { const m = v.reduce((a, b) => a + b, 0) / v.length; return Math.sqrt(v.reduce((a, b) => a + (b - m) ** 2, 0) / (v.length - 1)) }
+  const by = std(ys) >= std(xs) ? ys : xs
+  const order = by.map((v, i) => [v, i] as const).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map(([, i]) => i)
+  const third = Math.floor(order.length / 3), extra = order.length % 3
+  const parts: number[][] = []
+  let from = 0
+  for (let p = 0; p < 3; p++) {
+    const len = third + (p < extra ? 1 : 0)
+    parts.push(order.slice(from, from + len))
+    from += len
+  }
+  return parts
 }
 
 const shiftOf = (m: Matrix) => {

@@ -37,6 +37,10 @@ export const updateOf = (q: number[], model: string, w: number, h: number): Matr
   return mul(mul(c, d), inverse(c))
 }
 
+/** tracks._align's loss scale over `iters` steps, falling from 8 times `scale` to `scale`: the f32 of its inverse a
+ * step. */
+export const lossInvs = (scale: number, iters: number) => Array.from({ length: iters }, (_, it) => f32(1 / (scale * 8 ** (1 - it / Math.max(iters - 1, 1)))))
+
 /** The double-float words of a double: its f32 and the f32 of what is left. */
 export const dfWords = (x: number): [number, number] => {
   const hi = f32(x)
@@ -137,7 +141,7 @@ export const alignOn = async (g: Gpu) => {
     const made: GPUBuffer[] = []
     const consts = storage(device, constsOf(level))
     made.push(consts)
-    const invs = Array.from({ length: iters }, (_, it) => f32(1 / (scale * 8 ** (1 - it / Math.max(iters - 1, 1)))))
+    const invs = lossInvs(scale, iters)
     const nexts = invs.map((_, it) => { const u = uniform(device, new Float32Array([invs[it + 1] ?? 0, 0, 0, 0])); made.push(u); return u })
     const size = level.w * level.h
     const out: Matrix[][] = []

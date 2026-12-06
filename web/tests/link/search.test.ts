@@ -1,0 +1,67 @@
+import { describe, expect, it } from 'vite-plus/test'
+
+import { dfWords, lossInvs, updateOf } from '../../src/link/measure.ts'
+import { bestOf, partsOf, pointsOf, reachOf, roundEven, tooFew } from '../../src/link/tracks.ts'
+
+// (wire2, T3: the review of eb93f31) the host's rules of the tracks' card (src/link/tracks.ts `_search`, src/link/
+// measure.ts `_align`), with made up numbers, each red under the mutation the review named: no golden folder, no card.
+
+const f32 = Math.fround
+
+describe('_search on the host', () => {
+  it('stops under 2,000 free points, not at 2,000', () => {
+    expect(tooFew(1999)).toBe(true)
+    expect(tooFew(2000)).toBe(false)
+  })
+  it('its least cost: a shift whose inside count is exactly half the points counts', () => {
+    // n = 10 points: shift 0 counted by 6 (mean 2), shift 1 by exactly 5 (mean 1), shift 2 by 4 (mean 0.5: too few)
+    const c = Float32Array.from([12, 6, 5, 5, 2, 4])
+    expect(bestOf(c, 10)).toBe(1)
+    // the first of equals
+    expect(bestOf(Float32Array.from([5, 5, 5, 5]), 10)).toBe(0)
+  })
+  it('its points: every len // 16384-th, floor not ceil; rounded half to even', () => {
+    const n = 2 * 16384 + 1
+    const ys = Array.from({ length: n }, (_, i) => i % 540), xs = Array.from({ length: n }, (_, i) => i % 960)
+    expect(pointsOf(ys, xs, [1, 0, 0, 0, 1, 0, 0, 0, 1]).length / 4).toBe(16385)
+    // free point (x 1, y 0): (2 x + 0.5 - 1.5) / 4 = 0.25 and -0.25; a start moved by 1 px: (3.5 - 1.5) / 4 = 0.5 rounds
+    // to 0, by 3 px: 1, by 5 px: 1.5 rounds to 2
+    const at = (s: number[]) => pointsOf([0], [1], s).map((v) => v + 0)
+    expect(at([1, 0, 1, 0, 1, 0, 0, 0, 1])).toEqual([0, 0, 0, 0])
+    expect(at([1, 0, 3, 0, 1, 0, 0, 0, 1])).toEqual([0, 0, 1, 0])
+    expect(at([1, 0, 5, 0, 1, 0, 0, 0, 1])).toEqual([0, 0, 2, 0])
+    expect([roundEven(0.5), roundEven(1.5), roundEven(2.5), roundEven(-0.5), roundEven(-1.5)]).toEqual([0, 2, 2, -0, -2])
+  })
+  it('its parts: by y when y spreads at least as far as x, in thirds, the first ones longer', () => {
+    // y and x spread alike: by y
+    const ys = [3, 1, 2, 0], xs = [0, 1, 2, 3]
+    expect(partsOf(ys, xs)).toEqual([[3, 1], [2], [0]])
+    // x spreads further: by x
+    expect(partsOf([0, 0, 1, 1, 0], [4, 0, 3, 1, 2])).toEqual([[1, 3], [4, 2], [0]])
+  })
+  it('its window: (3 + the largest shift at a corner) / 4, up', () => {
+    expect(reachOf([1, 0, 9, 0, 1, -2, 0, 0, 1])).toBe(3)
+    expect(reachOf([1, 0, 9.5, 0, 1, 0, 0, 0, 1])).toBe(4)
+  })
+})
+
+describe('_align on the host', () => {
+  it('_update scales by s = max(h, w) / 2: a similarity step about the centre', () => {
+    // q = (0, 0, 9.6, 0) on 1920 x 1080: a zoom of 1 + 9.6 / 960 = 1.01 about the centre
+    const m = updateOf([0, 0, 9.6, 0], 'similarity', 1920, 1080)
+    expect(m[0]).toBeCloseTo(1.01, 12)
+    expect(m[2]).toBeCloseTo(-0.01 * 959.5, 9)
+  })
+  it('a double in double-float: its f32 and the f32 of the rest', () => {
+    const [hi, lo] = dfWords(1 / 3)
+    expect(hi).toBe(f32(1 / 3))
+    expect(lo).toBe(f32(1 / 3 - f32(1 / 3)))
+    expect(lo).not.toBe(0)
+  })
+  it('the loss scale falls from 8 times to once over the steps', () => {
+    const invs = lossInvs(0.02, 6)
+    expect(invs[0]).toBe(f32(1 / (0.02 * 8)))
+    expect(invs[5]).toBe(f32(1 / 0.02))
+    expect(invs[2]).toBe(f32(1 / (0.02 * 8 ** (1 - 2 / 5))))
+  })
+})

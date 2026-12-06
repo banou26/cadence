@@ -50,6 +50,12 @@ export const dfWords = (x: number): [number, number] => {
 /** ms a submit of alignments aims at (the AMD part's 100 ms rule, with room): the steps of a submit follow the
  * measured time of the ones before, as _owned's states do (src/link/card.ts). */
 const ALIGN_AIM = 40
+/** (wire2) A card packs units only while a quarter of a job's sums, timed alone, takes under PACK_UNIT ms. Measured on
+ * the integrated GPU (quarters of 5 to 9 ms): its packed submits ran 10 to 100 times over their estimates (150 to 251 ms
+ * against 2 to 40 estimated, 1881-3745, 1877-29984, 1877-27404) while each unit alone stays under 17 ms: there units go
+ * one a submit, each timed. The 5090's quarters take 0.05 to 0.3 ms, and with no packing 1881-3745's tracks took 185 s
+ * there for 7. A pack four times over its estimate (and 5 ms) ends packing too. */
+const PACK_UNIT = 1
 /** Chunks of jobs one read-back ends at most (their job words and states side by side, 1024 bytes each). */
 const CHUNKS = 64
 
@@ -68,7 +74,7 @@ export const alignOn = async (g: Gpu) => {
   // _measure's jobs read frames of their own: their maps side by side (4 at most a chunk)
   const arena = { a: storage(device, 4 * 1920 * 1080 * 4), b: storage(device, 4 * 1920 * 1080 * 4) }
   const wmaps = storage(device, MOST * 540 * 960 * 4)
-  const stats = { calls: 0, steps: 0, reads: 0, submits: 0, wall: 0, longestSubmit: 0, longestGpu: 0, longestFirst: 0, longestEstimate: 0, timed: 0, corrected: 0, longestOf: { prep: 0, sums: 0, step: 0 } }
+  const stats = { calls: 0, steps: 0, reads: 0, submits: 0, wall: 0, longestSubmit: 0, longestGpu: 0, longestFirst: 0, longestEstimate: 0, timed: 0, corrected: 0, packs: true, longestOf: { prep: 0, sums: 0, step: 0 } }
   // a submit of one step on a slow card timed on the GPU's clock (where the adapter has timestamps)
   const query = g.timestamps ? device.createQuerySet({ type: 'timestamp', count: 2 }) : undefined
   const resolved = query && device.createBuffer({ size: 16, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC })
@@ -97,6 +103,8 @@ export const alignOn = async (g: Gpu) => {
   // chunk (wire2, H3: their cost follows the chunk's chosen points, which only the card counts: a small chunk's
   // estimate packed a whole frame's sums into one submit of 851 ms on the integrated GPU)
   const ests = new Map<number, { prep: number, step: number }>()
+  // whether this card packs units (a quarter of a job's sums under PACK_UNIT ms)
+  let packs = true
   // the first job and block of a sums dispatch: job j, its quarter b (32 of its 128 workgroups) at parts[4 j + b]
   const parts = Array.from({ length: 4 * MOST }, (_, i) => uniform(device, new Uint32Array([i >> 2, 32 * (i & 3), 0, 0])))
 
@@ -207,7 +215,7 @@ export const alignOn = async (g: Gpu) => {
         pass.end()
       }
       // the units a submit: while their estimated time (each kind's last measured one, a chunk's own for its sums) stays
-      // under ALIGN_AIM, at least one; (wire2) every submit waits and is timed (the GPU's clock, else the wall): one
+      // under ALIGN_AIM, at least one, on a card that packs; (wire2) every submit waits and is timed (the GPU's clock, else the wall): one
       // unit sets its estimate, several that ran over their estimates raise every estimate they used by as much
       const staging = device.createBuffer({ size: 1024 * group.length, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
       const kind = (x: Unit) => (x[1] === -1 ? 'prep' : x[2] === -2 ? 'step' : 'sums')
@@ -216,13 +224,16 @@ export const alignOn = async (g: Gpu) => {
       let u0 = 0
       while (u0 < units.length) {
         let n = 1, sum = cost(units[u0]!)
-        while (u0 + n < units.length && Number.isFinite(sum) && sum + cost(units[u0 + n]!) <= ALIGN_AIM) sum += cost(units[u0 + n++]!)
+        while (packs && u0 + n < units.length && Number.isFinite(sum) && sum + cost(units[u0 + n]!) <= ALIGN_AIM) sum += cost(units[u0 + n++]!)
         const these = units.slice(u0, u0 + n)
         u0 += n
         const e = device.createCommandEncoder()
         these.forEach((x, i) => encode(e, x, i === 0, i === n - 1))
         if (n > 1) stats.longestEstimate = Math.max(stats.longestEstimate, sum)
         const ms = await timedSubmit(e, these[0]![1] === -1, n === 1 ? kind(these[0]!) : undefined)
+        if (n === 1 && kind(these[0]!) === 'sums' && ms > PACK_UNIT) packs = false
+        if (n > 1 && ms > 4 * sum + 5) packs = false
+        stats.packs = packs
         if (n === 1) set(these[0]!, Math.max(1e-3, ms))
         // a submit that took longer than its units' estimates: every estimate it used raised by as much
         else if (ms > sum) {

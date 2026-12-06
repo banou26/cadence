@@ -161,12 +161,15 @@ def figure(device, count=9, aside=2, first=0):
     return Layered(frames, tracks, layers_of)
 
 
-def held_back(device, block=(slice(8, 40), slice(20, 60)), contrast=1.0, only=None, count=8):
+def held_back(device, block=(slice(8, 40), slice(20, 60)), contrast=1.0, only=None, count=8, through=0.0, lift=0.0,
+              aside=False):
     """A textured, striped backdrop sliding 1.5 px a frame (under REACH at an in-between output: the stuck and torn patches do not
     judge it), its contrast about mid grey scaled by `contrast`, uint16 with 1 code of grain, and layers that hold the
     `block` (rows, columns) of it on the identity in front, in every frame or in frame `only`: backdrop held with the
-    drawings (Log Horizon 30865)."""
-    tracks = [still(count, 0.2), pan(-1.5, count, 0.8)]
+    drawings (Log Horizon 30865). With `through`, the block lets that share of the moving backdrop through; with `lift`,
+    it is drawn that much lighter than its frame has it (a colour no frame holds, which the guard writes as the frame
+    has it); with `aside`, a third track with less support than the backdrop slides the other way."""
+    tracks = [still(count, 0.2), pan(-1.5, count, 0.8)] + [pan(2.0, count, 0.05)] * aside
     clean = shot(tracks[1], device)
     for n, m in enumerate(tracks[1].matrices):
         clean[n, 1] = 0.2 + 0.6 * torch.sigmoid(12 * torch.sin(2 * math.pi * g.grid(torch.linalg.inv(m), SIZE, device)[0] / 13))
@@ -179,7 +182,8 @@ def held_back(device, block=(slice(8, 40), slice(20, 60)), contrast=1.0, only=No
         grab = torch.zeros(SIZE, dtype=torch.bool, device=device)
         if only is None or n == only:
             grab[block] = True
-        return [Layer(1, frame, torch.zeros_like(frame)), Layer(0, torch.where(grab, frame, 0.0), (~grab).float().expand(3, *SIZE))]
+        return [Layer(1, frame, torch.zeros_like(frame)),
+                Layer(0, torch.where(grab, (1 - through) * frame + lift, 0.0), torch.where(grab, through, 1.0).expand(3, *SIZE))]
     return Layered(frames, tracks, layers_of)
 
 
@@ -1239,3 +1243,8 @@ def test_backdrop_held_with_the_drawings_where_its_own_frame_moves_it_is_counted
                 front]
     guarded = scored(bare._replace(layers=grey))
     assert guarded['blob'] > 100 and guarded['held back twice'] == 0
+    # what is shown is judged: a block letting the moving backdrop through is not held, one the guard writes as its
+    # frame has it is; and the backdrop is the best supported moving track, not a lesser one
+    assert scored(held_back(device, through=0.4))['held back twice'] == 0
+    assert scored(held_back(device, lift=0.3))['held back twice'] > 0.02
+    assert scored(held_back(device, aside=True))['held back twice'] > 0.02

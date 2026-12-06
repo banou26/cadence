@@ -1,0 +1,148 @@
+import type { Track } from '../../src/record/track.ts'
+
+import { describe, expect, it } from 'vite-plus/test'
+
+import { matrixOf } from '../../src/record/track.ts'
+import { apartOf, apartShare, CH, CW, finished, frontOf, GRID, kth, leadOf, meanOf, noiseOf, noisePairs, orderOf, rankOf, shareOf, speedOf, stepBetween } from '../../src/gate/order.ts'
+import { caseOf, ORDER_CASES, pairsOf, tauOf, tracksOfCase } from './order-golden.ts'
+
+// The host of the order (src/gate/order.ts, the host's part of src/gate/evidence.ts): each rule at its edge on made up
+// tracks, then replayed on every golden shot of web/tools/analysis.py order (its tracks, its sampled frames' means and
+// tau's percentiles as the reference made them): the lead, the speeds, the frames apart and sampled, the share, the
+// order with the reason's very words, tau to the bit.
+
+const size: [number, number] = [1080, 1920]
+/** A track of translations by (dx, dy) a frame from frame `from` on (held before), `n` frames. */
+const panning = (n: number, dx: number, dy = 0, support = 0.1, from = 0): Track => {
+  const m = new Float64Array(9 * n)
+  for (let k = 0; k < n; k++) m.set([1, 0, dx * Math.max(0, k - from), 0, 1, dy * Math.max(0, k - from), 0, 0, 1], 9 * k)
+  return { model: 'translation', support, size, frames: n, matrices: m }
+}
+const still = (n: number, support = 0.2): Track => ({ model: 'identity', support, size, frames: n })
+
+describe('the order on made up tracks', () => {
+  it('_speed: the fastest travel over SPAN frames, a frame', () => {
+    expect(speedOf(panning(20, 2))).toBeCloseTo(2, 12)
+    // a shot shorter than SPAN: over the whole shot
+    expect(speedOf(panning(5, 3))).toBeCloseTo(3, 12)
+    // a shake inside the span does not count as speed: back and forth by 4 px
+    const shake = panning(20, 0)
+    for (let k = 0; k < 20; k++) shake.matrices![9 * k + 2] = k % 2 ? 4 : 0
+    expect(speedOf(shake)).toBeCloseTo(0, 12)
+  })
+  it('_lead: the moving track of most support, the first of equals', () => {
+    expect(leadOf([still(10, 0.9), panning(10, 1, 0, 0.1), panning(10, 2, 0, 0.3)])).toBe(2)
+    expect(leadOf([still(10), panning(10, 1, 0, 0.3), panning(10, 2, 0, 0.3)])).toBe(1)
+    expect(leadOf([still(10)])).toBeUndefined()
+  })
+  it('the frames apart: steps a pixel apart or more, every len // 8-th, 8 at most', () => {
+    const a = panning(40, 1), b = panning(40, 0)
+    // a step exactly 1 px apart counts; 0.999 does not
+    expect(apartOf(a, b).apart).toEqual(Array.from({ length: 38 }, (_, i) => i + 1))
+    expect(apartOf(panning(40, 0.999), b).apart).toEqual([])
+    const { picks } = apartOf(a, b)
+    expect(picks).toEqual([1, 5, 9, 13, 17, 21, 25, 29])
+    // under 8 frames apart: every one
+    expect(apartOf(panning(6, 1), panning(6, 0)).picks).toEqual([1, 2, 3, 4])
+  })
+  it('the share: the median of the sampled means, the mean of the two middle ones', () => {
+    expect(shareOf([0.001, 0.003, 0.002])).toBe(0.002)
+    expect(shareOf([0.001, 0.003, 0.002, 0.004])).toBe(0.0025)
+    expect(shareOf([])).toBe(0)
+    expect(meanOf(10368, 1920 * 1080)).toBe(Math.fround(10368 * Math.fround(1 / (1920 * 1080))))
+  })
+  it('_apart: the largest share but the lead\'s, the first of equals, and what it does', () => {
+    const tracks = [still(10), panning(10, 2), panning(10, 1)]
+    expect(apartShare([0.004, 1, 0.004], tracks, 1)).toEqual({ share: 0.004, does: 'holds still' })
+    expect(apartShare([0.004, 1, 0.006], tracks, 1)).toEqual({ share: 0.006, does: 'moves on a track of its own' })
+  })
+  it('_order: the reasons, word for word, each at its bound', () => {
+    expect(orderOf([still(10)], () => [])).toEqual({ order: ['repeat'], reason: 'no moving track was found' })
+    expect(orderOf([still(20), panning(20, 0.49)], () => [0, 1]).reason).toBe('nothing moves faster than 0.49 px a frame, under 0.5: nothing to gain (under a quarter of a pixel between two outputs)')
+    expect(orderOf([still(20), panning(20, 0.5, 0, 0.0049)], () => [0, 1])).toEqual({ order: ['repeat'], reason: 'no moving track carries 0.5% of the frame (at most 0.49%)' })
+    let asked = false
+    expect(orderOf([still(20), panning(20, 0.5, 0, 0.005)], () => { asked = true; return [0.0049, 1] })).toEqual({ order: ['moved', 'repeat'], reason: '0.49% of the frame holds still, under 0.5%: one moving image' })
+    expect(asked).toBe(true)
+    expect(orderOf([still(20), panning(20, 1), panning(20, 2, 0, 0.05)], () => [0.001, 1, 0.005])).toEqual({ order: ['layers', 'repeat'], reason: '0.50% of the frame moves on a track of its own over one moving track' })
+    // the shares are not asked of a shot the speed or the support ends
+    expect(orderOf([still(20), panning(20, 0.2)], () => { throw new Error('asked') }).order).toEqual(['repeat'])
+  })
+  it('tau: the pairs, the rank, the clip', () => {
+    expect(noisePairs(50)).toEqual([0, 6, 13, 20, 27, 34, 41, 48])
+    expect(rankOf(10)).toBe(4)
+    expect(kth(Float32Array.from([5, 1, 4, 2, 3]), 2)).toBe(2)
+    expect(noiseOf([0, 0, 0, 0, 0, 0, 0, 0])).toBe(3 / 255)
+    expect(noiseOf([1, 1, 1, 1, 1, 1, 1, 1])).toBe(8 / 255)
+    expect(noiseOf([0.004, 0.004, 0.004, 0.005, 0.006, 0.007, 0.007, 0.007])).toBe(3.6 * ((0.005 + 0.006) / 2))
+  })
+  it('the lighting\'s grid: a cell of 320 pixels or fewer takes its channel\'s median, then the 3 x 3 median', () => {
+    const cells = new Float32Array(2 * GRID)
+    for (let k = 0; k < GRID; k++) { cells[2 * k] = (k % (CW * CH)) / 1000; cells[2 * k + 1] = 1600 }
+    // cell 0 of each channel counts 320 pixels: NaN, so the channel's median over the cells
+    for (let c = 0; c < 3; c++) cells[2 * (c * CW * CH) + 1] = 320
+    const g = finished(cells)
+    // cell (1, 1) of channel 0: the median of its 3 x 3, cell 0 replaced by the lower middle of cells 1 to 1295 (648)
+    const nine = [648, 1, 2, 48, 49, 50, 96, 97, 98].map((v) => Math.fround(v / 1000))
+    expect(g[49]).toBe(nine.sort((a, b) => a - b)[4])
+    expect(g[49]).toBe(Math.fround(50 / 1000))
+    // one pixel more and cell 0 is its own value
+    for (let c = 0; c < 3; c++) cells[2 * (c * CW * CH) + 1] = 321
+    expect(finished(cells)[0]).toBe(Math.fround(1 / 1000))
+    // two cells under: 1294 left, the lower of the two middle ones (cell 648, not 649) fills them; cell 0's 3 x 3 is
+    // six of them and three others
+    for (let c = 0; c < 3; c++) { cells[2 * (c * CW * CH) + 1] = 320; cells[2 * (c * CW * CH + 1) + 1] = 320 }
+    expect(finished(cells)[0]).toBe(Math.fround(648 / 1000))
+  })
+  it('the front: both neighbours prove unless the front moves, then each by what it shows redrawn', () => {
+    const c = [10, 20, 30, 40, 0, 100, 0, 100]
+    expect(frontOf(c, false).count).toBe(40)
+    expect(frontOf(c, true).count).toBe(40)
+    // the previous neighbour shows 50% redrawn, the next none: only the next proves
+    expect(frontOf([10, 20, 30, 40, 50, 100, 0, 100], true)).toMatchObject({ count: 30, proves: [false, true] })
+    // both under DRAWN: both prove
+    expect(frontOf([10, 20, 30, 40, 1, 100, 2, 100], true).count).toBe(40)
+  })
+})
+
+describe.skipIf(!ORDER_CASES.length).for(ORDER_CASES)('the order of %s replayed', (name) => {
+  const c = caseOf(name)
+  const tracks = tracksOfCase(name, c)
+  it('the run\'s record, met by the tool', () => {
+    // a shot the run stopped by its reach (link3's golden shots 0, 20352, 27320, 29123: tracked by the tool only) has
+    // no tracks or order in the run's record
+    const stopped = (c as unknown as { reach: number }).reach < 0.005
+    expect(c.checks).toEqual({ reach: true, tracks: !stopped, reason: !stopped, 'tracer changes nothing': true })
+  })
+  it('the lead, the speeds, the frames apart and sampled', () => {
+    expect(leadOf(tracks) ?? null).toBe(c.lead)
+    tracks.forEach((t, i) => { if (c.tracks[i]!.speed !== null) expect(Math.abs(speedOf(t) - c.tracks[i]!.speed!)).toBeLessThanOrEqual(1e-9) })
+    for (const o of c.others) {
+      const got = apartOf(tracks[c.lead!]!, tracks[o.track]!)
+      expect(got.apart).toEqual(o.apart)
+      expect(got.picks).toEqual(o.picks)
+      // each sampled frame's steps M(m) M(n)^-1, the reference's within 1e-12 a pixel
+      for (const p of c.picks.filter((x) => x.front === o.track)) {
+        for (const s of p.sides) {
+          const back = stepBetween((q) => matrixOf(tracks[c.lead!]!, q), p.n, s.m), front = stepBetween((q) => matrixOf(tracks[o.track]!, q), p.n, s.m)
+          back.forEach((v, i) => expect(Math.abs(v - s.back[i]!)).toBeLessThanOrEqual(1e-12 * Math.max(1, Math.abs(v))))
+          front.forEach((v, i) => expect(Math.abs(v - s.front[i]!)).toBeLessThanOrEqual(1e-12 * Math.max(1, Math.abs(v))))
+        }
+      }
+    }
+  })
+  it('the share from the sampled means, the order and its reason word for word', () => {
+    for (const o of c.others) {
+      expect(c.picks.filter((p) => p.front === o.track).map((p) => meanOf(p.count, c.size[0] * c.size[1]))).toEqual(o.seen)
+      expect(shareOf(o.seen)).toBe(o.share)
+    }
+    expect(orderOf(tracks, () => c.shares)).toEqual({ order: c.order, reason: c.reason })
+  })
+  it('tau to the bit from its eight percentiles', () => {
+    const t = tauOf(c)
+    if (!t) return
+    const pairs = pairsOf(c)
+    expect(pairs.map((p) => p.n)).toEqual(noisePairs(c.n))
+    pairs.forEach((p) => expect(rankOf(p.count)).toBe(p.k))
+    expect(noiseOf(pairs.map((p) => p.low))).toBe(t.tau)
+  })
+})

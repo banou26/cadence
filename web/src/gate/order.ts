@@ -1,0 +1,174 @@
+/** The order of the modes (analysis1 spec 2.4, 2.5, slice 5; order1): what the reference decides after the tracks and
+ * before any attempt, on the host in doubles as cli.py and layers.py decide it (at ab37ef6, which changed none of
+ * them since the runs' 2d1ec49): `cli._speed`, `cli._lead`, the frames `cli.shares` samples, its median, `cli._apart`,
+ * `cli._order` with its reason, and `layers.noise`'s threshold from its eight 30th percentiles. What a sampled frame's
+ * evidence counts is the card's (src/gate/evidence.ts, src/wgsl/evidence.wgsl). */
+
+import type { Matrix, Track } from '../record/track.ts'
+
+import { clip, f32, IDENTITY, median } from '../host.ts'
+import { inv3, matrixOf, moves, mul } from '../record/track.ts'
+
+/** cli.SLOW, cli.SPAN, evaluate.SAMPLE */
+export const SLOW = 0.5
+export const SPAN = 8
+export const SAMPLE = 8
+
+const cornersOf = ([h, w]: [number, number]): [number, number][] => [[0, 0], [w - 1, 0], [0, h - 1], [w - 1, h - 1]]
+
+/** geometry.apply of a matrix to a point. */
+const apply = (m: Matrix, [x, y]: [number, number]): [number, number] => {
+  const d = m[6]! * x + m[7]! * y + m[8]!
+  return [(m[0]! * x + m[1]! * y + m[2]!) / d, (m[3]! * x + m[4]! * y + m[5]!) / d]
+}
+
+/** The step of a track from frame n to n + 1 (M(n + 1) M(n)^-1). */
+export const stepOf = (track: Track, n: number) => mul(matrixOf(track, n + 1), inv3(matrixOf(track, n)))
+
+/** cli._speed: the track's fastest travel at the frame's corners over SPAN frames (the whole shot when shorter), px a
+ * frame. */
+export const speedOf = (track: Track) => {
+  const k = Math.min(SPAN, track.frames - 1)
+  const corners = cornersOf(track.size)
+  let fastest = -Infinity
+  for (let n = 0; n + k < track.frames; n++) {
+    const step = mul(matrixOf(track, n + k), inv3(matrixOf(track, n)))
+    for (const c of corners) {
+      const [x, y] = apply(step, c)
+      fastest = Math.max(fastest, Math.hypot(x - c[0], y - c[1]))
+    }
+  }
+  return fastest / k
+}
+
+/** cli._lead: the moving track of most support (the first of equals), or undefined. */
+export const leadOf = (tracks: Track[]) => {
+  let lead: number | undefined
+  tracks.forEach((t, i) => { if (moves(t) && (lead === undefined || t.support > tracks[lead]!.support)) lead = i })
+  return lead
+}
+
+/** The frames 1 .. count - 2 where the two tracks' steps lie a pixel or more apart at a corner, and the ones
+ * cli.shares samples: every len // SAMPLE-th, SAMPLE at most. */
+export const apartOf = (lead: Track, other: Track) => {
+  const corners = cornersOf(lead.size)
+  const apart: number[] = []
+  for (let n = 1; n < lead.frames - 1; n++) {
+    const a = stepOf(lead, n), b = stepOf(other, n)
+    let far = 0
+    for (const c of corners) {
+      const [ax, ay] = apply(a, c), [bx, by] = apply(b, c)
+      far = Math.max(far, Math.hypot(ax - bx, ay - by))
+    }
+    if (far >= 1) apart.push(n)
+  }
+  const every = Math.max(1, Math.trunc(apart.length / SAMPLE))
+  return { apart, picks: apart.filter((_, i) => i % every === 0).slice(0, SAMPLE) }
+}
+
+/** The front's mean over the frame as torch takes it of a float mask: its count times float32(1 / N). */
+export const meanOf = (count: number, pixels: number) => f32(count * f32(1 / pixels))
+
+/** statistics.median of the sampled frames' means (0 when none). */
+export const shareOf = (seen: number[]) => (seen.length ? median(seen) : 0)
+
+/** cli._apart: the largest share of the tracks other than the lead (the first of equals), and what that track does. */
+export const apartShare = (shares: number[], tracks: Track[], lead: number): { share: number, does: string } => {
+  let best: number | undefined
+  shares.forEach((s, i) => { if (i !== lead && (best === undefined || s > shares[best]!)) best = i })
+  if (best === undefined) return { share: 0, does: 'holds still' }
+  return { share: shares[best]!, does: moves(tracks[best]!) ? 'moves on a track of its own' : 'holds still' }
+}
+
+/** Python's format of a float with `digits` decimals ('f'), and of a share as a percent ('%'). */
+const fixed = (x: number, digits: number) => x.toFixed(digits)
+const percent = (x: number, digits: number) => `${(x * 100).toFixed(digits)}%`
+
+export type Order = { order: string[], reason: string }
+
+/** cli._order in 'auto': the modes to try and the reason, the shares asked only where the reference asks them. */
+export const orderOf = (tracks: Track[], carried: () => number[]): Order => {
+  const lead = leadOf(tracks)
+  if (lead === undefined) return { order: ['repeat'], reason: 'no moving track was found' }
+  const fastest = Math.max(...tracks.filter(moves).map(speedOf))
+  if (fastest < SLOW) {
+    return { order: ['repeat'], reason: `nothing moves faster than ${fixed(fastest, 2)} px a frame, under ${SLOW}: nothing to gain (under a quarter of a pixel between two outputs)` }
+  }
+  if (tracks[lead]!.support < IDENTITY) {
+    return { order: ['repeat'], reason: `no moving track carries ${percent(IDENTITY, 1)} of the frame (at most ${percent(tracks[lead]!.support, 2)})` }
+  }
+  const { share, does } = apartShare(carried(), tracks, lead)
+  if (share < IDENTITY) return { order: ['moved', 'repeat'], reason: `${percent(share, 2)} of the frame ${does}, under ${percent(IDENTITY, 1)}: one moving image` }
+  return { order: ['layers', 'repeat'], reason: `${percent(share, 2)} of the frame ${does} over one moving track` }
+}
+
+/** layers.noise's frames: torch.linspace(0, count - 2, pairs).long() as the host's float32 kernel makes it. */
+export const noisePairs = (count: number, pairs = 8) => {
+  const stop = count - 2
+  const step = f32(stop / (pairs - 1))
+  return Array.from({ length: pairs }, (_, i) => Math.trunc(i < pairs / 2 ? f32(i * step) : f32(stop - f32((pairs - 1 - i) * step))))
+}
+
+/** The rank torch.kthvalue takes of `count` values (the 30th percentile: int(0.3 count) + 1, from 1). */
+export const rankOf = (count: number) => Math.trunc(0.3 * count) + 1
+
+/** layers.noise from its eight 30th percentiles: 3.6 times their median, within 3 to 8 codes. */
+export const noiseOf = (lows: number[]) => clip(3.6 * median(lows), 3 / 255, 8 / 255)
+
+/** The k-th smallest (from 1) of float32 values, exactly (torch.kthvalue). */
+export const kth = (values: Float32Array, k: number) => {
+  const v = Float32Array.from(values).sort()
+  return v[k - 1]!
+}
+
+/** layers.OFF, DRAWN; the lighting's cells (layers.CELL: 40 px, 48 x 27, three channels) */
+export const OFF = 24 / 255
+export const DRAWN = 0.02
+export const CW = 48
+export const CH = 27
+export const GRID = 3 * CW * CH
+/** layers.lighting's last steps on the host, from the card's cell medians and counts (3 x 27 x 48 pairs): a cell with
+ * no more than a fifth of its 1600 pixels counted is NaN, a NaN takes its channel's median over the cells (the lower
+ * middle; 0 when none), then each cell the median of its 3 x 3 cells, the edge repeated. */
+export const finished = (cells: Float32Array, at = 0) => {
+  const n = CW * CH
+  const med = new Float32Array(GRID)
+  for (let c = 0; c < 3; c++) {
+    const valid: number[] = []
+    for (let k = 0; k < n; k++) {
+      const count = cells[at + 2 * (c * n + k) + 1]!
+      const v = count > 320 ? cells[at + 2 * (c * n + k)]! : NaN
+      med[c * n + k] = v
+      if (!Number.isNaN(v)) valid.push(v)
+    }
+    valid.sort((a, b) => a - b)
+    const whole = valid.length ? valid[(valid.length - 1) >> 1]! : 0
+    for (let k = 0; k < n; k++) if (Number.isNaN(med[c * n + k]!)) med[c * n + k] = whole
+  }
+  const out = new Float32Array(GRID)
+  for (let c = 0; c < 3; c++) {
+    for (let y = 0; y < CH; y++) {
+      for (let x = 0; x < CW; x++) {
+        const nine: number[] = []
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+          nine.push(med[c * n + Math.min(CH - 1, Math.max(0, y + dy)) * CW + Math.min(CW - 1, Math.max(0, x + dx))]!)
+        }
+        nine.sort((a, b) => a - b)
+        out[c * n + y * CW + x] = nine[4]!
+      }
+    }
+  }
+  return out
+}
+
+/** layers._evidence's front count from the four counts of the card and the redrawn shares beside them: `alone` (the
+ * front moves) decides each neighbour's `proves` from what it shows redrawn, else both prove. */
+export const frontOf = (c: ArrayLike<number>, alone: boolean) => {
+  if (!alone) return { count: c[3]!, proves: [true, true] }
+  const rp = c[4]! / Math.max(c[5]!, 1), rn = c[6]! / Math.max(c[7]!, 1)
+  const pp = rp <= Math.max(rn, DRAWN), pn = rn <= Math.max(rp, DRAWN)
+  return { count: c[(pp ? 1 : 0) + (pn ? 2 : 0)]!, proves: [pp, pn], redrawn: [rp, rn] }
+}
+
+/** M(m) M(n)^-1 of a track's matrices (a step from frame n to frame m). */
+export const stepBetween = (ms: (q: number) => Matrix, n: number, m: number): Matrix => mul(ms(m), inv3(ms(n)))

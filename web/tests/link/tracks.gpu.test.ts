@@ -30,6 +30,17 @@ const boundOf = (name: string) => {
 const WHOLE = TRACK_CASES.map((name) => ({ name, ...boundOf(name) }))
 const titled = WHOLE.map((w) => [w.name, w.bound > 0.05 ? `within ${w.bound.toFixed(3)} px (its spread ${w.spread!.toFixed(3)} plus 0.05)` : 'within 0.05 px'] as const)
 
+// (order1, the lead's budget of 2026-12-06: the file took 48 minutes of a gate, 2,830 s of them on the integrated GPU)
+// All 24 shots on the 5090 (306 s). On the integrated GPU a named subset (about 600 s), all of it with
+// CADENCE_TRACKS_ALL=1 for a deliberate run: estimate fed the reference's chains on 1881-3745 (the heaviest: the
+// longest shot, 356 frames, three tracks solved, and the card's heaviest submit, 76 ms of the 100 allowed), 1877-27404
+// (the zoom, the one shot that takes the wider bounds) and 1877-29984 (the only golden shot whose tracks join: _alike
+// true, solved again); every measurement and the tab's own chains on 27404 (its steps, the one shot over 0.25 px).
+const ALL = process.env.CADENCE_TRACKS_ALL === '1'
+const SLOW = { parts: ['1877-27404'], whole: ['1881-3745', '1877-27404', '1877-29984'], own: ['1877-27404'] }
+const on = <T extends string | readonly [string, string]>(power: string, kind: keyof typeof SLOW, cases: readonly T[]) =>
+  ALL || power === 'default' ? cases : cases.filter((c) => SLOW[kind].includes(typeof c === 'string' ? c : c[0]))
+
 let browser: Browser, page: Page
 beforeAll(async () => {
   const { cdp, url } = rig()
@@ -52,7 +63,7 @@ type Whole = {
 }
 
 describe.skipIf(!TRACK_CASES.length).for(['default', 'low-power'] as const)('the tracks on %s', (power) => {
-  it.for(TRACK_CASES)('%s: every measurement fed the reference\'s inputs', { timeout: 1_800_000 }, async (name) => {
+  it.for(on(power, 'parts', TRACK_CASES))('%s: every measurement fed the reference\'s inputs', { timeout: 1_800_000 }, async (name) => {
     const r = await call<Parts>('tracksParts', power, name)
     writeResult(`tracks-parts-${name}-${power}.json`, r)
     expect(r.uncaptured).toEqual([])
@@ -77,7 +88,7 @@ describe.skipIf(!TRACK_CASES.length).for(['default', 'low-power'] as const)('the
     expect(r.above).not.toEqual(r.at0)
   })
 
-  it.for(titled)('%s: estimate after the chains fed the reference\'s chains, candidates and luma, its matrices %s', { timeout: 1_800_000 }, async ([name]) => {
+  it.for(on(power, 'whole', titled))('%s: estimate after the chains fed the reference\'s chains, candidates and luma, its matrices %s', { timeout: 1_800_000 }, async ([name]) => {
     const { bound } = WHOLE.find((w) => w.name === name)!
     const r = await call<Whole>('tracksWhole', power, name)
     writeResult(`tracks-whole-${name}-${power}.json`, r)
@@ -109,7 +120,7 @@ describe.skipIf(!TRACK_CASES.length).for(['default', 'low-power'] as const)('the
   // (link3, slice 4 (b)) fed the tab's own chains (link1's, of the reference's candidates and luma): the same tracks
   // found, every step within 0.25 px
   const owned = WHOLE.map((w) => [w.name, w.stepBound > 0.25 ? `within ${w.stepBound.toFixed(3)} px (its step spread ${w.steps!.toFixed(3)} plus 0.25)` : 'within 0.25 px'] as const)
-  it.for(owned)('%s: estimate after the tab\'s own chains: the same tracks, every step %s', { timeout: 1_800_000 }, async ([name]) => {
+  it.for(on(power, 'own', owned))('%s: estimate after the tab\'s own chains: the same tracks, every step %s', { timeout: 1_800_000 }, async ([name]) => {
     const { stepBound } = WHOLE.find((w) => w.name === name)!
     const r = await call<Whole & { chainsSame: boolean }>('tracksOwn', power, name)
     writeResult(`tracks-own-${name}-${power}.json`, r)

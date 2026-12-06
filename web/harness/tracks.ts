@@ -111,11 +111,6 @@ const tracksParts = async (power: Power, name: string) => {
     } else if (e.fn === '_refined') {
       out.refined++
       out.refinedLargest = Math.max(out.refinedLargest, apart(await tr.ops.refined(e.q as number, region(e.region as number), e.m as number[], e.model as string), e.out as number[]))
-    } else if (e.fn === '_holds') {
-      out.holds++
-      const v = await tr.ops.holds(e.q as number, region(e.region as number), e.m as number[])
-      out.holdsLargest = Math.max(out.holdsLargest, Math.abs(v - (e.out as number)))
-      out.holdsRel = Math.max(out.holdsRel, Math.abs(v - (e.out as number)) / Math.max(1, Math.abs(e.out as number)))
     } else if (e.fn === '_vote') {
       out.votes++
       const v = await tr.ops.vote(e.q as number, region(e.region as number), e.m as number[], (e.base as number[] | null) ?? null)
@@ -152,6 +147,19 @@ const tracksParts = async (power: Power, name: string) => {
       if (n) out.carryOff++
     }
     await card.settle([])
+  }
+  // (wire2, T1) every _holds the tool recorded (holds.json, its regions in holds.f32), on the card against its answer
+  const recorded = await fetch(`/golden/link/${name}/holds.json`)
+  if (recorded.ok) {
+    const hs = (await recorded.json() as { holds: { q: number, region: number, m: number[], out: number }[] }).holds
+    const hb = new Float32Array(await (await fetch(`/golden/link/${name}/holds.f32`)).arrayBuffer())
+    for (const h of hs) {
+      out.holds++
+      const v = await tr.ops.holds(h.q, card.put(hb.slice(h.region, h.region + CELLS)), h.m)
+      out.holdsLargest = Math.max(out.holdsLargest, Math.abs(v - h.out))
+      out.holdsRel = Math.max(out.holdsRel, Math.abs(v - h.out) / Math.max(1, Math.abs(h.out)))
+      await card.settle([])
+    }
   }
   out.ms = performance.now() - t0
   tr.destroy()

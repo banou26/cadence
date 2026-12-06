@@ -97,6 +97,10 @@ describe.skipIf(!TRACK_CASES.length).for(['default', 'low-power'] as const)('the
     expect(r.refinedLargest).toBeLessThanOrEqual(0.02)
     expect(r.voteLargest).toBeLessThanOrEqual(1e-4)
     expect(r.heldOff).toBe(0)
+    // (wire2, T1) every _holds the tool recorded (holds.json: no shot of link3's 24 calls it; 1877-894 and 1877-3294 do,
+    // 2 and 18 times) the reference's within 1e-6 of itself: a float32 sum of 8,100 parts in another order (measured:
+    // 1.0e-7 at most)
+    expect(r.holdsRel).toBeLessThanOrEqual(1e-6)
     expect(r.carryLargest).toBeLessThanOrEqual(1.2e-7)
     expect(r.searchesSame).toBe(r.searches)
     expect(r.searchLargest).toBeLessThanOrEqual(0.02)

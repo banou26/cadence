@@ -61,7 +61,7 @@ const call = async <T>(name: keyof Entries, ...args: unknown[]) =>
   (await page.evaluate(([n, a]) => ((window as unknown as { tracks: Entries }).tracks[n as keyof Entries])(...(a as unknown[])), [name, args] as const)) as T
 
 type Parts = { measures: number, measureLargest: number, refinedLargest: number, holdsRel: number, voteLargest: number, searches: number, searchesSame: number, searchLargest: number, freeOff: number, leastOff: number, heldOff: number, carryLargest: number, uncaptured: string[] }
-type Cost = { align: { longestGpu: number }, card: { longestGpu: number }, chains?: { longestGpu: number } }
+type Cost = { align: { longestGpu: number }, card: { longestGpu: number, submits: number, awaited: number }, chains?: { longestGpu: number } }
 type Whole = {
   count: [number, number], tracks: { model: [string, string], support: [number, number], matrices?: number, steps?: number, heldSame?: boolean }[],
   kept: [boolean[], boolean[]], alike: [boolean[], boolean[]], tests: Record<'misses' | 'redrawn' | 'zoomed', [number[], number[]]>, identity: [number, number], cost: Cost, uncaptured: string[]
@@ -108,6 +108,8 @@ describe.skipIf(!TRACK_CASES.length).for(['default', 'low-power'] as const)('the
       expect(t.heldSame).toBe(true)
       expect(t.matrices).toBeLessThanOrEqual(bound)
     }
+    // (wire2, H6) every submit of the card awaited, its queued work's too
+    expect(r.cost.card.awaited).toBe(r.cost.card.submits)
     // the integrated GPU: every submit awaited, on its clock under 100 ms (the alignments' and the card's)
     if (power === 'low-power') {
       expect(r.cost.align.longestGpu).toBeLessThan(100)

@@ -55,7 +55,9 @@ export type Card = Ops<number> & {
   places: (m: Matrix, cells: boolean) => Promise<Float32Array>
   /** (tests) two-sum, product and quotient of pairs (a, b) in double-float: (hi, lo) of each */
   arith: (pairs: Float32Array) => Promise<Float32Array>
-  stats: { asks: number, reads: number, submits: number, gpuMs: number, longestGpu: number, lastGpu: number, ownedLongest: number }
+  /** (wire2) every submit awaited: `lastGpu` its GPU time where the adapter has timestamps (else -1), `lastWall` its wall
+   * time from its submit to its work done */
+  stats: { asks: number, reads: number, submits: number, gpuMs: number, longestGpu: number, lastGpu: number, ownedLongest: number, lastWall: number, longestWall: number, timed: number, awaited: number }
   destroy: () => void
 }
 
@@ -107,10 +109,11 @@ export const cardOn = async (g: Gpu, lum: GPUBuffer[], tau: number, decisive: (q
     p.setBindGroup(0, bind(device, pipes[entry]!, resources))
     p.dispatchWorkgroups(x, y, z)
   }
-  const stats = { asks: 0, reads: 0, submits: 0, gpuMs: 0, longestGpu: 0, lastGpu: 0, ownedLongest: 0 }
-  /** submit what is queued with copies of `reads` and wait for them */
+  const stats = { asks: 0, reads: 0, submits: 0, gpuMs: 0, longestGpu: 0, lastGpu: 0, ownedLongest: 0, lastWall: 0, longestWall: 0, timed: 0, awaited: 0 }
+  /** submit what is queued with copies of `reads` and wait for them (wire2: a submit with nothing to read too: its work
+   * done, on the GPU's clock where the adapter has timestamps, else by the wall) */
   const flush = async (asked: [GPUBuffer, number, number][]) => {
-    const timed = pass !== undefined && query !== undefined && asked.length > 0
+    const timed = pass !== undefined && query !== undefined
     pass?.end()
     pass = undefined
     if (timed) encoder.resolveQuerySet(query!, 0, 2, stamps!, 0)
@@ -122,6 +125,7 @@ export const cardOn = async (g: Gpu, lum: GPUBuffer[], tau: number, decisive: (q
       encoder.copyBufferToBuffer(b, offset, staging!, at, n)
       at += n
     }
+    const w0 = performance.now()
     device.queue.submit([encoder.finish()])
     stats.submits++
     encoder = device.createCommandEncoder()
@@ -134,12 +138,17 @@ export const cardOn = async (g: Gpu, lum: GPUBuffer[], tau: number, decisive: (q
       data = staging.getMappedRange().slice(0)
       staging.unmap()
       staging.destroy()
-      stats.reads++
-    }
+      if (asked.length) stats.reads++
+    } else await device.queue.onSubmittedWorkDone()
+    stats.awaited++
+    stats.lastWall = performance.now() - w0
+    stats.longestWall = Math.max(stats.longestWall, stats.lastWall)
+    stats.lastGpu = -1
     for (const b of held) b.destroy()
     if (timed) {
       const t = new BigUint64Array(data.slice(data.byteLength - 16))
       if (t[1]! >= t[0]!) {
+        stats.timed++
         stats.gpuMs += Number(t[1]! - t[0]!) / 1e6
         stats.lastGpu = Number(t[1]! - t[0]!) / 1e6
         stats.longestGpu = Math.max(stats.longestGpu, Number(t[1]! - t[0]!) / 1e6)

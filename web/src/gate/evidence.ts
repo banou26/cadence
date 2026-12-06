@@ -2,8 +2,8 @@
  * (layers.noise: eight pairs' differences, every 7th inside, their 30th percentiles taken by the host exactly) and each
  * sampled frame's `front` count (layers.evidence against its two neighbours). Two read-backs a track of `shares` (the
  * lighting's cells, then the counts) and one for tau. The host decides what the reference decides in doubles
- * (src/gate/order.ts); the card's passes cover a band of rows whose height follows its kind's measured time on the
- * GPU's clock (start small: 64 rows; on the integrated GPU every submit is one band, awaited and timed). */
+ * (src/gate/order.ts); the card's passes cover a band of rows whose height follows its kind's measured time (start
+ * small: 64 rows), every band its own submit, awaited and timed on every card. */
 
 import type { Gpu } from '../device.ts'
 import type { Matrix } from '../record/track.ts'
@@ -124,75 +124,52 @@ export const orderOn = async (g: Gpu, table: Float32Array) => {
     pass.dispatchWorkgroups(x, y)
   }
 
-  /** Units in order: on the 5090 one pass for all, submitted, its GPU time stamped; on the integrated GPU every band
-   * of rows its own submit, awaited and timed, its height from its kind's last measured ms a row. Then `reads` copied
-   * and read back once. */
+  /** Units in order, every band of rows its own submit, awaited and timed (the GPU's clock where the adapter has
+   * timestamps, else the wall from its submit to its work done), its height from its kind's slowest measured ms a row
+   * (wire2: on every card, never by the power asked for); then `reads` copied and read back once. */
   const execute = async (units: Unit[], made: GPUBuffer[], reads: [GPUBuffer, number][]) => {
-    const slow = g.power === 'low-power'
-    const timed = async (enc: GPUCommandEncoder, kind?: Kind, span?: number) => {
+    const timed = async (enc: GPUCommandEncoder, kind: Kind, span: number) => {
       if (query) { enc.resolveQuerySet(query, 0, 2, resolved!, 0); enc.copyBufferToBuffer(resolved!, 0, stampRead!, 0, 16) }
+      const w0 = performance.now()
       device.queue.submit([enc.finish()])
       stats.submits++
       await device.queue.onSubmittedWorkDone()
-      if (!query) return
-      await stampRead!.mapAsync(GPUMapMode.READ)
-      const [a, b] = new BigUint64Array(stampRead!.getMappedRange().slice(0))
-      stampRead!.unmap()
-      if (b! < a!) return
-      const ms = Number(b! - a!) / 1e6
+      let ms = performance.now() - w0
+      if (query) {
+        await stampRead!.mapAsync(GPUMapMode.READ)
+        const [a, b] = new BigUint64Array(stampRead!.getMappedRange().slice(0))
+        stampRead!.unmap()
+        if (b! >= a!) ms = Number(b! - a!) / 1e6
+      }
       stats.timed++
       stats.gpuMs += ms
       stats.longestGpu = Math.max(stats.longestGpu, ms)
-      if (kind) {
-        stats.longestOf[kind] = Math.max(stats.longestOf[kind] ?? 0, ms)
-        // the slowest ms a row seen of the kind (a cheap band must not grow the next one past the aim)
-        if (span) stats.perRow[kind] = Math.max(stats.perRow[kind] ?? 0, ms / span)
+      stats.longestOf[kind] = Math.max(stats.longestOf[kind] ?? 0, ms)
+      // the slowest ms a row seen of the kind (a cheap band must not grow the next one past the aim)
+      stats.perRow[kind] = Math.max(stats.perRow[kind] ?? 0, ms / span)
+    }
+    for (const unit of units) {
+      let y0 = 0
+      while (y0 < unit.rows) {
+        const per = stats.perRow[unit.kind]
+        const span = Math.min(unit.rows - y0, unit.kind === 'scan' ? unit.rows : Math.max(1, per ? Math.floor(AIM / per) : Math.min(unit.kind === 'cellMedians' ? 4 : FIRST, unit.rows)))
+        const enc = device.createCommandEncoder()
+        const pass = enc.beginComputePass(query ? { timestampWrites: { querySet: query, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 } } : undefined)
+        unit.encode(pass, y0, span)
+        pass.end()
+        await timed(enc, unit.kind, span)
+        y0 += span
       }
     }
-    const stamps = (first: boolean, last: boolean) => (query && (first || last) ? { timestampWrites: { querySet: query, ...(first && { beginningOfPassWriteIndex: 0 }), ...(last && { endOfPassWriteIndex: 1 }) } } : undefined)
-    if (slow) {
-      for (const unit of units) {
-        let y0 = 0
-        while (y0 < unit.rows) {
-          const per = stats.perRow[unit.kind]
-          const span = Math.min(unit.rows - y0, unit.kind === 'scan' ? unit.rows : Math.max(1, per ? Math.floor(AIM / per) : Math.min(unit.kind === 'cellMedians' ? 4 : FIRST, unit.rows)))
-          const enc = device.createCommandEncoder()
-          const pass = enc.beginComputePass(stamps(true, true))
-          unit.encode(pass, y0, span)
-          pass.end()
-          await timed(enc, unit.kind, span)
-          y0 += span
-        }
-      }
-    }
-    // the read-back (on the 5090 the units' one pass goes in the same submit, its two stamps copied after the reads)
     const enc = device.createCommandEncoder()
-    if (!slow) {
-      const pass = enc.beginComputePass(stamps(true, true))
-      for (const unit of units) unit.encode(pass, 0, unit.rows)
-      pass.end()
-      if (query) enc.resolveQuerySet(query, 0, 2, resolved!, 0)
-    }
     const total = reads.reduce((s, [, n]) => s + n, 0)
-    const stamped = !slow && query ? 16 : 0
-    const staging = device.createBuffer({ size: Math.max(16, total + stamped), usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
+    const staging = device.createBuffer({ size: Math.max(16, total), usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
     let at = 0
     for (const [b, n] of reads) { enc.copyBufferToBuffer(b, 0, staging, at, n); at += n }
-    if (stamped) enc.copyBufferToBuffer(resolved!, 0, staging, at, 16)
     device.queue.submit([enc.finish()])
     stats.submits++
     await staging.mapAsync(GPUMapMode.READ)
-    const all = staging.getMappedRange()
-    const data = all.slice(0, total)
-    if (stamped) {
-      const [a, b] = new BigUint64Array(all.slice(total, total + 16))
-      if (b! >= a!) {
-        const ms = Number(b! - a!) / 1e6
-        stats.timed++
-        stats.gpuMs += ms
-        stats.longestGpu = Math.max(stats.longestGpu, ms)
-      }
-    }
+    const data = staging.getMappedRange().slice(0, total)
     staging.unmap()
     staging.destroy()
     stats.reads++

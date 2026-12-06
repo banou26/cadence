@@ -83,9 +83,10 @@ const ownTracks = async (g: Gpu, name: string): Promise<Track[]> => {
 }
 
 /** The order of a golden shot on `power`'s card fed the reference's frames and tracks (or, `own`, the tab's own tracks
- * of the reference's luma: `ownTracks`); its cost. */
-const orderCase = async (power: Power, name: string, own = false) => {
-  const g = await gpu(power)
+ * of the reference's luma: `ownTracks`); its cost. `stamps` false: the card's work timed as on a device without
+ * timestamp-query (wire2, H4: by the wall). */
+const orderCase = async (power: Power, name: string, own = false, stamps = true) => {
+  const g = stamps ? await gpu(power) : { ...await gpu(power), timestamps: false }
   const base = `/golden/order/${name}`
   const c = await json<OrderCase>(`${base}/case.json`)
   const tracks = own ? await ownTracks(g, name) : tracksOf(c, new Float64Array(await bytes(`${base}/tracks.f64`)))

@@ -49,14 +49,14 @@ beforeAll(async () => {
 })
 afterAll(async () => { await page?.close(); await browser?.close() })
 
-const evaluate = async (power: string, name: string, own: boolean) => await page.evaluate(([p, n, o]) => (window as unknown as { order: { orderCase: (p: string, n: string, o: boolean) => Promise<unknown> } }).order.orderCase(p, n, o), [power, name, own] as const)
+const evaluate = async (power: string, name: string, own: boolean, stamps = true) => await page.evaluate(([p, n, o, t]) => (window as unknown as { order: { orderCase: (p: string, n: string, o: boolean, t: boolean) => Promise<unknown> } }).order.orderCase(p, n, o, t), [power, name, own, stamps] as const)
 
 type Low = { inside: number, count: number, k: number, low: number, ref: { inside: number, count: number, k: number, low: number } }
 type Result = {
   lead: [number | null, number | null], noise?: { pairs: [number[], number[]], lows: Low[], tau: [number, number], translation: boolean, steps: number[] },
   others: { counts: [number, number | null][], picks: [number[], number[]], apart: boolean, share: [number, number], sides: { exact: boolean, gridOff: number, gridLargest: number, inside: [number, number], proven: [number, number], follows: [number, number], off: [number, number] }[] }[],
   order: { mine: { order: string[], reason: string }, ref: { order: string[], reason: string }, share: number, near: boolean },
-  cost: { longestGpu: number, reads: number }, uncaptured: string[],
+  cost: { longestGpu: number, reads: number, submits: number, timed: number }, uncaptured: string[],
 }
 
 describe.skipIf(!ORDER_CASES.length).for(['default', 'low-power'] as const)('the order on %s', (power) => {
@@ -91,6 +91,19 @@ describe.skipIf(!ORDER_CASES.length).for(['default', 'low-power'] as const)('the
     }
     // the order (and so the share's side) held; the reason's two decimals of a percent are reported, not held
     if (!nearOf(r.order.share, caseOf(name).size)) expect(r.order.mine.order).toEqual(r.order.ref.order)
+    if (power === 'low-power') expect(r.cost.longestGpu).toBeLessThan(100)
+  })
+
+  // (wire2, H4) every band sized by its measured time on any card: without timestamp-query by the wall of its awaited
+  // submit; the counts the same
+  it.skipIf(!ORDER_CASES.includes('1878-21991'))('1878-21991 timed by the wall (no timestamps): every band measured, the same counts', { timeout: 600_000 }, async () => {
+    const r = await evaluate(power, '1878-21991', false, false) as Result
+    writeResult(`order-wall-1878-21991-${power}.json`, r)
+    expect(r.uncaptured).toEqual([])
+    expect(r.cost.timed).toBeGreaterThan(0)
+    expect(r.cost.timed).toBe(r.cost.submits - r.cost.reads)
+    for (const o of r.others) for (const [mine, ref] of o.counts) expect(Math.abs(mine - ref!)).toBeLessThanOrEqual(200)
+    expect(r.order.mine.order).toEqual(r.order.ref.order)
     if (power === 'low-power') expect(r.cost.longestGpu).toBeLessThan(100)
   })
 

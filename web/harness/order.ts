@@ -134,7 +134,8 @@ const orderCase = async (power: Power, name: string, own = false, stamps = true)
       const back = tracks[lead0!]!, front = tracks[other.track]!
       const { apart, picks } = apartOf(back, front)
       const t1 = performance.now()
-      const thr = own ? tau : c.tau!
+      // the card's own tau (wire2, T2: as the analyst's shadow runs it), the reference's where the case has none
+      const thr = tau
       const want = own ? picks : other.picks
       // (the tab's own tracks) a sampled frame the reference did not sample has no frames in the case: said, not run
       const missing = want.flatMap((n) => [n - 1, n, n + 1]).filter((q) => !buffers.has(q))

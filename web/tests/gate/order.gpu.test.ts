@@ -74,9 +74,16 @@ describe.skipIf(!ORDER_CASES.length).for(['default', 'low-power'] as const)('the
           expect(l.inside).toBe(l.ref.inside)
           expect(l.k).toBe(l.ref.k)
           expect(l.low).toBe(l.ref.low)
-        } else expect(Math.abs(l.inside - l.ref.inside)).toBeLessThanOrEqual(200)
+        } else {
+          expect(Math.abs(l.inside - l.ref.inside)).toBeLessThanOrEqual(200)
+          // (wire2, T2) over the same pixels a percentile moves no more than the values it ranks: a class 2 warp moves a
+          // value (at most 1) by a few float32 roundings, under 1e-6 (measured: 9.5e-8 at most on both adapters)
+          if (l.inside === l.ref.inside) expect(Math.abs(l.low - l.ref.low)).toBeLessThanOrEqual(1e-6)
+        }
       }
       if (r.noise.translation) expect(r.noise.tau[0]).toBe(r.noise.tau[1])
+      // the median of the eight moves no more, 3.6 times that, the clip no more again
+      else if (r.noise.lows.every((l) => l.inside === l.ref.inside)) expect(Math.abs(r.noise.tau[0] - r.noise.tau[1])).toBeLessThanOrEqual(3.6e-6)
     }
     for (const o of r.others) {
       expect(o.apart).toBe(true)
@@ -89,7 +96,8 @@ describe.skipIf(!ORDER_CASES.length).for(['default', 'low-power'] as const)('the
         if (s.exact) expect(s.gridOff).toBe(0)
       }
     }
-    // the order (and so the share's side) held; the reason's two decimals of a percent are reported, not held
+    // the order (and so the share's side) held, the fronts counted with the card's own tau (wire2, T2: the chain the
+    // analyst runs); the reason's two decimals of a percent are reported, not held
     if (!nearOf(r.order.share, caseOf(name).size)) expect(r.order.mine.order).toEqual(r.order.ref.order)
     if (power === 'low-power') expect(r.cost.longestGpu).toBeLessThan(100)
   })

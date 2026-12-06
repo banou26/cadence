@@ -438,10 +438,14 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
         if (held) await held
         const k0 = performance.now()
         const ref = i === undefined ? undefined : oracle.shots[i]!.why
-        shadowed.push({ ...await shadow!.judge(a, b, base, shadowNext).catch((error: unknown) => ({ a, b, failed: error instanceof Error ? error.message : String(error) })), ...(ref !== undefined && { ref }) })
-        spent.shadow += performance.now() - k0
-        frames.shadow += count
-        linked = true
+        const sh = await shadow!.judge(a, b, base, shadowNext).catch((error: unknown) => ({ a, b, failed: error instanceof Error ? error.message : String(error) }))
+        shadowed.push({ ...sh, ...(ref !== undefined && { ref }) })
+        // (a shot too long for the shadow: the linking's wait stands in for it, as with the shadow off)
+        linked = !('stage' in sh && sh.stage === 'long')
+        if (linked) {
+          spent.shadow += performance.now() - k0
+          frames.shadow += count
+        }
       }
       const s = i === undefined ? undefined : oracle.shots[i]!
       const goes = reached(s?.why)

@@ -199,7 +199,7 @@ const analysisText = (on: boolean) => {
 const shadowLine = (s: { why: string, shots: number, stages: Record<string, number>, reference: Record<string, number>, same: number }) => {
   if (s.why === 'off') return ''
   if (s.why !== 'on') return ` own analysis: off (${s.why});`
-  const of = (r: Record<string, number>) => ['moved', 'layers', 'under', 'slow', 'none', 'unreadable', 'failed'].filter((k) => r[k]).map((k) => `${k} ${r[k]}`).join(', ') || 'none yet'
+  const of = (r: Record<string, number>) => ['moved', 'layers', 'under', 'slow', 'none', 'long', 'unreadable', 'failed'].filter((k) => r[k]).map((k) => `${k} ${r[k]}`).join(', ') || 'none yet'
   return ` own analysis (shadow, converts nothing): ${s.shots} shots: ${of(s.stages)}; the reference's of the same shots: ${of(s.reference)}, ${s.same} the same;`
 }
 

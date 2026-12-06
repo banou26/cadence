@@ -34,9 +34,9 @@ const shadowTab = async (power: Power, file: string, a: number, b: number, fault
     // the first read, as the analyst's, each frame's float32 luma made beside its half precision one
     const pipe = await pipeline(g.device, 'luma32', arithmetic + '\n' + luma32Wgsl)
     const unit = storage(g.device, UNIT)
-    const f32s: GPUBuffer[] = []
+    const f32s = new Map<number, GPUBuffer>()
     const src = await frameSource(g, feed, {
-      onCard: (_n, rgba, kind) => {
+      onCard: (n, rgba, kind) => {
         const row = rowOf(kind.format, kind.matrix)
         const out = storage(g.device, W * H * 4)
         const e = g.device.createCommandEncoder()
@@ -46,7 +46,8 @@ const shadowTab = async (power: Power, file: string, a: number, b: number, fault
         p.dispatchWorkgroups(Math.min(65535, Math.ceil(W * H / 256)), 1)
         p.end()
         g.device.queue.submit([e.finish()])
-        f32s.push(out)
+        f32s.get(n)?.destroy()
+        f32s.set(n, out)
       },
     })
     const got = await src.range(a, b)
@@ -55,10 +56,10 @@ const shadowTab = async (power: Power, file: string, a: number, b: number, fault
     let lumaOff = 0
     for (const [k, l] of got.luma.entries()) {
       const half = new Uint16Array(await read(g.device, l, W * H * 2))
-      const full = new Float32Array(await read(g.device, f32s[k]!, W * H * 4))
+      const full = new Float32Array(await read(g.device, f32s.get(a + k)!, W * H * 4))
       for (let i = 0; i < half.length; i++) if (f16bits(full[i]!) !== half[i]) lumaOff++
     }
-    for (const x of f32s) x.destroy()
+    for (const x of f32s.values()) x.destroy()
     unit.destroy()
     const sc = await scout(g)
     const s = await sc.run(got.luma, undefined, { seeds: true, keep: true })

@@ -3,6 +3,8 @@ import { readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { describe, expect, it } from 'vite-plus/test'
 
+import { linkable, LONGEST } from '../../src/analyse/shadow.ts'
+
 // (wire2) With the shadow off a viewer loads no module of it: the modules the owner's page and the analyst's worker
 // load by their static imports (a dynamic import is fetched only when it runs) hold none of the shadow's, which the
 // analyst reaches by one dynamic import, made only when its option `shadow` is on.
@@ -35,5 +37,13 @@ describe('the shadow, off', () => {
       expect(own.filter((f) => loaded.has(f))).toEqual([])
     }
     expect(readFileSync(join(WEB, 'src/analyse/analyst.ts'), 'utf8')).toContain('await import(\'./shadow.ts\')')
+  })
+})
+
+describe('the shadow\'s longest shot', () => {
+  it('links a shot of 240 frames, not one of 241 (its two lumas within the GPU process\'s 8 GiB)', () => {
+    expect(LONGEST).toBe(240)
+    expect(linkable(240)).toBe(true)
+    expect(linkable(241)).toBe(false)
   })
 })

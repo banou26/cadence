@@ -37,6 +37,12 @@ import luma32Wgsl from '../wgsl/luma32.wgsl?raw'
 
 const CELLS = 32400
 const CHUNK = 24
+/** The longest shot the shadow links (wire2, measured): its two lumas, 12.4 MB a frame, come on top of the analyst's
+ * own (the GPU process at 4.7 GB with the shadow off, 7.05 GB with it on beside a shot of 191 frames): 240 frames keep
+ * it near 7.6 GiB, under the 8 GiB a process may take here. A longer one is `long`: not linked (slice 6 needs the
+ * window of order1's design for it). */
+export const LONGEST = 240
+export const linkable = (frames: number) => frames <= LONGEST
 
 /** episode._brief of a track: its model, support, holds, px a frame and largest step at the frame's centre. */
 export const briefOf = (t: Track) => {
@@ -51,7 +57,7 @@ export const briefOf = (t: Track) => {
  * shares over 0.5% (layers first: source timing in the tab), or on to the moved attempt; `unreadable` a read refused;
  * `failed` the card's work could not run (an error of the card, its words kept: never a result made of what it read
  * back then). */
-export type Stage = 'none' | 'slow' | 'under' | 'layers' | 'moved' | 'unreadable' | 'failed'
+export type Stage = 'none' | 'slow' | 'under' | 'layers' | 'moved' | 'unreadable' | 'failed' | 'long'
 export type Shadowed = {
   a: number, b: number, stage: Stage, reason: string, tracks: ReturnType<typeof briefOf>[], tau?: number, shares?: number[],
   /** ms of each part, the frames each read read, the frames kept at most (float32 and half luma; RGBA) */
@@ -124,6 +130,10 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
     const ms = { cells: 0, read2: 0, chains: 0, tracks: 0, read3: 0, order: 0 }
     const frames = { read2: 0, read3: 0, kept: 0 }
     const out = (stage: Stage, reason: string, more: Partial<Shadowed> = {}): Shadowed => ({ a, b, stage, reason, tracks: [], ms, frames, longestGpu, ...more })
+    if (!linkable(count)) {
+      for (const c of s.cells ?? []) c?.destroy()
+      return out('long', `${count} frames, over ${LONGEST}: not linked in the shadow (the memory of its two lumas)`)
+    }
     const pairs = s.pairs!, tau = s.noise!.tau, stride = s.stride!
     // the decisive cells of every pair of two or more candidates, read back at once
     let t0 = performance.now()
@@ -163,6 +173,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
         pass.dispatchWorkgroups(Math.min(65535, Math.ceil(W * H / 256)), Math.ceil(W * H / 256 / 65535))
         pass.end()
         device.queue.submit([enc.finish()])
+        f32s[k]?.destroy()
         f32s[k] = l
       }, f16)
       frames.read2 = count

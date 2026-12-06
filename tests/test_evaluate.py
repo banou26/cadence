@@ -161,6 +161,28 @@ def figure(device, count=9, aside=2, first=0):
     return Layered(frames, tracks, layers_of)
 
 
+def held_back(device, block=(slice(8, 40), slice(20, 60)), contrast=1.0, only=None, count=8):
+    """A textured, striped backdrop sliding 1.5 px a frame (under REACH at an in-between output: the stuck and torn patches do not
+    judge it), its contrast about mid grey scaled by `contrast`, uint16 with 1 code of grain, and layers that hold the
+    `block` (rows, columns) of it on the identity in front, in every frame or in frame `only`: backdrop held with the
+    drawings (Log Horizon 30865)."""
+    tracks = [still(count, 0.2), pan(-1.5, count, 0.8)]
+    clean = shot(tracks[1], device)
+    for n, m in enumerate(tracks[1].matrices):
+        clean[n, 1] = 0.2 + 0.6 * torch.sigmoid(12 * torch.sin(2 * math.pi * g.grid(torch.linalg.inv(m), SIZE, device)[0] / 13))
+    clean = 0.5 + contrast * (clean - 0.5)
+    gen = torch.Generator(device=device).manual_seed(4)
+    frames = to_u16(clean + torch.randn(clean.shape, generator=gen, device=device) / 255)
+
+    def layers_of(n, without=frozenset()):
+        frame = to_float(frames[n])
+        grab = torch.zeros(SIZE, dtype=torch.bool, device=device)
+        if only is None or n == only:
+            grab[block] = True
+        return [Layer(1, frame, torch.zeros_like(frame)), Layer(0, torch.where(grab, frame, 0.0), (~grab).float().expand(3, *SIZE))]
+    return Layered(frames, tracks, layers_of)
+
+
 def credits(device, count=8):
     """Thin white strokes in a dark rim held over soft clouds drifting left 3 px a frame, and layers whose front holds
     the strokes and 3 px of cloud around them."""
@@ -1194,3 +1216,26 @@ def test_a_drawing_torn_at_the_frames_edge_is_seen_beside_its_redraws(device):
         assert (made['border blob'] > 60) == torn and made['torn blob'] <= 16 and made['carried lasting'] <= 16
         if torn:  # after frames 1 and 3, the top rows; before frame 4, the last of its drawing, the bottom ones
             assert [t for t, r in zip([t for t in inner if t != int(t)], rows) if r > 60] == [1.2, 3.2, 3.6]
+
+
+def test_backdrop_held_with_the_drawings_where_its_own_frame_moves_it_is_counted(device):
+    """Log Horizon 30865: after a refocus its forest was speckled with front and held in jagged blotches while the
+    backdrop zoomed, which no patch reads. A block of a backdrop that its own frame's evidence moves, held in front,
+    counts in two outputs in a row; one output alone does not; nor does a held drawing, backdrop too faint to change
+    over NEAR by the move, or a made up block the guard writes as its frame has it."""
+    grabbed = scored(held_back(device))
+    assert grabbed['held back twice'] > 0.02 and grabbed['stuck blob'] == grabbed['torn twice'] == 0
+    once = scored(held_back(device, only=0))
+    assert once['held back'] > 0.02 and once['held back twice'] == 0
+    assert scored(held_back(device, contrast=0.15))['held back twice'] == 0
+    assert scored(layered(8, device))['held back twice'] == 0
+    bare = held_back(device, block=(slice(0, 0), slice(0, 0)))
+
+    def grey(n, without=frozenset()):
+        back, front = bare.layers(n)
+        return [back._replace(colour=back.colour.index_put((torch.arange(3, device=device)[:, None, None],
+                                                            torch.arange(8, 40, device=device)[:, None],
+                                                            torch.arange(20, 60, device=device)), torch.tensor(0.5, device=device))),
+                front]
+    guarded = scored(bare._replace(layers=grey))
+    assert guarded['blob'] > 100 and guarded['held back twice'] == 0

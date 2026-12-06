@@ -36,6 +36,7 @@ TORN = 16
 TORN_ONCE = 64
 CARRIED = 50
 BORDER = 16
+HELD_BACK = 0.005
 SLOW = 0.5
 SPAN = 8
 OVERLAP = 4
@@ -304,6 +305,9 @@ def _patch(made: dict, layered: bool) -> str | None:
     if made['carried lasting'] > CARRIED:
         return (f'a drawing of {made["carried lasting"]} pixels moved though the frames show it holding still, in a '
                 f'{evaluate.WINDOW} px window, over {CARRIED} in two frame pairs or more')
+    if layered and made['held back twice'] > HELD_BACK:
+        return (f'{made["held back twice"]:.2%} of the frame held with the drawings though its own frame shows it moving '
+                f'with the backdrop, in two outputs in a row, over {HELD_BACK:.1%}')
     if made['border blob'] > BORDER:
         return (f"a moving drawing torn at the frame's edge: {made['border blob']} pixels in the rows its track "
                 f'brings in that the other frame does not show, in a {evaluate.WINDOW} px window, over {BORDER}')
@@ -319,8 +323,11 @@ def problem(made: dict) -> str | None:
     CARRIED pixels of one window shown moved though the frames prove they hold, in outputs of source frames two or
     more apart (a held drawing carried with the picture or with a moving layer, Log Horizon 757 and 300; one pair of
     frames cannot tell a hold from a drawing redrawn where it stood: Log Horizon 12204's first frame). With classes (a
-    backdrop under held drawings): over BORDER pixels of one window of a moving front held at the frame's edge while the
-    rows beside them move (s1-day-pan beside each redraw), or made up shares over EDGE in the edge band or STRIP in the
+    backdrop under held drawings): over HELD_BACK of the frame held with the drawings though the frame's own evidence
+    moves it with the backdrop, in two in-between outputs in a row (Log Horizon 30865: its forest speckled with front
+    after a refocus, 0.78%; every fit layered shot looked at 0.37% or less), over BORDER pixels of one window of a
+    moving front held at the frame's edge while the rows beside them move (s1-day-pan beside each redraw), or made up
+    shares over EDGE in the edge band or STRIP in the
     strip. Without: over BLOB made up pixels in one window (a ghost, a hole), over DRAGGED of at least JUDGED motions
     dragged (content on the wrong track), or WHOLE of the frame made up. Under held drawings neither of those two rules
     a shot out: the last guard writes a made up patch as its frame has it, which shows only where it is then stuck

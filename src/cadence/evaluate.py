@@ -444,6 +444,25 @@ def _border(image: Tensor, tracks: list[Track], layer: Layer, n: int, t: float, 
     return out & (_nearest(image, [r for r in readings if r[3] != n])[0] > NEAR) if out.any() else out
 
 
+def _held_back(image: Tensor, frames: Tensor, tracks: list[Track], layer: Layer, n: int, tau: float, read: dict,
+               proof: dict) -> Tensor:
+    """Output pixels (bool, H x W) of frame `n`'s front `layer` (letting under half through) shown as the frame has them
+    where frame `n`'s own evidence moves them with the backdrop (`layers.evidence`: to a neighbour at least), and the
+    backdrop's track moved to the output (`read`, as `_readings` keeps it) would change them over NEAR: backdrop held
+    with the drawings. Log Horizon 30865's forest, speckled with front where a refocus between its first frames left no
+    proof, held in jagged blotches while the backdrop zoomed. `proof` keeps frame `n`'s evidence. `frames` are uint16."""
+    moving = [i for i, k in enumerate(tracks) if render.moves(k) and i != layer.track]
+    if not moving:
+        return torch.zeros(image.shape[-2:], dtype=torch.bool, device=image.device)
+    i = max(moving, key=lambda i: tracks[i].support)
+    if n not in proof:
+        proof.clear()
+        proof[n] = layers_.evidence(frames, tracks[i], n, tau, tracks[layer.track]).once
+    src = _image(frames[n])
+    return (proof[n] & (layer.transmission.amin(0) < 0.5) & ((image - src).abs().amax(0) <= tau)
+            & ((read[i][1] - src).abs().amax(0) > NEAR))
+
+
 def _lasting(peak: dict[int, int], n: int, lasting: int) -> int:
     """`lasting`, the largest patch that outputs of two source frames two or more apart both reach, once frame `n`'s
     outputs reach `peak[n]` (`peak`: the largest patch of each frame's outputs so far)."""
@@ -491,7 +510,9 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
     redrawn where it stood. Neither carried patch is read past the shot's first or last frame, where the picture moves
     on at the track's last speed and that frame is on both sides of the instant (Yani Neko 6898-6906, a tilt of 67 px a
     frame: 76 and 68 there on flat paint, 37 inside). With `front`, `border blob` counts the rows a front layer on a moving track brings in at the frame's edge where the other frame
-    around the instant does not hold them (`_border`).
+    around the instant does not hold them (`_border`). With `front`, `held back` is the share of the frame
+    that it holds with its drawings though its own evidence moves it with the backdrop (`_held_back`), and `held back
+    twice` the largest share that two in-between outputs in a row both reach, in each row up to its instant.
 
     `out(t, image)`, when given, receives every output in order with its made up pixels and its ghosts replaced by
     what its nearest source frame has there: such a pixel keeps its source timing instead (a speck or a hairline
@@ -525,7 +546,7 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
     tau = noise(frames, tracks)
     count = len(frames)
     rows, whole, last, drag, moving, kept, proof, peak, lasting = [], [], [], [0, 0], (None, {}), {}, {}, {}, 0
-    tears, twice = [], 0
+    tears, twice, back, kept_back = [], 0, {}, [0.0, 0.0]
     lead = max((k for k in tracks if render.moves(k)), key=lambda k: k.support, default=None)
     u16 = frames if frames.dtype == torch.uint16 else to_u16(frames)
 
@@ -561,6 +582,9 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
         fixed = stuck(held, frames, tracks, nearest, t, tau, moving[1], still, kept[nearest][3], moving[2])
         torn = stuck(held, frames, tracks, nearest, t, tau, moving[3], still, kept[nearest][3], lone=True)
         edge = _border(held, tracks, front(nearest), nearest, t, readings) if front else torch.zeros_like(torn)
+        stilled = (_share(_held_back(held, u16, tracks, front(nearest), nearest, tau, kept[nearest][3], back))
+                   if front else 0.0)
+        kept_back = [max(kept_back[0], min(stilled, kept_back[1])), stilled]
         others = tuple(k for k in tracks if k is not lead and render.moves(k))
         inside = lead and 0 < t < count - 1
         drawn = carried(held, u16, lead, nearest, t, tau, proof, others) if inside else torch.zeros_like(torn)
@@ -575,7 +599,7 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
                'repetition': _share(_unexplained(under, readings) & shows), 'blob': _patch(bad),
                'ghost': _share(ghost), 'ghost blob': _patch(ghost), 'stuck': _share(fixed), 'stuck blob': _patch(fixed),
                'torn blob': tear, 'torn twice': twice, 'carried blob': blob, 'carried lasting': lasting,
-               'border blob': _patch(edge)}
+               'border blob': _patch(edge), 'held back': stilled, 'held back twice': kept_back[0]}
         if classes is not None:
             labels = classes(t)
             strip = labels == CLASSES.index('strip')
@@ -594,6 +618,7 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
         'torn blob': max((r['torn blob'] for r in rows), default=0), 'torn twice': twice,
         'carried blob': max((r['carried blob'] for r in rows), default=0), 'carried lasting': lasting,
         'border blob': max((r['border blob'] for r in rows), default=0),
+        'held back': max((r['held back'] for r in rows), default=0.0), 'held back twice': kept_back[0],
         'worst': [r['t'] for r in sorted(rows, key=lambda r: -r['made up'])[:WORST]],
         'controls': {'whole t': sum(whole) / max(len(whole), 1), 'repetition': mean('repetition'),
                      'grey strip': _pooled(rows, 'grey strip') if classes is not None else None},

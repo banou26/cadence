@@ -17,7 +17,7 @@ from cadence import layers as layers_
 from cadence import tracks as tracks_
 from cadence.io import save_png, to_u16
 from cadence.model import Layer
-from test_evaluate import SIZE, canopy, held_for, held_shape, layered, pan, shot, still, striped, torn_edge
+from test_evaluate import SIZE, canopy, held_back, held_for, held_shape, layered, pan, shot, still, striped, torn_edge
 
 
 def probe(path, entries):
@@ -281,7 +281,7 @@ def test_planes_are_tried_only_when_asked_for(tmp_path, monkeypatch, run, device
 
 def test_a_mode_that_drags_is_ruled_out_only_on_enough_motions():
     made = {'made up': 0.0, 'dragged': 0.2, 'judged': 400, 'blob': 0, 'stuck blob': 0, 'torn blob': 0, 'torn twice': 0,
-            'carried blob': 0, 'carried lasting': 0, 'border blob': 0}
+            'carried blob': 0, 'carried lasting': 0, 'border blob': 0, 'held back twice': 0.0}
     assert 'taken back' in cli.problem(made)
     assert cli.problem(made | {'judged': 10}) is None
     assert cli.problem(made | {'dragged': 0.05}) is None
@@ -306,6 +306,10 @@ def test_a_mode_that_drags_is_ruled_out_only_on_enough_motions():
     assert cli.problem(layered_ | {'carried lasting': cli.CARRIED + 1}).startswith('a drawing of 51 pixels moved though')
     assert cli.problem(layered_ | {'border blob': cli.BORDER}) is None
     assert cli.problem(layered_ | {'border blob': cli.BORDER + 1}).startswith("a moving drawing torn at the frame's edge")
+    # backdrop held with the drawings is read under them only (Log Horizon 30865)
+    assert cli.problem(layered_ | {'held back twice': cli.HELD_BACK}) is None
+    assert cli.problem(layered_ | {'held back twice': 0.006}).startswith('0.60% of the frame held with the drawings')
+    assert cli.problem(made | {'dragged': 0.0, 'held back twice': 0.006}) is None
 
 
 def test_an_asked_mode_is_kept(tmp_path, monkeypatch, run, device):
@@ -653,3 +657,21 @@ def test_a_drawing_torn_at_the_frames_edge_refuses_layers(monkeypatch, device):
     assert plans[2].why[-1] == (f"layers ruled out: a moving drawing torn at the frame's edge: {edge} pixels in the "
                                 f"rows its track brings in that the other frame does not show, in a {evaluate.WINDOW} "
                                 f"px window, over {cli.BORDER}")
+
+
+def test_backdrop_held_with_the_drawings_refuses_layers_and_says_so(monkeypatch, device):
+    """Log Horizon 30865 was kept with its forest speckled with front after a refocus, held in jagged blotches while the
+    backdrop zoomed (0.78% of the frame in two outputs in a row; every fit layered shot looked at 0.37% or less). A
+    block of a backdrop sliding under the torn and stuck patches' reach, held in front, is refused over HELD_BACK of the
+    frame in two outputs in a row; a smaller one is kept."""
+    monkeypatch.setattr(cli, 'shares', lambda f, tr: [0.2, 1.0])
+    plans = {}
+    for rows in (6, 32):
+        case = held_back(device, block=(slice(8, 8 + rows), slice(20, 30)))
+        monkeypatch.setattr(layers_, 'split', lambda f, tr: case.layers)
+        plans[rows] = cli.choose(case.frames, case.tracks)
+    assert plans[6].mode == 'layers' and 0 < plans[6].made['held back twice'] <= cli.HELD_BACK
+    held = plans[32].tried['layers']['held back twice']
+    assert plans[32].mode == 'repeat' and held > cli.HELD_BACK
+    assert plans[32].why[1] == (f'layers ruled out: {held:.2%} of the frame held with the drawings though its own frame '
+                                f'shows it moving with the backdrop, in two outputs in a row, over {cli.HELD_BACK:.1%}')

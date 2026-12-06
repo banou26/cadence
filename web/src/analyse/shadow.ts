@@ -48,8 +48,10 @@ export const briefOf = (t: Track) => {
 }
 
 /** The stage that ends a shot by the tab's own account (spec 1.1): no moving track, too slow, too little support, the
- * shares over 0.5% (layers first: source timing in the tab), or on to the moved attempt; `unreadable` a read refused. */
-export type Stage = 'none' | 'slow' | 'under' | 'layers' | 'moved' | 'unreadable'
+ * shares over 0.5% (layers first: source timing in the tab), or on to the moved attempt; `unreadable` a read refused;
+ * `failed` the card's work could not run (an error of the card, its words kept: never a result made of what it read
+ * back then). */
+export type Stage = 'none' | 'slow' | 'under' | 'layers' | 'moved' | 'unreadable' | 'failed'
 export type Shadowed = {
   a: number, b: number, stage: Stage, reason: string, tracks: ReturnType<typeof briefOf>[], tau?: number, shares?: number[],
   /** ms of each part, the frames each read read, the frames kept at most (float32 and half luma; RGBA) */
@@ -96,9 +98,28 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
   }
 
   /** The tab's own chains, tracks and order of the shot a .. b (`base` the file's first frame number) from its scout's
-   * seeds (asked with `keep`: its cells are let go here). */
+   * seeds (asked with `keep`: its cells are let go here), inside validation and out-of-memory error scopes: an error of
+   * the card there ends the shot's linking, its words kept (and added to the device's uncaptured errors: the scopes
+   * also catch what the analyst's other work on the device does meanwhile). */
   const judge = async (a: number, b: number, base: number, s: Scouted): Promise<Shadowed> => {
+    device.pushErrorScope('out-of-memory')
+    device.pushErrorScope('validation')
+    let got: Shadowed | undefined, thrown: unknown
+    try {
+      got = await linked(a, b, base, s)
+    } catch (error) {
+      thrown = error
+    }
+    const errors = [await device.popErrorScope(), await device.popErrorScope()].filter((e): e is GPUError => e !== null).map((e) => e.message)
+    if (errors.length) {
+      g.uncaptured.push(...errors)
+      return { a, b, stage: 'failed', reason: `could not run: ${errors[0]!.split('\n')[0]}`, tracks: [], ms: got?.ms ?? { cells: 0, read2: 0, chains: 0, tracks: 0, read3: 0, order: 0 }, frames: got?.frames ?? { read2: 0, read3: 0, kept: 0 }, longestGpu }
+    }
+    if (thrown !== undefined) throw thrown
+    return got!
+  }
 
+  const linked = async (a: number, b: number, base: number, s: Scouted): Promise<Shadowed> => {
     const count = b - a + 1
     const ms = { cells: 0, read2: 0, chains: 0, tracks: 0, read3: 0, order: 0 }
     const frames = { read2: 0, read3: 0, kept: 0 }

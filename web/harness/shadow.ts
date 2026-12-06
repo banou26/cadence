@@ -25,7 +25,9 @@ const read = async (device: GPUDevice, buffer: GPUBuffer, bytes: number) => {
   return out
 }
 
-const shadowTab = async (power: Power, file: string, a: number, b: number) => {
+/** `fault` (wire2, H2): one of the scout's cell buffers destroyed before the shadow reads it back, so the card's copy of
+ * it is a validation error. */
+const shadowTab = async (power: Power, file: string, a: number, b: number, fault = false) => {
   const g = await open(power)
   try {
     const feed = await feedOfMkv(await urlBytes(`/golden/${file}`), [24000, 1001], 'prefer-hardware')
@@ -62,6 +64,7 @@ const shadowTab = async (power: Power, file: string, a: number, b: number) => {
     const s = await sc.run(got.luma, undefined, { seeds: true, keep: true })
     for (const l of got.luma) l.destroy()
     if (s.verdict !== 'goes on' || !s.pairs) return { verdict: s.verdict, lumaOff }
+    if (fault) s.cells![s.pairs.findIndex((p, q) => s.cells?.[q] && p.candidates.length >= 2)]!.destroy()
     const t0 = performance.now()
     const sh = await shadowOn(g, feed, () => undefined)
     const judged = await sh.judge(a, b, 0, s)

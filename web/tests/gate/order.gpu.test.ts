@@ -59,6 +59,14 @@ type Result = {
   cost: { longestGpu: number, reads: number, submits: number, timed: number }, uncaptured: string[],
 }
 
+// (wire2, T6) the integrated GPU's subset names golden shots only: a name misspelt or gone would run nothing there
+describe.skipIf(!ORDER_CASES.includes('1877-30038'))('the integrated GPU\'s subset', () => {
+  it('names golden shots only', () => {
+    expect(SLOW.filter((n) => !ORDER_CASES.includes(n))).toEqual([])
+    if (OWN.length) expect(SLOW_OWN.filter((n) => !OWN.some(([o]) => o === n))).toEqual([])
+  })
+})
+
 describe.skipIf(!ORDER_CASES.length).for(['default', 'low-power'] as const)('the order on %s', (power) => {
   it.for(on(power, titled, SLOW))('%s: %s', { timeout: 1_800_000 }, async ([name]) => {
     const r = await evaluate(power, name, false) as Result

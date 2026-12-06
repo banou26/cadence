@@ -67,6 +67,13 @@ type Whole = {
   kept: [boolean[], boolean[]], alike: [boolean[], boolean[]], tests: Record<'misses' | 'redrawn' | 'zoomed', [number[], number[]]>, identity: [number, number], cost: Cost, uncaptured: string[]
 }
 
+// (wire2, T6) the integrated GPU's subset names golden shots only: a name misspelt or gone would run nothing there
+describe.skipIf(!TRACK_CASES.length)('the integrated GPU\'s subset', () => {
+  it('names golden shots only', () => {
+    for (const names of Object.values(SLOW)) expect(names.filter((n) => !TRACK_CASES.includes(n))).toEqual([])
+  })
+})
+
 describe.skipIf(!TRACK_CASES.length).for(['default', 'low-power'] as const)('the tracks on %s', (power) => {
   it.for(on(power, 'parts', TRACK_CASES))('%s: every measurement fed the reference\'s inputs', { timeout: 1_800_000 }, async (name) => {
     const r = await call<Parts>('tracksParts', power, name)

@@ -78,6 +78,8 @@ type Plan = {
   pausedFor?: number
   /** (wire2) the tab's own analysis in shadow (src/analyse/shadow.ts) */
   shadow?: boolean
+  /** (wire2) the wait before Play ends early once the analyst has analysed the whole file (its share 1) */
+  untilDone?: boolean
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -213,7 +215,10 @@ export const aheadRun = async (plan: Plan) => {
     // the player at its starting place before Play: the head the analyst is told
     if (player && from) player.postMessage({ type: 'seek', ms: from } satisfies PIn)
     const wait = Math.max(0, (plan.pause ?? 0) - (epoch() - t0))
-    await sleep(wait)
+    if (plan.untilDone) {
+      const end = epoch() + wait
+      while (epoch() < end && (astats.at(-1)?.stats.share ?? 0) < 0.999 && !aFailure) await sleep(1000)
+    } else await sleep(wait)
     const played = epoch()
     if (player) player.postMessage({ type: 'play' } satisfies PIn)
     else playAt = played

@@ -64,6 +64,9 @@ const RUNS: Record<string, { plan: Record<string, unknown>, minutes: number }> =
   'view-lh-5min': { plan: { ...LH, player: 'grow', seconds: 300 }, minutes: 9 },
   'view-ep-whole': { plan: { ...EP, player: 'grow' }, minutes: 32 },
   'view-lh-whole': { plan: { ...LH, player: 'grow' }, minutes: 32 },
+  // the analyst alone over the whole file, the play head held at 0, until it has analysed every frame
+  'alone-lh-whole': { plan: { ...LH, pause: 6_000_000, seconds: 0, untilDone: true }, minutes: 105 },
+  'alone-ep-whole': { plan: { ...EP, pause: 6_000_000, seconds: 0, untilDone: true }, minutes: 105 },
 }
 
 /** `all`: every measure of the report, in this order (one rig session: the store carries from view-ep to reload-ep) */

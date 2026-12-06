@@ -2656,3 +2656,287 @@ The design:
 - A shot within 0.05% of 0.5% may go either way between the tab and the reference: 24 of the 40 nearest shots are.
 - On the 5090 cut the shares' phases by time when it is wired (one submit a phase now); on the integrated GPU the order
   costs about 0.5 s a sampled frame: that part does not analyse anyway.
+
+## order1's slice 5 checked; the tab's own analysis in shadow (wire2, 2026-12-06 and 07)
+
+### The check of order1's Part B (Part A: STANDS WITH REPAIRS, `out/agents/wire2/partA.txt`)
+
+- The tool (d0eaab0): all 41 golden cases met against the runs' own `shots.json` directly (not the tool's own
+  checks): the reach to five places, every track's model and support, the reason word for word
+  (`out/agents/wire2/py/p1_cases.py`). It writes only into its out folder.
+- The equality, run again on both adapters (`tests/gate/order.gpu.test.ts`, CADENCE_ORDER_ALL=1, 82 of 82): tau to
+  the bit on 35 of 35 cases whose tau track steps by translations (and on the 5090 1879-1927's similarity reads
+  0.0134000212 for 0.0134000 (class 2, allowed)); every front count within 13 pixels on 355 sampled frames; the
+  lighting's grid exact on 422 of 422 neighbours where both steps are translations (order1 wrote 486), within 7.5e-4
+  on similarities; the order the reference's on 41 of 41.
+- The shares' side: the card's share lies within 1.93e-6 of the reference's on every case and adapter (4 pixels of a
+  frame's mean). The spec's 0.05% (1,037 pixels) named 24 of 40 shots, held to no side. Repair: the test names a shot
+  only within 200 pixels' mean of 0.5% (the counts' own bound carries to the median of their means): 5 named
+  (1882-1445, 1881-25254, 1878-25018, 1883-18959, 1882-445, the nearest 2.68e-5 from the bound, 14 times the largest
+  difference), 36 held to their side, all 41 the reference's. The tab's own tracks keep the case's 0.05%.
+- Mutations of mine (13; none of order1's): order.ts h1 to h3 red; h5 (a tie of the redrawn shares does not prove)
+  green, a test added (both over DRAWN and equal: both prove), red with it; h6 (the grid's last row clamped one short)
+  green on the unit file, red under the GPU file (33 failed); h4 (tau's linspace step in doubles) and h7 (no
+  perspective divide) equivalent: no count to 100,000 frames gives other pairs, and the models are translations and
+  similarities whose last row is exactly 0 0 1. evidence.wgsl: 5 of 6 red; green: the 3 x 3 range with the frame
+  edge clamped in place of left out, equivalent (a clamped place lands on a pixel already in the 3 x 3).
+- The submits: on the AMD part the longest 56.3 ms (1878-22944), on 1883-29483 33.7 ms (order1: 64.0). On the 5090 the
+  longest is the shares' first phase of a track (`fronts`: both warps of its 16 neighbours, their differences, the
+  cells' medians: up to 96 units in one submit): 50.6 ms on 1878-5301 with every submit listed, 93.3 ms on the same
+  shot in the run before. Bounded by SAMPLE (8 sampled frames a track, one call a track), not by time: since 4bff43e
+  (H4 below) every phase is cut into bands by measured time on every card.
+- 1881-3745 has no case: the TOOL ran out (the reference in its own process, under the tool's 7.5 GB cap, in
+  `tracks.candidates`'s `_cells`, before any of the order; the run needed 7.11 GiB for the shot). Not the host, not the
+  card. In the tab the order of a shot of 356 frames keeps at most 16 frames for tau and 24 a track other than the lead.
+- The integrated GPU's subset (3cc5dbc) and CADENCE_TRACKS_ALL=1: 146 of 146 on both adapters (75 minutes). Off the
+  subset the AMD part matches the 5090 within 1e-4 px on all 21 shots; 1881-3745 reads 0.0336 there (0.0121 on the
+  5090). What the subset gives up is coverage of the other shots' paths on that part (similarity steps, 21633's
+  spread); nothing measured differs today.
+- The step bound (the lead's decision): 0.25 px, plus the shot's STEP spread where that is over 0.01. 16 shots keep a
+  wider bound by their own step spread; 1877-20782, 27320 and 5107 go back to 0.25 (step spreads 0.0094, 0.0088,
+  0.0099, matrix spreads over 0.01). 1877-21633 keeps 1.414: its own step spread is 1.164 px (two chunkings of
+  `_measure` move the reference's own steps that far), so the decision as written does not narrow it (refined by the
+  lead afterwards: T5 below). Part A's commit: eb93f31.
+
+### The tab's own analysis in shadow (Part B: 31e5a2e, with the review's repairs before it and 289e422, da2cb8c after)
+
+The switch: the analyst's option `shadow` (the worker's `open` message `shadow: true`), the page's URL parameter
+`?shadow=1`. Off (the default) nothing changes: the analyst never imports `src/analyse/shadow.ts` (a dynamic import
+made only when it is on), so no module of it is fetched (`tests/analyse/shadow.test.ts` walks the static imports of the
+page, the analyst's worker and the player's worker); the page's, the player's and the analyst's GPU files pass
+unchanged (the page's, the player's and the analyst's files green in the final tree's run). On, and only where the
+card's arithmetic check passed (`stats.exact`), every shot the scout and its
+seeds let through ('goes on') is linked and ordered by the tab: the chains (link1), the tracks (link3), the order of
+the modes (order1), on the tab's own frames. Its result is kept beside the oracle's entry (`stats().shadow`, the
+analyst's `shadowed()`: per shot the stage that ends it by the tab's account and its reason word for word, every
+track's brief, tau, the shares; with the oracle's `why` of the same shot where its bounds are the record's); nothing of
+it changes an entry, a verdict or a pixel. The real work stands in the place of the linking's wait (13.5 ms a frame):
+the analyst spends the one or the other, never both. The integrated GPU ends its analysis by the seeds' cost before
+any of it, as before; a shot over 360 frames is never scouted, so never linked.
+
+The reads, as built (`src/analyse/shadow.ts`, one frame source of its own: its own decoder, its reads held by the
+player's word as the analyst's are):
+
+1. The first read is the analyst's, unchanged: the shot's half precision luma, let go once the scout has run. The scout
+   is asked to keep its decisive cells (`keep`) when the shadow is on; they are read back in one copy and let go.
+2. The second read reads the shot again in order (a seek back to its first frame: the decoder from the key frame
+   before) and keeps every frame twice: its half precision luma (the source's, for the chains and the tracks' card)
+   and its float32 luma (`src/wgsl/luma32.wgsl`: the source's own sum before its rounding to half, made on the card
+   from the RGBA the source hands on: rounded to half it is the source's luma, bit for bit, on every pixel of the test's
+   frames). 12.4 MB a frame while the tracks are made, then let go: 0.6 GB at 48 frames, 3.0 GB at 240, the longest
+   shot it links (da2cb8c: a longer one is `long`, the linking's wait standing in for it).
+3. The third read, only where the order asks the shares (a moving lead, fast enough, with support): from the first frame
+   tau or the evidence reads to the last, keeping the RGBA bytes of those frames only (tau's 16 and up to 24 a track
+   other than the lead), read on the card as the renderer reads the tab's frames (evidence.wgsl `TAB`: the byte's
+   value, the repair, clamped, the gain; `tabTable`). Every submit of the evidence is cut by its kind's measured time,
+   on the 5090 too (H4).
+
+order1's window design (12 judged frames by short reads, a solve's chunks by in-order reads) was not built: the tracks
+read the float32 luma through a synchronous accessor (`tracksOn`'s `luma32(q)`), a judged frame decides the next one,
+and each short read is a seek (125 ms to 1.4 s); keeping the shot whole for the length of its tracks is the simpler
+form, and its memory is measured below.
+
+A seek of the viewer: the shadow's work belongs to the shot being judged, as the scout's does; a shot judged is judged
+whole, its frames let go at its end. Nothing of it is kept across shots.
+
+### The review's findings (out/agents/lead/review-eb93f31.txt; the lead's out/agents/lead/briefs/wire2-repairs.md)
+
+Each a commit of its own, its test red with the repair undone (`out/agents/wire2/py/hred.py`, `logs/hred*.txt`):
+
+- H6 (2fae6da): every submit of the link card awaited and timed, its queued work's too (`flushQueued` was neither):
+  `stats.awaited` equals `stats.submits` on every shot of the tracks' file. Undone: 196 of 233 awaited.
+- H1 (f06091b): `_search`'s cost table in two dimensions, a band of rows a submit, each band awaited and timed, its
+  height by the slowest ms a shift's cost took a point (aim 40 ms); a window wider than 65,535 shifts a row refused
+  (the shot's linking ends). Test: the golden search of 1879-6907 at pair 19, its start moved 600 px (303 shifts a
+  row, 91,809 workgroups in one dimension before): the same least, 150 quarter pixels over. Undone: two validation
+  errors and a table of zeros.
+- H3 (229c0ac, then de7bd56): every alignment submit awaited and timed; a job's sums always in quarter units,
+  their estimate a chunk's own (its first quarter timed alone), packed to the aim by measured times on whatever card
+  (not by the power asked for: H4's half in measure.ts). Undone: the old code put 16 chunks' work untimed into its
+  read-back's submit. Then the integrated GPU showed that packs cannot be sized there by lone units' times: its packed
+  submits ran 10 to 100 times over their estimates (150 to 251 ms against 2 to 40 estimated, on 1881-3745, 1877-29984,
+  1877-27404, in the whole suite's run and two reruns; 31 ms in an earlier run of the same code) while each unit alone
+  stays under 17 ms. So a card packs only while a quarter of a job's sums, timed alone, takes under 1 ms (the 5090:
+  0.05 to 0.3; the integrated GPU: 5 to 9, so its units go one a submit, each timed, as before the review), and a pack
+  four times over its estimate ends packing (de7bd56; the tracks' and the shadow's files 95 of 95 after it, the
+  integrated GPU's longest alignment submit 22 ms). Packing nowhere was tried and refused: 1881-3745's tracks took
+  185 s on the 5090 for 7.
+- H4 (4bff43e): the order's card cuts every phase into bands on every card, each awaited and timed (the GPU's clock,
+  else the wall of the awaited submit): the one-submit phase of the 5090 is gone (50 to 93 ms measured in Part A).
+  Test: 1878-21991 timed as without timestamp-query: every band timed, the same counts. Undone: nothing timed.
+- H5 (9bdff4a): one pipeline a device for the same code, entry point and constants (device.ts): the cards the shadow
+  makes every shot compile nothing again. The working buffers are made and freed a shot (the card's regions too:
+  freed when the shot's card is destroyed); an instance is used by one shot at a time, its calls awaited in turn.
+- H7 (e1cdcf5): the arithmetic check a viewer runs: an error of the card during it (in error scopes, or one the
+  device recorded uncaught meanwhile) is "the check could not run (its words)", ran false, never "not exact". Test:
+  an input destroyed before the submit, on both adapters. Undone: ran true, hundreds of entries "off".
+- H2 (289e422): every shot the shadow links runs inside validation and out-of-memory error scopes; an error ends that
+  shot's linking: stage `failed`, "could not run: <words>", the words also added to the device's uncaught errors (the
+  scopes catch the analyst's other work meanwhile too). Test: one of the scout's cell buffers destroyed before its
+  read-back. Undone: the shot came out "none", made of zeros.
+
+- da2cb8c: the shadow links no shot over 240 frames (the memory above); its test: 240 linked, 241 not.
+
+Tests that proved less than they said (T1 to T6), after the measurements, each its own commit, each red under the
+mutation it guards (`py/t3mut.py`, `logs/t1red.log`):
+
+- T3 (222a279, 7c9e2c7): made up numbers, no golden folder: the order's rules the review named (corners at w - 1 and
+  h - 1, the fastest of every moving track, a share of 0 with no other track, a channel with no cell counted, the
+  redrawn count clamped to 1, DRAWN at 0.02 on each side, Euclidean distances, the rank truncated, the mean as count
+  times float32(1 / N)): 11 of 11 mutations red; and `_search`'s and `_align`'s host rules, now pure functions of
+  tracks.ts and measure.ts (`tooFew`, `bestOf`, `pointsOf`, `partsOf`, `reachOf`, `lossInvs`; `tests/link/
+  search.test.ts`): 8 of 8 red (the least at 1,000, the count over half, the parts' tie, rounding half to even, the
+  subsampling's floor, the update's scale, the double-float's low word, the loss scale's last step).
+- T2 (2456eec): tau on similarity steps held: each 30th percentile within 1e-6 where the same pixels lie inside
+  (an order statistic moves no more than the values it ranks; measured 9.5e-8 at most), tau within 3.6e-6; and the
+  fronts counted with the card's OWN tau (the chain the shadow runs) on every golden case: the order unchanged.
+- T4 (b742ba2): the order on the tab's own tracks names shots by the same 200 pixels' mean: held on every other shot
+  (47 green on golden24, both adapters).
+- T6 (fc5a37d): the integrated GPU's subsets (tracks and order) name golden shots only, else a test fails.
+- T5 (aa38bf7): each frame's matrices within 0.05 px plus THAT frame's spread, each step within 0.25 px plus that
+  step's (the tool now records both a frame and a step, and every `_holds`: analysis.py `spread`). Over 0.5 px:
+  frames on 1877-0 (54), 21633 (14), 21849 (19) and 27404 (56); steps on 21633 (8), 21849 (2), 27404 (1) and the new
+  1877-3294 (5). ONE SHOT DOES NOT HOLD IT: 1877-27404 (the zoom), 46 of its 192 frames on the 5090 and 32 on the AMD
+  part, frames 72 to 125, up to 0.377 px where the reference's own chunkings move the frame by at most 0.297 (1.88
+  times the frame's bound at worst). It is named in the test and keeps its shot's spread (0.666) on its matrices for
+  the lead to decide; its steps hold their own. Every other shot stays within half of its frames' bounds.
+- T1 (51cd30e): no golden shot of link3's 24 calls `_holds` (0 calls recorded on all 24). A survey of run 1877
+  (`analysis.py holds`) found shots 7 (frames 894 to 1017, 2 calls) and 27 (3294 to 3341, 18 calls); golden cases of
+  both (`out/agents/wire2/goldH`, in the golden folder `out/agents/wire2/goldenT`) hold the card's `_holds` within 1e-6
+  of the reference's (measured 1.03e-7; a float32 sum of 8,100 parts in another order). Red with the held count's
+  divisor mutated. The new shots pass every other test of the file too.
+
+The golden folder for the lead's gate is now `out/agents/wire2/goldenT` (link3's 24 shots with the new spread.json
+and holds files, the two new shots, every other case as before): with link3's folder the tracks' file falls back to
+the shots' spreads (no frame recorded) and the two `_holds` shots are absent.
+
+### The cost, measured in a real play (`tools/ahead.ts wire2`, `wire2-whole`; `out/agents/wire2/chainB2.sh`, `chainB3.sh`)
+
+A plain viewing from the first frame in the rig, the player making from the record the analyst grows, the shadow on
+and off alternated within one run (the first side alternated too), the rig's Chrome held to 1, 2, 4 or all 16 cores
+(taskset, every process and thread), the sampler beside each arm (load, every compute process on the 5090, games,
+episode jobs). Every arm started only while no unit of steady2 or of the lead's episodes ran (`logs/arms.txt`); the
+"other jobs" on the card in every arm are the desktop's 5 to 7 graphics processes (no agent's compute job). Arms 1 to
+8 ran at 289e422, 9 on at da2cb8c (the two differ only for shots over 240 frames, which none of those arms reached).
+Times are bounds on a shared machine; the load of each arm is in the table. Two arms saw a game: Log Horizon off on
+one core for 4 s; the whole Log Horizon run for 912 of 1,473 s (its analysis had ended in its first windows, as in
+the arms without a game).
+
+| episode, arm | cores | shadow | speed x play | lead at 1, 3, 5 min, most (s) | late, dropped | load | GPU process MiB | shots linked, ms a frame | ended by the speed rule |
+| view-ep-5min | 1 | off | 1.19 | 23.241, 81.623, 71.686, 106.471 | 55, 49 | 3.44 to 6.52 | 4141 | 0, 0 | no |
+| view-ep-5min | 1 | on | 0.9 | 14.881, 0.027, 36.004, 36.004 | 0, 0 | 3.55 to 7.53 | 6741 | 10, 158.359 | no |
+| view-ep-5min | 2 | off | 2.21 | 67.444, 207.248, 365.067, 366.067 | 0, 0 | 4.19 to 6.76 | 4486 | 0, 0 | no |
+| view-ep-5min | 2 | on | 1.27 | 22.697, 36.33, 101.807, 101.807 | 0, 0 | 3.92 to 7.25 | 6750 | 17, 113.391 | no |
+| view-ep-5min | 4 | off | 1.99 | 103.815, 286.201, 300.293, 322.702 | 0, 0 | 4.06 to 31.4 | 4703 | 0, 0 | no |
+| view-ep-5min | 4 | on | 1.72 | 22.707, 73.421, -, 220.818 | 0, 0 | 3.48 to 25.34 | 7055 | 20, 85.762 | no |
+| view-ep-5min | 16 | off | 3.0 | 113.044, 347.941, 602.606, 605.606 | 0, 0 | 2.61 to 5.8 | 4706 | 0, 0 | no |
+| view-ep-5min | 16 | on | 1.84 | 43.67, 82.078, 256.206, 256.206 | 0, 0 | 2.57 to 4.35 | 7047 | 22, 81.266 | no |
+| view-ep-whole | 16 | on | 0.71 | 37.061, 45.524, 166.224, 400.625 | 0, 0 | 1.88 to 12.91 | 7536 | 83, 81.765 | yes: 0.43, 0.40 of play |
+| view-lh-5min | 1 | off | 0.99 | 5.882, 9.804, 15.471, 24.442 | 0, 0 | 3.41 to 6.57 | 4501 | 0, 0 | no |
+| view-lh-5min | 1 | on | 0.06 | 0.007, 0.006, 0, 0.042 | 0, 0 | 2.27 to 4.87 | 5253 | 14, 207.361 | yes: 0.22, 0.26 of play |
+| view-lh-5min | 2 | off | 1.26 | 16.939, 45.755, -, 86.592 | 0, 0 | 5.65 to 13.16 | 4609 | 0, 0 | no |
+| view-lh-5min | 2 | on | 0.06 | 0.023, 0.013, 0.013, 0.339 | 0, 0 | 4.55 to 11.75 | 5302 | 18, 224.833 | yes: 0.16, 0.27 of play |
+| view-lh-5min | 4 | off | 1.55 | 23.654, 77.702, 163.325, 165.814 | 0, 0 | 3.22 to 8.7 | 4676 | 0, 0 | no |
+| view-lh-5min | 4 | on | 0.07 | 0.01, 0.016, -, 0.634 | 0, 0 | 6.35 to 9.32 | 5414 | 20, 160.839 | yes: 0.31, 0.29 of play |
+| view-lh-5min | 16 | off | 1.66 | 30.985, 114.522, -, 198.426 | 0, 0 | 2.61 to 5.1 | 4716 | 0, 0 | no |
+| view-lh-5min | 16 | on | 0.08 | 0.015, 0.01, -, 0.129 | 0, 0 | 1.52 to 3.75 | 5334 | 24, 134.835 | yes: 0.31, 0.38 of play |
+| view-lh-whole | 16 | on | 0.02 | 0.037, 0.032, 0.019, 0.109 | 0, 0 | 1.77 to 5.61 | 5318 | 24, 137.711 | yes: 0.30, 0.38 of play |
+
+(speed: media time analysed over the analyst's working time, as `tools/ahead.ts` takes it; "ended": the analyst's own
+rule 2, which gives up when its speed over two windows of play is under what it needs.)
+
+- The answer to the owner's question, measured: WITH THE TAB'S OWN LINKING ON, A PLAIN VIEWING FROM THE START DOES NOT
+  STAY AHEAD OF PLAY: on Log Horizon 01 the analyst ends itself in its first windows on every core count (0.16 to 0.38
+  of play), against 0.99 to 1.66 times play with the linking's wait in its place; on the reference episode it stays
+  ahead for its first minutes from 2 cores on (1.27 to 1.84 times play over five minutes, 256 s ahead at 5 minutes on
+  16 cores) and then falls behind in the episode's busier second half: its lead peaked at 400 s and was gone at 18
+  minutes, where its speed rule ended it (73% of the file analysed). The player was never late nor dropped a frame in
+  any arm with the shadow on (55 late and 49 dropped on one core with it off, the player alone being short of CPU).
+- Why: the linking as built costs 81 to 225 ms a frame of a linked shot (the estimate the waits stood for: 13.5): on
+  16 cores, the reference episode 81 (the second read 22, the chains 24, the tracks 19, the third read 10, the order 5,
+  the cells 2), Log Horizon 135 (chains 62, tracks 28, second read 16, order 15, third read 9, cells 5). Fewer cores
+  cost more (158 and 207 on one core): the chains' and the tracks' host work and their read-backs are the CPU's.
+- Memory: the GPU process at 4.1 to 4.7 GiB with the shadow off, 5.2 to 7.1 GiB with it on in the five-minute arms,
+  7.36 GiB at most over the whole reference episode (its longest linked shot 234 frames, within the 240 the shadow
+  takes): up to 2.9 GiB more than off, over the 2.5 GiB mark as the analyst already was. Bounded: the shot's two lumas
+  are let go at its end (the process back to 5.4 to 6.0 GiB between long shots, sampled every 2 s, and flat at 6.0 once
+  the analysis had ended).
+
+### Left, as the lead asked: noted, nothing built
+
+- The reason's two decimals: JavaScript's toFixed breaks an exact tie upward, Python's format to even (order.ts
+  `fixed`, `percent`). A tie at two decimals is a value of odd eighths (0.125, 0.375, ...). A share cannot land on one:
+  it is a float32 mean (a multiple of float32(1 / N)) or the mean of two, never within a double's rounding of 0.00125
+  and its like. A speed can, but only when exactly dyadic (a translation of exactly 1 px over 8 frames reads 0.125: the
+  tab writes "0.13", the reference "0.12"); a solved track's speed is not. The order is the same either way.
+- An empty "inside" list gives tau NaN where the reference raises (evidence.ts `noise`, kth of nothing): every
+  comparison with NaN is false, so in the shadow such a shot's fronts would be 0 and its shares 0: "moved" made of
+  nothing. It needs tau's track to move frame n + 1 wholly out of frame n; no golden shot or played shot did.
+- cli.shares (tau's track: the most support of all tracks, the loop over the other tracks, their medians) lives in
+  src/analyse/shadow.ts as built (and once more in harness/order.ts): slice 6 should move it into src/gate/order.ts, one
+  function both call.
+- How the order's golden cases were picked (analysis.py order takes them as arguments): of every shot of the runs 1877
+  to 1883 whose reason comes from the shares, the 20 nearest 0.5% under it (moved) and the 20 nearest over it (layers),
+  by the reason's two-decimal share, ties by run then first frame; and shot 492 of 1877. My script finds the same 40
+  (four shots tie at 0.43% for the 20th place under the bound; 1883-24898 is the one left).
+- Without the golden folder the order's replays register no tests at all (an empty `describe.for`), so a unit run's
+  skip count does not show them: 19 skipped without the folder, and the 274 replays absent rather than skipped. The
+  made up tests added in 222a279 hold each rule the review named without it.
+
+### The agreement on whole episodes (the tab's own frames; `py/agree.py`)
+
+The analyst alone over each whole file with the shadow on (the play head held, so its speed rule cannot end it:
+`tools/ahead.ts alone-ep-whole`, `alone-lh-whole`, run until every frame is analysed), each shot's stage by the tab
+(the scout's verdict, or the shadow's) against the reference's run (1877, 1878: shots.json, the first reason). Reported,
+not a bound (spec 3: the tab's frames are not the reference's).
+
+- The reference episode (21.9 minutes for the whole file, no player beside it): 513 of 540 shots end at the same
+  stage. The others: 10 stopped by the reference's reach are still by the tab's scout, 6 and 2 stopped there are "none"
+  and "under" by the tab, 5 "none" are "under", 1 "under" is stopped by the tab's reach, 2 shots are not shots of the
+  run (a cut of the tab's), 1 not scouted. NO shot the reference attempted moved is stopped earlier by the tab, and no
+  shot the tab sends on is one the reference stopped.
+- Log Horizon 01 (42.4 minutes): 999 of 1,050 shots end at the same stage. The shots the reference attempted that the
+  tab stops earlier, and the one the tab sends on that the reference stopped:
+  - 8810 to 9133 (324 frames; CONVERTED by the reference): not linked by the shadow, over its 240 frames (memory).
+  - 10847 to 11098 (252 frames; refused by the reference's gate): the same, over 240.
+  - 13828 to 13938 (CONVERTED by the reference): the same three tracks (supports 0.1774, 0.0708, 0.0481 against
+    0.1773, 0.0774, 0.0501), the second moving track's share 0.57% on the tab's frames against 0.42% on the
+    reference's: layers by the tab.
+  - 16738 to 16950 (CONVERTED by the reference): the tab finds two more translations (supports 0.0079 and 0.0048 beside
+    the lead's 0.0201; the reference one translation of 0.0137): the first of them carries 1.60%: layers. Shot 492's
+    kind (order1): the tab's 8-bit frames lift chains over SUPPORT.
+  - 6294 to 6358 (0.54% against 0.47%) and 25018 to 25057 (0.53% against 0.50%): both are golden order cases, where the
+    card's share is the reference's within 1.9e-6 on the reference's frames: the difference is the frames and the tracks
+    made of them, not the arithmetic. Both refused by the reference's gate.
+  - Sent on by the tab: 31170 to 31217 (0.45% against 0.54%; the reference tried layers there, refused).
+  So the three shots the reference converts that the tab would stop before the attempt are: one the shadow does not
+  link (its length), two where the tab's own frames give other tracks or another share. Slice 6 is where such a shot is
+  looked at (sheets) before the tab converts anything of its own.
+
+### What slice 6 must know
+
+- The linking as built costs 76 to 225 ms a frame of a linked shot (whole files alone: 77 on the reference episode, 91
+  on Log Horizon; 16 cores), against the 13.5 the waits stood for. With it the analyst alone runs at about 1.08 times
+  play on the reference episode and 0.56 on Log Horizon, and a viewing does not stay ahead (above). It must get several
+  times cheaper before the moved attempt's gate is added on top. Where the time goes (16 cores): the chains 24 to 62 ms
+  a frame (their host work and one read-back a vote; Log Horizon's many candidates), the tracks 19 to 28, the second
+  read 16 to 22 (a seek back and the shot decoded again), the third read 9, the order 5 to 15, the cells' read-back 2
+  to 5. On fewer cores the host's share grows (one core: 158 and 207).
+- The shadow keeps the shot's half and float32 luma whole while its tracks are made (12.4 MB a frame) and links no shot
+  over 240 frames (8 GiB a process here): a longer shot needs order1's window design, which needs `tracksOn`'s
+  float32 accessor made asynchronous.
+- Every shot's linking runs in error scopes; an error ends that shot ("could not run"). The arithmetic check is "could
+  not run" after a card error. Every submit of the new card work is awaited and sized by its measured time on any card
+  (GPU clock, else wall); pipelines are made once a device.
+- The evidence reads the tab's RGBA bytes with the renderer's repair (evidence.wgsl `TAB`, `tabTable`); the order's
+  equality on the reference's frames is unchanged (`TAB` off).
+- On the tab's own frames, three shots Log Horizon's run converts would be stopped by the tab before the attempt (one
+  by the 240-frame limit, two by the tab's own tracks and shares); none on the reference episode. They are the first
+  shots to look at when the tab's verdicts stand on their own.
+
+### The whole GPU suite (once, at a2b8ed8, golden folder out/agents/wire2/goldenT)
+
+637 passed, 13 skipped, 2 failed: 1881-3745 on the integrated GPU (an alignment pack of 217 ms: repaired by de7bd56,
+its file green after it), and the analyst's "the check passes on this card" on the 5090 (two marks a fraction of a
+millisecond apart read equal, 331.8 and 331.8, against a strict "less than"; the check itself ran and was exact; the
+test passes alone).

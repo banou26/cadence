@@ -3,7 +3,7 @@ import type { Chain, State } from '../src/link/chains.ts'
 import type { TrackPair } from '../src/link/solve.ts'
 import type { Matrix } from '../src/seeds/host.ts'
 
-import { open, storage } from '../src/device.ts'
+import { open, pipeline, storage } from '../src/device.ts'
 import { f32 } from '../src/host.ts'
 import { feedOfMkv, urlBytes } from '../src/play/mkv.ts'
 import { runs } from '../src/record/track.ts'
@@ -446,7 +446,11 @@ const alignStale = async (power: Power) => {
   await al.align({ w, h, a: la, b: lb }, [{ m: I, map: sb, width: w, factor: 1, cells: w * h }], 'translation', 0.02, 6)
   const before = { ...al.stats }
   const got = await al.alignMany({ w, h, a: la, b: lb }, Array.from({ length: 16 }, () => Array.from({ length: 4 }, () => ({ m: I, map: wb, width: w, factor: 1, cells: w * h }))), 'translation', 0.02, 6)
-  const out = { before, after: { ...al.stats }, shift: got[0]![0]!, uncaptured: [...g.uncaptured] }
+  // (wire2, H5) one pipeline a device for the same code, entry point and constants: the cards made again every shot
+  // compile nothing again
+  const code = '@compute @workgroup_size(1) fn main() {}'
+  const samePipeline = (await pipeline(g.device, 'one', code)) === (await pipeline(g.device, 'two', code))
+  const out = { before, after: { ...al.stats }, shift: got[0]![0]!, samePipeline, uncaptured: [...g.uncaptured] }
   for (const x of [la, lb, sb, wb]) x.destroy()
   al.destroy()
   return out

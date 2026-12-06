@@ -109,9 +109,11 @@ describe.skipIf(!TRACK_CASES.length).for(['default', 'low-power'] as const)('the
   // the small one's)
   it('the alignments: every submit awaited and timed, a chunk\'s sums packed by its own measured time', { timeout: 300_000 }, async () => {
     type S = { submits: number, timed: number, reads: number, corrected: number, longestGpu: number }
-    const r = await call<{ before: S, after: S, uncaptured: string[] }>('alignStale', power)
+    const r = await call<{ before: S, after: S, samePipeline: boolean, uncaptured: string[] }>('alignStale', power)
     writeResult(`tracks-align-stale-${power}.json`, r)
     expect(r.uncaptured).toEqual([])
+    // (wire2, H5) a pipeline made once a device
+    expect(r.samePipeline).toBe(true)
     // every submit timed but the read-back's (before, the 16 chunks went untimed in the read-back's own submit)
     expect(r.after.timed - r.before.timed).toBeGreaterThan(0)
     expect(r.after.timed - r.before.timed).toBe(r.after.submits - r.before.submits - (r.after.reads - r.before.reads))

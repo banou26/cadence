@@ -74,14 +74,31 @@ export const scoped = async <T>(device: GPUDevice, label: string, fn: () => T | 
   return value as T
 }
 
-/** A compute pipeline from WGSL; any error or warning of the compiler throws, with its line. */
-export const pipeline = async (
+/** (wire2) The pipelines made on each device, by their code, entry point and constants: one set for a device's life
+ * (the tab's own linking makes its cards again every shot). */
+const made = new WeakMap<GPUDevice, Map<string, Promise<GPUComputePipeline>>>()
+
+/** A compute pipeline from WGSL, made once a device (the same code, entry point and constants give the same pipeline);
+ * any error or warning of the compiler throws, with its line. */
+export const pipeline = (
   device: GPUDevice,
   label: string,
   code: string,
   constants: Record<string, number> = {},
   entryPoint = 'main',
 ): Promise<GPUComputePipeline> => {
+  if (!made.has(device)) made.set(device, new Map())
+  const key = `${entryPoint} ${JSON.stringify(constants)} ${code}`
+  const kept = made.get(device)!
+  if (!kept.has(key)) {
+    const p = makePipeline(device, label, code, constants, entryPoint)
+    p.catch(() => kept.delete(key))
+    kept.set(key, p)
+  }
+  return kept.get(key)!
+}
+
+const makePipeline = async (device: GPUDevice, label: string, code: string, constants: Record<string, number>, entryPoint: string) => {
   const module = device.createShaderModule({ label, code })
   const messages = (await module.getCompilationInfo()).messages.filter((m) => m.type !== 'info')
   if (messages.length) {

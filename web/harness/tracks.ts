@@ -428,7 +428,31 @@ const searchWide = async (power: Power, name: string, a: number) => {
   return out
 }
 
-const entries = { tracksParts, tracksWhole, tracksOwn, tracksTab, measureEdge, searchWide }
+/** (wire2, H3) the alignments' submits measured and corrected: one alignment on a small region (its estimates made
+ * cheap), then 16 chunks of 4 jobs on the whole frame at the same level, packed by those estimates: every submit
+ * awaited and timed, and the estimates raised where a packed submit ran over them. */
+const alignStale = async (power: Power) => {
+  const g = await gpu(power)
+  const al = await alignOn(g)
+  const w = 960, h = 540
+  const tex = (x: number, y: number) => f32(0.5 + 0.2 * Math.sin(x * 0.21 + y * 0.07) + 0.15 * Math.sin(x * 0.05 - y * 0.17) + 0.1 * Math.cos(x * 0.13 + y * 0.29))
+  const a = new Float32Array(w * h), b = new Float32Array(w * h)
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { a[y * w + x] = tex(x, y); b[y * w + x] = tex(x - 0.6, y - 0.2) }
+  const la = storage(g.device, a), lb = storage(g.device, b)
+  const small = new Float32Array(w * h), whole = new Float32Array(w * h).fill(1)
+  for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) small[y * w + x] = 1
+  const sb = storage(g.device, small), wb = storage(g.device, whole)
+  const I = [1, 0, 0, 0, 1, 0, 0, 0, 1]
+  await al.align({ w, h, a: la, b: lb }, [{ m: I, map: sb, width: w, factor: 1, cells: w * h }], 'translation', 0.02, 6)
+  const before = { ...al.stats }
+  const got = await al.alignMany({ w, h, a: la, b: lb }, Array.from({ length: 16 }, () => Array.from({ length: 4 }, () => ({ m: I, map: wb, width: w, factor: 1, cells: w * h }))), 'translation', 0.02, 6)
+  const out = { before, after: { ...al.stats }, shift: got[0]![0]!, uncaptured: [...g.uncaptured] }
+  for (const x of [la, lb, sb, wb]) x.destroy()
+  al.destroy()
+  return out
+}
+
+const entries = { tracksParts, tracksWhole, tracksOwn, tracksTab, measureEdge, searchWide, alignStale }
 
 declare global {
   interface Window {

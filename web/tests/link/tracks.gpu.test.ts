@@ -56,7 +56,7 @@ beforeAll(async () => {
 })
 afterAll(async () => { await page?.close(); await browser?.close() })
 
-type Entries = Record<'tracksParts' | 'tracksWhole' | 'tracksOwn' | 'measureEdge' | 'searchWide', (...a: unknown[]) => unknown>
+type Entries = Record<'tracksParts' | 'tracksWhole' | 'tracksOwn' | 'measureEdge' | 'searchWide' | 'alignStale', (...a: unknown[]) => unknown>
 const call = async <T>(name: keyof Entries, ...args: unknown[]) =>
   (await page.evaluate(([n, a]) => ((window as unknown as { tracks: Entries }).tracks[n as keyof Entries])(...(a as unknown[])), [name, args] as const)) as T
 
@@ -102,6 +102,20 @@ describe.skipIf(!TRACK_CASES.length).for(['default', 'low-power'] as const)('the
     expect(2 * r.wide.reach + 1).toBeGreaterThan(256)
     expect(r.wide.best).toEqual([r.plain.best[0]! - 150, r.plain.best[1]])
     if (power === 'low-power') expect(r.card.longestGpu).toBeLessThan(100)
+  })
+
+  // (wire2, H3) every submit of the alignments awaited and timed, each chunk's sums packed by its own measured time: a
+  // whole frame's sums after a small region's alignment stay within the aim on the integrated GPU (851 ms when packed by
+  // the small one's)
+  it('the alignments: every submit awaited and timed, a chunk\'s sums packed by its own measured time', { timeout: 300_000 }, async () => {
+    type S = { submits: number, timed: number, reads: number, corrected: number, longestGpu: number }
+    const r = await call<{ before: S, after: S, uncaptured: string[] }>('alignStale', power)
+    writeResult(`tracks-align-stale-${power}.json`, r)
+    expect(r.uncaptured).toEqual([])
+    // every submit timed but the read-back's (before, the 16 chunks went untimed in the read-back's own submit)
+    expect(r.after.timed - r.before.timed).toBeGreaterThan(0)
+    expect(r.after.timed - r.before.timed).toBe(r.after.submits - r.before.submits - (r.after.reads - r.before.reads))
+    if (power === 'low-power') expect(r.after.longestGpu).toBeLessThan(100)
   })
 
   it.for(on(power, 'whole', titled))('%s: estimate after the chains fed the reference\'s chains, candidates and luma, its matrices %s', { timeout: 1_800_000 }, async ([name]) => {

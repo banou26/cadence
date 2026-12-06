@@ -64,7 +64,7 @@ export const alignOn = async (g: Gpu) => {
   // _measure's jobs read frames of their own: their maps side by side (4 at most a chunk)
   const arena = { a: storage(device, 4 * 1920 * 1080 * 4), b: storage(device, 4 * 1920 * 1080 * 4) }
   const wmaps = storage(device, MOST * 540 * 960 * 4)
-  const stats = { calls: 0, steps: 0, reads: 0, submits: 0, wall: 0, longestSubmit: 0, longestGpu: 0, longestFirst: 0, longestEstimate: 0, timed: 0, longestOf: { prep: 0, sums: 0, step: 0 } }
+  const stats = { calls: 0, steps: 0, reads: 0, submits: 0, wall: 0, longestSubmit: 0, longestGpu: 0, longestFirst: 0, longestEstimate: 0, timed: 0, corrected: 0, longestOf: { prep: 0, sums: 0, step: 0 } }
   // a submit of one step on a slow card timed on the GPU's clock (where the adapter has timestamps)
   const query = g.timestamps ? device.createQuerySet({ type: 'timestamp', count: 2 }) : undefined
   const resolved = query && device.createBuffer({ size: 16, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC })
@@ -89,9 +89,10 @@ export const alignOn = async (g: Gpu) => {
     return ms
   }
   // ms of the card's time a chunk's chosen points (prep) and a step take, as last measured on the GPU's clock (else
-  // the wall)
-  // (a level's own: the half size's steps cost a quarter of the full size's; and a job's maps differ in their points)
-  const ests = new Map<number, { prep: number, sums: number, step: number }>()
+  // the wall), a level's own (the half size's steps cost a quarter of the full size's); a job's sums are measured a
+  // chunk (wire2, H3: their cost follows the chunk's chosen points, which only the card counts: a small chunk's
+  // estimate packed a whole frame's sums into one submit of 851 ms on the integrated GPU)
+  const ests = new Map<number, { prep: number, step: number }>()
   // the first job and block of a sums dispatch: job j, its quarter b (32 of its 128 workgroups) at parts[4 j + b]
   const parts = Array.from({ length: 4 * MOST }, (_, i) => uniform(device, new Uint32Array([i >> 2, 32 * (i & 3), 0, 0])))
 
@@ -163,19 +164,18 @@ export const alignOn = async (g: Gpu) => {
         const stateSlot = { buffer: stateBuf, offset: 1024 * ci, size: 80 * jobs.length }
         return { jobs, own, u, offs, slot, stateSlot, maps: own ? arena : level }
       })
-      // a unit: chunk ci's maps copied and chosen points made (it -1), or its step it
-      // (and a step's sums of a quarter of job j's workgroups, 4 j + b, or of every job at once, -1; then its solve, -2):
-      // every job's sums at once where a job's sums take under a tenth of ALIGN_AIM, else a quarter of a job a unit
+      // a unit: chunk ci's maps copied and chosen points made (it -1), or its step it (the sums of a quarter of job j's
+      // workgroups, 4 j + b, then its solve, -2)
       type Unit = readonly [number, number, number]
       const units: Unit[] = []
-      if (!ests.has(level.w)) ests.set(level.w, { prep: Infinity, sums: Infinity, step: Infinity })
+      if (!ests.has(level.w)) ests.set(level.w, { prep: Infinity, step: Infinity })
       const est = ests.get(level.w)!
-      const apart = g.power === 'low-power' || est.sums > ALIGN_AIM / 10
+      // a job's sums, ms, as measured on this chunk
+      const sums = prepared.map(() => Infinity)
       prepared.forEach((c, ci) => {
         units.push([ci, -1, 0])
         for (let it = 0; it < iters; it++) {
-          if (apart) c.jobs.forEach((_, j) => { for (let b = 0; b < 4; b++) units.push([ci, it, 4 * j + b]) })
-          else units.push([ci, it, -1])
+          c.jobs.forEach((_, j) => { for (let b = 0; b < 4; b++) units.push([ci, it, 4 * j + b]) })
           units.push([ci, it, -2])
         }
       })
@@ -196,45 +196,43 @@ export const alignOn = async (g: Gpu) => {
           return
         }
         if (j >= 0) run(pass, pipes.sums, [c.u, c.maps.a, c.maps.b, chosen, c.slot, wmaps, partial, head, undefined, undefined, undefined, undefined, undefined, undefined, parts[j]], 32, 1)
-        else if (j === -1) run(pass, pipes.sums, [c.u, c.maps.a, c.maps.b, chosen, c.slot, wmaps, partial, head, undefined, undefined, undefined, undefined, undefined, undefined, parts[0]], 128, c.jobs.length)
         else {
           run(pass, pipes.step, [c.u, undefined, undefined, undefined, undefined, undefined, partial, undefined, undefined, undefined, c.slot, c.stateSlot, consts, nexts[it]], c.jobs.length)
           stats.steps++
         }
         pass.end()
       }
-      // the units a submit: while their estimated time (each kind's last measured one) stays under ALIGN_AIM, at least
-      // one; a submit of one unit, or of a unit not yet measured, waits and is timed on the GPU's clock (a slow card's
-      // every submit is so measured); the others go one after the other with no wait
+      // the units a submit: while their estimated time (each kind's last measured one, a chunk's own for its sums) stays
+      // under ALIGN_AIM, at least one; (wire2) every submit waits and is timed (the GPU's clock, else the wall): one
+      // unit sets its estimate, several that ran over their estimates raise every estimate they used by as much
       const staging = device.createBuffer({ size: 1024 * group.length, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
       const kind = (x: Unit) => (x[1] === -1 ? 'prep' : x[2] === -2 ? 'step' : 'sums')
-      // a unit's estimate (`sums`: a job's): every job's sums at once the jobs' count times one job's, a quarter a quarter
-      const share = (x: Unit) => (x[2] === -1 ? prepared[x[0]]!.jobs.length : x[2] >= 0 ? 0.25 : 1)
-      const cost = (x: Unit) => est[kind(x)] * share(x)
+      const cost = (x: Unit) => (kind(x) === 'sums' ? sums[x[0]]! / 4 : est[kind(x) as 'prep' | 'step'])
+      const set = (x: Unit, ms: number) => { if (kind(x) === 'sums') sums[x[0]] = 4 * ms; else est[kind(x) as 'prep' | 'step'] = ms }
       let u0 = 0
       while (u0 < units.length) {
         let n = 1, sum = cost(units[u0]!)
-        // (the integrated GPU: a unit a submit)
-        while (g.power !== 'low-power' && u0 + n < units.length && Number.isFinite(sum) && sum + cost(units[u0 + n]!) <= ALIGN_AIM) sum += cost(units[u0 + n++]!)
+        while (u0 + n < units.length && Number.isFinite(sum) && sum + cost(units[u0 + n]!) <= ALIGN_AIM) sum += cost(units[u0 + n++]!)
         const these = units.slice(u0, u0 + n)
         u0 += n
-        const last = u0 >= units.length
-        let e = device.createCommandEncoder()
-        // (on the integrated GPU every submit is awaited and timed)
-        const timed = n === 1 || g.power === 'low-power'
-        these.forEach((x, i) => encode(e, x, timed && i === 0, timed && i === n - 1))
-        if (timed) {
-          const ms = await timedSubmit(e, these[0]![1] === -1, n === 1 ? kind(these[0]!) : undefined)
-          if (n === 1) est[kind(these[0]!)] = Math.max(1e-3, ms / share(these[0]!))
-          // a submit that took longer than its units' estimates: every estimate of the level raised by as much
-          else if (ms > sum) for (const k of ['prep', 'sums', 'step'] as const) est[k] *= ms / sum
-          if (!last) continue
-          e = device.createCommandEncoder()
-        } else stats.longestEstimate = Math.max(stats.longestEstimate, sum)
-        if (last) e.copyBufferToBuffer(stateBuf, 0, staging, 0, 1024 * group.length)
-        device.queue.submit([e.finish()])
-        stats.submits++
+        const e = device.createCommandEncoder()
+        these.forEach((x, i) => encode(e, x, i === 0, i === n - 1))
+        if (n > 1) stats.longestEstimate = Math.max(stats.longestEstimate, sum)
+        const ms = await timedSubmit(e, these[0]![1] === -1, n === 1 ? kind(these[0]!) : undefined)
+        if (n === 1) set(these[0]!, Math.max(1e-3, ms))
+        // a submit that took longer than its units' estimates: every estimate it used raised by as much
+        else if (ms > sum) {
+          for (const x of new Set(these.map((u) => (kind(u) === 'sums' ? u[0] : kind(u))))) {
+            if (typeof x === 'number') sums[x] = sums[x]! * ms / sum
+            else est[x as 'prep' | 'step'] *= ms / sum
+          }
+          stats.corrected++
+        }
       }
+      const e = device.createCommandEncoder()
+      e.copyBufferToBuffer(stateBuf, 0, staging, 0, 1024 * group.length)
+      device.queue.submit([e.finish()])
+      stats.submits++
       await staging.mapAsync(GPUMapMode.READ)
       const st = new Float32Array(staging.getMappedRange().slice(0))
       staging.destroy()

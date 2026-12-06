@@ -55,7 +55,7 @@ type Low = { inside: number, count: number, k: number, low: number, ref: { insid
 type Result = {
   lead: [number | null, number | null], noise?: { pairs: [number[], number[]], lows: Low[], tau: [number, number], translation: boolean, steps: number[] },
   others: { counts: [number, number | null][], picks: [number[], number[]], apart: boolean, share: [number, number], sides: { exact: boolean, gridOff: number, gridLargest: number, inside: [number, number], proven: [number, number], follows: [number, number], off: [number, number] }[] }[],
-  order: { mine: { order: string[], reason: string }, ref: { order: string[], reason: string }, share: number, near: boolean },
+  order: { mine: { order: string[], reason: string }, ref: { order: string[], reason: string }, share: number },
   cost: { longestGpu: number, reads: number, submits: number, timed: number }, uncaptured: string[],
 }
 
@@ -120,6 +120,7 @@ describe.skipIf(!ORDER_CASES.length).for(['default', 'low-power'] as const)('the
     writeResult(`order-own-${name}-${power}.json`, r)
     expect(r.uncaptured).toEqual([])
     for (const o of r.others) expect(o.missing).toBeUndefined()
-    if (!r.order.near) expect(r.order.mine.order).toEqual(r.order.ref.order)
+    // (wire2, T4) named by the same 200 pixels' mean as the reference's tracks: the order held on every other shot
+    if (!nearOf(r.order.share, caseOf(name).size)) expect(r.order.mine.order).toEqual(r.order.ref.order)
   })
 })

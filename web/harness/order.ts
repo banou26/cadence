@@ -166,7 +166,7 @@ const orderCase = async (power: Power, name: string, own = false, stamps = true)
     }
     result.others = others
     const mine = orderOf(tracks, () => shares)
-    result.order = { mine, ref: { order: c.order, reason: c.reason }, share: c.share, near: c.near, own }
+    result.order = { mine, ref: { order: c.order, reason: c.reason }, share: c.share, own }
     if (own) result.tracks = tracks.map((t) => ({ model: t.model, support: t.support, moves: moves(t) }))
     result.cost = { ...o.stats, wall: o.stats.wall, picks: c.picks.length, pairs: pairs.length }
   } finally {

@@ -16,6 +16,8 @@ import { finer, inverse, mul } from './chains.ts'
 import { alignOn } from './measure.ts'
 
 const CELLS = 32400
+/** ms a band of _search's cost table aims at (as _owned's and the alignments' submits) */
+const SEARCH_AIM = 40
 const PW = 960, PH = 540
 const translation = (dx: number, dy: number): Matrix => [1, 0, dx, 0, 1, dy, 0, 0, 1]
 
@@ -37,7 +39,9 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
   const mask = storage(device, PW * PH * 4)
   const maps = { a: storage(device, 1920 * 1080 * 4), b: storage(device, 1920 * 1080 * 4) }
   const q4 = { a: storage(device, 480 * 270 * 4), b: storage(device, 480 * 270 * 4) }
-  const stats = { holds: 0, strict: 0, refined: 0, measures: 0, searches: 0, held: 0, reads: 0, least: 0, free: [] as number[] }
+  const stats = { holds: 0, strict: 0, refined: 0, measures: 0, searches: 0, held: 0, reads: 0, least: 0, free: [] as number[], costLongest: 0 }
+  // the slowest ms one shift's cost took a point, of the bands measured (_search's table: wire2)
+  let costRow = Infinity
   const made: GPUBuffer[] = []
   const params = (over: { mats?: number, count?: number, hold?: number, keep?: number, p2?: number, p3?: number }) => {
     const d = new DataView(new ArrayBuffer(48))
@@ -126,12 +130,26 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
       }
       const n = pts.length / 4
       const side = 2 * reach + 1
-      const ptsBuf = storage(device, new Int32Array(pts)), costs = storage(device, side * side * 8), win = uniform(device, new Int32Array([reach, n, 0, 0]))
-      made.push(ptsBuf, costs, win)
+      // (wire2) the window's rows in bands, each band its own submit, awaited and timed: its height by the slowest ms a
+      // shift row seen so far (the first band about 4,096 shifts); a window wider than a dispatch can hold is refused
+      if (side > 65535) throw new Error(`_search's window of ${side} shifts a row: over the card's 65,535 workgroups`)
+      const ptsBuf = storage(device, new Int32Array(pts)), costs = storage(device, side * side * 8)
+      made.push(ptsBuf, costs)
       run('quarter', [undefined, frames[q], undefined, undefined, undefined, undefined, undefined, undefined, q4.a], 30, 17)
       run('quarter', [undefined, frames[q + 1], undefined, undefined, undefined, undefined, undefined, undefined, q4.b], 30, 17)
       await card.flushQueued()
-      run('cost', [params({ p2: f32(1 / (2 * tau)) }), undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, q4.a, q4.b, ptsBuf, costs, win], side * side)
+      const p2 = f32(1 / (2 * tau))
+      for (let j0 = 0; j0 < side;) {
+        const rows = Math.min(side - j0, Math.max(1, Number.isFinite(costRow) ? Math.floor(SEARCH_AIM / (costRow * side * n)) : Math.floor(4096 / side)))
+        const win = uniform(device, new Int32Array([reach, n, j0, 0]))
+        made.push(win)
+        run('cost', [params({ p2 }), undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, q4.a, q4.b, ptsBuf, costs, win], side, rows)
+        await card.flushQueued()
+        const ms = card.stats.lastGpu >= 0 ? card.stats.lastGpu : card.stats.lastWall
+        costRow = Number.isFinite(costRow) ? Math.max(costRow, ms / (rows * side * n)) : ms / (rows * side * n)
+        stats.costLongest = Math.max(stats.costLongest, ms)
+        j0 += rows
+      }
       const c = new Float32Array(await card.flush([[costs, 0, side * side * 8]]))
       stats.reads++
       settle()

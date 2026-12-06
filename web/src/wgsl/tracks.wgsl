@@ -9,7 +9,7 @@
 @group(0) @binding(12) var<storage, read> qb: array<f32>;
 @group(0) @binding(13) var<storage, read> pts: array<vec4i>;        // costs: px, py, gx, gy of each point
 @group(0) @binding(14) var<storage, read_write> costs: array<f32>;  // costs: per shift its mean, its inside count
-@group(0) @binding(15) var<uniform> win: vec4i;                     // costs: reach, points, -, -
+@group(0) @binding(15) var<uniform> win: vec4i;                     // costs: reach, points, the band's first row, -
 
 fn aAt(i: u32, j: u32) -> f32 { return luma(&fa, 2u * j, 2u * i); }
 
@@ -129,13 +129,16 @@ fn level(@builtin(global_invocation_id) g: vec3u) {
 var<workgroup> csum: array<f32, 256>;
 var<workgroup> ccount: array<u32, 256>;
 
-// _search's cost of shift wg.x (j outer, i inner over -reach .. reach): over the points, inside * d^2 / (1 + (d f32(1 /
-// (2 tau)))^2), d = qb at the moved place less qa at the point; its f32 sum (a workgroup tree) and the inside count
+// _search's cost of shift (i, j) = (wg.x, wg.y + the band's first row) over -reach .. reach (wire2: two dimensions, a
+// band of rows a dispatch): over the points, inside * d^2 / (1 + (d f32(1 / (2 tau)))^2), d = qb at the moved place less
+// qa at the point; its f32 sum (a workgroup tree) and the inside count, at (j side + i)
 @compute @workgroup_size(256)
 fn cost(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
   let side = 2 * win.x + 1;
-  let si = i32(wg.x) % side - win.x;
-  let sj = i32(wg.x) / side - win.x;
+  let row = i32(wg.y) + win.z;
+  let si = i32(wg.x) - win.x;
+  let sj = row - win.x;
+  let at = u32(row * side) + wg.x;
   let z = pr.zero;
   var s = 0.0;
   var n = 0u;
@@ -157,7 +160,7 @@ fn cost(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
     if (li < h) { csum[li] = csum[li] + csum[li + h]; ccount[li] = ccount[li] + ccount[li + h]; }
     workgroupBarrier();
   }
-  if (li == 0u) { costs[2u * wg.x] = csum[0]; costs[2u * wg.x + 1u] = f32(ccount[0]); }
+  if (li == 0u) { costs[2u * at] = csum[0]; costs[2u * at + 1u] = f32(ccount[0]); }
 }
 
 // _decisive of [I (pr.mats), trend (pr.mats + 1)] on pair q, the identity's share of each cell, as 1 less it (the

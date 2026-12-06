@@ -56,7 +56,7 @@ beforeAll(async () => {
 })
 afterAll(async () => { await page?.close(); await browser?.close() })
 
-type Entries = Record<'tracksParts' | 'tracksWhole' | 'tracksOwn' | 'measureEdge', (...a: unknown[]) => unknown>
+type Entries = Record<'tracksParts' | 'tracksWhole' | 'tracksOwn' | 'measureEdge' | 'searchWide', (...a: unknown[]) => unknown>
 const call = async <T>(name: keyof Entries, ...args: unknown[]) =>
   (await page.evaluate(([n, a]) => ((window as unknown as { tracks: Entries }).tracks[n as keyof Entries])(...(a as unknown[])), [name, args] as const)) as T
 
@@ -91,6 +91,17 @@ describe.skipIf(!TRACK_CASES.length).for(['default', 'low-power'] as const)('the
     expect(r.uncaptured).toEqual([])
     expect(r.at005).toEqual(r.at0)
     expect(r.above).not.toEqual(r.at0)
+  })
+
+  // (wire2, H1) _search's cost table in two dimensions, a band of rows a submit by its measured time: a window of 303
+  // shifts a row (over the 65,535 workgroups one dimension holds) gives the same table as the recorded one, moved
+  it.skipIf(!TRACK_CASES.includes('1879-6907'))('_search\'s cost table over a window wider than one dimension: the same least, 150 quarter pixels over', { timeout: 300_000 }, async () => {
+    const r = await call<{ plain: { reach: number, best: number[] }, wide: { reach: number, best: number[] }, costLongest: number, card: { longestGpu: number }, uncaptured: string[] }>('searchWide', power, '1879-6907', 19)
+    writeResult(`tracks-search-wide-${power}.json`, r)
+    expect(r.uncaptured).toEqual([])
+    expect(2 * r.wide.reach + 1).toBeGreaterThan(256)
+    expect(r.wide.best).toEqual([r.plain.best[0]! - 150, r.plain.best[1]])
+    if (power === 'low-power') expect(r.card.longestGpu).toBeLessThan(100)
   })
 
   it.for(on(power, 'whole', titled))('%s: estimate after the chains fed the reference\'s chains, candidates and luma, its matrices %s', { timeout: 1_800_000 }, async ([name]) => {

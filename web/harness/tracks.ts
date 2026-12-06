@@ -406,7 +406,29 @@ const measureEdge = async (power: Power) => {
   return out
 }
 
-const entries = { tracksParts, tracksWhole, tracksOwn, tracksTab, measureEdge }
+/** (wire2, H1) _search's cost table over a window wider than a dispatch of one dimension holds: the golden search of
+ * shot `name` at pair `a`, run as recorded, then with its start moved 600 px to the right (a window of 303 shifts a row: 91,809
+ * workgroups in one dimension): the same table, its least cost 150 quarter pixels to the left. */
+const searchWide = async (power: Power, name: string, a: number) => {
+  const g = await gpu(power)
+  const L = await load(g, name)
+  const card = await cardOn(g, L.frames, L.doc.tau, () => new Float32Array(CELLS))
+  const tr = await tracksOn(g, card, L.frames, (q) => L.f32s.get(q)!, L.doc.tau)
+  const e = L.doc.events.find((x) => x.fn === '_search' && x.a === a)!
+  const region = (at: number) => card.put(L.blobs.slice(at, at + CELLS))
+  const others = (e.others as number[][][]).map((o) => o.map((m) => m))
+  const start = e.start as number[]
+  const moved = [start[0]! + 600 * start[6]!, start[1]! + 600 * start[7]!, start[2]! + 600 * start[8]!, ...start.slice(3)]
+  const plain = await tr.ops.search(a, start, region(e.region as number), others, e.model as string)
+  const wide = await tr.ops.search(a, moved, region(e.region as number), others, e.model as string)
+  const out = { plain: plain && { reach: plain.reach, best: plain.best }, wide: wide && { reach: wide.reach, best: wide.best }, costLongest: tr.stats.costLongest, card: { ...card.stats }, uncaptured: [...g.uncaptured] }
+  tr.destroy()
+  card.destroy()
+  L.destroy()
+  return out
+}
+
+const entries = { tracksParts, tracksWhole, tracksOwn, tracksTab, measureEdge, searchWide }
 
 declare global {
   interface Window {

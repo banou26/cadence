@@ -40,11 +40,11 @@ beforeAll(async () => {
 })
 afterAll(async () => { await page?.close(); await browser?.close() })
 
-type Entries = Record<'tracksParts' | 'tracksWhole' | 'tracksOwn', (...a: unknown[]) => unknown>
+type Entries = Record<'tracksParts' | 'tracksWhole' | 'tracksOwn' | 'measureEdge', (...a: unknown[]) => unknown>
 const call = async <T>(name: keyof Entries, ...args: unknown[]) =>
   (await page.evaluate(([n, a]) => ((window as unknown as { tracks: Entries }).tracks[n as keyof Entries])(...(a as unknown[])), [name, args] as const)) as T
 
-type Parts = { measures: number, measureLargest: number, refinedLargest: number, holdsRel: number, voteLargest: number, searches: number, searchesSame: number, searchLargest: number, heldOff: number, carryLargest: number, uncaptured: string[] }
+type Parts = { measures: number, measureLargest: number, refinedLargest: number, holdsRel: number, voteLargest: number, searches: number, searchesSame: number, searchLargest: number, freeOff: number, leastOff: number, heldOff: number, carryLargest: number, uncaptured: string[] }
 type Cost = { align: { longestGpu: number }, card: { longestGpu: number }, chains?: { longestGpu: number } }
 type Whole = {
   count: [number, number], tracks: { model: [string, string], support: [number, number], matrices?: number, steps?: number, heldSame?: boolean }[],
@@ -63,6 +63,18 @@ describe.skipIf(!TRACK_CASES.length).for(['default', 'low-power'] as const)('the
     expect(r.carryLargest).toBeLessThanOrEqual(1.2e-7)
     expect(r.searchesSame).toBe(r.searches)
     expect(r.searchLargest).toBeLessThanOrEqual(0.02)
+    // (order1) each search's free points the reference's, and the ones under `least` stopped there
+    expect(r.freeOff).toBe(0)
+    expect(r.leastOff).toBe(0)
+  })
+
+  // (order1) the chosen points at their edge (no golden weight is ever exactly f32(0.05)): a weight of 0.05 is not
+  // chosen, one ulp over it is
+  it('the chosen points: a weight of exactly 0.05 is left out, one ulp over it is in', { timeout: 120_000 }, async () => {
+    const r = await call<{ at005: number[], at0: number[], above: number[], uncaptured: string[] }>('measureEdge', power)
+    expect(r.uncaptured).toEqual([])
+    expect(r.at005).toEqual(r.at0)
+    expect(r.above).not.toEqual(r.at0)
   })
 
   it.for(titled)('%s: estimate after the chains fed the reference\'s chains, candidates and luma, its matrices %s', { timeout: 1_800_000 }, async ([name]) => {

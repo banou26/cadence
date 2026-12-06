@@ -13,6 +13,7 @@ import { frameSource } from '../src/source/index.ts'
 import { cardOn } from '../src/link/card.ts'
 import { chains, inverse, rigidOf, shareOf } from '../src/link/chains.ts'
 import { estimateOf, searchOf } from '../src/link/solve.ts'
+import { alignOn } from '../src/link/measure.ts'
 import { tracksOn } from '../src/link/tracks.ts'
 import { shift } from '../src/seeds/host.ts'
 
@@ -81,7 +82,7 @@ const tracksParts = async (power: Power, name: string) => {
   const region = (at: number) => card.put(L.blobs.slice(at, at + CELLS))
   const out = {
     name, power, info: g.info, measures: 0, measureLargest: 0, measureOver: [] as unknown[], refined: 0, refinedLargest: 0, holds: 0, holdsLargest: 0, holdsRel: 0,
-    votes: 0, voteLargest: 0, searches: 0, searchesSame: 0, searchLargest: 0, searchOff: [] as unknown[], held: 0, heldOff: 0, carries: 0, carryOff: 0, carryLargest: 0, ms: 0, uncaptured: g.uncaptured,
+    votes: 0, voteLargest: 0, searches: 0, searchesSame: 0, searchLargest: 0, searchOff: [] as unknown[], freeOff: 0, leastOff: 0, held: 0, heldOff: 0, carries: 0, carryOff: 0, carryLargest: 0, ms: 0, uncaptured: g.uncaptured,
   }
   const t0 = performance.now()
   for (const e of L.doc.events) {
@@ -110,9 +111,15 @@ const tracksParts = async (power: Power, name: string) => {
     } else if (e.fn === '_search') {
       out.searches++
       const others = (e.others as number[][][]).map((o) => o.map((m) => m))
+      const least = tr.stats.least
       const got = await searchOf(tr.ops, e.a as number, e.start as number[], region(e.region as number), others, e.model as string)
       const want = e.out as { shift: number[] } | null
       const sameKind = (got === null) === (want === null)
+      // (order1) its free points the reference's, and stopped by `least` (2000) exactly where the reference was: a
+      // search the later rules also end hides the rule otherwise (four golden searches have 1,099 to 1,722 points)
+      const loc = L.doc.events.slice(L.doc.events.indexOf(e) + 1).find((x) => x.fn === '_search locals')?.locals as { free?: number } | undefined
+      if (loc?.free !== tr.stats.free.at(-1)) out.freeOff++
+      if ((tr.stats.least > least) !== ((loc?.free ?? Infinity) < 2000)) out.leastOff++
       const d = got && want ? Math.max(...got.shift.map((v, i) => Math.abs(v - want.shift[i]!))) : 0
       if (sameKind) out.searchesSame++
       out.searchLargest = Math.max(out.searchLargest, d)
@@ -371,7 +378,35 @@ const show = async (which: string) => {
   }
 }
 
-const entries = { tracksParts, tracksWhole, tracksOwn, tracksTab }
+/** (order1) the chosen points at their edge: a weight of exactly f32(0.05) is not chosen (measure.wgsl `unite`: over
+ * 0.05, as the reference's `weight > 0.05` compares in float32), one ulp over it is. No golden weight is ever exactly
+ * f32(0.05) (0 of 120.9 M), so the golden shots cannot see the rule: a made up alignment whose right half moves the
+ * other way, its right half weighed 0.05, 0 and one ulp over 0.05. */
+const measureEdge = async (power: Power) => {
+  const g = await gpu(power)
+  const al = await alignOn(g)
+  const w = 256, h = 256
+  const tex = (x: number, y: number) => f32(0.5 + 0.2 * Math.sin(x * 0.21 + y * 0.07) + 0.15 * Math.sin(x * 0.05 - y * 0.17) + 0.1 * Math.cos(x * 0.13 + y * 0.29))
+  const a = new Float32Array(w * h), b = new Float32Array(w * h)
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { a[y * w + x] = tex(x, y); b[y * w + x] = x < w / 2 ? tex(x - 0.7, y - 0.3) : tex(x + 0.7, y) }
+  const la = storage(g.device, a), lb = storage(g.device, b)
+  const up = (v: number) => { const u = new Uint32Array(Float32Array.of(v).buffer); u[0]!++; return new Float32Array(u.buffer)[0]! }
+  const run = async (right: number) => {
+    const map = new Float32Array(w * h)
+    for (let i = 0; i < w * h; i++) map[i] = i % w < w / 2 ? 1 : right
+    const mb = storage(g.device, map)
+    const [m] = await al.align({ w, h, a: la, b: lb }, [{ m: [1, 0, 0, 0, 1, 0, 0, 0, 1], map: mb, width: w, factor: 1, cells: w * h }], 'translation', 0.02, 6)
+    mb.destroy()
+    return m!
+  }
+  const out = { at005: await run(f32(0.05)), at0: await run(0), above: await run(up(f32(0.05))), uncaptured: g.uncaptured }
+  la.destroy()
+  lb.destroy()
+  al.destroy()
+  return out
+}
+
+const entries = { tracksParts, tracksWhole, tracksOwn, tracksTab, measureEdge }
 
 declare global {
   interface Window {

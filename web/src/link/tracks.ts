@@ -37,7 +37,7 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
   const mask = storage(device, PW * PH * 4)
   const maps = { a: storage(device, 1920 * 1080 * 4), b: storage(device, 1920 * 1080 * 4) }
   const q4 = { a: storage(device, 480 * 270 * 4), b: storage(device, 480 * 270 * 4) }
-  const stats = { holds: 0, strict: 0, refined: 0, measures: 0, searches: 0, held: 0, reads: 0 }
+  const stats = { holds: 0, strict: 0, refined: 0, measures: 0, searches: 0, held: 0, reads: 0, least: 0, free: [] as number[] }
   const made: GPUBuffer[] = []
   const params = (over: { mats?: number, count?: number, hold?: number, keep?: number, p2?: number, p3?: number }) => {
     const d = new DataView(new ArrayBuffer(48))
@@ -110,7 +110,9 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
       const cells = await card.region(region)
       const ys: number[] = [], xs: number[] = []
       for (let y = 0; y < PH; y++) for (let x = 0; x < PW; x++) if (free[y * PW + x] && cells[Math.floor(y / 4) * 240 + Math.floor(x / 4)]! > 0.5) { ys.push(y); xs.push(x) }
-      if (ys.length < 2000) return null
+      // (order1) every search's free points, and the ones under `least` counted: what the reference's locals record
+      stats.free.push(ys.length)
+      if (ys.length < 2000) { stats.least++; return null }
       const s = start
       const sh = shiftOf(s)
       const reach = Math.ceil((3 + sh.reduce((a, v) => Math.max(a, Math.abs(v)), 0)) / 4)

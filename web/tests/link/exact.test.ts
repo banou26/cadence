@@ -72,12 +72,13 @@ describe('the card\'s arithmetic check', () => {
     p[3 * 7256 + 1] = Math.min(Math.max(f32(f32(f32(far + 1) / 2) * 134), 0), 134)
     expect(p[3 * 7256 + 1]).not.toBe(exactPlaces()[3 * 7256 + 1])
     expect(offOf(pairs, exactWords(pairs), p, M)).toEqual([])
-    // (link3) and no third value there: the f32 one ulp beyond either neighbour's place is caught (the review of
-    // b9ab7d3: a value 2048 ulps off let a looser rule pass)
+    // (link3) and no third value there: the f32 one ulp beyond either neighbour's place is caught, and the one between
+    // the two places (they lie 2 ulps apart; the reviews of b9ab7d3 and b4865c5: looser rules passed)
     const both = [p[3 * 7256 + 1]!, exactPlaces()[3 * 7256 + 1]!].sort((a, b) => a - b)
     const bits = new DataView(new ArrayBuffer(4))
     const ulps = (f: number, by: number) => { bits.setFloat32(0, f); bits.setUint32(0, bits.getUint32(0) + by); return bits.getFloat32(0) }
-    for (const beyond of [ulps(both[1]!, 1), ulps(both[0]!, -1)]) {
+    expect(ulps(both[0]!, 2)).toBe(both[1])
+    for (const beyond of [ulps(both[1]!, 1), ulps(both[0]!, -1), ulps(both[0]!, 1)]) {
       p[3 * 7256 + 1] = beyond
       expect(offOf(pairs, exactWords(pairs), p, M)).toEqual(['1 places of 32400'])
     }

@@ -10,6 +10,7 @@ git but the small constants file.
   analysis.py link <snapshot src> <commit> <out dir> <run folder> [--survey] <shot>[:<first>-<last>] [...] | attempts
   analysis.py tracks <snapshot src> <commit> <out dir> <link golden dir> <run folder> <case name> [...]
   analysis.py spread <snapshot src> <commit> <out dir> <tracks golden dir> <case name> [...]
+  analysis.py order <snapshot src> <commit> <out dir> <run folder> <shot>[:<first>-<last>] [...]
 
 cuts: for each range, episode.cuts run on the range alone as episode.shots runs it (episode.decode, the card), every
 small frame as `_small` made it (uint16, 3 x 270 x 480, `small.u16`), every frame's luma as `_luma` made it (float32, 135
@@ -67,6 +68,20 @@ the largest corner distance (the largest of the 8 corner coordinates, px) of arm
 largest, is what the tab's tracks are allowed beyond 0.05 px on a shot where it is over 0.01 (the lead's decision of
 2026-12-05), and the same of a frame's step (`step spread`); null when the arms' tracks differ in count, model or held
 frames.
+
+order (order1, slice 5): per shot of a run (by its number, its frames checked when given), its frames decoded as the run
+decoded them (on the card, uint16), tracks.candidates and tracks.estimate run UNCHANGED, then cli._order with cli.shares
+UNCHANGED twice: once plain, once with layers.noise and layers.evidence wrapped (each original called and its answer
+returned; tau's eight pairs made again beside it and held to it, every sampled frame's evidence counted, its two
+neighbours' parts made again by _pair and the lighting's cells held to _pair's): the plain and the traced order, reason
+and shares must be equal (the tracer changes nothing), and the run's record must be met (the reach, every track's brief,
+the reason). Into <out dir>/order/<run>-<first>/: `case.json` (the tracks' models, supports, speeds and which moves, the
+lead, tau with its eight pairs (the step, whether a translation, the pixels inside, the count every 7th, the rank, the
+30th percentile), each other track's frames apart and sampled, every sampled frame's evidence (its counts, the front's
+mean, per neighbour the steps and counts and the lighting's cells), the shares, the share, whether it lies within 0.05%
+of 0.5% (`near`: not held to a side), the order and its reason, the run's own record, the checks), `tracks.f64` (every
+track's matrices, in order), `frames.u16` (the frames tau and the evidence read, `kept`, H x W x 3 each) and
+`fronts.bits` (each sampled frame's front, by its `mask` offset, bit i of the row-major frame in byte i >> 3 at bit i & 7).
 
 Masks are written as hex of their bits, row major over the 16 x 30 block grid, bit i in byte i >> 3 at bit i & 7.
 """
@@ -1064,6 +1079,143 @@ def spread(src: str, commit: str, out: str, gold: str, names: list[str]) -> None
         del full, lum32, lum, pairs, first, arms
         torch.cuda.empty_cache()
 
+
+def order(src: str, commit: str, out: str, run: str, shots: list[str]) -> None:
+    """See the module's head: `order`."""
+    sys.path.insert(0, src)
+    import cadence
+    from cadence import cli, episode, geometry as G, layers as L, tracks as T
+    assert cadence.__file__.startswith(src), cadence.__file__
+    torch.cuda.set_per_process_memory_fraction(7.5 / (torch.cuda.get_device_properties(0).total_memory / 2 ** 30))
+    summary = json.loads((Path(run) / 'shots.json').read_text())
+    constants = {'commit': commit, 'SLOW': cli.SLOW, 'SPAN': cli.SPAN, 'IDENTITY': cli.evaluate.IDENTITY,
+                 'SAMPLE': cli.evaluate.SAMPLE, 'CELL': L.CELL, 'WINDOW': L.WINDOW, 'OFF': L.OFF, 'DRAWN': L.DRAWN,
+                 'LOBES': G.LOBES}
+    (Path(out) / 'order-constants.json').write_text(json.dumps(constants, indent=1) + '\n')
+    noise0, evidence0 = L.noise, L.evidence
+    for spec in shots:
+        number, _, want = spec.partition(':')
+        s = summary['shots'][int(number)]
+        a, b = s['frames']
+        if want:
+            assert want == f'{a}-{b}', (spec, a, b)
+        t0 = time.time()
+        name = f'{Path(run).name[:4]}-{a}'
+        folder = Path(out) / 'order' / name
+        folder.mkdir(parents=True, exist_ok=True)
+        source = episode.probe(summary['video'], summary['start'], summary['duration'])
+        frames = None
+        for k, frame in enumerate(episode.decode(source._replace(first=source.first + a, count=b - a + 1), 'cuda')):
+            if frames is None:
+                frames = torch.empty((b - a + 1, *frame.shape), dtype=frame.dtype, device=frame.device)
+            frames[k] = frame
+        assert frames is not None and k == b - a, (k, a, b)
+        size = tuple(frames.shape[-2:])
+        first = T.candidates(frames)
+        bound = T.reach(first)
+        found = T.estimate(frames, first)
+        del first
+        brief = [episode._brief(t) for t in found]
+        # untraced: the order and the shares as the run made them
+        plain = cli._order(found, lambda: cli.shares(frames, found), 'auto', size)
+        plain_shares = cli.shares(frames, found)
+        # traced: tau's pairs and every sampled frame's evidence, the originals called and their answers kept
+        lead = cli._lead(found)
+        index = {id(t): i for i, t in enumerate(found)}
+        noises, picks = [], []
+        bits = open(folder / 'fronts.bits', 'wb')
+
+        def noise(frames_, track, pairs=8):
+            got = noise0(frames_, track, pairs)
+            low = []
+            for n in torch.linspace(0, len(frames_) - 2, pairs).long().tolist():
+                step = track.matrices[n + 1] @ G.inv(track.matrices[n])
+                moved, inside = G.warp(L.to_float(frames_[n + 1]), step)
+                d = (moved - L.to_float(frames_[n])).abs().amax(0)[inside][::7]
+                k = int(0.3 * len(d)) + 1
+                low.append(float(d.kthvalue(k).values))
+                r = (step / step[2, 2]).cpu()
+                noises.append({'n': n, 'step': m9(step.cpu()), 'translation': G.is_translation(r), 'inside': int(inside.sum()),
+                               'count': len(d), 'k': k, 'low': low[-1]})
+            again = float(np.clip(3.6 * float(np.median(low)), 3 / 255, 8 / 255))
+            assert again == got, (again, got)
+            noises.append({'tau': got, 'track': index[id(track)]})
+            return got
+
+        def evidence(frames_, back, n, thr, front=None):
+            ev = evidence0(frames_, back, n, thr, front)
+            a_ = L.to_float(frames_[n])
+            eye = torch.eye(3, dtype=torch.float64, device=a_.device)
+            alone = front is not None and len(T.runs(front)) > 1
+            sides = []
+            for m in (n - 1, n + 1):
+                c = L.to_float(frames_[m])
+                bstep, fstep = L._step(back, n, m), eye if front is None else L._step(front, n, m)
+                rb, rf, apart, inside, off, kept = L._pair(a_, c, bstep, fstep, thr, alone)
+                # the lighting's cells as _pair makes them (made again here, held to _pair's rb)
+                behind, inside_b = G.warp(c, bstep)
+                ahead, inside_f = G.warp(c, fstep)
+                rough_b, _ = G.interval_residual(a_, c, bstep)
+                rough_f, _ = G.interval_residual(a_, c, fstep)
+                nearer = torch.where((rough_f < rough_b)[None], ahead, behind)
+                cells = L.lighting(nearer - a_, (torch.minimum(rough_b, rough_f) < 4 * thr) & inside_b & inside_f)
+                lit = a_ + L.field(cells, size)
+                _, lo_b, hi_b = L._range(c, bstep, size)
+                assert torch.equal((F.relu(lo_b - lit) + F.relu(lit - hi_b)).amax(0), rb), 'the lighting made again'
+                sides.append({'m': m, 'back': m9(bstep.cpu()), 'front': m9(fstep.cpu()), 'inside': int(inside.sum()),
+                              'tells': int(((apart > 2 * thr) & inside).sum()), 'rb': int((rb < thr).sum()), 'rf': int((rf < thr).sum()),
+                              'proven': int(((apart > 2 * thr) & inside & (rf < thr) & (rb >= thr)).sum()),
+                              'follows': int(((apart > 2 * thr) & inside & (rb < thr) & (rf >= thr)).sum()), 'off': int(off.sum()),
+                              'cells': cells.cpu().numpy().astype('<f4').reshape(-1).tolist()})
+            picks.append({'n': n, 'back': index[id(back)], 'front': None if front is None else index[id(front)], 'thr': thr,
+                          'alone': alone, 'count': int(ev.front.sum()), 'mean': float(ev.front.float().mean()),
+                          'back count': int(ev.back.sum()), 'once': int(ev.once.sum()), 'either': int(ev.either.sum()),
+                          'lost': int(ev.lost.sum()), 'mask': bits.tell(), 'sides': sides})
+            bits.write(np.packbits(ev.front.flatten().cpu().numpy().astype(np.uint8), bitorder='little').tobytes())
+            return ev
+        L.noise, L.evidence = noise, evidence
+        try:
+            traced_shares = cli.shares(frames, found)
+            traced = cli._order(found, lambda: traced_shares, 'auto', size)
+        finally:
+            L.noise, L.evidence = noise0, evidence0
+            bits.close()
+        corners = G.corners(size, frames.device)
+        step = lambda track, n: track.matrices[n + 1] @ G.inv(track.matrices[n])
+        others = []
+        for i, t in enumerate(found):
+            if lead is None or t is lead:
+                continue
+            apart = [n for n in range(1, len(frames) - 1) if (G.apply(step(lead, n), corners) - G.apply(step(t, n), corners)).norm(dim=-1).max() >= 1]
+            sampled = apart[::max(1, len(apart) // cli.evaluate.SAMPLE)][:cli.evaluate.SAMPLE]
+            others.append({'track': i, 'apart': apart, 'picks': sampled, 'share': traced_shares[i],
+                           'seen': [p['mean'] for p in picks if p['front'] == i]})
+        speeds = [cli._speed(t, size) if cli.render.moves(t) else None for t in found]
+        kept = sorted({x for e in noises if 'n' in e for x in (e['n'], e['n'] + 1)} | {x for p in picks for x in (p['n'] - 1, p['n'], p['n'] + 1)})
+        with open(folder / 'frames.u16', 'wb') as f:
+            for q in kept:
+                f.write(frames[q].permute(1, 2, 0).contiguous().cpu().numpy().astype('<u2').tobytes())
+        with open(folder / 'tracks.f64', 'wb') as f:
+            for t in found:
+                f.write(t.matrices.cpu().numpy().astype('<f8').tobytes())
+        share = max([x['share'] for x in others], default=0.0)
+        doc = {'commit': commit, 'run': Path(run).name, 'shot': s['shot'], 'frames': [a, b], 'n': len(frames), 'size': list(size),
+               'reach': bound, 'tracks': [{'model': t.model, 'support': t.support, 'moves': cli.render.moves(t), 'speed': speeds[i]}
+                                          for i, t in enumerate(found)],
+               'lead': None if lead is None else index[id(lead)], 'tau': next((e['tau'] for e in noises if 'tau' in e), None),
+               'noise': noises, 'others': others, 'picks': picks, 'shares': traced_shares, 'share': share,
+               'near': abs(share - cli.evaluate.IDENTITY) <= 0.0005, 'order': traced[0], 'reason': traced[1], 'kept': kept,
+               'run': {'mode': s.get('mode'), 'why': s.get('why'), 'tracks': s.get('tracks'), 'candidates allow': s.get('candidates allow')},
+               'checks': {'reach': round(bound, 5) == s.get('candidates allow'), 'tracks': brief == s.get('tracks'),
+                          'reason': traced[1] == (s.get('why') or [None])[0], 'tracer changes nothing': plain == traced and plain_shares == traced_shares},
+               'seconds': round(time.time() - t0, 1)}
+        (folder / 'case.json').write_text(json.dumps(doc) + '\n')
+        print(json.dumps({'name': name, 'n': len(frames), 'order': traced[0], 'reason': traced[1], 'tau': doc['tau'], 'share': share,
+                          'near': doc['near'], 'checks': doc['checks'], 'kept': len(kept), 'seconds': doc['seconds']}), flush=True)
+        del frames, found, picks
+        torch.cuda.empty_cache()
+
+
 if __name__ == '__main__':
     command, *rest = sys.argv[1:]
     if command == 'cuts':
@@ -1080,6 +1232,8 @@ if __name__ == '__main__':
         tracks(rest[0], rest[1], rest[2], rest[3], rest[4], rest[5:])
     elif command == 'spread':
         spread(rest[0], rest[1], rest[2], rest[3], rest[4:])
+    elif command == 'order':
+        order(rest[0], rest[1], rest[2], rest[3], rest[4:])
     elif command == 'link':
         survey = '--survey' in rest
         rest = [x for x in rest if x != '--survey']

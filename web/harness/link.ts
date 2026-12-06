@@ -467,9 +467,11 @@ const linkArith = async (power: Power, n = 4096) => {
 
 /** (link2, Part A) The card's arithmetic check of the analyst's start (src/link/exact.ts), as made or with its XOR
  * barrier taken out. */
-const linkExact = async (power: Power, plain = false) => {
-  const g = await gpu(power)
+const linkExact = async (power: Power, plain: boolean | 'fault' = false) => {
+  // (wire2, H7) the forced error on a device of its own: the others' uncaptured errors stay empty
+  const g = plain === 'fault' ? await open(power) : await gpu(power)
   const r = await exactOf(g, plain)
+  if (plain === 'fault') g.device.destroy()
   return { power, info: g.info, plain, ...r, uncaptured: g.uncaptured }
 }
 

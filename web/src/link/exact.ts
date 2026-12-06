@@ -91,7 +91,7 @@ export const offOf = (pairs: Float32Array, words: Float32Array, places: Float32A
  * double-float, as the shader was before link1 found the drivers simplifying through it; `broken` adds a line no
  * compiler takes (a driver that does not compile the module): the check then throws. Whatever it made on the device
  * is released whether it ends or throws. */
-export const exactOf = async (g: Gpu, plain: boolean | 'broken' = false) => {
+export const exactOf = async (g: Gpu, plain: boolean | 'broken' | 'fault' = false) => {
   const t0 = performance.now()
   const { device } = g
   let code = arithmetic + '\n' + voteWgsl
@@ -111,8 +111,16 @@ export const exactOf = async (g: Gpu, plain: boolean | 'broken' = false) => {
   const u1 = params(n, 0), u2 = params(0, 1)
   const staging = device.createBuffer({ size: n * 32 + CELLS * 12, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
   const made = [staging, input, mats, words, at, u1, u2]
-  let data: ArrayBuffer
+  // (wire2, H7) an error of the card during the check (a refused submit, an out-of-memory, an internal error, one the
+  // device recorded uncaught meanwhile) means the check did not run: its read-back would be zeros, read as "not exact".
+  // `fault` (a test): an input destroyed before the submit
+  const seen = g.uncaptured.length
+  device.pushErrorScope('internal')
+  device.pushErrorScope('out-of-memory')
+  device.pushErrorScope('validation')
+  let data = new ArrayBuffer(0), thrown: unknown
   try {
+    if (plain === 'fault') input.destroy()
     const e = device.createCommandEncoder()
     const pass = e.beginComputePass()
     pass.setPipeline(arith)
@@ -128,9 +136,16 @@ export const exactOf = async (g: Gpu, plain: boolean | 'broken' = false) => {
     await staging.mapAsync(GPUMapMode.READ)
     data = staging.getMappedRange().slice(0)
     staging.unmap()
+  } catch (error) {
+    thrown = error
   } finally {
     for (const b of made) b.destroy()
   }
+  const scoped = [await device.popErrorScope(), await device.popErrorScope(), await device.popErrorScope()].filter((e): e is GPUError => e !== null).map((e) => e.message)
+  const errors = [...g.uncaptured.slice(seen), ...scoped]
+  g.uncaptured.push(...scoped)
+  if (errors.length) return { exact: false, ran: false, why: `the check could not run (${errors[0]!.split('\n')[0]})`, off: [] as string[], ms: performance.now() - t0 }
+  if (thrown !== undefined) throw thrown
   const off = offOf(pairs, new Float32Array(data, 0, n * 8), new Float32Array(data, n * 32, CELLS * 3))
   return { exact: off.length === 0, ran: true, why: off.length ? `the card's arithmetic is not exact (${off.slice(0, 3).join('; ')}${off.length > 3 ? `; ${off.length - 3} more` : ''})` : undefined, off, ms: performance.now() - t0 }
 }

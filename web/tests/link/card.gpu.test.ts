@@ -25,7 +25,7 @@ type Entries = Record<'linkExact' | 'linkTie' | 'linkOwnedBatch', (...a: unknown
 const call = async <T>(name: keyof Entries, ...args: unknown[]) =>
   (await page.evaluate(([n, a]) => ((window as unknown as { link: Entries }).link[n as keyof Entries])(...(a as unknown[])), [name, args] as const)) as T
 
-type Exact = { exact: boolean, why?: string, off: string[], ms: number, uncaptured: string[] }
+type Exact = { exact: boolean, ran: boolean, why?: string, off: string[], ms: number, uncaptured: string[] }
 
 describe('the card\'s arithmetic', () => {
   it('exact on both adapters as made; with the XOR barrier taken out, caught on at least one', { timeout: 120_000 }, async () => {
@@ -38,6 +38,17 @@ describe('the card\'s arithmetic', () => {
     expect(got['default']!.off).toEqual([])
     expect(got['low-power']!.off).toEqual([])
     expect([got['default plain']!.exact, got['low-power plain']!.exact]).toContain(false)
+  })
+
+  // (wire2, H7) an error of the card during the check is a check that could not run, never one that failed
+  it.for(['default', 'low-power'] as const)('an error of the card during the check on %s: could not run, its words kept', { timeout: 60_000 }, async (power) => {
+    const r = await call<Exact>('linkExact', power, 'fault')
+    writeResult(`link-exact-fault-${power}.json`, r)
+    expect(r.ran).toBe(false)
+    expect(r.exact).toBe(false)
+    expect(r.off).toEqual([])
+    expect(r.why).toMatch(/^the check could not run \(.+\)$/)
+    expect(r.uncaptured.length).toBeGreaterThan(0)
   })
 })
 

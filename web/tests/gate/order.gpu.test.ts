@@ -1,0 +1,100 @@
+/// <reference types="node" />
+import type { Browser, Page } from 'playwright'
+
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
+import { chromium } from 'playwright'
+import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test'
+
+import { rig, writeResult } from '../rig.ts'
+import { caseOf, GOLDEN, ORDER_CASES } from './order-golden.ts'
+
+// The order of the modes on the card (src/gate/evidence.ts, src/wgsl/evidence.wgsl, src/gate/order.ts) against the
+// reference's golden shots (web/tools/analysis.py order), on both adapters, at the equality of slice 5 (analysis1 spec
+// 2.4, 2.5), fed the reference's frames and tracks: tau to the bit where its track's steps are translations; every
+// sampled frame's front count within 200 pixels (0.01% of the frame); the share's side of 0.5% and the order with its
+// reason the reference's, but on a shot whose share lies within 0.05% of the bound (`near`: named in the title, not
+// held to a side). On the integrated GPU every submit is awaited and under 100 ms of its clock.
+
+const titled = ORDER_CASES.map((name) => {
+  const c = caseOf(name)
+  return [name, c.near ? `NEAR the bound (share ${(100 * c.share).toFixed(3)}%): not held to a side` : `share ${(100 * c.share).toFixed(3)}%, held to its side`] as const
+})
+
+// (slice 5, 3) the golden shots that are also golden shots of the tracks (link3's, $CADENCE_GOLDEN/link/<name>): the
+// order again with the tab's own tracks of the reference's luma (link1's chains, link3's tracks on the card): the same
+// order but on a shot named near the bound
+const OWN = titled.filter(([name]) => existsSync(join(GOLDEN, 'link', name, 'luma.f32')))
+
+// (the lead's budget of 2026-12-06) every case on the 5090 (41: 51 s); on the integrated GPU a named subset (63 s; all
+// with CADENCE_ORDER_ALL=1): two held shots nearest the bound (1881-25646, 1878-359), tau over its floor on
+// translations (1881-25359, 1880-19455, 1882-1445), a moving other track (1881-16231, 1879-6085: 24 sampled frames),
+// similarity steps (1879-1927, 1878-21991) and shot 492 (1877-30038); the tab's own tracks on 1877-27404 only
+const ALL = process.env.CADENCE_ORDER_ALL === '1'
+const SLOW = ['1881-25646', '1878-359', '1881-25359', '1880-19455', '1882-1445', '1881-16231', '1879-6085', '1879-1927', '1878-21991', '1877-30038']
+const SLOW_OWN = ['1877-27404']
+const on = (power: string, cases: readonly (readonly [string, string])[], slow: string[]) => (ALL || power === 'default' ? cases : cases.filter(([n]) => slow.includes(n)))
+
+let browser: Browser, page: Page
+beforeAll(async () => {
+  const { cdp, url } = rig()
+  browser = await chromium.connectOverCDP(cdp, { timeout: 20_000 })
+  page = await (browser.contexts()[0] ?? await browser.newContext()).newPage()
+  await page.goto(`${url}/harness/order.html`, { timeout: 30_000 })
+  await page.waitForFunction(() => 'order' in window, undefined, { timeout: 30_000 })
+})
+afterAll(async () => { await page?.close(); await browser?.close() })
+
+const evaluate = async (power: string, name: string, own: boolean) => await page.evaluate(([p, n, o]) => (window as unknown as { order: { orderCase: (p: string, n: string, o: boolean) => Promise<unknown> } }).order.orderCase(p, n, o), [power, name, own] as const)
+
+type Low = { inside: number, count: number, k: number, low: number, ref: { inside: number, count: number, k: number, low: number } }
+type Result = {
+  lead: [number | null, number | null], noise?: { pairs: [number[], number[]], lows: Low[], tau: [number, number], translation: boolean, steps: number[] },
+  others: { counts: [number, number | null][], picks: [number[], number[]], apart: boolean, share: [number, number], sides: { exact: boolean, gridOff: number, gridLargest: number, inside: [number, number], proven: [number, number], follows: [number, number], off: [number, number] }[] }[],
+  order: { mine: { order: string[], reason: string }, ref: { order: string[], reason: string }, share: number, near: boolean },
+  cost: { longestGpu: number, reads: number }, uncaptured: string[],
+}
+
+describe.skipIf(!ORDER_CASES.length).for(['default', 'low-power'] as const)('the order on %s', (power) => {
+  it.for(on(power, titled, SLOW))('%s: %s', { timeout: 1_800_000 }, async ([name]) => {
+    const r = await evaluate(power, name, false) as Result
+    writeResult(`order-${name}-${power}.json`, r)
+    expect(r.uncaptured).toEqual([])
+    expect(r.lead[0]).toBe(r.lead[1])
+    if (r.noise) {
+      expect(r.noise.pairs[0]).toEqual(r.noise.pairs[1])
+      // a translation's pixels inside, rank and percentile to the bit; another step's places are float32 (class 2): a
+      // pixel at the edge may count or not
+      for (const l of r.noise.lows) {
+        if (r.noise.translation) {
+          expect(l.inside).toBe(l.ref.inside)
+          expect(l.k).toBe(l.ref.k)
+          expect(l.low).toBe(l.ref.low)
+        } else expect(Math.abs(l.inside - l.ref.inside)).toBeLessThanOrEqual(200)
+      }
+      if (r.noise.translation) expect(r.noise.tau[0]).toBe(r.noise.tau[1])
+    }
+    for (const o of r.others) {
+      expect(o.apart).toBe(true)
+      expect(o.picks[0]).toEqual(o.picks[1])
+      for (const [mine, ref] of o.counts) expect(Math.abs(mine - ref!)).toBeLessThanOrEqual(200)
+      // each neighbour's pixels inside, proven, following the back and over OFF (the redrawn shares' input) within 200
+      // of the tool's, and the lighting's grid the reference's cells exactly where both steps are translations
+      for (const s of o.sides) {
+        for (const k of ['inside', 'proven', 'follows', 'off'] as const) expect(Math.abs(s[k][0] - s[k][1])).toBeLessThanOrEqual(200)
+        if (s.exact) expect(s.gridOff).toBe(0)
+      }
+    }
+    // the order (and so the share's side) held; the reason's two decimals of a percent are reported, not held
+    if (!r.order.near) expect(r.order.mine.order).toEqual(r.order.ref.order)
+    if (power === 'low-power') expect(r.cost.longestGpu).toBeLessThan(100)
+  })
+
+  it.for(on(power, OWN, SLOW_OWN))('%s, the tab\'s own tracks: %s', { timeout: 1_800_000 }, async ([name]) => {
+    const r = await evaluate(power, name, true) as Result & { others: { missing?: number[] }[] }
+    writeResult(`order-own-${name}-${power}.json`, r)
+    expect(r.uncaptured).toEqual([])
+    for (const o of r.others) expect(o.missing).toBeUndefined()
+    if (!r.order.near) expect(r.order.mine.order).toEqual(r.order.ref.order)
+  })
+})

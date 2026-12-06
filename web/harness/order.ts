@@ -1,0 +1,182 @@
+import type { Gpu, Power } from '../src/device.ts'
+import type { Matrix, Track } from '../src/record/track.ts'
+
+import { open, storage } from '../src/device.ts'
+import { H, W } from '../src/host.ts'
+import { cardOn } from '../src/link/card.ts'
+import { chains, rigidOf } from '../src/link/chains.ts'
+import { estimateOf } from '../src/link/solve.ts'
+import { tracksOn } from '../src/link/tracks.ts'
+import { matrixOf, moves } from '../src/record/track.ts'
+import { frameWords, orderOn } from '../src/gate/evidence.ts'
+import { apartOf, GRID, leadOf, meanOf, noisePairs, orderOf, shareOf, speedOf, stepBetween, stepOf } from '../src/gate/order.ts'
+
+// The order's page of the harness (order1, slice 5): the order of the modes held to the reference's golden shots
+// (web/tools/analysis.py order, served from $CADENCE_GOLDEN/order/): tau and every sampled frame's front count made on
+// the card fed the reference's frames and tracks, the shares, the order and its reason made by the host (`orderCase`).
+
+const FRAME = W * H * 3 * 2
+const gpus = new Map<Power, Promise<Gpu>>()
+const gpu = (power: Power) => {
+  if (!gpus.has(power)) gpus.set(power, open(power))
+  return gpus.get(power)!
+}
+const json = async <T>(url: string) => {
+  const r = await fetch(url)
+  if (!r.ok) throw new Error(`${url}: ${r.status}`)
+  return r.json() as Promise<T>
+}
+const bytes = async (url: string, start?: number, length?: number) => {
+  const r = await fetch(url, start === undefined ? {} : { headers: { Range: `bytes=${start}-${start + length! - 1}` } })
+  if (!r.ok) throw new Error(`${url}: ${r.status}`)
+  return r.arrayBuffer()
+}
+
+/** A golden case of `analysis.py order`, as its case.json has it. */
+export type OrderCase = {
+  run: string, shot: number, frames: [number, number], n: number, size: [number, number], lead: number | null, tau: number | null,
+  tracks: { model: string, support: number, moves: boolean, speed: number | null }[],
+  noise: ({ n: number, step: number[], translation: boolean, inside: number, count: number, k: number, low: number } | { tau: number, track: number })[],
+  others: { track: number, apart: number[], picks: number[], share: number, seen: number[] }[],
+  picks: { n: number, back: number, front: number | null, thr: number, alone: boolean, count: number, mean: number, sides: { m: number, back: number[], front: number[], inside: number, proven: number, follows: number, off: number, cells: number[] }[] }[],
+  shares: number[], share: number, near: boolean, order: string[], reason: string, kept: number[],
+  checks: Record<string, boolean>,
+}
+
+/** The case's tracks from tracks.f64 (every track's matrices in order, its frames each). */
+const tracksOf = (c: OrderCase, f64: Float64Array): Track[] => c.tracks.map((t, i) => ({
+  model: t.model as Track['model'], support: t.support, size: c.size, frames: c.n, matrices: f64.subarray(9 * c.n * i, 9 * c.n * (i + 1)),
+}))
+
+const largest = (a: Matrix, b: number[]) => Math.max(...a.map((v, i) => Math.abs(v - b[i]!)))
+
+/** The tab's own tracks of a golden shot of the tracks (/golden/link/<name>: link1's case, the reference's candidates
+ * and luma): link1's chains and link3's tracks on the card, as harness/tracks.ts `tracksOwn` makes them. */
+const ownTracks = async (g: Gpu, name: string): Promise<Track[]> => {
+  const CELLS = 32400, FRAME16 = W * H * 2, FRAME32 = W * H * 4
+  const base = `/golden/link/${name}`
+  type LinkCase = { n: number, stride: number, tau: number, strict: boolean, linked: number, pairs: { matrices: number[][], models: string[], supports: number[], decisive: number }[] }
+  const c = await json<LinkCase>(`${base}/case.json`)
+  const frames: GPUBuffer[] = [], f32s: GPUBuffer[] = []
+  for (let k = 0; k < c.n; k++) frames.push(storage(g.device, new Uint8Array(await bytes(`${base}/luma.f16`, k * FRAME16, FRAME16))))
+  for (let k = 0; k < c.n; k++) f32s.push(storage(g.device, new Uint8Array(await bytes(`${base}/luma.f32`, k * FRAME32, FRAME32))))
+  const arrays = new Float32Array(await bytes(`${base}/arrays.f32`))
+  const decisive = (q: number, k: number) => arrays.subarray(c.pairs[q]!.decisive + k * CELLS, c.pairs[q]!.decisive + (k + 1) * CELLS)
+  const pairs = c.pairs.map((p) => ({ matrices: p.matrices, supports: p.supports }))
+  const chainCard = await cardOn(g, Array.from({ length: c.linked }, (_, q) => frames[q * c.stride]!), c.tau, decisive)
+  const got = await chains(chainCard, pairs, c.strict)
+  const rigid = await rigidOf(chainCard, pairs, got.merged)
+  const card = await cardOn(g, frames, c.tau, () => new Float32Array(CELLS))
+  const merged = []
+  for (const ch of got.merged) {
+    const regions = new Map<number, number>()
+    for (const [q, r] of ch.regions) regions.set(q, card.put(await chainCard.region(r)))
+    merged.push({ states: ch.states, picks: ch.picks, regions })
+  }
+  chainCard.destroy()
+  const tr = await tracksOn(g, card, frames, (q) => f32s[q]!, c.tau)
+  const est = await estimateOf(tr.ops, c.pairs.map((p) => ({ matrices: p.matrices, models: p.models, supports: p.supports })), merged, rigid, c.stride, c.n)
+  tr.destroy()
+  card.destroy()
+  for (const b of [...frames, ...f32s]) b.destroy()
+  return est.tracks
+}
+
+/** The order of a golden shot on `power`'s card fed the reference's frames and tracks (or, `own`, the tab's own tracks
+ * of the reference's luma: `ownTracks`); its cost. */
+const orderCase = async (power: Power, name: string, own = false) => {
+  const g = await gpu(power)
+  const base = `/golden/order/${name}`
+  const c = await json<OrderCase>(`${base}/case.json`)
+  const tracks = own ? await ownTracks(g, name) : tracksOf(c, new Float64Array(await bytes(`${base}/tracks.f64`)))
+  const table = new Float32Array(await bytes('/golden/to_float.f32'))
+  const t0 = performance.now()
+  const buffers = new Map<number, GPUBuffer>()
+  for (const [i, q] of c.kept.entries()) buffers.set(q, storage(g.device, frameWords(new Uint16Array(await bytes(`${base}/frames.u16`, i * FRAME, FRAME)))))
+  const upload = performance.now() - t0
+  const frame = (q: number) => {
+    const b = buffers.get(q)
+    if (!b) throw new Error(`frame ${q} is not among the case's kept frames`)
+    return b
+  }
+  const o = await orderOn(g, table)
+  const result: Record<string, unknown> = { name, power, info: g.info, upload, own }
+  try {
+    // the host's own lead, speeds and frames apart against the reference's
+    const lead = leadOf(tracks)
+    result.lead = [lead ?? null, c.lead]
+    result.speeds = tracks.map((t, i) => [moves(t) ? speedOf(t) : null, c.tracks[i]?.speed ?? null])
+    // tau: the track of most support (the first of equals), its eight pairs
+    const pairs = c.noise.filter((e): e is Extract<OrderCase['noise'][number], { n: number }> => 'n' in e)
+    const which = c.noise.find((e): e is { tau: number, track: number } => 'tau' in e)
+    if (which) {
+      // the track of most support (the first of equals): the reference's own, or the tab's
+      let most = 0
+      tracks.forEach((t, i) => { if (t.support > tracks[most]!.support) most = i })
+      const track = tracks[own ? most : which.track]!
+      const steps = pairs.map((p) => stepOf(track, p.n))
+      const t1 = performance.now()
+      const got = await o.noise(frame, pairs.map((p) => p.n), steps)
+      result.noise = {
+        ms: performance.now() - t1, pairs: [noisePairs(c.n), pairs.map((p) => p.n)], steps: steps.map((s, k) => largest(s, pairs[k]!.step)),
+        lows: got.lows.map((l, k) => ({ ...l, ref: { inside: pairs[k]!.inside, count: pairs[k]!.count, k: pairs[k]!.k, low: pairs[k]!.low } })),
+        tau: [got.tau, which.tau], translation: pairs.every((p) => p.translation), track: which.track,
+      }
+    }
+    // each other track's sampled frames: their front counts on the card, the share's median by the host
+    const lead0 = own ? lead : c.lead
+    const shares: number[] = tracks.map((_, i) => (i === lead0 ? 1 : 0))
+    const others: unknown[] = []
+    const tau = (result.noise as { tau: [number, number] } | undefined)?.tau[0] ?? c.tau!
+    const othersOf = own ? tracks.flatMap((_, i) => (lead0 === undefined || lead0 === null || i === lead0 ? [] : [{ track: i, apart: [] as number[], picks: [] as number[], share: NaN, seen: [] as number[] }])) : c.others
+    for (const other of othersOf) {
+      const back = tracks[lead0!]!, front = tracks[other.track]!
+      const { apart, picks } = apartOf(back, front)
+      const t1 = performance.now()
+      const thr = own ? tau : c.tau!
+      const want = own ? picks : other.picks
+      // (the tab's own tracks) a sampled frame the reference did not sample has no frames in the case: said, not run
+      const missing = want.flatMap((n) => [n - 1, n, n + 1]).filter((q) => !buffers.has(q))
+      if (missing.length) {
+        others.push({ track: other.track, picks: [picks, other.picks], missing })
+        continue
+      }
+      const got = await o.fronts(frame, want, (n, m) => stepBetween((q) => matrixOf(back, q), n, m), (n, m) => stepBetween((q) => matrixOf(front, q), n, m), thr, moves(front))
+      const ms = performance.now() - t1
+      const seen = got.map((p) => meanOf(p.count, W * H))
+      shares[other.track] = shareOf(seen)
+      const ref = c.picks.filter((p) => p.front === other.track)
+      // each neighbour's counts of `_pair` against the tool's, and the lighting's grid against its cells: exact where
+      // both steps are translations (the grid's values are differences of an exact warp), else the largest difference
+      const translationOf = (m: number[]) => m[0] === 1 && m[1] === 0 && m[3] === 0 && m[4] === 1 && m[6] === 0 && m[7] === 0 && m[8] === 1
+      const sides = own ? [] : got.flatMap((p, k) => (ref[k]?.sides ?? []).map((rs, j) => {
+        const mine = p.sides[j]!, grid = p.grids.subarray(j * GRID, (j + 1) * GRID)
+        let off = 0, largest = 0
+        rs.cells.forEach((v, x) => { const d = Math.abs(grid[x]! - v); if (d > 0) off++; largest = Math.max(largest, d) })
+        return { n: p.n, m: rs.m, exact: translationOf(rs.back) && translationOf(rs.front), gridOff: off, gridLargest: largest,
+          inside: [mine.inside, rs.inside], proven: [mine.proven, rs.proven], follows: [mine.follows, rs.follows], off: [mine.off, rs.off] }
+      }))
+      others.push({
+        sides,
+        track: other.track, ms, apart: own || JSON.stringify(apart) === JSON.stringify(other.apart), picks: [picks, own ? picks : other.picks],
+        counts: got.map((p, k) => [p.count, ref[k]?.count ?? null]), proves: got.map((p) => p.proves), seen: [seen, other.seen], share: [shares[other.track], other.share],
+      })
+    }
+    result.others = others
+    const mine = orderOf(tracks, () => shares)
+    result.order = { mine, ref: { order: c.order, reason: c.reason }, share: c.share, near: c.near, own }
+    if (own) result.tracks = tracks.map((t) => ({ model: t.model, support: t.support, moves: moves(t) }))
+    result.cost = { ...o.stats, wall: o.stats.wall, picks: c.picks.length, pairs: pairs.length }
+  } finally {
+    o.destroy()
+    for (const b of buffers.values()) b.destroy()
+  }
+  result.uncaptured = [...g.uncaptured]
+  return result
+}
+
+declare global { interface Window { order: Record<string, (...a: never[]) => unknown> } }
+window.order = { orderCase }
+const info = document.createElement('pre')
+info.textContent = 'order: window.order.orderCase(power, name)'
+document.body.append(info)

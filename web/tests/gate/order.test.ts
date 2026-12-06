@@ -71,6 +71,10 @@ describe('the order on made up tracks', () => {
     expect(noisePairs(50)).toEqual([0, 6, 13, 20, 27, 34, 41, 48])
     expect(rankOf(10)).toBe(4)
     expect(kth(Float32Array.from([5, 1, 4, 2, 3]), 2)).toBe(2)
+    // the selection against a sort on many values with ties, every rank of a few
+    const many = Float32Array.from({ length: 5001 }, (_, i) => Math.fround(((i * 7919) % 1013) / 1013))
+    const sorted = Float32Array.from(many).sort()
+    for (const k of [1, 2, 1500, 2501, 4999, 5001]) expect(kth(many, k)).toBe(sorted[k - 1])
     expect(noiseOf([0, 0, 0, 0, 0, 0, 0, 0])).toBe(3 / 255)
     expect(noiseOf([1, 1, 1, 1, 1, 1, 1, 1])).toBe(8 / 255)
     expect(noiseOf([0.004, 0.004, 0.004, 0.005, 0.006, 0.007, 0.007, 0.007])).toBe(3.6 * ((0.005 + 0.006) / 2))

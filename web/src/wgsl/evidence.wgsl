@@ -1,0 +1,463 @@
+// The order of the modes on the card (analysis1 spec 2.4, 2.5, slice 5; order1): layers.noise's differences and
+// layers.evidence's `front` (_pair, _range, lighting, field) at a sampled frame n against its neighbours m = n - 1, n + 1.
+// Frames are the reference's uint16 RGB (two words a pixel: r | g << 16, b) read through its to_float table. Every product
+// the reference rounds alone is a prod (arithmetic.wgsl), every sum in its order:
+// - geometry.warp (4 lobe Lanczos): a translation as geometry._shift_axis makes it (rows by y, then columns by x, the
+//   weights the host's float32 of its doubles: class 1); any other matrix per pixel from its displacement (class 2);
+// - geometry.interval_residual and geometry.sample: grid_sample's bilinear read (bi, mix4) at positions the host makes
+//   in doubles and rounds once (a separable matrix, per column and row), else per pixel (class 2);
+// - layers.lighting's cell medians exactly (torch.nanmedian: the lower middle of a cell's pixels that count); the host
+//   finishes the grid (layers.lighting's last steps) and the field is F.interpolate's bilinear (class 2: the lighting's
+//   fit is the one part the spec does not hold to the bit).
+// A per pixel pass covers the rows [y0, y0 + rows) of the frame: a submit's work by its measured time.
+
+const INF: f32 = 3.0e38;
+const CW: u32 = 48u;      // the lighting's cells: 40 px, 48 x 27
+const CH: u32 = 27u;
+
+struct U {
+  thr: f32, thr2: f32, thr4: f32, off: f32,
+  zero: f32, y0: u32, rows: u32, slot: u32,
+  back: u32, front: u32, side: u32, at: u32,      // the moves' records in `plan`; which neighbour; an output's offset
+  mv: u32, grid: u32, p0: u32, p1: u32,
+}
+
+@group(0) @binding(0) var<uniform> u: U;
+@group(0) @binding(1) var<storage, read> table: array<f32>;          // to_float of the 65,536 codes
+@group(0) @binding(2) var<storage, read> fa: array<u32>;             // frame n
+@group(0) @binding(3) var<storage, read> fc: array<u32>;             // the neighbour (tau: frame n + 1)
+@group(0) @binding(4) var<storage, read> plan: array<f32>;           // the moves (32 words each) and their positions
+@group(0) @binding(5) var<storage, read_write> tmp: array<vec4f>;    // a warp's rows
+@group(0) @binding(6) var<storage, read_write> warped: array<vec4f>; // two warped frames: behind, then ahead
+@group(0) @binding(7) var<storage, read_write> diff: array<vec4f>;   // the lighting's differences (w: counts), tau's (x, w)
+@group(0) @binding(8) var<storage, read_write> cells: array<f32>;    // per slot 3888 x (median, count)
+@group(0) @binding(9) var<storage, read> grid: array<f32>;           // per slot the finished grids of both neighbours
+@group(0) @binding(10) var<storage, read_write> masks: array<u32>;   // per neighbour a pixel's bits
+@group(0) @binding(11) var<storage, read_write> counts: array<atomic<u32>>;
+@group(0) @binding(12) var<storage, read_write> list: array<f32>;    // tau: every 7th difference inside, per slot
+@group(0) @binding(13) var<storage, read_write> rows: array<u32>;    // tau: a row's segments' counts, starts; totals
+
+fn cxi(x: i32) -> u32 { return u32(clamp(x, 0, i32(W) - 1)); }
+fn cyi(y: i32) -> u32 { return u32(clamp(y, 0, i32(H) - 1)); }
+
+fn codeOf(f: ptr<storage, array<u32>, read>, x: u32, y: u32) -> vec3f {
+  let i = 2u * (y * W + x);
+  let rg = (*f)[i];
+  return vec3f(table[rg & 0xffffu], table[rg >> 16u], table[(*f)[i + 1u] & 0xffffu]);
+}
+fn texA(x: i32, y: i32) -> vec3f { return codeOf(&fa, cxi(x), cyi(y)); }
+fn texC(x: i32, y: i32) -> vec3f { return codeOf(&fc, cxi(x), cyi(y)); }
+
+fn word(at: u32) -> u32 { return bitcast<u32>(plan[at]); }
+fn iword(at: u32) -> i32 { return bitcast<i32>(plan[at]); }
+fn prod3(a: vec3f, b: f32, z: f32) -> vec3f { return vec3f(prod(a.r, b, z), prod(a.g, b, z), prod(a.b, b, z)); }
+fn amax3(v: vec3f) -> f32 { return max(max(v.r, v.g), v.b); }
+
+// a move's record at `o`: the warp's kind (0 a translation within geometry.is_translation's 1e-9, 1 any other), wholeY,
+// wholeX, baseY, baseX, wy[8], wx[8], e[8], the positions' offset (xs of dx -0.25, 0, 0.25; ys of dy -0.25, 0, 0.25;
+// then inX, inY as 0 or 1), and the positions' kind (0 separable: its four entries exactly 0, 1 per pixel)
+fn kindOf(o: u32) -> u32 { return word(o); }
+fn posAt(o: u32) -> u32 { return word(o + 29u); }
+fn placesOf(o: u32) -> u32 { return word(o + 30u); }
+
+// a matrix's displacement at (x, y) in float32 (render.wgsl `displaced`, class 2)
+fn displaced(o: u32, x: i32, y: i32) -> vec2f {
+  let z = u.zero;
+  let fx = f32(x);
+  let fy = f32(y);
+  let e = o + 21u;
+  let q = prod(plan[e + 6u], fx, z) + prod(plan[e + 7u], fy, z);
+  let d = 1.0 + q;
+  let nx = (prod(plan[e], fx, z) + prod(plan[e + 1u], fy, z)) + plan[e + 2u] - prod(fx, q, z);
+  let ny = (prod(plan[e + 3u], fx, z) + prod(plan[e + 4u], fy, z)) + plan[e + 5u] - prod(fy, q, z);
+  return vec2f(nx / d, ny / d);
+}
+
+// where a move reads pixel (x, y), offset by (dx, dy) quarters of a pixel (each -1, 0 or 1): grid_sample's clipped
+// position, and whether the position lies inside (geometry._inside)
+struct Place { ix: f32, iy: f32, inside: bool }
+fn placeOf(o: u32, x: i32, y: i32, dx: i32, dy: i32) -> Place {
+  if (placesOf(o) == 0u) {
+    let p = posAt(o);
+    let ix = plan[p + u32(dx + 1) * W + u32(x)];
+    let iy = plan[p + 3u * W + u32(dy + 1) * H + u32(y)];
+    let inside = plan[p + 3u * W + 3u * H + u32(x)] > 0.5 && plan[p + 4u * W + 3u * H + u32(y)] > 0.5;
+    return Place(ix, iy, inside);
+  }
+  let d = displaced(o, x, y);
+  let sx = f32(x) + d.x + 0.25 * f32(dx);
+  let sy = f32(y) + d.y + 0.25 * f32(dy);
+  let inside = sx >= -0.5 && sx <= f32(W) - 0.5 && sy >= -0.5 && sy <= f32(H) - 0.5;
+  let gx = sx * (2.0 / f32(W - 1u)) - 1.0;
+  let gy = sy * (2.0 / f32(H - 1u)) - 1.0;
+  return Place(clamp(((gx + 1.0) / 2.0) * f32(W - 1u), 0.0, f32(W - 1u)), clamp(((gy + 1.0) / 2.0) * f32(H - 1u), 0.0, f32(H - 1u)), inside);
+}
+
+// grid_sample bilinear of the neighbour at a place (CUDA's accumulation: mix4)
+fn bilinear(p: Place) -> vec3f {
+  let b = bi(p.ix, p.iy);
+  let z = u.zero;
+  let nw = codeOf(&fc, b.x0, b.y0);
+  let ne = codeOf(&fc, b.x1, b.y0);
+  let sw = codeOf(&fc, b.x0, b.y1);
+  let se = codeOf(&fc, b.x1, b.y1);
+  return vec3f(mix4(b, nw.r, ne.r, sw.r, se.r, z), mix4(b, nw.g, ne.g, sw.g, se.g, z), mix4(b, nw.b, ne.b, sw.b, se.b, z));
+}
+
+struct Range { lo: vec3f, hi: vec3f }
+// the neighbour's 3 x 3 low and high around a pixel, over the pixels inside (max_pool2d pads with -inf)
+fn rangeC(x: u32, y: u32) -> Range {
+  var lo = vec3f(INF);
+  var hi = vec3f(-INF);
+  for (var dy = -1; dy <= 1; dy++) {
+    for (var dx = -1; dx <= 1; dx++) {
+      let px = i32(x) + dx;
+      let py = i32(y) + dy;
+      if (px >= 0 && px < i32(W) && py >= 0 && py < i32(H)) {
+        let v = codeOf(&fc, u32(px), u32(py));
+        lo = min(lo, v);
+        hi = max(hi, v);
+      }
+    }
+  }
+  return Range(lo, hi);
+}
+
+// geometry.interval_residual of a (3 channels) in the neighbour at a place: the largest channel's distance to the 3 x 3
+// range read bilinear there
+fn rough(p: Place, a: vec3f) -> f32 {
+  let b = bi(p.ix, p.iy);
+  let z = u.zero;
+  let nw = rangeC(b.x0, b.y0);
+  let ne = rangeC(b.x1, b.y0);
+  let sw = rangeC(b.x0, b.y1);
+  let se = rangeC(b.x1, b.y1);
+  let lo = vec3f(mix4(b, nw.lo.r, ne.lo.r, sw.lo.r, se.lo.r, z), mix4(b, nw.lo.g, ne.lo.g, sw.lo.g, se.lo.g, z), mix4(b, nw.lo.b, ne.lo.b, sw.lo.b, se.lo.b, z));
+  let hi = vec3f(mix4(b, nw.hi.r, ne.hi.r, sw.hi.r, se.hi.r, z), mix4(b, nw.hi.g, ne.hi.g, sw.hi.g, se.hi.g, z), mix4(b, nw.hi.b, ne.hi.b, sw.hi.b, se.hi.b, z));
+  return amax3(max(lo - a, vec3f(0.0)) + max(a - hi, vec3f(0.0)));
+}
+
+// sinc by its series about the nearest whole number, the 8 weights of a fraction (render.wgsl's, class 2)
+fn sinc(x: f32) -> f32 {
+  if (x == 0.0) { return 1.0; }
+  let n = round(x);
+  let r = (x - n) * 3.14159265358979;
+  let r2 = r * r;
+  let s = r * fma(r2, fma(r2, fma(r2, fma(r2, fma(r2, -2.5052108e-8, 2.7557319e-6), -1.9841270e-4), 8.3333333e-3), -1.6666667e-1), 1.0);
+  let sgn = 1.0 - 2.0 * f32(i32(abs(n)) & 1);
+  return sgn * s / (x * 3.14159265358979);
+}
+fn taps(frac: f32) -> array<f32, 8> {
+  var w: array<f32, 8>;
+  var sum = 0.0;
+  for (var k = 0; k < 8; k++) {
+    let x = frac - f32(k - 3);
+    w[k] = select(0.0, sinc(x) * sinc(x * 0.25), abs(x) < 4.0);
+    sum = sum + w[k];
+  }
+  for (var k = 0; k < 8; k++) { w[k] = w[k] / sum; }
+  return w;
+}
+
+// ---- geometry.warp of the neighbour by move u.mv into warped's slot u.slot
+
+// rows: tmp(x, y) along y (or the general warp straight into the slot)
+@compute @workgroup_size(16, 16)
+fn warpRows(@builtin(global_invocation_id) g: vec3u) {
+  let y = g.y + u.y0;
+  if (g.x >= W || y >= H || g.y >= u.rows) { return; }
+  let o = u.mv;
+  let z = u.zero;
+  let x = i32(g.x);
+  if (kindOf(o) == 1u) {
+    let d = displaced(o, x, i32(y));
+    let fx = floor(d.x);
+    let fy = floor(d.y);
+    let wx = taps(d.x - fx);
+    let wy = taps(d.y - fy);
+    let bx = x + i32(fx);
+    let by = i32(y) + i32(fy);
+    var acc = vec3f(0.0);
+    for (var k = 0; k < 8; k++) {
+      var row: vec3f;
+      for (var j = 0; j < 8; j++) {
+        let v = texC(bx + j - 3, by + k - 3);
+        if (j == 0) { row = prod3(v, wx[0], z); } else { row = row + prod3(v, wx[j], z); }
+      }
+      acc = acc + prod3(row, wy[k], z);
+    }
+    warped[u.slot * W * H + y * W + g.x] = vec4f(acc, 0.0);
+    return;
+  }
+  let base = i32(y) + iword(o + 3u);
+  var acc: vec3f;
+  if (word(o + 1u) == 1u) {
+    acc = texC(x, base);
+  } else {
+    acc = prod3(texC(x, base - 3), plan[o + 5u], z);
+    for (var k = 1; k < 8; k++) { acc = acc + prod3(texC(x, base + k - 3), plan[o + 5u + u32(k)], z); }
+  }
+  tmp[y * W + g.x] = vec4f(acc, 0.0);
+}
+
+// columns: the slot's (x, y) from tmp along x
+@compute @workgroup_size(16, 16)
+fn warpColumns(@builtin(global_invocation_id) g: vec3u) {
+  let y = g.y + u.y0;
+  if (g.x >= W || y >= H || g.y >= u.rows) { return; }
+  let o = u.mv;
+  let z = u.zero;
+  let base = i32(g.x) + iword(o + 4u);
+  var acc: vec3f;
+  if (word(o + 2u) == 1u) {
+    acc = tmp[y * W + cxi(base)].rgb;
+  } else {
+    acc = prod3(tmp[y * W + cxi(base - 3)].rgb, plan[o + 13u], z);
+    for (var k = 1; k < 8; k++) { acc = acc + prod3(tmp[y * W + cxi(base + k - 3)].rgb, plan[o + 13u + u32(k)], z); }
+  }
+  warped[u.slot * W * H + y * W + g.x] = vec4f(acc, 0.0);
+}
+
+// ---- layers.noise: what frame n + 1 moved by the step (warped slot 0) differs from frame n by, the largest channel,
+// and whether its place lies inside (x: the difference, w: 1 inside)
+@compute @workgroup_size(16, 16)
+fn noiseDiff(@builtin(global_invocation_id) g: vec3u) {
+  let y = g.y + u.y0;
+  if (g.x >= W || y >= H || g.y >= u.rows) { return; }
+  let p = placeOf(u.mv, i32(g.x), i32(y), 0, 0);
+  let d = amax3(abs(warped[y * W + g.x].rgb - texA(i32(g.x), i32(y))));
+  diff[y * W + g.x] = vec4f(d, 0.0, 0.0, select(0.0, 1.0, p.inside));
+}
+
+// every 7th of the pixels inside in raster order (torch's [inside][::7]): a row in 16 segments
+const SEGS: u32 = 16u;
+@compute @workgroup_size(64)
+fn rowCounts(@builtin(global_invocation_id) g: vec3u) {
+  if (g.x >= H * SEGS) { return; }
+  let y = g.x / SEGS;
+  let width = (W + SEGS - 1u) / SEGS;
+  let x0 = (g.x % SEGS) * width;
+  var c = 0u;
+  for (var x = x0; x < min(x0 + width, W); x++) { c += select(0u, 1u, diff[y * W + x].w > 0.5); }
+  rows[g.x] = c;
+}
+@compute @workgroup_size(64)
+fn rowScan(@builtin(global_invocation_id) g: vec3u) {
+  if (g.x >= H) { return; }
+  let n = H * SEGS;
+  var total = 0u;
+  for (var k = 0u; k < SEGS; k++) {
+    rows[n + g.x * SEGS + k] = total;
+    total += rows[g.x * SEGS + k];
+  }
+  rows[2u * n + g.x] = total;
+}
+@compute @workgroup_size(1)
+fn scanRows() {
+  let n = H * SEGS;
+  var total = 0u;
+  for (var y = 0u; y < H; y++) {
+    rows[2u * n + H + y] = total;
+    total += rows[2u * n + y];
+  }
+  rows[2u * n + 2u * H + u.slot] = total;
+}
+@compute @workgroup_size(64)
+fn listRows(@builtin(global_invocation_id) g: vec3u) {
+  if (g.x >= H * SEGS) { return; }
+  let y = g.x / SEGS;
+  let width = (W + SEGS - 1u) / SEGS;
+  let x0 = (g.x % SEGS) * width;
+  let n = H * SEGS;
+  var rank = rows[2u * n + H + y] + rows[n + g.x];
+  for (var x = x0; x < min(x0 + width, W); x++) {
+    let v = diff[y * W + x];
+    if (v.w > 0.5) {
+      if (rank % 7u == 0u) { list[u.at + rank / 7u] = v.x; }
+      rank++;
+    }
+  }
+}
+
+// ---- layers._pair's lighting: frame n less the neighbour read nearer (ahead where the front's residual is the
+// smaller, else behind), where both residuals' least is under 4 thr and both places lie inside (w: 1, else 0)
+@compute @workgroup_size(16, 16)
+fn lightDiff(@builtin(global_invocation_id) g: vec3u) {
+  let y = g.y + u.y0;
+  if (g.x >= W || y >= H || g.y >= u.rows) { return; }
+  let x = i32(g.x);
+  let a = texA(x, i32(y));
+  let pb = placeOf(u.back, x, i32(y), 0, 0);
+  let pf = placeOf(u.front, x, i32(y), 0, 0);
+  let rb = rough(pb, a);
+  let rf = rough(pf, a);
+  let i = y * W + g.x;
+  let nearer = select(warped[i].rgb, warped[W * H + i].rgb, rf < rb);
+  let ok = min(rb, rf) < u.thr4 && pb.inside && pf.inside;
+  diff[i] = vec4f(nearer - a, select(0.0, 1.0, ok));
+}
+
+// a cell's channel's median of the pixels that count (torch.nanmedian: the lower middle), and their count: a
+// workgroup a cell and channel, its 1600 values sorted (bitonic, 2048 slots) in workgroup memory
+var<workgroup> sorted: array<f32, 2048>;
+var<workgroup> many: atomic<u32>;
+@compute @workgroup_size(256)
+fn cellMedians(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
+  let cell = wg.x + u.y0 * CW;     // u.y0: the first cell row of the dispatch
+  let ch = wg.y;
+  let cx = cell % CW;
+  let cy = cell / CW;
+  if (li == 0u) { atomicStore(&many, 0u); }
+  workgroupBarrier();
+  var mine = 0u;
+  for (var k = 0u; k < 8u; k++) {
+    let s = li * 8u + k;
+    var v = INF;
+    if (s < 1600u) {
+      let d = diff[(cy * 40u + s / 40u) * W + cx * 40u + s % 40u];
+      if (d.w > 0.5) {
+        v = d[ch];
+        mine++;
+      }
+    }
+    sorted[s] = v;
+  }
+  atomicAdd(&many, mine);
+  workgroupBarrier();
+  for (var size = 2u; size <= 2048u; size = size * 2u) {
+    for (var stride = size / 2u; stride > 0u; stride = stride / 2u) {
+      for (var k = 0u; k < 4u; k++) {
+        let t = li * 4u + k;
+        let i = 2u * t - (t & (stride - 1u));
+        let j = i + stride;
+        let up = (i & size) == 0u;
+        let a = sorted[i];
+        let b = sorted[j];
+        if ((a > b) == up) {
+          sorted[i] = b;
+          sorted[j] = a;
+        }
+      }
+      workgroupBarrier();
+    }
+  }
+  if (li == 0u) {
+    let n = atomicLoad(&many);
+    let at = u.at + 2u * (ch * CH * CW + cell);
+    cells[at] = select(INF, sorted[(max(n, 1u) - 1u) / 2u], n > 0u);
+    cells[at + 1u] = f32(n);
+  }
+}
+
+// ---- layers._pair against neighbour u.side: lit = a + the field of its finished grid; each step's 9 readings a
+// quarter pixel apart (_range), how far lit lies outside each one's range, how far apart the two centres are; the
+// pixel's bits for evidence: 1 proven (front), 2 follows (back), 4 inside, 8 the front's residual over OFF
+
+// F.interpolate's bilinear (align_corners False) of a grid of 27 x 48 to the frame (class 2)
+fn field(at: u32, x: u32, y: u32) -> vec3f {
+  let scale = 0.025 + u.zero;
+  let sy = max(fma(scale, f32(y) + 0.5, -0.5), 0.0);
+  let sx = max(fma(scale, f32(x) + 0.5, -0.5), 0.0);
+  let h1 = u32(sy);
+  let w1 = u32(sx);
+  let hp = select(0u, 1u, h1 < CH - 1u);
+  let wp = select(0u, 1u, w1 < CW - 1u);
+  let l1h = sy - f32(h1);
+  let l0h = 1.0 - l1h;
+  let l1w = sx - f32(w1);
+  let l0w = 1.0 - l1w;
+  var out: vec3f;
+  for (var c = 0u; c < 3u; c++) {
+    let o = at + c * CH * CW;
+    let v00 = grid[o + h1 * CW + w1];
+    let v01 = grid[o + h1 * CW + w1 + wp];
+    let v10 = grid[o + (h1 + hp) * CW + w1];
+    let v11 = grid[o + (h1 + hp) * CW + w1 + wp];
+    out[c] = fma(l0h, fma(l0w, v00, l1w * v01), l1h * fma(l0w, v10, l1w * v11));
+  }
+  return out;
+}
+
+struct Read { at: vec3f, lo: vec3f, hi: vec3f }
+fn ranged(o: u32, x: i32, y: i32) -> Read {
+  var lo = vec3f(INF);
+  var hi = vec3f(-INF);
+  var at = vec3f(0.0);
+  for (var dy = -1; dy <= 1; dy++) {
+    for (var dx = -1; dx <= 1; dx++) {
+      let s = bilinear(placeOf(o, x, y, dx, dy));
+      if (dx == 0 && dy == 0) { at = s; }
+      lo = min(lo, s);
+      hi = max(hi, s);
+    }
+  }
+  return Read(at, lo, hi);
+}
+
+@compute @workgroup_size(16, 16)
+fn pairBits(@builtin(global_invocation_id) g: vec3u) {
+  let y = g.y + u.y0;
+  if (g.x >= W || y >= H || g.y >= u.rows) { return; }
+  let x = i32(g.x);
+  let a = texA(x, i32(y));
+  let lit = a + field(u.grid, g.x, y);
+  let b = ranged(u.back, x, i32(y));
+  let f = ranged(u.front, x, i32(y));
+  let rb = amax3(max(b.lo - lit, vec3f(0.0)) + max(lit - b.hi, vec3f(0.0)));
+  let rf = amax3(max(f.lo - lit, vec3f(0.0)) + max(lit - f.hi, vec3f(0.0)));
+  let apart = amax3(abs(f.at - b.at));
+  let pb = placeOf(u.back, x, i32(y), 0, 0);
+  let pf = placeOf(u.front, x, i32(y), 0, 0);
+  let inside = pb.inside && pf.inside;
+  let tells = apart > u.thr2 && inside;
+  let proven = tells && rf < u.thr && rb >= u.thr;
+  let follows = tells && rb < u.thr && rf >= u.thr;
+  let off = rough(pf, a) > u.off;
+  masks[u.side * W * H + y * W + g.x] = select(0u, 1u, proven) | select(0u, 2u, follows) | select(0u, 4u, inside) | select(0u, 8u, off);
+}
+
+// ---- layers._evidence's front of both neighbours, counted for each of the four ways the two neighbours may prove
+// (`proves`, decided by the host from the redrawn shares counted beside them): [0, 4) the front's count with proves
+// (p, n) = (0, 0), (1, 0), (0, 1), (1, 1); 4, 5: proven by n and inside and off at p, and proven by n and inside at p;
+// 6, 7 the same the other way round; then each neighbour's (p, n) pixels inside (8, 9), proven (10, 11), following the
+// back (12, 13) and over OFF (14, 15): what the reference's `_pair` gives, counted as the tool records it
+var<workgroup> red: array<u32, 256>;
+@compute @workgroup_size(16, 16)
+fn frontCounts(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_index) li: u32) {
+  let y = g.y + u.y0;
+  var c: array<u32, 16>;
+  if (g.x < W && y < H && g.y < u.rows) {
+    let i = y * W + g.x;
+    let p = masks[i];
+    let n = masks[W * H + i];
+    let ahead = (p & 1u) != 0u || (n & 1u) != 0u;
+    for (var k = 0u; k < 4u; k++) {
+      let once = ((p & 2u) != 0u && (k & 1u) != 0u) || ((n & 2u) != 0u && (k & 2u) != 0u);
+      c[k] = select(0u, 1u, ahead && !once);
+    }
+    let pn = (n & 1u) != 0u;
+    let pp = (p & 1u) != 0u;
+    c[4] = select(0u, 1u, pn && (p & 4u) != 0u && (p & 8u) != 0u);
+    c[5] = select(0u, 1u, pn && (p & 4u) != 0u);
+    c[6] = select(0u, 1u, pp && (n & 4u) != 0u && (n & 8u) != 0u);
+    c[7] = select(0u, 1u, pp && (n & 4u) != 0u);
+    c[8] = (p >> 2u) & 1u;
+    c[9] = (n >> 2u) & 1u;
+    c[10] = p & 1u;
+    c[11] = n & 1u;
+    c[12] = (p >> 1u) & 1u;
+    c[13] = (n >> 1u) & 1u;
+    c[14] = (p >> 3u) & 1u;
+    c[15] = (n >> 3u) & 1u;
+  }
+  for (var k = 0u; k < 16u; k++) {
+    red[li] = c[k];
+    workgroupBarrier();
+    for (var s = 128u; s > 0u; s = s / 2u) {
+      if (li < s) { red[li] = red[li] + red[li + s]; }
+      workgroupBarrier();
+    }
+    if (li == 0u) { atomicAdd(&counts[u.at + k], red[0]); }
+    workgroupBarrier();
+  }
+}

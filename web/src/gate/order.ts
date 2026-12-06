@@ -115,10 +115,27 @@ export const rankOf = (count: number) => Math.trunc(0.3 * count) + 1
 /** layers.noise from its eight 30th percentiles: 3.6 times their median, within 3 to 8 codes. */
 export const noiseOf = (lows: number[]) => clip(3.6 * median(lows), 3 / 255, 8 / 255)
 
-/** The k-th smallest (from 1) of float32 values, exactly (torch.kthvalue). */
+/** The k-th smallest (from 1) of float32 values, exactly (torch.kthvalue): a selection in place on a copy (Hoare's
+ * partition about the middle of three), linear in the count, not a sort. */
 export const kth = (values: Float32Array, k: number) => {
-  const v = Float32Array.from(values).sort()
-  return v[k - 1]!
+  const v = Float32Array.from(values)
+  let lo = 0, hi = v.length - 1
+  const want = k - 1
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1
+    const a = v[lo]!, b = v[mid]!, c = v[hi]!
+    const pivot = a < b ? (b < c ? b : a < c ? c : a) : (a < c ? a : b < c ? c : b)
+    let i = lo, j = hi
+    while (i <= j) {
+      while (v[i]! < pivot) i++
+      while (v[j]! > pivot) j--
+      if (i <= j) { const t = v[i]!; v[i] = v[j]!; v[j] = t; i++; j-- }
+    }
+    if (want <= j) hi = j
+    else if (want >= i) lo = i
+    else return v[want]!
+  }
+  return v[want]!
 }
 
 /** layers.OFF, DRAWN; the lighting's cells (layers.CELL: 40 px, 48 x 27, three channels) */

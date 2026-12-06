@@ -2326,3 +2326,144 @@ Scratch, logs, scripts and results in `out/agents/link2/` (not in git); the trac
   a linked shot. The reference episode's 11 attempts (892 frames): about 19 s, 0.8 s a minute of film; every shot the
   run linked (366 shots, 32,272 frames): about 670 s, 28 s a minute of film: the solve must move to the card (one
   read-back a call) before the tracks run on every linked shot. The AMD part was not measured.
+
+## link2's work checked; the tracks on the card, slice 4 (link3, 2026-12-05)
+
+Commits (all signed): f46fd36, b9ab7d3 (Part A); 120289e (the tool's spread); 10da042, ae9b20f, b4865c5 (the review's
+repairs, pushed); 0ae09ce (the tracks on the card), a15b4de (the tool's step spread), 8dd992b (the tie's middle). The
+suites: the lead's gate at b4865c5 (GPU 477 passed, 3 timed red at load 6 to 7, all green run again alone; unit,
+check); at a15b4de the link files (card and chains 102 of 102, the tracks 144 of 144 on both adapters) and the
+analyst's arithmetic tests (3 of 3).
+
+### The check of link2's commits (Part A: STANDS WITH REPAIRS at b9ab7d3, `out/agents/link3/partA.txt`)
+
+- The arithmetic check (b2ef130) used to end the whole analysis on a card that failed it, although no part in use
+  needs that arithmetic yet. f46fd36: the check now runs after the probe, behind the player's start (46 ms there).
+  On failure it ends nothing. The analyst's stats keep the reason (`exact.why`), and the page's line says "the
+  card's arithmetic check failed, so the tab's own linking stays off". When a later slice wires the linking, that
+  slice must read `exact`. The near tie used to allow ANY value on its cell (1 of 32,400). Now it allows only the
+  places of the two f32 neighbours. Both tests were red before the repair.
+- `_owned` on the AMD part (29cb26b): the first submit holds one state. Its longest single state is 23.6 ms
+  (1877-22872). At batches 8 and 32 the longest submit is 57 ms. Counts equal the reference's to the unit at
+  batches 1, 8 and 32.
+- The tool (ed2b3e4): `episode._brief` of its tracks equals the run's record on 20 of 20 shots the run tracked.
+  Run again with no tracer, its tracks are bit-equal to the recorded ones on 24 of 24 shots.
+- The host (e271579): the join was checked line by line. 30 least-squares systems are within 6.8e-13 px of numpy's;
+  the worst-conditioned one (cond 315, 1881-3745) is at 2.3e-13. 9 of 15 mutations of mine stayed green. b9ab7d3
+  exports the rules (`agrees`, `joinAll`, `heldPairs`, `ordered`) and tests each at its edge. Now 16 of 18
+  mutations are red. The 2 green ones are equivalent: the j bound read again, and a join checked again for SUPPORT
+  (its picks hold all of kept[i]'s).
+- The count: the reference calls `estimate` on 124 shots / 6,997 frames of run 1877 (295 frames a minute of film).
+  The lead's 131 included 7 "nothing moves" shots. Run 1879: 182 / 13,582 (573 a minute). Run 1881: 299 / 17,475
+  (738 a minute).
+
+### The review of f52b1b0..b9ab7d3: its repairs (`out/agents/lead/review-b9ab7d3.txt`, `out/agents/link3/repairs.txt`)
+
+- R1: a check that THROWS (a compiler message on a driver nobody tried, a pipeline that fails, a lost device) ended
+  the whole analysis, worse than at f52b1b0. Now it is a check that failed: the analysis goes on, `stats.exact` has
+  `ran: false` and the compiler's words, and the page says "the card's arithmetic check could not run, so the tab's
+  own linking stays off (...)" (`exactLine`, src/play/say.ts). Whatever the check made on the device is released
+  either way. A start of the analyst that fails for any reason now destroys the device it opened (worker.ts's `a` is
+  never set then, so its stop() cannot); no test, as a test page cannot see the worker's device. Test: the analyst
+  with `plain: 'broken'` (a line no compiler takes), red at HEAD, green now.
+- R4: link2's words in exact.ts and in the analyst test that said a failed check ends the analysis are corrected
+  here (link2's NOTES entry above is left as it was: it describes b2ef130). The tie test now puts the f32 ONE ulp
+  beyond either neighbour's place; the reviewer's looser rule (within 2^-12 of the place) now turns it red.
+- R2: an analyst test with no `plain` (5090) reads `exact.off` 0, no reason, and the marks scout < probe begun <
+  probe <= exact; the page's line is a function with a unit test both ways.
+- R3: five more edge tests of the host (`_alike`'s step tie, a step only one track moves, a join into the first track,
+  no track joined with itself), each case's answer the reference's own `_alike`; the six mutations the review named
+  are red under the unit tests alone (no golden folder).
+- R5 (a): YES, the chains need a fused fma, and so does what the tab already ships. The carry's bilinear sum
+  (vote.wgsl `carry`: measured on the reference's torch, 232,651 of 1,296,000 cells differ with every product
+  rounded alone), the readings' `mix4` (CUDA's fused accumulation), and `div`'s correct rounding (its exact remainder)
+  all need it. The scout's and the seeds' bit-equality (arithmetic.wgsl's `bi`, `mix4`, `div`, since seeds1) rests on
+  it already. So the check asks for no more than the chains use. `prod` (fma with a uniform 0) and Dekker's product
+  are the same fused or not. WGSL leaves fma's fusion to the backend. Metal's fma is fused (Chrome and Safari on a
+  Mac). D3D12 (Chrome on Windows, most viewers) gets HLSL `mad`, which DXC may fuse or not by driver. Vulkan's Fma
+  may round in between: this machine's AMD part already gave unfused multiply-adds in places (link1). Firefox
+  (wgpu) uses the same backends. None of this is measured here: the harness's `linkExact` entry (and the card test)
+  should run on banou-mac (Metal: Chrome, Safari), on a Windows machine with each GPU vendor (D3D12), and on Firefox
+  Nightly. A form with no fused fma exists: the product made exactly (Dekker), then added and rounded once in
+  double-float. That gives the fused result except in rare ties of a double rounding; its cost and its ties are not
+  measured.
+- R5 (b): the check's time, both pipelines compiled, measured in the rig's throwaway Chrome profile (Chrome's own
+  shader cache cold; the driver's cache may be warm): 62.8 ms on the 5090 (it delays only the analyst's first read, never
+  the player's start).
+
+### The reference's own spread (`tools/analysis.py spread`, 120289e; `out/agents/link3/gold/link/*/spread.json`)
+
+- `estimate` is run unchanged four times: `_measure` in chunks of 4 (twice), 1 and 2. The tracks are the same on
+  two runs and are the tool's recorded ones. Every arm finds the same tracks, models and held frames, but the
+  matrices move: 19 of 24 shots move over 0.01 px. 1877-21633 moves 1.860 px; 21849 0.657; 0 0.655; 27404 0.616;
+  5351 0.381; 32133 0.095; 1881-3745 0.083; 5255 0.070; 13468 0.066; the rest move under 0.05.
+- Why: `_align`'s points are every k-th of the union of a chunk's weights over 0.05. One point more in the union
+  (another job in the chunk, or a carried cell an ulp over 0.05) shifts every chosen point. To make it steady:
+  choose the points of each job by position (a fixed lattice, e.g. x + y w on a stride fixed per level), not by
+  rank in a union, so that one point in or out changes only itself. A finding for the reference: nothing in src/
+  was changed.
+
+### The tracks on the card
+
+- Inherited from link2 (uncommitted until now): `src/link/tracks.ts`, `measure.ts`, `src/wgsl/tracks.wgsl`,
+  `measure.wgsl`, the harness page, `tests/link/tracks.gpu.test.ts`, and these additions to the chains' files:
+  card.ts exposes its buffers, passes and flush; `carry` takes `enter`, the value outside its place (vote.wgsl's
+  `p2`, 0 for the chains). The chains' and the card's GPU tests pass 102 of 102 on both adapters with them.
+- Gauss-Newton on the card (link3). A `step` pass in measure.wgsl adds the workgroups' sums, solves (damping and
+  Gaussian elimination with partial pivoting) and updates the matrix in double-float, with the vote.wgsl tricks
+  against the two drivers. One read-back ends each group of up to 64 chunks of `_measure`. The steps a submit
+  follow their measured time (aim 40 ms, a level's own estimates). On the integrated GPU every submit is awaited
+  and timed on its clock. The AMD part's chosen points took 120 ms a submit (a thread a row); they are now 16
+  threads a row and a parallel row scan (3 to 14 ms). The iteration count is fixed (6 at full size, 10 at half
+  size) and there is no stopping rule: no decision of `_align` stays on the host.
+- The lead's bound (the tracks' test): a shot whose spread is over 0.01 holds its matrices within its spread plus
+  0.05 px, and (b)'s steps within its step spread plus 0.25. The test titles name the bound of each shot. Only
+  1877-27404 needs the wider bound: 0.417 px on the 5090 and 0.354 on the AMD part (its bound is 0.666). Every
+  other shot is within 0.017 px.
+
+### Equality (both adapters, 24 golden shots)
+
+- (a) Fed the reference's chains, candidates and luma: `_measure` is within 3.2e-4 px, `_refined` 3.6e-4, votes
+  2.5e-7. Held maps and carries are exact, and `_search` is the reference's on 43 of 43 calls. Every track,
+  model, held frame, test verdict, join and support is the reference's. Matrices are as above.
+- (b) Fed the tab's own chains (link1's, of the reference's candidates and luma): the chains are the reference's on
+  24 of 24 shots, and so are the tracks (count, models, held frames, kept and alike). Steps are within 0.011 px,
+  except 1877-27404 (0.253 px on the 5090, 0.192 on the AMD part; its bound is 0.526).
+- (c) The tab's own frames (`tracksTab`: the frame source, its scout and seeds, link1's chains, these tracks, on
+  the 5090), on run 1877's 19 converted shots (8 moved, 11 layers), against the run's record: on 18 of 19 the
+  moving tracks are the run's (model and holds equal; px a frame within 0.01, largest step within 0.07). On shot
+  492 (30038) the tab finds one more translation (support 0.0013, just over SUPPORT 0.001; 46 holds) beside the
+  run's similarity: class 3, the tab's 8-bit luma. For slice 5 to weigh.
+
+### Cost (the whole GPU suite's run of the tracks' test at load 2 to 5, 24 golden shots, 2,194 frames)
+
+- 5090: 1.06 read-backs a source frame (link2: 8.6) and 4.04 ms a source frame for the tracks by the wall (link2:
+  20.9; 4.5 to 6.7 ms at load 9 to 14). The chains add 6.48 ms a frame. What is left is sequential: each vote (0.4 a frame), each `_redrawn` share, each
+  single `_measure` and `_refined` of `_motions`' judged frames, and `_search`'s free mask, region and costs. The
+  host decides each of them before the next one.
+- AMD part: the same read-backs, plus one timestamp read for every submit (each a quarter of a job's sums, awaited
+  and timed on its clock: 96 a frame); 638 ms a frame for the tracks, 28 ms for the chains. Its longest submit:
+  25.0 ms for the alignments, 76.3 ms for the card (link1's `_owned`, as 29cb26b paces it): under 100.
+- On the right count (the frames that reach `estimate`), chains and tracks at 10.5 ms a frame on the 5090: run
+  1877 needs 3.1 s of analysis a minute of film, 1879 6.0 s, 1881 7.8 s. The analyst today does 33 to 50 s of work
+  a minute of film. With these it does 36 to 58 s, still under 60, so a plain viewing stays ahead, but at the slow
+  end the margin is thin (about 1.03 times play on 1881). The golden shots stand in for an episode's mix: an
+  estimate.
+- What must be kept: `_measure` reads the f32 luma before its rounding to f16, which cannot be recovered from the
+  f16. It is exact only as f32, or as the frame's RGB bytes (3 bytes a pixel in the tab), for every frame of a
+  tracked span: 8.29 MB a frame on the card, so a 360-frame shot needs 2.99 GB, over the analyst's 2.5 GiB mark.
+  `_solve`'s jobs are independent alignments, so they can run in any order. A second read of the shot in order
+  could feed them from a window of about 12 frames (100 MB). The judged frames of `_motions` need their own pairs
+  before that read.
+
+### What slice 5 must know; not done
+
+- The tracks run in the tests and the harness only. The page plays as before.
+- Left from the review of b4865c5 (`out/agents/lead/review-b4865c5.txt`; its finding, the tie test's middle value,
+  is 8dd992b): no test covers the device's destroy on a failed start, exact.ts's `finally`, how play/main.ts hands
+  `ran` to `exactLine`, or WHERE the check runs (the order test reads the `exact` mark, not the call); and the page's
+  line carries the compiler's whole first line, uncut (a long message makes a long line).
+- On the AMD part the tracks cost 260 to 640 ms a frame (more with every submit awaited). That part ends its
+  analysis by the seeds' cost anyway.
+- The harness page: cd web && CADENCE_GOLDEN=$PWD/../out/agents/link3/golden npm run dev, then
+  http://127.0.0.1:4560/harness/tracks.html?show=all

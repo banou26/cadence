@@ -49,6 +49,18 @@ type Doc = { frames: [number, number], n: number, tau: number, stride: number, m
 type LinkCase = { n: number, stride: number, tau: number, run: string, shot: number, strict: boolean, linked: number, pairs: { matrices: number[][], models: string[], supports: number[], decisive: number }[], merged: { states: Record<string, string>, picks: Record<string, number> }[], rigid: { support: number, rigid: boolean }[] }
 
 const apart = (a: Matrix, b: Matrix) => { const x = shift(a), y = shift(b); return Math.max(...x.map((v, i) => Math.abs(v - y[i]!))) }
+/** A track's matrices against the reference's: the largest corner distance a frame (`frames`) and a step's (`stepsEach`,
+ * the difference of two frames' corner shifts), and the largest of each (wire2, T5: each frame and step held to its
+ * own bound). */
+const differences = (ms: number[][], want: number[][]) => {
+  const frames = ms.map((m, n) => apart(m, want[n]!))
+  const stepsEach = ms.slice(1).map((m, k) => {
+    const a = shift(m).map((v, j) => v - shift(ms[k]!)[j]!), b = shift(want[k + 1]!).map((v, j) => v - shift(want[k]!)[j]!)
+    return Math.max(...a.map((v, j) => Math.abs(v - b[j]!)))
+  })
+  return { matrices: Math.max(0, ...frames), steps: Math.max(0, ...stepsEach), frames, stepsEach }
+}
+
 /** Where a matrix puts the frame's centre: a track's path. */
 const centre = (m: number[]) => { const d = m[6]! * 959.5 + m[7]! * 539.5 + m[8]!; return [(m[0]! * 959.5 + m[1]! * 539.5 + m[2]!) / d, (m[3]! * 959.5 + m[4]! * 539.5 + m[5]!) / d] as [number, number] }
 
@@ -177,13 +189,7 @@ const tracksWhole = async (power: Power, name: string) => {
     const w = want[i]
     if (!t.matrices || !w) return { model: [t.model, w?.model], support: [t.support, w?.support] }
     const ms = Array.from({ length: t.frames }, (_, n) => Array.from(t.matrices!.subarray(9 * n, 9 * n + 9)))
-    let worst = 0, step = 0
-    ms.forEach((m, n) => { worst = Math.max(worst, apart(m, w.matrices[n]!)) })
-    for (let n = 1; n < ms.length; n++) {
-      const s = shift(ms[n]!).map((v, j) => v - shift(ms[n - 1]!)[j]!), r = shift(w.matrices[n]!).map((v, j) => v - shift(w.matrices[n - 1]!)[j]!)
-      step = Math.max(step, ...s.map((v, j) => Math.abs(v - r[j]!)))
-    }
-    return { model: [t.model, w.model], support: [t.support, w.support], matrices: worst, steps: step, heldSame: JSON.stringify(heldOf(ms)) === JSON.stringify(heldOf(w.matrices)) }
+    return { model: [t.model, w.model], support: [t.support, w.support], ...differences(ms, w.matrices), heldSame: JSON.stringify(heldOf(ms)) === JSON.stringify(heldOf(w.matrices)) }
   })
   const misses = L.doc.events.filter((e) => e.fn === '_misses').map((e) => e.out as number)
   const redrawn = L.doc.events.filter((e) => e.fn === '_redrawn').map((e) => e.out as number)
@@ -245,13 +251,7 @@ const tracksOwn = async (power: Power, name: string) => {
     const w = want[i]
     if (!t.matrices || !w) return { model: [t.model, w?.model], support: [t.support, w?.support] }
     const ms = Array.from({ length: t.frames }, (_, n) => Array.from(t.matrices!.subarray(9 * n, 9 * n + 9)))
-    let worst = 0, step = 0
-    ms.forEach((m, n) => { worst = Math.max(worst, apart(m, w.matrices[n]!)) })
-    for (let n = 1; n < ms.length; n++) {
-      const a = shift(ms[n]!).map((v, j) => v - shift(ms[n - 1]!)[j]!), b = shift(w.matrices[n]!).map((v, j) => v - shift(w.matrices[n - 1]!)[j]!)
-      step = Math.max(step, ...a.map((v, j) => Math.abs(v - b[j]!)))
-    }
-    return { model: [t.model, w.model], support: [t.support, w.support], matrices: worst, steps: step, heldSame: JSON.stringify(heldOf(ms)) === JSON.stringify(heldOf(w.matrices)) }
+    return { model: [t.model, w.model], support: [t.support, w.support], ...differences(ms, w.matrices), heldSame: JSON.stringify(heldOf(ms)) === JSON.stringify(heldOf(w.matrices)) }
   })
   const result = {
     name, power, info: g.info, chainsSame, count: [est.tracks.length, want.length], tracks,

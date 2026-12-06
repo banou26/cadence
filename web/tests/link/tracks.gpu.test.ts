@@ -17,23 +17,37 @@ import { GOLDEN, TRACK_CASES } from './tracks-golden.ts'
 // (link3, the lead's decision of 2026-12-05 on link2's stop mark) A shot whose reference's own tracks move by more than
 // 0.01 px when only the chunking of _measure's jobs changes (its chosen points are a chunk's union: web/tools/
 // analysis.py spread, `spread.json` beside the case) holds its matrices within ITS SPREAD PLUS 0.05 px; nothing else is
-// loosened. The shots that take the wider bound are named in the test's title with their spread. The same of (b)'s
-// steps (the lead's decision of 2026-12-06): 0.25 px, or the shot's STEP spread (the same, of a frame's step) plus 0.25
-// where that step spread is over 0.01, whatever its matrices' spread.
+// loosened. (wire2, T5: the lead's decision refined) Each FRAME's matrices within 0.05 px plus that frame's own spread
+// (`frames apart`), each STEP within 0.25 px plus that step's own spread (`each step apart`, a frame's step the difference
+// of two frames' corner shifts): a shot's one largest spread no longer widens every frame of it. A shot whose chunkings
+// differ in more than the matrices takes 0.05 and 0.25; a spread.json of the tool before (no spread a frame recorded)
+// gives every frame the shot's spread, as link3's rule did. The titles name each shot's widest frame and step bound and
+// how many frames and steps are held over 0.5 px.
 
-/** A shot's bounds (px at the corners): on its tracks' matrices 0.05, or its spread plus 0.05 where the spread is over
- * 0.01; on its steps 0.25, or its step spread plus 0.25 where the step spread is over 0.01. A shot with no spread
- * recorded, or whose chunkings differ in more than the matrices, takes 0.05 and 0.25. */
-const boundOf = (name: string) => {
+// ONE SHOT IS NAMED, for the lead: 1877-27404 (the zoom) does not hold its frames' own spreads: 46 of its 192 frames
+// on the 5090 (32 on the AMD part) lie up to 0.377 px from the reference's where the reference's own chunkings move
+// that frame by at most 0.297 (1.88 times a frame's bound at worst, frames 72 to 125). It keeps the shot's spread (0.666 px) on
+// its matrices until the lead decides; its steps hold their own.
+const BY_SHOT = ['1877-27404']
+
+type Spread = { spread: number | null, 'step spread': number | null, tracks: { 'frames apart'?: number[] | null, 'each step apart'?: number[] | null }[] }
+/** A shot's bounds a frame and a step, a track (empty: 0.05 and 0.25 everywhere). */
+const boundsOf = (name: string, frames: number) => {
   const f = join(GOLDEN, 'link', name, 'spread.json')
-  const { spread, 'step spread': steps } = existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) as { spread: number | null, 'step spread': number | null } : { spread: null, 'step spread': null }
-  return {
-    bound: spread !== null && spread > 0.01 ? spread + 0.05 : 0.05, spread,
-    stepBound: steps !== null && steps > 0.01 ? steps + 0.25 : 0.25, steps,
-  }
+  if (!existsSync(f)) return []
+  const doc = JSON.parse(readFileSync(f, 'utf8')) as Spread
+  const shot = (x: number | null, base: number) => (x !== null && x > 0.01 ? x + base : base)
+  return doc.tracks.map((t) => ({
+    frames: t['frames apart'] !== undefined && !BY_SHOT.includes(name) ? t['frames apart']?.map((x) => 0.05 + x) : Array.from({ length: frames }, () => shot(doc.spread, 0.05)),
+    steps: t['each step apart'] !== undefined ? t['each step apart']?.map((x) => 0.25 + x) : Array.from({ length: frames - 1 }, () => shot(doc['step spread'], 0.25)),
+  }))
 }
-const WHOLE = TRACK_CASES.map((name) => ({ name, ...boundOf(name) }))
-const titled = WHOLE.map((w) => [w.name, w.bound > 0.05 ? `within ${w.bound.toFixed(3)} px (its spread ${w.spread!.toFixed(3)} plus 0.05)` : 'within 0.05 px'] as const)
+const WHOLE = TRACK_CASES.map((name) => {
+  const tracks = boundsOf(name, (JSON.parse(readFileSync(join(GOLDEN, 'link', name, 'case.json'), 'utf8')) as { n: number }).n)
+  const frames = tracks.flatMap((t) => t.frames ?? []), steps = tracks.flatMap((t) => t.steps ?? [])
+  return { name, tracks, widest: Math.max(0.05, ...frames), widestStep: Math.max(0.25, ...steps), over: frames.filter((x) => x > 0.5).length, overSteps: steps.filter((x) => x > 0.5).length }
+})
+const titled = WHOLE.map((w) => [w.name, `each frame within 0.05 px plus its own spread (widest ${w.widest.toFixed(3)}, ${w.over} frames over 0.5)`] as const)
 
 // (order1, the lead's budget of 2026-12-06: the file took 48 minutes of a gate, 2,830 s of them on the integrated GPU)
 // All 24 shots on the 5090 (306 s). On the integrated GPU a named subset (about 600 s), all of it with
@@ -63,7 +77,7 @@ const call = async <T>(name: keyof Entries, ...args: unknown[]) =>
 type Parts = { measures: number, measureLargest: number, refinedLargest: number, holdsRel: number, voteLargest: number, searches: number, searchesSame: number, searchLargest: number, freeOff: number, leastOff: number, heldOff: number, carryLargest: number, uncaptured: string[] }
 type Cost = { align: { longestGpu: number }, card: { longestGpu: number, submits: number, awaited: number }, chains?: { longestGpu: number } }
 type Whole = {
-  count: [number, number], tracks: { model: [string, string], support: [number, number], matrices?: number, steps?: number, heldSame?: boolean }[],
+  count: [number, number], tracks: { model: [string, string], support: [number, number], matrices?: number, steps?: number, frames?: number[], stepsEach?: number[], heldSame?: boolean }[],
   kept: [boolean[], boolean[]], alike: [boolean[], boolean[]], tests: Record<'misses' | 'redrawn' | 'zoomed', [number[], number[]]>, identity: [number, number], cost: Cost, uncaptured: string[]
 }
 
@@ -128,20 +142,20 @@ describe.skipIf(!TRACK_CASES.length).for(['default', 'low-power'] as const)('the
   })
 
   it.for(on(power, 'whole', titled))('%s: estimate after the chains fed the reference\'s chains, candidates and luma, its matrices %s', { timeout: 1_800_000 }, async ([name]) => {
-    const { bound } = WHOLE.find((w) => w.name === name)!
+    const { tracks: bounds } = WHOLE.find((w) => w.name === name)!
     const r = await call<Whole>('tracksWhole', power, name)
     writeResult(`tracks-whole-${name}-${power}.json`, r)
     expect(r.uncaptured).toEqual([])
     expect(r.count[0]).toBe(r.count[1])
     expect(r.kept[0]).toEqual(r.kept[1])
     expect(r.alike[0]).toEqual(r.alike[1])
-    for (const t of r.tracks) {
+    r.tracks.forEach((t, i) => {
       expect(t.model[0]).toBe(t.model[1])
       expect(t.support[0]).toBe(t.support[1])
-      if (t.matrices === undefined) continue
+      if (t.frames === undefined) return
       expect(t.heldSame).toBe(true)
-      expect(t.matrices).toBeLessThanOrEqual(bound)
-    }
+      t.frames.forEach((d, n) => expect(d).toBeLessThanOrEqual(bounds[i]?.frames?.[n] ?? 0.05))
+    })
     // (wire2, H6) every submit of the card awaited, its queued work's too
     expect(r.cost.card.awaited).toBe(r.cost.card.submits)
     // the integrated GPU: every submit awaited, on its clock under 100 ms (the alignments' and the card's)
@@ -160,9 +174,9 @@ describe.skipIf(!TRACK_CASES.length).for(['default', 'low-power'] as const)('the
 
   // (link3, slice 4 (b)) fed the tab's own chains (link1's, of the reference's candidates and luma): the same tracks
   // found, every step within 0.25 px
-  const owned = WHOLE.map((w) => [w.name, w.stepBound > 0.25 ? `within ${w.stepBound.toFixed(3)} px (its step spread ${w.steps!.toFixed(3)} plus 0.25)` : 'within 0.25 px'] as const)
+  const owned = WHOLE.map((w) => [w.name, `within 0.25 px plus its own spread (widest ${w.widestStep.toFixed(3)}, ${w.overSteps} steps over 0.5)`] as const)
   it.for(on(power, 'own', owned))('%s: estimate after the tab\'s own chains: the same tracks, every step %s', { timeout: 1_800_000 }, async ([name]) => {
-    const { stepBound } = WHOLE.find((w) => w.name === name)!
+    const { tracks: bounds } = WHOLE.find((w) => w.name === name)!
     const r = await call<Whole & { chainsSame: boolean }>('tracksOwn', power, name)
     writeResult(`tracks-own-${name}-${power}.json`, r)
     expect(r.uncaptured).toEqual([])
@@ -170,12 +184,12 @@ describe.skipIf(!TRACK_CASES.length).for(['default', 'low-power'] as const)('the
     expect(r.count[0]).toBe(r.count[1])
     expect(r.kept[0]).toEqual(r.kept[1])
     expect(r.alike[0]).toEqual(r.alike[1])
-    for (const t of r.tracks) {
+    r.tracks.forEach((t, i) => {
       expect(t.model[0]).toBe(t.model[1])
-      if (t.matrices === undefined) continue
+      if (t.stepsEach === undefined) return
       expect(t.heldSame).toBe(true)
-      expect(t.steps).toBeLessThanOrEqual(stepBound)
-    }
+      t.stepsEach.forEach((d, k) => expect(d).toBeLessThanOrEqual(bounds[i]?.steps?.[k] ?? 0.25))
+    })
     if (power === 'low-power') {
       expect(r.cost.align.longestGpu).toBeLessThan(100)
       expect(r.cost.card.longestGpu).toBeLessThan(100)

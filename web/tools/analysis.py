@@ -11,6 +11,7 @@ git but the small constants file.
   analysis.py tracks <snapshot src> <commit> <out dir> <link golden dir> <run folder> <case name> [...]
   analysis.py spread <snapshot src> <commit> <out dir> <tracks golden dir> <case name> [...]
   analysis.py order <snapshot src> <commit> <out dir> <run folder> <shot>[:<first>-<last>] [...]
+  analysis.py holds <snapshot src> <run folder> <how many shots with a call>
 
 cuts: for each range, episode.cuts run on the range alone as episode.shots runs it (episode.decode, the card), every
 small frame as `_small` made it (uint16, 3 x 270 x 480, `small.u16`), every frame's luma as `_luma` made it (float32, 135
@@ -67,7 +68,10 @@ recorded tracks to the bit (the tracer changes nothing) and the second the first
 the largest corner distance (the largest of the 8 corner coordinates, px) of arms 1 and 2 from arm 4: `spread`, the
 largest, is what the tab's tracks are allowed beyond 0.05 px on a shot where it is over 0.01 (the lead's decision of
 2026-12-05), and the same of a frame's step (`step spread`); null when the arms' tracks differ in count, model or held
-frames.
+frames. (wire2) Per track also the same a frame (`frames apart`) and a step (`each step apart`), the largest over arms 1
+and 2; and every `_holds` of the first arm into holds.json (its pair, its region by offset into holds.f32, its matrix,
+its answer): the tracks' held rule held to the reference on the card (the arms' tracks as they were: the tracer returns
+the original's answer).
 
 order (order1, slice 5): per shot of a run (by its number, its frames checked when given), its frames decoded as the run
 decoded them (on the card, uint16), tracks.candidates and tracks.estimate run UNCHANGED, then cli._order with cli.shares
@@ -1023,7 +1027,7 @@ def spread(src: str, commit: str, out: str, gold: str, names: list[str]) -> None
     def held(ms):
         return [bool(np.array_equal(ms[n], ms[n + 1])) for n in range(len(ms) - 1)]
 
-    measure, luma = T._measure, T._luma
+    measure, luma, holds0 = T._measure, T._luma, T._holds
     for name in names:
         t0 = time.time()
         here = Path(gold) / name
@@ -1041,14 +1045,25 @@ def spread(src: str, commit: str, out: str, gold: str, names: list[str]) -> None
         full = torch.cat([y.half() for y in lum32]).cuda()
         first = T.Candidates(full, case['tau'], case['stepped'], case['stride'], pairs)
         arms = {}
+        folder = Path(out) / 'link' / name
+        folder.mkdir(parents=True, exist_ok=True)
+        # (wire2, T1) every _holds of the first arm: its pair, region (holds.f32), matrix and answer
+        blobs, hev = Blobs(folder / 'holds.f32'), []
+
+        def traced_holds(full_, q, region, m, tau):
+            got = holds0(full_, q, region, m, tau)
+            hev.append({'q': int(q), 'region': blobs.put(region), 'm': m9(m), 'out': float(got)})
+            return got
         T._luma = lambda x: torch.cat([lum32[int(i)] for i in x.tolist()]).cuda() if x.dtype == torch.int64 else luma(x)
         try:
             for arm, chunk in (('4', 4), ('4 again', 4), ('1', 1), ('2', 2)):
                 T._measure = lambda *a, chunk_=chunk, **k: measure(*a, **(k | {'chunk': chunk_}))
+                T._holds = traced_holds if arm == '4' else holds0
                 got = T.estimate(Frames(n, (1080, 1920), torch.device('cuda')), first)
                 arms[arm] = [(t.model, t.support, t.matrices.cpu().numpy()) for t in got]
         finally:
-            T._measure, T._luma = measure, luma
+            T._measure, T._luma, T._holds = measure, luma, holds0
+            blobs.f.close()
         base = arms['4']
         recorded = [np.array(t['matrices'], dtype=np.float64).reshape(-1, 3, 3) for t in doc['tracks']]
         same = lambda a, b: len(a) == len(b) and all(x[0] == y[0] and x[1] == y[1] and np.array_equal(x[2], y[2]) for x, y in zip(a, b))
@@ -1059,7 +1074,12 @@ def spread(src: str, commit: str, out: str, gold: str, names: list[str]) -> None
                      for arm in ('1', '2') if alike(base, arms[arm])}
             steps = lambda xs: np.diff(np.stack([shift(m) for m in xs]), axis=0) if len(xs) > 1 else np.zeros((1, 8))
             step = {arm: float(np.abs(steps(ms) - steps(arms[arm][i][2])).max()) for arm in ('1', '2') if alike(base, arms[arm])}
-            tracks.append({'model': model, 'support': support, 'held': sum(held(ms)), 'apart': apart, 'steps apart': step})
+            # (wire2, T5) the same a frame (its matrices) and a step, the largest over the arms
+            both = [arm for arm in ('1', '2') if alike(base, arms[arm])]
+            frames_apart = [max([0.0] + [float(np.abs(shift(ms[k]) - shift(arms[arm][i][2][k])).max()) for arm in both]) for k in range(len(ms))]
+            steps_each = [max([0.0] + [float(np.abs(steps(ms)[k] - steps(arms[arm][i][2])[k]).max()) for arm in both]) for k in range(max(1, len(ms) - 1))]
+            tracks.append({'model': model, 'support': support, 'held': sum(held(ms)), 'apart': apart, 'steps apart': step,
+                           'frames apart': frames_apart if len(both) == 2 else None, 'each step apart': steps_each if len(both) == 2 else None})
         whole = all(alike(base, arms[a]) for a in ('1', '2'))
         result = {
             'commit': commit, 'case': name, 'n': n, 'stride': case['stride'],
@@ -1072,9 +1092,8 @@ def spread(src: str, commit: str, out: str, gold: str, names: list[str]) -> None
             'spread': max([0.0] + [x for t in tracks for x in t['apart'].values()]) if whole else None,
             'step spread': max([0.0] + [x for t in tracks for x in t['steps apart'].values()]) if whole else None,
             'seconds': round(time.time() - t0, 1)}
-        folder = Path(out) / 'link' / name
-        folder.mkdir(parents=True, exist_ok=True)
         (folder / 'spread.json').write_text(json.dumps(result, indent=1) + '\n')
+        (folder / 'holds.json').write_text(json.dumps({'commit': commit, 'case': name, 'holds': hev}) + '\n')
         print(json.dumps({k: result[k] for k in ('case', 'tracer changes nothing', 'same on two runs', 'arms alike', 'spread', 'step spread', 'seconds')}), flush=True)
         del full, lum32, lum, pairs, first, arms
         torch.cuda.empty_cache()
@@ -1216,6 +1235,41 @@ def order(src: str, commit: str, out: str, run: str, shots: list[str]) -> None:
         torch.cuda.empty_cache()
 
 
+def holds_survey(src: str, run: str, limit: int) -> None:
+    """(wire2, T1) Every linked shot of a run (its candidates allow 0.5% or more, at most 360 frames), its frames decoded
+    as the run decoded them, candidates and estimate run unchanged, the calls of tracks._holds counted (the tracer
+    returns the original's answer); one line a shot. The first `limit` shots with a call end it."""
+    sys.path.insert(0, src)
+    import cadence
+    from cadence import episode, tracks as T
+    assert cadence.__file__.startswith(src), cadence.__file__
+    torch.cuda.set_per_process_memory_fraction(7.5 / (torch.cuda.get_device_properties(0).total_memory / 2 ** 30))
+    summary = json.loads((Path(run) / 'shots.json').read_text())
+    holds0, found = T._holds, 0
+    for s in summary['shots']:
+        a, b = s['frames']
+        if b - a + 1 > 360 or b - a + 1 <= 3 or (s.get('candidates allow') or 0) < 0.005:
+            continue
+        calls = []
+        T._holds = lambda *x, **k: calls.append(1) or holds0(*x, **k)
+        try:
+            source = episode.probe(summary['video'], summary['start'], summary['duration'])
+            frames = None
+            for k, frame in enumerate(episode.decode(source._replace(first=source.first + a, count=b - a + 1), 'cuda')):
+                if frames is None:
+                    frames = torch.empty((b - a + 1, *frame.shape), dtype=frame.dtype, device=frame.device)
+                frames[k] = frame
+            T.estimate(frames, T.candidates(frames))
+        finally:
+            T._holds = holds0
+        print(json.dumps({'shot': s['shot'], 'frames': [a, b], 'holds': len(calls), 'mode': s.get('mode')}), flush=True)
+        del frames
+        torch.cuda.empty_cache()
+        found += bool(calls)
+        if found >= limit:
+            break
+
+
 if __name__ == '__main__':
     command, *rest = sys.argv[1:]
     if command == 'cuts':
@@ -1234,6 +1288,8 @@ if __name__ == '__main__':
         spread(rest[0], rest[1], rest[2], rest[3], rest[4:])
     elif command == 'order':
         order(rest[0], rest[1], rest[2], rest[3], rest[4:])
+    elif command == 'holds':
+        holds_survey(rest[0], rest[1], int(rest[2]))
     elif command == 'link':
         survey = '--survey' in rest
         rest = [x for x in rest if x != '--survey']

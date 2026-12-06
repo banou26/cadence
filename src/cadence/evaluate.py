@@ -448,9 +448,12 @@ def _held_back(image: Tensor, frames: Tensor, tracks: list[Track], layer: Layer,
                proof: dict) -> Tensor:
     """Output pixels (bool, H x W) of frame `n`'s front `layer` (letting under half through) shown as the frame has them
     where frame `n`'s own evidence moves them with the backdrop (`layers.evidence`: to a neighbour at least), and the
-    backdrop's track moved to the output (`read`, as `_readings` keeps it) would change them over NEAR: backdrop held
-    with the drawings. Log Horizon 30865's forest, speckled with front where a refocus between its first frames left no
-    proof, held in jagged blotches while the backdrop zoomed. `proof` keeps frame `n`'s evidence. `frames` are uint16."""
+    backdrop's track moved to the output (`read`, as `_readings` keeps it) would change them over NEAR: paint that moves
+    with the backdrop held with the drawings, a fault of the split. In Log Horizon 30865 it marks camouflaged creatures
+    that ride the zoom (frame 30868), in Yani Neko 4092 a face that shakes with the wall (frame 4107), each held whole,
+    which does not show at normal size; it does not mark the damage seen there (Log Horizon's refocused forest, whose
+    pixels no neighbour proves moving; Yani Neko's specks along the hair a frame earlier, 0.46%). `proof` keeps frame
+    `n`'s evidence. `frames` are uint16."""
     moving = [i for i, k in enumerate(tracks) if render.moves(k) and i != layer.track]
     if not moving:
         return torch.zeros(image.shape[-2:], dtype=torch.bool, device=image.device)

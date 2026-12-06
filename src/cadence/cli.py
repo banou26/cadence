@@ -324,8 +324,10 @@ def problem(made: dict) -> str | None:
     more apart (a held drawing carried with the picture or with a moving layer, Log Horizon 757 and 300; one pair of
     frames cannot tell a hold from a drawing redrawn where it stood: Log Horizon 12204's first frame). With classes (a
     backdrop under held drawings): over HELD_BACK of the frame held with the drawings though the frame's own evidence
-    moves it with the backdrop, in two in-between outputs in a row (Log Horizon 30865: its forest speckled with front
-    after a refocus, 0.78%; every fit layered shot looked at 0.37% or less), over BORDER pixels of one window of a
+    moves it with the backdrop, in two in-between outputs in a row (paint that moves with the backdrop held as front:
+    Log Horizon 30865's creatures riding a zoom, 0.78%, Yani Neko 4092's face shaking with the wall, 1.27%, neither
+    seen at normal size, and neither the damage the looks saw there; every fit layered shot looked at 0.37% or
+    less), over BORDER pixels of one window of a
     moving front held at the frame's edge while the rows beside them move (s1-day-pan beside each redraw), or made up
     shares over EDGE in the edge band or STRIP in the
     strip. Without: over BLOB made up pixels in one window (a ghost, a hole), over DRAGGED of at least JUDGED motions

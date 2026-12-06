@@ -7,9 +7,11 @@
 
 import type { Gpu } from '../device.ts'
 import type { Matrix } from '../record/track.ts'
+import type { Repair } from '../source/host.ts'
 
 import { bind, pipeline, storage, uniform } from '../device.ts'
 import { f32, H, unnormalized, W } from '../host.ts'
+import { GAIN, repairMatrix, UNIT } from '../source/host.ts'
 import { axisOf, isTranslation, mul, normalized, taps } from '../record/track.ts'
 import arithmetic from '../wgsl/arithmetic.wgsl?raw'
 import evidenceWgsl from '../wgsl/evidence.wgsl?raw'
@@ -92,11 +94,20 @@ export const frameWords = (u16: Uint16Array) => {
   return out
 }
 
-export const orderOn = async (g: Gpu, table: Float32Array) => {
+/** (wire2) The table of the tab's own frames (evidence.wgsl TAB): a byte's c / 255, the repair's rows and offsets
+ * (src/source/host.ts repairMatrix, as the renderer reads the tab's frames), the gain. */
+export const tabTable = (repair: Repair) => {
+  const { m, o } = repairMatrix(repair)
+  return Float32Array.from([...UNIT, ...m.flat(), ...o, GAIN])
+}
+
+/** The order's card over frames of the reference (`table` its to_float of the 65,536 codes, frames as `frameWords`
+ * makes them) or, `tab`, of the tab's own RGBA bytes (`table` from `tabTable`). */
+export const orderOn = async (g: Gpu, table: Float32Array, opt: { tab?: boolean } = {}) => {
   const { device } = g
   const code = arithmetic + '\n' + evidenceWgsl
   const kinds = ['warpRows', 'warpColumns', 'noiseDiff', 'rowCounts', 'rowScan', 'scanRows', 'listRows', 'lightDiff', 'cellMedians', 'pairBits', 'frontCounts'] as const
-  const pipes = Object.fromEntries(await Promise.all(kinds.map(async (e) => [e, await pipeline(device, `evidence ${e}`, code, {}, e)] as const))) as Record<typeof kinds[number], GPUComputePipeline>
+  const pipes = Object.fromEntries(await Promise.all(kinds.map(async (e) => [e, await pipeline(device, `evidence ${e}`, code, opt.tab ? { TAB: 1 } : {}, e)] as const))) as Record<typeof kinds[number], GPUComputePipeline>
   const tableBuf = storage(device, table)
   const tmp = storage(device, W * H * 16)
   const warped = storage(device, 2 * W * H * 16)

@@ -18,6 +18,7 @@ import type { Head, Spans, Tune } from './loop.ts'
 import type { FrameSource, Kind } from '../source/index.ts'
 import type { Stage } from './waits.ts'
 import type { Weak } from './weak.ts'
+import type { Shadowed } from './shadow.ts'
 
 import { open } from '../device.ts'
 import { LONGEST } from '../host.ts'
@@ -68,6 +69,10 @@ export type Options = {
   /** a test's question: the card's arithmetic checked with the XOR barrier taken out of its double-float (link2): the
    * check fails, the analysis goes on (link3); `broken`: its module does not compile, the check cannot run */
   plain?: boolean | 'broken'
+  /** (wire2) the tab's own analysis IN SHADOW (src/analyse/shadow.ts, loaded only when this is on): the chains, the
+   * tracks and the order of every shot the scout lets through, on a card whose arithmetic check passed, kept beside
+   * the oracle's entries (`stats().shadow`, `shadowed()`); what is converted still comes from the oracle alone */
+  shadow?: boolean
 }
 
 /** ms the analyst waits, after the player beside it first lets go, before its probe and its first reads. */
@@ -95,6 +100,9 @@ const seedsMs = (r: Scouted) => {
 }
 
 const r3 = (x: number) => Math.round(x * 1000) / 1000
+/** (wire2) The stage that ended a shot in the reference, by its record's `why`, in the shadow's words (a moved
+ * attempt, kept or refused, is `moved`: the order sent it there). */
+const refStage = (why: string) => (why === 'moved' || why.startsWith('refused') ? 'moved' : why === 'layers first' ? 'layers' : why)
 const now = () => performance.timeOrigin + performance.now()
 
 /** A shot as the analyst holds it: its first frame, whether that is a cut found or known (else a restart's frame: the
@@ -217,6 +225,10 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
 
   // the cut scan: each frame the source hands on, in order; its steps wait for the player's word too
   const scan = feed && await cutScan(g, false, () => gate.pass())
+  // (wire2) the shadow, only when asked and only on a card whose arithmetic check passed
+  const shadow = feed && o.shadow && exact?.exact ? await (await import('./shadow.ts')).shadowOn(g, feed, () => gate.pass()) : undefined
+  const shadowed: ((Shadowed | { a: number, b: number, failed: string }) & { ref?: string })[] = []
+  const shadowWhy = !o.shadow ? 'off' : !feed ? 'no analysis' : !exact?.exact ? 'the card\'s arithmetic check failed' : 'on'
   const base = oracle.media.first
   // the scan's next frame, the frames handed on ahead of it (a frame the check rejected comes in the reader's next pass,
   // after later ones: their bytes kept until it comes), and room in the scan
@@ -281,8 +293,8 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
 
   // where the time went, ms in all, and the frames each stage ran on
   const ms = stages()
-  const spent = { read: 0, again: 0, scout: 0, seedFree: 0, seeds: 0, link: 0, attempt: 0, idle: 0, seeks: 0, room: 0 }
-  const frames = { read: 0, again: 0, scouted: 0, seeded: 0, link: 0, attempt: 0, analysed: 0, scanned: 0 }
+  const spent = { read: 0, again: 0, scout: 0, seedFree: 0, seeds: 0, link: 0, attempt: 0, idle: 0, seeks: 0, room: 0, shadow: 0 }
+  const frames = { read: 0, again: 0, scouted: 0, seeded: 0, link: 0, attempt: 0, analysed: 0, scanned: 0, shadow: 0 }
   const counts = { entries: 0, moved: 0, unreadable: 0, seeks: 0, jumps: 0, shots: 0, differ: 0, restarts: 0, long: 0, lost: 0, refused: 0 }
   const agree = new Map<string, number>()
   const log: { a: number, b: number, i: number, posted: number, head: number, playing: boolean, verdict: string, scout: string, ms: number }[] = []
@@ -384,6 +396,7 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
     const i = what.why === 'reference' ? what.i : undefined
     counts.shots++
     let scoutSaid = 'not scouted'
+    let shadowNext: Scouted | undefined
     let verdict: string = what.why
     // a shot due too soon now (its first frame within the bound of a playing head) is lost: passed, not judged, read again
     // later (ahead2's reads ahead counted such a shot read through)
@@ -403,7 +416,7 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
         const held = gate.pass()
         if (held) await held
         const s0 = performance.now()
-        const r = await sc.run(h.luma, undefined, { seeds: true })
+        const r = await sc.run(h.luma, undefined, { seeds: true, ...(shadow && { keep: true }) })
         tallied(r)
         scoutSaid = r.verdict
         const gpu = seedsMs(r)
@@ -414,12 +427,26 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
           spent.seeds += gpu.seeds
           frames.seeded += count
         }
+        if (shadow && r.verdict === 'goes on' && r.pairs && r.noise && r.stride) shadowNext = r
+        else for (const c of r.cells ?? []) c?.destroy()
       }
       release(h, undefined)
+      // (wire2) the tab's own linking and order, in shadow: the real work in the place of the linking's wait
+      let linked = false
+      if (shadowNext) {
+        const held = gate.pass()
+        if (held) await held
+        const k0 = performance.now()
+        const ref = i === undefined ? undefined : oracle.shots[i]!.why
+        shadowed.push({ ...await shadow!.judge(a, b, base, shadowNext).catch((error: unknown) => ({ a, b, failed: error instanceof Error ? error.message : String(error) })), ...(ref !== undefined && { ref }) })
+        spent.shadow += performance.now() - k0
+        frames.shadow += count
+        linked = true
+      }
       const s = i === undefined ? undefined : oracle.shots[i]!
       const goes = reached(s?.why)
       const cut = o.cut === 'reads' || o.cut === 'scout'
-      if (!cut && !unreadable && (scoutSaid === 'goes on' || goes.attempt)) await wait('link', count)
+      if (!cut && !unreadable && !linked && (scoutSaid === 'goes on' || goes.attempt)) await wait('link', count)
       if (!cut && !unreadable && goes.attempt) {
         await wait('attempt', count)
         const g0 = performance.now()
@@ -628,6 +655,30 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
     return { found: found.length, reference: both + missed, both, missed, added: found.filter((c) => !refCuts.has(c)).length }
   }
 
+  const shadowStats = () => {
+    const stages: Record<string, number> = {}, reference: Record<string, number> = {}
+    const ms: Record<string, number> = {}
+    let same = 0
+    let read2 = 0, read3 = 0, kept = 0, gpu = 0
+    for (const x of shadowed) {
+      const stage = 'failed' in x ? 'failed' : x.stage
+      stages[stage] = (stages[stage] ?? 0) + 1
+      // the reference's stage of the same shot (its record's `why`, where its bounds are the record's)
+      if (x.ref !== undefined) {
+        const r = refStage(x.ref)
+        reference[r] = (reference[r] ?? 0) + 1
+        if (r === stage) same++
+      }
+      if ('failed' in x) continue
+      for (const [k, v] of Object.entries(x.ms)) ms[k] = r3((ms[k] ?? 0) + v)
+      read2 += x.frames.read2
+      read3 += x.frames.read3
+      kept = Math.max(kept, x.frames.kept)
+      gpu = Math.max(gpu, x.longestGpu)
+    }
+    return { why: shadowWhy, shots: shadowed.length, stages, reference, same, ms, frames: { read2, read3, mostKept: kept }, longestGpu: r3(gpu) }
+  }
+
   const stats = () => {
     const per = (x: number, f: number) => (f ? r3(x / f) : 0)
     const analysedFrames = analysed.reduce((sum, [p, q]) => sum + q - p + 1, 0)
@@ -643,7 +694,7 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
         decode: per(ms.decode, ms.frames), copy: per(ms.copy, ms.reads), check: per(ms.check, ms.frames), luma: per(ms.luma, ms.frames),
         read: per(spent.read, frames.scanned), again: per(spent.again, frames.again),
         scout: per(spent.scout, frames.scouted), seedFreeGpu: per(spent.seedFree, frames.scouted), seedsGpu: per(spent.seeds, frames.seeded),
-        link: per(spent.link, frames.link), attempt: per(spent.attempt, frames.attempt),
+        link: per(spent.link, frames.link), attempt: per(spent.attempt, frames.attempt), shadow: per(spent.shadow, frames.shadow),
         scanGpu: per(sum(ss?.gpu), ss?.frames ?? 0), scanAnswer: per(ss?.wall.frame ?? 0, ss?.frames ?? 0), scanReader: per(spentScan.push + spentScan.idle, frames.scanned),
       },
       spent: Object.fromEntries(Object.entries({ ...spent, scanPush: spentScan.push, scanIdle: spentScan.idle }).map(([k, v]) => [k, r3(v)])),
@@ -651,6 +702,8 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
       luma: { held: heldLuma, most: mostLuma, budget: BUDGET },
       cuts: [...found], against: against(),
       agree: Object.fromEntries(agree), uncaptured: [...g.uncaptured],
+      // (wire2) the shadow: why it runs or not, the shots it judged by the stage that ended them, where its time went
+      shadow: shadowStats(),
       // held for the player (or rule 3): times, ms in all, the longest, and the ms a read of it waited
       held: Object.fromEntries(Object.entries(gate.stats()).map(([k, v]) => [k, r3(v)])),
     }
@@ -663,6 +716,7 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
     log: () => [...log],
     starts: () => ({ reads: [...starts], gate: gate.changes() }),
     analysed: () => analysed.map((x) => [...x] as [number, number]),
+    shadowed: () => [...shadowed],
     stop: async () => {
       stopped = true
       gate.close()
@@ -678,6 +732,7 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
       src?.close()
       againSrc?.close()
       scan?.destroy()
+      shadow?.destroy()
       g.device.destroy()
     },
     ran: running,

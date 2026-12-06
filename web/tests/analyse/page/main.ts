@@ -76,6 +76,8 @@ type Plan = {
    * and after its `seconds` of play it stops there `pausedFor` ms more (the film paused) before the run ends */
   lateAt?: number
   pausedFor?: number
+  /** (wire2) the tab's own analysis in shadow (src/analyse/shadow.ts) */
+  shadow?: boolean
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -173,7 +175,7 @@ export const aheadRun = async (plan: Plan) => {
       }
       if (m.type === 'stopped') { answers.get(m.id)?.(m); answers.delete(m.id) }
     }
-    analyst.postMessage({ type: 'open', url: file, oracle, power: plan.power, waits: plan.waits, tune: plan.tune, store: plan.store ?? false, every: 1000, cut: plan.cut, join: plan.join, plain: plan.plain, head: { ms: plan.from ?? 0, playing: false }, index: !!plan.player && !plan.ownIndex } satisfies AIn)
+    analyst.postMessage({ type: 'open', url: file, oracle, power: plan.power, waits: plan.waits, tune: plan.tune, store: plan.store ?? false, every: 1000, cut: plan.cut, join: plan.join, plain: plan.plain, head: { ms: plan.from ?? 0, playing: false }, index: !!plan.player && !plan.ownIndex, ...(plan.shadow && { shadow: true }) } satisfies AIn)
   }
   const aask = (m: { type: 'stats' | 'stop' }) => new Promise<AOut>((resolve) => { const n = ++aid; answers.set(n, resolve); analyst!.postMessage({ ...m, id: n }) })
 
@@ -257,7 +259,7 @@ export const aheadRun = async (plan: Plan) => {
     return {
       stored,
       plan, playWall, opened, ended, entries, heads: heads.filter((_, k) => k % 2 === 0),
-      analyst: afinal && { stats: afinal.stats, log: afinal.log, starts: afinal.starts, stored: afinal.stored, samples: astats.map((s) => ({ wall: s.wall, head: s.stats.head.ms, lead: s.stats.lead, share: s.stats.share, entries: s.stats.counts.entries, frames: s.stats.frames.analysed, paused: s.stats.paused })) },
+      analyst: afinal && { stats: afinal.stats, log: afinal.log, starts: afinal.starts, shadowed: afinal.shadowed, stored: afinal.stored, samples: astats.map((s) => ({ wall: s.wall, head: s.stats.head.ms, lead: s.stats.lead, share: s.stats.share, entries: s.stats.counts.entries, frames: s.stats.frames.analysed, paused: s.stats.paused })) },
       player: pfinal && { final: pfinal.stats, settled: pfinal.settled, perShot: pfinal.perShot, samples: pstats.filter((_, k) => k % 2 === 0) },
       seeks: seekResults, failures: { analyst: aFailure, player: pFailure }, injected, pausedWall,
     }

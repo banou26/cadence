@@ -1,0 +1,39 @@
+/// <reference types="node" />
+import { readFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import { describe, expect, it } from 'vite-plus/test'
+
+// (wire2) With the shadow off a viewer loads no module of it: the modules the owner's page and the analyst's worker
+// load by their static imports (a dynamic import is fetched only when it runs) hold none of the shadow's, which the
+// analyst reaches by one dynamic import, made only when its option `shadow` is on.
+
+const WEB = resolve(import.meta.dirname, '..', '..')
+const staticOf = (file: string) => {
+  const text = readFileSync(file, 'utf8')
+  return [...text.matchAll(/^import\s+(?!type\b)[^'"]*?from\s+'([^']+)'|^import\s+'([^']+)'/gm)].map((m) => m[1] ?? m[2]!)
+}
+const graph = (entry: string) => {
+  const seen = new Set<string>()
+  const walk = (file: string) => {
+    if (seen.has(file)) return
+    seen.add(file)
+    if (!file.endsWith('.ts')) return
+    for (const spec of staticOf(file)) if (spec.startsWith('.')) walk(join(dirname(file), spec.replace(/\?raw$/, '')))
+  }
+  walk(join(WEB, entry))
+  return new Set([...seen].map((f) => f.slice(WEB.length + 1)))
+}
+
+describe('the shadow, off', () => {
+  it('the page and the analyst\'s worker import none of its modules; the analyst imports it only dynamically', () => {
+    const shadow = graph('src/analyse/shadow.ts')
+    const own = ['src/analyse/shadow.ts', 'src/wgsl/luma32.wgsl', 'src/gate/evidence.ts', 'src/gate/order.ts', 'src/wgsl/evidence.wgsl', 'src/link/tracks.ts', 'src/link/solve.ts']
+    for (const f of own) expect(shadow.has(f)).toBe(true)
+    for (const entry of ['play/main.ts', 'src/analyse/worker-entry.ts', 'src/play/worker-entry.ts']) {
+      const loaded = graph(entry)
+      expect(loaded.size).toBeGreaterThan(10)
+      expect(own.filter((f) => loaded.has(f))).toEqual([])
+    }
+    expect(readFileSync(join(WEB, 'src/analyse/analyst.ts'), 'utf8')).toContain('await import(\'./shadow.ts\')')
+  })
+})

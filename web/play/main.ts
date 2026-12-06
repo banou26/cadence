@@ -31,6 +31,10 @@ const params = new URLSearchParams(location.search)
 const power = params.get('power') === 'low-power' ? 'low-power' : 'default'
 // ?sink=none renders the sound to no device (the rig's runs of this page)
 const sink = params.get('sink') === 'none' ? 'none' : undefined
+// (wire2) ?shadow=1: the tab's own chains, tracks and order of the modes run beside the reference's record, which alone
+// still decides what is converted; the line then counts the shots by the stage that ended them, the tab's and the
+// reference's
+const shadow = params.get('shadow') === '1'
 
 let worker: Worker | undefined
 let analyst: Worker | undefined
@@ -174,7 +178,7 @@ const start = async (files: File[]) => {
       if (m.type === 'ended') analysisOff = /seeds cost|speed/.test(m.why) ? 'analysis: off, this GPU is too slow' : `analysis: off (${m.why})`
       if (m.type === 'error') analysisOff = `analysis: off, it stopped (${m.message.split('\n')[0]}): the film plays on at its own timing`
     }
-    analyst.postMessage({ type: 'open', file: video, oracle, power, head: { ms: 0, playing: false }, index: true } satisfies AIn)
+    analyst.postMessage({ type: 'open', file: video, oracle, power, head: { ms: 0, playing: false }, index: true, ...(shadow && { shadow: true }) } satisfies AIn)
   }
 }
 
@@ -188,7 +192,15 @@ const analysisText = (on: boolean) => {
     `cuts found ${c.found}: of the reference's ${c.reference} in the frames read, ${c.both} found, ${c.missed} missed, ${c.added} more; ` +
     // link3: a card that fails the arithmetic check, or cannot run it, keeps its analysis; only the tab's own linking
     // stays off
-    exactLine(analysis.exact)
+    exactLine(analysis.exact) + shadowLine(analysis.shadow)
+}
+
+/** The shadow's shots by the stage that ended them, the tab's against the reference's of the same shots. */
+const shadowLine = (s: { why: string, shots: number, stages: Record<string, number>, reference: Record<string, number>, same: number }) => {
+  if (s.why === 'off') return ''
+  if (s.why !== 'on') return ` own analysis: off (${s.why});`
+  const of = (r: Record<string, number>) => ['moved', 'layers', 'under', 'slow', 'none', 'unreadable', 'failed'].filter((k) => r[k]).map((k) => `${k} ${r[k]}`).join(', ') || 'none yet'
+  return ` own analysis (shadow, converts nothing): ${s.shots} shots: ${of(s.stages)}; the reference's of the same shots: ${of(s.reference)}, ${s.same} the same;`
 }
 
 // the cuts on the bar, as the analyst finds them (wire1): its own under the bar, the reference's above them, dimmer

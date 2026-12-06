@@ -57,6 +57,13 @@ const RUNS: Record<string, { plan: Record<string, unknown>, minutes: number }> =
   'alone-yn': { plan: { ...YN, pause: 120_000, seconds: 0 }, minutes: 4 },
   // the GPU process's memory through a shot of 360 frames and the minute of short shots after it (is it given back?)
   'memory-after': { plan: { ...EP, join: [5107, 5466], from: 200_000, pause: 180_000, seconds: 0 }, minutes: 5 },
+  // (wire2) a plain viewing from the first frame, the player making from the record the analyst grows, with
+  // `{"shadow": true}` (the tab's own chains, tracks and order beside the oracle) or not: five minutes of play, and the
+  // whole episode
+  'view-ep-5min': { plan: { ...EP, player: 'grow', seconds: 300 }, minutes: 9 },
+  'view-lh-5min': { plan: { ...LH, player: 'grow', seconds: 300 }, minutes: 9 },
+  'view-ep-whole': { plan: { ...EP, player: 'grow' }, minutes: 32 },
+  'view-lh-whole': { plan: { ...LH, player: 'grow' }, minutes: 32 },
 }
 
 /** `all`: every measure of the report, in this order (one rig session: the store carries from view-ep to reload-ep) */
@@ -69,6 +76,12 @@ const PASS2 = [
   ...[1, 2, 4, 0].flatMap((c) => ['{"noAnalyst":true}', '{}', '{"yield":"none"}'].map((arm) => `steady-ep:${JSON.stringify({ ...(c && { cores: c }), ...JSON.parse(arm) })}`)),
   'alone-paused', 'alone-yn', 'memory-after',
 ]
+/** `wire2`: the shadow's cost in a real play, five minutes from the first frame on both files on 1, 2, 4 and all cores,
+ * the arms with the shadow on and off alternated (the first arm's side alternated too); `wire2-whole`: both whole
+ * episodes with the shadow on */
+const WIRE2 = [EP, LH].flatMap((_, e) => [1, 2, 4, 0].flatMap((c, k) => ((k + e) % 2 ? [true, false] : [false, true])
+  .map((on) => `${e ? 'view-lh-5min' : 'view-ep-5min'}:${JSON.stringify({ ...(c && { cores: c }), ...(on && { shadow: true }) })}`)))
+const WIRE2_WHOLE = ['view-ep-whole:{"shadow":true}', 'view-lh-whole:{"shadow":true}']
 const args = process.argv.slice(2)
 if (!args.length) throw new Error(`usage: node tools/ahead.ts <run>... of ${Object.keys(RUNS).join(' ')} | all`)
 const cdp = process.env.CADENCE_RIG_CDP!, url = process.env.CADENCE_RIG_URL!, browser = Number(process.env.CADENCE_RIG_PID), out = process.env.CADENCE_OUT!
@@ -201,7 +214,7 @@ const all: Result[] = []
 const q = (xs: number[], f: number) => { const s = [...xs].sort((a, b) => a - b); return s.length ? s[Math.min(s.length - 1, Math.floor(f * s.length))]! : NaN }
 const f1 = (x: unknown) => (typeof x === 'number' && Number.isFinite(x) ? x.toFixed(1) : '-')
 
-for (const arg of args.flatMap((a) => (a === 'all' ? ALL : a === 'pass2' ? PASS2 : [a]))) {
+for (const arg of args.flatMap((a) => (a === 'all' ? ALL : a === 'pass2' ? PASS2 : a === 'wire2' ? WIRE2 : a === 'wire2-whole' ? WIRE2_WHOLE : [a]))) {
   const [name, extra] = [arg.split(':')[0]!, arg.includes(':') ? arg.slice(arg.indexOf(':') + 1) : undefined]
   const run = RUNS[name]
   if (!run) throw new Error(`no run ${name}`)
@@ -270,13 +283,15 @@ for (const arg of args.flatMap((a) => (a === 'all' ? ALL : a === 'pass2' ? PASS2
     p ? `${p.loop}/${p.stages.read}/${p.stages.copy}/${p.stages.check}/${p.stages.make}` : '-',
     p?.slack ? `${p.slack.start.p1 ?? '-'}/${p.slack.steady.p1 ?? '-'}/${f1(p.slack.least)}` : '-',
     summary.cores, (summary.threads['gpu-process'] ?? []).slice(0, 2).map(([k, x]) => `${k} ${x}`).join(', '),
-    result?.ended ? `${f1(result.ended.wall / 1000 - result.playWall / 1000)} s` : '-', error ? `ERROR ${error.slice(0, 60)}` : '',
+    result?.ended ? `${f1(result.ended.wall / 1000 - result.playWall / 1000)} s` : '-',
+    a?.shadow && a.shadow.why !== 'off' ? `${a.shadow.why} ${a.shadow.shots}: ${Object.entries(a.shadow.stages).map(([k, x]) => `${k} ${String(x)}`).join(' ')}; ${String(a.perFrame.shadow)} ms a frame` : '-',
+    error ? `ERROR ${error.slice(0, 60)}` : '',
   ])
   console.log(`${name}: ${error ? `FAILED ${error}` : 'done'}`)
   if (heldBy()) { console.log(`${heldBy()} exists: no more runs`); break }
 }
 writeFileSync(join(out, 'results', `ahead-${Date.now()}.json`), JSON.stringify(all, null, 1))
-const head = ['run', 'gpu', 'load', 'other jobs', 'speed x play', 'read/copy/check ms', 'scout/seeds GPU ms', 'scan GPU/reader, waits link/attempt, read again ms', 'lead s p10/p50/last', 'entries', 'converted/fell back', 'late/dropped', 'GPU process MiB', 'player loop/read/copy/check/make ms', 'slack p1 start/steady, least ms', 'cores', 'GPU process busiest threads', 'ended after Play', '']
+const head = ['run', 'gpu', 'load', 'other jobs', 'speed x play', 'read/copy/check ms', 'scout/seeds GPU ms', 'scan GPU/reader, waits link/attempt, read again ms', 'lead s p10/p50/last', 'entries', 'converted/fell back', 'late/dropped', 'GPU process MiB', 'player loop/read/copy/check/make ms', 'slack p1 start/steady, least ms', 'cores', 'GPU process busiest threads', 'ended after Play', 'shadow', '']
 const table = [head, ...rows]
 const width = head.map((_, i) => Math.max(...table.map((r) => (r[i] ?? '').length)))
 for (const r of table) console.log(r.map((c, i) => (c ?? '').padEnd(width[i]!)).join('  '))

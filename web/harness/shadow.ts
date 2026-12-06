@@ -1,0 +1,79 @@
+import type { Power } from '../src/device.ts'
+
+import { bind, open, pipeline, storage, uniform } from '../src/device.ts'
+import { f16bits, H, W } from '../src/host.ts'
+import { feedOfMkv, urlBytes } from '../src/play/mkv.ts'
+import { scout } from '../src/scout/index.ts'
+import { GAIN, rowOf, UNIT } from '../src/source/host.ts'
+import { frameSource } from '../src/source/index.ts'
+import { shadowOn } from '../src/analyse/shadow.ts'
+import arithmetic from '../src/wgsl/arithmetic.wgsl?raw'
+import luma32Wgsl from '../src/wgsl/luma32.wgsl?raw'
+
+// The shadow's page of the harness (wire2): the tab's own chains, tracks and order of the modes (src/analyse/shadow.ts)
+// on a shot of a file under /golden/, its frames read as the analyst reads them (the frame source, the scout with its
+// seeds); and every frame's float32 luma (src/wgsl/luma32.wgsl) held to the half precision luma of the same read.
+
+const read = async (device: GPUDevice, buffer: GPUBuffer, bytes: number) => {
+  const staging = device.createBuffer({ size: bytes, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
+  const e = device.createCommandEncoder()
+  e.copyBufferToBuffer(buffer, 0, staging, 0, bytes)
+  device.queue.submit([e.finish()])
+  await staging.mapAsync(GPUMapMode.READ)
+  const out = staging.getMappedRange().slice(0)
+  staging.destroy()
+  return out
+}
+
+const shadowTab = async (power: Power, file: string, a: number, b: number) => {
+  const g = await open(power)
+  try {
+    const feed = await feedOfMkv(await urlBytes(`/golden/${file}`), [24000, 1001], 'prefer-hardware')
+    // the first read, as the analyst's, each frame's float32 luma made beside its half precision one
+    const pipe = await pipeline(g.device, 'luma32', arithmetic + '\n' + luma32Wgsl)
+    const unit = storage(g.device, UNIT)
+    const f32s: GPUBuffer[] = []
+    const src = await frameSource(g, feed, {
+      onCard: (_n, rgba, kind) => {
+        const row = rowOf(kind.format, kind.matrix)
+        const out = storage(g.device, W * H * 4)
+        const e = g.device.createCommandEncoder()
+        const p = e.beginComputePass()
+        p.setPipeline(pipe)
+        p.setBindGroup(0, bind(g.device, pipe, [rgba, unit, uniform(g.device, new Float32Array([row[0], row[1], row[2], GAIN, 0, 0, 0, 0])), out]))
+        p.dispatchWorkgroups(Math.min(65535, Math.ceil(W * H / 256)), 1)
+        p.end()
+        g.device.queue.submit([e.finish()])
+        f32s.push(out)
+      },
+    })
+    const got = await src.range(a, b)
+    src.close()
+    if (got.verdict === 'refused') return { refused: true }
+    let lumaOff = 0
+    for (const [k, l] of got.luma.entries()) {
+      const half = new Uint16Array(await read(g.device, l, W * H * 2))
+      const full = new Float32Array(await read(g.device, f32s[k]!, W * H * 4))
+      for (let i = 0; i < half.length; i++) if (f16bits(full[i]!) !== half[i]) lumaOff++
+    }
+    for (const x of f32s) x.destroy()
+    unit.destroy()
+    const sc = await scout(g)
+    const s = await sc.run(got.luma, undefined, { seeds: true, keep: true })
+    for (const l of got.luma) l.destroy()
+    if (s.verdict !== 'goes on' || !s.pairs) return { verdict: s.verdict, lumaOff }
+    const t0 = performance.now()
+    const sh = await shadowOn(g, feed, () => undefined)
+    const judged = await sh.judge(a, b, 0, s)
+    sh.destroy()
+    return { power, info: g.info, file, a, b, lumaOff, frames: got.luma.length, judged, wall: performance.now() - t0, uncaptured: [...g.uncaptured] }
+  } finally {
+    g.device.destroy()
+  }
+}
+
+declare global { interface Window { shadow: Record<string, (...a: never[]) => unknown> } }
+window.shadow = { shadowTab }
+const info = document.createElement('pre')
+info.textContent = 'shadow: window.shadow.shadowTab(power, file, a, b)'
+document.body.append(info)

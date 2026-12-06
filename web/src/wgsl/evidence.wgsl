@@ -40,7 +40,22 @@ struct U {
 fn cxi(x: i32) -> u32 { return u32(clamp(x, 0, i32(W) - 1)); }
 fn cyi(y: i32) -> u32 { return u32(clamp(y, 0, i32(H) - 1)); }
 
+// (wire2) TAB: the tab's own frames, RGBA bytes one word a pixel, read as the renderer's working value (render.wgsl
+// `texel`): a byte's c / 255 (table[0 .. 255]), the repair (table[256 ..]: rows r, g, b, then the offsets), clamped to
+// [0, 1], times the gain (table[268]). Else the reference's uint16 through its to_float table.
+override TAB: bool = false;
+
 fn codeOf(f: ptr<storage, array<u32>, read>, x: u32, y: u32) -> vec3f {
+  if (TAB) {
+    let p = (*f)[y * W + x];
+    let c = vec3f(table[p & 0xffu], table[(p >> 8u) & 0xffu], table[(p >> 16u) & 0xffu]);
+    let z = u.zero;
+    let r = prod(table[256u], c.r, z) + prod(table[257u], c.g, z) + prod(table[258u], c.b, z) + table[265u];
+    let g = prod(table[259u], c.r, z) + prod(table[260u], c.g, z) + prod(table[261u], c.b, z) + table[266u];
+    let b = prod(table[262u], c.r, z) + prod(table[263u], c.g, z) + prod(table[264u], c.b, z) + table[267u];
+    let v = clamp(vec3f(r, g, b), vec3f(0.0), vec3f(1.0));
+    return vec3f(prod(v.r, table[268u], z), prod(v.g, table[268u], z), prod(v.b, table[268u], z));
+  }
   let i = 2u * (y * W + x);
   let rg = (*f)[i];
   return vec3f(table[rg & 0xffffu], table[rg >> 16u], table[(*f)[i + 1u] & 0xffffu]);

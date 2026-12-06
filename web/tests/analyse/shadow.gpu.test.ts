@@ -1,0 +1,72 @@
+/// <reference types="node" />
+import type { Browser, Page } from 'playwright'
+
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
+import { chromium } from 'playwright'
+import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test'
+
+import { rig, writeResult } from '../rig.ts'
+
+// (wire2) The tab's own analysis in shadow (src/analyse/shadow.ts) on a shot of the reference episode's own file
+// ($CADENCE_GOLDEN/ep.mkv) read as the analyst reads it, on both adapters (harness/shadow.ts): every frame's float32
+// luma rounds to the half precision luma of the same read, bit for bit; the shot's chains, tracks and order end where
+// the reference's run 1877 ends it on its own frames. Shot 204 (frames 20782 to 20795: the identity 0.1153 and a
+// translation 0.0978 of 12 holds, "0.32% of the frame holds still, under 0.5%: one moving image", a moved attempt; on
+// the tab's frames the reference's own analysis gives the same: analysis1 spec 3); on the 5090 also shot 43 (frames
+// 5303 to 5350: the identity 0.0266 and a translation 0.0198, "8.51% of the frame holds still over one moving track").
+
+const GOLDEN = process.env.CADENCE_GOLDEN ?? ''
+const have = GOLDEN !== '' && existsSync(join(GOLDEN, 'ep.mkv'))
+
+type Brief = { model: string, support: number, holds: number }
+type Result = {
+  lumaOff: number, frames: number, verdict?: string, uncaptured: string[],
+  judged: { stage: string, reason: string, tracks: Brief[], tau?: number, shares?: number[], frames: { read2: number, read3: number, kept: number }, longestGpu: number },
+}
+
+let browser: Browser, page: Page
+beforeAll(async () => {
+  if (!have) return
+  const { cdp, url } = rig()
+  browser = await chromium.connectOverCDP(cdp, { timeout: 20_000 })
+  page = await (browser.contexts()[0] ?? await browser.newContext()).newPage()
+  await page.goto(`${url}/harness/shadow.html`, { timeout: 30_000 })
+  await page.waitForFunction(() => 'shadow' in window, undefined, { timeout: 30_000 })
+})
+afterAll(async () => { if (have) { await page?.close(); await browser?.close() } })
+
+const shadowTab = async (power: string, a: number, b: number) => await page.evaluate(([p, x, y]) => (window as unknown as { shadow: { shadowTab: (p: string, f: string, a: number, b: number) => Promise<unknown> } }).shadow.shadowTab(p, 'ep.mkv', x, y), [power, a, b] as const) as Result
+
+describe.skipIf(!have).for(['default', 'low-power'] as const)('the shadow on %s', (power) => {
+  it('shot 204: the float32 luma, the tracks, tau and the order: on to the moved attempt', { timeout: 600_000 }, async () => {
+    const r = await shadowTab(power, 20782, 20795)
+    writeResult(`shadow-204-${power}.json`, r)
+    expect(r.uncaptured).toEqual([])
+    expect(r.frames).toBe(14)
+    expect(r.lumaOff).toBe(0)
+    const j = r.judged
+    expect(j.stage).toBe('moved')
+    expect(j.reason).toMatch(/^0\.\d\d% of the frame holds still, under 0\.5%: one moving image$/)
+    expect(j.tracks.map((t) => t.model)).toEqual(['identity', 'translation'])
+    expect(Math.abs(j.tracks[1]!.support - 0.0978)).toBeLessThanOrEqual(0.002)
+    expect(j.tracks[1]!.holds).toBe(12)
+    expect(j.tau).toBeGreaterThanOrEqual(3 / 255)
+    expect(j.shares![1]).toBe(1)
+    expect(j.shares![0]).toBeLessThan(0.005)
+    // what each read kept: the shot twice (second read), then only the frames tau and the evidence read (third)
+    expect(j.frames.read2).toBe(14)
+    expect(j.frames.kept).toBe(14)
+    if (power === 'low-power') expect(j.longestGpu).toBeLessThan(100)
+  })
+
+  it.skipIf(power === 'low-power')('shot 43: the shares send it to layers', { timeout: 600_000 }, async () => {
+    const r = await shadowTab(power, 5303, 5350)
+    writeResult(`shadow-43-${power}.json`, r)
+    expect(r.uncaptured).toEqual([])
+    expect(r.lumaOff).toBe(0)
+    expect(r.judged.stage).toBe('layers')
+    expect(r.judged.reason).toMatch(/% of the frame holds still over one moving track$/)
+    expect(r.judged.tracks.map((t) => t.model)).toEqual(['identity', 'translation'])
+  })
+})

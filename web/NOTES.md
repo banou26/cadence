@@ -2467,3 +2467,192 @@ analyst's arithmetic tests (3 of 3).
   analysis by the seeds' cost anyway.
 - The harness page: cd web && CADENCE_GOLDEN=$PWD/../out/agents/link3/golden npm run dev, then
   http://127.0.0.1:4560/harness/tracks.html?show=all
+
+## link3's slice 4 checked; the order of the modes, slice 5 (order1, 2026-12-06)
+
+Commits (all signed): f8f9f94 (Part A's repairs), d0eaab0 (the tool's `order`), da6bc36 (the order's host), 3cc5dbc
+(the tracks' GPU file within the suite's budget), 1f6b67c (the order on the card), and this NOTES. The reference at
+ab37ef6 (gate8's commit since 2d1ec49 changed `_patch`, `problem` and `made_up` only: not `_speed`, `shares`,
+`evidence` or `noise`).
+
+### The check of link3's Part B (Part A: STANDS WITH REPAIRS at f8f9f94, `out/agents/order1/partA.txt`)
+
+- Gauss-Newton on the card: the reference's `_align` iterates a fixed count (6 in `_measure`, 10 in `_refined` and
+  `_search`), no stopping rule, so link3's "no decision stays on the host" holds. The card differs only in roundings:
+  r times f32(1 / c) for r / c, its own order of the sums, double-float elimination for LAPACK's LU, and the matrices'
+  and positions' float32 steps as link2's contract says.
+- Ten mutations of mine (`mutate.py`, `logs/mutate.txt`): seven red. Green: no pivoting (equivalent: the damped
+  normal matrix is symmetric positive definite, elimination needs no pivot), the chosen points at `>= 0.05` (no golden
+  weight is ever exactly f32(0.05): 0 of 120.9 M) and `_search`'s least at 1000 (four golden searches have 1,099 to
+  1,722 free points, but later rules end them too). Repaired in f8f9f94: the parts test now holds each search's free
+  points and its stop by `least` to the reference's locals (the least-1000 mutation turns 3 shots red), and an edge
+  test aligns a made up pair whose right half weighs exactly 0.05, 0 and one ulp over 0.05 (0.05 must equal 0; the
+  `>=` mutation turns it red). 50 of 50 green on both adapters (parts and edge), in a snapshot of the commit.
+- The bounds, run again (the tracks' GPU file at a3581ed, 144 of 144 on both adapters): 1877-27404's matrices 0.417
+  px on the 5090 and 0.354 on the AMD part (bound 0.666), its steps fed the tab's chains 0.253 and 0.192 (bound
+  0.526). Every other shot within 0.017 px on the 5090, but 1881-3745 reads 0.034 on the AMD part (bound 0.133).
+  The tool's spread and step spread are made alike (a frame's step: the difference of the corners' shifts) and are
+  the same to the bit on two fresh runs of the committed tool, 24 of 24 (`spread1/`, `spread2/`). Only 27404 needs the
+  wider step bound, yet the rule widens all 19 shots whose matrix spread is over 0.01 by their own step spread
+  (1877-21633 is held to 1.414 px though its steps lie within 0.009): the lead's to keep or narrow. Every bound is in
+  the test titles.
+- The AMD part's 76 ms: link1's card's submit of a vote that also takes the 311 region carries `_motions` queued since
+  the last read-back (1881-3745, 356 frames at stride 8; measured with every card submit timed and named in a scratch
+  copy). It grows with a shot's frames over its stride: about 77 ms at 360 frames (estimate). The card's queued
+  submits (`flushQueued`) are neither awaited nor timed, unlike what the report says; measured, 1 to 12 ms.
+- Shot 492 (30038): the reference sends it to layers by the identity's share (0.729%; the card 0.729% too). The tab's
+  extra translation (support 0.0013, its chain lifted just over SUPPORT by the tab's 8-bit frames, spec 3) is neither
+  the lead nor tau's track, and `_apart` takes the largest share of the tracks other than the lead, each judged
+  against the lead alone: the order stays layers (source timing in the tab).
+- The cost link3 gave rests on 3 of the 7 runs: run 1878 sends 839 frames a minute of film to `estimate` (1877 295,
+  1879 573, 1880 742, 1881 738, 1882 655, 1883 537), so 10.5 ms a frame is 8.8 s a minute at the slow end, not 7.8.
+  The 10.5 ms itself is one suite run's wall on golden shots (load 2 to 5, no sampler, no alternated arms). A real
+  measurement needs the linking wired into the analyst, a whole episode played from the start in the rig, a sampler
+  through it (no other compute process on the card, no game), and arms with and without the linking alternated.
+- The unfused fma, by reading: `div` (arithmetic.wgsl 15 to 29: its exact remainder), `mix4` (72 to 77) and the
+  fused bilinear sums of maps.wgsl 84 to 88 and small.wgsl 500 to 505, render.wgsl's sine (130) and border ranges (292,
+  293, 480, 481); every `div` caller (fft, peaks, maps, pairs, small, render). `prod` is exact either way. Today the
+  analyst posts the oracle's entry for a shot whose two bounds are the reference's: the scout's and the seeds'
+  numbers decide only a wait and the page's agreement table, so on such a card only the cut scan can change an entry,
+  by losing or adding a cut where a score lies within an ulp of its bound; the shot then plays at source timing (a
+  conversion lost, never a wrong one). A rendered pixel may move a code. The arithmetic check fails and the page says
+  the linking stays off. A run on such a card would have to show the cut scan's golden tests and a played episode's
+  cuts against the reference's (`stats.cuts`).
+
+### What the tracks must keep: the design of a second in-order read (Part A, 6; nothing of it is built)
+
+What reads the float32 luma (`tracks._luma` of the frame's RGB; the f16 the analyst keeps cannot give it back):
+
+- `_measure` only, from two places, and nothing else of `estimate`:
+  1. `_motions`' judged frames: one job, frames q and q + 1, at the moment `_motions` decides (each answer moves the
+     trend the next judged frame is measured from). 0 to 67 a shot on the golden shots (1881-3745: 67; 1877-29984: 63
+     over three tracks; 1877-27320: 42), in decision order: outward from a chain's first and last moves frame by
+     frame (83, 82, 81, ...; 288, 289, 290, ...), and the redrawn frames nearest a move first.
+  2. `_solve`'s jobs: frame n and n + b, b of 1, 2, 4, every n of a run boundary inside the track's span, in the
+     order b = 1 for every n, then b = 2, then b = 4, chunked by 4 in that order (the chunk is the alignment's unit:
+     its chosen points are the chunk's union, so the chunks must stay the reference's). 6 to 1,061 jobs a solve.
+- A track's `_solve` reads after its own `_motions`, and the next track's `_motions` reads the tracks solved before
+  (`_search`'s `others`), and a join solves again: the reads come per solve, 1 to 4 solves a shot on the golden shots.
+
+How wide a window is truly enough (`logs/window.txt`, `py/window.py`, from the tool's recorded calls of the 24 golden
+shots): run each chunk of `_solve` when its last frame is read, keep a frame from its read to the last chunk that reads
+it: at most 5 to 19 frames are held at once (19 on 1877-21633 and 1877-29123), not "about 12". Most chunks span 5 to 8
+frames (4 consecutive n, b at most 4); the chunks where the b = 1 list meets the b = 2 list and the b = 2 list meets
+the b = 4 list mix the shot's last frames with its first (one or two such chunks a solve: 1881-3745's span 356
+frames), so the first frames of the span are kept to the end of the read. 19 frames of float32 luma: 158 MB.
+
+The design:
+
+1. The first read (today's) keeps the f16 luma of the shot as it does (the scout, the chains, `_motions`' votes and
+   searches, `_redrawn`, `_zoomed` read it), and nothing more.
+2. `_motions`' judged frames cannot wait for an in-order read: each answer decides the next question. They are served
+   by a small cache of float32 luma filled by short reads of the analyst's own decoder: a judged frame q asks for q
+   and q + 1; the cache reads a run of 12 frames toward the direction the judgement goes (q - 10 .. q + 1 going back,
+   q .. q + 11 going on), so the frame-by-frame extension of a chain's end costs one read every 11 frames. Each run is
+   a seek: 125 ms to 1.4 s (NOTES, decode1), plus the decode from the key frame before it.
+3. Then, per solve, its job list and chunks are known before any job runs (`todo` depends on `_motions` only): one
+   in-order read of the track's span from its first job's frame to its last, a chunk run when its last frame has come,
+   each frame's float32 luma (or its RGB bytes, from which `_luma` makes it exactly) kept from its read to its last
+   chunk: 158 MB at most on the golden shots, freed when the solve ends.
+4. Memory: the f16 luma of the shot (4.1 MB a frame: 1.5 GB at 360 frames, as today) plus 12 + 19 frames of
+   float32 (260 MB), not 2.99 GB.
+5. Reads: one more read of the span a solve (1 to 4 a shot), and the judged frames' runs; the moved attempt's second
+   read (spec 4.1) comes after them. A track solved last could share its read with the attempt's only if the attempt's
+   frames come in the same order: not designed here.
+6. A seek of the viewer: the analyst's decoder is its own; a shot whose first frame falls due too soon is lost as
+   today (its luma and the window freed, no entry, read again later); nothing half made is kept.
+7. What is not measured: the reads' cost (a seek a judged run, a span a solve) in a real play; whether the decoder can
+   serve a backward run of 12 frames from its key frame fast enough on the AMD part (it cannot keep up with play there
+   anyway: it plays the original).
+
+### The order of the modes (slice 5: analysis1 spec 2.4, 2.5; not wired into the analyst)
+
+- `tools/analysis.py order` (d0eaab0): per shot of a run, its frames decoded as the run decoded them, `candidates` and
+  `estimate` unchanged, then `cli._order` with `cli.shares` unchanged twice, plain and with `layers.noise` and
+  `layers.evidence` wrapped (each original's answer returned; tau's eight pairs made again and held to it; each
+  sampled frame's evidence counted, its neighbours' parts made again by `_pair` and held to it). The plain and the
+  traced order, reason and shares are equal (the tracer changes nothing) and the run's own record is met (the reach to
+  five places, every track's brief, the reason word for word) on all 41 cases. Golden folder:
+  `out/agents/order1/golden` (its `order` holds the 40 shots of the runs at 2d1ec49 nearest 0.5%, 20 moved attempts and
+  20 sent to layers, and 1877-30038 (shot 492)); `out/agents/order1/golden24` (link3's 24 tracks shots, also as order
+  cases, for the tab's own tracks). 24 of the 40 lie within 0.05% of the bound (named in the test, not held to a
+  side); 17 cases are held.
+- The host (da6bc36, `src/gate/order.ts`): `_speed`, `_lead`, the frames apart (a pixel at a corner) and sampled (every
+  len // 8-th, 8 at most), the front's mean (its count times f32(1 / N)), the share (statistics.median), `_apart` (the
+  largest share but the lead's, the first of equals), `_order` with the reason's very words (Python's `.2f` and `.2%`
+  as `toFixed`), tau's pairs (torch.linspace on the host in float32), rank and clip, the lighting's last steps (a cell
+  over a fifth counted, the channel's lower median, the 3 x 3 median), and the front from the four counts of the card
+  and the redrawn shares. Replayed in node on every case: 173 tests on the 41, 101 on link3's 24, all equal (the lead,
+  speeds within 1e-9, frames apart and sampled, steps within 1e-12, the share, the order and reason, tau to the bit
+  from its percentiles). 19 mutations, each red (one after a test of an even count was added).
+- The card (1f6b67c, `src/gate/evidence.ts`, `src/wgsl/evidence.wgsl`): tau's warps (geometry.warp: a translation as
+  `_shift_axis` makes it, rows then columns, the host's float32 taps; any other step per pixel, class 2), the largest
+  channel's difference, every 7th pixel inside in raster order (a row scan), read back and its 30th percentile taken
+  exactly on the host; `_pair` per neighbour: both warps, both interval residuals (max pool, then grid_sample's fused
+  bilinear), the lighting's differences, each cell's median by a bitonic sort of its 1600 pixels in workgroup memory
+  (read back, finished on the host), then lit = a + the field (F.interpolate, class 2), the nine readings of `_range`
+  under each step, rb, rf, apart, and each pixel's bits; then the front counted four ways (the two neighbours' `proves`)
+  with the redrawn counts beside them, and each neighbour's pixels inside, proven, following the back and over OFF.
+  Two read-backs a track of the shares and one for tau. The test also holds each neighbour's counts within 200 of the
+  tool's and the lighting's grid to the reference's cells exactly where both steps are translations: 0 cells off on
+  486 such neighbours; within 7.5e-4 on the 416 with a similarity. 12 mutations of the card (`cmutate.py`,
+  `logs/cmutate.txt`): 11 red (two of them only once the grid and the neighbours' counts were held); green: proven
+  with rb over thr rather than at least (an edge the lighting's class 2 roundings hide: its largest effect on a
+  proven count is 16 pixels).
+- Equal, fed the reference's frames and tracks (41 cases, both adapters, `logs/ofull2-sum.txt`): tau to the bit on
+  every case whose tau track steps by translations (35 of 35, each of its eight 30th percentiles to the bit too), and
+  on the AMD part also on the similarities; on the 5090 one similarity (1879-1927, class 2) reads 3.41700 codes for
+  3.41699. Every sampled frame's front count within 13 pixels (bound 200) on 355 sampled frames, the same counts on
+  both adapters. The order the reference's on 41 of 41 (the 17 held to a side and the 24 named near the bound), and
+  the reason's very words on 41 of 41.
+- Fed the tab's own tracks of the reference's luma (link3's 24 shots; link1's chains and link3's tracks on the card):
+  the order the reference's on 23 of 23 cases on the 5090 (and 1877-27404 on the AMD part); 1881-3745 has no order
+  case (its 356 frames, 4.4 GB, and `estimate` ran past the tool's 7.5 GB share of the card). The tracks differ by up
+  to 0.25 px, so the counts differ more (27404: 389 pixels on the 5090, 934 on the AMD part) and are not held; tau
+  is the reference's bits on every case. Shot 492's extra translation: see Part A (layers either way).
+- The cost (`logs/cost.txt`; every submit of the AMD part awaited and timed, longest 64.0 ms after the band rule below;
+  the 5090 shared with another agent's episode job at every sample: its times are upper bounds): a sampled frame
+  10.1 ms by the wall on the 5090 (6.4 to 17.5 a shot), 478 ms on the AMD part (254 to 801); tau 32 ms a shot on the
+  5090 (an exact selection on the host; a sort took 210), 250 ms on the AMD part; read-backs 3 to 7 a shot (1 for tau,
+  2 a track of the shares). On the right count (the runs' records: the shots whose reason comes from the shares, at
+  most min(8, frames - 2) sampled frames a track other than the lead): at most 101 sampled frames and 8 shots a minute
+  of film (1882, 1878): about 1.3 s of analysis a minute of film on the 5090, 50 s on the AMD part (which ends its
+  analysis by the seeds' cost before any of this). The band of rows a submit takes on the AMD part follows the slowest
+  ms a row seen of its kind, aiming at 30 ms: following the last band's time let a cheap band grow the next one to the
+  whole frame (108.9 ms on 1883-29483). On the 5090 a phase is one submit (up to 74 ms on 24 sampled frames, shared
+  card): to be cut by time too when it is wired.
+- What must be kept: the shares read frames n - 1, n, n + 1 at full size in colour at up to 8 sampled frames a track
+  other than the lead, and tau 8 pairs (n, n + 1): up to 24 frames a track and 16, known only once the tracks are
+  solved. Today the analyst keeps the shot's f16 luma and no colour at all. In the tab a frame's exact colour is its
+  RGBA bytes (8.29 MB): kept whole, 40 frames are 332 MB for a shot of one other track; read in order after the
+  tracks (the frames sampled are known then), a window of the sampled frame and its two neighbours, and a tau pair,
+  is 5 frames (41 MB). It is one more read of the shot, after the tracks' and before the moved attempt's.
+- Not wired: no file the page, the player or the analyst imports changed in this pass (the order lives in
+  `src/gate/`, `src/wgsl/evidence.wgsl`, `harness/order.*`, `tests/gate/`); tests/page.gpu.test.ts and
+  tests/play.gpu.test.ts, unchanged, pass in a snapshot of the tree: 18 passed, 1 skipped (as the files skip it).
+
+### The suite's budget (the lead's of 2026-12-06)
+
+- tests/link/tracks.gpu.test.ts took 48 minutes of the lead's gate at f8f9f94 (its integrated half 2,830 s, 1881-3745
+  alone 1,104 s). Now all 24 shots run on the 5090 (306 s) and a named subset on the integrated GPU: estimate fed
+  the reference's chains on 1881-3745 (the longest shot, three tracks, the card's heaviest submit), 1877-27404 (the
+  zoom, the wider bounds) and 1877-29984 (the only join); every measurement and the tab's own chains on 27404.
+  `CADENCE_TRACKS_ALL=1` runs all of it. Measured: 79 of 79 in 795 s (13.3 minutes; 2,865 s in the lead's gate).
+- tests/gate/order.gpu.test.ts: all 41 cases on the 5090 (51 s), ten named on the integrated GPU (63 s; two held shots
+  nearest the bound, tau over its floor on translations, a moving other track, similarity steps, shot 492):
+  118 s in all; `CADENCE_ORDER_ALL=1` for all 41 there (227 s). With link3's tracks shots in the golden folder it also
+  runs the tab's own tracks (24 on the 5090, 27404 on the integrated GPU: 177 s for that folder).
+
+### What slice 6 and the wiring must know
+
+- The order is not wired: the analyst still posts the oracle's entry. Wiring it needs, after the tracks, the colour
+  of the sampled frames and their neighbours and of tau's pairs: a read of the shot in order once the tracks are
+  solved (the frames are known only then), and evidence.wgsl's texel for the tab's own RGBA bytes (it reads the
+  reference's uint16 through its table now; render.wgsl's `texel` holds the tab's repair).
+- `stats.exact` must be read first (the card's fused fma and double-float: the order's `div`, `mix4` and the warps'
+  products rest on them like the rest).
+- Tau is the reference's bits on translations; a similarity's tau and the lighting's field are class 2 (a few ulps,
+  3.41700 for 3.41699 codes; grids within 7.5e-4).
+- A shot within 0.05% of 0.5% may go either way between the tab and the reference: 24 of the 40 nearest shots are.
+- On the 5090 cut the shares' phases by time when it is wired (one submit a phase now); on the integrated GPU the order
+  costs about 0.5 s a sampled frame: that part does not analyse anyway.

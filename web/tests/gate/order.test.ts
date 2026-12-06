@@ -110,6 +110,53 @@ describe('the order on made up tracks', () => {
   })
 })
 
+// (wire2, T3: the review of eb93f31) each rule the golden replay or the made up pans above left untested, with made up
+// numbers: every one red under the mutation the review named
+describe('the order\'s rules the review found untested without the golden folder', () => {
+  const zoom = (n: number, k: number, support = 0.1): Track => {
+    const m = new Float64Array(9 * n)
+    for (let q = 0; q < n; q++) m.set([k ** q, 0, 0, 0, k ** q, 0, 0, 0, 1], 9 * q)
+    return { model: 'similarity', support, size, frames: n, matrices: m }
+  }
+  it('_speed at the frame\'s corners (w - 1, h - 1) and by the Euclidean distance', () => {
+    // a zoom about the origin by 1.01 a frame: the far corner (1919, 1079) travels 0.01 of its distance a frame
+    expect(speedOf(zoom(9, 1.01))).toBeCloseTo((1.01 ** 8 - 1) * Math.hypot(1919, 1079) / 8, 9)
+    // a diagonal pan of (3, 4) a frame: 5 px a frame
+    expect(speedOf(panning(20, 3, 4))).toBeCloseTo(5, 12)
+  })
+  it('the frames apart by the Euclidean distance at the corners: (0.6, 0.6) is not a pixel, (0, 1) is', () => {
+    expect(apartOf(panning(10, 0.6, 0.6), panning(10, 0)).apart).toEqual([])
+    expect(apartOf(panning(10, 0, 1), panning(10, 0)).apart).toEqual([1, 2, 3, 4, 5, 6, 7, 8])
+  })
+  it('_order: the fastest of every moving track, not the lead\'s alone', () => {
+    // the lead (most support) moves 0.3 px a frame, another moving track 1 px: not "slow", the shares are asked
+    expect(orderOf([still(20, 0.01), panning(20, 0.3, 0, 0.2), panning(20, 1, 0, 0.05)], () => [0, 1, 0]).order).toEqual(['moved', 'repeat'])
+  })
+  it('_apart with no track but the lead: a share of 0, held still', () => {
+    expect(apartShare([1], [panning(10, 2)], 0)).toEqual({ share: 0, does: 'holds still' })
+    expect(orderOf([panning(20, 2, 0, 0.3)], () => [1])).toEqual({ order: ['moved', 'repeat'], reason: '0.00% of the frame holds still, under 0.5%: one moving image' })
+  })
+  it('the lighting: a channel with no cell counted takes 0 everywhere', () => {
+    const cells = new Float32Array(2 * GRID)
+    for (let k = 0; k < GRID; k++) cells[2 * k] = 0.5
+    expect(finished(cells).every((v) => v === 0)).toBe(true)
+  })
+  it('the front: no pixel proven by the other neighbour reads as 0 redrawn (the count clamped to 1); DRAWN is 0.02', () => {
+    // the next neighbour proves nothing (counts 0 and 0): its redrawn share is 0, both prove
+    expect(frontOf([10, 20, 30, 40, 0, 0, 0, 100], true)).toMatchObject({ count: 40, proves: [true, true] })
+    // the previous shows 1% redrawn, the next none: within DRAWN, both prove
+    expect(frontOf([10, 20, 30, 40, 1, 100, 0, 100], true)).toMatchObject({ count: 40, proves: [true, true] })
+    // 2.5% against none: over DRAWN (0.02), the previous does not prove
+    expect(frontOf([10, 20, 30, 40, 25, 1000, 0, 1000], true)).toMatchObject({ count: 30, proves: [false, true] })
+  })
+  it('the rank: int(0.3 n) + 1, truncated; the mean: the count times float32(1 / N)', () => {
+    expect([2, 3, 5, 6, 9].map(rankOf)).toEqual([1, 1, 2, 2, 3])
+    const N = 1920 * 1080
+    expect(meanOf(7, N)).toBe(Math.fround(7 * Math.fround(1 / N)))
+    expect(meanOf(7, N)).not.toBe(Math.fround(7 / N))
+  })
+})
+
 describe.skipIf(!ORDER_CASES.length).for(ORDER_CASES)('the order of %s replayed', (name) => {
   const c = caseOf(name)
   const tracks = tracksOfCase(name, c)

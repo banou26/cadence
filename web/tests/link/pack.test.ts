@@ -74,9 +74,14 @@ describe('the alignments\' packs', () => {
     expect(submits).toBeLessThan(60)
     expect(longest).toBeLessThanOrEqual(40)
   })
+  it('a unit estimated over 1 ms goes alone, and none joins a pack (the integrated GPU\'s quarters of 5 to 9 ms)', () => {
+    expect(packOf(() => 7, 0, 5, 40)).toEqual({ n: 1, sum: 7 })
+    expect(packOf((u) => [0.5, 7, 0.5][u]!, 0, 3, 40)).toEqual({ n: 1, sum: 0.5 })
+    expect(packOf((u) => [0.5, 0.5, 7][u]!, 0, 3, 40)).toEqual({ n: 2, sum: 1 })
+  })
   it('a unit estimated over the room goes alone; units not yet measured go alone', () => {
     expect(packOf((u) => [50, 1][u]!, 0, 2, 40)).toEqual({ n: 1, sum: 50 })
     expect(packOf(() => Infinity, 0, 3, 40)).toEqual({ n: 1, sum: Infinity })
-    expect(packOf(() => 10, 0, 9, 40)).toEqual({ n: 4, sum: 40 })
+    expect(packOf(() => 0.9, 0, 50, 4)).toEqual({ n: 4, sum: 3.6 })
   })
 })

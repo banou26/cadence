@@ -3127,3 +3127,37 @@ behind test, which leans on the first read keeping up with a head that plays at 
 machine's load, to be made robust); unit 1 failed: chains.test.ts on 1877-894 (a golden shot wire2 added), its `tol`
 1.09e-12 off against an absolute 1e-12 while `expected`, which `tol` follows, is held to 1e-9 of its size: 3e93789
 holds `tol` to the same (0.05 x 1e-9 of the largest shift); the unit project with the golden folder then 604 passed.
+
+## Layers switched off in 'auto': the port follows the reference (web4, 2026-12-08)
+
+The owner switched the layered kind off on 7 Dec (`cli.AUTO_LAYERS = False`, e5e9bb3; out/agents/web4/for-web.md).
+Nothing a viewer sees changes (the tab never converted a layered shot); the order and its readers follow the reference.
+
+- 62d7724: `src/gate/order.ts` `AUTO_LAYERS` (off, the reference's default) and `orderOf`'s `layers`: off, a shot whose
+  share is 0.5% or more is `['repeat']`, `layers are switched off: <share> of the frame <does> over one moving track`
+  (cli._order's words); the shares are still asked (the reason keeps the number). The golden order cases were recorded
+  with layers on, so the replay (tests/gate/order.test.ts) and the order's page (harness/order.ts) pass the switch on;
+  a second replay with it off holds every case the reference sent to layers (21 of the 41) to `['repeat']` and the off
+  prefix before its own reason, and the 20 moved ones unchanged. tests/analyse/shadow.gpu.test.ts shot 43: the off
+  reason, the stage still `layers`.
+- c281288: `src/analyse/shadow.ts` `stageOf`: `layers` by the reason (it ends ` over one moving track`, on or off), as
+  tools/oracle.ts reads `layers first`: the stage names the kind of shot, so `Stage`, `refStage` and the page's list
+  stay as they were (with the switch off and the old line, such a shot fell to `under`). The page imports nothing new.
+- 591fc2e: tools/oracle.ts's `whyOf` moved to `src/analyse/oracle.ts` (unchanged), to be tested: a door 1 shot with
+  the switch off reads `layers first`; a door 2 shot (`... one moving image`, `moved ruled out: ...`, then `layers are
+  switched off: the held drawing is not tried under layers`) reads `refused: ...`, found by any reason, not the last.
+  Run on a shots.json made from oracle-ep.json's whys in the switched-off words, the tool writes oracle-ep.json byte
+  for byte (46 `layers first`).
+- Red with the change undone: the off line removed (1 unit test and 21 off replays), the `true` dropped (the on line
+  and 21 on replays), the default turned on (the off test), the old `stageOf` line (`under` for `layers`), `whyOf`
+  reading only a reason that starts with a digit (`no stage for`) or only the last reason (`a moved attempt with no
+  reason`).
+- LEFT: the order's page keeps its own loop for the shares (wire3's item): it runs on the reference's lead, tau track
+  and picks, times each track and reports frames a case lacks; `sharesOf` takes its plan from the tab's tracks and has
+  none of that, and only the card could prove the change.
+- On the Mac (no card): `npm test` 321 passed, 20 skipped; with CADENCE_GOLDEN=out/agents/web4/golden (order/ only) 527
+  passed, 18 skipped, 1 failed and 2 suites failed, as at ffae753: tests/render/host.test.ts reads the missing
+  to_float.f32, and two `skipIf(!GOLDEN)` suites find no golden shot (they skip only when the variable is unset);
+  `npm run check` clean.
+- Owed on the 5090: tests/gate/order.gpu.test.ts (the harness with the switch on) and tests/analyse/shadow.gpu.test.ts
+  (shot 43); then record-ep.json, record-ys.json and oracle-ep.json from off1's runs 1898 and 1900 (for-web.md 5).

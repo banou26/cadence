@@ -74,6 +74,27 @@ export const scoped = async <T>(device: GPUDevice, label: string, fn: () => T | 
   return value as T
 }
 
+/** (wire3) `fn` inside internal, out-of-memory and validation scopes, with the device's uncaught errors watched
+ * meanwhile (one an earlier submit raised, delivered late; the device's loss): what it gave or threw, and every card
+ * error of that time, the scopes' first. The scopes' errors are added to `uncaptured` too. A caller that finds an error
+ * here keeps nothing `fn` computed: a read-back after a card error is made of what the card did not write. */
+export const caught = async <T>(g: { device: Pick<GPUDevice, 'pushErrorScope' | 'popErrorScope'>, uncaptured: string[] }, fn: () => Promise<T>) => {
+  const seen = g.uncaptured.length
+  g.device.pushErrorScope('internal')
+  g.device.pushErrorScope('out-of-memory')
+  g.device.pushErrorScope('validation')
+  let value: T | undefined, thrown: unknown
+  try {
+    value = await fn()
+  } catch (error) {
+    thrown = error
+  }
+  const scopes = [await g.device.popErrorScope(), await g.device.popErrorScope(), await g.device.popErrorScope()].filter((e): e is GPUError => e !== null).map((e) => e.message)
+  const errors = [...scopes, ...g.uncaptured.slice(seen)]
+  g.uncaptured.push(...scopes)
+  return { value, thrown, errors }
+}
+
 /** (wire2) The pipelines made on each device, by their code, entry point and constants: one set for a device's life
  * (the tab's own linking makes its cards again every shot). */
 const made = new WeakMap<GPUDevice, Map<string, Promise<GPUComputePipeline>>>()

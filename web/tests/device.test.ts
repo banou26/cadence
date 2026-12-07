@@ -1,0 +1,51 @@
+import { describe, expect, it } from 'vite-plus/test'
+
+import { caught } from '../src/device.ts'
+
+// (wire3, the review of 5c6c457, 2) `caught`: the scopes a shot's linking runs in. A device that records the scopes
+// pushed and answers each pop with the error its filter caught, if any.
+const deviceOf = (raised: Partial<Record<GPUErrorFilter, string>>) => {
+  const stack: GPUErrorFilter[] = []
+  return {
+    pushed: stack,
+    pushErrorScope: (f: GPUErrorFilter) => { stack.push(f) },
+    popErrorScope: async () => {
+      const f = stack.pop()!
+      return raised[f] === undefined ? null : ({ message: raised[f] } as GPUError)
+    },
+  }
+}
+
+describe('caught: a card error of any kind, scoped or delivered uncaught, is an error of the run', () => {
+  it('an internal error ends it', async () => {
+    const g = { device: deviceOf({ internal: 'an internal error' }), uncaptured: [] as string[] }
+    const r = await caught(g, async () => 7)
+    expect(r.errors).toEqual(['an internal error'])
+    expect(g.uncaptured).toEqual(['an internal error'])
+    expect(g.device.pushed).toEqual([])
+  })
+
+  it('validation and out-of-memory errors end it, the innermost first', async () => {
+    const g = { device: deviceOf({ validation: 'invalid', 'out-of-memory': 'no memory' }), uncaptured: [] as string[] }
+    const r = await caught(g, async () => 7)
+    expect(r.errors).toEqual(['invalid', 'no memory'])
+  })
+
+  it('an error recorded uncaught while it ran ends it; one recorded before does not', async () => {
+    const g = { device: deviceOf({}), uncaptured: ['before'] }
+    const r = await caught(g, async () => { g.uncaptured.push('late'); return 7 })
+    expect(r.errors).toEqual(['late'])
+    expect(r.value).toBe(7)
+    const quiet = await caught({ device: deviceOf({}), uncaptured: ['before'] }, async () => 8)
+    expect(quiet).toEqual({ value: 8, thrown: undefined, errors: [] })
+  })
+
+  it('what it threw is kept beside the errors, the scopes popped all the same', async () => {
+    const g = { device: deviceOf({}), uncaptured: [] as string[] }
+    const boom = new Error('boom')
+    const r = await caught(g, async () => { throw boom })
+    expect(r.thrown).toBe(boom)
+    expect(r.errors).toEqual([])
+    expect(g.device.pushed).toEqual([])
+  })
+})

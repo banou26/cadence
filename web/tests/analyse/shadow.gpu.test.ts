@@ -36,7 +36,7 @@ beforeAll(async () => {
 })
 afterAll(async () => { if (have) { await page?.close(); await browser?.close() } })
 
-const shadowTab = async (power: string, a: number, b: number, fault = false) => await page.evaluate(([p, x, y, f]) => (window as unknown as { shadow: { shadowTab: (p: string, file: string, a: number, b: number, f: boolean) => Promise<unknown> } }).shadow.shadowTab(p, 'ep.mkv', x, y, f), [power, a, b, fault] as const) as Result
+const shadowTab = async (power: string, a: number, b: number, fault: boolean | 'uncaught' = false) => await page.evaluate(([p, x, y, f]) => (window as unknown as { shadow: { shadowTab: (p: string, file: string, a: number, b: number, f: boolean | 'uncaught') => Promise<unknown> } }).shadow.shadowTab(p, 'ep.mkv', x, y, f), [power, a, b, fault] as const) as Result
 
 describe.skipIf(!have).for(['default', 'low-power'] as const)('the shadow on %s', (power) => {
   it('shot 204: the float32 luma, the tracks, tau and the order: on to the moved attempt', { timeout: 600_000 }, async () => {
@@ -69,6 +69,16 @@ describe.skipIf(!have).for(['default', 'low-power'] as const)('the shadow on %s'
     expect(r.judged.reason).toMatch(/^could not run: /)
     expect(r.judged.tracks).toEqual([])
     expect(r.uncaptured.length).toBeGreaterThan(0)
+  })
+
+  // (wire3, the review of 5c6c457, 2) an error the device records uncaught while the shot is linked (an internal error
+  // outside the scopes, an earlier submit's error delivered late, the device's loss) ends it too
+  it.skipIf(power === 'low-power')('an error recorded uncaught meanwhile ends the shot\'s linking: "could not run"', { timeout: 600_000 }, async () => {
+    const r = await shadowTab(power, 20782, 20795, 'uncaught')
+    writeResult(`shadow-uncaught-${power}.json`, r)
+    expect(r.judged.stage).toBe('failed')
+    expect(r.judged.reason).toBe('could not run: an error recorded uncaught')
+    expect(r.judged.tracks).toEqual([])
   })
 
   it.skipIf(power === 'low-power')('shot 43: the shares send it to layers', { timeout: 600_000 }, async () => {

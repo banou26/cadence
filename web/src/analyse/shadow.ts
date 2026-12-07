@@ -37,6 +37,24 @@ import luma32Wgsl from '../wgsl/luma32.wgsl?raw'
 
 const CELLS = 32400
 const CHUNK = 24
+/** (wire3) Bytes of the scout's decisive cells read back at once at most: 64 MiB, 518 candidates (a pair holds 13 at
+ * most, 1.7 MB) */
+const CELLS_PIECE = 64 * 1024 * 1024
+
+/** (wire3, the review of 5c6c457, 6) The pairs whose cells are read (`sizes[q]` bytes, 0: none), in order, cut in
+ * pieces of at most `cap` bytes (a pair larger than `cap` alone). */
+export const piecesOf = (sizes: number[], cap: number) => {
+  const out: number[][] = []
+  let cur: number[] = [], at = 0
+  sizes.forEach((n, q) => {
+    if (!n) return
+    if (cur.length && at + n > cap) { out.push(cur); cur = []; at = 0 }
+    cur.push(q)
+    at += n
+  })
+  if (cur.length) out.push(cur)
+  return out
+}
 /** The longest shot the shadow links (wire2, measured): its two lumas, 12.4 MB a frame, come on top of the analyst's
  * own (the GPU process at 4.7 GB with the shadow off, 7.05 GB with it on beside a shot of 191 frames): 240 frames keep
  * it near 7.6 GiB, under the 8 GiB a process may take here. A longer one is `long`: not linked (slice 6 needs the
@@ -138,28 +156,35 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
       return out('long', `${count} frames, over ${LONGEST}: not linked in the shadow (the memory of its two lumas)`)
     }
     const pairs = s.pairs!, tau = s.noise!.tau, stride = s.stride!
-    // the decisive cells of every pair of two or more candidates, read back at once
+    // the decisive cells of every pair of two or more candidates, read back in pieces of at most CELLS_PIECE bytes
+    // (wire3: one read-back of them all could pass the device's maxBufferSize, 256 MiB, from about 2,072 candidates on);
+    // the scout's cells let go whatever happens
     let t0 = performance.now()
     const sizes = pairs.map((p, q) => (s.cells?.[q] && p.candidates.length >= 2 ? p.candidates.length * CELLS * 4 : 0))
-    const total = sizes.reduce((x, y) => x + y, 0)
     const cells: Float32Array[][] = pairs.map(() => [])
-    if (total) {
-      const staging = device.createBuffer({ size: total, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
-      const e = device.createCommandEncoder()
-      let at = 0
-      sizes.forEach((n, q) => { if (n) { e.copyBufferToBuffer(s.cells![q]!, 0, staging, at, n); at += n } })
-      device.queue.submit([e.finish()])
-      await staging.mapAsync(GPUMapMode.READ)
-      const words = new Uint32Array(staging.getMappedRange().slice(0))
-      staging.destroy()
-      at = 0
-      sizes.forEach((n, q) => {
-        if (!n) return
-        cells[q] = pairs[q]!.candidates.map((_, k) => Float32Array.from(words.subarray(at / 4 + k * CELLS, at / 4 + (k + 1) * CELLS), (v) => v / 16))
-        at += n
-      })
+    try {
+      for (const piece of piecesOf(sizes, Math.min(CELLS_PIECE, device.limits.maxBufferSize))) {
+        const total = piece.reduce((x, q) => x + sizes[q]!, 0)
+        const staging = device.createBuffer({ size: total, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
+        try {
+          const e = device.createCommandEncoder()
+          let at = 0
+          for (const q of piece) { e.copyBufferToBuffer(s.cells![q]!, 0, staging, at, sizes[q]!); at += sizes[q]! }
+          device.queue.submit([e.finish()])
+          await staging.mapAsync(GPUMapMode.READ)
+          const words = new Uint32Array(staging.getMappedRange().slice(0))
+          at = 0
+          for (const q of piece) {
+            cells[q] = pairs[q]!.candidates.map((_, k) => Float32Array.from(words.subarray(at / 4 + k * CELLS, at / 4 + (k + 1) * CELLS), (v) => v / 16))
+            at += sizes[q]!
+          }
+        } finally {
+          staging.destroy()
+        }
+      }
+    } finally {
+      for (const c of s.cells ?? []) c?.destroy()
     }
-    for (const c of s.cells ?? []) c?.destroy()
     ms.cells = performance.now() - t0
 
     // the second read: every frame's half and float32 luma

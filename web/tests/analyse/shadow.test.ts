@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { describe, expect, it } from 'vite-plus/test'
 
-import { linkable, LONGEST, release } from '../../src/analyse/shadow.ts'
+import { linkable, LONGEST, piecesOf, release } from '../../src/analyse/shadow.ts'
 
 // (wire2) With the shadow off a viewer loads no module of it: the modules the owner's page and the analyst's worker
 // load by their static imports (a dynamic import is fetched only when it runs) hold none of the shadow's, which the
@@ -62,5 +62,23 @@ describe('the shadow\'s frames let go', () => {
     expect(() => release(f16, f32s)).not.toThrow()
     expect(freed).toBe(5)
     expect(f16.length + f32s.length).toBe(0)
+  })
+})
+
+// (wire3, the review of 5c6c457, 6) the scout's cells read back in pieces under a cap (the device's maxBufferSize, 256
+// MiB, was passed by one read-back from about 2,072 candidates on)
+describe('the cells read back in pieces', () => {
+  it('each piece at most the cap, the pairs in order, those without cells left out', () => {
+    const sizes = [5, 0, 4, 3, 0, 6, 1]
+    const pieces = piecesOf(sizes, 8)
+    expect(pieces).toEqual([[0], [2, 3], [5, 6]])
+    for (const p of pieces) expect(p.reduce((x, q) => x + sizes[q]!, 0)).toBeLessThanOrEqual(8)
+    expect(piecesOf([0, 0], 8)).toEqual([])
+  })
+  it('a 240-frame shot of 13 candidates a pair: under 256 MiB a piece', () => {
+    const sizes = Array.from({ length: 239 }, () => 13 * 32400 * 4)
+    const pieces = piecesOf(sizes, 64 * 1024 * 1024)
+    expect(pieces.flat()).toEqual(sizes.map((_, q) => q))
+    for (const p of pieces) expect(p.length * 13 * 32400 * 4).toBeLessThanOrEqual(64 * 1024 * 1024)
   })
 })

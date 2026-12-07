@@ -1223,10 +1223,11 @@ def test_a_drawing_torn_at_the_frames_edge_is_seen_beside_its_redraws(device):
 
 
 def test_backdrop_held_with_the_drawings_where_its_own_frame_moves_it_is_counted(device):
-    """Log Horizon 30865: after a refocus its forest was speckled with front and held in jagged blotches while the
-    backdrop zoomed, which no patch reads. A block of a backdrop that its own frame's evidence moves, held in front,
-    counts in two outputs in a row; one output alone does not; nor does a held drawing, backdrop too faint to change
-    over NEAR by the move, or a made up block the guard writes as its frame has it."""
+    """Log Horizon 30865: camouflaged creatures that ride the backdrop's zoom were held whole with the drawings, which
+    no patch reads (not the damage the looks saw there: its refocused forest, whose pixels no neighbour proves moving,
+    is hardly marked). A block of a backdrop that its own frame's evidence moves, held in front, counts in two outputs
+    in a row; one output alone does not; nor does a held drawing, backdrop too faint to change over NEAR by the move,
+    or a made up block the guard writes as its frame has it."""
     grabbed = scored(held_back(device))
     assert grabbed['held back twice'] > 0.02 and grabbed['stuck blob'] == grabbed['torn twice'] == 0
     once = scored(held_back(device, only=0))

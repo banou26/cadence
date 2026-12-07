@@ -660,8 +660,9 @@ def test_a_drawing_torn_at_the_frames_edge_refuses_layers(monkeypatch, device):
 
 
 def test_backdrop_held_with_the_drawings_refuses_layers_and_says_so(monkeypatch, device):
-    """Log Horizon 30865 was kept with its forest speckled with front after a refocus, held in jagged blotches while the
-    backdrop zoomed (0.78% of the frame in two outputs in a row; every fit layered shot looked at 0.37% or less). A
+    """Log Horizon 30865 was kept with camouflaged creatures that ride the backdrop's zoom held whole with the drawings
+    (0.78% of the frame in two outputs in a row, not seen at normal size; every fit layered shot looked at 0.37% or
+    less; the damage the looks saw there, its refocused forest, is hardly marked). A
     block of a backdrop sliding under the torn and stuck patches' reach, held in front, is refused over HELD_BACK of the
     frame in two outputs in a row; a smaller one is kept."""
     monkeypatch.setattr(cli, 'shares', lambda f, tr: [0.2, 1.0])

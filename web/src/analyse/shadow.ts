@@ -74,8 +74,8 @@ export const briefOf = (t: Track) => {
 /** The stage that ends a shot by the tab's own account (spec 1.1): no moving track, too slow, too little support, the
  * shares over 0.5% (layers first: source timing in the tab), or on to the moved attempt; `unreadable` a read refused;
  * `failed` the card's work could not run (an error of the card, its words kept: never a result made of what it read
- * back then). */
-export type Stage = 'none' | 'slow' | 'under' | 'layers' | 'moved' | 'unreadable' | 'failed' | 'long'
+ * back then); (wire3) `left` given up: the viewer sought away, or the analysis stopped. */
+export type Stage = 'none' | 'slow' | 'under' | 'layers' | 'moved' | 'unreadable' | 'failed' | 'long' | 'left'
 export type Shadowed = {
   a: number, b: number, stage: Stage, reason: string, tracks: ReturnType<typeof briefOf>[], tau?: number, shares?: number[],
   /** ms of each part, the frames each read read, the frames kept at most (float32 and half luma; RGBA) */
@@ -98,6 +98,8 @@ export const release = (...lists: ({ destroy: () => void } | undefined)[][]) => 
 const stageOf = (order: string[], reason: string): Stage =>
   order[0] === 'moved' ? 'moved' : order[0] === 'layers' ? 'layers' : reason.startsWith('no moving track was found') ? 'none' : reason.startsWith('nothing moves faster') ? 'slow' : 'under'
 
+const LEFT = new Error('given up: the viewer sought away, or the analysis stopped')
+
 /** The shadow on the analyst's device: `feed` the file's, `gate` the analyst's (a read waits while it holds);
  * `broken` (a test's question) its float32 luma's module does not compile, so it cannot start. */
 export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | undefined, broken = false) => {
@@ -115,8 +117,13 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
   let sink: ((n: number, rgba: GPUBuffer, kind: Kind) => void) | undefined
   const src = await frameSource(g, feed, { gate, onCard: (n, rgba, kind) => sink?.(n, rgba, kind) })
   let longestGpu = 0
-  // (wire3, the review of 5c6c457, 7) what every submit of the cards waits on: the player's word
-  const pace = () => gate()
+  // (wire3, the review of 5c6c457, 7 and 9) what every submit of the cards waits on: the player's word; and the
+  // shot's `gone`, asked there and before each read: true ends its linking at once
+  let gone: () => boolean = () => false
+  const pace = () => {
+    if (gone()) throw LEFT
+    return gate()
+  }
   const held = () => pace() ?? Promise.resolve()
 
   /** frames a .. b (the file's numbers) read in order, a chunk at a time, each handed to `each` (its index in the shot);
@@ -125,6 +132,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
     sink = (n, rgba, kind) => each(n - a, rgba, kind)
     try {
       for (let x = a; x <= b; x += CHUNK) {
+        await held()
         const got = await src.range(x, Math.min(b, x + CHUNK - 1))
         if (got.verdict === 'refused') { for (const l of luma ?? []) l.destroy(); return false }
         if (luma) luma.push(...got.luma)
@@ -140,12 +148,15 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
    * seeds (asked with `keep`: its cells are let go here), inside validation, out-of-memory and internal error scopes,
    * the device's uncaught errors watched meanwhile (src/device.ts `caught`): an error of the card there ends the shot's
    * linking, its words kept (and added to the device's uncaptured errors: the scopes also catch what the analyst's
-   * other work on the device does meanwhile). */
-  const judge = async (a: number, b: number, base: number, s: Scouted): Promise<Shadowed> => {
-    const { value: got, thrown, errors } = await caught(g, () => linked(a, b, base, s))
+   * other work on the device does meanwhile). (wire3) `wanted` is asked before each submit and read: once false, the
+   * shot's linking ends there, `left` (a seek or a stop then waits for one submit, not for the shot). */
+  const judge = async (a: number, b: number, base: number, s: Scouted, wanted: () => boolean = () => true): Promise<Shadowed> => {
+    gone = () => !wanted()
+    const { value: got, thrown, errors } = await caught(g, () => linked(a, b, base, s)).finally(() => { gone = () => false })
     if (errors.length) {
       return { a, b, stage: 'failed', reason: `could not run: ${errors[0]!.split('\n')[0]}`, tracks: [], ms: got?.ms ?? { cells: 0, read2: 0, chains: 0, tracks: 0, read3: 0, order: 0 }, frames: got?.frames ?? { read2: 0, read3: 0, kept: 0 }, longestGpu, paced: got?.paced ?? { submits: 0, paced: 0 } }
     }
+    if (thrown === LEFT) return { a, b, stage: 'left', reason: LEFT.message, tracks: [], ms: { cells: 0, read2: 0, chains: 0, tracks: 0, read3: 0, order: 0 }, frames: { read2: 0, read3: 0, kept: 0 }, longestGpu, paced: { submits: 0, paced: 0 } }
     if (thrown !== undefined) throw thrown
     return got!
   }

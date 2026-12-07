@@ -36,7 +36,7 @@ beforeAll(async () => {
 })
 afterAll(async () => { if (have) { await page?.close(); await browser?.close() } })
 
-const shadowTab = async (power: string, a: number, b: number, fault: boolean | 'uncaught' = false) => await page.evaluate(([p, x, y, f]) => (window as unknown as { shadow: { shadowTab: (p: string, file: string, a: number, b: number, f: boolean | 'uncaught') => Promise<unknown> } }).shadow.shadowTab(p, 'ep.mkv', x, y, f), [power, a, b, fault] as const) as Result
+const shadowTab = async (power: string, a: number, b: number, fault: boolean | 'uncaught' | 'gone' = false) => await page.evaluate(([p, x, y, f]) => (window as unknown as { shadow: { shadowTab: (p: string, file: string, a: number, b: number, f: boolean | 'uncaught' | 'gone') => Promise<unknown> } }).shadow.shadowTab(p, 'ep.mkv', x, y, f), [power, a, b, fault] as const) as Result
 
 describe.skipIf(!have).for(['default', 'low-power'] as const)('the shadow on %s', (power) => {
   it('shot 204: the float32 luma, the tracks, tau and the order: on to the moved attempt', { timeout: 600_000 }, async () => {
@@ -84,6 +84,17 @@ describe.skipIf(!have).for(['default', 'low-power'] as const)('the shadow on %s'
     expect(r.judged.stage).toBe('failed')
     expect(r.judged.reason).toBe('could not run: an error recorded uncaught')
     expect(r.judged.tracks).toEqual([])
+  })
+
+  // (wire3, the review of 5c6c457, 9) a shot no longer wanted (the viewer sought away, the analysis stopped) is given up
+  // at the shadow's next submit or read, its buffers let go, no card error: here from its 30th pass of the player's word
+  it.skipIf(power === 'low-power')('a shot no longer wanted is given up at its next submit: left', { timeout: 600_000 }, async () => {
+    const r = await shadowTab(power, 20782, 20795, 'gone')
+    writeResult(`shadow-gone-${power}.json`, r)
+    expect(r.judged.stage).toBe('left')
+    expect(r.judged.reason).toMatch(/^given up: /)
+    expect(r.passes).toBe(30)
+    expect(r.uncaptured).toEqual([])
   })
 
   it.skipIf(power === 'low-power')('shot 43: the shares send it to layers', { timeout: 600_000 }, async () => {

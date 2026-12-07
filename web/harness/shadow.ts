@@ -27,8 +27,9 @@ const read = async (device: GPUDevice, buffer: GPUBuffer, bytes: number) => {
 
 /** `fault` (wire2, H2): one of the scout's cell buffers destroyed before the shadow reads it back, so the card's copy of
  * it is a validation error; (wire3) `uncaught`: an error the device records uncaught while the shot is linked (as an
- * earlier submit's error delivered late), told at the shadow's first pass of the player's word. */
-const shadowTab = async (power: Power, file: string, a: number, b: number, fault: boolean | 'uncaught' = false) => {
+ * earlier submit's error delivered late), told at the shadow's first pass of the player's word; `gone` (wire3): the shot
+ * no longer wanted (a seek, a stop) from the shadow's 30th pass of the player's word on. */
+const shadowTab = async (power: Power, file: string, a: number, b: number, fault: boolean | 'uncaught' | 'gone' = false) => {
   const g = await open(power)
   try {
     const feed = await feedOfMkv(await urlBytes(`/golden/${file}`), [24000, 1001], 'prefer-hardware')
@@ -74,7 +75,7 @@ const shadowTab = async (power: Power, file: string, a: number, b: number, fault
       if (fault === 'uncaught' && !told) { told = true; g.uncaptured.push('an error recorded uncaught') }
       return undefined
     })
-    const judged = await sh.judge(a, b, 0, s)
+    const judged = await sh.judge(a, b, 0, s, () => fault !== 'gone' || passes < 30)
     sh.destroy()
     return { power, info: g.info, file, a, b, lumaOff, frames: got.luma.length, judged, passes, wall: performance.now() - t0, uncaptured: [...g.uncaptured] }
   } finally {

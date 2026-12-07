@@ -393,6 +393,8 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
   const scouted = (count: number) => count > 3 && count <= LONGEST
   // the second read of a moved attempt's shot, on a frame source of its own: the first reads on ahead meanwhile
   let againSrc: FrameSource | undefined
+  // (wire3) the viewer's seeks, counted
+  let sought = 0
 
   /** A shot closed: the scout, the waits, the second read of an attempt, its entry posted when its bounds are the
    * reference's; its frames analysed (but a shot lost: it is due too soon, and read again later). */
@@ -447,7 +449,8 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
         if (held) await held
         const k0 = performance.now()
         const ref = i === undefined ? undefined : oracle.shots[i]!.why
-        const sh = await shadow!.judge(a, b, base, shadowNext).catch((error: unknown) => ({ a, b, failed: error instanceof Error ? error.message : String(error) }))
+        const s0 = sought
+        const sh = await shadow!.judge(a, b, base, shadowNext, () => !stopped && sought === s0).catch((error: unknown) => ({ a, b, failed: error instanceof Error ? error.message : String(error) }))
         shadowed.push({ ...sh, ...(ref !== undefined && { ref }) })
         // (a shot too long for the shadow: the linking's wait stands in for it, as with the shadow off)
         linked = !('stage' in sh && sh.stage === 'long')
@@ -638,6 +641,8 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
   /** Where the play head is now: media ms, whether it plays, and the player's late and dropped outputs so far. */
   let heldBefore = 0
   const tell = (h: Head, lateSoFar = late) => {
+    // (wire3) the viewer sought (back, or on by more than play moves between two words): the shadow's shot is given up
+    if (h.ms < head.ms - 500 || h.ms > head.ms + 5000) sought++
     late = Math.max(late, lateSoFar)
     // the time held by the player since the last word of the page: a window held half its play counts no speed
     const heldNow = gate.stats().ms

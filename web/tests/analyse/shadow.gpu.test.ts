@@ -36,7 +36,7 @@ beforeAll(async () => {
 })
 afterAll(async () => { if (have) { await page?.close(); await browser?.close() } })
 
-const shadowTab = async (power: string, a: number, b: number, fault: boolean | 'uncaught' | 'gone' = false) => await page.evaluate(([p, x, y, f]) => (window as unknown as { shadow: { shadowTab: (p: string, file: string, a: number, b: number, f: boolean | 'uncaught' | 'gone') => Promise<unknown> } }).shadow.shadowTab(p, 'ep.mkv', x, y, f), [power, a, b, fault] as const) as Result
+const shadowTab = async (power: string, a: number, b: number, fault: boolean | 'uncaught' | 'gone' | 'reread' = false) => await page.evaluate(([p, x, y, f]) => (window as unknown as { shadow: { shadowTab: (p: string, file: string, a: number, b: number, f: boolean | 'uncaught' | 'gone' | 'reread') => Promise<unknown> } }).shadow.shadowTab(p, 'ep.mkv', x, y, f), [power, a, b, fault] as const) as Result
 
 // (wire3, the review of 5c6c457, 10: the test of 240 checked only the constant) a shot of 241 frames reaches the
 // shadow's judge: it is `long`, not linked, and its scout's kept cells are all let go
@@ -108,6 +108,17 @@ describe.skipIf(!have).for(['default', 'low-power'] as const)('the shadow on %s'
     expect(r.judged.reason).toMatch(/^given up: /)
     expect(r.passes).toBe(30)
     expect(r.uncaptured).toEqual([])
+  })
+
+  // (wire3, the review of 7af19b1, B7) the shot linked from the first read's kept luma and from a second read of its
+  // own (the fallback): the same tracks, tau and shares to the bit
+  it.skipIf(power === 'low-power')('shot 43 from the kept luma and from a second read: the same to the bit', { timeout: 600_000 }, async () => {
+    const kept = await shadowTab(power, 5303, 5350)
+    const again = await shadowTab(power, 5303, 5350, 'reread')
+    writeResult(`shadow-reread-${power}.json`, { kept, again })
+    expect(kept.judged.frames.read2).toBe(0)
+    expect(again.judged.frames.read2).toBe(48)
+    for (const k of ['stage', 'reason', 'tracks', 'tau', 'shares'] as const) expect(again.judged[k]).toEqual(kept.judged[k])
   })
 
   it.skipIf(power === 'low-power')('shot 43: the shares send it to layers', { timeout: 600_000 }, async () => {

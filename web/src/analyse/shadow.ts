@@ -81,6 +81,8 @@ export type Shadowed = {
   /** ms of each part, the frames each read read, the frames kept at most (float32 and half luma; RGBA) */
   ms: Record<'cells' | 'read2' | 'chains' | 'tracks' | 'read3' | 'order', number>, frames: { read2: number, read3: number, kept: number }
   longestGpu: number
+  /** (wire3) the cards' submits, and how many of them waited on the player's word first (all) */
+  paced: { submits: number, paced: number }
 }
 
 /** (wire3, the review of 5c6c457, 5) Every buffer of the lists let go, the lists emptied. A list may have holes: a
@@ -113,7 +115,9 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
   let sink: ((n: number, rgba: GPUBuffer, kind: Kind) => void) | undefined
   const src = await frameSource(g, feed, { gate, onCard: (n, rgba, kind) => sink?.(n, rgba, kind) })
   let longestGpu = 0
-  const held = () => gate() ?? Promise.resolve()
+  // (wire3, the review of 5c6c457, 7) what every submit of the cards waits on: the player's word
+  const pace = () => gate()
+  const held = () => pace() ?? Promise.resolve()
 
   /** frames a .. b (the file's numbers) read in order, a chunk at a time, each handed to `each` (its index in the shot);
    * false when the source refused a range */
@@ -140,7 +144,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
   const judge = async (a: number, b: number, base: number, s: Scouted): Promise<Shadowed> => {
     const { value: got, thrown, errors } = await caught(g, () => linked(a, b, base, s))
     if (errors.length) {
-      return { a, b, stage: 'failed', reason: `could not run: ${errors[0]!.split('\n')[0]}`, tracks: [], ms: got?.ms ?? { cells: 0, read2: 0, chains: 0, tracks: 0, read3: 0, order: 0 }, frames: got?.frames ?? { read2: 0, read3: 0, kept: 0 }, longestGpu }
+      return { a, b, stage: 'failed', reason: `could not run: ${errors[0]!.split('\n')[0]}`, tracks: [], ms: got?.ms ?? { cells: 0, read2: 0, chains: 0, tracks: 0, read3: 0, order: 0 }, frames: got?.frames ?? { read2: 0, read3: 0, kept: 0 }, longestGpu, paced: got?.paced ?? { submits: 0, paced: 0 } }
     }
     if (thrown !== undefined) throw thrown
     return got!
@@ -150,7 +154,9 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
     const count = b - a + 1
     const ms = { cells: 0, read2: 0, chains: 0, tracks: 0, read3: 0, order: 0 }
     const frames = { read2: 0, read3: 0, kept: 0 }
-    const out = (stage: Stage, reason: string, more: Partial<Shadowed> = {}): Shadowed => ({ a, b, stage, reason, tracks: [], ms, frames, longestGpu, ...more })
+    const paced = { submits: 0, paced: 0 }
+    const tally = (x: { submits: number, paced: number }) => { paced.submits += x.submits; paced.paced += x.paced }
+    const out = (stage: Stage, reason: string, more: Partial<Shadowed> = {}): Shadowed => ({ a, b, stage, reason, tracks: [], ms, frames, longestGpu, paced, ...more })
     if (!linkable(count)) {
       for (const c of s.cells ?? []) c?.destroy()
       return out('long', `${count} frames, over ${LONGEST}: not linked in the shadow (the memory of its two lumas)`)
@@ -164,6 +170,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
     const cells: Float32Array[][] = pairs.map(() => [])
     try {
       for (const piece of piecesOf(sizes, Math.min(CELLS_PIECE, device.limits.maxBufferSize))) {
+        await held()
         const total = piece.reduce((x, q) => x + sizes[q]!, 0)
         const staging = device.createBuffer({ size: total, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
         try {
@@ -216,7 +223,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
       const trackPairs: TrackPair[] = pairs.map((p, q) => ({ matrices: linkPairs[q]!.matrices, models: p.candidates.map((x) => x.model), supports: linkPairs[q]!.supports.map((v, k) => (k ? v : shareOf(p.candidates[0]!.support))) }))
       const zero = new Float32Array(CELLS)
       const linked = Array.from({ length: pairs.length + 1 }, (_, q) => f16[q * stride]!)
-      const chainCard = await cardOn(g, linked, tau, (q, k) => cells[q]?.[k] ?? zero)
+      const chainCard = await cardOn(g, linked, tau, (q, k) => cells[q]?.[k] ?? zero, undefined, pace)
       let tracks: Track[]
       try {
         const ch = await chains(chainCard, linkPairs, stride === 1 && !s.noise!.stepped)
@@ -225,7 +232,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
         longestGpu = Math.max(longestGpu, chainCard.stats.longestGpu)
         await held()
         t0 = performance.now()
-        const card = await cardOn(g, f16, tau, () => zero)
+        const card = await cardOn(g, f16, tau, () => zero, undefined, pace)
         try {
           const merged: Chain<number>[] = []
           for (const c of ch.merged) {
@@ -233,17 +240,20 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
             for (const [q, r] of c.regions) regions.set(q, card.put(await chainCard.region(r)))
             merged.push({ states: c.states, picks: c.picks, regions })
           }
-          const tr = await tracksOn(g, card, f16, (q) => f32s[q]!, tau)
+          const tr = await tracksOn(g, card, f16, (q) => f32s[q]!, tau, pace)
           try {
             tracks = (await estimateOf(tr.ops, trackPairs, merged, rigid, stride, count)).tracks
           } finally {
             longestGpu = Math.max(longestGpu, tr.align.stats.longestGpu, card.stats.longestGpu)
+            tally(tr.align.stats)
             tr.destroy()
           }
         } finally {
+          tally(card.stats)
           card.destroy()
         }
       } finally {
+        tally(chainCard.stats)
         chainCard.destroy()
       }
       ms.tracks = performance.now() - t0
@@ -292,7 +302,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
 
         await held()
         t0 = performance.now()
-        const o = await orderOn(g, tabTable(repairOf(kind!)), { tab: true })
+        const o = await orderOn(g, tabTable(repairOf(kind!)), { tab: true, pace })
         try {
           const frame = (q: number) => bytes.get(q)!
           const noise = await o.noise(frame, tauPairs, tauPairs.map((n) => stepOf(tracks[most]!, n)))
@@ -309,6 +319,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
           longestGpu = Math.max(longestGpu, o.stats.longestGpu)
           return out(stageOf(done.order, done.reason), done.reason, { tracks: briefs, tau: noise.tau, shares })
         } finally {
+          tally(o.stats)
           o.destroy()
         }
       } finally {

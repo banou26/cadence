@@ -2,7 +2,7 @@
  * `TrackOps` of src/link/solve.ts over a shot's every frame. Regions are link1's card's (src/link/card.ts). The
  * contract: out/agents/link2/browser.md. */
 
-import type { Gpu } from '../device.ts'
+import type { Gpu, Pace } from '../device.ts'
 import type { Matrix } from '../seeds/host.ts'
 import type { Card } from './card.ts'
 import type { TrackOps } from './solve.ts'
@@ -29,13 +29,14 @@ export const roundEven = (x: number) => {
 }
 
 /** The ops over `frames` (every frame's f16 luma buffer, two halves a word), their f32 luma (`_measure`'s, one buffer
- * a frame, 1920 x 1080), on `card` (link1's, made over the same frames). */
-export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: (q: number) => GPUBuffer, tau: number) => {
+ * a frame, 1920 x 1080), on `card` (link1's, made over the same frames); (wire3) the alignments' submits wait on `pace`
+ * (the card's on its own). */
+export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: (q: number) => GPUBuffer, tau: number, pace?: Pace) => {
   const { device } = g
   const code = arithmetic + '\n' + voteWgsl + '\n' + tracksWgsl
   const make = (e: string) => pipeline(device, `tracks ${e}`, code, {}, e)
   const pipes = { strict: await make('strict'), free: await make('free'), quarter: await make('quarter'), level: await make('level'), cost: await make('cost'), held: await make('held'), times: await make('times') }
-  const al = await alignOn(g)
+  const al = await alignOn(g, pace)
   const parts = storage(device, 8100 * 3 * 4)
   const mask = storage(device, PW * PH * 4)
   const maps = { a: storage(device, 1920 * 1080 * 4), b: storage(device, 1920 * 1080 * 4) }

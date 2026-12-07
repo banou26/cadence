@@ -68,14 +68,15 @@ const shadowTab = async (power: Power, file: string, a: number, b: number, fault
     if (s.verdict !== 'goes on' || !s.pairs) return { verdict: s.verdict, lumaOff }
     if (fault === true) s.cells![s.pairs.findIndex((p, q) => s.cells?.[q] && p.candidates.length >= 2)]!.destroy()
     const t0 = performance.now()
-    let told = false
+    let told = false, passes = 0
     const sh = await shadowOn(g, feed, () => {
+      passes++
       if (fault === 'uncaught' && !told) { told = true; g.uncaptured.push('an error recorded uncaught') }
       return undefined
     })
     const judged = await sh.judge(a, b, 0, s)
     sh.destroy()
-    return { power, info: g.info, file, a, b, lumaOff, frames: got.luma.length, judged, wall: performance.now() - t0, uncaptured: [...g.uncaptured] }
+    return { power, info: g.info, file, a, b, lumaOff, frames: got.luma.length, judged, passes, wall: performance.now() - t0, uncaptured: [...g.uncaptured] }
   } finally {
     g.device.destroy()
   }

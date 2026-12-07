@@ -5,7 +5,7 @@
  * did this on the host in doubles, one read-back a step) and the float32 offset as the reference does: one read-back a
  * submit of chunks, the chunks of a submit by its measured time. The contract: out/agents/link2/browser.md. */
 
-import type { Gpu } from '../device.ts'
+import type { Gpu, Pace } from '../device.ts'
 import type { Matrix } from '../seeds/host.ts'
 
 import { bind, pipeline, storage, uniform } from '../device.ts'
@@ -99,7 +99,7 @@ export const packOf = (cost: (u: number) => number, u0: number, count: number, r
 /** Chunks of jobs one read-back ends at most (their job words and states side by side, 1024 bytes each). */
 const CHUNKS = 64
 
-export const alignOn = async (g: Gpu) => {
+export const alignOn = async (g: Gpu, pace?: Pace) => {
   const { device } = g
   const code = arithmetic + '\n' + measureWgsl
   const make = (e: string) => pipeline(device, `measure ${e}`, code, {}, e)
@@ -114,13 +114,18 @@ export const alignOn = async (g: Gpu) => {
   // _measure's jobs read frames of their own: their maps side by side (4 at most a chunk)
   const arena = { a: storage(device, 4 * 1920 * 1080 * 4), b: storage(device, 4 * 1920 * 1080 * 4) }
   const wmaps = storage(device, MOST * 540 * 960 * 4)
-  const stats = { calls: 0, steps: 0, reads: 0, submits: 0, wall: 0, longestSubmit: 0, longestGpu: 0, longestFirst: 0, longestEstimate: 0, timed: 0, corrected: 0, packs: true, longestOf: { prep: 0, sums: 0, step: 0 } }
+  const stats = { calls: 0, steps: 0, reads: 0, submits: 0, wall: 0, longestSubmit: 0, longestGpu: 0, longestFirst: 0, longestEstimate: 0, timed: 0, corrected: 0, paced: 0, packs: true, longestOf: { prep: 0, sums: 0, step: 0 } }
   // a submit of one step on a slow card timed on the GPU's clock (where the adapter has timestamps)
   const query = g.timestamps ? device.createQuerySet({ type: 'timestamp', count: 2 }) : undefined
   const resolved = query && device.createBuffer({ size: 16, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC })
   const stampRead = query && device.createBuffer({ size: 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
   const timedSubmit = async (e: GPUCommandEncoder, first = false, what?: 'prep' | 'sums' | 'step') => {
     if (query) { e.resolveQuerySet(query, 0, 2, resolved!, 0); e.copyBufferToBuffer(resolved!, 0, stampRead!, 0, 16) }
+    if (pace) {
+      stats.paced++
+      const w = pace()
+      if (w) await w
+    }
     const s0 = performance.now()
     device.queue.submit([e.finish()])
     stats.submits++
@@ -281,6 +286,11 @@ export const alignOn = async (g: Gpu) => {
           }
           stats.corrected++
         }
+      }
+      if (pace) {
+        stats.paced++
+        const w = pace()
+        if (w) await w
       }
       const e = device.createCommandEncoder()
       e.copyBufferToBuffer(stateBuf, 0, staging, 0, 1024 * group.length)

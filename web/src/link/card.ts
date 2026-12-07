@@ -2,7 +2,7 @@
  * luma frames. Carries and keeps are queued and go with the next read-back; `ask` is one submit and one read-back: the
  * region's sum and every vote asked. Contract: out/agents/link1/browser.md. */
 
-import type { Gpu } from '../device.ts'
+import type { Gpu, Pace } from '../device.ts'
 import type { Matrix } from '../seeds/host.ts'
 import type { Ask, Ops } from './chains.ts'
 
@@ -57,13 +57,14 @@ export type Card = Ops<number> & {
   arith: (pairs: Float32Array) => Promise<Float32Array>
   /** (wire2) every submit awaited: `lastGpu` its GPU time where the adapter has timestamps (else -1), `lastWall` its wall
    * time from its submit to its work done */
-  stats: { asks: number, reads: number, submits: number, gpuMs: number, longestGpu: number, lastGpu: number, ownedLongest: number, lastWall: number, longestWall: number, timed: number, awaited: number }
+  stats: { asks: number, reads: number, submits: number, gpuMs: number, longestGpu: number, lastGpu: number, ownedLongest: number, lastWall: number, longestWall: number, timed: number, awaited: number, paced: number }
   destroy: () => void
 }
 
 /** The ops over `lum` (the linked frames' luma buffers, two halves a word) of a shot whose pairs' decisive cells are
- * `decisive(q, k)` (f32, 135 x 240) with their sums. `tau` the shot's threshold. */
-export const cardOn = async (g: Gpu, lum: GPUBuffer[], tau: number, decisive: (q: number, k: number) => Float32Array, batch = SLOTS) => {
+ * `decisive(q, k)` (f32, 135 x 240) with their sums. `tau` the shot's threshold. (wire3) `pace` waited on before each
+ * submit (the player's word). */
+export const cardOn = async (g: Gpu, lum: GPUBuffer[], tau: number, decisive: (q: number, k: number) => Float32Array, batch = SLOTS, pace?: Pace) => {
   if (batch < 1 || batch > SLOTS) throw new Error(`_owned's batch ${batch}: 1 to ${SLOTS}`)
   const { device } = g
   const code = arithmetic + '\n' + voteWgsl
@@ -109,10 +110,15 @@ export const cardOn = async (g: Gpu, lum: GPUBuffer[], tau: number, decisive: (q
     p.setBindGroup(0, bind(device, pipes[entry]!, resources))
     p.dispatchWorkgroups(x, y, z)
   }
-  const stats = { asks: 0, reads: 0, submits: 0, gpuMs: 0, longestGpu: 0, lastGpu: 0, ownedLongest: 0, lastWall: 0, longestWall: 0, timed: 0, awaited: 0 }
+  const stats = { asks: 0, reads: 0, submits: 0, gpuMs: 0, longestGpu: 0, lastGpu: 0, ownedLongest: 0, lastWall: 0, longestWall: 0, timed: 0, awaited: 0, paced: 0 }
   /** submit what is queued with copies of `reads` and wait for them (wire2: a submit with nothing to read too: its work
    * done, on the GPU's clock where the adapter has timestamps, else by the wall) */
   const flush = async (asked: [GPUBuffer, number, number][]) => {
+    if (pace) {
+      stats.paced++
+      const w = pace()
+      if (w) await w
+    }
     const timed = pass !== undefined && query !== undefined
     pass?.end()
     pass = undefined

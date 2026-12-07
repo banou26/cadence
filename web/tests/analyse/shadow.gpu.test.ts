@@ -21,8 +21,8 @@ const have = GOLDEN !== '' && existsSync(join(GOLDEN, 'ep.mkv'))
 
 type Brief = { model: string, support: number, holds: number }
 type Result = {
-  lumaOff: number, frames: number, verdict?: string, uncaptured: string[],
-  judged: { stage: string, reason: string, tracks: Brief[], tau?: number, shares?: number[], frames: { read2: number, read3: number, kept: number }, longestGpu: number },
+  lumaOff: number, frames: number, verdict?: string, uncaptured: string[], passes: number, wall: number,
+  judged: { stage: string, reason: string, tracks: Brief[], tau?: number, shares?: number[], frames: { read2: number, read3: number, kept: number }, longestGpu: number, paced: { submits: number, paced: number } },
 }
 
 let browser: Browser, page: Page
@@ -57,6 +57,11 @@ describe.skipIf(!have).for(['default', 'low-power'] as const)('the shadow on %s'
     // what each read kept: the shot twice (second read), then only the frames tau and the evidence read (third)
     expect(j.frames.read2).toBe(14)
     expect(j.frames.kept).toBe(14)
+    // (wire3, the review of 5c6c457, 7) every submit of the chains, the tracks and the order waited on the player's word
+    expect(j.paced.submits).toBeGreaterThan(20)
+    expect(j.paced.paced).toBe(j.paced.submits)
+    // (the shadow's own passes of the player's word, counted by the harness: the cards' and its reads')
+    expect(r.passes).toBeGreaterThan(j.paced.submits)
     if (power === 'low-power') expect(j.longestGpu).toBeLessThan(100)
   })
 

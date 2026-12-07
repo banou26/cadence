@@ -2940,3 +2940,190 @@ not a bound (spec 3: the tab's frames are not the reference's).
 its file green after it), and the analyst's "the check passes on this card" on the 5090 (two marks a fraction of a
 millisecond apart read equal, 331.8 and 331.8, against a strict "less than"; the check itself ran and was exact; the
 test passes alone).
+
+## wire2's shadow repaired; the tab's own linking profiled and made cheaper (wire3, 2026-12-07)
+
+### Part A: the review of 5c6c457, its ten repairs (out/agents/lead/review-5c6c457.txt, "Repair soon")
+
+Each a commit with a test that was red with the repair undone (a snapshot of the tree with the old lines put back, or
+a named mutation), green with it:
+
+1. 5f38a62: a shadow that cannot start (its module not fetched, `luma32` not compiling, its decoder refused) is off,
+   its words in `stats().shadow.why`; the oracle's analysis goes on (it ended it before: nothing converted). GPU test
+   with `shadow: 'broken'` (red: "analyst: luma32: error ...").
+2. e243ace: `device.ts caught`: internal, out-of-memory and validation scopes, and the device's uncaught errors of the
+   time; the shadow's judge uses it (an internal error or a late uncaught one kept a stage made of unwritten
+   buffers). Unit tests (a made up device) and a GPU test that records an uncaught error mid-shot (red: "moved").
+3. 83764f5: `tracks.ts bandRows/costAfter`: a cost band read under the clock's step counts one step (a 0 made the next
+   band the whole window). Unit test red without the floor.
+4. e3d1686: `measure.ts packerOf/packOf`: a card packs once three lone quarters are timed, stops once two of them and a
+   quarter of them read over 1 ms (one slow reading no longer unpacks the shot; the integrated GPU, whose small
+   chunks read under 1 ms, does not pack: three earlier forms let it pack and ran 130 to 258 ms submits there,
+   MEASURED); a pack grows only from packs that kept to their estimates (twice the median lone quarter, at least one
+   clock step, then twice), a submit over twice the aim ends packing. 8 unit tests, 6 mutations red. 1881-3745 on the
+   5090: 13.1 s against 13.0 at HEAD at the same load; on the AMD part its longest submit 28 ms.
+5. 990db86: `shadow.ts release`: lists with holes let go whole (a refused read threw from `finally`). Unit test.
+6. e3e281e: `piecesOf`: the cells read back in pieces of at most 64 MiB (one buffer passed maxBufferSize from about
+   2,072 candidates), the scout's cells let go in a `finally`. Unit test red without the cap.
+7. 18397f6: `Pace`: every submit of the cards (chains, tracks, alignments, evidence) and every piece of the cells
+   waits on the player's word. GPU test: on shot 204 the cards' submits all passed it, and the harness counts more
+   passes than submits (red with the card's pace taken out: 267 against 549).
+8. 6bd7a79: `loop.ts linkIn`: a shot whose linking (at the shadow's measured ms a frame, 100 before any) would not
+   end before it is due is not linked (`behind`, the linking's wait in its place), so its time no longer makes the
+   oracle's next shots due too soon; `shadow: 'every'` (the measures' question) links every shot, and an analysis that
+   then ends by its speed says "the tab's own analysis (shadow) is too slow here" (`say.ts endedLine`), never "this
+   GPU is too slow". Unit tests (red under two mutations); analyst GPU test (red with the rule off).
+9. 32d400b: the shadow's shot is given up (`left`) at its next submit or read once the viewer seeks (the play head
+   back, or on by over 5 s between two words) or the analysis stops. GPU test (left after 30 passes, 1.2 s against
+   3.3 for the whole shot; red when the rule is taken out).
+10. 3ab0416: `say.ts shadowAsked` (unit: off unless `?shadow=1` exactly; red under `!== '0'`); the analyst's stats
+    say `why: 'off'` when not asked (GPU); a 241-frame shot through the judge: `long`, every kept cell let go (GPU);
+    1877-27404's exception narrowed to its 46 named frames of track 1 (102 frames over 0.5 px, was 384); `_holds`
+    counted against holds.json, a missing holds.json beside a spread.json an error (red on a golden folder without it).
+And 995a259: the check that could not run says so once (its words are the card's error alone). Left: a late uncaught
+error of the probe can still make the check "could not run" (exact.ts takes the device's uncaught errors from its
+start): awaiting the queue first is a line, but no test can force a late probe error short of a fault hook in the
+probe; the safe side.
+
+### The profile (out/agents/wire3/profile.md; `tools/profile.ts`, `Shadowed.cost`)
+
+Upper bounds, the card shared (steady2, split1) and the CPU loaded by others. A linked shot cost 114 to 119 ms a frame
+on the 5090. Waiting on awaited submits: 48 (episode) and 71 (Log Horizon) ms a frame, against 3.5 and 9.8 ms of the
+card's own time; the host's JavaScript 3 to 5. An awaited submit costs about 2.5 ms in this Chrome whatever it holds
+(`roundTrips`, both adapters, median), a second wait right after the first almost nothing. The second read 22 to 44
+ms a frame (copy and check), the third 14 to 18. Log Horizon falls behind not by a dearer frame but by the share of
+frames linked: about 1,000 a minute of film against 320.
+
+### The cuts (same results; each with the golden tests at their bounds)
+
+- Cut 1 (1fb5737): an alignment's first submit carries the card's queued level passes (`card.take`), its group's last
+  submit copies the states for the read-back: two awaited submits fewer a call. Tracks' submits a frame 7.38 -> 5.3,
+  tracks 33.6 -> 26.9 ms a frame (Log Horizon's first minute, arms alternated, load 20 to 80: bounds).
+- Cut 2 (81bed2c): with the shadow on the analyst makes each frame's float32 luma from its first read (`luma32` on the
+  source's RGBA, beside the half one) and keeps it with the frame's luma; the shadow links from them and reads no
+  shot a second time. Memory: 12.4 MB a frame of the frames in hand (the luma budget's 280 frames: 3.5 GB) instead of
+  the analyst's 1.2 GB plus 3.0 GB of a 240-frame second read.
+- 7af19b1 (a repair of cut 2, measured): counted like the half luma, the analyst's 400 frames of half and float32
+  luma took the GPU process to 8,523 MiB in the episode's arm on 2 cores (over the 8 GiB a process may take here);
+  a kept float32 frame now counts as two half ones, the budget grows by 240 frames of them (the memory of wire2's
+  second read), and a shot past 240 frames lets its float32 luma go at once (the shadow will not link it).
+- Cut 3 (04e2623): the evidence's slowest ms a row of each kind kept for the shadow's life (each shot learnt it again
+  from bands of 64 rows, an awaited submit each).
+- 58340fd: `cli.shares` one port in `src/gate/order.ts` (`sharesPlan`, `sharesOf`), the shadow's; the harness's
+  replays (fed the reference's picks and tau) keep their own loop.
+- Tried and dropped: estimating a new chunk's sums by the dearest chunk of its level (it would let one pack run 100
+  times its estimate where a search's mask follows a small region at the same level).
+
+### Log Horizon's four shots (wire2's whole run against run 1878)
+
+- 13828 (converted, the tab stops it): the same three tracks (supports 0.071 / 0.077, 0.048 / 0.050); its second
+  translation's share 0.57% on the tab's frames, 0.42% on the reference's. The port is the reference's to 2e-6 on its
+  own frames: the tab's frames.
+- 16738 (converted, the tab stops it): the tab finds two more translations (supports 0.008 and 0.005, near the tracks'
+  floor), one carrying 1.60%. The tab's frames give its candidates and chains; the reference's own instability there is
+  not measured (a `spread` of that shot would say).
+- 8810 (converted): 324 frames, over the shadow's 240: not linked, the port's own bound (memory). Cut 2 removed the
+  second read whose memory set it; the bound can be measured again and raised.
+- 31170 (the reference stopped it, the tab sends it on): the same two tracks (0.108 and 0.007); the still part 0.45%
+  on the tab's frames, 0.54% on the reference's: the tab's frames, near the bound (the reference then refused layers
+  for a tear and kept the original).
+
+### What a further five times would take (for the lead and the owner: nothing of it built)
+
+From about 59 ms a frame alone on Log Horizon after cuts 1 to 3 (an estimate from the profile: 91 measured by wire2
+less the second read, a quarter of the tracks' waits and half the evidence's), to about 12. Log Horizon on 2 cores
+needs about 29 (estimate, no-layers.md (d)); the episode about 113 on average, less in its busy second half.
+- EXACT, structural (no result changes, the player's frames to be measured): the chains' follows of two seeds
+  interleaved, their asks in one submit (a follow redone when the first's kept chain uses a candidate the second
+  looked at): chains about half, -10 ms; the alignments' and the evidence's submits queued without awaiting each, the
+  queued work bounded by the aim (40 ms), awaited once: tracks and evidence about -40%, -15 ms.
+- CHANGING RESULTS, each to be measured against the reference on the 41 golden order cases and both whole episodes:
+  (1) the evidence on the kept luma instead of RGBA bytes (no third read: -14 ms; the lighting's colour test goes,
+  the shares near 0.5% move); (2) fewer seeds followed (candidates of support under twice SEED left out: chains
+  -40 to 60%, -8 to -12 ms; small second motions missed, which sends a shot to `moved` that the reference refuses:
+  the dangerous direction, to be paired with a refusal when a pair's candidates are many); (3) at most three tracks
+  searched, a shot with a fourth refused (`repeat`) rather than moved (-10 to -12 ms on Log Horizon, 25 of its 327
+  linked shots have more than three; the safe direction: conversions lost, none made wrongly); (4) linking at half
+  size (the card's own time is 9 of the 59 ms: -7 ms; matrices off by more than the 0.05 px the tests hold).
+- Together about 59 -> 12 ms a frame on Log Horizon; the exact ones alone about 59 -> 34.
+
+### The real play (tools/ahead.ts, 2 cores, the shadow `every`: every shot linked, as wire2's arms; `logs/arms.txt`)
+
+Five minutes from the first frame, arms alternated, no other agent's job on the card, load 2.4 to 7 (at 04e2623):
+the reference episode 1.59 times play with the shadow, 185.6 s ahead at 5 minutes (wire2: 1.27, 101.8), 2.33 and 402 s
+without (wire2: 2.21, 365); Log Horizon 1.55 and 167 s without (wire2: 1.26), with the shadow its speed rule ended it
+in its first windows (0.31 and 0.39 of play; wire2: 0.16 and 0.27), linking 137 ms a frame in play (wire2: 225).
+Late and dropped outputs 0 in every arm. The GPU process peaked at 8,523 MiB in the episode's arm with the shadow:
+repaired (7af19b1, then 10c9ebb and 8161520, see below).
+
+The whole reference episode, 2 cores, shadow on (every shot linked), each run its own timing arm:
+
+| commit | load | ahead to its end | lead at 5, 10, 15 min (s) | analysed | speed | late, dropped | GPU peak MiB | linking ms a frame |
+|---|---|---|---|---|---|---|---|---|
+| 7af19b1 | 4 to 27.6 | no: gone at 18 min, ended | 27, 72, 59 | 69.8% | 0.70 | 0, 0 | 7,834 | 91.5 |
+| 8161520 | 2.0 to 8.4 | YES (all of it at 18.5 min, 23 s ahead at the end) | 119, 312, 263 | 100% | 1.31 | 0, 0 | 9,422 (over 8 GiB) | 74.5 |
+| 0e1dbb6 | 6.3 to 23.5 | no: gone at 18 min, ended | 22, 24, 81 | 63.8% | 0.64 | 5,436, 5,425 | 8,593 (over) | 110.8 |
+| b4887e2 | (owed: after off1's episodes, shadow on, then off at the same load) | | | | | | | |
+
+7af19b1 held the first read to 48 frames ahead of a linked shot (the review of 7af19b1, B3: the kept float32 luma
+counted in the luma budget); 10c9ebb kept it apart, 8161520 bounded it to 240 frames (a frame read past them keeps its
+half luma only, its shot read a second time when linked): the run that stayed ahead, but its second reads beside the
+240 kept frames took the process over 8 GiB; 0e1dbb6 let the kept frames go before a second read (still over: the
+reads meanwhile kept new ones), df5e0de keeps none during a second read. The runs at load over 20 are bounds; the
+player's 5,436 late outputs came in the run whose load reached 23.5 on 2 cores, and are not yet told apart from the
+switch: a stop mark until a calm run says otherwise.
+
+### The review of 7af19b1 (out/agents/lead/review-7af19b1.txt): B1 to B7
+
+- B1 76b85b8: the mean `linkIn` takes counts only shots linked to their end (`loop.ts linkedWhole`, unit test).
+- B2 eaaa58e: a shot judged `behind` lets its luma go at once (no test of its own: the analyst's luma held is
+  covered by the budget test only).
+- B3 10c9ebb, 8161520: see the real play above.
+- B4 d4181da: nothing is linked while the last window's speed is under 0.75 (`linkIn`, NEAR_SLOWEST; unit test red
+  without it); not measured in an arm with a pause.
+- B5 8d8ddf0: the words "the tab's own analysis (shadow) is too slow here" reach the page with `?shadow=1` too
+  (`weak.ts endedWith`, unit test through `endedLine`).
+- B6 5369b0d: a unit estimated over 1 ms is never packed (`packOf`); on the integrated GPU 1877-27404's longest submit
+  14.2 ms, on the 5090 4.1 ms and 374 submits.
+- B7 63239eb (part): shot 43 linked from the kept luma and from the fallback second read gives the same tracks, tau
+  and shares to the bit. LEFT: `paced === submits` is still by construction (the harness's own count of passes is the
+  test that can fail); the behind test checks neither `ended` nor the lost shots; nothing covers `sought++`.
+
+### For a successor, with `layers` off (the owner's decision of 7 Dec)
+
+- Tools that run the reference in 'auto': only `web/tools/analysis.py` (from a snapshot of the commit it is given:
+  its golden cases change only if made again at a commit after the change). No test of web/ runs the reference.
+- To re-record or port when every `layers` shot plays as the original: tests/golden/oracle-ep.json, record-ep.json,
+  record-ys.json and the golden folders' oracle-*.json, record-*.json (tools/oracle.ts, tools/record.py,
+  tools/golden.py); src/gate/order.ts `orderOf` (cli._order's `layers` branch); src/analyse/shadow.ts `stageOf`;
+  src/analyse/analyst.ts `refStage`; play/main.ts `shadowLine`; src/record/index.ts and src/play/queue.ts (the
+  record's verdicts); tests/gate/order.test.ts and the order's golden cases (out/agents/order1/gold/order: the order
+  and the reason word for word); tests/analyse/shadow.gpu.test.ts (shot 43 goes to `layers`).
+
+### The review of df5e0de (out/agents/lead/review-df5e0de.txt)
+
+- (1) 2fe3beb: the `every` run's assertion is the design's: a kept shot is read again whole (read2 = its count) when
+  some of its frames came past the 240 kept float32 ones, else not at all; at least one is read once.
+- (2) LEFT, to decide by a measurement: one second read starts a chain of them (all kept float32 let go, none kept while
+  `rereading`, so the next shot in the queue is read again too while the read is ahead): cap the first read at the
+  float32 cap while a shot is to be linked, or keep the chain; the 5 minute arm at the tip against e5e9bb3 decides.
+- (3) 22b5490: a shot over 240 frames (`long` for the shadow) sets no second read and lets no float32 go.
+- (4) b4887e2: the kept-luma test named for what it holds (the stage, reason, rounded briefs, tau and shares from the
+  harness's own first read); LEFT: an analyst `every` run against one where every shot is read again, and a test that
+  fails without each of 488, 508, 690, F32_KEPT, 500 and `rereading` (they rest on the measured arms only).
+- Notes C left: a release in the `behind` branch does not wake a waiting read (`roomFor?.()`); with ?shadow=1 the page
+  names the shadow for any end by the speed rule.
+
+### The whole GPU suite at the tip
+
+Group A at 0e1dbb6 (tracks, chains, device, shadow, card: no change after it touches them): 216 passed, 4 skipped, 0
+failed. Group B (the rest) at df5e0de: 431 passed, 18 skipped, 7 failed, every one a timed test at a load of 12 to 22 (other
+agents' episodes): the player's own "plays shots 43 to 46 ... 200 ms of every second" (both adapters) and "the zoom
+246 ... late nowhere" (the shadow off: the load), and four of the analyst's that read nothing in their 20 s (the
+index walk took 22 s); to be run again alone when calm.
+The lead's gate at 13a529e (golden folder out/agents/wire3/golden): GPU 640 passed, 18 skipped, 5 failed, all timed
+tests (the player's "plays shots 43 to 46" on both adapters; the analyst's "beside a playing player", "rule 3" and the
+behind test, which leans on the first read keeping up with a head that plays at once: a test too tight for this
+machine's load, to be made robust); unit 1 failed: chains.test.ts on 1877-894 (a golden shot wire2 added), its `tol`
+1.09e-12 off against an absolute 1e-12 while `expected`, which `tol` follows, is held to 1e-9 of its size: 3e93789
+holds `tol` to the same (0.05 x 1e-9 of the largest shift); the unit project with the golden folder then 604 passed.

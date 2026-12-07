@@ -103,6 +103,9 @@ export const release = (...lists: ({ destroy: () => void } | undefined)[][]) => 
 const stageOf = (order: string[], reason: string): Stage =>
   order[0] === 'moved' ? 'moved' : order[0] === 'layers' ? 'layers' : reason.startsWith('no moving track was found') ? 'none' : reason.startsWith('nothing moves faster') ? 'slow' : 'under'
 
+/** (wire3, cut 2) A shot's luma kept from the first read, frame by frame: half precision (the scout's) and float32. */
+export type Kept = { f16: GPUBuffer[], f32: (GPUBuffer | undefined)[] }
+
 const LEFT = new Error('given up: the viewer sought away, or the analysis stopped')
 
 /** The shadow on the analyst's device: `feed` the file's, `gate` the analyst's (a read waits while it holds);
@@ -131,6 +134,20 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
   }
   const held = () => pace() ?? Promise.resolve()
 
+  /** (wire3, cut 2) a frame's float32 luma (`_measure`'s, src/wgsl/luma32.wgsl) from its RGBA on the card, in a submit
+   * of its own made at once (the source writes its next frame over `rgba` after) */
+  const luma32 = (rgba: GPUBuffer, kind: Kind) => {
+    const l = storage(device, W * H * 4)
+    const enc = device.createCommandEncoder()
+    const pass = enc.beginComputePass()
+    pass.setPipeline(lumaPipe)
+    pass.setBindGroup(0, bind(device, lumaPipe, [rgba, unit, rowBuffer(kind), l]))
+    pass.dispatchWorkgroups(Math.min(65535, Math.ceil(W * H / 256)), Math.ceil(W * H / 256 / 65535))
+    pass.end()
+    device.queue.submit([enc.finish()])
+    return l
+  }
+
   /** frames a .. b (the file's numbers) read in order, a chunk at a time, each handed to `each` (its index in the shot);
    * false when the source refused a range */
   const readShot = async (a: number, b: number, each: (k: number, rgba: GPUBuffer, kind: Kind) => void, luma?: GPUBuffer[], took?: (ms: Record<string, number>) => void) => {
@@ -155,10 +172,11 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
    * the device's uncaught errors watched meanwhile (src/device.ts `caught`): an error of the card there ends the shot's
    * linking, its words kept (and added to the device's uncaptured errors: the scopes also catch what the analyst's
    * other work on the device does meanwhile). (wire3) `wanted` is asked before each submit and read: once false, the
-   * shot's linking ends there, `left` (a seek or a stop then waits for one submit, not for the shot). */
-  const judge = async (a: number, b: number, base: number, s: Scouted, wanted: () => boolean = () => true): Promise<Shadowed> => {
+   * shot's linking ends there, `left` (a seek or a stop then waits for one submit, not for the shot); (wire3, cut 2)
+   * `kept`: the shot's half and float32 luma from the first read, the caller's (not let go here): no second read. */
+  const judge = async (a: number, b: number, base: number, s: Scouted, wanted: () => boolean = () => true, kept?: Kept): Promise<Shadowed> => {
     gone = () => !wanted()
-    const { value: got, thrown, errors } = await caught(g, () => linked(a, b, base, s)).finally(() => { gone = () => false })
+    const { value: got, thrown, errors } = await caught(g, () => linked(a, b, base, s, kept)).finally(() => { gone = () => false })
     if (errors.length) {
       return { a, b, stage: 'failed', reason: `could not run: ${errors[0]!.split('\n')[0]}`, tracks: [], ms: got?.ms ?? { cells: 0, read2: 0, chains: 0, tracks: 0, read3: 0, order: 0 }, frames: got?.frames ?? { read2: 0, read3: 0, kept: 0 }, longestGpu, paced: got?.paced ?? { submits: 0, paced: 0 } }
     }
@@ -167,7 +185,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
     return got!
   }
 
-  const linked = async (a: number, b: number, base: number, s: Scouted): Promise<Shadowed> => {
+  const linked = async (a: number, b: number, base: number, s: Scouted, kept?: Kept): Promise<Shadowed> => {
     const count = b - a + 1
     const ms = { cells: 0, read2: 0, chains: 0, tracks: 0, read3: 0, order: 0 }
     const frames = { read2: 0, read3: 0, kept: 0 }
@@ -217,26 +235,21 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
     }
     ms.cells = performance.now() - t0
 
-    // the second read: every frame's half and float32 luma
+    // the second read: every frame's half and float32 luma; (wire3, cut 2) none where the first read's are kept
     t0 = performance.now()
-    const f16: GPUBuffer[] = [], f32s: GPUBuffer[] = []
-    const free = () => release(f16, f32s)
+    const own = !(kept && kept.f16.length === count && kept.f32.length === count && kept.f32.every((x) => x))
+    const f16: GPUBuffer[] = own ? [] : [...kept!.f16], f32s: GPUBuffer[] = own ? [] : kept!.f32.map((x) => x!)
+    const free = () => { if (own) release(f16, f32s); else { f16.length = 0; f32s.length = 0 } }
     try {
-      const ok = await readShot(base + a, base + b, (k, rgba, kind) => {
-        const l = storage(device, W * H * 4)
-        const enc = device.createCommandEncoder()
-        const pass = enc.beginComputePass()
-        pass.setPipeline(lumaPipe)
-        pass.setBindGroup(0, bind(device, lumaPipe, [rgba, unit, rowBuffer(kind), l]))
-        pass.dispatchWorkgroups(Math.min(65535, Math.ceil(W * H / 256)), Math.ceil(W * H / 256 / 65535))
-        pass.end()
-        device.queue.submit([enc.finish()])
-        f32s[k]?.destroy()
-        f32s[k] = l
-      }, f16, (t) => add('read2', t, ['decode', 'copy', 'check', 'luma', 'wall']))
-      frames.read2 = count
-      ms.read2 = performance.now() - t0
-      if (!ok || f16.length !== count) return out('unreadable', 'the second read was refused')
+      if (own) {
+        const ok = await readShot(base + a, base + b, (k, rgba, kind) => {
+          f32s[k]?.destroy()
+          f32s[k] = luma32(rgba, kind)
+        }, f16, (t) => add('read2', t, ['decode', 'copy', 'check', 'luma', 'wall']))
+        frames.read2 = count
+        ms.read2 = performance.now() - t0
+        if (!ok || f16.length !== count) return out('unreadable', 'the second read was refused')
+      }
       frames.kept = count
 
       // the chains (link1) over the linked frames, then the tracks (link3) over every frame
@@ -363,6 +376,6 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
     unit.destroy()
     for (const r of rows.values()) r.destroy()
   }
-  return { judge, destroy }
+  return { judge, luma32, destroy }
 }
 export type Shadow = Awaited<ReturnType<typeof shadowOn>>

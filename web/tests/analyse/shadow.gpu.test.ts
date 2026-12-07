@@ -66,8 +66,9 @@ describe.skipIf(!have).for(['default', 'low-power'] as const)('the shadow on %s'
     expect(j.tau).toBeGreaterThanOrEqual(3 / 255)
     expect(j.shares![1]).toBe(1)
     expect(j.shares![0]).toBeLessThan(0.005)
-    // what each read kept: the shot twice (second read), then only the frames tau and the evidence read (third)
-    expect(j.frames.read2).toBe(14)
+    // what each read kept: the shot's luma from the first read (wire3, cut 2: no second read), then only the frames tau
+    // and the evidence read (third)
+    expect(j.frames.read2).toBe(0)
     expect(j.frames.kept).toBe(14)
     // (wire3, the review of 5c6c457, 7) every submit of the chains, the tracks and the order waited on the player's word
     expect(j.paced.submits).toBeGreaterThan(20)

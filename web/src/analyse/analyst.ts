@@ -287,7 +287,14 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
       pump()
     }
   }
+  // (wire3, cut 2) with the shadow on, every frame's float32 luma made from the first read beside its half one, kept
+  // with it: the shadow then reads no shot a second time
+  const f32Of = new Map<number, GPUBuffer>()
   const onCard = (n: number, buffer: GPUBuffer, kind: Kind) => {
+    if (shadow) {
+      f32Of.get(n - base)?.destroy()
+      f32Of.set(n - base, shadow.luma32(buffer, kind))
+    }
     if (n - base !== direct) return
     direct = undefined
     give(n - base, { kind: 'card', buffer, repair: repairOf(kind) })
@@ -330,15 +337,22 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
   let at = -1
   let roomFor: (() => void) | undefined
 
+  const dropF32 = (f: number) => { f32Of.get(f)?.destroy(); f32Of.delete(f) }
   const release = (h: Held, why: Held['gone']) => {
     for (const l of h.luma) l.destroy()
+    for (let k = 0; k < h.luma.length; k++) dropF32(h.a + k)
     heldLuma -= h.luma.length
     h.luma = []
     h.gone ??= why
   }
-  const take = (h: Held, l: GPUBuffer) => {
+  /** (wire3) the float32 luma of frames no shot in hand holds, let go (a range refused, a restart) */
+  const sweepF32 = () => {
+    for (const f of f32Of.keys()) if (!((cur && f >= cur.a) || hands.some((h) => f >= h.a && f <= h.b!) || lumaEarly.has(f))) dropF32(f)
+  }
+  const take = (h: Held, l: GPUBuffer, f: number) => {
     if (h.gone) {
       l.destroy()
+      dropF32(f)
       heldLuma--
     } else h.luma.push(l)
     toJudge(h)
@@ -373,7 +387,7 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
     const l = lumaEarly.get(f)
     if (l) {
       lumaEarly.delete(f)
-      take(cur!, l)
+      take(cur!, l, f)
     } else owner.set(f, cur!)
     pump()
     roomed()
@@ -445,7 +459,8 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
         if (shadow && r.verdict === 'goes on' && r.pairs && r.noise && r.stride) shadowNext = r
         else for (const c of r.cells ?? []) c?.destroy()
       }
-      release(h, undefined)
+      // (wire3, cut 2) a shot the shadow links keeps its luma until then: the shadow's own frames
+      if (!shadowNext) release(h, undefined)
       // (wire2) the tab's own linking and order, in shadow: the real work in the place of the linking's wait
       let linked = false
       const ref = i === undefined ? undefined : oracle.shots[i]!.why
@@ -460,7 +475,8 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
         if (held) await held
         const k0 = performance.now()
         const s0 = sought
-        const sh = await shadow!.judge(a, b, base, shadowNext, () => !stopped && sought === s0).catch((error: unknown) => ({ a, b, failed: error instanceof Error ? error.message : String(error) }))
+        const kept = { f16: h.luma, f32: h.luma.map((_, k) => f32Of.get(a + k)) }
+        const sh = await shadow!.judge(a, b, base, shadowNext, () => !stopped && sought === s0, kept).catch((error: unknown) => ({ a, b, failed: error instanceof Error ? error.message : String(error) }))
         shadowed.push({ ...sh, ...(ref !== undefined && { ref }) })
         // (a shot too long for the shadow: the linking's wait stands in for it, as with the shadow off)
         linked = !('stage' in sh && sh.stage === 'long')
@@ -496,6 +512,7 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
       agree.set(key, (agree.get(key) ?? 0) + 1)
     } else counts.long++
     release(h, undefined)
+    sweepF32()
     if (verdict !== 'lost' && verdict !== 'known') {
       analysed = withSpan(analysed, [a, b])
       known.add(a)
@@ -548,6 +565,7 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
     if (cur) release(cur, 'left')
     for (const [k, l] of lumaEarly) { l.destroy(); heldLuma--; lumaEarly.delete(k) }
     owner.clear()
+    sweepF32()
     scan!.restart(f, known.has(f))
     cur = { a: f, whole: known.has(f), luma: [] }
     scanAt = f
@@ -636,7 +654,7 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
         const h = owner.get(f)
         if (h) {
           owner.delete(f)
-          take(h, l)
+          take(h, l, f)
         } else lumaEarly.set(f, l)
       })
       mostLuma = Math.max(mostLuma, heldLuma)
@@ -758,6 +776,7 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
       await scan?.idle()
       for (const h of [cur, ...hands]) if (h) release(h, 'left')
       for (const l of lumaEarly.values()) l.destroy()
+      for (const l of f32Of.values()) l.destroy()
       src?.close()
       againSrc?.close()
       scan?.destroy()

@@ -81,10 +81,10 @@ export type Options = {
 /** (wire3) The longest shot the shadow links (src/analyse/shadow.ts LONGEST; not imported: that module is loaded only
  * with the shadow on) */
 export const SHADOW_LONGEST = 240
-/** (wire3, the review of 7af19b1, B3) Frames of float32 luma kept from the first read at most: a linked shot of 240 and
- * 120 more (3.0 GB: the second read's memory wire2 measured beside the analyst's 400 frames of half luma; 400 frames of
- * both took the GPU process to 8.5 GiB) */
-export const F32_KEPT = 360
+/** (wire3, the review of 7af19b1, B3) Frames of float32 luma kept from the first read at most: one linked shot's worth
+ * (2.0 GB; 400 frames of both lumas took the GPU process to 8.5 GiB, 360 of float32 beside 400 of half to 8.2 GiB:
+ * measured) */
+export const F32_KEPT = 240
 /** (wire3) ms a frame the shadow's linking is taken to cost before it has linked a shot here (wire2 measured 76 to 225) */
 const SHADOW_PRIOR = 100
 /** ms the analyst waits, after the player beside it first lets go, before its probe and its first reads. */

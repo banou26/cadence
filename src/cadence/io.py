@@ -22,6 +22,7 @@ FPS_OUT = Fraction(60000, 1001)
 ROOT = Path(__file__).resolve().parents[2]
 THREADS = 4
 STALL = 120
+EARLY = 16
 WHITE = 65283
 BAYER = (0, 32, 8, 40, 2, 34, 10, 42, 48, 16, 56, 24, 50, 18, 58, 26, 12, 44, 4, 36, 14, 46, 6, 38, 60, 28, 52, 20, 62, 30,
          54, 22, 3, 35, 11, 43, 1, 33, 9, 41, 51, 19, 59, 27, 49, 17, 57, 25, 15, 47, 7, 39, 13, 45, 5, 37, 63, 31, 55, 23,
@@ -112,9 +113,11 @@ def encode(frames: Iterable[Tensor], path: str | Path, fps: Fraction = FPS_OUT, 
     machine is shared. An ffmpeg that takes no frame for `STALL` seconds, or, once the last one is in, whose file
     does not grow for as long (a slow encoder still has its lookahead to encode then, and writes as it goes), is
     stopped and reported: the card's encoder was seen spinning forever after a few frames with the machine under
-    load, and hanging, asleep, after an error. Raises
-    `EncoderError` when ffmpeg fails or is stopped. With `size` (H, W) the frames come converted already, as
-    `yuv420` makes them, on the host: the thread that runs this then only feeds ffmpeg.
+    load, and hanging, asleep, after an error. One that fails or is stopped while it has taken `EARLY` frames or fewer
+    (the card's encoder, at a session's start, now and then hangs once its file's header is written, or ends at once:
+    6 sessions in 30 on 7 Dec) is started once more and given those frames again. Raises `EncoderError` when ffmpeg
+    fails or is stopped. With `size` (H, W) the frames come converted already, as `yuv420` makes them, on the host:
+    the thread that runs this then only feeds ffmpeg.
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -128,42 +131,83 @@ def encode(frames: Iterable[Tensor], path: str | Path, fps: Fraction = FPS_OUT, 
     else:
         source = ['-pix_fmt', 'yuv420p', *tags]
         codec = [*review, '-c:v', 'libx264', '-preset', 'slow', '-crf', '12', '-threads', str(THREADS)]
-    process, due, written = None, [None], [None]
+    due, written = [None], [None]
 
-    def watch() -> None:
+    def watch(process: subprocess.Popen) -> None:
         while process.poll() is None:
             if written[0] is not None and (grown := path.stat().st_size if path.exists() else 0) > written[0]:
                 written[0], due[0] = grown, time.time() + STALL
             if due[0] is not None and time.time() > due[0]:
                 process.kill()
             time.sleep(min(5.0, STALL / 4))
-    try:
-        for frame in frames:
-            if process is None:
-                h, w = size or frame.shape[-2:]
-                process = subprocess.Popen(
-                    ['ffmpeg', '-v', 'error', '-y', '-f', 'rawvideo', *source, '-s', f'{w}x{h}',
-                     '-r', f'{fps.numerator}/{fps.denominator}', '-i', '-', *codec, str(path)],
-                    stdin=subprocess.PIPE,
-                )
-                threading.Thread(target=watch, daemon=True).start()
-            if size:
-                data = frame.numpy()
-            elif lossless:
-                frame = frame if frame.dtype == torch.uint16 else to_u16(frame)
-                data = frame.permute(1, 2, 0).contiguous().cpu().numpy().astype('<u2').tobytes()
-            else:
-                data = yuv420(frame).cpu().numpy().tobytes()
-            due[0] = time.time() + STALL
+
+    def start(h: int, w: int) -> subprocess.Popen:
+        path.unlink(missing_ok=True)
+        due[0] = written[0] = None
+        process = subprocess.Popen(
+            ['ffmpeg', '-v', 'error', '-y', '-f', 'rawvideo', *source, '-s', f'{w}x{h}',
+             '-r', f'{fps.numerator}/{fps.denominator}', '-i', '-', *codec, str(path)],
+            stdin=subprocess.PIPE,
+        )
+        threading.Thread(target=watch, args=(process,), daemon=True).start()
+        return process
+
+    def give(process: subprocess.Popen, data) -> bool:
+        due[0] = time.time() + STALL
+        try:
             process.stdin.write(data)
-            due[0] = None
-        if process is None:
-            raise ValueError('no frames to encode')
+        except BrokenPipeError:
+            return False
+        due[0] = None
+        return True
+
+    def shut(process: subprocess.Popen) -> None:
+        try:
+            process.stdin.close()
+        except BrokenPipeError:
+            pass
+
+    def finish(process: subprocess.Popen) -> bool:
         written[0], due[0] = -1, time.time() + STALL
-        process.stdin.close()
-    except BrokenPipeError:
-        pass
-    if process.wait() != 0:
+        shut(process)
+        return process.wait() == 0
+
+    def again(process: subprocess.Popen) -> subprocess.Popen | None:
+        """A second ffmpeg given the frames the first took, when it took `EARLY` or fewer; None when it took more or the
+        second fails too."""
+        shut(process)
+        process.wait()
+        if kept is None:
+            return None
+        process = start(*shape)
+        if all(give(process, data) for data in kept):
+            return process
+        shut(process)
+        return None
+
+    process, kept, shape = None, [], None
+    for frame in frames:
+        if process is None:
+            shape = size or tuple(frame.shape[-2:])
+            process = start(*shape)
+        if size:
+            data = frame.numpy()
+        elif lossless:
+            frame = frame if frame.dtype == torch.uint16 else to_u16(frame)
+            data = frame.permute(1, 2, 0).contiguous().cpu().numpy().astype('<u2').tobytes()
+        else:
+            data = yuv420(frame).cpu().numpy().tobytes()
+        if kept is not None:
+            kept.append(data)
+        if not give(process, data):
+            process, kept = again(process), None
+            if process is None:
+                raise EncoderError(f'ffmpeg failed or stalled writing {path}')
+        if kept is not None and len(kept) > EARLY:
+            kept = None
+    if process is None:
+        raise ValueError('no frames to encode')
+    if not finish(process) and ((process := again(process)) is None or not finish(process)):
         raise EncoderError(f'ffmpeg failed or stalled writing {path}')
 
 

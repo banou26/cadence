@@ -490,6 +490,10 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
         const k0 = performance.now()
         const s0 = sought
         const kept = { f16: h.luma, f32: h.luma.map((_, k) => f32Of.get(a + k)) }
+        // (wire3) a shot some of whose frames came past the F32_KEPT kept is read a second time by the shadow: every
+        // float32 frame kept is let go first, so that read has their memory (beside them it took the GPU process to
+        // 9,422 MiB over the whole episode: measured); the frames read after get theirs again
+        if (kept.f32.some((x) => !x)) for (const f of f32Of.keys()) dropF32(f)
         const sh = await shadow!.judge(a, b, base, shadowNext, () => !stopped && sought === s0, kept).catch((error: unknown) => ({ a, b, failed: error instanceof Error ? error.message : String(error) }))
         shadowed.push({ ...sh, ...(ref !== undefined && { ref }) })
         // (a shot too long for the shadow: the linking's wait stands in for it, as with the shadow off)

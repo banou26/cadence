@@ -3196,3 +3196,49 @@ copy, then the commit on main:
 e5e9bb3 9f64d67, 10c9ebb dd33d19, eaaa58e 9c2ce2d, 76b85b8 44d63c2, 8d8ddf0 4022654, 5369b0d 9ea736c, 8161520 5a697d9,
 63239eb 29b84f9, 0e1dbb6 908b7a8, df5e0de 2f472cd, d4181da ae5b769, 2fe3beb 30e3e57, 22b5490 36f85e5, b4887e2 909164d,
 13a529e 4d83891, 3e93789 5c17cff, ffae753 d91eea1, c281288 fff301c, 62d7724 e1c14c5, 591fc2e 35b0f31, ca7f1f4 a585bc0.
+
+## The analyst's memory repairs pinned by unit tests (web5, 2026-12-08)
+
+wire3's repairs of the kept float32 luma (cut 2) rested on whole-episode runs only: no unit test drove the analyst.
+tests/analyse/analyst.test.ts (5ae297e) does, under Node: analyst.ts itself, its device, probe, check, feed, scout,
+cut scan, frame source and shadow made up (`vi.mock`). Every buffer is counted alive until let go; the made-up shadow
+links from the kept luma when every frame has its float32 (shadow.ts `own`), else reads the shot again and holds its own
+two lumas meanwhile; a kept frame it is handed that the analyst let go is an error. The rules' numbers are written out
+(240, not `F32_KEPT`).
+
+Each repair undone in the working tree (the line on main), the unit suite run, the file restored
+(`out/agents/web5/mutate.py`); before 5ae297e every row was green (321 passed):
+
+| repair | undone | red now |
+|---|---|---|
+| 7af19b1 | 401 removed (a shot past 240 frames keeps its float32) | "(7af19b1) lets its float32 luma go once it passes 240 frames", "(22b5490) ..." |
+| 10c9ebb | 645 back to 7af19b1's budget (`heldLuma + 2 * f32Of.size + CHUNK * 3 > BUDGET + 480`) | "(10c9ebb) apart from the half luma's budget" and the three others of its describe |
+| 8161520 | 87 `F32_KEPT = 360` | "(8161520) kept for 240 frames at most", "(0e1dbb6)", "(df5e0de)" |
+| 0e1dbb6 | 501 removed | "(0e1dbb6) every kept float32 frame let go before a second read" |
+| df5e0de | 307 without `!rereading` | "(df5e0de) none kept while a shot is read again" |
+| 22b5490 | 500 without `count <= SHADOW_LONGEST` | "(22b5490) sets no second read" |
+| eaaa58e (B2) | 488 removed | "(eaaa58e) a shot judged behind lets its half and float32 luma go at once" |
+| 76b85b8 (B1) | 509 back to `if (linked)` | "(76b85b8) the linking's mean counts only the shots linked to their end" |
+| 8d8ddf0 (B5) | 691 back to `o.shadow === 'every'` | "(8d8ddf0) an analysis ended by the speed rule with the shadow on" |
+| `sought++` | 702 removed | "(32d400b) a seek while a shot is linked gives it up", "(76b85b8)" |
+| 6bd7a79 (the rule) | 482 `false &&` (every shot linked) | "(6bd7a79) a shot behind is not linked ... no later shot lost" (lost 240, 248, 448), "(eaaa58e)" |
+
+The behind test's LEFT line: the unit test holds the lost shots (the made-up shadow moves the play head on at 100 ms a
+linked frame) and that nothing ended; `ended` itself needs two windows of 30 s and no mutation shows it red.
+
+**Two faults the reviews named, both real; nothing changed for them.** Each is a skipped test in the file, red today
+and green with the change named (made in the working tree, not kept):
+- (a) a shot judged `behind` lets its luma go (488) but does not wake a read waiting for room (`roomFor?.()`): the
+  read was held at the budget (`heldLuma` 384), the release took it to 284, and it waited through the whole linking's
+  wait (1,350 ms in the test) before reading on. Green with `roomFor?.()` after 488. The release after the scout (478)
+  does the same with the shadow off, as before cut 2 (aa7a7c3:448): the read waits through the 13.5 ms a frame wait.
+- (b) one second read starts a chain of them: a shot B with frames past the 240 kept is read again; 501 lets go every
+  kept float32 frame (those of the next shots read ahead too), and while B is read again (307, `rereading`) the frames
+  the first read hands on get none; so the next shot is read again, and so on while the first read stays ahead. In the
+  test all 15 shots after the two the cap set were read again. Green with 501 and `!rereading` taken out (the memory
+  those two lines bound then comes back). Whether to cap the first read instead is the 5 minute arm's question.
+
+`npm test` 332 passed, 22 skipped (was 321 and 20; the two faults' tests skipped); `npm run check` clean.
+Left, on the card: the real shadow's choice to read again (shadow.ts 244) is held only by the made-up one here; an
+analyst `every` run against one where every shot is read again, and `paced === submits` (by construction), stay as the
+review of df5e0de left them.

@@ -103,7 +103,9 @@ export const tabTable = (repair: Repair) => {
 
 /** The order's card over frames of the reference (`table` its to_float of the 65,536 codes, frames as `frameWords`
  * makes them) or, `tab`, of the tab's own RGBA bytes (`table` from `tabTable`). */
-export const orderOn = async (g: Gpu, table: Float32Array, opt: { tab?: boolean, pace?: Pace } = {}) => {
+/** (wire3, cut 3) `perRow`: the slowest ms a row of each kind measured, kept by the caller across shots (else each
+ * shot learns it again from bands of FIRST rows, a submit each) */
+export const orderOn = async (g: Gpu, table: Float32Array, opt: { tab?: boolean, pace?: Pace, perRow?: Record<string, number> } = {}) => {
   const { device } = g
   const code = arithmetic + '\n' + evidenceWgsl
   const kinds = ['warpRows', 'warpColumns', 'noiseDiff', 'rowCounts', 'rowScan', 'scanRows', 'listRows', 'lightDiff', 'cellMedians', 'pairBits', 'frontCounts'] as const
@@ -114,7 +116,7 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: { tab?: boolean,
   const diff = storage(device, W * H * 16)
   const masks = storage(device, 2 * W * H * 4)
   const rows = storage(device, (2 * H * 16 + 2 * H + 16) * 4)
-  const stats = { reads: 0, submits: 0, paced: 0, waitMs: 0, readBytes: 0, timed: 0, longestGpu: 0, gpuMs: 0, longestOf: {} as Record<string, number>, perRow: {} as Record<string, number>, wall: 0 }
+  const stats = { reads: 0, submits: 0, paced: 0, waitMs: 0, readBytes: 0, timed: 0, longestGpu: 0, gpuMs: 0, longestOf: {} as Record<string, number>, perRow: opt.perRow ?? {} as Record<string, number>, wall: 0 }
   const query = g.timestamps ? device.createQuerySet({ type: 'timestamp', count: 2 }) : undefined
   const resolved = query && device.createBuffer({ size: 16, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC })
   const stampRead = query && device.createBuffer({ size: 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })

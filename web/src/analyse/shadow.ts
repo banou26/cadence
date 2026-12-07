@@ -125,6 +125,8 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
   let sink: ((n: number, rgba: GPUBuffer, kind: Kind) => void) | undefined
   const src = await frameSource(g, feed, { gate, onCard: (n, rgba, kind) => sink?.(n, rgba, kind) })
   let longestGpu = 0
+  // (wire3, cut 3) the evidence's slowest ms a row of each kind, kept for the shadow's life (each shot measured it again)
+  const perRow: Record<string, number> = {}
   // (wire3, the review of 5c6c457, 7 and 9) what every submit of the cards waits on: the player's word; and the
   // shot's `gone`, asked there and before each read: true ends its linking at once
   let gone: () => boolean = () => false
@@ -339,7 +341,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
 
         await held()
         t0 = performance.now()
-        const o = await orderOn(g, tabTable(repairOf(kind!)), { tab: true, pace })
+        const o = await orderOn(g, tabTable(repairOf(kind!)), { tab: true, pace, perRow })
         try {
           const { noise, shares } = await sharesOf(tracks, plan, o, (q) => bytes.get(q)!, held)
           const done = orderOf(tracks, () => shares)

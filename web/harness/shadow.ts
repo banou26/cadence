@@ -61,12 +61,12 @@ const shadowTab = async (power: Power, file: string, a: number, b: number, fault
       const full = new Float32Array(await read(g.device, f32s.get(a + k)!, W * H * 4))
       for (let i = 0; i < half.length; i++) if (f16bits(full[i]!) !== half[i]) lumaOff++
     }
-    for (const x of f32s.values()) x.destroy()
     unit.destroy()
     const sc = await scout(g)
     const s = await sc.run(got.luma, undefined, { seeds: true, keep: true })
-    for (const l of got.luma) l.destroy()
-    if (s.verdict !== 'goes on' || !s.pairs) return { verdict: s.verdict, lumaOff }
+    // (wire3, cut 2) the first read's half and float32 luma kept for the shadow, as the analyst keeps them
+    const free = () => { for (const x of f32s.values()) x.destroy(); for (const l of got.luma) l.destroy() }
+    if (s.verdict !== 'goes on' || !s.pairs) { free(); return { verdict: s.verdict, lumaOff } }
     if (fault === true) s.cells![s.pairs.findIndex((p, q) => s.cells?.[q] && p.candidates.length >= 2)]!.destroy()
     const t0 = performance.now()
     let told = false, passes = 0
@@ -75,8 +75,9 @@ const shadowTab = async (power: Power, file: string, a: number, b: number, fault
       if (fault === 'uncaught' && !told) { told = true; g.uncaptured.push('an error recorded uncaught') }
       return undefined
     })
-    const judged = await sh.judge(a, b, 0, s, () => fault !== 'gone' || passes < 30)
+    const judged = await sh.judge(a, b, 0, s, () => fault !== 'gone' || passes < 30, { f16: got.luma, f32: got.luma.map((_, k) => f32s.get(a + k)) })
     sh.destroy()
+    free()
     return { power, info: g.info, file, a, b, lumaOff, frames: got.luma.length, judged, passes, wall: performance.now() - t0, uncaptured: [...g.uncaptured] }
   } finally {
     g.device.destroy()
@@ -106,28 +107,33 @@ const shadowLong = async (power: Power, frames: number) => {
  * shadow, as the analyst links them: the first read, the scout with its seeds and kept cells, then the shadow; per
  * shot the first read's and the scout's wall and the shadow's account with its cost by stage. Each result posted to
  * $CADENCE_OUT/results/<out> as it comes (a long run keeps what it made). */
-const shadowShots = async (power: Power, file: string, shots: [number, number][], out: string) => {
+const shadowShots = async (power: Power, file: string, shots: [number, number][], out: string, keep = true) => {
   const g = await open(power)
   const done: unknown[] = []
   try {
     const feed = await feedOfMkv(await urlBytes(`/golden/${file}`), [24000, 1001], 'prefer-hardware')
-    const src = await frameSource(g, feed, {})
     const sc = await scout(g)
     const sh = await shadowOn(g, feed, () => undefined)
+    // (wire3, cut 2) each frame's float32 luma from the first read, as the analyst makes it (`keep`)
+    const f32s = new Map<number, GPUBuffer>()
+    const src = await frameSource(g, feed, keep ? { onCard: (n, rgba, kind) => { f32s.get(n)?.destroy(); f32s.set(n, sh.luma32(rgba, kind)) } } : {})
+    const drop = () => { for (const x of f32s.values()) x.destroy(); f32s.clear() }
     for (const [a, b] of shots) {
       const t0 = performance.now()
       const got = await src.range(a, b)
       const t1 = performance.now()
-      if (got.verdict === 'refused') { done.push({ a, b, refused: true }); continue }
+      if (got.verdict === 'refused') { drop(); done.push({ a, b, refused: true }); continue }
       const s = await sc.run(got.luma, undefined, { seeds: true, keep: true })
-      for (const l of got.luma) l.destroy()
       const t2 = performance.now()
+      const free = () => { drop(); for (const l of got.luma) l.destroy() }
       if (s.verdict !== 'goes on' || !s.pairs || !s.noise || !s.stride) {
+        free()
         for (const c of s.cells ?? []) c?.destroy()
         done.push({ a, b, verdict: s.verdict, read1: t1 - t0, scout: t2 - t1 })
         continue
       }
-      const judged = await sh.judge(a, b, 0, s)
+      const judged = await sh.judge(a, b, 0, s, undefined, keep ? { f16: got.luma, f32: got.luma.map((_, k) => f32s.get(a + k)) } : undefined)
+      free()
       done.push({ a, b, verdict: s.verdict, read1: t1 - t0, read1ms: got.ms, scout: t2 - t1, judged, shadow: performance.now() - t2 })
       await fetch(`/out/${out}`, { method: 'POST', body: JSON.stringify({ power, info: g.info, file, done, uncaptured: [...g.uncaptured] }) })
     }

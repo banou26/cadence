@@ -358,9 +358,14 @@ describe.skipIf(!have).for(['default', 'low-power'] as const)('the analyst, %s a
     const behind = shadowed.filter((x) => x.stage === 'behind').map((x) => x.a)
     expect(behind.length).toBeGreaterThan(0)
     for (const a of behind) expect(r.entries.some((e) => e.a === a)).toBe(true)
-    const every = await run({ power, from: FROM, pause: 0, seconds: 20, shadow: 'every' })
+    const every = await run({ power, from: FROM, pause: 0, seconds: 40, shadow: 'every' })
     writeResult(`analyst-shadow-every-${power}.json`, every)
-    expect((every.analyst as unknown as { shadowed: Sh[] }).shadowed.filter((x) => x.stage === 'behind')).toEqual([])
+    const linked = (every.analyst as unknown as { shadowed: (Sh & { frames?: { read2: number, kept: number } })[] }).shadowed
+    expect(linked.filter((x) => x.stage === 'behind')).toEqual([])
+    // (wire3, cut 2) a shot linked from the first read's luma: no second read
+    const read = linked.filter((x) => x.frames && x.frames.kept > 0)
+    expect(read.length).toBeGreaterThan(0)
+    for (const x of read) expect(x.frames!.read2).toBe(0)
   })
 
   it.skipIf(power === 'default')('on the integrated GPU it ends itself by the seeds\' cost within 10 s of Play, every submit under 100 ms', { timeout: 180_000 }, async () => {

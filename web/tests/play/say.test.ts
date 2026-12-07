@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vite-plus/test'
 
-import { exactLine, NO_ADAPTER, NO_WEBGPU, sayOf, webgpuMissing } from '../../src/play/say.ts'
+import { endedLine, exactLine, NO_ADAPTER, NO_WEBGPU, sayOf, webgpuMissing } from '../../src/play/say.ts'
 
 // What the owner's page says a person when it cannot go on (src/play/say.ts, band1): one plain sentence, no stack.
 
@@ -46,5 +46,16 @@ describe('the page\'s line on the card\'s arithmetic check', () => {
     expect(exactLine({ ran: true })).toBe('')
     expect(exactLine({ ran: true, why: 'the card\'s arithmetic is not exact (a sum (1 + 2))' })).toBe('the card\'s arithmetic check failed, so the tab\'s own linking stays off (the card\'s arithmetic is not exact (a sum (1 + 2))); ')
     expect(exactLine({ ran: false, why: 'exact arith: error 452:13 expected' })).toBe('the card\'s arithmetic check could not run, so the tab\'s own linking stays off (exact arith: error 452:13 expected); ')
+  })
+})
+
+// (wire3, the review of 5c6c457, 8) an analysis ended by its speed with the tab's own analysis on: that analysis's
+// time is said, not the GPU's
+describe('the page\'s words for an analysis that ended', () => {
+  it('the seeds\' cost, its speed: the GPU too slow; its speed with the tab\'s own analysis on: that analysis', () => {
+    expect(endedLine('the seeds cost 50.0 ms a frame on the GPU\'s clock, a frame lasts 41.7')).toBe('analysis: off, this GPU is too slow')
+    expect(endedLine('its speed was 0.40 and 0.30 of play over two windows')).toBe('analysis: off, this GPU is too slow')
+    expect(endedLine('its speed was 0.40 and 0.30 of play over two windows, the tab\'s own analysis on')).toMatch(/^analysis: off, the tab's own analysis \(shadow\) is too slow here/)
+    expect(endedLine('the probe did not reach the seeds (stopped)')).toBe('analysis: off (the probe did not reach the seeds (stopped))')
   })
 })

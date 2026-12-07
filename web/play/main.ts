@@ -2,7 +2,7 @@ import type { In as AIn, Out as AOut } from '../src/analyse/worker.ts'
 import type { In, Out } from '../src/play/worker.ts'
 
 import { choose } from '../src/play/choose.ts'
-import { exactLine, sayOf, webgpuMissing } from '../src/play/say.ts'
+import { endedLine, exactLine, sayOf, webgpuMissing } from '../src/play/say.ts'
 import { soundFor } from '../src/play/speaker.ts'
 import { parse } from '../src/record/index.ts'
 
@@ -175,7 +175,7 @@ const start = async (files: File[]) => {
         analysis = m.stats
         drawTicks(m.stats.cuts)
       }
-      if (m.type === 'ended') analysisOff = /seeds cost|speed/.test(m.why) ? 'analysis: off, this GPU is too slow' : `analysis: off (${m.why})`
+      if (m.type === 'ended') analysisOff = endedLine(m.why)
       if (m.type === 'error') analysisOff = `analysis: off, it stopped (${m.message.split('\n')[0]}): the film plays on at its own timing`
     }
     analyst.postMessage({ type: 'open', file: video, oracle, power, head: { ms: 0, playing: false }, index: true, ...(shadow && { shadow: true }) } satisfies AIn)
@@ -199,7 +199,7 @@ const analysisText = (on: boolean) => {
 const shadowLine = (s: { why: string, shots: number, stages: Record<string, number>, reference: Record<string, number>, same: number }) => {
   if (s.why === 'off') return ''
   if (s.why !== 'on') return ` own analysis: off (${s.why});`
-  const of = (r: Record<string, number>) => ['moved', 'layers', 'under', 'slow', 'none', 'long', 'unreadable', 'failed'].filter((k) => r[k]).map((k) => `${k} ${r[k]}`).join(', ') || 'none yet'
+  const of = (r: Record<string, number>) => ['moved', 'layers', 'under', 'slow', 'none', 'long', 'behind', 'left', 'unreadable', 'failed'].filter((k) => r[k]).map((k) => `${k} ${r[k]}`).join(', ') || 'none yet'
   return ` own analysis (shadow, converts nothing): ${s.shots} shots: ${of(s.stages)}; the reference's of the same shots: ${of(s.reference)}, ${s.same} the same;`
 }
 

@@ -74,8 +74,9 @@ export const briefOf = (t: Track) => {
 /** The stage that ends a shot by the tab's own account (spec 1.1): no moving track, too slow, too little support, the
  * shares over 0.5% (layers first: source timing in the tab), or on to the moved attempt; `unreadable` a read refused;
  * `failed` the card's work could not run (an error of the card, its words kept: never a result made of what it read
- * back then); (wire3) `left` given up: the viewer sought away, or the analysis stopped. */
-export type Stage = 'none' | 'slow' | 'under' | 'layers' | 'moved' | 'unreadable' | 'failed' | 'long' | 'left'
+ * back then); (wire3) `left` given up: the viewer sought away, or the analysis stopped; `behind` not linked: its
+ * linking would not have ended before the shot is due (src/analyse/loop.ts `linkIn`). */
+export type Stage = 'none' | 'slow' | 'under' | 'layers' | 'moved' | 'unreadable' | 'failed' | 'long' | 'left' | 'behind'
 export type Shadowed = {
   a: number, b: number, stage: Stage, reason: string, tracks: ReturnType<typeof briefOf>[], tau?: number, shares?: number[],
   /** ms of each part, the frames each read read, the frames kept at most (float32 and half luma; RGBA) */

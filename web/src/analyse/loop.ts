@@ -69,6 +69,13 @@ export type Step = { from: number, seek: boolean, jump?: boolean }
 export const lostAt = (a: number, b: number, head: Head, frameMs: number, t: Tune = TUNE) =>
   head.playing && a * frameMs - head.ms < t.bound && (b + 1) * frameMs > head.ms
 
+/** (wire3, the review of 5c6c457, 8) Whether the tab's own linking of a shot of `count` frames from `a`, at `perFrame` ms
+ * a frame, ends before the shot is due (within the bound) while the film plays: else the shadow gives that shot up and
+ * the linking's wait stands in for it, so its time never makes the oracle's next shots due too soon (they were lost,
+ * and the speed rule ended the analysis). A paused film waits for it. */
+export const linkIn = (a: number, count: number, head: Head, frameMs: number, perFrame: number, t: Tune = TUNE) =>
+  !head.playing || count * perFrame <= a * frameMs - head.ms - t.bound
+
 /** The frame due at media ms `ms` or the first after it (a frame is shown at its own time). */
 export const frameAt = (ms: number, frameMs: number) => Math.max(0, Math.ceil(ms / frameMs - 1e-9))
 

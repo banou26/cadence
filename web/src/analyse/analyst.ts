@@ -30,7 +30,7 @@ import { stages } from '../source/decode.ts'
 import { repairOf } from '../source/host.ts'
 import { frameSource } from '../source/index.ts'
 import { AHEAD, cutScan } from './cuts-gpu.ts'
-import { firstFree, frameAt, lostAt, nextRead, TUNE, withSpan } from './loop.ts'
+import { firstFree, frameAt, linkIn, lostAt, nextRead, TUNE, withSpan } from './loop.ts'
 import { PROBE, probeShot } from './probe.ts'
 import { boundsOf, entryFor, reached } from './oracle.ts'
 import { scaled } from './waits.ts'
@@ -72,10 +72,14 @@ export type Options = {
   /** (wire2) the tab's own analysis IN SHADOW (src/analyse/shadow.ts, loaded only when this is on): the chains, the
    * tracks and the order of every shot the scout lets through, on a card whose arithmetic check passed, kept beside
    * the oracle's entries (`stats().shadow`, `shadowed()`); what is converted still comes from the oracle alone.
-   * (wire3) `broken`, a test's question: its module does not compile, the shadow cannot start */
-  shadow?: boolean | 'broken'
+   * (wire3) `broken`, a test's question: its module does not compile, the shadow cannot start; `every`, a measure's
+   * question: every shot linked, whatever the time (else a shot whose linking would not end before it is due is not
+   * linked: `behind`) */
+  shadow?: boolean | 'broken' | 'every'
 }
 
+/** (wire3) ms a frame the shadow's linking is taken to cost before it has linked a shot here (wire2 measured 76 to 225) */
+const SHADOW_PRIOR = 100
 /** ms the analyst waits, after the player beside it first lets go, before its probe and its first reads. */
 const SETTLE = 2000
 /** Frames read at a time. */
@@ -444,11 +448,17 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
       release(h, undefined)
       // (wire2) the tab's own linking and order, in shadow: the real work in the place of the linking's wait
       let linked = false
+      const ref = i === undefined ? undefined : oracle.shots[i]!.why
+      if (shadowNext && o.shadow !== 'every' && !linkIn(a, count, head, frameMs, frames.shadow ? spent.shadow / frames.shadow : SHADOW_PRIOR, tune)) {
+        // (wire3) its linking would not end before the shot is due: not linked, the linking's wait in its place
+        for (const c of shadowNext.cells ?? []) c?.destroy()
+        shadowed.push({ a, b, stage: 'behind', reason: 'not linked: its linking would not have ended before the shot is due', tracks: [], ms: { cells: 0, read2: 0, chains: 0, tracks: 0, read3: 0, order: 0 }, frames: { read2: 0, read3: 0, kept: 0 }, longestGpu: 0, paced: { submits: 0, paced: 0 }, ...(ref !== undefined && { ref }) })
+        shadowNext = undefined
+      }
       if (shadowNext) {
         const held = gate.pass()
         if (held) await held
         const k0 = performance.now()
-        const ref = i === undefined ? undefined : oracle.shots[i]!.why
         const s0 = sought
         const sh = await shadow!.judge(a, b, base, shadowNext, () => !stopped && sought === s0).catch((error: unknown) => ({ a, b, failed: error instanceof Error ? error.message : String(error) }))
         shadowed.push({ ...sh, ...(ref !== undefined && { ref }) })
@@ -631,7 +641,8 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
       })
       mostLuma = Math.max(mostLuma, heldLuma)
     }
-    if (weak.ended && !told) o.ended?.(weak.ended)
+    // (wire3) the speed rule ending an analysis whose shadow links every shot: its time, not the card's, said
+    if (weak.ended && !told) o.ended?.(shadow && o.shadow === 'every' && !weak.ended.startsWith('the seeds cost') ? `${weak.ended}, the tab's own analysis on` : weak.ended)
     if (failure) throw failure
   }
   const running = feed

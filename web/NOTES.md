@@ -3211,12 +3211,17 @@ Each repair undone in the working tree (the line on main), the unit suite run, t
 
 | repair | undone | red now |
 |---|---|---|
-| 7af19b1 | 401 removed (a shot past 240 frames keeps its float32) | "(7af19b1) lets its float32 luma go once it passes 240 frames", "(22b5490) ..." |
+| 7af19b1 | 401 removed (a shot past 240 frames keeps its float32) | "(7af19b1) lets its float32 luma go once it passes 240 frames", "(7af19b1) a shot of 241 ...", "(22b5490) sets no second read ..." |
+| 7af19b1 | 401 `>=` (a shot of 240 loses its float32 at its last frame) | "(7af19b1) a shot of 240 keeps its float32 luma to its last frame" (c04bb11) |
+| 7af19b1 | 401 `> SHADOW_LONGEST + 50` | "(7af19b1) a shot of 241 lets its float32 luma go at its 241st frame, before it is judged" (c04bb11) |
 | 10c9ebb | 645 back to 7af19b1's budget (`heldLuma + 2 * f32Of.size + CHUNK * 3 > BUDGET + 480`) | "(10c9ebb) apart from the half luma's budget" and the three others of its describe |
 | 8161520 | 87 `F32_KEPT = 360` | "(8161520) kept for 240 frames at most", "(0e1dbb6)", "(df5e0de)" |
 | 0e1dbb6 | 501 removed | "(0e1dbb6) every kept float32 frame let go before a second read" |
 | df5e0de | 307 without `!rereading` | "(df5e0de) none kept while a shot is read again" |
-| 22b5490 | 500 without `count <= SHADOW_LONGEST` | "(22b5490) sets no second read" |
+| df5e0de | 503 removed (`rereading` never set back) | "(df5e0de) kept again once the shot is read again" (48eb3ef) |
+| 22b5490 | 500 without `count <= SHADOW_LONGEST` | "(22b5490) sets no second read", "(22b5490) a shot of 241 sets no second read" |
+| 22b5490 | 500 `count < SHADOW_LONGEST` (a shot of 240 with gaps not read again as one) | "(22b5490) a shot of 240 with frames past the 240 kept is read again" (c04bb11) |
+| 22b5490 | 500 `count <= SHADOW_LONGEST + 1` | "(22b5490) a shot of 241 sets no second read" (c04bb11) |
 | eaaa58e (B2) | 488 removed | "(eaaa58e) a shot judged behind lets its half and float32 luma go at once" |
 | 76b85b8 (B1) | 509 back to `if (linked)` | "(76b85b8) the linking's mean counts only the shots linked to their end" |
 | 8d8ddf0 (B5) | 691 back to `o.shadow === 'every'` | "(8d8ddf0) an analysis ended by the speed rule with the shadow on" |
@@ -3238,7 +3243,20 @@ and green with the change named (made in the working tree, not kept):
   test all 15 shots after the two the cap set were read again. Green with 501 and `!rereading` taken out (the memory
   those two lines bound then comes back). Whether to cap the first read instead is the 5 minute arm's question.
 
-`npm test` 332 passed, 22 skipped (was 321 and 20; the two faults' tests skipped); `npm run check` clean.
+**The review of 78454e9 (two weak tests, both real; tests added, the analyst unchanged).** The rows marked 48eb3ef
+and c04bb11 above were green at 78454e9 (332 passed each time, as the reviewer found):
+- `rereading = false` (503) had no test: the tests looked at shots 0 and 200 only. 48eb3ef holds the first read
+  before a shot D (a range of its own: the made-up source's `reading` hook) until the shot read again before it is
+  judged: D is linked from its kept luma. Without 503 it is read again (kept 0, read2 100).
+- The 240 of 401 and 500 was held only by a shot of 300: any threshold inside it passed. c04bb11 adds shots of 240
+  (linked from the kept luma whole; with gaps, read again with no float32 kept or made meanwhile) and of 241 (its
+  float32 gone before its scout, not only when judged; no second read set, so the float32 read ahead is kept).
+- Seen there, not changed: the shot just after a shot of 241 is read again. Its first frame reaches the card while
+  the long shot's 240 float32 frames still fill F32_KEPT (the scan's verdict on the 241st frame comes up to AHEAD
+  frames later), so that frame has none. After a longer shot (300) the drop comes 60 frames before the next shot.
+
+`npm test` 337 passed, 22 skipped (332 at 78454e9; 321 and 20 before 5ae297e; the two faults' tests skipped); `npm run
+check` clean.
 Left, on the card: the real shadow's choice to read again (shadow.ts 244) is held only by the made-up one here; an
 analyst `every` run against one where every shot is read again, and `paced === submits` (by construction), stay as the
 review of df5e0de left them.

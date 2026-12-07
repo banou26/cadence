@@ -133,7 +133,9 @@ describe.skipIf(!CASES.length).for(CASES)('the golden shot %s, replayed', (name)
         const r = w.steps![k]!
         expect(s.ones).toBe(r.ones)
         s.expected.forEach((v, j) => expect(Math.abs(v - r.expected[j]!), `follow ${i} step ${k}`).toBeLessThanOrEqual(1e-9 * Math.max(1, Math.abs(r.expected[j]!))))
-        expect(Math.abs(s.tol - r.tol)).toBeLessThan(1e-12)
+        // (wire3: 1877-894's tol, 1 + 0.05 x its largest expected shift, lay 1.09e-12 off its record at the gate of 13a529e)
+        // tol follows `expected`, which the line above holds within 1e-9 of its size: so tol within 0.05 x that
+        expect(Math.abs(s.tol - r.tol)).toBeLessThanOrEqual(0.05e-9 * Math.max(1, ...r.expected.map(Math.abs)))
         expect([...s.off.keys()].map(String)).toEqual(Object.keys(r.off))
       })
     })

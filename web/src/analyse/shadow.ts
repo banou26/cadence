@@ -65,6 +65,16 @@ export type Shadowed = {
   longestGpu: number
 }
 
+/** (wire3, the review of 5c6c457, 5) Every buffer of the lists let go, the lists emptied. A list may have holes: a
+ * read refused at a frame hands on the frames after it that passed (a hole at the refused one), and a hole spread into
+ * a loop made the cleanup throw: the shot counted failed where it was unreadable, 17 frames (141 MB) left behind. */
+export const release = (...lists: ({ destroy: () => void } | undefined)[][]) => {
+  for (const l of lists) {
+    for (const x of l) x?.destroy()
+    l.length = 0
+  }
+}
+
 const stageOf = (order: string[], reason: string): Stage =>
   order[0] === 'moved' ? 'moved' : order[0] === 'layers' ? 'layers' : reason.startsWith('no moving track was found') ? 'none' : reason.startsWith('nothing moves faster') ? 'slow' : 'under'
 
@@ -155,7 +165,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
     // the second read: every frame's half and float32 luma
     t0 = performance.now()
     const f16: GPUBuffer[] = [], f32s: GPUBuffer[] = []
-    const free = () => { for (const x of [...f16, ...f32s]) x.destroy(); f16.length = 0; f32s.length = 0 }
+    const free = () => release(f16, f32s)
     try {
       const ok = await readShot(base + a, base + b, (k, rgba, kind) => {
         const l = storage(device, W * H * 4)

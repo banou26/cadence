@@ -78,6 +78,9 @@ export type Options = {
   shadow?: boolean | 'broken' | 'every'
 }
 
+/** (wire3) The longest shot the shadow links (src/analyse/shadow.ts LONGEST; not imported: that module is loaded only
+ * with the shadow on) */
+export const SHADOW_LONGEST = 240
 /** (wire3) ms a frame the shadow's linking is taken to cost before it has linked a shot here (wire2 measured 76 to 225) */
 const SHADOW_PRIOR = 100
 /** ms the analyst waits, after the player beside it first lets go, before its probe and its first reads. */
@@ -384,6 +387,8 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
     }
     // frame f is cur's: its luma now, or when its range is in
     if (cur && f - cur.a + 1 > LONG && !cur.gone) release(cur, 'long')
+    // (wire3, cut 2) the float32 luma of a shot too long for the shadow let go as soon as it is (it will not be linked)
+    if (shadow && cur && f - cur.a + 1 > SHADOW_LONGEST) for (let x = cur.a; x <= f; x++) dropF32(x)
     const l = lumaEarly.get(f)
     if (l) {
       lumaEarly.delete(f)
@@ -614,7 +619,10 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
       }
       // room in the luma held for a chunk more (the judge frees it)
       // (not once stopped: the judge then frees nothing more, and the analyst's stop waited here for ever, 480 s)
-      while (!stopped && heldLuma + CHUNK > BUDGET && (queue.length || judging)) {
+      // (wire3, cut 2) with the shadow on a frame's float32 luma counts as two of its half ones (8.3 MB against 4.15),
+      // and the budget grows by a linked shot's worth of them: the memory of wire2's second read, not more (counted
+      // the same as the half luma, 400 frames of both took the GPU process to 8.5 GiB: measured)
+      while (!stopped && heldLuma + 2 * f32Of.size + CHUNK * (shadow ? 3 : 1) > BUDGET + (shadow ? 2 * SHADOW_LONGEST : 0) && (queue.length || judging)) {
         const r0 = performance.now()
         await new Promise<void>((r) => { roomFor = r })
         roomFor = undefined

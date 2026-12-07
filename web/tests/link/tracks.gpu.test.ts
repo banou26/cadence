@@ -25,10 +25,14 @@ import { GOLDEN, TRACK_CASES } from './tracks-golden.ts'
 // how many frames and steps are held over 0.5 px.
 
 // ONE SHOT IS NAMED, for the lead: 1877-27404 (the zoom) does not hold its frames' own spreads: 46 of its 192 frames
-// on the 5090 (32 on the AMD part) lie up to 0.377 px from the reference's where the reference's own chunkings move
-// that frame by at most 0.297 (1.88 times a frame's bound at worst, frames 72 to 125). It keeps the shot's spread (0.666 px) on
-// its matrices until the lead decides; its steps hold their own.
-const BY_SHOT = ['1877-27404']
+// on the 5090 (32 on the AMD part, all among the 46) lie up to 0.377 px from the reference's where the reference's own
+// chunkings move that frame by at most 0.297 (1.88 times a frame's bound at worst, frames 72 to 125). Those 46 frames
+// of its similarity track (track 1) keep the shot's spread (0.666 px) plus 0.05 until the lead decides (its tracks are
+// to be made steady in the reference: steady2); every other frame and track of it holds its own, and its steps theirs.
+// (wire3, the review of 5c6c457, 10: the exception covered every frame and track of the shot)
+const NAMED: Record<string, { track: number, frames: number[] }> = {
+  '1877-27404': { track: 1, frames: [...Array.from({ length: 38 }, (_, k) => 72 + k), 112, 119, 120, 121, 122, 123, 124, 125] },
+}
 
 type Spread = { spread: number | null, 'step spread': number | null, tracks: { 'frames apart'?: number[] | null, 'each step apart'?: number[] | null }[] }
 /** A shot's bounds a frame and a step, a track (empty: 0.05 and 0.25 everywhere). */
@@ -37,8 +41,9 @@ const boundsOf = (name: string, frames: number) => {
   if (!existsSync(f)) return []
   const doc = JSON.parse(readFileSync(f, 'utf8')) as Spread
   const shot = (x: number | null, base: number) => (x !== null && x > 0.01 ? x + base : base)
-  return doc.tracks.map((t) => ({
-    frames: t['frames apart'] !== undefined && !BY_SHOT.includes(name) ? t['frames apart']?.map((x) => 0.05 + x) : Array.from({ length: frames }, () => shot(doc.spread, 0.05)),
+  const named = NAMED[name]
+  return doc.tracks.map((t, i) => ({
+    frames: t['frames apart'] !== undefined ? t['frames apart']?.map((x, n) => (named?.track === i && named.frames.includes(n) ? shot(doc.spread, 0.05) : 0.05 + x)) : Array.from({ length: frames }, () => shot(doc.spread, 0.05)),
     steps: t['each step apart'] !== undefined ? t['each step apart']?.map((x) => 0.25 + x) : Array.from({ length: frames - 1 }, () => shot(doc['step spread'], 0.25)),
   }))
 }
@@ -74,7 +79,7 @@ type Entries = Record<'tracksParts' | 'tracksWhole' | 'tracksOwn' | 'measureEdge
 const call = async <T>(name: keyof Entries, ...args: unknown[]) =>
   (await page.evaluate(([n, a]) => ((window as unknown as { tracks: Entries }).tracks[n as keyof Entries])(...(a as unknown[])), [name, args] as const)) as T
 
-type Parts = { measures: number, measureLargest: number, refinedLargest: number, holdsRel: number, voteLargest: number, searches: number, searchesSame: number, searchLargest: number, freeOff: number, leastOff: number, heldOff: number, carryLargest: number, uncaptured: string[] }
+type Parts = { measures: number, measureLargest: number, refinedLargest: number, holds: number, holdsRel: number, voteLargest: number, searches: number, searchesSame: number, searchLargest: number, freeOff: number, leastOff: number, heldOff: number, carryLargest: number, uncaptured: string[] }
 type Cost = { align: { longestGpu: number }, card: { longestGpu: number, submits: number, awaited: number }, chains?: { longestGpu: number } }
 type Whole = {
   count: [number, number], tracks: { model: [string, string], support: [number, number], matrices?: number, steps?: number, frames?: number[], stepsEach?: number[], heldSame?: boolean }[],
@@ -84,7 +89,7 @@ type Whole = {
 // (wire2, T6) the integrated GPU's subset names golden shots only: a name misspelt or gone would run nothing there
 describe.skipIf(!TRACK_CASES.length)('the integrated GPU\'s subset', () => {
   it('names golden shots only', () => {
-    for (const names of Object.values(SLOW)) expect(names.filter((n) => !TRACK_CASES.includes(n))).toEqual([])
+    for (const names of [...Object.values(SLOW), Object.keys(NAMED)]) expect(names.filter((n) => !TRACK_CASES.includes(n))).toEqual([])
   })
 })
 
@@ -101,6 +106,10 @@ describe.skipIf(!TRACK_CASES.length).for(['default', 'low-power'] as const)('the
     // 2 and 18 times) the reference's within 1e-6 of itself: a float32 sum of 8,100 parts in another order (measured:
     // 1.0e-7 at most)
     expect(r.holdsRel).toBeLessThanOrEqual(1e-6)
+    // (wire3, the review of 5c6c457, 10) as many _holds as the tool recorded, and the two shots added for them have some
+    const recorded = existsSync(join(GOLDEN, 'link', name, 'holds.json')) ? (JSON.parse(readFileSync(join(GOLDEN, 'link', name, 'holds.json'), 'utf8')) as { holds: unknown[] }).holds.length : 0
+    expect(r.holds).toBe(recorded)
+    if (name === '1877-894' || name === '1877-3294') expect(r.holds).toBeGreaterThan(0)
     expect(r.carryLargest).toBeLessThanOrEqual(1.2e-7)
     expect(r.searchesSame).toBe(r.searches)
     expect(r.searchLargest).toBeLessThanOrEqual(0.02)

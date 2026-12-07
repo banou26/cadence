@@ -38,6 +38,18 @@ afterAll(async () => { if (have) { await page?.close(); await browser?.close() }
 
 const shadowTab = async (power: string, a: number, b: number, fault: boolean | 'uncaught' | 'gone' = false) => await page.evaluate(([p, x, y, f]) => (window as unknown as { shadow: { shadowTab: (p: string, file: string, a: number, b: number, f: boolean | 'uncaught' | 'gone') => Promise<unknown> } }).shadow.shadowTab(p, 'ep.mkv', x, y, f), [power, a, b, fault] as const) as Result
 
+// (wire3, the review of 5c6c457, 10: the test of 240 checked only the constant) a shot of 241 frames reaches the
+// shadow's judge: it is `long`, not linked, and its scout's kept cells are all let go
+describe.skipIf(!have)('the shadow\'s longest shot, through its judge', () => {
+  it('241 frames: long, nothing linked, every cell let go', { timeout: 120_000 }, async () => {
+    const r = await page.evaluate(() => (window as unknown as { shadow: { shadowLong: (p: string, n: number) => Promise<unknown> } }).shadow.shadowLong('default', 241)) as { judged: { stage: string, reason: string }, cells: number, freed: number, uncaptured: string[] }
+    expect(r.judged.stage).toBe('long')
+    expect(r.judged.reason).toMatch(/^241 frames, over 240/)
+    expect(r.freed).toBe(r.cells)
+    expect(r.uncaptured).toEqual([])
+  })
+})
+
 describe.skipIf(!have).for(['default', 'low-power'] as const)('the shadow on %s', (power) => {
   it('shot 204: the float32 luma, the tracks, tau and the order: on to the moved attempt', { timeout: 600_000 }, async () => {
     const r = await shadowTab(power, 20782, 20795)

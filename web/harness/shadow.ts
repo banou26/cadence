@@ -83,8 +83,27 @@ const shadowTab = async (power: Power, file: string, a: number, b: number, fault
   }
 }
 
+/** (wire3, the review of 5c6c457, 10) a shot of 241 frames given to the shadow's judge (made up: no frame of it read,
+ * its scout's kept cells counted as they are let go): `long`, nothing linked, every cell let go. */
+const shadowLong = async (power: Power, frames: number) => {
+  const g = await open(power)
+  try {
+    const feed = await feedOfMkv(await urlBytes('/golden/ep.mkv'), [24000, 1001], 'prefer-hardware')
+    const sh = await shadowOn(g, feed, () => undefined)
+    let freed = 0
+    const cells = Array.from({ length: frames - 1 }, () => ({ destroy: () => { freed++ } }) as unknown as GPUBuffer)
+    const pairs = Array.from({ length: frames - 1 }, () => ({ candidates: [] }))
+    const s = { verdict: 'goes on', pairs, cells, noise: { tau: 0.02, stepped: false }, stride: 1 } as unknown as Parameters<typeof sh.judge>[3]
+    const judged = await sh.judge(0, frames - 1, 0, s)
+    sh.destroy()
+    return { judged, cells: cells.length, freed, uncaptured: [...g.uncaptured] }
+  } finally {
+    g.device.destroy()
+  }
+}
+
 declare global { interface Window { shadow: Record<string, (...a: never[]) => unknown> } }
-window.shadow = { shadowTab }
+window.shadow = { shadowTab, shadowLong }
 const info = document.createElement('pre')
 info.textContent = 'shadow: window.shadow.shadowTab(power, file, a, b)'
 document.body.append(info)

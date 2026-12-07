@@ -30,6 +30,10 @@ export const sayOf = (message: string, file: string): string => {
   return `The page stopped while playing ${named} (${first.slice(0, 160)}): reload the page and choose the file again.`
 }
 
+/** (wire2) The page's switch of the tab's own analysis in shadow: on only for `?shadow=1` exactly (wire3, the review
+ * of 5c6c457, 10: held by a test, as the page reads it). */
+export const shadowAsked = (search: string) => new URLSearchParams(search).get('shadow') === '1'
+
 /** (wire3, the review of 5c6c457, 8) The page's words for an analysis that ended itself (the analyst's `ended`): the
  * seeds' cost or its speed on this machine is the GPU being too slow; its speed with the tab's own analysis on is that
  * analysis's time, not the GPU's. */

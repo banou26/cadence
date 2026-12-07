@@ -29,7 +29,7 @@ const read = async (device: GPUDevice, buffer: GPUBuffer, bytes: number) => {
  * it is a validation error; (wire3) `uncaught`: an error the device records uncaught while the shot is linked (as an
  * earlier submit's error delivered late), told at the shadow's first pass of the player's word; `gone` (wire3): the shot
  * no longer wanted (a seek, a stop) from the shadow's 30th pass of the player's word on. */
-const shadowTab = async (power: Power, file: string, a: number, b: number, fault: boolean | 'uncaught' | 'gone' = false) => {
+const shadowTab = async (power: Power, file: string, a: number, b: number, fault: boolean | 'uncaught' | 'gone' | 'reread' = false) => {
   const g = await open(power)
   try {
     const feed = await feedOfMkv(await urlBytes(`/golden/${file}`), [24000, 1001], 'prefer-hardware')
@@ -75,7 +75,8 @@ const shadowTab = async (power: Power, file: string, a: number, b: number, fault
       if (fault === 'uncaught' && !told) { told = true; g.uncaptured.push('an error recorded uncaught') }
       return undefined
     })
-    const judged = await sh.judge(a, b, 0, s, () => fault !== 'gone' || passes < 30, { f16: got.luma, f32: got.luma.map((_, k) => f32s.get(a + k)) })
+    // (wire3, the review of 7af19b1, B7) `reread`: no luma kept, the shadow reads the shot a second time (its fallback)
+    const judged = await sh.judge(a, b, 0, s, () => fault !== 'gone' || passes < 30, fault === 'reread' ? undefined : { f16: got.luma, f32: got.luma.map((_, k) => f32s.get(a + k)) })
     sh.destroy()
     free()
     return { power, info: g.info, file, a, b, lumaOff, frames: got.luma.length, judged, passes, wall: performance.now() - t0, uncaptured: [...g.uncaptured] }

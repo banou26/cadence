@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vite-plus/test'
 
 import type { Where } from '../../src/analyse/loop.ts'
 
-import { firstFree, frameAt, linkedWhole, linkIn, lostAt, nextRead, TUNE, withSpan } from '../../src/analyse/loop.ts'
+import { firstFree, frameAt, linkedWhole, linkIn, lostAt, NEAR_SLOWEST, nextRead, TUNE, withSpan } from '../../src/analyse/loop.ts'
 import { busy, finished, heldFor, lateNow, may, played, seedsCost, weakOf, WINDOW } from '../../src/analyse/weak.ts'
 
 // The analyst's order of work (src/analyse/loop.ts) and the rules of a weak device (src/analyse/weak.ts).
@@ -231,5 +231,16 @@ describe('a shadow stage that ran to its end', () => {
   it('the five ends of the order; not left, failed, unreadable, long, behind', () => {
     for (const s of ['none', 'slow', 'under', 'layers', 'moved']) expect(linkedWhole(s)).toBe(true)
     for (const s of ['left', 'failed', 'unreadable', 'long', 'behind']) expect(linkedWhole(s)).toBe(false)
+  })
+})
+
+// (wire3, the review of 7af19b1, B4) with the last window's speed near the speed rule's 0.5, the shadow links nothing
+describe('the shadow gives way when the analysis is near its speed rule', () => {
+  const frameMs = 1001 / 24
+  it('links with time to spare at a speed of 0.75 or more, not under it, whatever the time', () => {
+    expect(linkIn(1000, 10, { ms: 0, playing: true }, frameMs, 10, TUNE, NEAR_SLOWEST)).toBe(true)
+    expect(linkIn(1000, 10, { ms: 0, playing: true }, frameMs, 10, TUNE, 0.74)).toBe(false)
+    expect(linkIn(1000, 10, { ms: 0, playing: false }, frameMs, 10, TUNE, 0.6)).toBe(false)
+    expect(linkIn(1000, 10, { ms: 0, playing: true }, frameMs, 10, TUNE)).toBe(true)
   })
 })

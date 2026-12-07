@@ -42,3 +42,29 @@ export const entryFor = (shots: Shot[], find: (a: number, b: number) => number |
   if (i === undefined) return { why: 'differs' }
   return { why: 'reference', i, entry: entryOf(shots[i]!, unreadable) }
 }
+
+/** A shot of a run's shots.json as tools/oracle.ts reads it. */
+export type RunShot = { frames: [number, number], mode: string, why: string[] }
+
+/** The reference's words for the stage that ended a shot (cli.choose's first reason, episode's for short and long),
+ * the `why` tools/oracle.ts writes. A shot over one moving track is `layers first` by its last words, with layers
+ * switched off too (cli.AUTO_LAYERS: the reason prefixed, the shot written as repetition); a refused moved attempt is
+ * `refused: ` and its refusal, whatever reason follows it. Throws on words it does not know. */
+export const whyOf = (s: RunShot) => {
+  const w = s.why[0] ?? ''
+  if (w.includes('passed through')) return 'long'
+  if (w.includes('no track is followed over fewer than')) return 'short'
+  if (w.startsWith('nothing moves: every pair matches')) return 'still'
+  if (w.startsWith('no moving track can carry')) return 'stopped'
+  if (w.startsWith('no moving track was found')) return 'none'
+  if (w.startsWith('no moving track carries')) return 'under'
+  if (w.startsWith('nothing moves faster than')) return 'slow'
+  if (w.endsWith('over one moving track')) return 'layers first'
+  if (w.endsWith('one moving image')) {
+    if (s.mode === 'moved') return 'moved'
+    const out = s.why.find((x) => x.startsWith('moved ruled out: '))
+    if (!out) throw new Error(`a moved attempt with no reason: ${JSON.stringify(s)}`)
+    return `refused: ${out.slice('moved ruled out: '.length)}`
+  }
+  throw new Error(`no stage for ${JSON.stringify(s.why)}`)
+}

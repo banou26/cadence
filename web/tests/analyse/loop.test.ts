@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vite-plus/test'
 
 import type { Where } from '../../src/analyse/loop.ts'
 
-import { firstFree, frameAt, lostAt, nextRead, TUNE, withSpan } from '../../src/analyse/loop.ts'
+import { firstFree, frameAt, linkIn, lostAt, nextRead, TUNE, withSpan } from '../../src/analyse/loop.ts'
 import { busy, finished, heldFor, lateNow, may, played, seedsCost, weakOf, WINDOW } from '../../src/analyse/weak.ts'
 
 // The analyst's order of work (src/analyse/loop.ts) and the rules of a weak device (src/analyse/weak.ts).
@@ -206,5 +206,22 @@ describe('a weak device', () => {
     expect(may(lateNow(busy(weakOf(3), true), 3))).toBe(true)
     // the same rule at a window's end by the page's play head
     expect(may(played(busy(weakOf(), true), 1000, 1, FRAME))).toBe(false)
+  })
+})
+
+// (wire3, the review of 5c6c457, 8) the shadow gives a shot up when its linking would not end before the shot is due
+describe('the tab\'s own linking, in time or given up', () => {
+  const frameMs = 1001 / 24
+  it('links a shot whose linking ends before it is due, within the bound', () => {
+    // 100 frames at 100 ms: 10 s; the shot at frame 1000 is due in 41.7 s
+    expect(linkIn(1000, 100, { ms: 0, playing: true }, frameMs, 100)).toBe(true)
+    // due in 11.2 s, less the bound of 1.5 s: not
+    expect(linkIn(1000, 100, { ms: 30_500, playing: true }, frameMs, 100)).toBe(false)
+    // 41.7 - 1.5 - 30 = 10.2 s left at 100 frames of 102 ms
+    expect(linkIn(1000, 100, { ms: 30_000, playing: true }, frameMs, 102)).toBe(true)
+    expect(linkIn(1000, 100, { ms: 30_000, playing: true }, frameMs, 103)).toBe(false)
+  })
+  it('a paused film waits for it', () => {
+    expect(linkIn(10, 240, { ms: 0, playing: false }, frameMs, 1000)).toBe(true)
   })
 })

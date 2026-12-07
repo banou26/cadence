@@ -344,6 +344,23 @@ describe.skipIf(!have).for(['default', 'low-power'] as const)('the analyst, %s a
     expect(r.entries.length).toBeGreaterThan(0)
   })
 
+  // (wire3, the review of 5c6c457, 8) beside a playing head, a shot whose linking would not end before it is due is
+  // not linked (`behind`: the linking's wait stands in for it) and its entry still comes; asked to link every shot
+  // (`every`, the measures' question) the shadow gives none up
+  it.skipIf(power === 'low-power')('with the shadow on, a shot due before its linking could end is not linked; its entry comes', { timeout: 300_000 }, async () => {
+    type Sh = { a: number, stage?: string }
+    const r = await run({ power, from: FROM, pause: 0, seconds: 20, shadow: true })
+    writeResult(`analyst-shadow-behind-${power}.json`, r)
+    expect(r.failures.analyst).toBeUndefined()
+    const shadowed = (r.analyst as unknown as { shadowed: Sh[] }).shadowed
+    const behind = shadowed.filter((x) => x.stage === 'behind').map((x) => x.a)
+    expect(behind.length).toBeGreaterThan(0)
+    for (const a of behind) expect(r.entries.some((e) => e.a === a)).toBe(true)
+    const every = await run({ power, from: FROM, pause: 0, seconds: 20, shadow: 'every' })
+    writeResult(`analyst-shadow-every-${power}.json`, every)
+    expect((every.analyst as unknown as { shadowed: Sh[] }).shadowed.filter((x) => x.stage === 'behind')).toEqual([])
+  })
+
   it.skipIf(power === 'default')('on the integrated GPU it ends itself by the seeds\' cost within 10 s of Play, every submit under 100 ms', { timeout: 180_000 }, async () => {
     const r = await run({ power, from: 0, pause: 0, seconds: 20 })
     writeResult(`analyst-weak-${power}.json`, r)

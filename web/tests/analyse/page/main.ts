@@ -77,7 +77,7 @@ type Plan = {
   lateAt?: number
   pausedFor?: number
   /** (wire2) the tab's own analysis in shadow (src/analyse/shadow.ts); (wire3) `broken`: it cannot start */
-  shadow?: boolean | 'broken'
+  shadow?: boolean | 'broken' | 'every'
   /** (wire2) the wait before Play ends early once the analyst has analysed the whole file (its share 1) */
   untilDone?: boolean
 }

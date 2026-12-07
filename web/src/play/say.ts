@@ -30,6 +30,13 @@ export const sayOf = (message: string, file: string): string => {
   return `The page stopped while playing ${named} (${first.slice(0, 160)}): reload the page and choose the file again.`
 }
 
+/** (wire3, the review of 5c6c457, 8) The page's words for an analysis that ended itself (the analyst's `ended`): the
+ * seeds' cost or its speed on this machine is the GPU being too slow; its speed with the tab's own analysis on is that
+ * analysis's time, not the GPU's. */
+export const endedLine = (why: string) =>
+  why.endsWith('the tab\'s own analysis on') ? 'analysis: off, the tab\'s own analysis (shadow) is too slow here: the film plays on at its own timing'
+    : /seeds cost|speed/.test(why) ? 'analysis: off, this GPU is too slow' : `analysis: off (${why})`
+
 /** (link3) The page's words on the card's arithmetic check (src/link/exact.ts), from the analyst's stats: nothing on a
  * card whose check passed (or never ran: an analysis the probe ended); else that it failed or could not run, and that
  * the tab's own linking stays off for it. */

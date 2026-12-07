@@ -95,9 +95,13 @@ export const packerOf = (aim = ALIGN_AIM, unit = PACK_UNIT) => {
 }
 /** The units of the next submit from unit `u0` of `count`, by their estimated ms (`cost`) and the packer's room: at
  * least one; the ms they are estimated at. */
-export const packOf = (cost: (u: number) => number, u0: number, count: number, room: number) => {
+export const packOf = (cost: (u: number) => number, u0: number, count: number, room: number, unit = PACK_UNIT) => {
   let n = 1, sum = cost(u0)
-  while (u0 + n < count && Number.isFinite(sum) && sum + cost(u0 + n) <= room) sum += cost(u0 + n++)
+  // (wire3, the review of 7af19b1, B6) a unit estimated over PACK_UNIT ms goes alone: one lone quarter of 7 ms on the
+  // integrated GPU (a chunk measured afresh in each call) let about five of them be packed to 40 ms estimated, which
+  // that card runs many times over (150 to 251 ms measured); the 5090's units are well under 1 ms
+  if (cost(u0) > unit) return { n, sum }
+  while (u0 + n < count && Number.isFinite(sum) && cost(u0 + n) <= unit && sum + cost(u0 + n) <= room) sum += cost(u0 + n++)
   return { n, sum }
 }
 /** Chunks of jobs one read-back ends at most (their job words and states side by side, 1024 bytes each). */

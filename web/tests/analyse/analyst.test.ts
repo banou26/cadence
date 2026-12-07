@@ -1,0 +1,406 @@
+import type { Shot } from '../../src/record/index.ts'
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
+
+import { analyst, BUDGET } from '../../src/analyse/analyst.ts'
+import { outputsIn } from '../../src/record/index.ts'
+import { stepOf } from '../../src/record/timeline.ts'
+
+// The analyst's memory rules with the shadow on (wire3's repairs of cut 2), under Node: the analyst itself, its GPU work
+// made up. The frame source hands on each frame (its RGBA "on the card", then its half luma), the cut scan finds the
+// cuts it is told, the scout sends every shot on, and the shadow makes a float32 luma per frame and links a shot from
+// the kept luma when every frame of it has one, else reads it again (its own half and float32 luma, held while it links).
+// Every buffer is counted alive until let go: a kept frame the shadow uses after the analyst let it go is an error. The
+// numbers the rules hold are written out (240, not F32_KEPT): a test that read the constant would follow it.
+
+type Buf = { tag: string, frame: number, live: boolean, destroy: () => void }
+type Judged = { a: number, b: number, wanted: () => boolean, live: number, kept: number, read2: number, made: number }
+
+const w = vi.hoisted(() => {
+  const world = {
+    cuts: new Set<number>(),
+    all: [] as Buf[],
+    live: {} as Record<string, number>,
+    peak: {} as Record<string, number>,
+    made: {} as Record<string, number>,
+    errors: [] as string[],
+    // the last frame the first read handed on, and the frame whose RGBA is on the card
+    readTo: -1,
+    onCard: -1,
+    judged: [] as Judged[],
+    beforeScout: undefined as ((a: number) => Promise<void>) | undefined,
+    during: undefined as ((j: Judged) => Promise<void>) | undefined,
+    stopping: false,
+    card: {},
+    buffer: (tag: string, frame: number): Buf => {
+      world.live[tag] = (world.live[tag] ?? 0) + 1
+      world.made[tag] = (world.made[tag] ?? 0) + 1
+      world.peak[tag] = Math.max(world.peak[tag] ?? 0, world.live[tag]!)
+      const b: Buf = {
+        tag, frame, live: true,
+        destroy: () => {
+          if (!b.live) return void world.errors.push(`${tag} of frame ${frame} let go twice`)
+          b.live = false
+          world.live[tag]!--
+        },
+      }
+      world.all.push(b)
+      return b
+    },
+  }
+  return world
+})
+
+vi.mock('../../src/device.ts', () => ({
+  open: async () => ({ device: { destroy: () => undefined }, info: {}, power: 'default', timestamps: false, uncaptured: [] }),
+}))
+vi.mock('../../src/analyse/probe.ts', () => ({ PROBE: 12, probeShot: () => Array.from({ length: 12 }, (_, k) => w.buffer('probe', k)) }))
+vi.mock('../../src/link/exact.ts', () => ({ exactOf: async () => ({ exact: true, ran: true, off: [], ms: 1 }) }))
+vi.mock('../../src/play/mkv.ts', () => ({ feedOfMkv: async () => ({ units: [], config: { codec: 'fake' }, index: {} }) }))
+vi.mock('../../src/scout/index.ts', () => ({
+  scout: async () => ({
+    run: async (luma: Buf[]) => {
+      if (luma[0]?.tag === 'f16') await w.beforeScout?.(luma[0].frame)
+      return { verdict: 'goes on', pairs: [{ candidates: [] }], noise: { tau: 0.01, stepped: false }, stride: 1, cells: [], ms: { gpu: {}, wall: 1 }, longestSubmit: 0, longestGpu: 0 }
+    },
+  }),
+}))
+// as src/analyse/cuts-gpu.ts: frames in order from the last restart, answered in order, AHEAD at most unanswered
+vi.mock('../../src/analyse/cuts-gpu.ts', () => ({
+  AHEAD: 6,
+  cutScan: async (_g: unknown, _debug: boolean, hold?: () => Promise<void> | undefined) => {
+    let first = 0, given = 0, waiting = 0
+    let chain: Promise<unknown> = Promise.resolve()
+    return {
+      restart: (at: number) => {
+        if (waiting) throw new Error('restarted with frames not answered')
+        first = at
+        given = 0
+      },
+      push: () => {
+        if (waiting >= 6) throw new Error('more than AHEAD frames given')
+        const k = given++, n = first + k
+        waiting++
+        const judged = chain.then(async () => {
+          const h = hold?.()
+          if (h) await h
+          const cut = k === 0 || w.cuts.has(n)
+          return { n, cut, found: cut && k > 0, pair: null, rich: 0 }
+        })
+        chain = judged.finally(() => { waiting-- })
+        return judged
+      },
+      idle: async () => { await chain.catch(() => undefined) },
+      waiting: () => waiting,
+      stats: { frames: 0, submits: 0, reads: 0, gpu: {}, wall: { frame: 0 }, longestSubmit: 0, longestGpu: 0 },
+      destroy: () => undefined,
+    }
+  },
+}))
+// as src/source/index.ts: each frame through the gate, its bytes, its RGBA on the card, then its half luma
+vi.mock('../../src/source/index.ts', () => ({
+  frameSource: async (_g: unknown, _feed: unknown, options: {
+    gate?: () => Promise<void> | undefined
+    into?: (n: number, b: Uint8Array, row: unknown, kind: unknown) => void
+    onCard?: (n: number, rgba: unknown, kind: unknown) => void
+  }) => ({
+    range: async (first: number, last: number) => {
+      const luma: Buf[] = []
+      for (let n = first; n <= last; n++) {
+        const held = options.gate?.()
+        if (held) await held
+        const kind = { format: 'NV12', matrix: 'bt709' }
+        options.into?.(n, new Uint8Array(4), [0.299, 0.587, 0.114], kind)
+        w.onCard = n
+        options.onCard?.(n, w.card, kind)
+        luma.push(w.buffer('f16', n))
+        w.readTo = Math.max(w.readTo, n)
+      }
+      return { first, last, verdict: 'frames', luma, rgba: new Map(), rejected: [], failed: [], passes: 1, flushed: [], ms: { decode: 0, copy: 0, check: 0, luma: 0, lumaGpu: 0, wall: 0, frames: last - first + 1, reads: 1 } }
+    },
+    close: () => undefined,
+    keyBefore: (n: number) => n - (n % 48),
+  }),
+}))
+// as src/analyse/shadow.ts: a shot over 240 frames is `long` (nothing read); one whose every frame has its float32 luma
+// kept is linked from it; any other is read again, its own two lumas held while it links; given up once not wanted
+vi.mock('../../src/analyse/shadow.ts', () => ({
+  shadowOn: async () => ({
+    luma32: () => w.buffer('f32', w.onCard),
+    judge: async (a: number, b: number, _base: number, _s: unknown, wanted: () => boolean, kept?: { f16: Buf[], f32: (Buf | undefined)[] }) => {
+      const count = b - a + 1
+      const j: Judged = { a, b, wanted, live: w.live.f32 ?? 0, kept: kept?.f32.filter(Boolean).length ?? 0, read2: 0, made: 0 }
+      w.judged.push(j)
+      const out = (stage: string) => ({ a, b, stage, reason: stage, tracks: [], ms: { cells: 0, read2: 0, chains: 0, tracks: 0, read3: 0, order: 0 }, frames: { read2: j.read2, read3: 0, kept: stage === 'long' ? 0 : count }, longestGpu: 0, paced: { submits: 0, paced: 0 } })
+      if (count > 240) return out('long')
+      const made0 = w.made.f32 ?? 0
+      const own = !(kept && kept.f16.length === count && kept.f32.length === count && kept.f32.every((x) => x))
+      const read: Buf[] = []
+      const used = () => { for (const x of own ? [] : [...kept!.f16, ...kept!.f32 as Buf[]]) if (!x.live) w.errors.push(`${x.tag} of frame ${x.frame} used after it was let go`) }
+      if (own) for (let k = 0; k < count; k++) read.push(w.buffer('read2 f16', a + k), w.buffer('read2 f32', a + k))
+      j.read2 = own ? count : 0
+      used()
+      try {
+        await w.during?.(j)
+      } finally {
+        used()
+        for (const x of read) x.destroy()
+        j.made = (w.made.f32 ?? 0) - made0
+      }
+      return out(wanted() ? 'none' : 'left')
+    },
+    destroy: () => undefined,
+  }),
+}))
+
+const FPS: [number, number] = [24000, 1001]
+/** The reference's record of a file cut in these shots, each sent on to the linking and none attempted. */
+const oracleOf = (shots: [number, number][]) => {
+  const frames = shots.at(-1)![1] + 1
+  const step = stepOf(FPS, [60000, 1001])
+  return JSON.stringify({
+    kind: 'cadence-record', version: 2, made: { by: 'reference', commit: 'fake', run: 'fake' },
+    media: { name: 'fake', first: 0, frames, size: [1080, 1920] }, fpsIn: FPS, fpsOut: [60000, 1001],
+    shots: shots.map(([a, b]) => ({ frames: [a, b], ...outputsIn(a, b, frames, step), verdict: 'repeat', why: 'none' })),
+  })
+}
+/** Shots of `size` frames from `a`, `n` of them. */
+const run = (a: number, size: number, n: number) => Array.from({ length: n }, (_, k): [number, number] => [a + size * k, a + size * (k + 1) - 1])
+
+const until = async (ok: () => boolean, ms = 3000) => {
+  const t0 = Date.now()
+  while (!ok()) {
+    if (w.stopping || Date.now() - t0 > ms) return false
+    await new Promise((r) => setTimeout(r, 1))
+  }
+  return true
+}
+
+type Analyst = Awaited<ReturnType<typeof analyst>>
+const started: Analyst[] = []
+const start = async (shots: [number, number][], o: Partial<Parameters<typeof analyst>[0]> = {}) => {
+  w.cuts = new Set(shots.map(([a]) => a))
+  const entries: Shot[] = [], ended: string[] = []
+  const an = await analyst({
+    bytes: { size: 0, read: async () => new Uint8Array(0) }, oracle: oracleOf(shots), shadow: true, waits: { link: 0, attempt: 0 },
+    entry: (s) => { entries.push(s) }, ended: (why) => { ended.push(why) }, ...o,
+  })
+  started.push(an)
+  return { an, entries, ended }
+}
+const judgedAt = (a: number) => w.judged.find((j) => j.a === a)
+const held = (an: Analyst) => an.stats().luma.held
+
+beforeEach(() => {
+  Object.assign(w, { all: [], live: {}, peak: {}, made: {}, errors: [], readTo: -1, onCard: -1, judged: [], beforeScout: undefined, during: undefined, stopping: false })
+})
+afterEach(async () => {
+  w.stopping = true
+  for (const an of started.splice(0)) await an.stop()
+  expect(w.errors).toEqual([])
+})
+
+// A shot of 200 frames linked from its kept luma, held in the shadow while the first read goes on; then shots of 100
+describe('the analyst\'s float32 luma, a linked shot held while the first read goes on', () => {
+  const holdFirst = () => {
+    let go = false
+    w.during = async (j) => { if (j.a === 0) await until(() => go) }
+    return () => { go = true }
+  }
+
+  it('(10c9ebb) apart from the half luma\'s budget: the first read goes on to the budget, not 48 frames past the shot', async () => {
+    const go = holdFirst()
+    const { an } = await start([[0, 199], ...run(200, 100, 6)])
+    expect(await until(() => held(an) + 24 > BUDGET)).toBe(true)
+    expect(w.readTo).toBeGreaterThan(375)
+    go()
+  })
+
+  it('(8161520) kept for 240 frames at most: a frame read past them keeps its half luma only, its shot is read again', async () => {
+    const go = holdFirst()
+    const { an } = await start([[0, 199], ...run(200, 100, 6)])
+    expect(await until(() => held(an) + 24 > BUDGET)).toBe(true)
+    expect(w.live.f32).toBe(240)
+    go()
+    expect(await until(() => an.log().length === 7)).toBe(true)
+    expect(judgedAt(0)).toMatchObject({ kept: 200, read2: 0 })
+    expect(judgedAt(200)).toMatchObject({ kept: 40, read2: 100 })
+    expect(w.peak.f32).toBe(240)
+  })
+
+  it('(0e1dbb6) every kept float32 frame let go before a second read', async () => {
+    const go = holdFirst()
+    const { an } = await start([[0, 199], ...run(200, 100, 6)])
+    expect(await until(() => held(an) + 24 > BUDGET)).toBe(true)
+    go()
+    expect(await until(() => an.log().length === 7)).toBe(true)
+    expect(judgedAt(200)).toMatchObject({ read2: 100, live: 0 })
+  })
+
+  it('(df5e0de) none kept while a shot is read again, the first read going on meanwhile', async () => {
+    const go = holdFirst()
+    let from = -1
+    let readOn = false
+    w.during = async (j) => {
+      if (j.a === 0) await until(() => readOn)
+      if (j.a === 200) {
+        from = w.readTo
+        await until(() => w.readTo >= from + 48)
+      }
+    }
+    const { an } = await start([[0, 199], ...run(200, 100, 6)])
+    expect(await until(() => held(an) + 24 > BUDGET)).toBe(true)
+    readOn = true
+    go()
+    expect(await until(() => an.log().length === 7)).toBe(true)
+    const again = judgedAt(200)!
+    expect(again.read2).toBe(100)
+    expect(w.readTo).toBeGreaterThanOrEqual(from + 48)
+    expect(again.made).toBe(0)
+  })
+})
+
+// A shot of 300 frames, over the shadow's 240, between two of 100 (and more after)
+describe('the analyst\'s float32 luma, a shot too long for the shadow', () => {
+  const longShot = async () => {
+    let go = false
+    w.beforeScout = async (a) => { if (a === 100) await until(() => go) }
+    const s = await start([[0, 99], [100, 399], ...run(400, 100, 6)])
+    expect(await until(() => held(s.an) + 24 > BUDGET)).toBe(true)
+    expect(w.readTo).toBeGreaterThan(450)
+    go = true
+    expect(await until(() => s.an.log().length === 8)).toBe(true)
+    return s
+  }
+
+  it('(7af19b1) lets its float32 luma go once it passes 240 frames: none of it kept when it is judged', async () => {
+    await longShot()
+    expect(judgedAt(100)).toMatchObject({ kept: 0, read2: 0 })
+  })
+
+  it('(22b5490) sets no second read: the frames read ahead keep their float32 luma, the next shot is linked from it', async () => {
+    await longShot()
+    expect(judgedAt(100)!.live).toBeGreaterThan(0)
+    expect(judgedAt(400)).toMatchObject({ kept: 100, read2: 0 })
+  })
+})
+
+// A playing head at 0 that the test moves: the first shot is due at once (lost); the next three, due within 2 to 11 s,
+// cannot be linked in time at the shadow's prior 100 ms a frame (behind); the last two can
+describe('the analyst beside a playing head, the shadow on', () => {
+  const SHOTS: [number, number][] = [[0, 47], ...run(48, 100, 5)]
+
+  it('(eaaa58e) a shot judged behind lets its half and float32 luma go at once, not after the linking\'s wait', async () => {
+    // the linking's wait 405 ms a shot of 100 frames
+    const { an, entries } = await start(SHOTS, { head: { ms: 0, playing: true }, waits: { link: 0.3, attempt: 0 } })
+    expect(await until(() => an.shadowed().some((x) => x.a === 48 && 'stage' in x && x.stage === 'behind'))).toBe(true)
+    // (its wait under way: not yet logged)
+    expect(an.log().some((x) => x.a === 48)).toBe(false)
+    expect(w.all.filter((x) => x.live && x.frame >= 48 && x.frame <= 147 && (x.tag === 'f16' || x.tag === 'f32'))).toEqual([])
+    expect(await until(() => an.log().some((x) => x.a === 48))).toBe(true)
+    expect(entries.some((e) => e.frames[0] === 48)).toBe(true)
+  })
+
+  it('(6bd7a79) a shot behind is not linked, its entry comes, and its linking\'s time makes no later shot lost', async () => {
+    // the play head moves on while a shot is linked, at the 100 ms a frame the analyst takes it to cost
+    let ms = 0
+    w.during = async (j) => {
+      for (let left = (j.b - j.a + 1) * 100; left > 0; left -= 4000) {
+        ms += Math.min(4000, left)
+        started[0]!.tell({ ms, playing: true })
+      }
+    }
+    const s = await start(SHOTS, { head: { ms: 0, playing: true } })
+    expect(await until(() => SHOTS.every(([a]) => s.an.log().some((x) => x.a === a)))).toBe(true)
+    const log = s.an.log()
+    expect(log.filter((x) => x.verdict === 'lost').map((x) => x.a)).toEqual([0])
+    // (the first shot, read again once the rest is analysed, is behind a head 20 s on)
+    expect(s.an.shadowed().filter((x) => 'stage' in x && x.stage === 'behind' && x.a > 0).map((x) => x.a)).toEqual([48, 148, 248])
+    expect(w.judged.map((j) => j.a)).toEqual([348, 448])
+    for (const [a] of SHOTS.slice(1)) expect(s.entries.some((e) => e.frames[0] === a)).toBe(true)
+    expect(s.an.stats().ended).toBeUndefined()
+    expect(s.ended).toEqual([])
+  })
+})
+
+describe('the analyst\'s shadow and the viewer', () => {
+  it('(32d400b) a seek while a shot is linked gives it up: the shadow is told it is no longer wanted', async () => {
+    let go = false
+    w.during = async (j) => { if (j.a === 0) await until(() => go) }
+    const { an } = await start(run(0, 100, 3))
+    expect(await until(() => judgedAt(0) !== undefined)).toBe(true)
+    const j = judgedAt(0)!
+    expect(j.wanted()).toBe(true)
+    // play moves the head on: not a seek
+    an.tell({ ms: 1000, playing: true })
+    expect(j.wanted()).toBe(true)
+    // on by 59 s: a seek
+    an.tell({ ms: 60_000, playing: false })
+    expect(j.wanted()).toBe(false)
+    go = true
+    expect(await until(() => an.log().length === 3)).toBe(true)
+    expect(an.shadowed()[0]).toMatchObject({ a: 0, stage: 'left' })
+  })
+
+  it('(76b85b8) the linking\'s mean counts only the shots linked to their end, not one given up', async () => {
+    // a seek while the first shot is linked: given up (`left`)
+    w.during = async (j) => { if (j.a === 0) started[0]!.tell({ ms: 60_000, playing: false }) }
+    const { an } = await start(run(0, 100, 2))
+    expect(await until(() => an.log().length === 2)).toBe(true)
+    expect(an.shadowed().map((x) => 'stage' in x && x.stage)).toEqual(['left', 'none'])
+    expect(an.stats().frames.shadow).toBe(100)
+  })
+
+  it('(8d8ddf0) an analysis ended by the speed rule with the shadow on (?shadow=1) says the shadow\'s time ended it', async () => {
+    // the first shot due at once is lost; the next held at its scout while two windows of play pass: speeds 0 and 0
+    let scouting = false
+    w.beforeScout = async () => {
+      scouting = true
+      await until(() => !!started[0]?.stats().ended)
+    }
+    const { an, ended } = await start(run(0, 100, 30), { head: { ms: 0, playing: true } })
+    expect(await until(() => scouting)).toBe(true)
+    for (let ms = 4000; ms <= 64_000; ms += 4000) an.tell({ ms, playing: true })
+    expect(an.stats().ended).toMatch(/^its speed was 0\.00 and 0\.00 of play/)
+    expect(await until(() => ended.length > 0)).toBe(true)
+    expect(ended).toEqual([`${an.stats().ended}, the tab's own analysis on`])
+  })
+})
+
+// Two faults the reviews of 7af19b1 and df5e0de named, left for the lead (no behaviour is changed for them here). Each
+// test fails today and passes once its fault is repaired: skipped so that the suite stays green until then.
+describe('faults left (the review of df5e0de)', () => {
+  // (a) the release in the `behind` branch lets the luma go but does not wake a read waiting for room in the budget
+  // (`roomFor?.()`): the read waits through the linking's wait and the attempt's read, with the room there
+  it.skip('a shot judged behind makes room in the budget at once: a read waiting for it goes on', async () => {
+    let go = false
+    w.beforeScout = async (a) => { if (a === 48) await until(() => go) }
+    const { an } = await start([[0, 47], ...run(48, 100, 9)], { head: { ms: 0, playing: true }, waits: { link: 1, attempt: 0 } })
+    expect(await until(() => held(an) + 24 > BUDGET)).toBe(true)
+    const scanned = an.stats().frames.scanned
+    go = true
+    expect(await until(() => an.shadowed().some((x) => x.a === 48))).toBe(true)
+    expect(await until(() => an.stats().frames.scanned > scanned, 500)).toBe(true)
+    // (within the linking's wait of 1,350 ms)
+    expect(an.log().some((x) => x.a === 48)).toBe(false)
+  })
+
+  // (b) one second read starts a chain of them: every kept float32 frame let go, none kept while the shot is read again,
+  // so the next shot, read meanwhile, is read again too, and so on while the first read is ahead
+  it.skip('after one second read, later shots go back to their kept luma', async () => {
+    let go = false
+    w.during = async (j) => {
+      if (j.a === 0) await until(() => go)
+      // each shot linked while the first read is ahead of it: the next shot read meanwhile
+      else await until(() => w.readTo >= Math.min(1999, j.b + 100))
+    }
+    const { an } = await start([[0, 199], ...run(200, 100, 18)])
+    expect(await until(() => held(an) + 24 > BUDGET)).toBe(true)
+    go = true
+    expect(await until(() => an.log().length === 19, 10_000)).toBe(true)
+    // B and C (frames 240 to 399) came past the 240 kept: read again by design; of the 15 after them, not all
+    const later = w.judged.filter((j) => j.a >= 500)
+    expect(later.length).toBe(15)
+    expect(later.filter((j) => j.read2 > 0).length).toBeLessThan(later.length)
+  })
+})

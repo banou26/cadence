@@ -57,7 +57,7 @@ export type Card = Ops<number> & {
   arith: (pairs: Float32Array) => Promise<Float32Array>
   /** (wire2) every submit awaited: `lastGpu` its GPU time where the adapter has timestamps (else -1), `lastWall` its wall
    * time from its submit to its work done */
-  stats: { asks: number, reads: number, submits: number, gpuMs: number, longestGpu: number, lastGpu: number, ownedLongest: number, lastWall: number, longestWall: number, timed: number, awaited: number, paced: number }
+  stats: { asks: number, reads: number, submits: number, gpuMs: number, longestGpu: number, lastGpu: number, ownedLongest: number, lastWall: number, longestWall: number, timed: number, awaited: number, paced: number, waitMs: number, readBytes: number }
   destroy: () => void
 }
 
@@ -110,7 +110,7 @@ export const cardOn = async (g: Gpu, lum: GPUBuffer[], tau: number, decisive: (q
     p.setBindGroup(0, bind(device, pipes[entry]!, resources))
     p.dispatchWorkgroups(x, y, z)
   }
-  const stats = { asks: 0, reads: 0, submits: 0, gpuMs: 0, longestGpu: 0, lastGpu: 0, ownedLongest: 0, lastWall: 0, longestWall: 0, timed: 0, awaited: 0, paced: 0 }
+  const stats = { asks: 0, reads: 0, submits: 0, gpuMs: 0, longestGpu: 0, lastGpu: 0, ownedLongest: 0, lastWall: 0, longestWall: 0, timed: 0, awaited: 0, paced: 0, waitMs: 0, readBytes: 0 }
   /** submit what is queued with copies of `reads` and wait for them (wire2: a submit with nothing to read too: its work
    * done, on the GPU's clock where the adapter has timestamps, else by the wall) */
   const flush = async (asked: [GPUBuffer, number, number][]) => {
@@ -149,6 +149,8 @@ export const cardOn = async (g: Gpu, lum: GPUBuffer[], tau: number, decisive: (q
     stats.awaited++
     stats.lastWall = performance.now() - w0
     stats.longestWall = Math.max(stats.longestWall, stats.lastWall)
+    stats.waitMs += stats.lastWall
+    stats.readBytes += total
     stats.lastGpu = -1
     for (const b of held) b.destroy()
     if (timed) {

@@ -430,7 +430,7 @@ def choose(frames: Tensor, tracks: list[Track], mode: str = 'auto', instants: li
     tracks followed a drawing changed 0.2% of the picture and made a face shimmer). A shot in which something holds
     still or follows another track is never moved as one image: that would drag it; nor is one in which a held drawing
     would be carried (`problem`), however small: layers are tried for it next (with AUTO_LAYERS off it is 'repeat',
-    the last reason starting 'layers are switched off'). 'planes' only when asked for.
+    with a reason starting 'layers are switched off'). 'planes' only when asked for.
     An asked mode is kept whatever it makes up; asked layers or planes that do not apply give 'moved'.
 
     Each of `instants` (output times in the shot's frames, by default `render.times`) is drawn once per mode tried,

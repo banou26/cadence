@@ -1,7 +1,9 @@
 # Cadence design
 
-24000/1001 fps anime to 60000/1001 fps (or any rate). The camera and every other compositing motion are
-resampled continuously; drawings stay on the animator's timing; no output pixel blends two drawings.
+24000/1001 fps anime to 60000/1001 fps (or any rate). Where the whole picture moves as one image (a pan, a
+tilt, a zoom) it is resampled continuously; drawings stay on the animator's timing; no output pixel blends
+two drawings. Other compositing motion (a backdrop under held drawings, paintings at different speeds) is
+converted only when asked for: automatic mode plays it as the original (section 6).
 
 This file is the contract between the modules. Change it in the same commit as the code it describes.
 
@@ -91,6 +93,9 @@ never makes moving paint look like a mismatch.
 frames -> tracks -> layers (plates, planes) -> render -> encode
                                         \-> evaluate
 ```
+
+In automatic mode layers and planes are not made: a shot is moved as one image or plays as the original
+(4.5, Mode per shot).
 
 ### 4.1 Tracks (`cadence.tracks`)
 
@@ -183,7 +188,9 @@ just moved inward with the picture, so it shows twice (a doubled face at the bor
 
 ### 4.2 Layers under held drawings (`cadence.layers`, `cadence.plates`)
 
-One moving backdrop under drawings that hold still on screen. Per frame `n`, with its neighbours `n - 1`, `n + 1`:
+One moving backdrop under drawings that hold still on screen. Automatic mode does not use this stage
+(`cli.AUTO_LAYERS` is off, section 6): it runs when layers are asked for (`--mode layers`) or with the switch
+on. Per frame `n`, with its neighbours `n - 1`, `n + 1`:
 
 1. **Evidence.** Each neighbour is read twice: under the backdrop's step and holding still. A reading passes
    where the pixel lies within the noise threshold of what the neighbour shows within a quarter pixel of the read
@@ -388,7 +395,7 @@ No single score sees everything, so a change is judged on all of them together.
   31 converted shots of the reference episode with the owner's standard (damage on anything drawn that shows in two
   or more outputs is visible), every shot damaged at normal size reads 20 or more (ep-a70 191, ep-a38 119, down to
   ep-a457 20, its dots, 2 since the guard writes them moved) and every shot it reads under 5 on is clean, minor or
-  damaged only when paused: so the bound is 16, and 13 of the 23 layered shots are repetition until the layers stage
+  damaged only when paused: so the bound is 16, and 13 of the 23 layered shots are repetition (all 23 in automatic mode now) until the layers stage
   stops making the tears. Blind by
   construction to: a hold under 2 px (a track under 5 px a frame is never judged: ep-a41, 42, 362 and 518 read 0);
   rows a track brings in from outside the frame (ep-a223's gradient at the frame's bottom, in blocks over four
@@ -473,8 +480,15 @@ explains 0.5% of the frame. `planes` is tried only when asked for: its scores ca
 wrong painting (any track's reading of a neighbouring frame explains it), and every shot it converted with two
 or more moving paintings showed defects when looked at closely (ep-a366: outlines broken into dashes at 0.03%
 made up, which the owner saw at once as shimmer over the whole figure; ep-a499: a dotted hairline along a
-hand), so by principle 4 the automatic choice leaves it out. A shot gets one mode for
-its whole length. `cli.shares` is measured only once the leading track passes the support test. Under 0.5% held is no proof that nothing holds (Log Horizon 757: 0.29% by the median), so a moved attempt ruled out by the carried patch is followed by layers, then repetition. A mode is ruled out when, anywhere in the shot, a patch is stuck (over 100 pixels of one 15 x 15 window) or torn in two outputs within a second (over `cli.TORN`, 16: more than a 4 x 4 piece held wrongly; nothing in the reference episode reads between 5 and 19) or in one output over `cli.TORN_ONCE` (64), or a held drawing is carried, moved as one image or with a layer, over `cli.CARRIED` (50 pixels of one 15 x 15 window) in outputs of two frame pairs or more, or a moving front is torn at the frame's
+hand), so by principle 4 the automatic choice leaves it out. So does it leave out `layers`, by the owner's
+rule (section 6): with `cli.AUTO_LAYERS` off, a shot where part of the frame provably follows a second track
+is `repeat`, no layers are made, and its reason keeps the share, after the words that say why: `layers are
+switched off: 12.00% of the frame holds still over one moving track` (a reader of `shots.json` counts the
+switched-off shots by ANY of its reasons that starts `layers are switched off`: an encoder's line can follow). The rules below on layered attempts
+hold when layers are asked for or the switch is on. A shot gets one mode for
+its whole length. `cli.shares` is measured only once the leading track passes the support test. Under 0.5% held is no proof that nothing holds (Log Horizon 757: 0.29% by the median), so a moved attempt ruled out by the carried patch is followed by layers, then repetition (with the switch
+off, by repetition at once, with the reason `layers are switched off: the held drawing is not tried under
+layers`). A mode is ruled out when, anywhere in the shot, a patch is stuck (over 100 pixels of one 15 x 15 window) or torn in two outputs within a second (over `cli.TORN`, 16: more than a 4 x 4 piece held wrongly; nothing in the reference episode reads between 5 and 19) or in one output over `cli.TORN_ONCE` (64), or a held drawing is carried, moved as one image or with a layer, over `cli.CARRIED` (50 pixels of one 15 x 15 window) in outputs of two frame pairs or more, or a moving front is torn at the frame's
 edge over `cli.BORDER` (16: more than one row; a bound one over the highest kept reading, not a measure of what shows:
 s1-day-pan's first crossing, two rows in output 4, shows nothing even at 4x, its visible tears read 40 to 225), or its made up share passes its bound (5% of the edge band or of the strip
 under held drawings, 1% of the frame otherwise), or, without held drawings, one window holds over 100 made up
@@ -610,6 +624,27 @@ that no frame shows (about 2% of the picture an output was filled in).
 
 ## 6. Known limits
 
+- **The layered kind is switched off in automatic mode, since 7 Dec 2026, under the owner's rule:** with anime the
+  first thing is to have no artifacts; a shot that cannot be made clean plays as the original, not interpolated. Every
+  artifact the owner refused in a converted shot is of the layered kind (a backdrop gliding under held drawings), and
+  nothing the gate reads tells a damaged layered shot from a clean one: a rule fitted to the known shots caught 1 of 7
+  damaged shots it had not seen; a repair at the cause, tried on four shots, made none clean, and the best one, priced
+  on 66 shots that had passed as clean, made 16 better and 4 worse; at least 12 of the kept layered shots of seven
+  episodes are damaged at 1:1 and about 19 more are marked at 2x. So `cli.AUTO_LAYERS` is off: automatic mode gives
+  such a shot `repeat`, makes no layers for it and says so in its reason (4.5, Mode per shot); whole-frame conversion
+  (`moved`) is unchanged to the bit (its own limit is the next item). The cost, on seven whole episodes (runs 1898 to
+  1904 at e5e9bb3, against 1884 to 1890 at ab37ef6): 69 layered shots, 186.3 s of film, play as the original (the
+  looks judged about 111 s of them truly smoother); the converted share falls from 9.85% to 7.99%; the runs take 11956
+  s instead of 16407 s (27% less), as no layers are made. What stays in the tree: the layers stage (4.2), the gate's
+  rules on layered shots and their tests (the tests that need automatic mode to reach layers turn the switch on with
+  the fixture `layers_on`), and the switch itself, for `--mode layers` and research. Before the switch is turned on
+  again, a rebuild must show a check that PROVES a layered shot clean, not a score that a damaged shot can pass; the
+  notes on what was tried are in out/agents/split1/step1.md, out/agents/lead/split1-report.txt and
+  out/agents/lead/gate9/w2/.
+- `moved` is what automatic mode converts, and it is not proved clean: a look at all 193 `moved` shots of the seven
+  episodes found 14 damaged at 1:1 on single outputs at the frame's border, in the strip a move brings in (pasted
+  unmoved, filled from another frame with an offset, or written by the guard). That border is a known limit under
+  repair (out/agents/lead/looks5-report.txt, out/agents/lead/looks5-blind.md).
 - A background with true perspective change (a 3D camera) is outside the planar motion models; such a shot is
   passed through.
 - A region that never moved against its surroundings is not separated, by design.
@@ -642,7 +677,7 @@ that no frame shows (about 2% of the picture an output was filled in).
   drawing proven by chance, then taken into the plate), so they were dropped (7d6277f). A soft light held over
   a moving backdrop reads the paint under it as held (street-busy's firs, ep-a328's branch): comparing
   each backdrop reading after the light it shows itself moves street-busy's fir A whole, but under ep-a304's
-  translucent fire the shot's stuck patch goes from 88 to 100 of 100 in an episode's pieces: the comparison is not built. street-busy is repetition in automatic mode for them (torn 68 against 16, 94 of 198 in-between outputs over the bound). Rendering the light from the plate is worse than moving the frame's own lit pixel. Counting lit paint as like the plate where its changes fit one gain of the plate's moves the trees only through a 4 px blur that takes rims and edges for light, and tears ep-a304's pine top at 4.7 s; decided at the pixel it moves nothing; hidden near what ignores the plate it keeps the snow and loses the pine: not built (out/agents/review-layers10). So trees under a held light are still part held, part moved: ep-a304 at 4.45 to 4.8 s, street-busy at 3.7 to 4.1 s and under its first fireball, ep-a328's branch, shot 326. ep-a92's track goes on to its last frame, 0.2 to 0.8 px a frame slow of 18.4 over frames 52 to 57; the wall
+  translucent fire the shot's stuck patch goes from 88 to 100 of 100 in an episode's pieces: the comparison is not built. With layers asked for, street-busy is repetition for them (torn 68 against 16, 94 of 198 in-between outputs over the bound). Rendering the light from the plate is worse than moving the frame's own lit pixel. Counting lit paint as like the plate where its changes fit one gain of the plate's moves the trees only through a 4 px blur that takes rims and edges for light, and tears ep-a304's pine top at 4.7 s; decided at the pixel it moves nothing; hidden near what ignores the plate it keeps the snow and loses the pine: not built (out/agents/review-layers10). So trees under a held light are still part held, part moved: ep-a304 at 4.45 to 4.8 s, street-busy at 3.7 to 4.1 s and under its first fireball, ep-a328's branch, shot 326. ep-a92's track goes on to its last frame, 0.2 to 0.8 px a frame slow of 18.4 over frames 52 to 57; the wall
   steps 6.1 to 8.0 px between its last outputs (7.4 is even), and output 144, from the last frame, still shows
   a vertical mortar joint torn into specks. s1-day-pan is repetition (torn edge: the gate stops at output 4, 30; it reads
   225 beside each redraw; torn 1 and stuck 57 against 16 and 100 since the last guard writes moved), with its own tracks (both within 0.2 px of crops on every pair), and is NOT FIT TO SHOW (looked at on
@@ -699,7 +734,8 @@ the stuck patch does not judge them. ep-a518 keeps a 1 px hairline 2 px off a co
   to 1874) are unchanged to the bit: their marginal bands, seen at 3x, come from frames that agree with frame n
   along its edge.
 - Youjo Senki 6934-7032 (a redrawn face scratched with its other drawing's lines in 17424 and 17426) and 8009-8054
-  (tailplanes torn in 4 of 6 in-betweens) are kept under layers and are not fit to show: no score separates their
+  (tailplanes torn in 4 of 6 in-betweens) are kept under layers with the switch on and are not fit to show (they
+  play as the original in automatic mode): no score separates their
   made up patches from those of fit shots.
 - Log Horizon 300 (frames 3284 to 3348 of run 1868, the opening credits) is repetition: its held credit text jumps
   about 5 px back and forth with the pan between consecutive outputs (8236 to 8238; carried lasting 204), but the gate
@@ -709,7 +745,7 @@ the stuck patch does not judge them. ep-a518 keeps a 1 px hairline 2 px off a co
 - The lasting patch compares sizes, not places (a strict xfail): at one place Youjo Senki 177's held plane reads 39
   for 53, so places are not compared.
 - `render._drawn` calls a frame of another drawing its own when the step reads none of the front inside that frame
-  (0 of 0): no output of the ten kept layered shots of the reference episode meets it. Moving the whole front only as
+  (0 of 0): no output of the ten layered shots of the reference episode the gate kept with the switch on meets it. Moving the whole front only as
   far as frames of its drawing show it would repair the torn edge, but would stop the drawing for an output wherever
   one row or column is missing: 128 of ep-a457's 337 outputs (10 px at most), 103 of Yani Neko 48's 135.
 - Several zooms at different rates in one shot (a zoom with parallax): one zoom is found, the others are not,

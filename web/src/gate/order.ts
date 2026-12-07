@@ -6,7 +6,7 @@
 
 import type { Matrix, Track } from '../record/track.ts'
 
-import { clip, f32, IDENTITY, median } from '../host.ts'
+import { clip, f32, H, IDENTITY, median, W } from '../host.ts'
 import { inv3, matrixOf, moves, mul } from '../record/track.ts'
 
 /** cli.SLOW, cli.SPAN, evaluate.SAMPLE */
@@ -189,3 +189,41 @@ export const frontOf = (c: ArrayLike<number>, alone: boolean) => {
 
 /** M(m) M(n)^-1 of a track's matrices (a step from frame n to frame m). */
 export const stepBetween = (ms: (q: number) => Matrix, n: number, m: number): Matrix => mul(ms(m), inv3(ms(n)))
+
+/** (wire3, Part B 4) cli.shares, one port for the shadow and the harness: what it reads (the plan: the lead, tau's
+ * track (most support, the first of equals), tau's pairs, each other track's sampled frames, and the frames all of
+ * them read), then tau and every other track's share on the card's evidence (src/gate/evidence.ts `orderOn`), the lead
+ * 1, a track with no sampled frame 0. `frame(q)` the shot's frame q on the card; `held` waited on before each track's
+ * evidence (the player's word). */
+export const sharesPlan = (tracks: Track[], count: number) => {
+  const lead = leadOf(tracks)
+  if (lead === undefined) throw new Error('cli.shares: no lead')
+  let most = 0
+  tracks.forEach((t, i) => { if (t.support > tracks[most]!.support) most = i })
+  const pairs = noisePairs(count)
+  const others = tracks.flatMap((t, i) => (i === lead ? [] : [{ track: i, ...apartOf(tracks[lead]!, t) }]))
+  const frames = new Set<number>([...pairs.flatMap((n) => [n, n + 1]), ...others.flatMap((o) => o.picks.flatMap((n) => [n - 1, n, n + 1]))])
+  return { lead, most, pairs, others, frames }
+}
+export type Evidence<F, N extends { tau: number }, P extends { count: number }> = {
+  noise: (frame: (q: number) => F, pairs: number[], steps: Matrix[]) => Promise<N>
+  fronts: (frame: (q: number) => F, picks: number[], back: (n: number, m: number) => Matrix, front: (n: number, m: number) => Matrix, thr: number, alone: boolean) => Promise<P[]>
+}
+export const sharesOf = async <F, N extends { tau: number }, P extends { count: number }>(
+  tracks: Track[], plan: ReturnType<typeof sharesPlan>, card: Evidence<F, N, P>, frame: (q: number) => F, held?: () => Promise<void>,
+) => {
+  const noise = await card.noise(frame, plan.pairs, plan.pairs.map((n) => stepOf(tracks[plan.most]!, n)))
+  const shares: number[] = tracks.map((_, i) => (i === plan.lead ? 1 : 0))
+  const fronts: { track: number, got: P[], seen: number[] }[] = []
+  const back = tracks[plan.lead]!
+  for (const o of plan.others) {
+    if (!o.picks.length) continue
+    await held?.()
+    const front = tracks[o.track]!
+    const got = await card.fronts(frame, o.picks, (n, m) => stepBetween((q) => matrixOf(back, q), n, m), (n, m) => stepBetween((q) => matrixOf(front, q), n, m), noise.tau, moves(front))
+    const seen = got.map((p) => meanOf(p.count, W * H))
+    shares[o.track] = shareOf(seen)
+    fronts.push({ track: o.track, got, seen })
+  }
+  return { noise, shares, fronts }
+}

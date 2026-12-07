@@ -27,11 +27,11 @@ import { cardOn } from '../link/card.ts'
 import { chains, inverse, rigidOf, shareOf } from '../link/chains.ts'
 import { estimateOf } from '../link/solve.ts'
 import { tracksOn } from '../link/tracks.ts'
-import { matrixOf, moves, runs } from '../record/track.ts'
+import { runs } from '../record/track.ts'
 import { GAIN, repairOf, rowOf, UNIT } from '../source/host.ts'
 import { frameSource } from '../source/index.ts'
 import { orderOn, tabTable } from '../gate/evidence.ts'
-import { apartOf, leadOf, meanOf, noisePairs, orderOf, shareOf as medianShare, stepBetween, stepOf } from '../gate/order.ts'
+import { orderOf, sharesOf, sharesPlan } from '../gate/order.ts'
 import arithmetic from '../wgsl/arithmetic.wgsl?raw'
 import luma32Wgsl from '../wgsl/luma32.wgsl?raw'
 
@@ -313,12 +313,9 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
       // the third read: the frames tau and the evidence read, their bytes kept
       await held()
       t0 = performance.now()
-      const lead = leadOf(tracks)!
-      let most = 0
-      tracks.forEach((t, i) => { if (t.support > tracks[most]!.support) most = i })
-      const tauPairs = noisePairs(count)
-      const others = tracks.flatMap((t, i) => (i === lead ? [] : [{ i, picks: apartOf(tracks[lead]!, t).picks }]))
-      const want = new Set<number>([...tauPairs.flatMap((n) => [n, n + 1]), ...others.flatMap((o) => o.picks.flatMap((n) => [n - 1, n, n + 1]))])
+      // (wire3, Part B 4) cli.shares one port with the harness's (src/gate/order.ts): its plan says what to read
+      const plan = sharesPlan(tracks, count)
+      const want = plan.frames
       const lo = Math.min(...want), hi = Math.max(...want)
       const bytes = new Map<number, GPUBuffer>()
       let kind: Kind | undefined, mixed = false
@@ -344,16 +341,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
         t0 = performance.now()
         const o = await orderOn(g, tabTable(repairOf(kind!)), { tab: true, pace })
         try {
-          const frame = (q: number) => bytes.get(q)!
-          const noise = await o.noise(frame, tauPairs, tauPairs.map((n) => stepOf(tracks[most]!, n)))
-          const shares: number[] = tracks.map((_, i) => (i === lead ? 1 : 0))
-          for (const other of others) {
-            if (!other.picks.length) continue
-            await held()
-            const back = tracks[lead]!, front = tracks[other.i]!
-            const got = await o.fronts(frame, other.picks, (n, m) => stepBetween((q) => matrixOf(back, q), n, m), (n, m) => stepBetween((q) => matrixOf(front, q), n, m), noise.tau, moves(front))
-            shares[other.i] = medianShare(got.map((p) => meanOf(p.count, W * H)))
-          }
+          const { noise, shares } = await sharesOf(tracks, plan, o, (q) => bytes.get(q)!, held)
           const done = orderOf(tracks, () => shares)
           ms.order = performance.now() - t0
           longestGpu = Math.max(longestGpu, o.stats.longestGpu)

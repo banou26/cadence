@@ -3,7 +3,7 @@ import type { Track } from '../../src/record/track.ts'
 import { describe, expect, it } from 'vite-plus/test'
 
 import { matrixOf } from '../../src/record/track.ts'
-import { apartOf, apartShare, CH, CW, finished, frontOf, GRID, kth, leadOf, meanOf, noiseOf, noisePairs, orderOf, rankOf, shareOf, speedOf, stepBetween } from '../../src/gate/order.ts'
+import { apartOf, apartShare, CH, CW, finished, frontOf, GRID, kth, leadOf, meanOf, noiseOf, noisePairs, orderOf, rankOf, shareOf, sharesOf, sharesPlan, speedOf, stepBetween, stepOf } from '../../src/gate/order.ts'
 import { caseOf, ORDER_CASES, pairsOf, tauOf, tracksOfCase } from './order-golden.ts'
 
 // The host of the order (src/gate/order.ts, the host's part of src/gate/evidence.ts): each rule at its edge on made up
@@ -112,6 +112,43 @@ describe('the order on made up tracks', () => {
 
 // (wire2, T3: the review of eb93f31) each rule the golden replay or the made up pans above left untested, with made up
 // numbers: every one red under the mutation the review named
+// (wire3, Part B 4) cli.shares as one port (the shadow's, the harness's): on made up tracks and a made up card that
+// counts what it is asked
+describe('cli.shares, one port', () => {
+  it('reads tau\'s pairs and each other track\'s sampled frames; tau from the track of most support; the lead 1', async () => {
+    const n = 40
+    const tracks = [still(n, 0.3), panning(n, 3, 0, 0.1), panning(n, 3, 0, 0.05, 20)]
+    const plan = sharesPlan(tracks, n)
+    expect(plan.lead).toBe(1)
+    expect(plan.most).toBe(0)
+    expect(plan.pairs).toEqual(noisePairs(n))
+    expect(plan.others.map((o) => o.track)).toEqual([0, 2])
+    // the still track lies apart from the pan on every frame; the late pan only before frame 20
+    expect(plan.others[0]!.picks).toEqual(apartOf(tracks[1]!, tracks[0]!).picks)
+    expect(plan.others[1]!.picks.every((q) => q < 21)).toBe(true)
+    for (const o of plan.others) for (const q of o.picks) for (const d of [-1, 0, 1]) expect(plan.frames.has(q + d)).toBe(true)
+    for (const q of plan.pairs) expect(plan.frames.has(q) && plan.frames.has(q + 1)).toBe(true)
+    const asked: { picks: number[], thr: number, alone: boolean }[] = []
+    let steps: unknown[] = []
+    const card = {
+      noise: async (_f: unknown, _p: number[], s: unknown[]) => { steps = s; return { tau: 0.02 } },
+      fronts: async (_f: unknown, picks: number[], _b: unknown, _fr: unknown, thr: number, alone: boolean) => {
+        asked.push({ picks, thr, alone })
+        return picks.map((_, k) => ({ count: (k + 1) * 1000 }))
+      },
+    }
+    let held = 0
+    const got = await sharesOf(tracks, plan, card, (q) => q, async () => { held++ })
+    expect(steps).toEqual(plan.pairs.map((q) => stepOf(tracks[0]!, q)))
+    expect(asked.map((a) => a.thr)).toEqual([0.02, 0.02])
+    expect(asked.map((a) => a.alone)).toEqual([false, true])
+    expect(held).toBe(2)
+    expect(got.shares[1]).toBe(1)
+    const k = plan.others[0]!.picks.length
+    expect(got.shares[0]).toBe(shareOf(Array.from({ length: k }, (_, i) => meanOf((i + 1) * 1000, 1920 * 1080))))
+  })
+})
+
 describe('the order\'s rules the review found untested without the golden folder', () => {
   const zoom = (n: number, k: number, support = 0.1): Track => {
     const m = new Float64Array(9 * n)

@@ -82,3 +82,11 @@ describe('the cells read back in pieces', () => {
     for (const p of pieces) expect(p.length * 13 * 32400 * 4).toBeLessThanOrEqual(64 * 1024 * 1024)
   })
 })
+
+// (wire3) the analyst's own copy of the shadow's longest shot (it does not import the shadow) is the shadow's
+describe('the analyst\'s copy of the shadow\'s longest shot', () => {
+  it('is LONGEST', async () => {
+    const { SHADOW_LONGEST } = await import('../../src/analyse/analyst.ts')
+    expect(SHADOW_LONGEST).toBe(LONGEST)
+  })
+})

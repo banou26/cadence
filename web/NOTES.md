@@ -3063,7 +3063,7 @@ The whole reference episode, 2 cores, shadow on (every shot linked), each run it
 | 7af19b1 | 4 to 27.6 | no: gone at 18 min, ended | 27, 72, 59 | 69.8% | 0.70 | 0, 0 | 7,834 | 91.5 |
 | 8161520 | 2.0 to 8.4 | YES (all of it at 18.5 min, 23 s ahead at the end) | 119, 312, 263 | 100% | 1.31 | 0, 0 | 9,422 (over 8 GiB) | 74.5 |
 | 0e1dbb6 | 6.3 to 23.5 | no: gone at 18 min, ended | 22, 24, 81 | 63.8% | 0.64 | 5,436, 5,425 | 8,593 (over) | 110.8 |
-| b4887e2 | (owed: after off1's episodes, shadow on, then off at the same load) | | | | | | | |
+| b4887e2 | 2.8 to 16.7 | no: gone at 18 min, ended | 55, 264, 103 | 64.8% | 0.42 and 0.47 in the two windows that ended it | 0, 0 | 8,080 | 87.7 |
 
 7af19b1 held the first read to 48 frames ahead of a linked shot (the review of 7af19b1, B3: the kept float32 luma
 counted in the luma budget); 10c9ebb kept it apart, 8161520 bounded it to 240 frames (a frame read past them keeps its
@@ -3072,6 +3072,11 @@ half luma only, its shot read a second time when linked): the run that stayed ah
 reads meanwhile kept new ones), df5e0de keeps none during a second read. The runs at load over 20 are bounds; the
 player's 5,436 late outputs came in the run whose load reached 23.5 on 2 cores, and are not yet told apart from the
 switch: a stop mark until a calm run says otherwise.
+(8 Dec, the run at b4887e2: 0 late and 0 dropped with the switch on at a load up to 16.7, so the late outputs were the
+load and no stop mark stands. The same morning with the shadow off, load 0.8 to 9.3: ahead to its end at 1.59 times
+play, 230 s ahead at 5 minutes, 522 at 15, never under 41 s, 0 late, 0 dropped, 4,764 MiB. At b4887e2 the linking's
+87.7 ms a frame are chains 39.2, tracks 17.0, second read 15.7, third read 8.7, order 4.4, cells 2.5. The load reached
+16.7, so the run with the shadow is a bound, and a calm repeat is owed.)
 
 ### The review of 7af19b1 (out/agents/lead/review-7af19b1.txt): B1 to B7
 
@@ -3161,3 +3166,33 @@ Nothing a viewer sees changes (the tab never converted a layered shot); the orde
   `npm run check` clean.
 - Owed on the 5090: tests/gate/order.gpu.test.ts (the harness with the switch on) and tests/analyse/shadow.gpu.test.ts
   (shot 43); then record-ep.json, record-ys.json and oracle-ep.json from off1's runs 1898 and 1900 (for-web.md 5).
+
+## The gate at ffae753, the runs owed on the card, and 42 commits made again (the lead, 2026-12-08)
+
+**The gate** (the lead's, at ffae753, 01:42 to 03:39, golden folder out/agents/wire3/golden): GPU 644 passed, 18
+skipped, 1 failed: the analyst's "on the integrated GPU it ends itself by the seeds' cost within 10 s of Play, every
+submit under 100 ms", its longest submit 297.3 ms while another project's tests held the load at 11 to 22. Unit 0,
+check 0. The Python suite: 1 failed, tests/test_io.py "encode writes the frame count and rate", `h264_nvenc` "Failed
+locking bitstream buffer" while another job held the card at 77 to 99%. Both again alone, nothing else on the card,
+load 2 (05:18 to 05:37): the analyst's file 14 passed, 13 skipped, the integrated GPU's longest submit 59.6 ms; the
+whole Python suite passed. So both were the load. The five timed tests that failed in the gate at 13a529e passed here.
+
+**Owed on the 5090 from the entry above, run at the tree of ca7f1f4, alone on the card:** tests/gate/order.gpu.test.ts
+54 passed (the harness with the switch on); tests/analyse/shadow.gpu.test.ts 9 passed, 4 skipped (shot 43 with the off
+words). Not done: record-ep.json, record-ys.json and oracle-ep.json from runs 1898 and 1900. They are made once, after
+the repair of the border of `moved` shots lands in the reference: that repair changes the tracks' ends, so the
+records of every `moved` shot change with it.
+
+**42 commits made again.** The title of 5c6c457 had 73 characters, one over the limit, and was found only at the check
+before the push, with 41 commits on top. The 42 were made again on 8 Dec with that one title shortened: each has the
+same tree, author, committer, dates and title as its first copy (but that one title), and is signed. A hash cited in
+these notes, in DESIGN.md or in a test's comment before this entry names a FIRST COPY: it is not on main. The first
+copies are kept on the branch `archive/before-reword-2026-12-08`, so each still resolves, to the same tree. First
+copy, then the commit on main:
+
+5c6c457 c369f7c, 5f38a62 b27e4b3, e243ace 3f2c0db, 83764f5 2909298, 990db86 d90206f, e3d1686 b6bacb4, e3e281e f2cdb17,
+18397f6 d0f89a5, 32d400b 4911e08, 6bd7a79 9f3ad61, 3ab0416 54dbc2a, 995a259 9226f3d, bf3cae3 4ba1990, fc71f45 bc8e5c4,
+91eee8f 20bd2bf, 1fb5737 aa7a7c3, 81bed2c cf4a910, 58340fd f433a48, 04e2623 1618f6e, 6799be9 903c9df, 7af19b1 5dbd94e,
+e5e9bb3 9f64d67, 10c9ebb dd33d19, eaaa58e 9c2ce2d, 76b85b8 44d63c2, 8d8ddf0 4022654, 5369b0d 9ea736c, 8161520 5a697d9,
+63239eb 29b84f9, 0e1dbb6 908b7a8, df5e0de 2f472cd, d4181da ae5b769, 2fe3beb 30e3e57, 22b5490 36f85e5, b4887e2 909164d,
+13a529e 4d83891, 3e93789 5c17cff, ffae753 d91eea1, c281288 fff301c, 62d7724 e1c14c5, 591fc2e 35b0f31, ca7f1f4 a585bc0.

@@ -21,7 +21,7 @@ import type { Track } from '../record/track.ts'
 import type { Chain } from '../link/chains.ts'
 import type { TrackPair } from '../link/solve.ts'
 
-import { bind, pipeline, storage, uniform } from '../device.ts'
+import { bind, caught, pipeline, storage, uniform } from '../device.ts'
 import { H, W } from '../host.ts'
 import { cardOn } from '../link/card.ts'
 import { chains, inverse, rigidOf, shareOf } from '../link/chains.ts'
@@ -105,21 +105,13 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
   }
 
   /** The tab's own chains, tracks and order of the shot a .. b (`base` the file's first frame number) from its scout's
-   * seeds (asked with `keep`: its cells are let go here), inside validation and out-of-memory error scopes: an error of
-   * the card there ends the shot's linking, its words kept (and added to the device's uncaptured errors: the scopes
-   * also catch what the analyst's other work on the device does meanwhile). */
+   * seeds (asked with `keep`: its cells are let go here), inside validation, out-of-memory and internal error scopes,
+   * the device's uncaught errors watched meanwhile (src/device.ts `caught`): an error of the card there ends the shot's
+   * linking, its words kept (and added to the device's uncaptured errors: the scopes also catch what the analyst's
+   * other work on the device does meanwhile). */
   const judge = async (a: number, b: number, base: number, s: Scouted): Promise<Shadowed> => {
-    device.pushErrorScope('out-of-memory')
-    device.pushErrorScope('validation')
-    let got: Shadowed | undefined, thrown: unknown
-    try {
-      got = await linked(a, b, base, s)
-    } catch (error) {
-      thrown = error
-    }
-    const errors = [await device.popErrorScope(), await device.popErrorScope()].filter((e): e is GPUError => e !== null).map((e) => e.message)
+    const { value: got, thrown, errors } = await caught(g, () => linked(a, b, base, s))
     if (errors.length) {
-      g.uncaptured.push(...errors)
       return { a, b, stage: 'failed', reason: `could not run: ${errors[0]!.split('\n')[0]}`, tracks: [], ms: got?.ms ?? { cells: 0, read2: 0, chains: 0, tracks: 0, read3: 0, order: 0 }, frames: got?.frames ?? { read2: 0, read3: 0, kept: 0 }, longestGpu }
     }
     if (thrown !== undefined) throw thrown

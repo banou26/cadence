@@ -114,7 +114,7 @@ export const alignOn = async (g: Gpu, pace?: Pace) => {
   // _measure's jobs read frames of their own: their maps side by side (4 at most a chunk)
   const arena = { a: storage(device, 4 * 1920 * 1080 * 4), b: storage(device, 4 * 1920 * 1080 * 4) }
   const wmaps = storage(device, MOST * 540 * 960 * 4)
-  const stats = { calls: 0, steps: 0, reads: 0, submits: 0, wall: 0, longestSubmit: 0, longestGpu: 0, longestFirst: 0, longestEstimate: 0, timed: 0, corrected: 0, paced: 0, packs: true, longestOf: { prep: 0, sums: 0, step: 0 } }
+  const stats = { calls: 0, steps: 0, reads: 0, submits: 0, wall: 0, longestSubmit: 0, longestGpu: 0, longestFirst: 0, longestEstimate: 0, timed: 0, corrected: 0, paced: 0, gpuMs: 0, waitMs: 0, readBytes: 0, packs: true, longestOf: { prep: 0, sums: 0, step: 0 } }
   // a submit of one step on a slow card timed on the GPU's clock (where the adapter has timestamps)
   const query = g.timestamps ? device.createQuerySet({ type: 'timestamp', count: 2 }) : undefined
   const resolved = query && device.createBuffer({ size: 16, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC })
@@ -132,12 +132,17 @@ export const alignOn = async (g: Gpu, pace?: Pace) => {
     await device.queue.onSubmittedWorkDone()
     const wall = performance.now() - s0
     stats.longestSubmit = Math.max(stats.longestSubmit, wall)
-    if (!query) return wall
+    stats.waitMs += wall
+    if (!query) { stats.gpuMs += wall; return wall }
+    const m0 = performance.now()
     await stampRead!.mapAsync(GPUMapMode.READ)
     const [a, b] = new BigUint64Array(stampRead!.getMappedRange())
     stampRead!.unmap()
+    stats.waitMs += performance.now() - m0
+    stats.readBytes += 16
     stats.timed++
     const ms = b! >= a! ? Number(b! - a!) / 1e6 : wall
+    stats.gpuMs += ms
     stats.longestGpu = Math.max(stats.longestGpu, ms)
     if (first) stats.longestFirst = Math.max(stats.longestFirst, ms)
     if (what) stats.longestOf[what] = Math.max(stats.longestOf[what], ms)
@@ -294,9 +299,12 @@ export const alignOn = async (g: Gpu, pace?: Pace) => {
       }
       const e = device.createCommandEncoder()
       e.copyBufferToBuffer(stateBuf, 0, staging, 0, 1024 * group.length)
+      const r0 = performance.now()
       device.queue.submit([e.finish()])
       stats.submits++
       await staging.mapAsync(GPUMapMode.READ)
+      stats.waitMs += performance.now() - r0
+      stats.readBytes += 1024 * group.length
       const st = new Float32Array(staging.getMappedRange().slice(0))
       staging.destroy()
       stats.reads++

@@ -41,7 +41,7 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
   const mask = storage(device, PW * PH * 4)
   const maps = { a: storage(device, 1920 * 1080 * 4), b: storage(device, 1920 * 1080 * 4) }
   const q4 = { a: storage(device, 480 * 270 * 4), b: storage(device, 480 * 270 * 4) }
-  const stats = { holds: 0, strict: 0, refined: 0, measures: 0, searches: 0, held: 0, reads: 0, least: 0, free: [] as number[], costLongest: 0 }
+  const stats = { holds: 0, strict: 0, refined: 0, measures: 0, searches: 0, held: 0, reads: 0, least: 0, free: [] as number[], costLongest: 0, opsMs: {} as Record<string, number> }
   // the slowest ms one shift's cost took a point, of the bands measured (_search's table: wire2)
   let costRow = Infinity
   const made: GPUBuffer[] = []
@@ -184,8 +184,17 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
       return out
     },
   }
+  // (wire3) the wall of each op by its kind (the profile: what is left of the tracks' wall is the host's solve)
+  const timedOps = Object.fromEntries(Object.entries(ops).map(([k, f]) => [k, (...a: unknown[]) => {
+    const t0 = performance.now()
+    const r = (f as (...x: unknown[]) => unknown)(...a)
+    const add = () => { stats.opsMs[k] = (stats.opsMs[k] ?? 0) + performance.now() - t0 }
+    if (r instanceof Promise) return r.finally(add)
+    add()
+    return r
+  }])) as unknown as TrackOps<number>
   const destroy = () => { for (const b of [parts, mask, maps.a, maps.b, q4.a, q4.b]) b.destroy(); al.destroy() }
-  return { ops, stats, align: al, destroy }
+  return { ops: timedOps, stats, align: al, destroy }
 }
 
 /** (wire2) The rows of _search's next band of its cost table, `left` rows of `side` shifts to go over `n` points: by

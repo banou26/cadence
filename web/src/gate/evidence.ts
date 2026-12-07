@@ -114,7 +114,7 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: { tab?: boolean,
   const diff = storage(device, W * H * 16)
   const masks = storage(device, 2 * W * H * 4)
   const rows = storage(device, (2 * H * 16 + 2 * H + 16) * 4)
-  const stats = { reads: 0, submits: 0, paced: 0, timed: 0, longestGpu: 0, gpuMs: 0, longestOf: {} as Record<string, number>, perRow: {} as Record<string, number>, wall: 0 }
+  const stats = { reads: 0, submits: 0, paced: 0, waitMs: 0, readBytes: 0, timed: 0, longestGpu: 0, gpuMs: 0, longestOf: {} as Record<string, number>, perRow: {} as Record<string, number>, wall: 0 }
   const query = g.timestamps ? device.createQuerySet({ type: 'timestamp', count: 2 }) : undefined
   const resolved = query && device.createBuffer({ size: 16, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC })
   const stampRead = query && device.createBuffer({ size: 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
@@ -155,8 +155,10 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: { tab?: boolean,
         await stampRead!.mapAsync(GPUMapMode.READ)
         const [a, b] = new BigUint64Array(stampRead!.getMappedRange().slice(0))
         stampRead!.unmap()
+        stats.readBytes += 16
+        stats.waitMs += performance.now() - w0
         if (b! >= a!) ms = Number(b! - a!) / 1e6
-      }
+      } else stats.waitMs += ms
       stats.timed++
       stats.gpuMs += ms
       stats.longestGpu = Math.max(stats.longestGpu, ms)
@@ -187,9 +189,12 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: { tab?: boolean,
     const staging = device.createBuffer({ size: Math.max(16, total), usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
     let at = 0
     for (const [b, n] of reads) { enc.copyBufferToBuffer(b, 0, staging, at, n); at += n }
+    const r0 = performance.now()
     device.queue.submit([enc.finish()])
     stats.submits++
     await staging.mapAsync(GPUMapMode.READ)
+    stats.waitMs += performance.now() - r0
+    stats.readBytes += total
     const data = staging.getMappedRange().slice(0, total)
     staging.unmap()
     staging.destroy()

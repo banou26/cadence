@@ -84,6 +84,10 @@ export type Shadowed = {
   longestGpu: number
   /** (wire3) the cards' submits, and how many of them waited on the player's word first (all) */
   paced: { submits: number, paced: number }
+  /** (wire3, the profile) a stage's submits, their wait (ms from a submit to its work done, maps included), their time
+   * on the card's clock, the bytes read back; a read's decode, copy, check and luma (ms) and its frames; the tracks' ops
+   * by kind (wall) */
+  cost?: Record<string, Record<string, number>>
 }
 
 /** (wire3, the review of 5c6c457, 5) Every buffer of the lists let go, the lists emptied. A list may have holes: a
@@ -129,12 +133,13 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
 
   /** frames a .. b (the file's numbers) read in order, a chunk at a time, each handed to `each` (its index in the shot);
    * false when the source refused a range */
-  const readShot = async (a: number, b: number, each: (k: number, rgba: GPUBuffer, kind: Kind) => void, luma?: GPUBuffer[]) => {
+  const readShot = async (a: number, b: number, each: (k: number, rgba: GPUBuffer, kind: Kind) => void, luma?: GPUBuffer[], took?: (ms: Record<string, number>) => void) => {
     sink = (n, rgba, kind) => each(n - a, rgba, kind)
     try {
       for (let x = a; x <= b; x += CHUNK) {
         await held()
         const got = await src.range(x, Math.min(b, x + CHUNK - 1))
+        took?.(got.ms)
         if (got.verdict === 'refused') { for (const l of luma ?? []) l.destroy(); return false }
         if (luma) luma.push(...got.luma)
         else for (const l of got.luma) l.destroy()
@@ -168,7 +173,13 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
     const frames = { read2: 0, read3: 0, kept: 0 }
     const paced = { submits: 0, paced: 0 }
     const tally = (x: { submits: number, paced: number }) => { paced.submits += x.submits; paced.paced += x.paced }
-    const out = (stage: Stage, reason: string, more: Partial<Shadowed> = {}): Shadowed => ({ a, b, stage, reason, tracks: [], ms, frames, longestGpu, paced, ...more })
+    const cost: Record<string, Record<string, number>> = {}
+    const add = (stage: string, x: Record<string, unknown>, keys: string[]) => {
+      const c = (cost[stage] ??= {})
+      for (const k of keys) if (typeof x[k] === 'number') c[k] = (c[k] ?? 0) + (x[k] as number)
+    }
+    const CARD = ['submits', 'gpuMs', 'waitMs', 'readBytes']
+    const out = (stage: Stage, reason: string, more: Partial<Shadowed> = {}): Shadowed => ({ a, b, stage, reason, tracks: [], ms, frames, longestGpu, paced, cost, ...more })
     if (!linkable(count)) {
       for (const c of s.cells ?? []) c?.destroy()
       return out('long', `${count} frames, over ${LONGEST}: not linked in the shadow (the memory of its two lumas)`)
@@ -222,7 +233,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
         device.queue.submit([enc.finish()])
         f32s[k]?.destroy()
         f32s[k] = l
-      }, f16)
+      }, f16, (t) => add('read2', t, ['decode', 'copy', 'check', 'luma', 'wall']))
       frames.read2 = count
       ms.read2 = performance.now() - t0
       if (!ok || f16.length !== count) return out('unreadable', 'the second read was refused')
@@ -258,14 +269,18 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
           } finally {
             longestGpu = Math.max(longestGpu, tr.align.stats.longestGpu, card.stats.longestGpu)
             tally(tr.align.stats)
+            add('tracks', tr.align.stats, CARD)
+            add('tracksOps', tr.stats.opsMs, Object.keys(tr.stats.opsMs))
             tr.destroy()
           }
         } finally {
           tally(card.stats)
+          add('tracks', card.stats, CARD)
           card.destroy()
         }
       } finally {
         tally(chainCard.stats)
+        add('chains', chainCard.stats, CARD)
         chainCard.destroy()
       }
       ms.tracks = performance.now() - t0
@@ -305,7 +320,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
           enc.copyBufferToBuffer(rgba, 0, copy, 0, W * H * 4)
           device.queue.submit([enc.finish()])
           bytes.set(q, copy)
-        })
+        }, undefined, (t) => add('read3', t, ['decode', 'copy', 'check', 'luma', 'wall']))
         frames.read3 = hi - lo + 1
         frames.kept = Math.max(frames.kept, want.size)
         ms.read3 = performance.now() - t0
@@ -332,6 +347,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
           return out(stageOf(done.order, done.reason), done.reason, { tracks: briefs, tau: noise.tau, shares })
         } finally {
           tally(o.stats)
+          add('order', o.stats, CARD)
           o.destroy()
         }
       } finally {

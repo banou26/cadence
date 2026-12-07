@@ -102,8 +102,45 @@ const shadowLong = async (power: Power, frames: number) => {
   }
 }
 
+/** (wire3, the profile) shots [a, b] of a file (its frame numbers) linked one after another on one device and one
+ * shadow, as the analyst links them: the first read, the scout with its seeds and kept cells, then the shadow; per
+ * shot the first read's and the scout's wall and the shadow's account with its cost by stage. Each result posted to
+ * $CADENCE_OUT/results/<out> as it comes (a long run keeps what it made). */
+const shadowShots = async (power: Power, file: string, shots: [number, number][], out: string) => {
+  const g = await open(power)
+  const done: unknown[] = []
+  try {
+    const feed = await feedOfMkv(await urlBytes(`/golden/${file}`), [24000, 1001], 'prefer-hardware')
+    const src = await frameSource(g, feed, {})
+    const sc = await scout(g)
+    const sh = await shadowOn(g, feed, () => undefined)
+    for (const [a, b] of shots) {
+      const t0 = performance.now()
+      const got = await src.range(a, b)
+      const t1 = performance.now()
+      if (got.verdict === 'refused') { done.push({ a, b, refused: true }); continue }
+      const s = await sc.run(got.luma, undefined, { seeds: true, keep: true })
+      for (const l of got.luma) l.destroy()
+      const t2 = performance.now()
+      if (s.verdict !== 'goes on' || !s.pairs || !s.noise || !s.stride) {
+        for (const c of s.cells ?? []) c?.destroy()
+        done.push({ a, b, verdict: s.verdict, read1: t1 - t0, scout: t2 - t1 })
+        continue
+      }
+      const judged = await sh.judge(a, b, 0, s)
+      done.push({ a, b, verdict: s.verdict, read1: t1 - t0, read1ms: got.ms, scout: t2 - t1, judged, shadow: performance.now() - t2 })
+      await fetch(`/out/${out}`, { method: 'POST', body: JSON.stringify({ power, info: g.info, file, done, uncaptured: [...g.uncaptured] }) })
+    }
+    sh.destroy()
+    src.close()
+    return { power, info: g.info, file, shots: done.length, uncaptured: [...g.uncaptured] }
+  } finally {
+    g.device.destroy()
+  }
+}
+
 declare global { interface Window { shadow: Record<string, (...a: never[]) => unknown> } }
-window.shadow = { shadowTab, shadowLong }
+window.shadow = { shadowTab, shadowLong, shadowShots }
 const info = document.createElement('pre')
 info.textContent = 'shadow: window.shadow.shadowTab(power, file, a, b)'
 document.body.append(info)

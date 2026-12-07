@@ -275,28 +275,64 @@ describe('the analyst\'s float32 luma, a linked shot held while the first read g
   })
 })
 
-// A shot of 300 frames, over the shadow's 240, between two of 100 (and more after)
+// A shot of 300 frames, over the shadow's 240, between two of 100 (and more after); then one of 241, one over, and two
+// of 240, the other side: the rules hold at 240 exactly, not anywhere inside a longer shot
 describe('the analyst\'s float32 luma, a shot too long for the shadow', () => {
-  const longShot = async () => {
+  /** The long shot (100 to `last`) held at its scout while the first read goes on to the budget: `whileHeld` then, and
+   * every shot judged after. */
+  const longShot = async (last: number, whileHeld = () => {}) => {
     let go = false
     w.beforeScout = async (a) => { if (a === 100) await until(() => go) }
-    const s = await start([[0, 99], [100, 399], ...run(400, 100, 6)])
+    const s = await start([[0, 99], [100, last], ...run(last + 1, 100, 6)])
     expect(await until(() => held(s.an) + 24 > BUDGET)).toBe(true)
-    expect(w.readTo).toBeGreaterThan(450)
+    expect(w.readTo).toBeGreaterThan(last + 50)
+    whileHeld()
     go = true
     expect(await until(() => s.an.log().length === 8)).toBe(true)
     return s
   }
+  const f32Live = (a: number, b: number) => w.all.filter((x) => x.live && x.tag === 'f32' && x.frame >= a && x.frame <= b).length
 
   it('(7af19b1) lets its float32 luma go once it passes 240 frames: none of it kept when it is judged', async () => {
-    await longShot()
+    // (not only by its judge: gone while the shot waits for its scout)
+    await longShot(399, () => expect(f32Live(100, 399)).toBe(0))
     expect(judgedAt(100)).toMatchObject({ kept: 0, read2: 0 })
   })
 
   it('(22b5490) sets no second read: the frames read ahead keep their float32 luma, the next shot is linked from it', async () => {
-    await longShot()
+    await longShot(399)
     expect(judgedAt(100)!.live).toBeGreaterThan(0)
     expect(judgedAt(400)).toMatchObject({ kept: 100, read2: 0 })
+  })
+
+  it('(7af19b1) a shot of 241 lets its float32 luma go at its 241st frame, before it is judged', async () => {
+    await longShot(340, () => expect(f32Live(100, 340)).toBe(0))
+    expect(judgedAt(100)).toMatchObject({ kept: 0, read2: 0 })
+  })
+
+  it('(22b5490) a shot of 241 sets no second read: the float32 luma read ahead is not let go', async () => {
+    // (the next shot is not asserted: its first frames come before the scan's verdict on the 241st lets the long shot's
+    // float32 go, with the 240 still kept, so it is read again)
+    await longShot(340)
+    expect(judgedAt(100)!.live).toBeGreaterThan(0)
+  })
+
+  it('(7af19b1) a shot of 240 keeps its float32 luma to its last frame: linked from it, not read again', async () => {
+    const { an } = await start([[0, 239], ...run(240, 100, 3)])
+    expect(await until(() => an.log().length === 4)).toBe(true)
+    expect(judgedAt(0)).toMatchObject({ kept: 240, read2: 0 })
+  })
+
+  it('(22b5490) a shot of 240 with frames past the 240 kept is read again: no float32 kept or made meanwhile', async () => {
+    // A (0 to 199) linked while the first read holds at the budget: B (200 to 439) has its frames 240 to 399 past the
+    // 240 kept
+    let go = false
+    w.during = async (j) => { if (j.a === 0) await until(() => go) }
+    const { an } = await start([[0, 199], [200, 439], ...run(440, 100, 3)])
+    expect(await until(() => held(an) + 24 > BUDGET)).toBe(true)
+    go = true
+    expect(await until(() => an.log().length === 5)).toBe(true)
+    expect(judgedAt(200)).toMatchObject({ read2: 240, live: 0, made: 0 })
   })
 })
 

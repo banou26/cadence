@@ -481,6 +481,8 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
         for (const c of shadowNext.cells ?? []) c?.destroy()
         shadowed.push({ a, b, stage: 'behind', reason: 'not linked: its linking would not have ended before the shot is due', tracks: [], ms: { cells: 0, read2: 0, chains: 0, tracks: 0, read3: 0, order: 0 }, frames: { read2: 0, read3: 0, kept: 0 }, longestGpu: 0, paced: { submits: 0, paced: 0 }, ...(ref !== undefined && { ref }) })
         shadowNext = undefined
+        // (wire3, the review of 7af19b1, B2) its luma let go now: it was held through the link wait and the attempt's read
+        release(h, undefined)
       }
       if (shadowNext) {
         const held = gate.pass()

@@ -2,7 +2,7 @@ import type { In as AIn, Out as AOut } from '../src/analyse/worker.ts'
 import type { In, Out } from '../src/play/worker.ts'
 
 import { choose } from '../src/play/choose.ts'
-import { endedLine, exactLine, sayOf, webgpuMissing } from '../src/play/say.ts'
+import { endedLine, exactLine, sayOf, shadowAsked, webgpuMissing } from '../src/play/say.ts'
 import { soundFor } from '../src/play/speaker.ts'
 import { parse } from '../src/record/index.ts'
 
@@ -34,7 +34,7 @@ const sink = params.get('sink') === 'none' ? 'none' : undefined
 // (wire2) ?shadow=1: the tab's own chains, tracks and order of the modes run beside the reference's record, which alone
 // still decides what is converted; the line then counts the shots by the stage that ended them, the tab's and the
 // reference's
-const shadow = params.get('shadow') === '1'
+const shadow = shadowAsked(location.search)
 
 let worker: Worker | undefined
 let analyst: Worker | undefined

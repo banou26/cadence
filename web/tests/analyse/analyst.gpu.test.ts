@@ -308,8 +308,10 @@ describe.skipIf(!have).for(['default', 'low-power'] as const)('the analyst, %s a
     const r = await run({ power, from: FROM, pause: 0, seconds: 8 })
     writeResult(`analyst-exact-${power}.json`, r)
     expect(r.failures.analyst).toBeUndefined()
-    const s = r.analyst.stats as unknown as { exact?: { off: number, why?: string, ran?: boolean }, marks: Record<string, number> }
+    const s = r.analyst.stats as unknown as { exact?: { off: number, why?: string, ran?: boolean }, marks: Record<string, number>, shadow: { why: string, shots: number } }
     expect(s.exact).toMatchObject({ off: 0, ran: true })
+    // (wire3, the review of 5c6c457, 10) not asked, the shadow is off at run time: none of its shots
+    expect(s.shadow).toMatchObject({ why: 'off', shots: 0 })
     expect(s.exact?.why).toBeUndefined()
     const m = s.marks
     expect(m.scout).toBeLessThan(m['probe begun']!)

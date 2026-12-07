@@ -148,8 +148,10 @@ const tracksParts = async (power: Power, name: string) => {
     }
     await card.settle([])
   }
-  // (wire2, T1) every _holds the tool recorded (holds.json, its regions in holds.f32), on the card against its answer
+  // (wire2, T1) every _holds the tool recorded (holds.json, its regions in holds.f32), on the card against its answer;
+  // (wire3, the review of 5c6c457, 10) a case the tool spread (spread.json) and no holds.json is an error, not a pass
   const recorded = await fetch(`/golden/link/${name}/holds.json`)
+  if (!recorded.ok && (await fetch(`/golden/link/${name}/spread.json`)).ok) throw new Error(`${name}: spread.json without holds.json: web/tools/analysis.py spread writes both`)
   if (recorded.ok) {
     const hs = (await recorded.json() as { holds: { q: number, region: number, m: number[], out: number }[] }).holds
     const hb = new Float32Array(await (await fetch(`/golden/link/${name}/holds.f32`)).arrayBuffer())

@@ -100,8 +100,10 @@ export const release = (...lists: ({ destroy: () => void } | undefined)[][]) => 
   }
 }
 
-const stageOf = (order: string[], reason: string): Stage =>
-  order[0] === 'moved' ? 'moved' : order[0] === 'layers' ? 'layers' : reason.startsWith('no moving track was found') ? 'none' : reason.startsWith('nothing moves faster') ? 'slow' : 'under'
+/** The stage of the order's verdict. `layers` names the kind of shot, by its reason as tools/oracle.ts reads it
+ * (`layers first`): with layers switched off (cli.AUTO_LAYERS) its order is `repeat` and its reason still ends so. */
+export const stageOf = (order: string[], reason: string): Stage =>
+  order[0] === 'moved' ? 'moved' : reason.endsWith(' over one moving track') ? 'layers' : reason.startsWith('no moving track was found') ? 'none' : reason.startsWith('nothing moves faster') ? 'slow' : 'under'
 
 /** (wire3, cut 2) A shot's luma kept from the first read, frame by frame: half precision (the scout's) and float32. */
 export type Kept = { f16: GPUBuffer[], f32: (GPUBuffer | undefined)[] }

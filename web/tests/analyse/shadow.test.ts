@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { describe, expect, it } from 'vite-plus/test'
 
-import { linkable, LONGEST } from '../../src/analyse/shadow.ts'
+import { linkable, LONGEST, release } from '../../src/analyse/shadow.ts'
 
 // (wire2) With the shadow off a viewer loads no module of it: the modules the owner's page and the analyst's worker
 // load by their static imports (a dynamic import is fetched only when it runs) hold none of the shadow's, which the
@@ -45,5 +45,22 @@ describe('the shadow\'s longest shot', () => {
     expect(LONGEST).toBe(240)
     expect(linkable(240)).toBe(true)
     expect(linkable(241)).toBe(false)
+  })
+})
+
+// (wire3, the review of 5c6c457, 5) the second read's frames let go when a read is refused at a frame and the frames
+// after it came: a hole in the list
+describe('the shadow\'s frames let go', () => {
+  it('every buffer of lists with holes, the lists emptied, nothing thrown', () => {
+    let freed = 0
+    const b = () => ({ destroy: () => { freed++ } })
+    const f16 = [b(), b()]
+    const f32s: ({ destroy: () => void } | undefined)[] = []
+    f32s[0] = b()
+    f32s[2] = b()
+    f32s[3] = b()
+    expect(() => release(f16, f32s)).not.toThrow()
+    expect(freed).toBe(5)
+    expect(f16.length + f32s.length).toBe(0)
   })
 })

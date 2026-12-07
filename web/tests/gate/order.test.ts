@@ -3,7 +3,7 @@ import type { Track } from '../../src/record/track.ts'
 import { describe, expect, it } from 'vite-plus/test'
 
 import { matrixOf } from '../../src/record/track.ts'
-import { apartOf, apartShare, CH, CW, finished, frontOf, GRID, kth, leadOf, meanOf, noiseOf, noisePairs, orderOf, rankOf, shareOf, sharesOf, sharesPlan, speedOf, stepBetween, stepOf } from '../../src/gate/order.ts'
+import { apartOf, apartShare, AUTO_LAYERS, CH, CW, finished, frontOf, GRID, kth, leadOf, meanOf, noiseOf, noisePairs, orderOf, rankOf, shareOf, sharesOf, sharesPlan, speedOf, stepBetween, stepOf } from '../../src/gate/order.ts'
 import { caseOf, ORDER_CASES, pairsOf, tauOf, tracksOfCase } from './order-golden.ts'
 
 // The host of the order (src/gate/order.ts, the host's part of src/gate/evidence.ts): each rule at its edge on made up
@@ -63,9 +63,18 @@ describe('the order on made up tracks', () => {
     let asked = false
     expect(orderOf([still(20), panning(20, 0.5, 0, 0.005)], () => { asked = true; return [0.0049, 1] })).toEqual({ order: ['moved', 'repeat'], reason: '0.49% of the frame holds still, under 0.5%: one moving image' })
     expect(asked).toBe(true)
-    expect(orderOf([still(20), panning(20, 1), panning(20, 2, 0, 0.05)], () => [0.001, 1, 0.005])).toEqual({ order: ['layers', 'repeat'], reason: '0.50% of the frame moves on a track of its own over one moving track' })
+    expect(orderOf([still(20), panning(20, 1), panning(20, 2, 0, 0.05)], () => [0.001, 1, 0.005], true)).toEqual({ order: ['layers', 'repeat'], reason: '0.50% of the frame moves on a track of its own over one moving track' })
     // the shares are not asked of a shot the speed or the support ends
     expect(orderOf([still(20), panning(20, 0.2)], () => { throw new Error('asked') }).order).toEqual(['repeat'])
+  })
+  it('_order with layers switched off (cli.AUTO_LAYERS, the default): repeat, the share kept after the prefix', () => {
+    expect(AUTO_LAYERS).toBe(false)
+    let asked = false
+    expect(orderOf([still(20), panning(20, 1), panning(20, 2, 0, 0.05)], () => { asked = true; return [0.001, 1, 0.005] })).toEqual({ order: ['repeat'], reason: 'layers are switched off: 0.50% of the frame moves on a track of its own over one moving track' })
+    expect(asked).toBe(true)
+    expect(orderOf([still(20), panning(20, 1)], () => [0.12, 1], false)).toEqual({ order: ['repeat'], reason: 'layers are switched off: 12.00% of the frame holds still over one moving track' })
+    // under the bound the switch changes nothing
+    expect(orderOf([still(20), panning(20, 0.5, 0, 0.005)], () => [0.0049, 1])).toEqual({ order: ['moved', 'repeat'], reason: '0.49% of the frame holds still, under 0.5%: one moving image' })
   })
   it('tau: the pairs, the rank, the clip', () => {
     expect(noisePairs(50)).toEqual([0, 6, 13, 20, 27, 34, 41, 48])
@@ -194,6 +203,13 @@ describe('the order\'s rules the review found untested without the golden folder
   })
 })
 
+describe.skipIf(!ORDER_CASES.length)('the golden order cases', () => {
+  it('hold shots the reference sent to layers and shots it sent to moved, so the replay with layers off meets both', () => {
+    const firsts = new Set(ORDER_CASES.map((name) => caseOf(name).order[0]))
+    expect(firsts.has('layers') && firsts.has('moved')).toBe(true)
+  })
+})
+
 describe.skipIf(!ORDER_CASES.length).for(ORDER_CASES)('the order of %s replayed', (name) => {
   const c = caseOf(name)
   const tracks = tracksOfCase(name, c)
@@ -225,7 +241,12 @@ describe.skipIf(!ORDER_CASES.length).for(ORDER_CASES)('the order of %s replayed'
       expect(c.picks.filter((p) => p.front === o.track).map((p) => meanOf(p.count, c.size[0] * c.size[1]))).toEqual(o.seen)
       expect(shareOf(o.seen)).toBe(o.share)
     }
-    expect(orderOf(tracks, () => c.shares)).toEqual({ order: c.order, reason: c.reason })
+    // the cases were recorded from the reference with layers on (before e5e9bb3): the switch on, as they were made
+    expect(orderOf(tracks, () => c.shares, true)).toEqual({ order: c.order, reason: c.reason })
+  })
+  it('with layers switched off: a shot the reference sent to layers is repeat, its reason prefixed; any other the same', () => {
+    const off = c.order[0] === 'layers' ? { order: ['repeat'], reason: `layers are switched off: ${c.reason}` } : { order: c.order, reason: c.reason }
+    expect(orderOf(tracks, () => c.shares, false)).toEqual(off)
   })
   it('tau to the bit from its eight percentiles', () => {
     const t = tauOf(c)

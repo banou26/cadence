@@ -14,7 +14,8 @@ import { rig, writeResult } from '../rig.ts'
 // the reference's run 1877 ends it on its own frames. Shot 204 (frames 20782 to 20795: the identity 0.1153 and a
 // translation 0.0978 of 12 holds, "0.32% of the frame holds still, under 0.5%: one moving image", a moved attempt; on
 // the tab's frames the reference's own analysis gives the same: analysis1 spec 3); on the 5090 also shot 43 (frames
-// 5303 to 5350: the identity 0.0266 and a translation 0.0198, "8.51% of the frame holds still over one moving track").
+// 5303 to 5350: the identity 0.0266 and a translation 0.0198, "8.51% of the frame holds still over one moving track",
+// with layers switched off as at e5e9bb3 "layers are switched off: " before it, the order `repeat`, the stage `layers`).
 
 const GOLDEN = process.env.CADENCE_GOLDEN ?? ''
 const have = GOLDEN !== '' && existsSync(join(GOLDEN, 'ep.mkv'))
@@ -122,13 +123,13 @@ describe.skipIf(!have).for(['default', 'low-power'] as const)('the shadow on %s'
     for (const k of ['stage', 'reason', 'tracks', 'tau', 'shares'] as const) expect(again.judged[k]).toEqual(kept.judged[k])
   })
 
-  it.skipIf(power === 'low-power')('shot 43: the shares send it to layers', { timeout: 600_000 }, async () => {
+  it.skipIf(power === 'low-power')('shot 43: the shares send it over one moving track, layers switched off: its stage layers', { timeout: 600_000 }, async () => {
     const r = await shadowTab(power, 5303, 5350)
     writeResult(`shadow-43-${power}.json`, r)
     expect(r.uncaptured).toEqual([])
     expect(r.lumaOff).toBe(0)
     expect(r.judged.stage).toBe('layers')
-    expect(r.judged.reason).toMatch(/% of the frame holds still over one moving track$/)
+    expect(r.judged.reason).toMatch(/^layers are switched off: \d+\.\d\d% of the frame holds still over one moving track$/)
     expect(r.judged.tracks.map((t) => t.model)).toEqual(['identity', 'translation'])
   })
 })

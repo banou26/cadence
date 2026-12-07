@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { describe, expect, it } from 'vite-plus/test'
 
-import { linkable, LONGEST, piecesOf, release } from '../../src/analyse/shadow.ts'
+import { linkable, LONGEST, piecesOf, release, stageOf } from '../../src/analyse/shadow.ts'
 
 // (wire2) With the shadow off a viewer loads no module of it: the modules the owner's page and the analyst's worker
 // load by their static imports (a dynamic import is fetched only when it runs) hold none of the shadow's, which the
@@ -37,6 +37,20 @@ describe('the shadow, off', () => {
       expect(own.filter((f) => loaded.has(f))).toEqual([])
     }
     expect(readFileSync(join(WEB, 'src/analyse/analyst.ts'), 'utf8')).toContain('await import(\'./shadow.ts\')')
+  })
+})
+
+// (layers switched off, cli.AUTO_LAYERS at e5e9bb3) a shot over one moving track is `layers` by its reason, as the
+// oracle's `layers first` is: its order is `repeat` with the switch off
+describe('the stage of the order', () => {
+  it('layers by the reason, with the switch on or off; the other stages as before', () => {
+    expect(stageOf(['layers', 'repeat'], '12.00% of the frame holds still over one moving track')).toBe('layers')
+    expect(stageOf(['repeat'], 'layers are switched off: 12.00% of the frame holds still over one moving track')).toBe('layers')
+    expect(stageOf(['repeat'], 'layers are switched off: 0.50% of the frame moves on a track of its own over one moving track')).toBe('layers')
+    expect(stageOf(['moved', 'repeat'], '0.49% of the frame holds still, under 0.5%: one moving image')).toBe('moved')
+    expect(stageOf(['repeat'], 'no moving track was found')).toBe('none')
+    expect(stageOf(['repeat'], 'nothing moves faster than 0.49 px a frame, under 0.5: nothing to gain (under a quarter of a pixel between two outputs)')).toBe('slow')
+    expect(stageOf(['repeat'], 'no moving track carries 0.5% of the frame (at most 0.49%)')).toBe('under')
   })
 })
 

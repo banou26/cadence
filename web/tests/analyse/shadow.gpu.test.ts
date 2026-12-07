@@ -111,8 +111,9 @@ describe.skipIf(!have).for(['default', 'low-power'] as const)('the shadow on %s'
   })
 
   // (wire3, the review of 7af19b1, B7) the shot linked from the first read's kept luma and from a second read of its
-  // own (the fallback): the same tracks, tau and shares to the bit
-  it.skipIf(power === 'low-power')('shot 43 from the kept luma and from a second read: the same to the bit', { timeout: 600_000 }, async () => {
+  // own (the fallback): the same stage, reason, tracks' briefs (rounded), tau and shares (the harness's first read, not
+  // the analyst's onCard)
+  it.skipIf(power === 'low-power')('shot 43 from the luma kept by its first read and from a second read: the same stage, reason, tracks\' briefs, tau and shares', { timeout: 600_000 }, async () => {
     const kept = await shadowTab(power, 5303, 5350)
     const again = await shadowTab(power, 5303, 5350, 'reread')
     writeResult(`shadow-reread-${power}.json`, { kept, again })

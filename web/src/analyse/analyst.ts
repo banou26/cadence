@@ -479,7 +479,7 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
       // (wire2) the tab's own linking and order, in shadow: the real work in the place of the linking's wait
       let linked = false
       const ref = i === undefined ? undefined : oracle.shots[i]!.why
-      if (shadowNext && o.shadow !== 'every' && !linkIn(a, count, head, frameMs, frames.shadow ? spent.shadow / frames.shadow : SHADOW_PRIOR, tune)) {
+      if (shadowNext && o.shadow !== 'every' && !linkIn(a, count, head, frameMs, frames.shadow ? spent.shadow / frames.shadow : SHADOW_PRIOR, tune, weak.speeds.at(-1))) {
         // (wire3) its linking would not end before the shot is due: not linked, the linking's wait in its place
         for (const c of shadowNext.cells ?? []) c?.destroy()
         shadowed.push({ a, b, stage: 'behind', reason: 'not linked: its linking would not have ended before the shot is due', tracks: [], ms: { cells: 0, read2: 0, chains: 0, tracks: 0, read3: 0, order: 0 }, frames: { read2: 0, read3: 0, kept: 0 }, longestGpu: 0, paced: { submits: 0, paced: 0 }, ...(ref !== undefined && { ref }) })

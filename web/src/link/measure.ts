@@ -10,6 +10,7 @@ import type { Matrix } from '../seeds/host.ts'
 
 import { bind, pipeline, storage, uniform } from '../device.ts'
 import { f32 } from '../host.ts'
+import { STEP } from '../pace.ts'
 import arithmetic from '../wgsl/arithmetic.wgsl?raw'
 import measureWgsl from '../wgsl/measure.wgsl?raw'
 import { inverse, mul } from './chains.ts'
@@ -50,12 +51,51 @@ export const dfWords = (x: number): [number, number] => {
 /** ms a submit of alignments aims at (the AMD part's 100 ms rule, with room): the steps of a submit follow the
  * measured time of the ones before, as _owned's states do (src/link/card.ts). */
 const ALIGN_AIM = 40
-/** (wire2) A card packs units only while a quarter of a job's sums, timed alone, takes under PACK_UNIT ms. Measured on
+/** (wire2) A card packs units only once a quarter of a job's sums, timed alone, takes under PACK_UNIT ms. Measured on
  * the integrated GPU (quarters of 5 to 9 ms): its packed submits ran 10 to 100 times over their estimates (150 to 251 ms
  * against 2 to 40 estimated, 1881-3745, 1877-29984, 1877-27404) while each unit alone stays under 17 ms: there units go
  * one a submit, each timed. The 5090's quarters take 0.05 to 0.3 ms, and with no packing 1881-3745's tracks took 185 s
- * there for 7. A pack four times over its estimate (and 5 ms) ends packing too. */
+ * there for 7. */
 const PACK_UNIT = 1
+
+/** (wire3, the review of 5c6c457, 4) How much a submit of alignments packs, by what the submits measured. A card packs
+ * once three lone quarters of a job's sums are timed, and stops for the shot once two of them, and a quarter of them,
+ * read over PACK_UNIT ms: one slow reading (a frame the player drew meanwhile) does not unpack the rest of the shot (53
+ * submits became 4,104), and the integrated GPU, whose quarters read 5 to 9 ms but under 1 ms on a small chunk, does not
+ * go on packing. A pack runs over the sum of its units' lone readings (each pass of a pack pays what a lone reading
+ * leaves out: 7 to 27 times on the integrated GPU, 18.8 ms estimated and 130 run; up to 3 times and 5 ms on the 5090),
+ * so a pack grows only from packs that kept to their estimates (an overrun raises the estimates it used): the first
+ * twice the median lone quarter (one clock step at least: quarters read as 0 made every unit go alone, 13,599 submits
+ * for 1,050), each next at most twice the estimate of one that ran within 1.5 times it and 1 ms, to
+ * the aim (packs to about 165 ms passed the old rule of four times the estimate and 5 ms); a submit over twice the aim
+ * ends packing for the shot. */
+export const packerOf = (aim = ALIGN_AIM, unit = PACK_UNIT) => {
+  const lone: number[] = []
+  let slow = 0, grown = 0, off = false
+  const packs = () => !off && lone.length >= 3 && !(slow >= 2 && 4 * slow >= lone.length)
+  return {
+    packs,
+    /** the most estimated ms the next submit may pack (0: one unit) */
+    room: () => {
+      if (!packs()) return 0
+      const sorted = [...lone].sort((x, y) => x - y)
+      return Math.min(aim, Math.max(grown, 2 * Math.max(STEP, sorted[Math.floor(sorted.length / 2)]!)))
+    },
+    /** a submit of `n` units estimated at `sum` ms took `ms` (`loneSums`: one quarter of a job's sums, alone) */
+    seen: (n: number, ms: number, loneSums: boolean, sum = ms) => {
+      if (n === 1 && loneSums) { lone.push(ms); if (ms > unit) slow++ }
+      if (n > 1 && ms <= 1.5 * sum + 1) grown = Math.min(aim, Math.max(grown, 2 * sum))
+      if (ms > 2 * aim) off = true
+    },
+  }
+}
+/** The units of the next submit from unit `u0` of `count`, by their estimated ms (`cost`) and the packer's room: at
+ * least one; the ms they are estimated at. */
+export const packOf = (cost: (u: number) => number, u0: number, count: number, room: number) => {
+  let n = 1, sum = cost(u0)
+  while (u0 + n < count && Number.isFinite(sum) && sum + cost(u0 + n) <= room) sum += cost(u0 + n++)
+  return { n, sum }
+}
 /** Chunks of jobs one read-back ends at most (their job words and states side by side, 1024 bytes each). */
 const CHUNKS = 64
 
@@ -103,8 +143,8 @@ export const alignOn = async (g: Gpu) => {
   // chunk (wire2, H3: their cost follows the chunk's chosen points, which only the card counts: a small chunk's
   // estimate packed a whole frame's sums into one submit of 851 ms on the integrated GPU)
   const ests = new Map<number, { prep: number, step: number }>()
-  // whether this card packs units (a quarter of a job's sums under PACK_UNIT ms)
-  let packs = true
+  // how much this card packs (wire3: by its measured submits, for the shot: the analyst makes it again every shot)
+  const packer = packerOf()
   // the first job and block of a sums dispatch: job j, its quarter b (32 of its 128 workgroups) at parts[4 j + b]
   const parts = Array.from({ length: 4 * MOST }, (_, i) => uniform(device, new Uint32Array([i >> 2, 32 * (i & 3), 0, 0])))
 
@@ -223,17 +263,15 @@ export const alignOn = async (g: Gpu) => {
       const set = (x: Unit, ms: number) => { if (kind(x) === 'sums') sums[x[0]] = 4 * ms; else est[kind(x) as 'prep' | 'step'] = ms }
       let u0 = 0
       while (u0 < units.length) {
-        let n = 1, sum = cost(units[u0]!)
-        while (packs && u0 + n < units.length && Number.isFinite(sum) && sum + cost(units[u0 + n]!) <= ALIGN_AIM) sum += cost(units[u0 + n++]!)
+        const { n, sum } = packOf((u) => cost(units[u]!), u0, units.length, packer.room())
         const these = units.slice(u0, u0 + n)
         u0 += n
         const e = device.createCommandEncoder()
         these.forEach((x, i) => encode(e, x, i === 0, i === n - 1))
         if (n > 1) stats.longestEstimate = Math.max(stats.longestEstimate, sum)
         const ms = await timedSubmit(e, these[0]![1] === -1, n === 1 ? kind(these[0]!) : undefined)
-        if (n === 1 && kind(these[0]!) === 'sums' && ms > PACK_UNIT) packs = false
-        if (n > 1 && ms > 4 * sum + 5) packs = false
-        stats.packs = packs
+        packer.seen(n, ms, n === 1 && kind(these[0]!) === 'sums', sum)
+        stats.packs = packer.packs()
         if (n === 1) set(these[0]!, Math.max(1e-3, ms))
         // a submit that took longer than its units' estimates: every estimate it used raised by as much
         else if (ms > sum) {

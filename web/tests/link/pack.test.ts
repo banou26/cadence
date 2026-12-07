@@ -1,0 +1,82 @@
+import { describe, expect, it } from 'vite-plus/test'
+
+import { packerOf, packOf } from '../../src/link/measure.ts'
+
+// (wire3, the review of 5c6c457, 4) how much a submit of alignments packs
+describe('the alignments\' packs', () => {
+  const fast = (p: ReturnType<typeof packerOf>) => { for (let k = 0; k < 3; k++) p.seen(1, 0.2, true) }
+  it('packs once three lone quarters are timed, and one slow lone quarter does not unpack the shot', () => {
+    const p = packerOf(40, 1)
+    p.seen(1, 0.2, true)
+    p.seen(1, 0.2, true)
+    expect(p.packs()).toBe(false)
+    p.seen(1, 0.2, true)
+    expect(p.packs()).toBe(true)
+    p.seen(1, 5, true)
+    expect(p.packs()).toBe(true)
+    expect(p.room()).toBeGreaterThan(0)
+  })
+  it('a card two of whose lone quarters, and a quarter of them, read over 1 ms packs no more', () => {
+    const p = packerOf(40, 1)
+    for (const ms of [0.5, 0.4, 0.6, 5]) p.seen(1, ms, true)
+    expect(p.packs()).toBe(true)
+    p.seen(1, 7, true)
+    expect(p.packs()).toBe(false)
+    // two slow among many fast: it packs
+    const q = packerOf(40, 1)
+    for (let k = 0; k < 10; k++) q.seen(1, 0.2, true)
+    q.seen(1, 5, true)
+    q.seen(1, 6, true)
+    expect(q.packs()).toBe(true)
+  })
+  it('quarters read as 0 ms (under the clock\'s step) pack all the same', () => {
+    const p = packerOf(40, 1)
+    for (let k = 0; k < 3; k++) p.seen(1, 0, true)
+    expect(p.room()).toBeGreaterThan(0.1)
+  })
+  it('a pack over its estimate does not grow the next one: a pack is at most twice the estimate of one that kept to it', () => {
+    const p = packerOf(40, 1)
+    fast(p)
+    p.seen(2, 9.4, false, 1.3)
+    expect(p.packs()).toBe(true)
+    expect(p.room()).toBeCloseTo(0.4, 12)
+  })
+  it('a pack grows from packs that kept to their estimates: twice the median lone quarter, then twice each, to the aim', () => {
+    const p = packerOf(40, 1)
+    fast(p)
+    expect(p.room()).toBeCloseTo(0.4, 12)
+    p.seen(2, 0.9, false, 0.4)
+    expect(p.room()).toBeCloseTo(0.8, 12)
+    // over 1.5 times its estimate and 1 ms: not grown from
+    p.seen(4, 2.5, false, 0.8)
+    expect(p.room()).toBeCloseTo(0.8, 12)
+    p.seen(4, 30, false, 30)
+    expect(p.room()).toBe(40)
+  })
+  it('a submit over twice the aim ends packing', () => {
+    const p = packerOf(40, 1)
+    fast(p)
+    p.seen(2, 81, false)
+    expect(p.packs()).toBe(false)
+    expect(p.room()).toBe(0)
+  })
+  it('4,104 units of 0.2 ms, one slow reading among the first: a few dozen submits, none over the aim', () => {
+    const p = packerOf(40, 1)
+    let u0 = 0, submits = 0, longest = 0
+    while (u0 < 4104) {
+      const { n, sum } = packOf(() => 0.2, u0, 4104, p.room())
+      const ms = submits === 1 ? 5 : sum
+      p.seen(n, ms, n === 1, sum)
+      longest = Math.max(longest, sum)
+      u0 += n
+      submits++
+    }
+    expect(submits).toBeLessThan(60)
+    expect(longest).toBeLessThanOrEqual(40)
+  })
+  it('a unit estimated over the room goes alone; units not yet measured go alone', () => {
+    expect(packOf((u) => [50, 1][u]!, 0, 2, 40)).toEqual({ n: 1, sum: 50 })
+    expect(packOf(() => Infinity, 0, 3, 40)).toEqual({ n: 1, sum: Infinity })
+    expect(packOf(() => 10, 0, 9, 40)).toEqual({ n: 4, sum: 40 })
+  })
+})

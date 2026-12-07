@@ -71,8 +71,9 @@ export type Options = {
   plain?: boolean | 'broken'
   /** (wire2) the tab's own analysis IN SHADOW (src/analyse/shadow.ts, loaded only when this is on): the chains, the
    * tracks and the order of every shot the scout lets through, on a card whose arithmetic check passed, kept beside
-   * the oracle's entries (`stats().shadow`, `shadowed()`); what is converted still comes from the oracle alone */
-  shadow?: boolean
+   * the oracle's entries (`stats().shadow`, `shadowed()`); what is converted still comes from the oracle alone.
+   * (wire3) `broken`, a test's question: its module does not compile, the shadow cannot start */
+  shadow?: boolean | 'broken'
 }
 
 /** ms the analyst waits, after the player beside it first lets go, before its probe and its first reads. */
@@ -225,10 +226,18 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
 
   // the cut scan: each frame the source hands on, in order; its steps wait for the player's word too
   const scan = feed && await cutScan(g, false, () => gate.pass())
-  // (wire2) the shadow, only when asked and only on a card whose arithmetic check passed
-  const shadow = feed && o.shadow && exact?.exact ? await (await import('./shadow.ts')).shadowOn(g, feed, () => gate.pass()) : undefined
+  // (wire2) the shadow, only when asked and only on a card whose arithmetic check passed; (wire3) one that cannot start
+  // (its module not fetched, a pipeline that does not compile, its decoder refused) is off, its words kept: the
+  // shadow never costs the viewer the oracle's analysis (the review of 5c6c457: it ended it, nothing converted)
+  let shadowFailed: string | undefined
+  const shadow = feed && o.shadow && exact?.exact
+    ? await import('./shadow.ts').then((m) => m.shadowOn(g, feed, () => gate.pass(), o.shadow === 'broken')).catch((error: unknown) => {
+      shadowFailed = (error instanceof Error ? error.message : String(error)).split('\n')[0]!
+      return undefined
+    })
+    : undefined
   const shadowed: ((Shadowed | { a: number, b: number, failed: string }) & { ref?: string })[] = []
-  const shadowWhy = !o.shadow ? 'off' : !feed ? 'no analysis' : !exact?.exact ? 'the card\'s arithmetic check failed' : 'on'
+  const shadowWhy = !o.shadow ? 'off' : !feed ? 'no analysis' : !exact?.exact ? 'the card\'s arithmetic check failed' : shadowFailed !== undefined ? `it could not start (${shadowFailed})` : 'on'
   const base = oracle.media.first
   // the scan's next frame, the frames handed on ahead of it (a frame the check rejected comes in the reader's next pass,
   // after later ones: their bytes kept until it comes), and room in the scan

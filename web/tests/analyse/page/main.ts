@@ -76,8 +76,8 @@ type Plan = {
    * and after its `seconds` of play it stops there `pausedFor` ms more (the film paused) before the run ends */
   lateAt?: number
   pausedFor?: number
-  /** (wire2) the tab's own analysis in shadow (src/analyse/shadow.ts) */
-  shadow?: boolean
+  /** (wire2) the tab's own analysis in shadow (src/analyse/shadow.ts); (wire3) `broken`: it cannot start */
+  shadow?: boolean | 'broken'
   /** (wire2) the wait before Play ends early once the analyst has analysed the whole file (its share 1) */
   untilDone?: boolean
 }
@@ -177,7 +177,7 @@ export const aheadRun = async (plan: Plan) => {
       }
       if (m.type === 'stopped') { answers.get(m.id)?.(m); answers.delete(m.id) }
     }
-    analyst.postMessage({ type: 'open', url: file, oracle, power: plan.power, waits: plan.waits, tune: plan.tune, store: plan.store ?? false, every: 1000, cut: plan.cut, join: plan.join, plain: plan.plain, head: { ms: plan.from ?? 0, playing: false }, index: !!plan.player && !plan.ownIndex, ...(plan.shadow && { shadow: true }) } satisfies AIn)
+    analyst.postMessage({ type: 'open', url: file, oracle, power: plan.power, waits: plan.waits, tune: plan.tune, store: plan.store ?? false, every: 1000, cut: plan.cut, join: plan.join, plain: plan.plain, head: { ms: plan.from ?? 0, playing: false }, index: !!plan.player && !plan.ownIndex, ...(plan.shadow && { shadow: plan.shadow }) } satisfies AIn)
   }
   const aask = (m: { type: 'stats' | 'stop' }) => new Promise<AOut>((resolve) => { const n = ++aid; answers.set(n, resolve); analyst!.postMessage({ ...m, id: n }) })
 

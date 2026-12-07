@@ -28,6 +28,8 @@ const w = vi.hoisted(() => {
     readTo: -1,
     onCard: -1,
     judged: [] as Judged[],
+    // a range of the first read held before its first frame (a test's hold on the reads, kept out of the gate's)
+    reading: undefined as ((first: number) => Promise<void>) | undefined,
     beforeScout: undefined as ((a: number) => Promise<void>) | undefined,
     during: undefined as ((j: Judged) => Promise<void>) | undefined,
     stopping: false,
@@ -105,6 +107,8 @@ vi.mock('../../src/source/index.ts', () => ({
     onCard?: (n: number, rgba: unknown, kind: unknown) => void
   }) => ({
     range: async (first: number, last: number) => {
+      // (awaited only when set: the other tests' reads keep their timing)
+      if (w.reading) await w.reading(first)
       const luma: Buf[] = []
       for (let n = first; n <= last; n++) {
         const held = options.gate?.()
@@ -192,7 +196,7 @@ const judgedAt = (a: number) => w.judged.find((j) => j.a === a)
 const held = (an: Analyst) => an.stats().luma.held
 
 beforeEach(() => {
-  Object.assign(w, { all: [], live: {}, peak: {}, made: {}, errors: [], readTo: -1, onCard: -1, judged: [], beforeScout: undefined, during: undefined, stopping: false })
+  Object.assign(w, { all: [], live: {}, peak: {}, made: {}, errors: [], readTo: -1, onCard: -1, judged: [], reading: undefined, beforeScout: undefined, during: undefined, stopping: false })
 })
 afterEach(async () => {
   w.stopping = true
@@ -257,6 +261,17 @@ describe('the analyst\'s float32 luma, a linked shot held while the first read g
     expect(again.read2).toBe(100)
     expect(w.readTo).toBeGreaterThanOrEqual(from + 48)
     expect(again.made).toBe(0)
+  })
+
+  it('(df5e0de) kept again once the shot is read again: a shot read after it is linked from its kept luma', async () => {
+    // B (200 to 308) comes past the 240 kept and is read again; C (309 to 311) is too short to scout; the first read
+    // holds at D (312, a range of its own) until B is judged, so that every frame of D is read after B's second read
+    w.reading = async (first) => { if (first >= 312) await until(() => !!started[0]?.log().some((x) => x.a === 200)) }
+    w.during = async (j) => { if (j.a === 0) await until(() => w.readTo >= 311) }
+    const { an } = await start([[0, 199], [200, 308], [309, 311], ...run(312, 100, 3)])
+    expect(await until(() => an.log().length === 6)).toBe(true)
+    expect(judgedAt(200)).toMatchObject({ read2: 109 })
+    expect(judgedAt(312)).toMatchObject({ kept: 100, read2: 0 })
   })
 })
 

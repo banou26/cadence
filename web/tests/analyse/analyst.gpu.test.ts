@@ -360,12 +360,13 @@ describe.skipIf(!have).for(['default', 'low-power'] as const)('the analyst, %s a
     for (const a of behind) expect(r.entries.some((e) => e.a === a)).toBe(true)
     const every = await run({ power, from: FROM, pause: 0, seconds: 40, shadow: 'every' })
     writeResult(`analyst-shadow-every-${power}.json`, every)
-    const linked = (every.analyst as unknown as { shadowed: (Sh & { frames?: { read2: number, kept: number } })[] }).shadowed
+    const linked = (every.analyst as unknown as { shadowed: (Sh & { b: number, frames?: { read2: number, kept: number } })[] }).shadowed
     expect(linked.filter((x) => x.stage === 'behind')).toEqual([])
-    // (wire3, cut 2) a shot linked from the first read's luma: no second read
+    // (wire3, cut 2) a shot linked from the first read's luma: no second read; (10c9ebb, 8161520) a shot some of whose
+    // frames came past the 240 kept float32 ones is read again whole, by design
     const read = linked.filter((x) => x.frames && x.frames.kept > 0)
-    expect(read.length).toBeGreaterThan(0)
-    for (const x of read) expect(x.frames!.read2).toBe(0)
+    expect(read.filter((x) => x.frames!.read2 === 0).length).toBeGreaterThan(0)
+    for (const x of read) expect([0, x.b - x.a + 1]).toContain(x.frames!.read2)
   })
 
   it.skipIf(power === 'default')('on the integrated GPU it ends itself by the seeds\' cost within 10 s of Play, every submit under 100 ms', { timeout: 180_000 }, async () => {

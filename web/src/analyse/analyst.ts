@@ -30,7 +30,7 @@ import { stages } from '../source/decode.ts'
 import { repairOf } from '../source/host.ts'
 import { frameSource } from '../source/index.ts'
 import { AHEAD, cutScan } from './cuts-gpu.ts'
-import { firstFree, frameAt, linkIn, lostAt, nextRead, TUNE, withSpan } from './loop.ts'
+import { firstFree, frameAt, linkedWhole, linkIn, lostAt, nextRead, TUNE, withSpan } from './loop.ts'
 import { PROBE, probeShot } from './probe.ts'
 import { boundsOf, entryFor, reached } from './oracle.ts'
 import { scaled } from './waits.ts'
@@ -494,7 +494,9 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
         shadowed.push({ ...sh, ...(ref !== undefined && { ref }) })
         // (a shot too long for the shadow: the linking's wait stands in for it, as with the shadow off)
         linked = !('stage' in sh && sh.stage === 'long')
-        if (linked) {
+        // (wire3, the review of 7af19b1, B1) the mean that decides `behind` from shots linked to their end only (one
+        // given up, failed or unreadable added its frames and a few ms)
+        if ('stage' in sh && linkedWhole(sh.stage)) {
           spent.shadow += performance.now() - k0
           frames.shadow += count
         }

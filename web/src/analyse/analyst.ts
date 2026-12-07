@@ -297,11 +297,14 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
   // (wire3, cut 2) with the shadow on, every frame's float32 luma made from the first read beside its half one, kept
   // with it: the shadow then reads no shot a second time
   const f32Of = new Map<number, GPUBuffer>()
+  // (wire3) while the shadow reads a shot a second time, no float32 frame is kept (that read holds its own: kept beside it
+  // they took the GPU process to 8,593 MiB: measured)
+  let rereading = false
   const onCard = (n: number, buffer: GPUBuffer, kind: Kind) => {
     // (wire3, the review of 7af19b1, B3) at most F32_KEPT frames of it (a linked shot and the next frames: the memory of
     // wire2's second read); a frame read beyond them keeps its half luma only, and a shot with such a frame is read a
     // second time when linked (the fallback), so the first read goes on ahead as far as before (400 frames)
-    if (shadow && (f32Of.has(n - base) || f32Of.size < F32_KEPT)) {
+    if (shadow && !rereading && (f32Of.has(n - base) || f32Of.size < F32_KEPT)) {
       f32Of.get(n - base)?.destroy()
       f32Of.set(n - base, shadow.luma32(buffer, kind))
     }
@@ -493,8 +496,10 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
         // (wire3) a shot some of whose frames came past the F32_KEPT kept is read a second time by the shadow: every
         // float32 frame kept is let go first, so that read has their memory (beside them it took the GPU process to
         // 9,422 MiB over the whole episode: measured); the frames read after get theirs again
-        if (kept.f32.some((x) => !x)) for (const f of f32Of.keys()) dropF32(f)
+        rereading = kept.f32.some((x) => !x)
+        if (rereading) for (const f of f32Of.keys()) dropF32(f)
         const sh = await shadow!.judge(a, b, base, shadowNext, () => !stopped && sought === s0, kept).catch((error: unknown) => ({ a, b, failed: error instanceof Error ? error.message : String(error) }))
+        rereading = false
         shadowed.push({ ...sh, ...(ref !== undefined && { ref }) })
         // (a shot too long for the shadow: the linking's wait stands in for it, as with the shadow off)
         linked = !('stage' in sh && sh.stage === 'long')

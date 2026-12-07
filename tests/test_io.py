@@ -68,6 +68,35 @@ def test_an_encoder_that_writes_nothing_once_the_last_frame_is_in_is_stopped_and
     assert time.time() - start < 10
 
 
+
+@pytest.mark.parametrize('side', [256, 64])
+@pytest.mark.parametrize('first', [['sleep', '30'], ['sh', '-c', 'exit 1']])
+def test_an_encoder_that_fails_at_its_start_is_started_once_more_and_writes_what_a_first_would(tmp_path, monkeypatch,
+                                                                                               side, first):
+    """The card's encoder, at a session's start, now and then hangs or ends at once (the test above failed by it about
+    one run in four). An ffmpeg asleep from its start or ending at once, before it takes the frames (256 x 256: a frame
+    fills the pipe) or once they are in (64 x 64: all fit in it), is started once more, and the file is the one a first
+    ffmpeg writes; one that fails twice is reported."""
+    real, calls = subprocess.Popen, []
+    frames = [torch.rand(3, side, side, generator=torch.Generator().manual_seed(k)) for k in range(5)]
+    io.encode(frames, tmp_path / 'plain.mp4')
+    monkeypatch.setattr(io, 'STALL', 1)
+
+    def failing(times):
+        def popen(command, **kw):
+            calls.append(command)
+            return real(first if len(calls) <= times else command, **kw)
+        return popen
+    monkeypatch.setattr(io.subprocess, 'Popen', failing(1))
+    io.encode(frames, tmp_path / 'again.mp4')
+    assert len(calls) == 2 and (tmp_path / 'again.mp4').read_bytes() == (tmp_path / 'plain.mp4').read_bytes()
+    calls.clear()
+    monkeypatch.setattr(io.subprocess, 'Popen', failing(2))
+    start = time.time()
+    with pytest.raises(io.EncoderError, match='stalled'):
+        io.encode(frames, tmp_path / 'twice.mp4')
+    assert len(calls) == 2 and time.time() - start < 15
+
 def decoded(path, size):
     raw = subprocess.run(['ffmpeg', '-v', 'error', '-i', str(path), '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'],
                          capture_output=True, check=True).stdout

@@ -68,10 +68,11 @@ export type Shadowed = {
 const stageOf = (order: string[], reason: string): Stage =>
   order[0] === 'moved' ? 'moved' : order[0] === 'layers' ? 'layers' : reason.startsWith('no moving track was found') ? 'none' : reason.startsWith('nothing moves faster') ? 'slow' : 'under'
 
-/** The shadow on the analyst's device: `feed` the file's, `gate` the analyst's (a read waits while it holds). */
-export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | undefined) => {
+/** The shadow on the analyst's device: `feed` the file's, `gate` the analyst's (a read waits while it holds);
+ * `broken` (a test's question) its float32 luma's module does not compile, so it cannot start. */
+export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | undefined, broken = false) => {
   const { device } = g
-  const lumaPipe = await pipeline(device, 'luma32', arithmetic + '\n' + luma32Wgsl)
+  const lumaPipe = await pipeline(device, 'luma32', arithmetic + '\n' + luma32Wgsl + (broken ? '\nfn broken( {' : ''))
   const unit = storage(device, UNIT)
   const rows = new Map<string, GPUBuffer>()
   const rowBuffer = (kind: Kind) => {

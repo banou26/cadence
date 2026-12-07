@@ -330,6 +330,20 @@ describe.skipIf(!have).for(['default', 'low-power'] as const)('the analyst, %s a
     expect(s.frames.scanned).toBeGreaterThan(48)
   })
 
+  // (wire3, the review of 5c6c457, 1) a shadow that cannot start (here its float32 luma's module does not compile) is
+  // off, its words kept: the oracle's analysis goes on and its entries come (it ended the whole analysis before)
+  it.skipIf(power === 'low-power')('a shadow that cannot start keeps the analysis; the stats say why it is off', { timeout: 180_000 }, async () => {
+    const r = await run({ power, from: FROM, pause: 0, seconds: 20, shadow: 'broken' })
+    writeResult(`analyst-shadow-broken-${power}.json`, r)
+    expect(r.failures.analyst).toBeUndefined()
+    expect(r.ended).toBeUndefined()
+    const s = r.analyst.stats as unknown as { shadow: { why: string, shots: number }, frames: { scanned: number } }
+    expect(s.shadow.why).toMatch(/^it could not start \(luma32: /)
+    expect(s.shadow.shots).toBe(0)
+    expect(s.frames.scanned).toBeGreaterThan(48)
+    expect(r.entries.length).toBeGreaterThan(0)
+  })
+
   it.skipIf(power === 'default')('on the integrated GPU it ends itself by the seeds\' cost within 10 s of Play, every submit under 100 ms', { timeout: 180_000 }, async () => {
     const r = await run({ power, from: 0, pause: 0, seconds: 20 })
     writeResult(`analyst-weak-${power}.json`, r)

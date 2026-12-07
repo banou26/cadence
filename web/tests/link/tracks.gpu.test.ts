@@ -148,9 +148,11 @@ describe.skipIf(!TRACK_CASES.length).for(['default', 'low-power'] as const)('the
     expect(r.uncaptured).toEqual([])
     // (wire2, H5) a pipeline made once a device
     expect(r.samePipeline).toBe(true)
-    // every submit timed but the read-back's (before, the 16 chunks went untimed in the read-back's own submit)
+    // every submit timed (before, the 16 chunks went untimed in the read-back's own submit); (wire3, cut 1) the read-back
+    // copied in a group's last submit: none of its own
     expect(r.after.timed - r.before.timed).toBeGreaterThan(0)
-    expect(r.after.timed - r.before.timed).toBe(r.after.submits - r.before.submits - (r.after.reads - r.before.reads))
+    expect(r.after.timed - r.before.timed).toBe(r.after.submits - r.before.submits)
+    expect(r.after.reads - r.before.reads).toBeGreaterThan(0)
     if (power === 'low-power') expect(r.after.longestGpu).toBeLessThan(100)
   })
 

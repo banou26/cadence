@@ -87,8 +87,8 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
       stats.refined++
       levelOf(frames[q]!, maps.a, false)
       levelOf(frames[q + 1]!, maps.b, false)
-      await card.flushQueued()
-      const [r] = await al.align({ w: PW, h: PH, a: maps.a, b: maps.b }, [{ m: finer(m, 0.5), map: card.bufferOf(region), width: 240, factor: 4, cells: CELLS }], model, tau / 2, 10)
+      // (wire3, cut 1) the levels carried by the alignment's first submit
+      const [r] = await al.align({ w: PW, h: PH, a: maps.a, b: maps.b }, [{ m: finer(m, 0.5), map: card.bufferOf(region), width: 240, factor: 4, cells: CELLS }], model, tau / 2, 10, card.take())
       return finer(r!, 2.0)
     },
     measure: async (jobs, model) => {
@@ -97,8 +97,7 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
       const chunks = []
       for (let i = 0; i < jobs.length; i += 4) chunks.push(jobs.slice(i, i + 4).map((j) => ({ a: luma32(j.q), b: luma32(j.q + j.span), m: j.init, map: card.bufferOf(j.region), width: 240, factor: 8, cells: CELLS })))
       stats.measures += chunks.length
-      await card.flushQueued()
-      return (await al.alignMany({ w: 1920, h: 1080 }, chunks, model, tau, 6)).flat()
+      return (await al.alignMany({ w: 1920, h: 1080 }, chunks, model, tau, 6, card.take())).flat()
     },
     search: async (q, start, region, others, model) => {
       stats.searches++
@@ -157,9 +156,8 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
       let ms: Matrix[] = Array.from({ length: 4 }, () => mul(translation(4 * grid[0], 4 * grid[1]), s))
       for (const f of [2, 1]) {
         if (f === 2) { levelOf(frames[q]!, maps.a, false); levelOf(frames[q + 1]!, maps.b, false) } else { levelOf(frames[q]!, maps.a, true); levelOf(frames[q + 1]!, maps.b, true) }
-        await card.flushQueued()
         const lv = f === 2 ? { w: PW, h: PH } : { w: 1920, h: 1080 }
-        const got = await al.align({ ...lv, a: maps.a, b: maps.b }, ms.map((m, i) => ({ m: finer(m, 1 / f), map: maskBufs[i]!, width: PW, factor: f === 2 ? 1 : 2, cells: PW * PH })), model, tau / f, 10)
+        const got = await al.align({ ...lv, a: maps.a, b: maps.b }, ms.map((m, i) => ({ m: finer(m, 1 / f), map: maskBufs[i]!, width: PW, factor: f === 2 ? 1 : 2, cells: PW * PH })), model, tau / f, 10, card.take())
         ms = got.map((m) => finer(m, f))
       }
       // the free points' share of each cell (avg_pool2d of the free map by 4)

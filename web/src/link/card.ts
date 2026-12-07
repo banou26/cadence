@@ -43,6 +43,9 @@ export type Card = Ops<number> & {
   fresh: () => number
   /** (link2) what is queued, submitted (the caller's own passes go after it) */
   flushQueued: () => Promise<void>
+  /** (wire3, cut 1) what is queued, finished for another submit to carry (src/link/measure.ts `Carried`): one awaited
+   * submit where flushQueued and the next would be two */
+  take: () => { buffers: GPUCommandBuffer[], done: () => void }
   /** (link2) the card's matrices of one submit and its passes, for the tracks' entries over vote.wgsl */
   matrix: (m: Matrix) => number
   matsBuffer: GPUBuffer
@@ -276,6 +279,17 @@ export const cardOn = async (g: Gpu, lum: GPUBuffer[], tau: number, decisive: (q
     bufferOf: bufOf,
     fresh,
     flushQueued: async () => { await flush([]) },
+    take: () => {
+      const had = pass !== undefined
+      pass?.end()
+      pass = undefined
+      const buffer = encoder.finish()
+      encoder = device.createCommandEncoder()
+      cursor = 0
+      const held = made
+      made = []
+      return { buffers: had ? [buffer] : [], done: () => { for (const b of held) b.destroy() } }
+    },
     matrix,
     matsBuffer: mats,
     params,

@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vite-plus/test'
 
 import { LONG } from '../../src/analyse/analyst.ts'
-import { boundsOf, entryFor, entryOf } from '../../src/analyse/oracle.ts'
+import { boundsOf, entryFor, entryOf, whyOf } from '../../src/analyse/oracle.ts'
 import { parse } from '../../src/record/index.ts'
 
 // The oracle cut down to what it still stands for (wire1): the verdict and tracks of a shot the tab found, by its two
@@ -52,5 +52,28 @@ describe('the entry of a shot the tab found', () => {
     const count = b - a + 1
     expect(entryFor(r.shots, find, a, b, true, count - 1)).toEqual({ why: 'long' })
     expect(entryFor(r.shots, find, a, b, true, count).why).toBe('reference')
+  })
+})
+
+// (layers switched off, cli.AUTO_LAYERS at e5e9bb3) tools/oracle.ts maps a run made with the switch off: the kind of
+// shot by the words its reasons keep (tests/test_cli.py, the two tests "with layers switched off")
+describe('the why of a run\'s shot', () => {
+  const frames: [number, number] = [5303, 5350]
+  const refusal = 'a drawing of 59 pixels moved though the frames show it holding still, in a 15 px window, over 50 in two frame pairs or more'
+  it('layers first over one moving track, switched on or off', () => {
+    expect(whyOf({ frames, mode: 'layers', why: ['8.51% of the frame holds still over one moving track'] })).toBe('layers first')
+    expect(whyOf({ frames, mode: 'repeat', why: ['layers are switched off: 8.51% of the frame holds still over one moving track'] })).toBe('layers first')
+    expect(whyOf({ frames, mode: 'repeat', why: ['layers are switched off: 0.50% of the frame moves on a track of its own over one moving track'] })).toBe('layers first')
+  })
+  it('a carried drawing, layers switched off: refused, by the moved attempt\'s refusal', () => {
+    const why = ['0.32% of the frame holds still, under 0.5%: one moving image', `moved ruled out: ${refusal}`, 'layers are switched off: the held drawing is not tried under layers']
+    expect(whyOf({ frames, mode: 'repeat', why })).toBe(`refused: ${refusal}`)
+    // the card's encoder failed: a reason after it
+    expect(whyOf({ frames, mode: 'repeat', why: [...why, 'written by the software encoder: no card'] })).toBe(`refused: ${refusal}`)
+    expect(whyOf({ frames, mode: 'moved', why: why.slice(0, 1) })).toBe('moved')
+  })
+  it('words it does not know throw', () => {
+    expect(() => whyOf({ frames, mode: 'repeat', why: ['layers are switched off'] })).toThrow('no stage for')
+    expect(() => whyOf({ frames, mode: 'repeat', why: ['0.32% of the frame holds still, under 0.5%: one moving image'] })).toThrow('a moved attempt with no reason')
   })
 })

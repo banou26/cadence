@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vite-plus/test'
 
+import { endedWith } from '../../src/analyse/weak.ts'
 import { endedLine, exactLine, NO_ADAPTER, NO_WEBGPU, sayOf, shadowAsked, webgpuMissing } from '../../src/play/say.ts'
 
 // What the owner's page says a person when it cannot go on (src/play/say.ts, band1): one plain sentence, no stack.
@@ -66,5 +67,15 @@ describe('the page\'s shadow switch', () => {
     for (const q of ['', '?power=low-power', '?shadow=0', '?shadow=true', '?shadow=01', '?shadow=', '?shadows=1']) expect(shadowAsked(q)).toBe(false)
     expect(shadowAsked('?shadow=1')).toBe(true)
     expect(shadowAsked('?power=low-power&shadow=1')).toBe(true)
+  })
+})
+
+// (wire3, the review of 7af19b1, B5) the analyst's words with the page's own `?shadow=1` reach the page's sentence
+describe('the analyst\'s end with the shadow on, as the page says it', () => {
+  it('its speed with the shadow on (true or every): the tab\'s own analysis; the seeds\' cost: the GPU; off: the GPU', () => {
+    const speed = 'its speed was 0.40 and 0.30 of play over two windows'
+    expect(endedLine(endedWith(speed, true))).toMatch(/^analysis: off, the tab's own analysis \(shadow\) is too slow here/)
+    expect(endedLine(endedWith(speed, false))).toBe('analysis: off, this GPU is too slow')
+    expect(endedLine(endedWith('the seeds cost 50.0 ms a frame on the GPU\'s clock, a frame lasts 41.7', true))).toBe('analysis: off, this GPU is too slow')
   })
 })

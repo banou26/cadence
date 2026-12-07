@@ -69,3 +69,7 @@ export const played = (w: Weak, ms: number, late: number, frameMs: number): Weak
  * output to make late, and the analyst goes on while the film is paused (analysis1 spec 4.4); its windows are of play,
  * so with the film paused after a late start the pause lasted the whole session's pauses (190 s of a seek test). */
 export const may = (w: Weak, playing = true) => !w.ended && (w.pause === 0 || !playing)
+/** (wire3, the review of 7af19b1, B5) Why the analyst ended, as it tells the page: the speed rule with the tab's own
+ * analysis on (the page's `?shadow=1` as well as a measure's `every`) is that analysis's time, said so (src/play/say.ts
+ * `endedLine`); the seeds' cost is the card's. */
+export const endedWith = (why: string, shadow: boolean) => (shadow && !why.startsWith('the seeds cost') ? `${why}, the tab's own analysis on` : why)

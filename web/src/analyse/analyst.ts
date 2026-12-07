@@ -34,7 +34,7 @@ import { firstFree, frameAt, linkedWhole, linkIn, lostAt, nextRead, TUNE, withSp
 import { PROBE, probeShot } from './probe.ts'
 import { boundsOf, entryFor, reached } from './oracle.ts'
 import { scaled } from './waits.ts'
-import { busy, finished, heldFor, lateNow, may, played, seedsCost, weakOf } from './weak.ts'
+import { busy, endedWith, finished, heldFor, lateNow, may, played, seedsCost, weakOf } from './weak.ts'
 import { gateOf, turnOf } from './yield.ts'
 
 export type Options = {
@@ -678,7 +678,7 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
       mostLuma = Math.max(mostLuma, heldLuma)
     }
     // (wire3) the speed rule ending an analysis whose shadow links every shot: its time, not the card's, said
-    if (weak.ended && !told) o.ended?.(shadow && o.shadow === 'every' && !weak.ended.startsWith('the seeds cost') ? `${weak.ended}, the tab's own analysis on` : weak.ended)
+    if (weak.ended && !told) o.ended?.(endedWith(weak.ended, !!shadow))
     if (failure) throw failure
   }
   const running = feed

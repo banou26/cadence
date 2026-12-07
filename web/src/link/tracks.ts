@@ -9,6 +9,7 @@ import type { TrackOps } from './solve.ts'
 
 import { bind, pipeline, storage, uniform } from '../device.ts'
 import { f32 } from '../host.ts'
+import { STEP } from '../pace.ts'
 import arithmetic from '../wgsl/arithmetic.wgsl?raw'
 import tracksWgsl from '../wgsl/tracks.wgsl?raw'
 import voteWgsl from '../wgsl/vote.wgsl?raw'
@@ -132,13 +133,13 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
       await card.flushQueued()
       const p2 = f32(1 / (2 * tau))
       for (let j0 = 0; j0 < side;) {
-        const rows = Math.min(side - j0, Math.max(1, Number.isFinite(costRow) ? Math.floor(SEARCH_AIM / (costRow * side * n)) : Math.floor(4096 / side)))
+        const rows = bandRows(costRow, side - j0, side, n)
         const win = uniform(device, new Int32Array([reach, n, j0, 0]))
         made.push(win)
         run('cost', [params({ p2 }), undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, q4.a, q4.b, ptsBuf, costs, win], side, rows)
         await card.flushQueued()
         const ms = card.stats.lastGpu >= 0 ? card.stats.lastGpu : card.stats.lastWall
-        costRow = Number.isFinite(costRow) ? Math.max(costRow, ms / (rows * side * n)) : ms / (rows * side * n)
+        costRow = costAfter(costRow, ms, rows, side, n)
         stats.costLongest = Math.max(stats.costLongest, ms)
         j0 += rows
       }
@@ -184,6 +185,19 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
   }
   const destroy = () => { for (const b of [parts, mask, maps.a, maps.b, q4.a, q4.b]) b.destroy(); al.destroy() }
   return { ops, stats, align: al, destroy }
+}
+
+/** (wire2) The rows of _search's next band of its cost table, `left` rows of `side` shifts to go over `n` points: by
+ * the slowest ms a shift and a point measured in the shot (`costRow`), SEARCH_AIM ms a band; before any band is
+ * measured, about 4,096 shifts. */
+export const bandRows = (costRow: number, left: number, side: number, n: number) =>
+  Math.min(left, Math.max(1, Number.isFinite(costRow) ? Math.floor(SEARCH_AIM / (costRow * side * n)) : Math.floor(4096 / side)))
+/** (wire3, the review of 5c6c457, 3) The slowest ms a shift and a point after a band of `rows` rows took `ms`: a
+ * reading under the clock's step (0 on a small band) counts as one step, so it never makes the next band of the shot
+ * the whole window, unmeasured (a band read as 0 did: 90 ms in one submit, 1,805 after a first search of side 3). */
+export const costAfter = (costRow: number, ms: number, rows: number, side: number, n: number) => {
+  const per = Math.max(ms, STEP) / (rows * side * n)
+  return Number.isFinite(costRow) ? Math.max(costRow, per) : per
 }
 
 /** _search stops under LEAST free points. */

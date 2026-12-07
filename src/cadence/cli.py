@@ -41,6 +41,9 @@ SLOW = 0.5
 SPAN = 8
 OVERLAP = 4
 KEPT = 16
+# The owner's rule of 7 Dec 2026 (DESIGN.md 6): no reading proves a layered shot clean, so 'auto' plays one as the
+# original. True gives back 'auto' as it was; an asked mode is not affected.
+AUTO_LAYERS = False
 Layers = Callable[..., list] | None
 
 
@@ -273,8 +276,11 @@ def _order(tracks: list[Track], carried: Callable[[], list[float]], mode: str, s
     share, does = _apart(carried(), tracks)
     if share < evaluate.IDENTITY:
         return ['moved', 'repeat'], f'{share:.2%} of the frame {does}, under {evaluate.IDENTITY:.1%}: one moving image'
+    held = f'{share:.2%} of the frame {does} over one moving track'
+    if not AUTO_LAYERS:
+        return ['repeat'], f'layers are switched off: {held}'
     # Do no harm: planes are left out, as their scores cannot see paint moved with the wrong painting (ep-a366).
-    return ['layers', 'repeat'], f'{share:.2%} of the frame {does} over one moving track'
+    return ['layers', 'repeat'], held
 
 
 def _still(tracks: list[Track], split: Layers) -> Callable[[int], tuple[Tensor, Tensor] | None]:
@@ -416,13 +422,15 @@ def choose(frames: Tensor, tracks: list[Track], mode: str = 'auto', instants: li
            sink: Callable | None = None, longest: int | None = None) -> Plan:
     """The one mode to convert the shot with, its outputs written as they are scored, so what is judged is what is
     written. 'auto' tries 'layers' (`layered`) when at least `evaluate.IDENTITY` of the frame holds still or moves on
-    a second track (`shares`), 'moved' when the whole frame is one moving image, 'repeat' when no moving track
-    carries `evaluate.IDENTITY` of the frame (its support), and goes on to the next, in the end to 'repeat', while a
-    mode does not apply, `problem` rules it out, or its outputs differ from both source frames around them on under
-    `evaluate.IDENTITY` of the picture (nothing to gain, and whatever goes wrong is pure loss: a shot whose only
+    a second track (`shares`) and AUTO_LAYERS is on (off, such a shot is 'repeat', its reason starting 'layers are
+    switched off' and keeping the share), 'moved' when the whole frame is one moving image, 'repeat' when no moving
+    track carries `evaluate.IDENTITY` of the frame (its support), and goes on to the next, in the end to 'repeat',
+    while a mode does not apply, `problem` rules it out, or its outputs differ from both source frames around them on
+    under `evaluate.IDENTITY` of the picture (nothing to gain, and whatever goes wrong is pure loss: a shot whose only
     tracks followed a drawing changed 0.2% of the picture and made a face shimmer). A shot in which something holds
     still or follows another track is never moved as one image: that would drag it; nor is one in which a held drawing
-    would be carried (`problem`), however small: layers are tried for it next. 'planes' only when asked for.
+    would be carried (`problem`), however small: layers are tried for it next (with AUTO_LAYERS off it is 'repeat',
+    the last reason starting 'layers are switched off'). 'planes' only when asked for.
     An asked mode is kept whatever it makes up; asked layers or planes that do not apply give 'moved'.
 
     Each of `instants` (output times in the shot's frames, by default `render.times`) is drawn once per mode tried,
@@ -450,7 +458,10 @@ def choose(frames: Tensor, tracks: list[Track], mode: str = 'auto', instants: li
             return Plan(kind, why, made, tried, split, clock)
         why.append(wrong)
         if kind == 'moved' and made['carried lasting'] > CARRIED and 'layers' not in order:
-            order.insert(order.index(m) + 1, 'layers')
+            if AUTO_LAYERS:
+                order.insert(order.index(m) + 1, 'layers')
+            else:
+                why.append('layers are switched off: the held drawing is not tried under layers')
         del split
 
 

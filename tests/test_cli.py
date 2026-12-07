@@ -142,7 +142,7 @@ def test_a_shot_with_no_moving_track_is_reported_as_not_converted(tmp_path, monk
         assert np.array_equal(written[k], frames[render.nearest(t, 6)].permute(1, 2, 0).cpu().numpy())
 
 
-def test_auto_takes_the_layers_and_falls_back_when_they_make_up_the_strip(tmp_path, monkeypatch, run, device):
+def test_auto_takes_the_layers_and_falls_back_when_they_make_up_the_strip(layers_on, tmp_path, monkeypatch, run, device):
     case = layered(9, device)
     folder = folder_of(case.frames, tmp_path / 'held')
     monkeypatch.setattr(tracks_, 'estimate', lambda f: case.tracks)
@@ -198,7 +198,7 @@ def two_speeds(device):
     return to_u16(torch.cat([shot(pan(-4.0, 9), device)[..., :half], shot(pan(2.5, 9), device)[..., half:]], -1))
 
 
-def test_a_moving_track_that_carries_too_little_of_the_frame_is_not_converted(monkeypatch, device):
+def test_a_moving_track_that_carries_too_little_of_the_frame_is_not_converted(layers_on, monkeypatch, device):
     """Fast tracks all just under `evaluate.IDENTITY` are repeated before what holds still is measured (`shares`), so a
     shot whose candidates allow no more is repeated whatever they link (`episode`); a track at it is tried."""
     case = layered(9, device)
@@ -240,7 +240,7 @@ def test_one_frame_that_reads_as_held_does_not_make_a_pan_a_layered_shot(monkeyp
     assert cli.choose(frames, tracks).mode == 'moved'
 
 
-def test_a_shot_with_a_second_moving_track_is_never_moved_as_one_image(tmp_path, monkeypatch, run, device):
+def test_a_shot_with_a_second_moving_track_is_never_moved_as_one_image(layers_on, tmp_path, monkeypatch, run, device):
     frames = two_speeds(device)
     monkeypatch.setattr(tracks_, 'estimate', lambda f: [pan(-4.0, len(f), 0.4), pan(2.5, len(f), 0.1), still(len(f))])
     asked = []
@@ -353,7 +353,7 @@ def recorder():
     return sink, attempts
 
 
-def test_a_patch_bound_stops_the_attempt_at_the_instant_it_is_crossed_and_a_share_bound_does_not(monkeypatch, device):
+def test_a_patch_bound_stops_the_attempt_at_the_instant_it_is_crossed_and_a_share_bound_does_not(layers_on, monkeypatch, device):
     case = layered(9, device)
     grabbed = torch.zeros(SIZE, dtype=torch.bool, device=device)
     grabbed[2:18, 4:24] = True
@@ -384,7 +384,7 @@ def test_a_patch_bound_stops_the_attempt_at_the_instant_it_is_crossed_and_a_shar
         assert [t for t, _ in attempts[0][1]] == written and (len(written) < 9) == stops
 
 
-def test_the_score_is_told_what_each_frame_holds_in_front_of_the_backdrop(monkeypatch, device):
+def test_the_score_is_told_what_each_frame_holds_in_front_of_the_backdrop(layers_on, monkeypatch, device):
     case = layered(9, device)
     monkeypatch.setattr(layers_, 'split', lambda f, tr: case.layers)
     made_up, fronts = evaluate.made_up, []
@@ -412,7 +412,7 @@ def test_a_frames_layers_are_made_once_though_the_render_reads_them_again_frames
         assert all(torch.equal(a, b) for (_, a), (_, b) in zip(outputs, runs[0][3]))
 
 
-def test_a_mode_ruled_out_lets_go_of_its_layers_before_the_next_is_tried(monkeypatch, device):
+def test_a_mode_ruled_out_lets_go_of_its_layers_before_the_next_is_tried(layers_on, monkeypatch, device):
     case, made, alive = layered(9, device), [], []
 
     def split(f, tr):
@@ -432,7 +432,7 @@ def test_a_mode_ruled_out_lets_go_of_its_layers_before_the_next_is_tried(monkeyp
     assert alive == [False]
 
 
-def test_a_long_shot_keeps_one_mode_across_its_pieces(monkeypatch, device):
+def test_a_long_shot_keeps_one_mode_across_its_pieces(layers_on, monkeypatch, device):
     case = layered(30, device)
     made = []
     monkeypatch.setattr(layers_, 'split', pieced(case, made))
@@ -452,7 +452,7 @@ def test_a_long_shot_keeps_one_mode_across_its_pieces(monkeypatch, device):
     assert sizes == [('moved', 30)]
 
 
-def test_a_failing_piece_turns_the_whole_shot_into_repetition_and_says_so(monkeypatch, device):
+def test_a_failing_piece_turns_the_whole_shot_into_repetition_and_says_so(layers_on, monkeypatch, device):
     case = layered(30, device)
 
     def holed(n):
@@ -493,7 +493,7 @@ def test_a_failing_piece_turns_the_whole_shot_into_repetition_and_says_so(monkey
     assert solved == [3] and [m for m, _ in attempts] == ['planes']  # planes take the whole shot
 
 
-def test_evaluate_scores_the_chosen_mode_next_to_its_controls(tmp_path, monkeypatch, run, device):
+def test_evaluate_scores_the_chosen_mode_next_to_its_controls(layers_on, tmp_path, monkeypatch, run, device):
     case = layered(12, device, redrawn={4, 5})
     folder = folder_of(case.frames, tmp_path / 'held')
     monkeypatch.setattr(tracks_, 'estimate', lambda f: case.tracks if len(f) == 12 else [still(len(f), 0.2), pan(-10.6, len(f), 0.8)])
@@ -560,7 +560,7 @@ def test_cli_scores_a_synthetic_shot(tmp_path, monkeypatch, capsys, device):
     assert len(results['converter']['frames']) == len(truth.truth) == 13
 
 
-def test_a_tear_that_one_frame_proves_rules_the_layers_out_and_says_so(monkeypatch, device):
+def test_a_tear_that_one_frame_proves_rules_the_layers_out_and_says_so(layers_on, monkeypatch, device):
     """ep-a38's wagon: paint about a travelling outline held at its source place, which the stuck patch cannot see
     (flat cloth is told by one neighbour only), is refused from 5 x 5 pixels on; 4 x 4 or nothing held is kept."""
     monkeypatch.setattr(cli, 'shares', lambda f, tr: [0.2, 1.0])
@@ -581,7 +581,7 @@ def test_a_tear_that_one_frame_proves_rules_the_layers_out_and_says_so(monkeypat
     assert plans[12, 40].tried['layers']['torn blob'] > cli.TORN_ONCE >= plans[5, 5].tried['layers']['torn blob']
 
 
-def test_a_held_drawing_carried_with_the_picture_rules_moved_out_and_layers_are_tried(monkeypatch, device):
+def test_a_held_drawing_carried_with_the_picture_rules_moved_out_and_layers_are_tried(layers_on, monkeypatch, device):
     """Log Horizon 757: a held rock, 0.29% of the frame by the median of what is proven to hold, was moved as one
     image and carried up to 33 px with the ground. Held still over a pan of 20 px a frame, a drawing of 0.2% of the
     frame now rules moved out at the first output of the second pair that carries it; layers are tried next (DESIGN 4.1: moved only with
@@ -615,7 +615,7 @@ def test_a_held_drawing_carried_with_the_picture_rules_moved_out_and_layers_are_
                             f'still, in a {evaluate.WINDOW} px window, over {cli.CARRIED} in two frame pairs or more')
 
 
-def test_paint_that_rides_a_track_of_its_own_is_not_a_carried_drawing(monkeypatch, device):
+def test_paint_that_rides_a_track_of_its_own_is_not_a_carried_drawing(layers_on, monkeypatch, device):
     """s1-day-pan read 132 carried under layers on soft trees and clouds that ride a second track, proven held
     against her own track alone. Stripes sliding by their own period a frame on a track of their own read held under
     the lead's proof; moved rightly by their layer, the shot is converted."""
@@ -643,7 +643,7 @@ def test_a_drawing_held_over_one_pair_is_moved_and_over_two_it_is_not(monkeypatc
     assert plans[3, 4, 5].mode == 'repeat' and plans[3, 4, 5].why[1].endswith('in two frame pairs or more')
 
 
-def test_a_drawing_torn_at_the_frames_edge_refuses_layers(monkeypatch, device):
+def test_a_drawing_torn_at_the_frames_edge_refuses_layers(layers_on, monkeypatch, device):
     """s1-day-pan was kept with her border rows held across the frame beside every redraw (outputs 34 to 79): a
     drawing on a track of its own whose rows at the frame's edge no frame of it shows is refused; held, it converts."""
     plans = {}
@@ -659,7 +659,7 @@ def test_a_drawing_torn_at_the_frames_edge_refuses_layers(monkeypatch, device):
                                 f"px window, over {cli.BORDER}")
 
 
-def test_backdrop_held_with_the_drawings_refuses_layers_and_says_so(monkeypatch, device):
+def test_backdrop_held_with_the_drawings_refuses_layers_and_says_so(layers_on, monkeypatch, device):
     """Log Horizon 30865 was kept with camouflaged creatures that ride the backdrop's zoom held whole with the drawings
     (0.78% of the frame in two outputs in a row, not seen at normal size; every fit layered shot looked at 0.37% or
     less; the damage the looks saw there, its refocused forest, is hardly marked). A
@@ -676,3 +676,52 @@ def test_backdrop_held_with_the_drawings_refuses_layers_and_says_so(monkeypatch,
     assert plans[32].mode == 'repeat' and held > cli.HELD_BACK
     assert plans[32].why[1] == (f'layers ruled out: {held:.2%} of the frame held with the drawings though its own frame '
                                 f'shows it moving with the backdrop, in two outputs in a row, over {cli.HELD_BACK:.1%}')
+
+
+def test_with_layers_switched_off_a_shot_that_holds_still_in_part_plays_as_the_original(monkeypatch, device):
+    """The owner's rule of 7 Dec 2026: no layers are made, nothing is tried, and the reason keeps the share."""
+    case = layered(9, device)
+    monkeypatch.setattr(layers_, 'split', lambda f, tr: pytest.fail('layers were made though they are switched off'))
+    sink, attempts = recorder()
+    plan = cli.choose(case.frames, case.tracks, 'auto', None, sink)
+    assert plan.mode == 'repeat' and plan.tried == {} and plan.made is None and len(plan.why) == 1
+    assert [m for m, _ in attempts] == ['repeat'] and [t for t, _ in attempts[0][1]] == render.times(9)
+    assert all(torch.equal(image, io.to_float(case.frames[render.nearest(t, 9)])) for t, image in attempts[0][1])
+    monkeypatch.setattr(cli, 'AUTO_LAYERS', True)
+    monkeypatch.setattr(layers_, 'split', lambda f, tr: case.layers)
+    on = cli.choose(case.frames, case.tracks)
+    assert on.mode == 'layers' and on.why[0].endswith('% of the frame holds still over one moving track')
+    assert plan.why == [f'layers are switched off: {on.why[0]}']  # web/tools/oracle.ts reads the kind by its last words
+
+
+def test_with_layers_switched_off_a_carried_drawing_ends_moved_in_repetition(monkeypatch, device):
+    case = held_shape(device, (240, 540), (16, 17), count=9, step=99)
+    monkeypatch.setattr(layers_, 'split', lambda f, tr: pytest.fail('layers were made though they are switched off'))
+    sink, attempts = recorder()
+    plan = cli.choose(case.frames, case.tracks, 'auto', None, sink)
+    assert plan.mode == 'repeat' and list(plan.tried) == ['moved'] and [m for m, _ in attempts] == ['moved', 'repeat']
+    # web/tools/oracle.ts reads a refused moved attempt by these two reasons
+    assert plan.why[0].endswith(': one moving image') and plan.why[1].startswith('moved ruled out: a drawing of ')
+    assert plan.why[2:] == ['layers are switched off: the held drawing is not tried under layers']
+
+
+def test_with_layers_switched_off_asked_layers_are_still_made(monkeypatch, device):
+    case, made = layered(9, device), []
+    monkeypatch.setattr(layers_, 'split', lambda f, tr: made.append(len(f)) or case.layers)
+    assert cli.choose(case.frames, case.tracks).mode == 'repeat' and made == []
+    plan = cli.choose(case.frames, case.tracks, 'layers')
+    assert plan.mode == 'layers' and plan.why == ['layers was asked for'] and made == [9]
+
+
+def test_with_layers_switched_off_a_one_image_shot_is_moved_as_before(monkeypatch, device):
+    frames, tracks = to_u16(shot(pan(-4.0, 9), device)), [still(9), pan(-4.0, 9)]
+    monkeypatch.setattr(layers_, 'split', lambda f, tr: pytest.fail('layers were made for a one image shot'))
+    plans = {}
+    for on in (False, True):
+        monkeypatch.setattr(cli, 'AUTO_LAYERS', on)
+        sink, attempts = recorder()
+        plans[on] = cli.choose(frames, tracks, 'auto', None, sink), attempts
+    (off, written), (on, before) = plans[False], plans[True]
+    assert off.mode == on.mode == 'moved' and off.why == on.why and off.made == on.made
+    assert [m for m, _ in written] == ['moved'] and len(written[0][1]) == len(render.times(9))
+    assert all(t == u and torch.equal(a, b) for (t, a), (u, b) in zip(written[0][1], before[0][1], strict=True))

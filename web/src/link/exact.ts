@@ -113,7 +113,8 @@ export const exactOf = async (g: Gpu, plain: boolean | 'broken' | 'fault' = fals
   const made = [staging, input, mats, words, at, u1, u2]
   // (wire2, H7) an error of the card during the check (a refused submit, an out-of-memory, an internal error, one the
   // device recorded uncaught meanwhile) means the check did not run: its read-back would be zeros, read as "not exact".
-  // `fault` (a test): an input destroyed before the submit
+  // `fault` (a test): an input destroyed before the submit. (wire3, the review of 5c6c457: the page's line said "could
+  // not run" twice) its words are the card's error alone: the page says that the check could not run
   const seen = g.uncaptured.length
   device.pushErrorScope('internal')
   device.pushErrorScope('out-of-memory')
@@ -144,7 +145,7 @@ export const exactOf = async (g: Gpu, plain: boolean | 'broken' | 'fault' = fals
   const scoped = [await device.popErrorScope(), await device.popErrorScope(), await device.popErrorScope()].filter((e): e is GPUError => e !== null).map((e) => e.message)
   const errors = [...g.uncaptured.slice(seen), ...scoped]
   g.uncaptured.push(...scoped)
-  if (errors.length) return { exact: false, ran: false, why: `the check could not run (${errors[0]!.split('\n')[0]})`, off: [] as string[], ms: performance.now() - t0 }
+  if (errors.length) return { exact: false, ran: false, why: `a card error: ${errors[0]!.split('\n')[0]}`, off: [] as string[], ms: performance.now() - t0 }
   if (thrown !== undefined) throw thrown
   const off = offOf(pairs, new Float32Array(data, 0, n * 8), new Float32Array(data, n * 32, CELLS * 3))
   return { exact: off.length === 0, ran: true, why: off.length ? `the card's arithmetic is not exact (${off.slice(0, 3).join('; ')}${off.length > 3 ? `; ${off.length - 3} more` : ''})` : undefined, off, ms: performance.now() - t0 }

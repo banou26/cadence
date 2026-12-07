@@ -74,6 +74,10 @@ export const scoped = async <T>(device: GPUDevice, label: string, fn: () => T | 
   return value as T
 }
 
+/** (wire3) What a card's work waits on before each of its submits: undefined to go on at once, else a promise (the
+ * player's word to hold: src/analyse/yield.ts); it may throw to end the work (a seek or a stop: the shadow's). */
+export type Pace = () => Promise<void> | undefined
+
 /** (wire3) `fn` inside internal, out-of-memory and validation scopes, with the device's uncaught errors watched
  * meanwhile (one an earlier submit raised, delivered late; the device's loss): what it gave or threw, and every card
  * error of that time, the scopes' first. The scopes' errors are added to `uncaptured` too. A caller that finds an error

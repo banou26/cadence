@@ -5,7 +5,7 @@
  * (src/gate/order.ts); the card's passes cover a band of rows whose height follows its kind's measured time (start
  * small: 64 rows), every band its own submit, awaited and timed on every card. */
 
-import type { Gpu } from '../device.ts'
+import type { Gpu, Pace } from '../device.ts'
 import type { Matrix } from '../record/track.ts'
 import type { Repair } from '../source/host.ts'
 
@@ -103,7 +103,7 @@ export const tabTable = (repair: Repair) => {
 
 /** The order's card over frames of the reference (`table` its to_float of the 65,536 codes, frames as `frameWords`
  * makes them) or, `tab`, of the tab's own RGBA bytes (`table` from `tabTable`). */
-export const orderOn = async (g: Gpu, table: Float32Array, opt: { tab?: boolean } = {}) => {
+export const orderOn = async (g: Gpu, table: Float32Array, opt: { tab?: boolean, pace?: Pace } = {}) => {
   const { device } = g
   const code = arithmetic + '\n' + evidenceWgsl
   const kinds = ['warpRows', 'warpColumns', 'noiseDiff', 'rowCounts', 'rowScan', 'scanRows', 'listRows', 'lightDiff', 'cellMedians', 'pairBits', 'frontCounts'] as const
@@ -114,7 +114,7 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: { tab?: boolean 
   const diff = storage(device, W * H * 16)
   const masks = storage(device, 2 * W * H * 4)
   const rows = storage(device, (2 * H * 16 + 2 * H + 16) * 4)
-  const stats = { reads: 0, submits: 0, timed: 0, longestGpu: 0, gpuMs: 0, longestOf: {} as Record<string, number>, perRow: {} as Record<string, number>, wall: 0 }
+  const stats = { reads: 0, submits: 0, paced: 0, timed: 0, longestGpu: 0, gpuMs: 0, longestOf: {} as Record<string, number>, perRow: {} as Record<string, number>, wall: 0 }
   const query = g.timestamps ? device.createQuerySet({ type: 'timestamp', count: 2 }) : undefined
   const resolved = query && device.createBuffer({ size: 16, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC })
   const stampRead = query && device.createBuffer({ size: 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
@@ -141,6 +141,11 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: { tab?: boolean 
   const execute = async (units: Unit[], made: GPUBuffer[], reads: [GPUBuffer, number][]) => {
     const timed = async (enc: GPUCommandEncoder, kind: Kind, span: number) => {
       if (query) { enc.resolveQuerySet(query, 0, 2, resolved!, 0); enc.copyBufferToBuffer(resolved!, 0, stampRead!, 0, 16) }
+      if (opt.pace) {
+        stats.paced++
+        const w = opt.pace()
+        if (w) await w
+      }
       const w0 = performance.now()
       device.queue.submit([enc.finish()])
       stats.submits++
@@ -171,6 +176,11 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: { tab?: boolean 
         await timed(enc, unit.kind, span)
         y0 += span
       }
+    }
+    if (opt.pace) {
+      stats.paced++
+      const w = opt.pace()
+      if (w) await w
     }
     const enc = device.createCommandEncoder()
     const total = reads.reduce((s, [, n]) => s + n, 0)

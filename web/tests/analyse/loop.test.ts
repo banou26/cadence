@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vite-plus/test'
 
 import type { Where } from '../../src/analyse/loop.ts'
 
-import { firstFree, frameAt, linkIn, lostAt, nextRead, TUNE, withSpan } from '../../src/analyse/loop.ts'
+import { firstFree, frameAt, linkedWhole, linkIn, lostAt, nextRead, TUNE, withSpan } from '../../src/analyse/loop.ts'
 import { busy, finished, heldFor, lateNow, may, played, seedsCost, weakOf, WINDOW } from '../../src/analyse/weak.ts'
 
 // The analyst's order of work (src/analyse/loop.ts) and the rules of a weak device (src/analyse/weak.ts).
@@ -223,5 +223,13 @@ describe('the tab\'s own linking, in time or given up', () => {
   })
   it('a paused film waits for it', () => {
     expect(linkIn(10, 240, { ms: 0, playing: false }, frameMs, 1000)).toBe(true)
+  })
+})
+
+// (wire3, the review of 7af19b1, B1) the mean `linkIn` takes counts shots linked to their end only
+describe('a shadow stage that ran to its end', () => {
+  it('the five ends of the order; not left, failed, unreadable, long, behind', () => {
+    for (const s of ['none', 'slow', 'under', 'layers', 'moved']) expect(linkedWhole(s)).toBe(true)
+    for (const s of ['left', 'failed', 'unreadable', 'long', 'behind']) expect(linkedWhole(s)).toBe(false)
   })
 })

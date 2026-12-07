@@ -76,6 +76,9 @@ export const lostAt = (a: number, b: number, head: Head, frameMs: number, t: Tun
 export const linkIn = (a: number, count: number, head: Head, frameMs: number, perFrame: number, t: Tune = TUNE) =>
   !head.playing || count * perFrame <= a * frameMs - head.ms - t.bound
 
+/** (wire3, the review of 7af19b1, B1) A shadow stage that ran to its end (its time counts in the mean `linkIn` takes). */
+export const linkedWhole = (stage: string) => ['none', 'slow', 'under', 'layers', 'moved'].includes(stage)
+
 /** The frame due at media ms `ms` or the first after it (a frame is shown at its own time). */
 export const frameAt = (ms: number, frameMs: number) => Math.max(0, Math.ceil(ms / frameMs - 1e-9))
 

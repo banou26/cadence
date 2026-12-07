@@ -496,7 +496,8 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
         // (wire3) a shot some of whose frames came past the F32_KEPT kept is read a second time by the shadow: every
         // float32 frame kept is let go first, so that read has their memory (beside them it took the GPU process to
         // 9,422 MiB over the whole episode: measured); the frames read after get theirs again
-        rereading = kept.f32.some((x) => !x)
+        // (wire3, the review of df5e0de, 3) a shot over the shadow's 240 is `long`: read again by nothing
+        rereading = count <= SHADOW_LONGEST && kept.f32.some((x) => !x)
         if (rereading) for (const f of f32Of.keys()) dropF32(f)
         const sh = await shadow!.judge(a, b, base, shadowNext, () => !stopped && sought === s0, kept).catch((error: unknown) => ({ a, b, failed: error instanceof Error ? error.message : String(error) }))
         rereading = false

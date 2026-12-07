@@ -13,6 +13,9 @@ import { inv3, matrixOf, moves, mul } from '../record/track.ts'
 export const SLOW = 0.5
 export const SPAN = 8
 export const SAMPLE = 8
+/** cli.AUTO_LAYERS, the owner's rule of 7 Dec 2026: off, 'auto' plays a shot that holds still in part as the original
+ * (its reason prefixed `layers are switched off: `, the share kept). On gives back the order as it was. */
+export const AUTO_LAYERS = false
 
 const cornersOf = ([h, w]: [number, number]): [number, number][] => [[0, 0], [w - 1, 0], [0, h - 1], [w - 1, h - 1]]
 
@@ -86,8 +89,9 @@ const percent = (x: number, digits: number) => `${(x * 100).toFixed(digits)}%`
 
 export type Order = { order: string[], reason: string }
 
-/** cli._order in 'auto': the modes to try and the reason, the shares asked only where the reference asks them. */
-export const orderOf = (tracks: Track[], carried: () => number[]): Order => {
+/** cli._order in 'auto': the modes to try and the reason, the shares asked only where the reference asks them, and
+ * asked with `layers` off too (the reason keeps the share). */
+export const orderOf = (tracks: Track[], carried: () => number[], layers = AUTO_LAYERS): Order => {
   const lead = leadOf(tracks)
   if (lead === undefined) return { order: ['repeat'], reason: 'no moving track was found' }
   const fastest = Math.max(...tracks.filter(moves).map(speedOf))
@@ -99,7 +103,9 @@ export const orderOf = (tracks: Track[], carried: () => number[]): Order => {
   }
   const { share, does } = apartShare(carried(), tracks, lead)
   if (share < IDENTITY) return { order: ['moved', 'repeat'], reason: `${percent(share, 2)} of the frame ${does}, under ${percent(IDENTITY, 1)}: one moving image` }
-  return { order: ['layers', 'repeat'], reason: `${percent(share, 2)} of the frame ${does} over one moving track` }
+  const held = `${percent(share, 2)} of the frame ${does} over one moving track`
+  if (!layers) return { order: ['repeat'], reason: `layers are switched off: ${held}` }
+  return { order: ['layers', 'repeat'], reason: held }
 }
 
 /** layers.noise's frames: torch.linspace(0, count - 2, pairs).long() as the host's float32 kernel makes it. */

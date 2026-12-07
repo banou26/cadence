@@ -165,7 +165,8 @@ const orderCase = async (power: Power, name: string, own = false, stamps = true)
       })
     }
     result.others = others
-    const mine = orderOf(tracks, () => shares)
+    // the cases were recorded from the reference with layers on (before e5e9bb3): held to it with the switch on
+    const mine = orderOf(tracks, () => shares, true)
     result.order = { mine, ref: { order: c.order, reason: c.reason }, share: c.share, own }
     if (own) result.tracks = tracks.map((t) => ({ model: t.model, support: t.support, moves: moves(t) }))
     result.cost = { ...o.stats, wall: o.stats.wall, picks: c.picks.length, pairs: pairs.length }

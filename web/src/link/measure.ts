@@ -23,6 +23,10 @@ export type AlignJob = { m: Matrix, map: GPUBuffer, at?: number, width: number, 
 
 const MOST = 8
 
+/** (wire3) Work another queue has finished and not submitted (src/link/card.ts `take`), carried by an alignment's first
+ * submit; `done` lets its buffers go once that submit has run. */
+export type Carried = { buffers: GPUCommandBuffer[], done: () => void }
+
 /** tracks._update: the step (2 or 4 numbers, in units of s = max(h, w) / 2) as a matrix about the map's centre. */
 export const updateOf = (q: number[], model: string, w: number, h: number): Matrix => {
   const s = Math.max(h, w) / 2
@@ -119,7 +123,7 @@ export const alignOn = async (g: Gpu, pace?: Pace) => {
   const query = g.timestamps ? device.createQuerySet({ type: 'timestamp', count: 2 }) : undefined
   const resolved = query && device.createBuffer({ size: 16, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC })
   const stampRead = query && device.createBuffer({ size: 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
-  const timedSubmit = async (e: GPUCommandEncoder, first = false, what?: 'prep' | 'sums' | 'step') => {
+  const timedSubmit = async (e: GPUCommandEncoder, first = false, what?: 'prep' | 'sums' | 'step', before: GPUCommandBuffer[] = []) => {
     if (query) { e.resolveQuerySet(query, 0, 2, resolved!, 0); e.copyBufferToBuffer(resolved!, 0, stampRead!, 0, 16) }
     if (pace) {
       stats.paced++
@@ -127,7 +131,7 @@ export const alignOn = async (g: Gpu, pace?: Pace) => {
       if (w) await w
     }
     const s0 = performance.now()
-    device.queue.submit([e.finish()])
+    device.queue.submit([...before, e.finish()])
     stats.submits++
     await device.queue.onSubmittedWorkDone()
     const wall = performance.now() - s0
@@ -193,7 +197,7 @@ export const alignOn = async (g: Gpu, pace?: Pace) => {
    * steps run on the card, in order, a chunk's steps after its chosen points; the steps a submit follow the measured
    * time of a step (the first submit one step, timed alone; the AMD part takes about 50 ms a step of four jobs at full
    * size), and one read-back ends each group of CHUNKS chunks. At most MOST jobs a chunk. */
-  const alignMany = async (level: Level, chunks: AlignJob[][], model: string, scale: number, iters: number): Promise<Matrix[][]> => {
+  const alignMany = async (level: Level, chunks: AlignJob[][], model: string, scale: number, iters: number, before?: Carried): Promise<Matrix[][]> => {
     const t0 = performance.now()
     stats.calls++
     const made: GPUBuffer[] = []
@@ -272,14 +276,20 @@ export const alignOn = async (g: Gpu, pace?: Pace) => {
       const cost = (x: Unit) => (kind(x) === 'sums' ? sums[x[0]]! / 4 : est[kind(x) as 'prep' | 'step'])
       const set = (x: Unit, ms: number) => { if (kind(x) === 'sums') sums[x[0]] = 4 * ms; else est[kind(x) as 'prep' | 'step'] = ms }
       let u0 = 0
+      // (wire3, cut 1) the group's first submit carries what the caller queued before it (the card's levels), its last
+      // the copy of the group's states for the read-back: two awaited submits fewer a group, the same work in order
+      let carried = g0 === 0 ? before : undefined
       while (u0 < units.length) {
         const { n, sum } = packOf((u) => cost(units[u]!), u0, units.length, packer.room())
         const these = units.slice(u0, u0 + n)
         u0 += n
         const e = device.createCommandEncoder()
         these.forEach((x, i) => encode(e, x, i === 0, i === n - 1))
+        if (u0 === units.length) e.copyBufferToBuffer(stateBuf, 0, staging, 0, 1024 * group.length)
         if (n > 1) stats.longestEstimate = Math.max(stats.longestEstimate, sum)
-        const ms = await timedSubmit(e, these[0]![1] === -1, n === 1 ? kind(these[0]!) : undefined)
+        const ms = await timedSubmit(e, these[0]![1] === -1, n === 1 ? kind(these[0]!) : undefined, carried?.buffers)
+        carried?.done()
+        carried = undefined
         packer.seen(n, ms, n === 1 && kind(these[0]!) === 'sums', sum)
         stats.packs = packer.packs()
         if (n === 1) set(these[0]!, Math.max(1e-3, ms))
@@ -292,16 +302,7 @@ export const alignOn = async (g: Gpu, pace?: Pace) => {
           stats.corrected++
         }
       }
-      if (pace) {
-        stats.paced++
-        const w = pace()
-        if (w) await w
-      }
-      const e = device.createCommandEncoder()
-      e.copyBufferToBuffer(stateBuf, 0, staging, 0, 1024 * group.length)
       const r0 = performance.now()
-      device.queue.submit([e.finish()])
-      stats.submits++
       await staging.mapAsync(GPUMapMode.READ)
       stats.waitMs += performance.now() - r0
       stats.readBytes += 1024 * group.length
@@ -315,7 +316,7 @@ export const alignOn = async (g: Gpu, pace?: Pace) => {
     return out
   }
   /** One chunk's alignment (tracks._align of `jobs` together). */
-  const align = async (level: Level, jobs: AlignJob[], model: string, scale: number, iters: number) => (await alignMany(level, [jobs], model, scale, iters))[0]!
+  const align = async (level: Level, jobs: AlignJob[], model: string, scale: number, iters: number, before?: Carried) => (await alignMany(level, [jobs], model, scale, iters, before))[0]!
   const destroy = () => { for (const b of [chosen, partial, head, marks, rows, jobsBuf, stateBuf, wmaps, arena.a, arena.b, resolved, stampRead]) b?.destroy(); for (const u of parts) u.destroy(); query?.destroy() }
   return { align, alignMany, stats, destroy }
 }

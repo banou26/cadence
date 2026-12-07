@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vite-plus/test'
 
 import { dfWords, lossInvs, updateOf } from '../../src/link/measure.ts'
-import { bestOf, partsOf, pointsOf, reachOf, roundEven, tooFew } from '../../src/link/tracks.ts'
+import { bandRows, bestOf, costAfter, partsOf, pointsOf, reachOf, roundEven, tooFew } from '../../src/link/tracks.ts'
 
 // (wire2, T3: the review of eb93f31) the host's rules of the tracks' card (src/link/tracks.ts `_search`, src/link/
 // measure.ts `_align`), with made up numbers, each red under the mutation the review named: no golden folder, no card.
@@ -63,5 +63,27 @@ describe('_align on the host', () => {
     expect(invs[0]).toBe(f32(1 / (0.02 * 8)))
     expect(invs[5]).toBe(f32(1 / 0.02))
     expect(invs[2]).toBe(f32(1 / (0.02 * 8 ** (1 - 2 / 5))))
+  })
+})
+
+// (wire3, the review of 5c6c457, 3) the bands of _search's cost table: a band read as 0 ms (under the clock's step of
+// 0.066 ms: the first search of a shot, side 21 over 2,000 points) bounds the next bands all the same
+describe('_search\'s bands', () => {
+  it('a first band of about 4,096 shifts', () => {
+    expect(bandRows(Infinity, 303, 303, 32767)).toBe(13)
+    expect(bandRows(Infinity, 5, 303, 32767)).toBe(5)
+  })
+  it('a band read as 0 ms counts one clock step: a later search of side 303 over 32,767 points goes in bands, not whole', () => {
+    const cost = costAfter(Infinity, 0, 21, 21, 2000)
+    expect(cost).toBeGreaterThan(0)
+    const rows = bandRows(cost, 303, 303, 32767)
+    expect(rows).toBeLessThan(303)
+    // the band's ms by that bound: at most the aim
+    expect(rows * 303 * 32767 * cost).toBeLessThanOrEqual(40)
+  })
+  it('the slowest cost measured is kept', () => {
+    const slow = costAfter(Infinity, 30, 10, 100, 1000)
+    expect(costAfter(slow, 1, 10, 100, 1000)).toBe(slow)
+    expect(costAfter(slow, 60, 10, 100, 1000)).toBe(2 * slow)
   })
 })

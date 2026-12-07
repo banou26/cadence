@@ -139,8 +139,50 @@ const shadowShots = async (power: Power, file: string, shots: [number, number][]
   }
 }
 
+/** (wire3, the profile) What an awaited submit costs the host when the card's work is tiny, by way of waiting, on
+ * this browser and card: `n` times each, ms (median, 90th percentile): a submit of one small pass then
+ * onSubmittedWorkDone; then a map of a 16-byte copy; then both one after the other (the alignments' pattern before
+ * wire3: work done, then the timestamps mapped); and a map with nothing submitted before it. */
+const roundTrips = async (power: Power, n: number) => {
+  const g = await open(power)
+  try {
+    const { device } = g
+    const pipe = await pipeline(device, 'trivial', '@group(0) @binding(0) var<storage, read_write> o: array<u32>;\n@compute @workgroup_size(64) fn main(@builtin(global_invocation_id) i: vec3u) { o[i.x] = i.x; }')
+    const buf = storage(device, 4096 * 4)
+    const read = device.createBuffer({ size: 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
+    const work = (copy: boolean) => {
+      const e = device.createCommandEncoder()
+      const p = e.beginComputePass()
+      p.setPipeline(pipe)
+      p.setBindGroup(0, bind(device, pipe, [buf]))
+      p.dispatchWorkgroups(64)
+      p.end()
+      if (copy) e.copyBufferToBuffer(buf, 0, read, 0, 16)
+      device.queue.submit([e.finish()])
+    }
+    const ways: Record<string, () => Promise<void>> = {
+      done: async () => { work(false); await device.queue.onSubmittedWorkDone() },
+      map: async () => { work(true); await read.mapAsync(GPUMapMode.READ); read.unmap() },
+      'done then map': async () => { work(true); await device.queue.onSubmittedWorkDone(); await read.mapAsync(GPUMapMode.READ); read.unmap() },
+    }
+    const out: Record<string, [number, number]> = {}
+    for (const [k, f] of Object.entries(ways)) {
+      for (let i = 0; i < 5; i++) await f()
+      const t: number[] = []
+      for (let i = 0; i < n; i++) { const t0 = performance.now(); await f(); t.push(performance.now() - t0) }
+      t.sort((x, y) => x - y)
+      out[k] = [t[Math.floor(n / 2)]!, t[Math.floor(0.9 * n)]!]
+    }
+    buf.destroy()
+    read.destroy()
+    return { power, info: g.info, n, ms: out }
+  } finally {
+    g.device.destroy()
+  }
+}
+
 declare global { interface Window { shadow: Record<string, (...a: never[]) => unknown> } }
-window.shadow = { shadowTab, shadowLong, shadowShots }
+window.shadow = { shadowTab, shadowLong, shadowShots, roundTrips }
 const info = document.createElement('pre')
 info.textContent = 'shadow: window.shadow.shadowTab(power, file, a, b)'
 document.body.append(info)

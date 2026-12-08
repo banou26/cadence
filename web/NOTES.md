@@ -3260,3 +3260,83 @@ check` clean.
 Left, on the card: the real shadow's choice to read again (shadow.ts 244) is held only by the made-up one here; an
 analyst `every` run against one where every shot is read again, and `paced === submits` (by construction), stay as the
 review of df5e0de left them.
+
+## The analyst's two faults repaired: every release wakes the read, one cap on float32 (speedA, 2026-12-08)
+
+The morning's whole episode at 60afd9c (2 cores, every shot linked): ended by the speed rule at 13.8 min, a linked
+frame 84.7 ms of which 16.6 second reads, 63 of the 83 linked shots read a second time (3,192 of 5,090 frames), the GPU
+process at 8,113 MiB of 8,192. Both faults of the entry above are repaired, each test of "faults left" unskipped.
+
+- 46e1833 (a): every luma let go goes through `letGo`, which wakes a read waiting for room (`roomFor`). That is every
+  place `heldLuma` falls: `release` (a shot over LONG at the scan's verdict, after the scout when not sent to the
+  shadow, `behind`, after the judge, `left` at a restart, `lost`, `refused`), `take` of a frame whose shot was let go,
+  and restart's loop over the frames read early. The judge's wake after each shot stays: it is the one that wakes when
+  only `judging` changes. The woken read goes back through the same loop (the budget) and the same gate (the player's
+  go-ahead). For a viewer with the shadow off: a shot the scout does not send on lets the read go on at once, not after
+  its linking's wait (13.5 ms a frame); nothing else changes (the budget, 400, still holds: "never past it").
+- e94e680 (b), THE ONE CAP (the lead's way; chosen over a second decoder because it changes only the analyst, so the
+  shadow, its GPU work and its results are as they were, and it adds no memory): the float32 frames kept and those a
+  second read holds of its own are F32_KEPT (240) at most together (`reread`, the shot's count while the shadow reads it
+  again). (1) With the shadow on, while a shot waits to be judged, the first read holds at 240 frames in hand of shots
+  the shadow may link (`linkable`: the half luma held, less shots over 240), woken as for the budget. (2) Before a second
+  read, the shot's own float32 is let go and, of the others, only the farthest ahead that the cap needs (none, when (1)
+  held the read). (3) While a shot is read again, a frame read keeps its float32 within the cap. 0e1dbb6 and df5e0de are
+  now cases of the cap. The read's lead with the shadow on: 240 frames in hand counting the shot being linked (a shot
+  of 200 linked: 40 frames past it), not the half budget's 400 (frames past 240 had no float32: their shots were read
+  again). With the shadow off, or a shadow that could not start: the budget alone, as before.
+- 9a029d5: liveness (each case runs to its end; a stall fails by `reach`, "stalled: no <what> within <ms> ms"): a shot
+  of 300 and one of 400, shots of 240 and 241 in a row, runs of 3 and 5 frame shots, the file's last shot, a seek on
+  and back while the read is held, the read held with only the open shot in hand (woken by the judge going idle), the
+  shadow off, `every` beside a playing head, a shadow failing during a second read (the cap's room comes back), a shadow
+  that cannot start (the budget, not the cap).
+
+The unit test of the measured case (a run of 16 linked shots after A, 236 frames, whose verdict comes late so that
+B has a true hole), and the worst case alive, as numbers:
+
+| | shots read again | float32 alive at most | half luma alive at most |
+|---|---|---|---|
+| 60afd9c (with 46e1833) | 16: B and all 15 after it | 240 | 500 |
+| e94e680 | 1: B | 240 | 320 |
+
+What is left of the second reads: a frame gets no float32 only when the read passes the cap with no shot waiting, that
+is in the last chunk of an open shot of 217 to 240 frames, or within the scan's AHEAD frames after a shot of 241 to
+about 246; the next shot is then read again, once ("the read held by the cap ... once the judge is idle" pins it).
+
+Red seen with each repair undone (out/agents/speedA/mutate.py, the line changed in the working tree, the unit folder
+run, the file restored). Rewritten tests and the rule each holds now:
+- "(10c9ebb) the shadow off: ... the budget ... never past it": the budget with the shadow off; red with 10c9ebb's
+  undo (7af19b1's budget) and with the cap applied with the shadow off.
+- "(10c9ebb, the cap) the shadow on: ... 240 frames in hand, its lead": red with the cap's hold removed, F32_KEPT 360,
+  10c9ebb's undo.
+- "(8161520, the cap) a frame read past the 240 kept keeps its half luma only, its shot is read again": red with one
+  frame more kept (`< F32_KEPT + 1`) and with F32_KEPT 360.
+- "(0e1dbb6, the cap) ... the shot's own float32 is let go and of the others what the cap needs" (10 left beside a
+  read of 230): red with all let go (0e1dbb6 as it was), with one more left, one more kept, F32_KEPT 360.
+- "(df5e0de, the cap) while a shot is read again, a frame read keeps its float32 only within the cap" (20 beside a
+  read of 220): red with none kept (df5e0de as it was), with the reserve left out of onCard, one more kept, the shot's
+  own kept.
+- "(df5e0de, the cap) the room comes back once the shot is read again": red with the reserve never set back, all let go.
+- "(22b5490) a shot of 240 with a hole is read again whole": red with `count < 240`, one more kept, one more left.
+- "(a) a shot judged behind ...": waits at the cap (240 in hand) where it waited at the budget; red without the wake,
+  without 488.
+New: "(a) the shadow off ..." (red without the wake); "(b) after one shot with a true hole ..." (red at 60afd9c: the 16
+above; with the cap's hold removed, all let go, the reserve kept, none kept while read again, the shot's own kept, one
+more kept); the liveness tests (red with the cap's hold not waiting for a shot to be judged, every wake removed, the
+judge's idle wake removed, the cap on `o.shadow`). Not red under any mutant tried: the short shots, `every` and the
+shadow-off liveness cases. Every earlier row (7af19b1's three, 22b5490's 241, eaaa58e, 6bd7a79) is still red undone.
+
+FOUND, there at 60afd9c too (a skipped test, red unskipped): a seek on that lands inside a shot (the scan starts at its
+key frame: 960 to 999 judged `restart`, 960 a known cut), then back to the start: the first read reads 900 on in chunks,
+passes 960 (a known cut is looked for at a chunk's first frame only), holds 900 to 971 as one shot, the first free
+frame is then 1200, the seek there lets that shot go, 900 is free again: 34,873 seeks in 3 s, nothing more analysed.
+
+`npm test` 352 passed, 21 skipped; `npm run check` clean; the analyst file 10 times in a row, 31 passed, 1 skipped
+(and 6 at once). The title of 9a029d5 has 75 characters, over the 72: to be reworded before a push (not amended here).
+
+**For the card (the RTX 5090), at e94e680's tree or later:** tests/analyse/analyst.gpu.test.ts and
+tests/analyse/shadow.gpu.test.ts alone on the card; then the timing arm `view-ep-whole:{"cores":2,"shadow":"every"}`
+(tools/ahead.ts) against the lead's baseline at 60afd9c: shots and frames read a second time (`frames.read2` summed),
+ms a linked frame by stage (cost.<stage>), the speed, when and why it ended, the GPU process's peak, late, dropped.
+Expected: second reads from 63 shots to a few, the float32 peak unchanged, the half luma lower beside a second read.
+Stop: the GPU peak over the baseline's 8,113 MiB, the speed lower than the baseline's, or late or dropped above it.
+The card must also decide the read's shorter lead (240 frames in hand while a shot is linked): late frames would show it.

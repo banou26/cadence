@@ -273,13 +273,39 @@ describe('the shadow gives way when the analysis is near its speed rule', () => 
     expect(linkIn(1000, 10, { ms: 0, playing: false }, frameMs, 10, TUNE, 0.6)).toBe(false)
     expect(linkIn(1000, 10, { ms: 0, playing: true }, frameMs, 10, TUNE)).toBe(true)
   })
-  it('(rule1) links under 0.75 when the analysis is two windows of play ahead or more: rule 2 cannot end it there', () => {
-    expect(linkIn(1000, 10, { ms: 0, playing: true }, frameMs, 10, TUNE, 0.4, FAR_AHEAD)).toBe(true)
+  // (rule1, the review, 1) the lead must stay two windows of play (60 s, written out) or more after the linking: 10
+  // frames at 10 ms a frame take 100 ms of play
+  it('(rule1) links under 0.75 when the analysis stays two windows of play ahead or more after the linking', () => {
+    expect(linkIn(1000, 10, { ms: 0, playing: true }, frameMs, 10, TUNE, 0.4, 60_100)).toBe(true)
     expect(linkIn(1000, 10, { ms: 0, playing: true }, frameMs, 10, TUNE, 0.4, 319_000)).toBe(true)
     expect(linkIn(1000, 10, { ms: 0, playing: true }, frameMs, 10, TUNE, 0.4, Infinity)).toBe(true)
-    expect(linkIn(1000, 10, { ms: 0, playing: true }, frameMs, 10, TUNE, 0.4, FAR_AHEAD - 1)).toBe(false)
+    expect(linkIn(1000, 10, { ms: 0, playing: true }, frameMs, 10, TUNE, 0.4, 60_099)).toBe(false)
     expect(linkIn(1000, 10, { ms: 0, playing: true }, frameMs, 10, TUNE, 0.4, 0)).toBe(false)
+    // at 0.75 or more the lead is not looked at, as before
+    expect(linkIn(1000, 10, { ms: 0, playing: true }, frameMs, 10, TUNE, NEAR_SLOWEST, 0)).toBe(true)
     // far ahead, its other condition stands: a linking that would not end before the shot is due is given up
-    expect(linkIn(1000, 100, { ms: 30_500, playing: true }, frameMs, 100, TUNE, 0.4, FAR_AHEAD)).toBe(false)
+    expect(linkIn(1000, 100, { ms: 30_500, playing: true }, frameMs, 100, TUNE, 0.4, 319_000)).toBe(false)
+  })
+  it('(rule1, the review, 1) one long linking far ahead under 0.75 cannot make both windows of a pair slow', () => {
+    // a shot of 240 frames (SHADOW_LONGEST) at 225 ms a frame: 54 s of linking, no frame finished while it runs; the
+    // last window at 0.6
+    const a = 4000, count = 240, perFrame = 225, head = { ms: 0, playing: true }
+    // judged 61 s ahead: given up. Let through (the guard before this repair), the two windows over it ended 31 s and
+    // 14.6 s ahead at 0.00 and 0.45, and rule 2 ended an analysis that at 0.6 alone it never ends
+    expect(linkIn(a, count, head, frameMs, perFrame, TUNE, 0.6, 61_000)).toBe(false)
+    let w = played(finished(busy(weakOf(), true), Math.round(0.6 * WINDOW / frameMs)), WINDOW, 0, frameMs, 62_000)
+    w = played(w, WINDOW, 0, frameMs, 31_000)
+    w = played(finished(finished(w, count), 86), WINDOW, 0, frameMs, 14_600)
+    expect(w.ended).toBe('its speed was 0.00 and 0.45 of play over two windows')
+    // judged 114 s ahead (60 s and the linking's 54 s): let through, and the lead is 60 s or more at any window's end
+    // while it runs, so no window it makes slow counts; after it, 54 s of play and its 240 frames (10 s) in hand
+    expect(linkIn(a, count, head, frameMs, perFrame, TUNE, 0.6, 114_000)).toBe(true)
+    expect(linkIn(a, count, head, frameMs, perFrame, TUNE, 0.6, 113_999)).toBe(false)
+    w = played(finished(busy(weakOf(), true), Math.round(0.6 * WINDOW / frameMs)), WINDOW, 0, frameMs, 114_000)
+    w = played(w, WINDOW, 0, frameMs, 114_000 - 30_000)
+    w = played(finished(finished(w, count), 86), WINDOW, 0, frameMs, 114_000 - 60_000 + count * frameMs + 6000 * 0.6)
+    expect(w.speeds.slice(1).map((s) => s.toFixed(2))).toEqual(['0.00', '0.45'])
+    expect(w.slow).toEqual([])
+    expect(w.ended).toBeUndefined()
   })
 })

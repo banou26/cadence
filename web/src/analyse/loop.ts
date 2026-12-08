@@ -75,13 +75,17 @@ export const lostAt = (a: number, b: number, head: Head, frameMs: number, t: Tun
  * a frame, ends before the shot is due (within the bound) while the film plays: else the shadow gives that shot up and
  * the linking's wait stands in for it, so its time never makes the oracle's next shots due too soon (they were lost,
  * and the speed rule ended the analysis). A paused film waits for it. `speed`: the last window's; `lead`: the analysis's
- * lead now, media ms (as rule 2 takes it, src/analyse/weak.ts `played`). */
+ * lead now, media ms (as rule 2 takes it, src/analyse/weak.ts `played`). Under NEAR_SLOWEST a shot is linked only if
+ * the lead is still FAR_AHEAD or more when its linking ends (the review of rule1, 1): no frame is finished while it
+ * runs, so a linking of 54 s let through at 61 s ahead made both windows of a pair slow under the bound by itself, and
+ * rule 2 ended an analysis at 0.6 of play. A paused film is counted the same: it may play again before the end. */
 export const linkIn = (a: number, count: number, head: Head, frameMs: number, perFrame: number, t: Tune = TUNE, speed?: number, lead = 0) =>
-  (speed === undefined || speed >= NEAR_SLOWEST || lead >= FAR_AHEAD) && (!head.playing || count * perFrame <= a * frameMs - head.ms - t.bound)
+  (speed === undefined || speed >= NEAR_SLOWEST || lead - count * perFrame >= FAR_AHEAD) && (!head.playing || count * perFrame <= a * frameMs - head.ms - t.bound)
 /** (wire3, the review of 7af19b1, B4) The last window's speed under which the shadow links nothing (the speed rule,
  * src/analyse/weak.ts, ends the analysis at two windows under 0.5: after a long pause the linking admitted by the
- * slack could still take it there and cost the viewer the oracle's conversion). (rule1) Only with the lead under
- * FAR_AHEAD: rule 2 ends no analysis that far ahead, so the linking there costs the viewer nothing of the oracle's. */
+ * slack could still take it there and cost the viewer the oracle's conversion). (rule1) Only while the lead after the
+ * linking would be under FAR_AHEAD: no window that ends while it runs counts toward rule 2, so it costs the viewer
+ * nothing of the oracle's. */
 export const NEAR_SLOWEST = 0.75
 
 /** (wire3, the review of 7af19b1, B1) A shadow stage that ran to its end (its time counts in the mean `linkIn` takes). */

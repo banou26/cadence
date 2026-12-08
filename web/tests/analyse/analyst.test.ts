@@ -758,4 +758,16 @@ describe('the analyst and a kept entry', () => {
     expect(entries.map((e) => e.frames[0])).not.toContain(500)
     expect(an.stats().counts.seeks).toBeLessThan(5)
   })
+
+  // (the review of e7d2836) the read from 408 goes in chunks 408..431 .. 480..503: the entry's first frame is the
+  // chunk's last, the one bound a read's stop before a known cut can miss by one (`f < b`), and the seeks come back
+  it('a kept entry whose first frame the scan does not find, on a chunk\'s last frame: no seek loop', async () => {
+    const shots: [number, number][] = [...run(0, 100, 3), [300, 407], [408, 502], [503, 599], ...run(600, 100, 4)]
+    w.answer = async (n) => { if (n === 503) w.cuts.delete(503) }
+    const { an, entries } = await start(shots, { known: async () => [{ frames: [503, 599] } as Shot] })
+    await reach('every frame analysed', () => an.stats().share === 1)
+    expect(an.stats().cuts).not.toContain(503)
+    expect(entries.map((e) => e.frames[0])).not.toContain(503)
+    expect(an.stats().counts.seeks).toBeLessThan(5)
+  })
 })

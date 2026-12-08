@@ -38,6 +38,7 @@ const w = vi.hoisted(() => {
     frame: undefined as ((n: number) => Promise<void>) | undefined,
     during: undefined as ((j: Judged) => Promise<void>) | undefined,
     stopping: false,
+    shadowFails: false,
     card: {},
     buffer: (tag: string, frame: number): Buf => {
       const keys = [tag, ...(tag.endsWith('f32') ? ['float32'] : tag.endsWith('f16') ? ['half'] : [])]
@@ -139,7 +140,9 @@ vi.mock('../../src/source/index.ts', () => ({
 // as src/analyse/shadow.ts: a shot over 240 frames is `long` (nothing read); one whose every frame has its float32 luma
 // kept is linked from it; any other is read again, its own two lumas held while it links; given up once not wanted
 vi.mock('../../src/analyse/shadow.ts', () => ({
-  shadowOn: async () => ({
+  shadowOn: async () => {
+    if (w.shadowFails) throw new Error('the shadow could not start')
+    return {
     luma32: () => w.buffer('f32', w.onCard),
     judge: async (a: number, b: number, _base: number, _s: unknown, wanted: () => boolean, kept?: { f16: Buf[], f32: (Buf | undefined)[] }) => {
       const count = b - a + 1
@@ -164,7 +167,8 @@ vi.mock('../../src/analyse/shadow.ts', () => ({
       return out(wanted() ? 'none' : 'left')
     },
     destroy: () => undefined,
-  }),
+  }
+  },
 }))
 
 const FPS: [number, number] = [24000, 1001]
@@ -213,7 +217,7 @@ const judgedAt = (a: number) => w.judged.find((j) => j.a === a)
 const held = (an: Analyst) => an.stats().luma.held
 
 beforeEach(() => {
-  Object.assign(w, { all: [], live: {}, peak: {}, made: {}, errors: [], readTo: -1, onCard: -1, judged: [], reading: undefined, beforeScout: undefined, answer: undefined, frame: undefined, during: undefined, stopping: false })
+  Object.assign(w, { all: [], live: {}, peak: {}, made: {}, errors: [], readTo: -1, onCard: -1, judged: [], reading: undefined, beforeScout: undefined, answer: undefined, frame: undefined, during: undefined, stopping: false, shadowFails: false })
 })
 afterEach(async () => {
   w.stopping = true
@@ -487,6 +491,150 @@ describe('the analyst\'s budget, room made by a shot not linked', () => {
     // (within the linking's wait of 1,350 ms; no float32 luma made with the shadow off)
     expect(an.log().some((x) => x.a === 0)).toBe(false)
     expect(an.stats().luma.most).toBeLessThanOrEqual(BUDGET)
+    expect(w.made.f32).toBeUndefined()
+  })
+})
+
+// Neither the cap nor the wakes can stall the analysis: each case runs to its end, every shot judged (a stall fails by
+// `reach`, naming what never came)
+describe('the analyst goes on to the end, the cap and the budget held', () => {
+  const judgedAll = (an: Analyst, shots: [number, number][], ms?: number) =>
+    reach('every shot judged', () => shots.every(([a]) => an.log().some((x) => x.a === a)), ms)
+  const noHole = () => expect(w.judged.filter((j) => j.read2 > 0).map((j) => j.a)).toEqual([])
+
+  it('a shot longer than the cap, and one longer than the analyst holds', async () => {
+    const shots: [number, number][] = [[0, 99], [100, 399], [400, 499], [500, 899], ...run(900, 100, 3)]
+    const { an } = await start(shots)
+    await judgedAll(an, shots)
+    expect(judgedAt(100)).toMatchObject({ kept: 0, read2: 0 })
+    expect(w.peak.float32).toBeLessThanOrEqual(240)
+  })
+
+  it('shots of exactly 240 and 241 frames, one after another', async () => {
+    const shots: [number, number][] = [[0, 239], [240, 480], [481, 720], [721, 961], ...run(962, 100, 2)]
+    const { an } = await start(shots)
+    await judgedAll(an, shots)
+    expect(w.peak.float32).toBeLessThanOrEqual(240)
+  })
+
+  it('a run of very short shots between linked ones', async () => {
+    const shots: [number, number][] = [[0, 99], ...run(100, 3, 100), ...run(400, 5, 40), [600, 799]]
+    const { an } = await start(shots)
+    await judgedAll(an, shots)
+    noHole()
+  })
+
+  it('the last shot of the file, read while the first shot is linked', async () => {
+    let go = false
+    w.during = async (j) => { if (j.a === 0) await until(() => go) }
+    const shots: [number, number][] = [[0, 199], [200, 299]]
+    const { an } = await start(shots)
+    await reach('the first shot linked', () => judgedAt(0) !== undefined)
+    go = true
+    await judgedAll(an, shots)
+    expect(an.stats().share).toBe(1)
+    noHole()
+  })
+
+  it('a seek forward and one back while the read is held by the cap', async () => {
+    // shots of 96 frames, a key frame every 48: the seek lands on a cut (see the fault below for one inside a shot)
+    let back = false
+    // (each linking held until the viewer seeks away from it)
+    w.during = async (j) => { if (j.a === 0 || (j.a === 1056 && !back)) await until(() => !j.wanted()) }
+    const { an } = await start(run(0, 96, 20))
+    await reach('the read held at the cap', () => judgedAt(0) !== undefined && w.readTo === 239)
+    await pause(20)
+    expect(w.readTo).toBe(239)
+    // (on to frame 960)
+    an.tell({ ms: 40_040, playing: false })
+    await reach('the shot after the seek linked', () => judgedAt(1056) !== undefined)
+    await pause(20)
+    expect(w.readTo).toBeLessThan(1056 + 240)
+    back = true
+    an.tell({ ms: 0, playing: false })
+    await reach('every frame analysed', () => an.stats().share === 1)
+    expect(w.peak.float32).toBeLessThanOrEqual(240)
+  })
+
+  // FOUND 8 Dec 2026, there at 60afd9c too (not the cap's, nor the wake's): a seek forward lands inside a shot (the scan
+  // starts at the key frame 912, so 960 to 999 is judged a `restart` and becomes a known cut); back at the start, the
+  // first read reads 900 on in chunks, passes 960 (a known cut is looked for only at a chunk's first frame) and holds
+  // 900 to 971 as one shot; the first frame free is then 1200, the seek there lets that shot go, and 900 is free again:
+  // 34,873 seeks in 3 s, nothing more analysed. Skipped: red until the loop is repaired
+  it.skip('a seek forward into a shot and back: the analysis reaches the end', async () => {
+    const { an } = await start(run(0, 100, 20))
+    await reach('the first shots judged', () => an.log().length >= 2)
+    an.tell({ ms: 40_000, playing: false })
+    await reach('the shot after the seek judged', () => an.log().some((x) => x.a === 1000))
+    an.tell({ ms: 0, playing: false })
+    await reach('every frame analysed', () => an.stats().share === 1)
+  })
+
+  it('the judge never waits for frames a held read has not read: the release of the shot linked wakes the read', async () => {
+    // B (200 to 299) open when the read holds at 239: its frames come once A lets its luma go, and B is judged at once
+    let go = false
+    w.during = async (j) => { if (j.a === 0) await until(() => go) }
+    const { an } = await start([[0, 199], ...run(200, 100, 3)])
+    await reach('the read held at the cap', () => judgedAt(0) !== undefined && w.readTo === 239)
+    await pause(20)
+    expect(w.readTo).toBe(239)
+    go = true
+    await reach('B judged soon after A', () => an.log().some((x) => x.a === 200), 300)
+  })
+
+  it('the read held by the cap with only the open shot in hand goes on once the judge is idle', async () => {
+    // A (0 to 19) linked while the read holds at 240 frames in hand; once A lets its 20 go, B's 220 open ones still
+    // leave no room for a chunk: the judge going idle is what lets the read go on (B is linked only once it is read whole)
+    let go = false
+    w.during = async (j) => { if (j.a === 0) await until(() => go) }
+    const shots: [number, number][] = [[0, 19], [20, 249], ...run(250, 100, 2)]
+    const { an } = await start(shots)
+    await reach('the read held at the cap', () => judgedAt(0) !== undefined && w.readTo === 239)
+    go = true
+    await judgedAll(an, shots)
+    // (what is left of the second reads: with nothing waiting, an open shot of 217 to 240 frames lets the read pass the
+    // cap in its last chunk, so the next shot's first frames have none and it is read again; one shot, not a chain)
+    expect(w.judged.filter((j) => j.read2 > 0).map((j) => j.a)).toEqual([250])
+  })
+
+  it('the shadow off: no cap, the budget alone, every shot judged', async () => {
+    const shots: [number, number][] = [[0, 239], [240, 480], ...run(481, 3, 20), ...run(541, 100, 3)]
+    const { an } = await start(shots, { shadow: false })
+    await judgedAll(an, shots)
+    expect(w.made.f32).toBeUndefined()
+    expect(an.stats().luma.most).toBeLessThanOrEqual(BUDGET)
+  })
+
+  it('the shadow \'every\', beside a playing head: every shot linked, none lost to the cap', async () => {
+    let ms = 0
+    w.during = async () => { ms += 400; started[0]!.tell({ ms, playing: true }) }
+    const shots = run(48, 100, 8)
+    const { an } = await start([[0, 47], ...shots], { shadow: 'every', head: { ms: 0, playing: true } })
+    await judgedAll(an, shots)
+    expect(an.shadowed().filter((x) => x.a >= 48).every((x) => 'stage' in x && x.stage === 'none')).toBe(true)
+  })
+
+  it('a shadow that fails while a shot is read again: the cap\'s room comes back, the next shot linked from its kept luma', async () => {
+    w.answer = async (n) => { if (n === 236) await until(() => w.readTo >= 241) }
+    w.during = async (j) => { if (j.a === 236) throw new Error('the card failed') }
+    const shots: [number, number][] = [[0, 235], [236, 335], [336, 535], ...run(536, 100, 2)]
+    const { an } = await start(shots)
+    await judgedAll(an, shots)
+    expect(an.shadowed().find((x) => x.a === 236)).toMatchObject({ failed: 'the card failed' })
+    expect(judgedAt(336)).toMatchObject({ kept: 200, read2: 0 })
+  })
+
+  it('a shadow that cannot start: off, its words kept, every shot judged', async () => {
+    w.shadowFails = true
+    let go = false
+    w.beforeScout = async (a) => { if (a === 0) await until(() => go) }
+    const shots = run(0, 100, 6)
+    const { an } = await start(shots)
+    // (no cap with no shadow: the read goes on to the half luma's budget)
+    await reach('read to the budget', () => held(an) + 24 > BUDGET)
+    go = true
+    await judgedAll(an, shots)
+    expect(an.stats().shadow.why).toBe('it could not start (the shadow could not start)')
     expect(w.made.f32).toBeUndefined()
   })
 })

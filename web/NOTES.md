@@ -3388,6 +3388,13 @@ found test 4 seeks, 20 entries, 1 restart, frames 0 to 1999 analysed; the kept-e
 `npm test` 370 passed, 20 skipped; `npm run check` clean; the analyst file 10 times in a row, 49 passed each (and 4 at
 once). No other test changed.
 
+THE REVIEW (8 Dec 2026): the kept-entry test put the entry's first frame (500) in the middle of a chunk, so the stop
+before a known cut was pinned at no chunk's last frame: with its bound `f <= b` made `f < b`, all 49 stayed green, and
+the loop comes back where the cut is a chunk's last frame. New: a kept entry at 503 the scan does not find, after a shot
+from 408, so the read's chunk 480 to 503 ends on it. Red with that one change (a stall, "no every frame analysed within
+3000 ms"), green as shipped. `npm test` 371 passed, 20 skipped; `npm run check` clean; the analyst file 10 times in a
+row, 50 passed each. No code changed.
+
 **For the card (the RTX 5090), at 30cd921 or later:** tests/analyse/analyst.gpu.test.ts and
 tests/analyse/contract.gpu.test.ts (its twenty seeks: no entry begins at a restart's key frame inside a shot, every
 stored entry the reference's; the Log Horizon case: no entry spans a cut that differs), then the timing arm `seeks-ep`

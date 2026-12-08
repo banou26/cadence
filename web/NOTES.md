@@ -3429,10 +3429,15 @@ would now go on. At 0.4 of play the lead falls 18 s a window, so the 319 s lead 
 the bound, if the section stays that dense that long. A weak device has no lead from its first window, so it ends after
 two windows, as before.
 
-THE LINKING'S GUARD (67e1537, src/analyse/loop.ts `linkIn`): nothing is linked under NEAR_SLOWEST only while the lead
-is under FAR_AHEAD. Its other condition (the linking ends before the shot is due) stays. A shot whose linking starts
-61 s ahead can still run into the first window under the bound and make that window slow. The guard then holds again,
-so a second slow window in a row is the analysis's own speed.
+THE LINKING'S GUARD (67e1537, then f3d8ddc, src/analyse/loop.ts `linkIn`): under NEAR_SLOWEST a shot is linked only if
+the lead is still FAR_AHEAD or more when its linking ends (`lead - count * perFrame >= FAR_AHEAD`). Its other condition
+(the linking ends before the shot is due) stays. 67e1537 looked only at the lead when the shot is judged, and the
+review of this work broke it: the judge takes one shot at a time, so no frame is finished while a linking runs, and one
+linking can span both windows of a pair (240 frames, SHADOW_LONGEST, at 225 ms a frame is 54 s). Let through at 61 s
+ahead with the last window at 0.6, its two windows ended 31 s and 14.6 s ahead at 0.00 and 0.45, and rule 2 ended an
+analysis that at 0.6 alone it never ends; the old guard linked nothing there. Now any window that ends while the
+linking runs ends 60 s or more ahead and does not count. The lead is counted the same with the film paused: it may
+play again before the linking ends.
 
 THE LEAD AT EACH CALL (src/analyse/analyst.ts `aheadOf`, the same count as `lead()`, in ms): media ms from the play
 head to the first frame not analysed at or after it. Rule 2 takes it at the head just told, at a window's end; the
@@ -3457,9 +3462,16 @@ undone: weak.ts as before, 10 (7 table rows, 3 analyst cases); the guard as befo
 analyst, 3; `linkIn` given no lead, 1; a far window kept in the row, 2; a far window counted as the first of a pair, 6;
 the lead finite at the file's end, 1. No existing test changed.
 
-`npm test` 389 passed, 20 skipped; `npm run check` clean; the analyst file 10 times in a row, 55 passed each.
+THE REVIEW'S REPAIRS (8 Dec 2026). f3d8ddc, the guard above: tests/analyse/loop.test.ts plays the reviewer's sequence
+through the real `played` (ended at 0.00 and 0.45 when the shot is let through at 61 s) and has `linkIn` give that shot
+up at 61 s and let it through at 114 s (60 s and the linking's 54 s), not at 113.999 s; both red with the guard of
+67e1537. a8c2b4a: the table's rows write the bound out (59 999 and 60 000 ms, not FAR_AHEAD), so that the constant
+cannot move unseen: with the rows as they were, FAR_AHEAD at 2 * WINDOW plus or minus 1 ms, or 70 s, passed every test.
+Now 2 * WINDOW + 1, 61 s and 70 s fail 7 tests (5 rows); 2 * WINDOW - 1, 59 s, 45 s and 41 s fail 4 (2 rows).
 
-**For the card (the RTX 5090), at b860757 or later:** tests/analyse/analyst.gpu.test.ts and
+`npm test` 390 passed, 20 skipped; `npm run check` clean; the analyst file 10 times in a row, 55 passed each.
+
+**For the card (the RTX 5090), at a8c2b4a or later:** tests/analyse/analyst.gpu.test.ts and
 tests/analyse/contract.gpu.test.ts, then the timing arm of the whole episode with the tab's own linking on (the run of
 8 Dec 2026, tools/ahead.ts) against that run: `ended` and when after Play, the share analysed (71.6% then), the lead
 (p10/p50/last), `speeds`, the shadow's stages (`behind` should fall in the dense third), late and dropped. Expected:

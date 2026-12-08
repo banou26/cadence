@@ -3401,3 +3401,67 @@ stored entry the reference's; the Log Horizon case: no entry spans a cut that di
 (tools/ahead.ts) against its last run: seeks counted (`counts.seeks`), entries, late and dropped. Expected: as many
 entries or more, seeks of the same order. Stop: any entry not the reference's, a shot's entry posted twice, or seeks
 in the thousands.
+
+## Rule 2 knows the lead: a slow analysis far ahead is not ended (rule1, 2026-12-08)
+
+THE MEASUREMENT (8 Dec 2026, the whole reference episode on the RTX 5090, 2 cores, the tab's own linking on for every
+shot): the analysis ran 1.3 to 2.8 times play for ten minutes and was 373 s ahead of the play head at 10 minutes. In
+the dense last third its speed fell to 0.4 to 0.6 of play, and rule 2 ended it 700 s after Play, 319 s ahead, with
+71.6% of the film analysed ("0.50 and 0.42"). The run before the last speed step was ended the same way 187 s ahead.
+The last 28% of the film then played with no analysis at all. Rule 2 looked only at the speed, not at the lead. And
+`linkIn`'s guard (NEAR_SLOWEST, 0.75) gave up the tab's own linking shot after shot in that section for the same rule,
+although the analysis was minutes ahead.
+
+THE RULE NOW (5f65609, src/analyse/weak.ts `played`, which takes the lead and stays pure). A window under SLOWEST counts
+toward the end only when the lead at its end is under FAR_AHEAD, two windows of play (60 s). Two such windows in a row
+end the analysis, with the same words as before. A slow window that ends 60 s ahead or more breaks the row, as a
+window at 0.5 or more does. So a slow window far ahead followed by a slow one under the bound is no pair: the analysis
+ends only at the second slow window under the bound. (Counted as the first of a pair, it would end an analysis 30 to
+60 s ahead after a single window under the bound.) A window that counts no speed (sat out, held, nothing to analyse)
+breaks no row, as before. `speeds` keeps every window's speed; the jump rule reads it as before.
+
+THE BOUND, and why 60 s (the lead's proposal, taken). The lead falls by at most a window's play (30 s) a window. So the
+first window that ends under 60 s ends 30 s ahead or more, and the next one ends before the play head catches the
+analysis. If both are slow, rule 2 ends it as before, and no later than the head would catch it. A smaller bound (one
+window) lets the head catch a slow analysis before the second window ends. A larger one keeps a device that cannot
+keep up running longer for nothing: on the episode, 60 s and 120 s are the same for the 319 s and 187 s cases, which
+would now go on. At 0.4 of play the lead falls 18 s a window, so the 319 s lead lasts about 9 minutes of play before
+the bound, if the section stays that dense that long. A weak device has no lead from its first window, so it ends after
+two windows, as before.
+
+THE LINKING'S GUARD (67e1537, src/analyse/loop.ts `linkIn`): nothing is linked under NEAR_SLOWEST only while the lead
+is under FAR_AHEAD. Its other condition (the linking ends before the shot is due) stays. A shot whose linking starts
+61 s ahead can still run into the first window under the bound and make that window slow. The guard then holds again,
+so a second slow window in a row is the analysis's own speed.
+
+THE LEAD AT EACH CALL (src/analyse/analyst.ts `aheadOf`, the same count as `lead()`, in ms): media ms from the play
+head to the first frame not analysed at or after it. Rule 2 takes it at the head just told, at a window's end; the
+guard takes it at the head when a shot is judged. While the film is paused, no window of play ends, so rule 2 takes
+nothing; the guard takes the lead at the paused head. Right after a seek (a jump of 5 s or more, or back), the tell adds
+no play; the next tells count the lead at the new place (often 0, or the old lead's frames if the head went back into
+them). Inside a `restart` piece the lead is 0, as `lead()`, so rule 2 counts the window as it did before this change.
+At the end of the file, with every frame from the head to the last analysed, the lead is Infinity: rule 2 does not end
+an analysis that has nothing left ahead (it may still be reading frames behind the head for a later viewing).
+
+WORDS: the page's words when the analysis ends are unchanged (src/play/say.ts `endedLine`, the same `ended` string).
+The page and tools/ahead.ts already show the lead (`stats().lead`, s): nothing more is printed.
+
+THE TESTS (b860757). tests/analyse/loop.test.ts: a table of windows (speed, lead, expected `ended`): no lead, under
+and at the bound, the measured 319 s, slow and far ahead for four windows, a far window between two slow ones, the
+lead falling under the bound and ending then, Infinity; a window held between two slow ones; `linkIn` with the lead.
+tests/analyse/analyst.test.ts: a made-up film whose shots from frame 4800 are held at their scout (speed 0), 200 s in
+hand: far ahead and slow, not ended, then ended at the second slow window under the bound with today's words; no lead
+and slow from the start, ended after two windows; every frame ahead analysed to the file's end, never ended; the
+linking far ahead under 0.75 links the dense shot, and under 60 s ahead it gives it up (`behind`). Red with each change
+undone: weak.ts as before, 10 (7 table rows, 3 analyst cases); the guard as before, 2; `played` given no lead by the
+analyst, 3; `linkIn` given no lead, 1; a far window kept in the row, 2; a far window counted as the first of a pair, 6;
+the lead finite at the file's end, 1. No existing test changed.
+
+`npm test` 389 passed, 20 skipped; `npm run check` clean; the analyst file 10 times in a row, 55 passed each.
+
+**For the card (the RTX 5090), at b860757 or later:** tests/analyse/analyst.gpu.test.ts and
+tests/analyse/contract.gpu.test.ts, then the timing arm of the whole episode with the tab's own linking on (the run of
+8 Dec 2026, tools/ahead.ts) against that run: `ended` and when after Play, the share analysed (71.6% then), the lead
+(p10/p50/last), `speeds`, the shadow's stages (`behind` should fall in the dense third), late and dropped. Expected:
+not ended in the dense third, or ended only with the lead under 60 s; the share near 100%. Stop: late or dropped above
+that run, the GPU peak above it, or the head catching the analysis (a lead of 0 for long while it plays).

@@ -260,6 +260,37 @@ describe('the analyst\'s float32 luma under one cap, kept and read again togethe
     expect(w.peak.float32).toBe(240)
   })
 
+  it('(10c9ebb, the cap) the hold is to the frame: 217 in hand leave no room for a chunk more, 241 would be in hand', async () => {
+    // A (0 to 22) linked and let go while B (23 to 222) is linked: 23 to 239 in hand, not a multiple of the chunk (at 240
+    // every other test's hold is the same one frame further; here one frame more let C's 241st go without float32)
+    let go = false
+    w.during = async (j) => { if (j.a === 23) await until(() => go) }
+    const { an } = await start([[0, 22], [23, 222], ...run(223, 100, 3)])
+    await reach('the second shot linked', () => judgedAt(23) !== undefined)
+    await pause(20)
+    expect(w.readTo).toBe(239)
+    expect(held(an)).toBe(217)
+    go = true
+    await reach('every shot judged', () => an.log().length === 5)
+    expect(w.judged.filter((j) => j.read2 > 0).map((j) => j.a)).toEqual([])
+    expect(w.peak.float32).toBeLessThanOrEqual(240)
+  })
+
+  it('(the cap) a shot of exactly 240 counts in hand while it is linked: the read holds, one shot read again, not two', async () => {
+    // A (0 to 239) has all 240 kept; its end is found only once 240 is read, so B's first chunk has none (the second read
+    // left); while A is linked the read holds there (were A not counted, it went on to the budget and C had holes too)
+    let go = false
+    w.during = async (j) => { if (j.a === 0) await until(() => go) }
+    const { an } = await start([[0, 239], ...run(240, 100, 5)])
+    await reach('the first shot linked', () => judgedAt(0) !== undefined)
+    await pause(20)
+    expect(w.readTo).toBe(263)
+    go = true
+    await reach('every shot judged', () => an.log().length === 6)
+    expect(w.judged.filter((j) => j.read2 > 0).map((j) => j.a)).toEqual([240])
+    expect(w.peak.float32).toBe(240)
+  })
+
   it('(8161520, the cap) a frame read past the 240 kept keeps its half luma only, its shot is read again', async () => {
     holeAt236()
     const { an } = await start([[0, 235], ...run(236, 100, 4)])

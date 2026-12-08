@@ -747,7 +747,7 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
     const heldNow = gate.stats().ms
     weak = heldFor(weak, heldNow - heldBefore)
     heldBefore = heldNow
-    if (h.playing && head.playing && h.ms > head.ms && h.ms - head.ms < 5000) weak = played(weak, h.ms - head.ms, late, frameMs)
+    if (h.playing && head.playing && h.ms > head.ms && h.ms - head.ms < 5000) weak = played(weak, h.ms - head.ms, late, frameMs, aheadOf(h))
     if (!h.playing || h.ms < head.ms) passed = []
     head = h
     regate()
@@ -756,6 +756,13 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
     w?.()
   }
 
+  /** (rule1) The lead the speed rule and the linking's guard take, media ms at the head `h`: as `lead()`, but Infinity
+   * when every frame from the head to the file's end is analysed (nothing left ahead: no speed ends a finished analysis).
+   * A restart piece is not analysed: 0 while the head stands in one, as `lead()`. */
+  const aheadOf = (h: Head) => {
+    const x = firstFree(analysed, frameAt(h.ms, frameMs), last)
+    return x === undefined ? Infinity : Math.max(0, x * frameMs - h.ms)
+  }
   /** The analysed frames ahead of the play head, as media seconds: from the head to the first frame not analysed. */
   const lead = () => {
     const x = firstFree(analysed, frameAt(head.ms, frameMs), last) ?? last + 1

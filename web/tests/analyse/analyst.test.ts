@@ -418,12 +418,10 @@ describe('the analyst\'s shadow and the viewer', () => {
   })
 })
 
-// Two faults the reviews of 7af19b1 and df5e0de named, left for the lead (no behaviour is changed for them here). Each
-// test fails today and passes once its fault is repaired: skipped so that the suite stays green until then.
-describe('faults left (the review of df5e0de)', () => {
-  // (a) the release in the `behind` branch lets the luma go but does not wake a read waiting for room in the budget
-  // (`roomFor?.()`): the read waits through the linking's wait and the attempt's read, with the room there
-  it.skip('a shot judged behind makes room in the budget at once: a read waiting for it goes on', async () => {
+// (the review of df5e0de, a) a shot that lets its luma go without being linked wakes a read waiting for room in the
+// budget: it does not wait through the linking's wait (13.5 ms a frame) with the room there
+describe('the analyst\'s budget, room made by a shot not linked', () => {
+  it('(a) a shot judged behind makes room in the budget at once: a read waiting for it goes on', async () => {
     let go = false
     w.beforeScout = async (a) => { if (a === 48) await until(() => go) }
     const { an } = await start([[0, 47], ...run(48, 100, 9)], { head: { ms: 0, playing: true }, waits: { link: 1, attempt: 0 } })
@@ -435,6 +433,23 @@ describe('faults left (the review of df5e0de)', () => {
     // (within the linking's wait of 1,350 ms)
     expect(an.log().some((x) => x.a === 48)).toBe(false)
   })
+
+  it('(a) the shadow off: a shot\'s luma let go after its scout makes room at once, the budget still held', async () => {
+    let go = false
+    w.beforeScout = async (a) => { if (a === 0) await until(() => go) }
+    const { an } = await start(run(0, 100, 10), { shadow: false, waits: { link: 1, attempt: 0 } })
+    expect(await until(() => held(an) + 24 > BUDGET)).toBe(true)
+    const scanned = an.stats().frames.scanned
+    go = true
+    expect(await until(() => an.stats().frames.scanned > scanned, 500)).toBe(true)
+    // (within the linking's wait of 1,350 ms; no float32 luma made with the shadow off)
+    expect(an.log().some((x) => x.a === 0)).toBe(false)
+    expect(an.stats().luma.most).toBeLessThanOrEqual(BUDGET)
+    expect(w.made.f32).toBeUndefined()
+  })
+})
+
+describe('faults left (the review of df5e0de)', () => {
 
   // (b) one second read starts a chain of them: every kept float32 frame let go, none kept while the shot is read again,
   // so the next shot, read meanwhile, is read again too, and so on while the first read is ahead

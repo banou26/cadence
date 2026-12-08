@@ -351,10 +351,16 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
   let roomFor: (() => void) | undefined
 
   const dropF32 = (f: number) => { f32Of.get(f)?.destroy(); f32Of.delete(f) }
+  // (the review of df5e0de, a) every luma let go wakes a read waiting for room in the budget: a shot judged `behind`, or
+  // not sent to the shadow after its scout, lets its luma go before its linking's wait (13.5 ms a frame)
+  const letGo = (n: number) => {
+    heldLuma -= n
+    if (n) roomFor?.()
+  }
   const release = (h: Held, why: Held['gone']) => {
     for (const l of h.luma) l.destroy()
     for (let k = 0; k < h.luma.length; k++) dropF32(h.a + k)
-    heldLuma -= h.luma.length
+    letGo(h.luma.length)
     h.luma = []
     h.gone ??= why
   }
@@ -366,7 +372,7 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
     if (h.gone) {
       l.destroy()
       dropF32(f)
-      heldLuma--
+      letGo(1)
     } else h.luma.push(l)
     toJudge(h)
   }
@@ -589,7 +595,7 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
     for (const e of early.keys()) early.delete(e)
     direct = undefined
     if (cur) release(cur, 'left')
-    for (const [k, l] of lumaEarly) { l.destroy(); heldLuma--; lumaEarly.delete(k) }
+    for (const [k, l] of lumaEarly) { l.destroy(); letGo(1); lumaEarly.delete(k) }
     owner.clear()
     sweepF32()
     scan!.restart(f, known.has(f))

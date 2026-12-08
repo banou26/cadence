@@ -3477,3 +3477,30 @@ tests/analyse/contract.gpu.test.ts, then the timing arm of the whole episode wit
 (p10/p50/last), `speeds`, the shadow's stages (`behind` should fall in the dense third), late and dropped. Expected:
 not ended in the dense third, or ended only with the lead under 60 s; the share near 100%. Stop: late or dropped above
 that run, the GPU peak above it, or the head catching the analysis (a lead of 0 for long while it plays).
+
+## The whole episode with the tab's own linking: three runs on the card (the lead, 2026-12-08)
+
+The reference episode from its first frame to its last, 2 cores, the tab's own linking on for every shot (tools/ahead.ts
+`view-ep-whole:{"cores":2,"shadow":"every"}`), each run alone on the RTX 5090 (other projects' jobs loaded the CPU: the
+load is given). Results on banou-pc, out/agents/lead/arms/ep-whole-on-<commit>/.
+
+| | 60afd9c | 0dda5ae (speedA) | 39ca796 (seek1, rule1) |
+|---|---|---|---|
+| load | 2.2 to 12.3 | 0.6 to 4.7 | 1.5 to 17.6 |
+| linking, ms a frame of a linked shot | 84.6 | 57.4 | 55.1 |
+| second read, chains, tracks, third read, order, cells | 16.6, 36.2, 14.6, 9.5, 5.0, 2.7 | 0.3, 29.4, 13.2, 7.6, 4.6, 2.3 | 0.2, 28.4, 12.6, 7.3, 4.3, 2.3 |
+| linked shots read a second time | 63 of 83 | 1 of 85 | 1 of 131 |
+| the lead at 5, 10 minutes of play | 110 s, 304 s | 167 s, 373 s | 158 s, 376 s |
+| ended | rule 2 at 824 s, 187 s ahead, 71.1% analysed | rule 2 at 700 s, 319 s ahead, 71.6% | NOT ENDED: all of it analysed at about 1,000 s, 423 s ahead |
+| moved shots converted | 7 of 8 | 7 of 8 | 8 of 8 |
+| late, dropped | 0, 0 | 0, 0 | 0, 0 |
+| GPU process peak, MiB | 8,113 | 7,417 | 7,569 |
+
+At 39ca796 the lead through the dense third (the windows at 0.50 to 0.72 of play): 331 s at 700 s, 359 at 800, 407 at
+900; the least lead after the first two minutes 46 s (at their end, still building). The shadow's stage equals the
+reference's on 118 of the 131 linked shots. So on this episode a viewing from the first frame is never caught by the
+tab's own analysis, within the memory bound: speedA's cap removed the second reads (16.6 ms a frame and 700 MiB), and
+rule 2 no longer ends an analysis that is minutes ahead. Not shown by these runs: Log Horizon 01 (about 70% of its
+frames linked, no lead from the start); a calm repeat (each run shared the CPU with other jobs); the chains' wait a
+submit (4.15, 3.48, then about the same) follows the load. The GPU test files of speedA (analyst.gpu, shadow.gpu) passed
+alone at 0dda5ae; those of seek1 and rule1 run with the gate.

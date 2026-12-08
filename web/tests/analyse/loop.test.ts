@@ -162,17 +162,18 @@ describe('a weak device', () => {
     expect(stuck(stuck(busy(weakOf(), true))).ended).toMatch(/over two windows/)
   })
 
-  // (rule1) windows of [speed, lead in media ms at the window's end]; frames of 1 ms, so the speed is exact
+  // (rule1) windows of [speed, lead in media ms at the window's end]; frames of 1 ms, so the speed is exact. The bound
+  // is written out (60 s, two windows of play; the review of rule1, 2): a row that read FAR_AHEAD would follow it
   it.each([
     ['no lead, two slow: ended as before', [[0.4, 0], [0.45, 0]], 'its speed was 0.40 and 0.45 of play over two windows'],
-    ['lead just under the bound at both ends: ended', [[0.4, FAR_AHEAD - 1], [0.45, FAR_AHEAD - 1]], 'its speed was 0.40 and 0.45 of play over two windows'],
-    ['at the bound: not ended', [[0.4, FAR_AHEAD], [0.45, FAR_AHEAD]], undefined],
+    ['lead just under the bound at both ends: ended', [[0.4, 59_999], [0.45, 59_999]], 'its speed was 0.40 and 0.45 of play over two windows'],
+    ['at the bound: not ended', [[0.4, 60_000], [0.45, 60_000]], undefined],
     ['as measured on the episode, 319 s ahead at 0.50 and 0.42: not ended', [[0.5, 319_000], [0.42, 319_000]], undefined],
     ['slow and far ahead for long: not ended', [[0.4, 300_000], [0.4, 280_000], [0.4, 260_000], [0.4, 240_000]], undefined],
-    ['a slow window far ahead and one under the bound make no pair', [[0.4, FAR_AHEAD], [0.4, FAR_AHEAD - 1]], undefined],
-    ['the lead fallen under the bound and still slow: ended then', [[0.4, FAR_AHEAD], [0.4, 45_000], [0.38, 30_000]], 'its speed was 0.40 and 0.38 of play over two windows'],
-    ['one under the bound, one far ahead, one under: no pair', [[0.4, 0], [0.4, FAR_AHEAD], [0.4, 0]], undefined],
-    ['and the next under: ended', [[0.4, 0], [0.4, FAR_AHEAD], [0.4, 0], [0.3, 0]], 'its speed was 0.40 and 0.30 of play over two windows'],
+    ['a slow window far ahead and one under the bound make no pair', [[0.4, 60_000], [0.4, 59_999]], undefined],
+    ['the lead fallen under the bound and still slow: ended then', [[0.4, 60_000], [0.4, 59_999], [0.38, 30_000]], 'its speed was 0.40 and 0.38 of play over two windows'],
+    ['one under the bound, one far ahead, one under: no pair', [[0.4, 0], [0.4, 60_000], [0.4, 0]], undefined],
+    ['and the next under: ended', [[0.4, 0], [0.4, 60_000], [0.4, 0], [0.3, 0]], 'its speed was 0.40 and 0.30 of play over two windows'],
     ['a window at half between: no pair', [[0.4, 0], [0.5, 0], [0.4, 0]], undefined],
     ['nothing left to analyse ahead (Infinity): never ended', [[0.1, Infinity], [0.1, Infinity], [0.1, Infinity]], undefined],
   ] as [string, [number, number][], string | undefined][])('rule 2 with the lead: %s', (_, windows, ended) => {

@@ -224,6 +224,12 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
   // the frames of shots passed as lost while the film plays (src/analyse/loop.ts `passed`): forgotten when the play
   // head goes back or stops
   let passed: Spans = []
+  // the frames of restart pieces (a stretch from the scan's restart inside a shot to the next cut, judged `restart`): not
+  // analysed, and their first frame is no cut. Taken for what lies ahead, as `passed` (else the analyst seeks to the same
+  // key frame and reads the same piece again); read through, and the shot judged whole, once the open shot reaches one
+  // (8 Dec 2026: a piece counted analysed, its first frame a known cut, split its shot when read from its start; the
+  // read held both sides as one shot, sought past it, let it go and came back: 34,873 seeks in 3 s)
+  let pieces: Spans = []
   const known = new Set<number>([0])
   for (const k of feed ? await kept : []) {
     analysed = withSpan(analysed, k.frames)
@@ -558,10 +564,14 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
     } else counts.long++
     release(h, undefined)
     sweepF32()
-    if (verdict !== 'lost' && verdict !== 'known') {
+    if (verdict === 'restart') pieces = withSpan(pieces, [a, b])
+    else if (verdict !== 'lost' && verdict !== 'known') {
       analysed = withSpan(analysed, [a, b])
+      pieces = pieces.filter(([p, q]) => q < a || p > b)
       known.add(a)
       known.add(b + 1)
+    }
+    if (verdict !== 'lost' && verdict !== 'known') {
       frames.analysed += count
       weak = finished(weak, count)
     }
@@ -634,7 +644,9 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
           cur = { a: at, whole: true, luma: [] }
         }
       }
-      const step = at > last ? undefined : nextRead({ taken: taken(), passed, at, last, frameMs, head, speed, keyBefore: (f) => src!.keyBefore(base + f) - base, known: (f) => known.has(f) }, tune)
+      // a piece the open shot has reached is that shot's own frames (no cut found between them): read on through it
+      const ahead = cur ? pieces.filter(([p]) => !(cur!.a <= p && p <= at)) : pieces
+      const step = at > last ? undefined : nextRead({ taken: taken(), passed: [...passed, ...ahead], at, last, frameMs, head, speed, keyBefore: (f) => src!.keyBefore(base + f) - base, known: (f) => known.has(f) }, tune)
       weak = busy(weak, !!step || queue.length > 0 || judging !== undefined)
       if (!step) {
         if (at > last && cur) {
@@ -670,7 +682,16 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
         spent.room += performance.now() - r0
       }
       if (stopped) break
-      const a = at, b = Math.min(last, at + CHUNK - 1)
+      const a = at
+      let b = Math.min(last, at + CHUNK - 1)
+      // a read ends before a known cut, so that the check above closes the open shot there: one the scan does not find
+      // (a kept entry's bound) inside a chunk left the open shot running into analysed frames, and the same seeks for ever
+      for (let f = a + 1; f <= b; f++) {
+        if (known.has(f)) {
+          b = f - 1
+          break
+        }
+      }
       const r0 = performance.now()
       const got = await read(a, b)
       spent.read += performance.now() - r0

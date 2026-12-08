@@ -3302,7 +3302,7 @@ What is left of the second reads: a frame gets no float32 only when the read pas
 is in the last chunk of an open shot of 217 to 240 frames, or within the scan's AHEAD frames after a shot of 241 to
 about 246; the next shot is then read again, once ("the read held by the cap ... once the judge is idle" pins it).
 
-Red seen with each repair undone (out/agents/speedA/mutate.py, the line changed in the working tree, the unit folder
+Red seen with each repair undone (a scratch script, since deleted: the line changed in the working tree, the unit folder
 run, the file restored). Rewritten tests and the rule each holds now:
 - "(10c9ebb) the shadow off: ... the budget ... never past it": the budget with the shadow off; red with 10c9ebb's
   undo (7af19b1's budget) and with the cap applied with the shadow off.
@@ -3324,6 +3324,11 @@ above; with the cap's hold removed, all let go, the reserve kept, none kept whil
 more kept); the liveness tests (red with the cap's hold not waiting for a shot to be judged, every wake removed, the
 judge's idle wake removed, the cap on `o.shadow`). Not red under any mutant tried: the short shots, `every` and the
 shadow-off liveness cases. Every earlier row (7af19b1's three, 22b5490's 241, eaaa58e, 6bd7a79) is still red undone.
+The review of e94e680 found the cap's hold pinned only at 240 = 10 chunks (`linkable() + CHUNK > F32_KEPT + 1` and, in
+`linkable`, `>= SHADOW_LONGEST` stayed green: each costs a second read, not memory, onCard still holds the 240). cc16cec
+pins both: "(10c9ebb, the cap) the hold is to the frame" (217 in hand, readTo 239, no shot read again: red with `+ 1`)
+and "(the cap) a shot of exactly 240 counts in hand while it is linked" (readTo 263, only the next shot read again: red
+with `>=`). The code is unchanged.
 
 FOUND, there at 60afd9c too (a skipped test, red unskipped): a seek on that lands inside a shot (the scan starts at its
 key frame: 960 to 999 judged `restart`, 960 a known cut), then back to the start: the first read reads 900 on in chunks,
@@ -3331,7 +3336,7 @@ passes 960 (a known cut is looked for at a chunk's first frame only), holds 900 
 frame is then 1200, the seek there lets that shot go, 900 is free again: 34,873 seeks in 3 s, nothing more analysed.
 
 `npm test` 352 passed, 21 skipped; `npm run check` clean; the analyst file 10 times in a row, 31 passed, 1 skipped
-(and 6 at once). The title of 9a029d5 has 75 characters, over the 72: to be reworded before a push (not amended here).
+(and 6 at once); at cc16cec, 354 passed, and the analyst file 10 times, 33 passed. The title of 9a029d5 has 75 characters, over the 72: to be reworded before a push (not amended here).
 
 **For the card (the RTX 5090), at e94e680's tree or later:** tests/analyse/analyst.gpu.test.ts and
 tests/analyse/shadow.gpu.test.ts alone on the card; then the timing arm `view-ep-whole:{"cores":2,"shadow":"every"}`

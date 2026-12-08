@@ -3345,3 +3345,52 @@ ms a linked frame by stage (cost.<stage>), the speed, when and why it ended, the
 Expected: second reads from 63 shots to a few, the float32 peak unchanged, the half luma lower beside a second read.
 Stop: the GPU peak over the baseline's 8,113 MiB, the speed lower than the baseline's, or late or dropped above it.
 The card must also decide the read's shorter lead (240 frames in hand while a shot is linked): late frames would show it.
+
+## The endless seek after landing inside a shot, repaired (seek1, 2026-12-08)
+
+THE CAUSE, read in the code and printed in the test (the agent that found it read it right, and it is a little
+wider). A seek that lands inside a shot restarts the scan at the key frame before the frame wanted, so the stretch from
+there to the next cut is judged `restart` (no entry). The judge then put that piece in `analysed` and its first frame in
+`known`, as if it were a shot. Back at the start, the first read reads the shot from its true first frame in chunks of
+24; `run` looks for a known cut only at a chunk's first frame, so the read passes the piece's first frame and holds both
+sides as one open shot. `nextRead` then wants the first frame not taken past the analysed frames after the piece (1400
+in the test), more than NEAR frames on and past a key frame the read has not reached: a seek, which lets the open shot go
+(`left`). The shot's first frame is free again, and it is a known cut, so the next step seeks back to it: the same two
+seeks for ever, since nothing in between is ever judged. Printed: 2,306 seeks in 300 ms. Where a known cut did fall at a
+chunk's first frame, the loop ended but the shot was cut in two, its first part judged `differs`, and the shot never got
+its entry. A kept entry (the store's) whose first frame the scan does not find makes the same loop with no seek by
+the viewer (a chunk across the entry's first frame: 3,854 seeks in 400 ms).
+
+THE REPAIR (30cd921), at the cause. (1) A restart piece is not analysed and its first frame is no cut: it is kept apart
+(`pieces`) and given to `nextRead` with `passed`, as frames to skip ahead, so the analyst does not seek to the same key
+frame to read it again. Once the open shot reaches a piece (no cut found between them), the piece is its own frames and
+the read goes on through it. The shot is then judged whole and gets its entry, and the piece is taken out of `pieces`.
+(2) A read ends before a known cut, so the existing check closes the open shot there, at any frame, not only a chunk's
+first. Why it ends: the first frame not analysed in the file is always just after an analysed frame (a known cut), so
+the read from it starts a whole shot. Each restart piece takes in only frames that were not analysed yet, so they cannot
+come back without end. A shot landed inside: the piece from the key frame is judged `restart` (no entry was posted, none
+is in the store), counted in `frames.analysed` and in the speed rule as before, but not in `analysed`, `share` or
+`lead()`. When the read reaches the shot's start, the shot is read and judged whole, once, and its entry posted. Changed
+for a viewer: the `lead` the page and tools/ahead.ts read is 0 while the head stands in such a piece (it counted the
+piece before, which plays at its source's timing anyway).
+
+THE TESTS (a6cc5d2): the found test unskipped. New, with the tab's own linking on and off (the made-up shadow), each
+ends with every frame analysed, every shot's entry once and none `differs`, or fails by `reach`: landing inside a shot,
+then back, paused and playing; inside the same shot twice (the second before the first); inside one shot, then
+another, then back; on past it, then back into its piece; on a shot's first frame (a key frame, no cut known); on a
+shot's last frame (a piece of one frame); a kept entry whose first frame the scan does not find. Red with the repair
+undone: all 16 (the found one and 15 new), 14 of them by a stall, the two first-frame cases by the shot 1200 to 1299
+with no entry. Undone in part: with (2) only, the found test and the kept-entry test go green but the 14 new landing
+tests stay red (the shot cut in two); with (1) only, the kept-entry test. With the pieces not given to `nextRead`, the
+found test and "a seek forward and one back while the read is held by the cap" go red. Counts after the repair: the
+found test 4 seeks, 20 entries, 1 restart, frames 0 to 1999 analysed; the kept-entry case 2 seeks.
+
+`npm test` 370 passed, 20 skipped; `npm run check` clean; the analyst file 10 times in a row, 49 passed each (and 4 at
+once). No other test changed.
+
+**For the card (the RTX 5090), at 30cd921 or later:** tests/analyse/analyst.gpu.test.ts and
+tests/analyse/contract.gpu.test.ts (its twenty seeks: no entry begins at a restart's key frame inside a shot, every
+stored entry the reference's; the Log Horizon case: no entry spans a cut that differs), then the timing arm `seeks-ep`
+(tools/ahead.ts) against its last run: seeks counted (`counts.seeks`), entries, late and dropped. Expected: as many
+entries or more, seeks of the same order. Stop: any entry not the reference's, a shot's entry posted twice, or seeks
+in the thousands.

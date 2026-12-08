@@ -81,9 +81,9 @@ export type Options = {
 /** (wire3) The longest shot the shadow links (src/analyse/shadow.ts LONGEST; not imported: that module is loaded only
  * with the shadow on) */
 export const SHADOW_LONGEST = 240
-/** (wire3, the review of 7af19b1, B3) Frames of float32 luma kept from the first read at most: one linked shot's worth
- * (2.0 GB; 400 frames of both lumas took the GPU process to 8.5 GiB, 360 of float32 beside 400 of half to 8.2 GiB:
- * measured) */
+/** (wire3, the review of 7af19b1, B3) Frames of float32 luma alive at most, those kept from the first read and those a
+ * second read holds of its own together (the review of df5e0de, b): one linked shot's worth (2.0 GB; 400 frames of both
+ * lumas took the GPU process to 8.5 GiB, 360 of float32 beside 400 of half to 8.2 GiB: measured) */
 export const F32_KEPT = 240
 /** (wire3) ms a frame the shadow's linking is taken to cost before it has linked a shot here (wire2 measured 76 to 225) */
 const SHADOW_PRIOR = 100
@@ -297,14 +297,13 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
   // (wire3, cut 2) with the shadow on, every frame's float32 luma made from the first read beside its half one, kept
   // with it: the shadow then reads no shot a second time
   const f32Of = new Map<number, GPUBuffer>()
-  // (wire3) while the shadow reads a shot a second time, no float32 frame is kept (that read holds its own: kept beside it
-  // they took the GPU process to 8,593 MiB: measured)
-  let rereading = false
+  // (the review of df5e0de, b) THE ONE CAP: the float32 frames kept and those a second read holds of its own (`reread`,
+  // the shot's count while the shadow reads it again) are F32_KEPT at most together (beside each other, 240 of each took
+  // the GPU process to 8,593 MiB: measured). A frame read past the cap keeps its half luma only, and its shot is read a
+  // second time when linked (the fallback)
+  let reread = 0
   const onCard = (n: number, buffer: GPUBuffer, kind: Kind) => {
-    // (wire3, the review of 7af19b1, B3) at most F32_KEPT frames of it (a linked shot and the next frames: the memory of
-    // wire2's second read); a frame read beyond them keeps its half luma only, and a shot with such a frame is read a
-    // second time when linked (the fallback), so the first read goes on ahead as far as before (400 frames)
-    if (shadow && !rereading && (f32Of.has(n - base) || f32Of.size < F32_KEPT)) {
+    if (shadow && (f32Of.has(n - base) || f32Of.size + reread < F32_KEPT)) {
       f32Of.get(n - base)?.destroy()
       f32Of.set(n - base, shadow.luma32(buffer, kind))
     }
@@ -351,6 +350,13 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
   let roomFor: (() => void) | undefined
 
   const dropF32 = (f: number) => { f32Of.get(f)?.destroy(); f32Of.delete(f) }
+  /** the frames of luma in hand whose shot the shadow may link (not over SHADOW_LONGEST so far): each has, or needs, a
+   * float32 frame under F32_KEPT (the shot read again holds its own in place of its kept ones) */
+  const linkable = () => {
+    let n = heldLuma
+    for (const h of cur ? [cur, ...hands] : hands) if ((h.b ?? at - 1) - h.a + 1 > SHADOW_LONGEST) n -= h.luma.length
+    return n
+  }
   // (the review of df5e0de, a) every luma let go wakes a read waiting for room in the budget: a shot judged `behind`, or
   // not sent to the shadow after its scout, lets its luma go before its linking's wait (13.5 ms a frame)
   const letGo = (n: number) => {
@@ -404,7 +410,10 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
     // frame f is cur's: its luma now, or when its range is in
     if (cur && f - cur.a + 1 > LONG && !cur.gone) release(cur, 'long')
     // (wire3, cut 2) the float32 luma of a shot too long for the shadow let go as soon as it is (it will not be linked)
-    if (shadow && cur && f - cur.a + 1 > SHADOW_LONGEST) for (let x = cur.a; x <= f; x++) dropF32(x)
+    if (shadow && cur && f - cur.a + 1 > SHADOW_LONGEST) {
+      for (let x = cur.a; x <= f; x++) dropF32(x)
+      roomFor?.()
+    }
     const l = lumaEarly.get(f)
     if (l) {
       lumaEarly.delete(f)
@@ -498,15 +507,19 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
         if (held) await held
         const k0 = performance.now()
         const s0 = sought
+        // (the review of df5e0de, b) a shot some of whose frames have no float32 is read a second time by the shadow,
+        // under the one cap: its own float32 let go (that read makes them again), and of the others only the farthest
+        // ahead the cap needs (all of them let go made the next shot read again, and the next: a chain). (wire3, the
+        // review of df5e0de, 3) a shot over the shadow's 240 is `long`: read again by nothing
+        if (count <= SHADOW_LONGEST && h.luma.some((_, k) => !f32Of.has(a + k))) {
+          for (let f = a; f <= b; f++) dropF32(f)
+          const ahead = [...f32Of.keys()].sort((x, y) => y - x)
+          while (ahead.length && f32Of.size + count > F32_KEPT) dropF32(ahead.shift()!)
+          reread = count
+        }
         const kept = { f16: h.luma, f32: h.luma.map((_, k) => f32Of.get(a + k)) }
-        // (wire3) a shot some of whose frames came past the F32_KEPT kept is read a second time by the shadow: every
-        // float32 frame kept is let go first, so that read has their memory (beside them it took the GPU process to
-        // 9,422 MiB over the whole episode: measured); the frames read after get theirs again
-        // (wire3, the review of df5e0de, 3) a shot over the shadow's 240 is `long`: read again by nothing
-        rereading = count <= SHADOW_LONGEST && kept.f32.some((x) => !x)
-        if (rereading) for (const f of f32Of.keys()) dropF32(f)
         const sh = await shadow!.judge(a, b, base, shadowNext, () => !stopped && sought === s0, kept).catch((error: unknown) => ({ a, b, failed: error instanceof Error ? error.message : String(error) }))
-        rereading = false
+        reread = 0
         shadowed.push({ ...sh, ...(ref !== undefined && { ref }) })
         // (a shot too long for the shadow: the linking's wait stands in for it, as with the shadow off)
         linked = !('stage' in sh && sh.stage === 'long')
@@ -647,8 +660,10 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
       // room in the luma held for a chunk more (the judge frees it)
       // (not once stopped: the judge then frees nothing more, and the analyst's stop waited here for ever, 480 s)
       // (wire3, the review of 7af19b1, B3: counted in the budget, the kept float32 luma held the first read to 48 frames
-      // ahead of a linked shot) the float32 luma kept is bounded apart (F32_KEPT), the budget is the half luma's
-      while (!stopped && heldLuma + CHUNK > BUDGET && (queue.length || judging)) {
+      // ahead of a linked shot) the float32 luma kept is bounded apart (F32_KEPT), the budget is the half luma's.
+      // (the review of df5e0de, b) with the shadow on, the read also holds while a shot waits at F32_KEPT frames in hand
+      // of shots it may link: a frame read past them would have no float32, its shot read a second time
+      while (!stopped && (queue.length || judging) && (heldLuma + CHUNK > BUDGET || (shadow && linkable() + CHUNK > F32_KEPT))) {
         const r0 = performance.now()
         await new Promise<void>((r) => { roomFor = r })
         roomFor = undefined

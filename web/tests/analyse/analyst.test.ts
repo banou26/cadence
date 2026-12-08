@@ -587,12 +587,11 @@ describe('the analyst goes on to the end, the cap and the budget held', () => {
     expect(w.peak.float32).toBeLessThanOrEqual(240)
   })
 
-  // FOUND 8 Dec 2026, there at 60afd9c too (not the cap's, nor the wake's): a seek forward lands inside a shot (the scan
-  // starts at the key frame 912, so 960 to 999 is judged a `restart` and becomes a known cut); back at the start, the
-  // first read reads 900 on in chunks, passes 960 (a known cut is looked for only at a chunk's first frame) and holds
-  // 900 to 971 as one shot; the first frame free is then 1200, the seek there lets that shot go, and 900 is free again:
-  // 34,873 seeks in 3 s, nothing more analysed. Skipped: red until the loop is repaired
-  it.skip('a seek forward into a shot and back: the analysis reaches the end', async () => {
+  // FOUND 8 Dec 2026, there at 60afd9c too: the seek lands inside 900 to 999 (the scan starts at the key frame 960: 960
+  // to 999 judged a `restart` piece, then counted analysed and 960 a known cut); back at the start, the read holds 900 on
+  // past 960 as one shot (960 inside a chunk), the first frame free is past the frames analysed after it, the seek there
+  // lets that shot go and 900 is free again: 34,873 seeks in 3 s. More orders of the same below
+  it('a seek forward into a shot and back: the analysis reaches the end', async () => {
     const { an } = await start(run(0, 100, 20))
     await reach('the first shots judged', () => an.log().length >= 2)
     an.tell({ ms: 40_000, playing: false })
@@ -667,5 +666,96 @@ describe('the analyst goes on to the end, the cap and the budget held', () => {
     await judgedAll(an, shots)
     expect(an.stats().shadow.why).toBe('it could not start (the shadow could not start)')
     expect(w.made.f32).toBeUndefined()
+  })
+})
+
+// A seek that lands inside a shot (8 Dec 2026): the scan starts at the key frame before the frame wanted (every 48th
+// here), so the stretch from it to the next cut is a restart's piece, with no entry. Whatever comes next, every frame
+// ends analysed, and the shots judged are the reference's, each whole and once (a stall fails by `reach`)
+describe.for(['on', 'off'] as const)('the analyst landed inside a shot, the tab\'s own linking %s', (linking) => {
+  const ms = (f: number) => (f * 1001) / 24
+  let limit = 0
+  /** the first read held at frame `limit` until the viewer has landed: the place landed in is not read before */
+  const go = async (shots: [number, number][]) => {
+    limit = 600
+    w.reading = async (first) => { await until(() => first < limit, 10_000) }
+    const s = await start(shots, { shadow: linking === 'on' })
+    await reach('the first shots judged', () => s.an.log().length >= 2)
+    return s
+  }
+  /** the head to frame `f` (the first read let go to frame `to`), and the piece from `key` judged */
+  const land = async (an: Analyst, f: number, key: number, playing = false, to = Infinity) => {
+    an.tell({ ms: ms(f), playing })
+    limit = to
+    await reach(`the piece from ${key} judged`, () => an.log().some((x) => x.a === key && x.verdict === 'restart'))
+  }
+  const ends = async ({ an, entries }: Awaited<ReturnType<typeof start>>, shots: [number, number][], playing = false) => {
+    an.tell({ ms: 0, playing })
+    await reach('every frame analysed', () => an.stats().share === 1)
+    expect(an.analysed()).toEqual([[0, shots.at(-1)![1]]])
+    expect(entries.map((e) => e.frames).sort((x, y) => x[0] - y[0])).toEqual(shots)
+    expect(an.stats().counts.differ).toBe(0)
+  }
+  const shots = run(0, 100, 20)
+
+  it('into a shot, then back, paused', async () => {
+    const s = await go(shots)
+    await land(s.an, 970, 960)
+    await ends(s, shots)
+  })
+
+  it('into a shot, then back, the film playing', async () => {
+    const s = await go(shots)
+    // (the frame wanted is 1.5 s ahead of a playing head: 960, its piece due just over the bound, so not lost)
+    await land(s.an, 924, 960, true)
+    await ends(s, shots, true)
+  })
+
+  it('into the same shot twice, the second time before the first, then back', async () => {
+    const s = await go(shots)
+    await land(s.an, 970, 960)
+    await land(s.an, 930, 912)
+    await ends(s, shots)
+  })
+
+  it('into one shot, then into another, then back', async () => {
+    const s = await go(shots)
+    await land(s.an, 970, 960, false, 1500)
+    await land(s.an, 1750, 1728)
+    await ends(s, shots)
+  })
+
+  it('into a shot, on past it, then back into its piece', async () => {
+    const s = await go(shots)
+    await land(s.an, 970, 960)
+    s.an.tell({ ms: ms(1500), playing: false })
+    await reach('a shot after 1500 judged', () => s.an.log().some((x) => x.a >= 1500))
+    s.an.tell({ ms: ms(980), playing: false })
+    await ends(s, shots)
+  })
+
+  it('on a shot\'s first frame, a key frame and no cut known there: judged a piece, then whole', async () => {
+    const s = await go(shots)
+    await land(s.an, 1200, 1200)
+    await ends(s, shots)
+  })
+
+  it('on a shot\'s last frame, a key frame: a piece of one frame', async () => {
+    const odd: [number, number][] = [...run(0, 100, 9), [900, 1008], [1009, 1099], ...run(1100, 100, 9)]
+    const s = await go(odd)
+    await land(s.an, 1008, 1008)
+    await ends(s, odd)
+  })
+})
+
+describe('the analyst and a kept entry', () => {
+  it('a kept entry whose first frame the scan does not find: the open shot ends there, no seek loop', async () => {
+    const shots = run(0, 100, 20)
+    w.answer = async (n) => { if (n === 500) w.cuts.delete(500) }
+    const { an, entries } = await start(shots, { known: async () => [{ frames: [500, 599] } as Shot] })
+    await reach('every frame analysed', () => an.stats().share === 1)
+    expect(an.stats().cuts).not.toContain(500)
+    expect(entries.map((e) => e.frames[0])).not.toContain(500)
+    expect(an.stats().counts.seeks).toBeLessThan(5)
   })
 })

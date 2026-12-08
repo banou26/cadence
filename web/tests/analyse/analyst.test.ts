@@ -669,6 +669,99 @@ describe('the analyst goes on to the end, the cap and the budget held', () => {
   })
 })
 
+// (rule1, 8 Dec 2026) Rule 2 with the analysis's lead. A made-up film whose shots from DENSE on are dense: each held at
+// its scout until let go, so that a window of play there finishes no frame (speed 0). Paused at the start, the analyst
+// first analyses every shot before them: 200.2 s of film in hand. Windows of play end at every 32 s (tells of 4 s); the
+// first holds the frames analysed while paused (fast), the next ones none.
+describe('the analyst far ahead of a dense section: rule 2 with its lead', () => {
+  const ms = (f: number) => (f * 1001) / 24
+  const DENSE = 4800
+  const SHOTS = run(0, 100, 60)
+  let go = false, holding = -1
+  const dense = (from: number, to = Infinity) => {
+    go = false
+    holding = -1
+    w.beforeScout = async (a) => {
+      if (a < from || a >= to) return
+      holding = a
+      await until(() => go || !!started[0]?.stats().ended, 20_000)
+    }
+  }
+  /** the film played from `from` to `to` ms in tells of 4 s */
+  const play = (an: Analyst, from: number, to: number) => {
+    for (let t = from; t <= to; t += 4000) an.tell({ ms: t, playing: true })
+  }
+  const inHand = async (o: Partial<Parameters<typeof analyst>[0]> = {}) => {
+    dense(DENSE)
+    const s = await start(SHOTS, o)
+    await reach('every shot before the dense section analysed', () => holding === DENSE && s.an.analysed()[0]?.[1] === DENSE - 1, 10_000)
+    return s
+  }
+
+  it('far ahead and slow: not ended; still slow, its lead under two windows: ended then, in today\'s words', async () => {
+    const { an, ended } = await inHand({ shadow: false })
+    play(an, 0, 96_000)
+    // windows ended 168, 136 and 104 s ahead: speeds fast, 0, 0 (today's rule ended it here)
+    expect(an.stats().speeds.slice(1)).toEqual([0, 0])
+    expect(an.stats().ended).toBeUndefined()
+    // 72 s ahead, then 40 s: the first slow window under the bound (the one far ahead before it makes no pair)
+    play(an, 100_000, 160_000)
+    expect(an.stats().speeds.slice(1)).toEqual([0, 0, 0, 0])
+    expect(an.stats().ended).toBeUndefined()
+    // 8 s ahead: the second in a row
+    play(an, 164_000, 192_000)
+    expect(an.stats().ended).toBe('its speed was 0.00 and 0.00 of play over two windows')
+    expect(await until(() => ended.length > 0)).toBe(true)
+    expect(ended).toEqual([an.stats().ended])
+  })
+
+  it('no lead and slow from the start (a weak device): ended after two windows, as before', async () => {
+    dense(0)
+    const { an, ended } = await start(SHOTS, { shadow: false, head: { ms: 0, playing: true } })
+    // the first shot due at once is lost; the next held at its scout
+    await reach('a shot held at its scout', () => holding === 100)
+    play(an, 4000, 64_000)
+    expect(an.stats().speeds).toEqual([0, 0])
+    expect(an.stats().ended).toBe('its speed was 0.00 and 0.00 of play over two windows')
+    expect(await until(() => ended.length > 0)).toBe(true)
+    expect(ended).toEqual(['its speed was 0.00 and 0.00 of play over two windows'])
+  })
+
+  it('every frame ahead to the file\'s end analysed, slow behind the head: never ended (nothing left ahead)', async () => {
+    // landed at 100.1 s, paused: the analyst reads on to the end, then goes back to the start, held there (its first
+    // shot, 2400 to 2499, is a restart's piece, judged whole later: the head plays through it in the first window)
+    dense(0, 2400)
+    const { an } = await start(SHOTS, { shadow: false, head: { ms: ms(2400), playing: false } })
+    await reach('every frame from the head\'s next shot to the end analysed, then a shot behind held', () => holding === 0 && an.analysed().at(-1)?.[1] === 5999, 10_000)
+    play(an, ms(2400), ms(2400) + 128_000)
+    expect(an.stats().speeds.slice(1)).toEqual([0, 0, 0])
+    expect(an.stats().ended).toBeUndefined()
+  })
+
+  it('the tab\'s own linking far ahead under 0.75: the dense shot is linked, not given up', async () => {
+    const { an } = await inHand()
+    play(an, 0, 64_000)
+    expect(an.stats().speeds.at(-1)).toBe(0)
+    // 136 s ahead
+    go = true
+    await reach('the dense shot judged', () => an.log().some((x) => x.a === DENSE))
+    expect(judgedAt(DENSE)).toBeDefined()
+    expect(an.shadowed().find((x) => x.a === DENSE)).toMatchObject({ stage: 'none' })
+  })
+
+  it('the tab\'s own linking under 0.75 and under two windows ahead: the dense shot is given up, as before', async () => {
+    const { an } = await inHand()
+    play(an, 0, 160_000)
+    expect(an.stats().speeds.at(-1)).toBe(0)
+    expect(an.stats().ended).toBeUndefined()
+    // 40 s ahead
+    go = true
+    await reach('the dense shot judged', () => an.log().some((x) => x.a === DENSE))
+    expect(judgedAt(DENSE)).toBeUndefined()
+    expect(an.shadowed().find((x) => x.a === DENSE)).toMatchObject({ stage: 'behind' })
+  })
+})
+
 // A seek that lands inside a shot (8 Dec 2026): the scan starts at the key frame before the frame wanted (every 48th
 // here), so the stretch from it to the next cut is a restart's piece, with no entry. Whatever comes next, every frame
 // ends analysed, and the shots judged are the reference's, each whole and once (a stall fails by `reach`)

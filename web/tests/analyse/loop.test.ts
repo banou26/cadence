@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vite-plus/test'
 import type { Where } from '../../src/analyse/loop.ts'
 
 import { firstFree, frameAt, linkedWhole, linkIn, lostAt, NEAR_SLOWEST, nextRead, TUNE, withSpan } from '../../src/analyse/loop.ts'
-import { busy, finished, heldFor, lateNow, may, played, seedsCost, weakOf, WINDOW } from '../../src/analyse/weak.ts'
+import { FAR_AHEAD, busy, finished, heldFor, lateNow, may, played, seedsCost, weakOf, WINDOW } from '../../src/analyse/weak.ts'
 
 // The analyst's order of work (src/analyse/loop.ts) and the rules of a weak device (src/analyse/weak.ts).
 
@@ -162,6 +162,36 @@ describe('a weak device', () => {
     expect(stuck(stuck(busy(weakOf(), true))).ended).toMatch(/over two windows/)
   })
 
+  // (rule1) windows of [speed, lead in media ms at the window's end]; frames of 1 ms, so the speed is exact
+  it.each([
+    ['no lead, two slow: ended as before', [[0.4, 0], [0.45, 0]], 'its speed was 0.40 and 0.45 of play over two windows'],
+    ['lead just under the bound at both ends: ended', [[0.4, FAR_AHEAD - 1], [0.45, FAR_AHEAD - 1]], 'its speed was 0.40 and 0.45 of play over two windows'],
+    ['at the bound: not ended', [[0.4, FAR_AHEAD], [0.45, FAR_AHEAD]], undefined],
+    ['as measured on the episode, 319 s ahead at 0.50 and 0.42: not ended', [[0.5, 319_000], [0.42, 319_000]], undefined],
+    ['slow and far ahead for long: not ended', [[0.4, 300_000], [0.4, 280_000], [0.4, 260_000], [0.4, 240_000]], undefined],
+    ['a slow window far ahead and one under the bound make no pair', [[0.4, FAR_AHEAD], [0.4, FAR_AHEAD - 1]], undefined],
+    ['the lead fallen under the bound and still slow: ended then', [[0.4, FAR_AHEAD], [0.4, 45_000], [0.38, 30_000]], 'its speed was 0.40 and 0.38 of play over two windows'],
+    ['one under the bound, one far ahead, one under: no pair', [[0.4, 0], [0.4, FAR_AHEAD], [0.4, 0]], undefined],
+    ['and the next under: ended', [[0.4, 0], [0.4, FAR_AHEAD], [0.4, 0], [0.3, 0]], 'its speed was 0.40 and 0.30 of play over two windows'],
+    ['a window at half between: no pair', [[0.4, 0], [0.5, 0], [0.4, 0]], undefined],
+    ['nothing left to analyse ahead (Infinity): never ended', [[0.1, Infinity], [0.1, Infinity], [0.1, Infinity]], undefined],
+  ] as [string, [number, number][], string | undefined][])('rule 2 with the lead: %s', (_, windows, ended) => {
+    let w = weakOf()
+    for (const [speed, lead] of windows) w = played(finished(busy(w, true), speed * WINDOW), WINDOW, 0, 1, lead)
+    expect(w.ended).toBe(ended)
+    // every window's speed is kept, ended or not (the jump rule and the linking's guard read the last)
+    expect(w.speeds).toEqual(windows.map(([s]) => s))
+  })
+
+  it('(rule1) a window that counts no speed (held by the player) between two slow ones under the bound breaks no row', () => {
+    const slow = (w: ReturnType<typeof weakOf>) => played(finished(busy(w, true), 0.4 * WINDOW), WINDOW, 0, 1, 0)
+    // held far ahead: counted neither way, whatever the lead
+    const held = (w: ReturnType<typeof weakOf>) => played(heldFor(w, WINDOW / 2), WINDOW, 0, 1, FAR_AHEAD)
+    const w = held(slow(weakOf()))
+    expect(w.speeds).toEqual([0.4])
+    expect(slow(w).ended).toBe('its speed was 0.40 and 0.40 of play over two windows')
+  })
+
   it('rule 3\'s pause holds the analyst only while the film plays: a paused film cannot be late (band1)', () => {
     let w = busy(weakOf(), true)
     w = lateNow(w, 5)
@@ -242,5 +272,14 @@ describe('the shadow gives way when the analysis is near its speed rule', () => 
     expect(linkIn(1000, 10, { ms: 0, playing: true }, frameMs, 10, TUNE, 0.74)).toBe(false)
     expect(linkIn(1000, 10, { ms: 0, playing: false }, frameMs, 10, TUNE, 0.6)).toBe(false)
     expect(linkIn(1000, 10, { ms: 0, playing: true }, frameMs, 10, TUNE)).toBe(true)
+  })
+  it('(rule1) links under 0.75 when the analysis is two windows of play ahead or more: rule 2 cannot end it there', () => {
+    expect(linkIn(1000, 10, { ms: 0, playing: true }, frameMs, 10, TUNE, 0.4, FAR_AHEAD)).toBe(true)
+    expect(linkIn(1000, 10, { ms: 0, playing: true }, frameMs, 10, TUNE, 0.4, 319_000)).toBe(true)
+    expect(linkIn(1000, 10, { ms: 0, playing: true }, frameMs, 10, TUNE, 0.4, Infinity)).toBe(true)
+    expect(linkIn(1000, 10, { ms: 0, playing: true }, frameMs, 10, TUNE, 0.4, FAR_AHEAD - 1)).toBe(false)
+    expect(linkIn(1000, 10, { ms: 0, playing: true }, frameMs, 10, TUNE, 0.4, 0)).toBe(false)
+    // far ahead, its other condition stands: a linking that would not end before the shot is due is given up
+    expect(linkIn(1000, 100, { ms: 30_500, playing: true }, frameMs, 100, TUNE, 0.4, FAR_AHEAD)).toBe(false)
   })
 })

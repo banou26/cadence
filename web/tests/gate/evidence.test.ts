@@ -1,14 +1,20 @@
 import type { Matrix } from '../../src/record/track.ts'
 
+import { readFileSync } from 'node:fs'
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
 import { orderOn } from '../../src/gate/evidence.ts'
+import type { Packer } from '../../src/gate/submits.ts'
+
+import { AIM, packerFor } from '../../src/gate/submits.ts'
 import { recorder } from '../render/recorder.ts'
 
 // (speed-ev) The order's evidence on a made-up card that records every call (tests/render/recorder.ts). The records in
-// ./calls/evidence-*.txt were taken at 4daadee, before the evidence's bands were packed into submits.
+// ./calls/evidence-*.txt were taken at 4daadee (149b4cb), before the evidence's bands were packed into submits: a card
+// that may not pack (slow, or without timestamps) makes them again call for call; a fast card makes the same passes
+// with the same parameters in the same order, the same reads after them, in fewer submits. What the card computes from
+// them is held by tests/gate/order.gpu.test.ts and tests/analyse/shadow.gpu.test.ts.
 
-const KINDS = ['warpRows', 'warpColumns', 'noiseDiff', 'rowCounts', 'rowScan', 'scanRows', 'listRows', 'lightDiff', 'cellMedians', 'pairBits', 'frontCounts']
 // ns a workgroup: the fast card's units take 0.1 to 0.3 ms (the 5090's), the slow card's 150 times that (the
 // integrated GPU's 10 to 40 ms: a unit over the aim of 30 ms is cut in bands)
 const FAST: Record<string, number> = { warpRows: 25, warpColumns: 20, noiseDiff: 15, rowCounts: 5, rowScan: 5, scanRows: 5, listRows: 5, lightDiff: 30, cellMedians: 40, pairBits: 30, frontCounts: 15 }
@@ -16,24 +22,26 @@ const rateOf = (scale: number) => (label: string) => scale * FAST[label.replace(
 const table = new Float32Array(65536)
 const t = (dx: number, dy: number): Matrix => [1, 0, dx, 0, 1, dy, 0, 0, 1]
 const zoom = (s: number): Matrix => [s, 0, 3, 0, s, -2, 0, 0, 1]
-
 // the stats the records hold, in their order
 const STATS = ['reads', 'submits', 'paced', 'waitMs', 'readBytes', 'timed', 'longestGpu', 'gpuMs', 'longestOf'] as const
 
 afterEach(() => { vi.restoreAllMocks() })
 
-/** Shots as the shadow runs them on one card (its `perRow` kept across them): tau's eight pairs (one step a zoom), then
- * the fronts of `tracks` other tracks of three sampled frames each (the second a zoom). A line `# shot k` before each. */
-const run = async (card: { scale: number, timestamps: boolean }, shots: number[]) => {
-  const r = recorder({ rate: rateOf(card.scale), timestamps: card.timestamps })
+/** Shots as the shadow runs them on one card (its `perRow` kept across them, and `packer`, a new one by default; false:
+ * each shot its own, as the harness's golden cases run): tau's
+ * eight pairs (one step a zoom), then the fronts of `tracks` other tracks of three sampled frames each (the second a
+ * zoom). A line `# shot k` before each. */
+const run = async (card: { scale: number, timestamps: boolean, gap?: number }, shots: number[], packer: Packer | false = packerFor()) => {
+  const r = recorder({ rate: rateOf(card.scale), timestamps: card.timestamps, gap: card.gap })
   vi.spyOn(performance, 'now').mockImplementation(r.now)
   const frames = Array.from({ length: 40 }, () => r.device.createBuffer({ size: 16, usage: 128 }) as unknown as GPUBuffer)
   const frame = (q: number) => frames[q]!
   const pace = () => { r.calls.push('pace'); return undefined }
   const perRow: Record<string, number> = {}
+  const stats: Awaited<ReturnType<typeof orderOn>>['stats'][] = []
   for (const [k, others] of shots.entries()) {
     r.calls.push(`# shot ${k}`)
-    const o = await orderOn(r.g, table, { tab: true, pace, perRow })
+    const o = await orderOn(r.g, table, { tab: true, pace, perRow, ...(packer && { packer }) })
     const pairs = [1, 4, 7, 10, 13, 16, 19, 22]
     await o.noise(frame, pairs, pairs.map((n) => (n === 13 ? zoom(1.01) : t(0.25 + n / 100, -0.5))))
     for (let i = 0; i < others; i++) {
@@ -41,9 +49,10 @@ const run = async (card: { scale: number, timestamps: boolean }, shots: number[]
       await o.fronts(frame, picks, (n, m) => t((m - n) * 0.5, 0), (n, m) => (i === 1 ? zoom(1 + (m - n) / 100) : t(0, (m - n) * 0.25)), 0.02, i > 0)
     }
     r.calls.push(`# stats ${JSON.stringify(Object.fromEntries(STATS.map((k) => [k, o.stats[k]])))}`)
+    stats.push(structuredClone(o.stats))
     o.destroy()
   }
-  return r.calls
+  return { calls: r.calls, stats }
 }
 
 const CARDS = {
@@ -53,11 +62,107 @@ const CARDS = {
 } as const
 // a cold first shot with one other track, then warm shots with none, one and three
 const SHOTS = [1, 0, 1, 3]
+const before = (name: keyof typeof CARDS) => readFileSync(new URL(`./calls/evidence-${name}.txt`, import.meta.url), 'utf8').trimEnd().split('\n')
 
-describe('the evidence\'s calls at 4daadee', () => {
-  it.for(Object.keys(CARDS) as (keyof typeof CARDS)[])('%s card', async (name) => {
-    const calls = await run(CARDS[name], SHOTS)
-    expect(KINDS.length).toBe(11)
-    await expect(calls.join('\n') + '\n').toMatchFileSnapshot(`./calls/evidence-${name}.txt`)
+/** The calls that make the card's work and the reads, with nothing of how they are submitted, waited on or timed:
+ * every object renamed by its first appearance here. Out: encoders and submits, the pace, waits and maps, the query
+ * sets, and every buffer made to map or resolve (stagings and stamps) with their copies and destroys. In: the pipelines,
+ * every buffer the passes or the reads use (its size, usage and bytes written), every bind group, every pass's
+ * pipeline, bind group and dispatch in order, and each read's copy (its buffer and bytes, wherever it lands). */
+const work = (calls: string[]) => {
+  const out: string[] = []
+  const hidden = new Set<string>()
+  const names = new Map<string, string>()
+  const name = (line: string) => line.replace(/#\d+/g, (id) => names.get(id) ?? names.set(id, `#${names.size + 1}`).get(id)!)
+  for (const line of calls) {
+    const head = line.trim().split(' ')[0]!
+    const id = /#\d+/.exec(line)?.[0]
+    if (['pace', 'submit', 'onSubmittedWorkDone', 'mapAsync', 'getMappedRange', 'unmap', 'resolveQuerySet', 'createCommandEncoder', 'finish'].includes(head) || line.startsWith('# stats')) continue
+    if (head === 'createQuerySet' || (head === 'createBuffer' && Number(line.split(' ').at(-1)) & (1 | 512))) { hidden.add(id!); continue }
+    if (head === 'destroy' && hidden.has(id!)) continue
+    if (head === 'copyBufferToBuffer') {
+      const [, src, , , , , size] = line.split(' ')
+      if (!hidden.has(src!)) out.push(name(`copy ${src} ${size}`))
+      continue
+    }
+    out.push(head === 'beginComputePass' ? 'pass' : name(line))
+  }
+  return out
+}
+const shotsOf = (calls: string[]) => {
+  const out: string[][] = []
+  for (const line of calls) { if (line.startsWith('# shot')) out.push([]); else out.at(-1)?.push(line) }
+  return out
+}
+const count = (lines: string[], head: string) => lines.filter((l) => l.startsWith(head)).length
+
+describe('the evidence\'s calls', () => {
+  it.for(['slow', 'no-stamps'] as const)('a %s card: 4daadee\'s, call for call', async (name) => {
+    const { calls } = await run(CARDS[name], SHOTS)
+    expect(calls).toEqual(before(name))
+    // and with a packer of its own each shot (as the harness's golden cases run)
+    expect((await run(CARDS[name], SHOTS, false)).calls).toEqual(before(name))
+    // without timestamps, even a packer a fast card's shots grew packs nothing: a wall from submit to work done would
+    // time the pack, not its bands
+    if (name === 'no-stamps') {
+      const grown = packerFor()
+      await run(CARDS.fast, SHOTS, grown)
+      expect(grown.room()).toBeGreaterThan(1)
+      expect((await run(CARDS[name], SHOTS, grown)).calls).toEqual(before(name))
+    }
+  })
+
+  it.for([true, false])('a fast card (its packer carried: %s): 4daadee\'s passes, parameters and reads, in that order', async (carried) => {
+    const { calls } = await run(CARDS.fast, SHOTS, carried && packerFor())
+    expect(calls).not.toEqual(before('fast'))
+    const want = work(before('fast'))
+    expect(want.length).toBeGreaterThan(3000)
+    expect(work(calls)).toEqual(want)
+  })
+
+  it('every submit paced and awaited by one map on a fast card once it packs: a shot with shares 1 + 2 T', async () => {
+    const { calls } = await run(CARDS.fast, SHOTS)
+    const after = shotsOf(calls), was = shotsOf(before('fast'))
+    // 4daadee: every band its own submit and every call's reads one more (31 + 1 for tau, 47 + 1 + 9 + 1 or 41 + 1 + 9 +
+    // 1 a track); now the cold shot's first bands go alone, then each call is one submit
+    expect(was.map((s) => count(s, 'submit'))).toEqual([86, 32, 79, 167])
+    expect(after.map((s) => count(s, 'submit'))).toEqual([22, 1, 3, 7])
+    for (const s of after.slice(1)) {
+      expect(count(s, 'onSubmittedWorkDone')).toBe(0)
+      expect(count(s, 'mapAsync')).toBe(count(s, 'submit'))
+    }
+    // a pace before every submit, on every card
+    for (const c of [calls, before('slow'), before('no-stamps')]) {
+      const heads = c.filter((l) => l === 'pace' || l.startsWith('submit')).map((l) => l.split(' ')[0])
+      expect(heads.join(' ')).toBe('pace submit '.repeat(heads.length / 2).trim())
+    }
+  })
+
+  it('the stats of a packed shot', async () => {
+    const { stats } = await run(CARDS.fast, SHOTS)
+    const s = stats[2]!
+    // one track: tau's call, the fronts' two; 31 + 36 + 9 bands, each its own pass and two stamps
+    expect({ submits: s.submits, paced: s.paced, reads: s.reads, timed: s.timed, bands: s.bands, over: s.over }).toEqual({ submits: 3, paced: 3, reads: 3, timed: 3, bands: 76, over: 0 })
+    const reads = (2 * 1080 * 16 + 2 * 1080 + 16) * 4 + 8 * Math.ceil((1920 * 1080) / 7) * 4 + 6 * 3 * 48 * 27 * 2 * 4 + 3 * 16 * 4
+    expect(s.readBytes).toBe(16 * 76 + reads)
+    // the made-up card's clock runs only in passes: a submit's card time is its bands', and its wall too
+    expect(s.gpuMs).toBeCloseTo(stats[2]!.waitMs, 9)
+    expect(s.longestGpu).toBeLessThanOrEqual(AIM)
+    expect(s.longestGpu).toBeGreaterThan(Math.max(...Object.values(s.longestOf)))
+    expect(Object.keys(s.longestOf).sort()).toEqual(['cellMedians', 'frontCounts', 'lightDiff', 'noiseDiff', 'pairBits', 'scan', 'warpColumns', 'warpRows'])
+    expect(s.longestOf.warpRows).toBeCloseTo(0.204, 9)
+    // its ms a row: the kind's slowest band's, as before (the cold shot's band of rows 64 to 1,079)
+    expect(s.perRow.warpRows).toBeCloseTo(0.192 / 1016, 12)
+  })
+
+  it('a pack\'s card time runs from its first pass to its last: the time between them counted, and a pack over its estimate', async () => {
+    // 0.2 ms between two passes: about as much as a band
+    const { stats } = await run({ ...CARDS.fast, gap: 200_000 }, SHOTS)
+    const s = stats[2]!
+    const bands = Object.values(s.longestOf)
+    expect(s.over).toBeGreaterThan(0)
+    expect(s.gpuMs).toBeGreaterThan(s.bands * 0.2)
+    expect(s.longestGpu).toBeGreaterThan(2 * Math.max(...bands))
+    expect(s.submits).toBeGreaterThan(3)
   })
 })

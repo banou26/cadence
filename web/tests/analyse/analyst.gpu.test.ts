@@ -314,7 +314,9 @@ describe.skipIf(!have).for(['default', 'low-power'] as const)('the analyst, %s a
     expect(s.shadow).toMatchObject({ why: 'off', shots: 0 })
     expect(s.exact?.why).toBeUndefined()
     const m = s.marks
-    expect(m.scout).toBeLessThan(m['probe begun']!)
+    // with no player to wait for nothing is awaited between these two marks: on a clock of whole ms they may tie (206
+    // and 206 in the gate of 11 Dec); the order is what is held
+    expect(m.scout).toBeLessThanOrEqual(m['probe begun']!)
     expect(m['probe begun']).toBeLessThan(m.probe!)
     expect(m.probe).toBeLessThanOrEqual(m.exact!)
   })

@@ -3645,6 +3645,12 @@ slot count not checked; the destroy order changed; `put` at 4 bytes a pixel for 
 pipeline left out; `movedOf` always the moved buffer. `npm test` 527 passed, 20 skipped (510 before); `npm run check`
 clean.
 
+Repaired after review (2026-12-11, two test commits on 45b14d4; the engine unchanged). The slot check of a uint16 job
+and of a repeated frame's job, and the forgetting of a failed pipeline making, could each be removed with every test
+green. Now each is red without it: a uint16 or repeated job is refused after 8 later jobs and runs after 7; a making
+whose compilation fails is forgotten, so the next engine on that device makes the 15 pipelines and runs (without it,
+one failed compile would refuse every later attempt on the analyst's device). `npm test` 529 passed, 20 skipped.
+
 WHAT THE CARD MUST RUN (the lead; these files unchanged): tests/render.gpu.test.ts on both adapters (every hash and
 count as before: the outputs to the bit, the tab's frames, the canvas, and on the AMD part every submit under 100 ms),
 tests/analyse/equal.gpu.test.ts, tests/analyse/contract.gpu.test.ts and tests/play.gpu.test.ts. The record shows the player's calls are the same; it

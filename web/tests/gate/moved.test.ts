@@ -162,8 +162,9 @@ describe("Python's numbers", () => {
 })
 
 /** Every refusal of a moved attempt in the seven runs (1884 to 1890 at ab37ef6), with numbers that give its words
- * under Python's own format (out/agents/hostrules/fixture.py made them from the words; the runs keep no score of a
- * refused attempt). */
+ * under Python's own format, found in Python from the words, as the runs keep no score of a refused attempt: a count
+ * as printed; dragged, the least judged count from 50 whose dragged count is refused and prints so; nothing to gain,
+ * the float32 of the printed share. */
 type Refusal = { run: string, shot: number, words: string } & Partial<Record<'blob' | 'stuck blob' | 'carried lasting' | 'dragged' | 'judged' | 'moved', number>>
 const REFUSALS = JSON.parse(readFileSync(join(import.meta.dirname, 'refusals.json'), 'utf8')) as Refusal[]
 

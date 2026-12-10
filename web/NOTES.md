@@ -3504,3 +3504,79 @@ rule 2 no longer ends an analysis that is minutes ahead. Not shown by these runs
 frames linked, no lead from the start); a calm repeat (each run shared the CPU with other jobs); the chains' wait a
 submit (4.15, 3.48, then about the same) follows the load. The GPU test files of speedA (analyst.gpu, shadow.gpu) passed
 alone at 0dda5ae; those of seek1 and rule1 run with the gate.
+
+## The host's rules of a moved attempt and the bands (slice 6, step 2; hostrules, 2026-12-11)
+
+b6ff3ce: `src/gate/moved.ts` (pure, no card): the row type with the reference's own keys (ev:601-605), the bounds with
+cli.py's names and values, `patchOf` (the stop of a moved attempt, `_patch(row, False)`), `problemOf`, `gainOf` (nothing
+to gain), and `gateOf(count, rules)`: it takes the outputs in order, in batches, each with its counts and, where a
+change of source frame closes at it (whole instants too, ev:561-563), its (dragged, judged); it keeps what `made_up`
+keeps across rows (the tears within PERSIST, `torn twice`; each frame's peak and `carried lasting`; the dragged sums)
+and stops at the first row a patch bound crosses: the rest of that batch and every later batch are dropped, their
+dragged motions too (ev:613-614). `end()` gives 'moved' or 'repeat', `why` in the oracle's form (`refused: <words>`,
+src/analyse/oracle.ts `whyOf`) and `lines`, what choose adds (`moved ruled out: <words>`, then the door line `layers are
+switched off: the held drawing is not tried under layers` when the scores' `carried lasting` is over 50, cli:460-464).
+8c79c95: `src/gate/bands.ts`: `banded(bands)`, the tab's rules (the reference's first, in its words; then each bound
+widened by its band, in the reference's order, in the tab's words `within <band> of <bound>: <the reference's words of
+the tab's value>`), and `orderBanded` for the order's three bounds. Every band 0 by default: then the rules are the
+reference's.
+
+| bound | the reference (cli at af9a153) | the tab | its band (design 4.4) |
+|---|---|---|---|
+| blob, BLOB 100 | cli:299 `>` | `>` | `> 100 - band` |
+| stuck blob, BLOB 100 | cli:301 `>` | `>` | `> 100 - band` |
+| torn twice, TORN 16 | cli:304 `>`; ev:598 `t - s <= PERSIST` | `>`; `<=` | `> 16 - band` |
+| torn blob, TORN_ONCE 64 | cli:308 `>` | `>` | `> 64 - band` |
+| carried lasting, CARRIED 50 | cli:311 `>`; ev:472 frames `>= 2` apart | `>`; `>= 2` | `> 50 - band` |
+| border blob, BORDER 16 (0 on moved) | cli:317 `>` | `>` | `> 16 - band` |
+| judged, JUDGED 50 | cli:349 `>=` | `>=` | `>= 50 - band` |
+| dragged, DRAGGED 0.1 | cli:349 `>` | `>` | `> 0.1 - band` |
+| made up, WHOLE 0.01 | cli:351 `>` | `>` | `> 0.01 - band` |
+| moved, IDENTITY 0.005 | cli:415 `<` | `<` | `< 0.005 + band` |
+| order: fastest, SLOW 0.5 | cli:271 `<` refuses | (orderOf) | `< 0.5 + band` |
+| order: support, IDENTITY | cli:274 `<` refuses | (orderOf) | `< 0.005 + band` |
+| order: share, IDENTITY | cli:277 `<` moves | (orderOf) | `>= 0.005 - band` refuses |
+
+So a band at its edge refuses where the bound is inclusive (judged, the share: the reference's value may sit on the
+bound) and passes where it is strict (the reference's value is then at most the bound). The stop also fires inside a
+patch band (such an attempt is refused anyway); `held back twice` (cli:314) needs layers and is left out.
+
+The numbers as Python makes them: a mean is Python's `sum()` over the rows (Neumaier's compensated sum since 3.12, the
+compensation added once at the end) over the row count, not a running sum (they differ on 1,738 of 20,000 made up
+lists of float32 shares); nothing to gain reads `(0.0 + moved n) / n` (cli:414-415; no list found where it differs
+from the mean). `dragged` is an int over an int, rounded once on both sides. The words: `:.n%` is the double times 100,
+then `.nf`, correctly rounded as `toFixed` is, except at an exact half: Python goes to the even digit, `toFixed` to the
+larger. A double is an exact half at n digits only when x 2^(n + 1) is an odd integer, so `pyFixed` mends that case
+alone (49 of 400 judged: 12.25 exactly, Python `12.2%`, toFixed `12.3%`; 0.00125: `0.12%`). Checked against Python
+3.15 on 200,000 numbers (shares, ratios, dyadic halves, decimals; toFixed alone differs on 3,637) and 20,000 means:
+equal on all. order.ts's `percent` and `fixed` still use toFixed (an exact half there would differ in a digit, never
+in the order).
+
+The words of the seven runs (1884 to 1890 at ab37ef6, off-map's copy): 90 refusals of a moved attempt, 82 distinct, 5
+forms (dragged 49, nothing to gain 14, made up blob 14, carried 8, stuck 5), each in tests/gate/refusals.json with its
+run and shot and numbers that give its words, every one reproduced with its line and the door line after a carried
+one. The blob, stuck and carried counts are the reference's own integers; the runs keep no score of a refused attempt,
+so a dragged or nothing-to-gain refusal's share is known only to its printed digits (10.0% is some value in (0.1,
+0.1005): 21 of 209 was taken), and its true numbers come with the golden rows.
+
+Red with each rule undone (one at a time, then put back): each operator of the table turned (the patch bounds, judged,
+dragged, WHOLE, nothing to gain, PERSIST, frames two apart, and every band's), torn twice the larger instead of the
+lesser, toFixed at an exact half, a running sum, the rows after the stop kept, the dragged motions of whole instants
+left out, torn blob before torn twice, WHOLE before dragged, no door line, the reference's words after the bands at the
+end, no patch band at the end. Three changes stay green because they change nothing: `carried lasting` from the
+output's blob instead of its frame's peak (the frame's earlier outputs already counted it, times rising), the bands
+before the reference's in the stop test (the stop's words are not kept), and the `no rows` test of nothing to gain
+(0 / 0 is NaN, which no bound crosses; kept as the reference writes it).
+
+`npm test` 509 passed, 20 skipped; `npm run check` clean.
+
+NOT WIRED: web/src/analyse/ is untouched. Step 8b calls `orderBanded` in the shadow after `orderOf` (shadow.ts:349,
+with `speedOf` of the moving tracks, the lead's support and `apartShare`'s share) and before the gate; there `stageOf`
+(shadow.ts:105-106) and `whyOf` read a reason by its ends, so a `within ` refusal must be told first (it would fall to
+`under`). The card's counts become a row's shares with `meanOf` (order.ts), as torch takes the mean (steps 4 to 8a).
+
+THE GOLDEN REPLAY (tests/gate/moved.test.ts, skipped without $CADENCE_GOLDEN/gate): every case.json of
+web/tools/analysis.py gate, read with the least reader (`count`, `rows` with `drag` after each, `scores`, `stop`,
+`reason`: a key missing fails), fed to the gate as the card would feed it: the stop index, `torn twice` and `carried
+lasting` of every row, the made up, moved and dragged scores to the bit, the verdict and `_attempt`'s words. Green on
+all 283 proves the host rules are the reference's on its own rows; the lead joins this reader with gate-golden.ts.

@@ -174,6 +174,21 @@ describe('the plan slots and the store\'s layers at their bounds', () => {
     expect(() => encode(g, ...jobs)).toThrow('more than 32 jobs')
   })
 
+  it('a uint16 job and a repeated frame\'s job check their slot too: 8 later jobs refuse them, 7 do not', async () => {
+    const { g } = recorder()
+    const e = await engine(g, 'tab', undefined, 8)
+    for (let n = 0; n < 8; n++) e.put(n, frame)
+    const kinds = { u16: () => e.u16(translation(1), e.buffer(16)), repeated: () => e.repeated(0, e.buffer(16), true) }
+    for (const [kind, make] of Object.entries(kinds)) {
+      const kept = make()
+      for (let n = 1; n < 8; n++) e.prepare(n)
+      expect(() => encode(g, kept), kind).not.toThrow()
+      const lost = make()
+      for (let n = 0; n < 8; n++) e.prepare(n)
+      expect(() => encode(g, lost), kind).toThrow('more than 8 jobs')
+    }
+  })
+
   it('a slot count that is not a whole number of at least 1 is refused', async () => {
     for (const slots of [0, -1, 1.5, Number.NaN]) await expect(engine(recorder().g, 'tab', undefined, slots)).rejects.toThrow('plan slots')
   })

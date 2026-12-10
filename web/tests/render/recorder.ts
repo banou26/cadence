@@ -7,6 +7,8 @@ import type { Weighted } from '../../src/submit.ts'
 // (speed-ev) It also plays what the order's evidence needs (src/gate/evidence.ts): a submit runs its encoders' copies,
 // timestamps and query resolves on a made-up clock (`rate`: ns a workgroup of a pipeline, by its label; `gap`: ns between
 // two passes, outside their stamps), a buffer maps to its bytes, and `timestamps` says whether the adapter has them. The renderer's lines are the ones recorded at dc008d6.
+// `step`: every stamp cut down to a multiple of it, ns, as Chrome gives them without --enable-webgpu-developer-features
+// (65,536 ns on both adapters here, src/pace.ts STEP); none, the exact ns.
 
 const fnv = (bytes: Uint8Array) => {
   let h = 0x811c9dc5
@@ -33,7 +35,7 @@ g0.GPUBuffer ??= class { static [Symbol.hasInstance] (x: unknown) { return typeo
 type Made = { id: number, kind: 'buffer' | 'texture', bytes: number, destroyed: boolean }
 type Op = () => void
 
-export const recorder = (o: { rate?: (label: string) => number, gap?: number, timestamps?: boolean } = {}) => {
+export const recorder = (o: { rate?: (label: string) => number, gap?: number, timestamps?: boolean, step?: number } = {}) => {
   const calls: string[] = []
   const made: Made[] = []
   let ids = 0
@@ -57,7 +59,7 @@ export const recorder = (o: { rate?: (label: string) => number, gap?: number, ti
 
   const pass = (ops: Op[], writes?: GPUComputePassTimestampWrites) => {
     type Q = { values: BigUint64Array }
-    const stamp = (i: number | undefined) => { if (writes && i !== undefined) ops.push(() => { (writes.querySet as unknown as Q).values[i] = BigInt(Math.round(ns)) }) }
+    const stamp = (i: number | undefined) => { if (writes && i !== undefined) ops.push(() => { (writes.querySet as unknown as Q).values[i] = BigInt(o.step ? Math.floor(ns / o.step) * o.step : Math.round(ns)) }) }
     ops.push(() => { ns += o.gap ?? 0 })
     stamp(writes?.beginningOfPassWriteIndex)
     let label = ''

@@ -10,7 +10,8 @@ import { AIM, packerFor } from '../../src/gate/submits.ts'
 import { recorder } from '../render/recorder.ts'
 
 // (speed-ev) The order's evidence on a made-up card that records every call (tests/render/recorder.ts). The records in
-// ./calls/evidence-*.txt were taken at 4daadee (149b4cb), before the evidence's bands were packed into submits: a card
+// ./calls/evidence-*.txt were taken at 4daadee (149b4cb; evidence-fast-step.txt with 4daadee's src/gate/evidence.ts on
+// the clock of steps, after the review of 44821cc), before the evidence's bands were packed into submits: a card
 // that may not pack (slow, or without timestamps) makes them again call for call; a fast card makes the same passes
 // with the same parameters in the same order, the same reads after them, in fewer submits. What the card computes from
 // them is held by tests/gate/order.gpu.test.ts and tests/analyse/shadow.gpu.test.ts.
@@ -31,8 +32,8 @@ afterEach(() => { vi.restoreAllMocks() })
  * each shot its own, as the harness's golden cases run): tau's
  * eight pairs (one step a zoom), then the fronts of `tracks` other tracks of three sampled frames each (the second a
  * zoom). A line `# shot k` before each. */
-const run = async (card: { scale: number, timestamps: boolean, gap?: number }, shots: number[], packer: Packer | false = packerFor()) => {
-  const r = recorder({ rate: rateOf(card.scale), timestamps: card.timestamps, gap: card.gap })
+const run = async (card: { scale: number, timestamps: boolean, gap?: number, step?: number }, shots: number[], packer: Packer | false = packerFor()) => {
+  const r = recorder({ rate: rateOf(card.scale), timestamps: card.timestamps, gap: card.gap, step: card.step })
   vi.spyOn(performance, 'now').mockImplementation(r.now)
   const frames = Array.from({ length: 40 }, () => r.device.createBuffer({ size: 16, usage: 128 }) as unknown as GPUBuffer)
   const frame = (q: number) => frames[q]!
@@ -59,6 +60,9 @@ const CARDS = {
   fast: { scale: 1, timestamps: true },
   slow: { scale: 150, timestamps: true },
   'no-stamps': { scale: 1, timestamps: false },
+  // the fast card's stamps in steps of 65,536 ns, as Chrome gives them without --enable-webgpu-developer-features: a
+  // first band of 64 rows (0.012 ms) reads 0 or one step
+  'fast-step': { scale: 1, timestamps: true, step: 65536 },
 } as const
 // a cold first shot with one other track, then warm shots with none, one and three
 const SHOTS = [1, 0, 1, 3]
@@ -112,10 +116,10 @@ describe('the evidence\'s calls', () => {
     }
   })
 
-  it.for([true, false])('a fast card (its packer carried: %s): 4daadee\'s passes, parameters and reads, in that order', async (carried) => {
-    const { calls } = await run(CARDS.fast, SHOTS, carried && packerFor())
-    expect(calls).not.toEqual(before('fast'))
-    const want = work(before('fast'))
+  it.for([['fast', true], ['fast', false], ['fast-step', true], ['fast-step', false]] as const)('a %s card (its packer carried: %s): 4daadee\'s passes, parameters and reads, in that order', async ([name, carried]) => {
+    const { calls } = await run(CARDS[name], SHOTS, carried && packerFor())
+    expect(calls).not.toEqual(before(name))
+    const want = work(before(name))
     expect(want.length).toBeGreaterThan(3000)
     expect(work(calls)).toEqual(want)
   })

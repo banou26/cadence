@@ -1,0 +1,219 @@
+/// <reference types="node" />
+import type { Counts, Output, Row, Rules } from '../../src/gate/moved.ts'
+
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+import { describe, expect, it } from 'vite-plus/test'
+
+import { whyOf } from '../../src/analyse/oracle.ts'
+import { DOOR, gateOf, patchOf, pyFixed, pyPercent, pySum } from '../../src/gate/moved.ts'
+
+// The host's rules of a moved attempt (src/gate/moved.ts) on made up rows: each bound at, under and over, the order of
+// the reasons, the stop, the running values; Python's numbers (its format, its sum); every refusal of a moved attempt in
+// the seven runs (refusals.json) in the reference's words; and, with $CADENCE_GOLDEN, the reference's own rows.
+
+const zero: Counts = {
+  'made up': 0, 'moved': 0.3, 'repetition': 0, 'blob': 0, 'ghost': 0, 'ghost blob': 0, 'stuck': 0, 'stuck blob': 0,
+  'torn blob': 0, 'carried blob': 0, 'border blob': 0, 'held back': 0, 'held back twice': 0,
+}
+const out = (t: number, c: Partial<Counts> = {}, drag?: [number, number]): Output => ({ t, drag, counts: { ...zero, ...c } })
+const decide = (outputs: Output[], rules?: Rules, count = 100) => {
+  const g = gateOf(count, rules)
+  g.feed(outputs)
+  return g.end()
+}
+/** One row's counts at t = 0.4, nothing else */
+const one = (c: Partial<Counts>, drag?: [number, number]) => decide([out(0.4, c, drag)])
+
+describe('the bounds at, under and over', () => {
+  it('blob and stuck blob: over BLOB (100) stops, 100 does not', () => {
+    expect(one({ blob: 100 }).verdict).toBe('moved')
+    expect(one({ 'blob': 101 })).toMatchObject({ verdict: 'repeat', stop: 0, why: 'refused: a patch of 101 made up pixels in a 15 px window, over 100' })
+    expect(one({ 'stuck blob': 100 }).verdict).toBe('moved')
+    expect(one({ 'stuck blob': 101 }).why).toBe('refused: a patch of 101 pixels held in place though the frames show them moving, in a 15 px window, over 100')
+  })
+  it('torn blob: over TORN_ONCE (64)', () => {
+    expect(one({ 'torn blob': 64 }).verdict).toBe('moved')
+    expect(one({ 'torn blob': 65 }).why).toBe('refused: a tear of 65 pixels held in place though a frame shows them moving and nothing near them holds, in a 15 px window of one output, over 64')
+  })
+  it('torn twice: over TORN (16), the lesser of two outputs within PERSIST (24) frames', () => {
+    expect(decide([out(0.5, { 'torn blob': 30 }), out(1.5, { 'torn blob': 16 })]).verdict).toBe('moved')
+    const r = decide([out(0.5, { 'torn blob': 30 }), out(1.5, { 'torn blob': 17 })])
+    expect(r).toMatchObject({ stop: 1, why: 'refused: a tear of 17 pixels held in place though a frame shows them moving and nothing near them holds, in a 15 px window of two outputs within 24 frames, over 16' })
+    // one output alone is no tear twice
+    expect(one({ 'torn blob': 60 }).verdict).toBe('moved')
+  })
+  it('torn twice across PERSIST: 24 frames apart still counts, more does not, and a tear out of reach is gone', () => {
+    expect(decide([out(0.5, { 'torn blob': 20 }), out(24.5, { 'torn blob': 20 })]).stop).toBe(1)
+    expect(decide([out(0.5, { 'torn blob': 20 }), out(24.75, { 'torn blob': 20 })]).verdict).toBe('moved')
+    // the first tear leaves the window at 24.75 and does not come back for a later output
+    const g = decide([out(0.5, { 'torn blob': 20 }), out(24.75, { 'torn blob': 2 }), out(25, {}), out(25.25, { 'torn blob': 20 })])
+    expect(g.rows.map((r) => r['torn twice'])).toEqual([0, 0, 2])
+    expect(g.verdict).toBe('moved')
+  })
+  it('carried lasting: over CARRIED (50), in outputs of source frames two or more apart', () => {
+    // frames 0 and 1 (nearest of 0.4 and 0.8) are one pair apart: no lasting drawing
+    expect(decide([out(0.4, { 'carried blob': 60 }), out(0.8, { 'carried blob': 60 })]).verdict).toBe('moved')
+    expect(decide([out(0.4, { 'carried blob': 50 }), out(1.6, { 'carried blob': 60 })]).verdict).toBe('moved')
+    const r = decide([out(0.4, { 'carried blob': 60 }), out(0.8, { 'carried blob': 70 }), out(1.6, { 'carried blob': 51 })])
+    expect(r.rows.map((x) => x['carried lasting'])).toEqual([0, 0, 51])
+    expect(r.lines).toEqual(['moved ruled out: a drawing of 51 pixels moved though the frames show it holding still, in a 15 px window, over 50 in two frame pairs or more', DOOR])
+    // a frame's peak is the most of its outputs: frame 0 reaches 70 at its second output, frame 2 then counts it
+    expect(decide([out(0.4, { 'carried blob': 10 }), out(0.45, { 'carried blob': 70 }), out(1.6, { 'carried blob': 90 })]).rows[2]!['carried lasting']).toBe(70)
+  })
+  it('border blob: over BORDER (16)', () => {
+    expect(one({ 'border blob': 16 }).verdict).toBe('moved')
+    expect(one({ 'border blob': 17 }).why).toBe("refused: a moving drawing torn at the frame's edge: 17 pixels in the rows its track brings in that the other frame does not show, in a 15 px window, over 16")
+  })
+  it('dragged: over DRAGGED (0.1) with at least JUDGED (50) judged', () => {
+    expect(one({}, [5, 50]).verdict).toBe('moved')
+    expect(one({}, [6, 50]).why).toBe('refused: 12.0% of the motions are taken back by the next frame, over 10%')
+    expect(one({}, [49, 49]).verdict).toBe('moved')
+    // judged at whole instants and between rows count, from the outputs up to the stop
+    expect(decide([out(0.4), { t: 1, drag: [3, 25] }, out(1.2, {}, [3, 25])]).why).toBe('refused: 12.0% of the motions are taken back by the next frame, over 10%')
+  })
+  it('WHOLE: the mean made up share over 0.01', () => {
+    expect(one({ 'made up': 0.01 }).verdict).toBe('moved')
+    const over = 0.010000000000000002
+    expect(one({ 'made up': over }).why).toBe('refused: made up 1.00% of the frame, over 1.0%')
+    expect(decide([out(0.4, { 'made up': 0.019 }), out(0.8, { 'made up': 0.002 })]).why).toBe('refused: made up 1.05% of the frame, over 1.0%')
+  })
+  it('nothing to gain: the moved share under IDENTITY (0.005)', () => {
+    expect(one({ moved: 0.005 }).verdict).toBe('moved')
+    expect(one({ moved: 0.0049999 }).why).toBe('refused: it changes 0.50% of the picture, under 0.5%: nothing to gain')
+    // only when nothing else rules the attempt out
+    expect(one({ 'moved': 0.001, 'made up': 0.02 }).why).toBe('refused: made up 2.00% of the frame, over 1.0%')
+    // no rows (whole instants only): no test, as `moved[1] and ...`
+    expect(decide([{ t: 0 }, { t: 1 }]).verdict).toBe('moved')
+  })
+})
+
+describe('the order of the reasons', () => {
+  it('in one row: blob, stuck blob, torn twice, torn blob, carried lasting, border blob', () => {
+    const all = (c: Partial<Counts>) => decide([out(0.4, { 'torn blob': 20, 'carried blob': 60 }), out(1.6, c)]).why
+    const full = { 'blob': 101, 'stuck blob': 102, 'torn blob': 65, 'carried blob': 60, 'border blob': 17 }
+    expect(all(full)).toMatch(/^refused: a patch of 101 made up/)
+    expect(all({ ...full, blob: 0 })).toMatch(/^refused: a patch of 102 pixels held/)
+    expect(all({ ...full, 'blob': 0, 'stuck blob': 0 })).toMatch(/^refused: a tear of 20 pixels .* of two outputs/)
+    expect(decide([out(0.4, { 'carried blob': 60 }), out(1.6, { ...full, 'blob': 0, 'stuck blob': 0 })]).why).toMatch(/^refused: a tear of 65 pixels .* of one output/)
+    expect(decide([out(0.4, { 'carried blob': 60 }), out(1.6, { 'carried blob': 60, 'border blob': 17 })]).why).toMatch(/^refused: a drawing of 60/)
+  })
+  it('at the end: a patch, then dragged, then WHOLE, then nothing to gain', () => {
+    expect(one({ 'blob': 101, 'made up': 0.5, 'moved': 0 }, [50, 50]).why).toMatch(/^refused: a patch/)
+    expect(one({ 'made up': 0.5, 'moved': 0 }, [50, 50]).why).toMatch(/^refused: 100\.0% of the motions/)
+    expect(one({ 'made up': 0.5, 'moved': 0 }, [50, 49]).why).toBe('refused: made up 50.00% of the frame, over 1.0%')
+    expect(one({ moved: 0 }, [49, 49]).why).toBe('refused: it changes 0.00% of the picture, under 0.5%: nothing to gain')
+  })
+  it('the door line follows any refusal whose scores carry a lasting drawing, and only those', () => {
+    const r = decide([out(0.4, { 'carried blob': 60 }), out(1.6, { 'carried blob': 60, 'blob': 200 })])
+    expect(r.lines).toEqual(['moved ruled out: a patch of 200 made up pixels in a 15 px window, over 100', DOOR])
+    expect(one({ blob: 200 }).lines).toEqual(['moved ruled out: a patch of 200 made up pixels in a 15 px window, over 100'])
+  })
+})
+
+describe('the stop', () => {
+  it('at the first crossing: the rest of the batch and every later batch are dropped, their drag too', () => {
+    const g = gateOf(100)
+    expect(g.feed([out(0.4, {}, [1, 10]), out(0.8, { 'carried blob': 5 })])).toBe(false)
+    expect(g.feed([out(1.2, { blob: 101 }, [2, 10]), out(1.6, { 'stuck blob': 500 }, [40, 40]), out(2.4, { 'made up': 1 })])).toBe(true)
+    expect(g.stopped).toBe(true)
+    expect(g.feed([out(2.8, { blob: 900 }, [9, 9])])).toBe(true)
+    const r = g.end()
+    expect(r.stop).toBe(2)
+    expect(r.rows.map((x) => x.t)).toEqual([0.4, 0.8, 1.2])
+    expect(r.scores).toMatchObject({ 'judged': 20, 'dragged': 0.15, 'blob': 101, 'stuck blob': 0, 'made up': 0, 'carried blob': 5 })
+    expect(r.why).toBe('refused: a patch of 101 made up pixels in a 15 px window, over 100')
+  })
+  it('patchOf is the stop: undefined under every bound', () => {
+    const row: Row = { ...zero, 't': 0.4, 'blob': 100, 'stuck blob': 100, 'torn blob': 64, 'torn twice': 16, 'carried lasting': 50, 'border blob': 16 }
+    expect(patchOf(row)).toBeUndefined()
+    expect(patchOf({ ...row, 'torn twice': 17 })).toMatch(/^a tear of 17/)
+  })
+  it('a non whole output with no counts is an error, never a pass', () => {
+    expect(() => gateOf(10).feed([{ t: 0.4 }])).toThrow('no counts')
+  })
+})
+
+describe("Python's numbers", () => {
+  it("'.nf' and '.n%': an exact half to the even digit, as Python writes it (toFixed takes the larger)", () => {
+    // every expected string is Python 3's own (f'{x:.nf}', f'{x:.n%}')
+    expect(pyFixed(0.125, 2)).toBe('0.12')
+    expect(pyFixed(0.375, 2)).toBe('0.38')
+    expect(pyFixed(0.25, 1)).toBe('0.2')
+    expect(pyFixed(0.5, 0)).toBe('0')
+    expect(pyFixed(2.5, 0)).toBe('2')
+    expect(pyFixed(1.005, 2)).toBe('1.00')
+    expect(pyPercent(0.00125, 2)).toBe('0.12%')
+    expect(pyPercent(0.0125, 1)).toBe('1.2%')
+    // 49 of 400 judged: 0.1225 times 100 is 12.25 exactly in doubles
+    expect(pyPercent(49 / 400, 1)).toBe('12.2%')
+    expect(one({}, [49, 400]).why).toBe('refused: 12.2% of the motions are taken back by the next frame, over 10%')
+    expect(pyPercent(0.1, 0)).toBe('10%')
+    expect(pyPercent(0.005, 1)).toBe('0.5%')
+  })
+  it("sum(): Neumaier's compensated sum (Python 3.12 on), not a running sum", () => {
+    const v = [3.124503711315896e-10, 0.3061710596084595, 6.268057739511335e-10]
+    // Python: sum(v) / 3 == 0.10205702018257186; a running sum gives ...189
+    expect(pySum(v) / 3).toBe(0.10205702018257186)
+    expect(decide(v.map((x, i) => out(0.4 * (i + 1), { 'made up': x }))).scores['made up']).toBe(0.10205702018257186)
+    expect(pySum([])).toBe(0)
+  })
+})
+
+/** Every refusal of a moved attempt in the seven runs (1884 to 1890 at ab37ef6), with numbers that give its words
+ * under Python's own format (out/agents/hostrules/fixture.py made them from the words; the runs keep no score of a
+ * refused attempt). */
+type Refusal = { run: string, shot: number, words: string } & Partial<Record<'blob' | 'stuck blob' | 'carried lasting' | 'dragged' | 'judged' | 'moved', number>>
+const REFUSALS = JSON.parse(readFileSync(join(import.meta.dirname, 'refusals.json'), 'utf8')) as Refusal[]
+
+describe('the reference words of every refusal in the seven runs', () => {
+  it('90 refusals, 82 distinct, in 5 forms', () => {
+    expect(REFUSALS.length).toBe(90)
+    expect(new Set(REFUSALS.map((r) => r.words)).size).toBe(82)
+  })
+  it.each(REFUSALS.map((r) => [`${r.run} ${r.shot}`, r] as const))('%s', (_, r) => {
+    const outputs = r.blob !== undefined ? [out(0.4, { blob: r.blob })]
+      : r['stuck blob'] !== undefined ? [out(0.4, { 'stuck blob': r['stuck blob'] })]
+      : r['carried lasting'] !== undefined ? [out(0.4, { 'carried blob': r['carried lasting'] }), out(1.6, { 'carried blob': r['carried lasting'] })]
+      : r.dragged !== undefined ? [out(0.4, {}, [r.dragged, r.judged!])]
+      : [out(0.4, { moved: r.moved! })]
+    const d = decide(outputs)
+    expect(d.lines).toEqual([r.words, ...(r['carried lasting'] !== undefined ? [DOOR] : [])])
+    // the tab's `why` is the oracle's reading of the reference's
+    expect(d.why).toBe(whyOf({ frames: [0, 1], mode: 'repeat', why: ['0.00% of the frame holds still, under 0.5%: one moving image', ...d.lines] }))
+  })
+})
+
+// The reference's own rows (web/tools/analysis.py gate, design 4.2), read with the least reader: the stopped rows in
+// order (`rows`, each with `drag`, the (dragged, judged) summed after it), `scores`, `stop` (the stop row's index or
+// null), `count` and `reason` (`_attempt`'s, null when converted). A key missing is a failure, never a pass.
+const GOLDEN = process.env.CADENCE_GOLDEN ?? ''
+const GATE = join(GOLDEN, 'gate')
+const CASES = GOLDEN && existsSync(GATE) ? readdirSync(GATE).filter((n) => existsSync(join(GATE, n, 'case.json'))).sort() : []
+type GoldenRow = Row & { drag: [number, number] }
+type GoldenCase = { count: number, rows: GoldenRow[], scores: Record<string, number>, stop: number | null, reason: string | null }
+
+describe.skipIf(!CASES.length)('the golden gate rows of the reference (CADENCE_GOLDEN/gate)', () => {
+  it.each(CASES)('%s: the stop, the verdict and the words', (name) => {
+    const c = JSON.parse(readFileSync(join(GATE, name, 'case.json'), 'utf8')) as GoldenCase
+    for (const key of ['count', 'rows', 'scores', 'stop', 'reason'] as const) expect(c, `case.json has no ${key}`).toHaveProperty(key)
+    let before: [number, number] = [0, 0]
+    const outputs: Output[] = c.rows.map((r) => {
+      // the row's own counts; the gate makes `torn twice` and `carried lasting` itself
+      const { drag, ...row } = r
+      const o: Output = { t: row.t, drag: [drag[0] - before[0], drag[1] - before[1]], counts: row }
+      before = drag
+      return o
+    })
+    // dragged motions after the last row (whole instants at the end): the rest of the scores' sums
+    const judged = c.scores.judged!, dragged = Math.round(c.scores.dragged! * judged)
+    outputs.push({ t: Math.floor(c.rows.at(-1)?.t ?? 0) + 1, drag: [dragged - before[0], judged - before[1]] })
+    const d = decide(outputs, undefined, c.count)
+    expect(d.stop ?? null).toBe(c.stop)
+    expect(d.rows.map((r) => [r['torn twice'], r['carried lasting']])).toEqual(c.rows.map((r) => [r['torn twice'], r['carried lasting']]))
+    for (const key of ['made up', 'moved', 'dragged', 'judged'] as const) expect(d.scores[key], key).toBe(c.scores[key])
+    expect(d.lines[0] ?? null).toBe(c.reason)
+    expect(d.verdict).toBe(c.reason === null ? 'moved' : 'repeat')
+  })
+})

@@ -3655,3 +3655,42 @@ WHAT THE CARD MUST RUN (the lead; these files unchanged): tests/render.gpu.test.
 count as before: the outputs to the bit, the tab's frames, the canvas, and on the AMD part every submit under 100 ms),
 tests/analyse/equal.gpu.test.ts, tests/analyse/contract.gpu.test.ts and tests/play.gpu.test.ts. The record shows the player's calls are the same; it
 cannot show what the card does with them, nor timings, nor Chrome's own memory for a pipeline.
+
+## The calm repeat, Log Horizon with the guard, the view copy after a seek (the lead, 2026-12-11)
+
+Three measurements on the card at af9a153 (web/src equal to 39ca796's), no code changed.
+
+**The whole reference episode again, on a calm machine** (banou-pc `out/agents/lead/arms/ep-whole-on-af9a153`, 8 Dec
+14:48 to 15:12, load 0.8 to 4.8; 2 cores, the tab's linking on every shot): the same answer as the run at 39ca796 under
+load. Not ended, never caught, everything analysed 962 s after Play; the lead 179 s at 5 minutes, 383 at 10, the
+least after the first two minutes 44 s; 0 late, 0 dropped, 8 of 8 moved shots converted; the GPU process 7,563 MiB at
+its peak; linking 54.3 ms a linked frame (chains 27.8, tracks 12.6, third read 7.3, order 4.2, cells 2.2, second read
+0.2). The seeks arm at af9a153 (20 seeks): no failure, 0 late, 0 dropped, not ended.
+
+**Log Horizon, whole, 2 cores, the linking with its guard** (`shadow: true`: what a viewer's tab does; `linkIn` gives a
+shot up when its linking would not end before it is due; `arms/lh-whole-true-af9a153`, 11 Dec 02:13 to 02:38, load 2.2
+to 14.6):
+
+| | |
+|---|---|
+| ended | no; the whole film analysed 1,410 s after Play |
+| late, dropped | 0, 0 |
+| the lead | 6 s at 1 minute, 2.8 at 2, 11 at 5, 52 at 10, 67 at 15, 60 at 20; least after two minutes 1.7 s |
+| shots to link | 334: 165 linked (10,118 frames), 169 given up as behind (11,001 frames) |
+| linking, ms a linked frame | 55.6: chains 22.5, tracks 15.4, third read 10.1, order 5.5, cells 1.9, second read 0.2 |
+| the tab's stages | moved 47, layers 47, none 59, under 8, long 4, behind 169; equal to the reference's on 145 |
+| the record's 59 moved entries | the tab reaches moved on 35, gives up 22, says layers on 2 |
+| GPU process, peak | 7,950 MiB (242 under the bound of 8,192) |
+
+So the guard does what it was built for (the analysis is never caught and never ended on a film where 70% of the
+frames need linking), and its price is plain: with the tab deciding alone, Log Horizon on 2 cores would convert at most
+35 of the 59 shots the reference converts. Every ms taken off a linked frame raises that count. The peak is 387 MiB
+over the reference episode's: the room slice 6's gate must pay for by letting float32 frames go (the design's 2.2 (5))
+is smaller on this film.
+
+**The view copy after a click on the bar** (`out/view/web` at af9a153 against the copy at d91eea1, the first click
+check alternated twice, 11 Dec 02:45 to 02:52, load 6.5 to 8; `out/agents/lead/view-ab-1211.txt`): shots converted in
+the 45 s after the click: 3 and 3, then 1 and 0; 0 late and no shot fallen back in all four. The single check before
+(01:55, another project's tests on the machine) had 2 converted and one fallen back as behind. How many shots convert
+right after a seek depends on how fast the analysis gets ahead of the play head again, and under load it varies from
+run to run in both copies: the seek repair (30cd921) is not the cause.

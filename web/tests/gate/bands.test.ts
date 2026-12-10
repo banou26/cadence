@@ -65,6 +65,18 @@ describe('the gate with bands', () => {
     expect(lasting(45).verdict).toBe('moved')
     expect(lasting(46).why).toMatch(/^refused: within 5 of 50: a drawing of 46 pixels/)
   })
+  it("a stop only a band made refuses in the band's words, never the reference's of the rows it cut short", () => {
+    // the reference keeps all eleven rows and converts (made up 0.18%, dragged 10 of 550); the tab stops at the first,
+    // whose made up share and dragged motions alone cross WHOLE and DRAGGED
+    const rest = Array.from({ length: 10 }, (_, i) => out(0.8 + 0.4 * i, {}, [0, 50]))
+    const made = [out(0.4, { 'stuck blob': 97, 'made up': 0.02 }), ...rest]
+    const dragged = [out(0.4, { 'stuck blob': 97 }, [10, 50]), ...rest]
+    const stuck = 'refused: within 5 of 100: a patch of 97 pixels held in place though the frames show them moving, in a 15 px window, over 100'
+    for (const c of [made, dragged]) {
+      expect(decide(c, REFERENCE).verdict).toBe('moved')
+      expect(decide(c, banded({ 'stuck blob': 5 }))).toMatchObject({ stop: 0, why: stuck })
+    }
+  })
   it('dragged: judged at `JUDGED - band` refuses (>=), dragged at `DRAGGED - band` does not (>)', () => {
     const end = banded({ dragged: 0.01, judged: 2 }).end
     const s = (dragged: number, judged: number) => end({ ...scores, dragged, judged }, 10)
@@ -89,8 +101,10 @@ describe('the gate with bands', () => {
   })
   it("the reference's words come first, then the bands in the reference's order", () => {
     const end = banded({ 'blob': 5, 'made up': 0.005 }).end
-    // the tab's dragged crosses the bound itself: the reference's words, though a band holds the blob
-    expect(end({ ...scores, blob: 99, dragged: 0.5, judged: 50 }, 1)).toMatch(/^50\.0% of the motions/)
+    // the tab's dragged crosses the bound itself: the reference's words, the blob outside its band
+    expect(end({ ...scores, blob: 95, dragged: 0.5, judged: 50 }, 1)).toMatch(/^50\.0% of the motions/)
+    // a blob inside its band stopped the rows there: their dragged share is not the attempt's, the band's words
+    expect(end({ ...scores, blob: 99, dragged: 0.5, judged: 50 }, 1)).toMatch(/^within 5 of 100: a patch of 99/)
     expect(end({ ...scores, 'blob': 99, 'made up': 0.006 }, 1)).toMatch(/^within 5 of 100: a patch of 99/)
     expect(end({ ...scores, 'made up': 0.006 }, 1)).toMatch(/^within 0.5% of 1.0%: made up 0.60%/)
   })

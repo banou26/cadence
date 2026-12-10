@@ -4,7 +4,8 @@
  * a strict bound `v > B` is refused at `v > B - band`, `v >= B` at `v >= B - band`, `v < B` at `v < B + band`. Every
  * band is 0 by default and on the reference's frames, where the rules are the reference's to the bit. A refusal only a
  * band makes says so (`within <band> of <bound>: <the reference's words of the tab's value>`), so it is never taken for
- * the reference's; where the tab's own value crosses the bound, the words are the reference's alone. */
+ * the reference's; where the tab's own value crosses the bound, the words are the reference's alone, unless a stop
+ * inside a patch band cut the rows short (then the band's words, `banded`). */
 
 import type { Order } from './order.ts'
 import type { PatchKey, Row, Rules, Scores } from './moved.ts'
@@ -32,14 +33,15 @@ const patchBand = (made: Row | Scores, bands: GateBands) => {
 }
 
 /** The tab's rules with `bands`: the reference's first (its words), then each bound widened by its band in the same
- * order (the tab's words). The stop fires at a row inside a patch band too: such an attempt is refused anyway. */
+ * order (the tab's words). The stop fires at a row inside a patch band too: such an attempt is refused anyway. A patch
+ * inside its band is told before the reference's dragged, WHOLE and nothing to gain: a score's patch is a row's maximum
+ * or running value, so it means the stop fired at such a row, and the rows it cut short are not the attempt's (their
+ * means and sums can cross where the whole attempt's do not), so only the band refuses. */
 export const banded = (bands: GateBands = {}): Rules => ({
   stop: (row) => patchOf(row) ?? patchBand(row, bands),
   end: (s, rows) => {
-    const own = problemOf(s) ?? gainOf(s, rows)
+    const own = patchOf(s) ?? patchBand(s, bands) ?? problemOf(s) ?? gainOf(s, rows)
     if (own !== undefined) return own
-    const patch = patchBand(s, bands)
-    if (patch !== undefined) return patch
     const bj = bands.judged ?? 0, bd = bands.dragged ?? 0
     if (s.judged >= JUDGED - bj && s.dragged > DRAGGED - bd) {
       return within(share(bd), `${pyPercent(DRAGGED, 0)} (judged within ${bj} of ${JUDGED})`, draggedSays(s.dragged))

@@ -18,7 +18,7 @@ import { axisOf, isTranslation, mul, normalized, taps } from '../record/track.ts
 import arithmetic from '../wgsl/arithmetic.wgsl?raw'
 import evidenceWgsl from '../wgsl/evidence.wgsl?raw'
 import { CH, CW, finished, frontOf, GRID, kth, noiseOf, OFF, rankOf } from './order.ts'
-import { CAP, learn, nextSubmit, packerFor, tell } from './submits.ts'
+import { AIM, CAP, learn, nextSubmit, packerFor, tell } from './submits.ts'
 
 /** every 7th of a frame's pixels at most: tau's list a pair */
 const LIST = Math.ceil((W * H) / 7)
@@ -109,8 +109,8 @@ export const tabTable = (repair: Repair) => {
  * `stats`: `submits` every submit (each paced, `paced`, and awaited); `reads` the calls' read-backs (one a call, riding
  * in its last submit where the card packs, else a submit of their own); `timed` the submits measured (all but the
  * reads' own); `bands` the passes; `gpuMs` and `longestGpu` the submits' card time (the GPU's clock from a submit's
- * first pass to its last's end, else the wall from submit to work done), summed and the longest; `longestOf` a kind's
- * longest band; `perRow` its slowest ms a row; `over` the packs that ran over their estimate; `waitMs` the walls from
+ * first pass to its last's end, else the wall from submit to work done), summed and the longest; `long` the submits
+ * over twice the aim (the stop rule of the packing's timing run); `longestOf` a kind's longest band; `perRow` its slowest ms a row; `over` the packs that ran over their estimate; `waitMs` the walls from
  * submit to the data mapped; `readBytes` the bytes mapped. */
 export const orderOn = async (g: Gpu, table: Float32Array, opt: { tab?: boolean, pace?: Pace, perRow?: Record<string, number>, packer?: Packer } = {}) => {
   const { device } = g
@@ -123,7 +123,7 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: { tab?: boolean,
   const diff = storage(device, W * H * 16)
   const masks = storage(device, 2 * W * H * 4)
   const rows = storage(device, (2 * H * 16 + 2 * H + 16) * 4)
-  const stats = { reads: 0, submits: 0, paced: 0, waitMs: 0, readBytes: 0, timed: 0, longestGpu: 0, gpuMs: 0, longestOf: {} as Record<string, number>, perRow: opt.perRow ?? {} as Record<string, number>, wall: 0, bands: 0, over: 0 }
+  const stats = { reads: 0, submits: 0, paced: 0, waitMs: 0, readBytes: 0, timed: 0, longestGpu: 0, gpuMs: 0, longestOf: {} as Record<string, number>, perRow: opt.perRow ?? {} as Record<string, number>, wall: 0, bands: 0, over: 0, long: 0 }
   const packer = opt.packer ?? packerFor()
   const query = g.timestamps ? device.createQuerySet({ type: 'timestamp', count: 2 }) : undefined
   const resolved = query && device.createBuffer({ size: 16, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC })
@@ -186,6 +186,7 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: { tab?: boolean,
       stats.bands++
       stats.gpuMs += ms
       stats.longestGpu = Math.max(stats.longestGpu, ms)
+      if (ms > 2 * AIM) stats.long++
       stats.longestOf[kind] = Math.max(stats.longestOf[kind] ?? 0, ms)
       learn(stats.perRow, units, [band], [ms])
       if (query) tell(packer, units, [band], [ms], ms, band.est)
@@ -227,6 +228,7 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: { tab?: boolean,
       stats.bands += n
       stats.gpuMs += whole
       stats.longestGpu = Math.max(stats.longestGpu, whole)
+      if (whole > 2 * AIM) stats.long++
       bands.forEach((b, i) => { const k = units[b.unit]!.kind; stats.longestOf[k] = Math.max(stats.longestOf[k] ?? 0, ms[i]!) })
       if (n > 1 && whole > sum) stats.over++
       learn(stats.perRow, units, bands, ms)

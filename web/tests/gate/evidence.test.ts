@@ -164,5 +164,15 @@ describe('the evidence\'s calls', () => {
     expect(s.gpuMs).toBeGreaterThan(s.bands * 0.2)
     expect(s.longestGpu).toBeGreaterThan(2 * Math.max(...bands))
     expect(s.submits).toBeGreaterThan(3)
+    expect(stats.map((x) => x.long)).toEqual([0, 0, 0, 0])
+  })
+
+  it('a pack over twice the aim is counted, and the card packs no more: 4daadee\'s submits', async () => {
+    // 70 ms between two passes (the player's frames drawn inside a pack)
+    const { calls, stats } = await run({ ...CARDS.fast, gap: 70_000_000 }, SHOTS)
+    expect(stats[0]!.long).toBe(1)
+    expect(stats.slice(1).map((x) => x.long)).toEqual([0, 0, 0])
+    expect(shotsOf(calls).slice(1).map((s) => count(s, 'submit'))).toEqual([32, 79, 167])
+    expect(shotsOf(calls).slice(1).map((s) => count(s, 'onSubmittedWorkDone'))).toEqual([31, 76, 160])
   })
 })

@@ -356,7 +356,8 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
           return out(stageOf(done.order, done.reason), done.reason, { tracks: briefs, tau: noise.tau, shares })
         } finally {
           tally(o.stats)
-          add('order', o.stats, CARD)
+          // (speed-ev) one evidence a shot: its longest submit and those over twice the aim are the shot's own
+          add('order', o.stats, [...CARD, 'bands', 'over', 'longestGpu', 'long'])
           o.destroy()
         }
       } finally {

@@ -130,7 +130,8 @@ describe('the evidence\'s calls', () => {
     // 4daadee: every band its own submit and every call's reads one more (31 + 1 for tau, 47 + 1 + 9 + 1 or 41 + 1 + 9 +
     // 1 a track); now the cold shot's first bands go alone, then each call is one submit
     expect(was.map((s) => count(s, 'submit'))).toEqual([86, 32, 79, 167])
-    expect(after.map((s) => count(s, 'submit'))).toEqual([22, 1, 3, 7])
+    // (the review of 44821cc) a kind packs once a unit of it has run whole: the cold shot's first unit of each kind alone
+    expect(after.map((s) => count(s, 'submit'))).toEqual([27, 1, 3, 7])
     for (const s of after.slice(1)) {
       expect(count(s, 'onSubmittedWorkDone')).toBe(0)
       expect(count(s, 'mapAsync')).toBe(count(s, 'submit'))
@@ -140,6 +141,18 @@ describe('the evidence\'s calls', () => {
       const heads = c.filter((l) => l === 'pace' || l.startsWith('submit')).map((l) => l.split(' ')[0])
       expect(heads.join(' ')).toBe('pace submit '.repeat(heads.length / 2).trim())
     }
+  })
+
+  it('on Chrome\'s clock of steps too: 1 + 2 T once warm, where a first band read as one step had stopped the packing', async () => {
+    const p = packerFor()
+    const { calls } = await run(CARDS['fast-step'], SHOTS, p)
+    // 4daadee: 103, 32, 79, 167; the packing reading a band of 64 rows read as one step as its unit's 1.1 ms: 100, 31, 76,
+    // 160
+    expect(shotsOf(before('fast-step')).map((s) => count(s, 'submit'))).toEqual([103, 32, 79, 167])
+    expect(shotsOf(calls).map((s) => count(s, 'submit')).slice(1)).toEqual([1, 3, 7])
+    expect(p.room()).toBeGreaterThan(10)
+    // each 1080-row kind's unit as at most 0.4 ms (the 5090's 0.1 to 0.3, a step a band more)
+    for (const k of ['warpRows', 'warpColumns', 'noiseDiff', 'lightDiff', 'pairBits', 'frontCounts']) expect(1080 * p.units[k]!.per).toBeLessThan(0.4)
   })
 
   it('the stats of a packed shot', async () => {
@@ -160,12 +173,14 @@ describe('the evidence\'s calls', () => {
   })
 
   it('a pack\'s card time runs from its first pass to its last: the time between them counted, and a pack over its estimate', async () => {
-    // 0.2 ms between two passes: about as much as a band
-    const { stats } = await run({ ...CARDS.fast, gap: 200_000 }, SHOTS)
+    // 1 ms between two passes: about five bands (a pack is estimated a step over its bands' readings, and kept to within
+    // 1.5 times and 1 ms)
+    const { stats } = await run({ ...CARDS.fast, gap: 1_000_000 }, SHOTS)
     const s = stats[2]!
     const bands = Object.values(s.longestOf)
     expect(s.over).toBeGreaterThan(0)
-    expect(s.gpuMs).toBeGreaterThan(s.bands * 0.2)
+    // a pack of n bands holds n - 1 gaps
+    expect(s.gpuMs).toBeGreaterThan((s.bands - s.timed) * 1)
     expect(s.longestGpu).toBeGreaterThan(2 * Math.max(...bands))
     expect(s.submits).toBeGreaterThan(3)
     expect(stats.map((x) => x.long)).toEqual([0, 0, 0, 0])

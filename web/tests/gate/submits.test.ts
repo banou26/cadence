@@ -1,9 +1,10 @@
-import type { Band, Packer, Unit } from '../../src/gate/submits.ts'
+import type { Band, Packer, Unit, Whole } from '../../src/gate/submits.ts'
 
 import { describe, expect, it } from 'vite-plus/test'
 
 import { H } from '../../src/host.ts'
-import { CAP, learn, nextSubmit, packerFor, tell } from '../../src/gate/submits.ts'
+import { STEP } from '../../src/pace.ts'
+import { CAP, learn, nextSubmit, packerFor, tell, wholeOf } from '../../src/gate/submits.ts'
 
 // (speed-ev) The evidence's submits planned with no card (src/gate/submits.ts): each rule at its edge, and the plan of
 // a card that may not pack the one 4daadee's loop gave, band for band.
@@ -15,6 +16,8 @@ const fronts: Unit[] = Array.from({ length: 6 }, () => [{ kind: 'warpRows', rows
 // ms a row: the 5090's units take 0.1 to 0.3 ms, the integrated GPU's 10 to 40
 const FAST: Record<string, number> = { warpRows: 0.2 / H, warpColumns: 0.16 / H, noiseDiff: 0.12 / H, scan: 0.003, lightDiff: 0.25 / H, cellMedians: 0.15 / 27 }
 const SLOW = Object.fromEntries(Object.entries(FAST).map(([k, v]) => [k, 150 * v]))
+/** each kind's whole unit read in one band at `per` ms a row */
+const wholes = (per: Record<string, number>) => Object.fromEntries(Object.entries(per).map(([k, v]) => [k, { per: v, bands: 1 }])) as Record<string, Whole>
 // a band's ms on the card, a little more for some rows: the slowest ms a row rises inside a unit
 const msOf = (per: Record<string, number>) => (units: Unit[], b: Band) => b.rows * per[units[b.unit]!.kind]! * (1 + (b.y0 % 7) / 10)
 
@@ -22,12 +25,14 @@ const msOf = (per: Record<string, number>) => (units: Unit[], b: Band) => b.rows
 const drive = (units: Unit[], perRow: Record<string, number>, packer: Packer | undefined, ms: (u: Unit[], b: Band) => number, over = 1) => {
   const out: ReturnType<typeof nextSubmit>[] = []
   const rooms: number[] = []
+  const whole = packer && wholeOf(packer.units)
   let at = { unit: 0, y0: 0 }
   while (at.unit < units.length) {
     const room = packer ? packer.room() : 0
-    const s = nextSubmit(units, perRow, at, room)
+    const s = nextSubmit(units, perRow, at, room, packer?.units)
     const each = s.bands.map((b) => ms(units, b))
     learn(perRow, units, s.bands, each)
+    whole?.(units, s.bands, each)
     if (packer) tell(packer, units, s.bands, each, (s.bands.length > 1 ? over : 1) * each.reduce((a, x) => a + x, 0), s.sum)
     out.push(s)
     rooms.push(room)
@@ -87,26 +92,64 @@ describe('the evidence\'s submits', () => {
   })
 
   it('a kind never measured goes alone at its first rows (64, 4 cell rows for the medians), whatever the room', () => {
-    const s = nextSubmit(fronts, { warpRows: FAST.warpRows!, warpColumns: FAST.warpColumns! }, { unit: 0, y0: 0 }, 30)
+    const warps = { warpRows: FAST.warpRows!, warpColumns: FAST.warpColumns! }
+    const s = nextSubmit(fronts, warps, { unit: 0, y0: 0 }, 30, wholes(warps))
     expect(s.bands.map((b) => b.unit)).toEqual([0, 1, 2, 3])
-    const light = nextSubmit(fronts, { warpRows: FAST.warpRows! }, s.next, 30)
+    const light = nextSubmit(fronts, { warpRows: FAST.warpRows! }, s.next, 30, wholes(warps))
     expect(light.bands).toEqual([{ unit: 4, y0: 0, rows: 64, est: Infinity }])
-    const cells = nextSubmit(fronts, { ...FAST, cellMedians: 0 }, { unit: 5, y0: 0 }, 30)
+    const { cellMedians: _, ...noCells } = FAST
+    const cells = nextSubmit(fronts, { ...FAST, cellMedians: 0 }, { unit: 5, y0: 0 }, 30, wholes(noCells))
     expect(cells.bands).toEqual([{ unit: 5, y0: 0, rows: 4, est: Infinity }])
+    // (the review of 44821cc) and so does a kind with an ms a row but no unit read whole: its band as the rows cut it
+    const rest = nextSubmit(fronts, { ...FAST }, { unit: 4, y0: 64 }, 30, wholes(warps))
+    expect(rest.bands).toEqual([{ unit: 4, y0: 64, rows: H - 64, est: Infinity }])
+  })
+
+  it('on Chrome\'s clock of steps a unit is a step a band more than it reads, of its fewest bands, and a lone band that cannot say on which side of 1 ms its unit lies tells nothing', () => {
+    // the 5090's warp of 0.2 ms: its first 64 rows (0.012 ms) read one step of 0.065536 ms, the rest (0.188) 3 steps
+    const step = 0.065536
+    const p = packerFor()
+    const one: Unit[] = [{ kind: 'warpRows', rows: H }]
+    const first = { unit: 0, y0: 0, rows: 64, est: Infinity }, rest = { unit: 0, y0: 64, rows: H - 64, est: Infinity }
+    const read = wholeOf(p.units)
+    read(one, [first], [step])
+    expect(p.units).toEqual({})
+    // 1080 x one step / 64 rows is 1.1 ms, and the band may have taken 0: as a unit, from 0 to 2.2 ms
+    tell(p, one, [first], [step], step, Infinity)
+    read(one, [rest], [3 * step])
+    tell(p, one, [rest], [3 * step], 3 * step, Infinity)
+    // the unit at most 1 + 3 steps and a step each band: 0.39 ms; the rest band as its unit at most 4 steps: 0.28 ms
+    expect(p.units.warpRows!.per * H).toBeCloseTo(4 * step + 2 * STEP, 9)
+    expect(p.units.warpRows!.bands).toBe(2)
+    for (let i = 0; i < 2; i++) tell(p, one, [rest], [3 * step], 3 * step, Infinity)
+    // three lone units told, each 0.28 ms: before the review, the first band told 1.1 ms (slow) and with one more such
+    // the packing stopped for good
+    expect(p.room()).toBeCloseTo(2 * (3 * step + STEP) * H / (H - 64), 9)
+    // a unit read in one band of 3 steps: 4 steps, and only units of one band count from then on
+    const next = wholeOf(p.units)
+    next(one, [{ unit: 0, y0: 0, rows: H, est: 0 }], [3 * step])
+    expect(p.units.warpRows).toEqual({ per: (3 * step + STEP) / H, bands: 1 })
+    next(one, [first, rest], [0, 3 * step])
+    expect(p.units.warpRows).toEqual({ per: (3 * step + STEP) / H, bands: 1 })
+    // the integrated GPU's band: 64 rows of a 40 ms unit, its least 39 ms, slow
+    const q = packerFor()
+    for (let i = 0; i < 3; i++) tell(q, one, [first], [2.37], 2.37, Infinity)
+    expect(q.packs()).toBe(false)
   })
 
   it('a band estimated over 1 ms goes alone, and none joins a pack past it', () => {
     const per = { ...FAST, lightDiff: 1.2 / H }
-    const s = nextSubmit(fronts, per, { unit: 0, y0: 0 }, 30)
+    const s = nextSubmit(fronts, per, { unit: 0, y0: 0 }, 30, wholes(per))
     expect(s.bands.map((b) => b.unit)).toEqual([0, 1, 2, 3])
-    const alone = nextSubmit(fronts, per, s.next, 30)
+    const alone = nextSubmit(fronts, per, s.next, 30, wholes(per))
     expect(alone.bands.map((b) => b.unit)).toEqual([4])
-    expect(nextSubmit(fronts, per, alone.next, 30).bands[0]!.unit).toBe(5)
+    expect(nextSubmit(fronts, per, alone.next, 30, wholes(per)).bands[0]!.unit).toBe(5)
   })
 
   it('every submit within the aim, never over CAP bands, the units covered in order', () => {
     const p = warm()
-    const many: Unit[] = Array.from({ length: 300 }, () => ({ kind: 'scan', rows: 1 }))
+    // scans of 0.003 ms estimated a step over: 0.069 ms, 256 of them 17.7 ms
+    const many: Unit[] = Array.from({ length: 600 }, () => ({ kind: 'scan', rows: 1 }))
     const perRow = { ...FAST }
     const { submits } = drive([...noise, ...fronts, ...many], perRow, p, msOf(FAST))
     expect(Math.max(...submits.map((s) => s.bands.length))).toBe(CAP)
@@ -115,8 +158,9 @@ describe('the evidence\'s submits', () => {
     // units of 0.9 ms: packs of 30 ms at most
     const heavy: Unit[] = Array.from({ length: 100 }, () => ({ kind: 'heavy', rows: H }))
     const big = drive(heavy, { heavy: 0.9 / H }, p, (u, b) => b.rows * 0.9 / H).submits
-    expect(big.length).toBe(4)
-    expect(Math.max(...big.map((s) => s.sum))).toBeLessThanOrEqual(30)
+    // the first alone (its kind has no unit read whole), then 0.966 ms each a step over
+    expect(big.map((x) => x.bands.length)).toEqual([1, 31, 31, 31, 6])
+    expect(Math.max(...big.slice(1).map((s) => s.sum))).toBeLessThanOrEqual(30)
     // the 5090's noise: one submit
     expect(drive(noise, perRow, p, msOf(FAST)).submits.length).toBe(1)
   })
@@ -124,12 +168,14 @@ describe('the evidence\'s submits', () => {
   it('a cold fast card: three lone units, then packs from twice their median, growing from packs that kept to it', () => {
     const p = packerFor()
     const { submits, rooms } = drive(noise, {}, p, msOf(FAST))
-    expect(rooms.slice(0, 3)).toEqual([0, 0, 0])
-    // twice the median of 0.2, 0.2 and 0.16 ms (the first bands' units, whole)
-    expect(rooms[3]).toBeCloseTo(0.4, 2)
+    // a first band of 64 rows tells nothing (as a unit, 1.3 ms at most and 0 at least); the rest of each of the three
+    // kinds' units does, a step over: 0.207 + 0.066, 0.166 + 0.066, 0.124 + 0.066 ms on 1,016 rows
+    expect(rooms.slice(0, 6)).toEqual([0, 0, 0, 0, 0, 0])
+    // twice the median as 1,080 rows
+    expect(rooms[6]).toBeCloseTo(2 * (0.16 * 1.1 * 1016 / 1080 + STEP) * 1080 / 1016, 9)
     submits.forEach((s, k) => { if (s.bands.length > 1) expect(s.sum).toBeLessThanOrEqual(rooms[k]!) })
     expect(rooms.at(-1)).toBeGreaterThan(2)
-    expect(submits.length).toBe(12)
+    expect(submits.length).toBe(14)
     // carried to the next calls: the fronts' kinds never measured go alone, and once grown a call is one submit
     expect(drive(fronts, {}, p, msOf(FAST)).submits.length).toBeGreaterThan(1)
     const q = warm()
@@ -141,8 +187,9 @@ describe('the evidence\'s submits', () => {
     const ran = drive(noise, {}, p, msOf(FAST), 10)
     const packs = ran.submits.flatMap((s, k) => (s.bands.length > 1 ? [k] : []))
     expect(packs.length).toBeGreaterThan(5)
-    // every pack ran 10 times its bands: the room stays at twice the lone units' median (it reached 2 ms when they kept)
-    expect(Math.max(...packs.map((k) => ran.rooms[k]!))).toBeLessThanOrEqual(0.4)
+    // every pack ran 10 times its bands: the room grows once (a pack of a difference and a scan, 0.12 ms run as 1.2:
+    // within 1.5 times its 0.33 estimated and the 1 ms of leeway) and stays there (it reached 3.7 ms when they kept)
+    expect(Math.max(...packs.map((k) => ran.rooms[k]!))).toBeLessThanOrEqual(0.7)
     expect(ran.submits.length).toBe(19)
   })
 

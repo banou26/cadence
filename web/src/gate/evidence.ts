@@ -18,7 +18,7 @@ import { axisOf, isTranslation, mul, normalized, taps } from '../record/track.ts
 import arithmetic from '../wgsl/arithmetic.wgsl?raw'
 import evidenceWgsl from '../wgsl/evidence.wgsl?raw'
 import { CH, CW, finished, frontOf, GRID, kth, noiseOf, OFF, rankOf } from './order.ts'
-import { AIM, CAP, learn, nextSubmit, packerFor, tell } from './submits.ts'
+import { AIM, CAP, learn, nextSubmit, packerFor, tell, wholeOf } from './submits.ts'
 
 /** every 7th of a frame's pixels at most: tau's list a pair */
 const LIST = Math.ceil((W * H) / 7)
@@ -160,6 +160,8 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: { tab?: boolean,
    * never by the power asked for), in submits as src/gate/submits.ts plans them; then `reads` copied and read back
    * once: in the last submit where the card packs, else in a submit of their own. */
   const execute = async (units: Unit[], made: GPUBuffer[], reads: [GPUBuffer, number][]) => {
+    // each kind's slowest whole unit on the card's clock, which the packs are estimated by (never told without timestamps)
+    const whole = wholeOf(packer.units)
     // a band alone, as 4daadee: its submit, its work done, then its two stamps mapped
     const lone = async (band: Band) => {
       const kind = units[band.unit]!.kind
@@ -189,7 +191,10 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: { tab?: boolean,
       if (ms > 2 * AIM) stats.long++
       stats.longestOf[kind] = Math.max(stats.longestOf[kind] ?? 0, ms)
       learn(stats.perRow, units, [band], [ms])
-      if (query) tell(packer, units, [band], [ms], ms, band.est)
+      if (query) {
+        whole(units, [band], [ms])
+        tell(packer, units, [band], [ms], ms, band.est)
+      }
     }
     // bands packed (or one where it may not ride with others): each its own pass and pair of stamps, the stamps (and
     // in the call's last submit the reads after them) copied to one staging, one map for all: no onSubmittedWorkDone.
@@ -223,16 +228,17 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: { tab?: boolean,
       const t = new BigUint64Array(data, 0, 2 * n)
       const between = (a: bigint, b: bigint) => (b >= a ? Number(b - a) / 1e6 : wall)
       const ms = bands.map((_, i) => between(t[2 * i]!, t[2 * i + 1]!))
-      const whole = between(t[0]!, t[2 * n - 1]!)
+      const took = between(t[0]!, t[2 * n - 1]!)
       stats.timed++
       stats.bands += n
-      stats.gpuMs += whole
-      stats.longestGpu = Math.max(stats.longestGpu, whole)
-      if (whole > 2 * AIM) stats.long++
+      stats.gpuMs += took
+      stats.longestGpu = Math.max(stats.longestGpu, took)
+      if (took > 2 * AIM) stats.long++
       bands.forEach((b, i) => { const k = units[b.unit]!.kind; stats.longestOf[k] = Math.max(stats.longestOf[k] ?? 0, ms[i]!) })
-      if (n > 1 && whole > sum) stats.over++
+      if (n > 1 && took > sum) stats.over++
       learn(stats.perRow, units, bands, ms)
-      tell(packer, units, bands, ms, whole, sum)
+      whole(units, bands, ms)
+      tell(packer, units, bands, ms, took, sum)
       return ride ? data.slice(16 * n) : undefined
     }
     let at: At = { unit: 0, y0: 0 }
@@ -240,7 +246,7 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: { tab?: boolean,
     while (at.unit < units.length) {
       // a card without timestamps never packs: its measure is the wall of a submit, which a pack would blur
       const room = query ? packer.room() : 0
-      const s = nextSubmit(units, stats.perRow, at, room)
+      const s = nextSubmit(units, stats.perRow, at, room, packer.units)
       at = s.next
       if (room) rode = await packed(s.bands, s.sum, s.ride)
       else await lone(s.bands[0]!)

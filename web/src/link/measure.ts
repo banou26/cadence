@@ -60,7 +60,7 @@ const ALIGN_AIM = 40
  * against 2 to 40 estimated, 1881-3745, 1877-29984, 1877-27404) while each unit alone stays under 17 ms: there units go
  * one a submit, each timed. The 5090's quarters take 0.05 to 0.3 ms, and with no packing 1881-3745's tracks took 185 s
  * there for 7. */
-const PACK_UNIT = 1
+export const PACK_UNIT = 1
 
 /** (wire3, the review of 5c6c457, 4) How much a submit of alignments packs, by what the submits measured. A card packs
  * once three lone quarters of a job's sums are timed, and stops for the shot once two of them, and a quarter of them,

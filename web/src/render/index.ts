@@ -287,7 +287,11 @@ export const engine = async (g: Gpu, source: Source, table?: Float32Array, slots
   const still = (plan: Plan) => plan.lead.translation && plan.lead.x.whole && plan.lead.y.whole && plan.lead.x.base === 0 && plan.lead.y.base === 0
 
   /** One moved output (P must hold frame plan.n), its codes into `target` (W x H words). */
-  const output = (plan: Plan, tau: number, target: GPUBuffer, base = 0): Weighted => {
+  const output = (plan: Plan, tau: number, target: GPUBuffer, base = 0): Weighted => outputOn(plan, tau, target, base).job
+
+  /** `output`, and the plan buffer its job runs on with `current`, which throws once a later job has its slot: the gate's
+   * passes after the output read the same plan (src/gate/card.ts). */
+  const outputOn = (plan: Plan, tau: number, target: GPUBuffer, base = 0) => {
     const s = writePlan(plan.n, plan, tau, base)
     const passes: [string, GPUBindGroup, [number, number?]][] = []
     let moved = movedBuffer
@@ -306,10 +310,11 @@ export const engine = async (g: Gpu, source: Source, table?: Float32Array, slots
       passes.push(['borderA', b, groups], ['borderB', b, groups])
     }
     passes.push(['codes', group(s, { moved, v: sideV, n: sideN, out: target }), frame16])
-    return [(pass) => {
+    const job: Weighted = [(pass) => {
       current(s)
       for (const [entry, b, groups] of passes) run(pass, entry, b, groups)
     }, 1]
+    return { job, plan: s.plan, current: () => current(s) }
   }
 
   /** The written picture of the output just made, as uint16 into `target` (W x H x 2 words): for the tests. */
@@ -342,13 +347,14 @@ export const engine = async (g: Gpu, source: Source, table?: Float32Array, slots
   }
 
   return {
-    put, putFromCard, inStore, forget, prepare, output, u16, repeated, setColour, destroy,
+    put, putFromCard, inStore, forget, prepare, output, outputOn, u16, repeated, setColour, destroy,
     /** What the gate's passes and the tests read of the output just made: the border's side buffers (v and flags, then
      * near or what is written), the moved picture (P itself when the lead does not move: `movedOf`), P (frame n's
-     * working values), the border's judging, and the store (frame m in layer `layerOf(m)`). */
-    sides: { v: sideV, n: sideN, moved: movedBuffer, P, tally, store: view },
+     * working values), the border's judging, and the store (frame m in layer `layerOf(m)`); `table` and `colour`, what
+     * texel() reads a frame through. */
+    sides: { v: sideV, n: sideN, moved: movedBuffer, P, tally, store: view, table: tableBuffer, colour },
     movedOf: (plan: Plan) => (still(plan) ? P : movedBuffer),
-    layerOf, buffer, source, bytes,
+    layerOf, buffer, source, bytes, slots,
   }
 }
 export type Engine = Awaited<ReturnType<typeof engine>>

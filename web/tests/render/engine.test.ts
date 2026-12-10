@@ -223,6 +223,26 @@ describe('the plan slots and the store\'s layers at their bounds', () => {
   })
 })
 
+describe('outputOn: the gate\'s passes read the output\'s own plan', () => {
+  it('its plan is the slot its job binds, and its check refuses once 8 later jobs took the slot', async () => {
+    const { g, calls } = recorder()
+    const e = await engine(g, 'tab', undefined, 8)
+    for (let n = 0; n < 12; n++) e.put(n, frame)
+    const count = calls.length
+    const o = e.outputOn(translation(5), 0.01, e.buffer(16))
+    const id = (o.plan as unknown as { id: number }).id
+    const groups = calls.slice(count).filter((c) => c.startsWith('createBindGroup'))
+    expect(groups.length).toBeGreaterThan(3)
+    expect(groups.filter((c) => !c.includes(` 3:buffer #${id} `))).toEqual([])
+    encode(g, o.job)
+    for (let n = 0; n < 7; n++) e.prepare(n)
+    expect(() => o.current()).not.toThrow()
+    e.prepare(7)
+    expect(() => o.current()).toThrow('more than 8 jobs')
+    expect(e.slots).toBe(8)
+  })
+})
+
 describe('what the gate\'s passes read', () => {
   it('the moved picture is P when the lead does not move, else its own buffer; the store\'s view and the border\'s buffers', async () => {
     const e = await engine(recorder().g, 'tab')

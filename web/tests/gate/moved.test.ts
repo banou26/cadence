@@ -1,13 +1,15 @@
 /// <reference types="node" />
 import type { Counts, Output, Row, Rules } from '../../src/gate/moved.ts'
 
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { describe, expect, it } from 'vite-plus/test'
 
 import { whyOf } from '../../src/analyse/oracle.ts'
-import { DOOR, gateOf, patchOf, pyFixed, pyPercent, pySum } from '../../src/gate/moved.ts'
+import { DOOR, gateOf, patchOf, pyFixed, pyPercent, pySum, REFERENCE } from '../../src/gate/moved.ts'
+import type { GateCase } from './gate-golden.ts'
+import { caseOf, fullRows, GATE_CASES } from './gate-golden.ts'
 
 // The host's rules of a moved attempt (src/gate/moved.ts) on made up rows: each bound at, under and over, the order of
 // the reasons, the stop, the running values; Python's numbers (its format, its sum); every refusal of a moved attempt in
@@ -195,35 +197,48 @@ describe('the reference words of every refusal in the seven runs', () => {
   })
 })
 
-// The reference's own rows (web/tools/analysis.py gate, design 4.2), read with the least reader: the stopped rows in
-// order (`rows`, each with `drag`, the (dragged, judged) summed after it), `scores`, `stop` (the stop row's index or
-// null), `count` and `reason` (`_attempt`'s, null when converted). A key missing is a failure, never a pass.
-const GOLDEN = process.env.CADENCE_GOLDEN ?? ''
-const GATE = join(GOLDEN, 'gate')
-const CASES = GOLDEN && existsSync(GATE) ? readdirSync(GATE).filter((n) => existsSync(join(GATE, n, 'case.json'))).sort() : []
-type GoldenRow = Row & { drag: [number, number] }
-type GoldenCase = { count: number, rows: GoldenRow[], scores: Record<string, number>, stop: number | null, reason: string | null }
+// The reference's own rows (web/tools/analysis.py gate, design 4.2; the reader is gate-golden.ts): every instant of
+// the attempt in order (`outputs`), the rows of the instants between source frames (stopped, and with no stop when
+// the stop fired), each `dragged` call at the output it closes on (`drags`), the scores, the stop row, the words.
+const never: Rules = { stop: () => undefined, end: REFERENCE.end }
+/** The attempt as the card would hand it over: every instant, a row's counts where the reference made a row (matched
+ * by the instant's very double), the (dragged, judged) of the call that closed at it. */
+const handed = (c: GateCase): Output[] => {
+  const byT = new Map(fullRows(c).map((r) => [r.t, r]))
+  const drag = new Map(c.drags.map((d) => [d.output, [d.dragged, d.judged] as const]))
+  const outputs = c.outputs.map((o, i): Output => ({ t: o.t, drag: drag.get(i), counts: byT.get(o.t) }))
+  // every row found its instant, and no `dragged` call points past the instants
+  expect(outputs.filter((o) => o.counts).length, 'rows matched to instants').toBe(byT.size)
+  expect(Math.max(-1, ...drag.keys())).toBeLessThan(outputs.length)
+  return outputs
+}
+const running = (rows: readonly Row[]) => rows.map((r) => [r.t, r['torn twice'], r['carried lasting']])
 
-describe.skipIf(!CASES.length)('the golden gate rows of the reference (CADENCE_GOLDEN/gate)', () => {
-  it.each(CASES)('%s: the stop, the verdict and the words', (name) => {
-    const c = JSON.parse(readFileSync(join(GATE, name, 'case.json'), 'utf8')) as GoldenCase
-    for (const key of ['count', 'rows', 'scores', 'stop', 'reason'] as const) expect(c, `case.json has no ${key}`).toHaveProperty(key)
-    let before: [number, number] = [0, 0]
-    const outputs: Output[] = c.rows.map((r) => {
-      // the row's own counts; the gate makes `torn twice` and `carried lasting` itself
-      const { drag, ...row } = r
-      const o: Output = { t: row.t, drag: [drag[0] - before[0], drag[1] - before[1]], counts: row }
-      before = drag
-      return o
-    })
-    // dragged motions after the last row (whole instants at the end): the rest of the scores' sums
-    const judged = c.scores.judged!, dragged = Math.round(c.scores.dragged! * judged)
-    outputs.push({ t: Math.floor(c.rows.at(-1)?.t ?? 0) + 1, drag: [dragged - before[0], judged - before[1]] })
-    const d = decide(outputs, undefined, c.count)
+describe.skipIf(!GATE_CASES.length)('the golden gate rows of the reference (CADENCE_GOLDEN/gate)', () => {
+  it.each(GATE_CASES)('%s: the stop, the scores, the verdict and the words', (name) => {
+    const c = caseOf(name)
+    const outputs = handed(c)
+    // in batches of 7, as the card returns them: a batch may hold rows past the stop
+    const g = gateOf(c.count)
+    for (let i = 0; i < outputs.length && !g.feed(outputs.slice(i, i + 7)); i += 7);
+    const d = g.end()
     expect(d.stop ?? null).toBe(c.stop)
-    expect(d.rows.map((r) => [r['torn twice'], r['carried lasting']])).toEqual(c.rows.map((r) => [r['torn twice'], r['carried lasting']]))
-    for (const key of ['made up', 'moved', 'dragged', 'judged'] as const) expect(d.scores[key], key).toBe(c.scores[key])
+    expect(running(d.rows)).toEqual(running(c.rows))
+    for (const key of ['made up', 'moved', 'dragged', 'judged', 'blob', 'stuck blob', 'torn blob', 'torn twice', 'carried lasting', 'border blob'] as const) expect(d.scores[key], key).toBe(c.scores[key])
+    expect(d.verdict).toBe(c.mode)
+    // choose's lines after the order's own (cli:413, 457-464): none when converted
+    expect(d.lines).toEqual(c.why.slice(1))
     expect(d.lines[0] ?? null).toBe(c.reason)
-    expect(d.verdict).toBe(c.reason === null ? 'moved' : 'repeat')
+    // `problem` is null for nothing to gain (cli:415 decides it after `problem`): the words are the reason's
+    expect(d.why).toBe(c.reason === null ? 'moved' : `refused: ${c.reason.replace(/^moved ruled out: /, '')}`)
+    if (c.problem !== null) expect(d.why).toBe(`refused: ${c.problem}`)
+    // the same attempt with no stop (the rows step 9 measures the bands on): the running values and the scores
+    if (!c.unstopped) return
+    const whole = gateOf(c.count, never)
+    whole.feed(outputs)
+    const w = whole.end()
+    expect(running(w.rows)).toEqual(running(c.unstopped.rows))
+    for (const key of ['made up', 'moved', 'dragged', 'judged', 'blob', 'stuck blob', 'torn blob', 'torn twice', 'carried lasting', 'border blob'] as const) expect(w.scores[key], `unstopped ${key}`).toBe(c.unstopped.scores[key])
+    expect(w.why).toBe(`refused: ${c.unstopped.problem}`)
   })
 })

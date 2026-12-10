@@ -201,12 +201,15 @@ describe('the reference words of every refusal in the seven runs', () => {
 // the attempt in order (`outputs`), the rows of the instants between source frames (stopped, and with no stop when
 // the stop fired), each `dragged` call at the output it closes on (`drags`), the scores, the stop row, the words.
 const never: Rules = { stop: () => undefined, end: REFERENCE.end }
+const COUNTS = ['made up', 'moved', 'repetition', 'blob', 'ghost', 'ghost blob', 'stuck', 'stuck blob', 'torn blob', 'carried blob', 'border blob', 'held back', 'held back twice'] as const satisfies readonly (keyof Counts)[]
+const countsOf = (r: Row) => Object.fromEntries(COUNTS.map((k) => [k, r[k]])) as Counts
 /** The attempt as the card would hand it over: every instant, a row's counts where the reference made a row (matched
  * by the instant's very double), the (dragged, judged) of the call that closed at it. */
 const handed = (c: GateCase): Output[] => {
   const byT = new Map(fullRows(c).map((r) => [r.t, r]))
   const drag = new Map(c.drags.map((d) => [d.output, [d.dragged, d.judged] as const]))
-  const outputs = c.outputs.map((o, i): Output => ({ t: o.t, drag: drag.get(i), counts: byT.get(o.t) }))
+  // counts only, as a card hands them: never the reference's own running values (`torn twice`, `carried lasting`)
+  const outputs = c.outputs.map((o, i): Output => ({ t: o.t, drag: drag.get(i), counts: byT.has(o.t) ? countsOf(byT.get(o.t)!) : undefined }))
   // every row found its instant, and no `dragged` call points past the instants
   expect(outputs.filter((o) => o.counts).length, 'rows matched to instants').toBe(byT.size)
   expect(Math.max(-1, ...drag.keys())).toBeLessThan(outputs.length)

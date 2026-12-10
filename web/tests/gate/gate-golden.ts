@@ -59,7 +59,7 @@ export type GateCase = {
 }
 export type GateConstants = Record<'BLOB' | 'TORN' | 'TORN_ONCE' | 'CARRIED' | 'DRAGGED' | 'JUDGED' | 'WHOLE' | 'SLOW'
   | 'BORDER' | 'IDENTITY' | 'PERSIST' | 'WINDOW' | 'REACH' | 'CARRY' | 'NEAR' | 'ALONE' | 'TILE' | 'PEAKS' | 'PEAK'
-  | 'TEXTURED', number> & { commit: string, tile: string[] }
+  | 'TEXTURED', number> & { commit: string, tile: string[], shares: string[], patches: string[] }
 
 /** A double from Python's float.hex ('0x1.8p+3', '-0x0.0p+0', '0x0.0000000000001p-1022', 'inf', 'nan'), exactly. */
 export const fromHex = (s: string): number => {
@@ -82,6 +82,8 @@ export const constantsOf = (root = GOLDEN) =>
   JSON.parse(readFileSync(join(root, 'gate-constants.json'), 'utf8')) as GateConstants
 export const tracksOfCase = (name: string, c: GateCase, root = GOLDEN): Track[] => {
   const b = readFileSync(join(folder(name, root), 'tracks.f64'))
+  // a short file would give a shorter last track without a word (subarray clamps)
+  if (b.byteLength !== 72 * c.count * c.tracks.length) throw new Error(`${name}: tracks.f64 holds ${b.byteLength} bytes, not ${c.tracks.length} tracks of ${c.count} matrices`)
   const f64 = new Float64Array(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength))
   return c.tracks.map((t, i) => ({
     model: t.model as Track['model'], support: t.support, size: c.size, frames: c.count,

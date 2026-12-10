@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vite-plus/test'
 
+import { meanOf } from '../../src/gate/order.ts'
 import { caseOf, constantsOf, exactRow, fromHex, fullRows, GATE_CASES, gateCases, ROW_KEYS, tilesOf, tracksOfCase, wordsOf } from './gate-golden.ts'
 
 // float.hex of each, as Python 3 writes it
@@ -14,6 +15,10 @@ const DOUBLES: [number, string][] = [
   [1 / 3, '0x1.5555555555555p-2'], [5e-324, '0x0.0000000000001p-1022'], [Number.MAX_VALUE, '0x1.fffffffffffffp+1023'],
   [-2.5, '-0x1.4000000000000p+1'], [0.0031495948787778616, '0x1.9cd2de0000000p-9'], [Infinity, 'inf'],
 ]
+
+/** Which key of a row each share and each window's most is (ev:601-605), by the tool's names for the masks. */
+const SHARE = { bad: 'made up', apart: 'moved', repetition: 'repetition', ghost: 'ghost', stuck: 'stuck' } as const
+const PATCH = { carried: 'carried blob', torn: 'torn blob', bad: 'blob', ghost: 'ghost blob', stuck: 'stuck blob', border: 'border blob' } as const
 
 /** Whether a row crosses a patch bound, as cli._patch reads it for an attempt without layers (cli:299-318). */
 const patchFires = (r: GateRow, k: GateConstants) =>
@@ -91,5 +96,41 @@ describe.skipIf(!GATE_CASES.length)('the golden gate cases', () => {
     expect(c.unstopped === null).toBe(c.stop === null)
     expect(c.mode).toBe(c.reason === null ? 'moved' : 'repeat')
     expect(c.why).toEqual(c['run record'].why)
+  })
+  // (the review of 7f3b287 and e3b5be5) a row dropped or two rows swapped, a mask's count or a score's float changed, a
+  // tracks.f64 cut short: each passed the test above
+  it.for(GATE_CASES)('%s: the outputs are the instants in order, each row its output, the scores exact, the tracks whole', (name) => {
+    const k = constantsOf()
+    const c = caseOf(name)
+    expect(k.shares).toEqual(Object.keys(SHARE))
+    expect(k.patches).toEqual(Object.keys(PATCH))
+    expect(c.outputs.map((o) => o.t)).toEqual(c.instants)
+    expect(c['instants hex'].map(fromHex)).toEqual(c.instants)
+    const between = c.outputs.filter((o) => !Number.isInteger(o.t))
+    const full = fullRows(c)
+    expect(between.map((o) => o.t)).toEqual(full.map((r) => r.t))
+    const pixels = c.size[0] * c.size[1]
+    for (const o of c.outputs) {
+      const whole = Number.isInteger(o.t)
+      // a whole instant reads `bad` alone and no window (ev:567-569)
+      expect([o.shares.length, o.patches.length]).toEqual(whole ? [1, 0] : [k.shares.length, k.patches.length])
+      // a share is its mask's count over the frame, as torch takes a float32 mean
+      o.shares.forEach((h, i) => expect(fromHex(h), `${o.t} ${k.shares[i]}`).toBe(meanOf(o.masks[k.shares[i]!]![0], pixels)))
+      // a window's most is no more than the mask holds, and none where the mask is empty
+      o.patches.forEach((v, i) => {
+        const count = o.masks[k.patches[i]!]![0]
+        expect(v <= count && (v > 0) === (count > 0), `${o.t} ${k.patches[i]}`).toBe(true)
+      })
+    }
+    between.forEach((o, i) => {
+      const r = exactRow(full[i]!)
+      expect(o.shares.map(fromHex)).toEqual(k.shares.map((n) => r[SHARE[n as keyof typeof SHARE]]))
+      expect(o.patches).toEqual(k.patches.map((n) => r[PATCH[n as keyof typeof PATCH]]))
+    })
+    for (const s of [c.scores, ...(c.unstopped ? [c.unstopped.scores] : [])]) {
+      for (const [key, h] of Object.entries(s.hex)) if (typeof h === 'string') expect(Object.is(fromHex(h), s[key]), `the score ${key}`).toBe(true)
+    }
+    const tracks = tracksOfCase(name, c)
+    expect(tracks.map((t) => t.matrices!.length)).toEqual(c.tracks.map(() => 9 * c.count))
   })
 })

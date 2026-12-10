@@ -1,0 +1,200 @@
+import { describe, expect, it } from 'vite-plus/test'
+
+import { H, W } from '../../src/host.ts'
+import { engine, LAYERS, SLOTS } from '../../src/render/index.ts'
+import { still, translation } from './plans.ts'
+import { encode, recorder } from './recorder.ts'
+
+// (slice 6, step 3) The engine made fit for the analyst's gate (design tabgate1 2.2 (9), (10), (15), 2.4, 3.4): an
+// engine per attempt on the analyst's own device, its pipelines made once, everything it made given back, the frames
+// it is given already on the card.
+
+const table = Float32Array.from({ length: 65536 }, (_, i) => i / 65535)
+const pipelines = (calls: string[]) => calls.filter((c) => c.startsWith('createComputePipelineAsync')).length
+const frame = new Uint8Array(64)
+
+describe('the pipelines: made once a device and source', () => {
+  it('two engines on one device make the 15 pipelines once; another source makes its own 15', async () => {
+    const { g, calls } = recorder()
+    await engine(g, 'tab')
+    expect(pipelines(calls)).toBe(15)
+    await engine(g, 'tab', undefined, 8)
+    expect(pipelines(calls)).toBe(15)
+    await engine(g, 'reference', table)
+    expect(pipelines(calls)).toBe(30)
+    await engine(g, 'reference', table)
+    expect(pipelines(calls)).toBe(30)
+  })
+
+  it('another device makes them again', async () => {
+    const one = recorder(), two = recorder()
+    await engine(one.g, 'tab')
+    await engine(two.g, 'tab')
+    expect([pipelines(one.calls), pipelines(two.calls)]).toEqual([15, 15])
+  })
+
+  it('a second engine binds the first one\'s pipelines and layout', async () => {
+    const { g, calls } = recorder()
+    const a = await engine(g, 'tab')
+    const b = await engine(g, 'tab')
+    for (const e of [a, b]) {
+      e.put(0, frame)
+      encode(g, e.prepare(0))
+    }
+    const set = calls.filter((c) => c.includes('setPipeline'))
+    expect(set.slice(2)).toEqual(set.slice(0, 2))
+    const layouts = new Set(calls.filter((c) => c.startsWith('createBindGroup ')).map((c) => c.split(' ')[3]))
+    expect(layouts.size).toBe(1)
+  })
+})
+
+describe('destroy: everything the engine made, nothing else', () => {
+  it('every buffer and the texture of this engine, none of another engine\'s or the caller\'s', async () => {
+    const { g, made } = recorder()
+    const a = await engine(g, 'tab', undefined, 8)
+    const mine = made.slice()
+    const b = await engine(g, 'tab')
+    const theirs = made.slice(mine.length)
+    const given = a.buffer(W * H * 4)
+    a.destroy()
+    expect(mine.length).toBe(1 + 1 + 1 + 5 + 6 + 8 + 1)
+    expect(mine.filter((m) => !m.destroyed)).toEqual([])
+    expect(theirs.filter((m) => m.destroyed)).toEqual([])
+    expect(made.find((m) => m.id === (given as unknown as { id: number }).id)!.destroyed).toBe(false)
+    b.destroy()
+    expect(made.filter((m) => !m.destroyed).map((m) => m.id)).toEqual([(given as unknown as { id: number }).id])
+  })
+
+  it('after it, every use of the card throws, a job made before it too; a second destroy does nothing', async () => {
+    const { g, calls } = recorder()
+    const e = await engine(g, 'tab')
+    e.put(0, frame)
+    const job = e.prepare(0)
+    e.destroy()
+    const count = calls.length
+    expect(() => e.put(1, frame)).toThrow('destroyed')
+    expect(() => e.putFromCard(1, e.buffer(16))).toThrow('destroyed')
+    expect(() => e.setColour(undefined)).toThrow('destroyed')
+    expect(() => e.prepare(0)).toThrow('destroyed')
+    expect(() => e.output(translation(0), 0.01, e.buffer(16))).toThrow('destroyed')
+    expect(() => e.repeated(0, e.buffer(16))).toThrow('destroyed')
+    expect(() => encode(g, job)).toThrow('destroyed')
+    e.destroy()
+    expect(calls.slice(count).filter((c) => !c.startsWith('createBuffer') && !c.startsWith('createCommandEncoder') && !c.startsWith('beginComputePass'))).toEqual([])
+  })
+})
+
+describe('the bytes an engine holds', () => {
+  it('the sum of what it made, at 1,920 x 1,080: 32 slots for the player, 8 for an attempt, the reference\'s frames', async () => {
+    for (const [source, slots] of [['tab', SLOTS], ['tab', 8], ['reference', SLOTS]] as const) {
+      const { g, made } = recorder()
+      const e = await engine(g, source, table, slots)
+      expect(e.bytes).toBe(made.reduce((sum, m) => sum + m.bytes, 0))
+    }
+    const store = W * H * LAYERS * 4, pictures = 5 * W * H * 16, slot = 1_006_288, small = 1024 + 80 + 6 * 16 + 1648
+    expect(store).toBe(265_420_800)
+    expect(pictures).toBe(165_888_000)
+    const tab = await engine(recorder().g, 'tab')
+    expect(tab.bytes).toBe(store + pictures + 32 * slot + small)
+    expect(tab.bytes).toBe(463_512_864)
+    const attempt = await engine(recorder().g, 'tab', undefined, 8)
+    expect(attempt.bytes).toBe(store + pictures + 8 * slot + small)
+    expect(attempt.bytes).toBe(439_361_952)
+  })
+})
+
+describe('putFromCard: a frame already on the card into the store', () => {
+  it('copies RGBA bytes into layer n mod 32, 7,680 bytes a row, one frame, in a submit of its own', async () => {
+    const { g, calls } = recorder()
+    const e = await engine(g, 'tab', undefined, 8)
+    const from = e.buffer(W * H * 4)
+    const id = (from as unknown as { id: number }).id
+    const count = calls.length
+    e.putFromCard(37, from)
+    const store = calls.find((c) => c.startsWith('createTexture'))!.split(' ')[1]
+    expect(calls.slice(count).map((c) => c.replace(/#\d+/g, (x) => (x === `#${id}` ? '#from' : x === store ? '#store' : '#'))))
+      .toEqual(['createCommandEncoder #', 'copyBufferToTexture #from 0 7680 1080 to #store [0,0,5] 1920x1080x1', 'finish # of #', 'submit #'])
+    expect(e.inStore[5]).toBe(37)
+    expect(e.layerOf(37)).toBe(5)
+    expect(() => e.layerOf(5)).toThrow('not in the store')
+  })
+
+  it('the reference\'s frames: 15,360 bytes a row', async () => {
+    const { g, calls } = recorder()
+    const e = await engine(g, 'reference', table)
+    e.putFromCard(3, e.buffer(W * H * 8))
+    expect(calls.find((c) => c.startsWith('copyBufferToTexture'))).toMatch(/ 0 15360 1080 to #\d+ \[0,0,3\] 1920x1080x1$/)
+  })
+
+  it('a frame put from the card is read as one put from the host', async () => {
+    const { g, calls } = recorder()
+    const e = await engine(g, 'tab')
+    e.putFromCard(4, e.buffer(W * H * 4))
+    encode(g, e.prepare(4))
+    expect(() => encode(g, e.prepare(5))).toThrow('frame 5 is not in the store')
+    expect(calls.filter((c) => c.includes('dispatchWorkgroups'))).toHaveLength(2)
+  })
+})
+
+describe('the plan slots and the store\'s layers at their bounds', () => {
+  it('slots: 32 by default; 8 for an attempt: 8 jobs written then encoded run, a ninth refuses the first', async () => {
+    const { g, made } = recorder()
+    const before = made.length
+    const e = await engine(g, 'tab', undefined, 8)
+    expect(made.slice(before).filter((m) => m.bytes === 1_006_288)).toHaveLength(8)
+    const player = recorder()
+    await engine(player.g, 'tab')
+    expect(player.made.filter((m) => m.bytes === 1_006_288)).toHaveLength(32)
+    for (let n = 0; n < 12; n++) e.put(n, frame)
+    const eight = Array.from({ length: 8 }, (_, n) => e.prepare(n))
+    encode(g, ...eight)
+    const nine = Array.from({ length: 9 }, (_, n) => e.prepare(n))
+    expect(() => encode(g, nine[0]!)).toThrow('more than 8 jobs')
+    encode(g, ...nine.slice(1))
+    expect(() => encode(g, ...nine.slice(1, 3))).not.toThrow()
+  })
+
+  it('the ninth job writes the first one\'s plan buffer', async () => {
+    const { g, calls } = recorder()
+    const e = await engine(g, 'tab', undefined, 8)
+    for (let n = 0; n < 9; n++) e.put(n, frame)
+    const count = calls.length
+    for (let n = 0; n < 9; n++) e.prepare(n)
+    const targets = calls.slice(count).filter((c) => c.startsWith('writeBuffer')).map((c) => c.split(' ')[1])
+    expect(new Set(targets.slice(0, 8)).size).toBe(8)
+    expect(targets[8]).toBe(targets[0])
+  })
+
+  it('the player\'s 32: 32 jobs of one submit run; 33 refuse the first', async () => {
+    const { g } = recorder()
+    const e = await engine(g, 'tab')
+    e.put(0, frame)
+    encode(g, ...Array.from({ length: 32 }, () => e.repeated(0, e.buffer(16))))
+    const jobs = Array.from({ length: 33 }, () => e.output(still(0), 0, e.buffer(16)))
+    expect(() => encode(g, ...jobs)).toThrow('more than 32 jobs')
+  })
+
+  it('a slot count that is not a whole number of at least 1 is refused', async () => {
+    for (const slots of [0, -1, 1.5, Number.NaN]) await expect(engine(recorder().g, 'tab', undefined, slots)).rejects.toThrow('plan slots')
+  })
+
+  it('layers: frame 32 evicts frame 0 from layer 0, frame 31 keeps layer 31', async () => {
+    const { g } = recorder()
+    const e = await engine(g, 'tab', undefined, 8)
+    for (let n = 0; n <= 32; n++) e.put(n, frame)
+    expect(e.layerOf(32)).toBe(0)
+    expect(e.layerOf(31)).toBe(31)
+    expect(() => e.prepare(0)).toThrow('frame 0 is not in the store (layer 0 holds 32)')
+    e.forget()
+    expect(() => e.prepare(32)).toThrow('frame 32 is not in the store (layer 0 holds -1)')
+  })
+})
+
+describe('what the gate\'s passes read', () => {
+  it('the moved picture is P when the lead does not move, else its own buffer; the store\'s view and the border\'s buffers', async () => {
+    const e = await engine(recorder().g, 'tab')
+    expect(e.movedOf(still(0))).toBe(e.sides.P)
+    expect(e.movedOf(translation(0))).toBe(e.sides.moved)
+    expect(new Set([e.sides.v, e.sides.n, e.sides.moved, e.sides.P, e.sides.tally, e.sides.store]).size).toBe(6)
+  })
+})

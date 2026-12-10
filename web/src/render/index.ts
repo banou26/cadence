@@ -30,17 +30,34 @@ const POSITION_WORDS = SIDES_AT + 3 * (W + H)
 const TALLY_WORDS = 12 + 4 * 4 * 25
 /** The longest ring of a side (RING rows of W), in workgroups of 256. */
 const RING_GROUPS = Math.ceil((8 * W) / 256)
-/** Plans in flight: every job of one submit needs its own (writeBuffer lands before the submit runs). */
-const SLOTS = 32
+/** Plans in flight by default (the player's): every job written before a submit needs its own slot, since writeBuffer
+ * lands before the submit runs. */
+export const SLOTS = 32
 
 export type Source = 'reference' | 'tab'
 
 const STORAGE = 0x80, COPY_DST = 0x08, COPY_SRC = 0x04, UNIFORM = 0x40
 
-/** The engine on one device. `source` 'reference': frames are the reference's uint16 (rgba16uint, read through its own
- * to_float table, given as `table`); 'tab': the bytes VideoFrame.copyTo gives (rgba8uint), put right by `repair`. */
-export const engine = async (g: Gpu, source: Source, table?: Float32Array) => {
-  const { device } = g
+type Pipelines = { layout: GPUBindGroupLayout, pipes: Map<string, GPUComputePipeline> }
+
+/** The render's pipelines (and their one bind group layout) on each device, by source: made by the first engine of a
+ * device and source, kept for the device's life, so that an engine made per attempt costs its buffers only. Not
+ * device.ts's `pipeline`: its pipelines have layout 'auto', these share one layout written out. A failed making is
+ * forgotten, so the next engine tries again. */
+const made = new WeakMap<GPUDevice, Map<Source, Promise<Pipelines>>>()
+
+const pipelinesOf = (device: GPUDevice, source: Source) => {
+  if (!made.has(device)) made.set(device, new Map())
+  const kept = made.get(device)!
+  if (!kept.has(source)) {
+    const p = makePipelines(device, source)
+    p.catch(() => kept.delete(source))
+    kept.set(source, p)
+  }
+  return kept.get(source)!
+}
+
+const makePipelines = async (device: GPUDevice, source: Source): Promise<Pipelines> => {
   const reference = source === 'reference'
   const code = arithmetic + '\n' + renderWgsl
   const layout = device.createBindGroupLayout({
@@ -65,7 +82,22 @@ export const engine = async (g: Gpu, source: Source, table?: Float32Array) => {
   }
   await Promise.all(['prepare', 'rows', 'columns', 'zoom', 'clearTally', 'clearRefused', 'need', 'judge', 'fill', 'borderA', 'borderB', 'codes', 'repeated', 'u16s'].map((e) => make(e)))
   await make('u16s:repeat', { REPEAT: 1 })
+  return { layout, pipes }
+}
 
+/** The engine on one device: its pipelines made once a device and source, its store and buffers its own. `source`
+ * 'reference': frames are the reference's uint16 (rgba16uint, read through its own to_float table, given as `table`);
+ * 'tab': the bytes VideoFrame.copyTo gives (rgba8uint), put right by `repair`. `slots`: the jobs that may be written
+ * before their submit (a job written past them is refused when it is encoded, never run on another job's plan).
+ * `destroy` frees every buffer and the texture it made (`bytes` of them), but not the buffers `buffer` gives: those are
+ * the caller's. After it, every call that would touch the card throws. */
+export const engine = async (g: Gpu, source: Source, table?: Float32Array, slots = SLOTS) => {
+  const { device } = g
+  const reference = source === 'reference'
+  if (!Number.isInteger(slots) || slots < 1) throw new Error(`render: ${slots} plan slots`)
+  const { layout, pipes } = await pipelinesOf(device, source)
+
+  const per = reference ? 8 : 4
   const store = device.createTexture({
     size: [W, H, LAYERS], format: reference ? 'rgba16uint' : 'rgba8uint',
     usage: 0x02 /* COPY_DST */ | 0x04 /* TEXTURE_BINDING */,
@@ -81,13 +113,22 @@ export const engine = async (g: Gpu, source: Source, table?: Float32Array) => {
   const picture = () => buffer(W * H * 16)
   const P = picture(), tmp = picture(), movedBuffer = picture(), sideV = picture(), sideN = picture()
   const dummies = Array.from({ length: 6 }, () => buffer(16))
-  const slots = Array.from({ length: SLOTS }, () => ({ plan: buffer((PLAN_WORDS + POSITION_WORDS) * 4) }))
+  // `job`: the last job written into the slot, so that a job sees at its encoding whether its plan is still there
+  const plans = Array.from({ length: slots }, () => ({ plan: buffer((PLAN_WORDS + POSITION_WORDS) * 4), job: 0 }))
   const tally = buffer(TALLY_WORDS * 4)
   const positions = new Float32Array(POSITION_WORDS)
-  let slot = 0
+  let slot = 0, jobs = 0
+  // (in the order the player's engine has always destroyed them: tests/render/calls.test.ts holds it)
+  const owned = [tableBuffer, colour, P, tmp, movedBuffer, sideV, sideN, tally, ...dummies, ...plans.map((x) => x.plan)]
+  const bytes = W * H * LAYERS * per + owned.reduce((sum, b) => sum + b.size, 0)
+  let destroyed = false
+  const alive = () => {
+    if (destroyed) throw new Error('render: the engine was destroyed')
+  }
 
   /** The repair of the tab's frames (ignored for the reference's). */
   const setColour = (repair?: Repair) => {
+    alive()
     const data = new Float32Array(20)
     if (repair && !reference) {
       const { m, o } = repairMatrix(repair)
@@ -100,8 +141,19 @@ export const engine = async (g: Gpu, source: Source, table?: Float32Array) => {
 
   /** Frame `n` into its layer: RGBA bytes (tab) or 4 uint16 a pixel (reference). */
   const put = (n: number, data: Uint8Array | Uint16Array) => {
+    alive()
     const layer = n % LAYERS
-    device.queue.writeTexture({ texture: store, origin: [0, 0, layer] }, data, { bytesPerRow: W * (reference ? 8 : 4), rowsPerImage: H }, [W, H, 1])
+    device.queue.writeTexture({ texture: store, origin: [0, 0, layer] }, data, { bytesPerRow: W * per, rowsPerImage: H }, [W, H, 1])
+    inStore[layer] = n
+  }
+  /** Frame `n` into its layer from a buffer on this device that holds it as `put` takes it (COPY_SRC), copied in a
+   * submit of its own: in the queue's order with `put`'s writes and the jobs submitted after it. */
+  const putFromCard = (n: number, from: GPUBuffer) => {
+    alive()
+    const layer = n % LAYERS
+    const encoder = device.createCommandEncoder()
+    encoder.copyBufferToTexture({ buffer: from, bytesPerRow: W * per, rowsPerImage: H }, { texture: store, origin: [0, 0, layer] }, [W, H, 1])
+    device.queue.submit([encoder.finish()])
     inStore[layer] = n
   }
   /** Nothing in the store any more: a new shot or range whose frames are numbered from 0 again. */
@@ -133,8 +185,10 @@ export const engine = async (g: Gpu, source: Source, table?: Float32Array) => {
   /** The plan's words, into the next slot; `n` the frame whose layer is `plan.layer`. A plan's frames are its shot's,
    * the store's are `base` + those. */
   const writePlan = (n: number, plan?: Plan, tau = 0, base = 0) => {
-    const s = slots[slot]!
-    slot = (slot + 1) % SLOTS
+    alive()
+    const s = plans[slot]!
+    slot = (slot + 1) % slots
+    s.job = ++jobs
     const words = new ArrayBuffer(PLAN_WORDS * 4)
     const u = new Uint32Array(words), f = new Float32Array(words), i = new Int32Array(words)
     f[0] = 0
@@ -189,7 +243,13 @@ export const engine = async (g: Gpu, source: Source, table?: Float32Array) => {
       if (plan.sides) device.queue.writeBuffer(s.plan, (PLAN_WORDS + SIDES_AT) * 4, positions, SIDES_AT, 3 * (W + H))
     }
     device.queue.writeBuffer(s.plan, 0, words)
-    return s
+    return { plan: s.plan, slot: s, job: s.job }
+  }
+  type Written = ReturnType<typeof writePlan>
+  /** Checked as a job is encoded: its submit runs on the slot's plan as it is then. */
+  const current = (s: Written) => {
+    alive()
+    if (s.slot.job !== s.job) throw new Error(`render: more than ${slots} jobs written before this one was encoded: its plan slot holds a later one's`)
   }
 
   const group = (s: { plan: GPUBuffer }, b: { src?: GPUBuffer, dst?: GPUBuffer, moved?: GPUBuffer, v?: GPUBuffer, n?: GPUBuffer, out?: GPUBuffer }) =>
@@ -217,6 +277,7 @@ export const engine = async (g: Gpu, source: Source, table?: Float32Array) => {
     const bindGroup = group(s, { dst: P })
     const clear = group(s, { out: tally })
     return (pass) => {
+      current(s)
       run(pass, 'prepare', bindGroup, frame16)
       run(pass, 'clearTally', clear, [Math.ceil(TALLY_WORDS / 256)])
     }
@@ -245,7 +306,10 @@ export const engine = async (g: Gpu, source: Source, table?: Float32Array) => {
       passes.push(['borderA', b, groups], ['borderB', b, groups])
     }
     passes.push(['codes', group(s, { moved, v: sideV, n: sideN, out: target }), frame16])
-    return [(pass) => { for (const [entry, b, groups] of passes) run(pass, entry, b, groups) }, 1]
+    return [(pass) => {
+      current(s)
+      for (const [entry, b, groups] of passes) run(pass, entry, b, groups)
+    }, 1]
   }
 
   /** The written picture of the output just made, as uint16 into `target` (W x H x 2 words): for the tests. */
@@ -253,26 +317,38 @@ export const engine = async (g: Gpu, source: Source, table?: Float32Array) => {
     const s = writePlan(plan.n, plan, 0, base)
     const moved = still(plan) ? P : movedBuffer
     const b = group(s, { moved, v: sideV, n: sideN, out: target })
-    return (pass) => run(pass, 'u16s', b, frame16)
+    return (pass) => {
+      current(s)
+      run(pass, 'u16s', b, frame16)
+    }
   }
 
   /** A repeated frame (P must hold it): its codes, or its uint16 values. */
   const repeated = (n: number, target: GPUBuffer, values = false, base = 0): Weighted => {
     const s = writePlan(n, undefined, 0, base)
     const b = group(s, { src: P, out: target })
-    return (pass) => run(pass, values ? 'u16s:repeat' : 'repeated', b, frame16)
+    return (pass) => {
+      current(s)
+      run(pass, values ? 'u16s:repeat' : 'repeated', b, frame16)
+    }
   }
 
+  /** Frees what the engine made; again, nothing. */
   const destroy = () => {
-    for (const b of [tableBuffer, colour, P, tmp, movedBuffer, sideV, sideN, tally, ...dummies, ...slots.map((x) => x.plan)]) b.destroy()
+    if (destroyed) return
+    destroyed = true
+    for (const b of owned) b.destroy()
     store.destroy()
   }
 
   return {
-    put, inStore, forget, prepare, output, u16, repeated, setColour, destroy,
-    /** for the tests: the border's side buffers (v and flags, then near or what is written) and the moved picture */
-    sides: { v: sideV, n: sideN, moved: movedBuffer, P, tally },
-    buffer, source,
+    put, putFromCard, inStore, forget, prepare, output, u16, repeated, setColour, destroy,
+    /** What the gate's passes and the tests read of the output just made: the border's side buffers (v and flags, then
+     * near or what is written), the moved picture (P itself when the lead does not move: `movedOf`), P (frame n's
+     * working values), the border's judging, and the store (frame m in layer `layerOf(m)`). */
+    sides: { v: sideV, n: sideN, moved: movedBuffer, P, tally, store: view },
+    movedOf: (plan: Plan) => (still(plan) ? P : movedBuffer),
+    layerOf, buffer, source, bytes,
   }
 }
 export type Engine = Awaited<ReturnType<typeof engine>>

@@ -3694,3 +3694,68 @@ the 45 s after the click: 3 and 3, then 1 and 0; 0 late and no shot fallen back 
 (01:55, another project's tests on the machine) had 2 converted and one fallen back as behind. How many shots convert
 right after a seek depends on how fast the analysis gets ahead of the play head again, and under load it varies from
 run to run in both copies: the seek repair (30cd921) is not the cause.
+
+## The evidence's bands packed: one awaited map a call on the 5090 (speed step 1; speed-ev, 2026-12-11)
+
+Why: on Log Horizon whole on 2 cores (11 Dec), linking cost 55.6 ms a linked frame (order 5.5) and 169 of 334 shots
+were given up as behind. What costs is the awaited round trip, 2.5 to 2.7 ms alone and 3.7 to 5.9 in play whatever the
+submit holds, and the evidence (src/gate/evidence.ts `execute`) awaited one a band: a band's submit, its work done, its
+two stamps mapped, then one more submit for the reads. On the 5090 a unit's band is 0.1 to 0.3 ms of card time.
+
+What changed (149b4cb, 66ebf89, 9eab05a, 04d9a77, e83c184): a pure planner, src/gate/submits.ts, gives `execute` its
+next submit, and the shadow keeps its packer for its life beside `perRow`. Its rules:
+1. A band is cut as before: AIM (30 ms) at its kind's slowest ms a row seen, 64 rows (4 cell rows for the medians)
+   while the kind has no measure, a scan whole.
+2. A band of a kind never measured goes alone, and so does a band estimated over 1 ms (the alignments' PACK_UNIT).
+3. Bands ride together in their order while their estimates sum within the room of link/measure.ts `packerOf(30)`: 0
+   until three lone units read, then twice their median, growing only from packs that ran within 1.5 times their
+   estimate and 1 ms; a submit over 60 ms ends packing for the packer's life. A lone band is told to it as its whole
+   unit's ms (its ms a row times the unit's rows), so the integrated GPU's first 64 rows of a 40 ms unit read 40.
+4. No room (no timestamps, a card whose lone units read over 1 ms, or not yet three lone readings): one band a submit
+   and the reads in a submit of their own, the very calls of 4daadee. The packs' query set is made only at the first
+   pack.
+5. With room, each band is its own pass with its own two stamps in a query set of 2 x 256 (resolved into 4 KB); its
+   stamps, and in a call's last submit the reads after them, are copied to one staging and mapped once: no
+   `onSubmittedWorkDone`. A submit holds 256 bands at most; the rest go in the next. Every submit is paced first.
+The cells' read rides in the fronts' first call's last submit (the host needs the cells before the second call: it
+finishes them into the grids the second reads), the counts' in the second's, tau's in the noise's: 1 + 2 T submits a
+shot with shares once the packer has grown (T the other tracks).
+
+The stats, after: `submits` every submit, each paced (`paced`) and awaited; `reads` the calls' read-backs, one a call,
+riding or not; `timed` the submits measured (so `submits - reads` where nothing packs, `submits` where every read rode);
+`bands` the passes; `gpuMs` and `longestGpu` the submits' card time, a pack's from its first pass's start to its last's
+end (else the wall from submit to work done), summed and the longest; `long` the submits over 60 ms; `longestOf` a
+kind's longest band; `perRow` its slowest ms a row, learnt from each band's own stamps as before; `over` the packs that
+ran over their estimate; `waitMs` the walls from submit to the data mapped; `readBytes` the bytes mapped. The shadow's
+`cost.order` now also holds `bands`, `over`, `longestGpu` and `long` (one evidence a shot, so they are the shot's).
+
+How the unchanged is shown (Node, a made-up card: tests/render/recorder.ts now also plays copies, stamps, resolves and
+maps on a clock of ns a workgroup by pipeline): tests/gate/evidence.test.ts recorded at 4daadee the calls of four shots
+(a cold one with a track, then warm ones with 0, 1 and 3 other tracks) on a fast card, a slow one (150 times: units of
+18 to 37 ms, the scan 0.4, cut in bands) and one without timestamps (tests/gate/calls/, 7,487, 10,356 and 5,713 lines). Now the slow
+and timestamp-less cards make them again call for call, stats included, with the packer carried or one a shot (and
+without timestamps even with a packer a fast card grew). The fast card's calls, less encoders, submits, paces, waits,
+maps, stamps and stagings, every object renamed by first appearance, equal 4daadee's: the same pipelines, buffers,
+bytes written, bind groups, passes and dispatches in the same order, and each read's copy after them. What this cannot
+show: the card's numbers (held by order.gpu.test.ts and shadow.gpu.test.ts), and a pack's bands are cut by the ms a row
+known before it, where 4daadee cut each after the last: the made-up clock keeps band edges equal, the card may not.
+Their edges do not change a bit: every pass covers its rows alone (per pixel, or integer atomics for the counts), as
+band heights already moved with `perRow` from shot to shot since cut 3.
+
+Awaited submits a shot (made up: 8 pairs for tau, 3 sampled frames a track): no shares 32 -> 1, T = 1 79 -> 3, T = 3
+167 -> 7; the cold first shot 86 -> 22. tests/gate/order.test.ts is unchanged and green.
+
+Red with each rule undone (then put back): in tests/gate/submits.test.ts the aim, a band over 1 ms alone, a kind never
+measured alone, growth only from kept packs, no room gives 4daadee's plan, the reads only with room, the 256 cap, a
+lone band told as its whole unit; in tests/gate/evidence.test.ts a pack's bands reversed, a band one row longer, a read
+copied before the passes, the reads never riding, a pack not paced, the packs' stamps made on every card, packs not
+told to the packer, a card without timestamps packing, a pack's time as its bands' sum, `over` and `long` not counted,
+the lone path without its work done. `npm test` 544 passed, 20 skipped; `npm run check` clean.
+
+For the card (not run here, no GPU on this step): tests/gate/order.gpu.test.ts on both adapters (41 cases on the 5090;
+the integrated GPU's subset, now also holding `timed == submits - reads` and `bands == timed` there: nothing packs),
+tests/analyse/shadow.gpu.test.ts, equal.gpu.test.ts and contract.gpu.test.ts. Then the timing: tools/profile.ts on Log
+Horizon's first minute and every 6th shot, calm, arms alternated with 4daadee: `cost.order.submits` a linked frame
+(about 1.9 before, under 0.3 expected), `ms.order` a linked frame, `cost.order.longestGpu`, `long` and `over`. Stop
+(and keep only the reads riding) if any bit differs, if the 5090's evidence has two submits over 60 ms in a shot, or if
+the order's wall a frame on Log Horizon is not down by 2 ms.

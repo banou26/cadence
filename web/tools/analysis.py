@@ -12,6 +12,7 @@ git but the small constants file.
   analysis.py spread <snapshot src> <commit> <out dir> <tracks golden dir> <case name> [...]
   analysis.py order <snapshot src> <commit> <out dir> <run folder> <shot>[:<first>-<last>] [...]
   analysis.py holds <snapshot src> <run folder> <how many shots with a call>
+  analysis.py gate <snapshot src> <commit> <out dir> <run folder> [--subset <file>] [--red reason|cut] <shot>[:<first>-<last>] [...] | attempts
 
 cuts: for each range, episode.cuts run on the range alone as episode.shots runs it (episode.decode, the card), every
 small frame as `_small` made it (uint16, 3 x 270 x 480, `small.u16`), every frame's luma as `_luma` made it (float32, 135
@@ -87,8 +88,34 @@ of 0.5% (`near`: not held to a side), the order and its reason, the run's own re
 track's matrices, in order), `frames.u16` (the frames tau and the evidence read, `kept`, H x W x 3 each) and
 `fronts.bits` (each sampled frame's front, by its `mask` offset, bit i of the row-major frame in byte i >> 3 at bit i & 7).
 
+gate (rows1, slice 6 step 1): per moved attempt of a run (by its number, its frames checked when given; `attempts`: every
+shot whose first reason ends `one moving image`), its frames decoded as the run decoded them and its tracks made again
+(tracks.candidates and tracks.estimate UNCHANGED; it stops when their briefs are not the run's), then cli._attempt
+UNCHANGED as 'auto' calls it for 'moved' (check on, one piece, the run's instants, no sink): its reason, with choose's
+words around it, must be the run's `why` and its mode the run's (it stops otherwise), and a converted shot's `made up` and
+`moved` the run's to the bit. While it runs, evaluate's _share, _patch, _follows, _holds, dragged and made_up are wrapped
+(each original called and its answer returned, the wrappers taken off after each attempt): per output every mask it
+judged (`bad`, `apart`, `repetition`, `ghost`, `stuck` as _share reads them; `carried`, `torn`, `bad`, `ghost`, `stuck`,
+`border` as _patch reads them) as its count and the SHA-256 of the bool H x W as bytes, row major, with the window
+maxima and the running (dragged, judged); per change of source frame each moving track's `_follows` masks (strict, may,
+lone); each `_holds` mask; each `dragged` call's answer, made again with its tiles kept and held to it. When the stop
+fired, evaluate.made_up is called again with no stop on the same frames, tracks and instants: the stopped rows must be
+the unstopped rows up to the first that crosses a patch bound, to the bit, and the stopped outputs' masks the first of the
+unstopped ones (it stops otherwise). --red makes one check fail on purpose (`reason`: the run's reason changed; `cut`:
+the stopped rows one short). Into <out dir>/gate/<run>-<shot>/: `case.json` (the instants, tau, the tracks' briefs, the
+lead, every row of made_up with every key, stopped and, when the stop fired, unstopped (floats also as float.hex under
+`hex`), the scores of both, the stop row's index, the running (dragged, judged) after each row, problem's words, the
+reason, choose's `why`, the run's record, the outputs' masks, `follows`, `holds`, `drags` and the checks), `tracks.f64`
+(every track's matrices, in order) and `drag.f32` (every `dragged` call's tiles, 20 floats a tile, by `offset`); for a
+shot named in the --subset file (by <run>-<shot>) also `frames.u16` (every frame, H x W x 3) and `masks.bits.gz` (for
+about 30 outputs, `masks.outputs`, the masks `bad`, `ghost`, `apart`, `stuck`, `torn`, `carried`, bit i of the row-major frame in byte i >> 3 at bit i & 7, the
+unstopped attempt's when the stop fired). `gate-constants.json` beside: the bounds and constants the rows are judged by.
+A shot whose case.json is there already is passed over.
+
 Masks are written as hex of their bits, row major over the 16 x 30 block grid, bit i in byte i >> 3 at bit i & 7.
 """
+import gzip
+import hashlib
 import itertools
 import json
 import math
@@ -1235,6 +1262,281 @@ def order(src: str, commit: str, out: str, run: str, shots: list[str]) -> None:
         torch.cuda.empty_cache()
 
 
+GATE_SHARES = ('bad', 'apart', 'repetition', 'ghost', 'stuck')
+GATE_PATCHES = ('carried', 'torn', 'bad', 'ghost', 'stuck', 'border')
+GATE_KEPT = ('bad', 'ghost', 'apart', 'stuck', 'torn', 'carried')
+SWITCHED_OFF = 'layers are switched off: the held drawing is not tried under layers'
+
+
+def hexed(d: dict) -> dict:
+    """`d` as JSON with its floats exact: every float (in lists too) also as float.hex under 'hex'."""
+    out, bits = {}, {}
+    for k, v in d.items():
+        if isinstance(v, bool) or v is None or isinstance(v, (int, str)):
+            out[k] = v
+        elif isinstance(v, float):
+            out[k], bits[k] = v, v.hex()
+        elif isinstance(v, (list, tuple)) and all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in v):
+            out[k] = list(v)
+            if any(isinstance(x, float) for x in v):
+                bits[k] = [float(x).hex() for x in v]
+        elif isinstance(v, dict):
+            out[k] = hexed(v)
+        else:
+            raise TypeError((k, type(v)))
+    return out | ({'hex': bits} if bits else {})
+
+
+class GateLog:
+    """What one call of evaluate.made_up read, in order: per output its masks (count, SHA-256 of the bool H x W as
+    bytes, row major), its window maxima and the running (dragged, judged); per change of source frame the `_follows`
+    masks; per `_holds` its mask; per `dragged` call its answer and its tiles (into `tiles`, float32)."""
+    zero: dict = {}
+
+    def __init__(self, keep: bool):
+        self.outputs, self.follows, self.holds, self.drags, self.tiles, self.keep, self.bits = [], [], [], [], [], keep, []
+        self.drag = [0, 0]
+
+    def digest(self, mask, name: str | None = None):
+        assert mask.dtype == torch.bool and mask.dim() == 2, (mask.dtype, mask.shape)
+        count = int(mask.sum())
+        if count == 0:
+            if mask.shape not in GateLog.zero:
+                GateLog.zero[mask.shape] = hashlib.sha256(bytes(mask.numel())).hexdigest()
+            return count, GateLog.zero[mask.shape], None
+        a = mask.contiguous().to('cpu', torch.uint8).numpy()
+        return count, hashlib.sha256(a.tobytes()).hexdigest(), a
+
+    def output(self, t: float) -> None:
+        self.outputs.append({'t': t, 'masks': {}, 'shares': [], 'patches': [], 'drag': list(self.drag)})
+        if self.keep:
+            self.bits.append({})
+
+    def mask(self, kind: str, mask, value) -> None:
+        o = self.outputs[-1]
+        k = len(o[kind])
+        whole = o['t'] == math.floor(o['t'])
+        names = GATE_SHARES if kind == 'shares' else GATE_PATCHES
+        assert k < (1 if whole and kind == 'shares' else 0 if whole else len(names)), (o['t'], kind, k)
+        name = names[k]
+        o[kind].append(value)
+        count, sha, a = self.digest(mask)
+        if name in o['masks']:
+            assert o['masks'][name] == [count, sha], (o['t'], name)
+        else:
+            o['masks'][name] = [count, sha]
+            if self.keep and name in GATE_KEPT and a is not None:
+                self.bits[-1][name] = np.packbits(a.reshape(-1), bitorder='little')
+
+
+def gate_tiles(E, before, here, after, tau):
+    """`evaluate.dragged` made again with its tiles kept: per tile the PEAKS tops, their `there`, x, y, whether judged and
+    dragged, the tile's `textured` and the largest of `across` (float32, 20 a tile)."""
+    if min(here.shape[-2:]) < E.TILE:
+        return 0, 0, None
+    a, b, c = E._tiles(before), E._tiles(here), E._tiles(after)
+    within, across = E._surfaces(a, b), E._surfaces(b, c)
+    tops, index = torch.where(within == E._pool(within, 2), within, -1.0).flatten(1).topk(E.PEAKS)
+    x, y = (index % E.TILE + E.TILE // 2) % E.TILE - E.TILE // 2, (index // E.TILE + E.TILE // 2) % E.TILE - E.TILE // 2
+    there = E._pool(across, 1).flatten(1).gather(1, index)
+    textured = (b.abs() > 2 * tau).float().mean((1, 2)) >= E.TEXTURED
+    judged = textured[:, None] & (torch.maximum(x.abs(), y.abs()) >= 1) & (tops >= E.PEAK)
+    top = across.flatten(1).amax(1, keepdim=True)
+    bad = judged & (there / top < 0.5 * tops / tops[:, :1])
+    table = torch.cat([tops, there, x.float(), y.float(), judged.float(), bad.float(), textured[:, None].float(), top], 1)
+    return int(bad.sum()), int(judged.sum()), table.to('cpu', torch.float32).numpy()
+
+
+def gate(src: str, commit: str, out: str, run: str, shots: list[str], subset: set[str], red: str | None) -> None:
+    """See the module's head: `gate`."""
+    sys.path.insert(0, src)
+    import cadence
+    from cadence import cli, episode, evaluate as E, tracks as T
+    assert cadence.__file__.startswith(src), cadence.__file__
+    import record as R
+    torch.cuda.set_per_process_memory_fraction(7.5 / (torch.cuda.get_device_properties(0).total_memory / 2 ** 30))
+    summary = json.loads((Path(run) / 'shots.json').read_text())
+    constants = {'commit': commit, **{k: getattr(cli, k) for k in ('BLOB', 'TORN', 'TORN_ONCE', 'CARRIED', 'DRAGGED', 'JUDGED',
+                                                                    'WHOLE', 'SLOW', 'BORDER', 'HELD_BACK')},
+                 **{k: getattr(E, k) for k in ('IDENTITY', 'PERSIST', 'WINDOW', 'REACH', 'CARRY', 'NEAR', 'ALONE', 'TILE',
+                                               'PEAKS', 'PEAK', 'TEXTURED')},
+                 'NEAR hex': float(E.NEAR).hex(), 'shares': list(GATE_SHARES), 'patches': list(GATE_PATCHES),
+                 'kept': list(GATE_KEPT), 'tile': ['tops'] * 3 + ['there'] * 3 + ['x'] * 3 + ['y'] * 3 + ['judged'] * 3
+                 + ['dragged'] * 3 + ['textured', 'across']}
+    (Path(out) / 'gate-constants.json').write_text(json.dumps(constants, indent=1) + '\n')
+    if shots == ['attempts']:
+        shots = [str(s['shot']) for s in summary['shots'] if s['why'] and s['why'][0].endswith('one moving image')]
+    timeline = R.instants_of(episode, summary)
+    share0, patch0, follows0, holds0, dragged0, made0 = E._share, E._patch, E._follows, E._holds, E.dragged, E.made_up
+    state: dict = {}
+
+    def share(mask):
+        v = share0(mask)
+        state['log'].mask('shares', mask, v.hex())
+        return v
+
+    def patch(mask):
+        v = patch0(mask)
+        state['log'].mask('patches', mask, v)
+        return v
+
+    def follows(frames, tracks, n, tau):
+        got = follows0(frames, tracks, n, tau)
+        log = state['log']
+        log.follows.append({'n': n, 'tracks': {str(i): {kind: list(log.digest(d[i])[:2]) for kind, d in zip(('strict', 'may', 'lone'), got)
+                                                         if i in d} for i in sorted(set(got[0]) | set(got[1]) | set(got[2]))}})
+        return got
+
+    def holds(frames, track, n, tau, others=()):
+        got = holds0(frames, track, n, tau, others)
+        state['log'].holds.append({'n': n, 'others': len(others), 'mask': list(state['log'].digest(got)[:2])})
+        return got
+
+    def dragged(before, here, after, tau):
+        got = dragged0(before, here, after, tau)
+        bad, judged, table = gate_tiles(E, before, here, after, tau)
+        assert (bad, judged) == got, ((bad, judged), got)
+        log = state['log']
+        log.drags.append({'output': len(log.outputs) - 1, 'dragged': got[0], 'judged': got[1],
+                          'tiles': 0 if table is None else len(table), 'offset': sum(len(x) for x in log.tiles) * 20})
+        if table is not None:
+            log.tiles.append(table)
+        log.drag = [log.drag[0] + got[0], log.drag[1] + got[1]]
+        log.outputs[-1]['drag'] = list(log.drag)
+        return got
+
+    def made_up(frames, tracks, at, classes=None, instants=None, out=None, still=None, stop=None, front=None, warped=None):
+        state['args'] = (frames, tracks, classes, instants, still, front)
+
+        def at_(t, *rest):
+            state['log'].output(t)
+            return at(t, *rest)
+        return made0(frames, tracks, at_, classes, instants, out, still, stop, front, warped)
+
+    for spec in shots:
+        number, _, want = spec.partition(':')
+        s = summary['shots'][int(number)]
+        assert s['shot'] == int(number), (s['shot'], number)
+        a, b = s['frames']
+        if want:
+            assert want == f'{a}-{b}', (spec, a, b)
+        name = f'{Path(run).name[:4]}-{s["shot"]}'
+        folder = Path(out) / 'gate' / name
+        keep = name in subset
+        if (folder / 'case.json').exists() and (not keep or (folder / 'masks.bits.gz').exists()):
+            print(json.dumps({'name': name, 'done before': True}), flush=True)
+            continue
+        assert s['why'] and s['why'][0].endswith('one moving image'), (name, s['why'])
+        folder.mkdir(parents=True, exist_ok=True)
+        t0 = time.time()
+        frames = R.shot_frames(episode, summary, a, b)
+        found = T.estimate(frames, T.candidates(frames))
+        briefs = [episode._brief(t) for t in found]
+        if briefs != s['tracks']:
+            print(json.dumps({'name': name, 'run': s['tracks'], 'now': briefs}), flush=True)
+            sys.exit(f'{name}: the briefs of the tracks made now are not the run\'s')
+        own = [t - a for t in timeline[int(number)][1]]
+        count, size, lead = len(frames), list(frames.shape[-2:]), cli._lead(found)
+        clock = dict.fromkeys(('layers', 'render', 'score', 'write'), 0.0)
+        E._share, E._patch, E._follows, E._holds, E.dragged, E.made_up = share, patch, follows, holds, dragged, made_up
+        try:
+            state['log'] = stopped_log = GateLog(keep)
+            kind, made, split, wrong = cli._attempt(frames, found, 'moved', own, None, cli.pieces(count), True, clock)
+            unstopped_log = unstopped = None
+            rows = made['frames']
+            fired = bool(rows) and bool(cli._patch(rows[-1], False))
+            if fired:
+                sub, tr, classes, drawn, still, front = state['args']
+                assert classes is None and still is None and front is None
+                state['log'] = unstopped_log = GateLog(keep)
+                warped = {}
+                unstopped = E.made_up(sub, tr, cli.renderer('moved', sub, tr, None, warped), None, drawn, None, None, None, None, warped)
+        finally:
+            E._share, E._patch, E._follows, E._holds, E.dragged, E.made_up = share0, patch0, follows0, holds0, dragged0, made0
+        tau = E.noise(frames, found)
+        why = [s['why'][0]] + ([wrong] if wrong else []) + ([SWITCHED_OFF] if wrong and made['carried lasting'] > cli.CARRIED else [])
+        expected = list(s['why'])
+        if red == 'reason' and len(expected) > 1:
+            expected[1] += ' (red)'
+        mode = 'repeat' if wrong else 'moved'
+        if why != expected or kind != 'moved' or mode != s.get('mode'):
+            print(json.dumps({'name': name, 'run': s['why'], 'expected': expected, 'now': why, 'mode': s.get('mode')}), flush=True)
+            sys.exit(f'{name}: the reason made now is not the run\'s')
+        bits = lambda r: json.dumps(hexed(r), sort_keys=True)
+        stop = len(rows) - 1 if fired else None
+        if fired:
+            urows = unstopped['frames']
+            cut = rows[:-1] if red == 'cut' else rows
+            first = next((k for k, r in enumerate(urows) if cli._patch(r, False)), None)
+            if first != len(cut) - 1 or [bits(r) for r in cut] != [bits(r) for r in urows[:len(cut)]]:
+                print(json.dumps({'name': name, 'stopped rows': len(cut), 'first crossing': first}), flush=True)
+                sys.exit(f'{name}: the stopped rows are not the first unstopped rows to the bit')
+            n_out = len(stopped_log.outputs)
+            same = lambda x, y: json.dumps(x, sort_keys=True) == json.dumps(y, sort_keys=True)
+            assert same(stopped_log.outputs, unstopped_log.outputs[:n_out]), f'{name}: masks of the stopped outputs'
+            assert same(stopped_log.follows, unstopped_log.follows[:len(stopped_log.follows)]), f'{name}: follows'
+            assert same(stopped_log.holds, unstopped_log.holds[:len(stopped_log.holds)]), f'{name}: holds'
+            assert same(stopped_log.drags, unstopped_log.drags[:len(stopped_log.drags)]), f'{name}: drags'
+        log = unstopped_log or stopped_log
+        rows_out = [o for o in log.outputs if o['t'] != math.floor(o['t'])]
+        full = unstopped['frames'] if fired else rows
+        assert len(rows_out) == len(full) and all(o['t'] == r['t'] for o, r in zip(rows_out, full)), name
+        if mode == 'moved':
+            assert made['made up'] == s['made up'] and made['moved'] == s['moved'], (name, made['made up'], s['made up'])
+        scores = lambda m: hexed({k: v for k, v in m.items() if k != 'frames'})
+        with open(folder / 'tracks.f64', 'wb') as f:
+            for t in found:
+                f.write(t.matrices.cpu().numpy().astype('<f8').tobytes())
+        with open(folder / 'drag.f32', 'wb') as f:
+            for table in log.tiles:
+                f.write(table.astype('<f4').tobytes())
+        if keep:
+            with open(folder / 'frames.u16', 'wb') as f:
+                for frame in frames:
+                    f.write(R.hwc(frame))
+            index = [k for k, o in enumerate(log.outputs) if o['t'] != math.floor(o['t'])]
+            weight = lambda k: sum(log.outputs[k]['masks'].get(n, [0])[0] for n in ('bad', 'ghost', 'stuck', 'torn', 'carried'))
+            chosen = set(index[:2] + index[-2:])
+            if fired:
+                chosen.add(index[stop])
+            chosen |= set(sorted(index, key=lambda k: -weight(k))[:12])
+            chosen |= set(sorted(index, key=lambda k: -log.outputs[k]['masks']['apart'][0])[:4])
+            rest = [k for k in index if k not in chosen]
+            chosen |= set(rest[::max(1, len(rest) // max(1, 30 - len(chosen)))][:max(0, 30 - len(chosen))])
+            chosen = sorted(chosen)
+            empty = np.zeros(size[0] * size[1] // 8, dtype=np.uint8)
+            with gzip.open(folder / 'masks.bits.gz.part', 'wb') as f:
+                for k in chosen:
+                    for n in GATE_KEPT:
+                        f.write(log.bits[k].get(n, empty).tobytes())
+        doc = {'commit': commit, 'run': Path(run).name, 'shot': s['shot'], 'frames': [a, b], 'count': count, 'size': size,
+               'instants': own, 'instants hex': [t.hex() for t in own], 'tau': tau, 'tau hex': tau.hex(),
+               'tracks': [{'model': t.model, 'support': t.support, 'moves': cli.render.moves(t), 'brief': briefs[i]} for i, t in enumerate(found)],
+               'lead': None if lead is None else next(i for i, t in enumerate(found) if t is lead),
+               'rows': [hexed(r) for r in rows], 'scores': scores(made), 'stop': stop,
+               'unstopped': None if not fired else {'rows': [hexed(r) for r in unstopped['frames']], 'scores': scores(unstopped),
+                                                    'problem': cli.problem(unstopped)},
+               'drag': [o['drag'] for o in log.outputs if o['t'] != math.floor(o['t'])],
+               'problem': cli.problem(made), 'reason': wrong, 'why': why, 'mode': mode,
+               'run record': {'mode': s.get('mode'), 'why': s['why'], 'made up': s.get('made up'), 'moved': s.get('moved')},
+               'outputs': log.outputs, 'follows': log.follows, 'holds': log.holds, 'drags': log.drags,
+               'stopped outputs': len(stopped_log.outputs),
+               'masks': None if not keep else {'outputs': chosen, 'order': list(GATE_KEPT), 'bytes': size[0] * size[1] // 8},
+               'checks': {'briefs': True, 'reason': True, 'prefix': True if fired else None, 'masks prefix': True if fired else None,
+                          'run scores': True if mode == 'moved' else None, 'dragged made again': True},
+               'seconds': round(time.time() - t0, 1)}
+        (folder / 'case.json.part').write_text(json.dumps(doc) + '\n')
+        if keep:
+            (folder / 'masks.bits.gz.part').rename(folder / 'masks.bits.gz')
+        (folder / 'case.json.part').rename(folder / 'case.json')
+        print(json.dumps({'name': name, 'count': count, 'outputs': len(log.outputs), 'mode': mode, 'reason': wrong, 'stop': stop,
+                          'rows': len(rows), 'unstopped rows': None if not fired else len(unstopped['frames']),
+                          'tiles': sum(len(x) for x in log.tiles), 'kept': keep, 'seconds': doc['seconds'],
+                          'gpu GiB': round(torch.cuda.max_memory_allocated() / 2 ** 30, 2)}), flush=True)
+        del frames, found, made, unstopped, stopped_log, unstopped_log, log
+        torch.cuda.empty_cache()
+
+
 def holds_survey(src: str, run: str, limit: int) -> None:
     """(wire2, T1) Every linked shot of a run (its candidates allow 0.5% or more, at most 360 frames), its frames decoded
     as the run decoded them, candidates and estimate run unchanged, the calls of tracks._holds counted (the tracer
@@ -1288,6 +1590,17 @@ if __name__ == '__main__':
         spread(rest[0], rest[1], rest[2], rest[3], rest[4:])
     elif command == 'order':
         order(rest[0], rest[1], rest[2], rest[3], rest[4:])
+    elif command == 'gate':
+        subset, red = set(), None
+        if '--subset' in rest:
+            k = rest.index('--subset')
+            subset = set(Path(rest[k + 1]).read_text().split())
+            rest = rest[:k] + rest[k + 2:]
+        if '--red' in rest:
+            k = rest.index('--red')
+            red = rest[k + 1]
+            rest = rest[:k] + rest[k + 2:]
+        gate(rest[0], rest[1], rest[2], rest[3], rest[4:], subset, red)
     elif command == 'holds':
         holds_survey(rest[0], rest[1], int(rest[2]))
     elif command == 'link':

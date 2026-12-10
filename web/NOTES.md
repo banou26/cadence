@@ -3706,11 +3706,14 @@ What changed (149b4cb, 66ebf89, 9eab05a, 04d9a77, e83c184): a pure planner, src/
 next submit, and the shadow keeps its packer for its life beside `perRow`. Its rules:
 1. A band is cut as before: AIM (30 ms) at its kind's slowest ms a row seen, 64 rows (4 cell rows for the medians)
    while the kind has no measure, a scan whole.
-2. A band of a kind never measured goes alone, and so does a band estimated over 1 ms (the alignments' PACK_UNIT).
+2. A band is estimated by its kind's slowest unit read whole on the card's clock, each band of it a step more than it
+   reads, of the units read in the fewest bands (the review of 44821cc, below). A band of a kind with no unit read whole
+   goes alone, and so does a band estimated over 1 ms (the alignments' PACK_UNIT).
 3. Bands ride together in their order while their estimates sum within the room of link/measure.ts `packerOf(30)`: 0
    until three lone units read, then twice their median, growing only from packs that ran within 1.5 times their
    estimate and 1 ms; a submit over 60 ms ends packing for the packer's life. A lone band is told to it as its whole
-   unit's ms (its ms a row times the unit's rows), so the integrated GPU's first 64 rows of a 40 ms unit read 40.
+   unit's ms (its ms a row times the unit's rows), so the integrated GPU's first 64 rows of a 40 ms unit read 40, and
+   only when, give or take a step, that says on which side of 1 ms the unit lies: under it the most, over it the least.
 4. No room (no timestamps, a card whose lone units read over 1 ms, or not yet three lone readings): one band a submit
    and the reads in a submit of their own, the very calls of 4daadee. The packs' query set is made only at the first
    pack.
@@ -3743,7 +3746,25 @@ Their edges do not change a bit: every pass covers its rows alone (per pixel, or
 band heights already moved with `perRow` from shot to shot since cut 3.
 
 Awaited submits a shot (made up: 8 pairs for tau, 3 sampled frames a track): no shares 32 -> 1, T = 1 79 -> 3, T = 3
-167 -> 7; the cold first shot 86 -> 22. tests/gate/order.test.ts is unchanged and green.
+167 -> 7; the cold first shot 86 -> 27 (22 before the review). tests/gate/order.test.ts is unchanged and green.
+
+The review of 44821cc: on Chrome's clock nothing packed. Without --enable-webgpu-developer-features every stamp is a
+multiple of 0.065536 ms (src/pace.ts), which is how viewers run. A first band of 64 rows on the 5090 (about 0.012 ms)
+reads 0 or one step; one step as its kind's ms a row put every 1080-row unit at 1.1 ms, over PACK_UNIT: each such band
+went alone, was told to the packer as a slow unit, and two of them ended the room for the shadow's life. The made-up
+card's clock was exact (stamps to the ns), so the tests missed it. The recorder now takes `step`, and with it at 65,536
+ns the build of 44821cc gave 100, 31, 76, 160 submits for the four shots (4daadee 103, 32, 79, 167). The repair, in
+src/gate/submits.ts and kept by the packer (`units`) beside `perRow`: a band is estimated by its kind's slowest unit read
+whole, each band a step more than it reads (a reading of k steps is a time under k + 1, as src/pace.ts `timeOf`), and
+only the units read in the fewest bands count (the cold unit's 64 rows and the rest would hold a 0.2 ms unit at 0.4 to
+0.7 for good). A lone band is told to the packer only when, give or take a step, it says on which side of 1 ms its unit
+lies: a 64-row band read as one step (a unit of 0 to 2.2 ms) tells nothing. Band heights still follow `perRow` as at
+4daadee, so the passes are unchanged: tests/gate/calls/evidence-fast-step.txt (7,810 lines) is 4daadee's
+src/gate/evidence.ts on the clock of steps, and the new build's passes, parameters and reads equal it (projected as the
+fast card's). On that clock: 1, 3, 7 submits for the warm shots, each 1080-row kind's unit held at 0.20 to 0.33 ms.
+Still on the exact clock: 1, 3, 7, the cold shot 27 (a kind now packs only once a unit of it has run whole). The slow
+and timestamp-less cards still make 4daadee's calls call for call. The integrated GPU: its 64-row bands of 10 to 40 ms
+units are told as at least 8.9 ms, slow as before. `npm test` 548 passed, 20 skipped; `npm run check` clean.
 
 Red with each rule undone (then put back): in tests/gate/submits.test.ts the aim, a band over 1 ms alone, a kind never
 measured alone, growth only from kept packs, no room gives 4daadee's plan, the reads only with room, the 256 cap, a

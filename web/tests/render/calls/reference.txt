@@ -1,0 +1,274 @@
+createBindGroupLayout #1 [{"binding":0,"visibility":4,"texture":{"sampleType":"uint","viewDimension":"2d-array"}},{"binding":1,"visibility":4,"buffer":{"type":"read-only-storage"}},{"binding":2,"visibility":4,"buffer":{"type":"uniform"}},{"binding":3,"visibility":4,"buffer":{"type":"read-only-storage"}},{"binding":5,"visibility":4,"buffer":{"type":"storage"}},{"binding":6,"visibility":4,"buffer":{"type":"storage"}},{"binding":7,"visibility":4,"buffer":{"type":"storage"}},{"binding":8,"visibility":4,"buffer":{"type":"storage"}},{"binding":9,"visibility":4,"buffer":{"type":"storage"}},{"binding":10,"visibility":4,"buffer":{"type":"storage"}}]
+createShaderModule #2 render c2596e5c
+getCompilationInfo #2
+createShaderModule #3 render c2596e5c
+getCompilationInfo #3
+createShaderModule #4 render c2596e5c
+getCompilationInfo #4
+createShaderModule #5 render c2596e5c
+getCompilationInfo #5
+createShaderModule #6 render c2596e5c
+getCompilationInfo #6
+createShaderModule #7 render c2596e5c
+getCompilationInfo #7
+createShaderModule #8 render c2596e5c
+getCompilationInfo #8
+createShaderModule #9 render c2596e5c
+getCompilationInfo #9
+createShaderModule #10 render c2596e5c
+getCompilationInfo #10
+createShaderModule #11 render c2596e5c
+getCompilationInfo #11
+createShaderModule #12 render c2596e5c
+getCompilationInfo #12
+createShaderModule #13 render c2596e5c
+getCompilationInfo #13
+createShaderModule #14 render c2596e5c
+getCompilationInfo #14
+createShaderModule #15 render c2596e5c
+getCompilationInfo #15
+createPipelineLayout #16 #1
+createComputePipelineAsync #17 prepare layout #16 module #2 prepare {"REFERENCE":1}
+createPipelineLayout #18 #1
+createComputePipelineAsync #19 rows layout #18 module #3 rows {"REFERENCE":1}
+createPipelineLayout #20 #1
+createComputePipelineAsync #21 columns layout #20 module #4 columns {"REFERENCE":1}
+createPipelineLayout #22 #1
+createComputePipelineAsync #23 zoom layout #22 module #5 zoom {"REFERENCE":1}
+createPipelineLayout #24 #1
+createComputePipelineAsync #25 clearTally layout #24 module #6 clearTally {"REFERENCE":1}
+createPipelineLayout #26 #1
+createComputePipelineAsync #27 clearRefused layout #26 module #7 clearRefused {"REFERENCE":1}
+createPipelineLayout #28 #1
+createComputePipelineAsync #29 need layout #28 module #8 need {"REFERENCE":1}
+createPipelineLayout #30 #1
+createComputePipelineAsync #31 judge layout #30 module #9 judge {"REFERENCE":1}
+createPipelineLayout #32 #1
+createComputePipelineAsync #33 fill layout #32 module #10 fill {"REFERENCE":1}
+createPipelineLayout #34 #1
+createComputePipelineAsync #35 borderA layout #34 module #11 borderA {"REFERENCE":1}
+createPipelineLayout #36 #1
+createComputePipelineAsync #37 borderB layout #36 module #12 borderB {"REFERENCE":1}
+createPipelineLayout #38 #1
+createComputePipelineAsync #39 codes layout #38 module #13 codes {"REFERENCE":1}
+createPipelineLayout #40 #1
+createComputePipelineAsync #41 repeated layout #40 module #14 repeated {"REFERENCE":1}
+createPipelineLayout #42 #1
+createComputePipelineAsync #43 u16s layout #42 module #15 u16s {"REFERENCE":1}
+createShaderModule #44 render c2596e5c
+getCompilationInfo #44
+createPipelineLayout #45 #1
+createComputePipelineAsync #46 u16s:repeat layout #45 module #44 u16s {"REFERENCE":1,"REPEAT":1}
+createTexture #47 1920x1080x32 rgba16uint 6
+createView #48 of #47 {"dimension":"2d-array"}
+createBuffer #49 262144 140
+writeBuffer #49 0 262144 37246f48
+createBuffer #50 80 72
+createBuffer #51 33177600 140
+createBuffer #52 33177600 140
+createBuffer #53 33177600 140
+createBuffer #54 33177600 140
+createBuffer #55 33177600 140
+createBuffer #56 16 140
+createBuffer #57 16 140
+createBuffer #58 16 140
+createBuffer #59 16 140
+createBuffer #60 16 140
+createBuffer #61 16 140
+createBuffer #62 1006288 140
+createBuffer #63 1006288 140
+createBuffer #64 1006288 140
+createBuffer #65 1006288 140
+createBuffer #66 1006288 140
+createBuffer #67 1006288 140
+createBuffer #68 1006288 140
+createBuffer #69 1006288 140
+createBuffer #70 1006288 140
+createBuffer #71 1006288 140
+createBuffer #72 1006288 140
+createBuffer #73 1006288 140
+createBuffer #74 1006288 140
+createBuffer #75 1006288 140
+createBuffer #76 1006288 140
+createBuffer #77 1006288 140
+createBuffer #78 1006288 140
+createBuffer #79 1006288 140
+createBuffer #80 1006288 140
+createBuffer #81 1006288 140
+createBuffer #82 1006288 140
+createBuffer #83 1006288 140
+createBuffer #84 1006288 140
+createBuffer #85 1006288 140
+createBuffer #86 1006288 140
+createBuffer #87 1006288 140
+createBuffer #88 1006288 140
+createBuffer #89 1006288 140
+createBuffer #90 1006288 140
+createBuffer #91 1006288 140
+createBuffer #92 1006288 140
+createBuffer #93 1006288 140
+createBuffer #94 1648 140
+writeBuffer #50 0 80 ef79697b
+createBuffer #95 8294400 140
+createBuffer #96 16588800 140
+writeTexture #47 [0,0,0] 64 a9e47645 15360 1080 1920x1080x1
+writeTexture #47 [0,0,1] 64 f0cfd5f5 15360 1080 1920x1080x1
+writeTexture #47 [0,0,2] 64 4cf4a705 15360 1080 1920x1080x1
+writeTexture #47 [0,0,3] 64 2077f005 15360 1080 1920x1080x1
+writeTexture #47 [0,0,4] 64 bf42d245 15360 1080 1920x1080x1
+writeTexture #47 [0,0,5] 64 8858e505 15360 1080 1920x1080x1
+writeTexture #47 [0,0,6] 64 07c46205 15360 1080 1920x1080x1
+writeTexture #47 [0,0,7] 64 c4791e45 15360 1080 1920x1080x1
+writeTexture #47 [0,0,8] 64 b24d7345 15360 1080 1920x1080x1
+writeTexture #47 [0,0,9] 64 7fbe78c5 15360 1080 1920x1080x1
+writeTexture #47 [0,0,10] 64 2ab84c05 15360 1080 1920x1080x1
+writeTexture #47 [0,0,11] 64 be3e3c5d 15360 1080 1920x1080x1
+writeBuffer #62 0 10288 50f49317
+createBindGroup #97 layout #1 0:#48 1:buffer #49 2:buffer #50 3:buffer #62 5:buffer #56 6:buffer #51 7:buffer #58 8:buffer #59 9:buffer #60 10:buffer #61
+createBindGroup #98 layout #1 0:#48 1:buffer #49 2:buffer #50 3:buffer #62 5:buffer #56 6:buffer #57 7:buffer #58 8:buffer #59 9:buffer #60 10:buffer #94
+createCommandEncoder #99
+beginComputePass of #99
+  setPipeline #17
+  setBindGroup 0 #97
+  dispatchWorkgroups 120 68
+  setPipeline #25
+  setBindGroup 0 #98
+  dispatchWorkgroups 2
+  end
+finish #100 of #99
+submit #100
+writeBuffer #63 10288 72000 c8409d9e
+writeBuffer #63 394288 48000 b43ee758
+writeBuffer #63 970288 36000 8fe2177a
+writeBuffer #63 0 10288 ce1bcdb6
+createBindGroup #101 layout #1 0:#48 1:buffer #49 2:buffer #50 3:buffer #63 5:buffer #51 6:buffer #52 7:buffer #58 8:buffer #59 9:buffer #60 10:buffer #61
+createBindGroup #102 layout #1 0:#48 1:buffer #49 2:buffer #50 3:buffer #63 5:buffer #52 6:buffer #53 7:buffer #58 8:buffer #59 9:buffer #60 10:buffer #61
+createBindGroup #103 layout #1 0:#48 1:buffer #49 2:buffer #50 3:buffer #63 5:buffer #56 6:buffer #57 7:buffer #53 8:buffer #54 9:buffer #55 10:buffer #94
+createBindGroup #104 layout #1 0:#48 1:buffer #49 2:buffer #50 3:buffer #63 5:buffer #56 6:buffer #57 7:buffer #53 8:buffer #54 9:buffer #55 10:buffer #95
+createCommandEncoder #105
+beginComputePass of #105
+  setPipeline #19
+  setBindGroup 0 #101
+  dispatchWorkgroups 120 68
+  setPipeline #21
+  setBindGroup 0 #102
+  dispatchWorkgroups 120 68
+  setPipeline #27
+  setBindGroup 0 #103
+  dispatchWorkgroups 1
+  setPipeline #29
+  setBindGroup 0 #103
+  dispatchWorkgroups 40
+  setPipeline #31
+  setBindGroup 0 #103
+  dispatchWorkgroups 60 96
+  setPipeline #33
+  setBindGroup 0 #103
+  dispatchWorkgroups 40
+  setPipeline #35
+  setBindGroup 0 #103
+  dispatchWorkgroups 40
+  setPipeline #37
+  setBindGroup 0 #103
+  dispatchWorkgroups 40
+  setPipeline #39
+  setBindGroup 0 #104
+  dispatchWorkgroups 120 68
+  end
+finish #106 of #105
+submit #106
+writeBuffer #64 10288 72000 c8409d9e
+writeBuffer #64 394288 48000 b43ee758
+writeBuffer #64 970288 36000 8fe2177a
+writeBuffer #64 0 10288 b6a2d2c2
+createBindGroup #107 layout #1 0:#48 1:buffer #49 2:buffer #50 3:buffer #64 5:buffer #56 6:buffer #57 7:buffer #53 8:buffer #54 9:buffer #55 10:buffer #96
+createCommandEncoder #108
+beginComputePass of #108
+  setPipeline #43
+  setBindGroup 0 #107
+  dispatchWorkgroups 120 68
+  end
+finish #109 of #108
+submit #109
+writeBuffer #65 10288 24000 05fb0f7e
+writeBuffer #65 394288 24000 c696bf58
+writeBuffer #65 0 10288 c88aa2e4
+createBindGroup #110 layout #1 0:#48 1:buffer #49 2:buffer #50 3:buffer #65 5:buffer #51 6:buffer #53 7:buffer #58 8:buffer #59 9:buffer #60 10:buffer #61
+createBindGroup #111 layout #1 0:#48 1:buffer #49 2:buffer #50 3:buffer #65 5:buffer #56 6:buffer #57 7:buffer #53 8:buffer #54 9:buffer #55 10:buffer #94
+createBindGroup #112 layout #1 0:#48 1:buffer #49 2:buffer #50 3:buffer #65 5:buffer #56 6:buffer #57 7:buffer #53 8:buffer #54 9:buffer #55 10:buffer #95
+createCommandEncoder #113
+beginComputePass of #113
+  setPipeline #23
+  setBindGroup 0 #110
+  dispatchWorkgroups 120 68
+  setPipeline #27
+  setBindGroup 0 #111
+  dispatchWorkgroups 1
+  setPipeline #29
+  setBindGroup 0 #111
+  dispatchWorkgroups 519
+  setPipeline #31
+  setBindGroup 0 #111
+  dispatchWorkgroups 60 96
+  setPipeline #33
+  setBindGroup 0 #111
+  dispatchWorkgroups 519
+  setPipeline #35
+  setBindGroup 0 #111
+  dispatchWorkgroups 519
+  setPipeline #37
+  setBindGroup 0 #111
+  dispatchWorkgroups 519
+  setPipeline #39
+  setBindGroup 0 #112
+  dispatchWorkgroups 120 68
+  end
+finish #114 of #113
+submit #114
+destroy #49
+destroy #50
+destroy #51
+destroy #52
+destroy #53
+destroy #54
+destroy #55
+destroy #94
+destroy #56
+destroy #57
+destroy #58
+destroy #59
+destroy #60
+destroy #61
+destroy #62
+destroy #63
+destroy #64
+destroy #65
+destroy #66
+destroy #67
+destroy #68
+destroy #69
+destroy #70
+destroy #71
+destroy #72
+destroy #73
+destroy #74
+destroy #75
+destroy #76
+destroy #77
+destroy #78
+destroy #79
+destroy #80
+destroy #81
+destroy #82
+destroy #83
+destroy #84
+destroy #85
+destroy #86
+destroy #87
+destroy #88
+destroy #89
+destroy #90
+destroy #91
+destroy #92
+destroy #93
+destroy #47

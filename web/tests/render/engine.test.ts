@@ -26,6 +26,24 @@ describe('the pipelines: made once a device and source', () => {
     expect(pipelines(calls)).toBe(30)
   })
 
+  it('a failed making is forgotten: the next engine on the device makes them and runs', async () => {
+    const { g, device, calls } = recorder()
+    const make = device.createShaderModule
+    let fail = true
+    const failing = { messages: [{ type: 'error', lineNum: 1, linePos: 1, message: 'x' }] }
+    ;(device as { createShaderModule: (d: GPUShaderModuleDescriptor) => unknown }).createShaderModule = (d) => {
+      const m = make(d)
+      return fail ? { ...m, getCompilationInfo: async () => failing } : m
+    }
+    await expect(engine(g, 'tab')).rejects.toThrow('render.wgsl: error 1:1 x')
+    fail = false
+    const e = await engine(g, 'tab')
+    expect(pipelines(calls)).toBe(15)
+    e.put(0, frame)
+    encode(g, e.prepare(0))
+    expect(calls.filter((c) => c.includes('dispatchWorkgroups'))).toHaveLength(2)
+  })
+
   it('another device makes them again', async () => {
     const one = recorder(), two = recorder()
     await engine(one.g, 'tab')

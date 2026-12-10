@@ -61,6 +61,11 @@ describe('the bounds at, under and over', () => {
     expect(r.lines).toEqual(['moved ruled out: a drawing of 51 pixels moved though the frames show it holding still, in a 15 px window, over 50 in two frame pairs or more', DOOR])
     // a frame's peak is the most of its outputs: frame 0 reaches 70 at its second output, frame 2 then counts it
     expect(decide([out(0.4, { 'carried blob': 10 }), out(0.45, { 'carried blob': 70 }), out(1.6, { 'carried blob': 90 })]).rows[2]!['carried lasting']).toBe(70)
+    // and keeps it when a later output of the frame is smaller (ev:597 `max(peak.get(nearest, 0), blob)`): the last
+    // output's 10 would let the tab convert what the reference refuses
+    const falling = decide([out(0.4, { 'carried blob': 70 }), out(0.45, { 'carried blob': 10 }), out(1.6, { 'carried blob': 90 })])
+    expect(falling.rows.map((x) => x['carried lasting'])).toEqual([0, 0, 70])
+    expect(falling.why).toBe('refused: a drawing of 70 pixels moved though the frames show it holding still, in a 15 px window, over 50 in two frame pairs or more')
   })
   it('border blob: over BORDER (16)', () => {
     expect(one({ 'border blob': 16 }).verdict).toBe('moved')
@@ -109,6 +114,10 @@ describe('the order of the reasons', () => {
     const r = decide([out(0.4, { 'carried blob': 60 }), out(1.6, { 'carried blob': 60, 'blob': 200 })])
     expect(r.lines).toEqual(['moved ruled out: a patch of 200 made up pixels in a 15 px window, over 100', DOOR])
     expect(one({ blob: 200 }).lines).toEqual(['moved ruled out: a patch of 200 made up pixels in a 15 px window, over 100'])
+    // over CARRIED, not at it (cli:460 `made['carried lasting'] > CARRIED`): a lasting drawing of 50 adds no door line
+    const at = decide([out(0.4, { 'carried blob': 50 }), out(1.6, { 'carried blob': 50, 'blob': 101 })])
+    expect(at.scores['carried lasting']).toBe(50)
+    expect(at.lines).toEqual(['moved ruled out: a patch of 101 made up pixels in a 15 px window, over 100'])
   })
 })
 

@@ -3541,6 +3541,17 @@ So a band at its edge refuses where the bound is inclusive (judged, the share: t
 bound) and passes where it is strict (the reference's value is then at most the bound). The stop also fires inside a
 patch band (such an attempt is refused anyway); `held back twice` (cli:314) needs layers and is left out.
 
+Repaired after review (2026-12-11, three commits on a2e391b). A stop that only a patch band made cut the rows short, and
+`end` then ran the reference's dragged, WHOLE and nothing to gain on that prefix first: one row of stuck blob 97 (band 5)
+and made up 2% then ten clean rows, which the reference converts (made up 0.18%), was refused as `made up 2.00% of the
+frame, over 1.0%`, the reference's words for a refusal the reference does not make (the same with 10 of 50 dragged in
+that row: `20.0% of the motions ...`). Now `end` reads the patches first, the reference's then the bands', then the rest:
+a score's patch is a row's maximum or running value, so a patch inside its band means the stop fired there, and only
+the band refuses (`refused: within 5 of 100: a patch of 97 pixels held ...`). Never an artifact before either (refused
+both ways), but step 9 would have counted it as the reference's kind. The tests also gained a frame whose carried
+outputs fall (70 then 10: its peak stays 70, ev:597, and the attempt is refused; the last output's 10 instead converts
+it) and a refusal with `carried lasting` exactly 50 (no door line: cli:460 is `>`), both mutants green before.
+
 The numbers as Python makes them: a mean is Python's `sum()` over the rows (Neumaier's compensated sum since 3.12, the
 compensation added once at the end) over the row count, not a running sum (they differ on 1,738 of 20,000 made up
 lists of float32 shares); nothing to gain reads `(0.0 + moved n) / n` (cli:414-415; no list found where it differs
@@ -3563,12 +3574,14 @@ Red with each rule undone (one at a time, then put back): each operator of the t
 dragged, WHOLE, nothing to gain, PERSIST, frames two apart, and every band's), torn twice the larger instead of the
 lesser, toFixed at an exact half, a running sum, the rows after the stop kept, the dragged motions of whole instants
 left out, torn blob before torn twice, WHOLE before dragged, no door line, the reference's words after the bands at the
-end, no patch band at the end. Three changes stay green because they change nothing: `carried lasting` from the
-output's blob instead of its frame's peak (the frame's earlier outputs already counted it, times rising), the bands
+end, no patch band at the end, the reference's dragged or WHOLE before the patch bands at the end, a frame's peak
+replaced by its last output, the door line at `>= 50`. Three changes stay green because they change nothing: `carried
+lasting` from the output's blob instead of its frame's peak (the frame's earlier outputs already counted it, times
+rising), the bands
 before the reference's in the stop test (the stop's words are not kept), and the `no rows` test of nothing to gain
 (0 / 0 is NaN, which no bound crosses; kept as the reference writes it).
 
-`npm test` 509 passed, 20 skipped; `npm run check` clean.
+`npm test` 510 passed, 20 skipped (509 before the repair); `npm run check` clean.
 
 NOT WIRED: web/src/analyse/ is untouched. Step 8b calls `orderBanded` in the shadow after `orderOf` (shadow.ts:349,
 with `speedOf` of the moving tracks, the lead's support and `apartShare`'s share) and before the gate; there `stageOf`

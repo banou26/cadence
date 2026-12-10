@@ -3831,3 +3831,27 @@ row), its scores to the bit (`made up`, `moved`, `dragged`, `judged` and the max
 and words.** One thing the first try of the replay showed about the data: `problem` is null for "nothing to gain"
 (cli:415 decides it after `problem`), so the words to hold are the reason's. tests/gate with the goldens: 726 passed,
 1 skipped; without: 160 passed, 1 skipped; `npm run check` clean.
+
+**Reviewed and repaired (2026-12-11; one reader who had written none of it: the tool, the reader, the replay).** The
+tool: wrapping changes nothing the reference computes (each wrapper calls the original once on the same objects), the
+recorded values are the reference's own, the masks' names follow from the fixed order of the calls (ev:567-605), the
+second call with no stop gets the first call's arguments; its `checks` are constants written where a check was passed
+(they record that the tool did not stop, not what was compared), and the briefs and the reasons compare rounded
+values: only the 193 converted attempts are tied to the run to the bit (`made up`, `moved`); the 90 refused are the
+reference's code on tracks made again, which is what the replay needs. The reader's own script over all 283 cases
+(not moved.ts) met the counts, every float's hex, the stop rows, the running values and the scores. Two weak tests,
+both repaired: (1) the replay handed the gate each output's WHOLE golden row, the reference's own `torn twice` and
+`carried lasting` in it: a gate that read them from its counts replayed all 283. It now hands the 13 counts only.
+(2) the reader's test passed a row dropped, two rows swapped, a score's float moved one bit, a mask's count changed
+and a tracks.f64 cut short. Now, for every case: the outputs are the instants in order, the rows exactly the outputs
+between source frames in order, each row its output's shares and window maxima, EACH SHARE ITS MASK'S COUNT BY
+`meanOf` (order.ts: the float32 mean as torch takes it; it holds on every output of all 283, which is what step 4's
+counts on the card will rest on), a window's most no more than its mask's count, every score's float its hex, and
+`tracksOfCase` refuses a file of another length. Each corruption seen red on a copy of 1898-204. What the 283 cases
+cannot prove and only made-up rows hold: the whole torn rule (no attempt has a torn pixel), the border bound, the
+order among the later reasons, and strict against inclusive at BLOB, stuck blob, DRAGGED, JUDGED, WHOLE, IDENTITY and
+the door (no golden value sits on those bounds; carried lasting does: 1900-156 has a row at 50, 1903-812 at 51).
+tests/gate with the goldens: 1,009 passed, 1 skipped.
+
+Also from the gate of 11 Dec: analyst.gpu.test.ts held `scout` strictly before `probe begun`; with no player nothing
+is awaited between the two marks, and they tied at 206 ms. The order is held, a tie allowed.

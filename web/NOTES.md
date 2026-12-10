@@ -3593,3 +3593,59 @@ web/tools/analysis.py gate, read with the least reader (`count`, `rows` with `dr
 `reason`: a key missing fails), fed to the gate as the card would feed it: the stop index, `torn twice` and `carried
 lasting` of every row, the made up, moved and dragged scores to the bit, the verdict and `_attempt`'s words. Green on
 all 283 proves the host rules are the reference's on its own rows; the lead joins this reader with gate-golden.ts.
+
+## The engine made fit for the analyst's gate (slice 6, step 3; engine3, 2026-12-11)
+
+3cd2ce4 recorded the player's path first, at dc008d6's engine: `tests/render/recorder.ts` is a made-up card that writes
+every device, queue, encoder and pass call one line each, in order, with its sizes, its objects by number and a hash of
+the bytes written; `tests/render/calls.test.ts` drives the engine as the player and the harness do (a repair, 40 frames
+into 32 layers with a base, every kind of output: a translation with a border, a zoom, a lead that does not move, their
+uint16, repeated frames and their values, 36 more outputs so the slots wrap, two jobs of one submit, `forget` and a new
+shot, `destroy`; and the reference's frames with its table) and holds the record as a fixture (`tests/render/calls/`,
+2,334 and 274 lines). c1caf53 changed the engine (src/render/index.ts) and the fixtures stayed equal, call for call:
+the same 15 pipelines made in the same order on a fresh device, the same buffers, writes, bind groups, dispatches and
+submits, and the same destroys in the same order.
+
+What changed, and why:
+- Pipelines once a device and source (`pipelinesOf`, a WeakMap by device, then by source; a failed making is forgotten):
+  an engine per attempt then costs its buffers only. Not device.ts's `pipeline`, whose pipelines take layout 'auto':
+  these share the one bind group layout written out, as before.
+- Buffers per call, `engine(g, source, table, slots = SLOTS)`: the player and the harness pass nothing and keep 32; the
+  attempt asks 8. A job is checked as it is encoded: if more than `slots` jobs were written since it, its slot holds a
+  later plan, and it throws rather than run on it (before, it ran on the later plan unseen). The player writes one job
+  and encodes it at once, so this never fires in play. It cannot see a job written, encoded, then overwritten before its
+  submit: a caller that encodes a batch and submits later must keep its jobs within `slots`.
+- `putFromCard(n, buffer)`: a frame already on the card (the layout `put` takes: RGBA bytes, 7,680 bytes a row; the
+  reference's 15,360) copied with copyBufferToTexture into layer n mod 32, in a submit of its own, so that it lands in
+  the queue's order beside `put`'s writes; the layer then holds n as after `put`. `put` is unchanged.
+- `destroy` frees every buffer and the texture the engine made, once (a second call does nothing), never a buffer
+  `buffer` gave the caller (the player's ring, the harness's targets) nor another engine's. After it, every call that
+  touches the card throws, a job made before it too. The pipelines and the layout are the device's, kept for its life.
+- `bytes`: what it made, summed from the sizes created.
+- What the gate's passes read: `sides` (v, n, moved, P, tally, and now `store`, the store's view), `movedOf(plan)` (P
+  when the lead does not move, the moved buffer else: the moved buffer then holds an older output) and `layerOf(m)`.
+
+The bytes an engine holds at 1,920 x 1,080 (the design's table 3.4 counts the first three and agrees):
+
+| item | the player (32 slots) | an attempt (8 slots) |
+|---|---|---|
+| the store, 32 layers rgba8uint | 265,420,800 | 265,420,800 |
+| P, tmp, moved, sideV, sideN (vec4f a pixel) | 5 x 33,177,600 = 165,888,000 | 165,888,000 |
+| plan slots, 1,006,288 each | 32,201,216 | 8,050,304 |
+| table 1,024, colour 80, 6 dummies 96, tally 1,648 | 2,848 | 2,848 |
+| in all | 463,512,864 (442.0 MiB) | 439,361,952 (419.0 MiB) |
+
+The reference's frames: the store is rgba16uint (530,841,600) and the table 262,144. Not counted: the caller's buffers,
+bind groups (not destroyable in WebGPU, collected with their objects) and the pipelines (once a device, not measured).
+
+Red with each change undone (one at a time, then put back), in calls.test.ts or tests/render/engine.test.ts: no
+pipeline cache; destroy missing the plan slots, or the store; use after destroy allowed; bytes without the store;
+putFromCard with 8 bytes a pixel, with layer n, with no submit; slots ignored; a job past the slots not refused; the
+slot count not checked; the destroy order changed; `put` at 4 bytes a pixel for the reference; the `u16s:repeat`
+pipeline left out; `movedOf` always the moved buffer. `npm test` 527 passed, 20 skipped (510 before); `npm run check`
+clean.
+
+WHAT THE CARD MUST RUN (the lead; these files unchanged): tests/render.gpu.test.ts on both adapters (every hash and
+count as before: the outputs to the bit, the tab's frames, the canvas, and on the AMD part every submit under 100 ms),
+tests/analyse/equal.gpu.test.ts, tests/analyse/contract.gpu.test.ts and tests/play.gpu.test.ts. The record shows the player's calls are the same; it
+cannot show what the card does with them, nor timings, nor Chrome's own memory for a pipeline.

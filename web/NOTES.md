@@ -3780,3 +3780,54 @@ Horizon's first minute and every 6th shot, calm, arms alternated with 4daadee: `
 (about 1.9 before, under 0.3 expected), `ms.order` a linked frame, `cost.order.longestGpu`, `long` and `over`. Stop
 (and keep only the reads riding) if any bit differs, if the 5090's evidence has two submits over 60 ms in a shot, or if
 the order's wall a frame on Log Horizon is not down by 2 ms.
+
+## The reference's gate rows of every moved attempt (rows1, slice 6 step 1, 2026-12-11)
+
+**What ran.** `web/tools/analysis.py gate` (d7950fe on the branch `gate-rows`), from `src/` of af9a153 by `git archive`
+(out/agents/rows1/snapshot/src), on the 5090, one process of up to 400 frames at a time under capped.sh -m 12 and the
+tool's 7.5 GiB, from 02:49 to 04:52 on 11 Dec (31 min of it held by a CLEAN-RUN; 89 min inside the attempts). The runs:
+the seven whole episodes with layers off, out/1898 to 1904 (e5e9bb3, which is 9f64d67 in today's history; its `src/`
+differs from af9a153 by one docstring line of `cli.choose`). The tab's records and order goldens are older runs (1877 to
+1883); records of 1898 and 1900 are still owed. Per attempt the tool tracks the shot again and calls `cli._attempt`
+unchanged, evaluate's `_share`, `_patch`, `_follows`, `_holds`, `dragged` and `made_up` wrapped, and calls `made_up`
+again with no stop where the stop fired.
+
+**The numbers.** 283 attempts: 193 converted (19,150 frames), 90 refused (6,927 frames): dragged 49, nothing to gain
+14, made up blob 14, carried 8, stuck 5, as the design counted. Every check held on all 283: the briefs of the tracks
+made again equal the run's, the reason with choose's words equals the run's `why`, every converted shot's `made up` and
+`moved` equal the run's to the bit, every `dragged` made again with its tiles equals the original. The stop fired on 27
+(the 14 blob, 5 stuck, 8 carried): their stopped rows are the unstopped rows up to the first crossing to the bit, and
+their outputs' masks the first unstopped ones. The two red runs on purpose (1899-629): `--red reason` and `--red cut`
+each stopped the tool with exit 1.
+
+**Margins** (out/agents/rows1/margins.tsv, every attempt, stopped and unstopped). Converted nearest each bound:
+dragged 1901-36 (0.099926 of 4,053 judged: one motion more refuses it), 1901-357 (0.09877 of 162), 1904-424 (0.09838 of
+6,424); nothing to gain 1903-477 (0.50208%), 1900-496 (0.657%); made up 1903-813 (0.0071% of the frame, 0.0099 under WHOLE); blob 1901-731 (75, the
+guard's re-zero shot); stuck blob 1902-331 (32); carried lasting 1902-160 (42), 1903-690 (41). No attempt has a torn
+pixel: `torn blob` and `torn twice` are 0 on all 283, stopped or not. Two converted shots have dragged over 0.1 with
+under 50 judged (1899-215: 0.25 of 8; 1901-733: 0.57 of 7).
+
+**Where.** out/agents/rows1/golden: gate/<run>-<shot>/case.json (85 MB in all), tracks.f64, drag.f32 (194 MB), and
+gate-constants.json; for the 16 subset attempts (out/agents/rows1/subset.txt) frames.u16 (14 GB) and masks.bits.gz (30
+outputs each, 18 for the 9-frame 1898-342; 25 MB; every stored mask hashed again to its recorded SHA-256). 283 MB
+without the frames. `CADENCE_GOLDEN=out/agents/rows1/golden`: tests/gate/gate-golden.test.ts 286 passed. The two
+golden folders are one by symlinks without copying: out/agents/rows1/both links every entry of wire3/golden and
+`gate`, `gate-constants.json`; with it gate-golden.test.ts and order.test.ts give 510 passed.
+
+**Found on the way.** 1901-288 (329 frames) passed the tool's 7.5 GiB in `tracks.candidates` by fragmentation (6.69 GiB
+allocated, 0.7 reserved and free; the run itself peaked at 7.04 there): `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`
+lets it through, the largest attempt then at 7.07 GiB. On Re:Zero (1901) the card decoder stops (p010le hwdownload) and
+`episode.decode` decodes the rest in software; the briefs still equal the run's.
+
+**Joined, and the host's rules replayed on them (the lead, 2026-12-11).** rows1 worked on a branch; on main its two
+commits are 7f3b287 (the tool; d7950fe on the branch) and e3b5be5 (the reader and its test; 71e10c5). The replay of
+step 2 (tests/gate/moved.test.ts, "the golden gate rows of the reference") had guessed the case's keys; it now reads
+the cases through gate-golden.ts: every instant in order (`outputs`), a row's counts where the reference made a row
+(matched by the instant's very double), each `dragged` call's pair at the output it closes on (`drags`), handed to
+`gateOf` in batches of 7. With `CADENCE_GOLDEN` pointing at the cases (case.json and tracks.f64 are enough: 89 MB):
+**all 283 attempts replay to the reference's stop row, its running values (`torn twice`, `carried lasting` of every
+row), its scores to the bit (`made up`, `moved`, `dragged`, `judged` and the maxima), its verdict, choose's lines and
+`_attempt`'s words; and the 27 attempts the stop fired on replay again with no stop to their unstopped rows, scores
+and words.** One thing the first try of the replay showed about the data: `problem` is null for "nothing to gain"
+(cli:415 decides it after `problem`), so the words to hold are the reason's. tests/gate with the goldens: 726 passed,
+1 skipped; without: 160 passed, 1 skipped; `npm run check` clean.

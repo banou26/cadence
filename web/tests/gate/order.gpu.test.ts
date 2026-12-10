@@ -14,7 +14,8 @@ import { caseOf, GOLDEN, ORDER_CASES } from './order-golden.ts'
 // 2.4, 2.5), fed the reference's frames and tracks: tau to the bit where its track's steps are translations; every
 // sampled frame's front count within 200 pixels (0.01% of the frame); the share's side of 0.5% and the order with its
 // reason the reference's, but on a shot whose share lies within 200 pixels' mean of the bound (named in the title, not
-// held to a side). On the integrated GPU every submit is awaited and under 100 ms of its clock.
+// held to a side). On the integrated GPU every submit is awaited and under 100 ms of its clock, and (speed-ev) none packs:
+// every band its own submit and each call's reads one more, as before src/gate/submits.ts.
 // (wire2) The naming width is what the counts' bound allows a share to move: each sampled frame's mean within 200 / N,
 // so their median too. The case's `near` (the spec's 0.05%, 1,037 pixels) named 24 of the 40 golden shots, while the
 // card's shares lie within 4 pixels' mean (1.9e-6) of the reference's on every case: this width names 5.
@@ -56,7 +57,7 @@ type Result = {
   lead: [number | null, number | null], noise?: { pairs: [number[], number[]], lows: Low[], tau: [number, number], translation: boolean, steps: number[] },
   others: { counts: [number, number | null][], picks: [number[], number[]], apart: boolean, share: [number, number], sides: { exact: boolean, gridOff: number, gridLargest: number, inside: [number, number], proven: [number, number], follows: [number, number], off: [number, number] }[] }[],
   order: { mine: { order: string[], reason: string }, ref: { order: string[], reason: string }, share: number },
-  cost: { longestGpu: number, reads: number, submits: number, timed: number }, uncaptured: string[],
+  cost: { longestGpu: number, reads: number, submits: number, timed: number, bands: number }, uncaptured: string[],
 }
 
 // (wire2, T6) the integrated GPU's subset names golden shots only: a name misspelt or gone would run nothing there
@@ -107,7 +108,11 @@ describe.skipIf(!ORDER_CASES.length).for(['default', 'low-power'] as const)('the
     // the order (and so the share's side) held, the fronts counted with the card's own tau (wire2, T2: the chain the
     // analyst runs); the reason's two decimals of a percent are reported, not held
     if (!nearOf(r.order.share, caseOf(name).size)) expect(r.order.mine.order).toEqual(r.order.ref.order)
-    if (power === 'low-power') expect(r.cost.longestGpu).toBeLessThan(100)
+    if (power === 'low-power') {
+      expect(r.cost.longestGpu).toBeLessThan(100)
+      expect(r.cost.timed).toBe(r.cost.submits - r.cost.reads)
+      expect(r.cost.bands).toBe(r.cost.timed)
+    }
   })
 
   // (wire2, H4) every band sized by its measured time on any card: without timestamp-query by the wall of its awaited

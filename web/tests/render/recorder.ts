@@ -4,6 +4,9 @@ import type { Weighted } from '../../src/submit.ts'
 // A made-up card for the engine's unit tests: every call the engine makes on the device, its queue and its encoders, one
 // line each in order, objects by the number of their creation, the bytes written by a hash. It keeps what was made and
 // what was destroyed, by number, and fails nothing: the card's own checks are the browser's (tests/render.gpu.test.ts).
+// (speed-ev) It also plays what the order's evidence needs (src/gate/evidence.ts): a submit runs its encoders' copies,
+// timestamps and query resolves on a made-up clock (`rate`: ns a workgroup of a pipeline, by its label), a buffer maps
+// to its bytes, and `timestamps` says whether the adapter has them. The renderer's lines are the ones recorded at dc008d6.
 
 const fnv = (bytes: Uint8Array) => {
   let h = 0x811c9dc5
@@ -21,12 +24,26 @@ const bytesOf = (data: BufferSource, offset = 0, size?: number) => {
   return new Uint8Array(data, offset, size ?? data.byteLength - offset)
 }
 
-type Made = { id: number, kind: 'buffer' | 'texture', bytes: number, destroyed: boolean }
+// Node has no WebGPU: the constants src/device.ts and the evidence read, and a GPUBuffer that `bind`'s instanceof knows
+const g0 = globalThis as Record<string, unknown>
+g0.GPUBufferUsage ??= { MAP_READ: 1, MAP_WRITE: 2, COPY_SRC: 4, COPY_DST: 8, INDEX: 16, VERTEX: 32, UNIFORM: 64, STORAGE: 128, INDIRECT: 256, QUERY_RESOLVE: 512 }
+g0.GPUMapMode ??= { READ: 1, WRITE: 2 }
+g0.GPUBuffer ??= class { static [Symbol.hasInstance] (x: unknown) { return typeof (x as { mapAsync?: unknown } | undefined)?.mapAsync === 'function' } }
 
-export const recorder = () => {
+type Made = { id: number, kind: 'buffer' | 'texture', bytes: number, destroyed: boolean }
+type Op = () => void
+
+export const recorder = (o: { rate?: (label: string) => number, timestamps?: boolean } = {}) => {
   const calls: string[] = []
   const made: Made[] = []
   let ids = 0
+  // the made-up card's clock, ns
+  let ns = 0
+  const backing = new Map<number, Uint8Array>()
+  const bytesFor = (b: { id: number, size: number }) => {
+    if (!backing.has(b.id)) backing.set(b.id, new Uint8Array(b.size))
+    return backing.get(b.id)!
+  }
   const idOf = (x: unknown) => (x as { id?: number } | undefined)?.id ?? '-'
   const resource = (r: unknown): string => {
     const b = (r as { buffer?: unknown }).buffer
@@ -38,12 +55,27 @@ export const recorder = () => {
     return { id, ...extra }
   }
 
-  const pass = () => ({
-    setPipeline: (p: unknown) => void calls.push(`  setPipeline #${idOf(p)}`),
-    setBindGroup: (i: number, b: unknown) => void calls.push(`  setBindGroup ${i} #${idOf(b)}`),
-    dispatchWorkgroups: (...g: number[]) => void calls.push(`  dispatchWorkgroups ${g.join(' ')}`),
-    end: () => void calls.push('  end'),
-  })
+  const pass = (ops: Op[], writes?: GPUComputePassTimestampWrites) => {
+    type Q = { values: BigUint64Array }
+    const stamp = (i: number | undefined) => { if (writes && i !== undefined) ops.push(() => { (writes.querySet as unknown as Q).values[i] = BigInt(Math.round(ns)) }) }
+    stamp(writes?.beginningOfPassWriteIndex)
+    let label = ''
+    return {
+      setPipeline: (p: unknown) => {
+        calls.push(`  setPipeline #${idOf(p)}`)
+        ops.push(() => { label = (p as { label?: string }).label ?? '' })
+      },
+      setBindGroup: (i: number, b: unknown) => void calls.push(`  setBindGroup ${i} #${idOf(b)}`),
+      dispatchWorkgroups: (...g: number[]) => {
+        calls.push(`  dispatchWorkgroups ${g.join(' ')}`)
+        ops.push(() => { ns += g.reduce((s, x) => s * x, 1) * (o.rate?.(label) ?? 0) })
+      },
+      end: () => {
+        calls.push('  end')
+        stamp(writes?.endOfPassWriteIndex)
+      },
+    }
+  }
 
   const device = {
     createBindGroupLayout: (d: GPUBindGroupLayoutDescriptor) => object(`createBindGroupLayout # ${JSON.stringify(d.entries)}`),
@@ -52,8 +84,17 @@ export const recorder = () => {
       return { ...m, getCompilationInfo: async () => { calls.push(`getCompilationInfo #${m.id}`); return { messages: [] } } }
     },
     createPipelineLayout: (d: GPUPipelineLayoutDescriptor) => object(`createPipelineLayout # ${[...d.bindGroupLayouts].map((l) => `#${idOf(l)}`).join(' ')}`),
-    createComputePipelineAsync: async (d: GPUComputePipelineDescriptor) =>
-      object(`createComputePipelineAsync # ${d.label} layout #${idOf(d.layout)} module #${idOf(d.compute.module)} ${d.compute.entryPoint} ${JSON.stringify(d.compute.constants)}`),
+    createComputePipelineAsync: async (d: GPUComputePipelineDescriptor) => {
+      const p = object(`createComputePipelineAsync # ${d.label} layout #${idOf(d.layout)} module #${idOf(d.compute.module)} ${d.compute.entryPoint} ${JSON.stringify(d.compute.constants)}`, { label: d.label })
+      const layouts = new Map<number, unknown>()
+      return { ...p, getBindGroupLayout: (i: number) => layouts.get(i) ?? layouts.set(i, object(`getBindGroupLayout # of #${p.id} ${i}`)).get(i) }
+    },
+    pushErrorScope: (filter: string) => void calls.push(`pushErrorScope ${filter}`),
+    popErrorScope: async () => { calls.push('popErrorScope'); return null },
+    createQuerySet: (d: GPUQuerySetDescriptor) => {
+      const q = object(`createQuerySet # ${d.type} ${d.count}`)
+      return { ...q, values: new BigUint64Array(d.count), destroy: () => void calls.push(`destroy #${q.id}`) }
+    },
     createTexture: (d: GPUTextureDescriptor) => {
       const size = d.size as number[]
       const per = d.format === 'rgba16uint' ? 8 : 4
@@ -70,18 +111,38 @@ export const recorder = () => {
       const b = object(`createBuffer # ${d.size} ${d.usage}`)
       const m: Made = { id: b.id, kind: 'buffer', bytes: d.size, destroyed: false }
       made.push(m)
-      return { ...b, size: d.size, usage: d.usage, destroy: () => { calls.push(`destroy #${b.id}`); m.destroyed = true } }
+      const buffer = {
+        ...b, size: d.size, usage: d.usage,
+        destroy: () => { calls.push(`destroy #${b.id}`); m.destroyed = true },
+        mapAsync: async (mode: number) => void calls.push(`mapAsync #${b.id} ${mode}`),
+        getMappedRange: () => { calls.push(`getMappedRange #${b.id}`); return bytesFor(buffer).buffer },
+        unmap: () => void calls.push(`unmap #${b.id}`),
+      }
+      return buffer
     },
     createBindGroup: (d: GPUBindGroupDescriptor) =>
       object(`createBindGroup # layout #${idOf(d.layout)} ${[...d.entries].map((e) => `${e.binding}:${resource(e.resource)}`).join(' ')}`),
     createCommandEncoder: () => {
       const e = object('createCommandEncoder #')
+      const ops: Op[] = []
       return {
         ...e,
-        beginComputePass: () => { calls.push(`beginComputePass of #${e.id}`); return pass() },
+        beginComputePass: (d?: GPUComputePassDescriptor) => {
+          const w = d?.timestampWrites
+          calls.push(`beginComputePass of #${e.id}${w ? ` stamps #${idOf(w.querySet)} ${w.beginningOfPassWriteIndex ?? '-'} ${w.endOfPassWriteIndex ?? '-'}` : ''}`)
+          return pass(ops, w)
+        },
         copyBufferToTexture: (s: GPUTexelCopyBufferInfo, d: GPUTexelCopyTextureInfo, size: number[]) =>
           void calls.push(`copyBufferToTexture #${idOf(s.buffer)} ${s.offset ?? 0} ${s.bytesPerRow} ${s.rowsPerImage} to #${idOf(d.texture)} ${JSON.stringify(d.origin)} ${size.join('x')}`),
-        finish: () => object(`finish # of #${e.id}`),
+        copyBufferToBuffer: (s: { id: number, size: number }, so: number, d: { id: number, size: number }, to: number, size: number) => {
+          calls.push(`copyBufferToBuffer #${s.id} ${so} to #${d.id} ${to} ${size}`)
+          ops.push(() => bytesFor(d).set(bytesFor(s).subarray(so, so + size), to))
+        },
+        resolveQuerySet: (q: { id: number, values: BigUint64Array }, first: number, count: number, d: { id: number, size: number }, at: number) => {
+          calls.push(`resolveQuerySet #${q.id} ${first} ${count} to #${d.id} ${at}`)
+          ops.push(() => bytesFor(d).set(new Uint8Array(q.values.slice(first, first + count).buffer), at))
+        },
+        finish: () => object(`finish # of #${e.id}`, { ops }),
       }
     },
     queue: {
@@ -93,11 +154,17 @@ export const recorder = () => {
         const bytes = bytesOf(data)
         calls.push(`writeTexture #${idOf(d.texture)} ${JSON.stringify(d.origin)} ${bytes.length} ${fnv(bytes)} ${layout.bytesPerRow} ${layout.rowsPerImage} ${size.join('x')}`)
       },
-      submit: (c: unknown[]) => void calls.push(`submit ${c.map((x) => `#${idOf(x)}`).join(' ')}`),
+      submit: (c: unknown[]) => {
+        calls.push(`submit ${c.map((x) => `#${idOf(x)}`).join(' ')}`)
+        for (const x of c) for (const op of (x as { ops?: Op[] }).ops ?? []) op()
+      },
+      onSubmittedWorkDone: async () => void calls.push('onSubmittedWorkDone'),
     },
   }
-  const g = { device, uncaptured: [] as string[] } as unknown as Gpu
-  return { g, device, calls, made }
+  const g = { device, uncaptured: [] as string[], timestamps: o.timestamps ?? false } as unknown as Gpu
+  /** the made-up card's clock in ms, for a test's performance.now */
+  const now = () => ns / 1e6
+  return { g, device, calls, made, now }
 }
 
 /** Jobs as src/submit.ts runs them: encoded into one compute pass of one submit, at once. */

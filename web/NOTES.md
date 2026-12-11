@@ -3895,7 +3895,9 @@ device's first output reads 36 to 49 ms cold and as the slowest ever held every 
 submits an output in run t4). A card packs once the fastest of its recent whole masks passes reads under PACK_UNIT (1
 ms; by the slowest, one stalled reading stopped the 5090's packing for 16 more: 0.45 an output in t5); the integrated
 GPU's reads 4 to 5 ms, so there every piece goes alone. An unmeasured pass goes in a first band of 64 rows alone; a pass
-over the aim in bands that fit it. The API for a later step: `batch` gives each output's `Read` (counts and maxima);
+over the aim in bands that fit it. Once measured, every pass runs whole on both adapters, so in play only a device's
+first output crosses a band edge; `gateOn(g, e, {band})` (tests only, H in play) cuts every pass in bands of at most that
+many rows so that a test can hold the band edges to the bits (the review below). The API for a later step: `batch` gives each output's `Read` (counts and maxima);
 `ownOf` makes the rows this step owns (`made up`, `moved`, `ghost` by `meanOf`, `blob`, `ghost blob`); `countsOf(own,
 later)` makes moved.ts `Counts` only with every other row given as a number by a later step (`Later`: repetition, stuck,
 stuck blob, torn blob, carried blob, border blob, held back, held back twice): no row of this step alone can be judged
@@ -3915,7 +3917,8 @@ to 30 an attempt); the card's maxima equal to the host's `windowMost` of its own
   bracketing frame lies at tau flips. Outputs whose apart count differs, and the largest difference: 1899-629 14 of 65
   (2; on the integrated GPU 12, 3), 1900-214 47 of 150 (4), 1900-496 13 of 147 (1), 1901-632 42 of 102 (3), 1904-302 4
   of 142 (2). A pixel is 4.8e-7 of a share; the bound it meets is IDENTITY 0.005 (nothing to gain). The test bounds
-  these at 16 a mask and a count.
+  apart and `moved` only, at 16 pixels a mask and a count; bad, ghost, `made up`, `ghost`, `blob` and `ghost blob` it
+  holds to the bit on every lead (since the review below: tests/gate/gate-verdict.ts).
 
 COST, ms an output on the card's clock (stamps in Chrome's steps of 0.066 ms, so the 5090's are means of readings of 0
 or 1 step), and awaited submits:
@@ -3957,3 +3960,26 @@ replicate padding, a window of 13, no slots bound, no aim bound (in the planner 
 always packing, packing by the slowest, no rows check, no later check, the costs keeping the last reading or every
 reading, no FIRST band, a whole pass not cut, the prepare not following a frame change; and the engine's `outputOn` with
 another plan buffer or no check (tests/render/engine.test.ts). `npm test` 588 passed, 20 skipped; `npm run check` clean.
+
+THE REVIEW OF 89b8971 (two weak tests, both real; repaired 10:10 to 10:26 JST in 2113624 and 0a3988d):
+1. On a similarity lead the GPU test let every count, maximum and stored mask be off by 16, bad and ghost too, though
+   only apart ever differed. BLOB is 100: 16 more on a similarity's blob could turn a refused shot into a converted one
+   with the test green. The rule is now tests/gate/gate-verdict.ts `verdictOf`, which gate.gpu.test.ts calls: bad,
+   ghost, `made up`, `ghost`, `blob`, `ghost blob` (counts, shares by hex, rows) and the stored bad and ghost masks
+   exact on every lead, and the card's window maxima those of its own masks; apart, `moved` and the stored apart masks
+   exact on a translation and within BOUND (16 pixels) on another lead. tests/gate/gate-verdict.test.ts: made-up cases
+   (one bad pixel and its blob on a similarity refused, a ghost pixel, a ghost blob, a stored bad or ghost pixel, a
+   window unlike the masks', the bad count at a source frame, apart past the bound, an apart pixel on a translation),
+   red with the old rule put back (3 of 7), and every golden case's own counts pass it (CADENCE_GOLDEN=rows1-golden).
+2. Bands ran only on a device's first output (1898-342 output 0, no bad or ghost pixel): measured, every pass runs
+   whole on both adapters, so a band-edge fault passed (the reviewer's m3band). `gateOn(g, e, {band})` (H in play)
+   now cuts every pass in bands of at most that many rows, measured or not; the GPU test runs 1898-342, 1899-629 and
+   1901-731 (the translation with the most outputs of bad and ghost pixels, blob up to 75) in bands of 13 rows (every
+   window crosses an edge, the last band one row) and checks each pass ran in 84 pieces an output. Unit tests in
+   card.test.ts: the planner's bands of 13 with the costs measured, and the card's 3 x 84 dispatches (both red without
+   the bound). Card run m3bands, the reviewer's mutant (gateWindows reads only the band's rows) against the banded
+   cases: 5 failed of 5 (1898-342 3 rows off on both adapters, 1899-629 6 on both, 1901-731 40 on the 5090).
+   Card run gate-final, the whole file at 0a3988d: 26 passed in 323 s; the banded cases the same bits as the whole
+   ones (apart on 1899-629: 44 differing pixels in the stored masks on the 5090, 51 on the integrated GPU, as unbanded).
+   A banded pass is a test's cost only: on the 5090 1.0 awaited submit an output, on the integrated GPU 253 (each piece
+   alone), the longest 28.7 ms. The batches of 1901-288 unchanged: 0.047 awaited submits an output.

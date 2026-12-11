@@ -120,7 +120,8 @@ export type Options = {
   rules?: Rules
   /** judge by this policy (policy.ts `decide`) instead of `rules` */
   policy?: Policy
-  /** false: every output scored (measurement; never in play) */
+  /** false: every output scored (measurement; never in play). Under a policy the decision is still the stopped one: the
+   * outputs after a 'shot' check's stop carry no row, and there is no `unstopped` */
   stop?: boolean
   /** asked before each range and each submit: false ends the attempt there ('left') */
   wanted?: () => boolean
@@ -287,7 +288,7 @@ export const attempt = async (d: Device, shot: MovedShot, frames: Frames, opt: O
         let stopped = false
         if (policy) {
           inputs.push(...fed)
-          stopped = asks && decide({ count }, inputs, policy).at !== undefined
+          stopped = asks && decide({ count, tau: tau * 255 }, inputs, policy).at !== undefined
         } else {
           stopped = s.feed(fed as Output[])
           if (all !== s) all.feed(fed as Output[])
@@ -297,7 +298,7 @@ export const attempt = async (d: Device, shot: MovedShot, frames: Frames, opt: O
         k += reads.length
         if (stopped && stopping) break
       }
-      if (policy) return { stage: 'judged' as const, ...judgedBy(decide({ count }, inputs, policy), scored, stopping) }
+      if (policy) return { stage: 'judged' as const, ...judgedBy(decide({ count, tau: tau * 255 }, inputs, policy), scored, stopping) }
       const decision = s.end()
       const unstopped = stopping ? undefined : all.end()
       // the stop's output: the one whose row the stop fired on

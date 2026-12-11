@@ -31,10 +31,10 @@ export const stepOf = (track: Track, n: number, m: number): Matrix => readingOf(
 
 /** evaluate.stuck's `far` at pixel (x, y) under `a`, as the reference writes it (ev:375, 381-382): geometry.grid's
  * position less the pixel's, squared and summed in doubles, against REACH ** 2. torch squares by a product (pow by 2). */
-export const farAt = (a: Matrix, x: number, y: number) => {
+export const farAt = (a: Matrix, x: number, y: number, bound = REACH * REACH) => {
   const d = a[6]! * x + a[7]! * y + a[8]!
   const dx = (a[0]! * x + a[1]! * y + a[2]!) / d - x, dy = (a[3]! * x + a[4]! * y + a[5]!) / d - y
-  return dx * dx + dy * dy >= REACH * REACH
+  return dx * dx + dy * dy >= bound
 }
 
 /** The first index of `sorted` (ascending) where `ok` holds, `ok` false then true along it. */
@@ -48,19 +48,20 @@ const firstOf = (sorted: Float64Array, ok: (v: number) => boolean) => {
   return lo
 }
 
-/** `farAt` of every pixel under a separable `a`, as integers the card compares: a column's square depends on the column
- * alone and a row's on the row, so `far` is the double sum of the two reaching REACH ** 2. The card cannot add doubles,
- * so `cols[x]` counts the columns whose square is under column x's and `rows[y]` the columns whose square, with row y's,
- * stays under REACH ** 2: those are the smallest (the sum grows with either square), and (x, y) is far exactly when
- * cols[x] >= rows[y]. Exact where rounding makes some columns far and others not (`farAt` of each pixel, by the tests). */
-export const farOf = (a: Matrix, [h, w]: [number, number] = [H, W]) => {
+/** `farOf` of every pixel under a separable `a`, as integers the card compares: a column's square depends on the column
+ * alone and a row's on the row, so `far` is the double sum of the two reaching `bound` (REACH ** 2; evaluate.carried's
+ * CARRY ** 2). The card cannot add doubles, so `cols[x]` counts the columns whose square is under column x's and
+ * `rows[y]` the columns whose square, with row y's, stays under the bound: those are the smallest (the sum grows with
+ * either square), and (x, y) is far exactly when cols[x] >= rows[y]. Exact where rounding makes some columns far and
+ * others not (`farAt` of each pixel, by the tests). */
+export const farOf = (a: Matrix, [h, w]: [number, number] = [H, W], bound = REACH * REACH) => {
   if (!separable(a)) throw new Error('far: the integers are for a separable move')
   const sq = (d: number) => d * d
   const dx = Float64Array.from({ length: w }, (_, x) => sq(sxOf(a, x) - x))
   const dy = Float64Array.from({ length: h }, (_, y) => sq(syOf(a, y) - y))
   const sorted = Float64Array.from(dx).sort()
   const cols = Uint32Array.from(dx, (v) => firstOf(sorted, (s) => s >= v))
-  const rows = Uint32Array.from(dy, (e) => firstOf(sorted, (s) => s + e >= REACH * REACH))
+  const rows = Uint32Array.from(dy, (e) => firstOf(sorted, (s) => s + e >= bound))
   return { cols, rows }
 }
 
@@ -76,15 +77,21 @@ export const POSITIONS = 2 * (W + H)
  * at an output) with room for far's integers. */
 export const FRAME_RECORD = RECORD + POSITIONS
 export const OUTPUT_RECORD = RECORD + W + H
-/** The follows word of every pixel first (W x H), then the identity's positions, then SLOTS source frames' records (two
- * neighbours by the moving tracks), then SLOTS outputs' records. */
-export const IDENT = W * H
+/** The follows word of every pixel first (W x H); then (step 6) the holds plane, one bit a pixel of the one source frame
+ * whose `_holds` the card made last (src/wgsl/holds.wgsl: pixel i at bit i % 32 of word i / 32), and its tag (which
+ * making of it the plane holds; a word, then room to 64); then the identity's positions, then SLOTS source frames'
+ * records (two neighbours by the moving tracks), then SLOTS outputs' records, then SLOTS outputs' CARRY integers of the
+ * lead (`carryWords`). */
+export const HOLDS = W * H
+export const TAG = HOLDS + (W * H) / 32
+export const IDENT = TAG + 64
 const FRAMES = IDENT + POSITIONS
 const outputsAt = (moving: number) => FRAMES + SLOTS * 2 * moving * FRAME_RECORD
 export const frameAt = (slot: number, moving: number) => FRAMES + slot * 2 * moving * FRAME_RECORD
 export const outputAt = (slot: number, moving: number) => outputsAt(moving) + slot * moving * OUTPUT_RECORD
+export const carryAt = (slot: number, moving: number) => outputsAt(moving) + SLOTS * moving * OUTPUT_RECORD + slot * (W + H)
 /** The buffer's words for `moving` moving tracks. */
-export const wordsOf = (moving: number) => outputsAt(moving) + SLOTS * moving * OUTPUT_RECORD
+export const wordsOf = (moving: number) => carryAt(SLOTS, moving)
 
 const views = (words: number) => {
   const b = new ArrayBuffer(words * 4)

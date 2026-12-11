@@ -3,19 +3,21 @@
 // after the engine's output of the same plan. Its own buffers follow render.wgsl's bindings (0 to 10).
 //
 // The mask word, one u32 a pixel: bit 0 bad (evaluate.made_up's `bad`, ev:567), 1 ghost (ev:568), 2 apart (ev:582),
-// 3 stuck (ev:585), 4 torn (ev:586), 5 carried (step 6), 6 to 31 free. In a moved output `bad` and `ghost` can be true
+// 3 stuck (ev:585), 4 torn (ev:586), 5 carried (ev:593), 6 to 31 free. In a moved output `bad` and `ghost` can be true
 // only where frame n does not show the pixel (design 1.3): there they are borderA's flags, elsewhere false.
 //
 // The follows word, one u32 a pixel of the source frame the outputs are made from (evaluate._follows, ev:325-347), four
 // bits a moving track s (the host's order): 4s strict (`follows`), 4s + 1 may (`follows` with `readable`), 4s + 2 lone,
 // 4s + 3 held (a neighbour proves the pixel holds still against the track, before ALONE's dilation). Strict and may are
 // 0 at the shot's first and last frame (ev:347 gives none there). Kept in `follow` before the host's records
-// (src/gate/follows.ts: the identity's positions, each source frame's steps, each output's readings and far).
+// (src/gate/follows.ts: the holds plane and its tag at HOLDS and TAG, written by src/wgsl/holds.wgsl; the identity's
+// positions at IDENT, each source frame's steps, each output's readings and far, each output's CARRY integers).
 //
 // The results, RESULT_WORDS a output from `gate.at`: [0, 8) the count of mask bit k, [8, 16) the most of mask bit k in any
 // 15 x 15 window (zero padding, evaluate._patch) for the bits in BOXED, then the rows each pass covered: 16 the masks,
-// 17 the row sums, 18 the windows, 19 stuck and torn, and on the first output of a source frame 20 its follows, 21 and 22
-// the dilation's two halves. A pass cut in bands adds its band's rows there, so the host sees that every row ran.
+// 17 the row sums, 18 the windows, 19 stuck, torn and carried, and on the first output of a source frame 20 its follows,
+// 21 and 22 the dilation's two halves. A pass cut in bands adds its band's rows there, so the host sees that every row
+// ran. 23 counts the bands of gateStuck that found the holds plane tagged other than the output expects (must be 0).
 //
 // Bindings (one layout, 8 storage buffers, WebGPU's limit): 0 store, 1 table, 2 colour, 3 plan, 7 moved, 8 sideV
 // (render's), 11 mask, 12 results, 13 sums, 14 gate (a uniform at a dynamic offset: one entry a band), 15 follow.
@@ -28,10 +30,12 @@
 //   gateWindows:     sums, results (w), gate
 
 // before, after: the layers of frames n - 1 and n + 1 (NONE past the shot); moving: the moving tracks; records: the
-// offset in `follow` of this frame's or this output's records; interior: 0 < n < count - 1
+// offset in `follow` of this frame's or this output's records; interior: 0 < n < count - 1; holds: the tag of the plane
+// this output's carried reads (NONE: the reference reads no proof here, carried is all false); carry: the offset of the
+// lead's CARRY integers (NONE: decided per pixel, the lead not separable)
 struct Gate {
   y0: u32, rows: u32, at: u32, layerA: u32, layerB: u32, moving: u32, records: u32, before: u32,
-  after: u32, interior: u32, pad0: u32, pad1: u32,
+  after: u32, interior: u32, holds: u32, carry: u32,
 }
 
 @group(0) @binding(11) var<storage, read_write> mask: array<u32>;
@@ -47,23 +51,29 @@ const M_GHOST: u32 = 2u;
 const M_APART: u32 = 4u;
 const M_STUCK: u32 = 8u;
 const M_TORN: u32 = 16u;
+const M_CARRIED: u32 = 32u;
 const MOST: u32 = 8u;
 const DONE: u32 = 16u;
 const HALF: i32 = 7;
 const NONE: u32 = 0xffffffffu;
-// evaluate.ALONE, REACH ** 2
+// evaluate.ALONE, REACH ** 2, CARRY ** 2
 const ALONE: i32 = 6;
 const REACH2: f32 = 4.0;
+const CARRY2: f32 = 9.0;
 const ONE_BITS: u32 = 0x44444444u;
 const HELD_BITS: u32 = 0x88888888u;
 // follows.ts RECORD (4 + a Move's 36 words); a follows record also holds its positions, a stuck record far's integers
 const RECORD: u32 = 40u;
-// the mask bits whose window maxima are made (bad, ghost, stuck, torn; step 6 adds carried)
-override BOXED: u32 = 27u;
+// the mask bits whose window maxima are made (bad, ghost, stuck, torn, carried)
+override BOXED: u32 = 59u;
+// follows.ts HOLDS, TAG, IDENT: the holds plane, its tag, the identity's positions in `follow`
+override HOLDS: u32;
+override TAG: u32;
+override IDENT: u32;
 
 var<workgroup> gcount: array<atomic<u32>, 3>;
 var<workgroup> gmost: array<atomic<u32>, 8>;
-var<workgroup> scount: array<atomic<u32>, 2>;
+var<workgroup> scount: array<atomic<u32>, 3>;
 
 fn most3(v: vec3f) -> f32 { return max(max(v.r, v.g), v.b); }
 
@@ -196,7 +206,7 @@ fn gateFollows(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocatio
       let layer = select(gate.after, gate.before, j == 0u);
       if (layer == NONE) { continue; }
       let b0 = texel(layer, x, yi);
-      let id = residualOf(layer, true, W * H, none, x, yi, a);
+      let id = residualOf(layer, true, IDENT, none, x, yi, a);
       let here = id.off;
       let inside = id.valid;
       for (var s = 0u; s < gate.moving; s++) {
@@ -268,9 +278,12 @@ fn gateHeldColumns(@builtin(global_invocation_id) g: vec3u, @builtin(local_invoc
 // it over 2 tau; torn where it follows one alone and every moving track would move it REACH px or more inside frame n
 // (render.shows) and change it over NEAR. A track's moved frame n: the engine's moved picture for the lead, the store
 // read per pixel (movedAt) for another. far: the host's integers where separable, float32 per pixel else (class 2).
+// Carried (evaluate.carried, ev:423-433, on the same judged image): frame n's proof holds the pixel (the plane, tagged
+// gate.holds), the lead shows it and moved it CARRY px or more (the host's integers at gate.carry, else float32 per
+// pixel), and the judged image lies over NEAR from frame n's pixel. gate.holds NONE: no proof is read, none carried.
 @compute @workgroup_size(16, 16)
 fn gateStuck(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_index) l: u32, @builtin(workgroup_id) w: vec3u) {
-  if (l < 2u) { atomicStore(&scount[l], 0u); }
+  if (l < 3u) { atomicStore(&scount[l], 0u); }
   workgroupBarrier();
   let y = gate.y0 + g.y;
   if (g.x < W && g.y < gate.rows) {
@@ -308,16 +321,31 @@ fn gateStuck(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_
     }
     stuck = stuck && claimed;
     torn = torn && alone;
-    mask[i] = bits | select(0u, M_STUCK, stuck) | select(0u, M_TORN, torn);
+    var carried = false;
+    if (gate.holds != NONE && ((follow[HOLDS + (i >> 5u)] >> (i & 31u)) & 1u) != 0u && shows(plan.lead, x, yi)) {
+      var far: bool;
+      if (gate.carry != NONE) {
+        far = follow[gate.carry + g.x] >= follow[gate.carry + W + y];
+      } else {
+        let d = displaced(plan.lead.e, x, yi, z);
+        far = prod(d.x, d.x, z) + prod(d.y, d.y, z) >= CARRY2;
+      }
+      carried = far && most3(abs(judged(i, x, yi, bits, src) - src)) > plan.near;
+    }
+    mask[i] = bits | select(0u, M_STUCK, stuck) | select(0u, M_TORN, torn) | select(0u, M_CARRIED, carried);
     if (stuck) { atomicAdd(&scount[0], 1u); }
     if (torn) { atomicAdd(&scount[1], 1u); }
+    if (carried) { atomicAdd(&scount[2], 1u); }
   }
   workgroupBarrier();
-  if (l < 2u) {
+  if (l < 3u) {
     let c = atomicLoad(&scount[l]);
     if (c != 0u) { atomicAdd(&results[gate.at + 3u + l], c); }
   }
-  if (l == 0u && w.x == 0u && w.y == 0u) { atomicAdd(&results[gate.at + DONE + 3u], gate.rows); }
+  if (l == 0u && w.x == 0u && w.y == 0u) {
+    atomicAdd(&results[gate.at + DONE + 3u], gate.rows);
+    if (gate.holds != NONE && follow[TAG] != gate.holds) { atomicAdd(&results[gate.at + DONE + 7u], 1u); }
+  }
 }
 
 // ---- the window maxima

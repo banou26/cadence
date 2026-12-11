@@ -1,0 +1,313 @@
+import { describe, expect, it } from 'vite-plus/test'
+
+import type { Matrix, Track } from '../../src/record/track.ts'
+import type { Plan } from '../../src/render/host.ts'
+
+import { farAt } from '../../src/gate/follows.ts'
+import { CARRY, carriedAt, carries, carryWords, CELLS, cellsCheck, holdsAhead, holdsBefore, IDENTITY_AT, identityRecord, jobAt, jobRecords, jobWords, othersOf, plainSides, recordAt, sidesOf } from '../../src/gate/holds.ts'
+import { CH, CW, GRID } from '../../src/gate/order.ts'
+import { H, W } from '../../src/host.ts'
+import { NEAR32 } from '../../src/render/host.ts'
+import { nearest } from '../../src/record/timeline.ts'
+import { curveOf, sample } from '../../src/record/track.ts'
+import { rectOf } from '../../src/render/host.ts'
+import { carriedOf, holdsOf } from './follows-model.ts'
+import { caseOf, GATE_CASES, tracksOfCase } from './gate-golden.ts'
+
+// (slice 6, step 6) What the host gives the gate's holds proof and carried (src/gate/holds.ts): the CARRY test that says
+// which outputs read a proof (evaluate.carried's `out.any()`, ev:426-427), the lead's CARRY integers, the evidence's
+// records of a frame's proof, and which proofs a batch runs before which output.
+
+const T = (dx: number, dy: number): Matrix => [1, 0, dx, 0, 1, dy, 0, 0, 1]
+const Z = (s: number, dx: number, dy: number): Matrix => [s, 0, dx, 0, s, dy, 0, 0, 1]
+const R = (deg: number, dx: number, dy: number): Matrix => {
+  const c = Math.cos(deg * Math.PI / 180), s = Math.sin(deg * Math.PI / 180)
+  return [c, -s, dx, s, c, dy, 0, 0, 1]
+}
+
+/** evaluate.carried's `out` as the reference writes it, every pixel: shown (render.shows, the outer centres widened by
+ * 1e-6) and moved CARRY px or more, in doubles; whether any pixel is, and the mask. */
+const outOf = (a: Matrix, w = W, h = H) => {
+  const e = 1e-6
+  const m = new Uint8Array(w * h)
+  let any = false
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const d = a[6]! * x + a[7]! * y + a[8]!
+      const sx = (a[0]! * x + a[1]! * y + a[2]!) / d, sy = (a[3]! * x + a[4]! * y + a[5]!) / d
+      const shown = sx >= -e && sx <= w - 1 + e && sy >= -e && sy <= h - 1 + e
+      if (shown && farAt(a, x, y, CARRY * CARRY)) {
+        m[y * w + x] = 1
+        any = true
+      }
+    }
+  }
+  return { any, m }
+}
+/** The card's `far` from the CARRY integers (gate.wgsl gateStuck): cols[x] >= rows[y]. */
+const cardFar = (a: Matrix) => {
+  const c = carryWords(a)!
+  return (x: number, y: number) => c[x]! >= c[W + y]!
+}
+
+describe('the CARRY test (evaluate.carried\'s out.any(), ev:426-427)', () => {
+  it('a pan of exactly 3 px carries; a hair under (3 - 1e-9) does not; the card\'s integers are the reference\'s on every pixel', () => {
+    for (const [a, want] of [[T(3, 0), true], [T(0, -3), true], [T(3 - 1e-9, 0), false], [T(-2.9, 0.5), false], [T(2.9, 0.9), true]] as const) {
+      const ref = outOf(a)
+      expect([a[2], a[5], carries(a)]).toEqual([a[2], a[5], want])
+      expect(ref.any).toBe(want)
+      const far = cardFar(a)
+      const [x0, x1, y0, y1] = rectOf(a, [H, W])
+      let off = 0
+      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if ((x >= x0 && x < x1 && y >= y0 && y < y1 && far(x, y) ? 1 : 0) !== ref.m[y * W + x]) off++
+      expect(off).toBe(0)
+    }
+  })
+
+  it('a pan whose square lies at 9 within the rounding of x + d - x: carried exactly where the reference rounds to 9', () => {
+    // 3 - 1e-13: (x + d) - x rounds to 3 for some columns and not for others
+    const a = T(3 - 1e-13, 0)
+    const ref = outOf(a)
+    let far = 0
+    for (let x = 0; x < W; x++) if (ref.m[540 * W + x]) far++
+    const [, x1] = rectOf(a, [H, W])
+    expect(far).toBeGreaterThan(0)
+    expect(far).toBeLessThan(x1)
+    expect(carries(a)).toBe(true)
+    const card = cardFar(a)
+    for (let x = 0; x < W; x++) expect(x < x1 && card(x, 540) ? 1 : 0).toBe(ref.m[540 * W + x])
+  })
+
+  it('a zoom whose corners carry and whose centre does not: carries, the card\'s integers the reference\'s pixels', () => {
+    // 1 % about the centre: 9.6 px at the left and right edges, 0 at the centre
+    const a: Matrix = [1.01, 0, -0.01 * 959.5, 0, 1.01, -0.01 * 539.5, 0, 0, 1]
+    const ref = outOf(a)
+    expect(ref.m[540 * W + 960]).toBe(0)
+    expect(ref.any).toBe(true)
+    expect(carries(a)).toBe(true)
+    const far = cardFar(a)
+    const [x0, x1, y0, y1] = rectOf(a, [H, W])
+    let off = 0, on = 0
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        const mine = x >= x0 && x < x1 && y >= y0 && y < y1 && far(x, y) ? 1 : 0
+        if (mine !== ref.m[y * W + x]) off++
+        on += mine
+      }
+    }
+    expect([off, on > 0, on < W * H]).toEqual([0, true, true])
+    // a zoom of 0.1 %: 0.96 px at the edges, nothing carried
+    expect(carries(Z(1.001, -0.001 * 959.5, -0.001 * 539.5))).toBe(false)
+  })
+
+  it('a lead the frame does not show: nothing carried', () => {
+    expect(outOf(T(2000, 0)).any).toBe(false)
+    expect(carries(T(2000, 0))).toBe(false)
+  })
+
+  it('a turn (not separable): no where every corner lies under CARRY, yes where one reaches it; never no where a pixel the reference shows carries', () => {
+    for (const [a, want] of [[R(0.05, 0, 0), false], [R(0.2, 0, 0), true], [R(0.05, 2.5, 0), true], [R(0.05, 1, 0), false]] as const) {
+      expect(carries(a)).toBe(want)
+      if (!want) expect(outOf(a).any).toBe(false)
+      else expect(outOf(a).any).toBe(true)
+    }
+    // a homography: by its affine part where its terms move a position under 1e-6 of itself, the region widened and the
+    // bound lowered by what they may move it; else always made
+    expect(carries([1, -2.2e-32, 0, 1.2e-32, 1, 3.9e-31, 1.6e-21, 3.6e-20, 1])).toBe(false)
+    expect(carries([1, 0, 2.9999, 0, 1, 0, 1e-11, 0, 1])).toBe(true)
+    expect(carries([1, 0, 2.99, 0, 1, 0, 1e-11, 0, 1])).toBe(false)
+    expect(carries([1, 0, 0, 0, 1, 0, 1e-9, 0, 1])).toBe(true)
+  })
+
+  it('a zoom in with a turn whose frame corners carry but are not shown: no, as the reference', () => {
+    // 2 % in about the centre and a turn of 0.05 degrees: the corners move 22 px but read outside the frame; what is
+    // shown lies within 3 px of where it reads only near the centre, here everywhere under 3
+    const c = Math.cos(0.0005), s = Math.sin(0.0005), k = 1 / 1.002
+    const a: Matrix = [k * c, -k * s, 959.5 - k * (c * 959.5 - s * 539.5), k * s, k * c, 539.5 - k * (s * 959.5 + c * 539.5), 0, 0, 1]
+    expect(outOf(a).any).toBe(false)
+    expect(farAt(a, 0, 0, CARRY * CARRY)).toBe(false)
+    const b: Matrix = [1.02 * c, -1.02 * s, 959.5 - 1.02 * (c * 959.5 - s * 539.5), 1.02 * s, 1.02 * c, 539.5 - 1.02 * (s * 959.5 + c * 539.5), 0, 0, 1]
+    expect(farAt(b, 0, 0, CARRY * CARRY)).toBe(true)
+    const ref = outOf(b)
+    expect(carries(b)).toBe(ref.any)
+  })
+
+  it('a zoom in whose frame corners move CARRY px but read outside the frame: the region it shows decides, no', () => {
+    // 0.273 % in about the centre and a turn of 1e-7: the frame's corners move 3.005 px, the corners of what is shown 2.997
+    const s = 1.00273, c = Math.cos(1e-7), n = Math.sin(1e-7)
+    const a: Matrix = [s * c, -s * n, 959.5 - s * (c * 959.5 - n * 539.5), s * n, s * c, 539.5 - s * (n * 959.5 + c * 539.5), 0, 0, 1]
+    expect(farAt(a, 0, 0, CARRY * CARRY)).toBe(true)
+    expect(outOf(a).any).toBe(false)
+    expect(carries(a)).toBe(false)
+  })
+
+  it('random affine leads on a small frame: never no where a pixel the reference shows carries', () => {
+    let seed = 7
+    const random = () => ((seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) / 2 ** 32)
+    let yes = 0, more = 0
+    for (let i = 0; i < 400; i++) {
+      const angle = (random() - 0.5) * 0.2, scale = 1 + (random() - 0.5) * 0.3
+      const c = scale * Math.cos(angle), s = scale * Math.sin(angle)
+      const a: Matrix = [c, -s, (random() - 0.5) * 12, s, c, (random() - 0.5) * 12, 0, 0, 1]
+      const ref = outOf(a, 64, 36).any, mine = carries(a, [36, 64])
+      if (ref) expect(mine).toBe(true)
+      yes += ref ? 1 : 0
+      more += mine && !ref ? 1 : 0
+    }
+    expect(yes).toBeGreaterThan(50)
+    expect(more).toBeLessThan(40)
+  })
+
+  it('only between source frames and strictly inside the shot (ev:592): not at a whole instant, not at t <= 0 or t >= count - 1', () => {
+    // 10 px a frame: 4 px from frame n at n +- 0.4
+    const track: Track = { model: 'translation', support: 1, size: [H, W], frames: 5, matrices: Float64Array.from({ length: 45 }, (_, i) => (i % 9 === 2 ? 10 * Math.floor(i / 9) : [0, 4, 8].includes(i % 9) ? 1 : 0)) }
+    const shot = { tracks: [track], count: 5 }
+    const curve = curveOf(track)
+    const plan = (t: number) => ({ t, n: nearest(t, 5), leadTrack: 0, samples: [sample(track, t, curve)] }) as unknown as Plan
+    expect([0.4, 1.6, 3.6].map((t) => carriedAt(shot, plan(t)))).toEqual([true, true, true])
+    expect([-0.4, 0, 2, 4, 4.4].map((t) => carriedAt(shot, plan(t)))).toEqual([false, false, false, false, false])
+    // a whole instant whose reading would carry (a made-up sample 4 px off frame 2): still none, it makes no row
+    expect(carriedAt(shot, { t: 2, n: 2, leadTrack: 0, samples: [[1, 0, 16, 0, 1, 0, 0, 0, 1]] } as unknown as Plan)).toBe(false)
+    expect(carriedAt(shot, { t: 2.1, n: 2, leadTrack: 0, samples: [[1, 0, 16, 0, 1, 0, 0, 0, 1]] } as unknown as Plan)).toBe(true)
+  })
+})
+
+describe('the records of a frame\'s proof (evidence.wgsl `plan`)', () => {
+  const tracks: Track[] = [
+    { model: 'translation', support: 0.6, size: [H, W], frames: 6, matrices: Float64Array.from({ length: 54 }, (_, i) => (i % 9 === 2 ? 4 * Math.floor(i / 9) : [0, 4, 8].includes(i % 9) ? 1 : 0)) },
+    { model: 'similarity', support: 0.3, size: [H, W], frames: 6, matrices: Float64Array.from({ length: 54 }, (_, i) => [1 + 0.01 * Math.floor(i / 9), 0.002 * Math.floor(i / 9), -3, -0.002 * Math.floor(i / 9), 1 + 0.01 * Math.floor(i / 9), 1, 0, 0, 1][i % 9]!) },
+  ]
+  const shot = { tracks, count: 6 }
+  it('the identity first, then per job and side the lead\'s step and each other\'s, each with its block where separable', () => {
+    const id = identityRecord()
+    const u = new Uint32Array(id.buffer)
+    expect([u[0], u[29], u[30]]).toEqual([0, 32, 0])
+    expect(IDENTITY_AT).toBe(0)
+    const at = jobAt(2, 1)
+    expect(jobAt(3, 1) - at).toBe(jobWords(1))
+    const words = jobRecords(shot, 0, othersOf(0, [0, 1]), 3, 2)
+    const v = new Uint32Array(words.buffer)
+    // side 0 (frame 2), the lead: a translation of -4 px, separable, its block inside the job and named absolutely
+    const lead0 = recordAt(2, 1, 0, 0) - at
+    expect([v[lead0], v[lead0 + 30]]).toEqual([0, 0])
+    const block = v[lead0 + 29]! - at
+    expect(block).toBeGreaterThanOrEqual(4 * 32)
+    expect(block + 4 * W + 4 * H).toBeLessThanOrEqual(jobWords(1))
+    // its centre's positions: column 100 reads 96
+    expect(words[block + W + 100]).toBeCloseTo(96, 3)
+    // side 0, the other: not separable, read per pixel (no block)
+    const other0 = recordAt(2, 1, 0, 1) - at
+    expect([v[other0], v[other0 + 30], v[other0 + 29]]).toEqual([1, 1, 0])
+    // side 1 (frame 4): records of their own
+    expect(recordAt(2, 1, 1, 0) - recordAt(2, 1, 0, 0)).toBe(2 * 32)
+  })
+
+  it('a neighbour past the shot is left out (ev:404-405); the lead\'s steps a translation by side', () => {
+    expect(sidesOf(0, 6)).toEqual([1])
+    expect(sidesOf(5, 6)).toEqual([0])
+    expect(sidesOf(3, 6)).toEqual([0, 1])
+    const words = jobRecords(shot, 0, [1], 0, 0)
+    const side0 = words.subarray(recordAt(0, 1, 0, 0) - jobAt(0, 1), recordAt(0, 1, 1, 0) - jobAt(0, 1))
+    expect(side0.every((x) => x === 0)).toBe(true)
+    expect(plainSides(shot, 0, 3)).toEqual([true, true])
+    expect(plainSides(shot, 1, 3)).toEqual([false, false])
+    expect(plainSides(shot, 0, 5)).toEqual([true, false])
+  })
+})
+
+describe('the models of carried and of the plane (tests/gate/follows-model.ts), on made-up masks, answers by hand', () => {
+  // a frame of 12 x 8, 0 everywhere; the judged image 1 in columns 6 to 10 of rows 3 to 5; frame n's proof holds columns
+  // 5 to 9 of rows 2 to 4
+  const w = 12, h = 8
+  const frame = { w, h, v: new Float64Array(w * h) }
+  const judged = Float64Array.from({ length: w * h }, (_, i) => (i % w >= 6 && i % w <= 10 && Math.floor(i / w) >= 3 && Math.floor(i / w) <= 5 ? 1 : 0))
+  const holds = Uint8Array.from({ length: w * h }, (_, i) => (i % w >= 5 && i % w <= 9 && Math.floor(i / w) >= 2 && Math.floor(i / w) <= 4 ? 1 : 0))
+  const list = (m: Uint8Array) => Array.from(m.keys()).filter((i) => m[i]).map((i) => `${i % w},${Math.floor(i / w)}`)
+  it('carried: shown, moved CARRY px or more, held, over NEAR', () => {
+    // 3.5 px right: shown up to column 7 (7 + 3.5 = 10.5 <= 11); held and changed in columns 6 to 9 of rows 3 and 4
+    expect(list(carriedOf(frame, judged, holds, [3.5, 0]))).toEqual(['6,3', '7,3', '6,4', '7,4'])
+    // 3 px left, exactly CARRY: shown from column 3
+    expect(list(carriedOf(frame, judged, holds, [-3, 0]))).toEqual(['6,3', '7,3', '8,3', '9,3', '6,4', '7,4', '8,4', '9,4'])
+    // under CARRY: none
+    expect(list(carriedOf(frame, judged, holds, [2.9, 0.5]))).toEqual([])
+    // a change of exactly NEAR is not over it
+    const near = Float64Array.from(judged, (v) => v * NEAR32)
+    expect(list(carriedOf(frame, near, holds, [3.5, 0]))).toEqual([])
+  })
+  it('the plane: proven by a neighbour, following the lead to none, told by every neighbour; one neighbour at the shot\'s ends', () => {
+    const s = (proven: boolean, follows: boolean, told: boolean) => ({ proven, follows, told })
+    expect(holdsOf([s(true, false, true), s(false, false, true)])).toBe(true)
+    expect(holdsOf([s(true, false, true), s(false, true, true)])).toBe(false)
+    expect(holdsOf([s(true, false, true), s(true, false, false)])).toBe(false)
+    expect(holdsOf([s(false, false, true), s(false, false, true)])).toBe(false)
+    expect(holdsOf([s(true, false, true)])).toBe(true)
+    expect(holdsOf([s(true, true, true)])).toBe(false)
+  })
+})
+
+describe('the cells\' check', () => {
+  const cells = (count: (k: number) => number, odd?: number) => {
+    const c = new Float32Array(CELLS)
+    for (let ch = 0; ch < 3; ch++) for (let k = 0; k < CW * CH; k++) c[2 * (ch * CW * CH + k) + 1] = ch === 2 && k === odd ? count(k) + 1 : count(k)
+    return c
+  }
+  it('the cells count the lighting\'s pixels, in every channel alike; a cell pass that ran on part of the cells falls short', () => {
+    expect(CELLS).toBe(2 * GRID)
+    expect(cellsCheck(cells(() => 1000), 0, 1000 * CW * CH)).toBeUndefined()
+    expect(cellsCheck(cells((k) => (k < 4 * CW ? 0 : 1000)), 0, 1000 * CW * CH)).toBe(`the cells count ${1000 * CW * (CH - 4)} pixels of the lighting's ${1000 * CW * CH}`)
+    expect(cellsCheck(cells(() => 7, 5), 0, 7 * CW * CH)).toBe('cell 5 counts 7 and 8 in channel 2')
+  })
+})
+
+describe('which proofs a batch runs', () => {
+  const o = (n: number, carried = true) => ({ n, carried })
+  it('a frame\'s half 2 before its first output that reads it; half 1 first, the submit cut, where its cells are not known', () => {
+    const known = (n: number) => n === 4
+    expect(holdsBefore([o(3, false), o(4), o(4), o(5), o(5, false), o(6)], undefined, known)).toEqual([
+      [], [{ n: 4, half: 2 }], [], [{ n: 5, half: 1, cut: true }, { n: 5, half: 2 }], [], [{ n: 6, half: 1, cut: true }, { n: 6, half: 2 }],
+    ])
+  })
+  it('the plane already holding the frame: nothing again; another frame or none: made', () => {
+    expect(holdsBefore([o(4), o(4), o(5)], 4, () => true)).toEqual([[], [], [{ n: 5, half: 2 }]])
+    expect(holdsBefore([o(4)], 3, () => true)).toEqual([[{ n: 4, half: 2 }]])
+    expect(holdsBefore([o(4, false), o(4)], undefined, () => true)).toEqual([[], [{ n: 4, half: 2 }]])
+  })
+  it('ahead: the half 1 of each later frame read, once, not known and not made in the batch', () => {
+    expect(holdsAhead([o(6), o(6), o(7, false), o(8), o(9)], (n) => n === 9, new Set([8]))).toEqual([{ n: 6, half: 1 }])
+    expect(holdsAhead([o(6), o(7), o(7)], () => false, new Set())).toEqual([{ n: 6, half: 1 }, { n: 7, half: 1 }])
+  })
+})
+
+// With the goldens: the frames the reference made a proof for are those of an output the CARRY test says yes to, on
+// every case: none missing, and on a separable lead (where the test is exact) none more
+describe.skipIf(!GATE_CASES.length)('the golden cases: the frames the reference made a proof for', () => {
+  it('every case: no frame missing; no frame more where the lead is a translation', { timeout: 120_000 }, () => {
+    const off: string[] = []
+    let made = 0, more = 0
+    for (const name of GATE_CASES) {
+      const c = caseOf(name)
+      if (c.lead === null) continue
+      const tracks = tracksOfCase(name, c)
+      const lead = tracks[c.lead]!
+      const curve = curveOf(lead)
+      const shot = { tracks, count: c.count }
+      const mine = new Set<number>()
+      for (const t of c.instants) {
+        const n = nearest(t, c.count)
+        if (carriedAt(shot, { t, n, leadTrack: c.lead, samples: tracks.map((k, i) => (i === c.lead ? sample(k, t, curve) : [1, 0, 0, 0, 1, 0, 0, 0, 1])) } as unknown as Plan)) mine.add(n)
+      }
+      const theirs = new Set(c.holds.map((h) => h.n))
+      made += theirs.size
+      for (const n of theirs) if (!mine.has(n)) off.push(`${name}: frame ${n} missing`)
+      for (const n of mine) {
+        if (theirs.has(n)) continue
+        more++
+        if (lead.model === 'translation') off.push(`${name}: frame ${n} more`)
+      }
+    }
+    // (11 Dec: 2,851 made by the reference, 410 more on similarity leads, a proof the card makes and nobody reads)
+    expect(made).toBe(2851)
+    expect(more).toBeLessThan(made / 4)
+    expect(off).toEqual([])
+  })
+})

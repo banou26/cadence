@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vite-plus/test'
 import type { Matrix, Track } from '../../src/record/track.ts'
 import type { Mask, StuckIn } from './follows-model.ts'
 
-import { farAt, farOf, frameAt, frameWords, FRAME_RECORD, IDENT, movingOf, OUTPUT_RECORD, outputAt, outputWords, RECORD, REACH, SLOTS, stepOf, wordsOf } from '../../src/gate/follows.ts'
+import { carryAt, farAt, farOf, FRAME_RECORD, frameAt, frameWords, HOLDS, IDENT, movingOf, OUTPUT_RECORD, outputAt, outputWords, REACH, RECORD, SLOTS, stepOf, TAG, wordsOf } from '../../src/gate/follows.ts'
 import { f32, H, unnormalized, W } from '../../src/host.ts'
 import { NEAR32, planOf, rectOf } from '../../src/render/host.ts'
 import { curveOf, readingOf } from '../../src/record/track.ts'
@@ -95,12 +95,14 @@ describe('the records the card reads (gate.wgsl `follow`)', () => {
   const shot = { tracks: [lead, track('identity', [T(0, 0), T(0, 0), T(0, 0), T(0, 0)]), other], count: 4 }
   const moving = movingOf(shot.tracks)
 
-  it('the layout: the follows word, the identity\'s positions, the frames\' records, the outputs\'', () => {
+  it('the layout: the follows word, the holds plane and its tag, the identity\'s positions, the frames\' records, the outputs\', their CARRY integers', () => {
     expect(moving).toEqual([0, 2])
-    expect(IDENT).toBe(W * H)
+    expect([HOLDS, TAG - HOLDS, IDENT - TAG]).toEqual([W * H, W * H / 32, 64])
     expect(frameAt(1, 2) - frameAt(0, 2)).toBe(2 * 2 * FRAME_RECORD)
     expect(outputAt(0, 2)).toBe(frameAt(SLOTS, 2))
-    expect(wordsOf(2)).toBe(outputAt(SLOTS, 2))
+    expect(carryAt(0, 2)).toBe(outputAt(SLOTS, 2))
+    expect(carryAt(1, 2) - carryAt(0, 2)).toBe(W + H)
+    expect(wordsOf(2)).toBe(carryAt(SLOTS, 2))
   })
 
   it('a frame\'s steps: n - 1 then n + 1, each moving track, positions where separable; none past the shot', () => {
@@ -315,7 +317,8 @@ describe('(the review of step 5, findings 3 and 4) the made-up case of two track
   const list = (m: Mask) => Array.from(m.keys()).filter((i) => m[i])
   const want = twoAnswer(W)
 
-  it('t = 1.4: the border\'s stuck pixels and torn as stated by hand, every comparison that decides one far from its bound', () => {
+  // (3.5 s alone, past vitest's 5 s when the whole suite runs beside it)
+  it('t = 1.4: the border\'s stuck pixels and torn as stated by hand, every comparison that decides one far from its bound', { timeout: 60_000 }, () => {
     const plan = planOf(moved, 1.4)
     const n = plan.n
     const readings = Object.fromEntries(tracks.map((k, i) => {

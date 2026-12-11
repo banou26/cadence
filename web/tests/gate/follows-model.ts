@@ -188,3 +188,23 @@ export const dilatedWords = (words: Uint32Array, w: number, h: number) => {
   }
   return out
 }
+
+/** (step 6) evaluate.carried (ev:423-433) of an output whose lead reads frame n by the translation (dx, dy): shown
+ * (render.shows: the position within the outer pixel centres, widened by 1e-6), moved CARRY px or more (in doubles),
+ * held still by frame n's proof (`holds`), and the judged image over NEAR from frame n's pixel (float32, as torch
+ * compares). */
+export const carriedOf = (f: Frame, judged: Float64Array, holds: Mask, [dx, dy]: [number, number]): Mask => {
+  const { w, h } = f
+  const far = dx * dx + dy * dy >= 9
+  return Uint8Array.from({ length: w * h }, (_, i) => {
+    const x = i % w + dx, y = Math.floor(i / w) + dy
+    const shown = x >= -1e-6 && x <= w - 1 + 1e-6 && y >= -1e-6 && y <= h - 1 + 1e-6
+    return shown && far && holds[i] && Math.abs(judged[i]! - f.v[i]!) > NEAR32 ? 1 : 0
+  })
+}
+
+/** (step 6) The holds plane of one pixel as holds.wgsl makes it from each present neighbour's evidence (pairBits: 1
+ * proven, 2 follows) and told test (ev:407, over tau under every moving track's step): what holds still, proven by a
+ * neighbour and following the lead to none (layers._evidence's front with both neighbours proving), told by every one. */
+export const holdsOf = (sides: { proven: boolean, follows: boolean, told: boolean }[]) =>
+  sides.some((s) => s.proven) && !sides.some((s) => s.follows) && sides.every((s) => s.told)

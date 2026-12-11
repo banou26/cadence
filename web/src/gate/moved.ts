@@ -126,42 +126,66 @@ export type Decision = {
 /** The words choose adds after a carried refusal with layers off (cli:460-464): made['carried lasting'] > CARRIED. */
 export const DOOR = 'layers are switched off: the held drawing is not tried under layers'
 
+/** The running values of the rows shown so far (ev:575-576): the tears of the last PERSIST frames, `torn twice`, each
+ * source frame's largest carried patch and `carried lasting`. Never changed in place: `shownOf` gives a new one. */
+export type Running = {
+  readonly tears: readonly (readonly [number, number])[], readonly twice: number
+  readonly peak: ReadonlyMap<number, number>, readonly lasting: number
+}
+export const START: Running = { tears: [], twice: 0, peak: new Map(), lasting: 0 }
+/** The running values once the output at `t` of source frame `n` with these counts is shown (evaluate's `running`,
+ * ev:588-593): `from` is left as it is, so a caller can read a row as if shown and then not show it. */
+export const shownOf = (from: Running, t: number, n: number, c: Pick<Counts, 'torn blob' | 'carried blob'>): Running => {
+  // _lasting (ev:470-473): the largest patch outputs of two source frames two or more apart both reach
+  const peak = new Map(from.peak)
+  const p = Math.max(peak.get(n) ?? 0, c['carried blob'])
+  peak.set(n, p)
+  let lasting = from.lasting
+  for (const [m, v] of peak) if (Math.abs(m - n) >= 2) lasting = Math.max(lasting, Math.min(p, v))
+  // the tears of the outputs within PERSIST frames before this one, then this one's
+  const tears = from.tears.filter(([s]) => t - s <= PERSIST)
+  let twice = from.twice
+  for (const [, v] of tears) twice = Math.max(twice, Math.min(c['torn blob'], v))
+  return { tears: [...tears, [t, c['torn blob']]], twice, peak, lasting }
+}
+/** The row of the output at `t`: its counts and the running values `s` it is read with. */
+export const rowOf = (t: number, c: Counts, s: Running): Row => ({
+  't': t, 'made up': c['made up'], 'moved': c.moved, 'repetition': c.repetition, 'blob': c.blob, 'ghost': c.ghost,
+  'ghost blob': c['ghost blob'], 'stuck': c.stuck, 'stuck blob': c['stuck blob'], 'torn blob': c['torn blob'],
+  'torn twice': s.twice, 'carried blob': c['carried blob'], 'carried lasting': s.lasting, 'border blob': c['border blob'],
+  'held back': c['held back'], 'held back twice': c['held back twice'],
+})
+type Scored = Exclude<keyof Row, 'repetition'>
+/** made_up's scores (ev:711-720) of the rows shown, the running values as they end and the dragged motions summed. */
+export const scoresOf = (rows: readonly Row[], s: Running, dragged: number, judged: number): Scores => {
+  const most = (key: Scored) => rows.reduce((a, r) => Math.max(a, r[key]), 0)
+  const mean = (key: Scored) => pySum(rows.map((r) => r[key])) / Math.max(rows.length, 1)
+  return {
+    'made up': mean('made up'), 'moved': mean('moved'), 'dragged': dragged / Math.max(judged, 1), 'judged': judged,
+    'blob': most('blob'), 'stuck blob': most('stuck blob'), 'torn blob': most('torn blob'), 'torn twice': s.twice,
+    'carried blob': most('carried blob'), 'carried lasting': s.lasting, 'border blob': most('border blob'),
+  }
+}
+
 /** One moved attempt's rows, taken in order as the card returns them, in batches. `feed` gives true once the stop
  * fired: the rest of that batch and every later batch is dropped (the reference breaks there, ev:613-614, so neither
  * its counts nor its dragged motions count). `end` decides on the rows kept. `count` is the shot's frames. */
 export const gateOf = (count: number, rules: Rules = REFERENCE) => {
   const rows: Row[] = []
-  const peak = new Map<number, number>()
-  let tears: [number, number][] = [], twice = 0, lasting = 0, dragged = 0, judged = 0, stop: number | undefined
+  let state = START, dragged = 0, judged = 0, stop: number | undefined
 
   const take = (o: Output) => {
     if (o.drag) { dragged += o.drag[0]; judged += o.drag[1] }
     if (o.t === Math.floor(o.t)) return false
     const c = o.counts
     if (!c) throw new Error(`no counts for the output at ${o.t}`)
-    // ev:596-597, _lasting (ev:469-472): the largest patch outputs of two source frames two or more apart both reach
-    const n = nearest(o.t, count)
-    const p = Math.max(peak.get(n) ?? 0, c['carried blob'])
-    peak.set(n, p)
-    for (const [m, v] of peak) if (Math.abs(m - n) >= 2) lasting = Math.max(lasting, Math.min(p, v))
-    // ev:598-600: the tears of the outputs within PERSIST frames before this one, then this one's
-    tears = tears.filter(([s]) => o.t - s <= PERSIST)
-    for (const [, v] of tears) twice = Math.max(twice, Math.min(c['torn blob'], v))
-    tears.push([o.t, c['torn blob']])
-    rows.push({
-      't': o.t, 'made up': c['made up'], 'moved': c.moved, 'repetition': c.repetition, 'blob': c.blob, 'ghost': c.ghost,
-      'ghost blob': c['ghost blob'], 'stuck': c.stuck, 'stuck blob': c['stuck blob'], 'torn blob': c['torn blob'],
-      'torn twice': twice, 'carried blob': c['carried blob'], 'carried lasting': lasting, 'border blob': c['border blob'],
-      'held back': c['held back'], 'held back twice': c['held back twice'],
-    })
+    state = shownOf(state, o.t, nearest(o.t, count), c)
+    rows.push(rowOf(o.t, c, state))
     if (rules.stop(rows.at(-1)!) === undefined) return false
     stop = rows.length - 1
     return true
   }
 
-  type Scored = Exclude<keyof Row, 'repetition'>
-  const most = (key: Scored) => rows.reduce((a, r) => Math.max(a, r[key]), 0)
-  const mean = (key: Scored) => pySum(rows.map((r) => r[key])) / Math.max(rows.length, 1)
   return {
     rows,
     get stopped() { return stop !== undefined },
@@ -171,11 +195,7 @@ export const gateOf = (count: number, rules: Rules = REFERENCE) => {
       return false
     },
     end: (): Decision => {
-      const scores: Scores = {
-        'made up': mean('made up'), 'moved': mean('moved'), 'dragged': dragged / Math.max(judged, 1), 'judged': judged,
-        'blob': most('blob'), 'stuck blob': most('stuck blob'), 'torn blob': most('torn blob'), 'torn twice': twice,
-        'carried blob': most('carried blob'), 'carried lasting': lasting, 'border blob': most('border blob'),
-      }
+      const scores = scoresOf(rows, state, dragged, judged)
       const wrong = rules.end(scores, rows.length)
       // the scores up to a stop row cross what that row crossed (every bound is a maximum or a running value)
       if (stop !== undefined && wrong === undefined) throw new Error('the stop fired and the scores pass')

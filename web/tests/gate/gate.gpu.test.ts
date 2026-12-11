@@ -211,7 +211,10 @@ const ATTEMPTS = ['1901-319', '1902-162', '1901-616', '1903-812', '1899-672']
  * 6, 2): a shot with a proof every source frame (2.5 outputs a frame) is allowed 0.1 an output more by the proofs. */
 const SUBMITS = 0.1
 const PROOF = 0.25
-const allowed = (outputs: number, proofs: number) => SUBMITS + PROOF * proofs / outputs
+/** (step 7, the lead, 2026-12-11) and a dragged call: its 98 tiles take 1.4 to 1.6 ms of the 5090 inside the 30 ms aim at
+ * every change of source frame, so a batch holds fewer outputs; 1902-162 stood at 0.133 against 0.128 with no allowance. */
+const CALL = 0.05
+const allowed = (outputs: number, proofs: number, calls = 0) => SUBMITS + PROOF * proofs / outputs + CALL * calls / outputs
 /** The difference of two runs (with proofs, with none) moves with the machine's load: 0.17 to 0.29 a proof over three
  * runs of the same code, once -0.02. So it is printed as a measurement and held only to the line that a proof with an
  * awaited submit of its own would cross (0.8 before the grid was made on the card, 0.39 at the least); the bound that
@@ -253,7 +256,7 @@ describe.skipIf(!SUBSET.includes('1901-288'))('the batches of an attempt', () =>
     expect([v.exact, v.over]).toEqual([[], []])
     dragged('default', name, r)
     decided(name, r)
-    expect(r.cost.submits / r.outputs).toBeLessThan(allowed(r.outputs, r.cost.proofs))
+    expect(r.cost.submits / r.outputs).toBeLessThan(allowed(r.outputs, r.cost.proofs, r.cost.calls))
   })
 
   // (step 6) What the proofs cost in awaited submits: an attempt's batches with proofs against the same card's costs
@@ -267,7 +270,7 @@ describe.skipIf(!SUBSET.includes('1901-288'))('the batches of an attempt', () =>
     console.log(`proof cost ${name}: ${r.outputs} outputs, ${proofs} proofs, ${proofMs(r.cost).toFixed(3)} ms a proof; awaited submits ${r.cost.submits} (${(r.cost.submits / r.outputs).toFixed(3)} an output) against ${bare.cost.submits} with none (${(bare.cost.submits / r.outputs).toFixed(3)}): ${added.toFixed(3)} a proof; batches ${r.cost.batches} against ${bare.cost.batches}; longest submit ${r.cost.longestWall.toFixed(1)} ms (card ${r.cost.longestGpu.toFixed(1)})`)
     expect(proofs).toBeGreaterThanOrEqual(caseOf(name).holds.length)
     expect(added).toBeLessThan(PROOF_ALONE)
-    expect(r.cost.submits / r.outputs).toBeLessThan(allowed(r.outputs, proofs))
+    expect(r.cost.submits / r.outputs).toBeLessThan(allowed(r.outputs, proofs, r.cost.calls))
   })
 })
 

@@ -4634,3 +4634,10 @@ Mac: `npm test` 694 passed, 26 skipped; `npm run check` clean; tests/gate with C
 only, so 1902-162's two-track kinds started unmeasured there), full. Not run: CADENCE_GATE_ALL's cases, a mutant run
 of the new rule on the card (the reviewer's M1 and M5 flips are held on the Mac by their numbers), seeds.gpu and
 cuts.gpu (fft.wgsl untouched).
+
+**The lead's allowance for a dragged call (2026-12-11).** The line an attempt's batches are held to was 0.1 awaited
+submits an output and 0.25 a proof more, set at step 6 before the calls existed. A call adds 1.4 to 1.6 ms of the
+5090 at every change of source frame, inside the same 30 ms aim, so a batch holds fewer outputs: 1902-162 stood at
+0.133 an output against a line of 0.128. The line now adds 0.05 a call (about 0.02 an output). What it guards is
+unchanged: a pass that needs an awaited submit of its own would cost ten times that. In play the gate's waits stay
+near 0.1 to 0.2 awaited submits an output, about half a millisecond an output.

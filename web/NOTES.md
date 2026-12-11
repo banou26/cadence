@@ -5034,9 +5034,10 @@ and the ageing of a stall cannot both be had, the first is kept. The 5090 and th
    0 ms piece after the stall, then 20 whole passes of 4.4: no packing at any step; a 0 ms whole pass after two of
    4.6 and 4.4: no; a 0 ms reading 1 in 40 of every piece over 400 passes, 4 seeds: no packing at any piece (the
    verifier: 85 to 141 packed readings on costs1's code). THE PRICE: after a stall the 5090 packs again after two fast
-   pieces, not one (5d56d17's test now says two). NOT REPAIRED, as in f9e6436: a cost of one or two readings of which
-   the upper median is 0 says yes (the device's first whole masks reading of 0 ms, or its first 64-row piece then a
-   0 ms 1,016-row one); the integrated GPU's masks pass reads 4 to 5 ms.
+   pieces, not one (5d56d17's test now says two). NOT REPAIRED: a cost of one or two readings of which the upper
+   median is 0 says yes (the device's first whole masks reading of 0 ms, or its first 64-row piece then a 0 ms
+   1,016-row one); the integrated GPU's masks pass reads 4 to 5 ms. (Corrected by costs3: this was NOT as in
+   f9e6436. card.ts held the second yes 15 whole passes longer than f9e6436, with the floor off; see below.)
 3. EIGHT MUTANTS NO TEST CAUGHT (real; TAKEN, 97a3ad0, 762bda0). Tests: a fresh cost (64 rows of 0.3 ms, the rest of
    4.2) does not pack on the integrated GPU, one piece a submit; the yes at PACK_UNIT less a step and not 0.001 over;
    the no kept at PACK_UNIT, given at 0.01 over; 600-row pieces of 0.9 ms (1.69 priced whole) keep the yes; 6-row
@@ -5110,3 +5111,38 @@ CARD (banou-pc, shared: load 6 to 38 in attempt1, 35 falling to 5 in gate1; no t
 NOT PROVEN: any timing line on an idle card; the simulation's card as the integrated GPU's own; a whole pass from a
 run of 0 ms readings (in every version); a cost of one or two readings, the upper of them 0, packing on the
 integrated GPU (as f9e6436).
+
+### The verification of costs2's repair (costs3, 2026-12-12, from 06:27 JST)
+
+The verifier's finding to repair, checked first on 24a95ca (its file verify2-packing.test.ts copied in, 2 of 3 RED,
+out/agents/costs3/red-packing-on-24a95ca.txt), and its other findings. Runs and mutants in out/agents/costs3/.
+
+1. THE INTEGRATED GPU'S PACKING WORD HELD PAST f9e6436'S (real; REPAIRED, df642a3). The first masks pieces 64 rows of
+   0.3 ms, then 1,016 rows of 0 ms (two equal stamps), then whole passes of 4.4: both versions said yes after the
+   0 ms piece; f9e6436 said no at the next whole pass (it starts its cost again on a larger piece), card.ts kept the
+   yes 15 readings more, and with it the floor was off for every kind (a follows stall's bands of 539 rows went
+   1,080, 7 pieces a submit). NOW `learn` gives `packsOf` no earlier word when the window's largest piece grows, as
+   f9e6436 starts again. Tests (card.test.ts, "(the verification of the third repair of step 8a)"): the verifier's
+   three, RED on 24a95ca (two of them), green now. LEFT FOR THE LEAD: the one reading where both versions say yes
+   (after the 0 ms piece, until the next whole pass): the floor is off there while f9e6436 plans by its own costs.
+   Closing it needs f9e6436's word as the floor's switch too, which costs the 5090 its packing after two smaller
+   fast pieces (the verifier tried it: 2 existing tests red).
+2. A COLD 5090'S FIRST MASKS PIECE OF ABOUT 30 ms OR MORE: NO PACKING FOR GOOD (real; KEPT FROM f9e6436, a test, not
+   repaired). The floor of 64 rows holds the bands under 64, where a 0 ms piece priced whole is over PACK_UNIT. Test:
+   at 20 and 27 ms packing comes back with whole bands; at 36 and 49 ms card.ts's bands and word equal f9e6436's
+   (53 and 39 rows, no). costs2's cold 5090 attempt read 27.7 ms at most. So the 5090 keeps costs1's ageing except
+   in this state.
+3. FOUR FLOOR MUTANTS NO TEST CAUGHT (real; TAKEN, d4a4aa0). Test: over 24,000 fixed readings (6 kinds, 4 starts,
+   5 seeds) the floor equals f9e6436's {rows, seen} after every reading, no band over its, every number sound; the
+   hand-made cost test now checks `floor`. The verifier's mutants run again with two of mine (mutants.py,
+   mutants-run.log): all 22 RED in tests/gate, M10, M12, M13, M16 among them; M21 (24a95ca's word kept across a
+   larger piece) and M22 (started again at an equal piece too) RED.
+4. UNTRUE WORDS (real; CORRECTED). Item 2 above; the perRow doc now says rule A holds while the masks word is no and
+   names the reading where both say yes; the test name says `floor`.
+5. NOTE, NOT REPAIRED: a cost made by hand whose ms is over its seen gives a floor of its seen (learn never makes
+   such a cost).
+
+RUNS (Mac, the tree of d4a4aa0): `npx vp test run --project unit` 799 passed, 26 skipped (50 files); tests/gate with
+CADENCE_GOLDEN=rows1-golden 1,262 passed, 1 skipped; `npm run check` clean. No card run: the lead runs the gate.
+
+NOT PROVEN: anything on a card; that a 0 ms masks piece of half the pass or more ever reads on the integrated GPU.

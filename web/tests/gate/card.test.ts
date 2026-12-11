@@ -763,7 +763,7 @@ describe('(the verification of the second repair of step 8a) the costs', () => {
     expect(batchOf(units, c, room)).toBe(1)
   })
 
-  it('the word on packing at its edges: yes at a typical whole pass of PACK_UNIT less a step, not over it; no once the typical piece read over PACK_UNIT as read, not at it, not as priced', () => {
+  it('the word on packing at its edges: yes at a typical whole pass of PACK_UNIT less a step, not over it; no once two pieces or more read over PACK_UNIT as read, every one, not at it, not as priced', () => {
     for (const [ms, word] of [[PACK_UNIT - STEP, true], [PACK_UNIT - STEP + 0.001, false]] as const) {
       const c: Costs = {}
       learn(c, 'masks', H, ms)

@@ -56,6 +56,16 @@ export const writeMove = (u: Uint32Array, f: Float32Array, i: Int32Array, at: nu
 
 export type Source = 'reference' | 'tab'
 
+/** The bytes `engine(g, source, table, slots)` allocates (its `bytes`), from the sizes alone, before anything is made:
+ * the store's texture and every buffer it owns. */
+export const engineBytes = (source: Source, slots = SLOTS) => {
+  const reference = source === 'reference'
+  const sized = (bytes: number) => Math.max(16, Math.ceil(bytes / 16) * 16)
+  return W * H * LAYERS * (reference ? 8 : 4)
+    + sized((reference ? 65536 : 256) * 4) + 80 + 5 * sized(W * H * 16) + sized(TALLY_WORDS * 4) + 6 * 16
+    + slots * sized((PLAN_WORDS + POSITION_WORDS) * 4)
+}
+
 const STORAGE = 0x80, COPY_DST = 0x08, COPY_SRC = 0x04, UNIFORM = 0x40
 
 type Pipelines = { layout: GPUBindGroupLayout, pipes: Map<string, GPUComputePipeline> }

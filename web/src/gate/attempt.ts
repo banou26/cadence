@@ -40,11 +40,13 @@ import type { Held, Input, Judged, Policy } from './policy.ts'
 
 import { caught } from '../device.ts'
 import { FAR, planOf } from '../render/host.ts'
-import { engine, LAYERS } from '../render/index.ts'
-import { curveOf } from '../record/track.ts'
+import { engine, engineBytes, LAYERS } from '../render/index.ts'
+import { curveOf, readingOf, sample } from '../record/track.ts'
 import { nearest } from '../record/timeline.ts'
-import { countsOf, gateOn, MOST_OUTPUTS, ownOf } from './card.ts'
+import { cardBytes, countsOf, gateOn, MOST_OUTPUTS, ownOf } from './card.ts'
 import { callsOf } from './drag.ts'
+import { movingOf } from './follows.ts'
+import { carries, othersOf } from './holds.ts'
 import { gateOf, REFERENCE } from './moved.ts'
 import { causal, CHECKS, decide, skips } from './policy.ts'
 
@@ -156,6 +158,35 @@ export const lowOf = (t: number, count: number) => Math.max(0, Math.min(Math.cei
 
 const MAKE: Make = { engine, card: gateOn }
 
+/** What a shot costs the gate, by its kind: its moving tracks, and the source frames whose outputs read a proof
+ * (src/gate/holds.ts `carriedAt`: an instant strictly between source frames and strictly inside the shot, whose lead
+ * carries some pixel CARRY px or more). From the tracks alone: no plan is made. */
+export const kindOf = (shot: MovedShot) => {
+  const moving = movingOf(shot.tracks)
+  const lead = shot.tracks[shot.lead]
+  const proofs = new Set<number>()
+  if (lead) {
+    const curve = curveOf(lead)
+    for (const t of shot.instants) {
+      if (t === Math.floor(t) || !(t > 0 && t < shot.count - 1)) continue
+      const n = nearest(t, shot.count)
+      if (!proofs.has(n) && carries(readingOf(lead, n, sample(lead, t, curve)))) proofs.add(n)
+    }
+  }
+  return { moving: moving.length, others: othersOf(shot.lead, moving).length, proofs: proofs.size }
+}
+
+/** The bytes `attempt(d, shot, frames, opt)` allocates, from the sizes alone, before anything is made: its engine's
+ * (`opt.slots`) and its card's (the shot's moving tracks; the proof's buffers when some output reads a proof and
+ * `opt.card.proofs` is not false). EQUAL to the `cost.bytes` it reports when every output is made (a judged attempt with
+ * no stop); an upper bound when it ends sooner. */
+export const attemptBytes = (d: Pick<Device, 'g' | 'source'>, shot: MovedShot, opt: Pick<Options, 'slots' | 'card'> = {}) => {
+  const k = kindOf(shot)
+  const engine = engineBytes(d.source, opt.slots)
+  const card = cardBytes({ timestamps: d.g.timestamps, moving: k.moving, ...(k.proofs && opt.card?.proofs !== false && { proof: { tab: d.source === 'tab', others: k.others } }) })
+  return { bytes: engine + card, engineBytes: engine, cardBytes: card }
+}
+
 const costOf = (card: GateCard | undefined, e: Engine | undefined, ranges: number, frames: number, wallMs: number): Cost => {
   const st = card?.stats
   const ms = { ...st?.ms } as Record<string, number>
@@ -261,6 +292,8 @@ export const attempt = async (d: Device, shot: MovedShot, frames: Frames, opt: O
           ask()
           const why = await frames.range(L, L + c, e)
           ranges++
+          // a range the provider gave up because the attempt was no longer wanted ends it as such, not as unreadable
+          ask()
           if (why !== undefined) return { stage: 'unreadable' as const, words: why }
           read += c
           L += c

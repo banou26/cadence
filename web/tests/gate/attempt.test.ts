@@ -4,14 +4,15 @@ import type { Frames, Make, MovedShot, Options } from '../../src/gate/attempt.ts
 import type { Costs, GateCard, Job, Read } from '../../src/gate/card.ts'
 import type { Track } from '../../src/record/track.ts'
 
-import { attempt, framesOf, lowOf, RANGE } from '../../src/gate/attempt.ts'
-import { gateOn, MOST_OUTPUTS } from '../../src/gate/card.ts'
+import { attempt, attemptBytes, framesOf, kindOf, lowOf, RANGE } from '../../src/gate/attempt.ts'
+import { cardBytes, gateOn, MOST_OUTPUTS } from '../../src/gate/card.ts'
+import { carriedAt } from '../../src/gate/holds.ts'
 import { callsOf } from '../../src/gate/drag.ts'
 import { PATCHES } from '../../src/gate/moved.ts'
 import { DEFAULT, TODAY } from '../../src/gate/policy.ts'
 import { H, W } from '../../src/host.ts'
 import { FAR, planOf } from '../../src/render/host.ts'
-import { engine, LAYERS, SLOTS } from '../../src/render/index.ts'
+import { engine, engineBytes, LAYERS, SLOTS } from '../../src/render/index.ts'
 import { nearest } from '../../src/record/timeline.ts'
 import { repairOf } from '../../src/source/host.ts'
 import { curveOf } from '../../src/record/track.ts'
@@ -567,5 +568,58 @@ describe('judged by a policy', () => {
     const one = { ...shotOf(2), instants: [0] }
     const { a } = await run(one, {}, { policy: DEFAULT })
     expect([a.stage, a.verdict, a.decision!.rows, a.held]).toEqual(['judged', 'moved', [], []])
+  })
+})
+
+// (slice 6, step 8b) the bytes an attempt will allocate, from the sizes alone, asked before anything is made (the
+// analyst makes room for them): the engine's as the engine counts them, the card's as card.test.ts holds them, the
+// proofs where the card makes one (carriedAt of the outputs' own plans)
+describe('(step 8b) the bytes of an attempt before it runs', () => {
+  for (const source of ['reference', 'tab'] as const) {
+    for (const slots of [8, 32]) {
+      it(`the engine's: ${source}, ${slots} slots`, async () => {
+        const e = await engine(recorder().g, source, source === 'reference' ? new Float32Array(65536) : undefined, slots)
+        expect(engineBytes(source, slots)).toBe(e.bytes)
+      })
+    }
+  }
+
+  const proofsOf = (shot: MovedShot) => {
+    const moved = { tracks: shot.tracks, lead: shot.lead, tau: shot.tau, curves: shot.tracks.map((t) => curveOf(t)), count: shot.count }
+    return new Set(shot.instants.flatMap((t) => { const p = planOf(moved, t); return carriedAt({ tracks: shot.tracks, count: shot.count }, p) ? [p.n] : [] })).size
+  }
+  const kinds: [string, MovedShot, { moving: number, others: number }][] = [
+    ['a still lead', shotOf(20, [still(20)]), { moving: 0, others: 0 }],
+    ['a pan of 2 px a frame', shotOf(20, [pan(20, 2)]), { moving: 1, others: 0 }],
+    ['a pan of 40 px a frame', shotOf(20, [pan(20, 40)]), { moving: 1, others: 0 }],
+    ['two moving tracks, the second leading', { ...shotOf(30, [pan(30, 2), pan(30, 12)]), lead: 1 }, { moving: 2, others: 1 }],
+    ['a pan of 12 px a frame and a still track', shotOf(9, [pan(9, 12), still(9)]), { moving: 1, others: 0 }],
+  ]
+  for (const [name, shot, want] of kinds) {
+    it(`the shot's kind, its proofs those the card makes: ${name}`, () => {
+      const k = kindOf(shot)
+      expect({ moving: k.moving, others: k.others }).toEqual(want)
+      expect(k.proofs).toBe(proofsOf(shot))
+    })
+    it(`the bytes: the engine's and the card's of that kind: ${name}`, () => {
+      const g = recorder({ timestamps: true }).g
+      for (const source of ['reference', 'tab'] as const) {
+        const k = kindOf(shot)
+        const b = attemptBytes({ g, source }, shot, { slots: 8 })
+        expect(b.engineBytes).toBe(engineBytes(source, 8))
+        expect(b.cardBytes).toBe(cardBytes({ timestamps: true, moving: k.moving, ...(k.proofs && { proof: { tab: source === 'tab', others: k.others } }) }))
+        expect(b.bytes).toBe(b.engineBytes + b.cardBytes)
+        expect(attemptBytes({ g, source }, shot, { card: { proofs: false } }).cardBytes).toBe(cardBytes({ timestamps: true, moving: k.moving }))
+      }
+    })
+  }
+  it('the kinds above hold a shot with proofs and shots without', () => {
+    expect(kinds.map(([, s]) => kindOf(s).proofs > 0)).toEqual([false, false, true, true, true])
+  })
+
+  it('an attempt reports the engine\'s bytes the estimate gave', async () => {
+    const shot = shotOf(20)
+    const { a, r } = await run(shot)
+    expect(a.cost.engineBytes).toBe(attemptBytes({ g: r.g, source: 'reference' }, shot).engineBytes)
   })
 })

@@ -470,6 +470,28 @@ const SENT = 0x80000000
  * `dragged` call takes and where it closes follow from it. */
 export type Job = { plan: Plan, tau: number, base?: number, shot: Shot, k?: number }
 
+const dragSizes = () => ({
+  ring: 3 * W * DETAIL_ROWS * 4, spectra: 3 * GROUP * SPECTRUM_BYTES, surfaces: GROUP * SURFACE_BYTES, blocks: GROUP * 256 * 3 * 8,
+  records: MOST_CALLS * TILES * RECORD * 4,
+  tables: permutation(TILE).byteLength + twiddles(TILE).byteLength + hann(TILE).byteLength, uniforms: 2 * 32,
+})
+const proofSizes = (tab: boolean, others: number) => {
+  const words = (tab ? 1 : 2) * W * H * 4
+  return {
+    a: words, c: words, masks: 2 * W * H * 4, cells: MOST_HOLDS * 2 * CELLS * 4, grid: MOST_HOLDS * 2 * GRID * 4,
+    plan: planWords(MOST_HOLDS, others) * 4, table: tab ? tabTable({ row: [0, 0, 0], offsets: [0, 0, 0] }).byteLength : 0,
+  }
+}
+/** The bytes a gate card holds at its most (its `bytes` once every batch of a shot ran), from the sizes alone: on a
+ * device with timestamps or not, for a shot of `moving` moving tracks, with the proof's buffers when some output reads
+ * a proof (`proof`: a 'tab' engine's or the reference's, `others` the moving tracks besides the lead); `drags` as
+ * `gateOn`'s (an attempt's card always makes them). */
+export const cardBytes = (o: { timestamps: boolean, moving: number, proof?: { tab: boolean, others: number }, drags?: boolean }) => {
+  const sum = (x: Record<string, number>) => Object.values(x).reduce((s, v) => s + v, 0)
+  return 2 * W * H * 4 + RESULTS * 4 + ENTRIES_MOST * ENTRY + (o.timestamps ? 16 * PIECES : 0)
+    + wordsOf(Math.max(1, o.moving)) * 4 + (o.proof ? sum(proofSizes(o.proof.tab, o.proof.others)) : 0) + (o.drags === false ? 0 : sum(dragSizes()))
+}
+
 /** The gate's passes on one engine (its device, its store and source). `costs` the caller keeps across attempts;
  * `pace` is asked before every submit (the player's word); `band` (tests) the most rows of a pass's piece (Room);
  * `repair` (a 'tab' engine) the repair its frames are read through, which the proof's passes need. `proofs` false
@@ -520,6 +542,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: { costs?: Costs, pace?: Pac
   // TILE points and its two batch uniforms (forward, inverse: 1 / TILE^2, 1e-9)
   const dragBuffers = drags
     ? (() => {
+        const size = dragSizes()
         const table = (data: Uint32Array | Float32Array) => {
           const b = device.createBuffer({ size: data.byteLength, usage })
           device.queue.writeBuffer(b, 0, data)
@@ -536,11 +559,11 @@ export const gateOn = async (g: Gpu, e: Engine, opt: { costs?: Costs, pace?: Pac
           return b
         }
         return {
-          ring: device.createBuffer({ size: 3 * W * DETAIL_ROWS * 4, usage }),
-          spectra: device.createBuffer({ size: 3 * GROUP * SPECTRUM_BYTES, usage }),
-          surfaces: device.createBuffer({ size: GROUP * SURFACE_BYTES, usage }),
-          blocks: device.createBuffer({ size: GROUP * 256 * 3 * 8, usage }),
-          records: device.createBuffer({ size: MOST_CALLS * TILES * RECORD * 4, usage }),
+          ring: device.createBuffer({ size: size.ring, usage }),
+          spectra: device.createBuffer({ size: size.spectra, usage }),
+          surfaces: device.createBuffer({ size: size.surfaces, usage }),
+          blocks: device.createBuffer({ size: size.blocks, usage }),
+          records: device.createBuffer({ size: size.records, usage }),
           perm: table(permutation(TILE)), tw: table(twiddles(TILE)), hann: table(hann(TILE)),
           forward: batchOf(false), inverse: batchOf(true),
         }
@@ -588,17 +611,17 @@ export const gateOn = async (g: Gpu, e: Engine, opt: { costs?: Costs, pace?: Pac
   const proofRoom = (others: number) => {
     if (proof && others <= proof.others) return proof
     if (tab && !opt.repair) throw new Error('gate: a tab engine\'s proof needs the repair of its frames')
-    const words = (tab ? 1 : 2) * W * H * 4
+    const size = proofSizes(tab, others)
     const keep = proof
-    const plan = device.createBuffer({ size: planWords(MOST_HOLDS, others) * 4, usage })
+    const plan = device.createBuffer({ size: size.plan, usage })
     device.queue.writeBuffer(plan, IDENTITY_AT * 4, identityRecord())
     keep?.plan.destroy()
     proof = keep
       ? { ...keep, plan, others }
       : {
-          a: device.createBuffer({ size: words, usage }), c: device.createBuffer({ size: words, usage }),
-          masks: device.createBuffer({ size: 2 * W * H * 4, usage }),
-          cells: device.createBuffer({ size: MOST_HOLDS * 2 * CELLS * 4, usage }), grid: device.createBuffer({ size: MOST_HOLDS * 2 * GRID * 4, usage }),
+          a: device.createBuffer({ size: size.a, usage }), c: device.createBuffer({ size: size.c, usage }),
+          masks: device.createBuffer({ size: size.masks, usage }),
+          cells: device.createBuffer({ size: size.cells, usage }), grid: device.createBuffer({ size: size.grid, usage }),
           plan, others,
           ...(tab && { table: (() => { const t = tabTable(opt.repair!); const b = device.createBuffer({ size: t.byteLength, usage }); device.queue.writeBuffer(b, 0, t); return b })() }),
         }

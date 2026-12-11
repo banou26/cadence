@@ -4,7 +4,7 @@ import type { Costs, Unit } from '../../src/gate/card.ts'
 import type { Shot } from '../../src/gate/follows.ts'
 import type { Plan } from '../../src/render/host.ts'
 
-import { batchOf, BOXED, callWordsAt, COUNT, countsOf, DETAIL, DONE, estOf, gateOn, HOLD_WORDS, holdWordsAt, keyOf, learn, MASK, MOST, MOST_HOLDS, MOST_OUTPUTS, nextSubmit, ownOf, packs, PASSES, PIECES, pricedAt, RECENT, RESULT_WORDS, RESULTS, spanOf, TAGGED, UNLAYERED, unitsOf, windowMost } from '../../src/gate/card.ts'
+import { batchOf, BOXED, callWordsAt, cardBytes, COUNT, countsOf, DETAIL, DONE, estOf, gateOn, HOLD_WORDS, holdWordsAt, keyOf, learn, MASK, MOST, MOST_HOLDS, MOST_OUTPUTS, nextSubmit, ownOf, packs, PASSES, PIECES, pricedAt, RECENT, RESULT_WORDS, RESULTS, spanOf, TAGGED, UNLAYERED, unitsOf, windowMost } from '../../src/gate/card.ts'
 import { wordsOf } from '../../src/gate/follows.ts'
 import { meanOf } from '../../src/gate/order.ts'
 import { CELLS } from '../../src/gate/holds.ts'
@@ -1365,5 +1365,60 @@ describe('(step 6) the proof on a made-up device', () => {
     const live = made.filter((m) => !m.destroyed).length
     c.destroy()
     expect(made.filter((m) => !m.destroyed).length).toBe(live - 6 - 6)
+  })
+})
+
+// (slice 6, step 8b) the card's bytes from the sizes alone, before anything is made (src/gate/attempt.ts
+// `attemptBytes` asks the analyst for room with them): equal to what the card holds once it has made each buffer
+describe('(step 8b) the card\'s bytes from the sizes alone', () => {
+  it('with no batch yet: every buffer but the follows\'; after a batch of one moving track and of two', async () => {
+    const { c, words } = await card()
+    expect(c.bytes).toBe(cardBytes({ timestamps: true, moving: 1, drags: false }) - wordsOf(1) * 4)
+    fill(words, [true])
+    await c.batch([job(translation(5))])
+    expect(c.bytes).toBe(cardBytes({ timestamps: true, moving: 1, drags: false }))
+    // (a still lead moves nothing: one word set still)
+    expect(cardBytes({ timestamps: true, moving: 0, drags: false })).toBe(c.bytes)
+    const two: Shot = { tracks: [SHOT.tracks[0]!, { ...SHOT.tracks[0]!, model: 'similarity', matrices: Float64Array.from({ length: 108 }, (_, i) => [1 + 0.01 * Math.floor(i / 9), 0, -3, 0, 1 + 0.01 * Math.floor(i / 9), -1, 0, 0, 1][i % 9]!) }], count: 12 }
+    fill(words, [true])
+    await c.batch([{ ...job(translation(5)), shot: two }])
+    expect(c.bytes).toBe(cardBytes({ timestamps: true, moving: 2, drags: false }))
+  })
+
+  it('the drags\' buffers (an attempt\'s card), and a device with no timestamps', async () => {
+    const { c } = await card(32, undefined, undefined, true)
+    expect(c.bytes).toBe(cardBytes({ timestamps: true, moving: 1 }) - wordsOf(1) * 4)
+    const r = recorder({ timestamps: false })
+    const e = await engine(r.g, 'reference', new Float32Array(65536))
+    const plain = await gateOn(r.g, e)
+    expect(plain.bytes).toBe(cardBytes({ timestamps: false, moving: 1 }) - wordsOf(1) * 4)
+  })
+
+  it('with a proof: the reference\'s frames, then a tab engine\'s (half the words, its table)', async () => {
+    const { c, words } = await card(32, undefined, measured())
+    fill(words, [true])
+    fillHold(words, 0)
+    await c.batch([carrying(5)])
+    expect(c.bytes).toBe(cardBytes({ timestamps: true, moving: 1, proof: { tab: false, others: 0 }, drags: false }))
+    const r = recorder({ timestamps: true, rate: () => 1 })
+    const buffers: { size: number, getMappedRange: () => ArrayBuffer }[] = []
+    const create = r.device.createBuffer
+    ;(r.device as unknown as { createBuffer: (d: GPUBufferDescriptor) => unknown }).createBuffer = (d) => {
+      const b = create(d)
+      buffers.push(b as unknown as typeof buffers[number])
+      return b
+    }
+    const e = await engine(r.g, 'tab')
+    for (let n = 0; n < 12; n++) e.put(n, new Uint8Array(32))
+    const before = buffers.length
+    const t = await gateOn(r.g, e, { costs: measured(), drags: false, repair: { row: [0.299, 0.587, 0.114], offsets: [0, 0, 0] } })
+    const tw = new Uint32Array(buffers.slice(before).find((b) => b.size === RESULTS * 4)!.getMappedRange())
+    fill(tw, [true])
+    fillHold(tw, 0)
+    await t.batch([carrying(5)])
+    expect(t.stats.proofs).toBe(1)
+    expect(t.bytes).toBe(cardBytes({ timestamps: true, moving: 1, proof: { tab: true, others: 0 }, drags: false }))
+    // a proof's records grow with the other moving tracks
+    expect(cardBytes({ timestamps: true, moving: 3, proof: { tab: true, others: 2 } }) - cardBytes({ timestamps: true, moving: 3, proof: { tab: true, others: 0 } })).toBeGreaterThan(0)
   })
 })

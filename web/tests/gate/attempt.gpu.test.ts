@@ -92,8 +92,9 @@ const held = (power: string, name: string, r: Result, stop: boolean, line: boole
     const x = decisionOf(c, r.reads, true)
     expect([x.exact, x.verdict, x.why, x.stop]).toEqual([[], r.decision!.verdict, r.decision!.why, r.decision!.stop])
   }
-  if (line) expect(cost.submits / cost.outputs).toBeLessThan(allowed(cost.outputs, cost.proofs, cost.calls))
   if (power === 'low-power') expect(cost.longestWall).toBeLessThan(100)
+  // the cost line last, by the caller, once every row of the case was held
+  return () => { if (line) expect(cost.submits / cost.outputs).toBeLessThan(allowed(cost.outputs, cost.proofs, cost.calls)) }
 }
 
 describe.skipIf(!SUBSET.length)('the costs warmed on default', () => {
@@ -108,7 +109,7 @@ describe.skipIf(!SUBSET.length).for(['default', 'low-power'] as const)('the atte
   it.for(SUBSET.filter((n) => power === 'default' || LOW.includes(n)))('%s', { timeout: 1_800_000 }, async (name) => {
     const all = await evaluate(power, name, false)
     writeResult(`attempt-${name}-${power}.json`, { ...all, reads: undefined, rows: undefined })
-    held(power, name, all, false, power === 'default')
+    const line = held(power, name, all, false, power === 'default')
     const stopped = await evaluate(power, name, true)
     writeResult(`attempt-${name}-${power}-stopped.json`, { ...stopped, reads: undefined, rows: undefined })
     held(power, name, stopped, true, false)
@@ -116,5 +117,6 @@ describe.skipIf(!SUBSET.length).for(['default', 'low-power'] as const)('the atte
     const c = caseOf(name)
     if (c.stop === null) expect(stopped.cost.outputs).toBe(all.cost.outputs)
     else expect(stopped.cost.outputs - c['stopped outputs']).toBeLessThan(MOST_OUTPUTS)
+    line()
   })
 })

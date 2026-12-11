@@ -12,6 +12,7 @@ import { H, W } from '../../src/host.ts'
 import { FAR, planOf } from '../../src/render/host.ts'
 import { engine, LAYERS } from '../../src/render/index.ts'
 import { nearest } from '../../src/record/timeline.ts'
+import { repairOf } from '../../src/source/host.ts'
 import { curveOf } from '../../src/record/track.ts'
 import { recorder } from '../render/recorder.ts'
 
@@ -21,10 +22,10 @@ import { recorder } from '../render/recorder.ts'
 // engine, a dragged pair missing or where no call closes, the frames refused, every buffer made destroyed on each end,
 // and the rows in order with their t and k. What the card computes is held by tests/gate/attempt.gpu.test.ts.
 
-/** A track moving 2 px a frame over `count` frames (a translation the gate's tracks count as moving). */
-const pan = (count: number): Track => ({
+/** A track moving `px` px a frame (2 by default) over `count` frames (a translation the gate's tracks count as moving). */
+const pan = (count: number, px = 2): Track => ({
   model: 'translation', support: 0.5, size: [H, W], frames: count,
-  matrices: Float64Array.from({ length: 9 * count }, (_, i) => (i % 9 === 2 ? 2 * Math.floor(i / 9) : [0, 4, 8].includes(i % 9) ? 1 : 0)),
+  matrices: Float64Array.from({ length: 9 * count }, (_, i) => (i % 9 === 2 ? px * Math.floor(i / 9) : [0, 4, 8].includes(i % 9) ? 1 : 0)),
 })
 /** A still track (it adds a reading at each bracket of every output: nine tracks give 18, over the engine's 16). */
 const still = (count: number): Track => ({ ...pan(count), matrices: Float64Array.from({ length: 9 * count }, (_, i) => ([0, 4, 8].includes(i % 9) ? 1 : 0)) })
@@ -45,15 +46,20 @@ type Script = {
   throwAt?: [number, string]
   /** each output taken goes through the engine's outputOn (its plan written: past 16 readings the engine throws) */
   engineJobs?: boolean
+  /** the batch (from 0) that gives no read, and the one that gives a read more than it took */
+  empty?: number, more?: number
 }
 
-/** A made-up card on the recorder: it records each batch's places, asks `pace` once a batch (one submit), checks that
- * the store holds every frame each output it takes reads (the engine's layerOf throws else), makes two buffers of its
- * own and a staging each batch, and gives the reads of the script. */
+/** A made-up card on the recorder: it records each batch's places and the options it was made with, asks `pace` once a
+ * batch (one submit), checks that the store holds every frame each output it takes reads by the output's own plan (frame
+ * n and its neighbours in the shot, every candidate, every reading; not through attempt.ts framesOf: the engine's
+ * layerOf throws else), makes two buffers of its own and a staging each batch, and gives the reads of the script. */
 const madeUp = (shot: MovedShot, script: Script = {}) => {
   const asked: number[][] = []
+  const made: Parameters<Make['card']>[2][] = []
   const calls = new Set(callsOf(shot.instants.map((t) => nearest(t, shot.count))))
   const card: Make['card'] = async (g, e, opts) => {
+    made.push(opts)
     const own = [g.device.createBuffer({ size: 64, usage: 4 }), g.device.createBuffer({ size: 128, usage: 4 })]
     const stats = { batches: 0, outputs: 0, submits: 0, waitMs: 0, longestGpu: 0, longestWall: 0, ms: {}, pieces: {}, encoded: {}, longestOf: {}, proofs: 0, calls: 0 }
     const batch = async (jobs: Job[]) => {
@@ -63,23 +69,28 @@ const madeUp = (shot: MovedShot, script: Script = {}) => {
       staging.destroy()
       if (script.throwAt?.[0] === stats.batches) throw new Error(script.throwAt[1])
       stats.submits++
+      if (script.empty === stats.batches) {
+        stats.batches++
+        return []
+      }
       const taken = jobs.slice(0, script.take ?? 5)
       for (const j of taken) {
-        const [lo, hi] = framesOf(j.plan, shot.count)
-        for (let m = lo; m <= hi; m++) e.layerOf(m)
+        const p = j.plan
+        for (const m of [p.n, ...p.candidates.map((c) => c.m), ...p.readings.map((r) => r.frame), ...[p.n - 1, p.n + 1].filter((m) => m >= 0 && m < shot.count)]) e.layerOf(m)
         if (script.engineJobs) e.outputOn(j.plan, j.tau, own[0]!)
       }
       stats.batches++
       stats.outputs += taken.length
-      return taken.map((j) => {
+      const reads = taken.map((j) => {
         const k = j.k!
         const pair = (calls.has(k) && !script.noPair?.includes(k)) || script.strayPair?.includes(k)
         return { ...ZERO, ...script.readOf?.(k), ...(pair && { drag: [k % 2, 7] as const }) }
       })
+      return script.more === stats.batches - 1 ? [...reads, { ...ZERO }] : reads
     }
     return { batch, destroy: () => own.forEach((b) => b.destroy()), stats, costs: {}, get bytes() { return 192 } } as unknown as GateCard
   }
-  return { asked, calls, make: { engine, card } as Make }
+  return { asked, made, calls, make: { engine, card } as Make }
 }
 
 /** Frames for the store, each range recorded; `refuse` a range's words at its start frame. */
@@ -138,6 +149,23 @@ describe('the store: ranges in order, never over a frame an output still reads',
     expect([a.cost.ranges, a.cost.frames]).toEqual([ranges.length, 60])
     expect(alive).toEqual([])
   })
+
+  // (the review of step 8a, note 1) a card that takes every output it is offered, checked against each output's own
+  // plan: a window one frame wider, a job offered with frame L, or framesOf without frame n's neighbours went red only on
+  // the card before
+  for (const count of [2, 3, 9, 33, 40, 41, 200, 329]) {
+    for (const px of [0, 2, 40]) {
+      it(`every output's frames in the store, every output taken: ${count} frames, ${px} px a frame`, async () => {
+        const shot = shotOf(count, [pan(count, px)])
+        const { a, ranges, asked, alive } = await run(shot, { take: Infinity }, { stop: false })
+        expect([a.stage, a.words]).toEqual(['judged', undefined])
+        expect(a.outputs.map((o) => o.k)).toEqual(shot.instants.map((_, k) => k))
+        expect(asked.flat()).toEqual(shot.instants.map((_, k) => k))
+        expect(ranges.at(-1)![1]).toBe(count)
+        expect(alive).toEqual([])
+      })
+    }
+  }
 
   it('a range refused: \'unreadable\' with its words, nothing judged, every buffer destroyed', async () => {
     const { a, asked, alive } = await run(shotOf(60), {}, {}, [32, 'the fourth read\'s frames came in another kind'])
@@ -284,6 +312,25 @@ describe('every error ends as \'failed\' with its words: never a verdict, never 
     expect(stray.alive).toEqual([])
   })
 
+  it('(the review of step 8a, note 1) a batch that gives no read, or a read more than it took: \'failed\', never a loop', async () => {
+    const empty = await run(shotOf(40), { empty: 1 })
+    expect([empty.a.stage, empty.a.verdict, empty.a.words]).toEqual(['failed', 'repeat', `gate: a batch of ${empty.asked[1]!.length} outputs gave 0`])
+    expect([empty.asked.length, empty.alive]).toEqual([2, []])
+    // (every output offered taken, and one more)
+    const more = await run(shotOf(40), { take: Infinity, more: 0 })
+    expect([more.a.stage, more.a.words]).toEqual(['failed', `gate: a batch of ${more.asked[0]!.length} outputs gave ${more.asked[0]!.length + 1}`])
+    expect(more.alive).toEqual([])
+  })
+
+  it('(the review of step 8a, note 3) a card error in an attempt that was also left: \'failed\' with the card\'s words', async () => {
+    const r = recorder()
+    const m = madeUp(shotOf(20))
+    ;(r.device as unknown as { popErrorScope: () => Promise<unknown> }).popErrorScope = async () => ({ message: 'Out of memory' })
+    const a = await attempt({ g: r.g, source: 'reference', table: new Float32Array(65536) }, shotOf(20), provider().frames, { make: m.make, wanted: () => false })
+    expect([a.stage, a.words]).toEqual(['failed', 'the card: Out of memory; Out of memory; Out of memory'])
+    expect(r.made.filter((x) => !x.destroyed)).toEqual([])
+  })
+
   it('the provider throws', async () => {
     const r = recorder()
     const m = madeUp(shotOf(20))
@@ -308,6 +355,33 @@ describe('every error ends as \'failed\' with its words: never a verdict, never 
     // no output: never 'moved' from no row at all
     const empty = await run({ ...shot, instants: [] })
     expect([empty.a.stage, empty.a.verdict, empty.a.words, empty.made]).toEqual(['failed', 'repeat', 'gate: a shot with no outputs', 0])
+  })
+})
+
+describe('the tab\'s device', () => {
+  it('(the review of step 8a, note 2) a \'tab\' device: the engine reads bytes, its colour set to the repair, the card given the repair', async () => {
+    const r = recorder()
+    const shot = shotOf(20)
+    const m = madeUp(shot)
+    const repair = repairOf({ format: 'I420', matrix: 'bt709' })
+    const sources: string[] = [], colours: unknown[] = []
+    const make: Make = {
+      engine: async (g, source, table, slots) => {
+        sources.push(source)
+        const e = await engine(g, source, table, slots)
+        const setColour = e.setColour
+        e.setColour = (x) => { colours.push(x); setColour(x) }
+        return e
+      },
+      card: m.make.card,
+    }
+    const p = provider()
+    const a = await attempt({ g: r.g, source: 'tab', repair }, shot, p.frames, { make, stop: false })
+    expect([a.stage, a.words]).toEqual(['judged', undefined])
+    expect(sources).toEqual(['tab'])
+    expect(colours).toEqual([repair])
+    expect(m.made.map((o) => o?.repair)).toEqual([repair])
+    expect(r.made.filter((x) => !x.destroyed)).toEqual([])
   })
 })
 

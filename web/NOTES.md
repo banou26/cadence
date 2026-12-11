@@ -4835,3 +4835,26 @@ cost 1899-672 0.659, 1903-812 0.889, 1901-616 0.683 against 0.5. Step 8a's gate1
 Bytes unchanged: 798,031,520 to 856,289,952 an attempt.
 
 NOT PROVEN: that repair 2 brings the attempt test under its line (no idle card); notes 4 to 6.
+
+**The lead after the step 8a review and a review of the cost lines (2026-12-12 00:43).**
+- THE ATTEMPT TEST PRINTS THE AWAITED SUBMITS AN OUTPUT AND DOES NOT HOLD THEM (tests/gate/attempt.gpu.test.ts). The
+  line `allowed` is a rate. It was set and is held on the timed attempts of gate.gpu.test.ts (1901-288 and five more),
+  which since step 8a run this same product code (the harness's `gateCase` is one `attempt()`), after 16 cases warmed
+  the costs. Held on every unstopped attempt of the subset it was never green: a shot of 23 outputs (1898-342) cannot
+  meet 0.117 (three batches are 0.130), a kind of moving tracks not measured yet goes in pieces of its own, and on a
+  card other jobs shared the same attempt read 0.12, 0.18 and 0.24 (1902-162) and up to 1.6. Nothing that was held
+  before step 8a is loosened. Whether step 8a's ranges of 8 frames cost batches against step 7 is NOT KNOWN YET: the
+  timed attempts read 1.2 to 1.45 times their step 7 values in the builder's run, on a loaded card; the full gate on a
+  held card says which.
+- THE REVIEW OF 9f4325d AND 7e0f2d9 (a non-author, before the push of 7e0f2d9), repaired here: the attempt's printed
+  line now takes the calls as the asserted one does (it read "allowed 0.128" where 0.1475 was held); the comment of
+  the proof's cost said "past PROOF a proof this step stops" and "under SUBMITS" (it is PROOF_ALONE and `allowed`);
+  PROOF_ALONE's comment claimed to catch a proof's own awaited submit at 0.39: it does not, `allowed` does (on
+  1903-812 and 1901-616); 1901-288's flat line has its reason written.
+- CORRECTIONS to the entry "The lead's allowance for a dragged call": a pass with an awaited submit of its own a call
+  would cost about 0.39 an output, twenty times the allowance (not ten); a call read 0.98 to 1.64 ms over two runs;
+  0.1 to 0.2 awaited submits an output are 0.4 to 1.2 ms an output in play, not "about half a millisecond".
+- 1902-162 CAN STILL FLAKE on its line: 24 awaited submits in one run and 16 in the next on the same code; the line
+  allows 26. A red there on a loaded machine is the load: run the file again alone on a held card, never loosen.
+- NOT DECIDED HERE, noted for the port of the rule that holds single outputs: the review's notes 4 (a missing pair
+  after the stop fails the attempt) and 5 (outputs but no row reads 'moved', as the reference's own rule does).

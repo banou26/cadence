@@ -19,9 +19,13 @@ import { allowed, decisionAgainst, decisionOf, dragsOf, verdictOf, wordsOfCase }
 // values, scores, lines and words (`decisionAgainst`), the stop's place, the stopped attempt's outputs exactly those up
 // to the reference's stop; the bytes the attempt allocated reported and the most alive at once beside them; nothing
 // left allocated (the device's error scopes: the attempt runs inside them and any error is its 'failed'; and a ledger
-// of every buffer, texture and query set made on the device); and the cost lines of tests/gate/gate.gpu.test.ts on the
-// attempt's own batches: on the 5090 the awaited submits an output of an unstopped attempt under `allowed`, on the
-// integrated GPU every submit under 100 ms.
+// of every buffer, texture and query set made on the device); and on the integrated GPU every submit under 100 ms.
+// The awaited submits an output are PRINTED beside the line of tests/gate/gate.gpu.test.ts (`allowed`), not held here
+// (the lead, 2026-12-12): that line is a rate, met by an attempt of a few hundred outputs on a card whose costs are
+// learned and which nobody shares; a shot of 23 outputs cannot meet it (three batches are 0.13 an output already, and
+// a kind of moving tracks not yet measured goes in pieces of its own), and on a shared card the same attempt read
+// 0.12, 0.18 and 0.24. It stays held where it means something: on the six timed attempts of gate.gpu.test.ts, which
+// run this same product code, and whose line one awaited submit an output or a dragged call would cross many times.
 
 const ALL = process.env.CADENCE_GATE_ALL === '1'
 const SUBSET = GATE_CASES.filter((n) => caseOf(n).masks)
@@ -51,12 +55,12 @@ const evaluate = async (power: string, name: string, stop: boolean) =>
   await page.evaluate(([p, n, s]) => (window as unknown as { gate: { attemptCase: (p: string, n: string, s: boolean) => Promise<unknown> } }).gate.attemptCase(p, n, s), [power, name, stop] as const) as Result
 
 /** One attempt of a case held: its rows, its decision, the stop's place, the bytes, what it left; the awaited submits an
- * output under `allowed` where `line`. */
-const held = (power: string, name: string, r: Result, stop: boolean, line: boolean) => {
+ * output printed beside `allowed`. */
+const held = (power: string, name: string, r: Result, stop: boolean) => {
   const c = caseOf(name)
   const cost = r.cost
   const words = wordsOfCase(c)
-  console.log(`attempt ${name} on ${power}${stop ? ', stopped' : ', every output'}: ${r.stage}${r.words ? ` (${r.words})` : ''}, ${r.verdict}: ${r.why}; stop ${r.stop ? `row ${r.stop.row} at output ${r.stop.k} (t ${r.stop.t})` : '-'} (the reference's ${c.stop ?? '-'}, ${c['stopped outputs']} outputs); ${r.reads.length} outputs scored, ${cost.outputs} made in ${cost.batches} batches (${(cost.outputs / Math.max(1, cost.batches)).toFixed(1)} a batch), ${cost.ranges} ranges of ${cost.frames} frames; awaited submits ${cost.submits} (${(cost.submits / Math.max(1, cost.outputs)).toFixed(3)} an output, allowed ${allowed(Math.max(1, cost.outputs), cost.proofs, cost.calls).toFixed(3)}${line ? '' : ', not held here'}), proofs ${cost.proofs}, calls ${cost.calls}; card ${cost.cardMs.toFixed(1)} ms, wall ${(cost.wallMs / 1000).toFixed(1)} s; longest submit ${cost.longestWall.toFixed(1)} ms (card ${cost.longestGpu.toFixed(1)}); bytes ${cost.bytes} (engine ${cost.engineBytes}, card ${cost.cardBytes}), the most alive at once ${r.alive.peak}, ${r.alive.made} made, ${r.alive.left} left (${r.alive.leftBytes} bytes); the masks cost after it ${r.masks ? `${r.masks.rows} rows, ${r.masks.seen.map((x) => x.toFixed(2)).join(' ')} ms` : '-'}`)
+  console.log(`attempt ${name} on ${power}${stop ? ', stopped' : ', every output'}: ${r.stage}${r.words ? ` (${r.words})` : ''}, ${r.verdict}: ${r.why}; stop ${r.stop ? `row ${r.stop.row} at output ${r.stop.k} (t ${r.stop.t})` : '-'} (the reference's ${c.stop ?? '-'}, ${c['stopped outputs']} outputs); ${r.reads.length} outputs scored, ${cost.outputs} made in ${cost.batches} batches (${(cost.outputs / Math.max(1, cost.batches)).toFixed(1)} a batch), ${cost.ranges} ranges of ${cost.frames} frames; awaited submits ${cost.submits} (${(cost.submits / Math.max(1, cost.outputs)).toFixed(3)} an output, the line ${allowed(Math.max(1, cost.outputs), cost.proofs, cost.calls).toFixed(3)}, held in gate.gpu.test.ts), proofs ${cost.proofs}, calls ${cost.calls}; card ${cost.cardMs.toFixed(1)} ms, wall ${(cost.wallMs / 1000).toFixed(1)} s; longest submit ${cost.longestWall.toFixed(1)} ms (card ${cost.longestGpu.toFixed(1)}); bytes ${cost.bytes} (engine ${cost.engineBytes}, card ${cost.cardBytes}), the most alive at once ${r.alive.peak}, ${r.alive.made} made, ${r.alive.left} left (${r.alive.leftBytes} bytes); the masks cost after it ${r.masks ? `${r.masks.rows} rows, ${r.masks.seen.map((x) => x.toFixed(2)).join(' ')} ms` : '-'}`)
   expect([r.stage, r.words, r.uncaptured]).toEqual(['judged', undefined, []])
   // nothing left allocated; the bytes counted are what the attempt held (beside a batch's staging and the query set)
   expect([r.alive.left, r.alive.leftBytes]).toEqual([0, 0])
@@ -93,15 +97,13 @@ const held = (power: string, name: string, r: Result, stop: boolean, line: boole
     expect([x.exact, x.verdict, x.why, x.stop]).toEqual([[], r.decision!.verdict, r.decision!.why, r.decision!.stop])
   }
   if (power === 'low-power') expect(cost.longestWall).toBeLessThan(100)
-  // the cost line last, by the caller, once every row of the case was held
-  return () => { if (line) expect(cost.submits / cost.outputs).toBeLessThan(allowed(cost.outputs, cost.proofs, cost.calls)) }
 }
 
 describe.skipIf(!SUBSET.length)('the costs warmed on default', () => {
   it.for(WARM.filter((n) => SUBSET.includes(n)))('%s, every output scored', { timeout: 1_800_000 }, async (name) => {
     const r = await evaluate('default', name, false)
     writeResult(`attempt-warm-${name}.json`, { ...r, reads: undefined, rows: undefined })
-    held('default', name, r, false, false)
+    held('default', name, r, false)
   })
 })
 
@@ -109,14 +111,13 @@ describe.skipIf(!SUBSET.length).for(['default', 'low-power'] as const)('the atte
   it.for(SUBSET.filter((n) => power === 'default' || LOW.includes(n)))('%s', { timeout: 1_800_000 }, async (name) => {
     const all = await evaluate(power, name, false)
     writeResult(`attempt-${name}-${power}.json`, { ...all, reads: undefined, rows: undefined })
-    const line = held(power, name, all, false, power === 'default')
+    held(power, name, all, false)
     const stopped = await evaluate(power, name, true)
     writeResult(`attempt-${name}-${power}-stopped.json`, { ...stopped, reads: undefined, rows: undefined })
-    held(power, name, stopped, true, false)
+    held(power, name, stopped, true)
     // the stop sends no batch past the one that holds it: the card made at most a batch of outputs past the stop's
     const c = caseOf(name)
     if (c.stop === null) expect(stopped.cost.outputs).toBe(all.cost.outputs)
     else expect(stopped.cost.outputs - c['stopped outputs']).toBeLessThan(MOST_OUTPUTS)
-    line()
   })
 })

@@ -211,9 +211,10 @@ describe.skipIf(!SUBSET.length).for(['default', 'low-power'] as const)('the pass
  * moved (1902-162 by 130 differences, 1901-616 by 65). */
 const ATTEMPTS = ['1901-319', '1902-162', '1901-616', '1903-812', '1899-672']
 /** The difference of two runs (with proofs, with none) moves with the machine's load: 0.17 to 0.29 a proof over three
- * runs of the same code, once -0.02. So it is printed as a measurement and held only to the line that a proof with an
- * awaited submit of its own would cross (0.8 before the grid was made on the card, 0.39 at the least); the bound that
- * binds in play is `allowed`, on an attempt's own batches (the lead, 2026-12-11). */
+ * runs of the same code, once -0.02. So it is printed as a measurement and held only to a coarse line: a proof with an
+ * awaited submit of its own read 0.8 before the grid was made on the card and is caught by it; its lightest reading,
+ * 0.39, is NOT (the review of 7e0f2d9). The bound that binds is `allowed`, on an attempt's own batches: there one
+ * awaited submit a proof is caught on 1903-812 and 1901-616 even at 0.39 (the lead, 2026-12-11 and 12). */
 const PROOF_ALONE = 0.5
 
 // The batches as an attempt runs them (none cut at a stored output, the store's 32 layers the only other bound), after
@@ -234,6 +235,8 @@ describe.skipIf(!SUBSET.includes('1901-288'))('the batches of an attempt', () =>
     expect([v.exact, v.over]).toEqual([[], []])
     dragged(power, '1901-288', r)
     decided('1901-288', r)
+    // held to the flat SUBMITS, with no allowance for its 9 proofs and 328 calls (`allowed` would give 0.123): the long
+    // attempt is the one the rate was set on, and it reads 0.060 to 0.069
     if (power === 'default') expect(c.submits / r.outputs).toBeLessThan(SUBMITS)
   })
 
@@ -247,7 +250,7 @@ describe.skipIf(!SUBSET.includes('1901-288'))('the batches of an attempt', () =>
     const frames = new Set(c.outputs.map((o) => nearest(o.t, c.count))).size
     const later = frames - r.cost.batches
     const v = verdictOf(c, r.reads)
-    console.log(`attempt ${name}: ${r.outputs} outputs in ${r.cost.batches} batches (${(r.outputs / r.cost.batches).toFixed(1)} outputs a batch), ${frames} source frames, at least ${later} of them on a later output of a batch; off ${v.exact.length} where none may be, within a bound ${v.loose.length}, over ${v.over.length}; awaited submits ${(r.cost.submits / r.outputs).toFixed(3)} an output (allowed ${allowed(r.outputs, r.cost.proofs).toFixed(3)}); proofs ${r.cost.proofs}`)
+    console.log(`attempt ${name}: ${r.outputs} outputs in ${r.cost.batches} batches (${(r.outputs / r.cost.batches).toFixed(1)} outputs a batch), ${frames} source frames, at least ${later} of them on a later output of a batch; off ${v.exact.length} where none may be, within a bound ${v.loose.length}, over ${v.over.length}; awaited submits ${(r.cost.submits / r.outputs).toFixed(3)} an output (allowed ${allowed(r.outputs, r.cost.proofs, r.cost.calls).toFixed(3)}); proofs ${r.cost.proofs}, calls ${r.cost.calls}`)
     for (const line of [...v.exact, ...v.over].slice(0, 20)) console.log(`  ${line}`)
     expect(later).toBeGreaterThan(0)
     expect([v.exact, v.over]).toEqual([[], []])
@@ -257,8 +260,8 @@ describe.skipIf(!SUBSET.includes('1901-288'))('the batches of an attempt', () =>
   })
 
   // (step 6) What the proofs cost in awaited submits: an attempt's batches with proofs against the same card's costs
-  // with none (`bare`, carried read as nothing: never in play), the difference over the proofs made; past PROOF a proof
-  // this step stops. The awaited submits an output with the proofs stay under SUBMITS.
+  // with none (`bare`, carried read as nothing: never in play), the difference over the proofs made, printed and held
+  // to PROOF_ALONE. The awaited submits an output of the run with the proofs stay under `allowed`.
   it.for(['1899-672', '1903-812', '1901-616'].filter((n) => SUBSET.includes(n)))('%s on default: the awaited submits a proof adds', { timeout: 1_800_000 }, async (name) => {
     const bare = await evaluate('default', name, false, undefined, true)
     const r = await evaluate('default', name, false)

@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vite-plus/test'
 
 import type { GateCase } from './gate-golden.ts'
-import type { CardFollows, CardRead, CardStored } from './gate-verdict.ts'
+import type { CardFollows, CardHolds, CardRead, CardStored } from './gate-verdict.ts'
 
 import { meanOf } from '../../src/gate/order.ts'
 import { caseOf as goldenOf, GATE_CASES } from './gate-golden.ts'
-import { BOUND, FOLLOWS, LONE, verdictOf } from './gate-verdict.ts'
+import { BOUND, decisionOf, FOLLOWS, HOLDS, LONE, verdictOf } from './gate-verdict.ts'
 
 // (slice 6, steps 4 and 5; the review of 89b8971, 1) The rule tests/gate/gate.gpu.test.ts holds the card's rows to, on
 // a made-up case: bad, ghost and their blobs exact on every lead (the artifact rows: a bound there would let a refused
@@ -23,26 +23,29 @@ const hexOf = (v: number) => {
 }
 
 // three outputs: one at a source frame, two between; the third's masks stored
-type Out = { t: number, bad: number, ghost: number, apart: number, blob: number, ghostBlob: number, stuck: number, torn: number, stuckBlob: number, tornBlob: number }
+type Out = { t: number, bad: number, ghost: number, apart: number, blob: number, ghostBlob: number, stuck: number, torn: number, stuckBlob: number, tornBlob: number, carried: number, carriedBlob: number }
 const OUTS: Out[] = [
-  { t: 4, bad: 0, ghost: 0, apart: 0, blob: 0, ghostBlob: 0, stuck: 0, torn: 0, stuckBlob: 0, tornBlob: 0 },
-  { t: 4.4, bad: 120, ghost: 30, apart: 5000, blob: 61, ghostBlob: 12, stuck: 300, torn: 0, stuckBlob: 90, tornBlob: 0 },
-  { t: 4.8, bad: 0, ghost: 0, apart: 4000, blob: 0, ghostBlob: 0, stuck: 0, torn: 0, stuckBlob: 0, tornBlob: 0 },
+  { t: 4, bad: 0, ghost: 0, apart: 0, blob: 0, ghostBlob: 0, stuck: 0, torn: 0, stuckBlob: 0, tornBlob: 0, carried: 0, carriedBlob: 0 },
+  { t: 4.4, bad: 120, ghost: 30, apart: 5000, blob: 61, ghostBlob: 12, stuck: 300, torn: 0, stuckBlob: 90, tornBlob: 0, carried: 40, carriedBlob: 21 },
+  { t: 4.8, bad: 0, ghost: 0, apart: 4000, blob: 0, ghostBlob: 0, stuck: 0, torn: 0, stuckBlob: 0, tornBlob: 0, carried: 0, carriedBlob: 0 },
 ]
 // a lead of `model`, and with `other` a second moving track of that model
 const caseOf = (model: string, other?: string) => ({
+  count: 10, drags: [],
   tracks: [{ model, support: 1, moves: true, brief: {} }, ...(other ? [{ model: other, support: 0.1, moves: true, brief: {} }] : [])], lead: 0,
   outputs: OUTS.map((o) => ({
-    t: o.t, masks: { bad: [o.bad, ''], ghost: [o.ghost, ''], apart: [o.apart, ''], stuck: [o.stuck, ''], torn: [o.torn, ''] },
+    t: o.t, masks: { bad: [o.bad, ''], ghost: [o.ghost, ''], apart: [o.apart, ''], stuck: [o.stuck, ''], torn: [o.torn, ''], carried: [o.carried, ''] },
     shares: [meanOf(o.bad, PIXELS), meanOf(o.apart, PIXELS), 0, meanOf(o.ghost, PIXELS), meanOf(o.stuck, PIXELS)].map(hexOf),
-    patches: [0, o.tornBlob, o.blob, o.ghostBlob, o.stuckBlob, 0], drag: [0, 0],
+    patches: [o.carriedBlob, o.tornBlob, o.blob, o.ghostBlob, o.stuckBlob, 0], drag: [0, 0],
   })),
   rows: OUTS.filter((o) => o.t !== Math.floor(o.t)).map((o) => ({
     't': o.t, 'made up': meanOf(o.bad, PIXELS), 'moved': meanOf(o.apart, PIXELS), 'blob': o.blob, 'ghost': meanOf(o.ghost, PIXELS), 'ghost blob': o.ghostBlob,
-    'stuck': meanOf(o.stuck, PIXELS), 'stuck blob': o.stuckBlob, 'torn blob': o.tornBlob, 'hex': {},
+    'stuck': meanOf(o.stuck, PIXELS), 'stuck blob': o.stuckBlob, 'torn blob': o.tornBlob, 'carried blob': o.carriedBlob, 'hex': {},
   })),
   unstopped: null,
-  masks: { outputs: [2], order: ['bad', 'ghost', 'apart', 'stuck', 'torn'], bytes: PIXELS / 8 },
+  masks: { outputs: [2], order: ['bad', 'ghost', 'apart', 'stuck', 'torn', 'carried'], bytes: PIXELS / 8 },
+  // frame 4's proof (the shot's first frame, one neighbour)
+  holds: [{ n: 4, others: other ? 1 : 0, mask: [500, 'h'] }],
   // frame 4, the shot's first, and frame 5: track 0's and track 1's masks
   follows: [
     { n: 4, tracks: { 0: { lone: [10, 'a'] }, ...(other && { 1: { lone: [0, 'z'] } }) } },
@@ -51,12 +54,18 @@ const caseOf = (model: string, other?: string) => ({
 }) as unknown as GateCase
 // the card that gives the reference's own rows, then one thing changed
 const reads = (change: (r: CardRead[]) => void = () => {}) => {
-  const r = OUTS.map((o, k) => ({ k, t: o.t, bad: o.bad, ghost: o.ghost, apart: o.apart, stuck: o.stuck, torn: o.torn, badMost: o.blob, ghostMost: o.ghostBlob, stuckMost: o.stuckBlob, tornMost: o.tornBlob }))
+  const r = OUTS.map((o, k) => ({ k, t: o.t, bad: o.bad, ghost: o.ghost, apart: o.apart, stuck: o.stuck, torn: o.torn, carried: o.carried, badMost: o.blob, ghostMost: o.ghostBlob, stuckMost: o.stuckBlob, tornMost: o.tornBlob, carriedMost: o.carriedBlob }))
   change(r)
   return r
 }
 const stored = (differ: Partial<CardStored['differ']> = {}): CardStored[] =>
-  [{ k: 2, differ: { bad: 0, ghost: 0, apart: 0, stuck: 0, torn: 0, ...differ }, windows: { bad: [0, 0], ghost: [0, 0], stuck: [0, 0], torn: [0, 0] } }]
+  [{ k: 2, differ: { bad: 0, ghost: 0, apart: 0, stuck: 0, torn: 0, carried: 0, ...differ }, windows: { bad: [0, 0], ghost: [0, 0], stuck: [0, 0], torn: [0, 0], carried: [0, 0] } }]
+// the card's proofs as the case's, then one thing changed
+const holds = (c: GateCase, change: (h: CardHolds[]) => void = () => {}) => {
+  const h = c.holds.map((x) => ({ n: x.n, mask: [...x.mask] as [number, string] }))
+  change(h)
+  return h
+}
 // the card's follows as the case's (empty strict and may at the first frame), then one thing changed
 const follows = (c: GateCase, change: (f: CardFollows[]) => void = () => {}) => {
   const empty = 'the hash of an empty mask'
@@ -69,7 +78,7 @@ describe('the card\'s rows against the reference\'s', () => {
   it('the reference\'s own rows pass on both leads', () => {
     for (const model of ['translation', 'similarity']) {
       const c = caseOf(model, 'translation')
-      const v = verdictOf(c, reads(), stored(), follows(c))
+      const v = verdictOf(c, reads(), stored(), follows(c), holds(c))
       expect([model, v.exact, v.loose, v.over]).toEqual([model, [], [], []])
     }
   })
@@ -157,6 +166,40 @@ describe('the card\'s rows against the reference\'s', () => {
     expect(verdictOf(c, reads(), stored(), follows(c, (f) => { f.pop() })).exact).toEqual(['frame 5: no follows read'])
   })
 
+  it('(step 6) carried on translations only: one pixel more of a count, a blob or a stored mask is refused; else within BOUND', () => {
+    const c = caseOf('translation', 'translation')
+    expect(verdictOf(c, reads((r) => { r[1]!.carried-- }), stored()).exact).toEqual(['carried count of output 1 (t 4.4): 39 against 40'])
+    expect(verdictOf(c, reads((r) => { r[1]!.carriedMost++ }), stored()).exact).toEqual(['carried blob of output 1 (t 4.4): 22 against 21', 'carried blob of row 0: 22 against 21'])
+    // a carried pixel at the instant the reference reads none (t 4.8)
+    expect(verdictOf(c, reads((r) => { r[2]!.carried = 1 }), stored()).exact).toEqual(['carried count of output 2 (t 4.8): 1 against 0'])
+    expect(verdictOf(c, reads(), stored({ carried: 1 })).exact).toEqual(['carried mask of output 2 (t 4.8): 1 pixels differ'])
+    const w = stored()
+    w[0]!.windows.carried = [5, 4]
+    expect(verdictOf(c, reads(), w).exact).toEqual(['carried window most of output 2 (t 4.8): the card\'s 4, its masks\' 5'])
+    const s = caseOf('similarity')
+    const near = verdictOf(s, reads((r) => { r[1]!.carried += BOUND; r[1]!.carriedMost += BOUND }), stored())
+    expect([near.exact, near.over, near.loose.length]).toEqual([[], [], 3])
+    expect(verdictOf(s, reads((r) => { r[1]!.carriedMost -= BOUND + 1 }), stored()).over).toHaveLength(2)
+  })
+
+  it('(step 6) the proofs: a translation\'s by count and hash, every one the reference made and none it did not; another\'s count within HOLDS', () => {
+    const c = caseOf('translation', 'translation')
+    expect(verdictOf(c, reads(), stored(), follows(c), holds(c, (h) => { h[0]!.mask = [500, 'x'] })).exact).toEqual(['holds of frame 4: 500 pixels, another mask'])
+    expect(verdictOf(c, reads(), stored(), follows(c), holds(c, (h) => { h[0]!.mask = [499, 'h'] })).exact).toEqual(['holds of frame 4: 499 pixels against 500'])
+    expect(verdictOf(c, reads(), stored(), follows(c), holds(c, (h) => { h.pop() })).exact).toEqual(['frame 4: no holds proof made'])
+    expect(verdictOf(c, reads(), stored(), follows(c), holds(c, (h) => { h.push({ n: 5, mask: [0, 'z'] }) })).exact).toEqual(['frame 5: a holds proof the reference did not make'])
+    const s = caseOf('similarity')
+    const near = verdictOf(s, reads(), stored(), follows(s), holds(s, (h) => { h[0]!.mask = [500 + HOLDS, 'q'] }))
+    expect([near.exact, near.over, near.loose.map((x) => x.pixels)]).toEqual([[], [], [HOLDS]])
+    expect(verdictOf(s, reads(), stored(), follows(s), holds(s, (h) => { h[0]!.mask = [501 + HOLDS, 'q'] })).over).toHaveLength(1)
+    // a proof the reference did not make, on a lead whose CARRY test is not exact: printed
+    expect(verdictOf(s, reads(), stored(), follows(s), holds(s, (h) => { h.push({ n: 5, mask: [3, 'z'] }) })).exact).toEqual([])
+    // a translation lead with a second track that is not one: the proof by count, another frame still refused
+    const m = caseOf('translation', 'similarity')
+    expect(verdictOf(m, reads(), stored(), follows(m), holds(m, (h) => { h[0]!.mask = [510, 'q'] })).exact).toEqual([])
+    expect(verdictOf(m, reads(), stored(), follows(m), holds(m, (h) => { h.push({ n: 5, mask: [3, 'z'] }) })).exact).toEqual(['frame 5: a holds proof the reference did not make'])
+  })
+
   it('an output missing, or a stored output not compared, is refused', () => {
     const c = caseOf('translation')
     expect(verdictOf(c, reads().slice(0, 2), stored()).exact).toContain('2 outputs read of 3')
@@ -171,15 +214,64 @@ describe.skipIf(!GATE_CASES.length)('the golden cases', () => {
     const off = GATE_CASES.flatMap((name) => {
       const c = goldenOf(name)
       if (c.lead === null) return []
-      const r = c.outputs.map((o, k) => ({
-        k, t: o.t, bad: o.masks.bad![0], ghost: o.masks.ghost?.[0] ?? 0, apart: o.masks.apart?.[0] ?? 0, stuck: o.masks.stuck?.[0] ?? 0, torn: o.masks.torn?.[0] ?? 0,
-        badMost: o.patches[2]!, ghostMost: o.patches[3]!, stuckMost: o.patches[4] ?? 0, tornMost: o.patches[1] ?? 0,
-      }))
+      const r = goldenReads(c)
       const z = [0, 0] as [number, number]
-      const s = (c.masks?.outputs ?? []).map((k) => ({ k, differ: { bad: 0, ghost: 0, apart: 0, stuck: 0, torn: 0 }, windows: { bad: z, ghost: z, stuck: z, torn: z } }))
-      const v = verdictOf(c, r, s, follows(c))
+      const s = (c.masks?.outputs ?? []).map((k) => ({ k, differ: { bad: 0, ghost: 0, apart: 0, stuck: 0, torn: 0, carried: 0 }, windows: { bad: z, ghost: z, stuck: z, torn: z, carried: z } }))
+      const v = verdictOf(c, r, s, follows(c), holds(c))
       return [...v.exact, ...v.loose.map((x) => x.line)].map((x) => `${name}: ${x}`)
     })
     expect(off).toEqual([])
+  })
+
+  // (step 6) the decision from the rows the card gives: the reference's own counts through decisionOf give its stop,
+  // running values, scores, verdict and words, stopped and unstopped, on every case
+  it('the reference\'s own counts decide as the reference did, on every case', () => {
+    const off = GATE_CASES.flatMap((name) => {
+      const c = goldenOf(name)
+      if (c.lead === null) return []
+      const d = decisionOf(c, goldenReads(c))
+      return [...d.exact, ...d.loose].map((x) => `${name}: ${x}`)
+    })
+    expect(off).toEqual([])
+  })
+})
+
+/** The reads of a card that gives the reference's own counts and maxima. */
+const goldenReads = (c: GateCase): CardRead[] => c.outputs.map((o, k) => ({
+  k, t: o.t, bad: o.masks.bad![0], ghost: o.masks.ghost?.[0] ?? 0, apart: o.masks.apart?.[0] ?? 0, stuck: o.masks.stuck?.[0] ?? 0, torn: o.masks.torn?.[0] ?? 0, carried: o.masks.carried?.[0] ?? 0,
+  badMost: o.patches[2]!, ghostMost: o.patches[3]!, stuckMost: o.patches[4] ?? 0, tornMost: o.patches[1] ?? 0, carriedMost: o.patches[0] ?? 0,
+}))
+
+describe('the decision from the card\'s rows (decisionOf, made-up)', () => {
+  it('the case\'s own rows give its verdict; a carried blob over the bound in two frame pairs refuses it, in the reference\'s words', () => {
+    const c = caseOf('translation')
+    c.why = ['one moving image']
+    c.reason = null
+    c.mode = 'moved'
+    c.stop = null
+    c.drags = []
+    // (over IDENTITY: something to gain)
+    const wide = (x: CardRead[]) => { x[1]!.apart = 200000; x[2]!.apart = 200000 }
+    c.scores = { 'made up': (meanOf(120, PIXELS) + 0) / 2, 'moved': meanOf(200000, PIXELS), 'dragged': 0, 'judged': 0, 'blob': 61, 'stuck blob': 90, 'torn blob': 0, 'torn twice': 0, 'carried blob': 21, 'carried lasting': 0, 'border blob': 0, 'hex': {} } as unknown as GateCase['scores']
+    c.rows = c.rows.map((r) => ({ ...r, 'torn twice': 0, 'carried lasting': 0 }))
+    const d = decisionOf(c, reads(wide))
+    expect([d.exact, d.verdict]).toEqual([[], 'moved'])
+    // the same verdict and words from other rows: a score and a row's running value that are not the reference's
+    const blob = decisionOf(c, reads((x) => { wide(x); x[1]!.stuckMost = 91 }))
+    expect([blob.verdict, blob.exact]).toEqual(['moved', ['stopped: stuck blob 91 against 90']])
+    const two = reads(wide)
+    two.push({ ...two[1]!, k: 3, t: 6.4 })
+    const c2 = { ...c, outputs: [...c.outputs, { ...c.outputs[1]!, t: 6.4 }], rows: [...c.rows, { ...c.rows[0]!, t: 6.4 }] }
+    const lasting = decisionOf(c2, two)
+    expect(lasting.verdict).toBe('moved')
+    expect(lasting.exact.some((x) => x.startsWith('stopped: rows (t, torn twice, carried lasting) 3 against 3, first unlike: 6.4 0 21 against 6.4 0 0'))).toBe(true)
+    // carried 51 at t 4.4 and again two frames on: the row's running value and the verdict move
+    const r = reads((x) => { wide(x); x[1]!.carriedMost = 51 })
+    r.push({ ...r[2]!, k: 3, t: 6.4, carriedMost: 51 })
+    c.outputs.push({ ...c.outputs[2]!, t: 6.4 })
+    const refused = decisionOf(c, r)
+    expect(refused.verdict).toBe('repeat')
+    expect(refused.why).toBe('refused: a drawing of 51 pixels moved though the frames show it holding still, in a 15 px window, over 50 in two frame pairs or more')
+    expect(refused.exact.length).toBeGreaterThan(0)
   })
 })

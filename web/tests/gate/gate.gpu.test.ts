@@ -10,7 +10,7 @@ import { NEAR32 } from '../../src/render/host.ts'
 import { nearest } from '../../src/record/timeline.ts'
 import { rig, writeResult } from '../rig.ts'
 import { caseOf, GATE_CASES } from './gate-golden.ts'
-import { verdictOf } from './gate-verdict.ts'
+import { decisionOf, verdictOf } from './gate-verdict.ts'
 import { followsOf, stuckInOf, stuckOf } from './follows-model.ts'
 import { MADE_UP, madeUpAnswer, madeUpAt, TWO, twoAnswer, twoAt } from './made-up.ts'
 
@@ -26,19 +26,28 @@ import { MADE_UP, madeUpAnswer, madeUpAt, TWO, twoAnswer, twoAt } from './made-u
 // (CADENCE_GATE_ALL=1: all 16 there too). Then cases with every pass cut in bands of BAND rows, where a measured pass
 // would run whole, so that the band edges are held to the bits too; and the made-up case of torn (tests/gate/made-up.ts)
 // on both adapters, whole and in bands.
+// (step 6) Every source frame's holds proof (count and SHA-256) and carried (counts, masks, `carried blob`), held as
+// tests/gate/gate-verdict.ts says; then THE VERDICT from the card's own rows: every output's counts with the case's
+// `dragged` pairs through the host's rules (decisionOf: moved.ts gateOf), to the stop row, the running values, the
+// scores, the verdict and the words, stopped and unstopped. And what a proof costs: its passes' ms a proof, and the
+// awaited submits it adds a proof against a card that makes none.
 
 const ALL = process.env.CADENCE_GATE_ALL === '1'
 const SUBSET = GATE_CASES.filter((n) => caseOf(n).masks)
-// a translation first, then a similarity, then (step 5) a translation with stuck pixels and two moving tracks: the order
-// the work was proven in
-const NAMED = ['1898-342', '1899-629', '1901-319']
+// (step 6) the translation that carried refuses at 51, then the one at 52, then a similarity with proofs; then step 5's
+// named: a translation, and a translation with stuck pixels and two moving tracks
+const NAMED = ['1903-812', '1899-672', '1899-629', '1898-342', '1901-319']
+// on the integrated GPU (every piece its own submit), the named but 1899-672 (234 frames, 44 proofs)
+const LOW = ['1903-812', '1899-629', '1898-342', '1901-319']
 const ORDERED = [...NAMED.filter((n) => SUBSET.includes(n)), ...SUBSET.filter((n) => !NAMED.includes(n))]
-const on = (power: string) => (ALL || power === 'default' ? ORDERED : ORDERED.filter((n) => NAMED.includes(n)))
+const on = (power: string) => (ALL || power === 'default' ? ORDERED : ORDERED.filter((n) => LOW.includes(n)))
 /** (the review of 89b8971, 2) Rows a band at most in the banded cases: under the 15 rows of a window, so that every
  * window crosses a band edge, and 1,080 = 83 x 13 + 1, so that the last band is one row. */
 const BAND = 13
-// a translation with the most outputs of bad and ghost pixels (24 and 9, blob up to 75), and the named three
-const BANDED = ['1898-342', '1899-629', '1901-731', '1901-319']
+// a translation with the most outputs of bad and ghost pixels (24 and 9, blob up to 75, 4 proofs), step 5's named three
+// (1899-629: 7 proofs of a similarity) and (step 6) 1903-812's 18 proofs, on the 5090 only
+const BANDED = ['1898-342', '1899-629', '1901-731', '1901-319', '1903-812']
+const BANDED_LOW = ['1898-342', '1899-629', '1901-319']
 
 let browser: Browser, page: Page
 beforeAll(async () => {
@@ -51,8 +60,21 @@ beforeAll(async () => {
 afterAll(async () => { await page?.close(); await browser?.close() })
 
 type Result = Awaited<ReturnType<typeof gateCase>>
-const evaluate = async (power: string, name: string, compare = true, band?: number) =>
-  await page.evaluate(([p, n, c, b]) => (window as unknown as { gate: { gateCase: (p: string, n: string, o: undefined, c: boolean, b?: number) => Promise<unknown> } }).gate.gateCase(p, n, undefined, c, b), [power, name, compare, band] as const) as Result
+const evaluate = async (power: string, name: string, compare = true, band?: number, bare = false) =>
+  await page.evaluate(([p, n, c, b, x]) => (window as unknown as { gate: { gateCase: (p: string, n: string, o: undefined, c: boolean, b?: number, x?: boolean) => Promise<unknown> } }).gate.gateCase(p, n, undefined, c, b, x), [power, name, compare, band, bare] as const) as Result
+const HOLD_KINDS = ['holdsFrame', 'warpRows', 'warpColumns', 'holdsLight', 'cellMedians', 'pairBits', 'holdsTold', 'holdsBits']
+/** The proofs' ms a proof made (both halves), on the card's clock. */
+const proofMs = (cost: Result['cost']) => HOLD_KINDS.reduce((s, k) => s + (cost.ms[k] ?? 0), 0) / Math.max(1, cost.halves[2])
+/** The verdict from the card's own rows (decisionOf), printed; on a lead whose moving tracks are all translations every
+ * part of it the reference's, else the stop, the verdict and the words. */
+const decided = (name: string, r: Result) => {
+  const c = caseOf(name)
+  const d = decisionOf(c, r.reads)
+  console.log(`  the verdict from the card's rows: ${d.verdict} (the reference's ${c.mode}), stop row ${d.stop ?? '-'} (the reference's ${c.stop ?? '-'}): ${d.why}${d.unstopped ? `; unstopped: ${d.unstopped}` : ''}${d.loose.length ? `; moved on a track that is not a translation: ${d.loose.join('; ')}` : ''}`)
+  for (const line of d.exact.slice(0, 20)) console.log(`  ${line}`)
+  expect(d.exact).toEqual([])
+  return d
+}
 
 describe('the subset', () => {
   it('names golden cases with stored masks, the two named among them', () => {
@@ -67,7 +89,7 @@ const judged = (power: string, name: string, r: Result, band?: number) => {
   expect(r.uncaptured).toEqual([])
   expect(r.outputs).toBe(c.instants.length)
   // bad, ghost and their blobs exact on every lead; apart within BOUND on a lead that is not a translation
-  const v = verdictOf(c, r.reads, r.compared, r.follows)
+  const v = verdictOf(c, r.reads, r.compared, r.follows, r.holds)
   const masks = r.compared.map((s) => ({ k: s.k, ...s.differ }))
   const cost = r.cost
   const per = (kind: string) => (cost.ms[kind] ?? 0) / r.outputs
@@ -79,12 +101,14 @@ const judged = (power: string, name: string, r: Result, band?: number) => {
   const largest = new Map<string, number>()
   for (const x of v.loose) largest.set(x.line.split(' ')[0]!, Math.max(largest.get(x.line.split(' ')[0]!) ?? 0, x.pixels))
   console.log(`  largest within a bound: ${[...largest].map(([k, p]) => `${k} ${p}`).join(', ') || 'none'}; the longest piece of each kind (ms): ${Object.entries(cost.longestOf).map(([k, ms]) => `${k} ${ms.toFixed(1)}`).join(', ')}`)
+  console.log(`  proofs: ${r.holds.length} made (the reference's ${c.holds.length}; halves 1 ${cost.halves[1]}, 2 ${cost.halves[2]}, ahead ${cost.halves.ahead}, cuts ${cost.cuts}), ${proofMs(cost).toFixed(3)} ms a proof (${HOLD_KINDS.map((k) => `${k} ${((cost.ms[k] ?? 0) / Math.max(1, cost.halves[2])).toFixed(3)}`).join(' ')}); carried in ${r.reads.filter((x) => x.carried).length} outputs (blob up to ${Math.max(0, ...r.reads.map((x) => x.carriedMost))}); proof bytes ${JSON.stringify(cost.proofBytes)}`)
   for (const line of [...v.exact, ...v.loose.map((x) => x.line)].slice(0, 40)) console.log(`  ${line}`)
   for (const s of r.compared) {
-    for (const m of ['bad', 'ghost', 'apart', 'stuck', 'torn'] as const) if (s.differ[m]) console.log(`  output ${s.k} ${m}: ${s.differ[m]} pixels differ, at ${s.where[m].slice(0, 12).map(([x, y, val]) => `(${x}, ${y}) ours ${val}`).join(', ')}`)
+    for (const m of ['bad', 'ghost', 'apart', 'stuck', 'torn', 'carried'] as const) if (s.differ[m]) console.log(`  output ${s.k} ${m}: ${s.differ[m]} pixels differ, at ${s.where[m].slice(0, 12).map(([x, y, val]) => `(${x}, ${y}) ours ${val}`).join(', ')}`)
   }
   expect(v.exact).toEqual([])
   expect(v.over).toEqual([])
+  decided(name, r)
   return r.cost
 }
 
@@ -98,7 +122,7 @@ describe.skipIf(!SUBSET.length).for(['default', 'low-power'] as const)('the bord
 })
 
 describe.skipIf(!SUBSET.length).for(['default', 'low-power'] as const)('the passes in bands of BAND rows on %s', (power) => {
-  it.for(BANDED.filter((n) => SUBSET.includes(n) && (ALL || power === 'default' || NAMED.includes(n))))('%s', { timeout: 1_800_000 }, async (name) => {
+  it.for(BANDED.filter((n) => SUBSET.includes(n) && (ALL || power === 'default' || BANDED_LOW.includes(n))))('%s', { timeout: 1_800_000 }, async (name) => {
     const r = await evaluate(power, name, true, BAND)
     writeResult(`gate-${name}-${power}-bands.json`, r)
     const cost = judged(power, name, r, BAND)
@@ -106,6 +130,9 @@ describe.skipIf(!SUBSET.length).for(['default', 'low-power'] as const)('the pass
     const bands = Math.ceil(H / BAND)
     expect([cost.encoded.masks, cost.encoded.stuck, cost.encoded.rows, cost.encoded.windows]).toEqual([1, 1, 1, 1].map(() => r.outputs * bands))
     expect([cost.encoded.follows, cost.encoded.heldRows, cost.encoded.heldColumns]).toEqual([1, 1, 1].map(() => r.follows.length * bands))
+    // (step 6) each proof's plane in as many pieces, and a proof for every frame the reference made one for
+    expect(cost.encoded.holdsBits ?? 0).toBe(cost.halves[2] * bands)
+    expect(cost.halves[2]).toBeGreaterThanOrEqual(caseOf(name).holds.length)
     if (power === 'low-power') expect(cost.longestWall).toBeLessThan(100)
   })
 })
@@ -115,9 +142,11 @@ describe.skipIf(!SUBSET.length).for(['default', 'low-power'] as const)('the pass
  * the windows of the output before and the dilation (the comparing runs cut a batch at each source frame and never run
  * that path). The two-track case with stuck pixels, and the two whose stuck rows the reviewer's stale-frame mutant
  * moved (1902-162 by 130 differences, 1901-616 by 65). */
-const ATTEMPTS = ['1901-319', '1902-162', '1901-616']
-/** The awaited submits an output past which this step stops (a round trip costs 3.7 to 5.9 ms in play). */
+const ATTEMPTS = ['1901-319', '1902-162', '1901-616', '1903-812', '1899-672']
+/** The awaited submits an output past which this step stops (a round trip costs 3.7 to 5.9 ms in play), and (step 6) a
+ * proof past which it stops. */
 const SUBMITS = 0.1
+const PROOF = 0.25
 
 // The batches as an attempt runs them (none cut at a stored output, the store's 32 layers the only other bound), after
 // the cases above warmed the card's costs: the awaited submits an output and the longest submit, and every row judged
@@ -129,11 +158,12 @@ describe.skipIf(!SUBSET.includes('1901-288'))('the batches of an attempt', () =>
     expect(r.uncaptured).toEqual([])
     const c = r.cost
     const per = (kind: string) => ((c.ms[kind] ?? 0) / r.outputs).toFixed(3)
-    console.log(`batches 1901-288 on ${power}: ${r.outputs} outputs in ${(r.ms / 1000).toFixed(1)} s, ${c.batches} batches (${(r.outputs / c.batches).toFixed(1)} outputs a batch), ${c.submits} awaited submits (${(c.submits / r.outputs).toFixed(3)} an output); longest submit ${c.longestWall.toFixed(1)} ms (card ${c.longestGpu.toFixed(1)}); ms an output: prepare ${per('prepare')} output ${per('pan')} follows ${per('follows')} held ${per('heldRows')} ${per('heldColumns')} masks ${per('masks')} stuck ${per('stuck')} rows ${per('rows')} windows ${per('windows')}; bytes ${c.bytes}`)
+    console.log(`batches 1901-288 on ${power}: ${r.outputs} outputs in ${(r.ms / 1000).toFixed(1)} s, ${c.batches} batches (${(r.outputs / c.batches).toFixed(1)} outputs a batch), ${c.submits} awaited submits (${(c.submits / r.outputs).toFixed(3)} an output); longest submit ${c.longestWall.toFixed(1)} ms (card ${c.longestGpu.toFixed(1)}); ms an output: prepare ${per('prepare')} output ${per('pan')} follows ${per('follows')} held ${per('heldRows')} ${per('heldColumns')} masks ${per('masks')} stuck ${per('stuck')} rows ${per('rows')} windows ${per('windows')}; proofs ${c.halves[2]} (halves 1 ${c.halves[1]}, ahead ${c.halves.ahead}, cuts ${c.cuts}), ${proofMs(c).toFixed(3)} ms a proof; bytes ${c.bytes}`)
     expect(r.outputs).toBe(caseOf('1901-288').instants.length)
     const v = verdictOf(caseOf('1901-288'), r.reads)
     for (const line of v.exact.slice(0, 20)) console.log(`  ${line}`)
     expect([v.exact, v.over]).toEqual([[], []])
+    decided('1901-288', r)
     if (power === 'default') expect(c.submits / r.outputs).toBeLessThan(SUBMITS)
   })
 
@@ -146,10 +176,24 @@ describe.skipIf(!SUBSET.includes('1901-288'))('the batches of an attempt', () =>
     const frames = new Set(c.outputs.map((o) => nearest(o.t, c.count))).size
     const later = frames - r.cost.batches
     const v = verdictOf(c, r.reads)
-    console.log(`attempt ${name}: ${r.outputs} outputs in ${r.cost.batches} batches (${(r.outputs / r.cost.batches).toFixed(1)} outputs a batch), ${frames} source frames, at least ${later} of them on a later output of a batch; off ${v.exact.length} where none may be, within a bound ${v.loose.length}, over ${v.over.length}; awaited submits ${(r.cost.submits / r.outputs).toFixed(3)} an output`)
+    console.log(`attempt ${name}: ${r.outputs} outputs in ${r.cost.batches} batches (${(r.outputs / r.cost.batches).toFixed(1)} outputs a batch), ${frames} source frames, at least ${later} of them on a later output of a batch; off ${v.exact.length} where none may be, within a bound ${v.loose.length}, over ${v.over.length}; awaited submits ${(r.cost.submits / r.outputs).toFixed(3)} an output; proofs ${r.cost.halves[2]} (ahead ${r.cost.halves.ahead}, cuts ${r.cost.cuts})`)
     for (const line of [...v.exact, ...v.over].slice(0, 20)) console.log(`  ${line}`)
     expect(later).toBeGreaterThan(0)
     expect([v.exact, v.over]).toEqual([[], []])
+    decided(name, r)
+  })
+
+  // (step 6) What the proofs cost in awaited submits: an attempt's batches with proofs against the same card's costs
+  // with none (`bare`, carried read as nothing: never in play), the difference over the proofs made; past PROOF a proof
+  // this step stops. The awaited submits an output with the proofs stay under SUBMITS.
+  it.for(['1899-672', '1903-812', '1901-616'].filter((n) => SUBSET.includes(n)))('%s on default: the awaited submits a proof adds', { timeout: 1_800_000 }, async (name) => {
+    const bare = await evaluate('default', name, false, undefined, true)
+    const r = await evaluate('default', name, false)
+    const proofs = r.cost.halves[2]
+    const added = (r.cost.submits - bare.cost.submits) / Math.max(1, proofs)
+    console.log(`proof cost ${name}: ${r.outputs} outputs, ${proofs} proofs (halves 1 ${r.cost.halves[1]}, ahead ${r.cost.halves.ahead}, cuts ${r.cost.cuts}), ${proofMs(r.cost).toFixed(3)} ms a proof; awaited submits ${r.cost.submits} (${(r.cost.submits / r.outputs).toFixed(3)} an output) against ${bare.cost.submits} with none (${(bare.cost.submits / r.outputs).toFixed(3)}): ${added.toFixed(3)} a proof; batches ${r.cost.batches} against ${bare.cost.batches}; longest submit ${r.cost.longestWall.toFixed(1)} ms (card ${r.cost.longestGpu.toFixed(1)})`)
+    expect(proofs).toBeGreaterThanOrEqual(caseOf(name).holds.length)
+    expect(added).toBeLessThan(PROOF)
   })
 })
 

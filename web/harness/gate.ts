@@ -7,7 +7,7 @@ import type { Track } from '../src/record/track.ts'
 
 import { open } from '../src/device.ts'
 import { gateOn, MASK, windowMost } from '../src/gate/card.ts'
-import { movingOf } from '../src/gate/follows.ts'
+import { HOLDS, movingOf } from '../src/gate/follows.ts'
 import { H, W } from '../src/host.ts'
 import { planOf } from '../src/render/host.ts'
 import { engine, LAYERS } from '../src/render/index.ts'
@@ -23,7 +23,7 @@ import { MADE_UP, madeUpAt, madeUpTrack, TWO, twoAt, twoTracks } from '../tests/
 // (`gateCase`). And the made-up cases of tests/gate/made-up.ts (`madeUp`).
 
 const FRAME16 = W * H * 3 * 2
-const KEPT = ['bad', 'ghost', 'apart', 'stuck', 'torn'] as const
+const KEPT = ['bad', 'ghost', 'apart', 'stuck', 'torn', 'carried'] as const
 const BITS = ['strict', 'may', 'lone'] as const
 
 type GateCase = {
@@ -47,7 +47,7 @@ const gunzip = async (b: Uint8Array) =>
 // per adapter: its device, the reference's engine (32 plan slots, the player's) and the gate's card, whose measured
 // costs carry from case to case as an analyst's would; and, made when a case asks, a card on the same engine and costs
 // that cuts every pass in bands of a few rows (`band`)
-const kept = new Map<Power, Promise<{ g: Gpu, e: Engine, card: GateCard, costs: Costs, banded: Map<number, Promise<GateCard>> }>>()
+const kept = new Map<Power, Promise<{ g: Gpu, e: Engine, card: GateCard, costs: Costs, banded: Map<number, Promise<GateCard>>, bare?: Promise<GateCard> }>>()
 const onCard = (power: Power) => {
   if (!kept.has(power)) {
     kept.set(power, (async () => {
@@ -80,6 +80,21 @@ const wordsOf = async (device: GPUDevice, buffer: GPUBuffer) => {
 }
 /** Bit b of each word, as the case's masks are kept: one byte a pixel, row major. */
 const bitOf = (words: Uint32Array, b: number) => Uint8Array.from(words, (w) => (w >>> b) & 1)
+/** The holds plane (one bit a pixel, pixel i at bit i % 32 of word i / 32) of the follow buffer: count and SHA-256 of its
+ * bool bytes, as the case hashes `_holds`' mask. */
+const planeOf = async (device: GPUDevice, follow: GPUBuffer) => {
+  const words = W * H / 32
+  const staging = device.createBuffer({ size: words * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
+  const enc = device.createCommandEncoder()
+  enc.copyBufferToBuffer(follow, HOLDS * 4, staging, 0, words * 4)
+  device.queue.submit([enc.finish()])
+  await staging.mapAsync(GPUMapMode.READ)
+  const w = new Uint32Array(staging.getMappedRange().slice(0))
+  staging.unmap()
+  staging.destroy()
+  const m = Uint8Array.from({ length: W * H }, (_, i) => (w[i >>> 5]! >>> (i & 31)) & 1)
+  return [m.reduce((x, v) => x + v, 0), hex(await crypto.subtle.digest('SHA-256', m))] as [number, string]
+}
 /** Each moving track's strict, may and lone of the follows word, by the track's index: count and SHA-256. */
 const followsOf = async (words: Uint32Array, moving: number[]) => Object.fromEntries(await Promise.all(moving.map(async (i, s) => [String(i), Object.fromEntries(await Promise.all(BITS.map(async (name, b) => {
   const m = bitOf(words, 4 * s + b)
@@ -91,18 +106,20 @@ type Stored = {
   // pixels whose bit differs from the reference's, and the first of them (x, y, ours)
   differ: Record<typeof KEPT[number], number>, where: Record<typeof KEPT[number], [number, number, number][]>,
   // the window maxima made again on the host from the card's own masks, beside the card's
-  windows: Record<'bad' | 'ghost' | 'stuck' | 'torn', [number, number]>,
+  windows: Record<'bad' | 'ghost' | 'stuck' | 'torn' | 'carried', [number, number]>,
 }
 
 /** One golden case of the gate through the card on `power`: every output's counts (`only`: the outputs up to the
  * largest named, the others' counts not returned), the stored outputs' masks bit for bit, and what the card cost.
  * `compare` false: no batch ends at a stored output and no mask is read, the batches as an attempt would run them.
- * `band`: every pass cut in bands of at most that many rows, so that the band edges are compared too. */
-export const gateCase = async (power: Power, name: string, only?: number, compare = true, band?: number) => {
+ * `band`: every pass cut in bands of at most that many rows, so that the band edges are compared too. `bare`: a card on
+ * the same engine and costs that makes no proof (what the proofs cost, measured against it). */
+export const gateCase = async (power: Power, name: string, only?: number, compare = true, band?: number, bare = false) => {
   const on = await onCard(power)
   const { g, e, costs, banded } = on
   if (band !== undefined && !banded.has(band)) banded.set(band, gateOn(g, e, { costs, band }))
-  const card = band === undefined ? on.card : await banded.get(band)!
+  if (bare) on.bare ??= gateOn(g, e, { costs, proofs: false })
+  const card = bare ? await on.bare! : band === undefined ? on.card : await banded.get(band)!
   const { device } = g
   e.forget()
   card.forget()
@@ -136,10 +153,13 @@ export const gateCase = async (power: Power, name: string, only?: number, compar
   card.stats.longestGpu = 0
   card.stats.longestWall = 0
   card.stats.longestOf = {}
-  const s0 = { ...card.stats, ms: { ...card.stats.ms }, pieces: { ...card.stats.pieces }, encoded: { ...card.stats.encoded } }
+  const s0 = { ...card.stats, ms: { ...card.stats.ms }, pieces: { ...card.stats.pieces }, encoded: { ...card.stats.encoded }, halves: { ...card.stats.halves } }
   const reads: (Read & { k: number, t: number, kind: string })[] = []
   const compared: Stored[] = []
   const follows: { n: number, tracks: Awaited<ReturnType<typeof followsOf>> }[] = []
+  // every proof the card made, read once its batch came back (comparing: one source frame a batch, so one proof)
+  const holds: { n: number, mask: [number, string] }[] = []
+  let tag = card.plane?.tag
   const t0 = performance.now()
   for (let k = 0; k < plans.length;) {
     // the outputs a batch may take: their frames together in the store's layers, a stored output last and, comparing,
@@ -159,12 +179,15 @@ export const gateCase = async (power: Power, name: string, only?: number, compar
     const got = await card.batch(jobs)
     // the follows word holds the batch's source frame: read once a frame
     if (compare && follows.at(-1)?.n !== plans[k]!.n) follows.push({ n: plans[k]!.n, tracks: await followsOf(await wordsOf(device, card.follow!), moving) })
+    const plane = card.plane
+    if (compare && plane && plane.tag !== tag) holds.push({ n: plane.n, mask: await planeOf(device, card.follow!) })
+    tag = plane?.tag
     got.forEach((r, i) => reads.push({ ...r, k: k + i, t: c.instants[k + i]!, kind: plans[k + i]!.lead.translation ? 'translation' : 'other' }))
     const end = k + got.length - 1
     if (stored.has(end) && masks) {
       const words = await wordsOf(device, card.mask)
       const at = c.masks!.outputs.indexOf(end) * c.masks!.order.length
-      const differ = { bad: 0, ghost: 0, apart: 0, stuck: 0, torn: 0 }, where: Stored['where'] = { bad: [], ghost: [], apart: [], stuck: [], torn: [] }
+      const differ = { bad: 0, ghost: 0, apart: 0, stuck: 0, torn: 0, carried: 0 }, where: Stored['where'] = { bad: [], ghost: [], apart: [], stuck: [], torn: [], carried: [] }
       for (const name of KEPT) {
         const bit = MASK[name]
         const ref = masks.subarray((at + c.masks!.order.indexOf(name)) * c.masks!.bytes, (at + c.masks!.order.indexOf(name) + 1) * c.masks!.bytes)
@@ -178,7 +201,7 @@ export const gateCase = async (power: Power, name: string, only?: number, compar
       }
       const most = (b: number, card: number): [number, number] => [windowMost(bitOf(words, b), W, H), card]
       const r = got.at(-1)!
-      compared.push({ k: end, t: c.instants[end]!, differ, where, windows: { bad: most(MASK.bad, r.badMost), ghost: most(MASK.ghost, r.ghostMost), stuck: most(MASK.stuck, r.stuckMost), torn: most(MASK.torn, r.tornMost) } })
+      compared.push({ k: end, t: c.instants[end]!, differ, where, windows: { bad: most(MASK.bad, r.badMost), ghost: most(MASK.ghost, r.ghostMost), stuck: most(MASK.stuck, r.stuckMost), torn: most(MASK.torn, r.tornMost), carried: most(MASK.carried, r.carriedMost) } })
     }
     k += got.length
   }
@@ -187,11 +210,12 @@ export const gateCase = async (power: Power, name: string, only?: number, compar
     Object.fromEntries(Object.keys(a).map((x) => [x, (a[x] ?? 0) - (b[x] ?? 0)]))
   const st = card.stats
   return {
-    info: g.info, name, outputs: reads.length, reads, compared, follows, ms,
+    info: g.info, name, outputs: reads.length, reads, compared, follows, holds, ms,
     cost: {
       submits: st.submits - s0.submits, batches: st.batches - s0.batches, longestGpu: st.longestGpu, longestWall: st.longestWall,
       ms: delta(st.ms, s0.ms), pieces: delta(st.pieces, s0.pieces), encoded: delta(st.encoded, s0.encoded), bytes: card.bytes, engineBytes: e.bytes,
-      longestOf: { ...st.longestOf },
+      longestOf: { ...st.longestOf }, proofBytes: card.proofBytes,
+      halves: { 1: st.halves[1] - s0.halves[1], 2: st.halves[2] - s0.halves[2], ahead: st.halves.ahead - s0.halves.ahead }, cuts: st.cuts - s0.cuts,
     },
     costs: { ...card.costs },
     uncaptured: [...g.uncaptured],

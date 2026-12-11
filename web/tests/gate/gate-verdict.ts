@@ -1,7 +1,9 @@
 import type { Read } from '../../src/gate/card.ts'
+import type { Output, Row, Rules, Scores } from '../../src/gate/moved.ts'
 import type { GateCase, Mask } from './gate-golden.ts'
 
-import { ownOf } from '../../src/gate/card.ts'
+import { countsOf, ownOf } from '../../src/gate/card.ts'
+import { gateOf, REFERENCE } from '../../src/gate/moved.ts'
 import { meanOf } from '../../src/gate/order.ts'
 import { exactRow, fromHex, fullRows } from './gate-golden.ts'
 
@@ -17,6 +19,13 @@ import { exactRow, fromHex, fullRows } from './gate-golden.ts'
 // not, its steps and readings are read per pixel in float32 (class 2), and a pixel whose test lies at its bound flips:
 // strict and may within FOLLOWS pixels, lone within LONE (a flipped held pixel takes ALONE's 13 x 13 square of lone
 // pixels with it), and stuck and torn within BOUND (pixels of a mask or a count, and of a blob).
+// Step 6: each frame's holds proof (count and SHA-256) and carried (counts, masks, `carried blob`) are the reference's to
+// the bit where every moving track is a translation (the lighting's grids are then the reference's cells exactly, every
+// position the host's doubles); else the proof's count within HOLDS (the order's bound on the same front's counts) and
+// carried within BOUND. The card makes a proof for every frame the reference made one for, and on such a shot no other
+// (its CARRY test is exact for a separable lead). `decisionOf`: the card's own rows of a whole case, with the
+// reference's `dragged` pairs, through the host's rules (moved.ts `gateOf`), to the reference's stop, running values,
+// scores, verdict and words.
 
 /** On a lead that is not a translation: at most this many pixels of the apart mask may differ, and its count by as much;
  * and where a moving track is not a translation, the stuck and torn masks, counts and blobs. */
@@ -25,6 +34,9 @@ export const BOUND = 16
  * LONE of a lone mask. */
 export const FOLLOWS = 16
 export const LONE = 13 * 13 * FOLLOWS
+/** Where a moving track is not a translation: at most this many pixels between the counts of a frame's holds proof (the
+ * order's bound on the front counts of the same evidence, tests/gate/order.gpu.test.ts). */
+export const HOLDS = 200
 const PIXELS = 1920 * 1080
 
 /** One output's read as the harness gives it. */
@@ -32,9 +44,11 @@ export type CardRead = Read & { k: number, t: number }
 /** One stored output's masks against the reference's (pixels that differ), and its window maxima: [the host's windowMost
  * of the card's own masks, the card's]. */
 export type CardStored = {
-  k: number, differ: { bad: number, ghost: number, apart: number, stuck: number, torn: number },
-  windows: { bad: [number, number], ghost: [number, number], stuck: [number, number], torn: [number, number] },
+  k: number, differ: { bad: number, ghost: number, apart: number, stuck: number, torn: number, carried: number },
+  windows: { bad: [number, number], ghost: [number, number], stuck: [number, number], torn: [number, number], carried: [number, number] },
 }
+/** One source frame's holds proof on the card: count and SHA-256 of the bool H x W bytes. */
+export type CardHolds = { n: number, mask: Mask }
 /** One source frame's follows on the card, by the reference's track index: each mask's count and SHA-256 (the bool
  * H x W bytes, row major, as the case keeps them). */
 export type CardFollows = { n: number, tracks: Record<string, { strict: Mask, may: Mask, lone: Mask }> }
@@ -42,8 +56,8 @@ export type CardFollows = { n: number, tracks: Record<string, { strict: Mask, ma
 /** The card's rows of case `c` judged: `exact` the differences no case allows, `loose` those a track that is not a
  * translation allows within a bound (each with its size in pixels and its bound), `over` those past their bound.
  * `compared`: the stored outputs' masks, every one the case stores (undefined: none read, as in an attempt's batches);
- * `follows`: every source frame's, held against the case's. */
-export const verdictOf = (c: GateCase, reads: CardRead[], compared?: CardStored[], follows?: CardFollows[]) => {
+ * `follows`: every source frame's, held against the case's; `holds`: every proof the card made. */
+export const verdictOf = (c: GateCase, reads: CardRead[], compared?: CardStored[], follows?: CardFollows[], holds?: CardHolds[]) => {
   const translation = c.tracks[c.lead!]!.model === 'translation'
   const moving = c.tracks.flatMap((t, i) => (t.moves ? [i] : []))
   const plain = moving.every((i) => c.tracks[i]!.model === 'translation')
@@ -79,6 +93,8 @@ export const verdictOf = (c: GateCase, reads: CardRead[], compared?: CardStored[
     stuck(`stuck share of ${at(read.k)}: ${meanOf(read.stuck, PIXELS)} against ${share}`, Math.round(Math.abs(meanOf(read.stuck, PIXELS) - share) * PIXELS))
     stuck(`stuck blob of ${at(read.k)}: ${read.stuckMost} against ${o.patches[4]}`, Math.abs(read.stuckMost - o.patches[4]!))
     stuck(`torn blob of ${at(read.k)}: ${read.tornMost} against ${o.patches[1]}`, Math.abs(read.tornMost - o.patches[1]!))
+    stuck(`carried count of ${at(read.k)}: ${read.carried} against ${o.masks.carried![0]}`, Math.abs(read.carried - o.masks.carried![0]))
+    stuck(`carried blob of ${at(read.k)}: ${read.carriedMost} against ${o.patches[0]}`, Math.abs(read.carriedMost - o.patches[0]!))
   }
   // the rows themselves: the case's rows with no stop, one an output between frames, in order
   const rows = fullRows(c).map(exactRow)
@@ -90,7 +106,7 @@ export const verdictOf = (c: GateCase, reads: CardRead[], compared?: CardStored[
       for (const k of ['made up', 'blob', 'ghost', 'ghost blob'] as const) if (own[k] !== row[k]) exact.push(`${k} of row ${i}: ${own[k]} against ${row[k]}`)
       apart(`moved of row ${i}: ${own.moved} against ${row.moved}`, Math.round(Math.abs(own.moved - row.moved) * PIXELS))
       stuck(`stuck of row ${i}: ${own.stuck} against ${row.stuck}`, Math.round(Math.abs(own.stuck - row.stuck) * PIXELS))
-      for (const k of ['stuck blob', 'torn blob'] as const) stuck(`${k} of row ${i}: ${own[k]} against ${row[k]}`, Math.abs(own[k] - row[k]))
+      for (const k of ['stuck blob', 'torn blob', 'carried blob'] as const) stuck(`${k} of row ${i}: ${own[k]} against ${row[k]}`, Math.abs(own[k] - row[k]))
     })
   }
   // the stored masks: bad and ghost to the bit on every lead, apart, stuck and torn as above; the card's window maxima
@@ -103,7 +119,8 @@ export const verdictOf = (c: GateCase, reads: CardRead[], compared?: CardStored[
     apart(`apart mask of ${at(s.k)}: ${s.differ.apart} pixels differ`, s.differ.apart)
     stuck(`stuck mask of ${at(s.k)}: ${s.differ.stuck} pixels differ`, s.differ.stuck)
     stuck(`torn mask of ${at(s.k)}: ${s.differ.torn} pixels differ`, s.differ.torn)
-    for (const m of ['bad', 'ghost', 'stuck', 'torn'] as const) {
+    stuck(`carried mask of ${at(s.k)}: ${s.differ.carried} pixels differ`, s.differ.carried)
+    for (const m of ['bad', 'ghost', 'stuck', 'torn', 'carried'] as const) {
       if (s.windows[m][0] !== s.windows[m][1]) exact.push(`${m} window most of ${at(s.k)}: the card's ${s.windows[m][1]}, its masks' ${s.windows[m][0]}`)
     }
   }
@@ -138,5 +155,63 @@ export const verdictOf = (c: GateCase, reads: CardRead[], compared?: CardStored[
       }
     }
   }
+  // each proof the reference made: the card's by count and hash where every moving track is a translation, by count
+  // within HOLDS else; a proof the reference did not make only where its CARRY test is not exact
+  if (holds) {
+    const mine = new Map(holds.map((h) => [h.n, h.mask]))
+    for (const h of c.holds) {
+      const ours = mine.get(h.n)
+      if (!ours) exact.push(`frame ${h.n}: no holds proof made`)
+      else if (ours[0] !== h.mask[0]) off(plain, HOLDS)(`holds of frame ${h.n}: ${ours[0]} pixels against ${h.mask[0]}`, Math.abs(ours[0] - h.mask[0]))
+      else if (ours[1] !== h.mask[1]) {
+        if (plain) exact.push(`holds of frame ${h.n}: ${ours[0]} pixels, another mask`)
+        else loose.push({ line: `holds of frame ${h.n}: ${ours[0]} pixels, another mask`, pixels: 0, bound: HOLDS })
+      }
+    }
+    const theirs = new Set(c.holds.map((h) => h.n))
+    for (const h of holds) {
+      if (theirs.has(h.n)) continue
+      if (translation) exact.push(`frame ${h.n}: a holds proof the reference did not make`)
+      else loose.push({ line: `frame ${h.n}: a holds proof the reference did not make (${h.mask[0]} pixels)`, pixels: 0, bound: HOLDS })
+    }
+  }
   return { translation, plain, exact, loose, over: loose.filter((x) => x.pixels > x.bound).map((x) => x.line) }
+}
+
+const NEVER: Rules = { stop: () => undefined, end: REFERENCE.end }
+const SCORED = ['made up', 'moved', 'dragged', 'judged', 'blob', 'stuck blob', 'torn blob', 'torn twice', 'carried blob', 'carried lasting', 'border blob'] as const satisfies readonly (keyof Scores)[]
+const runningOf = (rows: readonly Pick<Row, 't' | 'torn twice' | 'carried lasting'>[]) => rows.map((r) => `${r.t} ${r['torn twice']} ${r['carried lasting']}`)
+
+/** The card's own rows of a whole case (every output read, as the card gave them), each `dragged` call's pair of the
+ * reference's (step 7 makes those) at the output it closes on, through moved.ts `gateOf` in batches of 7, stopped and
+ * with no stop: the stop row, `torn twice` and `carried lasting` of every row, every score, the verdict, choose's lines
+ * and the words, against the case. Where every moving track is a translation all of it is the reference's; else
+ * `loose` lists what moved (a score or a row's running value) and the stop, the verdict and the words stay exact. */
+export const decisionOf = (c: GateCase, reads: CardRead[]) => {
+  const plain = c.tracks.every((t) => !t.moves || t.model === 'translation')
+  const exact: string[] = [], loose: string[] = []
+  const drag = new Map(c.drags.map((d) => [d.output, [d.dragged, d.judged] as const]))
+  const byK = new Map(reads.map((r) => [r.k, r]))
+  const outputs: Output[] = c.outputs.map((o, k) => {
+    const r = byK.get(k)
+    if (!r) throw new Error(`output ${k} not read`)
+    return { t: o.t, drag: drag.get(k), ...(o.t !== Math.floor(o.t) && { counts: countsOf(ownOf(r)) }) }
+  })
+  const judge = (what: string, rules: Rules, rows: GateCase['rows'], scores: GateCase['scores'], stop: number | null, words: { lines?: string[], why: string }) => {
+    const g = gateOf(c.count, rules)
+    for (let i = 0; i < outputs.length && !g.feed(outputs.slice(i, i + 7)); i += 7);
+    const d = g.end()
+    if ((d.stop ?? null) !== stop) exact.push(`${what}: stop row ${d.stop ?? null} against ${stop}`)
+    const mine = runningOf(d.rows), theirs = runningOf(rows)
+    const first = mine.findIndex((x, i) => x !== theirs[i])
+    if (mine.length !== theirs.length || first >= 0) (plain ? exact : loose).push(`${what}: rows (t, torn twice, carried lasting) ${mine.length} against ${theirs.length}, first unlike: ${mine[first] ?? '-'} against ${theirs[first] ?? '-'}`)
+    for (const k of SCORED) if (d.scores[k] !== scores[k]) (plain ? exact : loose).push(`${what}: ${k} ${d.scores[k]} against ${String(scores[k])}`)
+    if (words.lines && JSON.stringify(d.lines) !== JSON.stringify(words.lines)) exact.push(`${what}: lines ${JSON.stringify(d.lines)} against ${JSON.stringify(words.lines)}`)
+    if (d.why !== words.why) exact.push(`${what}: ${d.why} against ${words.why}`)
+    return d
+  }
+  const d = judge('stopped', REFERENCE, c.rows, c.scores, c.stop, { lines: c.why.slice(1), why: c.reason === null ? 'moved' : `refused: ${c.reason.replace(/^moved ruled out: /, '')}` })
+  if (d.verdict !== c.mode) exact.push(`verdict ${d.verdict} against ${c.mode}`)
+  const u = c.unstopped && judge('unstopped', NEVER, c.unstopped.rows, c.unstopped.scores, null, { why: `refused: ${c.unstopped.problem}` })
+  return { plain, exact, loose, verdict: d.verdict, why: d.why, stop: d.stop, unstopped: u?.why }
 }

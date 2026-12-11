@@ -1194,3 +1194,63 @@ def test_a_bad_value_of_a_policy_flag_is_the_command_lines_usage_error(flags, ca
         assert stop.value.code == 2 and 'usage:' in err and f'argument {flags[0]}' in err, err
     with pytest.raises(ValueError):
         replace(cli.DEFAULT, held_share=-0.1)
+
+
+# each check's keys in a row, and in a whole attempt's scores, over their bounds
+OVER = {'blob': {'blob': cli.BLOB + 1}, 'stuck': {'stuck blob': cli.BLOB + 1},
+        'torn': {'torn blob': cli.TORN_ONCE + 1, 'torn twice': cli.TORN + 1, 'border blob': cli.BORDER + 1},
+        'carried': {'carried blob': cli.CARRIED + 1}}
+LASTING = {'carried': {'carried lasting': cli.CARRIED + 1}}
+WORDS = {'blob': 'made up pixels', 'stuck': 'held in place though the frames show them moving', 'torn': 'tear',
+         'carried': 'moved though the frames show it holding still'}
+CLEAN = {'blob': 0, 'stuck blob': 0, 'torn blob': 0, 'torn twice': 0, 'carried blob': 0, 'carried lasting': 0,
+         'border blob': 0, 'held back twice': 0.0}
+
+
+@pytest.mark.parametrize('check', ['blob', 'stuck', 'torn', 'carried'])
+def test_each_check_set_alone_holds_or_refuses_by_its_own_value(check):
+    """review-ge's mutants: a check read by another's value (blob held by stuck's, carried lasting refusing by torn's)
+    survived every test that set all the checks alike."""
+    alone = lambda value, rest: cli.Policy(**dict.fromkeys(cli.CHECKS, rest) | {check: value})
+    row = CLEAN | OVER[check]
+    assert WORDS[check] in cli._held(row, alone('skip', 'keep'))
+    assert cli._held(row, alone('keep', 'skip')) is None and cli._held(row, alone('shot', 'skip')) is None
+    for other in set(OVER) - {check}:
+        assert cli._held(CLEAN | OVER[other], alone('skip', 'keep')) is None, other
+    made = CLEAN | OVER[check] | LASTING.get(check, {})
+    assert WORDS[check] in cli._patch(made, False, alone('shot', 'keep'))
+    assert cli._patch(made, False, alone('keep', 'shot')) is None and cli._patch(made, False, alone('skip', 'shot')) is None
+    for other in set(OVER) - {check}:
+        assert cli._patch(CLEAN | OVER[other] | LASTING.get(other, {}), False, alone('shot', 'keep')) is None, other
+
+
+def test_carried_set_to_shot_refuses_by_carried_lasting_whatever_torn_is():
+    made = CLEAN | {'carried lasting': cli.CARRIED + 1}
+    for torn in cli.ACTS:
+        assert 'in two frame pairs or more' in cli._patch(made, False, replace(KEEP, carried='shot', torn=torn)), torn
+    assert cli._patch(made, False, replace(SHOT, carried='keep')) is None
+
+
+@pytest.mark.parametrize('value', ['keep', 'skip'])
+def test_the_edge_set_alone_holds_by_its_own_value(value, monkeypatch, device):
+    """review-ge's third mutant: the edge at 'keep' still held while another check skipped."""
+    monkeypatch.setattr(cli, 'shares', lambda f, tr: [0.0, 1.0])
+    frames, tracks = staggered(2.0, device)
+    alone = replace(cli.DEFAULT if value == 'keep' else KEEP, edge=value, edge_deep=3)
+    plan = cli.choose(frames, tracks, 'auto', policy=alone)
+    edged = [w for w in plan.made['held why'] if 'px off the frame it continues' in w or 'that no frame of the shot shows' in w]
+    assert plan.mode == 'moved' and bool(edged) == (value == 'skip')
+    assert value == 'keep' or len(edged) == len(plan.made['held'])
+
+
+@pytest.mark.parametrize('value', ['keep', 'skip'])
+def test_the_motions_taken_back_set_alone_hold_by_their_own_value(value, monkeypatch, device):
+    monkeypatch.setattr(cli, 'WHOLE', 1.0)  # the frame glided too far makes up a share: not this test's
+    made, at = glide_back(device)
+    monkeypatch.setattr(cli, 'shares', lambda f, tr: [0.0, 1.0])
+    monkeypatch.setattr(cli, 'renderer', lambda *a, **k: at)
+    alone = replace(cli.DEFAULT if value == 'keep' else KEEP, dragged=value)
+    plan = cli.choose(made.frames, made.tracks, policy=alone)
+    taken = {w for m, j, b in plan.made['changes'] if (w := cli._taken(b, j))}
+    assert plan.mode == 'moved' and taken and plan.made['dragged'] > cli.DRAGGED
+    assert bool(plan.made.get('local')) == (value == 'skip') and bool(taken & set(plan.made['held why'])) == (value == 'skip')

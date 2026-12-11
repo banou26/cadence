@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 import torch
 
-from cadence import cli, evaluate, geometry, io, render, seam
+from cadence import cli, episode, evaluate, geometry, io, render, seam
 from cadence import layers as layers_
 from cadence import tracks as tracks_
 from cadence.io import save_png, to_u16
@@ -1179,3 +1179,18 @@ def test_the_fallback_counts_the_outputs_between_source_frames_only():
     assert cli._fallback(between[:16] + [t for t in instants if t == math.floor(t)], instants, half) is None
     assert cli._fallback(between, instants, cli.TODAY) is None
     assert cli.DEFAULT.held_share == 0.5 and cli.TODAY.held_share == 1.0
+
+
+@pytest.mark.parametrize('flags', [['--fault', 'blob'], ['--fault', 'Blob=skip'], ['--fault', 'blob=SKIP'],
+                                   ['--fault', 'blur=skip'], ['--edge-depth', '0'], ['--edge-depth', 'deep'],
+                                   ['--held-share', '-0.1'], ['--held-share', '2'], ['--held-share', 'nan']])
+def test_a_bad_value_of_a_policy_flag_is_the_command_lines_usage_error(flags, capsys):
+    """review-ge: `--fault` and `--edge-depth` ended in a bare ValueError, and `--held-share -0.1` sent every moved shot
+    back to the original."""
+    for argv in (['convert', 'shot'] + flags, ['video.mkv'] + flags):
+        with pytest.raises(SystemExit) as stop:
+            (cli.main if argv[0] == 'convert' else episode.main)(argv)
+        err = capsys.readouterr().err
+        assert stop.value.code == 2 and 'usage:' in err and f'argument {flags[0]}' in err, err
+    with pytest.raises(ValueError):
+        replace(cli.DEFAULT, held_share=-0.1)

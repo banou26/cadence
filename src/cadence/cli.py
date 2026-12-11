@@ -845,17 +845,45 @@ def _report(folder: Path, results: dict) -> None:
     print(folder)
 
 
+def _fault(text: str) -> str:
+    name, _, value = text.partition('=')
+    if name not in CHECKS or value not in ACTS:
+        raise argparse.ArgumentTypeError(f'{text!r}: CHECK=VALUE, the check one of {", ".join(CHECKS)}, the value one '
+                                         f'of {", ".join(ACTS)}')
+    return text
+
+
+def _depth(text: str) -> int:
+    try:
+        depth = int(text)
+    except ValueError:
+        depth = 0
+    if depth < 1:
+        raise argparse.ArgumentTypeError(f'{text!r}: a whole number of px, at least 1')
+    return depth
+
+
+def _share(text: str) -> float:
+    try:
+        share = float(text)
+    except ValueError:
+        share = math.nan
+    if not 0 <= share <= 1:
+        raise argparse.ArgumentTypeError(f'{text!r}: a share from 0 to 1')
+    return share
+
+
 def policy_arguments(parser: argparse.ArgumentParser) -> None:
-    """The flags of `Policy` (`policy_of` reads them back)."""
+    """The flags of `Policy` (`policy_of` reads them back). A value out of its range is the parser's usage error."""
     parser.add_argument('--faults', choices=ACTS, help='what every check does with an output it finds wrong: keep it '
                         'moved, skip it (show its drawn frame), or refuse the whole shot (default: the owner\'s policy)')
-    parser.add_argument('--fault', action='append', default=[], metavar='CHECK=VALUE',
+    parser.add_argument('--fault', action='append', default=[], metavar='CHECK=VALUE', type=_fault,
                         help=f'one check ({", ".join(CHECKS)}) set to one of {", ".join(ACTS)}; repeatable')
-    parser.add_argument('--edge-depth', type=int, help='the edge counts from this depth, px (default 8)')
+    parser.add_argument('--edge-depth', type=_depth, help='the edge counts from this depth, px (default 8)')
     parser.add_argument('--edge-fill', choices=('own', 'neighbour'), help="a strip under 1.5 px: the frame's own edge, "
                         "or the neighbours' (default own)")
     parser.add_argument('--end-hold', choices=('on', 'off'), help="the track held at its end knots (default off)")
-    parser.add_argument('--held-share', type=float, help='a moved shot with over this share of its outputs between '
+    parser.add_argument('--held-share', type=_share, help='a moved shot with over this share of its outputs between '
                         'source frames held plays as the original (default 0.5; 1 never)')
     parser.add_argument('--today', action='store_true', help='the converter of before 11 Dec 2026 (the policy TODAY), '
                         'then the flags above')

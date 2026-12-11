@@ -5356,3 +5356,6 @@ NOT PROVEN: anything on a card; the policy on the tab's own rows; the model is t
 proven only on the default run's records (no real run of a policy with a 'shot' check and dragged at 'skip'); with the
 end hold on, the reference judges no change whose three outputs start before the lead's first knot, and the tab's
 card gives a pair at every closing output (not reached: the lead's candidate has the end hold off).
+- (2026-12-12 07:56 JST) The fallback counts as the lead decided: the held outputs between source frames over all of them; one held at a whole instant (the edge, at a shot's end) is in neither number, so 20 of 40 plus a whole instant converts.
+- The lead's candidate: 1901-479 (16 of its 32 between source frames held, 2 at whole instants) now converts; 253 convert before the fallback, 12 fall back (1899-528, 1900-417, 1901-319, 1901-36, 1901-377, 1901-480, 1901-685, 1903-677, 1904-410, 1904-493, 1904-539, 1904-720), 241 are left. Asserted; the model has the same fallback (policy-model.test.ts).
+- RUNS (Mac, 07:56 JST): `npm run check` clean; the unit project 856 passed, 42 skipped (twice); tests/gate with both golden variables 1,618 passed, 1 skipped.

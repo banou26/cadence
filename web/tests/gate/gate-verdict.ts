@@ -207,13 +207,21 @@ export const dragsOf = (c: GateCase, reads: CardRead[]) => {
 // The awaited submits an output past which an attempt stops (a round trip costs 3.7 to 5.9 ms in play), and (step 6) a
 // proof past which it stops: an attempt's batches may take SUBMITS an output and PROOF a proof more (the review of step
 // 6, 2): a shot with a proof every source frame (2.5 outputs a frame) is allowed 0.1 an output more by the proofs.
-// (Step 8a: moved here from tests/gate/gate.gpu.test.ts, so that tests/gate/attempt.gpu.test.ts holds the same lines.)
+// (Step 8a: moved here from tests/gate/gate.gpu.test.ts. Since 2a3a4ea tests/gate/attempt.gpu.test.ts prints them
+// beside each attempt and holds none: gate.gpu.test.ts holds them on default, every output, on its timed attempts.)
 export const SUBMITS = 0.1
 export const PROOF = 0.25
 /** (step 7, the lead, 2026-12-11) and a dragged call: its 98 tiles take 1.4 to 1.6 ms of the 5090 inside the 30 ms aim at
  * every change of source frame, so a batch holds fewer outputs; 1902-162 stood at 0.133 against 0.128 with no allowance. */
 export const CALL = 0.05
 export const allowed = (outputs: number, proofs: number, calls = 0) => SUBMITS + PROOF * proofs / outputs + CALL * calls / outputs
+/** (the review of step 5, 2) The cases tests/gate/gate.gpu.test.ts judges again in an attempt's batches: they cross
+ * source frames, so a frame's passes run on a later output of a batch, read its own records there (frameAt of k > 0),
+ * and borrow `sums` between the windows of the output before and the dilation (the comparing runs cut a batch at each
+ * source frame and never run that path). The two-track case with stuck pixels, and the two whose stuck rows the
+ * reviewer's stale-frame mutant moved (1902-162 by 130 differences, 1901-616 by 65). With 1901-288 (held to the flat
+ * SUBMITS) they are the attempts whose awaited submits an output gate.gpu.test.ts holds, on default, every output. */
+export const ATTEMPTS = ['1901-319', '1902-162', '1901-616', '1903-812', '1899-672']
 
 const NEVER: Rules = { stop: () => undefined, end: REFERENCE.end }
 const SCORED = ['made up', 'moved', 'dragged', 'judged', 'blob', 'stuck blob', 'torn blob', 'torn twice', 'carried blob', 'carried lasting', 'border blob'] as const satisfies readonly (keyof Scores)[]

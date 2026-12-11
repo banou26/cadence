@@ -13,7 +13,7 @@ import { rig, writeResult } from '../rig.ts'
 import { DRAGGED, JUDGED } from '../../src/gate/moved.ts'
 import { flipLine, NEAR } from './drag-compare.ts'
 import { caseOf, GATE_CASES } from './gate-golden.ts'
-import { allowed, carriedAlone, decisionOf, dragsOf, SUBMITS, verdictOf } from './gate-verdict.ts'
+import { allowed, ATTEMPTS, carriedAlone, decisionOf, dragsOf, SUBMITS, verdictOf } from './gate-verdict.ts'
 import { followsOf, stuckInOf, stuckOf } from './follows-model.ts'
 import { MADE_UP, madeUpAnswer, madeUpAt, TWO, twoAnswer, twoAt } from './made-up.ts'
 
@@ -204,12 +204,6 @@ describe.skipIf(!SUBSET.length).for(['default', 'low-power'] as const)('the pass
   })
 })
 
-/** (the review of step 5, 2) The cases judged again in an attempt's batches: they cross source frames, so a frame's
- * passes run on a later output of a batch, read its own records there (frameAt of k > 0), and borrow `sums` between
- * the windows of the output before and the dilation (the comparing runs cut a batch at each source frame and never run
- * that path). The two-track case with stuck pixels, and the two whose stuck rows the reviewer's stale-frame mutant
- * moved (1902-162 by 130 differences, 1901-616 by 65). */
-const ATTEMPTS = ['1901-319', '1902-162', '1901-616', '1903-812', '1899-672']
 /** The difference of two runs (with proofs, with none) moves with the machine's load: 0.17 to 0.29 a proof over three
  * runs of the same code, once -0.02. So it is printed as a measurement and held only to a coarse line: a proof with an
  * awaited submit of its own read 0.8 before the grid was made on the card and is caught by it; its lightest reading,
@@ -236,7 +230,7 @@ describe.skipIf(!SUBSET.includes('1901-288'))('the batches of an attempt', () =>
     dragged(power, '1901-288', r)
     decided('1901-288', r)
     // held to the flat SUBMITS, with no allowance for its 9 proofs and 328 calls (`allowed` would give 0.123): the long
-    // attempt is the one the rate was set on, and it reads 0.060 to 0.069
+    // attempt is the one the rate was set on, and it reads 0.060 to 0.069 on a calm card (0.113 on a loaded one)
     if (power === 'default') expect(c.submits / r.outputs).toBeLessThan(SUBMITS)
   })
 

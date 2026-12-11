@@ -1,8 +1,8 @@
 /** What the host gives the gate's holds proof and `carried` (slice 6, step 6; evaluate._holds ev:397-408, evaluate.carried
  * ev:411-433, made_up ev:591-597): which outputs read a proof (`carriedAt`: the reference makes `_holds` of frame n only
  * where some pixel an output of n shows is moved CARRY px or more), the lead's CARRY integers of an output, the records
- * the evidence's entries read for a frame's proof, and which proofs a batch runs before which output (`holdsBefore`,
- * `holdsAhead`). Pure: no card. */
+ * the evidence's entries read for a frame's proof, and which proofs a batch runs before which output (`holdsBefore`).
+ * Pure: no card. */
 
 import type { Matrix } from '../record/track.ts'
 import type { Plan } from '../render/host.ts'
@@ -13,7 +13,7 @@ import { isTranslation, normalized, readingOf } from '../record/track.ts'
 import { rectOf, separable } from '../render/host.ts'
 import { recordOf } from './evidence.ts'
 import { farAt, farOf, stepOf } from './follows.ts'
-import { CH, CW, GRID } from './order.ts'
+import { GRID } from './order.ts'
 
 /** evaluate.CARRY */
 export const CARRY = 3
@@ -157,55 +157,25 @@ export const jobRecords = (shot: Shot, lead: number, others: number[], n: number
 export const plainSides = (shot: Shot, lead: number, n: number) =>
   [n - 1, n + 1].map((m) => m >= 0 && m < shot.count && isTranslation(normalized(stepOf(shot.tracks[lead]!, n, m))))
 
-/** The cells of one side as cellMedians leaves them (3 x 27 x 48 pairs of median and count, from `at`) checked against the
- * pixels holdsLight counted for the lighting (`ok`): every channel of a cell counts the same pixels, and the cells
- * together count them all. A cell pass that did not run on some cells reads 0 there (the cells are cleared first), so
- * the sum falls short; the error says what was found. */
-export const cellsCheck = (cells: Float32Array, at: number, ok: number) => {
-  const n = CW * CH
-  let sum = 0
-  for (let k = 0; k < n; k++) {
-    const c = cells[at + 2 * k + 1]!
-    for (let ch = 1; ch < 3; ch++) if (cells[at + 2 * (ch * n + k) + 1] !== c) return `cell ${k} counts ${c} and ${cells[at + 2 * (ch * n + k) + 1]} in channel ${ch}`
-    sum += c
-  }
-  return sum === ok ? undefined : `the cells count ${sum} pixels of the lighting's ${ok}`
-}
 /** The words of one side's cells (median and count of each cell and channel). */
 export const CELLS = 2 * GRID
 
 // ---- which proofs a batch runs
 
-/** A source frame's proof in a batch: half 1 the lighting's cells (read back with the submit it ends in), half 2 the
- * evidence's bits, the told test and the plane; `cut` (half 1 only) when its half 2 follows in the same batch, so the
- * submit ends after it and the host finishes the cells before half 2 is encoded. */
-export type Hold = { n: number, half: 1 | 2, cut?: boolean }
+/** A source frame's proof in a batch: every pass of it runs on the card, before the first output that reads it. */
+export type Hold = { n: number }
 
-/** For each output in order, the proofs to run before it: where it reads a proof (`carried`) and the plane holds
- * another frame, its frame's half 2, with its half 1 first (and the submit cut between) where that frame's cells are
- * not known. `plane`: the frame the plane holds as the batch starts (undefined: none, or not known). The outputs of a
- * shot come in order of their source frames, so one plane serves: a frame's proof is made just before its first output
- * that reads it, after every output of the frames before. */
-export const holdsBefore = (outputs: readonly { n: number, carried: boolean }[], plane: number | undefined, known: (n: number) => boolean): Hold[][] => {
+/** For each output in order, the proof to make before it: where it reads a proof (`carried`) and the plane holds another
+ * frame, its frame's. `plane`: the frame the plane holds as the batch starts (undefined: none, or not known). The
+ * outputs of a shot come in order of their source frames, so one plane serves: a frame's proof is made just before its
+ * first output that reads it, after every output of the frames before. */
+export const holdsBefore = (outputs: readonly { n: number, carried: boolean }[], plane: number | undefined): Hold[][] => {
   let at = plane
   return outputs.map((o) => {
     if (!o.carried || o.n === at) return []
     at = o.n
-    return known(o.n) ? [{ n: o.n, half: 2 }] : [{ n: o.n, half: 1, cut: true }, { n: o.n, half: 2 }]
+    return [{ n: o.n }]
   })
-}
-
-/** The half 1 of the frames that outputs after a batch read the proof of (in order, each once), whose cells are not
- * known and not made in the batch: made ahead, at the batch's end, so that the next batch need not wait for them. */
-export const holdsAhead = (later: readonly { n: number, carried: boolean }[], known: (n: number) => boolean, made: ReadonlySet<number>): Hold[] => {
-  const seen = new Set(made)
-  const out: Hold[] = []
-  for (const o of later) {
-    if (!o.carried || seen.has(o.n) || known(o.n)) continue
-    seen.add(o.n)
-    out.push({ n: o.n, half: 1 })
-  }
-  return out
 }
 
 /** The other moving tracks the proof reads besides the lead (ev:591: every moving track that is not the lead, in order). */

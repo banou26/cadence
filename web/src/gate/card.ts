@@ -1,11 +1,11 @@
 /** The gate's rows on the card (slice 6, steps 4 to 6; tabgate1 design 2.2 (8) to (10), (12), 2.3): for each source frame
  * of a moved attempt the follows word (src/wgsl/gate.wgsl: each moving track's strict, may and lone pixels) and, where an
- * output reads it, the holds proof (src/wgsl/holds.wgsl, the evidence's entries on frames copied from the store: half 1
- * the lighting's cells, read back and finished on the host; half 2 in a later submit, the plane of one bit a pixel); for
- * each output, beside the engine's output of it, the mask word (bad, ghost, apart, stuck, torn, carried), the masks'
- * counts and, for bad, ghost, stuck, torn and carried, the most of any 15 x 15 window (evaluate._patch, zero padding).
- * The outputs go in batches, each read back by one mapped read riding in its last submit; only the counts (and a
- * proof's cells) come back. Every row an output has on the card is `Own`; `countsOf` makes moved.ts `Counts` of it. */
+ * output reads it, the holds proof (src/wgsl/holds.wgsl, the evidence's entries on frames copied from the store, the
+ * lighting's grids finished on the card, the plane of one bit a pixel); for each output, beside the engine's output of
+ * it, the mask word (bad, ghost, apart, stuck, torn, carried), the masks' counts and, for bad, ghost, stuck, torn and
+ * carried, the most of any 15 x 15 window (evaluate._patch, zero padding). The outputs go in batches, each read back by
+ * one mapped read riding in its last submit; only the counts come back. Every row an output has on the card is `Own`;
+ * `countsOf` makes moved.ts `Counts` of it. */
 
 import type { Gpu, Pace } from '../device.ts'
 import type { Engine } from '../render/index.ts'
@@ -21,7 +21,6 @@ import { bind, pipeline } from '../device.ts'
 import { f32, H, W } from '../host.ts'
 import { PACK_UNIT } from '../link/measure.ts'
 import { STEP } from '../pace.ts'
-import { LAYERS } from '../render/index.ts'
 import arithmetic from '../wgsl/arithmetic.wgsl?raw'
 import evidenceWgsl from '../wgsl/evidence.wgsl?raw'
 import gateWgsl from '../wgsl/gate.wgsl?raw'
@@ -29,8 +28,8 @@ import holdsWgsl from '../wgsl/holds.wgsl?raw'
 import renderWgsl from '../wgsl/render.wgsl?raw'
 import { tabTable } from './evidence.ts'
 import { carryAt, frameAt, frameWords, HOLDS, identityWords, IDENT, MOST_MOVING, movingOf, outputAt, outputWords, TAG, wordsOf } from './follows.ts'
-import { carriedAt, carryWords, CELLS, cellsCheck, holdsAhead, holdsBefore, IDENTITY_AT, identityRecord, jobAt, jobRecords, leadReading, othersOf, plainSides, planWords, recordAt, sidesOf } from './holds.ts'
-import { CH, CW, finished, GRID, meanOf, OFF } from './order.ts'
+import { carriedAt, carryWords, CELLS, holdsBefore, IDENTITY_AT, identityRecord, jobAt, jobRecords, leadReading, othersOf, plainSides, planWords, recordAt, sidesOf } from './holds.ts'
+import { CH, CW, GRID, meanOf, OFF } from './order.ts'
 import { AIM, FIRST } from './submits.ts'
 
 /** The mask word's bits (gate.wgsl); 6 to 31 are free. */
@@ -48,10 +47,11 @@ export const COUNT = 0, MOST = 8, DONE = 16, TAGGED = 23
 export const PASSES = ['masks', 'rows', 'windows', 'stuck', 'follows', 'heldRows', 'heldColumns'] as const
 /** The outputs one batch holds at most (its results). */
 export const MOST_OUTPUTS = 64
-/** The proofs' halves one batch holds at most, and each one's words after the outputs' results (holds.wgsl): [2 s] the
- * lighting's rows of side s, [2 s + 1] its pixels, [4 + s] the told test's rows, [6] the plane's rows, [7] faults. */
+/** The proofs one batch holds at most, and each one's words after the outputs' results (holds.wgsl): [2 s] the
+ * lighting's rows of side s, [2 s + 1] its pixels, [4 + s] the told test's rows, [6] the plane's rows, [7] faults,
+ * [8 + 4 s + c] the pixels side s's cells count in channel c, [8 + 4 s + 3] the grid's workgroups run on side s. */
 export const MOST_HOLDS = 16
-export const HOLD_WORDS = 8
+export const HOLD_WORDS = 16
 export const holdWordsAt = (job: number) => MOST_OUTPUTS * RESULT_WORDS + job * HOLD_WORDS
 /** The pieces one submit holds at most (the query set's 2 x PIECES stamps), and the uniform's entries (a piece may take
  * two: the proof's two frame copies). */
@@ -118,7 +118,7 @@ export const windowMost = (mask: Uint8Array, w: number, h: number) => {
 /** An output's kind of engine job: its cost differs (a zoom reads 64 texels a pixel; a still lead moves nothing). */
 export type OutputKind = 'pan' | 'zoom' | 'still'
 /** A proof's kinds (holds.wgsl, and the evidence's entries it runs unchanged). */
-export type HoldKind = 'holdsFrame' | 'warpRows' | 'warpColumns' | 'holdsLight' | 'cellMedians' | 'pairBits' | 'holdsTold' | 'holdsBits'
+export type HoldKind = 'holdsFrame' | 'warpRows' | 'warpColumns' | 'holdsLight' | 'cellMedians' | 'holdsGrid' | 'pairBits' | 'holdsTold' | 'holdsBits'
 export type Kind = 'prepare' | OutputKind | 'follows' | 'heldRows' | 'heldColumns' | 'masks' | 'stuck' | 'rows' | 'windows' | HoldKind
 /** A source frame's passes (on the first output made from it): its follows, then ALONE's dilation in two halves. */
 const FRAME_PASSES: Kind[] = ['follows', 'heldRows', 'heldColumns']
@@ -132,17 +132,16 @@ const BY_TRACKS: Kind[] = ['follows', 'stuck', 'holdsFrame', 'warpRows', 'warpCo
 /** A shot's moving tracks as the costs tell them apart: [translations, others]. */
 export type Moving = readonly [number, number]
 /** A unit of one output's work in order: an engine job (one plan slot, never cut) or a gate pass of H rows; `moving`
- * the shot's moving tracks for a pass of BY_TRACKS. A proof's unit (before the output it serves, or after the batch's
- * last): `hold` its index in the batch's proofs, `side` its neighbour (0 n - 1, 1 n + 1), `first` its band while
- * unmeasured (the cells: 4 cell rows of 40), `cut` the submit ends after it, `reserve` it only holds room in the
- * estimate (a half 1 made ahead in an earlier batch: a later frame's takes its place at this batch's end). */
+ * the shot's moving tracks for a pass of BY_TRACKS. A proof's unit (before the output it serves): `hold` its index in
+ * the batch's proofs, `side` its neighbour (0 n - 1, 1 n + 1), `first` its band while unmeasured (the cells: 4 cell rows
+ * of 40). */
 export type Unit = {
   kind: Kind, output: number, rows: number, job: boolean, moving?: Moving
-  hold?: number, side?: number, first?: number, cut?: boolean, reserve?: boolean
+  hold?: number, side?: number, first?: number
 }
-/** A proof's half as the planner lays it out: its index in the batch, its present sides (sidesOf), whether the lead's
- * step to each is a translation (plainSides: warpColumns then follows warpRows). */
-export type HoldUnits = Hold & { hold: number, sides: number[], plain: boolean[], reserve?: boolean }
+/** A proof as the planner lays it out: its index in the batch, its present sides (sidesOf), whether the lead's step to
+ * each is a translation (plainSides: warpColumns then follows warpRows). */
+export type HoldUnits = Hold & { hold: number, sides: number[], plain: boolean[] }
 /** Rows [y0, y0 + rows) of unit `unit`, estimated at `est` ms at its kind's slowest (Infinity: no reading yet). */
 export type Piece = { unit: number, y0: number, rows: number, est: number }
 export type At = { unit: number, y0: number }
@@ -162,22 +161,20 @@ export const RECENT = 16
  * adapters and only the first output's first bands would ever cross one). */
 export type Room = { aim: number, slots: number, cap: number, band?: number }
 
-/** A proof's units, for output `output`: half 1, per side, the frames copied, the lead's warp of the neighbour (rows,
- * then columns when a translation), the lighting's differences and the cells; half 2, per side, the frames copied, the
- * evidence's bits and the told test, then the plane. */
+/** A proof's units, for output `output`: per side, the frames copied, the lead's warp of the neighbour (rows, then
+ * columns when a translation), the lighting's differences, the cells, their grid, the evidence's bits and the told test;
+ * then the plane. */
 export const holdUnitsOf = (h: HoldUnits, output: number, moving: Moving): Unit[] => {
   const unit = (kind: HoldKind, side: number | undefined, rows: number): Unit => ({
-    kind, output, rows, job: false, moving, hold: h.hold, ...(side !== undefined && { side }), ...(kind === 'cellMedians' && { first: 4 }), ...(h.reserve && { reserve: true }),
+    kind, output, rows, job: false, hold: h.hold, ...(BY_TRACKS.includes(kind) && { moving }), ...(side !== undefined && { side }), ...(kind === 'cellMedians' && { first: 4 }),
   })
-  const out: Unit[] = []
-  if (h.half === 1) {
-    for (const s of h.sides) out.push(unit('holdsFrame', s, 1), unit('warpRows', s, H), ...(h.plain[s] ? [unit('warpColumns', s, H)] : []), unit('holdsLight', s, H), unit('cellMedians', s, CH))
-    if (h.cut) out.at(-1)!.cut = true
-  } else {
-    for (const s of h.sides) out.push(unit('holdsFrame', s, 1), unit('pairBits', s, H), unit('holdsTold', s, H))
-    out.push(unit('holdsBits', undefined, H))
-  }
-  return out
+  return [
+    ...h.sides.flatMap((s) => [
+      unit('holdsFrame', s, 1), unit('warpRows', s, H), ...(h.plain[s] ? [unit('warpColumns', s, H)] : []), unit('holdsLight', s, H), unit('cellMedians', s, CH),
+      unit('holdsGrid', s, 1), unit('pairBits', s, H), unit('holdsTold', s, H),
+    ]),
+    unit('holdsBits', undefined, H),
+  ]
 }
 
 /** An output's units: the proofs to run before it (`holds`); when the output before it was of another source frame, its
@@ -240,7 +237,7 @@ export const packs = (costs: Costs) => {
 
 /** The next submit from `at`: its pieces in order while they fit the aim together (`packOf`), its engine jobs within
  * the slots and its pieces within the cap (so a piece unmeasured or over the aim goes alone); on a card that does not
- * pack, one. A unit marked `cut` ends its submit once its last piece is in (the host needs its cells before the next). */
+ * pack, one. */
 export const nextSubmit = (units: Unit[], at: At, costs: Costs, room: Room) => {
   const together = packs(costs)
   const pieces: Piece[] = []
@@ -257,7 +254,6 @@ export const nextSubmit = (units: Unit[], at: At, costs: Costs, room: Room) => {
     if (y0 >= u.rows) {
       unit++
       y0 = 0
-      if (u.cut) break
     }
   }
   return { pieces, next: { unit, y0 } }
@@ -272,7 +268,7 @@ export const togetherOf = (units: Unit[], costs: Costs): Est => {
 
 /** How many of the outputs (their units in order) one batch takes: as many whole outputs as one submit holds by the
  * estimates (`packOf`), at least one (cut over several submits when it does not fit one), at most MOST_OUTPUTS, and
- * their proofs' halves at most MOST_HOLDS (the reserves held as room, not counted). */
+ * their proofs at most MOST_HOLDS. */
 export const batchOf = (units: Unit[], costs: Costs, room: Room) => {
   const outputs = units.length ? units.at(-1)!.output + 1 : 0
   if (!outputs || !packs(costs)) return Math.min(outputs, 1)
@@ -285,7 +281,7 @@ export const batchOf = (units: Unit[], costs: Costs, room: Room) => {
     if (own.some((e) => !(e.most <= room.aim))) break
     const j = mine.filter((u) => u.job).length
     const est = togetherOf(mine, costs)
-    const more = new Set(mine.flatMap((u) => (u.hold !== undefined && !u.reserve ? [u.hold] : [])))
+    const more = new Set(mine.flatMap((u) => (u.hold !== undefined ? [u.hold] : [])))
     if (pack.with(est) > room.aim || jobs + j > room.slots || pieces + own.length > room.cap || holds.size + more.size > MOST_HOLDS) break
     pack.add(est)
     jobs += j
@@ -340,7 +336,7 @@ const makePipes = async (device: GPUDevice, reference: boolean): Promise<Pipes> 
 
 /** The proof's pipelines: the evidence's entries and holds.wgsl's, from one module, each on its own layout ('auto': each
  * entry binds what it reads, at most 7 storage buffers), through device.ts's cache. */
-const HOLD_ENTRIES: HoldKind[] = ['holdsFrame', 'warpRows', 'warpColumns', 'holdsLight', 'cellMedians', 'pairBits', 'holdsTold', 'holdsBits']
+const HOLD_ENTRIES: HoldKind[] = ['holdsFrame', 'warpRows', 'warpColumns', 'holdsLight', 'cellMedians', 'holdsGrid', 'pairBits', 'holdsTold', 'holdsBits']
 const holdPipes = async (device: GPUDevice, tab: boolean) => {
   const code = arithmetic + '\n' + evidenceWgsl + '\n' + holdsWgsl
   const made = await Promise.all(HOLD_ENTRIES.map((e) => pipeline(device, `holds ${e}`, code, { TAB: tab ? 1 : 0, HOLDS, TAG }, e)))
@@ -366,13 +362,12 @@ export type Job = { plan: Plan, tau: number, base?: number, shot: Shot }
  * (measurement only: what the proofs cost) makes none and reads carried as nothing, which the reference does not.
  * `batch(outputs)` takes as many of the outputs as one batch holds (one shot's: their frames, and their source frames'
  * neighbours, in the engine's store), runs them with every submit awaited, and gives each its counts; a pass that did
- * not cover every row, a proof's half that did not run whole, more than MOST_MOVING moving tracks, or any card error
+ * not cover every row, a proof that did not run whole, more than MOST_MOVING moving tracks, or any card error
  * the caller's scopes catch, fails the attempt: nothing is read as a zero. The card assumes it alone uses the engine's
  * P between batches (`forget` after any other use), and between its outputs borrows the engine's moved picture and its
  * border's `n` as the proof's scratch (nothing reads them outside an output's own job and passes). A batch of another
  * Shot than the last makes its first frame's follows again, even of the same frame, and its proofs afresh: a Shot is
- * never changed once given (tracks estimated again are a new Shot). A proof's half 1 made ahead for outputs passed but
- * not taken reads their frames' neighbours from the store only where the store holds them. */
+ * never changed once given (tracks estimated again are a new Shot). */
 export const gateOn = async (g: Gpu, e: Engine, opt: { costs?: Costs, pace?: Pace, band?: number, repair?: Repair, proofs?: boolean } = {}) => {
   const { device } = g
   if (!made.has(device)) made.set(device, new Map())
@@ -422,16 +417,13 @@ export const gateOn = async (g: Gpu, e: Engine, opt: { costs?: Costs, pace?: Pac
   // is of the shot's tracks, not of the frame alone): set only once a batch that made them has come back from the card
   // (a batch that throws, even while it is encoded, leaves them unknown)
   let prepared: { n: number, shot: Shot } | undefined
-  // the proof the plane holds (its frame, shot and tag), set the same way; and the frames whose cells came back (their
-  // finished grids, both sides, GRID words a side), of one shot
+  // the proof the plane holds (its frame, shot and tag), set the same way
   let plane: { n: number, shot: Shot, tag: number } | undefined
   let tags = 0
-  const grids = new Map<number, Float32Array>()
-  let gridsShot: Shot | undefined
-  // whether every side's word of the proof's masks may not be SENT (at first, and after a batch with a half 2 threw)
+  // whether every side's word of the proof's masks may not be SENT (at first, and after a batch with a proof threw)
   let dirty = true
   // the proof's own buffers, made at the first batch that needs one: frame n and a neighbour as the evidence reads them,
-  // its masks (two sides), the cells, the finished grids and the records of MOST_HOLDS halves, and for a 'tab' engine
+  // its masks (two sides), the cells, the finished grids and the records of MOST_HOLDS proofs, and for a 'tab' engine
   // the evidence's table of its repair; `others` the other moving tracks the records have room for
   let proof: { a: GPUBuffer, c: GPUBuffer, masks: GPUBuffer, cells: GPUBuffer, grid: GPUBuffer, plan: GPUBuffer, table?: GPUBuffer, others: number } | undefined
   const proofRoom = (others: number) => {
@@ -460,8 +452,8 @@ export const gateOn = async (g: Gpu, e: Engine, opt: { costs?: Costs, pace?: Pac
     ms: {} as Partial<Record<Kind, number>>, pieces: {} as Partial<Record<Kind, number>>,
     /** every piece of each kind encoded, measured or not; the longest piece of each kind measured */
     encoded: {} as Partial<Record<Kind, number>>, longestOf: {} as Partial<Record<Kind, number>>,
-    /** the proofs' halves run (made ahead included), and the submits a cut between a half 1 and its half 2 ended */
-    halves: { 1: 0, 2: 0, ahead: 0 }, cuts: 0,
+    /** the proofs made */
+    proofs: 0,
   }
 
   const kindOf = (plan: Plan): OutputKind => (!plan.lead.translation ? 'zoom' : e.movedOf(plan) === e.sides.P ? 'still' : 'pan')
@@ -478,30 +470,20 @@ export const gateOn = async (g: Gpu, e: Engine, opt: { costs?: Costs, pace?: Pac
     prepared = undefined
     const wasPlane = plane?.shot === shot ? plane : undefined
     plane = undefined
-    if (gridsShot !== shot) {
-      grids.clear()
-      gridsShot = shot
-    }
     let last = was?.shot === shot ? was.n : undefined
     const plain = moving.filter((k) => shot.tracks[k]!.model === 'translation').length
     const lead = outputs[0]!.plan.leadTrack
     const others = othersOf(lead, moving)
-    const together = packs(costs)
-    const known = (n: number) => grids.has(n)
+    const base = outputs[0]!.base ?? 0
     const candidates = outputs.slice(0, MOST_OUTPUTS)
     const reads = candidates.map((o) => ({ n: o.plan.n, carried: opt.proofs !== false && carriedAt(shot, o.plan) }))
-    // the proofs before each output; on a card that packs, a half 2 whose half 1 ran ahead keeps room for that half 1 in
-    // its output's estimate, which the half 1 of a later frame takes at the batch's end
+    // each frame's proof, before the first output that reads it
     const list: HoldUnits[] = []
-    const spec = (h: Hold, reserve = false): HoldUnits => {
-      const u = { ...h, hold: list.length, sides: sidesOf(h.n, shot.count), plain: plainSides(shot, lead, h.n), ...(reserve && { reserve }) }
+    const before = holdsBefore(reads, wasPlane?.n).map((hs) => hs.map((h) => {
+      const u = { ...h, hold: list.length, sides: sidesOf(h.n, shot.count), plain: plainSides(shot, lead, h.n) }
       list.push(u)
       return u
-    }
-    const before = holdsBefore(reads, wasPlane?.n, known).map((hs) => hs.flatMap((h) => [
-      ...(together && h.half === 2 && !hs.some((x) => x.half === 1) ? [spec({ n: h.n, half: 1 }, true)] : []),
-      spec(h),
-    ]))
+    }))
     const all = unitsOf(candidates.map((o, k) => {
       const n = (o.base ?? 0) + o.plan.n
       const prepare = n !== last
@@ -509,72 +491,41 @@ export const gateOn = async (g: Gpu, e: Engine, opt: { costs?: Costs, pace?: Pac
       return { kind: kindOf(o.plan), prepare, holds: before[k] }
     }), [plain, T - plain])
     const count = batchOf(all, costs, room)
-    let units = all.filter((u) => u.output < count && !u.reserve)
-    // the halves 1 made ahead, while they fit the aim with the batch, of frames whose neighbours the store holds
-    const taken = new Set(units.flatMap((u) => (u.hold !== undefined ? [u.hold] : [])))
-    const ahead = new Set<number>()
-    if (together && count < outputs.length) {
-      const base = outputs[0]!.base ?? 0
-      const stored = (n: number) => [n - 1, n, n + 1].every((m) => m < 0 || m >= shot.count || e.inStore[(base + m) % LAYERS] === base + m)
-      const made = new Set(list.filter((h) => taken.has(h.hold) && h.half === 1).map((h) => h.n))
-      const pack = packOf()
-      pack.add(togetherOf(units, costs))
-      const later = outputs.slice(count, count + MOST_OUTPUTS).map((o) => ({ n: o.plan.n, carried: opt.proofs !== false && carriedAt(shot, o.plan) }))
-      for (const h of holdsAhead(later, known, made)) {
-        if (taken.size >= MOST_HOLDS || !stored(h.n)) break
-        const x = spec(h)
-        const more = holdUnitsOf(x, count - 1, [plain, T - plain])
-        const est = togetherOf(more, costs)
-        if (pack.with(est) > room.aim) break
-        pack.add(est)
-        taken.add(x.hold)
-        ahead.add(x.hold)
-        units = [...units, ...more]
-      }
-    }
-    // the batch's proofs, in order of their first unit: their places in the cells, grids, records and results
-    const jobs = [...taken].sort((a, b) => units.findIndex((u) => u.hold === a) - units.findIndex((u) => u.hold === b))
+    const units = all.filter((u) => u.output < count)
+    // the batch's proofs in order (holdsBefore lists them so): each one's place in the cells, grids, records and results
+    const jobs = [...new Set(units.flatMap((u) => (u.hold !== undefined ? [u.hold] : [])))]
     const jobOf = new Map(jobs.map((h, j) => [h, j]))
-    if (jobs.length > MOST_HOLDS) throw new Error(`gate: ${jobs.length} proofs' halves in a batch, over ${MOST_HOLDS}`)
+    if (jobs.length > MOST_HOLDS) throw new Error(`gate: ${jobs.length} proofs in a batch, over ${MOST_HOLDS}`)
     const pr = jobs.length ? proofRoom(others.length) : undefined
     const O = others.length
-    // each half 2's tag, and the tag each output reads (the plane of its frame, made before it here or kept)
+    // each proof's tag, and the tag each output reads (the plane of its frame, made before it here or kept)
     const tagOf = new Map<number, number>()
     const reading: number[] = []
     {
       let cur = wasPlane ? { n: wasPlane.n, tag: wasPlane.tag } : undefined
       for (let k = 0; k < count; k++) {
         for (const h of before[k]!) {
-          if (h.half === 2 && taken.has(h.hold)) {
-            const tag = ++tags
-            tagOf.set(h.hold, tag)
-            cur = { n: h.n, tag }
-          }
+          const tag = ++tags
+          tagOf.set(h.hold, tag)
+          cur = { n: h.n, tag }
         }
         if (!reads[k]!.carried) reading.push(NONE)
         else if (cur?.n === reads[k]!.n) reading.push(cur.tag)
-        else throw new Error(`gate: output ${k} reads frame ${reads[k]!.n}'s proof, which no half 2 made`)
+        else throw new Error(`gate: output ${k} reads frame ${reads[k]!.n}'s proof, which none made`)
       }
     }
-    const halves2 = jobs.filter((h) => list[h]!.half === 2)
-    if (halves2.length) {
+    if (jobs.length) {
       if (dirty) device.queue.writeBuffer(pr!.masks, 0, new Uint32Array(2 * W * H).fill(SENT))
       dirty = true
     }
-    // the last unit of each half 1: its cells ride in the submit it ends in
-    const lastOf = new Map<number, number>()
-    units.forEach((u, i) => { if (u.hold !== undefined && list[u.hold]!.half === 1) lastOf.set(u.hold, i) })
     const fresh = new Set(units.filter((u) => u.kind === 'prepare').map((u) => u.output))
     type Made = { bind: GPUBindGroup, current: () => void, a: number, b: number, before: number, after: number, interior: boolean, carry: number }
     const madeOf: Made[] = []
     const written = new Set<number>()
-    const cellsBack = new Map<number, Float32Array>()
-    const batchGrids = new Map<number, Float32Array>()
     let at: At = { unit: 0, y0: 0 }
     let data: ArrayBuffer | undefined
     const words = new Uint32Array(ENTRIES_MOST * ENTRY / 4)
     const floats = new Float32Array(words.buffer)
-    const base = outputs[0]!.base ?? 0
     const holdTable = () => pr!.table ?? e.sides.table
     // a proof's pass: its uniform (evidence.wgsl U) at `entries`, its bind group, its dispatch
     const holdPass = (pass: GPUComputePassEncoder, u: Unit, p: Piece, entry: () => number) => {
@@ -590,11 +541,6 @@ export const gateOn = async (g: Gpu, e: Engine, opt: { costs?: Costs, pace?: Pac
       if (!written.has(u.hold!)) {
         written.add(u.hold!)
         device.queue.writeBuffer(pr!.plan, jobAt(j, O) * 4, jobRecords(shot, lead, others, h.n, j))
-        if (h.half === 2) {
-          const gr = batchGrids.get(h.n) ?? grids.get(h.n)
-          if (!gr) throw new Error(`gate: frame ${h.n}'s proof has no cells for its half 2`)
-          device.queue.writeBuffer(pr!.grid, j * 2 * GRID * 4, gr)
-        }
       }
       const lead0 = recordAt(j, O, s, 0)
       const res = holdWordsAt(j)
@@ -631,6 +577,14 @@ export const gateOn = async (g: Gpu, e: Engine, opt: { costs?: Costs, pace?: Pac
           r[7] = e.sides.n
           r[8] = pr!.cells
           go('cellMedians', r, CW * p.rows, 3)
+          return
+        }
+        case 'holdsGrid': {
+          const r: (GPUBuffer | GPUBindingResource | undefined)[] = [uniform({ side: s, at: (j * 2 + s) * CELLS, grid: (j * 2 + s) * GRID, p1: res })]
+          r[8] = pr!.cells
+          r[17] = results
+          r[18] = pr!.grid
+          go('holdsGrid', r, 3, 1)
           return
         }
         case 'pairBits': {
@@ -673,12 +627,6 @@ export const gateOn = async (g: Gpu, e: Engine, opt: { costs?: Costs, pace?: Pac
       const entry = () => {
         if (entries >= ENTRIES_MOST) throw new Error('gate: the uniform\'s entries ran out')
         return entries++
-      }
-      // the halves 1 whose last unit is in this submit: their cells ride back with it
-      const ending: number[] = []
-      for (const p of s.pieces) {
-        const u = units[p.unit]!
-        if (u.hold !== undefined && lastOf.get(u.hold) === p.unit && p.y0 + p.rows >= u.rows) ending.push(u.hold)
       }
       s.pieces.forEach((p, i) => {
         const u = units[p.unit]!
@@ -746,16 +694,12 @@ export const gateOn = async (g: Gpu, e: Engine, opt: { costs?: Costs, pace?: Pac
       const n = s.pieces.length
       const stampBytes = query ? 16 * n : 0
       const readBytes = end ? holdWordsAt(MOST_HOLDS) * 4 : 0
-      const cellBytes = ending.length * 2 * CELLS * 4
-      const staging = device.createBuffer({ size: Math.max(16, stampBytes + readBytes + cellBytes), usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
+      const staging = device.createBuffer({ size: Math.max(16, stampBytes + readBytes), usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
       if (query) {
         enc.resolveQuerySet(query, 0, 2 * n, resolved!, 0)
         enc.copyBufferToBuffer(resolved!, 0, staging, 0, stampBytes)
       }
       if (end) enc.copyBufferToBuffer(results, 0, staging, stampBytes, readBytes)
-      ending.forEach((h, i) => enc.copyBufferToBuffer(pr!.cells, jobOf.get(h)! * 2 * CELLS * 4, staging, stampBytes + readBytes + i * 2 * CELLS * 4, 2 * CELLS * 4))
-      const final = s.pieces.at(-1)!
-      if (units[final.unit]!.cut && final.y0 + final.rows >= units[final.unit]!.rows && !end) stats.cuts++
       const w0 = performance.now()
       device.queue.submit([enc.finish()])
       stats.submits++
@@ -779,14 +723,6 @@ export const gateOn = async (g: Gpu, e: Engine, opt: { costs?: Costs, pace?: Pac
         stats.pieces[kind] = (stats.pieces[kind] ?? 0) + 1
         stats.longestOf[kind] = Math.max(stats.longestOf[kind] ?? 0, ms)
       })
-      // each half 1's cells, finished on the host for a half 2 later in this batch or in a later one
-      ending.forEach((h, i) => {
-        const raw = new Float32Array(got.slice(stampBytes + readBytes + i * 2 * CELLS * 4, stampBytes + readBytes + (i + 1) * 2 * CELLS * 4))
-        cellsBack.set(h, raw)
-        const out = new Float32Array(2 * GRID)
-        for (const side of list[h]!.sides) out.set(finished(raw, side * CELLS), side * GRID)
-        batchGrids.set(list[h]!.n, out)
-      })
       if (end) data = got.slice(stampBytes, stampBytes + readBytes)
       at = s.next
     }
@@ -804,33 +740,24 @@ export const gateOn = async (g: Gpu, e: Engine, opt: { costs?: Costs, pace?: Pac
         badMost: o[MOST + MASK.bad]!, ghostMost: o[MOST + MASK.ghost]!, stuckMost: o[MOST + MASK.stuck]!, tornMost: o[MOST + MASK.torn]!, carriedMost: o[MOST + MASK.carried]!,
       })
     }
-    // every proof's half ran whole: the lighting and its cells, the told test, the plane, no word read unwritten
+    // every proof ran whole: the lighting, its cells and grid, the told test, the plane, no word read unwritten
     for (const h of jobs) {
       const x = list[h]!, w = r.subarray(holdWordsAt(jobOf.get(h)!), holdWordsAt(jobOf.get(h)!) + HOLD_WORDS)
-      const fail = (what: string) => { throw new Error(`gate: frame ${x.n}'s proof, half ${x.half}: ${what}`) }
-      if (x.half === 1) {
-        for (const s of x.sides) {
-          if (w[2 * s] !== H) fail(`the lighting of side ${s} covered ${w[2 * s]} rows of ${H}`)
-          const bad = cellsCheck(cellsBack.get(h)!, s * CELLS, w[2 * s + 1]!)
-          if (bad) fail(`side ${s}: ${bad}`)
-        }
-      } else {
-        for (const s of x.sides) if (w[4 + s] !== H) fail(`the told test of side ${s} covered ${w[4 + s]} rows of ${H}`)
-        if (w[6] !== H) fail(`the plane covered ${w[6]} rows of ${H}`)
+      const fail = (what: string) => { throw new Error(`gate: frame ${x.n}'s proof: ${what}`) }
+      for (const s of x.sides) {
+        if (w[2 * s] !== H) fail(`the lighting of side ${s} covered ${w[2 * s]} rows of ${H}`)
+        for (let c = 0; c < 3; c++) if (w[8 + 4 * s + c] !== w[2 * s + 1]) fail(`side ${s}: the cells count ${w[8 + 4 * s + c]} pixels of the lighting's ${w[2 * s + 1]} in channel ${c}`)
+        if (w[8 + 4 * s + 3] !== 3) fail(`the grid of side ${s} made ${w[8 + 4 * s + 3]} channels of 3`)
+        if (w[4 + s] !== H) fail(`the told test of side ${s} covered ${w[4 + s]} rows of ${H}`)
       }
+      if (w[6] !== H) fail(`the plane covered ${w[6]} rows of ${H}`)
       if (w[7] !== 0) fail(`${w[7]} words read before their pass wrote them`)
     }
     prepared = { n: base + outputs[count - 1]!.plan.n, shot }
-    const madeLast = halves2.at(-1)
+    const madeLast = jobs.at(-1)
     plane = madeLast !== undefined ? { n: list[madeLast]!.n, shot, tag: tagOf.get(madeLast)! } : wasPlane
-    if (halves2.length) dirty = false
-    for (const h of jobs) {
-      const x = list[h]!
-      stats.halves[x.half]++
-      if (x.half === 1) grids.set(x.n, batchGrids.get(x.n)!)
-      if (ahead.has(h)) stats.halves.ahead++
-    }
-    for (const n of grids.keys()) if (n < candidates[0]!.plan.n) grids.delete(n)
+    if (jobs.length) dirty = false
+    stats.proofs += jobs.length
     stats.batches++
     stats.outputs += count
     return read

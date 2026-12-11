@@ -10,7 +10,7 @@ import { NEAR32 } from '../../src/render/host.ts'
 import { nearest } from '../../src/record/timeline.ts'
 import { rig, writeResult } from '../rig.ts'
 import { caseOf, GATE_CASES } from './gate-golden.ts'
-import { decisionOf, verdictOf } from './gate-verdict.ts'
+import { carriedAlone, decisionOf, verdictOf } from './gate-verdict.ts'
 import { followsOf, stuckInOf, stuckOf } from './follows-model.ts'
 import { MADE_UP, madeUpAnswer, madeUpAt, TWO, twoAnswer, twoAt } from './made-up.ts'
 
@@ -62,9 +62,9 @@ afterAll(async () => { await page?.close(); await browser?.close() })
 type Result = Awaited<ReturnType<typeof gateCase>>
 const evaluate = async (power: string, name: string, compare = true, band?: number, bare = false) =>
   await page.evaluate(([p, n, c, b, x]) => (window as unknown as { gate: { gateCase: (p: string, n: string, o: undefined, c: boolean, b?: number, x?: boolean) => Promise<unknown> } }).gate.gateCase(p, n, undefined, c, b, x), [power, name, compare, band, bare] as const) as Result
-const HOLD_KINDS = ['holdsFrame', 'warpRows', 'warpColumns', 'holdsLight', 'cellMedians', 'pairBits', 'holdsTold', 'holdsBits']
-/** The proofs' ms a proof made (both halves), on the card's clock. */
-const proofMs = (cost: Result['cost']) => HOLD_KINDS.reduce((s, k) => s + (cost.ms[k] ?? 0), 0) / Math.max(1, cost.halves[2])
+const HOLD_KINDS = ['holdsFrame', 'warpRows', 'warpColumns', 'holdsLight', 'cellMedians', 'holdsGrid', 'pairBits', 'holdsTold', 'holdsBits']
+/** The proofs' ms a proof made, on the card's clock. */
+const proofMs = (cost: Result['cost']) => HOLD_KINDS.reduce((s, k) => s + (cost.ms[k] ?? 0), 0) / Math.max(1, cost.proofs)
 /** The verdict from the card's own rows (decisionOf), printed; on a lead whose moving tracks are all translations every
  * part of it the reference's, else the stop, the verdict and the words. */
 const decided = (name: string, r: Result) => {
@@ -73,6 +73,13 @@ const decided = (name: string, r: Result) => {
   console.log(`  the verdict from the card's rows: ${d.verdict} (the reference's ${c.mode}), stop row ${d.stop ?? '-'} (the reference's ${c.stop ?? '-'}): ${d.why}${d.unstopped ? `; unstopped: ${d.unstopped}` : ''}${d.loose.length ? `; moved on a track that is not a translation: ${d.loose.join('; ')}` : ''}`)
   for (const line of d.exact.slice(0, 20)) console.log(`  ${line}`)
   expect(d.exact).toEqual([])
+  // (the review of step 6, 3) a case the reference refused by carried: the card's carried refuses it alone (no dragged
+  // pair), as the reference's words say; with it emptied (an empty proof) the rows would convert it
+  const a = carriedAlone(c, r.reads)
+  if (a) {
+    console.log(`  by carried alone: ${a.carried.verdict}, stop row ${a.carried.stop ?? '-'}: ${a.carried.why}; with carried empty: ${a.empty.verdict}: ${a.empty.why}`)
+    expect([a.carried.verdict, a.carried.stop, a.carried.why]).toEqual([c.mode, c.stop, d.why])
+  }
   return d
 }
 
@@ -101,7 +108,7 @@ const judged = (power: string, name: string, r: Result, band?: number) => {
   const largest = new Map<string, number>()
   for (const x of v.loose) largest.set(x.line.split(' ')[0]!, Math.max(largest.get(x.line.split(' ')[0]!) ?? 0, x.pixels))
   console.log(`  largest within a bound: ${[...largest].map(([k, p]) => `${k} ${p}`).join(', ') || 'none'}; the longest piece of each kind (ms): ${Object.entries(cost.longestOf).map(([k, ms]) => `${k} ${ms.toFixed(1)}`).join(', ')}`)
-  console.log(`  proofs: ${r.holds.length} made (the reference's ${c.holds.length}; halves 1 ${cost.halves[1]}, 2 ${cost.halves[2]}, ahead ${cost.halves.ahead}, cuts ${cost.cuts}), ${proofMs(cost).toFixed(3)} ms a proof (${HOLD_KINDS.map((k) => `${k} ${((cost.ms[k] ?? 0) / Math.max(1, cost.halves[2])).toFixed(3)}`).join(' ')}); carried in ${r.reads.filter((x) => x.carried).length} outputs (blob up to ${Math.max(0, ...r.reads.map((x) => x.carriedMost))}); proof bytes ${JSON.stringify(cost.proofBytes)}`)
+  console.log(`  proofs: ${r.holds.length} read back (the reference's ${c.holds.length}; made ${cost.proofs}), ${proofMs(cost).toFixed(3)} ms a proof (${HOLD_KINDS.map((k) => `${k} ${((cost.ms[k] ?? 0) / Math.max(1, cost.proofs)).toFixed(3)}`).join(' ')}); carried in ${r.reads.filter((x) => x.carried).length} outputs (blob up to ${Math.max(0, ...r.reads.map((x) => x.carriedMost))}); proof bytes ${JSON.stringify(cost.proofBytes)}`)
   for (const line of [...v.exact, ...v.loose.map((x) => x.line)].slice(0, 40)) console.log(`  ${line}`)
   for (const s of r.compared) {
     for (const m of ['bad', 'ghost', 'apart', 'stuck', 'torn', 'carried'] as const) if (s.differ[m]) console.log(`  output ${s.k} ${m}: ${s.differ[m]} pixels differ, at ${s.where[m].slice(0, 12).map(([x, y, val]) => `(${x}, ${y}) ours ${val}`).join(', ')}`)
@@ -131,8 +138,8 @@ describe.skipIf(!SUBSET.length).for(['default', 'low-power'] as const)('the pass
     expect([cost.encoded.masks, cost.encoded.stuck, cost.encoded.rows, cost.encoded.windows]).toEqual([1, 1, 1, 1].map(() => r.outputs * bands))
     expect([cost.encoded.follows, cost.encoded.heldRows, cost.encoded.heldColumns]).toEqual([1, 1, 1].map(() => r.follows.length * bands))
     // (step 6) each proof's plane in as many pieces, and a proof for every frame the reference made one for
-    expect(cost.encoded.holdsBits ?? 0).toBe(cost.halves[2] * bands)
-    expect(cost.halves[2]).toBeGreaterThanOrEqual(caseOf(name).holds.length)
+    expect(cost.encoded.holdsBits ?? 0).toBe(cost.proofs * bands)
+    expect(cost.proofs).toBeGreaterThanOrEqual(caseOf(name).holds.length)
     if (power === 'low-power') expect(cost.longestWall).toBeLessThan(100)
   })
 })
@@ -144,9 +151,11 @@ describe.skipIf(!SUBSET.length).for(['default', 'low-power'] as const)('the pass
  * moved (1902-162 by 130 differences, 1901-616 by 65). */
 const ATTEMPTS = ['1901-319', '1902-162', '1901-616', '1903-812', '1899-672']
 /** The awaited submits an output past which this step stops (a round trip costs 3.7 to 5.9 ms in play), and (step 6) a
- * proof past which it stops. */
+ * proof past which it stops. An attempt's batches may take SUBMITS an output and PROOF a proof more (the review of step
+ * 6, 2): a shot with a proof every source frame (2.5 outputs a frame) is allowed 0.1 an output more by the proofs. */
 const SUBMITS = 0.1
 const PROOF = 0.25
+const allowed = (outputs: number, proofs: number) => SUBMITS + PROOF * proofs / outputs
 
 // The batches as an attempt runs them (none cut at a stored output, the store's 32 layers the only other bound), after
 // the cases above warmed the card's costs: the awaited submits an output and the longest submit, and every row judged
@@ -158,7 +167,7 @@ describe.skipIf(!SUBSET.includes('1901-288'))('the batches of an attempt', () =>
     expect(r.uncaptured).toEqual([])
     const c = r.cost
     const per = (kind: string) => ((c.ms[kind] ?? 0) / r.outputs).toFixed(3)
-    console.log(`batches 1901-288 on ${power}: ${r.outputs} outputs in ${(r.ms / 1000).toFixed(1)} s, ${c.batches} batches (${(r.outputs / c.batches).toFixed(1)} outputs a batch), ${c.submits} awaited submits (${(c.submits / r.outputs).toFixed(3)} an output); longest submit ${c.longestWall.toFixed(1)} ms (card ${c.longestGpu.toFixed(1)}); ms an output: prepare ${per('prepare')} output ${per('pan')} follows ${per('follows')} held ${per('heldRows')} ${per('heldColumns')} masks ${per('masks')} stuck ${per('stuck')} rows ${per('rows')} windows ${per('windows')}; proofs ${c.halves[2]} (halves 1 ${c.halves[1]}, ahead ${c.halves.ahead}, cuts ${c.cuts}), ${proofMs(c).toFixed(3)} ms a proof; bytes ${c.bytes}`)
+    console.log(`batches 1901-288 on ${power}: ${r.outputs} outputs in ${(r.ms / 1000).toFixed(1)} s, ${c.batches} batches (${(r.outputs / c.batches).toFixed(1)} outputs a batch), ${c.submits} awaited submits (${(c.submits / r.outputs).toFixed(3)} an output); longest submit ${c.longestWall.toFixed(1)} ms (card ${c.longestGpu.toFixed(1)}); ms an output: prepare ${per('prepare')} output ${per('pan')} follows ${per('follows')} held ${per('heldRows')} ${per('heldColumns')} masks ${per('masks')} stuck ${per('stuck')} rows ${per('rows')} windows ${per('windows')}; proofs ${c.proofs}, ${proofMs(c).toFixed(3)} ms a proof; bytes ${c.bytes}`)
     expect(r.outputs).toBe(caseOf('1901-288').instants.length)
     const v = verdictOf(caseOf('1901-288'), r.reads)
     for (const line of v.exact.slice(0, 20)) console.log(`  ${line}`)
@@ -176,11 +185,12 @@ describe.skipIf(!SUBSET.includes('1901-288'))('the batches of an attempt', () =>
     const frames = new Set(c.outputs.map((o) => nearest(o.t, c.count))).size
     const later = frames - r.cost.batches
     const v = verdictOf(c, r.reads)
-    console.log(`attempt ${name}: ${r.outputs} outputs in ${r.cost.batches} batches (${(r.outputs / r.cost.batches).toFixed(1)} outputs a batch), ${frames} source frames, at least ${later} of them on a later output of a batch; off ${v.exact.length} where none may be, within a bound ${v.loose.length}, over ${v.over.length}; awaited submits ${(r.cost.submits / r.outputs).toFixed(3)} an output; proofs ${r.cost.halves[2]} (ahead ${r.cost.halves.ahead}, cuts ${r.cost.cuts})`)
+    console.log(`attempt ${name}: ${r.outputs} outputs in ${r.cost.batches} batches (${(r.outputs / r.cost.batches).toFixed(1)} outputs a batch), ${frames} source frames, at least ${later} of them on a later output of a batch; off ${v.exact.length} where none may be, within a bound ${v.loose.length}, over ${v.over.length}; awaited submits ${(r.cost.submits / r.outputs).toFixed(3)} an output (allowed ${allowed(r.outputs, r.cost.proofs).toFixed(3)}); proofs ${r.cost.proofs}`)
     for (const line of [...v.exact, ...v.over].slice(0, 20)) console.log(`  ${line}`)
     expect(later).toBeGreaterThan(0)
     expect([v.exact, v.over]).toEqual([[], []])
     decided(name, r)
+    expect(r.cost.submits / r.outputs).toBeLessThan(allowed(r.outputs, r.cost.proofs))
   })
 
   // (step 6) What the proofs cost in awaited submits: an attempt's batches with proofs against the same card's costs
@@ -189,9 +199,9 @@ describe.skipIf(!SUBSET.includes('1901-288'))('the batches of an attempt', () =>
   it.for(['1899-672', '1903-812', '1901-616'].filter((n) => SUBSET.includes(n)))('%s on default: the awaited submits a proof adds', { timeout: 1_800_000 }, async (name) => {
     const bare = await evaluate('default', name, false, undefined, true)
     const r = await evaluate('default', name, false)
-    const proofs = r.cost.halves[2]
+    const proofs = r.cost.proofs
     const added = (r.cost.submits - bare.cost.submits) / Math.max(1, proofs)
-    console.log(`proof cost ${name}: ${r.outputs} outputs, ${proofs} proofs (halves 1 ${r.cost.halves[1]}, ahead ${r.cost.halves.ahead}, cuts ${r.cost.cuts}), ${proofMs(r.cost).toFixed(3)} ms a proof; awaited submits ${r.cost.submits} (${(r.cost.submits / r.outputs).toFixed(3)} an output) against ${bare.cost.submits} with none (${(bare.cost.submits / r.outputs).toFixed(3)}): ${added.toFixed(3)} a proof; batches ${r.cost.batches} against ${bare.cost.batches}; longest submit ${r.cost.longestWall.toFixed(1)} ms (card ${r.cost.longestGpu.toFixed(1)})`)
+    console.log(`proof cost ${name}: ${r.outputs} outputs, ${proofs} proofs, ${proofMs(r.cost).toFixed(3)} ms a proof; awaited submits ${r.cost.submits} (${(r.cost.submits / r.outputs).toFixed(3)} an output) against ${bare.cost.submits} with none (${(bare.cost.submits / r.outputs).toFixed(3)}): ${added.toFixed(3)} a proof; batches ${r.cost.batches} against ${bare.cost.batches}; longest submit ${r.cost.longestWall.toFixed(1)} ms (card ${r.cost.longestGpu.toFixed(1)})`)
     expect(proofs).toBeGreaterThanOrEqual(caseOf(name).holds.length)
     expect(added).toBeLessThan(PROOF)
   })

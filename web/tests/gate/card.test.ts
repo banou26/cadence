@@ -550,16 +550,17 @@ describe('the card on a made-up device', () => {
 // (step 6) The proof of a frame and carried on the made-up device: SHOT's lead moves 2 px a frame and an output's sample
 // lies 4 px behind its frame, so the lead carries every pixel 4 px (CARRY 3): each output reads its frame's proof.
 const carrying = (n: number, plan = translation(n)) => ({ plan: { ...plan, samples: [[1, 0, 2 * n - 4, 0, 1, 0, 0, 0, 1], ...plan.samples.slice(1)] }, tau: 0.01, shot: SHOT })
-/** a proof's half j of the batch run whole on sides 0 and 1 (the cells' counts all 0, as the lighting's) */
-const fillHold = (words: Uint32Array, j: number, half: 1 | 2) => {
+/** proof j of the batch run whole on sides 0 and 1 (no pixel lit, so the cells count none) */
+const fillHold = (words: Uint32Array, j: number) => {
   const at = holdWordsAt(j)
   words.fill(0, at, at + HOLD_WORDS)
-  if (half === 1) words.set([H, 0, H, 0], at)
-  else words.set([H, H, H], at + 4)
+  words.set([H, 0, H, 0, H, H, H, 0, 0, 0, 0, 3, 0, 0, 0, 3], at)
 }
-const HOLD_KINDS = ['holdsFrame', 'warpRows', 'warpColumns', 'holdsLight', 'cellMedians', 'pairBits', 'holdsTold', 'holdsBits'] as const
+const HOLD_KINDS = ['holdsFrame', 'warpRows', 'warpColumns', 'holdsLight', 'cellMedians', 'holdsGrid', 'pairBits', 'holdsTold', 'holdsBits'] as const
 // a 5090-like card that has read every proof's kind
-const measured = (): Costs => ({ ...fast(), ...Object.fromEntries(HOLD_KINDS.map((k) => [`${k} 1+0`, { rows: k === 'holdsFrame' ? 1 : k === 'cellMedians' ? 27 : H, ms: 0 }])) })
+const measured = (): Costs => ({
+  ...fast(), ...Object.fromEntries(HOLD_KINDS.map((k) => [k === 'holdsGrid' ? k : `${k} 1+0`, { rows: k === 'holdsFrame' || k === 'holdsGrid' ? 1 : k === 'cellMedians' ? 27 : H, ms: 0 }])),
+})
 /** each pipeline's id by its label, from the calls */
 const ids = (calls: string[]) => new Map(calls.flatMap((c) => {
   const m = /^createComputePipelineAsync #(\d+) (.+?) layout/.exec(c)
@@ -576,24 +577,23 @@ const submitsOf = (calls: string[], from: number) => {
 }
 
 describe('(step 6) the proof on a made-up device', () => {
-  it('the units: a frame\'s half 1, the submit cut, its half 2, then the outputs that read it; a later output of the frame reads the same proof', () => {
-    const h1 = { n: 5, half: 1 as const, cut: true, hold: 0, sides: [0, 1], plain: [true, false] }
-    const h2 = { n: 5, half: 2 as const, hold: 1, sides: [0, 1], plain: [true, false] }
-    const units = unitsOf([{ kind: 'pan', prepare: true, holds: [h1, h2] }, { kind: 'pan', prepare: false }])
-    expect(units.slice(0, 18).map((u) => [u.kind, u.side ?? '-', u.hold, u.cut ?? false])).toEqual([
-      ['holdsFrame', 0, 0, false], ['warpRows', 0, 0, false], ['warpColumns', 0, 0, false], ['holdsLight', 0, 0, false], ['cellMedians', 0, 0, false],
-      ['holdsFrame', 1, 0, false], ['warpRows', 1, 0, false], ['holdsLight', 1, 0, false], ['cellMedians', 1, 0, true],
-      ['holdsFrame', 0, 1, false], ['pairBits', 0, 1, false], ['holdsTold', 0, 1, false], ['holdsFrame', 1, 1, false], ['pairBits', 1, 1, false], ['holdsTold', 1, 1, false],
-      ['holdsBits', '-', 1, false], ['prepare', '-', undefined, false], ['pan', '-', undefined, false],
+  it('the units: per side the frames, the warp, the lighting, its cells and grid, the bits and the told test; the plane; then the outputs that read it', () => {
+    const h = { n: 5, hold: 0, sides: [0, 1], plain: [true, false] }
+    const units = unitsOf([{ kind: 'pan', prepare: true, holds: [h] }, { kind: 'pan', prepare: false }])
+    expect(units.slice(0, 19).map((u) => [u.kind, u.side ?? '-', u.hold])).toEqual([
+      ['holdsFrame', 0, 0], ['warpRows', 0, 0], ['warpColumns', 0, 0], ['holdsLight', 0, 0], ['cellMedians', 0, 0], ['holdsGrid', 0, 0], ['pairBits', 0, 0], ['holdsTold', 0, 0],
+      ['holdsFrame', 1, 0], ['warpRows', 1, 0], ['holdsLight', 1, 0], ['cellMedians', 1, 0], ['holdsGrid', 1, 0], ['pairBits', 1, 0], ['holdsTold', 1, 0],
+      ['holdsBits', '-', 0], ['prepare', '-', undefined], ['pan', '-', undefined], ['follows', '-', undefined],
     ])
-    // the cut ends the submit on a card that packs, whatever room is left
-    const s = nextSubmit(units, { unit: 0, y0: 0 }, measured(), room)
-    expect(s.next).toEqual({ unit: 9, y0: 0 })
+    // the grid's cost is not the tracks': it reads the cells alone
+    expect([keyOf(units[5]!), keyOf(units[6]!)]).toEqual(['holdsGrid', 'pairBits 1+0'])
+    // measured, the proof and both outputs in one submit
+    expect(nextSubmit(units, { unit: 0, y0: 0 }, measured(), room).next.unit).toBe(units.length)
     // the cells: 4 cell rows while unmeasured
     expect(spanOf(units[4]!, 0, {}, AIM)).toBe(4)
   })
 
-  it('cold: the half 1, its cells read back in the submit it ends in, then the half 2 and the output reading it (its tag the half 2\'s)', async () => {
+  it('cold: the proof, its grid made on the card from its cells (nothing of them read back), then the output reading it (its tag the proof\'s), one submit', async () => {
     const { c, words, calls, device } = await card(32, undefined, measured())
     const params: Uint32Array[] = []
     const write = device.queue.writeBuffer
@@ -602,87 +602,92 @@ describe('(step 6) the proof on a made-up device', () => {
       write(b as GPUBuffer, at as number, data as BufferSource, offset as number, size as number)
     }
     fill(words, [true])
-    fillHold(words, 0, 1)
-    fillHold(words, 1, 2)
+    fillHold(words, 0)
     const at = calls.length
     const [read] = await c.batch([carrying(5)])
     expect(read!.carried).toBe(0)
     const pipes = ids(calls)
     const subs = submitsOf(calls, at)
-    expect(subs).toHaveLength(2)
-    const sets = (s: string[], label: string) => s.filter((x) => x === `  setPipeline #${pipes.get(label)}`).length
-    // the first: the half 1 only, both sides, and the cells copied to its staging
-    expect([sets(subs[0]!, 'holds cellMedians'), sets(subs[0]!, 'holds pairBits'), sets(subs[0]!, 'gateStuck')]).toEqual([2, 0, 0])
-    const cells = calls.find((x) => x.startsWith('createBuffer #') && x.split(' ')[2] === String(MOST_HOLDS * 2 * CELLS * 4))!.split(' ')[1]
-    expect(subs[0]!.some((x) => x.startsWith(`copyBufferToBuffer ${cells} 0 to`))).toBe(true)
-    // the second: the half 2, then the output and its passes
-    const second = subs[1]!.filter((x) => x.startsWith('  setPipeline'))
-    const first = (label: string) => second.indexOf(`  setPipeline #${pipes.get(label)}`)
-    expect(first('holds pairBits')).toBeLessThan(first('holds holdsBits'))
-    expect(first('holds holdsBits')).toBeLessThan(first('gateStuck'))
-    expect([c.stats.halves[1], c.stats.halves[2], c.stats.cuts]).toEqual([1, 1, 1])
+    expect(subs).toHaveLength(1)
+    const set = subs[0]!.filter((x) => x.startsWith('  setPipeline'))
+    const all = (label: string) => set.flatMap((x, i) => (x === `  setPipeline #${pipes.get(label)}` ? [i] : []))
+    // each side's cells, then its grid, then its bits; the plane, then the output's stuck pass
+    const [cells, grid, bits] = [all('holds cellMedians'), all('holds holdsGrid'), all('holds pairBits')]
+    expect([cells.length, grid.length, bits.length]).toEqual([2, 2, 2])
+    for (const s of [0, 1]) expect(cells[s]! < grid[s]! && grid[s]! < bits[s]!).toBe(true)
+    expect(all('holds holdsBits')[0]!).toBeLessThan(all('gateStuck')[0]!)
+    // the cells stay on the card: no copy from their buffer, no grid written by the host
+    const of = (size: number) => calls.find((x) => x.startsWith('createBuffer #') && x.split(' ')[2] === String(size))!.split(' ')[1]
+    expect(calls.slice(at).filter((x) => x.startsWith(`copyBufferToBuffer ${of(MOST_HOLDS * 2 * CELLS * 4)} `) || x.startsWith(`writeBuffer ${of(MOST_HOLDS * 2 * 3 * 27 * 48 * 4)} `))).toEqual([])
+    expect(c.stats.proofs).toBe(1)
     // the tag holdsBits writes is the one the output's stuck pass reads
     const entries = params.at(-1)!
     const tags = Array.from({ length: entries.length / 64 }, (_, k) => entries.subarray(64 * k, 64 * k + 16))
     const stuck = tags.find((x) => x[10] !== 0 && x[10] !== 0xffffffff && x[0] === 0 && x[1] === H && x[5] === 1)!
     // a proof's entry (evidence.wgsl U): five floats, then y0, rows, slot, back, front, side, at (holdsBits: the tag)
-    const bits = tags.filter((x) => x[6] === H && x[10] === 3 && x[11] === stuck[10])
+    const plane = tags.filter((x) => x[6] === H && x[10] === 3 && x[11] === stuck[10])
     expect(stuck[10]).toBeGreaterThan(0)
-    expect(bits.length).toBeGreaterThan(0)
+    expect(plane.length).toBeGreaterThan(0)
     expect(c.plane).toEqual({ n: 5, tag: stuck[10] })
   })
 
-  it('another output of the frame reads the proof made before; ahead, the next frame\'s half 1 rides at the batch\'s end; its half 2 needs no cut', async () => {
+  it('(the review of step 6, 1) a measured card makes the proofs of three frames in one batch in one awaited submit', async () => {
+    const { c, words } = await card(32, undefined, measured())
+    fill(words, [true, true, true])
+    for (let j = 0; j < 3; j++) fillHold(words, j)
+    const before = c.stats.submits
+    expect(await c.batch([carrying(5), carrying(6), carrying(7)])).toHaveLength(3)
+    expect([c.stats.submits - before, c.stats.proofs]).toEqual([1, 3])
+  })
+
+  it('another output of the frame reads the proof made before; the next frame\'s proof is made in its own batch, one submit', async () => {
     const { c, words } = await card(2, undefined, measured())
     fill(words, [true])
-    fillHold(words, 0, 1)
-    fillHold(words, 1, 2)
-    // two jobs a batch (2 slots): one output, and the next frame's half 1 ahead
-    fillHold(words, 2, 1)
+    fillHold(words, 0)
+    // two jobs a batch (2 slots): one output
     expect(await c.batch([carrying(5), carrying(6)])).toHaveLength(1)
-    expect([c.stats.halves[1], c.stats.halves[2], c.stats.halves.ahead, c.stats.cuts]).toEqual([2, 1, 1, 1])
+    expect(c.stats.proofs).toBe(1)
     // frame 5 again: nothing made
     fill(words, [false])
     const before = c.stats.submits
     await c.batch([carrying(5, translation(5, 3.5))])
-    expect([c.stats.halves[1], c.stats.halves[2], c.stats.submits - before]).toEqual([2, 1, 1])
-    // frame 6: its cells came back with the batch before: its half 2, no cut, one submit
+    expect([c.stats.proofs, c.stats.submits - before]).toEqual([1, 1])
     fill(words, [true])
-    fillHold(words, 0, 2)
+    fillHold(words, 0)
     await c.batch([carrying(6)])
-    expect([c.stats.halves[1], c.stats.halves[2], c.stats.cuts, c.stats.submits - before]).toEqual([2, 2, 1, 2])
+    expect([c.stats.proofs, c.stats.submits - before, c.plane?.n]).toEqual([2, 2, 6])
   })
 
-  it('a half that did not run whole, a word read unwritten, cells that do not count the lighting, a plane of another making: the batch fails', async () => {
+  it('a pass of the proof that did not run whole, cells that do not count the lighting, a word read unwritten, a plane of another making: the batch fails', async () => {
     const cases: [string, (w: Uint32Array) => void][] = [
-      ['frame 5\'s proof, half 1: the lighting of side 1 covered 1000 rows of 1080', (w) => { w[holdWordsAt(0) + 2] = 1000 }],
-      ['frame 5\'s proof, half 1: side 0: the cells count 0 pixels of the lighting\'s 7', (w) => { w[holdWordsAt(0) + 1] = 7 }],
-      ['frame 5\'s proof, half 2: the told test of side 0 covered 0 rows of 1080', (w) => { w[holdWordsAt(1) + 4] = 0 }],
-      ['frame 5\'s proof, half 2: the plane covered 13 rows of 1080', (w) => { w[holdWordsAt(1) + 6] = 13 }],
-      ['frame 5\'s proof, half 2: 3 words read before their pass wrote them', (w) => { w[holdWordsAt(1) + 7] = 3 }],
+      ['frame 5\'s proof: the lighting of side 1 covered 1000 rows of 1080', (w) => { w[holdWordsAt(0) + 2] = 1000 }],
+      ['frame 5\'s proof: side 0: the cells count 0 pixels of the lighting\'s 7 in channel 0', (w) => { w[holdWordsAt(0) + 1] = 7 }],
+      ['frame 5\'s proof: side 1: the cells count 6 pixels of the lighting\'s 0 in channel 2', (w) => { w[holdWordsAt(0) + 14] = 6 }],
+      ['frame 5\'s proof: the grid of side 0 made 2 channels of 3', (w) => { w[holdWordsAt(0) + 11] = 2 }],
+      ['frame 5\'s proof: the told test of side 0 covered 0 rows of 1080', (w) => { w[holdWordsAt(0) + 4] = 0 }],
+      ['frame 5\'s proof: the plane covered 13 rows of 1080', (w) => { w[holdWordsAt(0) + 6] = 13 }],
+      ['frame 5\'s proof: 3 words read before their pass wrote them', (w) => { w[holdWordsAt(0) + 7] = 3 }],
       ['output 0 of the batch read a holds plane of another making in 1 bands', (w) => { w[TAGGED] = 1 }],
     ]
     for (const [error, change] of cases) {
       const { c, words } = await card(32, undefined, measured())
       fill(words, [true])
-      fillHold(words, 0, 1)
-      fillHold(words, 1, 2)
+      fillHold(words, 0)
       change(words)
       await expect(c.batch([carrying(5)])).rejects.toThrow(error)
     }
   })
 
-  it('a throw between the halves leaves nothing known: the next batch makes the half 1 again, writes every side\'s word SENT again, reads no old plane', async () => {
+  it('a batch whose proof failed leaves nothing known: the next makes the proof again, writes every side\'s word SENT again, reads no old plane', async () => {
     const { c, words, calls } = await card(32, undefined, measured())
     fill(words, [true])
-    fillHold(words, 0, 1)
-    fillHold(words, 1, 2)
-    words[holdWordsAt(1) + 6] = 0
+    fillHold(words, 0)
+    words[holdWordsAt(0) + 6] = 0
     await expect(c.batch([carrying(5)])).rejects.toThrow('the plane covered 0 rows')
     expect(c.plane).toBeUndefined()
     const sent = () => calls.filter((x) => / \d+ 16588800 /.test(x) && x.startsWith('writeBuffer')).length
     const was = { light: c.stats.encoded.holdsLight!, sent: sent() }
-    fillHold(words, 1, 2)
+    fillHold(words, 0)
     await c.batch([carrying(5)])
     expect([c.stats.encoded.holdsLight! - was.light, sent() - was.sent]).toEqual([2, 1])
     expect(c.plane?.n).toBe(5)
@@ -692,11 +697,10 @@ describe('(step 6) the proof on a made-up device', () => {
     expect(sent() - was.sent).toBe(1)
   })
 
-  it('a throw while a half 2 is encoded (its frame\'s neighbour not in the store): the plane unknown, the next makes it again', async () => {
+  it('a throw while a proof is encoded (its frame\'s neighbour not in the store): the plane unknown, the next makes it again', async () => {
     const { c, words, e } = await card(32, undefined, measured())
     fill(words, [true])
-    fillHold(words, 0, 1)
-    fillHold(words, 1, 2)
+    fillHold(words, 0)
     await c.batch([carrying(5)])
     expect(c.plane?.n).toBe(5)
     e.forget()
@@ -705,11 +709,10 @@ describe('(step 6) the proof on a made-up device', () => {
     await expect(c.batch([carrying(6)])).rejects.toThrow('frame 7 is not in the store')
     expect(c.plane).toBeUndefined()
     e.put(7, new Uint16Array(32))
-    // frame 5's cells came back with the first batch: its half 2 alone
-    fillHold(words, 0, 2)
-    const h2 = c.stats.halves[2]
+    fillHold(words, 0)
+    const made = c.stats.proofs
     await c.batch([carrying(5)])
-    expect([c.stats.halves[2] - h2, c.plane?.n]).toEqual([1, 5])
+    expect([c.stats.proofs - made, c.plane?.n]).toEqual([1, 5])
   })
 
   it('the proof\'s buffers: made at the first proof, by name, freed with the card', async () => {
@@ -719,11 +722,10 @@ describe('(step 6) the proof on a made-up device', () => {
     await c.batch([job(translation(5))])
     expect(c.proofBytes).toEqual({})
     fill(words, [true])
-    fillHold(words, 0, 1)
-    fillHold(words, 1, 2)
+    fillHold(words, 0)
     await c.batch([carrying(6)])
     const p = c.proofBytes as Record<string, number>
-    // the reference's frames two words a pixel; two sides' masks; the cells, grids and records of MOST_HOLDS halves
+    // the reference's frames two words a pixel; two sides' masks; the cells, grids and records of MOST_HOLDS proofs
     expect([p.a, p.c, p.masks, p.cells, p.grid]).toEqual([2 * W * H * 4, 2 * W * H * 4, 2 * W * H * 4, MOST_HOLDS * 2 * 2 * 3 * 27 * 48 * 4, MOST_HOLDS * 2 * 3 * 27 * 48 * 4])
     expect(c.bytes - fixed - wordsOf(1) * 4).toBe(Object.values(p).reduce((s, x) => s + x, 0))
     const live = made.filter((m) => !m.destroyed).length

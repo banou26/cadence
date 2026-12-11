@@ -4,8 +4,8 @@ import type { Matrix, Track } from '../../src/record/track.ts'
 import type { Plan } from '../../src/render/host.ts'
 
 import { farAt } from '../../src/gate/follows.ts'
-import { CARRY, carriedAt, carries, carryWords, CELLS, cellsCheck, holdsAhead, holdsBefore, IDENTITY_AT, identityRecord, jobAt, jobRecords, jobWords, othersOf, plainSides, recordAt, sidesOf } from '../../src/gate/holds.ts'
-import { CH, CW, GRID } from '../../src/gate/order.ts'
+import { CARRY, carriedAt, carries, carryWords, CELLS, holdsBefore, IDENTITY_AT, identityRecord, jobAt, jobRecords, jobWords, othersOf, plainSides, recordAt, sidesOf } from '../../src/gate/holds.ts'
+import { CH, CW, finished, GRID } from '../../src/gate/order.ts'
 import { H, W } from '../../src/host.ts'
 import { NEAR32 } from '../../src/render/host.ts'
 import { nearest } from '../../src/record/timeline.ts'
@@ -245,36 +245,107 @@ describe('the models of carried and of the plane (tests/gate/follows-model.ts), 
   })
 })
 
-describe('the cells\' check', () => {
-  const cells = (count: (k: number) => number, odd?: number) => {
-    const c = new Float32Array(CELLS)
-    for (let ch = 0; ch < 3; ch++) for (let k = 0; k < CW * CH; k++) c[2 * (ch * CW * CH + k) + 1] = ch === 2 && k === odd ? count(k) + 1 : count(k)
+// holds.wgsl holdsGrid, line by line: a channel's cells sorted (bitonic over 2048 slots of cell numbers, those that do not
+// count after the rest), the middle one's value for those that do not count, then each cell's 3 x 3 by rank
+const LAST = 0x8000
+const gridOnCard = (cells: Float32Array, at: number) => {
+  const n = CW * CH
+  const out = new Float32Array(GRID)
+  for (let ch = 0; ch < 3; ch++) {
+    const gv = new Float32Array(n), gs = new Uint32Array(2048)
+    let m = 0
+    for (let k = 0; k < 2048; k++) {
+      if (k >= n) {
+        gs[k] = k | LAST
+        continue
+      }
+      const ok = cells[at + 2 * (ch * n + k) + 1]! > 320
+      gv[k] = cells[at + 2 * (ch * n + k)]!
+      gs[k] = ok ? k : k | LAST
+      m += ok ? 1 : 0
+    }
+    const sooner = (a: number, b: number) => {
+      const la = (a & LAST) !== 0, lb = (b & LAST) !== 0
+      if (la !== lb) return lb
+      if (la) return a < b
+      return gv[a]! < gv[b]! || (gv[a] === gv[b] && a < b)
+    }
+    for (let size = 2; size <= 2048; size *= 2) {
+      for (let stride = size >> 1; stride > 0; stride >>= 1) {
+        for (let t = 0; t < 1024; t++) {
+          const i = 2 * t - (t & (stride - 1)), j = i + stride
+          const up = (i & size) === 0
+          const a = gs[i]!, b = gs[j]!
+          if (sooner(b, a) === up) {
+            gs[i] = b
+            gs[j] = a
+          }
+        }
+      }
+    }
+    const whole = m > 0 ? gv[gs[(m - 1) >> 1]!]! : 0
+    for (let j = m; j < 2048; j++) if ((gs[j]! & ~LAST) < n) gv[gs[j]! & ~LAST] = whole
+    for (let k = 0; k < n; k++) {
+      const x = k % CW, y = Math.floor(k / CW)
+      const nine: number[] = []
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) nine.push(gv[Math.min(CH - 1, Math.max(0, y + dy)) * CW + Math.min(CW - 1, Math.max(0, x + dx))]!)
+      let mid = 0
+      for (let a = 0; a < 9; a++) {
+        let rank = 0
+        for (let b = 0; b < 9; b++) if (nine[b]! < nine[a]! || (nine[b] === nine[a] && b < a)) rank++
+        if (rank === 4) mid = nine[a]!
+      }
+      out[ch * n + k] = mid
+    }
+  }
+  return out
+}
+
+describe('(the review of step 6, 1) the lighting\'s grids on the card', () => {
+  // made-up cells: medians from a few values (ties), 0 and -0 among them, counts about the bound
+  let seed = 7
+  const rand = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648
+  const cellsOf = (values: number[], valid: number) => {
+    const c = new Float32Array(2 * CELLS)
+    for (let i = 0; i < CELLS; i++) {
+      c[2 * i] = values[Math.floor(rand() * values.length)]!
+      c[2 * i + 1] = rand() < valid ? 321 + Math.floor(rand() * 1279) : Math.floor(rand() * 321)
+    }
     return c
   }
-  it('the cells count the lighting\'s pixels, in every channel alike; a cell pass that ran on part of the cells falls short', () => {
+  const bits = (f: Float32Array) => Array.from(new Uint32Array(f.buffer, f.byteOffset, f.length))
+  it('holdsGrid\'s selections are `finished`\'s to the bit: ties, 0 and -0, few cells counting, none', () => {
     expect(CELLS).toBe(2 * GRID)
-    expect(cellsCheck(cells(() => 1000), 0, 1000 * CW * CH)).toBeUndefined()
-    expect(cellsCheck(cells((k) => (k < 4 * CW ? 0 : 1000)), 0, 1000 * CW * CH)).toBe(`the cells count ${1000 * CW * (CH - 4)} pixels of the lighting's ${1000 * CW * CH}`)
-    expect(cellsCheck(cells(() => 7, 5), 0, 7 * CW * CH)).toBe('cell 5 counts 7 and 8 in channel 2')
+    const sets = [[0, -0, 0.001, -0.001], [-0, 0], [0.5, 0.25, -0.125, 3e-5, -0.75], Array.from({ length: 50 }, () => Math.fround(rand() - 0.5))]
+    for (const values of sets) {
+      for (const valid of [1, 0.9, 0.5, 0.01, 0]) {
+        const c = cellsOf(values, valid)
+        for (const at of [0, CELLS]) expect(bits(gridOnCard(c, at))).toEqual(bits(finished(c, at)))
+      }
+    }
+  })
+  it('the zero the host picks among 0 and -0 is the one the card picks', () => {
+    // channel 0's cells 0 and -0 in turn, every count over the bound
+    const c = new Float32Array(CELLS)
+    for (let k = 0; k < CW * CH; k++) {
+      c[2 * k] = k % 3 ? -0 : 0
+      c[2 * k + 1] = 1000
+    }
+    const host = bits(finished(c, 0)).slice(0, CW * CH)
+    expect(host.some((b) => b === 0x80000000) && host.some((b) => b === 0)).toBe(true)
+    expect(bits(gridOnCard(c, 0)).slice(0, CW * CH)).toEqual(host)
   })
 })
 
 describe('which proofs a batch runs', () => {
   const o = (n: number, carried = true) => ({ n, carried })
-  it('a frame\'s half 2 before its first output that reads it; half 1 first, the submit cut, where its cells are not known', () => {
-    const known = (n: number) => n === 4
-    expect(holdsBefore([o(3, false), o(4), o(4), o(5), o(5, false), o(6)], undefined, known)).toEqual([
-      [], [{ n: 4, half: 2 }], [], [{ n: 5, half: 1, cut: true }, { n: 5, half: 2 }], [], [{ n: 6, half: 1, cut: true }, { n: 6, half: 2 }],
-    ])
+  it('a frame\'s proof before its first output that reads it', () => {
+    expect(holdsBefore([o(3, false), o(4), o(4), o(5), o(5, false), o(6)], undefined)).toEqual([[], [{ n: 4 }], [], [{ n: 5 }], [], [{ n: 6 }]])
   })
   it('the plane already holding the frame: nothing again; another frame or none: made', () => {
-    expect(holdsBefore([o(4), o(4), o(5)], 4, () => true)).toEqual([[], [], [{ n: 5, half: 2 }]])
-    expect(holdsBefore([o(4)], 3, () => true)).toEqual([[{ n: 4, half: 2 }]])
-    expect(holdsBefore([o(4, false), o(4)], undefined, () => true)).toEqual([[], [{ n: 4, half: 2 }]])
-  })
-  it('ahead: the half 1 of each later frame read, once, not known and not made in the batch', () => {
-    expect(holdsAhead([o(6), o(6), o(7, false), o(8), o(9)], (n) => n === 9, new Set([8]))).toEqual([{ n: 6, half: 1 }])
-    expect(holdsAhead([o(6), o(7), o(7)], () => false, new Set())).toEqual([{ n: 6, half: 1 }, { n: 7, half: 1 }])
+    expect(holdsBefore([o(4), o(4), o(5)], 4)).toEqual([[], [], [{ n: 5 }]])
+    expect(holdsBefore([o(4)], 3)).toEqual([[{ n: 4 }]])
+    expect(holdsBefore([o(4, false), o(4)], undefined)).toEqual([[], [{ n: 4 }]])
   })
 })
 

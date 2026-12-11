@@ -153,7 +153,7 @@ export const gateCase = async (power: Power, name: string, only?: number, compar
   card.stats.longestGpu = 0
   card.stats.longestWall = 0
   card.stats.longestOf = {}
-  const s0 = { ...card.stats, ms: { ...card.stats.ms }, pieces: { ...card.stats.pieces }, encoded: { ...card.stats.encoded }, halves: { ...card.stats.halves } }
+  const s0 = { ...card.stats, ms: { ...card.stats.ms }, pieces: { ...card.stats.pieces }, encoded: { ...card.stats.encoded } }
   const reads: (Read & { k: number, t: number, kind: string })[] = []
   const compared: Stored[] = []
   const follows: { n: number, tracks: Awaited<ReturnType<typeof followsOf>> }[] = []
@@ -215,7 +215,7 @@ export const gateCase = async (power: Power, name: string, only?: number, compar
       submits: st.submits - s0.submits, batches: st.batches - s0.batches, longestGpu: st.longestGpu, longestWall: st.longestWall,
       ms: delta(st.ms, s0.ms), pieces: delta(st.pieces, s0.pieces), encoded: delta(st.encoded, s0.encoded), bytes: card.bytes, engineBytes: e.bytes,
       longestOf: { ...st.longestOf }, proofBytes: card.proofBytes,
-      halves: { 1: st.halves[1] - s0.halves[1], 2: st.halves[2] - s0.halves[2], ahead: st.halves.ahead - s0.halves.ahead }, cuts: st.cuts - s0.cuts,
+      proofs: st.proofs - s0.proofs,
     },
     costs: { ...card.costs },
     uncaptured: [...g.uncaptured],

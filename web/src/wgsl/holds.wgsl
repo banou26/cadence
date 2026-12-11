@@ -2,9 +2,9 @@
 // front track (what holds still while the lead moves, ev:403), kept where neither neighbour shows the pixel under the
 // lead's step nor under any other moving track's (ev:404-407). Compiled after arithmetic.wgsl and evidence.wgsl, whose
 // entries warpRows, warpColumns, cellMedians and pairBits run unchanged (their order goldens hold them to the bit) on
-// frames this file copies from the engine's store into fa and fc. Per neighbour m, half 1: holdsFrame (n into fa, m into
-// fc), the lead's warp of m, holdsLight, cellMedians, the cells read back and finished on the host (order.ts `finished`);
-// half 2, in a later submit: holdsFrame, pairBits, holdsTold; then holdsBits over both neighbours into the holds plane.
+// frames this file copies from the engine's store into fa and fc. Per neighbour m: holdsFrame (n into fa, m into fc), the
+// lead's warp of m, holdsLight, cellMedians, holdsGrid (the cells finished on the card), pairBits, holdsTold; then
+// holdsBits over both neighbours into the holds plane. Nothing goes to the host between them.
 //
 // A side's word in `masks` goes round: SENT (holdsBits leaves it so) -> pairBits writes its bits (1 proven, 2 follows, 4
 // inside, 8 off) -> holdsTold adds TOLD and TOLD_RAN -> holdsBits reads it and writes SENT again. holdsTold counts the
@@ -12,7 +12,9 @@
 // batch, so a pass that did not run is never read as a pixel that does not hold.
 //
 // The results, from u.p1 in the gate's results (card.ts HOLD_WORDS): [2 s] holdsLight's rows of side s, [2 s + 1] the
-// pixels it counted for the lighting, [4 + s] holdsTold's rows, [6] holdsBits' rows, [7] the faults above.
+// pixels it counted for the lighting, [4 + s] holdsTold's rows, [6] holdsBits' rows, [7] the faults above, [8 + 4 s + c]
+// the pixels side s's cells count in channel c (each must be [2 s + 1]: a cell cellMedians did not reach counts 0, the
+// cells being cleared first), [8 + 4 s + 3] holdsGrid's workgroups that ran on side s (3).
 
 @group(0) @binding(14) var<storage, read_write> hold: array<u32>;          // the gate's `follow`: the plane at HOLDS, its tag at TAG
 @group(0) @binding(15) var<storage, read_write> copied: array<u32>;        // a frame as fa and fc read it
@@ -69,6 +71,110 @@ fn holdsLight(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation
     let c = atomicLoad(&hcount);
     if (c != 0u) { atomicAdd(&hres[u.p1 + 2u * u.side + 1u], c); }
     if (w.x == 0u && w.y == 0u) { atomicAdd(&hres[u.p1 + 2u * u.side], u.rows); }
+  }
+}
+
+// layers.lighting's last steps (order.ts `finished`, which the order runs on the host) on one side's cells, at u.at, into
+// its grid at u.grid; a workgroup a channel. They only select, so the card makes them to the bit: a cell counting no more
+// than a fifth of its 1600 pixels takes the channel's median over the other cells (the lower middle; 0 when none), then
+// each cell the median of its 3 x 3 cells, the edge repeated. A median is taken in the order the host's stable sort
+// gives: by value, equal values (0 and -0 among them) by place; the channel's cells sorted so (bitonic, as cellMedians,
+// 2048 slots of cell numbers), the 3 x 3 by rank. The medians are pixel differences of the frames' working values:
+// finite, never subnormal, so the card's comparisons are the host's.
+@group(0) @binding(18) var<storage, read_write> hgrid: array<f32>;
+const GRID_CELLS: u32 = CW * CH;
+// a slot's cell does not count (or the slot has no cell): after every cell that counts, in cell order
+const LAST: u32 = 0x8000u;
+var<workgroup> gv: array<f32, GRID_CELLS>;
+var<workgroup> gs: array<u32, 2048>;
+var<workgroup> gvalid: atomic<u32>;
+var<workgroup> gsum: atomic<u32>;
+
+fn sooner(a: u32, b: u32) -> bool {
+  let la = (a & LAST) != 0u;
+  let lb = (b & LAST) != 0u;
+  if (la != lb) { return lb; }
+  if (la) { return a < b; }
+  let va = gv[a];
+  let vb = gv[b];
+  return va < vb || (va == vb && a < b);
+}
+
+@compute @workgroup_size(256)
+fn holdsGrid(@builtin(workgroup_id) w: vec3u, @builtin(local_invocation_index) l: u32) {
+  let ch = w.x;
+  if (l == 0u) {
+    atomicStore(&gvalid, 0u);
+    atomicStore(&gsum, 0u);
+  }
+  workgroupBarrier();
+  var valid = 0u;
+  var sum = 0u;
+  for (var k = l; k < 2048u; k += 256u) {
+    if (k < GRID_CELLS) {
+      let at = u.at + 2u * (ch * GRID_CELLS + k);
+      let count = cells[at + 1u];
+      let ok = count > 320.0;
+      gv[k] = cells[at];
+      gs[k] = select(k | LAST, k, ok);
+      valid += select(0u, 1u, ok);
+      sum += u32(count);
+    } else {
+      gs[k] = k | LAST;
+    }
+  }
+  atomicAdd(&gvalid, valid);
+  atomicAdd(&gsum, sum);
+  workgroupBarrier();
+  for (var size = 2u; size <= 2048u; size = size * 2u) {
+    for (var stride = size / 2u; stride > 0u; stride = stride / 2u) {
+      for (var k = 0u; k < 4u; k++) {
+        let t = l * 4u + k;
+        let i = 2u * t - (t & (stride - 1u));
+        let j = i + stride;
+        let up = (i & size) == 0u;
+        let a = gs[i];
+        let b = gs[j];
+        if (sooner(b, a) == up) {
+          gs[i] = b;
+          gs[j] = a;
+        }
+      }
+      workgroupBarrier();
+    }
+  }
+  // the first m slots hold the cells that count, in order; the rest take the middle one's value (each reads a cell
+  // that counts, each writes one that does not)
+  let m = atomicLoad(&gvalid);
+  var whole = 0.0;
+  if (m > 0u) { whole = gv[gs[(m - 1u) / 2u]]; }
+  for (var j = l; j < 2048u; j += 256u) {
+    let k = gs[j] & ~LAST;
+    if (j >= m && k < GRID_CELLS) { gv[k] = whole; }
+  }
+  workgroupBarrier();
+  for (var k = l; k < GRID_CELLS; k += 256u) {
+    let x = i32(k % CW);
+    let y = i32(k / CW);
+    var nine: array<f32, 9>;
+    for (var dy = -1; dy <= 1; dy++) {
+      for (var dx = -1; dx <= 1; dx++) {
+        nine[(dy + 1) * 3 + dx + 1] = gv[u32(clamp(y + dy, 0, i32(CH) - 1)) * CW + u32(clamp(x + dx, 0, i32(CW) - 1))];
+      }
+    }
+    var mid = 0.0;
+    for (var a = 0u; a < 9u; a++) {
+      var rank = 0u;
+      for (var b = 0u; b < 9u; b++) {
+        if (nine[b] < nine[a] || (nine[b] == nine[a] && b < a)) { rank++; }
+      }
+      if (rank == 4u) { mid = nine[a]; }
+    }
+    hgrid[u.grid + ch * GRID_CELLS + k] = mid;
+  }
+  if (l == 0u) {
+    atomicAdd(&hres[u.p1 + 8u + 4u * u.side + ch], atomicLoad(&gsum));
+    atomicAdd(&hres[u.p1 + 8u + 4u * u.side + 3u], 1u);
   }
 }
 

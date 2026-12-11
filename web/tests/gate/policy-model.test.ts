@@ -175,7 +175,10 @@ describe('decide against the model on random shots', () => {
       expect(ours).toEqual(theirs)
     }
   })
-  it('causal for every policy: a stop decided on the outputs so far is the whole attempt\'s', () => {
+  // (the verification, 2026-12-12) these random shots never reach the case where a second attempt's stop is taken back
+  // by a later clean change (policy-rules.test.ts has it): with dragged at 'skip' this test shows nothing, and `causal`
+  // stays false there
+  it('on these random shots a stop decided on the outputs so far is the whole attempt\'s (no proof for dragged at skip)', () => {
     const r = rng(23)
     for (let i = 0; i < 2000; i++) {
       const { count, outs } = randomShot(r)

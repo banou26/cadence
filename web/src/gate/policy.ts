@@ -37,7 +37,7 @@ export type Act = 'keep' | 'skip' | 'shot'
  * back, in a shot over the share dragged or in every shot with `dragEverywhere`; as 'shot' the share over the shot).
  * `edgeDeep`: the edge counts from this depth, px. `heldShare`: the fallback (the lead's rule; Infinity: never): a shot
  * plays as the original when MORE than this share of its outputs between source frames (at no whole instant) are held.
- * Both numbers count those outputs only: an output held at a whole instant (only the edge holds one) is not counted.
+ * Both numbers count those outputs only: an output held at a whole instant (the edge or a fault holds one) is not counted.
  * The fill at the edge (cli `fill`: the frame's own edge or the neighbours') and the hold of the track at its end knots
  * (cli `ends`) change PIXELS, not this decision: they are the renderer's and the track's (step 10), not read here.
  * The reference's `held_run` (a run of held outputs that falls back) is never on there and is not ported: `run` is
@@ -135,9 +135,11 @@ export type Judged = Decision & {
 }
 
 /** Whether a stop found on the outputs so far is the whole attempt's, with the same held outputs and rows before it.
- * Kept conservative: with dragged at 'skip' an attempt is scored to its end. (Since a change is read only where its
- * call closes, every hold depends only on the outputs before it; the random check in policy.test.ts finds every
- * policy's stop final.) */
+ * False with dragged at 'skip': there cli.choose makes its second attempt only when the WHOLE shot is over the share
+ * dragged, and that attempt can stop where the first did not (an output held for a tear in the first is shown in the
+ * second, its partner now held for the change), so a stop found on a prefix can be taken back by a later clean
+ * change (policy-rules.test.ts, the last case). So such an attempt is scored to its end. A stop of the FIRST attempt
+ * (`local` false) is final under every policy; attempt.ts does not use that yet (card time only). */
 export const causal = (p: Policy) => p.dragged !== 'skip'
 
 const isWhole = (t: number) => t === Math.floor(t)

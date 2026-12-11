@@ -5359,3 +5359,26 @@ card gives a pair at every closing output (not reached: the lead's candidate has
 - (2026-12-12 07:56 JST) The fallback counts as the lead decided: the held outputs between source frames over all of them; one held at a whole instant (the edge, at a shot's end) is in neither number, so 20 of 40 plus a whole instant converts.
 - The lead's candidate: 1901-479 (16 of its 32 between source frames held, 2 at whole instants) now converts; 253 convert before the fallback, 12 fall back (1899-528, 1900-417, 1901-319, 1901-36, 1901-377, 1901-480, 1901-685, 1903-677, 1904-410, 1904-493, 1904-539, 1904-720), 241 are left. Asserted; the model has the same fallback (policy-model.test.ts).
 - RUNS (Mac, 07:56 JST): `npm run check` clean; the unit project 856 passed, 42 skipped (twice); tests/gate with both golden variables 1,618 passed, 1 skipped.
+
+**The verification of the policy's repair (the lead, 2026-12-12 08:19): LAND, one claim taken back.** A third reader (no author of
+the port, its repair or the model) read evaluate-GE.py `made_up` and cli-GE.py `choose` and `_attempt` line by line,
+wrote the rules down (R1 to R11: when a change is read, what it holds and when, the running values made again, a stop
+before the change is read, the last frame, two changes in a row, a frame already holding an output, a frame with no
+output between source frames; the second attempt's bounds), and found NO DIFFERENCE between `decide`, the model and
+the Python. Its 12 hand cases, each worked out from the Python and held against the model too, are now
+tests/gate/policy-rules.test.ts. 24 mutants of the repaired code: 22 red without the golden variables; green only an
+equivalent one (a stale change can never match a later frame) and tau's scale in attempt.ts (no output has an edge
+reading yet: to test when the card gives one).
+- TAKEN BACK: "AFTER THE REPAIR, decide IS CAUSAL UNDER EVERY POLICY" above is UNTRUE with dragged at 'skip' (and no
+  dragEverywhere): the second attempt is made only when the whole shot is over the share, and it can stop where the
+  first did not. The case: torn skip, carried shot; 3.6 tears 20; the change closing at 4.8 is taken back 6 of 50;
+  6.4 tears 20 and carries 55; 10.4 carries 55: on the outputs up to 10.4 the shot is refused at 10.4, and with a
+  clean change of 0 of 50 after it the whole shot converts (the share falls under 10%, no second attempt, 6.4 stays
+  held for its tear). So `causal` STAYS and must not be deleted; its comment says why now. The random check "causal
+  for every policy" in policy-model.test.ts never reaches such a case: it shows nothing for dragged at skip.
+- Still as it is, by the lead's choice: nothing to gain is asked before the fallback (cli asks it after: the words
+  differ on a shot that is both, the verdict does not); the fallback's count and words are the lead's (see 07:56).
+- SUPERSEDED above: "13 fall back, 240 left" and the fallback counting every held output (policy1-repair's finding 3
+  and the candidate's bullet): the count is the held outputs between source frames, 12 fall back, 241 are left. And a
+  whole instant can be held by the edge anywhere a stepped track leaves a strip, or by a fault, not only at a shot's
+  end.

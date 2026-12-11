@@ -3855,3 +3855,105 @@ tests/gate with the goldens: 1,009 passed, 1 skipped.
 
 Also from the gate of 11 Dec: analyst.gpu.test.ts held `scout` strictly before `probe begun`; with no player nothing
 is awaited between the two marks, and they tied at 206 ms. The order is held, a tie allowed.
+
+## The gate's border and whole-frame rows on the card (slice 6, step 4; gate4, 2026-12-11)
+
+Built on the Mac from 07:37 to 09:50 JST; every card run below on banou-pc through the lead's card-test.sh. The names
+are the design's: src/wgsl/gate.wgsl and src/gate/card.ts.
+
+THE PASSES. gate.wgsl is compiled after arithmetic.wgsl and render.wgsl, so a pixel's `shows`, texel() and the plan are
+the render's own, read from the engine's output of the same plan right after it. One bind group layout for the three
+passes, 7 storage buffers of WebGPU's 8: 0 store, 1 table, 2 colour, 3 plan (the output's own plan slot), 7 moved, 8
+sideV (the render's), 11 mask, 12 results, 13 sums, 14 a uniform at a dynamic offset (one 256-byte entry a band: y0,
+rows, the output's results, the layers of floor(t) and floor(t) + 1).
+- `gateMasks` (store, table, colour, plan, moved, sideV, mask w, results w): the mask word, one u32 a pixel: bit 0 bad,
+  1 ghost (borderA's flags where frame n does not show the pixel, false elsewhere: design 1.3), 2 apart (the image as
+  render.at makes it, the moved frame clamped inside and sideV on the border, over tau from both frames around t in
+  float32, ev:580-582). Counts of the three bits by workgroup atomics, then one atomicAdd each.
+- `gateRows` (mask, sums w, results w): each pixel's 15 columns of the boxed bits (bad, ghost) summed, bit k into bits
+  4k to 4k + 3 (15 at most), columns past the frame 0.
+- `gateWindows` (sums, results w): each pixel's 15 row sums of its column in two lanes of 8 bits (even and odd bits, 225
+  at most), rows past the frame 0: evaluate._patch with avg_pool2d's zero padding; the most of each by workgroup
+  atomicMax, then one global atomicMax.
+- The results, 24 u32 an output: [0, 8) each mask bit's count, [8, 16) each bit's most in a window, then the rows each
+  pass covered (16 masks, 17 row sums, 18 windows). Each band adds its rows there; the host refuses an output whose
+  passes did not cover all 1,080 rows (a pass never run reads 0 rows, never a zero row).
+- `held` is left to step 5: nothing of this step reads it, and it is frame n's pixel where the mask word has bad or
+  ghost, the image else, so step 5's passes can take it per pixel from the mask word, the store and moved/sideV with no
+  buffer of its own (33 MB as vec4f). The switch of step 10 is that one line.
+
+THE BATCHES (card.ts `gateOn(g, engine, {costs, pace})`, `batch(outputs)`). An output's units: its frame prepared (when
+it changes), the engine's job (`outputOn`, new: the job and the plan slot it runs on, with a check that throws once a
+later job took the slot), then the three passes of 1,080 rows. A batch takes as many whole outputs as one submit holds
+by the estimates (AIM 30 ms, the engine's slots, CAP pieces, at most 64 outputs), else one output over several submits;
+every submit is paced, each piece its own compute pass with two stamps, every submit awaited by one map of its stamps,
+and the batch's results copied in its last. Slots: a submit's plans are written just before it is encoded and its jobs
+stay within the engine's slots, since writeBuffer lands before the submit runs; I keep the engine's 32 (24 MB more than
+8) because with 8 a batch holds at most 8 jobs, about 6 outputs (an estimate; 20.1 measured with 32), so about three
+times the awaited submits. Costs: a kind's largest piece and the slowest of its last 16 readings of that size (the
+device's first output reads 36 to 49 ms cold and as the slowest ever held every later batch to one output: 1.2 awaited
+submits an output in run t4). A card packs once the fastest of its recent whole masks passes reads under PACK_UNIT (1
+ms; by the slowest, one stalled reading stopped the 5090's packing for 16 more: 0.45 an output in t5); the integrated
+GPU's reads 4 to 5 ms, so there every piece goes alone. An unmeasured pass goes in a first band of 64 rows alone; a pass
+over the aim in bands that fit it. The API for a later step: `batch` gives each output's `Read` (counts and maxima);
+`ownOf` makes the rows this step owns (`made up`, `moved`, `ghost` by `meanOf`, `blob`, `ghost blob`); `countsOf(own,
+later)` makes moved.ts `Counts` only with every other row given as a number by a later step (`Later`: repetition, stuck,
+stuck blob, torn blob, carried blob, border blob, held back, held back twice): no row of this step alone can be judged
+as zeros.
+
+EQUALITY (tests/gate/gate.gpu.test.ts, the 16 subset cases fed frames.u16, tracks.f64, tau and the instants): every
+output's bad, ghost and apart counts and its bad and ghost window maxima, so `made up`, `moved`, `ghost` (shares by
+their hex), `blob`, `ghost blob`; the rows with no stop; the stored outputs' masks bad, ghost and apart bit for bit (18
+to 30 an attempt); the card's maxima equal to the host's `windowMost` of its own read-back masks on every stored output.
+- The 11 translation leads (1898-116, 1898-342, 1899-672, 1900-465, 1901-288, 1901-319, 1901-616, 1901-731, 1902-162,
+  1902-213, 1903-812; 2,415 outputs): the same bits, every count, share, maximum and stored mask, on both adapters where
+  run (1898-342 on the integrated GPU too). The translation was the same bits on its first run.
+- The 5 similarity leads: bad, ghost, `blob` and `ghost blob` the same on every output; only `apart` differs, by 1 to 6
+  pixels a stored mask (1 to 8 on the integrated GPU), scattered over the whole frame, not at the border (6 of the 117
+  differing pixels on the 5090 lie within 16 px of an edge, 6 of 51 on the integrated GPU): the moved picture of a
+  non-translation is float32 where the reference's positions are doubles (class 2), and a pixel whose difference to a
+  bracketing frame lies at tau flips. Outputs whose apart count differs, and the largest difference: 1899-629 14 of 65
+  (2; on the integrated GPU 12, 3), 1900-214 47 of 150 (4), 1900-496 13 of 147 (1), 1901-632 42 of 102 (3), 1904-302 4
+  of 142 (2). A pixel is 4.8e-7 of a share; the bound it meets is IDENTITY 0.005 (nothing to gain). The test bounds
+  these at 16 a mask and a count.
+
+COST, ms an output on the card's clock (stamps in Chrome's steps of 0.066 ms, so the 5090's are means of readings of 0
+or 1 step), and awaited submits:
+- RTX 5090: the gate's passes about 0.03 to 0.15 (masks), 0.015 to 0.09 (rows), 0.01 to 0.06 (windows) an output, the
+  engine's output 0.04 to 0.53. As an attempt batches them (1901-288, 823 outputs, no batch cut at a stored output, the
+  store's 32 layers the other bound): 41 batches of 20.1 outputs, 41 awaited submits, 0.050 an output (0.12 a source
+  frame), the longest 13.4 ms (6.8 on the card). In the equality runs every stored output ends a batch: 0.10 to 0.41 an
+  output there, 1.5 on 1898-342 whose first outputs taught the card its costs.
+- Integrated AMD GPU: masks 4.5 to 5.5, rows 3.1, windows 2.4 an output, the output 5.4 (pan) to 9.1 (similarity),
+  prepare 1.3 to 2.1; every piece its own submit: 4.4 to 4.5 awaited submits an output; the longest submit 33.8 ms
+  (1898-342) and 29.0 ms (1899-629), under 100.
+
+BYTES the passes add at 1,920 x 1,080 (card.ts `bytes`, 16,664,576 in all): the mask word 8,294,400 (also the engine's
+target for the output's codes, which the masks pass writes over: no codes buffer), the row sums 8,294,400, the results
+6,144 (64 outputs x 24 words), the uniform's entries 65,536 (256 bands), the stamps' resolve 4,096; and a query set of
+512 stamps. The engine is the reference's here (32 slots); an attempt's tab engine is 463.5 MB with 32 slots.
+
+LEFT FREE FOR STEPS 5 TO 7: mask bits 3 stuck, 4 torn, 5 carried (6 to 31 unused); results words 3 to 7 (counts), 11 to
+15 (maxima), 19 to 23; BOXED (a pipeline constant, now bad and ghost) takes their bits for the window maxima with no
+other change, the row sums having room for 8 bits. The layout has one storage binding left: a pass that needs more binds
+its own. `Later`'s rows and the per-change `dragged` are not made.
+
+CARD RUNS (labels; logs in out/agents/gate4/card/): t1 the translation case, failed at compile (render.wgsl already
+declares `wcount`; mended before t2); t2 1898-342 on the 5090, the same bits; t3 1899-629 on the 5090; t4 the 16 on the
+5090, 16 passed (the costs flaw seen); t5 the whole file, 20 passed, 1 failed (0.45 awaited submits an output); t6 the
+batches alone, 2 passed (0.066); gate-full the whole file at the final code: 21 passed in 232 s (the subset's names, 16
+on the 5090, 2 on the integrated GPU, the batches on the 5090, and on the integrated GPU the batches' test, which
+returns at once without CADENCE_GATE_ALL=1); render: tests/render.gpu.test.ts, 94 passed in 407 s; order:
+tests/gate/order.gpu.test.ts, 54 passed in 118 s. All 16 on the integrated GPU are behind CADENCE_GATE_ALL=1, not run.
+
+On the Mac: tests/gate/card.test.ts (36): _patch's model on made-up masks (an empty mask, a corner pixel, an 8 x 8 and a
+15 x 15 block at the corner, a full block, a 20 x 20 block, three edge rows, an edge column, two blocks apart, two
+blocks in one window, a 10 x 10 frame all set: 100, random masks against every window counted), gate.wgsl's sums line by
+line (15 fills 4 bits and 225 a lane, the unboxed bits add nothing), the rows and `countsOf`, the planner (cold, fast,
+slots, cap, a slow card, bands over the aim, an engine job over the aim, the costs kept, packing by the fastest), and
+the card on the recorder (7 storage bindings, results no pass wrote refused, a pass of 1,064 rows refused, cold piece by
+piece then a batch of 5 outputs in one submit and one map, 8 slots, destroy). Red with each rule undone, then put back:
+replicate padding, a window of 13, no slots bound, no aim bound (in the planner and in batchOf), no cap, no 64 outputs,
+always packing, packing by the slowest, no rows check, no later check, the costs keeping the last reading or every
+reading, no FIRST band, a whole pass not cut, the prepare not following a frame change; and the engine's `outputOn` with
+another plan buffer or no check (tests/render/engine.test.ts). `npm test` 588 passed, 20 skipped; `npm run check` clean.

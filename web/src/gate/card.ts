@@ -225,9 +225,14 @@ export const spanOf = (u: Unit, y0: number, costs: Costs, aim: number, band = H)
   const tracks = u.moving ? Math.max(1, u.moving[0] + u.moving[1]) : 1
   return Math.min(u.rows - y0, band, u.most ?? Infinity, per ? Math.max(1, Math.floor(aim / per)) : Math.max(1, Math.floor((u.first ?? FIRST) / tracks)))
 }
+/** A unit's `rows` at their typical reading, and at most: a unit cut in pieces by what the card holds (`most`, a call's
+ * tiles) stalls in one piece, as `packOf` prices a submit's pieces (the review of step 7, 2: every piece of a call priced
+ * at the slowest, 98 / 14 x 4.8 ms over the aim of 30, ended a batch before every call). */
 export const estOf = (u: Unit, rows: number, costs: Costs) => {
   const per = perRow(costs, u)
-  return per ? { most: per.most * rows, typical: per.typical * rows } : { most: Infinity, typical: Infinity }
+  if (!per) return { most: Infinity, typical: Infinity }
+  const typical = per.typical * rows
+  return { most: u.most ? typical + (per.most - per.typical) * Math.min(rows, u.most) : per.most * rows, typical }
 }
 /** Pieces packed in one submit, estimated together: each at its typical reading, and one of them (the one that would
  * add the most) at its slowest. A reading far over its kind's usual is a stall of the card in one piece (the 5090's
@@ -371,7 +376,7 @@ const makePipes = async (device: GPUDevice, reference: boolean): Promise<Pipes> 
 
 /** (step 7) `dragged`'s pipelines: drag.wgsl after arithmetic.wgsl and fft.wgsl (the seeds' transform, unchanged) at N =
  * TILE, each entry on its own layout ('auto'), through device.ts's cache. */
-const DRAG_ENTRIES = ['dragRowsAB', 'dragRowsC', 'dragCols', 'dragWithin', 'dragAcross', 'dragInverse', 'dragTops', 'dragMerge', 'dragDecide'] as const
+const DRAG_ENTRIES = ['dragRowsAB', 'dragRowsC', 'dragCols', 'dragWithin', 'dragAcross', 'dragInverse', 'dragTops', 'dragMerge', 'dragSpan', 'dragDecide'] as const
 type DragEntry = typeof DRAG_ENTRIES[number]
 const dragPipes = async (device: GPUDevice) => {
   const code = arithmetic + '\n' + fftWgsl + '\n' + dragWgsl
@@ -753,9 +758,9 @@ export const gateOn = async (g: Gpu, e: Engine, opt: { costs?: Costs, pace?: Pac
             r[7] = b.hann
           }
           r[12] = { buffer: params, offset: d * ENTRY, size: DRAG_BYTES }
-          if (name === 'dragRowsAB' || name === 'dragRowsC' || name === 'dragDecide') r[13] = b.ring
-          if (name === 'dragInverse' || name === 'dragTops' || name === 'dragDecide') r[15] = b.surfaces
-          if (name === 'dragTops' || name === 'dragMerge') r[16] = b.blocks
+          if (name === 'dragRowsAB' || name === 'dragRowsC' || name === 'dragSpan') r[13] = b.ring
+          if (name === 'dragInverse' || name === 'dragTops' || name === 'dragSpan' || name === 'dragDecide') r[15] = b.surfaces
+          if (name === 'dragTops' || name === 'dragMerge' || name === 'dragSpan' || name === 'dragDecide') r[16] = b.blocks
           if (name === 'dragMerge' || name === 'dragDecide') r[17] = b.records
           r[18] = results
           dragBinds.set(key, bind(device, pipes2[name], r))
@@ -765,16 +770,18 @@ export const gateOn = async (g: Gpu, e: Engine, opt: { costs?: Costs, pace?: Pac
         pass.dispatchWorkgroups(x, y, z)
       }
       const n = p.rows, bins = TILE / 2 + 1
-      go('dragRowsAB', false, TILE, n, 2)
+      // the rows' transforms two real rows each (A's with B's, C's two halves, the inverses' two halves)
+      go('dragRowsAB', false, TILE, n)
       go('dragCols', false, bins, n, 2)
       go('dragWithin', true, bins, n)
-      go('dragInverse', true, TILE, n)
+      go('dragInverse', true, TILE / 2, n)
       go('dragTops', false, 16, 16, n)
       go('dragMerge', false, n, 1)
-      go('dragRowsC', false, TILE, n)
+      go('dragRowsC', false, TILE / 2, n)
       go('dragCols', false, bins, n, 1)
       go('dragAcross', true, bins, n)
-      go('dragInverse', true, TILE, n)
+      go('dragInverse', true, TILE / 2, n)
+      go('dragSpan', false, 16, n)
       go('dragDecide', false, n, 1)
     }
     while (at.unit < units.length) {

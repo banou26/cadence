@@ -58,14 +58,14 @@ export const R = { tops: 0, there: 3, x: 6, y: 9, judged: 12, dragged: 15, textu
 /** The words of one call in the gate's results (drag.wgsl): each pass's workgroups counted where the pass begins a
  * line or a tile (CALL_PASSES, in order), then the call's dragged and judged peaks. A pass that did not run whole leaves
  * its word short and the call is refused (never read as (0, 0)). */
-export const CALL_PASSES = ['rowsAB', 'cols', 'within', 'inverse', 'tops', 'merge', 'rowsC', 'across', 'decide'] as const
+export const CALL_PASSES = ['rowsAB', 'cols', 'within', 'inverse', 'tops', 'merge', 'rowsC', 'across', 'decide', 'span'] as const
 export const CALL_WORDS = 12
-export const DRAGGED_AT = 9
-export const JUDGED_AT = 10
-/** What each pass counts in a whole call: the forward rows of A and B (a tile each), the columns of A, B and C, the two
- * inverses, then one a tile. */
+export const DRAGGED_AT = 10
+export const JUDGED_AT = 11
+/** What each pass counts in a whole call: the columns of A, B and C, the two inverses, then one a tile (the rows of A
+ * and B go in one transform). */
 export const CALL_RAN: Record<typeof CALL_PASSES[number], number> = {
-  rowsAB: 2 * TILES, cols: 3 * TILES, within: TILES, inverse: 2 * TILES, tops: TILES, merge: TILES, rowsC: TILES, across: TILES, decide: TILES,
+  rowsAB: TILES, cols: 3 * TILES, within: TILES, inverse: 2 * TILES, tops: TILES, merge: TILES, rowsC: TILES, across: TILES, decide: TILES, span: TILES,
 }
 /** The calls one batch holds at most: a call needs two outputs of one frame before it, so two calls are never at
  * consecutive outputs, and 64 outputs hold at most 32. */

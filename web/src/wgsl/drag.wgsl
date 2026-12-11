@@ -11,6 +11,8 @@
 //   dragTops, dragMerge    the PEAKS highest points of `within` no point of its circular 5 x 5 exceeds (ev:307)
 //   dragRowsC, dragCols    the spectrum of C (after) into set 0, A being done with
 //   dragAcross, dragInverse  F(C) conj(F(B)): `across` in surf
+//   dragSpan               per 4,096 points of a tile: the most of `across` and the pixels of B over 2 tau (into
+//                          `blocks`, free once the tops are merged)
 //   dragDecide             the most of `across`, each peak's `there` (its circular 3 x 3), `textured`, judged, dragged
 // Each pass counts its workgroups into the call's words (drag.ts CALL_PASSES) so that the host refuses a call any pass
 // of which did not run whole; dragDecide adds the call's dragged and judged peaks.
@@ -36,8 +38,11 @@ const W_MERGE: u32 = 5u;
 const W_ROWS_C: u32 = 6u;
 const W_ACROSS: u32 = 7u;
 const W_DECIDE: u32 = 8u;
-const W_DRAGGED: u32 = 9u;
-const W_JUDGED: u32 = 10u;
+const W_SPAN: u32 = 9u;
+const W_DRAGGED: u32 = 10u;
+const W_JUDGED: u32 = 11u;
+// the parts of a tile dragSpan reads, of 4,096 points each
+const SPANS: u32 = 16u;
 
 // t0: the piece's first tile; count: its tiles; mapA, mapB, mapC: the ring slots (offsets in floats) of the outputs
 // before, here and after; rec: the call's first record word; at: the call's first word in the results; thr2: 2 tau as
@@ -57,32 +62,62 @@ fn tileAt(t: u32) -> u32 { return (t / TCOLS) * STEP * W + (t % TCOLS) * STEP; }
 // bin x of row y of tile j's spectrum in set s
 fn binAt(s: u32, j: u32, y: u32, x: u32) -> u32 { return ((s * GROUP + j) * TS + y) * TB + x; }
 
-// row y of tile j of the map at `map`, windowed (b * win, win = hann[:, None] * hann, each product rounded, ev:280-282),
-// transformed, bins 0 .. TILE / 2 kept, into set s
-fn rowsOf(map: u32, s: u32, y: u32, j: u32, li: u32) {
+// fft.wgsl's `transform` at N = TILE = 256 with the same values (the same twiddles, the same cmul in the same order),
+// its radix 2 at every stage fixed so that a butterfly stays in registers: the general transform keeps a butterfly of
+// up to 5 points in arrays indexed at run time and divides by the stage's span. Its products by twiddle 0, (1, -0), are
+// left out: each gives its operand exactly (a zero's sign aside, which no later sum, max or comparison reads).
+fn transform256(li: u32) {
   let z = batch.zero;
-  let row = map + tileAt(drag.t0 + j) + y * W;
-  let hy = hannH[y];
-  for (var i = li; i < N; i += LANES) {
-    let x = perm[i];
-    line[i] = vec2f(prod(detail[row + x], prod(hy, hannW[x], z), z), 0.0);
+  let half = twiddle(N / 2u);
+  for (var s = 0u; s < 8u; s++) {
+    let m = 1u << s;
+    let step = N >> (s + 1u);
+    for (var g = li; g < N / 2u; g += LANES) {
+      let j = g & (m - 1u);
+      let at = ((g >> s) << (s + 1u)) + j;
+      let t0 = line[at];
+      let t1 = cmul(line[at + m], twiddle((j * step) % N), z);
+      line[at] = t0 + t1;
+      line[at + m] = t0 + cmul(t1, half, z);
+    }
+    workgroupBarrier();
   }
-  workgroupBarrier();
-  transform(li);
-  for (var i = li; i < TB; i += LANES) { sp[binAt(s, j, y, i)] = line[i]; }
 }
 
-// the rows of A (z 0, into set 0) and B (z 1, into set 1)
+// a row of tile j of the map at `map`, windowed (b * win, win = hann[:, None] * hann, each product rounded, ev:280-282)
+fn windowed(map: u32, y: u32, j: u32, x: u32) -> f32 {
+  let z = batch.zero;
+  return prod(detail[map + tileAt(drag.t0 + j) + y * W + x], prod(hannH[y], hannW[x], z), z);
+}
+
+// two real rows in one transform: row y0 of `map0` as the real part, row y1 of `map1` as the imaginary; bins 0 .. TILE / 2
+// of each (Z[k] + conj Z[-k]) / 2 and (Z[k] - conj Z[-k]) / 2i, into sets s0 and s1 (half the transforms of a row each)
+fn rowsOf(map0: u32, s0: u32, y0: u32, map1: u32, s1: u32, y1: u32, j: u32, li: u32) {
+  for (var i = li; i < N; i += LANES) {
+    let x = perm[i];
+    line[i] = vec2f(windowed(map0, y0, j, x), windowed(map1, y1, j, x));
+  }
+  workgroupBarrier();
+  transform256(li);
+  for (var k = li; k < TB; k += LANES) {
+    let a = line[k];
+    let b = line[(N - k) % N];
+    sp[binAt(s0, j, y0, k)] = vec2f(a.x + b.x, a.y - b.y) * 0.5;
+    sp[binAt(s1, j, y1, k)] = vec2f(a.y + b.y, b.x - a.x) * 0.5;
+  }
+}
+
+// row y of A (into set 0) and of B (into set 1)
 @compute @workgroup_size(64)
 fn dragRowsAB(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
-  rowsOf(select(drag.mapA, drag.mapB, wg.z == 1u), wg.z, wg.x, wg.y, li);
+  rowsOf(drag.mapA, 0u, wg.x, drag.mapB, 1u, wg.x, wg.y, li);
   if (li == 0u && wg.x == 0u) { atomicAdd(&dres[drag.at + W_ROWS_AB], 1u); }
 }
 
-// the rows of C, into set 0
+// rows y and y + TILE / 2 of C, into set 0
 @compute @workgroup_size(64)
 fn dragRowsC(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
-  rowsOf(drag.mapC, 0u, wg.x, wg.y, li);
+  rowsOf(drag.mapC, 0u, wg.x, drag.mapC, 0u, wg.x + STEP, wg.y, li);
   if (li == 0u && wg.x == 0u) { atomicAdd(&dres[drag.at + W_ROWS_C], 1u); }
 }
 
@@ -94,7 +129,7 @@ fn dragCols(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) l
   let s = wg.z;
   for (var i = li; i < N; i += LANES) { line[i] = sp[binAt(s, j, perm[i], x)]; }
   workgroupBarrier();
-  transform(li);
+  transform256(li);
   for (var i = li; i < N; i += LANES) { sp[binAt(s, j, i, x)] = line[i]; }
   if (li == 0u && x == 0u) { atomicAdd(&dres[drag.at + W_COLS], 1u); }
 }
@@ -113,7 +148,7 @@ fn crossOf(a: u32, b: u32, x: u32, j: u32, li: u32) {
     line[i] = vec2f(prod(c.x, inv, z), prod(c.y, inv, z));
   }
   workgroupBarrier();
-  transform(li);
+  transform256(li);
   for (var i = li; i < N; i += LANES) { sp[binAt(2u, j, i, x)] = line[i]; }
 }
 
@@ -131,22 +166,32 @@ fn dragAcross(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index)
   if (li == 0u && wg.x == 0u) { atomicAdd(&dres[drag.at + W_ACROSS], 1u); }
 }
 
-// the inverse's row y of tile j's cross (set 2): bins TILE / 2 + 1 .. TILE - 1 the conjugates of bins TILE / 2 - 1 .. 1,
-// the real part times 1 / TILE^2 (irfft2, fft.wgsl rowsInverse), into surf
+// bin k of row y of tile j's cross (set 2) as irfft reads it: bins TILE / 2 + 1 .. TILE - 1 the conjugates of bins
+// TILE / 2 - 1 .. 1, bins 0 and TILE / 2 real (their imaginary parts give an imaginary output alone)
+fn hermitian(j: u32, y: u32, k: u32) -> vec2f {
+  let v = sp[binAt(2u, j, y, select(N - k, k, k < TB))];
+  return select(vec2f(v.x, -v.y), v, k < TB) * select(vec2f(1.0, 1.0), vec2f(1.0, 0.0), k == 0u || k == STEP);
+}
+
+// the inverse's rows y and y + TILE / 2 of tile j's cross in one transform (X + i Y of two real outputs), each part times
+// 1 / TILE^2 (irfft2, fft.wgsl rowsInverse), into surf
 @compute @workgroup_size(64)
 fn dragInverse(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
   let y = wg.x;
   let j = wg.y;
   let z = batch.zero;
-  let base = binAt(2u, j, y, 0u);
   for (var i = li; i < N; i += LANES) {
     let k = perm[i];
-    let v = select(sp[base + N - k], sp[base + k], k < TB);
-    line[i] = select(vec2f(v.x, -v.y), v, k < TB);
+    let a = hermitian(j, y, k);
+    let b = hermitian(j, y + STEP, k);
+    line[i] = vec2f(a.x - b.y, a.y + b.x);
   }
   workgroupBarrier();
-  transform(li);
-  for (var i = li; i < N; i += LANES) { surf[(j * TS + y) * TS + i] = prod(line[i].x, batch.scale, z); }
+  transform256(li);
+  for (var i = li; i < N; i += LANES) {
+    surf[(j * TS + y) * TS + i] = prod(line[i].x, batch.scale, z);
+    surf[(j * TS + y + STEP) * TS + i] = prod(line[i].y, batch.scale, z);
+  }
   if (li == 0u && y == 0u) { atomicAdd(&dres[drag.at + W_INVERSE], 1u); }
 }
 
@@ -252,18 +297,18 @@ var<workgroup> textures: atomic<u32>;
 // a flat index's column or row folded into [-TILE / 2, TILE / 2) (ev:308)
 fn fold(v: u32) -> i32 { return i32((v + STEP) % TS) - i32(STEP); }
 
+// part wg.x of tile wg.y (rows 16 wg.x .. 16 wg.x + 15): the most of across (amax, ev:312) and the pixels of `here`'s
+// tile over 2 tau (ev:310), into blocks[(j 256 + part) NPEAKS] (a max is exact in any order, a count too)
 @compute @workgroup_size(256)
-fn dragDecide(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
-  let j = wg.x;
-  let t = drag.t0 + j;
+fn dragSpan(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
+  let j = wg.y;
   let sb = j * TS * TS;
-  let ob = drag.mapB + tileAt(t);
+  let ob = drag.mapB + tileAt(drag.t0 + j);
   if (li == 0u) { atomicStore(&textures, 0u); }
   workgroupBarrier();
-  // the most of across (amax, ev:312) and the pixels of `here`'s tile over 2 tau (ev:310)
   var m = -3.0e38;
   var c = 0u;
-  for (var p = li; p < TS * TS; p += 256u) {
+  for (var p = wg.x * 4096u + li; p < (wg.x + 1u) * 4096u; p += 256u) {
     m = max(m, surf[sb + p]);
     if (abs(detail[ob + (p / TS) * W + p % TS]) > drag.thr2) { c += 1u; }
   }
@@ -274,9 +319,24 @@ fn dragDecide(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index)
     if (li < s) { most[li] = max(most[li], most[li + s]); }
     workgroupBarrier();
   }
-  if (li != 0u) { return; }
-  let top = most[0];
-  let count = atomicLoad(&textures);
+  if (li == 0u) {
+    blocks[(j * 256u + wg.x) * NPEAKS] = vec2u(bitcast<u32>(most[0]), atomicLoad(&textures));
+    if (wg.x == 0u) { atomicAdd(&dres[drag.at + W_SPAN], 1u); }
+  }
+}
+
+@compute @workgroup_size(1)
+fn dragDecide(@builtin(workgroup_id) wg: vec3u) {
+  let j = wg.x;
+  let t = drag.t0 + j;
+  let sb = j * TS * TS;
+  var top = -3.0e38;
+  var count = 0u;
+  for (var b = 0u; b < SPANS; b++) {
+    let v = blocks[(j * 256u + b) * NPEAKS];
+    top = max(top, bitcast<f32>(v.x));
+    count += v.y;
+  }
   // the mean of a tile's 0s and 1s is exact in float32 (a sum under 2^24 times a power of two)
   let textured = f32(count) * (1.0 / f32(TS * TS)) >= drag.textured;
   let at = drag.rec + t * RECW;

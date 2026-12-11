@@ -5,9 +5,10 @@ import type { Shot } from '../../src/gate/follows.ts'
 import type { Plan } from '../../src/render/host.ts'
 import type { Image } from './drag-model.ts'
 
-import { callWordsAt, DETAIL, DONE, DRAG_FIRST, gateOn, nextSubmit, RESULT_WORDS, RESULTS, spanOf, unitsOf } from '../../src/gate/card.ts'
+import { batchOf, callWordsAt, DETAIL, DONE, DRAG_FIRST, estOf, gateOn, nextSubmit, RESULT_WORDS, RESULTS, spanOf, unitsOf } from '../../src/gate/card.ts'
 import { CALL_PASSES, CALL_RAN, callsOf, closes, DETAIL_ROWS, DRAGGED_AT, GROUP, gridOf, JUDGED_AT, PEAK, R, RECORD, slotOf, STRIDE, TEXTURED_PIXELS, TILE, TILE_COLS, TILE_ROWS, TILES } from '../../src/gate/drag.ts'
 import { AIM, CAP, FIRST } from '../../src/gate/submits.ts'
+import { STEP } from '../../src/pace.ts'
 import { f32, H, W } from '../../src/host.ts'
 import { nearest } from '../../src/record/timeline.ts'
 import { matrixOf } from '../../src/record/track.ts'
@@ -214,6 +215,23 @@ describe('the planner\'s new pieces', () => {
     const s = nextSubmit(units, { unit: 0, y0: 0 }, fast(), room)
     expect(s.next.unit).toBe(units.length)
     expect(s.pieces.filter((p) => units[p.unit]!.kind === 'drag').map((p) => [p.y0, p.rows])).toEqual(Array.from({ length: 7 }, (_, i) => [14 * i, 14]))
+  })
+
+  // (the review of step 7, 2) r16 on the 5090: a piece of 14 tiles read about 0.5 ms, the slowest of its last 16 readings
+  // 2.9 to 4.8 ms; a call priced as seven stalled pieces (34 ms, over the aim) ended a batch before every call
+  it('a call cut in pieces is priced at its typical pieces and one stall: the batch goes on past it', () => {
+    const costs: Costs = { ...fast(), drag: { rows: GROUP, ms: 4.8, seen: [...Array.from({ length: 15 }, () => 0.5), 4.8] } }
+    const drag = unitsOf([{ kind: 'pan', prepare: true, detail: true }, { kind: 'pan', prepare: false, detail: true, drag: true }]).at(-1)!
+    const e = estOf(drag, TILES, costs)
+    expect(e.typical).toBeCloseTo(TILES * (0.5 + STEP) / GROUP, 9)
+    expect(e.most).toBeCloseTo(e.typical + 4.8 - 0.5, 9)
+    // a piece alone as before: its slowest reading
+    expect(estOf(drag, GROUP, costs).most).toBeCloseTo(4.8 + STEP, 9)
+    // frames 0, 0, 1, 1, 1, 2, 2, 3, 3, 3: calls at outputs 2, 5 and 7, all three in the batch (9 outputs in the aim)
+    const frames = [0, 0, 1, 1, 1, 2, 2, 3, 3, 3]
+    const units = unitsOf(frames.map((n, k) => ({ kind: 'pan' as const, prepare: k === 0 || n !== frames[k - 1], detail: true, drag: callsOf(frames).includes(k) })))
+    expect(units.filter((u) => u.kind === 'drag').map((u) => u.output)).toEqual([2, 5, 7])
+    expect(batchOf(units, costs, room)).toBe(9)
   })
 })
 

@@ -166,8 +166,9 @@ export type At = { unit: number, y0: number }
  *   `rows` stands for them);
  * - `rows`: the largest piece among them;
  * - `seen`: the readings of those of about half its rows of work or more (CLOSE), in order, each priced at `rows`;
- * - `ms`: the slowest of `seen`. */
-export type Costs = Partial<Record<string, { rows: number, ms: number, seen?: number[], told?: (readonly [number, number])[] }>>
+ * - `ms`: the slowest of `seen`;
+ * - `packs` (masks only): whether the card packs, kept while the readings cannot tell (`packsOf`). */
+export type Costs = Partial<Record<string, { rows: number, ms: number, seen?: number[], told?: (readonly [number, number])[], packs?: boolean }>>
 /** The cost a unit is measured and planned by: its kind, and for a pass of BY_TRACKS the shot's moving tracks too, so
  * that a shot of more tracks, or of tracks that are not translations, is never planned by a simpler shot's readings
  * (it starts unmeasured: FIRST rows a track). */
@@ -258,14 +259,24 @@ export const packOf = () => {
   }
 }
 
-/** Whether the card packs pieces into one submit: once a whole masks pass reads under PACK_UNIT ms, by the fastest of its
- * `seen` priced at H rows (one reading stalled behind other work would otherwise stop the 5090's packing for RECENT
- * more). A tail of a few rows is not in `seen`: a 0 ms reading of 72 rows priced whole came to 0.92 ms (the second
- * review of step 8a, 3). The integrated GPU's packed submits ran 10 to 100 times over their estimates
- * (src/link/measure.ts), and its masks pass reads 4 to 5 ms: there every piece goes alone. */
+/** Whether the card packs pieces into one submit (the masks cost's `packs`; from its readings for a cost made by hand).
+ * The integrated GPU's packed submits ran 10 to 100 times over their estimates (src/link/measure.ts), and its masks pass
+ * reads 4 to 5 ms: there every piece goes alone. */
 export const packs = (costs: Costs) => {
   const c = costs.masks
-  return c !== undefined && pricedAt('masks', c.rows, Math.min(...(c.seen ?? [c.ms])), H) + STEP <= PACK_UNIT
+  return c !== undefined && (c.packs ?? packsOf(c))
+}
+/** The masks cost's word on packing: yes once a whole pass reads under PACK_UNIT, by the fastest of `seen` priced at H
+ * rows (one reading stalled behind other work would otherwise stop the 5090's packing for RECENT more); no once every
+ * piece of `seen` read over it as read (a piece takes no longer than its pass); else as `before`, no at first. A tail
+ * of a few rows is not in `seen` (a 0 ms reading of 72 rows priced whole came to 0.92 ms: the second review of step 8a,
+ * 3), and pieces too small to tell keep the word: a 13-row piece reads 0 or one STEP on both cards, 5.5 ms priced whole,
+ * and the passes in bands of 13 went every piece alone, 597 awaited submits an output (the card run gate3 of costs1). */
+export const packsOf = (c: NonNullable<Costs[string]>, before = false) => {
+  const seen = c.seen ?? [c.ms]
+  if (pricedAt('masks', c.rows, Math.min(...seen), H) + STEP <= PACK_UNIT) return true
+  const read = c.told ? c.told.filter(([r]) => workOf('masks', c.rows) <= CLOSE * r).map(([, m]) => m) : seen
+  return Math.min(...read) > PACK_UNIT ? false : before
 }
 
 /** The next submit from `at`: its pieces in order while they fit the aim together (`packOf`), its engine jobs within
@@ -353,7 +364,8 @@ export const learn = (costs: Costs, key: string, rows: number, ms: number) => {
   const told = [...before, [rows, ms] as const].slice(-RECENT)
   const most = Math.max(...told.map(([r]) => r))
   const seen = told.filter(([r]) => workOf(key, most) <= CLOSE * r).map(([r, m]) => pricedAt(key, r, m, most))
-  costs[key] = { rows: most, ms: Math.max(...seen), seen, told }
+  const now = { rows: most, ms: Math.max(...seen), seen, told }
+  costs[key] = key === 'masks' ? { ...now, packs: packsOf(now, c?.packs) } : now
 }
 
 // ---- the card

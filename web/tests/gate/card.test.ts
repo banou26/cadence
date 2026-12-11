@@ -533,6 +533,37 @@ describe('(the second review of step 8a) the costs of a pass cut in bands', () =
     expect([c.masks!.rows, c.masks!.ms, c.masks!.seen!.length]).toEqual([13, 0.01, RECENT - 1])
   })
 
+  // (the card run gate3 of costs1: the passes in bands of 13 on the 5090 went every piece alone, 597 awaited submits an
+  // output, their 13-row masks pieces read 0 ms, 5.5 ms priced whole)
+  it('pieces too small to tell keep the word on packing: the 5090\'s yes, the integrated GPU\'s no', () => {
+    const masks = { kind: 'masks', output: 0, rows: H, job: false } as Unit
+    const units = kinds(4)
+    for (const [whole, piece, word] of [[0.03, 0, true], [4.4, 0.05, false]] as const) {
+      const c: Costs = {}
+      for (let i = 0; i < 4; i++) learn(c, 'masks', H, whole)
+      expect(packs(c)).toBe(word)
+      for (let i = 0; i < 3 * RECENT; i++) {
+        for (let y0 = 0; y0 < H; y0 += spanOf(masks, y0, c, AIM, 13)) learn(c, 'masks', spanOf(masks, y0, c, AIM, 13), piece)
+        expect([c.masks!.rows, packs(c)]).toEqual([13, word])
+      }
+      const s = nextSubmit(units, { unit: unitAt(units, 0, 'masks'), y0: 0 }, { ...fast(), masks: c.masks }, { ...room, band: 13 })
+      expect(s.pieces.length > 1).toBe(word)
+    }
+    // and a piece's own reading over PACK_UNIT ends the yes
+    const c: Costs = {}
+    learn(c, 'masks', H, 0.03)
+    for (let i = 0; i < RECENT; i++) learn(c, 'masks', 13, 1.5)
+    expect(packs(c)).toBe(false)
+    // whole passes over it, a tail of 0 ms between them: the tail says nothing
+    const d: Costs = {}
+    learn(d, 'masks', H, 0.03)
+    for (let i = 0; i < RECENT; i++) {
+      learn(d, 'masks', H, 1.5)
+      learn(d, 'masks', 72, 0)
+    }
+    expect(packs(d)).toBe(false)
+  })
+
   // gate.wgsl's passes run ceil(rows / 16) workgroups of 16 rows: 193 rows dispatch 208, 176 rows 176
   it('a smaller piece priced whole is over what the cost\'s piece takes, the idle rows of a workgroup counted or not', () => {
     for (const idle of [1, 0]) {

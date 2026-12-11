@@ -248,6 +248,13 @@ describe('a fault of one output (its dragged pair)', () => {
     const d = run({ 4.8: { drag: [9, 10], fault: 'the card gave a dragged pair where no call closes' } }, { ...all('skip'), dragEverywhere: true })
     expect([d.verdict, held(d), d.scores.judged]).toEqual(['moved', [[4.8, 'fault', 'the card gave a dragged pair where no call closes']], 0])
   })
+  it('a stray pair is no change: the change taken back before it still holds its frame m + 1', () => {
+    // the change from frame 5 closes at 5.6 (taken back, read alone); a stray pair at the whole instant 6 is held as a
+    // fault and read as nothing, so 6.4 (frame 6) is held for the change too
+    const says = '6 of the 50 motions at this change of frame are taken back by the next frame, over 10%'
+    const d = run({ 5.6: { drag: [6, 50] }, 6: { drag: [9, 10], fault: 'stray' } }, { ...all('skip'), dragEverywhere: true })
+    expect(held(d)).toEqual([[4.8, 'dragged', says], [5.2, 'dragged', says], [5.6, 'dragged', says], [6, 'fault', 'stray'], [6.4, 'dragged', says]])
+  })
   it('a policy that holds nothing (TODAY): an error, as before', () => {
     expect(() => run({ 4.8: { fault: 'no pair' } }, TODAY)).toThrow('the output at 4.8: no pair')
   })

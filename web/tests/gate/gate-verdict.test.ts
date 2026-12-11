@@ -5,7 +5,7 @@ import type { CardFollows, CardHolds, CardRead, CardStored } from './gate-verdic
 
 import { meanOf } from '../../src/gate/order.ts'
 import { caseOf as goldenOf, GATE_CASES } from './gate-golden.ts'
-import { BOUND, decisionOf, FOLLOWS, HOLDS, LONE, verdictOf } from './gate-verdict.ts'
+import { BOUND, carriedAlone, decisionOf, FOLLOWS, HOLDS, LONE, verdictOf } from './gate-verdict.ts'
 
 // (slice 6, steps 4 and 5; the review of 89b8971, 1) The rule tests/gate/gate.gpu.test.ts holds the card's rows to, on
 // a made-up case: bad, ghost and their blobs exact on every lead (the artifact rows: a bound there would let a refused
@@ -233,6 +233,23 @@ describe.skipIf(!GATE_CASES.length)('the golden cases', () => {
       return [...d.exact, ...d.loose].map((x) => `${name}: ${x}`)
     })
     expect(off).toEqual([])
+  })
+
+  // (the review of step 6, 3) the 8 cases the reference refused by carried: their own counts with no dragged pair refuse
+  // each at the same stop in the same words, and with carried emptied (an empty proof) convert 7 of them (1899-692 stays
+  // refused by a made-up blob of 225); the two of the subset among them, which the card runs (tests/gate/gate.gpu.test.ts
+  // asks the same of its own rows)
+  it('the cases refused by carried: refused by carried alone, converted by an empty carried', () => {
+    const cases = GATE_CASES.flatMap((name) => {
+      const c = goldenOf(name)
+      const a = c.lead === null ? undefined : carriedAlone(c, goldenReads(c))
+      return a ? [{ name, c, a }] : []
+    })
+    expect(cases.map((x) => x.name).sort()).toEqual(['1899-528', '1899-672', '1899-692', '1900-156', '1900-567', '1900-61', '1902-68', '1903-812'])
+    for (const { name, c, a } of cases) expect([name, a.carried.verdict, a.carried.stop, a.carried.why]).toEqual([name, 'repeat', c.stop, `refused: ${c.reason!.replace(/^moved ruled out: /, '')}`])
+    expect(cases.filter((x) => x.a.empty.verdict === 'moved').map((x) => x.name).sort()).toEqual(['1899-528', '1899-672', '1900-156', '1900-567', '1900-61', '1902-68', '1903-812'])
+    expect(cases.find((x) => x.name === '1899-692')!.a.empty.why).toBe('refused: a patch of 225 made up pixels in a 15 px window, over 100')
+    expect(cases.filter((x) => x.c.masks).map((x) => x.name).sort()).toEqual(['1899-672', '1903-812'])
   })
 })
 

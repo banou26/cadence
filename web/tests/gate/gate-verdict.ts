@@ -215,3 +215,24 @@ export const decisionOf = (c: GateCase, reads: CardRead[]) => {
   const u = c.unstopped && judge('unstopped', NEVER, c.unstopped.rows, c.unstopped.scores, null, { why: `refused: ${c.unstopped.problem}` })
   return { plain, exact, loose, verdict: d.verdict, why: d.why, stop: d.stop, unstopped: u?.why }
 }
+
+/** (the review of step 6, 3) Whether the card's carried alone refuses a case the reference refused by carried: its rows
+ * with no `dragged` pair (none of the 16 subset cases is refused by carried alone: the two that carried refuses are over
+ * the dragged bound too, so an empty proof would leave them refused by dragged), through the host's rules; and the same
+ * rows with carried emptied, what an empty proof would give. undefined: the reference did not refuse it by carried. */
+export const carriedAlone = (c: GateCase, reads: CardRead[]) => {
+  if (!c.reason?.includes('holding still')) return undefined
+  const byK = new Map(reads.map((r) => [r.k, r]))
+  const decide = (empty: boolean) => {
+    const g = gateOf(c.count, REFERENCE)
+    const outputs: Output[] = c.outputs.map((o, k) => {
+      const r = byK.get(k)
+      if (!r) throw new Error(`output ${k} not read`)
+      return { t: o.t, ...(o.t !== Math.floor(o.t) && { counts: countsOf(ownOf(empty ? { ...r, carried: 0, carriedMost: 0 } : r)) }) }
+    })
+    for (let i = 0; i < outputs.length && !g.feed(outputs.slice(i, i + 7)); i += 7);
+    const d = g.end()
+    return { verdict: d.verdict, stop: d.stop, why: d.why }
+  }
+  return { carried: decide(false), empty: decide(true) }
+}

@@ -1,16 +1,16 @@
 import { describe, expect, it } from 'vite-plus/test'
 
 import type { Frames, Make, MovedShot, Options } from '../../src/gate/attempt.ts'
-import type { GateCard, Job, Read } from '../../src/gate/card.ts'
+import type { Costs, GateCard, Job, Read } from '../../src/gate/card.ts'
 import type { Track } from '../../src/record/track.ts'
 
 import { attempt, framesOf, lowOf, RANGE } from '../../src/gate/attempt.ts'
-import { gateOn } from '../../src/gate/card.ts'
+import { gateOn, MOST_OUTPUTS } from '../../src/gate/card.ts'
 import { callsOf } from '../../src/gate/drag.ts'
 import { PATCHES } from '../../src/gate/moved.ts'
 import { H, W } from '../../src/host.ts'
 import { FAR, planOf } from '../../src/render/host.ts'
-import { engine, LAYERS } from '../../src/render/index.ts'
+import { engine, LAYERS, SLOTS } from '../../src/render/index.ts'
 import { nearest } from '../../src/record/timeline.ts'
 import { repairOf } from '../../src/source/host.ts'
 import { curveOf } from '../../src/record/track.ts'
@@ -382,6 +382,65 @@ describe('the tab\'s device', () => {
     expect(colours).toEqual([repair])
     expect(m.made.map((o) => o?.repair)).toEqual([repair])
     expect(r.made.filter((x) => !x.destroyed)).toEqual([])
+  })
+})
+
+// (the second review of step 8a, 4) what only the awaited submits an output would show on the card, which
+// attempt.gpu.test.ts prints and holds nowhere
+describe('what the attempt hands its card and engine', () => {
+  for (const slots of [undefined, 8]) {
+    it(`the caller's costs, the same object, and the engine's slots (${slots ?? 'the player\'s'})`, async () => {
+      const r = recorder()
+      const costs: Costs = { masks: { rows: H, ms: 0.4, seen: [0.4] } }
+      const got: { costs?: Costs, slots: number }[] = []
+      const make: Make = {
+        engine,
+        card: async (_g, e, opts) => {
+          got.push({ costs: opts?.costs, slots: e.slots })
+          throw new Error('made up: no card')
+        },
+      }
+      const a = await attempt({ g: r.g, source: 'reference', table: new Float32Array(65536) }, shotOf(20), provider().frames, { make, costs, slots })
+      expect([a.stage, a.words]).toEqual(['failed', 'made up: no card'])
+      expect(got).toHaveLength(1)
+      expect(got[0]!.costs).toBe(costs)
+      expect(got[0]!.slots).toBe(slots ?? SLOTS)
+      expect(r.made.filter((x) => !x.destroyed)).toEqual([])
+    })
+  }
+
+  it('each batch is offered every output whose frames the store holds, up to MOST_OUTPUTS', async () => {
+    let most = 0
+    for (const count of [9, 33, 40, 200]) {
+      for (const px of [2, 40]) {
+        const shot = shotOf(count, [pan(count, px)])
+        const moved = { tracks: shot.tracks, lead: 0, tau: shot.tau, curves: shot.tracks.map((t) => curveOf(t)), count }
+        const m = madeUp(shot, { take: Infinity })
+        const p = provider()
+        // the frames read when each batch is asked: the store holds [L - LAYERS, L)
+        const read: number[] = []
+        const card: Make['card'] = async (g, e, opts) => {
+          const c = await m.make.card(g, e, opts)
+          const batch = c.batch
+          c.batch = (jobs) => {
+            read.push(p.ranges.at(-1)![1])
+            return batch(jobs)
+          }
+          return c
+        }
+        const a = await attempt({ g: recorder().g, source: 'reference', table: new Float32Array(65536) }, shot, p.frames, { make: { engine, card }, stop: false })
+        expect([a.stage, a.words]).toEqual(['judged', undefined])
+        m.asked.forEach((offered, i) => {
+          const next = offered.at(-1)! + 1, L = read[i]!
+          most = Math.max(most, offered.length)
+          if (offered.length === MOST_OUTPUTS || next === shot.instants.length) return
+          const [lo, hi] = framesOf(planOf(moved, shot.instants[next]!), count)
+          expect(hi >= L || lo < L - LAYERS).toBe(true)
+        })
+      }
+    }
+    // the store's 32 layers hold 52 outputs at 2.5 a frame, under MOST_OUTPUTS: the window bounds every batch here
+    expect(most).toBe(52)
   })
 })
 

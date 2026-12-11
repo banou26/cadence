@@ -453,6 +453,22 @@ describe.skipIf(!NAMES.length)('the reference\'s derivation (policy.py derive, C
   })
 })
 
+// REAL RUNS of a mixed policy (the reviewer of the reference's patch, review-ge, 2026-12-12 08:02 JST, on the card): with
+// carried at 'shot', the other checks at skip and the ends not held, the patched converter REFUSES these three attempts
+// in its first attempt (no change read alone yet, the carried drawing lasting over 50), where the author's one-pass
+// derivation converts them. The definition is the real code: cli.choose's two attempts.
+describe.skipIf(!NAMES.length)('real runs of a mixed policy: carried at shot, the rest skip, the ends not held', () => {
+  it.for(['1899-692', '1901-335', '1901-525'])('%s is refused in the first attempt for its carried drawing', (name) => {
+    const c = caseOf(ROOT, name, false)
+    const d = decide({ count: c.count, tau: c.tau }, inputsOf(c), { ...DEFAULT, carried: 'shot', heldShare: Infinity })
+    console.log(`${name}: ${d.verdict}, ${d.why}; local ${d.local}; held ${d.held.length}`)
+    expect([d.verdict, d.local, d.refuse]).toEqual(['repeat', false, 'carried'])
+    expect(d.why).toMatch(/^refused: a drawing of \d+ pixels moved though the frames show it holding still/)
+    // and with every check at skip (the candidate without its fallback) the same attempt converts
+    expect(decide({ count: c.count, tau: c.tau }, inputsOf(c), { ...DEFAULT, heldShare: Infinity }).verdict).toBe('moved')
+  })
+})
+
 describe.skipIf(!GATE_CASES.length)('TODAY through decide against gateOf(REFERENCE) on the reference\'s rows (CADENCE_GOLDEN)', () => {
   it('283 attempts', () => expect(GATE_CASES.length).toBe(283))
   it.each(GATE_CASES)('%s', (name) => {

@@ -1254,3 +1254,24 @@ def test_the_motions_taken_back_set_alone_hold_by_their_own_value(value, monkeyp
     taken = {w for m, j, b in plan.made['changes'] if (w := cli._taken(b, j))}
     assert plan.mode == 'moved' and taken and plan.made['dragged'] > cli.DRAGGED
     assert bool(plan.made.get('local')) == (value == 'skip') and bool(taken & set(plan.made['held why'])) == (value == 'skip')
+
+
+def test_with_the_edge_kept_the_edge_is_not_read_unless_a_measurement_asks(monkeypatch, device):
+    """The lead's decision of 12 Dec 2026: a check at 'keep' costs nothing in a conversion (TODAY read the seam whatever
+    the policy: up to 1.54 times main's seconds on 1904-390). `levels` reads every edge whatever the policy and changes
+    no output and no verdict."""
+    monkeypatch.setattr(cli, 'shares', lambda f, tr: [0.0, 1.0])
+    frames, tracks = staggered(2.0, device)
+    plain, read = [], []
+    seams, calls = seam.Seam, []
+    monkeypatch.setattr(seam, 'Seam', lambda *a, **k: calls.append(1) or seams(*a, **k))
+    for policy in (cli.TODAY, replace(cli.DEFAULT, edge='keep')):
+        for levels, into in ((False, plain), (True, read)):
+            calls.clear()
+            plan, attempts = written_of(frames, tracks, policy=policy) if not levels else (
+                cli.choose(frames, tracks, policy=policy, levels=True), None)
+            assert ('edges' in plan.made) == levels and bool(calls) == levels, (policy, levels)
+            into.append((plan.mode, plan.why, plan.made['held']))
+    assert plain == read
+    measured = cli.choose(frames, tracks, policy=EDGE3, levels=True)
+    assert measured.made['held'] == cli.choose(frames, tracks, policy=EDGE3).made['held'] != []

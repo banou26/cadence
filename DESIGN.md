@@ -547,9 +547,13 @@ out, and layered and planes attempts are gated as above.
 The edge of one output (`cli.edge`) is not continued where over `cli.BARE` (15) pixels in one 15 px square past frame n
 reach the edge's depth and no frame of the shot shows them within half a pixel (a strip pasted), or where a frame that
 fills it at that depth or deeper sits over `cli.OFF` (1 px) off the frame it continues at the seam (`seam.Seam`, read
-only where the seam's mismatch at no shift is over the shot's noise: within the noise no line breaks). Every output's
-edge is kept LEVEL-FREE in `made['edges']` (the bare block's most, count and depth; each fill piece's depth, reading
-and mismatch), so a level can be chosen without converting again.
+only where the seam's mismatch at no shift is over the shot's noise: within the noise no line breaks). The edge is read
+only where a check needs it: with the edge at `keep` (TODAY) neither the bare pixels nor the seam are read, and a
+conversion costs what it did before 11 Dec (review-ge measured TODAY at up to 1.54 times main's seconds, the whip pan
+1904-390, when they were read whatever the policy). A measurement asks for every reading explicitly (`choose`'s
+`levels`, as `web/tools/analysis.py` does): every output's edge is then kept LEVEL-FREE in `made['edges']` (the bare
+block's most, count and depth; each fill piece's depth, reading and mismatch, at every depth), whatever the policy, so
+a level can be chosen without converting again; it changes no output and no verdict.
 
 Where checks `skip`, the gate reads each output's row first, as if it were shown, then holds it or not, then writes it
 (`evaluate.made_up`'s `hold`; `cli._held`): a made up or stuck patch over 100, a tear over 64, or over 16 with one

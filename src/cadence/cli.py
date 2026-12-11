@@ -571,8 +571,9 @@ def _attempt(frames: Tensor, tracks: list[Track], mode: str, instants: list[floa
     scores of the piece that rules it out or else of the worst piece, the layers of the last piece, and why the mode
     is ruled out (None when it is not). A moved attempt follows `policy`; with `local` each change of source frame
     taken back holds its outputs where the policy skips that check (`choose`: a shot over the share dragged).
-    Every moved output's edge is read and kept in `made['edges']` ({t: [`_bare`, `seam.Seam.pieces`]}): the pieces at
-    the policy's depth, or with `levels` at every depth, so that any level can be judged later."""
+    Where the policy reads the edge (not 'keep'), every moved output's edge is read and kept in `made['edges']`
+    ({t: [`_bare`, `seam.Seam.pieces`]}), with the shot's noise in `made['tau']`: the pieces at the policy's depth, or
+    with `levels` at every depth whatever the policy (a measurement), so that any level can be judged later."""
     count, kind, worst, moved = len(frames), mode if mode == 'moved' else None, None, [0.0, 0]
     where = lambda p: 'this shot' if len(parts) == 1 else f'frames {p.first}-{p.last}'
     with ExitStack() as stack:
@@ -589,9 +590,10 @@ def _attempt(frames: Tensor, tracks: list[Track], mode: str, instants: list[floa
             feed = feed or (stack.enter_context(sink(kind)) if sink else lambda t, image: image)
             pol = policy if kind == 'moved' else None
             warped, edges, flagged, seen = {}, {}, {}, {}
-            drawing = renderer(kind, sub, tr, split, warped, pol, seen if pol is not None else None)
-            reader = (seam.Seam(sub, _lead(tr), lambda: evaluate.noise(sub, tr) * 255)
-                      if pol is not None and _lead(tr) is not None else None)
+            # the edge is read only where a check needs it, or for a measurement (`levels`)
+            reads = pol is not None and _lead(tr) is not None and (pol.edge != 'keep' or levels)
+            drawing = renderer(kind, sub, tr, split, warped, pol, seen if reads else None)
+            reader = seam.Seam(sub, _lead(tr), lambda: evaluate.noise(sub, tr) * 255) if reads else None
 
             def counted(t: float) -> Tensor:
                 seen.clear()
@@ -663,8 +665,9 @@ def choose(frames: Tensor, tracks: list[Track], mode: str = 'auto', instants: li
     context manager whose `feed(t, image)` takes every output of an attempt in order, up to the instant whose patch
     rules it out, and returns the image; an attempt ruled out is followed by a whole new one. A moved attempt follows
     `policy` (`Policy`, by default DEFAULT): where it skips the motions taken back and the shot is over the share dragged, it is made
-    again with each change taken back held. With `levels` every output's edge is read at every depth (for a
-    measurement: `made['edges']`).
+    again with each change taken back held. With `levels` every output's edge is read at every depth whatever the
+    policy (for a measurement: `made['edges']`; it changes no output and no verdict); without it the edge is read only
+    where the policy does not keep it.
     """
     count, policy = len(frames), DEFAULT if policy is None else policy
     instants = render.times(count) if instants is None else instants

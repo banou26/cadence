@@ -1,5 +1,5 @@
 import type { Gpu, Power } from '../src/device.ts'
-import type { Costs, Job, Read } from '../src/gate/card.ts'
+import type { Costs, GateCard, Job, Read } from '../src/gate/card.ts'
 import type { Engine } from '../src/render/index.ts'
 import type { Plan } from '../src/render/host.ts'
 import type { Track } from '../src/record/track.ts'
@@ -39,8 +39,9 @@ const gunzip = async (b: Uint8Array) =>
   new Uint8Array(await new Response(new Blob([b as BlobPart]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer())
 
 // per adapter: its device, the reference's engine (32 plan slots, the player's) and the gate's card, whose measured
-// costs carry from case to case as an analyst's would
-const kept = new Map<Power, Promise<{ g: Gpu, e: Engine, card: Awaited<ReturnType<typeof gateOn>>, costs: Costs }>>()
+// costs carry from case to case as an analyst's would; and, made when a case asks, a card on the same engine and costs
+// that cuts every pass in bands of a few rows (`band`)
+const kept = new Map<Power, Promise<{ g: Gpu, e: Engine, card: GateCard, costs: Costs, banded: Map<number, Promise<GateCard>> }>>()
 const onCard = (power: Power) => {
   if (!kept.has(power)) {
     kept.set(power, (async () => {
@@ -48,7 +49,7 @@ const onCard = (power: Power) => {
       const table = new Float32Array((await bytes('/golden/to_float.f32')).buffer)
       const e = await engine(g, 'reference', table)
       const costs: Costs = {}
-      return { g, e, card: await gateOn(g, e, { costs }), costs }
+      return { g, e, card: await gateOn(g, e, { costs }), costs, banded: new Map<number, Promise<GateCard>>() }
     })())
   }
   return kept.get(power)!
@@ -67,9 +68,13 @@ type Stored = {
 
 /** One golden case of the gate through the card on `power`: every output's counts (`only`: the outputs up to the
  * largest named, the others' counts not returned), the stored outputs' masks bit for bit, and what the card cost.
- * `compare` false: no batch ends at a stored output and no mask is read, the batches as an attempt would run them. */
-export const gateCase = async (power: Power, name: string, only?: number, compare = true) => {
-  const { g, e, card } = await onCard(power)
+ * `compare` false: no batch ends at a stored output and no mask is read, the batches as an attempt would run them.
+ * `band`: every pass cut in bands of at most that many rows, so that the band edges are compared too. */
+export const gateCase = async (power: Power, name: string, only?: number, compare = true, band?: number) => {
+  const on = await onCard(power)
+  const { g, e, costs, banded } = on
+  if (band !== undefined && !banded.has(band)) banded.set(band, gateOn(g, e, { costs, band }))
+  const card = band === undefined ? on.card : await banded.get(band)!
   const { device } = g
   e.forget()
   card.forget()
@@ -111,7 +116,7 @@ export const gateCase = async (power: Power, name: string, only?: number, compar
 
   card.stats.longestGpu = 0
   card.stats.longestWall = 0
-  const s0 = { ...card.stats, ms: { ...card.stats.ms }, pieces: { ...card.stats.pieces } }
+  const s0 = { ...card.stats, ms: { ...card.stats.ms }, pieces: { ...card.stats.pieces }, encoded: { ...card.stats.encoded } }
   const reads: (Read & { k: number, t: number, kind: string })[] = []
   const compared: Stored[] = []
   const t0 = performance.now()
@@ -161,7 +166,7 @@ export const gateCase = async (power: Power, name: string, only?: number, compar
     info: g.info, name, outputs: reads.length, reads, compared, ms,
     cost: {
       submits: st.submits - s0.submits, batches: st.batches - s0.batches, longestGpu: st.longestGpu, longestWall: st.longestWall,
-      ms: delta(st.ms, s0.ms), pieces: delta(st.pieces, s0.pieces), bytes: card.bytes, engineBytes: e.bytes,
+      ms: delta(st.ms, s0.ms), pieces: delta(st.pieces, s0.pieces), encoded: delta(st.encoded, s0.encoded), bytes: card.bytes, engineBytes: e.bytes,
     },
     costs: { ...card.costs },
     uncaptured: [...g.uncaptured],

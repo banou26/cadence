@@ -256,6 +256,19 @@ describe('the batch planner', () => {
     expect([c.rows!.rows, c.rows!.ms]).toEqual([H, 0.1])
   })
 
+  it('(the review of 89b8971, 2) a band bound: every pass in bands of at most that many rows, measured or not', () => {
+    const units = kinds(1)
+    const banded = { ...room, band: 13 }
+    expect(spanOf(units[2]!, 0, {}, AIM, 13)).toBe(13)
+    const s = nextSubmit(units, { unit: 0, y0: 0 }, fast(), banded)
+    // 1,080 rows: 83 bands of 13 and one of 1, each pass; with the prepare and the pan 254 pieces, within CAP
+    const band = Array.from({ length: 84 }, (_, i) => [i * 13, i < 83 ? 13 : 1])
+    for (const unit of [2, 3, 4]) expect(s.pieces.filter((p) => p.unit === unit).map((p) => [p.y0, p.rows])).toEqual(band)
+    expect([s.pieces.length, s.next]).toEqual([254, { unit: 5, y0: 0 }])
+    // without the bound the measured passes run whole
+    expect(nextSubmit(units, { unit: 0, y0: 0 }, fast(), room).pieces.map((p) => p.rows)).toEqual([1, 1, H, H, H])
+  })
+
   it('a cold first reading stands for RECENT readings, then ages out', () => {
     const c: Costs = {}
     learn(c, 'pan', 1, 49)
@@ -269,7 +282,7 @@ describe('the batch planner', () => {
 })
 
 // a made-up card whose clock runs 1 ns a workgroup, the reference's frames in the store, the gate's results made up
-const card = async (slots = 32) => {
+const card = async (slots = 32, band?: number) => {
   const r = recorder({ timestamps: true, rate: () => 1 })
   const buffers: { size: number, getMappedRange: () => ArrayBuffer }[] = []
   const create = r.device.createBuffer
@@ -281,7 +294,7 @@ const card = async (slots = 32) => {
   const e = await engine(r.g, 'reference', new Float32Array(65536), slots)
   for (let n = 0; n < 12; n++) e.put(n, new Uint16Array(32))
   const before = buffers.length
-  const c = await gateOn(r.g, e)
+  const c = await gateOn(r.g, e, { band })
   const results = buffers.slice(before).find((b) => b.size === MOST_OUTPUTS * RESULT_WORDS * 4)!
   const words = new Uint32Array(results.getMappedRange())
   return { ...r, e, c, words }
@@ -334,6 +347,16 @@ describe('the card on a made-up device', () => {
     await c.batch([{ plan: translation(5), tau: 0.01 }])
     const many = Array.from({ length: 12 }, (_, k) => ({ plan: translation(k % 2 ? 5 : 6), tau: 0.01 }))
     expect(await c.batch(many)).toHaveLength(4)
+  })
+
+  it('(the review of 89b8971, 2) a card of bands of 13 rows: each pass in 84 dispatches, every row covered once', async () => {
+    const { c, words, calls } = await card(32, 13)
+    for (let k = 0; k < MOST_OUTPUTS; k++) words.set([H, H, H], k * RESULT_WORDS + DONE)
+    const at = calls.length
+    await c.batch([{ plan: translation(5), tau: 0.01 }])
+    expect(calls.slice(at).filter((x) => x.startsWith('  dispatchWorkgroups 120 1')).length).toBe(3 * 84)
+    expect([c.stats.encoded.masks, c.stats.encoded.rows, c.stats.encoded.windows]).toEqual([84, 84, 84])
+    await expect(card(32, 0)).rejects.toThrow('a band of 0 rows')
   })
 
   it('destroy frees the card\'s buffers, and a batch after it throws', async () => {

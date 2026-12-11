@@ -101,8 +101,10 @@ export type Costs = Partial<Record<Kind, { rows: number, ms: number, seen?: numb
  * the 5090 where the next read under 1, and as the slowest ever it held every later batch to one output. */
 export const RECENT = 16
 /** The submit's bounds: `aim` ms, `slots` engine jobs (the engine's plan slots: every job written before its submit
- * needs its own), `cap` pieces (the query set's stamps). */
-export type Room = { aim: number, slots: number, cap: number }
+ * needs its own), `cap` pieces (the query set's stamps), and `band` the most rows of a pass's piece (H in play, where
+ * the aim alone cuts a pass; a test cuts every pass at band edges with fewer, since a measured pass runs whole on both
+ * adapters and only the first output's first bands would ever cross one). */
+export type Room = { aim: number, slots: number, cap: number, band?: number }
 
 /** An output's units: its frame prepared when the one before it was another frame, its engine job, the gate's passes. */
 export const unitsOf = (outputs: { kind: OutputKind, prepare: boolean }[]): Unit[] => outputs.flatMap((o, k) => [
@@ -116,11 +118,12 @@ const perRow = (costs: Costs, kind: Kind) => {
   const c = costs[kind]
   return c ? (c.ms + STEP) / c.rows : undefined
 }
-/** A piece's rows from y0: a job whole; a pass's band of the rows its measure fits in the aim, FIRST rows unmeasured. */
-export const spanOf = (u: Unit, y0: number, costs: Costs, aim: number) => {
+/** A piece's rows from y0: a job whole; a pass's band of the rows its measure fits in the aim, FIRST rows unmeasured,
+ * `band` rows at most. */
+export const spanOf = (u: Unit, y0: number, costs: Costs, aim: number, band = H) => {
   if (u.rows === 1) return 1
   const per = perRow(costs, u.kind)
-  return Math.min(u.rows - y0, per ? Math.max(1, Math.floor(aim / per)) : FIRST)
+  return Math.min(u.rows - y0, band, per ? Math.max(1, Math.floor(aim / per)) : FIRST)
 }
 const estOf = (u: Unit, rows: number, costs: Costs) => {
   const per = perRow(costs, u.kind)
@@ -145,7 +148,7 @@ export const nextSubmit = (units: Unit[], at: At, costs: Costs, room: Room) => {
   let { unit, y0 } = at, sum = 0, jobs = 0
   while (unit < units.length) {
     const u = units[unit]!
-    const rows = spanOf(u, y0, costs, room.aim), est = estOf(u, rows, costs)
+    const rows = spanOf(u, y0, costs, room.aim, room.band), est = estOf(u, rows, costs)
     if (pieces.length && (!together || sum + est > room.aim || jobs + (u.job ? 1 : 0) > room.slots || pieces.length >= room.cap)) break
     pieces.push({ unit, y0, rows, est })
     sum += est
@@ -220,11 +223,11 @@ const makePipes = async (device: GPUDevice, reference: boolean): Promise<Pipes> 
 export type Job = { plan: Plan, tau: number, base?: number }
 
 /** The gate's passes on one engine (its device, its store and source). `costs` the caller keeps across attempts;
- * `pace` is asked before every submit (the player's word). `batch(outputs)` takes as many of the outputs as one batch
+ * `pace` is asked before every submit (the player's word); `band` (tests) the most rows of a pass's piece (Room). `batch(outputs)` takes as many of the outputs as one batch
  * holds (their frames must be in the engine's store), runs them with every submit awaited, and gives each its counts;
  * a pass that did not cover every row, or any card error the caller's scopes catch, fails the attempt: nothing is
  * read as a zero. The card assumes it alone uses the engine's P between batches (`forget` after any other use). */
-export const gateOn = async (g: Gpu, e: Engine, opt: { costs?: Costs, pace?: Pace } = {}) => {
+export const gateOn = async (g: Gpu, e: Engine, opt: { costs?: Costs, pace?: Pace, band?: number } = {}) => {
   const { device } = g
   if (!made.has(device)) made.set(device, new Map())
   const kept = made.get(device)!
@@ -235,7 +238,8 @@ export const gateOn = async (g: Gpu, e: Engine, opt: { costs?: Costs, pace?: Pac
   }
   const { layout, pipes } = await kept.get(e.source)!
   const costs = opt.costs ?? {}
-  const room: Room = { aim: AIM, slots: e.slots, cap: CAP }
+  if (opt.band !== undefined && !(Number.isInteger(opt.band) && opt.band >= 1)) throw new Error(`gate: a band of ${opt.band} rows`)
+  const room: Room = { aim: AIM, slots: e.slots, cap: CAP, band: opt.band ?? H }
 
   const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST
   // the mask word is also the engine's target for the output's codes, which the masks pass then writes over
@@ -251,8 +255,10 @@ export const gateOn = async (g: Gpu, e: Engine, opt: { costs?: Costs, pace?: Pac
   let destroyed = false
   const stats = {
     batches: 0, outputs: 0, submits: 0, waitMs: 0, longestGpu: 0, longestWall: 0,
-    /** the card's ms of each kind summed, and its pieces */
+    /** the card's ms of each kind summed, and its pieces measured */
     ms: {} as Partial<Record<Kind, number>>, pieces: {} as Partial<Record<Kind, number>>,
+    /** every piece of each kind encoded, measured or not */
+    encoded: {} as Partial<Record<Kind, number>>,
   }
 
   const kindOf = (plan: Plan): OutputKind => (!plan.lead.translation ? 'zoom' : e.movedOf(plan) === e.sides.P ? 'still' : 'pan')
@@ -282,6 +288,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: { costs?: Costs, pace?: Pac
       s.pieces.forEach((p, i) => {
         const u = units[p.unit]!
         const o = outputs[u.output]!
+        stats.encoded[u.kind] = (stats.encoded[u.kind] ?? 0) + 1
         const pass = enc.beginComputePass(query ? { timestampWrites: { querySet: query, beginningOfPassWriteIndex: 2 * i, endOfPassWriteIndex: 2 * i + 1 } } : undefined)
         if (u.kind === 'prepare') {
           run(e.prepare(o.plan.n, o.base), pass)

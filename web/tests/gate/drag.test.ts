@@ -1,0 +1,408 @@
+import { describe, expect, it } from 'vite-plus/test'
+
+import type { Costs } from '../../src/gate/card.ts'
+import type { Shot } from '../../src/gate/follows.ts'
+import type { Plan } from '../../src/render/host.ts'
+import type { Image } from './drag-model.ts'
+
+import { callWordsAt, DETAIL, DONE, DRAG_FIRST, gateOn, nextSubmit, RESULT_WORDS, RESULTS, spanOf, unitsOf } from '../../src/gate/card.ts'
+import { CALL_PASSES, CALL_RAN, callsOf, closes, DETAIL_ROWS, DRAGGED_AT, GROUP, gridOf, JUDGED_AT, PEAK, R, RECORD, slotOf, STRIDE, TEXTURED_PIXELS, TILE, TILE_COLS, TILE_ROWS, TILES } from '../../src/gate/drag.ts'
+import { AIM, CAP, FIRST } from '../../src/gate/submits.ts'
+import { f32, H, W } from '../../src/host.ts'
+import { nearest } from '../../src/record/timeline.ts'
+import { matrixOf } from '../../src/record/track.ts'
+import { engine } from '../../src/render/index.ts'
+import { translation } from '../render/plans.ts'
+import { recorder } from '../render/recorder.ts'
+import { compareCall, GOLDEN_TILE } from './drag-compare.ts'
+import { decideTile, detailOf, draggedOf, fold, poolAt, texturedOf, topsOf } from './drag-model.ts'
+import { caseOf, GATE_CASES } from './gate-golden.ts'
+
+// (slice 6, step 7) `dragged` (evaluate.dragged, ev:290-313, and the lines of made_up that call it, ev:561-563), what the
+// Mac can hold: the tiles' places, which outputs a call takes and where it closes, the model of a call on made-up tiles
+// and its every bound (tests/gate/drag-model.ts, what src/wgsl/drag.wgsl is read against), the planner's new pieces,
+// the card's calls and results on a made-up card, and the comparison of a call's tiles the GPU test makes. What the card
+// computes is held by tests/gate/gate.gpu.test.ts.
+
+describe('the tiles (ev:275): 256 px, half overlapping', () => {
+  it('98 at 1,920 x 1,080: 7 rows by 14 columns, 128 px apart; the last column ends at the frame\'s edge, the last row at 1,024', () => {
+    const g = gridOf(W, H)
+    expect([g.rows, g.cols, g.tiles, TILE_ROWS, TILE_COLS, TILES, STRIDE]).toEqual([7, 14, 98, 7, 14, 98, 128])
+    expect([g.origin(0), g.origin(1), g.origin(13), g.origin(14), g.origin(97)]).toEqual([[0, 0], [128, 0], [1664, 0], [0, 128], [1664, 768]])
+    expect([g.origin(13)[0] + TILE, g.origin(97)[1] + TILE, DETAIL_ROWS]).toEqual([W, 1024, 1024])
+    // (H - TILE) / STRIDE = 6.4: an eighth row would end at 1,152, past the frame
+    expect(gridOf(W, 1152).rows).toBe(8)
+    expect([gridOf(255, 1080).tiles, gridOf(256, 256).tiles, gridOf(384, 384).tiles]).toEqual([0, 1, 4])
+  })
+
+  it('a tile is textured from 656 pixels over 2 tau (656 / 65,536 >= float32(0.01)), strictly over', () => {
+    expect(TEXTURED_PIXELS).toBe(656)
+    const tau = 0.01, thr = f32(2 * tau)
+    const tile = (n: number, v = 1) => Float32Array.from({ length: TILE * TILE }, (_, i) => (i < n ? v : 0))
+    expect([texturedOf(tile(656), tau).textured, texturedOf(tile(655), tau).textured]).toEqual([true, false])
+    // a value at 2 tau itself is not over it; a negative one counts by its size
+    expect([texturedOf(tile(700, thr), tau).count, texturedOf(tile(700, -1), tau).textured]).toEqual([0, true])
+  })
+})
+
+describe('which outputs a call takes (ev:561-562): k - 2 and k - 1 of one source frame, k of another, whole instants too', () => {
+  it('the start of a shot, frames of two and three outputs, a whole instant, the outputs past the end', () => {
+    // 2.5 outputs a frame from 24000/1001 to 60000/1001, the first half a frame before the shot (count 6)
+    const ts = Array.from({ length: 16 }, (_, k) => (k * 2) / 5 - 0.4)
+    const ns = ts.map((t) => nearest(t, 6))
+    expect(ns).toEqual([0, 0, 0, 1, 1, 2, 2, 2, 3, 3, 4, 4, 4, 5, 5, 5])
+    // frame 0's three outputs (the first at -0.4, then the whole instant 0): the call at 3 takes outputs 1 and 2 of
+    // frame 0 and the first of frame 1; frame 1's two give the call at 5; frame 2's whole instant (output 6, t = 2) is
+    // the first of the two the call at 8 takes; nothing after frame 5's first output: the outputs past the end stay
+    // frame 5
+    expect(callsOf(ns)).toEqual([3, 5, 8, 10, 13])
+    expect(ts[6]).toBe(2)
+    expect([closes((k) => ns[k]!, 0), closes((k) => ns[k]!, 1), closes((k) => ns[k]!, 4)]).toEqual([false, false, false])
+    // a frame of one output: no call closes after it (the two before are of two frames)
+    expect(callsOf([0, 0, 1, 2, 2, 3])).toEqual([2, 5])
+  })
+
+  it.skipIf(!GATE_CASES.length)('every golden case: the calls close where the reference\'s did (CADENCE_GOLDEN)', () => {
+    let calls = 0
+    for (const name of GATE_CASES) {
+      const c = caseOf(name)
+      const mine = callsOf(c.instants.map((t) => nearest(t, c.count)))
+      expect([name, mine]).toEqual([name, c.drags.map((d) => d.output)])
+      calls += mine.length
+    }
+    console.log(`the calls of ${GATE_CASES.length} cases: ${calls}, each where the reference's closed`)
+  })
+})
+
+// made-up frames of one tile: a texture of gray values, its copies moved circularly by whole pixels
+const texture = (seed: number) => {
+  let s = seed
+  return Float32Array.from({ length: TILE * TILE }, () => ((s = (Math.imul(s, 1103515245) + 12345) >>> 0) >>> 8) / 2 ** 24)
+}
+const moved = (v: Float32Array, dx: number, dy: number): Image => {
+  const m = Float32Array.from(v, (_, i) => v[(((Math.floor(i / TILE) - dy) % TILE + TILE) % TILE) * TILE + ((i % TILE - dx) % TILE + TILE) % TILE]!)
+  return { w: TILE, h: TILE, c: [m, m, m] }
+}
+
+describe('the detail (ev:273-274; gate.wgsl gateDetail)', () => {
+  it('the channels\' sum times float32(1 / 3), less the 9 x 9 mean of the pixels inside the frame', () => {
+    const w = 12, h = 10
+    const plane = (v: number) => Float32Array.from({ length: w * h }, (_, i) => (i === 0 ? v : 0))
+    const im: Image = { w, h, c: [plane(f32(0.3)), plane(f32(0.6)), plane(f32(0.9))] }
+    const y = f32(f32(f32(f32(0.3) + f32(0.6)) + f32(0.9)) * f32(1 / 3))
+    const d = detailOf(im)
+    // the corner's window holds 5 x 5 pixels of the frame, (4, 4)'s 9 x 9, (8, 8)'s none of the bright one
+    expect([d[0], d[1], d[4 * w + 4], d[8 * w + 8]]).toEqual([f32(y - f32(y / 25)), f32(0 - f32(y / 30)), f32(0 - f32(y / 81)), 0])
+    expect(y).not.toBe(f32(f32(f32(0.3) + f32(0.6)) + f32(0.9)) / 3)
+    // only the rows asked
+    expect(detailOf(im, 3).length).toBe(3 * w)
+  })
+})
+
+describe('the model of a call (tests/gate/drag-model.ts) on made-up tiles', () => {
+  const T = texture(7), tau = 0.01
+  it('a motion of (3, 2) the next frame continues: judged, not dragged', { timeout: 60_000 }, () => {
+    const d = draggedOf(moved(T, 0, 0), moved(T, 3, 2), moved(T, 6, 4), tau)
+    const p = d.tiles[0]!.peaks[0]!
+    console.log(`continued: tops ${d.tiles[0]!.peaks.map((q) => q.tops.toFixed(4)).join(' ')}, there ${p.there.toFixed(4)} of ${d.tiles[0]!.most.toFixed(4)}`)
+    expect([p.x, p.y, p.judged, p.dragged]).toEqual([3, 2, true, false])
+    expect([d.dragged, d.judged]).toEqual([0, 1])
+  })
+
+  it('a motion of (3, 2) the next frame takes back: judged and dragged', { timeout: 60_000 }, () => {
+    const d = draggedOf(moved(T, 0, 0), moved(T, 3, 2), moved(T, 0, 0), tau)
+    const p = d.tiles[0]!.peaks[0]!
+    console.log(`taken back: there ${p.there.toFixed(4)} of ${d.tiles[0]!.most.toFixed(4)}`)
+    expect([p.x, p.y, p.judged, p.dragged]).toEqual([3, 2, true, true])
+    expect([d.dragged, d.judged]).toEqual([1, 1])
+  })
+
+  it('a motion to the left and up, folded: (-5, -1)', { timeout: 60_000 }, () => {
+    const d = draggedOf(moved(T, 0, 0), moved(T, -5, -1), moved(T, 0, 0), tau)
+    expect([d.tiles[0]!.peaks[0]!.x, d.tiles[0]!.peaks[0]!.y, d.dragged, d.judged]).toEqual([-5, -1, 1, 1])
+  })
+
+  it('no motion: the peak at the origin is not judged; a flat tile, or one under 2 tau, is not textured: nothing judged', { timeout: 60_000 }, () => {
+    const still = draggedOf(moved(T, 0, 0), moved(T, 0, 0), moved(T, 4, 0), tau)
+    expect([still.tiles[0]!.peaks[0]!.x, still.tiles[0]!.peaks[0]!.y, still.tiles[0]!.peaks[0]!.judged]).toEqual([0, 0, false])
+    const plane = (f: (i: number) => number): Image => {
+      const v = Float32Array.from({ length: TILE * TILE }, (_, i) => f(i))
+      return { w: TILE, h: TILE, c: [v, v, v] }
+    }
+    const flat = plane(() => 0.5)
+    const d = draggedOf(flat, flat, flat, tau)
+    expect([d.tiles[0]!.textured, d.dragged, d.judged]).toEqual([false, 0, 0])
+    const faint = (dx: number) => plane((i) => 0.5 + 0.004 * T[((i % TILE - dx + TILE) % TILE) + Math.floor(i / TILE) * TILE]!)
+    const f = draggedOf(faint(0), faint(3), faint(0), tau)
+    expect([f.tiles[0]!.textured, f.tiles[0]!.peaks[0]!.x, f.dragged, f.judged]).toEqual([false, 3, 0, 0])
+  })
+
+  it('a frame under a tile: no tile, (0, 0)', () => {
+    const z = () => new Float32Array(255 * 300)
+    const small: Image = { w: 255, h: 300, c: [z(), z(), z()] }
+    expect(draggedOf(small, small, small, tau)).toEqual({ dragged: 0, judged: 0, tiles: [] })
+  })
+})
+
+describe('a tile\'s decisions at each bound (ev:307-313; drag.wgsl dragTops, dragDecide)', () => {
+  const at = (x: number, y: number) => ((y + TILE) % TILE) * TILE + (x + TILE) % TILE
+  // across: 0.01 everywhere, its most 1 far from every peak; a value v at (x, y)
+  const acrossOf = (set: [number, number, number][] = []) => {
+    const a = new Float32Array(TILE * TILE).fill(0.01)
+    a[at(100, 100)] = 1
+    for (const [x, y, v] of set) a[at(x, y)] = v
+    return a
+  }
+  it('PEAK: a height of float32(0.08) is judged, the float32 under it not', () => {
+    const p = f32(PEAK), under = f32(p - 2 ** -27)
+    expect(under).toBeLessThan(p)
+    const d = decideTile([1, p, under], [at(1, 0), at(2, 0), at(3, 0)], acrossOf(), true)
+    expect(d.peaks.map((q) => q.judged)).toEqual([true, true, false])
+  })
+
+  it('the shift: from one pixel on either axis; the origin not; the fold puts 128 at -128', () => {
+    const d = decideTile([1, 0.5, 0.5], [at(0, 0), at(0, -1), at(1, 0)], acrossOf(), true)
+    expect(d.peaks.map((q) => [q.x, q.y, q.judged])).toEqual([[0, 0, false], [0, -1, true], [1, 0, true]])
+    expect([fold(128), fold(127), fold(255), fold(0)]).toEqual([-128, 127, -1, 0])
+  })
+
+  it('not textured: nothing judged, whatever the peaks', () => {
+    expect(decideTile([1, 0.5, 0.2], [at(1, 0), at(2, 0), at(3, 0)], acrossOf(), false).peaks.map((q) => q.judged)).toEqual([false, false, false])
+  })
+
+  it('dragged: there / most(across) strictly under 0.5 top / tops[0]; `there` the circular 3 x 3 at the peak\'s place', () => {
+    // tops[0] 1 and two tops of 0.5: the bound is 0.25; across's most is 1
+    const just = f32(0.25 - 2 ** -26)
+    // (9, 3) and (-11, -2) lie 2 px from their peaks: outside the 3 x 3
+    const d = decideTile([1, 0.5, 0.5], [at(5, 0), at(7, 3), at(-9, -2)], acrossOf([[5, 0, 0.6], [8, 4, 0.25], [9, 3, 0.9], [-10, -1, just], [-11, -2, 0.9]]), true)
+    expect(d.peaks.map((q) => [q.there, q.dragged])).toEqual([[f32(0.6), false], [0.25, false], [just, true]])
+    // the 3 x 3 wraps: a peak at (0, 0) reads (-1, -1)
+    expect(poolAt(acrossOf([[-1, -1, 0.7]]), at(0, 0), 1)).toBe(f32(0.7))
+  })
+
+  it('a top: no point of its circular 5 x 5 higher (equal is a top), wrapped at the edge; ties the lower index first', () => {
+    const w = new Float32Array(TILE * TILE).fill(0)
+    w[at(0, 0)] = 1
+    w[at(-2, 0)] = 0.9
+    w[at(-3, 5)] = 0.8
+    w[at(40, 40)] = 0.5
+    w[at(42, 40)] = 0.5
+    const t = topsOf(w)
+    // (-2, 0) lies 2 px from (0, 0) across the edge: no top; the equal pair: both tops, the lower index first
+    expect(t.index).toEqual([at(0, 0), at(-3, 5), at(40, 40)])
+    expect(t.tops).toEqual([1, f32(0.8), 0.5])
+  })
+})
+
+// a 5090-like card: every pass measured, the detail 0.05 ms an output, a piece of 14 tiles 0.6 ms
+const fast = (): Costs => ({
+  prepare: { rows: 1, ms: 0.1 }, pan: { rows: 1, ms: 0.9 }, masks: { rows: H, ms: 0 }, 'stuck 1+0': { rows: H, ms: 0 }, rows: { rows: H, ms: 0 }, windows: { rows: H, ms: 0 },
+  'follows 1+0': { rows: H, ms: 0 }, heldRows: { rows: H, ms: 0 }, heldColumns: { rows: H, ms: 0 }, detail: { rows: DETAIL_ROWS, ms: 0.05 }, drag: { rows: GROUP, ms: 0.6 },
+})
+const room = { aim: AIM, slots: 32, cap: CAP }
+
+describe('the planner\'s new pieces', () => {
+  it('an output\'s detail after its own passes, then the call that closes at it: 98 tiles, at most a row of 14 a piece, 2 while unmeasured', () => {
+    const units = unitsOf([{ kind: 'pan', prepare: true, detail: true }, { kind: 'pan', prepare: false, detail: true, drag: true }])
+    expect(units.filter((u) => u.output === 1).map((u) => [u.kind, u.rows])).toEqual([['pan', 1], ['masks', H], ['stuck', H], ['rows', H], ['windows', H], ['detail', DETAIL_ROWS], ['drag', TILES]])
+    const drag = units.at(-1)!
+    expect([spanOf(drag, 0, {}, AIM), spanOf(drag, 0, fast(), AIM), spanOf(drag, 84, fast(), AIM), DRAG_FIRST]).toEqual([2, GROUP, TILES - 84, 2])
+    expect(spanOf(units.find((u) => u.kind === 'detail')!, 0, {}, AIM)).toBe(FIRST)
+    // a slow card: 10 ms a tile, two tiles a piece in the aim
+    expect(spanOf(drag, 0, { drag: { rows: 1, ms: 10 } }, AIM)).toBe(2)
+    // a fast card: both outputs, their details and the call's seven pieces in one submit
+    const s = nextSubmit(units, { unit: 0, y0: 0 }, fast(), room)
+    expect(s.next.unit).toBe(units.length)
+    expect(s.pieces.filter((p) => units[p.unit]!.kind === 'drag').map((p) => [p.y0, p.rows])).toEqual(Array.from({ length: 7 }, (_, i) => [14 * i, 14]))
+  })
+})
+
+// a made-up card, `dragged` on: one track moving 2 px a frame over 12 frames, its reading the identity (no proof)
+const SHOT: Shot = {
+  tracks: [{ model: 'translation', support: 0.5, size: [H, W], frames: 12, matrices: Float64Array.from({ length: 108 }, (_, i) => (i % 9 === 2 ? 2 * Math.floor(i / 9) : [0, 4, 8].includes(i % 9) ? 1 : 0)) }],
+  count: 12,
+}
+const job = (n: number, k?: number) => {
+  const plan: Plan = translation(n)
+  return { plan: { ...plan, samples: [matrixOf(SHOT.tracks[0]!, plan.n), ...plan.samples.slice(1)] }, tau: 0.01, shot: SHOT, ...(k !== undefined && { k }) }
+}
+const card = async (costs: Costs = fast()) => {
+  const r = recorder({ timestamps: true, rate: () => 1 })
+  const buffers: { size: number, getMappedRange: () => ArrayBuffer }[] = []
+  const create = r.device.createBuffer
+  ;(r.device as unknown as { createBuffer: (d: GPUBufferDescriptor) => unknown }).createBuffer = (d) => {
+    const b = create(d)
+    buffers.push(b as unknown as typeof buffers[number])
+    return b
+  }
+  const e = await engine(r.g, 'reference', new Float32Array(65536), 32)
+  for (let n = 0; n < 12; n++) e.put(n, new Uint16Array(32))
+  const before = buffers.length
+  const c = await gateOn(r.g, e, { costs })
+  const words = new Uint32Array(buffers.slice(before).find((b) => b.size === RESULTS * 4)!.getMappedRange())
+  return { ...r, e, c, words }
+}
+/** each output's passes covered (its frame's on `fresh`) and its detail; each call's passes whole with `pair` */
+const fill = (words: Uint32Array, fresh: boolean[], calls = 0, pair: [number, number] = [0, 0]) => {
+  words.fill(0)
+  fresh.forEach((f, k) => {
+    words.set([H, H, H, H, ...(f ? [H, H, H] : [0, 0, 0])], k * RESULT_WORDS + DONE)
+    words[k * RESULT_WORDS + DETAIL] = DETAIL_ROWS
+  })
+  for (let c = 0; c < calls; c++) {
+    CALL_PASSES.forEach((p, i) => { words[callWordsAt(c) + i] = CALL_RAN[p] })
+    words[callWordsAt(c) + DRAGGED_AT] = pair[0]
+    words[callWordsAt(c) + JUDGED_AT] = pair[1]
+  }
+}
+const FOUR = () => [job(5, 0), job(5, 1), job(5, 2), job(6, 3)]
+
+describe('the card\'s calls on a made-up device', () => {
+  it('frames 5, 5, 5, 6: the call closes at the fourth output; its pair comes back there, the others carry none', async () => {
+    const { c, words } = await card()
+    fill(words, [true, false, false, true], 1, [3, 41])
+    const got = await c.batch(FOUR())
+    expect(got.map((r) => r.drag)).toEqual([undefined, undefined, undefined, [3, 41]])
+    expect([c.calls, c.stats.calls, c.stats.encoded.detail, c.stats.encoded.drag]).toEqual([[{ output: 3, call: 0 }], 1, 4, 7])
+  })
+
+  it('a call every pass of which ran and that judged nothing is a true (0, 0); a pass short refuses the call', async () => {
+    const { c, words } = await card()
+    fill(words, [true, false, false, true], 1)
+    expect((await c.batch(FOUR()))[3]!.drag).toEqual([0, 0])
+    for (const [i, pass] of CALL_PASSES.entries()) {
+      const { c: c2, words: w2 } = await card()
+      fill(w2, [true, false, false, true], 1)
+      w2[callWordsAt(0) + i] = CALL_RAN[pass] - 1
+      await expect(c2.batch(FOUR())).rejects.toThrow(`its ${pass} ran ${CALL_RAN[pass] - 1} of ${CALL_RAN[pass]}`)
+    }
+  })
+
+  it('an output\'s detail that did not cover its rows refuses the batch', async () => {
+    const { c, words } = await card()
+    fill(words, [true])
+    words[DETAIL] = DETAIL_ROWS - 16
+    await expect(c.batch([job(5, 0)])).rejects.toThrow('the detail of output 0 of the batch covered 1008 rows of 1024')
+  })
+
+  it('the outputs\' places: given, in a row; a call needs the two outputs before it on the card', async () => {
+    const { c, words } = await card()
+    fill(words, [true])
+    await expect(c.batch([job(5)])).rejects.toThrow('their places in a row')
+    await expect(c.batch([job(5, 0), job(5, 2)])).rejects.toThrow('their places in a row')
+    // output 2 first: the card does not know outputs 0 and 1, so cannot say whether a call closes there
+    await expect(c.batch([job(5, 2)])).rejects.toThrow('output 2\'s dragged motions need output 0\'s detail, which is not on the card')
+  })
+
+  it('across batches: the details of the batches before stay in the ring; the call reads the slots of outputs 1, 2 and 3', async () => {
+    // a detail over the aim: one output a batch
+    const { c, words, device } = await card({ ...fast(), detail: { rows: DETAIL_ROWS, ms: 50 } })
+    const entries: Uint32Array[] = []
+    const write = device.queue.writeBuffer
+    device.queue.writeBuffer = ((b: GPUBuffer, at: number, data: BufferSource, o?: number, size?: number) => {
+      if (b.size === 1024 * 256 && data instanceof Uint32Array) entries.push(data.slice(0, size))
+      ;(write as (...a: unknown[]) => void).call(device.queue, b, at, data, o, size)
+    }) as typeof device.queue.writeBuffer
+    for (let k = 0; k < 3; k++) {
+      fill(words, [k === 0])
+      expect(await c.batch([job(5, k)])).toHaveLength(1)
+    }
+    fill(words, [true], 1, [1, 9])
+    entries.length = 0
+    expect((await c.batch([job(6, 3)]))[0]!.drag).toEqual([1, 9])
+    const slots = [1, 2, 3].map((k) => slotOf(k) * W * DETAIL_ROWS)
+    const found = entries.flatMap((e) => Array.from({ length: e.length / 64 }, (_, i) => e.subarray(64 * i, 64 * i + 7)))
+      .filter((w) => w[2] === slots[0] && w[3] === slots[1] && w[4] === slots[2])
+    // seven pieces, each its tiles and the call's records and words
+    expect(found.map((w) => [w[0], w[1], w[5], w[6]])).toEqual(Array.from({ length: 7 }, (_, i) => [14 * i, 14, 0, callWordsAt(0)]))
+  })
+
+  it('a batch that throws leaves the ring unknown: the next call that needs it fails, never (0, 0)', async () => {
+    const { c, words } = await card()
+    fill(words, [true, false])
+    await c.batch([job(5, 0), job(5, 1)])
+    // output 2's detail short: the batch fails
+    fill(words, [false])
+    words[DETAIL] = 0
+    await expect(c.batch([job(5, 2)])).rejects.toThrow('the detail of output 0')
+    fill(words, [true], 1)
+    await expect(c.batch([job(6, 3)])).rejects.toThrow('not on the card')
+    // and output 2 again: outputs 0 and 1 are no longer known either (the batch that threw may have run in part)
+    fill(words, [false])
+    await expect(c.batch([job(5, 2)])).rejects.toThrow('not on the card')
+  })
+
+  it('another shot\'s details are not this shot\'s: its output 2 after the first shot\'s 0 to 2 fails', async () => {
+    const { c, words } = await card()
+    fill(words, [true, false, false])
+    await c.batch([job(5, 0), job(5, 1), job(5, 2)])
+    const other: Shot = { ...SHOT }
+    fill(words, [true])
+    await expect(c.batch([{ ...job(5, 2), shot: other }])).rejects.toThrow('not on the card')
+    // a batch that fails forgets the ring, even one that failed before it ran: the first shot cannot go on either
+    fill(words, [true], 1)
+    await expect(c.batch([job(6, 3)])).rejects.toThrow('not on the card')
+  })
+
+  it('drags off (the tests of steps 4 to 6): no detail, no call, no place needed, no buffer', async () => {
+    const r = recorder({ timestamps: true, rate: () => 1 })
+    const e = await engine(r.g, 'reference', new Float32Array(65536), 32)
+    const c = await gateOn(r.g, e, { costs: fast(), drags: false })
+    expect([c.dragBytes, c.records]).toEqual([{}, undefined])
+  })
+
+  it('the bytes `dragged` adds, by buffer, and their sum', async () => {
+    const { c } = await card()
+    expect(c.dragBytes).toEqual({
+      ring: 3 * W * DETAIL_ROWS * 4, spectra: 3 * GROUP * TILE * (TILE / 2 + 1) * 8, surfaces: GROUP * TILE * TILE * 4, blocks: GROUP * 256 * 3 * 8,
+      records: 32 * TILES * RECORD * 4, perm: TILE * 4, tw: TILE * 8, hann: TILE * 4, forward: 32, inverse: 32,
+    })
+    const sum = Object.values(c.dragBytes).reduce((s, b) => s + b, 0)
+    console.log(`dragged adds ${sum} bytes: ${JSON.stringify(c.dragBytes)}`)
+    expect(sum).toBeLessThan(40e6)
+  })
+})
+
+describe('a call\'s tiles against the reference\'s (tests/gate/drag-compare.ts)', () => {
+  // made-up tiles in both layouts: three peaks, the card's RECORD words and the reference's 20
+  const tiles = (n: number, edit?: (card: Float32Array, golden: Float32Array) => void) => {
+    const card = new Float32Array(n * RECORD), golden = new Float32Array(n * GOLDEN_TILE)
+    for (let t = 0; t < n; t++) {
+      for (const [f, s] of [[card, RECORD], [golden, GOLDEN_TILE]] as const) {
+        f.set([0.6, 0.1, 0.05, 0.5, 0.02, 0.03, 3, 1, -4, 2, 0, 7, 1, 1, 0, 0, 1, 0, 1, 0.9], t * s)
+      }
+      card[t * RECORD + R.count] = 9000
+    }
+    edit?.(card, golden)
+    return { card, golden }
+  }
+  it('the same decisions: nothing turned, the sums each side\'s', () => {
+    const { card, golden } = tiles(3)
+    const r = compareCall(card, golden, 3)
+    expect([r.flips, r.places, r.card, r.golden]).toEqual([[], 0, [3, 6], [3, 6]])
+  })
+
+  it('a peak turned by its height at PEAK, and one by its ratio: each listed with the reference\'s margins', () => {
+    const { card, golden } = tiles(2, (c, g) => {
+      // tile 0 peak 1: the reference's 0.0800001 judged, the card's 0.0799999 not
+      g[1] = 0.0800001
+      c[1] = 0.0799999
+      c[R.judged + 1] = 0
+      // tile 1 peak 0: the reference's not dragged (there 0.5 of 0.9 against 0.5), the card's dragged
+      g[GOLDEN_TILE + R.dragged] = 0
+      c[RECORD + R.there] = 0.26
+      c[RECORD + R.dragged] = 1
+    })
+    const r = compareCall(card, golden, 2)
+    expect(r.flips.map((f) => [f.tile, f.peak, f.why])).toEqual([[0, 1, ['peak']], [1, 0, ['ratio']]])
+    expect(r.flips[0]!.margins.peak).toBeCloseTo(f32(0.0800001) - f32(PEAK), 9)
+    expect(r.flips[1]!.margins.ratio).toBeCloseTo(f32(0.5) / f32(0.9) - 0.5, 6)
+    expect([r.card, r.golden]).toEqual([[3, 3], [2, 4]])
+  })
+
+  it('a peak found at another place is counted, its decisions held all the same', () => {
+    const { card, golden } = tiles(1, (c) => { c[R.x + 2] = 5 })
+    const r = compareCall(card, golden, 1)
+    expect([r.places, r.flips]).toEqual([1, []])
+  })
+})

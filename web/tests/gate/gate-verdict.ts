@@ -26,6 +26,11 @@ import { exactRow, fromHex, fullRows } from './gate-golden.ts'
 // (its CARRY test is exact for a separable lead). `decisionOf`: the card's own rows of a whole case, with the
 // reference's `dragged` pairs, through the host's rules (moved.ts `gateOf`), to the reference's stop, running values,
 // scores, verdict and words.
+// Step 7: the card's own `dragged` pairs (`dragsOf`): a call at every output where the reference makes one and nowhere
+// else; each call's (dragged, judged) within DRAG_BOUND of the reference's (the reference's FFT is torch's on CUDA, the
+// card's its own in float32: a peak at a bound may turn). `decisionOf(c, reads, true)`: the verdict from the card alone,
+// its rows and its pairs: the stop, the verdict and the words exact, the scores `dragged` and `judged` where the pairs
+// differ listed (`loose`), every other score as before.
 
 /** On a lead that is not a translation: at most this many pixels of the apart mask may differ, and its count by as much;
  * and where a moving track is not a translation, the stuck and torn masks, counts and blobs. */
@@ -178,16 +183,41 @@ export const verdictOf = (c: GateCase, reads: CardRead[], compared?: CardStored[
   return { translation, plain, exact, loose, over: loose.filter((x) => x.pixels > x.bound).map((x) => x.line) }
 }
 
+/** (step 7) At most this many dragged, and judged, peaks a call between the card and the reference (the design's stop,
+ * held by the data of the 16 subset cases: NOTES.md, step 7). */
+export const DRAG_BOUND = 2
+
+/** (step 7) The card's `dragged` calls of a whole case (`drag` on the output each closes on) against the case's: a call
+ * the reference does not make, or one it makes that the card does not, no case allows (`exact`); every call's pair beside
+ * the reference's (`calls`), and those past DRAG_BOUND (`over`). */
+export const dragsOf = (c: GateCase, reads: CardRead[]) => {
+  const exact: string[] = []
+  const calls: { k: number, card: readonly [number, number], golden: readonly [number, number] }[] = []
+  const theirs = new Map(c.drags.map((d) => [d.output, [d.dragged, d.judged] as const]))
+  const read = new Set(reads.map((r) => r.k))
+  for (const r of reads) {
+    const g = theirs.get(r.k)
+    if (!r.drag && !g) continue
+    if (!r.drag || !g) exact.push(`output ${r.k}: ${r.drag ? `a call the reference does not make (${r.drag.join(', ')})` : `no call where the reference makes one (${g!.join(', ')})`}`)
+    else calls.push({ k: r.k, card: r.drag, golden: g })
+  }
+  for (const d of c.drags) if (!read.has(d.output)) exact.push(`output ${d.output}: not read, the reference makes a call there`)
+  const over = calls.filter((x) => Math.abs(x.card[0] - x.golden[0]) > DRAG_BOUND || Math.abs(x.card[1] - x.golden[1]) > DRAG_BOUND)
+  return { exact, calls, over }
+}
+
 const NEVER: Rules = { stop: () => undefined, end: REFERENCE.end }
 const SCORED = ['made up', 'moved', 'dragged', 'judged', 'blob', 'stuck blob', 'torn blob', 'torn twice', 'carried blob', 'carried lasting', 'border blob'] as const satisfies readonly (keyof Scores)[]
 const runningOf = (rows: readonly Pick<Row, 't' | 'torn twice' | 'carried lasting'>[]) => rows.map((r) => `${r.t} ${r['torn twice']} ${r['carried lasting']}`)
 
-/** The card's own rows of a whole case (every output read, as the card gave them), each `dragged` call's pair of the
- * reference's (step 7 makes those) at the output it closes on, through moved.ts `gateOf` in batches of 7, stopped and
- * with no stop: the stop row, `torn twice` and `carried lasting` of every row, every score, the verdict, choose's lines
- * and the words, against the case. Where every moving track is a translation all of it is the reference's; else
- * `loose` lists what moved (a score or a row's running value) and the stop, the verdict and the words stay exact. */
-export const decisionOf = (c: GateCase, reads: CardRead[]) => {
+/** The card's own rows of a whole case (every output read, as the card gave them), each `dragged` call's pair at the
+ * output it closes on (the reference's, or with `own` the card's: step 7), through moved.ts `gateOf` in batches of 7,
+ * stopped and with no stop: the stop row, `torn twice` and `carried lasting` of every row, every score, the verdict,
+ * choose's lines and the words, against the case. Where every moving track is a translation all of it is the
+ * reference's; else `loose` lists what moved (a score or a row's running value) and the stop, the verdict and the words
+ * stay exact. With `own`, the scores `dragged` and `judged` go to `loose` where they differ (their calls are held by
+ * `dragsOf`); the verdict, the stop and the words stay exact. */
+export const decisionOf = (c: GateCase, reads: CardRead[], own = false) => {
   const plain = c.tracks.every((t) => !t.moves || t.model === 'translation')
   const exact: string[] = [], loose: string[] = []
   const drag = new Map(c.drags.map((d) => [d.output, [d.dragged, d.judged] as const]))
@@ -195,8 +225,9 @@ export const decisionOf = (c: GateCase, reads: CardRead[]) => {
   const outputs: Output[] = c.outputs.map((o, k) => {
     const r = byK.get(k)
     if (!r) throw new Error(`output ${k} not read`)
-    return { t: o.t, drag: drag.get(k), ...(o.t !== Math.floor(o.t) && { counts: countsOf(ownOf(r)) }) }
+    return { t: o.t, drag: own ? r.drag : drag.get(k), ...(o.t !== Math.floor(o.t) && { counts: countsOf(ownOf(r)) }) }
   })
+  const dragScore = (k: string) => own && (k === 'dragged' || k === 'judged')
   const judge = (what: string, rules: Rules, rows: GateCase['rows'], scores: GateCase['scores'], stop: number | null, words: { lines?: string[], why: string }) => {
     const g = gateOf(c.count, rules)
     for (let i = 0; i < outputs.length && !g.feed(outputs.slice(i, i + 7)); i += 7);
@@ -205,7 +236,7 @@ export const decisionOf = (c: GateCase, reads: CardRead[]) => {
     const mine = runningOf(d.rows), theirs = runningOf(rows)
     const first = mine.findIndex((x, i) => x !== theirs[i])
     if (mine.length !== theirs.length || first >= 0) (plain ? exact : loose).push(`${what}: rows (t, torn twice, carried lasting) ${mine.length} against ${theirs.length}, first unlike: ${mine[first] ?? '-'} against ${theirs[first] ?? '-'}`)
-    for (const k of SCORED) if (d.scores[k] !== scores[k]) (plain ? exact : loose).push(`${what}: ${k} ${d.scores[k]} against ${String(scores[k])}`)
+    for (const k of SCORED) if (d.scores[k] !== scores[k]) (plain && !dragScore(k) ? exact : loose).push(`${what}: ${k} ${d.scores[k]} against ${String(scores[k])}`)
     if (words.lines && JSON.stringify(d.lines) !== JSON.stringify(words.lines)) exact.push(`${what}: lines ${JSON.stringify(d.lines)} against ${JSON.stringify(words.lines)}`)
     if (d.why !== words.why) exact.push(`${what}: ${d.why} against ${words.why}`)
     return d
@@ -213,7 +244,7 @@ export const decisionOf = (c: GateCase, reads: CardRead[]) => {
   const d = judge('stopped', REFERENCE, c.rows, c.scores, c.stop, { lines: c.why.slice(1), why: c.reason === null ? 'moved' : `refused: ${c.reason.replace(/^moved ruled out: /, '')}` })
   if (d.verdict !== c.mode) exact.push(`verdict ${d.verdict} against ${c.mode}`)
   const u = c.unstopped && judge('unstopped', NEVER, c.unstopped.rows, c.unstopped.scores, null, { why: `refused: ${c.unstopped.problem}` })
-  return { plain, exact, loose, verdict: d.verdict, why: d.why, stop: d.stop, unstopped: u?.why }
+  return { plain, exact, loose, verdict: d.verdict, why: d.why, stop: d.stop, unstopped: u?.why, dragged: d.scores.dragged, judged: d.scores.judged }
 }
 
 /** (the review of step 6, 3) Whether the card's carried alone refuses a case the reference refused by carried: its rows

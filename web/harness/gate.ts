@@ -13,6 +13,8 @@ import { planOf } from '../src/render/host.ts'
 import { engine, LAYERS } from '../src/render/index.ts'
 import { curveOf } from '../src/record/track.ts'
 import { MADE_UP, madeUpAt, madeUpTrack, TWO, twoAt, twoTracks } from '../tests/gate/made-up.ts'
+import { RECORD, TILES } from '../src/gate/drag.ts'
+import { compareCall, GOLDEN_TILE } from '../tests/gate/drag-compare.ts'
 
 // The gate's page of the harness (slice 6, steps 4 and 5): the rows of a moved attempt made on the card
 // (src/gate/card.ts) beside the engine's outputs, fed a golden case of the reference's gate (web/tools/analysis.py gate,
@@ -20,7 +22,9 @@ import { MADE_UP, madeUpAt, madeUpTrack, TWO, twoAt, twoTracks } from '../tests/
 // window maxima come back; for the outputs whose masks the case stores, the masks bad, ghost, apart, stuck and torn are
 // compared bit for bit with the reference's and the window maxima made again from the card's own masks; every source
 // frame's follows word is read and each moving track's strict, may and lone masks hashed as the case hashes them
-// (`gateCase`). And the made-up cases of tests/gate/made-up.ts (`madeUp`).
+// (`gateCase`). And the made-up cases of tests/gate/made-up.ts (`madeUp`). (Step 7) Every output carries its place `k`;
+// comparing, every `dragged` call's tiles are read back after its batch and held against the case's drag.f32 here in
+// the page (tests/gate/drag-compare.ts): the differing peaks come back, with their margins.
 
 const FRAME16 = W * H * 3 * 2
 const KEPT = ['bad', 'ghost', 'apart', 'stuck', 'torn', 'carried'] as const
@@ -29,6 +33,7 @@ const BITS = ['strict', 'may', 'lone'] as const
 type GateCase = {
   count: number, size: [number, number], instants: number[], tau: number, lead: number | null,
   tracks: { model: string, support: number }[], masks: { outputs: number[], order: string[], bytes: number } | null,
+  drags: { output: number, dragged: number, judged: number, tiles: number, offset: number }[],
 }
 
 const json = async <T>(url: string) => {
@@ -66,11 +71,11 @@ const onCard = (power: Power) => {
 const framesOf = (plan: Plan, count: number) => [...new Set([plan.n, ...plan.candidates.map((c) => c.m), ...plan.readings.map((r) => r.frame), ...[plan.n - 1, plan.n + 1].filter((m) => m >= 0 && m < count)])]
 
 const hex = (b: ArrayBuffer) => Array.from(new Uint8Array(b), (x) => x.toString(16).padStart(2, '0')).join('')
-/** A buffer of W x H words read back. */
-const wordsOf = async (device: GPUDevice, buffer: GPUBuffer) => {
-  const staging = device.createBuffer({ size: W * H * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
+/** A buffer of W x H words (or `words`) read back. */
+const wordsOf = async (device: GPUDevice, buffer: GPUBuffer, size = W * H) => {
+  const staging = device.createBuffer({ size: size * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
   const enc = device.createCommandEncoder()
-  enc.copyBufferToBuffer(buffer, 0, staging, 0, W * H * 4)
+  enc.copyBufferToBuffer(buffer, 0, staging, 0, size * 4)
   device.queue.submit([enc.finish()])
   await staging.mapAsync(GPUMapMode.READ)
   const words = new Uint32Array(staging.getMappedRange().slice(0))
@@ -137,6 +142,9 @@ export const gateCase = async (power: Power, name: string, only?: number, compar
   const plans = c.instants.slice(0, last + 1).map((t) => planOf(moved, t))
   const stored = new Set(compare ? c.masks?.outputs ?? [] : [])
   const masks = c.masks ? await gunzip(await bytes(`${base}/masks.bits.gz`)) : undefined
+  // (step 7) every call's tiles as the reference made them
+  const goldenTiles = compare && c.drags.length ? new Float32Array((await bytes(`${base}/drag.f32`)).buffer) : undefined
+  const goldenOf = new Map(c.drags.map((d) => [d.output, d]))
 
   const put = async (m: number) => {
     if (e.inStore[m % LAYERS] === m) return
@@ -159,6 +167,8 @@ export const gateCase = async (power: Power, name: string, only?: number, compar
   const follows: { n: number, tracks: Awaited<ReturnType<typeof followsOf>> }[] = []
   // every proof the card made, read once its batch came back (comparing: one source frame a batch, so one proof)
   const holds: { n: number, mask: [number, string] }[] = []
+  // (step 7) comparing: each call the card made, against the reference's at the same output
+  const drags: { k: number, card: readonly [number, number], golden: [number, number] | null, compared?: ReturnType<typeof compareCall> }[] = []
   let tag = card.plane?.tag
   const t0 = performance.now()
   for (let k = 0; k < plans.length;) {
@@ -175,8 +185,20 @@ export const gateCase = async (power: Power, name: string, only?: number, compar
       if (stored.has(j - 1)) break
     }
     for (let m = lo; m <= hi; m++) if (plans.slice(k, j).some((p) => framesOf(p, c.count).includes(m))) await put(m)
-    const jobs: Job[] = plans.slice(k, j).map((plan) => ({ plan, tau: c.tau, shot }))
+    const jobs: Job[] = plans.slice(k, j).map((plan, i) => ({ plan, tau: c.tau, shot, k: k + i }))
     const got = await card.batch(jobs)
+    if (compare && card.calls.length) {
+      const calls = card.calls
+      const rec = new Float32Array((await wordsOf(device, card.records!, calls.length * TILES * RECORD)).buffer)
+      for (const { output, call } of calls) {
+        const at = k + output, g = goldenOf.get(at)
+        const mine = rec.subarray(call * TILES * RECORD, (call + 1) * TILES * RECORD)
+        drags.push({
+          k: at, card: got[output]!.drag!, golden: g ? [g.dragged, g.judged] : null,
+          ...(g && goldenTiles && g.tiles === TILES && { compared: compareCall(mine, goldenTiles.subarray(g.offset, g.offset + g.tiles * GOLDEN_TILE), TILES) }),
+        })
+      }
+    }
     // the follows word holds the batch's source frame: read once a frame
     if (compare && follows.at(-1)?.n !== plans[k]!.n) follows.push({ n: plans[k]!.n, tracks: await followsOf(await wordsOf(device, card.follow!), moving) })
     const plane = card.plane
@@ -210,12 +232,12 @@ export const gateCase = async (power: Power, name: string, only?: number, compar
     Object.fromEntries(Object.keys(a).map((x) => [x, (a[x] ?? 0) - (b[x] ?? 0)]))
   const st = card.stats
   return {
-    info: g.info, name, outputs: reads.length, reads, compared, follows, holds, ms,
+    info: g.info, name, outputs: reads.length, reads, compared, follows, holds, drags, ms,
     cost: {
       submits: st.submits - s0.submits, batches: st.batches - s0.batches, longestGpu: st.longestGpu, longestWall: st.longestWall,
       ms: delta(st.ms, s0.ms), pieces: delta(st.pieces, s0.pieces), encoded: delta(st.encoded, s0.encoded), bytes: card.bytes, engineBytes: e.bytes,
-      longestOf: { ...st.longestOf }, proofBytes: card.proofBytes,
-      proofs: st.proofs - s0.proofs,
+      longestOf: { ...st.longestOf }, proofBytes: card.proofBytes, dragBytes: card.dragBytes,
+      proofs: st.proofs - s0.proofs, calls: st.calls - s0.calls,
     },
     costs: { ...card.costs },
     uncaptured: [...g.uncaptured],
@@ -250,7 +272,7 @@ export const madeUp = async (power: Power, band?: number, two = false) => {
   const e0 = { ...card.stats.encoded }
   const outputs = []
   for (const t of c.instants) {
-    const [read] = await card.batch([{ plan: planOf(moved, t), tau: c.tau, shot }])
+    const [read] = await card.batch([{ plan: planOf(moved, t), tau: c.tau, shot, k: c.instants.indexOf(t) }])
     const mask = await wordsOf(g.device, card.mask), follow = await wordsOf(g.device, card.follow!)
     const follows = tracks.map((_, s) => ({ strict: list(follow, 4 * s), may: list(follow, 4 * s + 1), lone: list(follow, 4 * s + 2) }))
     outputs.push({ t, read: read!, bad: list(mask, MASK.bad), ghost: list(mask, MASK.ghost), stuck: list(mask, MASK.stuck), torn: list(mask, MASK.torn), ...follows[0]!, follows })

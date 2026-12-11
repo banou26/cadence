@@ -5,7 +5,7 @@ import type { CardFollows, CardHolds, CardRead, CardStored } from './gate-verdic
 
 import { meanOf } from '../../src/gate/order.ts'
 import { caseOf as goldenOf, GATE_CASES } from './gate-golden.ts'
-import { BOUND, carriedAlone, decisionOf, FOLLOWS, HOLDS, LONE, verdictOf } from './gate-verdict.ts'
+import { BOUND, carriedAlone, decisionOf, DRAG_BOUND, dragsOf, FOLLOWS, HOLDS, LONE, verdictOf } from './gate-verdict.ts'
 
 // (slice 6, steps 4 and 5; the review of 89b8971, 1) The rule tests/gate/gate.gpu.test.ts holds the card's rows to, on
 // a made-up case: bad, ghost and their blobs exact on every lead (the artifact rows: a bound there would let a refused
@@ -251,6 +251,20 @@ describe.skipIf(!GATE_CASES.length)('the golden cases', () => {
     expect(cases.find((x) => x.name === '1899-692')!.a.empty.why).toBe('refused: a patch of 225 made up pixels in a 15 px window, over 100')
     expect(cases.filter((x) => x.c.masks).map((x) => x.name).sort()).toEqual(['1899-672', '1903-812'])
   })
+
+  // (step 7) a card that gives the reference's own counts and its own pairs: the verdict from the card alone is the
+  // reference's on every case, and its calls pass dragsOf
+  it('(step 7) the reference\'s own counts and pairs, as a card\'s own: every case decides as the reference did', () => {
+    const off = GATE_CASES.flatMap((name) => {
+      const c = goldenOf(name)
+      if (c.lead === null) return []
+      const pairs = new Map(c.drags.map((d) => [d.output, [d.dragged, d.judged] as const]))
+      const r = goldenReads(c).map((x) => ({ ...x, ...(pairs.has(x.k) && { drag: pairs.get(x.k)! }) }))
+      const d = decisionOf(c, r, true), g = dragsOf(c, r)
+      return [...d.exact, ...d.loose, ...g.exact, ...g.over.map((x) => `output ${x.k} (${x.card.join(', ')}) against (${x.golden.join(', ')})`)].map((x) => `${name}: ${x}`)
+    })
+    expect(off).toEqual([])
+  })
 })
 
 /** The reads of a card that gives the reference's own counts and maxima. */
@@ -290,5 +304,52 @@ describe('the decision from the card\'s rows (decisionOf, made-up)', () => {
     expect(refused.verdict).toBe('repeat')
     expect(refused.why).toBe('refused: a drawing of 51 pixels moved though the frames show it holding still, in a 15 px window, over 50 in two frame pairs or more')
     expect(refused.exact.length).toBeGreaterThan(0)
+  })
+})
+
+describe('(step 7) the card\'s own dragged pairs (dragsOf; decisionOf from the card alone)', () => {
+  // a converted case at the bound: one call of 5 dragged of 50 judged (10%, not over), at output 2
+  const atBound = () => {
+    const c = caseOf('translation')
+    c.why = ['one moving image']
+    c.reason = null
+    c.mode = 'moved'
+    c.stop = null
+    c.drags = [{ output: 2, dragged: 5, judged: 50, tiles: 98, offset: 0 }]
+    c.scores = { 'made up': (meanOf(120, PIXELS) + 0) / 2, 'moved': meanOf(200000, PIXELS), 'dragged': 0.1, 'judged': 50, 'blob': 61, 'stuck blob': 90, 'torn blob': 0, 'torn twice': 0, 'carried blob': 21, 'carried lasting': 0, 'border blob': 0, 'hex': {} } as unknown as GateCase['scores']
+    c.rows = c.rows.map((r) => ({ ...r, 'torn twice': 0, 'carried lasting': 0 }))
+    return c
+  }
+  const own = (pair?: readonly [number, number], at = 2) => reads((x) => {
+    x[1]!.apart = 200000
+    x[2]!.apart = 200000
+    if (pair) x[at]!.drag = pair
+  })
+  it('a call where the reference makes one and nowhere else; each pair within DRAG_BOUND, past it listed', () => {
+    const c = atBound()
+    expect(dragsOf(c, own([5, 50]))).toEqual({ exact: [], calls: [{ k: 2, card: [5, 50], golden: [5, 50] }], over: [] })
+    expect(DRAG_BOUND).toBe(2)
+    expect(dragsOf(c, own([7, 48])).over).toEqual([])
+    expect(dragsOf(c, own([8, 50])).over).toHaveLength(1)
+    expect(dragsOf(c, own([5, 53])).over).toHaveLength(1)
+    expect(dragsOf(c, own()).exact).toEqual(['output 2: no call where the reference makes one (5, 50)'])
+    expect(dragsOf(c, own([5, 50], 1)).exact).toEqual(['output 1: a call the reference does not make (5, 50)', 'output 2: no call where the reference makes one (5, 50)'])
+  })
+
+  it('the verdict from the card alone: its own pairs; one dragged motion more turns a shot at the bound, and that is the finding', () => {
+    const c = atBound()
+    const same = decisionOf(c, own([5, 50]), true)
+    expect([same.verdict, same.exact, same.loose, same.dragged, same.judged]).toEqual(['moved', [], [], 0.1, 50])
+    // with the reference's pairs (own false) the card's pair is not read
+    expect(decisionOf(c, own([9, 50])).exact).toEqual([])
+    // a pair within the bound that keeps the verdict: the scores listed, nothing exact
+    const near = decisionOf(c, own([5, 51]), true)
+    expect([near.verdict, near.exact, near.loose]).toEqual(['moved', [], ['stopped: dragged 0.09803921568627451 against 0.1', 'stopped: judged 51 against 50']])
+    // one more dragged: 12% of 50, refused in its own words; the verdict and the words are exact differences
+    const turned = decisionOf(c, own([6, 50]), true)
+    expect([turned.verdict, turned.why]).toEqual(['repeat', 'refused: 12.0% of the motions are taken back by the next frame, over 10%'])
+    expect(turned.exact).toEqual(['stopped: lines ["moved ruled out: 12.0% of the motions are taken back by the next frame, over 10%"] against []', 'stopped: refused: 12.0% of the motions are taken back by the next frame, over 10% against moved', 'verdict repeat against moved'])
+    // a call the card did not make is no pair: the card alone would judge nothing there
+    expect(decisionOf(c, own(), true).judged).toBe(0)
   })
 })

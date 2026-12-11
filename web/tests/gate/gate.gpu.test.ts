@@ -5,12 +5,15 @@ import type { gateCase, madeUp } from '../../harness/gate.ts'
 import { chromium } from 'playwright'
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test'
 
+import { DETAIL_ROWS, TILES } from '../../src/gate/drag.ts'
 import { H, W } from '../../src/host.ts'
 import { NEAR32 } from '../../src/render/host.ts'
 import { nearest } from '../../src/record/timeline.ts'
 import { rig, writeResult } from '../rig.ts'
+import { DRAGGED, JUDGED } from '../../src/gate/moved.ts'
+import { flipLine } from './drag-compare.ts'
 import { caseOf, GATE_CASES } from './gate-golden.ts'
-import { carriedAlone, decisionOf, verdictOf } from './gate-verdict.ts'
+import { carriedAlone, decisionOf, DRAG_BOUND, dragsOf, verdictOf } from './gate-verdict.ts'
 import { followsOf, stuckInOf, stuckOf } from './follows-model.ts'
 import { MADE_UP, madeUpAnswer, madeUpAt, TWO, twoAnswer, twoAt } from './made-up.ts'
 
@@ -31,14 +34,20 @@ import { MADE_UP, madeUpAnswer, madeUpAt, TWO, twoAnswer, twoAt } from './made-u
 // `dragged` pairs through the host's rules (decisionOf: moved.ts gateOf), to the stop row, the running values, the
 // scores, the verdict and the words, stopped and unstopped. And what a proof costs: its passes' ms a proof, and the
 // awaited submits it adds a proof against a card that makes none.
+// (step 7) Every `dragged` call the card makes (src/wgsl/drag.wgsl) against the case's: at the same outputs, each pair
+// within DRAG_BOUND, and every tile's peaks against drag.f32 (tests/gate/drag-compare.ts): every peak whose decisions
+// differ printed with how close the reference's tile sat to the bound that turned; the distribution over every call
+// of the subset at the end. THE VERDICT now comes from the card alone: its rows and its own pairs.
 
 const ALL = process.env.CADENCE_GATE_ALL === '1'
 const SUBSET = GATE_CASES.filter((n) => caseOf(n).masks)
 // (step 6) the translation that carried refuses at 51, then the one at 52, then a similarity with proofs; then step 5's
 // named: a translation, and a translation with stuck pixels and two moving tracks
 const NAMED = ['1903-812', '1899-672', '1899-629', '1898-342', '1901-319']
-// on the integrated GPU (every piece its own submit), the named but 1899-672 (234 frames, 44 proofs)
-const LOW = ['1903-812', '1899-629', '1898-342', '1901-319']
+// on the integrated GPU (every piece its own submit), the named but 1899-672 (234 frames, 44 proofs); (step 7) by
+// default the two quickest, a translation with proofs and one without, the others with CADENCE_GATE_ALL=1 (the file
+// took 28 minutes at step 6)
+const LOW = ALL ? ['1903-812', '1899-629', '1898-342', '1901-319'] : ['1903-812', '1898-342']
 const ORDERED = [...NAMED.filter((n) => SUBSET.includes(n)), ...SUBSET.filter((n) => !NAMED.includes(n))]
 const on = (power: string) => (ALL || power === 'default' ? ORDERED : ORDERED.filter((n) => LOW.includes(n)))
 /** (the review of 89b8971, 2) Rows a band at most in the banded cases: under the 15 rows of a window, so that every
@@ -46,8 +55,9 @@ const on = (power: string) => (ALL || power === 'default' ? ORDERED : ORDERED.fi
 const BAND = 13
 // a translation with the most outputs of bad and ghost pixels (24 and 9, blob up to 75, 4 proofs), step 5's named three
 // (1899-629: 7 proofs of a similarity) and (step 6) 1903-812's 18 proofs, on the 5090 only
-const BANDED = ['1898-342', '1899-629', '1901-731', '1901-319', '1903-812']
-const BANDED_LOW = ['1898-342', '1899-629', '1901-319']
+// (step 7) by default the first three on the 5090 and 1898-342 on the integrated GPU, the rest with CADENCE_GATE_ALL=1
+const BANDED = ALL ? ['1898-342', '1899-629', '1901-731', '1901-319', '1903-812'] : ['1898-342', '1899-629', '1901-731']
+const BANDED_LOW = ALL ? ['1898-342', '1899-629', '1901-319'] : ['1898-342']
 
 let browser: Browser, page: Page
 beforeAll(async () => {
@@ -69,8 +79,9 @@ const proofMs = (cost: Result['cost']) => HOLD_KINDS.reduce((s, k) => s + (cost.
  * part of it the reference's, else the stop, the verdict and the words. */
 const decided = (name: string, r: Result) => {
   const c = caseOf(name)
-  const d = decisionOf(c, r.reads)
-  console.log(`  the verdict from the card's rows: ${d.verdict} (the reference's ${c.mode}), stop row ${d.stop ?? '-'} (the reference's ${c.stop ?? '-'}): ${d.why}${d.unstopped ? `; unstopped: ${d.unstopped}` : ''}${d.loose.length ? `; moved on a track that is not a translation: ${d.loose.join('; ')}` : ''}`)
+  const d = decisionOf(c, r.reads, true)
+  const near = Math.abs(c.scores.dragged - DRAGGED) < 0.01 && c.scores.judged >= JUDGED
+  console.log(`  the verdict from the card alone (its rows and its dragged pairs): ${d.verdict} (the reference's ${c.mode}), stop row ${d.stop ?? '-'} (the reference's ${c.stop ?? '-'}): ${d.why}${d.unstopped ? `; unstopped: ${d.unstopped}` : ''}; dragged ${d.dragged} of ${d.judged} judged (the reference's ${c.scores.dragged} of ${c.scores.judged})${near ? ' NEAR THE 10% BOUND' : ''}${d.loose.length ? `; moved: ${d.loose.join('; ')}` : ''}`)
   for (const line of d.exact.slice(0, 20)) console.log(`  ${line}`)
   expect(d.exact).toEqual([])
   // (the review of step 6, 3) a case the reference refused by carried: the card's carried refuses it alone (no dragged
@@ -115,8 +126,38 @@ const judged = (power: string, name: string, r: Result, band?: number) => {
   }
   expect(v.exact).toEqual([])
   expect(v.over).toEqual([])
+  dragged(power, name, r, band)
   decided(name, r)
   return r.cost
+}
+
+/** (step 7) Every call the card made over the cases, and every peak that turned, for the distribution at the end. */
+const CALLS: { name: string, power: string, band?: number, k: number, card: readonly [number, number], golden: readonly [number, number] }[] = []
+const FLIPS: { name: string, power: string, band?: number, k: number, line: string, why: string[] }[] = []
+/** The card's calls of a case against the reference's: at the same outputs, within DRAG_BOUND; comparing, every tile's
+ * peaks against drag.f32, each one that turned printed. */
+const dragged = (power: string, name: string, r: Result, band?: number) => {
+  const c = caseOf(name)
+  const g = dragsOf(c, r.reads)
+  for (const x of g.calls) CALLS.push({ name, power, band, k: x.k, card: x.card, golden: x.golden })
+  const off = g.calls.filter((x) => x.card[0] !== x.golden[0] || x.card[1] !== x.golden[1])
+  const flips = r.drags.flatMap((d) => d.compared?.flips.map((f) => ({ k: d.k, f })) ?? [])
+  const places = r.drags.reduce((s, d) => s + (d.compared?.places ?? 0), 0)
+  const most = r.drags.reduce((m, d) => ({ tops: Math.max(m.tops, d.compared?.most.tops ?? 0), there: Math.max(m.there, d.compared?.most.there ?? 0), across: Math.max(m.across, d.compared?.most.across ?? 0) }), { tops: 0, there: 0, across: 0 })
+  const cost = r.cost
+  console.log(`  dragged: ${g.calls.length} calls (the reference's ${c.drags.length}), ${off.length} differ (${off.map((x) => `output ${x.k} (${x.card.join(', ')}) against (${x.golden.join(', ')})`).join('; ') || 'none'}); tiles compared in ${r.drags.filter((d) => d.compared).length} calls: ${flips.length} peaks turned, ${places} peaks at another place; largest differences where placed alike: height ${most.tops.toExponential(2)}, there ${most.there.toExponential(2)}, most of across ${most.across.toExponential(2)}; ms: detail ${((cost.ms.detail ?? 0) / r.outputs).toFixed(3)} an output, a call ${((cost.ms.drag ?? 0) / Math.max(1, cost.calls)).toFixed(3)} (${cost.calls} calls); drag bytes ${JSON.stringify(cost.dragBytes)}`)
+  for (const { k, f } of flips) {
+    const line = `output ${k} ${flipLine(f)}`
+    FLIPS.push({ name, power, band, k, line, why: f.why })
+    console.log(`  TURNED ${line}`)
+  }
+  expect(g.exact).toEqual([])
+  // comparing, every call's tiles were read and the card's own peaks sum to its pair
+  if (r.drags.length) {
+    expect(r.drags.length).toBe(c.drags.length)
+    for (const d of r.drags) expect([d.k, d.compared?.card]).toEqual([d.k, [...d.card]])
+  }
+  expect(g.over.map((x) => `output ${x.k} (${x.card.join(', ')}) against (${x.golden.join(', ')})`)).toEqual([])
 }
 
 describe.skipIf(!SUBSET.length).for(['default', 'low-power'] as const)('the border and whole-frame rows on %s', (power) => {
@@ -129,7 +170,7 @@ describe.skipIf(!SUBSET.length).for(['default', 'low-power'] as const)('the bord
 })
 
 describe.skipIf(!SUBSET.length).for(['default', 'low-power'] as const)('the passes in bands of BAND rows on %s', (power) => {
-  it.for(BANDED.filter((n) => SUBSET.includes(n) && (ALL || power === 'default' || BANDED_LOW.includes(n))))('%s', { timeout: 1_800_000 }, async (name) => {
+  it.for(BANDED.filter((n) => SUBSET.includes(n) && (power === 'default' || BANDED_LOW.includes(n))))('%s', { timeout: 1_800_000 }, async (name) => {
     const r = await evaluate(power, name, true, BAND)
     writeResult(`gate-${name}-${power}-bands.json`, r)
     const cost = judged(power, name, r, BAND)
@@ -140,6 +181,9 @@ describe.skipIf(!SUBSET.length).for(['default', 'low-power'] as const)('the pass
     // (step 6) each proof's plane in as many pieces, and a proof for every frame the reference made one for
     expect(cost.encoded.holdsBits ?? 0).toBe(cost.proofs * bands)
     expect(cost.proofs).toBeGreaterThanOrEqual(caseOf(name).holds.length)
+    // (step 7) each output's detail in bands of its DETAIL_ROWS, each call's tiles in pieces of at most BAND
+    expect(cost.encoded.detail).toBe(r.outputs * Math.ceil(DETAIL_ROWS / BAND))
+    expect(cost.encoded.drag ?? 0).toBeGreaterThanOrEqual(cost.calls * Math.ceil(TILES / BAND))
     if (power === 'low-power') expect(cost.longestWall).toBeLessThan(100)
   })
 })
@@ -177,6 +221,7 @@ describe.skipIf(!SUBSET.includes('1901-288'))('the batches of an attempt', () =>
     const v = verdictOf(caseOf('1901-288'), r.reads)
     for (const line of v.exact.slice(0, 20)) console.log(`  ${line}`)
     expect([v.exact, v.over]).toEqual([[], []])
+    dragged(power, '1901-288', r)
     decided('1901-288', r)
     if (power === 'default') expect(c.submits / r.outputs).toBeLessThan(SUBMITS)
   })
@@ -194,6 +239,7 @@ describe.skipIf(!SUBSET.includes('1901-288'))('the batches of an attempt', () =>
     for (const line of [...v.exact, ...v.over].slice(0, 20)) console.log(`  ${line}`)
     expect(later).toBeGreaterThan(0)
     expect([v.exact, v.over]).toEqual([[], []])
+    dragged('default', name, r)
     decided(name, r)
     expect(r.cost.submits / r.outputs).toBeLessThan(allowed(r.outputs, r.cost.proofs))
   })
@@ -276,5 +322,26 @@ describe('the made-up case of two tracks at the edge', () => {
     expect(o!.follows.map((f) => [f.strict, f.may, f.lone])).toEqual(follows.map((f) => [list(f.strict), list(f.may), list(f.lone)]))
     expect(o!.stuck).toEqual(list(model.stuck))
     expect(o!.read.stuck).toBe(o!.stuck.length)
+  })
+})
+
+// (step 7) The distribution over every call the card made against the reference's (the cases above, unbanded and banded,
+// both adapters, the attempts): how many calls differ by how much in (dragged, judged), and why each turned peak turned.
+// The bound held per call is DRAG_BOUND (2 of each, the design's stop).
+describe.skipIf(!SUBSET.length)('the dragged calls over the subset', () => {
+  it('the distribution of the differences, every turned peak', () => {
+    const by = new Map<string, number>()
+    for (const x of CALLS) {
+      const key = `${x.card[0] - x.golden[0]} ${x.card[1] - x.golden[1]}`
+      by.set(key, (by.get(key) ?? 0) + 1)
+    }
+    const runs = new Set(CALLS.map((x) => `${x.name} ${x.power} ${x.band ?? ''}`)).size
+    console.log(`dragged over the subset: ${CALLS.length} calls in ${runs} runs; (difference in dragged, in judged): ${[...by].sort((a, b) => b[1] - a[1]).map(([k, n]) => `(${k.replace(' ', ', ')}) ${n}`).join(', ')}; largest |difference| dragged ${Math.max(0, ...CALLS.map((x) => Math.abs(x.card[0] - x.golden[0])))}, judged ${Math.max(0, ...CALLS.map((x) => Math.abs(x.card[1] - x.golden[1])))} (bound ${DRAG_BOUND})`)
+    const why = new Map<string, number>()
+    for (const f of FLIPS) why.set(f.why.join(', ') || 'none', (why.get(f.why.join(', ') || 'none') ?? 0) + 1)
+    console.log(`turned peaks: ${FLIPS.length}, by what turned: ${[...why].map(([k, n]) => `${k} ${n}`).join('; ') || 'none'}`)
+    for (const f of FLIPS) console.log(`  ${f.name} on ${f.power}${f.band ? ` in bands of ${f.band}` : ''}: ${f.line}`)
+    writeResult('gate-dragged.json', { calls: CALLS, flips: FLIPS })
+    expect(CALLS.length).toBeGreaterThan(0)
   })
 })

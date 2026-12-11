@@ -524,6 +524,15 @@ describe('(the second review of step 8a) the costs of a pass cut in bands', () =
     expect([c['follows 1+0']!.rows, c['follows 1+0']!.ms]).toEqual([205, 29.8])
   })
 
+  // (the card run gate1 of costs1: a pass in bands of 13 rows took 231 and 296 s where it took 38 and 46, its 1-row
+  // tail, one workgroup as a band is, priced 16 times up)
+  it('in bands of 13 rows, the tail of 1 row is not priced at a band', () => {
+    const c: Costs = {}
+    for (let i = 0; i < 83; i++) learn(c, 'masks', 13, 0.01)
+    learn(c, 'masks', 1, 0.01)
+    expect([c.masks!.rows, c.masks!.ms, c.masks!.seen!.length]).toEqual([13, 0.01, RECENT - 1])
+  })
+
   // gate.wgsl's passes run ceil(rows / 16) workgroups of 16 rows: 193 rows dispatch 208, 176 rows 176
   it('a smaller piece priced whole is over what the cost\'s piece takes, the idle rows of a workgroup counted or not', () => {
     for (const idle of [1, 0]) {

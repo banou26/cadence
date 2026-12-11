@@ -165,7 +165,7 @@ export type At = { unit: number, y0: number }
  * - `told`: the last RECENT readings as the card read them, [rows, ms] (a cost made by hand has none: its `seen` at its
  *   `rows` stands for them);
  * - `rows`: the largest piece among them;
- * - `seen`: the readings of those of at least half its rows of work, in order, each priced at `rows` (`pricedAt`);
+ * - `seen`: the readings of those of about half its rows of work or more (CLOSE), in order, each priced at `rows`;
  * - `ms`: the slowest of `seen`. */
 export type Costs = Partial<Record<string, { rows: number, ms: number, seen?: number[], told?: (readonly [number, number])[] }>>
 /** The cost a unit is measured and planned by: its kind, and for a pass of BY_TRACKS the shot's moving tracks too, so
@@ -333,13 +333,17 @@ const BY_16: Kind[] = ['follows', 'heldRows', 'heldColumns', 'masks', 'stuck', '
 const workOf = (key: string, rows: number) => (BY_16.includes(key.split(' ')[0] as Kind) ? 16 * Math.ceil(rows / 16) : rows)
 /** A reading of `rows` rows priced at `to` rows or more: (ms + STEP) x to's rows of work / rows - STEP. An upper bound
  * of what `to` rows take when a piece's time is a fixed part and a part that grows with its rows of work, whether the
- * idle rows of a workgroup cost as much as the others or nothing (the review of step 8a-2, 2: by rows alone 176 rows
- * priced at 193 came 7.7% under, the 193 doing 208 rows of work); its fixed part counted to/rows times. */
+ * idle rows of a workgroup cost as much as the others or nothing (the second review of step 8a, 2: by rows alone 176
+ * rows priced at 193 came 7.7% under, the 193 doing 208 rows of work); its fixed part counted to/rows times. */
 export const pricedAt = (key: string, rows: number, ms: number, to: number) => (rows === to ? ms : (ms + STEP) * workOf(key, to) / rows - STEP)
+/** How many times at most pricing a reading at the largest piece's rows multiplies it, for the reading to count: its
+ * rows about half the largest's rows of work or more (539 of a pass of 1,080 rows, 1,088 of work: 2.02 times), never a
+ * tail of a few rows (1 row in bands of 13 would be 16 times, a stall of the cost's own making). */
+export const CLOSE = 2.25
 
 /** A reading told to the costs (under `keyOf` its unit; `Costs`): it joins the last RECENT whatever its size, and the
- * cost is the slowest of those of at least half the largest's rows of work, priced at the largest: a band joins whichever
- * way it reads, and a tail of a few rows neither raises nor lowers it. A stall ages out after RECENT readings of any
+ * cost is the slowest of those that pricing at the largest multiplies CLOSE times at most, so priced: a band joins
+ * whichever way it reads, and a tail of a few rows neither raises nor lowers it. A stall ages out after RECENT readings of any
  * size. (The review of step 8a, 2: one stalled whole reading, the pass then cut in bands never kept, stood for good. Its
  * repair 5d56d17 kept a smaller piece only when faster, and on a pass cut in bands the cost slid to the fastest: the
  * second review, 1.) */
@@ -348,7 +352,7 @@ export const learn = (costs: Costs, key: string, rows: number, ms: number) => {
   const before = c ? (c.told ?? (c.seen ?? [c.ms]).map((m) => [c.rows, m] as const)) : []
   const told = [...before, [rows, ms] as const].slice(-RECENT)
   const most = Math.max(...told.map(([r]) => r))
-  const seen = told.filter(([r]) => 2 * workOf(key, r) >= workOf(key, most)).map(([r, m]) => pricedAt(key, r, m, most))
+  const seen = told.filter(([r]) => workOf(key, most) <= CLOSE * r).map(([r, m]) => pricedAt(key, r, m, most))
   costs[key] = { rows: most, ms: Math.max(...seen), seen, told }
 }
 

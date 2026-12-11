@@ -153,9 +153,9 @@ In automatic mode layers and planes are not made: a shot is moved as one image o
 6. `sample(track, t)` gives `M(t)`: a C1 shape preserving cubic through the knots (no overshoot at a rest).
    Past its first and last knot the track goes on at the speed it has there while the shot's frames are shown
    (half a frame before the first, half a frame after the last), so a shot cut in mid motion moves up to the
-   cut. With `ends` (the policy's, `cli.Policy`) the track holds at its first and last knot instead (edge3, 11 Dec
-   2026): no frame of the shot shows what moving on would bring in at the edge, so the outputs past the shot's end
-   frames are those frames, to the bit. A layered or planes shot's backdrop holds still past the ends, since moving on would uncover paint that no frame
+   cut. With `ends` (the policy's, `cli.Policy`; off by default, `--end-hold on`) the track holds at its first and
+   last knot instead (edge3, 11 Dec 2026): no frame of the shot shows what moving on would bring in at the edge, so
+   the outputs past the shot's end frames are those frames, to the bit. A layered or planes shot's backdrop holds still past the ends, since moving on would uncover paint that no frame
    near shows. Knots and the cubic, and its holds (`tracks.runs`), are made once per track and dropped
    with its matrices.
 7. The tracker reads a value back from the card only where the host decides on it: uploads go through pinned
@@ -538,9 +538,11 @@ on|off`, `--held-share`, `--today`. Two policies are named: TODAY (the edge `kee
 neighbours' fill, the track going on past its knots) gives the converter of before 11 Dec to the bit (hold1, runs
 against main's code on 25 attempts of every kind, and the verdicts derived from main's own rows on all 283); DEFAULT
 is the owner's decisions as they stand: the five gate checks `skip`, the edge `skip` from 8 px deep (the owner, 22:48:
-a strip of a few rows at an edge is "BARELY noticeable": it stays moved), the own-edge fill, the track held at its end
-knots. Whatever the policy, nothing to gain and the share made up over the frame rule a shot out, and layered and
-planes attempts are gated as above.
+a strip of a few rows at an edge is "BARELY noticeable": it stays moved), the own-edge fill, and the lead's of 12 Dec:
+the track going on past its end knots (held there, `--end-hold on`, a shot converted today is lost, 1903-477, and
+review-hp found it refuses four shots main converts when alone: hold1's `res/ends.md`), the fallback at half the
+outputs between source frames. Whatever the policy, nothing to gain and the share made up over the frame rule a shot
+out, and layered and planes attempts are gated as above.
 
 The edge of one output (`cli.edge`) is not continued where over `cli.BARE` (15) pixels in one 15 px square past frame n
 reach the edge's depth and no frame of the shot shows them within half a pixel (a strip pasted), or where a frame that
@@ -564,9 +566,19 @@ change is judged on the outputs as moved, and the share made up over the frame (
 (`made_up`'s `as moved`); a shot is refused for its holds only by "nothing to gain", which asks what the viewer is
 shown: the share of the picture the written outputs change, a held output changing nothing (a shot whose moving
 outputs are all held is the original and is reported so). The running values of the rows (`torn twice`, `carried
-lasting`) read the outputs shown: each output over a bound is held already, and a speck seen once is not seen. The
-fallback, a shot with over `held_share` of its outputs held or a run of over `held_run`, is off: the owner's to
-choose.
+lasting`) read the outputs shown: each output over a bound is held already, and a speck seen once is not seen.
+
+THE FALLBACK (`cli._fallback`): a moved shot plays as the original when over `held_share` (DEFAULT 0.5; TODAY 1,
+never; `--held-share`) of its outputs between source frames (those at no whole instant) are held, in the words
+"N of its M outputs between source frames held, over 50%". An output held at a whole instant (only the edge holds
+one, on a stepped track) is not counted, in neither number: it is its source frame whether held or not (1901-479:
+16 of its 32 in-between outputs held and 2 at whole instants: not over half, it converts). The run rule, a run of over
+`held_run` outputs showing a source frame as it stands, is off. Of the 283 attempts of runs 1898 to 1904, 12 fall
+back under DEFAULT (the lead's count from hold1's rows; every one checked by a real run when this landed).
+
+THE ORDER at an attempt's end is the code's (`_attempt`): a check's bound read on the attempt (`problem`), the edge at
+`shot`, the fallback, then nothing to gain; a shot that holds most of its outputs AND changes too little of the
+picture is refused with the fallback's words (8 of the 283 under DEFAULT).
 
 **Episodes (`cadence.episode`).** A video is decoded once, in a thread of its own up to 128 frames ahead of
 the shot being collected, on the card's decoder where it gives ffmpeg's own frames bit for bit (else in

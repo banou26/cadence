@@ -73,8 +73,9 @@ class Policy:
     share dragged, or in every shot with `drag_everywhere`; as 'shot', the share over the whole shot).
     `edge_deep`: the edge counts from this depth (px); `fill`: 'own', a strip under `render.STRIP` px past frame n is
     that frame's own moved edge, 'neighbour', taken from the frames that show it; `ends`: the track holds at its end
-    knots (`tracks.sample`); `held_share`, `held_run`: the fallback, a shot with over that share of its outputs held,
-    or a run of over that many showing a source frame, plays as the original (1.0 and 10 ** 9: never). Whatever the
+    knots (`tracks.sample`); `held_share`, `held_run`: the fallback (`_fallback`), a shot with over that share of its
+    outputs between source frames held, or a run of over that many showing a source frame, plays as the original
+    (1.0 and 10 ** 9: never). Whatever the
     policy, nothing to gain and the share of made up pixels over the whole frame rule a shot out, and a layered or
     planes attempt is gated as before. `TODAY` gives the converter of before 11 Dec to the bit."""
     edge: str = 'skip'
@@ -85,8 +86,8 @@ class Policy:
     dragged: str = 'skip'
     edge_deep: int = 8
     fill: str = 'own'
-    ends: bool = True
-    held_share: float = 1.0
+    ends: bool = False
+    held_share: float = 0.5
     held_run: int = 10 ** 9
     drag_everywhere: bool = False
 
@@ -98,6 +99,8 @@ class Policy:
             raise ValueError(f"fill must be 'own' or 'neighbour', not {self.fill!r}")
         if self.edge_deep < 1:
             raise ValueError(f'edge depth must be at least 1, not {self.edge_deep}')
+        if not 0 <= self.held_share <= 1:
+            raise ValueError(f'the held share must be from 0 to 1, not {self.held_share}')
 
     def skips(self) -> bool:
         """Whether any check holds outputs (`evaluate.made_up` then judges each output before it writes it)."""
@@ -124,12 +127,14 @@ class Policy:
 
 # The owner's decisions as they stand (11 Dec 2026): the gate's checks hold a wrong output; at the edge only a strip
 # at least 8 px deep is held ("these are BARELY noticeable": a strip of a few rows stays moved); the frame's own edge
-# under 1.5 px; the track held at its end knots.
+# under 1.5 px. The lead's (12 Dec): the track goes on past its end knots (held there, 1903-477, converted before,
+# plays as the original: hold1's res/ends.md); a shot with over half of its outputs between source frames held plays
+# as the original (12 of the 283 attempts of runs 1898 to 1904).
 DEFAULT = Policy()
 # The converter as it was before 11 Dec 2026, to the bit: the edge is not read for a verdict, every other check
 # refuses the shot, the strip is taken from the neighbours, the track goes on past its end knots.
 TODAY = Policy(edge='keep', blob='shot', stuck='shot', torn='shot', carried='shot', dragged='shot', fill='neighbour',
-               ends=False)
+               held_share=1.0)
 # The owner's rule of 7 Dec 2026 (DESIGN.md 6): no reading proves a layered shot clean, so 'auto' plays one as the
 # original. True gives back 'auto' as it was; an asked mode is not affected.
 AUTO_LAYERS = False
@@ -482,17 +487,20 @@ def edge(bare: tuple[int, int, int], pieces: list[list], tau: float, deep: int) 
 
 def _fallback(held: list[float], instants: list[float], policy: Policy = DEFAULT) -> str | None:
     """Why a moved shot plays as the original for the outputs it holds (`held`, of `instants`; a moved shot is one
-    piece), or None: over `policy.held_share` of them, or a run of over `policy.held_run` outputs that show a source
-    frame as it stands (held, and those at a whole instant between two held ones or after one: the pan stops for
-    that long)."""
+    piece), or None: over `policy.held_share` of its outputs between source frames (at no whole instant) held, or a
+    run of over `policy.held_run` outputs that show a source frame as it stands (held, and those at a whole instant
+    between two held ones or after one: the pan stops for that long). An output at a whole instant counts in neither
+    number of the share: only the edge holds one there (on a stepped track), and it is its source frame either way."""
     if not instants:
         return None
     marked, run, longest = set(held), 0, 0
     for t in instants:
         run = run + 1 if t in marked or (run and t == math.floor(t)) else 0
         longest = max(longest, run)
-    if len(marked) > policy.held_share * len(instants):
-        return f'{len(marked)} of its {len(instants)} outputs held, over {policy.held_share:.0%}'
+    between = [t for t in instants if t != math.floor(t)]
+    some = sum(t in marked for t in between)
+    if some > policy.held_share * len(between):
+        return f'{some} of its {len(between)} outputs between source frames held, over {policy.held_share:.0%}'
     if longest > policy.held_run:
         return f'{longest} outputs in a row show a source frame as it stands, over {policy.held_run}'
     return None
@@ -846,9 +854,9 @@ def policy_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument('--edge-depth', type=int, help='the edge counts from this depth, px (default 8)')
     parser.add_argument('--edge-fill', choices=('own', 'neighbour'), help="a strip under 1.5 px: the frame's own edge, "
                         "or the neighbours' (default own)")
-    parser.add_argument('--end-hold', choices=('on', 'off'), help="the track held at its end knots (default on)")
-    parser.add_argument('--held-share', type=float, help='a shot with over this share of its outputs held plays as the '
-                        'original (default 1.0: never)')
+    parser.add_argument('--end-hold', choices=('on', 'off'), help="the track held at its end knots (default off)")
+    parser.add_argument('--held-share', type=float, help='a moved shot with over this share of its outputs between '
+                        'source frames held plays as the original (default 0.5; 1 never)')
     parser.add_argument('--today', action='store_true', help='the converter of before 11 Dec 2026 (the policy TODAY), '
                         'then the flags above')
 

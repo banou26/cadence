@@ -4641,3 +4641,138 @@ submits an output and 0.25 a proof more, set at step 6 before the calls existed.
 0.133 an output against a line of 0.128. The line now adds 0.05 a call (about 0.02 an output). What it guards is
 unchanged: a pass that needs an awaited submit of its own would cost ten times that. In play the gate's waits stay
 near 0.1 to 0.2 awaited submits an output, about half a millisecond an output.
+
+## The attempt of a moved shot as product code (slice 6, step 8a; step8a, 2026-12-11)
+
+Built on the Mac in two sessions: the first builder was stopped by a usage limit at 21:30 JST with nothing committed and
+no card run; I checked its tree against the task line by line, kept it, repaired two gaps (below) and carried on from
+22:06 JST. Every card run below on banou-pc through the lead's card-test.sh.
+
+WHAT src/gate/attempt.ts IS. `attempt(device, shot, frames, options)`: one moved attempt of a shot, never throws. It
+makes its engine (render/index.ts `engine`, 32 plan slots by default, the player's: step 4 found 8 slots give about
+three times the awaited submits) and its gate card (card.ts `gateOn`), both with the device's cached pipelines; reads
+the shot's frames from the provider in ranges; hands the card its outputs in order (each Job with its place k from 0);
+feeds each batch's rows in order to the host's rules (moved.ts `gateOf`, REFERENCE by default) and asks them for the
+decision. It holds no rule of its own: the stop and the words are gateOf's. Every buffer, texture and query set the
+engine and the card made is destroyed in a `finally`, whatever happened, and the whole run is inside device.ts `caught`
+(the device's error scopes and its uncaptured errors).
+- In. `Device` {g, source ('reference' or 'tab'), table (the reference's), repair (the tab's frames; the proofs need
+  it)}. `MovedShot` {tracks, lead, tau, count, instants (every output's shot-local time in order: whole ones and those
+  past the ends too, every one has its k)}. `Frames` {range(from, to, store)}: asked for frames [from, to) in order from
+  0, at most RANGE = 8 at a time, each range once, nothing else of the attempt encoded meanwhile; it puts every frame
+  into `store` (`put` from host bytes, or `putFromCard(n, buffer)` from a buffer already on the device, in a submit of
+  its own) and returns undefined, or the words of why it cannot (the attempt ends 'unreadable'). Options: `rules`;
+  `stop` (false: every output scored); `wanted()` (asked before each range and each submit: false ends it there as
+  'left'); `pace` (the player's word before each submit; a throw of it, a seek, also ends as 'left'); `costs` (the
+  card's measured costs, kept by the caller across attempts); `slots`; and for tests only `card` (bands, proofs), `cut`,
+  `seen`, `make`.
+- The store's window (design 2.2 (7)): before each batch, whole ranges are read while they do not overwrite the lowest
+  frame any output still to make reads (`keep`: planned ahead while `lowOf(t)`, a lower bound of what an output at t or
+  later reads, could be lower); a shorter range only when the next output needs it. A batch is offered the outputs
+  whose frames are all in the 32 layers. The ring of 10 slots of the design is not needed: step 6's proofs read the store.
+- Out (`Attempt`): `stage` 'judged', 'left', 'failed' or 'unreadable'; `verdict` ('moved' only when judged so) and
+  `why` (the decision's: 'moved' or `refused: <the reference's words>`; else `not judged: <words>`) and `words`;
+  `decision` (gateOf's: verdict, why, choose's `lines` with the door line, the stop row, the rows, the scores); with
+  `stop: false` also `unstopped` (the rules' end of every row, as if no stop fired); `outputs`, every output scored in
+  order {k, t, n, read (the card's counts and maxima), drag (where a call closes), row (where the instant lies between
+  source frames, with its running values)}: up to the stop's output when stopped, all with `stop: false`; `stop` {row,
+  k, t}; `cost` {submits, batches, outputs made, proofs, calls, ms by kind and summed, longest submit (wall and card),
+  bytes (engine + card), ranges, frames, wall ms}.
+- Shaped for the hold (the owner's decision of 11 Dec): `stop: false` is a whole path (the card sends every batch; the
+  decision is still the stopped one, made from the same rows; nothing on the card depends on the stop but that no
+  batch is sent after it); the decision stays gateOf's of rows alone; every scored output comes back with its row, t
+  and k, so a later rule can mark single outputs held.
+- Refused, never judged: a dragged call that closes at output k and came back with no pair (moved.ts would add (0, 0)),
+  a pair where no call closes, the engine's throw past 16 readings or 24 candidates, a pass that did not cover its rows,
+  any card error (scopes, uncaptured, a map rejected, the scopes themselves failing), a provider's throw, a shot of no
+  outputs (the rules would call no rows 'moved'), instants out of order, a lead that is no track: each 'failed' with its
+  words.
+
+REPAIRED IN THE FIRST BUILDER'S TREE (4287b76): a shot with no outputs was judged 'moved' (no row, nothing wrong); and
+`caught` itself rejecting (a lost device's popErrorScope) escaped the attempt. Two product changes kept from it, each
+red without itself: render/index.ts checks the table's length before the store texture is made (a throw after it left
+the texture allocated), and card.ts destroys a batch's staging when mapAsync rejects.
+
+THE HARNESS (82c8665): harness/gate.ts `gateCase` runs every golden case as one attempt of attempt.ts (`stop: false`,
+the golden frames.u16 as the provider `goldenFrames`), so gate.gpu.test.ts passes through the product code, not a
+second copy; comparing, `cut` ends a batch at each source frame and after each stored output (as before) and `seen`
+reads the masks, follows, planes and call tiles between batches. A ledger on the device counts every buffer, texture and
+query set made and destroyed; `attemptCase` is an attempt as play runs it, stopped or not. gate-verdict.ts:
+`decisionAgainst` (decisionOf's comparison, pulled out unchanged) and `wordsOfCase`; SUBMITS, PROOF, CALL and `allowed`
+moved there unchanged so that both GPU tests hold the same lines.
+
+MAC: tests/gate/attempt.test.ts, 21 tests on the recorder device with the engine's own code and a made-up card that
+records what it is asked (the store's ranges and window, the stop and the batches after it, stop false, wanted before a
+range and a submit, the player's word, the card's throw, the engine's past 16 readings, a scope error, the scopes
+failing, a missing or stray dragged pair, a refused range, the provider's throw, a table of the wrong length, a shot of
+no outputs, instants out of order, the real card refusing results no pass wrote, a batch's map rejected; every buffer
+destroyed on each end; rows in order with t and k; the bytes). 25 mutants of attempt.ts, every one red
+(out/agents/step8a/mutants.py, mutants-final.txt): the stop sending more batches, the rows after the crossing kept, stop
+false ignored, the unstopped decision given as the decision, wanted not asked before a submit or a range, a missing or
+stray pair taken, the card or the engine not destroyed, the scopes' errors ignored, the scopes failing escaping, the
+player's word as an error, a refused range ignored, a range over a frame still read, short ranges read early, `keep`
+from output k only, a whole instant given a row, the stop's place one late, places from the batch, the unstopped rules
+stopping, the bytes of the engine only, no outputs judged, instants out of order taken, the stop fed one output a
+batch; and the two product repairs undone (red). `npm test` 715 passed, 26 skipped; tests/gate with
+CADENCE_GOLDEN=rows1-golden 1,178 passed, 1 skipped; `npm run check` clean.
+
+CARD RUNS (logs in out/agents/step8a/card/; the PC's load 5 to 15 during them, other agents' work):
+- attempt1 (attempt.gpu.test.ts at 82c8665, 22:59 to 23:02): 20 passed, 3 failed. attempt2 (at 793a114, the cost line
+  moved to the end of each case so that a failed line no longer skips the stopped attempt; 23:24 to 23:27): 19 passed,
+  4 failed. gate1 (gate.gpu.test.ts whole at 82c8665, 23:03 to 23:23): 41 passed, 1 failed in 1,220 s.
+- EQUAL IN BOTH ATTEMPT RUNS, ON ALL 16 SUBSET CASES ON THE 5090 STOPPED AND UNSTOPPED, AND 1903-812 AND 1898-342 ON THE
+  INTEGRATED GPU STOPPED AND UNSTOPPED: every row in its class (verdictOf, the rule of steps 4 to 7, not loosened), every
+  dragged pair the reference's (dragsOf: 0 off), the attempt's own decision (stop row, running values, scores, lines,
+  words: decisionAgainst), the unstopped decision against the reference's unstopped rows, the stop's place (row, k, t),
+  the stopped attempt's outputs exactly those up to the reference's stop; the card made at most one batch past the
+  stop (1899-672 68 made for 65 kept, 1901-288 180 for 173, 1901-319 108 for 106, 1903-812 39 for 36); no card error;
+  nothing left allocated (0 buffers, textures or query sets of the attempt alive by the ledger, 73 to 1,385 made an
+  attempt). gate1: every case as at step 7 (every translation's masks, follows, proofs, carried bit for bit; similarity
+  leads within their bounds; all 16 verdicts from the card alone; 2,060 calls, each (0, 0) from the reference's, no
+  peak turned), now through attempt.ts, and nothing left allocated.
+- FAILED, ALL ON THE AWAITED SUBMITS AN OUTPUT (no row, verdict or word): attempt.gpu.test.ts holds `allowed` on EVERY
+  unstopped subset attempt on the 5090 (gate.gpu.test.ts holds it on six). Over it: 1898-342 0.435 and 0.696 (allowed
+  0.117: 10 and 16 awaited submits for 23 outputs, a 9-frame shot), 1899-629 0.523 and 0.538 (0.146; a similarity with
+  7 proofs), 1902-162 0.183 and 0.244 (0.1475; two moving tracks, 20 proofs; 0.122 in gate1), 1901-632 0.147 against
+  0.1466 (attempt2 only; 0.108 in attempt1). gate1: 1903-812's proof-cost test, its difference 0.500 a proof against a
+  strict 0.5 (14 awaited submits with proofs against 5 bare; steps 6 and 7 read 0.167 to 0.278), and its attempt there
+  0.192 an output against 0.181 (in the ATTEMPTS test of the same run, minutes earlier, 0.151). Every other attempt
+  under its line: in gate1's ATTEMPTS 1901-319 0.110 (allowed with its calls 0.119), 1902-162 0.122, 1901-616 0.196
+  (0.200), 1903-812 0.151 (0.162 + calls), 1899-672 0.087, 1901-288 0.077 (line 0.1); step 7's full run read 0.093,
+  0.133, 0.167, 0.151, 0.089 and 0.069 through the old harness. WHY, AS FAR AS I CAN TELL (not proven): the batches are
+  the card's planner (card.ts `batchOf`, pricing each kind by its typical reading and one stall); the attempt offers
+  every output whose frames are in the store, and on these shots of 9 to 72 frames every frame is in the store before
+  the first batch or one range behind it, so the store's window does not cut them. The same case moves between runs
+  (1902-162 0.183, 0.122, 0.244; its card time 328 against 843 ms in the two attempt runs), a 23-output shot reads 10 or
+  16 submits, and the cases over the line are the short ones and those whose kinds (similarity, two moving tracks with
+  proofs) were warmed by one or two cases in attempt.gpu.test.ts (gate.gpu.test.ts warms them with all 16 comparing
+  cases first). I did not loosen a line; the lead decides whether the attempt test holds `allowed` per short shot, or
+  only on the attempts gate.gpu.test.ts held, or what the planner must do.
+
+THE NUMBERS (the 5090, the reference's frames):
+- Bytes the attempt allocates (`cost.bytes`, the engine's and the card's, held until it ends): the engine 729,194,784
+  (32 plan slots; the rgba16uint store 530,841,600, the five frame buffers 165,888,000, the plan slots 32,201,216, the
+  table 262,144); the card 68,836,736 (one moving track, no proof), 72,707,456 (two, no proof), 121,684,352 (one, with
+  proofs), 127,095,168 (two, with proofs, 1902-162). An attempt 798,031,520 to 856,289,952. The most alive at once by
+  the ledger is 19,200 to 22,272 bytes over `cost.bytes` (a batch's staging and the card's query set of 8,192, not
+  counted). On the tab's frames NOT MEASURED: by the step 3 table a 'tab' engine with 32 slots is 463,512,864 (8 slots
+  439,361,952), and the proof's `a` and `c` are half (8,294,400 each), so about 105 MB of card with one moving track and
+  proofs, plus the repair's table: about 569 MB an attempt. The task's 419 MiB was the 8-slot engine.
+- Awaited submits an output, unstopped, on the 5090: above (0.067 to 0.244 on the shots of 73 outputs or more, 0.435
+  to 0.696 on the 23-output 1898-342). Stopped attempts: 0.067 (1901-288) to 0.162 (1899-672).
+- The longest submit: the 5090 25 to 93.4 ms (1898-342 in attempt2, card 82.8; 1899-672 83.4); the integrated AMD GPU
+  56.9 to 69.6 ms in the attempt runs (11.2 to 22.5 awaited submits an output: every piece its own submit), 70.7 and
+  73.8 ms in gate1 (29.5 in bands): under the 100 ms line.
+
+WHAT 8b MUST ADD: the shadow's fourth read as a `Frames` provider (the analyst's frame source reading the shot again
+in ranges, each frame copied at once by `store.putFromCard` in a submit of its own, the kind of every frame checked
+against the third read's: else `'another kind'` words, 'unreadable'); `Device` with source 'tab' and the repair of the
+third read; `wanted` = the shadow's wanted AND NOT lostAt (the deadline); `pace` the player's word; the analyst's
+`costs` kept per device across attempts; `room(bytes)` BEFORE the attempt allocates (cost.bytes comes only after it:
+8b needs the estimate from the sizes, the engine's by its formula and the card's by its moving tracks and proofs, the
+numbers above); `gateIn`; mapping 'left', 'failed' and 'unreadable' to 'repeat' with their words; and the order's bands
+before it. attempt.ts gives rows only when judged: a 'left' or 'failed' attempt returns no outputs.
+
+NOT PROVEN: the cost line on the cases above (red); the tab's own frames, the 'tab' source and `putFromCard` through
+an attempt (reference frames and `put` only); the bytes on the tab's frames; an attempt with 8 plan slots; a 'left' or
+'failed' attempt on the card (unit tests on the recorder only).

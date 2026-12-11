@@ -4395,3 +4395,184 @@ batches, `allowed` = 0.1 an output and 0.25 a proof more, now asserted in these 
 about 1 ms a proof in play: beside the linking's 55 ms a frame it does not decide whether the analysis keeps ahead.
 The 54 MB the proof's buffers add do matter on a film that peaks at 7,950 of 8,192 MiB: step 8b's room must count
 them.
+
+## The gate's dragged reading on the card, and the verdict from the card alone (slice 6, step 7; gate7, 2026-12-11)
+
+Built on the Mac from 18:11 JST; every card run below on banou-pc through the lead's card-test.sh.
+
+THE REFERENCE, READ LINE BY LINE (src/cadence/evaluate.py at 9f4325d: `dragged` ev:290-313, `_tiles` ev:270-275,
+`_surfaces` ev:278-283, `_pool` ev:286-287, made_up ev:551, 558-563, 616-618; constants ev:28-31):
+- WHICH OUTPUTS: made_up keeps `last`, the last three (nearest frame, image) of EVERY instant, whole ones and those past
+  the shot's ends too (ev:561 runs before the whole instant's `continue` at ev:577), and calls `dragged` at output k when
+  nearest(k - 2) == nearest(k - 1) != nearest(k) (ev:562): `before` and `here` the last two outputs of one source frame,
+  `after` the first of the next. The image is `_image(at(t))`, render.at's output BEFORE the guard (ev:559; the guard
+  makes `written` at ev:574, which dragged never reads). nearest is render.nearest (min(count - 1, floor(t + 0.5))), so
+  the outputs past the end stay the last frame and close no call. A call's pair is added to `drag` at once (ev:563),
+  before the row and the stop of that output (ev:613): a stop at output k keeps k's call.
+- THE DETAIL (`_tiles`, ev:273-275): y = image.mean(0) (float32; torch's mean is the sum times float32(1/3)), less
+  avg_pool2d(y, 9, stride 1, pad 4, count_include_pad=False): the window's pixels inside the frame summed row by row
+  from 0, one division by their count. Then unfold(0, 256, 128).unfold(1, 256, 128): tiles of TILE = 256 px every 128 px,
+  row major: 7 rows (0 to 768; the rows from 1,024 are in no tile) by 14 columns (0 to 1,664, the last ending at 1,920):
+  98 tiles a call.
+- THE SURFACES (`_surfaces`, ev:278-283): win = hann_window(256, periodic=False) (0.5 - 0.5 cos(2 pi n / 255) in float32),
+  win[:, None] * win; cross = rfft2(b win) conj(rfft2(a win)); irfft2(cross / (|cross| + 1e-9), s=(256, 256)). No mean
+  taken out. `within` = surfaces(before, here), `across` = surfaces(here, after): a motion of `here` against `before`
+  by (dx, dy) peaks `within` at flat index dy 256 + dx, wrapped.
+- THE PEAKS (ev:307-308): `within` where it equals _pool(within, 2) (the max of its circular 5 x 5: max_pool2d over a
+  circular pad), else -1; topk(PEAKS = 3) of the 65,536 points (torch's order of equal heights unspecified); x = (index
+  % 256 + 128) % 256 - 128, y the same of index // 256: [-128, 127].
+- THERE (ev:309): _pool(across, 1) at the same index: the most of across's circular 3 x 3 around it.
+- TEXTURED (ev:310): (|here's tile| > 2 tau).float().mean() >= 0.01; torch compares a float32 tensor with a Python
+  float in float32, so 2 tau is float32(2 tau) and the bound float32(0.01): from 656 of the 65,536 pixels, strictly over.
+- JUDGED (ev:311): textured AND max(|x|, |y|) >= 1 AND tops >= PEAK = 0.08 (float32): a peak a pixel or more from the
+  origin, at least 0.08 high, in a textured tile.
+- DRAGGED (ev:312): judged AND there / amax(across) < 0.5 tops / tops[0] (float32; tops[0] the tile's highest top):
+  the next frame has no peak there of half the motion's relative height, the motion is taken back.
+- THE SUMS (ev:313, 563, 618): (dragged, judged) of a call the counts over its 98 x 3 peaks; `drag` sums the calls in
+  order; the score `dragged` = drag[0] / max(drag[1], 1), `judged` = drag[1]; cli refuses at judged >= 50 and dragged >
+  0.1 (moved.ts problemOf). A frame under a tile gives (0, 0) (ev:303; never at 1,920 x 1,080).
+
+THE TAB'S FFT AND PEAKS, AS THEY STAND (src/wgsl/fft.wgsl, peaks.wgsl, src/seeds/transform.ts; their goldens
+tests/seeds.gpu.test.ts and tests/analyse/cuts.gpu.test.ts). REUSED UNCHANGED: fft.wgsl's `transform` (a line of 2^a 3^b
+5^c points in workgroup memory, decimation in time, every product rounded), `cmul`, the twiddles, the permutation, the
+Batch uniform (its `scale` 1 / 256^2 and `tiny` 1e-9 here) and its crossCols / rowsInverse arithmetic, compiled at N =
+256 by including the file; seeds/host.ts `hann` (already the non-periodic window: step 2 pi / (n - 1)) and
+transform.ts `permutation` and `twiddles` for the tables. WRITTEN BESIDE THEM (src/wgsl/drag.wgsl): the entries that load
+and store a tile's lines (fft.wgsl's address a window by an Item list and take its mean out; a tile has no mean taken out
+and its place follows from its index), and the peaks: peaks.wgsl's tops are its 5 x 5 rule with sub-pixel vertices and a
+third-of-the-window cut that dragged has not, so dragTops / dragMerge keep its order of equal heights (the lower index
+first) and nothing else. fft.wgsl, peaks.wgsl, maps.wgsl and the seeds' and cuts' code are not touched: their goldens
+cannot move, and they were not run again.
+
+THE PASSES AND THEIR BINDINGS (src/wgsl/drag.wgsl, gate.wgsl `gateDetail`; src/gate/drag.ts, card.ts):
+- `gateDetail` (gate.wgsl, compiled with render.wgsl as the gate's passes are), on a layout of its own (the gate's has
+  no binding left): 3 plan, 7 moved, 8 sideV, 12 results, 14 the gate's uniform (now 16 words: `detail`, the ring
+  slot's offset), 16 the detail ring. Every output, after its own passes and before the next job writes over the moved
+  picture: y of `imageOf` (render.at's image before the guard) for a 16 x 16 block and 4 px around it in workgroup
+  memory, then y less its 9 x 9 mean inside the frame, rows 0 to 1,023, into slot k mod 3 (k the output's place). Its
+  rows into result word 24 (RESULT_WORDS is now 32).
+- A CALL at output k (k - 2 and k - 1 of one frame, k of another) reads slots k - 2, k - 1, k: 98 tiles in pieces of at
+  most GROUP = 14 (a row of tiles), each tile's chain whole inside its piece, the slots of the piece reused piece after
+  piece in order: dragRowsAB (A and B windowed and transformed by rows), dragCols (columns), dragWithin (the cross
+  power F(B) conj(F(A)) over |.| + 1e-9 by columns, inverse), dragInverse (rows, real part over 256^2), dragTops (16 x 16
+  blocks, circular 5 x 5 tops, the 3 best a block), dragMerge (the 3 best a tile and their flat indices into the
+  tile's record), dragRowsC and dragCols (C into A's set), dragAcross and dragInverse, dragDecide (the most of across,
+  there in the circular 3 x 3, the textured count, judged and dragged, into the record and the call's words). Each on
+  its own 'auto' layout through device.ts's cache; bindings: fft.wgsl's 0 batch, 2 perm, 3 tw, 6 and 7 the Hann table,
+  and 12 the piece's uniform (Drag, 12 words, in the gate's `params` at a 256-byte entry), 13 the ring, 14 the three
+  spectra sets, 15 the surfaces, 16 the blocks' tops, 17 the records, 18 the gate's results; at most 7 storage buffers
+  an entry. The bind groups are kept by entry and uniform entry (the buffers never change).
+- THE RESULTS: after the 16 proofs' words, 32 calls x 12 words: each pass's workgroups (rows of A and B 196, columns
+  294, within 98, inverses 196, tops 98, merge 98, rows of C 98, across 98, decide 98), then dragged and judged. A word
+  short refuses the batch; a call that judged nothing with every word whole is a true (0, 0). The Read of the output a
+  call closes on carries `drag: [dragged, judged]` (moved.ts `Output.drag`), every other output none.
+- THE PLACES: each Job carries `k`, its place among the attempt's outputs from 0, a batch's in a row; the ring is known
+  by (Shot, k, frame) only once a batch that made it came back. A batch whose first outputs need details not on the card
+  (another shot, a batch that threw, outputs skipped) fails: the card never decides that no call closes where it cannot
+  tell. `gateOn(g, e, {drags: false})` (only the made-up card tests of steps 4 to 6, which give no `k`): no detail, no
+  call, no buffer, no Read carries `drag`; an attempt never sets it.
+- THE PLANNER: an output's units gain `detail` (1,024 rows, banded like any pass) after its passes, and `drag` (98
+  tiles as rows, `most` 14 a piece, 2 while unmeasured) after it; costs by kind as before.
+
+EQUALITY: EVERY CALL THE REFERENCE'S. Run r16 (out/agents/gate7/card/r16.log), the 16 subset cases on the 5090 on the
+reference's frames and tracks, every call's tiles read back after its batch and held against drag.f32 in the page
+(tests/gate/drag-compare.ts): 1,192 calls, each at the output where the reference's closed and none elsewhere, each
+(dragged, judged) EQUAL to the reference's; of their 350,448 peaks NONE TURNED (judged and dragged the same on every
+peak). With the 746 calls of the attempts' batches (pairs only, no tiles read) the distribution over all 1,938: (0, 0)
+1,938 times. Peaks found at another place with the same decisions: from 1 (1901-616) to
+36,368 (1901-288) a case; I did not read which (most likely the second and third tops of untextured or low tiles, whose
+heights tie within float32's last digits; their decisions are the same either way, which is what is held). Where placed
+alike, the largest differences of a height, `there` and the most of across are 1e-7 to 4e-6 on translation leads and up
+to 2.9e-5 / 5.8e-5 on similarity leads (1899-629, 1900-496, 1901-632, 1902-213: their images differ in float32's last
+digits before any transform, step 4's class 2). Every golden case on the Mac: the calls close where the reference's did in all 283 (25,794 calls, drag.test.ts
+with CADENCE_GOLDEN). THE BOUND HELD: 2 dragged and 2 judged a call (gate-verdict.ts DRAG_BOUND), the design's stop: no
+data argues for more, and 0 differences in 1,938 calls argue that the card's float32 FFT sits close enough to torch's that
+2 leaves room. NOT DONE: how close the golden tiles sit to their bounds (the margins of the nearest peaks to PEAK, to the
+ratio, of the textured count): the comparison prints a tile's margins only when it turns, none turned, and drag.f32 is
+not on the Mac. A run that prints the distribution of the margins is the one thing that would say how much room 2 is.
+
+THE VERDICT FROM THE CARD ALONE (its rows and its own pairs through moved.ts `gateOf`; gate-verdict.ts `decisionOf(c,
+reads, true)`): all 16 as the reference, verdict, stop row and words exact, every score exact on translation leads, on a
+similarity the `moved` share as before (step 4): 1903-812 repeat, stop 28 (carried 51); 1899-672 repeat, stop 51 (carried
+52, unstopped 57); 1899-629 repeat, stop 2 (made up blob 164); 1901-288 repeat, stop 137 (blob 118); 1901-319 repeat, stop
+84 (stuck 158); 1902-162 repeat, stop 46 (stuck 176); 1898-116 repeat (0.03%, nothing to gain); 1904-302 repeat (0.30%);
+1900-465 repeat, 10.0% of the motions taken back: THE CARD'S SHARE 155 of 1,547 = 0.10019392, the reference's to the bit,
+the verdict holds; 1901-632 repeat, 10.2%: the card's 238 of 2,341 = 0.10166595, the reference's to the bit, the verdict
+holds; moved: 1898-342 (21 of 392 dragged), 1900-214 (36 of 1,124), 1900-496 (0 of 4), 1901-616 (17 of 3,818), 1901-731
+(20 of 755), 1902-213 (55 of 993). Also in an attempt's batches: 1901-288, 1901-319, 1902-162, 1901-616, 1903-812,
+1899-672, each exact. With a call off by one dragged motion the verdict of a shot at the bound would turn: the unit test
+holds that a pair of (6, 50) where the reference has (5, 50) refuses in its own words and that the test then fails on
+the verdict, not on a bound.
+
+STOPPED AT A STOP RULE: THE AWAITED SUBMITS AN OUTPUT PASS `allowed` ON THE 5090 (run r16). 1901-288 0.159 an output (the
+line 0.1; step 6 0.049), 6.3 outputs a batch (was 20.6), longest submit 62.1 ms (card 57.7); the attempts 1901-319 0.246
+(allowed 0.100), 1902-162 0.261 (0.128), 1901-616 0.392 (0.200), 1903-812 0.342 (0.162), 1899-672 0.207 (0.119); the
+proof-cost tests fail on the same line (their difference a proof 0.273, 0.389, 0.244: under 0.5). WHY: a call is 98
+tiles in pieces of 14, and the planner prices a unit at its slowest recent reading per row times all its rows: a
+14-tile piece reads about 0.5 ms typically (3.2 to 5.5 ms a call comparing, 3.7 to 4.2 in an attempt's batches) but its
+slowest reading in the last 16 was 2.9 to 4.8 ms in every case (one stalled piece), so a whole call is priced at 98 / 14
+x 4.8 = 34 ms, over the aim of 30: `batchOf` ends a batch before every output whose call it prices so (a unit over the
+aim at its slowest), and the call then goes in pieces over several awaited submits. That is step 5's fault again
+(every piece of a kind priced as if it stalled), at the scale of one unit's pieces. THE REPAIRS I DID NOT MAKE (the stop
+says do not go on): (1) price a unit cut in pieces as its typical reading times its rows plus ONE piece's stall (estOf
+with `most`: typical x rows + (slowest - typical) x min(rows, most)), as `packOf` prices a submit's pieces; (2) a call's
+own time: dragDecide runs 14 workgroups a piece (one a tile, 256 points a thread for the most of across and the
+textured count); a wider pass of 16 workgroups a tile writing into the free block words, with a decide of one thread a
+tile, is written and unit-green but NOT RUN ON THE CARD: out/agents/gate7/span.patch (it adds a word, `span`, to the
+call's checks). Even with both, 3.7 ms a call is about 1.5 ms an output at 2.5 outputs a frame beside step 6's 1.5: about
+10 outputs a batch, 0.1 an output, so the line of 0.1 is likely still tight; the lead decides on the line or the aim, as
+for the proof.
+
+COST (run r16, ms on the 5090's clock): the detail 0.036 to 0.120 an output comparing (0.208 in 1901-288's batches); a
+call 3.2 to 5.5 (comparing, one source frame a batch), 3.7 to 4.2 in an attempt's batches; slowest piece of 14 tiles 2.9
+to 4.8 ms. INTEGRATED AMD GPU: NOT RUN (the stop came first): its longest submit with the detail and the calls is not
+known; each piece goes alone there and is cut by its measured ms a tile, a first piece of 2 tiles unmeasured.
+
+BYTES this step adds at 1,920 x 1,080 (card.ts `dragBytes`, 38,750,272, made with the card): the detail ring 23,592,960
+(three outputs, 1,024 rows), the spectra 11,096,064 (three sets of 14 tiles' 256 x 129 complex), the surfaces 3,670,016
+(14 tiles), the blocks' tops 86,016, the tile records 301,056 (32 calls), the tables 4,096 (perm, twiddles, Hann) and
+the two batch uniforms 64; the results 3,584 more (10,752 bytes). The gate card: 121,684,352 with one moving track and
+its proofs' buffers (was 82,930,496): 38.75 MB more, under the 150 MB line, but on the film whose GPU process peaks at
+7,950 of 8,192 MiB it is 37 MiB more; all 98 tiles at once would have been 103 MB more.
+
+MAC TESTS (`npm test` 689 passed, 26 skipped; `npm run check` clean; tests/gate with CADENCE_GOLDEN=rows1-golden 1,152
+passed, 1 skipped): tests/gate/drag.test.ts (the tiles' places, the textured count, which outputs a call takes at a
+shot's start and end and across whole instants, and on every golden case; the model, tests/gate/drag-model.ts, of a call
+on made-up tiles: a motion the next frame continues, one it takes back, one folded to (-5, -1), no motion, a flat tile, a
+tile under 2 tau, a frame under a tile; every bound of a tile's decisions: PEAK at float32(0.08) and the float under it,
+the shift at the origin and one pixel, the fold at 128, the ratio at equality and just under, `there`'s 3 x 3 wrapping,
+the tops' 5 x 5 wrapping and their ties; the detail of a made-up image to the bit; the planner's new pieces; the card on
+the recorder: the pair at the output a call closes on, a true (0, 0), each of the 9 pass words short refused, the
+detail's rows, the places, the ring across batches with the slots each piece reads, another shot's details, a batch
+that threw, drags off, the bytes; the comparison of a call's tiles), gate-verdict.test.ts (dragsOf, the verdict from the
+card alone at the bound, every golden case decided by its own counts and pairs as the reference), card.test.ts (the
+results' words, the detail's layout). Seen red, each rule undone then put back (out/agents/gate7/mutants.py, results
+mutants.txt): 30 mutants, all red: the call without the change of frame or on any change, the tiles' rows rounded up,
+the textured count rounded, no row a piece, a call's words or the detail's rows unchecked, the ring by slot alone or
+kept through a throw, the places unchecked, the slots of k - 2 and k - 1 swapped, dragged and judged swapped, the call
+before the detail, the calls' words over the proofs', calls by place in the batch, the comparison blind to a turned
+dragged or to the ratio, and the model's every rule (PEAK, the origin, the ratio at equality, `there` of a 5 x 5, tops of
+a 3 x 3, textured at 2 tau, the 9 x 9 counting the padding, the channels over 3, the fold, the cross conjugated the other
+way), the verdict's bound inclusive, own pairs not read, own scores exact. A first form of the textured-count mutant
+(`<=` for `<`) stayed green: no count of 2^-16 equals float32(0.01), so it changed nothing; replaced.
+
+THE GPU TEST (tests/gate/gate.gpu.test.ts): every case now checks its calls (dragsOf) and, comparing, every tile's peaks;
+the verdict is the card's alone; the banded cases check the detail and the calls in bands; a last test prints the
+distribution over every call and every turned peak. Behind CADENCE_GATE_ALL=1 now: on the integrated GPU 1899-629 and
+1901-319 (1903-812 and 1898-342 stay), banded 1901-319 and 1903-812 on the 5090 and 1899-629 and 1901-319 on the
+integrated GPU (they took 54, 36, 114 and 180 s in step 6's full run). The default run's time is NOT MEASURED (the stop
+came first); from r16's cases (the 16 took 959 s, the attempts 1901-288 20 s, the others 2 to 27 s) and step 6's full2
+for the rest, about 22 minutes.
+
+FOR STEP 8a (the attempt): give every Job its `k` from 0, in order, every output of the attempt (whole instants and
+those past the ends too); `Read.drag` is `Output.drag` as it stands; a batch that throws leaves the ring unknown, so the
+attempt fails there (never retries a batch half way into a shot); the card makes the details and calls itself, nothing
+else to schedule. The owner's coming rule (a frame shown as its source where a reading finds it wrong) reads each call's
+own pair at its output, and the card's records (`card.records`, 98 tiles x 24 words a call of the last batch) give a
+call's tiles for a test. The cost line is the open point (above).
+
+CARD RUNS (out/agents/gate7/card/): t1 (1898-342 on the 5090 and the summary: 2 passed; its 8 calls equal on the first
+run that compiled); r16 (the 16 on the 5090, the attempts' batches, the summary: 18 passed, 9 failed, all nine on the
+awaited submits' `allowed` line). The integrated GPU, the banded cases, the made-up cases and the default file as a whole
+were not run; tests/seeds.gpu.test.ts and tests/analyse/cuts.gpu.test.ts not run (fft.wgsl, peaks.wgsl and their code are
+untouched, only included).

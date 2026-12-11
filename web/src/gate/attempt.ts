@@ -292,9 +292,11 @@ export const attempt = async (d: Device, shot: MovedShot, frames: Frames, opt: O
           ask()
           const why = await frames.range(L, L + c, e)
           ranges++
-          // a range the provider gave up because the attempt was no longer wanted ends it as such, not as unreadable
-          ask()
-          if (why !== undefined) return { stage: 'unreadable' as const, words: why }
+          if (why !== undefined) {
+            // a range the provider gave up because the attempt was no longer wanted ends it as such, not as unreadable
+            ask()
+            return { stage: 'unreadable' as const, words: why }
+          }
           read += c
           L += c
         }

@@ -617,6 +617,20 @@ describe('(step 8b) the bytes of an attempt before it runs', () => {
     expect(kinds.map(([, s]) => kindOf(s).proofs > 0)).toEqual([false, false, true, true, true])
   })
 
+  it('a range the provider gave up once the attempt was no longer wanted: \'left\', not unreadable; still wanted: unreadable', async () => {
+    let want = true
+    const frames: Frames = { range: async (from, to, store) => {
+      if (from === 16) { want = false; return 'given up while its frames were read' }
+      for (let m = from; m < to; m++) store.put(m, new Uint16Array(32))
+      return undefined
+    } }
+    const r = recorder()
+    const m = madeUp(shotOf(40))
+    const a = await attempt({ g: r.g, source: 'reference', table: new Float32Array(65536) }, shotOf(40), frames, { make: m.make, wanted: () => want })
+    expect([a.stage, a.words]).toEqual(['left', 'no longer wanted'])
+    expect(r.made.filter((x) => !x.destroyed)).toEqual([])
+  })
+
   it('an attempt reports the engine\'s bytes the estimate gave', async () => {
     const shot = shotOf(20)
     const { a, r } = await run(shot)

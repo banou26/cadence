@@ -804,14 +804,14 @@ describe('(the verification of the second repair of step 8a) the costs', () => {
     expect([d.rows!.ms, d.rows!.seen]).toEqual([10, [10]])
   })
 
-  it('a cost made by hand: its seen stands for its readings, in card.ts\'s cost and in f9e6436\'s', () => {
+  it('a cost made by hand: its seen stands for its readings, in card.ts\'s cost and in f9e6436\'s (`floor`)', () => {
     const pan = { kind: 'pan', output: 0, rows: 1, job: true } as Unit
     const c: Costs = { pan: { rows: 1, ms: 9, seen: [1, 9, 5] } }
     learn(c, 'pan', 1, 2)
-    expect([c.pan!.ms, c.pan!.seen]).toEqual([9, [1, 9, 5, 2]])
+    expect([c.pan!.ms, c.pan!.seen, c.pan!.floor]).toEqual([9, [1, 9, 5, 2], { rows: 1, seen: [1, 9, 5, 2] }])
     expect(estOf(pan, 1, c).typical).toBe(5 + STEP)
     for (let i = 1; i < 15; i++) learn(c, 'pan', 1, 2)
-    expect([c.pan!.ms, estOf(pan, 1, c).most]).toEqual([5, 5 + STEP])
+    expect([c.pan!.ms, estOf(pan, 1, c).most, c.pan!.floor!.seen]).toEqual([5, 5 + STEP, c.pan!.seen])
   })
 
   it('each kind priced by its rows of work: the gate\'s passes, the detail and the proof\'s passes over rows by 16 rows; cells, tiles and jobs by their rows', () => {
@@ -916,6 +916,79 @@ describe('(the verification of the third repair of step 8a) the word on packing 
       }
     }
     expect(onlyMine).toBe(0)
+  })
+
+  // KEPT FROM f9e6436, not repaired: on a fresh 5090 a first masks piece (FIRST rows) of about 30 ms or more holds the
+  // bands under FIRST rows, where even a 0 ms reading priced whole is over PACK_UNIT: no yes, one piece a submit, as in
+  // f9e6436 (the floor of FIRST rows is the cost f9e6436 plans by). The cold first output read up to 27.7 ms there.
+  for (const cold of [20, 27, 36, 49]) {
+    it(`a fresh 5090 whose first masks piece reads ${cold} ms: ${cold < 30 ? 'packing comes back, whole bands' : 'as f9e6436, its bands and no packing'}`, () => {
+      const mine = unmasked(fast()), old = unmasked(fast())
+      let readings = 0
+      for (let pass = 0; pass < 100; pass++) {
+        for (let y0 = 0; y0 < H;) {
+          const r = spanOf(masks, y0, mine, AIM)
+          const ms = readings === 0 ? cold : readings % 2 ? STEP : 0
+          learn(mine, 'masks', r, ms)
+          learnOld(old, 'masks', r, ms)
+          readings++
+          y0 += r
+        }
+      }
+      console.log(`a first masks piece of ${cold} ms: after 100 passes card.ts bands ${spanOf(masks, 0, mine, AIM)} rows, packs ${packs(mine)}; f9e6436 ${spanOf(masks, 0, old, AIM)}, ${packsOld(old)}`)
+      if (cold < 30) expect([packs(mine), spanOf(masks, 0, mine, AIM)]).toEqual([true, H])
+      else expect([packs(mine), spanOf(masks, 0, mine, AIM)]).toEqual([packsOld(old), spanOf(masks, 0, old, AIM)])
+    })
+  }
+
+  it('the floor is f9e6436\'s cost after every reading (larger, equal and smaller pieces, 0 ms, stalls of 5000 ms), from nothing and from costs made by hand; no band over its on a card that does not pack; every number sound', () => {
+    const r1 = (u: Unit) => Math.max(1, u.rows >> 2)
+    const UNITS: [string, Unit][] = [
+      ['follows 1+0', follows],
+      ['follows 5+3', { ...follows, moving: [5, 3] } as Unit],
+      ['rows', { kind: 'rows', output: 0, rows: H, job: false }],
+      ['drag', { kind: 'drag', output: 0, rows: 14, job: false, most: 4, first: 2 }],
+      ['cellMedians 1+0', { kind: 'cellMedians', output: 0, rows: 27, job: false, moving: [1, 0], first: 4 }],
+      ['pan', { kind: 'pan', output: 0, rows: 1, job: true }],
+    ]
+    const STARTS: ((u: Unit) => Costs[string] | undefined)[] = [
+      () => undefined,
+      (u) => ({ rows: u.rows, ms: 3 }),
+      (u) => ({ rows: u.rows, ms: 9, seen: [1, 9, 5] }),
+      (u) => ({ rows: r1(u), ms: 2 }),
+    ]
+    let readings = 0, over = 0, unsound = 0
+    for (const [key, u] of UNITS) {
+      for (const make of STARTS) {
+        for (const seed of [1, 2, 3, 4, 5]) {
+          const r = sequence(seed)
+          const amd = (): Costs => ({ masks: { rows: H, ms: 4.4, seen: [4.4, 4.6], packs: false } })
+          const mine = amd(), old = amd()
+          const c0 = make(u)
+          if (c0) {
+            mine[key] = structuredClone(c0)
+            old[key] = structuredClone(c0)
+          }
+          for (let i = 0; i < 200; i++) {
+            const rows = u.rows === 1 ? 1 : Math.max(1, Math.min(u.rows, r() < 0.1 ? u.rows : Math.floor(u.rows * r())))
+            const y = r()
+            const ms = y < 0.05 ? 0 : y < 0.07 ? 5000 : (0.2 + 25 * rows / u.rows) * (0.5 + r())
+            learn(mine, key, rows, ms)
+            learnOld(old, key, rows, ms)
+            readings++
+            const c = mine[key]!, o = old[key]!
+            expect(c.floor, `${key} ${seed} #${i}`).toEqual({ rows: o.rows, seen: o.seen ?? [o.ms] })
+            for (let y0 = 0; y0 < u.rows; y0 += Math.max(1, u.rows >> 3)) {
+              const a = spanOf(u, y0, mine, AIM), e = estOf(u, a, mine)
+              if (a > spanOf(u, y0, old, AIM)) over++
+              if (!(Number.isInteger(a) && a >= 1 && Number.isFinite(e.most) && e.most >= 0 && Number.isFinite(e.typical) && e.typical >= 0)) unsound++
+            }
+            if (!(Number.isFinite(c.ms) && c.ms >= 0 && c.seen!.length > 0 && c.seen!.every((m) => Number.isFinite(m) && m >= 0) && c.floor!.seen.length > 0 && c.floor!.rows >= 1)) unsound++
+          }
+        }
+      }
+    }
+    expect([readings, over, unsound]).toEqual([24000, 0, 0])
   })
 })
 

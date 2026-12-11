@@ -4166,3 +4166,168 @@ m3claim, m4shows (each red as above), final2 (the whole file: 40 passed in 1,268
 (`edge|attempt`) to card-test.sh, whose remote shell read the `|` as a pipe, so the script stopped at once; whatever
 that call started was over before the next g1 (card-test.sh's own check of a run of the same label passed), and left
 no log here. A pattern must reach it quoted (`-t "'a|b'"`).
+
+## The gate's holds proof and carried on the card, and the first verdict from its own rows (slice 6, step 6; gate6, 2026-12-11)
+
+Built on the Mac from about 14:00 (after 5fba3d9 at 13:56) to 16:45 JST, in two sessions: the first builder was stopped
+at 15:15 by the owner to correct a typo, not for a fault. Its tree was kept whole, judged against the reference line by
+line and carried on; every card run below on banou-pc through the lead's card-test.sh. STOPPED AT A STOP RULE: everything
+is the reference's to the bit on translation leads and every verdict of the 16 is the reference's, but in an attempt's
+batches on the 5090 a proof adds 0.39 to 0.80 awaited submits (the line is 0.25 a source frame that needs one). The lead
+decides on the cost (below, with the likely cause and a repair).
+
+THE REFERENCE, READ LINE BY LINE (src/cadence/evaluate.py at 5fba3d9: made_up ev:591-597, `_holds` ev:397-408, `carried`
+ev:411-433, `_lasting` ev:469-472, `_patch` ev:475-477; layers.py `lighting`, `field`, `_pair`, `evidence`, `_evidence`,
+layers:92-211; geometry.warp, geometry:149-164):
+- When `_holds` is made for frame n: only inside `carried` (ev:593), which made_up calls at an output only when the
+  instant is not whole (a whole instant `continue`s at ev:577-579, before it) and `inside` holds: `lead and 0 < t < count
+  - 1` (ev:592: not at or past either end, where frame n is on both sides of t). In `carried`, `a = M_lead(n)
+  inv(sample(lead, t))` and `out = shows(a) & (sx - x) ** 2 + (sy - y) ** 2 >= CARRY ** 2` in doubles (ev:424-426); if no
+  pixel is out it returns with no proof (ev:427-428). The proof is kept by frame and cleared when n changes (ev:429-432):
+  at most once a source frame, at the frame's first output whose lead carries a pixel. 2,851 proofs in the 283 attempts
+  (in 102 of them).
+- Neighbours: m in (n - 1, n + 1) inside [0, count), for the evidence (layers:194-197) and the told test (ev:404-407)
+  alike: the shot's first frame has only n + 1, its last only n - 1 (80 of the 2,851 proofs are at an end; in the subset
+  frame 0 of 1899-629, 1899-672, 1901-616, 1901-731, 1902-162 and 1903-812, and the last frame of 1901-616).
+- Tracks: the lead is the moving track of most support (the first of equals, ev:553); `others` every other moving track
+  in track order (ev:591); a track that does not move is in neither.
+- The front `layers.evidence` is given: none (ev:403, `front=None`): per neighbour the front's step is the identity
+  (layers:196) and `alone` is False, so both neighbours prove; `front` = ahead & ~once (layers:198-211: proven by some
+  neighbour, `apart > 2 thr & inside & rf < thr & rb >= thr`, and following the back by none, `apart > 2 thr & inside &
+  rb < thr & rf >= thr`).
+- The lighting (`_pair`, layers:146-165): `nearer` = the neighbour under the identity (geometry.warp of a whole
+  translation copies it exactly, geometry:97-101, 162-163) where its interval residual is under the back's, else the
+  neighbour warped by the lead's step; `lit = a + field(lighting(nearer - a, min(rough_b, rough_f) < 4 thr & inside))`:
+  per 40 px cell and channel the lower median of the pixels counted, a cell of a fifth or less NaN, NaN the channel's
+  median over cells, then each cell the median of its 3 x 3 (edge repeated), then F.interpolate bilinear to the frame;
+  rb and rf from nine bilinear readings a quarter pixel apart (`_range`).
+- The told test (ev:404-407): for every present neighbour m and every k of (lead, *others):
+  `interval_residual(frame n, frame m, M_k(m) M_k(n)^-1)[0] > tau` (evaluate._step(k, m, n) is M_k(m) inv(M_k(n)); the
+  valid mask is not asked).
+- `carried` per pixel (ev:433): `out` (shown under the lead's reading, moved CARRY px or more, in doubles) & the proof &
+  max over channels |held - frame n| > NEAR (float32, as torch compares), on `held` (ev:572): frame n's pixel where bad
+  or ghost, the output else. In a moved output bad and ghost are only where frame n does not show the pixel (design 1.3)
+  and carried needs it shown, so the switch moves no carried pixel today; the card reads it through `judged()` all the
+  same, so that step 10 turns one switch.
+- Not computed (all false, no proof): whole instants (no row), t <= 0 or t >= count - 1, an output whose lead carries
+  no pixel. The row `carried blob` = `_patch(drawn)` (the most of a 15 x 15 window, zero padding); `carried lasting` the
+  host's (`_lasting`, moved.ts), from each row's `carried blob`.
+
+THE PASSES. A proof is the gate's own passes in the gate's batches, never through `orderOn`. evidence.wgsl and evidence.ts
+are unchanged; src/wgsl/holds.wgsl is compiled after arithmetic.wgsl and evidence.wgsl into one module, each entry on its
+own 'auto' layout (at most 7 storage buffers), through device.ts's pipeline cache. Per side s (n - 1, n + 1, those in
+the shot):
+- Half 1: `holdsFrame` (store, copied w) copies frame n into `a` and frame m into `c` as the evidence reads them (the
+  reference's uint16 in two words a pixel, the tab's bytes in one); evidence's `warpRows` (table, fc, plan, tmp w,
+  warped w) and, where the lead's step is a translation, `warpColumns` (plan, tmp, warped w): the lead's warp of m;
+  `holdsLight` (table, fa, fc, plan, warped, diff w, results w): lightDiff with the identity as the front, its warp read
+  from `c` itself, the pixels counted for a check; evidence's `cellMedians` (diff, cells w). The cells ride back in the
+  submit the half 1 ends in; the host checks them (`cellsCheck`: every channel of a cell counts the same pixels, the
+  cells count all that `holdsLight` counted) and finishes them (order.ts `finished`).
+- Half 2, in a later submit: `holdsFrame` again; evidence's `pairBits` (table, fa, fc, plan, grid, masks w) with the
+  identity's record as the front; `holdsTold` (table, fa, fc, plan, masks w, results w): TOLD where the interval residual
+  lies over tau under the lead's step and every other moving track's; then once `holdsBits` (masks w, follow w, results
+  w): the plane, one bit a pixel (proven by a side, followed by none, told by every side present), into `follow` at
+  HOLDS, and its tag at TAG.
+- `carried` is in `gateStuck` (no new binding): where the output reads a proof (the uniform's `holds`, the tag the plane
+  must carry, else NONE), the plane's bit, the lead's `shows`, far by CARRY (the host's integers where the lead is
+  separable, float32 per pixel else), and |judged() - frame n| > NEAR: mask bit 5, count in result word 5, the window
+  maximum in word 13 through the existing row sums (BOXED gains bit 5). Word 23 counts the bands that found the plane of
+  another making (must be 0). RESULT_WORDS stays 24; each proof's half has 8 words after the 64 outputs' (rows covered by
+  `holdsLight`, `holdsTold`, `holdsBits`, the pixels lit, and a fault count): a half that did not run whole, or a side's
+  mask word read before its pass wrote it (SENT, TOLD_RAN), fails the batch.
+- Scratch: the engine's moved picture (warped) and its border's `n` (tmp, then diff), which nothing reads outside an
+  output's own job and passes; a proof's units run before its output's job, or after the batch's last output.
+- THE BUFFERS: of the design's ring of frame buffers and step 5's reading of the store, this takes neither whole: two
+  frame buffers (`a`, `c`) filled from the store by `holdsFrame` per side, since the evidence's entries read storage
+  buffers and must not change. A ring would save the copies (0.1 to 0.15 ms a proof on the 5090) at 16.6 MB a frame.
+
+THE HOST (src/gate/holds.ts, pure): `carries`, the reference's `out.any()`: exact for a separable lead (`farOf`'s integers
+over the rectangle it shows, CARRY ** 2 as the bound), conservative else (the corners of the convex region an affine lead
+shows, a homography within 1e-6 of affine widened by its bound): never no where the reference says yes. `carriedAt`
+(strictly between frames and strictly inside the shot); `carryWords`; the records of a frame's proof (the identity, then
+per side the lead's step and each other's); `holdsBefore` (a frame's half 2 before its first output that reads it, with
+its half 1 and a cut where its cells are not known) and `holdsAhead` (the half 1 of later frames at the batch's end, in
+room the estimate keeps). card.ts: the proof's units in the planner; a cut ends a submit after a half 1 so that the host
+finishes its cells before the half 2 is encoded; the plane, its tag and the finished grids are known only once a batch
+comes back (a throw between the halves leaves nothing known: the next batch makes the half 1 again and writes every
+side's word SENT again); another Shot makes everything afresh.
+
+SAME BITS AND WHAT DIFFERS (run full1, all 16 subset cases on the 5090; on the integrated GPU 1903-812, 1899-629, 1898-342,
+1901-319; in bands of 13 rows 1898-342, 1899-629, 1901-731, 1901-319, 1903-812 on the 5090 and three on the integrated):
+- Where every moving track is a translation (1898-116, 1898-342, 1899-672, 1900-465, 1901-288, 1901-319, 1901-616,
+  1901-731, 1902-162 with two moving tracks, 1902-213's translation lead, 1903-812): every proof the reference made by
+  count and SHA-256 (1903-812 18, 1899-672 44, 1901-616 41 with frame 0 and frame 40, 1902-162 20 with the other track
+  told, 1901-288 9, 1901-731 4) and no other; every carried mask of every stored output bit for bit; every carried count
+  and `carried blob`. 1903-812 was the same bits on its first card run (t1), as were 1899-672 and the rest after it.
+- A similarity lead (1899-629, 1900-214) or a similarity elsewhere: the lighting's grids and the steps are float32
+  (class 2). Proof counts differ by 1 pixel at most (1899-629, both adapters); carried counts and blobs are the
+  reference's in every case; the host's conservative CARRY test makes proofs the reference did not (1900-214 18 for 5,
+  1900-496 32 for 0, 1901-632 11 for 0: they cost and change nothing). A similarity moves the verdict's `moved` share
+  only (1899-629 0.60867010 against 0.60866978, from apart counts within 5 pixels an output, 10 on the integrated GPU).
+
+THE VERDICT FROM THE CARD'S OWN ROWS (tests/gate/gate-verdict.ts `decisionOf`: every output's counts from the card with
+the golden's `dragged` pairs through moved.ts `gateOf` in batches of 7, stopped and with no stop): the stop row,
+`torn twice` and `carried lasting` of every row, the scores, the verdict and the words, exact on translation leads; on a
+similarity the same stop, verdict and words. All 16 as the reference: 1903-812 repeat, stop 28 (carried 51 over 50 in two
+frame pairs); 1899-672 repeat, stop 51 (carried 52; unstopped 57); 1899-629 repeat, stop 2 (made up blob 164);
+1901-288 repeat, stop 137 (blob 118; unstopped 225); 1901-319 repeat, stop 84 (stuck 158; unstopped 225); 1902-162
+repeat, stop 46 (stuck 176); 1898-116 repeat (0.03%, nothing to gain); 1904-302 repeat (0.30%); 1900-465 repeat
+(dragged 10.0%); 1901-632 repeat (dragged 10.2%); moved: 1898-342, 1900-214, 1900-496, 1901-616, 1901-731 (carried
+blob 50, at the bound), 1902-213. Also in an attempt's batches (rows judged as an attempt runs them): 1901-288,
+1901-319, 1902-162, 1901-616, 1903-812, 1899-672, each exact. The card's reads are every output's rows of the whole case
+(the rows with no stop), which the owner's coming rule (a frame shown as its source where a reading finds it wrong)
+reads output by output.
+
+WHAT THE GOLDENS COULD NOT PROVE: the switch on carried (it cannot move a carried pixel in a moved attempt, above; it is
+`judged()`, which step 5's made-up two-track case holds); the tab's own frames (`holdsFrame`'s one-word path and the
+repair's table: reference frames only, as for steps 4 and 5); the told test under another track that is not a
+translation (1902-213, the one such case, makes no proof). No made-up card case was added: every other rule of carried
+and of the proof is held by the goldens on translations (ends of the shot, two tracks, the cut, bands, an attempt's
+batches).
+
+COST (run full1):
+- 5090, comparing (one source frame a batch): a proof 2.7 to 4.8 ms (holdsLight 0.5 to 1.9, cellMedians 0.8 to 0.9,
+  pairBits 0.5 to 1.9, holdsTold 0.2 to 0.5, the copies 0.1 to 0.15); 5.7 on a similarity (its warp per pixel 0.5).
+- 5090, an attempt's batches: 1901-288 0.046 awaited submits an output (9 proofs, all made ahead, no cut; longest submit
+  27.1 ms). THE STOP: against the same card making no proof, 1899-672 63 awaited submits against 28 (0.795 a proof; 29
+  cuts, 6 batches more; 0.108 an output), 1903-812 18 against 4 (0.778; 12 cuts, 2 batches more; 0.247 an output),
+  1901-616 21 against 5 (0.390; 10 cuts, 6 batches more; 0.206 an output). The cuts are most of it. Without them it
+  would be 0.11 to 0.15 a proof. The likely cause, not repaired here: a half 2 keeps room in the estimate for a later
+  frame's half 1 only when its own half 1 was made ahead (card.ts `before`, the `reserve`), so a run of frames that
+  starts cold never gets the room to make its next frames' halves 1 ahead, and every one of them cuts a submit. The repair
+  to try first is to reserve that room for every half 2; the other is one cut a batch (every half 1 the batch needs
+  first, then one read back).
+- Integrated AMD GPU (every piece its own submit): a proof 397 ms (1903-812) to 717 (1899-629's similarity) in pieces;
+  longest pieces holdsLight 36.6 to 40.6, cellMedians 29.9 to 31.3, pairBits 41.0 to 44.8, holdsTold 30.6 to 41.4,
+  holdsBits 21.2 to 26.5 ms. Longest submit 67.4 (1903-812), 76.3 (1899-629), 71.8 (1898-342), 75.4 ms (1901-319): under
+  100 and not over step 5's 77.4.
+
+BYTES this step adds at 1,920 x 1,080 (the card 82,929,984 with one moving track, was 28,853,696: 54,076,288 more):
+`a` and `c` 16,588,800 each (8,294,400 each on a 'tab' engine), the proof's masks 16,588,800 (two sides, a word a pixel),
+cells 995,328, grids 497,664, records 1,588,224 (3,128,320 with two moving tracks, 12,368,896 at eight), `follow`
+1,027,456 more (the plane and its tag 259,456, the outputs' CARRY integers 768,000), the uniform 196,608 more and the
+stamps' buffer 4,096 more (512 pieces a submit, was 256), the results 512 more; a 'tab' engine adds the repair's table.
+The proof's buffers are made at a card's first proof. Under the 150 MB line, but on the film whose GPU process peaks at
+7,950 MiB of 8,192 it is 52 MiB more.
+
+FOR STEP 7 (dragged) AND STEP 8a (the attempt): the attempt's batches must repair the proof's cost first (above); the
+reads are every output's counts, which `countsOf(ownOf(read))` makes a row; `decisionOf` shows how the dragged pairs go
+in (each at the output it closes on). A Shot must not change once given. The proof's buffers and `follow` hold one plane
+(of the shot's last proof): another card user between batches must `forget` as before. The host's CARRY test is exact
+only for separable leads; a similarity makes proofs nobody reads (1900-496: 32), each 2.8 ms on the 5090 and 400 to 700
+ms on the integrated GPU.
+
+MAC TESTS: `npm test` 659 passed, 23 skipped; `npm run check` clean; tests/gate with CADENCE_GOLDEN=rows1-golden 1,119
+passed, 1 skipped. Seen red with each rule undone (out/agents/gate6/mutants-final.txt): 49 mutants of the CARRY test,
+the records, the sides, the cells' check, holdsBefore and holdsAhead, the models of carried and the plane, the planner
+(the cut, the half 2 after its output, warpColumns on every side), the card (cells not read back, a half's rows, faults,
+the plane's tag, the plane kept through a throw, the cells kept from a batch that threw, the words not made SENT again,
+no ahead, the buffers not freed, carried not boxed or read as torn) and the verdict (carried, masks, proofs, a proof more
+on a translation, drags, running values, scores). A step 5 test of the model (3.5 s) timed out at vitest's 5 s when the
+whole suite ran beside it: given 60 s.
+
+CARD RUNS (logs in out/agents/gate6/card/): t1 (the first builder's, 1903-812, 1899-672 and 1899-629 on the 5090): 3
+passed; full1 (the whole file): 44 passed, 3 failed (the three proof costs above) in 1,643 s (was 1,268; under 30
+minutes, nothing moved behind CADENCE_GATE_ALL); order1 (tests/gate/order.gpu.test.ts, the evidence's goldens): 54 passed
+in 120 s. tests/render.gpu.test.ts not run: the engine is unchanged.

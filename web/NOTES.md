@@ -3983,3 +3983,134 @@ THE REVIEW OF 89b8971 (two weak tests, both real; repaired 10:10 to 10:26 JST in
    ones (apart on 1899-629: 44 differing pixels in the stored masks on the 5090, 51 on the integrated GPU, as unbanded).
    A banded pass is a test's cost only: on the 5090 1.0 awaited submit an output, on the integrated GPU 253 (each piece
    alone), the longest 28.7 ms. The batches of 1901-288 unchanged: 0.047 awaited submits an output.
+
+## The gate's follows, stuck and torn on the card (slice 6, step 5; gate5, 2026-12-11)
+
+Built on the Mac from 10:42 to 12:15 JST; every card run below on banou-pc through the lead's card-test.sh. STOPPED AT A
+STOP RULE: in the final run the batches of 1901-288 on the 5090 came to 0.101 awaited submits an output (over 0.1; 0.078
+in the run before it, same code; 0.047 at step 4). Everything is built and green; the lead decides on the cost (below).
+
+THE PASSES (src/wgsl/gate.wgsl; one layout, now 8 storage buffers, WebGPU's limit: 1 table, 3 plan, 7 moved, 8 sideV,
+11 mask, 12 results, 13 sums, 15 `follow`, new; with 0 store, 2 colour, 14 the band's uniform, now 48 bytes):
+- `gateFollows` (store, table, colour, plan, follow w, results w), once a source frame, on the frame's first output in
+  its batch, after that output's job (it binds its plan): evaluate._follows of frame n against n - 1 and n + 1 within the
+  shot (ev:325-347): per neighbour `here`/`inside` under the identity (the host's positions of x and y, host.ts
+  `positions`), per moving track the step's `there`/`valid` (the host's grid_sample positions where the step is
+  separable, render.wgsl's float32 positions per pixel else) and `tells` (frame m moved by the step through render.wgsl
+  `movedAt` against itself, over 2 tau); strict and may AND over the neighbours, one, deny, held OR. Into the follows
+  word, four bits a moving track s (host order): 4s strict, 4s + 1 may, 4s + 2 lone (one and not deny), 4s + 3 held;
+  strict and may 0 at the shot's first and last frame (ev:347; there `stuck` claims nothing, as with the reference's
+  empty dicts). Eight moving tracks at most: more fails the batch.
+- `gateHeldRows` (follow, sums w, results w) and `gateHeldColumns` (sums, follow w, results w): layers.dilate(held, ALONE)
+  in two halves through `sums` (free between a frame's follows and its outputs' row sums), then lone kept where no held
+  bit of its track lies within the 13 x 13. The columns half reads 6 rows past its band, written whole by the rows half.
+- `gateStuck` (store, table, colour, plan, moved, sideV, mask w, follow, results w), every output, after `gateMasks`:
+  evaluate.stuck without `still` (ev:372-388), on THE SWITCH `judged()` (ev:572's `held`: frame n's pixel where the mask
+  word has bad or ghost, render.at's image else; step 10 changes that function and nothing else). Per moving track its
+  reading of frame n at t (the plan's matrix), moved frame n (the engine's moved picture for the lead, `movedAt` from the
+  store for another), `far` (the host's integers where separable, float32 per pixel else), `shows` (the host's rectangle
+  where separable). Bits 3 stuck and 4 torn of the mask word, their counts by workgroup atomics; BOXED is now bad, ghost,
+  stuck and torn, so `gateRows` and `gateWindows` give `stuck blob` and `torn blob` with no other change.
+- The results: counts [3] and [4], maxima [11] and [12], and the rows covered: 19 stuck, 20 follows, 21 and 22 the
+  dilation (H on the frame's first output in the batch, 0 on the others; else the batch fails).
+- render.wgsl: `general` (a frame of the store moved by a matrix that is not a translation) is split from `generalP` (the
+  zoom's, from P), same sums in the same order, so that a pipeline that never reads P need not bind it (the gate's first
+  card run failed at that: binding 5 missing). tests/render.gpu.test.ts: 94 passed, the outputs to the bit; the call
+  fixtures differ only by the shader's hash.
+
+THE HOST (src/gate/follows.ts, pure): `movingOf` (render.moves); `stepOf` (M(m) M(n)^-1); `farOf`, far exactly as the
+reference's doubles where the move is separable: the card cannot add doubles, so per column the count of columns whose
+square is under its own and per row the count of columns whose square with the row's stays under REACH ** 2, far where
+cols[x] >= rows[y] (unit tests against the reference's per pixel formula on every pixel: at 2 px, 2 px +- 1e-12, sqrt(2)
+both ways where rounding leaves 15,204 pixels under, 2 - 1e-13 where columns from 1,023 on are far and the others not,
+zooms); `frameWords`, `outputWords` and `identityWords`, the records the passes read, in `follow` after the follows word:
+the identity's positions, 64 frame slots of 2 neighbours by the moving tracks (a Move and its positions), 64 output
+slots by the moving tracks (a Move with its rectangle, the lead's flag, far's integers). card.ts: `Job` carries its
+`shot` (tracks, count); the planner's units are prepare, job, then (a frame's first output) follows, heldRows,
+heldColumns, then masks, stuck, rows, windows; each kind's cost learnt as before.
+
+THE TWO OPEN POINTS OF STEP 4'S REVIEW:
+(a) `prepared` (now also the frame whose follows the follows word holds) is unknown while a batch runs and set only when
+it comes back; a batch that throws, even while it is encoded, leaves it unknown, so the next batch prepares and follows
+its frame again. card.test.ts: a throw while the prepare's own submit is being encoded (old code: red) and a throw after
+the prepare's submit ran on a card that does not pack (red with the old value kept through the batch).
+(b) `repetition` is optional in moved.ts `Row` and `Counts`: the reference makes it and bounds it nowhere (cli.py only
+prints its mean, cli:480); the tab does not make it, and a row carries it only in the golden replay. `countsOf(own,
+later)`: the card's rows (`made up`, `moved`, `blob`, `ghost`, `ghost blob`, `stuck`, `stuck blob`, `torn blob`) and step
+6's `carried blob` must each be a number, else it throws; `border blob`, `held back`, `held back twice` are written 0 by
+the host (`UNLAYERED`: they need `front`, which a moved attempt does not pass, cli:407, so ev:587-590 make them 0). The
+golden replay of all 283 attempts stays green (tests/gate with CADENCE_GOLDEN=rows1-golden: 1,085 passed, 1 skipped).
+
+EQUALITY (tests/gate/gate.gpu.test.ts; tests/gate/gate-verdict.ts holds the rule): per source frame and moving track the
+counts and SHA-256 of strict, may and lone against case.json `follows` (hashed in the page), per stored output the masks
+stuck and torn bit for bit, per output the counts, `stuck`, `stuck blob`, `torn blob` and the unstopped rows.
+- The same bits where every moving track is a translation (10 cases: 1898-116, 1898-342, 1899-672, 1900-465 and
+  1902-162 and 1901-319 with two moving tracks, 1901-288, 1901-616, 1901-731, 1903-812; on both adapters where run, and
+  in bands of 13 rows): every follows mask of every frame, every stuck and torn mask, count and row. Stuck is nonzero in
+  six of them: 1901-319 (blob 225), 1902-162 (176), 1903-812 (11), 1901-288 (5), 1899-672 and 1901-616 (4), all the
+  reference's. The first translation (1901-616) was the same bits on its first run that compiled, the two-track 1901-319 on its first.
+- Where a moving track is not a translation (its steps and readings in float32, class 2) the follows differ by a few
+  pixels: strict and may by 3 at most a mask, lone by up to 174 (1900-214; 153 on 1901-632, 54 on 1902-213's second
+  track, 10 or less on 1899-629, 1900-496, 1904-302): one held pixel flipped at its bound takes a 13 x 13 square of lone
+  with it. The rule bounds strict and may at 16 a mask, lone at 13 x 13 x 16. Stuck and torn are 0 in all six such
+  cases on both sides: no pixel differs, but no golden can show how far class 2 moves a nonzero stuck (bounded at 16,
+  BOUND, unproven).
+
+WHAT THE GOLDENS CANNOT PROVE AND HOW IT IS HELD: no attempt of the 283 has a torn pixel. A tear in a moved output needs
+render.at's clamp: the lead moves every pixel it shows, so only a Lanczos overshoot past 1 that the clamp brings back to
+frame n's own pixel can be within tau of it and moved over NEAR. Torn's parts are held by the goldens (every lone mask of
+the subset by hash; `far`, `shows` and NEAR are stuck's or the render's); its own arithmetic by the made-up case
+(tests/gate/made-up.ts, answer stated by hand there and made again by tests/gate/follows-model.ts, the reference's rules
+in plain JavaScript): three frames with a pattern overshooting to 1.29 under a 2.4 px move and a block held still 3 rows
+below. On the card, both adapters, whole and in bands of 13 (the block's dilation crosses the band edge at 533): t = 1.4
+stuck 60 (blob 30), torn 57 (blob 30); t = 0.4 (the shot's first frame) stuck 0, torn 58 (blob 30); every strict, may
+and lone pixel as the model's (180, 180, 171 and 0, 0, 174), every stuck and torn pixel as stated. Unproven: torn on
+real frames, stuck under a non-translation with stuck pixels, far's integers on a separable zoom (no golden lead is one;
+unit tests only), the tab's own frames (reference frames only here).
+
+COST, ms on the card's clock (final run, labels below):
+- RTX 5090: follows 1.2 to 2.6 ms a source frame with one or two translations (4.1 with 1902-213's similarity), the two
+  halves of the dilation about 0.01 each; stuck 0.04 to 0.5 an output (more with a second track: movedAt per pixel).
+  As an attempt batches them (1901-288, 823 outputs): 0.078 awaited submits an output in run full1 (12.9 outputs a batch,
+  follows 0.49 ms an output), 0.101 in gate-final (9.9 outputs a batch, follows 0.90 ms an output; its longest follows
+  pieces read 10.9 and 16.5 ms where they usually read 1 to 3: the slowest of the last 16 readings holds the next batches
+  small). Step 4 was 0.047. Longest submit 58.2 ms (card 52.6).
+- Integrated AMD GPU: follows 156 (one translation) to 188 (a similarity) and 267 (two translations) ms a source frame,
+  cut in bands; dilation 1.3 + 2.0; stuck 3.9 to 10.2 an output; 7.8 to 8.0 awaited submits an output (step 4: 4.4);
+  longest submit 96.6 ms (1901-319), 91.6 (1899-629): follows bands ran up to three times their 30 ms estimate. Under
+  100, but barely: the integrated GPU does not analyse in play (design 2.2 (1)), but a cap on a follows band would be the
+  repair if it must stay well under.
+
+BYTES this step adds at 1,920 x 1,080: the `follow` buffer only, 8,318,400 + 3,870,720 T bytes for T moving tracks
+(the follows word 8,294,400, the identity's positions 24,000, the frames' records 3,092,480 T, the outputs' 778,240 T):
+12,189,120 with one moving track, 16,059,840 with two, 39,284,160 at eight (made larger when a shot has more). The
+dilation's scratch is `sums` (no bytes); other tracks' warps are read per pixel from the store (no scratch); the
+uniform's entries stay 256 bytes. So the gate card is 28,853,696 bytes with one moving track, 32,724,416 with two.
+
+FOR STEPS 6 AND 7: the layout is full (8 storage buffers): a pass that needs another buffer needs its own layout or
+must share one (the dilation shares `sums`). Mask bit 5 carried and BOXED's bit 5 are free (the row sums hold 8 bits);
+results words 5 and 13 are free, but of the rows-covered words only 23 is left: RESULT_WORDS must grow for more passes.
+`countsOf` waits for step 6's `carried blob`. A frame's passes bind its first output's plan, so they follow its job;
+`prepared` is the frame of both P and the follows word. `judged()` is the switch step 10 turns. The follows cost is
+what moves the awaited submits: a cheaper follows (other tracks' and steps' warps as two separable passes, 16 reads a
+pixel instead of 64) or a cost reading less moved by one stall are the two ways down.
+
+MAC TESTS (`npm test` 627 passed, 21 skipped; `npm run check` clean): tests/gate/follows.test.ts (the host's `far`,
+moving, steps and records; the model's dilation, follows on a moving block with a held block and a redrawn neighbour,
+stuck and torn on made-up masks; the made-up card case's answer), card.test.ts (the units, bits, rows, (a), (b), the
+buffer's size and growth, eight tracks), gate-verdict.test.ts, moved.test.ts. Each rule undone, then put back: 33
+mutants, all red (out/agents/gate5/mutants-final.txt), among them the dilation's radius, stuck unclaimed, torn without
+`shows`, stuck by the strict mask instead of may, strict at the ends, lone keeping deny, held without `there`, the
+words' shift, far over the bound, far's ties, far in float32, the lead unflagged, no rectangle, no positions, (a) both
+ways, (b) three ways, the frame passes missing or before the job, no stuck pass, the rows covered unchecked, the buffer
+not grown or its frame kept, nine tracks, stuck and torn not boxed, the buffer not freed, and four of the verdict.
+
+CARD RUNS (logs in out/agents/gate5/card/): t1 1901-616, failed at the pipeline (binding 5, the zoom's P, through
+`movedAt`); t2 1901-616 on the 5090: the same bits, 1 passed; t3 1901-319 on both adapters, whole and banded: 4
+passed; full1 the whole file: 31 passed, 2 failed (lone of 1900-214 and 1901-632 past the first bound of 64 pixels;
+the bound made 13 x 13 x 16 for lone); t5 1901-632: 1 passed; gate-final the whole file: 33 passed in 1,235 s (the 16 on
+the 5090, three named on the integrated GPU, four banded cases on the 5090 and three on the integrated GPU, the
+batches, the made-up case four ways); render: tests/render.gpu.test.ts 94 passed in 392 s; order:
+tests/gate/order.gpu.test.ts 54 passed in 118 s. The file's run time went from 323 s to 1,235 s: the follows word is
+read and hashed after every source frame of the 16 (about 1,200 frames) and the integrated GPU's banded 1901-319 alone
+takes 167 s.

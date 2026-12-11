@@ -135,6 +135,8 @@ export const recorder = (o: { rate?: (label: string) => number, gap?: number, ti
           calls.push(`beginComputePass of #${e.id}${w ? ` stamps #${idOf(w.querySet)} ${w.beginningOfPassWriteIndex ?? '-'} ${w.endOfPassWriteIndex ?? '-'}` : ''}`)
           return pass(ops, w)
         },
+        // recorded only: a test may have put words in the buffer's bytes that its copies should carry (the gate's)
+        clearBuffer: (b: { id: number }, at = 0, size?: number) => void calls.push(`clearBuffer #${b.id} ${at} ${size ?? '-'}`),
         copyBufferToTexture: (s: GPUTexelCopyBufferInfo, d: GPUTexelCopyTextureInfo, size: number[]) =>
           void calls.push(`copyBufferToTexture #${idOf(s.buffer)} ${s.offset ?? 0} ${s.bytesPerRow} ${s.rowsPerImage} to #${idOf(d.texture)} ${JSON.stringify(d.origin)} ${size.join('x')}`),
         copyBufferToBuffer: (s: { id: number, size: number }, so: number, d: { id: number, size: number }, to: number, size: number) => {

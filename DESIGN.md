@@ -153,8 +153,10 @@ In automatic mode layers and planes are not made: a shot is moved as one image o
 6. `sample(track, t)` gives `M(t)`: a C1 shape preserving cubic through the knots (no overshoot at a rest).
    Past its first and last knot the track goes on at the speed it has there while the shot's frames are shown
    (half a frame before the first, half a frame after the last), so a shot cut in mid motion moves up to the
-   cut. A layered or planes shot is the exception: its backdrop holds still past the ends, since moving on would uncover
-   paint that no frame near shows. Knots and the cubic, and its holds (`tracks.runs`), are made once per track and dropped
+   cut. With `ends` the track holds at its first and last knot instead (edge3, 11 Dec 2026): no frame of the shot shows
+   what moving on would bring in at the edge, so the outputs past the shot's end frames are those frames, to the bit.
+   A layered or planes shot's backdrop holds still past the ends, since moving on would uncover paint that no frame
+   near shows. Knots and the cubic, and its holds (`tracks.runs`), are made once per track and dropped
    with its matrices.
 7. The tracker reads a value back from the card only where the host decides on it: uploads go through pinned
    memory without waiting, the scale matrices and their inverses are made once, and the greedy cover runs on

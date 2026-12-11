@@ -127,23 +127,26 @@ def _curve(track: Track) -> tuple:
     return curve, curve.derivative()
 
 
-def sample(track: Track, t: float) -> Tensor:
+def sample(track: Track, t: float, ends: bool = False) -> Tensor:
     """The track's matrix at time `t` (in source frames), float64, on the track's device.
 
     A shape preserving cubic through the knots, so a start or a stop does not overshoot. Past its first and
     last knot the track goes on at the speed it has there for as long as the shot's frames are shown (from half
     a frame before the first to half a frame after the last) and holds beyond, so a shot cut in mid motion moves
-    up to the cut. On a track that moves every frame the result at a whole `t` is the measured matrix. The curve
-    interpolates where the four screen corners sit in track coordinates, which is exact for a translation and
-    well behaved for a zoom or a perspective.
+    up to the cut. With `ends` it holds at its first and last knot instead: no frame of the shot
+    shows what moving on would bring in at the edge, so the outputs past the shot's end frames are those frames. On
+    a track that moves every frame the result at a whole `t` is the measured matrix. The curve interpolates where the
+    four screen corners sit in track coordinates, which is exact for a translation and well behaved for a zoom or a
+    perspective.
     """
     (times, values), device = knots(track), track.matrices.device
     if len(times) == 1:
         return _card(torch.from_numpy(values[0].copy()), device)
     inside = float(np.clip(t, times[0], times[-1]))
-    reach = float(np.clip(t, -0.5, len(track.matrices) - 0.5)) - inside
     curve, slope = _curve(track)
-    at = curve(inside) + reach * slope(inside)
+    at = curve(inside)
+    if not ends:
+        at = at + (float(np.clip(t, -0.5, len(track.matrices) - 0.5)) - inside) * slope(inside)
     if track.model in ('identity', 'translation'):
         m = np.eye(3)
         m[:2, 2] = at

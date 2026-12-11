@@ -112,3 +112,14 @@ def test_a_cached_curve_is_the_curve_made_afresh_and_goes_with_its_matrices():
     before = len(tracks._KNOWN)
     tracks.sample(zoom._replace(matrices=zoom.matrices.clone()), 2.5)
     assert len(tracks._KNOWN) == before
+
+
+def test_with_ends_before_its_first_knot_and_after_its_last_the_track_holds_there():
+    t = track_of([g.translation(-5.0 * n, 0) for n in range(4)], 'translation')
+    assert torch.equal(tracks.sample(t, -0.4, ends=True), t.matrices[0].double()) and torch.equal(tracks.sample(t, -3.0, ends=True), tracks.sample(t, 0.0, ends=True))
+    assert abs(float(tracks.sample(t, 3.3, ends=True)[0, 2]) + 15.0) < 1e-9 and torch.equal(tracks.sample(t, 9.0, ends=True), tracks.sample(t, 3.0, ends=True))
+    stepped = track_of([g.translation(x, 0) for x in (0.0, 0.0, 0.0, 30.0, 30.0, 30.0, 60.0, 60.0, 60.0)], 'translation')
+    assert float(tracks.sample(stepped, 0.0, ends=True)[0, 2]) == 0.0 and float(tracks.sample(stepped, 1.0, ends=True)[0, 2]) == 0.0
+    assert float(tracks.sample(stepped, 8.0, ends=True)[0, 2]) == 60.0 and 0.0 < float(tracks.sample(stepped, 2.0, ends=True)[0, 2]) < 30.0
+    rested = track_of([g.translation(x, 0) for x in [0.0] * 7 + [10.0, 20.0, 30.0]], 'translation')
+    assert float(tracks.sample(rested, -0.5, ends=True)[0, 2]) == 0.0 and float(tracks.sample(rested, 9.5, ends=True)[0, 2]) == 30.0

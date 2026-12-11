@@ -4858,3 +4858,143 @@ NOT PROVEN: that repair 2 brings the attempt test under its line (no idle card);
   allows 26. A red there on a loaded machine is the load: run the file again alone on a held card, never loosen.
 - NOT DECIDED HERE, noted for the port of the rule that holds single outputs: the review's notes 4 (a missing pair
   after the stop fails the attempt) and 5 (outputs but no row reads 'moved', as the reference's own rule does).
+
+### The second review of step 8a: the costs (costs1, 2026-12-12, from 01:02 JST)
+
+The findings of review8a-2 on card.ts's cost model (its report, tests and mutants in out/agents/review8a-2/), each
+checked first. Scratch, red runs, mutants and the simulation's table in out/agents/costs1/; card runs in
+out/agents/costs1/card/ through the lead's card-test.sh. The reviewer's three test files as they were, on 2a3a4ea:
+8 of 12 red (review2-costs: the slowest of the last RECENT, the upper bound, the 0 ms piece; review2-sim: all five
+noise models); review2-attempt green (it guards against regressions).
+
+1. A COST ON A PASS CUT IN BANDS SLID TO THE FASTEST READINGS (real; REPAIRED, b3109be, b41e7a1, f90a7a4). 5d56d17
+   kept a smaller piece's reading only when faster than the cost, and a band is mostly a row or more under the cost's
+   piece, so the slower half of the band readings never joined. The reviewer's repair R1 (half the rows or more joins
+   either way, a smaller piece only when faster) FAILS my tests (out/agents/costs1/R1-against-the-new-tests.txt): a
+   0 ms tail of 16 rows joins the readings; the cost on a shared card falls under recent readings; and on a load that
+   comes and stays (twice as slow from frame 100, noise 50%) the bands shrink under half the largest piece ever read,
+   the slower half of their readings is dropped again, and the seeds' p99 read 52 to 81 ms, over f9e6436's on five
+   seeds of 8. The cause in both: the cost's piece is the largest ever, and a reading is kept only when faster.
+   NOW: `learn` keeps the last RECENT readings as told, [rows, ms] (`told`), whatever their size; the cost's piece is
+   the largest among them, not the largest ever; `seen` is those that pricing at that piece multiplies CLOSE = 2.25
+   times at most (about half its rows of work or more: 539 of a 1,080-row pass is 1,088 / 539 = 2.02), each so priced
+   (`pricedAt`); `ms` the slowest of `seen`. No reading is kept or dropped by its value; a tail of a few rows is in no
+   `seen`; a stall ages out after RECENT readings of any size, and the cost's piece then is what the bands are.
+   TESTS (card.test.ts, "(the second review of step 8a) the costs of a pass cut in bands"; RED on 5d56d17 first:
+   red-1-on-5d56d17.txt, red-2-all-new-on-5d56d17.txt): (b) bands of 206 rows read 25 and 35 ms in turn, the cost made
+   at 207: the cost estimates every one of the last RECENT at or over its reading, and the next band at the slower is
+   no longer than f9e6436's (f9e6436 206 rows, 34.8 ms; 5d56d17 247 rows, 41.8 ms; now 177 rows, 29.9 ms, the cost
+   34.83 at 206 rows); on the shared card, after EVERY reading, each of the last RECENT of half the largest's rows or
+   more estimated at or over its reading (3 seeds); (c) the simulation below; (d) a whole reading raises a cost at once
+   after pieces brought it down; (e) tails of 1, 16, 55 and 64 rows of 0 to 40 ms leave a cost of 205 rows alone, and
+   the 1-row tail of bands of 13 is not priced at a band. (a) 5d56d17's three tests: the first two green unchanged (a
+   stall ages out after RECENT pieces; packing back after one fast piece of 539 rows); the third CHANGED, as it held
+   the rule the finding overturns: a 540-row piece of a 1,080-row pass is kept priced by rows of work (1.074, not
+   1.066), and a slower one now raises the cost. The reviewer's test "the slowest of the last RECENT" stays red by its
+   letter (34.83 against 35): it prices readings at 207 rows, and the cost's piece is now 206 rows, where 34.83 IS the
+   slowest reading (35.0 at 207).
+2. "AN UPPER BOUND" WAS NOT ALWAYS TRUE (real; REPAIRED, b3109be). Checked per kind: the gate's passes (masks, stuck,
+   rows, windows, follows, heldRows, heldColumns), the detail map and the proof's passes over rows (warpRows,
+   warpColumns, holdsLight, pairBits, holdsTold, holdsBits) dispatch ceil(rows / 16) workgroups of 16 rows, the
+   invocations past the piece's rows idle (gateDetail still loads its whole tile); cellMedians grows by cell rows, a
+   dragged call by tiles; jobs, holdsFrame and holdsGrid are one piece. `pricedAt` prices r rows at R as
+   (ms + STEP) x R's rows of work / r - STEP for the 16-row kinds, by rows for the others: an upper bound whether the
+   idle rows of a workgroup cost as much as the others or nothing. Test, the reviewer's numbers: 176 rows read
+   26.45 ms, priced at 193 rows 31.27 ms; 193 rows take 31.25 (idle rows counted) or 29.00 (idle rows free); a call's
+   tiles and a proof's cells priced by rows. NOT REPAIRED, STATED in spanOf's comment: a band is still sized by rows,
+   so where idle rows cost as much as the others a band may take up to 15 rows more than its estimate (8% of a band of
+   200 rows, about 2 ms of the integrated GPU's follows).
+3. A TAIL'S 0 ms READING TURNED PACKING ON (real; REPAIRED, b3109be, f90a7a4). `packs` reads the fastest of `seen`,
+   which holds no tail. Not "the whole piece only", as the finding asked: that would turn 5d56d17's second test red and
+   leave the 5090 unpacked for RECENT outputs after a stalled first reading; a piece of about half the rows priced
+   whole is an upper bound too. And the word is KEPT while the readings cannot tell (f90a7a4, from the card run gate3):
+   yes once a whole pass is under PACK_UNIT by `seen`, no once every piece of `seen` read over PACK_UNIT as read, else
+   the word before (no at first). A 13-row masks piece reads 0 or one STEP on both cards (5.5 ms priced whole), and
+   with the window holding only such pieces the passes in bands of 13 on the 5090 went every piece alone, 597 awaited
+   submits an output (1.7 before). Tests: [60, 4.6, 4.4] then 72 rows of 0 ms: no packing (red on 5d56d17); a stall
+   of 70 ms cutting the pass for 48 passes, a 72-row 0 ms reading after each: no packing at any step; bands of 13 for
+   48 passes keep the 5090's yes (several pieces a submit) and the integrated GPU's no (one piece a submit); a piece's
+   own reading over PACK_UNIT ends the yes, a 0 ms tail between slow whole passes does not hold it (red on b41e7a1).
+   Every older test of the integrated GPU's path unchanged and green. NOT REPAIRED (as in every version): a 0 ms
+   reading of a whole masks pass would turn packing on.
+4. TESTS THAT WERE MISSING (real; TAKEN, c2affda, b3109be). attempt.test.ts: the card gets the caller's very costs
+   object and the engine the player's slots or the ones asked (the reviewer's test); each batch is offered every output
+   whose frames the store holds (the next output reads a frame out of the window, or none is left; the 32 layers hold
+   52 outputs at most here, under MOST_OUTPUTS). card.test.ts: a piece is estimated at the median of `seen`, not the
+   fastest. MUTANTS (out/agents/costs1/mutants.py, mutants.txt; card.test.ts and attempt.test.ts on each): all 22 red:
+   W5, W7, W9, W10, M12; every piece in seen, only the largest, CLOSE 4, half the rows of work, priced by rows, by rows
+   of work on both sides, every kind by 16, none, the window never ageing, the largest ever, the cost the last reading,
+   packs by every reading told, packs by the slowest; the word not kept, no proof of no, learn forgetting the word, the
+   word's no from every reading told.
+5. COMMENTS AND PRINTS (real; REPAIRED, 12f5d43, b41e7a1, f90a7a4). gate-verdict.ts says attempt.gpu.test.ts prints the
+   lines and holds none, and ATTEMPTS moved there; attempt.gpu.test.ts prints "held on this case in gate.gpu.test.ts"
+   only on default, every output, for 1901-288 and ATTEMPTS, else "held nowhere for this attempt"; the Costs doc says
+   what `told`, `rows`, `seen`, `ms` and `packs` are, in lines of the file's width; gate.gpu.test.ts: 0.060 to 0.069
+   "on a calm card (0.113 on a loaded one)".
+
+THE SIMULATION (card.test.ts: the real spanOf, AIM and learn on follows of 156 ms a frame, a piece of r rows taking
+0.2 + 156 / H x r ms times the noise, or with the idle rows of its last workgroup as work; 400 frames, seeds 1 to 8 of
+the C library's linear congruential sequence; the test holds card.ts's longest of the 8 seeds and each seed's p99 at or
+under f9e6436's). The longest band of the 8 seeds, and the range of the seeds' p99, ms:
+
+| noise | f9e6436 | 5d56d17 | now | f9e6436 p99 | 5d56d17 p99 | now p99 |
+|---|---|---|---|---|---|---|
+| 10% | 34.4 | 35.3 | 33.9 | 30.3 to 34.3 | 34.2 to 34.9 | 29.6 to 29.9 |
+| 30% | 45.4 | 51.5 | 45.4 | 31.3 to 44.4 | 43.4 to 50.4 | 30.0 to 30.5 |
+| 50% | 66.1 | 86.9 | 65.9 | 31.3 to 42.8 | 60.7 to 75.0 | 30.5 to 31.1 |
+| shared, +30% | 79.0 | 87.9 | 71.9 | 63.5 to 74.5 | 71.5 to 79.7 | 55.0 to 57.9 |
+| shared, +60% | 75.1 | 84.5 | 66.9 | 52.6 to 70.9 | 67.5 to 77.4 | 43.9 to 45.5 |
+| twice as slow from frame 100, 50% | 86.0 | 140.5 | 65.9 | 62.5 to 85.4 | 91.9 to 138.6 | 29.4 to 29.9 |
+| idle rows as work: 10% | 35.8 | 35.8 | 34.6 | 30.6 to 35.7 | 33.2 to 35.8 | 30.2 to 30.4 |
+| idle rows as work: 30% | 47.8 | 54.2 | 47.8 | 33.1 to 45.1 | 44.6 to 51.1 | 30.1 to 30.3 |
+| idle rows as work: 50% | 66.6 | 83.0 | 66.6 | 31.3 to 41.7 | 60.6 to 75.5 | 30.9 to 31.3 |
+| idle rows as work: shared, +30% | 83.8 | 90.4 | 75.8 | 64.4 to 78.7 | 70.3 to 81.5 | 51.6 to 53.9 |
+| idle rows as work: shared, +60% | 83.7 | 83.8 | 69.1 | 52.2 to 78.7 | 63.1 to 76.3 | 43.0 to 43.9 |
+| idle rows as work: twice as slow, 50% | 83.8 | 139.1 | 66.6 | 62.4 to 83.1 | 109.7 to 138.3 | 29.1 to 30.0 |
+
+Where the longest is equal (30%, 50%) it is the first band after FIRST, sized from one reading, in every version. THE
+PRICE: more pieces a frame on the integrated GPU, each an awaited submit (6.3 against 6.0 at 10%, 10 to 12 against 6 to
+9 on a shared card, 16 against 6 to 8 when twice as slow); on the card, below, 10 to 17% more awaited submits on the
+low-power attempts, the card's ms the same.
+
+RUNS. Mac (the tree of f90a7a4): `npx vp test run --project unit` 769 passed, 26 skipped (50 files); tests/gate with
+CADENCE_GOLDEN=rows1-golden 1,232 passed, 1 skipped, twice (on b41e7a1 one run in eight had 1 failure I did not
+capture, the run right after the whole unit project; the seven others green); `npm run check` clean.
+CARD (banou-pc; THE PC SHARED: load 30 to 47 from 03:00 on, other work; no timing line can be judged):
+- attempt1 (attempt.gpu.test.ts whole, b3109be, 01:25 to 01:28, load 8 to 10): 23 passed. attempt2 (b41e7a1, 02:42
+  to 02:49, load up to 47): 23 passed. attempt3 (f90a7a4, 03:52 to 03:59, load 32 to 34): 23 passed. In each, every row,
+  pair, decision, stop place and the ledger held (0 left).
+- gate1 (gate.gpu.test.ts whole, b3109be, 01:29 to 01:59): 33 passed, 9 failed, every failure the 5090's awaited
+  submits, each after its rows, pairs and decision held: 1901-288 0.143 against 0.1; the attempts 1901-319 0.169
+  (allowed 0.119), 1902-162 0.233 (0.148), 1901-616 0.373 (0.220), 1903-812 0.301 (0.181), 1899-672 0.179 (0.139); a
+  proof's cost 1899-672 0.591 against PROOF_ALONE 0.5, 1903-812 0.288 against `allowed` 0.181, 1901-616 0.255 against
+  0.220. It ended at 1,797.7 s against the run's cap of 1,800: the bands-of-13 cases took 231 and 296 s (38 and 46 in
+  repair8a's gate1), the 1-row tail priced 16 times up (CLOSE, b41e7a1). Its rig's dev server outlived the cap and held
+  the card's lock; I stopped it (my own tree's, 02:42).
+- gate2 (whole, b41e7a1, 02:49 to 03:19, load 35 to 45): CUT BY THE CAP after the 16 comparing cases on default and
+  1903-812 on low-power, every one equal to the reference (off 0 where none may be, verdict and stop row the
+  reference's, every dragged pair the reference's). gate3 (the rest, b41e7a1, 03:20 to 03:35): 24 passed, 2 failed,
+  the awaited submits only (1901-319 0.127 against 0.119, 1902-162 0.178 against 0.148; 1901-288 0.068 passed); the
+  bands-of-13 cases still 192 and 271 s, 597 and 549 awaited submits an output: the packing word (f90a7a4).
+- gate4 (whole, f90a7a4, 04:00 to 04:30, load 32 to 40): CUT BY THE CAP after 13 of the 16 comparing cases on default,
+  each equal to the reference. gate5 (the rest, f90a7a4, 04:31 to 04:41, the load falling to 9): 29 passed, 0 failed:
+  1902-162, 1902-213 and 1904-302 on default; both low-power cases and their bands of 13; the made-up cases; 1901-288
+  0.070 an output (under 0.1); the attempts 1901-319 0.085 (allowed 0.119), 1902-162 0.089 (0.147), 1901-616 0.137
+  (0.220), 1903-812 0.110 (0.181), 1899-672 0.075 (0.139); a proof's cost 0.159, 0.167, 0.171 (PROOF_ALONE 0.5); the
+  bands-of-13 cases 38.7 and 45.7 s, 1.9 and 1.6 awaited submits an output (1.7 and 1.3 in repair8a's gate1). So on
+  f90a7a4 every case of the file ran once, over gate4 and gate5, and nothing was red; NOT as one run of the file.
+- THE INTEGRATED GPU'S LONGEST SUBMIT (wall, card), every low-power case, against 100 ms: attempt1 1898-342 53.5 (52.4)
+  and stopped 37.5, 1903-812 38.5 and stopped 37.4; attempt2 63.0, 43.6, 48.2, 45.4; attempt3 53.6 (52.2), 42.5, 44.8,
+  58.6 (38.9); gate1 1903-812 45.8, 1898-342 42.3, in bands of 13 24.3; gate2 1903-812 48.1; gate3 47.6, 46.6, 36.6;
+  gate5 44.7, 43.8, 25.2. Before (out/agents/step8a/card/, out/agents/repair8a/card/): the attempts 57.3 to 70.4, the
+  gate's 61.7 to 73.8 (bands of 13: 24.7 and 29.5). Every one under 100 ms. The low-power attempts made 295, 292,
+  1,405 and 880 to 899 awaited submits (step 8a and repair8a: 266, 257, 1,259 to 1,281, 767 to 784), 10 to 17% more,
+  the card's ms the same.
+- The 5090's awaited submits an output on the attempt test, printed only, over the three runs: 1901-288 0.074, 0.063,
+  0.057; 1898-342 warmed 0.696, 0.348, 0.304 (its first, cold, 2.043 each time).
+
+NOT PROVEN: the whole gate file as one run on f90a7a4 (two runs, each case once); any timing line on an idle card (the
+PC was shared all night); the simulation's card (a piece's time a fixed part and a part by rows, a noise of my making)
+as the integrated GPU's own; that the 10 to 17% more awaited submits on the integrated GPU cost nothing in play (their
+time not measured beside the player); a 0 ms reading of a whole masks pass would still turn packing on; spanOf's
+bands are sized by rows, up to 15 rows of work over their estimate; the one uncaptured red of tests/gate on the Mac.

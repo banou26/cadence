@@ -187,6 +187,11 @@ shows it even when a figure redrawn between the two frames stands at the border:
 the strip a fraction of a frame early (market-pan: about 10 px in four outputs, found only by enlarging).
 Keeping the source frame's own columns there instead was tried and is worse: what stood in those columns has
 just moved inward with the picture, so it shows twice (a doubled face at the border, seen by the visual check).
+With `own` (`render.at`), a side whose strip lies under 1.5 px past frame n (`render.STRIP`; a strip one or two
+pixels deep) takes nothing from another frame: it keeps the moved frame's own edge, the warp's outermost pixels as its
+taps reach them, not frame n's unmoved columns (edge3's P, 11 Dec 2026: the looks saw lines and specks where a
+neighbour filled such a strip; within 1.5 px the warp's own edge continues the picture). A strip that deep is never
+bare and is not read at the seam (4.5, the edge).
 
 ### 4.2 Layers under held drawings (`cadence.layers`, `cadence.plates`)
 

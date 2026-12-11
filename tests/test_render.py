@@ -218,6 +218,93 @@ def test_a_band_is_not_filled_from_a_flash(device):
         assert (before(frames, track, t) - truth)[:, edge].abs().max() > 0.2
 
 
+def near(track, t, m, device, reach=0.0):
+    return render.shows(track.matrices[m] @ torch.linalg.inv(tracks.sample(track, t)), SIZE, device, reach)
+
+
+def past_half(track, t, device):
+    """The output pixels over half a pixel past frame `nearest(t)`."""
+    n = render.nearest(t, len(track.matrices))
+    return ~near(track, t, n, device, render.HALF)
+
+
+def test_what_no_frame_continues_is_handed_on_for_the_gate_and_no_pixel_changes(device):
+    level = track_of([g.translation(-6.3 * n, 0) for n in range(9)])
+    slant = track_of([g.translation(-6.3 * n, 4.1 * n) for n in range(9)])
+    for track, some in ((level, False), (slant, True)):
+        frames, edge = shot(track, device), {}
+        out = render.at(frames, [track], 2, 2.4, edge=edge)
+        unseen = past_half(track, 2.4, device)
+        for m in range(9):
+            if m != 2:
+                unseen &= ~near(track, 2.4, m, device, render.HALF)
+        assert torch.equal(edge['bare'], unseen) and bool(unseen.any()) == some
+        assert torch.equal(out, render.at(frames, [track], 2, 2.4))
+    # a diagonal move leaves corner blocks no frame shows: past frame 2 one way, short of frame 1 or 3 the other
+    rows, cols = torch.where(edge['bare'])
+    h, w = SIZE
+    assert bool((torch.minimum(rows, h - 1 - rows) < 5).all() and (torch.minimum(cols, w - 1 - cols) < 5).all())
+
+
+def test_what_only_other_pictures_show_is_bare_though_the_moved_edge_is_put_there(device):
+    track = track_of([g.translation(-6.3 * n, 0) for n in range(9)])
+    frames = torch.stack([picture(m, device) + (0.0 if n == 2 else 0.25) for n, m in enumerate(track.matrices)])
+    edge = {}
+    out = render.at(frames, [track], 2, 2.4, edge=edge)
+    moved, _ = g.warp(frames[2], track.matrices[2] @ torch.linalg.inv(tracks.sample(track, 2.4)))
+    past = past_half(track, 2.4, device)
+    # every other frame is a flash: none continues frame 2, so all it does not show is bare, as the gate counts it,
+    # though the moved edge fills it, as it did before the count
+    assert int(past.sum()) > 200 and torch.equal(edge['bare'], past)
+    assert torch.equal(out[:, past], moved.clamp(0, 1)[:, past]) and edge['fills'][3] == []
+
+
+def test_the_fills_handed_on_are_the_frames_that_gave_each_edge_pixel_and_their_side(device):
+    track = diagonal(8)
+    frames = shot(track, device, tag=0.01)
+    edge = {}
+    out = render.at(frames, [track], 3, 3.4, edge=edge)
+    n, t, back, fills = edge['fills']
+    assert (n, t) == (3, 3.4) and torch.equal(back, torch.linalg.inv(tracks.sample(track, 3.4)))
+    given = torch.zeros(SIZE, dtype=torch.bool, device=device)
+    for m, side, take in fills:
+        a = track.matrices[m] @ back
+        assert not (given & take).any() and torch.equal(out[:, take], g.warp(frames[m], a)[0].clamp(0, 1)[:, take])
+        given |= take
+        rows, cols = torch.where(take)
+        assert side == (1 if bool((cols >= SIZE[1] - 8).all()) else 2), (m, side)
+    some = torch.zeros_like(given)
+    for m in range(8):
+        some |= near(track, 3.4, m, device) if m != 3 else some
+    # every pixel past frame 3 that a frame shows is given by one, and no bare pixel is
+    assert torch.equal(given, ~near(track, 3.4, 3, device) & some) and not (given & edge['bare']).any()
+    assert {side for _, side, _ in fills} == {1, 2} and len(fills) >= 2
+
+
+@pytest.mark.parametrize('speed', [-3.0, -6.0])
+def test_a_strip_under_a_pixel_and_a_half_deep_holds_the_frames_own_edge_though_another_frame_shows_it(speed, device):
+    """With `own` (the policy's fill, P); without it the strip is filled from the frames that show it."""
+    track = track_of([g.translation(speed * n, 0) for n in range(9)])
+    frames = torch.stack([picture(m, device, 0.03 * (n != 2)) for n, m in enumerate(track.matrices)])
+    read = {}
+    out = render.at(frames, [track], 2, 2.4, edge=read, own=True)
+    a = track.matrices[2] @ torch.linalg.inv(tracks.sample(track, 2.4))
+    moved, edge = g.warp(frames[2], a)[0].clamp(0, 1), ~near(track, 2.4, 2, device)
+    third, _ = g.warp(frames[3], track.matrices[3] @ torch.linalg.inv(tracks.sample(track, 2.4)))
+    assert edge.any() and torch.equal(out[:, ~edge], moved[:, ~edge])
+    if speed == -3.0:
+        # 1.2 px past frame 2: frame 3 shows it (in its own tone), frame 2's moved edge holds it
+        assert read['fills'][3] == [] and not read['bare'].any()
+        assert torch.equal(out[:, edge], moved[:, edge]) and (third - moved)[:, edge].abs().amax() > 0.02
+        # without `own` frame 3 fills it, as before
+        plain = render.at(frames, [track], 2, 2.4)
+        assert (plain - third.clamp(0, 1))[:, edge].abs().amax() < 1e-6
+    else:
+        # 2.4 px: as before, from frame 3
+        assert [(m, side) for m, side, _ in read['fills'][3]] == [(3, 1)]
+        assert (out - third.clamp(0, 1))[:, edge].abs().amax() < 1e-6
+
+
 def test_a_band_where_the_picture_fades_into_mist_holds_the_moved_edge(device):
     track = diagonal(8)
     frames = torch.stack([0.5 + 0.2 * (picture(m, device) - 0.5) + 0.035 * max(0, n - 3)

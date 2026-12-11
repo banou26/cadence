@@ -21,6 +21,8 @@ CLEAR = 0.05
 RING = 8
 OTHER = 0.2
 LEVEL = 4 / 255
+HALF = 0.5
+STRIP = 1.5
 
 
 def times(count: int, fps_in: Fraction = FPS_IN, fps_out: Fraction = FPS_OUT) -> list[float]:
@@ -43,15 +45,16 @@ def _image(x: Tensor) -> Tensor:
     return x if x.is_floating_point() else to_float(x)
 
 
-def shows(a: Tensor, size: tuple[int, int], device) -> Tensor:
-    """Bool (H, W): the output pixels whose source position under `a` lies within the source's outer pixel centres.
+def shows(a: Tensor, size: tuple[int, int], device, reach: float = 0.0) -> Tensor:
+    """Bool (H, W): the output pixels whose source position under `a` lies within the source's outer pixel centres,
+    or `reach` px past them.
 
     Stricter than `geometry.warp`'s mask: past the outer centres a warp only extrapolates the edge, so the render
     takes such a pixel from a frame that shows it inside.
     """
     sx, sy = geometry.grid(a, size, device)
     h, w = size
-    e = 1e-6
+    e = 1e-6 + reach
     return (sx >= -e) & (sx <= w - 1 + e) & (sy >= -e) & (sy <= h - 1 + e)
 
 
@@ -63,12 +66,15 @@ def _drawn(frames: Tensor, track: Track, n: int, m: int, judged: Tensor) -> bool
     return int((judged & inside & (off > OFF)).sum()) <= DRAWN * int((judged & inside).sum())
 
 
-def _fill(image: Tensor, missing: Tensor, source: Callable[[int], Tensor], count: int, track: Track, n: int,
-          t: float, same: Callable[[int], bool] | None = None) -> tuple[Tensor, Tensor]:
-    """`image` with its `missing` pixels taken from the other frames that show those points of the track, nearest
-    to `t` first, and what is still missing. Frames over FAR from `t` are not tried: they could add a border row
-    at most, at the price of every frame's layers. A frame for which `same` is false gives nothing."""
-    back = geometry.inv(tracks_.sample(track, t))
+def _fill(image: Tensor, missing: Tensor, source: Callable[[int], Tensor] | None, count: int, track: Track, n: int,
+          t: float, same: Callable[[int], bool] | None = None, reach: float = 0.0,
+          taken: list | None = None, ends: bool = False) -> tuple[Tensor, Tensor]:
+    """`image` with its `missing` pixels taken from the other frames that show those points of the track (to `reach`
+    px past their outer pixel centres), nearest to `t` first, and what is still missing. Frames over FAR from `t` are
+    not tried: they could add a border row at most, at the price of every frame's layers. A frame for which `same` is
+    false gives nothing. Without `source` nothing is painted: only what would still be missing is found. `taken`, when
+    given, receives (m, the bool H x W pixels frame m gives) for every frame that gives some."""
+    back = geometry.inv(tracks_.sample(track, t, ends))
     size, fresh = tuple(image.shape[-2:]), False
     for m in sorted(range(count), key=lambda m: (abs(m - t), m)):
         if not missing.any() or abs(m - t) > FAR:
@@ -76,17 +82,21 @@ def _fill(image: Tensor, missing: Tensor, source: Callable[[int], Tensor], count
         if m == n:
             continue
         a = track.matrices[m] @ back
-        shown = shows(a, size, image.device)
+        shown = shows(a, size, image.device, reach)
         take = missing & shown
         box = _box(take)
         if box is None or (same and not same(m)):
+            continue
+        missing = missing & ~shown
+        if taken is not None:
+            taken.append((m, take))
+        if source is None:
             continue
         r0, r1, c0, c1 = box
         if not fresh:
             image, fresh = image.clone(), True
         image[..., r0:r1, c0:c1] = torch.where(take[r0:r1, c0:c1], geometry.warp_box(source(m), a, box),
                                                image[..., r0:r1, c0:c1])
-        missing = missing & ~shown
     return image, missing
 
 
@@ -101,8 +111,9 @@ def _box(mask: Tensor) -> tuple[int, int, int, int] | None:
     return None if r1 < 0 else (r0, r1 + 1, c0, c1 + 1)
 
 
-def _single(frames: Tensor, track: Track, n: int, t: float, warped: dict | None = None) -> Tensor:
-    back, here = geometry.inv(tracks_.sample(track, t)), _image(frames[n])
+def _single(frames: Tensor, track: Track, n: int, t: float, warped: dict | None = None, ends: bool = False,
+            own: bool = False, edge: dict | None = None) -> Tensor:
+    back, here = geometry.inv(tracks_.sample(track, t, ends)), _image(frames[n])
     a = track.matrices[n] @ back
     image, _ = geometry.warp(here, a)
     if warped is not None:
@@ -127,18 +138,31 @@ def _single(frames: Tensor, track: Track, n: int, t: float, warped: dict | None 
             return False
         return True
 
-    missing = torch.zeros(size, dtype=torch.bool, device=image.device)
+    missing, rings, fills = torch.zeros(size, dtype=torch.bool, device=image.device), [], []
     for i, ring in enumerate(((slice(None), slice(0, RING)), (slice(None), slice(w - RING, w)), (slice(0, RING),),
                               (slice(h - RING, h),))):
+        mine = side == i
+        if own and bool(mine.any()) and float(past[i][mine].amax()) < STRIP:
+            continue
+        taken = []
         image, left = _fill(image, side == i, lambda m: _image(frames[m]), len(frames), track, n, t,
-                            lambda m: agrees(m, ring))
+                            lambda m: agrees(m, ring), taken=taken, ends=ends)
         missing |= left
+        rings.append((ring, left))
+        fills += [(m, i, take) for m, take in taken]
     for m in refused:
-        missing &= ~shows(track.matrices[m] @ back, size, image.device)
+        missing = missing & ~shows(track.matrices[m] @ back, size, image.device)
+    if edge is not None:
+        deep, bare = past.amax(0) > HALF, torch.zeros(size, dtype=torch.bool, device=image.device)
+        for ring, left in rings:
+            if bool((left & deep).any()):
+                bare |= _fill(image, left & deep, None, len(frames), track, n, t, lambda m: agrees(m, ring),
+                              reach=HALF, ends=ends)[1]
+        edge['bare'], edge['fills'] = bare, (n, t, back, fills)
     return torch.where(missing, here, image)
 
 
-def single(frames: Tensor, track: Track, t: float) -> Tensor:
+def single(frames: Tensor, track: Track, t: float, ends: bool = False, own: bool = False) -> Tensor:
     """The shot moved as one image by its only moving track, at time `t` (float, 3 x H x W).
 
     Frame `n = nearest(t)` is read at `M(n) M(t)^-1 x`. Output pixels it does not show come from the other frames
@@ -148,9 +172,19 @@ def single(frames: Tensor, track: Track, t: float) -> Tensor:
     off, a dissolve, a figure redrawn there: Wistoria 826, Log Horizon 490). A pixel only other pictures show holds
     the moved frame's edge (the warp repeats it outward; frame `n`'s own pixel there would show its strip twice);
     where no frame shows it the pixel keeps what frame `n` has there (a strip at the border that steps as the source
-    does). On a track that moves every frame the result at a whole `t` is the source frame.
+    does). With `own`, a side whose strip past frame `n` is under STRIP px deep everywhere holds frame `n`'s own edge
+    there, as the warp repeats it outward, and takes nothing from another frame: a strip one pixel deep can carry no
+    picture a looker follows across the seam, only a line of another frame's that does not belong there (the far rows:
+    Yani Neko 25000 o62518, Re:Zero 30546 o76409, Log Horizon 20264 o50741, Youjo Senki 2350 o6023, edge1 7 Dec 2026).
+    On a track that moves every frame the result at a whole `t` is the source frame.
+
+    `render.at` with `edge` leaves there, for the gate, what the picture at the edge is made of (no pixel changes):
+    'bare', the pixels over HALF a pixel past frame `n` that no frame of the same picture shows within HALF a pixel of
+    its outer pixel centres (bool H x W, found before frame `n`'s pixels or the moved edge are put there: whatever they
+    then hold, nothing continues the picture there), and 'fills', (n, t, M(t)^-1, [(m, side, the bool H x W pixels
+    frame m gives)]), side 0 to 3 for left, right, top, bottom. Without `edge` none of it is read.
     """
-    return _single(frames, track, nearest(t, len(frames)), t)
+    return _single(frames, track, nearest(t, len(frames)), t, None, ends, own)
 
 
 def _stacked(layer: Layer) -> Tensor:
@@ -194,7 +228,7 @@ def dominant(tracks: list[Track]) -> Track | None:
 
 
 def at(frames: Tensor, tracks: list[Track], n: int, t: float, layers: Layers | None = None,
-       warped: dict | None = None) -> Tensor:
+       warped: dict | None = None, ends: bool = False, own: bool = False, edge: dict | None = None) -> Tensor:
     """The output image at time `t` built from source frame `n` (float in [0, 1], 3 x H x W), as `convert` makes it
     before rounding.
 
@@ -206,11 +240,13 @@ def at(frames: Tensor, tracks: list[Track], n: int, t: float, layers: Layers | N
     shows a layer in front, it keeps its own pixels of frame `n` there, unmoved, over the layers behind; where none
     shows the back layer, the pixel keeps what frame `n` has there. Only the frames in `frames` are read, so a caller
     can withhold those after `n`. `warped`, when given, is left holding, without layers, frame `n` moved by its track
-    as {(n, t, id(track)): image} before any border is filled, and nothing an earlier call put there.
+    as {(n, t, id(track)): image} before any border is filled, and nothing an earlier call put there. `ends`, `own`
+    and `edge`, without layers, are `single`'s (`tracks.sample`'s hold at the end knots; the frame's own edge for a
+    strip under STRIP px; what the edge is made of, for the gate).
     """
     if layers is None:
         track = dominant(tracks)
-        return (_image(frames[n]) if track is None else _single(frames, track, n, t, warped)).clamp(0, 1)
+        return (_image(frames[n]) if track is None else _single(frames, track, n, t, warped, ends, own, edge)).clamp(0, 1)
     parts, unseen, own = [], None, layers(n)
     for i, layer in enumerate(own):
         colour, transmission, shown = _moved_layer(layer, tracks, n, t, i == 0)

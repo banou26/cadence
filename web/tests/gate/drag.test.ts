@@ -14,7 +14,7 @@ import { matrixOf } from '../../src/record/track.ts'
 import { engine } from '../../src/render/index.ts'
 import { translation } from '../render/plans.ts'
 import { recorder } from '../render/recorder.ts'
-import { compareCall, GOLDEN_TILE } from './drag-compare.ts'
+import { compareCall, GOLDEN_TILE, NEAR, NEAR_PIXELS } from './drag-compare.ts'
 import { decideTile, detailOf, draggedOf, fold, poolAt, texturedOf, topsOf } from './drag-model.ts'
 import { caseOf, GATE_CASES } from './gate-golden.ts'
 
@@ -398,6 +398,69 @@ describe('a call\'s tiles against the reference\'s (tests/gate/drag-compare.ts)'
     expect(r.flips[0]!.margins.peak).toBeCloseTo(f32(0.0800001) - f32(PEAK), 9)
     expect(r.flips[1]!.margins.ratio).toBeCloseTo(f32(0.5) / f32(0.9) - 0.5, 6)
     expect([r.card, r.golden]).toEqual([[3, 3], [2, 4]])
+    // the first by 2e-7 across PEAK, float32's; the second by a `there` of 0.26 for 0.5, no float's
+    expect(r.flips.map((f) => f.near)).toEqual([true, false])
+  })
+
+  // (the review of step 7, 1) a turned peak passes only where float32 explains it; no bound of 2 a call
+  it('a turned peak float32 explains: both ratios within the ratio\'s NEAR of 0; a periodic Hann\'s is not, though the reference\'s margin is 2e-4', () => {
+    // tile 0 peak 0 (top 0.6, most of across 0.9): there / 0.9 - 0.5 at +3e-6 for the reference, -3e-6 for the card
+    const float = tiles(1, (c, g) => {
+      g[R.there] = 0.9 * (0.5 + 3e-6)
+      c[R.there] = 0.9 * (0.5 - 3e-6)
+      c[R.dragged] = 1
+    })
+    const f = compareCall(float.card, float.golden, 1).flips
+    expect(f.map((x) => [x.why, x.near])).toEqual([[['ratio'], true]])
+    // the mutant M1 (a periodic Hann) on 1901-632, output 15, tile 5: the reference's -1.94e-4, the card's +1.12e-2
+    const hann = tiles(1, (c, g) => {
+      g[R.there] = 0.9 * (0.5 - 1.94e-4)
+      g[R.dragged] = 1
+      c[R.there] = 0.9 * (0.5 + 1.12e-2)
+    })
+    expect(compareCall(hann.card, hann.golden, 1).flips.map((x) => [x.why, x.near])).toEqual([[['ratio'], false]])
+  })
+
+  it('a height across PEAK: within NEAR float32\'s, past it not', () => {
+    for (const [d, near] of [[0.4 * NEAR, true], [3 * NEAR, false]] as const) {
+      const { card, golden } = tiles(1, (c, g) => {
+        g[1] = PEAK + d / 2
+        c[1] = PEAK - d / 2
+        c[R.judged + 1] = 0
+        c[R.dragged + 1] = 0
+      })
+      expect(compareCall(card, golden, 1).flips.map((x) => [x.why, x.near])).toEqual([[['peak'], near]])
+    }
+  })
+
+  it('a tile\'s textured turned: by a count within NEAR_PIXELS of its bound float32\'s, else not', () => {
+    // the card's count at the bound and over it (textured); the reference's not textured: nothing judged
+    for (const [count, near] of [[TEXTURED_PIXELS, true], [TEXTURED_PIXELS + NEAR_PIXELS - 1, true], [TEXTURED_PIXELS + NEAR_PIXELS, false], [TEXTURED_PIXELS + 7, false]] as const) {
+      const { card, golden } = tiles(1, (c, g) => {
+        c[R.count] = count
+        g.set([0, 0, 0, 0, 0, 0, 0], R.judged)
+      })
+      expect(compareCall(card, golden, 1).flips.map((x) => [x.peak, x.why, x.near])).toEqual([[0, ['textured'], near], [1, ['textured'], near]])
+    }
+    // the card's under the bound, the reference's textured
+    const { card, golden } = tiles(1, (c) => {
+      c[R.count] = TEXTURED_PIXELS - NEAR_PIXELS
+      c.set([0, 0, 0, 0, 0, 0, 0], R.judged)
+    })
+    expect(compareCall(card, golden, 1).flips.map((x) => x.near)).toEqual([true, true])
+  })
+
+  it('a peak at another place whose decisions differ: a tie of heights within NEAR, else not; a turn no bound explains never', () => {
+    for (const [h, near] of [[0.1 + 0.3 * NEAR, true], [0.3, false]] as const) {
+      const { card, golden } = tiles(1, (c) => {
+        c[R.x + 1] = 5
+        c[1] = h
+        c[R.dragged + 1] = 0
+      })
+      expect(compareCall(card, golden, 1).flips.map((x) => [x.why, x.near])).toEqual([[['place'], near]])
+    }
+    const none = tiles(1, (c) => { c[R.dragged] = 1 })
+    expect(compareCall(none.card, none.golden, 1).flips.map((x) => [x.why, x.near])).toEqual([[[], false]])
   })
 
   it('a peak found at another place is counted, its decisions held all the same', () => {

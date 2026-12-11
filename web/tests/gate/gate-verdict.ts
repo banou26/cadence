@@ -27,8 +27,10 @@ import { exactRow, fromHex, fullRows } from './gate-golden.ts'
 // reference's `dragged` pairs, through the host's rules (moved.ts `gateOf`), to the reference's stop, running values,
 // scores, verdict and words.
 // Step 7: the card's own `dragged` pairs (`dragsOf`): a call at every output where the reference makes one and nowhere
-// else; each call's (dragged, judged) within DRAG_BOUND of the reference's (the reference's FFT is torch's on CUDA, the
-// card's its own in float32: a peak at a bound may turn). `decisionOf(c, reads, true)`: the verdict from the card alone,
+// else; each call's (dragged, judged) beside the reference's, those that differ listed (`off`): the reference's FFT is
+// torch's on CUDA, the card's its own in float32, so a peak at a bound may turn, and a pair may differ only by peaks that
+// float32 explains (tests/gate/drag-compare.ts `nearOf`, held by the GPU test where the tiles are read; the review of
+// step 7, 1: a bound of 2 a call let real faults pass). `decisionOf(c, reads, true)`: the verdict from the card alone,
 // its rows and its pairs: the stop, the verdict and the words exact, the scores `dragged` and `judged` where the pairs
 // differ listed (`loose`), every other score as before.
 
@@ -183,13 +185,9 @@ export const verdictOf = (c: GateCase, reads: CardRead[], compared?: CardStored[
   return { translation, plain, exact, loose, over: loose.filter((x) => x.pixels > x.bound).map((x) => x.line) }
 }
 
-/** (step 7) At most this many dragged, and judged, peaks a call between the card and the reference (the design's stop,
- * held by the data of the 16 subset cases: NOTES.md, step 7). */
-export const DRAG_BOUND = 2
-
 /** (step 7) The card's `dragged` calls of a whole case (`drag` on the output each closes on) against the case's: a call
  * the reference does not make, or one it makes that the card does not, no case allows (`exact`); every call's pair beside
- * the reference's (`calls`), and those past DRAG_BOUND (`over`). */
+ * the reference's (`calls`), and those whose pair differs (`off`: each needs its turned peaks explained by float32). */
 export const dragsOf = (c: GateCase, reads: CardRead[]) => {
   const exact: string[] = []
   const calls: { k: number, card: readonly [number, number], golden: readonly [number, number] }[] = []
@@ -202,8 +200,8 @@ export const dragsOf = (c: GateCase, reads: CardRead[]) => {
     else calls.push({ k: r.k, card: r.drag, golden: g })
   }
   for (const d of c.drags) if (!read.has(d.output)) exact.push(`output ${d.output}: not read, the reference makes a call there`)
-  const over = calls.filter((x) => Math.abs(x.card[0] - x.golden[0]) > DRAG_BOUND || Math.abs(x.card[1] - x.golden[1]) > DRAG_BOUND)
-  return { exact, calls, over }
+  const off = calls.filter((x) => x.card[0] !== x.golden[0] || x.card[1] !== x.golden[1])
+  return { exact, calls, off }
 }
 
 const NEVER: Rules = { stop: () => undefined, end: REFERENCE.end }

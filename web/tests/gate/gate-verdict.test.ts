@@ -5,7 +5,7 @@ import type { CardFollows, CardHolds, CardRead, CardStored } from './gate-verdic
 
 import { meanOf } from '../../src/gate/order.ts'
 import { caseOf as goldenOf, GATE_CASES } from './gate-golden.ts'
-import { BOUND, carriedAlone, decisionOf, DRAG_BOUND, dragsOf, FOLLOWS, HOLDS, LONE, verdictOf } from './gate-verdict.ts'
+import { BOUND, carriedAlone, decisionOf, dragsOf, FOLLOWS, HOLDS, LONE, verdictOf } from './gate-verdict.ts'
 
 // (slice 6, steps 4 and 5; the review of 89b8971, 1) The rule tests/gate/gate.gpu.test.ts holds the card's rows to, on
 // a made-up case: bad, ghost and their blobs exact on every lead (the artifact rows: a bound there would let a refused
@@ -261,7 +261,7 @@ describe.skipIf(!GATE_CASES.length)('the golden cases', () => {
       const pairs = new Map(c.drags.map((d) => [d.output, [d.dragged, d.judged] as const]))
       const r = goldenReads(c).map((x) => ({ ...x, ...(pairs.has(x.k) && { drag: pairs.get(x.k)! }) }))
       const d = decisionOf(c, r, true), g = dragsOf(c, r)
-      return [...d.exact, ...d.loose, ...g.exact, ...g.over.map((x) => `output ${x.k} (${x.card.join(', ')}) against (${x.golden.join(', ')})`)].map((x) => `${name}: ${x}`)
+      return [...d.exact, ...d.loose, ...g.exact, ...g.off.map((x) => `output ${x.k} (${x.card.join(', ')}) against (${x.golden.join(', ')})`)].map((x) => `${name}: ${x}`)
     })
     expect(off).toEqual([])
   })
@@ -325,13 +325,11 @@ describe('(step 7) the card\'s own dragged pairs (dragsOf; decisionOf from the c
     x[2]!.apart = 200000
     if (pair) x[at]!.drag = pair
   })
-  it('a call where the reference makes one and nowhere else; each pair within DRAG_BOUND, past it listed', () => {
+  it('a call where the reference makes one and nowhere else; a pair that differs at all listed (no bound of 2 a call)', () => {
     const c = atBound()
-    expect(dragsOf(c, own([5, 50]))).toEqual({ exact: [], calls: [{ k: 2, card: [5, 50], golden: [5, 50] }], over: [] })
-    expect(DRAG_BOUND).toBe(2)
-    expect(dragsOf(c, own([7, 48])).over).toEqual([])
-    expect(dragsOf(c, own([8, 50])).over).toHaveLength(1)
-    expect(dragsOf(c, own([5, 53])).over).toHaveLength(1)
+    expect(dragsOf(c, own([5, 50]))).toEqual({ exact: [], calls: [{ k: 2, card: [5, 50], golden: [5, 50] }], off: [] })
+    // (the review of step 7, 1) tiles 127 px apart gave 20 where the reference has 21, and passed under a bound of 2
+    for (const pair of [[6, 50], [4, 50], [5, 51], [5, 49], [7, 48]] as const) expect(dragsOf(c, own(pair)).off).toEqual([{ k: 2, card: pair, golden: [5, 50] }])
     expect(dragsOf(c, own()).exact).toEqual(['output 2: no call where the reference makes one (5, 50)'])
     expect(dragsOf(c, own([5, 50], 1)).exact).toEqual(['output 1: a call the reference does not make (5, 50)', 'output 2: no call where the reference makes one (5, 50)'])
   })

@@ -11,9 +11,9 @@ import { NEAR32 } from '../../src/render/host.ts'
 import { nearest } from '../../src/record/timeline.ts'
 import { rig, writeResult } from '../rig.ts'
 import { DRAGGED, JUDGED } from '../../src/gate/moved.ts'
-import { flipLine } from './drag-compare.ts'
+import { flipLine, NEAR } from './drag-compare.ts'
 import { caseOf, GATE_CASES } from './gate-golden.ts'
-import { carriedAlone, decisionOf, DRAG_BOUND, dragsOf, verdictOf } from './gate-verdict.ts'
+import { carriedAlone, decisionOf, dragsOf, verdictOf } from './gate-verdict.ts'
 import { followsOf, stuckInOf, stuckOf } from './follows-model.ts'
 import { MADE_UP, madeUpAnswer, madeUpAt, TWO, twoAnswer, twoAt } from './made-up.ts'
 
@@ -34,10 +34,13 @@ import { MADE_UP, madeUpAnswer, madeUpAt, TWO, twoAnswer, twoAt } from './made-u
 // `dragged` pairs through the host's rules (decisionOf: moved.ts gateOf), to the stop row, the running values, the
 // scores, the verdict and the words, stopped and unstopped. And what a proof costs: its passes' ms a proof, and the
 // awaited submits it adds a proof against a card that makes none.
-// (step 7) Every `dragged` call the card makes (src/wgsl/drag.wgsl) against the case's: at the same outputs, each pair
-// within DRAG_BOUND, and every tile's peaks against drag.f32 (tests/gate/drag-compare.ts): every peak whose decisions
-// differ printed with how close the reference's tile sat to the bound that turned; the distribution over every call
-// of the subset at the end. THE VERDICT now comes from the card alone: its rows and its own pairs.
+// (step 7) Every `dragged` call the card makes (src/wgsl/drag.wgsl) against the case's: at the same outputs, and every
+// tile's peaks against drag.f32 (tests/gate/drag-compare.ts): every peak whose decisions differ printed with how close
+// the reference's tile sat to the bound that turned; the distribution over every call of the subset at the end. THE
+// VERDICT now comes from the card alone: its rows and its own pairs. (The review of step 7, 1) No bound of 2 a call: a
+// turned peak fails unless float32 explains it (drag-compare.ts `nearOf`), where placed alike every height, `there` and
+// most of across lies within NEAR of the reference's, and a pair read without its tiles (an attempt's batches) is the
+// reference's or one a comparing run of the case explained.
 
 const ALL = process.env.CADENCE_GATE_ALL === '1'
 const SUBSET = GATE_CASES.filter((n) => caseOf(n).masks)
@@ -133,14 +136,18 @@ const judged = (power: string, name: string, r: Result, band?: number) => {
 
 /** (step 7) Every call the card made over the cases, and every peak that turned, for the distribution at the end. */
 const CALLS: { name: string, power: string, band?: number, k: number, card: readonly [number, number], golden: readonly [number, number] }[] = []
-const FLIPS: { name: string, power: string, band?: number, k: number, line: string, why: string[] }[] = []
-/** The card's calls of a case against the reference's: at the same outputs, within DRAG_BOUND; comparing, every tile's
- * peaks against drag.f32, each one that turned printed. */
+const FLIPS: { name: string, power: string, band?: number, k: number, line: string, why: string[], near: boolean }[] = []
+/** The pairs of calls whose every turned peak float32 explained in a comparing run, `name k dragged judged`: the only
+ * pairs other than the reference's a run that reads no tiles may give. */
+const EXPLAINED = new Set<string>()
+/** The card's calls of a case against the reference's: at the same outputs; comparing, every tile's peaks against
+ * drag.f32, each one that turned printed and held to float32's explanation, the values placed alike within NEAR; without
+ * the tiles, each pair the reference's or one explained before. */
 const dragged = (power: string, name: string, r: Result, band?: number) => {
   const c = caseOf(name)
   const g = dragsOf(c, r.reads)
   for (const x of g.calls) CALLS.push({ name, power, band, k: x.k, card: x.card, golden: x.golden })
-  const off = g.calls.filter((x) => x.card[0] !== x.golden[0] || x.card[1] !== x.golden[1])
+  const off = g.off
   const flips = r.drags.flatMap((d) => d.compared?.flips.map((f) => ({ k: d.k, f })) ?? [])
   const places = r.drags.reduce((s, d) => s + (d.compared?.places ?? 0), 0)
   const most = r.drags.reduce((m, d) => ({ tops: Math.max(m.tops, d.compared?.most.tops ?? 0), there: Math.max(m.there, d.compared?.most.there ?? 0), across: Math.max(m.across, d.compared?.most.across ?? 0) }), { tops: 0, there: 0, across: 0 })
@@ -148,16 +155,21 @@ const dragged = (power: string, name: string, r: Result, band?: number) => {
   console.log(`  dragged: ${g.calls.length} calls (the reference's ${c.drags.length}), ${off.length} differ (${off.map((x) => `output ${x.k} (${x.card.join(', ')}) against (${x.golden.join(', ')})`).join('; ') || 'none'}); tiles compared in ${r.drags.filter((d) => d.compared).length} calls: ${flips.length} peaks turned, ${places} peaks at another place; largest differences where placed alike: height ${most.tops.toExponential(2)}, there ${most.there.toExponential(2)}, most of across ${most.across.toExponential(2)}; ms: detail ${((cost.ms.detail ?? 0) / r.outputs).toFixed(3)} an output, a call ${((cost.ms.drag ?? 0) / Math.max(1, cost.calls)).toFixed(3)} (${cost.calls} calls); drag bytes ${JSON.stringify(cost.dragBytes)}`)
   for (const { k, f } of flips) {
     const line = `output ${k} ${flipLine(f)}`
-    FLIPS.push({ name, power, band, k, line, why: f.why })
+    FLIPS.push({ name, power, band, k, line, why: f.why, near: f.near })
     console.log(`  TURNED ${line}`)
   }
   expect(g.exact).toEqual([])
-  // comparing, every call's tiles were read and the card's own peaks sum to its pair
+  // comparing, every call's tiles were read, each side's peaks sum to its pair, and no peak turned that float32 does not
+  // explain
+  const compared = new Map(r.drags.flatMap((d) => (d.compared ? [[d.k, d.compared] as const] : [])))
   if (r.drags.length) {
     expect(r.drags.length).toBe(c.drags.length)
-    for (const d of r.drags) expect([d.k, d.compared?.card]).toEqual([d.k, [...d.card]])
+    for (const d of r.drags) expect([d.k, d.compared?.card, d.compared?.golden]).toEqual([d.k, [...d.card], d.golden && [...d.golden]])
   }
-  expect(g.over.map((x) => `output ${x.k} (${x.card.join(', ')}) against (${x.golden.join(', ')})`)).toEqual([])
+  expect(flips.filter(({ f }) => !f.near).map(({ k, f }) => `output ${k} ${flipLine(f)}`)).toEqual([])
+  expect(Math.max(most.tops, most.there, most.across)).toBeLessThanOrEqual(NEAR)
+  for (const x of off) if (compared.has(x.k)) EXPLAINED.add(`${name} ${x.k} ${x.card.join(' ')}`)
+  expect(off.filter((x) => !EXPLAINED.has(`${name} ${x.k} ${x.card.join(' ')}`)).map((x) => `output ${x.k} (${x.card.join(', ')}) against (${x.golden.join(', ')})`)).toEqual([])
 }
 
 describe.skipIf(!SUBSET.length).for(['default', 'low-power'] as const)('the border and whole-frame rows on %s', (power) => {
@@ -336,9 +348,9 @@ describe.skipIf(!SUBSET.length)('the dragged calls over the subset', () => {
       by.set(key, (by.get(key) ?? 0) + 1)
     }
     const runs = new Set(CALLS.map((x) => `${x.name} ${x.power} ${x.band ?? ''}`)).size
-    console.log(`dragged over the subset: ${CALLS.length} calls in ${runs} runs; (difference in dragged, in judged): ${[...by].sort((a, b) => b[1] - a[1]).map(([k, n]) => `(${k.replace(' ', ', ')}) ${n}`).join(', ')}; largest |difference| dragged ${Math.max(0, ...CALLS.map((x) => Math.abs(x.card[0] - x.golden[0])))}, judged ${Math.max(0, ...CALLS.map((x) => Math.abs(x.card[1] - x.golden[1])))} (bound ${DRAG_BOUND})`)
+    console.log(`dragged over the subset: ${CALLS.length} calls in ${runs} runs; (difference in dragged, in judged): ${[...by].sort((a, b) => b[1] - a[1]).map(([k, n]) => `(${k.replace(' ', ', ')}) ${n}`).join(', ')}; largest |difference| dragged ${Math.max(0, ...CALLS.map((x) => Math.abs(x.card[0] - x.golden[0])))}, judged ${Math.max(0, ...CALLS.map((x) => Math.abs(x.card[1] - x.golden[1])))} (each turned peak explained by float32 or the case fails)`)
     const why = new Map<string, number>()
-    for (const f of FLIPS) why.set(f.why.join(', ') || 'none', (why.get(f.why.join(', ') || 'none') ?? 0) + 1)
+    for (const f of FLIPS) why.set(`${f.why.join(', ') || 'none'}${f.near ? '' : ' NOT EXPLAINED'}`, (why.get(`${f.why.join(', ') || 'none'}${f.near ? '' : ' NOT EXPLAINED'}`) ?? 0) + 1)
     console.log(`turned peaks: ${FLIPS.length}, by what turned: ${[...why].map(([k, n]) => `${k} ${n}`).join('; ') || 'none'}`)
     for (const f of FLIPS) console.log(`  ${f.name} on ${f.power}${f.band ? ` in bands of ${f.band}` : ''}: ${f.line}`)
     writeResult('gate-dragged.json', { calls: CALLS, flips: FLIPS })

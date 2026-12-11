@@ -5212,7 +5212,8 @@ held read the rows of B as `case_of` does.
   1904-539, 1904-720), 240 left: asserted.
 
 WHERE THE DERIVATION AND THE REAL CODE DIFFER OR WERE UNCLEAR, AND WHICH THE PORT FOLLOWS.
-1. ONE PASS OR TWO. cli.choose reads the changes alone (dragged skip, no drag_everywhere) only in a SECOND attempt,
+1. [Repaired by the review below: decide now makes choose's two attempts.] ONE PASS OR TWO. cli.choose reads the
+   changes alone (dragged skip, no drag_everywhere) only in a SECOND attempt,
    made when the first converts and is over the share dragged; derive (and decide) read them in one pass whenever the
    shot is over the share. In the data: 1899-397, 1900-250, 1901-288, 1904-795 under the default as run: the run's
    first attempt was refused as nothing to gain (0.37, 0.21, 0.44, 0.31% changed) and kept no change held; decide
@@ -5221,8 +5222,9 @@ WHERE THE DERIVATION AND THE REAL CODE DIFFER OR WERE UNCLEAR, AND WHICH THE POR
    policies is so. FOLLOWED derive (as the task says); the lead decides which the landed code means.
 2. A CHANGE TAKEN BACK HOLDS FRAME m's OUTPUTS: made_up shows them until the change is read (at the first output of
    m + 1) and the later outputs of frame m read their running values with them; derive holds them from the start.
-   No attempt differs in the data (the held words of the run equal on 279, the 4 others are 1). FOLLOWED derive. At a
-   stop before the change is read, made_up never holds them; decide does (a refused shot only).
+   No attempt differs in the data (the held words of the run equal on 279, the 4 others are 1). FOLLOWED derive.
+   [Corrected by the review below: not a refused shot only. It flips verdicts under a 'shot' check and changes the
+   held words of converted shots under DEFAULT. Repaired: decide now follows made_up.]
 3. A ROW OVER SEVERAL BOUNDS: derive names torn (border) before carried, cli._held carried before border (and at a
    stop `_patch` names carried lasting before border). FOLLOWED cli. No attempt differs.
 4. THE EDGE AT 'shot' FLAGGED AFTER THE LAST ROW (a whole instant at the end): cli refuses at the end (`edged()`),
@@ -5231,7 +5233,7 @@ WHERE THE DERIVATION AND THE REAL CODE DIFFER OR WERE UNCLEAR, AND WHICH THE POR
    gain and the lead's fallback after. FOLLOWED derive and the lead: nothing to gain first, so a shot whose every
    output between source frames is held reads "nothing to gain" (for-web-GE.md). Only the words of a shot that is both
    differ.
-6. THE FALLBACK'S COUNT (unclear): the lead's 13 count EVERY held output (whole instants held at the edge too) over
+6. [Words changed by the review below.] THE FALLBACK'S COUNT (unclear): the lead's 13 count EVERY held output (whole instants held at the edge too) over
    the outputs between source frames. 1901-479: 16 of its 32 in-between outputs held (exactly half) and 2 whole
    instants held at the edge: 18 > 16. Counting only in-between held outputs, 12 fall back and 241 are left. FOLLOWED
    the lead's numbers. Its words are mine, `N of its M outputs between source frames held, over 50%` (cli's count all
@@ -5260,3 +5262,97 @@ CADENCE_POLICY_GOLDEN 1,600 passed, 1 skipped; `npm run check` clean.
 
 NOT PROVEN: anything on a card; the policy on the tab's own rows (only the reference's); the differences 1 and 2 on a
 policy that would show them (none of the 11 does); the fallback's count is the lead's to confirm (difference 6).
+
+### The review of the policy (policy1-repair, 2026-12-12, from 07:26 JST)
+
+Host code only, on the Mac, no card. Each finding was first checked against cli-GE.py and evaluate-GE.py, and its test
+was run red on policy.ts as built (out/agents/policy1-repair/red-model.txt, red-review.txt). The review's model of the
+real code is now in the tree: tests/gate/policy-model.ts (made_up with its hold, _attempt, choose, line for line, its
+words copied by hand). With CADENCE_POLICY_GOLDEN it equals the real default run (meta.json D) on 283 of 283: the
+verdict, choose's lines, every held instant with its words.
+
+FINDING 1 (must repair): a change taken back held frame m's outputs from the start. made_up holds them only once the
+change is read (its write delay, for-web-GE.md 2 step 4). Until then they are shown, and the later outputs of frame m
+read their running values with them. This was not limited to refused shots: under a 'shot' check it flips verdicts,
+and under DEFAULT it changes the held words of converted shots. REPAIRED. decide now follows made_up. Where a call
+closes (drag.ts `closes`, made_up's three outputs), the change is read: `taken` is set or cleared. Taken back, it holds
+frame m's outputs shown so far, in order, with its words; their rows leave the rows shown; the running values are made
+again on the outputs still shown. It holds frame m + 1's outputs as they come, until the next change is read. The held
+list is in time order, as made_up sorts it.
+
+FINDING 2 (should repair): one pass where choose makes two. REPAIRED as choose does: with dragged at 'skip' and no
+dragEverywhere, decide first reads no change alone. Only when that attempt converts (the fallback asked too, as
+_attempt asks it) and the shot is over the share dragged (judged >= 50, dragged > 10%) is it decided again with the
+changes read alone. dragEverywhere is one attempt with them read alone. `local` says which attempt was kept.
+
+FINDING 3 (should repair): the fallback's words said "N of its M outputs between source frames held" while N counts
+every held output (1901-479: 18 held, 16 of them between source frames). The lead's 13 fall-backs count every held
+output, so the count stays. The words and the Policy comment now say it: `18 outputs held, over 50% of its 32 outputs
+between source frames`. A unit test holds 20 of 40 between source frames and one whole instant at its edge: it falls
+back (21 > 20). Counting only the outputs between source frames (the review's mutant 19) is now red without goldens.
+
+NOTES OF THE REVIEW.
+- attempt.ts called decide without tau: it now passes `tau: shot.tau * 255` (decide wants codes, the record keeps [0,
+  1]); decide's doc names the unit. No observable change yet: no output has an edge reading.
+- With a policy and `stop: false` the outputs after a 'shot' stop carry no row and there is no `unstopped`: stated
+  in the Options doc, not changed.
+- The review's six tests for its surviving mutants (2, 20, 25, 28, 29, 33) are in policy.test.ts ("the bounds").
+
+AFTER THE REPAIR, decide IS CAUSAL UNDER EVERY POLICY. A hold now depends only on the outputs before it. The first
+attempt reads no change alone, and a second is made only after a first without a stop. policy-model.test.ts checks,
+on 2,000 random shots under random policies, that the first stop found on a prefix is the whole attempt's (the same
+place, verdict, lines and held list). `causal` (dragged not at 'skip') is kept, conservative: attempt.ts still sends
+every batch with dragged at 'skip'. The lead may delete it and stop batch for batch under every policy.
+
+EQUALITY AFTER THE REPAIR (tests/gate with both golden variables).
+- The real default run's words (meta.json D): 283 of 283 (was 279): the verdict, the refusal lines, every held output
+  with its words. decide against the model on the 283: 283 equal on the verdict, lines, held words, rows shown, rows
+  held in made_up's order, and scores.
+- policy.py derive, by policy (equal of 283 on the verdict, the reason, every held instant with its check, the run):
+
+| policy (policies.json) | equal | moved | differ (all: derive's one pass) |
+|---|---|---|---|
+| TODAY (rows1's goldens) | 283 | 193 | |
+| DEFAULT (ends held) | 279 | 251 | 1899-397, 1900-250, 1901-288, 1904-795 |
+| DEFAULT, ends not held | 279 | 253 | the same 4 |
+| every check skip, the edge from 1 px | 278 | 248 | the 4 and 1899-77 |
+| every check keep | 283 | 265 | |
+| DEFAULT, the edge kept | 280 | 251 | 1899-397, 1900-250, 1904-795 |
+| DEFAULT, the edge from 5 px | 279 | 250 | the 4 |
+| DEFAULT, the edge from 12 px | 280 | 251 | 1899-397, 1900-250, 1904-795 |
+| DEFAULT, the edge from 1 px | 278 | 248 | the 4 and 1899-77 |
+| DEFAULT, the five checks shot | 283 | 192 | |
+| DEFAULT, drag_everywhere | 283 | 250 | |
+
+  Every verdict and reason equals derive's on all 11 x 283. In each difference both refuse the shot as 'nothing to
+  gain'. decide (as the real run) made only the first attempt, and its held list is derive's without derive's
+  'dragged' holds. The test asserts exactly that and names the attempts.
+- The lead's candidate (ends not held, the fallback over half): 253 convert before the fallback (all 193 converted
+  today among them), holding 1,823 outputs (edge 290, blob 3, stuck 52, carried 111, dragged 1,367); 13 fall back
+  (the same 13); 240 are left. Asserted. Asking the fallback before or after the choice of the second attempt gives
+  the same 240 and the same 13 (a scratch run).
+- On random shots against the model: TODAY 5,000 (also equal to gateOf), DEFAULT with and without dragEverywhere and a
+  random policy 10,000 each: everything both give is equal.
+
+MUTANTS (out/agents/policy1-repair/mutants.py, mutants1.txt): 43 on the repaired policy.ts (the review's that still
+apply and 18 of the repair's own), against policy.test.ts, policy-model.test.ts and attempt.test.ts without goldens.
+40 red. 3 green:
+- "taken kept past a change not taken back" and "frame m (as it comes) not held for the change" are equivalent: after
+  a change from m is read every later output's frame is m + 1 or more, so a stale `taken` and `n === taken.m` never
+  match. The second is kept because the real code has it.
+- "a change read at any output with a pair" is red now: a stray pair (a fault) is no change and must not clear the
+  change before it (a new unit test).
+
+DIFFERENCES THAT STAY (the builder's 3 to 8, unchanged): 3 a row over several bounds names cli's check; 4 the edge
+at 'shot' flagged after the last row refuses at the end (cli); 5 nothing to gain is asked before the lead's fallback
+(cli asks the fallback first: only the words of a shot that is both differ); 6 the fallback's count is the lead's
+(confirm it); 7 the made-up share sums the shown rows then the held rows in made_up's aside order; 8 the edge words
+from measG's 4-decimal readings.
+
+RUNS (Mac, 07:47 JST): `npm run check` clean; `npx vp test run --project unit` 854 passed, 42 skipped; tests/gate with
+CADENCE_GOLDEN and CADENCE_POLICY_GOLDEN 1,616 passed, 1 skipped.
+
+NOT PROVEN: anything on a card; the policy on the tab's own rows; the model is the review's reading of the real code,
+proven only on the default run's records (no real run of a policy with a 'shot' check and dragged at 'skip'); with the
+end hold on, the reference judges no change whose three outputs start before the lead's first knot, and the tab's
+card gives a pair at every closing output (not reached: the lead's candidate has the end hold off).

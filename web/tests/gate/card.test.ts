@@ -4,13 +4,14 @@ import type { Costs, Unit } from '../../src/gate/card.ts'
 import type { Shot } from '../../src/gate/follows.ts'
 import type { Plan } from '../../src/render/host.ts'
 
-import { batchOf, BOXED, callWordsAt, COUNT, countsOf, DETAIL, DONE, estOf, gateOn, HOLD_WORDS, holdWordsAt, keyOf, learn, MASK, MOST, MOST_HOLDS, MOST_OUTPUTS, nextSubmit, ownOf, packs, PASSES, PIECES, RECENT, RESULT_WORDS, RESULTS, spanOf, TAGGED, UNLAYERED, unitsOf, windowMost } from '../../src/gate/card.ts'
+import { batchOf, BOXED, callWordsAt, COUNT, countsOf, DETAIL, DONE, estOf, gateOn, HOLD_WORDS, holdWordsAt, keyOf, learn, MASK, MOST, MOST_HOLDS, MOST_OUTPUTS, nextSubmit, ownOf, packs, PASSES, PIECES, pricedAt, RECENT, RESULT_WORDS, RESULTS, spanOf, TAGGED, UNLAYERED, unitsOf, windowMost } from '../../src/gate/card.ts'
 import { wordsOf } from '../../src/gate/follows.ts'
 import { meanOf } from '../../src/gate/order.ts'
 import { CELLS } from '../../src/gate/holds.ts'
 import { CALL_WORDS, MOST_CALLS } from '../../src/gate/drag.ts'
 import { AIM, CAP, FIRST } from '../../src/gate/submits.ts'
 import { H, W } from '../../src/host.ts'
+import { PACK_UNIT } from '../../src/link/measure.ts'
 import { STEP } from '../../src/pace.ts'
 import { matrixOf } from '../../src/record/track.ts'
 import { engine } from '../../src/render/index.ts'
@@ -358,6 +359,8 @@ describe('the batch planner', () => {
     expect(c.pan!.ms).toBe(49)
     learn(c, 'pan', 1, 0.2)
     expect(c.pan!.ms).toBe(0.2)
+    // on a card that does not pack (here no masks cost yet) f9e6436's cost ages the same at its own size
+    expect(estOf({ kind: 'pan', output: 0, rows: 1, job: true }, 1, c).most).toBe(0.2 + STEP)
     learn(c, 'pan', 1, 0.7)
     expect(c.pan!.ms).toBe(0.7)
   })
@@ -386,13 +389,17 @@ describe('the batch planner', () => {
     pieces(costs, RECENT)
     expect([costs.masks!.rows, costs.masks!.ms, spanOf(masks, 0, costs, AIM), packs(costs)]).toEqual([H, 0.4, H, true])
   })
-  it('(the review of step 8a, 2) a first whole reading stalled: packing as soon as a smaller piece reads fast, whole after RECENT', () => {
+  // (the verification of costs1's repair, 2: the word by the median of seen, so one fast piece after one stall is not
+  // yet a yes, two are)
+  it('(the review of step 8a, 2) a first whole reading stalled: packing as soon as two smaller pieces read fast, whole after RECENT', () => {
     const costs: Costs = {}
     learn(costs, 'masks', H, 60)
     expect(packs(costs)).toBe(false)
     pieces(costs, 1)
+    expect(packs(costs)).toBe(false)
+    pieces(costs, 1)
     expect(packs(costs)).toBe(true)
-    pieces(costs, RECENT - 1)
+    pieces(costs, RECENT - 2)
     expect([spanOf(masks, 0, costs, AIM), packs(costs)]).toEqual([H, true])
   })
   // (the second review of step 8a, 1 and 2: 5d56d17 kept a smaller piece only when faster, priced by its rows)
@@ -438,7 +445,11 @@ const learn5d56d17 = (costs: Costs, key: string, rows: number, ms: number) => {
 type Learn = typeof learn
 /** A fixed sequence in [0, 1): the C library's linear congruential generator from `seed`. */
 const sequence = (seed: number) => () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648)
-type Noise = (r: () => number, frame: number) => number
+/** A piece's time over the card's own, from the sequence `r`, its frame, its rows from y0 and its index among the
+ * readings. */
+type Noise = (r: () => number, frame: number, y0: number, rows: number, i: number) => number
+/** The rows of [y0, y0 + rows) in [from, from + n), the frame's rows wrapping. */
+const within = (y0: number, rows: number, from: number, n: number) => [from, from - H].reduce((s, a) => s + Math.max(0, Math.min(y0 + rows, a + n) - Math.max(y0, a)), 0)
 const NOISES: [string, Noise][] = [
   ['10%', (r) => 0.9 + 0.2 * r()],
   ['30%', (r) => 0.7 + 0.6 * r()],
@@ -448,7 +459,20 @@ const NOISES: [string, Noise][] = [
   ['a shared card, +60%', (r) => (r() < 0.05 ? 2 + r() : 1 + 0.6 * r())],
   // a load that comes and stays: twice as slow from frame 100, 50%
   ['twice as slow from frame 100, 50%', (r, f) => (f < 100 ? 1 : 2) * (0.5 + r())],
+  // (the verification of costs1's repair, its notes) a window of RECENT readings is about one frame of bands here: a
+  // costly strip that moves can leave it as the bands reach it again; a run of 0 ms readings (equal stamps). Held on
+  // the longest only (PLAIN): on a card that does not pack no band is longer than f9e6436's from the same readings
+  // (`floor`), but the two make other bands, so other readings, and one seed's p99 of the 5 times strip with idle rows
+  // as work read 37.70 against 37.68
+  ['a strip of 100 rows 5 times the cost, moving 7 rows a frame, 10%', (r, f, y0, rows) => (1 + 4 * within(y0, rows, (7 * f) % H, 100) / rows) * (0.9 + 0.2 * r())],
+  ['a strip of 100 rows 3 times the cost, moving 7 rows a frame, 10%', (r, f, y0, rows) => (1 + 2 * within(y0, rows, (7 * f) % H, 100) / rows) * (0.9 + 0.2 * r())],
+  ['the lower half 3 times the cost, 10%', (r, _, y0, rows) => (1 + 2 * within(y0, rows, H / 2, H / 2) / rows) * (0.9 + 0.2 * r())],
+  ['a ramp of 1 to 3 times over the frames, 30%', (r, f) => (1 + f / 200) * (0.7 + 0.6 * r())],
+  ['30 readings of 0, then the card, 10%', (r, _f, _y, _r, i) => (i < 30 ? 0 : 0.9 + 0.2 * r())],
+  ['a reading of 0 in 40, 10%', (r) => (r() < 1 / 40 ? 0 : 0.9 + 0.2 * r())],
 ]
+/** The noises held on each seed's p99 too. */
+const PLAIN = 6
 const SEEDS = [1, 2, 3, 4, 5, 6, 7, 8]
 const follows = { kind: 'follows', output: 0, rows: H, job: false, moving: [1, 0] } as Unit
 const up16 = (rows: number) => 16 * Math.ceil(rows / 16)
@@ -461,7 +485,7 @@ const bands = (l: Learn, noise: Noise, seed: number, grain = 1, frames = 400, ea
   for (let f = 0; f < frames; f++) {
     for (let y0 = 0; y0 < H;) {
       const rows = spanOf(follows, y0, costs, AIM)
-      const ms = (0.2 + 156 / H * (grain === 16 ? up16(rows) : rows)) * noise(r, f)
+      const ms = (0.2 + 156 / H * (grain === 16 ? up16(rows) : rows)) * noise(r, f, y0, rows, times.length)
       times.push(ms)
       l(costs, 'follows 1+0', rows, ms)
       each?.(costs, rows, ms)
@@ -585,6 +609,7 @@ describe('(the second review of step 8a) the costs of a pass cut in bands', () =
     expect(c.cellMedians!.seen!.at(-1)).toBe((2 + STEP) * 4 / 3 - STEP)
   })
 
+  // (the verification of costs1's repair: on a card that does not pack the stall stands, as in f9e6436, `floor`)
   it('the integrated GPU never packs: not on a 0 ms reading of a 72-row masks piece, nor on a pass cut by a stall', () => {
     const c: Costs = {}
     for (const ms of [60, 4.6, 4.4]) learn(c, 'masks', H, ms)
@@ -606,7 +631,7 @@ describe('(the second review of step 8a) the costs of a pass cut in bands', () =
       learn(amd, 'masks', 72, 0)
       expect(packs(amd)).toBe(false)
     }
-    expect(amd.masks!.rows).toBe(H)
+    expect(spanOf(masks, 0, amd, AIM)).toBe(Math.floor(AIM / ((70 + STEP) / H)))
   })
 
   it('a piece is estimated at its kind\'s typical reading, the median of seen, not the fastest', () => {
@@ -617,17 +642,204 @@ describe('(the second review of step 8a) the costs of a pass cut in bands', () =
   })
 
   for (const grain of [1, 16]) {
-    for (const [name, noise] of NOISES) {
-      it(`${name}${grain === 16 ? ', idle rows of a workgroup counted as work' : ''}: the longest band of 8 seeds at or under f9e6436's, and each seed's p99`, () => {
+    for (const [n, [name, noise]] of NOISES.entries()) {
+      it(`${name}${grain === 16 ? ', idle rows of a workgroup counted as work' : ''}: the longest band of 8 seeds at or under f9e6436's${n < PLAIN ? ', and each seed\'s p99' : ''}`, () => {
         const of = (l: Learn) => SEEDS.map((s) => bands(l, noise, s, grain))
         const [old, step, mine] = [of(learnOld), of(learn5d56d17), of(learn)]
         const line = (who: string, runs: ReturnType<typeof bands>[]) => `${who.padEnd(8)} longest ${Math.max(...runs.map((x) => x.longest)).toFixed(1)} (${runs.map((x) => x.longest.toFixed(1)).join(' ')}) p99 ${runs.map((x) => x.p99.toFixed(1)).join(' ')}; pieces a frame ${runs.map((x) => x.pieces.toFixed(1)).join(' ')}`
         console.log(`${name}${grain === 16 ? ' (idle rows work)' : ''}\n${line('f9e6436', old)}\n${line('5d56d17', step)}\n${line('card.ts', mine)}`)
         expect(Math.max(...mine.map((x) => x.longest))).toBeLessThanOrEqual(Math.max(...old.map((x) => x.longest)))
-        mine.forEach((x, i) => expect(x.p99).toBeLessThanOrEqual(old[i]!.p99))
+        if (n < PLAIN) mine.forEach((x, i) => expect(x.p99).toBeLessThanOrEqual(old[i]!.p99))
       })
     }
   }
+})
+
+// (the verification of costs1's repair) a cost whose window holds only pieces of a few rows; the word on packing at its
+// edges and on a 0 ms reading; and, the rule above the others, on a card that does not pack no band longer than
+// f9e6436's learn makes from the same readings
+describe('(the verification of the second repair of step 8a) the costs', () => {
+  const masks = { kind: 'masks', output: 0, rows: H, job: false } as Unit
+  const sound = (c: NonNullable<Costs[string]>) => Number.isFinite(c.ms) && c.seen!.length > 0 && c.seen!.every(Number.isFinite)
+  /** `frames` frames of unit `u`'s pass cut by spanOf on `costs`, each piece read `ms(rows, y0, frame)` and told to
+   * card.ts's learn and to f9e6436's: the bands card.ts made longer than f9e6436's from the same readings (each cost
+   * sound after each reading). */
+  const walk = (u: Unit, costs: Costs, frames: number, ms: (rows: number, y0: number, f: number) => number) => {
+    const key = keyOf(u), old: Costs = {}
+    let over = 0
+    for (let f = 0; f < frames; f++) {
+      for (let y0 = 0; y0 < H;) {
+        const rows = spanOf(u, y0, costs, AIM)
+        if (rows > spanOf(u, y0, old, AIM)) over++
+        const m = ms(rows, y0, f)
+        learn(costs, key, rows, m)
+        learnOld(old, key, rows, m)
+        expect(sound(costs[key]!), `${key}: ${rows} rows read ${m} ms gave ${JSON.stringify(costs[key])}`).toBe(true)
+        y0 += rows
+      }
+    }
+    return over
+  }
+
+  it('a shot of 5 to 8 moving tracks, its first piece read cold at 36 or 49 ms: a cost of a number, whole again on a card that packs, no band over f9e6436\'s on one that does not', () => {
+    for (const tracks of [5, 6, 7, 8]) {
+      for (const cold of [36, 49]) {
+        const u = { ...follows, moving: [tracks, 0] } as Unit
+        // the 5090's follows 2 ms a frame a track, the integrated GPU's 156
+        for (const [masks, frame, frames] of [[fast().masks, 2, 40], [slow().masks, 156, 3]] as const) {
+          const costs: Costs = { masks }
+          const over = walk(u, costs, frames, (rows, y0, f) => (f === 0 && y0 === 0 ? cold : 0.05 + frame * tracks * rows / H))
+          expect(frame === 2 ? spanOf(u, 0, costs, AIM) : over).toBe(frame === 2 ? H : 0)
+        }
+      }
+    }
+  })
+
+  it('such a cost kept on a card that packs: the next attempt of 8 tracks goes in batches of several outputs', () => {
+    const u = { ...follows, moving: [8, 0] } as Unit
+    const { 'follows 1+0': _, ...costs }: Costs = { ...fast(), 'stuck 8+0': { rows: H, ms: 0 } }
+    walk(u, costs, 40, (rows, y0, f) => (f === 0 && y0 === 0 ? 36 : 0.05 + 16 * rows / H))
+    const units = unitsOf(Array.from({ length: 30 }, (_, k) => ({ kind: 'pan' as const, prepare: k % 3 === 0 })), [8, 0])
+    expect(batchOf(units, costs, room)).toBeGreaterThan(1)
+  })
+
+  it('a stall that cuts the bands to 7 rows or fewer ages out on a card that packs: follows after a 64-row reading of 300 ms, masks after a whole one of 5000 ms, packing all along', () => {
+    const { 'follows 1+0': _, ...costs } = fast()
+    walk(follows, costs, 30, (rows, y0, f) => (f === 0 && y0 === 0 ? 300 : 0.05 + 2 * rows / H))
+    expect(spanOf(follows, 0, costs, AIM)).toBe(H)
+    const c: Costs = {}
+    for (let i = 0; i < 4; i++) learn(c, 'masks', H, 0.03)
+    learn(c, 'masks', H, 5000)
+    expect(spanOf(masks, 0, c, AIM)).toBe(6)
+    let unpacked = 0
+    for (let pass = 0; pass < 60; pass++) {
+      for (let y0 = 0; y0 < H;) {
+        const rows = spanOf(masks, y0, c, AIM)
+        learn(c, 'masks', rows, 0.03 * rows / H)
+        expect(sound(c.masks!)).toBe(true)
+        if (!packs(c)) unpacked++
+        y0 += rows
+      }
+    }
+    expect([unpacked, spanOf(masks, 0, c, AIM)]).toEqual([0, H])
+  })
+
+  it('the integrated GPU does not pack on a 0 ms reading: of a 539-row masks piece after a stall, of a whole pass after two, nor 1 in 40 of every piece', () => {
+    const c: Costs = {}
+    for (const ms of [4.6, 4.4, 60]) learn(c, 'masks', H, ms)
+    learn(c, 'masks', 539, 0)
+    expect(packs(c)).toBe(false)
+    for (let i = 0; i < 20; i++) {
+      learn(c, 'masks', H, 4.4)
+      expect(packs(c)).toBe(false)
+    }
+    const d: Costs = {}
+    for (const ms of [4.6, 4.4, 0]) learn(d, 'masks', H, ms)
+    expect(packs(d)).toBe(false)
+    for (const seed of [1, 2, 3, 4]) {
+      const r = sequence(seed), f: Costs = {}
+      let packed = 0
+      for (let pass = 0; pass < 400; pass++) {
+        for (let y0 = 0; y0 < H;) {
+          const rows = spanOf(masks, y0, f, AIM)
+          learn(f, 'masks', rows, r() < 1 / 40 ? 0 : (0.2 + 4.2 * rows / H) * (0.9 + 0.2 * r()))
+          if (packs(f)) packed++
+          y0 += rows
+        }
+      }
+      expect(packed).toBe(0)
+    }
+  })
+
+  it('a fresh cost: the integrated GPU\'s first masks pieces (64 rows of 0.3 ms, the rest of 4.2) do not turn packing on; its submits hold one piece each', () => {
+    const units = kinds(4)
+    const c: Costs = { ...slow() }
+    delete c.masks
+    learn(c, 'masks', FIRST, 0.3)
+    expect(packs(c)).toBe(false)
+    expect(nextSubmit(units, { unit: 0, y0: 0 }, c, room).pieces).toHaveLength(1)
+    learn(c, 'masks', H - FIRST, 4.2)
+    expect(packs(c)).toBe(false)
+    expect(batchOf(units, c, room)).toBe(1)
+  })
+
+  it('the word on packing at its edges: yes at a typical whole pass of PACK_UNIT less a step, not over it; no once the typical piece read over PACK_UNIT as read, not at it, not as priced', () => {
+    for (const [ms, word] of [[PACK_UNIT - STEP, true], [PACK_UNIT - STEP + 0.001, false]] as const) {
+      const c: Costs = {}
+      learn(c, 'masks', H, ms)
+      learn(c, 'masks', H, ms)
+      expect(packs(c)).toBe(word)
+    }
+    // at PACK_UNIT the yes is kept
+    const c: Costs = {}
+    for (let i = 0; i < 2; i++) learn(c, 'masks', H, 0.03)
+    for (let i = 0; i < RECENT; i++) learn(c, 'masks', H, PACK_UNIT)
+    expect(packs(c)).toBe(true)
+    learn(c, 'masks', H, PACK_UNIT + 0.01)
+    for (let i = 0; i < RECENT; i++) learn(c, 'masks', H, PACK_UNIT + 0.01)
+    expect(packs(c)).toBe(false)
+    // pieces of 600 rows read 0.9 ms, 1.69 priced whole: as read they are under PACK_UNIT, so the yes is kept
+    const d: Costs = {}
+    for (let i = 0; i < 2; i++) learn(d, 'masks', H, 0.03)
+    learn(d, 'masks', H, 1.5)
+    for (let i = 0; i < RECENT - 1; i++) learn(d, 'masks', 600, 0.9)
+    expect([d.masks!.rows, packs(d)]).toEqual([H, true])
+    learn(d, 'masks', 600, 0.9)
+    expect([d.masks!.rows, packs(d)]).toEqual([600, true])
+    // pieces of 6 rows (a stall of 5000 ms cut the pass so) that each read 1.5 ms: the pass takes longer, no
+    const e: Costs = {}
+    for (let i = 0; i < 2; i++) learn(e, 'masks', H, 0.03)
+    for (let i = 0; i < RECENT; i++) learn(e, 'masks', 6, 1.5)
+    expect([e.masks!.rows, packs(e)]).toEqual([6, false])
+  })
+
+  it('CLOSE at its edge: a 64-row piece of a 144-row cost counts (2.25 times its rows of work), a 50-row one (2.88) does not', () => {
+    const c: Costs = {}
+    learn(c, 'rows', 144, 10)
+    learn(c, 'rows', 64, 10)
+    expect(c.rows!.ms).toBeCloseTo((10 + STEP) * 144 / 64 - STEP, 12)
+    const d: Costs = {}
+    learn(d, 'rows', 144, 10)
+    learn(d, 'rows', 50, 10)
+    expect([d.rows!.ms, d.rows!.seen]).toEqual([10, [10]])
+  })
+
+  it('a cost made by hand: its seen stands for its readings, in card.ts\'s cost and in f9e6436\'s', () => {
+    const pan = { kind: 'pan', output: 0, rows: 1, job: true } as Unit
+    const c: Costs = { pan: { rows: 1, ms: 9, seen: [1, 9, 5] } }
+    learn(c, 'pan', 1, 2)
+    expect([c.pan!.ms, c.pan!.seen]).toEqual([9, [1, 9, 5, 2]])
+    expect(estOf(pan, 1, c).typical).toBe(5 + STEP)
+    for (let i = 1; i < 15; i++) learn(c, 'pan', 1, 2)
+    expect([c.pan!.ms, estOf(pan, 1, c).most]).toEqual([5, 5 + STEP])
+  })
+
+  it('each kind priced by its rows of work: the gate\'s passes, the detail and the proof\'s passes over rows by 16 rows; cells, tiles and jobs by their rows', () => {
+    const by16 = ['follows 1+0', 'heldRows', 'heldColumns', 'masks', 'stuck 1+0', 'rows', 'windows', 'detail', 'warpRows 1+0', 'warpColumns 1+0', 'holdsLight 1+0', 'pairBits 1+0', 'holdsTold 1+0', 'holdsBits 1+0']
+    for (const key of by16) expect(pricedAt(key, 176, 26, 193)).toBeCloseTo((26 + STEP) * 208 / 176 - STEP, 12)
+    for (const key of ['cellMedians 1+0', 'drag', 'pan', 'holdsFrame 1+0', 'holdsGrid']) expect(pricedAt(key, 176, 26, 193)).toBeCloseTo((26 + STEP) * 193 / 176 - STEP, 12)
+  })
+
+  // the rule above the others: a card that does not pack (the integrated GPU) never gets a band longer than f9e6436's
+  // learn makes from the same readings, whatever they are
+  it('on a card that does not pack, no band over f9e6436\'s from the same readings: stalls, zeros, steps, a strip that moves, on follows, masks and rows', () => {
+    const models: [string, (r: () => number) => (rows: number, y0: number, f: number) => number][] = [
+      ['stalls 1 in 20 of 2 to 10 times', (r) => (rows) => (0.2 + 156 * rows / H) * (r() < 0.05 ? 2 + 8 * r() : 0.9 + 0.2 * r())],
+      ['zeros 1 in 10', (r) => (rows) => (r() < 0.1 ? 0 : (0.2 + 156 * rows / H) * (0.7 + 0.6 * r()))],
+      ['a cold first piece, then 3 times slower from frame 4', (r) => (rows, y0, f) => (f + y0 === 0 ? 300 : (0.2 + 156 * rows / H) * (f < 4 ? 1 : 3) * (0.9 + 0.2 * r()))],
+      ['a strip 5 times the cost moving', (r) => (rows, y0, f) => (0.2 + 156 * (rows + 4 * within(y0, rows, (7 * f) % H, 100)) / H) * (0.9 + 0.2 * r())],
+    ]
+    for (const [name, model] of models) {
+      for (const seed of [1, 2, 3, 4]) {
+        for (const u of [follows, masks, { ...masks, kind: 'rows' } as Unit]) {
+          const costs: Costs = u.kind === 'masks' ? {} : { masks: slow().masks }
+          const over = walk(u, costs, 12, model(sequence(seed)))
+          expect(over, `${name}, seed ${seed}, ${u.kind}`).toBe(0)
+          expect(packs(costs)).toBe(false)
+        }
+      }
+    }
+  })
 })
 
 // a made-up card whose clock runs 1 ns a workgroup, the reference's frames in the store, the gate's results made up; its

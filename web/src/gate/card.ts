@@ -165,10 +165,15 @@ export type At = { unit: number, y0: number }
  * - `told`: the last RECENT readings as the card read them, [rows, ms] (a cost made by hand has none: its `seen` at its
  *   `rows` stands for them);
  * - `rows`: the largest piece among them;
- * - `seen`: the readings of those of about half its rows of work or more (CLOSE), in order, each priced at `rows`;
+ * - `seen`: the readings of the pieces of `rows` and of those of about half its rows of work or more (CLOSE), in order,
+ *   each priced at `rows` (`pricedAt`);
  * - `ms`: the slowest of `seen`;
+ * - `floor`: f9e6436's cost, which a card that does not pack is planned by too (`perRow`): the largest piece ever read
+ *   and the last RECENT readings of that size;
  * - `packs` (masks only): whether the card packs, kept while the readings cannot tell (`packsOf`). */
-export type Costs = Partial<Record<string, { rows: number, ms: number, seen?: number[], told?: (readonly [number, number])[], packs?: boolean }>>
+export type Costs = Partial<Record<string, {
+  rows: number, ms: number, seen?: number[], told?: (readonly [number, number])[], floor?: { rows: number, seen: number[] }, packs?: boolean
+}>>
 /** The cost a unit is measured and planned by: its kind, and for a pass of BY_TRACKS the shot's moving tracks too, so
  * that a shot of more tracks, or of tracks that are not translations, is never planned by a simpler shot's readings
  * (it starts unmeasured: FIRST rows a track). */
@@ -214,13 +219,17 @@ export const unitsOf = (outputs: { kind: OutputKind, prepare: boolean, holds?: H
 /** The tiles of a `dragged` call's first piece while its cost is unmeasured (a tile's chain is about 20 dispatches). */
 export const DRAG_FIRST = 2
 
-/** ms a row of a unit's cost at its slowest recent reading and at its typical one (their median): a reading of k steps
- * of Chrome's clock is a time under k + 1 (src/pace.ts). */
+/** The median of readings (the upper one of an even count). */
+const typicalOf = (ms: number[]) => [...ms].sort((a, b) => a - b)[ms.length >> 1]!
+/** ms a row of a unit's cost at its slowest recent reading and at its typical one: a reading of k steps of Chrome's clock
+ * is a time under k + 1 (src/pace.ts). On a card that does not pack (the integrated GPU, where a submit over about
+ * 100 ms freezes the desktop) the slowest is f9e6436's too where that is slower (`floor`): there no piece is ever
+ * longer than f9e6436's learn made it from the same readings, and a stall that cut a pass stands for good, as it did. */
 const perRow = (costs: Costs, u: Unit) => {
   const c = costs[keyOf(u)]
   if (!c) return undefined
-  const seen = [...(c.seen ?? [c.ms])].sort((a, b) => a - b)
-  return { most: (c.ms + STEP) / c.rows, typical: (seen[seen.length >> 1]! + STEP) / c.rows }
+  const f = packs(costs) ? undefined : c.floor
+  return { most: Math.max((c.ms + STEP) / c.rows, f ? (Math.max(...f.seen) + STEP) / f.rows : 0), typical: (typicalOf(c.seen ?? [c.ms]) + STEP) / c.rows }
 }
 /** A piece's rows from y0: a job whole; a pass's band of the rows its slowest reading fits in the aim, unmeasured FIRST
  * rows (a track's: of a pass of BY_TRACKS, FIRST over the moving tracks; the unit's own `first` where it has one),
@@ -266,17 +275,20 @@ export const packs = (costs: Costs) => {
   const c = costs.masks
   return c !== undefined && (c.packs ?? packsOf(c))
 }
-/** The masks cost's word on packing: yes once a whole pass reads under PACK_UNIT, by the fastest of `seen` priced at H
- * rows (one reading stalled behind other work would otherwise stop the 5090's packing for RECENT more); no once every
- * piece of `seen` read over it as read (a piece takes no longer than its pass); else as `before`, no at first. A tail
- * of a few rows is not in `seen` (a 0 ms reading of 72 rows priced whole came to 0.92 ms: the second review of step 8a,
- * 3), and pieces too small to tell keep the word: a 13-row piece reads 0 or one STEP on both cards, 5.5 ms priced whole,
- * and the passes in bands of 13 went every piece alone, 597 awaited submits an output (the card run gate3 of costs1). */
+/** The masks cost's word on packing: yes once its typical piece (the median of `seen`, as `estOf` takes it), priced at
+ * H rows, reads under PACK_UNIT; no once two pieces or more of `seen` read over PACK_UNIT as read, and every one of them
+ * (a piece takes no longer than its pass); else as `before`, no at first. By the median: one 0 ms reading (two equal
+ * stamps) of a piece of half the pass or more, or of the whole pass, priced under PACK_UNIT and turned the integrated
+ * GPU's packing on (the verification of costs1's repair, 2); the price is one more fast piece on the 5090 after a
+ * stall. By two: a stall left alone in `seen` by the tails after it stopped the 5090's packing, and with it the ageing
+ * of the stall (`perRow`). A tail of a few rows is not in `seen`, and pieces too small to tell keep the word: a 13-row
+ * piece reads 0 or one STEP on both cards, 5.5 ms priced whole, and the passes in bands of 13 went every piece alone,
+ * 597 awaited submits an output (the card run gate3 of costs1). */
 export const packsOf = (c: NonNullable<Costs[string]>, before = false) => {
   const seen = c.seen ?? [c.ms]
-  if (pricedAt('masks', c.rows, Math.min(...seen), H) + STEP <= PACK_UNIT) return true
-  const read = c.told ? c.told.filter(([r]) => workOf('masks', c.rows) <= CLOSE * r).map(([, m]) => m) : seen
-  return Math.min(...read) > PACK_UNIT ? false : before
+  if (pricedAt('masks', c.rows, typicalOf(seen), H) + STEP <= PACK_UNIT) return true
+  const read = c.told ? c.told.filter(([r]) => r === c.rows || workOf('masks', c.rows) <= CLOSE * r).map(([, m]) => m) : seen
+  return read.length > 1 && Math.min(...read) > PACK_UNIT ? false : before
 }
 
 /** The next submit from `at`: its pieces in order while they fit the aim together (`packOf`), its engine jobs within
@@ -353,18 +365,22 @@ export const pricedAt = (key: string, rows: number, ms: number, to: number) => (
 export const CLOSE = 2.25
 
 /** A reading told to the costs (under `keyOf` its unit; `Costs`): it joins the last RECENT whatever its size, and the
- * cost is the slowest of those that pricing at the largest multiplies CLOSE times at most, so priced: a band joins
- * whichever way it reads, and a tail of a few rows neither raises nor lowers it. A stall ages out after RECENT readings of any
- * size. (The review of step 8a, 2: one stalled whole reading, the pass then cut in bands never kept, stood for good. Its
- * repair 5d56d17 kept a smaller piece only when faster, and on a pass cut in bands the cost slid to the fastest: the
- * second review, 1.) */
+ * cost is the slowest of those of the largest piece among them and of those that pricing at it multiplies CLOSE times
+ * at most, so priced: a band joins whichever way it reads, and a tail of a few rows neither raises nor lowers it. On a
+ * card that packs a stall ages out after RECENT readings of any size; on one that does not, `floor` keeps it as
+ * f9e6436 did (`perRow`). (The review of step 8a, 2: one stalled whole reading, the pass then cut in bands never kept,
+ * stood for good. Its repair 5d56d17 kept a smaller piece only when faster, and on a pass cut in bands the cost slid to
+ * the fastest: the second review, 1. Without the largest piece's own readings, a window of pieces under 8 rows of a
+ * 16-row kind had none: the cost -Infinity, bands of 1 row for good: the verification of its repair, 1.) */
 export const learn = (costs: Costs, key: string, rows: number, ms: number) => {
   const c = costs[key]
   const before = c ? (c.told ?? (c.seen ?? [c.ms]).map((m) => [c.rows, m] as const)) : []
   const told = [...before, [rows, ms] as const].slice(-RECENT)
   const most = Math.max(...told.map(([r]) => r))
-  const seen = told.filter(([r]) => workOf(key, most) <= CLOSE * r).map(([r, m]) => pricedAt(key, r, m, most))
-  const now = { rows: most, ms: Math.max(...seen), seen, told }
+  const seen = told.filter(([r]) => r === most || workOf(key, most) <= CLOSE * r).map(([r, m]) => pricedAt(key, r, m, most))
+  const f = c && (c.floor ?? { rows: c.rows, seen: c.seen ?? [c.ms] })
+  const floor = !f || rows > f.rows ? { rows, seen: [ms] } : rows === f.rows ? { rows, seen: [...f.seen, ms].slice(-RECENT) } : f
+  const now = { rows: most, ms: Math.max(...seen), seen, told, floor }
   costs[key] = key === 'masks' ? { ...now, packs: packsOf(now, c?.packs) } : now
 }
 

@@ -1,4 +1,6 @@
-import { ALONE } from '../../src/gate/follows.ts'
+import { ALONE, REACH } from '../../src/gate/follows.ts'
+import { NEAR32 } from '../../src/render/host.ts'
+import { axisOf, taps } from '../../src/record/track.ts'
 
 // (slice 6, step 5) A model of evaluate._follows (ev:325-347) and evaluate.stuck (ev:350-394, without `still`) in plain
 // JavaScript, written from the reference line by line, for src/wgsl/gate.wgsl to be read against and for the made-up
@@ -111,6 +113,52 @@ export const stuckOf = (s: StuckIn, follows: Record<number, Follows>) => {
     lone[Number(k)] = f.lone
   }
   return { stuck: found(s, strict, may, false), torn: found(s, lone, undefined, true) }
+}
+
+/** Frame f moved by a translation reading (dx, dy): pixel (x, y) reads f at (x + dx, y + dy) as geometry.warp does, 8
+ * Lanczos taps an axis (track.ts `taps`, offsets -3 to 4 from the whole part), the edge repeated, in doubles. */
+export const movedBy = (f: Frame, dx: number, dy: number): Float64Array => {
+  const { w, h } = f
+  const along = (src: Float64Array, d: number, n: number, at: (i: number, j: number) => number, len: number) => {
+    const { base, frac, whole } = axisOf(d)
+    const wt = taps(frac)
+    const out = new Float64Array(src.length)
+    for (let j = 0; j < n; j++) {
+      for (let i = 0; i < len; i++) {
+        let s = 0
+        if (whole) s = src[at(Math.min(len - 1, Math.max(0, i + base)), j)]!
+        else for (let o = -3; o <= 4; o++) s += wt[o + 3]! * src[at(Math.min(len - 1, Math.max(0, i + base + o)), j)]!
+        out[at(i, j)] = s
+      }
+    }
+    return out
+  }
+  const rows = along(f.v, dx, h, (x, y) => y * w + x, w)
+  return along(rows, dy, w, (y, x) => y * w + x, h)
+}
+
+/** evaluate.stuck's inputs of an output whose moving tracks are translations, at its instant: `readings` each moving
+ * track's (dx, dy) from frame n (the reference's index), `lead` the lead's index. `near` (ev:373) on the image the gate
+ * judges: where the lead shows the pixel, frame n moved by the lead and clamped (render.at); off it, where `held` (the
+ * pixels made up or ghosts, ev:572) frame n's own pixel, so near, and elsewhere the border's fill, which this model does
+ * not make: not near. `shows` as render.shows: the position within the outer pixel centres. */
+export const stuckInOf = (f: Frame, readings: Record<number, [number, number]>, lead: number, tau: number, held: Set<number>): StuckIn => {
+  const { w, h } = f
+  const size = w * h
+  const showsOf = ([dx, dy]: [number, number]) => Uint8Array.from({ length: size }, (_, i) => {
+    const x = i % w + dx, y = Math.floor(i / w) + dy
+    return x >= 0 && x <= w - 1 && y >= 0 && y <= h - 1 ? 1 : 0
+  })
+  const over = (m: Float64Array, by: number) => Uint8Array.from(m, (v, i) => (Math.abs(v - f.v[i]!) > by ? 1 : 0))
+  const tracks: StuckIn['tracks'] = {}
+  for (const [k, r] of Object.entries(readings)) {
+    const m = movedBy(f, r[0], r[1])
+    const far = r[0] * r[0] + r[1] * r[1] >= REACH * REACH ? 1 : 0
+    tracks[Number(k)] = { far: new Uint8Array(size).fill(far), shows: showsOf(r), over: over(m, 2 * tau), past: over(m, NEAR32) }
+  }
+  const moved = movedBy(f, readings[lead]![0], readings[lead]![1]), shown = tracks[lead]!.shows
+  const near = Uint8Array.from({ length: size }, (_, i) => (shown[i] ? (Math.abs(Math.min(1, Math.max(0, moved[i]!)) - f.v[i]!) <= tau ? 1 : 0) : held.has(i) ? 1 : 0))
+  return { near, tracks }
 }
 
 /** The follows word of a pixel as gate.wgsl packs it: track s's strict, may, lone (before the dilation: one and not

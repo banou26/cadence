@@ -12,7 +12,7 @@ import { H, W } from '../src/host.ts'
 import { planOf } from '../src/render/host.ts'
 import { engine, LAYERS } from '../src/render/index.ts'
 import { curveOf } from '../src/record/track.ts'
-import { MADE_UP, madeUpAt, madeUpTrack } from '../tests/gate/made-up.ts'
+import { MADE_UP, madeUpAt, madeUpTrack, TWO, twoAt, twoTracks } from '../tests/gate/made-up.ts'
 
 // The gate's page of the harness (slice 6, steps 4 and 5): the rows of a moved attempt made on the card
 // (src/gate/card.ts) beside the engine's outputs, fed a golden case of the reference's gate (web/tools/analysis.py gate,
@@ -20,7 +20,7 @@ import { MADE_UP, madeUpAt, madeUpTrack } from '../tests/gate/made-up.ts'
 // window maxima come back; for the outputs whose masks the case stores, the masks bad, ghost, apart, stuck and torn are
 // compared bit for bit with the reference's and the window maxima made again from the card's own masks; every source
 // frame's follows word is read and each moving track's strict, may and lone masks hashed as the case hashes them
-// (`gateCase`). And the made-up case of tests/gate/made-up.ts (`madeUp`).
+// (`gateCase`). And the made-up cases of tests/gate/made-up.ts (`madeUp`).
 
 const FRAME16 = W * H * 3 * 2
 const KEPT = ['bad', 'ghost', 'apart', 'stuck', 'torn'] as const
@@ -198,22 +198,24 @@ export const gateCase = async (power: Power, name: string, only?: number, compar
   }
 }
 
-/** The made-up case of tests/gate/made-up.ts on `power` (every pass in bands of `band` rows when given): each output in
- * a batch of its own, then its counts, its stuck and torn pixels, and its frame's strict, may and lone pixels, as lists
- * of pixel indices. */
-export const madeUp = async (power: Power, band?: number) => {
+/** A made-up case of tests/gate/made-up.ts on `power` (every pass in bands of `band` rows when given): the first (one
+ * track), or with `two` the second (two tracks at the frame's edge). Each output in a batch of its own, then its counts,
+ * its bad, stuck and torn pixels, and its frame's strict, may and lone pixels of each moving track (by the track's
+ * index), as lists of pixel indices. */
+export const madeUp = async (power: Power, band?: number, two = false) => {
   const on = await onCard(power)
   const { g, e, costs, banded } = on
   if (band !== undefined && !banded.has(band)) banded.set(band, gateOn(g, e, { costs, band }))
   const card = band === undefined ? on.card : await banded.get(band)!
   e.forget()
   card.forget()
-  const lead = madeUpTrack(W, H)
-  const shot: Shot = { tracks: [lead], count: MADE_UP.count }
-  const moved = { tracks: [lead], lead: 0, tau: MADE_UP.tau, curves: [curveOf(lead)], count: MADE_UP.count }
-  for (let k = 0; k < MADE_UP.count; k++) {
+  const tracks = two ? twoTracks(W, H) : [madeUpTrack(W, H)]
+  const c = two ? TWO : MADE_UP
+  const shot: Shot = { tracks, count: c.count }
+  const moved = { tracks, lead: 0, tau: c.tau, curves: tracks.map((t) => curveOf(t)), count: c.count }
+  for (let k = 0; k < c.count; k++) {
     const rgba = new Uint16Array(W * H * 4)
-    for (let i = 0; i < W * H; i++) rgba.fill(madeUpAt(k, i % W, Math.floor(i / W)) * 65535, 4 * i, 4 * i + 3)
+    for (let i = 0; i < W * H; i++) rgba.fill(two ? twoAt(k, i % W, Math.floor(i / W)) : madeUpAt(k, i % W, Math.floor(i / W)) * 65535, 4 * i, 4 * i + 3)
     e.put(k, rgba)
   }
   const list = (words: Uint32Array, b: number) => {
@@ -223,10 +225,11 @@ export const madeUp = async (power: Power, band?: number) => {
   }
   const e0 = { ...card.stats.encoded }
   const outputs = []
-  for (const t of MADE_UP.instants) {
-    const [read] = await card.batch([{ plan: planOf(moved, t), tau: MADE_UP.tau, shot }])
+  for (const t of c.instants) {
+    const [read] = await card.batch([{ plan: planOf(moved, t), tau: c.tau, shot }])
     const mask = await wordsOf(g.device, card.mask), follow = await wordsOf(g.device, card.follow!)
-    outputs.push({ t, read: read!, stuck: list(mask, MASK.stuck), torn: list(mask, MASK.torn), strict: list(follow, 0), may: list(follow, 1), lone: list(follow, 2) })
+    const follows = tracks.map((_, s) => ({ strict: list(follow, 4 * s), may: list(follow, 4 * s + 1), lone: list(follow, 4 * s + 2) }))
+    outputs.push({ t, read: read!, bad: list(mask, MASK.bad), ghost: list(mask, MASK.ghost), stuck: list(mask, MASK.stuck), torn: list(mask, MASK.torn), ...follows[0]!, follows })
   }
   e.forget()
   card.forget()

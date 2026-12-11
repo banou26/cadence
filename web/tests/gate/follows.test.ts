@@ -7,8 +7,8 @@ import { farAt, farOf, frameAt, frameWords, FRAME_RECORD, IDENT, movingOf, OUTPU
 import { f32, H, unnormalized, W } from '../../src/host.ts'
 import { NEAR32, planOf, rectOf } from '../../src/render/host.ts'
 import { curveOf, readingOf } from '../../src/record/track.ts'
-import { dilate, dilatedWords, followsOf, packed, stuckOf } from './follows-model.ts'
-import { MADE_UP, madeUpAnswer, madeUpAt, madeUpTrack } from './made-up.ts'
+import { dilate, dilatedWords, followsOf, movedBy, packed, stuckInOf, stuckOf } from './follows-model.ts'
+import { MADE_UP, madeUpAnswer, madeUpAt, madeUpTrack, TWO, twoAnswer, twoAt, twoTracks } from './made-up.ts'
 
 // (slice 6, step 5) What the host decides of evaluate._follows and evaluate.stuck from the matrices alone (which tracks
 // move, `far`), the records it lays out for the card, and the model of the rules (tests/gate/follows-model.ts) on
@@ -305,5 +305,48 @@ describe('the made-up card case, by the model (tests/gate/made-up.ts)', () => {
     const want = madeUpAnswer(W)[t as 0.4 | 1.4]
     expect(list(r.stuck)).toEqual(want.stuck)
     expect(list(r.torn)).toEqual(want.torn)
+  })
+})
+
+describe('(the review of step 5, findings 3 and 4) the made-up case of two tracks at the edge, by the model (tests/gate/made-up.ts)', () => {
+  const frames = [0, 1, 2].map((k) => ({ w: W, h: H, v: Float64Array.from({ length: W * H }, (_, i) => twoAt(k, i % W, Math.floor(i / W)) / 65535) }))
+  const tracks = twoTracks(W, H)
+  const moved = { tracks, lead: 0, tau: TWO.tau, curves: tracks.map((k) => curveOf(k)), count: TWO.count }
+  const list = (m: Mask) => Array.from(m.keys()).filter((i) => m[i])
+  const want = twoAnswer(W)
+
+  it('t = 1.4: the border\'s stuck pixels and torn as stated by hand, every comparison that decides one far from its bound', () => {
+    const plan = planOf(moved, 1.4)
+    const n = plan.n
+    const readings = Object.fromEntries(tracks.map((k, i) => {
+      const a = readingOf(k, n, plan.samples[i]!)
+      return [i, [a[2]!, a[5]!] as [number, number]]
+    }))
+    expect(n).toBe(1)
+    for (const [i, r] of Object.entries(readings)) r.forEach((d, j) => expect(d).toBeCloseTo(Number(i) === j ? -2.4 : 0, 12))
+    const tau = f32(TWO.tau)
+    const follows = Object.fromEntries(tracks.map((_, i) => [i, followsOf(frames, n, { [n - 1]: i ? [0, -TWO.speed] : [-TWO.speed, 0], [n + 1]: i ? [0, TWO.speed] : [TWO.speed, 0] }, tau)]))
+    const s = stuckInOf(frames[n]!, readings, 0, tau, new Set(want.bad))
+    const r = stuckOf(s, follows)
+    expect(want.stuck.filter((i) => !r.stuck[i])).toEqual([])
+    expect(want.notStuck.filter((i) => r.stuck[i])).toEqual([])
+    expect(list(r.torn)).toEqual(want.torn)
+    // judged on the moved frame's 0.526 at (1, 900), it would not be stuck
+    const s2 = stuckInOf(frames[n]!, readings, 0, tau, new Set(want.bad.filter((i) => i !== want.switched)))
+    expect(stuckOf(s2, follows).stuck[want.switched]).toBe(0)
+    // and with L alone, the torn rows would be every row of both columns from row 1
+    const alone = stuckOf({ near: s.near, tracks: { 0: s.tracks[0]! } }, { 0: follows[0]! })
+    expect(list(alone.torn).filter((i) => i % W === 960).length).toBe(H - 1)
+    // the card's float32 sums can move no comparison of a claimed pixel
+    const src = frames[n]!.v
+    const mv = Object.fromEntries(Object.entries(readings).map(([i, [dx, dy]]) => [i, movedBy(frames[n]!, dx, dy)]))
+    let margin = Infinity
+    for (let i = 0; i < W * H; i++) {
+      if (!Object.values(follows).some((f) => f.strict![i] || f.lone[i])) continue
+      const ds = Object.values(mv).flatMap((m) => [Math.abs(m[i]! - src[i]!) - 2 * tau, Math.abs(m[i]! - src[i]!) - NEAR32])
+      if (i % W >= 3) ds.push(Math.abs(Math.min(1, Math.max(0, mv[0]![i]!)) - src[i]!) - tau)
+      margin = Math.min(margin, ...ds.map((d) => (Math.abs(d) < 1e-12 ? Infinity : Math.abs(d))))
+    }
+    expect(margin).toBeGreaterThan(1e-3)
   })
 })

@@ -11,8 +11,8 @@ import { nearest } from '../../src/record/timeline.ts'
 import { rig, writeResult } from '../rig.ts'
 import { caseOf, GATE_CASES } from './gate-golden.ts'
 import { verdictOf } from './gate-verdict.ts'
-import { followsOf } from './follows-model.ts'
-import { MADE_UP, madeUpAnswer, madeUpAt } from './made-up.ts'
+import { followsOf, stuckInOf, stuckOf } from './follows-model.ts'
+import { MADE_UP, madeUpAnswer, madeUpAt, TWO, twoAnswer, twoAt } from './made-up.ts'
 
 // (slice 6, steps 4 and 5) The gate's rows on the card (src/gate/card.ts, src/wgsl/gate.wgsl) against the reference's
 // gate (web/tools/analysis.py gate), fed its uint16 frames, tracks, tau and instants: for every output the counts of
@@ -158,8 +158,8 @@ describe.skipIf(!SUBSET.includes('1901-288'))('the batches of an attempt', () =>
 // pixels, counts and windows, and its frame's strict, may and lone pixels. Whole, and in bands of BAND rows (the held
 // block's dilation reaches 6 rows across the band edge at 533).
 type MadeUp = Awaited<ReturnType<typeof madeUp>>
-const madeUpOf = async (power: string, band?: number) =>
-  await page.evaluate(([p, b]) => (window as unknown as { gate: { madeUp: (p: string, b?: number) => Promise<unknown> } }).gate.madeUp(p, b), [power, band] as const) as MadeUp
+const madeUpOf = async (power: string, band?: number, two = false) =>
+  await page.evaluate(([p, b, t]) => (window as unknown as { gate: { madeUp: (p: string, b: number | undefined, t: boolean) => Promise<unknown> } }).gate.madeUp(p, b, t), [power, band, two] as const) as MadeUp
 describe('the made-up case of torn', () => {
   const frames = [0, 1, 2].map((k) => ({ w: W, h: H, v: Float64Array.from({ length: W * H }, (_, i) => madeUpAt(k, i % W, Math.floor(i / W))) }))
   const list = (m: Uint8Array | undefined) => (m ? Array.from(m.keys()).filter((i) => m[i]) : [])
@@ -181,3 +181,40 @@ describe('the made-up case of torn', () => {
   })
 })
 
+// (the review of step 5, findings 3 and 4) The made-up case of two tracks at the frame's edge (tests/gate/made-up.ts):
+// the switch (a made-up border pixel strictly followed by B is stuck judged on frame n's own pixel, not on the image
+// the border holds there) and torn across tracks (L's lone pixels torn only where B too moves them far, inside frame n
+// and over NEAR), as stated by hand; every stuck pixel, and each track's strict, may and lone, as the model makes them
+// (tests/gate/follows-model.ts, the made-up pixels of the border given by hand). Whole and in bands of BAND rows.
+describe('the made-up case of two tracks at the edge', () => {
+  const list = (m: Uint8Array | undefined) => (m ? Array.from(m.keys()).filter((i) => m[i]) : [])
+  const want = twoAnswer(W)
+  // the model's, made once when first asked
+  let made: { follows: ReturnType<typeof followsOf>[], model: ReturnType<typeof stuckOf> } | undefined
+  const modelOf = () => {
+    if (made) return made
+    const frames = [0, 1, 2].map((k) => ({ w: W, h: H, v: Float64Array.from({ length: W * H }, (_, i) => twoAt(k, i % W, Math.floor(i / W)) / 65535) }))
+    const tau = Math.fround(TWO.tau)
+    const follows = [0, 1].map((s) => followsOf(frames, 1, { 0: s ? [0, -TWO.speed] : [-TWO.speed, 0], 2: s ? [0, TWO.speed] : [TWO.speed, 0] }, tau))
+    return made = { follows, model: stuckOf(stuckInOf(frames[1]!, { 0: [-2.4, 0], 1: [0, -2.4] }, 0, tau, new Set(want.bad)), { 0: follows[0]!, 1: follows[1]! }) }
+  }
+  it.for([['default', undefined], ['low-power', undefined], ['default', BAND], ['low-power', BAND]] as const)('on %s, bands %s', { timeout: 600_000 }, async ([power, band]) => {
+    const r = await madeUpOf(power, band, true)
+    writeResult(`gate-made-up-two-${power}${band ? '-bands' : ''}.json`, { ...r, outputs: r.outputs.map((o) => ({ t: o.t, read: o.read, counts: [o.bad.length, o.stuck.length, o.torn.length, ...o.follows.flatMap((f) => [f.strict.length, f.may.length, f.lone.length])] })) })
+    expect(r.uncaptured).toEqual([])
+    const [o] = r.outputs
+    const { follows, model } = modelOf()
+    const has = (l: number[], i: number) => l.includes(i)
+    console.log(`made-up two on ${power}${band ? ` in bands of ${band}` : ''}: bad ${o!.bad.length} (${o!.bad.join(' ')}), stuck ${o!.read.stuck} (the model's ${list(model.stuck).length}; ${want.stuck.map((i) => has(o!.stuck, i) ? 1 : 0).join('')} at the border's), torn ${o!.read.torn} (blob ${o!.read.tornMost}): ${o!.torn.map((i) => `(${i % W}, ${Math.floor(i / W)})`).join(' ')}; strict, may, lone ${o!.follows.map((f) => [f.strict.length, f.may.length, f.lone.length].join(' ')).join('; ')} (the model's ${follows.map((f) => [list(f.strict), list(f.may), list(f.lone)].map((x) => x.length).join(' ')).join('; ')})`)
+    // by hand
+    expect([o!.bad, o!.ghost]).toEqual([want.bad, []])
+    expect([want.stuck.filter((i) => !has(o!.stuck, i)), want.notStuck.filter((i) => has(o!.stuck, i))]).toEqual([[], []])
+    expect(has(o!.stuck, want.switched)).toBe(true)
+    expect(o!.torn).toEqual(want.torn)
+    expect([o!.read.torn, o!.read.tornMost]).toEqual([4, 4])
+    // by the model
+    expect(o!.follows.map((f) => [f.strict, f.may, f.lone])).toEqual(follows.map((f) => [list(f.strict), list(f.may), list(f.lone)]))
+    expect(o!.stuck).toEqual(list(model.stuck))
+    expect(o!.read.stuck).toBe(o!.stuck.length)
+  })
+})

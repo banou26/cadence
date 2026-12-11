@@ -74,6 +74,13 @@ describe('the card\'s rows against the reference\'s', () => {
     }
   })
 
+  it('(the review of step 5, 2) an attempt\'s batches, no mask read: the rows are judged all the same, an empty list of masks is not none', () => {
+    const c = caseOf('translation')
+    expect(verdictOf(c, reads()).exact).toEqual([])
+    expect(verdictOf(c, reads((r) => { r[1]!.stuckMost = 3 })).exact).toEqual(['stuck blob of output 1 (t 4.4): 3 against 90', 'stuck blob of row 0: 3 against 90'])
+    expect(verdictOf(c, reads(), []).exact).toEqual(['stored outputs compared  against 2'])
+  })
+
   it('on a similarity, one bad pixel more is refused: its count, `made up`, and the blob it raises', () => {
     const v = verdictOf(caseOf('similarity'), reads((r) => { r[1]!.bad++; r[1]!.badMost++ }), stored())
     expect(v.exact).toEqual([

@@ -41,8 +41,9 @@ export type CardFollows = { n: number, tracks: Record<string, { strict: Mask, ma
 
 /** The card's rows of case `c` judged: `exact` the differences no case allows, `loose` those a track that is not a
  * translation allows within a bound (each with its size in pixels and its bound), `over` those past their bound.
+ * `compared`: the stored outputs' masks, every one the case stores (undefined: none read, as in an attempt's batches);
  * `follows`: every source frame's, held against the case's. */
-export const verdictOf = (c: GateCase, reads: CardRead[], compared: CardStored[], follows?: CardFollows[]) => {
+export const verdictOf = (c: GateCase, reads: CardRead[], compared?: CardStored[], follows?: CardFollows[]) => {
   const translation = c.tracks[c.lead!]!.model === 'translation'
   const moving = c.tracks.flatMap((t, i) => (t.moves ? [i] : []))
   const plain = moving.every((i) => c.tracks[i]!.model === 'translation')
@@ -95,8 +96,8 @@ export const verdictOf = (c: GateCase, reads: CardRead[], compared: CardStored[]
   // the stored masks: bad and ghost to the bit on every lead, apart, stuck and torn as above; the card's window maxima
   // those of its own masks
   const stored = c.masks?.outputs ?? []
-  if (compared.length !== stored.length || compared.some((s, i) => s.k !== stored[i])) exact.push(`stored outputs compared ${compared.map((s) => s.k).join(' ')} against ${stored.join(' ')}`)
-  for (const s of compared) {
+  if (compared && (compared.length !== stored.length || compared.some((s, i) => s.k !== stored[i]))) exact.push(`stored outputs compared ${compared.map((s) => s.k).join(' ')} against ${stored.join(' ')}`)
+  for (const s of compared ?? []) {
     if (s.differ.bad) exact.push(`bad mask of ${at(s.k)}: ${s.differ.bad} pixels differ`)
     if (s.differ.ghost) exact.push(`ghost mask of ${at(s.k)}: ${s.differ.ghost} pixels differ`)
     apart(`apart mask of ${at(s.k)}: ${s.differ.apart} pixels differ`, s.differ.apart)

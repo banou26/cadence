@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test'
 
 import { H, W } from '../../src/host.ts'
 import { NEAR32 } from '../../src/render/host.ts'
+import { nearest } from '../../src/record/timeline.ts'
 import { rig, writeResult } from '../rig.ts'
 import { caseOf, GATE_CASES } from './gate-golden.ts'
 import { verdictOf } from './gate-verdict.ts'
@@ -109,8 +110,17 @@ describe.skipIf(!SUBSET.length).for(['default', 'low-power'] as const)('the pass
   })
 })
 
+/** (the review of step 5, 2) The cases judged again in an attempt's batches: they cross source frames, so a frame's
+ * passes run on a later output of a batch, read its own records there (frameAt of k > 0), and borrow `sums` between
+ * the windows of the output before and the dilation (the comparing runs cut a batch at each source frame and never run
+ * that path). The two-track case with stuck pixels, and the two whose stuck rows the reviewer's stale-frame mutant
+ * moved (1902-162 by 130 differences, 1901-616 by 65). */
+const ATTEMPTS = ['1901-319', '1902-162', '1901-616']
+/** The awaited submits an output past which this step stops (a round trip costs 3.7 to 5.9 ms in play). */
+const SUBMITS = 0.1
+
 // The batches as an attempt runs them (none cut at a stored output, the store's 32 layers the only other bound), after
-// the cases above warmed the card's costs: the awaited submits an output, and the longest submit
+// the cases above warmed the card's costs: the awaited submits an output and the longest submit, and every row judged
 describe.skipIf(!SUBSET.includes('1901-288'))('the batches of an attempt', () => {
   it.for(['default', 'low-power'] as const)('1901-288 (823 outputs) on %s: awaited submits an output', { timeout: 1_800_000 }, async (power) => {
     if (power === 'low-power' && !ALL) return
@@ -121,7 +131,25 @@ describe.skipIf(!SUBSET.includes('1901-288'))('the batches of an attempt', () =>
     const per = (kind: string) => ((c.ms[kind] ?? 0) / r.outputs).toFixed(3)
     console.log(`batches 1901-288 on ${power}: ${r.outputs} outputs in ${(r.ms / 1000).toFixed(1)} s, ${c.batches} batches (${(r.outputs / c.batches).toFixed(1)} outputs a batch), ${c.submits} awaited submits (${(c.submits / r.outputs).toFixed(3)} an output); longest submit ${c.longestWall.toFixed(1)} ms (card ${c.longestGpu.toFixed(1)}); ms an output: prepare ${per('prepare')} output ${per('pan')} follows ${per('follows')} held ${per('heldRows')} ${per('heldColumns')} masks ${per('masks')} stuck ${per('stuck')} rows ${per('rows')} windows ${per('windows')}; bytes ${c.bytes}`)
     expect(r.outputs).toBe(caseOf('1901-288').instants.length)
-    if (power === 'default') expect(c.submits / r.outputs).toBeLessThan(0.25)
+    const v = verdictOf(caseOf('1901-288'), r.reads)
+    for (const line of v.exact.slice(0, 20)) console.log(`  ${line}`)
+    expect([v.exact, v.over]).toEqual([[], []])
+    if (power === 'default') expect(c.submits / r.outputs).toBeLessThan(SUBMITS)
+  })
+
+  it.for(ATTEMPTS.filter((n) => SUBSET.includes(n)))('%s on default: its rows in an attempt\'s batches', { timeout: 1_800_000 }, async (name) => {
+    const r = await evaluate('default', name, false)
+    expect(r.uncaptured).toEqual([])
+    // a batch makes one frame's passes on its first output at most: the other frames' ran on a later output of one
+    // (none would mean the path is not run)
+    const c = caseOf(name)
+    const frames = new Set(c.outputs.map((o) => nearest(o.t, c.count))).size
+    const later = frames - r.cost.batches
+    const v = verdictOf(c, r.reads)
+    console.log(`attempt ${name}: ${r.outputs} outputs in ${r.cost.batches} batches (${(r.outputs / r.cost.batches).toFixed(1)} outputs a batch), ${frames} source frames, at least ${later} of them on a later output of a batch; off ${v.exact.length} where none may be, within a bound ${v.loose.length}, over ${v.over.length}; awaited submits ${(r.cost.submits / r.outputs).toFixed(3)} an output`)
+    for (const line of [...v.exact, ...v.over].slice(0, 20)) console.log(`  ${line}`)
+    expect(later).toBeGreaterThan(0)
+    expect([v.exact, v.over]).toEqual([[], []])
   })
 })
 
@@ -152,3 +180,4 @@ describe('the made-up case of torn', () => {
     if (band) expect([r.encoded.follows, r.encoded.stuck]).toEqual([2 * Math.ceil(H / band), 2 * Math.ceil(H / band)])
   })
 })
+

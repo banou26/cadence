@@ -5382,3 +5382,8 @@ reading yet: to test when the card gives one).
   and the candidate's bullet): the count is the held outputs between source frames, 12 fall back, 241 are left. And a
   whole instant can be held by the edge anywhere a stepped track leaves a strip, or by a fault, not only at a shot's
   end.
+- (2026-12-12 08:29 JST, order1) DIFFERENCE 5 IS CLOSED: decide asks in cli._attempt's order (problem, the edge at 'shot', the fallback, then nothing to gain), so a shot that is both reads the fallback's words. No verdict moves: choose makes its second attempt only when the first has no refusal (cli-GE.py 616, 672; decide's `first.verdict === 'moved'`), and both refuse.
+- Tests: the random check of the fallback over half (policy-model.test.ts) has no tolerance now (30,000 shots, the words too); policy.test.ts has a hand case (every output between source frames held, heldShare 0.5: 40 of 40 held, `fell` true), and "every output between source frames held" now reads nothing to gain with no fallback and the fallback under DEFAULT.
+- The lead's candidate: `fell` now also marks 8 shots with nothing to gain too (1900-412, 1900-418, 1901-146, 1902-72, 1903-557, 1904-136, 1904-34, 1904-538), so the test counts a shot fallen only when its attempt has no nothing to gain: still 253 before the fallback, the same 12 fall back, 241 left, the held counts as before; the 8 are asserted.
+- The 11 derived policies (no fallback), TODAY and the real default run's words: the same counts as under the old order (compared line by line against the old decide).
+- RUNS (Mac, 08:29 JST): tests/gate with both golden variables 1,634 passed, 1 skipped; `npm run check` clean; the unit project 869 passed, 45 skipped.

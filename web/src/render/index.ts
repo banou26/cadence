@@ -18,7 +18,7 @@ import { DISPLAY, GAIN, NEAR32 } from './host.ts'
 export const LAYERS = 32
 const READINGS = 16
 const CANDIDATES = 24
-const MOVE_WORDS = 36
+export const MOVE_WORDS = 36
 const CANDIDATE_WORDS = 4 + 2 * MOVE_WORDS
 const PLAN_WORDS = 8 + MOVE_WORDS + CANDIDATES * CANDIDATE_WORDS + READINGS * (8 + MOVE_WORDS)
 /** Per reading, and per candidate to judge it, its columns' and rows' positions and whether each lies inside: 2 (W + H)
@@ -33,6 +33,26 @@ const RING_GROUPS = Math.ceil((8 * W) / 256)
 /** Plans in flight by default (the player's): every job written before a submit needs its own slot, since writeBuffer
  * lands before the submit runs. */
 export const SLOTS = 32
+
+/** A move as render.wgsl's Move (36 words from `at`, through three views of one buffer): `rect` the output pixels it
+ * shows when known (`shows` then reads it), `inner` a rectangle a zoom surely shows. */
+export const writeMove = (u: Uint32Array, f: Float32Array, i: Int32Array, at: number, m: Move, rect?: [number, number, number, number], inner?: [number, number, number, number]) => {
+  const general = !m.translation
+  u[at] = general ? 1 : 0
+  u[at + 1] = m.y.whole ? 1 : 0
+  u[at + 2] = m.x.whole ? 1 : 0
+  u[at + 3] = rect ? 1 : 0
+  i[at + 4] = m.y.base
+  i[at + 5] = m.x.base
+  if (rect) i.set(rect, at + 6)
+  else if (inner) {
+    i.set(inner, at + 6)
+    u[at + 10] = 1
+  }
+  f.set(m.y.w, at + 12)
+  f.set(m.x.w, at + 20)
+  f.set(m.e, at + 28)
+}
 
 export type Source = 'reference' | 'tab'
 
@@ -162,24 +182,6 @@ export const engine = async (g: Gpu, source: Source, table?: Float32Array, slots
     const layer = n % LAYERS
     if (inStore[layer] !== n) throw new Error(`render: frame ${n} is not in the store (layer ${layer} holds ${inStore[layer]})`)
     return layer
-  }
-
-  const writeMove = (u: Uint32Array, f: Float32Array, i: Int32Array, at: number, m: Move, rect?: [number, number, number, number], inner?: [number, number, number, number]) => {
-    const general = !m.translation
-    u[at] = general ? 1 : 0
-    u[at + 1] = m.y.whole ? 1 : 0
-    u[at + 2] = m.x.whole ? 1 : 0
-    u[at + 3] = rect ? 1 : 0
-    i[at + 4] = m.y.base
-    i[at + 5] = m.x.base
-    if (rect) i.set(rect, at + 6)
-    else if (inner) {
-      i.set(inner, at + 6)
-      u[at + 10] = 1
-    }
-    f.set(m.y.w, at + 12)
-    f.set(m.x.w, at + 20)
-    f.set(m.e, at + 28)
   }
 
   /** The plan's words, into the next slot; `n` the frame whose layer is `plan.layer`. A plan's frames are its shot's,

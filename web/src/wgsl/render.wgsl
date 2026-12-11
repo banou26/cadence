@@ -156,25 +156,39 @@ fn displaced(e: array<f32, 8>, x: i32, y: i32, z: f32) -> vec2f {
   return vec2f(nx / d, ny / d);
 }
 
-// a frame moved by a matrix that is not a translation, at one pixel: 64 reads, the inner sum along x, then along y
-fn general(layer: u32, e: array<f32, 8>, x: i32, y: i32, fromMoved: bool) -> vec3f {
-  let z = plan.zero;
-  let d = displaced(e, x, y, z);
+// Where a matrix that is not a translation reads one pixel: the 8 weights a way and the first column and row read.
+struct Kernel { wx: array<f32, 8>, wy: array<f32, 8>, bx: i32, by: i32 }
+
+fn kernelOf(e: array<f32, 8>, x: i32, y: i32) -> Kernel {
+  let d = displaced(e, x, y, plan.zero);
   let fx = floor(d.x);
   let fy = floor(d.y);
-  let wx = taps(d.x - fx);
-  let wy = taps(d.y - fy);
-  let bx = x + i32(fx);
-  let by = y + i32(fy);
+  return Kernel(taps(d.x - fx), taps(d.y - fy), x + i32(fx), y + i32(fy));
+}
+
+// a frame of the store moved by a matrix that is not a translation, at one pixel: 64 reads, the inner sum along x, then
+// along y. (P's own is `generalP`, apart, so that a pipeline that never reads P, the gate's, need not bind it.)
+fn general(layer: u32, e: array<f32, 8>, x: i32, y: i32) -> vec3f {
+  let z = plan.zero;
+  let q = kernelOf(e, x, y);
   var acc = vec3f(0.0);
   for (var k = 0; k < 8; k++) {
-    var row: vec3f;
-    for (var j = 0; j < 8; j++) {
-      var v: vec3f;
-      if (fromMoved) { v = pic(&src, bx + j - 3, by + k - 3); } else { v = texel(layer, bx + j - 3, by + k - 3); }
-      if (j == 0) { row = prod3(v, wx[0], z); } else { row = row + prod3(v, wx[j], z); }
-    }
-    acc = acc + prod3(row, wy[k], z);
+    var row = prod3(texel(layer, q.bx - 3, q.by + k - 3), q.wx[0], z);
+    for (var j = 1; j < 8; j++) { row = row + prod3(texel(layer, q.bx + j - 3, q.by + k - 3), q.wx[j], z); }
+    acc = acc + prod3(row, q.wy[k], z);
+  }
+  return acc;
+}
+
+// the same of P (src), the same sums in the same order
+fn generalP(e: array<f32, 8>, x: i32, y: i32) -> vec3f {
+  let z = plan.zero;
+  let q = kernelOf(e, x, y);
+  var acc = vec3f(0.0);
+  for (var k = 0; k < 8; k++) {
+    var row = prod3(pic(&src, q.bx - 3, q.by + k - 3), q.wx[0], z);
+    for (var j = 1; j < 8; j++) { row = row + prod3(pic(&src, q.bx + j - 3, q.by + k - 3), q.wx[j], z); }
+    acc = acc + prod3(row, q.wy[k], z);
   }
   return acc;
 }
@@ -183,12 +197,12 @@ fn general(layer: u32, e: array<f32, 8>, x: i32, y: i32, fromMoved: bool) -> vec
 @compute @workgroup_size(16, 16)
 fn zoom(@builtin(global_invocation_id) g: vec3u) {
   if (g.x >= W || g.y >= H) { return; }
-  dst[g.y * W + g.x] = vec4f(general(0u, plan.lead.e, i32(g.x), i32(g.y), true), 0.0);
+  dst[g.y * W + g.x] = vec4f(generalP(plan.lead.e, i32(g.x), i32(g.y)), 0.0);
 }
 
 // a frame moved to the instant at one pixel, from the store: rows first, then columns, as the whole frame's passes
 fn movedAt(layer: u32, m: Move, x: i32, y: i32) -> vec3f {
-  if (m.kind == 1u) { return general(layer, m.e, x, y, false); }
+  if (m.kind == 1u) { return general(layer, m.e, x, y); }
   let z = plan.zero;
   let by = y + m.baseY;
   let bx = x + m.baseX;

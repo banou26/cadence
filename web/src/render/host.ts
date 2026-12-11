@@ -114,7 +114,7 @@ export const rectOf = (a: Matrix, [h, w]: [number, number]): Rect => {
 const within = (inner: Rect, outer: Rect) =>
   inner[0] === inner[1] || (inner[0] >= outer[0] && inner[1] <= outer[1] && inner[2] >= outer[2] && inner[3] <= outer[3])
 
-const positionsOf = (a: Matrix, [h, w]: [number, number]): Positions => {
+export const positionsOf = (a: Matrix, [h, w]: [number, number]): Positions => {
   const xs = new Float32Array(w), ys = new Float32Array(h), inX = new Uint8Array(w), inY = new Uint8Array(h)
   for (let x = 0; x < w; x++) {
     const s = sxOf(a, x)

@@ -1,5 +1,5 @@
 import type { Read } from '../../src/gate/card.ts'
-import type { Output, Row, Rules, Scores } from '../../src/gate/moved.ts'
+import type { Decision, Output, Row, Rules, Scores } from '../../src/gate/moved.ts'
 import type { GateCase, Mask } from './gate-golden.ts'
 
 import { countsOf, ownOf } from '../../src/gate/card.ts'
@@ -204,17 +204,54 @@ export const dragsOf = (c: GateCase, reads: CardRead[]) => {
   return { exact, calls, off }
 }
 
+// The awaited submits an output past which an attempt stops (a round trip costs 3.7 to 5.9 ms in play), and (step 6) a
+// proof past which it stops: an attempt's batches may take SUBMITS an output and PROOF a proof more (the review of step
+// 6, 2): a shot with a proof every source frame (2.5 outputs a frame) is allowed 0.1 an output more by the proofs.
+// (Step 8a: moved here from tests/gate/gate.gpu.test.ts, so that tests/gate/attempt.gpu.test.ts holds the same lines.)
+export const SUBMITS = 0.1
+export const PROOF = 0.25
+/** (step 7, the lead, 2026-12-11) and a dragged call: its 98 tiles take 1.4 to 1.6 ms of the 5090 inside the 30 ms aim at
+ * every change of source frame, so a batch holds fewer outputs; 1902-162 stood at 0.133 against 0.128 with no allowance. */
+export const CALL = 0.05
+export const allowed = (outputs: number, proofs: number, calls = 0) => SUBMITS + PROOF * proofs / outputs + CALL * calls / outputs
+
 const NEVER: Rules = { stop: () => undefined, end: REFERENCE.end }
 const SCORED = ['made up', 'moved', 'dragged', 'judged', 'blob', 'stuck blob', 'torn blob', 'torn twice', 'carried blob', 'carried lasting', 'border blob'] as const satisfies readonly (keyof Scores)[]
 const runningOf = (rows: readonly Pick<Row, 't' | 'torn twice' | 'carried lasting'>[]) => rows.map((r) => `${r.t} ${r['torn twice']} ${r['carried lasting']}`)
 
+/** The words a case's decision has: stopped, choose's lines and `why`; unstopped, the problem of every row. */
+export const wordsOfCase = (c: GateCase) => ({
+  stopped: { lines: c.why.slice(1), why: c.reason === null ? 'moved' : `refused: ${c.reason.replace(/^moved ruled out: /, '')}` },
+  unstopped: c.unstopped ? { why: `refused: ${c.unstopped.problem}` } : undefined,
+})
+
+/** (step 8a) A decision of the host's rules (moved.ts `gateOf`'s `end`) against the case's: the stop row, `torn twice`
+ * and `carried lasting` of every row, every score, choose's lines and the words. Where every moving track is a
+ * translation (`plain`) all of it is the reference's; else what moved (a score or a row's running value) goes to `loose`
+ * and the stop, the lines and the words stay exact. With `own` (the card's own dragged pairs) the scores `dragged` and
+ * `judged` go to `loose` where they differ (their calls are held by `dragsOf`). What `decisionOf` asks of the rows it
+ * feeds, and what tests/gate/attempt.gpu.test.ts asks of an attempt's own decision. */
+export const decisionAgainst = (c: GateCase, what: string, d: Pick<Decision, 'stop' | 'rows' | 'scores' | 'lines' | 'why'>, rows: GateCase['rows'], scores: GateCase['scores'], stop: number | null, words: { lines?: string[], why: string }, own = false) => {
+  const plain = c.tracks.every((t) => !t.moves || t.model === 'translation')
+  const exact: string[] = [], loose: string[] = []
+  const dragScore = (k: string) => own && (k === 'dragged' || k === 'judged')
+  if ((d.stop ?? null) !== stop) exact.push(`${what}: stop row ${d.stop ?? null} against ${stop}`)
+  const mine = runningOf(d.rows), theirs = runningOf(rows)
+  const first = mine.findIndex((x, i) => x !== theirs[i])
+  if (mine.length !== theirs.length || first >= 0) (plain ? exact : loose).push(`${what}: rows (t, torn twice, carried lasting) ${mine.length} against ${theirs.length}, first unlike: ${mine[first] ?? '-'} against ${theirs[first] ?? '-'}`)
+  for (const k of SCORED) if (d.scores[k] !== scores[k]) (plain && !dragScore(k) ? exact : loose).push(`${what}: ${k} ${d.scores[k]} against ${String(scores[k])}`)
+  if (words.lines && JSON.stringify(d.lines) !== JSON.stringify(words.lines)) exact.push(`${what}: lines ${JSON.stringify(d.lines)} against ${JSON.stringify(words.lines)}`)
+  if (d.why !== words.why) exact.push(`${what}: ${d.why} against ${words.why}`)
+  return { exact, loose }
+}
+
 /** The card's own rows of a whole case (every output read, as the card gave them), each `dragged` call's pair at the
  * output it closes on (the reference's, or with `own` the card's: step 7), through moved.ts `gateOf` in batches of 7,
  * stopped and with no stop: the stop row, `torn twice` and `carried lasting` of every row, every score, the verdict,
- * choose's lines and the words, against the case. Where every moving track is a translation all of it is the
- * reference's; else `loose` lists what moved (a score or a row's running value) and the stop, the verdict and the words
- * stay exact. With `own`, the scores `dragged` and `judged` go to `loose` where they differ (their calls are held by
- * `dragsOf`); the verdict, the stop and the words stay exact. */
+ * choose's lines and the words, against the case (`decisionAgainst`). Where every moving track is a translation all of
+ * it is the reference's; else `loose` lists what moved (a score or a row's running value) and the stop, the verdict and
+ * the words stay exact. With `own`, the scores `dragged` and `judged` go to `loose` where they differ (their calls are
+ * held by `dragsOf`); the verdict, the stop and the words stay exact. */
 export const decisionOf = (c: GateCase, reads: CardRead[], own = false) => {
   const plain = c.tracks.every((t) => !t.moves || t.model === 'translation')
   const exact: string[] = [], loose: string[] = []
@@ -225,23 +262,19 @@ export const decisionOf = (c: GateCase, reads: CardRead[], own = false) => {
     if (!r) throw new Error(`output ${k} not read`)
     return { t: o.t, drag: own ? r.drag : drag.get(k), ...(o.t !== Math.floor(o.t) && { counts: countsOf(ownOf(r)) }) }
   })
-  const dragScore = (k: string) => own && (k === 'dragged' || k === 'judged')
   const judge = (what: string, rules: Rules, rows: GateCase['rows'], scores: GateCase['scores'], stop: number | null, words: { lines?: string[], why: string }) => {
     const g = gateOf(c.count, rules)
     for (let i = 0; i < outputs.length && !g.feed(outputs.slice(i, i + 7)); i += 7);
     const d = g.end()
-    if ((d.stop ?? null) !== stop) exact.push(`${what}: stop row ${d.stop ?? null} against ${stop}`)
-    const mine = runningOf(d.rows), theirs = runningOf(rows)
-    const first = mine.findIndex((x, i) => x !== theirs[i])
-    if (mine.length !== theirs.length || first >= 0) (plain ? exact : loose).push(`${what}: rows (t, torn twice, carried lasting) ${mine.length} against ${theirs.length}, first unlike: ${mine[first] ?? '-'} against ${theirs[first] ?? '-'}`)
-    for (const k of SCORED) if (d.scores[k] !== scores[k]) (plain && !dragScore(k) ? exact : loose).push(`${what}: ${k} ${d.scores[k]} against ${String(scores[k])}`)
-    if (words.lines && JSON.stringify(d.lines) !== JSON.stringify(words.lines)) exact.push(`${what}: lines ${JSON.stringify(d.lines)} against ${JSON.stringify(words.lines)}`)
-    if (d.why !== words.why) exact.push(`${what}: ${d.why} against ${words.why}`)
+    const x = decisionAgainst(c, what, d, rows, scores, stop, words, own)
+    exact.push(...x.exact)
+    loose.push(...x.loose)
     return d
   }
-  const d = judge('stopped', REFERENCE, c.rows, c.scores, c.stop, { lines: c.why.slice(1), why: c.reason === null ? 'moved' : `refused: ${c.reason.replace(/^moved ruled out: /, '')}` })
+  const w = wordsOfCase(c)
+  const d = judge('stopped', REFERENCE, c.rows, c.scores, c.stop, w.stopped)
   if (d.verdict !== c.mode) exact.push(`verdict ${d.verdict} against ${c.mode}`)
-  const u = c.unstopped && judge('unstopped', NEVER, c.unstopped.rows, c.unstopped.scores, null, { why: `refused: ${c.unstopped.problem}` })
+  const u = c.unstopped && judge('unstopped', NEVER, c.unstopped.rows, c.unstopped.scores, null, w.unstopped!)
   return { plain, exact, loose, verdict: d.verdict, why: d.why, stop: d.stop, unstopped: u?.why, dragged: d.scores.dragged, judged: d.scores.judged }
 }
 

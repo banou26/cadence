@@ -13,7 +13,7 @@ import { rig, writeResult } from '../rig.ts'
 import { DRAGGED, JUDGED } from '../../src/gate/moved.ts'
 import { flipLine, NEAR } from './drag-compare.ts'
 import { caseOf, GATE_CASES } from './gate-golden.ts'
-import { carriedAlone, decisionOf, dragsOf, verdictOf } from './gate-verdict.ts'
+import { allowed, carriedAlone, decisionOf, dragsOf, SUBMITS, verdictOf } from './gate-verdict.ts'
 import { followsOf, stuckInOf, stuckOf } from './follows-model.ts'
 import { MADE_UP, madeUpAnswer, madeUpAt, TWO, twoAnswer, twoAt } from './made-up.ts'
 
@@ -34,6 +34,8 @@ import { MADE_UP, madeUpAnswer, madeUpAt, TWO, twoAnswer, twoAt } from './made-u
 // `dragged` pairs through the host's rules (decisionOf: moved.ts gateOf), to the stop row, the running values, the
 // scores, the verdict and the words, stopped and unstopped. And what a proof costs: its passes' ms a proof, and the
 // awaited submits it adds a proof against a card that makes none.
+// (step 8a) Every case is one attempt of the product's src/gate/attempt.ts (harness/gate.ts `gateCase`, every output
+// scored), which must leave nothing allocated.
 // (step 7) Every `dragged` call the card makes (src/wgsl/drag.wgsl) against the case's: at the same outputs, and every
 // tile's peaks against drag.f32 (tests/gate/drag-compare.ts): every peak whose decisions differ printed with how close
 // the reference's tile sat to the bound that turned; the distribution over every call of the subset at the end. THE
@@ -108,6 +110,8 @@ describe('the subset', () => {
 const judged = (power: string, name: string, r: Result, band?: number) => {
   const c = caseOf(name)
   expect(r.uncaptured).toEqual([])
+  // (step 8a) the attempt destroyed every buffer, texture and query set it made
+  expect(r.alive.left).toBe(0)
   expect(r.outputs).toBe(c.instants.length)
   // bad, ghost and their blobs exact on every lead; apart within BOUND on a lead that is not a translation
   const v = verdictOf(c, r.reads, r.compared, r.follows, r.holds)
@@ -206,15 +210,6 @@ describe.skipIf(!SUBSET.length).for(['default', 'low-power'] as const)('the pass
  * that path). The two-track case with stuck pixels, and the two whose stuck rows the reviewer's stale-frame mutant
  * moved (1902-162 by 130 differences, 1901-616 by 65). */
 const ATTEMPTS = ['1901-319', '1902-162', '1901-616', '1903-812', '1899-672']
-/** The awaited submits an output past which this step stops (a round trip costs 3.7 to 5.9 ms in play), and (step 6) a
- * proof past which it stops. An attempt's batches may take SUBMITS an output and PROOF a proof more (the review of step
- * 6, 2): a shot with a proof every source frame (2.5 outputs a frame) is allowed 0.1 an output more by the proofs. */
-const SUBMITS = 0.1
-const PROOF = 0.25
-/** (step 7, the lead, 2026-12-11) and a dragged call: its 98 tiles take 1.4 to 1.6 ms of the 5090 inside the 30 ms aim at
- * every change of source frame, so a batch holds fewer outputs; 1902-162 stood at 0.133 against 0.128 with no allowance. */
-const CALL = 0.05
-const allowed = (outputs: number, proofs: number, calls = 0) => SUBMITS + PROOF * proofs / outputs + CALL * calls / outputs
 /** The difference of two runs (with proofs, with none) moves with the machine's load: 0.17 to 0.29 a proof over three
  * runs of the same code, once -0.02. So it is printed as a measurement and held only to the line that a proof with an
  * awaited submit of its own would cross (0.8 before the grid was made on the card, 0.39 at the least); the bound that
@@ -229,6 +224,7 @@ describe.skipIf(!SUBSET.includes('1901-288'))('the batches of an attempt', () =>
     const r = await evaluate(power, '1901-288', false)
     writeResult(`gate-batches-1901-288-${power}.json`, { ...r, reads: undefined })
     expect(r.uncaptured).toEqual([])
+    expect(r.alive.left).toBe(0)
     const c = r.cost
     const per = (kind: string) => ((c.ms[kind] ?? 0) / r.outputs).toFixed(3)
     console.log(`batches 1901-288 on ${power}: ${r.outputs} outputs in ${(r.ms / 1000).toFixed(1)} s, ${c.batches} batches (${(r.outputs / c.batches).toFixed(1)} outputs a batch), ${c.submits} awaited submits (${(c.submits / r.outputs).toFixed(3)} an output); longest submit ${c.longestWall.toFixed(1)} ms (card ${c.longestGpu.toFixed(1)}); ms an output: prepare ${per('prepare')} output ${per('pan')} follows ${per('follows')} held ${per('heldRows')} ${per('heldColumns')} masks ${per('masks')} stuck ${per('stuck')} rows ${per('rows')} windows ${per('windows')}; proofs ${c.proofs}, ${proofMs(c).toFixed(3)} ms a proof; bytes ${c.bytes}`)
@@ -244,6 +240,7 @@ describe.skipIf(!SUBSET.includes('1901-288'))('the batches of an attempt', () =>
   it.for(ATTEMPTS.filter((n) => SUBSET.includes(n)))('%s on default: its rows in an attempt\'s batches', { timeout: 1_800_000 }, async (name) => {
     const r = await evaluate('default', name, false)
     expect(r.uncaptured).toEqual([])
+    expect(r.alive.left).toBe(0)
     // a batch makes one frame's passes on its first output at most: the other frames' ran on a later output of one
     // (none would mean the path is not run)
     const c = caseOf(name)

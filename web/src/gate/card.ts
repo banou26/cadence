@@ -1,11 +1,13 @@
-/** The gate's rows on the card (slice 6, steps 4 to 6; tabgate1 design 2.2 (8) to (10), (12), 2.3): for each source frame
+/** The gate's rows on the card (slice 6, steps 4 to 7; tabgate1 design 2.2 (8) to (10), (12), 2.3): for each source frame
  * of a moved attempt the follows word (src/wgsl/gate.wgsl: each moving track's strict, may and lone pixels) and, where an
  * output reads it, the holds proof (src/wgsl/holds.wgsl, the evidence's entries on frames copied from the store, the
  * lighting's grids finished on the card, the plane of one bit a pixel); for each output, beside the engine's output of
  * it, the mask word (bad, ghost, apart, stuck, torn, carried), the masks' counts and, for bad, ghost, stuck, torn and
  * carried, the most of any 15 x 15 window (evaluate._patch, zero padding). The outputs go in batches, each read back by
  * one mapped read riding in its last submit; only the counts come back. Every row an output has on the card is `Own`;
- * `countsOf` makes moved.ts `Counts` of it. */
+ * `countsOf` makes moved.ts `Counts` of it. (Step 7) Each output's detail map into a ring of three, and at each change of
+ * source frame the `dragged` call of the last three outputs (src/wgsl/drag.wgsl, src/gate/drag.ts): its (dragged, judged)
+ * comes back with the output it closes on. */
 
 import type { Gpu, Pace } from '../device.ts'
 import type { Engine } from '../render/index.ts'
@@ -26,6 +28,11 @@ import evidenceWgsl from '../wgsl/evidence.wgsl?raw'
 import gateWgsl from '../wgsl/gate.wgsl?raw'
 import holdsWgsl from '../wgsl/holds.wgsl?raw'
 import renderWgsl from '../wgsl/render.wgsl?raw'
+import dragWgsl from '../wgsl/drag.wgsl?raw'
+import fftWgsl from '../wgsl/fft.wgsl?raw'
+import { hann } from '../seeds/host.ts'
+import { permutation, twiddles } from '../seeds/transform.ts'
+import { CALL_PASSES, CALL_RAN, CALL_WORDS, closes, DETAIL_ROWS, DRAGGED_AT, GROUP, JUDGED_AT, MOST_CALLS, PEAK, RECORD, slotOf, SPECTRUM_BYTES, SURFACE_BYTES, TEXTURED, TILE, TILES } from './drag.ts'
 import { tabTable } from './evidence.ts'
 import { carryAt, frameAt, frameWords, HOLDS, identityWords, IDENT, MOST_MOVING, movingOf, outputAt, outputWords, TAG, wordsOf } from './follows.ts'
 import { carriedAt, carryWords, CELLS, holdsBefore, IDENTITY_AT, identityRecord, jobAt, jobRecords, leadReading, othersOf, plainSides, planWords, recordAt, sidesOf } from './holds.ts'
@@ -41,9 +48,10 @@ export const WINDOW = 15
 /** The words of one output's results (gate.wgsl): [0, 8) the count of each mask bit, [8, 16) each bit's most in a window,
  * then the rows each pass covered (`PASSES` in order from DONE: each must be H, a frame's passes only on the first
  * output of its source frame in the batch, 0 on the others), then at TAGGED the bands whose holds plane was another
- * making's than the output read (must be 0). */
-export const RESULT_WORDS = 24
-export const COUNT = 0, MOST = 8, DONE = 16, TAGGED = 23
+ * making's than the output read (must be 0), and (step 7) at DETAIL the rows of its detail map made (DETAIL_ROWS where
+ * the card makes `dragged`, else 0). */
+export const RESULT_WORDS = 32
+export const COUNT = 0, MOST = 8, DONE = 16, TAGGED = 23, DETAIL = 24
 export const PASSES = ['masks', 'rows', 'windows', 'stuck', 'follows', 'heldRows', 'heldColumns'] as const
 /** The outputs one batch holds at most (its results). */
 export const MOST_OUTPUTS = 64
@@ -53,6 +61,10 @@ export const MOST_OUTPUTS = 64
 export const MOST_HOLDS = 16
 export const HOLD_WORDS = 16
 export const holdWordsAt = (job: number) => MOST_OUTPUTS * RESULT_WORDS + job * HOLD_WORDS
+/** (step 7) Each `dragged` call's words after the proofs' (src/gate/drag.ts CALL_WORDS), and the words of the whole
+ * results. */
+export const callWordsAt = (call: number) => holdWordsAt(MOST_HOLDS) + call * CALL_WORDS
+export const RESULTS = callWordsAt(MOST_CALLS)
 /** The pieces one submit holds at most (the query set's 2 x PIECES stamps), and the uniform's entries (a piece may take
  * two: the proof's two frame copies). */
 export const PIECES = 512
@@ -68,10 +80,12 @@ export type Own = Pick<Counts, typeof OWN[number]>
  * layer (`front`), and a moved attempt has none (cli:407 passes front=None, then ev:587-590 make them 0). `repetition`
  * (ev:602) the reference computes and never bounds (design 1.2): the tab does not make it. */
 export const UNLAYERED = { 'border blob': 0, 'held back': 0, 'held back twice': 0 } as const
-/** One output's counts as the card gave them. */
+/** One output's counts as the card gave them; `drag` (step 7) the (dragged, judged) of the `dragged` call that closes
+ * at this output, where one does (moved.ts `Output.drag`), from a call every pass of which ran whole. */
 export type Read = {
   bad: number, ghost: number, apart: number, stuck: number, torn: number, carried: number,
   badMost: number, ghostMost: number, stuckMost: number, tornMost: number, carriedMost: number,
+  drag?: readonly [number, number],
 }
 
 export const ownOf = (r: Read, pixels = W * H): Own => ({
@@ -119,7 +133,7 @@ export const windowMost = (mask: Uint8Array, w: number, h: number) => {
 export type OutputKind = 'pan' | 'zoom' | 'still'
 /** A proof's kinds (holds.wgsl, and the evidence's entries it runs unchanged). */
 export type HoldKind = 'holdsFrame' | 'warpRows' | 'warpColumns' | 'holdsLight' | 'cellMedians' | 'holdsGrid' | 'pairBits' | 'holdsTold' | 'holdsBits'
-export type Kind = 'prepare' | OutputKind | 'follows' | 'heldRows' | 'heldColumns' | 'masks' | 'stuck' | 'rows' | 'windows' | HoldKind
+export type Kind = 'prepare' | OutputKind | 'follows' | 'heldRows' | 'heldColumns' | 'masks' | 'stuck' | 'rows' | 'windows' | HoldKind | 'detail' | 'drag'
 /** A source frame's passes (on the first output made from it): its follows, then ALONE's dilation in two halves. */
 const FRAME_PASSES: Kind[] = ['follows', 'heldRows', 'heldColumns']
 /** An output's passes: the mask word's border and whole-frame bits, stuck and torn (which read bad and ghost), then the
@@ -134,10 +148,11 @@ export type Moving = readonly [number, number]
 /** A unit of one output's work in order: an engine job (one plan slot, never cut) or a gate pass of H rows; `moving`
  * the shot's moving tracks for a pass of BY_TRACKS. A proof's unit (before the output it serves): `hold` its index in
  * the batch's proofs, `side` its neighbour (0 n - 1, 1 n + 1), `first` its band while unmeasured (the cells: 4 cell rows
- * of 40). */
+ * of 40). (Step 7) The detail of an output: DETAIL_ROWS rows; a `dragged` call: its TILES tiles as rows, `most` of them a
+ * piece (the tiles whose spectra the card holds at once). */
 export type Unit = {
   kind: Kind, output: number, rows: number, job: boolean, moving?: Moving
-  hold?: number, side?: number, first?: number
+  hold?: number, side?: number, first?: number, most?: number
 }
 /** A proof as the planner lays it out: its index in the batch, its present sides (sidesOf), whether the lead's step to
  * each is a translation (plainSides: warpColumns then follows warpRows). */
@@ -179,13 +194,19 @@ export const holdUnitsOf = (h: HoldUnits, output: number, moving: Moving): Unit[
 
 /** An output's units: the proofs to run before it (`holds`); when the output before it was of another source frame, its
  * frame prepared; its engine job; then, for such an output, its frame's passes (they bind the output's plan, so they
- * follow its job); the output's passes. `moving`: the shot's moving tracks (`Moving`; none: one translation). */
-export const unitsOf = (outputs: { kind: OutputKind, prepare: boolean, holds?: HoldUnits[] }[], moving: Moving = [1, 0]): Unit[] => outputs.flatMap((o, k) => [
+ * follow its job); the output's passes; (step 7) its detail map (`detail`: it reads the engine's moved picture and
+ * border, which the next job writes over) and the `dragged` call that closes at it (`drag`), which reads the details of
+ * this output and the two before. `moving`: the shot's moving tracks (`Moving`; none: one translation). */
+export const unitsOf = (outputs: { kind: OutputKind, prepare: boolean, holds?: HoldUnits[], detail?: boolean, drag?: boolean }[], moving: Moving = [1, 0]): Unit[] => outputs.flatMap((o, k) => [
   ...(o.holds ?? []).flatMap((h) => holdUnitsOf(h, k, moving)),
   ...(o.prepare ? [{ kind: 'prepare' as const, output: k, rows: 1, job: true }] : []),
   { kind: o.kind, output: k, rows: 1, job: true },
   ...[...(o.prepare ? FRAME_PASSES : []), ...BANDED].map((kind) => ({ kind, output: k, rows: H, job: false, ...(BY_TRACKS.includes(kind) && { moving }) })),
+  ...(o.detail ? [{ kind: 'detail' as const, output: k, rows: DETAIL_ROWS, job: false }] : []),
+  ...(o.drag ? [{ kind: 'drag' as const, output: k, rows: TILES, job: false, most: GROUP, first: DRAG_FIRST }] : []),
 ])
+/** The tiles of a `dragged` call's first piece while its cost is unmeasured (a tile's chain is about 20 dispatches). */
+export const DRAG_FIRST = 2
 
 /** ms a row of a unit's cost at its slowest recent reading and at its typical one (their median): a reading of k steps
  * of Chrome's clock is a time under k + 1 (src/pace.ts). */
@@ -202,7 +223,7 @@ export const spanOf = (u: Unit, y0: number, costs: Costs, aim: number, band = H)
   if (u.rows === 1) return 1
   const per = perRow(costs, u)?.most
   const tracks = u.moving ? Math.max(1, u.moving[0] + u.moving[1]) : 1
-  return Math.min(u.rows - y0, band, per ? Math.max(1, Math.floor(aim / per)) : Math.max(1, Math.floor((u.first ?? FIRST) / tracks)))
+  return Math.min(u.rows - y0, band, u.most ?? Infinity, per ? Math.max(1, Math.floor(aim / per)) : Math.max(1, Math.floor((u.first ?? FIRST) / tracks)))
 }
 export const estOf = (u: Unit, rows: number, costs: Costs) => {
   const per = perRow(costs, u)
@@ -308,7 +329,7 @@ export const learn = (costs: Costs, key: string, rows: number, ms: number) => {
 const run = (job: Weighted, pass: GPUComputePassEncoder) => (typeof job === 'function' ? job : job[0])(pass)
 
 const ENTRIES = ['gateMasks', 'gateFollows', 'gateHeldRows', 'gateHeldColumns', 'gateStuck', 'gateRows', 'gateWindows'] as const
-type Pipes = { layout: GPUBindGroupLayout, pipes: Record<typeof ENTRIES[number], GPUComputePipeline> }
+type Pipes = { layout: GPUBindGroupLayout, pipes: Record<typeof ENTRIES[number], GPUComputePipeline>, detailLayout: GPUBindGroupLayout, detail: GPUComputePipeline }
 const made = new WeakMap<GPUDevice, Map<string, Promise<Pipes>>>()
 
 const makePipes = async (device: GPUDevice, reference: boolean): Promise<Pipes> => {
@@ -330,9 +351,35 @@ const makePipes = async (device: GPUDevice, reference: boolean): Promise<Pipes> 
     label: entry, layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
     compute: { module, entryPoint: entry, constants: { REFERENCE: reference ? 1 : 0, BOXED, HOLDS, TAG, IDENT } },
   })
-  const made = await Promise.all(ENTRIES.map(one))
-  return { layout, pipes: Object.fromEntries(ENTRIES.map((x, i) => [x, made[i]!])) as Pipes['pipes'] }
+  // (step 7) the detail maps on a layout of their own: the gate's has no binding left for the ring
+  const detailLayout = device.createBindGroupLayout({
+    entries: [
+      s(3, 'read-only-storage'), s(7, 'storage'), s(8, 'storage'), s(12, 'storage'),
+      { binding: 14, visibility: 4, buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: GATE_BYTES } },
+      s(16, 'storage'),
+    ],
+  })
+  const [made, detail] = await Promise.all([
+    Promise.all(ENTRIES.map(one)),
+    device.createComputePipelineAsync({
+      label: 'gateDetail', layout: device.createPipelineLayout({ bindGroupLayouts: [detailLayout] }),
+      compute: { module, entryPoint: 'gateDetail', constants: { REFERENCE: reference ? 1 : 0, BOXED, HOLDS, TAG, IDENT } },
+    }),
+  ])
+  return { layout, pipes: Object.fromEntries(ENTRIES.map((x, i) => [x, made[i]!])) as Pipes['pipes'], detailLayout, detail }
 }
+
+/** (step 7) `dragged`'s pipelines: drag.wgsl after arithmetic.wgsl and fft.wgsl (the seeds' transform, unchanged) at N =
+ * TILE, each entry on its own layout ('auto'), through device.ts's cache. */
+const DRAG_ENTRIES = ['dragRowsAB', 'dragRowsC', 'dragCols', 'dragWithin', 'dragAcross', 'dragInverse', 'dragTops', 'dragMerge', 'dragDecide'] as const
+type DragEntry = typeof DRAG_ENTRIES[number]
+const dragPipes = async (device: GPUDevice) => {
+  const code = arithmetic + '\n' + fftWgsl + '\n' + dragWgsl
+  const made = await Promise.all(DRAG_ENTRIES.map((e) => pipeline(device, `drag ${e}`, code, { N: TILE, GROUP }, e)))
+  return Object.fromEntries(DRAG_ENTRIES.map((e, i) => [e, made[i]!])) as Record<DragEntry, GPUComputePipeline>
+}
+/** drag.wgsl's Drag, one piece's entry: 12 words. */
+const DRAG_BYTES = 48
 
 /** The proof's pipelines: the evidence's entries and holds.wgsl's, from one module, each on its own layout ('auto': each
  * entry binds what it reads, at most 7 storage buffers), through device.ts's cache. */
@@ -343,8 +390,8 @@ const holdPipes = async (device: GPUDevice, tab: boolean) => {
   return Object.fromEntries(HOLD_ENTRIES.map((e, i) => [e, made[i]!])) as Record<HoldKind, GPUComputePipeline>
 }
 
-/** gate.wgsl's Gate, one band's entry: 12 words. */
-const GATE_BYTES = 48
+/** gate.wgsl's Gate, one band's entry: 16 words. */
+const GATE_BYTES = 64
 /** evidence.wgsl's U, one band's entry of a proof's pass: 16 words. */
 const U_BYTES = 64
 /** gate.wgsl NONE: a neighbour past the shot's ends, an output that reads no proof, a lead decided per pixel */
@@ -353,8 +400,10 @@ const NONE = 0xffffffff
 const SENT = 0x80000000
 
 /** One output for the gate: the engine's plan of it, tau, `base` as the engine takes it, and its shot (every track's
- * matrices and the shot's length: the follows and stuck passes read each moving track, not the lead alone). */
-export type Job = { plan: Plan, tau: number, base?: number, shot: Shot }
+ * matrices and the shot's length: the follows and stuck passes read each moving track, not the lead alone); `k` (step 7)
+ * its place among the attempt's outputs, from 0 (whole instants and those past the shot's ends too): which outputs a
+ * `dragged` call takes and where it closes follow from it. */
+export type Job = { plan: Plan, tau: number, base?: number, shot: Shot, k?: number }
 
 /** The gate's passes on one engine (its device, its store and source). `costs` the caller keeps across attempts;
  * `pace` is asked before every submit (the player's word); `band` (tests) the most rows of a pass's piece (Room);
@@ -367,8 +416,13 @@ export type Job = { plan: Plan, tau: number, base?: number, shot: Shot }
  * P between batches (`forget` after any other use), and between its outputs borrows the engine's moved picture and its
  * border's `n` as the proof's scratch (nothing reads them outside an output's own job and passes). A batch of another
  * Shot than the last makes its first frame's follows again, even of the same frame, and its proofs afresh: a Shot is
- * never changed once given (tracks estimated again are a new Shot). */
-export const gateOn = async (g: Gpu, e: Engine, opt: { costs?: Costs, pace?: Pace, band?: number, repair?: Repair, proofs?: boolean } = {}) => {
+ * never changed once given (tracks estimated again are a new Shot).
+ * (Step 7) Every output's detail map and every `dragged` call: each Job must carry its place `k`, a batch's outputs in a
+ * row and each attempt's outputs given from 0 in order. A call at k reads the details of k - 2 and k - 1, made in this
+ * batch or kept from the last batch of the same Shot that came back; when they are not on the card, or any pass of the
+ * call did not run whole, the batch fails: a pair is never read as (0, 0). `drags` false (the tests of steps 4 to 6
+ * only, which give no `k`): no detail and no call, and no Read carries `drag`; an attempt never sets it. */
+export const gateOn = async (g: Gpu, e: Engine, opt: { costs?: Costs, pace?: Pace, band?: number, repair?: Repair, proofs?: boolean, drags?: boolean } = {}) => {
   const { device } = g
   if (!made.has(device)) made.set(device, new Map())
   const kept = made.get(device)!
@@ -377,9 +431,11 @@ export const gateOn = async (g: Gpu, e: Engine, opt: { costs?: Costs, pace?: Pac
     p.catch(() => kept.delete(e.source))
     kept.set(e.source, p)
   }
-  const { layout, pipes } = await kept.get(e.source)!
+  const { layout, pipes, detailLayout, detail: detailPipe } = await kept.get(e.source)!
   const tab = e.source === 'tab'
   const hp = await holdPipes(device, tab)
+  const drags = opt.drags !== false
+  const dp = drags ? await dragPipes(device) : undefined
   const costs = opt.costs ?? {}
   if (opt.band !== undefined && !(Number.isInteger(opt.band) && opt.band >= 1)) throw new Error(`gate: a band of ${opt.band} rows`)
   const room: Room = { aim: AIM, slots: e.slots, cap: PIECES, band: opt.band ?? H }
@@ -389,11 +445,49 @@ export const gateOn = async (g: Gpu, e: Engine, opt: { costs?: Costs, pace?: Pac
   const mask = device.createBuffer({ size: W * H * 4, usage })
   // also the dilation's rows between a frame's follows and its outputs
   const sums = device.createBuffer({ size: W * H * 4, usage })
-  const results = device.createBuffer({ size: holdWordsAt(MOST_HOLDS) * 4, usage })
+  const results = device.createBuffer({ size: RESULTS * 4, usage })
   const params = device.createBuffer({ size: ENTRIES_MOST * ENTRY, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const query = g.timestamps ? device.createQuerySet({ type: 'timestamp', count: 2 * PIECES }) : undefined
   const resolved = query && device.createBuffer({ size: 16 * PIECES, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC })
   const owned = [mask, sums, results, params, ...(resolved ? [resolved] : [])]
+  // (step 7) `dragged`'s buffers: the detail ring (three outputs' maps, DETAIL_ROWS rows each), GROUP tiles' three
+  // spectra sets and surfaces, each 16 x 16 block's tops, the tile records of MOST_CALLS calls, fft.wgsl's tables at
+  // TILE points and its two batch uniforms (forward, inverse: 1 / TILE^2, 1e-9)
+  const dragBuffers = drags
+    ? (() => {
+        const table = (data: Uint32Array | Float32Array) => {
+          const b = device.createBuffer({ size: data.byteLength, usage })
+          device.queue.writeBuffer(b, 0, data)
+          return b
+        }
+        const batchOf = (inverse: boolean) => {
+          const b = device.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+          const d = new DataView(new ArrayBuffer(32))
+          ;[TILE, TILE, TILE / 2 + 1, W, inverse ? 1 : 0].forEach((v, i) => d.setUint32(4 * i, v, true))
+          d.setFloat32(20, 0, true)
+          d.setFloat32(24, f32(1 / (TILE * TILE)), true)
+          d.setFloat32(28, f32(1e-9), true)
+          device.queue.writeBuffer(b, 0, d.buffer)
+          return b
+        }
+        return {
+          ring: device.createBuffer({ size: 3 * W * DETAIL_ROWS * 4, usage }),
+          spectra: device.createBuffer({ size: 3 * GROUP * SPECTRUM_BYTES, usage }),
+          surfaces: device.createBuffer({ size: GROUP * SURFACE_BYTES, usage }),
+          blocks: device.createBuffer({ size: GROUP * 256 * 3 * 8, usage }),
+          records: device.createBuffer({ size: MOST_CALLS * TILES * RECORD * 4, usage }),
+          perm: table(permutation(TILE)), tw: table(twiddles(TILE)), hann: table(hann(TILE)),
+          forward: batchOf(false), inverse: batchOf(true),
+        }
+      })()
+    : undefined
+  // the ring's slots by the output whose detail they hold (its shot, place and source frame): known only once a batch
+  // that made them came back, as `prepared`
+  let ring: ({ shot: Shot, k: number, n: number } | undefined)[] = [undefined, undefined, undefined]
+  // the calls of the last batch that came back: the output each closes on (in the batch) and its records' index
+  let lastCalls: { output: number, call: number }[] = []
+  // bind groups of the drag passes, by entry, batch uniform and uniform entry (the buffers never change)
+  const dragBinds = new Map<string, GPUBindGroup>()
   // the follows word, the holds plane and the host's records (src/gate/follows.ts), sized by the moving tracks: made
   // again larger when a shot has more than it holds
   let follow: GPUBuffer | undefined, holds = 0
@@ -452,8 +546,8 @@ export const gateOn = async (g: Gpu, e: Engine, opt: { costs?: Costs, pace?: Pac
     ms: {} as Partial<Record<Kind, number>>, pieces: {} as Partial<Record<Kind, number>>,
     /** every piece of each kind encoded, measured or not; the longest piece of each kind measured */
     encoded: {} as Partial<Record<Kind, number>>, longestOf: {} as Partial<Record<Kind, number>>,
-    /** the proofs made */
-    proofs: 0,
+    /** the proofs made; (step 7) the `dragged` calls made */
+    proofs: 0, calls: 0,
   }
 
   const kindOf = (plan: Plan): OutputKind => (!plan.lead.translation ? 'zoom' : e.movedOf(plan) === e.sides.P ? 'still' : 'pan')
@@ -477,6 +571,21 @@ export const gateOn = async (g: Gpu, e: Engine, opt: { costs?: Costs, pace?: Pac
     const base = outputs[0]!.base ?? 0
     const candidates = outputs.slice(0, MOST_OUTPUTS)
     const reads = candidates.map((o) => ({ n: o.plan.n, carried: opt.proofs !== false && carriedAt(shot, o.plan) }))
+    // (step 7) the outputs' places, and where a `dragged` call closes: at k when k - 2 and k - 1 are of one source frame
+    // and k of another (ev:561-562), the frames of outputs before the batch read from the ring (unknown: the batch fails)
+    const wasRing = ring
+    ring = [undefined, undefined, undefined]
+    const k0 = candidates[0]!.k
+    if (drags) {
+      if (!candidates.every((o, i) => Number.isInteger(o.k) && o.k! >= 0 && o.k === k0! + i)) throw new Error(`gate: a batch's outputs must carry their places in a row (k ${candidates.map((o) => o.k).join(' ')})`)
+    }
+    const nOf = (k: number) => {
+      if (k >= k0!) return candidates[k - k0!]!.plan.n
+      const r = wasRing[slotOf(k)]
+      if (r?.shot !== shot || r.k !== k) throw new Error(`gate: output ${k0}'s dragged motions need output ${k}'s detail, which is not on the card`)
+      return r.n
+    }
+    const callAt = candidates.map((_, i) => drags && closes(nOf, k0! + i))
     // each frame's proof, before the first output that reads it
     const list: HoldUnits[] = []
     const before = holdsBefore(reads, wasPlane?.n).map((hs) => hs.map((h) => {
@@ -488,10 +597,14 @@ export const gateOn = async (g: Gpu, e: Engine, opt: { costs?: Costs, pace?: Pac
       const n = (o.base ?? 0) + o.plan.n
       const prepare = n !== last
       last = n
-      return { kind: kindOf(o.plan), prepare, holds: before[k] }
+      return { kind: kindOf(o.plan), prepare, holds: before[k], detail: drags, drag: callAt[k] }
     }), [plain, T - plain])
     const count = batchOf(all, costs, room)
     const units = all.filter((u) => u.output < count)
+    // each call's index among the batch's: its records and its words in the results
+    const calls = callAt.slice(0, count).flatMap((c, i) => (c ? [i] : []))
+    const callOf = new Map(calls.map((i, c) => [i, c]))
+    if (calls.length > MOST_CALLS) throw new Error(`gate: ${calls.length} dragged calls in a batch, over ${MOST_CALLS}`)
     // the batch's proofs in order (holdsBefore lists them so): each one's place in the cells, grids, records and results
     const jobs = [...new Set(units.flatMap((u) => (u.hold !== undefined ? [u.hold] : [])))]
     const jobOf = new Map(jobs.map((h, j) => [h, j]))
@@ -519,7 +632,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: { costs?: Costs, pace?: Pac
       dirty = true
     }
     const fresh = new Set(units.filter((u) => u.kind === 'prepare').map((u) => u.output))
-    type Made = { bind: GPUBindGroup, current: () => void, a: number, b: number, before: number, after: number, interior: boolean, carry: number }
+    type Made = { bind: GPUBindGroup, detailBind?: GPUBindGroup, current: () => void, a: number, b: number, before: number, after: number, interior: boolean, carry: number }
     const madeOf: Made[] = []
     const written = new Set<number>()
     let at: At = { unit: 0, y0: 0 }
@@ -613,6 +726,57 @@ export const gateOn = async (g: Gpu, e: Engine, opt: { costs?: Costs, pace?: Pac
           throw new Error(`gate: ${u.kind} is not a proof's pass`)
       }
     }
+    // (step 7) a piece of a `dragged` call: the chain of its tiles (drag.wgsl), every dispatch on its own bind group
+    const dragPass = (pass: GPUComputePassEncoder, u: Unit, p: Piece, entry: () => number) => {
+      const b = dragBuffers!, pipes2 = dp!
+      const k = candidates[u.output]!.k!
+      const c = callOf.get(u.output)!
+      const d = entry()
+      const w = d * ENTRY / 4
+      const mapOf = (m: number) => slotOf(m) * W * DETAIL_ROWS
+      words.set([p.y0, p.rows, mapOf(k - 2), mapOf(k - 1), mapOf(k), c * TILES * RECORD, callWordsAt(c)], w)
+      floats.set([f32(2 * candidates[u.output]!.tau), f32(PEAK), f32(TEXTURED)], w + 7)
+      words.set([0, 0], w + 10)
+      const go = (name: DragEntry, inverse: boolean, x: number, y: number, z = 1) => {
+        const key = `${name} ${inverse} ${d}`
+        if (!dragBinds.has(key)) {
+          const r: (GPUBuffer | GPUBindingResource | undefined)[] = []
+          const fft = ['dragRowsAB', 'dragRowsC', 'dragCols', 'dragWithin', 'dragAcross', 'dragInverse'].includes(name)
+          if (fft) {
+            r[0] = inverse ? b.inverse : b.forward
+            r[2] = b.perm
+            r[3] = b.tw
+            r[14] = b.spectra
+          }
+          if (name === 'dragRowsAB' || name === 'dragRowsC') {
+            r[6] = b.hann
+            r[7] = b.hann
+          }
+          r[12] = { buffer: params, offset: d * ENTRY, size: DRAG_BYTES }
+          if (name === 'dragRowsAB' || name === 'dragRowsC' || name === 'dragDecide') r[13] = b.ring
+          if (name === 'dragInverse' || name === 'dragTops' || name === 'dragDecide') r[15] = b.surfaces
+          if (name === 'dragTops' || name === 'dragMerge') r[16] = b.blocks
+          if (name === 'dragMerge' || name === 'dragDecide') r[17] = b.records
+          r[18] = results
+          dragBinds.set(key, bind(device, pipes2[name], r))
+        }
+        pass.setPipeline(pipes2[name])
+        pass.setBindGroup(0, dragBinds.get(key)!)
+        pass.dispatchWorkgroups(x, y, z)
+      }
+      const n = p.rows, bins = TILE / 2 + 1
+      go('dragRowsAB', false, TILE, n, 2)
+      go('dragCols', false, bins, n, 2)
+      go('dragWithin', true, bins, n)
+      go('dragInverse', true, TILE, n)
+      go('dragTops', false, 16, 16, n)
+      go('dragMerge', false, n, 1)
+      go('dragRowsC', false, TILE, n)
+      go('dragCols', false, bins, n, 1)
+      go('dragAcross', true, bins, n)
+      go('dragInverse', true, TILE, n)
+      go('dragDecide', false, n, 1)
+    }
     while (at.unit < units.length) {
       const s = nextSubmit(units, at, costs, room)
       const end = s.next.unit >= units.length
@@ -620,7 +784,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: { costs?: Costs, pace?: Pac
       const enc = device.createCommandEncoder()
       // the results, and the cells (a cell pass that did not run reads 0 there: cellsCheck)
       if (at.unit === 0 && at.y0 === 0) {
-        enc.clearBuffer(results, 0, holdWordsAt(MOST_HOLDS) * 4)
+        enc.clearBuffer(results, 0, RESULTS * 4)
         if (pr) enc.clearBuffer(pr.cells)
       }
       let entries = 0
@@ -636,6 +800,16 @@ export const gateOn = async (g: Gpu, e: Engine, opt: { costs?: Costs, pace?: Pac
         const pass = enc.beginComputePass(query ? { timestampWrites: { querySet: query, beginningOfPassWriteIndex: 2 * i, endOfPassWriteIndex: 2 * i + 1 } } : undefined)
         if (u.hold !== undefined) {
           holdPass(pass, u, p, entry)
+        } else if (u.kind === 'drag') {
+          dragPass(pass, u, p, entry)
+        } else if (u.kind === 'detail') {
+          const m = madeOf[u.output]!
+          m.current()
+          const k = entry()
+          words.set([p.y0, p.rows, u.output * RESULT_WORDS, 0, 0, 0, 0, 0, 0, 0, 0, 0, slotOf(candidates[u.output]!.k!) * W * DETAIL_ROWS, 0, 0, 0], k * ENTRY / 4)
+          pass.setPipeline(detailPipe)
+          pass.setBindGroup(0, m.detailBind!, [k * ENTRY])
+          pass.dispatchWorkgroups(Math.ceil(W / 16), Math.ceil(p.rows / 16))
         } else if (u.kind === 'prepare') {
           run(e.prepare(n, o.base), pass)
         } else if (u.job) {
@@ -660,6 +834,15 @@ export const gateOn = async (g: Gpu, e: Engine, opt: { costs?: Costs, pace?: Pac
           }
           const near = (m: number) => (m >= 0 && m < shot.count ? e.layerOf(base + m) : NONE)
           madeOf[u.output] = {
+            ...(drags && {
+              detailBind: device.createBindGroup({
+                layout: detailLayout,
+                entries: [
+                  ...([[3, out.plan], [7, e.movedOf(o.plan)], [8, e.sides.v], [12, results], [16, dragBuffers!.ring]] as const).map(([binding, buffer]) => ({ binding, resource: { buffer } })),
+                  { binding: 14, resource: { buffer: params, size: GATE_BYTES } },
+                ],
+              }),
+            }),
             bind: device.createBindGroup({
               layout,
               entries: [
@@ -693,7 +876,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: { costs?: Costs, pace?: Pac
       if (entries) device.queue.writeBuffer(params, 0, words, 0, entries * ENTRY / 4)
       const n = s.pieces.length
       const stampBytes = query ? 16 * n : 0
-      const readBytes = end ? holdWordsAt(MOST_HOLDS) * 4 : 0
+      const readBytes = end ? RESULTS * 4 : 0
       const staging = device.createBuffer({ size: Math.max(16, stampBytes + readBytes), usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
       if (query) {
         enc.resolveQuerySet(query, 0, 2 * n, resolved!, 0)
@@ -735,9 +918,21 @@ export const gateOn = async (g: Gpu, e: Engine, opt: { costs?: Costs, pace?: Pac
         if (o[DONE + d] !== want) throw new Error(`gate: the ${pass === 'rows' ? 'row sums' : pass} of output ${k} of the batch covered ${o[DONE + d]} rows of ${want}`)
       })
       if (o[TAGGED] !== 0) throw new Error(`gate: output ${k} of the batch read a holds plane of another making in ${o[TAGGED]} bands`)
+      if (o[DETAIL] !== (drags ? DETAIL_ROWS : 0)) throw new Error(`gate: the detail of output ${k} of the batch covered ${o[DETAIL]} rows of ${drags ? DETAIL_ROWS : 0}`)
+      // (step 7) the call that closes here: every pass of it ran whole, else no pair
+      let drag: readonly [number, number] | undefined
+      const c = callOf.get(k)
+      if (c !== undefined) {
+        const w = r.subarray(callWordsAt(c), callWordsAt(c) + CALL_WORDS)
+        CALL_PASSES.forEach((pass, i) => {
+          if (w[i] !== CALL_RAN[pass]) throw new Error(`gate: the dragged call of output ${k} of the batch: its ${pass} ran ${w[i]} of ${CALL_RAN[pass]}`)
+        })
+        drag = [w[DRAGGED_AT]!, w[JUDGED_AT]!]
+      }
       read.push({
         bad: o[COUNT + MASK.bad]!, ghost: o[COUNT + MASK.ghost]!, apart: o[COUNT + MASK.apart]!, stuck: o[COUNT + MASK.stuck]!, torn: o[COUNT + MASK.torn]!, carried: o[COUNT + MASK.carried]!,
         badMost: o[MOST + MASK.bad]!, ghostMost: o[MOST + MASK.ghost]!, stuckMost: o[MOST + MASK.stuck]!, tornMost: o[MOST + MASK.torn]!, carriedMost: o[MOST + MASK.carried]!,
+        ...(drag && { drag }),
       })
     }
     // every proof ran whole: the lighting, its cells and grid, the told test, the plane, no word read unwritten
@@ -757,6 +952,13 @@ export const gateOn = async (g: Gpu, e: Engine, opt: { costs?: Costs, pace?: Pac
     const madeLast = jobs.at(-1)
     plane = madeLast !== undefined ? { n: list[madeLast]!.n, shot, tag: tagOf.get(madeLast)! } : wasPlane
     if (jobs.length) dirty = false
+    // the ring as the batch left it: its outputs' details over the slots they took
+    if (drags) {
+      ring = [...wasRing]
+      for (let i = 0; i < count; i++) ring[slotOf(k0! + i)] = { shot, k: k0! + i, n: candidates[i]!.plan.n }
+    }
+    lastCalls = calls.map((i, c) => ({ output: i, call: c }))
+    stats.calls += calls.length
     stats.proofs += jobs.length
     stats.batches++
     stats.outputs += count
@@ -769,6 +971,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: { costs?: Costs, pace?: Pac
     for (const b of owned) b.destroy()
     follow?.destroy()
     if (proof) for (const b of [proof.a, proof.c, proof.masks, proof.cells, proof.grid, proof.plan, proof.table]) b?.destroy()
+    if (dragBuffers) for (const b of Object.values(dragBuffers)) b.destroy()
     query?.destroy()
   }
 
@@ -779,7 +982,16 @@ export const gateOn = async (g: Gpu, e: Engine, opt: { costs?: Costs, pace?: Pac
     get bytes() {
       return owned.reduce((s, b) => s + b.size, 0) + (follow?.size ?? 0)
         + (proof ? [proof.a, proof.c, proof.masks, proof.cells, proof.grid, proof.plan, proof.table].reduce((s, b) => s + (b?.size ?? 0), 0) : 0)
+        + (dragBuffers ? Object.values(dragBuffers).reduce((s, b) => s + b.size, 0) : 0)
     },
+    /** (step 7) `dragged`'s buffers by name. */
+    get dragBytes() {
+      return dragBuffers ? Object.fromEntries(Object.entries(dragBuffers).map(([k, b]) => [k, b.size])) : {}
+    },
+    /** (step 7, for the tests) the calls of the last batch (the output each closes on, in the batch, and its index) and
+     * the buffer of their tile records (drag.ts RECORD words a tile, TILES tiles a call). */
+    get calls() { return lastCalls },
+    get records() { return dragBuffers?.records },
     /** The proof's buffers by name, for the account of what the card holds. */
     get proofBytes() {
       return proof ? Object.fromEntries((['a', 'c', 'masks', 'cells', 'grid', 'plan', 'table'] as const).flatMap((k) => (proof![k] ? [[k, proof![k]!.size]] : []))) : {}

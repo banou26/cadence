@@ -18,6 +18,7 @@
 // 17 the row sums, 18 the windows, 19 stuck, torn and carried, and on the first output of a source frame 20 its follows,
 // 21 and 22 the dilation's two halves. A pass cut in bands adds its band's rows there, so the host sees that every row
 // ran. 23 counts the bands of gateStuck that found the holds plane tagged other than the output expects (must be 0).
+// 24 the rows of detail gateDetail covered (step 7: DETAIL_ROWS, src/gate/drag.ts).
 //
 // Bindings (one layout, 8 storage buffers, WebGPU's limit): 0 store, 1 table, 2 colour, 3 plan, 7 moved, 8 sideV
 // (render's), 11 mask, 12 results, 13 sums, 14 gate (a uniform at a dynamic offset: one entry a band), 15 follow.
@@ -28,14 +29,17 @@
 //   gateStuck:       store, table, colour, plan, moved, sideV, mask (w), follow, results (w), gate
 //   gateRows:        mask, sums (w), results (w), gate
 //   gateWindows:     sums, results (w), gate
+// and (step 7) a second layout for `dragged`'s detail maps, 16 the ring of three (src/wgsl/drag.wgsl reads it):
+//   gateDetail:      plan, moved, sideV, results (w), gate, detail (w)
 
 // before, after: the layers of frames n - 1 and n + 1 (NONE past the shot); moving: the moving tracks; records: the
 // offset in `follow` of this frame's or this output's records; interior: 0 < n < count - 1; holds: the tag of the plane
 // this output's carried reads (NONE: the reference reads no proof here, carried is all false); carry: the offset of the
-// lead's CARRY integers (NONE: decided per pixel, the lead not separable)
+// lead's CARRY integers (NONE: decided per pixel, the lead not separable); detail: the offset (floats) of the ring slot
+// gateDetail writes (step 7)
 struct Gate {
   y0: u32, rows: u32, at: u32, layerA: u32, layerB: u32, moving: u32, records: u32, before: u32,
-  after: u32, interior: u32, holds: u32, carry: u32,
+  after: u32, interior: u32, holds: u32, carry: u32, detail: u32, p0: u32, p1: u32, p2: u32,
 }
 
 @group(0) @binding(11) var<storage, read_write> mask: array<u32>;
@@ -404,4 +408,54 @@ fn gateWindows(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocatio
     if (v != 0u) { atomicMax(&results[gate.at + MOST + l], v); }
   }
   if (l == 0u && w.x == 0u && w.y == 0u) { atomicAdd(&results[gate.at + DONE + 2u], gate.rows); }
+}
+
+// ---- the detail of an output, for `dragged` (step 7; evaluate._tiles, ev:273-274)
+
+@group(0) @binding(16) var<storage, read_write> detail: array<f32>;
+// the rows of detail made (src/gate/drag.ts DETAIL_ROWS: the tiles end there), the word that counts them, 1 / 3 as torch's
+// mean over the channels takes it (the sum times float32(1 / 3))
+const DETAIL_ROWS: u32 = 1024u;
+const DETAIL: u32 = 24u;
+const THIRD: f32 = 0.3333333432674408;
+// the channel means of a 16 x 16 block and the 4 px around it
+var<workgroup> lum: array<f32, 576>;
+
+// Rows [y0, y0 + rows) of the output's detail, into the ring's slot at gate.detail: per pixel y = (r + g + b) / 3 of the
+// image render.at makes (`imageOf`, before the guard: what made_up hands to dragged, ev:559-563), less the mean of y over
+// the 9 x 9 around it inside the frame (avg_pool2d with count_include_pad False: the window's rows in order, each row's
+// columns in order, from 0, then one division by the pixels counted).
+@compute @workgroup_size(16, 16)
+fn gateDetail(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_id) lid: vec3u, @builtin(local_invocation_index) l: u32, @builtin(workgroup_id) w: vec3u) {
+  let z = plan.zero;
+  let x0 = i32(w.x * 16u) - 4;
+  let y0 = i32(gate.y0 + w.y * 16u) - 4;
+  for (var k = l; k < 576u; k += 256u) {
+    let x = x0 + i32(k % 24u);
+    let y = y0 + i32(k / 24u);
+    var v = 0.0;
+    if (x >= 0 && x < i32(W) && y >= 0 && y < i32(H)) {
+      let c = imageOf(u32(y) * W + u32(x), x, y);
+      v = prod((c.r + c.g) + c.b, THIRD, z);
+    }
+    lum[k] = v;
+  }
+  workgroupBarrier();
+  let y = gate.y0 + g.y;
+  if (g.x < W && g.y < gate.rows) {
+    var s = 0.0;
+    for (var dy = 0u; dy < 9u; dy++) {
+      let r = i32(y) + i32(dy) - 4;
+      if (r < 0 || r >= i32(H)) { continue; }
+      for (var dx = 0u; dx < 9u; dx++) {
+        let c = i32(g.x) + i32(dx) - 4;
+        if (c < 0 || c >= i32(W)) { continue; }
+        s = s + lum[(lid.y + dy) * 24u + lid.x + dx];
+      }
+    }
+    let rows = min(i32(y) + 4, i32(H) - 1) - max(i32(y) - 4, 0) + 1;
+    let cols = min(i32(g.x) + 4, i32(W) - 1) - max(i32(g.x) - 4, 0) + 1;
+    detail[gate.detail + y * W + g.x] = lum[(lid.y + 4u) * 24u + lid.x + 4u] - div(s, f32(rows * cols));
+  }
+  if (l == 0u && w.x == 0u && w.y == 0u) { atomicAdd(&results[gate.at + DETAIL], gate.rows); }
 }

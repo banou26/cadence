@@ -1,0 +1,91 @@
+/** `dragged` on the card (slice 6, step 7; tabgate1 design 2.2 (11)): what evaluate.dragged (ev:290-313) and the lines of
+ * made_up that call it (ev:561-563) decide, as the host needs it to lay out the card's work (src/wgsl/drag.wgsl). Pure.
+ *
+ * A call takes three outputs as render.at made them (before the guard, ev:559-563): two of one source frame and the next
+ * output, of another. made_up keeps the last three outputs of EVERY instant, whole ones too (ev:561 runs before ev:577
+ * skips a whole instant's row), and calls at output k when nearest(k - 2) == nearest(k - 1) != nearest(k). Of each output
+ * the detail: the channel mean less its 9 x 9 mean (the window cut at the frame's edge, ev:273-274), as half overlapping
+ * tiles of TILE px (ev:275: 7 rows by 14 columns at 1,920 x 1,080). Per tile the phase correlations before -> here
+ * (`within`) and here -> after (`across`) under a Hann window of TILE points, not periodic (ev:278-283); the PEAKS highest
+ * points of `within` that no point of its circular 5 x 5 exceeds; per such peak `there`, the most of `across` in the
+ * circular 3 x 3 at the same place. A peak is JUDGED when the tile is textured (at least TEXTURED of its `here` pixels
+ * over 2 tau), it lies a pixel or more from the origin and it is PEAK high or more; it is DRAGGED when judged and
+ * there / max(across) < 0.5 tops / tops[0] (the next frame does not continue the motion). A call gives (dragged, judged),
+ * the sums over its tiles' peaks; the scores sum the calls in order (ev:563, 618). */
+
+import { f32, H, W } from '../host.ts'
+
+/** evaluate.TILE, PEAKS, PEAK, TEXTURED */
+export const TILE = 256
+export const PEAKS = 3
+export const PEAK = 0.08
+export const TEXTURED = 0.01
+/** The tiles' step: half a tile (unfold's step, ev:275). */
+export const STRIDE = TILE / 2
+/** The 9 x 9 mean's half side (avg_pool2d(y, 9, 1, 4), ev:274). */
+export const MEAN_HALF = 4
+
+/** The tiles of a w x h map as unfold lays them out: rows of tiles, columns, and tile t's first column and row (row
+ * major: t = row * cols + column). Frames smaller than a tile have none (the reference returns (0, 0), ev:303). */
+export const gridOf = (w: number, h: number) => {
+  const rows = h < TILE || w < TILE ? 0 : Math.floor((h - TILE) / STRIDE) + 1
+  const cols = h < TILE || w < TILE ? 0 : Math.floor((w - TILE) / STRIDE) + 1
+  return { rows, cols, tiles: rows * cols, origin: (t: number) => [(t % cols) * STRIDE, Math.floor(t / cols) * STRIDE] as const }
+}
+const GRID = gridOf(W, H)
+/** 7 x 14 = 98 at 1,920 x 1,080 */
+export const TILE_ROWS = GRID.rows
+export const TILE_COLS = GRID.cols
+export const TILES = GRID.tiles
+/** The rows of detail the tiles read: the last tile row ends there (1,024 of 1,080; the 9 x 9 mean of row 1,023 still
+ * reads the rows below it). */
+export const DETAIL_ROWS = (TILE_ROWS - 1) * STRIDE + TILE
+
+/** The tiles whose spectra the card holds at once (one row of tiles): the chain of a tile runs whole inside a piece,
+ * and pieces reuse these slots in order. All 98 at once would take 103 MB (three spectra and a surface a tile). */
+export const GROUP = TILE_COLS
+/** A tile's spectrum (rfft2: TILE rows of TILE / 2 + 1 complex bins, float32) and its surface. */
+export const BINS = TILE / 2 + 1
+export const SPECTRUM_BYTES = TILE * BINS * 8
+export const SURFACE_BYTES = TILE * TILE * 4
+
+/** One tile's record on the card (drag.wgsl), 32-bit words: the golden's 20 floats in their order (gate-constants.json
+ * `tile`: tops x 3, there x 3, x x 3, y x 3, judged x 3, dragged x 3, textured, the most of across), then the card's
+ * own: [20] the textured pixels' count (float), [21, 24) each top's flat index (u32). */
+export const RECORD = 24
+export const R = { tops: 0, there: 3, x: 6, y: 9, judged: 12, dragged: 15, textured: 18, across: 19, count: 20, index: 21 } as const
+
+/** The words of one call in the gate's results (drag.wgsl): each pass's workgroups counted where the pass begins a
+ * line or a tile (CALL_PASSES, in order), then the call's dragged and judged peaks. A pass that did not run whole leaves
+ * its word short and the call is refused (never read as (0, 0)). */
+export const CALL_PASSES = ['rowsAB', 'cols', 'within', 'inverse', 'tops', 'merge', 'rowsC', 'across', 'decide'] as const
+export const CALL_WORDS = 12
+export const DRAGGED_AT = 9
+export const JUDGED_AT = 10
+/** What each pass counts in a whole call: the forward rows of A and B (a tile each), the columns of A, B and C, the two
+ * inverses, then one a tile. */
+export const CALL_RAN: Record<typeof CALL_PASSES[number], number> = {
+  rowsAB: 2 * TILES, cols: 3 * TILES, within: TILES, inverse: 2 * TILES, tops: TILES, merge: TILES, rowsC: TILES, across: TILES, decide: TILES,
+}
+/** The calls one batch holds at most: a call needs two outputs of one frame before it, so two calls are never at
+ * consecutive outputs, and 64 outputs hold at most 32. */
+export const MOST_CALLS = 32
+
+/** The textured share's bound in a tile's pixels: count / TILE^2 (exact in float32) >= float32(TEXTURED), as torch
+ * compares a float32 mean with a Python float (656 at 256 px). */
+export const TEXTURED_PIXELS = (() => {
+  let c = 0
+  while (f32(c / (TILE * TILE)) < f32(TEXTURED)) c++
+  return c
+})()
+
+/** made_up's rule (ev:561-562): a call closes at output k when outputs k - 2 and k - 1 are of one source frame and output
+ * k of another; `n(k)` is output k's nearest source frame (render.nearest, the shot's own frame index). */
+export const closes = (n: (k: number) => number, k: number) => k >= 2 && n(k - 2) === n(k - 1) && n(k - 1) !== n(k)
+
+/** The outputs at which a call closes, of a whole attempt's nearest frames in order. */
+export const callsOf = (ns: readonly number[]) => ns.flatMap((_, k) => (closes((j) => ns[j]!, k) ? [k] : []))
+
+/** The detail ring's slot of output k: the last three outputs are kept, and a call at k reads k - 2, k - 1 and k, which
+ * lie in three different slots. */
+export const slotOf = (k: number) => k % 3

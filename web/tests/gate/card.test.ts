@@ -4,10 +4,11 @@ import type { Costs, Unit } from '../../src/gate/card.ts'
 import type { Shot } from '../../src/gate/follows.ts'
 import type { Plan } from '../../src/render/host.ts'
 
-import { batchOf, BOXED, COUNT, countsOf, DONE, gateOn, HOLD_WORDS, holdWordsAt, keyOf, learn, MASK, MOST, MOST_HOLDS, MOST_OUTPUTS, nextSubmit, ownOf, packs, PASSES, PIECES, RECENT, RESULT_WORDS, spanOf, TAGGED, UNLAYERED, unitsOf, windowMost } from '../../src/gate/card.ts'
+import { batchOf, BOXED, callWordsAt, COUNT, countsOf, DETAIL, DONE, gateOn, HOLD_WORDS, holdWordsAt, keyOf, learn, MASK, MOST, MOST_HOLDS, MOST_OUTPUTS, nextSubmit, ownOf, packs, PASSES, PIECES, RECENT, RESULT_WORDS, RESULTS, spanOf, TAGGED, UNLAYERED, unitsOf, windowMost } from '../../src/gate/card.ts'
 import { wordsOf } from '../../src/gate/follows.ts'
 import { meanOf } from '../../src/gate/order.ts'
 import { CELLS } from '../../src/gate/holds.ts'
+import { CALL_WORDS, MOST_CALLS } from '../../src/gate/drag.ts'
 import { AIM, CAP, FIRST } from '../../src/gate/submits.ts'
 import { H, W } from '../../src/host.ts'
 import { STEP } from '../../src/pace.ts'
@@ -107,13 +108,15 @@ describe('the mask word and its sums', () => {
     expect(BOXED).toBe(59)
   })
 
-  it('the results: counts, maxima, the rows each pass covered and the plane\'s tag check do not overlap; the proofs\' words after every output\'s', () => {
+  it('the results: counts, maxima, the rows each pass covered, the plane\'s tag check and the detail\'s rows do not overlap; the proofs\' words after every output\'s, the calls\' after them', () => {
     expect(COUNT + 8).toBeLessThanOrEqual(MOST)
     expect(MOST + 8).toBeLessThanOrEqual(DONE)
     expect(DONE + PASSES.length).toBeLessThanOrEqual(TAGGED)
-    expect(TAGGED).toBe(RESULT_WORDS - 1)
+    expect([TAGGED + 1, DETAIL + 1]).toEqual([DETAIL, RESULT_WORDS - 7])
     expect(holdWordsAt(0)).toBe(MOST_OUTPUTS * RESULT_WORDS)
     expect(holdWordsAt(1) - holdWordsAt(0)).toBe(HOLD_WORDS)
+    expect(callWordsAt(0)).toBe(holdWordsAt(MOST_HOLDS))
+    expect([callWordsAt(1) - callWordsAt(0), RESULTS]).toEqual([CALL_WORDS, callWordsAt(MOST_CALLS)])
   })
 
   it('a row of 15 and a block of 15 x 15 of every bit: 15 fills its 4 bits and 225 its lane, nothing carries', () => {
@@ -370,7 +373,7 @@ const SHOT: Shot = {
 const job = (plan: Plan) => ({ plan: { ...plan, samples: [matrixOf(SHOT.tracks[0]!, plan.n), ...plan.samples.slice(1)] }, tau: 0.01, shot: SHOT })
 /** every pass of each output covered, its frame's on the outputs marked fresh (the first of a frame in its batch) */
 const fill = (words: Uint32Array, fresh: boolean[]) => fresh.forEach((f, k) => words.set([H, H, H, H, ...(f ? [H, H, H] : [0, 0, 0])], k * RESULT_WORDS + DONE))
-const card = async (slots = 32, band?: number, costs?: Costs) => {
+const card = async (slots = 32, band?: number, costs?: Costs, drags = false) => {
   const r = recorder({ timestamps: true, rate: () => 1 })
   const buffers: { size: number, getMappedRange: () => ArrayBuffer }[] = []
   const create = r.device.createBuffer
@@ -382,18 +385,20 @@ const card = async (slots = 32, band?: number, costs?: Costs) => {
   const e = await engine(r.g, 'reference', new Float32Array(65536), slots)
   for (let n = 0; n < 12; n++) e.put(n, new Uint16Array(32))
   const before = buffers.length
-  const c = await gateOn(r.g, e, { band, ...(costs && { costs }) })
-  const results = buffers.slice(before).find((b) => b.size === holdWordsAt(MOST_HOLDS) * 4)!
+  // (step 7) the cards of steps 4 to 6 make no `dragged` call; drag.test.ts holds those
+  const c = await gateOn(r.g, e, { band, ...(costs && { costs }), drags })
+  const results = buffers.slice(before).find((b) => b.size === RESULTS * 4)!
   const words = new Uint32Array(results.getMappedRange())
   return { ...r, e, c, words }
 }
 
 describe('the card on a made-up device', () => {
-  it('one layout for the gate\'s passes: 8 storage buffers, WebGPU\'s limit', async () => {
+  it('one layout for the gate\'s passes: 8 storage buffers, WebGPU\'s limit; (step 7) the detail\'s its own, 5', async () => {
     const { calls } = await card()
-    const layouts = calls.filter((c) => c.startsWith('createBindGroupLayout'))
-    const gate = JSON.parse(layouts.at(-1)!.replace(/^createBindGroupLayout #\d+ /, '')) as { buffer?: { type: string } }[]
-    expect(gate.filter((x) => x.buffer && x.buffer.type !== 'uniform')).toHaveLength(8)
+    const layouts = calls.filter((c) => c.startsWith('createBindGroupLayout')).map((c) => JSON.parse(c.replace(/^createBindGroupLayout #\d+ /, '')) as { binding: number, buffer?: { type: string } }[])
+    const storage = (l: typeof layouts[number]) => l.filter((x) => x.buffer && x.buffer.type !== 'uniform')
+    const gate = layouts.find((l) => l.some((x) => x.binding === 15))!, detail = layouts.find((l) => l.some((x) => x.binding === 16))!
+    expect([storage(gate).length, storage(detail).map((x) => x.binding)]).toEqual([8, [3, 7, 8, 12, 16]])
   })
 
   it('results that no pass wrote are refused, never read as zeros', async () => {
@@ -467,7 +472,7 @@ describe('the card on a made-up device', () => {
     c.destroy()
     expect(made.filter((m) => !m.destroyed).length).toBe(n - 5)
     await expect(c.batch([job(translation(5))])).rejects.toThrow('destroyed')
-    expect(c.bytes).toBe(2 * W * H * 4 + holdWordsAt(MOST_HOLDS) * 4 + 2 * PIECES * 256 + 16 * PIECES)
+    expect(c.bytes).toBe(2 * W * H * 4 + RESULTS * 4 + 2 * PIECES * 256 + 16 * PIECES)
   })
 
   it('the follows\' buffer: made at the first batch for its shot\'s moving tracks, made again larger for more, freed with the card', async () => {

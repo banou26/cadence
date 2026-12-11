@@ -21,9 +21,11 @@ export const WINDOW = 15
 export const PERSIST = 24
 
 /** One row of `made_up` (ev:601-605), with the reference's own keys: shares are float32 means made doubles, blobs are
- * integer window maxima. A moved attempt has no `classes`, so no class keys. */
+ * integer window maxima. A moved attempt has no `classes`, so no class keys. `repetition` (ev:602) is computed by the
+ * reference and bounded nowhere (cli.py only prints its mean, cli:480): the tab does not make it, and a row carries the reference's
+ * value only where the rows are the reference's own (the golden replay). */
 export type Row = {
-  't': number, 'made up': number, 'moved': number, 'repetition': number, 'blob': number, 'ghost': number,
+  't': number, 'made up': number, 'moved': number, 'repetition'?: number, 'blob': number, 'ghost': number,
   'ghost blob': number, 'stuck': number, 'stuck blob': number, 'torn blob': number, 'torn twice': number,
   'carried blob': number, 'carried lasting': number, 'border blob': number, 'held back': number,
   'held back twice': number,
@@ -157,8 +159,9 @@ export const gateOf = (count: number, rules: Rules = REFERENCE) => {
     return true
   }
 
-  const most = (key: keyof Row) => rows.reduce((a, r) => Math.max(a, r[key]), 0)
-  const mean = (key: keyof Row) => pySum(rows.map((r) => r[key])) / Math.max(rows.length, 1)
+  type Scored = Exclude<keyof Row, 'repetition'>
+  const most = (key: Scored) => rows.reduce((a, r) => Math.max(a, r[key]), 0)
+  const mean = (key: Scored) => pySum(rows.map((r) => r[key])) / Math.max(rows.length, 1)
   return {
     rows,
     get stopped() { return stop !== undefined },

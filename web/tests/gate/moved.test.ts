@@ -28,6 +28,17 @@ const decide = (outputs: Output[], rules?: Rules, count = 100) => {
 /** One row's counts at t = 0.4, nothing else */
 const one = (c: Partial<Counts>, drag?: [number, number]) => decide([out(0.4, c, drag)])
 
+describe('(the review of step 4, b) repetition: made by the reference, bounded nowhere, not made by the tab', () => {
+  it('a row without it is judged as one with any value of it', () => {
+    const { repetition: _, ...without } = zero
+    const none = decide([{ t: 0.4, counts: without }, { t: 0.8, counts: { ...without, 'stuck blob': 101 } }])
+    const any = decide([out(0.4, { repetition: 0.9 }), out(0.8, { 'repetition': 1, 'stuck blob': 101 })])
+    expect(none.rows[0]!.repetition).toBeUndefined()
+    expect([none.verdict, none.why, none.stop, none.scores]).toEqual([any.verdict, any.why, any.stop, any.scores])
+    expect(decide([{ t: 0.4, counts: without }]).verdict).toBe('moved')
+  })
+})
+
 describe('the bounds at, under and over', () => {
   it('blob and stuck blob: over BLOB (100) stops, 100 does not', () => {
     expect(one({ blob: 100 }).verdict).toBe('moved')

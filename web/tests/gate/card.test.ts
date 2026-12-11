@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vite-plus/test'
 
 import type { Costs, Unit } from '../../src/gate/card.ts'
+import type { Shot } from '../../src/gate/follows.ts'
+import type { Plan } from '../../src/render/host.ts'
 
-import { batchOf, BOXED, COUNT, countsOf, DONE, gateOn, learn, MASK, MOST, MOST_OUTPUTS, nextSubmit, ownOf, packs, RECENT, RESULT_WORDS, spanOf, unitsOf, windowMost } from '../../src/gate/card.ts'
+import { batchOf, BOXED, COUNT, countsOf, DONE, gateOn, learn, MASK, MOST, MOST_OUTPUTS, nextSubmit, ownOf, packs, PASSES, RECENT, RESULT_WORDS, spanOf, UNLAYERED, unitsOf, windowMost } from '../../src/gate/card.ts'
+import { wordsOf } from '../../src/gate/follows.ts'
 import { meanOf } from '../../src/gate/order.ts'
 import { AIM, CAP, FIRST } from '../../src/gate/submits.ts'
 import { H, W } from '../../src/host.ts'
@@ -97,15 +100,15 @@ const cardMost = (words: Uint32Array, w: number, h: number, boxed = BOXED) => {
 }
 
 describe('the mask word and its sums', () => {
-  it('bad, ghost, apart, stuck, torn, carried: six bits of their own; bad and ghost boxed', () => {
+  it('bad, ghost, apart, stuck, torn, carried: six bits of their own; bad, ghost, stuck and torn boxed', () => {
     expect(Object.values(MASK)).toEqual([0, 1, 2, 3, 4, 5])
-    expect(BOXED).toBe(3)
+    expect(BOXED).toBe(27)
   })
 
   it('the results: counts, maxima and the rows each pass covered do not overlap', () => {
     expect(COUNT + 8).toBeLessThanOrEqual(MOST)
     expect(MOST + 8).toBeLessThanOrEqual(DONE)
-    expect(DONE + 3).toBeLessThanOrEqual(RESULT_WORDS)
+    expect(DONE + PASSES.length).toBeLessThanOrEqual(RESULT_WORDS)
   })
 
   it('a row of 15 and a block of 15 x 15 of every bit: 15 fills its 4 bits and 225 its lane, nothing carries', () => {
@@ -121,42 +124,63 @@ describe('the mask word and its sums', () => {
     let seed = 3
     const random = () => ((seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) / 2 ** 32)
     for (const p of [0.01, 0.1, 0.5]) {
-      const words = Uint32Array.from({ length: w * h }, () => (random() < p ? 1 : 0) | (random() < p ? 2 : 0) | 0xfc)
+      const boxed = [MASK.bad, MASK.ghost, MASK.stuck, MASK.torn]
+      const words = Uint32Array.from({ length: w * h }, () => boxed.reduce<number>((v, k) => v | (random() < p ? 1 << k : 0), 0) | 0xe4)
       const most = cardMost(words, w, h)
-      expect(most[MASK.bad]).toBe(windowMost(Uint8Array.from(words, (v) => v & 1), w, h))
-      expect(most[MASK.ghost]).toBe(windowMost(Uint8Array.from(words, (v) => (v >>> 1) & 1), w, h))
-      expect(most.slice(2)).toEqual([0, 0, 0, 0, 0, 0])
+      for (const k of boxed) expect(most[k]).toBe(windowMost(Uint8Array.from(words, (v) => (v >>> k) & 1), w, h))
+      expect([most[2], most[5], most[6], most[7]]).toEqual([0, 0, 0, 0])
     }
   })
 })
 
 describe('the rows: shares by meanOf, and a row a later step must complete', () => {
+  const read = { bad: 1234, ghost: 5, apart: 227057, stuck: 77, torn: 3, badMost: 101, ghostMost: 3, stuckMost: 40, tornMost: 2 }
   it('a share is the count\'s float32 mean; the blobs the window maxima', () => {
-    const own = ownOf({ bad: 1234, ghost: 5, apart: 227057, badMost: 101, ghostMost: 3 })
-    expect(own).toEqual({ 'made up': meanOf(1234, W * H), 'moved': meanOf(227057, W * H), 'blob': 101, 'ghost': meanOf(5, W * H), 'ghost blob': 3 })
+    expect(ownOf(read)).toEqual({
+      'made up': meanOf(1234, W * H), 'moved': meanOf(227057, W * H), 'blob': 101, 'ghost': meanOf(5, W * H), 'ghost blob': 3,
+      'stuck': meanOf(77, W * H), 'stuck blob': 40, 'torn blob': 2,
+    })
   })
 
-  it('this step\'s rows alone are not a row: every later row must be given, as a number', () => {
-    const own = ownOf({ bad: 0, ghost: 0, apart: 9, badMost: 0, ghostMost: 0 })
-    const later = { 'repetition': 0, 'stuck': 0, 'stuck blob': 0, 'torn blob': 0, 'carried blob': 0, 'border blob': 0, 'held back': 0, 'held back twice': 0 }
-    expect(countsOf(own, later).moved).toBe(meanOf(9, W * H))
-    expect(() => countsOf(own, {} as typeof later)).toThrow('the row has no repetition')
-    expect(() => countsOf(own, { ...later, 'stuck blob': Number.NaN })).toThrow('no stuck blob')
+  it('(the review of step 4, b) the card\'s rows and step 6\'s carried blob make a row; the rows a moved attempt has as 0 by construction are 0, repetition absent', () => {
+    const own = ownOf({ ...read, apart: 9 })
+    const c = countsOf(own, { 'carried blob': 7 })
+    expect(c.moved).toBe(meanOf(9, W * H))
+    expect([c['carried blob'], c['border blob'], c['held back'], c['held back twice']]).toEqual([7, 0, 0, 0])
+    expect(UNLAYERED).toEqual({ 'border blob': 0, 'held back': 0, 'held back twice': 0 })
+    expect('repetition' in c).toBe(false)
+    // a row the card or step 6 did not measure is never a zero
+    expect(() => countsOf(own, {} as { 'carried blob': number })).toThrow('the row has no carried blob')
+    expect(() => countsOf(own, { 'carried blob': Number.NaN })).toThrow('no carried blob')
+    for (const k of ['stuck', 'stuck blob', 'torn blob'] as const) {
+      const { [k]: _, ...less } = own
+      expect(() => countsOf(less as typeof own, { 'carried blob': 0 })).toThrow(`the row has no ${k}`)
+    }
   })
 })
 
 const room = { aim: AIM, slots: 32, cap: CAP }
 const kinds = (n: number, prepare = (k: number) => k % 3 === 0) => unitsOf(Array.from({ length: n }, (_, k) => ({ kind: 'pan' as const, prepare: prepare(k) })))
 // a 5090-like card: a pan 0.9 ms, a prepare 0.1, each gate pass under a step a whole frame
-const fast = (): Costs => ({ prepare: { rows: 1, ms: 0.1 }, pan: { rows: 1, ms: 0.9 }, zoom: { rows: 1, ms: 1.5 }, still: { rows: 1, ms: 0.3 }, masks: { rows: H, ms: 0 }, rows: { rows: H, ms: 0 }, windows: { rows: H, ms: 0 } })
+const fast = (): Costs => ({
+  prepare: { rows: 1, ms: 0.1 }, pan: { rows: 1, ms: 0.9 }, zoom: { rows: 1, ms: 1.5 }, still: { rows: 1, ms: 0.3 }, masks: { rows: H, ms: 0 },
+  stuck: { rows: H, ms: 0 }, rows: { rows: H, ms: 0 }, windows: { rows: H, ms: 0 }, follows: { rows: H, ms: 0 }, heldRows: { rows: H, ms: 0 }, heldColumns: { rows: H, ms: 0 },
+})
 // the integrated GPU's kind: a whole masks pass of 3 ms
-const slow = (): Costs => ({ prepare: { rows: 1, ms: 2 }, pan: { rows: 1, ms: 12 }, masks: { rows: H, ms: 3 }, rows: { rows: H, ms: 1.5 }, windows: { rows: H, ms: 1.5 } })
+const slow = (): Costs => ({
+  prepare: { rows: 1, ms: 2 }, pan: { rows: 1, ms: 12 }, masks: { rows: H, ms: 3 }, stuck: { rows: H, ms: 4 }, rows: { rows: H, ms: 1.5 }, windows: { rows: H, ms: 1.5 },
+  follows: { rows: H, ms: 25 }, heldRows: { rows: H, ms: 2 }, heldColumns: { rows: H, ms: 2 },
+})
+const FRAME = ['follows', 'heldRows', 'heldColumns'], OUTPUT = ['masks', 'stuck', 'rows', 'windows']
+/** the index of output k's unit of `kind` */
+const unitAt = (units: Unit[], k: number, kind: string) => units.findIndex((u) => u.output === k && u.kind === kind)
 
 describe('the batch planner', () => {
-  it('an output\'s units: its frame prepared when it changes, its engine job, the three passes of H rows', () => {
+  it('an output\'s units: its frame prepared when it changes, its engine job, then its frame\'s passes (when it changes) and its own, H rows each', () => {
     expect(kinds(2).map((u: Unit) => [u.kind, u.output, u.rows, u.job])).toEqual([
-      ['prepare', 0, 1, true], ['pan', 0, 1, true], ['masks', 0, H, false], ['rows', 0, H, false], ['windows', 0, H, false],
-      ['pan', 1, 1, true], ['masks', 1, H, false], ['rows', 1, H, false], ['windows', 1, H, false],
+      ['prepare', 0, 1, true], ['pan', 0, 1, true], ['follows', 0, H, false], ['heldRows', 0, H, false], ['heldColumns', 0, H, false],
+      ['masks', 0, H, false], ['stuck', 0, H, false], ['rows', 0, H, false], ['windows', 0, H, false],
+      ['pan', 1, 1, true], ['masks', 1, H, false], ['stuck', 1, H, false], ['rows', 1, H, false], ['windows', 1, H, false],
     ])
   })
 
@@ -170,14 +194,16 @@ describe('the batch planner', () => {
 
   it('the first band read: the rest of the pass in bands its reading fits in the aim', () => {
     const costs: Costs = { masks: { rows: FIRST, ms: 0 } }
-    expect(spanOf(kinds(1)[2]!, FIRST, costs, AIM)).toBe(H - FIRST)
+    const units = kinds(1)
+    expect(spanOf(units[unitAt(units, 0, 'masks')]!, FIRST, costs, AIM)).toBe(H - FIRST)
     learn(costs, 'masks', H - FIRST, 0.066)
     expect([costs.masks!.rows, costs.masks!.ms]).toEqual([H - FIRST, 0.066])
   })
 
   it('a fast card: whole outputs in one submit up to the aim, one read', () => {
     const units = kinds(60)
-    const per = (k: number) => (k % 3 === 0 ? 0.1 + STEP : 0) + 0.9 + STEP + 3 * STEP
+    // a prepared frame adds its prepare and its three passes; every output its job and four passes, each a step at most
+    const per = (k: number) => (k % 3 === 0 ? 0.1 + STEP + 3 * STEP : 0) + 0.9 + STEP + 4 * STEP
     let sum = 0, want = 0
     while (sum + per(want) <= AIM) sum += per(want++)
     expect(packs(fast())).toBe(true)
@@ -201,7 +227,8 @@ describe('the batch planner', () => {
   it('the cap of pieces a submit, and of outputs a batch', () => {
     const units = kinds(200, () => false)
     const tiny: Costs = { ...fast(), pan: { rows: 1, ms: 0 } }
-    expect(batchOf(units, tiny, { ...room, cap: 20 })).toBe(5)
+    // five pieces an output: its job and its four passes
+    expect(batchOf(units, tiny, { ...room, cap: 20 })).toBe(4)
     expect(batchOf(units, tiny, { aim: 1000, slots: 1000, cap: 1000 })).toBe(MOST_OUTPUTS)
   })
 
@@ -210,28 +237,30 @@ describe('the batch planner', () => {
     expect(packs(slow())).toBe(false)
     expect(batchOf(units, slow(), room)).toBe(1)
     let at = { unit: 0, y0: 0 }, submits = 0
-    while (at.unit < 5) {
+    while (at.unit < 9) {
       const s = nextSubmit(units, at, slow(), room)
       expect(s.pieces).toHaveLength(1)
       at = s.next
       submits++
     }
-    expect(submits).toBe(5)
+    expect(submits).toBe(9)
   })
 
-  it('a pass over the aim is cut in bands that each fit it', () => {
-    const costs: Costs = { ...slow(), masks: { rows: H, ms: 70 } }
-    const per = (70 + STEP) / H
-    const s = nextSubmit(kinds(1), { unit: 2, y0: 0 }, costs, room)
-    expect(s.pieces[0]!.rows).toBe(Math.floor(AIM / per))
-    expect(s.pieces[0]!.est).toBeLessThanOrEqual(AIM)
+  it('a pass over the aim is cut in bands that each fit it: an output\'s, and a frame\'s', () => {
+    const costs: Costs = { ...slow(), masks: { rows: H, ms: 70 }, follows: { rows: H, ms: 140 } }
+    const units = kinds(1)
+    for (const [kind, ms] of [['masks', 70], ['follows', 140]] as const) {
+      const s = nextSubmit(units, { unit: unitAt(units, 0, kind), y0: 0 }, costs, room)
+      expect(s.pieces[0]!.rows).toBe(Math.floor(AIM / ((ms + STEP) / H)))
+      expect(s.pieces[0]!.est).toBeLessThanOrEqual(AIM)
+    }
   })
 
   it('an engine job over the aim goes alone, even on a card that packs', () => {
     const costs: Costs = { ...fast(), zoom: { rows: 1, ms: 45 } }
     const units = unitsOf([{ kind: 'pan', prepare: true }, { kind: 'zoom', prepare: false }, { kind: 'pan', prepare: false }])
     expect(batchOf(units, costs, room)).toBe(1)
-    const s = nextSubmit(units, { unit: 5, y0: 0 }, costs, room)
+    const s = nextSubmit(units, { unit: unitAt(units, 1, 'zoom'), y0: 0 }, costs, room)
     expect(s.pieces.map((p) => units[p.unit]!.kind)).toEqual(['zoom'])
   })
 
@@ -260,13 +289,19 @@ describe('the batch planner', () => {
     const units = kinds(1)
     const banded = { ...room, band: 13 }
     expect(spanOf(units[2]!, 0, {}, AIM, 13)).toBe(13)
-    const s = nextSubmit(units, { unit: 0, y0: 0 }, fast(), banded)
-    // 1,080 rows: 83 bands of 13 and one of 1, each pass; with the prepare and the pan 254 pieces, within CAP
+    // 1,080 rows: 83 bands of 13 and one of 1, each of the 7 passes; CAP pieces a submit, the rest in the next
     const band = Array.from({ length: 84 }, (_, i) => [i * 13, i < 83 ? 13 : 1])
-    for (const unit of [2, 3, 4]) expect(s.pieces.filter((p) => p.unit === unit).map((p) => [p.y0, p.rows])).toEqual(band)
-    expect([s.pieces.length, s.next]).toEqual([254, { unit: 5, y0: 0 }])
+    const pieces = []
+    for (let at = { unit: 0, y0: 0 }; at.unit < units.length;) {
+      const s = nextSubmit(units, at, fast(), banded)
+      expect(s.pieces.length).toBeLessThanOrEqual(CAP)
+      pieces.push(...s.pieces)
+      at = s.next
+    }
+    for (const kind of [...FRAME, ...OUTPUT]) expect(pieces.filter((p) => p.unit === unitAt(units, 0, kind)).map((p) => [p.y0, p.rows])).toEqual(band)
+    expect(pieces).toHaveLength(2 + 7 * 84)
     // without the bound the measured passes run whole
-    expect(nextSubmit(units, { unit: 0, y0: 0 }, fast(), room).pieces.map((p) => p.rows)).toEqual([1, 1, H, H, H])
+    expect(nextSubmit(units, { unit: 0, y0: 0 }, fast(), room).pieces.map((p) => p.rows)).toEqual([1, 1, H, H, H, H, H, H, H])
   })
 
   it('a cold first reading stands for RECENT readings, then ages out', () => {
@@ -281,8 +316,16 @@ describe('the batch planner', () => {
   })
 })
 
-// a made-up card whose clock runs 1 ns a workgroup, the reference's frames in the store, the gate's results made up
-const card = async (slots = 32, band?: number) => {
+// a made-up card whose clock runs 1 ns a workgroup, the reference's frames in the store, the gate's results made up; its
+// shot: one track moving 2 px a frame over 12 frames (the made-up plans' lead)
+const SHOT: Shot = {
+  tracks: [{ model: 'translation', support: 0.5, size: [H, W], frames: 12, matrices: Float64Array.from({ length: 108 }, (_, i) => (i % 9 === 2 ? 2 * Math.floor(i / 9) : [0, 4, 8].includes(i % 9) ? 1 : 0)) }],
+  count: 12,
+}
+const job = (plan: Plan) => ({ plan, tau: 0.01, shot: SHOT })
+/** every pass of each output covered, its frame's on the outputs marked fresh (the first of a frame in its batch) */
+const fill = (words: Uint32Array, fresh: boolean[]) => fresh.forEach((f, k) => words.set([H, H, H, H, ...(f ? [H, H, H] : [0, 0, 0])], k * RESULT_WORDS + DONE))
+const card = async (slots = 32, band?: number, costs?: Costs) => {
   const r = recorder({ timestamps: true, rate: () => 1 })
   const buffers: { size: number, getMappedRange: () => ArrayBuffer }[] = []
   const create = r.device.createBuffer
@@ -294,68 +337,82 @@ const card = async (slots = 32, band?: number) => {
   const e = await engine(r.g, 'reference', new Float32Array(65536), slots)
   for (let n = 0; n < 12; n++) e.put(n, new Uint16Array(32))
   const before = buffers.length
-  const c = await gateOn(r.g, e, { band })
+  const c = await gateOn(r.g, e, { band, ...(costs && { costs }) })
   const results = buffers.slice(before).find((b) => b.size === MOST_OUTPUTS * RESULT_WORDS * 4)!
   const words = new Uint32Array(results.getMappedRange())
   return { ...r, e, c, words }
 }
 
 describe('the card on a made-up device', () => {
-  it('one layout for the gate\'s passes: 7 storage buffers, under WebGPU\'s 8', async () => {
+  it('one layout for the gate\'s passes: 8 storage buffers, WebGPU\'s limit', async () => {
     const { calls } = await card()
     const layouts = calls.filter((c) => c.startsWith('createBindGroupLayout'))
     const gate = JSON.parse(layouts.at(-1)!.replace(/^createBindGroupLayout #\d+ /, '')) as { buffer?: { type: string } }[]
-    expect(gate.filter((x) => x.buffer && x.buffer.type !== 'uniform')).toHaveLength(7)
+    expect(gate.filter((x) => x.buffer && x.buffer.type !== 'uniform')).toHaveLength(8)
   })
 
   it('results that no pass wrote are refused, never read as zeros', async () => {
     const { c } = await card()
-    await expect(c.batch([{ plan: translation(5), tau: 0.01 }])).rejects.toThrow('the masks of output 0 of the batch covered 0 rows of 1080')
+    await expect(c.batch([job(translation(5))])).rejects.toThrow('the masks of output 0 of the batch covered 0 rows of 1080')
   })
 
   it('a pass that covered part of the frame is refused', async () => {
     const { c, words } = await card()
-    words.set([H, H, H - 16], DONE)
-    await expect(c.batch([{ plan: translation(5), tau: 0.01 }])).rejects.toThrow('the windows of output 0 of the batch covered 1064 rows')
+    fill(words, [true])
+    words[DONE + 2] = H - 16
+    await expect(c.batch([job(translation(5))])).rejects.toThrow('the windows of output 0 of the batch covered 1064 rows')
+    // a frame's pass not run on its first output, or run on another
+    fill(words, [true])
+    words[DONE + 5] = 0
+    await expect(c.batch([job(translation(5))])).rejects.toThrow('the heldRows of output 0 of the batch covered 0 rows of 1080')
+    fill(words, [true])
+    await c.batch([job(translation(5))])
+    fill(words, [false])
+    words[DONE + 4] = H
+    await expect(c.batch([job(translation(5))])).rejects.toThrow('the follows of output 0 of the batch covered 1080 rows of 0')
   })
 
   it('cold, an output goes piece by piece, each awaited; measured, a batch of whole outputs is one submit and one read', async () => {
     const { c, words, calls } = await card()
-    for (let k = 0; k < MOST_OUTPUTS; k++) words.set([H, H, H], k * RESULT_WORDS + DONE)
-    words.set([1234, 5, 9], COUNT)
-    words.set([101, 3], MOST)
+    fill(words, [true])
+    words.set([1234, 5, 9, 77, 3], COUNT)
+    words.set([101, 3, 0, 40, 2], MOST)
     const maps = () => calls.filter((x) => x.startsWith('mapAsync')).length
-    const first = await c.batch([{ plan: translation(5), tau: 0.01 }, { plan: zoom(5), tau: 0.01 }])
-    expect(first).toEqual([{ bad: 1234, ghost: 5, apart: 9, badMost: 101, ghostMost: 3 }])
-    // the prepare, the pan, then each pass's first band of 64 rows and the rest of it
-    expect(c.stats.submits).toBe(2 + 3 * 2)
-    expect(maps()).toBe(8)
+    const first = await c.batch([job(translation(5)), job(zoom(5))])
+    expect(first).toEqual([{ bad: 1234, ghost: 5, apart: 9, stuck: 77, torn: 3, badMost: 101, ghostMost: 3, stuckMost: 40, tornMost: 2 }])
+    // the prepare, the pan, then each of the 7 passes' first band of 64 rows and the rest of it
+    expect(c.stats.submits).toBe(2 + 7 * 2)
+    expect(maps()).toBe(16)
     const plans = [translation(5), zoom(5), still(6), translation(6), translation(5)]
     // the zoom and the still lead have no reading yet: each alone in a batch of its own
-    expect(await c.batch(plans.map((plan) => ({ plan, tau: 0.01 })))).toHaveLength(1)
-    await c.batch([{ plan: zoom(5), tau: 0.01 }])
-    await c.batch([{ plan: still(6), tau: 0.01 }])
+    fill(words, [false])
+    expect(await c.batch(plans.map(job))).toHaveLength(1)
+    await c.batch([job(zoom(5))])
+    fill(words, [true])
+    await c.batch([job(still(6))])
     const before = c.stats.submits, mapped = maps()
-    expect(await c.batch(plans.map((plan) => ({ plan, tau: 0.01 })))).toHaveLength(5)
+    fill(words, [true, false, true, false, true])
+    expect(await c.batch(plans.map(job))).toHaveLength(5)
     expect(c.stats.submits - before).toBe(1)
     expect(maps() - mapped).toBe(1)
   })
 
   it('an engine of 8 slots: a batch writes 8 jobs at most before its submit', async () => {
     const { c, words } = await card(8)
-    for (let k = 0; k < MOST_OUTPUTS; k++) words.set([H, H, H], k * RESULT_WORDS + DONE)
-    await c.batch([{ plan: translation(5), tau: 0.01 }])
-    const many = Array.from({ length: 12 }, (_, k) => ({ plan: translation(k % 2 ? 5 : 6), tau: 0.01 }))
+    fill(words, [true])
+    await c.batch([job(translation(5))])
+    const many = Array.from({ length: 12 }, (_, k) => job(translation(k % 2 ? 5 : 6)))
+    fill(words, [true, true, true, true])
     expect(await c.batch(many)).toHaveLength(4)
   })
 
   it('(the review of 89b8971, 2) a card of bands of 13 rows: each pass in 84 dispatches, every row covered once', async () => {
     const { c, words, calls } = await card(32, 13)
-    for (let k = 0; k < MOST_OUTPUTS; k++) words.set([H, H, H], k * RESULT_WORDS + DONE)
+    fill(words, [true])
     const at = calls.length
-    await c.batch([{ plan: translation(5), tau: 0.01 }])
-    expect(calls.slice(at).filter((x) => x.startsWith('  dispatchWorkgroups 120 1')).length).toBe(3 * 84)
-    expect([c.stats.encoded.masks, c.stats.encoded.rows, c.stats.encoded.windows]).toEqual([84, 84, 84])
+    await c.batch([job(translation(5))])
+    expect(calls.slice(at).filter((x) => x.startsWith('  dispatchWorkgroups 120 1')).length).toBe(7 * 84)
+    expect([...FRAME, ...OUTPUT].map((k) => c.stats.encoded[k as keyof typeof c.stats.encoded])).toEqual([84, 84, 84, 84, 84, 84, 84])
     await expect(card(32, 0)).rejects.toThrow('a band of 0 rows')
   })
 
@@ -364,7 +421,66 @@ describe('the card on a made-up device', () => {
     const n = made.filter((m) => !m.destroyed).length
     c.destroy()
     expect(made.filter((m) => !m.destroyed).length).toBe(n - 5)
-    await expect(c.batch([{ plan: translation(5), tau: 0.01 }])).rejects.toThrow('destroyed')
+    await expect(c.batch([job(translation(5))])).rejects.toThrow('destroyed')
     expect(c.bytes).toBe(2 * W * H * 4 + MOST_OUTPUTS * RESULT_WORDS * 4 + CAP * 256 + 16 * CAP)
+  })
+
+  it('the follows\' buffer: made at the first batch for its shot\'s moving tracks, made again larger for more, freed with the card', async () => {
+    const { c, words, made } = await card()
+    const fixed = c.bytes
+    fill(words, [true])
+    await c.batch([job(translation(5))])
+    expect(c.bytes - fixed).toBe(wordsOf(1) * 4)
+    // a shot of two moving tracks (the made-up translation plan's second reading is a zoom): a larger buffer, and its
+    // first output prepares its frame again, since the follows word went with the old one
+    const two: Shot = { tracks: [SHOT.tracks[0]!, { ...SHOT.tracks[0]!, model: 'similarity', matrices: Float64Array.from({ length: 108 }, (_, i) => [1 + 0.01 * Math.floor(i / 9), 0, -3, 0, 1 + 0.01 * Math.floor(i / 9), -1, 0, 0, 1][i % 9]!) }], count: 12 }
+    const prepares = c.stats.encoded.prepare
+    fill(words, [true])
+    await c.batch([{ ...job(translation(5)), shot: two }])
+    expect(c.bytes - fixed).toBe(wordsOf(2) * 4)
+    expect(c.stats.encoded.prepare).toBe(prepares! + 1)
+    const live = made.filter((m) => !m.destroyed).length
+    c.destroy()
+    expect(made.filter((m) => !m.destroyed).length).toBe(live - 6)
+  })
+
+  it('a batch is of one shot, with MOST_MOVING moving tracks at most', async () => {
+    const { c } = await card()
+    await expect(c.batch([job(translation(5)), { ...job(translation(5)), shot: { ...SHOT } }])).rejects.toThrow('one shot')
+    const nine: Shot = { tracks: Array.from({ length: 9 }, () => SHOT.tracks[0]!), count: 12 }
+    await expect(c.batch([{ ...job(translation(5)), shot: nine }])).rejects.toThrow('9 moving tracks, over 8')
+  })
+
+  it('(the review of step 4, a) a batch that throws while it is encoded leaves no frame known: the next prepares it again', async () => {
+    const { c, words } = await card(32, undefined, fast())
+    fill(words, [true])
+    await c.batch([job(translation(5))])
+    const prepares = c.stats.encoded.prepare!
+    // frame 6 prepared in the same submit as an output that reads a frame not in the store: its encoding throws, the
+    // submit is never made, and P still holds frame 5
+    const bad = translation(6)
+    bad.candidates = [{ ...bad.candidates[0]!, m: 40 }]
+    await expect(c.batch([job(translation(6)), job(bad)])).rejects.toThrow('frame 40 is not in the store')
+    expect(c.stats.encoded.prepare).toBe(prepares + 1)
+    fill(words, [true])
+    await c.batch([job(translation(6))])
+    expect(c.stats.encoded.prepare).toBe(prepares + 2)
+    // (the failed batch's follows was encoded too, never run)
+    expect(c.stats.encoded.follows).toBe(3)
+  })
+
+  it('(the review of step 4, a) a batch that throws after its prepare ran (a card that does not pack): the next prepares its frame again', async () => {
+    const { c, words } = await card(32, undefined, slow())
+    fill(words, [true])
+    await c.batch([job(translation(5))])
+    const prepares = c.stats.encoded.prepare!
+    // frame 6's prepare goes alone and runs (P now holds frame 6), then its output's encoding throws
+    const bad = translation(6)
+    bad.candidates = [{ ...bad.candidates[0]!, m: 40 }]
+    await expect(c.batch([job(bad)])).rejects.toThrow('frame 40 is not in the store')
+    expect(c.stats.submits).toBeGreaterThan(0)
+    fill(words, [true])
+    await c.batch([job(translation(5))])
+    expect(c.stats.encoded.prepare).toBe(prepares + 2)
   })
 })

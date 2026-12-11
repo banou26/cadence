@@ -1,0 +1,155 @@
+/** What the host gives the gate's follows and stuck passes (slice 6, step 5; tabgate1 design 2.2 (9), (10)): which
+ * tracks move, each moving track's step from a source frame to its neighbours (evaluate._follows), each one's reading
+ * of an output and the pixels it moves REACH px or more (evaluate.stuck's `far`), laid out in the gate's word buffer
+ * (src/wgsl/gate.wgsl `follow`). Everything here is decided from the matrices in doubles, as the reference decides it;
+ * the card reads it. Pure: no card. */
+
+import type { Matrix, Track } from '../record/track.ts'
+import type { Plan } from '../render/host.ts'
+
+import { H, positions, W } from '../host.ts'
+import { matrixOf, moves, readingOf } from '../record/track.ts'
+import { moveOf, positionsOf, rectOf, separable, sxOf, syOf } from '../render/host.ts'
+import { MOVE_WORDS, writeMove } from '../render/index.ts'
+
+/** evaluate.REACH, ALONE */
+export const REACH = 2
+export const ALONE = 6
+/** The moving tracks the follows word holds: four bits a track (gate.wgsl). */
+export const MOST_MOVING = 8
+/** Outputs and source frames a batch holds at most, each with its own records (card.ts MOST_OUTPUTS). */
+export const SLOTS = 64
+
+/** The shot as these passes need it: every track's matrices, and its length in frames. */
+export type Shot = { tracks: Track[], count: number }
+
+/** render.moves of every track: the indices of those whose matrices change over the shot (ev:336). */
+export const movingOf = (tracks: Track[]) => tracks.flatMap((t, i) => (moves(t) ? [i] : []))
+
+/** evaluate._follows's step of a track from frame n to frame m (ev:338): M(m) M(n)^-1. */
+export const stepOf = (track: Track, n: number, m: number): Matrix => readingOf(track, m, matrixOf(track, n))
+
+/** evaluate.stuck's `far` at pixel (x, y) under `a`, as the reference writes it (ev:375, 381-382): geometry.grid's
+ * position less the pixel's, squared and summed in doubles, against REACH ** 2. torch squares by a product (pow by 2). */
+export const farAt = (a: Matrix, x: number, y: number) => {
+  const d = a[6]! * x + a[7]! * y + a[8]!
+  const dx = (a[0]! * x + a[1]! * y + a[2]!) / d - x, dy = (a[3]! * x + a[4]! * y + a[5]!) / d - y
+  return dx * dx + dy * dy >= REACH * REACH
+}
+
+/** The first index of `sorted` (ascending) where `ok` holds, `ok` false then true along it. */
+const firstOf = (sorted: Float64Array, ok: (v: number) => boolean) => {
+  let lo = 0, hi = sorted.length
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1
+    if (ok(sorted[mid]!)) hi = mid
+    else lo = mid + 1
+  }
+  return lo
+}
+
+/** `farAt` of every pixel under a separable `a`, as integers the card compares: a column's square depends on the column
+ * alone and a row's on the row, so `far` is the double sum of the two reaching REACH ** 2. The card cannot add doubles,
+ * so `cols[x]` counts the columns whose square is under column x's and `rows[y]` the columns whose square, with row y's,
+ * stays under REACH ** 2: those are the smallest (the sum grows with either square), and (x, y) is far exactly when
+ * cols[x] >= rows[y]. Exact where rounding makes some columns far and others not (`farAt` of each pixel, by the tests). */
+export const farOf = (a: Matrix, [h, w]: [number, number] = [H, W]) => {
+  if (!separable(a)) throw new Error('far: the integers are for a separable move')
+  const sq = (d: number) => d * d
+  const dx = Float64Array.from({ length: w }, (_, x) => sq(sxOf(a, x) - x))
+  const dy = Float64Array.from({ length: h }, (_, y) => sq(syOf(a, y) - y))
+  const sorted = Float64Array.from(dx).sort()
+  const cols = Uint32Array.from(dx, (v) => firstOf(sorted, (s) => s >= v))
+  const rows = Uint32Array.from(dy, (e) => firstOf(sorted, (s) => s + e >= REACH * REACH))
+  return { cols, rows }
+}
+
+// ---- the gate's word buffer (gate.wgsl `follow`), in u32 words
+
+/** A record: [0] a flag (stuck: the lead, read from the moved picture), [1] separable (positions or far's integers
+ * follow the record), [2] and [3] their offsets in the buffer, then the move as render.wgsl's Move. */
+export const RECORD = 4 + MOVE_WORDS
+/** A separable move's positions: every column's bilinear read, every row's, whether each lies inside (render.wgsl's
+ * `positions`, host.ts `Positions`), as floats. */
+export const POSITIONS = 2 * (W + H)
+/** A follows record (a moving track to one neighbour) with room for its positions, and a stuck record (a moving track
+ * at an output) with room for far's integers. */
+export const FRAME_RECORD = RECORD + POSITIONS
+export const OUTPUT_RECORD = RECORD + W + H
+/** The follows word of every pixel first (W x H), then the identity's positions, then SLOTS source frames' records (two
+ * neighbours by the moving tracks), then SLOTS outputs' records. */
+export const IDENT = W * H
+const FRAMES = IDENT + POSITIONS
+const outputsAt = (moving: number) => FRAMES + SLOTS * 2 * moving * FRAME_RECORD
+export const frameAt = (slot: number, moving: number) => FRAMES + slot * 2 * moving * FRAME_RECORD
+export const outputAt = (slot: number, moving: number) => outputsAt(moving) + slot * moving * OUTPUT_RECORD
+/** The buffer's words for `moving` moving tracks. */
+export const wordsOf = (moving: number) => outputsAt(moving) + SLOTS * moving * OUTPUT_RECORD
+
+const views = (words: number) => {
+  const b = new ArrayBuffer(words * 4)
+  return { u: new Uint32Array(b), f: new Float32Array(b), i: new Int32Array(b) }
+}
+
+/** The identity's positions (what interval_residual reads frame m with at a pixel's own place), at IDENT. */
+export const identityWords = () => {
+  const { f } = views(POSITIONS)
+  f.set(positions(W), 0)
+  f.set(positions(H), W)
+  f.fill(1, W + H)
+  return f
+}
+
+const positionsInto = (f: Float32Array, at: number, a: Matrix) => {
+  const p = positionsOf(a, [H, W])
+  f.set(p.xs, at)
+  f.set(p.ys, at + W)
+  f.set(Float32Array.from(p.inX), at + W + H)
+  f.set(Float32Array.from(p.inY), at + 2 * W + H)
+}
+
+/** Frame n's follows records, to be written at `at` (frameAt): for its neighbours n - 1 then n + 1, each moving track's
+ * step as a move, with its positions where it is separable (else the card reads per pixel in float32, class 2). A
+ * neighbour past the shot's ends is left out by the card (gate.wgsl `before`, `after`), its records unread. */
+export const frameWords = (shot: Shot, moving: number[], n: number, at: number) => {
+  const T = moving.length
+  const { u, f, i } = views(2 * T * FRAME_RECORD)
+  ;[n - 1, n + 1].forEach((m, j) => {
+    if (m < 0 || m >= shot.count) return
+    moving.forEach((k, s) => {
+      const o = (j * T + s) * FRAME_RECORD
+      const step = stepOf(shot.tracks[k]!, n, m)
+      const sep = separable(step)
+      u[o + 1] = sep ? 1 : 0
+      u[o + 2] = at + o + RECORD
+      writeMove(u, f, i, o + 4, moveOf(step))
+      if (sep) positionsInto(f, o + RECORD, step)
+    })
+  })
+  return u
+}
+
+/** An output's stuck records, to be written at `at` (outputAt): each moving track's reading of frame n at the output's
+ * instant (ev:378, the matrix `_readings` keeps, the same as the plan's), flagged when it is the lead (its moved frame
+ * is the engine's moved picture); where separable its rectangle (render.shows) and far's integers, else the card
+ * decides both per pixel in float32 (class 2). */
+export const outputWords = (shot: Shot, moving: number[], plan: Plan, at: number) => {
+  const T = moving.length
+  const { u, f, i } = views(T * OUTPUT_RECORD)
+  moving.forEach((k, s) => {
+    const o = s * OUTPUT_RECORD
+    const a = readingOf(shot.tracks[k]!, plan.n, plan.samples[k]!)
+    const sep = separable(a)
+    u[o] = k === plan.leadTrack ? 1 : 0
+    u[o + 1] = sep ? 1 : 0
+    u[o + 2] = at + o + RECORD
+    u[o + 3] = at + o + RECORD + W
+    writeMove(u, f, i, o + 4, moveOf(a), sep ? rectOf(a, [H, W]) : undefined)
+    if (sep) {
+      const far = farOf(a)
+      u.set(far.cols, o + RECORD)
+      u.set(far.rows, o + RECORD + W)
+    }
+  })
+  return u
+}

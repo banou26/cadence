@@ -1,10 +1,13 @@
 // A line-for-line model of the reference's REAL code on level-free rows (written by the review of policy.ts,
 // policy1-review, 2026-12-12): evaluate-GE.py `made_up` with its hold (pending, flush, unshow, put, the write delay,
-// `taken` kept until the next change), cli-GE.py `_attempt` (problem, edged, nothing to gain; the fallback is left out:
-// held_share 1.0 never fires) and `choose` (the first attempt with no change read alone, the second with `local` only
-// when the first converts over the share dragged). The words are copied from cli-GE.py by hand, not imported from
-// policy.ts, so the model is independent of the port. It equals the real default run (meta.json D) on 283 of 283
-// (policy-model.test.ts). Faults (Input.fault) are the tab's own and not modelled.
+// `taken` kept until the next change), cli-GE.py `_attempt` (problem, edged, the fallback, nothing to gain) and
+// `choose` (the first attempt with no change read alone, the second with `local` only when the first converts over the
+// share dragged). The words are copied from cli-GE.py by hand, not imported from policy.ts, so the model is
+// independent of the port. It equals the real default run (meta.json D) on 283 of 283
+// (policy-model.test.ts), where held_share 1.0 never fires. The fallback is cli._fallback with the lead's count (12 Dec
+// 2026), not the reference's: the outputs between source frames (at no whole instant) held, over `heldShare` of all of
+// them; an output held at a whole instant is in neither number (the reference counts every output in both), and the
+// words name that count. Its `held_run` is not modelled. Faults (Input.fault) are the tab's own and not modelled.
 import type { Counts, Row } from '../../src/gate/moved.ts'
 import type { Act, Edge, Input, Policy } from '../../src/gate/policy.ts'
 
@@ -208,11 +211,20 @@ const problem = (made: Made, pol: P) => {
   return whole > WHOLE ? `made up ${pyPercent(whole, 2)} of the frame, over ${pyPercent(WHOLE, 1)}` : null
 }
 
-/** cli._attempt for one moved piece (check True), the fallback never. */
+/** cli._fallback(made['held'], drawn, pol) with the lead's count (see the head of this file): the held outputs between
+ * source frames, over `heldShare` of the outputs between source frames. */
+const _fallback = (held: readonly number[], outs: readonly Input[], pol: P) => {
+  const between = outs.filter((o) => o.t !== Math.floor(o.t)).length
+  if (!between) return null
+  const marked = new Set(held.filter((t) => t !== Math.floor(t))).size
+  return marked > pol.heldShare * between ? `${marked} of its ${between} outputs between source frames held, over ${pyPercent(pol.heldShare, 0)}` : null
+}
+
+/** cli._attempt for one moved piece (check True): problem, edged, the fallback, then nothing to gain. */
 export const attemptOf = (count: number, outs: readonly Input[], pol: P, local: boolean, tau: number) => {
   const made = madeUp(count, outs, pol, local, true, tau)
   const edged = pol.edge === 'shot' ? made.flagged.values().next().value ?? null : null
-  let wrong = problem(made, pol) ?? edged
+  let wrong = problem(made, pol) ?? edged ?? _fallback(made.held, outs, pol)
   if (!wrong) {
     const m0 = 0.0 + made.scores.moved! * made.rows.length, m1 = made.asMoved ? made.asMoved.rows : made.rows.length
     if (m1 && m0 / m1 < IDENTITY) wrong = `it changes ${pyPercent(m0 / m1, 2)} of the picture, under ${pyPercent(IDENTITY, 1)}: nothing to gain`

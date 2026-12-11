@@ -36,8 +36,8 @@ export type Act = 'keep' | 'skip' | 'shot'
  * 'shot' one carried over two frame pairs, `carried lasting`), 'dragged' (as 'skip' each change of source frame taken
  * back, in a shot over the share dragged or in every shot with `dragEverywhere`; as 'shot' the share over the shot).
  * `edgeDeep`: the edge counts from this depth, px. `heldShare`: the fallback (the lead's rule; Infinity: never): a shot
- * whose held outputs, EVERY one (whole instants held at the edge too), number MORE than this share of its outputs
- * between source frames plays as the original.
+ * plays as the original when MORE than this share of its outputs between source frames (at no whole instant) are held.
+ * Both numbers count those outputs only: an output held at a whole instant (only the edge holds one) is not counted.
  * The fill at the edge (cli `fill`: the frame's own edge or the neighbours') and the hold of the track at its end knots
  * (cli `ends`) change PIXELS, not this decision: they are the renderer's and the track's (step 10), not read here.
  * The reference's `held_run` (a run of held outputs that falls back) is never on there and is not ported: `run` is
@@ -50,8 +50,8 @@ export const TODAY: Policy = {
   edge: 'keep', blob: 'shot', stuck: 'shot', torn: 'shot', carried: 'shot', dragged: 'shot', edgeDeep: 8,
   heldShare: Infinity, dragEverywhere: false,
 }
-/** The lead's candidate of 12 Dec 2026: every check holds, the edge from 8 px, and a shot with more outputs held than
- * half of its outputs between source frames plays as the original. */
+/** The lead's candidate of 12 Dec 2026: every check holds, the edge from 8 px, and a shot with more than half of its
+ * outputs between source frames held plays as the original. */
 export const DEFAULT: Policy = {
   edge: 'skip', blob: 'skip', stuck: 'skip', torn: 'skip', carried: 'skip', dragged: 'skip', edgeDeep: 8,
   heldShare: 0.5, dragEverywhere: false,
@@ -111,8 +111,9 @@ export const heldFor = (row: Row, p: Policy) => {
 /** cli._taken: the words of a change of source frame read alone as taken back, or undefined. */
 export const takenSays = (taken: number, judged: number) =>
   judged >= DRAG_JUDGED && taken > DRAGGED * judged ? `${taken} of the ${judged} motions at this change of frame are taken back by the next frame, over ${pyPercent(DRAGGED, 0)}` : undefined
-/** The fallback's words: every output held, against the outputs between source frames (the lead's count). */
-export const fallbackSays = (held: number, between: number, share: number) => `${held} outputs held, over ${pyPercent(share, 0)} of its ${between} outputs between source frames`
+/** The fallback's words (the lead's count): the held outputs between source frames (at no whole instant), of all the
+ * outputs between source frames. An output held at a whole instant is in neither number. */
+export const fallbackSays = (held: number, between: number, share: number) => `${held} of its ${between} outputs between source frames held, over ${pyPercent(share, 0)}`
 
 /** Why an output is held. 'fault': the card's dragged pair was wrong there (`Input.fault`). */
 export type Held = { k: number, t: number, check: Check | 'fault', why: string, row?: Row }
@@ -248,7 +249,9 @@ const attemptOf = (count: number, tau: number, outputs: readonly Input[], p: Pol
     run = marked.has(o.t) || (run && isWhole(o.t)) ? run + 1 : 0
     longest = Math.max(longest, run)
   }
+  // the fallback's two numbers: the outputs between source frames, and the held ones among them
   const between = outputs.filter((o) => !isWhole(o.t)).length
+  const heldBetween = held.filter((h) => !isWhole(h.t)).length
   // cli._attempt: problem(made, policy), then edged(); a stop always has words here (its row's patch is the scores', its
   // edge is `edge`), so nothing to gain is never asked after one. `refuse`: the check set to 'shot' that refused it.
   const patch = patchFor(scores, p)
@@ -258,8 +261,8 @@ const attemptOf = (count: number, tau: number, outputs: readonly Input[], p: Pol
     : edge ? ['edge', edge]
     : [undefined, changes !== undefined && changes < IDENTITY ? gainSays(changes) : undefined]
   if (at !== undefined && wrong === undefined) throw new Error('the stop fired and the scores pass')
-  const fell = wrong === undefined && between > 0 && held.length > p.heldShare * between
-  const why = wrong ?? (fell ? fallbackSays(held.length, between, p.heldShare) : undefined)
+  const fell = wrong === undefined && between > 0 && heldBetween > p.heldShare * between
+  const why = wrong ?? (fell ? fallbackSays(heldBetween, between, p.heldShare) : undefined)
   const base = { stop: at === undefined ? undefined : rows.length - 1, at, refuse, rows, scores, held, aside, run: longest, local, fell }
   if (why === undefined) return { verdict: 'moved', why: 'moved', lines: [], ...base }
   const lines = [`moved ruled out: ${why}`, ...(scores['carried lasting'] > CARRIED ? [DOOR] : [])]

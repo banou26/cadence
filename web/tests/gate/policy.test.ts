@@ -203,18 +203,23 @@ describe('the end of a shot', () => {
     const half = run(blobs(between.length / 2), { ...all('skip'), heldShare: 0.5 })
     expect([half.verdict, half.fell, half.held.length]).toEqual(['moved', false, 20])
     const over = run(blobs(between.length / 2 + 1), { ...all('skip'), heldShare: 0.5 })
-    expect([over.verdict, over.fell, over.refuse, over.why]).toEqual(['repeat', true, undefined, 'refused: 21 outputs held, over 50% of its 40 outputs between source frames'])
+    expect([over.verdict, over.fell, over.refuse, over.why]).toEqual(['repeat', true, undefined, 'refused: 21 of its 40 outputs between source frames held, over 50%'])
     // DEFAULT is the lead's candidate: the same
     expect(run(blobs(21), DEFAULT).fell).toBe(true)
     // the longest run: held outputs and the whole instants among them
     expect(half.run).toBe(25)
   })
-  it('the fallback counts every held output, whole instants held at the edge too, against the outputs between source frames', () => {
-    // 20 of the 40 between source frames held (exactly half) and one whole instant held at its edge: 21 > 20
+  it('the fallback counts the held outputs between source frames only: one held at a whole instant is not counted', () => {
+    // 20 of the 40 between source frames held (exactly half) and one whole instant held at its edge: not over half
     const bare: Edge = { bare: [16, 40, 8], pieces: [] }
     const d = run({ ...blobs(20), 12: { edge: bare } }, { ...all('skip'), heldShare: 0.5 })
     expect([d.held.length, d.held.filter((h) => h.t === Math.floor(h.t)).length]).toEqual([21, 1])
-    expect([d.verdict, d.fell, d.why]).toEqual(['repeat', true, 'refused: 21 outputs held, over 50% of its 40 outputs between source frames'])
+    expect([d.verdict, d.fell, d.why]).toEqual(['moved', false, 'moved'])
+    // 21 of the 40 held: it falls back with or without the whole instant held
+    for (const more of [{}, { 12: { edge: bare } }] as Record<number, { edge: Edge }>[]) {
+      const o = run({ ...blobs(21), ...more }, { ...all('skip'), heldShare: 0.5 })
+      expect([o.verdict, o.fell, o.why]).toEqual(['repeat', true, 'refused: 21 of its 40 outputs between source frames held, over 50%'])
+    }
   })
   it('every output between source frames held: nothing to gain, the shot plays as the original (no fallback)', () => {
     const d = run(blobs(between.length), DEFAULT)
@@ -420,8 +425,9 @@ describe.skipIf(!NAMES.length)('the reference\'s derivation (policy.py derive, C
     expect(differ).toEqual([])
   })
 
-  it('the lead\'s candidate (the ends not held, the fallback over half): 253 convert before it, 13 fall back, 240 left', () => {
+  it('the lead\'s candidate (the ends not held, the fallback over half): 253 convert before it, 12 fall back, 241 left', () => {
     const fell: string[] = []
+    const counts: string[] = []
     const by: Record<string, number> = {}
     let before = 0, left = 0, today = 0
     for (const name of NAMES) {
@@ -432,13 +438,18 @@ describe.skipIf(!NAMES.length)('the reference\'s derivation (policy.py derive, C
         if (c.kind === 'converted') today++
         for (const h of d.held) by[h.check] = (by[h.check] ?? 0) + 1
       }
+      const ts = inputsOf(c).map((o) => o.t)
+      const between = ts.filter((t) => t !== Math.floor(t)).length
+      const heldBetween = d.held.filter((h) => h.t !== Math.floor(h.t)).length
+      if (d.fell || name === '1901-479') counts.push(`${name}${d.fell ? '' : ' (converts)'}: ${heldBetween} of ${between} between source frames held, ${d.held.length - heldBetween} at whole instants`)
       if (d.fell) fell.push(name)
       if (d.verdict === 'moved') left++
     }
-    console.log(`the lead's candidate: ${before} convert before the fallback (${today} of them converted today), held ${JSON.stringify(by)}, ${fell.length} fall back (${fell.join(', ')}), ${left} left`)
-    expect([before, today, left]).toEqual([253, 193, 240])
+    console.log(`the lead's candidate: ${before} convert before the fallback (${today} of them converted today), held ${JSON.stringify(by)}, ${fell.length} fall back (${fell.join(', ')}), ${left} left\n${counts.join('\n')}`)
+    expect([before, today, left]).toEqual([253, 193, 241])
     expect(by).toEqual({ edge: 290, blob: 3, stuck: 52, carried: 111, dragged: 1367 })
-    expect(fell).toEqual(['1899-528', '1900-417', '1901-319', '1901-36', '1901-377', '1901-479', '1901-480', '1901-685', '1903-677', '1904-410', '1904-493', '1904-539', '1904-720'])
+    expect(fell).toEqual(['1899-528', '1900-417', '1901-319', '1901-36', '1901-377', '1901-480', '1901-685', '1903-677', '1904-410', '1904-493', '1904-539', '1904-720'])
+    expect(counts).toContain('1901-479 (converts): 16 of 32 between source frames held, 2 at whole instants')
   })
 })
 

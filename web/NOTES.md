@@ -4998,3 +4998,115 @@ PC was shared all night); the simulation's card (a piece's time a fixed part and
 as the integrated GPU's own; that the 10 to 17% more awaited submits on the integrated GPU cost nothing in play (their
 time not measured beside the player); a 0 ms reading of a whole masks pass would still turn packing on; spanOf's
 bands are sized by rows, up to 15 rows of work over their estimate; the one uncaptured red of tests/gate on the Mac.
+
+### The verification of the costs repair (costs2, 2026-12-12, from 05:03 JST)
+
+The verifier's three findings and two notes on costs1's repair, each checked first (its worktree and test files are
+gone: the tests are written again from its proofs). Scratch, red runs, mutants and the simulation's table in
+out/agents/costs2/; card runs in out/agents/costs2/card/. THE RULE ABOVE THE OTHERS, as the lead gave it: on the
+integrated GPU the cost model never makes a submit longer than f9e6436's learn would on the same readings; where that
+and the ageing of a stall cannot both be had, the first is kept. The 5090 and the PC were shared with other work.
+
+1. A COST OF -Infinity (real; REPAIRED, 97a3ad0). With every piece of the window under 8 rows of a 16-row kind,
+   `seen` held none (16 rows of work over 2.25 x 7), `ms` was Math.max() = -Infinity and the bands 1 row for good.
+   RED first (red-1-on-a392789.txt): an 8-track shot's first 8-row piece read 36 ms cold gave `seen` [] and
+   `ms` null in the cost's JSON; one 64-row follows reading of 300 ms gave bands of 6 rows and then the same. NOW
+   `learn` always counts the readings of the cost's own piece (`r === most`), and `packsOf` the same. Tests
+   (card.test.ts, "(the verification of the second repair of step 8a) the costs"): 5 to 8 tracks, a cold first piece
+   of 36 or 49 ms: every cost a number after every reading, whole bands again on a card that packs; such a cost kept,
+   the next attempt of 8 tracks goes in batches of several outputs; a 64-row follows reading of 300 ms and a whole
+   masks reading of 5000 ms age out on the 5090 with packing on at every piece.
+   AND THE RANKED RULE, which costs1's repair broke on its own (RED first, red-1: in the stalls, zeros, steps and moving
+   strip models card.ts made bands longer than f9e6436's from the same readings, 4 in the first case tried, stalls on
+   follows, seed 1; the moving strip
+   of 5 times the cost, the verifier's note, longest 99.5 ms against 48.1): each cost now keeps `floor`, f9e6436's cost
+   of the same readings (the largest piece ever, its last RECENT readings), and on a card that does not pack `perRow`
+   prices by the slower of the two. So on the integrated GPU no band is ever longer than f9e6436's (test: four models
+   of readings on follows, masks and rows, 4 seeds, 12 frames each, 0 bands over), and WHAT IS LOST there: a stall that
+   cut a pass in bands stands for good, as in f9e6436 (costs1's test of the 70 ms masks stall now holds the bands at
+   f9e6436's 462 rows; an 8-track shot whose first piece read 36 ms cold stays in bands of 6 rows on that device, the
+   verifier's 411 awaited submits an output, as f9e6436). On the 5090 (it packs) the stall ages out as in costs1.
+2. A 0 ms READING TURNED THE INTEGRATED GPU'S PACKING ON (real; REPAIRED, 97a3ad0). The yes read the fastest of
+   `seen`, so after [4.6, 4.4, 60] whole, a 539-row piece of 0 ms said yes (RED first). NOW the yes is by the typical
+   piece, the median of `seen` (the upper one, as `estOf` takes it), priced at H; and the no needs two pieces or more
+   of `seen` over PACK_UNIT as read, every one of them (else the word is kept): a stall left alone in `seen` by the
+   tails after it stopped the 5090's packing, and so, by `floor`, the ageing of the stall too. Tests: the 539-row
+   0 ms piece after the stall, then 20 whole passes of 4.4: no packing at any step; a 0 ms whole pass after two of
+   4.6 and 4.4: no; a 0 ms reading 1 in 40 of every piece over 400 passes, 4 seeds: no packing at any piece (the
+   verifier: 85 to 141 packed readings on costs1's code). THE PRICE: after a stall the 5090 packs again after two fast
+   pieces, not one (5d56d17's test now says two). NOT REPAIRED, as in f9e6436: a cost of one or two readings of which
+   the upper median is 0 says yes (the device's first whole masks reading of 0 ms, or its first 64-row piece then a
+   0 ms 1,016-row one); the integrated GPU's masks pass reads 4 to 5 ms.
+3. EIGHT MUTANTS NO TEST CAUGHT (real; TAKEN, 97a3ad0, 762bda0). Tests: a fresh cost (64 rows of 0.3 ms, the rest of
+   4.2) does not pack on the integrated GPU, one piece a submit; the yes at PACK_UNIT less a step and not 0.001 over;
+   the no kept at PACK_UNIT, given at 0.01 over; 600-row pieces of 0.9 ms (1.69 priced whole) keep the yes; 6-row
+   pieces of 1.5 ms end it; CLOSE at its edge (64 rows of a 144-row cost count, 50 do not); a cost made by hand, its
+   `seen` in card.ts's cost and in `floor`; each kind's pricing (the 14 kinds by 16 rows, cells, tiles and jobs by
+   rows). MUTANTS (out/agents/costs2/mutants.py, every unit test under tests/gate on each; mutants.txt, then
+   mutants-N2-N6-N10.txt): the verifier's 22 written again on this code, ALL RED (V2, V3, V9, V10, V11, V12, V13 and
+   V16 among them); mine on the repair, 11: the largest piece's readings not always counted, in `seen` and in the
+   word's; no floor; the floor on a card that packs; the floor restarted by a smaller piece, keeping every reading, a
+   hand-made cost's floor forgotten, by the cost's rows; the yes by the fastest; the no from one reading; the typical
+   the lower median: ALL RED (three after tests added for them).
+
+NOTES OF THE VERIFICATION:
+- 16 or more 0 ms readings give a whole pass (157 ms on the integrated GPU). CHECKED, NOT REPAIRED: in my model
+  (30 readings of 0, then the card) f9e6436, 5d56d17 and card.ts all reach 159.2 ms (160.4 with idle rows as work).
+  Not learning a 0 ms reading would leave the 5090's passes that read 0 (half the masks readings in the prints)
+  unmeasured. It needs a clock that reads 0 for a 9 ms piece; a pre-existing risk, for the lead.
+- RECENT counts readings, not frames: about one frame of bands on the integrated GPU's follows. A costly strip that
+  moves can fall out of the window as the bands reach it again: on costs1's code the 5 times strip read 99.5 ms
+  (f9e6436 48.1); with `floor` 48.1.
+
+THE SIMULATION (card.test.ts as costs1 wrote it, 8 seeds, 400 frames, follows of 156 ms a frame; six models added
+from the verification; the added ones held on the longest only, since the two learns make other bands and so other
+readings, and one seed's p99 of the 5 times strip with idle rows as work read 37.70 against 37.68). Longest band of
+the 8 seeds; range of the seeds' p99, ms (sim-table.md):
+
+| noise | f9e6436 | 5d56d17 | now | f9e6436 p99 | 5d56d17 p99 | now p99 | pieces a frame f9e6436 / now |
+|---|---|---|---|---|---|---|---|
+| 10% | 34.4 | 35.3 | 33.9 | 30.3 to 34.3 | 34.2 to 34.9 | 29.6 to 29.9 | 6.0 to 6.0 / 6.2 to 6.4 |
+| 30% | 45.4 | 51.5 | 45.4 | 31.3 to 44.4 | 43.4 to 50.4 | 29.9 to 30.6 | 5.0 to 7.0 / 7.5 to 7.5 |
+| 50% | 66.1 | 86.9 | 65.9 | 31.3 to 42.8 | 60.7 to 75.0 | 30.3 to 31.1 | 6.0 to 8.0 / 8.4 to 8.5 |
+| a shared card, +30% | 79.0 | 87.9 | 71.2 | 63.5 to 74.5 | 71.5 to 79.7 | 55.0 to 57.8 | 6.0 to 7.0 / 9.9 to 10.5 |
+| a shared card, +60% | 75.1 | 84.5 | 66.9 | 52.6 to 70.9 | 67.5 to 77.4 | 43.7 to 45.5 | 7.0 to 9.0 / 11.5 to 11.9 |
+| twice as slow from frame 100, 50% | 86.0 | 140.5 | 65.9 | 62.5 to 85.4 | 91.9 to 138.6 | 29.4 to 29.8 | 6.0 to 8.0 / 15.7 to 15.9 |
+| a strip of 100 rows 5 times the cost, moving 7 rows a frame, 10% | 48.1 | 99.9 | 48.1 | 30.9 to 34.9 | 92.9 to 96.8 | 30.8 to 34.3 | 25.0 to 28.0 / 27.2 to 29.1 |
+| a strip of 100 rows 3 times the cost, moving 7 rows a frame, 10% | 67.1 | 67.8 | 56.3 | 60.0 to 65.8 | 63.4 to 66.2 | 31.6 to 37.2 | 5.0 to 6.0 / 15.3 to 16.4 |
+| the lower half 3 times the cost, 10% | 97.9 | 106.0 | 77.2 | 42.4 to 97.4 | 100.1 to 103.5 | 29.9 to 30.1 | 6.0 to 13.0 / 19.2 to 19.5 |
+| a ramp of 1 to 3 times over the frames, 30% | 133.0 | 135.8 | 45.4 | 87.5 to 121.9 | 106.8 to 124.4 | 29.4 to 29.7 | 5.0 to 7.0 / 15.6 to 15.7 |
+| 30 readings of 0, then the card, 10% | 159.2 | 159.2 | 159.2 | 32.4 to 36.4 | 35.7 to 36.4 | 29.7 to 30.1 | 4.7 to 5.6 / 5.8 to 6.0 |
+| a reading of 0 in 40, 10% | 34.9 | 124.8 | 34.9 | 29.9 to 33.2 | 34.7 to 35.8 | 29.6 to 29.9 | 6.0 to 6.0 / 6.1 to 6.3 |
+| idle rows as work: 10% | 35.8 | 35.8 | 34.6 | 30.6 to 35.7 | 33.2 to 35.8 | 30.2 to 30.3 | 6.0 to 6.0 / 6.9 to 7.0 |
+| idle rows as work: 30% | 47.8 | 54.2 | 47.8 | 33.1 to 45.1 | 44.6 to 51.1 | 30.1 to 30.3 | 5.0 to 7.0 / 7.8 to 7.9 |
+| idle rows as work: 50% | 66.6 | 83.0 | 66.6 | 31.3 to 41.7 | 60.6 to 75.5 | 31.0 to 31.3 | 6.0 to 8.0 / 8.8 to 9.1 |
+| idle rows as work: a shared card, +30% | 83.8 | 90.4 | 75.8 | 64.4 to 78.7 | 70.3 to 81.5 | 51.2 to 53.8 | 6.0 to 8.0 / 11.1 to 11.6 |
+| idle rows as work: a shared card, +60% | 83.7 | 83.8 | 69.1 | 52.2 to 78.7 | 63.1 to 76.3 | 32.8 to 44.3 | 7.0 to 9.0 / 12.5 to 15.6 |
+| idle rows as work: twice as slow from frame 100, 50% | 83.8 | 139.1 | 66.6 | 62.4 to 83.1 | 109.7 to 138.3 | 29.2 to 30.1 | 6.0 to 8.0 / 18.0 to 18.2 |
+| idle rows as work: a strip of 100 rows 5 times the cost, moving 7 rows a frame, 10% | 48.1 | 104.3 | 48.1 | 37.7 to 38.1 | 96.6 to 101.9 | 37.4 to 37.7 | 25.0 to 28.0 / 30.1 to 33.3 |
+| idle rows as work: a strip of 100 rows 3 times the cost, moving 7 rows a frame, 10% | 66.3 | 70.1 | 56.3 | 61.3 to 64.6 | 65.2 to 67.9 | 29.3 to 41.7 | 6.0 to 6.0 / 16.5 to 18.0 |
+| idle rows as work: the lower half 3 times the cost, 10% | 107.4 | 107.4 | 78.4 | 91.6 to 107.0 | 99.0 to 107.0 | 30.6 to 30.8 | 6.0 to 6.0 / 24.0 to 24.2 |
+| idle rows as work: a ramp of 1 to 3 times over the frames, 30% | 135.2 | 135.2 | 47.8 | 91.1 to 123.9 | 105.9 to 123.9 | 30.0 to 30.4 | 5.0 to 7.0 / 18.3 to 18.6 |
+| idle rows as work: 30 readings of 0, then the card, 10% | 160.4 | 160.4 | 160.4 | 33.2 to 38.3 | 35.7 to 38.3 | 30.3 to 30.6 | 4.7 to 5.6 / 6.5 to 6.5 |
+| idle rows as work: a reading of 0 in 40, 10% | 35.8 | 35.8 | 35.7 | 28.1 to 35.7 | 33.2 to 35.7 | 28.1 to 30.4 | 6.0 to 7.0 / 6.9 to 7.0 |
+
+RUNS. Mac (the tree of 97a3ad0): `npx vp test run --project unit` 791 passed, 26 skipped (50 files); tests/gate with
+CADENCE_GOLDEN=rows1-golden 1,254 passed, 1 skipped, twice; `npm run check` clean.
+CARD (banou-pc, shared: load 6 to 38 in attempt1, 35 falling to 5 in gate1; no timing line can be judged):
+- attempt1 (attempt.gpu.test.ts whole, the tree of 97a3ad0, 05:31 to 05:37): 23 passed; every row, pair, decision,
+  stop place and ledger held. The 5090's awaited submits an output, printed only: 1901-288 0.058; 1898-342 cold 2.000,
+  warmed 0.435.
+- gate1 (gate.gpu.test.ts WHOLE, AS ONE RUN, the same tree, 05:38 to 06:04, 1,534 s): 42 passed, 0 failed. Every
+  comparing case equal to the reference. The 5090's lines, numbers only: 1901-288 0.063 an output (line 0.1); the
+  attempts 1901-319 0.093 (allowed 0.119), 1902-162 0.089 (0.147), 1901-616 0.137 (0.220), 1903-812 0.110 (0.181),
+  1899-672 0.072 (0.139); a proof's cost 0.159, 0.167, 0.171 (PROOF_ALONE 0.5); bands of 13 on default 1.739, 1.815,
+  1.461 awaited submits an output (costs1's gate5: 1.870, 1.908, 1.583).
+- THE INTEGRATED GPU'S LONGEST SUBMIT (wall, card), against 100 ms: attempt1 1898-342 50.9 (49.7), stopped 41.7
+  (36.8), 1903-812 41.3 (37.7), stopped 42.2 (38.0); gate1 1903-812 48.1 (43.3), 1898-342 42.6 (39.8), in bands of 13
+  22.7 (16.8). costs1's runs: 37.4 to 63.0. Every one under 100 ms. Awaited submits on low-power: the attempts 298, 293,
+  1,463, 911 (costs1's attempt3: 295, 292, 1,405, 880); the gate 1,481 and 292 (gate5: 1,412 and 288), bands of 13
+  11,909 (the same). The floor costs 1 to 5% more awaited submits there than costs1's repair.
+
+NOT PROVEN: any timing line on an idle card; the simulation's card as the integrated GPU's own; a whole pass from a
+run of 0 ms readings (in every version); a cost of one or two readings, the upper of them 0, packing on the
+integrated GPU (as f9e6436).

@@ -139,26 +139,21 @@ describe('decide against the model on random shots', () => {
     }
     expect(n).toBe(30000)
   }, 60_000) // about 2 s alone, over 5 s beside the whole unit project
-  it('the fallback over half (the lead\'s count): everything both give is equal, but the words where nothing to gain is too', () => {
-    // decide asks nothing to gain before the fallback, the model (cli) after it: a shot refused for both has the
-    // model's fallback words and decide's nothing to gain, the rest equal
+  it('the fallback over half (the lead\'s count): everything both give is equal, the words too', () => {
+    // cli asks the fallback before nothing to gain, and so does decide: a shot refused for both has the fallback's words
     const r = rng(31)
-    let n = 0, fell = 0, both2 = 0
+    let n = 0, fell = 0
     for (let i = 0; i < 10000; i++) {
       const { count, outs } = randomShot(r)
       for (const p of [{ ...all({}), heldShare: 0.5 }, { ...all({ dragEverywhere: true }), heldShare: 0.5 }, { ...randomPolicy(r), heldShare: 0.5 }]) {
         const d = decide({ count }, outs, p), m = chooseOf(count, outs, p)
-        const [ours, theirs] = both(d, m) as [unknown[], unknown[]]
+        const [ours, theirs] = both(d, m)
         if (d.fell) fell++
-        if ((m.lines[0] ?? '').endsWith('outputs between source frames held, over 50%') && (d.lines[0] ?? '').endsWith('nothing to gain')) {
-          both2++
-          ours[1] = theirs[1]
-        }
         if (JSON.stringify(ours) !== JSON.stringify(theirs)) expect([i, p, ours]).toEqual([i, p, theirs])
         n++
       }
     }
-    console.log(`the fallback over half on ${n} random shots: ${fell} fall back in decide, ${both2} refused for both (nothing to gain in decide)`)
+    console.log(`the fallback over half on ${n} random shots: ${fell} fall back in decide`)
     expect([n, fell > 0]).toEqual([30000, true])
   }, 60_000)
   it('the fallback: 20 of 40 between source frames held and a whole instant held at the edge converts, 21 falls back', () => {

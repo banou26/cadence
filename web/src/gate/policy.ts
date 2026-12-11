@@ -157,9 +157,9 @@ const isWhole = (t: number) => t === Math.floor(t)
  *   (cli._patch, then the first flagged edge): the attempt stops there, refused;
  * - else the output is held for its fault, its edge ('skip'), `_held`'s first 'skip' bound, or the change taken back;
  *   a whole instant only for its fault or its edge (it has no row);
- * - at the end: cli.problem (the 'shot' patches, then the share dragged if 'shot', then the share made up over the
- *   frame, of every row as moved when a check skips), the first flagged edge if 'shot', nothing to gain (the shown
- *   rows' change over every row as moved when a check skips), then the lead's fallback;
+ * - at the end, in cli._attempt's order: cli.problem (the 'shot' patches, then the share dragged if 'shot', then the
+ *   share made up over the frame, of every row as moved when a check skips), the first flagged edge if 'shot', the
+ *   lead's fallback, then nothing to gain (the shown rows' change over every row as moved when a check skips);
  * - choose: with a 'skip' dragged and no `dragEverywhere` the changes are first not read alone; only when that attempt
  *   converts (the fallback asked too) and the shot is over the share dragged is it decided again with them read alone.
  * `count`: the shot's frames; `tau`: its noise in CODES (0 to 255, the seam's; the edge pieces' mismatch is read
@@ -254,17 +254,19 @@ const attemptOf = (count: number, tau: number, outputs: readonly Input[], p: Pol
   // the fallback's two numbers: the outputs between source frames, and the held ones among them
   const between = outputs.filter((o) => !isWhole(o.t)).length
   const heldBetween = held.filter((h) => !isWhole(h.t)).length
-  // cli._attempt: problem(made, policy), then edged(); a stop always has words here (its row's patch is the scores', its
-  // edge is `edge`), so nothing to gain is never asked after one. `refuse`: the check set to 'shot' that refused it.
+  // cli._attempt, in its order: problem(made, policy), edged(), the fallback, and only then nothing to gain (a shot that
+  // is both has the fallback's words). A stop always has words from the first two (its row's patch is the scores', its
+  // edge is `edge`), so neither of the last two is asked after one. `refuse`: the check set to 'shot' that refused it.
   const patch = patchFor(scores, p)
   const [refuse, wrong]: [Check | undefined, string | undefined] = patch ? [patch.check, patch.why]
     : p.dragged === 'shot' && scores.judged >= JUDGED && scores.dragged > DRAGGED ? ['dragged', draggedSays(scores.dragged)]
     : madeUp > WHOLE ? [undefined, wholeSays(madeUp)]
     : edge ? ['edge', edge]
-    : [undefined, changes !== undefined && changes < IDENTITY ? gainSays(changes) : undefined]
+    : [undefined, undefined]
   if (at !== undefined && wrong === undefined) throw new Error('the stop fired and the scores pass')
   const fell = wrong === undefined && between > 0 && heldBetween > p.heldShare * between
   const why = wrong ?? (fell ? fallbackSays(heldBetween, between, p.heldShare) : undefined)
+    ?? (changes !== undefined && changes < IDENTITY ? gainSays(changes) : undefined)
   const base = { stop: at === undefined ? undefined : rows.length - 1, at, refuse, rows, scores, held, aside, run: longest, local, fell }
   if (why === undefined) return { verdict: 'moved', why: 'moved', lines: [], ...base }
   const lines = [`moved ruled out: ${why}`, ...(scores['carried lasting'] > CARRIED ? [DOOR] : [])]

@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vite-plus/test'
 
 import { gateOf } from '../../src/gate/moved.ts'
 import { causal, DEFAULT, decide, edgeOf, TODAY } from '../../src/gate/policy.ts'
+import { IDENTITY } from '../../src/host.ts'
 import { caseOf as gateCaseOf, fullRows, GATE_CASES } from './gate-golden.ts'
 import { caseOf, derivedOf, inputsOf, metaOf, POLICIES, POLICY_GOLDEN, policyCases } from './policy-golden.ts'
 
@@ -221,9 +222,14 @@ describe('the end of a shot', () => {
       expect([o.verdict, o.fell, o.why]).toEqual(['repeat', true, 'refused: 21 of its 40 outputs between source frames held, over 50%'])
     }
   })
-  it('every output between source frames held: nothing to gain, the shot plays as the original (no fallback)', () => {
-    const d = run(blobs(between.length), DEFAULT)
+  it('every output between source frames held: with no fallback, nothing to gain; under DEFAULT, the fallback', () => {
+    const d = run(blobs(between.length), all('skip'))
     expect([d.verdict, d.fell, d.rows, d.why]).toEqual(['repeat', false, [], 'refused: it changes 0.00% of the picture, under 0.5%: nothing to gain'])
+    expect(run(blobs(between.length), DEFAULT)).toMatchObject({ verdict: 'repeat', fell: true, why: 'refused: 40 of its 40 outputs between source frames held, over 50%' })
+  })
+  it('a shot that both falls back and has nothing to gain: the fallback\'s words (cli._attempt asks it first)', () => {
+    const d = run(blobs(between.length), { ...all('skip'), heldShare: 0.5 })
+    expect([d.verdict, d.fell, d.refuse, d.rows, d.why]).toEqual(['repeat', true, undefined, [], 'refused: 40 of its 40 outputs between source frames held, over 50%'])
   })
   it('nothing to gain reads the shown rows\' change over every row as moved; the share made up every row as moved', () => {
     // half held: 0.3 x 20 / 40 = 0.15
@@ -426,14 +432,18 @@ describe.skipIf(!NAMES.length)('the reference\'s derivation (policy.py derive, C
   })
 
   it('the lead\'s candidate (the ends not held, the fallback over half): 253 convert before it, 12 fall back, 241 left', () => {
-    const fell: string[] = []
+    // the fallback is asked before nothing to gain (cli's order), so `fell` also marks a shot that has nothing to gain
+    // too: such a shot would not convert without the fallback. Nothing to gain of the same attempt, as decide reads it.
+    const gain = (d: Judged) => d.rows.length + d.aside.length > 0 && (0 + d.scores.moved * d.rows.length) / (d.rows.length + d.aside.length) < IDENTITY
+    const fell: string[] = [], both: string[] = []
     const counts: string[] = []
     const by: Record<string, number> = {}
     let before = 0, left = 0, today = 0
     for (const name of NAMES) {
       const c = caseAt(name, false)
       const d = decide({ count: c.count, tau: c.tau }, inputsOf(c), DEFAULT)
-      if (d.verdict === 'moved' || d.fell) {
+      const fallen = d.fell && !gain(d)
+      if (d.verdict === 'moved' || fallen) {
         before++
         if (c.kind === 'converted') today++
         for (const h of d.held) by[h.check] = (by[h.check] ?? 0) + 1
@@ -441,14 +451,16 @@ describe.skipIf(!NAMES.length)('the reference\'s derivation (policy.py derive, C
       const ts = inputsOf(c).map((o) => o.t)
       const between = ts.filter((t) => t !== Math.floor(t)).length
       const heldBetween = d.held.filter((h) => h.t !== Math.floor(h.t)).length
-      if (d.fell || name === '1901-479') counts.push(`${name}${d.fell ? '' : ' (converts)'}: ${heldBetween} of ${between} between source frames held, ${d.held.length - heldBetween} at whole instants`)
-      if (d.fell) fell.push(name)
+      if (fallen || name === '1901-479') counts.push(`${name}${fallen ? '' : ' (converts)'}: ${heldBetween} of ${between} between source frames held, ${d.held.length - heldBetween} at whole instants`)
+      if (fallen) fell.push(name)
+      if (d.fell && !fallen) both.push(name)
       if (d.verdict === 'moved') left++
     }
-    console.log(`the lead's candidate: ${before} convert before the fallback (${today} of them converted today), held ${JSON.stringify(by)}, ${fell.length} fall back (${fell.join(', ')}), ${left} left\n${counts.join('\n')}`)
+    console.log(`the lead's candidate: ${before} convert before the fallback (${today} of them converted today), held ${JSON.stringify(by)}, ${fell.length} fall back (${fell.join(', ')}), ${left} left; ${both.length} more read the fallback's words with nothing to gain too (${both.join(', ')})\n${counts.join('\n')}`)
     expect([before, today, left]).toEqual([253, 193, 241])
     expect(by).toEqual({ edge: 290, blob: 3, stuck: 52, carried: 111, dragged: 1367 })
     expect(fell).toEqual(['1899-528', '1900-417', '1901-319', '1901-36', '1901-377', '1901-480', '1901-685', '1903-677', '1904-410', '1904-493', '1904-539', '1904-720'])
+    expect(both).toEqual(['1900-412', '1900-418', '1901-146', '1902-72', '1903-557', '1904-136', '1904-34', '1904-538'])
     expect(counts).toContain('1901-479 (converts): 16 of 32 between source frames held, 2 at whole instants')
   })
 })

@@ -203,11 +203,18 @@ describe('the end of a shot', () => {
     const half = run(blobs(between.length / 2), { ...all('skip'), heldShare: 0.5 })
     expect([half.verdict, half.fell, half.held.length]).toEqual(['moved', false, 20])
     const over = run(blobs(between.length / 2 + 1), { ...all('skip'), heldShare: 0.5 })
-    expect([over.verdict, over.fell, over.refuse, over.why]).toEqual(['repeat', true, undefined, 'refused: 21 of its 40 outputs between source frames held, over 50%'])
+    expect([over.verdict, over.fell, over.refuse, over.why]).toEqual(['repeat', true, undefined, 'refused: 21 outputs held, over 50% of its 40 outputs between source frames'])
     // DEFAULT is the lead's candidate: the same
     expect(run(blobs(21), DEFAULT).fell).toBe(true)
     // the longest run: held outputs and the whole instants among them
     expect(half.run).toBe(25)
+  })
+  it('the fallback counts every held output, whole instants held at the edge too, against the outputs between source frames', () => {
+    // 20 of the 40 between source frames held (exactly half) and one whole instant held at its edge: 21 > 20
+    const bare: Edge = { bare: [16, 40, 8], pieces: [] }
+    const d = run({ ...blobs(20), 12: { edge: bare } }, { ...all('skip'), heldShare: 0.5 })
+    expect([d.held.length, d.held.filter((h) => h.t === Math.floor(h.t)).length]).toEqual([21, 1])
+    expect([d.verdict, d.fell, d.why]).toEqual(['repeat', true, 'refused: 21 outputs held, over 50% of its 40 outputs between source frames'])
   })
   it('every output between source frames held: nothing to gain, the shot plays as the original (no fallback)', () => {
     const d = run(blobs(between.length), DEFAULT)
@@ -277,21 +284,51 @@ describe('causal: a stop on the outputs so far is the whole attempt\'s', () => {
     expect(causal({ ...DEFAULT, dragged: 'keep', torn: 'shot' })).toBe(true)
     expect(causal({ ...DEFAULT, dragged: 'shot' })).toBe(true)
   })
-  it('as when a later change puts the shot over the share: the change before is read alone and holds a tear', () => {
+  it('the stop of the outputs so far is the whole attempt\'s, whatever a later change does (choose\'s first attempt)', () => {
     const p: Policy = { ...all('skip'), torn: 'shot' }
-    // the change from frame 4 (6 of 40 taken back) holds 4.4 only once the shot is over the share: 8 of 50 with the
-    // change from frame 12; up to 6.4 the shot is under JUDGED, 4.4 is shown and 6.4 tears with it
+    // the change from frame 4 (6 of 40 taken back) and, later, the change from frame 12 put the shot over the share (8
+    // of 50); the first attempt reads no change alone, so 4.4 is shown and 6.4 tears with it: refused there, no second
     const outs = shot({ 4.4: { 'torn blob': 20 }, 4.8: { drag: [6, 40] }, 6.4: { 'torn blob': 20 }, 12.8: { drag: [2, 10] } })
     const k = outs.findIndex((o) => o.t === 6.4)
-    expect(decide({ count: F }, outs.slice(0, k + 1), p)).toMatchObject({ verdict: 'repeat', refuse: 'torn', at: k })
-    expect(decide({ count: F }, outs, p)).toMatchObject({ verdict: 'moved', at: undefined })
-    // and a stop on a check read per row: the outputs held before it are not yet known (3.6 is held for the change
-    // that closes at 4.8, after the stop at 4.4)
+    expect(decide({ count: F }, outs.slice(0, k + 1), p)).toMatchObject({ verdict: 'repeat', refuse: 'torn', at: k, local: false })
+    expect(decide({ count: F }, outs, p)).toMatchObject({ verdict: 'repeat', refuse: 'torn', at: k, local: false })
+    // a stop before a change is read: the outputs it will hold are still shown (made_up's write delay)
     const q: Policy = { ...all('skip'), blob: 'shot', dragEverywhere: true }
     const blob = shot({ 4.4: { blob: 101 }, 4.8: { drag: [2, 10] } })
     const j = blob.findIndex((o) => o.t === 4.4)
     expect(decide({ count: F }, blob.slice(0, j + 1), q)).toMatchObject({ verdict: 'repeat', at: j, held: [] })
-    expect(decide({ count: F }, blob, q)).toMatchObject({ verdict: 'repeat', at: j, held: [{ t: 3.6, check: 'dragged' }] })
+    expect(decide({ count: F }, blob, q)).toMatchObject({ verdict: 'repeat', at: j, held: [] })
+  })
+})
+
+describe('the bounds (the review of policy.ts, its mutants 2, 20, 25, 28, 29 and 33)', () => {
+  it('the shot over the share is strict: exactly 10% of 50 is not over, so no change is read alone', () => {
+    // the change from frame 4 alone is taken back (5 of 40), the shot 5 of 50: exactly DRAGGED
+    const marks = { 4.8: { drag: [5, 40] as [number, number] }, 8.8: { drag: [0, 10] as [number, number] } }
+    const d = run(marks, all('skip'))
+    expect([d.verdict, d.local, d.held]).toEqual(['moved', false, []])
+    expect(run(marks, all('skip', { dragged: 'shot' })).verdict).toBe('moved')
+  })
+  it('the edge at shot names the FIRST output flagged (cli edged(): next(iter(flagged.values())))', () => {
+    const a: Edge = { bare: [16, 40, 9], pieces: [] }, b: Edge = { bare: [20, 50, 9], pieces: [] }
+    expect(run({ 4: { edge: a }, 4.4: { edge: b } }, all('skip', { edge: 'shot' })).why).toBe('refused: 16 pixels in a 15 px square at the frame\'s edge (40 in all, 9 px deep) that no frame of the shot shows, in one output, over 15')
+  })
+  it('the door line only over CARRIED (strict): a lasting drawing of exactly 50 adds none to a blob refusal', () => {
+    const d = run({ 4.4: { 'carried blob': 50 }, 8.4: { 'carried blob': 50 }, 10.4: { blob: 101 } }, TODAY)
+    expect([d.scores['carried lasting'], d.lines.length]).toEqual([50, 1])
+  })
+  it('the run is 0 when nothing is held (a whole instant starts no run)', () => {
+    expect(run({}, all('skip')).run).toBe(0)
+  })
+  it('an output both edge-flagged and over a _held bound is held for its edge (made_up hold(): flagged first)', () => {
+    expect(run({ 4.4: { edge: { bare: [16, 40, 9], pieces: [] }, blob: 101 } }, all('skip')).held.map((h) => h.check)).toEqual(['edge'])
+  })
+  it('a call closing at a whole instant is summed (made_up reads the three outputs before it skips a whole row)', () => {
+    // instants of another rate: frame 0 at -0.2 and 0.2, frame 1 from the whole instant 1
+    const outs: Input[] = [-0.2, 0.2, 1, 1.4, 1.8, 2.2].map((t) => ({ t, ...(t !== Math.floor(t) && { counts: zero }), ...(t === 1 && { drag: [6, 50] as [number, number] }) }))
+    expect(decide({ count: 3 }, outs, all('skip', { dragged: 'shot' }))).toMatchObject({ verdict: 'repeat', scores: { judged: 50 } })
+    // and read alone there: frame 0's outputs held once it is read, frame 1's as they come
+    expect(decide({ count: 3 }, outs, all('skip', { dragEverywhere: true })).held.map((h) => h.t)).toEqual([-0.2, 0.2, 1.4])
   })
 })
 
@@ -314,6 +351,8 @@ describe.skipIf(!NAMES.length)('the reference\'s derivation (policy.py derive, C
     expect(Object.keys(derived).sort()).toEqual(['TODAY', ...Object.keys(POLICIES)].sort())
   })
 
+  // the attempts whose first attempt is refused as nothing to gain while derive reads the changes alone (difference 1)
+  const ONE_PASS = ['1899-397', '1899-77', '1900-250', '1901-288', '1904-795']
   for (const [label, policy] of Object.entries(POLICIES)) {
     it(`${label}: the verdict and its reason, every held instant with its check, the longest run`, () => {
       let equal = 0, moved = 0
@@ -326,11 +365,16 @@ describe.skipIf(!NAMES.length)('the reference\'s derivation (policy.py derive, C
         const why = d.refuse ? `shot: ${d.refuse}` : d.verdict === 'moved' ? '' : d.why.endsWith('nothing to gain') ? 'nothing to gain' : d.why.startsWith('refused: made up ') ? 'made up over the frame' : d.why
         const same = d.verdict === w.mode && why === w.why && JSON.stringify(heldOf(d)) === JSON.stringify(keyed(w.held)) && (w.mode !== 'moved' || d.run === w.run)
         if (same) equal++
-        else differ.push(name)
+        else {
+          differ.push(name)
+          // derive's one pass: the changes read alone in a shot whose first attempt (none read alone) had nothing to gain
+          const one = Object.fromEntries(Object.entries(keyed(w.held)).filter(([, c]) => c !== 'dragged'))
+          expect([name, d.verdict, why, d.local, heldOf(d)]).toEqual([name, 'repeat', 'nothing to gain', false, one])
+        }
         if (d.verdict === 'moved') moved++
       }
-      console.log(`${label}: ${equal} of ${NAMES.length} equal, ${moved} moved${differ.length ? `; differ: ${differ.join(', ')}` : ''}`)
-      expect(differ).toEqual([])
+      console.log(`${label}: ${equal} of ${NAMES.length} equal, ${moved} moved${differ.length ? `; differ (derive's one pass): ${differ.join(', ')}` : ''}`)
+      expect(differ.filter((n) => !ONE_PASS.includes(n))).toEqual([])
     })
   }
 
@@ -366,24 +410,27 @@ describe.skipIf(!NAMES.length)('the reference\'s derivation (policy.py derive, C
       else differ.push(`${name} (local ${d.local}, ${d.verdict} against ${meta.D.mode}): ${d.lines.join(' | ')} AGAINST ${meta.D.why.slice(1).join(' | ')}`)
     }
     console.log(`the default run's words: ${equal} of ${NAMES.length} equal (the verdict, the refusal, every held output's)\n${differ.join('\n')}`)
-    // the run's first attempt (no change read alone) was refused as nothing to gain, so cli.choose never made the second,
-    // which holds the changes taken back: derive (and decide) give the second's holds and its share changed
-    expect(differ.map((x) => x.split(' ')[0])).toEqual(['1899-397', '1900-250', '1901-288', '1904-795'])
-    expect(differ.every((x) => x.includes('(local true, repeat against repeat)') && x.includes('nothing to gain AGAINST'))).toBe(true)
+    expect(differ).toEqual([])
   })
 
   it('the lead\'s candidate (the ends not held, the fallback over half): 253 convert before it, 13 fall back, 240 left', () => {
     const fell: string[] = []
-    let before = 0, left = 0
+    const by: Record<string, number> = {}
+    let before = 0, left = 0, today = 0
     for (const name of NAMES) {
       const c = caseAt(name, false)
       const d = decide({ count: c.count, tau: c.tau }, inputsOf(c), DEFAULT)
-      if (d.verdict === 'moved' || d.fell) before++
+      if (d.verdict === 'moved' || d.fell) {
+        before++
+        if (c.kind === 'converted') today++
+        for (const h of d.held) by[h.check] = (by[h.check] ?? 0) + 1
+      }
       if (d.fell) fell.push(name)
       if (d.verdict === 'moved') left++
     }
-    console.log(`the lead's candidate: ${before} convert before the fallback, ${fell.length} fall back (${fell.join(', ')}), ${left} left`)
-    expect([before, left]).toEqual([253, 240])
+    console.log(`the lead's candidate: ${before} convert before the fallback (${today} of them converted today), held ${JSON.stringify(by)}, ${fell.length} fall back (${fell.join(', ')}), ${left} left`)
+    expect([before, today, left]).toEqual([253, 193, 240])
+    expect(by).toEqual({ edge: 290, blob: 3, stuck: 52, carried: 111, dragged: 1367 })
     expect(fell).toEqual(['1899-528', '1900-417', '1901-319', '1901-36', '1901-377', '1901-479', '1901-480', '1901-685', '1903-677', '1904-410', '1904-493', '1904-539', '1904-720'])
   })
 })

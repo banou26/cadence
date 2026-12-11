@@ -9,6 +9,7 @@ import type { Counts, Decision, Output, Row, Running, Scores } from './moved.ts'
 
 import { IDENTITY } from '../host.ts'
 import { nearest } from '../record/timeline.ts'
+import { closes } from './drag.ts'
 import {
   BLOB, BORDER, CARRIED, DOOR, DRAGGED, draggedSays, gainSays, JUDGED, PATCHES, PERSIST, pyFixed, pyPercent, pySum, rowOf,
   scoresOf, shownOf, START, TORN, TORN_ONCE, WHOLE, wholeSays, WINDOW,
@@ -34,8 +35,9 @@ export type Act = 'keep' | 'skip' | 'shot'
  * front torn at the frame's edge), 'carried' (as 'skip' each output that carries a held drawing over the bound; as
  * 'shot' one carried over two frame pairs, `carried lasting`), 'dragged' (as 'skip' each change of source frame taken
  * back, in a shot over the share dragged or in every shot with `dragEverywhere`; as 'shot' the share over the shot).
- * `edgeDeep`: the edge counts from this depth, px. `heldShare`: the fallback, a shot that holds MORE than this share of
- * its outputs between source frames plays as the original (the lead's rule; Infinity: never).
+ * `edgeDeep`: the edge counts from this depth, px. `heldShare`: the fallback (the lead's rule; Infinity: never): a shot
+ * whose held outputs, EVERY one (whole instants held at the edge too), number MORE than this share of its outputs
+ * between source frames plays as the original.
  * The fill at the edge (cli `fill`: the frame's own edge or the neighbours') and the hold of the track at its end knots
  * (cli `ends`) change PIXELS, not this decision: they are the renderer's and the track's (step 10), not read here.
  * The reference's `held_run` (a run of held outputs that falls back) is never on there and is not ported: `run` is
@@ -48,8 +50,8 @@ export const TODAY: Policy = {
   edge: 'keep', blob: 'shot', stuck: 'shot', torn: 'shot', carried: 'shot', dragged: 'shot', edgeDeep: 8,
   heldShare: Infinity, dragEverywhere: false,
 }
-/** The lead's candidate of 12 Dec 2026: every check holds, the edge from 8 px, and a shot with more than half of its
- * outputs between source frames held plays as the original. */
+/** The lead's candidate of 12 Dec 2026: every check holds, the edge from 8 px, and a shot with more outputs held than
+ * half of its outputs between source frames plays as the original. */
 export const DEFAULT: Policy = {
   edge: 'skip', blob: 'skip', stuck: 'skip', torn: 'skip', carried: 'skip', dragged: 'skip', edgeDeep: 8,
   heldShare: 0.5, dragEverywhere: false,
@@ -109,8 +111,8 @@ export const heldFor = (row: Row, p: Policy) => {
 /** cli._taken: the words of a change of source frame read alone as taken back, or undefined. */
 export const takenSays = (taken: number, judged: number) =>
   judged >= DRAG_JUDGED && taken > DRAGGED * judged ? `${taken} of the ${judged} motions at this change of frame are taken back by the next frame, over ${pyPercent(DRAGGED, 0)}` : undefined
-/** The fallback's words (cli._fallback's, over the outputs between source frames as the lead counts them). */
-export const fallbackSays = (held: number, between: number, share: number) => `${held} of its ${between} outputs between source frames held, over ${pyPercent(share, 0)}`
+/** The fallback's words: every output held, against the outputs between source frames (the lead's count). */
+export const fallbackSays = (held: number, between: number, share: number) => `${held} outputs held, over ${pyPercent(share, 0)} of its ${between} outputs between source frames`
 
 /** Why an output is held. 'fault': the card's dragged pair was wrong there (`Input.fault`). */
 export type Held = { k: number, t: number, check: Check | 'fault', why: string, row?: Row }
@@ -125,78 +127,93 @@ export type Judged = Decision & {
   aside: Row[]
   /** the longest run of outputs that show a source frame as it stands (held, and whole instants after a held one) */
   run: number
-  /** the changes of source frame were read alone (a 'skip' dragged in a shot over the share, or dragEverywhere) */
+  /** the changes of source frame were read alone (a 'skip' dragged: choose's second attempt, or dragEverywhere) */
   local: boolean
   /** it would convert, and fell back by `heldShare` */
   fell: boolean
 }
 
-/** Whether a stop found on the outputs so far is the whole attempt's, with the same held outputs and rows before it: no
- * hold depends on a later output. Only a change read alone does (it holds the outputs of the frame before it, and it is
- * read alone by the share of the whole shot), so with dragged at 'skip' an attempt is scored to its end. */
+/** Whether a stop found on the outputs so far is the whole attempt's, with the same held outputs and rows before it.
+ * Kept conservative: with dragged at 'skip' an attempt is scored to its end. (Since a change is read only where its
+ * call closes, every hold depends only on the outputs before it; the random check in policy.test.ts finds every
+ * policy's stop final.) */
 export const causal = (p: Policy) => p.dragged !== 'skip'
 
 const isWhole = (t: number) => t === Math.floor(t)
 
 /** The decision of one moved attempt under a policy, from its outputs in order as moved (every output, whatever is
- * held), as policy.py `derive` decides it with the reference's words:
- * - a change of source frame, with (taken back b, judged j) where its call closes, is taken back when j >= DRAG_JUDGED
- *   and b > DRAGGED j; under a 'skip' dragged, in a shot over the share dragged (or in every shot), it holds every
- *   output between whole instants of both its frames, after the fact (the outputs of the frame before it were made
- *   before it could be read);
+ * held), as the reference decides it (evaluate-GE.py `made_up` with its hold, cli-GE.py `_attempt` and `choose`), with
+ * its words:
+ * - a change of source frame is read where its call closes (the first output of frame m + 1 after two of frame m), with
+ *   (taken back b, judged j): taken back when j >= DRAG_JUDGED and b > DRAGGED j. Read alone (a 'skip' dragged, in
+ *   choose's second attempt or with `dragEverywhere`), a change taken back holds AFTER THE FACT the outputs of frame m
+ *   shown so far (made_up's write delay: until then they were shown, and the later outputs of frame m read their
+ *   running values with them), the running values are made again on the outputs still shown, and it holds the outputs
+ *   of frame m + 1 as they come, until the next change is read;
  * - each row is made with the running values of the outputs SHOWN; a 'shot' check is asked of it before any hold
  *   (cli._patch, then the first flagged edge): the attempt stops there, refused;
- * - else the output is held for its fault, its edge ('skip'), `_held`'s first 'skip' bound, or a change taken back;
+ * - else the output is held for its fault, its edge ('skip'), `_held`'s first 'skip' bound, or the change taken back;
  *   a whole instant only for its fault or its edge (it has no row);
  * - at the end: cli.problem (the 'shot' patches, then the share dragged if 'shot', then the share made up over the
  *   frame, of every row as moved when a check skips), the first flagged edge if 'shot', nothing to gain (the shown
- *   rows' change over every row as moved when a check skips), then the lead's fallback.
- * `count`: the shot's frames; `tau`: its noise in codes (the edge's). A shot with outputs but no row (every one at a
- * whole instant) is 'moved' as the reference has it (`moved[1] and ...`: no test): each output there is its source
- * frame, so the shot shows the original either way, and the verdicts stay the reference's. */
+ *   rows' change over every row as moved when a check skips), then the lead's fallback;
+ * - choose: with a 'skip' dragged and no `dragEverywhere` the changes are first not read alone; only when that attempt
+ *   converts (the fallback asked too) and the shot is over the share dragged is it decided again with them read alone.
+ * `count`: the shot's frames; `tau`: its noise in CODES (0 to 255, the seam's; the edge pieces' mismatch is read
+ * against it). A shot with outputs but no row (every one at a whole instant) is 'moved' as the reference has it
+ * (`moved[1] and ...`: no test): each output there is its source frame, so the shot shows the original either way,
+ * and the verdicts stay the reference's. */
 export const decide = (shot: { count: number, tau?: number }, outputs: readonly Input[], p: Policy): Judged => {
-  const { count } = shot, tau = shot.tau ?? 0
-  const holds = skips(p)
-  // every change, read on the outputs as moved: its frame m (that of the two outputs before the one it closes at)
-  let all = [0, 0] as [number, number]
-  const taken = new Map<number, string>()
-  outputs.forEach((o, k) => {
-    if (!o.drag || o.fault) return
-    all = [all[0] + o.drag[0], all[1] + o.drag[1]]
-    const why = k > 0 ? takenSays(o.drag[0], o.drag[1]) : undefined
-    if (why) taken.set(nearest(outputs[k - 1]!.t, count), why)
-  })
-  const over = all[1] >= JUDGED && all[0] / Math.max(all[1], 1) > DRAGGED
-  const local = p.dragged === 'skip' && (p.dragEverywhere || over)
+  const once = (local: boolean) => attemptOf(shot.count, shot.tau ?? 0, outputs, p, local)
+  if (p.dragged !== 'skip') return once(false)
+  if (p.dragEverywhere) return once(true)
+  const first = once(false)
+  return first.verdict === 'moved' && first.scores.judged >= JUDGED && first.scores.dragged > DRAGGED ? once(true) : first
+}
 
-  const rows: Row[] = [], aside: Row[] = [], held: Held[] = []
-  let state: Running = START, dragged = 0, judged = 0, edge: string | undefined, at: number | undefined
-  // the rows held for a change not yet read, set aside once it is (made_up's `gone`, put when the change closes)
-  let later: Row[] = []
-  const hold = (h: Held, now: boolean) => {
+/** cli._attempt of one moved piece, with made_up's hold; `local`: each change taken back is read alone. */
+const attemptOf = (count: number, tau: number, outputs: readonly Input[], p: Policy, local: boolean): Judged => {
+  const holds = skips(p)
+  const ns = outputs.map((o) => nearest(o.t, count))
+  const aside: Row[] = [], held: Held[] = []
+  let rows: Row[] = [], state: Running = START, dragged = 0, judged = 0, edge: string | undefined, at: number | undefined
+  // the outputs shown between source frames (made_up's `shown`), and the last change read: its frame m and words
+  let shown: { k: number, t: number, n: number, c: Counts, row: Row }[] = []
+  let taken: { m: number, why: string } | undefined
+  const hold = (h: Held) => {
     held.push(h)
-    if (h.row) (now ? aside : later).push(h.row)
+    if (h.row) aside.push(h.row)
   }
   for (let k = 0; k < outputs.length; k++) {
-    const o = outputs[k]!, t = o.t
+    const o = outputs[k]!, t = o.t, n = ns[k]!
     if (o.drag && !o.fault) {
       dragged += o.drag[0]
       judged += o.drag[1]
-      aside.push(...later)
-      later = []
+    }
+    if (local && closes((j) => ns[j]!, k)) {
+      const why = o.drag && !o.fault ? takenSays(o.drag[0], o.drag[1]) : undefined
+      const m = ns[k - 1]!
+      taken = why === undefined ? undefined : { m, why }
+      // made_up's `gone`, `put` and `unshow`: frame m's outputs shown so far are held now, in order
+      const gone = why === undefined ? [] : shown.filter((x) => x.n === m)
+      if (gone.length) {
+        for (const x of gone) hold({ k: x.k, t: x.t, check: 'dragged', why: why!, row: x.row })
+        shown = shown.filter((x) => x.n !== m)
+        rows = rows.filter((r) => !gone.some((x) => x.row === r))
+        state = shown.reduce((s, x) => shownOf(s, x.t, x.n, x.c), START)
+      }
     }
     const e = edgeOf(o.edge, tau, p.edgeDeep)
     if (e && p.edge === 'shot') edge ??= e
     const fault = o.fault !== undefined && holds ? o.fault : undefined
     if (o.fault !== undefined && !holds) throw new Error(`the output at ${t}: ${o.fault}`)
     if (isWhole(t)) {
-      if (fault !== undefined) hold({ k, t, check: 'fault', why: fault }, true)
-      else if (e && p.edge === 'skip') hold({ k, t, check: 'edge', why: e }, true)
+      if (fault !== undefined) hold({ k, t, check: 'fault', why: fault })
+      else if (e && p.edge === 'skip') hold({ k, t, check: 'edge', why: e })
       continue
     }
     const c: Counts | undefined = o.counts
     if (!c) throw new Error(`no counts for the output at ${t}`)
-    const n = nearest(t, count)
     const next = shownOf(state, t, n, c)
     const row = rowOf(t, c, next)
     if (patchFor(row, p) ?? edge) {
@@ -205,19 +222,20 @@ export const decide = (shot: { count: number, tau?: number }, outputs: readonly 
       at = k
       break
     }
-    const before = local ? taken.get(n - 1) : undefined, after = local ? taken.get(n) : undefined
     const h: Omit<Held, 'k' | 't' | 'row'> | undefined = (fault !== undefined ? { check: 'fault', why: fault } : undefined)
       ?? (e && p.edge === 'skip' ? { check: 'edge', why: e } : undefined)
       ?? heldFor(row, p)
-      ?? (before ? { check: 'dragged', why: before } : after ? { check: 'dragged', why: after } : undefined)
+      ?? (taken && (n === taken.m || n === taken.m + 1) ? { check: 'dragged', why: taken.why } : undefined)
     if (h) {
-      hold({ k, t, ...h, row }, !(h.check === 'dragged' && !before))
+      hold({ k, t, ...h, row })
       continue
     }
     rows.push(row)
     state = next
+    shown.push({ k, t, n, c, row })
   }
-  aside.push(...later)
+  // made_up lists the held instants in order (a whole instant of frame m held before frame m's outputs held for a change)
+  held.sort((a, b) => a.t - b.t)
 
   const scores = scoresOf(rows, state, dragged, judged)
   const every = [...rows, ...aside]

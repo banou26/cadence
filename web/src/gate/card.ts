@@ -160,9 +160,14 @@ export type HoldUnits = Hold & { hold: number, sides: number[], plain: boolean[]
 /** Rows [y0, y0 + rows) of unit `unit`, estimated at `est` ms at its kind's slowest (Infinity: no reading yet). */
 export type Piece = { unit: number, y0: number, rows: number, est: number }
 export type At = { unit: number, y0: number }
-/** What the card measured of each cost (`keyOf`): its largest piece's rows and the slowest of the last RECENT readings
- * of that size (`seen`; a smaller piece's priced at that size, `learn`), ms on the card's clock. Kept by the caller across attempts, as the order keeps `perRow`. */
-export type Costs = Partial<Record<string, { rows: number, ms: number, seen?: number[] }>>
+/** What the card measured of each cost (`keyOf`), ms on the card's clock, kept by the caller across attempts as the
+ * order keeps `perRow` (`learn` makes it):
+ * - `told`: the last RECENT readings as the card read them, [rows, ms] (a cost made by hand has none: its `seen` at its
+ *   `rows` stands for them);
+ * - `rows`: the largest piece among them;
+ * - `seen`: the readings of those of at least half its rows of work, in order, each priced at `rows` (`pricedAt`);
+ * - `ms`: the slowest of `seen`. */
+export type Costs = Partial<Record<string, { rows: number, ms: number, seen?: number[], told?: (readonly [number, number])[] }>>
 /** The cost a unit is measured and planned by: its kind, and for a pass of BY_TRACKS the shot's moving tracks too, so
  * that a shot of more tracks, or of tracks that are not translations, is never planned by a simpler shot's readings
  * (it starts unmeasured: FIRST rows a track). */
@@ -218,7 +223,8 @@ const perRow = (costs: Costs, u: Unit) => {
 }
 /** A piece's rows from y0: a job whole; a pass's band of the rows its slowest reading fits in the aim, unmeasured FIRST
  * rows (a track's: of a pass of BY_TRACKS, FIRST over the moving tracks; the unit's own `first` where it has one),
- * `band` rows at most. */
+ * `band` rows at most. By rows, not rows of work (`pricedAt`): where the idle rows of a workgroup cost as much as the
+ * others, a band may take up to 15 rows more than its estimate counts, 8% of a band of 200 rows. */
 export const spanOf = (u: Unit, y0: number, costs: Costs, aim: number, band = H) => {
   if (u.rows === 1) return 1
   const per = perRow(costs, u)?.most
@@ -253,12 +259,13 @@ export const packOf = () => {
 }
 
 /** Whether the card packs pieces into one submit: once a whole masks pass reads under PACK_UNIT ms, by the fastest of its
- * recent readings (one reading stalled behind other work would otherwise stop the 5090's packing for RECENT more). The
- * integrated GPU's packed submits ran 10 to 100 times over their estimates (src/link/measure.ts), and its masks pass
- * reads 4 to 5 ms: there every piece goes alone. */
+ * `seen` priced at H rows (one reading stalled behind other work would otherwise stop the 5090's packing for RECENT
+ * more). A tail of a few rows is not in `seen`: a 0 ms reading of 72 rows priced whole came to 0.92 ms (the second
+ * review of step 8a, 3). The integrated GPU's packed submits ran 10 to 100 times over their estimates
+ * (src/link/measure.ts), and its masks pass reads 4 to 5 ms: there every piece goes alone. */
 export const packs = (costs: Costs) => {
   const c = costs.masks
-  return c !== undefined && (Math.min(...(c.seen ?? [c.ms])) + STEP) / c.rows * H <= PACK_UNIT
+  return c !== undefined && pricedAt('masks', c.rows, Math.min(...(c.seen ?? [c.ms])), H) + STEP <= PACK_UNIT
 }
 
 /** The next submit from `at`: its pieces in order while they fit the aim together (`packOf`), its engine jobs within
@@ -318,21 +325,31 @@ export const batchOf = (units: Unit[], costs: Costs, room: Room) => {
   return Math.max(1, taken)
 }
 
-/** A reading told to the costs (under `keyOf` its unit): a larger piece than any before starts the cost afresh; one of
- * that size joins the last RECENT; a smaller one only lowers it: priced at the cost's rows by its own reading a row (an
- * upper bound, its fixed cost spread over fewer rows), it joins the last RECENT when under their slowest. (The review of
- * step 8a, 2: one stalled whole masks reading cut the pass in two bands, and with no smaller piece kept it stood for good:
- * no packing when it came first, and 1.6 awaited submits an output on the 5090 where 0.1 is the line.) */
+/** The rows one workgroup of a kind's dispatch covers: the gate's passes, the detail map and the proof's passes over rows
+ * run 16 x 16 workgroups, ceil(rows / 16) of them in y, the invocations past the piece's rows idle (gate.wgsl,
+ * holds.wgsl, evidence.wgsl; gateDetail still loads its whole tile). The proof's cells (CW workgroups a cell row) and a
+ * dragged call's tiles grow one by one; an engine job, a frame's copy and a grid are one piece of one row. */
+const BY_16: Kind[] = ['follows', 'heldRows', 'heldColumns', 'masks', 'stuck', 'rows', 'windows', 'detail', 'warpRows', 'warpColumns', 'holdsLight', 'pairBits', 'holdsTold', 'holdsBits']
+const workOf = (key: string, rows: number) => (BY_16.includes(key.split(' ')[0] as Kind) ? 16 * Math.ceil(rows / 16) : rows)
+/** A reading of `rows` rows priced at `to` rows or more: (ms + STEP) x to's rows of work / rows - STEP. An upper bound
+ * of what `to` rows take when a piece's time is a fixed part and a part that grows with its rows of work, whether the
+ * idle rows of a workgroup cost as much as the others or nothing (the review of step 8a-2, 2: by rows alone 176 rows
+ * priced at 193 came 7.7% under, the 193 doing 208 rows of work); its fixed part counted to/rows times. */
+export const pricedAt = (key: string, rows: number, ms: number, to: number) => (rows === to ? ms : (ms + STEP) * workOf(key, to) / rows - STEP)
+
+/** A reading told to the costs (under `keyOf` its unit; `Costs`): it joins the last RECENT whatever its size, and the
+ * cost is the slowest of those of at least half the largest's rows of work, priced at the largest: a band joins whichever
+ * way it reads, and a tail of a few rows neither raises nor lowers it. A stall ages out after RECENT readings of any
+ * size. (The review of step 8a, 2: one stalled whole reading, the pass then cut in bands never kept, stood for good. Its
+ * repair 5d56d17 kept a smaller piece only when faster, and on a pass cut in bands the cost slid to the fastest: the
+ * second review, 1.) */
 export const learn = (costs: Costs, key: string, rows: number, ms: number) => {
   const c = costs[key]
-  if (!c || rows > c.rows) {
-    costs[key] = { rows, ms, seen: [ms] }
-    return
-  }
-  const whole = rows === c.rows ? ms : (ms + STEP) * c.rows / rows - STEP
-  if (rows < c.rows && !(whole < c.ms)) return
-  c.seen = [...(c.seen ?? [c.ms]), whole].slice(-RECENT)
-  c.ms = Math.max(...c.seen)
+  const before = c ? (c.told ?? (c.seen ?? [c.ms]).map((m) => [c.rows, m] as const)) : []
+  const told = [...before, [rows, ms] as const].slice(-RECENT)
+  const most = Math.max(...told.map(([r]) => r))
+  const seen = told.filter(([r]) => 2 * workOf(key, r) >= workOf(key, most)).map(([r, m]) => pricedAt(key, r, m, most))
+  costs[key] = { rows: most, ms: Math.max(...seen), seen, told }
 }
 
 // ---- the card

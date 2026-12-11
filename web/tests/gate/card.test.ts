@@ -4,7 +4,7 @@ import type { Costs, Unit } from '../../src/gate/card.ts'
 import type { Shot } from '../../src/gate/follows.ts'
 import type { Plan } from '../../src/render/host.ts'
 
-import { batchOf, BOXED, callWordsAt, COUNT, countsOf, DETAIL, DONE, gateOn, HOLD_WORDS, holdWordsAt, keyOf, learn, MASK, MOST, MOST_HOLDS, MOST_OUTPUTS, nextSubmit, ownOf, packs, PASSES, PIECES, RECENT, RESULT_WORDS, RESULTS, spanOf, TAGGED, UNLAYERED, unitsOf, windowMost } from '../../src/gate/card.ts'
+import { batchOf, BOXED, callWordsAt, COUNT, countsOf, DETAIL, DONE, estOf, gateOn, HOLD_WORDS, holdWordsAt, keyOf, learn, MASK, MOST, MOST_HOLDS, MOST_OUTPUTS, nextSubmit, ownOf, packs, PASSES, PIECES, RECENT, RESULT_WORDS, RESULTS, spanOf, TAGGED, UNLAYERED, unitsOf, windowMost } from '../../src/gate/card.ts'
 import { wordsOf } from '../../src/gate/follows.ts'
 import { meanOf } from '../../src/gate/order.ts'
 import { CELLS } from '../../src/gate/holds.ts'
@@ -281,7 +281,7 @@ describe('the batch planner', () => {
     expect(packs(amd)).toBe(false)
   })
 
-  it('the reading kept: the larger piece, the slowest of the last RECENT of one size, a smaller piece not when slower', () => {
+  it('the reading kept: the larger piece, the slowest of the last RECENT of one size, a piece of a few rows not', () => {
     const c: Costs = {}
     learn(c, 'rows', 64, 0.2)
     learn(c, 'rows', 64, 0.1)
@@ -395,18 +395,199 @@ describe('the batch planner', () => {
     pieces(costs, RECENT - 1)
     expect([spanOf(masks, 0, costs, AIM), packs(costs)]).toEqual([H, true])
   })
-  it('(the review of step 8a, 2) a smaller piece only lowers a cost: priced whole by its reading a row, it joins when under the slowest', () => {
+  // (the second review of step 8a, 1 and 2: 5d56d17 kept a smaller piece only when faster, priced by its rows)
+  it('(the review of step 8a, 2) a smaller piece of half the rows of work or more joins whichever way it reads, priced whole by its rows of work; a few rows do not', () => {
     const c: Costs = {}
     learn(c, 'rows', H, 2)
-    // 64 rows at 1 ms is (1 + STEP) / 64 a row: 18 ms a whole pass, over 2: not kept
+    // 64 rows, under half: not in seen, however it reads
     learn(c, 'rows', 64, 1)
     expect(c.rows!.seen).toEqual([2])
-    // 540 rows at 0.5 ms: a whole pass at (0.5 + STEP) x 2 - STEP = 1.066, under 2: kept as that
+    // 540 rows at 0.5 ms: a whole pass, 1,088 rows of work, at (0.5 + STEP) x 1088 / 540 - STEP = 1.074
     learn(c, 'rows', 540, 0.5)
     expect(c.rows!.seen!.length).toBe(2)
-    expect(c.rows!.seen![1]).toBeCloseTo((0.5 + STEP) * 2 - STEP, 12)
+    expect(c.rows!.seen![1]).toBeCloseTo((0.5 + STEP) * 1088 / 540 - STEP, 12)
     expect([c.rows!.rows, c.rows!.ms]).toEqual([H, 2])
+    // and slower: it raises the cost
+    learn(c, 'rows', 540, 1.5)
+    expect([c.rows!.rows, c.rows!.ms]).toEqual([H, (1.5 + STEP) * 1088 / 540 - STEP])
   })
+})
+
+// (the second review of step 8a) The costs of a pass the aim cuts in bands, as the integrated GPU's follows (156 ms a
+// frame): each piece its own submit, sized by spanOf from the costs, its reading told to them as card.ts batch does.
+// f9e6436's learn and 5d56d17's, written out, beside card.ts's.
+const learnOld = (costs: Costs, key: string, rows: number, ms: number) => {
+  const c = costs[key]
+  if (!c || rows > c.rows) costs[key] = { rows, ms, seen: [ms] }
+  else if (rows === c.rows) {
+    c.seen = [...(c.seen ?? [c.ms]), ms].slice(-RECENT)
+    c.ms = Math.max(...c.seen)
+  }
+}
+const learn5d56d17 = (costs: Costs, key: string, rows: number, ms: number) => {
+  const c = costs[key]
+  if (!c || rows > c.rows) {
+    costs[key] = { rows, ms, seen: [ms] }
+    return
+  }
+  const whole = rows === c.rows ? ms : (ms + STEP) * c.rows / rows - STEP
+  if (rows < c.rows && !(whole < c.ms)) return
+  c.seen = [...(c.seen ?? [c.ms]), whole].slice(-RECENT)
+  c.ms = Math.max(...c.seen)
+}
+type Learn = typeof learn
+/** A fixed sequence in [0, 1): the C library's linear congruential generator from `seed`. */
+const sequence = (seed: number) => () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648)
+type Noise = (r: () => number, frame: number) => number
+const NOISES: [string, Noise][] = [
+  ['10%', (r) => 0.9 + 0.2 * r()],
+  ['30%', (r) => 0.7 + 0.6 * r()],
+  ['50%', (r) => 0.5 + r()],
+  // a card other work shares: the cost a floor, a reading up to 30 or 60% over it, and 1 in 20 a stall of 2 to 3 times
+  ['a shared card, +30%', (r) => (r() < 0.05 ? 2 + r() : 1 + 0.3 * r())],
+  ['a shared card, +60%', (r) => (r() < 0.05 ? 2 + r() : 1 + 0.6 * r())],
+  // a load that comes and stays: twice as slow from frame 100, 50%
+  ['twice as slow from frame 100, 50%', (r, f) => (f < 100 ? 1 : 2) * (0.5 + r())],
+]
+const SEEDS = [1, 2, 3, 4, 5, 6, 7, 8]
+const follows = { kind: 'follows', output: 0, rows: H, job: false, moving: [1, 0] } as Unit
+const up16 = (rows: number) => 16 * Math.ceil(rows / 16)
+/** `frames` frames of follows: a piece of r rows takes (0.2 + 156 / H x r) ms times the noise, or with the 16-row
+ * workgroups' idle rows counted as work (`grain` 16); `each` sees the costs after every reading. */
+const bands = (l: Learn, noise: Noise, seed: number, grain = 1, frames = 400, each?: (costs: Costs, rows: number, ms: number) => void) => {
+  const costs: Costs = {}
+  const r = sequence(seed)
+  const times: number[] = []
+  for (let f = 0; f < frames; f++) {
+    for (let y0 = 0; y0 < H;) {
+      const rows = spanOf(follows, y0, costs, AIM)
+      const ms = (0.2 + 156 / H * (grain === 16 ? up16(rows) : rows)) * noise(r, f)
+      times.push(ms)
+      l(costs, 'follows 1+0', rows, ms)
+      each?.(costs, rows, ms)
+      y0 += rows
+    }
+  }
+  times.sort((p, q) => p - q)
+  return { longest: times.at(-1)!, p99: times[Math.floor(0.99 * times.length)]!, pieces: times.length / frames }
+}
+
+describe('(the second review of step 8a) the costs of a pass cut in bands', () => {
+  it('bands one row under the cost\'s piece read 25 and 35 ms in turn: the cost prices every recent one at or over its reading', () => {
+    const run = (l: Learn) => {
+      const c: Costs = {}
+      l(c, 'follows 1+0', 207, 30)
+      const told: [number, number][] = []
+      for (let i = 0; i < 2 * RECENT; i++) {
+        const ms = ((i % 2 ? 35 : 25) + STEP) * 206 / 207 - STEP
+        l(c, 'follows 1+0', 206, ms)
+        told.push([206, ms])
+      }
+      const next = spanOf(follows, 0, c, AIM)
+      return { c, told: told.slice(-RECENT), next, slower: (35 + STEP) * next / 207 - STEP }
+    }
+    const old = run(learnOld), mine = run(learn)
+    console.log(`after ${RECENT} pairs of bands read 25 and 35 ms: f9e6436 the next band ${old.next} rows, ${old.slower.toFixed(1)} ms at the slower; card.ts ${mine.next} rows, ${mine.slower.toFixed(1)} ms (cost ${mine.c['follows 1+0']!.ms.toFixed(2)} ms at ${mine.c['follows 1+0']!.rows} rows)`)
+    for (const [rows, ms] of mine.told) expect(estOf(follows, rows, mine.c).most).toBeGreaterThanOrEqual(ms + STEP - 1e-9)
+    expect(mine.slower).toBeLessThanOrEqual(old.slower)
+  })
+
+  it('on a shared card, after every reading, the cost prices each of the last RECENT readings of at least half the largest\'s rows at or over it', () => {
+    for (const seed of SEEDS.slice(0, 3)) {
+      const told: [number, number][] = []
+      let under = 0
+      bands(learn, NOISES[4]![1], seed, 1, 100, (costs, rows, ms) => {
+        told.push([rows, ms])
+        const recent = told.slice(-RECENT), most = Math.max(...recent.map(([r]) => r))
+        for (const [r, m] of recent) if (2 * r >= most && estOf(follows, r, costs).most < m + STEP - 1e-9) under++
+      })
+      expect(under).toBe(0)
+    }
+  })
+
+  it('a whole reading still raises a cost at once, after smaller pieces brought it down', () => {
+    const c: Costs = {}
+    learn(c, 'masks', H, 0.4)
+    learn(c, 'masks', H, 60)
+    for (let i = 0; i < RECENT; i++) learn(c, 'masks', 539, 0.2)
+    expect(c.masks!.ms).toBeLessThan(1)
+    learn(c, 'masks', H, 5)
+    expect([c.masks!.rows, c.masks!.ms]).toEqual([H, 5])
+    expect(spanOf({ kind: 'masks', output: 0, rows: H, job: false }, 0, c, AIM)).toBe(H)
+  })
+
+  it('a tail of a few rows neither raises a cost nor lowers it, slow or 0 ms', () => {
+    const c: Costs = {}
+    learn(c, 'follows 1+0', 205, 29.8)
+    for (const [rows, ms] of [[55, 8], [1, 0.3], [16, 0], [55, 0], [64, 40]] as const) learn(c, 'follows 1+0', rows, ms)
+    expect(c['follows 1+0']!.seen).toEqual([29.8])
+    expect([c['follows 1+0']!.rows, c['follows 1+0']!.ms]).toEqual([205, 29.8])
+  })
+
+  // gate.wgsl's passes run ceil(rows / 16) workgroups of 16 rows: 193 rows dispatch 208, 176 rows 176
+  it('a smaller piece priced whole is over what the cost\'s piece takes, the idle rows of a workgroup counted or not', () => {
+    for (const idle of [1, 0]) {
+      const card = (r: number) => 0.05 + 0.15 * (r + idle * (up16(r) - r))
+      const c: Costs = {}
+      learn(c, 'follows 1+0', 193, card(193) * 1.5)
+      learn(c, 'follows 1+0', 176, card(176))
+      const priced = c['follows 1+0']!.seen!.at(-1)!
+      console.log(`idle rows ${idle ? 'counted' : 'free'}: 176 rows read ${card(176).toFixed(2)} ms, priced at 193 rows ${priced.toFixed(2)} ms; 193 rows take ${card(193).toFixed(2)} ms`)
+      expect(priced + STEP).toBeGreaterThanOrEqual(card(193))
+    }
+    // a dragged call's tiles and a proof's cells grow one by one: priced by their rows
+    const c: Costs = {}
+    learn(c, 'drag', 14, 10)
+    learn(c, 'drag', 10, 5)
+    expect(c.drag!.seen!.at(-1)).toBe((5 + STEP) * 14 / 10 - STEP)
+    learn(c, 'cellMedians', 4, 3)
+    learn(c, 'cellMedians', 3, 2)
+    expect(c.cellMedians!.seen!.at(-1)).toBe((2 + STEP) * 4 / 3 - STEP)
+  })
+
+  it('the integrated GPU never packs: not on a 0 ms reading of a 72-row masks piece, nor on a pass cut by a stall', () => {
+    const c: Costs = {}
+    for (const ms of [60, 4.6, 4.4]) learn(c, 'masks', H, ms)
+    expect(packs(c)).toBe(false)
+    learn(c, 'masks', 72, 0)
+    expect(packs(c)).toBe(false)
+    // a stall of 70 ms: the pass in pieces, each reading 4.4 ms a whole pass, and after each pass a 72-row piece of 0 ms
+    const amd: Costs = {}
+    learn(amd, 'masks', H, 4.4)
+    learn(amd, 'masks', H, 70)
+    const masks = { kind: 'masks', output: 0, rows: H, job: false } as Unit
+    for (let i = 0; i < 3 * RECENT; i++) {
+      for (let y0 = 0; y0 < H;) {
+        const rows = spanOf(masks, y0, amd, AIM)
+        learn(amd, 'masks', rows, 4.4 * rows / H)
+        expect(packs(amd)).toBe(false)
+        y0 += rows
+      }
+      learn(amd, 'masks', 72, 0)
+      expect(packs(amd)).toBe(false)
+    }
+    expect(amd.masks!.rows).toBe(H)
+  })
+
+  it('a piece is estimated at its kind\'s typical reading, the median of seen, not the fastest', () => {
+    const c: Costs = {}
+    for (const ms of [1, 9, 5]) learn(c, 'pan', 1, ms)
+    const pan = { kind: 'pan', output: 0, rows: 1, job: true } as Unit
+    expect(estOf(pan, 1, c)).toEqual({ most: 9 + STEP, typical: 5 + STEP })
+  })
+
+  for (const grain of [1, 16]) {
+    for (const [name, noise] of NOISES) {
+      it(`${name}${grain === 16 ? ', idle rows of a workgroup counted as work' : ''}: the longest band of 8 seeds at or under f9e6436's, and each seed's p99`, () => {
+        const of = (l: Learn) => SEEDS.map((s) => bands(l, noise, s, grain))
+        const [old, step, mine] = [of(learnOld), of(learn5d56d17), of(learn)]
+        const line = (who: string, runs: ReturnType<typeof bands>[]) => `${who.padEnd(8)} longest ${Math.max(...runs.map((x) => x.longest)).toFixed(1)} (${runs.map((x) => x.longest.toFixed(1)).join(' ')}) p99 ${runs.map((x) => x.p99.toFixed(1)).join(' ')}; pieces a frame ${runs.map((x) => x.pieces.toFixed(1)).join(' ')}`
+        console.log(`${name}${grain === 16 ? ' (idle rows work)' : ''}\n${line('f9e6436', old)}\n${line('5d56d17', step)}\n${line('card.ts', mine)}`)
+        expect(Math.max(...mine.map((x) => x.longest))).toBeLessThanOrEqual(Math.max(...old.map((x) => x.longest)))
+        mine.forEach((x, i) => expect(x.p99).toBeLessThanOrEqual(old[i]!.p99))
+      })
+    }
+  }
 })
 
 // a made-up card whose clock runs 1 ns a workgroup, the reference's frames in the store, the gate's results made up; its

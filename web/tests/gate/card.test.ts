@@ -842,6 +842,83 @@ describe('(the verification of the second repair of step 8a) the costs', () => {
   })
 })
 
+// (the verification of costs2's repair) f9e6436's word on packing beside card.ts's, from the same readings; the floor
+// as f9e6436's cost after every reading
+describe('(the verification of the third repair of step 8a) the word on packing and the floor', () => {
+  const packsOld = (costs: Costs) => {
+    const c = costs.masks
+    return c !== undefined && (Math.min(...(c.seen ?? [c.ms])) + STEP) / c.rows * H <= PACK_UNIT
+  }
+  const masks = { kind: 'masks', output: 0, rows: H, job: false } as Unit
+  const units = kinds(6)
+  const unmasked = (costs: Costs) => {
+    delete costs.masks
+    return costs
+  }
+
+  it('the integrated GPU\'s first masks pieces 64 rows of 0.3 ms then 1,016 of 0 ms: card.ts packs no reading longer than f9e6436, which says no again at the next whole pass', () => {
+    const mine = unmasked(slow()), old = unmasked(slow())
+    const readings: [number, number][] = [[FIRST, 0.3], [H - FIRST, 0], ...Array.from({ length: RECENT + 2 }, () => [H, 4.4] as [number, number])]
+    const words: string[] = []
+    let onlyMine = 0
+    for (const [r, ms] of readings) {
+      learn(mine, 'masks', r, ms)
+      learnOld(old, 'masks', r, ms)
+      words.push(`${r}:${ms} ${packs(mine) ? 'Y' : 'n'}${packsOld(old) ? 'Y' : 'n'}`)
+      if (packs(mine) && !packsOld(old)) onlyMine++
+    }
+    console.log(`card.ts then f9e6436 on packing: ${words.join(' ')}`)
+    expect(onlyMine).toBe(0)
+    expect(nextSubmit(units, { unit: 0, y0: 0 }, mine, room).pieces).toHaveLength(1)
+  })
+
+  it('so the floor stays on: a follows stall that cut the pass to 539 rows keeps it so after those masks readings, one piece a submit', () => {
+    const mine = unmasked(slow()), old = unmasked(slow())
+    const tell = (key: string, r: number, ms: number) => {
+      learn(mine, key, r, ms)
+      learnOld(old, key, r, ms)
+    }
+    tell('follows 1+0', H, 60)
+    for (let i = 0; i < RECENT; i++) {
+      for (let y0 = 0; y0 < H;) {
+        const r = spanOf(follows, y0, mine, AIM)
+        tell('follows 1+0', r, 0.2 + 25 * r / H)
+        y0 += r
+      }
+    }
+    expect([spanOf(follows, 0, mine, AIM), spanOf(follows, 0, old, AIM), packs(mine), packsOld(old)]).toEqual([539, 539, false, false])
+    for (const [r, ms] of [[FIRST, 0.3], [H - FIRST, 0], [H, 4.4]] as const) tell('masks', r, ms)
+    let most = 0
+    for (let at = { unit: 0, y0: 0 }; at.unit < units.length;) {
+      const s = nextSubmit(units, at, mine, room)
+      most = Math.max(most, s.pieces.length)
+      at = s.next
+    }
+    expect([spanOf(follows, 0, mine, AIM), spanOf(follows, 0, old, AIM), packs(mine), packsOld(old), most]).toEqual([539, 539, false, false, 1])
+  })
+
+  it('the same through spanOf: a stall of 60 ms cut the masks pass, its first band read 0 ms, then passes as they read: no band over f9e6436\'s, no yes it has not', () => {
+    const mine: Costs = {}, old: Costs = {}
+    for (const ms of [4.4, 60]) {
+      learn(mine, 'masks', H, ms)
+      learnOld(old, 'masks', H, ms)
+    }
+    let onlyMine = 0
+    for (let pass = 0; pass < 3 * RECENT; pass++) {
+      for (let y0 = 0; y0 < H;) {
+        const r = spanOf(masks, y0, mine, AIM)
+        expect(r).toBeLessThanOrEqual(spanOf(masks, y0, old, AIM))
+        const ms = pass === 0 && y0 === 0 ? 0 : 0.2 + 4.2 * r / H
+        learn(mine, 'masks', r, ms)
+        learnOld(old, 'masks', r, ms)
+        if (packs(mine) && !packsOld(old)) onlyMine++
+        y0 += r
+      }
+    }
+    expect(onlyMine).toBe(0)
+  })
+})
+
 // a made-up card whose clock runs 1 ns a workgroup, the reference's frames in the store, the gate's results made up; its
 // shot: one track moving 2 px a frame over 12 frames (the made-up plans' lead)
 const SHOT: Shot = {

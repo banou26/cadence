@@ -170,7 +170,8 @@ export type At = { unit: number, y0: number }
  * - `ms`: the slowest of `seen`;
  * - `floor`: f9e6436's cost, which a card that does not pack is planned by too (`perRow`): the largest piece ever read
  *   and the last RECENT readings of that size;
- * - `packs` (masks only): whether the card packs, kept while the readings cannot tell (`packsOf`). */
+ * - `packs` (masks only): whether the card packs, kept while the readings cannot tell and no larger piece is read
+ *   (`packsOf`). */
 export type Costs = Partial<Record<string, {
   rows: number, ms: number, seen?: number[], told?: (readonly [number, number])[], floor?: { rows: number, seen: number[] }, packs?: boolean
 }>>
@@ -223,8 +224,10 @@ export const DRAG_FIRST = 2
 const typicalOf = (ms: number[]) => [...ms].sort((a, b) => a - b)[ms.length >> 1]!
 /** ms a row of a unit's cost at its slowest recent reading and at its typical one: a reading of k steps of Chrome's clock
  * is a time under k + 1 (src/pace.ts). On a card that does not pack (the integrated GPU, where a submit over about
- * 100 ms freezes the desktop) the slowest is f9e6436's too where that is slower (`floor`): there no piece is ever
- * longer than f9e6436's learn made it from the same readings, and a stall that cut a pass stands for good, as it did. */
+ * 100 ms freezes the desktop) the slowest is f9e6436's too where that is slower (`floor`): while the masks word is no,
+ * no piece is ever longer than f9e6436's learn made it from the same readings, and a stall that cut a pass stands for
+ * good, as it did. Where both words are yes (a first 64-row masks piece, then a 0 ms one of the 1,016 rows left, until
+ * the next whole pass) the floor is off while f9e6436 still plans by its own costs. */
 const perRow = (costs: Costs, u: Unit) => {
   const c = costs[keyOf(u)]
   if (!c) return undefined
@@ -277,7 +280,9 @@ export const packs = (costs: Costs) => {
 }
 /** The masks cost's word on packing: yes once its typical piece (the median of `seen`, as `estOf` takes it), priced at
  * H rows, reads under PACK_UNIT; no once two pieces or more of `seen` read over PACK_UNIT as read, and every one of them
- * (a piece takes no longer than its pass); else as `before`, no at first. By the median: one 0 ms reading (two equal
+ * (a piece takes no longer than its pass); else as `before`: no at first and after a piece larger than the cost's (as
+ * f9e6436 started its cost again; kept, a 0 ms 1,016-row piece's yes held 15 whole passes of 4.4 ms longer than
+ * f9e6436's, with the floor off: the verification of costs2's repair, 1). By the median: one 0 ms reading (two equal
  * stamps) of a piece of half the pass or more, or of the whole pass, priced under PACK_UNIT and turned the integrated
  * GPU's packing on (the verification of costs1's repair, 2); the price is one more fast piece on the 5090 after a
  * stall. By two: a stall left alone in `seen` by the tails after it stopped the 5090's packing, and with it the ageing
@@ -381,7 +386,7 @@ export const learn = (costs: Costs, key: string, rows: number, ms: number) => {
   const f = c && (c.floor ?? { rows: c.rows, seen: c.seen ?? [c.ms] })
   const floor = !f || rows > f.rows ? { rows, seen: [ms] } : rows === f.rows ? { rows, seen: [...f.seen, ms].slice(-RECENT) } : f
   const now = { rows: most, ms: Math.max(...seen), seen, told, floor }
-  costs[key] = key === 'masks' ? { ...now, packs: packsOf(now, c?.packs) } : now
+  costs[key] = key === 'masks' ? { ...now, packs: packsOf(now, c && most <= c.rows ? c.packs : undefined) } : now
 }
 
 // ---- the card

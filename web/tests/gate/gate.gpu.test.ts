@@ -156,6 +156,11 @@ const ATTEMPTS = ['1901-319', '1902-162', '1901-616', '1903-812', '1899-672']
 const SUBMITS = 0.1
 const PROOF = 0.25
 const allowed = (outputs: number, proofs: number) => SUBMITS + PROOF * proofs / outputs
+/** The difference of two runs (with proofs, with none) moves with the machine's load: 0.17 to 0.29 a proof over three
+ * runs of the same code, once -0.02. So it is printed as a measurement and held only to the line that a proof with an
+ * awaited submit of its own would cross (0.8 before the grid was made on the card, 0.39 at the least); the bound that
+ * binds in play is `allowed`, on an attempt's own batches (the lead, 2026-12-11). */
+const PROOF_ALONE = 0.5
 
 // The batches as an attempt runs them (none cut at a stored output, the store's 32 layers the only other bound), after
 // the cases above warmed the card's costs: the awaited submits an output and the longest submit, and every row judged
@@ -203,7 +208,8 @@ describe.skipIf(!SUBSET.includes('1901-288'))('the batches of an attempt', () =>
     const added = (r.cost.submits - bare.cost.submits) / Math.max(1, proofs)
     console.log(`proof cost ${name}: ${r.outputs} outputs, ${proofs} proofs, ${proofMs(r.cost).toFixed(3)} ms a proof; awaited submits ${r.cost.submits} (${(r.cost.submits / r.outputs).toFixed(3)} an output) against ${bare.cost.submits} with none (${(bare.cost.submits / r.outputs).toFixed(3)}): ${added.toFixed(3)} a proof; batches ${r.cost.batches} against ${bare.cost.batches}; longest submit ${r.cost.longestWall.toFixed(1)} ms (card ${r.cost.longestGpu.toFixed(1)})`)
     expect(proofs).toBeGreaterThanOrEqual(caseOf(name).holds.length)
-    expect(added).toBeLessThan(PROOF)
+    expect(added).toBeLessThan(PROOF_ALONE)
+    expect(r.cost.submits / r.outputs).toBeLessThan(allowed(r.outputs, proofs))
   })
 })
 

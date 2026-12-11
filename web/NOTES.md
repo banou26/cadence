@@ -4383,3 +4383,15 @@ Mac: `npm test` 660 passed, 24 skipped; `npm run check` clean; tests/gate with C
 1 skipped. full2 (the whole file): 46 passed, 1 failed (1901-616's proof cost, 0.293) in 1,703 s. order.gpu.test.ts not
 run again: evidence.wgsl, evidence.ts and order.ts are unchanged. One `ssh banou-pc true` of this agent's own (a
 no-op, against the rule) at 17:46.
+
+**The lead's decision on the cost line of a proof (2026-12-11).** The line of 0.25 awaited submits a proof was the
+lead's stop rule for the builder, meant to catch a proof that waits on the host. That is gone (the grid is made on the
+card: no cut, nothing read back). What is left is the proof's own 3.7 to 7.6 ms of card time inside the 30 ms aim,
+and the test that measured it took the DIFFERENCE of two runs, which moved from -0.02 to 0.29 a proof with the
+machine's load and failed one run in three at 0.293. So: the difference is printed and held only to 0.5 a proof (a
+proof with an awaited submit of its own cost 0.39 to 0.80); the bound that binds is the one on an attempt's own
+batches, `allowed` = 0.1 an output and 0.25 a proof more, now asserted in these three tests too (measured 0.065 to
+0.127 an output). A proof is made only where the lead carries 3 px or more, and one awaited submit in five proofs is
+about 1 ms a proof in play: beside the linking's 55 ms a frame it does not decide whether the analysis keeps ahead.
+The 54 MB the proof's buffers add do matter on a film that peaks at 7,950 of 8,192 MiB: step 8b's room must count
+them.

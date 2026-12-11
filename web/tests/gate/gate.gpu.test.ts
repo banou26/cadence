@@ -1,37 +1,43 @@
 /// <reference types="node" />
 import type { Browser, Page } from 'playwright'
-import type { gateCase } from '../../harness/gate.ts'
+import type { gateCase, madeUp } from '../../harness/gate.ts'
 
 import { chromium } from 'playwright'
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test'
 
-import { H } from '../../src/host.ts'
+import { H, W } from '../../src/host.ts'
+import { NEAR32 } from '../../src/render/host.ts'
 import { rig, writeResult } from '../rig.ts'
 import { caseOf, GATE_CASES } from './gate-golden.ts'
 import { verdictOf } from './gate-verdict.ts'
+import { followsOf } from './follows-model.ts'
+import { MADE_UP, madeUpAnswer, madeUpAt } from './made-up.ts'
 
-// (slice 6, step 4) The gate's border and whole-frame rows on the card (src/gate/card.ts, src/wgsl/gate.wgsl) against the
-// reference's gate (web/tools/analysis.py gate), fed its uint16 frames, tracks, tau and instants: for every output the
-// counts of bad, ghost and apart and the window maxima of bad and ghost, so the rows `made up`, `blob`, `ghost`, `ghost
-// blob` and `moved` (shares through their hex); for the outputs whose masks the case stores, bad, ghost and apart bit for
-// bit, and the window maxima made again on the host from the card's own masks. On a translation lead every one is the
-// reference's; on another lead (positions in float32 where the reference has doubles, class 2) bad, ghost and their
-// blobs still are, and apart's differing pixels are printed with where they lie, within BOUND a mask and a count
-// (tests/gate/gate-verdict.ts). Each pass's ms an output and the awaited submits an output printed. The 16 subset cases
-// on the 5090; on the integrated GPU two named (CADENCE_GATE_ALL=1: all 16 there too). Then three cases with every pass
-// cut in bands of BAND rows, where a measured pass would run whole, so that the band edges are held to the bits too.
+// (slice 6, steps 4 and 5) The gate's rows on the card (src/gate/card.ts, src/wgsl/gate.wgsl) against the reference's
+// gate (web/tools/analysis.py gate), fed its uint16 frames, tracks, tau and instants: for every output the counts of
+// bad, ghost, apart, stuck and torn and the window maxima of bad, ghost, stuck and torn, so the rows `made up`, `blob`,
+// `ghost`, `ghost blob`, `moved`, `stuck`, `stuck blob` and `torn blob` (shares through their hex); for the outputs
+// whose masks the case stores, those five masks bit for bit, and the window maxima made again on the host from the
+// card's own masks; for every source frame each moving track's strict, may and lone (count and SHA-256). On a
+// translation every one is the reference's; on another track (positions in float32 where the reference has doubles,
+// class 2) the differences are printed and bounded (tests/gate/gate-verdict.ts). Each pass's ms an output and the
+// awaited submits an output printed. The 16 subset cases on the 5090; on the integrated GPU three named
+// (CADENCE_GATE_ALL=1: all 16 there too). Then cases with every pass cut in bands of BAND rows, where a measured pass
+// would run whole, so that the band edges are held to the bits too; and the made-up case of torn (tests/gate/made-up.ts)
+// on both adapters, whole and in bands.
 
 const ALL = process.env.CADENCE_GATE_ALL === '1'
 const SUBSET = GATE_CASES.filter((n) => caseOf(n).masks)
-// a translation first, then a similarity: the order the work was proven in
-const NAMED = ['1898-342', '1899-629']
+// a translation first, then a similarity, then (step 5) a translation with stuck pixels and two moving tracks: the order
+// the work was proven in
+const NAMED = ['1898-342', '1899-629', '1901-319']
 const ORDERED = [...NAMED.filter((n) => SUBSET.includes(n)), ...SUBSET.filter((n) => !NAMED.includes(n))]
 const on = (power: string) => (ALL || power === 'default' ? ORDERED : ORDERED.filter((n) => NAMED.includes(n)))
 /** (the review of 89b8971, 2) Rows a band at most in the banded cases: under the 15 rows of a window, so that every
  * window crosses a band edge, and 1,080 = 83 x 13 + 1, so that the last band is one row. */
 const BAND = 13
-// a translation with the most outputs of bad and ghost pixels (24 and 9, blob up to 75), and the named two
-const BANDED = ['1898-342', '1899-629', '1901-731']
+// a translation with the most outputs of bad and ghost pixels (24 and 9, blob up to 75), and the named three
+const BANDED = ['1898-342', '1899-629', '1901-731', '1901-319']
 
 let browser: Browser, page: Page
 beforeAll(async () => {
@@ -60,15 +66,21 @@ const judged = (power: string, name: string, r: Result, band?: number) => {
   expect(r.uncaptured).toEqual([])
   expect(r.outputs).toBe(c.instants.length)
   // bad, ghost and their blobs exact on every lead; apart within BOUND on a lead that is not a translation
-  const v = verdictOf(c, r.reads, r.compared)
+  const v = verdictOf(c, r.reads, r.compared, r.follows)
   const masks = r.compared.map((s) => ({ k: s.k, ...s.differ }))
   const cost = r.cost
   const per = (kind: string) => (cost.ms[kind] ?? 0) / r.outputs
-  console.log(`gate ${name} on ${power}${band ? ` in bands of ${band} rows` : ''} (${c.tracks[c.lead!]!.model} lead): ${r.outputs} outputs in ${(r.ms / 1000).toFixed(1)} s; off ${v.exact.length} where none may be, apart off ${v.loose.length} (largest ${Math.max(0, ...v.loose.map((x) => x.pixels))} pixels); stored masks ${masks.length}, differing pixels bad ${masks.reduce((s, m) => s + m.bad, 0)} ghost ${masks.reduce((s, m) => s + m.ghost, 0)} apart ${masks.reduce((s, m) => s + m.apart, 0)}`)
-  console.log(`  ms an output: prepare ${per('prepare').toFixed(3)} output ${(per('pan') + per('zoom') + per('still')).toFixed(3)} masks ${per('masks').toFixed(3)} rows ${per('rows').toFixed(3)} windows ${per('windows').toFixed(3)}; awaited submits ${cost.submits} (${(cost.submits / r.outputs).toFixed(3)} an output) in ${cost.batches} batches (${(r.outputs / cost.batches).toFixed(1)} outputs a batch); longest submit ${cost.longestWall.toFixed(1)} ms (card ${cost.longestGpu.toFixed(1)}); bytes ${cost.bytes}`)
-  for (const line of [...v.exact, ...v.loose.map((x) => x.line)].slice(0, 30)) console.log(`  ${line}`)
+  const sum = (m: keyof typeof masks[number]) => masks.reduce((s, x) => s + x[m], 0)
+  const moving = c.tracks.flatMap((t, i) => (t.moves ? [`${i} ${t.model}`] : []))
+  console.log(`gate ${name} on ${power}${band ? ` in bands of ${band} rows` : ''} (${c.tracks[c.lead!]!.model} lead; moving ${moving.join(', ')}): ${r.outputs} outputs in ${(r.ms / 1000).toFixed(1)} s; off ${v.exact.length} where none may be, off within a bound ${v.loose.length} (largest ${Math.max(0, ...v.loose.map((x) => x.pixels))} pixels); stored masks ${masks.length}, differing pixels bad ${sum('bad')} ghost ${sum('ghost')} apart ${sum('apart')} stuck ${sum('stuck')} torn ${sum('torn')}; follows of ${r.follows.length} frames; stuck in ${r.reads.filter((x) => x.stuck).length} outputs (blob up to ${Math.max(...r.reads.map((x) => x.stuckMost))}), torn in ${r.reads.filter((x) => x.torn).length}`)
+  console.log(`  ms an output: prepare ${per('prepare').toFixed(3)} output ${(per('pan') + per('zoom') + per('still')).toFixed(3)} masks ${per('masks').toFixed(3)} stuck ${per('stuck').toFixed(3)} rows ${per('rows').toFixed(3)} windows ${per('windows').toFixed(3)}; a source frame: follows ${((cost.ms.follows ?? 0) / r.follows.length).toFixed(3)} held rows ${((cost.ms.heldRows ?? 0) / r.follows.length).toFixed(3)} columns ${((cost.ms.heldColumns ?? 0) / r.follows.length).toFixed(3)}; awaited submits ${cost.submits} (${(cost.submits / r.outputs).toFixed(3)} an output) in ${cost.batches} batches (${(r.outputs / cost.batches).toFixed(1)} outputs a batch); longest submit ${cost.longestWall.toFixed(1)} ms (card ${cost.longestGpu.toFixed(1)}); bytes ${cost.bytes}`)
+  // the largest difference within a bound, by what differs (the first word of its line)
+  const largest = new Map<string, number>()
+  for (const x of v.loose) largest.set(x.line.split(' ')[0]!, Math.max(largest.get(x.line.split(' ')[0]!) ?? 0, x.pixels))
+  console.log(`  largest within a bound: ${[...largest].map(([k, p]) => `${k} ${p}`).join(', ') || 'none'}; the longest piece of each kind (ms): ${Object.entries(cost.longestOf).map(([k, ms]) => `${k} ${ms.toFixed(1)}`).join(', ')}`)
+  for (const line of [...v.exact, ...v.loose.map((x) => x.line)].slice(0, 40)) console.log(`  ${line}`)
   for (const s of r.compared) {
-    for (const m of ['bad', 'ghost', 'apart'] as const) if (s.differ[m]) console.log(`  output ${s.k} ${m}: ${s.differ[m]} pixels differ, at ${s.where[m].slice(0, 12).map(([x, y, val]) => `(${x}, ${y}) ours ${val}`).join(', ')}`)
+    for (const m of ['bad', 'ghost', 'apart', 'stuck', 'torn'] as const) if (s.differ[m]) console.log(`  output ${s.k} ${m}: ${s.differ[m]} pixels differ, at ${s.where[m].slice(0, 12).map(([x, y, val]) => `(${x}, ${y}) ours ${val}`).join(', ')}`)
   }
   expect(v.exact).toEqual([])
   expect(v.over).toEqual([])
@@ -89,9 +101,10 @@ describe.skipIf(!SUBSET.length).for(['default', 'low-power'] as const)('the pass
     const r = await evaluate(power, name, true, BAND)
     writeResult(`gate-${name}-${power}-bands.json`, r)
     const cost = judged(power, name, r, BAND)
-    // the bands did run: each pass of every output in ceil(1,080 / BAND) pieces
+    // the bands did run: each pass of every output, and of every source frame, in ceil(1,080 / BAND) pieces
     const bands = Math.ceil(H / BAND)
-    expect([cost.encoded.masks, cost.encoded.rows, cost.encoded.windows]).toEqual([r.outputs * bands, r.outputs * bands, r.outputs * bands])
+    expect([cost.encoded.masks, cost.encoded.stuck, cost.encoded.rows, cost.encoded.windows]).toEqual([1, 1, 1, 1].map(() => r.outputs * bands))
+    expect([cost.encoded.follows, cost.encoded.heldRows, cost.encoded.heldColumns]).toEqual([1, 1, 1].map(() => r.follows.length * bands))
     if (power === 'low-power') expect(cost.longestWall).toBeLessThan(100)
   })
 })
@@ -106,8 +119,36 @@ describe.skipIf(!SUBSET.includes('1901-288'))('the batches of an attempt', () =>
     expect(r.uncaptured).toEqual([])
     const c = r.cost
     const per = (kind: string) => ((c.ms[kind] ?? 0) / r.outputs).toFixed(3)
-    console.log(`batches 1901-288 on ${power}: ${r.outputs} outputs in ${(r.ms / 1000).toFixed(1)} s, ${c.batches} batches (${(r.outputs / c.batches).toFixed(1)} outputs a batch), ${c.submits} awaited submits (${(c.submits / r.outputs).toFixed(3)} an output); longest submit ${c.longestWall.toFixed(1)} ms (card ${c.longestGpu.toFixed(1)}); ms an output: prepare ${per('prepare')} output ${per('pan')} masks ${per('masks')} rows ${per('rows')} windows ${per('windows')}`)
+    console.log(`batches 1901-288 on ${power}: ${r.outputs} outputs in ${(r.ms / 1000).toFixed(1)} s, ${c.batches} batches (${(r.outputs / c.batches).toFixed(1)} outputs a batch), ${c.submits} awaited submits (${(c.submits / r.outputs).toFixed(3)} an output); longest submit ${c.longestWall.toFixed(1)} ms (card ${c.longestGpu.toFixed(1)}); ms an output: prepare ${per('prepare')} output ${per('pan')} follows ${per('follows')} held ${per('heldRows')} ${per('heldColumns')} masks ${per('masks')} stuck ${per('stuck')} rows ${per('rows')} windows ${per('windows')}; bytes ${c.bytes}`)
     expect(r.outputs).toBe(caseOf('1901-288').instants.length)
     if (power === 'default') expect(c.submits / r.outputs).toBeLessThan(0.25)
+  })
+})
+
+// The made-up case of torn (tests/gate/made-up.ts): no golden attempt has a torn pixel, so torn's rule is held here, on
+// an answer stated by hand and made again by the model (tests/gate/follows-model.ts): each output's stuck and torn
+// pixels, counts and windows, and its frame's strict, may and lone pixels. Whole, and in bands of BAND rows (the held
+// block's dilation reaches 6 rows across the band edge at 533).
+type MadeUp = Awaited<ReturnType<typeof madeUp>>
+const madeUpOf = async (power: string, band?: number) =>
+  await page.evaluate(([p, b]) => (window as unknown as { gate: { madeUp: (p: string, b?: number) => Promise<unknown> } }).gate.madeUp(p, b), [power, band] as const) as MadeUp
+describe('the made-up case of torn', () => {
+  const frames = [0, 1, 2].map((k) => ({ w: W, h: H, v: Float64Array.from({ length: W * H }, (_, i) => madeUpAt(k, i % W, Math.floor(i / W))) }))
+  const list = (m: Uint8Array | undefined) => (m ? Array.from(m.keys()).filter((i) => m[i]) : [])
+  it.for([['default', undefined], ['low-power', undefined], ['default', BAND], ['low-power', BAND]] as const)('on %s, bands %s', { timeout: 600_000 }, async ([power, band]) => {
+    const r = await madeUpOf(power, band)
+    writeResult(`gate-made-up-${power}${band ? '-bands' : ''}.json`, { ...r, outputs: r.outputs.map((o) => ({ t: o.t, read: o.read, counts: [o.stuck.length, o.torn.length, o.strict.length, o.may.length, o.lone.length] })) })
+    expect(r.uncaptured).toEqual([])
+    const answer = madeUpAnswer(W)
+    for (const o of r.outputs) {
+      const want = answer[o.t as 0.4 | 1.4]
+      const n = Math.round(o.t)
+      const f = followsOf(frames, n, { [n - 1]: [-MADE_UP.speed, 0], [n + 1]: [MADE_UP.speed, 0] }, Math.fround(MADE_UP.tau))
+      console.log(`made-up t ${o.t} on ${power}${band ? ` in bands of ${band}` : ''}: stuck ${o.read.stuck} (blob ${o.read.stuckMost}), torn ${o.read.torn} (blob ${o.read.tornMost}); frame ${n}: strict ${o.strict.length}, may ${o.may.length}, lone ${o.lone.length} (the model's ${list(f.strict).length}, ${list(f.may).length}, ${list(f.lone).length}); NEAR ${NEAR32}`)
+      expect([o.stuck, o.torn]).toEqual([want.stuck, want.torn])
+      expect([o.read.stuck, o.read.torn, o.read.stuckMost, o.read.tornMost]).toEqual([want.stuck.length, want.torn.length, want.stuckMost, want.tornMost])
+      expect([o.strict, o.may, o.lone]).toEqual([list(f.strict), list(f.may), list(f.lone)])
+    }
+    if (band) expect([r.encoded.follows, r.encoded.stuck]).toEqual([2 * Math.ceil(H / band), 2 * Math.ceil(H / band)])
   })
 })

@@ -1,24 +1,30 @@
 import type { Gpu, Power } from '../src/device.ts'
 import type { Costs, GateCard, Job, Read } from '../src/gate/card.ts'
+import type { Shot } from '../src/gate/follows.ts'
 import type { Engine } from '../src/render/index.ts'
 import type { Plan } from '../src/render/host.ts'
 import type { Track } from '../src/record/track.ts'
 
 import { open } from '../src/device.ts'
 import { gateOn, MASK, windowMost } from '../src/gate/card.ts'
+import { movingOf } from '../src/gate/follows.ts'
 import { H, W } from '../src/host.ts'
 import { planOf } from '../src/render/host.ts'
 import { engine, LAYERS } from '../src/render/index.ts'
 import { curveOf } from '../src/record/track.ts'
+import { MADE_UP, madeUpAt, madeUpTrack } from '../tests/gate/made-up.ts'
 
-// The gate's page of the harness (slice 6, step 4): the border and whole-frame rows of a moved attempt made on the card
+// The gate's page of the harness (slice 6, steps 4 and 5): the rows of a moved attempt made on the card
 // (src/gate/card.ts) beside the engine's outputs, fed a golden case of the reference's gate (web/tools/analysis.py gate,
 // served from $CADENCE_GOLDEN/gate/<run>-<shot>/): its uint16 frames, tracks, tau and instants. Every output's counts and
-// window maxima come back; for the outputs whose masks the case stores, the masks bad, ghost and apart are compared bit
-// for bit with the reference's and the window maxima made again from the card's own masks (`gateCase`).
+// window maxima come back; for the outputs whose masks the case stores, the masks bad, ghost, apart, stuck and torn are
+// compared bit for bit with the reference's and the window maxima made again from the card's own masks; every source
+// frame's follows word is read and each moving track's strict, may and lone masks hashed as the case hashes them
+// (`gateCase`). And the made-up case of tests/gate/made-up.ts (`madeUp`).
 
 const FRAME16 = W * H * 3 * 2
-const KEPT = ['bad', 'ghost', 'apart'] as const
+const KEPT = ['bad', 'ghost', 'apart', 'stuck', 'torn'] as const
+const BITS = ['strict', 'may', 'lone'] as const
 
 type GateCase = {
   count: number, size: [number, number], instants: number[], tau: number, lead: number | null,
@@ -55,15 +61,37 @@ const onCard = (power: Power) => {
   return kept.get(power)!
 }
 
-/** The frames an output's plan reads: n, the fill's candidates, the readings' frames. */
-const framesOf = (plan: Plan) => [...new Set([plan.n, ...plan.candidates.map((c) => c.m), ...plan.readings.map((r) => r.frame)])]
+/** The frames an output's plan reads: n, the fill's candidates, the readings' frames, and frame n's neighbours in the
+ * shot, which its follows read. */
+const framesOf = (plan: Plan, count: number) => [...new Set([plan.n, ...plan.candidates.map((c) => c.m), ...plan.readings.map((r) => r.frame), ...[plan.n - 1, plan.n + 1].filter((m) => m >= 0 && m < count)])]
+
+const hex = (b: ArrayBuffer) => Array.from(new Uint8Array(b), (x) => x.toString(16).padStart(2, '0')).join('')
+/** A buffer of W x H words read back. */
+const wordsOf = async (device: GPUDevice, buffer: GPUBuffer) => {
+  const staging = device.createBuffer({ size: W * H * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
+  const enc = device.createCommandEncoder()
+  enc.copyBufferToBuffer(buffer, 0, staging, 0, W * H * 4)
+  device.queue.submit([enc.finish()])
+  await staging.mapAsync(GPUMapMode.READ)
+  const words = new Uint32Array(staging.getMappedRange().slice(0))
+  staging.unmap()
+  staging.destroy()
+  return words
+}
+/** Bit b of each word, as the case's masks are kept: one byte a pixel, row major. */
+const bitOf = (words: Uint32Array, b: number) => Uint8Array.from(words, (w) => (w >>> b) & 1)
+/** Each moving track's strict, may and lone of the follows word, by the track's index: count and SHA-256. */
+const followsOf = async (words: Uint32Array, moving: number[]) => Object.fromEntries(await Promise.all(moving.map(async (i, s) => [String(i), Object.fromEntries(await Promise.all(BITS.map(async (name, b) => {
+  const m = bitOf(words, 4 * s + b)
+  return [name, [m.reduce((x, v) => x + v, 0), hex(await crypto.subtle.digest('SHA-256', m))]] as const
+})))] as const))) as Record<string, Record<typeof BITS[number], [number, string]>>
 
 type Stored = {
   k: number, t: number,
   // pixels whose bit differs from the reference's, and the first of them (x, y, ours)
   differ: Record<typeof KEPT[number], number>, where: Record<typeof KEPT[number], [number, number, number][]>,
   // the window maxima made again on the host from the card's own masks, beside the card's
-  windows: { bad: [number, number], ghost: [number, number] },
+  windows: Record<'bad' | 'ghost' | 'stuck' | 'torn', [number, number]>,
 }
 
 /** One golden case of the gate through the card on `power`: every output's counts (`only`: the outputs up to the
@@ -86,6 +114,8 @@ export const gateCase = async (power: Power, name: string, only?: number, compar
     model: t.model as Track['model'], support: t.support, size: c.size, frames: c.count, matrices: f64.subarray(9 * c.count * i, 9 * c.count * (i + 1)),
   }))
   const moved = { tracks, lead: c.lead, tau: c.tau, curves: tracks.map((t) => curveOf(t)), count: c.count }
+  const shot: Shot = { tracks, count: c.count }
+  const moving = movingOf(tracks)
   const last = only ?? c.instants.length - 1
   const plans = c.instants.slice(0, last + 1).map((t) => planOf(moved, t))
   const stored = new Set(compare ? c.masks?.outputs ?? [] : [])
@@ -102,45 +132,39 @@ export const gateCase = async (power: Power, name: string, only?: number, compar
     }
     e.put(m, rgba)
   }
-  const maskBack = async () => {
-    const staging = device.createBuffer({ size: W * H * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
-    const enc = device.createCommandEncoder()
-    enc.copyBufferToBuffer(card.mask, 0, staging, 0, W * H * 4)
-    device.queue.submit([enc.finish()])
-    await staging.mapAsync(GPUMapMode.READ)
-    const words = new Uint32Array(staging.getMappedRange().slice(0))
-    staging.unmap()
-    staging.destroy()
-    return words
-  }
 
   card.stats.longestGpu = 0
   card.stats.longestWall = 0
+  card.stats.longestOf = {}
   const s0 = { ...card.stats, ms: { ...card.stats.ms }, pieces: { ...card.stats.pieces }, encoded: { ...card.stats.encoded } }
   const reads: (Read & { k: number, t: number, kind: string })[] = []
   const compared: Stored[] = []
+  const follows: { n: number, tracks: Awaited<ReturnType<typeof followsOf>> }[] = []
   const t0 = performance.now()
   for (let k = 0; k < plans.length;) {
-    // the outputs a batch may take: their frames together in the store's layers, and a stored output last
+    // the outputs a batch may take: their frames together in the store's layers, a stored output last and, comparing,
+    // one source frame's (so that each frame's follows word is read after its batch)
     let j = k, lo = Infinity, hi = -Infinity
     while (j < plans.length) {
-      const f = framesOf(plans[j]!)
+      const f = framesOf(plans[j]!, c.count)
       const a = Math.min(lo, ...f), b = Math.max(hi, ...f)
-      if (j > k && b - a >= LAYERS) break
+      if (j > k && (b - a >= LAYERS || (compare && plans[j]!.n !== plans[k]!.n))) break
       lo = a
       hi = b
       j++
       if (stored.has(j - 1)) break
     }
-    for (let m = lo; m <= hi; m++) if (plans.slice(k, j).some((p) => framesOf(p).includes(m))) await put(m)
-    const jobs: Job[] = plans.slice(k, j).map((plan) => ({ plan, tau: c.tau }))
+    for (let m = lo; m <= hi; m++) if (plans.slice(k, j).some((p) => framesOf(p, c.count).includes(m))) await put(m)
+    const jobs: Job[] = plans.slice(k, j).map((plan) => ({ plan, tau: c.tau, shot }))
     const got = await card.batch(jobs)
+    // the follows word holds the batch's source frame: read once a frame
+    if (compare && follows.at(-1)?.n !== plans[k]!.n) follows.push({ n: plans[k]!.n, tracks: await followsOf(await wordsOf(device, card.follow!), moving) })
     got.forEach((r, i) => reads.push({ ...r, k: k + i, t: c.instants[k + i]!, kind: plans[k + i]!.lead.translation ? 'translation' : 'other' }))
     const end = k + got.length - 1
     if (stored.has(end) && masks) {
-      const words = await maskBack()
+      const words = await wordsOf(device, card.mask)
       const at = c.masks!.outputs.indexOf(end) * c.masks!.order.length
-      const differ = { bad: 0, ghost: 0, apart: 0 }, where: Stored['where'] = { bad: [], ghost: [], apart: [] }
+      const differ = { bad: 0, ghost: 0, apart: 0, stuck: 0, torn: 0 }, where: Stored['where'] = { bad: [], ghost: [], apart: [], stuck: [], torn: [] }
       for (const name of KEPT) {
         const bit = MASK[name]
         const ref = masks.subarray((at + c.masks!.order.indexOf(name)) * c.masks!.bytes, (at + c.masks!.order.indexOf(name) + 1) * c.masks!.bytes)
@@ -152,9 +176,9 @@ export const gateCase = async (power: Power, name: string, only?: number, compar
           }
         }
       }
-      const bit = (b: number) => Uint8Array.from(words, (w) => (w >>> b) & 1)
+      const most = (b: number, card: number): [number, number] => [windowMost(bitOf(words, b), W, H), card]
       const r = got.at(-1)!
-      compared.push({ k: end, t: c.instants[end]!, differ, where, windows: { bad: [windowMost(bit(MASK.bad), W, H), r.badMost], ghost: [windowMost(bit(MASK.ghost), W, H), r.ghostMost] } })
+      compared.push({ k: end, t: c.instants[end]!, differ, where, windows: { bad: most(MASK.bad, r.badMost), ghost: most(MASK.ghost, r.ghostMost), stuck: most(MASK.stuck, r.stuckMost), torn: most(MASK.torn, r.tornMost) } })
     }
     k += got.length
   }
@@ -163,17 +187,54 @@ export const gateCase = async (power: Power, name: string, only?: number, compar
     Object.fromEntries(Object.keys(a).map((x) => [x, (a[x] ?? 0) - (b[x] ?? 0)]))
   const st = card.stats
   return {
-    info: g.info, name, outputs: reads.length, reads, compared, ms,
+    info: g.info, name, outputs: reads.length, reads, compared, follows, ms,
     cost: {
       submits: st.submits - s0.submits, batches: st.batches - s0.batches, longestGpu: st.longestGpu, longestWall: st.longestWall,
       ms: delta(st.ms, s0.ms), pieces: delta(st.pieces, s0.pieces), encoded: delta(st.encoded, s0.encoded), bytes: card.bytes, engineBytes: e.bytes,
+      longestOf: { ...st.longestOf },
     },
     costs: { ...card.costs },
     uncaptured: [...g.uncaptured],
   }
 }
 
-declare global {
-  interface Window { gate: { gateCase: typeof gateCase } }
+/** The made-up case of tests/gate/made-up.ts on `power` (every pass in bands of `band` rows when given): each output in
+ * a batch of its own, then its counts, its stuck and torn pixels, and its frame's strict, may and lone pixels, as lists
+ * of pixel indices. */
+export const madeUp = async (power: Power, band?: number) => {
+  const on = await onCard(power)
+  const { g, e, costs, banded } = on
+  if (band !== undefined && !banded.has(band)) banded.set(band, gateOn(g, e, { costs, band }))
+  const card = band === undefined ? on.card : await banded.get(band)!
+  e.forget()
+  card.forget()
+  const lead = madeUpTrack(W, H)
+  const shot: Shot = { tracks: [lead], count: MADE_UP.count }
+  const moved = { tracks: [lead], lead: 0, tau: MADE_UP.tau, curves: [curveOf(lead)], count: MADE_UP.count }
+  for (let k = 0; k < MADE_UP.count; k++) {
+    const rgba = new Uint16Array(W * H * 4)
+    for (let i = 0; i < W * H; i++) rgba.fill(madeUpAt(k, i % W, Math.floor(i / W)) * 65535, 4 * i, 4 * i + 3)
+    e.put(k, rgba)
+  }
+  const list = (words: Uint32Array, b: number) => {
+    const out: number[] = []
+    words.forEach((w, i) => { if ((w >>> b) & 1) out.push(i) })
+    return out
+  }
+  const e0 = { ...card.stats.encoded }
+  const outputs = []
+  for (const t of MADE_UP.instants) {
+    const [read] = await card.batch([{ plan: planOf(moved, t), tau: MADE_UP.tau, shot }])
+    const mask = await wordsOf(g.device, card.mask), follow = await wordsOf(g.device, card.follow!)
+    outputs.push({ t, read: read!, stuck: list(mask, MASK.stuck), torn: list(mask, MASK.torn), strict: list(follow, 0), may: list(follow, 1), lone: list(follow, 2) })
+  }
+  e.forget()
+  card.forget()
+  const encoded = Object.fromEntries(Object.entries(card.stats.encoded).map(([k, v]) => [k, v - (e0[k as keyof typeof e0] ?? 0)]))
+  return { info: g.info, outputs, encoded, uncaptured: [...g.uncaptured] }
 }
-window.gate = { gateCase }
+
+declare global {
+  interface Window { gate: { gateCase: typeof gateCase, madeUp: typeof madeUp } }
+}
+window.gate = { gateCase, madeUp }

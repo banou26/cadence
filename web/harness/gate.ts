@@ -306,6 +306,8 @@ export const attemptCase = async (power: Power, name: string, stop: boolean) => 
     decision: strip(a.decision), unstopped: strip(a.unstopped), stop: a.stop,
     reads: a.outputs.map((o) => ({ ...o.read, k: o.k, t: o.t })), rows: a.outputs.flatMap((o) => (o.row ? [{ k: o.k, row: o.row }] : [])),
     cost: a.cost, alive, uncaptured: g.uncaptured.slice(seen),
+    // (the review of step 8a) the masks pass's cost the next attempt starts from: its piece's rows and its last readings
+    masks: costs.masks && { rows: costs.masks.rows, seen: [...(costs.masks.seen ?? [costs.masks.ms])] },
   }
 }
 

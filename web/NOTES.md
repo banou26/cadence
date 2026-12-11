@@ -5146,3 +5146,117 @@ RUNS (Mac, the tree of d4a4aa0): `npx vp test run --project unit` 799 passed, 26
 CADENCE_GOLDEN=rows1-golden 1,262 passed, 1 skipped; `npm run check` clean. No card run: the lead runs the gate.
 
 NOT PROVEN: anything on a card; that a 0 ms masks piece of half the pass or more ever reads on the integrated GPU.
+
+## The policy of a moved shot (the owner's decisions of 11 Dec; policy1, 2026-12-12, from 06:37 JST)
+
+Built on the Mac, host code only, no card run. The reference's patch GE is under review, not landed: its files are
+read from out/agents/policy-golden/ (cli-GE.py, evaluate-GE.py, policy.py, measG/, policies.json).
+
+WHAT src/gate/policy.ts IS. Pure (no card, no DOM), beside moved.ts and built on it: moved.ts now exports the running
+values as a value (`Running`, `START`, `shownOf`: evaluate's `running`, a row read as if shown without changing the
+state), `rowOf` and `scoresOf`, and `gateOf` uses them (its golden replay unchanged and green).
+- `Policy`: one act per check (edge, blob, stuck, torn, carried, dragged: 'keep', 'skip', 'shot'), `edgeDeep`,
+  `heldShare` (the lead's fallback: a shot holding MORE than this share of its outputs between source frames plays as
+  the original; Infinity never) and `dragEverywhere`. `TODAY` (edge keep, the rest shot, never falls back) and
+  `DEFAULT` (the lead's candidate: every check skip, the edge from 8 px, the fallback over half). The fill at the edge
+  and the end hold are named in the type's comment and not read: they change pixels (step 10).
+- `Input`: moved.ts's `Output` (t, counts as moved, the dragged pair of the change that closes there) with `edge`
+  (bare [most, count, depth] and fill pieces {side, depth, reading, mismatch}; the tab has none yet, an output without
+  is never flagged) and `fault` (the card's pair missing or stray there).
+- `decide({count, tau}, inputs, policy)`: policy.py `derive` with cli-GE.py's words: the verdict, `why` and choose's
+  `lines` (the door line too), every held output {k, t, check, why (`_held`, `_taken`, `edge`), row}, the rows shown,
+  the rows held in the order made_up sets them aside, the scores of the rows shown, the stop's row and output, the
+  check that refused the shot (`refuse`), `local` (changes read alone), the longest run, `fell` (the fallback).
+  `edgeOf`, `heldFor`, `patchFor`, `takenSays` are the reference's `edge`, `_held`, `_patch(row, False, policy)`,
+  `_taken`. `causal(policy)`: a stop found on the outputs so far is the whole attempt's (dragged not at skip).
+- UNDER TODAY decide IS gateOf(REFERENCE): the same verdict, why, lines, stop row, rows and scores, on made-up shots
+  and on all 283 golden attempts (below).
+
+attempt.ts, OPTION `policy`. Every output scored whatever the rows say; after each batch the outputs so far are
+decided only when the policy has a check at 'shot' and its stop is final (`causal`): a stop there sends no more
+batches (TODAY stops batch for batch as without the policy); otherwise every batch is sent and the whole attempt is
+decided. The result is decide's, with `held`, and each output its row as decided and why it is held. Without the
+option nothing changes (step 8a's tests untouched and green). The review's notes settled here:
+- (4) a dragged pair missing where a call closes, or given where none does, is a fault OF THAT OUTPUT (`Scored.fault`):
+  a policy that holds outputs holds it with those words ('fault'), its pair unread, and judges the shot; a policy that
+  holds none (TODAY) fails the attempt with the same words as before.
+- (5) a shot with outputs and no row (every output at a whole instant: one output of a one-frame shot) is 'moved', as
+  the reference has it (`moved[1] and ...`: no test): each such output is its source frame, so the shot shows the
+  original either way, and the verdicts stay the reference's.
+
+EQUALITY (tests/gate/policy.test.ts; CADENCE_POLICY_GOLDEN=out/agents/policy-golden, CADENCE_GOLDEN=rows1-golden).
+Per policy of policies.json: the verdict, derive's reason ('shot: <check>', 'made up over the frame', 'nothing to
+gain'), every held instant with its check, the longest run (moved), attempt by attempt; the policies with the ends not
+held read the rows of B as `case_of` does.
+
+| policy (policies.json) | equal of 283 | moved |
+|---|---|---|
+| TODAY (rows1's goldens, golden_case) | 283 | 193 |
+| DEFAULT (edge skip from 8 px, five skip, ends held) | 283 | 251 |
+| DEFAULT with the ends not held | 283 | 253 |
+| every check skip, the edge from 1 px | 283 | 248 |
+| every check keep | 283 | 265 |
+| DEFAULT, the edge kept | 283 | 251 |
+| DEFAULT, the edge from 5 px | 283 | 250 |
+| DEFAULT, the edge from 12 px | 283 | 251 |
+| DEFAULT, the edge from 1 px | 283 | 248 |
+| DEFAULT, the five checks shot | 283 | 192 |
+| DEFAULT, drag_everywhere | 283 | 250 |
+
+- TODAY through decide against gateOf(REFERENCE) on the 283 golden attempts: 283 equal (verdict, why, lines, stop row,
+  rows with their running values, scores), nothing held.
+- The real DEFAULT run's words (meta.json D, ends held): 279 of 283 equal (verdict, every refusal line, every held
+  output's words). The 4 others are named in the test, all 'repeat' in both: see difference 1.
+- THE LEAD'S CANDIDATE (DEFAULT here: ends not held, the fallback over half): 253 convert before the fallback, 13 fall
+  back (1899-528, 1900-417, 1901-319, 1901-36, 1901-377, 1901-479, 1901-480, 1901-685, 1903-677, 1904-410, 1904-493,
+  1904-539, 1904-720), 240 left: asserted.
+
+WHERE THE DERIVATION AND THE REAL CODE DIFFER OR WERE UNCLEAR, AND WHICH THE PORT FOLLOWS.
+1. ONE PASS OR TWO. cli.choose reads the changes alone (dragged skip, no drag_everywhere) only in a SECOND attempt,
+   made when the first converts and is over the share dragged; derive (and decide) read them in one pass whenever the
+   shot is over the share. In the data: 1899-397, 1900-250, 1901-288, 1904-795 under the default as run: the run's
+   first attempt was refused as nothing to gain (0.37, 0.21, 0.44, 0.31% changed) and kept no change held; decide
+   holds the changes and reads 0.25, 0.08, 0.00, 0.08%. Same verdict. For a policy with dragged at skip and torn or
+   carried at 'shot' the VERDICT can differ (a running value read with or without the held changes): none of the 11
+   policies is so. FOLLOWED derive (as the task says); the lead decides which the landed code means.
+2. A CHANGE TAKEN BACK HOLDS FRAME m's OUTPUTS: made_up shows them until the change is read (at the first output of
+   m + 1) and the later outputs of frame m read their running values with them; derive holds them from the start.
+   No attempt differs in the data (the held words of the run equal on 279, the 4 others are 1). FOLLOWED derive. At a
+   stop before the change is read, made_up never holds them; decide does (a refused shot only).
+3. A ROW OVER SEVERAL BOUNDS: derive names torn (border) before carried, cli._held carried before border (and at a
+   stop `_patch` names carried lasting before border). FOLLOWED cli. No attempt differs.
+4. THE EDGE AT 'shot' FLAGGED AFTER THE LAST ROW (a whole instant at the end): cli refuses at the end (`edged()`),
+   derive does not. FOLLOWED cli. No policy of the 11 sets the edge to 'shot'.
+5. THE ORDER AT THE END: cli._attempt asks problem, edged, the fallback, then nothing to gain; derive asks nothing to
+   gain and the lead's fallback after. FOLLOWED derive and the lead: nothing to gain first, so a shot whose every
+   output between source frames is held reads "nothing to gain" (for-web-GE.md). Only the words of a shot that is both
+   differ.
+6. THE FALLBACK'S COUNT (unclear): the lead's 13 count EVERY held output (whole instants held at the edge too) over
+   the outputs between source frames. 1901-479: 16 of its 32 in-between outputs held (exactly half) and 2 whole
+   instants held at the edge: 18 > 16. Counting only in-between held outputs, 12 fall back and 241 are left. FOLLOWED
+   the lead's numbers. Its words are mine, `N of its M outputs between source frames held, over 50%` (cli's count all
+   outputs); and held_share 1.0 is no longer "never" with this denominator, so TODAY's is Infinity. `held_run` (never
+   on in the patch) is not ported; `run` is reported.
+7. THE MADE UP SHARE OVER EVERY ROW: derive sums the rows in time order; made_up sums the rows shown then the rows held
+   in the order it sets them aside (a change's frame m rows when the change is read). FOLLOWED made_up (the floats may
+   differ in the last bit only).
+8. THE EDGE WORDS: measG keeps a piece's reading to 4 decimals; the words' '.1f' is of that value. All equal; not
+   proven for a reading at an exact half.
+
+WHAT THE TAB STILL LACKS: the edge readings (no output has `edge` yet: under DEFAULT nothing is held at the edge, the
+290 edge holds of the candidate are not made); the renderer writing a held output as its source frame (step 10), with
+the fill and the end hold; the entry's held list for the player (which outputs play as their source frame); the
+page's settings (a policy per user: frame perfect, skipped frames, whole shot); golden rows from the LANDED reference
+(the level-free rows of for-web-GE.md 3: every output as moved with its edge readings and each change [m, judged,
+taken back]; measG is the patch's, and its rules may still move); a card run of an attempt under a policy.
+
+MUTANTS (out/agents/policy1/mutants.py and by hand, against the unit tests without goldens): policy.ts 20 of 22 red
+at first; of the two green, one inserted a dead bound (equivalent), the other (drags summed after a stop) is red since
+a TODAY case was added; attempt.ts 7 of 7 red (no early stop, causality ignored, a fault always failing,
+held rows dropped, `stop: false` ignored, the policy ignored, the fault not passed).
+
+RUNS (Mac): `npx vp test run --project unit` 839 passed, 41 skipped; tests/gate with CADENCE_GOLDEN and
+CADENCE_POLICY_GOLDEN 1,600 passed, 1 skipped; `npm run check` clean.
+
+NOT PROVEN: anything on a card; the policy on the tab's own rows (only the reference's); the differences 1 and 2 on a
+policy that would show them (none of the 11 does); the fallback's count is the lead's to confirm (difference 6).

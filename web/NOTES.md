@@ -3989,6 +3989,7 @@ THE REVIEW OF 89b8971 (two weak tests, both real; repaired 10:10 to 10:26 JST in
 Built on the Mac from 10:42 to 12:15 JST; every card run below on banou-pc through the lead's card-test.sh. STOPPED AT A
 STOP RULE: in the final run the batches of 1901-288 on the 5090 came to 0.101 awaited submits an output (over 0.1; 0.078
 in the run before it, same code; 0.047 at step 4). Everything is built and green; the lead decides on the cost (below).
+REPAIRED after the review (the last part of this entry): 0.049 an output in the repaired run, and five other faults.
 
 THE PASSES (src/wgsl/gate.wgsl; one layout, now 8 storage buffers, WebGPU's limit: 1 table, 3 plan, 7 moved, 8 sideV,
 11 mask, 12 results, 13 sums, 15 `follow`, new; with 0 store, 2 colour, 14 the band's uniform, now 48 bytes):
@@ -4114,3 +4115,54 @@ batches, the made-up case four ways); render: tests/render.gpu.test.ts 94 passed
 tests/gate/order.gpu.test.ts 54 passed in 118 s. The file's run time went from 323 s to 1,235 s: the follows word is
 read and hashed after every source frame of the 16 (about 1,200 frames) and the integrated GPU's banded 1901-319 alone
 takes 167 s.
+
+THE REVIEW OF THIS STEP, REPAIRED (gate5, 13:05 to 13:56 JST; commits b840d87, c22dc57, b222939, 107ed7f). The reviewer
+broke six things; all six were real.
+1. The follows word was kept by frame number alone (`prepared`), so a batch of another shot (other tracks, other
+   length) over the frame the last batch ended on read the old shot's strict, may and lone. `prepared` is now the frame
+   and the Shot; another Shot makes the frame's prepare, follows and dilation again (a Shot is never changed once given:
+   tracks estimated again are a new Shot). card.test.ts, the reviewer's probe: red on the old line, green now.
+2. No test ran a frame's passes on a later output of a batch (the comparing runs cut a batch at every source frame).
+   gate.gpu.test.ts now judges every row of 1901-288, 1901-319, 1902-162 and 1901-616 in an attempt's batches
+   (verdictOf with no stored masks read). Card run g1: exact on all four (1901-319 at 14.8 outputs a batch, at least 39 of its 47
+   frames' passes on a later output; 1902-162 63 of 72; 1901-616 36 of 41). Card run m1stale, the reviewer's mutant
+   (a later output's frame passes get frame n - 1's records, neighbours and interior): all four red (15, 20, 190 and 90
+   differences, among them stuck blobs of 0 where the reference has 1).
+3. and 4. No test held THE SWITCH (`judged`), and torn was held on one track only. A second made-up case
+   (tests/gate/made-up.ts, the answer stated by hand there, every comparison that decides a claimed pixel over 1e-3 from
+   its bound): the lead moving right and a second track moving down, three frames, frame 2's lower rows lifted so that
+   it is refused for the left side and the border keeps the moved frame's edge. (1, 900) is made up, strictly follows
+   the second track, and is stuck only when judged on frame 1's own pixel (the moved frame's 0.429 is 0.57 from it);
+   the lead's lone pixels at columns 960 and 974 would be torn on every row with the lead alone, and with the second
+   track they are torn only on rows 3 and 4 (rows 1 and 2: the second track does not show them; rows 5 on: it changes
+   them by under NEAR). Every stuck pixel (2,163) and both tracks' strict, may and lone are the model's
+   (tests/gate/follows-model.ts `stuckInOf`, `movedBy`: Lanczos readings in doubles). Card run g1: as stated on both
+   adapters, whole and in bands of 13. Mutants, each red on its own assertion: m2held (judged on the image: (1, 900)
+   not stuck), m3claim (torn asks only the claiming track: 2,163 torn), m4shows (torn without `shows`: rows 1 and 2 torn
+   too). The first case still catches torn made from `may` (the reviewer's m3tornmay).
+5. The awaited submits an output: a batch was planned on the slowest of the last 16 readings of every kind summed, as
+   if every piece of a submit stalled. Now the pieces of a submit are estimated together: each at its kind's typical
+   reading (the median of its recent ones) and one of them at its slowest (`packOf`); a piece over the aim at its
+   slowest still goes alone, and bands on a card that does not pack are still cut by the slowest. card.test.ts: with a
+   follows stall of 16.5 ms among 1 ms readings, 8 outputs a batch where the old sum took 3. The test's line is now
+   0.1 (it was 0.25). Card run final2 (after the cases warmed the costs, as before): 1901-288 at 20.6 outputs a batch,
+   0.049 awaited submits an output (step 4: 0.047; before this repair 0.078 and 0.101), longest submit 39.8 ms (card
+   35.1; it was 58.2); cold, in run g1, 0.073 and 77.6 ms. The attempts of point 2: 0.059 to 0.068 an output.
+6. Follows and stuck grow with each moving track and with a track that is not a translation, and their cost was carried
+   from shot to shot. They are now measured under a key of the shot's moving tracks ([translations, others], `keyOf`):
+   a shot of more tracks, or of others, starts unmeasured, its first band FIRST rows over the moving tracks (8 rows at
+   eight tracks), and each kind of shot keeps its own readings. card.test.ts: red when the key ignores the tracks.
+   Card run final2, the integrated GPU in the same order as before (one translation, a similarity, two translations):
+   longest submits 65.8, 77.4 and 72.2 ms (were 66.6, 91.6 and 96.6), longest follows pieces 65.1, 76.9 and 70.8 ms (were
+   66.0, 90.5 and 95.7); 8.0 to 8.3 awaited submits an output (were 7.8 to 8.0: each new key's first band is cut
+   short). NOT REPAIRED BY IT: a piece on the integrated GPU still reads at times far over what its rows predict (the
+   similarity's first follows band of 64 rows, about 11 ms by its later readings, read 76.9; a stuck piece of 1901-319
+   read 45.4 where its whole pass reads 10). That is the card's own spread, not a cost carried from a simpler shot; the
+   longest submit is 23 ms under the 100 ms line where it was 3.4 under.
+BYTES: none added (no buffer changed). Unproven, as before: torn on real frames, stuck under a non-translation with
+stuck pixels, far's integers on a separable zoom, the tab's own frames.
+CARD RUNS of the repair (out/agents/gate5/card/): g1 (the new tests on the repaired tree: 9 passed), m1stale, m2held,
+m3claim, m4shows (each red as above), final2 (the whole file: 40 passed in 1,268 s, the 33 of before and the 7 new). A first try at g1 passed its pattern unquoted
+(`edge|attempt`) to card-test.sh, whose remote shell read the `|` as a pipe, so the script stopped at once; whatever
+that call started was over before the next g1 (card-test.sh's own check of a run of the same label passed), and left
+no log here. A pattern must reach it quoted (`-t "'a|b'"`).

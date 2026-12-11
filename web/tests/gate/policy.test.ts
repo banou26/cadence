@@ -270,13 +270,12 @@ describe('TODAY is gateOf(REFERENCE)', () => {
 })
 
 describe('causal: a stop on the outputs so far is the whole attempt\'s', () => {
-  it('unless changes read alone could hold earlier outputs that a running value reads', () => {
+  it('unless changes read alone could hold outputs before it', () => {
     expect(causal(TODAY)).toBe(true)
-    expect(causal(DEFAULT)).toBe(true)
-    expect(causal({ ...DEFAULT, blob: 'shot' })).toBe(true)
+    expect(causal(DEFAULT)).toBe(false)
     expect(causal({ ...DEFAULT, torn: 'shot' })).toBe(false)
-    expect(causal({ ...DEFAULT, carried: 'shot' })).toBe(false)
-    expect(causal({ ...DEFAULT, carried: 'shot', dragged: 'keep' })).toBe(true)
+    expect(causal({ ...DEFAULT, dragged: 'keep', torn: 'shot' })).toBe(true)
+    expect(causal({ ...DEFAULT, dragged: 'shot' })).toBe(true)
   })
   it('as when a later change puts the shot over the share: the change before is read alone and holds a tear', () => {
     const p: Policy = { ...all('skip'), torn: 'shot' }
@@ -286,6 +285,13 @@ describe('causal: a stop on the outputs so far is the whole attempt\'s', () => {
     const k = outs.findIndex((o) => o.t === 6.4)
     expect(decide({ count: F }, outs.slice(0, k + 1), p)).toMatchObject({ verdict: 'repeat', refuse: 'torn', at: k })
     expect(decide({ count: F }, outs, p)).toMatchObject({ verdict: 'moved', at: undefined })
+    // and a stop on a check read per row: the outputs held before it are not yet known (3.6 is held for the change
+    // that closes at 4.8, after the stop at 4.4)
+    const q: Policy = { ...all('skip'), blob: 'shot', dragEverywhere: true }
+    const blob = shot({ 4.4: { blob: 101 }, 4.8: { drag: [2, 10] } })
+    const j = blob.findIndex((o) => o.t === 4.4)
+    expect(decide({ count: F }, blob.slice(0, j + 1), q)).toMatchObject({ verdict: 'repeat', at: j, held: [] })
+    expect(decide({ count: F }, blob, q)).toMatchObject({ verdict: 'repeat', at: j, held: [{ t: 3.6, check: 'dragged' }] })
   })
 })
 

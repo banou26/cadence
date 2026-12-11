@@ -19,7 +19,14 @@
  * card but that no batch is sent after it. Any error of the card, the engine or the provider ends as 'failed' with its
  * words, never an error that escapes and never a verdict: the engine's throw past 16 readings or 24 candidates, a pass
  * that did not cover its rows, a card error the device's scopes caught or one it raised meanwhile, and a dragged call
- * whose pair did not come back (moved.ts would read it as (0, 0)). */
+ * whose pair did not come back (moved.ts would read it as (0, 0)).
+ *
+ * With `policy` (src/gate/policy.ts) the decision is policy.ts `decide`'s and every output is scored whatever the rows
+ * say: the batches stop only where a check the policy sets to 'shot' fired on the outputs so far and that stop is the
+ * whole attempt's (`causal`). The result carries the held outputs, and each output its row as decided (its running
+ * values those of the outputs shown) and why it is held. A dragged pair missing where a call closes, or given where none
+ * does, is then a fault of that output: a policy that holds outputs holds it with those words (its pair unread) and
+ * judges the shot; one that holds none (TODAY) fails the attempt as without a policy. */
 
 import type { Gpu, Pace } from '../device.ts'
 import type { Plan } from '../render/host.ts'
@@ -29,6 +36,7 @@ import type { Repair } from '../source/host.ts'
 import type { Costs, GateCard, Job, Read } from './card.ts'
 import type { Shot } from './follows.ts'
 import type { Decision, Output, Row, Rules } from './moved.ts'
+import type { Held, Input, Judged, Policy } from './policy.ts'
 
 import { caught } from '../device.ts'
 import { FAR, planOf } from '../render/host.ts'
@@ -38,6 +46,7 @@ import { nearest } from '../record/timeline.ts'
 import { countsOf, gateOn, MOST_OUTPUTS, ownOf } from './card.ts'
 import { callsOf } from './drag.ts'
 import { gateOf, REFERENCE } from './moved.ts'
+import { causal, CHECKS, decide, skips } from './policy.ts'
 
 /** The frames a range holds at most (design 2.2 (7)): with frames up to L in the store's 32 layers, the outputs still
  * to make read frames from L - 23 on, and a range of c frames overwrites those up to L + c - 32. */
@@ -64,7 +73,11 @@ export type Device = { g: Gpu, source: Source, table?: Float32Array, repair?: Re
 /** One output scored, in order: its place k among the attempt's outputs, its instant, its source frame, what the card
  * read, the (dragged, judged) of the call that closes there (where one does), and its row (an instant between source
  * frames; with its running values `torn twice` and `carried lasting` as the rules made them). */
-export type Scored = { k: number, t: number, n: number, read: Read, drag?: readonly [number, number], row?: Row }
+export type Scored = {
+  k: number, t: number, n: number, read: Read, drag?: readonly [number, number], row?: Row
+  /** with a policy: why the output is held (its check and the reference's words), and its fault (a dragged pair) */
+  held?: Pick<Held, 'check' | 'why'>, fault?: string
+}
 
 /** What an attempt cost: the card's awaited submits, batches, outputs made (a stopped attempt's last batch makes some
  * after the stop), proofs and dragged calls; ms on the card's clock by kind and summed; the longest submit (its wait,
@@ -93,6 +106,8 @@ export type Attempt = {
   unstopped?: Decision
   /** every output scored, in order (judged only): up to the stop's output with `stop`, all with `stop: false` */
   outputs: Scored[]
+  /** with a policy: every output held, in order (judged only) */
+  held?: Held[]
   /** where the stop fired: its row, and that row's output and instant */
   stop?: { row: number, k: number, t: number }
   cost: Cost
@@ -103,6 +118,8 @@ export type Seen = { k0: number, reads: Read[], card: GateCard, engine: Engine }
 export type Make = { engine: typeof engine, card: typeof gateOn }
 export type Options = {
   rules?: Rules
+  /** judge by this policy (policy.ts `decide`) instead of `rules` */
+  policy?: Policy
   /** false: every output scored (measurement; never in play) */
   stop?: boolean
   /** asked before each range and each submit: false ends the attempt there ('left') */
@@ -150,6 +167,21 @@ const costOf = (card: GateCard | undefined, e: Engine | undefined, ranges: numbe
   }
 }
 
+/** A policy's decision as the attempt gives it: every output up to the stop's (all with `stop: false`), each with its
+ * row as decided and why it is held. */
+const judgedBy = (d: Judged, scored: Scored[], stopping: boolean) => {
+  const rows = new Map<number, Row>(d.rows.map((r) => [r.t, r]))
+  const why = new Map(d.held.map((h) => [h.t, h]))
+  for (const h of d.held) if (h.row) rows.set(h.t, h.row)
+  const kept = stopping && d.at !== undefined ? scored.slice(0, d.at + 1) : scored
+  const outputs = kept.map((o): Scored => {
+    const h = why.get(o.t), row = rows.get(o.t)
+    return { ...o, ...(row && { row }), ...(h && { held: { check: h.check, why: h.why } }) }
+  })
+  const at = d.at === undefined ? undefined : scored[d.at]!
+  return { decision: d as Decision, outputs, held: d.held, ...(at && { stop: { row: d.stop!, k: at.k, t: at.t } }) }
+}
+
 /** One moved attempt of `shot` on `d`'s device, its frames from `frames`. Never throws. */
 export const attempt = async (d: Device, shot: MovedShot, frames: Frames, opt: Options = {}): Promise<Attempt> => {
   const t0 = performance.now()
@@ -178,8 +210,13 @@ export const attempt = async (d: Device, shot: MovedShot, frames: Frames, opt: O
     const closing = new Set(callsOf(ns))
     const g: Shot = { tracks: shot.tracks, count }
     // the rules: `s` stops (the reference's verdict), `all` takes every row when nothing stops
+    const policy = opt.policy
     const s = gateOf(count, rules)
     const all = stopping ? s : gateOf(count, { stop: () => undefined, end: rules.end })
+    // under a policy: every output as moved, in order; asked after each batch only when a stop there is final
+    const inputs: Input[] = []
+    const holds = policy !== undefined && skips(policy)
+    const asks = policy !== undefined && stopping && causal(policy) && CHECKS.some((c) => policy[c] === 'shot')
     const scored: Scored[] = []
     // each scored output's row index (an instant between source frames), in `all`'s rows
     const rowOf: (number | undefined)[] = []
@@ -237,22 +274,30 @@ export const attempt = async (d: Device, shot: MovedShot, frames: Frames, opt: O
         }
         const reads = await card.batch(jobs)
         if (!reads.length || reads.length > jobs.length) throw new Error(`gate: a batch of ${jobs.length} outputs gave ${reads.length}`)
-        const fed: Output[] = reads.map((r, i) => {
+        const fed: Input[] = reads.map((r, i) => {
           const j = k + i, t = instants[j]!
-          if (closing.has(j) && !r.drag) throw new Error(`gate: output ${j} (t ${t}): a dragged call closes there and the card gave no pair; it is never judged as (0, 0)`)
-          if (!closing.has(j) && r.drag) throw new Error(`gate: output ${j} (t ${t}): the card gave a dragged pair where no call closes`)
+          const fault = closing.has(j) && !r.drag ? `gate: output ${j} (t ${t}): a dragged call closes there and the card gave no pair; it is never judged as (0, 0)`
+            : !closing.has(j) && r.drag ? `gate: output ${j} (t ${t}): the card gave a dragged pair where no call closes` : undefined
+          if (fault !== undefined && !holds) throw new Error(fault)
           const whole = t === Math.floor(t)
-          scored.push({ k: j, t, n: ns[j]!, read: r, ...(r.drag && { drag: r.drag }) })
+          scored.push({ k: j, t, n: ns[j]!, read: r, ...(r.drag && { drag: r.drag }), ...(fault !== undefined && { fault }) })
           rowOf.push(whole ? undefined : rows++)
-          return { t, ...(r.drag && { drag: r.drag }), ...(!whole && { counts: countsOf(ownOf(r)) }) }
+          return { t, ...(r.drag && { drag: r.drag }), ...(!whole && { counts: countsOf(ownOf(r)) }), ...(fault !== undefined && { fault }) }
         })
-        const stopped = s.feed(fed)
-        if (all !== s) all.feed(fed)
+        let stopped = false
+        if (policy) {
+          inputs.push(...fed)
+          stopped = asks && decide({ count }, inputs, policy).at !== undefined
+        } else {
+          stopped = s.feed(fed as Output[])
+          if (all !== s) all.feed(fed as Output[])
+        }
         for (let j = k; j < k + reads.length; j++) plans.delete(j)
         await opt.seen?.({ k0: k, reads, card, engine: e })
         k += reads.length
         if (stopped && stopping) break
       }
+      if (policy) return { stage: 'judged' as const, ...judgedBy(decide({ count }, inputs, policy), scored, stopping) }
       const decision = s.end()
       const unstopped = stopping ? undefined : all.end()
       // the stop's output: the one whose row the stop fired on

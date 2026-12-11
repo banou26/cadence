@@ -131,10 +131,10 @@ export type Judged = Decision & {
   fell: boolean
 }
 
-/** Whether a stop found on the outputs so far is the stop of the whole attempt: no hold before it depends on a later
- * output. Only the changes read alone do (their share is the whole shot's, and a change holds the outputs of the frame
- * before it), and only the running values (`torn twice`, `carried lasting`) read what is held. */
-export const causal = (p: Policy) => p.dragged !== 'skip' || (p.torn !== 'shot' && p.carried !== 'shot')
+/** Whether a stop found on the outputs so far is the whole attempt's, with the same held outputs and rows before it: no
+ * hold depends on a later output. Only a change read alone does (it holds the outputs of the frame before it, and it is
+ * read alone by the share of the whole shot), so with dragged at 'skip' an attempt is scored to its end. */
+export const causal = (p: Policy) => p.dragged !== 'skip'
 
 const isWhole = (t: number) => t === Math.floor(t)
 

@@ -8,6 +8,7 @@ import { attempt, framesOf, lowOf, RANGE } from '../../src/gate/attempt.ts'
 import { gateOn, MOST_OUTPUTS } from '../../src/gate/card.ts'
 import { callsOf } from '../../src/gate/drag.ts'
 import { PATCHES } from '../../src/gate/moved.ts'
+import { DEFAULT, TODAY } from '../../src/gate/policy.ts'
 import { H, W } from '../../src/host.ts'
 import { FAR, planOf } from '../../src/render/host.ts'
 import { engine, LAYERS, SLOTS } from '../../src/render/index.ts'
@@ -488,5 +489,83 @@ describe('the card\'s own code on the made-up device', () => {
 
   it('the engine\'s store: LAYERS layers', () => {
     expect([LAYERS, RANGE]).toEqual([32, 8])
+  })
+})
+
+// (slice 6, the policy) judged by a policy (src/gate/policy.ts): every output scored, the decision decide's, the held
+// outputs carried; the stop only where a 'shot' check fired and that stop is final; a dragged pair's fault held
+describe('judged by a policy', () => {
+  const shot = shotOf(40)
+  const s = 37
+  const moving = (k: number) => ({ apart: 2e5, ...blobAt(s)(k) })
+  const words = `a patch of ${BLOB} made up pixels in a 15 px window of this output, over 100`
+
+  it('DEFAULT: every output scored whatever the rows say; the blob\'s output held with its words and its row; moved', async () => {
+    const { a, asked, alive } = await run(shot, { readOf: moving }, { policy: DEFAULT })
+    expect([a.stage, a.verdict, a.why, a.stop]).toEqual(['judged', 'moved', 'moved', undefined])
+    expect(asked.at(-1)!.at(-1)).toBe(shot.instants.length - 1)
+    expect(a.outputs.map((o) => o.k)).toEqual(shot.instants.map((_, k) => k))
+    expect(a.held!.map((h) => [h.k, h.t, h.check, h.why])).toEqual([[s, shot.instants[s], 'blob', words]])
+    const o = a.outputs[s]!
+    expect([o.held, o.row!.t, o.row!.blob]).toEqual([{ check: 'blob', why: words }, shot.instants[s], BLOB])
+    // every other output between source frames shown, with its row; the held one is not among the decision's rows
+    expect(a.decision!.rows.map((r) => r.t)).toEqual(a.outputs.filter((x) => x.row && !x.held).map((x) => x.t))
+    expect(alive).toEqual([])
+  })
+
+  it('TODAY: the attempt without a policy, batch for batch', async () => {
+    const plain = await run(shot, { readOf: moving })
+    const today = await run(shot, { readOf: moving }, { policy: TODAY })
+    expect(today.asked).toEqual(plain.asked)
+    expect([today.a.verdict, today.a.why, today.a.stop, today.a.held]).toEqual([plain.a.verdict, plain.a.why, plain.a.stop, []])
+    expect(today.a.outputs.map((o) => [o.k, o.t, o.row, o.held])).toEqual(plain.a.outputs.map((o) => [o.k, o.t, o.row, undefined]))
+    const { verdict, why, lines, stop, rows, scores } = today.a.decision!
+    expect({ verdict, why, lines, stop, rows, scores }).toEqual(plain.a.decision)
+  })
+
+  it('a \'shot\' check whose stop is final (dragged not skip): no batch after the one that holds it', async () => {
+    const { a, asked, alive } = await run(shot, { readOf: moving }, { policy: { ...DEFAULT, blob: 'shot', dragged: 'keep' } })
+    expect([a.verdict, a.why, a.decision!.lines]).toEqual(['repeat', `refused: ${PATCHES[0]!.says(BLOB)}`, [`moved ruled out: ${PATCHES[0]!.says(BLOB)}`]])
+    expect(asked.map((b) => b[0])).toEqual([0, 5, 10, 15, 20, 25, 30, 35])
+    expect(a.outputs.map((o) => o.k)).toEqual(Array.from({ length: s + 1 }, (_, k) => k))
+    expect(a.stop).toMatchObject({ k: s, t: shot.instants[s] })
+    expect(alive).toEqual([])
+  })
+
+  it('a \'shot\' check with dragged at skip: every batch sent, the same refusal from the whole attempt', async () => {
+    const { a, asked } = await run(shot, { readOf: moving }, { policy: { ...DEFAULT, blob: 'shot' } })
+    expect(asked.at(-1)!.at(-1)).toBe(shot.instants.length - 1)
+    expect([a.verdict, a.why, a.stop!.k]).toEqual(['repeat', `refused: ${PATCHES[0]!.says(BLOB)}`, s])
+    expect(a.outputs.map((o) => o.k)).toEqual(Array.from({ length: s + 1 }, (_, k) => k))
+  })
+
+  it('stop: false: every output, the decision of the whole', async () => {
+    const { a, asked } = await run(shot, { readOf: moving }, { policy: { ...DEFAULT, blob: 'shot', dragged: 'keep' }, stop: false })
+    expect(asked.at(-1)!.at(-1)).toBe(shot.instants.length - 1)
+    expect(a.outputs.length).toBe(shot.instants.length)
+    expect([a.verdict, a.stop!.k, a.unstopped]).toEqual(['repeat', s, undefined])
+  })
+
+  it('(the review of step 8a, note 4) a dragged pair missing or stray: held as that output\'s fault, the shot judged; under TODAY failed as before', async () => {
+    const calls = [...new Set(callsOf(shot.instants.map((t) => nearest(t, shot.count))))]
+    const missing = await run(shot, { readOf: moving, noPair: [calls[3]!] }, { policy: DEFAULT })
+    const says = `gate: output ${calls[3]} (t ${shot.instants[calls[3]!]}): a dragged call closes there and the card gave no pair; it is never judged as (0, 0)`
+    expect([missing.a.stage, missing.a.verdict]).toEqual(['judged', 'moved'])
+    expect(missing.a.held!.map((h) => [h.k, h.check, h.why])).toEqual([[calls[3], 'fault', says], [s, 'blob', words]])
+    expect(missing.a.outputs[calls[3]!]!.fault).toBe(says)
+    // its pair is not read: 7 judged a call, one call fewer
+    expect(missing.a.decision!.scores.judged).toBe(7 * (calls.length - 1))
+    const stray = await run(shot, { readOf: moving, strayPair: [calls[3]! + 1] }, { policy: DEFAULT })
+    expect(stray.a.held!.map((h) => [h.k, h.check, h.why])).toEqual([[calls[3]! + 1, 'fault', `gate: output ${calls[3]! + 1} (t ${shot.instants[calls[3]! + 1]}): the card gave a dragged pair where no call closes`], [s, 'blob', words]])
+    expect(stray.a.decision!.scores.judged).toBe(7 * calls.length)
+    const today = await run(shot, { readOf: moving, noPair: [calls[3]!] }, { policy: TODAY })
+    expect([today.a.stage, today.a.words]).toEqual(['failed', says])
+    expect(today.alive).toEqual([])
+  })
+
+  it('(the review of step 8a, note 5) outputs but no row: moved, as the reference (each output is its source frame)', async () => {
+    const one = { ...shotOf(2), instants: [0] }
+    const { a } = await run(one, {}, { policy: DEFAULT })
+    expect([a.stage, a.verdict, a.decision!.rows, a.held]).toEqual(['judged', 'moved', [], []])
   })
 })

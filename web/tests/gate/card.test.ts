@@ -281,7 +281,7 @@ describe('the batch planner', () => {
     expect(packs(amd)).toBe(false)
   })
 
-  it('the reading kept: the larger piece, the slowest of the last RECENT of one size, a smaller piece not', () => {
+  it('the reading kept: the larger piece, the slowest of the last RECENT of one size, a smaller piece not when slower', () => {
     const c: Costs = {}
     learn(c, 'rows', 64, 0.2)
     learn(c, 'rows', 64, 0.1)
@@ -360,6 +360,52 @@ describe('the batch planner', () => {
     expect(c.pan!.ms).toBe(0.2)
     learn(c, 'pan', 1, 0.7)
     expect(c.pan!.ms).toBe(0.7)
+  })
+
+  // (the review of step 8a, 2) a stalled whole masks reading cut the pass in two; a smaller piece was never kept, so the
+  // stall stood for good: no packing when it came first, the pass in two bands for good either way
+  const masks = { kind: 'masks', output: 0, rows: H, job: false } as Unit
+  const pieces = (costs: Costs, n: number) => {
+    for (let i = 0; i < n; i++) {
+      const rows = spanOf(masks, 0, costs, AIM)
+      learn(costs, 'masks', rows, 0.4 * rows / H)
+    }
+  }
+  it('(the review of step 8a, 2) one stalled whole reading is forgotten after RECENT fast pieces of a smaller size', () => {
+    const costs: Costs = {}
+    learn(costs, 'masks', H, 0.4)
+    learn(costs, 'masks', H, 60)
+    // the stall cuts the pass in two bands while it is recent
+    expect(spanOf(masks, 0, costs, AIM)).toBe(Math.floor(AIM / ((60 + STEP) / H)))
+    pieces(costs, RECENT - 1)
+    expect(costs.masks!.ms).toBe(60)
+    pieces(costs, 1)
+    expect(costs.masks!.ms).toBeLessThan(1)
+    expect([spanOf(masks, 0, costs, AIM), packs(costs)]).toEqual([H, true])
+    // whole again: its readings as before
+    pieces(costs, RECENT)
+    expect([costs.masks!.rows, costs.masks!.ms, spanOf(masks, 0, costs, AIM), packs(costs)]).toEqual([H, 0.4, H, true])
+  })
+  it('(the review of step 8a, 2) a first whole reading stalled: packing as soon as a smaller piece reads fast, whole after RECENT', () => {
+    const costs: Costs = {}
+    learn(costs, 'masks', H, 60)
+    expect(packs(costs)).toBe(false)
+    pieces(costs, 1)
+    expect(packs(costs)).toBe(true)
+    pieces(costs, RECENT - 1)
+    expect([spanOf(masks, 0, costs, AIM), packs(costs)]).toEqual([H, true])
+  })
+  it('(the review of step 8a, 2) a smaller piece only lowers a cost: priced whole by its reading a row, it joins when under the slowest', () => {
+    const c: Costs = {}
+    learn(c, 'rows', H, 2)
+    // 64 rows at 1 ms is (1 + STEP) / 64 a row: 18 ms a whole pass, over 2: not kept
+    learn(c, 'rows', 64, 1)
+    expect(c.rows!.seen).toEqual([2])
+    // 540 rows at 0.5 ms: a whole pass at (0.5 + STEP) x 2 - STEP = 1.066, under 2: kept as that
+    learn(c, 'rows', 540, 0.5)
+    expect(c.rows!.seen!.length).toBe(2)
+    expect(c.rows!.seen![1]).toBeCloseTo((0.5 + STEP) * 2 - STEP, 12)
+    expect([c.rows!.rows, c.rows!.ms]).toEqual([H, 2])
   })
 })
 

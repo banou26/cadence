@@ -161,7 +161,7 @@ export type HoldUnits = Hold & { hold: number, sides: number[], plain: boolean[]
 export type Piece = { unit: number, y0: number, rows: number, est: number }
 export type At = { unit: number, y0: number }
 /** What the card measured of each cost (`keyOf`): its largest piece's rows and the slowest of the last RECENT readings
- * of that size (`seen`), ms on the card's clock. Kept by the caller across attempts, as the order keeps `perRow`. */
+ * of that size (`seen`; a smaller piece's priced at that size, `learn`), ms on the card's clock. Kept by the caller across attempts, as the order keeps `perRow`. */
 export type Costs = Partial<Record<string, { rows: number, ms: number, seen?: number[] }>>
 /** The cost a unit is measured and planned by: its kind, and for a pass of BY_TRACKS the shot's moving tracks too, so
  * that a shot of more tracks, or of tracks that are not translations, is never planned by a simpler shot's readings
@@ -319,14 +319,20 @@ export const batchOf = (units: Unit[], costs: Costs, room: Room) => {
 }
 
 /** A reading told to the costs (under `keyOf` its unit): a larger piece than any before starts the cost afresh; one of
- * that size joins the last RECENT; a smaller one is not kept. */
+ * that size joins the last RECENT; a smaller one only lowers it: priced at the cost's rows by its own reading a row (an
+ * upper bound, its fixed cost spread over fewer rows), it joins the last RECENT when under their slowest. (The review of
+ * step 8a, 2: one stalled whole masks reading cut the pass in two bands, and with no smaller piece kept it stood for good:
+ * no packing when it came first, and 1.6 awaited submits an output on the 5090 where 0.1 is the line.) */
 export const learn = (costs: Costs, key: string, rows: number, ms: number) => {
   const c = costs[key]
-  if (!c || rows > c.rows) costs[key] = { rows, ms, seen: [ms] }
-  else if (rows === c.rows) {
-    c.seen = [...(c.seen ?? [c.ms]), ms].slice(-RECENT)
-    c.ms = Math.max(...c.seen)
+  if (!c || rows > c.rows) {
+    costs[key] = { rows, ms, seen: [ms] }
+    return
   }
+  const whole = rows === c.rows ? ms : (ms + STEP) * c.rows / rows - STEP
+  if (rows < c.rows && !(whole < c.ms)) return
+  c.seen = [...(c.seen ?? [c.ms]), whole].slice(-RECENT)
+  c.ms = Math.max(...c.seen)
 }
 
 // ---- the card

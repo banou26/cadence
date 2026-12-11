@@ -7,6 +7,7 @@ conversion; the shots' videos are joined and the sound added at the end.
 """
 
 import argparse
+import dataclasses
 import functools
 import itertools
 import json
@@ -629,10 +630,12 @@ def _brief(track: Track) -> dict:
             'px per frame': round(float(steps.mean()), 2), 'largest step': round(float(steps.max()), 2)}
 
 
-def convert_shot(frames: Tensor, instants: list[float], sink: Callable, clock: dict) -> dict:
+def convert_shot(frames: Tensor, instants: list[float], sink: Callable, clock: dict,
+                 policy: 'cli.Policy | None' = None) -> dict:
     """Convert one shot (N, 3, H, W, `uint16` on the GPU) in the one mode `cli.choose` picks in 'auto', its outputs
     at `instants` (in the shot's frames) written through `sink` (as `cli.choose` takes it) as they are scored, and
     say what was done: mode, why, the tracks in brief, the made up shares. `clock` gets the seconds per stage.
+    `policy` (`cli.Policy`, by default `cli.DEFAULT`) says what a moved shot does with an output a check finds wrong.
 
     Layers are made `LONGEST` frames at a time. A shot too short for a track (`tracks.CHAIN` frames or fewer) or in
     which nothing moves (`still`) is repeated without estimating tracks, and so is one whose candidates allow no moving
@@ -645,7 +648,7 @@ def convert_shot(frames: Tensor, instants: list[float], sink: Callable, clock: d
     info: dict = {}
     for left in reversed(range(TRIES)):
         try:
-            return _converted(frames, instants, sink, clock, info)
+            return _converted(frames, instants, sink, clock, info, policy)
         except io.EncoderError:
             raise
         except Exception as error:
@@ -659,7 +662,8 @@ def convert_shot(frames: Tensor, instants: list[float], sink: Callable, clock: d
     return info | {'mode': 'repeat', 'why': why}
 
 
-def _converted(frames: Tensor, instants: list[float], sink: Callable, clock: dict, info: dict) -> dict:
+def _converted(frames: Tensor, instants: list[float], sink: Callable, clock: dict, info: dict,
+               policy: 'cli.Policy | None' = None) -> dict:
     if len(frames) <= tracks_.CHAIN:
         cli.repeat(frames, instants, sink, clock)
         return info | {'mode': 'repeat', 'why': [f'{len(frames)} frames: no track is followed over fewer than '
@@ -677,12 +681,12 @@ def _converted(frames: Tensor, instants: list[float], sink: Callable, clock: dic
         return info | {'mode': 'repeat', 'why': [f'no moving track can carry {evaluate.IDENTITY:.1%} of the frame (its '
                                                  f'candidates allow {bound:.2%} at most)']}
     info['tracks'] = [_brief(t) for t in found]
-    plan = cli.choose(frames, found, 'auto', instants, sink, LONGEST)
+    plan = cli.choose(frames, found, 'auto', instants, sink, LONGEST, policy or cli.DEFAULT)
     for stage, spent in plan.seconds.items():
         clock[stage] = clock.get(stage, 0.0) + spent
     made = plan.made or {}
     return info | {'mode': plan.mode, 'why': plan.why, 'holds still': round(evaluate.still_share(found), 4)} | {
-        k: made[k] for k in ('made up', 'moved', 'classes') if k in made}
+        k: made[k] for k in ('made up', 'moved', 'classes', 'held', 'held why') if k in made}
 
 
 def _name(path: Path, start: float) -> str:
@@ -810,7 +814,7 @@ def _instants(k: int, step: Fraction, b: int, last: bool) -> list[float]:
 
 
 def shots(source: Source, parts: Path, fps: Fraction = io.FPS_OUT, device: str = 'cpu', side: bool = False,
-          found: Scan | None = None) -> Iterator[dict]:
+          found: Scan | None = None, policy: 'cli.Policy | None' = None) -> Iterator[dict]:
     """Decode the range once, finding its cuts on the way (`cuts`, into `found`), convert it a shot at a time and
     yield, per shot, once its video is written, what was done (`convert_shot`), its frames, the seconds per stage and
     the GPU memory it took. Shot `s` is written to `parts/NNN.mp4` and, with `side`, to `parts/NNN-side.mp4` (plain
@@ -830,6 +834,9 @@ def shots(source: Source, parts: Path, fps: Fraction = io.FPS_OUT, device: str =
     size, rate, step = source.size, cli.rate(fps), Fraction(source.fps) / Fraction(fps)
     bar = torch.ones(3, size[0], cli.DIVIDER, device=device)
     queues = [queue.Queue(BEHIND) for _ in range(1 + side)]
+
+    def shoot(*a) -> dict:
+        return convert_shot(*a) if policy is None else convert_shot(*a, policy=policy)
 
     def sink_of(s: int, shown: dict, opened: list, card: bool = True) -> Callable:
         left = cli.caption(f'shot {s} | plain repetition | {rate} fps', size).to(device)
@@ -884,7 +891,7 @@ def shots(source: Source, parts: Path, fps: Fraction = io.FPS_OUT, device: str =
             shown, opened = {-1: _on(again[0], device)} if a else {}, []
             stack = _patient(f'while shot {s} was moved onto it', _stack, again[min(a, 1):], device)
             del again
-            info = convert_shot(stack, own, sink_of(s, shown | dict(enumerate(stack)), opened, False), clock)
+            info = shoot(stack, own, sink_of(s, shown | dict(enumerate(stack)), opened, False), clock)
             del stack, shown
             for done in opened[-1]:
                 done.result()
@@ -913,7 +920,7 @@ def shots(source: Source, parts: Path, fps: Fraction = io.FPS_OUT, device: str =
                     own = [t - a for t in _instants(k, step, b, got is None)]
                     k, stack, held = k + len(own), _patient(f'while shot {s} was moved onto it', _stack, held, device), None
                     try:
-                        info = convert_shot(stack, own, sink_of(s, {-1: before} | dict(enumerate(stack)), opened), clock)
+                        info = shoot(stack, own, sink_of(s, {-1: before} | dict(enumerate(stack)), opened), clock)
                     except io.EncoderError as error:
                         # Its text only: the error holds the failed attempt's tensors (3.3 GiB at 8710e06).
                         info, failed = None, str(error)
@@ -955,7 +962,8 @@ def failed(shots: list[dict]) -> list[int]:
 
 
 def convert(path: str | Path, start: float, duration: float, fps: Fraction = io.FPS_OUT,
-            what: str = 'episode', side: bool = False, complete: bool = False) -> tuple[dict, Path]:
+            what: str = 'episode', side: bool = False, complete: bool = False,
+            policy: 'cli.Policy | None' = None) -> tuple[dict, Path]:
     """Convert `duration` seconds of the video `path` from `start`: find the cuts and convert every shot in one
     decode, encode.
 
@@ -966,16 +974,18 @@ def convert(path: str | Path, start: float, duration: float, fps: Fraction = io.
     scores; the seconds per stage) and `scan.npz` (what the scan saw of every pair: `_record`; the cuts follow from it
     alone). With `complete`, once those are written, `<name>-<rate>.mkv` too
     (`write_complete`), its seconds as 'complete' beside 'mux'; where it cannot be written the run says why in one line
-    and goes on. Returns that summary and the folder.
+    and goes on. Returns that summary and the folder. `policy` (`cli.Policy`, by default `cli.DEFAULT`) is every moved
+    shot's, and the run's record keeps it.
     """
     path = Path(path)
     device = 'cuda' if torch.cuda.is_available() else 'cpu'
     source = probe(path, start, duration)
     began, name = time.time(), _name(path, start)
     folder = io.run_folder(name, what, {'video': str(path), 'start': start, 'duration': duration, 'fps': str(fps),
-                                        'first frame': source.first, 'side by side': side, 'complete': complete})
+                                        'first frame': source.first, 'side by side': side, 'complete': complete,
+                                        'policy': dataclasses.asdict(policy or cli.DEFAULT)})
     parts, found, done = folder / 'parts', Scan([], [], [], [], {}), []
-    for shot in shots(source, parts, fps, device, side, found):
+    for shot in shots(source, parts, fps, device, side, found, policy):
         a, b = shot['frames']
         shot |= {'source frames': [source.first + a, source.first + b], 'start': round(_time(source, source.first + a), 3)}
         print(f'shot {shot["shot"]} [{a}-{b}]: {shot["mode"]} ({"; ".join(shot["why"])}) {json.dumps(shot["seconds"])} '
@@ -1027,14 +1037,16 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument('--side', action='store_true', help='also write the side-by-side video')
     parser.add_argument('--complete', action='store_true', help="also write the complete file: the same picture with "
                         "the source's own sound, subtitles, fonts and chapters, as Matroska")
+    cli.policy_arguments(parser)
     args = parser.parse_args(argv)
     if Path(args.video).is_dir():
         folder, took = complete_run(Path(args.video))
         print(json.dumps({'complete': took}))
         print(folder)
         return
+    policy = cli.policy_of(args)
     summary, folder = convert(args.video, seconds(args.start), seconds(args.duration), Fraction(args.fps), args.what,
-                              args.side, args.complete)
+                              args.side, args.complete, **({} if policy == cli.DEFAULT else {'policy': policy}))
     print(json.dumps(summary['modes']), json.dumps(summary['seconds']))
     if summary['errors']:
         print(f"REPEATED AFTER AN ERROR, not by the gate's choice: shots {summary['errors']} (see shots.json)", file=sys.stderr)

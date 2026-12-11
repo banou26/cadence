@@ -165,7 +165,7 @@ def _peel(image: Tensor, layer: tuple[Tensor, Tensor] | None) -> tuple[Tensor, T
 
 def _readings(frames: Tensor, tracks: list[Track], t: float, tau: float,
               still: Callable[[int], tuple[Tensor, Tensor] | None] | None = None, kept: dict | None = None,
-              front: Callable[[int], Layer] | None = None, warped: dict | None = None) -> list[tuple]:
+              front: Callable[[int], Layer] | None = None, warped: dict | None = None, ends: bool = False) -> list[tuple]:
     """Per bracketing frame and track moved to `t`: the low and high bound an output pixel may take, where the
     reading lies inside the frame (and, with `still`, behind that frame's held layer where it shows through), the
     frame, whether the frame is read where it stands (a track that has not moved it), and where it reads paint that
@@ -177,7 +177,7 @@ def _readings(frames: Tensor, tracks: list[Track], t: float, tau: float,
     now = list(dict.fromkeys(_brackets(t, len(frames))))
     for m in [m for m in kept if m not in now]:
         del kept[m]
-    out, back = [], [geometry.inv(tracks_.sample(track, t)) for track in tracks]
+    out, back = [], [geometry.inv(tracks_.sample(track, t, ends)) for track in tracks]
     for m in now:
         if m not in kept:
             b, shows = _peel(_image(frames[m]), still(m) if still else None)
@@ -349,7 +349,8 @@ def _follows(frames: Tensor, tracks: list[Track], n: int, tau: float) -> tuple[d
 
 def stuck(image: Tensor, frames: Tensor, tracks: list[Track], n: int, t: float, tau: float,
           moving: dict[int, Tensor], still: Callable[[int], tuple[Tensor, Tensor] | None] | None = None,
-          read: dict[int, tuple] | None = None, may: dict[int, Tensor] | None = None, lone: bool = False) -> Tensor:
+          read: dict[int, tuple] | None = None, may: dict[int, Tensor] | None = None, lone: bool = False,
+          ends: bool = False) -> Tensor:
     """Output pixels (bool, H x W) held at their source place although the frames prove they move.
 
     The output at time `t` shows frame `n`'s own pixel there (within `tau`), the pixel follows a track (`moving`,
@@ -375,7 +376,7 @@ def stuck(image: Tensor, frames: Tensor, tracks: list[Track], n: int, t: float, 
         xs, ys = geometry.grid(_eye(src.device), tuple(src.shape[-2:]), src.device)
         for i, mask in moving.items():
             if i not in read:
-                a = tracks[i].matrices[n] @ geometry.inv(tracks_.sample(tracks[i], t))
+                a = tracks[i].matrices[n] @ geometry.inv(tracks_.sample(tracks[i], t, ends))
                 read = read | {i: (a, geometry.warp(src, a)[0])}
             a, moved = read[i][:2]
             sx, sy = geometry.grid(a, tuple(src.shape[-2:]), src.device)
@@ -409,7 +410,7 @@ def _holds(frames: Tensor, track: Track, n: int, tau: float, others: tuple[Track
 
 
 def carried(image: Tensor, frames: Tensor, track: Track, n: int, t: float, tau: float,
-            proof: dict | None = None, others: tuple[Track, ...] = ()) -> Tensor:
+            proof: dict | None = None, others: tuple[Track, ...] = (), ends: bool = False) -> Tensor:
     """Output pixels (bool, H x W) shown moved though the frames prove they hold still on screen: the mirror of `stuck`.
 
     Frame `n`'s pixel holds while `track` and the moving `others` move (`_holds`), frame `n` covers the output pixel
@@ -421,7 +422,7 @@ def carried(image: Tensor, frames: Tensor, track: Track, n: int, t: float, tau: 
     `frames` are uint16.
     """
     size, device = tuple(frames.shape[-2:]), frames.device
-    a = track.matrices[n] @ geometry.inv(tracks_.sample(track, t))
+    a = track.matrices[n] @ geometry.inv(tracks_.sample(track, t, ends))
     (sx, sy), (xs, ys) = geometry.grid(a, size, device), geometry.grid(_eye(device), size, device)
     out = render.shows(a, size, device) & ((sx - xs) ** 2 + (sy - ys) ** 2 >= CARRY ** 2)
     if not out.any():
@@ -482,7 +483,8 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
             out: Callable[[float, Tensor], object] | None = None,
             still: Callable[[int], tuple[Tensor, Tensor] | None] | None = None,
             stop: Callable[[dict], object] | None = None, front: Callable[[int], Layer] | None = None,
-            warped: dict | None = None) -> dict:
+            warped: dict | None = None, hold: Callable[[float, dict | None], str | None] | None = None,
+            taken_back: Callable[[int, int], str | None] | None = None, ends: bool = False) -> dict:
     """Output pixels that no source frame shows: the check that needs no ground truth.
 
     `at(t)` is the converter's output at time `t`; it is called once for every one of `instants`, in order. They are
@@ -499,7 +501,9 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
     instants, 0 when the output is the source there), `repetition` (plain repetition, 0 by construction) and
     `grey strip` (the strip class painted mid grey, near 1 when the test can see a hole there; None without classes).
     Also `dragged`, the share of the `judged` motions between consecutive outputs of one source frame that the next
-    source frame does not continue (`dragged`), over every change of source frame; and `blob`, the most made up
+    source frame does not continue (`dragged`), over every change of source frame (with `ends`, those whose three
+    outputs start at or after the first knot of the moving track with the most support: before it the track holds, an
+    output there is its frame unmoved, and the glide after it would read as taken back); and `blob`, the most made up
     pixels found in any WINDOW x WINDOW window of one instant: a share cannot see one ghost of a few hundred pixels
     in two million, and that is what the eye catches. `ghost` and `ghost blob` count the pixels that no reading of
     the output's own frame holds and that the other bracketing frame holds where it stands, and only there: that
@@ -510,9 +514,9 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
     output's speck is not seen); `carried blob` those shown moved by the moving track with the most support though the
     frames prove they hold still (`carried`); `carried lasting` the largest such patch that outputs of two source frames
     two or more apart both reach, in each row up to its instant: one pair of frames cannot tell a held drawing from one
-    redrawn where it stood. Neither carried patch is read past the shot's first or last frame, where the picture moves
-    on at the track's last speed and that frame is on both sides of the instant (Yani Neko 6898-6906, a tilt of 67 px a
-    frame: 76 and 68 there on flat paint, 37 inside). With `front`, `border blob` counts the rows a front layer on a moving track brings in at the frame's edge where the other frame
+    redrawn where it stood. Neither carried patch is read past the shot's first or last frame, where that frame is on both
+    sides of the instant (the track holds there, `tracks.sample`; when it went on at its last speed, Yani Neko
+    6898-6906, a tilt of 67 px a frame, read 76 and 68 there on flat paint, 37 inside). With `front`, `border blob` counts the rows a front layer on a moving track brings in at the frame's edge where the other frame
     around the instant does not hold them (`_border`). With `front`, `held back` is the share of the frame
     that it holds with its drawings though its own evidence moves it with the backdrop (`_held_back`), and `held back
     twice` the largest share that two in-between outputs in a row both reach, in each row up to its instant.
@@ -545,23 +549,96 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
 
     `warped`, when given, is where `at` leaves the frame it moved by a track, as {(n, t, id(track)): image}
     (`render.at`): that reading is not made again.
+
+    `ends` is the render's (`tracks.sample`: the track held at its end knots): every frame moved to `t` is read with
+    it, and with it a change is not judged on three outputs that start before the first knot.
+
+    `hold(t, row)`, when given, is the gate of each output: asked once its row is made (None at a whole instant, which
+    gets no row), as if the output were shown, it gives why the output is held, or None. A held output is written as
+    its nearest source frame, unmoved (the frame a viewer sees at the nearest whole instant, as the shot's ends are
+    under a track that holds there), and it is left out of every score: its row goes to `held rows` (with its `why`),
+    not to `frames`, and the running values of the rows after it (`torn twice`, `carried lasting`) read only the
+    outputs shown. `taken_back(taken, judged)`, given with `hold`, rules on each change of source frame alone: the motions
+    `dragged` judges there and those taken back (read on the outputs as moved, held or not, so a hold hides no
+    change); when it gives a reason the change from frame m to m + 1 is taken back, and every output strictly between
+    whole instants whose nearest frame is m or m + 1 is held for it: the glide inside frame m that the next frame
+    takes back, and the outputs of the frame it snaps to, so the picture steps from m to m + 1 as the source does.
+    Outputs are written a source frame late for it (frame m's once the first output of m + 1 is judged). With `hold`,
+    `stop` is asked on each row before the hold: an output whose row it holds true for is written as made and ends
+    the scoring, as without `hold`. `held` lists the instants held, `held why` their reasons, `changes` every change judged
+    ([m, judged, taken back]); `dragged` and `judged` are those of every change, as converted. A hold changes what is
+    written, not what is read: every change is judged on the outputs as moved, and `as moved` gives the shares `made
+    up` and `moved` over every row, held or shown (`made up` and `moved` themselves are those of the outputs shown).
     """
     tau = noise(frames, tracks)
     count = len(frames)
     rows, whole, last, drag, moving, kept, proof, peak, lasting = [], [], [], [0, 0], (None, {}), {}, {}, {}, 0
     tears, twice, back, kept_back = [], 0, {}, [0.0, 0.0]
     lead = max((k for k in tracks if render.moves(k)), key=lambda k: k.support, default=None)
+    # with `ends`, before the lead's first knot the track holds there (`tracks.sample`): an output there is its frame
+    # unmoved, and a triple that starts on one reads the glide that follows as taken back (wistoria 33963: 85 of 94 at
+    # its first change; 22 first changes of the 283 attempts of runs 1898 to 1904 read so only because of the hold)
+    begins = float(tracks_.knots(lead)[0][0]) if lead is not None and ends else -math.inf
     u16 = frames if frames.dtype == torch.uint16 else to_u16(frames)
+    holds, reasons, aside, changes, pending, shown, taken, marked, stamps = [], [], [], [], [], [], None, set(), []
 
     def behind(image: Tensor, n: int) -> tuple[Tensor, Tensor]:
         return _peel(image, still(n) if still else None)
+
+    def running(t: float, n: int, tear: int, blob: int) -> tuple:
+        """`tears`, `twice`, `peak`, `lasting` once the output at `t` of frame `n` is shown, the state left as it is."""
+        crossed = [(s, v) for s, v in tears if t - s <= PERSIST]
+        mark = dict(peak)
+        mark[n] = max(mark.get(n, 0), blob)
+        return crossed + [(t, tear)], max([twice] + [min(tear, v) for _, v in crossed]), mark, _lasting(mark, n, lasting)
+
+    def flush() -> None:
+        for t, n, written, row in pending:
+            if t in marked:
+                if out is not None:
+                    out(t, _image(frames[n]))
+                continue
+            if out is not None:
+                out(t, written)
+            if row is not None:
+                rows.append(row)
+        pending.clear()
+
+    def unshow(gone: set) -> None:
+        """Outputs held after their running values were counted (a change taken back): the state read again."""
+        nonlocal tears, twice, peak, lasting
+        shown[:] = [x for x in shown if x[0] not in gone]
+        tears, twice, peak, lasting = [], 0, {}, 0
+        for t, n, tear, blob in shown:
+            tears, twice, peak, lasting = running(t, n, tear, blob)
+
+    def put(t: float, why: str, row: dict | None) -> None:
+        holds.append(t)
+        reasons.append(why)
+        marked.add(t)
+        if row is not None:
+            aside.append(row | {'why': why})
     for t in render.times(count) if instants is None else instants:
         image = _image(at(t))
         nearest = render.nearest(t, count)
-        last = (last + [(nearest, image)])[-3:]
-        if len(last) == 3 and last[0][0] == last[1][0] != last[2][0]:
-            drag = [a + b for a, b in zip(drag, dragged(*(x for _, x in last), tau))]
-        readings = _readings(frames, tracks, t, tau, still, kept, front, warped)
+        last, stamps = (last + [(nearest, image)])[-3:], (stamps + [t])[-3:]
+        if len(last) == 3 and last[0][0] == last[1][0] != last[2][0] and stamps[0] >= begins:
+            here = dragged(*(x for _, x in last), tau)
+            drag = [a + b for a, b in zip(drag, here)]
+            if hold is not None and here[1]:
+                changes.append([last[1][0], here[1], here[0]])
+            if hold is not None and taken_back is not None:
+                taken = (last[1][0], why) if (why := taken_back(*here)) else None
+                if taken:
+                    gone = {u for u, n, _, row in pending if n == taken[0] and row is not None and u not in marked}
+                    for u, n, _, row in pending:
+                        if u in gone:
+                            put(u, why, row)
+                    if gone:
+                        unshow(gone)
+        if hold is not None and pending and pending[-1][1] != nearest:
+            flush()
+        readings = _readings(frames, tracks, t, tau, still, kept, front, warped, ends)
         under, shows = behind(image, nearest)
         memo = {}
         bad = _unexplained(under, readings, memo) & shows
@@ -572,9 +649,15 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
         held = torch.where((bad | ghost)[None], pin, image)
         placed = [r for r in readings if r[3] == nearest] + _carried(readings, nearest, False)
         written = _guard(image, under, bad, held, placed, still(nearest) if still else None, memo)
-        if out is not None:
-            out(t, written)
         if t == math.floor(t):
+            if hold is not None and (why := hold(t, None)):
+                put(t, why, None)
+                pending.append((t, nearest, written, None))
+                continue
+            if hold is not None:
+                pending.append((t, nearest, written, None))
+            elif out is not None:
+                out(t, written)
             whole.append(_share(bad))
             continue
         n, m = _brackets(t, count)
@@ -582,36 +665,49 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
         apart = ((image - a).abs().amax(0) > tau) & ((image - b).abs().amax(0) > tau)
         if moving[0] != nearest:
             moving = (nearest, *_follows(frames, tracks, nearest, tau))
-        fixed = stuck(held, frames, tracks, nearest, t, tau, moving[1], still, kept[nearest][3], moving[2])
-        torn = stuck(held, frames, tracks, nearest, t, tau, moving[3], still, kept[nearest][3], lone=True)
+        fixed = stuck(held, frames, tracks, nearest, t, tau, moving[1], still, kept[nearest][3], moving[2], ends=ends)
+        torn = stuck(held, frames, tracks, nearest, t, tau, moving[3], still, kept[nearest][3], lone=True, ends=ends)
         edge = _border(held, tracks, front(nearest), nearest, t, readings) if front else torch.zeros_like(torn)
         stilled = (_share(_held_back(held, u16, tracks, front(nearest), nearest, tau, kept[nearest][3], back))
                    if front else 0.0)
-        kept_back = [max(kept_back[0], min(stilled, kept_back[1])), stilled]
         others = tuple(k for k in tracks if k is not lead and render.moves(k))
         inside = lead and 0 < t < count - 1
-        drawn = carried(held, u16, lead, nearest, t, tau, proof, others) if inside else torch.zeros_like(torn)
+        drawn = carried(held, u16, lead, nearest, t, tau, proof, others, ends) if inside else torch.zeros_like(torn)
         under, shows = behind(a, n)
         blob, tear = _patch(drawn), _patch(torn)
-        peak[nearest] = max(peak.get(nearest, 0), blob)
-        lasting = _lasting(peak, nearest, lasting)
-        tears = [(s, v) for s, v in tears if t - s <= PERSIST]
-        twice = max([twice] + [min(tear, v) for _, v in tears])
-        tears.append((t, tear))
+        state = running(t, nearest, tear, blob)
         row = {'t': t, 'made up': _share(bad), 'moved': _share(apart),
                'repetition': _share(_unexplained(under, readings) & shows), 'blob': _patch(bad),
                'ghost': _share(ghost), 'ghost blob': _patch(ghost), 'stuck': _share(fixed), 'stuck blob': _patch(fixed),
-               'torn blob': tear, 'torn twice': twice, 'carried blob': blob, 'carried lasting': lasting,
-               'border blob': _patch(edge), 'held back': stilled, 'held back twice': kept_back[0]}
+               'torn blob': tear, 'torn twice': state[1], 'carried blob': blob, 'carried lasting': state[3],
+               'border blob': _patch(edge), 'held back': stilled,
+               'held back twice': max(kept_back[0], min(stilled, kept_back[1]))}
         if classes is not None:
             labels = classes(t)
             strip = labels == CLASSES.index('strip')
             grey = _unexplained(torch.where(strip[None], GREY, image), readings) & strip
             row |= {name: [int((bad & (labels == k)).sum()), int((labels == k).sum())] for k, name in enumerate(CLASSES)}
             row['grey strip'] = [int(grey.sum()), int(strip.sum())]
-        rows.append(row)
-        if stop and stop(row):
-            break
+        if hold is not None:
+            pending.append((t, nearest, written, row))
+            if stop and stop(row):
+                # a check that refuses the shot reads the output before any hold: it is written and the attempt ends
+                tears, twice, peak, lasting = state
+                break
+            why = hold(t, row) or (taken[1] if taken and nearest in (taken[0], taken[0] + 1) else None)
+            if why:
+                put(t, why, row)
+                continue
+        elif out is not None:
+            out(t, written)
+        tears, twice, peak, lasting = state
+        shown.append((t, nearest, tear, blob))
+        kept_back = [row['held back twice'], stilled]
+        if hold is None:
+            rows.append(row)
+            if stop and stop(row):
+                break
+    flush()
     mean = lambda key: sum(r[key] for r in rows) / max(len(rows), 1)
     scores = {
         'noise': tau * 255, 'made up': mean('made up'), 'moved': mean('moved'),
@@ -628,7 +724,14 @@ def made_up(frames: Tensor, tracks: list[Track], at: Callable[[float], Tensor],
     }
     if classes is not None:
         scores['classes'] = {name: _pooled(rows, name) for name in CLASSES}
-    return scores | {'frames': rows}
+    if hold is not None:
+        order = sorted(range(len(holds)), key=holds.__getitem__)
+        holds, reasons = [holds[i] for i in order], [reasons[i] for i in order]
+        every = rows + aside
+        scores |= {'held why': reasons, 'held rows': sorted(aside, key=lambda r: r['t']), 'changes': changes,
+                   'as moved': {key: sum(r[key] for r in every) / max(len(every), 1) for key in ('made up', 'moved')}
+                   | {'rows': len(every)}}
+    return scores | {'held': holds, 'frames': rows}
 
 
 def layer_classes(count: int, tracks: list[Track], layers: Callable[[int], list[Layer]]) -> Callable[[float], Tensor]:

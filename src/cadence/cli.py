@@ -6,6 +6,7 @@ import math
 import queue
 import statistics
 import time
+from dataclasses import dataclass, replace
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from fractions import Fraction
@@ -16,9 +17,10 @@ from typing import Callable, Iterator, NamedTuple
 import cv2
 import numpy as np
 import torch
+import torch.nn.functional as F
 from torch import Tensor
 
-from . import evaluate, geometry, io, render
+from . import evaluate, geometry, io, render, seam
 from . import layers as layers_
 from . import planes as planes_
 from . import tracks as tracks_
@@ -41,6 +43,93 @@ SLOW = 0.5
 SPAN = 8
 OVERLAP = 4
 KEPT = 16
+# The edge of a moved output is not continued (edge3, 11 Dec 2026) where over BARE pixels no frame shows lie in one
+# BARE_WINDOW px square (a block is a strip pasted; a lone corner is not seen: none of 15 px or less was seen at 1:1
+# on the 193 moved shots, edge1 and edge2), or where a frame that fills it sits over OFF px from the frame it
+# continues at the seam (`seam.Seam`: a line that breaks there). Either counts only from `Policy.edge_deep` px deep.
+BARE = 15
+BARE_WINDOW = 15
+OFF = 1.0
+# A change of source frame is read alone once DRAG_JUDGED motions are judged there: under 1 / DRAGGED one motion
+# taken back would cross the bound alone (on the 49 shots refused as dragged in runs 1898 to 1904, the changes under
+# it hold 5 of their 15,403 motions taken back).
+DRAG_JUDGED = 10
+CHECKS = ('edge', 'blob', 'stuck', 'torn', 'carried', 'dragged')
+ACTS = ('keep', 'skip', 'shot')
+
+
+@dataclass(frozen=True)
+class Policy:
+    """What a moved shot does when a check finds an output wrong (the owner, 11 Dec 2026: "turn them on/off as we
+    want as flags, so users can choose to have frame perfect, or skipped frames, or whole scene discarded").
+
+    One of ACTS per check of CHECKS: 'keep', the output stays moved (the check is still read and reported);
+    'skip', the output is HELD: written as its nearest source frame, unmoved, to the bit, the rest of the shot
+    converted; 'shot', the shot plays as the original, as the gate did before 11 Dec (the attempt stops at the first
+    row that crosses the check's bound). The checks: 'edge' (the strip at the frame's edge: `edge`; as 'shot', any
+    flagged output refuses the shot), 'blob' (made up pixels), 'stuck', 'torn' (and a front torn at the frame's edge),
+    'carried' (as 'skip' each output that carries a held drawing over the bound; as 'shot' one carried over two
+    frame pairs, `carried lasting`), 'dragged' (as 'skip', each change of source frame taken back, in a shot over the
+    share dragged, or in every shot with `drag_everywhere`; as 'shot', the share over the whole shot).
+    `edge_deep`: the edge counts from this depth (px); `fill`: 'own', a strip under `render.STRIP` px past frame n is
+    that frame's own moved edge, 'neighbour', taken from the frames that show it; `ends`: the track holds at its end
+    knots (`tracks.sample`); `held_share`, `held_run`: the fallback, a shot with over that share of its outputs held,
+    or a run of over that many showing a source frame, plays as the original (1.0 and 10 ** 9: never). Whatever the
+    policy, nothing to gain and the share of made up pixels over the whole frame rule a shot out, and a layered or
+    planes attempt is gated as before. `TODAY` gives the converter of before 11 Dec to the bit."""
+    edge: str = 'skip'
+    blob: str = 'skip'
+    stuck: str = 'skip'
+    torn: str = 'skip'
+    carried: str = 'skip'
+    dragged: str = 'skip'
+    edge_deep: int = 8
+    fill: str = 'own'
+    ends: bool = True
+    held_share: float = 1.0
+    held_run: int = 10 ** 9
+    drag_everywhere: bool = False
+
+    def __post_init__(self):
+        for name in CHECKS:
+            if getattr(self, name) not in ACTS:
+                raise ValueError(f'{name} must be one of {", ".join(ACTS)}, not {getattr(self, name)!r}')
+        if self.fill not in ('own', 'neighbour'):
+            raise ValueError(f"fill must be 'own' or 'neighbour', not {self.fill!r}")
+        if self.edge_deep < 1:
+            raise ValueError(f'edge depth must be at least 1, not {self.edge_deep}')
+
+    def skips(self) -> bool:
+        """Whether any check holds outputs (`evaluate.made_up` then judges each output before it writes it)."""
+        return any(getattr(self, name) == 'skip' for name in CHECKS)
+
+    @classmethod
+    def of(cls, faults: str | None = None, fault: list[str] = (), edge_depth: int | None = None,
+           edge_fill: str | None = None, end_hold: str | None = None, held_share: float | None = None,
+           base: 'Policy | None' = None) -> 'Policy':
+        """The policy of the command line: `base` (DEFAULT), every check set to `faults`, then each NAME=VALUE of
+        `fault`, the edge's depth and fill, the hold at the end knots ('on' or 'off') and the fallback share."""
+        out = base or DEFAULT
+        if faults is not None:
+            out = replace(out, **dict.fromkeys(CHECKS, faults))
+        for item in fault:
+            name, _, value = item.partition('=')
+            if name not in CHECKS:
+                raise ValueError(f'no check {name!r}: one of {", ".join(CHECKS)}')
+            out = replace(out, **{name: value})
+        changes = {'edge_deep': edge_depth, 'fill': edge_fill, 'held_share': held_share,
+                   'ends': None if end_hold is None else {'on': True, 'off': False}[end_hold]}
+        return replace(out, **{k: v for k, v in changes.items() if v is not None})
+
+
+# The owner's decisions as they stand (11 Dec 2026): the gate's checks hold a wrong output; at the edge only a strip
+# at least 8 px deep is held ("these are BARELY noticeable": a strip of a few rows stays moved); the frame's own edge
+# under 1.5 px; the track held at its end knots.
+DEFAULT = Policy()
+# The converter as it was before 11 Dec 2026, to the bit: the edge is not read for a verdict, every other check
+# refuses the shot, the strip is taken from the neighbours, the track goes on past its end knots.
+TODAY = Policy(edge='keep', blob='shot', stuck='shot', torn='shot', carried='shot', dragged='shot', fill='neighbour',
+               ends=False)
 # The owner's rule of 7 Dec 2026 (DESIGN.md 6): no reading proves a layered shot clean, so 'auto' plays one as the
 # original. True gives back 'auto' as it was; an asked mode is not affected.
 AUTO_LAYERS = False
@@ -163,18 +252,20 @@ def _lead(tracks: list[Track]) -> Track | None:
 
 
 def renderer(mode: str, frames: Tensor, tracks: list[Track], split: Layers = None,
-             warped: dict | None = None) -> Callable[..., Tensor]:
+             warped: dict | None = None, policy: Policy | None = None, edge: dict | None = None) -> Callable[..., Tensor]:
     """`at(t, n=None)`: the output of `mode` at time `t` (float, 3 x H x W) built from source frame `n`, by default
     `render.nearest(t)`. 'repeat': frame `n` as it is, so a shot left as it is changes drawings and cuts at the
     instants a converted one does. 'moved': the shot moved as one image by its moving track with the most support
     (as `render.single`). 'layers' and 'planes': the layers of `split` (`render.at`), or 'moved' when there are
-    none. `warped` is handed to `render.at`."""
+    none. `warped` and `edge` are handed to `render.at`, and without layers `policy`'s fill and hold at the end knots
+    (None: the neighbours' fill, the track going on past its knots)."""
     lead, count = _lead(tracks), len(frames)
     pick = lambda t, n: render.nearest(t, count) if n is None else n
     if mode == 'repeat' or lead is None:
         return lambda t, n=None: _image(frames[pick(t, n)])
     used, layers = (tracks, split) if mode in ('layers', 'planes') and split is not None else ([lead], None)
-    return lambda t, n=None: render.at(frames, used, pick(t, n), t, layers, warped)
+    ends, own = (policy.ends, policy.fill == 'own') if policy is not None and layers is None else (False, False)
+    return lambda t, n=None: render.at(frames, used, pick(t, n), t, layers, warped, ends, own, edge)
 
 
 def predictor(mode: str, tracks: list[Track], split: Layers = None) -> evaluate.Predict:
@@ -293,34 +384,121 @@ def _still(tracks: list[Track], split: Layers) -> Callable[[int], tuple[Tensor, 
     return still
 
 
-def _patch(made: dict, layered: bool) -> str | None:
+def _patch(made: dict, layered: bool, policy: Policy | None = None) -> str | None:
     """The patch bound that `made`, or one instant's row of it, crosses (see `problem`), or None. These are the
-    bounds on a maximum over the instants: once one instant crosses them the mode is ruled out."""
-    if not layered and made['blob'] > BLOB:
+    bounds on a maximum over the instants: once one instant crosses them the mode is ruled out. With `policy` (a moved
+    attempt), only the checks it sets to 'shot'."""
+    on = lambda name: policy is None or getattr(policy, name) == 'shot'
+    if not layered and on('blob') and made['blob'] > BLOB:
         return f'a patch of {made["blob"]} made up pixels in a {evaluate.WINDOW} px window, over {BLOB}'
-    if made['stuck blob'] > BLOB:
+    if on('stuck') and made['stuck blob'] > BLOB:
         return (f'a patch of {made["stuck blob"]} pixels held in place though the frames show them moving, in a '
                 f'{evaluate.WINDOW} px window, over {BLOB}')
-    if made['torn twice'] > TORN:
+    if on('torn') and made['torn twice'] > TORN:
         return (f'a tear of {made["torn twice"]} pixels held in place though a frame shows them moving and nothing '
                 f'near them holds, in a {evaluate.WINDOW} px window of two outputs within {evaluate.PERSIST} frames, '
                 f'over {TORN}')
-    if made['torn blob'] > TORN_ONCE:
+    if on('torn') and made['torn blob'] > TORN_ONCE:
         return (f'a tear of {made["torn blob"]} pixels held in place though a frame shows them moving and nothing '
                 f'near them holds, in a {evaluate.WINDOW} px window of one output, over {TORN_ONCE}')
-    if made['carried lasting'] > CARRIED:
+    if on('carried') and made['carried lasting'] > CARRIED:
         return (f'a drawing of {made["carried lasting"]} pixels moved though the frames show it holding still, in a '
                 f'{evaluate.WINDOW} px window, over {CARRIED} in two frame pairs or more')
     if layered and made['held back twice'] > HELD_BACK:
         return (f'{made["held back twice"]:.2%} of the frame held with the drawings though its own frame shows it moving '
                 f'with the backdrop, in two outputs in a row, over {HELD_BACK:.1%}')
-    if made['border blob'] > BORDER:
+    if on('torn') and made['border blob'] > BORDER:
         return (f"a moving drawing torn at the frame's edge: {made['border blob']} pixels in the rows its track "
                 f'brings in that the other frame does not show, in a {evaluate.WINDOW} px window, over {BORDER}')
     return None
 
 
-def problem(made: dict) -> str | None:
+def _held(row: dict, policy: Policy = DEFAULT) -> str | None:
+    """Why one output of a moved shot is held (written as its source frame), or None: its row (`evaluate.made_up`'s,
+    read as if it were shown) crosses, on its own, the bound of a check `policy` sets to 'skip': over BLOB made up
+    pixels or BLOB pixels held in place in one window; a tear over TORN_ONCE, or over TORN while an output shown
+    within `evaluate.PERSIST` frames has one too (the second of the pair: the first, alone, is not seen), or a front
+    torn at the frame's edge over BORDER; a held drawing carried over CARRIED (each output that shows it: a pair of
+    frames that cannot tell a hold from a redraw costs one output, not the shot)."""
+    on = lambda name: getattr(policy, name) == 'skip'
+    if on('blob') and row['blob'] > BLOB:
+        return f'a patch of {row["blob"]} made up pixels in a {evaluate.WINDOW} px window of this output, over {BLOB}'
+    if on('stuck') and row['stuck blob'] > BLOB:
+        return (f'a patch of {row["stuck blob"]} pixels held in place though the frames show them moving, in a '
+                f'{evaluate.WINDOW} px window of this output, over {BLOB}')
+    if on('torn') and row['torn blob'] > TORN_ONCE:
+        return (f'a tear of {row["torn blob"]} pixels held in place though a frame shows them moving and nothing near '
+                f'them holds, in a {evaluate.WINDOW} px window of this output, over {TORN_ONCE}')
+    if on('torn') and row['torn twice'] > TORN:
+        return (f'a tear of {row["torn twice"]} pixels held in place though a frame shows them moving, in a '
+                f'{evaluate.WINDOW} px window of this output and of one shown within {evaluate.PERSIST} frames, over {TORN}')
+    if on('carried') and row['carried blob'] > CARRIED:
+        return (f'a drawing of {row["carried blob"]} pixels moved though the frames show it holding still, in a '
+                f'{evaluate.WINDOW} px window of this output, over {CARRIED}')
+    if on('torn') and row['border blob'] > BORDER:
+        return (f"a moving drawing torn at the frame's edge: {row['border blob']} pixels in the rows its track brings "
+                f'in that the other frame does not show, in a {evaluate.WINDOW} px window of this output, over {BORDER}')
+    return None
+
+
+def _taken(taken: int, judged: int) -> str | None:
+    """Why the outputs around one change of source frame are held (`evaluate.made_up`'s `taken_back`), or None: of
+    at least DRAG_JUDGED motions judged there, over DRAGGED taken back by the next frame."""
+    if judged >= DRAG_JUDGED and taken > DRAGGED * judged:
+        return f'{taken} of the {judged} motions at this change of frame are taken back by the next frame, over {DRAGGED:.0%}'
+    return None
+
+
+def _bare(mask: Tensor) -> tuple[int, int, int]:
+    """The most pixels of `mask` (bool H x W, at the frame's edge) in one BARE_WINDOW px square, their count and how
+    deep they reach from the nearest edge, in px."""
+    count = int(mask.sum())
+    if not count:
+        return 0, 0, 0
+    h, w = mask.shape
+    rows, cols = torch.where(mask)
+    deep = torch.minimum(torch.minimum(rows, h - 1 - rows), torch.minimum(cols, w - 1 - cols)) + 1
+    k = BARE_WINDOW
+    most = F.avg_pool2d(mask[None, None].float(), k, 1, k // 2, count_include_pad=True).amax() * k * k
+    return int(most.round()), count, int(deep.max())
+
+
+def edge(bare: tuple[int, int, int], pieces: list[list], tau: float, deep: int) -> str | None:
+    """Why the edge of one moved output is not continued at `deep` px deep or more, or None: `bare` (`_bare` of
+    `render.at`'s 'bare') over BARE pixels in one BARE_WINDOW px square reaching `deep` px deep, or a piece of
+    `pieces` (`seam.Seam.pieces`: [m, side, start, depth, reading, mismatch]) at least `deep` px deep reading over OFF
+    px with its mismatch at no shift over `seam.SEEN` times the shot's noise `tau` (codes)."""
+    most, count, depth = bare
+    if most > BARE and depth >= deep:
+        return (f"{most} pixels in a {BARE_WINDOW} px square at the frame's edge ({count} in all, {depth} px deep) that "
+                f'no frame of the shot shows, in one output, over {BARE}')
+    hit = [q for q in pieces if q[3] >= deep and q[4] is not None and q[4] > OFF and q[5] > seam.SEEN * tau]
+    if hit:
+        q = max(hit, key=lambda q: q[4])
+        return (f"a frame filled in at the {('left', 'right', 'top', 'bottom')[q[1]]} edge, {q[3]} px deep, sits "
+                f'{q[4]:.1f} px off the frame it continues at the seam, in one output, over {OFF:.1f} px')
+    return None
+
+
+def _fallback(held: list[float], instants: list[float], policy: Policy = DEFAULT) -> str | None:
+    """Why a moved shot plays as the original for the outputs it holds (`held`, of `instants`; a moved shot is one
+    piece), or None: over `policy.held_share` of them, or a run of over `policy.held_run` outputs that show a source
+    frame as it stands (held, and those at a whole instant between two held ones or after one: the pan stops for
+    that long)."""
+    if not instants:
+        return None
+    marked, run, longest = set(held), 0, 0
+    for t in instants:
+        run = run + 1 if t in marked or (run and t == math.floor(t)) else 0
+        longest = max(longest, run)
+    if len(marked) > policy.held_share * len(instants):
+        return f'{len(marked)} of its {len(instants)} outputs held, over {policy.held_share:.0%}'
+    if longest > policy.held_run:
+        return f'{longest} outputs in a row show a source frame as it stands, over {policy.held_run}'
+    return None
+
+
+def problem(made: dict, policy: Policy | None = None) -> str | None:
     """Why a mode's scores rule it out, or None. In every mode: over BLOB pixels of one window of one instant held
     in place, as written, though the frames show them moving (a patch that judders beside paint that glides), over
     TORN, a 4 x 4 piece, that one frame shows moving with nothing near them proven to hold, in two outputs within
@@ -341,14 +519,18 @@ def problem(made: dict) -> str | None:
     a shot out: the last guard writes a made up patch as its frame has it, which shows only where it is then stuck
     (looked at on four shots with patches of 108 to 225: the two under the stuck bound were clean as written, the two
     over it were not); and the drawings, with the flat paint an encoder leaves untouched from frame to frame, read as
-    taken back."""
+    taken back. With
+    `policy` (a moved attempt) the patch bounds and the share dragged are read only for the checks it sets to 'shot'
+    (the others hold outputs, or keep them), and the share made up is that of every output as moved where outputs
+    are held (`made_up`'s `as moved`): a hold changes what is written, not what is read."""
     shares = made.get('classes')
-    if patch := _patch(made, shares is not None):
+    if patch := _patch(made, shares is not None, None if shares is not None else policy):
         return patch
     if shares is None:
-        if made['judged'] >= JUDGED and made['dragged'] > DRAGGED:
+        if (policy is None or policy.dragged == 'shot') and made['judged'] >= JUDGED and made['dragged'] > DRAGGED:
             return f'{made["dragged"]:.1%} of the motions are taken back by the next frame, over {DRAGGED:.0%}'
-        return f'made up {made["made up"]:.2%} of the frame, over {WHOLE:.1%}' if made['made up'] > WHOLE else None
+        whole = made['as moved']['made up'] if 'as moved' in made else made['made up']
+        return f'made up {whole:.2%} of the frame, over {WHOLE:.1%}' if whole > WHOLE else None
     over = [f'{name} {shares[name]:.2%} over {bound:.1%}' for name, bound in (('edge', EDGE), ('strip', STRIP))
             if shares[name] > bound]
     return 'made up ' + ', '.join(over) if over else None
@@ -375,10 +557,14 @@ def repeat(frames: Tensor, instants: list[float], sink: Callable, clock: dict) -
 
 
 def _attempt(frames: Tensor, tracks: list[Track], mode: str, instants: list[float], sink: Callable | None,
-             parts: list[Piece], check: bool, clock: dict) -> tuple[str, dict | None, Layers, str | None]:
+             parts: list[Piece], check: bool, clock: dict, policy: Policy = DEFAULT,
+             local: bool = False, levels: bool = False) -> tuple[str, dict | None, Layers, str | None]:
     """`mode` over the shot a piece at a time, written through `sink` as it is scored: the mode it made, the made up
     scores of the piece that rules it out or else of the worst piece, the layers of the last piece, and why the mode
-    is ruled out (None when it is not)."""
+    is ruled out (None when it is not). A moved attempt follows `policy`; with `local` each change of source frame
+    taken back holds its outputs where the policy skips that check (`choose`: a shot over the share dragged).
+    Every moved output's edge is read and kept in `made['edges']` ({t: [`_bare`, `seam.Seam.pieces`]}): the pieces at
+    the policy's depth, or with `levels` at every depth, so that any level can be judged later."""
     count, kind, worst, moved = len(frames), mode if mode == 'moved' else None, None, [0.0, 0]
     where = lambda p: 'this shot' if len(parts) == 1 else f'frames {p.first}-{p.last}'
     with ExitStack() as stack:
@@ -393,25 +579,52 @@ def _attempt(frames: Tensor, tracks: list[Track], mode: str, instants: list[floa
                     return kind or mode, worst, None, f'{kind or mode} do not apply to {where(p)}'
                 kind = built
             feed = feed or (stack.enter_context(sink(kind)) if sink else lambda t, image: image)
-            warped = {}
-            draw, put = timed(clock, 'render', renderer(kind, sub, tr, split, warped)), timed(clock, 'write', feed)
+            pol = policy if kind == 'moved' else None
+            warped, edges, flagged, seen = {}, {}, {}, {}
+            drawing = renderer(kind, sub, tr, split, warped, pol, seen if pol is not None else None)
+            reader = (seam.Seam(sub, _lead(tr), lambda: evaluate.noise(sub, tr) * 255)
+                      if pol is not None and _lead(tr) is not None else None)
+
+            def counted(t: float) -> Tensor:
+                seen.clear()
+                image = drawing(t)
+                if reader is not None and 'bare' in seen:
+                    here, read = _bare(seen['bare']), reader.pieces(seen['fills'], 1 if levels else pol.edge_deep)
+                    edges[t] = [list(here), read]
+                    if why := edge(here, read, reader.tau or 0.0, pol.edge_deep):
+                        flagged[t] = why
+                return image
+            draw, put = timed(clock, 'render', counted), timed(clock, 'write', feed)
             own = [t - p.first for t in instants if p.core[0] <= render.nearest(t, count) <= p.core[1]]
             classes = evaluate.layer_classes(len(sub), tr, split) if kind == 'layers' and split is not None else None
             # Under held drawings, and between planes, the picture holds still past the shot's ends: moving on to
             # the cut would uncover paint that no frame near shows.
             drawn, shown = [min(max(t, 0.0), len(sub) - 1.0) for t in own] if kind != 'moved' else own, iter(own)
             start, inner = time.time(), clock['render'] + clock['write']
+            holding = pol is not None and pol.skips()
+            edged = lambda: next(iter(flagged.values()), None) if pol is not None and pol.edge == 'shot' else None
             made = evaluate.made_up(sub, tr, draw, classes, drawn, lambda t, image: put(next(shown) + p.first, image),
                                     still=_still(tr, split) if kind == 'planes' else None,
-                                    stop=lambda row: check and _patch(row, classes is not None),
-                                    front=(lambda m: split(m)[-1]) if classes is not None else None, warped=warped)
+                                    stop=lambda row: check and (_patch(row, classes is not None, pol) or edged()),
+                                    front=(lambda m: split(m)[-1]) if classes is not None else None, warped=warped,
+                                    hold=(lambda t, row: (flagged.get(t) if pol.edge == 'skip' else None)
+                                          or (_held(row, pol) if row is not None else None)) if holding else None,
+                                    taken_back=_taken if holding and pol.dragged == 'skip' and (pol.drag_everywhere or local)
+                                    else None, ends=pol.ends if pol is not None else False)
             clock['score'] += time.time() - start - (clock['render'] + clock['write'] - inner)
-            wrong = problem(made) if check else None
+            if reader is not None:
+                made['edges'], made['tau'] = edges, reader.tau
+            wrong = (problem(made, pol) or edged() or (_fallback(made['held'], drawn, pol) if pol is not None else None)
+                     ) if check else None
             if wrong or worst is None or made['made up'] > worst['made up']:
                 worst = made
             if wrong:
                 return kind, worst, split, f'{kind} ruled out{"" if len(parts) == 1 else " on " + where(p)}: {wrong}'
-            moved = [moved[0] + made['moved'] * len(made['frames']), moved[1] + len(made['frames'])]
+            # nothing to gain reads the outputs as written: it finds no fault, it asks what the viewer is shown, and a
+            # held output is shown as its source frame (whatever goes wrong in a shot that barely moves is pure loss)
+            # a shot all of whose in-between outputs are held shows no row: it changes nothing (0 of its rows)
+            moved = [moved[0] + made['moved'] * len(made['frames']),
+                     moved[1] + (made['as moved']['rows'] if 'as moved' in made else len(made['frames']))]
     if check and moved[1] and moved[0] / moved[1] < evaluate.IDENTITY:
         return kind, worst, split, (f'{kind} ruled out: it changes {moved[0] / moved[1]:.2%} of the picture, under '
                                     f'{evaluate.IDENTITY:.1%}: nothing to gain')
@@ -419,7 +632,8 @@ def _attempt(frames: Tensor, tracks: list[Track], mode: str, instants: list[floa
 
 
 def choose(frames: Tensor, tracks: list[Track], mode: str = 'auto', instants: list[float] | None = None,
-           sink: Callable | None = None, longest: int | None = None) -> Plan:
+           sink: Callable | None = None, longest: int | None = None, policy: Policy | None = None,
+           levels: bool = False) -> Plan:
     """The one mode to convert the shot with, its outputs written as they are scored, so what is judged is what is
     written. 'auto' tries 'layers' (`layered`) when at least `evaluate.IDENTITY` of the frame holds still or moves on
     a second track (`shares`) and AUTO_LAYERS is on (off, such a shot is 'repeat', its reason starting 'layers are
@@ -439,9 +653,12 @@ def choose(frames: Tensor, tracks: list[Track], mode: str = 'auto', instants: li
     shot: a painting needs every frame that shows it (long-pan's first 38 frames alone made up 1.2% of the frame,
     the whole shot 0.1%), and they hold one image per track, not layers per frame. `sink(mode)`, when given, is a
     context manager whose `feed(t, image)` takes every output of an attempt in order, up to the instant whose patch
-    rules it out, and returns the image; an attempt ruled out is followed by a whole new one.
+    rules it out, and returns the image; an attempt ruled out is followed by a whole new one. A moved attempt follows
+    `policy` (`Policy`, by default DEFAULT): where it skips the motions taken back and the shot is over the share dragged, it is made
+    again with each change taken back held. With `levels` every output's edge is read at every depth (for a
+    measurement: `made['edges']`).
     """
-    count = len(frames)
+    count, policy = len(frames), DEFAULT if policy is None else policy
     instants = render.times(count) if instants is None else instants
     order, reason = _order(tracks, lambda: shares(frames, tracks), mode, tuple(frames.shape[-2:]))
     why, tried, clock = [reason], {}, dict.fromkeys(('layers', 'render', 'score', 'write'), 0.0)
@@ -451,7 +668,14 @@ def choose(frames: Tensor, tracks: list[Track], mode: str = 'auto', instants: li
                 repeat(frames, instants, sink, clock)
             return Plan(m, why, None, tried, None, clock)
         parts = pieces(count, longest if m == 'layers' else None)
-        kind, made, split, wrong = _attempt(frames, tracks, m, instants, sink, parts, mode == 'auto', clock)
+        kind, made, split, wrong = _attempt(frames, tracks, m, instants, sink, parts, mode == 'auto', clock, policy,
+                                            levels=levels)
+        if (wrong is None and kind == 'moved' and policy.dragged == 'skip' and not policy.drag_everywhere
+                and mode == 'auto' and made['judged'] >= JUDGED and made['dragged'] > DRAGGED):
+            # over the share dragged: made again, each change taken back over DRAGGED held (`_taken`)
+            kind, made, split, wrong = _attempt(frames, tracks, m, instants, sink, parts, True, clock, policy, local=True,
+                                                levels=levels)
+            made['local'] = True
         if made is not None:
             tried[kind] = {k: v for k, v in made.items() if k != 'frames'}
         if wrong is None:
@@ -486,7 +710,7 @@ def line(summary: dict) -> str:
 
 
 def convert(shot: str | Path, fps: Fraction = io.FPS_OUT, what: str = 'convert', mode: str = 'auto', first: int = 0,
-            count: int | None = None, lossless: bool = False) -> tuple[dict, Path]:
+            count: int | None = None, lossless: bool = False, policy: Policy | None = None) -> tuple[dict, Path]:
     """Convert a shot folder in the mode `choose` picks. Writes into a new run folder `<shot>-<rate>.mp4`,
     `<shot>-<rate>-side-by-side.mp4` (plain repetition left, the conversion right, each labelled), tracks.json and
     summary.json (mode, why, the share of output pixels that moved, the scores), and with `lossless` a 16 bit
@@ -510,7 +734,7 @@ def convert(shot: str | Path, fps: Fraction = io.FPS_OUT, what: str = 'convert',
                 return image
             yield feed
 
-    plan = choose(frames, tracks, mode, render.times(len(frames), io.FPS_IN, fps), sink)
+    plan = choose(frames, tracks, mode, render.times(len(frames), io.FPS_IN, fps), sink, policy=policy)
     scores = {'made up': plan.made}
     if plan.mode == 'layers':
         scores['flips'] = evaluate.flips(frames, tracks, plan.split)
@@ -613,6 +837,28 @@ def _report(folder: Path, results: dict) -> None:
     print(folder)
 
 
+def policy_arguments(parser: argparse.ArgumentParser) -> None:
+    """The flags of `Policy` (`policy_of` reads them back)."""
+    parser.add_argument('--faults', choices=ACTS, help='what every check does with an output it finds wrong: keep it '
+                        'moved, skip it (show its drawn frame), or refuse the whole shot (default: the owner\'s policy)')
+    parser.add_argument('--fault', action='append', default=[], metavar='CHECK=VALUE',
+                        help=f'one check ({", ".join(CHECKS)}) set to one of {", ".join(ACTS)}; repeatable')
+    parser.add_argument('--edge-depth', type=int, help='the edge counts from this depth, px (default 8)')
+    parser.add_argument('--edge-fill', choices=('own', 'neighbour'), help="a strip under 1.5 px: the frame's own edge, "
+                        "or the neighbours' (default own)")
+    parser.add_argument('--end-hold', choices=('on', 'off'), help="the track held at its end knots (default on)")
+    parser.add_argument('--held-share', type=float, help='a shot with over this share of its outputs held plays as the '
+                        'original (default 1.0: never)')
+    parser.add_argument('--today', action='store_true', help='the converter of before 11 Dec 2026 (the policy TODAY), '
+                        'then the flags above')
+
+
+def policy_of(args: argparse.Namespace) -> Policy:
+    """The `Policy` of the flags of `policy_arguments`."""
+    return Policy.of(args.faults, args.fault, args.edge_depth, args.edge_fill, args.end_hold, args.held_share,
+                     TODAY if args.today else DEFAULT)
+
+
 def main(argv: list[str] | None = None) -> None:
     """Parse `argv` and run one command."""
     parser = argparse.ArgumentParser(prog='cadence')
@@ -625,6 +871,7 @@ def main(argv: list[str] | None = None) -> None:
     c.add_argument('--first', type=int, default=0)
     c.add_argument('--count', type=int)
     c.add_argument('--lossless', action='store_true', help='also write a 16 bit .mkv')
+    policy_arguments(c)
     e = commands.add_parser('evaluate', help='every score of the chosen mode on a shot folder')
     e.add_argument('shot')
     e.add_argument('--fps', default=str(io.FPS_OUT))
@@ -639,7 +886,7 @@ def main(argv: list[str] | None = None) -> None:
 
     if args.command == 'convert':
         summary, folder = convert(args.shot, Fraction(args.fps), args.what, args.mode, args.first, args.count,
-                                  args.lossless)
+                                  args.lossless, policy_of(args))
         print(line(summary))
         print(folder)
     elif args.command == 'evaluate':

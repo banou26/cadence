@@ -153,9 +153,9 @@ In automatic mode layers and planes are not made: a shot is moved as one image o
 6. `sample(track, t)` gives `M(t)`: a C1 shape preserving cubic through the knots (no overshoot at a rest).
    Past its first and last knot the track goes on at the speed it has there while the shot's frames are shown
    (half a frame before the first, half a frame after the last), so a shot cut in mid motion moves up to the
-   cut. With `ends` the track holds at its first and last knot instead (edge3, 11 Dec 2026): no frame of the shot shows
-   what moving on would bring in at the edge, so the outputs past the shot's end frames are those frames, to the bit.
-   A layered or planes shot's backdrop holds still past the ends, since moving on would uncover paint that no frame
+   cut. With `ends` (the policy's, `cli.Policy`) the track holds at its first and last knot instead (edge3, 11 Dec
+   2026): no frame of the shot shows what moving on would bring in at the edge, so the outputs past the shot's end
+   frames are those frames, to the bit. A layered or planes shot's backdrop holds still past the ends, since moving on would uncover paint that no frame
    near shows. Knots and the cubic, and its holds (`tracks.runs`), are made once per track and dropped
    with its matrices.
 7. The tracker reads a value back from the card only where the host decides on it: uploads go through pinned
@@ -187,9 +187,10 @@ shows it even when a figure redrawn between the two frames stands at the border:
 the strip a fraction of a frame early (market-pan: about 10 px in four outputs, found only by enlarging).
 Keeping the source frame's own columns there instead was tried and is worse: what stood in those columns has
 just moved inward with the picture, so it shows twice (a doubled face at the border, seen by the visual check).
-With `own` (`render.at`), a side whose strip lies under 1.5 px past frame n (`render.STRIP`; a strip one or two
-pixels deep) takes nothing from another frame: it keeps the moved frame's own edge, the warp's outermost pixels as its
-taps reach them, not frame n's unmoved columns (edge3's P, 11 Dec 2026: the looks saw lines and specks where a
+With `own` (`render.at`; the policy's fill 'own', `cli.Policy`; 'neighbour' is the converter of before 11 Dec), a
+side whose strip lies under 1.5 px past frame n (`render.STRIP`; a strip one or two pixels deep) takes nothing from
+another frame: it keeps the moved frame's own edge, the warp's outermost pixels as its taps reach them, not frame n's
+unmoved columns (edge3's P, 11 Dec 2026: the looks saw lines and specks where a
 neighbour filled such a strip; within 1.5 px the warp's own edge continues the picture). A strip that deep is never
 bare and is not read at the seam (4.5, the edge).
 
@@ -523,6 +524,49 @@ of it in the two frames beside a redraw) is not told from them by anything the g
 written, at the output's own instants.
 `repeat` shows the nearest source frame, so its cuts and drawing changes fall where a converted shot's do. The
 video and `summary.json` say which mode a shot got and why; `repeat` is reported as not converted.
+
+**What a moved shot does with an output a check finds wrong is a policy** (`cli.Policy`; the owner, 11 Dec 2026:
+"skip error frames while keeping the shots with correct frames", then "turn them on/off as we want as flags, so
+users can choose to have frame perfect, or skipped frames, or whole scene discarded"). Each check (the edge; made up
+pixels, `blob`; `stuck`; `torn`, with a front torn at the frame's edge; a `carried` drawing; a motion `dragged`, taken
+back) has one of three values: `keep`, the output stays moved (the check is still read and reported); `skip`, the
+output is HELD, written as its nearest source frame, unmoved, to the bit (the frame a viewer sees at the nearest
+whole instant), the rest of the shot converted; `shot`, the shot plays as the original, as the bounds above say
+(the attempt stops at the first crossing). The command line of `convert` and of `cadence.episode`: `--faults
+keep|skip|shot` sets every check, `--fault CHECK=VALUE` one, `--edge-depth N`, `--edge-fill own|neighbour`, `--end-hold
+on|off`, `--held-share`, `--today`. Two policies are named: TODAY (the edge `keep`, the five others `shot`, the
+neighbours' fill, the track going on past its knots) gives the converter of before 11 Dec to the bit (hold1, runs
+against main's code on 25 attempts of every kind, and the verdicts derived from main's own rows on all 283); DEFAULT
+is the owner's decisions as they stand: the five gate checks `skip`, the edge `skip` from 8 px deep (the owner, 22:48:
+a strip of a few rows at an edge is "BARELY noticeable": it stays moved), the own-edge fill, the track held at its end
+knots. Whatever the policy, nothing to gain and the share made up over the frame rule a shot out, and layered and
+planes attempts are gated as above.
+
+The edge of one output (`cli.edge`) is not continued where over `cli.BARE` (15) pixels in one 15 px square past frame n
+reach the edge's depth and no frame of the shot shows them within half a pixel (a strip pasted), or where a frame that
+fills it at that depth or deeper sits over `cli.OFF` (1 px) off the frame it continues at the seam (`seam.Seam`, read
+only where the seam's mismatch at no shift is over the shot's noise: within the noise no line breaks). Every output's
+edge is kept LEVEL-FREE in `made['edges']` (the bare block's most, count and depth; each fill piece's depth, reading
+and mismatch), so a level can be chosen without converting again.
+
+Where checks `skip`, the gate reads each output's row first, as if it were shown, then holds it or not, then writes it
+(`evaluate.made_up`'s `hold`; `cli._held`): a made up or stuck patch over 100, a tear over 64, or over 16 with one
+shown within a second, a held drawing carried over 50 (each output that carries it: one pair of frames cannot tell a
+hold from a redraw, and an output costs less than a shot), a front torn at the edge over 16. A check set to `shot`
+is asked of the same row before any hold. Motions taken back are read per change of source frame (`cli._taken`):
+in a shot whose share over every change, judged on the outputs as moved, is over 10% of at least 50, the shot is
+made again and each change with at least `cli.DRAG_JUDGED` (10) motions judged and over 10% of them taken back holds
+the in-between outputs of both its frames, so the picture steps as the source does there (`drag_everywhere` reads
+every shot so: off, since no look has judged a change taken back at 10% in a shot that converts today). With the
+ends held a change is judged only on a triple that starts at or after the first knot (before it the track holds,
+and the glide after it would read as taken back). A hold changes what is written, never what the gate reads: every
+change is judged on the outputs as moved, and the share made up over the frame (1%) is that of every output as moved
+(`made_up`'s `as moved`); a shot is refused for its holds only by "nothing to gain", which asks what the viewer is
+shown: the share of the picture the written outputs change, a held output changing nothing (a shot whose moving
+outputs are all held is the original and is reported so). The running values of the rows (`torn twice`, `carried
+lasting`) read the outputs shown: each output over a bound is held already, and a speck seen once is not seen. The
+fallback, a shot with over `held_share` of its outputs held or a run of over `held_run`, is off: the owner's to
+choose.
 
 **Episodes (`cadence.episode`).** A video is decoded once, in a thread of its own up to 128 frames ahead of
 the shot being collected, on the card's decoder where it gives ffmpeg's own frames bit for bit (else in

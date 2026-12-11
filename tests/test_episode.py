@@ -10,6 +10,7 @@ import sys
 import threading
 import time
 from concurrent.futures import Future
+from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
@@ -1551,7 +1552,11 @@ def test_the_complete_file_is_written_as_it_is_read_never_held_in_memory(monkeyp
 
 def test_the_command_asks_for_the_complete_file_only_with_its_option(monkeypatch, tmp_path):
     asked = []
-    monkeypatch.setattr(episode, 'convert', lambda *a: asked.append(a[-1]) or ({'modes': {}, 'seconds': {}, 'errors': []}, tmp_path))
+    policies = []
+    monkeypatch.setattr(episode, 'convert', lambda *a, policy=None: asked.append(a[-1]) or policies.append(policy) or (
+        {'modes': {}, 'seconds': {}, 'errors': []}, tmp_path))
     episode.main(['video.mkv'])
     episode.main(['video.mkv', '--complete'])
-    assert asked == [False, True]
+    assert asked == [False, True] and policies == [None, None]
+    episode.main(['video.mkv', '--today', '--fault', 'blob=skip'])
+    assert policies[-1] == replace(cli.TODAY, blob='skip')

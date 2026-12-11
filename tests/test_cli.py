@@ -5,6 +5,7 @@ import weakref
 import math
 import subprocess
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -12,12 +13,12 @@ import numpy as np
 import pytest
 import torch
 
-from cadence import cli, evaluate, geometry, io, render
+from cadence import cli, evaluate, geometry, io, render, seam
 from cadence import layers as layers_
 from cadence import tracks as tracks_
 from cadence.io import save_png, to_u16
 from cadence.model import Layer
-from test_evaluate import SIZE, canopy, held_back, held_for, held_shape, layered, pan, shot, still, striped, torn_edge
+from test_evaluate import SIZE, canopy, held_back, held_for, held_shape, layered, pan, shot, glide_back, still, striped, torn_edge
 
 
 def probe(path, entries):
@@ -75,7 +76,7 @@ def test_convert_moves_a_one_track_shot_and_writes_every_file(tmp_path, monkeypa
     track = pan(-4.0, 9)
     for k in (1, 3, 4):
         t = render.times(9)[k]
-        expected = to_u16(render.single(frames, track, t)).permute(1, 2, 0).cpu().numpy()
+        expected = to_u16(render.single(frames, track, t, ends=True, own=True)).permute(1, 2, 0).cpu().numpy()
         assert np.array_equal(written[k], expected)
         plain, moved = luma(frames[math.floor(t)].permute(1, 2, 0).cpu().numpy() / 257), luma(expected / 257)
         left, right = luma(both[k, :, :SIZE[1]]), luma(both[k, :, SIZE[1] + cli.DIVIDER:])
@@ -353,6 +354,25 @@ def recorder():
     return sink, attempts
 
 
+SHOT = cli.Policy(**dict.fromkeys(cli.CHECKS, 'shot'))
+KEEP = cli.Policy(**dict.fromkeys(cli.CHECKS, 'keep'))
+
+
+def off_of(made, deep):
+    """The largest seam reading of the outputs `made` shows (`made['edges']`), at `deep` px or more, as `cli.edge`
+    counts it, or None."""
+    held = set(made['held'])
+    reads = [q[4] for t, (bare, pieces) in made['edges'].items() if t not in held for q in pieces
+             if q[3] >= deep and q[4] is not None and q[5] > seam.SEEN * made['tau']]
+    return max(reads, default=None)
+
+
+def bare_of(made):
+    """The largest bare block of the outputs `made` shows."""
+    held = set(made['held'])
+    return max((tuple(b) for t, (b, _) in made['edges'].items() if t not in held), default=(0, 0, 0))
+
+
 def test_a_patch_bound_stops_the_attempt_at_the_instant_it_is_crossed_and_a_share_bound_does_not(layers_on, monkeypatch, device):
     case = layered(9, device)
     grabbed = torch.zeros(SIZE, dtype=torch.bool, device=device)
@@ -586,6 +606,7 @@ def test_a_held_drawing_carried_with_the_picture_rules_moved_out_and_layers_are_
     image and carried up to 33 px with the ground. Held still over a pan of 20 px a frame, a drawing of 0.2% of the
     frame now rules moved out at the first output of the second pair that carries it; layers are tried next (DESIGN 4.1: moved only with
     nothing decisive on the identity), and where they do not apply the shot is repetition with both reasons."""
+    monkeypatch.setattr(cli, 'DEFAULT', SHOT)  # the refusal, when the checks refuse the shot
     case = held_shape(device, (240, 540), (16, 17), count=9, step=99)
     assert cli.shares(case.frames, case.tracks)[0] < evaluate.IDENTITY
     monkeypatch.setattr(layers_, 'split', lambda f, tr: None)
@@ -627,6 +648,7 @@ def test_paint_that_rides_a_track_of_its_own_is_not_a_carried_drawing(layers_on,
 
 def test_a_held_piece_just_over_the_carried_bound_is_refused(monkeypatch, device):
     """A held textured block of 7 x 7 pixels carried whole reads 49 and is moved; 7 x 8 reads 56 and is not."""
+    monkeypatch.setattr(cli, 'DEFAULT', SHOT)  # the refusal, when the checks refuse the shot
     monkeypatch.setattr(layers_, 'split', lambda f, tr: None)
     plans = {hw: cli.choose(*held_shape(device, shape=hw, step=99, right=84.5)[:2]) for hw in ((7, 7), (7, 8))}
     assert plans[7, 7].mode == 'moved' and plans[7, 7].made['carried blob'] == 49
@@ -637,6 +659,7 @@ def test_a_drawing_held_over_one_pair_is_moved_and_over_two_it_is_not(monkeypatc
     """Log Horizon 12204 to 12393, an aerial pan of 190 frames, was refused for its first frame alone (a banner that one
     pair proves held, redrawn every frame). A drawing shown in two frames is carried in their outputs over the bound
     and the shot is moved; shown in three it holds over two pairs and the shot is repetition."""
+    monkeypatch.setattr(cli, 'DEFAULT', SHOT)  # the refusal, when the checks refuse the shot
     monkeypatch.setattr(layers_, 'split', lambda f, tr: None)
     plans = {s: cli.choose(*held_for(device, s, (240, 540), (16, 17), 9)[:2]) for s in ((3, 4), (3, 4, 5))}
     assert plans[3, 4].mode == 'moved' and plans[3, 4].made['carried blob'] > cli.CARRIED
@@ -695,6 +718,7 @@ def test_with_layers_switched_off_a_shot_that_holds_still_in_part_plays_as_the_o
 
 
 def test_with_layers_switched_off_a_carried_drawing_ends_moved_in_repetition(monkeypatch, device):
+    monkeypatch.setattr(cli, 'DEFAULT', SHOT)  # the refusal, when the checks refuse the shot
     case = held_shape(device, (240, 540), (16, 17), count=9, step=99)
     monkeypatch.setattr(layers_, 'split', lambda f, tr: pytest.fail('layers were made though they are switched off'))
     sink, attempts = recorder()
@@ -725,3 +749,388 @@ def test_with_layers_switched_off_a_one_image_shot_is_moved_as_before(monkeypatc
     assert off.mode == on.mode == 'moved' and off.why == on.why and off.made == on.made
     assert [m for m, _ in written] == ['moved'] and len(written[0][1]) == len(render.times(9))
     assert all(t == u and torch.equal(a, b) for (t, a), (u, b) in zip(written[0][1], before[0][1], strict=True))
+
+
+def staggered(off, device, count=9):
+    """A pan of 6 px a frame whose odd frames show the picture `off` px lower than the track places it: at the edge
+    the even frames are filled 2.4 px deep from a picture `off` px aside."""
+    track = pan(-6.0, count)
+    frames = [shot(track._replace(matrices=track.matrices[n:n + 1] @ geometry.translation(0, -off * (n % 2))),
+                   device)[0] for n in range(count)]
+    return to_u16(torch.stack(frames)), [still(count), track]
+
+
+def test_with_the_edge_set_to_shot_a_moved_shot_filled_at_its_edge_off_the_frame_it_continues_plays_as_the_original(
+        monkeypatch, device):
+    monkeypatch.setattr(cli, 'shares', lambda f, tr: [0.0, 1.0])
+    edge = replace(SHOT, edge_deep=3)
+    frames, tracks = staggered(2.0, device)
+    sink, attempts = recorder()
+    plan = cli.choose(frames, tracks, 'auto', None, sink, policy=edge)
+    assert plan.mode == 'repeat' and 'px off the frame it continues at the seam' in plan.why[-1]
+    assert [m for m, _ in attempts] == ['moved', 'repeat'] and len(attempts[0][1]) < len(render.times(9))
+    asked = cli.choose(frames, tracks, 'moved', policy=edge)
+    assert asked.mode == 'moved' and abs(off_of(asked.made, 3) - 2.0) < 0.25 and off_of(asked.made, 4) is None
+    straight = cli.choose(*staggered(0.0, device), 'auto', policy=edge)
+    # a fill that continues the picture reads nothing: its seam is within the noise
+    assert straight.mode == 'moved' and off_of(straight.made, 1) is None and bare_of(straight.made) == (0, 0, 0)
+    # a fill shallower than the edge's depth is shown; a reading under OFF is no break
+    assert cli.choose(frames, tracks, 'auto', policy=replace(edge, edge_deep=4)).mode == 'moved'
+    monkeypatch.setattr(cli, 'OFF', 2.5)
+    assert cli.choose(frames, tracks, 'auto', policy=edge).mode == 'moved'
+
+
+def test_with_the_edge_set_to_shot_a_moved_shot_with_a_block_no_frame_shows_plays_as_the_original(device):
+    edge = replace(SHOT, edge_deep=1)
+    level = pan(-6.0, 9)
+    slant = level._replace(matrices=level.matrices.clone())
+    slant.matrices[:, 1, 2] = 9.0 * torch.arange(9, dtype=torch.float64)
+    plans = {}
+    for name, track in (('level', level), ('slant', slant)):
+        frames, tracks = to_u16(shot(track, device)), [still(9), track]
+        sink, attempts = recorder()
+        plans[name] = (cli.choose(frames, tracks, 'auto', None, sink, policy=edge), attempts,
+                       cli.choose(frames, tracks, 'moved', policy=edge))
+    (kept, _, _), (refused, attempts, asked) = plans['level'], plans['slant']
+    assert kept.mode == 'moved' and bare_of(kept.made) == (0, 0, 0)
+    assert refused.mode == 'repeat' and 'that no frame of the shot shows, in one output' in refused.why[-1]
+    assert [m for m, _ in attempts] == ['moved', 'repeat'] and len(attempts[0][1]) < len(render.times(9))
+    assert asked.mode == 'moved' and bare_of(asked.made)[0] > cli.BARE
+
+
+def test_the_edge_flags_an_output_only_for_a_block_or_a_fill_off_its_frame_from_the_edge_depth_on():
+    row, block = torch.zeros(60, 80, dtype=torch.bool), torch.zeros(60, 80, dtype=torch.bool)
+    row[-1] = True
+    block[:4, :4] = True
+    assert cli._bare(row) == (15, 80, 1) and cli.edge(cli._bare(row), [], 3.0, 1) is None
+    assert cli._bare(block) == (16, 16, 4) and '16 pixels in a 15 px square' in cli.edge(cli._bare(block), [], 3.0, 4)
+    assert cli.edge(cli._bare(block), [], 3.0, 5) is None
+    piece = lambda depth, px, miss: [5, 2, 64, depth, px, miss]
+    assert cli.edge((0, 0, 0), [piece(3, 1.0, 9.0)], 3.0, 3) is None
+    assert 'top edge, 3 px deep, sits 1.1 px off' in cli.edge((0, 0, 0), [piece(3, 1.05, 9.0)], 3.0, 3)
+    # the term: a seam within the shot's noise shows no break
+    assert cli.edge((0, 0, 0), [piece(3, 1.05, 2.9)], 3.0, 3) is None
+
+
+def test_at_the_owners_level_a_strip_under_eight_px_is_shown_however_far_off_and_from_eight_held():
+    """The owner, 11 Dec 2026 22:48: a strip of a few rows at an edge is barely noticeable; the lead's level holds an
+    output at the edge only from 8 px deep (DEFAULT)."""
+    piece = lambda depth: [5, 3, 64, depth, 19.5, 40.0]
+    assert cli.DEFAULT.edge == 'skip' and cli.DEFAULT.edge_deep == 8
+    assert cli.edge((0, 0, 0), [piece(7)], 3.0, cli.DEFAULT.edge_deep) is None
+    assert '8 px deep, sits 19.5 px off' in cli.edge((0, 0, 0), [piece(8)], 3.0, cli.DEFAULT.edge_deep)
+    assert cli.edge((225, 400, 7), [], 3.0, cli.DEFAULT.edge_deep) is None
+    assert '(400 in all, 8 px deep)' in cli.edge((225, 400, 8), [], 3.0, cli.DEFAULT.edge_deep)
+
+
+def test_at_the_owners_level_a_shallow_fill_off_its_frame_stays_moved(monkeypatch, device):
+    """The fill 2.4 px deep that sits 2 px off is held at depth 1 to 3 and shown at the default depth, 8."""
+    monkeypatch.setattr(cli, 'shares', lambda f, tr: [0.0, 1.0])
+    frames, tracks = staggered(2.0, device)
+    deep = cli.choose(frames, tracks, levels=True)
+    assert deep.mode == 'moved' and deep.made['held'] == [] and off_of(deep.made, 3) > cli.OFF
+    # without `levels` only the pieces at the policy's depth are read: none here
+    assert all(pieces == [] for _, pieces in cli.choose(frames, tracks).made['edges'].values())
+    shallow = cli.choose(frames, tracks, policy=replace(cli.DEFAULT, edge_deep=3))
+    assert shallow.made['held'] and all('px off the frame it continues' in w for w in shallow.made['held why'])
+
+
+def written_of(frames, tracks, mode='auto', policy=None):
+    sink, attempts = recorder()
+    plan = cli.choose(frames, tracks, mode, None, sink, policy=policy)
+    return plan, attempts
+
+
+EDGE3 = replace(cli.DEFAULT, edge_deep=3)
+
+
+def test_an_output_whose_edge_is_off_its_frame_is_held_as_its_source_frame_and_the_rest_converted(monkeypatch, device):
+    monkeypatch.setattr(cli, 'shares', lambda f, tr: [0.0, 1.0])
+    frames, tracks = staggered(2.0, device)
+    plan, attempts = written_of(frames, tracks, policy=EDGE3)
+    times = render.times(9)
+    assert plan.mode == 'moved' and [m for m, _ in attempts] == ['moved'] and len(attempts[0][1]) == len(times)
+    held = set(plan.made['held'])
+    assert held and len(held) == len(plan.made['held why']) and len(held) < len(times) // 2
+    assert all('px off the frame it continues' in why for why in plan.made['held why'])
+    for t, image in attempts[0][1]:
+        n = render.nearest(t, 9)
+        if t in held:
+            # the source frame to the bit, at an instant between frames
+            assert t != math.floor(t) and torch.equal(to_u16(image), frames[n])
+        else:
+            assert torch.equal(image, render.at(frames, [tracks[1]], n, t, ends=True, own=True))
+    # only outputs whose fill reads off are held: those of even frames, filled from the odd frames set aside
+    assert all(render.nearest(t, 9) % 2 == 0 for t in held)
+    # the scores are those of the outputs shown converted: no row of a held one
+    assert not held & {r['t'] for r in plan.made['frames']}
+    # an asked mode holds alike, and a straight pan holds nothing
+    asked = cli.choose(frames, tracks, 'moved', policy=EDGE3)
+    assert asked.mode == 'moved' and asked.made['held'] == plan.made['held']
+    straight = cli.choose(*staggered(0.0, device), 'auto', policy=EDGE3)
+    assert straight.mode == 'moved' and straight.made['held'] == []
+
+
+def test_an_output_with_a_block_no_frame_shows_is_held(device):
+    slant = pan(-6.0, 9)
+    slant = slant._replace(matrices=slant.matrices.clone())
+    slant.matrices[:, 1, 2] = 9.0 * torch.arange(9, dtype=torch.float64)
+    frames, tracks = to_u16(shot(slant, device)), [still(9), slant]
+    plan, attempts = written_of(frames, tracks, policy=replace(cli.DEFAULT, edge_deep=1))
+    held = set(plan.made['held'])
+    assert plan.mode == 'moved' and held and all('that no frame of the shot shows' in w for w in plan.made['held why'])
+    assert all(torch.equal(to_u16(image), frames[render.nearest(t, 9)]) for t, image in attempts[0][1] if t in held)
+    assert bare_of(plan.made)[0] <= cli.BARE
+
+
+def test_a_shot_that_holds_too_much_plays_as_the_original_by_the_fallback(monkeypatch, device):
+    monkeypatch.setattr(cli, 'shares', lambda f, tr: [0.0, 1.0])
+    frames, tracks = staggered(2.0, device)
+    held = len(cli.choose(frames, tracks, 'auto', policy=EDGE3).made['held'])
+    for bounds, words in (({'held_share': (held - 1) / len(render.times(9))}, 'outputs held, over'),
+                          ({'held_run': 0}, 'outputs in a row show a source frame as it stands, over 0')):
+        plan = cli.choose(frames, tracks, 'auto', policy=replace(EDGE3, **bounds))
+        assert plan.mode == 'repeat' and words in plan.why[-1], bounds
+    assert cli.choose(frames, tracks, 'auto', policy=replace(EDGE3, held_share=held / len(render.times(9)))).mode == 'moved'
+    share = replace(EDGE3, held_share=0.6)
+    assert cli._fallback([1.4, 1.8, 3.4], [1.0, 1.4, 1.8, 2.2, 3.4], share) is None
+    assert '4 of its 5 outputs held, over 60%' in cli._fallback([1.0, 1.4, 1.8, 3.4], [1.0, 1.4, 1.8, 2.2, 3.4], share)
+    run = replace(EDGE3, held_run=1)
+    assert '2 outputs in a row show' in cli._fallback([1.4, 1.8, 3.4], [1.0, 1.4, 1.8, 2.2, 3.4], run)
+    # an output at a whole instant between held ones shows a source frame too: the pan stops for 4 outputs
+    assert '4 outputs in a row show' in cli._fallback([1.4, 1.8, 2.2], [1.0, 1.4, 1.8, 2.0, 2.2, 2.6], run)
+
+
+def test_a_carried_drawing_is_held_output_by_output_and_the_shot_converts(monkeypatch, device):
+    """A held drawing in frames 3 to 5, under the gate that holds: each output that carries it over CARRIED is its source
+    frame, the rest of the shot plays moved as it is written without the gate, to the bit. (Held all along, as Log
+    Horizon 757's rock, every output between frames is held and the shot is the original: nothing to gain.)"""
+    monkeypatch.setattr(layers_, 'split', lambda f, tr: pytest.fail('layers were made though they are switched off'))
+    whole = cli.choose(*held_shape(device, (240, 540), (16, 17), count=9, step=99)[:2])
+    assert whole.mode == 'repeat' and whole.why[-1].endswith('nothing to gain')
+    assert len(whole.tried['moved']['held']) == len([t for t in render.times(9) if 0 < t < 8 and t != math.floor(t)])
+    case = held_for(device, (3, 4, 5), (240, 540), (16, 17), 9)
+    sink, attempts = recorder()
+    plan = cli.choose(case.frames, case.tracks, 'auto', None, sink)
+    times = render.times(9)
+    assert plan.mode == 'moved' and [m for m, _ in attempts] == ['moved'] and [t for t, _ in attempts[0][1]] == times
+    held = plan.made['held']
+    assert held and all(w.startswith('a drawing of ') and w.endswith(f'window of this output, over {cli.CARRIED}')
+                        for w in plan.made['held why'])
+    assert all(r['carried blob'] > cli.CARRIED for r in plan.made['held rows'])
+    assert all(r['carried blob'] <= cli.CARRIED for r in plan.made['frames']) and plan.made['carried lasting'] <= cli.CARRIED
+    free_sink, free = recorder()
+    whole = cli.choose(case.frames, case.tracks, 'moved', None, free_sink, policy=replace(cli.DEFAULT, carried='keep'))
+    assert [r['t'] for r in whole.made['frames'] if r['carried blob'] > cli.CARRIED] == held
+    for (t, image), (u, before) in zip(attempts[0][1], free[0][1], strict=True):
+        assert t == u
+        assert torch.equal(to_u16(image), case.frames[render.nearest(t, 9)]) if t in held else torch.equal(image, before)
+
+
+def test_a_drawing_carried_over_one_pair_or_two_is_held_and_the_shot_moved(monkeypatch, device):
+    """Log Horizon 12204's banner, one pair: a hold costs an output, not the shot, so the gate holds it as it holds two."""
+    monkeypatch.setattr(layers_, 'split', lambda f, tr: None)
+    for shown in ((3, 4), (3, 4, 5)):
+        plan = cli.choose(*held_for(device, shown, (240, 540), (16, 17), 9)[:2])
+        frames = {render.nearest(t, 9) for t in plan.made['held']}
+        assert plan.mode == 'moved' and plan.made['held'] and frames <= set(shown), shown
+
+
+def test_the_gate_holds_one_output_for_each_bound_it_crosses_alone():
+    row = {'blob': 0, 'stuck blob': 0, 'torn blob': 0, 'torn twice': 0, 'carried blob': 0, 'border blob': 0}
+    assert cli._held(row) is None
+    for key, bound, words in (('blob', cli.BLOB, 'made up pixels'), ('stuck blob', cli.BLOB, 'held in place though'),
+                              ('torn blob', cli.TORN_ONCE, 'nothing near them holds'),
+                              ('torn twice', cli.TORN, f'one shown within {evaluate.PERSIST} frames'),
+                              ('carried blob', cli.CARRIED, 'holding still'), ('border blob', cli.BORDER, "frame's edge")):
+        assert cli._held(row | {key: bound}) is None, key
+        assert words in cli._held(row | {key: bound + 1}) and f'over {bound}' in cli._held(row | {key: bound + 1}), key
+    # a tear under TORN_ONCE in one output alone is not seen: it is shown
+    assert cli._held(row | {'torn blob': cli.TORN_ONCE}) is None
+
+
+def test_a_change_of_frame_is_read_alone_from_drag_judged_motions_on():
+    assert cli._taken(9, 9) is None and cli._taken(1, 10) is None and cli._taken(5, 50) is None
+    assert cli._taken(2, 10) == '2 of the 10 motions at this change of frame are taken back by the next frame, over 10%'
+    made = {'made up': 0.0, 'dragged': 0.2, 'judged': 400, 'blob': 0, 'stuck blob': 0, 'torn blob': 0, 'torn twice': 0,
+            'carried blob': 0, 'carried lasting': 0, 'border blob': 0, 'held back twice': 0.0,
+            'as moved': {'made up': 0.0, 'moved': 0.1, 'rows': 10}}
+    assert 'taken back' in cli.problem(made) and cli.problem(made, cli.DEFAULT) is None
+    # holding, the share made up is that of every output as moved, not of those written
+    assert cli.problem(made | {'made up': 0.02}, cli.DEFAULT) is None
+    assert 'made up 2.00%' in cli.problem(made | {'as moved': {'made up': 0.02, 'moved': 0.1, 'rows': 10}}, cli.DEFAULT)
+
+
+def test_a_shot_whose_frame_is_taken_back_converts_with_the_outputs_around_it_held(monkeypatch, device):
+    """Refused today for the share of its motions taken back, the shot converts with the outputs of the frames on
+    either side of each change taken back held."""
+    monkeypatch.setattr(cli, 'WHOLE', 1.0)  # the frame glided too far makes up a share: not this test's
+    made, at = glide_back(device)
+    count = len(made.frames)
+    monkeypatch.setattr(cli, 'shares', lambda f, tr: [0.0, 1.0])
+    monkeypatch.setattr(cli, 'renderer', lambda *a, **k: at)
+    plan = cli.choose(made.frames, made.tracks)
+    assert plan.mode == 'moved' and plan.made['dragged'] > cli.DRAGGED and plan.made['judged'] >= cli.JUDGED
+    assert plan.made['local']  # made again: the first attempt read the share over the bound
+    flagged = {m for m, judged, bad in plan.made['changes'] if cli._taken(bad, judged)}
+    want = [t for t in render.times(count) if t != math.floor(t)
+            and {render.nearest(t, count) - 1, render.nearest(t, count)} & flagged]
+    why = dict(zip(plan.made['held'], plan.made['held why']))
+    # an output a bound of its own holds keeps that reason (frame 5's glide makes up paint too)
+    assert 5 in flagged and set(want) <= set(why) and all(cli._held(r) for r in plan.made['held rows'] if r['t'] not in want)
+    assert {why[t] for t in want} - {r['why'] for r in plan.made['held rows'] if cli._held(r)} == {
+        w for m, j, b in plan.made['changes'] if (w := cli._taken(b, j))}
+    refused = cli.choose(made.frames, made.tracks, policy=SHOT)
+    whole = cli.choose(made.frames, made.tracks, 'moved', policy=SHOT).made
+    # refused for its first patch; its share taken back would refuse it alone
+    assert refused.mode == 'repeat' and whole['dragged'] > cli.DRAGGED and whole['judged'] >= cli.JUDGED
+
+
+def test_a_change_beside_a_held_output_is_still_judged(monkeypatch, device):
+    """Re-zero 7241 under H: the outputs held at the edge sat next to every change, and with the triple started again
+    after a hold no motion was judged (231 of 231 taken back today, 0 judged). A hold changes what is written, not
+    what is read: every change is judged on the outputs as moved."""
+    made, at = glide_back(device)
+    count = len(made.frames)
+    monkeypatch.setattr(cli, 'shares', lambda f, tr: [0.0, 1.0])
+    monkeypatch.setattr(cli, 'renderer', lambda *a, **k: at)
+    free = evaluate.made_up(made.frames, made.tracks, at)
+    # the last in-between output of every frame held, as an edge reading would
+    late = {t for t in render.times(count) if t != math.floor(t) and render.nearest(t + 0.4, count) != render.nearest(t, count)}
+    monkeypatch.setattr(cli, '_held', lambda row, policy=None: 'edge' if row['t'] in late else None)
+    plan = cli.choose(made.frames, made.tracks, 'moved')
+    assert late <= set(plan.made['held']) and (plan.made['dragged'], plan.made['judged']) == (free['dragged'], free['judged'])
+
+
+def test_nothing_to_gain_reads_the_outputs_as_written(monkeypatch, device):
+    """A pan whose in-between outputs inside the shot are all held shows only its end outputs, its end frames: what is
+    written is the original, and the shot is the original (nothing to gain), though as moved it moves."""
+    frames, tracks = to_u16(shot(pan(-6.0, 9), device)), [still(9), pan(-6.0, 9)]
+    monkeypatch.setattr(cli, '_held', lambda row, policy=None: 'held' if 0 < row['t'] < 8 else None)
+    plan = cli.choose(frames, tracks)
+    tried = plan.tried['moved']
+    assert plan.mode == 'repeat' and plan.why[-1].endswith('nothing to gain')
+    assert tried['moved'] < evaluate.IDENTITY < tried['as moved']['moved']
+    # every in-between output held: no row is shown, and the shot changes nothing
+    monkeypatch.setattr(cli, '_held', lambda row, policy=None: 'held')
+    plan = cli.choose(frames, tracks)
+    every = [t for t in render.times(9) if t != math.floor(t)]
+    assert plan.mode == 'repeat' and plan.why[-1].endswith('nothing to gain') and plan.tried['moved']['held'] == every
+
+
+def test_the_share_made_up_reads_the_outputs_as_moved(monkeypatch, device):
+    """Outputs that make up a large share of the frame are held, but the share of the shot as moved stays over WHOLE:
+    a track that is wrong across the shot is not hidden by holding the outputs that show it most."""
+    track = pan(-6.0, 9)
+    frames, tracks = to_u16(shot(track, device)), [still(9), track]
+
+    def noisy(t):
+        image = render.single(frames, track, t)
+        if t != math.floor(t) and render.nearest(t, 9) in (3, 4, 5):
+            image = image.clone()
+            image[:, 10:50, 20:60] = 1 - image[:, 10:50, 20:60]
+        return image
+    monkeypatch.setattr(cli, 'shares', lambda f, tr: [0.0, 1.0])
+    monkeypatch.setattr(cli, 'renderer', lambda *a, **k: noisy)
+    plan = cli.choose(frames, tracks)
+    tried = plan.tried['moved']
+    assert plan.mode == 'repeat' and plan.why[-1].startswith('moved ruled out: made up ')
+    assert tried['held'] and tried['made up'] < cli.WHOLE < tried['as moved']['made up']
+
+
+def test_a_shot_under_the_share_dragged_keeps_its_changes_unless_every_shot_is_read_locally(monkeypatch, device):
+    """One frame glided too far in a long pan: the change it makes is taken back, but the shot's share is under the
+    bound, as in the shots converted today: it is written as today; with `drag_everywhere` its outputs are held."""
+    monkeypatch.setattr(cli, 'WHOLE', 1.0)  # the frame glided too far makes up a share: not this test's
+    made, at = glide_back(device, wrong=20, count=60)
+    monkeypatch.setattr(cli, 'shares', lambda f, tr: [0.0, 1.0])
+    monkeypatch.setattr(cli, 'renderer', lambda *a, **k: at)
+    sink, attempts = recorder()
+    plan = cli.choose(made.frames, made.tracks, 'auto', None, sink)
+    taken = [w for m, j, b in plan.made['changes'] if (w := cli._taken(b, j))]
+    assert plan.mode == 'moved' and taken and plan.made['dragged'] <= cli.DRAGGED and not plan.made.get('local')
+    assert [m for m, _ in attempts] == ['moved'] and not set(taken) & set(plan.made['held why'])
+    strict = cli.choose(made.frames, made.tracks, policy=replace(cli.DEFAULT, drag_everywhere=True))
+    assert strict.mode == 'moved' and set(taken) <= set(strict.made['held why'])
+
+
+def test_a_strip_under_a_pixel_and_a_half_off_its_frame_is_its_own_edge_and_not_held(monkeypatch, device):
+    """A pan of 1.2 px a frame whose odd frames sit 3 px lower: under H alone each in-between output takes its strip
+    from the frame set aside and is held at DEEP 1; with P the strip is the moved frame's own edge, nothing is held."""
+    monkeypatch.setattr(cli, 'shares', lambda f, tr: [0.0, 1.0])
+    track = pan(-1.2, 9)
+    frames = to_u16(torch.stack([shot(track._replace(matrices=track.matrices[n:n + 1] @ geometry.translation(0, -3.0 * (n % 2))),
+                                      device)[0] for n in range(9)]))
+    plan, attempts = written_of(frames, [still(9), track], policy=replace(cli.DEFAULT, edge_deep=1))
+    assert plan.mode == 'moved' and plan.made['held'] == []
+    for t, image in attempts[0][1]:
+        n = render.nearest(t, 9)
+        a = track.matrices[n] @ torch.linalg.inv(tracks_.sample(track, t, ends=True))
+        moved = geometry.warp(io.to_float(frames[n]), a)[0].clamp(0, 1)
+        assert torch.equal(image, moved) or t == math.floor(t), t
+
+
+def test_one_check_refuses_the_shot_and_the_others_hold(monkeypatch, device):
+    """Mixed values: the frame glided too far makes up a patch over BLOB and is taken back. With blob 'shot' the
+    attempt stops at the first output over BLOB, as the gate did; with blob 'skip' those outputs are held and the shot
+    converts; with every check 'keep' nothing is held."""
+    monkeypatch.setattr(cli, 'WHOLE', 1.0)  # the frame glided too far makes up a share: not this test's
+    made, at = glide_back(device)
+    monkeypatch.setattr(cli, 'shares', lambda f, tr: [0.0, 1.0])
+    monkeypatch.setattr(cli, 'renderer', lambda *a, **k: at)
+    free = evaluate.made_up(made.frames, made.tracks, at)
+    first = next(r['t'] for r in free['frames'] if r['blob'] > cli.BLOB)
+    sink, attempts = recorder()
+    refused = cli.choose(made.frames, made.tracks, 'auto', None, sink, policy=replace(cli.DEFAULT, blob='shot'))
+    assert refused.mode == 'repeat' and refused.why[1].startswith('moved ruled out: a patch of ')
+    assert 'made up pixels' in refused.why[1] and [m for m, _ in attempts] == ['moved', 'repeat']
+    assert attempts[0][1][-1][0] == first
+    skip = cli.choose(made.frames, made.tracks)
+    assert skip.mode == 'moved' and first in skip.made['held']
+    keep = cli.choose(made.frames, made.tracks, policy=KEEP)
+    assert keep.mode == 'moved' and keep.made['held'] == [] and keep.made['blob'] > cli.BLOB
+
+
+def test_the_policy_of_the_command_line():
+    p = cli.Policy.of()
+    assert p == cli.DEFAULT and p.edge == 'skip' and p.edge_deep == 8 and p.fill == 'own' and p.ends
+    every = cli.Policy.of('shot', ['edge=keep'], edge_fill='neighbour', end_hold='off')
+    assert every == cli.TODAY and not cli.TODAY.skips()
+    one = cli.Policy.of(None, ['dragged=shot', 'carried=keep'], edge_depth=5, held_share=0.5)
+    assert (one.dragged, one.carried, one.blob, one.edge_deep, one.held_share) == ('shot', 'keep', 'skip', 5, 0.5)
+    with pytest.raises(ValueError):
+        cli.Policy.of(None, ['blur=skip'])
+    with pytest.raises(ValueError):
+        cli.Policy.of(None, ['blob=hold'])
+    parser = __import__('argparse').ArgumentParser()
+    cli.policy_arguments(parser)
+    assert cli.policy_of(parser.parse_args(['--today'])) == cli.TODAY
+    flags = ['--faults', 'keep', '--fault', 'edge=skip', '--edge-depth', '12']
+    assert cli.policy_of(parser.parse_args(flags)) == replace(KEEP, edge='skip', edge_deep=12)
+
+
+def test_today_keeps_the_gate_of_before_the_holds(device):
+    """TODAY reads no edge for a verdict, holds nothing, takes the strip from the neighbours and lets the track go on
+    past its knots: the end outputs move on, as the reference's did (that it is main to the bit is shown by hold1's
+    runs against main's code; here, what can be held without it)."""
+    track = pan(-6.0, 9)
+    frames, tracks = to_u16(shot(track, device)), [still(9), track]
+    sink, attempts = recorder()
+    plan = cli.choose(frames, tracks, 'auto', None, sink, policy=cli.TODAY)
+    assert plan.mode == 'moved' and plan.made['held'] == [] and 'as moved' not in plan.made
+    for t, image in attempts[0][1]:
+        assert torch.equal(image, render.at(frames, [track], render.nearest(t, 9), t))
+    end = render.times(9)[-1]
+    assert not torch.equal(render.at(frames, [track], 8, end), render.at(frames, [track], 8, end, ends=True))
+
+
+def test_with_the_motions_taken_back_set_to_shot_the_share_refuses_the_shot(monkeypatch, device):
+    """dragged 'shot', the rest skip: the frame glided too far is held for its patches, but the share of the motions
+    taken back over the whole shot refuses it, as the gate did."""
+    made, at = glide_back(device)
+    monkeypatch.setattr(cli, 'shares', lambda f, tr: [0.0, 1.0])
+    monkeypatch.setattr(cli, 'renderer', lambda *a, **k: at)
+    monkeypatch.setattr(cli, 'WHOLE', 1.0)  # the frame glided too far makes up a share: not this test's
+    plan = cli.choose(made.frames, made.tracks, policy=replace(cli.DEFAULT, dragged='shot'))
+    assert plan.mode == 'repeat' and plan.why[1].endswith('of the motions are taken back by the next frame, over 10%')
+    assert plan.tried['moved']['held'] and not plan.tried['moved'].get('local')

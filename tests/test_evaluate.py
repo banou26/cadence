@@ -1249,3 +1249,158 @@ def test_backdrop_held_with_the_drawings_where_its_own_frame_moves_it_is_counted
     assert scored(held_back(device, through=0.4))['held back twice'] == 0
     assert scored(held_back(device, lift=0.3))['held back twice'] > 0.02
     assert scored(held_back(device, aside=True))['held back twice'] > 0.02
+
+
+def test_a_held_output_is_written_as_its_source_frame_and_left_out_of_every_score(device):
+    track = pan(-6.0, 9)
+    frames, tracks = shot(track, device), [still(9), track]
+
+    def torn(t):
+        image = render.single(frames, track, t).clone()
+        if render.nearest(t, 9) == 4:
+            image[:, 20:40, 30:50] = 1.0
+        return image
+    times = render.times(9)
+    hold = lambda t: render.nearest(t, 9) == 4 and t != math.floor(t)
+    for held_on in (False, True):
+        written = []
+        scores = evaluate.made_up(frames, tracks, torn, out=lambda t, image: written.append((t, image)),
+                                  hold=(lambda t, row: "held" if hold(t) else None) if held_on else None)
+        assert [t for t, _ in written] == times
+        if not held_on:
+            assert scores['blob'] > 100 and scores['held'] == []
+            continue
+        assert scores['held'] == [t for t in times if hold(t)] and len(scores['held']) == 2
+        assert scores['blob'] == 0 and not {r['t'] for r in scores['frames']} & set(scores['held'])
+        for t, image in written:
+            assert torch.equal(image, frames[4]) if hold(t) else not (image[:, 20:40, 30:50] == 1.0).all()
+        # the outputs shown converted still move: a held one does not dilute `moved`
+        plain = evaluate.made_up(frames, tracks, lambda t: render.single(frames, track, t))
+        kept = [r['moved'] for r in plain['frames'] if not hold(r['t'])]
+        assert abs(scores['moved'] - sum(kept) / len(kept)) < 1e-9
+
+
+RUNNING = ('torn twice', 'carried lasting', 'held back twice')
+
+
+def test_the_gate_reads_each_row_before_its_output_is_written_and_a_held_one_is_its_source_frame(device):
+    """The gate (`hold(t, row)`) gets the output's row before anything is written: an output it holds is written as its
+    source frame to the bit and its row is set aside, with why; every output shown is written and scored as without a
+    gate, to the bit."""
+    case = held_for(device, (3, 4, 5), (240, 540), (16, 17), 9)
+    at = lambda t: render.at(case.frames, case.tracks[1:], render.nearest(t, 9), t)
+    plain, seen = [], []
+    free = evaluate.made_up(case.frames, case.tracks, at, out=lambda t, image: plain.append((t, image)))
+    gate = lambda t, row: seen.append((t, row)) or ('carried' if row is not None and row['carried blob'] > 50 else None)
+    written = []
+    scores = evaluate.made_up(case.frames, case.tracks, at, out=lambda t, image: written.append((t, image)), hold=gate)
+    over = [r['t'] for r in free['frames'] if r['carried blob'] > 50]
+    assert over and scores['held'] == over and scores['held why'] == ['carried'] * len(over)
+    assert [t for t, _ in seen] == [t for t, _ in written] == render.times(9)
+    assert [r['t'] for r in scores['held rows']] == over and all(r['why'] == 'carried' for r in scores['held rows'])
+    for (t, image), (u, before) in zip(written, plain, strict=True):
+        assert t == u and torch.equal(image, to_float(case.frames[render.nearest(t, 9)]) if t in over else before)
+    shown = {r['t']: r for r in free['frames']}
+    assert [r['t'] for r in scores['frames']] == [t for t in shown if t not in over]
+    for row in scores['frames']:
+        assert {k: v for k, v in row.items() if k not in RUNNING} == {k: v for k, v in shown[row['t']].items()
+                                                                     if k not in RUNNING}
+    assert scores['carried blob'] <= 50 < free['carried blob'] and scores['carried lasting'] <= 50
+
+
+def test_the_running_values_after_a_held_output_read_only_the_outputs_shown(device):
+    """A drawing held in frames 3 to 5 is carried in the outputs of three source frames: without a gate frame 5's
+    outputs reach the drawing of frame 3 two frames apart (`carried lasting`); with frame 3's outputs held they do not."""
+    case = held_for(device, (3, 4, 5), (240, 540), (16, 17), 9)
+    at = lambda t: render.at(case.frames, case.tracks[1:], render.nearest(t, 9), t)
+    free = evaluate.made_up(case.frames, case.tracks, at)
+    three = lambda t, row: 'frame 3' if render.nearest(t, 9) == 3 and t != math.floor(t) else None
+    gated = evaluate.made_up(case.frames, case.tracks, at, hold=three)
+    late = [r for r in free['frames'] if render.nearest(r['t'], 9) == 5]
+    assert late and max(r['carried lasting'] for r in late) > 50 and free['carried lasting'] > 50
+    rows = {r['t']: r for r in gated['frames']}
+    assert all(rows[r['t']]['carried lasting'] <= 16 for r in late) and gated['carried lasting'] <= 16
+    assert [r['t'] for r in gated['held rows']] == [t for t in render.times(9) if three(t, None)]
+
+
+def glide_back(device, wrong=5, count=12):
+    """A pan of 540 x 960 whose outputs of frame `wrong` are that frame moved three times too far: the glide inside it
+    is taken back at the next frame."""
+    made = synth.make('pan', (540, 960), count, 0, device)
+
+    def at(t):
+        n = render.nearest(t, count)
+        return render.at(made.frames, made.tracks, n, n + 3 * (t - n) if n == wrong else t)
+    return made, at
+
+
+def test_a_change_taken_back_holds_the_outputs_of_its_two_frames_and_every_change_is_read(device):
+    made, at = glide_back(device)
+    count, written, asked = len(made.frames), [], []
+    free = evaluate.made_up(made.frames, made.tracks, at)
+    taken = lambda bad, judged: asked.append((bad, judged)) or ('taken back' if judged >= 10 and bad > 0.1 * judged else None)
+    scores = evaluate.made_up(made.frames, made.tracks, at, out=lambda t, image: written.append((t, image)),
+                              hold=lambda t, row: None, taken_back=taken)
+    # a hold hides no change: every change is read on the outputs as moved, as without a gate
+    assert (scores['dragged'], scores['judged']) == (free['dragged'], free['judged']) and free['dragged'] > 0.1
+    assert [c[1:] for c in scores['changes']] == [[j, b] for b, j in asked if j]
+    flagged = {m for m, judged, bad in scores['changes'] if judged >= 10 and bad > 0.1 * judged}
+    assert 5 in flagged and not flagged & {0, 1, 2, 8, 9, 10}
+    between = lambda t: t != math.floor(t)
+    want = [t for t in render.times(count) if between(t) and {render.nearest(t, count) - 1, render.nearest(t, count)} & flagged]
+    assert scores['held'] == want and set(scores['held why']) == {'taken back'}
+    assert [t for t, _ in written] == render.times(count)
+    for t, image in written:
+        if t in want:
+            assert torch.equal(image, to_float(made.frames[render.nearest(t, count)]))
+    assert not {r['t'] for r in scores['frames']} & set(want)
+
+
+def test_outputs_held_after_the_fact_for_a_change_leave_the_running_values(device):
+    """The change from frame 3 to 4 taken back holds frame 3's outputs once frame 4's first is read, after their
+    drawing was counted: frame 5's outputs no longer reach frame 3's drawing two frames apart (`carried lasting`)."""
+    case = held_for(device, (3, 4, 5), (240, 540), (16, 17), 9)
+    at = lambda t: render.at(case.frames, case.tracks[1:], render.nearest(t, 9), t)
+    seen = []
+    gated = evaluate.made_up(case.frames, case.tracks, at, hold=lambda t, row: seen.append(t),
+                             taken_back=lambda bad, judged: 'taken' if render.nearest(seen[-1], 9) == 3 else None)
+    between = lambda t, n: render.nearest(t, 9) == n and t != math.floor(t)
+    assert gated['held'] == [t for t in render.times(9) if between(t, 3) or between(t, 4)]
+    late = [r for r in gated['frames'] if render.nearest(r['t'], 9) == 5]
+    assert late and max(r['carried blob'] for r in late) > 50
+    assert all(r['carried lasting'] <= 16 for r in late) and gated['carried lasting'] <= 16
+
+
+def test_a_change_is_not_judged_on_an_output_before_the_first_knot(device):
+    """Wistoria 33963: with the track held at its end knots the output before the first frame is that frame unmoved,
+    and the glide that follows it reads as taken back (85 of 94): the first change is not judged on such a triple."""
+    case = held_shape(device, (540, 960), (0, 0), speed=30.0, count=8)
+    frames, track = case.frames, case.tracks[1]
+    at = lambda t: render.at(frames, [track], render.nearest(t, 8), t, ends=True)
+    instants = [k * 0.4 - 0.2 for k in range(20)]
+    first = [at(t) for t in instants[:3]]
+    assert render.nearest(instants[2], 8) == 1 and torch.equal(first[0], to_float(frames[0]))
+    bad, judged = evaluate.dragged(*first, evaluate.noise(frames, case.tracks))
+    assert judged and bad > 0.1 * judged
+    scores = evaluate.made_up(frames, case.tracks, at, instants=instants, hold=lambda t, row: None, ends=True)
+    assert scores['changes'] and 0 not in [m for m, _, _ in scores['changes']] and scores['dragged'] < 0.1
+    # without the hold at the end knots the first output moves on and the first change is judged as before
+    moving = evaluate.made_up(frames, case.tracks, lambda t: render.at(frames, [track], render.nearest(t, 8), t),
+                              instants=instants, hold=lambda t, row: None)
+    assert 0 in [m for m, _, _ in moving['changes']]
+
+
+def test_every_output_held_is_its_source_frame_in_a_run_and_at_the_last(device):
+    """Two held outputs in a row are both held, and so is the shot's last output (the write delay ends with it)."""
+    made = synth.make('pan', (96, 160), 6, 0, device)
+    at = lambda t: render.at(made.frames, made.tracks, render.nearest(t, 6), t)
+    written = []
+    scores = evaluate.made_up(made.frames, made.tracks, at, out=lambda t, image: written.append((t, image)),
+                              hold=lambda t, row: 'held' if row is not None and t > 3 else None)
+    times = render.times(6)
+    want = [t for t in times if t > 3 and t != math.floor(t)]
+    assert scores['held'] == want and times[-1] in want and len(want) >= 4
+    assert [t for t, _ in written] == times
+    for t, image in written:
+        if t in want:
+            assert torch.equal(image, to_float(made.frames[render.nearest(t, 6)]))

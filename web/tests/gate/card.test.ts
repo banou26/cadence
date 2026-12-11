@@ -4,7 +4,7 @@ import type { Costs, Unit } from '../../src/gate/card.ts'
 import type { Shot } from '../../src/gate/follows.ts'
 import type { Plan } from '../../src/render/host.ts'
 
-import { batchOf, BOXED, COUNT, countsOf, DONE, gateOn, learn, MASK, MOST, MOST_OUTPUTS, nextSubmit, ownOf, packs, PASSES, RECENT, RESULT_WORDS, spanOf, UNLAYERED, unitsOf, windowMost } from '../../src/gate/card.ts'
+import { batchOf, BOXED, COUNT, countsOf, DONE, gateOn, keyOf, learn, MASK, MOST, MOST_OUTPUTS, nextSubmit, ownOf, packs, PASSES, RECENT, RESULT_WORDS, spanOf, UNLAYERED, unitsOf, windowMost } from '../../src/gate/card.ts'
 import { wordsOf } from '../../src/gate/follows.ts'
 import { meanOf } from '../../src/gate/order.ts'
 import { AIM, CAP, FIRST } from '../../src/gate/submits.ts'
@@ -164,12 +164,12 @@ const kinds = (n: number, prepare = (k: number) => k % 3 === 0) => unitsOf(Array
 // a 5090-like card: a pan 0.9 ms, a prepare 0.1, each gate pass under a step a whole frame
 const fast = (): Costs => ({
   prepare: { rows: 1, ms: 0.1 }, pan: { rows: 1, ms: 0.9 }, zoom: { rows: 1, ms: 1.5 }, still: { rows: 1, ms: 0.3 }, masks: { rows: H, ms: 0 },
-  stuck: { rows: H, ms: 0 }, rows: { rows: H, ms: 0 }, windows: { rows: H, ms: 0 }, follows: { rows: H, ms: 0 }, heldRows: { rows: H, ms: 0 }, heldColumns: { rows: H, ms: 0 },
+  'stuck 1+0': { rows: H, ms: 0 }, rows: { rows: H, ms: 0 }, windows: { rows: H, ms: 0 }, 'follows 1+0': { rows: H, ms: 0 }, heldRows: { rows: H, ms: 0 }, heldColumns: { rows: H, ms: 0 },
 })
 // the integrated GPU's kind: a whole masks pass of 3 ms
 const slow = (): Costs => ({
-  prepare: { rows: 1, ms: 2 }, pan: { rows: 1, ms: 12 }, masks: { rows: H, ms: 3 }, stuck: { rows: H, ms: 4 }, rows: { rows: H, ms: 1.5 }, windows: { rows: H, ms: 1.5 },
-  follows: { rows: H, ms: 25 }, heldRows: { rows: H, ms: 2 }, heldColumns: { rows: H, ms: 2 },
+  prepare: { rows: 1, ms: 2 }, pan: { rows: 1, ms: 12 }, masks: { rows: H, ms: 3 }, 'stuck 1+0': { rows: H, ms: 4 }, rows: { rows: H, ms: 1.5 }, windows: { rows: H, ms: 1.5 },
+  'follows 1+0': { rows: H, ms: 25 }, heldRows: { rows: H, ms: 2 }, heldColumns: { rows: H, ms: 2 },
 })
 const FRAME = ['follows', 'heldRows', 'heldColumns'], OUTPUT = ['masks', 'stuck', 'rows', 'windows']
 /** the index of output k's unit of `kind` */
@@ -247,7 +247,7 @@ describe('the batch planner', () => {
   })
 
   it('a pass over the aim is cut in bands that each fit it: an output\'s, and a frame\'s', () => {
-    const costs: Costs = { ...slow(), masks: { rows: H, ms: 70 }, follows: { rows: H, ms: 140 } }
+    const costs: Costs = { ...slow(), masks: { rows: H, ms: 70 }, 'follows 1+0': { rows: H, ms: 140 } }
     const units = kinds(1)
     for (const [kind, ms] of [['masks', 70], ['follows', 140]] as const) {
       const s = nextSubmit(units, { unit: unitAt(units, 0, kind), y0: 0 }, costs, room)
@@ -302,6 +302,46 @@ describe('the batch planner', () => {
     expect(pieces).toHaveLength(2 + 7 * 84)
     // without the bound the measured passes run whole
     expect(nextSubmit(units, { unit: 0, y0: 0 }, fast(), room).pieces.map((p) => p.rows)).toEqual([1, 1, H, H, H, H, H, H, H])
+  })
+
+  it('(the review of step 5, 5) a stall in one kind\'s recent readings costs a batch that stall once, not in every piece', () => {
+    const units = kinds(60)
+    const costs = fast()
+    for (let i = 0; i < RECENT - 1; i++) learn(costs, 'follows 1+0', H, 1)
+    learn(costs, 'follows 1+0', H, 16.5)
+    // every piece at its typical reading (a follows 1 ms), and the one stall over it, 15.5 ms, once
+    const per = (k: number) => (k % 3 === 0 ? 0.1 + STEP + (1 + STEP) + 2 * STEP : 0) + 0.9 + STEP + 4 * STEP
+    let sum = 15.5, want = 0
+    while (sum + per(want) <= AIM) sum += per(want++)
+    const wide = { ...room, slots: 1000 }
+    expect(batchOf(units, costs, wide)).toBe(want)
+    // the slowest of every kind summed (each fresh output's follows at 16.5) took 3 outputs where this takes 8
+    expect(want).toBe(8)
+    const mine = units.filter((u) => u.output < want)
+    expect(nextSubmit(mine, { unit: 0, y0: 0 }, costs, wide).next.unit).toBe(mine.length)
+    // a piece over the aim at its slowest still goes alone
+    learn(costs, 'follows 1+0', H, 31)
+    expect(batchOf(units, costs, wide)).toBe(1)
+  })
+
+  it('(the review of step 5, 6) follows and stuck are measured by the shot\'s moving tracks: a shot of more, or of others, starts unmeasured, FIRST rows a track', () => {
+    const one = unitsOf([{ kind: 'pan', prepare: true }])
+    const two = unitsOf([{ kind: 'pan', prepare: true }], [1, 1])
+    const eight = unitsOf([{ kind: 'pan', prepare: true }], [8, 0])
+    const at = (units: Unit[], kind: string) => units[unitAt(units, 0, kind)]!
+    expect([keyOf(at(two, 'follows')), keyOf(at(two, 'stuck')), keyOf(at(two, 'masks')), keyOf(at(two, 'heldRows'))]).toEqual(['follows 1+1', 'stuck 1+1', 'masks', 'heldRows'])
+    const costs = slow()
+    // the integrated GPU's one translation: 156 ms a frame of follows, cut by the aim
+    learn(costs, 'follows 1+0', H, 156)
+    expect(spanOf(at(one, 'follows'), 0, costs, AIM)).toBe(Math.floor(AIM / ((156 + STEP) / H)))
+    // a similarity beside it, or eight translations: not planned by it
+    expect(spanOf(at(two, 'follows'), 0, costs, AIM)).toBe(FIRST / 2)
+    expect(spanOf(at(eight, 'stuck'), 0, costs, AIM)).toBe(FIRST / 8)
+    expect(nextSubmit(two, { unit: unitAt(two, 0, 'follows'), y0: 0 }, costs, room).pieces[0]!.est).toBe(Infinity)
+    learn(costs, 'follows 1+1', FIRST / 2, 10)
+    expect(spanOf(at(two, 'follows'), FIRST / 2, costs, AIM)).toBe(Math.floor(AIM / ((10 + STEP) / (FIRST / 2))))
+    // and the simpler shot's cost is its own still
+    expect(costs['follows 1+0']!.ms).toBe(156)
   })
 
   it('a cold first reading stands for RECENT readings, then ages out', () => {

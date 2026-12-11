@@ -444,6 +444,23 @@ describe('the card on a made-up device', () => {
     expect(made.filter((m) => !m.destroyed).length).toBe(live - 6)
   })
 
+  it('(the review of step 5, 1) a batch of another shot over the frame the last ended on makes that frame\'s follows again', async () => {
+    const { c, words } = await card(32, undefined, fast())
+    fill(words, [true])
+    await c.batch([job(translation(5))])
+    const before = { ...c.stats.encoded }
+    // the same frame 5, another shot (other tracks, other length): its follows word is not the last shot's
+    const other: Shot = { tracks: [{ ...SHOT.tracks[0]!, matrices: Float64Array.from(SHOT.tracks[0]!.matrices!, (v, i) => (i % 9 === 2 ? 2 * v : v)) }], count: 6 }
+    fill(words, [true])
+    await c.batch([{ ...job(translation(5)), shot: other }])
+    expect([c.stats.encoded.follows! - before.follows!, c.stats.encoded.heldRows! - before.heldRows!, c.stats.encoded.heldColumns! - before.heldColumns!]).toEqual([1, 1, 1])
+    // and the same shot again over that frame: nothing made again
+    const after = { ...c.stats.encoded }
+    fill(words, [false])
+    await c.batch([{ ...job(translation(5)), shot: other }])
+    expect([c.stats.encoded.follows, c.stats.encoded.prepare]).toEqual([after.follows, after.prepare])
+  })
+
   it('a batch is of one shot, with MOST_MOVING moving tracks at most', async () => {
     const { c } = await card()
     await expect(c.batch([job(translation(5)), { ...job(translation(5)), shot: { ...SHOT } }])).rejects.toThrow('one shot')

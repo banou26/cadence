@@ -254,7 +254,8 @@ export type Job = { plan: Plan, tau: number, base?: number, shot: Shot }
  * neighbours, in the engine's store), runs them with every submit awaited, and gives each its counts; a pass that did
  * not cover every row, more than MOST_MOVING moving tracks, or any card error the caller's scopes catch, fails the
  * attempt: nothing is read as a zero. The card assumes it alone uses the engine's P between batches (`forget` after
- * any other use). */
+ * any other use). A batch of another Shot than the last makes its first frame's follows again, even of the same frame:
+ * a Shot is never changed once given (tracks estimated again are a new Shot). */
 export const gateOn = async (g: Gpu, e: Engine, opt: { costs?: Costs, pace?: Pace, band?: number } = {}) => {
   const { device } = g
   if (!made.has(device)) made.set(device, new Map())
@@ -297,9 +298,10 @@ export const gateOn = async (g: Gpu, e: Engine, opt: { costs?: Costs, pace?: Pac
     if (!movingOfShot.has(shot)) movingOfShot.set(shot, movingOf(shot.tracks))
     return movingOfShot.get(shot)!
   }
-  // the source frame whose working values P holds and whose follows the follows word holds: set only once a batch
-  // that made them has come back from the card (a batch that throws, even while it is encoded, leaves it unknown)
-  let prepared: number | undefined
+  // the source frame whose working values P holds, and the shot whose follows of it the follows word holds (the word
+  // is of the shot's tracks, not of the frame alone): set only once a batch that made them has come back from the card
+  // (a batch that throws, even while it is encoded, leaves them unknown)
+  let prepared: { n: number, shot: Shot } | undefined
   let destroyed = false
   const stats = {
     batches: 0, outputs: 0, submits: 0, waitMs: 0, longestGpu: 0, longestWall: 0,
@@ -321,7 +323,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: { costs?: Costs, pace?: Pac
     const buffer = room4(T)
     const was = prepared
     prepared = undefined
-    let last = was
+    let last = was?.shot === shot ? was.n : undefined
     const all = unitsOf(outputs.slice(0, MOST_OUTPUTS).map((o) => {
       const n = (o.base ?? 0) + o.plan.n
       const prepare = n !== last
@@ -443,7 +445,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: { costs?: Costs, pace?: Pac
         badMost: o[MOST + MASK.bad]!, ghostMost: o[MOST + MASK.ghost]!, stuckMost: o[MOST + MASK.stuck]!, tornMost: o[MOST + MASK.torn]!,
       })
     }
-    prepared = count ? (outputs[count - 1]!.base ?? 0) + outputs[count - 1]!.plan.n : was
+    prepared = { n: (outputs[count - 1]!.base ?? 0) + outputs[count - 1]!.plan.n, shot }
     stats.batches++
     stats.outputs += count
     return read

@@ -4776,3 +4776,62 @@ before it. attempt.ts gives rows only when judged: a 'left' or 'failed' attempt 
 NOT PROVEN: the cost line on the cases above (red); the tab's own frames, the 'tab' source and `putFromCard` through
 an attempt (reference frames and `put` only); the bytes on the tab's frames; an attempt with 8 plan slots; a 'left' or
 'failed' attempt on the card (unit tests on the recorder only).
+
+### The step 8a review (repair8a, 2026-12-12, from 00:01 JST)
+
+The reviewer's two findings and six notes (review8a's worktree, out/agents/review8a/), each checked first. Card runs in
+out/agents/repair8a/card/, through the lead's card-test.sh. THE 5090 WAS SHARED THE WHOLE TIME: nvidia-smi read 99 to
+100% use with 8 other GPU processes on it (bakeoff.py, solve_shot.py, measG.py, cmp.py, r1.py; 20 to 26 GB used), the
+PC's load 7 to 17. No timing line below can be judged on an idle card.
+
+1. THE AWAITED SUBMITS AN OUTPUT OVER THE LINE IN attempt.gpu.test.ts (real; NOT REPAIRED, NOT LOOSENED). Run base (at
+   f9e6436, before any repair, 00:03 to 00:07): 12 failed, 11 passed, every failure the line at :97 (e.g. 1898-342
+   0.826 against 0.117, 1899-629 0.738 / 0.146, 1903-812 0.274 / 0.181, 1902-162 0.222 / 0.147). Run fix1 (the tree of
+   da82afa, 00:11 to 00:15): 15 failed, 8 passed, again every failure only the line (1898-342 0.826, 1899-629 0.908,
+   1899-672 0.279 / 0.139, 1901-616 0.235 / 0.220, 1901-288 0.106 / 0.123 passed). In both runs every row, pair,
+   decision, stop place and the ledger (0 left in all 41 attempts of fix1) held, and on the integrated GPU every submit
+   was under 100 ms (64 to 70 ms in fix1). The longest submits on the 5090 read 50 to 128 ms of card time where the aim
+   is 30: the card's own clock counts the other processes' work, so its costs and its batches follow the load. The
+   reviewer's pattern (1.6 awaited submits an output, a submit 13 to 22 ms) did not come back in either run; fix1 now
+   prints the masks cost each attempt leaves (da82afa): 1,080 rows every time, its readings 0 to 0.07 ms with single
+   stalls of 1.2 to 5 ms that aged out. The lead decides whether the attempt test holds the line on every case; it
+   needs a run on an idle card first.
+2. A STALLED COST NEVER RELEARNED (real; REPAIRED, 5d56d17). card.ts `learn` kept only readings of a cost's largest
+   piece, and `spanOf` prices by their slowest: one stalled whole masks reading cut the pass in two bands, which were
+   never kept, so the stall stood for good (packing off when it came first). Now a smaller piece's reading, priced at
+   the cost's rows by its own reading a row ((ms + STEP) x rows / its rows - STEP, an upper bound since its fixed cost
+   is spread over fewer rows), joins the last RECENT when under their slowest: it only lowers a cost, so a small tail
+   piece can never raise it or shrink the pieces further. RED BEFORE (card.test.ts, 3 tests, run on f9e6436's card.ts):
+   one stall of 60 ms after a fast reading is forgotten after RECENT fast pieces of 539 rows (the pass whole again,
+   packing on); a first stalled reading packs again after one fast piece; a slower smaller piece is not kept, a faster
+   one kept as its whole price. GREEN after; every older test of the costs unchanged.
+
+NOTES OF THE REVIEW:
+- (1) Store mutants only the card caught. TAKEN (0b78b6d): attempt.test.ts's made-up card now checks each output's own
+  plan (frame n and its neighbours, candidates, readings), not attempt.ts framesOf, and the reviewer's shots of 2, 3,
+  9, 33, 40, 41, 200 and 329 frames at 0, 2 and 40 px a frame run with every output taken; and a batch with no read,
+  and one with a read more than it was offered, end 'failed' with their words.
+- (2) A 'tab' device untested. TAKEN: the engine is made with 'tab', setColour gets the repair, the card gets it too.
+- (3) A scope error in an attempt that was also left. TAKEN: 'failed' with the card's words, everything destroyed.
+- (4) A missing pair after the stop in the stop's batch fails the attempt. NOT REPAIRED: today's verdict is the same
+  (repeat either way), and with `stop: false` the unstopped rules do read that output, so checking only up to the stop
+  would make the two paths differ. The hold rule needs the fault per output (Scored), which is its design, not today's.
+- (5) Outputs but no row judged 'moved'. NOT REPAIRED: a rule of moved.ts, for the lead (the reference's gainOf gives
+  no test with no rows either); attempt.ts holds no rule but its refusal of a shot with no outputs.
+- (6) Nothing bounds a provider's range. NOT REPAIRED: 8b's fourth read (a timeout or wanted raced against the range).
+
+MUTANTS (out/agents/repair8a/mutants.py, the reviewer's 27 and one more, the card not given the repair; mutants-all.txt,
+against attempt.test.ts alone): 23 red, among them all seven that stayed green before (framesOf's neighbours, p.hi > L,
+the window one wider, the empty and the more-reads guards, 'left' before the scopes' errors, the tab's colour), and the
+new one. Green: the reviewer's five equivalents (lowOf nearest, c < 0, L - LAYERS - 1, 65 outputs, bytes after
+destroy).
+
+RUNS. Mac: `npx vp test run --project unit` 745 passed, 26 skipped (49 files); tests/gate with
+CADENCE_GOLDEN=rows1-golden 1,208 passed, 1 skipped; `npm run check` clean. Card: base and fix1 (above); gate1
+(gate.gpu.test.ts whole, the tree of da82afa, 00:16 to 00:39, 1,387 s): 33 passed, 9 failed, every failure the 5090's awaited
+submits line, each after its rows, pairs and decision held: 1901-288 0.113 against 0.1; the attempts 1901-319 0.195
+(0.119), 1902-162 0.222 (0.148), 1901-616 0.392 (0.220), 1903-812 0.301 (0.181), 1899-672 0.150 (0.139); a proof's
+cost 1899-672 0.659, 1903-812 0.889, 1901-616 0.683 against 0.5. Step 8a's gate1 on a quieter card had 1 failure.
+Bytes unchanged: 798,031,520 to 856,289,952 an attempt.
+
+NOT PROVEN: that repair 2 brings the attempt test under its line (no idle card); notes 4 to 6.

@@ -805,7 +805,7 @@ def test_the_edge_flags_an_output_only_for_a_block_or_a_fill_off_its_frame_from_
     row, block = torch.zeros(60, 80, dtype=torch.bool), torch.zeros(60, 80, dtype=torch.bool)
     row[-1] = True
     block[:4, :4] = True
-    assert cli._bare(row) == (15, 80, 1) and cli.edge(cli._bare(row), [], 3.0, 1) is None
+    assert cli._bare(row) == (15, 80, 0) and cli.edge(cli._bare(row), [], 3.0, 1) is None
     assert cli._bare(block) == (16, 16, 4) and '16 pixels in a 15 px square' in cli.edge(cli._bare(block), [], 3.0, 4)
     assert cli.edge(cli._bare(block), [], 3.0, 5) is None
     piece = lambda depth, px, miss: [5, 2, 64, depth, px, miss]
@@ -1275,3 +1275,15 @@ def test_with_the_edge_kept_the_edge_is_not_read_unless_a_measurement_asks(monke
     assert plain == read
     measured = cli.choose(frames, tracks, policy=EDGE3, levels=True)
     assert measured.made['held'] == cli.choose(frames, tracks, policy=EDGE3).made['held'] != []
+
+
+def test_the_edge_reads_the_depth_of_the_bare_block_not_of_the_deepest_bare_pixel():
+    """review-ge: the level of 8 px is the lead's for a BLOCK of bare pixels; a lone sliver deeper than the block, which
+    no 15 px square holds over BARE of, does not make the block deep."""
+    mask = torch.zeros(60, 120, dtype=torch.bool)
+    mask[-2:, :40] = True  # a block 2 px deep: 30 in a square
+    mask[:10, 100] = True  # a sliver 10 px deep at the top: 10 in a square
+    assert cli._bare(mask) == (30, 90, 2)
+    assert cli.edge(cli._bare(mask), [], 3.0, 2) is not None and cli.edge(cli._bare(mask), [], 3.0, 3) is None
+    mask[:10, 101:103] = True  # 30 in a square: now a block 10 px deep
+    assert cli._bare(mask) == (30, 110, 10) and '10 px deep' in cli.edge(cli._bare(mask), [], 3.0, 8)

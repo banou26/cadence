@@ -544,9 +544,11 @@ review-hp found it refuses four shots main converts when alone: hold1's `res/end
 outputs between source frames. Whatever the policy, nothing to gain and the share made up over the frame rule a shot
 out, and layered and planes attempts are gated as above.
 
-The edge of one output (`cli.edge`) is not continued where over `cli.BARE` (15) pixels in one 15 px square past frame n
-reach the edge's depth and no frame of the shot shows them within half a pixel (a strip pasted), or where a frame that
-fills it at that depth or deeper sits over `cli.OFF` (1 px) off the frame it continues at the seam (`seam.Seam`, read
+The edge of one output (`cli.edge`) is not continued where a BLOCK of bare pixels (past frame n, and no frame of the
+shot shows them within half a pixel: a strip pasted), over `cli.BARE` (15) of them in one 15 px square, reaches the
+edge's depth (`cli._bare`: the deepest bare pixel within such a square; a lone sliver deeper than every block is not
+counted), or where a frame that fills it at that depth or deeper sits over `cli.OFF` (1 px) off the frame it continues
+at the seam (`seam.Seam`, read
 only where the seam's mismatch at no shift is over the shot's noise: within the noise no line breaks). The edge is read
 only where a check needs it: with the edge at `keep` (TODAY) neither the bare pixels nor the seam are read, and a
 conversion costs what it did before 11 Dec (review-ge measured TODAY at up to 1.54 times main's seconds, the whip pan
@@ -554,6 +556,15 @@ conversion costs what it did before 11 Dec (review-ge measured TODAY at up to 1.
 `levels`, as `web/tools/analysis.py` does): every output's edge is then kept LEVEL-FREE in `made['edges']` (the bare
 block's most, count and depth; each fill piece's depth, reading and mismatch, at every depth), whatever the policy, so
 a level can be chosen without converting again; it changes no output and no verdict.
+
+THE EDGE'S LEVEL is 8 px (`edge_deep`, `--edge-depth`). The owner, 11 Dec 2026 22:48, of three strips of 1 to 4 rows
+shown to them: "these are BARELY noticeable. Let's go back on the decision earlier and just keep the interpolation if
+the edge artifact isn't that bad"; the lead holds only what is far worse than those (at least 8 px deep: 20 outputs
+in 8 shots of the 193 converted before 11 Dec). The blind look of 12 Dec (`out/agents/sheets8/result.md`, 79 sheets,
+two lookers and a settler) found the noise term's drops right (33 pieces it drops: one mark at 2x only) and the level
+holding six plain faults (a pale 12 px corner block, a dark 18 row corner block, a 12 column stone column, a shield cut
+flat 10 rows up, twice; plain at 1:1 as main renders them), three faint ones at 1:1, four seen at 2x only and seven outputs that were clean (held for
+nothing); no number read at the edge separates the held faults from the held clean ones.
 
 Where checks `skip`, the gate reads each output's row first, as if it were shown, then holds it or not, then writes it
 (`evaluate.made_up`'s `hold`; `cli._held`): a made up or stuck patch over 100, a tear over 64, or over 16 with one

@@ -455,22 +455,26 @@ def _taken(taken: int, judged: int) -> str | None:
 
 
 def _bare(mask: Tensor) -> tuple[int, int, int]:
-    """The most pixels of `mask` (bool H x W, at the frame's edge) in one BARE_WINDOW px square, their count and how
-    deep they reach from the nearest edge, in px."""
+    """The most pixels of `mask` (bool H x W, at the frame's edge) in one BARE_WINDOW px square, their count, and the
+    block's depth: how deep from the nearest edge, in px, the deepest of them reaches within a square that holds over
+    BARE of them (0 when none does: a lone pixel deep in a sliver is no block)."""
     count = int(mask.sum())
     if not count:
         return 0, 0, 0
     h, w = mask.shape
     rows, cols = torch.where(mask)
-    deep = torch.minimum(torch.minimum(rows, h - 1 - rows), torch.minimum(cols, w - 1 - cols)) + 1
+    deep = torch.zeros(mask.shape, dtype=torch.float32, device=mask.device)
+    deep[rows, cols] = (torch.minimum(torch.minimum(rows, h - 1 - rows), torch.minimum(cols, w - 1 - cols)) + 1).float()
     k = BARE_WINDOW
-    most = F.avg_pool2d(mask[None, None].float(), k, 1, k // 2, count_include_pad=True).amax() * k * k
-    return int(most.round()), count, int(deep.max())
+    many = (F.avg_pool2d(mask[None, None].float(), k, 1, k // 2, count_include_pad=True)[0, 0] * k * k).round()
+    most = int(many.amax())
+    block = many > BARE
+    return most, count, int(F.max_pool2d(deep[None, None], k, 1, k // 2)[0, 0][block].amax()) if most > BARE else 0
 
 
 def edge(bare: tuple[int, int, int], pieces: list[list], tau: float, deep: int) -> str | None:
     """Why the edge of one moved output is not continued at `deep` px deep or more, or None: `bare` (`_bare` of
-    `render.at`'s 'bare') over BARE pixels in one BARE_WINDOW px square reaching `deep` px deep, or a piece of
+    `render.at`'s 'bare') a block, over BARE pixels in one BARE_WINDOW px square, reaching `deep` px deep, or a piece of
     `pieces` (`seam.Seam.pieces`: [m, side, start, depth, reading, mismatch]) at least `deep` px deep reading over OFF
     px with its mismatch at no shift over `seam.SEEN` times the shot's noise `tau` (codes)."""
     most, count, depth = bare

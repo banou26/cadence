@@ -893,11 +893,16 @@ export const gateOn = async (g: Gpu, e: Engine, opt: { costs?: Costs, pace?: Pac
       const w0 = performance.now()
       device.queue.submit([enc.finish()])
       stats.submits++
-      await staging.mapAsync(GPUMapMode.READ)
-      const wall = performance.now() - w0
-      const got = staging.getMappedRange().slice(0)
-      staging.unmap()
-      staging.destroy()
+      // (step 8a) the staging is freed whatever the map does (a lost device rejects it)
+      let got: ArrayBuffer, wall: number
+      try {
+        await staging.mapAsync(GPUMapMode.READ)
+        wall = performance.now() - w0
+        got = staging.getMappedRange().slice(0)
+        staging.unmap()
+      } finally {
+        staging.destroy()
+      }
       stats.waitMs += wall
       stats.longestWall = Math.max(stats.longestWall, wall)
       const t = query ? new BigUint64Array(got, 0, 2 * n) : undefined

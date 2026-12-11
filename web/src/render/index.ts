@@ -115,6 +115,9 @@ export const engine = async (g: Gpu, source: Source, table?: Float32Array, slots
   const { device } = g
   const reference = source === 'reference'
   if (!Number.isInteger(slots) || slots < 1) throw new Error(`render: ${slots} plan slots`)
+  const values = reference ? table! : UNIT
+  // (slice 6, step 8a) before anything is made: a throw after the store was made would leave it allocated
+  if (values?.length !== (reference ? 65536 : 256)) throw new Error('render: the table of values has the wrong length')
   const { layout, pipes } = await pipelinesOf(device, source)
 
   const per = reference ? 8 : 4
@@ -125,8 +128,6 @@ export const engine = async (g: Gpu, source: Source, table?: Float32Array, slots
   const view = store.createView({ dimension: '2d-array' })
   const inStore = new Int32Array(LAYERS).fill(-1)
   const buffer = (size: number, usage = STORAGE | COPY_DST | COPY_SRC) => device.createBuffer({ size: Math.max(16, Math.ceil(size / 16) * 16), usage })
-  const values = reference ? table! : UNIT
-  if (values.length !== (reference ? 65536 : 256)) throw new Error('render: the table of values has the wrong length')
   const tableBuffer = buffer(values.byteLength)
   device.queue.writeBuffer(tableBuffer, 0, values)
   const colour = buffer(80, UNIFORM | COPY_DST)

@@ -4457,13 +4457,17 @@ THE PASSES AND THEIR BINDINGS (src/wgsl/drag.wgsl, gate.wgsl `gateDetail`; src/g
   power F(B) conj(F(A)) over |.| + 1e-9 by columns, inverse), dragInverse (rows, real part over 256^2), dragTops (16 x 16
   blocks, circular 5 x 5 tops, the 3 best a block), dragMerge (the 3 best a tile and their flat indices into the
   tile's record), dragRowsC and dragCols (C into A's set), dragAcross and dragInverse, dragDecide (the most of across,
-  there in the circular 3 x 3, the textured count, judged and dragged, into the record and the call's words). Each on
+  there in the circular 3 x 3, the textured count, judged and dragged, into the record and the call's words). (Since
+  the review below: a row of A and of B, C's rows y and y + 128, and the inverses' rows y and y + 128 go two real rows
+  to one transform; dragSpan, 16 workgroups a tile, takes the most of across and the textured count off dragDecide; the
+  transform is fft.wgsl's at N = 256 with its radix fixed, `transform256`.) Each on
   its own 'auto' layout through device.ts's cache; bindings: fft.wgsl's 0 batch, 2 perm, 3 tw, 6 and 7 the Hann table,
   and 12 the piece's uniform (Drag, 12 words, in the gate's `params` at a 256-byte entry), 13 the ring, 14 the three
   spectra sets, 15 the surfaces, 16 the blocks' tops, 17 the records, 18 the gate's results; at most 7 storage buffers
   an entry. The bind groups are kept by entry and uniform entry (the buffers never change).
 - THE RESULTS: after the 16 proofs' words, 32 calls x 12 words: each pass's workgroups (rows of A and B 196, columns
-  294, within 98, inverses 196, tops 98, merge 98, rows of C 98, across 98, decide 98), then dragged and judged. A word
+  294, within 98, inverses 196, tops 98, merge 98, rows of C 98, across 98, decide 98; since the review rows of A and B
+  98 and span 98 more), then dragged and judged. A word
   short refuses the batch; a call that judged nothing with every word whole is a true (0, 0). The Read of the output a
   call closes on carries `drag: [dragged, judged]` (moved.ts `Output.drag`), every other output none.
 - THE PLACES: each Job carries `k`, its place among the attempt's outputs from 0, a batch's in a row; the ring is known
@@ -4485,7 +4489,7 @@ heights tie within float32's last digits; their decisions are the same either wa
 alike, the largest differences of a height, `there` and the most of across are 1e-7 to 4e-6 on translation leads and up
 to 2.9e-5 / 5.8e-5 on similarity leads (1899-629, 1900-496, 1901-632, 1902-213: their images differ in float32's last
 digits before any transform, step 4's class 2). Every golden case on the Mac: the calls close where the reference's did in all 283 (25,794 calls, drag.test.ts
-with CADENCE_GOLDEN). THE BOUND HELD: 2 dragged and 2 judged a call (gate-verdict.ts DRAG_BOUND), the design's stop: no
+with CADENCE_GOLDEN). (REPLACED BY THE REVIEW BELOW: no bound a call, every turned peak held to float32.) THE BOUND HELD: 2 dragged and 2 judged a call (gate-verdict.ts DRAG_BOUND), the design's stop: no
 data argues for more, and 0 differences in 1,938 calls argue that the card's float32 FFT sits close enough to torch's that
 2 leaves room. NOT DONE: how close the golden tiles sit to their bounds (the margins of the nearest peaks to PEAK, to the
 ratio, of the textured count): the comparison prints a tile's margins only when it turns, none turned, and drag.f32 is
@@ -4504,7 +4508,7 @@ holds; moved: 1898-342 (21 of 392 dragged), 1900-214 (36 of 1,124), 1900-496 (0 
 holds that a pair of (6, 50) where the reference has (5, 50) refuses in its own words and that the test then fails on
 the verdict, not on a bound.
 
-STOPPED AT A STOP RULE: THE AWAITED SUBMITS AN OUTPUT PASS `allowed` ON THE 5090 (run r16). 1901-288 0.159 an output (the
+STOPPED AT A STOP RULE (REPAIRED BUT FOR 1902-162 BY THE REVIEW BELOW): THE AWAITED SUBMITS AN OUTPUT PASS `allowed` ON THE 5090 (run r16). 1901-288 0.159 an output (the
 line 0.1; step 6 0.049), 6.3 outputs a batch (was 20.6), longest submit 62.1 ms (card 57.7); the attempts 1901-319 0.246
 (allowed 0.100), 1902-162 0.261 (0.128), 1901-616 0.392 (0.200), 1903-812 0.342 (0.162), 1899-672 0.207 (0.119); the
 proof-cost tests fail on the same line (their difference a proof 0.273, 0.389, 0.244: under 0.5). WHY: a call is 98
@@ -4576,3 +4580,57 @@ run that compiled); r16 (the 16 on the 5090, the attempts' batches, the summary:
 awaited submits' `allowed` line). The integrated GPU, the banded cases, the made-up cases and the default file as a whole
 were not run; tests/seeds.gpu.test.ts and tests/analyse/cuts.gpu.test.ts not run (fft.wgsl, peaks.wgsl and their code are
 untouched, only included).
+
+### The review of step 7 repaired (gate7, 2026-12-11, from 19:45 JST)
+
+The reviewer's two findings (out/agents/review7/card/), both real, both repaired; one attempt is still over its line.
+
+1. A BOUND OF 2 A CALL LET REAL FAULTS PASS (real). Its mutants on the card: a periodic Hann (M1) turned peaks whose
+   calls cancelled (1900-465 at +1 and -1, its share still 155 of 1,547) and passed; tiles 127 px apart (M5) passed on
+   1898-342 with 9 peaks turned. REPAIRED (tests/gate/drag-compare.ts `nearOf`, gate.gpu.test.ts `dragged`): no bound a
+   call. A turned peak fails unless float32 explains it: across PEAK, the two heights within NEAR = 1e-4 of each other;
+   across the ratio, the card's margin and the reference's within the ratio's own NEAR (each of `there`, the most of
+   across, the top and the first top moved by NEAR); a textured that turned, the card's count within NEAR_PIXELS = 2 of
+   the bound; a peak at another place, the two heights within NEAR (a tie). Where placed alike every height, `there` and
+   most of across must lie within NEAR of the reference's (the largest measured in the subset is 5.85e-5, a similarity
+   lead; M1 moved them 2.5e-4 to 2.5e-3, M5 2e-3 to 4e-2). A pair read without its tiles (an attempt's batches) must be
+   the reference's, or one a comparing run of the case explained. dragsOf lists every pair that differs (`off`); with
+   it decisionOf's `dragged` and `judged` scores still go to `loose` where the pairs differ, which only an explained
+   peak can now make. The reviewer's own margins (base.log, its REVIEW7 lines) say how much room there is: the closest
+   golden peak to PEAK is 2.9e-2 away, the closest ratio 3.7e-5 (1899-672), and 87 tile readings sat 0 to 2 pixels from
+   the textured bound; none turned. M1's one flip on 1901-632 (the reference's ratio margin -1.94e-4, the card's +1.12e-2)
+   is now red although the reference's margin alone is small: the card's moved by 1.1e-2. RED without it, on the Mac
+   (tests/gate/drag.test.ts, gate-verdict.test.ts against the helpers of 25a588f: 6 failed): a pair of (6, 50), (4, 50),
+   (5, 51), (5, 49) or (7, 48) where the reference has (5, 50) passed; the flips of M1 and of a turned height, ratio,
+   textured or place were not told from float32's.
+2. THE AWAITED SUBMITS AN OUTPUT OVER `allowed` (real). REPAIRED IN TWO PARTS. (a) The planner (card.ts `estOf`): a unit
+   cut in pieces by what the card holds (`most`, a call's 14 tiles) is priced at its typical pieces and ONE piece's
+   stall, as `packOf` prices a submit; before, 98 / 14 x 4.8 ms = 34 ms, over the aim, ended a batch before every call.
+   RED without it (drag.test.ts: the estimate 34.06 for 8.26; ten outputs with three calls a batch of 2, now 9). (b) A
+   call's own time: dragSpan (the builder's span.patch: the most of across and the textured count by 16 workgroups a
+   tile, dragDecide one thread a tile); `transform256` (fft.wgsl's transform at N = 256, product for product, its radix
+   fixed so that a butterfly stays in registers; its exact products by twiddle 0 left out); two real rows a transform
+   (A's row with B's, C's rows y and y + 128, the inverses' rows y and y + 128 as X + i Y; bins 0 and 128 of an inverse
+   row read as real, as irfft does). The values stay the reference's as before: in run full the largest differences
+   placed alike are 2.4e-7 to 2.0e-6 on translation leads and up to 2.9e-5 / 5.85e-5 on similarity leads (r16: 1e-7 to
+   4e-6, and 2.9e-5 / 5.8e-5), no peak turned, every call of the 2,060 in 22 runs (0, 0) from the reference's. A CALL: 3.7 to 4.2 ms in an attempt's batches (r16), now 1.41 to 1.64; 1.5 to
+   2.7 comparing (was 3.2 to 5.5). Card runs s1 to s4 (the planner and dragSpan, then each change of the transform)
+   on two cases and the attempts, with the PC at a load of 9 to 20 (other agents' jobs): a call 4.5, 3.4, 2.4, 2.2 ms
+   in 1901-288's batches.
+   RUN full (the default set of gate.gpu.test.ts, 24 min, out/agents/gate7/card/full.log): 41 passed, 1 failed. In an
+   attempt's batches: 1901-288 0.069 an output (14.4 outputs a batch; step 6 0.049, the builder's 0.159), 1901-319
+   0.093 (allowed 0.100), 1901-616 0.167 (0.200), 1903-812 0.151 (0.162), 1899-672 0.089 (0.119); the proof-cost tests
+   0.273, 0.222, 0.244 a proof, each attempt under `allowed`. STILL OVER: 1902-162 0.133 against 0.128 (24 awaited
+   submits for 180 outputs, 23 allowed; 7.5 outputs a batch, step 6 12.0): two moving tracks and 20 proofs, its
+   output's own passes and proofs about 2.3 ms (its comparing run) beside the calls' 0.6 an output. Not repaired further: a piece of 28 tiles (fewer
+   passes a call) would add 14.8 MB on the film that peaks at 7,950 of 8,192 MiB; the lead decides on the line.
+   INTEGRATED AMD GPU (run full): a call 56 to 59 ms (the reviewer's 141), its longest drag piece 9.4 to 10.0 ms (21.2);
+   longest submit 61.7 ms (1903-812; step 6 65.7, the reviewer's 70.3), 68.0 (1898-342; 72.8), 26.7 in bands; awaited
+   submits 17.7 an output on 1903-812 (step 6 14.0 to 14.4, the reviewer's 18.2): every piece is its own submit there,
+   seven a call, which only a larger piece would cut. BYTES: unchanged (dragSpan writes into the blocks' words, free
+   once the tops are merged): 38,750,272 for `dragged`, the gate card 121,684,352 with one moving track.
+Mac: `npm test` 694 passed, 26 skipped; `npm run check` clean; tests/gate with CADENCE_GOLDEN=rows1-golden 1,157 passed,
+1 skipped. Card runs (out/agents/gate7/card/): s1 to s4 (above; their attempt lines ran with costs warmed by two cases
+only, so 1902-162's two-track kinds started unmeasured there), full. Not run: CADENCE_GATE_ALL's cases, a mutant run
+of the new rule on the card (the reviewer's M1 and M5 flips are held on the Mac by their numbers), seeds.gpu and
+cuts.gpu (fft.wgsl untouched).

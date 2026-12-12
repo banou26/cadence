@@ -19,7 +19,7 @@ import { emptyOf, keyOf, storeOf } from './store.ts'
 
 export type In =
   /** `index`: the file's video index comes in an `index` message (the player's), none is read here */
-  | { type: 'open', file?: File, url?: string, oracle: string, power?: Power, native?: boolean, waits?: Partial<Record<Stage, number>>, tune?: Partial<Tune>, store?: boolean, every?: number, head?: Head, index?: boolean, cut?: 'reads' | 'scout' | 'nocheck', join?: [number, number], plain?: boolean | 'broken', shadow?: boolean | 'broken' | 'every' }
+  | { type: 'open', file?: File, url?: string, oracle: string, power?: Power, native?: boolean, survey?: boolean, waits?: Partial<Record<Stage, number>>, tune?: Partial<Tune>, store?: boolean, every?: number, head?: Head, index?: boolean, cut?: 'reads' | 'scout' | 'nocheck', join?: [number, number], plain?: boolean | 'broken', shadow?: boolean | 'broken' | 'every' }
   | { type: 'index', index: Index }
   /** ahead2: this worker's end of a channel to the player, which says on it when to hold: { hold, late } */
   | { type: 'yield', port: MessagePort }
@@ -69,7 +69,7 @@ export const serve = (post: (m: Out) => void) => {
         const empty = emptyOf(parse(m.oracle), undefined)
         if (m.store !== false) store = await storeOf()
         a = await analyst({
-          bytes, oracle: m.oracle, power: m.power, native: m.native, waits: m.waits, tune: m.tune, head: m.head, cut: m.cut, join: m.join, plain: m.plain, shadow: m.shadow,
+          bytes, oracle: m.oracle, power: m.power, native: m.native, survey: m.survey, waits: m.waits, tune: m.tune, head: m.head, cut: m.cut, join: m.join, plain: m.plain, shadow: m.shadow,
           // only with a player to hear (its port given before `open`): an analyst held for a word that never comes
           // would never open
           ...(yielding && { listen: (to: (hold: boolean, late: number) => void) => { listener = to; if (last) to(last.hold, last.late) } }), ...(m.index && { index }),

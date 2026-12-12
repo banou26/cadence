@@ -245,6 +245,8 @@ export const gateShot = async (o: {
 
 export type Shadowed = {
   a: number, b: number, stage: Stage, reason: string, tracks: ReturnType<typeof briefOf>[], tau?: number, shares?: number[],
+  /** The unrounded values the order checked, for comparing measured margins on the host. */
+  order?: { fastest: number, support: number, share: number }
   /** (slice 6, step 8b) for an order 'moved': the lead's index, the third read's kind, and the gate when it was asked */
   lead?: number, kind?: Kind, gate?: Gated,
   /** ms of each part, the frames each read read, the frames kept at most (float32 and half luma; RGBA) */
@@ -601,13 +603,14 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
           const done = orderOf(tracks, () => shares)
           ms.order = performance.now() - t0
           longestGpu = Math.max(longestGpu, o.stats.longestGpu)
-          if (done.order[0] !== 'moved') return out(stageOf(done.order, done.reason), done.reason, { tracks: briefs, tau: noise.tau, shares })
           // (step 8b) the order's bands (src/gate/bands.ts) on the tab's own numbers, then the gate
           const lead = leadOf(tracks)!
           const v = { fastest: Math.max(...tracks.filter(moves).map(speedOf)), support: tracks[lead]!.support, share: apartShare(shares, tracks, lead).share }
+          const details = { tracks: briefs, tau: noise.tau, shares, order: v }
+          if (done.order[0] !== 'moved') return out(stageOf(done.order, done.reason), done.reason, details)
           const banded = orderBanded(done, v, bands)
-          if (banded !== done) return out('band', banded.reason, { tracks: briefs, tau: noise.tau, shares })
-          return out('moved', done.reason, { tracks: briefs, tau: noise.tau, shares, lead, kind: kind!, moved: { tracks, lead, tau: noise.tau, kind: kind! } })
+          if (banded !== done) return out('band', banded.reason, details)
+          return out('moved', done.reason, { ...details, lead, kind: kind!, moved: { tracks, lead, tau: noise.tau, kind: kind! } })
         } finally {
           tally(o.stats)
           // (speed-ev) one evidence a shot: its longest submit and those over twice the aim are the shot's own

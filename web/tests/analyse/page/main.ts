@@ -19,6 +19,7 @@ import { initial, joined } from './record.ts'
 type Plan = {
   power?: Power
   native?: boolean
+  survey?: boolean
   /** the file and its oracle under /golden/ */
   file?: string
   oracle?: string
@@ -159,7 +160,7 @@ export const aheadRun = async (plan: Plan) => {
       }
       if (m.type === 'stopped') { answers.get(m.id)?.(m); answers.delete(m.id) }
     }
-    analyst.postMessage({ type: 'open', url: file, oracle, power: plan.power, native: plan.native, waits: plan.waits, tune: plan.tune, store: plan.store ?? false, every: 1000, cut: plan.cut, join: plan.join, plain: plan.plain, head: { ms: plan.from ?? 0, playing: false }, index: !!plan.player && !plan.ownIndex, ...(plan.shadow && { shadow: plan.shadow }) } satisfies AIn)
+    analyst.postMessage({ type: 'open', url: file, oracle, power: plan.power, native: plan.native, survey: plan.survey, waits: plan.waits, tune: plan.tune, store: plan.store ?? false, every: 1000, cut: plan.cut, join: plan.join, plain: plan.plain, head: { ms: plan.from ?? 0, playing: false }, index: !!plan.player && !plan.ownIndex, ...(plan.shadow && { shadow: plan.shadow }) } satisfies AIn)
   }
   const aask = (m: { type: 'stats', measured?: boolean } | { type: 'stop' }) => new Promise<AOut>((resolve) => { const n = ++aid; answers.set(n, resolve); analyst!.postMessage({ ...m, id: n } satisfies AIn) })
 

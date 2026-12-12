@@ -50,6 +50,8 @@ export type Options = {
   accel?: HardwareAcceleration
   /** Measure the software decoder's native I420 planes, including the cut scan. */
   native?: boolean
+  /** Comparison rig only. Measure every order the unmodified reference rule admits, including those inside a band. */
+  survey?: boolean
   /** the waits' stages scaled (a measure's question: the linking at twice its estimate) */
   waits?: Partial<Record<Stage, number>>
   tune?: Partial<Tune>
@@ -259,7 +261,7 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
   // shadow never costs the viewer the oracle's analysis (the review of 5c6c457: it ended it, nothing converted)
   let shadowFailed: string | undefined
   const shadow = feed && o.shadow && exact?.exact
-    ? await import('./shadow.ts').then((m) => m.shadowOn(g, feed, () => gate.pass(), o.shadow === 'broken', undefined, o.native)).catch((error: unknown) => {
+    ? await import('./shadow.ts').then((m) => m.shadowOn(g, feed, () => gate.pass(), o.shadow === 'broken', o.survey && o.shadow === 'every' ? {} : undefined, o.native)).catch((error: unknown) => {
       shadowFailed = (error instanceof Error ? error.message : String(error)).split('\n')[0]!
       return undefined
     })

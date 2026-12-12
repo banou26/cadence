@@ -201,6 +201,8 @@ it('closing while the store has not answered needs no answer and never starts a 
 })
 
 it('the record sets the edge fill for every plan, including the first trial and a change of setting', async () => {
+  // A scheduling delay during the trial would make the queue choose the original before this test sees a plan.
+  vi.stubGlobal('performance', { timeOrigin: 0, now: () => 0 })
   for (const record of ['ep', 'ep-readings']) {
     const p = await open(monotonic(), record)
     try {
@@ -218,6 +220,28 @@ it('the record sets the edge fill for every plan, including the first trial and 
     } finally {
       await p.close()
     }
+  }
+})
+
+it('keeps a shot original across a switch when its trial was too slow', async () => {
+  let time = 0
+  vi.stubGlobal('performance', { timeOrigin: 0, now: () => time })
+  output.mockImplementationOnce(() => undefined).mockImplementationOnce(() => { time += 15 })
+  const p = await open(monotonic(), 'ep-readings')
+  try {
+    p.seek(225_180)
+    await refresh()
+    await refresh()
+    expect(p.stats().fellBack).toContainEqual(expect.objectContaining({ a: 5399, why: 'behind' }))
+    output.mockClear()
+    p.set({ ...START, value: 'keep' })
+    await refresh()
+    await refresh()
+    expect(p.stats().errors).toEqual([])
+    expect(p.stats().fellBack).toContainEqual(expect.objectContaining({ a: 5399, why: 'behind' }))
+    expect(output).not.toHaveBeenCalled()
+  } finally {
+    await p.close()
   }
 })
 

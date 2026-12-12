@@ -36,7 +36,7 @@ export const SLOTS = 32
 
 /** A move as render.wgsl's Move (36 words from `at`, through three views of one buffer): `rect` the output pixels it
  * shows when known (`shows` then reads it), `inner` a rectangle a zoom surely shows, `own` the lead's thin sides
- * in bits 0 to 3 and a request to measure the open edge in bit 4. */
+ * in bits 0 to 3, a request to measure the open edge in bit 4 and the gate's reach addresses above them. */
 export const writeMove = (u: Uint32Array, f: Float32Array, i: Int32Array, at: number, m: Move, rect?: [number, number, number, number], inner?: [number, number, number, number], own = 0) => {
   const general = !m.translation
   u[at] = general ? 1 : 0
@@ -199,7 +199,7 @@ export const engine = async (g: Gpu, source: Source, table?: Float32Array, slots
 
   /** The plan's words, into the next slot; `n` the frame whose layer is `plan.layer`. A plan's frames are its shot's,
    * the store's are `base` + those. */
-  const writePlan = (n: number, plan?: Plan, tau = 0, base = 0) => {
+  const writePlan = (n: number, plan?: Plan, tau = 0, base = 0, reach = 0) => {
     alive()
     const s = plans[slot]!
     slot = (slot + 1) % slots
@@ -214,7 +214,7 @@ export const engine = async (g: Gpu, source: Source, table?: Float32Array, slots
       if (plan.candidates.length > CANDIDATES || plan.readings.length > READINGS) throw new Error('render: too many candidates or readings')
       u[4] = plan.candidates.length
       u[5] = plan.readings.length
-      writeMove(u, f, i, 8, plan.lead, plan.rect, plan.inner, plan.own | (plan.measureEdge ? 16 : 0))
+      writeMove(u, f, i, 8, plan.lead, plan.rect, plan.inner, plan.own | (plan.measureEdge ? 16 : 0) | reach)
       plan.candidates.forEach((c, k) => {
         const at = 8 + MOVE_WORDS + k * CANDIDATE_WORDS
         u[at] = layerOf(base + c.m)
@@ -305,9 +305,18 @@ export const engine = async (g: Gpu, source: Source, table?: Float32Array, slots
   const output = (plan: Plan, tau: number, target: GPUBuffer, base = 0): Weighted => outputOn(plan, tau, target, base).job
 
   /** `output`, and the plan buffer its job runs on with `current`, which throws once a later job has its slot: the gate's
-   * passes after the output read the same plan (src/gate/card.ts). */
-  const outputOn = (plan: Plan, tau: number, target: GPUBuffer, base = 0) => {
-    const s = writePlan(plan.n, plan, tau, base)
+   * passes after the output read the same plan (src/gate/card.ts). When supplied, `reach` records which
+   * pieces of the frame's edge were filled, starting at word `at`, and their count at word `counter`. */
+  const outputOn = (plan: Plan, tau: number, target: GPUBuffer, base = 0, reach?: { buffer: GPUBuffer, at: number, counter: number }) => {
+    let address = 0
+    if (reach) {
+      const { at, counter } = reach
+      if (!(at > 0 && at < 4 * 65536 && at % 4 === 0 && Number.isInteger(counter) && counter >= 0 && counter < 2048)) {
+        throw new Error(`render: invalid reach addresses ${at}, ${counter}`)
+      }
+      address = ((at / 4) << 16) | (counter << 5)
+    }
+    const s = writePlan(plan.n, plan, tau, base, address)
     const passes: [string, GPUBindGroup, [number, number?]][] = []
     let moved = movedBuffer
     if (!plan.lead.translation) passes.push(['zoom', group(s, { src: P, dst: movedBuffer }), frame16])
@@ -317,7 +326,7 @@ export const engine = async (g: Gpu, source: Source, table?: Float32Array, slots
     const borderCount = box ? W * H - (box[1] - box[0]) * (box[3] - box[2]) : W * H
     if (borderCount) {
       // (the judging is held in the `out` binding, which the border's passes do not write otherwise)
-      const b = group(s, { moved, v: sideV, n: sideN, out: tally })
+      const b = group(s, { src: reach?.buffer, moved, v: sideV, n: sideN, out: tally })
       const groups: [number] = [Math.ceil(borderCount / 256)]
       // the fill (render._single at 72d69fd): which candidates each side needs judged, their judging on the ring, the
       // fill a pixel at a time; then the guard

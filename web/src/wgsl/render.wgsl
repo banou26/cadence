@@ -48,6 +48,8 @@ struct Plan {
 @group(0) @binding(2) var<uniform> colour: Colour;
 @group(0) @binding(3) var<storage, read> plan: Plan;
 @group(0) @binding(5) var<storage, read_write> src: array<vec4f>;      // P, or tmp in the second pass
+// borderA never reads src. Its binding holds the gate's reach table when requested.
+@group(0) @binding(5) var<storage, read_write> reaches: array<atomic<u32>>;
 @group(0) @binding(6) var<storage, read_write> dst: array<vec4f>;      // tmp, or moved
 @group(0) @binding(7) var<storage, read_write> moved: array<vec4f>;    // frame n moved by the lead, not clamped
 @group(0) @binding(8) var<storage, read_write> sideV: array<vec4f>;    // a border pixel: its image, and its flags
@@ -406,6 +408,42 @@ fn bareAt(x: i32, y: i32) -> bool {
   return true;
 }
 
+// seam.Seam.pieces: the coordinate along frame n's side, before the move. For a separable
+// lead, sidesOf stores -s or s - (size - 1) as hi, lo. Keep the low part at integer boundaries.
+fn alongEdge(x: i32, y: i32, vertical: bool) -> i32 {
+  if (plan.sides == 1u) {
+    let at = plan.sidesAt + 3u * select(u32(x), W + u32(y), vertical);
+    let far = (u32(plan.positions[at + 2u]) & 1u) != 0u;
+    let signOf = select(-1.0, 1.0, far);
+    let hi = signOf * plan.positions[at];
+    let lo = signOf * plan.positions[at + 1u];
+    let base = select(0, i32(select(W, H, vertical)) - 1, far);
+    return base + i32(floor(hi)) - select(0, 1, hi == floor(hi) && lo < 0.0);
+  }
+  let d = displaced(plan.lead.e, x, y, plan.zero);
+  return select(x, y, vertical) + i32(floor(select(d.x, d.y, vertical)));
+}
+
+fn reachPiece(at: u32, depth: u32) {
+  if (atomicMax(&reaches[at], depth) == 0u) {
+    atomicAdd(&reaches[(plan.lead.own >> 5u) & 2047u], 1u);
+  }
+}
+
+fn reachOf(x: i32, y: i32, came: u32) {
+  let s = sideOf(x, y);
+  let length = select(W, H, s < 2u);
+  let along = alongEdge(x, y, s < 2u);
+  if (along < 0 || u32(along) >= length) { return; }
+  let depth = u32(min(min(x + 1, i32(W) - x), min(y + 1, i32(H) - y)));
+  let at = (plan.lead.own >> 16u) * 4u + ((came - 52u) * 4u + s) * 30u;
+  let piece = u32(along) / 64u;
+  reachPiece(at + piece, depth);
+  // The last piece ends at the corner even where it overlaps the one before it.
+  let last = (length - 1u) / 64u;
+  if (piece != last && u32(along) >= length - 64u) { reachPiece(at + last, depth); }
+}
+
 fn ringCount(s: u32) -> u32 { return select(u32(RING) * W, u32(RING) * H, s < 2u); }
 fn ringPixel(s: u32, i: u32) -> vec2i {
   let r = u32(RING);
@@ -639,6 +677,7 @@ fn borderA(@builtin(global_invocation_id) g: vec3u) {
       }
     }
   }
+  if (came != 0u && (plan.lead.own >> 16u) != 0u) { reachOf(p.x, p.y, came); }
   v = clamp(v, vec3f(0.0), vec3f(1.0));
   var offOwn = INF;
   var offStands = INF;

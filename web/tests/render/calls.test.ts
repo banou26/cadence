@@ -64,6 +64,33 @@ it('the half pixel rectangle rides in the judge move only while measuring the ed
   }
 })
 
+it('a gate job writes reach into its own range of the results, and a player job clears the address', async () => {
+  const { g } = recorder()
+  const e = await engine(g, 'tab', undefined, 1)
+  const target = e.buffer(W * H * 4), buffer = e.buffer(1024 * 1024)
+  const writes = vi.spyOn(g.device.queue, 'writeBuffer')
+  const groups = vi.spyOn(g.device, 'createBindGroup')
+  try {
+    for (let n = 0; n < 12; n++) e.put(n, frame(n))
+    const plan = { ...translation(4), own: 9, measureEdge: true }
+    const at = 191688, counter = 2043
+    encode(g, e.outputOn(plan, 0.01, target, 0, { buffer, at, counter }).job)
+    encode(g, e.output(plan, 0.01, target))
+    const flags = writes.mock.calls.flatMap(([, at, data]) => at === 0 && data instanceof ArrayBuffer ? [new Uint32Array(data)[8 + 11]!] : [])
+    expect(flags.map((x) => [x & 31, (x >>> 5) & 2047, (x >>> 16) * 4])).toEqual([[25, counter, at], [25, 0, 0]])
+    const refs = groups.mock.calls.flatMap(([g]) => [...g.entries].filter((b) => (b.resource as GPUBufferBinding).buffer === buffer))
+    expect(refs.map((b) => b.binding)).toEqual([5])
+    expect(() => e.outputOn(plan, 0.01, target, 0, { buffer, at: 1, counter })).toThrow('reach')
+    expect(() => e.outputOn(plan, 0.01, target, 0, { buffer, at, counter: 2048 })).toThrow('reach')
+  } finally {
+    writes.mockRestore()
+    groups.mockRestore()
+    target.destroy()
+    buffer.destroy()
+    e.destroy()
+  }
+})
+
 describe('the player\'s path through the engine is the one recorded at dc008d6', () => {
   it('the tab\'s frames: a repair, 40 frames into 32 layers, every kind of output, slots past 32, a new shot, destroyed', async () => {
     const { g, calls } = recorder()

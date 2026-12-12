@@ -7,8 +7,8 @@ import type { Hand } from '../readings.ts'
 import { describe, expect, it } from 'vite-plus/test'
 
 import { CHECKS, decide, DEFAULT, TODAY } from '../../src/gate/policy.ts'
-import { choicesOf, decidedShots, decideShot, greyedWhy, loaded, settingLine, settingOf, START, stored, WORDS } from '../../src/play/setting.ts'
-import { attemptOf, parse } from '../../src/record/index.ts'
+import { choicesOf, decidedShots, decideShot, greyedWhy, isValue, loaded, settingLine, settingOf, START, stored, WORDS } from '../../src/play/setting.ts'
+import { attemptOf, parse, policyOf } from '../../src/record/index.ts'
 import { recordText } from '../cases.ts'
 import { POLICIES } from '../gate/policy-golden.ts'
 import { rng } from '../gate/policy-model.ts'
@@ -68,6 +68,20 @@ describe('the page\'s values (no golden)', () => {
       JSON.stringify({ ...panel, acts: { ...panel.acts, edge: 'drop' } }), JSON.stringify({ ...panel, acts: { edge: 'skip' } }), JSON.stringify({ ...panel, extra: 1 })]) {
       expect(loaded(text)).toEqual(START)
     }
+    // the depth's two ends come back
+    for (const deep of [1, 32]) expect(loaded(stored({ ...panel, deep }))).toEqual({ ...panel, deep })
+  })
+
+  it('a value is one of the page\'s own: a name every object has (toString, constructor, __proto__) is not, and loads as the start', () => {
+    const r = parse(JSON.stringify(handRecord()))
+    for (const value of ['toString', 'constructor', '__proto__', 'hasOwnProperty', 'valueOf']) {
+      expect(isValue(value)).toBe(false)
+      const text = stored(START).replace('"value":"skip"', `"value":"${value}"`)
+      expect(loaded(text)).toEqual(START)
+      expect(decidedShots(r, loaded(text)).numbers).toEqual(decidedShots(r, START).numbers)
+    }
+    for (const value of Object.keys(WORDS)) expect(isValue(value)).toBe(true)
+    expect([isValue(undefined), isValue(1), isValue('perfect')]).toEqual([false, false, false])
   })
 
   it('a fault under a setting that holds nothing refuses the shot with its words; under whole the shot is original; under skip it is held', () => {
@@ -143,6 +157,8 @@ describe('the page\'s values (no golden)', () => {
       expect(choicesOf(r)).toEqual(['record', 'none'])
       for (const v of ['skip', 'whole', 'keep', 'record', 'each'] as const) expect(decidedShots(r, values(v))).toEqual({ shots: r.shots })
       expect(decidedShots(r, values('none')).shots.every((s) => s.verdict !== 'moved' && !s.moved)).toBe(true)
+      // (the setting's numbers are of readings it does not read here)
+      expect(decidedShots(r, values('none')).numbers).toBeUndefined()
       expect(settingLine(r, START)).toBe('setting: the record\'s own')
       expect(settingLine(r, values('none'))).toBe('setting: no conversion')
     }
@@ -154,6 +170,48 @@ describe('the page\'s values (no golden)', () => {
     expect(choicesOf(other)).toEqual(['skip', 'whole', 'keep', 'none', 'record', 'each'])
     const kept = grey((h) => { h.policy = { ...h.policy, edge: 'keep', blob: 'keep', stuck: 'keep', torn: 'keep', carried: 'keep', dragged: 'keep', held_share: 1 } }, false)
     expect(choicesOf(kept)).toEqual(['skip', 'whole', 'keep', 'none', 'each'])
+    // every check at keep holds nothing, so neither its fallback nor its edge's depth decides: keep is its own
+    const keptToo = grey((h) => { h.policy = { ...h.policy, edge: 'keep', blob: 'keep', stuck: 'keep', torn: 'keep', carried: 'keep', dragged: 'keep', held_share: 0.5, edge_deep: 4, drag_everywhere: true } }, false)
+    expect(choicesOf(keptToo)).toEqual(['skip', 'whole', 'keep', 'none', 'each'])
+    expect(settingLine(keptToo, values('keep'))).toBe('setting: converted wherever it can be, wrong frames shown')
+    expect(settingLine(keptToo, START)).toBe('setting: skip wrong frames (not the record\'s own)')
+  })
+
+  /** The hand record with a bare block 5 px deep at output 10 (DEFAULT, from 8 px, does not hold it), under `policy`'s
+   * changes; its held list made decide's under its own policy, so it passes the self-check. */
+  const fivePx = (policy: Hand['policy'] = {}) => {
+    const h = handRecord()
+    h.policy = { ...h.policy, ...policy }
+    const s1 = h.shots[1]!.moved! as { readings: { outputs: unknown[][] }, held: unknown[] }
+    s1.readings.outputs[10] = [[0, 0.3, 0, 0, 0, 0, 0], [80, 158, 5], []]
+    const raw = parse(JSON.stringify(h), false)
+    s1.held = decideShot(attemptOf(raw, raw.shots[1]!)!, policyOf(raw.policy!)).held.map(({ k, t, why }) => ({ k, t, why }))
+    return parse(JSON.stringify(h))
+  }
+
+  it('the record\'s own value on a record of another policy (the edge from 4 px) plays that policy, not skip\'s', () => {
+    const r = fivePx({ edge_deep: 4 })
+    expect(r.shots[1]!.moved!.held!.map((h) => h.k)).toEqual([10, 142, 145, 147, 150, 152, 153, 154, 155, 157, 158, 159, 160])
+    expect(choicesOf(r)).toEqual(['skip', 'whole', 'keep', 'none', 'record', 'each'])
+    const own = decidedShots(r, values('record')), skip = decidedShots(r, START)
+    r.shots.forEach((s, i) => {
+      const a = attemptOf(r, s)
+      if (!a) return expect(own.shots[i]).toBe(s)
+      const d = decideShot(a, policyOf(r.policy!))
+      expect([own.shots[i]!.verdict, own.shots[i]!.moved?.held]).toEqual([d.verdict, d.verdict === 'moved' ? d.held.map(({ k, t, why }) => ({ k, t, why })) : undefined])
+    })
+    expect(own.shots[1]!.moved!.held).toEqual(r.shots[1]!.moved!.held)
+    expect(skip.shots[1]!.moved!.held!.length).toBe(12)
+    expect([own.numbers, skip.numbers]).toEqual([{ tried: 2, converted: 1, skipped: 13, fellBack: 0 }, { tried: 2, converted: 1, skipped: 12, fellBack: 0 }])
+    expect(settingLine(r, values('record'), own.numbers)).toBe('setting: the record\'s own: shots converted 1 of 2 tried, outputs skipped 13, original by the setting 0')
+    expect(settingLine(r, START, skip.numbers)).toBe('setting: skip wrong frames: shots converted 1 of 2 tried, outputs skipped 12, original by the setting 0 (not the record\'s own)')
+  })
+
+  it('wrong frames shown are counted at the panel\'s depth: the edge at keep from 4 px shows the block 5 px deep too', () => {
+    const r = fivePx()
+    expect(r.shots[1]!.moved!.held!.length).toBe(12)
+    const at = (deep: number) => decidedShots(r, { value: 'each', acts: { ...START.acts, edge: 'keep' }, deep, fallback: true }).numbers
+    expect([at(4), at(8)]).toEqual([{ tried: 2, converted: 1, skipped: 0, fellBack: 0, shown: 13 }, { tried: 2, converted: 1, skipped: 0, fellBack: 0, shown: 12 }])
   })
 
   it('the setting\'s line: its words and numbers, wrong frames shown when a check is at keep, the record\'s own named when it is not', () => {

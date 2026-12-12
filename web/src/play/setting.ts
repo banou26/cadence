@@ -21,6 +21,9 @@ export const WORDS: Readonly<Record<Value, string>> = {
   record: 'The record\'s own',
   each: 'Each check',
 }
+/** Whether `x` is one of the page's values (for `?setting=` and the stored text): its own keys only, never a name
+ * every object has (`toString`, `constructor`, `__proto__`). */
+export const isValue = (x: unknown): x is Value => typeof x === 'string' && Object.hasOwn(WORDS, x)
 const LINE: Readonly<Record<Exclude<Value, 'each'>, string>> = {
   skip: 'skip wrong frames', whole: 'whole shot original if a frame is wrong', keep: 'converted wherever it can be, wrong frames shown',
   none: 'no conversion', record: 'the record\'s own',
@@ -49,7 +52,13 @@ export const settingOf = (r: Film, v: Values): Setting => {
   }
 }
 
-const same = (p: Policy, q: Policy) => CHECKS.every((c) => p[c] === q[c]) && p.edgeDeep === q.edgeDeep && p.heldShare === q.heldShare && p.dragEverywhere === q.dragEverywhere
+/** Whether two policies decide alike, by what decide reads (policy.ts): the fallback only where a check skips (else
+ * nothing is held), the edge's depth only where the edge is not keep, `dragEverywhere` only where dragged is skip. */
+const same = (p: Policy, q: Policy) => {
+  const read = (x: Policy) => [x.edge === 'keep' ? 0 : x.edgeDeep, skips(x) ? x.heldShare : Infinity, x.dragged === 'skip' && x.dragEverywhere]
+  const [a, b] = [read(p), read(q)]
+  return CHECKS.every((c) => p[c] === q[c]) && a.every((v, j) => v === b[j])
+}
 
 /** One attempt as decide takes it: its frames' count, tau in codes, its outputs in order. */
 export type Attempt = { count: number, tau: number, inputs: readonly Input[] }
@@ -122,7 +131,7 @@ export const greyedWhy = (r: Film) => undecidable(r)
 export const choicesOf = (r: Film): Value[] => {
   if (undecidable(r)) return ['record', 'none']
   const p = policyOf(r.policy!)
-  const another = !same(p, DEFAULT) && !CHECKS.every((c) => p[c] === 'keep')
+  const another = !same(p, DEFAULT) && !same(p, KEEP)
   return ['skip', 'whole', 'keep', 'none', ...(another ? ['record' as const] : []), 'each']
 }
 
@@ -162,7 +171,7 @@ export const loaded = (text: string | null | undefined): Values => {
   }
   if (!isObject(x, ['value', 'acts', 'deep', 'fallback']) || !isObject(x.acts, CHECKS)) return START
   const acts = x.acts
-  if (!(typeof x.value === 'string' && x.value in WORDS) || !CHECKS.every((c) => ACTS.includes(acts[c] as string))) return START
+  if (!isValue(x.value) || !CHECKS.every((c) => ACTS.includes(acts[c] as string))) return START
   if (!(Number.isInteger(x.deep) && (x.deep as number) >= 1 && (x.deep as number) <= 32) || typeof x.fallback !== 'boolean') return START
   return { value: x.value as Value, acts: Object.fromEntries(CHECKS.map((c) => [c, acts[c]])) as Record<Check, Act>, deep: x.deep as number, fallback: x.fallback }
 }

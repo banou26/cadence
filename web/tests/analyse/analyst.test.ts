@@ -1113,8 +1113,9 @@ describe('(the review of 8b) the time guard of the whole shot, what each end tea
     await reach('every shot judged', () => an.log().length === 3)
     const s = an.stats()
     expect(s.shadow.gate).toMatchObject({ ends: { judged: 3 }, held: 6 })
-    // 100 ms a gate of 100 frames: 1 ms a frame, the linking's own (made up: no work) far under it
-    expect(s.perFrame.gate).toBeGreaterThanOrEqual(1)
+    // 100 ms a gate of 100 frames: about 1 ms a frame (a timer of 100 ms read 99.8 once), the linking's own (made up:
+    // no work) far under it
+    expect(s.perFrame.gate).toBeGreaterThanOrEqual(0.9)
     expect(s.perFrame.gate).toBeLessThan(20)
     expect(s.perFrame.shadow).toBeLessThan(0.5)
     expect(Object.keys(s.shadow.gate.perFrame)).toEqual(['1 moving'])

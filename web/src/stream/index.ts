@@ -125,7 +125,7 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
       totals.shown++
       from = pic.from
       to = pic.to
-      canvas.hidden = false
+      if (canvas.hidden) canvas.hidden = false
     } else if (time < from || time >= to) hide()
     if (worker) request = requestAnimationFrame(draw)
   }

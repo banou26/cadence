@@ -10,7 +10,11 @@ export type PlaybackOutput =
 export type CadenceEvent =
   | { type: 'ready', decoder: 'webcodecs' | 'wasm' }
   | { type: 'original', reason: string }
-  | { type: 'shot', start: number, end: number, converted: boolean, reason: string, held: number }
+  | {
+    type: 'shot', start: number, end: number, converted: boolean, reason: string,
+    /** Number of planned outputs, and the zero-based positions left original within this shot. */
+    outputs: number, held: number, heldOutputs: number[],
+  }
 
 /** Auto holds individual damaged pictures. Strict holds the entire affected shot. Original keeps analysing
  * for comparison while showing only the host video. */

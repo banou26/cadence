@@ -150,7 +150,11 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
           const start = timeAt(s, d.first), last = timeAt(s, d.last)
           if (closed || start === undefined || last === undefined) return
           const end = timeAt(s, d.last + 1) ?? last + s.steps[0]!
-          post({ type: 'shot', start, end, converted: !!d.shot, reason: d.reason, held: d.shot?.moved?.held?.length ?? 0 })
+          const heldOutputs = d.shot?.moved?.held?.map((h) => h.k) ?? []
+          post({
+            type: 'shot', start, end, converted: !!d.shot, reason: d.reason,
+            outputs: d.shot?.outputs ?? 0, held: heldOutputs.length, heldOutputs,
+          })
           if (d.shot) {
             plans.push({ shot: d.shot, start, end })
             render()

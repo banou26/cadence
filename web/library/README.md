@@ -112,8 +112,10 @@ counts transfers to the visible canvas, `queued` counts waiting pictures, `expir
 pictures and `discarded` counts interruptions such as a seek. The browser's compositor and display can
 still skip a refresh. Use `video.getVideoPlaybackQuality()` separately for the source video's dropped frames.
 
-`onEvent` reports `ready` with the decoder, `shot` with the interval in seconds, default decision and held count,
-or `original` with a fallback reason. A positive decision can refer to a future shot. `cadence.destroy()`
+`onEvent` reports `ready` with the decoder, `shot` with the interval in seconds and default decision,
+or `original` with a fallback reason. A positive decision can refer to a future shot. For each shot
+`outputs` is the number of planned pictures, `held` is the number kept original and `heldOutputs`
+gives their zero-based positions within that shot. Shots without a plan have zero outputs. `cadence.destroy()`
 stops the worker, closes queued bitmaps, removes listeners and hides the canvas. It is safe to repeat.
 
 ## Scope of this alpha

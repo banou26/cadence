@@ -85,7 +85,7 @@ it('coalesces appends during analysis, releases the scanner at end and still ren
   expect(mock.destroyed).toHaveBeenCalledExactlyOnceWith(1)
   expect(mock.open).toHaveBeenCalledOnce()
   expect(sent.filter((m) => m.type === 'shot')).toEqual([
-    { type: 'shot', start: 0, end: 1, converted: true, reason: 'moved', held: 1 },
+    { type: 'shot', start: 0, end: 1, converted: true, reason: 'moved', held: 1, heldOutputs: [20], outputs: 59 },
   ])
   expect(mock.draw).not.toHaveBeenCalled()
   handle(clock(2, 0.5))

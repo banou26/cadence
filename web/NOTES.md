@@ -5694,3 +5694,106 @@ hold on, drag_everywhere and held_run have no real run); the door line and a sto
 
 RUNS (Mac, 13:23 JST): `npm run check` clean; `npx vp test run --project unit` 954 passed, 47 skipped; tests/gate with
 CADENCE_GOLDEN=out/agents/rows1-golden and CADENCE_POLICY_GOLDEN=out/agents/policy-golden 1,672 passed, 1 skipped.
+
+## The tab shows a held output as its drawn frame, from a record of the new default (held1, 2026-12-12, from 13:28 JST)
+
+Built on the Mac; the records made on banou-pc by record-run.sh, the card runs by card-test.sh (logs in
+out/agents/held1/). The brief: out/agents/lead/briefs/held1.md.
+
+THE RECORD'S NEW FORM (src/record/index.ts; still version 1 for the reference, 2 for the tab; nothing else changed).
+- A moved shot's `moved.held`: the outputs its policy held, in order, each `{k, t, why}`: `k` the output's index in
+  the shot (0 its first: global `first + k`), `t` its instant in the shot's frames as shots.json wrote it, `why` the
+  reference's words (`held why`). Refused in plain words: `k` not one of the shot's outputs, out of order, twice, `t`
+  not output k's instant to the bit (`instantsOf`), an unknown field; `held` on a shot that is not moved is an
+  unknown field. `parseShot` alone (a golden case, no timeline) checks all but the instant; `parse` and `withShot`
+  check the instant too.
+- The record's `policy`: run.json's `settings.policy` with its keys as cli.Policy writes them (the six checks keep,
+  skip or shot; edge_deep >= 1; fill own or neighbour; ends; held_share 0 to 1; held_run; drag_everywhere), each
+  refused in plain words. `policyLine` gives the page's words.
+- An old record (no held, no policy) parses as before and stringifies to its own JSON (asserted on record-ep.json).
+  An older tab given a new record refuses it ("unknown field"), never half understands it.
+
+tools/record.py `record`: reads run.json beside shots.json and keeps its policy; per moved shot (not --regate) asserts
+`fell back` false and finds each held instant among the shot's own instants (`t - a` of episode._instants, as
+episode.shots makes them) by equality, in order. With --regate it keeps `cli.held_of` of the gate now and the policy
+cli.DEFAULT (NOT RUN). Found and repaired: media.first was the first shot's frame in the range (0), not the file's, so a
+record of a run of a range (`--start`) named the wrong frames (eef9271; before, every record was of a whole episode).
+`case` now asks cli.choose under cli.TODAY: at the landed code its default is cli.DEFAULT, which holds outputs and fills
+the strip from frame n's own edge, unlike the mirror's lines (the neighbours' fill), so its proof would fail where they
+differ. `case` and `constants` were READ against the landed signatures (cli.choose, cli.TODAY, evaluate._readings,
+_unexplained, _ghost, _guard, _nearest, _carried, _brackets, noise, render.at, shows, RING, OFF, OTHER, LEVEL, FAR,
+tracks.sample, REST, EQUAL, geometry, io, model.Track), NOT RUN.
+
+THE RECORDS MADE (banou-pc, record.py of my tree, the reference's snapshot at 6ba9f99, under the cap; the proof, each
+moved shot's briefs made again equal the run's, held on every one):
+- tb7 (13:36) and tb7b (13:42, after the media.first repair), run 1905 (Tongari Boushi 01, 7 s from 729 s): 3 shots, 1
+  moved (frames 28 to 138), 12 outputs held (k 142, 145, 147, 150, 152 to 155, 157 to 160), all at the edge, the policy
+  DEFAULT; tb7b media.first 17479, else equal to tb7. In git: tests/golden/record-tb.json.
+- mushoku (13:42), run 1908 (Mushoku S2 01, the whole episode under DEFAULT): 541 shots as record-ep.json's (frames,
+  first, outputs), 9 moved: the 8 moved before with their very tracks, tau and lead, and shot 458 (frames 27404 to
+  27595) newly moved; 58 outputs held in 2 shots: shot 45 holds k 44 and 59, shot 458 holds 56. In git:
+  tests/golden/record-ep-default.json (107 KB).
+
+THE PLAYER (src/play/queue.ts). `qshotOf` gives a converted shot its `held` (global k). `picturesOf` in 'convert' makes a
+held output a SOURCE picture of that output alone (`kind: 'source'`, its frame render.nearest's, `held: true`); the
+player makes it as every source picture (`prepare` and `repeated` of that frame): what the tab draws for that frame in
+a shot it does not convert. Every other output is as before. Three rules follow from a held picture reading one frame,
+later than the converted outputs beside it read:
+- `lowest` (how far a read ahead may go without losing a frame) reads on past held pictures to the first that is not
+  held; a seek's first read starts there too (else a seek onto a held output read from its frame, and the converted
+  output after it lacked frames).
+- The trial measures the shot's own kind: its first converted output, made after the held outputs before it (at most
+  TRIAL_HELD, 4; more, and the trial is the first picture as before). A trial given up gives back their slots.
+- `totals.held` and each shot's `held`: the held outputs whose pictures were made (from the start or the seek on).
+The page's line: `shots converted N (outputs held H)`, and for a record with a policy `record: run <run>, made under the
+policy <policyLine>` (`the reference's analysis: ...` for an oracle with one).
+
+THE SHADOW (analyst.ts, a few lines): a shadowed shot keeps `refHeld` (the record's held k) where the record holds any;
+`shadow.gate.heldBeside` {shots, both, record, tab} over the judged gates of those shots. Stats only.
+
+MAC TESTS (each new behaviour seen red: the new record tests on the old index.ts, 5 of 5 red; the queue tests on the old
+queue.ts, 5 of 5 red, and 7 mutants of the new queue lines all red (out/agents/held1/mutants-queue.py): the trial at 0,
+`lowest` stopping at a held picture, in the trial too, the seek read from the picture alone, no slots back, held not
+counted, held pictures converted; the shadow's 3 mutants red):
+- tests/record.test.ts: held and policy through JSON; an old record unchanged; each refusal; withShot and parseShot;
+  the real records tb (12 held as shots.json has them, media.first 17479) and ep-default (the 9 moved, the tracks of
+  the 8 old ones equal, the held counts); the policy's words.
+- tests/play/queue.test.ts: the pictures of a held list (first, last, two in a row, one each side of a whole instant, one
+  at a whole instant); played with no rule broken, reads unchanged, 6 counted; the trial on held first outputs; a trial
+  given up; seeks onto held outputs.
+- tests/play/say.test.ts (the record's words), tests/analyse/analyst.test.ts (heldBeside).
+RUNS (Mac, 13:45 JST): the unit project 969 passed, 47 skipped (954 before); `npm run check` clean (187 files).
+
+CARD RUNS (banou-pc, card-test.sh; tests/held.gpu.test.ts NEW; three plays of shot 40 of the reference episode, its
+pictures' SHA-256 through the player's capture at a tenth of real time: with no held list, with HELD = k 0, 4 (beside
+the whole instant k 3), 8 (at a whole instant), 50, 51, 179, and not converted):
+- held1 (13:42 to 13:50, load 3.2 to 5.0): on the 5090 PASSED: 174 outputs equal to the plain play's pictures, the 6 held
+  equal to the unconverted shot's picture of their frame, late 0, held 6. On the integrated GPU every picture equal the
+  same way, late 0, held 6, but RED on the page clock's longest submit: 271.8 ms and 200.8 ms in the PLAIN play (no held
+  list: no line of this step on its path), two pans whose passes took 9.3 and 10.3 ms on the GPU; the held and the
+  unconverted plays 26.8 and 38.8 ms.
+- held2 (the integrated GPU again, alone, 14:00 to 14:04, load 4.0 to 4.8): PASSED, longest submit 26.5, 44.6 and 28.3 ms
+  (plain, held, unconverted). The 271.8 ms is not seen again: the load, or the player's unawaited submits read by the
+  page clock (check-web1 saw 236 ms for a pass of 1 to 10 ms); the bound was not touched.
+- At the whole instant k 8 the held picture and the converted one have the same hash (on both adapters): the tab's move
+  at a whole instant of a pan that moves every frame is the frame.
+- real1 (13:51 to 13:56, the 5090): the play of shots 44 and 45 from record-ep-default.json: the 297 outputs of shot 45, 295
+  equal to record-ep.json's play, its outputs 44 and 59 equal to the unconverted shot's pictures, held 2, late 0.
+- page1 (13:56 to 13:57): page.gpu.test.ts 7 passed, 1 skipped (the GPU crash, opt in), with the new case: ep.mkv given
+  with record-ep-default.json, sought to 224 s and played: `shots converted 2 (outputs held 2), fallen back 0`, the run
+  and the policy said, late 0.
+- play1 (13:57 to 14:00): play.gpu.test.ts 12 passed.
+- equal1 (14:05 to 14:10): analyse/equal.gpu.test.ts 1 passed (the player on the record the analyst grows, code for code).
+NOTHING THE LEAD MUST SET: the real record with held outputs is the reference episode's own (ep.mkv in CADENCE_GOLDEN) and
+its record is in git.
+
+NOT IN THIS STEP. The reference's DEFAULT fills a strip under 1.5 px at the edge from the frame's own edge
+(render.STRIP, `fill: 'own'`); the tab's renderer still fills it from the neighbouring frames, so its moved outputs
+differ from the reference's there (step 10 ports the fill and the reading at the edge). The page's settings of the
+policy. The tab's own gate's held outputs shown (what plays is still the record's).
+
+NOT PROVEN. record.py `case`, `constants` and `--regate` at the landed code (read, not run). The shadow's `heldBeside` on
+the card (no oracle of a default run is in the tab yet: tools/oracle.ts on run 1908's shots.json would make one). A
+record of a whole episode whose held outputs come in long leading runs (over TRIAL_HELD before the first converted
+output: the trial is then the held picture, its kind not measured). Shot 458's 56 held outputs played (no card run
+reached it). The held count is of pictures made, not shown: a held picture dropped behind the play head is not counted.

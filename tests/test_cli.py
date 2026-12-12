@@ -1016,6 +1016,18 @@ def test_a_shot_whose_frame_is_taken_back_converts_with_the_outputs_around_it_he
     assert refused.mode == 'repeat' and whole['dragged'] > cli.DRAGGED and whole['judged'] >= cli.JUDGED
 
 
+def test_the_second_attempt_reads_the_edge_for_a_measurement_as_the_first_does(monkeypatch, device):
+    """With the edge kept, `levels` reads every edge in the attempt made again too (analysis.py reads them there)."""
+    monkeypatch.setattr(cli, 'WHOLE', 1.0)
+    made, at = glide_back(device)
+    monkeypatch.setattr(cli, 'shares', lambda f, tr: [0.0, 1.0])
+    monkeypatch.setattr(cli, 'renderer', lambda *a, **k: at)
+    kept = replace(cli.DEFAULT, edge='keep')
+    measured, plain = (cli.choose(made.frames, made.tracks, policy=kept, levels=levels) for levels in (True, False))
+    assert measured.made['local'] and 'edges' in measured.made
+    assert plain.made['local'] and 'edges' not in plain.made
+
+
 def test_a_change_beside_a_held_output_is_still_judged(monkeypatch, device):
     """Re-zero 7241 under H: the outputs held at the edge sat next to every change, and with the triple started again
     after a hold no motion was judged (231 of 231 taken back today, 0 judged). A hold changes what is written, not
@@ -1198,6 +1210,22 @@ def test_the_fallback_counts_the_outputs_between_source_frames_only():
     assert cli.DEFAULT.held_share == 0.5 and cli.TODAY.held_share == 1.0
 
 
+def test_where_the_edge_at_shot_and_the_fallback_both_fire_the_words_are_the_edges(monkeypatch, device):
+    """THE ORDER (the code's): the edge at 'shot' is asked before the fallback. Every output held by a stand-in check
+    and the edge flagged from its 13th reading on: the fallback at 0 would rule the shot out on the outputs held by
+    then, but the edge's words are said and the shot does not fall back."""
+    monkeypatch.setattr(cli, 'shares', lambda f, tr: [0.0, 1.0])
+    frames, tracks = staggered(2.0, device)
+    bare, calls = cli._bare, []
+    monkeypatch.setattr(cli, '_bare', lambda mask: (225, 400, 20) if len(calls.append(1) or calls) > 12 else bare(mask))
+    monkeypatch.setattr(cli, '_held', lambda row, policy=None: 'held for the test')
+    policy = replace(cli.DEFAULT, edge='shot', held_share=0.0, ends=True)
+    plan = cli.choose(frames, tracks, 'auto', policy=policy)
+    made = plan.tried['moved']
+    assert plan.mode == 'repeat' and 'that no frame of the shot shows, in one output' in plan.why[-1]
+    assert cli._fallback(made['held'], render.times(9), policy) is not None and not made.get('fell back')
+
+
 @pytest.mark.parametrize('flags', [['--fault', 'blob'], ['--fault', 'Blob=skip'], ['--fault', 'blob=SKIP'],
                                    ['--fault', 'blur=skip'], ['--edge-depth', '0'], ['--edge-depth', 'deep'],
                                    ['--held-share', '-0.1'], ['--held-share', '2'], ['--held-share', 'nan']])
@@ -1304,6 +1332,14 @@ def test_the_edge_reads_the_depth_of_the_bare_block_not_of_the_deepest_bare_pixe
     assert cli.edge(cli._bare(mask), [], 3.0, 2) is not None and cli.edge(cli._bare(mask), [], 3.0, 3) is None
     mask[:10, 101:103] = True  # 30 in a square: now a block 10 px deep
     assert cli._bare(mask) == (30, 110, 10) and '10 px deep' in cli.edge(cli._bare(mask), [], 3.0, 8)
+
+
+def test_a_square_of_exactly_bare_pixels_makes_no_block_deep():
+    """Over BARE, not BARE: a sliver of exactly BARE pixels, deeper than the block and away from it, is no block."""
+    mask = torch.zeros(60, 120, dtype=torch.bool)
+    mask[-2:, :40] = True
+    mask[:cli.BARE, 100] = True
+    assert cli._bare(mask) == (30, 80 + cli.BARE, 2)
 
 
 def test_evaluate_and_all_take_the_policy_flags_and_scores_render_with_the_policy(tmp_path, monkeypatch, device):

@@ -180,7 +180,7 @@ const start = async (files: File[]) => {
       // (the player's clock runs on after its last picture)
       if (s.ended && s.media >= duration && playing) flip()
       const media = Math.min(s.media, duration)
-      head = { ms: media, playing: s.playing && playing, late: tt.late + tt.dropped }
+      head = { ms: media, playing: s.playing && playing, late: s.lateAll }
       if (!dragging) bar.value = String(media)
       time.textContent = `${clockText(media)} / ${clockText(duration)}`
       // ahead2: an output due between two refreshes is no picture lost: its picture was on the screen (a source frame

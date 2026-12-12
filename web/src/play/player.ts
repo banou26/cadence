@@ -446,6 +446,8 @@ export const player = async (o: Options) => {
       // (flags1 F3) the page's values as played, the setting's words and numbers for the whole record (none with no
       // record), and the epoch of the last switch
       values: play.values, switched: q.switched.epoch,
+      // the late and dropped outputs of the whole play, whatever the switches (what the analyst is told: it keeps the most)
+      lateAll: q.totals.late + q.totals.dropped,
       setting: plain ? undefined : [settingLine(record, play.values, play.numbers), edgeLine(record)].filter(Boolean).join('; '),
       // a record that grows: entries taken in their place, and kept for the next seek
       entries: { ...q.entries, pending: q.pending.length },

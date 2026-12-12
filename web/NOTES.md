@@ -6053,8 +6053,7 @@ THE REVIEW'S FINDINGS, REPAIRED.
    283, 241 and 915 as the runs say. On the card no stop fired: no file differs from its run, no brief differs, no tau
    is off. Every record's readings equal the files packed again on the Mac, and every readings tau that is not null is
    the shot's tau times 255 within 1e-9 codes (out/agents/f1-repair/counts.py). The records: out/agents/f1-repair/
-   record/<label>.json with their logs, on the Mac (/Users/banou/dev/cadence/...) and on banou-pc (/home/banou/dev/
-   cadence/...). Mushoku is tests/golden/record-ep-readings.json (2d9b22e): with its new fields taken out it is
+   record/<label>.json with their logs, in the repository's out/ on the Mac and on banou-pc. Mushoku is tests/golden/record-ep-readings.json (2d9b22e): with its new fields taken out it is
    record-ep-default.json to the byte (record_test.py `Golden`: the path without --readings writes what it wrote),
    and tests/record-readings.test.ts holds its self-check, its 58 held outputs and the numbers of every page value
    (skip 9 converted, 58 skipped; whole 7; keep 9 with 58 shown; none 0; record and each as skip). Made again with the
@@ -6089,3 +6088,21 @@ cache (7 attempts tracked before the stop, by the same code).
 RUNS (Mac, 21:06 JST): `npm run check` clean (193 files); the unit project 1,000 passed, 60 skipped, and with
 CADENCE_POLICY_GOLDEN 1,032 passed, 28 skipped; `python3 tools/record_test.py` 13 tests OK (1 skipped without
 CADENCE_POLICY_GOLDEN).
+
+**The verification of F1's repair (the lead, 2026-12-12 21:14): LAND once one line of these notes was put right.** A non-author
+checked the seven records on its own copies of the runs and the 283 policy files with a script of its own: every
+verdict the run's; `tried` exactly on the refused attempts; the held outputs equal to shots.json's and the file's;
+every readings field equal to the file packed again; every tau the shot's times 255 within 1e-9 codes; THE BRIEFS,
+MADE AGAIN IN PLAIN PYTHON FROM THE WRITTEN TRACK MATRICES, EQUAL THE RUN'S EXACTLY ON ALL 283 ATTEMPTS (the refused
+ones and Re:Zero's seven from the cache too); the golden record is the PC's file to the byte.
+- ITS ONE FINDING: the entry above named a home directory on each machine, and tests/toolchain.test.ts ("names no
+  home directory in any file of its own") went red at d20c192: the unit project had been run before that commit, not
+  after. The line is put right here. A NOTES commit is a commit: the unit project runs after it too.
+- TAKEN from its notes: a moved shot is held to its held list even where a run kept no `held` key (`mode == 'moved'
+  or 'held' in s`); a test of the `held why` length guard.
+- CONFIRMED BY THE LEAD: `--readings` refuses a run under a policy other than DEFAULT (not built: no such run
+  exists; the design's A2 would write it and let the self-check prove it: when one is wanted).
+- KNOWN: record.py sets the allocator's expandable segments on import, so analysis.py, which imports it, runs with
+  them too (memory only, no value: the Mushoku record made again is the same bytes); the record cache is keyed by
+  shot number alone (one label a run, as record-run.sh uses it); where a file has no tau (141 of the 283) the
+  rounded briefs are the proof of the tracks (and the verifier's exact briefs from the matrices).

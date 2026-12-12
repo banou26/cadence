@@ -129,6 +129,15 @@ class Files(unittest.TestCase):
         del s['held'], s['held why']
         d['decision']['held'] = [{'t': 0.8, 'whole': False, 'why': 'x'}]
         self.assertEqual(R.file_differences(d, s, RUN, '6ba9f99', own, DEFAULT), [])
+        # (the verification of F1) a MOVED shot is held to its held list even where the run kept no `held` key
+        moved = shot(mode='moved', why=['one moving image'])
+        moved.pop('held', None), moved.pop('held why', None)
+        d['decision'] |= {'mode': 'moved', 'why': ['one moving image']}
+        self.assertEqual(R.file_differences(d, moved, RUN, '6ba9f99', own, DEFAULT), ["held: the file [[0.8, 'x']], the run []"])
+        # and more held instants than words in the run is a difference though the file equals the shorter list
+        d['decision']['held'] = [{'t': 0.4, 'whole': False, 'why': 'a block'}]
+        s |= {'held': [0.4, 0.8], 'held why': ['a block']}
+        self.assertEqual(len(R.file_differences(d | {'decision': d['decision'] | {'mode': 'repeat', 'why': why}}, s, RUN, '6ba9f99', own, DEFAULT)), 1)
 
     def test_the_files_are_the_attempts(self):
         summary = {'shots': [{'shot': 0, 'why': ['short'], 'mode': 'repeat'}, {'shot': 1, 'why': ['x: one moving image'], 'mode': 'moved'},

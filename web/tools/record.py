@@ -157,8 +157,9 @@ def file_differences(doc: dict, s: dict, run: str, commit: str, own: list[float]
     for k, here, there in (('mode', d['mode'], mode), ('why', d['why'], s['why']), ('fell back', d['fell back'], s.get('fell back'))):
         if here != there:
             out.append(f'{k}: the file {here!r}, the run {there!r}')
-    if 'held' in s:
-        # every attempt whose run kept its held outputs (a refused one too: never played, but the file's to agree)
+    if mode == 'moved' or 'held' in s:
+        # a moved shot always, and every attempt whose run kept its held outputs (a refused one too: never played, but the
+        # file's to agree)
         held = [[h['t'], h['why']] for h in d['held']]
         run_held = [[t, w] for t, w in zip(s.get('held', []), s.get('held why', []))]
         if held != run_held or len(s.get('held', [])) != len(s.get('held why', [])):

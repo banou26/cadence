@@ -50,12 +50,17 @@ import gzip
 import hashlib
 import json
 import math
+import os
 import sys
 from contextlib import contextmanager
 from dataclasses import asdict
 from fractions import Fraction
 from pathlib import Path
 
+# before torch: the long shots pass the tool's 7.5 GiB by fragmentation alone without it (rows1: 1901-288; f1-repair:
+# 1911-47, 356 frames, 6.86 GiB allocated, 0.46 reserved and free, in tracks.candidates). The allocator only: no value
+# changes.
+os.environ.setdefault('PYTORCH_CUDA_ALLOC_CONF', 'expandable_segments:True')
 try:
     import numpy as np
     import torch

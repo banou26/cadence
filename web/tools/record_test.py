@@ -179,6 +179,17 @@ class Refusals(unittest.TestCase):
             self.assertNotIn('\n', words)
 
 
+class Card(unittest.TestCase):
+    def test_the_allocator_grows_its_segments_before_torch_is_imported(self):
+        # f1-repair: run 1911's shot 47 (356 frames) passed the 7.5 GiB by fragmentation without it
+        import subprocess
+        env = {k: v for k, v in os.environ.items() if k != 'PYTORCH_CUDA_ALLOC_CONF'}
+        code = ('import sys, os; sys.path.insert(0, sys.argv[1]); sys.modules["torch"] = None; import record; '
+                'print(os.environ.get("PYTORCH_CUDA_ALLOC_CONF"))')
+        got = subprocess.run([sys.executable, '-c', code, str(Path(R.__file__).parent)], env=env, capture_output=True, text=True)
+        self.assertEqual(got.stdout.strip(), 'expandable_segments:True', got.stderr)
+
+
 ROOT = os.environ.get('CADENCE_POLICY_GOLDEN')
 
 

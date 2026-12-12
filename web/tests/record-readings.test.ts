@@ -55,6 +55,13 @@ describe('the readings tools/record.py writes, against the tab\'s packing (plain
     expect(packed(hand(null)).outputs[0]).toEqual([[0, 0.25, 1, 3, 4, 5, 6], 0, [[2, 4, 1.5, 2]]])
   })
 
+  it('tools/record_test.py passes: the files\' checks against the run, the attempts, the tau, the refusals', () => {
+    // (f1-repair: the review's mutants of those checks were red in record_test.py alone, which nothing ran)
+    const r = spawnSync('python3', [join(import.meta.dirname, '..', 'tools', 'record_test.py')], { encoding: 'utf8', maxBuffer: 64 << 20 })
+    expect(r.status, r.stderr).toBe(0)
+    expect(r.stderr).toMatch(/\nOK( \(skipped=\d+\))?\n$/)
+  }, 120_000)
+
   it.skipIf(!realCases(REAL_GOLDEN).length)('the 283 real files of 7 Dec (CADENCE_POLICY_GOLDEN/real): the same readings both ways, value for value', () => {
     const names = realCases(REAL_GOLDEN)
     expect(names).toHaveLength(283)

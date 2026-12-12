@@ -271,26 +271,28 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
         }
         return units.length
       })
-      const encode = (e: GPUCommandEncoder, [ci, it, j]: Unit, begin = false, end = false) => {
+      const encode = (e: GPUCommandEncoder, these: Unit[]) => {
+        const [ci, first] = these[0]!
         const c = prepared[ci]!
-        if (it === -1) {
+        if (first === -1) {
           c.jobs.forEach((j, i) => e.copyBufferToBuffer(j.map, 4 * (j.at ?? 0), wmaps, 4 * c.offs[i]!, 4 * j.cells))
           if (c.own) c.jobs.forEach((j, i) => { e.copyBufferToBuffer(j.a!, 0, arena.a, 4 * size * i, 4 * size); e.copyBufferToBuffer(j.b!, 0, arena.b, 4 * size * i, 4 * size) })
         }
-        const pass = e.beginComputePass((begin || end) && query ? { timestampWrites: { querySet: query, ...(begin && { beginningOfPassWriteIndex: 0 }), ...(end && { endOfPassWriteIndex: 1 }) } } : undefined)
-        if (it === -1) {
+        const pass = e.beginComputePass(query ? { timestampWrites: { querySet: query, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 } } : undefined)
+        if (first === -1) {
           run(pass, pipes.unite, [c.u, undefined, undefined, undefined, c.slot, wmaps, undefined, undefined, marks], Math.ceil(level.w / 16), Math.ceil(level.h / 16))
           run(pass, pipes.rowCounts, [c.u, undefined, undefined, undefined, undefined, undefined, undefined, undefined, marks, rows], Math.ceil(level.h * 16 / 64))
           run(pass, pipes.rowScan, [c.u, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, rows], Math.ceil(level.h / 64))
           run(pass, pipes.scan, [c.u, undefined, undefined, undefined, undefined, undefined, undefined, head, undefined, rows], 1)
           run(pass, pipes.listRows, [c.u, undefined, undefined, chosen, undefined, undefined, undefined, head, marks, rows], Math.ceil(level.h * 16 / 64))
-          pass.end()
-          return
         }
-        if (j >= 0) run(pass, pipes.sums, [c.u, c.maps.a, c.maps.b, chosen, c.slot, wmaps, partial, head, undefined, undefined, undefined, undefined, undefined, undefined, parts[j]], 32, 1)
-        else {
-          run(pass, pipes.step, [c.u, undefined, undefined, undefined, undefined, undefined, partial, undefined, undefined, undefined, c.slot, c.stateSlot, consts, nexts[it]], c.jobs.length)
-          stats.steps++
+        for (const [, it, j] of these) {
+          if (it === -1) continue
+          if (j >= 0) run(pass, pipes.sums, [c.u, c.maps.a, c.maps.b, chosen, c.slot, wmaps, partial, head, undefined, undefined, undefined, undefined, undefined, undefined, parts[j]], 32, 1)
+          else {
+            run(pass, pipes.step, [c.u, undefined, undefined, undefined, undefined, undefined, partial, undefined, undefined, undefined, c.slot, c.stateSlot, consts, nexts[it]], c.jobs.length)
+            stats.steps++
+          }
         }
         pass.end()
       }
@@ -309,7 +311,7 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
         const these = units.slice(u0, u0 + n)
         u0 += n
         const e = device.createCommandEncoder()
-        these.forEach((x, i) => encode(e, x, i === 0, i === n - 1))
+        encode(e, these)
         if (n > 1) stats.longestEstimate = Math.max(stats.longestEstimate, sum)
         const stateBytes = u0 === units.length ? 1024 * group.length : 0
         const { ms, states, points } = await timedSubmit(e, stateBytes, these, carried?.buffers)

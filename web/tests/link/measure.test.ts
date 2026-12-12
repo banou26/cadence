@@ -20,6 +20,8 @@ describe('the alignments on a recording card', () => {
     al.destroy()
     map.destroy()
     expect(al.stats.submits).toBe(chunks.length)
+    expect(r.calls.filter((c) => c.startsWith('beginComputePass'))).toHaveLength(chunks.length)
+    expect(r.calls.filter((c) => c.startsWith('  dispatchWorkgroups'))).toHaveLength(chunks.length * (5 + 6 * 17))
     expect(al.stats.steps).toBe(chunks.length * 6)
     expect(al.stats.reads).toBe(1)
     expect(al.stats.longestGpu).toBeLessThan(40)

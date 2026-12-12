@@ -1,6 +1,8 @@
 import type { Feed } from '../source/decode.ts'
 import type { Sample, VideoTrack } from './mp4.ts'
 
+import { LEAD } from '../source/decode.ts'
+
 /** One closed decode group. Samples remain in decode order, times are in presentation order. */
 export type Group = {
   first: number, last: number, bytes: number, times: number[],
@@ -64,14 +66,19 @@ export const append = (s: Window, samples: Sample[], end = false) => {
   }
 }
 
-/** The closed groups covering a requested interval plus one group of decoder lookahead if available.
+/** Do not mistake a three-frame group for enough input to let a reordering decoder finish the previous one. */
+export const ready = (s: Window, g: Group) => s.complete || s.next - 1 - g.last >= LEAD
+
+/** The closed groups covering a requested interval plus the decoder's full lookahead where available.
  * Returned buffers remain valid while the input window advances. */
 export const feedOf = (s: Window, first: number, last: number) => {
   const start = s.groups.findIndex((x) => x.first <= first && first <= x.last)
   const stop = s.groups.findIndex((x) => x.first <= last && last <= x.last)
   if (start < 0 || stop < start || first > last) return
   const base = s.groups[start]!.first
-  const groups = s.groups.slice(start, stop + 2)
+  let end = stop
+  while (end + 1 < s.groups.length && s.groups[end]!.last < last + LEAD) end++
+  const groups = s.groups.slice(start, end + 1)
   const samples = groups.flatMap((g) => g.samples)
   const feed: Feed = {
     config: s.track.config,

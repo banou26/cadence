@@ -7,7 +7,7 @@ import { open } from '../device.ts'
 import { measureOn } from './measure.ts'
 import { videoSamples, videoTrack } from './mp4.ts'
 import { paintOn } from './paint.ts'
-import { append, intervalOf, timeAt, windowOf } from './window.ts'
+import { append, intervalOf, ready, timeAt, windowOf } from './window.ts'
 
 type Painter = Awaited<ReturnType<typeof paintOn>>
 type Plan = { shot: Shot, start: number, end: number }
@@ -129,10 +129,8 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void) =>
       if (!closed) post({ type: 'ready' })
     }
     while (!closed) {
-      const i = s.groups.findIndex((g) => g.first >= next)
-      // Give the decoder the next group as lookahead. Frames returned only by a flush are never trusted.
-      if (i < 0 || (!s.complete && i + 1 === s.groups.length)) break
-      const group = s.groups[i]!
+      const group = s.groups.find((g) => g.first >= next)
+      if (!group || !ready(s, group)) break
       await analyst.scan(group)
       next = group.last + 1
     }

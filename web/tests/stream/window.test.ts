@@ -2,7 +2,7 @@ import type { VideoTrack } from '../../src/stream/mp4.ts'
 
 import { describe, expect, it } from 'vite-plus/test'
 
-import { append, feedOf, intervalOf, MAX_BYTES, timeAt, windowOf } from '../../src/stream/window.ts'
+import { append, feedOf, intervalOf, MAX_BYTES, ready, timeAt, windowOf } from '../../src/stream/window.ts'
 
 const track: VideoTrack = { id: 1, timescale: 90_000, config: { codec: 'avc1.640028' }, defaults: { flags: 0, size: 0, duration: 0 }, lengthSize: 4 }
 const sample = (i: number, key = false) => ({ time: Math.round(i * 1001 / 24) / 1000, key, data: Uint8Array.of(i) })
@@ -18,12 +18,25 @@ describe('the rolling stream', () => {
     append(s, group(8, 6), true)
     const { feed, base } = feedOf(s, 0, 2)!
     expect(base).toBe(0)
-    expect(feed.units.map((x) => x.n)).toEqual([0, 3, 1, 2, 4, 5, 6, 7])
+    expect(feed.units.slice(0, 8).map((x) => x.n)).toEqual([0, 3, 1, 2, 4, 5, 6, 7])
     expect(await feed.data(1)).toEqual(Uint8Array.of(3))
     expect(feedOf(s, 6, 10)?.base).toBe(4)
     expect(timeAt(s, 1)).toBe(0.042)
     expect(s.complete).toBe(true)
     expect(() => append(s, [])).toThrow(/after end/)
+  })
+
+  it('keeps decoder lookahead across several very short groups', () => {
+    const s = windowOf(track, 0)
+    append(s, [...group(0, 42), ...group(42, 3), ...group(45, 45)])
+    expect(ready(s, s.groups[0]!)).toBe(false)
+    append(s, group(90, 3))
+    expect(ready(s, s.groups[0]!)).toBe(true)
+    expect(ready(s, s.groups[1]!)).toBe(false)
+    append(s, [], true)
+    expect(ready(s, s.groups[1]!)).toBe(true)
+    expect(feedOf(s, 0, 41)!.feed.units).toHaveLength(90)
+    expect(feedOf(s, 42, 44)!.feed.units).toHaveLength(51)
   })
 
   it('places each interpolated frame over the source picture whose timing it keeps', () => {

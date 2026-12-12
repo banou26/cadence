@@ -35,7 +35,7 @@ vi.mock('../../src/analyse/cuts-gpu.ts', () => ({
 vi.mock('../../src/source/index.ts', () => ({
   frameSource: async (_g: unknown, _f: unknown, o: { onCard: (n: number, b: unknown, kind: unknown) => void }) => ({
     range: async (a: number, b: number) => {
-      if (!state.open) return { verdict: 'refused', luma: [] }
+      if (!state.open) return { verdict: 'refused', luma: [], flushed: [b] }
       const luma = []
       for (let n = a; n <= b; n++) {
         o.onCard(n, {}, { native: true })

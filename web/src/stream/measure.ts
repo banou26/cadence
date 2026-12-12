@@ -116,8 +116,8 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
           await find.idle()
           release()
           next = -1
-          if (stream.complete && last === stream.next - 1) return
-          throw new Error('Cannot verify the native H.264 frames.')
+          if (stream.complete && got.flushed?.length) return
+          throw new Error(`Cannot verify the native H.264 frames at ${first}..${last}.`)
         }
         let taken = 0
         try {

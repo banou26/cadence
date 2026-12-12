@@ -86,7 +86,7 @@ type Pending = { frame: VideoFrame, rgba: Uint8Array<ArrayBuffer>, row: Row, n: 
 
 /** How many units past the last wanted frame's own the decoder is fed before it is flushed for the frames it holds: the
  * reference episode's reorder reaches 12 frames ahead and 2 behind, the chunks waiting in the decoder 8. */
-const LEAD = 48
+export const LEAD = 48
 
 /** Chunks waiting in the decoder before the feed waits. */
 const QUEUED = 8

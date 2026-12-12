@@ -10,8 +10,9 @@ import { outputsOf, stepOf } from '../../src/record/timeline.ts'
 
 export const STEP = stepOf([24000, 1001], [60000, 1001])
 
-/** A timeline from shots of `frames` frames each, of the given wants and kinds. */
-export const timelineOf = (shots: { frames: number, wants?: 'convert' | 'source', kind?: 'pan' | 'zoom' }[]): Timeline => {
+/** A timeline from shots of `frames` frames each, of the given wants and kinds; `held`: the outputs (in the shot, 0 its
+ * first) the record holds. */
+export const timelineOf = (shots: { frames: number, wants?: 'convert' | 'source', kind?: 'pan' | 'zoom', held?: number[] }[]): Timeline => {
   let a = 0
   const ranges = shots.map((s) => { const r: [number, number] = [a, a + s.frames - 1]; a += s.frames; return r })
   const outs = outputsOf(ranges, STEP)
@@ -20,6 +21,7 @@ export const timelineOf = (shots: { frames: number, wants?: 'convert' | 'source'
     return {
       a: ranges[i]![0], b: ranges[i]![1], first: outs[i]!.first, outputs: outs[i]!.outputs, wants,
       ...(wants === 'source' && { why: 'repeat' as const }), kind: wants === 'convert' ? (s.kind ?? 'pan') : 'source',
+      ...(s.held && { held: new Set(s.held.map((k) => outs[i]!.first + k)) }),
     }
   })
   return { shots: list, step: STEP, fpsOut: [60000, 1001] }
@@ -186,7 +188,7 @@ export const rulesOf = (r: ReturnType<typeof simulate>) => {
   const modes = new Map<string, string>()
   for (const s of r.shown) {
     const key = `${s.epoch}:${s.picture.shot}`
-    const mode = s.picture.kind === 'source' ? 'source' : 'convert'
+    const mode = s.picture.kind === 'source' && !s.picture.held ? 'source' : 'convert'
     if (modes.has(key) && modes.get(key) !== mode) out.push(`shot ${s.picture.shot} shown in two modes`)
     modes.set(key, mode)
   }
@@ -194,7 +196,7 @@ export const rulesOf = (r: ReturnType<typeof simulate>) => {
 }
 
 export const modeShown = (r: ReturnType<typeof simulate>, shot: number) => {
-  const kinds = new Set(r.shown.filter((s) => s.picture.shot === shot).map((s) => (s.picture.kind === 'source' ? 'source' : 'convert')))
+  const kinds = new Set(r.shown.filter((s) => s.picture.shot === shot).map((s) => (s.picture.kind === 'source' && !s.picture.held ? 'source' : 'convert')))
   return [...kinds]
 }
 

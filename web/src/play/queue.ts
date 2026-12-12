@@ -7,7 +7,9 @@
  * frame it is: two or three). A shot has ONE MODE for its whole length: converted (each output made by the engine) or
  * source (each frame shown at its source's timing). A shot the record does not move, or moves with a homography, is
  * source. A moved shot is converted unless, before its first output is due, what is ready says its outputs cannot all
- * be ready at their times: then the whole shot is source and that is counted with its reason.
+ * be ready at their times: then the whole shot is source and that is counted with its reason. In a converted shot an
+ * output the record HOLDS (held1: the reference's policy found it wrong) is a source picture of that one output: its
+ * nearest frame, unmoved, made as a source picture of a shot not converted is (`held`); every other output as before.
  *
  * THE RECORD MAY GROW (analysis1 spec 6.3): frames no shot of it covers are a GAP, not analysed, shown at source
  * timing. A gap is decided as the producer reaches its frames, a frame at a time, only as far as its lead goes; an
@@ -27,8 +29,9 @@ export type Why = 'layers' | 'repeat' | 'homography' | 'behind' | 'unreadable' |
 export type Kind = 'pan' | 'zoom' | 'source'
 
 /** A shot as the queue needs it: frames a .. b of the range (inclusive), its outputs, what it wants; `gap`: frames not
- * analysed; `entry`: the record's shot it is (its tracks, for the engine). */
-export type QShot = { a: number, b: number, first: number, outputs: number, wants: Mode, why?: Why, kind: Kind, gap?: true, entry?: Shot }
+ * analysed; `entry`: the record's shot it is (its tracks, for the engine); `held`: the outputs the record holds (their
+ * global indices), shown as their source frames when the shot is converted. */
+export type QShot = { a: number, b: number, first: number, outputs: number, wants: Mode, why?: Why, kind: Kind, gap?: true, entry?: Shot, held?: Set<number> }
 
 /** The timeline the queue plays: the shots in order, gaps included, covering the range; source frames an output ([p,
  * q]: 2 / 5), the output rate and the range's frames. */
@@ -57,6 +60,8 @@ export type Picture = {
   when?: Now
   /** the first output of a moved shot on trial: made before the shot is committed, kept when it is */
   trial?: boolean
+  /** a source picture of one output that the record holds, in a converted shot */
+  held?: true
   /** drawn at a refresh, and how many of its outputs were on the screen at a refresh of their own (ahead2) */
   drawn?: boolean
   seen?: number
@@ -89,7 +94,7 @@ export const COSTS = { read: 25, pan: 12, zoom: 20, source: 6 }
  * makes a new one) and the cost of an output of its kind then. */
 export type Decision = { shot: number, a: number, wants: Mode, outputs: number, mode: Mode, why?: Why, at: number, slack: number, need?: number, epoch: number, cost?: number }
 
-export type ShotCount = { late: number, dropped: number, unreadable: number, shown: number }
+export type ShotCount = { late: number, dropped: number, unreadable: number, shown: number, held: number }
 
 export type Queue = {
   t: Timeline
@@ -105,7 +110,7 @@ export type Queue = {
   low: number
   /** the next shot to decide; a converted shot on trial: its first output's frames are read before it is committed */
   shot: number
-  trial?: { shot: number, pictures: Picture[] }
+  trial?: { shot: number, pictures: Picture[], at: number }
   /** the next frame to read (-1: none since a seek: the first read starts where the first picture needs) and the
    * lowest frame still in the store */
   read: number
@@ -122,7 +127,7 @@ export type Queue = {
   /** `shown`: outputs on the screen at a refresh while due; `between`: outputs due between two refreshes whose picture
    * was on the screen then or reached it at the next one; `passed`: outputs due between two refreshes whose picture,
    * made in time, was replaced before any refresh showed it (the display refreshes slower than the outputs come) */
-  totals: { late: number, dropped: number, unreadable: number, shown: number, between: number, passed: number, latest: number, made: number, reads: number }
+  totals: { late: number, dropped: number, unreadable: number, shown: number, between: number, passed: number, latest: number, made: number, reads: number, held: number }
   /** the outputs seen at a refresh (the display shows them), the last counted */
   seen: number
   /** the gap being decided (q.shot): the next of its outputs to show; and the entries kept for the next seek */
@@ -156,7 +161,7 @@ export const qshotOf = (s: Shot): QShot => {
   if (s.verdict !== 'moved') return { ...base, wants: 'source', why: s.verdict, kind: 'source' }
   const m = s.moved!
   if (m.tracks.some((t) => t.model === 'homography')) return { ...base, wants: 'source', why: 'homography', kind: 'source' }
-  return { ...base, wants: 'convert', kind: m.tracks[m.lead]!.model === 'translation' ? 'pan' : 'zoom' }
+  return { ...base, wants: 'convert', kind: m.tracks[m.lead]!.model === 'translation' ? 'pan' : 'zoom', ...(m.held?.length && { held: new Set(m.held.map((h) => s.first + h.k)) }) }
 }
 
 const gapOf = (a: number, b: number, frames: number, step: Fraction): QShot =>
@@ -223,7 +228,8 @@ export const shotAt = (t: Timeline, k: number) => {
 
 /** A shot's pictures in a mode, from output `from` on. A converted output reads frames within FAR of its time (the
  * fill's reach; frame n and the brackets lie inside it), one more each side for the doubles; a source picture reads
- * its frame, render.nearest of each output's time, clamped to the shot. */
+ * its frame, render.nearest of each output's time, clamped to the shot. Converted, an output the record holds is a
+ * source picture of that output alone, `held`. */
 export const picturesOf = (t: Timeline, i: number, mode: Mode, from = 0, to = Infinity): Picture[] => {
   const s = t.shots[i]!
   const count = s.b - s.a + 1
@@ -233,7 +239,10 @@ export const picturesOf = (t: Timeline, i: number, mode: Mode, from = 0, to = In
     // up to `to`, and on to the end of the frame shown there
     if (k >= to && (mode === 'convert' || out.at(-1)?.frame !== s.a + Math.min(count - 1, Math.floor((k * p) / q - s.a + 0.5)))) break
     const local = (k * p) / q - s.a
-    if (mode === 'convert') {
+    if (mode === 'convert' && s.held?.has(k)) {
+      const n = s.a + Math.min(count - 1, Math.floor(local + 0.5))
+      out.push({ shot: i, k0: k, k1: k + 1, lo: n, hi: n, kind: 'source', frame: n, state: 'todo', held: true })
+    } else if (mode === 'convert') {
       const lo = s.a + Math.max(0, Math.ceil(local - FAR) - 1), hi = s.a + Math.min(count - 1, Math.floor(local + FAR) + 1)
       out.push({ shot: i, k0: k, k1: k + 1, lo, hi, kind: s.kind, state: 'todo' })
     } else {
@@ -247,7 +256,7 @@ export const picturesOf = (t: Timeline, i: number, mode: Mode, from = 0, to = In
 }
 
 const countOf = (q: Queue, shot: number) => {
-  if (!q.counts.has(shot)) q.counts.set(shot, { late: 0, dropped: 0, unreadable: 0, shown: 0 })
+  if (!q.counts.has(shot)) q.counts.set(shot, { late: 0, dropped: 0, unreadable: 0, shown: 0, held: 0 })
   return q.counts.get(shot)!
 }
 
@@ -256,7 +265,7 @@ export const queueOf = (t: Timeline, tune: Partial<Tune> = {}, costs: Costs = {}
   const q: Queue = {
     t, tune: { ...TUNE, ...tune }, costs: { ...costs }, measures: {}, epoch: 0, pictures: [], next: 0, low: 0, shot: 0,
     read: -1, from: 0, unreadable: new Set(), free: [], head: 0, count: 0, decisions: [], counts: new Map(),
-    totals: { late: 0, dropped: 0, unreadable: 0, shown: 0, between: 0, passed: 0, latest: 0, made: 0, reads: 0 }, seen: -1,
+    totals: { late: 0, dropped: 0, unreadable: 0, shown: 0, between: 0, passed: 0, latest: 0, made: 0, reads: 0, held: 0 }, seen: -1,
     pending: [], entries: { taken: 0, kept: 0 },
   }
   seek(q, 0)
@@ -341,6 +350,10 @@ const resolve = (q: Queue, p: Picture, state: 'made' | 'missing' | 'dropped', c:
     return
   }
   q.totals.made++
+  if (p.held) {
+    n.held += counted(q, p)
+    q.totals.held += counted(q, p)
+  }
   p.at = c.now
   p.when = { ...c }
   if (!c.playing) return
@@ -398,6 +411,17 @@ const decide = (q: Queue, shot: number, mode: Mode, c: Now, why?: Why, slack = I
   q.shot = shot + 1
 }
 
+/** Held outputs before a converted shot's first converted one that its trial makes too (each holds a slot until the
+ * shot is decided). */
+export const TRIAL_HELD = 4
+
+/** A trial given up: the slots of the pictures it made, back. */
+const trialFree = (q: Queue) => {
+  for (const p of q.trial!.pictures) {
+    if (p.trial && p.slot !== undefined && p.state === 'made') { q.free.push(p.slot); p.slot = undefined }
+  }
+}
+
 const missingIn = (q: Queue, p: Picture) => {
   for (let f = p.lo; f <= p.hi; f++) if (q.unreadable.has(f)) return true
   return false
@@ -410,7 +434,8 @@ export const TAIL = 16
 
 const readJob = (q: Queue, to: number, lo: number): Job => {
   const seek = q.read < 0
-  if (seek) { q.read = lo; q.from = lo }
+  // (a held output's picture reads its frame alone: the converted one after it reads frames before it)
+  if (seek) { q.read = q.from = Math.min(lo, lowest(q)) }
   // near the end, the rest of the stream in one read when the store holds it with what is still to be made
   const end = q.t.shots.at(-1)!.b
   if (to >= end - TAIL && end <= lowestOr(q, lo) + q.tune.layers - 1) to = end
@@ -419,10 +444,25 @@ const readJob = (q: Queue, to: number, lo: number): Job => {
 
 const lowestOr = (q: Queue, lo: number) => Math.min(lo, lowest(q))
 
-/** The lowest frame a picture not made yet may read: the next to make, the shot on trial, or the next shot's first. */
+/** The lowest frame a picture not made yet may read: the next to make, the shot on trial, or the next shot's first. A
+ * held output's picture reads its frame alone, later than the converted output after it reads: the pictures are read
+ * on to the first that is not held. */
 const lowest = (q: Queue) => {
-  for (let i = q.next; i < q.pictures.length; i++) if (q.pictures[i]!.state === 'todo') return q.pictures[i]!.lo
-  if (q.trial) return q.trial.pictures[0]!.lo
+  let lo = Infinity
+  for (let i = q.next; i < q.pictures.length; i++) {
+    const p = q.pictures[i]!
+    if (p.state !== 'todo') continue
+    lo = Math.min(lo, p.lo)
+    if (!p.held) return lo
+  }
+  if (q.trial) {
+    for (const p of q.trial.pictures) {
+      if (p.state === 'made') continue
+      lo = Math.min(lo, p.lo)
+      if (!p.held) return lo
+    }
+  }
+  if (lo < Infinity) return lo
   const s = q.t.shots[q.shot]
   if (s?.gap && q.gapAt !== undefined) return s.a + Math.min(s.b - s.a, Math.floor(timeOf(q.gapAt, q.t.step) - s.a + 0.5))
   return s ? s.a : Infinity
@@ -449,28 +489,30 @@ export const next = (q: Queue, c: Now): Job => {
   const { lead } = q.tune
   for (;;) {
     if (q.trial) {
-      const { shot, pictures } = q.trial
-      const first = pictures[0]!
-      if (first.state === 'todo') {
+      const { shot, pictures, at } = q.trial
+      // its pictures up to its first converted output, in order (the held ones before it are source pictures)
+      const first = pictures.slice(0, at + 1).find((p) => p.state !== 'made')
+      if (first?.state === 'todo') {
         if (q.read < 0 || q.read <= first.hi) return readJob(q, first.hi, first.lo)
-        if (missingIn(q, first)) { decide(q, shot, 'source', c, 'unreadable'); continue }
+        if (missingIn(q, first)) { trialFree(q); decide(q, shot, 'source', c, 'unreadable'); continue }
         const slot = q.free.pop()
         if (slot === undefined) return idle(q)
         first.state = 'making'
         first.slot = slot
         return { do: 'make', picture: first, slot, epoch: q.epoch }
       }
-      if (first.state === 'making') return idle(q)
-      if (first.state === 'missing') { decide(q, shot, 'source', c, 'unreadable'); continue }
-      // its first output made: the rest projected at the cost this device just took
+      if (first?.state === 'making') return idle(q)
+      if (first?.state === 'missing') { trialFree(q); decide(q, shot, 'source', c, 'unreadable'); continue }
+      // its first converted output made: the rest projected at the cost this device just took
       const { worst, need } = project(q, pictures, c)
       if (worst < 0) {
-        q.free.push(first.slot!)
+        trialFree(q)
         decide(q, shot, 'source', c, 'behind', worst, need)
       } else {
-        first.trial = false
+        const tried = pictures.slice(0, at + 1)
+        for (const p of tried) p.trial = false
         decide(q, shot, 'convert', c, undefined, worst, need, pictures)
-        resolve(q, first, 'made', first.when!)
+        for (const p of tried) resolve(q, p, 'made', p.when!)
       }
       continue
     }
@@ -510,8 +552,12 @@ export const next = (q: Queue, c: Now): Job => {
     if (!pictures.length) { decide(q, q.shot, 'convert', c); continue }
     const { worst, need } = project(q, pictures, c, s.kind)
     if (worst < 0) { decide(q, q.shot, 'source', c, 'behind', worst, need); continue }
-    pictures[0]!.trial = true
-    q.trial = { shot: q.shot, pictures }
+    // the trial measures the shot's own kind: its first converted output, after the held outputs before it (at most
+    // TRIAL_HELD of them; else its first picture, as a shot with none)
+    const own = pictures.findIndex((p) => !p.held)
+    const at = own >= 0 && own <= TRIAL_HELD ? own : 0
+    for (const p of pictures.slice(0, at + 1)) p.trial = true
+    q.trial = { shot: q.shot, pictures, at }
   }
 }
 

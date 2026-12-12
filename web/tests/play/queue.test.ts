@@ -249,6 +249,96 @@ describe('the queue ahead of the play head', () => {
   })
 })
 
+// held1: a converted shot whose record holds outputs shows each as its source frame, unmoved; every other output as
+// before
+describe('held outputs of a converted shot', () => {
+  // shot 1: 240 outputs at 0.4 k - 0.4; the first, the last, two in a row (the second at the whole instant 40.0), one
+  // on each side of the whole instant 4.0 (k 11)
+  const HELD = [0, 10, 12, 100, 101, 239]
+  const withHeld = timelineOf([SHOTS[0]!, { ...SHOTS[1]!, held: HELD }, ...SHOTS.slice(2)])
+
+  it('its pictures: each held output a source picture of that output alone, its frame render.nearest\'s; the others as with none', () => {
+    const plain = picturesOf(t, 1, 'convert'), held = picturesOf(withHeld, 1, 'convert')
+    const s = withHeld.shots[1]!
+    expect(held).toHaveLength(plain.length)
+    held.forEach((p, j) => {
+      const k = p.k0 - s.first
+      if (!HELD.includes(k)) return expect(p).toEqual(plain[j])
+      const n = s.a + Math.min(s.b - s.a, Math.floor((p.k0 * 2) / 5 - s.a + 0.5))
+      expect(p).toEqual({ shot: 1, k0: p.k0, k1: p.k0 + 1, lo: n, hi: n, kind: 'source', frame: n, state: 'todo', held: true })
+    })
+    expect(held.filter((p) => p.held).map((p) => p.k0 - s.first)).toEqual(HELD)
+    // k 10 and 12 (3.6 and 4.4) sit beside the whole instant 4.0: frame 4 both
+    expect(held.filter((p) => p.held).map((p) => p.frame! - s.a)).toEqual([0, 4, 4, 40, 40, 95])
+    // a source picture of the same shot is the source's: no held mark
+    expect(picturesOf(withHeld, 1, 'source').some((p) => p.held)).toBe(false)
+  })
+
+  it('plays them: the shot converted, each held output shown as its source frame and counted, nothing late, no frame read twice', () => {
+    const a = simulate(t, { cost: fast }), b = simulate(withHeld, { cost: fast })
+    expect(rulesOf(b)).toEqual([])
+    expect(b.violations).toEqual([])
+    expect(b.q.decisions.map((d) => d.mode)).toEqual(a.q.decisions.map((d) => d.mode))
+    expect(modeShown(b, 1)).toEqual(['convert'])
+    const s = withHeld.shots[1]!
+    const made = b.makes.flatMap((m) => (m.job.do === 'make' && m.job.picture.shot === 1 ? [m.job.picture] : []))
+    expect(made.filter((p) => p.held).map((p) => [p.k0 - s.first, p.kind])).toEqual(HELD.map((k) => [k, 'source']))
+    expect(made.filter((p) => !p.held).every((p) => p.kind === 'pan')).toBe(true)
+    expect(made).toHaveLength(s.outputs)
+    expect([b.q.totals.held, b.q.counts.get(1)!.held]).toEqual([6, 6])
+    expect([a.q.totals.held, a.q.counts.get(1)!.held]).toEqual([0, 0])
+    expect([b.q.totals.late, b.q.totals.dropped]).toEqual([0, 0])
+    // the reads are the same with and without: a held picture reads a frame the converted ones read already
+    expect(b.reads.map((r) => [r.from, r.to])).toEqual(a.reads.map((r) => [r.from, r.to]))
+  })
+
+  it('its trial measures the shot\'s own kind when its first outputs are held: the first converted output, made with them', () => {
+    const three = timelineOf([SHOTS[0]!, { ...SHOTS[1]!, held: [0, 1, 2] }, ...SHOTS.slice(2)])
+    // a pan of 13 ms: real time only once its cost is the one measured (the default for a kind not measured is 12)
+    let pans = 0
+    const r = simulate(three, { cost: (job) => (job.do === 'make' && job.picture.kind === 'pan' ? (pans++, 5) : fast(job)) })
+    expect(rulesOf(r)).toEqual([])
+    const d = r.q.decisions.find((x) => x.shot === 1)!
+    expect(d.mode).toBe('convert')
+    // the cost the decision rested on is the pan's, measured on the trial
+    expect(d.cost).toBe(5)
+    expect(pans).toBeGreaterThan(0)
+    expect(r.q.totals.held).toBe(3)
+    expect(r.q.totals.late).toBe(0)
+  })
+
+  it('a trial given up gives back the slots of the held outputs it made', () => {
+    let first = true
+    const slowFirst = (job: Job) => {
+      if (job.do !== 'make' || job.picture.shot !== 1 || job.picture.kind !== 'pan' || !first) return fast(job)
+      first = false
+      return 300
+    }
+    const two = timelineOf([SHOTS[0]!, { ...SHOTS[1]!, held: [0, 1] }, ...SHOTS.slice(2)])
+    const r = simulate(two, { cost: slowFirst })
+    expect(rulesOf(r)).toEqual([])
+    expect(r.q.decisions.find((x) => x.shot === 1)).toMatchObject({ mode: 'source', why: 'behind' })
+    expect(r.q.totals.held).toBe(0)
+    // every slot back at the end
+    expect(r.q.free.length).toBe(r.q.tune.slots)
+    expect(r.q.totals.late).toBe(0)
+  })
+
+  it('a seek onto a held output lands on its picture, and the converted outputs after it read every frame they need', () => {
+    const s = withHeld.shots[1]!
+    for (const k of [100, 10, 0]) {
+      const to = dueOf(withHeld, s.first + k) + 3
+      const r = simulate(withHeld, { cost: fast, events: [{ at: 1500, do: 'seek', to }] })
+      expect(rulesOf(r)).toEqual([])
+      expect(r.violations).toEqual([])
+      const first = r.shown.find((x) => x.epoch === 2)!
+      expect([first.picture.k0, first.picture.held]).toEqual([s.first + k, true])
+      expect(r.q.decisions.filter((x) => x.shot === 1).map((x) => x.mode)).toEqual(['convert', 'convert'])
+      expect(r.q.totals.late).toBe(0)
+    }
+  })
+})
+
 describe('the pictures of the reference episode', () => {
   const record = parse(recordText('ep'))
   const tl = ofRecord(record)

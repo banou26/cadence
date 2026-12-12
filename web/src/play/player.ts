@@ -14,6 +14,7 @@ import type { SoundClock } from './clock.ts'
 import type { SoundOut } from './sound.ts'
 import type { Heard } from './speaker.ts'
 import type { Mode as YieldMode } from '../analyse/yield.ts'
+import type { Values } from './setting.ts'
 
 import { open } from '../device.ts'
 import { H, W } from '../host.ts'
@@ -28,7 +29,9 @@ import { submitter, tally } from '../submit.ts'
 import { monotonic, soundClock } from './clock.ts'
 import { holdOf } from '../analyse/yield.ts'
 import { cached, feedOfMkv } from './mkv.ts'
-import { dueOf, enter, made, next, outputAt, outputs, queueOf, readDone, ready, refresh, seek, slackOf, timelineOf } from './queue.ts'
+import { dueOf, enter, made, next, outputAt, outputs, queueOf, readDone, ready, refresh, seek, since, slackOf, switchTo, timelineOf } from './queue.ts'
+import { edgeLine } from './say.ts'
+import { choicesOf, playOf, settingLine, START } from './setting.ts'
 import { soundOut } from './sound.ts'
 import { trackOf } from './track.ts'
 
@@ -56,6 +59,9 @@ export type Options = {
    * and dropped outputs so far (and again when they grow); `yields` the rule's mode */
   hold?: (hold: boolean, late: number) => void
   yields?: YieldMode
+  /** (flags1 F3) the page's values of the setting (START when absent): every attempt of the record decided again under
+   * them; a file played with no record (`index` given) has no setting */
+  values?: Values
 }
 
 const r3 = (x: number) => Math.round(x * 1000) / 1000
@@ -65,7 +71,10 @@ export const videoIndex = (x: Index): Index => ({ codec: x.codec, priv: x.priv, 
 
 export const player = async (o: Options) => {
   const record = parse(o.record)
-  const t = timelineOf(record)
+  // (flags1 F3) what plays: the record's shots under the page's values; a file with no record has none to choose
+  const plain = o.index !== undefined
+  let play = playOf(record, o.values ?? START)
+  const t = timelineOf({ ...record, shots: play.shots })
   const g = await open(o.power ?? 'default')
   const { device } = g
   const e = await engine(g, 'tab')
@@ -401,12 +410,14 @@ export const player = async (o: Options) => {
     requestAnimationFrame(tick)
   }
 
-  const seekTo = (to: number) => {
-    dueBefore += dueNow()
+  // a seek, or (`of`) a switch of the setting: its shots rebuilt and the counts started again (src/play/queue.ts switchTo)
+  const seekTo = (to: number, of?: (s: Shot) => Shot) => {
+    dueBefore = of ? 0 : dueBefore + dueNow()
     clock.hold()
     clock.set(to)
     lastNow = to
-    seek(q, to)
+    if (of) switchTo(q, of, to)
+    else seek(q, to)
     prepared = -1
     buffering = true
     seeks.push({ to, at: performance.now() })
@@ -424,12 +435,18 @@ export const player = async (o: Options) => {
     // a source frame lasts 41.7 ms of media time
     const frames = played / frameMs
     const perFrame = (x: number) => (frames ? r3(x / frames) : 0)
+    const counts = since(q)
     return {
       info: g.info, power: g.power, outputs: outputs(t), media: r3(clock.now()), playing: clock.running(), buffering, ended,
-      head: q.head, due: dueBefore + dueNow(), totals: { ...q.totals, latest: r3(q.totals.latest) },
-      fellBack: q.decisions.filter((x) => x.wants === 'convert' && x.mode === 'source').map((x) => ({ shot: x.shot, a: x.a, why: x.why, slack: r3(x.slack), need: x.need && r3(x.need) })),
-      converted: q.decisions.filter((x) => x.mode === 'convert' && x.outputs > 0).map((x) => x.shot),
-      convertedAt: q.decisions.filter((x) => x.mode === 'convert' && x.outputs > 0).map((x) => x.a),
+      // the play's counts from the last switch of the setting (all of them before any)
+      head: q.head, due: dueBefore + dueNow(), totals: { ...counts.totals, latest: r3(counts.totals.latest) },
+      fellBack: counts.decisions.filter((x) => x.wants === 'convert' && x.mode === 'source').map((x) => ({ shot: x.shot, a: x.a, why: x.why, slack: r3(x.slack), need: x.need && r3(x.need) })),
+      converted: counts.decisions.filter((x) => x.mode === 'convert' && x.outputs > 0).map((x) => x.shot),
+      convertedAt: counts.decisions.filter((x) => x.mode === 'convert' && x.outputs > 0).map((x) => x.a),
+      // (flags1 F3) the page's values as played, the setting's words and numbers for the whole record (none with no
+      // record), and the epoch of the last switch
+      values: play.values, switched: q.switched.epoch,
+      setting: plain ? undefined : [settingLine(record, play.values, play.numbers), edgeLine(record)].filter(Boolean).join('; '),
       // a record that grows: entries taken in their place, and kept for the next seek
       entries: { ...q.entries, pending: q.pending.length },
       // the last decisions, with their epoch and the cost they rested on
@@ -501,12 +518,26 @@ export const player = async (o: Options) => {
     seek: seekTo,
     /** an entry of a record that grows (src/play/queue.ts `enter`) */
     enter: (s: Shot) => {
-      const as = enter(q, s)
+      const as = enter(q, play.of(s))
       const w = wake
       wake = undefined
       w?.()
       return as
     },
+    /** (flags1 F3) a switch of the setting: every shot decided again under `values`, rebuilt in place, and a seek to the
+     * play head (paused stays paused); the counts start again */
+    set: (values: Values) => {
+      play = playOf(record, values)
+      seekTo(clock.now(), play.of)
+      const w = wake
+      wake = undefined
+      w?.()
+    },
+    /** the values the select offers for the record (none for a file with no record) */
+    choices: plain ? [] : choicesOf(record),
+    values: () => play.values,
+    /** each shot of the timeline that is not a gap as it plays now: [first frame, wants, kind, held outputs (global)] */
+    plan: () => t.shots.filter((s) => !s.gap).map((s) => [s.a, s.wants, s.kind, [...(s.held ?? [])]] as const),
     stats,
     settled,
     shot: (i: number) => ({ ...t.shots[i]!, count: q.counts.get(i) }),

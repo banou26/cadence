@@ -9,6 +9,7 @@ import type { Power } from '../device.ts'
 import type { Heard } from './speaker.ts'
 import type { Shot } from '../record/index.ts'
 import type { Mode as YieldMode } from '../analyse/yield.ts'
+import type { Value, Values } from './setting.ts'
 
 import { parse, stringify, withShot } from '../record/index.ts'
 import { fileBytes, indexOf, plainOf, urlBytes } from './mkv.ts'
@@ -17,7 +18,11 @@ import { player } from './player.ts'
 export type In =
   /** `hold`: no picture is made before `known` (the analyst's store has answered), or HOLD ms */
   /** `record` absent: the file played as the original (src/play/mkv.ts plainOf) */
-  | { type: 'open', file?: File, url?: string, record?: string, canvas?: OffscreenCanvas, power?: Power, tune?: Partial<Tune>, capture?: { from: number, to: number, label: string }, every?: number, rate?: number, hold?: boolean, yields?: YieldMode }
+  /** `values`: the page's values of the setting (src/play/setting.ts; START when absent) */
+  | { type: 'open', file?: File, url?: string, record?: string, canvas?: OffscreenCanvas, power?: Power, tune?: Partial<Tune>, capture?: { from: number, to: number, label: string }, every?: number, rate?: number, hold?: boolean, yields?: YieldMode, values?: Values }
+  /** (flags1 F3) a switch of the setting: every shot decided again and a seek to the play head; `plan`: the shots as
+   * they play now, answered by `plan` */
+  | { type: 'setting', values: Values } | { type: 'plan', id: number }
   | { type: 'known' }
   /** ahead2: the analyst's end of a channel between the two workers: the player tells it when to hold (posted before
    * `open`; src/analyse/yield.ts) */
@@ -34,7 +39,10 @@ export type In =
 
 export type Out =
   | { type: 'progress', what: string, done: number }
-  | { type: 'opened', duration: number, outputs: number, info: unknown, sound: Player['sound'] }
+  /** `choices`: the setting's values the select offers for the record (none for a file with no record), `value` the one
+   * played */
+  | { type: 'opened', duration: number, outputs: number, info: unknown, sound: Player['sound'], choices: Value[], value: Value }
+  | { type: 'plan', id: number, plan: ReturnType<Player['plan']> }
   /** the file's video index, the moment it is read (the page hands it to the analyst) */
   | { type: 'index', index: Index }
   | { type: 'stats', id?: number, stats: ReturnType<Player['stats']>, settled?: Awaited<ReturnType<Player['settled']>>, perShot?: ReturnType<Player['perShot']>, rebuilt?: number }
@@ -81,6 +89,8 @@ export const serve = (post: (m: Out, transfer?: Transferable[]) => void) => {
   const answered = new Promise<void>((r) => { known = r })
   // the analyst's port, when one runs beside: { hold, late } the moment the player's answer changes
   let analyst: MessagePort | undefined
+  // the page's values of the setting: a player started again after a lost device plays under them too
+  let values: Values | undefined
   const grown = (record: string) => {
     if (!entries.length) return record
     let r = parse(record)
@@ -104,6 +114,7 @@ export const serve = (post: (m: Out, transfer?: Transferable[]) => void) => {
       indexed: (index) => { if (!told) { told = true; post({ type: 'index', index }) } },
       ...(m.hold && { before: Promise.race([answered, new Promise((r) => setTimeout(r, HOLD))]) }),
       ...(analyst && { hold: (hold: boolean, late: number) => analyst?.postMessage({ hold, late }), yields: m.yields }),
+      values,
     })
     // the entries that came while it opened
     for (const e of entries.slice(given)) q.enter(e)
@@ -132,8 +143,9 @@ export const serve = (post: (m: Out, transfer?: Transferable[]) => void) => {
     try {
       if (m.type === 'open') {
         const bytes = m.file ? fileBytes(m.file) : await urlBytes(m.url!)
+        values ??= m.values
         const q = await start(m, bytes)
-        post({ type: 'opened', duration: q.duration, outputs: q.timeline.shots.at(-1)!.first + q.timeline.shots.at(-1)!.outputs, info: q.stats().info, sound: q.sound })
+        post({ type: 'opened', duration: q.duration, outputs: q.timeline.shots.at(-1)!.first + q.timeline.shots.at(-1)!.outputs, info: q.stats().info, sound: q.sound, choices: q.choices, value: q.values().value })
         timer = setInterval(() => { if (p) post({ type: 'stats', stats: p.stats(), rebuilt }) }, m.every ?? 500)
       } else if (m.type === 'play') { playing = true; p?.play() }
       else if (m.type === 'pause') { playing = false; p?.pause() }
@@ -145,6 +157,8 @@ export const serve = (post: (m: Out, transfer?: Transferable[]) => void) => {
       else if (m.type === 'speaker') { port = m.port; p?.attachSound(port) }
       else if (m.type === 'heard') { heard = m.heard; p?.heard(heard) }
       else if (m.type === 'seek') p?.seek(m.ms)
+      else if (m.type === 'setting') { values = m.values; p?.set(m.values) }
+      else if (m.type === 'plan') post({ type: 'plan', id: m.id, plan: p?.plan() ?? [] })
       else if (m.type === 'stats') {
         // while a lost device's player is started again, the answer waits for the new one
         for (let i = 0; !p && i < 600; i++) await new Promise((r) => setTimeout(r, 50))

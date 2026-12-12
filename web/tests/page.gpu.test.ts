@@ -185,6 +185,31 @@ describe.skipIf(!have)('the owner\'s page where it cannot go on', () => {
     }
   })
 
+  // held1: the reference's record of the episode under the default given with it: the page names its run and policy and
+  // counts the outputs held (shot 45 holds two, 225.9 and 226.1 s into the film)
+  it('the episode with its record under the default: the run and the policy said, the two held outputs of shot 45 counted', { timeout: 180_000 }, async () => {
+    const p = await open()
+    try {
+      await give(p, [realpathSync(`${GOLDEN}/ep.mkv`), join(import.meta.dirname, 'golden', 'record-ep-default.json')])
+      await until(p, '#numbers', /^ready$|outputs due/)
+      // to 224 s (shot 44), then 8 s of play
+      await p.evaluate(() => {
+        const bar = document.getElementById('seek') as HTMLInputElement
+        bar.value = '224000'
+        bar.dispatchEvent(new Event('change'))
+      })
+      await p.waitForTimeout(1500)
+      await p.click('#toggle')
+      const line = await until(p, '#numbers', /outputs held 2\)/, 30_000)
+      writeResult('page-held.json', { line })
+      expect(line).toMatch(/shots converted \d+ \(outputs held 2\), fallen back 0, /)
+      expect(line).toContain('record: run 1908-20261212-1315-mushoku-tensei-s2-01-0000-whole-episode-6ba9f99-default, made under the policy every check skip, the edge from 8 px, the original past 50% held; ')
+      expect(line).toMatch(/late 0 /)
+    } finally {
+      await p.close()
+    }
+  })
+
   it('a record of another file given with the episode: said, not used; the episode is analysed', { timeout: 120_000 }, async () => {
     const p = await open()
     try {

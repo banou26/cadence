@@ -1,8 +1,11 @@
 import type { In, Out } from '../src/play/worker.ts'
 import type { Power } from '../src/device.ts'
 import type { Tune } from '../src/play/queue.ts'
+import type { Shot } from '../src/record/index.ts'
 
 import { H, W } from '../src/host.ts'
+import { parse, stringify } from '../src/record/index.ts'
+import { instantsOf, stepOf } from '../src/record/timeline.ts'
 import { BT709 } from '../src/source/host.ts'
 import recordEp from '../tests/golden/record-ep.json?raw'
 import { serve } from '../src/play/worker.ts'
@@ -100,6 +103,23 @@ export type PlayPlan = {
   pauses?: { times: number, every: number, hold: number }
   /** the page hidden (another tab in front) from `at` ms of play for `ms` */
   hide?: { at: number, ms: number }
+  /** (held1) the record's own text (a record in git, not under /golden/) */
+  recordText?: string
+  /** (held1) the record changed before it is played: the moved shot whose first frame is `a` holds the outputs `held`
+   * (in the shot, 0 its first, at their own instants), or, with `repeat`, is not converted at all */
+  edit?: { a: number, held?: number[], repeat?: boolean }
+}
+
+/** The record with `edit` made (PlayPlan.edit). */
+const edited = (text: string, edit: NonNullable<PlayPlan['edit']>) => {
+  const r = parse(text)
+  const i = r.shots.findIndex((s) => s.frames[0] === edit.a)
+  const s = r.shots[i]!
+  if (s.verdict !== 'moved') throw new Error(`edit: the shot at ${edit.a} is not moved`)
+  const ts = instantsOf(s.frames[0], s.first, s.outputs, stepOf(r.fpsIn, r.fpsOut))
+  const shot: Shot = edit.repeat ? { frames: s.frames, first: s.first, outputs: s.outputs, verdict: 'repeat' }
+    : { ...s, moved: { ...s.moved!, held: (edit.held ?? []).map((k) => ({ k, t: ts[k]!, why: 'made up (held1)' })) } }
+  return stringify({ ...r, shots: r.shots.map((x, j) => (j === i ? shot : x)) })
 }
 
 const post = async (name: string, body: string) => {
@@ -127,7 +147,8 @@ export const playRun = async (plan: PlayPlan) => {
   for (const old of document.querySelectorAll('canvas')) old.remove()
   const canvas = plan.canvas ?? true ? freshCanvas() : undefined
   const opened = c.until((m) => m.type === 'opened', 600_000)
-  const record = plan.record ? await (await fetch(`/golden/${plan.record}`)).text() : recordEp
+  const given = plan.recordText ?? (plan.record ? await (await fetch(`/golden/${plan.record}`)).text() : recordEp)
+  const record = plan.edit ? edited(given, plan.edit) : given
   c.send({ type: 'open', url: `/golden/${plan.file ?? 'ep.mkv'}`, record, canvas, power: plan.power, tune: plan.tune, capture: plan.capture, every: 1000, rate: plan.rate }, canvas ? [canvas] : [])
   const o0 = performance.now()
   const open = await opened as Extract<Out, { type: 'opened' }>

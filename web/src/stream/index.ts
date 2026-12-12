@@ -1,6 +1,6 @@
-import type { CadenceEvent, Input, Output, Picture, PlaybackOutput } from './messages.js'
+import type { CadenceEvent, CadenceMode, Input, Output, Picture, PlaybackOutput } from './messages.js'
 
-export type { CadenceEvent, PlaybackOutput } from './messages.js'
+export type { CadenceEvent, CadenceMode, PlaybackOutput } from './messages.js'
 
 export type CadenceOptions = {
   /** The media element remains in charge of its picture, sound, timing and controls. */
@@ -11,11 +11,14 @@ export type CadenceOptions = {
   workerUrl: string | URL
   /** URL of the optional WebAssembly decoder for HEVC or when WebCodecs cannot provide the required I420 planes. */
   decoderUrl?: string | URL
+  /** Initial display mode. Defaults to auto. */
+  mode?: CadenceMode
   /** Receive live decisions and the reason for a fallback. No file or network access is required. */
   onEvent?: (event: CadenceEvent) => void
 }
 
 export type CadenceStats = {
+  mode: CadenceMode
   runs: number, fragments: number, bytes: number, shots: number, approved: number, held: number,
   received: number, shown: number, expired: number, discarded: number, queued: number, visible: boolean,
 }
@@ -23,6 +26,8 @@ export type CadenceStats = {
 export type Cadence = {
   /** Pass directly to the media player's onOutput. The player keeps ownership of every buffer. */
   onOutput: (output: PlaybackOutput) => void
+  /** Switch the picture at the current time without interrupting playback or starting another analysis. */
+  setMode: (mode: CadenceMode) => void
   /** A new snapshot. Shown counts unique pictures handed to the display, not video refreshes. */
   stats: () => CadenceStats
   /** Stop processing, release queued pictures and remove all listeners. Safe to call more than once. */
@@ -34,7 +39,7 @@ const MAX_PICTURES = 24
 
 /** Analyse the player's remuxed video as it arrives. The worker and optional decoder are the only assets.
  * The host keeps its media clock and source. No analysis is loaded from storage. */
-export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent }: CadenceOptions): Cadence => {
+export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, mode = 'auto' }: CadenceOptions): Cadence => {
   const doc = video.ownerDocument
   const queue: Picture[] = []
   const totals = { runs: 0, fragments: 0, bytes: 0, shots: 0, approved: 0, held: 0, received: 0, shown: 0, expired: 0, discarded: 0 }
@@ -83,11 +88,11 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent }:
     !doc.hidden && doc.pictureInPictureElement !== video && video.playbackRate > 0
   const clock = () => {
     ticked = performance.now()
-    send({ type: 'clock', epoch, time: video.currentTime, playing: playing(), rate: video.playbackRate })
+    send({ type: 'clock', epoch, time: video.currentTime, playing: playing(), rate: video.playbackRate, mode })
   }
   const draw = (wall: number) => {
     request = undefined
-    if (!worker || !playing()) { hide(); return }
+    if (!worker || !playing() || mode === 'original') { hide(); return }
     // Firefox can report one unchanged currentTime for two or three refreshes. Advance between readings
     // only after observing movement, by at most the last step and never farther than one source frame.
     const raw = video.currentTime
@@ -125,7 +130,14 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent }:
     if (worker) request = requestAnimationFrame(draw)
   }
   const wake = () => {
-    if (worker && request === undefined && playing()) request = requestAnimationFrame(draw)
+    if (worker && mode !== 'original' && request === undefined && playing()) request = requestAnimationFrame(draw)
+  }
+  const setMode = (value: CadenceMode) => {
+    if (closed || mode === value) return
+    mode = value
+    flush()
+    clock()
+    wake()
   }
   const protect = () => {
     if (protectedStream) return
@@ -135,6 +147,10 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent }:
   }
   const changed = (event: Event) => {
     if (event.type === 'encrypted' || video.mediaKeys) return protect()
+    if (event.type === 'timeupdate') {
+      if (worker && mode === 'original') clock()
+      return
+    }
     if (event.type === 'error' || event.type === 'emptied') {
       init = undefined
       stalled = false
@@ -149,7 +165,7 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent }:
     wake()
   }
   const events = ['playing', 'canplay', 'pause', 'ended', 'waiting', 'seeking', 'seeked', 'emptied', 'error',
-    'ratechange', 'enterpictureinpicture', 'leavepictureinpicture', 'encrypted']
+    'ratechange', 'enterpictureinpicture', 'leavepictureinpicture', 'encrypted', 'timeupdate']
   for (const name of events) video.addEventListener(name, changed)
   doc.addEventListener('visibilitychange', changed)
   const start = (pts: number, startTime: number) => {
@@ -226,5 +242,5 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent }:
     doc.removeEventListener('visibilitychange', changed)
     try { context?.transferFromImageBitmap(null) } catch { /* The canvas may have lost its context. */ }
   }
-  return { onOutput, stats: () => ({ ...totals, queued: queue.length, visible: !canvas.hidden }), destroy }
+  return { onOutput, setMode, stats: () => ({ ...totals, mode, queued: queue.length, visible: !canvas.hidden }), destroy }
 }

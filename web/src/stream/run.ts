@@ -36,7 +36,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
   let stream: Window | undefined
   let decoderUrl: string | undefined
   let offset = 0, next = 0, closed = false, scanned = false
-  let clock: Clock = { type: 'clock', epoch: 0, time: 0, playing: false, rate: 1 }
+  let clock: Clock = { type: 'clock', epoch: 0, time: 0, playing: false, rate: 1, mode: 'auto' }
   let analyst: Awaited<ReturnType<typeof measureOn>> | undefined
   let scanning: Gpu | undefined
   let ahead: ReturnType<typeof decodeAhead> | undefined
@@ -90,11 +90,13 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     try { await urgent } finally { urgent = undefined }
   }
   const render = task(async (s) => {
-    const { time, epoch, rate } = clock
+    const { time, epoch, rate, mode } = clock
     // The portable decoder may need to walk a long way from the previous key frame. Fill its source
     // textures early. Only the short display queue below can send pictures to the page.
     const lead = Math.max(1, rate) * (s.planes ? 3 : 1)
-    const plan = clock.playing ? plans.find((x) => x.end > time && x.start < time + lead) : undefined
+    const plan = clock.playing && mode !== 'original'
+      ? plans.find((x) => x.end > time && x.start < time + lead && (mode === 'auto' || !x.shot.moved?.held?.length))
+      : undefined
     if (current && (current.epoch !== epoch || current.plan !== plan)) {
       current.source.close()
       current = undefined

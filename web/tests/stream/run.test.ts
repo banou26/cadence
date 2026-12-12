@@ -1,4 +1,4 @@
-import type { Input, Output } from '../../src/stream/messages.ts'
+import type { Clock, Input, Output } from '../../src/stream/messages.ts'
 import type { Decision } from '../../src/stream/measure.ts'
 import type { Group } from '../../src/stream/window.ts'
 
@@ -27,7 +27,7 @@ const start: Input = { type: 'start', pts: -10, from: 0, init: new ArrayBuffer(0
 const fragment = (first: number, count: number): Input => ({
   type: 'fragment', data: Uint8Array.from({ length: count }, (_, i) => i + first).buffer,
 })
-const clock = (epoch: number, time: number, playing = true): Input => ({ type: 'clock', epoch, time, playing, rate: 1 })
+const clock = (epoch: number, time: number, playing = true): Clock => ({ type: 'clock', epoch, time, playing, rate: 1, mode: 'auto' })
 const setup = (pts = start.pts) => {
   const sent: Output[] = []
   const run = session((message) => sent.push(message))
@@ -53,7 +53,9 @@ beforeEach(() => {
       const { first, last } = g
       if (!first) hooks.decision({
         first, last, reason: 'moved',
-        shot: { frames: [first, last], verdict: 'moved', first: 0, outputs: 59 },
+        shot: { frames: [first, last], verdict: 'moved', first: 0, outputs: 59, moved: {
+          tracks: [], lead: 0, tau: 0.02, held: [{ k: 20, t: 8, why: 'edge' }],
+        } },
       })
     },
   }))
@@ -83,7 +85,7 @@ it('coalesces appends during analysis, releases the scanner at end and still ren
   expect(mock.destroyed).toHaveBeenCalledExactlyOnceWith(1)
   expect(mock.open).toHaveBeenCalledOnce()
   expect(sent.filter((m) => m.type === 'shot')).toEqual([
-    { type: 'shot', start: 0, end: 1, converted: true, reason: 'moved', held: 0 },
+    { type: 'shot', start: 0, end: 1, converted: true, reason: 'moved', held: 1 },
   ])
   expect(mock.draw).not.toHaveBeenCalled()
   handle(clock(2, 0.5))
@@ -137,4 +139,18 @@ it('reports missing input or native planes without allocating a graphics device'
     type: 'original', reason: expect.stringContaining('optional decoder'),
   }))
   expect(mock.device).not.toHaveBeenCalled()
+})
+
+it('shows the whole original shot in strict mode if a single output is held', async () => {
+  const { handle, sent, frames } = setup()
+  handle({ ...clock(1, 0), mode: 'strict' })
+  handle(fragment(0, 73))
+  await vi.waitFor(() => expect(sent.some((m) => m.type === 'shot')).toBe(true))
+  expect(mock.begin).not.toHaveBeenCalled()
+  handle({ ...clock(2, 0), mode: 'original' })
+  expect(mock.begin).not.toHaveBeenCalled()
+  handle({ ...clock(3, 0), mode: 'auto' })
+  await vi.waitFor(() => expect(frames().length).toBeGreaterThan(0))
+  expect(frames().every((m) => m.epoch === 3)).toBe(true)
+  expect(mock.scan).toHaveBeenCalledOnce()
 })

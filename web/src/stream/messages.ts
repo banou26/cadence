@@ -12,7 +12,11 @@ export type CadenceEvent =
   | { type: 'original', reason: string }
   | { type: 'shot', start: number, end: number, converted: boolean, reason: string, held: number }
 
-export type Clock = { type: 'clock', epoch: number, time: number, playing: boolean, rate: number }
+/** Auto holds individual damaged pictures. Strict holds the entire affected shot. Original keeps analysing
+ * for comparison while showing only the host video. */
+export type CadenceMode = 'auto' | 'strict' | 'original'
+
+export type Clock = { type: 'clock', epoch: number, time: number, playing: boolean, rate: number, mode: CadenceMode }
 export type Input =
   | { type: 'start', init: ArrayBuffer, pts: number, from: number, decoderUrl?: string }
   | { type: 'fragment', data: ArrayBuffer }

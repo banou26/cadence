@@ -35,8 +35,8 @@ const RING_GROUPS = Math.ceil((8 * W) / 256)
 export const SLOTS = 32
 
 /** A move as render.wgsl's Move (36 words from `at`, through three views of one buffer): `rect` the output pixels it
- * shows when known (`shows` then reads it), `inner` a rectangle a zoom surely shows. */
-export const writeMove = (u: Uint32Array, f: Float32Array, i: Int32Array, at: number, m: Move, rect?: [number, number, number, number], inner?: [number, number, number, number]) => {
+ * shows when known (`shows` then reads it), `inner` a rectangle a zoom surely shows, `own` the lead's thin sides. */
+export const writeMove = (u: Uint32Array, f: Float32Array, i: Int32Array, at: number, m: Move, rect?: [number, number, number, number], inner?: [number, number, number, number], own = 0) => {
   const general = !m.translation
   u[at] = general ? 1 : 0
   u[at + 1] = m.y.whole ? 1 : 0
@@ -49,6 +49,7 @@ export const writeMove = (u: Uint32Array, f: Float32Array, i: Int32Array, at: nu
     i.set(inner, at + 6)
     u[at + 10] = 1
   }
+  u[at + 11] = own
   f.set(m.y.w, at + 12)
   f.set(m.x.w, at + 20)
   f.set(m.e, at + 28)
@@ -212,7 +213,7 @@ export const engine = async (g: Gpu, source: Source, table?: Float32Array, slots
       if (plan.candidates.length > CANDIDATES || plan.readings.length > READINGS) throw new Error('render: too many candidates or readings')
       u[4] = plan.candidates.length
       u[5] = plan.readings.length
-      writeMove(u, f, i, 8, plan.lead, plan.rect, plan.inner)
+      writeMove(u, f, i, 8, plan.lead, plan.rect, plan.inner, plan.own)
       plan.candidates.forEach((c, k) => {
         const at = 8 + MOVE_WORDS + k * CANDIDATE_WORDS
         u[at] = layerOf(base + c.m)

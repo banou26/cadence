@@ -1,7 +1,7 @@
-import { describe, expect, it } from 'vite-plus/test'
+import { describe, expect, it, vi } from 'vite-plus/test'
 
 import { H, W } from '../../src/host.ts'
-import { engine } from '../../src/render/index.ts'
+import { engine, engineBytes } from '../../src/render/index.ts'
 import { repairOf } from '../../src/source/host.ts'
 import { still, translation, zoom } from './plans.ts'
 import { encode, recorder } from './recorder.ts'
@@ -13,6 +13,29 @@ import { encode, recorder } from './recorder.ts'
 // tests/render.gpu.test.ts.
 
 const frame = (n: number) => Uint8Array.from({ length: 64 }, (_, i) => (n * 7 + i) & 255)
+
+it('the edge mask uses only the spare word of the lead move and clears on the next output', async () => {
+  const { g } = recorder()
+  const e = await engine(g, 'tab', undefined, 1)
+  const target = e.buffer(W * H * 4)
+  const writes = vi.spyOn(g.device.queue, 'writeBuffer')
+  try {
+    for (let n = 0; n < 12; n++) e.put(n, frame(n))
+    const plan = translation(4)
+    for (const own of [0, 5, 10, 0]) encode(g, e.output({ ...plan, own }, 0.01, target))
+    const words = writes.mock.calls.flatMap(([, at, data]) => at === 0 && data instanceof ArrayBuffer ? [new Uint32Array(data)] : [])
+    expect(words.map((w) => w[8 + 11])).toEqual([0, 5, 10, 0])
+    for (const w of words) {
+      w[8 + 11] = 0
+      expect(w).toEqual(words[0])
+    }
+    expect(e.bytes).toBe(engineBytes('tab', 1))
+  } finally {
+    writes.mockRestore()
+    target.destroy()
+    e.destroy()
+  }
+})
 
 describe('the player\'s path through the engine is the one recorded at dc008d6', () => {
   it('the tab\'s frames: a repair, 40 frames into 32 layers, every kind of output, slots past 32, a new shot, destroyed', async () => {

@@ -20,7 +20,7 @@ struct Move {
   kind: u32, wholeY: u32, wholeX: u32, known: u32,
   // inner: a lead that is not separable (a zoom) with a rectangle it surely shows in x0 .. y1: the border's passes
   // visit the frame less it (`known` stays 0: its pixels decide `shows` themselves)
-  baseY: i32, baseX: i32, x0: i32, x1: i32, y0: i32, y1: i32, inner: u32, pad1: u32,
+  baseY: i32, baseX: i32, x0: i32, x1: i32, y0: i32, y1: i32, inner: u32, own: u32,
   wy: array<f32, 8>, wx: array<f32, 8>, e: array<f32, 8>,
 }
 // a frame that may fill the border: mv moves it to the instant; judge reads frame n's pixels in it (M(m) M(n)^-1), from
@@ -339,6 +339,7 @@ const TALLY: u32 = 12u + 4u * 4u * OFFSETS;
 
 fn tallyAt(o: u32, s: u32) -> u32 { return 12u + 4u * (4u * o + s); }
 fn offsetOf(k: Candidate) -> u32 { return u32(k.m + 12); }
+fn keepsEdge(s: u32) -> bool { return (plan.lead.own & (1u << s)) != 0u; }
 
 // a double held as two float32: a >= b
 fn atLeast(ah: f32, al: f32, bh: f32, bl: f32) -> bool { return ah > bh || (ah == bh && al >= bl); }
@@ -435,9 +436,12 @@ fn need(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_index
   workgroupBarrier();
   let p = border(g.x + g.y * 65535u * 256u);
   if (p.x >= 0 && !shows(plan.lead, p.x, p.y)) {
-    var bits = 0u;
-    for (var c = 0u; c < plan.candidates; c++) { if (shows(plan.candidate[c].mv, p.x, p.y)) { bits |= 1u << offsetOf(plan.candidate[c]); } }
-    if (bits != 0u) { atomicOr(&wneed[sideOf(p.x, p.y)], bits); }
+    let s = sideOf(p.x, p.y);
+    if (!keepsEdge(s)) {
+      var bits = 0u;
+      for (var c = 0u; c < plan.candidates; c++) { if (shows(plan.candidate[c].mv, p.x, p.y)) { bits |= 1u << offsetOf(plan.candidate[c]); } }
+      if (bits != 0u) { atomicOr(&wneed[s], bits); }
+    }
   }
   workgroupBarrier();
   if (l < 4u) {
@@ -532,22 +536,27 @@ fn fill(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_index
   let p = border(g.x + g.y * 65535u * 256u);
   if (p.x >= 0 && !shows(plan.lead, p.x, p.y)) {
     let s = sideOf(p.x, p.y);
-    var v = vec3f(0.0);
-    var came = 0u;
-    var refused = 0u;
-    for (var c = 0u; c < plan.candidates; c++) {
-      let k = plan.candidate[c];
-      if (!shows(k.mv, p.x, p.y)) { continue; }
-      if (accepted(offsetOf(k), s)) {
-        v = movedAt(k.layer, k.mv, p.x, p.y);
-        came = u32(k.m + 64);
-        break;
-      }
-      refused |= 1u << offsetOf(k);
-    }
-    if (refused != 0u) { atomicOr(&wrefused, refused); }
     let i = u32(p.y) * W + u32(p.x);
-    sideV[i] = vec4f(v, bitcast<f32>(select(came << 8u, LEFT_OPEN, came == 0u)));
+    if (keepsEdge(s)) {
+      // The guard still reads this pixel, with no supplying frame and no LEFT_OPEN flag.
+      sideV[i] = vec4f(moved[i].rgb, 0.0);
+    } else {
+      var v = vec3f(0.0);
+      var came = 0u;
+      var refused = 0u;
+      for (var c = 0u; c < plan.candidates; c++) {
+        let k = plan.candidate[c];
+        if (!shows(k.mv, p.x, p.y)) { continue; }
+        if (accepted(offsetOf(k), s)) {
+          v = movedAt(k.layer, k.mv, p.x, p.y);
+          came = u32(k.m + 64);
+          break;
+        }
+        refused |= 1u << offsetOf(k);
+      }
+      if (refused != 0u) { atomicOr(&wrefused, refused); }
+      sideV[i] = vec4f(v, bitcast<f32>(select(came << 8u, LEFT_OPEN, came == 0u)));
+    }
   }
   workgroupBarrier();
   if (l == 0u) {

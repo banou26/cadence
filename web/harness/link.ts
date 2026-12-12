@@ -535,15 +535,20 @@ const linkOwnedBatch = async (power: Power, names: string[], batch: number) => {
 /** (link2, Part A 5) The texture test of _vote (`shown[1, 1] - shown[1, 0] > 2 tau`) on made-up frames where a point's
  * 3 x 3 range is EXACTLY f32(2 tau) (tau = 1/128: a bump of 1/64 in an f16 frame of 0.5, read by the identity at a
  * whole pixel) and, in another cell, one f16 ulp over it: the reference's strict rule shows the second only. */
-const linkTie = async (power: Power) => {
+const linkTie = async (power: Power, full = false) => {
   const g = await gpu(power)
   const frame = (bumps: [number, number, number][]) => {
+    if (full) {
+      const px = new Float32Array(1920 * 1080).fill(0.5)
+      for (const [x, y, v] of bumps) px[y * 1920 + x] = v + 2 ** -12
+      return storage(g.device, px)
+    }
     const px = new Uint16Array(1920 * 1080).fill(f16bits(0.5))
     for (const [x, y, v] of bumps) px[y * 1920 + x] = f16bits(v)
     return storage(g.device, px)
   }
   const a = frame([]), b = frame([[100, 100, 0.5 + 1 / 64], [322, 98, 0.5 + 1 / 64 + 2 ** -11]])
-  const card = await cardOn(g, [a, b], 1 / 128, () => new Float32Array(CELLS))
+  const card = await cardOn(g, [a, b], 1 / 128, () => new Float32Array(CELLS), undefined, undefined, full)
   const cells = new Float32Array(CELLS)
   cells[12 * 240 + 12] = 1
   cells[12 * 240 + 40] = 1

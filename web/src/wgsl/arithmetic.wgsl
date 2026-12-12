@@ -3,6 +3,7 @@
 
 override W: u32 = 1920u;
 override H: u32 = 1080u;
+override FULL_LUMA: bool = false;
 
 // A product the reference rounds before it adds is made as fma(a, b, zero), zero a uniform the compiler cannot fold:
 // the NVIDIA driver contracts a * b + c inside real shaders, which rounds once where the reference rounds twice.
@@ -31,6 +32,12 @@ fn div(a: f32, b: f32) -> f32 {
 
 fn luma(frame: ptr<storage, array<u32>, read>, x: u32, y: u32) -> f32 {
   let i = y * W + x;
+  if (FULL_LUMA) {
+    // The tab's luma is zero or normal in half precision (rgba.wgsl). Round away 13
+    // low bits, ties to even, keeping the f32 exponent including any carry.
+    let b = (*frame)[i];
+    return bitcast<f32>((b + 0xfffu + ((b >> 13u) & 1u)) & 0xffffe000u);
+  }
   let pair = unpack2x16float((*frame)[i >> 1u]);
   return select(pair.x, pair.y, (i & 1u) == 1u);
 }

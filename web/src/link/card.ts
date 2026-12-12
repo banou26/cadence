@@ -48,6 +48,8 @@ export const matrixWords = (m: Matrix) => {
 export type Parts = { sums: number[], counts: number[] }
 
 export type Card = Ops<number> & {
+  /** The luma buffers hold one float32 per pixel. The card rounds to half when reading them. */
+  fullLuma: boolean
   /** the region's cells read back */
   region: (r: number) => Promise<Float32Array>
   /** a region given by the host */
@@ -82,14 +84,15 @@ export type Card = Ops<number> & {
   destroy: () => void
 }
 
-/** The ops over `lum` (the linked frames' luma buffers, two halves a word) of a shot whose pairs' decisive cells are
+/** The ops over `lum` (two halves a word or, with `fullLuma`, the tab's float32 luma) of a shot whose pairs' decisive cells are
  * `decisive(q, k)` (f32, 135 x 240) with their sums. `tau` the shot's threshold. (wire3) `pace` waited on before each
  * submit (the player's word). */
-export const cardOn = async (g: Gpu, lum: GPUBuffer[], tau: number, decisive: (q: number, k: number) => Float32Array, batch = SLOTS, pace?: Pace) => {
+export const cardOn = async (g: Gpu, lum: GPUBuffer[], tau: number, decisive: (q: number, k: number) => Float32Array, batch = SLOTS, pace?: Pace, fullLuma = false) => {
   if (batch < 1 || batch > SLOTS) throw new Error(`_owned's batch ${batch}: 1 to ${SLOTS}`)
   const { device } = g
   const code = arithmetic + '\n' + voteWgsl
-  const pipes = Object.fromEntries(await Promise.all(['vote', 'reduce', 'total', 'owned', 'carry', 'keep', 'places', 'zero', 'arith'].map(async (e) => [e, await pipeline(device, e, code, {}, e)] as const))) as Record<string, GPUComputePipeline>
+  const constants: Record<string, number> = fullLuma ? { FULL_LUMA: 1 } : {}
+  const pipes = Object.fromEntries(await Promise.all(['vote', 'reduce', 'total', 'owned', 'carry', 'keep', 'places', 'zero', 'arith'].map(async (e) => [e, await pipeline(device, e, code, constants, e)] as const))) as Record<string, GPUComputePipeline>
   const mats = storage(device, MATS * 72)
   const parts = storage(device, SLOTS * GROUPS * 7 * 4)
   const counts = storage(device, SLOTS * 8 * 4)
@@ -203,6 +206,7 @@ export const cardOn = async (g: Gpu, lum: GPUBuffer[], tau: number, decisive: (q
   let temporary = false
   const votes = quickReadings()
   const ops: Card = {
+    fullLuma,
     decisive: (q, k) => {
       const key = `${q} ${k}`
       if (!decisiveIds.has(key)) {

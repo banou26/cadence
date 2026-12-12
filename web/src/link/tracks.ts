@@ -28,13 +28,13 @@ export const roundEven = (x: number) => {
   return Math.abs(x % 1) === 0.5 && r % 2 !== 0 ? r - 1 : r
 }
 
-/** The ops over `frames` (every frame's f16 luma buffer, two halves a word), their f32 luma (`_measure`'s, one buffer
+/** The ops over `frames` (the buffers used by `card`, read at half precision), their f32 luma (`_measure`'s, one buffer
  * a frame, 1920 x 1080), on `card` (link1's, made over the same frames); (wire3) the alignments' submits wait on `pace`
  * (the card's on its own). */
 export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: (q: number) => GPUBuffer, tau: number, pace?: Pace, times?: ReturnType<typeof alignmentTimes>) => {
   const { device } = g
   const code = arithmetic + '\n' + voteWgsl + '\n' + tracksWgsl
-  const make = (e: string) => pipeline(device, `tracks ${e}`, code, {}, e)
+  const make = (e: string) => pipeline(device, `tracks ${e}`, code, card.fullLuma ? { FULL_LUMA: 1 } : {}, e)
   const pipes = { strict: await make('strict'), free: await make('free'), quarter: await make('quarter'), level: await make('level'), cost: await make('cost'), held: await make('held'), times: await make('times') }
   const al = await alignOn(g, pace, times)
   const parts: GPUBuffer[] = []

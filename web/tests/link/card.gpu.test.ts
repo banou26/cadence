@@ -66,9 +66,9 @@ describe.for(['default', 'low-power'] as const)('_vote on %s', (power) => {
     expect(r.stats.longestGpu).toBeLessThan(100)
   })
 
-  it('a point whose 3 x 3 range is exactly 2 tau shows no texture; one an f16 ulp over it does', { timeout: 60_000 }, async () => {
-    const r = await call<{ vote: number[], shows: number, showsCount: number, area: number, uncaptured: string[] }>('linkTie', power)
-    writeResult(`link-tie-${power}.json`, r)
+  it.for([false, true])('only a range over 2 tau shows texture, rounded to f16 on read %s', { timeout: 60_000 }, async (full) => {
+    const r = await call<{ vote: number[], shows: number, showsCount: number, area: number, uncaptured: string[] }>('linkTie', power, full)
+    writeResult(`link-tie-${power}${full ? '-full' : ''}.json`, r)
     expect(r.uncaptured).toEqual([])
     expect([r.shows, r.showsCount, r.area]).toEqual([1, 1, 32])
     expect(r.vote[3]).toBe(1 / 32)

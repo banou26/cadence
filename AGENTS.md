@@ -54,6 +54,9 @@ Every frame also carries a shared shake of 0.1 to 0.6 px on ones.
 
 The owner plays games on this machine while agents work. When a game is running (`pgrep -f 'steamapp[s]/common'`:
 the brackets keep the check from matching the shell that runs it, which a plain `pgrep -f steamapps` always
-does; the Steam client alone, idle in the background, is not a game), keep at
+does; the Steam client alone, idle in the background, is not a game; AND a game installed outside Steam, which
+that check does not see: a Windows program run by Wine or Proton from outside `C:\windows`,
+`pgrep -fa '^[A-Za-z]:\\' | grep -vi ':\\windows\\'`; on 12 Dec 2026 a full test run started on the card a minute
+after the owner started such a game, and was stopped), keep at
 most three agents in flight, one job per agent, and make sure the session's process tree is held at nice 19 on
 CPUs 6, 7, 14 and 15 (the lead runs a loop for that). Heavy load has crashed the owner's game before.

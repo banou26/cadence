@@ -1,0 +1,77 @@
+import { describe, expect, it } from 'vite-plus/test'
+
+import { videoSamples, videoTrack } from '../../src/stream/mp4.ts'
+
+const bytes = (...values: number[]) => Uint8Array.from(values)
+const u32 = (...values: number[]) => bytes(...values.flatMap((x) => [x >>> 24, x >>> 16, x >>> 8, x]))
+const join = (...parts: Uint8Array[]) => bytes(...parts.flatMap((x) => [...x]))
+const ascii = (s: string) => new TextEncoder().encode(s)
+const box = (name: string, ...parts: Uint8Array[]) =>
+  join(u32(8 + parts.reduce((n, a) => n + a.length, 0)), ascii(name), ...parts)
+const pad = (n: number) => new Uint8Array(n)
+
+const init = (codec = 'avc1', width = 1920) => {
+  const avc = box('avcC', bytes(1, 100, 0, 40, 255, 225, 0, 1, 103, 1, 0, 1, 104))
+  const entry = box(codec, pad(24), u32((width << 16) + 1080), pad(50), avc)
+  const table = box('stbl', box('stsd', u32(0, 1), entry))
+  const handler = (kind: string) => box('hdlr', pad(8), ascii(kind))
+  const media = box('mdia', box('mdhd', u32(0x1000000), pad(16), u32(90_000)), handler('vide'), box('minf', table))
+  const video = box('trak', box('tkhd', pad(12), u32(3)), media)
+  const audio = box('trak', box('mdia', handler('soun')))
+  return box('moov', audio, video, box('mvex', box('trex', u32(0, 3, 1, 3750, 6, 0x1010000)))).buffer
+}
+
+const sample = (kind: number, value: number) => bytes(0, 0, 0, 2, kind, value)
+const fragment = (offset = 0, count = 3) => {
+  const header = box('tfhd', u32(0x20038, 3, 3750, 6, 0x1010000))
+  const t = box('tfdt', u32(0x1000000, 0, 900000))
+  const moof = (n: number) => box('moof',
+    box('traf', box('tfhd', u32(0x20000, 2))),
+    box('traf', header, t, box('trun', u32(0x1000805, count, n, 0x2000000, 0, 3750, -3750))),
+  )
+  return join(moof(moof(0).length + 8 + offset), box('mdat', sample(101, 10), sample(65, 12), sample(1, 11)))
+}
+
+describe('the fragments passed to MediaSource', () => {
+  it('reads video configuration and track defaults independently of the audio track', () => {
+    const original = init()
+    const track = videoTrack(original)
+    expect(track).toMatchObject({
+      id: 3, timescale: 90000, lengthSize: 4, defaults: { duration: 3750, size: 6, flags: 0x1010000 },
+      config: { codec: 'avc1.640028', codedWidth: 1920, codedHeight: 1080, hardwareAcceleration: 'prefer-software' },
+    })
+    new Uint8Array(original).fill(0)
+    expect((track.config.description as Uint8Array)[1]).toBe(100)
+  })
+
+  it('keeps decode order, signed composition offsets, the player offset and independent bytes', () => {
+    const original = fragment()
+    const result = videoSamples(videoTrack(init()), original.buffer, -10)
+    expect(result.map((s) => s.key)).toEqual([true, false, false])
+    expect(result.map((s) => Math.round(s.time * 24))).toEqual([0, 2, 1])
+    expect(original.at(-1)).toBe(11)
+    original.fill(0)
+    expect(result.map((s) => s.data.at(-1))).toEqual([10, 12, 11])
+  })
+
+  it('reads multiple movie fragments and sample runs, with a continuous data offset', () => {
+    const moof = (n: number) => box('moof', box('traf', box('tfhd', u32(0x20000, 3)), box('tfdt', u32(0, 45000)),
+      box('trun', u32(0x701, 1, n, 3750, 6, 0x2000000)), box('trun', u32(0, 1))))
+    const run = join(moof(moof(0).length + 8), box('mdat', sample(65, 4), sample(1, 5)))
+    const r = videoSamples(videoTrack(init()), join(fragment(), run).buffer, -0.5)
+    expect(r.map((s) => s.data.at(-1))).toEqual([10, 12, 11, 4, 5])
+    expect(r.at(-2)).toMatchObject({ time: 0, key: false })
+    expect(r.at(-1)!.time).toBeCloseTo(1 / 24)
+  })
+
+  it('rejects another format, a partial box, and a run outside media data', () => {
+    expect(() => videoTrack(init('encv'))).toThrow(/H.264/)
+    expect(() => videoTrack(init('avc1', 1280))).toThrow(/1920/)
+    expect(() => videoTrack(init().slice(0, -1))).toThrow()
+    const track = videoTrack(init())
+    for (const data of [fragment(1), fragment(-1), fragment(0, 7000), u32(1, 0, 0xffffffff, 10)]) {
+      expect(() => videoSamples(track, data.buffer, 0)).toThrow()
+    }
+    expect(videoSamples(track, box('free', pad(8)).buffer, 0)).toEqual([])
+  })
+})

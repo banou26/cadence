@@ -1,0 +1,169 @@
+/** The clear AVC track in the fragmented MP4 that @banou/media-player appends to MediaSource.
+ * A fragment can contain audio, several movie fragments and more than one run per track. */
+import { H, W } from '../host.ts'
+import { avcCodec } from '../play/mkv.ts'
+
+type Box = { type: string, start: number, body: number, end: number }
+type Defaults = { duration: number, size: number, flags: number }
+export type VideoTrack = { id: number, timescale: number, config: VideoDecoderConfig, defaults: Defaults, lengthSize: number }
+export type Sample = { time: number, key: boolean, data: Uint8Array<ArrayBuffer> }
+
+const fail = (why: string): never => { throw new Error(`Cadence cannot use this stream. ${why}`) }
+const text = (v: DataView, i: number) => String.fromCharCode(v.getUint8(i), v.getUint8(i + 1), v.getUint8(i + 2), v.getUint8(i + 3))
+const wide = (v: DataView, i: number) => {
+  const n = Number(v.getBigUint64(i))
+  if (!Number.isSafeInteger(n)) fail('Invalid MP4 offset or time.')
+  return n
+}
+const need = (b: Box, bytes: number) => {
+  if (b.body + bytes > b.end) fail(`Incomplete ${b.type} box.`)
+}
+
+const boxes = (v: DataView, parent?: Box, skip = 0) => {
+  const end = parent?.end ?? v.byteLength
+  const out: Box[] = []
+  for (let start = (parent?.body ?? 0) + skip; start < end;) {
+    if (end - start < 8) fail('Incomplete MP4 header.')
+    const size = v.getUint32(start)
+    const body = start + (size === 1 ? 16 : 8)
+    if (body > end) fail('Incomplete MP4 size.')
+    const last = size === 0 ? end : start + (size === 1 ? wide(v, start + 8) : size)
+    if (last < body || last > end) fail('Invalid MP4 box length.')
+    out.push({ type: text(v, start + 4), start, body, end: last })
+    start = last
+  }
+  return out
+}
+
+const one = (list: Box[], type: string) => {
+  const found = list.filter((b) => b.type === type)
+  if (found.length !== 1) fail(`Expected one ${type} box.`)
+  return found[0]!
+}
+const child = (v: DataView, parent: Box, type: string) => one(boxes(v, parent), type)
+const version = (v: DataView, b: Box) => {
+  need(b, 4)
+  const n = v.getUint8(b.body)
+  if (n > 1) fail(`Unsupported ${b.type} version.`)
+  return n
+}
+const timedField = (v: DataView, b: Box) => {
+  const at = version(v, b) ? 20 : 12
+  need(b, at + 4)
+  return v.getUint32(b.body + at)
+}
+
+/** Read the decoder configuration and sample defaults without retaining the player's init segment. */
+export const videoTrack = (init: ArrayBuffer): VideoTrack => {
+  const v = new DataView(init)
+  const movie = boxes(v, one(boxes(v), 'moov'))
+  const tracks = movie.filter((b) => {
+    if (b.type !== 'trak') return false
+    const handler = child(v, child(v, b, 'mdia'), 'hdlr')
+    need(handler, 12)
+    return text(v, handler.body + 8) === 'vide'
+  })
+  const track = one(tracks, 'trak')
+  const id = timedField(v, child(v, track, 'tkhd'))
+  const media = child(v, track, 'mdia')
+  const timescale = timedField(v, child(v, media, 'mdhd'))
+  if (!id || !timescale || boxes(v, track).some((b) => b.type === 'edts')) fail('Unsupported track timeline.')
+  const table = child(v, child(v, media, 'minf'), 'stbl')
+  const stsd = child(v, table, 'stsd')
+  need(stsd, 8)
+  if (v.getUint32(stsd.body + 4) !== 1) fail('Expected a single video format.')
+  const [entry] = boxes(v, stsd, 8)
+  if (!entry || entry.type !== 'avc1') return fail('Live conversion requires H.264 video.')
+  need(entry, 78)
+  if (v.getUint16(entry.body + 24) !== W || v.getUint16(entry.body + 26) !== H) fail('Live conversion requires 1920 by 1080 video.')
+  const details = boxes(v, entry, 78)
+  const avc = one(details, 'avcC')
+  need(avc, 7)
+  const description = new Uint8Array(init.slice(avc.body, avc.end))
+  const config = { codec: avcCodec(description), description, hardwareAcceleration: 'prefer-software', codedWidth: W, codedHeight: H } as const
+  const lengthSize = (description[4]! & 3) + 1
+  const trex = one(boxes(v, one(movie, 'mvex')).filter((b) => {
+    if (b.type !== 'trex') return false
+    need(b, 24)
+    return v.getUint32(b.body + 4) === id
+  }), 'trex')
+  if (v.getUint32(trex.body + 8) !== 1) fail('Unknown sample description.')
+  const defaults = { duration: v.getUint32(trex.body + 12), size: v.getUint32(trex.body + 16), flags: v.getUint32(trex.body + 20) }
+  return { id, timescale, config, defaults, lengthSize }
+}
+
+// A random access point from the muxer can start an open group. Only an IDR can start our own fresh decode.
+const idr = (bytes: Uint8Array, lengthSize: number) => {
+  for (let i = 0; i + lengthSize < bytes.length;) {
+    let size = 0
+    for (let k = 0; k < lengthSize; k++) size = 256 * size + bytes[i++]!
+    if (!size || i + size > bytes.length) fail('Incomplete video access unit.')
+    if ((bytes[i]! & 31) === 5) return true
+    i += size
+  }
+  return false
+}
+
+const cursor = (v: DataView, b: Box, at: number) => () => {
+  need(b, at + 4)
+  at += 4
+  return v.getUint32(b.body + at - 4)
+}
+
+/** The selected track's samples in decode order. Their presentation times are on the video element's clock,
+ * in seconds, after applying the SourceBuffer timestamp offset. No audio or container bytes are retained. */
+export const videoSamples = (track: VideoTrack, data: ArrayBuffer, pts: number): Sample[] => {
+  if (!Number.isFinite(pts)) fail('Invalid playback offset.')
+  const v = new DataView(data)
+  const top = boxes(v)
+  const result: Sample[] = []
+  const payloads = top.filter((b) => b.type === 'mdat')
+  let remaining = data.byteLength
+  for (const moof of top) {
+    if (moof.type !== 'moof') continue
+    for (const traf of boxes(v, moof)) {
+      if (traf.type !== 'traf') continue
+      const children = boxes(v, traf)
+      const header = cursor(v, one(children, 'tfhd'), 0)
+      const flags = header() & 0xffffff
+      if (header() !== track.id) continue
+      if (children.some((b) => b.type === 'senc')) fail('Encrypted video cannot be converted.')
+      const base = flags & 1 ? header() * 2 ** 32 + header() : moof.start
+      if (flags & 2 && header() !== 1) fail('Video format changed.')
+      const duration = flags & 8 ? header() : track.defaults.duration
+      const size = flags & 16 ? header() : track.defaults.size
+      const defaults = flags & 32 ? header() : track.defaults.flags
+      const time = one(children, 'tfdt')
+      const long = version(v, time)
+      need(time, long ? 12 : 8)
+      let dts = long ? wide(v, time.body + 4) : v.getUint32(time.body + 4)
+      let offset = base
+      for (const run of children) {
+        if (run.type !== 'trun') continue
+        const signed = version(v, run) === 1
+        const take = cursor(v, run, 0)
+        const mask = take() & 0xffffff
+        const count = take()
+        if (count + result.length > 4096) fail('Too many frames in a single append.')
+        if (mask & 1) offset = base + (take() | 0)
+        const first = mask & 4 ? take() : defaults
+        for (let i = 0; i < count; i++) {
+          const step = mask & 0x100 ? take() : duration
+          const bytes = mask & 0x200 ? take() : size
+          const f = mask & 0x400 ? take() : i === 0 ? first : defaults
+          const shift = mask & 0x800 ? take() : 0
+          const stamp = dts + (signed ? shift | 0 : shift)
+          if (!step || !bytes || bytes > remaining || !Number.isSafeInteger(stamp) || !payloads.some((b) => offset >= b.body && offset + bytes <= b.end)) {
+            fail('Incomplete video sample.')
+          }
+          const sample = new Uint8Array(data.slice(offset, offset + bytes))
+          result.push({ time: pts + stamp / track.timescale, key: !(f & 0x10000) && idr(sample, track.lengthSize), data: sample })
+          offset += bytes
+          remaining -= bytes
+          dts += step
+        }
+      }
+    }
+  }
+  return result
+}

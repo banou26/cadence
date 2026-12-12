@@ -362,6 +362,11 @@ describe.skipIf(!have).for(['default', 'low-power'] as const)('the analyst, %s a
     for (const a of behind) expect(r.entries.some((e) => e.a === a)).toBe(true)
     const every = await run({ power, from: FROM, pause: 0, seconds: 40, shadow: 'every' })
     writeResult(`analyst-shadow-every-${power}.json`, every)
+    // (slice 6, step 8b) the tab's gates in shadow, printed: how each ended, the verdicts beside the record's, the room
+    for (const [what, x] of [['on', r], ['every', every]] as const) {
+      const st = x.analyst.stats as unknown as { shadow: { stages: unknown, gate: unknown }, perFrame: { gate: number } }
+      console.log(`the shadow ${what} on ${power}: stages ${JSON.stringify(st.shadow.stages)}; the gates ${JSON.stringify(st.shadow.gate)}; ${st.perFrame.gate} ms a gated frame`)
+    }
     const linked = (every.analyst as unknown as { shadowed: (Sh & { b: number, frames?: { read2: number, kept: number } })[] }).shadowed
     expect(linked.filter((x) => x.stage === 'behind')).toEqual([])
     // (wire3, cut 2) a shot linked from the first read's luma: no second read; (10c9ebb, 8161520) a shot some of whose

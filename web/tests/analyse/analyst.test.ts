@@ -1115,14 +1115,14 @@ describe('(the review of 8b) the time guard of the whole shot, what each end tea
 
   // the stats: the gate's ms and frames apart from the linking's (whose mean decides `behind`), the outputs held, the
   // ms a frame by kind of the gates judged
-  // (held1) the shot whose record holds its outputs 0, 2, 5 and 9, its gate holding 0, 1 and 2: 2 held by both, 2 by
-  // the record only, 1 by the tab only; the shots whose record holds nothing are not counted
+  // (held1) the shot whose record holds its outputs 0, 2, 5, 9 and 11, its gate holding 0, 1 and 2: 2 held by both, 3
+  // by the record only, 1 by the tab only; the shots whose record holds nothing are not counted
   it('the outputs held by the record and by the tab\'s gate, beside each other', async () => {
     w.gate = { frames: 30, held: 3 }
-    const { an } = await start(run(0, 100, 3), {}, [], new Map([[100, [0, 2, 5, 9]]]))
+    const { an } = await start(run(0, 100, 3), {}, [], new Map([[100, [0, 2, 5, 9, 11]]]))
     await reach('every shot judged', () => an.log().length === 3)
     const s = an.stats()
-    expect(s.shadow.gate).toMatchObject({ ends: { judged: 3 }, held: 9, heldBeside: { shots: 1, both: 2, record: 2, tab: 1 } })
+    expect(s.shadow.gate).toMatchObject({ ends: { judged: 3 }, held: 9, heldBeside: { shots: 1, both: 2, record: 3, tab: 1 } })
   })
 
   it('the gate\'s ms a frame counted apart from the linking\'s; the outputs held summed; ms a frame by kind', async () => {

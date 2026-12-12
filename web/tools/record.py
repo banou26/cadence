@@ -4,7 +4,7 @@ the memory cap. The specification is out/agents/render1/spec.md, section 8.
 
   record.py record <shots.json> <snapshot src> <out.json> --commit <hash> [--regate | --readings <dir>]
   record.py pack <policy-default.json | dir | -> [...]
-  record.py case <record.json> <shots.json> <snapshot src> <out dir> <set> <shot> [<shot>...]
+  record.py case <record.json> <shots.json> <snapshot src> <out dir> <set> <shot> [<shot>...] [--fill neighbour|own]
   record.py constants <snapshot src> <out dir> <constants.json> <record.json>
 
 record: the record (spec 3.2) of a run: its shots, their frames and verdicts as the run decided them; `first` and
@@ -35,8 +35,11 @@ folder: its */policy-default.json; `-`: one file on standard input). No torch: w
 
 case: one golden shot a <shot> (by the run's number) in <out dir>/<set>/<shot>/: its tracks from the RECORD, never
 tracked again (evaluate.noise on them must give the record's tau to the bit); the outputs by cli.choose in 'moved' (the
-mode asked for; under cli.TODAY, the converter the mirror's lines are of), and every output made a second time by the lines of spec section 1 (`mirror`), which gives the border's
-map: the two must be equal to the bit on every output. Files, little endian, pictures row major with R G B interleaved:
+mode asked for under cli.TODAY), and every output made a second time by the lines of spec section 1 (`mirror`), which
+gives the border's map. The two must be equal to the bit on every output. With --fill own both keep the frame's edge
+for thin strips. The mirror checks its map against render.at's takes. Each output's own mask has bits 0 to 3 for the
+left, right, top and bottom sides respectively. With --fill own, bare gives the reference's maximum window count,
+total count and block depth. Files, little endian, pictures row major with R G B interleaved:
 frames.u16 (N x H x W x 3), case.json, matrices.f64 (per output, per track sample(track, t), then per reading its
 matrix), stands.u8 (a byte a reading), taps.f32 (16 a output: the lead's row and column weights, zeros where an axis
 is whole or the lead is not a translation), and for the outputs stored whole out/<k>.u16, out/<k>.map.gz (1 missing,
@@ -46,6 +49,7 @@ and, for two of them, out/<k>.moved.f32 and out/<k>.image.f32 (the picture of 1.
 constants: to_float.f32 (the 65,536 float32 values of io.to_float on the card) into <out dir>, and the render's
 constants with three matrices of a record and their bits into <constants.json>.
 """
+import argparse
 import gzip
 import hashlib
 import json
@@ -53,7 +57,7 @@ import math
 import os
 import sys
 from contextlib import contextmanager
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from fractions import Fraction
 from pathlib import Path
 
@@ -389,13 +393,26 @@ def hwc(image: torch.Tensor) -> bytes:
     return image.permute(1, 2, 0).contiguous().cpu().numpy().tobytes()
 
 
-def mirror(frames, tracks, lead, tau, instants, mods):
+def check_fills(came: torch.Tensor, side: torch.Tensor, own: int, n: int, t: float, takes: list) -> None:
+    """Check the mirror's source frame at every pixel against render.at's disjoint takes, including sides kept whole."""
+    expected = torch.where(side < 0, -128, 127).to(came.dtype)
+    for m, i, take in takes:
+        assert not own & (1 << i), (t, m, i, 'a fill on a side kept whole')
+        assert not (take & ((side != i) | (expected != 127))).any(), (t, m, i, 'wrong side or overlapping fills')
+        expected[take] = m - n
+    if not torch.equal(expected, came):
+        y, x = (expected != came).nonzero()[0].tolist()
+        raise AssertionError((t, x, y, int(side[y, x]), 'reference', int(expected[y, x]), 'mirror', int(came[y, x])))
+
+
+def mirror(frames, tracks, lead, tau, instants, mods, own=False):
     """Every output by the lines of spec section 1 (evaluate.made_up's moved path), with the border's map."""
     cli, episode, evaluate, geometry, io, render, tracks_ = mods
     count, kept, warped = len(frames), {}, {}
     for t in instants:
         n = render.nearest(t, count)
-        image = render.at(frames, [lead], n, t, None, warped)
+        mask, edge, bare = 0, {}, None
+        image = render.at(frames, [lead], n, t, None, warped, **({'own': True, 'edge': edge} if own else {}))
         moved = warped[(n, t, id(lead))]
         a = lead.matrices[n] @ geometry.inv(tracks_.sample(lead, t))
         missing = ~render.shows(a, (H, W), frames.device)
@@ -431,6 +448,9 @@ def mirror(frames, tracks, lead, tau, instants, mods):
             R = render.RING
             for i, ring in enumerate(((slice(None), slice(0, R)), (slice(None), slice(W - R, W)), (slice(0, R),), (slice(H - R, H),))):
                 open_ = side == i
+                if own and open_.any() and float(past[i][open_].amax()) < render.STRIP:
+                    mask |= 1 << i
+                    continue
                 for m in order:
                     if not open_.any():
                         break
@@ -441,6 +461,10 @@ def mirror(frames, tracks, lead, tau, instants, mods):
                     came[take] = m - n
                     open_ = open_ & ~shown
                 left |= open_
+            if own:
+                check_fills(came, side, mask, n, t, edge['fills'][3])
+                bare = cli._bare(edge['bare'])
+                edge.clear()
             fill = [[m, int((came == m - n).sum())] for m in order if int((came == m - n).sum())]
             refused = sorted(refused)
         else:
@@ -469,18 +493,30 @@ def mirror(frames, tracks, lead, tau, instants, mods):
         fits = bad & (off <= evaluate.NEAR) & ((near - around).abs().amax(0) < (held - around).abs().amax(0))
         assert torch.equal(torch.where(fits, near, held), written)
         yield {'t': t, 'n': n, 'image': image, 'moved': moved, 'written': written, 'missing': missing, 'unfilled': left,
-               'came': came, 'fill': fill, 'refused': refused, 'bad': bad, 'ghost': ghost, 'fits': fits, 'a': a}
+               'came': came, 'own': mask, 'bare': bare, 'fill': fill, 'refused': refused, 'bad': bad, 'ghost': ghost, 'fits': fits, 'a': a}
 
 
 def codes(written: torch.Tensor, display: torch.Tensor) -> torch.Tensor:
     return torch.round((written * display).clamp(0, 1) * 255).to(torch.uint8)
 
 
+def case_options(argv: list[str]) -> tuple[list[int], str]:
+    """The requested shots and how to fill a thin strip. Existing commands keep the neighbours' fill."""
+    parser = argparse.ArgumentParser(prog='record.py case', allow_abbrev=False)
+    parser.add_argument('shots', type=int, nargs='+')
+    parser.add_argument('--fill', choices=['neighbour', 'own'], default='neighbour')
+    args = parser.parse_args(argv)
+    return args.shots, args.fill
+
+
 def case_main(argv: list[str]):
     record_json, shots_json, src, out_dir, name = argv[:5]
-    numbers = [int(x) for x in argv[5:]]
+    numbers, fill = case_options(argv[5:])
     mods = load(src)
     cli, episode, evaluate, geometry, io, render, tracks_ = mods
+    if fill == 'own' and not hasattr(render, 'STRIP'):
+        sys.exit("This snapshot does not support the frame's own edge.")
+    policy = [replace(cli.TODAY, fill=fill)] if hasattr(cli, 'TODAY') else []
     from cadence.model import Track
     torch.cuda.set_per_process_memory_fraction(7.5 / (torch.cuda.get_device_properties(0).total_memory / 2 ** 30))
     record = json.loads(Path(record_json).read_text())
@@ -511,12 +547,12 @@ def case_main(argv: list[str]):
         assert tau == entry['moved']['tau'], (tau, entry['moved']['tau'])
         lead = tracks[entry['moved']['lead']]
         assert cli._lead(tracks) is lead
-        own = [t - a for t in own_global]
+        instants = [t - a for t in own_global]
         general = lambda r: not geometry.is_translation(torch.tensor(r).view(3, 3))
 
         # pass 1: the mirror's counts and hashes, the matrices, the taps
         rows, mats, stands, taps = [], [], [], []
-        for k, o in enumerate(mirror(frames, tracks, lead, tau, own, mods)):
+        for k, o in enumerate(mirror(frames, tracks, lead, tau, instants, mods, own=fill == 'own')):
             t, n = o['t'], o['n']
             now = list(dict.fromkeys(evaluate._brackets(t, count)))
             r = (o['a'] / o['a'][2, 2]).cpu()
@@ -541,12 +577,14 @@ def case_main(argv: list[str]):
                     stands.append(int(bool(torch.allclose(am, eye, atol=1e-6))))
             u16 = io.to_u16(o['written'])
             far = int(((o['came'] != -128) & (o['came'] != 127) & ~torch.isin(o['came'] + n, torch.tensor(now, device='cuda'))).sum())
-            row |= {'fill': o['fill'], 'refused': o['refused'], 'missing': int(o['missing'].sum()), 'unfilled': int(o['unfilled'].sum()),
+            row |= {'own': o['own'], 'fill': o['fill'], 'refused': o['refused'], 'missing': int(o['missing'].sum()), 'unfilled': int(o['unfilled'].sum()),
                     'bad': int(o['bad'].sum()), 'ghost': int(o['ghost'].sum()), 'fits': int(o['fits'].sum()),
                     'changed': int((o['written'] != o['image']).any(0).sum()), 'far': far,
                     'guarded': int((o['bad'] | o['ghost']).sum()),
                     'u16': hashlib.sha256(hwc(u16)).hexdigest(),
                     'codes': hashlib.sha256(hwc(codes(o['written'], display))).hexdigest()}
+            if o['bare'] is not None:
+                row['bare'] = o['bare']
             # the proof of spec 1.5: no pixel frame n shows is bad, a ghost or changed
             assert not ((o['bad'] | o['ghost']) & ~o['missing']).any(), (number, k)
             rows.append(row)
@@ -560,11 +598,12 @@ def case_main(argv: list[str]):
         floats = {x for x in (between, guarded) if x is not None}
 
         # pass 2: the outputs stored whole, from the mirror again
-        for k, o in enumerate(mirror(frames, tracks, lead, tau, own, mods)):
+        for k, o in enumerate(mirror(frames, tracks, lead, tau, instants, mods, own=fill == 'own')):
             if k not in stored:
                 continue
             u16 = io.to_u16(o['written'])
             assert hashlib.sha256(hwc(u16)).hexdigest() == rows[k]['u16']
+            assert o['own'] == rows[k]['own'] and o['bare'] == rows[k].get('bare'), (number, k)
             (folder / 'out' / f'{k}.u16').write_bytes(hwc(u16))
             flags = (o['missing'].to(torch.uint8) | (o['bad'].to(torch.uint8) << 1) | (o['ghost'].to(torch.uint8) << 2)
                      | (o['fits'].to(torch.uint8) << 3))
@@ -585,17 +624,17 @@ def case_main(argv: list[str]):
                 sunk.append(hashlib.sha256(hwc(io.to_u16(image))).hexdigest())
                 return image
             yield feed
-        # the converter as it was before 11 Dec (cli.TODAY): the mirror holds no output and takes the strip from the
-        # neighbours; a snapshot of before 11 Dec has no policy
-        plan = cli.choose(frames, tracks, 'moved', own, sink, episode.LONGEST, *([cli.TODAY] if hasattr(cli, 'TODAY') else []))
+        plan = cli.choose(frames, tracks, 'moved', instants, sink, episode.LONGEST, *policy)
         assert plan.mode == 'moved', plan.mode
-        equal = sum(x == r['u16'] for x, r in zip(sunk, rows))
-        assert len(sunk) == len(rows) and equal == len(rows), (number, len(sunk), len(rows), equal)
+        assert len(sunk) == len(rows), (number, len(sunk), len(rows))
+        for k, (actual, row) in enumerate(zip(sunk, rows)):
+            assert actual == row['u16'], (number, k, fill, actual, row['u16'])
+        equal = len(sunk)
 
         np.concatenate([m.reshape(-1) for m in mats]).astype('<f8').tofile(folder / 'matrices.f64')
         np.array(stands, np.uint8).tofile(folder / 'stands.u8')
         np.stack(taps).astype('<f4').tofile(folder / 'taps.f32')
-        case = {'set': name, 'shot': number, 'frames': [a, b], 'count': count, 'record': entry,
+        case = {'set': name, 'shot': number, 'frames': [a, b], 'count': count, 'record': entry, 'fill': fill,
                 'tau': tau, 'tauhex': float(tau).hex(), 'zoom': zoom, 'stored': stored, 'floats': sorted(floats),
                 'readings': [len(dict.fromkeys(evaluate._brackets(r['t'], count))) * len(tracks) for r in rows],
                 'mirror equal': equal, 'outputs': rows}

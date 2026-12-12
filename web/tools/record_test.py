@@ -8,6 +8,8 @@ import json
 import os
 import sys
 import unittest
+from contextlib import redirect_stderr
+from io import StringIO
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -186,6 +188,30 @@ class Refusals(unittest.TestCase):
         self.assertIn('not DEFAULT', R.refusal(DEFAULT | {'edge': 'keep'}, DEFAULT))
         for words in (R.refusal(None, DEFAULT), R.refusal(DEFAULT | {'ends': True}, DEFAULT), R.refusal(DEFAULT | {'edge': 'keep'}, DEFAULT)):
             self.assertNotIn('\n', words)
+
+
+class Case(unittest.TestCase):
+    def test_case_keeps_the_neighbours_fill_by_default_and_accepts_own(self):
+        self.assertEqual(R.case_options(['40', '44']), ([40, 44], 'neighbour'))
+        self.assertEqual(R.case_options(['45', '--fill', 'own']), ([45], 'own'))
+        self.assertEqual(R.case_options(['--fill', 'neighbour', '826']), ([826], 'neighbour'))
+        with redirect_stderr(StringIO()):
+            for args in [[], ['--fill', 'own'], ['40', '--fill'], ['40', '--fill', 'unknown']]:
+                with self.subTest(args=args), self.assertRaises(SystemExit):
+                    R.case_options(args)
+
+    @unittest.skipUnless(hasattr(R, 'torch'), 'the map check needs torch')
+    def test_fill_map_checks_the_frame_and_the_side_of_every_take(self):
+        torch = R.torch
+        side = torch.tensor([[0, 2, 2, 1], [0, -1, -1, 1]])
+        came = torch.tensor([[127, -1, -1, 2], [127, -128, -128, 2]])
+        takes = [(3, 2, side == 2), (6, 1, side == 1)]
+        R.check_fills(came, side, 1, 4, 4.2, takes)
+        for bad, own in [(takes[:1], 1), (takes, 2), (takes + takes, 1),
+                         ([(3, 2, side == 2), (6, 3, side == 1)], 1),
+                         ([(3, 2, side == 2), (7, 1, side == 1)], 1)]:
+            with self.subTest(own=own), self.assertRaises(AssertionError):
+                R.check_fills(came, side, own, 4, 4.2, bad)
 
 
 class Card(unittest.TestCase):

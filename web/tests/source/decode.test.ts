@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 import type { Gpu } from '../../src/device.ts'
 import type { Feed, ReadOptions } from '../../src/source/decode.ts'
 
+import { pipeline } from '../../src/device.ts'
 import { frameReader } from '../../src/source/decode.ts'
 import { frameSource } from '../../src/source/index.ts'
 
@@ -236,7 +237,7 @@ describe('the fake decoder stands for this Chrome', () => {
 })
 
 vi.mock('../../src/device.ts', () => ({
-  pipeline: async () => ({}), bind: () => ({}),
+  pipeline: vi.fn(async () => ({})), bind: () => ({}),
   storage: (device: GPUDevice, size: number) => device.createBuffer({ size, usage: 0 }),
   uniform: (device: GPUDevice) => device.createBuffer({ size: 32, usage: 0 }),
 }))
@@ -364,11 +365,30 @@ describe('one decoder and upload buffer across analysis passes', () => {
     world = fresh()
     const card = onCard()
     const seen: number[] = []
+    vi.mocked(pipeline).mockClear()
     const src = await frameSource(card.gpu, feed, { luma: false, into: (n) => { seen.push(n) } })
     try {
       await expect(src.range(0, 2, 'card')).rejects.toThrow('onCard')
       const got = await src.range(0, 2)
       expect([seen, got.luma, card.latest(), card.submits()]).toEqual([[0, 1, 2], [], 0, 0])
+      expect(card.live.size).toBe(0)
+      expect(pipeline).not.toHaveBeenCalled()
+    } finally { src.close() }
+    expect(card.live.size).toBe(0)
+  })
+
+  it('needs just one upload buffer for a card consumer without luma', async () => {
+    world = fresh()
+    const card = onCard()
+    const inputs = new Set<GPUBuffer>()
+    vi.mocked(pipeline).mockClear()
+    const src = await frameSource(card.gpu, feed, { luma: false, onCard: (_, input) => { inputs.add(input) } })
+    try {
+      const got = await src.range(0, 2, 'card')
+      expect(got.luma).toEqual([])
+      expect(inputs.size).toBe(1)
+      expect(card.live).toEqual(inputs)
+      expect(pipeline).not.toHaveBeenCalled()
     } finally { src.close() }
     expect(card.live.size).toBe(0)
   })

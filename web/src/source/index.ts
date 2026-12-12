@@ -50,12 +50,12 @@ export type Got = {
  * (src/source/decode.ts), its luma made on the card. Ranges asked in order carry the decode on; any other is a seek. */
 export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0], options: Options = {}) => {
   const { device } = g
-  const pipe = await pipeline(device, 'rgba', arithmetic + '\n' + rgbaWgsl)
+  const pipe = options.luma === false ? undefined : await pipeline(device, 'rgba', arithmetic + '\n' + rgbaWgsl)
   const reader = frameReader(feed, options)
-  const unit = storage(device, UNIT)
-  const clock = options.timed && g.timestamps ? stamps(device) : undefined
+  const unit = pipe && storage(device, UNIT)
+  const clock = pipe && options.timed && g.timestamps ? stamps(device) : undefined
   const timings: Promise<void>[] = []
-  const input = storage(device, FRAME_BYTES)
+  const input = pipe || options.onCard ? storage(device, FRAME_BYTES) : undefined
   const rows = new Map<string, GPUBuffer>()
   const rowBuffer = (row: Row) => {
     const key = row.join()
@@ -63,7 +63,7 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
     return rows.get(key)!
   }
 
-  const toLuma = async (row: Row, luma: GPUBuffer, t: Stages) => {
+  const toLuma = pipe && (async (row: Row, luma: GPUBuffer, t: Stages) => {
     const slot = clock && await reader.untilClosed(clock.take())
     const encoder = device.createCommandEncoder()
     const pass = encoder.beginComputePass(slot ? { timestampWrites: slot.writes } : undefined)
@@ -78,7 +78,7 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
       void timing.catch(() => undefined)
       timings.push(timing)
     }
-  }
+  })
 
   /** Frames first .. last. A function keeps selected RGBA textures beside the luma. With `card`, upload the
    * checked frames for `onCard` alone, without making luma or textures. Discard all copies on refusal. */
@@ -96,11 +96,11 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
     try {
       read = await reader.range(first, last, async (n, bytes, row, kind) => {
         options.into?.(n, bytes, row, kind)
-        if (keep !== 'card' && options.luma === false) return
+        if (!input || (keep !== 'card' && !toLuma)) return
         const start = performance.now()
         // writeBuffer and writeTexture copy the bytes at once, so the reader may take them back when this resolves.
         device.queue.writeBuffer(input, 0, bytes)
-        if (keep !== 'card') {
+        if (keep !== 'card' && toLuma) {
           const frame = storage(device, W * H * 2)
           luma.set(n, frame)
           await toLuma(row, frame, t)
@@ -133,7 +133,7 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
 
   const close = () => {
     reader.close()
-    for (const b of [unit, input, ...rows.values()]) b.destroy()
+    for (const b of [unit, input, ...rows.values()]) b?.destroy()
   }
 
   return { range, close, keyBefore: reader.keyBefore }

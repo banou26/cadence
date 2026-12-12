@@ -1,6 +1,7 @@
 import type { Clock, Input, Output } from '../../src/stream/messages.ts'
 import type { Decision } from '../../src/stream/measure.ts'
 import type { Group } from '../../src/stream/window.ts'
+import type { Pictures } from '../../src/stream/planes.ts'
 
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test'
 import { session } from '../../src/stream/run.ts'
@@ -153,4 +154,32 @@ it('shows the whole original shot in strict mode if a single output is held', as
   await vi.waitFor(() => expect(frames().length).toBeGreaterThan(0))
   expect(frames().every((m) => m.epoch === 3)).toBe(true)
   expect(mock.scan).toHaveBeenCalledOnce()
+})
+
+it('keeps pixels for just one approved shot, releases them when it ends and seeks back by decoding', async () => {
+  const pixels = vi.fn() as unknown as Pictures
+  const take = vi.fn(() => pixels)
+  mock.open.mockImplementationOnce(async (_g: unknown, _s: unknown, hooks: { decision: (d: Decision) => void }) => ({
+    destroy: mock.release,
+    scan: async () => {
+      for (const first of [0, 12]) {
+        hooks.decision({
+          first, last: first + 11, reason: 'moved', take,
+          shot: { frames: [first, first + 11], verdict: 'moved', first: first * 5 / 2, outputs: 29 },
+        })
+      }
+    },
+  }))
+  const { handle } = setup()
+  handle(clock(1, 0))
+  handle(fragment(0, 73))
+  await vi.waitFor(() => expect(mock.begin).toHaveBeenCalledOnce())
+  expect(take).toHaveBeenCalledOnce()
+  expect(mock.begin.mock.calls[0]![2]).toBe(pixels)
+  handle(clock(2, 0.6))
+  await vi.waitFor(() => expect(mock.begin).toHaveBeenCalledTimes(2))
+  expect(mock.begin.mock.calls[1]![2]).toBeUndefined()
+  handle(clock(3, 0))
+  await vi.waitFor(() => expect(mock.begin).toHaveBeenCalledTimes(3))
+  expect(mock.begin.mock.calls[2]![2]).toBeUndefined()
 })

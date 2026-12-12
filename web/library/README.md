@@ -131,6 +131,7 @@ stops the worker, closes queued bitmaps, removes listeners and hides the canvas.
   Layers with independent motion, unsupported formats, incomplete shots and shots over 360 source frames
   stay original. Slow hardware can leave more shots original. WebGPU availability alone cannot guarantee 60 fps.
 - The stream retains at most 90 seconds or 96 MiB of compressed video. Input waiting for the worker is
-  capped at 48 MiB. The scanner can reuse up to 120 decoded frames within 640 MiB, and the presentation
-  queue holds at most 24 images. GPU buffers and the decoders use additional memory. This is a desktop trial.
+  capped at 48 MiB. The scanner can reuse up to 120 decoded frames within 640 MiB. Portable decoding can
+  retain one further approved shot within the same limits for display. The presentation queue holds at
+  most 24 images. GPU buffers and the decoders use additional memory. This is a desktop trial.
 - For a complete shutdown remove the layer or call `destroy()`. The Original comparison mode keeps doing work.

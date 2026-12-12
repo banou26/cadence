@@ -3,6 +3,7 @@ import type { Shot } from '../record/index.ts'
 import type { Clock, Input, Output } from './messages.ts'
 import type { Window } from './window.ts'
 import type { Portable } from './decoder.ts'
+import type { Pictures } from './planes.ts'
 
 import { open } from '../device.ts'
 import { checkCompletion } from '../completion.ts'
@@ -15,7 +16,7 @@ import { paintOn } from './paint.ts'
 import { append, feedOf, intervalOf, ready, scanEnd, timeAt, windowOf } from './window.ts'
 
 type Painter = Awaited<ReturnType<typeof paintOn>>
-type Plan = { shot: Shot, start: number, end: number }
+type Plan = { shot: Shot, start: number, end: number, pixels?: Pictures }
 type Current = { plan: Plan, epoch: number, k: number, source: NonNullable<Awaited<ReturnType<Painter['begin']>>> }
 
 /** Find the first output whose time has not passed, without replaying a shot from its beginning after a seek. */
@@ -91,6 +92,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
   }
   const render = task(async (s) => {
     const { time, epoch, rate, mode } = clock
+    for (const p of plans) if (p.end <= time || mode === 'original') p.pixels = undefined
     // The portable decoder may need to walk a long way from the previous key frame. Fill its source
     // textures early. Only the short display queue below can send pictures to the page.
     const lead = Math.max(1, rate) * (s.planes ? 3 : 1)
@@ -105,7 +107,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     await priority(async () => {
       if (!painter) painter = await paintOn(await device())
       if (!current) {
-        const source = await painter.begin(s, plan.shot)
+        const source = await painter.begin(s, plan.shot, plan.pixels)
         if (!source) return
         current = { plan, epoch, k: firstDue(s, plan.shot, time), source }
         if (plan.start > clock.time && clock.epoch === epoch) await source.prime(current.k)
@@ -156,7 +158,10 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
             outputs: d.shot?.outputs ?? 0, held: heldOutputs.length, heldOutputs,
           })
           if (d.shot) {
-            plans.push({ shot: d.shot, start, end })
+            // Avoid walking from a key frame a second time on the playback deadline. At most one plan
+            // owns pixels, even when the buffered video contains many approved shots.
+            const take = clock.mode !== 'original' && end > clock.time && !plans.some((p) => p.pixels)
+            plans.push({ shot: d.shot, start, end, pixels: take ? d.take?.() : undefined })
             render()
           }
         },

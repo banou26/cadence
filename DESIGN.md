@@ -903,7 +903,9 @@ in gaps. A pause, seek, stall, mode change or new run immediately hides the canv
 in flight. Original mode keeps analysing for comparison. Strict mode leaves an entire shot original when a
 single output is held.
 
-The worker bounds its compressed window by both duration and bytes. The scan can reuse recent verified
-planes only inside its current analysis. The presentation reader is independent. The portable decoder can
-prepare two groups concurrently with a fixed number of transferable picture buffers. The last scan releases
-its device and decoders while the player can still show or revisit checked shots in the remaining window.
+The worker bounds its compressed window by both duration and bytes. The scan reuses recent verified
+planes while checking a shot. With the portable decoder the scan can give the renderer one complete
+approved shot, removing the buffers from its own writable window. Every other shot has an independent
+presentation reader. Two groups can be decoded concurrently with a fixed number of transferable buffers.
+The last scan releases its device and decoders while the player can still show or revisit checked shots
+in the remaining window.

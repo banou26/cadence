@@ -2,6 +2,7 @@ import type { Gpu } from '../device.ts'
 import type { Shot } from '../record/index.ts'
 import type { FrameSource } from '../source/index.ts'
 import type { Window } from './window.ts'
+import type { Pictures } from './planes.ts'
 
 import { gpuWait } from '../completion.ts'
 import { H, W } from '../host.ts'
@@ -30,11 +31,12 @@ export const paintOn = async (g: Gpu) => {
     src?.close()
     src = undefined
   }
-  const begin = async (s: Window, shot: Shot) => {
+  const begin = async (s: Window, shot: Shot, pixels?: Pictures) => {
     close()
     const [a, b] = shot.frames
     const data = feedOf(s, a, b)
     if (!data || !shot.moved) return
+    if (pixels) data.feed.planes = pixels(data.base)
     const m = shotOf(shot, 'own')
     const held = new Set(shot.moved.held?.map((h) => h.k))
     const read = await frameSource(g, data.feed, {

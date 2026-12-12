@@ -3,6 +3,7 @@ import type { Feed } from '../source/decode.ts'
 import type { Shot } from '../record/index.ts'
 import type { Verdict } from '../analyse/cuts-gpu.ts'
 import type { Group, Window } from './window.ts'
+import type { Pictures } from './planes.ts'
 
 import { AHEAD, cutScan } from '../analyse/cuts-gpu.ts'
 import { measuredEntry } from '../analyse/measured.ts'
@@ -19,6 +20,7 @@ import { feedOf, timeAt } from './window.ts'
 
 export type Decision = {
   first: number, last: number, reason: string, shot?: Shot
+  take?: () => Pictures | undefined
 }
 type Hooks = {
   active: () => boolean,
@@ -79,7 +81,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       const { tracks, lead, tau, held } = m
       if (tracks.some((t) => t.model === 'homography')) return original('unsupported transform')
       const shot: Shot = { ...span, verdict: 'moved', moved: { tracks, lead, tau, held } }
-      return { first: a, last: b, reason: 'moved', shot }
+      return { first: a, last: b, reason: 'moved', shot, take: stream.planes ? () => saved.take(a, b) : undefined }
     } finally {
       sh.destroy()
     }

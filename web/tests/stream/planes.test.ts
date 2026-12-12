@@ -46,3 +46,25 @@ it('refuses a hole, a wrong-sized plane or a read that escapes the measured shot
   blocked.close()
   await expect(wait).rejects.toMatchObject({ name: 'AbortError' })
 })
+
+it('hands off whole verified pictures for display without sharing writable scan slots', async () => {
+  const frames = planeWindow(4, 12)
+  const data = new Uint8Array(4)
+  for (const n of [14, 15, 16]) frames.put(n, data.fill(n))
+  expect(frames.take(13, 15)).toBeUndefined()
+  const display = frames.take(14, 15)!
+  expect(frames.take(14, 15)).toBeUndefined()
+  expect(frames.source(feed, 12, 16, 16)).not.toBe(feed)
+  for (let n = 17; n < 32; n++) frames.put(n, data.fill(n))
+  const read = display(12)(feed, {})
+  const seen: number[] = []
+  const take = async (_n: number, bytes: Uint8Array) => { seen.push(bytes[0]!) }
+  await read.range(2, 3, take)
+  expect(seen).toEqual([14, 15])
+  await expect(read.range(4, 4, take)).rejects.toThrow()
+  read.close()
+  const back = display(14)(feed, {})
+  await back.range(1, 1, take)
+  expect(seen).toEqual([14, 15, 15])
+  back.close()
+})

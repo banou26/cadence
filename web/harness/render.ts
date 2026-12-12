@@ -43,7 +43,8 @@ export const renderPositions = async (power: Power) => {
       let w = select(H, W, n < W);
       values[k] = samplePosition(i32(select(n - W, n, n < W)), values[k], f32(w - 1u));
     }`)
-  const offsets = Float32Array.from({ length: (W + H) * 64 }, (_, k) => k < W + H ? 0 : (Math.imul(k, 2654435761) >> 8) / 262144)
+  // Include exact halfway cases as well as motion smaller than an ulp at the far edge and shifts beyond the frame.
+  const offsets = Float32Array.from({ length: (W + H) * 512 }, (_, k) => k < W + H ? 0 : Math.imul(k, 2654435761) / 2 ** (20 + ((k * 17) % 26)))
   const buffer = storage(device, offsets)
   try {
     dispatch(device, pipe, bind(device, pipe, [buffer]), [Math.ceil(offsets.length / 256)])

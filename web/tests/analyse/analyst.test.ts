@@ -59,6 +59,7 @@ const w = vi.hoisted(() => {
     // the second read of an attempt (the analyst's `againSrc`): its ranges
     again: [] as [number, number][],
     card: {},
+    scanned: undefined as [number, string, number | undefined][] | undefined,
     buffer: (tag: string, frame: number): Buf => {
       const keys = [tag, ...(tag.endsWith('f32') ? ['float32'] : tag.endsWith('f16') ? ['half'] : [])]
       for (const k of keys) {
@@ -84,6 +85,7 @@ const w = vi.hoisted(() => {
 
 vi.mock('../../src/device.ts', () => ({
   open: async () => ({ device: { destroy: () => undefined }, info: {}, power: 'default', timestamps: false, uncaptured: [] }),
+  storage: () => w.buffer('retry', -1),
 }))
 vi.mock('../../src/analyse/probe.ts', () => ({ PROBE: 12, probeShot: () => Array.from({ length: 12 }, (_, k) => w.buffer('probe', k)) }))
 vi.mock('../../src/link/exact.ts', () => ({ exactOf: async () => ({ exact: true, ran: true, off: [], ms: 1 }) }))
@@ -108,9 +110,10 @@ vi.mock('../../src/analyse/cuts-gpu.ts', () => ({
         first = at
         given = 0
       },
-      push: () => {
+      push: (input: { kind: string, buffer?: Buf }) => {
         if (waiting >= 6) throw new Error('more than AHEAD frames given')
         const k = given++, n = first + k
+        w.scanned?.push([n, input.kind, input.buffer?.frame])
         waiting++
         const judged = chain.then(async () => {
           if (w.answer) await w.answer(n)
@@ -133,23 +136,27 @@ vi.mock('../../src/analyse/cuts-gpu.ts', () => ({
 vi.mock('../../src/source/index.ts', () => ({
   frameSource: async (_g: unknown, _feed: unknown, options: {
     gate?: () => Promise<void> | undefined
+    native?: boolean
     into?: (n: number, b: Uint8Array, row: unknown, kind: unknown) => void
     onCard?: (n: number, rgba: unknown, kind: unknown) => void
   }) => ({
+    planes: options.native && { convert: (bytes: Uint8Array, target: Buf) => { target.frame = bytes[0]!; return target } },
     range: async (first: number, last: number) => {
       if (!options.into) w.again.push([first, last])
       // (awaited only when set: the other tests' reads keep their timing)
       if (w.reading) await w.reading(first)
       const luma: Buf[] = []
-      for (let n = first; n <= last; n++) {
+      for (let i = first; i <= last; i++) {
+        // In the native test frame 0 needs another read, so frames 1 and 2 arrive before it.
+        const n = options.native && i < 3 ? (i + 1) % 3 : i
         if (w.frame) await w.frame(n)
         const held = options.gate?.()
         if (held) await held
-        const kind = { format: 'NV12', matrix: 'bt709' }
-        options.into?.(n, new Uint8Array(4), [0.299, 0.587, 0.114], kind)
+        const kind = options.native ? { format: 'I420', matrix: 'bt709', native: true } : { format: 'NV12', matrix: 'bt709' }
+        options.into?.(n, Uint8Array.of(n, 0, 0, 0), [0.299, 0.587, 0.114], kind)
         w.onCard = n
-        options.onCard?.(n, w.card, kind)
-        luma.push(w.buffer('f16', n))
+        options.onCard?.(n, options.native ? { frame: n } : w.card, kind)
+        luma[n - first] = w.buffer('f16', n)
         w.readTo = Math.max(w.readTo, n)
       }
       return { first, last, verdict: 'frames', luma, rgba: new Map(), rejected: [], failed: [], passes: 1, flushed: [], ms: { decode: 0, copy: 0, check: 0, luma: 0, lumaGpu: 0, wall: 0, frames: last - first + 1, reads: 1 } }
@@ -283,6 +290,7 @@ const judgedAt = (a: number) => w.judged.find((j) => j.a === a)
 const held = (an: Analyst) => an.stats().luma.held
 
 beforeEach(() => {
+  w.scanned = undefined
   Object.assign(w, { all: [], live: {}, peak: {}, made: {}, errors: [], readTo: -1, onCard: -1, judged: [], reading: undefined, beforeScout: undefined, answer: undefined, frame: undefined, during: undefined, stopping: false, shadowFails: false, gate: undefined, inGate: 0, again: [] })
 })
 afterEach(async () => {
@@ -417,6 +425,16 @@ describe('the analyst\'s float32 luma under one cap, kept and read again togethe
     expect(w.peak.float32).toBe(240)
     expect(w.peak.half).toBe(HALF)
   })
+})
+
+it('scans native frames in order across a retry and releases the spare colour buffer', async () => {
+  w.scanned = []
+  const { an } = await start(run(0, 24, 3), { native: true, shadow: 'every' })
+  await reach('native shots', () => an.stats().complete)
+  expect(w.scanned).toEqual(Array.from({ length: 72 }, (_, n) => [n, 'rgba16', n]))
+  expect(w.made.retry).toBe(1)
+  await started.pop()!.stop()
+  expect(w.live.retry).toBe(0)
 })
 
 describe('full measurement of long shots', () => {

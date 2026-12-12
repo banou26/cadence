@@ -34,7 +34,7 @@ import { estimateOf } from '../link/solve.ts'
 import { tracksOn } from '../link/tracks.ts'
 import { runs } from '../record/track.ts'
 import { lumaParams, repairOf, rowOf, UNIT, units16 } from '../source/host.ts'
-import { sameKind } from '../source/decode.ts'
+import { sameKind, stages } from '../source/decode.ts'
 import { frameSource } from '../source/index.ts'
 import { packReadings } from '../record/readings.ts'
 import { attempt, attemptBytes, inputOf, kindOf } from '../gate/attempt.ts'
@@ -281,7 +281,7 @@ const LEFT = new Error('given up: the viewer sought away, or the analysis stoppe
 /** The shadow on the analyst's device: `feed` the file's, `gate` the analyst's (a read waits while it holds);
  * `broken` (a test's question) its float32 luma's module does not compile, so it cannot start; `bands` the order's
  * bands (ORDER_BANDS by default). */
-export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | undefined, broken = false, bands: OrderBands = ORDER_BANDS) => {
+export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | undefined, broken = false, bands: OrderBands = ORDER_BANDS, native = false) => {
   const { device } = g
   const lumaPipe = await pipeline(device, 'luma32', arithmetic + '\n' + luma32Wgsl + (broken ? '\nfn broken( {' : ''))
   const unit = storage(device, UNIT)
@@ -298,7 +298,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
   let live: { src: FrameSource } | undefined
   const openSource = async () => {
     const me = {} as { src: FrameSource }
-    me.src = await frameSource(g, feed, { gate, onCard: (n, rgba, kind) => { if (live === me) sink?.(n, rgba, kind) } })
+    me.src = await frameSource(g, feed, { gate, native, onCard: (n, rgba, kind) => { if (live === me) sink?.(n, rgba, kind) } })
     live = me
     return me.src
   }
@@ -535,30 +535,69 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
       const want = plan.frames
       const lo = Math.min(...want), hi = Math.max(...want)
       const bytes = new Map<number, GPUBuffer>()
+      const raw = new Map<number, Uint8Array>()
+      const planes = (await source()).planes
+      const drop = () => {
+        for (const x of bytes.values()) x.destroy()
+        bytes.clear()
+      }
       let kind: Kind | undefined, mixed = false
+      const sample = (q: number, kd: Kind) => {
+        if (!want.has(q)) return false
+        if (kind && !sameKind(kind, kd)) mixed = true
+        kind ??= kd
+        return true
+      }
       try {
-        const ok3 = await readShot(base + a + lo, base + a + hi, (k, rgba, kd) => {
-          const q = k + lo
-          if (!want.has(q)) return
-          if (kind && !sameKind(kind, kd)) mixed = true
-          kind ??= kd
-          const copy = storage(device, W * H * 4)
-          const enc = device.createCommandEncoder()
-          enc.copyBufferToBuffer(rgba, 0, copy, 0, W * H * 4)
-          device.queue.submit([enc.finish()])
-          bytes.set(q, copy)
-        }, undefined, (t) => add('read3', t, ['decode', 'copy', 'check', 'luma', 'wall']))
+        const took = (t: Record<string, number>) => add('read3', t, ['decode', 'copy', 'check', 'luma', 'wall'])
+        let ok3 = true
+        if (planes) {
+          // A full picture is 16.6 MB. Retain the sampled I420 bytes on the host, expanding only the noise pairs
+          // or one track's sampled triples at once (16 and 24 pictures respectively).
+          const t = stages()
+          for (let q = lo; q <= hi; q += CHUNK) {
+            await held()
+            const got = await planes.read(base + a + q, base + a + Math.min(hi, q + CHUNK - 1), async (n, data, _row, kd) => {
+              const f = n - base - a
+              if (sample(f, kd)) raw.set(f, data.slice())
+            }, t)
+            if (got.verdict !== 'frames') { ok3 = false; break }
+          }
+          t.wall = performance.now() - t0
+          took(t)
+        } else {
+          ok3 = await readShot(base + a + lo, base + a + hi, (k, rgba, kd) => {
+            const q = k + lo
+            if (!sample(q, kd)) return
+            const copy = storage(device, W * H * 4)
+            const enc = device.createCommandEncoder()
+            enc.copyBufferToBuffer(rgba, 0, copy, 0, W * H * 4)
+            device.queue.submit([enc.finish()])
+            bytes.set(q, copy)
+          }, undefined, took)
+        }
         frames.read3 = hi - lo + 1
         frames.kept = Math.max(frames.kept, want.size)
         ms.read3 = performance.now() - t0
-        if (!ok3 || bytes.size !== want.size) return out('unreadable', 'the third read was refused', { tracks: briefs })
+        if (!ok3 || (planes ? raw : bytes).size !== want.size) return out('unreadable', 'the third read was refused', { tracks: briefs })
         if (mixed) return out('unreadable', 'the shot\'s frames came in two kinds', { tracks: briefs })
 
         await held()
         t0 = performance.now()
-        const o = await orderOn(g, tabTable(repairOf(kind!)), { tab: true, pace, perRow, packer })
+        const o = await orderOn(g, planes ? units16() : tabTable(repairOf(kind!)), { tab: !planes, pace, perRow, packer })
         try {
-          const { noise, shares } = await sharesOf(tracks, plan, o, (q) => bytes.get(q)!, held)
+          const frame = (q: number) => {
+            if (planes && !bytes.has(q)) {
+              const target = storage(device, W * H * 8)
+              bytes.set(q, target)
+              planes.convert(raw.get(q)!, target)
+            }
+            return bytes.get(q)!
+          }
+          const { noise, shares } = await sharesOf(tracks, plan, o, frame, () => {
+            if (planes) drop()
+            return held()
+          })
           const done = orderOf(tracks, () => shares)
           ms.order = performance.now() - t0
           longestGpu = Math.max(longestGpu, o.stats.longestGpu)
@@ -576,7 +615,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
           o.destroy()
         }
       } finally {
-        for (const x of bytes.values()) x.destroy()
+        drop()
       }
     } finally {
       free()

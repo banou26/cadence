@@ -20,8 +20,8 @@ import type { Stage } from './waits.ts'
 import type { Weak } from './weak.ts'
 import type { GateAsk, Gated, Shadowed } from './shadow.ts'
 
-import { open } from '../device.ts'
-import { LONGEST } from '../host.ts'
+import { open, storage } from '../device.ts'
+import { H, LONGEST, W } from '../host.ts'
 import { exactOf } from '../link/exact.ts'
 import { feedOfMkv } from '../play/mkv.ts'
 import { outputsIn, parse, withShot } from '../record/index.ts'
@@ -48,6 +48,8 @@ export type Options = {
   oracle: string
   power?: Power
   accel?: HardwareAcceleration
+  /** Measure the software decoder's native I420 planes, including the cut scan. */
+  native?: boolean
   /** the waits' stages scaled (a measure's question: the linking at twice its estimate) */
   waits?: Partial<Record<Stage, number>>
   tune?: Partial<Tune>
@@ -156,7 +158,7 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
   const marks: Record<string, number> = {}
   const mark = (what: string) => { marks[what] = r3(now() - opened) }
   mark('device')
-  const accel = o.accel ?? 'prefer-hardware'
+  const accel = o.native ? 'prefer-software' : o.accel ?? 'prefer-hardware'
   // the bytes of the file read, counted
   let bytesRead = 0
   const bytes: Bytes = { size: o.bytes.size, read: (at, n) => { bytesRead += n; return o.bytes.read(at, n) } }
@@ -257,7 +259,7 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
   // shadow never costs the viewer the oracle's analysis (the review of 5c6c457: it ended it, nothing converted)
   let shadowFailed: string | undefined
   const shadow = feed && o.shadow && exact?.exact
-    ? await import('./shadow.ts').then((m) => m.shadowOn(g, feed, () => gate.pass(), o.shadow === 'broken')).catch((error: unknown) => {
+    ? await import('./shadow.ts').then((m) => m.shadowOn(g, feed, () => gate.pass(), o.shadow === 'broken', undefined, o.native)).catch((error: unknown) => {
       shadowFailed = (error instanceof Error ? error.message : String(error)).split('\n')[0]!
       return undefined
     })
@@ -292,10 +294,15 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
     scanAt = f + 1
     spentScan.push += performance.now() - t0
   }
+  let retry: GPUBuffer | undefined
   const pump = () => {
     for (let e = early.get(scanAt); e && scan!.waiting() < AHEAD; e = early.get(scanAt)) {
       early.delete(scanAt)
-      give(scanAt, { kind: 'rgba', bytes: e.bytes, repair: repairOf(e.kind) })
+      if (e.kind.native) {
+        // The source may be using its own destination for another frame while the scan answers.
+        retry ??= storage(g.device, W * H * 8)
+        give(scanAt, { kind: 'rgba16', buffer: src!.planes!.convert(e.bytes, retry) })
+      } else give(scanAt, { kind: 'rgba', bytes: e.bytes, repair: repairOf(e.kind) })
     }
   }
   // the scan's next frame, given from the source's own buffer on the card once its bytes are there (`onCard` comes
@@ -332,10 +339,10 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
     }
     if (n - base !== direct) return
     direct = undefined
-    give(n - base, { kind: 'card', buffer, repair: repairOf(kind) })
+    give(n - base, kind.native ? { kind: 'rgba16', buffer } : { kind: 'card', buffer, repair: repairOf(kind) })
   }
   const options = { gate: readGate, into: (n: number, b: Uint8Array, _row: unknown, kind: Kind) => into(n, b, kind), onCard, ...(o.cut === 'nocheck' && { check: 'none' as const }) }
-  const src = feed && await frameSource(g, feed, options)
+  const src = feed && await frameSource(g, feed, { ...options, native: o.native })
   mark('ready')
   const ready = now()
 
@@ -601,7 +608,7 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
       if (!cut && !unreadable && goes.attempt && gated?.end !== 'judged') {
         await wait('attempt', count)
         const g0 = performance.now()
-        againSrc ??= await frameSource(g, feed!, { gate: againGate, ...(o.cut === 'nocheck' && { check: 'none' as const }) })
+        againSrc ??= await frameSource(g, feed!, { gate: againGate, native: o.native, ...(o.cut === 'nocheck' && { check: 'none' as const }) })
         for (let x = a; x <= b; x += CHUNK) {
           const got = await againSrc.range(base + x, base + Math.min(b, x + CHUNK - 1))
           for (const k of ['decode', 'copy', 'check', 'luma', 'wall', 'frames', 'reads'] as const) ms[k] += got.ms[k]
@@ -961,6 +968,7 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
       for (const l of lumaEarly.values()) l.destroy()
       for (const l of f32Of.values()) l.destroy()
       src?.close()
+      retry?.destroy()
       againSrc?.close()
       scan?.destroy()
       shadow?.destroy()

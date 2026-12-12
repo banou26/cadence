@@ -177,6 +177,31 @@ describe('a made-up shot of four tracks', () => {
     expect(planOf(shotOf(shot, 'own'), 4).own).toBe(0)
   })
 
+  it('a frame seen only within half a pixel is kept to measure the gap, but cannot supply a pixel', () => {
+    const matrices = translation(4.25, 0)
+    matrices[9 * 9 + 2] = 0.35
+    const pan = shotOf(parseShot({
+      frames: [0, 9], first: 0, outputs: 25, verdict: 'moved',
+      moved: { tau: 0, lead: 0, tracks: [{ model: 'translation', support: 1, matrices }] },
+    }, 0, [H, W]), 'own')
+    const play = planOf(pan, 0.4), measure = planOf({ ...pan, measureEdge: true }, 0.4)
+    expect(play.rect).toEqual([2, W, 0, H])
+    expect(play.candidates.map((c) => c.m)).not.toContain(9)
+    const c = measure.candidates.find((c) => c.m === 9)
+    expect(c?.rect).toEqual(play.rect)
+    expect(c?.reach).toEqual([1, W, 0, H])
+    expect(measure.measureEdge).toBe(true)
+    expect(play.candidates.every((c) => c.reach === undefined)).toBe(true)
+  })
+
+  it('the extra half pixel includes the tolerance of render.shows, even below a float32 step', () => {
+    const reach = (d: number) => rectOf([1, 0, d, 0, 1, -d, 0, 0, 1], [H, W], 0.5)
+    expect(reach(0.500001 - 1e-10)).toEqual([0, W, 0, H])
+    expect(reach(0.500001 + 1e-10)).toEqual([0, W - 1, 1, H])
+    expect(reach(-2.500001 + 1e-10)).toEqual([2, W, 0, H - 2])
+    expect(reach(-2.500001 - 1e-10)).toEqual([3, W, 0, H - 3])
+  })
+
   it('an output between frames reads both frames under each of the four tracks, in the record\'s order', () => {
     const plan = planOf(s, 4.4)
     expect(plan.readings.map((r) => [r.frame, r.track])).toEqual([[4, 0], [4, 1], [4, 2], [4, 3], [5, 0], [5, 1], [5, 2], [5, 3]])

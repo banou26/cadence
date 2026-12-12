@@ -41,8 +41,8 @@ export type Rect = [number, number, number, number]
 
 /** A frame that may fill the border: how it is moved to the instant (and the output pixels it shows, where that is a
  * rectangle), and how frame n's pixels are read in it to judge it (`judge`: M(m) M(n)^-1, its bilinear positions where
- * separable, as a reading's). */
-export type Candidate = { m: number, move: Move, rect?: Rect, judge: Move, positions?: Positions }
+ * separable, as a reading's). Only when measuring the edge, `reach` widens what it shows by half a source pixel. */
+export type Candidate = { m: number, move: Move, rect?: Rect, reach?: Rect, judge: Move, positions?: Positions }
 export type Positions = { xs: Float32Array, ys: Float32Array, inX: Uint8Array, inY: Uint8Array }
 /** The side of a bare output pixel under a separable lead (render._single: the argmax of -sx, sx - (w - 1), -sy,
  * sy - (h - 1), the first on a tie): per column its larger past and which (0 left, 1 right), per row (2 top, 3
@@ -64,6 +64,8 @@ export type Plan = {
   t: number, n: number, other: number | undefined, lead: Move, leadTrack: number, rect?: Rect
   /** Bits for the sides that keep the lead's own edge, left to bottom in the order of render._single. */
   own: number
+  /** Measure any gap beyond the half pixel reach of the frames that agree on that side. */
+  measureEdge?: boolean
   /** where the lead is separable: the side of every bare pixel, by its column and its row */
   sides?: Sides
   /** where it is not (a zoom): output pixels it surely shows (`innerOf`), which the border's passes need not visit */
@@ -93,10 +95,10 @@ export const separable = (a: Matrix) => a[1] === 0 && a[3] === 0 && a[6] === 0 &
 export const sxOf = (a: Matrix, x: number) => (a[0]! * x + a[2]!) / a[8]!
 export const syOf = (a: Matrix, y: number) => (a[4]! * y + a[5]!) / a[8]!
 
-/** render.shows over a separable `a`: the columns and rows whose positions lie in [-1e-6, size - 1 + 1e-6]. An empty
- * rectangle when none does. */
-export const rectOf = (a: Matrix, [h, w]: [number, number]): Rect => {
-  const e = 1e-6
+/** render.shows over a separable `a`: the columns and rows within `reach` plus 1e-6 of the outer centres.
+ * An empty rectangle when none qualifies. */
+export const rectOf = (a: Matrix, [h, w]: [number, number], reach = 0): Rect => {
+  const e = 1e-6 + reach
   const span = (n: number, at: (i: number) => number, size: number) => {
     let lo = n, hi = 0
     for (let i = 0; i < n; i++) {
@@ -220,7 +222,7 @@ export const shotOf = (shot: Shot, fill?: Policy['fill']) => {
   const { tracks, lead, tau } = shot.moved!
   return { tracks, lead, tau, curves: tracks.map((t) => curveOf(t)), count: shot.frames[1] - shot.frames[0] + 1, ...(fill && { fill }) }
 }
-export type Moved = ReturnType<typeof shotOf>
+export type Moved = ReturnType<typeof shotOf> & { measureEdge?: boolean }
 
 const matrixAt = (tracks: Track[], curves: Curve[], t: number) => tracks.map((track, i) => sample(track, t, curves[i]))
 
@@ -244,9 +246,10 @@ export const planOf = (s: Moved, t: number, keepAll = false): Plan => {
     const am = readingOf(leadTrack, m, samples[lead]!)
     const j = readingOf(leadTrack, m, back)
     const c: Candidate = { m, move: moveOf(am), rect: separable(am) ? rectOf(am, size) : undefined, judge: moveOf(j) }
-    // a candidate whose rectangle lies inside frame n's shows no bare pixel: it is never tried, never judged (since the
-    // border repair one inside an earlier candidate's is kept: that one may be refused)
-    const covered = c.rect && rect && within(c.rect, rect)
+    if (s.measureEdge && c.rect) c.reach = rectOf(am, size, 0.5)
+    // A candidate that cannot paint a pixel can still cover a gap within half a pixel of its edge.
+    const shown = c.reach ?? c.rect
+    const covered = shown && rect && within(shown, rect)
     if (keepAll || !covered) {
       if (separable(j)) c.positions = positionsOf(j, size)
       candidates.push(c)
@@ -265,7 +268,7 @@ export const planOf = (s: Moved, t: number, keepAll = false): Plan => {
   }
   const inner = rect ? undefined : innerOf(a, size)
   const own = s.fill === 'own' ? ownMask(a, size) : 0
-  return { t, n, other: now.find((f) => f !== n), lead: move, leadTrack: lead, own, rect, ...(rect && { sides: sidesOf(a, size) }), ...(inner && { inner }), candidates, readings, samples }
+  return { t, n, other: now.find((f) => f !== n), lead: move, leadTrack: lead, own, measureEdge: s.measureEdge, rect, ...(rect && { sides: sidesOf(a, size) }), ...(inner && { inner }), candidates, readings, samples }
 }
 
 /** The host's model of the card's texel() for the tab's own bytes (render.wgsl): each byte through UNIT, each product

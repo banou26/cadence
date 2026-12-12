@@ -35,7 +35,8 @@ const RING_GROUPS = Math.ceil((8 * W) / 256)
 export const SLOTS = 32
 
 /** A move as render.wgsl's Move (36 words from `at`, through three views of one buffer): `rect` the output pixels it
- * shows when known (`shows` then reads it), `inner` a rectangle a zoom surely shows, `own` the lead's thin sides. */
+ * shows when known (`shows` then reads it), `inner` a rectangle a zoom surely shows, `own` the lead's thin sides
+ * in bits 0 to 3 and a request to measure the open edge in bit 4. */
 export const writeMove = (u: Uint32Array, f: Float32Array, i: Int32Array, at: number, m: Move, rect?: [number, number, number, number], inner?: [number, number, number, number], own = 0) => {
   const general = !m.translation
   u[at] = general ? 1 : 0
@@ -213,7 +214,7 @@ export const engine = async (g: Gpu, source: Source, table?: Float32Array, slots
       if (plan.candidates.length > CANDIDATES || plan.readings.length > READINGS) throw new Error('render: too many candidates or readings')
       u[4] = plan.candidates.length
       u[5] = plan.readings.length
-      writeMove(u, f, i, 8, plan.lead, plan.rect, plan.inner, plan.own)
+      writeMove(u, f, i, 8, plan.lead, plan.rect, plan.inner, plan.own | (plan.measureEdge ? 16 : 0))
       plan.candidates.forEach((c, k) => {
         const at = 8 + MOVE_WORDS + k * CANDIDATE_WORDS
         u[at] = layerOf(base + c.m)
@@ -221,7 +222,7 @@ export const engine = async (g: Gpu, source: Source, table?: Float32Array, slots
         u[at + 2] = c.positions ? 1 : 0
         u[at + 3] = (READINGS + k) * POSITIONS
         writeMove(u, f, i, at + 4, c.move, c.rect)
-        writeMove(u, f, i, at + 4 + MOVE_WORDS, c.judge)
+        writeMove(u, f, i, at + 4 + MOVE_WORDS, c.judge, c.reach)
         if (c.positions) {
           const p = c.positions, o = (READINGS + k) * POSITIONS
           positions.set(p.xs, o)

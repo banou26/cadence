@@ -24,7 +24,8 @@ struct Move {
   wy: array<f32, 8>, wx: array<f32, 8>, e: array<f32, 8>,
 }
 // a frame that may fill the border: mv moves it to the instant; judge reads frame n's pixels in it (M(m) M(n)^-1), from
-// the host's positions at `pos` when separable (as a reading's), else per pixel from judge.e
+// the host's positions at `pos` when separable (as a reading's), else per pixel from judge.e. When measuring the
+// edge, judge's otherwise unused rectangle holds mv's half pixel reach.
 struct Candidate { layer: u32, m: i32, separable: u32, pos: u32, mv: Move, judge: Move }
 // kind: 0 own (frame n), 1 stands (the other frame, read where it stands), 2 carried (the other frame, moved); lead: the
 // reading of frame n under the lead, which reads the moved picture; separable: its positions are the host's (`pos`)
@@ -334,15 +335,38 @@ const OFF: f32 = 24.0 / 255.0;   // torch compares a float32 tensor with the Pyt
 const LEVEL: f32 = 4.0 / 255.0;
 const FIXED: f32 = 16384.0;
 const LEFT_OPEN: u32 = 64u;
+const BARE: u32 = 128u;
 const OFFSETS: u32 = 25u;
 const TALLY: u32 = 12u + 4u * 4u * OFFSETS;
 
 fn tallyAt(o: u32, s: u32) -> u32 { return 12u + 4u * (4u * o + s); }
 fn offsetOf(k: Candidate) -> u32 { return u32(k.m + 12); }
 fn keepsEdge(s: u32) -> bool { return (plan.lead.own & (1u << s)) != 0u; }
+fn measureEdge() -> bool { return (plan.lead.own & 16u) != 0u; }
 
 // a double held as two float32: a >= b
 fn atLeast(ah: f32, al: f32, bh: f32, bl: f32) -> bool { return ah > bh || (ah == bh && al >= bl); }
+
+// render._single: strictly over HALF from frame n, without render.shows' tolerance.
+fn pastHalf(x: i32, y: i32) -> bool {
+  if (plan.sides == 1u) {
+    let cx = plan.sidesAt + 3u * u32(x);
+    let cy = plan.sidesAt + 3u * W + 3u * u32(y);
+    return !atLeast(0.5, 0.0, plan.positions[cx], plan.positions[cx + 1u]) ||
+           !atLeast(0.5, 0.0, plan.positions[cy], plan.positions[cy + 1u]);
+  }
+  let d = displaced(plan.lead.e, x, y, plan.zero);
+  return d.x < -f32(x) - 0.5 || d.x > f32(i32(W) - 1 - x) + 0.5 ||
+         d.y < -f32(y) - 0.5 || d.y > f32(i32(H) - 1 - y) + 0.5;
+}
+
+fn withinHalf(k: Candidate, x: i32, y: i32) -> bool {
+  if (k.judge.known == 1u) { return shows(k.judge, x, y); }
+  let d = displaced(k.mv.e, x, y, plan.zero);
+  let e = 0.500001;
+  return d.x >= -f32(x) - e && d.x <= f32(i32(W) - 1 - x) + e &&
+         d.y >= -f32(y) - e && d.y <= f32(i32(H) - 1 - y) + e;
+}
 
 // the side of a bare pixel (0 left, 1 right, 2 top, 3 bottom)
 fn sideOf(x: i32, y: i32) -> u32 {
@@ -370,6 +394,16 @@ fn accepted(o: u32, s: u32) -> bool {
   let off = bitcast<i32>(atomicLoad(&out[at + 1u]));
   let lift = abs(f32(bitcast<i32>(atomicLoad(&out[at + 2u]))));
   return !(5 * off > count || lift > FIXED * LEVEL * f32(count));
+}
+
+fn bareAt(x: i32, y: i32) -> bool {
+  if (!pastHalf(x, y)) { return false; }
+  let s = sideOf(x, y);
+  for (var c = 0u; c < plan.candidates; c++) {
+    let k = plan.candidate[c];
+    if (withinHalf(k, x, y) && accepted(offsetOf(k), s)) { return false; }
+  }
+  return true;
 }
 
 fn ringCount(s: u32) -> u32 { return select(u32(RING) * W, u32(RING) * H, s < 2u); }
@@ -439,7 +473,12 @@ fn need(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_index
     let s = sideOf(p.x, p.y);
     if (!keepsEdge(s)) {
       var bits = 0u;
-      for (var c = 0u; c < plan.candidates; c++) { if (shows(plan.candidate[c].mv, p.x, p.y)) { bits |= 1u << offsetOf(plan.candidate[c]); } }
+      for (var c = 0u; c < plan.candidates; c++) {
+        let k = plan.candidate[c];
+        if (measureEdge()) {
+          if (withinHalf(k, p.x, p.y)) { bits |= 1u << offsetOf(k); }
+        } else if (shows(k.mv, p.x, p.y)) { bits |= 1u << offsetOf(k); }
+      }
       if (bits != 0u) { atomicOr(&wneed[s], bits); }
     }
   }
@@ -586,7 +625,9 @@ fn borderA(@builtin(global_invocation_id) g: vec3u) {
   let filled = sideV[i0];
   var v = filled.rgb;
   var came = bitcast<u32>(filled.a) >> 8u;
+  var bare = false;
   if ((bitcast<u32>(filled.a) & LEFT_OPEN) != 0u) {
+    bare = measureEdge() && bareAt(p.x, p.y);
     // no frame filled it: the moved frame where a refused frame shows it (its edge repeated outward), else frame n's own
     came = 0u;
     v = texel(plan.layer, p.x, p.y);
@@ -624,6 +665,7 @@ fn borderA(@builtin(global_invocation_id) g: vec3u) {
   let bad = min(min(offOwn, offStands), offCarried) > 0.0;
   let ghost = offOwn > 0.0 && offStands == 0.0 && offCarried > 0.0;
   var flags = (came << 8u) | MISSING;
+  if (bare) { flags |= BARE; }
   if (off == 0.0) { flags |= TOLD; }
   if (bad) { flags |= BAD; }
   if (ghost) { flags |= GHOST; }

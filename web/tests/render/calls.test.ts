@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vite-plus/test'
 
 import { H, W } from '../../src/host.ts'
+import type { Rect } from '../../src/render/host.ts'
 import { engine, engineBytes } from '../../src/render/index.ts'
 import { repairOf } from '../../src/source/host.ts'
 import { still, translation, zoom } from './plans.ts'
@@ -29,6 +30,32 @@ it('the edge mask uses only the spare word of the lead move and clears on the ne
       w[8 + 11] = 0
       expect(w).toEqual(words[0])
     }
+    expect(e.bytes).toBe(engineBytes('tab', 1))
+  } finally {
+    writes.mockRestore()
+    target.destroy()
+    e.destroy()
+  }
+})
+
+it('the half pixel rectangle rides in the judge move only while measuring the edge', async () => {
+  const { g } = recorder()
+  const e = await engine(g, 'tab', undefined, 1)
+  const target = e.buffer(W * H * 4)
+  const writes = vi.spyOn(g.device.queue, 'writeBuffer')
+  try {
+    for (let n = 0; n < 12; n++) e.put(n, frame(n))
+    const plan = translation(4)
+    const reach: Rect = [0, W - 1, 0, H]
+    const candidates = [{ ...plan.candidates[0]!, reach }, ...plan.candidates.slice(1)]
+    encode(g, e.output({ ...plan, candidates, own: 5, measureEdge: true }, 0.01, target))
+    encode(g, e.output(plan, 0.01, target))
+    const words = writes.mock.calls.flatMap(([, at, data]) => at === 0 && data instanceof ArrayBuffer ? [new Uint32Array(data)] : [])
+    const judge = 8 + 36 + 4 + 36
+    expect(words.map((w) => w[8 + 11])).toEqual([16 | 5, 0])
+    expect(words.map((w) => w[judge + 3])).toEqual([1, 0])
+    expect(Array.from(words[0]!.slice(judge + 6, judge + 10))).toEqual(reach)
+    expect(words[0]![judge + 76 + 3]).toBe(0)
     expect(e.bytes).toBe(engineBytes('tab', 1))
   } finally {
     writes.mockRestore()

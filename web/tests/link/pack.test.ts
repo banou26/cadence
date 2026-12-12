@@ -59,6 +59,25 @@ describe('the alignments\' packs', () => {
     p.seen(2, 81, false)
     expect(p.packs()).toBe(false)
     expect(p.room()).toBe(0)
+    p.nextShot()
+    expect(p.packs()).toBe(true)
+    expect(p.room()).toBeCloseTo(0.4, 12)
+  })
+  it('keeps the slow readings across many shots and restarts growth after a stall', () => {
+    const p = packerOf()
+    fast(p)
+    p.seen(2, 9, false, 10)
+    expect(p.room()).toBe(20)
+    p.seen(3, 81, false, 16)
+    p.nextShot()
+    expect(p.room()).toBeCloseTo(0.4, 12)
+    for (let k = 0; k < 100; k++) {
+      for (const ms of [5, 7, 9, 0.2]) p.seen(1, ms, true)
+      p.nextShot()
+      expect(p.room()).toBe(0)
+    }
+    for (let k = 0; k < 100; k++) p.seen(1, 0.1, true)
+    expect(p.packs()).toBe(false)
   })
   it('4,104 units of 0.2 ms, one slow reading among the first: a few dozen submits, none over the aim', () => {
     const p = packerOf(40, 1)

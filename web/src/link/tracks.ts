@@ -14,7 +14,7 @@ import arithmetic from '../wgsl/arithmetic.wgsl?raw'
 import tracksWgsl from '../wgsl/tracks.wgsl?raw'
 import voteWgsl from '../wgsl/vote.wgsl?raw'
 import { finer, inverse, mul } from './chains.ts'
-import { alignOn } from './measure.ts'
+import { type alignmentTimes, alignOn } from './measure.ts'
 
 const CELLS = 32400
 /** ms a band of _search's cost table aims at (as _owned's and the alignments' submits) */
@@ -31,12 +31,12 @@ export const roundEven = (x: number) => {
 /** The ops over `frames` (every frame's f16 luma buffer, two halves a word), their f32 luma (`_measure`'s, one buffer
  * a frame, 1920 x 1080), on `card` (link1's, made over the same frames); (wire3) the alignments' submits wait on `pace`
  * (the card's on its own). */
-export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: (q: number) => GPUBuffer, tau: number, pace?: Pace) => {
+export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: (q: number) => GPUBuffer, tau: number, pace?: Pace, times?: ReturnType<typeof alignmentTimes>) => {
   const { device } = g
   const code = arithmetic + '\n' + voteWgsl + '\n' + tracksWgsl
   const make = (e: string) => pipeline(device, `tracks ${e}`, code, {}, e)
   const pipes = { strict: await make('strict'), free: await make('free'), quarter: await make('quarter'), level: await make('level'), cost: await make('cost'), held: await make('held'), times: await make('times') }
-  const al = await alignOn(g, pace)
+  const al = await alignOn(g, pace, times)
   const parts = storage(device, 8100 * 3 * 4)
   const mask = storage(device, PW * PH * 4)
   const maps = { a: storage(device, 1920 * 1080 * 4), b: storage(device, 1920 * 1080 * 4) }

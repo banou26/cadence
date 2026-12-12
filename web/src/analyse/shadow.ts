@@ -30,6 +30,7 @@ import { bind, caught, pipeline, storage, uniform } from '../device.ts'
 import { H, W } from '../host.ts'
 import { cardOn } from '../link/card.ts'
 import { chains, inverse, rigidOf, shareOf } from '../link/chains.ts'
+import { alignmentTimes } from '../link/measure.ts'
 import { estimateOf } from '../link/solve.ts'
 import { tracksOn } from '../link/tracks.ts'
 import { runs } from '../record/track.ts'
@@ -308,6 +309,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
   await openSource()
   // (step 8b) the gate's measured costs on this device, kept across its attempts (returned: a test reads it)
   const costs: Costs = {}
+  const alignments = alignmentTimes()
   let longestGpu = 0
   // (wire3, cut 3) the evidence's slowest ms a row of each kind, kept for the shadow's life (each shot measured it again)
   const perRow: Record<string, number> = {}
@@ -487,7 +489,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
             for (const [q, r] of c.regions) regions.set(q, card.put(await chainCard.region(r)))
             merged.push({ states: c.states, picks: c.picks, regions })
           }
-          const tr = await tracksOn(g, card, f16, (q) => f32s[q]!, tau, pace)
+          const tr = await tracksOn(g, card, f16, (q) => f32s[q]!, tau, pace, alignments)
           try {
             tracks = (await estimateOf(tr.ops, trackPairs, merged, rigid, stride, count)).tracks
           } finally {

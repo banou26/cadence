@@ -75,19 +75,23 @@ export const PACK_UNIT = 1
  * ends packing for the shot. */
 export const packerOf = (aim = ALIGN_AIM, unit = PACK_UNIT) => {
   const lone: number[] = []
-  let slow = 0, grown = 0, off = false
-  const packs = () => !off && lone.length >= 3 && !(slow >= 2 && 4 * slow >= lone.length)
+  let samples = 0, slow = 0, grown = 0, off = false
+  const packs = () => !off && samples >= 3 && !(slow >= 2 && 4 * slow >= samples)
   return {
     packs,
+    /** A stall ends packing for its shot. Start growth again on the next one, keeping the card's lone readings. */
+    nextShot: () => { if (off) grown = 0; off = false },
     /** the most estimated ms the next submit may pack (0: one unit) */
     room: () => {
       if (!packs()) return 0
+      if (grown === aim) return aim
       const sorted = [...lone].sort((x, y) => x - y)
       return Math.min(aim, Math.max(grown, 2 * Math.max(STEP, sorted[Math.floor(sorted.length / 2)]!)))
     },
     /** a submit of `n` units estimated at `sum` ms took `ms` (`loneSums`: one quarter of a job's sums, alone) */
     seen: (n: number, ms: number, loneSums: boolean, sum = ms) => {
-      if (n === 1 && loneSums) { lone.push(ms); if (ms > unit) slow++ }
+      // Keep the latest 64 for the median and count every reading for the slow card rule.
+      if (n === 1 && loneSums) { lone[samples++ % 64] = ms; if (ms > unit) slow++ }
       if (n > 1 && ms <= 1.5 * sum + 1) grown = Math.min(aim, Math.max(grown, 2 * sum))
       if (ms > 2 * aim) off = true
     },
@@ -107,7 +111,11 @@ export const packOf = (cost: (u: number) => number, u0: number, count: number, r
 /** Chunks of jobs one read-back ends at most (their job words and states side by side, 1024 bytes each). */
 const CHUNKS = 64
 
-export const alignOn = async (g: Gpu, pace?: Pace) => {
+/** A single device's alignment timings. Only measurements survive the end of a shot. */
+export const alignmentTimes = () => ({ levels: new Map<number, { prep: number, step: number }>(), packer: packerOf() })
+
+/** Align jobs on this shot's maps, sharing the device's timings when its own clock is available. */
+export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof alignmentTimes>) => {
   const { device } = g
   const code = arithmetic + '\n' + measureWgsl
   const make = (e: string) => pipeline(device, `measure ${e}`, code, {}, e)
@@ -164,9 +172,8 @@ export const alignOn = async (g: Gpu, pace?: Pace) => {
   // the wall), a level's own (the half size's steps cost a quarter of the full size's); a job's sums are measured a
   // chunk (wire2, H3: their cost follows the chunk's chosen points, which only the card counts: a small chunk's
   // estimate packed a whole frame's sums into one submit of 851 ms on the integrated GPU)
-  const ests = new Map<number, { prep: number, step: number }>()
-  // how much this card packs (wire3: by its measured submits, for the shot: the analyst makes it again every shot)
-  const packer = packerOf()
+  const { levels: ests, packer } = g.timestamps && times ? times : alignmentTimes()
+  packer.nextShot()
   // the first job and block of a sums dispatch: job j, its quarter b (32 of its 128 workgroups) at parts[4 j + b]
   const parts = Array.from({ length: 4 * MOST }, (_, i) => uniform(device, new Uint32Array([i >> 2, 32 * (i & 3), 0, 0])))
 

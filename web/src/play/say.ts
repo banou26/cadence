@@ -1,9 +1,9 @@
 /** What the owner's page says a person when it cannot go on (band1): one plain sentence, what happened and what to do,
  * never a stack. The workers post their errors as messages; `sayOf` turns each into its sentence. */
 
-import type { Record } from '../record/index.ts'
+import type { Policy, Record } from '../record/index.ts'
 
-import { policyLine } from '../record/index.ts'
+import { CHECKS } from '../record/index.ts'
 
 /** The browser has no WebGPU (Firefox on Linux by default) or gives no adapter: the page starts nothing. */
 export const NO_WEBGPU = 'This browser has no WebGPU here, so the page cannot convert the video: open it in Chrome or Edge.'
@@ -55,13 +55,13 @@ export const exactLine = (exact: { why?: string, ran?: boolean } | undefined): s
  * 11 Dec on, what it was made with (`policyLine`); with the analyst, of the reference's analysis it reads. Empty for a
  * record that says neither (the tab's own, a reference's run of before 11 Dec). */
 export const recordLine = (r: Pick<Record, 'made' | 'policy'> | undefined, oracle = false): string =>
-  r?.policy === undefined ? '' : `${oracle ? 'the reference\'s analysis' : 'record'}: run ${r.made.run}, made with ${policyLine(r.policy)}; `
+  r?.policy === undefined || !r.made.run ? '' : `${oracle ? 'the reference\'s analysis' : 'record'}: run ${r.made.run}, made with ${policyLine(r.policy)}; `
 
 /** (flags1 F3) The play's own numbers on the page's line, counted from the last switch of the setting: the shots
  * converted, the frames skipped in them (the owner's word for an output the setting does not convert), and the shots
  * the player itself showed at source timing, with why (`behind`: its own timing; `unreadable`). */
 export const playLine = (s: { converted: readonly unknown[], fellBack: readonly { shot: number, why?: string }[], totals: { held: number } }) =>
-  `shots converted ${s.converted.length} (frames skipped ${s.totals.held}), fallen back ${s.fellBack.length}${s.fellBack.length ? ` (${s.fellBack.map((f) => `${f.shot}: ${f.why}`).join(', ')})` : ''}`
+  `shots converted ${s.converted.length} (frames skipped ${s.totals.held}), shots the player kept original ${s.fellBack.length}${s.fellBack.length ? ` (${s.fellBack.map((f) => `${f.shot}: ${f.why}`).join(', ')})` : ''}`
 
 /** (flags1 F3) The labels of the panel "Each check": each check, each act, the carried check at `shot` (it reads two
  * frame pairs), the edge's depth and the fallback. */
@@ -70,3 +70,17 @@ export const ACT_WORDS = { skip: 'Skip', keep: 'Show', shot: 'Whole shot origina
 export const CARRIED_SHOT = 'Shot original if a drawing is carried over two frame pairs'
 export const DEEP_WORDS = 'Edge from (px)'
 export const FALLBACK_WORDS = 'Original when over half are skipped'
+
+/** The same check and action labels as the panel, grouped by action. A carried drawing
+ * needs two pairs for the whole shot to stay original, even with every action at shot. */
+export const policyLine = (p: Policy) => {
+  const words: string[] = []
+  for (const act of ['skip', 'keep', 'shot'] as const) {
+    const names = CHECKS.filter((c) => p[c] === act && !(c === 'carried' && act === 'shot')).map((c) => CHECK_WORDS[c])
+    if (names.length) words.push(names.length === CHECKS.length ? `${ACT_WORDS[act]} for every check` : `${ACT_WORDS[act]} (${names.join(', ')})`)
+  }
+  if (p.carried === 'shot') words.push(CARRIED_SHOT)
+  words.push(`frame edge from ${p.edge_deep} px`)
+  if (CHECKS.some((c) => p[c] === 'skip')) words.push(p.held_share < 1 ? `original if over ${Number((p.held_share * 100).toFixed(2))}% skipped` : 'no skip limit')
+  return words.join(', ')
+}

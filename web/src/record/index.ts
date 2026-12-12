@@ -163,14 +163,6 @@ const parsePolicy = (x: unknown): Policy => {
   }
 }
 
-/** The policy in a few words, for the page's line about the record: the act of each check (one word when all agree),
- * the edge's depth, and the fallback's share. */
-export const policyLine = (p: Policy) => {
-  const acts = new Set(CHECKS.map((c) => p[c]))
-  const checks = acts.size === 1 ? `every check ${p.edge}` : CHECKS.map((c) => `${c} ${p[c]}`).join(', ')
-  return `${checks}, the edge from ${p.edge_deep} px, ${p.held_share < 1 ? `the shot original past ${Math.round(p.held_share * 100)}% skipped` : 'no shot original for skips'}`
-}
-
 /** A moved attempt's tau, tracks (9 finite doubles a frame, or the identity) and a lead that moves. */
 const movedOf = (m: Json, i: number, [a, b]: [number, number], size: [number, number]) => {
   if (!Array.isArray(m.tracks) || !m.tracks.length) fail(`shot ${i} has no tracks`)

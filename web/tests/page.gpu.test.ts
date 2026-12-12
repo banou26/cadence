@@ -232,8 +232,8 @@ describe.skipIf(!have)('the owner\'s page where it cannot go on', () => {
       await p.click('#toggle')
       const line = await until(p, '#numbers', /frames skipped 2\)/, 30_000)
       writeResult('page-held.json', { line })
-      expect(line).toMatch(/shots converted \d+ \(frames skipped 2\), fallen back 0, /)
-      expect(line).toContain('record: run 1908-20261212-1315-mushoku-tensei-s2-01-0000-whole-episode-6ba9f99-default, made with every check skip, the edge from 8 px, the shot original past 50% skipped; ')
+      expect(line).toMatch(/shots converted \d+ \(frames skipped 2\), shots the player kept original 0, /)
+      expect(line).toContain('record: run 1908-20261212-1315-mushoku-tensei-s2-01-0000-whole-episode-6ba9f99-default, made with Skip for every check, frame edge from 8 px, original if over 50% skipped; ')
       expect(line).toMatch(/late 0 /)
     } finally {
       await p.close()
@@ -317,7 +317,7 @@ describe.skipIf(!have)('the owner\'s page where it cannot go on', () => {
       await p.click('#toggle')
       lines.skip = await until(p, '#numbers', /frames skipped 2\)/, 30_000)
       expect(lines.skip.startsWith(`${heading(START)}; `)).toBe(true)
-      expect(lines.skip).toMatch(/shots converted \d+ \(frames skipped 2\), fallen back \d+/)
+      expect(lines.skip).toMatch(/shots converted \d+ \(frames skipped 2\), shots the player kept original \d+/)
       await p.waitForTimeout(3000)
       const before = dueIn(await text(p))
       // keep: shot 45 converted whole, nothing skipped; the counts from the switch
@@ -328,7 +328,7 @@ describe.skipIf(!have)('the owner\'s page where it cannot go on', () => {
         await p.waitForTimeout(2000)
         lines[value] = await text(p)
         expect(await planOf(p), value).toEqual(want(v))
-        expect(lines[value], value).toMatch(/\(frames skipped 0\), fallen back \d+/)
+        expect(lines[value], value).toMatch(/\(frames skipped 0\), shots the player kept original \d+/)
         expect(lines[value], value).toMatch(/late 0 /)
         expect(dueIn(lines[value]), value).toBeLessThan(before)
         expect(JSON.parse((await p.evaluate(() => localStorage.getItem('cadence-setting')))!)).toMatchObject({ value })

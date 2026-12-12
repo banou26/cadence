@@ -288,7 +288,7 @@ describe('the owner\'s page', () => {
       const line = await text()
       expect(errors).toEqual([])
       expect(line).toMatch(/late 0 /)
-      expect(line).toMatch(/shots converted 0 \(frames skipped 0\), fallen back 0, /)
+      expect(line).toMatch(/shots converted 0 \(frames skipped 0\), shots the player kept original 0, /)
       // (flags1 F3) no record: no setting offered and none said
       expect(line).not.toMatch(/setting:|edge strips/)
       expect(await read(`document.querySelector('#settingbox').hidden && document.querySelector('#each').hidden`)).toBe(true)

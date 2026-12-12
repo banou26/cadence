@@ -92,10 +92,13 @@ describe('the analyst\'s end with the shadow on, as the page says it', () => {
 describe('the page\'s words about the record (held1)', () => {
   it('names the run and the policy of a reference\'s record of 11 Dec on, and says nothing of one before', () => {
     const tb = parse(readFileSync(join(import.meta.dirname, '..', 'golden', 'record-tb.json'), 'utf8'))
-    expect(recordLine(tb)).toBe('record: run 1905-20261212-1012-tongari-boushi-no-atelier-01-1209-land-ge-default, made with every check skip, the edge from 8 px, the shot original past 50% skipped; ')
+    expect(recordLine(tb)).toBe('record: run 1905-20261212-1012-tongari-boushi-no-atelier-01-1209-land-ge-default, made with Skip for every check, frame edge from 8 px, original if over 50% skipped; ')
     expect(recordLine(tb, true)).toMatch(/^the reference's analysis: run 1905-/)
     expect(recordLine(parse(recordText('ep')))).toBe('')
     expect(recordLine(undefined)).toBe('')
+    expect(recordLine({ made: { by: 'tab', commit: 'shadow', run: '' }, policy: tb.policy })).toBe('')
+    expect(recordLine({ ...tb, policy: { ...tb.policy!, edge: 'keep', blob: 'shot', stuck: 'shot', torn: 'shot', carried: 'shot', dragged: 'shot', held_share: 1 } }))
+      .toContain('Show (Frame edge), Whole shot original (Made-up pixels, Stuck pixels, Torn pixels, Motion taken back), Shot original if a drawing is carried over two frame pairs, frame edge from 8 px')
   })
 })
 
@@ -105,13 +108,13 @@ describe('the page\'s words for the setting (flags1 F3)', () => {
   const golden = (name: string) => parse(readFileSync(join(import.meta.dirname, '..', 'golden', name), 'utf8'))
   const readings = golden('record-ep-readings.json'), greyed = golden('record-ep-default.json')
   const line = (r: Film, value: Value) => { const p = playOf(r, { ...START, value }); return settingLine(r, p.values, p.numbers) }
-  const JARGON = /held|policy|gate|fell back|perfect/i
+  const JARGON = /held|policy|gate|fell back|fallen back|perfect|\b(blob|dragged|carried (keep|shot))\b/i
 
   it('the reference episode with its readings: each value, its numbers for the whole record, wrong frames shown under keep', () => {
     expect(choicesOf(readings)).toEqual(['skip', 'whole', 'keep', 'none', 'each'])
-    expect(line(readings, 'skip')).toBe('setting: skip wrong frames: shots converted 9 of 11 tried, outputs skipped 58, original by the setting 0')
-    expect(line(readings, 'keep')).toBe('setting: converted wherever it can be, wrong frames shown: shots converted 9 of 11 tried, outputs skipped 0, original by the setting 0, wrong frames shown 58 (not the record\'s own)')
-    expect(line(readings, 'whole')).toBe('setting: whole shot original if a frame is wrong: shots converted 7 of 11 tried, outputs skipped 0, original by the setting 0 (not the record\'s own)')
+    expect(line(readings, 'skip')).toBe('setting: skip wrong frames: shots converted 9 of 11 tried, frames skipped 58, shots over the skip limit 0')
+    expect(line(readings, 'keep')).toBe('setting: converted wherever it can be, wrong frames shown: shots converted 9 of 11 tried, frames skipped 0, wrong frames shown 58 (not the record\'s own)')
+    expect(line(readings, 'whole')).toBe('setting: whole shot original if a frame is wrong: shots converted 7 of 11 tried, frames skipped 0 (not the record\'s own)')
     expect(line(readings, 'none')).toBe('setting: no conversion (not the record\'s own)')
     // the record's own is not offered for a record of skip's: it plays as skip
     expect(line(readings, 'record')).toBe(line(readings, 'skip'))
@@ -131,8 +134,8 @@ describe('the page\'s words for the setting (flags1 F3)', () => {
   })
 
   it('the play\'s numbers: frames skipped and shots left at source timing', () => {
-    expect(playLine({ converted: [44, 45], fellBack: [], totals: { held: 2 } })).toBe('shots converted 2 (frames skipped 2), fallen back 0')
-    expect(playLine({ converted: [], fellBack: [{ shot: 40, why: 'behind' }, { shot: 41, why: 'unreadable' }], totals: { held: 0 } })).toBe('shots converted 0 (frames skipped 0), fallen back 2 (40: behind, 41: unreadable)')
+    expect(playLine({ converted: [44, 45], fellBack: [], totals: { held: 2 } })).toBe('shots converted 2 (frames skipped 2), shots the player kept original 0')
+    expect(playLine({ converted: [], fellBack: [{ shot: 40, why: 'behind' }, { shot: 41, why: 'unreadable' }], totals: { held: 0 } })).toBe('shots converted 0 (frames skipped 0), shots the player kept original 2 (40: behind, 41: unreadable)')
   })
 
   it('no word a viewer reads says held, policy, gate, fell back or perfect', () => {

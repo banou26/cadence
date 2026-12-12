@@ -7,7 +7,8 @@ import type { Act, Check, Held as Holds, Input, Policy } from '../gate/policy.ts
 import type { Record as Film, Shot } from '../record/index.ts'
 
 import { CHECKS, decide, DEFAULT, skips } from '../gate/policy.ts'
-import { attemptOf, policyBack, policyLine, policyOf, undecidable } from '../record/index.ts'
+import { attemptOf, policyBack, policyOf, undecidable } from '../record/index.ts'
+import { policyLine } from './say.ts'
 
 /** The select's values, in its order: `skip` (DEFAULT, the start), `whole` (the whole shot original if any check finds
  * an output wrong), `keep` (every check keep: converted wherever it can be, wrong frames shown), `none` (no
@@ -187,7 +188,8 @@ export const settingLine = (r: Film, v: Values, n?: Numbers) => {
   const differ = undecidable(r) || (s.kind === 'policy' && same(s.policy, policyOf(r.policy!))) ? '' : ' (not the record\'s own)'
   if (s.kind === 'none') return `setting: no conversion${differ}`
   const words = v.value === 'each' && s.kind === 'policy' ? policyLine(policyBack(s.policy)) : LINE[v.value as Exclude<Value, 'each'>]
-  const numbers = n ? `: shots converted ${n.converted} of ${n.tried} tried, outputs skipped ${n.skipped}, original by the setting ${n.fellBack}${n.shown === undefined ? '' : `, wrong frames shown ${n.shown}`}` : ''
+  const limit = n && s.kind === 'policy' && skips(s.policy) && s.policy.heldShare < 1 ? `, shots over the skip limit ${n.fellBack}` : ''
+  const numbers = n ? `: shots converted ${n.converted} of ${n.tried} tried, frames skipped ${n.skipped}${limit}${n.shown === undefined ? '' : `, wrong frames shown ${n.shown}`}` : ''
   return `setting: ${words}${numbers}${differ}`
 }
 

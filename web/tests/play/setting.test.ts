@@ -203,8 +203,8 @@ describe('the page\'s values (no golden)', () => {
     expect(own.shots[1]!.moved!.held).toEqual(r.shots[1]!.moved!.held)
     expect(skip.shots[1]!.moved!.held!.length).toBe(12)
     expect([own.numbers, skip.numbers]).toEqual([{ tried: 2, converted: 1, skipped: 13, fellBack: 0 }, { tried: 2, converted: 1, skipped: 12, fellBack: 0 }])
-    expect(settingLine(r, values('record'), own.numbers)).toBe('setting: the record\'s own: shots converted 1 of 2 tried, outputs skipped 13, original by the setting 0')
-    expect(settingLine(r, START, skip.numbers)).toBe('setting: skip wrong frames: shots converted 1 of 2 tried, outputs skipped 12, original by the setting 0 (not the record\'s own)')
+    expect(settingLine(r, values('record'), own.numbers)).toBe('setting: the record\'s own: shots converted 1 of 2 tried, frames skipped 13, shots over the skip limit 0')
+    expect(settingLine(r, START, skip.numbers)).toBe('setting: skip wrong frames: shots converted 1 of 2 tried, frames skipped 12, shots over the skip limit 0 (not the record\'s own)')
   })
 
   it('wrong frames shown are counted at the panel\'s depth: the edge at keep from 4 px shows the block 5 px deep too', () => {
@@ -217,15 +217,15 @@ describe('the page\'s values (no golden)', () => {
   it('the setting\'s line: its words and numbers, wrong frames shown when a check is at keep, the record\'s own named when it is not', () => {
     const r = parse(JSON.stringify(handRecord()))
     const line = (v: Values) => settingLine(r, v, decidedShots(r, v).numbers)
-    expect(line(START)).toBe('setting: skip wrong frames: shots converted 1 of 2 tried, outputs skipped 12, original by the setting 0')
-    expect(line(values('keep'))).toBe('setting: converted wherever it can be, wrong frames shown: shots converted 1 of 2 tried, outputs skipped 0, original by the setting 0, wrong frames shown 12 (not the record\'s own)')
-    expect(line(values('whole'))).toBe('setting: whole shot original if a frame is wrong: shots converted 0 of 2 tried, outputs skipped 0, original by the setting 0 (not the record\'s own)')
+    expect(line(START)).toBe('setting: skip wrong frames: shots converted 1 of 2 tried, frames skipped 12, shots over the skip limit 0')
+    expect(line(values('keep'))).toBe('setting: converted wherever it can be, wrong frames shown: shots converted 1 of 2 tried, frames skipped 0, wrong frames shown 12 (not the record\'s own)')
+    expect(line(values('whole'))).toBe('setting: whole shot original if a frame is wrong: shots converted 0 of 2 tried, frames skipped 0 (not the record\'s own)')
     expect(line(values('none'))).toBe('setting: no conversion (not the record\'s own)')
-    expect(line(values('record'))).toBe('setting: the record\'s own: shots converted 1 of 2 tried, outputs skipped 12, original by the setting 0')
+    expect(line(values('record'))).toBe('setting: the record\'s own: shots converted 1 of 2 tried, frames skipped 12, shots over the skip limit 0')
     // a check at keep that holds nothing here: the 12 every check at skip would hold, the setting skips
-    expect(line({ value: 'each', acts: { ...START.acts, dragged: 'keep' }, deep: 8, fallback: true })).toBe('setting: edge skip, blob skip, stuck skip, torn skip, carried skip, dragged keep, the edge from 8 px, the shot original past 50% skipped: shots converted 1 of 2 tried, outputs skipped 12, original by the setting 0, wrong frames shown 0 (not the record\'s own)')
+    expect(line({ value: 'each', acts: { ...START.acts, dragged: 'keep' }, deep: 8, fallback: true })).toBe('setting: Skip (Frame edge, Made-up pixels, Stuck pixels, Torn pixels, Carried drawing), Show (Motion taken back), frame edge from 8 px, original if over 50% skipped: shots converted 1 of 2 tried, frames skipped 12, shots over the skip limit 0, wrong frames shown 0 (not the record\'s own)')
     const panel: Values = { value: 'each', acts: { ...START.acts, edge: 'keep' }, deep: 8, fallback: true }
-    expect(line(panel)).toBe('setting: edge keep, blob skip, stuck skip, torn skip, carried skip, dragged skip, the edge from 8 px, the shot original past 50% skipped: shots converted 1 of 2 tried, outputs skipped 0, original by the setting 0, wrong frames shown 12 (not the record\'s own)')
+    expect(line(panel)).toBe('setting: Skip (Made-up pixels, Stuck pixels, Torn pixels, Carried drawing, Motion taken back), Show (Frame edge), frame edge from 8 px, original if over 50% skipped: shots converted 1 of 2 tried, frames skipped 0, shots over the skip limit 0, wrong frames shown 12 (not the record\'s own)')
   })
 })
 

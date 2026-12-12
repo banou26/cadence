@@ -8,7 +8,8 @@ import type { Policy, Record } from '../src/record/index.ts'
 import type { Track } from '../src/record/track.ts'
 import type { Hand } from './readings.ts'
 
-import { analysed, attemptOf, outputsIn, parse, parseShot, policyLine, policyOf, selfCheck, stringify, undecidable, withShot } from '../src/record/index.ts'
+import { policyLine } from '../src/play/say.ts'
+import { analysed, attemptOf, outputsIn, parse, parseShot, policyOf, selfCheck, stringify, undecidable, withShot } from '../src/record/index.ts'
 import { bracketsOf, instantsOf, nearest, outputsOf, stepOf } from '../src/record/timeline.ts'
 import { axisOf, curveOf, isTranslation, normalized, readingOf, sample, taps } from '../src/record/track.ts'
 import { bitsOf, caseOf, f32Of, f64Of, fromHex, GOLDEN, haveCase, recordText, SHOTS } from './cases.ts'
@@ -225,9 +226,9 @@ describe('the record, held outputs and the policy', () => {
   })
 
   it('the page\'s words for a policy', () => {
-    expect(policyLine(DEFAULT as Policy)).toBe('every check skip, the edge from 8 px, the shot original past 50% skipped')
+    expect(policyLine(DEFAULT as Policy)).toBe('Skip for every check, frame edge from 8 px, original if over 50% skipped')
     expect(policyLine({ ...DEFAULT, edge: 'keep', blob: 'shot', stuck: 'shot', torn: 'shot', carried: 'shot', dragged: 'shot', held_share: 1 } as Policy))
-      .toBe('edge keep, blob shot, stuck shot, torn shot, carried shot, dragged shot, the edge from 8 px, no shot original for skips')
+      .toBe('Show (Frame edge), Whole shot original (Made-up pixels, Stuck pixels, Torn pixels, Motion taken back), Shot original if a drawing is carried over two frame pairs, frame edge from 8 px')
   })
 })
 

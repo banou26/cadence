@@ -114,16 +114,29 @@ class Files(unittest.TestCase):
             self.assertEqual(len(got), 1, (words, got))
             self.assertTrue(got[0].startswith(words), (words, got))
 
-    def test_a_refused_shot_is_held_to_its_mode_why_and_fallback_not_its_held(self):
-        d, s = doc(), shot(mode='repeat', why=['one moving image', 'moved ruled out: x'], held=[], **{'held why': []})
-        d['decision'] |= {'mode': 'repeat', 'why': ['one moving image', 'moved ruled out: x']}
-        self.assertEqual(R.file_differences(d, s, RUN, '6ba9f99', [-0.4, 0.0, 0.4, 0.8], DEFAULT), [])
+    def test_a_refused_shot_is_held_to_its_mode_why_fallback_and_held_where_the_run_kept_one(self):
+        # f1-repair: shots.json keeps `held` for every attempt of 12 Dec (42 refused, 26 with outputs held), and the files
+        # agree on all 283 of 7 Dec (out/agents/f1-repair/heldcheck.py): a refused shot's held is held to it too
+        own, why = [-0.4, 0.0, 0.4, 0.8], ['one moving image', 'moved ruled out: x']
+        d, s = doc(), shot(mode='repeat', why=why)
+        d['decision'] |= {'mode': 'repeat', 'why': why}
+        self.assertEqual(R.file_differences(d, s, RUN, '6ba9f99', own, DEFAULT), [])
+        s |= {'held': [], 'held why': []}
+        self.assertEqual(R.file_differences(d, s, RUN, '6ba9f99', own, DEFAULT), ["held: the file [[0.4, 'a block']], the run []"])
+        d['decision']['held'].clear()
+        self.assertEqual(R.file_differences(d, s, RUN, '6ba9f99', own, DEFAULT), [])
+        # a shot whose run kept no `held` (none of the seven runs) is not held to the file's
+        del s['held'], s['held why']
+        d['decision']['held'] = [{'t': 0.8, 'whole': False, 'why': 'x'}]
+        self.assertEqual(R.file_differences(d, s, RUN, '6ba9f99', own, DEFAULT), [])
 
     def test_the_files_are_the_attempts(self):
         summary = {'shots': [{'shot': 0, 'why': ['short'], 'mode': 'repeat'}, {'shot': 1, 'why': ['x: one moving image'], 'mode': 'moved'},
-                             {'shot': 2, 'why': ['x: one moving image', 'moved ruled out: y'], 'mode': 'repeat'}]}
+                             {'shot': 2, 'why': ['x: one moving image', 'moved ruled out: y'], 'mode': 'repeat'},
+                             # its first reason has the words but does not END with them: not an attempt
+                             {'shot': 3, 'why': ['one moving image, but too short'], 'mode': 'repeat'}]}
         self.assertEqual(R.files_of({1: 'a', 2: 'b'}, RUN, summary), {1: 'a', 2: 'b'})
-        for docs in ({1: 'a'}, {1: 'a', 2: 'b', 0: 'c'}):
+        for docs in ({1: 'a'}, {1: 'a', 2: 'b', 0: 'c'}, {1: 'a', 2: 'b', 3: 'd'}):
             with self.assertRaises(SystemExit) as e:
                 R.files_of(docs, RUN, summary)
             self.assertIn('where it has 2 attempts', str(e.exception))
@@ -132,6 +145,27 @@ class Files(unittest.TestCase):
         with self.assertRaises(SystemExit) as e:
             R.files_of({1: 'a', 2: 'b'}, RUN, stray)
         self.assertIn('moved shot 0, which is not a moved attempt', str(e.exception))
+
+
+class Tau(unittest.TestCase):
+    # the file's tau (codes) against the tracks made now (evaluate.noise, 0 to 1): with the briefs, all the proof a
+    # refused attempt's tracks have (f1-repair: out of record_main's torch path, so the Mac tests it)
+    def test_within_1e_9_codes_it_passes_beyond_it_stops_and_none_skips(self):
+        d = doc(2.0)
+        self.assertIsNone(R.tau_difference(d, {'tau': 2.0 / 255}))
+        self.assertIsNone(R.tau_difference(d, {'tau': (2.0 + 0.9e-9) / 255}))
+        self.assertIsNone(R.tau_difference(d, {'tau': (2.0 - 0.9e-9) / 255}))
+        for tau in ((2.0 + 2e-9) / 255, (2.0 - 2e-9) / 255, 2.0, 0.0):
+            got = R.tau_difference(d, {'tau': tau})
+            self.assertIsNotNone(got, tau)
+            self.assertIn('"file tau": 2.0', got)
+        # a file with no tau (no reading measured one): only the briefs prove the tracks
+        self.assertIsNone(R.tau_difference(doc(None), {'tau': 0.5}))
+
+    def test_tracks_with_no_lead_that_moves_stop(self):
+        for d in (doc(2.0), doc(None)):
+            self.assertIn('"tau now x 255": null', R.tau_difference(d, None))
+            self.assertIn('"tau now x 255": null', R.tau_difference(d, False))
 
 
 class Refusals(unittest.TestCase):

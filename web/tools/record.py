@@ -24,8 +24,8 @@ refused in one line: one that changes the pictures, `fill` neighbour or `ends` t
 attempts are the files <dir>/gate/<run number>-<shot>/policy-default.json (tools/analysis.py `policy`), which must be
 exactly the shots whose first reason ends `one moving image`; `attempts` is their count. Before any frame is decoded
 each file is held to the run: its run, shot, frames, count, commit (`--commit`), policy (DEFAULT, the run's), instants
-(the record's, to the bit) and its DECISION (mode, choose's why, fell back; on a moved shot every held instant with its
-words) equal to shots.json's; else it stops with both printed. Then every attempt is tracked as a moved shot is (a shot
+(the record's, to the bit) and its DECISION (mode, choose's why, fell back; every held instant with its words, on any
+attempt whose shots.json entry keeps `held`, a refused one too) equal to shots.json's; else it stops with both printed. Then every attempt is tracked as a moved shot is (a shot
 the policy refused too): its briefs must be the run's (shots.json keeps them for every attempt) and its noise times 255
 the file's `tau` within 1e-9 codes where the file has one. A moved shot gets `moved.readings`, a refused one `tried`
 {tau, tracks, lead, readings}; the readings are `packed`'s.
@@ -152,12 +152,23 @@ def file_differences(doc: dict, s: dict, run: str, commit: str, own: list[float]
     for k, here, there in (('mode', d['mode'], mode), ('why', d['why'], s['why']), ('fell back', d['fell back'], s.get('fell back'))):
         if here != there:
             out.append(f'{k}: the file {here!r}, the run {there!r}')
-    if mode == 'moved':
+    if 'held' in s:
+        # every attempt whose run kept its held outputs (a refused one too: never played, but the file's to agree)
         held = [[h['t'], h['why']] for h in d['held']]
         run_held = [[t, w] for t, w in zip(s.get('held', []), s.get('held why', []))]
         if held != run_held or len(s.get('held', [])) != len(s.get('held why', [])):
             out.append(f'held: the file {held!r}, the run {run_held!r}')
     return out
+
+
+def tau_difference(doc: dict, got: dict | None) -> str | None:
+    """How the tracks made now (`got`: the record's moved or tried, its tau evaluate.noise's, 0 to 1) are not the policy
+    job's: no lead that moves, or noise times 255 not the file's `tau` within 1e-9 codes where the file has one; None
+    when they are. With the briefs, all the proof a refused attempt's tracks have."""
+    tau = doc['level-free']['tau']
+    if got and (tau is None or abs(tau - got['tau'] * 255) <= 1e-9):
+        return None
+    return json.dumps({'shot': doc['shot'], 'file tau': tau, 'tau now x 255': got['tau'] * 255 if got else None})
 
 
 def load(src: str):
@@ -320,9 +331,9 @@ def record_main(argv: list[str]):
             # the file's tau is the seam's noise of the tracks the policy job made, in codes: the tracks made now give
             # it again (with the briefs, the proof a refused attempt's tracks have)
             doc, got = files[s['shot']], entry.get('moved') or entry.get('tried')
-            tau = doc['level-free']['tau']
-            if not got or (tau is not None and abs(tau - got['tau'] * 255) > 1e-9):
-                print(json.dumps({'shot': s['shot'], 'file tau': tau, 'tau now x 255': got and got['tau'] * 255}), flush=True)
+            far = tau_difference(doc, got)
+            if far:
+                print(far, flush=True)
                 sys.exit(f'shot {s["shot"]}: the tracks made now give no lead that moves, or not the policy file\'s tau')
             got['readings'] = packed(doc)
         shots.append(entry)

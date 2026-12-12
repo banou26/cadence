@@ -251,7 +251,7 @@ const linkChains = async (power: Power, name: string) => {
     kept: got.kept.map(asG).map(statesOf).join() === c.kept.map(statesOf).join(), merged: got.merged.map(asG).map(statesOf).join() === c.merged.map(statesOf).join(),
     mergedCount: [got.merged.length, c.merged.length], agrees: JSON.stringify(got.agrees) === JSON.stringify(c.agrees), regionsOff,
     rigid: rigid.map((r, i) => ({ rigid: [r.rigid, c.rigid[i]?.rigid], support: [r.support, c.rigid[i]?.support], ownedOff: r.owned.filter((o, k) => o.counts[0] !== c.rigid[i]?.owned[k]?.counts[0] || o.counts[1] !== c.rigid[i]?.owned[k]?.counts[1]).length })),
-    cost: { wall, steps, asks: stats.asks, reads: stats.reads, submits: stats.submits, gpuMs: stats.gpuMs, msPair: wall / Math.max(steps, 1), gpuPair: stats.gpuMs / Math.max(steps, 1), readsPair: stats.reads / Math.max(steps, 1) },
+    cost: { wall, steps, asks: stats.asks, reads: stats.reads, submits: stats.submits, awaited: stats.awaited, gpuMs: stats.gpuMs, longestGpu: stats.longestGpu, msPair: wall / Math.max(steps, 1), gpuPair: stats.gpuMs / Math.max(steps, 1), readsPair: stats.reads / Math.max(steps, 1) },
     uncaptured: g.uncaptured,
   }
   await post(`link-chains-${name}-${power}.json`, JSON.stringify({ ...result, chains: got.merged.map(asG), follows: got.follows.map((f) => ({ p0: f.p0, k0: f.k0, kept: f.kept, chain: asG(f.chain) })) }))

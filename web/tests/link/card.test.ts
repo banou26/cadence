@@ -8,6 +8,60 @@ import { recorder } from '../render/recorder.ts'
 const cells = () => new Float32Array(32400)
 
 describe('motion votes in one read', () => {
+  it.for(['fast', 'slow', 'no timestamps'])('only looks ahead after three quick standalone votes on the card clock (%s)', async (kind) => {
+    let slow = kind === 'slow'
+    const r = recorder({ timestamps: kind !== 'no timestamps', rate: (label) => label === 'vote' && slow ? 600 : 10 })
+    const frame = storage(r.g.device, 16)
+    const card = await cardOn(r.g, [frame, frame], 0.02, cells)
+    const region = card.decisive(0, 1)
+    const query = { q: 0, region, asks: [{ seen: region, base: null, ms: [IDENTITY_MATRIX] }] }
+    for (let i = 0; i < 3; i++) {
+      expect(card.ahead!.room()).toBe(0)
+      await card.ask(0, region, query.asks)
+    }
+    expect(card.ahead!.room()).toBe(kind === 'fast' ? 32 : 0)
+    if (kind === 'fast') {
+      slow = true
+      await card.ahead!.ask(query, () => [query, query])
+      expect(card.ahead!.room()).toBe(0)
+    }
+    card.destroy()
+    frame.destroy()
+  })
+
+  it('pools only the temporary regions after reading the branches, including a newly seen decisive map', async () => {
+    const r = recorder({ timestamps: true })
+    const frame = storage(r.g.device, 16)
+    const card = await cardOn(r.g, [frame, frame], 0.02, cells)
+    const seed = card.decisive(0, 1), live = card.carry(seed, IDENTITY_MATRIX)
+    const query = (region: number) => ({ q: 0, region, asks: [{ seen: region, base: null, ms: [IDENTITY_MATRIX] }] })
+    for (let i = 0; i < 3; i++) await card.ask(0, live, query(live).asks)
+    const original = [card.bufferOf(seed), card.bufferOf(live)]
+    let allocated = 0
+    for (let i = 0; i < 12; i++) {
+      let tmp: number[] = []
+      const pending = card.ahead!.ask(query(live), () => {
+        tmp = [card.carry(live, IDENTITY_MATRIX), card.keep(live, 0, 2 + i)]
+        return tmp.map(query)
+      })
+      for (const id of tmp) expect(card.bufferOf(id)).toBeDefined()
+      expect(await pending).toHaveLength(3)
+      for (const id of tmp) expect(card.bufferOf(id)).toBeUndefined()
+      expect(card.bufferOf(seed)).toBe(original[0])
+      expect(card.bufferOf(live)).toBe(original[1])
+      const buffers = r.made.filter((b) => b.bytes === 32400 * 4).length
+      if (!i) allocated = buffers
+      expect(buffers).toBe(allocated)
+    }
+    expect(allocated).toBe(5)
+    expect(card.bufferOf(card.decisive(0, 2))).toBeDefined()
+    await card.settle([live])
+    expect(await card.region(live)).toHaveLength(32400)
+    card.destroy()
+    frame.destroy()
+    expect(r.made.filter((b) => !b.destroyed)).toEqual([])
+  })
+
   it('uses disjoint totals and motions, checks both limits before encoding and waits once', async () => {
     const r = recorder({ timestamps: true })
     const frame = storage(r.g.device, 16)

@@ -28,7 +28,7 @@ const call = async <T>(name: keyof Entries, ...args: unknown[]) =>
   (await page.evaluate(([n, a]) => ((window as unknown as { link: Entries }).link[n as keyof Entries])(...(a as unknown[])), [name, args] as const)) as T
 
 type Parts = { votes: number, voteLargest: number, votesOver: unknown[], countsEqual: number, countsSubnormal: number, countsOff: unknown[], explains: number, explainsLargest: number, carries: number, carriesOff: number, carryCellsOff: number, carryLargest: number, carryOther: number, owned: number, ownedOff: unknown[], uncaptured: string[] }
-type Chains = { followsOff: unknown[], follows: number[], kept: boolean, merged: boolean, agrees: boolean, regionsOff: { compared: number, cellsOff: number, largest: number }, rigid: { rigid: boolean[], support: number[], ownedOff: number }[], cost: { readsPair: number }, uncaptured: string[] }
+type Chains = { followsOff: unknown[], follows: number[], kept: boolean, merged: boolean, agrees: boolean, regionsOff: { compared: number, cellsOff: number, largest: number }, rigid: { rigid: boolean[], support: number[], ownedOff: number }[], cost: { readsPair: number, submits: number, awaited: number, longestGpu: number }, uncaptured: string[] }
 
 describe.for(['default', 'low-power'] as const)('the chains on %s', (power) => {
   it('the places of the golden matrices: every f32 position and inside the host\'s exact doubles give', { timeout: 300_000 }, async () => {
@@ -81,5 +81,7 @@ describe.for(['default', 'low-power'] as const)('the chains on %s', (power) => {
       expect(x.support[0]).toBe(x.support[1])
     }
     expect(r.cost.readsPair).toBeLessThanOrEqual(1.5)
+    expect(r.cost.awaited).toBe(r.cost.submits)
+    if (power === 'low-power') expect(r.cost.longestGpu).toBeLessThan(100)
   })
 })

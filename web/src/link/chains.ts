@@ -50,6 +50,9 @@ export type Ops<R> = {
   /** max(region * f32(0.9), decisive(q, k)) */
   keep: (region: R, q: number, k: number) => R
   ask: (q: number, region: R, asks: Ask<R>[]) => Promise<Answer>
+  /** On a fast card, answer the current question and the possible next ones in the same read. Regions made
+   * inside predict are temporary. Only the numerical answers survive the read. */
+  ahead?: { room: () => number, ask: (now: Question<R>, predict: () => Question<R>[]) => Promise<Answer[]> }
   /** _owned's counts of each state asked (one read-back) */
   owned: (asks: { q: number, own: Matrix, others: Matrix[], hold: boolean }[]) => Promise<[number, number][]>
   /** a follow ended: the regions of a chain kept are read back (one read-back), all it made on the card may go */
@@ -195,6 +198,57 @@ export const fit = (moves: Map<number, number[]>, q: number, states?: Map<number
 
 const keyOf = (q: number, c: number) => `${q} ${c}`
 
+const endOf = (q: number, n: number, misses: number, last: number) => {
+  if (q < 0 || q >= n) return 'edge'
+  if (misses >= REF.GAP) return 'redraws'
+  if (Math.abs(q - last) > REF.STILL) return 'still'
+  return ''
+}
+
+const planOf = (pairs: LinkPair[], q: number, used: Set<string>, strict: boolean, moves: Map<number, number[]>, states: Map<number, State>) => {
+  const { expected, ones } = fit(moves, q, states)
+  // the move nearest q (no two at equal distance: each pass has moves on one side of q)
+  let nk = -1
+  for (const p of moves.keys()) if (nk < 0 || Math.abs(p - q) < Math.abs(nk - q)) nk = p
+  const nearest = moves.get(nk)!
+  const big = maxAbs(expected)
+  const tol = 1 + 0.05 * big, wide = 2 + big
+  const expectedMotion = motionOf(expected)
+  const cs = pairs[q]!.matrices
+  const off = new Map<number, number>()
+  for (let c = 1; c < cs.length; c++) if (!used.has(keyOf(q, c))) off.set(c, maxAbs(sub(shift(cs[c]!), expected)))
+  // the one nearest candidate (a stable sort: of equal distances the lowest c)
+  let first = -1
+  for (const [c, v] of off) if (first < 0 || v < off.get(first)!) first = c
+  const close = first >= 0 && off.get(first)! < (ones || strict ? tol : wide)
+  // _speeds, made speculatively beside the votes it decides between (strict only, the nearest not close)
+  let speedsAsk = false
+  if (first >= 0 && !close && strict) {
+    const d = shift(cs[first]!)
+    const along = dot(d, nearest) / Math.max(dot(nearest, nearest), 1e-9)
+    if (!(along < 0.25 || maxAbs(d.map((x, i) => x - along * nearest[i]!)) >= tol)) speedsAsk = true
+  }
+  const back: number[] = []
+  for (let c = 1; c < cs.length; c++) if (dot(shift(cs[c]!), expected) < -0.5 * dot(expected, expected)) back.push(c)
+  const ms = [close || speedsAsk ? cs[first]! : expectedMotion, ...(speedsAsk ? [expectedMotion] : []), ...back.map((c) => cs[c]!)]
+  return { q, expected, ones, tol, wide, off, cs, first, close, speedsAsk, expectedMotion, back, ms, slots: 1 + ms.length + Number(speedsAsk) }
+}
+type Plan = ReturnType<typeof planOf>
+type Reading = { plan: Plan, answer: Answer, next?: Map<State, Reading> }
+
+const questionOf = <R>(ops: Ops<R>, step: 1 | -1, region: R, plan: Plan): Question<R> => {
+  const seen = step === 1 ? region : ops.carry(region, inverse(plan.expectedMotion))
+  const asks: Ask<R>[] = [{ seen, base: null, ms: plan.ms }]
+  if (plan.speedsAsk) asks.push({ seen, base: plan.expectedMotion, ms: [plan.cs[plan.first]!] })
+  return { q: plan.q, region, asks }
+}
+
+const advance = <R>(ops: Ops<R>, step: 1 | -1, region: R, q: number, motion: Matrix, pick?: number) => {
+  if (step === -1) region = ops.carry(region, inverse(motion))
+  if (pick !== undefined) region = ops.keep(region, q, pick)
+  return { here: region, next: step === 1 ? ops.carry(region, motion) : region }
+}
+
 /** tracks._follow: the chain from candidate k0 of pair p0, forwards then backwards. */
 export const follow = async <R>(ops: Ops<R>, pairs: LinkPair[], p0: number, k0: number, used: Set<string>, strict: boolean): Promise<Followed<R>> => {
   const moves = new Map<number, number[]>([[p0, shift(pairs[p0]!.matrices[k0]!)]])
@@ -207,38 +261,43 @@ export const follow = async <R>(ops: Ops<R>, pairs: LinkPair[], p0: number, k0: 
     let region = step === 1 ? ops.carry(ops.decisive(p0, k0), pairs[p0]!.matrices[k0]!) : ops.decisive(p0, k0)
     let q = p0 + step, misses = 0, last = p0
     let why = ''
-    for (;;) {
-      if (!(q >= 0 && q < pairs.length)) { why = 'edge'; break }
-      if (!(misses < REF.GAP)) { why = 'redraws'; break }
-      if (!(Math.abs(q - last) <= REF.STILL)) { why = 'still'; break }
-      const { expected, ones } = fit(moves, q, states)
-      // the move nearest q (no two at equal distance: each pass has moves on one side of q)
-      let nk = -1
-      for (const p of moves.keys()) if (nk < 0 || Math.abs(p - q) < Math.abs(nk - q)) nk = p
-      const nearest = moves.get(nk)!
-      const big = maxAbs(expected)
-      const tol = 1 + 0.05 * big, wide = 2 + big
-      const expectedMotion = motionOf(expected)
-      const seen = step === 1 ? region : ops.carry(region, inverse(expectedMotion))
-      const cs = pairs[q]!.matrices
-      const off = new Map<number, number>()
-      for (let c = 1; c < cs.length; c++) if (!used.has(keyOf(q, c))) off.set(c, maxAbs(sub(shift(cs[c]!), expected)))
-      // the one nearest candidate (a stable sort: of equal distances the lowest c)
-      let first = -1
-      for (const [c, v] of off) if (first < 0 || v < off.get(first)!) first = c
-      const close = first >= 0 && off.get(first)! < (ones || strict ? tol : wide)
-      // _speeds, made speculatively beside the votes it decides between (strict only, the nearest not close)
-      let speedsAsk: Ask<R> | undefined
-      if (first >= 0 && !close && strict) {
-        const d = shift(cs[first]!)
-        const along = dot(d, nearest) / Math.max(dot(nearest, nearest), 1e-9)
-        if (!(along < 0.25 || maxAbs(d.map((x, i) => x - along * nearest[i]!)) >= tol)) speedsAsk = { seen, base: expectedMotion, ms: [cs[first]!] }
+    let pending: Reading | undefined
+    const read = async (): Promise<Reading> => {
+      const plan = planOf(pairs, q, used, strict, moves, states)
+      const now = questionOf(ops, step, region, plan)
+      const room = ops.ahead?.room() ?? 0
+      const alone = async () => ({ plan, answer: await ops.ask(q, region, now.asks) })
+      if (!ops.ahead || room < plan.slots + 2) return alone()
+
+      // Only a move can add a pick, and only the nearest candidate can be picked. The next question therefore
+      // has at most three forms. No other seed starts until this follow has settled and marked its picks used.
+      const branches: { state: State, plan: Plan, motion: Matrix, pick?: number }[] = []
+      let slots = plan.slots
+      for (const state of [HOLD, REDRAW, MOVE] as const) {
+        if (state === MOVE && !(plan.close || plan.speedsAsk)) continue
+        if (endOf(q + step, pairs.length, state === REDRAW ? misses + 1 : 0, state === MOVE ? q : last)) continue
+        const motion = state === HOLD ? IDENTITY_MATRIX : state === MOVE ? plan.cs[plan.first]! : plan.expectedMotion
+        const after = state === MOVE ? new Map(moves).set(q, shift(motion)) : moves
+        const next = planOf(pairs, q + step, used, strict, after, new Map(states).set(q, state))
+        slots += next.slots
+        if (slots > room) return alone()
+        branches.push({ state, plan: next, motion, pick: state === MOVE ? plan.first : undefined })
       }
-      const back: number[] = []
-      for (let c = 1; c < cs.length; c++) if (dot(shift(cs[c]!), expected) < -0.5 * dot(expected, expected)) back.push(c)
-      const main: Ask<R> = { seen, base: null, ms: [close || speedsAsk ? cs[first]! : expectedMotion, ...(speedsAsk ? [expectedMotion] : []), ...back.map((c) => cs[c]!)] }
-      const asks = speedsAsk ? [main, speedsAsk] : [main]
-      const { sum, answers } = await ops.ask(q, region, asks)
+      if (!branches.length) return alone()
+      const answers = await ops.ahead.ask(now, () => branches.map((b) => {
+        const r = advance(ops, step, region, q, b.motion, b.pick)
+        return questionOf(ops, step, r.next, b.plan)
+      }))
+      const next = new Map<State, Reading>()
+      branches.forEach((b, i) => next.set(b.state, { plan: b.plan, answer: answers[i + 1]! }))
+      return { plan, answer: answers[0]!, next }
+    }
+    for (;;) {
+      why = endOf(q, pairs.length, misses, last)
+      if (why) break
+      const current: Reading = pending ?? await read()
+      const { expected, ones, tol, wide, off, cs, first, close, speedsAsk, expectedMotion, back } = current.plan
+      const { sum, answers } = current.answer
       if (!(sum > least)) { why = 'sliver'; break }
       let cands: number[] = []
       let speeds: number[] | undefined
@@ -279,10 +338,10 @@ export const follow = async <R>(ops: Ops<R>, pairs: LinkPair[], p0: number, k0: 
         misses++
       }
       rec.state = states.get(q)!
-      if (step === -1) region = ops.carry(region, inverse(motion))
-      if (picks.has(q)) region = ops.keep(region, q, picks.get(q)!)
-      regions.set(q, region)
-      if (step === 1) region = ops.carry(region, motion)
+      pending = current.next?.get(rec.state)
+      const r = advance(ops, step, region, q, motion, picks.get(q))
+      regions.set(q, r.here)
+      region = r.next
       q += step
     }
     ends[step === 1 ? 'forward' : 'backward'] = why

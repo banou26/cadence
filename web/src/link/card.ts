@@ -8,6 +8,7 @@ import type { Answer, Ops, Question } from './chains.ts'
 
 import { bind, pipeline, storage, uniform } from '../device.ts'
 import { f32 } from '../host.ts'
+import { STEP } from '../pace.ts'
 import { IDENTITY_MATRIX } from '../seeds/host.ts'
 import arithmetic from '../wgsl/arithmetic.wgsl?raw'
 import voteWgsl from '../wgsl/vote.wgsl?raw'
@@ -184,10 +185,15 @@ export const cardOn = async (g: Gpu, lum: GPUBuffer[], tau: number, decisive: (q
     return id
   }
 
+  let temporary = false, quick = 0
   const ops: Card = {
     decisive: (q, k) => {
       const key = `${q} ${k}`
-      if (!decisiveIds.has(key)) decisiveIds.set(key, put(decisive(q, k)))
+      if (!decisiveIds.has(key)) {
+        const id = put(decisive(q, k))
+        if (temporary) return id
+        decisiveIds.set(key, id)
+      }
       return decisiveIds.get(key)!
     },
     decisiveSum: (q, k) => {
@@ -212,6 +218,27 @@ export const cardOn = async (g: Gpu, lum: GPUBuffer[], tau: number, decisive: (q
       return out
     },
     ask: async (q, region, asks) => (await ops.askMany([{ q, region, asks }]))[0]!,
+    ahead: {
+      // A motion needs at most two matrices with its base, and each of three branches up to two carries.
+      room: () => quick < 3 ? 0 : Math.max(0, Math.min(SLOTS, Math.floor((MATS - cursor - 6) / 2))),
+      ask: async (now, predict) => {
+        const mark = next
+        try {
+          temporary = true
+          const extra = predict()
+          temporary = false
+          return await ops.askMany([now, ...extra])
+        } finally {
+          temporary = false
+          if (pass) ops.take().done()
+          // No predicted buffer escapes. The follow repeats only the chosen transition on its live region.
+          for (let id = mark; id < next; id++) {
+            pool.push(bufOf(id))
+            regions.delete(id)
+          }
+        }
+      },
+    },
     askMany: async (questions) => {
       const totals = questions.length
       if (!totals) return []
@@ -238,6 +265,10 @@ export const cardOn = async (g: Gpu, lum: GPUBuffer[], tau: number, decisive: (q
       })
       if (motions) run('reduce', [params({ slot: totals }), undefined, undefined, undefined, undefined, parts, undefined, sums], motions)
       const data = await flush([[sums, 0, slot * 32], [counts, 0, slot * 32]])
+      // The integrated GPU's single votes take several ms. Require three consecutive readings under 1 ms
+      // on the device clock and go back to single votes if a batch exceeds 1 ms a question.
+      if (!motions || stats.lastGpu < 0 || stats.lastGpu + STEP >= totals) quick = 0
+      else if (totals === 1) quick++
       const s = new Float32Array(data, 0, slot * 8), c = new Uint32Array(data, slot * 32, slot * 8)
       last.groups = questions.map(({ asks }, k) => asks.map((a, i) => a.ms.map((_, j) => {
         const o = (slots[k]![i]! + j) * 8

@@ -15,7 +15,7 @@ struct Colour { r0: vec4f, r1: vec4f, r2: vec4f, o: vec4f, gain: f32, display: f
 // How a frame is moved to the instant: kind 0 a translation (rows by y, then columns by x), 1 any other matrix, read
 // per pixel from its displacement: e = (r0 - 1, r1, r2, r3, r4 - 1, r5, r6, r7) of r = a / a[2][2] (a zoom's matrix at
 // an instant is a homography: its corners are interpolated one by one). rect: the output pixels it shows (x0, x1, y0, y1) when `known`, else decided per
-// pixel from e.
+// pixel from e. For kind 1, wy holds the low part of e instead of row weights.
 struct Move {
   kind: u32, wholeY: u32, wholeX: u32, known: u32,
   // inner: a lead that is not separable (a zoom) with a rectangle it surely shows in x0 .. y1: the border's passes
@@ -124,26 +124,26 @@ fn columns(@builtin(global_invocation_id) g: vec3u) {
   dst[g.y * W + g.x] = vec4f(acc, 0.0);
 }
 
-// sinc by its series about the nearest whole number (no library sine), and the 8 weights of a fraction, in float32
-fn sinc(x: f32) -> f32 {
-  if (x == 0.0) { return 1.0; }
-  let n = round(x);
-  let r = (x - n) * 3.14159265358979;
-  let r2 = r * r;
-  let s = r * fma(r2, fma(r2, fma(r2, fma(r2, fma(r2, -2.5052108e-8, 2.7557319e-6), -1.9841270e-4), 8.3333333e-3), -1.6666667e-1), 1.0);
-  let sgn = 1.0 - 2.0 * f32(i32(abs(n)) & 1);
-  return sgn * s / (x * 3.14159265358979);
-}
-
-fn taps(frac: f32) -> array<f32, 8> {
+// render/weights.ts packs six floats per weight after the colour table. The linear approximation and its
+// rounding error are kept apart until the curvature and the low parts of the weight and slope are included.
+fn preciseTaps(d: vec2f, whole: f32) -> array<f32, 8> {
+  let bin = min(1023u, u32((d.x - whole) * 1024.0));
+  let centre = fma(1.0 / 1024.0, f32(bin) + 0.5, whole);
+  let delta = fma(-1.0, centre, d.x);
+  let t = fma(1.0, delta, d.y);
+  let tail = fma(1.0, fma(-1.0, t, delta), d.y);
+  let base = select(256u, 65536u, REFERENCE) + 48u * bin;
   var w: array<f32, 8>;
-  var sum = 0.0;
-  for (var k = 0; k < 8; k++) {
-    let x = frac - f32(k - 3);
-    w[k] = select(0.0, sinc(x) * sinc(x * 0.25), abs(x) < 4.0);
-    sum = sum + w[k];
+  for (var k = 0u; k < 8u; k++) {
+    let at = base + 6u * k;
+    let value = table[at];
+    let slope = table[at + 2u];
+    let line = fma(t, slope, value);
+    let err = fma(t, slope, fma(-1.0, line, value));
+    let curve = fma(t, table[at + 5u], table[at + 4u]);
+    let correction = fma(t, fma(t, curve, table[at + 3u]), fma(tail, slope, err));
+    w[k] = fma(1.0, line, fma(1.0, correction, table[at + 1u]));
   }
-  for (var k = 0; k < 8; k++) { w[k] = w[k] / sum; }
   return w;
 }
 
@@ -159,39 +159,97 @@ fn displaced(e: array<f32, 8>, x: i32, y: i32, z: f32) -> vec2f {
   return vec2f(nx / d, ny / d);
 }
 
+// Keep each displacement as a float and its remainder through the projective divide. The guard and the Lanczos
+// read need the same displacement, including the part lost by rounding e or a sum of nearly opposite terms.
+fn addPair(a: vec2f, b: vec2f) -> vec2f {
+  let big = abs(a.x) >= abs(b.x);
+  let hi = fma(1.0, a.x, b.x);
+  let residual = fma(1.0, select(a.x, b.x, big), fma(-1.0, hi, select(b.x, a.x, big)));
+  return vec2f(hi, fma(1.0, residual, fma(1.0, a.y, b.y)));
+}
+
+fn mulPair(a: vec2f, x: f32, z: f32) -> vec2f {
+  let hi = prod(a.x, x, z);
+  return vec2f(hi, fma(a.y, x, fma(a.x, x, -hi)));
+}
+
+fn projectAxis(m: Move, x: f32, y: f32, q: vec2f, j: u32, i: f32) -> vec2f {
+  let z = plan.zero;
+  let a = mulPair(vec2f(m.e[j], m.wy[j]), x, z);
+  let b = mulPair(vec2f(m.e[j + 1u], m.wy[j + 1u]), y, z);
+  let c = vec2f(m.e[j + 2u], m.wy[j + 2u]);
+  let n = addPair(addPair(a, b), addPair(c, mulPair(q, -i, z)));
+  let t = n.x / (1.0 + q.x);
+  let rem = addPair(addPair(n, vec2f(-t, 0.0)), mulPair(q, -t, z));
+  return vec2f(t, (rem.x + rem.y) / (1.0 + q.x));
+}
+
+fn projected(m: Move, x: i32, y: i32) -> vec4f {
+  let z = plan.zero;
+  if (m.kind == 0u) {
+    let d = displaced(m.e, x, y, z);
+    return vec4f(d.x, 0.0, d.y, 0.0);
+  }
+  let fx = f32(x);
+  let fy = f32(y);
+  let q = addPair(mulPair(vec2f(m.e[6], m.wy[6]), fx, z), mulPair(vec2f(m.e[7], m.wy[7]), fy, z));
+  return vec4f(projectAxis(m, fx, fy, q, 0u, fx), projectAxis(m, fx, fy, q, 3u, fy));
+}
+
+struct Position { x: f32, y: f32, valid: bool }
+
+fn readPosition(m: Move, x: i32, y: i32) -> Position {
+  let d = projected(m, x, y);
+  let sx = f32(x) + d.x;
+  let sy = f32(y) + d.z;
+  let valid = sx >= -0.5 && sx <= f32(W) - 0.5 && sy >= -0.5 && sy <= f32(H) - 0.5;
+  return Position(samplePair(x, d.xy, f32(W - 1u)), samplePair(y, d.zw, f32(H - 1u)), valid);
+}
+
 // Where a matrix that is not a translation reads one pixel: the 8 weights a way and the first column and row read.
 struct Kernel { wx: array<f32, 8>, wy: array<f32, 8>, bx: i32, by: i32 }
 
-fn kernelOf(e: array<f32, 8>, x: i32, y: i32) -> Kernel {
-  let d = displaced(e, x, y, plan.zero);
+fn kernelOf(m: Move, x: i32, y: i32) -> Kernel {
+  let d = projected(m, x, y);
   let fx = floor(d.x);
-  let fy = floor(d.y);
-  return Kernel(taps(d.x - fx), taps(d.y - fy), x + i32(fx), y + i32(fy));
+  let fy = floor(d.z);
+  return Kernel(preciseTaps(d.xy, fx), preciseTaps(d.zw, fy), x + i32(fx), y + i32(fy));
+}
+
+fn sum3(a: vec3f, b: vec3f, z: f32) -> vec3f {
+  return fma(vec3f(1.0 + z), a, b);
+}
+
+// geometry._warp_general sums each row with CUDA's tree over eight lanes, then adds rows in order.
+fn sum8(v: array<vec3f, 8>, z: f32) -> vec3f {
+  let even = sum3(sum3(v[0], v[4], z), sum3(v[2], v[6], z), z);
+  let odd = sum3(sum3(v[1], v[5], z), sum3(v[3], v[7], z), z);
+  return sum3(even, odd, z);
 }
 
 // a frame of the store moved by a matrix that is not a translation, at one pixel: 64 reads, the inner sum along x, then
 // along y. (P's own is `generalP`, apart, so that a pipeline that never reads P, the gate's, need not bind it.)
-fn general(layer: u32, e: array<f32, 8>, x: i32, y: i32) -> vec3f {
+fn general(layer: u32, m: Move, x: i32, y: i32) -> vec3f {
   let z = plan.zero;
-  let q = kernelOf(e, x, y);
+  let q = kernelOf(m, x, y);
   var acc = vec3f(0.0);
   for (var k = 0; k < 8; k++) {
-    var row = prod3(texel(layer, q.bx - 3, q.by + k - 3), q.wx[0], z);
-    for (var j = 1; j < 8; j++) { row = row + prod3(texel(layer, q.bx + j - 3, q.by + k - 3), q.wx[j], z); }
-    acc = acc + prod3(row, q.wy[k], z);
+    var v: array<vec3f, 8>;
+    for (var j = 0; j < 8; j++) { v[j] = prod3(texel(layer, q.bx + j - 3, q.by + k - 3), q.wx[j], z); }
+    acc = sum3(acc, prod3(sum8(v, z), q.wy[k], z), z);
   }
   return acc;
 }
 
 // the same of P (src), the same sums in the same order
-fn generalP(e: array<f32, 8>, x: i32, y: i32) -> vec3f {
+fn generalP(m: Move, x: i32, y: i32) -> vec3f {
   let z = plan.zero;
-  let q = kernelOf(e, x, y);
+  let q = kernelOf(m, x, y);
   var acc = vec3f(0.0);
   for (var k = 0; k < 8; k++) {
-    var row = prod3(pic(&src, q.bx - 3, q.by + k - 3), q.wx[0], z);
-    for (var j = 1; j < 8; j++) { row = row + prod3(pic(&src, q.bx + j - 3, q.by + k - 3), q.wx[j], z); }
-    acc = acc + prod3(row, q.wy[k], z);
+    var v: array<vec3f, 8>;
+    for (var j = 0; j < 8; j++) { v[j] = prod3(pic(&src, q.bx + j - 3, q.by + k - 3), q.wx[j], z); }
+    acc = sum3(acc, prod3(sum8(v, z), q.wy[k], z), z);
   }
   return acc;
 }
@@ -200,12 +258,12 @@ fn generalP(e: array<f32, 8>, x: i32, y: i32) -> vec3f {
 @compute @workgroup_size(16, 16)
 fn zoom(@builtin(global_invocation_id) g: vec3u) {
   if (g.x >= W || g.y >= H) { return; }
-  dst[g.y * W + g.x] = vec4f(generalP(plan.lead.e, i32(g.x), i32(g.y)), 0.0);
+  dst[g.y * W + g.x] = vec4f(generalP(plan.lead, i32(g.x), i32(g.y)), 0.0);
 }
 
 // a frame moved to the instant at one pixel, from the store: rows first, then columns, as the whole frame's passes
 fn movedAt(layer: u32, m: Move, x: i32, y: i32) -> vec3f {
-  if (m.kind == 1u) { return general(layer, m.e, x, y); }
+  if (m.kind == 1u) { return general(layer, m, x, y); }
   let z = plan.zero;
   let by = y + m.baseY;
   let bx = x + m.baseX;
@@ -292,12 +350,10 @@ fn missOf(r: Reading, v: vec3f, x: i32, y: i32) -> Miss {
     iy = plan.positions[r.pos + W + u32(y)];
     valid = plan.positions[r.pos + W + H + u32(x)] > 0.5 && plan.positions[r.pos + 2u * W + H + u32(y)] > 0.5;
   } else {
-    let d = displaced(r.mv.e, x, y, z);
-    let sx = f32(x) + d.x;
-    let sy = f32(y) + d.y;
-    valid = sx >= -0.5 && sx <= f32(W) - 0.5 && sy >= -0.5 && sy <= f32(H) - 0.5;
-    ix = samplePosition(x, d.x, f32(W - 1u));
-    iy = samplePosition(y, d.y, f32(H - 1u));
+    let p = readPosition(r.mv, x, y);
+    valid = p.valid;
+    ix = p.x;
+    iy = p.y;
   }
   let b = bi(ix, iy);
   let nw = range3c(r.layer, b.x0, b.y0);
@@ -554,12 +610,10 @@ fn judge(@builtin(workgroup_id) w: vec3u, @builtin(local_invocation_index) l: u3
       iy = plan.positions[k.pos + W + u32(q.y)];
       valid = plan.positions[k.pos + W + H + u32(q.x)] > 0.5 && plan.positions[k.pos + 2u * W + H + u32(q.y)] > 0.5;
     } else {
-      let d = displaced(k.judge.e, q.x, q.y, z);
-      let sx = f32(q.x) + d.x;
-      let sy = f32(q.y) + d.y;
-      valid = sx >= -0.5 && sx <= f32(W) - 0.5 && sy >= -0.5 && sy <= f32(H) - 0.5;
-      ix = samplePosition(q.x, d.x, f32(W - 1u));
-      iy = samplePosition(q.y, d.y, f32(H - 1u));
+      let p = readPosition(k.judge, q.x, q.y);
+      valid = p.valid;
+      ix = p.x;
+      iy = p.y;
     }
     if (valid) {
       let b = bi(ix, iy);

@@ -228,9 +228,8 @@ export const stands = (a: Matrix) => a.every((v, i) => Math.abs(v - IDENTITY[i]!
 
 const sinc = (x: number) => (x === 0 ? 1 : Math.sin(Math.PI * x) / (Math.PI * x))
 
-/** geometry._taps of one fraction: the 8 weights of offsets -3 .. 4 in doubles, divided by their sum (made in order),
- * then rounded to float32. */
-export const taps = (frac: number): Float32Array => {
+/** The normalized weights of offsets -3 .. 4, in doubles until the last rounding in geometry._taps. */
+export const tapValues = (frac: number): number[] => {
   const w: number[] = []
   for (let o = 1 - LOBES; o <= LOBES; o++) {
     const x = frac - o
@@ -238,8 +237,11 @@ export const taps = (frac: number): Float32Array => {
   }
   let sum = 0
   for (const v of w) sum += v
-  return Float32Array.from(w, (v) => v / sum)
+  return w.map((v) => v / sum)
 }
+
+/** geometry._taps of one fraction, rounded to float32. */
+export const taps = (frac: number): Float32Array => Float32Array.from(tapValues(frac))
 
 /** How geometry._shift_axis reads a shift `d` along an axis: whole pixels, the fraction, and whether it is a copy. */
 export const axisOf = (d: number) => {

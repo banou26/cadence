@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vite-plus/test'
 
 import { H, W } from '../../src/host.ts'
+import { tapValues } from '../../src/record/track.ts'
 import { engine, LAYERS, SLOTS } from '../../src/render/index.ts'
+import { ZOOM_WORDS, zoomWeights } from '../../src/render/weights.ts'
 import { still, translation } from './plans.ts'
 import { encode, recorder } from './recorder.ts'
 
@@ -12,6 +14,26 @@ import { encode, recorder } from './recorder.ts'
 const table = Float32Array.from({ length: 65536 }, (_, i) => i / 65535)
 const pipelines = (calls: string[]) => calls.filter((c) => c.startsWith('createComputePipelineAsync')).length
 const frame = new Uint8Array(64)
+
+it('the zoom table follows the normalized weights through the centre and both ends of every interval', () => {
+  const table = zoomWeights()
+  expect(table).toHaveLength(ZOOM_WORDS)
+  expect(zoomWeights()).toBe(table)
+  let worst = 0
+  for (let i = 0; i <= 16384; i++) {
+    const f = i / 16384
+    const bin = Math.min(1023, Math.floor(f * 1024))
+    const d = f - (bin + 0.5) / 1024
+    const weights = tapValues(f)
+    for (const [k, want] of weights.entries()) {
+      const at = 6 * (8 * bin + k)
+      const a = table[at]! + table[at + 1]!, b = table[at + 2]! + table[at + 3]!
+      const v = a + d * (b + d * (table[at + 4]! + d * table[at + 5]!))
+      worst = Math.max(worst, Math.abs(v - want))
+    }
+  }
+  expect(worst).toBeLessThan(1e-12)
+})
 
 describe('the pipelines: made once a device and source', () => {
   it('two engines on one device make the 15 pipelines once; another source makes its own 15', async () => {
@@ -109,15 +131,15 @@ describe('the bytes an engine holds', () => {
       const e = await engine(g, source, table, slots)
       expect(e.bytes).toBe(made.reduce((sum, m) => sum + m.bytes, 0))
     }
-    const store = W * H * LAYERS * 4, pictures = 5 * W * H * 16, slot = 1_006_288, small = 1024 + 80 + 6 * 16 + 1648
+    const store = W * H * LAYERS * 4, pictures = 5 * W * H * 16, slot = 1_006_288, small = 1024 + 196_608 + 80 + 6 * 16 + 1648
     expect(store).toBe(265_420_800)
     expect(pictures).toBe(165_888_000)
     const tab = await engine(recorder().g, 'tab')
     expect(tab.bytes).toBe(store + pictures + 32 * slot + small)
-    expect(tab.bytes).toBe(463_512_864)
+    expect(tab.bytes).toBe(463_709_472)
     const attempt = await engine(recorder().g, 'tab', undefined, 8)
     expect(attempt.bytes).toBe(store + pictures + 8 * slot + small)
-    expect(attempt.bytes).toBe(439_361_952)
+    expect(attempt.bytes).toBe(439_558_560)
   })
 })
 

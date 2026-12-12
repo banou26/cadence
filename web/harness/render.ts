@@ -8,12 +8,15 @@ import { H, unnormalized, W } from '../src/host.ts'
 import { pacer } from '../src/pace.ts'
 import { parseShot } from '../src/record/index.ts'
 import { instantsOf, stepOf } from '../src/record/timeline.ts'
-import { planOf, RING, shotOf, texelOf } from '../src/render/host.ts'
-import { drawer, engine } from '../src/render/index.ts'
+import { taps } from '../src/record/track.ts'
+import { moveOf, planOf, RING, shotOf, texelOf } from '../src/render/host.ts'
+import { drawer, engine, writeMove } from '../src/render/index.ts'
+import { zoomWeights } from '../src/render/weights.ts'
 import { repairMatrix, repairOf } from '../src/source/host.ts'
 import { frameSource } from '../src/source/index.ts'
 import { submitter, tally } from '../src/submit.ts'
 import arithmetic from '../src/wgsl/arithmetic.wgsl?raw'
+import render from '../src/wgsl/render.wgsl?raw'
 import { feedOf } from './source.ts'
 
 // The tab's first pictures held to the golden cases (tools/record.py case): a shot's frames as the reference read them
@@ -60,6 +63,62 @@ export const renderPositions = async (power: Power) => {
     }
     return { wrong, largest, count: offsets.length, uncaptured: [...g.uncaptured] }
   } finally { buffer.destroy() }
+}
+
+/** A projective move on a synthetic grid. Check both bilinear reads and all sixteen Lanczos weights against
+ * positions calculated directly from the original double precision matrix. */
+export const renderZoom = async (power: Power) => {
+  const { device, uncaptured } = await gpuOf(power)
+  const pipe = await pipeline(device, 'zoom weights', arithmetic + render + `
+    @compute @workgroup_size(256)
+    fn main(@builtin(global_invocation_id) id: vec3u) {
+      let i = (id.x * 64109u) % (W * H);
+      let x = i32(i % W);
+      let y = i32(i / W);
+      let p = readPosition(plan.lead, x, y);
+      let k = kernelOf(plan.lead, x, y);
+      let at = 5u * id.x;
+      dst[at] = vec4f(p.x, p.y, f32(k.bx), f32(k.by));
+      dst[at + 1u] = vec4f(k.wx[0], k.wx[1], k.wx[2], k.wx[3]);
+      dst[at + 2u] = vec4f(k.wx[4], k.wx[5], k.wx[6], k.wx[7]);
+      dst[at + 3u] = vec4f(k.wy[0], k.wy[1], k.wy[2], k.wy[3]);
+      dst[at + 4u] = vec4f(k.wy[4], k.wy[5], k.wy[6], k.wy[7]);
+    }`)
+  const m = moveOf([1.0015079183, -6.1312323e-7, -1.44223234, 6.33344556e-6, 1.0014460123, -0.8113954520722141, 8.085243021930562e-8, -1.747166785384185e-8, 1])
+  const words = new Float32Array(4096)
+  writeMove(new Uint32Array(words.buffer), words, new Int32Array(words.buffer), 8, m)
+  const weights = zoomWeights()
+  const count = 32768
+  const plan = storage(device, words), table = storage(device, 256 * 4 + weights.byteLength), dst = storage(device, count * 20 * 4)
+  try {
+    device.queue.writeBuffer(table, 256 * 4, weights)
+    dispatch(device, pipe, bind(device, pipe, [undefined, table, undefined, plan, undefined, undefined, dst]), [count / 256])
+    const back = new Float32Array(await read(device, dst, dst.size))
+    let positions = 0, bases = 0, changed = 0, largest = 0
+    const a = m.r
+    for (let k = 0; k < count; k++) {
+      const i = (k * 64109) % (W * H)
+      const x = i % W, y = Math.floor(i / W)
+      const q = a[6]! * x + a[7]! * y + a[8]!
+      for (let axis = 0; axis < 2; axis++) {
+        const j = 3 * axis
+        const v = (a[j]! * x + a[j + 1]! * y + a[j + 2]!) / q
+        const at = 20 * k
+        if (back[at + axis] !== unnormalized(v, axis ? H : W)) positions++
+        if (back[at + 2 + axis] !== Math.floor(v)) bases++
+        for (const [t, want] of taps(v - Math.floor(v)).entries()) {
+          const got = back[at + 4 + 8 * axis + t]!
+          if (got !== want) changed++
+          largest = Math.max(largest, Math.abs(got - want))
+        }
+      }
+    }
+    return { count, positions, bases, changed, largest, uncaptured: [...uncaptured] }
+  } finally {
+    plan.destroy()
+    table.destroy()
+    dst.destroy()
+  }
 }
 
 const bytes = async (url: string, start?: number, length?: number) => {

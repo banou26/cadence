@@ -2,18 +2,31 @@ import { describe, expect, it, vi } from 'vite-plus/test'
 
 import { H, W } from '../../src/host.ts'
 import type { Rect } from '../../src/render/host.ts'
-import { engine, engineBytes } from '../../src/render/index.ts'
+import { moveOf } from '../../src/render/host.ts'
+import { engine, engineBytes, writeMove } from '../../src/render/index.ts'
 import { repairOf } from '../../src/source/host.ts'
 import { still, translation, zoom } from './plans.ts'
 import { encode, recorder } from './recorder.ts'
 
 // (slice 6, step 3) The player's path through the engine, call by call on a made-up card: every device, queue and
-// encoder call with its sizes and a hash of its bytes, in order. The records were taken at dc008d6, before the engine
-// was made fit for the analyst (pipelines kept a device, slots a parameter, `putFromCard`, the byte count): the player's
-// and the harness's calls must give them again, call for call. What the card computes from them is held by
-// tests/render.gpu.test.ts.
+// encoder call with its sizes and a hash of its bytes, in order. Based on dc008d6, with the new shader hashes,
+// zoom table and low parts of the moves. tests/render.gpu.test.ts checks what the card computes from them.
 
 const frame = (n: number) => Uint8Array.from({ length: 64 }, (_, i) => (n * 7 + i) & 255)
+
+it('a zoom carries the low parts of its displacements in the space for a translation’s row weights', () => {
+  const f = new Float32Array(48)
+  const put = (m: ReturnType<typeof moveOf>) => writeMove(new Uint32Array(f.buffer), f, new Int32Array(f.buffer), 8, m)
+  const matrix = [1.0015079183, -6.1312323e-7, -1.44223234, 6.33344556e-6, 1.0014460123, -0.8113954520722141, 8.085243021930562e-13, -1.7471667853841849e-13, 1]
+  put(moveOf(matrix))
+  for (let k = 0; k < 8; k++) {
+    const value = matrix[k]! - (k === 0 || k === 4 ? 1 : 0)
+    expect(f[8 + 28 + k]! + f[8 + 12 + k]!).toBeCloseTo(value, 14)
+  }
+  const pan = translation(4).lead
+  put(pan)
+  expect(f.slice(8 + 12, 8 + 20)).toEqual(pan.y.w)
+})
 
 it('the edge mask uses only the spare word of the lead move and clears on the next output', async () => {
   const { g } = recorder()
@@ -91,7 +104,7 @@ it('a gate job writes reach into its own range of the results, and a player job 
   }
 })
 
-describe('the player\'s path through the engine is the one recorded at dc008d6', () => {
+describe('the player\'s path through the engine, call by call', () => {
   it('the tab\'s frames: a repair, 40 frames into 32 layers, every kind of output, slots past 32, a new shot, destroyed', async () => {
     const { g, calls } = recorder()
     const e = await engine(g, 'tab')

@@ -5,7 +5,7 @@ import type { Page } from 'playwright'
 import { existsSync } from 'node:fs'
 
 import { png } from './png.ts'
-import { caseOf, haveCase, OWN_SHOTS } from './cases.ts'
+import { caseOf, EDGE_SHOTS, haveCase, OWN_SHOTS } from './cases.ts'
 import { call, openHarness, writeResult } from './rig.ts'
 
 // The tab's first pictures (src/render) held to the golden cases the reference writes (tools/record.py case), fed the
@@ -29,6 +29,15 @@ describe.for(POWERS)('frames in, pictures out, on %s', (power) => {
   it('reads bilinear positions to the same float as the host along both axes', async () => {
     const answer = await call(page, 'renderPositions', [power], 120_000)
     expect(answer).toEqual({ wrong: 0, largest: 0, count: (1920 + 1080) * 512, uncaptured: [] })
+  })
+
+  it('projects the zoom grid at the reference positions with at least 99.8% of its weights exact', async () => {
+    const r = await call(page, 'renderZoom', [power], 120_000)
+    console.log('zoom grid', power, r)
+    expect(r.uncaptured).toEqual([])
+    expect([r.count, r.positions, r.bases]).toEqual([32768, 0, 0])
+    expect(r.changed).toBeLessThanOrEqual(0.002 * 16 * r.count)
+    expect(r.largest).toBeLessThanOrEqual(2 ** -24)
   })
 
   it('the reference\'s frames come back through the store as their uint16, and a whole instant that does not move is its frame\'s codes', async () => {
@@ -139,7 +148,10 @@ describe.skipIf(!OWN_SHOTS.some(([set, n]) => haveCase(set, n))).for(POWERS)('th
     }
     for (const d of r.details) {
       const map = d.map.missing + d.map.bad + d.map.ghost + d.map.fits
-      if (c.zoom) {
+      if (c.zoom && EDGE_SHOTS.some(([name, n]) => name === set && n === shot)) {
+        expect([map, d.from, d.over2]).toEqual([0, 0, 0])
+        expect(d.differ.inside).toBeLessThan(64)
+      } else if (c.zoom) {
         expect(map).toBeLessThanOrEqual(4)
         expect(d.from).toBeLessThanOrEqual(4)
         if (!map) expect(d.over2).toBe(0)

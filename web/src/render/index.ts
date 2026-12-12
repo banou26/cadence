@@ -12,6 +12,7 @@ import arithmetic from '../wgsl/arithmetic.wgsl?raw'
 import drawWgsl from '../wgsl/draw.wgsl?raw'
 import renderWgsl from '../wgsl/render.wgsl?raw'
 import { DISPLAY, GAIN, NEAR32 } from './host.ts'
+import { ZOOM_WORDS, zoomWeights } from './weights.ts'
 
 /** Frames live on the card in a texture array of LAYERS layers, frame n in layer n mod LAYERS: an output reads frames
  * within FAR (12) of its time, so 25 are live. */
@@ -51,7 +52,10 @@ export const writeMove = (u: Uint32Array, f: Float32Array, i: Int32Array, at: nu
     u[at + 10] = 1
   }
   u[at + 11] = own
-  f.set(m.y.w, at + 12)
+  if (general) {
+    // A zoom makes its weights per pixel. Use its unused row for the low parts of e = r - identity.
+    for (let k = 0; k < 8; k++) f[at + 12 + k] = m.r[k]! - (k === 0 || k === 4 ? 1 : 0) - m.e[k]!
+  } else f.set(m.y.w, at + 12)
   f.set(m.x.w, at + 20)
   f.set(m.e, at + 28)
 }
@@ -64,7 +68,7 @@ export const engineBytes = (source: Source, slots = SLOTS) => {
   const reference = source === 'reference'
   const sized = (bytes: number) => Math.max(16, Math.ceil(bytes / 16) * 16)
   return W * H * LAYERS * (reference ? 8 : 4)
-    + sized((reference ? 65536 : 256) * 4) + 80 + 5 * sized(W * H * 16) + sized(TALLY_WORDS * 4) + 6 * 16
+    + sized(((reference ? 65536 : 256) + ZOOM_WORDS) * 4) + 80 + 5 * sized(W * H * 16) + sized(TALLY_WORDS * 4) + 6 * 16
     + slots * sized((PLAN_WORDS + POSITION_WORDS) * 4)
 }
 
@@ -140,8 +144,10 @@ export const engine = async (g: Gpu, source: Source, table?: Float32Array, slots
   const view = store.createView({ dimension: '2d-array' })
   const inStore = new Int32Array(LAYERS).fill(-1)
   const buffer = (size: number, usage = STORAGE | COPY_DST | COPY_SRC) => device.createBuffer({ size: Math.max(16, Math.ceil(size / 16) * 16), usage })
-  const tableBuffer = buffer(values.byteLength)
+  const weights = zoomWeights()
+  const tableBuffer = buffer(values.byteLength + weights.byteLength)
   device.queue.writeBuffer(tableBuffer, 0, values)
+  device.queue.writeBuffer(tableBuffer, values.byteLength, weights)
   const colour = buffer(80, UNIFORM | COPY_DST)
   const picture = () => buffer(W * H * 16)
   const P = picture(), tmp = picture(), movedBuffer = picture(), sideV = picture(), sideN = picture()

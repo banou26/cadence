@@ -6,7 +6,7 @@ import type { Weighted } from '../../src/submit.ts'
 // what was destroyed, by number, and fails nothing: the card's own checks are the browser's (tests/render.gpu.test.ts).
 // (speed-ev) It also plays what the order's evidence needs (src/gate/evidence.ts): a submit runs its encoders' copies,
 // timestamps and query resolves on a made-up clock (`rate`: ns a workgroup of a pipeline, by its label; `gap`: ns between
-// two passes, outside their stamps), a buffer maps to its bytes, and `timestamps` says whether the adapter has them. The renderer's lines are the ones recorded at dc008d6.
+// two passes, outside their stamps), a buffer maps to its bytes, and `timestamps` says whether the adapter has them.
 // `step`: every stamp cut down to a multiple of it, ns, as Chrome gives them without --enable-webgpu-developer-features
 // (65,536 ns on both adapters here, src/pace.ts STEP); none, the exact ns.
 

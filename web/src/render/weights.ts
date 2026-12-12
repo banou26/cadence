@@ -1,0 +1,34 @@
+import { tapValues } from '../record/track.ts'
+
+const BINS = 1024
+/** Floats after the colour table for render.wgsl's preciseTaps. */
+export const ZOOM_WORDS = BINS * 8 * 6
+let weights: Float32Array<ArrayBuffer> | undefined
+
+/** Cubics for the eight normalized Lanczos weights about the centre of each interval. Five point differences
+ * give the three derivatives. Keep the rounding errors of the constant and linear terms for the last addition
+ * on the card, where a single weight off by one float can change a decision at the edge. */
+export const zoomWeights = () => {
+  if (weights) return weights
+  const values = new Float32Array(ZOOM_WORDS)
+  const h = 0.25 / BINS
+  for (let j = 0; j < BINS; j++) {
+    const centre = (j + 0.5) / BINS
+    const farLeft = tapValues(centre - 2 * h), left = tapValues(centre - h)
+    const mid = tapValues(centre)
+    const right = tapValues(centre + h), farRight = tapValues(centre + 2 * h)
+    for (let k = 0; k < 8; k++) {
+      const at = 6 * (8 * j + k)
+      const a = mid[k]!, near = right[k]! - left[k]!, far = farRight[k]! - farLeft[k]!
+      const b = (8 * near - far) / (12 * h)
+      values[at] = a
+      values[at + 1] = a - values[at]!
+      values[at + 2] = b
+      values[at + 3] = b - values[at + 2]!
+      values[at + 4] = (16 * (right[k]! + left[k]!) - 30 * a - farLeft[k]! - farRight[k]!) / (24 * h * h)
+      values[at + 5] = (far - 2 * near) / (12 * h * h * h)
+    }
+  }
+  weights = values
+  return values
+}

@@ -164,7 +164,7 @@ struct Told { off: f32, valid: bool }
 
 // geometry.interval_residual at one pixel: how far `a` lies outside frame `layer`'s 3 x 3 range read bilinear where the
 // move maps the pixel, and whether that lies inside the frame. Separable: the host's positions at `pos` (grid_sample's,
-// as render.wgsl missOf reads a reading's); else per pixel from the move's displacement in float32 (class 2).
+// as render.wgsl missOf reads a reading's); else per pixel from the move and its low parts.
 fn residualOf(layer: u32, separable: bool, pos: u32, m: Move, x: i32, y: i32, a: vec3f) -> Told {
   let z = plan.zero;
   var ix: f32;
@@ -175,12 +175,10 @@ fn residualOf(layer: u32, separable: bool, pos: u32, m: Move, x: i32, y: i32, a:
     iy = fl(pos + W + u32(y));
     valid = fl(pos + W + H + u32(x)) > 0.5 && fl(pos + 2u * W + H + u32(y)) > 0.5;
   } else {
-    let d = displaced(m.e, x, y, z);
-    let sx = f32(x) + d.x;
-    let sy = f32(y) + d.y;
-    valid = sx >= -0.5 && sx <= f32(W) - 0.5 && sy >= -0.5 && sy <= f32(H) - 0.5;
-    ix = samplePosition(x, d.x, f32(W - 1u));
-    iy = samplePosition(y, d.y, f32(H - 1u));
+    let p = readPosition(m, x, y);
+    valid = p.valid;
+    ix = p.x;
+    iy = p.y;
   }
   let b = bi(ix, iy);
   let r = ranges4(layer, b);

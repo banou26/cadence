@@ -24,7 +24,7 @@ type Run = {
   opened?: { kept: number }
   ended?: { why: string, wall: number }
   playWall: number
-  analyst: { starts?: { reads: number[], gate: [number, boolean][] }, stats: { against: { found: number, reference: number, both: number, missed: number, added: number }, counts: Record<string, number>, frames: Record<string, number>, spent: Record<string, number>, perFrame: Record<string, number>, longestSubmit: number, uncaptured: string[], probed?: string, ended?: string, info: Record<string, unknown>, bytes: number }, stored: number }
+  analyst: { starts?: { reads: number[], gate: [number, boolean][] }, stats: { ready: number, against: { found: number, reference: number, both: number, missed: number, added: number }, counts: Record<string, number>, frames: Record<string, number>, spent: Record<string, number>, perFrame: Record<string, number>, longestSubmit: number, uncaptured: string[], probed?: string, ended?: string, info: Record<string, unknown>, bytes: number }, stored: number }
   failures: { analyst?: string }
   player?: { final: { convertedAt: number[], totals: { late: number, dropped: number } } }
 }
@@ -55,6 +55,7 @@ it.skipIf(!have || !existsSync(join(GOLDEN, 'yn.mkv')))('from the video alone, a
   for (const r of [first, again]) {
     expect(r.failures).toEqual({})
     expect(r.analyst.stats).toMatchObject({ local: true, uncaptured: [] })
+    expect(r.analyst.stats.ready).toBeLessThan(15_000)
     expect(r.entries.find((s) => s.a === 132)).toMatchObject({ b: 239, verdict: 'moved' })
     expect(r.player!.final).toMatchObject({ native: true, local: true, errors: [], totals: { late: 0, dropped: 0 } })
     expect(r.player!.final.convertedAt).toContain(132)

@@ -198,14 +198,16 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
   mark('scout')
   // rule 1, on the probe: the seeds' cost on this GPU's own clock, a frame (once the player has made its start: on one
   // core the probe's work beside the player's start made outputs late)
-  const waited = gate.pass()
-  if (waited) await waited
-  // and a little after: the player lets go the moment its lead is first made, and the probe (a burst of the GPU's work)
-  // and the analyst's decoder right then left it late once (64 late, 0.8 s after it let go, the analyst not yet reading)
-  if (o.listen) {
-    await new Promise((r) => setTimeout(r, SETTLE))
-    const again = gate.pass()
-    if (again) await again
+  // A local player is waiting for the store, which cannot answer before the probe and arithmetic check. Finish
+  // those checks now. The first actual read still waits for the player's go-ahead through readGate.
+  if (!local) {
+    const waited = gate.pass()
+    if (waited) await waited
+    if (o.listen) {
+      await new Promise((r) => setTimeout(r, SETTLE))
+      const again = gate.pass()
+      if (again) await again
+    }
   }
   mark('probe begun')
   let probed: { verdict: string, seeded: boolean, ms: number, clock: string, longestSubmit: number } | undefined

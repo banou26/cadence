@@ -452,6 +452,22 @@ describe('an analysis with no reference decisions', () => {
     blocks: Array.from({ length: 60 }, (_, i) => ({ time: Math.round(i * 1001 / 24), key: !i, offset: i, size: 1 })),
   }, 'new.mkv')!
   const options = { local, oracle: undefined, shadow: undefined }
+  it('can answer the player waiting for the local store before it starts reading ahead', async () => {
+    let resume = () => {}
+    let answered = false
+    const opening = start(shots, {
+      ...options,
+      listen: (hold) => { hold(true, 0); resume = () => hold(false, 0) },
+      known: async () => { answered = true; return [] },
+    })
+    const ready = await until(() => answered, 500)
+    const readTo = w.readTo
+    resume()
+    const { an } = await opening
+    expect(ready).toBe(true)
+    expect(readTo).toBe(-1)
+    await reach('the reader resumed', () => an.stats().complete)
+  })
   const shot = () => {
     const s = parse(oracleOf(shots, [], new Map([[20, []]]))).shots[1]!
     const ts = instantsOf(20, s.first, s.outputs, [2, 5])

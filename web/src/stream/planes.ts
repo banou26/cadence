@@ -4,6 +4,7 @@ import { keyIndex, readerLife } from '../source/decode.ts'
 import { BT709 } from '../source/host.ts'
 
 export type Pictures = (base: number) => NonNullable<Feed['planes']>
+export type Retained = { pictures: Pictures, release: () => void }
 
 const picturesOf = (a: number, b: number, get: (n: number) => Uint8Array | undefined): Pictures =>
   (base) => (f, { gate }) => {
@@ -25,23 +26,27 @@ const picturesOf = (a: number, b: number, get: (n: number) => Uint8Array | undef
     return { range, close: abort, keyBefore, untilClosed }
   }
 
-/** The scan is the sole writer. Analysis borrows its pixels until the scan resumes. A portable decoder
- * can also give one complete shot to the renderer, removing those slots before writing any more pixels. */
-export const planeWindow = (frameBytes: number, budget = 640 * 1024 * 1024) => {
-  const count = Math.min(120, Math.floor(budget / frameBytes))
+/** The scan is the sole writer. Analysis borrows its pixels until the scan resumes. The display can
+ * take complete shots. Their storage counts against the same limit until the renderer releases it. */
+export const planeWindow = (frameBytes: number, budget = 640 * 1024 * 1024, limit = 120) => {
+  const count = Math.min(limit, Math.floor(budget / frameBytes))
   if (count < 1) throw new Error('No room for a decoded picture.')
-  const slots: ({ n: number, data: Uint8Array } | undefined)[] = []
+  const scan = Math.max(1, Math.min(12, Math.floor(count / 4)))
+  const slots = new Map<number, Uint8Array>()
+  let retained = 0, first = 0
   const put = (n: number, bytes: Uint8Array) => {
     if (bytes.length !== frameBytes) throw new Error('Unexpected size of a decoded picture.')
-    const i = n % count
-    const slot = slots[i] ??= { n, data: new Uint8Array(frameBytes) }
-    slot.data.set(bytes)
-    slot.n = n
+    let slot = slots.get(n)
+    const oldest = slots.keys().next().value
+    if (!slot && oldest !== undefined && (oldest < first || slots.size + retained >= count)) {
+      slot = slots.get(oldest)
+      slots.delete(oldest)
+    }
+    slot ??= new Uint8Array(frameBytes)
+    slot.set(bytes)
+    slots.set(n, slot)
   }
-  const get = (n: number) => {
-    const slot = slots[n % count]
-    return slot?.n === n ? slot.data : undefined
-  }
+  const get = (n: number) => slots.get(n)
   const complete = (a: number, b: number) => {
     if (b < a || b - a + 1 > count) return false
     for (let n = a; n <= b; n++) if (!get(n)) return false
@@ -70,11 +75,18 @@ export const planeWindow = (frameBytes: number, budget = 640 * 1024 * 1024) => {
     }
     return { ...feed, planes }
   }
-  const take = (a: number, b: number) => {
-    if (!complete(a, b)) return
+  const take = (a: number, b: number): Retained | undefined => {
+    if (retained + b - a + 1 > count - scan || !complete(a, b)) return
     const frames = Array.from({ length: b - a + 1 }, (_, i) => get(a + i)!)
-    for (let n = a; n <= b; n++) slots[n % count] = undefined
-    return picturesOf(a, b, (n) => frames[n - a])
+    for (let n = a; n <= b; n++) slots.delete(n)
+    retained += frames.length
+    return {
+      pictures: picturesOf(a, b, (n) => frames[n - a]),
+      release: () => {
+        retained -= frames.length
+        frames.length = 0
+      },
+    }
   }
-  return { put, source, take }
+  return { put, source, take, advance: (n: number) => { first = n }, clear: () => slots.clear() }
 }

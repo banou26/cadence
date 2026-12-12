@@ -3,7 +3,7 @@ import type { Shot } from '../record/index.ts'
 import type { Clock, DisplayColour, Input, Output } from './messages.ts'
 import type { Window } from './window.ts'
 import type { Portable } from './decoder.ts'
-import type { Pictures } from './planes.ts'
+import type { Retained } from './planes.ts'
 
 import { open } from '../device.ts'
 import { checkCompletion } from '../completion.ts'
@@ -17,7 +17,7 @@ import { swatchOf } from './swatches.ts'
 import { append, feedOf, intervalOf, ready, scanEnd, timeAt, windowOf } from './window.ts'
 
 type Painter = Awaited<ReturnType<typeof paintOn>>
-type Plan = { shot: Shot, start: number, end: number, pixels?: Pictures }
+type Plan = { shot: Shot, start: number, end: number, pixels?: Retained, sent?: number }
 type Current = { plan: Plan, epoch: number, k: number, colour?: DisplayColour, source: NonNullable<Awaited<ReturnType<Painter['begin']>>> }
 
 /** Find the first output whose time has not passed, without replaying a shot from its beginning after a seek. */
@@ -94,22 +94,29 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
   }
   const render = task(async (s) => {
     const { time, epoch, rate, mode } = clock
-    for (const p of plans) if (p.end <= time || mode === 'original') p.pixels = undefined
+    const base = s.groups[0]?.first ?? s.next
     // The portable decoder may need to walk a long way from the previous key frame. Fill its source
     // textures early. Only the short display queue below can send pictures to the page.
     const lead = Math.max(1, rate) * (s.planes ? 3 : 1)
     const plan = clock.playing && mode !== 'original'
-      ? plans.find((x) => x.end > time && x.start < time + lead && (mode === 'auto' || !x.shot.moved?.held?.length))
+      ? plans.find((x) => x.sent !== epoch && x.shot.frames[0] >= base && x.end > time && x.start < time + lead &&
+        (mode === 'auto' || !x.shot.moved?.held?.length))
       : undefined
     if (current && (current.epoch !== epoch || current.plan !== plan)) {
       current.source.close()
       current = undefined
     }
+    // Only the render task can release a shot. An append can evict it while a read is in flight.
+    while (plans.length && plans[0]!.shot.frames[0] < base) plans.shift()!.pixels?.release()
+    for (const p of plans) if (p.pixels && (p.end <= time || mode === 'original')) {
+      p.pixels.release()
+      p.pixels = undefined
+    }
     if (!plan) return
     await priority(async () => {
       if (!painter) painter = await paintOn(await device())
       if (!current) {
-        const source = await painter.begin(s, plan.shot, plan.pixels)
+        const source = await painter.begin(s, plan.shot, plan.pixels?.pictures)
         if (!source) return
         current = { plan, epoch, k: firstDue(s, plan.shot, time), source }
         if (plan.start > clock.time && clock.epoch === epoch) await source.prime(current.k)
@@ -118,9 +125,9 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       while (current.k < shot.first + shot.outputs && !closed && clock.epoch === epoch) {
         const k = current.k
         const slot = intervalOf(s, k)
-        if (!slot || slot.from > clock.time + 0.3 * Math.min(1, clock.rate)) break
+        if (slot && slot.from > clock.time + 0.3 * Math.min(1, clock.rate)) break
         current.k++
-        if (slot.to <= clock.time) continue
+        if (!slot || slot.to <= clock.time) continue
         current.colour ??= clock.colour ?? 'bt709'
         const picture = await current.source.draw(k, current.colour)
         if (!picture) continue
@@ -129,6 +136,11 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
           type: 'picture', epoch, from: picture.from, to: picture.to,
           edge: picture.edge, notBefore: picture.notBefore, image: picture.image,
         }, [picture.image])
+      }
+      // The page already has the tail of this shot. Use the same lookahead to prepare the next one.
+      if (current.k === shot.first + shot.outputs && clock.epoch === epoch) {
+        plan.sent = epoch
+        render()
       }
     })
   })
@@ -170,9 +182,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
             outputs: d.shot?.outputs ?? 0, held: heldOutputs.length, heldOutputs,
           })
           if (d.shot) {
-            // Avoid walking from a key frame a second time on the playback deadline. At most one plan
-            // owns pixels, even when the buffered video contains many approved shots.
-            const take = clock.mode !== 'original' && end > clock.time && !plans.some((p) => p.pixels)
+            const take = clock.mode !== 'original' && end > clock.time
             plans.push({ shot: d.shot, start, end, pixels: take ? d.take?.() : undefined })
             render()
           }
@@ -219,7 +229,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         const starting = stream.origin === undefined
         append(stream, samples, message.type === 'end')
         if (starting && stream.fromStart && stream.origin !== undefined) post({ type: 'origin', time: stream.origin })
-        while (plans.length && plans[0]!.shot.frames[0] < (stream.groups[0]?.first ?? stream.next)) plans.shift()
+        if (plans.length && plans[0]!.shot.frames[0] < (stream.groups[0]?.first ?? stream.next)) render()
         if (bytes) post({ type: 'received', bytes })
         analyse()
       }

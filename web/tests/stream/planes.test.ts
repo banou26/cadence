@@ -56,17 +56,61 @@ it('hands off whole verified pictures for display without sharing writable scan 
   expect(frames.take(14, 15)).toBeUndefined()
   expect(frames.source(feed, 12, 16, 16)).not.toBe(feed)
   for (let n = 17; n < 32; n++) frames.put(n, data.fill(n))
-  const read = display(12)(feed, {})
+  const read = display.pictures(12)(feed, {})
   const seen: number[] = []
   const take = async (_n: number, bytes: Uint8Array) => { seen.push(bytes[0]!) }
   await read.range(2, 3, take)
   expect(seen).toEqual([14, 15])
   await expect(read.range(4, 4, take)).rejects.toThrow()
   read.close()
-  const back = display(14)(feed, {})
+  const back = display.pictures(14)(feed, {})
   await back.range(1, 1, take)
   expect(seen).toEqual([14, 15, 15])
   back.close()
+  display.release()
+})
+
+it('shares a fixed space between adjacent display shots and the advancing scan', async () => {
+  const cache = planeWindow(4, 4 * 8)
+  const put = (n: number) => cache.put(n, new Uint8Array(4).fill(n))
+  for (let n = 0; n < 8; n++) put(n)
+  const a = cache.take(0, 1)!
+  const b = cache.take(2, 5)!
+  expect(cache.take(6, 6)).toBeUndefined()
+  for (let n = 8; n < 28; n++) put(n)
+  expect(cache.source(feed, 20, 25, 27)).toBe(feed)
+  expect(cache.source(feed, 20, 26, 27)).not.toBe(feed)
+  const first = a.pictures(0)(feed, {})
+  const second = b.pictures(0)(feed, {})
+  const seen: number[] = []
+  const see = async (_n: number, bytes: Uint8Array) => { seen.push(bytes[0]!) }
+  await first.range(0, 1, see)
+  first.close()
+  a.release()
+  a.release()
+  for (let n = 28; n < 38; n++) put(n)
+  expect(cache.source(feed, 30, 33, 37)).toBe(feed)
+  expect(cache.source(feed, 30, 34, 37)).not.toBe(feed)
+  await second.range(2, 5, see)
+  second.close()
+  b.release()
+  expect(seen).toEqual([0, 1, 2, 3, 4, 5])
+  await expect(b.pictures(0)(feed, {}).range(2, 5, see)).rejects.toThrow(/expired/)
+  for (let n = 38; n < 50; n++) put(n)
+  expect(cache.source(feed, 42, 42, 49)).not.toBe(feed)
+  expect(cache.source(feed, 41, 41, 49)).toBe(feed)
+})
+
+it('keeps a 192-frame 10-bit pan and six scan lookahead pictures inside the combined budget', () => {
+  const cache = planeWindow(1, 215, 240)
+  for (let n = 0; n < 198; n++) cache.put(n, Uint8Array.of(n))
+  const pan = cache.take(0, 191)!
+  expect(pan).toBeDefined()
+  expect(cache.source(feed, 192, 192, 197)).not.toBe(feed)
+  for (let n = 198; n < 240; n++) cache.put(n, Uint8Array.of(n))
+  expect(cache.source(feed, 216, 216, 239)).toBe(feed)
+  expect(cache.source(feed, 217, 217, 239)).not.toBe(feed)
+  pan.release()
 })
 
 it('decodes only the missing prefix of a portable shot longer than the plane window', async () => {

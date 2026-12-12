@@ -3,7 +3,7 @@ import type { Feed } from '../source/decode.ts'
 import type { Shot } from '../record/index.ts'
 import type { Verdict } from '../analyse/cuts-gpu.ts'
 import type { Group, Window } from './window.ts'
-import type { Pictures } from './planes.ts'
+import type { Retained } from './planes.ts'
 
 import { AHEAD, cutScan } from '../analyse/cuts-gpu.ts'
 import { measuredEntry } from '../analyse/measured.ts'
@@ -20,7 +20,7 @@ import { feedOf, frameOffset, timeAt } from './window.ts'
 
 export type Decision = {
   first: number, last: number, reason: string, shot?: Shot
-  take?: () => Pictures | undefined
+  take?: () => Retained | undefined
 }
 type Hooks = {
   active: () => boolean,
@@ -37,7 +37,8 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
   if (!checked.exact) throw new Error(checked.why ?? 'The motion arithmetic check failed.')
   const find = await cutScan(g, false, hooks.yield)
   const sc = await scout(g).catch((error: unknown) => { find.destroy(); throw error })
-  const saved = planeWindow(I420_BYTES * (stream.track.depth === 10 ? 2 : 1))
+  const readers = stream.planes ? 2 : 1
+  const saved = planeWindow(I420_BYTES * (stream.track.depth === 10 ? 2 : 1), readers * 640 * 1024 * 1024, readers * 120)
   const timing = timingFor()
   let next = -1
   let tooLong = false
@@ -95,6 +96,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       const r = await judge(range)
       if (hooks.active()) hooks.decision(r)
     } finally {
+      saved.advance(range.frames[1] + 1)
       release()
     }
   }
@@ -105,6 +107,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     if (prepared) source.feed.planes = prepared
     if (next !== group.first) {
       release()
+      saved.clear()
       next = group.first
       find.restart(next, next === 0 && stream.fromStart)
     }
@@ -169,6 +172,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
   const destroy = async () => {
     await find.idle()
     release()
+    saved.clear()
     find.destroy()
   }
   return { scan, destroy }

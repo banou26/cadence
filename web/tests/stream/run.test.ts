@@ -171,9 +171,10 @@ it('shows the whole original shot in strict mode if a single output is held', as
   expect(mock.scan).toHaveBeenCalledOnce()
 })
 
-it('keeps pixels for just one approved shot, releases them when it ends and seeks back by decoding', async () => {
-  const pixels = vi.fn() as unknown as Pictures
-  const take = vi.fn(() => pixels)
+it('can retain two adjacent shots, releases each after display and seeks back by decoding', async () => {
+  const a = { pictures: vi.fn() as unknown as Pictures, release: vi.fn() }
+  const b = { pictures: vi.fn() as unknown as Pictures, release: vi.fn() }
+  const take = vi.fn().mockReturnValueOnce(a).mockReturnValueOnce(b)
   mock.open.mockImplementationOnce(async (_g: unknown, _s: unknown, hooks: { decision: (d: Decision) => void }) => ({
     destroy: mock.release,
     scan: async () => {
@@ -189,12 +190,71 @@ it('keeps pixels for just one approved shot, releases them when it ends and seek
   handle(clock(1, 0))
   handle(fragment(0, 73))
   await vi.waitFor(() => expect(mock.begin).toHaveBeenCalledOnce())
-  expect(take).toHaveBeenCalledOnce()
-  expect(mock.begin.mock.calls[0]![2]).toBe(pixels)
+  expect(take).toHaveBeenCalledTimes(2)
+  expect(mock.begin.mock.calls[0]![2]).toBe(a.pictures)
   handle(clock(2, 0.6))
   await vi.waitFor(() => expect(mock.begin).toHaveBeenCalledTimes(2))
-  expect(mock.begin.mock.calls[1]![2]).toBeUndefined()
+  expect(mock.begin.mock.calls[1]![2]).toBe(b.pictures)
+  expect(a.release).toHaveBeenCalledOnce()
+  expect(b.release).not.toHaveBeenCalled()
   handle(clock(3, 0))
   await vi.waitFor(() => expect(mock.begin).toHaveBeenCalledTimes(3))
   expect(mock.begin.mock.calls[2]![2]).toBeUndefined()
+  handle({ ...clock(4, 0), mode: 'original' })
+  await vi.waitFor(() => expect(b.release).toHaveBeenCalledOnce())
+  expect(a.release).toHaveBeenCalledOnce()
+})
+
+it('queues the start of the next pan before the cut without replaying the previous pan', async () => {
+  mock.open.mockImplementationOnce(async (_g: unknown, _s: Window, hooks: { decision: (d: Decision) => void }) => ({
+    destroy: mock.release,
+    scan: async () => {
+      for (const first of [0, 12]) {
+        hooks.decision({
+          first, last: first + 11, reason: 'moved',
+          shot: { frames: [first, first + 11], verdict: 'moved', ...outputsIn(first, first + 11, 72, [2, 5]) },
+        })
+      }
+    },
+  }))
+  const { handle } = setup()
+  handle(clock(1, 0.26))
+  handle(fragment(0, 73))
+  await vi.waitFor(() => expect(mock.draw).toHaveBeenCalledWith(31, 'bt709'))
+  expect(mock.prime).toHaveBeenCalledExactlyOnceWith(29)
+  handle(clock(1, 0.32))
+  await vi.waitFor(() => expect(mock.draw).toHaveBeenCalledWith(35, 'bt709'))
+  const frames = mock.draw.mock.calls.map(([k]) => k)
+  expect(frames).toEqual(Array.from({ length: frames.length }, (_, i) => frames[0] + i))
+  expect(mock.begin).toHaveBeenCalledTimes(2)
+  handle(clock(2, 0))
+  await vi.waitFor(() => expect(mock.draw).toHaveBeenCalledWith(0, 'bt709'))
+  expect(mock.begin).toHaveBeenCalledTimes(3)
+})
+
+it('waits for the renderer to close before freeing an evicted shot', async () => {
+  const pending = Promise.withResolvers<unknown>()
+  const release = vi.fn()
+  const pictures = vi.fn() as unknown as Pictures
+  mock.draw.mockReturnValueOnce(pending.promise)
+  mock.open.mockImplementationOnce(async (_g: unknown, _s: Window, hooks: { decision: (d: Decision) => void }) => ({
+    destroy: mock.release,
+    scan: async (g: Group) => {
+      if (!g.first) hooks.decision({
+        first: 0, last: 23, reason: 'moved', take: () => ({ pictures, release }),
+        shot: { frames: [0, 23], verdict: 'moved', first: 0, outputs: 59 },
+      })
+    },
+  }))
+  const { handle } = setup()
+  handle(clock(1, 0))
+  handle(fragment(0, 73))
+  await vi.waitFor(() => expect(mock.draw).toHaveBeenCalledOnce())
+  const stream = mock.open.mock.calls[0]![1] as Window
+  stream.groups.shift()
+  handle(fragment(73, 24))
+  expect(release).not.toHaveBeenCalled()
+  pending.resolve(undefined)
+  await vi.waitFor(() => expect(release).toHaveBeenCalledOnce())
+  expect(mock.close).toHaveBeenCalledBefore(release)
 })

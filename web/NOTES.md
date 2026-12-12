@@ -6287,3 +6287,28 @@ of 708. A second trial sought to 199 s and paused for 12.5 s. All three shots at
 matched, including holds 44 and 59 in the last. The client displayed 514 of the 595 unheld pictures
 with zero native drops out of 923. At the boundary between two adjacent shots the second decoder had to
 start again at its keyframe. The original video showed for the first 1.22 s of that shot.
+
+**Consecutive pans.** To isolate the delay at a cut, the Mac test used two consecutive synthetic pans
+of 48 and 119 frames between stills, with a keyframe every 192 frames. The portable decoder was selected
+for both codecs. There were 418 planned outputs. The H.264 test waited 6.8 s before Play and the 10-bit
+HEVC test waited 18 s, so both checks could finish before the cut. The later pan started at 14.014 s.
+
+| Source | Planes held for display | Received | Shown | First visible sample after 14.030 s |
+| --- | --- | ---: | ---: | ---: |
+| H.264 | One shot | 382 | 361 | 14.651 s |
+| H.264 | Shared budget | 418 | 397 | 14.034 s |
+| HEVC | One shot | 372 | 346 | 14.816 s |
+| HEVC | Shared budget | 418 | 397 | 14.041 s |
+
+None of these runs dropped a source frame. Previously the scan and the display each had room for at
+most 120 frames within 640 MiB. The portable path now divides their total space among the current scan
+and complete shots awaiting display. It leaves at least 12 writable slots for the next scan. The page
+can queue the beginning of the second shot as soon as it has the end of the first. An output's time
+window still ends at the cut. A seek or a change of setting invalidates the queue.
+
+The test above isolates display after successful analysis. With only 6.8 s before Play, both versions
+ran out of time while checking the second HEVC pan. The first version reported no native drops. Two runs
+with the shared budget reported 11 and 8 drops among 527 source frames. With the timestamps logged in
+the second run, all eight came before the overlay was visible. The same controls with the analyser
+removed gave zero drops. An instrumented run with the shared budget gave zero drops but one submission
+of the checks measured 56 ms on the device, enough to span a full source frame.

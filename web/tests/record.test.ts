@@ -3,10 +3,10 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vite-plus/test'
 
-import type { Record } from '../src/record/index.ts'
+import type { Policy, Record } from '../src/record/index.ts'
 import type { Track } from '../src/record/track.ts'
 
-import { analysed, outputsIn, parse, parseShot, stringify, withShot } from '../src/record/index.ts'
+import { analysed, outputsIn, parse, parseShot, policyLine, stringify, withShot } from '../src/record/index.ts'
 import { bracketsOf, instantsOf, nearest, outputsOf, stepOf } from '../src/record/timeline.ts'
 import { axisOf, curveOf, isTranslation, normalized, readingOf, sample, taps } from '../src/record/track.ts'
 import { bitsOf, caseOf, f32Of, f64Of, fromHex, GOLDEN, haveCase, recordText, SHOTS } from './cases.ts'
@@ -115,6 +115,89 @@ describe('the record, version 2', () => {
     expect(() => withShot(part, { ...s6, frames: [s6.frames[0], s6.frames[1] + 1] })).toThrow()
     expect(() => withShot(part, { ...s6, frames: [s6.frames[0] - 1, s6.frames[1]] })).toThrow()
     expect(() => withShot(part, { ...s6, first: s6.first + 1 })).toThrow('the timeline gives')
+  })
+})
+
+// held1: a moved shot's held outputs and the record's policy (the reference's run.json and shots.json since 11 Dec)
+describe('the record, held outputs and the policy', () => {
+  const text = recordText('ep')
+  const whole = records.ep!
+  const i = whole.shots.findIndex((s) => s.frames[0] === 5107)
+  const shot = whole.shots[i]!
+  const step = stepOf(whole.fpsIn, whole.fpsOut)
+  const ts = instantsOf(shot.frames[0], shot.first, shot.outputs, step)
+  const DEFAULT = { edge: 'skip', blob: 'skip', stuck: 'skip', torn: 'skip', carried: 'skip', dragged: 'skip', edge_deep: 8, fill: 'own', ends: false, held_share: 0.5, held_run: 1e9, drag_everywhere: false }
+  type Raw = { shots: { moved?: { held?: unknown[] } }[], policy?: unknown, version?: number }
+  const withHeld = (held: unknown[], policy: unknown = DEFAULT) => {
+    const r = JSON.parse(text) as Raw
+    r.shots[i]!.moved!.held = held
+    return JSON.stringify({ ...r, policy })
+  }
+  const at = (k: number) => ({ k, t: ts[k]!, why: `held ${k}` })
+
+  it('a moved shot carries its held outputs and the record its policy, and they come back through its JSON equal', () => {
+    const r = parse(withHeld([at(0), at(50), at(51), at(179)]))
+    expect(r.shots[i]!.moved!.held).toEqual([at(0), at(50), at(51), at(179)])
+    expect(r.policy).toEqual(DEFAULT)
+    expect(parse(stringify(r))).toEqual(r)
+    // the rest of the record as it was
+    expect({ ...r, policy: undefined, shots: r.shots.map((s, j) => (j === i ? { ...s, moved: { ...s.moved!, held: undefined } } : s)) })
+      .toEqual({ ...whole, policy: undefined, shots: whole.shots.map((s, j) => (j === i ? { ...s, moved: { ...s.moved!, held: undefined } } : s)) })
+    expect(parse(withHeld([])).shots[i]!.moved!.held).toEqual([])
+  })
+
+  it('an old record, with no held output and no policy, reads as before: no key added', () => {
+    const r = parse(text)
+    expect('policy' in r).toBe(false)
+    expect(r.shots.every((s) => !s.moved || !('held' in s.moved))).toBe(true)
+    expect(JSON.parse(stringify(r))).toEqual(JSON.parse(text))
+  })
+
+  it('a held output that is not an output of the shot, out of order, twice, or off its instant is refused in plain words', () => {
+    expect(() => parse(withHeld([at(0), { k: 180, t: ts[179]! + 0.4, why: 'x' }]))).toThrow('record: shot 40: held output 180 is not one of its 180 outputs')
+    expect(() => parse(withHeld([{ k: -1, t: -0.4, why: 'x' }]))).toThrow('held output -1 is not one of its 180 outputs')
+    expect(() => parse(withHeld([at(51), at(50)]))).toThrow('record: shot 40: held output 50 comes after 51')
+    expect(() => parse(withHeld([at(50), at(50)]))).toThrow('record: shot 40: held output 50 is held twice')
+    expect(() => parse(withHeld([{ ...at(50), t: ts[51] }]))).toThrow(`record: shot 40: held output 50 at ${ts[51]} where its instant is ${ts[50]}`)
+    // one bit off is another instant
+    const off = new Float64Array([ts[50]!])
+    new BigInt64Array(off.buffer)[0]! += 1n
+    expect(() => parse(withHeld([{ ...at(50), t: off[0] }]))).toThrow('where its instant is')
+    expect(() => parse(withHeld([{ ...at(50), extra: 1 }]))).toThrow('unknown field extra')
+    expect(() => parse(withHeld([{ k: 50, t: ts[50] }]))).toThrow('has no why')
+    expect(() => parse(withHeld([{ k: 50.5, t: ts[50], why: 'x' }]))).toThrow('k is not an integer')
+    expect(() => parse(withHeld({ k: 50 } as unknown as unknown[]))).toThrow('held is not a list')
+    // only a moved shot has held outputs
+    const r = JSON.parse(text) as { shots: { verdict: string, held?: unknown }[] }
+    r.shots[0]!.held = []
+    expect(() => parse(JSON.stringify(r))).toThrow('shot 0 has an unknown field held')
+  })
+
+  it('a policy that is not cli.Policy\'s is refused in plain words', () => {
+    expect(() => parse(withHeld([], { ...DEFAULT, edge: 'drop' }))).toThrow('record: policy.edge drop: one of keep, skip, shot')
+    expect(() => parse(withHeld([], { ...DEFAULT, edge_deep: 0 }))).toThrow('policy.edge_deep 0: at least 1')
+    expect(() => parse(withHeld([], { ...DEFAULT, fill: 'both' }))).toThrow('policy.fill both: own or neighbour')
+    expect(() => parse(withHeld([], { ...DEFAULT, held_share: 1.5 }))).toThrow('policy.held_share 1.5: from 0 to 1')
+    expect(() => parse(withHeld([], { ...DEFAULT, ends: 'off' }))).toThrow('policy.ends is not a boolean')
+    expect(() => parse(withHeld([], { ...DEFAULT, extra: 1 }))).toThrow('policy has an unknown field extra')
+    const { fill: _, ...short } = DEFAULT
+    expect(() => parse(withHeld([], short))).toThrow('policy has no fill')
+  })
+
+  it('a shot added to a record that grows has its held outputs checked too', () => {
+    const empty = { ...whole, version: 2 as const, shots: [] }
+    const good = { ...shot, moved: { ...shot.moved!, held: [at(3)] } }
+    expect(withShot(empty, good).shots[0]!.moved!.held).toEqual([at(3)])
+    expect(() => withShot(empty, { ...shot, moved: { ...shot.moved!, held: [{ ...at(3), t: ts[4]! }] } })).toThrow('a shot of 5107 .. 5178: held output 3 at')
+    // a golden case's single shot: no timeline, its outputs and order still checked
+    const raw = JSON.parse(withHeld([at(9), at(8)])) as { shots: unknown[] }
+    expect(() => parseShot(raw.shots[i], 0, [1080, 1920])).toThrow('held output 8 comes after 9')
+  })
+
+  it('the page\'s words for a policy', () => {
+    expect(policyLine(DEFAULT as Policy)).toBe('every check skip, the edge from 8 px, the original past 50% held')
+    expect(policyLine({ ...DEFAULT, edge: 'keep', blob: 'shot', stuck: 'shot', torn: 'shot', carried: 'shot', dragged: 'shot', held_share: 1 } as Policy))
+      .toBe('edge keep, blob shot, stuck shot, torn shot, carried shot, dragged shot, the edge from 8 px, no fallback')
   })
 })
 

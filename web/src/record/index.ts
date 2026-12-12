@@ -6,12 +6,35 @@
 import type { Fraction } from './timeline.ts'
 import type { Model, Track } from './track.ts'
 
-import { stepOf, timeOf } from './timeline.ts'
+import { instantsOf, stepOf, timeOf } from './timeline.ts'
 import { moves } from './track.ts'
 
 export type { Track } from './track.ts'
 
 export type Verdict = 'moved' | 'layers' | 'repeat'
+
+/** An output of a moved shot that the reference's policy held (`cli.held_of`): shown as its nearest source frame,
+ * unmoved, the picture a shot not converted shows there. `k`: the output's index in the shot (0 is its first, the
+ * timeline's `first`); `t`: its instant in the shot's frames, the double the reference wrote (`held`), which must be
+ * output k's (`instantsOf`); `why`: the reference's words (`held why`). */
+export type Held = { k: number, t: number, why: string }
+
+export type Act = 'keep' | 'skip' | 'shot'
+
+/** The policy a reference's record was made under, as its run's run.json keeps it (`cli.Policy`, its keys as written):
+ * what a moved shot does with an output each check finds wrong, the edge's depth and fill, the hold at the end knots,
+ * and the fallback. */
+export type Policy = {
+  edge: Act, blob: Act, stuck: Act, torn: Act, carried: Act, dragged: Act
+  edge_deep: number
+  fill: 'own' | 'neighbour'
+  ends: boolean
+  held_share: number
+  held_run: number
+  drag_everywhere: boolean
+}
+
+export const CHECKS = ['edge', 'blob', 'stuck', 'torn', 'carried', 'dragged'] as const
 
 export type Shot = {
   /** the shot's first and last frame, as indices of the range (inclusive) */
@@ -33,6 +56,8 @@ export type Shot = {
     tracks: Track[]
     /** the index in `tracks` of the track the picture moves with */
     lead: number
+    /** the outputs the policy held, in order (none: every output moved, and every record made before 11 Dec) */
+    held?: Held[]
   }
 }
 
@@ -49,6 +74,8 @@ export type Record = {
   media: { name: string, first: number, frames: number, size: [number, number] }
   /** version 2, made by the tab */
   decode?: Decode
+  /** the policy a reference's run was made under (none: a run made before 11 Dec, or the tab's record) */
+  policy?: Policy
   fpsIn: Fraction
   fpsOut: Fraction
   /** the shots in order, each covering its frames; version 1 covers 0 .. frames - 1 with no gap */
@@ -77,8 +104,49 @@ const text = (x: unknown, what: string) => (typeof x === 'string' ? x : fail(`${
 const pair = (x: unknown, what: string): [number, number] =>
   (Array.isArray(x) && x.length === 2 ? [integer(x[0], what), integer(x[1], what)] : fail(`${what} is not a pair`))
 
-/** One shot of a record, without the timeline's check (a golden case holds one). */
-export const parseShot = (x: unknown, i: number, size: [number, number]): Shot => {
+/** A moved shot's held outputs against its own outputs: each an output of the shot (0 <= k < outputs), at output k's
+ * instant to the bit, in order and once. Throws with plain words. */
+const checkHeld = (shot: Shot, what: string, step?: Fraction) => {
+  const held = shot.moved?.held
+  if (!held) return
+  const ts = step && instantsOf(shot.frames[0], shot.first, shot.outputs, step)
+  held.forEach((h, j) => {
+    if (!(h.k >= 0 && h.k < shot.outputs)) fail(`${what}: held output ${h.k} is not one of its ${shot.outputs} outputs`)
+    if (j && h.k <= held[j - 1]!.k) fail(`${what}: held output ${h.k} ${h.k === held[j - 1]!.k ? 'is held twice' : `comes after ${held[j - 1]!.k}`}`)
+    if (ts && h.t !== ts[h.k]) fail(`${what}: held output ${h.k} at ${h.t} where its instant is ${ts[h.k]}`)
+  })
+}
+
+const ACTS = ['keep', 'skip', 'shot']
+const POLICY = [...CHECKS, 'edge_deep', 'fill', 'ends', 'held_share', 'held_run', 'drag_everywhere']
+
+const policyOf = (x: unknown): Policy => {
+  const p = object(x, 'policy', POLICY)
+  for (const c of CHECKS) if (!ACTS.includes(p[c] as string)) fail(`policy.${c} ${String(p[c])}: one of ${ACTS.join(', ')}`)
+  const deep = integer(p.edge_deep, 'policy.edge_deep')
+  if (deep < 1) fail(`policy.edge_deep ${deep}: at least 1`)
+  if (p.fill !== 'own' && p.fill !== 'neighbour') fail(`policy.fill ${String(p.fill)}: own or neighbour`)
+  const share = finite(p.held_share, 'policy.held_share')
+  if (!(share >= 0 && share <= 1)) fail(`policy.held_share ${share}: from 0 to 1`)
+  for (const k of ['ends', 'drag_everywhere'] as const) if (typeof p[k] !== 'boolean') fail(`policy.${k} is not a boolean`)
+  return {
+    ...(Object.fromEntries(CHECKS.map((c) => [c, p[c] as Act])) as Pick<Policy, (typeof CHECKS)[number]>),
+    edge_deep: deep, fill: p.fill as Policy['fill'], ends: p.ends as boolean, held_share: share,
+    held_run: integer(p.held_run, 'policy.held_run'), drag_everywhere: p.drag_everywhere as boolean,
+  }
+}
+
+/** The policy in a few words, for the page's line about the record: the act of each check (one word when all agree),
+ * the edge's depth, and the fallback's share. */
+export const policyLine = (p: Policy) => {
+  const acts = new Set(CHECKS.map((c) => p[c]))
+  const checks = acts.size === 1 ? `every check ${p.edge}` : CHECKS.map((c) => `${c} ${p[c]}`).join(', ')
+  return `${checks}, the edge from ${p.edge_deep} px, ${p.held_share < 1 ? `the original past ${Math.round(p.held_share * 100)}% held` : 'no fallback'}`
+}
+
+/** One shot of a record. Without `step` there is no timeline's check (a golden case holds one shot): a held output is
+ * then checked to be an output of the shot, in order and once, but not against its instant. */
+export const parseShot = (x: unknown, i: number, size: [number, number], step?: Fraction): Shot => {
   const s = object(x, `shot ${i}`, ['frames', 'first', 'outputs', 'verdict'], ['moved', 'why'])
   const [a, b] = pair(s.frames, `shot ${i} frames`)
   const verdict = s.verdict as Verdict
@@ -87,7 +155,7 @@ export const parseShot = (x: unknown, i: number, size: [number, number]): Shot =
   if ('why' in s) shot.why = text(s.why, `shot ${i} why`)
   if ((verdict === 'moved') !== ('moved' in s)) fail(`shot ${i}: a moved shot has its tracks, and only a moved one`)
   if (verdict === 'moved') {
-    const m = object(s.moved, `shot ${i} moved`, ['tau', 'tracks', 'lead'])
+    const m = object(s.moved, `shot ${i} moved`, ['tau', 'tracks', 'lead'], ['held'])
     if (!Array.isArray(m.tracks) || !m.tracks.length) fail(`shot ${i} has no tracks`)
     const n = b - a + 1
     const tracks = (m.tracks as unknown[]).map((y, j): Track => {
@@ -107,6 +175,14 @@ export const parseShot = (x: unknown, i: number, size: [number, number]): Shot =
     const lead = integer(m.lead, `shot ${i} lead`)
     if (!(lead >= 0 && lead < tracks.length) || !moves(tracks[lead]!)) fail(`shot ${i}: its lead ${lead} does not name a track that moves`)
     shot.moved = { tau: finite(m.tau, `shot ${i} tau`), tracks, lead }
+    if ('held' in m) {
+      if (!Array.isArray(m.held)) fail(`shot ${i} held is not a list`)
+      shot.moved.held = (m.held as unknown[]).map((y, j): Held => {
+        const h = object(y, `shot ${i} held ${j}`, ['k', 't', 'why'])
+        return { k: integer(h.k, `shot ${i} held ${j} k`), t: finite(h.t, `shot ${i} held ${j} t`), why: text(h.why, `shot ${i} held ${j} why`) }
+      })
+      checkHeld(shot, `shot ${i}`, step)
+    }
   }
   return shot
 }
@@ -127,10 +203,12 @@ export const outputsIn = (a: number, b: number, frames: number, step: Fraction) 
 /** A record from its JSON: the kind, the version (1 or 2; any other throws `unknown record version`), shots in order
  * that do not overlap and, in version 1, cover the range with no gap; `first` and `outputs` as the timeline derives them
  * (else a record of another rate or cut list); moved shots with their tracks (9 finite doubles a frame, or the
- * identity) and a `lead` that moves. Unknown fields throw, so a later version is never half understood. A track's
- * matrices are a Float64Array: every double as written. */
+ * identity) and a `lead` that moves; a moved shot's held outputs each an output of it at its own instant, in order and
+ * once; the policy as run.json keeps it. A record with neither (made before 11 Dec) reads as it always did. Unknown
+ * fields throw, so a later version is never half understood. A track's matrices are a Float64Array: every double as
+ * written. */
 export const parse = (json: string): Record => {
-  const r = object(JSON.parse(json), 'the record', ['kind', 'version', 'made', 'media', 'fpsIn', 'fpsOut', 'shots'], ['decode'])
+  const r = object(JSON.parse(json), 'the record', ['kind', 'version', 'made', 'media', 'fpsIn', 'fpsOut', 'shots'], ['decode', 'policy'])
   if (r.kind !== 'cadence-record') fail(`kind ${String(r.kind)}`)
   if (r.version !== 1 && r.version !== 2) throw new Error(`unknown record version ${String(r.version)}`)
   const version = r.version
@@ -153,6 +231,7 @@ export const parse = (json: string): Record => {
     if (shot.first !== want.first || shot.outputs !== want.outputs) {
       fail(`shot ${i}: outputs ${shot.first} + ${shot.outputs} where the timeline gives ${want.first} + ${want.outputs}`)
     }
+    checkHeld(shot, `shot ${i}`, step)
     return shot
   })
   if (version === 1 && next !== frames) fail(`the shots cover ${next} frames of ${frames}`)
@@ -167,6 +246,7 @@ export const parse = (json: string): Record => {
     made: { by: made.by as 'reference' | 'tab', commit: text(made.commit, 'made.commit'), run: text(made.run, 'made.run') },
     media: { name: text(media.name, 'media.name'), first: integer(media.first, 'media.first'), frames, size },
     ...(decode && { decode }),
+    ...('policy' in r && { policy: policyOf(r.policy) }),
     fpsIn, fpsOut, shots,
   }
 }
@@ -199,6 +279,7 @@ export const withShot = (r: Record, shot: Shot): Record => {
   if (a < 0 || b < a || b >= r.media.frames) fail(`a shot of ${a} .. ${b} in ${r.media.frames} frames`)
   const want = outputsIn(a, b, r.media.frames, stepOf(r.fpsIn, r.fpsOut))
   if (shot.first !== want.first || shot.outputs !== want.outputs) fail(`a shot of ${a} .. ${b}: outputs ${shot.first} + ${shot.outputs} where the timeline gives ${want.first} + ${want.outputs}`)
+  checkHeld(shot, `a shot of ${a} .. ${b}`, stepOf(r.fpsIn, r.fpsOut))
   let i = 0
   while (i < r.shots.length && r.shots[i]!.frames[0] < a) i++
   const before = r.shots[i - 1], after = r.shots[i]

@@ -198,12 +198,27 @@ describe('the record, held outputs and the policy', () => {
     const r = parse(readFileSync(join(import.meta.dirname, 'golden', 'record-tb.json'), 'utf8'))
     expect(r.policy).toEqual(DEFAULT)
     expect(r.made.run).toBe('1905-20261212-1012-tongari-boushi-no-atelier-01-1209-land-ge-default')
+    // the run of 7 s from 729 s: its first frame in the file (shots.json's `first frame`)
+    expect(r.media.first).toBe(17479)
     expect(r.shots.map((s) => s.verdict)).toEqual(['repeat', 'moved', 'repeat'])
     const held = r.shots[1]!.moved!.held!
     // shots.json's `held` of shot 1, as the run wrote them
     expect(held.map((h) => h.t)).toEqual([56.400000000000006, 57.599999999999994, 58.400000000000006, 59.599999999999994, 60.400000000000006, 60.8, 61.2, 61.599999999999994, 62.400000000000006, 62.8, 63.2, 63.599999999999994])
     expect(held.map((h) => h.k)).toEqual([142, 145, 147, 150, 152, 153, 154, 155, 157, 158, 159, 160])
     expect(held.filter((h) => h.why.includes('at the frame\'s edge') || h.why.includes('at the bottom edge'))).toHaveLength(12)
+  })
+
+  it('the record of the whole reference episode under the default (run 1908): the 8 shots moved before with their very tracks, and shot 458', () => {
+    const r = parse(readFileSync(join(import.meta.dirname, 'golden', 'record-ep-default.json'), 'utf8'))
+    expect(r.policy).toEqual(DEFAULT)
+    expect(r.made.run).toBe('1908-20261212-1315-mushoku-tensei-s2-01-0000-whole-episode-6ba9f99-default')
+    expect(r.media).toEqual(whole.media)
+    expect(r.shots.map((s) => [s.frames, s.first, s.outputs])).toEqual(whole.shots.map((s) => [s.frames, s.first, s.outputs]))
+    const moved = r.shots.flatMap((s, j) => (s.verdict === 'moved' ? [j] : []))
+    expect(moved).toEqual([40, 44, 45, 204, 226, 246, 342, 458, 491])
+    for (const j of moved.filter((x) => x !== 458)) expect({ ...r.shots[j]!.moved!, held: undefined }).toEqual({ ...whole.shots[j]!.moved!, held: undefined })
+    expect(moved.map((j) => r.shots[j]!.moved!.held!.length)).toEqual([0, 0, 2, 0, 0, 0, 0, 56, 0])
+    expect(r.shots[45]!.moved!.held!.map((h) => h.k)).toEqual([44, 59])
   })
 
   it('the page\'s words for a policy', () => {

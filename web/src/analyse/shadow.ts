@@ -5,11 +5,10 @@
  * asked for it (its option `shadow`, the page's `?shadow=1`).
  *
  * The reads, on a frame source of its own (its own decoder; the player's word holds them as it holds the analyst's):
- * - the first read is the analyst's: the shot's half precision luma, let go once the scout has run, as before;
- * - the second reads the shot again in order and keeps every frame's luma twice, half precision (the scout's, for the
- *   chains and the tracks' card) and float32 (`_measure`'s, src/wgsl/luma32.wgsl), until the tracks are made: 12.4 MB a
- *   frame, 4.5 GB at the longest shot (360 frames). The design of a window instead (order1's NOTES) needs the tracks'
- *   reads made asynchronous and a seek a judged run; not built;
+ * - the analyst's first read keeps half precision luma for the scout and float32 for the alignments;
+ * - a second read replaces missing luma. During full measurement a shot over 240 frames gives up the first read
+ *   before the second makes the float32 luma alone. The chains and tracks read it rounded to half, and the alignments
+ *   read it at full precision;
  * - the third, only where the order asks the shares, reads the shot from the first frame tau or the evidence reads to
  *   the last, and keeps the RGBA bytes of those frames only (8.3 MB each, at most 16 and 24 a track other than the
  *   lead), read as the renderer reads the tab's frames (src/gate/evidence.ts `tabTable`). */
@@ -27,7 +26,7 @@ import type { Chain } from '../link/chains.ts'
 import type { TrackPair } from '../link/solve.ts'
 
 import { bind, caught, pipeline, storage, uniform } from '../device.ts'
-import { H, W } from '../host.ts'
+import { H, LONGEST as SCOUT_LONGEST, W } from '../host.ts'
 import { cardOn } from '../link/card.ts'
 import { chains, inverse, rigidOf, shareOf } from '../link/chains.ts'
 import { alignmentTimes } from '../link/measure.ts'
@@ -67,12 +66,9 @@ export const piecesOf = (sizes: number[], cap: number) => {
   if (cur.length) out.push(cur)
   return out
 }
-/** The longest shot the shadow links (wire2, measured): its two lumas, 12.4 MB a frame, come on top of the analyst's
- * own (the GPU process at 4.7 GB with the shadow off, 7.05 GB with it on beside a shot of 191 frames): 240 frames keep
- * it near 7.6 GiB, under the 8 GiB a process may take here. A longer one is `long`: not linked (slice 6 needs the
- * window of order1's design for it). */
+/** At 1080p, 240 frames at both precisions and 360 frames at float32 alone each take 2,985,984,000 bytes. */
 export const LONGEST = 240
-export const linkable = (frames: number) => frames <= LONGEST
+export const linkable = (frames: number, single = false) => frames <= (single ? SCOUT_LONGEST : LONGEST)
 
 /** episode._brief of a track: its model, support, holds, px a frame and largest step at the frame's centre. */
 export const briefOf = (t: Track) => {
@@ -348,7 +344,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
         await held()
         const got = await (await source()).range(x, Math.min(b, x + CHUNK - 1), luma ? undefined : 'card')
         took?.(got.ms)
-        if (got.verdict === 'refused') { for (const l of luma ?? []) l.destroy(); return false }
+        if (got.verdict === 'refused') return false
         luma?.push(...got.luma)
       }
       return true
@@ -363,8 +359,9 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
    * linking, its words kept (and added to the device's uncaptured errors: the scopes also catch what the analyst's
    * other work on the device does meanwhile). (wire3) `wanted` is asked before each submit and read: once false, the
    * shot's linking ends there, `left` (a seek or a stop then waits for one submit, not for the shot); (wire3, cut 2)
-   * `kept`: the shot's half and float32 luma from the first read, the caller's (not let go here): no second read. */
-  const judge = async (a: number, b: number, base: number, s: Scouted, wanted: () => boolean = () => true, kept?: Kept, ask?: GateAsk): Promise<Shadowed> => {
+   * `kept`: borrow both precisions from the first read. With 'float32' the caller has released that read and reserved
+   * room for just the full precision frames. */
+  const judge = async (a: number, b: number, base: number, s: Scouted, wanted: () => boolean = () => true, kept?: Kept | 'float32', ask?: GateAsk): Promise<Shadowed> => {
     gone = () => !wanted()
     const { value: got, thrown, errors } = await caught(g, () => linked(a, b, base, s, kept)).finally(() => { gone = () => false })
     if (errors.length) {
@@ -398,7 +395,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
     },
   })
 
-  const linked = async (a: number, b: number, base: number, s: Scouted, kept?: Kept): Promise<Shadowed & { moved?: Linked }> => {
+  const linked = async (a: number, b: number, base: number, s: Scouted, input?: Kept | 'float32'): Promise<Shadowed & { moved?: Linked }> => {
     const count = b - a + 1
     const ms = { cells: 0, read2: 0, chains: 0, tracks: 0, read3: 0, order: 0 }
     const frames = { read2: 0, read3: 0, kept: 0 }
@@ -411,9 +408,11 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
     }
     const CARD = ['submits', 'gpuMs', 'waitMs', 'readBytes']
     const out = (stage: Stage, reason: string, more: Partial<Shadowed> & { moved?: Linked } = {}): Shadowed & { moved?: Linked } => ({ a, b, stage, reason, tracks: [], ms, frames, longestGpu, paced, cost, ...more })
-    if (!linkable(count)) {
+    const single = input === 'float32'
+    const kept = single ? undefined : input
+    if (!linkable(count, single)) {
       for (const c of s.cells ?? []) c?.destroy()
-      return out('long', `${count} frames, over ${LONGEST}: not linked in the shadow (the memory of its two lumas)`)
+      return out('long', `${count} frames, over ${single ? SCOUT_LONGEST : LONGEST}: too much luma to keep on the card`)
     }
     const pairs = s.pairs!, tau = s.noise!.tau, stride = s.stride!
     // the decisive cells of every pair of two or more candidates, read back in pieces of at most CELLS_PIECE bytes
@@ -450,7 +449,8 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
 
     // the second read: every frame's half and float32 luma; (wire3, cut 2) none where the first read's are kept
     t0 = performance.now()
-    const own = !(kept && kept.f16.length === count && kept.f32.length === count && kept.f32.every((x) => x))
+    const complete = (buffers: readonly (GPUBuffer | undefined)[]) => buffers.length === count && !buffers.includes(undefined)
+    const own = !(kept && complete(kept.f16) && complete(kept.f32))
     const f16: GPUBuffer[] = own ? [] : [...kept!.f16], f32s: GPUBuffer[] = own ? [] : kept!.f32.map((x) => x!)
     const free = () => { if (own) release(f16, f32s); else { f16.length = 0; f32s.length = 0 } }
     try {
@@ -458,10 +458,12 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
         const ok = await readShot(base + a, base + b, (k, rgba, kind) => {
           f32s[k]?.destroy()
           f32s[k] = luma32(rgba, kind)
-        }, f16, (t) => add('read2', t, ['decode', 'copy', 'check', 'luma', 'wall']))
+        }, single ? undefined : f16, (t) => add('read2', t, ['decode', 'copy', 'check', 'luma', 'wall']))
         frames.read2 = count
         ms.read2 = performance.now() - t0
-        if (!ok || f16.length !== count) return out('unreadable', 'the second read was refused')
+        if (!ok || (!single && !complete(f16)) || !complete(f32s)) {
+          return out('unreadable', 'the second read was refused')
+        }
       }
       frames.kept = count
 
@@ -471,8 +473,9 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
       const linkPairs = pairs.map((p) => ({ matrices: p.candidates.map((x) => x.matrix), supports: p.candidates.map((x, k) => (k ? shareOf(x.support) : NaN)) }))
       const trackPairs: TrackPair[] = pairs.map((p, q) => ({ matrices: linkPairs[q]!.matrices, models: p.candidates.map((x) => x.model), supports: linkPairs[q]!.supports.map((v, k) => (k ? v : shareOf(p.candidates[0]!.support))) }))
       const zero = new Float32Array(CELLS)
-      const linked = Array.from({ length: pairs.length + 1 }, (_, q) => f16[q * stride]!)
-      const chainCard = await cardOn(g, linked, tau, (q, k) => cells[q]?.[k] ?? zero, undefined, pace)
+      const luma = single ? f32s : f16
+      const linked = Array.from({ length: pairs.length + 1 }, (_, q) => luma[q * stride]!)
+      const chainCard = await cardOn(g, linked, tau, (q, k) => cells[q]?.[k] ?? zero, undefined, pace, single)
       let tracks: Track[]
       try {
         const ch = await chains(chainCard, linkPairs, stride === 1 && !s.noise!.stepped)
@@ -481,7 +484,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
         longestGpu = Math.max(longestGpu, chainCard.stats.longestGpu)
         await held()
         t0 = performance.now()
-        const card = await cardOn(g, f16, tau, () => zero, undefined, pace)
+        const card = await cardOn(g, luma, tau, () => zero, undefined, pace, single)
         try {
           const merged: Chain<number>[] = []
           for (const c of ch.merged) {
@@ -489,7 +492,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
             for (const [q, r] of c.regions) regions.set(q, card.put(await chainCard.region(r)))
             merged.push({ states: c.states, picks: c.picks, regions })
           }
-          const tr = await tracksOn(g, card, f16, (q) => f32s[q]!, tau, pace, alignments)
+          const tr = await tracksOn(g, card, luma, (q) => f32s[q]!, tau, pace, alignments)
           try {
             tracks = (await estimateOf(tr.ops, trackPairs, merged, rigid, stride, count)).tracks
           } finally {

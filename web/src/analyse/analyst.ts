@@ -80,12 +80,10 @@ export type Options = {
   shadow?: boolean | 'broken' | 'every'
 }
 
-/** (wire3) The longest shot the shadow links (src/analyse/shadow.ts LONGEST; not imported: that module is loaded only
- * with the shadow on) */
+/** The longest shot the shadow links with both half and full precision copies on the card. */
 export const SHADOW_LONGEST = 240
-/** (wire3, the review of 7af19b1, B3) Frames of float32 luma alive at most, those kept from the first read and those a
- * second read holds of its own together (the review of df5e0de, b): one linked shot's worth (2.0 GB; 400 frames of both
- * lumas took the GPU process to 8.5 GiB, 360 of float32 beside 400 of half to 8.2 GiB: measured) */
+/** Frames of float32 luma kept alongside half precision frames. A longer shot in `every` instead has one copy
+ * at float32 and pauses the first reader until the shot gives the room back. */
 export const F32_KEPT = 240
 /** (wire3) ms a frame the shadow's linking is taken to cost before it has linked a shot here (wire2 measured 76 to 225) */
 const SHADOW_PRIOR = 100
@@ -530,15 +528,20 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
         const s0 = sought
         // (the review of df5e0de, b) a shot some of whose frames have no float32 is read a second time by the shadow,
         // under the one cap: its own float32 let go (that read makes them again), and of the others only the farthest
-        // ahead the cap needs (all of them let go made the next shot read again, and the next: a chain). (wire3, the
-        // review of df5e0de, 3) a shot over the shadow's 240 is `long`: read again by nothing
-        if (count <= SHADOW_LONGEST && h.luma.some((_, k) => !f32Of.has(a + k))) {
+        // ahead the cap needs (all of them let go made the next shot read again, and the next: a chain).
+        // In a full measurement a long shot trades both copies for a single float32 copy after the scout.
+        const single = count > SHADOW_LONGEST && o.shadow === 'every'
+        if (single) {
+          release(h, undefined)
+          for (const f of f32Of.keys()) dropF32(f)
+          reread = count
+        } else if (count <= SHADOW_LONGEST && h.luma.some((_, k) => !f32Of.has(a + k))) {
           for (let f = a; f <= b; f++) dropF32(f)
           const ahead = [...f32Of.keys()].sort((x, y) => y - x)
           while (ahead.length && f32Of.size + count > F32_KEPT) dropF32(ahead.shift()!)
           reread = count
         }
-        const kept = { f16: h.luma, f32: h.luma.map((_, k) => f32Of.get(a + k)) }
+        const kept = single ? 'float32' : { f16: h.luma, f32: h.luma.map((_, k) => f32Of.get(a + k)) }
         // (step 8b) the tab's gate of a shot its order sends on: the time guard, the deadline, the room
         const span = outputsIn(a, b, oracle.media.frames, step)
         const every = o.shadow === 'every'
@@ -555,6 +558,7 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
             gateRoom = n
             // (a shot read again holds its own float32 no more: its linking is over)
             reread = 0
+            if (single) roomFor?.()
             rooms.push({ a, frames: n, before, dropped: before - f32Of.size, alive: f32Of.size, most: f32Of.size })
             return () => {
               gateRoom = 0
@@ -564,6 +568,7 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
         }
         const sh = await shadow!.judge(a, b, base, shadowNext, () => !stopped && sought === s0, kept, ask).catch((error: unknown) => ({ a, b, failed: error instanceof Error ? error.message : String(error) }))
         reread = 0
+        if (single) roomFor?.()
         gated = 'gate' in sh ? sh.gate : undefined
         const gateWall = gated?.cost?.wallMs ?? 0
         if (gated?.cost) {
@@ -723,7 +728,7 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
       // (the review of df5e0de, b) with the shadow on, the read also holds while a shot waits at F32_KEPT frames in hand
       // of shots it may link: a frame read past them would have no float32, its shot read a second time
       // (step 8b) and while the gate runs, its room counts in the cap
-      while (!stopped && (queue.length || judging) && (heldLuma + CHUNK > BUDGET || (shadow && linkable() + gateRoom + CHUNK > F32_KEPT))) {
+      while (!stopped && (queue.length || judging) && (reread > F32_KEPT || heldLuma + CHUNK > BUDGET || (shadow && linkable() + gateRoom + CHUNK > F32_KEPT))) {
         const r0 = performance.now()
         await new Promise<void>((r) => { roomFor = r })
         roomFor = undefined

@@ -75,6 +75,9 @@ describe('the shadow\'s longest shot', () => {
     expect(LONGEST).toBe(240)
     expect(linkable(240)).toBe(true)
     expect(linkable(241)).toBe(false)
+    expect(linkable(241, true)).toBe(true)
+    expect(linkable(360, true)).toBe(true)
+    expect(linkable(361, true)).toBe(false)
   })
 })
 

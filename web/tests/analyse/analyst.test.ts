@@ -167,17 +167,22 @@ vi.mock('../../src/analyse/shadow.ts', () => ({
     if (w.shadowFails) throw new Error('the shadow could not start')
     return {
     luma32: () => w.buffer('f32', w.onCard),
-    judge: async (a: number, b: number, _base: number, _s: unknown, wanted: () => boolean, kept?: { f16: Buf[], f32: (Buf | undefined)[] }, ask?: Ask) => {
+    judge: async (a: number, b: number, _base: number, _s: unknown, wanted: () => boolean, input?: { f16: Buf[], f32: (Buf | undefined)[] } | 'float32', ask?: Ask) => {
+      const single = input === 'float32'
+      const kept = single ? undefined : input
       const count = b - a + 1
       const j: Judged = { a, b, wanted, live: w.live.f32 ?? 0, kept: kept?.f32.filter(Boolean).length ?? 0, read2: 0, made: 0, ...(ask && { ask }) }
       w.judged.push(j)
       const out = (stage: string) => ({ a, b, stage, reason: stage, tracks: [], ms: { cells: 0, read2: 0, chains: 0, tracks: 0, read3: 0, order: 0 }, frames: { read2: j.read2, read3: 0, kept: stage === 'long' ? 0 : count }, longestGpu: 0, paced: { submits: 0, paced: 0 } })
-      if (count > 240) return out('long')
+      if (count > (single ? 360 : 240)) return out('long')
       const made0 = w.made.f32 ?? 0
       const own = !(kept && kept.f16.length === count && kept.f32.length === count && kept.f32.every((x) => x))
       const read: Buf[] = []
       const used = () => { for (const x of own ? [] : [...kept!.f16, ...kept!.f32 as Buf[]]) if (!x.live) w.errors.push(`${x.tag} of frame ${x.frame} used after it was let go`) }
-      if (own) for (let k = 0; k < count; k++) read.push(w.buffer('read2 f16', a + k), w.buffer('read2 f32', a + k))
+      if (own) for (let k = 0; k < count; k++) {
+        if (!single) read.push(w.buffer('read2 f16', a + k))
+        read.push(w.buffer('read2 f32', a + k))
+      }
       j.read2 = own ? count : 0
       used()
       try {
@@ -411,6 +416,38 @@ describe('the analyst\'s float32 luma under one cap, kept and read again togethe
     expect(w.judged.filter((j) => j.read2 > 0).map((j) => j.a)).toEqual([236])
     expect(w.peak.float32).toBe(240)
     expect(w.peak.half).toBe(HALF)
+  })
+})
+
+describe('full measurement of long shots', () => {
+  it.for([241, 300, 360])('%i frames, one float32 copy and no second half copy', async (count) => {
+    let observed
+    w.beforeScout = async (a) => { if (a === 0) await until(() => w.readTo >= 383) }
+    w.during = async ({ a }) => {
+      if (a !== 0) return
+      await pause(20)
+      observed = {
+        one: w.live.float32, half: w.live.half, readTo: w.readTo,
+        old: w.all.filter((x) => x.live && x.frame < count && x.tag !== 'read2 f32').length,
+      }
+    }
+    w.gate = { only: 0, frames: 80, during: async () => { await pause(20) } }
+    const { an } = await start([[0, count - 1], ...run(count, 100, 6)], { shadow: 'every' })
+    await reach('long shot and its successors judged', () => an.log().length === 7)
+    expect(observed).toEqual({ one: count, half: 384 - count, readTo: 383, old: 0 })
+    expect(judgedAt(0)).toMatchObject({ live: 0, read2: count })
+    expect(an.rooms()[0]!.most + 80).toBeLessThanOrEqual(240)
+    expect(an.stats().complete).toBe(true)
+    expect(w.peak.float32).toBe(count)
+  })
+
+  it('gives the room back on a cancelled long read and resumes the first reader', async () => {
+    w.during = async ({ a }) => { if (a === 0) started[0]!.tell({ ms: 10_000, playing: false }) }
+    const { an } = await start([[0, 359], ...run(360, 60, 7)], { shadow: 'every' })
+    await reach('every shot after the seek', () => an.log().length === 8)
+    expect(an.shadowed()[0]).toMatchObject({ stage: 'left' })
+    expect(an.shadowed().at(-1)).toMatchObject({ stage: 'none' })
+    expect(w.live['read2 f32']).toBe(0)
   })
 })
 

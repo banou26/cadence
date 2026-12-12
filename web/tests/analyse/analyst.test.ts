@@ -15,7 +15,15 @@ import { stepOf } from '../../src/record/timeline.ts'
 // The numbers the rules hold are written out (240, not F32_KEPT): a test that read the constant would follow it.
 
 type Buf = { tag: string, frame: number, live: boolean, destroy: () => void }
-type Judged = { a: number, b: number, wanted: () => boolean, live: number, kept: number, read2: number, made: number }
+type Ask = { instants: readonly number[], inTime: (k: { count: number, moving: number, proofs: number }) => boolean, due: () => boolean, room: (frames: number) => () => void }
+type Judged = {
+  a: number, b: number, wanted: () => boolean, live: number, kept: number, read2: number, made: number
+  /** (step 8b) the gate's ask, and at its room: the shot's own half luma alive, the float32 frames alive and the
+   * highest of them */
+  ask?: Ask, atRoom?: { f16: number, f32: number, highest: number }
+}
+/** (step 8b) A made-up gate: the room it asks, how it ends, what it does while it runs */
+type Gate = { frames: number, end?: string, during?: (j: Judged) => Promise<void>, throws?: boolean, only?: number }
 
 const w = vi.hoisted(() => {
   const world = {
@@ -39,6 +47,11 @@ const w = vi.hoisted(() => {
     during: undefined as ((j: Judged) => Promise<void>) | undefined,
     stopping: false,
     shadowFails: false,
+    gate: undefined as Gate | undefined,
+    // the room of the gate running now (0: none): a float32 frame made past 240 less it is an error
+    inGate: 0,
+    // the second read of an attempt (the analyst's `againSrc`): its ranges
+    again: [] as [number, number][],
     card: {},
     buffer: (tag: string, frame: number): Buf => {
       const keys = [tag, ...(tag.endsWith('f32') ? ['float32'] : tag.endsWith('f16') ? ['half'] : [])]
@@ -47,6 +60,7 @@ const w = vi.hoisted(() => {
         world.peak[k] = Math.max(world.peak[k] ?? 0, world.live[k]!)
       }
       world.made[tag] = (world.made[tag] ?? 0) + 1
+      if (world.inGate && keys.includes('float32') && world.live.float32! + world.inGate > 240) world.errors.push(`${tag} of frame ${frame} made with ${world.live.float32} alive beside a gate's room of ${world.inGate}`)
       const b: Buf = {
         tag, frame, live: true,
         destroy: () => {
@@ -117,6 +131,7 @@ vi.mock('../../src/source/index.ts', () => ({
     onCard?: (n: number, rgba: unknown, kind: unknown) => void
   }) => ({
     range: async (first: number, last: number) => {
+      if (!options.into) w.again.push([first, last])
       // (awaited only when set: the other tests' reads keep their timing)
       if (w.reading) await w.reading(first)
       const luma: Buf[] = []
@@ -138,15 +153,17 @@ vi.mock('../../src/source/index.ts', () => ({
   }),
 }))
 // as src/analyse/shadow.ts: a shot over 240 frames is `long` (nothing read); one whose every frame has its float32 luma
-// kept is linked from it; any other is read again, its own two lumas held while it links; given up once not wanted
+// kept is linked from it; any other is read again, its own two lumas held while it links; given up once not wanted.
+// (step 8b) With a made-up gate (`w.gate`) and the analyst's ask, after the linking as shadow.ts `gateShot`: the
+// deadline, the time guard, the room asked, then the gate's end, the room given back whatever happens
 vi.mock('../../src/analyse/shadow.ts', () => ({
   shadowOn: async () => {
     if (w.shadowFails) throw new Error('the shadow could not start')
     return {
     luma32: () => w.buffer('f32', w.onCard),
-    judge: async (a: number, b: number, _base: number, _s: unknown, wanted: () => boolean, kept?: { f16: Buf[], f32: (Buf | undefined)[] }) => {
+    judge: async (a: number, b: number, _base: number, _s: unknown, wanted: () => boolean, kept?: { f16: Buf[], f32: (Buf | undefined)[] }, ask?: Ask) => {
       const count = b - a + 1
-      const j: Judged = { a, b, wanted, live: w.live.f32 ?? 0, kept: kept?.f32.filter(Boolean).length ?? 0, read2: 0, made: 0 }
+      const j: Judged = { a, b, wanted, live: w.live.f32 ?? 0, kept: kept?.f32.filter(Boolean).length ?? 0, read2: 0, made: 0, ...(ask && { ask }) }
       w.judged.push(j)
       const out = (stage: string) => ({ a, b, stage, reason: stage, tracks: [], ms: { cells: 0, read2: 0, chains: 0, tracks: 0, read3: 0, order: 0 }, frames: { read2: j.read2, read3: 0, kept: stage === 'long' ? 0 : count }, longestGpu: 0, paced: { submits: 0, paced: 0 } })
       if (count > 240) return out('long')
@@ -164,7 +181,24 @@ vi.mock('../../src/analyse/shadow.ts', () => ({
         for (const x of read) x.destroy()
         j.made = (w.made.f32 ?? 0) - made0
       }
-      return out(wanted() ? 'none' : 'left')
+      const gt = w.gate
+      if (!gt || !ask || !wanted() || (gt.only !== undefined && gt.only !== a)) return out(wanted() ? 'none' : 'left')
+      const gated = (end: string) => ({ ...out('moved'), gate: { end, verdict: end === 'judged' ? 'moved' : 'repeat', why: end, held: [], fell: false, outputs: 0, rows: 0, between: 0, kind: {}, moving: 1, proofs: 0, room: gt.frames, bytes: { estimate: 1, reported: 1 }, cost: { wallMs: 1 } } })
+      if (!ask.due()) return gated('deadline')
+      if (!ask.inTime({ count, moving: 1, proofs: 0 })) return gated('behind')
+      const give = ask.room(gt.frames)
+      w.inGate = gt.frames
+      const f32 = w.all.filter((x) => x.live && x.tag === 'f32')
+      if (f32.length + gt.frames > 240) w.errors.push(`a gate's room of ${gt.frames} allocated beside ${f32.length} float32 frames`)
+      j.atRoom = { f16: w.all.filter((x) => x.live && x.tag === 'f16' && x.frame >= a && x.frame <= b).length, f32: f32.length, highest: Math.max(-1, ...f32.map((x) => x.frame)) }
+      try {
+        await gt.during?.(j)
+        if (gt.throws) throw new Error('the gate failed')
+      } finally {
+        w.inGate = 0
+        give()
+      }
+      return gated(gt.end ?? 'judged')
     },
     destroy: () => undefined,
   }
@@ -172,14 +206,15 @@ vi.mock('../../src/analyse/shadow.ts', () => ({
 }))
 
 const FPS: [number, number] = [24000, 1001]
-/** The reference's record of a file cut in these shots, each sent on to the linking and none attempted. */
-const oracleOf = (shots: [number, number][]) => {
+/** The reference's record of a file cut in these shots, each sent on to the linking and none attempted (but those whose
+ * first frame `refused` names: the reference attempted them, refused) */
+const oracleOf = (shots: [number, number][], refused: number[] = []) => {
   const frames = shots.at(-1)![1] + 1
   const step = stepOf(FPS, [60000, 1001])
   return JSON.stringify({
     kind: 'cadence-record', version: 2, made: { by: 'reference', commit: 'fake', run: 'fake' },
     media: { name: 'fake', first: 0, frames, size: [1080, 1920] }, fpsIn: FPS, fpsOut: [60000, 1001],
-    shots: shots.map(([a, b]) => ({ frames: [a, b], ...outputsIn(a, b, frames, step), verdict: 'repeat', why: 'none' })),
+    shots: shots.map(([a, b]) => ({ frames: [a, b], ...outputsIn(a, b, frames, step), verdict: 'repeat', why: refused.includes(a) ? 'refused: it changes 0.03% of the picture, under 0.5%: nothing to gain' : 'none' })),
   })
 }
 /** Shots of `size` frames from `a`, `n` of them. */
@@ -203,11 +238,11 @@ const HALF = 320
 
 type Analyst = Awaited<ReturnType<typeof analyst>>
 const started: Analyst[] = []
-const start = async (shots: [number, number][], o: Partial<Parameters<typeof analyst>[0]> = {}) => {
+const start = async (shots: [number, number][], o: Partial<Parameters<typeof analyst>[0]> = {}, refused: number[] = []) => {
   w.cuts = new Set(shots.map(([a]) => a))
   const entries: Shot[] = [], ended: string[] = []
   const an = await analyst({
-    bytes: { size: 0, read: async () => new Uint8Array(0) }, oracle: oracleOf(shots), shadow: true, waits: { link: 0, attempt: 0 },
+    bytes: { size: 0, read: async () => new Uint8Array(0) }, oracle: oracleOf(shots, refused), shadow: true, waits: { link: 0, attempt: 0 },
     entry: (s) => { entries.push(s) }, ended: (why) => { ended.push(why) }, ...o,
   })
   started.push(an)
@@ -217,7 +252,7 @@ const judgedAt = (a: number) => w.judged.find((j) => j.a === a)
 const held = (an: Analyst) => an.stats().luma.held
 
 beforeEach(() => {
-  Object.assign(w, { all: [], live: {}, peak: {}, made: {}, errors: [], readTo: -1, onCard: -1, judged: [], reading: undefined, beforeScout: undefined, answer: undefined, frame: undefined, during: undefined, stopping: false, shadowFails: false })
+  Object.assign(w, { all: [], live: {}, peak: {}, made: {}, errors: [], readTo: -1, onCard: -1, judged: [], reading: undefined, beforeScout: undefined, answer: undefined, frame: undefined, during: undefined, stopping: false, shadowFails: false, gate: undefined, inGate: 0, again: [] })
 })
 afterEach(async () => {
   w.stopping = true
@@ -862,5 +897,144 @@ describe('the analyst and a kept entry', () => {
     expect(an.stats().cuts).not.toContain(503)
     expect(entries.map((e) => e.frames[0])).not.toContain(503)
     expect(an.stats().counts.seeks).toBeLessThan(5)
+  })
+})
+
+// (slice 6, step 8b) The tab's gate in the shadow, made up (the mock above, as shadow.ts gateShot): before it allocates,
+// the analyst lets the shot's luma go, then drops float32 frames ahead, the farthest first, to 240 less its room, and
+// holds the cap there while it runs (a float32 frame made past it is an error, counted in afterEach); the room comes
+// back on every end; the attempt's stand-in wait and second read are not made for a shot the gate judged
+describe('(step 8b) the analyst\'s room for the tab\'s gate', () => {
+  it('the shot\'s luma let go first; a 6-frame shot with 240 float32 frames alive: 240 less its room when it allocates, the farthest dropped', async () => {
+    w.gate = { frames: 70 }
+    let go = false
+    w.during = async (j) => { if (j.a === 0) await until(() => go) }
+    const { an } = await start([[0, 5], ...run(6, 100, 4)])
+    await reach('the first shot linked, the read at the cap', () => judgedAt(0) !== undefined && w.readTo === 239)
+    await pause(20)
+    expect(w.live.float32).toBe(240)
+    go = true
+    await reach('every shot judged', () => an.log().length === 5)
+    // its own 6 let go with its luma, then 64 more, the farthest: 6 to 175 kept
+    expect(judgedAt(0)!.atRoom).toEqual({ f16: 0, f32: 170, highest: 175 })
+    expect(an.rooms()[0]).toEqual({ a: 0, frames: 70, before: 240, dropped: 70, alive: 170, most: 170 })
+    // the next shot kept every float32 frame of its own: linked from them
+    expect(judgedAt(6)).toMatchObject({ kept: 100, read2: 0 })
+    expect(an.stats().shadow.gate).toMatchObject({ ends: { judged: 5 }, verdicts: { moved: 5 }, beside: { 'none / moved': 5 }, room: { most: 70 } })
+  })
+
+  for (const end of ['judged', 'refused', 'failed', 'left', 'unreadable', 'kind', 'deadline', 'a throw'] as const) {
+    it(`the cap held while it runs and given back: ${end}`, async () => {
+      const seen: { f32: number, readTo: number }[] = []
+      w.gate = {
+        frames: 90, ...(end === 'a throw' ? { throws: true } : { end: end === 'refused' ? 'judged' : end }),
+        during: async (j) => { if (j.a === 0) { await pause(30); seen.push({ f32: w.live.float32 ?? 0, readTo: w.readTo }) } },
+      }
+      w.gate.only = 0
+      let go = false, full = false
+      w.during = async (j) => {
+        if (j.a === 0) await until(() => go)
+        // a later shot linked while the read goes as far as it may: the cap whole again (238 here, the read's chunks
+        // of 24), not 240 less the room
+        if (j.a === 506) full = await until(() => w.live.float32! >= 238, 1000)
+      }
+      const { an } = await start([[0, 5], ...run(6, 100, 9)])
+      await reach('the first shot linked, the read at the cap', () => judgedAt(0) !== undefined && w.readTo === 239)
+      go = true
+      await reach('every shot judged', () => an.log().length === 10)
+      expect(full).toBe(true)
+      // while it ran: 150 float32 frames, and the read held there
+      expect(seen).toEqual([{ f32: 150, readTo: 239 }])
+      // given back: the read went on, the frames after it made their float32 again up to the cap
+      expect(w.made.f32).toBeGreaterThan(240 + 24)
+      expect(an.shadowed()[0]).toMatchObject(end === 'a throw' ? { failed: 'the gate failed' } : { gate: { end: end === 'refused' ? 'judged' : end } })
+    })
+  }
+
+  it('while it runs the read holds at the cap with its room: no frame is read without its float32, no shot read twice', async () => {
+    // A (0 to 199) let go at its gate: 40 frames in hand and alive, the room 90; the read goes on to 240 less both
+    w.gate = { frames: 90, only: 0, during: async () => { await pause(30) } }
+    let go = false
+    w.during = async (j) => { if (j.a === 0) await until(() => go) }
+    const { an } = await start([[0, 199], ...run(200, 100, 4)])
+    await reach('the first shot linked, the read at the cap', () => judgedAt(0) !== undefined && w.readTo === 239)
+    go = true
+    await reach('every shot judged', () => an.log().length === 5)
+    // (the read in chunks of 24: 40 + 4 x 24, one more would pass 240 less the room)
+    expect(an.rooms()[0]).toMatchObject({ before: 240, dropped: 200, alive: 40, most: 136 })
+    expect(w.judged.filter((j) => j.read2 > 0).map((j) => j.a)).toEqual([])
+  })
+
+  it('no stand-in wait or second read for a shot the gate judged; one for a shot it did not judge', async () => {
+    w.gate = { frames: 30 }
+    const judged = await start(run(0, 100, 3), {}, [100])
+    await reach('every shot judged', () => judged.an.log().length === 3)
+    expect(w.again).toEqual([])
+    for (const an of started.splice(0)) await an.stop()
+    Object.assign(w, { gate: { frames: 30, end: 'failed' }, again: [], judged: [] })
+    const failed = await start(run(0, 100, 3), {}, [100])
+    await reach('every shot judged', () => failed.an.log().length === 3)
+    expect(w.again).toEqual([[100, 123], [124, 147], [148, 171], [172, 195], [196, 199]])
+  })
+
+  it('the deadline and the time guard follow the play head', async () => {
+    const asked: { due: boolean, inTime: boolean }[] = []
+    const ms = (f: number) => (f * 1001) / 24
+    w.gate = {
+      frames: 30,
+      during: async (j) => {
+        if (j.a !== 1000) return
+        const ask = j.ask!
+        // (a kind no gate measured here: the prior, 60 ms a frame; the made-up gates before took 1 ms each)
+        const k = { count: 100, moving: 2, proofs: 1 }
+        asked.push({ due: ask.due(), inTime: ask.inTime(k) })
+        // playing, the shot 3 s ahead: its gate of 100 frames at 60 ms a frame (6 s) cannot end in time
+        started[0]!.tell({ ms: ms(1000) - 3000, playing: true })
+        asked.push({ due: ask.due(), inTime: ask.inTime(k) })
+        // 1 s ahead: due
+        started[0]!.tell({ ms: ms(1000) - 1000, playing: true })
+        asked.push({ due: ask.due(), inTime: ask.inTime(k) })
+        // paused: the gate waits for nothing
+        started[0]!.tell({ ms: ms(1000) - 1000, playing: false })
+        asked.push({ due: ask.due(), inTime: ask.inTime(k) })
+      },
+    }
+    const { an } = await start(run(0, 100, 12))
+    await reach('the shot from 1000 judged', () => an.log().some((x) => x.a === 1000))
+    expect(asked).toEqual([{ due: true, inTime: true }, { due: true, inTime: false }, { due: false, inTime: false }, { due: true, inTime: true }])
+  })
+
+  // the layouts of the cases that go on to the end (9a029d5), each shot gated: every shot judged, the cap held
+  const layouts: [string, [number, number][]][] = [
+    ['a shot longer than the cap, and one longer than the analyst holds', [[0, 99], [100, 399], [400, 499], [500, 899], ...run(900, 100, 3)]],
+    ['shots of exactly 240 and 241 frames, one after another', [[0, 239], [240, 480], [481, 720], [721, 961], ...run(962, 100, 2)]],
+    ['a run of very short shots between linked ones', [[0, 99], ...run(100, 3, 100), ...run(400, 5, 40), [600, 799]]],
+    ['the shots read past the cap, a hole read again', [[0, 235], [236, 335], [336, 535], ...run(536, 100, 2)]],
+  ]
+  for (const [name, shots] of layouts) {
+    for (const frames of [1, 70, 97]) {
+      it(`goes on to the end, a gate of ${frames} frames on every shot linked: ${name}`, async () => {
+        w.gate = { frames, during: () => pause(2) }
+        if (name.includes('hole')) w.answer = async (n) => { if (n === 236) await until(() => w.readTo >= 241) }
+        const { an } = await start(shots)
+        await reach('every shot judged', () => shots.every(([a]) => an.log().some((x) => x.a === a)), 10_000)
+        expect(an.rooms().length).toBeGreaterThan(0)
+        for (const r of an.rooms()) expect(r.most + r.frames).toBeLessThanOrEqual(240)
+        expect(w.peak.float32).toBeLessThanOrEqual(240)
+      })
+    }
+  }
+
+  it('a seek forward and one back while a gate runs: the analysis reaches the end', async () => {
+    let back = false
+    w.gate = { frames: 70, during: async (j) => { if (j.a === 0 || (j.a === 1056 && !back)) await until(() => !j.wanted()) } }
+    const { an } = await start(run(0, 96, 20))
+    await reach('the first gate running', () => judgedAt(0)?.atRoom !== undefined)
+    an.tell({ ms: 40_040, playing: false })
+    await reach('the shot after the seek gated', () => judgedAt(1056)?.atRoom !== undefined)
+    back = true
+    an.tell({ ms: 0, playing: false })
+    await reach('every frame analysed', () => an.stats().share === 1)
+    expect(w.peak.float32).toBeLessThanOrEqual(240)
   })
 })

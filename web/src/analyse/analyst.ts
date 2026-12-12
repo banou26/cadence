@@ -18,19 +18,20 @@ import type { Head, Spans, Tune } from './loop.ts'
 import type { FrameSource, Kind } from '../source/index.ts'
 import type { Stage } from './waits.ts'
 import type { Weak } from './weak.ts'
-import type { Shadowed } from './shadow.ts'
+import type { GateAsk, Gated, Shadowed } from './shadow.ts'
 
 import { open } from '../device.ts'
 import { LONGEST } from '../host.ts'
 import { exactOf } from '../link/exact.ts'
 import { feedOfMkv } from '../play/mkv.ts'
-import { parse } from '../record/index.ts'
+import { outputsIn, parse } from '../record/index.ts'
+import { instantsOf, stepOf } from '../record/timeline.ts'
 import { scout } from '../scout/index.ts'
 import { stages } from '../source/decode.ts'
 import { repairOf } from '../source/host.ts'
 import { frameSource } from '../source/index.ts'
 import { AHEAD, cutScan } from './cuts-gpu.ts'
-import { firstFree, frameAt, linkedWhole, linkIn, lostAt, nextRead, TUNE, withSpan } from './loop.ts'
+import { firstFree, frameAt, gateIn, gateKey, gateMs, linkedWhole, linkIn, lostAt, nextRead, TUNE, withSpan } from './loop.ts'
 import { PROBE, probeShot } from './probe.ts'
 import { boundsOf, entryFor, reached } from './oracle.ts'
 import { scaled } from './waits.ts'
@@ -308,10 +309,17 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
   // the GPU process to 8,593 MiB: measured). A frame read past the cap keeps its half luma only, and its shot is read a
   // second time when linked (the fallback)
   let reread = 0
+  // (slice 6, step 8b; tabgate1 design 2.2 (5)) the cap's other part while the tab's gate runs: its room, the float32
+  // frames its bytes are worth (asked before it allocates, given back on every end)
+  let gateRoom = 0
+  // each gate's room: frames asked, float32 frames alive before, dropped for it, alive when it allocated and at most
+  // while it ran
+  const rooms: { a: number, frames: number, before: number, dropped: number, alive: number, most: number }[] = []
   const onCard = (n: number, buffer: GPUBuffer, kind: Kind) => {
-    if (shadow && (f32Of.has(n - base) || f32Of.size + reread < F32_KEPT)) {
+    if (shadow && (f32Of.has(n - base) || f32Of.size + reread + gateRoom < F32_KEPT)) {
       f32Of.get(n - base)?.destroy()
       f32Of.set(n - base, shadow.luma32(buffer, kind))
+      if (gateRoom) rooms.at(-1)!.most = Math.max(rooms.at(-1)!.most, f32Of.size)
     }
     if (n - base !== direct) return
     direct = undefined
@@ -331,8 +339,11 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
 
   // where the time went, ms in all, and the frames each stage ran on
   const ms = stages()
-  const spent = { read: 0, again: 0, scout: 0, seedFree: 0, seeds: 0, link: 0, attempt: 0, idle: 0, seeks: 0, room: 0, shadow: 0 }
-  const frames = { read: 0, again: 0, scouted: 0, seeded: 0, link: 0, attempt: 0, analysed: 0, scanned: 0, shadow: 0 }
+  const spent = { read: 0, again: 0, scout: 0, seedFree: 0, seeds: 0, link: 0, attempt: 0, idle: 0, seeks: 0, room: 0, shadow: 0, gate: 0 }
+  // (step 8b) the gate's wall ms and frames by kind, of the gates judged to their end (loop.ts `gateMs`)
+  const gateSeen = new Map<string, { ms: number, frames: number }>()
+  const step = stepOf(oracle.fpsIn, oracle.fpsOut)
+  const frames = { read: 0, again: 0, scouted: 0, seeded: 0, link: 0, attempt: 0, analysed: 0, scanned: 0, shadow: 0, gate: 0 }
   const counts = { entries: 0, moved: 0, unreadable: 0, seeks: 0, jumps: 0, shots: 0, differ: 0, restarts: 0, long: 0, lost: 0, refused: 0 }
   const agree = new Map<string, number>()
   const log: { a: number, b: number, i: number, posted: number, head: number, playing: boolean, verdict: string, scout: string, ms: number }[] = []
@@ -499,6 +510,7 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
       if (!shadowNext) release(h, undefined)
       // (wire2) the tab's own linking and order, in shadow: the real work in the place of the linking's wait
       let linked = false
+      let gated: Gated | undefined
       const ref = i === undefined ? undefined : oracle.shots[i]!.why
       if (shadowNext && o.shadow !== 'every' && !linkIn(a, count, head, frameMs, frames.shadow ? spent.shadow / frames.shadow : SHADOW_PRIOR, tune, weak.speeds.at(-1), aheadOf(head))) {
         // (wire3) its linking would not end before the shot is due: not linked, the linking's wait in its place
@@ -524,15 +536,47 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
           reread = count
         }
         const kept = { f16: h.luma, f32: h.luma.map((_, k) => f32Of.get(a + k)) }
-        const sh = await shadow!.judge(a, b, base, shadowNext, () => !stopped && sought === s0, kept).catch((error: unknown) => ({ a, b, failed: error instanceof Error ? error.message : String(error) }))
+        // (step 8b) the tab's gate of a shot its order sends on: the time guard, the deadline, the room
+        const span = outputsIn(a, b, oracle.media.frames, step)
+        const every = o.shadow === 'every'
+        const ask: GateAsk = {
+          instants: instantsOf(a, span.first, span.outputs, step),
+          inTime: (k) => every || gateIn(a, gateMs(k.count, k, gateSeen), head, frameMs, tune, weak.speeds.at(-1), aheadOf(head)),
+          due: () => every || !lostAt(a, b, head, frameMs, tune),
+          room: (n) => {
+            // the shot's luma let go first (its linking is over), then float32 frames ahead, the farthest first
+            const before = f32Of.size
+            release(h, undefined)
+            const ahead = [...f32Of.keys()].sort((x, y) => y - x)
+            while (ahead.length && f32Of.size + n > F32_KEPT) dropF32(ahead.shift()!)
+            gateRoom = n
+            rooms.push({ a, frames: n, before, dropped: before - f32Of.size, alive: f32Of.size, most: f32Of.size })
+            return () => {
+              gateRoom = 0
+              roomFor?.()
+            }
+          },
+        }
+        const sh = await shadow!.judge(a, b, base, shadowNext, () => !stopped && sought === s0, kept, ask).catch((error: unknown) => ({ a, b, failed: error instanceof Error ? error.message : String(error) }))
         reread = 0
+        gated = 'gate' in sh ? sh.gate : undefined
+        const gateWall = gated?.cost?.wallMs ?? 0
+        if (gated?.cost) {
+          spent.gate += gateWall
+          frames.gate += count
+        }
+        if (gated?.end === 'judged' && gated.cost) {
+          const key = gateKey(gated)
+          const x = gateSeen.get(key) ?? { ms: 0, frames: 0 }
+          gateSeen.set(key, { ms: x.ms + gateWall, frames: x.frames + count })
+        }
         shadowed.push({ ...sh, ...(ref !== undefined && { ref }) })
         // (a shot too long for the shadow: the linking's wait stands in for it, as with the shadow off)
         linked = !('stage' in sh && sh.stage === 'long')
         // (wire3, the review of 7af19b1, B1) the mean that decides `behind` from shots linked to their end only (one
         // given up, failed or unreadable added its frames and a few ms)
         if ('stage' in sh && linkedWhole(sh.stage)) {
-          spent.shadow += performance.now() - k0
+          spent.shadow += performance.now() - k0 - gateWall
           frames.shadow += count
         }
       }
@@ -540,7 +584,8 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
       const goes = reached(s?.why)
       const cut = o.cut === 'reads' || o.cut === 'scout'
       if (!cut && !unreadable && !linked && (scoutSaid === 'goes on' || goes.attempt)) await wait('link', count)
-      if (!cut && !unreadable && goes.attempt) {
+      // (step 8b) a shot the tab's gate judged: its real work stood in for the attempt's wait and second read
+      if (!cut && !unreadable && goes.attempt && gated?.end !== 'judged') {
         await wait('attempt', count)
         const g0 = performance.now()
         againSrc ??= await frameSource(g, feed!, { gate: againGate, ...(o.cut === 'nocheck' && { check: 'none' as const }) })
@@ -675,7 +720,8 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
       // ahead of a linked shot) the float32 luma kept is bounded apart (F32_KEPT), the budget is the half luma's.
       // (the review of df5e0de, b) with the shadow on, the read also holds while a shot waits at F32_KEPT frames in hand
       // of shots it may link: a frame read past them would have no float32, its shot read a second time
-      while (!stopped && (queue.length || judging) && (heldLuma + CHUNK > BUDGET || (shadow && linkable() + CHUNK > F32_KEPT))) {
+      // (step 8b) and while the gate runs, its room counts in the cap
+      while (!stopped && (queue.length || judging) && (heldLuma + CHUNK > BUDGET || (shadow && linkable() + gateRoom + CHUNK > F32_KEPT))) {
         const r0 = performance.now()
         await new Promise<void>((r) => { roomFor = r })
         roomFor = undefined
@@ -800,7 +846,37 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
       kept = Math.max(kept, x.frames.kept)
       gpu = Math.max(gpu, x.longestGpu)
     }
-    return { why: shadowWhy, shots: shadowed.length, stages, reference, same, ms, frames: { read2, read3, mostKept: kept }, longestGpu: r3(gpu) }
+    return { why: shadowWhy, shots: shadowed.length, stages, reference, same, ms, frames: { read2, read3, mostKept: kept }, longestGpu: r3(gpu), gate: gateStats() }
+  }
+
+  /** (step 8b) The tab's gates: how each ended; the verdicts, and each beside the record's (`<record> / <gate>`, the
+   * record's 'moved' or 'repeat' for its moved attempt, else its why); the shots fallen back and the outputs held; the
+   * bytes estimated against reported (the most, and how many gates reported their estimate exactly); the room (frames
+   * asked at most, float32 frames dropped in all, alive at most while a gate ran); ms a frame by kind. */
+  const gateStats = () => {
+    const ends: Record<string, number> = {}, verdicts: Record<string, number> = {}, beside: Record<string, number> = {}
+    let fell = 0, held = 0, estimate = 0, reported = 0, equal = 0, costed = 0
+    for (const x of shadowed) {
+      const gt = 'gate' in x ? x.gate : undefined
+      if (!gt) continue
+      ends[gt.end] = (ends[gt.end] ?? 0) + 1
+      if (gt.end === 'judged') {
+        verdicts[gt.verdict] = (verdicts[gt.verdict] ?? 0) + 1
+        const r = x.ref === undefined ? 'no record' : x.ref === 'moved' ? 'moved' : x.ref.startsWith('refused') ? 'repeat' : x.ref
+        beside[`${r} / ${gt.verdict}`] = (beside[`${r} / ${gt.verdict}`] ?? 0) + 1
+        if (gt.fell) fell++
+        held += gt.held.length
+        if (gt.bytes.reported === gt.bytes.estimate) equal++
+        costed++
+      }
+      estimate = Math.max(estimate, gt.bytes.estimate)
+      reported = Math.max(reported, gt.bytes.reported)
+    }
+    return {
+      ends, verdicts, beside, fell, held, bytes: { estimate, reported, equal, of: costed },
+      room: { most: Math.max(0, ...rooms.map((x) => x.frames)), dropped: rooms.reduce((t, x) => t + x.dropped, 0), alive: Math.max(0, ...rooms.map((x) => x.most)) },
+      perFrame: Object.fromEntries([...gateSeen].map(([k, v]) => [k, r3(v.ms / v.frames)])),
+    }
   }
 
   const stats = () => {
@@ -818,7 +894,7 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
         decode: per(ms.decode, ms.frames), copy: per(ms.copy, ms.reads), check: per(ms.check, ms.frames), luma: per(ms.luma, ms.frames),
         read: per(spent.read, frames.scanned), again: per(spent.again, frames.again),
         scout: per(spent.scout, frames.scouted), seedFreeGpu: per(spent.seedFree, frames.scouted), seedsGpu: per(spent.seeds, frames.seeded),
-        link: per(spent.link, frames.link), attempt: per(spent.attempt, frames.attempt), shadow: per(spent.shadow, frames.shadow),
+        link: per(spent.link, frames.link), attempt: per(spent.attempt, frames.attempt), shadow: per(spent.shadow, frames.shadow), gate: per(spent.gate, frames.gate),
         scanGpu: per(sum(ss?.gpu), ss?.frames ?? 0), scanAnswer: per(ss?.wall.frame ?? 0, ss?.frames ?? 0), scanReader: per(spentScan.push + spentScan.idle, frames.scanned),
       },
       spent: Object.fromEntries(Object.entries({ ...spent, scanPush: spentScan.push, scanIdle: spentScan.idle }).map(([k, v]) => [k, r3(v)])),
@@ -841,6 +917,8 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
     starts: () => ({ reads: [...starts], gate: gate.changes() }),
     analysed: () => analysed.map((x) => [...x] as [number, number]),
     shadowed: () => [...shadowed],
+    /** (step 8b) each gate's room, in order */
+    rooms: () => rooms.map((x) => ({ ...x })),
     stop: async () => {
       stopped = true
       gate.close()

@@ -1,14 +1,64 @@
 import { describe, expect, it } from 'vite-plus/test'
 
-import type { TrackOps } from '../../src/link/solve.ts'
+import type { TrackOps, VoteJob } from '../../src/link/solve.ts'
 
-import { agrees, alike, banded, heldPairs, joinAll, leastSquares, median, npMean, ordered, pairwise, project, redrawnOf, TRACKS, zoomedOf } from '../../src/link/solve.ts'
+import { agrees, alike, banded, heldPairs, joinAll, judgeOf, leastSquares, median, motionsOf, npMean, ordered, pairwise, project, redrawnOf, TRACKS, zoomedOf } from '../../src/link/solve.ts'
+import { shift } from '../../src/seeds/host.ts'
 
 // The host's numbers of the tracks (src/link/solve.ts, link2): the banded least squares against a dense one, numpy's
 // pairwise sum against its own numbers, _project, _alike's asymmetry and its runs.
 
 const T = (x: number, y = 0) => [1, 0, x, 0, 1, y, 0, 0, 1]
 const S = (a: number, b: number, x: number, y: number) => [a, -b, x, b, a, y, 0, 0, 1]
+const unexpected = (): never => { throw new Error('unexpected reading') }
+const unused: TrackOps<number> = {
+  vote: unexpected, holds: unexpected, refined: unexpected, measure: unexpected, search: unexpected,
+  carry: unexpected, heldOf: unexpected, times: unexpected, redrawnShare: unexpected,
+}
+
+describe('votes taken together', () => {
+  it('asks for texture at the sampled moves together, in the reference order', async () => {
+    const qs = Array.from({ length: 19 }, (_, q) => q)
+    const chain = { states: new Map(qs.map((q) => [q, 'move' as const])), picks: new Map(qs.map((q) => [q, 1])), regions: new Map(qs.map((q) => [q, q + 100])) }
+    const pairs = qs.map(() => ({ matrices: [T(0), T(2)], models: ['identity', 'translation'], supports: [0, 0.1] }))
+    const batches: number[][] = []
+    const vote = async (q: number) => [0, 1, 0, q / 20]
+    const votes = async (jobs: VoteJob<number>[]) => {
+      batches.push(jobs.map((j) => j.q))
+      for (const j of jobs) expect([j.region, j.base]).toEqual([100 + j.q, null])
+      return Promise.all(jobs.map((j) => vote(j.q)))
+    }
+    const run = (group: boolean) => motionsOf({ ...unused, vote, votes: group ? votes : undefined }, pairs, chain, 1, 20, [])
+    expect(await run(true)).toEqual(await run(false))
+    expect(batches).toEqual([[0, 2, 4, 6, 8, 10, 12, 14, 16, 18]])
+  })
+  it.for([0.25, 1 / 3])('uses a second vote at %f only after the first accepts the move', async (closer) => {
+    for (const first of [[0.8, 1, 0.6, 1], [0, 0.4, 0, 1], [0, 1, 0, 0.4], [0, 1, 0, 1]]) {
+      const other = [0, 0, closer, 0]
+      const calls: number[] = []
+      const run = async (both: boolean) => {
+        const ops = {
+          ...unused,
+          vote: async () => { calls.push(1); return other },
+          votes: async (jobs: VoteJob<number>[], required: number) => {
+            expect(required).toBe(1)
+            expect(jobs[0]!.base).toBeNull()
+            expect(jobs[1]!.base![2]).toBeCloseTo(2, 10)
+            calls.push(both ? 2 : 1)
+            return both ? [first, other] : [first]
+          },
+        }
+        return judgeOf(ops, 1, 42, T(5), shift(T(2)), 1)
+      }
+      const expected = first[0]! || first[1]! < 0.5 ? null : first[3]! < 0.85 || closer >= 1 / 3 ? 'redraw' : 'move'
+      expect(await run(true)).toBe(expected)
+      expect(calls).toEqual([2])
+      calls.length = 0
+      expect(await run(false)).toBe(expected)
+      expect(calls).toEqual(first[0]! || first[1]! < 0.5 || first[3]! < 0.85 ? [1] : [1, 1])
+    }
+  })
+})
 
 /** The same system dense, by Householder QR: the reference's lstsq where it has full column rank. */
 const dense = (measures: { n: number, e: number, m: number[], w: number }[], run: number[], guess: number[][]) => {

@@ -55,6 +55,8 @@ export type Card = Ops<number> & {
   flush: (asked: [GPUBuffer, number, number][]) => Promise<ArrayBuffer>
   /** Independent pairs in one read, in order. Each pair has its own total and each motion its own reductions. */
   askMany: (questions: Question<number>[]) => Promise<Answer[]>
+  /** How many independent one-motion questions fit the next submit, one until the device has been timed. */
+  votesPerSubmit: () => number
   /** The seven sums and counts by pair, and those of the last pair (what the tests compare). */
   last: { parts: Parts[][], groups: Parts[][][] }
   /** (tests) the places of every point under m: ix, iy, inside; `cells` on the 135 x 240 grid of cells */
@@ -218,6 +220,7 @@ export const cardOn = async (g: Gpu, lum: GPUBuffer[], tau: number, decisive: (q
       return out
     },
     ask: async (q, region, asks) => (await ops.askMany([{ q, region, asks }]))[0]!,
+    votesPerSubmit: () => quick < 3 ? 1 : Math.max(1, Math.floor(Math.min(SLOTS, MATS - cursor) / 2)),
     ahead: {
       // A motion needs at most two matrices with its base, and each of three branches up to two carries.
       room: () => quick < 3 ? 0 : Math.max(0, Math.min(SLOTS, Math.floor((MATS - cursor - 6) / 2))),

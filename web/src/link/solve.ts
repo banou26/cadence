@@ -248,11 +248,15 @@ export const alike = (a: Matrix[], b: Matrix[]) => {
 /** A linked pair as the tracks read it: its candidates' matrices, models and supports (0 the identity). */
 export type TrackPair = { matrices: Matrix[], models: string[], supports: number[] }
 
-/** What the card measures for the tracks, on the shot's every frame (`full`; `_measure` on its f32 luma). Regions are
- * handles (`R`): a card buffer, or the reference's own in a replay. */
+export type VoteJob<R> = { q: number, region: R, m: Matrix, base: Matrix | null }
+
+/** What the card measures for the tracks on every frame of the shot. Each region is a card buffer or the
+ * reference's own in a replay. */
 export type TrackOps<R> = {
   /** tracks._vote of frames q, q + 1 on `region`: m against base (the identity when null) */
   vote: (q: number, region: R, m: Matrix, base: Matrix | null) => Promise<number[]>
+  /** The first required votes in order. Optional trailing votes may ride with the last of them. */
+  votes?: (jobs: VoteJob<R>[], required: number) => Promise<number[][]>
   /** tracks._holds */
   holds: (q: number, region: R, m: Matrix) => Promise<number>
   /** tracks._refined */
@@ -335,7 +339,12 @@ export const motionsOf = async <R>(ops: TrackOps<R>, pairs: TrackPair[], chain: 
   for (const [q, s] of states) if (s === MOVE) moves.set(q, spread.get(q)!)
   const shares = new Map<number, number>()
   const seen = async (near: number[]) => {
-    for (const p of near) if (!shares.has(p)) shares.set(p, (await ops.vote(p, regions.get(p)!, motionOf(moves.get(p)!), null))[3]!)
+    const missing = near.filter((p) => !shares.has(p))
+    if (ops.votes && missing.length > 1) {
+      const jobs = missing.map((q) => ({ q, region: regions.get(q)!, m: motionOf(moves.get(q)!), base: null }))
+      const votes = await ops.votes(jobs, jobs.length)
+      missing.forEach((p, i) => shares.set(p, votes[i]![3]!))
+    } else for (const p of missing) shares.set(p, (await ops.vote(p, regions.get(p)!, motionOf(moves.get(p)!), null))[3]!)
     return median(near.map((p) => shares.get(p)!))
   }
   const mk = [...moves.keys()]
@@ -397,11 +406,12 @@ export const motionsOf = async <R>(ops: TrackOps<R>, pairs: TrackPair[], chain: 
 
 /** tracks._judge: how the track goes on at pair q, voted on its cells. */
 export const judgeOf = async <R>(ops: TrackOps<R>, q: number, region: R, m: Matrix, expected: number[], seen: number): Promise<State | null> => {
-  const vote = await ops.vote(q, region, m, null)
   const off = maxAbs(sub(shift(m), expected))
+  const both = off > 1 && ops.votes ? await ops.votes([{ q, region, m, base: null }, { q, region, m, base: motionOf(expected) }], 1) : undefined
+  const vote = both?.[0] ?? await ops.vote(q, region, m, null)
   if ((vote[2]! >= 0.5 && vote[0]! >= 0.75) || vote[1]! < 0.5) return null
   if (vote[3]! < 0.85 * seen) return REDRAW
-  return off <= 1 || (await ops.vote(q, region, m, motionOf(expected)))[2]! < 1 / 3 ? MOVE : REDRAW
+  return off <= 1 || (both?.[1] ?? await ops.vote(q, region, m, motionOf(expected)))[2]! < 1 / 3 ? MOVE : REDRAW
 }
 
 /** tracks._search's decisions over the card's measurements. */

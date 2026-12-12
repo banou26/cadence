@@ -2,12 +2,30 @@ import { describe, expect, it } from 'vite-plus/test'
 
 import { storage } from '../../src/device.ts'
 import { cardOn } from '../../src/link/card.ts'
+import { tracksOn } from '../../src/link/tracks.ts'
 import { IDENTITY_MATRIX } from '../../src/seeds/host.ts'
 import { recorder } from '../render/recorder.ts'
 
 const cells = () => new Float32Array(32400)
 
 describe('motion votes in one read', () => {
+  it.for([10, 600])('groups tracks only where measured fast, leaves the optional vote out when cold (%i ns per group)', async (rate) => {
+    const r = recorder({ timestamps: true, rate: (label) => label === 'vote' ? rate : 10 })
+    const frame = storage(r.g.device, 16)
+    const card = await cardOn(r.g, [frame, frame], 0.02, cells)
+    const tr = await tracksOn(r.g, card, [frame, frame], () => frame, 0.02)
+    const job = { q: 0, region: card.put(cells()), m: IDENTITY_MATRIX, base: null }
+    await expect(tr.ops.votes!([], 1)).rejects.toThrow(RangeError)
+    expect(await tr.ops.votes!([job, job], 1)).toHaveLength(1)
+    const list = Array.from({ length: 20 }, () => job)
+    expect(await tr.ops.votes!(list, list.length)).toHaveLength(20)
+    expect(card.stats.submits).toBe(rate === 10 ? 5 : 21)
+    expect(await tr.ops.votes!([job, job], 1)).toHaveLength(rate === 10 ? 2 : 1)
+    tr.destroy()
+    card.destroy()
+    frame.destroy()
+  })
+
   it.for(['fast', 'slow', 'no timestamps'])('only looks ahead after three quick standalone votes on the card clock (%s)', async (kind) => {
     let slow = kind === 'slow'
     const r = recorder({ timestamps: kind !== 'no timestamps', rate: (label) => label === 'vote' && slow ? 600 : 10 })

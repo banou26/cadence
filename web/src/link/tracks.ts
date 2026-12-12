@@ -81,6 +81,16 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
 
   const ops: TrackOps<number> = {
     vote: async (q, region, m, base) => (await card.ask(q, region, [{ seen: region, base, ms: [m] }])).answers[0]![0]!,
+    votes: async (jobs, required) => {
+      if (required > jobs.length) throw new RangeError('more votes required than supplied')
+      const votes: number[][] = []
+      while (votes.length < required) {
+        const group = jobs.slice(votes.length, votes.length + card.votesPerSubmit())
+        const answers = await card.askMany(group.map(({ q, region, m, base }) => ({ q, region, asks: [{ seen: region, base, ms: [m] }] })))
+        for (const a of answers) votes.push(a.answers[0]![0]!)
+      }
+      return votes
+    },
     holds: async (q, region, m) => { stats.holds++; return (await strictSums(q, m, region)).held },
     redrawnShare: async (q, m, region) => (await strictSums(q, m, region)).share,
     refined: async (q, region, m, model) => {

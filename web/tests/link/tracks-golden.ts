@@ -58,6 +58,8 @@ export const replayOf = (doc: TracksDoc, blobs: Float32Array) => {
   const redrawn = (by.get('_redrawn locals') ?? []).map((e) => ({ shares: (e.locals as { shares: number[] }).shares, at: 0 }))
   let redrawnAt = 0
   const ops: TrackOps<Cells> = {
+    // The reference recorded only the votes it used. Leave any optional one for the judge to ask for.
+    votes: async (jobs, required) => Promise.all(jobs.slice(0, required).map((j) => ops.vote(j.q, j.region, j.m, j.base))),
     vote: async (q, region, m, base) => {
       const e = take('_vote', (x) => x.q === q && near(m9(x.m), m) && (base === null ? x.base === null : x.base !== null && near(m9(x.base), base)) && regionIs(region, x.region), `q ${q}`)
       return e ? e.out as number[] : nan

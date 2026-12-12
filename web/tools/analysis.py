@@ -13,6 +13,7 @@ git but the small constants file.
   analysis.py order <snapshot src> <commit> <out dir> <run folder> <shot>[:<first>-<last>] [...]
   analysis.py holds <snapshot src> <run folder> <how many shots with a call>
   analysis.py gate <snapshot src> <commit> <out dir> <run folder> [--subset <file>] [--red reason|cut] <shot>[:<first>-<last>] [...] | attempts
+  analysis.py policy <snapshot src> <commit> <out dir> <run folder> [--name <name>] [policy flags] <shot>[:<first>-<last>] [...] | attempts
 
 cuts: for each range, episode.cuts run on the range alone as episode.shots runs it (episode.decode, the card), every
 small frame as `_small` made it (uint16, 3 x 270 x 480, `small.u16`), every frame's luma as `_luma` made it (float32, 135
@@ -110,10 +111,34 @@ reason, choose's `why`, the run's record, the outputs' masks, `follows`, `holds`
 shot named in the --subset file (by <run>-<shot>) also `frames.u16` (every frame, H x W x 3) and `masks.bits.gz` (for
 about 30 outputs, `masks.outputs`, the masks `bad`, `ghost`, `apart`, `stuck`, `torn`, `carried`, bit i of the row-major frame in byte i >> 3 at bit i & 7, the
 unstopped attempt's when the stop fired). `gate-constants.json` beside: the bounds and constants the rows are judged by.
-A shot whose case.json is there already is passed over.
+A shot whose case.json is there already is passed over. At a reference with a policy (`cli.Policy`, 12 Dec 2026)
+cli._attempt is asked under TODAY (main's gate to the bit), and the keys the policy adds to made_up's scores
+(`POLICY_KEYS`: under TODAY `held`, always empty) are left out of the case, so the case is the one made before.
+
+policy (land-ge, 12 Dec 2026; a reference with `cli.Policy` only): per moved attempt of a run (as `gate` picks them), the
+shot decoded and its tracks made as `gate` makes them, then cli.choose UNCHANGED as the episode calls it ('auto', the
+run's instants, episode.LONGEST) under the policy of the flags (`cli.policy_arguments`: no flag is DEFAULT, `--today`
+TODAY; any other needs `--name`), with `levels` (every edge reading at every depth whatever the policy: it changes no
+output and no verdict), every written output hashed. Into <out dir>/gate/<run>-<shot>/policy-<name>.json, beside
+`case.json`: the policy (its name and every field), the instants, and
+- `level-free`: the shot's noise `tau` (codes, as the seam reads it; None when no fill piece was read); every output's
+  row as moved, shown or held (made_up's rows, a held one with its `why`; floats also as float.hex under `hex`), in
+  time order; per output
+  between and at whole instants, its edge reading (`bare`: the bare block's most pixels in a 15 px square, their count,
+  the block's depth, and the deepest bare pixel of the whole output, `deepest`; `pieces`: every fill piece's frame m,
+  side 0 to 3 for left, right, top, bottom, start along the seam, depth, reading in px, None where it reads nothing,
+  and mismatch at no shift in codes); and every change of source frame judged, [m, judged, taken back] (`changes`,
+  where the policy holds an output for some check; None otherwise). These are the attempt the decision ends on: with
+  `dragged` at 'skip' and the shot over the share taken back, the second attempt's.
+- `decision`, THE REAL RUN's: the mode, choose's `why` (every reason line), each held output (its instant, whether
+  that instant is whole, its words), whether the second attempt was made (`local`), whether the shot fell back and the
+  fallback's words, every attempt's mode and output count, and per output of the attempt written (the last) its
+  instant and the SHA-256 of its 16 bit picture as `frames.u16` lays a frame out (H x W x 3, little endian).
+A shot whose policy-<name>.json is there already is passed over.
 
 Masks are written as hex of their bits, row major over the 16 x 30 block grid, bit i in byte i >> 3 at bit i & 7.
 """
+import contextlib
 import gzip
 import hashlib
 import itertools
@@ -1266,6 +1291,8 @@ GATE_SHARES = ('bad', 'apart', 'repetition', 'ghost', 'stuck')
 GATE_PATCHES = ('carried', 'torn', 'bad', 'ghost', 'stuck', 'border')
 GATE_KEPT = ('bad', 'ghost', 'apart', 'stuck', 'torn', 'carried')
 SWITCHED_OFF = 'layers are switched off: the held drawing is not tried under layers'
+# what a reference with a policy adds to made_up's scores (`held` is there under TODAY too, always empty)
+POLICY_KEYS = ('held', 'held why', 'held rows', 'changes', 'as moved', 'edges', 'tau', 'fell back', 'local')
 
 
 def hexed(d: dict) -> dict:
@@ -1367,6 +1394,8 @@ def gate(src: str, commit: str, out: str, run: str, shots: list[str], subset: se
     if shots == ['attempts']:
         shots = [str(s['shot']) for s in summary['shots'] if s['why'] and s['why'][0].endswith('one moving image')]
     timeline = R.instants_of(episode, summary)
+    # a reference with a policy (cli.Policy, 12 Dec 2026) is asked as it was before: TODAY, and its case keeps main's keys
+    today = {'policy': cli.TODAY} if hasattr(cli, 'TODAY') else {}
     share0, patch0, follows0, holds0, dragged0, made0 = E._share, E._patch, E._follows, E._holds, E.dragged, E.made_up
     state: dict = {}
 
@@ -1405,13 +1434,14 @@ def gate(src: str, commit: str, out: str, run: str, shots: list[str], subset: se
         log.outputs[-1]['drag'] = list(log.drag)
         return got
 
-    def made_up(frames, tracks, at, classes=None, instants=None, out=None, still=None, stop=None, front=None, warped=None):
+    def made_up(frames, tracks, at, classes=None, instants=None, out=None, still=None, stop=None, front=None, warped=None,
+                **policy):
         state['args'] = (frames, tracks, classes, instants, still, front)
 
         def at_(t, *rest):
             state['log'].output(t)
             return at(t, *rest)
-        return made0(frames, tracks, at_, classes, instants, out, still, stop, front, warped)
+        return made0(frames, tracks, at_, classes, instants, out, still, stop, front, warped, **policy)
 
     for spec in shots:
         number, _, want = spec.partition(':')
@@ -1441,7 +1471,8 @@ def gate(src: str, commit: str, out: str, run: str, shots: list[str], subset: se
         E._share, E._patch, E._follows, E._holds, E.dragged, E.made_up = share, patch, follows, holds, dragged, made_up
         try:
             state['log'] = stopped_log = GateLog(keep)
-            kind, made, split, wrong = cli._attempt(frames, found, 'moved', own, None, cli.pieces(count), True, clock)
+            kind, made, split, wrong = cli._attempt(frames, found, 'moved', own, None, cli.pieces(count), True, clock,
+                                                    **today)
             unstopped_log = unstopped = None
             rows = made['frames']
             fired = bool(rows) and bool(cli._patch(rows[-1], False))
@@ -1483,7 +1514,7 @@ def gate(src: str, commit: str, out: str, run: str, shots: list[str], subset: se
         assert len(rows_out) == len(full) and all(o['t'] == r['t'] for o, r in zip(rows_out, full)), name
         if mode == 'moved':
             assert made['made up'] == s['made up'] and made['moved'] == s['moved'], (name, made['made up'], s['made up'])
-        scores = lambda m: hexed({k: v for k, v in m.items() if k != 'frames'})
+        scores = lambda m: hexed({k: v for k, v in m.items() if k not in ('frames', *POLICY_KEYS)})
         with open(folder / 'tracks.f64', 'wb') as f:
             for t in found:
                 f.write(t.matrices.cpu().numpy().astype('<f8').tobytes())
@@ -1534,6 +1565,121 @@ def gate(src: str, commit: str, out: str, run: str, shots: list[str], subset: se
                           'tiles': sum(len(x) for x in log.tiles), 'kept': keep, 'seconds': doc['seconds'],
                           'gpu GiB': round(torch.cuda.max_memory_allocated() / 2 ** 30, 2)}), flush=True)
         del frames, found, made, unstopped, stopped_log, unstopped_log, log
+        torch.cuda.empty_cache()
+
+
+def policy_case(src: str, commit: str, out: str, run: str, argv: list[str]) -> None:
+    """See the module's head: `policy`."""
+    import argparse
+    import dataclasses
+    sys.path.insert(0, src)
+    import cadence
+    from cadence import cli, episode, io, render, tracks as T
+    assert cadence.__file__.startswith(src), cadence.__file__
+    import record as R
+    parser = argparse.ArgumentParser(prog='analysis.py policy')
+    parser.add_argument('--name')
+    cli.policy_arguments(parser)
+    args, shots = parser.parse_known_args(argv)
+    policy = cli.policy_of(args)
+    name = args.name or {cli.DEFAULT: 'default', cli.TODAY: 'today'}.get(policy)
+    if name is None:
+        sys.exit('a policy other than DEFAULT or TODAY needs --name')
+    torch.cuda.set_per_process_memory_fraction(7.5 / (torch.cuda.get_device_properties(0).total_memory / 2 ** 30))
+    summary = json.loads((Path(run) / 'shots.json').read_text())
+    if shots == ['attempts']:
+        shots = [str(s['shot']) for s in summary['shots'] if s['why'] and s['why'][0].endswith('one moving image')]
+    timeline = R.instants_of(episode, summary)
+    bare0, attempt0, reads, last = cli._bare, cli._attempt, [], {}
+
+    def bare(mask):
+        # the deepest bare pixel of the whole output beside the block's depth `_bare` gives (review-ge's point 8)
+        got = bare0(mask)
+        rows, cols = torch.where(mask)
+        h, w = mask.shape
+        deepest = int((torch.minimum(torch.minimum(rows, h - 1 - rows), torch.minimum(cols, w - 1 - cols)) + 1).max()) if len(rows) else 0
+        reads[-1].append(deepest)
+        return got
+
+    def attempt(*a, **k):
+        # the made of the attempt with its rows (`choose` keeps a ruled out attempt's without them, in `tried`)
+        reads.append([])
+        got = attempt0(*a, **k)
+        last['made'] = got[1]
+        return got
+    for spec in shots:
+        number, _, want = spec.partition(':')
+        s = summary['shots'][int(number)]
+        assert s['shot'] == int(number), (s['shot'], number)
+        a, b = s['frames']
+        if want:
+            assert want == f'{a}-{b}', (spec, a, b)
+        case = f'{Path(run).name[:4]}-{s["shot"]}'
+        folder = Path(out) / 'gate' / case
+        if (folder / f'policy-{name}.json').exists():
+            print(json.dumps({'name': case, 'done before': True}), flush=True)
+            continue
+        assert s['why'] and s['why'][0].endswith('one moving image'), (case, s['why'])
+        folder.mkdir(parents=True, exist_ok=True)
+        t0 = time.time()
+        frames = R.shot_frames(episode, summary, a, b)
+        found = T.estimate(frames, T.candidates(frames))
+        briefs = [episode._brief(t) for t in found]
+        if briefs != s['tracks']:
+            print(json.dumps({'name': case, 'run': s['tracks'], 'now': briefs}), flush=True)
+            sys.exit(f"{case}: the briefs of the tracks made now are not the run's")
+        own = [t - a for t in timeline[int(number)][1]]
+        written = []
+
+        def sink(mode):
+            items = []
+            written.append((mode, items))
+
+            @contextlib.contextmanager
+            def opened():
+                def feed(t, image):
+                    items.append([t, hashlib.sha256(R.hwc(io.to_u16(image))).hexdigest()])
+                    return image
+                yield feed
+            return opened()
+        reads.clear()
+        last.clear()
+        cli._bare, cli._attempt = bare, attempt
+        try:
+            plan = cli.choose(frames, found, 'auto', own, sink, episode.LONGEST, policy=policy, levels=True)
+        finally:
+            cli._bare, cli._attempt = bare0, attempt0
+        made = last.get('made')
+        assert made is not None and (plan.mode != 'moved' or made is plan.made), (case, plan.mode, plan.why)
+        edges = made.get('edges', {})
+        deepest = reads[-1] if reads else []
+        assert len(deepest) == len(edges), (case, len(deepest), len(edges))
+        held = dict(zip(made['held'], made.get('held why', [])))
+        rows = sorted(made['frames'] + made.get('held rows', []), key=lambda r: r['t'])
+        why = plan.why[-1] if plan.mode == 'repeat' else None
+        doc = {'commit': commit, 'run': Path(run).name, 'shot': s['shot'], 'frames': [a, b], 'count': len(frames),
+               'policy': {'name': name, **dataclasses.asdict(policy)},
+               'instants': own, 'instants hex': [t.hex() for t in own],
+               'level-free': {
+                   'tau': made.get('tau'), 'rows': [hexed(r) for r in rows],
+                   'edges': [{'t': float(t), 'bare': {'most': e[0][0], 'count': e[0][1], 'depth': e[0][2], 'deepest': d},
+                              'pieces': [dict(zip(('m', 'side', 'start', 'depth', 'reading', 'mismatch'), q)) for q in e[1]]}
+                             for (t, e), d in zip(edges.items(), deepest)],
+                   'changes': made.get('changes')},
+               'decision': {
+                   'mode': plan.mode, 'why': plan.why,
+                   'held': [{'t': t, 'whole': t == math.floor(t), 'why': w} for t, w in held.items()],
+                   'local': bool(made.get('local')), 'fell back': bool(made.get('fell back')),
+                   'fallback': why.removeprefix('moved ruled out: ') if made.get('fell back') else None,
+                   'attempts': [[m, len(x)] for m, x in written],
+                   'written': [{'t': t, 'sha256': h} for t, h in written[-1][1]]},
+               'seconds': round(time.time() - t0, 1)}
+        (folder / f'policy-{name}.json.part').write_text(json.dumps(doc) + '\n')
+        (folder / f'policy-{name}.json.part').rename(folder / f'policy-{name}.json')
+        print(json.dumps({'name': case, 'mode': plan.mode, 'held': len(held), 'local': doc['decision']['local'],
+                          'fell back': doc['decision']['fell back'], 'outputs': len(written[-1][1]),
+                          'seconds': doc['seconds'], 'gpu GiB': round(torch.cuda.max_memory_allocated() / 2 ** 30, 2)}), flush=True)
+        del frames, found, plan, made, rows, written
         torch.cuda.empty_cache()
 
 
@@ -1601,6 +1747,8 @@ if __name__ == '__main__':
             red = rest[k + 1]
             rest = rest[:k] + rest[k + 2:]
         gate(rest[0], rest[1], rest[2], rest[3], rest[4:], subset, red)
+    elif command == 'policy':
+        policy_case(rest[0], rest[1], rest[2], rest[3], rest[4:])
     elif command == 'holds':
         holds_survey(rest[0], rest[1], int(rest[2]))
     elif command == 'link':

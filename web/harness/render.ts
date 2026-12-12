@@ -3,8 +3,8 @@ import type { Engine } from '../src/render/index.ts'
 import type { Plan } from '../src/render/host.ts'
 import type { Kind } from '../src/source/index.ts'
 
-import { open } from '../src/device.ts'
-import { H, W } from '../src/host.ts'
+import { bind, dispatch, open, pipeline, read, storage } from '../src/device.ts'
+import { H, unnormalized, W } from '../src/host.ts'
 import { pacer } from '../src/pace.ts'
 import { parseShot } from '../src/record/index.ts'
 import { instantsOf, stepOf } from '../src/record/timeline.ts'
@@ -13,6 +13,7 @@ import { drawer, engine } from '../src/render/index.ts'
 import { repairMatrix, repairOf } from '../src/source/host.ts'
 import { frameSource } from '../src/source/index.ts'
 import { submitter, tally } from '../src/submit.ts'
+import arithmetic from '../src/wgsl/arithmetic.wgsl?raw'
 import { feedOf } from './source.ts'
 
 // The tab's first pictures held to the golden cases (tools/record.py case): a shot's frames as the reference read them
@@ -26,6 +27,38 @@ const gpus = new Map<Power, Promise<Gpu>>()
 const gpuOf = (power: Power) => {
   if (!gpus.has(power)) gpus.set(power, open(power))
   return gpus.get(power)!
+}
+
+/** Check each pixel's bilinear sampling position against the host, including subpixel displacements at both borders. */
+export const renderPositions = async (power: Power) => {
+  const g = await gpuOf(power)
+  const { device } = g
+  const pipe = await pipeline(device, 'sample positions', arithmetic + `
+    @group(0) @binding(0) var<storage, read_write> values: array<f32>;
+    @compute @workgroup_size(256)
+    fn main(@builtin(global_invocation_id) id: vec3u) {
+      let k = id.x;
+      if (k >= arrayLength(&values)) { return; }
+      let n = k % (W + H);
+      let w = select(H, W, n < W);
+      values[k] = samplePosition(i32(select(n - W, n, n < W)), values[k], f32(w - 1u));
+    }`)
+  const offsets = Float32Array.from({ length: (W + H) * 64 }, (_, k) => k < W + H ? 0 : (Math.imul(k, 2654435761) >> 8) / 262144)
+  const buffer = storage(device, offsets)
+  try {
+    dispatch(device, pipe, bind(device, pipe, [buffer]), [Math.ceil(offsets.length / 256)])
+    const back = new Float32Array(await read(device, buffer, offsets.byteLength))
+    let wrong = 0, largest = 0
+    for (const [k, d] of offsets.entries()) {
+      const i = k % (W + H)
+      const want = i < W ? unnormalized(i + d, W) : unnormalized(i - W + d, H)
+      if (back[k] !== want) {
+        wrong++
+        largest = Math.max(largest, Math.abs(back[k]! - want))
+      }
+    }
+    return { wrong, largest, count: offsets.length, uncaptured: [...g.uncaptured] }
+  } finally { buffer.destroy() }
 }
 
 const bytes = async (url: string, start?: number, length?: number) => {

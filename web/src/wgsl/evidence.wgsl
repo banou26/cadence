@@ -103,9 +103,9 @@ fn placeOf(o: u32, x: i32, y: i32, dx: i32, dy: i32) -> Place {
   let sx = f32(x) + d.x + 0.25 * f32(dx);
   let sy = f32(y) + d.y + 0.25 * f32(dy);
   let inside = sx >= -0.5 && sx <= f32(W) - 0.5 && sy >= -0.5 && sy <= f32(H) - 0.5;
-  let gx = sx * (2.0 / f32(W - 1u)) - 1.0;
-  let gy = sy * (2.0 / f32(H - 1u)) - 1.0;
-  return Place(clamp(((gx + 1.0) / 2.0) * f32(W - 1u), 0.0, f32(W - 1u)), clamp(((gy + 1.0) / 2.0) * f32(H - 1u), 0.0, f32(H - 1u)), inside);
+  let ix = samplePosition(x, d.x + 0.25 * f32(dx), f32(W - 1u));
+  let iy = samplePosition(y, d.y + 0.25 * f32(dy), f32(H - 1u));
+  return Place(ix, iy, inside);
 }
 
 // grid_sample bilinear of the neighbour at a place (CUDA's accumulation: mix4)

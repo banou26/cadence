@@ -26,6 +26,11 @@ beforeAll(async () => {
 afterAll(async () => close?.())
 
 describe.for(POWERS)('frames in, pictures out, on %s', (power) => {
+  it('reads bilinear positions to the same float as the host along both axes', async () => {
+    const answer = await call(page, 'renderPositions', [power], 120_000)
+    expect(answer).toEqual({ wrong: 0, largest: 0, count: (1920 + 1080) * 64, uncaptured: [] })
+  })
+
   it('the reference\'s frames come back through the store as their uint16, and a whole instant that does not move is its frame\'s codes', async () => {
     const answer = await call(page, 'renderFrames', [power, 'ep', 40, [0, 1, 35, 71]], 120_000)
     writeResult(`render-frames-${power}.json`, answer)

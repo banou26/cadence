@@ -296,10 +296,8 @@ fn missOf(r: Reading, v: vec3f, x: i32, y: i32) -> Miss {
     let sx = f32(x) + d.x;
     let sy = f32(y) + d.y;
     valid = sx >= -0.5 && sx <= f32(W) - 0.5 && sy >= -0.5 && sy <= f32(H) - 0.5;
-    let gx = sx * (2.0 / f32(W - 1u)) - 1.0;
-    let gy = sy * (2.0 / f32(H - 1u)) - 1.0;
-    ix = clamp(((gx + 1.0) / 2.0) * f32(W - 1u), 0.0, f32(W - 1u));
-    iy = clamp(((gy + 1.0) / 2.0) * f32(H - 1u), 0.0, f32(H - 1u));
+    ix = samplePosition(x, d.x, f32(W - 1u));
+    iy = samplePosition(y, d.y, f32(H - 1u));
   }
   let b = bi(ix, iy);
   let nw = range3c(r.layer, b.x0, b.y0);
@@ -560,10 +558,8 @@ fn judge(@builtin(workgroup_id) w: vec3u, @builtin(local_invocation_index) l: u3
       let sx = f32(q.x) + d.x;
       let sy = f32(q.y) + d.y;
       valid = sx >= -0.5 && sx <= f32(W) - 0.5 && sy >= -0.5 && sy <= f32(H) - 0.5;
-      let gx = sx * (2.0 / f32(W - 1u)) - 1.0;
-      let gy = sy * (2.0 / f32(H - 1u)) - 1.0;
-      ix = clamp(((gx + 1.0) / 2.0) * f32(W - 1u), 0.0, f32(W - 1u));
-      iy = clamp(((gy + 1.0) / 2.0) * f32(H - 1u), 0.0, f32(H - 1u));
+      ix = samplePosition(q.x, d.x, f32(W - 1u));
+      iy = samplePosition(q.y, d.y, f32(H - 1u));
     }
     if (valid) {
       let b = bi(ix, iy);

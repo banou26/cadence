@@ -53,6 +53,17 @@ fn range3(frame: ptr<storage, array<u32>, read>, x: u32, y: u32) -> vec2f {
   return vec2f(lo, hi);
 }
 
+// geometry.sample rounds the normalized coordinate once. Keep the part lost when adding the displacement
+// and the remainder of the division. Rounding i + d first changed which reading supplied a zoom's edge.
+fn samplePosition(i: i32, d: f32, end: f32) -> f32 {
+  let a = f32(2 * i) - end;
+  let sum = fma(2.0, d, a);
+  let tail = fma(2.0, d, a - sum);
+  let q = sum / end;
+  let g = fma(1.0 / end, fma(-q, end, sum) + tail, q);
+  return clamp(((g + 1.0) / 2.0) * end, 0.0, end);
+}
+
 // The weights of grid_sample's bilinear read (align_corners, border) at a position already unnormalized and clipped.
 struct Bi { x0: u32, y0: u32, x1: u32, y1: u32, nw: f32, ne: f32, sw: f32, se: f32 }
 

@@ -179,10 +179,8 @@ fn residualOf(layer: u32, separable: bool, pos: u32, m: Move, x: i32, y: i32, a:
     let sx = f32(x) + d.x;
     let sy = f32(y) + d.y;
     valid = sx >= -0.5 && sx <= f32(W) - 0.5 && sy >= -0.5 && sy <= f32(H) - 0.5;
-    let gx = sx * (2.0 / f32(W - 1u)) - 1.0;
-    let gy = sy * (2.0 / f32(H - 1u)) - 1.0;
-    ix = clamp(((gx + 1.0) / 2.0) * f32(W - 1u), 0.0, f32(W - 1u));
-    iy = clamp(((gy + 1.0) / 2.0) * f32(H - 1u), 0.0, f32(H - 1u));
+    ix = samplePosition(x, d.x, f32(W - 1u));
+    iy = samplePosition(y, d.y, f32(H - 1u));
   }
   let b = bi(ix, iy);
   let r = ranges4(layer, b);

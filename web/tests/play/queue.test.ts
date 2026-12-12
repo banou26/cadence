@@ -5,6 +5,7 @@ import type { Costs, Job } from '../../src/play/queue.ts'
 
 import { dueOf, learn, outputAt, picturesOf, timelineOf as ofRecord } from '../../src/play/queue.ts'
 import { parse } from '../../src/record/index.ts'
+import { nearest } from '../../src/record/timeline.ts'
 import { planOf, shotOf } from '../../src/render/host.ts'
 import { recordText } from '../cases.ts'
 import { modeShown, rulesOf, simulate, timelineOf } from './sim.ts'
@@ -322,6 +323,24 @@ describe('held outputs of a converted shot', () => {
     // every slot back at the end
     expect(r.q.free.length).toBe(r.q.tune.slots)
     expect(r.q.totals.late).toBe(0)
+  })
+
+  // (held1-repair) output 2 (0.4) reads frames 0 and 1; the held 0 and 1 read frame 0 alone
+  it('a trial whose first converted output reads an unreadable frame gives back the slots of the held outputs it made', () => {
+    const two = timelineOf([SHOTS[0]!, { ...SHOTS[1]!, held: [0, 1] }, ...SHOTS.slice(2)])
+    const r = simulate(two, { cost: fast, refuse: new Set([two.shots[1]!.a + 1]) })
+    expect(rulesOf(r)).toEqual([])
+    expect(r.q.decisions.find((x) => x.shot === 1)).toMatchObject({ mode: 'source', why: 'unreadable' })
+    expect(r.q.free.length).toBe(r.q.tune.slots)
+  })
+
+  // (held1-repair) the record's held list through the queue's own timeline: run 1905's record, its shot 1 holding 12
+  it('a real record\'s held outputs: each the output first + k of its shot, its frame the nearest to its recorded instant', () => {
+    const r = parse(recordText('tb'))
+    const s = r.shots[1]!
+    const held = picturesOf(ofRecord(r), 1, 'convert').filter((p) => p.held)
+    expect(s.moved!.held).toHaveLength(12)
+    expect(held.map((p) => [p.k0, p.frame])).toEqual(s.moved!.held!.map((h) => [s.first + h.k, s.frames[0] + nearest(h.t, s.frames[1] - s.frames[0] + 1)]))
   })
 
   it('a seek onto a held output lands on its picture, and the converted outputs after it read every frame they need', () => {

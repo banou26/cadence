@@ -1,7 +1,8 @@
 import type { Job, Picture, Queue, QShot, Timeline } from '../../src/play/queue.ts'
 import type { Shot } from '../../src/record/index.ts'
+import type { Track } from '../../src/record/track.ts'
 
-import { enter, made, next, outputAt, queueOf, readDone, ready, refresh, seek } from '../../src/play/queue.ts'
+import { enter, made, next, outputAt, queueOf, readDone, ready, refresh, seek, switchTo } from '../../src/play/queue.ts'
 import { outputsOf, stepOf } from '../../src/record/timeline.ts'
 
 // A player simulated in node: a clock of its own (ms), one producer doing the queue's jobs at costs a test gives, a
@@ -10,9 +11,17 @@ import { outputsOf, stepOf } from '../../src/record/timeline.ts'
 
 export const STEP = stepOf([24000, 1001], [60000, 1001])
 
+/** A shot of the simulated timeline, as the record's would be: `wants`, `kind` and `held` as timelineOf takes them. */
+export type Plan = { frames: number, wants?: 'convert' | 'source', kind?: 'pan' | 'zoom', held?: number[] }
+
+/** The record's shot a plan is (its tracks made up: only their models are read), at frames `range`. */
+export const shotFor = (s: Plan, range: [number, number], first: number, outputs: number): Shot => (s.wants ?? 'source') === 'source'
+  ? { frames: range, first, outputs, verdict: 'repeat' }
+  : { frames: range, first, outputs, verdict: 'moved', moved: { tau: 0, tracks: [{ model: s.kind === 'zoom' ? 'similarity' : 'translation' } as Track], lead: 0, held: (s.held ?? []).map((k) => ({ k, t: 0, why: 'made up' })) } }
+
 /** A timeline from shots of `frames` frames each, of the given wants and kinds; `held`: the outputs (in the shot, 0 its
- * first) the record holds. */
-export const timelineOf = (shots: { frames: number, wants?: 'convert' | 'source', kind?: 'pan' | 'zoom', held?: number[] }[]): Timeline => {
+ * first) the record holds. Each shot carries its record's shot (`entry`, shotFor). */
+export const timelineOf = (shots: Plan[]): Timeline => {
   let a = 0
   const ranges = shots.map((s) => { const r: [number, number] = [a, a + s.frames - 1]; a += s.frames; return r })
   const outs = outputsOf(ranges, STEP)
@@ -21,14 +30,22 @@ export const timelineOf = (shots: { frames: number, wants?: 'convert' | 'source'
     return {
       a: ranges[i]![0], b: ranges[i]![1], first: outs[i]!.first, outputs: outs[i]!.outputs, wants,
       ...(wants === 'source' && { why: 'repeat' as const }), kind: wants === 'convert' ? (s.kind ?? 'pan') : 'source',
-      ...(s.held && { held: new Set(s.held.map((k) => outs[i]!.first + k)) }),
+      ...(s.held?.length && { held: new Set(s.held.map((k) => outs[i]!.first + k)) }),
+      entry: shotFor(s, ranges[i]!, outs[i]!.first, outs[i]!.outputs),
     }
   })
   return { shots: list, step: STEP, fpsOut: [60000, 1001] }
 }
 
-/** the viewer's controls, and an entry of a record that grows arriving */
-export type Event = { at: number, do: 'pause' | 'play' | 'seek' | 'entry', to?: number, shot?: Shot }
+/** A switch of the setting: the shots of `plans` (one a shot of the timeline, in order) in place of the record's. */
+export const restate = (plans: Plan[]) => (s: Shot): Shot => {
+  const t = timelineOf(plans)
+  return t.shots.find((x) => x.a === s.frames[0])!.entry!
+}
+
+/** the viewer's controls, an entry of a record that grows arriving, and a switch of the setting (`of`: each record's
+ * shot as the new setting decides it) */
+export type Event = { at: number, do: 'pause' | 'play' | 'seek' | 'entry' | 'switch', to?: number, shot?: Shot, of?: (s: Shot) => Shot }
 
 export type SimOptions = {
   /** a job's time in ms, at wall time `now` */
@@ -138,10 +155,12 @@ export const simulate = (t: Timeline, o: SimOptions) => {
       if (ev.do === 'entry') { entered.push({ at: wall, head: outputAt(t, media()), as: enter(q, ev.shot!) }); if (idle && !busy) start() }
       if (ev.do === 'pause') { paused = true; hold() }
       if (ev.do === 'play') { paused = false; if (!buffering) go() }
-      if (ev.do === 'seek') {
+      if (ev.do === 'seek' || ev.do === 'switch') {
         hold()
-        anchor = ev.to!
-        seek(q, ev.to!)
+        // a switch seeks to the play head
+        if (ev.do === 'seek') anchor = ev.to!
+        if (ev.do === 'seek') seek(q, ev.to!)
+        else switchTo(q, ev.of!, anchor)
         store.fill(-1)
         buffering = true
         firstPicture.push({ seekAt: wall })

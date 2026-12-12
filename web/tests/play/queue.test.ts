@@ -3,12 +3,12 @@ import { describe, expect, it } from 'vite-plus/test'
 
 import type { Costs, Job } from '../../src/play/queue.ts'
 
-import { dueOf, learn, outputAt, picturesOf, timelineOf as ofRecord } from '../../src/play/queue.ts'
+import { dueOf, learn, outputAt, picturesOf, since, timelineOf as ofRecord } from '../../src/play/queue.ts'
 import { parse } from '../../src/record/index.ts'
 import { nearest } from '../../src/record/timeline.ts'
 import { planOf, shotOf } from '../../src/render/host.ts'
 import { recordText } from '../cases.ts'
-import { modeShown, rulesOf, simulate, timelineOf } from './sim.ts'
+import { modeShown, restate, rulesOf, simulate, timelineOf } from './sim.ts'
 
 // The queue ahead of the play head, on a simulated clock: a producer doing its jobs at the costs each test gives, a
 // display refreshing at 60 Hz, the viewer's pause, resume and seeks. Every rule has a test that fails without it.
@@ -506,3 +506,151 @@ describe('the counts of a refresh against what each refresh had on the screen', 
 
 /** Outputs due in a simulated run, counted as the player counts them (src/play/player.ts `dueNow`). */
 const dueIn = (r: ReturnType<typeof simulate>) => Math.min(r.q.seen, r.q.t.shots.at(-1)!.first + r.q.t.shots.at(-1)!.outputs - 1) - r.q.count + 1
+
+// flags1 F3: a switch of the setting while the film plays. Every shot is decided again and rebuilt in place, then the
+// queue seeks to the play head; the play's counts start again there (a viewer's seek does not restart them).
+describe('a switch of the setting', () => {
+  // shot 1 (frames 48 to 143, outputs 120 to 359) and shot 3 (frames 168 to 263, outputs 420 to 659) are moved
+  const mid1 = dueOf(t, t.shots[1]!.first + 100)
+  const plans = (edit: Record<number, Partial<(typeof SHOTS)[number] & { held: number[] }>>) => SHOTS.map((s, i) => ({ ...s, ...edit[i] }))
+  /** what the producer made of shot `i` from epoch `e` on: [k0 in the shot, kind, held] */
+  const madeOf = (r: ReturnType<typeof simulate>, i: number, e: number) => r.jobs.flatMap((j) => (j.do === 'make' && j.epoch >= e && j.picture.shot === i ? [[j.picture.k0 - r.q.t.shots[i]!.first, j.picture.kind, j.picture.held ?? false] as const] : []))
+  const switchAt = (at: number, edit: Parameters<typeof plans>[0]) => ({ at, do: 'switch' as const, of: restate(plans(edit)) })
+
+  it('(a) at a shot\'s middle: every picture after it is the new plan\'s, nothing late, every slot free at the end', () => {
+    // at about output 100 of shot 1: shot 1 holds 150 to 160 now, shot 3 is not converted
+    const r = simulate(t, { cost: fast, events: [switchAt(mid1 - 1000, { 1: { held: Array.from({ length: 11 }, (_, i) => 150 + i) }, 3: { wants: undefined, kind: undefined } })] })
+    expect(rulesOf(r)).toEqual([])
+    expect(r.violations).toEqual([])
+    const e = r.q.switched.epoch
+    expect(e).toBe(2)
+    // shot 1 from the play head on: a source picture of one output at each of the 11, a pan elsewhere
+    const one = madeOf(r, 1, e)
+    expect(one.filter(([, , h]) => h).map(([k]) => k)).toEqual(Array.from({ length: 11 }, (_, i) => 150 + i))
+    expect(one.filter(([, , h]) => !h).every(([, kind]) => kind === 'pan')).toBe(true)
+    expect(one[0]![0]).toBeLessThan(150)
+    expect(madeOf(r, 3, e).every(([, kind]) => kind === 'source')).toBe(true)
+    // what the screen shows after the switch: only pictures of the switch's epoch, each of the new timeline
+    for (const s of r.shown.filter((x) => x.epoch >= e && x.picture.shot === 3)) expect(s.picture.kind).toBe('source')
+    expect(r.q.decisions.filter((d) => d.epoch === e).map((d) => [d.shot, d.mode])).toEqual([[1, 'convert'], [2, 'source'], [3, 'source'], [4, 'source']])
+    expect(r.q.free).toHaveLength(r.q.tune.slots)
+    expect(r.q.totals.late).toBe(0)
+  })
+
+  it('(b) a shot not converted made converted: the shot under the play head gets its trial', () => {
+    // at wall 600 ms: the play head about output 17 of shot 0's 119
+    const r = simulate(t, { cost: fast, events: [switchAt(600, { 0: { wants: 'convert', kind: 'zoom' } })] })
+    expect(rulesOf(r)).toEqual([])
+    const e = r.q.switched.epoch
+    expect(r.q.decisions.filter((d) => d.epoch === e && d.shot === 0).map((d) => [d.mode, d.cost])).toEqual([['convert', 8]])
+    expect(madeOf(r, 0, e).length).toBeGreaterThan(60)
+    expect(madeOf(r, 0, e).every(([, kind]) => kind === 'zoom')).toBe(true)
+    expect(r.q.totals.late).toBe(0)
+    // the trial is what decides it: its first output too slow, the shot stays at source timing
+    let first = true
+    const slowFirst = (job: Job) => {
+      if (job.do !== 'make' || job.picture.shot !== 0 || job.picture.kind !== 'zoom' || !first) return fast(job)
+      first = false
+      return 900
+    }
+    const slow = simulate(t, { cost: slowFirst, events: [switchAt(600, { 0: { wants: 'convert', kind: 'zoom' } })] })
+    expect(rulesOf(slow)).toEqual([])
+    expect(slow.q.decisions.filter((d) => d.epoch === slow.q.switched.epoch && d.shot === 0).map((d) => [d.mode, d.why])).toEqual([['source', 'behind']])
+    expect(slow.q.free).toHaveLength(slow.q.tune.slots)
+  })
+
+  it('(c) a converted shot made original: no converted picture of it made or shown after the switch', () => {
+    const r = simulate(t, { cost: fast, events: [switchAt(mid1 - 1000, { 1: { wants: undefined, kind: undefined } })] })
+    expect(rulesOf(r)).toEqual([])
+    const e = r.q.switched.epoch
+    expect(madeOf(r, 1, e).length).toBeGreaterThan(0)
+    expect(madeOf(r, 1, e).every(([, kind]) => kind === 'source')).toBe(true)
+    // the first picture shown after the switch, and every one after it, is of the switch's epoch, and not a pan of shot 1
+    const after = r.screen.slice(r.screen.findIndex((x) => x.epoch === e && x.on !== undefined))
+    for (const x of after) {
+      expect(x.epoch).toBe(e)
+      if (x.on?.shot === 1) expect(x.on.kind).toBe('source')
+    }
+    expect(r.q.decisions.filter((d) => d.epoch === e && d.shot === 1).map((d) => [d.mode, d.why])).toEqual([['source', 'repeat']])
+    expect(r.q.free).toHaveLength(r.q.tune.slots)
+    expect(r.q.totals.late).toBe(0)
+  })
+
+  it('(d) held lists change in place: the same shots, the new held set, its pictures from the play head on', () => {
+    const before = timelineOf(plans({ 1: { held: [10, 20, 200, 201] } }))
+    const shots = before.shots
+    const r = simulate(before, { cost: fast, events: [switchAt(mid1 - 1000, { 1: { held: [180, 230] } })] })
+    expect(rulesOf(r)).toEqual([])
+    expect(r.q.t.shots).toBe(shots)
+    expect(r.q.t.shots).toHaveLength(SHOTS.length)
+    expect([...r.q.t.shots[1]!.held!].map((k) => k - r.q.t.shots[1]!.first)).toEqual([180, 230])
+    const e = r.q.switched.epoch
+    expect(madeOf(r, 1, e).filter(([, , h]) => h).map(([k]) => k)).toEqual([180, 230])
+    // the held outputs made before the switch were the old list's
+    expect(madeOf(r, 1, 0).filter(([, , h]) => h).map(([k]) => k).slice(0, 2)).toEqual([10, 20])
+    expect(r.q.totals.held).toBe(4)
+    expect(r.q.totals.late).toBe(0)
+  })
+
+  it('(e) the counts after two switches: the last one\'s decisions, the shot under the head once, the totals less those then; a viewer\'s seek does not restart them', () => {
+    // after held 150's picture is made (about wall 5040 ms), the head still in shot 1
+    const second = mid1 + 2000
+    const r = simulate(t, { cost: fast, events: [switchAt(mid1 - 1000, { 1: { held: [150] } }), switchAt(second, { 1: { held: [] } })], until: dueOf(t, t.shots[3]!.first + 80) })
+    expect(rulesOf(r)).toEqual([])
+    const s = since(r.q)
+    expect(r.q.switched.epoch).toBe(3)
+    expect(s.decisions.every((d) => d.epoch >= 3)).toBe(true)
+    expect(s.decisions.filter((d) => d.shot === 1)).toHaveLength(1)
+    expect(s.decisions.map((d) => d.shot)).toEqual([1, 2, 3])
+    for (const key of ['shown', 'made', 'reads', 'held', 'late'] as const) expect(s.totals[key]).toBe(r.q.totals[key] - r.q.switched.totals[key])
+    expect(s.totals.shown).toBeGreaterThan(0)
+    expect(s.totals.shown).toBeLessThan(r.q.totals.shown)
+    // held 150 was made under the first switch only
+    expect([r.q.totals.held, s.totals.held]).toEqual([1, 0])
+    // a viewer's seek after it: the switch's epoch and copy stay, the decisions of the seek counted too
+    const w = simulate(t, { cost: fast, events: [switchAt(mid1 - 1000, { 1: { held: [150] } }), { at: second, do: 'seek', to: dueOf(t, t.shots[1]!.first + 140) }], until: dueOf(t, t.shots[3]!.first + 80) })
+    expect(rulesOf(w)).toEqual([])
+    expect(w.q.switched.epoch).toBe(2)
+    expect(w.q.epoch).toBe(3)
+    expect(since(w.q).decisions.filter((d) => d.shot === 1).map((d) => d.epoch)).toEqual([2, 3])
+    expect(since(w.q).totals.held).toBe(2)
+  })
+
+  it('with no switch the counts are the totals and every decision', () => {
+    const r = simulate(t, { cost: fast })
+    expect(since(r.q)).toEqual({ totals: r.q.totals, decisions: r.q.decisions })
+  })
+
+  it('while paused: nothing shown or late, the new plan made, and it plays on from there', () => {
+    const at = mid1 - 1500
+    const r = simulate(t, { cost: fast, events: [{ at, do: 'pause' }, switchAt(at + 500, { 1: { wants: undefined, kind: undefined }, 3: { held: [5] } }), { at: at + 2500, do: 'play' }] })
+    expect(rulesOf(r)).toEqual([])
+    const e = r.q.switched.epoch
+    expect(r.shown.filter((x) => x.wall > at && x.wall < at + 2500 && x.epoch < e)).toEqual([])
+    expect(madeOf(r, 1, e).every(([, kind]) => kind === 'source')).toBe(true)
+    expect(madeOf(r, 3, e).filter(([, , h]) => h).map(([k]) => k)).toEqual([5])
+    expect(r.q.totals.late).toBe(0)
+    expect(r.q.free).toHaveLength(r.q.tune.slots)
+  })
+
+  it('at the film\'s start, at its end, and two in a row', () => {
+    const start = simulate(t, { cost: fast, events: [switchAt(0, { 1: { wants: undefined, kind: undefined } })] })
+    expect(rulesOf(start)).toEqual([])
+    expect(start.q.decisions.filter((d) => d.epoch === start.q.switched.epoch).map((d) => d.mode)).toEqual(['source', 'source', 'source', 'convert', 'source'])
+    expect(start.q.totals.late).toBe(0)
+    const end = dueOf(t, t.shots.at(-1)!.first + t.shots.at(-1)!.outputs - 3)
+    const last = simulate(t, { cost: fast, events: [switchAt(end, { 4: { wants: 'convert', kind: 'pan' } })] })
+    expect(rulesOf(last)).toEqual([])
+    expect(last.q.switched.epoch).toBe(2)
+    expect(last.q.decisions.filter((d) => d.epoch === 2).map((d) => [d.shot, d.mode])).toEqual([[4, 'convert']])
+    expect(last.q.totals.late).toBe(0)
+    expect(last.q.free).toHaveLength(last.q.tune.slots)
+    const two = simulate(t, { cost: fast, events: [switchAt(mid1 - 1000, { 1: { wants: undefined, kind: undefined } }), switchAt(mid1 - 1000 + 1, { 1: { held: [200] } })] })
+    expect(rulesOf(two)).toEqual([])
+    expect(two.q.switched.epoch).toBe(3)
+    expect(madeOf(two, 1, 3).filter(([, , h]) => h).map(([k]) => k)).toEqual([200])
+    expect(madeOf(two, 1, 3).filter(([, , h]) => !h).every(([, kind]) => kind === 'pan')).toBe(true)
+    expect(two.q.totals.late).toBe(0)
+    expect(two.q.free).toHaveLength(two.q.tune.slots)
+  })
+})

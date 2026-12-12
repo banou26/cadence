@@ -135,6 +135,9 @@ export type Queue = {
   pending: QShot[]
   /** entries taken in their place, and kept for the next seek */
   entries: { taken: number, kept: number }
+  /** (flags1 F3) the last switch of the setting: the epoch its seek made, the totals then, and the latest output late
+   * since (a maximum, not a sum); the play's counts are those since it (`since`). Epoch 0: no switch yet. */
+  switched: { epoch: number, totals: Queue['totals'], latest: number }
 }
 
 export type Job =
@@ -266,7 +269,7 @@ export const queueOf = (t: Timeline, tune: Partial<Tune> = {}, costs: Costs = {}
     t, tune: { ...TUNE, ...tune }, costs: { ...costs }, measures: {}, epoch: 0, pictures: [], next: 0, low: 0, shot: 0,
     read: -1, from: 0, unreadable: new Set(), free: [], head: 0, count: 0, decisions: [], counts: new Map(),
     totals: { late: 0, dropped: 0, unreadable: 0, shown: 0, between: 0, passed: 0, latest: 0, made: 0, reads: 0, held: 0 }, seen: -1,
-    pending: [], entries: { taken: 0, kept: 0 },
+    pending: [], entries: { taken: 0, kept: 0 }, switched: { epoch: 0, totals: { late: 0, dropped: 0, unreadable: 0, shown: 0, between: 0, passed: 0, latest: 0, made: 0, reads: 0, held: 0 }, latest: 0 },
   }
   seek(q, 0)
   return q
@@ -290,6 +293,25 @@ export const seek = (q: Queue, ms: number) => {
   q.free = Array.from({ length: q.tune.slots }, (_, i) => q.tune.slots - 1 - i)
   q.shown = undefined
   q.seen = q.head - 1
+}
+
+/** A switch of the setting (flags1 A4): each shot of the timeline that is a record's shot (a gap is not) and each entry
+ * kept for the next seek made again from `of(its shot)`, in place (shot i stays shot i), then a seek to `ms` (the play
+ * head): every picture after it is of the new shots. The play's counts start again here (`since`); a seek the viewer
+ * makes after it does not restart them. */
+export const switchTo = (q: Queue, of: (s: Shot) => Shot, ms: number) => {
+  q.t.shots.forEach((s, i) => { if (s.entry) q.t.shots[i] = qshotOf(of(s.entry)) })
+  q.pending = q.pending.map((e) => qshotOf(of(e.entry!)))
+  seek(q, ms)
+  q.switched = { epoch: q.epoch, totals: { ...q.totals }, latest: 0 }
+}
+
+/** The play's counts since the last switch: the totals less those then (`latest` the latest since), and the decisions
+ * of its epoch on (the shot under the play head at the switch counted once). */
+export const since = (q: Queue) => {
+  const then = q.switched.totals
+  const totals = Object.fromEntries(Object.entries(q.totals).map(([k, v]) => [k, k === 'latest' ? q.switched.latest : v - then[k as keyof typeof then]])) as Queue['totals']
+  return { totals, decisions: q.switched.epoch ? q.decisions.filter((d) => d.epoch >= q.switched.epoch) : q.decisions }
 }
 
 /** The producer's projection: from now, the pictures of `list` made in order (each after the frames it reads, from
@@ -364,6 +386,7 @@ const resolve = (q: Queue, p: Picture, state: 'made' | 'missing' | 'dropped', c:
       n.late++
       q.totals.late++
       q.totals.latest = Math.max(q.totals.latest, by)
+      q.switched.latest = Math.max(q.switched.latest, by)
     }
   }
 }

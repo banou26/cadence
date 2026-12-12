@@ -5633,3 +5633,64 @@ runs; the integrated GPU's longest submit 53 to 55 ms.
 - STILL OPEN from the review, for step 8c: the fourth read makes a half luma for every frame outside the room (up to
   33 MB a range, and a luma pass nothing reads on the integrated GPU); an abandoned frame source is closed only when
   its range settles.
+
+## decide held to the landed converter's real runs under DEFAULT (real1, 2026-12-12, from 13:17 JST)
+
+Host code only, on the Mac, no card. The data: tools/analysis.py `policy` at the landed reference (b5ce0ca; src/cadence
+has not changed since), one file per moved attempt of runs 1898 to 1904,
+$CADENCE_POLICY_GOLDEN/real/<attempt>/policy-default.json (283 files, every one run under the landed DEFAULT: the
+five checks and the edge at skip, the edge from 8 px, own fill, the end hold off, the fallback over 0.5, held_run never,
+no drag_everywhere; asserted).
+
+WHAT IS HELD NOW. tests/gate/policy-real.ts reads a file into decide's inputs: the instants in order; between source
+frames the row's counts (made_up's per output numbers; the row's running values `torn twice` and `carried lasting` are
+not read, decide makes them on the outputs it shows); every output's edge as `Edge` (bare [most, count, the BLOCK's own
+depth], not `deepest`; pieces {side, depth, reading, mismatch}); each change [m, judged, taken back] as the pair
+(taken back, judged) at the output its call closes on (the first of frame m + 1 after two of frame m, a whole instant
+too: made_up's three outputs, evaluate.py 624-629); tau in codes, 0 where it is None (cli: `reader.tau or 0.0`; no file
+with tau None has a piece). made_up lists only the changes with something judged (`here[1]`), so a closing output with
+nothing judged has no pair, which decide reads as (0, 0) would read. A change with no closing output, or a row or edge
+at no instant, throws. tests/gate/policy-real.test.ts runs `decide({count, tau}, inputs, DEFAULT)` on all 283 (and the
+model's chooseOf) when CADENCE_POLICY_GOLDEN/real exists, a printed line otherwise; the reader's own case runs always.
+
+THE REASON LINES. The reference's `why` is [the order's line, then on a refusal `moved ruled out: <words>`, then the
+door line when a lasting drawing ruled it out]. The tab makes the second (decide's `lines[0]`, and `why` is
+`refused: <words>`) and the door line (`lines[1]`, DOOR). It does not make the first: it is cli._order's (every one of
+the 283 ends `one moving image`, asserted). No real run here has the door line (42 refusals, each two lines): the door
+line is held only by the hand cases.
+
+| of 283 | equal |
+|---|---|
+| the verdict | 283 |
+| the reason (`why`, and `lines` against the reference's lines after the order's) | 283 |
+| every held output: its instant, whether whole, its words, in order (2,585 in all, 2 at whole instants) | 283 |
+| `fell` against `fell back`, and the fallback's words | 283 |
+| `local`, and a second attempt made (two 'moved' among `attempts`) | 283 (62 with the second) |
+| every attempt wrote every output (no stop: no check at 'shot') | 283 |
+| the model (policy-model.ts chooseOf: verdict, lines, held with words, second attempt) | 283 |
+
+Asserted counts, as the lead's: 241 moved, holding 915 (changes 540, the edge 238, carried 86, stuck 48, a made-up blob
+3; by the reference's words and by decide's checks alike); 20 with the fallback's words (12 would convert, 8 have
+nothing to gain anyway, read on the same attempt); 22 with nothing to gain.
+
+DIFFERENCES: NONE in the decision; nothing in src/gate/policy.ts had to change but a doc line. Found on the way:
+- THE BARE DEPTH. policy.ts compares the third number of `Edge.bare` with the depth, as cli.edge does; its doc still
+  said "how deep they reach" (the deepest pixel, before 44701b4). Doc repaired (3a7792f): the block's own depth. The
+  data cannot tell the two apart: no output of the 283 has over 15 bare pixels in a square with the block under 8 px
+  and the deepest pixel at 8 or more (15 outputs with over 15 have depth and deepest unlike, none across 8). The
+  reader's case (no golden) holds it: a block 3 px deep beside a sliver 12 px deep is not held at 8 px. Reading
+  `deepest` instead is red there only.
+- The reader's mutants with the goldens: tau as 0 (260 of 283 equal), no pieces (260), the pair swapped (172), the
+  change one output late (222): all red; the model shares each, as it should (it reads the same inputs).
+- SEEN, NOT A DECISION MATTER, NOTHING CHANGED: in the written outputs' hashes, every held output of one frame has the
+  same bytes, but 11 held outputs in 5 shots (1900-163, 1901-35, 1901-479, 1901-502, 1904-827) are not the bytes of
+  the output written at their frame's whole instant (that one is shown, made by the render and made_up's guard; 495
+  held outputs are). Not judged here: the pixels are step 10's (out/agents/real1/written.py).
+
+STILL NOT HELD: the edge readings and the rows made on the tab's own frames (the card gives no edge reading yet); the
+real runs of other policies (only DEFAULT ran; TODAY's is held by gateOf on rows1's goldens, a check at 'shot', the end
+hold on, drag_everywhere and held_run have no real run); the door line and a stop on real data; the written pixels
+(the hashes are read by no test).
+
+RUNS (Mac, 13:23 JST): `npm run check` clean; `npx vp test run --project unit` 954 passed, 47 skipped; tests/gate with
+CADENCE_GOLDEN=out/agents/rows1-golden and CADENCE_POLICY_GOLDEN=out/agents/policy-golden 1,672 passed, 1 skipped.

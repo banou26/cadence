@@ -1,24 +1,55 @@
-# cadence web
+# Cadence in the browser
 
-The browser engine of cadence (24 fps anime to 60 fps) in WebGPU and WebCodecs, held to the Python reference in `../src` by golden cases the reference writes. `../DESIGN.md` is the contract.
+Cadence plays 24 fps anime at 60 fps with WebGPU and WebCodecs. It moves the picture between drawings while keeping the drawings on their original timing. Automatic conversion is limited to shots that move as one image. [DESIGN.md](../DESIGN.md) describes the converter and its checks.
 
-`npm ci --ignore-scripts`, then `npm test` (node only) and `npm run check`.
+## Play an episode
 
-`npm run test:gpu` runs the GPU tests in real Chrome inside a nested headless compositor (`rig/run.sh`): no window, no sound. It needs `CADENCE_OUT` (results, profiles, logs), and reads `CADENCE_GOLDEN` (the golden arrays) and `CADENCE_HOLD` (files whose presence forbids a run, `:` between). Chrome runs as a viewer's, without WebGPU developer features, unless `CADENCE_DEVELOPER=1`.
+1. In `web/`, run `npm ci --ignore-scripts` once and `npm run dev` to start the local player.
+2. Open [the player](http://127.0.0.1:4560/play/) in Chrome. Add `?power=low-power` to request the integrated GPU.
+3. Choose an `.mkv` file or drop it on the page. You can select its Cadence `.json` record at the same time. The name inside the record must match the video filename.
+4. Click **Play**. Space toggles playback when the focus is outside the controls. Drag the bar to seek. **Mute** and the volume slider control sound. At the end, **Play** starts again. Use **Open another video** to switch files.
 
-Golden arrays are not in git: `tools/golden.py` (the scout's) and `tools/record.py` (the render's records and moved shots) write them from the reference into `$CADENCE_GOLDEN`; the node tests that need them are skipped without it. `NOTES.md` holds what was measured.
+The picture follows the audio clock. If Chrome cannot decode the audio, the video plays silently and the status names the codec. After losing the GPU the player tries to restart at the current time.
 
-## The player: an episode played in your own Chrome
+## Choose how to handle wrong frames
 
-1. `cd web && npm ci --ignore-scripts` once, then `npm run dev` (the dev server on 127.0.0.1:4560).
-2. Open http://127.0.0.1:4560/play/ in Chrome (`?power=low-power` plays on the integrated GPU).
-3. Choose the episode's .mkv with the picker, or drop it on the page: its record is found by the file's name among `tests/golden/record-*.json` (or drop its record .json together with it).
-   With no record dropped and an oracle of the file in `tests/golden/oracle-*.json` (the reference episode's), the tab makes the record itself: the analyst starts when the file is opened and reads ahead of the play head, also while paused; a shot it has not finished in time plays at source timing, whole (a record dropped with the file is played as it is, and nothing is analysed).
-   What it analysed is kept in this browser (IndexedDB) for this file: a seek back, or the page opened again, converts it at once.
-   The player tells the analyst itself when to hold (its start, a seek, too little made ahead, or a loop over 25 ms a frame): the analysis never makes the picture late, and goes on where it stopped.
-4. Play and Pause (or Space), and the bar to seek to any time.
-   The sound plays after the click on Play (the browser's rule); Mute and the slider set its volume.
-   The picture follows the sound's clock; a sound this Chrome cannot decode is named in the line, and the episode plays silent.
-5. The line below counts the outputs due since the last seek or start: those on the screen (and of them, those due between two refreshes whose picture was on the screen anyway: a source frame lasts two or three outputs), those the display passed (made in time, replaced before it refreshed: only a display slower than 60 Hz passes any), those late (the latest, ms), the shots converted and those fallen back (and why), and the loop's ms of each 41.7 ms source frame; after a lost GPU the player starts again at its time by itself, and the line says so.
-   Before the sound: the analysis, its lead on the play head in seconds and the share of the file analysed, or `analysis: off, this GPU is too slow` where it ended itself.
-   It ends with the sound's codec, its lead on the picture in ms (median and 99%) and its underruns.
+The **Wrong frames** menu appears when the player has a record. With a record that includes measurements you can change the setting during playback or while paused. Cadence rebuilds the plan at the current time. It remembers the setting in this browser when local storage is available.
+
+| Setting | What plays |
+| --- | --- |
+| Skip wrong frames (recommended) | A flagged frame uses the nearest source picture. The other frames of the shot can still be converted. If over half of the in-between frames would be skipped, the shot plays at its original timing. |
+| Whole shot original if a frame is wrong | The entire shot stays original if any of its frames would be skipped. |
+| Converted wherever it can be, wrong frames shown | Flagged frames stay converted and can show artifacts. Shots with too much missing picture or no useful movement still play at the original timing. |
+| No conversion | The entire video plays at the original timing. |
+| Each check | Choose **Skip**, **Show** or **Whole shot original** separately for each of six checks. Set the edge depth from 1 to 32 px (default 8) and turn the limit on skipped frames on or off. |
+
+The **Carried drawing** check under **Each check** needs two frame pairs to reject a whole shot. The **Whole shot original if a frame is wrong** preset also catches isolated frames that this check would skip.
+
+**The record's own** appears for a record made with a different combination of checks. A record without usable measurements offers only its saved decisions and **No conversion**. The player can still show the original pictures at the frames marked for skipping.
+
+### What the numbers mean
+
+The first counts describe the plan for the available shots. **Frames skipped** counts replacements with source pictures. **Wrong frames shown** counts flagged pictures the chosen checks allow through. **Shots over the skip limit** counts whole shots kept at their original timing because too many frames would have been skipped.
+
+The following counts describe playback since the last setting change. A seek keeps these counts. **Shots the player kept original** lists conversions the player could not deliver in time or could not read. The line also distinguishes pictures the display passed between refreshes from pictures that were late, reports the work per 41.7 ms of source video and ends with audio timing and underruns.
+
+### Where the decisions come from
+
+A matching record selected with the video takes priority. Cadence reads it without running the analyst. With the reference episode alone the analyst reads ahead, finds cuts and uses the reference measurements for shots whose boundaries agree. It saves those entries in IndexedDB on this device for seeks and later viewings. A shot that arrives too late keeps its original timing until the next seek or setting change. The bars above and below the seek control show reference cuts and cuts found by the analyst.
+
+The page also knows a fixed record for the second sample episode. A file with no matching record or reference analysis plays as the original. The experimental `?shadow=1` mode compares the tab's own analysis with the reference. Its decisions do not change playback.
+
+## Verification
+
+Run the following from `web/` on the development machines. The GPU tests use real Chrome in a separate headless compositor on Linux with the audio output disabled.
+
+```sh
+cap=~/dev/agent/rigs/capped-run/capped.sh
+"$cap" -m 12 cadence-unit npm test -- --no-file-parallelism
+"$cap" -m 12 cadence-check npm run check
+"$cap" -m 12 cadence-gpu npm run test:gpu -- --no-file-parallelism
+```
+
+Set `CADENCE_OUT` to a fresh results directory for the GPU run. Set `CADENCE_VIDEO` to the reference video, `CADENCE_GOLDEN` to the reference arrays and `CADENCE_POLICY_GOLDEN` to the policy cases. Tests that need missing fixtures can be skipped. `CADENCE_HOLD` lists files that prevent a run, separated by `:`. The rig uses Chrome's normal WebGPU features unless `CADENCE_DEVELOPER=1` is set.
+
+[tools/golden.py](tools/golden.py) and [tools/record.py](tools/record.py) generate the reference data outside git. Use `record --readings` with a default run and its per-shot policy files to make a switchable record. The `case` command takes `--fill own` for the thin edge strips and defaults to `neighbour` for older comparisons. [tools/oracle.ts](tools/oracle.ts) adds the stages each shot reached in that run. [NOTES.md](NOTES.md) records the measurements.

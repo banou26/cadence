@@ -46,6 +46,15 @@ export const paintOn = async (g: Gpu) => {
     })
     src = read
     let through = -1, prepared = -1, previous = -1
+    const prime = async (k: number) => {
+      if (read !== src || k < shot.first || k >= shot.first + shot.outputs) return
+      const n = nearest(timeOf(k, [2, 5]) - a, m.count)
+      const next = requiredRange(n, m.count, through)
+      if (!next) return
+      const result = await read.range(a - data.base + next.first, a - data.base + next.last, 'card')
+      if (result.verdict !== 'frames') throw new Error('The player could not verify the pictures needed for this shot.')
+      through = next.last
+    }
     const draw = async (k: number) => {
       if (read !== src || k <= previous || k < shot.first || k >= shot.first + shot.outputs) return
       previous = k
@@ -53,12 +62,7 @@ export const paintOn = async (g: Gpu) => {
       const t = timeOf(k, [2, 5]) - a
       const n = nearest(t, m.count)
       if (!interval || interval.frame !== n + a) return
-      const next = requiredRange(n, m.count, through)
-      if (next) {
-        const result = await read.range(a - data.base + next.first, a - data.base + next.last, 'card')
-        if (result.verdict !== 'frames') throw new Error('The player could not verify the pictures needed for this shot.')
-        through = next.last
-      }
+      await prime(k)
       if (read !== src) return
       const plan = planOf(m, t)
       const encoder = g.device.createCommandEncoder()
@@ -76,7 +80,7 @@ export const paintOn = async (g: Gpu) => {
       if (g.uncaptured.length) throw new Error(g.uncaptured[0])
       return { ...interval, image: surface.transferToImageBitmap() }
     }
-    return { draw, close: () => { if (read === src) close() } }
+    return { prime, draw, close: () => { if (read === src) close() } }
   }
   return {
     begin,

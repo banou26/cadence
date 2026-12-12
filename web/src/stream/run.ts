@@ -91,7 +91,10 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
   }
   const render = task(async (s) => {
     const { time, epoch, rate } = clock
-    const plan = clock.playing ? plans.find((x) => x.end > time && x.start < time + Math.max(1, rate)) : undefined
+    // The portable decoder may need to walk a long way from the previous key frame. Fill its source
+    // textures early. Only the short display queue below can send pictures to the page.
+    const lead = Math.max(1, rate) * (s.planes ? 3 : 1)
+    const plan = clock.playing ? plans.find((x) => x.end > time && x.start < time + lead) : undefined
     if (current && (current.epoch !== epoch || current.plan !== plan)) {
       current.source.close()
       current = undefined
@@ -103,6 +106,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         const source = await painter.begin(s, plan.shot)
         if (!source) return
         current = { plan, epoch, k: firstDue(s, plan.shot, time), source }
+        if (plan.start > clock.time && clock.epoch === epoch) await source.prime(current.k)
       }
       const { shot } = plan
       while (current.k < shot.first + shot.outputs && !closed && clock.epoch === epoch) {

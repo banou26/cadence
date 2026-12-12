@@ -7,7 +7,7 @@ import { session } from '../../src/stream/run.ts'
 
 const mock = vi.hoisted(() => ({
   release: vi.fn(), scan: vi.fn(), open: vi.fn(), begin: vi.fn(), close: vi.fn(), paint: vi.fn(),
-  display: vi.fn(), destroyed: vi.fn(), draw: vi.fn(), device: vi.fn(), native: vi.fn(),
+  display: vi.fn(), destroyed: vi.fn(), draw: vi.fn(), device: vi.fn(), native: vi.fn(), prime: vi.fn(),
 }))
 
 vi.mock('../../src/device.ts', () => ({ open: mock.device }))
@@ -28,10 +28,10 @@ const fragment = (first: number, count: number): Input => ({
   type: 'fragment', data: Uint8Array.from({ length: count }, (_, i) => i + first).buffer,
 })
 const clock = (epoch: number, time: number, playing = true): Input => ({ type: 'clock', epoch, time, playing, rate: 1 })
-const setup = () => {
+const setup = (pts = start.pts) => {
   const sent: Output[] = []
   const run = session((message) => sent.push(message))
-  run.handle(start)
+  run.handle({ ...start, pts })
   return { ...run, sent, frames: () => sent.filter((m) => m.type === 'picture') }
 }
 
@@ -58,7 +58,7 @@ beforeEach(() => {
     },
   }))
   mock.paint.mockImplementation(async () => ({ begin: mock.begin, destroy: mock.display }))
-  mock.begin.mockImplementation(async () => ({ close: mock.close, draw: mock.draw }))
+  mock.begin.mockImplementation(async () => ({ close: mock.close, draw: mock.draw, prime: mock.prime }))
   mock.draw.mockImplementation(async (k: number) => ({
     from: k / 60, to: (k + 1) / 60, image: { close: vi.fn() },
   }))
@@ -112,6 +112,18 @@ it('closes an image that finished drawing after a seek and silences late errors 
   expect(mock.display).toHaveBeenCalledOnce()
   expect(sent.filter((m) => m.type === 'original')).toEqual([{ type: 'original', reason: 'primary error' }])
   expect(sent.filter((m) => m.type === 'received')).toHaveLength(1)
+})
+
+it('prepares the source before a shot and withholds the pictures until their display window', async () => {
+  const { handle, frames } = setup(-9.25)
+  handle(clock(1, 0))
+  handle(fragment(0, 73))
+  await vi.waitFor(() => expect(mock.prime).toHaveBeenCalledWith(0))
+  expect(mock.draw).not.toHaveBeenCalled()
+  expect(frames()).toHaveLength(0)
+  handle(clock(1, 0.70))
+  await vi.waitFor(() => expect(mock.draw).toHaveBeenCalled())
+  expect(mock.prime).toHaveBeenCalledOnce()
 })
 
 it('reports missing input or native planes without allocating a graphics device', async () => {

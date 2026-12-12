@@ -288,7 +288,7 @@ describe('the owner\'s page', () => {
       const line = await text()
       expect(errors).toEqual([])
       expect(line).toMatch(/late 0 /)
-      expect(line).toMatch(/shots converted 0, fallen back 0, /)
+      expect(line).toMatch(/shots converted 0 \(outputs held 0\), fallen back 0, /)
       expect(line).toMatch(/sound opus 48 kHz leads the picture by [\d.]+ ms \(99%: [\d.]+\), underruns 0$/)
     } finally {
       writeResult('page-plain.json', { seen, errors })

@@ -532,7 +532,7 @@ pixels, `blob`; `stuck`; `torn`, with a front torn at the frame's edge; a `carri
 back) has one of three values: `keep`, the output stays moved (the check is still read and reported); `skip`, the
 output is HELD, written as its nearest source frame, unmoved, to the bit (the frame a viewer sees at the nearest
 whole instant), the rest of the shot converted; `shot`, the shot plays as the original, as the bounds above say
-(the attempt stops at the first crossing). The command line of `convert` and of `cadence.episode`: `--faults
+(the attempt stops at the first crossing). The command line of `convert`, `evaluate`, `all` and `cadence.episode`: `--faults
 keep|skip|shot` sets every check, `--fault CHECK=VALUE` one, `--edge-depth N`, `--edge-fill own|neighbour`, `--end-hold
 on|off`, `--held-share`, `--today`. Two policies are named: TODAY (the edge `keep`, the five others `shot`, the
 neighbours' fill, the track going on past its knots) gives the converter of before 11 Dec to the bit (hold1, runs
@@ -542,8 +542,8 @@ a strip of a few rows at an edge is "BARELY noticeable": it stays moved), the ow
 the track going on past its end knots (held there, `--end-hold on`, a shot converted today is lost, 1903-477, and
 review-hp found it refuses four shots main converts when alone: hold1's `res/ends.md`), the fallback at half the
 outputs between source frames. Whatever the policy, nothing to gain and the share made up over the frame rule a shot
-out, and layered and planes attempts are gated as above. THE RECORD SAYS WHICH POLICY MADE IT: the episode's `run.json` and
-`convert`'s `summary.json` keep the policy (every check's value, the edge's depth, the fill, the end hold, the
+out, and layered and planes attempts are gated as above. THE RECORD SAYS WHICH POLICY MADE IT: the episode's
+`run.json` and `convert`'s `summary.json` keep the policy (every check's value, the edge's depth, the fill, the end hold, the
 fallback's share), and per shot with a moved attempt `shots.json` and `summary.json` keep its outputs held, their
 reasons and whether it fell back (`cli.held_of`). Under TODAY every output, mode and reason is main's to the bit; the
 record has more keys (the policy, `held`, `held why`, `fell back`) and no key of main's changes its value.
@@ -552,8 +552,8 @@ The edge of one output (`cli.edge`) is not continued where a BLOCK of bare pixel
 shot shows them within half a pixel: a strip pasted), over `cli.BARE` (15) of them in one 15 px square, reaches the
 edge's depth (`cli._bare`: the deepest bare pixel within such a square; a lone sliver deeper than every block is not
 counted), or where a frame that fills it at that depth or deeper sits over `cli.OFF` (1 px) off the frame it continues
-at the seam (`seam.Seam`, read
-only where the seam's mismatch at no shift is over the shot's noise: within the noise no line breaks). The edge is read
+at the seam (`seam.Seam`, read only where the seam's mismatch at no shift is over the shot's noise: within the noise no
+line breaks). The edge is read
 only where a check needs it: with the edge at `keep` (TODAY) neither the bare pixels nor the seam are read, and a
 conversion costs what it did before 11 Dec (review-ge measured TODAY at up to 1.54 times main's seconds, the whip pan
 1904-390, when they were read whatever the policy). A measurement asks for every reading explicitly (`choose`'s
@@ -567,18 +567,26 @@ the edge artifact isn't that bad"; the lead holds only what is far worse than th
 in 8 shots of the 193 converted before 11 Dec). The blind look of 12 Dec (`out/agents/sheets8/result.md`, 79 sheets,
 two lookers and a settler) found the noise term's drops right (33 pieces it drops: one mark at 2x only) and the level
 holding six plain faults (a pale 12 px corner block, a dark 18 row corner block, a 12 column stone column, a shield cut
-flat 10 rows up, twice; plain at 1:1 as main renders them), three faint ones at 1:1, four seen at 2x only and seven outputs that were clean (held for
-nothing); no number read at the edge separates the held faults from the held clean ones.
+flat 10 rows up, twice; plain at 1:1 as main renders them), three faint ones at 1:1, four seen at 2x only and seven
+outputs that were clean (held for nothing); no number read at the edge separates the held faults from the held clean
+ones.
 
 Where checks `skip`, the gate reads each output's row first, as if it were shown, then holds it or not, then writes it
 (`evaluate.made_up`'s `hold`; `cli._held`): a made up or stuck patch over 100, a tear over 64, or over 16 with one
 shown within a second, a held drawing carried over 50 (each output that carries it: one pair of frames cannot tell a
 hold from a redraw, and an output costs less than a shot), a front torn at the edge over 16. A check set to `shot`
-is asked of the same row before any hold. Motions taken back are read per change of source frame (`cli._taken`):
-in a shot whose share over every change, judged on the outputs as moved, is over 10% of at least 50, the shot is
-made again and each change with at least `cli.DRAG_JUDGED` (10) motions judged and over 10% of them taken back holds
-the in-between outputs of both its frames, so the picture steps as the source does there (`drag_everywhere` reads
-every shot so: off, since no look has judged a change taken back at 10% in a shot that converts today). With the
+is asked of the same row before any hold. Motions taken back are read per change of source frame (`cli._taken`), and
+with `dragged` at `skip` `choose` makes TWO attempts: the first reads no change alone (it holds only what the rows
+hold); only if it converts and its share over every change, judged on the outputs as moved, is over 10% of at least
+50 is the shot made again, and in the second each change with at least `cli.DRAG_JUDGED` (10) motions judged and over
+10% of them taken back holds the in-between outputs of both its frames, so the picture steps as the source does there
+(`made['local']`; `drag_everywhere` makes every shot's one attempt so: off, since no look has judged a change taken
+back at 10% in a shot that converts today). A change is judged once the first output of the frame after it is read,
+so `made_up` writes a frame's outputs only then (the write delay: a frame late; the last frame's at the shot's end),
+and holds them for it after their rows were read as shown (the running values are read again without them). The one
+pass of hold1's derivation (`ana/policy.py`, a policy derived from the level-free rows) is NOT this definition: it
+holds the changes from the start, so with `carried` at `shot` it converts 1899-692, 1901-335 and 1901-525, which the
+code refuses in its first attempt (carried lasting over 50 before any change is held; review-ge's real runs). With the
 ends held a change is judged only on a triple that starts at or after the first knot (before it the track holds,
 and the glide after it would read as taken back). A hold changes what is written, never what the gate reads: every
 change is judged on the outputs as moved, and the share made up over the frame (1%) is that of every output as moved

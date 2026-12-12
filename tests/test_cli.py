@@ -5,7 +5,7 @@ import weakref
 import math
 import subprocess
 from contextlib import contextmanager
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -88,6 +88,23 @@ def test_convert_moves_a_one_track_shot_and_writes_every_file(tmp_path, monkeypa
     assert summary['scores']['made up']['made up'] < 0.001 and 'classes' not in summary['scores']['made up']
     assert lines[0].startswith('shot: moved, moved ') and 'controls: whole t 0.00%, repetition 0.00%' in lines[0]
     assert json.loads((out / 'tracks.json').read_text())[1]['runs'][:2] == [[0, 0], [1, 1]]
+    # the record says which policy made it, and what the moved attempt held
+    assert summary['policy'] == asdict(cli.DEFAULT) and (summary['held'], summary['fell back']) == ([], False)
+
+
+def test_the_summary_says_the_policy_the_outputs_held_and_the_fallback(tmp_path, monkeypatch, run, device):
+    shot_folder = str(folder_of(to_u16(shot(pan(-4.0, 9), device)), tmp_path / 'pan'))
+    panning(monkeypatch)
+    today = json.loads((run('convert', shot_folder, '--today')[1] / 'summary.json').read_text())
+    assert today['mode'] == 'moved' and today['policy'] == asdict(cli.TODAY) and today['held'] == []
+    # the edge from 1 px holds the outputs past the last frame (the track goes on there): with no share left, the
+    # shot falls back, and the record keeps what it held
+    flags = ['--edge-depth', '1', '--held-share', '0']
+    fell = json.loads((run('convert', shot_folder, *flags)[1] / 'summary.json').read_text())
+    assert fell['mode'] == 'repeat' and fell['fell back'] and fell['held'] == [t for t in render.times(9) if t > 8]
+    assert fell['why'][-1] == 'moved ruled out: 2 of its 18 outputs between source frames held, over 0%'
+    assert all('that no frame of the shot shows' in w for w in fell['held why'])
+    assert fell['policy'] == asdict(replace(cli.DEFAULT, edge_deep=1, held_share=0.0))
 
 
 def test_a_conversion_that_changes_next_to_nothing_is_not_made(tmp_path, monkeypatch, run, device):

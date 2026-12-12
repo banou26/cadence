@@ -634,7 +634,8 @@ def convert_shot(frames: Tensor, instants: list[float], sink: Callable, clock: d
                  policy: 'cli.Policy | None' = None) -> dict:
     """Convert one shot (N, 3, H, W, `uint16` on the GPU) in the one mode `cli.choose` picks in 'auto', its outputs
     at `instants` (in the shot's frames) written through `sink` (as `cli.choose` takes it) as they are scored, and
-    say what was done: mode, why, the tracks in brief, the made up shares. `clock` gets the seconds per stage.
+    say what was done: mode, why, the tracks in brief, the made up shares, and of a moved attempt the outputs held,
+    their reasons and whether the shot fell back to the original (`cli.held_of`). `clock` gets the seconds per stage.
     `policy` (`cli.Policy`, by default `cli.DEFAULT`) says what a moved shot does with an output a check finds wrong.
 
     Layers are made `LONGEST` frames at a time. A shot too short for a track (`tracks.CHAIN` frames or fewer) or in
@@ -686,7 +687,7 @@ def _converted(frames: Tensor, instants: list[float], sink: Callable, clock: dic
         clock[stage] = clock.get(stage, 0.0) + spent
     made = plan.made or {}
     return info | {'mode': plan.mode, 'why': plan.why, 'holds still': round(evaluate.still_share(found), 4)} | {
-        k: made[k] for k in ('made up', 'moved', 'classes', 'held', 'held why') if k in made}
+        k: made[k] for k in ('made up', 'moved', 'classes') if k in made} | cli.held_of(plan)
 
 
 def _name(path: Path, start: float) -> str:

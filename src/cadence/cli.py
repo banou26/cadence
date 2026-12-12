@@ -6,7 +6,7 @@ import math
 import queue
 import statistics
 import time
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from fractions import Fraction
@@ -628,8 +628,9 @@ def _attempt(frames: Tensor, tracks: list[Track], mode: str, instants: list[floa
             clock['score'] += time.time() - start - (clock['render'] + clock['write'] - inner)
             if reader is not None:
                 made['edges'], made['tau'] = edges, reader.tau
-            wrong = (problem(made, pol) or edged() or (_fallback(made['held'], drawn, pol) if pol is not None else None)
-                     ) if check else None
+            wrong = (problem(made, pol) or edged()) if check else None
+            if check and not wrong and pol is not None and (wrong := _fallback(made['held'], drawn, pol)):
+                made['fell back'] = True
             if wrong or worst is None or made['made up'] > worst['made up']:
                 worst = made
             if wrong:
@@ -704,6 +705,15 @@ def choose(frames: Tensor, tracks: list[Track], mode: str = 'auto', instants: li
         del split
 
 
+def held_of(plan: Plan) -> dict:
+    """What the record keeps of a shot's moved attempt (the one written, or the one ruled out): the instants it held,
+    their reasons and whether the shot fell back to the original for them (`_fallback`); {} without a moved attempt."""
+    made = plan.made if plan.mode == 'moved' else plan.tried.get('moved')
+    if made is None or 'held' not in made:
+        return {}
+    return {'held': made['held'], 'held why': made.get('held why', []), 'fell back': bool(made.get('fell back'))}
+
+
 def line(summary: dict) -> str:
     """One line for a converted shot: the mode, the share of output pixels that moved, the made up shares with
     their controls and the flips; or plainly that the shot was not converted, and why."""
@@ -728,7 +738,8 @@ def convert(shot: str | Path, fps: Fraction = io.FPS_OUT, what: str = 'convert',
             count: int | None = None, lossless: bool = False, policy: Policy | None = None) -> tuple[dict, Path]:
     """Convert a shot folder in the mode `choose` picks. Writes into a new run folder `<shot>-<rate>.mp4`,
     `<shot>-<rate>-side-by-side.mp4` (plain repetition left, the conversion right, each labelled), tracks.json and
-    summary.json (mode, why, the share of output pixels that moved, the scores), and with `lossless` a 16 bit
+    summary.json (mode, why, the share of output pixels that moved, the scores, the policy, and of a moved attempt the
+    outputs held, their reasons and whether it fell back: `held_of`), and with `lossless` a 16 bit
     `.mkv` (about 14 MB an output frame at 1080 lines). Returns the summary and the folder."""
     frames = io.load_shot(shot, _device(), first, count)
     name = Path(shot).name
@@ -755,7 +766,8 @@ def convert(shot: str | Path, fps: Fraction = io.FPS_OUT, what: str = 'convert',
         scores['flips'] = evaluate.flips(frames, tracks, plan.split)
     summary = {'shot': name, 'frames': len(frames), 'fps': str(fps), 'mode': plan.mode, 'why': plan.why,
                'converted': plan.mode != 'repeat', 'moved': plan.made['moved'] if plan.made else 0.0,
-               'holds still': evaluate.still_share(tracks), 'tried': plan.tried, 'scores': scores}
+               'holds still': evaluate.still_share(tracks), 'tried': plan.tried, 'scores': scores,
+               'policy': asdict(DEFAULT if policy is None else policy)} | held_of(plan)
     (folder / 'tracks.json').write_text(json.dumps(tracks_json(tracks), indent=1) + '\n')
     (folder / 'summary.json').write_text(json.dumps(summary, indent=1) + '\n')
     return summary, folder

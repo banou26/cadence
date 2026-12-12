@@ -542,7 +542,11 @@ a strip of a few rows at an edge is "BARELY noticeable": it stays moved), the ow
 the track going on past its end knots (held there, `--end-hold on`, a shot converted today is lost, 1903-477, and
 review-hp found it refuses four shots main converts when alone: hold1's `res/ends.md`), the fallback at half the
 outputs between source frames. Whatever the policy, nothing to gain and the share made up over the frame rule a shot
-out, and layered and planes attempts are gated as above.
+out, and layered and planes attempts are gated as above. THE RECORD SAYS WHICH POLICY MADE IT: the episode's `run.json` and
+`convert`'s `summary.json` keep the policy (every check's value, the edge's depth, the fill, the end hold, the
+fallback's share), and per shot with a moved attempt `shots.json` and `summary.json` keep its outputs held, their
+reasons and whether it fell back (`cli.held_of`). Under TODAY every output, mode and reason is main's to the bit; the
+record has more keys (the policy, `held`, `held why`, `fell back`) and no key of main's changes its value.
 
 The edge of one output (`cli.edge`) is not continued where a BLOCK of bare pixels (past frame n, and no frame of the
 shot shows them within half a pixel: a strip pasted), over `cli.BARE` (15) of them in one 15 px square, reaches the

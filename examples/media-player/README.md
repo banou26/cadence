@@ -6,8 +6,11 @@ server-side video processing or lookup by filename is involved.
 
 ## Run the trial
 
-Use Node.js 22.12 or newer and npm. Run these commands in the example directory with the two package
-archives in `packages/`. The trial kit includes them.
+The trial kit includes a built player. In the example directory, run `node start.mjs` with Node.js 22.12
+or newer. No package installation is needed. Open the address it prints and press Ctrl+C to stop the
+local server. It serves only the built player. Your video stays in the browser.
+
+To edit the example, run these commands with the two package archives in `packages/`. The kit includes them.
 
 ```sh
 npm install --ignore-scripts

@@ -774,13 +774,16 @@ def convert(shot: str | Path, fps: Fraction = io.FPS_OUT, what: str = 'convert',
 
 
 def scores(frames: Tensor, tracks: list[Track], mode: str = 'auto', fps: Fraction = io.FPS_OUT,
-           estimate: Callable[[Tensor], list[Track]] | None = None) -> dict:
+           estimate: Callable[[Tensor], list[Track]] | None = None, policy: Policy | None = None) -> dict:
     """Every score of the mode `choose` picks, each next to its control: made up shares, flips (layers), held pairs
     (causal; for layers also the upper bound; plain repetition), the identity check and the dropped frame holdout
     with plain repetition. `estimate` (`tracks.estimate` by default) is called once more, on the even frames. A
-    dropped frame is rendered from the even frame before it, the one its judged pixels are read from."""
-    plan = choose(frames, tracks, mode, render.times(len(frames), io.FPS_IN, fps))
+    dropped frame is rendered from the even frame before it, the one its judged pixels are read from. `policy`
+    (`Policy`, by default DEFAULT) is the plan's, and a moved shot is rendered with its fill and end hold."""
+    policy = DEFAULT if policy is None else policy
+    plan = choose(frames, tracks, mode, render.times(len(frames), io.FPS_IN, fps), policy=policy)
     split, plan = plan.split, plan._replace(split=None)
+    drawn = policy if plan.mode == 'moved' else None
     out = {'mode': plan.mode, 'why': plan.why, 'tried': plan.tried, 'made up': plan.made}
     known = {len(frames): tracks}
     made = {}
@@ -792,13 +795,13 @@ def scores(frames: Tensor, tracks: list[Track], mode: str = 'auto', fps: Fractio
 
     def even_at(f: Tensor, tr: list[Track], t: float) -> Tensor:
         if len(f) not in made:
-            made[len(f)] = renderer(plan.mode, f, tr, layered(f, tr, plan.mode)[0])
+            made[len(f)] = renderer(plan.mode, f, tr, layered(f, tr, plan.mode)[0], policy=drawn)
         return made[len(f)](t, math.floor(t))
 
     if plan.mode == 'layers':
         out['flips'] = evaluate.flips(frames, tracks, split)
         out['held pairs, upper bound'] = evaluate.held_pairs(frames, tracks, predictor('layers', tracks, split))
-    out['identity'] = evaluate.identity(frames, tracks, renderer(plan.mode, frames, tracks, split))
+    out['identity'] = evaluate.identity(frames, tracks, renderer(plan.mode, frames, tracks, split, policy=drawn))
     out['dropped frames'] = evaluate.dropped(frames, once, even_at)
     out['dropped frames, repetition'] = evaluate.dropped(frames, once, lambda f, tr, t: f[math.floor(t)])
     del split, made
@@ -931,8 +934,10 @@ def main(argv: list[str] | None = None) -> None:
     e.add_argument('shot')
     e.add_argument('--fps', default=str(io.FPS_OUT))
     e.add_argument('--mode', default='auto', choices=('auto', *MODES))
+    policy_arguments(e)
     a = commands.add_parser('all', help='convert every shot folder under work/shots')
     a.add_argument('--fps', default=str(io.FPS_OUT))
+    policy_arguments(a)
     s = commands.add_parser('synth', help='score the converter on a synthetic shot against its truth')
     s.add_argument('scene')
     s.add_argument('--size', default='270x480')
@@ -946,13 +951,15 @@ def main(argv: list[str] | None = None) -> None:
         print(folder)
     elif args.command == 'evaluate':
         frames = io.load_shot(args.shot, _device())
-        results = scores(frames, tracks_.estimate(frames), args.mode, Fraction(args.fps))
-        _report(io.run_folder(Path(args.shot).name, 'evaluate', {'mode': args.mode, 'fps': args.fps}), results)
+        policy = policy_of(args)
+        results = scores(frames, tracks_.estimate(frames), args.mode, Fraction(args.fps), policy=policy)
+        _report(io.run_folder(Path(args.shot).name, 'evaluate', {'mode': args.mode, 'fps': args.fps,
+                                                                  'policy': asdict(policy)}), results)
     elif args.command == 'all':
         lines = []
         for shot in sorted(p for p in (io.ROOT / 'work' / 'shots').iterdir() if p.is_dir() and not p.is_symlink()):
             try:
-                summary, folder = convert(shot, Fraction(args.fps), 'all')
+                summary, folder = convert(shot, Fraction(args.fps), 'all', policy=policy_of(args))
                 lines.append(line(summary))
             except Exception as error:
                 lines.append(f'{shot.name}: FAILED, {type(error).__name__}: {error}')

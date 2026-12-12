@@ -1304,3 +1304,34 @@ def test_the_edge_reads_the_depth_of_the_bare_block_not_of_the_deepest_bare_pixe
     assert cli.edge(cli._bare(mask), [], 3.0, 2) is not None and cli.edge(cli._bare(mask), [], 3.0, 3) is None
     mask[:10, 101:103] = True  # 30 in a square: now a block 10 px deep
     assert cli._bare(mask) == (30, 110, 10) and '10 px deep' in cli.edge(cli._bare(mask), [], 3.0, 8)
+
+
+def test_evaluate_and_all_take_the_policy_flags_and_scores_render_with_the_policy(tmp_path, monkeypatch, device):
+    asked = []
+    monkeypatch.setattr(io, 'ROOT', tmp_path)
+    monkeypatch.setattr(io, 'load_shot', lambda *a: torch.zeros(1))
+    monkeypatch.setattr(tracks_, 'estimate', lambda f: [])
+    monkeypatch.setattr(cli, 'scores', lambda *a, policy=None, **k: asked.append(policy) or {'mode': 'repeat', 'why': []})
+    cli.main(['evaluate', 'shot', '--today', '--fault', 'blob=skip'])
+    assert asked == [replace(cli.TODAY, blob='skip')]
+    run = json.loads(next((tmp_path / 'out').glob('*-evaluate/run.json')).read_text())
+    assert run['settings']['policy'] == asdict(replace(cli.TODAY, blob='skip'))
+    (tmp_path / 'work' / 'shots' / 'a').mkdir(parents=True)
+    monkeypatch.setattr(cli, 'convert', lambda shot, fps, what, policy=None: asked.append(policy) or (
+        {'shot': 'a', 'mode': 'repeat', 'why': ['x']}, tmp_path))
+    cli.main(['all', '--faults', 'keep'])
+    assert asked[-1] == KEEP
+    # the scores' renders are the plan's: a moved shot with the policy's fill and end hold
+    monkeypatch.undo()
+    track = pan(-6.0, 9)
+    frames, tracks = to_u16(shot(track, device)), [still(9), track]
+    drawn, renderer = [], cli.renderer
+    monkeypatch.setattr(cli, 'renderer', lambda *a, **k: drawn.append(k.get('policy', a[5] if len(a) > 5 else None))
+                        or renderer(*a, **k))
+    monkeypatch.setattr(evaluate, 'dropped', lambda *a, **k: {})
+    monkeypatch.setattr(evaluate, 'held_pairs', lambda *a, **k: {})
+    monkeypatch.setattr(evaluate, 'identity', lambda frames, tracks, at: at(2.4))
+    policy = replace(cli.DEFAULT, ends=True)
+    out = cli.scores(frames, tracks, policy=policy)
+    assert out['mode'] == 'moved' and drawn[-1] == policy
+    assert torch.equal(out['identity'], render.at(frames, [track], 2, 2.4, ends=True, own=True))

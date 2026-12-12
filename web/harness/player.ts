@@ -2,6 +2,7 @@ import type { In, Out } from '../src/play/worker.ts'
 import type { Power } from '../src/device.ts'
 import type { Tune } from '../src/play/queue.ts'
 import type { Shot } from '../src/record/index.ts'
+import type { Values } from '../src/play/setting.ts'
 
 import { H, W } from '../src/host.ts'
 import { parse, stringify } from '../src/record/index.ts'
@@ -108,6 +109,10 @@ export type PlayPlan = {
   /** (held1) the record changed before it is played: the moved shot whose first frame is `a` holds the outputs `held`
    * (in the shot, 0 its first, at their own instants), or, with `repeat`, is not converted at all */
   edit?: { a: number, held?: number[], repeat?: boolean }
+  /** (flags1 F3) the page's values of the setting at the start, and switches of it while it plays: each once the media
+   * time reaches `at` (ms; looked at every 100 ms while one waits) */
+  values?: Values
+  switches?: { at: number, values: Values }[]
 }
 
 /** The record with `edit` made (PlayPlan.edit). */
@@ -149,7 +154,7 @@ export const playRun = async (plan: PlayPlan) => {
   const opened = c.until((m) => m.type === 'opened', 600_000)
   const given = plan.recordText ?? (plan.record ? await (await fetch(`/golden/${plan.record}`)).text() : recordEp)
   const record = plan.edit ? edited(given, plan.edit) : given
-  c.send({ type: 'open', url: `/golden/${plan.file ?? 'ep.mkv'}`, record, canvas, power: plan.power, tune: plan.tune, capture: plan.capture, every: 1000, rate: plan.rate }, canvas ? [canvas] : [])
+  c.send({ type: 'open', url: `/golden/${plan.file ?? 'ep.mkv'}`, record, canvas, power: plan.power, tune: plan.tune, capture: plan.capture, every: 1000, rate: plan.rate, ...(plan.values && { values: plan.values }) }, canvas ? [canvas] : [])
   const o0 = performance.now()
   const open = await opened as Extract<Out, { type: 'opened' }>
   const openMs = performance.now() - o0
@@ -178,6 +183,9 @@ export const playRun = async (plan: PlayPlan) => {
     return s
   }
   const seekResults: unknown[] = []
+  // the switches made: the media time asked and the one it was sent at
+  const switches = [...(plan.switches ?? [])]
+  const switched: { at: number, media: number }[] = []
   let stuck: string | undefined
   let latest: Stats['stats'] | undefined
   let pauseResult: unknown
@@ -257,11 +265,16 @@ export const playRun = async (plan: PlayPlan) => {
       }
     } else {
       for (;;) {
-        await sleep(500)
+        await sleep(switches.length ? 100 : 500)
         let s
         try {
           s = (await c.ask<Stats>({ type: 'stats' })).stats
           latest = s
+          while (switches.length && s.media >= switches[0]!.at) {
+            const w = switches.shift()!
+            c.send({ type: 'setting', values: w.values })
+            switched.push({ at: w.at, media: s.media })
+          }
           if (performance.now() - t0 - lastSample >= sampleEvery) { lastSample = performance.now() - t0; await sample() }
         } catch (error) {
           stuck = String(error)
@@ -277,8 +290,13 @@ export const playRun = async (plan: PlayPlan) => {
   }
   const soundEnd = speaker && { state: speaker.ctx.state, base: speaker.ctx.baseLatency, output: speaker.ctx.outputLatency, heard: speaker.heard() }
   let last: Stats
+  // the shots as they play at the end (flags1 F3)
+  let shots: Extract<Out, { type: 'plan' }>['plan'] | undefined
   try {
     if (stuck) throw new Error(stuck)
+    const planned = c.until((m) => m.type === 'plan', 30_000)
+    c.send({ type: 'plan', id: 1 })
+    shots = (await planned as Extract<Out, { type: 'plan' }>).plan
     last = await c.ask<Stats>({ type: 'stats' })
     samples.push({ wall: Math.round(performance.now() - t0), stats: last.stats })
     await c.ask({ type: 'close' })
@@ -289,5 +307,5 @@ export const playRun = async (plan: PlayPlan) => {
   }
   worker.terminate()
   await speaker?.close()
-  return { soundEnd, plan, stuck, openMs: Math.round(openMs), opened: open, blocks, final: last.stats, settled: last.settled, perShot: last.perShot, samples: samples.map((s) => ({ wall: s.wall, media: s.stats.media, head: s.stats.head, totals: s.stats.totals, share: s.stats.share, stages: s.stats.stages, sound: s.stats.sound?.clock, lag: s.stats.lag && { median: s.stats.lag.median, p99: s.stats.lag.p99, worst: s.stats.lag.worst } })), seeks: seekResults, pause: pauseResult, lost: c.lost, rebuilt: last.rebuilt, log: c.log }
+  return { soundEnd, plan, stuck, openMs: Math.round(openMs), opened: open, blocks, final: last.stats, settled: last.settled, perShot: last.perShot, samples: samples.map((s) => ({ wall: s.wall, media: s.stats.media, head: s.stats.head, totals: s.stats.totals, share: s.stats.share, stages: s.stats.stages, sound: s.stats.sound?.clock, lag: s.stats.lag && { median: s.stats.lag.median, p99: s.stats.lag.p99, worst: s.stats.lag.worst } })), seeks: seekResults, pause: pauseResult, lost: c.lost, rebuilt: last.rebuilt, log: c.log, switched, shots }
 }

@@ -1,13 +1,18 @@
 /// <reference types="node" />
 import type { Browser, Page } from 'playwright'
 
-import { existsSync, realpathSync } from 'node:fs'
+import type { Values } from '../src/play/setting.ts'
+
+import { existsSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { chromium } from 'playwright'
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test'
 
-import { NO_ADAPTER, NO_WEBGPU } from '../src/play/say.ts'
-import { rig, writeResult } from './rig.ts'
+import { timelineOf } from '../src/play/queue.ts'
+import { edgeLine, NO_ADAPTER, NO_WEBGPU } from '../src/play/say.ts'
+import { loaded, playOf, presetOf, settingLine, START, WORDS } from '../src/play/setting.ts'
+import { parse } from '../src/record/index.ts'
+import { call, openHarness, rig, writeResult } from './rig.ts'
 
 // The owner's page (/play/) where it cannot go on (band1): a browser with no WebGPU (the owner's Firefox on Linux), one
 // that gives no adapter, a file it cannot read, a record of another file. Each gets one plain sentence and no stack, and
@@ -21,7 +26,7 @@ beforeAll(async () => { if (have) browser = await chromium.connectOverCDP(rig().
 afterAll(async () => { if (have) await browser.close() })
 
 /** The page with `init` run before its script, the workers it makes counted (and ended when it ends them). */
-const open = async (init?: () => void) => {
+const open = async (init?: () => void, query = '') => {
   const p = await (browser.contexts()[0] ?? await browser.newContext()).newPage()
   await p.addInitScript(() => {
     const made: Worker[] = []
@@ -41,7 +46,7 @@ const open = async (init?: () => void) => {
     ;(window as unknown as { workers: unknown }).workers = { made: () => made.length, ended: () => ended }
   })
   if (init) await p.addInitScript(init)
-  await p.goto(`${rig().url}/play/?sink=none`)
+  await p.goto(`${rig().url}/play/?sink=none${query}`)
   await p.waitForFunction(() => document.readyState === 'complete')
   return p
 }
@@ -200,10 +205,10 @@ describe.skipIf(!have)('the owner\'s page where it cannot go on', () => {
       })
       await p.waitForTimeout(1500)
       await p.click('#toggle')
-      const line = await until(p, '#numbers', /outputs held 2\)/, 30_000)
+      const line = await until(p, '#numbers', /frames skipped 2\)/, 30_000)
       writeResult('page-held.json', { line })
-      expect(line).toMatch(/shots converted \d+ \(outputs held 2\), fallen back 0, /)
-      expect(line).toContain('record: run 1908-20261212-1315-mushoku-tensei-s2-01-0000-whole-episode-6ba9f99-default, made under the policy every check skip, the edge from 8 px, the original past 50% held; ')
+      expect(line).toMatch(/shots converted \d+ \(frames skipped 2\), fallen back 0, /)
+      expect(line).toContain('record: run 1908-20261212-1315-mushoku-tensei-s2-01-0000-whole-episode-6ba9f99-default, made with every check skip, the edge from 8 px, the shot original past 50% skipped; ')
       expect(line).toMatch(/late 0 /)
     } finally {
       await p.close()
@@ -221,4 +226,170 @@ describe.skipIf(!have)('the owner\'s page where it cannot go on', () => {
       await p.close()
     }
   })
+
+  // flags1 F3: the setting "Wrong frames" on the reference episode with its readings (tests/golden/record-ep-readings.json,
+  // run 1908 under the default: shot 45 skips its outputs 44 and 59, 225.9 and 226.1 s into the film), switched while
+  // the film plays: after each switch the shots as setting.ts decides them, the play's counts from the switch, late 0.
+  // The player's own fallbacks (behind: its timing) are its own, never compared with the setting's numbers
+  it('the setting switched while the film plays: skip, keep, whole, none and back; paused; the panel; kept across a reload; ?setting=', { timeout: 300_000 }, async () => {
+    const files = [realpathSync(`${GOLDEN}/ep.mkv`), READINGS]
+    const lines: Record<string, string> = {}
+    const p = await open()
+    try {
+      await p.evaluate(() => localStorage.removeItem('cadence-setting'))
+      await p.reload()
+      await p.waitForFunction(() => document.readyState === 'complete')
+      await give(p, files)
+      await until(p, '#numbers', /^ready$|outputs due/)
+      expect(await p.locator('#settingbox').isVisible()).toBe(true)
+      expect(await p.locator('#setting option').allTextContents()).toEqual(['skip', 'whole', 'keep', 'none', 'each'].map((v) => WORDS[v as keyof typeof WORDS]))
+      expect(await p.locator('#setting').inputValue()).toBe('skip')
+      expect(await p.locator('#each').isVisible()).toBe(true)
+      expect(await planOf(p)).toEqual(want(START))
+      await seekPage(p, 224_000)
+      await p.waitForTimeout(1500)
+      await p.click('#toggle')
+      lines.skip = await until(p, '#numbers', /frames skipped 2\)/, 30_000)
+      expect(lines.skip.startsWith(`${heading(START)}; `)).toBe(true)
+      expect(lines.skip).toMatch(/shots converted \d+ \(frames skipped 2\), fallen back \d+/)
+      await p.waitForTimeout(3000)
+      const before = dueIn(await text(p))
+      // keep: shot 45 converted whole, nothing skipped; the counts from the switch
+      for (const value of ['keep', 'whole', 'none'] as const) {
+        await p.selectOption('#setting', value)
+        const v = { ...START, value, ...presetOf(value) }
+        await until(p, '#numbers', new RegExp(`^${escape(heading(v))}; `), 10_000)
+        await p.waitForTimeout(2000)
+        lines[value] = await text(p)
+        expect(await planOf(p), value).toEqual(want(v))
+        expect(lines[value], value).toMatch(/\(frames skipped 0\), fallen back \d+/)
+        expect(lines[value], value).toMatch(/late 0 /)
+        expect(dueIn(lines[value]), value).toBeLessThan(before)
+        expect(JSON.parse((await p.evaluate(() => localStorage.getItem('cadence-setting')))!)).toMatchObject({ value })
+      }
+      expect(lines.none).toMatch(/shots converted 0 \(frames skipped 0\)/)
+      // back to skip, then the viewer's seek to 224 s: the counts go on (a seek is not a switch), the two skipped again
+      await p.selectOption('#setting', 'skip')
+      await until(p, '#numbers', new RegExp(`^${escape(heading(START))}; `), 10_000)
+      await p.waitForTimeout(1500)
+      expect(await planOf(p)).toEqual(want(START))
+      const due = dueIn(await text(p))
+      await seekPage(p, 224_000)
+      lines.back = await until(p, '#numbers', /frames skipped 2\)/, 30_000)
+      expect(dueIn(lines.back)).toBeGreaterThan(due)
+      expect(lines.back).toMatch(/late 0 /)
+      // paused: the switch made, the film stays paused where it was
+      await p.click('#toggle')
+      await p.waitForTimeout(800)
+      const at = await p.locator('#time').textContent()
+      await p.selectOption('#setting', 'keep')
+      await p.waitForTimeout(2500)
+      expect(await planOf(p)).toEqual(want({ ...START, value: 'keep', ...presetOf('keep') }))
+      expect(await p.locator('#toggle').textContent()).toBe('Play')
+      expect(await p.locator('#time').textContent()).toBe(at)
+      // the panel: touching it makes the value its own, from the acts it showed (keep's)
+      await p.click('#each summary')
+      await p.selectOption('#act-edge', 'skip')
+      const each: Values = { value: 'each', acts: { ...presetOf('keep')!.acts, edge: 'skip' }, deep: 8, fallback: false }
+      await p.waitForTimeout(1500)
+      expect(await p.locator('#setting').inputValue()).toBe('each')
+      expect(await planOf(p)).toEqual(want(each))
+      lines.each = await text(p)
+      expect(lines.each.startsWith(`${heading(each)}; `)).toBe(true)
+      // kept across a reload
+      await p.reload()
+      await p.waitForFunction(() => document.readyState === 'complete')
+      expect(loaded(await p.evaluate(() => localStorage.getItem('cadence-setting')))).toEqual(each)
+      await give(p, files)
+      await until(p, '#numbers', /^ready$|outputs due/)
+      expect(await p.locator('#setting').inputValue()).toBe('each')
+      expect(await planOf(p)).toEqual(want(each))
+    } finally {
+      writeResult('page-setting.json', { lines })
+      await p.close()
+    }
+    // ?setting= for this load only: the stored values stay
+    const q = await open(undefined, '&setting=none')
+    try {
+      await give(q, files)
+      await until(q, '#numbers', /^ready$|outputs due/)
+      expect(await q.locator('#setting').inputValue()).toBe('none')
+      expect(await planOf(q)).toEqual(want({ ...START, value: 'none' }))
+      expect(JSON.parse((await q.evaluate(() => localStorage.getItem('cadence-setting')))!)).toMatchObject({ value: 'each' })
+    } finally {
+      await q.evaluate(() => localStorage.removeItem('cadence-setting'))
+      await q.close()
+    }
+  })
 })
+
+const READINGS = join(import.meta.dirname, 'golden', 'record-ep-readings.json')
+const readings = parse(readFileSync(READINGS, 'utf8'))
+/** The shots as the player must play them under `v`: [first frame, wants, kind, held outputs (global)], gaps aside. */
+const want = (v: Values) => timelineOf({ ...readings, shots: playOf(readings, v).shots }).shots.filter((s) => !s.gap).map((s) => [s.a, s.wants, s.kind, [...(s.held ?? [])]])
+/** The line's start under `v`: the setting with its numbers for the whole record, then the edge strips. */
+const heading = (v: Values) => { const x = playOf(readings, v); return `${settingLine(readings, x.values, x.numbers)}; ${edgeLine(readings)}` }
+const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+const text = async (p: Page) => (await p.locator('#numbers').textContent()) ?? ''
+const dueIn = (line: string) => Number(/outputs due (\d+)/.exec(line)?.[1] ?? Number.NaN)
+const planOf = async (p: Page) => p.evaluate(() => (window as unknown as { cadencePage: { plan: () => Promise<unknown> } }).cadencePage.plan())
+const seekPage = async (p: Page, ms: number) => p.evaluate((to) => {
+  const bar = document.getElementById('seek') as HTMLInputElement
+  bar.value = String(to)
+  bar.dispatchEvent(new Event('change'))
+}, ms)
+
+// flags1 F3: the pictures after a switch, through the player's capture at a tenth of real time (as tests/held.gpu.test.ts
+// proves a held output's picture): from 222 s under one value, switched in shot 44 at 223.6 s, before any picture of
+// shot 45 (frames 5399 to 5517, outputs 13497 to 13793) is made. Under skip its outputs 44 and 59 are skipped: each must
+// be, to the bit, the picture of its frame when the shot is not converted (whole); every other output the pan keep makes.
+describe.skipIf(!have).for(['default', 'low-power'] as const)('the pictures after a switch of the setting, on %s', (power) => {
+  let page: Page
+  let close: () => Promise<void>
+  beforeAll(async () => { ({ page, close } = await openHarness()) })
+  afterAll(async () => close?.())
+
+  it('a skipped output is its frame\'s unconverted picture, every other output keep\'s pan; the shots as setting.ts decides', { timeout: 1_500_000 }, async () => {
+    const recordText = readFileSync(READINGS, 'utf8')
+    const first = 13497, count = 297, A45 = 5399
+    const window = { from: 222_000, seconds: 9, rate: 0.1, canvas: false, power, recordText }
+    const capture = { from: 225_100, to: 230_200 }
+    const value = (v: 'skip' | 'keep' | 'whole'): Values => ({ ...START, value: v, ...presetOf(v) })
+    type Run = { final: { errors: string[], totals: { late: number, dropped: number, held: number }, convertedAt: number[], switched: number }, settled: { longestSubmit: number }, switched: { at: number, media: number }[], shots: unknown }
+    const runs = { keep: ['skip', 'keep'], skip: ['keep', 'skip'], whole: ['skip', 'whole'] } as const
+    const out: Record<string, Run> = {}
+    for (const [label, [from, to]] of Object.entries(runs)) {
+      const l = `switch-${power}-${label}`
+      rmSync(join(rig().out, 'results', 'hash', l), { recursive: true, force: true })
+      out[label] = (await call(page, 'playRun', [{ ...window, capture: { ...capture, label: `hash/${l}` }, values: value(from), switches: [{ at: 223_600, values: value(to) }] }], 1_400_000)) as unknown as Run
+    }
+    writeResult(`page-switch-${power}.json`, Object.fromEntries(Object.entries(out).map(([k, r]) => [k, { final: { totals: r.final.totals, convertedAt: r.final.convertedAt, switched: r.final.switched, errors: r.final.errors }, settled: r.settled.longestSubmit, switched: r.switched }])))
+    for (const [label, r] of Object.entries(out)) {
+      expect(r.final.errors, label).toEqual([])
+      expect(r.switched, label).toHaveLength(1)
+      expect(r.switched[0]!.media, label).toBeLessThan(224_000)
+      expect(r.final.switched, label).toBeGreaterThan(1)
+      expect(r.shots, label).toEqual(want(value(label as 'skip' | 'keep' | 'whole')))
+      expect([r.final.totals.late, r.final.totals.dropped], label).toEqual([0, 0])
+      if (power === 'low-power') expect(r.settled.longestSubmit, label).toBeLessThan(100)
+    }
+    expect(out.keep!.final.convertedAt).toContain(A45)
+    expect(out.skip!.final.convertedAt).toContain(A45)
+    expect(out.whole!.final.convertedAt).not.toContain(A45)
+    const hashes = (label: string) => readdirSync(join(rig().out, 'results', 'hash', `switch-${power}-${label}`)).sort().map((f) => {
+      const [k0, k1, kind] = f.replace('.sha', '').split('-')
+      return { k0: Number(k0), k1: Number(k1), kind: kind!, sha: readFileSync(join(rig().out, 'results', 'hash', `switch-${power}-${label}`, f), 'utf8') }
+    })
+    const inShot = (x: { k0: number }) => x.k0 >= first && x.k0 < first + count
+    const keep = hashes('keep').filter(inShot), skip = hashes('skip').filter(inShot), whole = hashes('whole')
+    expect(keep.map((x) => x.kind)).toEqual(Array.from({ length: count }, () => 'pan'))
+    expect(skip).toHaveLength(count)
+    expect(skip.filter((x) => x.kind === 'source').map((x) => x.k0 - first)).toEqual([44, 59])
+    for (const x of skip) {
+      const there = x.kind === 'source' ? whole.find((y) => y.k0 <= x.k0 && x.k0 < y.k1)! : keep.find((y) => y.k0 === x.k0)!
+      expect([x.k0, there.kind === 'source' ? 'source' : 'pan', x.sha]).toEqual([x.k0, x.kind === 'source' ? 'source' : 'pan', there.sha])
+    }
+    expect([out.skip!.final.totals.held, out.keep!.final.totals.held, out.whole!.final.totals.held]).toEqual([2, 0, 0])
+  })
+})
+

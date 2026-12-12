@@ -160,6 +160,12 @@ export const player = async (o: Options) => {
   let ended = false
   let wake: (() => void) | undefined
   const sleep = () => new Promise<void>((r) => { wake = r })
+  const stopped = Promise.withResolvers<void>()
+  const stopProducer = () => {
+    stopped.resolve()
+    src.close()
+    wake?.()
+  }
   const errors: string[] = []
   const slowReads: number[][] = []
   // A lost device (the GPU process gone, or the device destroyed) ends the play: nothing more is made, shown or
@@ -168,7 +174,7 @@ export const player = async (o: Options) => {
   const gone = device.lost.then((x) => {
     if (closed) return undefined
     lost = `${x.reason}: ${x.message}`
-    wake?.()
+    stopProducer()
     return lost
   })
 
@@ -178,10 +184,12 @@ export const player = async (o: Options) => {
     try {
       got = await src.range(base + job.from, base + job.to)
     } catch (error) {
+      if (closed || lost) return
       errors.push(String(error))
       readDone(q, job, Array.from({ length: job.to - job.from + 1 }, (_, i) => job.from + i))
       return
     }
+    if (closed || lost) return
     const took = performance.now() - r0
     for (const key of ['decode', 'copy', 'check', 'wall', 'frames', 'reads'] as const) ms[key] += got.ms[key]
     if (kind) e.setColour(repairOf(kind))
@@ -303,7 +311,7 @@ export const player = async (o: Options) => {
     }
   }
   const produce = async () => {
-    await o.before
+    await (o.before && Promise.race([o.before, stopped.promise]))
     while (!closed && !lost) {
       const job = next(q, now())
       const was = working
@@ -521,6 +529,24 @@ export const player = async (o: Options) => {
     }
   }
 
+  let closing: Promise<void> | undefined
+  const close = async () => {
+    closed = true
+    out?.close()
+    if (!lost) stopProducer()
+    try {
+      await producing
+      await inflight
+      await captured
+    } finally {
+      for (const b of ring) b.destroy()
+      // the canvas of a lost device's player is the next player's
+      if (!lost) d?.unconfigure()
+      e.destroy()
+      device.destroy()
+    }
+  }
+
   return {
     play: () => { userPaused = false; if (!buffering) clock.run() },
     pause: () => { userPaused = true; clock.hold() },
@@ -566,20 +592,7 @@ export const player = async (o: Options) => {
     /** the context's time heard at a moment, or undefined while the page hears nothing */
     heard: (h: Heard | undefined) => sc?.heard(h),
     sound: soundInfo,
-    close: async () => {
-      closed = true
-      out?.close()
-      wake?.()
-      await producing
-      await inflight
-      await captured
-      src.close()
-      for (const b of ring) b.destroy()
-      // the canvas of a lost device's player is the next player's
-      if (!lost) d?.unconfigure()
-      e.destroy()
-      device.destroy()
-    },
+    close: () => closing ??= close(),
     duration: dueOf(t, outputs(t)),
     timeline: t,
   }

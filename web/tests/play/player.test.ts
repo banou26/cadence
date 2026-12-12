@@ -12,10 +12,14 @@ import { recordText } from '../cases.ts'
 // The real producer and refresh loop, with an instant decoder and a card that counts every read-back.
 const readBack = vi.fn(async () => new ArrayBuffer(4))
 const output = vi.fn((_plan: Plan) => undefined)
+const range = vi.fn(async () => ({ verdict: 'frames', ms: stages() }))
+const closeSource = vi.fn()
+const destroyDevice = vi.fn()
+let loss: ReturnType<typeof Promise.withResolvers<GPUDeviceLostInfo>>
 const nothing = () => undefined
 vi.mock('../../src/device.ts', () => ({
   open: async () => ({
-    device: { lost: new Promise(() => {}), queue: { onSubmittedWorkDone: async () => {} }, destroy: nothing },
+    device: { lost: loss.promise, queue: { onSubmittedWorkDone: async () => {} }, destroy: destroyDevice },
     uncaptured: [],
   }),
 }))
@@ -27,7 +31,7 @@ vi.mock('../../src/render/index.ts', () => ({
   engine: async () => ({ buffer: () => ({ destroy: nothing }), prepare: nothing, repeated: nothing, output, destroy: nothing }),
 }))
 vi.mock('../../src/source/index.ts', () => ({
-  frameSource: async () => ({ range: async () => ({ verdict: 'frames', ms: stages() }), close: nothing }),
+  frameSource: async () => ({ range, close: closeSource }),
 }))
 vi.mock('../../src/submit.ts', () => ({
   submitter: () => ({ group: async () => {}, readBack }),
@@ -38,6 +42,10 @@ let tick: () => void
 beforeEach(() => {
   readBack.mockClear()
   output.mockClear()
+  range.mockReset()
+  closeSource.mockReset()
+  destroyDevice.mockReset()
+  loss = Promise.withResolvers<GPUDeviceLostInfo>()
   vi.stubGlobal('VideoDecoder', { isConfigSupported: async () => ({ supported: true }) })
   vi.stubGlobal('requestAnimationFrame', (f: () => void) => { tick = f })
 })
@@ -48,6 +56,61 @@ const refresh = async () => {
   await new Promise((resolve) => setTimeout(resolve, 0))
   tick()
 }
+
+it('closing interrupts a blocked read before waiting for the producer and frees the device once', async () => {
+  const entered = Promise.withResolvers<void>()
+  const stuck = Promise.withResolvers<never>()
+  const cancel = () => stuck.reject(new DOMException('reader closed', 'AbortError'))
+  range.mockImplementationOnce(async () => { entered.resolve(); return stuck.promise })
+  closeSource.mockImplementation(cancel)
+  const p = await open()
+  await entered.promise
+  const closing = p.close()
+  try {
+    expect(closeSource).toHaveBeenCalledOnce()
+  } finally {
+    cancel()
+    await closing
+  }
+  await p.close()
+  expect(p.stats().errors).toEqual([])
+  expect(closeSource).toHaveBeenCalledOnce()
+  expect(destroyDevice).toHaveBeenCalledOnce()
+})
+
+it('losing the device releases the reader even before a new canvas is available', async () => {
+  const entered = Promise.withResolvers<void>()
+  const stuck = Promise.withResolvers<never>()
+  range.mockImplementationOnce(async () => { entered.resolve(); return stuck.promise })
+  closeSource.mockImplementation(() => stuck.reject(new DOMException('reader closed', 'AbortError')))
+  const p = await open()
+  try {
+    await entered.promise
+    loss.resolve({ reason: 'unknown', message: 'test' })
+    expect(await p.lost).toBe('unknown: test')
+    expect(closeSource).toHaveBeenCalledOnce()
+  } finally {
+    stuck.reject(new Error('cleanup'))
+    await p.close()
+  }
+  expect(p.stats().errors).toEqual([])
+  expect(closeSource).toHaveBeenCalledOnce()
+  expect(destroyDevice).toHaveBeenCalledOnce()
+})
+
+it('closing while the store has not answered needs no answer and never starts a read', async () => {
+  const store = Promise.withResolvers<void>()
+  const p = await player({ bytes: { size: 0, read: async () => new Uint8Array() }, record: recordText('ep-readings'), before: store.promise })
+  const closing = p.close()
+  try {
+    await refresh()
+    expect(destroyDevice).toHaveBeenCalledOnce()
+  } finally {
+    store.resolve()
+    await closing
+  }
+  expect(range).not.toHaveBeenCalled()
+})
 
 it('the record sets the edge fill for every plan, including the first trial and a change of setting', async () => {
   for (const record of ['ep', 'ep-readings']) {

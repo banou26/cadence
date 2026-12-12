@@ -6,10 +6,14 @@ import { chromium } from 'playwright'
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test'
 
 import { DETAIL_ROWS, TILES } from '../../src/gate/drag.ts'
+import { countsOf, ownOf } from '../../src/gate/card.ts'
+import { DEFAULT, decide } from '../../src/gate/policy.ts'
 import { H, W } from '../../src/host.ts'
 import { NEAR32 } from '../../src/render/host.ts'
 import { nearest } from '../../src/record/timeline.ts'
 import { rig, writeResult } from '../rig.ts'
+import { EDGE_SHOTS, haveCase } from '../cases.ts'
+import { REAL_GOLDEN, realInputs, realOf } from './policy-real.ts'
 import { DRAGGED, JUDGED } from '../../src/gate/moved.ts'
 import { flipLine, NEAR } from './drag-compare.ts'
 import { caseOf, GATE_CASES } from './gate-golden.ts'
@@ -84,6 +88,34 @@ it.for(['default', 'low-power'] as const)('the half pixel gap on every side on %
     strip(7), strip(8), strip(8), strip(7, W), strip(8, W), strip(0),
     strip(0), [15, H, 0], strip(7),
   ])
+})
+
+describe.skipIf(!EDGE_SHOTS.some(([set, n]) => haveCase(set, n))).for(['default', 'low-power'] as const)('the open edge on %s', (power) => {
+  it.for(EDGE_SHOTS)('%s %i against %s, every gap and every hold at three depths', { timeout: 1_800_000 }, async ([set, shot, name]) => {
+    const r = await page.evaluate(([p, s, n]) => window.gate.edgeCase(p, s, n), [power, set, shot] as const)
+    writeResult(`gate-edge-${name}-${power}.json`, r)
+    expect(r.uncaptured).toEqual([])
+    expect([r.stage, r.words, r.alive.left, r.alive.leftBytes]).toEqual(['judged', undefined, 0, 0])
+    const { count, tau, inputs } = realInputs(realOf(REAL_GOLDEN, name))
+    const { cost, reads } = r
+    expect(reads.map((x) => x.t)).toEqual(inputs.map((o) => o.t))
+    expect(reads.filter((x) => x.fault)).toEqual([])
+    expect(reads.map((x) => x.read.bare)).toEqual(inputs.map((o) => o.edge!.bare))
+    const measured = reads.map(({ t, read }) => ({
+      t, drag: read.drag, ...(t !== Math.floor(t) && { counts: countsOf(ownOf(read)) }),
+      edge: { bare: read.bare, pieces: [] },
+    }))
+    const bare = inputs.map((o) => ({ ...o, edge: { bare: o.edge!.bare, pieces: [] } }))
+    for (const edgeDeep of [5, 8, 12]) {
+      const policy = { ...DEFAULT, edgeDeep }
+      const want = decide({ count, tau }, bare, policy), got = decide({ count, tau }, measured, policy)
+      const summary = (d: typeof want) => [d.verdict, d.why, d.held.map((h) => [h.k, h.check, h.why])]
+      expect(summary(got), `${edgeDeep} px`).toEqual(summary(want))
+      if (edgeDeep === DEFAULT.edgeDeep) expect([r.verdict, r.why, r.held]).toEqual(summary(want))
+    }
+    console.log(`open edge ${name} on ${power}, ${cost.outputs} outputs, ${(cost.submits / cost.outputs).toFixed(3)} submits per output, ${(cost.cardMs / count).toFixed(2)} ms per frame, longest wait ${cost.longestWall.toFixed(2)} ms`)
+    if (power === 'low-power') expect(cost.longestWall).toBeLessThan(100)
+  })
 })
 
 const evaluate = async (power: string, name: string, compare = true, band?: number, bare = false) =>

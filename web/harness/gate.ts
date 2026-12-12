@@ -8,13 +8,15 @@ import type { Track } from '../src/record/track.ts'
 
 import { open } from '../src/device.ts'
 import { attempt } from '../src/gate/attempt.ts'
+import { DEFAULT } from '../src/gate/policy.ts'
 import { gateOn, MASK, windowMost } from '../src/gate/card.ts'
 import { HOLDS, movingOf } from '../src/gate/follows.ts'
 import { H, W } from '../src/host.ts'
 import { planOf } from '../src/render/host.ts'
 import { engine } from '../src/render/index.ts'
 import { curveOf } from '../src/record/track.ts'
-import { nearest } from '../src/record/timeline.ts'
+import { parseShot } from '../src/record/index.ts'
+import { instantsOf, nearest, stepOf } from '../src/record/timeline.ts'
 import { MADE_UP, madeUpAt, madeUpTrack, TWO, twoAt, twoTracks } from '../tests/gate/made-up.ts'
 import { RECORD, TILES } from '../src/gate/drag.ts'
 import { compareCall, GOLDEN_TILE } from '../tests/gate/drag-compare.ts'
@@ -311,6 +313,29 @@ export const attemptCase = async (power: Power, name: string, stop: boolean) => 
   }
 }
 
+/** Judge a moved render case on the same frames and track as tools/record.py. Keep every reading, including
+ * whole instants, so the policy can be checked at several depths from the same run. */
+export const edgeCase = async (power: Power, set: string, number: number) => {
+  const { g, table, costs, ledger } = await onCard(power)
+  const base = `/golden/cases/${set}/${number}`
+  const c = await json<{ record: unknown, fill: string, count: number }>(`${base}/case.json`)
+  if (c.fill !== 'own') throw new Error(`${set} ${number}: the case needs the frame's own edge`)
+  const record = parseShot(c.record, 0, [H, W])
+  const { tracks, lead, tau } = record.moved!
+  const instants = instantsOf(record.frames[0], record.first, record.outputs, stepOf([24000, 1001], [60000, 1001]))
+  const shot = { tracks, lead, tau, count: c.count, instants }
+  const seen = g.uncaptured.length
+  const { value: a, alive } = await watched(ledger, () => attempt({ g, source: 'reference', table }, shot, goldenFrames(base), {
+    stop: false, fill: 'own', costs, policy: DEFAULT,
+  }))
+  return {
+    info: g.info, stage: a.stage, verdict: a.verdict, why: a.why, words: a.words,
+    held: a.held?.map((h) => [h.k, h.check, h.why]),
+    reads: a.outputs.map((o) => ({ k: o.k, t: o.t, read: o.read, fault: o.fault })),
+    cost: a.cost, alive, uncaptured: g.uncaptured.slice(seen),
+  }
+}
+
 /** A made-up case of tests/gate/made-up.ts on `power` (every pass in bands of `band` rows when given): the first (one
  * track), or with `two` the second (two tracks at the frame's edge). Each output in a batch of its own, then its counts,
  * its bad, stuck and torn pixels, and its frame's strict, may and lone pixels of each moving track (by the track's
@@ -383,6 +408,6 @@ export const bareStrips = async (power: Power) => {
 }
 
 declare global {
-  interface Window { gate: { gateCase: typeof gateCase, attemptCase: typeof attemptCase, madeUp: typeof madeUp, bareStrips: typeof bareStrips } }
+  interface Window { gate: { gateCase: typeof gateCase, attemptCase: typeof attemptCase, edgeCase: typeof edgeCase, madeUp: typeof madeUp, bareStrips: typeof bareStrips } }
 }
-window.gate = { gateCase, attemptCase, madeUp, bareStrips }
+window.gate = { gateCase, attemptCase, edgeCase, madeUp, bareStrips }

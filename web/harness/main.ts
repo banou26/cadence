@@ -2,7 +2,7 @@ import type { Gpu, Power } from '../src/device.ts'
 
 import { bind, dispatch, open, pipeline, read, scoped, storage } from '../src/device.ts'
 import { pattern, planned, seekProbe } from './frames.ts'
-import { sourceLuma, sourceRun, sourceScout } from './source.ts'
+import { planeSamples, sourceLuma, sourceRun, sourceScout } from './source.ts'
 import { tabLuma } from './luma.ts'
 import { formats, rate, support, ways } from './probe.ts'
 import { play, renderCapture, renderOwn, renderTime } from './play.ts'
@@ -60,7 +60,7 @@ const trivial = async (power: Power, count = 1 << 20) => {
   })
 }
 
-const entries = { latencyRun, pauseHunt, soundJoins, soundProbe, soundRun, soundSamples, playRun, adapters, trivial, support, formats, rate, ways, scoutCase, scoutTable, tabLuma, seedsMaps, fftLines, seedsSurfaces, seedsPeaks, seedsZooms, seedsShot, seedsPass, seedsRanks, pattern, planned, seekProbe, sourceLuma, sourceRun, sourceScout, renderCase, renderFrames, renderCanvas, renderPositions, renderZoom, renderTab, renderTally, renderOwn, renderTime, play, renderCapture }
+const entries = { latencyRun, pauseHunt, soundJoins, soundProbe, soundRun, soundSamples, playRun, adapters, trivial, support, formats, rate, ways, scoutCase, scoutTable, tabLuma, seedsMaps, fftLines, seedsSurfaces, seedsPeaks, seedsZooms, seedsShot, seedsPass, seedsRanks, pattern, planned, seekProbe, planeSamples, sourceLuma, sourceRun, sourceScout, renderCase, renderFrames, renderCanvas, renderPositions, renderZoom, renderTab, renderTally, renderOwn, renderTime, play, renderCapture }
 
 declare global {
   interface Window {

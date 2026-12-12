@@ -4,9 +4,11 @@ import type { Row } from '../src/source/host.ts'
 
 import { open, read, storage } from '../src/device.ts'
 import { H, W } from '../src/host.ts'
+import { feedOfMkv, urlBytes } from '../src/play/mkv.ts'
 import { scout, unreadable } from '../src/scout/index.ts'
 import { lumaOf } from '../src/source/host.ts'
-import { stages } from '../src/source/decode.ts'
+import { frameReader, I420_BYTES, stages } from '../src/source/decode.ts'
+import { i420On } from '../src/source/i420.ts'
 import { frameSource } from '../src/source/index.ts'
 import { clipOf, judge, lcg, lookBack, thumbOf, truthOf, verdictOf } from './frames.ts'
 import { seedsRow } from './scout.ts'
@@ -20,6 +22,42 @@ const post = async (name: string, body: string) => {
 }
 
 const codecOf = (codec: string) => (codec === 'hevc' ? 'hev1.2.4.L120.B0' : 'avc1.640028')
+
+/** The checked native planes and the full RGBA16 words after conversion, hashed independently. */
+export const planeSamples = async (power: Power, file?: string, first = 0, count = 1) => {
+  const hash = async (data: BufferSource) =>
+    Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', data)), (x) => x.toString(16).padStart(2, '0')).join('')
+  const g = await open(power)
+  try {
+    const c = await i420On(g)
+    const frames: [number, string, string][] = []
+    const sample = async (n: number, pixels: Uint8Array) => {
+      const result = await read(g.device, c.convert(pixels), W * H * 8)
+      frames.push([n, await hash(pixels as BufferSource), await hash(result)])
+    }
+    try {
+      if (!file) {
+        const pixels = new Uint8Array(I420_BYTES)
+        for (let i = 0; i < pixels.length; i++) pixels[i] = ((i * 53) ^ (i >> 2) ^ (i >> 9) ^ (i >> 17) ^ 121) & 255
+        await sample(0, pixels)
+      } else {
+        const feed = await feedOfMkv(await urlBytes(`/golden/${file}`), [24000, 1001], 'prefer-software')
+        const src = frameReader(feed, {}, 'i420')
+        try {
+          const got = await src.range(first, first + count - 1, sample)
+          if (got.verdict !== 'frames') throw new Error(`I420 read refused at ${got.failed.join(', ')}`)
+        } finally {
+          src.close()
+        }
+      }
+    } finally {
+      c.destroy()
+    }
+    return { frames: frames.sort(([a], [b]) => a - b), uncaptured: [...g.uncaptured] }
+  } finally {
+    g.device.destroy()
+  }
+}
 
 /** A clip of the harness as the demuxer would hand it to the source. */
 export const feedOf = async (name: string, accel: HardwareAcceleration): Promise<Feed> => {

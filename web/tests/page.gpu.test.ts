@@ -502,8 +502,10 @@ describe.skipIf(!have).for(['default', 'low-power'] as const)('the pictures afte
     })
     const inShot = (x: { k0: number }) => x.k0 >= first && x.k0 < first + count
     const keep = hashes('keep').filter(inShot), skip = hashes('skip').filter(inShot), whole = hashes('whole')
-    expect(keep.map((x) => x.kind)).toEqual(Array.from({ length: count }, () => 'pan'))
-    expect(skip).toHaveLength(count)
+    const indexes = Array.from({ length: count }, (_, k) => first + k)
+    expect(keep.map((x) => x.k0)).toEqual(indexes)
+    expect(skip.map((x) => x.k0)).toEqual(indexes)
+    expect(keep.every((x) => x.kind === 'pan')).toBe(true)
     expect(skip.filter((x) => x.kind === 'source').map((x) => x.k0 - first)).toEqual([44, 59])
     for (const x of skip) {
       const there = x.kind === 'source' ? whole.find((y) => y.k0 <= x.k0 && x.k0 < y.k1)! : keep.find((y) => y.k0 === x.k0)!
@@ -512,4 +514,3 @@ describe.skipIf(!have).for(['default', 'low-power'] as const)('the pictures afte
     expect([out.skip!.final.totals.held, out.keep!.final.totals.held, out.whole!.final.totals.held]).toEqual([2, 0, 0])
   })
 })
-

@@ -1,4 +1,7 @@
 import type { Power } from '../src/device.ts'
+import type { Costs } from '../src/gate/card.ts'
+import type { Shot } from '../src/record/index.ts'
+import type { Kind } from '../src/source/index.ts'
 
 import { bind, open, pipeline, storage, uniform } from '../src/device.ts'
 import { f16bits, H, W } from '../src/host.ts'
@@ -6,8 +9,9 @@ import { feedOfMkv, urlBytes } from '../src/play/mkv.ts'
 import { scout } from '../src/scout/index.ts'
 import { GAIN, rowOf, UNIT } from '../src/source/host.ts'
 import { frameSource } from '../src/source/index.ts'
-import { shadowOn } from '../src/analyse/shadow.ts'
-import { outputsIn } from '../src/record/index.ts'
+import { gateShot, shadowOn } from '../src/analyse/shadow.ts'
+import { DEFAULT } from '../src/gate/policy.ts'
+import { outputsIn, parse, policyBack, stringify } from '../src/record/index.ts'
 import { instantsOf, stepOf } from '../src/record/timeline.ts'
 import arithmetic from '../src/wgsl/arithmetic.wgsl?raw'
 import luma32Wgsl from '../src/wgsl/luma32.wgsl?raw'
@@ -169,6 +173,60 @@ const shadowGate = async (power: Power, file: string, a: number, b: number, fram
   }
 }
 
+/** Run the tab's gate on its own decode with the record's tracks and noise threshold held fixed. The input is a
+ * version 2 record restricted to the attempts of interest. No result is published to the player. */
+export const recordGate = async (power: Power, file: string, json: string) => {
+  const record = parse(json)
+  const step = stepOf(record.fpsIn, record.fpsOut)
+  const feed = await feedOfMkv(await urlBytes(`/golden/${file}`), record.fpsIn, 'prefer-hardware')
+  const g = await open(power)
+  try {
+    const costs: Costs = {}
+    const shots: Shot[] = []
+    const results = []
+    let sink: ((n: number, rgba: GPUBuffer, kind: Kind) => void) | undefined
+    const src = await frameSource(g, feed, { luma: false, onCard: (n, rgba, kind) => sink?.(n, rgba, kind) })
+    const read = async (first: number, last: number, each: NonNullable<typeof sink>) => {
+      sink = each
+      try {
+        return (await src.range(first, last, 'card')).verdict === 'frames'
+      } finally {
+        sink = undefined
+      }
+    }
+    try {
+      for (const { frames, first, outputs, moved, tried } of record.shots) {
+        const ref = moved ?? tried
+        if (!ref) throw new Error(`no reference tracks at ${frames[0]}`)
+        const a = frames[0] + record.media.first
+        let kind: Kind | undefined
+        if (!await read(a, a, (_n, _rgba, k) => { kind = k }) || !kind) {
+          results.push({ frames, end: 'unreadable', why: 'could not read the first frame' })
+          continue
+        }
+        const { tracks, lead, tau } = ref
+        const { entry, ...result } = await gateShot({
+          g, count: frames[1] - frames[0] + 1, first: a, m: { tracks, lead, tau, kind }, costs, read,
+          ask: {
+            span: { frames, first, outputs }, instants: instantsOf(frames[0], first, outputs, step),
+            inTime: () => true, due: () => true, room: () => () => {},
+          },
+          wanted: () => true, abandon: src.close,
+        })
+        results.push({ frames, ...result })
+        if (entry) shots.push(entry)
+      }
+    } finally {
+      src.close()
+    }
+    const made = { by: 'tab' as const, commit: 'harness', run: 'record tracks' }
+    const measured = stringify({ ...record, made, policy: policyBack(DEFAULT), attempts: shots.length, shots })
+    return { power, info: g.info, file, results, measured, uncaptured: [...g.uncaptured] }
+  } finally {
+    g.device.destroy()
+  }
+}
+
 /** (wire3, the review of 5c6c457, 10) a shot of 241 frames given to the shadow's judge (made up: no frame of it read,
  * its scout's kept cells counted as they are let go): `long`, nothing linked, every cell let go. */
 const shadowLong = async (power: Power, frames: number) => {
@@ -273,7 +331,7 @@ const roundTrips = async (power: Power, n: number) => {
 }
 
 declare global { interface Window { shadow: Record<string, (...a: never[]) => unknown> } }
-window.shadow = { shadowTab, shadowLong, shadowShots, roundTrips, shadowGate }
+window.shadow = { shadowTab, shadowLong, shadowShots, roundTrips, shadowGate, recordGate }
 const info = document.createElement('pre')
 info.textContent = 'shadow: window.shadow.shadowTab(power, file, a, b)'
 document.body.append(info)

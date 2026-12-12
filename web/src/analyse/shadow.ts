@@ -106,7 +106,8 @@ export type GateEnd = 'judged' | 'behind' | 'deadline' | 'left' | 'failed' | 'un
  * end, verdict and words (`why`: 'moved', `refused: <the reference's words>`, or `not judged: <words>`); under the
  * policy (src/gate/policy.ts DEFAULT) every output held with its instant, check and words, and whether it fell back;
  * the outputs scored, those of them with a row (between source frames) and every output between source frames up to
- * the stop, as counts; the kind of the frames it read; its moving tracks and the source frames read with a proof; the
+ * the stop, as counts; the third read's kind (every frame of the fourth read was of it when `judged`: a frame of
+ * another ends the gate as `kind`); its moving tracks and the source frames read with a proof; the
  * float32 frames of room it asked; its bytes estimated before it ran and reported after; what it cost. */
 export type Gated = {
   end: GateEnd, verdict: 'moved' | 'repeat', why: string,
@@ -281,7 +282,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
   }
   const source = async () => live?.src ?? await openSource()
   await openSource()
-  // (step 8b) the gate's measured costs on this device, kept across its attempts
+  // (step 8b) the gate's measured costs on this device, kept across its attempts (returned: a test reads it)
   const costs: Costs = {}
   let longestGpu = 0
   // (wire3, cut 3) the evidence's slowest ms a row of each kind, kept for the shadow's life (each shot measured it again)
@@ -560,6 +561,6 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
     unit.destroy()
     for (const r of rows.values()) r.destroy()
   }
-  return { judge, luma32, destroy }
+  return { judge, luma32, destroy, costs }
 }
 export type Shadow = Awaited<ReturnType<typeof shadowOn>>

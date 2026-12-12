@@ -191,7 +191,7 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
     add()
     return r
   }])) as unknown as TrackOps<number>
-  const destroy = () => { for (const b of [parts, mask, maps.a, maps.b, q4.a, q4.b]) b.destroy(); al.destroy() }
+  const destroy = () => { settle(); for (const b of [parts, mask, maps.a, maps.b, q4.a, q4.b]) b.destroy(); al.destroy() }
   return { ops: timedOps, stats, align: al, destroy }
 }
 

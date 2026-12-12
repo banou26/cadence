@@ -156,6 +156,7 @@ type GateResult = {
   instants: number[], uncaptured: string[], wall: number,
   judged: { stage: string, reason: string, kind?: unknown, lead?: number, tau?: number, shares?: number[], gate?: Gate },
   room: { frames: number, before: number, dropped: number, alive: number, given: number, left?: string[] }[], alive: { before: number, peak: number, left: number, leftBytes: number, what: string[] },
+  costs: string[],
 }
 describe.skipIf(!have).for(['default', 'low-power'] as const)('(step 8b) the gate in the shadow on %s', (power) => {
   for (const [name, a, b] of GATED) {
@@ -166,7 +167,7 @@ describe.skipIf(!have).for(['default', 'low-power'] as const)('(step 8b) the gat
       const j = r.judged, gt = j.gate
       const c = gt?.cost
       console.log(`gate ${name} on ${power}: order ${j.stage} (${j.reason}); gate ${gt?.end}: ${gt?.verdict}: ${gt?.why}; the reference: ${ref.mode}${ref.reason ? ` (${ref.reason})` : ''}; held ${gt?.held.length} (${[...new Set(gt?.held.map((h) => h.check))].join(' ')}), fell ${gt?.fell}; outputs ${gt?.outputs}, between source frames ${gt?.between}, rows ${gt?.rows}; moving ${gt?.moving}, frames with a proof ${gt?.proofs}; room ${gt?.room} float32 frames (${r.room.map((x) => `alive before ${x.before}, let go ${x.dropped}, alive when it allocated ${x.alive}, given back ${x.given}`).join('; ')}); bytes estimated ${gt?.bytes.estimate}, reported ${gt?.bytes.reported} (engine ${c?.engineBytes}, card ${c?.cardBytes}); the device's bytes before the judge ${r.alive.before}, at most during it ${r.alive.peak}, left ${r.alive.left} (${r.alive.leftBytes} bytes); awaited submits ${c?.submits} (${c ? (c.submits / Math.max(1, c.outputs)).toFixed(3) : '-'} an output), batches ${c?.batches}, proofs ${c?.proofs}, calls ${c?.calls}, ranges ${c?.ranges} of ${c?.frames} frames; card ${c?.cardMs.toFixed(1)} ms, gate wall ${c ? (c.wallMs / 1000).toFixed(1) : '-'} s (${c ? (c.wallMs / (b - a + 1)).toFixed(1) : '-'} ms a frame), the judge ${(r.wall / 1000).toFixed(1)} s; longest submit ${c?.longestWall.toFixed(1)} ms (card ${c?.longestGpu.toFixed(1)})`)
-      console.log(`gate ${name} on ${power}: left by the judge: ${JSON.stringify(r.alive.what)}; left by the gate: ${JSON.stringify(r.room.map((x) => x.left))}`)
+      console.log(`gate ${name} on ${power}: left by the judge: ${JSON.stringify(r.alive.what)}; left by the gate: ${JSON.stringify(r.room.map((x) => x.left))}; the device's costs: ${r.costs.length} kinds`)
       expect(r.uncaptured).toEqual([])
       expect(j.stage).toBe('moved')
       expect(gt).toBeDefined()
@@ -184,9 +185,12 @@ describe.skipIf(!have).for(['default', 'low-power'] as const)('(step 8b) the gat
       expect(gt!.bytes.reported).toBe(gt!.bytes.estimate)
       expect(gt!.room).toBe(Math.ceil(gt!.bytes.estimate / F32))
       expect(r.room.map((x) => [x.frames, x.given])).toEqual([[gt!.room, 1]])
-      // nothing the gate made left alive when it gave its room back (the judge's linking leaves its last 48-byte
-      // uniforms of src/link/tracks.ts `params`, which its destroy never settles: printed above, not the gate's)
+      // nothing the gate made left alive when it gave its room back; (the review of 8b) nothing the judge made left
+      // once the shadow is let go (src/link/tracks.ts settles its last uniforms)
       expect(r.room.map((x) => x.left)).toEqual([[]])
+      expect(r.alive.what).toEqual([])
+      // (the review of 8b, 7) the gate's card learned into the costs the shadow keeps for its device
+      expect(r.costs.length).toBeGreaterThan(0)
       if (power === 'low-power') expect(c!.longestWall).toBeLessThan(100)
     })
   }

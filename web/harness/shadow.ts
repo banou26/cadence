@@ -157,10 +157,13 @@ const shadowGate = async (power: Power, file: string, a: number, b: number, fram
     })
     const wall = performance.now() - t0
     free()
+    // (the review of 8b, 7) the costs the shadow keeps for its device: its gate's card learned into them
+    const costs = Object.keys(sh.costs)
+    // what the judge left made once the shadow is let go (its frame source's buffers are its own until then)
+    sh.destroy()
     const left = [...ledger.live.keys()].filter((x) => !before.live.has(x))
     const alive = { before: before.bytes, peak: ledger.peak, left: left.length, leftBytes: left.reduce((t, x) => t + ledger.live.get(x)!, 0), what: left.map((x) => ledger.what.get(x)!) }
-    sh.destroy()
-    return { power, info: g.info, file, a, b, instants, judged, room, alive, passes, wall, uncaptured: [...g.uncaptured] }
+    return { power, info: g.info, file, a, b, instants, judged, room, alive, costs, passes, wall, uncaptured: [...g.uncaptured] }
   } finally {
     g.device.destroy()
   }

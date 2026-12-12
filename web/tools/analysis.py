@@ -123,7 +123,9 @@ output and no verdict), every written output hashed. Into <out dir>/gate/<run>-<
 `case.json`: the policy (its name and every field), the instants, and
 - `level-free`: the shot's noise `tau` (codes, as the seam reads it; None when no fill piece was read); every output's
   row as moved, shown or held (made_up's rows, a held one with its `why`; floats also as float.hex under `hex`), in
-  time order; per output
+  time order (the rows are made_up's own, but their running `torn twice` and `carried lasting` count the outputs
+  SHOWN under the policy that ran, and the rows stop where a check at `shot` stops the attempt: those two keys and
+  where the rows end are that policy's, not level-free); per output
   between and at whole instants, its edge reading (`bare`: the bare block's most pixels in a 15 px square, their count,
   the block's depth, and the deepest bare pixel of the whole output, `deepest`; `pieces`: every fill piece's frame m,
   side 0 to 3 for left, right, top, bottom, start along the seam, depth, reading in px, None where it reads nothing,
@@ -1656,7 +1658,7 @@ def policy_case(src: str, commit: str, out: str, run: str, argv: list[str]) -> N
         assert len(deepest) == len(edges), (case, len(deepest), len(edges))
         held = dict(zip(made['held'], made.get('held why', [])))
         rows = sorted(made['frames'] + made.get('held rows', []), key=lambda r: r['t'])
-        why = plan.why[-1] if plan.mode == 'repeat' else None
+        why = next((w for w in reversed(plan.why) if w.startswith('moved ruled out: ')), None)
         doc = {'commit': commit, 'run': Path(run).name, 'shot': s['shot'], 'frames': [a, b], 'count': len(frames),
                'policy': {'name': name, **dataclasses.asdict(policy)},
                'instants': own, 'instants hex': [t.hex() for t in own],

@@ -1,7 +1,7 @@
 /// <reference types="node" />
 import type { Browser, Page } from 'playwright'
 
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { chromium } from 'playwright'
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test'
@@ -52,15 +52,17 @@ describe.skipIf(!have)('the shadow\'s longest shot, through its judge', () => {
 })
 
 describe.skipIf(!have).for(['default', 'low-power'] as const)('the shadow on %s', (power) => {
-  it('shot 204: the float32 luma, the tracks, tau and the order: on to the moved attempt', { timeout: 600_000 }, async () => {
+  // (slice 6, step 8b) the order's provisional bands (shadow.ts ORDER_BANDS, share 0.2%) refuse it on the tab's own
+  // numbers: its share 0.31% lies within 0.2% of 0.5%
+  it('shot 204: the float32 luma, the tracks, tau and the order: moved, refused within the share\'s band', { timeout: 600_000 }, async () => {
     const r = await shadowTab(power, 20782, 20795)
     writeResult(`shadow-204-${power}.json`, r)
     expect(r.uncaptured).toEqual([])
     expect(r.frames).toBe(14)
     expect(r.lumaOff).toBe(0)
     const j = r.judged
-    expect(j.stage).toBe('moved')
-    expect(j.reason).toMatch(/^0\.\d\d% of the frame holds still, under 0\.5%: one moving image$/)
+    expect(j.stage).toBe('band')
+    expect(j.reason).toMatch(/^within 0\.2% of 0\.5%: 0\.\d\d% of the frame holds still, under 0\.5%: one moving image$/)
     expect(j.tracks.map((t) => t.model)).toEqual(['identity', 'translation'])
     expect(Math.abs(j.tracks[1]!.support - 0.0978)).toBeLessThanOrEqual(0.002)
     expect(j.tracks[1]!.holds).toBe(12)
@@ -132,4 +134,60 @@ describe.skipIf(!have).for(['default', 'low-power'] as const)('the shadow on %s'
     expect(r.judged.reason).toMatch(/^layers are switched off: \d+\.\d\d% of the frame holds still over one moving track$/)
     expect(r.judged.tracks.map((t) => t.model)).toEqual(['identity', 'translation'])
   })
+})
+
+// (slice 6, step 8b) The tab's own gate of a shot in the shadow (shadow.ts `gateShot`), as the analyst asks it, on two
+// golden shots of the reference episode (run 1898's gate cases, out/agents/wire3/golden/gate): 1898-40 (frames 5107 to
+// 5178, a translation of 1.45 px a frame, 0.03% held still; the reference converts it) and 1898-116 (frames 13468 to
+// 13516, 1.04 px a frame, 0.00%; the reference refuses it: nothing to gain). On the tab's own frames and tracks the
+// verdict may rightly differ (tabgate1 design 4.4): PRINTED, not asserted. Asserted, the invariants: the gate judged
+// the shot, with a verdict and a reason; every output scored (the policy DEFAULT stops nowhere) at the record's
+// instants, a row for each output between source frames; the fourth read's frames of the third read's kind; the room
+// asked for the bytes the attempt took, estimated before it ran EQUAL to those it reported, and given back once;
+// nothing the gate made left alive; on the integrated GPU every submit under 100 ms.
+const GATED: [string, number, number][] = [['1898-40', 5107, 5178], ['1898-116', 13468, 13516]]
+const F32 = 1920 * 1080 * 4
+type Gate = {
+  end: string, verdict: string, why: string, held: { k: number, t: number, check: string, why: string }[], fell: boolean, outputs: number, rows: number, between: number,
+  kind: unknown, moving: number, proofs: number, room: number, bytes: { estimate: number, reported: number },
+  cost: { submits: number, outputs: number, batches: number, proofs: number, calls: number, ranges: number, frames: number, cardMs: number, wallMs: number, longestWall: number, longestGpu: number, bytes: number, engineBytes: number, cardBytes: number },
+}
+type GateResult = {
+  instants: number[], uncaptured: string[], wall: number,
+  judged: { stage: string, reason: string, kind?: unknown, lead?: number, tau?: number, shares?: number[], gate?: Gate },
+  room: { frames: number, before: number, dropped: number, alive: number, given: number, left?: string[] }[], alive: { before: number, peak: number, left: number, leftBytes: number, what: string[] },
+}
+describe.skipIf(!have).for(['default', 'low-power'] as const)('(step 8b) the gate in the shadow on %s', (power) => {
+  for (const [name, a, b] of GATED) {
+    it(`${name}: judged, the invariants held, the verdict printed`, { timeout: 900_000 }, async () => {
+      const r = await page.evaluate(([p, x, y]) => (window as unknown as { shadow: { shadowGate: (p: string, file: string, a: number, b: number, frames: number) => Promise<unknown> } }).shadow.shadowGate(p, 'ep.mkv', x, y, 34092), [power, a, b] as const) as GateResult
+      writeResult(`shadow-gate-${name}-${power}.json`, r)
+      const ref = JSON.parse(readFileSync(join(GOLDEN, 'gate', name, 'case.json'), 'utf8')) as { mode: string, reason: string | null, why: string[], instants: number[] }
+      const j = r.judged, gt = j.gate
+      const c = gt?.cost
+      console.log(`gate ${name} on ${power}: order ${j.stage} (${j.reason}); gate ${gt?.end}: ${gt?.verdict}: ${gt?.why}; the reference: ${ref.mode}${ref.reason ? ` (${ref.reason})` : ''}; held ${gt?.held.length} (${[...new Set(gt?.held.map((h) => h.check))].join(' ')}), fell ${gt?.fell}; outputs ${gt?.outputs}, between source frames ${gt?.between}, rows ${gt?.rows}; moving ${gt?.moving}, frames with a proof ${gt?.proofs}; room ${gt?.room} float32 frames (${r.room.map((x) => `alive before ${x.before}, let go ${x.dropped}, alive when it allocated ${x.alive}, given back ${x.given}`).join('; ')}); bytes estimated ${gt?.bytes.estimate}, reported ${gt?.bytes.reported} (engine ${c?.engineBytes}, card ${c?.cardBytes}); the device's bytes before the judge ${r.alive.before}, at most during it ${r.alive.peak}, left ${r.alive.left} (${r.alive.leftBytes} bytes); awaited submits ${c?.submits} (${c ? (c.submits / Math.max(1, c.outputs)).toFixed(3) : '-'} an output), batches ${c?.batches}, proofs ${c?.proofs}, calls ${c?.calls}, ranges ${c?.ranges} of ${c?.frames} frames; card ${c?.cardMs.toFixed(1)} ms, gate wall ${c ? (c.wallMs / 1000).toFixed(1) : '-'} s (${c ? (c.wallMs / (b - a + 1)).toFixed(1) : '-'} ms a frame), the judge ${(r.wall / 1000).toFixed(1)} s; longest submit ${c?.longestWall.toFixed(1)} ms (card ${c?.longestGpu.toFixed(1)})`)
+      console.log(`gate ${name} on ${power}: left by the judge: ${JSON.stringify(r.alive.what)}; left by the gate: ${JSON.stringify(r.room.map((x) => x.left))}`)
+      expect(r.uncaptured).toEqual([])
+      expect(j.stage).toBe('moved')
+      expect(gt).toBeDefined()
+      // a verdict and a reason
+      expect([gt!.end, gt!.verdict === 'moved' || gt!.verdict === 'repeat']).toEqual(['judged', true])
+      expect(gt!.why).toMatch(gt!.verdict === 'moved' ? /^moved$/ : /^refused: ./)
+      // every output scored at the record's instants, a row for each between source frames
+      expect(r.instants).toEqual(ref.instants)
+      expect(gt!.outputs).toBe(r.instants.length)
+      expect(gt!.between).toBe(r.instants.filter((t) => t !== Math.floor(t)).length)
+      expect(gt!.rows).toBe(gt!.between)
+      // the fourth read's frames of the third read's kind
+      expect(gt!.kind).toEqual(j.kind)
+      // the room: the bytes estimated before, reported after, equal; asked once and given back once
+      expect(gt!.bytes.reported).toBe(gt!.bytes.estimate)
+      expect(gt!.room).toBe(Math.ceil(gt!.bytes.estimate / F32))
+      expect(r.room.map((x) => [x.frames, x.given])).toEqual([[gt!.room, 1]])
+      // nothing the gate made left alive when it gave its room back (the judge's linking leaves its last 48-byte
+      // uniforms of src/link/tracks.ts `params`, which its destroy never settles: printed above, not the gate's)
+      expect(r.room.map((x) => x.left)).toEqual([[]])
+      if (power === 'low-power') expect(c!.longestWall).toBeLessThan(100)
+    })
+  }
 })

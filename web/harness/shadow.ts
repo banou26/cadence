@@ -7,6 +7,8 @@ import { scout } from '../src/scout/index.ts'
 import { GAIN, rowOf, UNIT } from '../src/source/host.ts'
 import { frameSource } from '../src/source/index.ts'
 import { shadowOn } from '../src/analyse/shadow.ts'
+import { outputsIn } from '../src/record/index.ts'
+import { instantsOf, stepOf } from '../src/record/timeline.ts'
 import arithmetic from '../src/wgsl/arithmetic.wgsl?raw'
 import luma32Wgsl from '../src/wgsl/luma32.wgsl?raw'
 
@@ -80,6 +82,85 @@ const shadowTab = async (power: Power, file: string, a: number, b: number, fault
     sh.destroy()
     free()
     return { power, info: g.info, file, a, b, lumaOff, frames: got.luma.length, judged, passes, wall: performance.now() - t0, uncaptured: [...g.uncaptured] }
+  } finally {
+    g.device.destroy()
+  }
+}
+
+/** The device's buffers, textures and query sets counted as they are made and destroyed (harness/gate.ts's ledger). */
+const counted = (g: { device: GPUDevice }) => {
+  const ledger = { live: new Map<object, number>(), what: new Map<object, string>(), bytes: 0, peak: 0 }
+  const d = g.device as unknown as Record<string, (x: never) => { destroy: () => void }>
+  const watch = (name: string, size: (x: never) => number) => {
+    const create = d[name]!.bind(g.device)
+    d[name] = (desc: never) => {
+      const made = create(desc), bytes = size(desc)
+      const destroy = made.destroy.bind(made)
+      ledger.live.set(made, bytes)
+      ledger.what.set(made, `${name} ${bytes} ${JSON.stringify(desc).slice(0, 80)} ${new Error().stack?.split('\n').slice(2, 5).map((x) => x.trim().replace(/^at /, '').replace(/https?:\/\/[^/]+/g, '')).join(' < ')}`)
+      ledger.bytes += bytes
+      ledger.peak = Math.max(ledger.peak, ledger.bytes)
+      made.destroy = () => {
+        if (ledger.live.has(made)) { ledger.bytes -= ledger.live.get(made)!; ledger.live.delete(made) }
+        destroy()
+      }
+      return made
+    }
+  }
+  watch('createBuffer', (x: GPUBufferDescriptor) => x.size)
+  watch('createTexture', (x: GPUTextureDescriptor) => { const [w, h, l] = x.size as number[]; return w! * (h ?? 1) * (l ?? 1) * (x.format === 'rgba16uint' ? 8 : 4) })
+  watch('createQuerySet', (x: GPUQuerySetDescriptor) => 8 * x.count)
+  return ledger
+}
+
+/** (slice 6, step 8b) A shot of the file judged by the shadow with its gate, as the analyst asks it: the first read
+ * (each frame's float32 luma kept), the scout, the linking and order, then the gate on the fourth read under the policy,
+ * its outputs at the record's instants (`frames` the file's, 24000/1001 to 60000/1001), never behind and never due; its
+ * room let go of the shot's half and float32 luma first, as the analyst does. What it gives: the shadow's account, the
+ * instants, the room asked with the float32 frames alive before and when the gate allocated and those let go, and the
+ * ledger: the bytes alive before the judge, at most during it, and what it left made. */
+const shadowGate = async (power: Power, file: string, a: number, b: number, frames: number) => {
+  const g = await open(power)
+  try {
+    const ledger = counted(g)
+    const feed = await feedOfMkv(await urlBytes(`/golden/${file}`), [24000, 1001], 'prefer-hardware')
+    const sc = await scout(g)
+    let passes = 0
+    const sh = await shadowOn(g, feed, () => { passes++; return undefined })
+    const f32s = new Map<number, GPUBuffer>()
+    const src = await frameSource(g, feed, { onCard: (n, rgba, kind) => { f32s.get(n)?.destroy(); f32s.set(n, sh.luma32(rgba, kind)) } })
+    const got = await src.range(a, b)
+    src.close()
+    if (got.verdict === 'refused') return { refused: true }
+    const s = await sc.run(got.luma, undefined, { seeds: true, keep: true })
+    const free = () => { for (const x of f32s.values()) x.destroy(); f32s.clear(); for (const l of got.luma) l.destroy(); got.luma.length = 0 }
+    if (s.verdict !== 'goes on' || !s.pairs) { free(); for (const c of s.cells ?? []) c?.destroy(); return { verdict: s.verdict } }
+    const step = stepOf([24000, 1001], [60000, 1001])
+    const span = outputsIn(a, b, frames, step)
+    const instants = instantsOf(a, span.first, span.outputs, step)
+    const room: { frames: number, before: number, dropped: number, alive: number, given: number, left?: string[] }[] = []
+    let atRoom = new Set<object>()
+    const kept = { f16: [...got.luma], f32: got.luma.map((_, k) => f32s.get(a + k)) }
+    const before = { live: new Set(ledger.live.keys()), bytes: ledger.bytes }
+    ledger.peak = ledger.bytes
+    const t0 = performance.now()
+    const judged = await sh.judge(a, b, 0, s, () => true, kept, {
+      instants, inTime: () => true, due: () => true,
+      room: (n) => {
+        const was = f32s.size
+        free()
+        room.push({ frames: n, before: was, dropped: was, alive: f32s.size, given: 0 })
+        atRoom = new Set(ledger.live.keys())
+        // what the gate made that is alive when it gives its room back (its attempt destroyed everything it made)
+        return () => { const r = room.at(-1)!; r.given++; r.left = [...ledger.live.keys()].filter((x) => !atRoom.has(x)).map((x) => ledger.what.get(x)!) }
+      },
+    })
+    const wall = performance.now() - t0
+    free()
+    const left = [...ledger.live.keys()].filter((x) => !before.live.has(x))
+    const alive = { before: before.bytes, peak: ledger.peak, left: left.length, leftBytes: left.reduce((t, x) => t + ledger.live.get(x)!, 0), what: left.map((x) => ledger.what.get(x)!) }
+    sh.destroy()
+    return { power, info: g.info, file, a, b, instants, judged, room, alive, passes, wall, uncaptured: [...g.uncaptured] }
   } finally {
     g.device.destroy()
   }
@@ -189,7 +270,7 @@ const roundTrips = async (power: Power, n: number) => {
 }
 
 declare global { interface Window { shadow: Record<string, (...a: never[]) => unknown> } }
-window.shadow = { shadowTab, shadowLong, shadowShots, roundTrips }
+window.shadow = { shadowTab, shadowLong, shadowShots, roundTrips, shadowGate }
 const info = document.createElement('pre')
 info.textContent = 'shadow: window.shadow.shadowTab(power, file, a, b)'
 document.body.append(info)

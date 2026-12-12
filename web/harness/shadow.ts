@@ -128,16 +128,16 @@ const counted = (g: { device: GPUDevice }) => {
  * room let go of the shot's half and float32 luma first, as the analyst does. What it gives: the shadow's account, the
  * instants, the room asked with the float32 frames alive before and when the gate allocated and those let go, and the
  * ledger: the bytes alive before the judge, at most during it, and what it left made. */
-const shadowGate = async (power: Power, file: string, a: number, b: number, frames: number) => {
+export const shadowGate = async (power: Power, file: string, a: number, b: number, frames: number, local = false) => {
   const g = await open(power)
   try {
     const ledger = counted(g)
-    const feed = await feedOfMkv(await urlBytes(`/golden/${file}`), [24000, 1001], 'prefer-hardware')
+    const feed = await feedOfMkv(await urlBytes(`/golden/${file}`), [24000, 1001], local ? 'prefer-software' : 'prefer-hardware')
     const sc = await scout(g)
     let passes = 0
-    const sh = await shadowOn(g, feed, () => { passes++; return undefined })
+    const sh = await shadowOn(g, feed, () => { passes++; return undefined }, { native: local, local })
     const f32s = new Map<number, GPUBuffer>()
-    const src = await frameSource(g, feed, { onCard: (n, rgba, kind) => { f32s.get(n)?.destroy(); f32s.set(n, sh.luma32(rgba, kind)) } })
+    const src = await frameSource(g, feed, { native: local, onCard: (n, rgba, kind) => { f32s.get(n)?.destroy(); f32s.set(n, sh.luma32(rgba, kind)) } })
     const got = await src.range(a, b)
     src.close()
     if (got.verdict === 'refused') return { refused: true }
@@ -172,7 +172,7 @@ const shadowGate = async (power: Power, file: string, a: number, b: number, fram
     sh.destroy()
     const left = [...ledger.live.keys()].filter((x) => !before.live.has(x))
     const alive = { before: before.bytes, peak: ledger.peak, left: left.length, leftBytes: left.reduce((t, x) => t + ledger.live.get(x)!, 0), what: left.map((x) => ledger.what.get(x)!) }
-    return { power, info: g.info, file, a, b, instants, judged, room, alive, costs, passes, wall, uncaptured: [...g.uncaptured] }
+    return { power, info: g.info, file, a, b, instants, judged, tau: s.noise?.tau, room, alive, costs, passes, wall, uncaptured: [...g.uncaptured] }
   } finally {
     g.device.destroy()
   }

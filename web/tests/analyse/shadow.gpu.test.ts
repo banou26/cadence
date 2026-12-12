@@ -1,7 +1,7 @@
 /// <reference types="node" />
 import type { Browser, Page } from 'playwright'
 import type { Shot } from '../../src/record/index.ts'
-import type { sameInputs } from '../../harness/shadow.ts'
+import type { sameInputs, shadowGate } from '../../harness/shadow.ts'
 
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -41,6 +41,30 @@ beforeAll(async () => {
   await page.waitForFunction(() => 'shadow' in window, undefined, { timeout: 30_000 })
 })
 afterAll(async () => { if (have) { await page?.close(); await browser?.close() } })
+
+describe.skipIf(!have)('independent native motion estimates', () => {
+  for (const [tag, first] of [['ys', 4925], ['wi', 30417], ['yn', 6907], ['rz', 10249]] as const) {
+    const file = `${tag}.mkv`
+    it.skipIf(!existsSync(join(GOLDEN, file)))(`${tag} from ${first}`, { timeout: 300_000 }, async () => {
+      const record = parse(readFileSync(join(import.meta.dirname, '../golden', `record-${tag}-readings.json`), 'utf8'))
+      const shot = record.shots.find((s) => s.frames[0] === first)!
+      const r = await page.evaluate(([f, [a, b], n]) => (window.shadow.shadowGate as typeof shadowGate)('default', f, a, b, n, true), [file, shot.frames, record.media.frames] as const)
+      writeResult(`local-motion-${tag}-${first}.json`, r)
+      if (!('judged' in r) || !r.judged) throw new Error(JSON.stringify(r))
+      expect(r.uncaptured).toEqual([])
+      expect(r.alive.leftBytes).toBe(0)
+      if (tag === 'ys') {
+        expect(r.judged.stage).toBe('layers')
+        expect(r.judged.order!.share).toBeGreaterThan(0.005)
+        expect(r.judged.gate).toBeUndefined()
+      } else {
+        expect(r.judged.stage).toBe('moved')
+        expect(r.judged.gate).toMatchObject({ end: 'judged', verdict: 'moved', kind: { native: true } })
+        expect(r.judged.gate!.held.map((h) => h.k)).toEqual(shot.moved!.held?.map((h) => h.k) ?? [])
+      }
+    })
+  }
+})
 
 describe.skipIf(!have)('the player and gate read the same native planes', () => {
   for (const [tag, first] of [['ys', 11600], ['rz', 7741], ['wi', 0], ['yn', 132], ['tg', 17507]] as const) {

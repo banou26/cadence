@@ -100,7 +100,7 @@ fn smallAt(slot: u32, ch: u32, y: u32, x: u32) -> f32 {
   return f32(select(w & 0xffffu, w >> 16u, (i & 1u) == 1u));
 }
 
-// _small of a whole uint16 frame (two values a word, 3 x 1080 x 1920): the mean of each 4 x 4 block, exact, rounded
+// _small of a whole uint16 frame. With four channels the data are interleaved RGBA, otherwise planar RGB.
 @compute @workgroup_size(16, 16)
 fn smallFull(@builtin(global_invocation_id) g: vec3u) {
   let x2 = g.x;  // a word: columns 2 x2, 2 x2 + 1
@@ -113,7 +113,8 @@ fn smallFull(@builtin(global_invocation_id) g: vec3u) {
     var s = 0.0;
     for (var dy = 0u; dy < 4u; dy++) {
       for (var dx = 0u; dx < 4u; dx++) {
-        let i = (ch * 1080u + 4u * y + dy) * 1920u + 4u * x + dx;
+        let pixel = (4u * y + dy) * 1920u + 4u * x + dx;
+        let i = select(ch * 1080u * 1920u + pixel, 4u * pixel + ch, pr.count == 4u);
         let w = input[i >> 1u];
         s = s + f32(select(w & 0xffffu, w >> 16u, (i & 1u) == 1u));
       }

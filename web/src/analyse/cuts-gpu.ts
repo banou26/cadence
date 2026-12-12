@@ -28,6 +28,8 @@ export type Input = { kind: 'small', data: Uint16Array } | { kind: 'full', data:
   /** the tab's RGBA bytes already on this device (a frame source's buffer, src/source/index.ts `onCard`): copied on the
    * card in the frame's submit, in the queue's order, so that the bytes cross to the GPU process once (wire1) */
   | { kind: 'card', buffer: GPUBuffer, repair: Repair }
+  /** The converted 16 bit picture, RGBA interleaved, bound directly for this frame's submit. */
+  | { kind: 'rgba16', buffer: GPUBuffer }
   /** a luma made elsewhere (135 x 240, float32): for the checks on a run's stored lumas; no small frame, no layout */
   | { kind: 'luma', data: Float32Array }
 
@@ -114,14 +116,14 @@ export const cutsOn = async (g: Gpu, debug = false) => {
     layoutCells: [3, 6], cells: [1, 4, 12], peaks: [7, 8], blockScores: [2, 8, 9, 10], two: [2, 12], zoomed: [2, 11], arith: [4, 10],
   }
   const entryOf = new Map<GPUComputePipeline, typeof names[number]>(names.map((n) => [pipes[n], n]))
-  const resources = (pipe: GPUComputePipeline, p: GPUBuffer, places?: GPUBuffer) => {
-    const all = [p, buf.small, buf.lumas, buf.info, buf.input, buf.unit, buf.thumb, buf.surface, buf.offered, buf.okBits, buf.scores, places, buf.out]
+  const resources = (pipe: GPUComputePipeline, p: GPUBuffer, places?: GPUBuffer, pixels = buf.input) => {
+    const all = [p, buf.small, buf.lumas, buf.info, pixels, buf.unit, buf.thumb, buf.surface, buf.offered, buf.okBits, buf.scores, places, buf.out]
     const used = new Set([0, ...USES[entryOf.get(pipe)!]])
     return all.map((b, i) => (used.has(i) ? b : undefined))
   }
-  const run = (pass: GPUComputePassEncoder, pipe: GPUComputePipeline, p: GPUBuffer, x: number, y = 1, places?: GPUBuffer) => {
+  const run = (pass: GPUComputePassEncoder, pipe: GPUComputePipeline, p: GPUBuffer, x: number, y = 1, places?: GPUBuffer, pixels?: GPUBuffer) => {
     pass.setPipeline(pipe)
-    pass.setBindGroup(0, bind(device, pipe, resources(pipe, p, places)))
+    pass.setBindGroup(0, bind(device, pipe, resources(pipe, p, places, pixels)))
     pass.dispatchWorkgroups(x, y)
   }
 
@@ -265,15 +267,17 @@ export const cutsOn = async (g: Gpu, debug = false) => {
     }
     else if (input.kind === 'full') device.queue.writeBuffer(buf.input, 0, input.data)
     else if (input.kind === 'small') device.queue.writeBuffer(buf.small, s * SMALL_WORDS * 4, input.data)
-    else device.queue.writeBuffer(buf.lumas, s * LUMA * 4, input.data)
+    else if (input.kind === 'luma') device.queue.writeBuffer(buf.lumas, s * LUMA * 4, input.data)
     const rgba = input.kind === 'rgba' || input.kind === 'card'
-    const p = paramsOf(s, 0, 0, rgba ? input.repair : undefined)
+    const p = paramsOf(s, 0, 0, rgba ? input.repair : undefined, input.kind === 'rgba16' ? 4 : 0)
     const before = slotOf.get(n - 1)
     const reads: [GPUBuffer, number, number][] = [[buf.info, s * INFO * 4, INFO * 4], ...resultReads()]
     if (debug) reads.push([buf.lumas, s * LUMA * 4, LUMA * 4], [buf.surface, 0, LUMA * 4], [buf.scores, 0, MOST * BLOCKS * 4])
     sent.set(n, { paired: before !== undefined, answer: send('frame', (pass) => {
       if (rgba) run(pass, pipes.smallRgba, p, 240 / 16, Math.ceil(270 / 16))
-      if (input.kind === 'full') run(pass, pipes.smallFull, p, 240 / 16, Math.ceil(3 * 270 / 16))
+      if (input.kind === 'full' || input.kind === 'rgba16') {
+        run(pass, pipes.smallFull, p, 240 / 16, Math.ceil(3 * 270 / 16), undefined, input.kind === 'rgba16' ? input.buffer : undefined)
+      }
       if (input.kind !== 'luma') {
         run(pass, pipes.lumaHalf, p, LW / 16, Math.ceil(LH / 16))
         run(pass, pipes.highpass, p, LW / 16, Math.ceil(LH / 16))

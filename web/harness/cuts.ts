@@ -4,7 +4,7 @@ import type { Pair, Shift } from '../src/analyse/cuts.ts'
 import { REF } from '../src/analyse/cuts.ts'
 import { showBar } from './bar.ts'
 import { cutScan, cutsOn } from '../src/analyse/cuts-gpu.ts'
-import { open } from '../src/device.ts'
+import { open, storage } from '../src/device.ts'
 import { feedOfMkv, urlBytes } from '../src/play/mkv.ts'
 import { repairOf } from '../src/source/host.ts'
 import { frameSource } from '../src/source/index.ts'
@@ -151,10 +151,24 @@ const cutsUnits = async (range: string, power: Power) => {
   }
   const smalls = []
   for (const n of meta.fulls) {
-    on.give({ kind: 'full', data: new Uint16Array(await ranged(`${base}/full-${n}.u16`, 0, 3 * 1080 * 1920 * 2)) })
+    const pixels = 1080 * 1920
+    const data = new Uint16Array(await ranged(`${base}/full-${n}.u16`, 0, 3 * pixels * 2))
+    const want = new Uint16Array(await ranged(`${base}/small.u16`, n * SM, SM))
+    on.give({ kind: 'full', data })
     await on.ops.frame(n)
-    smalls.push({ n, ...differing(await on.peek.small(n), new Uint16Array(await ranged(`${base}/small.u16`, n * SM, SM))) })
+    smalls.push({ n, source: 'full', ...differing(await on.peek.small(n), want) })
     on.ops.keep([])
+    const words = new Uint16Array(4 * pixels).fill(65535)
+    for (let i = 0; i < pixels; i++) for (let c = 0; c < 3; c++) words[4 * i + c] = data[c * pixels + i]!
+    const buffer = storage(g.device, words)
+    try {
+      on.give({ kind: 'rgba16', buffer })
+      await on.ops.frame(n)
+      smalls.push({ n, source: 'rgba16', ...differing(await on.peek.small(n), want) })
+      on.ops.keep([])
+    } finally {
+      buffer.destroy()
+    }
   }
   const units = []
   for (const n of meta.units) {

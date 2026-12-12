@@ -53,9 +53,13 @@ describe.skipIf(!have)('independent native motion estimates', () => {
       if (!('judged' in r) || !r.judged) throw new Error(JSON.stringify(r))
       expect(r.uncaptured).toEqual([])
       expect(r.alive.leftBytes).toBe(0)
-      if (tag === 'ys' || tag === 'yn') {
+      if (tag === 'ys' || tag === 'yn' || (tag === 'wi' && first === 30417)) {
         expect(r.judged.stage).toBe('layers')
         expect(r.judged.order!.share).toBeGreaterThan(0.05)
+        if (tag === 'wi') {
+          expect(shot.moved!.held).toHaveLength(32)
+          expect(Math.max(...r.judged.shares!.filter((share) => share < 1))).toBeGreaterThan(0.07)
+        }
         expect(r.judged.gate).toBeUndefined()
       } else if (tag === 'tg') {
         expect(['layers', 'band']).toContain(r.judged.stage)

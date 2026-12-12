@@ -214,27 +214,30 @@ export const stepBetween = (ms: (q: number) => Matrix, n: number, m: number): Ma
  * track (most support, the first of equals), tau's pairs, each other track's sampled frames, and the frames all of
  * them read), then tau and every other track's share on the card's evidence (src/gate/evidence.ts `orderOn`), the lead
  * 1, a track with no sampled frame 0. `frame(q)` the shot's frame q on the card; `held` waited on before each track's
- * evidence (the player's word). When judging a new file, also test movement during the lead's rests separately.
- * A longer pan earlier in the shot can otherwise crowd that evidence out of the median. */
-export const sharesPlan = (tracks: Track[], count: number, checkRests = false) => {
+ * evidence (the player's word). In live analysis, also check when the second track moves and when the lead
+ * rests. An earlier pan past a stationary object can otherwise crowd the object's own motion out of the median. */
+export const sharesPlan = (tracks: Track[], count: number, local = false) => {
   const lead = leadOf(tracks)
   if (lead === undefined) throw new Error('cli.shares: no lead')
   let most = 0
   tracks.forEach((t, i) => { if (t.support > tracks[most]!.support) most = i })
   const pairs = noisePairs(count)
   const others = tracks.flatMap((t, i) => (i === lead ? [] : [{ track: i, ...apartOf(tracks[lead]!, t) }]))
-  if (checkRests && others.some((o) => moves(tracks[o.track]!))) {
+  if (local && others.some((o) => moves(tracks[o.track]!))) {
     const rest = new Set<number>()
     for (const [a, b] of runs(tracks[lead]!)) {
       for (let n = a + 1; n < b; n++) rest.add(n)
     }
     for (const o of others.slice()) {
       if (!moves(tracks[o.track]!)) continue
-      const apart = o.apart.filter((n) => rest.has(n))
-      // Both neighbours must see the lead at rest. Require a majority beyond one bad pair.
-      if (apart.length < 3 || apart.length === o.apart.length) continue
-      const picks = apart.length <= SAMPLE ? apart : Array.from({ length: SAMPLE }, (_, i) => apart[Math.floor((i + 0.5) * apart.length / SAMPLE)]!)
-      others.push({ track: o.track, apart, picks })
+      const changes = new Set(runs(tracks[o.track]!).map(([, end]) => end))
+      for (const set of [rest, changes]) {
+        const apart = o.apart.filter((n) => set.has(n))
+        if (apart.length < 3 || apart.length === o.apart.length) continue
+        const picks = apart.length <= SAMPLE ? apart : Array.from({ length: SAMPLE }, (_, i) => apart[Math.floor((i + 0.5) * apart.length / SAMPLE)]!)
+        if (others.some((x) => x.track === o.track && x.picks.length === picks.length && picks.every((n, i) => n === x.picks[i]))) continue
+        others.push({ track: o.track, apart, picks })
+      }
     }
   }
   const frames = new Set<number>([...pairs.flatMap((n) => [n, n + 1]), ...others.flatMap((o) => o.picks.flatMap((n) => [n - 1, n, n + 1]))])

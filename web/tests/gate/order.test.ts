@@ -172,6 +172,24 @@ describe('cli.shares, one port', () => {
     expect((await check(true, false)).reason).toContain('layers are switched off: 9.65%')
   })
 
+  it('checks the moving part of a second track even when both move and most of the second track holds', async () => {
+    const n = 48
+    const tracks = [panning(n, 2), panning(n, -12, 0, 0.002, 30)]
+    const card = {
+      noise: async () => ({ tau: 0.02 }),
+      fronts: async (_f: unknown, picks: number[]) => picks.map((q) => ({ count: q >= 30 ? 150_000 : 0 })),
+    }
+    const check = async (local: boolean) => {
+      const plan = sharesPlan(tracks, n, local)
+      const { shares } = await sharesOf(tracks, plan, card, (q) => q)
+      return orderOf(tracks, () => shares)
+    }
+    expect((await check(false)).order[0]).toBe('moved')
+    expect((await check(true)).reason).toContain('layers are switched off: 7.23%')
+    const together = [panning(n, 2), panning(n, -12)]
+    expect(sharesPlan(together, n, true)).toEqual(sharesPlan(together, n))
+  })
+
   it('does not infer independent motion from one bad pair, an identity, or an uninterrupted pan', () => {
     const n = 32, a = panning(n, 2), b = panning(n, 3, 0, 0.02, 29)
     const tracks = [a, b, still(n)]

@@ -17,7 +17,7 @@ export type CadenceOptions = {
 
 export type CadenceStats = {
   runs: number, fragments: number, bytes: number, shots: number, approved: number, held: number,
-  received: number, shown: number, expired: number, queued: number, visible: boolean,
+  received: number, shown: number, expired: number, discarded: number, queued: number, visible: boolean,
 }
 
 export type Cadence = {
@@ -32,16 +32,17 @@ export type Cadence = {
 const MAX_PENDING = 48 * 1024 * 1024
 const MAX_PICTURES = 24
 
-/** Analyse the driver's remuxed video as it arrives. This never controls the media element, reads from a URL,
- * or restores an analysis from storage. With no checked picture for the current time, only the video is visible. */
+/** Analyse the player's remuxed video as it arrives. The worker and optional decoder are the only assets.
+ * The host keeps its media clock and source. No analysis is loaded from storage. */
 export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent }: CadenceOptions): Cadence => {
   const doc = video.ownerDocument
   const queue: Picture[] = []
-  const totals = { runs: 0, fragments: 0, bytes: 0, shots: 0, approved: 0, held: 0, received: 0, shown: 0, expired: 0 }
+  const totals = { runs: 0, fragments: 0, bytes: 0, shots: 0, approved: 0, held: 0, received: 0, shown: 0, expired: 0, discarded: 0 }
   let init: ArrayBuffer | undefined
   let worker: Worker | undefined
   let context: ImageBitmapRenderingContext | null = null
   let pending = 0, epoch = 0, closed = false, stalled = false
+  let protectedStream = false
   let from = 0, to = 0, ticked = -Infinity
   let lastTime = NaN, changedAt = 0, step = 0
   let request: number | undefined
@@ -59,6 +60,7 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent }:
     step = 0
     if (request !== undefined) cancelAnimationFrame(request)
     request = undefined
+    totals.discarded += queue.length
     for (const p of queue) p.image.close()
     queue.length = 0
     hide()
@@ -111,6 +113,7 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent }:
       const pic = queue.shift()!
       try { context!.transferFromImageBitmap(pic.image) } catch {
         pic.image.close()
+        totals.discarded++
         fallback('The browser could not display a Cadence frame.')
         return
       }
@@ -124,10 +127,18 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent }:
   const wake = () => {
     if (worker && request === undefined && playing()) request = requestAnimationFrame(draw)
   }
+  const protect = () => {
+    if (protectedStream) return
+    protectedStream = true
+    init = undefined
+    fallback('Protected video stays with the media player.')
+  }
   const changed = (event: Event) => {
-    if (event.type === 'encrypted') {
+    if (event.type === 'encrypted' || video.mediaKeys) return protect()
+    if (event.type === 'error' || event.type === 'emptied') {
       init = undefined
-      fallback('Protected video stays with the media player.')
+      stalled = false
+      stop()
       return
     }
     if (event.type === 'waiting') stalled = true
@@ -159,12 +170,13 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent }:
     w.onmessage = (event: MessageEvent<Output>) => {
       const m = event.data
       if (m.type === 'picture') {
-        if (worker !== w || m.epoch !== epoch || queue.length >= MAX_PICTURES || m.to <= video.currentTime) {
+        if (worker !== w || m.epoch !== epoch) { m.image.close(); return }
+        totals.received++
+        if (queue.length >= MAX_PICTURES || m.to <= video.currentTime) {
           m.image.close()
-          if (worker === w && m.epoch === epoch) totals.expired++
+          totals.expired++
           return
         }
-        totals.received++
         queue.push(m)
         wake()
         return
@@ -184,7 +196,8 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent }:
     wake()
   }
   const onOutput = (o: PlaybackOutput) => {
-    if (closed) return
+    if (closed || protectedStream) return
+    if (video.mediaKeys) return protect()
     try {
       if (o.type === 'init') {
         stop()
@@ -209,9 +222,9 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent }:
     closed = true
     stop()
     init = undefined
-    context?.transferFromImageBitmap(null)
     for (const name of events) video.removeEventListener(name, changed)
     doc.removeEventListener('visibilitychange', changed)
+    try { context?.transferFromImageBitmap(null) } catch { /* The canvas may have lost its context. */ }
   }
   return { onOutput, stats: () => ({ ...totals, queued: queue.length, visible: !canvas.hidden }), destroy }
 }

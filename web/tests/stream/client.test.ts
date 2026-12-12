@@ -184,4 +184,56 @@ describe('Cadence attached to a host player', () => {
     expect(b.events[0]?.type).toBe('original')
     b.c.destroy()
   })
+
+  it('closes the stream on a media error and waits for a fresh init', () => {
+    const r = rig()
+    r.start()
+    const first = r.workers[0]!
+    const late = r.picture(1, 2)
+    r.video.dispatchEvent(new Event('error'))
+    expect(first.terminate).toHaveBeenCalledOnce()
+    expect(late.close).toHaveBeenCalledOnce()
+    r.c.onOutput({ type: 'run', from: 5, pts: 0 })
+    expect(r.workers).toHaveLength(1)
+    r.start()
+    expect(r.workers).toHaveLength(2)
+    r.c.destroy()
+  })
+
+  it('does not resume after a protected source has been identified, even on a new init', () => {
+    const r = rig()
+    r.start()
+    r.video.dispatchEvent(new Event('encrypted'))
+    r.start()
+    expect(r.workers).toHaveLength(1)
+    expect(r.events).toEqual([{ type: 'original', reason: expect.stringContaining('Protected') }])
+    expect(r.canvas.hidden).toBe(true)
+    r.c.destroy()
+  })
+
+  it('accounts for late arrivals, queue limits and interrupted pictures separately', () => {
+    const r = rig()
+    r.start()
+    r.tick(1)
+    const late = r.picture(0.8, 1)
+    expect(late.close).toHaveBeenCalledOnce()
+    for (let i = 0; i < 24; i++) r.picture(i + 1, i + 2)
+    const excess = r.picture(25, 26)
+    expect(excess.close).toHaveBeenCalledOnce()
+    r.tick(1.01)
+    expect(r.c.stats()).toMatchObject({ received: 26, expired: 2, shown: 1, queued: 23, discarded: 0 })
+    r.video.paused = true
+    r.video.dispatchEvent(new Event('pause'))
+    expect(r.c.stats()).toMatchObject({ queued: 0, discarded: 23 })
+    r.c.destroy()
+  })
+
+  it('tears down even if the presentation context was lost', () => {
+    const r = rig()
+    r.start()
+    r.receive.mockImplementation(() => { throw new Error('Lost') })
+    expect(() => r.c.destroy()).not.toThrow()
+    expect(r.workers[0]!.terminate).toHaveBeenCalledOnce()
+    expect(r.tick(1)).toBe(false)
+  })
 })

@@ -55,6 +55,8 @@ describe('an empty record for analysis from the file', () => {
     expect(acceptsNative(r, 'avc1.640028', true)).toBe(true)
     expect(acceptsNative(r, 'avc1.640028', false)).toBe(false)
     expect(acceptsNative(r, 'avc1.64001f', true)).toBe(false)
+    const earlier = { ...r, made: { ...r.made, commit: 'i420-v6' } }
+    expect(acceptsNative(earlier, 'avc1.640028', true)).toBe(false)
   })
 
   it('leaves other codecs, sizes, rates and untrustworthy timestamps at source timing', () => {

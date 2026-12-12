@@ -77,13 +77,15 @@ LUMA = (0.2126, 0.7152, 0.0722)
 
 class Source(NamedTuple):
     """A range of a video file: `count` frames from frame `first`, at `fps`, of `size` (H, W). `offset` is when the
-    video stream starts, in seconds after the file's start (where ffmpeg's `-ss` counts from)."""
+    video stream starts, in seconds after the file's start (where ffmpeg's `-ss` counts from). `pix_fmt` is the
+    stream's pixel format as ffprobe reports it, when known."""
     path: Path
     first: int
     count: int
     fps: Fraction
     size: tuple[int, int]
     offset: float
+    pix_fmt: str | None = None
 
 
 class Pair(NamedTuple):
@@ -146,7 +148,7 @@ def probe(path: str | Path, start: float, duration: float) -> Source:
     at or after `start` through the last one before `start + duration`, both counted from the file's start as a
     player shows it."""
     out = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries',
-                          'stream=r_frame_rate,width,height,start_time:format=start_time', '-of', 'json', str(path)],
+                          'stream=r_frame_rate,width,height,start_time,pix_fmt:format=start_time', '-of', 'json', str(path)],
                          capture_output=True, text=True, check=True)
     info = json.loads(out.stdout)
     stream = info['streams'][0]
@@ -154,7 +156,8 @@ def probe(path: str | Path, start: float, duration: float) -> Source:
     offset = float(stream.get('start_time') or 0.0) - float(info['format'].get('start_time') or 0.0)
     first = math.ceil((start - offset) * fps - 1e-6)
     count = math.ceil((start + duration - offset) * fps - 1e-6) - first
-    return Source(Path(path), first, count, fps, (int(stream['height']), int(stream['width'])), offset)
+    return Source(Path(path), first, count, fps, (int(stream['height']), int(stream['width'])), offset,
+                  stream.get('pix_fmt'))
 
 
 def _time(source: Source, n: float) -> float:
@@ -169,8 +172,8 @@ def decode(source: Source, device: str | None = 'cpu') -> Iterator[Tensor]:
     scaler), so a frame decoded here equals that shot's PNG bit for bit (all 117 of market-pan, decoded from
     00:03:30): the exact conversion of the stored planes, white at `io.WHITE`. An 8 bit stream decodes to the same
     picture (`accurate_rnd`: without it the scaler took 8 bits by a fast path, 1.3 to 2.5 codes dark, white at
-    65535). A 10 bit 4:2:0 stream is decoded on the graphics card's decoder, which gives the same frames bit for
-    bit (2000 of 2000 from 5:20 of Mushoku Tensei S2 01) for half the CPU time; where the card refuses the stream,
+    65535). The card's decoder gives the same frames bit for bit on 4:2:0 streams (750 of 750 from five 8 bit
+    episodes, 2000 of 2000 from 5:20 of the 10 bit Mushoku Tensei S2 01). Where the card refuses the stream,
     from the first frame or a later one, or cannot give it so, the rest is decoded in software, which is said on
     stderr. Stops early only on a clean end of file. A partial frame or a decoder failure left after the software
     retry raises with the missing frame's index. A frame on the host is a mapping of its own, given back to the
@@ -178,6 +181,7 @@ def decode(source: Source, device: str | None = 'cpu') -> Iterator[Tensor]:
     had held (4 GiB lay free in its arena from the first long shot on, of the 10.5 an episode peaked at).
     """
     h, w = source.size
+    download = 'nv12' if source.pix_fmt == 'yuv420p' else 'p010le'
     done = 0
     for card in (True, False):
         part = source._replace(first=source.first + done, count=source.count - done)
@@ -187,7 +191,7 @@ def decode(source: Source, device: str | None = 'cpu') -> Iterator[Tensor]:
             ['ffmpeg', '-v', 'error', '-nostdin', *(CARD if card else []), '-ss',
              f'{_time(part, part.first - Fraction(1, 2)):.6f}', '-i', str(source.path), '-map', '0:v:0', '-frames:v',
              str(part.count), '-fps_mode', 'passthrough', '-enc_time_base', 'demux', '-vf',
-             ('hwdownload,format=p010le,' if card else '') + COLOUR, '-f', 'rawvideo', '-pix_fmt', 'rgb48le', '-'],
+             (f'hwdownload,format={download},' if card else '') + COLOUR, '-f', 'rawvideo', '-pix_fmt', 'rgb48le', '-'],
             stdout=subprocess.PIPE)
         try:
             while done < source.count:

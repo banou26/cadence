@@ -219,6 +219,31 @@ def test_the_writer_gives_a_source_frame_its_own_planes_back(patches):
     assert (cbcr[220:] - torch.from_numpy(values[220:, 1:])[..., None]).abs().max() <= 1
 
 
+def test_an_8_bit_card_read_downloads_nv12_and_matches_software_even_after_a_seek(tmp_path, monkeypatch, capfd):
+    path = tmp_path / 'eight.mkv'
+    subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=320x192:r=24000/1001',
+                    '-frames:v', '32', '-c:v', 'libx264', '-g', '18', '-crf', '12', '-pix_fmt', 'yuv420p',
+                    *TAGS, str(path)], check=True)
+    source = episode.probe(path, 0.2, 0.75)
+    popen, filters = subprocess.Popen, []
+
+    def start(args, **kwargs):
+        if '-hwaccel' in args:
+            filters.append(args[args.index('-vf') + 1])
+        return popen(args, **kwargs)
+
+    monkeypatch.setattr(episode.subprocess, 'Popen', start)
+    capfd.readouterr()
+    card = torch.stack(list(episode.decode(source)))
+    assert filters == ['hwdownload,format=nv12,' + episode.COLOUR]
+    assert not torch.cuda.is_available() or 'software' not in capfd.readouterr().err
+    monkeypatch.setattr(episode, 'CARD', [])
+    software = torch.stack(list(episode.decode(source)))
+    assert 'software' in capfd.readouterr().err
+    assert source.first == 5 and len(card) == source.count == 18
+    assert torch.equal(card, software)
+
+
 def test_a_10_bit_source_decodes_to_the_bits_it_did_before_8_bit_sources_were_made_exact(tmp_path, monkeypatch, capfd):
     i, j = np.mgrid[:192, :256]
     ci, cj = np.mgrid[:96, :128]

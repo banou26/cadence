@@ -345,6 +345,23 @@ describe('(step 8b) gateIn and gateMs', () => {
     gateLearn(fast, 'deadline', k, 1000, 100, 100)
     expect(fast.size).toBe(0)
   })
+  // (verify8b) the deadline "floor" replaces the kind's history, and gateMs's max carries it to every kind unseen
+  it('(verify8b) one cut after 8 frames read replaces 1,000 judged frames at 30 ms; every unseen kind rises with it', () => {
+    const k = { moving: 1, proofs: 0 }, other = { moving: 2, proofs: 1 }
+    const seen = new Map<string, { ms: number, frames: number }>()
+    gateLearn(seen, 'judged', k, 30_000, 1000, 1000)
+    expect(gateMs(100, k, seen)).toBeCloseTo(3000)
+    expect(gateMs(100, other, seen)).toBeCloseTo(100 * GATE_PRIOR)
+    // a cut at 2.4 s with 8 frames read (setup and a held player's word, then 8 frames at 30 ms)
+    gateLearn(seen, 'deadline', k, 2400, 100, 8)
+    console.log('verify8b floor', gateMs(100, k, seen), gateMs(100, other, seen), JSON.stringify([...seen]))
+    expect(seen.get(gateKey(k))).toEqual({ ms: 2400, frames: 8 })
+    expect(gateMs(100, k, seen)).toBeCloseTo(30_000)
+    expect(gateMs(100, other, seen)).toBeCloseTo(30_000)
+    // one judged gate of 100 frames at 30 ms then: (2400 + 3000) / 108 a frame
+    gateLearn(seen, 'judged', k, 3000, 100, 100)
+    expect(gateMs(100, k, seen)).toBeCloseTo(100 * 5400 / 108)
+  })
   it('ends before the shot is due while the film plays; a paused film waits; slow and near: the lead kept at FAR_AHEAD', () => {
     const head = { ms: 0, playing: true }
     // the shot at frame 240 (10.01 s), the bound 1.5 s: 8.51 s of room

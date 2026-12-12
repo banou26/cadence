@@ -5617,3 +5617,19 @@ Card (banou-pc, card-test.sh, logs in out/agents/repair8b/card/, load 1.5 to 3.0
 STILL NOT PROVEN (beyond the builder's list, which stands but for what is above): the deadline floor on the card (a
 slow kind learned in play: step 8c); the costs shared across two gates of one shadow (the card asserts the gate's card
 learned into the shadow's object, so a second gate is handed the same one by the code, not by a run).
+
+**The verification of step 8b's repair (the lead, 2026-12-12 13:12): LAND.** A non-author read 8aa9863..20cfb17 against loop.ts,
+the analyst's gate block, shadow.ts and tracks.ts: `gateLearn` changes only what the time guard learns (it cannot
+leave the room held, start a wait with no end, raise memory, judge a shot twice or change the path with shadow off);
+`tracks.ts` `destroy()` settling first is safe (every caller destroys the card right after, no submit between); the
+shadow's `costs` is the object handed to the gate. Its card logs read: every run green but the two intended mutant
+runs; the integrated GPU's longest submit 53 to 55 ms.
+- TAKEN: its two tests (loop.test.ts: one cut after 8 frames read replaces 1,000 judged frames and raises every
+  unseen kind; analyst.test.ts: the analyst hands gateLearn the frames READ), which catch the two mutants of the
+  repair no test caught (the deadline adding instead of replacing; `count` passed for the frames read).
+- CORRECTED: loop.ts called the deadline's reading "a floor". It is an estimate that can overstate (see gateLearn's
+  doc now). Left as it is for step 8c to measure: how often a gate ends 'deadline' or 'behind' in play, on both
+  cards, and whether one early cut keeps a kind out too long.
+- STILL OPEN from the review, for step 8c: the fourth read makes a half luma for every frame outside the room (up to
+  33 MB a range, and a luma pass nothing reads on the integrated GPU); an abandoned frame source is closed only when
+  its range settles.

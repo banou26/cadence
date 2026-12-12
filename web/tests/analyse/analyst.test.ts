@@ -1122,3 +1122,24 @@ describe('(the review of 8b) the time guard of the whole shot, what each end tea
     expect(s.shadow.gate.perFrame['1 moving']).toBe(s.perFrame.gate)
   })
 })
+
+// (verify8b) the deadline's floor is over the frames the gate READ, not the shot's: 15 s over 25 frames read is 600 ms a
+// frame (60 s for the next 100); over the shot's 100 it would be 150 (15 s); 40 s before the next shot is due
+describe('(verify8b) the analyst hands gateLearn the frames read', () => {
+  const ms = (f: number) => (f * 1001) / 24
+  it('a deadline after 25 of 100 frames read at 15 s: the next shot of 100 frames not in time 40 s ahead', async () => {
+    const asked: boolean[] = []
+    w.gate = { frames: 30, only: 0, end: 'deadline', cost: { wallMs: 15_000, frames: 25 } }
+    w.during = async (j) => {
+      if (j.a !== 1000) return
+      started[0]!.tell({ ms: ms(1000) - 40_000, playing: true })
+      asked.push(j.ask!.inTime({ count: 100, moving: 1, proofs: 0 }))
+      started[0]!.tell({ ms: ms(1000) - 40_000, playing: false })
+    }
+    const { an } = await start(run(0, 100, 12))
+    await reach('the shot from 1000 judged', () => an.log().some((x) => x.a === 1000))
+    expect(an.stats().shadow.gate.ends).toEqual({ deadline: 1 })
+    expect(an.stats().shadow.gate.perFrame).toEqual({ '1 moving': 600 })
+    expect(asked).toEqual([false])
+  })
+})

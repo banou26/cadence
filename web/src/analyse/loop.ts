@@ -111,9 +111,13 @@ export const gateMs = (count: number, k: GateKind, seen: ReadonlyMap<string, { m
 }
 
 /** (the review of 8b, 5) What a gate's end teaches the time guard of its kind (`seen`, as gateMs reads it): judged, its
- * wall ms over the shot's `count` frames, added; cut at the deadline, its wall ms over the `read` frames it read, a
- * floor (it would have taken longer), which replaces the kind's ms a frame where that is the slower; any other end
- * nothing. Without the floor a card slower than GATE_PRIOR, playing, would run every gate of a kind to its deadline. */
+ * wall ms over the shot's `count` frames, added; cut at the deadline, its wall ms over the `read` frames it read,
+ * which REPLACES the kind's ms a frame where that is the slower; any other end nothing. Without it a card slower than
+ * GATE_PRIOR, playing, would run every gate of a kind to its deadline. (The verification of that repair: this is AN
+ * ESTIMATE, NOT A FLOOR: the wall holds the attempt's setup and the player's waits too, so a cut after few frames
+ * overstates the kind, one cut replaces any judged history, and since gateMs takes the slowest kind for a kind not
+ * seen, every unseen kind rises with it. The true floor would be the wall over `count`. A later judged gate of the
+ * kind brings it back down. Step 8c measures how often a gate is cut and whether this guess serves.) */
 export const gateLearn = (seen: Map<string, { ms: number, frames: number }>, end: string, k: GateKind, wallMs: number, count: number, read: number) => {
   const key = gateKey(k), x = seen.get(key) ?? { ms: 0, frames: 0 }
   if (end === 'judged') seen.set(key, { ms: x.ms + wallMs, frames: x.frames + count })

@@ -36,6 +36,8 @@ export type LinkPair = { matrices: Matrix[], supports: number[] }
 /** A reading asked of the card on pair q: the region of frame q (`seen`), the motion `base` (the identity when null)
  * against each of `ms`. Its answer per motion: _vote's four numbers. */
 export type Ask<R> = { seen: R, base: Matrix | null, ms: Matrix[] }
+export type Question<R> = { q: number, region: R, asks: Ask<R>[] }
+export type Answer = { sum: number, answers: number[][][] }
 
 /** What the card does for the chains. Regions are handles the card keeps; `ask` is the one read-back of a pair: the
  * f32 sum of `region` and every ask's numbers. */
@@ -47,7 +49,7 @@ export type Ops<R> = {
   carry: (region: R, m: Matrix, enter?: number) => R
   /** max(region * f32(0.9), decisive(q, k)) */
   keep: (region: R, q: number, k: number) => R
-  ask: (q: number, region: R, asks: Ask<R>[]) => Promise<{ sum: number, answers: number[][][] }>
+  ask: (q: number, region: R, asks: Ask<R>[]) => Promise<Answer>
   /** _owned's counts of each state asked (one read-back) */
   owned: (asks: { q: number, own: Matrix, others: Matrix[], hold: boolean }[]) => Promise<[number, number][]>
   /** a follow ended: the regions of a chain kept are read back (one read-back), all it made on the card may go */

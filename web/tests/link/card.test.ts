@@ -7,6 +7,27 @@ import { recorder } from '../render/recorder.ts'
 
 const cells = () => new Float32Array(32400)
 
+describe('motion votes in one read', () => {
+  it('uses disjoint totals and motions, checks both limits before encoding and waits once', async () => {
+    const r = recorder({ timestamps: true })
+    const frame = storage(r.g.device, 16)
+    const card = await cardOn(r.g, [frame, frame], 0.02, cells, undefined, () => undefined)
+    const region = card.put(cells())
+    const question = (n: number) => ({ q: 0, region, asks: [{ seen: region, base: null, ms: Array.from({ length: n }, () => IDENTITY_MATRIX) }] })
+    expect(await card.askMany([])).toEqual([])
+    await expect(card.askMany([question(16), question(15)])).rejects.toThrow(/slot/)
+    await expect(card.askMany([{ q: 0, region, asks: Array.from({ length: 1025 }, () => question(0).asks[0]!) }])).rejects.toThrow(/matrices/)
+    expect(r.calls.some((c) => c.startsWith('beginComputePass'))).toBe(false)
+    const answers = await card.askMany([question(0), question(15), question(14)])
+    expect(answers.map((a) => a.answers[0]!.length)).toEqual([0, 15, 14])
+    expect(card.last.groups.map((g) => g[0]!.length)).toEqual([0, 15, 14])
+    expect(card.stats).toMatchObject({ submits: 1, reads: 1, awaited: 1, paced: 1, timed: 1, asks: 3, readBytes: 32 * 64 + 16 })
+    card.destroy()
+    frame.destroy()
+    expect(r.made.filter((b) => !b.destroyed)).toEqual([])
+  })
+})
+
 describe('the regions of a follow', () => {
   it('drops the unobserved carry of a rejected chain before its buffer is reused', async () => {
     const r = recorder({ timestamps: true })

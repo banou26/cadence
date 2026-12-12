@@ -555,7 +555,38 @@ const linkTie = async (power: Power) => {
   return { power, info: g.info, vote: answers[0]![0]!, shows: parts.sums[5], showsCount: parts.counts[5], area: parts.sums[6], uncaptured: g.uncaptured }
 }
 
-const entries = { linkTie, linkArith, linkParts, linkChains, linkOwn, linkTab, linkCost, linkPlaces, linkExact, linkFlush, linkOwnedBatch }
+/** Several frame pairs, regions and bases. Compare all seven sums and counts in both orders, including the
+ * first read after a rejected follow returns a queued carry's destination to the pool. */
+const linkBatch = async (power: Power) => {
+  const g = await gpu(power)
+  const lum = [0, 1, 2].map((k) => storage(g.device, Uint16Array.from({ length: 1920 * 1080 }, (_, i) => f16bits(((i + 3 * k) % 31) / 32))))
+  const card = await cardOn(g, lum, 1 / 128, () => new Float32Array(CELLS))
+  const m = (x: number) => [1, 0, x, 0, 1, 0, 0, 0, 1]
+  const cells = (i: number) => Float32Array.from({ length: CELLS }, (_, j) => (j % (i + 2)) / 8)
+  const seed = card.decisive(0, 1)
+  const discarded = card.carry(seed, m(2))
+  const buffer = card.bufferOf(discarded)
+  await card.settle([])
+  const a = card.put(cells(0)), b = card.put(cells(1)), c = card.put(cells(2))
+  const reused = buffer === card.bufferOf(a)
+  const questions = [
+    { q: 0, region: a, asks: [{ seen: a, base: null, ms: [m(-3)] }] },
+    { q: 1, region: b, asks: [{ seen: c, base: m(1), ms: [m(2), m(-3)] }, { seen: b, base: null, ms: [m(0)] }] },
+    { q: 0, region: c, asks: [{ seen: b, base: m(-1), ms: [m(0.5)] }] },
+  ]
+  const alone = []
+  for (const { q, region, asks } of questions) alone.push({ ...await card.ask(q, region, asks), parts: card.last.parts })
+  const before = card.stats.submits
+  const together = async (qs: typeof questions) => (await card.askMany(qs)).map((v, i) => ({ ...v, parts: card.last.groups[i] }))
+  const forward = await together(questions)
+  const backward = (await together([...questions].reverse())).reverse()
+  const submits = card.stats.submits - before
+  card.destroy()
+  for (const b of lum) b.destroy()
+  return { alone, forward, backward, reused, submits, stats: card.stats, uncaptured: g.uncaptured }
+}
+
+const entries = { linkTie, linkBatch, linkArith, linkParts, linkChains, linkOwn, linkTab, linkCost, linkPlaces, linkExact, linkFlush, linkOwnedBatch }
 
 declare global {
   interface Window {

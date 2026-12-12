@@ -21,7 +21,7 @@ beforeAll(async () => {
 })
 afterAll(async () => { await page?.close(); await browser?.close() })
 
-type Entries = Record<'linkExact' | 'linkTie' | 'linkOwnedBatch', (...a: unknown[]) => unknown>
+type Entries = Record<'linkExact' | 'linkTie' | 'linkBatch' | 'linkOwnedBatch', (...a: unknown[]) => unknown>
 const call = async <T>(name: keyof Entries, ...args: unknown[]) =>
   (await page.evaluate(([n, a]) => ((window as unknown as { link: Entries }).link[n as keyof Entries])(...(a as unknown[])), [name, args] as const)) as T
 
@@ -54,6 +54,18 @@ describe('the card\'s arithmetic', () => {
 })
 
 describe.for(['default', 'low-power'] as const)('_vote on %s', (power) => {
+  it('each vote and total alone and inside a batch, down to the seven sums and counts', { timeout: 60_000 }, async () => {
+    const r = await call<{ alone: { sum: number }[], forward: unknown[], backward: unknown[], reused: boolean, submits: number, stats: { longestGpu: number }, uncaptured: string[] }>('linkBatch', power)
+    writeResult(`link-batch-${power}.json`, r)
+    expect(r.uncaptured).toEqual([])
+    expect(r.reused).toBe(true)
+    expect(r.submits).toBe(2)
+    expect(r.alone.map((a) => a.sum)).toEqual([2025, 4050, 6075])
+    expect(r.forward).toEqual(r.alone)
+    expect(r.backward).toEqual(r.alone)
+    expect(r.stats.longestGpu).toBeLessThan(100)
+  })
+
   it('a point whose 3 x 3 range is exactly 2 tau shows no texture; one an f16 ulp over it does', { timeout: 60_000 }, async () => {
     const r = await call<{ vote: number[], shows: number, showsCount: number, area: number, uncaptured: string[] }>('linkTie', power)
     writeResult(`link-tie-${power}.json`, r)

@@ -4,7 +4,7 @@
 
 import type { Gpu, Pace } from '../device.ts'
 import type { Matrix } from '../seeds/host.ts'
-import type { Ask, Ops } from './chains.ts'
+import type { Answer, Ops, Question } from './chains.ts'
 
 import { bind, pipeline, storage, uniform } from '../device.ts'
 import { f32 } from '../host.ts'
@@ -52,8 +52,10 @@ export type Card = Ops<number> & {
   params: (p: { count?: number, slot?: number, hold?: number, mats?: number, enter?: number }) => GPUBuffer
   passOf: () => GPUComputePassEncoder
   flush: (asked: [GPUBuffer, number, number][]) => Promise<ArrayBuffer>
-  /** the seven sums and counts of each motion of the last ask (what the tests compare) */
-  last: { parts: Parts[][] }
+  /** Independent pairs in one read, in order. Each pair has its own total and each motion its own reductions. */
+  askMany: (questions: Question<number>[]) => Promise<Answer[]>
+  /** The seven sums and counts by pair, and those of the last pair (what the tests compare). */
+  last: { parts: Parts[][], groups: Parts[][][] }
   /** (tests) the places of every point under m: ix, iy, inside; `cells` on the 135 x 240 grid of cells */
   places: (m: Matrix, cells: boolean) => Promise<Float32Array>
   /** (tests) two-sum, product and quotient of pairs (a, b) in double-float: (hi, lo) of each */
@@ -174,7 +176,7 @@ export const cardOn = async (g: Gpu, lum: GPUBuffer[], tau: number, decisive: (q
   const decisiveIds = new Map<string, number>()
   const host = new Map<number, Float32Array>()
   const decisiveSums = new Map<string, number>()
-  const last: { parts: Parts[][] } = { parts: [] }
+  const last: Card['last'] = { parts: [], groups: [] }
 
   const put = (cells: Float32Array) => {
     const id = fresh()
@@ -209,31 +211,44 @@ export const cardOn = async (g: Gpu, lum: GPUBuffer[], tau: number, decisive: (q
       run('keep', [params({}), undefined, undefined, undefined, bufOf(region), undefined, undefined, undefined, bufOf(out), bufOf(ops.decisive(q, k))], Math.ceil(CELLS / 256))
       return out
     },
-    ask: async (q, region, asks: Ask<number>[]) => {
-      stats.asks++
-      const motions = asks.reduce((s, a) => s + a.ms.length, 0)
-      if (1 + motions > SLOTS) throw new Error(`the chains asked ${motions} motions of one pair: over ${SLOTS - 1}`)
-      run('zero', [params({ slot: 0, count: SLOTS }), undefined, undefined, undefined, undefined, undefined, counts], 1)
-      run('total', [params({ slot: 0 }), undefined, undefined, undefined, bufOf(region), undefined, undefined, sums], 1)
-      let slot = 1
-      const slots: number[] = []
-      for (const a of asks) {
-        const at = matrix(a.base ?? IDENTITY_MATRIX)
-        for (const m of a.ms) matrix(m)
-        slots.push(slot)
-        if (a.ms.length) run('vote', [params({ slot, mats: at, count: 1 + a.ms.length }), lum[q], lum[q + 1], mats, bufOf(a.seen), parts, counts], 60, 135, a.ms.length)
-        slot += a.ms.length
+    ask: async (q, region, asks) => (await ops.askMany([{ q, region, asks }]))[0]!,
+    askMany: async (questions) => {
+      const totals = questions.length
+      if (!totals) return []
+      let motions = 0, matrices = cursor
+      for (const { asks } of questions) for (const a of asks) {
+        motions += a.ms.length
+        matrices += 1 + a.ms.length
       }
-      if (slot > 1) run('reduce', [params({ slot: 1 }), undefined, undefined, undefined, undefined, parts, undefined, sums], slot - 1)
+      if (totals + motions > SLOTS) throw new Error(`the chains asked for ${totals + motions} slots: over ${SLOTS}`)
+      if (matrices > MATS) throw new Error(`the chains asked for ${matrices} matrices: over ${MATS}`)
+      stats.asks += totals
+      run('zero', [params({ slot: 0, count: SLOTS }), undefined, undefined, undefined, undefined, undefined, counts], 1)
+      let slot = totals
+      const slots = questions.map(({ q, region, asks }, i) => {
+        run('total', [params({ slot: i }), undefined, undefined, undefined, bufOf(region), undefined, undefined, sums], 1)
+        return asks.map((a) => {
+          const at = matrix(a.base ?? IDENTITY_MATRIX)
+          for (const m of a.ms) matrix(m)
+          const first = slot
+          if (a.ms.length) run('vote', [params({ slot, mats: at, count: 1 + a.ms.length }), lum[q], lum[q + 1], mats, bufOf(a.seen), parts, counts], 60, 135, a.ms.length)
+          slot += a.ms.length
+          return first
+        })
+      })
+      if (motions) run('reduce', [params({ slot: totals }), undefined, undefined, undefined, undefined, parts, undefined, sums], motions)
       const data = await flush([[sums, 0, slot * 32], [counts, 0, slot * 32]])
       const s = new Float32Array(data, 0, slot * 8), c = new Uint32Array(data, slot * 32, slot * 8)
-      last.parts = asks.map((a, i) => a.ms.map((_, j) => {
-        const o = (slots[i]! + j) * 8
+      last.groups = questions.map(({ asks }, k) => asks.map((a, i) => a.ms.map((_, j) => {
+        const o = (slots[k]![i]! + j) * 8
         return { sums: Array.from(s.subarray(o, o + 7)), counts: Array.from(c.subarray(o, o + 7)) }
+      })))
+      last.parts = last.groups.at(-1)!
+      return last.groups.map((group, i) => ({
+        sum: s[8 * i + 7]!,
+        answers: group.map((list) => list.map(({ sums: [told, base, own, near, either, shows, area] }) =>
+          [base! / Math.max(told!, 1e-9), own! / Math.max(told!, 1e-9), either ? near! / either : 1.0, shows! / Math.max(area!, 1e-9)])),
       }))
-      const answers = last.parts.map((list) => list.map(({ sums: [told, base, own, near, either, shows, area] }) =>
-        [base! / Math.max(told!, 1e-9), own! / Math.max(told!, 1e-9), either ? near! / either : 1.0, shows! / Math.max(area!, 1e-9)]))
-      return { sum: s[7]!, answers }
     },
     owned: async (asks) => {
       // link2: the states of a submit follow the card: the first submit one state, then as many as its measured time a

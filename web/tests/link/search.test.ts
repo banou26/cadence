@@ -1,12 +1,50 @@
 import { describe, expect, it } from 'vite-plus/test'
 
+import { storage } from '../../src/device.ts'
+import { cardOn } from '../../src/link/card.ts'
 import { dfWords, lossInvs, updateOf } from '../../src/link/measure.ts'
-import { bandRows, bestOf, costAfter, partsOf, pointsOf, reachOf, roundEven, tooFew } from '../../src/link/tracks.ts'
+import { bandRows, bestOf, costAfter, partsOf, pointsOf, reachOf, roundEven, tooFew, tracksOn } from '../../src/link/tracks.ts'
+import { recorder } from '../render/recorder.ts'
 
 // (wire2, T3: the review of eb93f31) the host's rules of the tracks' card (src/link/tracks.ts `_search`, src/link/
 // measure.ts `_align`), with made up numbers, each red under the mutation the review named: no golden folder, no card.
 
 const f32 = Math.fround
+
+describe('the search reads', () => {
+  it.for([0, 1, 600])('reads the region beside the mask and the table in the final band (shift %i)', async (dx) => {
+    const r = recorder({ timestamps: true, rate: () => 10 })
+    const frame = storage(r.g.device, 16)
+    const card = await cardOn(r.g, [frame, frame], 0.02, () => new Float32Array(32400))
+    const tr = await tracksOn(r.g, card, [frame, frame], () => frame, 0.02)
+    const region = card.put(new Float32Array(32400))
+    const flush = card.flush, mask = 960 * 540
+    const reads: number[][] = []
+    card.flush = async (asked) => {
+      const data = await flush(asked)
+      reads.push(asked.map((a) => a[2]))
+      if (dx && asked[0]?.[2] === mask * 4 && asked[1]) {
+        new Uint32Array(data, 0, mask).fill(1, 0, 2000)
+        new Float32Array(data, mask * 4, 32400).fill(1)
+      }
+      return data
+    }
+    const m = [1, 0, dx, 0, 1, 0, 0, 0, 1]
+    const found = await tr.ops.search(0, m, region, [], 'translation')
+    tr.destroy()
+    card.destroy()
+    frame.destroy()
+    expect(reads[0]).toEqual([mask * 4, 32400 * 4])
+    expect(tr.stats.free).toEqual([dx ? 2000 : 0])
+    expect(found !== null).toBe(Boolean(dx))
+    const bands = dx === 600 ? 2 : dx ? 1 : 0
+    if (dx) expect(reads[1]).toEqual([(2 * reachOf(m) + 1) ** 2 * 8])
+    expect(card.stats.submits).toBe(1 + bands)
+    expect(card.stats.reads).toBe(dx ? 2 : 1)
+    expect(card.stats.timed).toBe(card.stats.submits)
+    expect(r.made.filter((b) => !b.destroyed)).toEqual([])
+  })
+})
 
 describe('_search on the host', () => {
   it('stops under 2,000 free points, not at 2,000', () => {

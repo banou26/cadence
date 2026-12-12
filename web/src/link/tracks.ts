@@ -109,10 +109,14 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
         for (const o of others.slice(1)) card.matrix(mul(o[e]!, inverse(o[q]!)))
         run('free', [params({ mats: at, hold: 1, count: others.length }), frames[q], frames[e], card.matsBuffer, undefined, undefined, undefined, undefined, undefined, undefined, mask], 60, 34)
       }
-      const free = new Uint32Array(await card.flush([[mask, 0, PW * PH * 4]]))
+      // The quarter frames depend only on the two source frames. Make them while finding the free points.
+      run('quarter', [undefined, frames[q], undefined, undefined, undefined, undefined, undefined, undefined, q4.a], 30, 17)
+      run('quarter', [undefined, frames[q + 1], undefined, undefined, undefined, undefined, undefined, undefined, q4.b], 30, 17)
+      const data = await card.flush([[mask, 0, PW * PH * 4], [card.bufferOf(region), 0, CELLS * 4]])
+      const free = new Uint32Array(data, 0, PW * PH)
+      const cells = new Float32Array(data, PW * PH * 4, CELLS)
       stats.reads++
       settle()
-      const cells = await card.region(region)
       const ys: number[] = [], xs: number[] = []
       for (let y = 0; y < PH; y++) for (let x = 0; x < PW; x++) if (free[y * PW + x] && cells[Math.floor(y / 4) * 240 + Math.floor(x / 4)]! > 0.5) { ys.push(y); xs.push(x) }
       // (order1) every search's free points, and the ones under `least` counted: what the reference's locals record
@@ -128,22 +132,21 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
       if (side > 65535) throw new Error(`_search's window of ${side} shifts a row: over the card's 65,535 workgroups`)
       const ptsBuf = storage(device, new Int32Array(pts)), costs = storage(device, side * side * 8)
       made.push(ptsBuf, costs)
-      run('quarter', [undefined, frames[q], undefined, undefined, undefined, undefined, undefined, undefined, q4.a], 30, 17)
-      run('quarter', [undefined, frames[q + 1], undefined, undefined, undefined, undefined, undefined, undefined, q4.b], 30, 17)
-      await card.flushQueued()
       const p2 = f32(1 / (2 * tau))
+      let table: ArrayBuffer | undefined
       for (let j0 = 0; j0 < side;) {
         const rows = bandRows(costRow, side - j0, side, n)
         const win = uniform(device, new Int32Array([reach, n, j0, 0]))
         made.push(win)
         run('cost', [params({ p2 }), undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, q4.a, q4.b, ptsBuf, costs, win], side, rows)
-        await card.flushQueued()
+        if (j0 + rows === side) table = await card.flush([[costs, 0, side * side * 8]])
+        else await card.flushQueued()
         const ms = card.stats.lastGpu >= 0 ? card.stats.lastGpu : card.stats.lastWall
         costRow = costAfter(costRow, ms, rows, side, n)
         stats.costLongest = Math.max(stats.costLongest, ms)
         j0 += rows
       }
-      const c = new Float32Array(await card.flush([[costs, 0, side * side * 8]]))
+      const c = new Float32Array(table!)
       stats.reads++
       settle()
       const best = bestOf(c, n)

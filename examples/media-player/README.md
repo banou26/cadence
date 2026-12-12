@@ -43,7 +43,22 @@ The example uses a private test build of the player with the optional `videoLaye
 `0.10.73-cadence.0`. The released player at 0.10.73 already has the lower-level `onOutput` callback in
 `@banou/media-player/engine`. See the Cadence package README for that integration.
 
-Place these files in `packages/` before installing.
+With the two source repositories side by side, install the build dependencies using `npm ci --ignore-scripts`
+in Cadence's `web/` and in the player checkout. Then run the following from `examples/media-player/`.
+
+```sh
+npm run pack:local
+npm install --ignore-scripts
+npm run build
+node start.mjs
+```
+
+If the checkouts are elsewhere, pass the companion path with `npm run pack:local -- /path/to/media-player`.
+The script builds the player in a temporary directory and writes two private archives into `packages/`.
+It leaves the player checkout's package version and build directory unchanged. To enable the optional
+decoder, place `cadence-video.wasm` alongside the archives before the example build.
+
+You can also supply these files directly before installing.
 
 | File | How to obtain it |
 | --- | --- |

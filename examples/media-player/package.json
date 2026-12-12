@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "start": "node start.mjs",
+    "pack:local": "node pack-local.mjs",
     "dev": "node copy-assets.mjs && vite --host 127.0.0.1",
     "build": "node copy-assets.mjs && tsc --noEmit && vite build",
     "preview": "vite preview --host 127.0.0.1"

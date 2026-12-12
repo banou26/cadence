@@ -1,4 +1,4 @@
-import type { Gpu } from './device.ts'
+import type { Gpu, Pace as BeforeSubmit } from './device.ts'
 import type { Pace, Timed } from './pace.ts'
 
 import { gpuWait } from './completion.ts'
@@ -18,15 +18,24 @@ export const tally = (): Tally => ({ submits: [], gpu: [], awaited: 0, waits: 0 
  * (the measure the next size needs), the last one is not. A kind's jobs must cost alike per unit: on the GPU's clock a
  * group of one cheap job would found a cost that a group of costly ones then overruns (the scout's bound once mixed a
  * reading and a count as jobs of one kind: 85 ms on the AMD part). */
-export const submitter = (g: Gpu, pace: Pace) => {
+export const submitter = (g: Gpu, pace: Pace, before?: BeforeSubmit) => {
   const { device } = g
   const submit = clocked(device)
   const stamp = g.timestamps ? stamps(device) : undefined
+  // Most seed passes are the last job of their group. Without a bound across groups a long run of
+  // them can already be on the card by the time the display asks for its next picture.
+  const turn = async (t: Tally) => {
+    const earlier = t.submits.at(-4)
+    if (earlier) await earlier
+    const wait = before?.()
+    if (wait) await wait
+  }
 
   const group = async (name: string, jobs: Weighted[], t: Tally) => {
     const list = jobs.map((j): [Job, number] => (typeof j === 'function' ? [j, 1] : j))
     let left = list.reduce((s, [, w]) => s + w, 0)
     for (let first = 0; first < list.length;) {
+      if (before) await turn(t)
       const units = pace.size(name, left)
       let count = 0, weight = 0
       while (first + count < list.length && (count === 0 || weight + list[first + count]![1] <= units)) weight += list[first + count++]![1]
@@ -56,6 +65,7 @@ export const submitter = (g: Gpu, pace: Pace) => {
 
   /** Copies buffers' first bytes to the host in one submit and waits for them: one read-back, counted as a wait. */
   const readBack = async (t: Tally, pairs: [GPUBuffer, number][]) => {
+    if (before) await turn(t)
     const size = Math.max(4, pairs.reduce((s, [, n]) => s + n, 0))
     const staging = device.createBuffer({ size: Math.ceil(size / 4) * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
     const encoder = device.createCommandEncoder()

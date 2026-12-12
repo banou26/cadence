@@ -1,4 +1,4 @@
-import type { Gpu } from '../device.ts'
+import type { Gpu, Pace as BeforeSubmit } from '../device.ts'
 import type { Pace } from '../pace.ts'
 import type { Found, Linked, Noise } from '../seeds/index.ts'
 import type { Job } from '../submit.ts'
@@ -69,9 +69,9 @@ const FOUR = f32(4 / 255)
 
 /** The scout on one adapter: pipelines and tables made once, then `run` a shot at a time. Its submits are cut by `pace`,
  * which learns from every submit of every run what a kind of pass costs on this device. */
-export const scout = async (g: Gpu, pace: Pace = pacer()) => {
+export const scout = async (g: Gpu, pace: Pace = pacer(), before?: BeforeSubmit) => {
   const { device } = g
-  const sub = submitter(g, pace)
+  const sub = submitter(g, pace, before)
   const make = (code: string, entry: string) => pipeline(device, entry, arithmetic + '\n' + code, {}, entry)
   const pipes = {
     samples: await make(intervalWgsl + '\n' + stillWgsl, 'samples'),

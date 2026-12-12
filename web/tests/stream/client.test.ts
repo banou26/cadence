@@ -134,6 +134,28 @@ describe('Cadence attached to a host player', () => {
     r.c.destroy()
   })
 
+  it('distinguishes a visible pause from a hidden tab, native picture-in-picture and the end', () => {
+    const r = rig()
+    r.start()
+    r.video.paused = true
+    r.video.dispatchEvent(new Event('pause'))
+    expect(r.inputs().at(-1)).toMatchObject({ playing: false, background: false, ended: false })
+    r.doc.hidden = true
+    r.doc.dispatchEvent(new Event('visibilitychange'))
+    expect(r.inputs().at(-1)).toMatchObject({ playing: false, background: true })
+    r.doc.hidden = false
+    Object.assign(r.doc, { pictureInPictureElement: r.video })
+    r.video.dispatchEvent(new Event('enterpictureinpicture'))
+    expect(r.inputs().at(-1)).toMatchObject({ playing: false, background: true })
+    r.doc.pictureInPictureElement = null
+    r.video.dispatchEvent(new Event('leavepictureinpicture'))
+    expect(r.inputs().at(-1)).toMatchObject({ background: false })
+    r.video.ended = true
+    r.video.dispatchEvent(new Event('ended'))
+    expect(r.inputs().at(-1)).toMatchObject({ playing: false, ended: true })
+    r.c.destroy()
+  })
+
   it('uses the drawing actually presented at an internal boundary up to half a refresh either side', () => {
     const r = rig()
     r.start()

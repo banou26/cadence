@@ -39,7 +39,7 @@ export type CadencePlan = Readonly<{ start: number, end: number, outputs: number
 
 export type Clock = {
   type: 'clock', epoch: number, time: number, playing: boolean, rate: number, mode: CadenceMode,
-  colour?: DisplayColour, revision: number,
+  colour?: DisplayColour, revision: number, background?: boolean, ended?: boolean,
 }
 export type Input =
   | { type: 'start', init: ArrayBuffer, pts: number, from: number, zero?: number, decoderUrl?: string }

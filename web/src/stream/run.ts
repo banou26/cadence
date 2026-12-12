@@ -50,11 +50,14 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
   let clock: Clock = { type: 'clock', epoch: 0, time: 0, playing: false, rate: 1, mode: 'auto', revision: 0 }
   let analyst: Awaited<ReturnType<typeof measureOn>> | undefined
   let scanning: Gpu | undefined
+  let display: Gpu | undefined
   let sampleAt = 0
   let ahead: ReturnType<typeof decodeAhead> | undefined
   let painter: Painter | undefined
   let current: Current | undefined
   let urgent: Promise<void> | undefined
+  let hidden: PromiseWithResolvers<void> | undefined
+  const foreground = () => hidden?.promise
   const devices = new Set<Gpu>()
   const plans: Plan[] = []
   let changed = false
@@ -66,6 +69,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
   const fail = (error: unknown) => {
     if (closed) return
     closed = true
+    hidden?.resolve()
     post({ type: 'original', reason: String(error instanceof Error ? error.message : error).split('\n')[0]!.slice(0, 240) })
     ahead?.close()
     current?.source.close()
@@ -80,6 +84,9 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     g.device.addEventListener('uncapturederror', () => { if (devices.has(g)) fail('The graphics device reported an error.') })
     await checkCompletion(g.device)
     return g
+  }
+  const retire = (g?: Gpu) => {
+    if (g && devices.delete(g)) g.device.destroy()
   }
   // Coalesce ticks and appends while awaiting the GPU. The last wake always gets its own pass.
   const task = (run: (s: Window) => Promise<void>) => {
@@ -114,7 +121,8 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     // The portable decoder may need to walk a long way from the previous key frame. Fill its source
     // textures early. Only the short display queue below can send pictures to the page.
     const lead = Math.max(1, rate) * (s.planes ? 3 : 1)
-    const plan = clock.playing && mode !== 'original'
+    const away = clock.background || clock.ended
+    const plan = clock.playing && !away && mode !== 'original'
       ? plans.find((x) => x.selected && x.sent !== epoch && x.first >= base && x.end > time && x.start < time + lead)
       : undefined
     if (current && (current.epoch !== epoch || current.plan !== plan)) {
@@ -134,11 +142,20 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       }] : [])
       post({ type: 'plans', revision, plans: active })
     }
-    for (const p of plans) if (p.pixels && (p.end <= time || mode === 'original')) release(p)
+    for (const p of plans) if (p.pixels && (away || p.end <= time || mode === 'original')) release(p)
+    if (away) {
+      painter?.destroy()
+      painter = undefined
+      retire(display)
+      display = undefined
+    }
     if (!plan?.selected) return
     const shot = plan.selected
     await priority(async () => {
-      if (!painter) painter = await paintOn(await device())
+      if (!painter) {
+        display = await device()
+        painter = await paintOn(display)
+      }
       if (!current) {
         const source = await painter.begin(s, shot, plan.pixels?.pictures)
         if (!source) return
@@ -167,17 +184,34 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       }
     })
   })
+  const finishScan = async () => {
+    scanned = true
+    ahead?.close()
+    ahead = undefined
+    await analyst?.destroy()
+    analyst = undefined
+    retire(scanning)
+    scanning = undefined
+  }
   const analyse = task(async (s) => {
-    if (scanned) return
+    if (scanned || hidden) return
+    if (clock.ended) {
+      if (analyst || s.complete) await finishScan()
+      return
+    }
     if (!analyst) {
       const initial = s.groups.find((g, i) => i > 0 || g.samples[0]!.n === g.first)
       if (!initial && s.complete) throw new Error('No complete video group was available.')
       if (!initial || !ready(s, initial)) return
       const { feed, base } = feedOf(s, initial.first, initial.last)!
-      if (typeof VideoDecoder !== 'function' || !await nativeFeed(feed, initial.first - base)) {
+      const native = typeof VideoDecoder === 'function' && await nativeFeed(feed, initial.first - base)
+      await foreground()
+      if (closed || clock.ended) return
+      if (!native) {
         if (!decoderUrl) throw new Error('The original colour planes are unavailable. This video needs the optional decoder.')
         const d = await decoderFrom(decoderUrl, s.track.config, s.track.depth)
-        if (closed) return
+        await foreground()
+        if (closed || clock.ended) return
         s.planes = packetReaders(d.module, d.description, d.hevc, d.depth)
         if (spawn) {
           ahead = decodeAhead(s, () => spawn(d), navigator.hardwareConcurrency >= 6 ? 2 : 1)
@@ -186,9 +220,9 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       }
       scanning = await device()
       analyst = await measureOn(scanning, s, {
-        active: () => !closed,
-        due: (start) => !clock.playing || start > clock.time,
-        yield: () => urgent,
+        active: () => !closed && !clock.ended,
+        due: (start) => !clock.ended && (!clock.playing || start > clock.time),
+        yield: () => hidden?.promise ?? urgent,
         sample: (time, bytes) => {
           if (closed || clock.colour || time < sampleAt || time < clock.time + 0.1) return
           sampleAt = time + 0.35
@@ -215,7 +249,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       })
       if (!closed) post({ type: 'ready', decoder: s.planes ? 'wasm' : 'webcodecs' })
     }
-    while (!closed) {
+    while (!closed && !hidden && !clock.ended) {
       const group = s.groups.find((g) => g.first >= next)
       if (!group || !ready(s, group)) break
       ahead?.advance(next)
@@ -223,19 +257,8 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       await analyst.scan(group, ahead?.forGroup(group), end)
       next = end + 1
     }
-    ahead?.advance(next)
-    if (!closed && s.complete && next === s.next) {
-      scanned = true
-      ahead?.close()
-      ahead = undefined
-      await analyst.destroy()
-      analyst = undefined
-      if (scanning) {
-        devices.delete(scanning)
-        scanning.device.destroy()
-        scanning = undefined
-      }
-    }
+    if (!closed && (clock.ended || (s.complete && next === s.next))) await finishScan()
+    else if (!closed && !hidden) ahead?.advance(next)
   })
   const handle = (message: Input) => {
     if (closed) return
@@ -246,8 +269,15 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         decoderUrl = message.decoderUrl
         stream = windowOf(videoTrack(message.init), message.from, message.zero)
       } else if (message.type === 'clock') {
+        const resume = !!hidden || clock.ended
         clock = message
+        if (clock.background && !clock.ended) hidden ??= Promise.withResolvers<void>()
+        else {
+          hidden?.resolve()
+          hidden = undefined
+        }
         render()
+        if (resume || clock.ended) analyse()
       } else if (stream) {
         const bytes = message.type === 'fragment' ? message.data.byteLength : 0
         const samples = message.type === 'fragment' ? videoSamples(stream.track, message.data, offset) : []

@@ -939,3 +939,9 @@ Once the page has queued the last output of a shot, the worker can prepare the n
 Two groups can be decoded concurrently with a fixed number of transferable buffers.
 The last scan releases its device and decoders while the player can still show or revisit checked shots
 in the remaining window.
+
+When the page is hidden or the video is in native picture-in-picture, the scanner accepts incoming
+compressed data but waits before further work. A visible pause lets it check buffered shots. Live motion
+search can queue at most four successive submissions before waiting for the first and consulting the
+player again. The renderer releases its GPU device in the background and when playback ends. A replay
+can use a new device and the checks still in the window.

@@ -6370,3 +6370,10 @@ at the last picture. It now sent all 151 planned pictures and displayed 143. A s
 one frame later sent all 154 and displayed 143. Neither dropped a source frame. At the end the last
 drawing can own an extra measured output. Its intervals stay inside that drawing even if the last
 output is a hold.
+
+**Background and replay.** A Mac test of the installed React example changed the document's visibility
+signal and counted GPU device requests and destructions in the worker. With the page hidden at load the
+full 19.519 s of video buffered without opening a device. A visible pause allowed analysis to finish,
+then the scanner released its device. Hiding during the pan returned the display to the original while
+the media clock continued. The display opened a fresh device on return and again on replay. All four
+devices were released.

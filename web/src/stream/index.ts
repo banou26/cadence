@@ -126,12 +126,13 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
     try { worker?.postMessage(m, transfer) }
     catch { fallback('The Cadence worker could not receive data.') }
   }
+  const background = () => doc.hidden || doc.pictureInPictureElement === video
   const playing = () => !video.paused && !video.ended && !video.seeking && !stalled && video.readyState >= 2 &&
-    !doc.hidden && doc.pictureInPictureElement !== video && video.playbackRate > 0
+    !background() && video.playbackRate > 0
   const clock = () => {
     ticked = performance.now()
     send({ type: 'clock', epoch, time: video.currentTime, playing: playing(), rate: video.playbackRate, mode,
-      revision, colour: canObserve ? colour : 'bt709' })
+      revision, colour: canObserve ? colour : 'bt709', background: background(), ended: video.ended })
   }
   let canObserve = typeof video.requestVideoFrameCallback === 'function'
   const observe = () => {

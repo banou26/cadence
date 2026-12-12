@@ -10,6 +10,7 @@ import { measuredEntry } from '../analyse/measured.ts'
 import { shadowOn, timingFor } from '../analyse/shadow.ts'
 import { LONGEST } from '../host.ts'
 import { exactOf } from '../link/exact.ts'
+import { pacer } from '../pace.ts'
 import { outputsIn } from '../record/index.ts'
 import { instantsOf } from '../record/timeline.ts'
 import { scout } from '../scout/index.ts'
@@ -37,7 +38,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
   const checked = await exactOf(g)
   if (!checked.exact) throw new Error(checked.why ?? 'The motion arithmetic check failed.')
   const find = await cutScan(g, false, hooks.yield)
-  const sc = await scout(g).catch((error: unknown) => { find.destroy(); throw error })
+  const sc = await scout(g, pacer(12), hooks.yield).catch((error: unknown) => { find.destroy(); throw error })
   const readers = stream.planes ? 2 : 1
   const saved = planeWindow(I420_BYTES * (stream.track.depth === 10 ? 2 : 1), readers * 640 * 1024 * 1024, readers * 120)
   const timing = timingFor()
@@ -96,6 +97,9 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
   }
   const finish = async (range: NonNullable<Verdict['finished']>) => {
     try {
+      const wait = hooks.yield()
+      if (wait) await wait
+      if (!hooks.active()) return
       const r = await judge(range)
       if (hooks.active()) hooks.decision(r)
     } finally {

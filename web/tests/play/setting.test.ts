@@ -7,7 +7,7 @@ import type { Hand } from '../readings.ts'
 import { describe, expect, it } from 'vite-plus/test'
 
 import { CHECKS, decide, DEFAULT, TODAY } from '../../src/gate/policy.ts'
-import { choicesOf, decidedShots, decideShot, greyedWhy, isValue, loaded, settingLine, settingOf, START, stored, WORDS } from '../../src/play/setting.ts'
+import { choicesOf, decidedShots, decideShot, greyedWhy, isValue, loaded, offered, playOf, presetOf, settingLine, settingOf, START, stored, WORDS } from '../../src/play/setting.ts'
 import { attemptOf, parse, policyOf } from '../../src/record/index.ts'
 import { recordText } from '../cases.ts'
 import { POLICIES } from '../gate/policy-golden.ts'
@@ -361,5 +361,48 @@ describe.skipIf(!RECORDS.length)('the page\'s values on the 283 real attempts (C
     const j = lost.shots.findIndex((s) => s.tried)
     delete lost.shots[j]!.tried
     expect(() => parse(JSON.stringify(lost))).toThrow(`record: the record counts ${f.film.attempts} attempts where ${f.film.attempts! - 1} shots carry readings`)
+  })
+})
+
+// flags1 F3: what the player plays under the page's values (playOf), the values as a record offers them, the presets
+// the panel shows
+describe('the values the player plays under (F3)', () => {
+  it('a value the select does not offer for a record plays as its first choice: skip, or the record\'s own for one greyed', () => {
+    const r = parse(JSON.stringify(handRecord()))
+    expect(offered(r, values('record'))).toEqual(START)
+    expect(offered(r, values('keep'))).toEqual(values('keep'))
+    const old = parse(recordText('ep'))
+    expect(offered(old, START)).toEqual(values('record'))
+    expect(offered(old, values('keep'))).toEqual(values('record'))
+    expect(offered(old, values('none'))).toEqual(values('none'))
+    // the panel's own acts stay as they were
+    const panel: Values = { value: 'each', acts: { ...START.acts, edge: 'keep' }, deep: 3, fallback: false }
+    expect(offered(old, panel)).toEqual({ ...panel, value: 'record' })
+  })
+
+  it('the presets the panel shows: skip is the start\'s acts, keep every check keep with no fallback; the others none', () => {
+    expect(presetOf('skip')).toEqual({ acts: START.acts, deep: 8, fallback: true })
+    expect(presetOf('keep')).toEqual({ acts: { edge: 'keep', blob: 'keep', stuck: 'keep', torn: 'keep', carried: 'keep', dragged: 'keep' }, deep: 8, fallback: false })
+    for (const v of ['whole', 'none', 'record', 'each'] as const) expect(presetOf(v)).toBeUndefined()
+    // a preset as the panel's values decides as its value
+    const r = parse(JSON.stringify(handRecord()))
+    for (const v of ['skip', 'keep'] as const) expect(decidedShots(r, { value: 'each', ...presetOf(v)! }).shots).toEqual(decidedShots(r, values(v)).shots)
+  })
+
+  it('each shot as decided, by its first frame; an entry the record does not hold as it is, not converted under none', () => {
+    const r = parse(JSON.stringify(handRecord()))
+    for (const v of ['skip', 'keep', 'whole', 'none'] as const) {
+      const p = playOf(r, values(v))
+      expect(p.values).toEqual(values(v))
+      expect(p.shots).toEqual(decidedShots(r, values(v)).shots)
+      expect(r.shots.map(p.of)).toEqual(p.shots)
+    }
+    const entry = { frames: [9000, 9100] as [number, number], first: 22500, outputs: 250, verdict: 'moved' as const, moved: r.shots[1]!.moved! }
+    expect(playOf(r, START).of(entry)).toBe(entry)
+    expect(playOf(r, values('none')).of(entry)).toEqual({ frames: [9000, 9100], first: 22500, outputs: 250, verdict: 'repeat', why: 'no conversion' })
+    // a greyed record: its own shots, the value its own
+    const old = parse(recordText('ep'))
+    expect(playOf(old, START).values.value).toBe('record')
+    expect(old.shots.map(playOf(old, START).of)).toEqual(old.shots)
   })
 })

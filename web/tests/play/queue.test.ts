@@ -1,9 +1,13 @@
 /// <reference types="node" />
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vite-plus/test'
 
 import type { Costs, Job } from '../../src/play/queue.ts'
+import type { Value } from '../../src/play/setting.ts'
 
-import { dueOf, learn, outputAt, picturesOf, since, timelineOf as ofRecord } from '../../src/play/queue.ts'
+import { dueOf, learn, outputAt, picturesOf, queueOf, since, switchTo, timelineOf as ofRecord } from '../../src/play/queue.ts'
+import { playOf, START } from '../../src/play/setting.ts'
 import { parse } from '../../src/record/index.ts'
 import { nearest } from '../../src/record/timeline.ts'
 import { planOf, shotOf } from '../../src/render/host.ts'
@@ -652,5 +656,38 @@ describe('a switch of the setting', () => {
     expect(madeOf(two, 1, 3).filter(([, , h]) => !h).every(([, kind]) => kind === 'pan')).toBe(true)
     expect(two.q.totals.late).toBe(0)
     expect(two.q.free).toHaveLength(two.q.tune.slots)
+  })
+})
+
+// flags1 F3: the reference episode's record with its readings (run 1908, tests/golden/record-ep-readings.json) through
+// parse (its self-check on), setting.ts and the queue's own timeline, from the start and switched in place
+describe('the reference episode\'s record with its readings in the queue', () => {
+  const r = parse(readFileSync(join(import.meta.dirname, '..', 'golden', 'record-ep-readings.json'), 'utf8'))
+  /** each shot of a timeline as the setting must make it: [first frame, wants, kind, held outputs (global), why] */
+  const plan = (tl: ReturnType<typeof ofRecord>) => tl.shots.map((s) => [s.a, s.wants, s.kind, [...(s.held ?? [])], s.why])
+  const want = (v: Value) => playOf(r, { ...START, value: v }).shots.map((s) => {
+    const q = s.verdict === 'moved'
+    return [s.frames[0], q ? 'convert' : 'source', q ? (s.moved!.tracks[s.moved!.lead]!.model === 'translation' ? 'pan' : 'zoom') : 'source', (s.moved?.held ?? []).map((h) => s.first + h.k), q ? undefined : s.verdict]
+  })
+
+  it('each value from the start: each shot\'s wants, kind and held outputs those setting.ts decides', () => {
+    for (const v of ['skip', 'whole', 'keep', 'none'] as const) expect(plan(ofRecord({ ...r, shots: playOf(r, { ...START, value: v }).shots })), v).toEqual(want(v))
+    // skip is the record's own decision, held list for held list (58)
+    expect(plan(ofRecord({ ...r, shots: playOf(r, START).shots }))).toEqual(plan(ofRecord(r)))
+    const held = (v: Value) => want(v).reduce((n, x) => n + (x[3] as number[]).length, 0)
+    const converted = (v: Value) => want(v).filter((x) => x[1] === 'convert').length
+    expect(['skip', 'whole', 'keep', 'none'].map((v) => [converted(v as Value), held(v as Value)])).toEqual([[9, 58], [7, 0], [9, 0], [0, 0]])
+  })
+
+  it('switched in place, skip to keep, whole, none and back: the same shots, each as setting.ts decides', () => {
+    const q = queueOf(ofRecord({ ...r, shots: playOf(r, START).shots }))
+    const shots = q.t.shots
+    for (const [i, v] of (['keep', 'whole', 'none', 'skip'] as const).entries()) {
+      switchTo(q, playOf(r, { ...START, value: v }).of, 224_000)
+      expect(q.t.shots).toBe(shots)
+      expect(plan(q.t), v).toEqual(want(v))
+      expect(q.switched.epoch).toBe(q.epoch)
+      expect(q.epoch).toBe(i + 2)
+    }
   })
 })

@@ -135,6 +135,32 @@ export const choicesOf = (r: Film): Value[] => {
   return ['skip', 'whole', 'keep', 'none', ...(another ? ['record' as const] : []), 'each']
 }
 
+/** The values a record plays under: those given when the select offers their value for it, else its first choice
+ * (skip; the record's own for one greyed). The panel's acts, depth and fallback stay as given. */
+export const offered = (r: Film, v: Values): Values => {
+  const choices = choicesOf(r)
+  return choices.includes(v.value) ? v : { ...v, value: choices[0]! }
+}
+
+/** The acts, depth and fallback a preset value is, for the panel to show (skip: DEFAULT's; keep: every check keep, no
+ * fallback); undefined for a value that is no set of acts. */
+export const presetOf = (value: Value): Omit<Values, 'value'> | undefined =>
+  value === 'skip' ? { acts: START.acts, deep: START.deep, fallback: START.fallback }
+    : value === 'keep' ? { acts: Object.fromEntries(CHECKS.map((c) => [c, 'keep'])) as Record<Check, Act>, deep: KEEP.edgeDeep, fallback: false }
+      : undefined
+
+/** What the player plays under the page's values (flags1 A4): the values as the record offers them (`offered`), its
+ * shots and the setting's numbers (`decidedShots`), and `of`: a shot of the player's timeline as decided, the record's
+ * by its first frame; an entry of a record that grows, which the record does not hold, as it is (under none, not
+ * converted). */
+export const playOf = (r: Film, v: Values) => {
+  const values = offered(r, v)
+  const { shots, numbers } = decidedShots(r, values)
+  const by = new Map(shots.map((s) => [s.frames[0], s]))
+  const of = (s: Shot): Shot => by.get(s.frames[0]) ?? (values.value === 'none' && s.verdict === 'moved' ? notConverted(s, 'no conversion') : s)
+  return { values, shots, numbers, of }
+}
+
 /** The page's line for the setting: its words, its numbers when given, `wrong frames shown` when a check is at keep,
  * and for a record that can be decided again, `(not the record's own)` when what plays is not its policy. */
 export const settingLine = (r: Film, v: Values, n?: Numbers) => {

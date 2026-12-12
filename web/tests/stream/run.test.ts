@@ -271,6 +271,27 @@ it('queues the start of the next pan before the cut without replaying the previo
   expect(mock.begin).toHaveBeenCalledTimes(3)
 })
 
+it('opens a fresh decoder when a paused shot has already given up its first pictures', async () => {
+  const pixels = { pictures: vi.fn() as unknown as Pictures, release: vi.fn() }
+  mock.open.mockImplementationOnce(async (_g: unknown, _s: Window, hooks: { decision: (d: Decision) => void }) => ({
+    destroy: mock.release,
+    scan: async () => hooks.decision({
+      first: 0, last: 23, reason: 'moved', take: () => pixels,
+      shot: { frames: [0, 23], verdict: 'moved', first: 0, outputs: 59 },
+    }),
+  }))
+  const { handle } = setup()
+  handle(clock(1, 0))
+  handle(fragment(0, 73))
+  await vi.waitFor(() => expect(mock.draw).toHaveBeenCalled())
+  handle(clock(2, 0.1, false))
+  await vi.waitFor(() => expect(pixels.release).toHaveBeenCalledOnce())
+  expect(mock.close).toHaveBeenCalledBefore(pixels.release)
+  handle(clock(3, 0.1))
+  await vi.waitFor(() => expect(mock.begin).toHaveBeenCalledTimes(2))
+  expect(mock.begin.mock.calls.map((args) => args[2])).toEqual([pixels.pictures, undefined])
+})
+
 it('waits for the renderer to close before freeing an evicted shot', async () => {
   const pending = Promise.withResolvers<unknown>()
   const release = vi.fn()

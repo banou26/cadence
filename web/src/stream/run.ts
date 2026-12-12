@@ -24,6 +24,11 @@ type Plan = {
 }
 type Current = { plan: Plan, epoch: number, k: number, colour?: DisplayColour, source: NonNullable<Awaited<ReturnType<Painter['begin']>>> }
 
+const release = (plan: Plan) => {
+  plan.pixels?.release()
+  plan.pixels = undefined
+}
+
 /** Find the first output whose time has not passed, without replaying a shot from its beginning after a seek. */
 export const firstDue = (s: Window, shot: Shot, time: number) => {
   let low = shot.first, high = shot.first + shot.outputs
@@ -114,11 +119,12 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       : undefined
     if (current && (current.epoch !== epoch || current.plan !== plan)) {
       current.source.close()
+      release(current.plan)
       current = undefined
     }
     // Only the render task can release a shot. An append can evict it while a read is in flight.
     while (plans.length && plans[0]!.first < base) {
-      plans.shift()!.pixels?.release()
+      release(plans.shift()!)
       changed = true
     }
     if (changed) {
@@ -128,10 +134,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       }] : [])
       post({ type: 'plans', revision, plans: active })
     }
-    for (const p of plans) if (p.pixels && (p.end <= time || mode === 'original')) {
-      p.pixels.release()
-      p.pixels = undefined
-    }
+    for (const p of plans) if (p.pixels && (p.end <= time || mode === 'original')) release(p)
     if (!plan?.selected) return
     const shot = plan.selected
     await priority(async () => {

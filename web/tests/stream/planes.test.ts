@@ -63,11 +63,29 @@ it('hands off whole verified pictures for display without sharing writable scan 
   expect(seen).toEqual([14, 15])
   await expect(read.range(4, 4, take)).rejects.toThrow()
   read.close()
-  const back = display.pictures(14)(feed, {})
-  await back.range(1, 1, take)
-  expect(seen).toEqual([14, 15, 15])
-  back.close()
   display.release()
+})
+
+it('returns storage to the scan as soon as the renderer has consumed each frame', async () => {
+  const cache = planeWindow(4, 4 * 8)
+  const put = (n: number) => cache.put(n, new Uint8Array(4).fill(n))
+  for (let n = 0; n < 6; n++) put(n)
+  const display = cache.take(0, 5)!
+  const read = display.pictures(0)(feed, {})
+  const seen: number[] = []
+  const take = async (_n: number, bytes: Uint8Array) => { seen.push(bytes[0]!) }
+  await read.range(0, 2, take)
+  for (let n = 6; n < 11; n++) put(n)
+  expect(cache.source(feed, 6, 6, 10)).not.toBe(feed)
+  await read.range(3, 5, take)
+  expect(seen).toEqual([0, 1, 2, 3, 4, 5])
+  await expect(read.range(0, 0, take)).rejects.toThrow(/expired/)
+  read.close()
+  display.release()
+  display.release()
+  for (let n = 11; n < 20; n++) put(n)
+  expect(cache.source(feed, 12, 12, 19)).not.toBe(feed)
+  expect(cache.source(feed, 11, 11, 19)).toBe(feed)
 })
 
 it('shares a fixed space between adjacent display shots and the advancing scan', async () => {
@@ -99,6 +117,29 @@ it('shares a fixed space between adjacent display shots and the advancing scan',
   for (let n = 38; n < 50; n++) put(n)
   expect(cache.source(feed, 42, 42, 49)).not.toBe(feed)
   expect(cache.source(feed, 41, 41, 49)).toBe(feed)
+})
+
+it('protects a pending upload and frees a skipped prefix only when the upload completes', async () => {
+  const cache = planeWindow(4, 4 * 8)
+  const put = (n: number) => cache.put(n, new Uint8Array(4).fill(n))
+  for (let i = 0; i < 6; i++) put(i)
+  const display = cache.take(0, 5)!
+  const read = display.pictures(0)(feed, {})
+  const pending = Promise.withResolvers<void>()
+  const result = read.range(3, 3, async (_n, bytes) => {
+    await pending.promise
+    expect(bytes[0]).toBe(3)
+  })
+  for (let i = 6; i < 18; i++) put(i)
+  expect(cache.source(feed, 10, 15, 17)).toBe(feed)
+  pending.resolve()
+  await result
+  for (let i = 18; i < 22; i++) put(i)
+  expect(cache.source(feed, 16, 16, 21)).not.toBe(feed)
+  await expect(read.range(1, 1, async () => {})).rejects.toThrow(/expired/)
+  await read.range(4, 5, async (n, bytes) => { expect(bytes[0]).toBe(n) })
+  read.close()
+  display.release()
 })
 
 it('keeps a 192-frame 10-bit pan and six scan lookahead pictures inside the combined budget', () => {

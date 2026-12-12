@@ -6,7 +6,7 @@ import { BT709 } from '../source/host.ts'
 export type Pictures = (base: number) => NonNullable<Feed['planes']>
 export type Retained = { pictures: Pictures, release: () => void }
 
-const picturesOf = (a: number, b: number, get: (n: number) => Uint8Array | undefined): Pictures =>
+const picturesOf = (a: number, b: number, get: (n: number) => Uint8Array | undefined, used?: (n: number) => void): Pictures =>
   (base) => (f, { gate }) => {
     const { keyBefore } = keyIndex(f)
     const { signal, abort, untilClosed } = readerLife()
@@ -20,6 +20,7 @@ const picturesOf = (a: number, b: number, get: (n: number) => Uint8Array | undef
         const bytes = get(n + base)
         if (!bytes) throw new Error('The checked picture expired.')
         await untilClosed(take(n, bytes, BT709, { native: true, format: 'I420', matrix: 'bt709', depth: f.depth }))
+        used?.(n + base)
       }
       return { verdict: 'frames', rejected: [], failed: [], passes: 0, flushed: [] }
     }
@@ -27,12 +28,13 @@ const picturesOf = (a: number, b: number, get: (n: number) => Uint8Array | undef
   }
 
 /** The scan is the sole writer. Analysis borrows its pixels until the scan resumes. The display can
- * take complete shots. Their storage counts against the same limit until the renderer releases it. */
+ * take complete shots for one forward read. Each picture counts against the same limit until uploaded. */
 export const planeWindow = (frameBytes: number, budget = 640 * 1024 * 1024, limit = 120) => {
   const count = Math.min(limit, Math.floor(budget / frameBytes))
   if (count < 1) throw new Error('No room for a decoded picture.')
   const scan = Math.max(1, Math.min(12, Math.floor(count / 4)))
   const slots = new Map<number, Uint8Array>()
+  const spare: Uint8Array[] = []
   let retained = 0, first = 0
   const put = (n: number, bytes: Uint8Array) => {
     if (bytes.length !== frameBytes) throw new Error('Unexpected size of a decoded picture.')
@@ -42,7 +44,7 @@ export const planeWindow = (frameBytes: number, budget = 640 * 1024 * 1024, limi
       slot = slots.get(oldest)
       slots.delete(oldest)
     }
-    slot ??= new Uint8Array(frameBytes)
+    slot ??= spare.pop() ?? new Uint8Array(frameBytes)
     slot.set(bytes)
     slots.set(n, slot)
   }
@@ -77,16 +79,30 @@ export const planeWindow = (frameBytes: number, budget = 640 * 1024 * 1024, limi
   }
   const take = (a: number, b: number): Retained | undefined => {
     if (retained + b - a + 1 > count - scan || !complete(a, b)) return
-    const frames = Array.from({ length: b - a + 1 }, (_, i) => get(a + i)!)
-    for (let n = a; n <= b; n++) slots.delete(n)
-    retained += frames.length
+    const frames = new Map<number, Uint8Array>()
+    for (let n = a; n <= b; n++) {
+      frames.set(n, get(n)!)
+      slots.delete(n)
+    }
+    retained += frames.size
+    // Display reads are monotone. A seek can skip a prefix before the first read.
+    let next = a
+    const used = (through: number) => {
+      while (next <= through) {
+        if (spare.length < scan) spare.push(frames.get(next)!)
+        frames.delete(next++)
+        retained--
+      }
+    }
     return {
-      pictures: picturesOf(a, b, (n) => frames[n - a]),
+      pictures: picturesOf(a, b, (n) => frames.get(n), used),
       release: () => {
-        retained -= frames.length
-        frames.length = 0
+        next = b + 1
+        retained -= frames.size
+        frames.clear()
       },
     }
   }
-  return { put, source, take, advance: (n: number) => { first = n }, clear: () => slots.clear() }
+  const clear = () => { slots.clear(); spare.length = 0 }
+  return { put, source, take, advance: (n: number) => { first = n }, clear }
 }

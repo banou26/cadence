@@ -6339,3 +6339,17 @@ In the installed build with the shorter target and an 18 s head start, the clien
 outputs, transferred 394 and reported zero dropped frames out of 531. The first transfer after the
 14.014 s cut came at 14.019 s. These numbers describe this run only. Even with short submissions a
 busy machine can miss a deadline or drop a frame.
+
+**Returning planes during playback.** The HEVC seek to 199 s above covers three shots of 72, 48 and
+119 source frames. Together they exceed the 215 slots at 10 bits. Releasing the first shot only when
+playback left it made the scan lose the start of the third one. With the shared limit the player then
+received 546 and showed 538 of 595. Returning each uploaded plane as soon as its forward reader finishes
+with it gave 595 received and 594 shown. The display continued to receive a new picture at each refresh
+across the cut at 225.183 s. Both holds in the last shot still matched. The player reported zero drops
+out of 923 native pictures. The GPU process peaked at 3,691 MiB.
+
+Wistoria at 43f8af7 reached the end in Linux Chrome with 3 drops out of 34,189 source frames, all in
+one interval near 1080 s. The scanner selected 19 of 28 reference conversions and no other shot. All 95
+hold positions in the selected shots matched. Three shots started before their checks could finish, four
+had competing motion and two were in the uncertainty band. The worker sent 3,277 pictures out of 3,297
+eligible and the page transferred 3,200 to the canvas. The GPU process peaked at 6,440 MiB.

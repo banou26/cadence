@@ -127,6 +127,19 @@ def test_retry_is_off_after_the_last_saved_frame(tmp_path, monkeypatch, extra):
     assert len(calls) == (2 if extra == 0 else 1)
 
 
+def test_fast_encoding_without_cuda_uses_software_on_the_first_attempt(tmp_path, monkeypatch):
+    sessions = []
+
+    def write(command, path, frames, early=False):
+        sessions.append((command[command.index('-c:v') + 1], early, len(list(frames))))
+        return True
+
+    monkeypatch.setattr(torch.cuda, 'is_available', lambda: False)
+    monkeypatch.setattr(io, '_pipe', write)
+    io.encode([torch.zeros(384, dtype=torch.uint8)] * 4, tmp_path / 'cpu.mp4', fast=True, size=(16, 16))
+    assert sessions == [('libx264', False, 4)]
+
+
 @pytest.mark.parametrize('fast,count,starts', [(True, 5, 2), (False, 5, 1), (True, io.EARLY + 1, 1)])
 def test_only_the_first_replayable_card_session_has_a_shorter_wait(tmp_path, monkeypatch, fast, count, starts):
     real, children = subprocess.Popen, []
@@ -135,6 +148,7 @@ def test_only_the_first_replayable_card_session_has_a_shorter_wait(tmp_path, mon
         children.append(real(['sh', '-c', 'cat > /dev/null; exec sleep 1'], **kw))
         return children[-1]
 
+    monkeypatch.setattr(torch.cuda, 'is_available', lambda: True)
     monkeypatch.setattr(io, 'STALL', 5)
     monkeypatch.setattr(io, 'STARTUP', 0.25)
     monkeypatch.setattr(io.subprocess, 'Popen', slow)

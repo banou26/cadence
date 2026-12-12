@@ -110,7 +110,7 @@ def encode(frames: Iterable[Tensor], path: str | Path, fps: Fraction = FPS_OUT, 
 
     The default is H.264, 8 bit 4:2:0 at a quality meant for review in any player (x264, slow), converted from
     RGB on the frames' device (`yuv420`), which is several times quicker than letting ffmpeg do it. `fast` uses the
-    graphics card's H.264 encoder at a matching quality, about ten times quicker, for long outputs. `lossless`
+    graphics card's H.264 encoder when CUDA is available. A CPU machine goes straight to x264. `lossless`
     writes FFV1 at 16 bit RGB instead (use a `.mkv` path). A software encoder takes `THREADS` threads: the
     machine is shared. An ffmpeg that takes no frame for `STALL` seconds, or, once the last one is in, whose file
     does not grow for as long (a slow encoder still has its lookahead to encode then, and writes as it goes), is
@@ -125,6 +125,7 @@ def encode(frames: Iterable[Tensor], path: str | Path, fps: Fraction = FPS_OUT, 
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
+    fast = fast and not lossless and torch.cuda.is_available()
     tags = ['-color_range', 'tv', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709']
     review = ['-pix_fmt', 'yuv420p', *tags, '-movflags', '+faststart', '-video_track_timescale', str(fps.numerator)]
     if lossless:
@@ -165,7 +166,7 @@ def encode(frames: Iterable[Tensor], path: str | Path, fps: Fraction = FPS_OUT, 
                 kept = None
 
     pending = packets()
-    if _pipe(command, path, pending, early=fast and not lossless):
+    if _pipe(command, path, pending, early=fast):
         return
     if kept is not None:
         retry, kept = chain(kept, pending), None

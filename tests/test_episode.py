@@ -2,6 +2,7 @@ import hashlib
 import itertools
 import json
 import math
+import os
 import queue
 import re
 import shutil
@@ -210,6 +211,13 @@ def test_an_8_bit_source_decodes_as_exactly_as_a_10_bit_one(patches):
     assert (middles(frames[8]) - middles(frames[10])).abs().max() < 0.02 * 256
 
 
+@pytest.mark.parametrize('bits', [8, 10])
+def test_the_colour_filter_keeps_horizontal_patch_edges_on_their_own_chroma(patches, bits):
+    _, sources = patches
+    frame = next(episode.decode(sources[bits], 'cpu')).reshape(3, 256, 16, PATCH)
+    assert torch.equal(frame, frame[..., PATCH // 2:PATCH // 2 + 1].expand_as(frame))
+
+
 def test_the_writer_gives_a_source_frame_its_own_planes_back(patches):
     values, sources = patches
     out = io.yuv420(next(episode.decode(sources[8], 'cpu'))).long()
@@ -234,12 +242,16 @@ def test_an_8_bit_card_read_downloads_nv12_and_matches_software_even_after_a_see
 
     monkeypatch.setattr(episode.subprocess, 'Popen', start)
     capfd.readouterr()
+    available = torch.cuda.is_available()
+    monkeypatch.setattr(torch.cuda, 'is_available', lambda: True)
     card = torch.stack(list(episode.decode(source)))
     assert filters == ['hwdownload,format=nv12,' + episode.COLOUR]
-    assert not torch.cuda.is_available() or 'software' not in capfd.readouterr().err
-    monkeypatch.setattr(episode, 'CARD', [])
+    errors = capfd.readouterr().err
+    assert not available or 'software' not in errors
+    monkeypatch.setattr(torch.cuda, 'is_available', lambda: False)
+    filters.clear()
     software = torch.stack(list(episode.decode(source)))
-    assert 'software' in capfd.readouterr().err
+    assert not filters and not capfd.readouterr().err
     assert source.first == 5 and len(card) == source.count == 18
     assert torch.equal(card, software)
 
@@ -252,10 +264,10 @@ def test_a_10_bit_source_decodes_to_the_bits_it_did_before_8_bit_sources_were_ma
     source = planes_video(tmp_path / 'ten.mkv', planes, (192, 256), 10)
     capfd.readouterr()
     card = hashlib.sha256(torch.stack(list(episode.decode(source, 'cpu'))).numpy().tobytes()).hexdigest()
-    assert not torch.cuda.is_available() or 'software' not in capfd.readouterr().err
+    assert 'software' not in capfd.readouterr().err
     monkeypatch.setattr(episode, 'CARD', [])
     software = hashlib.sha256(torch.stack(list(episode.decode(source, 'cpu'))).numpy().tobytes()).hexdigest()
-    assert 'software' in capfd.readouterr().err
+    assert not capfd.readouterr().err
     assert card == software == 'bfc601259644b80955ed9805081054809523d21c615111f8ad43cc61a490865e'
 
 def test_the_sheet_of_shots_shows_a_sources_white_as_white(tmp_path):
@@ -1071,7 +1083,12 @@ def test_a_decoded_frame_gives_its_memory_back_when_it_is_freed(device, tmp_path
     held. malloc, once a larger block was freed, serves such a frame from a heap it keeps while a later frame lives."""
     large = torch.rand(1, 3, 1080, 1920, device=device).expand(24, -1, -1, -1)
     source = episode.probe(write_video(large, tmp_path / 'large.mkv'), 0, 10)
-    resident = lambda: int(re.search(r'VmRSS:\s+(\d+)', Path('/proc/self/status').read_text())[1]) * 1024
+
+    def resident():
+        if sys.platform == 'darwin':
+            return int(subprocess.check_output(['ps', '-o', 'rss=', '-p', str(os.getpid())])) * 1024
+        return int(re.search(r'VmRSS:\s+(\d+)', Path('/proc/self/status').read_text())[1]) * 1024
+
     torch.empty(2 ** 24, dtype=torch.uint8)
     frames = list(episode.ahead(episode.decode(source, None), 4))
     held = resident()
@@ -1278,21 +1295,33 @@ def test_the_episode_command_converts_every_shot_under_its_policy_and_the_run_ke
 def test_a_refused_card_decoder_is_replaced_by_software_with_the_same_frames(source, decoded, device, monkeypatch, capfd):
     capfd.readouterr()
     assert torch.equal(torch.stack(list(episode.decode(source, device))), decoded)
-    assert not torch.cuda.is_available() or 'software' not in capfd.readouterr().err
+    assert 'software' not in capfd.readouterr().err
+    available = torch.cuda.is_available()
+    monkeypatch.setattr(torch.cuda, 'is_available', lambda: True)
     card, real = episode.CARD, subprocess.Popen
     monkeypatch.setattr(episode, 'CARD', ['-hwaccel', 'cuda', '-hwaccel_device', '99', *card[2:]])
     assert torch.equal(torch.stack(list(episode.decode(source, device))), decoded)
     assert f'before frame {source.first},' in capfd.readouterr().err
     monkeypatch.setattr(episode, 'CARD', card)
     size = 5 * decoded[0].numel() * 2
-    monkeypatch.setattr(episode.subprocess, 'Popen', lambda c, **kw: real(
-        ['sh', '-c', f'"$@" | head -c {size}; exit 1', 'sh', *c] if '-hwaccel' in c else c, **kw))
+
+    def interrupted(command, **kwargs):
+        if '-hwaccel' not in command:
+            return real(command, **kwargs)
+        if not available:
+            # Supply the same five real pictures on a machine where the card cannot produce the prefix.
+            command = command[:command.index('-hwaccel')] + command[command.index('-ss'):]
+            command[command.index('-vf') + 1] = episode.COLOUR
+        return real(['sh', '-c', f'"$@" | head -c {size}; exit 1', 'sh', *command], **kwargs)
+
+    monkeypatch.setattr(episode.subprocess, 'Popen', interrupted)
     assert torch.equal(torch.stack(list(episode.decode(source, device))), decoded)
     assert f'before frame {source.first + 5},' in capfd.readouterr().err
 
 
 def fake_decoder(monkeypatch, card, software):
     popen, calls = subprocess.Popen, []
+    monkeypatch.setattr(torch.cuda, 'is_available', lambda: True)
 
     def start(args, **kwargs):
         on_card = '-hwaccel' in args
@@ -1321,6 +1350,15 @@ def test_a_partial_frame_from_the_card_is_read_again_and_a_clean_early_end_is_al
     source, calls = fake_decoder(monkeypatch, (one + b'x', 0), (two, 0))
     assert [f.numpy().tobytes() for f in episode.decode(source, None)] == [one, two]
     assert calls == [(True, '0.380000', '4'), (False, '0.420000', '3')]
+
+
+def test_a_machine_without_cuda_decodes_in_software_once_without_an_error(monkeypatch, capfd):
+    picture = bytes([3]) * 24
+    source, calls = fake_decoder(monkeypatch, (b'', 1), (picture, 0))
+    monkeypatch.setattr(torch.cuda, 'is_available', lambda: False)
+    assert [f.numpy().tobytes() for f in episode.decode(source, None)] == [picture]
+    assert calls == [(False, '0.380000', '4')]
+    assert not capfd.readouterr().err
 
 
 def test_frames_made_small_on_the_card_give_the_cuts_of_ffmpegs_small_frames(device, tmp_path):
@@ -1623,7 +1661,8 @@ def test_the_complete_file_is_written_as_it_is_read_never_held_in_memory(monkeyp
     monkeypatch.setattr(subprocess, 'run', lambda command, **kw: run(
         [sys.executable, '-c', weighed, str(tmp_path / 'peak'), *command] if command[0] == 'ffmpeg' else command, **kw))
     episode.write_complete(picture, episode.probe(source, 0, 22.0), out)
-    assert int((tmp_path / 'peak').read_text()) * 1024 < 2 ** 27 < source.stat().st_size < out.stat().st_size
+    peak = int((tmp_path / 'peak').read_text()) * (1 if sys.platform == 'darwin' else 1024)
+    assert peak < 2 ** 27 < source.stat().st_size < out.stat().st_size
 
 
 def test_the_command_asks_for_the_complete_file_only_with_its_option(monkeypatch, tmp_path):

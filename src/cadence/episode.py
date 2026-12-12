@@ -70,7 +70,7 @@ PENDING = 16
 LONGEST = 48
 TRIES = 20
 WAIT = 30
-COLOUR = 'scale=in_color_matrix=bt709:in_range=tv:out_range=pc:flags=accurate_rnd'
+COLOUR = 'scale=in_color_matrix=bt709:in_range=tv:out_range=pc:flags=accurate_rnd:in_chroma_loc=center'
 CARD = ['-hwaccel', 'cuda', '-hwaccel_output_format', 'cuda']
 LUMA = (0.2126, 0.7152, 0.0722)
 
@@ -169,11 +169,12 @@ def decode(source: Source, device: str | None = 'cpu') -> Iterator[Tensor]:
     host over (H, W, 3) memory as ffmpeg writes it), never the range in memory.
 
     Converted as the shots in `work/shots` were (BT.709 limited range to full range RGB, 16 bit, ffmpeg's
-    scaler), so a frame decoded here equals that shot's PNG bit for bit (all 117 of market-pan, decoded from
-    00:03:30): the exact conversion of the stored planes, white at `io.WHITE`. An 8 bit stream decodes to the same
+    scaler with centred chroma), so a frame decoded here equals that shot's PNG bit for bit (all 117 of market-pan,
+    decoded from 00:03:30). White is at `io.WHITE`. An 8 bit stream decodes to the same
     picture (`accurate_rnd`: without it the scaler took 8 bits by a fast path, 1.3 to 2.5 codes dark, white at
     65535). The card's decoder gives the same frames bit for bit on 4:2:0 streams (750 of 750 from five 8 bit
-    episodes, 2000 of 2000 from 5:20 of the 10 bit Mushoku Tensei S2 01). Where the card refuses the stream,
+    episodes, 2000 of 2000 from 5:20 of the 10 bit Mushoku Tensei S2 01). Without CUDA the first read is
+    in software. Where the card refuses the stream,
     from the first frame or a later one, or cannot give it so, the rest is decoded in software, which is said on
     stderr. Stops early only on a clean end of file. A partial frame or a decoder failure left after the software
     retry raises with the missing frame's index. A frame on the host is a mapping of its own, given back to the
@@ -183,7 +184,8 @@ def decode(source: Source, device: str | None = 'cpu') -> Iterator[Tensor]:
     h, w = source.size
     download = 'nv12' if source.pix_fmt == 'yuv420p' else 'p010le'
     done = 0
-    for card in (True, False):
+    attempts = (True, False) if CARD and torch.cuda.is_available() else (False,)
+    for card in attempts:
         part = source._replace(first=source.first + done, count=source.count - done)
         # Every decoded frame exactly once: at a constant output rate ffmpeg drops and repeats frames whose millisecond
         # timestamps collide after rounding (seen on an x265 file seeked mid GOP).

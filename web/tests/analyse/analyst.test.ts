@@ -2,7 +2,7 @@ import type { Shot } from '../../src/record/index.ts'
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 
-import { analyst, BUDGET } from '../../src/analyse/analyst.ts'
+import { analyst, BUDGET, releasePastLimit } from '../../src/analyse/analyst.ts'
 import { outputsIn, parse, stringify } from '../../src/record/index.ts'
 import { playOf, START } from '../../src/play/setting.ts'
 import { instantsOf, stepOf } from '../../src/record/timeline.ts'
@@ -420,6 +420,21 @@ describe('the analyst\'s float32 luma under one cap, kept and read again togethe
 })
 
 describe('full measurement of long shots', () => {
+  it('visits each frame once to release the stored luma, even with no cuts for an episode', () => {
+    const first = 115, frames = 34092
+    let next = first
+    const drop = (f: number) => {
+      if (f !== next) throw new Error(`visited ${f} when the next frame was ${next}`)
+      next++
+    }
+    for (let n = 0; n < frames; n++) {
+      releasePastLimit(first, first + n, drop)
+      if (n === 239) expect(next).toBe(first)
+      if (n === 240) expect(next).toBe(first + 241)
+    }
+    expect(next).toBe(first + frames)
+  })
+
   it.for([241, 300, 360])('%i frames, one float32 copy and no second half copy', async (count) => {
     let observed
     w.beforeScout = async (a) => { if (a === 0) await until(() => w.readTo >= 383) }

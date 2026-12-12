@@ -85,6 +85,15 @@ export const SHADOW_LONGEST = 240
 /** Frames of float32 luma kept alongside half precision frames. A longer shot in `every` instead has one copy
  * at float32 and pauses the first reader until the shot gives the room back. */
 export const F32_KEPT = 240
+
+/** Float32 frames to release as the scan confirms frame f belongs to the shot starting at a. */
+export const releasePastLimit = (a: number, f: number, drop: (frame: number) => void) => {
+  if (f - a < SHADOW_LONGEST) return false
+  if (f - a === SHADOW_LONGEST) for (let x = a; x < f; x++) drop(x)
+  drop(f)
+  return true
+}
+
 /** (wire3) ms a frame the shadow's linking is taken to cost before it has linked a shot here (wire2 measured 76 to 225) */
 const SHADOW_PRIOR = 100
 /** ms the analyst waits, after the player beside it first lets go, before its probe and its first reads. */
@@ -427,11 +436,8 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
     }
     // frame f is cur's: its luma now, or when its range is in
     if (cur && f - cur.a + 1 > LONG && !cur.gone) release(cur, 'long')
-    // (wire3, cut 2) the float32 luma of a shot too long for the shadow let go as soon as it is (it will not be linked)
-    if (shadow && cur && f - cur.a + 1 > SHADOW_LONGEST) {
-      for (let x = cur.a; x <= f; x++) dropF32(x)
-      roomFor?.()
-    }
+    // A longer shot cannot use the two copies from the first read.
+    if (shadow && cur && releasePastLimit(cur.a, f, dropF32)) roomFor?.()
     const l = lumaEarly.get(f)
     if (l) {
       lumaEarly.delete(f)

@@ -8,7 +8,7 @@ import type { Rect } from '../../src/render/host.ts'
 
 import { parseShot } from '../../src/record/index.ts'
 import { instantsOf, stepOf } from '../../src/record/timeline.ts'
-import { innerOf, planOf, rectOf, shotOf, sidesOf } from '../../src/render/host.ts'
+import { innerOf, ownMask, planOf, rectOf, shotOf, sidesOf } from '../../src/render/host.ts'
 import { bitsOf, caseOf, GOLDEN, haveCase, SHOTS, u8Of } from '../cases.ts'
 
 // What the host makes for an output, against the golden cases (tools/record.py case): what frame n shows of a
@@ -19,6 +19,81 @@ import { bitsOf, caseOf, GOLDEN, haveCase, SHOTS, u8Of } from '../cases.ts'
 const W = 1920, H = 1080
 const area = (r: Rect) => (r[1] - r[0]) * (r[3] - r[2])
 const step = stepOf([24000, 1001], [60000, 1001])
+
+// render._single's four maxima, visiting even the centre of the picture.
+const fullMask = (a: number[], [h, w]: [number, number]) => {
+  const max = [0, 0, 0, 0]
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const z = a[6]! * x + a[7]! * y + a[8]!
+    const sx = (a[0]! * x + a[1]! * y + a[2]!) / z
+    const sy = (a[3]! * x + a[4]! * y + a[5]!) / z
+    const past = [-sx, sx - (w - 1), -sy, sy - (h - 1)]
+    const deep = Math.max(...past)
+    if (deep > 1e-6) {
+      const side = past.indexOf(deep)
+      max[side] = Math.max(max[side]!, deep)
+    }
+  }
+  return max.reduce((bits, d, i) => d > 0 && d < 1.5 ? bits | (1 << i) : bits, 0)
+}
+
+describe('thin strips that keep the moved frame’s edge', () => {
+  it('keeps only occupied sides strictly under 1.5 pixels, with the column first on a tie', () => {
+    const shift = (x: number, y: number, size: [number, number] = [7, 9]) => ownMask([1, 0, x, 0, 1, y, 0, 0, 1], size)
+    expect(shift(0, 0)).toBe(0)
+    expect(shift(-1e-6, 0)).toBe(0)
+    expect(shift(-1.000001e-6, 0)).toBe(1)
+    expect(shift(-1.49, 1.49)).toBe(1 | 8)
+    expect(shift(1.49, -1.49)).toBe(2 | 4)
+    expect(shift(-1.5, 1.51)).toBe(0)
+    expect(shift(-1.5 + 1e-10, -3)).toBe(1)
+    expect(shift(4, 0.25)).toBe(8)
+    expect(shift(1, 1, [1, 1])).toBe(2)
+    expect(shift(-1, -1 - 1e-10, [1, 1])).toBe(4)
+    expect(shift(-12, -1)).toBe(0)
+  })
+
+  it('finds a side visible only in the interior and a strip too deep only in the interior', () => {
+    for (const [slope, offset, bits] of [[0.65, -1.95, 1], [0.4, -2, 0]] as const) {
+      const a = [slope, 0, offset, 3, 10, -13, 0, 0, 1]
+      expect(fullMask(a, [3, 3])).toBe(bits)
+      expect(ownMask(a, [3, 3])).toBe(bits)
+    }
+  })
+
+  it('a zoom entirely past one corner needs only the perimeter even when no inner rectangle exists', () => {
+    const a = [1.002, -0.02, -2900, 0.001, 1.001, -5000, 1e-7, 1e-7, 1]
+    expect(innerOf(a, [H, W])).toBeUndefined()
+    let reads = 0
+    const scale = a[0]!
+    Object.defineProperty(a, '0', { get: () => { reads++; return scale } })
+    expect(ownMask(a, [H, W])).toBe(0)
+    expect(reads).toBeLessThanOrEqual(2 * (H + W) + 16)
+  })
+
+  it('agrees with a full scan on 1,000 zooms with turns, perspective and reversed axes', () => {
+    let seed = 484149
+    const random = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32
+    const masks = new Set<number>()
+    let inner = 0
+    for (let k = 0; k < 1000; k++) {
+      const size: [number, number] = [9 + Math.floor(random() * 56), 9 + Math.floor(random() * 96)]
+      const z = k % 2 ? 0.96 + random() * 0.08 : 0.2 + random() * 2.5
+      const angle = (random() - 0.5) * (k % 5 ? 0.12 : 6)
+      const c = z * Math.cos(angle), s = z * Math.sin(angle)
+      const a = [c, -s, random() * 6 - 3, s, c, random() * 6 - 3, (random() - 0.5) * 0.0008, (random() - 0.5) * 0.0008, 1]
+      if (innerOf(a, size)) inner++
+      const bits = fullMask(a, size)
+      masks.add(bits)
+      expect(ownMask(a, size), `zoom ${k}`).toBe(bits)
+    }
+    expect(inner).toBeGreaterThan(0)
+    expect(inner).toBeLessThan(1000)
+    expect(masks.size).toBe(16)
+    const pole = [0.125, 0.01, 0, 0, 1, -0.5, -0.17, 0, 1]
+    expect(ownMask(pole, [12, 16])).toBe(fullMask(pole, [12, 16]))
+  })
+})
 
 // render._fill on rectangles: per candidate in order, the missing pixels it shows (a mask of the frame)
 const replay = (rect: Rect, candidates: { m: number, rect?: Rect }[]) => {
@@ -85,6 +160,12 @@ describe('a made-up shot of four tracks', () => {
     },
   }, 0, [H, W])
   const s = shotOf(shot)
+
+  it('a diagonal pan keeps the thin top strip only when the shot asks for own fill', () => {
+    expect(planOf(s, 4.4).own).toBe(0)
+    expect(planOf(shotOf(shot, 'own'), 4.4).own).toBe(4)
+    expect(planOf(shotOf(shot, 'own'), 4).own).toBe(0)
+  })
 
   it('an output between frames reads both frames under each of the four tracks, in the record\'s order', () => {
     const plan = planOf(s, 4.4)

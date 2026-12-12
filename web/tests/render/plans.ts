@@ -20,7 +20,7 @@ const positions = (d: number): Positions => ({
 export const translation = (n: number, dx = 3.25): Plan => {
   const a = T(dx, -2.5)
   return {
-    t: n + 0.4, n, other: n + 1, lead: moveOf(a), leadTrack: 0, rect: rectOf(a, size), sides: sidesOf(a, size),
+    t: n + 0.4, n, other: n + 1, lead: moveOf(a), leadTrack: 0, own: 0, rect: rectOf(a, size), sides: sidesOf(a, size),
     candidates: [
       { m: n + 1, move: moveOf(T(1.5, 0)), rect: rectOf(T(1.5, 0), size), judge: moveOf(T(-1.75, 2.5)), positions: positions(-1.75) },
       { m: n - 1, move: moveOf(Z(1.01, -4, -2)), judge: moveOf(Z(0.99, 4, 2)) },
@@ -37,7 +37,7 @@ export const translation = (n: number, dx = 3.25): Plan => {
 export const zoom = (n: number): Plan => {
   const a = Z(1.03, -20, -12)
   return {
-    t: n + 0.4, n, other: n + 1, lead: moveOf(a), leadTrack: 0, inner: innerOf(a, size),
+    t: n + 0.4, n, other: n + 1, lead: moveOf(a), leadTrack: 0, own: 0, inner: innerOf(a, size),
     candidates: [{ m: n + 1, move: moveOf(Z(1.02, -15, -9)), judge: moveOf(Z(0.99, 6, 3)) }],
     readings: [{ frame: n, track: 0, a, kind: 'own', stands: false, move: moveOf(a) }],
     samples: [a],
@@ -47,7 +47,7 @@ export const zoom = (n: number): Plan => {
 export const still = (n: number): Plan => {
   const a = T(0, 0)
   return {
-    t: n, n, other: undefined, lead: moveOf(a), leadTrack: 0, rect: rectOf(a, size), sides: sidesOf(a, size),
+    t: n, n, other: undefined, lead: moveOf(a), leadTrack: 0, own: 0, rect: rectOf(a, size), sides: sidesOf(a, size),
     candidates: [], readings: [{ frame: n, track: 0, a, kind: 'own', stands: true, move: moveOf(a), positions: positions(0) }],
     samples: [a],
   }

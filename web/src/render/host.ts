@@ -2,7 +2,7 @@
  * then rounded to float32 once. The lead's move and what frame n shows, the border fill's candidates, and every reading
  * of the last guard (evaluate._readings: each frame around t, each track in the record's order). */
 
-import type { Shot } from '../record/index.ts'
+import type { Policy, Shot } from '../record/index.ts'
 import type { Curve, Matrix, Track } from '../record/track.ts'
 
 import { f32, unnormalized, WHITE } from '../host.ts'
@@ -62,6 +62,8 @@ export type Reading = {
 export type Plan = {
   /** the lead's move, its index among the tracks, and what frame n shows under it where that is a rectangle */
   t: number, n: number, other: number | undefined, lead: Move, leadTrack: number, rect?: Rect
+  /** Bits for the sides that keep the lead's own edge, left to bottom in the order of render._single. */
+  own: number
   /** where the lead is separable: the side of every bare pixel, by its column and its row */
   sides?: Sides
   /** where it is not (a zoom): output pixels it surely shows (`innerOf`), which the border's passes need not visit */
@@ -169,10 +171,54 @@ export const sidesOf = (a: Matrix, [h, w]: [number, number]): Sides => {
   return { x, y }
 }
 
-/** The shot's tracks with their curves, made once. */
-export const shotOf = (shot: Shot) => {
+/** Sides where every assigned pixel is less than render.STRIP past its edge. Empty sides have no bit.
+ * The column wins a tie with the row, as in torch.argmax. */
+export const ownMask = (a: Matrix, [h, w]: [number, number]): number => {
+  const strip = 1.5, eps = 1e-6
+  const right = w - 1, bottom = h - 1
+  const far = [0, 0, 0, 0]
+  const z = (x: number, y: number) => a[6]! * x + a[7]! * y + a[8]!
+  const visit = (x: number, y: number, want: number) => {
+    const d = z(x, y)
+    const sx = (a[0]! * x + a[1]! * y + a[2]!) / d, sy = (a[3]! * x + a[4]! * y + a[5]!) / d
+    const dx = Math.max(-sx, sx - right), dy = Math.max(-sy, sy - bottom)
+    const side = dx >= dy ? (sx < 0 ? 0 : 1) : (sy < 0 ? 2 : 3)
+    const depth = Math.max(dx, dy)
+    if (depth > far[side]!) far[side] = depth
+    if (side === want) return false
+    return (want === 0 ? -sx : want === 1 ? sx - right : want === 2 ? -sy : sy - bottom) > eps
+  }
+  // Along a row sx is a ratio of linear functions. With no pole its derivative has one sign, and the
+  // numerator of the derivative is linear in y. Checking both outer rows suffices. Likewise for sy.
+  const across = (i: number, y: number) => a[i]! * z(0, y) - a[6]! * (a[i + 1]! * y + a[i + 2]!)
+  const down = (i: number, x: number) => a[i + 1]! * z(x, 0) - a[7]! * (a[i]! * x + a[i + 2]!)
+  const forward = Math.min(z(0, 0), z(right, 0), z(0, bottom), z(right, bottom)) > 0 &&
+    across(0, 0) >= 0 && across(0, bottom) >= 0 && down(3, 0) >= 0 && down(3, right) >= 0
+  if (!forward) {
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) visit(x, y, -1)
+  } else {
+    // Walk inward only while the other axis hides this side. Its first win is its deepest on the line.
+    // If the distance to this edge falls faster than the other axis moves, a loss at the perimeter
+    // is a loss on the whole line. The derivatives share a denominator, so the same endpoint test applies.
+    const rows = [0, bottom].every((y) => across(0, y) > Math.abs(across(3, y)))
+    const cols = [0, right].every((x) => down(3, x) > Math.abs(down(0, x)))
+    for (let side = 0; side < 4; side++) {
+      const column = side < 2, lines = column ? h : w, extent = column ? w : h
+      for (let j = 0; j < lines && far[side]! < strip; j++) {
+        for (let i = 0; i < extent; i++) {
+          const k = side % 2 ? extent - 1 - i : i
+          if (!visit(column ? k : j, column ? j : k, side) || (column ? rows : cols)) break
+        }
+      }
+    }
+  }
+  return far.reduce((bits, depth, i) => depth > eps && depth < strip ? bits | (1 << i) : bits, 0)
+}
+
+/** The shot's tracks, their curves and the requested treatment of thin strips, made once. */
+export const shotOf = (shot: Shot, fill?: Policy['fill']) => {
   const { tracks, lead, tau } = shot.moved!
-  return { tracks, lead, tau, curves: tracks.map((t) => curveOf(t)), count: shot.frames[1] - shot.frames[0] + 1 }
+  return { tracks, lead, tau, curves: tracks.map((t) => curveOf(t)), count: shot.frames[1] - shot.frames[0] + 1, ...(fill && { fill }) }
 }
 export type Moved = ReturnType<typeof shotOf>
 
@@ -218,7 +264,8 @@ export const planOf = (s: Moved, t: number, keepAll = false): Plan => {
     })
   }
   const inner = rect ? undefined : innerOf(a, size)
-  return { t, n, other: now.find((f) => f !== n), lead: move, leadTrack: lead, rect, ...(rect && { sides: sidesOf(a, size) }), ...(inner && { inner }), candidates, readings, samples }
+  const own = s.fill === 'own' ? ownMask(a, size) : 0
+  return { t, n, other: now.find((f) => f !== n), lead: move, leadTrack: lead, own, rect, ...(rect && { sides: sidesOf(a, size) }), ...(inner && { inner }), candidates, readings, samples }
 }
 
 /** The host's model of the card's texel() for the tab's own bytes (render.wgsl): each byte through UNIT, each product

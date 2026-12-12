@@ -3,7 +3,19 @@ import { readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { describe, expect, it } from 'vite-plus/test'
 
-import { linkable, LONGEST, piecesOf, release, stageOf } from '../../src/analyse/shadow.ts'
+import type { GateAsk } from '../../src/analyse/shadow.ts'
+import type { Make } from '../../src/gate/attempt.ts'
+import type { GateCard, Job, Read } from '../../src/gate/card.ts'
+import type { Track } from '../../src/record/track.ts'
+import type { Kind } from '../../src/source/index.ts'
+
+import { ANOTHER_KIND, F32_FRAME, gateShot, linkable, LONGEST, piecesOf, release, stageOf } from '../../src/analyse/shadow.ts'
+import { attemptBytes, RANGE } from '../../src/gate/attempt.ts'
+import { callsOf } from '../../src/gate/drag.ts'
+import { H, W } from '../../src/host.ts'
+import { nearest } from '../../src/record/timeline.ts'
+import { engine } from '../../src/render/index.ts'
+import { recorder } from '../render/recorder.ts'
 
 // (wire2) With the shadow off a viewer loads no module of it: the modules the owner's page and the analyst's worker
 // load by their static imports (a dynamic import is fetched only when it runs) hold none of the shadow's, which the
@@ -102,5 +114,162 @@ describe('the analyst\'s copy of the shadow\'s longest shot', () => {
   it('is LONGEST', async () => {
     const { SHADOW_LONGEST } = await import('../../src/analyse/analyst.ts')
     expect(SHADOW_LONGEST).toBe(LONGEST)
+  })
+})
+
+// (slice 6, step 8b) The tab's gate of a shot in the shadow (src/analyse/shadow.ts `gateShot`, `fourthRead`) on the
+// made-up device (tests/render/recorder.ts) with the engine's own code and a made-up card that takes five outputs a
+// batch and reads nothing wrong: the fourth read as the attempt's frames, the room asked and given back on every end,
+// every buffer destroyed. What the card computes is held by tests/analyse/shadow.gpu.test.ts.
+describe('(step 8b) the gate of a shot in the shadow', () => {
+  const COUNT = 20
+  const pan = (count: number, px = 2): Track => ({
+    model: 'translation', support: 0.5, size: [H, W], frames: count,
+    matrices: Float64Array.from({ length: 9 * count }, (_, i) => (i % 9 === 2 ? px * Math.floor(i / 9) : [0, 4, 8].includes(i % 9) ? 1 : 0)),
+  })
+  const KIND: Kind = { format: 'NV12', matrix: 'bt709' }
+  const FIRST = 1000
+  const instants = Array.from({ length: Math.round(2.5 * COUNT) }, (_, k) => -0.4 + 0.4 * k)
+  const ZERO: Read = { bad: 0, ghost: 0, apart: 0, stuck: 0, torn: 0, carried: 0, badMost: 0, ghostMost: 0, stuckMost: 0, tornMost: 0, carriedMost: 0 }
+
+  type Setup = {
+    /** the frame source: each range's frames, their kind; a range from this frame never settles; one refused */
+    kindAt?: (n: number) => Kind, hangAt?: number, refuseAt?: number, skip?: number
+    /** once the range hangs: the viewer seeks away, or the shot comes due */
+    onHang?: 'left' | 'due'
+    /** the card's submit (from 1) before which `due` turns false, or wanted does; the card throws */
+    dueUntil?: number, wantedUntil?: number, cardThrows?: boolean, inTime?: boolean
+  }
+  const run = async (o: Setup = {}) => {
+    const r = recorder({ timestamps: true })
+    const rgba = r.g.device.createBuffer({ size: 16, usage: 4 })
+    const ranges: [number, number][] = [], puts: number[] = [], rooms: number[] = [], kinds: unknown[] = []
+    let given = 0, submits = 0, abandoned = 0
+    let late: ((n: number, b: GPUBuffer, k: Kind) => void) | undefined
+    let hanging = false
+    const calls = new Set(callsOf(instants.map((t) => nearest(t, COUNT))))
+    const make: Make = {
+      engine: async (...x) => {
+        const e = await engine(...x)
+        const put = e.putFromCard
+        e.putFromCard = (n, b) => { puts.push(n); put(n, b) }
+        return e
+      },
+      card: async (g, e, opts) => {
+        if (o.cardThrows) throw new Error('made up: the card failed')
+        const own = g.device.createBuffer({ size: 64, usage: 4 })
+        const stats = { batches: 0, outputs: 0, submits: 0, waitMs: 0, longestGpu: 0, longestWall: 0, ms: {}, pieces: {}, encoded: {}, longestOf: {}, proofs: 0, calls: 0 }
+        const batch = async (jobs: Job[]) => {
+          submits++
+          await opts?.pace?.()
+          const taken = jobs.slice(0, 5)
+          for (const j of taken) for (const m of [j.plan.n, ...j.plan.candidates.map((c) => c.m)]) e.layerOf(m)
+          stats.batches++
+          return taken.map((j) => ({ ...ZERO, apart: 2e5, ...(calls.has(j.k!) && { drag: [0, 7] as const }) }))
+        }
+        return { batch, destroy: () => own.destroy(), stats, costs: {}, get bytes() { return 64 } } as unknown as GateCard
+      },
+    }
+    const ask: GateAsk = {
+      instants,
+      inTime: (k) => { kinds.push(k); return o.inTime ?? true },
+      due: () => !(hanging && o.onHang === 'due') && (o.dueUntil === undefined || submits < o.dueUntil),
+      room: (n) => { rooms.push(n); return () => { given++ } },
+    }
+    const g = await gateShot({
+      g: r.g, count: COUNT, first: FIRST, m: { tracks: [pan(COUNT)], lead: 0, tau: 0.01, kind: KIND }, ask, make, every: 1,
+      wanted: () => !(hanging && o.onHang === 'left') && (o.wantedUntil === undefined || submits < o.wantedUntil),
+      read: async (first, last, each) => {
+        ranges.push([first, last])
+        if (first - FIRST === o.refuseAt) return false
+        if (first - FIRST === o.hangAt) {
+          late = each
+          setTimeout(() => { hanging = true }, 20)
+          return new Promise<boolean>(() => undefined)
+        }
+        for (let n = first; n <= last; n++) if (n - FIRST !== o.skip) each(n, rgba, o.kindAt?.(n - FIRST) ?? KIND)
+        return true
+      },
+      abandon: (p) => { abandoned++; void p },
+    })
+    // a frame of the range given up that comes after the end goes nowhere
+    late?.(FIRST + (o.hangAt ?? 0), rgba, KIND)
+    rgba.destroy()
+    return { g, r, ranges, puts, rooms, given, abandoned, kinds, alive: r.made.filter((x) => !x.destroyed) }
+  }
+
+  it('judged: the fourth read in ranges of 8 in order, each frame put from the card once; the room asked for the bytes and given back', async () => {
+    const x = await run()
+    expect([x.g.end, x.g.verdict, x.g.why]).toEqual(['judged', 'moved', 'moved'])
+    expect(x.ranges[0]![0]).toBe(FIRST)
+    x.ranges.forEach(([f, l], i) => {
+      expect(l - f + 1).toBeLessThanOrEqual(RANGE)
+      if (i) expect(f).toBe(x.ranges[i - 1]![1] + 1)
+    })
+    expect(x.ranges.at(-1)![1]).toBe(FIRST + COUNT - 1)
+    expect([...x.puts].sort((a, b) => a - b)).toEqual(Array.from({ length: COUNT }, (_, n) => n))
+    const shot = { tracks: [pan(COUNT)], lead: 0, tau: 0.01, count: COUNT, instants }
+    const bytes = attemptBytes({ g: x.r.g, source: 'tab' }, shot).bytes
+    expect(x.rooms).toEqual([Math.ceil(bytes / F32_FRAME)])
+    expect([x.g.room, x.g.bytes.estimate, x.given]).toEqual([x.rooms[0], bytes, 1])
+    expect(x.kinds).toEqual([{ count: COUNT, moving: 1, proofs: 0 }])
+    // every output scored (DEFAULT: dragged at skip), as counts
+    expect([x.g.outputs, x.g.between, x.g.rows]).toEqual([instants.length, instants.filter((t) => t !== Math.floor(t)).length, instants.filter((t) => t !== Math.floor(t)).length])
+    expect(x.g.kind).toEqual(KIND)
+    expect(x.alive).toEqual([])
+  })
+
+  it('another kind than the third read\'s: \'kind\', with its words; the room given back, every buffer destroyed', async () => {
+    const x = await run({ kindAt: (n) => (n === 10 ? { format: 'I420', matrix: 'bt709' } : KIND) })
+    expect([x.g.end, x.g.verdict, x.g.why]).toEqual(['kind', 'repeat', `not judged: ${ANOTHER_KIND}`])
+    expect(x.puts).not.toContain(10)
+    expect([x.rooms.length, x.given, x.alive]).toEqual([1, 1, []])
+  })
+
+  it('a range refused: \'unreadable\'; the room given back', async () => {
+    const x = await run({ refuseAt: 8 })
+    expect([x.g.end, x.g.why]).toEqual(['unreadable', 'not judged: the fourth read was refused'])
+    expect([x.given, x.alive]).toEqual([1, []])
+  })
+
+  it('a range that never settles: given up once no longer wanted, \'left\'; its source abandoned, everything destroyed, the room given back', async () => {
+    const x = await run({ hangAt: 8, onHang: 'left' })
+    expect([x.g.end, x.g.why]).toEqual(['left', 'not judged: no longer wanted'])
+    expect([x.abandoned, x.given, x.alive]).toEqual([1, 1, []])
+    // its frames that come after: none put
+    expect(x.puts.filter((n) => n >= 8)).toEqual([])
+    const y = await run({ hangAt: 16, onHang: 'due' })
+    expect([y.g.end, y.abandoned, y.given, y.alive]).toEqual(['deadline', 1, 1, []])
+  })
+
+  it('a range that gave fewer frames than asked: \'unreadable\'', async () => {
+    const x = await run({ skip: 12 })
+    expect([x.g.end, x.g.why]).toEqual(['unreadable', 'not judged: the fourth read gave 7 of its 8 frames'])
+    expect([x.given, x.alive]).toEqual([1, []])
+  })
+
+  it('the deadline while it runs: \'deadline\' with its words; the room given back', async () => {
+    const x = await run({ dueUntil: 2 })
+    expect([x.g.end, x.g.why]).toEqual(['deadline', 'not judged: the shot came due before its gate ended'])
+    expect([x.rooms.length, x.given, x.alive]).toEqual([1, 1, []])
+  })
+
+  it('no longer wanted while it runs: \'left\'; the room given back', async () => {
+    const x = await run({ wantedUntil: 2 })
+    expect([x.g.end, x.g.why]).toEqual(['left', 'not judged: no longer wanted'])
+    expect([x.given, x.alive]).toEqual([1, []])
+  })
+
+  it('the card fails: \'failed\' with its words; the room given back', async () => {
+    const x = await run({ cardThrows: true })
+    expect([x.g.end, x.g.why]).toEqual(['failed', 'not judged: made up: the card failed'])
+    expect([x.given, x.alive]).toEqual([1, []])
+  })
+
+  it('its time would not end before the shot is due: \'behind\', no room asked, nothing made; due already: \'deadline\'', async () => {
+    const x = await run({ inTime: false })
+    expect([x.g.end, x.g.why, x.rooms, x.r.made.length]).toEqual(['behind', 'not judged: its gate would not end before the shot is due', [], 1])
+    const y = await run({ dueUntil: 0 })
+    expect([y.g.end, y.rooms, y.kinds]).toEqual(['deadline', [], []])
   })
 })

@@ -15,7 +15,11 @@
  *   lead), read as the renderer reads the tab's frames (src/gate/evidence.ts `tabTable`). */
 
 import type { Gpu } from '../device.ts'
-import type { Feed, Kind } from '../source/index.ts'
+import type { Attempt, Cost, Device, Frames, Make, MovedShot } from '../gate/attempt.ts'
+import type { OrderBands } from '../gate/bands.ts'
+import type { Costs } from '../gate/card.ts'
+import type { Check, Judged } from '../gate/policy.ts'
+import type { Feed, FrameSource, Kind } from '../source/index.ts'
 import type { Scouted } from '../scout/index.ts'
 import type { Track } from '../record/track.ts'
 import type { Chain } from '../link/chains.ts'
@@ -30,8 +34,12 @@ import { tracksOn } from '../link/tracks.ts'
 import { runs } from '../record/track.ts'
 import { GAIN, repairOf, rowOf, UNIT } from '../source/host.ts'
 import { frameSource } from '../source/index.ts'
+import { attempt, attemptBytes, kindOf } from '../gate/attempt.ts'
+import { orderBanded } from '../gate/bands.ts'
 import { orderOn, tabTable } from '../gate/evidence.ts'
-import { orderOf, sharesOf, sharesPlan } from '../gate/order.ts'
+import { apartShare, leadOf, orderOf, sharesOf, sharesPlan, speedOf } from '../gate/order.ts'
+import { DEFAULT } from '../gate/policy.ts'
+import { moves } from '../record/track.ts'
 import { packerFor } from '../gate/submits.ts'
 import arithmetic from '../wgsl/arithmetic.wgsl?raw'
 import luma32Wgsl from '../wgsl/luma32.wgsl?raw'
@@ -76,10 +84,145 @@ export const briefOf = (t: Track) => {
  * shares over 0.5% (layers first: source timing in the tab), or on to the moved attempt; `unreadable` a read refused;
  * `failed` the card's work could not run (an error of the card, its words kept: never a result made of what it read
  * back then); (wire3) `left` given up: the viewer sought away, or the analysis stopped; `behind` not linked: its
- * linking would not have ended before the shot is due (src/analyse/loop.ts `linkIn`). */
-export type Stage = 'none' | 'slow' | 'under' | 'layers' | 'moved' | 'unreadable' | 'failed' | 'long' | 'left' | 'behind'
+ * linking would not have ended before the shot is due (src/analyse/loop.ts `linkIn`); (slice 6, step 8b) `band` an
+ * order 'moved' on the tab's own numbers that lies within a band of one of its three bounds (src/gate/bands.ts
+ * `orderBanded`): refused before any gate, in its own words. */
+export type Stage = 'none' | 'slow' | 'under' | 'layers' | 'moved' | 'band' | 'unreadable' | 'failed' | 'long' | 'left' | 'behind'
+
+/** (slice 6, step 8b) The order's bands on the tab's own frames, PROVISIONAL (tabgate1 design 2.2 (2), estimates, no
+ * measurement read): step 9 sets them from the measured differences. */
+export const ORDER_BANDS: OrderBands = { share: 0.002, slow: 0.1, support: 0.001 }
+/** The bytes of one of the analyst's float32 luma frames (luma32's buffer): the unit of the gate's room. */
+export const F32_FRAME = W * H * 4
+/** The words of a fourth read whose frames came in another kind than the third read's. */
+export const ANOTHER_KIND = 'the fourth read\'s frames came in another kind than the third read\'s'
+
+/** How the tab's gate of a shot ended (every end but `judged` plays the shot as the original, its words kept): `judged`
+ * by the policy; `behind` not run, its estimated time would not end before the shot is due (loop.ts `gateIn`);
+ * `deadline` the shot came due while it ran; `left` the viewer sought away or the analysis stopped; `failed` an error of
+ * the card, the engine or the read; `unreadable` the fourth read refused or short; `kind` its frames in another kind. */
+export type GateEnd = 'judged' | 'behind' | 'deadline' | 'left' | 'failed' | 'unreadable' | 'kind'
+/** (slice 6, step 8b) The tab's own gate of a shot the order sent on, IN SHADOW (nothing a viewer sees changes): its
+ * end, verdict and words (`why`: 'moved', `refused: <the reference's words>`, or `not judged: <words>`); under the
+ * policy (src/gate/policy.ts DEFAULT) every output held with its instant, check and words, and whether it fell back;
+ * the outputs scored, those of them with a row (between source frames) and every output between source frames up to
+ * the stop, as counts; the kind of the frames it read; its moving tracks and the source frames read with a proof; the
+ * float32 frames of room it asked; its bytes estimated before it ran and reported after; what it cost. */
+export type Gated = {
+  end: GateEnd, verdict: 'moved' | 'repeat', why: string,
+  held: { k: number, t: number, check: Check | 'fault', why: string }[], fell: boolean,
+  outputs: number, rows: number, between: number,
+  kind: Kind, moving: number, proofs: number, room: number, bytes: { estimate: number, reported: number }, cost?: Cost,
+}
+/** What the analyst gives the shadow for the gate of a shot: the instants of its outputs (shot-local, as the record's
+ * timeline makes them); `inTime(kind)` whether its estimated time ends before the shot is due (loop.ts `gateIn`);
+ * `due()` false once the shot is due (loop.ts `lostAt`: the deadline, asked before each range and submit); and
+ * `room(frames)`, asked before the attempt allocates anything: the analyst makes room for that many float32 frames and
+ * gives back the function that returns it, which the shadow calls on every end. */
+export type GateAsk = {
+  instants: readonly number[]
+  inTime: (kind: { count: number, moving: number, proofs: number }) => boolean
+  due: () => boolean
+  room: (frames: number) => () => void
+}
+/** The shot as linked, for its gate: what the order judged (the very tracks, the lead, tau) and the third read's kind. */
+export type Linked = { tracks: Track[], lead: number, tau: number, kind: Kind }
+
+/** (slice 6, step 8b; tabgate1 design 2.2 (7)) The fourth read as the gate's frames (src/gate/attempt.ts `Frames`): a
+ * range [from, to) of the shot is read on the shadow's frame source (`read` the file's frames first .. last, each frame
+ * handed to `each` with its RGBA on the card; false when the source refused it), each frame copied at once into the
+ * engine's store by `putFromCard` (frame number less `first`), its kind checked against the third read's: else
+ * ANOTHER_KIND. The read is raced against `ended()`, asked every `every` ms: once true, the range is given up (its
+ * frames still to come go nowhere, `abandon` gets its promise) and the attempt, no longer wanted, ends there. */
+export const fourthRead = (o: {
+  read: (first: number, last: number, each: (n: number, rgba: GPUBuffer, kind: Kind) => void) => Promise<boolean>
+  first: number, kind: Kind, ended: () => boolean, abandon: (reading: Promise<unknown>) => void, every?: number
+}): Frames => ({
+  range: async (from, to, store) => {
+    let open = true, other = false, put = 0
+    const each = (n: number, rgba: GPUBuffer, kd: Kind) => {
+      if (!open) return
+      if (kd.format !== o.kind.format || kd.matrix !== o.kind.matrix) { other = true; return }
+      store.putFromCard(n - o.first, rgba)
+      put++
+    }
+    const reading = o.read(o.first + from, o.first + to - 1, each)
+    let timer: ReturnType<typeof setInterval> | undefined
+    const ended = new Promise<'ended'>((r) => { timer = setInterval(() => { if (o.ended()) r('ended') }, o.every ?? 50) })
+    try {
+      const got = await Promise.race([reading, ended])
+      if (got === 'ended') {
+        o.abandon(reading.catch(() => undefined))
+        return 'given up while its frames were read'
+      }
+      if (!got) return 'the fourth read was refused'
+      if (other) return ANOTHER_KIND
+      if (put !== to - from) return `the fourth read gave ${put} of its ${to - from} frames`
+      return undefined
+    } finally {
+      open = false
+      clearInterval(timer)
+    }
+  },
+})
+
+/** The gate's end and words of an attempt (`late`: it ended because the shot came due). */
+export const gatedOf = (r: Attempt, late: boolean): Pick<Gated, 'end' | 'verdict' | 'why' | 'held' | 'fell' | 'outputs' | 'rows' | 'between'> => {
+  const none = { held: [], fell: false, outputs: 0, rows: 0, between: 0 }
+  if (r.stage === 'judged') {
+    return {
+      end: 'judged', verdict: r.verdict, why: r.why, held: (r.held ?? []).map(({ k, t, check, why }) => ({ k, t, check, why })),
+      fell: !!(r.decision as Judged | undefined)?.fell, outputs: r.outputs.length, rows: r.outputs.filter((x) => x.row).length,
+      between: r.outputs.filter((x) => x.t !== Math.floor(x.t)).length,
+    }
+  }
+  if (r.stage === 'left' && late) return { end: 'deadline', verdict: 'repeat', why: 'not judged: the shot came due before its gate ended', ...none }
+  const end: GateEnd = r.stage === 'unreadable' && r.words === ANOTHER_KIND ? 'kind' : r.stage
+  return { end, verdict: 'repeat', why: r.why, ...none }
+}
+
+/** (slice 6, step 8b) The tab's gate of one shot (`count` frames, the file's frame `first` its frame 0), as linked
+ * (`m`), on `g`: the deadline and the time guard first (`ask.due`, `ask.inTime`: not run, nothing asked), then the room
+ * asked (`ask.room`) for the bytes the attempt will allocate (src/gate/attempt.ts `attemptBytes`, over F32_FRAME,
+ * rounded up), the attempt under the policy DEFAULT on the fourth read (`read`, `abandon`: `fourthRead`), `wanted`
+ * and the deadline asked before each range and submit, `pace` the player's word, `costs` the device's; the room given
+ * back on every end. Never throws but what `ask` throws. `make` and `every`: tests. */
+export const gateShot = async (o: {
+  g: Gpu, count: number, first: number, m: Linked, ask: GateAsk, wanted: () => boolean,
+  read: Parameters<typeof fourthRead>[0]['read'], abandon: (reading: Promise<unknown>) => void,
+  pace?: () => Promise<void> | undefined, costs?: Costs, make?: Make, every?: number,
+}): Promise<Gated> => {
+  const { m, ask, count } = o
+  const shot: MovedShot = { tracks: m.tracks, lead: m.lead, tau: m.tau, count, instants: ask.instants }
+  const k = kindOf(shot)
+  const d: Device = { g: o.g, source: 'tab', repair: repairOf(m.kind) }
+  const estimate = attemptBytes(d, shot).bytes
+  const room = Math.ceil(estimate / F32_FRAME)
+  const kept = { kind: m.kind, moving: k.moving, proofs: k.proofs, room: 0, bytes: { estimate, reported: 0 } }
+  const not = (end: GateEnd, words: string): Gated => ({ ...kept, end, verdict: 'repeat', why: `not judged: ${words}`, held: [], fell: false, outputs: 0, rows: 0, between: 0 })
+  let late = false
+  const want = () => {
+    if (!o.wanted()) return false
+    if (ask.due()) return true
+    late = true
+    return false
+  }
+  if (!want()) return late ? not('deadline', 'the shot came due before its gate ended') : not('left', 'no longer wanted')
+  if (!ask.inTime({ count, moving: k.moving, proofs: k.proofs })) return not('behind', 'its gate would not end before the shot is due')
+  const frames = fourthRead({ read: o.read, first: o.first, kind: m.kind, ended: () => !want(), abandon: o.abandon, ...(o.every !== undefined && { every: o.every }) })
+  const give = ask.room(room)
+  try {
+    const r = await attempt(d, shot, frames, { policy: DEFAULT, wanted: want, ...(o.pace && { pace: o.pace }), ...(o.costs && { costs: o.costs }), ...(o.make && { make: o.make }) })
+    return { ...kept, room, ...gatedOf(r, late), bytes: { estimate, reported: r.cost.bytes }, cost: r.cost }
+  } finally {
+    give()
+  }
+}
+
 export type Shadowed = {
   a: number, b: number, stage: Stage, reason: string, tracks: ReturnType<typeof briefOf>[], tau?: number, shares?: number[],
+  /** (slice 6, step 8b) for an order 'moved': the lead's index, the third read's kind, and the gate when it was asked */
+  lead?: number, kind?: Kind, gate?: Gated,
   /** ms of each part, the frames each read read, the frames kept at most (float32 and half luma; RGBA) */
   ms: Record<'cells' | 'read2' | 'chains' | 'tracks' | 'read3' | 'order', number>, frames: { read2: number, read3: number, kept: number }
   longestGpu: number
@@ -112,8 +255,9 @@ export type Kept = { f16: GPUBuffer[], f32: (GPUBuffer | undefined)[] }
 const LEFT = new Error('given up: the viewer sought away, or the analysis stopped')
 
 /** The shadow on the analyst's device: `feed` the file's, `gate` the analyst's (a read waits while it holds);
- * `broken` (a test's question) its float32 luma's module does not compile, so it cannot start. */
-export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | undefined, broken = false) => {
+ * `broken` (a test's question) its float32 luma's module does not compile, so it cannot start; `bands` the order's
+ * bands (ORDER_BANDS by default). */
+export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | undefined, broken = false, bands: OrderBands = ORDER_BANDS) => {
   const { device } = g
   const lumaPipe = await pipeline(device, 'luma32', arithmetic + '\n' + luma32Wgsl + (broken ? '\nfn broken( {' : ''))
   const unit = storage(device, UNIT)
@@ -126,7 +270,19 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
   }
   // what the source's frame on the card is wanted for: its float32 luma (second read), its bytes (third)
   let sink: ((n: number, rgba: GPUBuffer, kind: Kind) => void) | undefined
-  const src = await frameSource(g, feed, { gate, onCard: (n, rgba, kind) => sink?.(n, rgba, kind) })
+  // (step 8b) the frame source in use: a fourth read's range given up while it was still read leaves its source busy;
+  // the next read opens another, and the old one is closed once its range ends (its frames reach no sink meanwhile)
+  let live: { src: FrameSource } | undefined
+  const openSource = async () => {
+    const me = {} as { src: FrameSource }
+    me.src = await frameSource(g, feed, { gate, onCard: (n, rgba, kind) => { if (live === me) sink?.(n, rgba, kind) } })
+    live = me
+    return me.src
+  }
+  const source = async () => live?.src ?? await openSource()
+  await openSource()
+  // (step 8b) the gate's measured costs on this device, kept across its attempts
+  const costs: Costs = {}
   let longestGpu = 0
   // (wire3, cut 3) the evidence's slowest ms a row of each kind, kept for the shadow's life (each shot measured it again)
   const perRow: Record<string, number> = {}
@@ -163,7 +319,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
     try {
       for (let x = a; x <= b; x += CHUNK) {
         await held()
-        const got = await src.range(x, Math.min(b, x + CHUNK - 1))
+        const got = await (await source()).range(x, Math.min(b, x + CHUNK - 1))
         took?.(got.ms)
         if (got.verdict === 'refused') { for (const l of luma ?? []) l.destroy(); return false }
         if (luma) luma.push(...got.luma)
@@ -182,7 +338,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
    * other work on the device does meanwhile). (wire3) `wanted` is asked before each submit and read: once false, the
    * shot's linking ends there, `left` (a seek or a stop then waits for one submit, not for the shot); (wire3, cut 2)
    * `kept`: the shot's half and float32 luma from the first read, the caller's (not let go here): no second read. */
-  const judge = async (a: number, b: number, base: number, s: Scouted, wanted: () => boolean = () => true, kept?: Kept): Promise<Shadowed> => {
+  const judge = async (a: number, b: number, base: number, s: Scouted, wanted: () => boolean = () => true, kept?: Kept, ask?: GateAsk): Promise<Shadowed> => {
     gone = () => !wanted()
     const { value: got, thrown, errors } = await caught(g, () => linked(a, b, base, s, kept)).finally(() => { gone = () => false })
     if (errors.length) {
@@ -190,10 +346,34 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
     }
     if (thrown === LEFT) return { a, b, stage: 'left', reason: LEFT.message, tracks: [], ms: { cells: 0, read2: 0, chains: 0, tracks: 0, read3: 0, order: 0 }, frames: { read2: 0, read3: 0, kept: 0 }, longestGpu, paced: { submits: 0, paced: 0 } }
     if (thrown !== undefined) throw thrown
-    return got!
+    const { moved, ...sh } = got!
+    if (!moved || !ask) return sh
+    return { ...sh, gate: await gated(a, b, base, moved, ask, wanted) }
   }
 
-  const linked = async (a: number, b: number, base: number, s: Scouted, kept?: Kept): Promise<Shadowed> => {
+  /** (slice 6, step 8b) The gate of a shot the order sent on, after its linking let go of everything it read: on the
+   * shadow's frame source (a range given up leaves it to end on its own, and the next read opens another). */
+  const gated = (a: number, b: number, base: number, m: Linked, ask: GateAsk, wanted: () => boolean) => gateShot({
+    g, count: b - a + 1, first: base + a, m, ask, wanted, pace: gate, costs,
+    read: async (first, last, each) => {
+      const src = await source()
+      sink = each
+      try {
+        const got = await src.range(first, last)
+        for (const l of got.luma) l.destroy()
+        return got.verdict === 'frames'
+      } finally {
+        if (sink === each) sink = undefined
+      }
+    },
+    abandon: (reading) => {
+      const old = live
+      live = undefined
+      void reading.finally(() => old?.src.close())
+    },
+  })
+
+  const linked = async (a: number, b: number, base: number, s: Scouted, kept?: Kept): Promise<Shadowed & { moved?: Linked }> => {
     const count = b - a + 1
     const ms = { cells: 0, read2: 0, chains: 0, tracks: 0, read3: 0, order: 0 }
     const frames = { read2: 0, read3: 0, kept: 0 }
@@ -205,7 +385,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
       for (const k of keys) if (typeof x[k] === 'number') c[k] = (c[k] ?? 0) + (x[k] as number)
     }
     const CARD = ['submits', 'gpuMs', 'waitMs', 'readBytes']
-    const out = (stage: Stage, reason: string, more: Partial<Shadowed> = {}): Shadowed => ({ a, b, stage, reason, tracks: [], ms, frames, longestGpu, paced, cost, ...more })
+    const out = (stage: Stage, reason: string, more: Partial<Shadowed> & { moved?: Linked } = {}): Shadowed & { moved?: Linked } => ({ a, b, stage, reason, tracks: [], ms, frames, longestGpu, paced, cost, ...more })
     if (!linkable(count)) {
       for (const c of s.cells ?? []) c?.destroy()
       return out('long', `${count} frames, over ${LONGEST}: not linked in the shadow (the memory of its two lumas)`)
@@ -353,7 +533,13 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
           const done = orderOf(tracks, () => shares)
           ms.order = performance.now() - t0
           longestGpu = Math.max(longestGpu, o.stats.longestGpu)
-          return out(stageOf(done.order, done.reason), done.reason, { tracks: briefs, tau: noise.tau, shares })
+          if (done.order[0] !== 'moved') return out(stageOf(done.order, done.reason), done.reason, { tracks: briefs, tau: noise.tau, shares })
+          // (step 8b) the order's bands (src/gate/bands.ts) on the tab's own numbers, then the gate
+          const lead = leadOf(tracks)!
+          const v = { fastest: Math.max(...tracks.filter(moves).map(speedOf)), support: tracks[lead]!.support, share: apartShare(shares, tracks, lead).share }
+          const banded = orderBanded(done, v, bands)
+          if (banded !== done) return out('band', banded.reason, { tracks: briefs, tau: noise.tau, shares })
+          return out('moved', done.reason, { tracks: briefs, tau: noise.tau, shares, lead, kind: kind!, moved: { tracks, lead, tau: noise.tau, kind: kind! } })
         } finally {
           tally(o.stats)
           // (speed-ev) one evidence a shot: its longest submit and those over twice the aim are the shot's own
@@ -369,7 +555,8 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
   }
 
   const destroy = () => {
-    src.close()
+    live?.src.close()
+    live = undefined
     unit.destroy()
     for (const r of rows.values()) r.destroy()
   }

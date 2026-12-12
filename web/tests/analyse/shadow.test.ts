@@ -9,7 +9,7 @@ import type { GateCard, Job, Read } from '../../src/gate/card.ts'
 import type { Track } from '../../src/record/track.ts'
 import type { Kind } from '../../src/source/index.ts'
 
-import { ANOTHER_KIND, F32_FRAME, gateShot, linkable, LONGEST, mayJoin, piecesOf, release, stageOf } from '../../src/analyse/shadow.ts'
+import { ANOTHER_KIND, F32_FRAME, gateShot, linkable, LONGEST, mayJoin, piecesOf, release, secondaryOf, stageOf } from '../../src/analyse/shadow.ts'
 import { attemptBytes, RANGE } from '../../src/gate/attempt.ts'
 import { callsOf } from '../../src/gate/drag.ts'
 import { H, W } from '../../src/host.ts'
@@ -20,6 +20,31 @@ import { playOf, START } from '../../src/play/setting.ts'
 import { decide, DEFAULT } from '../../src/gate/policy.ts'
 import { engine } from '../../src/render/index.ts'
 import { recorder } from '../render/recorder.ts'
+
+const pan = (count: number, px = 2): Track => ({
+  model: 'translation', support: 0.5, size: [H, W], frames: count,
+  matrices: Float64Array.from({ length: 9 * count }, (_, i) => (i % 9 === 2 ? px * Math.floor(i / 9) : [0, 4, 8].includes(i % 9) ? 1 : 0)),
+})
+
+it('a weak motion can challenge an established pan but cannot start a conversion', async () => {
+  const lead = pan(40)
+  const candidates = [
+    { support: 0.001, rigid: true }, { support: 0.0008, rigid: false }, { support: 0.000499, rigid: true },
+    { support: 0.0005, rigid: true }, { support: 0.00099, rigid: true }, { support: 0.0007, rigid: true },
+  ]
+  const tried: number[] = []
+  const rival = { ...pan(40, -10), support: 0.0005 }
+  const solve = async (i: number) => {
+    tried.push(i)
+    if (i === 4) return undefined
+    return i === 3 ? rival : lead
+  }
+  expect(await secondaryOf([], candidates, solve)).toEqual([])
+  expect(await secondaryOf([{ ...lead, support: 0.004 }], candidates, solve)).toEqual([])
+  expect(tried).toEqual([])
+  expect(await secondaryOf([lead], candidates, solve)).toEqual([rival])
+  expect(tried).toEqual([3, 4, 5])
+})
 
 it('keeps two near pans for evidence when three steps diverge at a corner', () => {
   const pan = (steps: number[]): Track => {
@@ -147,10 +172,6 @@ describe('the analyst\'s copy of the shadow\'s longest shot', () => {
 // every buffer destroyed. What the card computes is held by tests/analyse/shadow.gpu.test.ts.
 describe('(step 8b) the gate of a shot in the shadow', () => {
   const COUNT = 20
-  const pan = (count: number, px = 2): Track => ({
-    model: 'translation', support: 0.5, size: [H, W], frames: count,
-    matrices: Float64Array.from({ length: 9 * count }, (_, i) => (i % 9 === 2 ? px * Math.floor(i / 9) : [0, 4, 8].includes(i % 9) ? 1 : 0)),
-  })
   const KIND: Kind = { format: 'NV12', matrix: 'bt709' }
   const FIRST = 1000
   const instants = instantsOf(0, 0, Math.round(2.5 * COUNT), [2, 5])

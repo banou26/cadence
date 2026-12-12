@@ -491,7 +491,10 @@ all pairs. Motion confined to other pairs may still be missed.
 
 **Similar motions.** During live analysis, keep two solved tracks separate for the colour checks when their
 steps differ by at least one pixel at a corner on three or more measurable pairs. Matching average travel
-can hide that separation. Three pairs is the minimum that can establish a chain.
+can hide that separation. Three pairs is the minimum that can establish a chain. Once a lead qualifies,
+also check rigid chains carrying between half and all of the usual 0.1% track threshold. Small differences
+between cards can split a secondary motion into several such chains. These extra tracks must pass the same
+fit and redraw tests. They can supply colour evidence for keeping the original, never a motion to render.
 
 **Independent motion during a rest.** For a file measured by the browser itself, the ordinary sample can cover
 mostly the opening pan even when a different part of the image starts to move later. Also measure the pairs a

@@ -26,9 +26,9 @@ import { gpuWait } from '../completion.ts'
 import { bind, caught, pipeline, storage, uniform } from '../device.ts'
 import { H, LONGEST as SCOUT_LONGEST, W } from '../host.ts'
 import { cardOn } from '../link/card.ts'
-import { chains, inverse, rigidOf, shareOf } from '../link/chains.ts'
+import { chains, inverse, REF, rigidOf, shareOf } from '../link/chains.ts'
 import { alignmentTimes } from '../link/measure.ts'
-import { estimateOf, TRACKS } from '../link/solve.ts'
+import { estimateOf, keptOf, TRACKS } from '../link/solve.ts'
 import { tracksOn } from '../link/tracks.ts'
 import { runs } from '../record/track.ts'
 import { lumaParams, repairOf, rowOf, UNIT, units16 } from '../source/host.ts'
@@ -72,6 +72,22 @@ export const linkable = (frames: number, single = false) => frames <= (single ? 
 /** Similar average travel can hide a moving part. Keep both motions if the evidence could distinguish
  * them on at least as many steps as it takes to establish a track. */
 export const mayJoin = (a: Track, b: Track) => apartOf(a, b).apart.length < TRACKS.CHAIN
+
+/** Recheck weak rigid chains only after an ordinary lead qualifies. A chain split by rounding can fall
+ * below the support threshold on one card. Such a track can supply evidence against a pan, never the pan. */
+export const secondaryOf = async (
+  tracks: Track[], rigid: { support: number, rigid: boolean }[], solve: (i: number) => Promise<Track | undefined>,
+) => {
+  const secondary: Track[] = []
+  if (orderOf(tracks, () => []).order[0] !== 'moved') return secondary
+  const lead = tracks[leadOf(tracks)!]!
+  for (const [i, c] of rigid.entries()) {
+    if (!c.rigid || c.support < REF.SUPPORT / 2 || c.support >= REF.SUPPORT) continue
+    const t = await solve(i)
+    if (t && moves(t) && !mayJoin(lead, t)) secondary.push(t)
+  }
+  return secondary
+}
 
 /** episode._brief of a track: its model, support, holds, px a frame and largest step at the frame's centre. */
 export const briefOf = (t: Track) => {
@@ -247,6 +263,7 @@ export const gateShot = async (o: {
 
 export type Shadowed = {
   a: number, b: number, stage: Stage, reason: string, tracks: ReturnType<typeof briefOf>[], tau?: number, shares?: number[],
+  secondary?: { track: ReturnType<typeof briefOf>, share: number }[],
   /** The unrounded values the order checked, for comparing measured margins on the host. */
   order?: { fastest: number, support: number, share: number }
   /** (slice 6, step 8b) for an order 'moved': the lead's index, the third read's kind, and the gate when it was asked */
@@ -484,6 +501,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
       const linked = Array.from({ length: pairs.length + 1 }, (_, q) => luma[q * stride]!)
       const chainCard = await cardOn(g, linked, tau, (q, k) => cells[q]?.[k] ?? zero, undefined, pace, single)
       let tracks: Track[]
+      let secondary: Track[] = []
       try {
         const ch = await chains(chainCard, linkPairs, stride === 1 && !s.noise!.stepped)
         const rigid = await rigidOf(chainCard, linkPairs, ch.merged)
@@ -501,7 +519,16 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
           }
           const tr = await tracksOn(g, card, luma, (q) => f32s[q]!, tau, pace, alignments)
           try {
-            tracks = (await estimateOf(tr.ops, trackPairs, merged, rigid, stride, count, undefined, local ? mayJoin : undefined)).tracks
+            const est = await estimateOf(tr.ops, trackPairs, merged, rigid, stride, count, undefined, local ? mayJoin : undefined)
+            tracks = est.tracks
+            if (local) {
+              const done = est.kept.map((k) => k.matrices)
+              secondary = await secondaryOf(tracks, rigid, async (i) => {
+                const r = await keptOf(tr.ops, trackPairs, merged[i]!, stride, count, done, rigid[i]!.support)
+                if (r.kept) done.push(r.kept.matrices)
+                return r.kept?.track
+              })
+            }
           } finally {
             longestGpu = Math.max(longestGpu, tr.align.stats.longestGpu, card.stats.longestGpu)
             tally(tr.align.stats)
@@ -537,7 +564,8 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
       await held()
       t0 = performance.now()
       // (wire3, Part B 4) cli.shares one port with the harness's (src/gate/order.ts): its plan says what to read
-      const plan = sharesPlan(tracks, count, local)
+      const checked = tracks.concat(secondary)
+      const plan = sharesPlan(checked, count, local)
       const want = plan.frames
       const lo = Math.min(...want), hi = Math.max(...want)
       const bytes = new Map<number, GPUBuffer>()
@@ -601,16 +629,19 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
             }
             return bytes.get(q)!
           }
-          const { noise, shares } = await sharesOf(tracks, plan, o, frame, () => {
+          const { noise, shares } = await sharesOf(checked, plan, o, frame, () => {
             if (planes) drop()
             return held()
           })
-          const done = orderOf(tracks, () => shares)
+          const done = orderOf(checked, () => shares)
           longestGpu = Math.max(longestGpu, o.stats.longestGpu)
           // (step 8b) the order's bands (src/gate/bands.ts) on the tab's own numbers, then the gate
           const lead = leadOf(tracks)!
-          const v = { fastest: Math.max(...tracks.filter(moves).map(speedOf)), support: tracks[lead]!.support, share: apartShare(shares, tracks, lead).share }
-          const details = { tracks: briefs, tau: noise.tau, shares, order: v }
+          const v = { fastest: Math.max(...tracks.filter(moves).map(speedOf)), support: tracks[lead]!.support, share: apartShare(shares, checked, lead).share }
+          const details = {
+            tracks: briefs, tau: noise.tau, shares: shares.slice(0, tracks.length), order: v,
+            ...(secondary.length && { secondary: secondary.map((t, i) => ({ track: briefOf(t), share: shares[tracks.length + i]! })) }),
+          }
           if (done.order[0] !== 'moved') return out(stageOf(done.order, done.reason), done.reason, details)
           const banded = orderBanded(done, v, bands)
           if (banded !== done) return out('band', banded.reason, details)

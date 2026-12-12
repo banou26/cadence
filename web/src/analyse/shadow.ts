@@ -22,6 +22,7 @@ import type { Check, Judged } from '../gate/policy.ts'
 import type { Feed, FrameSource, Kind } from '../source/index.ts'
 import type { Scouted } from '../scout/index.ts'
 import type { Track } from '../record/track.ts'
+import type { Shot } from '../record/index.ts'
 import type { Chain } from '../link/chains.ts'
 import type { TrackPair } from '../link/solve.ts'
 
@@ -34,7 +35,8 @@ import { tracksOn } from '../link/tracks.ts'
 import { runs } from '../record/track.ts'
 import { GAIN, repairOf, rowOf, UNIT } from '../source/host.ts'
 import { frameSource } from '../source/index.ts'
-import { attempt, attemptBytes, kindOf } from '../gate/attempt.ts'
+import { packReadings } from '../record/readings.ts'
+import { attempt, attemptBytes, inputOf, kindOf } from '../gate/attempt.ts'
 import { orderBanded } from '../gate/bands.ts'
 import { orderOn, tabTable } from '../gate/evidence.ts'
 import { apartShare, leadOf, orderOf, sharesOf, sharesPlan, speedOf } from '../gate/order.ts'
@@ -111,6 +113,8 @@ export type GateEnd = 'judged' | 'behind' | 'deadline' | 'left' | 'failed' | 'un
  * float32 frames of room it asked; its bytes estimated before it ran and reported after; what it cost. */
 export type Gated = {
   end: GateEnd, verdict: 'moved' | 'repeat', why: string,
+  /** The tab's own tracks and readings, only after the whole attempt was judged. */
+  entry?: Shot,
   held: { k: number, t: number, check: Check | 'fault', why: string }[], fell: boolean,
   outputs: number, rows: number, between: number,
   kind: Kind, moving: number, proofs: number, room: number, bytes: { estimate: number, reported: number }, cost?: Cost,
@@ -121,6 +125,7 @@ export type Gated = {
  * `room(frames)`, asked before the attempt allocates anything: the analyst makes room for that many float32 frames and
  * gives back the function that returns it, which the shadow calls on every end. */
 export type GateAsk = {
+  span: Pick<Shot, 'frames' | 'first' | 'outputs'>
   instants: readonly number[]
   inTime: (kind: { count: number, moving: number, proofs: number }) => boolean
   due: () => boolean
@@ -182,6 +187,17 @@ export const gatedOf = (r: Attempt, late: boolean): Pick<Gated, 'end' | 'verdict
   return { end, verdict: 'repeat', why: r.why, ...none }
 }
 
+const entryOf = (span: GateAsk['span'], shot: MovedShot, r: Attempt): Shot => {
+  const { count, tau, lead, tracks } = shot
+  if (r.outputs.length !== span.outputs) throw new Error(`gate: judged ${r.outputs.length} outputs of ${span.outputs}`)
+  const readings = packReadings(count, tau * 255, r.outputs.map((o) => inputOf(o, true)))
+  const tried = { tau, lead, tracks, readings }
+  const held = r.held!.map(({ k, t, why }) => ({ k, t, why }))
+  return r.verdict === 'moved'
+    ? { ...span, why: r.why, verdict: 'moved', moved: { ...tried, held } }
+    : { ...span, why: r.why, verdict: 'repeat', tried }
+}
+
 /** (slice 6, step 8b) The tab's gate of one shot (`count` frames, the file's frame `first` its frame 0), as linked
  * (`m`), on `g`: the deadline and the time guard first (`ask.due`, `ask.inTime`: not run, nothing asked), then the room
  * asked (`ask.room`) for the bytes the attempt will allocate (src/gate/attempt.ts `attemptBytes`, over F32_FRAME,
@@ -197,7 +213,8 @@ export const gateShot = async (o: {
   const shot: MovedShot = { tracks: m.tracks, lead: m.lead, tau: m.tau, count, instants: ask.instants }
   const k = kindOf(shot)
   const d: Device = { g: o.g, source: 'tab', repair: repairOf(m.kind) }
-  const estimate = attemptBytes(d, shot).bytes
+  const options = { fill: 'own' as const, policy: DEFAULT }
+  const estimate = attemptBytes(d, shot, options).bytes
   const room = Math.ceil(estimate / F32_FRAME)
   const kept = { kind: m.kind, moving: k.moving, proofs: k.proofs, room: 0, bytes: { estimate, reported: 0 } }
   const not = (end: GateEnd, words: string): Gated => ({ ...kept, end, verdict: 'repeat', why: `not judged: ${words}`, held: [], fell: false, outputs: 0, rows: 0, between: 0 })
@@ -213,8 +230,15 @@ export const gateShot = async (o: {
   const frames = fourthRead({ read: o.read, first: o.first, kind: m.kind, ended: () => !want(), abandon: o.abandon, ...(o.every !== undefined && { every: o.every }) })
   const give = ask.room(room)
   try {
-    const r = await attempt(d, shot, frames, { policy: DEFAULT, wanted: want, ...(o.pace && { pace: o.pace }), ...(o.costs && { costs: o.costs }), ...(o.make && { make: o.make }) })
-    return { ...kept, room, ...gatedOf(r, late), bytes: { estimate, reported: r.cost.bytes }, cost: r.cost }
+    const r = await attempt(d, shot, frames, { ...options, wanted: want, ...(o.pace && { pace: o.pace }), ...(o.costs && { costs: o.costs }), ...(o.make && { make: o.make }) })
+    const measured = { room, bytes: { estimate, reported: r.cost.bytes }, cost: r.cost }
+    const result = { ...kept, ...gatedOf(r, late), ...measured }
+    if (r.stage !== 'judged') return result
+    try {
+      return { ...result, entry: entryOf(ask.span, shot, r) }
+    } catch (error) {
+      return { ...not('failed', error instanceof Error ? error.message : String(error)), ...measured }
+    }
   } finally {
     give()
   }

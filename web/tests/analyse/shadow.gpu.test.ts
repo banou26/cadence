@@ -1,11 +1,14 @@
 /// <reference types="node" />
 import type { Browser, Page } from 'playwright'
+import type { Shot } from '../../src/record/index.ts'
 
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { chromium } from 'playwright'
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test'
 
+import { decide, DEFAULT } from '../../src/gate/policy.ts'
+import { inputsOf, outputsIn } from '../../src/record/index.ts'
 import { rig, writeResult } from '../rig.ts'
 
 // (wire2) The tab's own analysis in shadow (src/analyse/shadow.ts) on a shot of the reference episode's own file
@@ -148,6 +151,7 @@ describe.skipIf(!have).for(['default', 'low-power'] as const)('the shadow on %s'
 const GATED: [string, number, number][] = [['1898-40', 5107, 5178], ['1898-116', 13468, 13516]]
 const F32 = 1920 * 1080 * 4
 type Gate = {
+  entry?: Shot
   end: string, verdict: string, why: string, held: { k: number, t: number, check: string, why: string }[], fell: boolean, outputs: number, rows: number, between: number,
   kind: unknown, moving: number, proofs: number, room: number, bytes: { estimate: number, reported: number },
   cost: { submits: number, outputs: number, batches: number, proofs: number, calls: number, ranges: number, frames: number, cardMs: number, wallMs: number, longestWall: number, longestGpu: number, bytes: number, engineBytes: number, cardBytes: number },
@@ -179,6 +183,14 @@ describe.skipIf(!have).for(['default', 'low-power'] as const)('(step 8b) the gat
       expect(gt!.outputs).toBe(r.instants.length)
       expect(gt!.between).toBe(r.instants.filter((t) => t !== Math.floor(t)).length)
       expect(gt!.rows).toBe(gt!.between)
+      const entry = gt!.entry!
+      const saved = entry.moved?.readings ?? entry.tried!.readings
+      const span = outputsIn(a, b, 34092, [2, 5])
+      expect([entry.frames, entry.first, entry.outputs, entry.verdict]).toEqual([[a, b], span.first, span.outputs, gt!.verdict])
+      const count = b - a + 1
+      const replay = decide({ count, tau: saved.tau! }, inputsOf(saved, r.instants, count), DEFAULT)
+      expect([replay.verdict, replay.why, replay.fell]).toEqual([gt!.verdict, gt!.why, gt!.fell])
+      expect(replay.held.map(({ k, t, check, why }) => ({ k, t, check, why }))).toEqual(gt!.held)
       // the fourth read's frames of the third read's kind
       expect(gt!.kind).toEqual(j.kind)
       // the room: the bytes estimated before, reported after, equal; asked once and given back once

@@ -145,7 +145,7 @@ const shadowGate = async (power: Power, file: string, a: number, b: number, fram
     ledger.peak = ledger.bytes
     const t0 = performance.now()
     const judged = await sh.judge(a, b, 0, s, () => true, kept, {
-      instants, inTime: () => true, due: () => true,
+      span: { frames: [a, b], ...span }, instants, inTime: () => true, due: () => true,
       room: (n) => {
         const was = f32s.size
         free()

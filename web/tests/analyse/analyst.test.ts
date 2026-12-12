@@ -3,7 +3,8 @@ import type { Shot } from '../../src/record/index.ts'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 
 import { analyst, BUDGET } from '../../src/analyse/analyst.ts'
-import { outputsIn } from '../../src/record/index.ts'
+import { outputsIn, parse, stringify } from '../../src/record/index.ts'
+import { playOf, START } from '../../src/play/setting.ts'
 import { instantsOf, stepOf } from '../../src/record/timeline.ts'
 
 // The analyst's memory rules with the shadow on (wire3's repairs of cut 2), under Node: the analyst itself, its GPU work
@@ -15,7 +16,7 @@ import { instantsOf, stepOf } from '../../src/record/timeline.ts'
 // The numbers the rules hold are written out (240, not F32_KEPT): a test that read the constant would follow it.
 
 type Buf = { tag: string, frame: number, live: boolean, destroy: () => void }
-type Ask = { instants: readonly number[], inTime: (k: { count: number, moving: number, proofs: number }) => boolean, due: () => boolean, room: (frames: number) => () => void }
+type Ask = { span: Pick<Shot, 'first' | 'outputs' | 'frames'>, instants: readonly number[], inTime: (k: { count: number, moving: number, proofs: number }) => boolean, due: () => boolean, room: (frames: number) => () => void }
 type Judged = {
   a: number, b: number, wanted: () => boolean, live: number, kept: number, read2: number, made: number
   /** (step 8b) the gate's ask, and at its room: the shot's own half luma alive, the float32 frames alive and the
@@ -24,6 +25,7 @@ type Judged = {
 }
 /** (step 8b) A made-up gate: the room it asks, how it ends, what it does while it runs */
 type Gate = {
+  entry?: Shot
   frames: number, end?: string, during?: (j: Judged) => Promise<void>, throws?: boolean, only?: number
   /** (the review of 8b) its cost (`wallMs` 'measured': the ms its `during` took; by default 1 ms), the outputs it held */
   cost?: { wallMs: number | 'measured', frames?: number }, held?: number
@@ -192,6 +194,7 @@ vi.mock('../../src/analyse/shadow.ts', () => ({
       const gated = (end: string, ran = true) => ({
         ...out('moved'),
         gate: {
+          ...(end === 'judged' && gt.entry && { entry: { ...gt.entry, ...ask.span } }),
           end, verdict: end === 'judged' ? 'moved' : 'repeat', why: end, fell: false, outputs: 0, rows: 0, between: 0, kind: {}, moving: 1, proofs: 0, room: gt.frames, bytes: { estimate: 1, reported: 1 },
           held: Array.from({ length: end === 'judged' ? gt.held ?? 0 : 0 }, (_, k) => ({ k, t: k + 0.4, check: 'dragged', why: 'made up' })),
           ...(ran && { cost: { frames: count, ...gt.cost, wallMs: gt.cost?.wallMs === 'measured' ? wallMs : gt.cost?.wallMs ?? 1 } }),
@@ -928,6 +931,30 @@ describe('the analyst and a kept entry', () => {
 // holds the cap there while it runs (a float32 frame made past it is an error, counted in afterEach); the room comes
 // back on every end; the attempt's stand-in wait and second read are not made for a shot the gate judged
 describe('(step 8b) the analyst\'s room for the tab\'s gate', () => {
+  it('keeps measured entries separate from what it sends to play, with the original output numbers and any fault', async () => {
+    const shots: [number, number][] = [[0, 19], [20, 39], [40, 59]]
+    const source = parse(oracleOf(shots, [], new Map([[20, []]])))
+    const entry = source.shots[1]!
+    const ts = instantsOf(20, entry.first, entry.outputs, [2, 5])
+    const why = 'missing the pair for output 4'
+    entry.moved!.readings = { tau: 0, changes: [], faults: [[4, why]],
+      outputs: ts.map((t) => [Number.isInteger(t) ? 0 : [0, 0.3, 0, 0, 0, 0, 0]]) }
+    entry.moved!.held = [{ k: 4, t: ts[4]!, why }]
+    w.gate = { frames: 70, only: 20, entry: { ...entry, frames: [0, 0], first: 0, outputs: 0 } }
+    const { an, entries } = await start(shots)
+    await reach('the three shots known', () => entries.length === 3)
+    expect(entries.map((s) => s.verdict)).toEqual(['repeat', 'repeat', 'repeat'])
+    const saved = parse(stringify(an.shadowRecord()))
+    expect([saved.version, saved.attempts, saved.policy?.fill]).toEqual([2, 1, 'own'])
+    expect(saved.shots).toEqual([entry])
+    expect(playOf(saved, START).numbers?.skipped).toBe(1)
+    for (const value of ['keep', 'whole', 'none'] as const) {
+      expect(playOf(saved, { ...START, value }).shots[0]!.verdict).toBe('repeat')
+    }
+    expect(playOf(saved, START).shots[0]!.verdict).toBe('moved')
+    expect(an.log().length).toBe(3)
+  })
+
   it('the shot\'s luma let go first; a 6-frame shot with 240 float32 frames alive: 240 less its room when it allocates, the farthest dropped', async () => {
     w.gate = { frames: 70 }
     let go = false

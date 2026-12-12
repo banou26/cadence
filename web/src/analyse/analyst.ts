@@ -24,7 +24,7 @@ import { open } from '../device.ts'
 import { LONGEST } from '../host.ts'
 import { exactOf } from '../link/exact.ts'
 import { feedOfMkv } from '../play/mkv.ts'
-import { outputsIn, parse } from '../record/index.ts'
+import { outputsIn, parse, withShot } from '../record/index.ts'
 import { instantsOf, stepOf } from '../record/timeline.ts'
 import { scout } from '../scout/index.ts'
 import { stages } from '../source/decode.ts'
@@ -33,6 +33,7 @@ import { frameSource } from '../source/index.ts'
 import { AHEAD, cutScan } from './cuts-gpu.ts'
 import { firstFree, frameAt, gateIn, gateLearn, gateMs, linkedWhole, linkIn, lostAt, nextRead, TUNE, withSpan } from './loop.ts'
 import { PROBE, probeShot } from './probe.ts'
+import { measuredOf } from './measured.ts'
 import { boundsOf, entryFor, reached } from './oracle.ts'
 import { scaled } from './waits.ts'
 import { busy, endedWith, finished, heldFor, lateNow, may, played, seedsCost, weakOf } from './weak.ts'
@@ -542,7 +543,7 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
         const span = outputsIn(a, b, oracle.media.frames, step)
         const every = o.shadow === 'every'
         const ask: GateAsk = {
-          instants: instantsOf(a, span.first, span.outputs, step),
+          span: { frames: [a, b], ...span }, instants: instantsOf(a, span.first, span.outputs, step),
           inTime: (k) => every || gateIn(a, gateMs(k.count, k, gateSeen), head, frameMs, tune, weak.speeds.at(-1), aheadOf(head)),
           due: () => every || !lostAt(a, b, head, frameMs, tune),
           room: (n) => {
@@ -855,8 +856,7 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
    * bytes estimated against reported (the most, and how many gates reported their estimate exactly); the room (frames
    * asked at most, float32 frames dropped in all, alive at most while a gate ran); ms a frame by kind, as the time guard
    * takes it (loop.ts `gateLearn`). `heldBeside` (held1): over the judged gates of shots whose record holds outputs, the
-   * outputs held by both, by the record only and by the tab only (the tab reads no edge yet: the record's edge holds are
-   * the record's only). */
+   * outputs held by both, by the record only and by the tab only. */
   const gateStats = () => {
     const ends: Record<string, number> = {}, verdicts: Record<string, number> = {}, beside: Record<string, number> = {}
     let fell = 0, held = 0, estimate = 0, reported = 0, equal = 0, costed = 0
@@ -928,6 +928,12 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
     starts: () => ({ reads: [...starts], gate: gate.changes() }),
     analysed: () => analysed.map((x) => [...x] as [number, number]),
     shadowed: () => [...shadowed],
+    /** The tab's completed attempts in timeline order. Kept separate from the reference entries sent to play. */
+    shadowRecord: () => {
+      let r = measuredOf(oracle)
+      for (const s of shadowed) if ('gate' in s && s.gate?.entry) r = withShot(r, s.gate.entry)
+      return r
+    },
     /** (step 8b) each gate's room, in order */
     rooms: () => rooms.map((x) => ({ ...x })),
     stop: async () => {

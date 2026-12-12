@@ -81,6 +81,16 @@ export type Scored = {
   held?: Pick<Held, 'check' | 'why'>, fault?: string
 }
 
+/** The policy's input for an output, also the source for the tab's saved readings. */
+export const inputOf = ({ k, t, read, drag, fault }: Scored, measureEdge: boolean): Input => {
+  if (measureEdge && !read.pieces) throw new Error(`gate: output ${k} has no seam reading`)
+  return {
+    t, ...(measureEdge && { edge: { bare: read.bare, pieces: read.pieces! } }),
+    ...(drag && { drag }), ...(t !== Math.floor(t) && { counts: countsOf(ownOf(read)) }),
+    ...(fault !== undefined && { fault }),
+  }
+}
+
 /** What an attempt cost: the card's awaited submits, batches, outputs made (a stopped attempt's last batch makes some
  * after the stop), proofs and dragged calls; ms on the card's clock by kind and summed; the longest submit (its wait,
  * and on the card's clock); every piece encoded and the longest of each kind; the bytes the attempt allocated (the
@@ -320,11 +330,10 @@ export const attempt = async (d: Device, shot: MovedShot, frames: Frames, opt: O
             : !closing.has(j) && r.drag ? `gate: output ${j} (t ${t}): the card gave a dragged pair where no call closes` : undefined
           if (fault !== undefined && !holds) throw new Error(fault)
           const whole = t === Math.floor(t)
-          scored.push({ k: j, t, n: ns[j]!, read: r, ...(r.drag && { drag: r.drag }), ...(fault !== undefined && { fault }) })
+          const output = { k: j, t, n: ns[j]!, read: r, ...(r.drag && { drag: r.drag }), ...(fault !== undefined && { fault }) }
+          scored.push(output)
           rowOf.push(whole ? undefined : rows++)
-          if (moved.measureEdge && !r.pieces) throw new Error(`gate: output ${j} has no seam reading`)
-          const edge = moved.measureEdge ? { bare: r.bare, pieces: r.pieces! } : undefined
-          return { t, ...(edge && { edge }), ...(r.drag && { drag: r.drag }), ...(!whole && { counts: countsOf(ownOf(r)) }), ...(fault !== undefined && { fault }) }
+          return inputOf(output, moved.measureEdge)
         })
         let stopped = false
         if (policy) {

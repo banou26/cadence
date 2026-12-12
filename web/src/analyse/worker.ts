@@ -13,7 +13,7 @@ import type { Store } from './store.ts'
 import type { Stage } from './waits.ts'
 
 import { fileBytes, urlBytes } from '../play/mkv.ts'
-import { parse } from '../record/index.ts'
+import { parse, stringify } from '../record/index.ts'
 import { analyst } from './analyst.ts'
 import { emptyOf, keyOf, storeOf } from './store.ts'
 
@@ -25,13 +25,13 @@ export type In =
   | { type: 'yield', port: MessagePort }
   /** the play head: media ms, whether it plays, and the player's late and dropped outputs so far */
   | { type: 'head', ms: number, playing: boolean, late?: number }
-  | { type: 'stats', id: number } | { type: 'stop', id: number }
+  | { type: 'stats', id: number, measured?: boolean } | { type: 'stop', id: number }
 
 export type Out =
   /** the store's key and how many entries it kept from before (posted as entries just before it) */
   | { type: 'opened', key?: string, kept: number }
   | { type: 'entry', shot: Shot, i: number, kept?: boolean }
-  | { type: 'stats', id?: number, stats: ReturnType<Analyst['stats']>, log?: ReturnType<Analyst['log']>, starts?: ReturnType<Analyst['starts']>, shadowed?: ReturnType<Analyst['shadowed']>, stored?: number }
+  | { type: 'stats', id?: number, stats: ReturnType<Analyst['stats']>, log?: ReturnType<Analyst['log']>, starts?: ReturnType<Analyst['starts']>, shadowed?: ReturnType<Analyst['shadowed']>, measured?: string, stored?: number }
   | { type: 'ended', why: string }
   | { type: 'stopped', id: number }
   | { type: 'error', message: string }
@@ -93,7 +93,8 @@ export const serve = (post: (m: Out) => void) => {
       } else if (m.type === 'head') a?.tell({ ms: m.ms, playing: m.playing }, m.late)
       else if (m.type === 'stats') {
         await writes
-        post({ type: 'stats', id: m.id, stats: a!.stats(), log: a!.log(), starts: a!.starts(), shadowed: a!.shadowed(), stored })
+        post({ type: 'stats', id: m.id, stats: a!.stats(), log: a!.log(), starts: a!.starts(), shadowed: a!.shadowed(), stored,
+          ...(m.measured && { measured: stringify(a!.shadowRecord()) }) })
       } else if (m.type === 'stop') {
         if (timer) clearInterval(timer)
         await a?.stop()

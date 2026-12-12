@@ -13,7 +13,11 @@ import { ANOTHER_KIND, F32_FRAME, gateShot, linkable, LONGEST, piecesOf, release
 import { attemptBytes, RANGE } from '../../src/gate/attempt.ts'
 import { callsOf } from '../../src/gate/drag.ts'
 import { H, W } from '../../src/host.ts'
-import { nearest } from '../../src/record/timeline.ts'
+import { instantsOf, nearest } from '../../src/record/timeline.ts'
+import { attemptOf, inputsOf, parse, stringify, withShot } from '../../src/record/index.ts'
+import { measuredOf } from '../../src/analyse/measured.ts'
+import { playOf, START } from '../../src/play/setting.ts'
+import { decide, DEFAULT } from '../../src/gate/policy.ts'
 import { engine } from '../../src/render/index.ts'
 import { recorder } from '../render/recorder.ts'
 
@@ -129,8 +133,8 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
   })
   const KIND: Kind = { format: 'NV12', matrix: 'bt709' }
   const FIRST = 1000
-  const instants = Array.from({ length: Math.round(2.5 * COUNT) }, (_, k) => -0.4 + 0.4 * k)
-  const ZERO: Read = { bad: 0, ghost: 0, apart: 0, stuck: 0, torn: 0, carried: 0, badMost: 0, ghostMost: 0, stuckMost: 0, tornMost: 0, carriedMost: 0, bare: [0, 0, 0] }
+  const instants = instantsOf(0, 0, Math.round(2.5 * COUNT), [2, 5])
+  const ZERO: Read = { bad: 0, ghost: 0, apart: 0, stuck: 0, torn: 0, carried: 0, badMost: 0, ghostMost: 0, stuckMost: 0, tornMost: 0, carriedMost: 0, bare: [0, 0, 0], pieces: [] }
 
   type Setup = {
     /** the frame source: each range's frames, their kind; a range from this frame never settles; one refused */
@@ -140,7 +144,7 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
     /** the card's submit (from 1) before which `due` turns false, or wanted does; the card throws */
     dueUntil?: number, wantedUntil?: number, cardThrows?: boolean, inTime?: boolean
     /** (the review of 8b) the call output whose dragged pair the card does not give back */
-    noPair?: number
+    noPair?: number, edge?: boolean, refuse?: boolean
   }
   const calls = [...new Set(callsOf(instants.map((t) => nearest(t, COUNT))))]
   const run = async (o: Setup = {}) => {
@@ -173,13 +177,18 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
           const taken = jobs.slice(0, 5)
           for (const j of taken) for (const m of [j.plan.n, ...j.plan.candidates.map((c) => c.m)]) e.layerOf(m)
           stats.batches++
-          return taken.map((j) => ({ ...ZERO, apart: 2e5, ...(calls.includes(j.k!) && j.k !== o.noPair && { drag: [0, 7] as const }) }))
+          return taken.map((j) => ({
+            ...ZERO, apart: 2e5, ...(calls.includes(j.k!) && j.k !== o.noPair && { drag: [0, 7] as const }),
+            ...(o.edge && j.k === 0 && { bare: [16, 24, 8] as const }),
+            ...(o.edge && j.k === 4 && { pieces: [{ m: 3, side: 0, start: 64, depth: 12, mismatch: 5, reading: 2, searched: true }] }),
+            ...(o.refuse && { badMost: 120 }),
+          }))
         }
         return { batch, destroy: () => own.destroy(), stats, costs: {}, get bytes() { return 64 } } as unknown as GateCard
       },
     }
     const ask: GateAsk = {
-      instants,
+      instants, span: { frames: [0, COUNT - 1], first: 0, outputs: instants.length },
       inTime: (k) => { kinds.push(k); return o.inTime ?? true },
       due: () => !(hanging && o.onHang === 'due') && (o.dueUntil === undefined || submits < o.dueUntil),
       room: (n) => {
@@ -220,6 +229,41 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
     expect(x.order).toEqual(['room', 'engine', 'card', 'given'])
   })
 
+  const empty = () => measuredOf({
+    media: { name: 'made up', first: FIRST, frames: COUNT, size: [H, W] }, fpsIn: [24, 1], fpsOut: [60, 1],
+  })
+
+  it('the tab saves the judged counts, edges and changes, then switches without analysing the shot again', async () => {
+    const { g } = await run({ edge: true })
+    expect(g.held.map((h) => [h.k, h.check])).toEqual([[0, 'edge'], [4, 'edge']])
+    const r = parse(stringify(withShot(empty(), g.entry!)))
+    const a = attemptOf(r, r.shots[0]!)!
+    const readings = r.shots[0]!.moved!.readings!
+    expect(readings.outputs[0]).toEqual([0, [16, 24, 8], []])
+    expect(readings.outputs[4]!.slice(1)).toEqual([0, [[0, 12, 2, 5]]])
+    expect(readings.changes).toEqual(calls.map((k) => [nearest(instants[k - 1]!, COUNT), 7, 0]))
+    expect(a.inputs.map((x) => x.t)).toEqual(instants)
+    expect(a.inputs[4]!.counts!.moved).toBe(Math.fround(2e5 / (W * H)))
+    const d = decide(a, a.inputs, DEFAULT)
+    expect([d.verdict, d.why, d.fell]).toEqual([g.verdict, g.why, g.fell])
+    expect(playOf(r, START).numbers).toEqual({ tried: 1, converted: 1, skipped: 2, fellBack: 0 })
+    expect(playOf(r, { ...START, value: 'whole' }).shots[0]!.verdict).toBe('repeat')
+    expect(playOf(r, { ...START, value: 'keep' }).numbers?.shown).toBe(2)
+    expect(playOf(r, { ...START, value: 'each', deep: 10 }).numbers?.skipped).toBe(1)
+    expect(playOf(r, { ...START, value: 'none' }).shots[0]!.verdict).toBe('repeat')
+  })
+
+  it('a refused shot keeps the attempted tracks and readings, an incomplete run keeps neither', async () => {
+    const { g } = await run({ refuse: true })
+    expect([g.end, g.verdict, g.fell]).toEqual(['judged', 'repeat', true])
+    expect(g.entry!.tried!.readings.outputs.length).toBe(instants.length)
+    const r = parse(stringify(withShot(empty(), g.entry!)))
+    expect(playOf(r, { ...START, value: 'keep' }).shots[0]!.verdict).toBe('moved')
+    for (const o of [{ cardThrows: true }, { inTime: false }, { dueUntil: 2 }, { wantedUntil: 2 }, { refuseAt: 0 }]) {
+      expect((await run(o)).g.entry).toBeUndefined()
+    }
+  })
+
   // (the review of 8b, 2) the attempt runs under DEFAULT: a dragged pair that did not come back is that output's fault,
   // held, and every output is still scored (with no policy the attempt would fail on it)
   it('under DEFAULT: a call output\'s dragged pair missing is held as its fault, every output scored, the shot judged', async () => {
@@ -227,6 +271,12 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
     expect([x.g.end, x.g.verdict]).toEqual(['judged', 'moved'])
     expect(x.g.held.map((h) => [h.k, h.check])).toEqual([[calls[2], 'fault']])
     expect(x.g.outputs).toBe(instants.length)
+    const reading = x.g.entry!.moved!.readings!
+    expect(inputsOf(reading, instants, COUNT)[calls[2]!]!.fault).toBe(x.g.held[0]!.why)
+    const film = parse(stringify(withShot(empty(), x.g.entry!)))
+    for (const value of ['keep', 'whole', 'none'] as const) {
+      expect(playOf(film, { ...START, value }).shots[0]!.verdict).toBe('repeat')
+    }
     expect(x.alive).toEqual([])
   })
 
@@ -249,7 +299,7 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
     expect(x.ranges.at(-1)![1]).toBe(FIRST + COUNT - 1)
     expect([...x.puts].sort((a, b) => a - b)).toEqual(Array.from({ length: COUNT }, (_, n) => n))
     const shot = { tracks: [pan(COUNT)], lead: 0, tau: 0.01, count: COUNT, instants }
-    const bytes = attemptBytes({ g: x.r.g, source: 'tab' }, shot).bytes
+    const bytes = attemptBytes({ g: x.r.g, source: 'tab' }, shot, { fill: 'own' }).bytes
     expect(x.rooms).toEqual([Math.ceil(bytes / F32_FRAME)])
     expect([x.g.room, x.g.bytes.estimate, x.given]).toEqual([x.rooms[0], bytes, 1])
     expect(x.kinds).toEqual([{ count: COUNT, moving: 1, proofs: 0 }])

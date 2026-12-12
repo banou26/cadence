@@ -61,12 +61,70 @@ def test_an_encoder_slow_to_finish_after_the_last_frame_is_left_to_finish_while_
 def test_an_encoder_that_writes_nothing_once_the_last_frame_is_in_is_stopped_and_reported(tmp_path, monkeypatch):
     real = subprocess.Popen
     monkeypatch.setattr(io, 'STALL', 1)
-    monkeypatch.setattr(io.subprocess, 'Popen', lambda command, **kw: real(['sh', '-c', 'cat > /dev/null; sleep 30'], **kw))
+    monkeypatch.setattr(io.subprocess, 'Popen', lambda command, **kw: real(['sh', '-c', 'cat > /dev/null; exec sleep 30'], **kw))
     start = time.time()
     with pytest.raises(io.EncoderError, match='stalled'):
         io.encode((torch.rand(3, 64, 64) for _ in range(5)), tmp_path / 'hung.mp4')
     assert time.time() - start < 10
 
+
+def test_an_interrupted_frame_source_reaps_the_encoder(tmp_path, monkeypatch):
+    real, child = subprocess.Popen, []
+
+    def open_encoder(command, **kw):
+        child.append(real(['sleep', '30'], **kw))
+        return child[-1]
+
+    def interrupted():
+        yield torch.zeros(384, dtype=torch.uint8)
+        raise ValueError('source stopped')
+
+    monkeypatch.setattr(io.subprocess, 'Popen', open_encoder)
+    try:
+        with pytest.raises(ValueError, match='source stopped'):
+            io.encode(interrupted(), tmp_path / 'cut.mp4', size=(16, 16))
+        assert len(child) == 1
+        assert child[0].poll() is not None
+        assert child[0].stdin.closed
+    finally:
+        for p in child:
+            p.kill()
+            p.wait()
+
+
+@pytest.mark.parametrize('fail', ['cat > /dev/null; exit 1', 'dd bs=8192 count=1 of=/dev/null 2>/dev/null; exit 1'])
+def test_retry_keeps_the_bytes_of_each_frame_when_a_source_reuses_its_buffer(tmp_path, monkeypatch, fail):
+    real, commands = subprocess.Popen, []
+
+    def fail_once(command, **kw):
+        commands.append(command)
+        script = fail if len(commands) == 1 else 'cat > "$0"'
+        return real(['sh', '-c', script, command[-1]], **kw)
+
+    def frames():
+        frame = torch.empty(256 * 256 * 3 // 2, dtype=torch.uint8)
+        for k in range(5):
+            yield frame.fill_(k)
+
+    monkeypatch.setattr(io.subprocess, 'Popen', fail_once)
+    out = tmp_path / 'again.yuv'
+    io.encode(frames(), out, size=(256, 256))
+    assert len(commands) == 2
+    assert out.read_bytes() == b''.join(bytes([k]) * (256 * 256 * 3 // 2) for k in range(5))
+
+
+@pytest.mark.parametrize('extra', [0, 1])
+def test_retry_is_off_after_the_last_saved_frame(tmp_path, monkeypatch, extra):
+    real, calls = subprocess.Popen, []
+
+    def refuse(command, **kw):
+        calls.append(command)
+        return real(['sh', '-c', 'cat > /dev/null; exit 1'], **kw)
+
+    monkeypatch.setattr(io.subprocess, 'Popen', refuse)
+    with pytest.raises(io.EncoderError):
+        io.encode([torch.zeros(384, dtype=torch.uint8)] * (io.EARLY + extra), tmp_path / 'failed.yuv', size=(16, 16))
+    assert len(calls) == (2 if extra == 0 else 1)
 
 
 @pytest.mark.parametrize('side', [256, 64])
@@ -96,6 +154,7 @@ def test_an_encoder_that_fails_at_its_start_is_started_once_more_and_writes_what
     with pytest.raises(io.EncoderError, match='stalled'):
         io.encode(frames, tmp_path / 'twice.mp4')
     assert len(calls) == 2 and time.time() - start < 15
+
 
 def decoded(path, size):
     raw = subprocess.run(['ffmpeg', '-v', 'error', '-i', str(path), '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'],

@@ -8,6 +8,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from fractions import Fraction
+from itertools import chain
 from pathlib import Path
 from typing import Iterable
 
@@ -117,7 +118,8 @@ def encode(frames: Iterable[Tensor], path: str | Path, fps: Fraction = FPS_OUT, 
     (the card's encoder, at a session's start, now and then hangs once its file's header is written, or ends at once:
     6 sessions in 30 on 7 Dec) is started once more and given those frames again. Raises `EncoderError` when ffmpeg
     fails or is stopped. With `size` (H, W) the frames come converted already, as `yuv420` makes them, on the host:
-    the thread that runs this then only feeds ffmpeg.
+    the writer copies only the frames it may need for a retry. If the source raises, the encoder is stopped
+    and the original exception is raised.
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -131,84 +133,94 @@ def encode(frames: Iterable[Tensor], path: str | Path, fps: Fraction = FPS_OUT, 
     else:
         source = ['-pix_fmt', 'yuv420p', *tags]
         codec = [*review, '-c:v', 'libx264', '-preset', 'slow', '-crf', '12', '-threads', str(THREADS)]
-    due, written = [None], [None]
+    iterator = iter(frames)
+    first = next(iterator, None)
+    if first is None:
+        raise ValueError('no frames to encode')
+    h, w = size or first.shape[-2:]
+    stream = chain((first,), iterator)
+    del first
+    command = ['ffmpeg', '-v', 'error', '-y', '-f', 'rawvideo', *source, '-s', f'{w}x{h}',
+               '-r', f'{fps.numerator}/{fps.denominator}', '-i', '-', *codec, str(path)]
+    kept: list[bytes] | None = []
 
-    def watch(process: subprocess.Popen) -> None:
-        while process.poll() is None:
-            if written[0] is not None and (grown := path.stat().st_size if path.exists() else 0) > written[0]:
-                written[0], due[0] = grown, time.time() + STALL
-            if due[0] is not None and time.time() > due[0]:
+    def packets():
+        nonlocal kept
+        for frame in stream:
+            if size:
+                data = frame.numpy()
+                if kept is not None:
+                    data = data.tobytes()
+            elif lossless:
+                image = frame if frame.dtype == torch.uint16 else to_u16(frame)
+                data = image.permute(1, 2, 0).contiguous().cpu().numpy().astype('<u2').tobytes()
+            else:
+                data = yuv420(frame).cpu().numpy().tobytes()
+            if kept is not None:
+                kept.append(data)
+            yield data
+            if kept is not None and len(kept) > EARLY:
+                kept = None
+
+    pending = packets()
+    if _pipe(command, path, pending):
+        return
+    if kept is not None:
+        retry, kept = chain(kept, pending), None
+        if _pipe(command, path, retry):
+            return
+    raise EncoderError(f'ffmpeg failed or stalled writing {path}')
+
+
+def _pipe(command, path, frames) -> bool:
+    """One encoder session. Time only writes and the final drain, never the wait for a source frame."""
+    due = written = None
+    done = threading.Event()
+
+    def watch():
+        nonlocal due, written
+        while not done.wait(min(5.0, STALL / 4)):
+            if written is not None:
+                try:
+                    grown = path.stat().st_size
+                except FileNotFoundError:
+                    grown = 0
+                if grown > written:
+                    written, due = grown, time.monotonic() + STALL
+            deadline = due
+            if deadline is not None and time.monotonic() > deadline and deadline == due:
                 process.kill()
-            time.sleep(min(5.0, STALL / 4))
+                return
 
-    def start(h: int, w: int) -> subprocess.Popen:
-        path.unlink(missing_ok=True)
-        due[0] = written[0] = None
-        process = subprocess.Popen(
-            ['ffmpeg', '-v', 'error', '-y', '-f', 'rawvideo', *source, '-s', f'{w}x{h}',
-             '-r', f'{fps.numerator}/{fps.denominator}', '-i', '-', *codec, str(path)],
-            stdin=subprocess.PIPE,
-        )
-        threading.Thread(target=watch, args=(process,), daemon=True).start()
-        return process
-
-    def give(process: subprocess.Popen, data) -> bool:
-        due[0] = time.time() + STALL
+    path.unlink(missing_ok=True)
+    process = subprocess.Popen(command, stdin=subprocess.PIPE)
+    watcher = threading.Thread(target=watch, daemon=True)
+    try:
+        watcher.start()
+        for data in frames:
+            due = time.monotonic() + STALL
+            try:
+                process.stdin.write(data)
+            except BrokenPipeError:
+                return False
+            due = None
+        written, due = -1, time.monotonic() + STALL
         try:
-            process.stdin.write(data)
+            process.stdin.close()
         except BrokenPipeError:
             return False
-        due[0] = None
-        return True
-
-    def shut(process: subprocess.Popen) -> None:
+        return process.wait() == 0
+    finally:
+        done.set()
+        if process.poll() is None:
+            process.kill()
+        process.wait()
         try:
             process.stdin.close()
         except BrokenPipeError:
             pass
-
-    def finish(process: subprocess.Popen) -> bool:
-        written[0], due[0] = -1, time.time() + STALL
-        shut(process)
-        return process.wait() == 0
-
-    def again(process: subprocess.Popen) -> subprocess.Popen | None:
-        """A second ffmpeg given the frames the first took, when it took `EARLY` or fewer; None when it took more or the
-        second fails too."""
-        shut(process)
-        process.wait()
-        if kept is None:
-            return None
-        process = start(*shape)
-        if all(give(process, data) for data in kept):
-            return process
-        shut(process)
-        return None
-
-    process, kept, shape = None, [], None
-    for frame in frames:
-        if process is None:
-            shape = size or tuple(frame.shape[-2:])
-            process = start(*shape)
-        if size:
-            data = frame.numpy()
-        elif lossless:
-            frame = frame if frame.dtype == torch.uint16 else to_u16(frame)
-            data = frame.permute(1, 2, 0).contiguous().cpu().numpy().astype('<u2').tobytes()
-        else:
-            data = yuv420(frame).cpu().numpy().tobytes()
-        if kept is not None:
-            kept.append(data)
-        if not give(process, data):
-            process, kept = again(process), None
-            if process is None:
-                raise EncoderError(f'ffmpeg failed or stalled writing {path}')
-        if kept is not None and len(kept) > EARLY:
-            kept = None
-    if process is None:
-        raise ValueError('no frames to encode')
-    if not finish(process) and ((process := again(process)) is None or not finish(process)):
-        raise EncoderError(f'ffmpeg failed or stalled writing {path}')
+        if watcher.is_alive():
+            watcher.join()
 
 
 def _git(*args: str) -> str:

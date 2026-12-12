@@ -138,16 +138,18 @@ describe.skipIf(!TRACK_CASES.length).for(['default', 'low-power'] as const)('the
     if (power === 'low-power') expect(r.card.longestGpu).toBeLessThan(100)
   })
 
-  // (wire2, H3) every submit of the alignments awaited and timed, each chunk's sums packed by its own measured time: a
+  // (wire2, H3) every submit of the alignments awaited and timed, only a full quarter can price another chunk: a
   // whole frame's sums after a small region's alignment stay within the aim on the integrated GPU (851 ms when packed by
   // the small one's)
-  it('the alignments: every submit awaited and timed, a chunk\'s sums packed by its own measured time', { timeout: 300_000 }, async () => {
-    type S = { submits: number, timed: number, reads: number, corrected: number, longestGpu: number }
+  it('the alignments: every submit awaited and timed, a small region cannot set a full quarter\'s cost', { timeout: 300_000 }, async () => {
+    type S = { submits: number, timed: number, reads: number, corrected: number, longestGpu: number, quarter?: number }
     const r = await call<{ before: S, after: S, samePipeline: boolean, uncaptured: string[] }>('alignStale', power)
     writeResult(`tracks-align-stale-${power}.json`, r)
     expect(r.uncaptured).toEqual([])
     // (wire2, H5) a pipeline made once a device
     expect(r.samePipeline).toBe(true)
+    expect(r.before.quarter).toBeUndefined()
+    expect(r.after.quarter).toBeGreaterThan(0)
     // every submit timed (before, the 16 chunks went untimed in the read-back's own submit); (wire3, cut 1) the read-back
     // copied in a group's last submit: none of its own
     expect(r.after.timed - r.before.timed).toBeGreaterThan(0)

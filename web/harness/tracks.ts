@@ -13,7 +13,7 @@ import { frameSource } from '../src/source/index.ts'
 import { cardOn } from '../src/link/card.ts'
 import { chains, inverse, rigidOf, shareOf } from '../src/link/chains.ts'
 import { estimateOf, searchOf } from '../src/link/solve.ts'
-import { alignOn } from '../src/link/measure.ts'
+import { alignmentTimes, alignOn } from '../src/link/measure.ts'
 import { tracksOn } from '../src/link/tracks.ts'
 import { shift } from '../src/seeds/host.ts'
 
@@ -443,7 +443,8 @@ const searchWide = async (power: Power, name: string, a: number) => {
  * awaited and timed, and the estimates raised where a packed submit ran over them. */
 const alignStale = async (power: Power) => {
   const g = await gpu(power)
-  const al = await alignOn(g)
+  const times = alignmentTimes()
+  const al = await alignOn(g, undefined, times)
   const w = 960, h = 540
   const tex = (x: number, y: number) => f32(0.5 + 0.2 * Math.sin(x * 0.21 + y * 0.07) + 0.15 * Math.sin(x * 0.05 - y * 0.17) + 0.1 * Math.cos(x * 0.13 + y * 0.29))
   const a = new Float32Array(w * h), b = new Float32Array(w * h)
@@ -454,13 +455,13 @@ const alignStale = async (power: Power) => {
   const sb = storage(g.device, small), wb = storage(g.device, whole)
   const I = [1, 0, 0, 0, 1, 0, 0, 0, 1]
   await al.align({ w, h, a: la, b: lb }, [{ m: I, map: sb, width: w, factor: 1, cells: w * h }], 'translation', 0.02, 6)
-  const before = { ...al.stats }
+  const before = { ...al.stats, quarter: times.levels.get(w)?.quarter }
   const got = await al.alignMany({ w, h, a: la, b: lb }, Array.from({ length: 16 }, () => Array.from({ length: 4 }, () => ({ m: I, map: wb, width: w, factor: 1, cells: w * h }))), 'translation', 0.02, 6)
   // (wire2, H5) one pipeline a device for the same code, entry point and constants: the cards made again every shot
   // compile nothing again
   const code = '@compute @workgroup_size(1) fn main() {}'
   const samePipeline = (await pipeline(g.device, 'one', code)) === (await pipeline(g.device, 'two', code))
-  const out = { before, after: { ...al.stats }, shift: got[0]![0]!, samePipeline, uncaptured: [...g.uncaptured] }
+  const out = { before, after: { ...al.stats, quarter: times.levels.get(w)?.quarter }, shift: got[0]![0]!, samePipeline, uncaptured: [...g.uncaptured] }
   for (const x of [la, lb, sb, wb]) x.destroy()
   al.destroy()
   return out

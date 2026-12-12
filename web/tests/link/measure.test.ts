@@ -6,6 +6,26 @@ import { IDENTITY_MATRIX } from '../../src/seeds/host.ts'
 import { recorder } from '../render/recorder.ts'
 
 describe('the alignments on a recording card', () => {
+  it('on a warm card, runs a chunk together and never replaces its shared maps mid-submit', async () => {
+    const r = recorder({ timestamps: true, rate: (label) => label === 'measure sums' ? 5000 : 100 })
+    const times = alignmentTimes()
+    for (let i = 0; i < 3; i++) times.packer.seen(1, 0.16, true)
+    times.packer.seen(20, 20, false, 20)
+    times.levels.set(960, { prep: 0.25, step: 0.1, quarter: 0.2 })
+    const al = await alignOn(r.g, undefined, times)
+    const map = storage(r.g.device, 960 * 540 * 4)
+    const job = { m: IDENTITY_MATRIX, map, width: 960, factor: 1, cells: 960 * 540 }
+    const chunks = Array.from({ length: 16 }, () => Array.from({ length: 4 }, () => job))
+    await al.alignMany({ w: 960, h: 540, a: map, b: map }, chunks, 'translation', 0.02, 6)
+    al.destroy()
+    map.destroy()
+    expect(al.stats.submits).toBe(chunks.length)
+    expect(al.stats.steps).toBe(chunks.length * 6)
+    expect(al.stats.reads).toBe(1)
+    expect(al.stats.longestGpu).toBeLessThan(40)
+    expect(al.stats.readBytes).toBe(chunks.length * (1024 + 16))
+  })
+
   it.for([5000, 200000])('carries the measured pace across shots at %i ns per group of sums', async (ns) => {
     const r = recorder({ timestamps: true, rate: (label) => label === 'measure sums' ? ns : 100 })
     const times = alignmentTimes()
@@ -52,7 +72,8 @@ describe('the alignments on a recording card', () => {
     expect(timed).toBe(timestamps ? submits : 0)
     expect(paced).toBe(submits)
     expect(reads).toBe(2)
-    expect(readBytes).toBe(65 * 1024 + 16 * timed)
+    // The recording card leaves the point count at zero. Each first quarter still needs measuring.
+    expect(readBytes).toBe(65 * 1024 + 16 * timed + (timestamps ? 65 * 4 : 0))
     if (timestamps) expect(gpuMs).toBeCloseTo(r.now(), 8)
     expect(r.made.filter((b) => !b.destroyed)).toEqual([])
   })

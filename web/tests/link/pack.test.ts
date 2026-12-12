@@ -1,9 +1,21 @@
 import { describe, expect, it } from 'vite-plus/test'
 
-import { packerOf, packOf } from '../../src/link/measure.ts'
+import { fullQuarter, packerOf, packOf } from '../../src/link/measure.ts'
+import { STEP } from '../../src/pace.ts'
 
 // (wire3, the review of 5c6c457, 4) how much a submit of alignments packs
 describe('the alignments\' packs', () => {
+  it('uses only a full first quarter to predict another chunk and keeps the slowest, allowing a clock step', () => {
+    expect(fullQuarter(undefined, 0, 0)).toBeUndefined()
+    expect(fullQuarter(undefined, 32767, 0.1)).toBeUndefined()
+    const fast = fullQuarter(undefined, 32768, 0)
+    expect(fast).toBe(STEP)
+    const slow = fullQuarter(fast, 74058, 5)
+    expect(slow).toBe(5 + STEP)
+    expect(fullQuarter(slow, 131071, 0.2)).toBe(slow)
+    expect(fullQuarter(slow, 4096, 7)).toBe(slow)
+    expect(packOf(() => slow!, 0, 8, 40).n).toBe(1)
+  })
   const fast = (p: ReturnType<typeof packerOf>) => { for (let k = 0; k < 3; k++) p.seen(1, 0.2, true) }
   it('packs once three lone quarters are timed, and one slow lone quarter does not unpack the shot', () => {
     const p = packerOf(40, 1)

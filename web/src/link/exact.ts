@@ -11,7 +11,7 @@
 import type { Gpu } from '../device.ts'
 import type { Matrix } from '../seeds/host.ts'
 
-import { bind, pipeline, storage, uniform } from '../device.ts'
+import { bind, pipeline, popScopes, storage, uniform } from '../device.ts'
 import { f32 } from '../host.ts'
 import arithmetic from '../wgsl/arithmetic.wgsl?raw'
 import voteWgsl from '../wgsl/vote.wgsl?raw'
@@ -142,7 +142,7 @@ export const exactOf = async (g: Gpu, plain: boolean | 'broken' | 'fault' = fals
   } finally {
     for (const b of made) b.destroy()
   }
-  const scoped = [await device.popErrorScope(), await device.popErrorScope(), await device.popErrorScope()].filter((e): e is GPUError => e !== null).map((e) => e.message)
+  const scoped = (await popScopes(device)).filter((e): e is GPUError => e !== null).map((e) => e.message)
   const errors = [...g.uncaptured.slice(seen), ...scoped]
   g.uncaptured.push(...scoped)
   if (errors.length) return { exact: false, ran: false, why: `a card error: ${errors[0]!.split('\n')[0]}`, off: [] as string[], ms: performance.now() - t0 }

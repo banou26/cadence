@@ -55,6 +55,10 @@ export const open = async (power: Power, limits: string[] = []): Promise<Gpu> =>
   }
 }
 
+/** Pop the three nested scopes before yielding to another user of this device. Results stay innermost first. */
+export const popScopes = (device: Pick<GPUDevice, 'popErrorScope'>) =>
+  Promise.all([device.popErrorScope(), device.popErrorScope(), device.popErrorScope()])
+
 /** Runs `fn` inside validation, out-of-memory and internal error scopes and throws the first error, labelled. */
 export const scoped = async <T>(device: GPUDevice, label: string, fn: () => T | Promise<T>): Promise<T> => {
   device.pushErrorScope('internal')
@@ -67,7 +71,7 @@ export const scoped = async <T>(device: GPUDevice, label: string, fn: () => T | 
   } catch (error) {
     failure = error
   }
-  const errors = [await device.popErrorScope(), await device.popErrorScope(), await device.popErrorScope()]
+  const errors = await popScopes(device)
   const error = errors.find((e) => e)
   if (error) throw new Error(`${label}: ${error.constructor.name}: ${error.message}`)
   if (failure) throw failure
@@ -93,7 +97,7 @@ export const caught = async <T>(g: { device: Pick<GPUDevice, 'pushErrorScope' | 
   } catch (error) {
     thrown = error
   }
-  const scopes = [await g.device.popErrorScope(), await g.device.popErrorScope(), await g.device.popErrorScope()].filter((e): e is GPUError => e !== null).map((e) => e.message)
+  const scopes = (await popScopes(g.device)).filter((e): e is GPUError => e !== null).map((e) => e.message)
   const errors = [...scopes, ...g.uncaptured.slice(seen)]
   g.uncaptured.push(...scopes)
   return { value, thrown, errors }

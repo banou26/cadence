@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vite-plus/test'
 
-import { caught } from '../src/device.ts'
+import { caught, scoped } from '../src/device.ts'
 
 // (wire3, the review of 5c6c457, 2) `caught`: the scopes a shot's linking runs in. A device that records the scopes
 // pushed and answers each pop with the error its filter caught, if any.
@@ -15,6 +15,29 @@ const deviceOf = (raised: Partial<Record<GPUErrorFilter, string>>) => {
     },
   }
 }
+
+describe('overlapping GPU work', () => {
+  it.for(['caught', 'scoped'])('%s releases all three scopes before awaiting the first response', async (kind) => {
+    const device = deviceOf({})
+    const first = Promise.withResolvers<GPUError | null>()
+    const original = device.popErrorScope
+    let pops = 0
+    device.popErrorScope = async () => {
+      const answer = original()
+      return ++pops === 1 ? first.promise : answer
+    }
+    const running = kind === 'caught'
+      ? caught({ device, uncaptured: [] }, async () => 7)
+      : scoped(device as unknown as GPUDevice, 'test', async () => 7)
+    await Promise.resolve()
+    const before = [...device.pushed]
+    device.pushErrorScope('internal')
+    first.resolve(null)
+    await running
+    expect(before).toEqual([])
+    expect(device.pushed).toEqual(['internal'])
+  })
+})
 
 describe('caught: a card error of any kind, scoped or delivered uncaught, is an error of the run', () => {
   it('an internal error ends it', async () => {

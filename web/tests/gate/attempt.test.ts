@@ -35,7 +35,7 @@ const still = (count: number): Track => ({ ...pan(count), matrices: Float64Array
 const shotOf = (count: number, tracks = [pan(count)]): MovedShot => ({
   tracks, lead: 0, tau: 0.01, count, instants: Array.from({ length: Math.round(2.5 * count) }, (_, k) => -0.4 + 0.4 * k),
 })
-const ZERO: Read = { bad: 0, ghost: 0, apart: 0, stuck: 0, torn: 0, carried: 0, badMost: 0, ghostMost: 0, stuckMost: 0, tornMost: 0, carriedMost: 0, bare: [0, 0, 0] }
+const ZERO: Read = { bad: 0, ghost: 0, apart: 0, stuck: 0, torn: 0, carried: 0, badMost: 0, ghostMost: 0, stuckMost: 0, tornMost: 0, carriedMost: 0, bare: [0, 0, 0], pieces: [] }
 
 type Script = {
   /** outputs a batch takes at most */
@@ -516,6 +516,16 @@ describe('judged by a policy', () => {
   const s = 37
   const moving = (k: number) => ({ apart: 2e5, ...blobAt(s)(k) })
   const words = `a patch of ${BLOB} made up pixels in a 15 px window of this output, over 100`
+
+  it('a filled piece reaches the policy and an absent measurement fails the attempt', async () => {
+    const piece = { m: 14, side: 0 as const, start: 0, depth: 8, mismatch: 50, reading: null, searched: false }
+    const readOf = (k: number) => ({ apart: 2e5, pieces: k === s ? [piece] : [] })
+    const { a } = await run(shot, { readOf }, { policy: DEFAULT, fill: 'own' })
+    expect(a.held!.map((h) => [h.k, h.check])).toEqual([[s, 'edge']])
+    expect(a.held![0]!.why).toContain('at the left edge, 8 px deep')
+    const missing = await run(shot, { readOf: () => ({ pieces: undefined }) }, { policy: DEFAULT, fill: 'own' })
+    expect([missing.a.stage, missing.a.words]).toEqual(['failed', 'gate: output 0 has no seam reading'])
+  })
 
   it('the measured block reaches the edge policy on whole and intermediate outputs only in own fill', async () => {
     const readOf = (k: number) => ({ apart: 2e5, bare: [75, 157, k === 0 || k === s ? 8 : 7] as const })

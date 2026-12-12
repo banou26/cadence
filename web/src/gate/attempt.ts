@@ -182,10 +182,10 @@ export const kindOf = (shot: MovedShot) => {
  * (`opt.slots`) and its card's (the shot's moving tracks; the proof's buffers when some output reads a proof and
  * `opt.card.proofs` is not false). EQUAL to the `cost.bytes` it reports when every output is made (a judged attempt with
  * no stop); an upper bound when it ends sooner. */
-export const attemptBytes = (d: Pick<Device, 'g' | 'source'>, shot: MovedShot, opt: Pick<Options, 'slots' | 'card'> = {}) => {
+export const attemptBytes = (d: Pick<Device, 'g' | 'source'>, shot: MovedShot, opt: Pick<Options, 'slots' | 'card' | 'fill'> = {}) => {
   const k = kindOf(shot)
   const engine = engineBytes(d.source, opt.slots)
-  const card = cardBytes({ timestamps: d.g.timestamps, moving: k.moving, ...(k.proofs && opt.card?.proofs !== false && { proof: { tab: d.source === 'tab', others: k.others } }) })
+  const card = cardBytes({ timestamps: d.g.timestamps, moving: k.moving, seam: opt.fill === 'own', ...(k.proofs && opt.card?.proofs !== false && { proof: { tab: d.source === 'tab', others: k.others } }) })
   return { bytes: engine + card, engineBytes: engine, cardBytes: card }
 }
 
@@ -260,7 +260,7 @@ export const attempt = async (d: Device, shot: MovedShot, frames: Frames, opt: O
       e = await make.engine(d.g, d.source, d.table, opt.slots)
       if (d.source === 'tab') e.setColour(d.repair)
       card = await make.card(d.g, e, {
-        costs: opt.costs, band: opt.card?.band, proofs: opt.card?.proofs, repair: d.repair,
+        costs: opt.costs, seam: moved.measureEdge, band: opt.card?.band, proofs: opt.card?.proofs, repair: d.repair,
         pace: async () => {
           ask()
           try {
@@ -320,7 +320,8 @@ export const attempt = async (d: Device, shot: MovedShot, frames: Frames, opt: O
           const whole = t === Math.floor(t)
           scored.push({ k: j, t, n: ns[j]!, read: r, ...(r.drag && { drag: r.drag }), ...(fault !== undefined && { fault }) })
           rowOf.push(whole ? undefined : rows++)
-          const edge = moved.measureEdge ? { bare: r.bare, pieces: [] } : undefined
+          if (moved.measureEdge && !r.pieces) throw new Error(`gate: output ${j} has no seam reading`)
+          const edge = moved.measureEdge ? { bare: r.bare, pieces: r.pieces! } : undefined
           return { t, ...(edge && { edge }), ...(r.drag && { drag: r.drag }), ...(!whole && { counts: countsOf(ownOf(r)) }), ...(fault !== undefined && { fault }) }
         })
         let stopped = false

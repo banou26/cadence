@@ -376,7 +376,7 @@ export const engine = async (g: Gpu, source: Source, table?: Float32Array, slots
      * near or what is written), the moved picture (P itself when the lead does not move: `movedOf`), P (frame n's
      * working values), the border's judging, and the store (frame m in layer `layerOf(m)`); `table` and `colour`, what
      * texel() reads a frame through. */
-    sides: { v: sideV, n: sideN, moved: movedBuffer, P, tally, store: view, table: tableBuffer, colour },
+    sides: { v: sideV, n: sideN, moved: movedBuffer, tmp, P, tally, store: view, table: tableBuffer, colour },
     movedOf: (plan: Plan) => (still(plan) ? P : movedBuffer),
     layerOf, buffer, source, bytes, slots,
   }

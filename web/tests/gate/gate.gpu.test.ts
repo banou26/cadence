@@ -90,30 +90,66 @@ it.for(['default', 'low-power'] as const)('the half pixel gap on every side on %
   ])
 })
 
+it.for(['default', 'low-power'] as const)('a filled strip read once across batches on %s', { timeout: 300_000 }, async (power) => {
+  const r = await page.evaluate((p) => window.gate.seamStrips(p), power)
+  expect(r.uncaptured).toEqual([])
+  expect(r.results.map((x) => x.pairs)).toEqual([0, 1, 1])
+  for (const [i, { read }] of r.results.entries()) {
+    expect(read.bare).toEqual([0, 0, 0])
+    expect(read.pieces).toEqual(Array.from({ length: i ? 17 : 0 }, (_, j) => ({
+      m: 1, side: 0, start: Math.min(1016, j * 64), depth: i === 1 ? 8 : 12,
+      reading: null, mismatch: 0, searched: false,
+    })))
+  }
+})
+
 describe.skipIf(!EDGE_SHOTS.some(([set, n]) => haveCase(set, n))).for(['default', 'low-power'] as const)('the open edge on %s', (power) => {
   it.for(EDGE_SHOTS)('%s %i against %s, every gap and every hold at three depths', { timeout: 1_800_000 }, async ([set, shot, name]) => {
     const r = await page.evaluate(([p, s, n]) => window.gate.edgeCase(p, s, n), [power, set, shot] as const)
     writeResult(`gate-edge-${name}-${power}.json`, r)
     expect(r.uncaptured).toEqual([])
     expect([r.stage, r.words, r.alive.left, r.alive.leftBytes]).toEqual(['judged', undefined, 0, 0])
-    const { count, tau, inputs } = realInputs(realOf(REAL_GOLDEN, name))
+    const reference = realOf(REAL_GOLDEN, name)
+    const { count, tau, inputs } = realInputs(reference)
     const { cost, reads } = r
     expect(reads.map((x) => x.t)).toEqual(inputs.map((o) => o.t))
     expect(reads.filter((x) => x.fault)).toEqual([])
     expect(reads.map((x) => x.read.bare)).toEqual(inputs.map((o) => o.edge!.bare))
+    const pairs = new Set<string>()
+    let worst = 0
+    for (const { k, t, read } of reads) {
+      const pieces = reference['level-free'].edges[k]!.pieces
+      const which = (p: typeof pieces[number]) => [p.m, p.side, p.start, p.depth]
+      expect(read.pieces?.map(which), `reach at ${t}`).toEqual(pieces.map(which))
+      read.pieces!.forEach((p, i) => {
+        pairs.add(`${nearest(t, count)}/${p.m}/${p.side}`)
+        expect([p.searched, p.reading]).toEqual([false, null])
+        const difference = Math.abs(p.mismatch - pieces[i]!.mismatch)
+        expect(difference, `mismatch at ${t}, piece ${i}`).toBeLessThanOrEqual(0.010000001)
+        worst = Math.max(worst, difference)
+      })
+    }
+    expect(r.pairs).toBe(pairs.size)
     const measured = reads.map(({ t, read }) => ({
       t, drag: read.drag, ...(t !== Math.floor(t) && { counts: countsOf(ownOf(read)) }),
       edge: { bare: read.bare, pieces: [] },
     }))
     const bare = inputs.map((o) => ({ ...o, edge: { bare: o.edge!.bare, pieces: [] } }))
+    const unsearched = inputs.map((o) => ({ ...o, edge: {
+      bare: o.edge!.bare, pieces: o.edge!.pieces.map((p) => ({ ...p, reading: null, searched: false })),
+    } }))
+    const withSeams = measured.map((o, k) => ({ ...o, edge: { ...o.edge, pieces: reads[k]!.read.pieces! } }))
     for (const edgeDeep of [5, 8, 12]) {
       const policy = { ...DEFAULT, edgeDeep }
       const want = decide({ count, tau }, bare, policy), got = decide({ count, tau }, measured, policy)
       const summary = (d: typeof want) => [d.verdict, d.why, d.held.map((h) => [h.k, h.check, h.why])]
       expect(summary(got), `${edgeDeep} px`).toEqual(summary(want))
-      if (edgeDeep === DEFAULT.edgeDeep) expect([r.verdict, r.why, r.held]).toEqual(summary(want))
+      const cheap = decide({ count, tau }, unsearched, policy), joined = decide({ count, tau }, withSeams, policy)
+      const decisions = (d: typeof want) => [d.verdict, d.why, d.held.map((h) => [h.k, h.check])]
+      expect(decisions(joined), `seams at ${edgeDeep} px`).toEqual(decisions(cheap))
+      if (edgeDeep === DEFAULT.edgeDeep) expect([r.verdict, r.why, r.held]).toEqual(summary(joined))
     }
-    console.log(`open edge ${name} on ${power}, ${cost.outputs} outputs, ${(cost.submits / cost.outputs).toFixed(3)} submits per output, ${(cost.cardMs / count).toFixed(2)} ms per frame, longest wait ${cost.longestWall.toFixed(2)} ms`)
+    console.log(`open edge ${name} on ${power}, ${cost.outputs} outputs, ${r.pairs} bands, mismatch within ${worst.toFixed(3)}, ${(cost.submits / cost.outputs).toFixed(3)} submits per output, ${(cost.cardMs / count).toFixed(2)} ms per frame, longest wait ${cost.longestWall.toFixed(2)} ms`)
     if (power === 'low-power') expect(cost.longestWall).toBeLessThan(100)
   })
 })

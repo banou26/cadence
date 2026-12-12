@@ -4,8 +4,9 @@ import type { Costs, Unit } from '../../src/gate/card.ts'
 import type { Shot } from '../../src/gate/follows.ts'
 import type { Plan } from '../../src/render/host.ts'
 
-import { batchOf, BLOCK_DEPTH, BLOCK_DONE, BOXED, callWordsAt, cardBytes, COUNT, countsOf, DETAIL, DONE, estOf, gateOn, HOLD_WORDS, holdWordsAt, keyOf, learn, MASK, MOST, MOST_HOLDS, MOST_OUTPUTS, nextSubmit, ownOf, packs, PASSES, PIECES, pricedAt, RECENT, RESULT_WORDS, RESULTS, spanOf, TAGGED, UNLAYERED, unitsOf, windowMost } from '../../src/gate/card.ts'
+import { batchOf, BLOCK_DEPTH, BLOCK_DONE, BOXED, callWordsAt, cardBytes, COUNT, countsOf, DETAIL, DONE, estOf, gateOn, HOLD_WORDS, holdWordsAt, keyOf, learn, MASK, MOST, MOST_HOLDS, MOST_OUTPUTS, nextSubmit, ownOf, packs, PASSES, PIECES, pricedAt, RECENT, RESULT_WORDS, RESULTS, resultsSize, SEAM_REACH, spanOf, TAGGED, UNLAYERED, unitsOf, windowMost } from '../../src/gate/card.ts'
 import { wordsOf } from '../../src/gate/follows.ts'
+import { pairAt, REACH_WORDS } from '../../src/gate/seam.ts'
 import { meanOf } from '../../src/gate/order.ts'
 import { CELLS } from '../../src/gate/holds.ts'
 import { CALL_WORDS, MOST_CALLS } from '../../src/gate/drag.ts'
@@ -171,7 +172,7 @@ describe('the mask word and its sums', () => {
     expect(COUNT + 8).toBeLessThanOrEqual(MOST)
     expect(MOST + 8).toBeLessThanOrEqual(DONE)
     expect(DONE + PASSES.length).toBeLessThanOrEqual(TAGGED)
-    expect([TAGGED + 1, DETAIL + 1, BLOCK_DEPTH + 1, BLOCK_DONE + 1]).toEqual([DETAIL, BLOCK_DEPTH, BLOCK_DONE, RESULT_WORDS - 5])
+    expect([TAGGED + 1, DETAIL + 1, BLOCK_DEPTH + 1, BLOCK_DONE + 1, SEAM_REACH + 1]).toEqual([DETAIL, BLOCK_DEPTH, BLOCK_DONE, SEAM_REACH, RESULT_WORDS - 4])
     expect(holdWordsAt(0)).toBe(MOST_OUTPUTS * RESULT_WORDS)
     expect(holdWordsAt(1) - holdWordsAt(0)).toBe(HOLD_WORDS)
     expect(callWordsAt(0)).toBe(holdWordsAt(MOST_HOLDS))
@@ -1063,7 +1064,7 @@ const fill = (words: Uint32Array, fresh: boolean[]) => fresh.forEach((f, k) => {
   words.set([H, H, H, H, ...(f ? [H, H, H] : [0, 0, 0])], k * RESULT_WORDS + DONE)
   words[k * RESULT_WORDS + BLOCK_DONE] = H
 })
-const card = async (slots = 32, band?: number, costs?: Costs, drags = false) => {
+const card = async (slots = 32, band?: number, costs?: Costs, drags = false, seam = false) => {
   const r = recorder({ timestamps: true, rate: () => 1 })
   const buffers: { size: number, getMappedRange: () => ArrayBuffer }[] = []
   const create = r.device.createBuffer
@@ -1076,13 +1077,69 @@ const card = async (slots = 32, band?: number, costs?: Costs, drags = false) => 
   for (let n = 0; n < 12; n++) e.put(n, new Uint16Array(32))
   const before = buffers.length
   // (step 7) the cards of steps 4 to 6 make no `dragged` call; drag.test.ts holds those
-  const c = await gateOn(r.g, e, { band, ...(costs && { costs }), drags })
-  const results = buffers.slice(before).find((b) => b.size === RESULTS * 4)!
+  const c = await gateOn(r.g, e, { band, ...(costs && { costs }), drags, seam })
+  const results = buffers.slice(before).find((b) => b.size === resultsSize(seam))!
   const words = new Uint32Array(results.getMappedRange())
   return { ...r, e, c, words }
 }
 
 describe('the card on a made-up device', () => {
+  it('only asks for filled pairs and reuses the band across batches of the same frame', async () => {
+    const { c, words, device, calls } = await card(32, undefined, measured(), false, true)
+    const submit = device.queue.submit.bind(device.queue)
+    let last = calls.length, seams = 0
+    const label = `  setPipeline #${ids(calls).get('seamMismatch')}`
+    device.queue.submit = (commands) => {
+      const count = calls.slice(last).filter((x) => x === label).length
+      last = calls.length
+      if (count) {
+        seams += count
+        words.fill(0)
+        const values = new Float32Array(words.buffer)
+        for (let i = 0; i < count * 30; i++) values.set([5.125, -1, 1024, i + 1], 4 * i)
+      }
+      submit(commands)
+    }
+    const set = (fresh: boolean[], take: boolean) => {
+      words.fill(0)
+      fill(words, fresh)
+      if (take) fresh.forEach((_, i) => {
+        words[SEAM_REACH + i * RESULT_WORDS] = 1
+        words[RESULTS + i * REACH_WORDS + pairAt(5, 6, 1) + 16] = 8 + i
+      })
+    }
+    const first = job(translation(5))
+    set([true, false], true)
+    const got = await c.batch([first, first])
+    const want = { m: 6, side: 1, start: 1016, depth: 8, reading: null, mismatch: 5.125, searched: false }
+    expect(got.map((o) => o.pieces)).toEqual([[want], [{ ...want, depth: 9 }]])
+    expect([seams, c.stats.submits, c.stats.seams]).toEqual([1, 2, 1])
+    set([false], true)
+    expect((await c.batch([first]))[0]!.pieces).toEqual([want])
+    expect([seams, c.stats.submits]).toEqual([1, 3])
+    c.forget()
+    set([true], true)
+    await c.batch([first])
+    expect(seams).toBe(2)
+    set([true], true)
+    await c.batch([{ ...first, shot: { ...first.shot } }])
+    expect(seams).toBe(3)
+    set([true], false)
+    expect((await c.batch([first]))[0]!.pieces).toEqual([])
+    expect(seams).toBe(3)
+    expect(c.bytes).toBe(cardBytes({ timestamps: true, moving: 1, drags: false, seam: true }))
+    expect(resultsSize(true)).toBeLessThan(3 * 1024 * 1024)
+  })
+
+  it('refuses a missing reach or seam result, including the last piece of a side', async () => {
+    const { c, words } = await card(32, undefined, measured(), false, true)
+    fill(words, [true])
+    words[SEAM_REACH] = 1
+    await expect(c.batch([job(translation(5))])).rejects.toThrow('0 pieces of 1')
+    words[RESULTS + pairAt(5, 6, 0) + 16] = 1
+    await expect(c.batch([job(translation(5))])).rejects.toThrow('unwritten')
+  })
+
   it('reads (most, count, depth) and rejects a partial depth pass', async () => {
     const { c, words } = await card()
     fill(words, [true])

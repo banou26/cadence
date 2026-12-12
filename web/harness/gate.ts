@@ -325,13 +325,14 @@ export const edgeCase = async (power: Power, set: string, number: number) => {
   const instants = instantsOf(record.frames[0], record.first, record.outputs, stepOf([24000, 1001], [60000, 1001]))
   const shot = { tracks, lead, tau, count: c.count, instants }
   const seen = g.uncaptured.length
+  let pairs = 0
   const { value: a, alive } = await watched(ledger, () => attempt({ g, source: 'reference', table }, shot, goldenFrames(base), {
-    stop: false, fill: 'own', costs, policy: DEFAULT,
+    stop: false, fill: 'own', costs, policy: DEFAULT, seen: async ({ card }) => { pairs = card.stats.seams },
   }))
   return {
     info: g.info, stage: a.stage, verdict: a.verdict, why: a.why, words: a.words,
     held: a.held?.map((h) => [h.k, h.check, h.why]),
-    reads: a.outputs.map((o) => ({ k: o.k, t: o.t, read: o.read, fault: o.fault })),
+    pairs, reads: a.outputs.map((o) => ({ k: o.k, t: o.t, read: o.read, fault: o.fault })),
     cost: a.cost, alive, uncaptured: g.uncaptured.slice(seen),
   }
 }
@@ -407,7 +408,38 @@ export const bareStrips = async (power: Power) => {
   return { results, uncaptured: [...g.uncaptured] }
 }
 
-declare global {
-  interface Window { gate: { gateCase: typeof gateCase, attemptCase: typeof attemptCase, edgeCase: typeof edgeCase, madeUp: typeof madeUp, bareStrips: typeof bareStrips } }
+/** Two batches on frame zero, both supplied by the same neighbour. The second should reuse the band
+ * without damaging either the prepared frame or the masks. */
+export const seamStrips = async (power: Power) => {
+  const { g, costs } = await onCard(power)
+  const { e, card } = await madeOn(power)
+  const reading = await gateOn(g, e, { drags: false, costs, seam: true })
+  try {
+    e.forget()
+    const black = new Uint16Array(W * H * 4)
+    const count = 2, tau = 0.01
+    e.put(0, black)
+    e.put(1, black)
+    const track: Track = {
+      model: 'translation', support: 1, size: [H, W], frames: count,
+      matrices: Float64Array.from([1, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0, 32, 0, 1, 0, 0, 0, 1]),
+    }
+    const shot = { tracks: [track], count }
+    const run = async (t: number) => {
+      const plan = planOf({ ...shot, lead: 0, curves: [curveOf(track)], tau, fill: 'own', measureEdge: true }, t)
+      const [read] = await reading.batch([{ plan, shot, tau }])
+      return { read: read!, pairs: reading.stats.seams }
+    }
+    const results = [await run(0), await run(0.25), await run(0.375)]
+    return { results, uncaptured: [...g.uncaptured] }
+  } finally {
+    reading.destroy()
+    e.forget()
+    card.forget()
+  }
 }
-window.gate = { gateCase, attemptCase, edgeCase, madeUp, bareStrips }
+
+declare global {
+  interface Window { gate: { gateCase: typeof gateCase, attemptCase: typeof attemptCase, edgeCase: typeof edgeCase, madeUp: typeof madeUp, bareStrips: typeof bareStrips, seamStrips: typeof seamStrips } }
+}
+window.gate = { gateCase, attemptCase, edgeCase, madeUp, bareStrips, seamStrips }

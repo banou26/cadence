@@ -5,9 +5,9 @@ import type { Costs, GateCard, Job, Read } from '../../src/gate/card.ts'
 import type { Track } from '../../src/record/track.ts'
 
 import { attempt, attemptBytes, framesOf, kindOf, lowOf, RANGE } from '../../src/gate/attempt.ts'
-import { cardBytes, gateOn, MOST_OUTPUTS } from '../../src/gate/card.ts'
+import { callWordsAt, cardBytes, DETAIL, DONE, gateOn, holdWordsAt, MOST_HOLDS, MOST_OUTPUTS, RESULT_WORDS, RESULTS } from '../../src/gate/card.ts'
 import { carriedAt } from '../../src/gate/holds.ts'
-import { callsOf } from '../../src/gate/drag.ts'
+import { CALL_PASSES, CALL_RAN, callsOf, DETAIL_ROWS, MOST_CALLS } from '../../src/gate/drag.ts'
 import { PATCHES } from '../../src/gate/moved.ts'
 import { DEFAULT, TODAY } from '../../src/gate/policy.ts'
 import { H, W } from '../../src/host.ts'
@@ -618,6 +618,64 @@ describe('(step 8b) the bytes of an attempt before it runs', () => {
   it('the kinds above hold a shot with proofs and shots without', () => {
     expect(kinds.map(([, s]) => kindOf(s).proofs > 0)).toEqual([false, false, true, true, true, true])
   })
+
+  // (the review of 8b, 6) the estimate EQUAL to what a judged attempt reports, end to end, with the card's own code on
+  // the made-up device: before each batch the results the card checks are written as its passes would leave them (every
+  // output's passes whole, its frame's own where the card prepares it, as card.ts `batch` decides: a frame other than
+  // the last one prepared; every proof and every call whole), so every batch runs, every proof is made
+  const judgedOn = async (source: 'reference' | 'tab', shot: MovedShot) => {
+    const r = recorder({ timestamps: true, rate: () => 1 })
+    const made: { size: number, getMappedRange: () => ArrayBuffer }[] = []
+    const create = r.device.createBuffer
+    ;(r.device as unknown as { createBuffer: (x: GPUBufferDescriptor) => unknown }).createBuffer = (x) => {
+      const b = create(x)
+      made.push(b as unknown as typeof made[number])
+      return b
+    }
+    const card: Make['card'] = async (g, e, opts) => {
+      const from = made.length
+      const c = await gateOn(g, e, opts)
+      const words = new Uint32Array(made.slice(from).find((b) => b.size === RESULTS * 4)!.getMappedRange())
+      let last: number | undefined
+      const batch = c.batch
+      c.batch = async (jobs) => {
+        words.fill(0)
+        let was = last
+        jobs.slice(0, MOST_OUTPUTS).forEach((j, k) => {
+          const n = (j.base ?? 0) + j.plan.n
+          words.set([H, H, H, H, ...(n !== was ? [H, H, H] : [0, 0, 0])], k * RESULT_WORDS + DONE)
+          words[k * RESULT_WORDS + DETAIL] = DETAIL_ROWS
+          was = n
+        })
+        for (let j = 0; j < MOST_HOLDS; j++) words.set([H, 0, H, 0, H, H, H, 0, 0, 0, 0, 3, 0, 0, 0, 3], holdWordsAt(j))
+        for (let q = 0; q < MOST_CALLS; q++) CALL_PASSES.forEach((p, i) => { words[callWordsAt(q) + i] = CALL_RAN[p] })
+        const got = await batch(jobs)
+        last = (jobs[got.length - 1]!.base ?? 0) + jobs[got.length - 1]!.plan.n
+        return got
+      }
+      return c
+    }
+    const d = source === 'reference' ? { g: r.g, source, table: new Float32Array(65536) } : { g: r.g, source, repair: repairOf({ format: 'NV12', matrix: 'bt709' }) }
+    const frames: Frames = { range: async (from, to, store) => {
+      for (let m = from; m < to; m++) store.put(m, source === 'tab' ? new Uint8Array(32) : new Uint16Array(32))
+      return undefined
+    } }
+    const a = await attempt(d, shot, frames, { make: { engine, card }, policy: DEFAULT })
+    return { a, d, alive: r.made.filter((x) => !x.destroyed) }
+  }
+  for (const [name, shot] of kinds) {
+    for (const source of ['reference', 'tab'] as const) {
+      it(`judged with the card's own code, the bytes reported are those estimated: ${name}, ${source}`, async () => {
+        const { a, d, alive } = await judgedOn(source, shot)
+        expect([a.stage, a.outputs.length]).toEqual(['judged', shot.instants.length])
+        // every proof the shot's kind counts was made
+        expect(a.cost.proofs).toBe(kindOf(shot).proofs)
+        const est = attemptBytes(d, shot)
+        expect([a.cost.bytes, a.cost.engineBytes, a.cost.cardBytes]).toEqual([est.bytes, est.engineBytes, est.cardBytes])
+        expect(alive).toEqual([])
+      })
+    }
+  }
 
   it('a range the provider gave up once the attempt was no longer wanted: \'left\', not unreadable; still wanted: unreadable', async () => {
     let want = true

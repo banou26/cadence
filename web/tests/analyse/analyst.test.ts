@@ -3,6 +3,7 @@ import type { Shot } from '../../src/record/index.ts'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 
 import { analyst, BUDGET, releasePastLimit } from '../../src/analyse/analyst.ts'
+import { nativeRecord } from '../../src/analyse/measured.ts'
 import { outputsIn, parse, stringify } from '../../src/record/index.ts'
 import { playOf, START } from '../../src/play/setting.ts'
 import { instantsOf, stepOf } from '../../src/record/timeline.ts'
@@ -26,6 +27,7 @@ type Judged = {
 /** (step 8b) A made-up gate: the room it asks, how it ends, what it does while it runs */
 type Gate = {
   entry?: Shot
+  native?: boolean
   frames: number, end?: string, during?: (j: Judged) => Promise<void>, throws?: boolean, only?: number
   /** (the review of 8b) its cost (`wallMs` 'measured': the ms its `during` took; by default 1 ms), the outputs it held */
   cost?: { wallMs: number | 'measured', frames?: number }, held?: number
@@ -34,6 +36,7 @@ type Gate = {
 const w = vi.hoisted(() => {
   const world = {
     cuts: new Set<number>(),
+    count: 0,
     all: [] as Buf[],
     live: {} as Record<string, number>,
     peak: {} as Record<string, number>,
@@ -88,8 +91,11 @@ vi.mock('../../src/device.ts', () => ({
   storage: () => w.buffer('retry', -1),
 }))
 vi.mock('../../src/analyse/probe.ts', () => ({ PROBE: 12, probeShot: () => Array.from({ length: 12 }, (_, k) => w.buffer('probe', k)) }))
-vi.mock('../../src/link/exact.ts', () => ({ exactOf: async () => ({ exact: true, ran: true, off: [], ms: 1 }) }))
-vi.mock('../../src/play/mkv.ts', () => ({ feedOfMkv: async () => ({ units: [], config: { codec: 'fake' }, index: {} }) }))
+vi.mock('../../src/link/exact.ts', () => ({ exactOf: async (_g: unknown, plain?: boolean) => ({ exact: !plain, ran: true, off: [], ms: 1 }) }))
+vi.mock('../../src/play/mkv.ts', async (original) => ({
+  ...await original<typeof import('../../src/play/mkv.ts')>(),
+  feedOfMkv: async () => ({ units: Array.from({ length: w.count }), config: { codec: 'avc1.640028' }, index: {} }),
+}))
 vi.mock('../../src/scout/index.ts', () => ({
   scout: async () => ({
     run: async (luma: Buf[]) => {
@@ -207,7 +213,8 @@ vi.mock('../../src/analyse/shadow.ts', () => ({
         ...out('moved'),
         gate: {
           ...(end === 'judged' && gt.entry && { entry: { ...gt.entry, ...ask.span } }),
-          end, verdict: end === 'judged' ? 'moved' : 'repeat', why: end, fell: false, outputs: 0, rows: 0, between: 0, kind: {}, moving: 1, proofs: 0, room: gt.frames, bytes: { estimate: 1, reported: 1 },
+          end, verdict: end === 'judged' ? gt.entry?.verdict ?? 'moved' : 'repeat', why: end, fell: false, outputs: ask.span.outputs, rows: 0, between: 0,
+          kind: { format: 'I420', matrix: 'bt709', ...(gt.native && { native: true }) }, moving: 1, proofs: 0, room: gt.frames, bytes: { estimate: 1, reported: 1 },
           held: Array.from({ length: end === 'judged' ? gt.held ?? 0 : 0 }, (_, k) => ({ k, t: k + 0.4, check: 'dragged', why: 'made up' })),
           ...(ran && { cost: { frames: count, ...gt.cost, wallMs: gt.cost?.wallMs === 'measured' ? wallMs : gt.cost?.wallMs ?? 1 } }),
         },
@@ -278,6 +285,7 @@ type Analyst = Awaited<ReturnType<typeof analyst>>
 const started: Analyst[] = []
 const start = async (shots: [number, number][], o: Partial<Parameters<typeof analyst>[0]> = {}, refused: number[] = [], moved?: Map<number, number[]>) => {
   w.cuts = new Set(shots.map(([a]) => a))
+  w.count = shots.at(-1)![1] + 1
   const entries: Shot[] = [], ended: string[] = []
   const an = await analyst({
     bytes: { size: 0, read: async () => new Uint8Array(0) }, oracle: oracleOf(shots, refused, moved), shadow: true, waits: { link: 0, attempt: 0 },
@@ -435,6 +443,47 @@ it('scans native frames in order across a retry and releases the spare colour bu
   expect(w.made.retry).toBe(1)
   await started.pop()!.stop()
   expect(w.live.retry).toBe(0)
+})
+
+describe('an analysis with no reference decisions', () => {
+  const shots = run(0, 20, 3)
+  const local = nativeRecord({
+    width: 1920, height: 1080, codec: 'V_MPEG4/ISO/AVC', priv: Uint8Array.of(1, 100, 0, 40), scale: 1_000_000, audio: [],
+    blocks: Array.from({ length: 60 }, (_, i) => ({ time: Math.round(i * 1001 / 24), key: !i, offset: i, size: 1 })),
+  }, 'new.mkv')!
+  const options = { local, oracle: undefined, shadow: undefined }
+  const shot = () => {
+    const s = parse(oracleOf(shots, [], new Map([[20, []]]))).shots[1]!
+    const ts = instantsOf(20, s.first, s.outputs, [2, 5])
+    s.moved!.readings = { tau: 0, changes: [], outputs: ts.map((t) => [Number.isInteger(t) ? 0 : [0, 0.3, 0, 0, 0, 0, 0]]) }
+    return s
+  }
+  it('publishes a complete measurement with its original matrices, mix of source and converted shots, and no estimated waits', async () => {
+    const entry = shot()
+    w.gate = { entry, frames: 60, only: 20, native: true }
+    const { an, entries } = await start(shots, { ...options, waits: { link: 300, attempt: 300 } })
+    await reach('a new file judged', () => an.stats().complete)
+    expect(entries.map((s) => s.verdict)).toEqual(['repeat', 'moved', 'repeat'])
+    expect(entries[1]).toEqual(entry)
+    expect(entries[1]!.moved!.tracks).toBe(entry.moved!.tracks)
+    expect(an.stats().frames).toMatchObject({ link: 0, attempt: 0, again: 0 })
+    expect(w.again).toEqual([])
+  })
+  it.for(['failed', 'unreadable', 'deadline', 'left', 'kind', 'behind', 'another decode'])('does not publish a measurement after %s', async (why) => {
+    w.gate = { entry: shot(), frames: 60, only: 20, native: why !== 'another decode', end: why === 'another decode' ? 'judged' : why }
+    const { an, entries } = await start(shots, options)
+    await reach('the rest analysed', () => an.stats().complete)
+    expect(entries.some((s) => s.frames[0] === 20)).toBe(false)
+    expect(entries.map((s) => s.verdict)).toEqual(['repeat', 'repeat'])
+  })
+  it('checks the card and decode before reading any stored entries', async () => {
+    const known = vi.fn(async () => [shot()])
+    await expect(start(shots, { ...options, plain: true, known })).rejects.toThrow(/arithmetic/)
+    await expect(start(shots, { ...options, local: { ...local, decode: undefined }, known })).rejects.toThrow(/decode/)
+    w.shadowFails = true
+    await expect(start(shots, { ...options, known })).rejects.toThrow(/start/)
+    expect(known).not.toHaveBeenCalled()
+  })
 })
 
 describe('full measurement of long shots', () => {

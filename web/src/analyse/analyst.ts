@@ -1,17 +1,14 @@
 /** The analyst (analysis1 spec 6.3, slices 1 and 2): reads the viewer's file ahead of the play head with a frame source
  * and a GPU device of its own, finds the shots itself, and posts the record's entries a shot at a time, each the
  * instant its verdict stands. Every frame the source hands on goes, in order, into the cut scan (src/analyse/cuts-gpu.ts,
- * wire1); a shot is known whole when the next cut is found, and its luma is held from its first frame until then. Per
- * shot: the scout with its seeds run for real; in place of the stages not built yet, the oracle (src/analyse/oracle.ts)
- * gives the verdict and tracks of a shot whose two bounds are the reference's, after the analyst has spent the time
- * those stages are estimated to take (src/analyse/waits.ts), and for a shot the reference attempted moved the shot is
- * really read a second time. A shot whose bounds are not both the reference's gets no entry: it plays at its source's
- * timing. Where to read next is src/analyse/loop.ts's; when to give up, src/analyse/weak.ts's. It runs in a worker:
- * nothing here waits on the page. */
+ * wire1). A shot is known whole when the next cut is found. A reference supplies decisions only at its own shot
+ * boundaries. A local analysis starts empty and publishes an attempt only after the card and decode checks pass
+ * and the gate has measured every output. Gaps keep the source timing. The reader follows src/analyse/loop.ts
+ * and yields to playback under the rules of src/analyse/weak.ts. */
 
 import type { Bytes, Index } from '../play/mkv.ts'
 import type { Power } from '../device.ts'
-import type { Shot } from '../record/index.ts'
+import type { Record as Film, Shot } from '../record/index.ts'
 import type { Scouted } from '../scout/index.ts'
 import type { Input } from './cuts-gpu.ts'
 import type { Head, Spans, Tune } from './loop.ts'
@@ -33,7 +30,7 @@ import { frameSource } from '../source/index.ts'
 import { AHEAD, cutScan } from './cuts-gpu.ts'
 import { firstFree, frameAt, gateIn, gateLearn, gateMs, linkedWhole, linkIn, lostAt, nextRead, TUNE, withSpan } from './loop.ts'
 import { PROBE, probeShot } from './probe.ts'
-import { measuredOf } from './measured.ts'
+import { acceptsNative, measuredEntry, measuredOf } from './measured.ts'
 import { boundsOf, entryFor, reached } from './oracle.ts'
 import { scaled } from './waits.ts'
 import { busy, endedWith, finished, heldFor, lateNow, may, played, seedsCost, weakOf } from './weak.ts'
@@ -45,7 +42,9 @@ export type Options = {
    * starved CPU its second walk of the whole file made the player late at the start) */
   index?: Promise<Index>
   /** the reference's record of the file in its version 2 form (tools/oracle.ts): the oracle */
-  oracle: string
+  oracle?: string
+  /** Start from an empty native record. Only the tab's completed decisions can reach the player. */
+  local?: Film
   power?: Power
   accel?: HardwareAcceleration
   /** Measure the software decoder's native I420 planes, including the cut scan. */
@@ -58,7 +57,7 @@ export type Options = {
   /** entries already in hand (the store's), asked once the file's index is read (the store's key needs its frames and
    * codec): their shots are not analysed again */
   known?: (file: { frames: number, codec: string, hardware: boolean }) => Promise<Shot[]>
-  /** each entry the instant its verdict stands, with the shot's index in the oracle's list */
+  /** Each settled decision with its index in the reference list, or -1 for a local measurement. */
   entry: (shot: Shot, i: number) => void
   /** the play head when the file is opened */
   head?: Head
@@ -75,9 +74,7 @@ export type Options = {
   /** a test's question: the card's arithmetic checked with the XOR barrier taken out of its double-float (link2): the
    * check fails, the analysis goes on (link3); `broken`: its module does not compile, the check cannot run */
   plain?: boolean | 'broken'
-  /** (wire2) the tab's own analysis IN SHADOW (src/analyse/shadow.ts, loaded only when this is on): the chains, the
-   * tracks and the order of every shot the scout lets through, on a card whose arithmetic check passed, kept beside
-   * the oracle's entries (`stats().shadow`, `shadowed()`); what is converted still comes from the oracle alone.
+  /** Compare the tab's own analysis with the reference when present. A local analysis always runs these checks.
    * (wire3) `broken`, a test's question: its module does not compile, the shadow cannot start; `every`, a measure's
    * question: every shot linked, whatever the time (else a shot whose linking would not end before it is due is not
    * linked: `behind`) */
@@ -86,7 +83,7 @@ export type Options = {
 
 /** The longest shot the shadow links with both half and full precision copies on the card. */
 export const SHADOW_LONGEST = 240
-/** Frames of float32 luma kept alongside half precision frames. A longer shot in `every` instead has one copy
+/** Frames of float32 luma kept alongside half precision frames. A longer shot in local analysis or `every` has one copy
  * at float32 and pauses the first reader until the shot gives the room back. */
 export const F32_KEPT = 240
 
@@ -148,28 +145,34 @@ export const analyst = async (o: Options) => {
 }
 
 const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened: number) => {
-  const oracle = parse(o.oracle)
+  const local = o.local !== undefined
+  if (local === (o.oracle !== undefined)) throw new Error('the analyst needs one source of decisions')
+  const film = o.local ?? parse(o.oracle!)
+  if (local && (film.shots.length || film.attempts !== 0 || o.cut || o.join || o.survey)) throw new Error('local analysis needs a new, empty record')
+  const native = local || o.native
+  const measure = local || o.shadow
   const tune = { ...TUNE, ...o.tune }
   const waits = scaled(o.waits)
-  const frameMs = (1000 * oracle.fpsIn[1]) / oracle.fpsIn[0]
-  const last = oracle.media.frames - 1
+  const frameMs = (1000 * film.fpsIn[1]) / film.fpsIn[0]
+  const last = film.media.frames - 1
   // the oracle, by a shot's two bounds
-  const find = boundsOf(oracle.shots)
-  const refCuts = new Set(oracle.shots.map((s) => s.frames[0]))
+  const find = boundsOf(film.shots)
+  const refCuts = new Set(film.shots.map((s) => s.frames[0]))
   let longestSubmit = 0, longestGpu = 0, longestShot = 0
   const marks: Record<string, number> = {}
   const mark = (what: string) => { marks[what] = r3(now() - opened) }
   mark('device')
-  const accel = o.native ? 'prefer-software' : o.accel ?? 'prefer-hardware'
+  const accel = native ? 'prefer-software' : o.accel ?? 'prefer-hardware'
   // the bytes of the file read, counted
   let bytesRead = 0
   const bytes: Bytes = { size: o.bytes.size, read: (at, n) => { bytesRead += n; return o.bytes.read(at, n) } }
   // the file's index, the player's or read here, while the GPU's pipelines are made and the probe runs
-  const indexed = (o.index ? o.index.then((x) => feedOfMkv(bytes, oracle.fpsIn, accel, undefined, x)) : feedOfMkv(bytes, oracle.fpsIn, accel)).then((f) => { mark('index'); return f })
+  const indexed = (o.index ? o.index.then((x) => feedOfMkv(bytes, film.fpsIn, accel, undefined, x)) : feedOfMkv(bytes, film.fpsIn, accel)).then((f) => { mark('index'); return f })
   // the store read the moment the index is in, beside the probe (check-ahead1: the player waits for it before its first
   // picture, so that a shot kept from before converts from the file's first frame)
-  const kept = indexed.then((f) => o.known?.({ frames: f.units.length, codec: f.config.codec, hardware: accel !== 'prefer-software' }) ?? [])
-  kept.catch(() => undefined)
+  const loadKept = (f: Awaited<typeof indexed>) => o.known?.({ frames: f.units.length, codec: f.config.codec, hardware: accel !== 'prefer-software' }) ?? []
+  const kept = local ? undefined : indexed.then(loadKept)
+  void (kept ?? indexed).catch(() => undefined)
   let weak: Weak = weakOf()
   let late = 0
   // where the play head is (the page tells it twice a second): rule 3's pause holds only while the film plays
@@ -231,6 +234,12 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
   if (weak.ended) { told = true; o.ended?.(weak.ended) }
   // a device that cannot keep up reads nothing more
   const feed = weak.ended ? undefined : await indexed
+  if (local) {
+    if (!exact?.exact) throw new Error('the card could not pass the motion arithmetic check')
+    if (!feed || feed.units.length !== film.media.frames || !acceptsNative(film, feed.config.codec, !!native)) {
+      throw new Error('the local decode does not match the video')
+    }
+  }
   // frames analysed (an entry posted, or the shot judged to have none), and the cuts known: bounds of entries, and the
   // cuts the scan found
   let analysed: Spans = []
@@ -244,11 +253,6 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
   // read held both sides as one shot, sought past it, let it go and came back: 34,873 seeks in 3 s)
   let pieces: Spans = []
   const known = new Set<number>([0])
-  for (const k of feed ? await kept : []) {
-    analysed = withSpan(analysed, k.frames)
-    known.add(k.frames[0])
-    known.add(k.frames[1] + 1)
-  }
   // when each whole read of a frame began, on the epoch's clock (the player's too), the first 20,000: a test holds them out
   // of the player's work
   const starts: number[] = []
@@ -260,16 +264,22 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
   // (its module not fetched, a pipeline that does not compile, its decoder refused) is off, its words kept: the
   // shadow never costs the viewer the oracle's analysis (the review of 5c6c457: it ended it, nothing converted)
   let shadowFailed: string | undefined
-  const shadow = feed && o.shadow && exact?.exact
-    ? await import('./shadow.ts').then((m) => m.shadowOn(g, feed, () => gate.pass(), o.shadow === 'broken', o.survey && o.shadow === 'every' ? {} : undefined, o.native)).catch((error: unknown) => {
+  const shadow = feed && measure && exact?.exact
+    ? await import('./shadow.ts').then((m) => m.shadowOn(g, feed, () => gate.pass(), o.shadow === 'broken', o.survey && o.shadow === 'every' ? {} : undefined, native)).catch((error: unknown) => {
       shadowFailed = (error instanceof Error ? error.message : String(error)).split('\n')[0]!
       return undefined
     })
     : undefined
+  if (local && !shadow) throw new Error(`the local analysis could not start (${shadowFailed})`)
+  for (const k of feed ? await (kept ?? loadKept(feed)) : []) {
+    analysed = withSpan(analysed, k.frames)
+    known.add(k.frames[0])
+    known.add(k.frames[1] + 1)
+  }
   // `refHeld`: (held1) the outputs the record holds of the shot (its moved entry's `held`, by k), where it holds any
   const shadowed: ((Shadowed | { a: number, b: number, failed: string }) & { ref?: string, refHeld?: number[] })[] = []
-  const shadowWhy = !o.shadow ? 'off' : !feed ? 'no analysis' : !exact?.exact ? 'the card\'s arithmetic check failed' : shadowFailed !== undefined ? `it could not start (${shadowFailed})` : 'on'
-  const base = oracle.media.first
+  const shadowWhy = !measure ? 'off' : !feed ? 'no analysis' : !exact?.exact ? 'the card\'s arithmetic check failed' : shadowFailed !== undefined ? `it could not start (${shadowFailed})` : 'on'
+  const base = film.media.first
   // the scan's next frame, the frames handed on ahead of it (a frame the check rejected comes in the reader's next pass,
   // after later ones: their bytes kept until it comes), and room in the scan
   let scanAt = 0
@@ -344,7 +354,7 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
     give(n - base, kind.native ? { kind: 'rgba16', buffer } : { kind: 'card', buffer, repair: repairOf(kind) })
   }
   const options = { gate: readGate, into: (n: number, b: Uint8Array, _row: unknown, kind: Kind) => into(n, b, kind), onCard, ...(o.cut === 'nocheck' && { check: 'none' as const }) }
-  const src = feed && await frameSource(g, feed, { ...options, native: o.native })
+  const src = feed && await frameSource(g, feed, { ...options, native })
   mark('ready')
   const ready = now()
 
@@ -361,7 +371,7 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
   // (step 8b) the gate's wall ms and frames by kind, of the gates judged to their end, raised by those cut at the
   // deadline (loop.ts `gateMs`, `gateLearn`)
   const gateSeen = new Map<string, { ms: number, frames: number }>()
-  const step = stepOf(oracle.fpsIn, oracle.fpsOut)
+  const step = stepOf(film.fpsIn, film.fpsOut)
   const frames = { read: 0, again: 0, scouted: 0, seeded: 0, link: 0, attempt: 0, analysed: 0, scanned: 0, shadow: 0, gate: 0 }
   const counts = { entries: 0, moved: 0, unreadable: 0, seeks: 0, jumps: 0, shots: 0, differ: 0, restarts: 0, long: 0, lost: 0, refused: 0 }
   const agree = new Map<string, number>()
@@ -484,7 +494,7 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
     const count = b - a + 1
     const t0 = performance.now()
     const unreadable = h.gone === 'refused'
-    const what = entryFor(oracle.shots, find, a, b, h.whole, LONG, unreadable)
+    const what = entryFor(film.shots, find, a, b, h.whole, LONG, unreadable)
     const i = what.why === 'reference' ? what.i : undefined
     counts.shots++
     let scoutSaid = 'not scouted'
@@ -527,7 +537,8 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
       // (wire2) the tab's own linking and order, in shadow: the real work in the place of the linking's wait
       let linked = false
       let gated: Gated | undefined
-      const ref = i === undefined ? undefined : oracle.shots[i]!.why
+      let original = ['still', 'stopped', 'bound', 'short'].includes(scoutSaid) ? scoutSaid : undefined
+      const ref = i === undefined ? undefined : film.shots[i]!.why
       if (shadowNext && o.shadow !== 'every' && !linkIn(a, count, head, frameMs, frames.shadow ? spent.shadow / frames.shadow : SHADOW_PRIOR, tune, weak.speeds.at(-1), aheadOf(head))) {
         // (wire3) its linking would not end before the shot is due: not linked, the linking's wait in its place
         for (const c of shadowNext.cells ?? []) c?.destroy()
@@ -545,7 +556,7 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
         // under the one cap: its own float32 let go (that read makes them again), and of the others only the farthest
         // ahead the cap needs (all of them let go made the next shot read again, and the next: a chain).
         // In a full measurement a long shot trades both copies for a single float32 copy after the scout.
-        const single = count > SHADOW_LONGEST && o.shadow === 'every'
+        const single = count > SHADOW_LONGEST && (local || o.shadow === 'every')
         if (single) {
           release(h, undefined)
           for (const f of f32Of.keys()) dropF32(f)
@@ -558,7 +569,7 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
         }
         const kept = single ? 'float32' : { f16: h.luma, f32: h.luma.map((_, k) => f32Of.get(a + k)) }
         // (step 8b) the tab's gate of a shot its order sends on: the time guard, the deadline, the room
-        const span = outputsIn(a, b, oracle.media.frames, step)
+        const span = outputsIn(a, b, film.media.frames, step)
         const every = o.shadow === 'every'
         const ask: GateAsk = {
           span: { frames: [a, b], ...span }, instants: instantsOf(a, span.first, span.outputs, step),
@@ -585,13 +596,14 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
         reread = 0
         if (single) roomFor?.()
         gated = 'gate' in sh ? sh.gate : undefined
+        if ('stage' in sh && ['none', 'slow', 'under', 'layers', 'band'].includes(sh.stage)) original = sh.reason
         const gateWall = gated?.cost?.wallMs ?? 0
         if (gated?.cost) {
           spent.gate += gateWall
           frames.gate += count
         }
         if (gated?.cost) gateLearn(gateSeen, gated.end, gated, gateWall, count, gated.cost.frames)
-        const refHeld = i === undefined ? undefined : oracle.shots[i]!.moved?.held?.map((x) => x.k)
+        const refHeld = i === undefined ? undefined : film.shots[i]!.moved?.held?.map((x) => x.k)
         shadowed.push({ ...sh, ...(ref !== undefined && { ref }), ...(refHeld?.length && { refHeld }) })
         // (a shot too long for the shadow: the linking's wait stands in for it, as with the shadow off)
         linked = !('stage' in sh && sh.stage === 'long')
@@ -602,12 +614,12 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
           frames.shadow += count
         }
       }
-      const s = i === undefined ? undefined : oracle.shots[i]!
+      const s = i === undefined ? undefined : film.shots[i]!
       const goes = reached(s?.why)
       const cut = o.cut === 'reads' || o.cut === 'scout'
-      if (!cut && !unreadable && !linked && (scoutSaid === 'goes on' || goes.attempt)) await wait('link', count)
+      if (!local && !cut && !unreadable && !linked && (scoutSaid === 'goes on' || goes.attempt)) await wait('link', count)
       // (step 8b) a shot the tab's gate judged: its real work stood in for the attempt's wait and second read
-      if (!cut && !unreadable && goes.attempt && gated?.end !== 'judged') {
+      if (!local && !cut && !unreadable && goes.attempt && gated?.end !== 'judged') {
         await wait('attempt', count)
         const g0 = performance.now()
         againSrc ??= await frameSource(g, feed!, { gate: againGate, native: o.native, ...(o.cut === 'nocheck' && { check: 'none' as const }) })
@@ -619,14 +631,23 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
         spent.again += performance.now() - g0
         frames.again += count
       }
-      if (what.why === 'reference') {
+      if (local) {
+        const span = { frames: [a, b] as [number, number], ...outputsIn(a, b, film.media.frames, step) }
+        const entry = gated ? measuredEntry(gated, span) : original ? { ...span, verdict: 'repeat' as const, why: original } : undefined
+        if (entry && !stopped) {
+          counts.entries++
+          if (entry.verdict === 'moved') counts.moved++
+          o.entry(entry, -1)
+        }
+        verdict = entry?.verdict ?? 'unmeasured'
+      } else if (what.why === 'reference') {
         counts.entries++
         if (what.entry.verdict === 'moved') counts.moved++
         if (unreadable) counts.unreadable++
         verdict = what.entry.verdict
         o.entry(what.entry, what.i)
       } else counts.differ++
-      const key = `${s?.why ?? 'not the reference\'s bounds'} / ${scoutSaid}`
+      const key = `${local ? verdict : s?.why ?? 'not the reference\'s bounds'} / ${scoutSaid}`
       agree.set(key, (agree.get(key) ?? 0) + 1)
     } else counts.long++
     release(h, undefined)
@@ -917,8 +938,8 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
     const sum = (r: Record<string, number> | undefined) => Object.values(r ?? {}).reduce((x, y) => x + y, 0)
     return {
       info: g.info, power: g.power, timestamps: g.timestamps, opened: r3(opened), ready: r3(ready - opened), marks, head, lead: lead(),
-      share: r3(analysedFrames / oracle.media.frames), ended: weak.ended, paused: !may(weak, head.playing) && !weak.ended, speeds: weak.speeds.map(r3), probed, exact: exact && { ms: r3(exact.ms), off: exact.off.length, why: exact.why, ran: exact.ran },
-      complete: analysedFrames === oracle.media.frames, counts: { ...counts }, frames: { ...frames },
+      share: r3(analysedFrames / film.media.frames), ended: weak.ended, paused: !may(weak, head.playing) && !weak.ended, speeds: weak.speeds.map(r3), probed, exact: exact && { ms: r3(exact.ms), off: exact.off.length, why: exact.why, ran: exact.ran },
+      local, complete: analysedFrames === film.media.frames, counts: { ...counts }, frames: { ...frames },
       // ms a source frame of the frames each stage ran on; the scan's: its submits' GPU time, the wall from a frame's
       // submit to its answer (overlapped), and the reader's own time in it (the submits made, the waits for its answers)
       perFrame: {
@@ -950,7 +971,7 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
     shadowed: () => [...shadowed],
     /** The tab's completed attempts in timeline order. Kept separate from the reference entries sent to play. */
     shadowRecord: () => {
-      let r = measuredOf(oracle)
+      let r = measuredOf(film)
       for (const s of shadowed) if ('gate' in s && s.gate?.entry) r = withShot(r, s.gate.entry)
       return r
     },

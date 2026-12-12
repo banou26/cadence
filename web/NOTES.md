@@ -6025,3 +6025,67 @@ edge 'shot').
   the same IEEE product: reasoned, to be seen on the first real record); `attempts` is counted from the files, never
   from the shots written; the packed readings are asserted against the policy file by the tool, since single-field
   corruptions can pass the self-check and decide wrongly at another depth.
+
+**Step F1 built (f1, 2026-12-12 18:02), reviewed, and repaired with its seven records (f1-repair, 2026-12-12 21:06).**
+F1 is `record.py record ... --readings <dir>` (88211df, 397f6c4): for a run under DEFAULT, every moved attempt's
+policy file (tools/analysis.py `policy`) is held to the run (run, shot, frames, count, commit, policy, instants to the
+bit, the decision), every attempt is tracked (a refused one too) with its briefs held to the run's, and the record gets
+`moved.readings`, `tried` {tau, tracks, lead, readings} and `attempts` counted from the files. The Python `packed` is
+tests/readings.ts `packed` value for value on the 283 files of 7 Dec (65,193 outputs).
+
+THE REVIEW'S FINDINGS, REPAIRED.
+1. THE RECORDS WERE NOT MADE (must repair; not a code repair). The lead's job wrote the 283 policy files of runs 1908 to
+   1914 (`policy over` at 20:47:59). Held to the runs' shots.json on the Mac first (out/agents/f1-repair/precheck.py):
+   0 differences, and every file packs to the readings of its 7 Dec twin. Then the seven records by record-run.sh
+   (name f1-repair), each through the helper `node tools/selfcheck.ts`:
+
+   | label | run | attempts | moved | refused | held | bytes | the helper |
+   | --- | --- | --- | --- | --- | --- | --- | --- |
+   | mushoku | 1908 | 11 | 9 | 2 | 58 | 216,236 | 11 attempts, 9 moved, 58 held: each gives its decision |
+   | loghorizon | 1909 | 80 | 74 | 6 | 260 | 1,608,192 | 80 attempts, 74 moved, 260 held: each gives its decision |
+   | youjosenki | 1910 | 32 | 25 | 7 | 84 | 590,457 | 32 attempts, 25 moved, 84 held: each gives its decision |
+   | rezero | 1911 | 60 | 49 | 11 | 192 | 1,243,488 | 60 attempts, 49 moved, 192 held: each gives its decision |
+   | yanineko | 1912 | 32 | 30 | 2 | 78 | 563,330 | 32 attempts, 30 moved, 78 held: each gives its decision |
+   | wistoria | 1913 | 32 | 28 | 4 | 208 | 536,200 | 32 attempts, 28 moved, 208 held: each gives its decision |
+   | tongari | 1914 | 36 | 26 | 10 | 35 | 609,471 | 36 attempts, 26 moved, 35 held: each gives its decision |
+   | all | | 283 | 241 | 42 | 915 | 5,367,374 | |
+
+   283, 241 and 915 as the runs say. On the card no stop fired: no file differs from its run, no brief differs, no tau
+   is off. Every record's readings equal the files packed again on the Mac, and every readings tau that is not null is
+   the shot's tau times 255 within 1e-9 codes (out/agents/f1-repair/counts.py). The records: out/agents/f1-repair/
+   record/<label>.json with their logs, on the Mac (/Users/banou/dev/cadence/...) and on banou-pc (/home/banou/dev/
+   cadence/...). Mushoku is tests/golden/record-ep-readings.json (2d9b22e): with its new fields taken out it is
+   record-ep-default.json to the byte (record_test.py `Golden`: the path without --readings writes what it wrote),
+   and tests/record-readings.test.ts holds its self-check, its 58 held outputs and the numbers of every page value
+   (skip 9 converted, 58 skipped; whole 7; keep 9 with 58 shown; none 0; record and each as skip). Made again with the
+   final tree (mushokuagain.json): the same bytes.
+2. NOTHING RAN record_test.py (should repair). tests/record-readings.test.ts now spawns `python3 tools/record_test.py`
+   and wants exit 0 and `OK` (848e116). Red before the repairs of 3 (the new Python tests failed), green after.
+3. FIVE MUTANTS RED IN NO TEST (should repair; 64005c5). The tau comparison is now `tau_difference(doc, got)`, a pure
+   function record_main calls: tested at 0.9e-9 codes (passes), 2e-9 and more (stops), the file's tau None (skips), no
+   lead (stops). test_the_files_are_the_attempts has a shot whose first reason holds `one moving image` without
+   ending with it. My mutants (out/agents/f1-repair/mutants.py), each alone: the tau check dropped, the tolerance at
+   1e-8, the attempts by `in`, the held check on moved shots only: all red. The briefs check (M18) and the tracking of
+   refused attempts (M19) are in the torch path: their only test is the run on the card, which passed on all 283.
+
+THE NOTES.
+1. THE PROOF OF A REFUSED ATTEMPT'S TRACKS (said, not changed). The policy file has no tracks, and its `written`
+   hashes are the last attempt's outputs, so the briefs (rounded: support to 4 decimals, px per frame and the largest
+   step to 2) and the tau are all the proof. On the new files the tau is null on 24 of the 42 refused attempts and on
+   117 of the 241 moved ones (no reading measured one): for those the briefs alone. Moved shots had briefs only all
+   along. For the lead: the policy job could log `evaluate.noise` times 255 for every attempt.
+2. THE HELD LIST OF A REFUSED ATTEMPT (repaired, one condition; stricter than asked). file_differences compares the
+   held instants and words of every attempt whose shots.json entry keeps `held`, not only of a moved shot. The seven
+   runs keep it for every attempt; on the 283 new files all agree (26 refused attempts with held outputs).
+3. A RUN UNDER ANOTHER POLICY WITH DEFAULT'S PIXELS is refused in one line (`not DEFAULT ... not built`), not built as
+   the design's A2 says. No such run exists. FOR THE LEAD TO CONFIRM.
+
+FOUND ON THE WAY. Re:Zero (1911) stopped at shot 47 (356 frames, a moved shot, not new to F1): 7.98 GiB in
+`tracks.candidates` against the tool's 7.5 GiB, 0.46 reserved and free, the fragmentation rows1 found on 1901-288.
+record.py now sets `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` before torch is imported (bbcfdff; a test: red
+without it). The allocator only: Mushoku made again with it gives the same bytes. The Re:Zero record resumed from its
+cache (7 attempts tracked before the stop, by the same code).
+
+RUNS (Mac, 21:06 JST): `npm run check` clean (193 files); the unit project 1,000 passed, 60 skipped, and with
+CADENCE_POLICY_GOLDEN 1,032 passed, 28 skipped; `python3 tools/record_test.py` 13 tests OK (1 skipped without
+CADENCE_POLICY_GOLDEN).

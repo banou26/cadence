@@ -965,6 +965,17 @@ describe('(step 8b) the analyst\'s room for the tab\'s gate', () => {
     expect(w.judged.filter((j) => j.read2 > 0).map((j) => j.a)).toEqual([])
   })
 
+  it('a shot read again, then gated: its second read\'s part of the cap is given back to the gate\'s room', async () => {
+    w.answer = async (n) => { if (n === 236) await until(() => w.readTo >= 241) }
+    w.gate = { frames: 60, only: 236, during: async () => { await pause(40) } }
+    const { an } = await start([[0, 235], [236, 335], ...run(336, 100, 4)])
+    await reach('every shot judged', () => an.log().length === 6)
+    expect(judgedAt(236)).toMatchObject({ read2: 100 })
+    const r = an.rooms()[0]!
+    expect(r.most + r.frames).toBeLessThanOrEqual(240)
+    expect(r.most).toBeGreaterThan(240 - 60 - 24)
+  })
+
   it('no stand-in wait or second read for a shot the gate judged; one for a shot it did not judge', async () => {
     w.gate = { frames: 30 }
     const judged = await start(run(0, 100, 3), {}, [100])

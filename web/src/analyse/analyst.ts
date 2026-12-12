@@ -550,6 +550,8 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
             const ahead = [...f32Of.keys()].sort((x, y) => y - x)
             while (ahead.length && f32Of.size + n > F32_KEPT) dropF32(ahead.shift()!)
             gateRoom = n
+            // (a shot read again holds its own float32 no more: its linking is over)
+            reread = 0
             rooms.push({ a, frames: n, before, dropped: before - f32Of.size, alive: f32Of.size, most: f32Of.size })
             return () => {
               gateRoom = 0

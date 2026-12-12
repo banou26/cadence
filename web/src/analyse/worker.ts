@@ -12,14 +12,15 @@ import type { Head, Tune } from './loop.ts'
 import type { Store } from './store.ts'
 import type { Stage } from './waits.ts'
 
-import { fileBytes, urlBytes } from '../play/mkv.ts'
+import { fileBytes, indexOf, urlBytes } from '../play/mkv.ts'
 import { parse, stringify } from '../record/index.ts'
 import { analyst } from './analyst.ts'
-import { emptyOf, keyOf, storeOf } from './store.ts'
+import { nativeRecord, NATIVE_ANALYSIS } from './measured.ts'
+import { emptyOf, keyOf, restoreLocal, storeOf } from './store.ts'
 
 export type In =
   /** `index`: the file's video index comes in an `index` message (the player's), none is read here */
-  | { type: 'open', file?: File, url?: string, oracle: string, power?: Power, native?: boolean, survey?: boolean, waits?: Partial<Record<Stage, number>>, tune?: Partial<Tune>, store?: boolean, every?: number, head?: Head, index?: boolean, cut?: 'reads' | 'scout' | 'nocheck', join?: [number, number], plain?: boolean | 'broken', shadow?: boolean | 'broken' | 'every' }
+  | { type: 'open', file?: File, url?: string, oracle?: string, power?: Power, native?: boolean, survey?: boolean, waits?: Partial<Record<Stage, number>>, tune?: Partial<Tune>, store?: boolean, every?: number, head?: Head, index?: boolean, cut?: 'reads' | 'scout' | 'nocheck', join?: [number, number], plain?: boolean | 'broken', shadow?: boolean | 'broken' | 'every' }
   | { type: 'index', index: Index }
   /** ahead2: this worker's end of a channel to the player, which says on it when to hold: { hold, late } */
   | { type: 'yield', port: MessagePort }
@@ -48,14 +49,16 @@ export const serve = (post: (m: Out) => void) => {
   let opening: Promise<unknown> = Promise.resolve()
   let opened: () => void = () => undefined
   // the player's index, when the page hands it on
-  let given: (index: Index) => void = () => undefined
-  const index = new Promise<Index>((r) => { given = r })
+  const source = Promise.withResolvers<Index>()
+  const stopped = new Error('stopped before receiving the index')
+  void source.promise.catch(() => undefined)
   let last: { hold: boolean, late: number } | undefined
   let listener: ((hold: boolean, late: number) => void) | undefined
   let yielding = false
   return async (m: In) => {
     try {
-      if (m.type === 'index') return given(m.index)
+      if (m.type === 'index') return source.resolve(m.index)
+      if (m.type === 'stop') source.reject(stopped)
       if (m.type === 'yield') {
         yielding = true
         // what the player says before the analyst is open is kept for it
@@ -66,17 +69,29 @@ export const serve = (post: (m: Out) => void) => {
       if (m.type === 'open') {
         opening = new Promise<void>((r) => { opened = r })
         const bytes: Bytes = m.file ? fileBytes(m.file) : await urlBytes(m.url!)
-        const empty = emptyOf(parse(m.oracle), undefined)
-        if (m.store !== false) store = await storeOf()
+        const suppliedIndex = m.index ? source.promise : m.oracle === undefined ? indexOf(bytes) : undefined
+        const local = m.oracle === undefined ? nativeRecord(await suppliedIndex!, '') : undefined
+        if (m.oracle === undefined && !local) throw new Error('the video cannot be measured on the native path')
+        const empty = local ?? emptyOf(parse(m.oracle!), undefined)
+        if (m.store !== false) store = await storeOf().catch(() => undefined)
         a = await analyst({
-          bytes, oracle: m.oracle, power: m.power, native: m.native, survey: m.survey, waits: m.waits, tune: m.tune, head: m.head, cut: m.cut, join: m.join, plain: m.plain, shadow: m.shadow,
+          bytes, oracle: m.oracle, local, power: m.power, native: m.native, survey: m.survey, waits: m.waits, tune: m.tune, head: m.head, cut: m.cut, join: m.join, plain: m.plain, shadow: m.shadow,
           // only with a player to hear (its port given before `open`): an analyst held for a word that never comes
           // would never open
-          ...(yielding && { listen: (to: (hold: boolean, late: number) => void) => { listener = to; if (last) to(last.hold, last.late) } }), ...(m.index && { index }),
+          ...(yielding && { listen: (to: (hold: boolean, late: number) => void) => { listener = to; if (last) to(last.hold, last.late) } }), index: suppliedIndex,
           known: async (file) => {
             if (!store) { post({ type: 'opened', kept: 0 }); return [] }
-            key = await keyOf(bytes, file.frames, file.codec, file.hardware, undefined, empty.policy && m.oracle)
-            const kept = await store.open(key)
+            const version = local ? `${NATIVE_ANALYSIS}-${m.file?.lastModified ?? 0}` : undefined
+            let kept
+            try {
+              key = await keyOf(bytes, file.frames, file.codec, file.hardware, version, empty.policy && m.oracle)
+              const saved = await store.open(key)
+              kept = local && saved ? restoreLocal(local, saved) : saved
+              if (saved && !kept) await store.drop(key)
+            } catch {
+              key = undefined
+              kept = undefined
+            }
             // the entries kept first, then `opened`: the page lets the player start at it
             for (const shot of kept?.shots ?? []) post({ type: 'entry', shot, i: -1, kept: true })
             post({ type: 'opened', key, kept: kept?.shots.length ?? 0 })
@@ -84,7 +99,15 @@ export const serve = (post: (m: Out) => void) => {
           },
           entry: (shot, i) => {
             post({ type: 'entry', shot, i })
-            if (store && key) writes = writes.then(() => store!.add(key!, empty, shot)).then(() => { stored++ }, (error: unknown) => post({ type: 'error', message: `store: ${String(error)}` }))
+            if (store && key) writes = writes.then(async () => {
+              if (!key) return
+              try {
+                await store!.add(key, empty, shot)
+                stored++
+              } catch {
+                key = undefined
+              }
+            })
           },
           ended: (why) => post({ type: 'ended', why }),
         })
@@ -105,6 +128,8 @@ export const serve = (post: (m: Out) => void) => {
       }
     } catch (error) {
       opened()
+      if (error === stopped) return
+      if (m.type === 'open') store?.close()
       post({ type: 'error', message: error instanceof Error ? `${error.message}\n${error.stack}` : String(error) })
     }
   }

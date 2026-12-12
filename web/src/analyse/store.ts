@@ -8,7 +8,7 @@
 import type { Bytes } from '../play/mkv.ts'
 import type { Record, Shot } from '../record/index.ts'
 
-import { withShot } from '../record/index.ts'
+import { parse, stringify, withShot } from '../record/index.ts'
 
 /** The version of the tab's analysis whose records the store keeps (slice 1: the scout and seeds, and the
  * reference's verdicts as the oracle). */
@@ -39,6 +39,19 @@ export const keyOf = async (bytes: Bytes, frames: number, codec: string, hardwar
 
 /** The key without its analysis version: the file and its decode. */
 const fileOf = (key: string) => key.slice(0, key.lastIndexOf(':') + 1)
+
+/** Recheck a saved local analysis against its readings and the new empty record. A different decoder, policy,
+ * analysis version or timeline needs fresh measurements. */
+export const restoreLocal = (empty: Record, value: Record): Record | undefined => {
+  try {
+    const r = parse(stringify(value))
+    if (r.attempts === undefined || r.shots.some((s) => s.verdict === 'layers')) return
+    const clean = parse(stringify(empty))
+    if (stringify({ ...r, shots: [], attempts: 0 }) === stringify(clean)) return r
+  } catch {
+    // A partial or obsolete entry can be measured again.
+  }
+}
 
 const done = <T>(r: IDBRequest<T>) => new Promise<T>((resolve, reject) => {
   r.onsuccess = () => resolve(r.result)

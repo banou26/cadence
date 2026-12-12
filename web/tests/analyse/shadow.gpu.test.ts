@@ -43,7 +43,7 @@ beforeAll(async () => {
 afterAll(async () => { if (have) { await page?.close(); await browser?.close() } })
 
 describe.skipIf(!have)('independent native motion estimates', () => {
-  for (const [tag, first] of [['ys', 4925], ['wi', 30417], ['yn', 6907], ['rz', 10249], ['wi', 13104], ['wi', 29142]] as const) {
+  for (const [tag, first] of [['ys', 4925], ['wi', 30417], ['yn', 6907], ['rz', 10249], ['wi', 13104], ['wi', 29142], ['tg', 23652], ['tg', 27244]] as const) {
     const file = `${tag}.mkv`
     it.skipIf(!existsSync(join(GOLDEN, file)))(`${tag} from ${first}`, { timeout: 300_000 }, async () => {
       const record = parse(readFileSync(join(import.meta.dirname, '../golden', `record-${tag}-readings.json`), 'utf8'))
@@ -53,9 +53,13 @@ describe.skipIf(!have)('independent native motion estimates', () => {
       if (!('judged' in r) || !r.judged) throw new Error(JSON.stringify(r))
       expect(r.uncaptured).toEqual([])
       expect(r.alive.leftBytes).toBe(0)
-      if (tag === 'ys') {
+      if (tag === 'ys' || tag === 'yn') {
         expect(r.judged.stage).toBe('layers')
-        expect(r.judged.order!.share).toBeGreaterThan(0.005)
+        expect(r.judged.order!.share).toBeGreaterThan(0.05)
+        expect(r.judged.gate).toBeUndefined()
+      } else if (tag === 'tg') {
+        expect(['layers', 'band']).toContain(r.judged.stage)
+        expect(r.judged.order!.share).toBeGreaterThanOrEqual(0.003)
         expect(r.judged.gate).toBeUndefined()
       } else {
         expect(r.judged.stage).toBe('moved')

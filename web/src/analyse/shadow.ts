@@ -27,7 +27,7 @@ import { H, LONGEST as SCOUT_LONGEST, W } from '../host.ts'
 import { cardOn } from '../link/card.ts'
 import { chains, inverse, rigidOf, shareOf } from '../link/chains.ts'
 import { alignmentTimes } from '../link/measure.ts'
-import { estimateOf } from '../link/solve.ts'
+import { estimateOf, TRACKS } from '../link/solve.ts'
 import { tracksOn } from '../link/tracks.ts'
 import { runs } from '../record/track.ts'
 import { lumaParams, repairOf, rowOf, UNIT, units16 } from '../source/host.ts'
@@ -37,7 +37,7 @@ import { packReadings } from '../record/readings.ts'
 import { attempt, attemptBytes, inputOf, kindOf } from '../gate/attempt.ts'
 import { orderBanded } from '../gate/bands.ts'
 import { orderOn, tabTable } from '../gate/evidence.ts'
-import { apartShare, colourMotion, leadOf, orderOf, sharesOf, sharesPlan, speedOf } from '../gate/order.ts'
+import { apartOf, apartShare, colourMotion, leadOf, orderOf, sharesOf, sharesPlan, speedOf } from '../gate/order.ts'
 import { DEFAULT } from '../gate/policy.ts'
 import { moves } from '../record/track.ts'
 import { packerFor } from '../gate/submits.ts'
@@ -67,6 +67,10 @@ export const piecesOf = (sizes: number[], cap: number) => {
 /** At 1080p, 240 frames at both precisions and 360 frames at float32 alone each take 2,985,984,000 bytes. */
 export const LONGEST = 240
 export const linkable = (frames: number, single = false) => frames <= (single ? SCOUT_LONGEST : LONGEST)
+
+/** Similar average travel can hide a moving part. Keep both motions if the evidence could distinguish
+ * them on at least as many steps as it takes to establish a track. */
+export const mayJoin = (a: Track, b: Track) => apartOf(a, b).apart.length < TRACKS.CHAIN
 
 /** episode._brief of a track: its model, support, holds, px a frame and largest step at the frame's centre. */
 export const briefOf = (t: Track) => {
@@ -496,7 +500,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
           }
           const tr = await tracksOn(g, card, luma, (q) => f32s[q]!, tau, pace, alignments)
           try {
-            tracks = (await estimateOf(tr.ops, trackPairs, merged, rigid, stride, count)).tracks
+            tracks = (await estimateOf(tr.ops, trackPairs, merged, rigid, stride, count, undefined, local ? mayJoin : undefined)).tracks
           } finally {
             longestGpu = Math.max(longestGpu, tr.align.stats.longestGpu, card.stats.longestGpu)
             tally(tr.align.stats)

@@ -489,6 +489,10 @@ stationary interval test. Eight codes is the highest possible noise threshold. I
 use the noise measured under the identity. A positive result proves the shot passes the reference's test on
 all pairs. Motion confined to other pairs may still be missed.
 
+**Similar motions.** During live analysis, keep two solved tracks separate for the colour checks when their
+steps differ by at least one pixel at a corner on three or more measurable pairs. Matching average travel
+can hide that separation. Three pairs is the minimum that can establish a chain.
+
 **Independent motion during a rest.** For a file measured by the browser itself, the ordinary sample can cover
 mostly the opening pan even when a different part of the image starts to move later. Also measure the pairs a
 pixel apart on which the leading track holds across both neighbours. If at least three such pairs form a proper

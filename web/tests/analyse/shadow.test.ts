@@ -9,7 +9,7 @@ import type { GateCard, Job, Read } from '../../src/gate/card.ts'
 import type { Track } from '../../src/record/track.ts'
 import type { Kind } from '../../src/source/index.ts'
 
-import { ANOTHER_KIND, F32_FRAME, gateShot, linkable, LONGEST, piecesOf, release, stageOf } from '../../src/analyse/shadow.ts'
+import { ANOTHER_KIND, F32_FRAME, gateShot, linkable, LONGEST, mayJoin, piecesOf, release, stageOf } from '../../src/analyse/shadow.ts'
 import { attemptBytes, RANGE } from '../../src/gate/attempt.ts'
 import { callsOf } from '../../src/gate/drag.ts'
 import { H, W } from '../../src/host.ts'
@@ -20,6 +20,23 @@ import { playOf, START } from '../../src/play/setting.ts'
 import { decide, DEFAULT } from '../../src/gate/policy.ts'
 import { engine } from '../../src/render/index.ts'
 import { recorder } from '../render/recorder.ts'
+
+it('keeps two near pans for evidence when three steps diverge at a corner', () => {
+  const pan = (steps: number[]): Track => {
+    const path = new Float64Array(9 * (steps.length + 1))
+    let x = 0
+    for (let n = 0; n <= steps.length; n++) {
+      path.set([1, 0, x, 0, 1, 0, 0, 0, 1], n * 9)
+      x += steps[n] ?? 0
+    }
+    return { model: 'translation', size: [H, W], frames: steps.length + 1, matrices: path, support: 0.025 }
+  }
+  const lead = pan(Array(16).fill(10))
+  const other = (third: number) => pan([10, 11, 9, 10, third, 10, ...Array(10).fill(10)])
+  expect(mayJoin(lead, other(10.99))).toBe(true)
+  expect(mayJoin(lead, other(11))).toBe(false)
+  expect(mayJoin(lead, lead)).toBe(true)
+})
 
 // (wire2) With the shadow off a viewer loads no module of it: the modules the owner's page and the analyst's worker
 // load by their static imports (a dynamic import is fetched only when it runs) hold none of the shadow's, which the

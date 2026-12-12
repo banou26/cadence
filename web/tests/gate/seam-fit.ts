@@ -1,4 +1,4 @@
-import { f32, H, unnormalized, W } from '../../src/host.ts'
+import { f32, H, unnormalized, W, WHITE } from '../../src/host.ts'
 
 // A small crop of the left side. The tested piece spans rows 64 to 127, safely inside the crop
 // through all seven steps and all three blurs. The neighbour's track takes x to x + offset.
@@ -30,7 +30,7 @@ export const pictures = ({ shift: [dx, dy], offset, tone, pattern }: Scene) => {
   return [picture(false), picture(true)] as const
 }
 
-const blur = (img: Uint16Array, sigma: number) => {
+const blur = (img: Uint16Array, sigma: number, tab: boolean) => {
   const r = Math.ceil(sigma * 3)
   const weights = Float32Array.from({ length: r * 2 + 1 }, (_, j) => Math.exp(-((j - r) ** 2) / (2 * sigma * sigma)))
   const total = weights.reduce((s, x) => s + x, 0)
@@ -44,7 +44,7 @@ const blur = (img: Uint16Array, sigma: number) => {
     }
     return sum / total
   })
-  const a = pass(pass(Float32Array.from(img, (v) => v / 257), 0), 1)
+  const a = pass(pass(Float32Array.from(img, (v) => tab ? Math.round(v / 257) * WHITE / 65535 : v / 257), 0), 1)
   return (x: number, y: number) => a[at(x, y)]!
 }
 
@@ -66,12 +66,12 @@ export const stepOf = (g: [number, number, number], b: XY, d: XY, tau: number) =
 }
 
 /** The reference search for one piece, with single precision pictures and sums. */
-export const fit = (scene: Scene) => {
+export const fit = (scene: Scene, tab = false) => {
   const [n, m] = pictures(scene)
   const count = 16 * 64
   const r = new Float32Array(count), gx = new Float32Array(count), gy = new Float32Array(count)
   const level = (sigma: number) => {
-    const own = blur(n, sigma), other = blur(m, sigma)
+    const own = blur(n, sigma, tab), other = blur(m, sigma, tab)
     return ([dx, dy]: XY, gradient = false) => {
       let cover = 0, sum = 0, square = 0, sx = 0, sy = 0
       for (let y = 64; y < 128; y++) for (let x = 0; x < 16; x++) {

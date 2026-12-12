@@ -1077,7 +1077,7 @@ const card = async (slots = 32, band?: number, costs?: Costs, drags = false, sea
   for (let n = 0; n < 12; n++) e.put(n, new Uint16Array(32))
   const before = buffers.length
   // (step 7) the cards of steps 4 to 6 make no `dragged` call; drag.test.ts holds those
-  const c = await gateOn(r.g, e, { band, ...(costs && { costs }), drags, seam })
+  const c = await gateOn(r.g, e, { band, ...(costs && { costs }), drags, seam: seam ? 'unsearched' : undefined })
   const results = buffers.slice(before).find((b) => b.size === resultsSize(seam))!
   const words = new Uint32Array(results.getMappedRange())
   return { ...r, e, c, words }
@@ -1124,9 +1124,15 @@ describe('the card on a made-up device', () => {
     set([true], true)
     await c.batch([{ ...first, shot: { ...first.shot } }])
     expect(seams).toBe(3)
-    set([true], false)
+    set([true], true)
+    await c.batch([first])
+    set([false], true)
+    await c.batch([{ ...first, tau: 0.02 }])
+    expect(seams).toBe(5)
+    set([false], false)
     expect((await c.batch([first]))[0]!.pieces).toEqual([])
-    expect(seams).toBe(3)
+    expect(seams).toBe(5)
+    await expect(c.batch([first, { ...first, tau: 0.02 }])).rejects.toThrow('one lead, base and noise level')
     expect(c.bytes).toBe(cardBytes({ timestamps: true, moving: 1, drags: false, seam: true }))
     expect(resultsSize(true)).toBeLessThan(3 * 1024 * 1024)
   })

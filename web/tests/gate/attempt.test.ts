@@ -5,7 +5,7 @@ import type { Costs, GateCard, Job, Read } from '../../src/gate/card.ts'
 import type { Track } from '../../src/record/track.ts'
 
 import { attempt, attemptBytes, framesOf, kindOf, lowOf, RANGE } from '../../src/gate/attempt.ts'
-import { BLOCK_DONE, callWordsAt, cardBytes, DETAIL, DONE, gateOn, holdWordsAt, MOST_HOLDS, MOST_OUTPUTS, RESULT_WORDS, RESULTS } from '../../src/gate/card.ts'
+import { BLOCK_DONE, callWordsAt, cardBytes, DETAIL, DONE, gateOn, holdWordsAt, MOST_HOLDS, MOST_OUTPUTS, RESULT_WORDS, resultsSize } from '../../src/gate/card.ts'
 import { carriedAt } from '../../src/gate/holds.ts'
 import { CALL_PASSES, CALL_RAN, callsOf, DETAIL_ROWS, MOST_CALLS } from '../../src/gate/drag.ts'
 import { PATCHES } from '../../src/gate/moved.ts'
@@ -490,6 +490,24 @@ describe('the card\'s own code on the made-up device', () => {
     expect([sets, setsDestroyed]).toEqual([1, 1])
   })
 
+  it('a failed seam pipeline leaves no card buffers and can be compiled again on the same device', async () => {
+    const r = recorder({ timestamps: true, rate: () => 1 })
+    const compile = r.device.createComputePipelineAsync
+    let tries = 0
+    r.device.createComputePipelineAsync = async (d) => {
+      if (d.label === 'seamRefine' && ++tries === 1) throw new Error('cannot make the seam pipeline')
+      return await compile(d)
+    }
+    const device = { g: r.g, source: 'reference' as const, table: new Float32Array(65536) }
+    const judge = () => attempt(device, shotOf(20), provider().frames, { fill: 'own', policy: DEFAULT })
+    const failed = await judge()
+    expect([failed.stage, failed.words, failed.verdict]).toEqual(['failed', 'cannot make the seam pipeline', 'repeat'])
+    expect(r.made.filter((x) => !x.destroyed)).toEqual([])
+    const retry = await judge()
+    expect([tries, retry.words]).toEqual([2, 'gate: the masks of output 0 of the batch covered 0 rows of 1080'])
+    expect(r.made.filter((x) => !x.destroyed)).toEqual([])
+  })
+
   it('a batch\'s map rejected (a lost device): \'failed\' with its words, the staging destroyed too', async () => {
     const r = recorder({ timestamps: true, rate: () => 1 })
     const createBuffer = r.device.createBuffer
@@ -659,7 +677,7 @@ describe('(step 8b) the bytes of an attempt before it runs', () => {
   // the made-up device: before each batch the results the card checks are written as its passes would leave them (every
   // output's passes whole, its frame's own where the card prepares it, as card.ts `batch` decides: a frame other than
   // the last one prepared; every proof and every call whole), so every batch runs, every proof is made
-  const judgedOn = async (source: 'reference' | 'tab', shot: MovedShot) => {
+  const judgedOn = async (source: 'reference' | 'tab', shot: MovedShot, fill?: Options['fill']) => {
     const r = recorder({ timestamps: true, rate: () => 1 })
     const made: { size: number, getMappedRange: () => ArrayBuffer }[] = []
     const create = r.device.createBuffer
@@ -671,7 +689,7 @@ describe('(step 8b) the bytes of an attempt before it runs', () => {
     const card: Make['card'] = async (g, e, opts) => {
       const from = made.length
       const c = await gateOn(g, e, opts)
-      const words = new Uint32Array(made.slice(from).find((b) => b.size === RESULTS * 4)!.getMappedRange())
+      const words = new Uint32Array(made.slice(from).find((b) => b.size === resultsSize(opts?.seam !== undefined))!.getMappedRange())
       let last: number | undefined
       const batch = c.batch
       c.batch = async (jobs) => {
@@ -697,7 +715,7 @@ describe('(step 8b) the bytes of an attempt before it runs', () => {
       for (let m = from; m < to; m++) store.put(m, source === 'tab' ? new Uint8Array(32) : new Uint16Array(32))
       return undefined
     } }
-    const a = await attempt(d, shot, frames, { make: { engine, card }, policy: DEFAULT })
+    const a = await attempt(d, shot, frames, { make: { engine, card }, policy: DEFAULT, fill })
     return { a, d, alive: r.made.filter((x) => !x.destroyed) }
   }
   for (const [name, shot] of kinds) {
@@ -713,6 +731,17 @@ describe('(step 8b) the bytes of an attempt before it runs', () => {
       })
     }
   }
+
+  it('an own-fill tab attempt includes the seam in its estimate before allocating the card', async () => {
+    const shot = kinds[2]![1]
+    const { a, d, alive } = await judgedOn('tab', shot, 'own')
+    const estimate = attemptBytes(d, shot, { fill: 'own' })
+    expect([a.stage, a.outputs.length]).toEqual(['judged', shot.instants.length])
+    expect(a.outputs.every((o) => o.read.pieces?.length === 0)).toBe(true)
+    expect(a.cost.bytes).toBe(estimate.bytes)
+    expect(a.cost.bytes - attemptBytes(d, shot).bytes).toBe(resultsSize(true) - resultsSize(false))
+    expect(alive).toEqual([])
+  })
 
   it('a range the provider gave up once the attempt was no longer wanted: \'left\', not unreadable; still wanted: unreadable', async () => {
     let want = true

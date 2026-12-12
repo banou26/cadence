@@ -523,7 +523,7 @@ export const cardBytes = (o: { timestamps: boolean, moving: number, proof?: { ta
  * batch or kept from the last batch of the same Shot that came back; when they are not on the card, or any pass of the
  * call did not run whole, the batch fails: a pair is never read as (0, 0). `drags` false (the tests of steps 4 to 6
  * only, which give no `k`): no detail and no call, and no Read carries `drag`; an attempt never sets it. */
-export const gateOn = async (g: Gpu, e: Engine, opt: { costs?: Costs, pace?: Pace, band?: number, repair?: Repair, proofs?: boolean, drags?: boolean, seam?: boolean } = {}) => {
+export const gateOn = async (g: Gpu, e: Engine, opt: { costs?: Costs, pace?: Pace, band?: number, repair?: Repair, proofs?: boolean, drags?: boolean, seam?: 'full' | 'unsearched' } = {}) => {
   const { device } = g
   if (!made.has(device)) made.set(device, new Map())
   const kept = made.get(device)!
@@ -546,12 +546,13 @@ export const gateOn = async (g: Gpu, e: Engine, opt: { costs?: Costs, pace?: Pac
   const mask = device.createBuffer({ size: W * H * 4, usage })
   // also the dilation's rows between a frame's follows and its outputs
   const sums = device.createBuffer({ size: W * H * 4, usage })
-  const results = device.createBuffer({ size: resultsSize(opt.seam), usage })
+  const results = device.createBuffer({ size: resultsSize(opt.seam !== undefined), usage })
   const params = device.createBuffer({ size: ENTRIES_MOST * ENTRY, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   const query = g.timestamps ? device.createQuerySet({ type: 'timestamp', count: 2 * PIECES }) : undefined
   const resolved = query && device.createBuffer({ size: 16 * PIECES, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC })
   const owned = [mask, sums, results, params, ...(resolved ? [resolved] : [])]
-  const seam = opt.seam ? await seamOn(device, e, params, results, ENTRY).catch((err) => {
+  const search = opt.seam === 'full'
+  const seam = opt.seam ? await seamOn(device, e, params, results, ENTRY, search).catch((err) => {
     owned.forEach((b) => b.destroy())
     query?.destroy()
     throw err
@@ -617,8 +618,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: { costs?: Costs, pace?: Pac
   // the source frame whose working values P holds, and the shot whose follows of it the follows word holds (the word
   // is of the shot's tracks, not of the frame alone): set only once a batch that made them has come back from the card
   // (a batch that throws, even while it is encoded, leaves them unknown)
-  let prepared: { n: number, shot: Shot } | undefined
-  let lastBands: Reading[] = []
+  let prepared: { n: number, shot: Shot, lead: number, base: number, tau: number, bands: Reading[] } | undefined
   // the proof the plane holds (its frame, shot and tag), set the same way
   let plane: { n: number, shot: Shot, tag: number } | undefined
   let tags = 0
@@ -678,6 +678,10 @@ export const gateOn = async (g: Gpu, e: Engine, opt: { costs?: Costs, pace?: Pac
     const others = othersOf(lead, moving)
     const base = outputs[0]!.base ?? 0
     const candidates = outputs.slice(0, MOST_OUTPUTS)
+    const tau = candidates[0]!.tau
+    if (seam && candidates.some((o) => o.tau !== tau || o.plan.leadTrack !== lead || (o.base ?? 0) !== base)) {
+      throw new Error('gate: the seams of a batch need one lead, base and noise level')
+    }
     const reads = candidates.map((o) => ({ n: o.plan.n, carried: opt.proofs !== false && carriedAt(shot, o.plan) }))
     // (step 7) the outputs' places, and where a `dragged` call closes: at k when k - 2 and k - 1 are of one source frame
     // and k of another (ev:561-562), the frames of outputs before the batch read from the ring (unknown: the batch fails)
@@ -745,7 +749,8 @@ export const gateOn = async (g: Gpu, e: Engine, opt: { costs?: Costs, pace?: Pac
     const written = new Set<number>()
     let at: At = { unit: 0, y0: 0 }
     let data: ArrayBuffer | undefined
-    const previous = was?.shot === shot && was.n === base + outputs[0]!.plan.n ? lastBands : []
+    const previous = was?.shot === shot && was.n === base + outputs[0]!.plan.n
+      && was.lead === lead && was.base === base && was.tau === tau ? was.bands : []
     let fills: Fill[][] = [], pairs: Pair[] = [], readings = previous
     const words = new Uint32Array(ENTRIES_MOST * ENTRY / 4)
     const floats = new Float32Array(words.buffer)
@@ -1033,7 +1038,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: { costs?: Costs, pace?: Pac
         stats.longestOf[kind] = Math.max(stats.longestOf[kind] ?? 0, ms)
       })
       if (end && measuring) {
-        readings = [...previous, ...readBands(pairs, new Float32Array(got, stampBytes, readBytes / 4), false)]
+        readings = [...previous, ...readBands(pairs, new Float32Array(got, stampBytes, readBytes / 4), search)]
       } else if (end) {
         data = got.slice(stampBytes, stampBytes + readBytes)
         if (seam) {
@@ -1091,8 +1096,8 @@ export const gateOn = async (g: Gpu, e: Engine, opt: { costs?: Costs, pace?: Pac
       if (w[6] !== H) fail(`the plane covered ${w[6]} rows of ${H}`)
       if (w[7] !== 0) fail(`${w[7]} words read before their pass wrote them`)
     }
-    prepared = { n: base + outputs[count - 1]!.plan.n, shot }
-    lastBands = readings.filter((b) => b.n === outputs[count - 1]!.plan.n)
+    const final = outputs[count - 1]!.plan.n
+    prepared = { n: base + final, shot, lead, base, tau, bands: readings.filter((b) => b.n === final) }
     const madeLast = jobs.at(-1)
     plane = madeLast !== undefined ? { n: list[madeLast]!.n, shot, tag: tagOf.get(madeLast)! } : wasPlane
     if (jobs.length) dirty = false

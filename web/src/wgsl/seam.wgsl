@@ -10,14 +10,14 @@ struct Seam {
 @group(0) @binding(11) var<uniform> seam: Seam;
 @group(0) @binding(12) var<storage, read_write> bands: array<vec4f>;
 
-const SEAM_RADIUS: i32 = 3;
+override SEAM_RADIUS: i32 = 3;
 
 fn lumaAt(x: i32, y: i32) -> f32 {
   var value: vec3f;
   if (REFERENCE) {
     value = vec3f(textureLoad(store, vec2i(cx(x), cy(y)), seam.which.y, 0).rgb) / 65535.0;
   } else {
-    value = texel(seam.which.y, x, y) * colour.display;
+    value = texel(seam.which.y, x, y);
   }
   return ((value.r + value.g + value.b) / 3.0) * 255.0;
 }
@@ -80,8 +80,8 @@ fn seamSample(p: vec2i, shift: vec2f, level: u32) -> vec2f {
   return vec2f(mix(top, bottom, t.y), 1.0);
 }
 
-var<workgroup> seamSums: array<vec2f, 256>;
-fn seamSum(l: u32, v: vec2f) -> vec2f {
+var<workgroup> seamSums: array<vec4f, 256>;
+fn seamSum(l: u32, v: vec4f) -> vec4f {
   seamSums[l] = v;
   workgroupBarrier();
   for (var k = 128u; k > 0u; k >>= 1u) {
@@ -105,12 +105,146 @@ fn seamMismatch(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_i
     residual[j] = read.x - sideN[u32(p.y) * W + u32(p.x)].x;
     w[j] = read.y;
   }
-  let total = seamSum(l, vec2f(dot(w, residual), dot(w, vec4f(1.0))));
+  let total = seamSum(l, vec4f(dot(w, residual), dot(w, vec4f(1.0)), 0.0, 0.0));
   let count = max(total.y, 1.0);
   let diff = abs(residual - total.x / count);
-  let miss = seamSum(l, vec2f(dot(w, diff), 0.0)).x / count;
+  let miss = seamSum(l, vec4f(dot(w, diff), 0.0, 0.0, 0.0)).x / count;
   if (l == 0u) {
     let k = seam.which.w + group.x;
-    bands[k] = vec4f(miss, -1.0, total.y, f32(k + 1u));
+    let stamp = f32(k + 1u);
+    bands[k] = vec4f(miss, -1.0, total.y, select(stamp, -stamp, SEAM_RADIUS == 9));
+  }
+}
+
+const SHIFTS = 169u;
+const NO_SCORE = 1e30;
+fn seamShift(i: u32) -> vec2f {
+  return vec2f(f32(i % 13u), f32(i / 13u)) - 6.0;
+}
+
+// The blurs are finished. Reuse dst for the 13 by 13 scores, x varying fastest.
+@compute @workgroup_size(256)
+fn seamSearch(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) l: u32) {
+  let d = seamShift(group.y);
+  var v = vec3f(0.0);
+  for (var j = 0u; j < 4u; j++) {
+    let p = seamPoint(group.x, j * 256u + l);
+    let read = seamSample(p, d, 2u);
+    let r = read.x - sideN[u32(p.y) * W + u32(p.x)].z;
+    v += read.y * vec3f(r * r, r, 1.0);
+  }
+  let total = seamSum(l, vec4f(v, 0.0));
+  if (l == 0u) {
+    let means = total.xy / max(total.z, 1.0);
+    let score = (means.x - means.y * means.y) * (1.0 + 0.01 * dot(d, d));
+    let stamp = f32(seam.which.w + group.x + 1u);
+    dst[group.x * SHIFTS + group.y] = vec4f(select(NO_SCORE, score, total.z >= 512.0), stamp, 0.0, 0.0);
+  }
+}
+
+// Keep the first minimum even when the scores are equal. An unwritten score invalidates the piece.
+fn seamBest(piece: u32, l: u32) -> vec4f {
+  var v = vec4f(NO_SCORE, f32(l), 0.0, 0.0);
+  if (l < SHIFTS) {
+    let score = dst[piece * SHIFTS + l];
+    v.x = score.x;
+    v.z = select(0.0, 1.0, score.y != f32(seam.which.w + piece + 1u));
+  }
+  seamSums[l] = v;
+  workgroupBarrier();
+  for (var k = 128u; k > 0u; k >>= 1u) {
+    if (l < k) {
+      let a = seamSums[l];
+      let b = seamSums[l + k];
+      let take = b.x < a.x || (b.x == a.x && b.y < a.y);
+      seamSums[l] = vec4f(select(a.xy, b.xy, take), a.z + b.z, 0.0);
+    }
+    workgroupBarrier();
+  }
+  let best = seamSums[0];
+  workgroupBarrier();
+  return best;
+}
+
+fn seamGradient(p: vec2i, level: u32) -> vec2f {
+  let x = u32(p.x);
+  let y = u32(p.y);
+  let gx = sideN[y * W + u32(cx(p.x + 1))][level] - sideN[y * W + u32(cx(p.x - 1))][level];
+  let gy = sideN[u32(cy(p.y + 1)) * W + x][level] - sideN[u32(cy(p.y - 1)) * W + x][level];
+  return vec2f(gx, gy) * 0.5;
+}
+
+// Principal directions of the symmetric 2 by 2 tensor (xx, xy, yy). Use the longer of the two
+// expressions for the major direction so a diagonal or nearly diagonal tensor is well conditioned.
+fn seamStep(g: vec3f, b: vec2f, d: vec2f) -> vec3f {
+  let diag = g.x - g.z;
+  let off = 2.0 * g.y;
+  let radius = length(vec2f(diag, off));
+  var high = vec2f(1.0, 0.0);
+  if (radius > 0.0) {
+    high = normalize(select(vec2f(off, radius - diag), vec2f(radius + diag, off), diag >= 0.0));
+  }
+  let axes = mat2x2f(high, vec2f(-high.y, high.x));
+  let lam = 0.5 * (vec2f(g.x + g.z) + vec2f(radius, -radius));
+  let keep = lam > vec2f(max(1e-6, 1e-3 * lam.x));
+  let coef = select(vec2f(0.0), (transpose(axes) * b) / max(lam, vec2f(1e-9)), keep);
+  let next = d - clamp(axes * coef, vec2f(-2.0), vec2f(2.0));
+  let trusted = lam > vec2f(200.0 * seam.fit.x * seam.fit.x);
+  let projection = select(vec2f(0.0), transpose(axes) * next, trusted);
+  return vec3f(next, select(-1.0, length(projection), any(trusted)));
+}
+
+var<workgroup> seamRight: array<vec2f, 256>;
+
+// Three steps at sigma 1.5, then four at 0.7. The gradient stays on frame n, and the three means
+// use exactly the samples that are still inside m at this shift.
+@compute @workgroup_size(256)
+fn seamRefine(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) l: u32) {
+  let best = seamBest(group.x, l);
+  var d = seamShift(u32(best.y));
+  var reading = -1.0;
+  for (var step = 0u; step < 7u; step++) {
+    let level = select(0u, 1u, step < 3u);
+    var v: array<vec4f, 4>;
+    var sum = vec4f(0.0);
+    for (var j = 0u; j < 4u; j++) {
+      let p = seamPoint(group.x, j * 256u + l);
+      let read = seamSample(p, d, level);
+      let r = read.x - sideN[u32(p.y) * W + u32(p.x)][level];
+      v[j] = vec4f(seamGradient(p, level), r, read.y);
+      sum += v[j] * read.y;
+    }
+    let total = seamSum(l, sum);
+    let mean = total.xyz / max(1.0, total.w);
+    var g = vec3f(0.0);
+    var b = vec2f(0.0);
+    for (var j = 0u; j < 4u; j++) {
+      let q = v[j].xyz - mean;
+      g += v[j].w * q.xxy * q.xyy;
+      b += v[j].w * q.xy * q.z;
+    }
+    seamSums[l] = vec4f(g, 0.0);
+    seamRight[l] = b;
+    workgroupBarrier();
+    for (var k = 128u; k > 0u; k >>= 1u) {
+      if (l < k) {
+        seamSums[l] += seamSums[l + k];
+        seamRight[l] += seamRight[l + k];
+      }
+      workgroupBarrier();
+    }
+    let fit = seamStep(seamSums[0].xyz, seamRight[0], d);
+    workgroupBarrier();
+    d = fit.xy;
+    reading = fit.z;
+  }
+  if (l == 0u) {
+    let k = seam.which.w + group.x;
+    let result = bands[k];
+    let stamp = f32(k + 1u);
+    if (result.w == -stamp && best.z == 0.0) {
+      let seen = best.x < NO_SCORE && result.z >= 512.0;
+      bands[k] = vec4f(result.x, select(-1.0, reading, seen), result.z, stamp);
+    }
   }
 }

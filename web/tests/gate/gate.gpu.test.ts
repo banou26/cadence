@@ -13,6 +13,7 @@ import { NEAR32 } from '../../src/render/host.ts'
 import { nearest } from '../../src/record/timeline.ts'
 import { rig, writeResult } from '../rig.ts'
 import { EDGE_SHOTS, haveCase } from '../cases.ts'
+import { fit, scenes } from './seam-fit.ts'
 import { REAL_GOLDEN, realInputs, realOf } from './policy-real.ts'
 import { DRAGGED, JUDGED } from '../../src/gate/moved.ts'
 import { flipLine, NEAR } from './drag-compare.ts'
@@ -98,8 +99,24 @@ it.for(['default', 'low-power'] as const)('a filled strip read once across batch
     expect(read.bare).toEqual([0, 0, 0])
     expect(read.pieces).toEqual(Array.from({ length: i ? 17 : 0 }, (_, j) => ({
       m: 1, side: 0, start: Math.min(1016, j * 64), depth: i === 1 ? 8 : 12,
-      reading: null, mismatch: 0, searched: false,
+      reading: null, mismatch: 0, searched: true,
     })))
+  }
+})
+
+it.for(['default', 'low-power'] as const)('known shifts at the seam on %s', { timeout: 300_000 }, async (power) => {
+  for (const source of ['reference', 'tab'] as const) {
+    const r = await page.evaluate(([p, s]) => window.gate.seamPatterns(p, s), [power, source] as const)
+    expect(r.uncaptured).toEqual([])
+    expect(r.fits.length).toBe(scenes.length)
+    for (const [i, got] of r.fits.entries()) {
+      const expected = fit(scenes[i]!, source === 'tab')
+      const where = `${source} scene ${i}`
+      expect([got.searched, got.cover], where).toEqual([true, expected.cover])
+      expect(Math.abs(got.mismatch - expected.mismatch), where).toBeLessThan(0.01)
+      expect(got.reading === null, where).toBe(expected.reading === null)
+      if (expected.reading !== null) expect(Math.abs(got.reading! - expected.reading), where).toBeLessThan(0.05)
+    }
   }
 })
 
@@ -116,14 +133,21 @@ describe.skipIf(!EDGE_SHOTS.some(([set, n]) => haveCase(set, n))).for(['default'
     expect(reads.filter((x) => x.fault)).toEqual([])
     expect(reads.map((x) => x.read.bare)).toEqual(inputs.map((o) => o.edge!.bare))
     const pairs = new Set<string>()
-    let worst = 0
+    let worst = 0, shift = 0
     for (const { k, t, read } of reads) {
       const pieces = reference['level-free'].edges[k]!.pieces
       const which = (p: typeof pieces[number]) => [p.m, p.side, p.start, p.depth]
       expect(read.pieces?.map(which), `reach at ${t}`).toEqual(pieces.map(which))
       read.pieces!.forEach((p, i) => {
         pairs.add(`${nearest(t, count)}/${p.m}/${p.side}`)
-        expect([p.searched, p.reading]).toEqual([false, null])
+        const want = pieces[i]!.reading
+        expect(p.searched).toBe(true)
+        expect(p.reading === null, `reading at ${t}, piece ${i}`).toBe(want === null)
+        if (want !== null) {
+          const error = Math.abs(p.reading! - want)
+          expect(error, `shift at ${t}, piece ${i}`).toBeLessThanOrEqual(0.050000001)
+          shift = Math.max(shift, error)
+        }
         const difference = Math.abs(p.mismatch - pieces[i]!.mismatch)
         expect(difference, `mismatch at ${t}, piece ${i}`).toBeLessThanOrEqual(0.010000001)
         worst = Math.max(worst, difference)
@@ -139,17 +163,22 @@ describe.skipIf(!EDGE_SHOTS.some(([set, n]) => haveCase(set, n))).for(['default'
       bare: o.edge!.bare, pieces: o.edge!.pieces.map((p) => ({ ...p, reading: null, searched: false })),
     } }))
     const withSeams = measured.map((o, k) => ({ ...o, edge: { ...o.edge, pieces: reads[k]!.read.pieces! } }))
+    const withoutSearch = withSeams.map((o) => ({ ...o, edge: {
+      bare: o.edge.bare, pieces: o.edge.pieces.map((p) => ({ ...p, reading: null, searched: false })),
+    } }))
     for (const edgeDeep of [5, 8, 12]) {
       const policy = { ...DEFAULT, edgeDeep }
       const want = decide({ count, tau }, bare, policy), got = decide({ count, tau }, measured, policy)
       const summary = (d: typeof want) => [d.verdict, d.why, d.held.map((h) => [h.k, h.check, h.why])]
       expect(summary(got), `${edgeDeep} px`).toEqual(summary(want))
-      const cheap = decide({ count, tau }, unsearched, policy), joined = decide({ count, tau }, withSeams, policy)
+      const cheap = decide({ count, tau }, unsearched, policy), unfit = decide({ count, tau }, withoutSearch, policy)
+      const full = decide({ count, tau }, inputs, policy), joined = decide({ count, tau }, withSeams, policy)
       const decisions = (d: typeof want) => [d.verdict, d.why, d.held.map((h) => [h.k, h.check])]
-      expect(decisions(joined), `seams at ${edgeDeep} px`).toEqual(decisions(cheap))
+      expect(decisions(unfit), `mismatches at ${edgeDeep} px`).toEqual(decisions(cheap))
+      expect(decisions(joined), `seams at ${edgeDeep} px`).toEqual(decisions(full))
       if (edgeDeep === DEFAULT.edgeDeep) expect([r.verdict, r.why, r.held]).toEqual(summary(joined))
     }
-    console.log(`open edge ${name} on ${power}, ${cost.outputs} outputs, ${r.pairs} bands, mismatch within ${worst.toFixed(3)}, ${(cost.submits / cost.outputs).toFixed(3)} submits per output, ${(cost.cardMs / count).toFixed(2)} ms per frame, longest wait ${cost.longestWall.toFixed(2)} ms`)
+    console.log(`open edge ${name} on ${power}, ${cost.outputs} outputs, ${r.pairs} bands, mismatch within ${worst.toFixed(3)}, shift within ${shift.toFixed(4)} px, ${(cost.submits / cost.outputs).toFixed(3)} submits per output, ${(cost.cardMs / count).toFixed(2)} ms per frame, longest wait ${cost.longestWall.toFixed(2)} ms`)
     if (power === 'low-power') expect(cost.longestWall).toBeLessThan(100)
   })
 })

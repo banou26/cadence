@@ -122,6 +122,8 @@ export type Options = {
   rules?: Rules
   /** How the renderer fills thin strips. Older measurements use the neighbouring frames. */
   fill?: Moved['fill']
+  /** With own fill, run the whole search unless explicitly measuring the mismatch alone. */
+  seam?: 'full' | 'unsearched'
   /** judge by this policy (policy.ts `decide`) instead of `rules` */
   policy?: Policy
   /** false: every output scored (measurement; never in play). Under a policy the decision is still the stopped one: the
@@ -260,7 +262,7 @@ export const attempt = async (d: Device, shot: MovedShot, frames: Frames, opt: O
       e = await make.engine(d.g, d.source, d.table, opt.slots)
       if (d.source === 'tab') e.setColour(d.repair)
       card = await make.card(d.g, e, {
-        costs: opt.costs, seam: moved.measureEdge, band: opt.card?.band, proofs: opt.card?.proofs, repair: d.repair,
+        costs: opt.costs, seam: moved.measureEdge ? opt.seam ?? 'full' : undefined, band: opt.card?.band, proofs: opt.card?.proofs, repair: d.repair,
         pace: async () => {
           ask()
           try {

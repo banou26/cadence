@@ -10,11 +10,11 @@ import seam from '../wgsl/seam.wgsl?raw'
 import { areasOf, gaussian, PIECES_PER_SIDE, startsOf } from './seam.ts'
 
 const BYTES = 240
-const entries = ['seamAcross', 'seamDown', 'seamMismatch'] as const
+const entries = ['seamAcross', 'seamDown', 'seamMismatch', 'seamSearch', 'seamRefine'] as const
 const kernels = [0.7, 1.5, 3].map(gaussian)
 const weights = Float32Array.from({ length: 40 }, (_, i) => kernels[i % 4]?.[i >> 2] ?? 0)
 
-const make = async (device: GPUDevice, reference: boolean) => {
+const make = async (device: GPUDevice, reference: boolean, search: boolean) => {
   const module = device.createShaderModule({ label: 'seam', code: [arithmetic, render, seam].join('\n') })
   const messages = (await module.getCompilationInfo()).messages.filter((m) => m.type !== 'info')
   if (messages.length) throw new Error(`seam.wgsl: ${messages.map((m) => `${m.type} ${m.lineNum}:${m.linePos} ${m.message}`).join('; ')}`)
@@ -28,8 +28,8 @@ const make = async (device: GPUDevice, reference: boolean) => {
     ],
   })
   const common = device.createPipelineLayout({ bindGroupLayouts: [layout] })
-  const pipes = await Promise.all(entries.map((entryPoint) => device.createComputePipelineAsync({
-    label: entryPoint, layout: common, compute: { module, entryPoint, constants: { REFERENCE: Number(reference) } },
+  const pipes = await Promise.all(entries.slice(0, search ? entries.length : 3).map((entryPoint) => device.createComputePipelineAsync({
+    label: entryPoint, layout: common, compute: { module, entryPoint, constants: { REFERENCE: Number(reference), SEAM_RADIUS: search ? 9 : 3 } },
   })))
   return { layout, pipes }
 }
@@ -37,15 +37,16 @@ const made = new WeakMap<GPUDevice, Map<string, ReturnType<typeof make>>>()
 
 /** A seam pass borrows the engine's temporary pictures after the batch. The store, the frame prepared
  * for the next batch and the proof and detail buffers remain untouched. Two uniform entries per pair. */
-export const seamOn = async (device: GPUDevice, e: Engine, params: GPUBuffer, results: GPUBuffer, stride: number) => {
+export const seamOn = async (device: GPUDevice, e: Engine, params: GPUBuffer, results: GPUBuffer, stride: number, search: boolean) => {
   if (!made.has(device)) made.set(device, new Map())
   const kept = made.get(device)!
-  if (!kept.has(e.source)) {
-    const p = make(device, e.source === 'reference')
-    p.catch(() => kept.delete(e.source))
-    kept.set(e.source, p)
+  const key = `${e.source} ${search}`
+  if (!kept.has(key)) {
+    const p = make(device, e.source === 'reference', search)
+    p.catch(() => kept.delete(key))
+    kept.set(key, p)
   }
-  const { layout, pipes } = await kept.get(e.source)!
+  const { layout, pipes } = await kept.get(key)!
   const b = e.sides
   const group = device.createBindGroup({
     layout, entries: [
@@ -59,7 +60,7 @@ export const seamOn = async (device: GPUDevice, e: Engine, params: GPUBuffer, re
     words: Uint32Array, entry: () => number) => {
     const { n, m, side } = pair
     const a = readingOf(track, m, matrixOf(track, n))
-    const { own, other } = areasOf(side, a, false)
+    const { own, other } = areasOf(side, a, search)
     const move = moveOf(a)
     const floats = new Float32Array(words.buffer)
     const blur = (area: Area, which: number, layer: number) => {
@@ -70,13 +71,20 @@ export const seamOn = async (device: GPUDevice, e: Engine, params: GPUBuffer, re
       floats.set(weights, at + 20)
       pass.setPipeline(pipes[0]!)
       pass.setBindGroup(0, group, [offset])
-      pass.dispatchWorkgroups(Math.ceil(area[2] / 16), Math.ceil((area[3] + 6) / 16))
+      pass.dispatchWorkgroups(Math.ceil(area[2] / 16), Math.ceil((area[3] + (search ? 18 : 6)) / 16))
       pass.setPipeline(pipes[1]!)
       pass.dispatchWorkgroups(Math.ceil(area[2] / 16), Math.ceil(area[3] / 16))
     }
     blur(own, 0, e.layerOf(base + n))
     blur(other, 1, e.layerOf(base + m))
+    const count = startsOf(side).length
     pass.setPipeline(pipes[2]!)
-    pass.dispatchWorkgroups(startsOf(side).length)
+    pass.dispatchWorkgroups(count)
+    if (search) {
+      pass.setPipeline(pipes[3]!)
+      pass.dispatchWorkgroups(count, 169)
+      pass.setPipeline(pipes[4]!)
+      pass.dispatchWorkgroups(count)
+    }
   }
 }

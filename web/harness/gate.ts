@@ -10,6 +10,10 @@ import { open } from '../src/device.ts'
 import { attempt } from '../src/gate/attempt.ts'
 import { DEFAULT } from '../src/gate/policy.ts'
 import { gateOn, MASK, windowMost } from '../src/gate/card.ts'
+import { BAND_WORDS, readBands } from '../src/gate/seam.ts'
+import { seamOn } from '../src/gate/seam-card.ts'
+import { repairOf } from '../src/source/host.ts'
+import { HEIGHT, pictures, scenes, WIDTH } from '../tests/gate/seam-fit.ts'
 import { HOLDS, movingOf } from '../src/gate/follows.ts'
 import { H, W } from '../src/host.ts'
 import { planOf } from '../src/render/host.ts'
@@ -408,12 +412,59 @@ export const bareStrips = async (power: Power) => {
   return { results, uncaptured: [...g.uncaptured] }
 }
 
+/** Known shifts on the left side, with and without a change in tone. Compare the second piece,
+ * wholly inside the made-up crop, through both the reference and the tab's colour path. */
+export const seamPatterns = async (power: Power, source: 'reference' | 'tab') => {
+  const { g, table } = await onCard(power)
+  const { device } = g
+  const e = await engine(g, source, table, 1)
+  const params = e.buffer(512, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST), results = e.buffer(BAND_WORDS * 4)
+  try {
+    const draw = await seamOn(device, e, params, results, 256, true)
+    if (source === 'tab') e.setColour(repairOf({ format: 'I420', matrix: 'bt709' }))
+    const frame = source === 'tab' ? new Uint8Array(W * H * 4) : new Uint16Array(W * H * 4)
+    const pair = { n: 0, m: 1, side: 0 as const }
+    const fits = []
+    for (const scene of scenes) {
+      for (const [m, pic] of pictures(scene).entries()) {
+        for (let y = 0; y < HEIGHT; y++) for (let x = 0; x < WIDTH; x++) {
+          const v = pic[y * WIDTH + x]!
+          const p = 4 * (y * W + x)
+          frame.fill(source === 'tab' ? Math.round(v / 257) : v, p, p + 3)
+        }
+        e.put(m, frame)
+      }
+      const track: Track = {
+        model: 'translation', size: [H, W], frames: 2, support: 1,
+        matrices: Float64Array.from([1, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0, scene.offset, 0, 1, 0, 0, 0, 1]),
+      }
+      const enc = device.createCommandEncoder()
+      enc.clearBuffer(results)
+      const pass = enc.beginComputePass()
+      const words = new Uint32Array(128)
+      let entry = 0
+      draw(pass, pair, 0, track, scene.tau / 255, 0, words, () => entry++)
+      pass.end()
+      device.queue.writeBuffer(params, 0, words)
+      device.queue.submit([enc.finish()])
+      const values = new Float32Array((await wordsOf(device, results, BAND_WORDS)).buffer)
+      const piece = readBands([pair], values, true)[0]!.pieces[1]!
+      fits.push({ ...piece, cover: values[6]! })
+    }
+    return { fits, uncaptured: [...g.uncaptured] }
+  } finally {
+    params.destroy()
+    results.destroy()
+    e.destroy()
+  }
+}
+
 /** Two batches on frame zero, both supplied by the same neighbour. The second should reuse the band
  * without damaging either the prepared frame or the masks. */
 export const seamStrips = async (power: Power) => {
   const { g, costs } = await onCard(power)
   const { e, card } = await madeOn(power)
-  const reading = await gateOn(g, e, { drags: false, costs, seam: true })
+  const reading = await gateOn(g, e, { drags: false, costs, seam: 'full' })
   try {
     e.forget()
     const black = new Uint16Array(W * H * 4)
@@ -440,6 +491,6 @@ export const seamStrips = async (power: Power) => {
 }
 
 declare global {
-  interface Window { gate: { gateCase: typeof gateCase, attemptCase: typeof attemptCase, edgeCase: typeof edgeCase, madeUp: typeof madeUp, bareStrips: typeof bareStrips, seamStrips: typeof seamStrips } }
+  interface Window { gate: { gateCase: typeof gateCase, attemptCase: typeof attemptCase, edgeCase: typeof edgeCase, madeUp: typeof madeUp, bareStrips: typeof bareStrips, seamStrips: typeof seamStrips, seamPatterns: typeof seamPatterns } }
 }
-window.gate = { gateCase, attemptCase, edgeCase, madeUp, bareStrips, seamStrips }
+window.gate = { gateCase, attemptCase, edgeCase, madeUp, bareStrips, seamStrips, seamPatterns }

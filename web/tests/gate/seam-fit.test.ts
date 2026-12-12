@@ -16,7 +16,7 @@ describe('the shift of a piece of the edge', () => {
   })
 
   it('finds a shift within a quarter pixel, removes tone and refuses weak directions or too little overlap', () => {
-    const a = scenes.map(fit)
+    const a = scenes.map((s) => fit(s))
     for (const i of [0, 1, 2, 3]) {
       const [x, y] = scenes[i]!.shift
       expect(Math.hypot(a[i]!.d[0] - x, a[i]!.d[1] - y)).toBeLessThan(0.25)

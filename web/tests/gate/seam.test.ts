@@ -86,6 +86,20 @@ describe('the side of m placed against n', () => {
     }
   })
 
+  it('a full search must finish every piece and can only return a shift with half the piece covered', () => {
+    const p = [{ n: 4, m: 3, side: 1 as const }]
+    const words = new Float32Array(30 * 4)
+    for (let j = 0; j < 17; j++) words.set([3.7894, 1.07896, 512, j + 1], 4 * j)
+    expect(readBands(p, words, true)[0]!.pieces[0]).toEqual({ reading: 1.079, mismatch: 3.789, searched: true })
+    expect(() => readBands(p, words, false)).toThrow('reading')
+    words[2] = 511
+    expect(() => readBands(p, words, true)).toThrow('reading')
+    words[1] = -1
+    expect(readBands(p, words, true)[0]!.pieces[0]!.reading).toBeNull()
+    words[4 * 16 + 3] = -17
+    expect(() => readBands(p, words, true)).toThrow('piece 16 unwritten')
+  })
+
   it('takes out a change in tone even under half cover, counting only sample centres inside', () => {
     const mismatch = (d: number[], n: number) => {
       const mean = d.slice(0, n).reduce((a, b) => a + b, 0) / Math.max(1, n)

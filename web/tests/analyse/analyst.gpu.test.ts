@@ -47,6 +47,27 @@ const dump = () => page.evaluate(() => (window as unknown as { cadence: { storeD
 // the play head held 208 s in, just before shot 40 (5107, moved), while the analyst reads ahead
 const FROM = 208_000
 
+it.skipIf(!have || !existsSync(join(GOLDEN, 'yn.mkv')))('from the video alone, an entry measured in the tab reaches playback and the next opening', { timeout: 200_000 }, async () => {
+  const plan = { file: 'yn.mkv', local: true, player: 'grow', store: true, untilEntry: 132, pause: 60_000, seconds: 10, measured: true }
+  const first = await run({ ...plan, clear: true })
+  const again = await run(plan)
+  writeResult('local-openings.json', { first, again })
+  for (const r of [first, again]) {
+    expect(r.failures).toEqual({})
+    expect(r.analyst.stats).toMatchObject({ local: true, uncaptured: [] })
+    expect(r.entries.find((s) => s.a === 132)).toMatchObject({ b: 239, verdict: 'moved' })
+    expect(r.player!.final).toMatchObject({ native: true, local: true, errors: [], totals: { late: 0, dropped: 0 } })
+    expect(r.player!.final.convertedAt).toContain(132)
+  }
+  const measured = parse(first.measured!).shots.find((s) => s.frames[0] === 132)
+  expect(measured?.moved?.readings?.outputs).toHaveLength(measured!.outputs)
+  expect(first.opened?.kept).toBe(0)
+  expect(again.entries.find((s) => s.a === 132)?.kept).toBe(true)
+  const saved = await dump()
+  const shot = parse(saved[0]!.record).shots.find((s) => s.frames[0] === 132)
+  expect(shot).toEqual(measured)
+})
+
 describe.skipIf(!have)('the store, in this Chrome\'s IndexedDB', () => {
   it('another analysis of the file deleted at open, another file kept, entries at once both kept, an overlap refused', async () => {
     const r = await page.evaluate(() => (window as unknown as { cadence: { storeRules: () => Promise<Record<string, unknown>> } }).cadence.storeRules())

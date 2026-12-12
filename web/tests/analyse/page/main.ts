@@ -18,6 +18,8 @@ import { initial, joined } from './record.ts'
 
 type Plan = {
   power?: Power
+  /** Give both workers only the video. Fetch no record, including for the test clock. */
+  local?: boolean
   native?: boolean
   survey?: boolean
   /** the file and its oracle under /golden/ */
@@ -82,6 +84,8 @@ type Plan = {
   measured?: boolean
   /** End the wait before Play once every frame is accounted for, including kept entries. */
   untilDone?: boolean
+  /** End the wait when an entry for this shot start has arrived. */
+  untilEntry?: number
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -91,7 +95,8 @@ const r3 = (x: number) => Math.round(x * 1000) / 1000
 export const aheadRun = async (plan: Plan) => {
   const t0 = epoch()
   const file = `/golden/${plan.file ?? 'ep.mkv'}`
-  let oracle = await (await fetch(`/golden/${plan.oracle ?? 'oracle-ep.json'}`)).text()
+  if (plan.local && (plan.join || plan.inject || plan.survey)) throw new Error('a local run takes the video alone')
+  let oracle = plan.local ? '' : await (await fetch(`/golden/${plan.oracle ?? 'oracle-ep.json'}`)).text()
   if (plan.join) oracle = joined(oracle, plan.join)
   if (plan.clear) await new Promise((r) => { const q = indexedDB.deleteDatabase('cadence'); q.onsuccess = q.onerror = r })
   const entries: { i: number, a: number, b: number, verdict: string, posted: number, kept?: boolean }[] = []
@@ -109,12 +114,17 @@ export const aheadRun = async (plan: Plan) => {
   const pwait = new Map<number, (m: POut) => void>()
   let pid = 0
   let playerOpened = false
+  let playerDuration = Infinity
   if (plan.player) {
     player = new Worker(new URL('../../../src/play/worker-entry.ts', import.meta.url), { type: 'module' })
     player.onmessage = (e: MessageEvent<POut>) => {
       const m = e.data
       if (m.type === 'error') pFailure = m.message
-      if (m.type === 'opened') playerOpened = true
+      if (m.type === 'opened') {
+        playerOpened = true
+        playerDuration = m.duration
+        if (plan.local && !m.local) pFailure = 'the player did not accept the local decode'
+      }
       if (m.type === 'index' && !plan.ownIndex) analyst?.postMessage({ type: 'index', index: m.index } satisfies AIn)
       if (m.type === 'stats') {
         if (m.id !== undefined) { pwait.get(m.id)?.(m); pwait.delete(m.id) }
@@ -129,9 +139,9 @@ export const aheadRun = async (plan: Plan) => {
     el.height = H
     document.body.append(el)
     const canvas = plan.canvas === false ? undefined : el.transferControlToOffscreen()
-    const record = plan.player === 'grow' ? initial(oracle) : await (await fetch(`/golden/${plan.player}`)).text()
+    const record = plan.local ? undefined : plan.player === 'grow' ? initial(oracle) : await (await fetch(`/golden/${plan.player}`)).text()
     if (channel) psend({ type: 'yield', port: channel.port1 }, [channel.port1])
-    psend({ type: 'open', url: file, record, canvas, power: plan.power, native: plan.native, every: plan.every ?? 500, capture: plan.capture, rate: plan.rate, tune: plan.ptune, hold: !plan.noAnalyst && !plan.noHold, ...(plan.yield !== 'none' && plan.yield && { yields: plan.yield }) }, canvas ? [canvas] : [])
+    psend({ type: 'open', url: file, record, canvas, power: plan.power, local: plan.local, native: plan.native, every: plan.every ?? 500, capture: plan.capture, rate: plan.rate, tune: plan.ptune, hold: !plan.noAnalyst && !plan.noHold, ...(plan.yield !== 'none' && plan.yield && { yields: plan.yield }) }, canvas ? [canvas] : [])
   }
   const pask = (m: { type: 'stats' | 'close' }) => new Promise<POut>((resolve) => { const n = ++pid; pwait.set(n, resolve); player!.postMessage({ ...m, id: n }) })
 
@@ -160,7 +170,7 @@ export const aheadRun = async (plan: Plan) => {
       }
       if (m.type === 'stopped') { answers.get(m.id)?.(m); answers.delete(m.id) }
     }
-    analyst.postMessage({ type: 'open', url: file, oracle, power: plan.power, native: plan.native, survey: plan.survey, waits: plan.waits, tune: plan.tune, store: plan.store ?? false, every: 1000, cut: plan.cut, join: plan.join, plain: plan.plain, head: { ms: plan.from ?? 0, playing: false }, index: !!plan.player && !plan.ownIndex, ...(plan.shadow && { shadow: plan.shadow }) } satisfies AIn)
+    analyst.postMessage({ type: 'open', url: file, oracle: plan.local ? undefined : oracle, power: plan.power, native: plan.native, survey: plan.survey, waits: plan.waits, tune: plan.tune, store: plan.store ?? false, every: 1000, cut: plan.cut, join: plan.join, plain: plan.plain, head: { ms: plan.from ?? 0, playing: false }, index: !!plan.player && !plan.ownIndex, ...(plan.shadow && { shadow: plan.shadow }) } satisfies AIn)
   }
   const aask = (m: { type: 'stats', measured?: boolean } | { type: 'stop' }) => new Promise<AOut>((resolve) => { const n = ++aid; answers.set(n, resolve); analyst!.postMessage({ ...m, id: n } satisfies AIn) })
 
@@ -198,7 +208,10 @@ export const aheadRun = async (plan: Plan) => {
     // the player at its starting place before Play: the head the analyst is told
     if (player && from) player.postMessage({ type: 'seek', ms: from } satisfies PIn)
     const wait = Math.max(0, (plan.pause ?? 0) - (epoch() - t0))
-    if (plan.untilDone) {
+    if (plan.untilEntry !== undefined) {
+      const end = epoch() + wait
+      while (epoch() < end && !entries.some((e) => e.a === plan.untilEntry) && !aFailure && !ended) await sleep(100)
+    } else if (plan.untilDone) {
       const end = epoch() + wait
       while (epoch() < end && !astats.at(-1)?.stats.complete && !aFailure && !ended) await sleep(1000)
     } else await sleep(wait)
@@ -206,7 +219,7 @@ export const aheadRun = async (plan: Plan) => {
     if (player) player.postMessage({ type: 'play' } satisfies PIn)
     else playAt = played
     const playWall = r3(played - t0)
-    const duration = (() => { const r = parse(oracle); const l = r.shots.at(-1)!; return ((l.first + l.outputs) * 1000 * r.fpsOut[1]) / r.fpsOut[0] })()
+    const duration = plan.local ? playerDuration : (() => { const r = parse(oracle); const l = r.shots.at(-1)!; return ((l.first + l.outputs) * 1000 * r.fpsOut[1]) / r.fpsOut[0] })()
     const until = Math.min(duration, from + (plan.seconds ?? Infinity) * 1000)
     if (plan.seeks) {
       for (const to of plan.seeks) {

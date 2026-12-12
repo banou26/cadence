@@ -1,4 +1,4 @@
-import type { CadenceEvent, CadenceMode, Input, Output, Picture, PlaybackOutput } from './messages.js'
+import type { CadenceEvent, CadenceMode, Edge, Input, Output, Picture, PlaybackOutput } from './messages.js'
 
 export type { CadenceEvent, CadenceMode, PlaybackOutput } from './messages.js'
 
@@ -36,6 +36,7 @@ export type Cadence = {
 
 const MAX_PENDING = 48 * 1024 * 1024
 const MAX_PICTURES = 24
+const HALF_OUTPUT = 1001 / 120000
 
 /** Analyse the player's remuxed video as it arrives. The worker and optional decoder are the only assets.
  * The host keeps its media clock and source. No analysis is loaded from storage. */
@@ -51,6 +52,8 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
   let from = 0, to = 0, ticked = -Infinity
   let lastTime = NaN, changedAt = 0, step = 0
   let request: number | undefined
+  let frameRequest: number | undefined
+  let presented: { pts: number, wall: number } | undefined
   const say = (event: CadenceEvent) => {
     try { onEvent?.(event) } catch { /* An observer cannot interrupt an append. */ }
   }
@@ -65,6 +68,9 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
     step = 0
     if (request !== undefined) cancelAnimationFrame(request)
     request = undefined
+    if (frameRequest !== undefined) video.cancelVideoFrameCallback?.(frameRequest)
+    frameRequest = undefined
+    presented = undefined
     totals.discarded += queue.length
     for (const p of queue) p.image.close()
     queue.length = 0
@@ -90,6 +96,22 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
     ticked = performance.now()
     send({ type: 'clock', epoch, time: video.currentTime, playing: playing(), rate: video.playbackRate, mode })
   }
+  let canObserve = typeof video.requestVideoFrameCallback === 'function'
+  const observe = () => {
+    if (!canObserve || frameRequest !== undefined || !queue.length || !playing()) return
+    const id = epoch
+    try {
+      frameRequest = video.requestVideoFrameCallback((wall, { mediaTime }) => {
+        if (epoch !== id) return
+        frameRequest = undefined
+        presented = Number.isFinite(mediaTime) ? { pts: mediaTime, wall } : undefined
+        observe()
+      })
+    } catch {
+      canObserve = false
+      presented = undefined
+    }
+  }
   const draw = (wall: number) => {
     request = undefined
     if (!worker || !playing() || mode === 'original') { hide(); return }
@@ -110,11 +132,20 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
       wake()
       return
     }
-    while (queue.length && queue[0]!.to <= time) {
+    // The compositor and currentTime can change drawings on different refreshes. Near a boundary
+    // trust the compositor only if it positively identifies this picture's own source timestamp.
+    const matches = (p: Picture, side: Edge['side']) => {
+      if (!presented || p.edge?.side !== side || Math.abs(p.edge.pts - presented.pts) > 0.0011) return false
+      const age = wall - presented.wall
+      const boundary = side === 'first' ? p.from : p.to
+      return age >= -1 && age * video.playbackRate <= 42 &&
+        Math.abs(raw - boundary) <= HALF_OUTPUT && Math.abs(time - boundary) <= HALF_OUTPUT
+    }
+    while (queue.length && queue[0]!.to <= time && !matches(queue[0]!, 'last')) {
       queue.shift()!.image.close()
       totals.expired++
     }
-    if (queue.length && queue[0]!.from <= time) {
+    if (queue.length && raw >= queue[0]!.notBefore && (queue[0]!.from <= time || matches(queue[0]!, 'first'))) {
       const pic = queue.shift()!
       try { context!.transferFromImageBitmap(pic.image) } catch {
         pic.image.close()
@@ -194,6 +225,7 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
           return
         }
         queue.push(m)
+        observe()
         wake()
         return
       }

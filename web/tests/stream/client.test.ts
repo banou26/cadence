@@ -1,16 +1,25 @@
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 import { attachCadence } from '../../src/stream/index.ts'
-import type { CadenceEvent, Input, Output } from '../../src/stream/messages.ts'
+import type { CadenceEvent, Input, Output, Picture } from '../../src/stream/messages.ts'
 
 afterEach(() => vi.unstubAllGlobals())
 
 const rig = (supported = true) => {
   const receive = vi.fn()
   const events: CadenceEvent[] = []
+  let report: VideoFrameRequestCallback | undefined
+  const present = (mediaTime: number, wall: number) => {
+    const f = report
+    report = undefined
+    f?.(wall, { mediaTime } as VideoFrameCallbackMetadata)
+    return !!f
+  }
   const canvas = { hidden: false, getContext: () => ({ transferFromImageBitmap: receive }) }
   const doc = Object.assign(new EventTarget(), { hidden: false, pictureInPictureElement: null })
   const video = Object.assign(new EventTarget(), {
     ownerDocument: doc, paused: false, seeking: false, ended: false, currentTime: 0, playbackRate: 1, readyState: 4,
+    requestVideoFrameCallback: (f: VideoFrameRequestCallback) => { report = f; return 1 },
+    cancelVideoFrameCallback: () => { report = undefined },
   })
   const workers: { postMessage: ReturnType<typeof vi.fn>, terminate: ReturnType<typeof vi.fn>, onmessage: (e: { data: Output }) => void, onerror: () => void }[] = []
   let next: FrameRequestCallback | undefined
@@ -36,9 +45,9 @@ const rig = (supported = true) => {
     c.onOutput({ type: 'run', from: 0, pts: -10 })
     return init
   }
-  const picture = (from: number, to: number, id = epoch(), worker = workers.at(-1)!) => {
+  const picture = (from: number, to: number, id = epoch(), worker = workers.at(-1)!, edge?: Picture['edge'], notBefore = 0) => {
     const image = { close: vi.fn() }
-    worker.onmessage({ data: { type: 'picture', epoch: id, from, to, image: image as unknown as ImageBitmap } })
+    worker.onmessage({ data: { type: 'picture', epoch: id, from, to, notBefore, edge, image: image as unknown as ImageBitmap } })
     return image
   }
   const tick = (time: number, wall = performance.now()) => {
@@ -48,7 +57,7 @@ const rig = (supported = true) => {
     f?.(wall)
     return !!f
   }
-  return { c, canvas, video, doc, workers, receive, events, inputs, epoch, start, tick, picture }
+  return { c, canvas, video, doc, workers, receive, events, inputs, epoch, start, tick, picture, present }
 }
 
 describe('Cadence attached to a host player', () => {
@@ -122,6 +131,57 @@ describe('Cadence attached to a host player', () => {
     r.video.dispatchEvent(new Event('pause'))
     expect(r.tick(0.02, 49)).toBe(false)
     expect(r.canvas.hidden).toBe(true)
+    r.c.destroy()
+  })
+
+  it('uses the drawing actually presented at an internal boundary up to half a refresh either side', () => {
+    const r = rig()
+    r.start()
+    const last = r.picture(0.025, 0.042, undefined, undefined, { pts: 0, side: 'last' })
+    const first = r.picture(0.042, 0.069, undefined, undefined, { pts: 0.042, side: 'first' })
+    r.present(0, 100)
+    r.tick(0.047, 136)
+    expect(r.receive).toHaveBeenLastCalledWith(last)
+    expect(last.close).not.toHaveBeenCalled()
+    r.present(0.042, 145)
+    r.tick(0.063, 152)
+    expect(r.receive).toHaveBeenLastCalledWith(first)
+    const next = r.picture(0.083, 0.101, undefined, undefined, { pts: 0.083, side: 'first' })
+    r.present(0.083, 168)
+    r.tick(0.080, 168)
+    expect(r.receive).toHaveBeenLastCalledWith(next)
+    r.c.destroy()
+    expect(r.present(0.125, 210)).toBe(false)
+  })
+
+  it('rejects stale, mismatched and distant frame reports and gives no slack at a cut or hold', () => {
+    for (const [time, pts, age, allow] of [
+      [0.047, 0, 90, true], [0.047, 0.042, 10, true], [0.054, 0, 36, true], [0.047, 0, 36, false],
+    ] as const) {
+      const r = rig()
+      r.start()
+      const last = r.picture(0.025, 0.042, undefined, undefined, allow ? { pts: 0, side: 'last' } : undefined)
+      r.present(pts, 100)
+      r.tick(time, 100 + age)
+      expect(last.close).toHaveBeenCalledOnce()
+      expect(r.receive).not.toHaveBeenCalled()
+      r.c.destroy()
+    }
+  })
+
+  it('does not extrapolate past a cut or hold while the element still reports the old time', () => {
+    const r = rig()
+    r.start()
+    r.tick(0, 0)
+    r.tick(0.04, 40)
+    r.picture(0.05, 0.065, undefined, undefined, undefined, 0.05)
+    const second = r.picture(0.065, 0.083, undefined, undefined, undefined, 0.05)
+    r.tick(0.04, 56)
+    r.tick(0.04, 73)
+    expect(r.canvas.hidden).toBe(true)
+    expect(r.receive).not.toHaveBeenCalled()
+    r.tick(0.08, 80)
+    expect(r.receive).toHaveBeenCalledWith(second)
     r.c.destroy()
   })
 

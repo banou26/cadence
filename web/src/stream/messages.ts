@@ -27,5 +27,11 @@ export type Input =
   | { type: 'end' }
   | Clock
 
-export type Picture = { type: 'picture', epoch: number, from: number, to: number, image: ImageBitmap }
+/** Only a boundary between consecutive checked drawings may use the video's presentation report. */
+export type Edge = { pts: number, side: 'first' | 'last' }
+export type Picture = {
+  type: 'picture', epoch: number, from: number, to: number, edge?: Edge, image: ImageBitmap
+  /** The unpredicted media clock must have reached the start of this uninterrupted run of checked pictures. */
+  notBefore: number
+}
 export type Output = CadenceEvent | Picture | { type: 'received', bytes: number }

@@ -1,4 +1,5 @@
 import type { Feed } from '../source/decode.ts'
+import type { Edge } from './messages.ts'
 import type { Sample, VideoTrack } from './mp4.ts'
 
 import { FILM_PERIODS } from '../record/timeline.ts'
@@ -148,7 +149,16 @@ export const displayInterval = (s: Window, k: number, first: number, count: numb
   const { frame } = slot
   const t = timeAt(s, frame)!
   const end = timeAt(s, frame + 1) ?? t + s.steps[0]!
-  const from = i > 0 && !held.has(i - 1) ? Math.max(t, slot.from - (end - t) / 10) : slot.from
-  const to = i + 1 < count && !held.has(i + 1) ? Math.min(end, slot.to + (end - t) / 5) : slot.to
-  return { from, to, frame }
+  const before = i > 0 && !held.has(i - 1)
+  const after = i + 1 < count && !held.has(i + 1)
+  const from = before ? Math.max(t, slot.from - (end - t) / 10) : slot.from
+  const to = after ? Math.min(end, slot.to + (end - t) / 5) : slot.to
+  let start = 0
+  for (const h of held) if (h >= start && h < i) start = h + 1
+  const clear = intervalOf(s, first + start)
+  if (!clear) return
+  let edge: Edge | undefined
+  if (before && from === t) edge = { pts: t, side: 'first' }
+  if (after && to === end) edge = { pts: t, side: 'last' }
+  return { from, to, frame, edge, notBefore: clear.from }
 }

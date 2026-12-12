@@ -109,6 +109,21 @@ describe('the rolling stream', () => {
     expect(displayInterval(s, 11, 5, 6, h)).toBeUndefined()
   })
 
+  it('identifies only unbroken boundaries between drawings of the same shot', () => {
+    const s = windowOf(track, 0)
+    append(s, group(0, 8), true)
+    const read = (k: number, held: number[] = []) => displayInterval(s, k, 2, 7, new Set(held))
+    expect(read(2)?.edge).toBeUndefined()
+    expect(read(3)?.edge).toEqual({ side: 'last', pts: sample(1).time })
+    expect(read(4)?.edge).toEqual({ side: 'first', pts: sample(2).time })
+    expect(read(5)?.edge).toBeUndefined()
+    expect(read(8)?.edge).toBeUndefined()
+    expect(read(3, [2])?.edge).toBeUndefined()
+    expect(read(4, [1])?.edge).toBeUndefined()
+    expect(read(4)?.notBefore).toBe(intervalOf(s, 2)!.from)
+    expect(read(7, [1, 3])?.notBefore).toBe(intervalOf(s, 6)!.from)
+  })
+
   it('skips a partial first group and rejects repeated, missing or irregular timestamps', () => {
     const s = windowOf(track, 0)
     append(s, [sample(0), ...group(2, 10)], true)

@@ -122,7 +122,10 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         const picture = await current.source.draw(k)
         if (!picture) continue
         if (closed || clock.epoch !== epoch || picture.to <= clock.time) picture.image.close()
-        else post({ type: 'picture', epoch, from: picture.from, to: picture.to, image: picture.image }, [picture.image])
+        else post({
+          type: 'picture', epoch, from: picture.from, to: picture.to,
+          edge: picture.edge, notBefore: picture.notBefore, image: picture.image,
+        }, [picture.image])
       }
     })
   })

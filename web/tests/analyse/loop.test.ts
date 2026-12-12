@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vite-plus/test'
 
 import type { Where } from '../../src/analyse/loop.ts'
 
-import { firstFree, frameAt, GATE_PRIOR, gateIn, gateKey, gateMs, linkedWhole, linkIn, lostAt, NEAR_SLOWEST, nextRead, TUNE, withSpan } from '../../src/analyse/loop.ts'
+import { firstFree, frameAt, GATE_PRIOR, gateIn, gateKey, gateLearn, gateMs, linkedWhole, linkIn, lostAt, NEAR_SLOWEST, nextRead, TUNE, withSpan } from '../../src/analyse/loop.ts'
 import { FAR_AHEAD, busy, finished, heldFor, lateNow, may, played, seedsCost, weakOf, WINDOW } from '../../src/analyse/weak.ts'
 
 // The analyst's order of work (src/analyse/loop.ts) and the rules of a weak device (src/analyse/weak.ts).
@@ -321,6 +321,29 @@ describe('(step 8b) gateIn and gateMs', () => {
     expect(gateMs(50, { moving: 2, proofs: 0 }, seen)).toBe(50 * 90)
     expect(gateMs(50, { moving: 2, proofs: 0 }, new Map())).toBe(50 * GATE_PRIOR)
     expect(gateKey({ moving: 2, proofs: 4 })).toBe('2 moving, proofs')
+  })
+  // (the review of 8b, 5) a gate cut at the deadline is a floor of its kind's ms a frame: a card slower than the prior
+  // would otherwise run every gate of the kind to its deadline
+  it('what each end teaches: judged adds; deadline raises the kind to its own ms a frame read, never lowers it; others nothing', () => {
+    const k = { moving: 1, proofs: 0 }
+    const seen = new Map<string, { ms: number, frames: number }>()
+    gateLearn(seen, 'left', k, 30_000, 100, 100)
+    gateLearn(seen, 'failed', k, 30_000, 100, 100)
+    expect(seen.size).toBe(0)
+    // 24 s over the 72 frames read: 333 ms a frame, over the prior
+    gateLearn(seen, 'deadline', k, 24_000, 100, 72)
+    expect(gateMs(10, k, seen)).toBeCloseTo(10 * 24_000 / 72)
+    // a deadline faster than that: nothing lowered; none read: nothing
+    gateLearn(seen, 'deadline', k, 1000, 100, 72)
+    gateLearn(seen, 'deadline', k, 1e6, 100, 0)
+    expect(gateMs(10, k, seen)).toBeCloseTo(10 * 24_000 / 72)
+    // judged: added to what the kind has
+    gateLearn(seen, 'judged', k, 6000, 28, 28)
+    expect(seen.get(gateKey(k))).toEqual({ ms: 30_000, frames: 100 })
+    // under the prior, a deadline at 10 ms a frame read teaches nothing
+    const fast = new Map<string, { ms: number, frames: number }>()
+    gateLearn(fast, 'deadline', k, 1000, 100, 100)
+    expect(fast.size).toBe(0)
   })
   it('ends before the shot is due while the film plays; a paused film waits; slow and near: the lead kept at FAR_AHEAD', () => {
     const head = { ms: 0, playing: true }

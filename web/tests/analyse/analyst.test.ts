@@ -23,7 +23,11 @@ type Judged = {
   ask?: Ask, atRoom?: { f16: number, f32: number, highest: number }
 }
 /** (step 8b) A made-up gate: the room it asks, how it ends, what it does while it runs */
-type Gate = { frames: number, end?: string, during?: (j: Judged) => Promise<void>, throws?: boolean, only?: number }
+type Gate = {
+  frames: number, end?: string, during?: (j: Judged) => Promise<void>, throws?: boolean, only?: number
+  /** (the review of 8b) its cost (`wallMs` 'measured': the ms its `during` took; by default 1 ms), the outputs it held */
+  cost?: { wallMs: number | 'measured', frames?: number }, held?: number
+}
 
 const w = vi.hoisted(() => {
   const world = {
@@ -183,18 +187,29 @@ vi.mock('../../src/analyse/shadow.ts', () => ({
       }
       const gt = w.gate
       if (!gt || !ask || !wanted() || (gt.only !== undefined && gt.only !== a)) return out(wanted() ? 'none' : 'left')
-      const gated = (end: string) => ({ ...out('moved'), gate: { end, verdict: end === 'judged' ? 'moved' : 'repeat', why: end, held: [], fell: false, outputs: 0, rows: 0, between: 0, kind: {}, moving: 1, proofs: 0, room: gt.frames, bytes: { estimate: 1, reported: 1 }, cost: { wallMs: 1 } } })
-      if (!ask.due()) return gated('deadline')
-      if (!ask.inTime({ count, moving: 1, proofs: 0 })) return gated('behind')
+      let wallMs = 1
+      // (as gateShot: an end before the attempt ran has no cost)
+      const gated = (end: string, ran = true) => ({
+        ...out('moved'),
+        gate: {
+          end, verdict: end === 'judged' ? 'moved' : 'repeat', why: end, fell: false, outputs: 0, rows: 0, between: 0, kind: {}, moving: 1, proofs: 0, room: gt.frames, bytes: { estimate: 1, reported: 1 },
+          held: Array.from({ length: end === 'judged' ? gt.held ?? 0 : 0 }, (_, k) => ({ k, t: k + 0.4, check: 'dragged', why: 'made up' })),
+          ...(ran && { cost: { frames: count, ...gt.cost, wallMs: gt.cost?.wallMs === 'measured' ? wallMs : gt.cost?.wallMs ?? 1 } }),
+        },
+      })
+      if (!ask.due()) return gated('deadline', false)
+      if (!ask.inTime({ count, moving: 1, proofs: 0 })) return gated('behind', false)
       const give = ask.room(gt.frames)
       w.inGate = gt.frames
       const f32 = w.all.filter((x) => x.live && x.tag === 'f32')
       if (f32.length + gt.frames > 240) w.errors.push(`a gate's room of ${gt.frames} allocated beside ${f32.length} float32 frames`)
       j.atRoom = { f16: w.all.filter((x) => x.live && x.tag === 'f16' && x.frame >= a && x.frame <= b).length, f32: f32.length, highest: Math.max(-1, ...f32.map((x) => x.frame)) }
+      const g0 = performance.now()
       try {
         await gt.during?.(j)
         if (gt.throws) throw new Error('the gate failed')
       } finally {
+        wallMs = performance.now() - g0
         w.inGate = 0
         give()
       }
@@ -1047,5 +1062,62 @@ describe('(step 8b) the analyst\'s room for the tab\'s gate', () => {
     an.tell({ ms: 0, playing: false })
     await reach('every frame analysed', () => an.stats().share === 1)
     expect(w.peak.float32).toBeLessThanOrEqual(240)
+  })
+})
+
+// (the review of 8b) The time guard and what the gates teach it, and the gates' stats
+describe('(the review of 8b) the time guard of the whole shot, what each end teaches it, the stats', () => {
+  const ms = (f: number) => (f * 1001) / 24
+  // 3: the WHOLE shot: 100 frames at the prior (60 ms) is 6 s, 50 frames 3 s
+  it('6 s before the shot is due (4.5 s past the bound): a gate of 100 frames at 60 ms does not end in time; one of 50 does', async () => {
+    const asked: boolean[] = []
+    w.gate = {
+      frames: 30,
+      during: async (j) => {
+        if (j.a !== 1000) return
+        started[0]!.tell({ ms: ms(1000) - 6000, playing: true })
+        asked.push(j.ask!.inTime({ count: 100, moving: 2, proofs: 1 }), j.ask!.inTime({ count: 50, moving: 2, proofs: 1 }))
+        started[0]!.tell({ ms: ms(1000) - 6000, playing: false })
+      },
+    }
+    const { an } = await start(run(0, 100, 12))
+    await reach('the shot from 1000 judged', () => an.log().some((x) => x.a === 1000))
+    expect(asked).toEqual([false, true])
+  })
+
+  // 5: a gate cut at the deadline after 300 ms a frame (30 s over its 100 frames read): the guard takes its kind at that
+  // from then on, so the next shot of the kind, 10 s ahead (8.5 s past the bound), is not gated (100 frames at the prior
+  // would be 6 s); a gate that ended otherwise (left, failed) teaches nothing
+  for (const [end, inTime] of [['deadline', false], ['left', true], ['failed', true]] as const) {
+    it(`a gate of 300 ms a frame that ended '${end}': the next shot of its kind ${inTime ? 'still in time at the prior' : 'not in time'}`, async () => {
+      const asked: boolean[] = []
+      w.gate = { frames: 30, only: 0, end, cost: { wallMs: 30_000, frames: 100 } }
+      w.during = async (j) => {
+        if (j.a !== 1000) return
+        started[0]!.tell({ ms: ms(1000) - 10_000, playing: true })
+        asked.push(j.ask!.inTime({ count: 100, moving: 1, proofs: 0 }))
+        started[0]!.tell({ ms: ms(1000) - 10_000, playing: false })
+      }
+      const { an } = await start(run(0, 100, 12))
+      await reach('the shot from 1000 judged', () => an.log().some((x) => x.a === 1000))
+      expect(an.stats().shadow.gate.ends).toEqual({ [end]: 1 })
+      expect(asked).toEqual([inTime])
+    })
+  }
+
+  // the stats: the gate's ms and frames apart from the linking's (whose mean decides `behind`), the outputs held, the
+  // ms a frame by kind of the gates judged
+  it('the gate\'s ms a frame counted apart from the linking\'s; the outputs held summed; ms a frame by kind', async () => {
+    w.gate = { frames: 30, held: 2, cost: { wallMs: 'measured' }, during: () => pause(100) }
+    const { an } = await start(run(0, 100, 3))
+    await reach('every shot judged', () => an.log().length === 3)
+    const s = an.stats()
+    expect(s.shadow.gate).toMatchObject({ ends: { judged: 3 }, held: 6 })
+    // 100 ms a gate of 100 frames: 1 ms a frame, the linking's own (made up: no work) far under it
+    expect(s.perFrame.gate).toBeGreaterThanOrEqual(1)
+    expect(s.perFrame.gate).toBeLessThan(20)
+    expect(s.perFrame.shadow).toBeLessThan(0.5)
+    expect(Object.keys(s.shadow.gate.perFrame)).toEqual(['1 moving'])
+    expect(s.shadow.gate.perFrame['1 moving']).toBe(s.perFrame.gate)
   })
 })

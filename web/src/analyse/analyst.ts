@@ -31,7 +31,7 @@ import { stages } from '../source/decode.ts'
 import { repairOf } from '../source/host.ts'
 import { frameSource } from '../source/index.ts'
 import { AHEAD, cutScan } from './cuts-gpu.ts'
-import { firstFree, frameAt, gateIn, gateKey, gateMs, linkedWhole, linkIn, lostAt, nextRead, TUNE, withSpan } from './loop.ts'
+import { firstFree, frameAt, gateIn, gateLearn, gateMs, linkedWhole, linkIn, lostAt, nextRead, TUNE, withSpan } from './loop.ts'
 import { PROBE, probeShot } from './probe.ts'
 import { boundsOf, entryFor, reached } from './oracle.ts'
 import { scaled } from './waits.ts'
@@ -340,7 +340,8 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
   // where the time went, ms in all, and the frames each stage ran on
   const ms = stages()
   const spent = { read: 0, again: 0, scout: 0, seedFree: 0, seeds: 0, link: 0, attempt: 0, idle: 0, seeks: 0, room: 0, shadow: 0, gate: 0 }
-  // (step 8b) the gate's wall ms and frames by kind, of the gates judged to their end (loop.ts `gateMs`)
+  // (step 8b) the gate's wall ms and frames by kind, of the gates judged to their end, raised by those cut at the
+  // deadline (loop.ts `gateMs`, `gateLearn`)
   const gateSeen = new Map<string, { ms: number, frames: number }>()
   const step = stepOf(oracle.fpsIn, oracle.fpsOut)
   const frames = { read: 0, again: 0, scouted: 0, seeded: 0, link: 0, attempt: 0, analysed: 0, scanned: 0, shadow: 0, gate: 0 }
@@ -567,11 +568,7 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
           spent.gate += gateWall
           frames.gate += count
         }
-        if (gated?.end === 'judged' && gated.cost) {
-          const key = gateKey(gated)
-          const x = gateSeen.get(key) ?? { ms: 0, frames: 0 }
-          gateSeen.set(key, { ms: x.ms + gateWall, frames: x.frames + count })
-        }
+        if (gated?.cost) gateLearn(gateSeen, gated.end, gated, gateWall, count, gated.cost.frames)
         shadowed.push({ ...sh, ...(ref !== undefined && { ref }) })
         // (a shot too long for the shadow: the linking's wait stands in for it, as with the shadow off)
         linked = !('stage' in sh && sh.stage === 'long')
@@ -854,7 +851,8 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
   /** (step 8b) The tab's gates: how each ended; the verdicts, and each beside the record's (`<record> / <gate>`, the
    * record's 'moved' or 'repeat' for its moved attempt, else its why); the shots fallen back and the outputs held; the
    * bytes estimated against reported (the most, and how many gates reported their estimate exactly); the room (frames
-   * asked at most, float32 frames dropped in all, alive at most while a gate ran); ms a frame by kind. */
+   * asked at most, float32 frames dropped in all, alive at most while a gate ran); ms a frame by kind, as the time guard
+   * takes it (loop.ts `gateLearn`). */
   const gateStats = () => {
     const ends: Record<string, number> = {}, verdicts: Record<string, number> = {}, beside: Record<string, number> = {}
     let fell = 0, held = 0, estimate = 0, reported = 0, equal = 0, costed = 0

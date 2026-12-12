@@ -110,6 +110,16 @@ export const gateMs = (count: number, k: GateKind, seen: ReadonlyMap<string, { m
   return count * Math.max(GATE_PRIOR, ...[...seen.values()].filter((x) => x.frames).map((x) => x.ms / x.frames))
 }
 
+/** (the review of 8b, 5) What a gate's end teaches the time guard of its kind (`seen`, as gateMs reads it): judged, its
+ * wall ms over the shot's `count` frames, added; cut at the deadline, its wall ms over the `read` frames it read, a
+ * floor (it would have taken longer), which replaces the kind's ms a frame where that is the slower; any other end
+ * nothing. Without the floor a card slower than GATE_PRIOR, playing, would run every gate of a kind to its deadline. */
+export const gateLearn = (seen: Map<string, { ms: number, frames: number }>, end: string, k: GateKind, wallMs: number, count: number, read: number) => {
+  const key = gateKey(k), x = seen.get(key) ?? { ms: 0, frames: 0 }
+  if (end === 'judged') seen.set(key, { ms: x.ms + wallMs, frames: x.frames + count })
+  else if (end === 'deadline' && read && wallMs / read > gateMs(1, k, seen)) seen.set(key, { ms: wallMs, frames: read })
+}
+
 /** (wire3, the review of 7af19b1, B1) A shadow stage that ran to its end (its time counts in the mean `linkIn` takes). */
 export const linkedWhole = (stage: string) => ['none', 'slow', 'under', 'layers', 'moved', 'band'].includes(stage)
 

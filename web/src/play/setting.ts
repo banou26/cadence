@@ -7,7 +7,7 @@ import type { Act, Check, Held as Holds, Input, Policy } from '../gate/policy.ts
 import type { Record as Film, Shot } from '../record/index.ts'
 
 import { CHECKS, decide, DEFAULT, skips } from '../gate/policy.ts'
-import { attemptOf, policyLine, policyOf, undecidable } from '../record/index.ts'
+import { attemptOf, policyBack, policyLine, policyOf, undecidable } from '../record/index.ts'
 
 /** The select's values, in its order: `skip` (DEFAULT, the start), `whole` (the whole shot original if any check finds
  * an output wrong), `keep` (every check keep: converted wherever it can be, wrong frames shown), `none` (no
@@ -172,12 +172,6 @@ export const settingLine = (r: Film, v: Values, n?: Numbers) => {
   const numbers = n ? `: shots converted ${n.converted} of ${n.tried} tried, outputs skipped ${n.skipped}, original by the setting ${n.fellBack}${n.shown === undefined ? '' : `, wrong frames shown ${n.shown}`}` : ''
   return `setting: ${words}${numbers}${differ}`
 }
-
-/** A decide policy in the record's form, for its words (`policyLine`): the own fill, no end hold, no held run. */
-const policyBack = (p: Policy): NonNullable<Film['policy']> => ({
-  edge: p.edge, blob: p.blob, stuck: p.stuck, torn: p.torn, carried: p.carried, dragged: p.dragged, edge_deep: p.edgeDeep,
-  fill: 'own', ends: false, held_share: Math.min(p.heldShare, 1), held_run: 1e9, drag_everywhere: p.dragEverywhere,
-})
 
 /** The page's values as stored (one localStorage key). */
 export const stored = (v: Values) => JSON.stringify({ value: v.value, acts: Object.fromEntries(CHECKS.map((c) => [c, v.acts[c]])), deep: v.deep, fallback: v.fallback })

@@ -47,7 +47,12 @@ export const CHECKS = ['edge', 'blob', 'stuck', 'torn', 'carried', 'dragged'] as
 export type Reading = readonly [counts: readonly number[] | 0, bare?: readonly [number, number, number] | 0, pieces?: readonly (readonly [number, number, number | null, number])[]]
 /** An attempt's readings: the seam's noise in codes (null where the file has none), one reading an output of the shot
  * in order, and each change of source frame [m, judged, taken back] (decide reads it at the output its call closes on). */
-export type Readings = { tau: number | null, outputs: readonly Reading[], changes: readonly (readonly [number, number, number])[] }
+export type Readings = {
+  tau: number | null, outputs: readonly Reading[], changes: readonly (readonly [number, number, number])[]
+  /** Only the tab can have a faulty pair or have measured just the mismatch. */
+  faults?: readonly (readonly [number, string])[]
+  seam?: 'unsearched'
+}
 /** A shot whose moved attempt its record's policy refused: that attempt's tracks and readings, so another policy can
  * convert it. */
 export type Tried = { tau: number, tracks: Track[], lead: number, readings: Readings }
@@ -94,7 +99,7 @@ export type Record = {
   media: { name: string, first: number, frames: number, size: [number, number] }
   /** version 2, made by the tab */
   decode?: Decode
-  /** the policy a reference's run was made under (none: a run made before 11 Dec, or the tab's record) */
+  /** the policy of the measurements, absent on older records */
   policy?: Policy
   /** (flags1) how many shots were attempted: exactly the shots that carry readings (`moved.readings` or `tried`) */
   attempts?: number
@@ -203,13 +208,24 @@ const list = (x: unknown, what: string) => (Array.isArray(x) ? (x as unknown[]) 
 /** An attempt's readings in their form, one an output of the shot. Where its changes close is checked against the
  * shot's instants by `inputsOf`. */
 const readingsOf = (x: unknown, what: string, outputs: number): Readings => {
-  const r = object(x, what, ['tau', 'outputs', 'changes'])
+  const r = object(x, what, ['tau', 'outputs', 'changes'], ['faults', 'seam'])
+  if ('seam' in r && r.seam !== 'unsearched') fail(`${what} seam must be unsearched when given`)
+  let previous = -1
+  const faults = 'faults' in r ? list(r.faults, `${what} faults`).map((f, j): [number, string] => {
+    const at = `${what} fault ${j}`
+    const pair = list(f, at)
+    if (pair.length !== 2) fail(`${at} is not an output and its words`)
+    const k = integer(pair[0], at), words = text(pair[1], at)
+    if (k <= previous || k >= outputs || !words.trim()) fail(`${at} needs its own output in order and the fault's words`)
+    previous = k
+    return [k, words]
+  }) : undefined
   const tau = r.tau === null ? null : finite(r.tau, `${what} tau`)
   const outs = list(r.outputs, `${what} outputs`)
   if (outs.length !== outputs) fail(`${what}: ${outs.length} outputs where the shot has ${outputs}`)
   const numbers = (y: unknown, n: number) => Array.isArray(y) && y.length === n && y.every((v) => typeof v === 'number' && Number.isFinite(v))
   return {
-    tau,
+    tau, ...(faults && { faults }), ...(r.seam === 'unsearched' && { seam: 'unsearched' as const }),
     outputs: outs.map((y, k): Reading => {
       const at = `${what} output ${k}`
       const o = list(y, at)
@@ -243,10 +259,12 @@ export const inputsOf = (r: Readings, instants: readonly number[], count: number
   const ns = instants.map((t) => nearest(t, count))
   const at = new Map(callsOf(ns).map((k) => [ns[k - 1]!, k]))
   const drag = new Map<number, [number, number]>()
+  const faults = new Map(r.faults)
   for (const [m, judged, taken] of r.changes) {
     const k = at.get(m)
     if (k === undefined) fail(`${what}: no output closes the change from frame ${m}`)
     if (drag.has(k!)) fail(`${what}: two changes close at output ${k}`)
+    if (faults.has(k!)) fail(`${what}: a change and a fault at output ${k}`)
     drag.set(k!, [taken, judged])
   }
   return instants.map((t, k): Input => {
@@ -259,9 +277,9 @@ export const inputsOf = (r: Readings, instants: readonly number[], count: number
       'stuck blob': c[3]!, 'torn blob': c[4]!, 'carried blob': c[5]!, 'border blob': c[6]!, 'held back': 0, 'held back twice': 0,
     }
     const edge = bare || pieces?.length
-      ? { bare: bare || [0, 0, 0] as const, pieces: (pieces ?? []).map(([side, depth, reading, mismatch]) => ({ side: side as 0 | 1 | 2 | 3, depth, reading, mismatch })) }
+      ? { bare: bare || [0, 0, 0] as const, pieces: (pieces ?? []).map(([side, depth, reading, mismatch]) => ({ side: side as 0 | 1 | 2 | 3, depth, reading, mismatch, ...(r.seam === 'unsearched' && { searched: false }) })) }
       : undefined
-    return { t, ...(drag.has(k) && { drag: drag.get(k)! }), ...(counts && { counts }), ...(edge && { edge }) }
+    return { t, ...(faults.has(k) && { fault: faults.get(k)! }), ...(drag.has(k) && { drag: drag.get(k)! }), ...(counts && { counts }), ...(edge && { edge }) }
   })
 }
 
@@ -270,6 +288,12 @@ export const inputsOf = (r: Readings, instants: readonly number[], count: number
 export const policyOf = (p: Policy): Decides => ({
   edge: p.edge, blob: p.blob, stuck: p.stuck, torn: p.torn, carried: p.carried, dragged: p.dragged,
   edgeDeep: p.edge_deep, heldShare: p.held_share, dragEverywhere: p.drag_everywhere,
+})
+
+/** A page policy in the record's form. The own fill, no end hold or limit on a run of held frames. */
+export const policyBack = (p: Decides): Policy => ({
+  edge: p.edge, blob: p.blob, stuck: p.stuck, torn: p.torn, carried: p.carried, dragged: p.dragged, edge_deep: p.edgeDeep,
+  fill: 'own', ends: false, held_share: Math.min(p.heldShare, 1), held_run: 1e9, drag_everywhere: p.dragEverywhere,
 })
 
 /** Why the record's readings cannot decide it again under another policy, or undefined when they can: it carries no
@@ -441,7 +465,9 @@ const checkAttempts = (r: Record, step: Fraction) => {
   if (!r.policy) fail('a record with readings names its policy')
   for (const i of tried) {
     const s = r.shots[i]!
-    inputsOf(s.moved?.readings ?? s.tried!.readings, instantsOf(s.frames[0], s.first, s.outputs, step), s.frames[1] - s.frames[0] + 1, `shot ${i} readings`)
+    const readings = s.moved?.readings ?? s.tried!.readings
+    if ((readings.faults || readings.seam) && (r.made.by !== 'tab' || r.version !== 2)) fail(`shot ${i}: only a tab record can carry faults or an unsearched seam`)
+    inputsOf(readings, instantsOf(s.frames[0], s.first, s.outputs, step), s.frames[1] - s.frames[0] + 1, `shot ${i} readings`)
   }
 }
 
@@ -481,5 +507,8 @@ export const withShot = (r: Record, shot: Shot): Record => {
   while (i < r.shots.length && r.shots[i]!.frames[0] < a) i++
   const before = r.shots[i - 1], after = r.shots[i]
   if ((before && before.frames[1] >= a) || (after && after.frames[0] <= b)) fail(`a shot of ${a} .. ${b} overlaps one the record holds`)
-  return { ...r, version: 2, shots: [...r.shots.slice(0, i), shot, ...r.shots.slice(i)] }
+  const readings = shot.moved?.readings ?? shot.tried?.readings
+  if (r.attempts !== undefined && shot.moved && !readings) fail(`a shot of ${a} .. ${b} is moved without readings`)
+  const attempted = r.attempts !== undefined && readings ? { attempts: r.attempts + 1 } : {}
+  return { ...r, ...attempted, version: 2, shots: [...r.shots.slice(0, i), shot, ...r.shots.slice(i)] }
 }

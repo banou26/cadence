@@ -65,7 +65,9 @@ export const skips = (p: Policy) => CHECKS.some((c) => p[c] === 'skip')
  * it cannot be read) and its mismatch there (codes). */
 export type Piece = { side: 0 | 1 | 2 | 3, depth: number, reading: number | null, mismatch: number }
 /** An output's edge readings (cli `_bare` of the strip no frame shows: the most pixels in one BARE_WINDOW px square,
- * their count, how deep they reach; and the fill pieces). The tab has none yet: an output without is never flagged. */
+ * their count, and the BLOCK's depth, how deep the deepest of them reaches within a square holding over BARE of them, 0
+ * when none does (since the reference's 44701b4: a lone sliver deeper than every block is not the depth); and the fill
+ * pieces). The tab has none yet: an output without is never flagged. */
 export type Edge = { bare: readonly [number, number, number], pieces: readonly Piece[] }
 /** One output in order, as moved: moved.ts's Output with its edge readings, and a fault of its own (the card's
  * dragged pair missing where a call closes, or given where none does): a policy that holds outputs holds it for that,

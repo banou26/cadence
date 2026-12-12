@@ -139,7 +139,10 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
     onHang?: 'left' | 'due'
     /** the card's submit (from 1) before which `due` turns false, or wanted does; the card throws */
     dueUntil?: number, wantedUntil?: number, cardThrows?: boolean, inTime?: boolean
+    /** (the review of 8b) the call output whose dragged pair the card does not give back */
+    noPair?: number
   }
+  const calls = [...new Set(callsOf(instants.map((t) => nearest(t, COUNT))))]
   const run = async (o: Setup = {}) => {
     const r = recorder({ timestamps: true })
     const rgba = r.g.device.createBuffer({ size: 16, usage: 4 })
@@ -147,15 +150,20 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
     let given = 0, submits = 0, abandoned = 0
     let late: ((n: number, b: GPUBuffer, k: Kind) => void) | undefined
     let hanging = false
-    const calls = new Set(callsOf(instants.map((t) => nearest(t, COUNT))))
+    // (the review of 8b) the order of the room, the engine, the card and the room given back; at the room, the
+    // buffers made and whether the engine was
+    const order: string[] = []
+    let atRoom: { made: number, engine: boolean } | undefined
     const make: Make = {
       engine: async (...x) => {
+        order.push('engine')
         const e = await engine(...x)
         const put = e.putFromCard
         e.putFromCard = (n, b) => { puts.push(n); put(n, b) }
         return e
       },
       card: async (g, e, opts) => {
+        order.push('card')
         if (o.cardThrows) throw new Error('made up: the card failed')
         const own = g.device.createBuffer({ size: 64, usage: 4 })
         const stats = { batches: 0, outputs: 0, submits: 0, waitMs: 0, longestGpu: 0, longestWall: 0, ms: {}, pieces: {}, encoded: {}, longestOf: {}, proofs: 0, calls: 0 }
@@ -165,7 +173,7 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
           const taken = jobs.slice(0, 5)
           for (const j of taken) for (const m of [j.plan.n, ...j.plan.candidates.map((c) => c.m)]) e.layerOf(m)
           stats.batches++
-          return taken.map((j) => ({ ...ZERO, apart: 2e5, ...(calls.has(j.k!) && { drag: [0, 7] as const }) }))
+          return taken.map((j) => ({ ...ZERO, apart: 2e5, ...(calls.includes(j.k!) && j.k !== o.noPair && { drag: [0, 7] as const }) }))
         }
         return { batch, destroy: () => own.destroy(), stats, costs: {}, get bytes() { return 64 } } as unknown as GateCard
       },
@@ -174,7 +182,12 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
       instants,
       inTime: (k) => { kinds.push(k); return o.inTime ?? true },
       due: () => !(hanging && o.onHang === 'due') && (o.dueUntil === undefined || submits < o.dueUntil),
-      room: (n) => { rooms.push(n); return () => { given++ } },
+      room: (n) => {
+        rooms.push(n)
+        order.push('room')
+        atRoom = { made: r.made.length, engine: order.includes('engine') }
+        return () => { given++; order.push('given') }
+      },
     }
     const g = await gateShot({
       g: r.g, count: COUNT, first: FIRST, m: { tracks: [pan(COUNT)], lead: 0, tau: 0.01, kind: KIND }, ask, make, every: 1,
@@ -195,8 +208,35 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
     // a frame of the range given up that comes after the end goes nowhere
     late?.(FIRST + (o.hangAt ?? 0), rgba, KIND)
     rgba.destroy()
-    return { g, r, ranges, puts, rooms, given, abandoned, kinds, alive: r.made.filter((x) => !x.destroyed) }
+    return { g, r, ranges, puts, rooms, given, abandoned, kinds, order, atRoom, alive: r.made.filter((x) => !x.destroyed) }
   }
+
+  // (the review of 8b, 1) the room asked BEFORE the attempt allocates anything: at the room, only the test's own RGBA
+  // buffer is made, and neither the engine nor the card
+  it('the room is asked before the attempt makes anything (no buffer, no engine, no card) and given back after it', async () => {
+    const x = await run()
+    expect(x.g.end).toBe('judged')
+    expect(x.atRoom).toEqual({ made: 1, engine: false })
+    expect(x.order).toEqual(['room', 'engine', 'card', 'given'])
+  })
+
+  // (the review of 8b, 2) the attempt runs under DEFAULT: a dragged pair that did not come back is that output's fault,
+  // held, and every output is still scored (with no policy the attempt would fail on it)
+  it('under DEFAULT: a call output\'s dragged pair missing is held as its fault, every output scored, the shot judged', async () => {
+    const x = await run({ noPair: calls[2] })
+    expect([x.g.end, x.g.verdict]).toEqual(['judged', 'moved'])
+    expect(x.g.held.map((h) => [h.k, h.check])).toEqual([[calls[2], 'fault']])
+    expect(x.g.outputs).toBe(instants.length)
+    expect(x.alive).toEqual([])
+  })
+
+  // (the review of 8b, 4) the kind is the format AND the matrix
+  it('a frame of the third read\'s format in another matrix: \'kind\'', async () => {
+    const x = await run({ kindAt: (n) => (n === 10 ? { format: 'NV12', matrix: 'smpte170m' } : KIND) })
+    expect([x.g.end, x.g.why]).toEqual(['kind', `not judged: ${ANOTHER_KIND}`])
+    expect(x.puts).not.toContain(10)
+    expect([x.given, x.alive]).toEqual([1, []])
+  })
 
   it('judged: the fourth read in ranges of 8 in order, each frame put from the card once; the room asked for the bytes and given back', async () => {
     const x = await run()

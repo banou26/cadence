@@ -8,6 +8,7 @@
 import type { Gpu, Pace } from '../device.ts'
 import type { Matrix } from '../seeds/host.ts'
 
+import { gpuWait } from '../completion.ts'
 import { bind, pipeline, storage, uniform } from '../device.ts'
 import { f32 } from '../host.ts'
 import { STEP } from '../pace.ts'
@@ -161,8 +162,8 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
     const s0 = performance.now()
     device.queue.submit([...before, e.finish()])
     stats.submits++
-    if (bytes) await staging.mapAsync(GPUMapMode.READ, 0, bytes)
-    else await device.queue.onSubmittedWorkDone()
+    if (bytes) await gpuWait(device, staging.mapAsync(GPUMapMode.READ, 0, bytes))
+    else await gpuWait(device, device.queue.onSubmittedWorkDone())
     const wall = performance.now() - s0
     stats.longestSubmit = Math.max(stats.longestSubmit, wall)
     stats.waitMs += wall

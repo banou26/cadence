@@ -1,6 +1,7 @@
 import type { Gpu } from './device.ts'
 import type { Pace, Timed } from './pace.ts'
 
+import { gpuWait } from './completion.ts'
 import { clocked, stamps, timeOf } from './pace.ts'
 
 /** A pass of work: dispatches encoded into the submit's one compute pass. */
@@ -65,7 +66,7 @@ export const submitter = (g: Gpu, pace: Pace) => {
     }
     t.submits.push(submit([encoder.finish()]))
     t.waits++
-    await staging.mapAsync(GPUMapMode.READ)
+    await gpuWait(device, staging.mapAsync(GPUMapMode.READ))
     const out = staging.getMappedRange().slice(0)
     staging.unmap()
     staging.destroy()

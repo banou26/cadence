@@ -6,6 +6,7 @@ import type { Gpu, Pace } from '../device.ts'
 import type { Matrix } from '../seeds/host.ts'
 import type { Answer, Ops, Question } from './chains.ts'
 
+import { gpuWait } from '../completion.ts'
 import { bind, pipeline, storage, uniform } from '../device.ts'
 import { f32 } from '../host.ts'
 import { STEP } from '../pace.ts'
@@ -165,11 +166,11 @@ export const cardOn = async (g: Gpu, lum: GPUBuffer[], tau: number, decisive: (q
     let data = new ArrayBuffer(0)
     try {
       if (staging) {
-        await staging.mapAsync(GPUMapMode.READ)
+        await gpuWait(device, staging.mapAsync(GPUMapMode.READ))
         data = staging.getMappedRange().slice(0)
         staging.unmap()
         if (asked.length) stats.reads++
-      } else await device.queue.onSubmittedWorkDone()
+      } else await gpuWait(device, device.queue.onSubmittedWorkDone())
     } finally {
       staging?.destroy()
       for (const b of held) b.destroy()

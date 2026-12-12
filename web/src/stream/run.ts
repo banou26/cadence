@@ -4,6 +4,7 @@ import type { Clock, Input, Output } from './messages.ts'
 import type { Window } from './window.ts'
 
 import { open } from '../device.ts'
+import { checkCompletion } from '../completion.ts'
 import { nativeFeed } from '../source/decode.ts'
 import { avcFrom } from './avc.ts'
 import { measureOn } from './measure.ts'
@@ -54,6 +55,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void) =>
     devices.add(g)
     void g.device.lost.then(() => fail('The graphics device was lost.'))
     g.device.addEventListener('uncapturederror', () => fail('The graphics device reported an error.'))
+    await checkCompletion(g.device)
     return g
   }
   // Coalesce ticks and appends while awaiting the GPU. The last wake always gets its own pass.

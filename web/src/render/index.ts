@@ -396,7 +396,8 @@ export const drawer = async (g: Gpu, canvas: HTMLCanvasElement | OffscreenCanvas
   const { device } = g
   const context = canvas.getContext('webgpu') as GPUCanvasContext
   const format = navigator.gpu.getPreferredCanvasFormat()
-  context.configure({ device, format, colorSpace, alphaMode: 'opaque' })
+  const configure = () => context.configure({ device, format, colorSpace, alphaMode: 'opaque' })
+  configure()
   const module = device.createShaderModule({ label: 'draw', code: drawWgsl })
   const messages = (await module.getCompilationInfo()).messages.filter((m) => m.type !== 'info')
   if (messages.length) throw new Error(`draw.wgsl: ${messages.map((m) => `${m.lineNum}:${m.linePos} ${m.message}`).join('; ')}`)
@@ -406,6 +407,8 @@ export const drawer = async (g: Gpu, canvas: HTMLCanvasElement | OffscreenCanvas
   })
   const view = device.createBuffer({ size: 16, usage: UNIFORM | COPY_DST })
   const show = (codes: GPUBuffer, x0 = 0, y0 = 0) => {
+    // Firefox 161 clears the WebGPU configuration when an OffscreenCanvas transfers an ImageBitmap.
+    if (context.getConfiguration?.() === null) configure()
     device.queue.writeBuffer(view, 0, new Uint32Array([W, H, x0, y0]))
     const encoder = device.createCommandEncoder()
     const pass = encoder.beginRenderPass({ colorAttachments: [{ view: context.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }] })

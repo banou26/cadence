@@ -1,0 +1,69 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
+import { checkCompletion, gpuWait } from '../src/completion.ts'
+
+beforeEach(() => {
+  vi.useFakeTimers()
+  vi.stubGlobal('GPUBufferUsage', { MAP_READ: 1, COPY_DST: 8 })
+  vi.stubGlobal('GPUMapMode', { READ: 1 })
+})
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals() })
+
+const probe = (delays: number[]) => {
+  const submit = vi.fn()
+  const buffer = {
+    mapAsync: () => new Promise<void>((resolve) => setTimeout(resolve, delays.shift()!)),
+    unmap: vi.fn(), destroy: vi.fn(),
+  }
+  const device = {
+    queue: { submit }, createBuffer: () => buffer, createCommandEncoder: () => ({ clearBuffer: () => {}, finish: () => ({}) }),
+  } as unknown as GPUDevice
+  const result = checkCompletion(device)
+  return { result, device, submit, buffer }
+}
+
+describe('slow WebGPU completions', () => {
+  it('uses no extra submits on ordinary devices or after a single long first read', async () => {
+    const { result, device, submit, buffer } = probe([100, 1, 1])
+    await vi.runAllTimersAsync()
+    expect(await result).toBe(false)
+    const original = Promise.resolve(3)
+    expect(gpuWait(device, original)).toBe(original)
+    expect(submit).toHaveBeenCalledTimes(3)
+    expect(buffer.destroy).toHaveBeenCalledOnce()
+  })
+
+  it('stops helping a slow device when the extra submits make little difference', async () => {
+    const { result, device, submit } = probe([95, 100, 101, 88])
+    await vi.runAllTimersAsync()
+    expect(await result).toBe(false)
+    submit.mockClear()
+    expect(await gpuWait(device, Promise.resolve(4))).toBe(4)
+    expect(submit).not.toHaveBeenCalled()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('shares one timer, preserves rejection and stops on completion or a wedged request', async () => {
+    const { result, device, submit } = probe([55, 100, 100, 2])
+    await vi.runAllTimersAsync()
+    expect(await result).toBe(true)
+    submit.mockClear()
+    const a = Promise.withResolvers<number>(), b = Promise.withResolvers<void>()
+    const first = gpuWait(device, a.promise), last = gpuWait(device, b.promise)
+    expect(vi.getTimerCount()).toBe(1)
+    expect(submit).toHaveBeenCalledExactlyOnceWith([])
+    await vi.advanceTimersByTimeAsync(6)
+    expect(submit).toHaveBeenCalledTimes(4)
+    a.resolve(3)
+    expect(await first).toBe(3)
+    expect(vi.getTimerCount()).toBe(1)
+    b.reject(new Error('device lost'))
+    await expect(last).rejects.toThrow('device lost')
+    expect(vi.getTimerCount()).toBe(0)
+    const stuck = Promise.withResolvers<void>()
+    const wait = gpuWait(device, stuck.promise)
+    await vi.advanceTimersByTimeAsync(500)
+    expect(vi.getTimerCount()).toBe(0)
+    stuck.resolve()
+    await wait
+  })
+})

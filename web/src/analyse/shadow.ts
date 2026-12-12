@@ -22,6 +22,7 @@ import type { Shot } from '../record/index.ts'
 import type { Chain } from '../link/chains.ts'
 import type { TrackPair } from '../link/solve.ts'
 
+import { gpuWait } from '../completion.ts'
 import { bind, caught, pipeline, storage, uniform } from '../device.ts'
 import { H, LONGEST as SCOUT_LONGEST, W } from '../host.ts'
 import { cardOn } from '../link/card.ts'
@@ -437,7 +438,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
           let at = 0
           for (const q of piece) { e.copyBufferToBuffer(s.cells![q]!, 0, staging, at, sizes[q]!); at += sizes[q]! }
           device.queue.submit([e.finish()])
-          await staging.mapAsync(GPUMapMode.READ)
+          await gpuWait(device, staging.mapAsync(GPUMapMode.READ))
           const words = new Uint32Array(staging.getMappedRange().slice(0))
           at = 0
           for (const q of piece) {

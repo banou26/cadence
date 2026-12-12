@@ -2,6 +2,7 @@ import type { Gpu } from '../device.ts'
 import type { Kind, ReadOptions, Stages } from './decode.ts'
 import type { Row } from './host.ts'
 
+import { gpuWait } from '../completion.ts'
 import { bind, pipeline, storage, uniform } from '../device.ts'
 import { stamps } from '../pace.ts'
 import { H, W } from '../host.ts'
@@ -121,7 +122,7 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
         options.onCard?.(n, pixels, kind)
       }, t)
       const l0 = performance.now()
-      await reader.untilClosed(Promise.all([device.queue.onSubmittedWorkDone(), ...timings.splice(0)]))
+      await reader.untilClosed(Promise.all([gpuWait(device, device.queue.onSubmittedWorkDone()), ...timings.splice(0)]))
       t.luma += performance.now() - l0
     } catch (error) {
       timings.length = 0

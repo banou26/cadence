@@ -3,6 +3,7 @@ import type { Shot } from '../record/index.ts'
 import type { FrameSource } from '../source/index.ts'
 import type { Window } from './window.ts'
 
+import { gpuWait } from '../completion.ts'
 import { H, W } from '../host.ts'
 import { nearest, timeOf } from '../record/timeline.ts'
 import { FAR, planOf, shotOf } from '../render/host.ts'
@@ -70,7 +71,7 @@ export const paintOn = async (g: Gpu) => {
       g.device.queue.submit([encoder.finish()])
       prepared = n
       d.show(target)
-      await g.device.queue.onSubmittedWorkDone()
+      await gpuWait(g.device, g.device.queue.onSubmittedWorkDone())
       if (read !== src) return
       if (g.uncaptured.length) throw new Error(g.uncaptured[0])
       return { ...interval, image: surface.transferToImageBitmap() }

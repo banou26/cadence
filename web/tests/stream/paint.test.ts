@@ -1,9 +1,46 @@
-import { describe, expect, it } from 'vite-plus/test'
+import type { Gpu } from '../../src/device.ts'
+
+import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 import { FAR } from '../../src/render/host.ts'
-import { LAYERS } from '../../src/render/index.ts'
+import { drawer, LAYERS } from '../../src/render/index.ts'
 import { requiredRange } from '../../src/stream/paint.ts'
 
+afterEach(() => vi.unstubAllGlobals())
+
 describe('the frames for a checked output', () => {
+  it('restores a canvas configuration lost on transfer, once and only when needed', async () => {
+    vi.stubGlobal('navigator', { gpu: { getPreferredCanvasFormat: () => 'bgra8unorm' } })
+    vi.stubGlobal('GPUBufferUsage', { UNIFORM: 64, COPY_DST: 8 })
+    let configured = false
+    const context = {
+      configure: vi.fn(() => { configured = true }),
+      getConfiguration: () => configured ? {} : null,
+      getCurrentTexture: () => {
+        if (!configured) throw new Error('Canvas not configured')
+        return { createView: vi.fn() }
+      },
+      unconfigure: () => { configured = false },
+    }
+    const canvas = { getContext: () => context } as unknown as OffscreenCanvas
+    const pass = { setPipeline: vi.fn(), setBindGroup: vi.fn(), draw: vi.fn(), end: vi.fn() }
+    const device = {
+      createShaderModule: () => ({ getCompilationInfo: async () => ({ messages: [] }) }),
+      createRenderPipelineAsync: async () => ({ getBindGroupLayout: vi.fn() }),
+      createBuffer: vi.fn(), createBindGroup: vi.fn(),
+      createCommandEncoder: () => ({ beginRenderPass: () => pass, finish: vi.fn() }),
+      queue: { submit: vi.fn(), writeBuffer: vi.fn() },
+    }
+    const d = await drawer({ device } as unknown as Gpu, canvas)
+    d.show({} as GPUBuffer)
+    configured = false
+    d.show({} as GPUBuffer)
+    d.show({} as GPUBuffer)
+    expect(context.configure).toHaveBeenCalledTimes(2)
+    expect(pass.draw).toHaveBeenCalledTimes(3)
+    d.unconfigure()
+    expect(configured).toBe(false)
+  })
+
   it('keeps every possible supplier, even after skipping a run of held outputs', () => {
     for (const count of [4, 32, 101, 360]) {
       for (const stride of [1, 4, 23, 64]) {

@@ -11,6 +11,7 @@ import type { Matrix } from '../record/track.ts'
 import type { Repair } from '../source/host.ts'
 import type { At, Band, Packer } from './submits.ts'
 
+import { gpuWait } from '../completion.ts'
 import { bind, pipeline, storage, uniform } from '../device.ts'
 import { f32, H, unnormalized, W } from '../host.ts'
 import { GAIN, repairMatrix, UNIT } from '../source/host.ts'
@@ -175,10 +176,10 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: { tab?: boolean,
       const w0 = performance.now()
       device.queue.submit([enc.finish()])
       stats.submits++
-      await device.queue.onSubmittedWorkDone()
+      await gpuWait(device, device.queue.onSubmittedWorkDone())
       let ms = performance.now() - w0
       if (query) {
-        await stampRead!.mapAsync(GPUMapMode.READ)
+        await gpuWait(device, stampRead!.mapAsync(GPUMapMode.READ))
         const [a, b] = new BigUint64Array(stampRead!.getMappedRange().slice(0))
         stampRead!.unmap()
         stats.readBytes += 16
@@ -219,7 +220,7 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: { tab?: boolean,
       const w0 = performance.now()
       device.queue.submit([enc.finish()])
       stats.submits++
-      await staging.mapAsync(GPUMapMode.READ)
+      await gpuWait(device, staging.mapAsync(GPUMapMode.READ))
       const wall = performance.now() - w0
       stats.waitMs += wall
       stats.readBytes += 16 * n + total
@@ -266,7 +267,7 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: { tab?: boolean,
     const r0 = performance.now()
     device.queue.submit([enc.finish()])
     stats.submits++
-    await staging.mapAsync(GPUMapMode.READ)
+    await gpuWait(device, staging.mapAsync(GPUMapMode.READ))
     stats.waitMs += performance.now() - r0
     stats.readBytes += total
     const data = staging.getMappedRange().slice(0, total)

@@ -22,6 +22,7 @@ import type { Hold } from './holds.ts'
 import type { Piece as EdgePiece } from './policy.ts'
 import type { Fill, Pair, Reading } from './seam.ts'
 
+import { gpuWait } from '../completion.ts'
 import { bind, pipeline } from '../device.ts'
 import { f32, H, W } from '../host.ts'
 import { PACK_UNIT } from '../link/measure.ts'
@@ -1015,7 +1016,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: { costs?: Costs, pace?: Pac
       // (step 8a) the staging is freed whatever the map does (a lost device rejects it)
       let got: ArrayBuffer, wall: number
       try {
-        await staging.mapAsync(GPUMapMode.READ)
+        await gpuWait(device, staging.mapAsync(GPUMapMode.READ))
         wall = performance.now() - w0
         got = staging.getMappedRange().slice(0)
         staging.unmap()

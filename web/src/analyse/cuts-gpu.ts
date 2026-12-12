@@ -12,6 +12,7 @@ import type { Gpu } from '../device.ts'
 import type { Repair } from '../source/host.ts'
 import type { Cells, Mask, Measured, Motion, Ops, Pair, Shift, State, Zoomed } from './cuts.ts'
 
+import { gpuWait } from '../completion.ts'
 import { bind, pipeline, storage, uniform } from '../device.ts'
 import { stamps } from '../pace.ts'
 import { hann } from '../seeds/host.ts'
@@ -188,14 +189,14 @@ export const cutsOn = async (g: Gpu, debug = false) => {
     stats.submits++
     const times = slot?.read()
     const answer = staging
-      ? staging.mapAsync(GPUMapMode.READ).then(() => {
+      ? gpuWait(device, staging.mapAsync(GPUMapMode.READ)).then(() => {
         const data = staging.getMappedRange().slice(0)
         staging.unmap()
         staging.destroy()
         stats.reads++
         return data
       })
-      : device.queue.onSubmittedWorkDone().then(() => new ArrayBuffer(0))
+      : gpuWait(device, device.queue.onSubmittedWorkDone()).then(() => new ArrayBuffer(0))
     return answer.then(async (data) => {
       const ms = performance.now() - w0
       stats.wall[kind] = (stats.wall[kind] ?? 0) + ms

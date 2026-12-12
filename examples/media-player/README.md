@@ -1,0 +1,51 @@
+# Cadence in @banou/media-player
+
+This local React example takes a video file and starts playback normally. Cadence uses the fragments already
+going to the player. You can switch between the original and checked video during playback. No analysis file,
+server-side video processing or lookup by filename is involved.
+
+## Run the trial
+
+Use Node.js 22.12 or newer and npm. Run these commands in the example directory with the two package
+archives in `packages/`. The trial kit includes them.
+
+```sh
+npm install --ignore-scripts
+npm run dev
+```
+
+Open the loopback address Vite prints, choose a file and press Play. Try a 1920 by 1080, 23.976 or 24 fps
+H.264 MKV with a slow camera pan. The video stays on this computer. The browser needs WebGPU, and the player
+must be able to play the original file. To test the production build, use `npm run build` and `npm run preview`.
+
+A green segment on the strip marks a shot that passed the motion checks. Grey marks one that stays original.
+The white bar is the current playback time. A checked shot can still start with the original if the generated
+pictures arrive late. The number of frames shown counts pictures sent to the canvas. Held frames are the
+individual originals requested by the default checks.
+
+- **Auto** shows only checked pictures, leaving the source visible for an individual frame that fails.
+- **Strict** also leaves the entire shot original when any of its frames fails.
+- **Original** shows the source and keeps analysing so you can switch back immediately.
+
+Changing modes keeps the same media element, audio and buffered video. A new file starts a fresh analysis.
+Long stills, complicated motion and the first incomplete shot after a seek can all play entirely as the original.
+
+## Build the example from the checkouts
+
+The example uses a private test build of the player with the optional `videoLayer` prop. Its version is
+`0.10.73-cadence.0`. The released player at 0.10.73 already has the lower-level `onOutput` callback in
+`@banou/media-player/engine`. See the Cadence package README for that integration.
+
+Place these files in `packages/` before installing.
+
+| File | How to obtain it |
+| --- | --- |
+| `banou-cadence-0.1.0-alpha.0.tgz` | Run `npm run pack:lib` in Cadence's `web/` directory. |
+| `banou-media-player-0.10.73-cadence.0.tgz` | Use the companion player build from the trial kit. |
+| `cadence-video.wasm` | Optional. Build with `web/decoder/build.sh` or use the kit's module. |
+
+When replacing a local archive at the same version, reinstall from a clean example directory so a previous
+lockfile or installation cannot supply an older build. The example copies the player’s local libav worker
+and both of its WebAssembly builds into `public/` before starting Vite. The Cadence decoder runs only when
+needed. It provides the original planes for HEVC and for browsers that otherwise supply H.264 as RGB.
+Its presence does not add codec support to the player.

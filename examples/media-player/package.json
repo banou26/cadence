@@ -1,0 +1,25 @@
+{
+  "name": "cadence-player-example",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node copy-assets.mjs && vite --host 127.0.0.1",
+    "build": "node copy-assets.mjs && tsc --noEmit && vite build",
+    "preview": "vite preview --host 127.0.0.1"
+  },
+  "dependencies": {
+    "@banou/cadence": "file:packages/banou-cadence-0.1.0-alpha.0.tgz",
+    "@banou/media-player": "file:packages/banou-media-player-0.10.73-cadence.0.tgz",
+    "@emotion/react": "11.14.0",
+    "jassub": "2.5.37",
+    "libav-wasm": "0.8.19",
+    "react": "19.0.0",
+    "react-dom": "19.0.0"
+  },
+  "devDependencies": {
+    "@types/react": "19.2.18",
+    "@types/react-dom": "19.2.4",
+    "typescript": "7.0.2",
+    "vite": "8.4.1"
+  }
+}

@@ -6,13 +6,13 @@ import { describe, expect, it } from 'vite-plus/test'
 import type { Costs, Job } from '../../src/play/queue.ts'
 import type { Value } from '../../src/play/setting.ts'
 
-import { dueOf, learn, outputAt, picturesOf, queueOf, since, switchTo, timelineOf as ofRecord } from '../../src/play/queue.ts'
+import { dueOf, enter, learn, outputAt, picturesOf, queueOf, since, switchTo, timelineOf as ofRecord } from '../../src/play/queue.ts'
 import { playOf, START } from '../../src/play/setting.ts'
 import { parse } from '../../src/record/index.ts'
 import { nearest } from '../../src/record/timeline.ts'
 import { planOf, shotOf } from '../../src/render/host.ts'
 import { recordText } from '../cases.ts'
-import { modeShown, restate, rulesOf, simulate, timelineOf } from './sim.ts'
+import { modeShown, restate, rulesOf, shotFor, simulate, timelineOf } from './sim.ts'
 
 // The queue ahead of the play head, on a simulated clock: a producer doing its jobs at the costs each test gives, a
 // display refreshing at 60 Hz, the viewer's pause, resume and seeks. Every rule has a test that fails without it.
@@ -618,6 +618,31 @@ describe('a switch of the setting', () => {
     expect(w.q.epoch).toBe(3)
     expect(since(w.q).decisions.filter((d) => d.shot === 1).map((d) => d.epoch)).toEqual([2, 3])
     expect(since(w.q).totals.held).toBe(2)
+  })
+
+  it('an entry of a record that grows kept for the next seek is decided again too; the latest late is since the switch', () => {
+    const g = timelineOf([{ frames: 48 }, { frames: 96 }])
+    const s1 = g.shots[1]!
+    g.shots[1] = { a: s1.a, b: s1.b, first: s1.first, outputs: s1.outputs, wants: 'source', why: 'gap', kind: 'source', gap: true }
+    const q = queueOf(g)
+    // the producer has given every picture of the gap: an entry for its frames is kept for the next seek
+    q.shot = 1
+    q.gapAt = s1.first + s1.outputs
+    expect(enter(q, shotFor({ frames: 96, wants: 'convert', kind: 'pan' }, [s1.a, s1.b], s1.first, s1.outputs))).toBe('kept')
+    q.totals.latest = 50
+    switchTo(q, (s) => (s.verdict === 'moved' ? { frames: s.frames, first: s.first, outputs: s.outputs, verdict: 'repeat' } : s), 0)
+    expect(q.t.shots[1]).toMatchObject({ a: s1.a, wants: 'source', why: 'repeat' })
+    expect(q.t.shots[1]!.gap).toBeUndefined()
+    expect([q.totals.latest, since(q).totals.latest]).toEqual([50, 0])
+  })
+
+  it('outputs late after a switch: counted since it, the latest too', () => {
+    const slowing = (job: Job, now: number) => (job.do === 'make' && job.picture.kind === 'pan' && now > dueOf(t, t.shots[1]!.first + 60) ? 30 : fast(job))
+    const r = simulate(t, { cost: slowing, events: [switchAt(1500, {})] })
+    expect(rulesOf(r)).toEqual([])
+    expect(r.q.totals.late).toBeGreaterThan(0)
+    expect(since(r.q).totals.late).toBe(r.q.totals.late)
+    expect(since(r.q).totals.latest).toBe(r.q.totals.latest)
   })
 
   it('with no switch the counts are the totals and every decision', () => {

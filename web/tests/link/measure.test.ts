@@ -6,6 +6,20 @@ import { IDENTITY_MATRIX } from '../../src/seeds/host.ts'
 import { recorder } from '../render/recorder.ts'
 
 describe('the alignments on a recording card', () => {
+  it('releases the shot and carried buffers even when the player cancels at the first submit', async () => {
+    const r = recorder({ timestamps: true })
+    const al = await alignOn(r.g, () => { throw new Error('left') })
+    const map = storage(r.g.device, 16 * 16 * 4)
+    const level = { w: 16, h: 16, a: map, b: map }
+    const job = { m: IDENTITY_MATRIX, map, width: 16, factor: 1, cells: 256 }
+    let released = 0
+    await expect(al.align(level, [job], 'translation', 0.02, 1, { buffers: [], done: () => { released++ } })).rejects.toThrow('left')
+    al.destroy()
+    map.destroy()
+    expect(released).toBe(1)
+    expect(r.made.filter((b) => !b.destroyed)).toEqual([])
+  })
+
   it('on a warm card, runs a chunk together and never replaces its shared maps mid-submit', async () => {
     const r = recorder({ timestamps: true, rate: (label) => label === 'measure sums' ? 5000 : 100 })
     const times = alignmentTimes()

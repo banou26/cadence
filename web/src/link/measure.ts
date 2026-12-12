@@ -225,10 +225,8 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
    * steps run on the card, in order, a chunk's steps after its chosen points; the steps a submit follow the measured
    * time of a step (the first submit one step, timed alone; the AMD part takes about 50 ms a step of four jobs at full
    * size), and one read-back ends each group of CHUNKS chunks. At most MOST jobs a chunk. */
-  const alignMany = async (level: Level, chunks: AlignJob[][], model: string, scale: number, iters: number, before?: Carried): Promise<Matrix[][]> => {
-    const t0 = performance.now()
-    stats.calls++
-    const made: GPUBuffer[] = []
+  const runChunks = async (level: Level, chunks: AlignJob[][], model: string, scale: number, iters: number, call: { made: GPUBuffer[], before?: Carried }): Promise<Matrix[][]> => {
+    const { made } = call
     const consts = storage(device, constsOf(level))
     made.push(consts)
     const invs = lossInvs(scale, iters)
@@ -304,7 +302,6 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
       let u0 = 0
       // (wire3, cut 1) the group's first submit carries what the caller queued before it (the card's levels), its last
       // the copy of the group's states for the read-back: two awaited submits fewer a group, the same work in order
-      let carried = g0 === 0 ? before : undefined
       while (u0 < units.length) {
         // Metal rejected a submit spanning the reload of the shared maps even at 64 passes. End at the chunk.
         const { n, sum } = packOf((u) => cost(units[u]!), u0, ends[units[u0]![0]]!, packer.room())
@@ -314,10 +311,10 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
         encode(e, these)
         if (n > 1) stats.longestEstimate = Math.max(stats.longestEstimate, sum)
         const stateBytes = u0 === units.length ? 1024 * group.length : 0
-        const { ms, states, points } = await timedSubmit(e, stateBytes, these, carried?.buffers)
+        const { ms, states, points } = await timedSubmit(e, stateBytes, these, call.before?.buffers)
         if (points !== undefined) est.quarter = fullQuarter(est.quarter, points, ms)
-        carried?.done()
-        carried = undefined
+        call.before?.done()
+        call.before = undefined
         packer.seen(n, ms, n === 1 && kind(these[0]!) === 'sums', sum)
         stats.packs = packer.packs()
         if (n === 1) set(these[0]!, Math.max(1e-3, ms))
@@ -332,9 +329,19 @@ export const alignOn = async (g: Gpu, pace?: Pace, times?: ReturnType<typeof ali
         if (states) prepared.forEach((c, ci) => out.push(c.jobs.map((_, i) => Array.from({ length: 9 }, (_, k) => states[256 * ci + 20 * i + k]! + states[256 * ci + 20 * i + 9 + k]!))))
       }
     }
-    for (const b of made) b.destroy()
-    stats.wall += performance.now() - t0
     return out
+  }
+  const alignMany = async (level: Level, chunks: AlignJob[][], model: string, scale: number, iters: number, before?: Carried) => {
+    const t0 = performance.now()
+    stats.calls++
+    const call = { made: [] as GPUBuffer[], before }
+    try {
+      return await runChunks(level, chunks, model, scale, iters, call)
+    } finally {
+      for (const b of call.made) b.destroy()
+      call.before?.done()
+      stats.wall += performance.now() - t0
+    }
   }
   /** One chunk's alignment (tracks._align of `jobs` together). */
   const align = async (level: Level, jobs: AlignJob[], model: string, scale: number, iters: number, before?: Carried) => (await alignMany(level, [jobs], model, scale, iters, before))[0]!

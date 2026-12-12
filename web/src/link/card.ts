@@ -142,20 +142,23 @@ export const cardOn = async (g: Gpu, lum: GPUBuffer[], tau: number, decisive: (q
     const held = made
     made = []
     let data = new ArrayBuffer(0)
-    if (staging) {
-      await staging.mapAsync(GPUMapMode.READ)
-      data = staging.getMappedRange().slice(0)
-      staging.unmap()
-      staging.destroy()
-      if (asked.length) stats.reads++
-    } else await device.queue.onSubmittedWorkDone()
+    try {
+      if (staging) {
+        await staging.mapAsync(GPUMapMode.READ)
+        data = staging.getMappedRange().slice(0)
+        staging.unmap()
+        if (asked.length) stats.reads++
+      } else await device.queue.onSubmittedWorkDone()
+    } finally {
+      staging?.destroy()
+      for (const b of held) b.destroy()
+    }
     stats.awaited++
     stats.lastWall = performance.now() - w0
     stats.longestWall = Math.max(stats.longestWall, stats.lastWall)
     stats.waitMs += stats.lastWall
     stats.readBytes += total
     stats.lastGpu = -1
-    for (const b of held) b.destroy()
     if (timed) {
       const t = new BigUint64Array(data.slice(data.byteLength - 16))
       if (t[1]! >= t[0]!) {
@@ -264,8 +267,13 @@ export const cardOn = async (g: Gpu, lum: GPUBuffer[], tau: number, decisive: (q
     settle: async (kept) => {
       // the regions kept read back at once (one read-back a chain kept); every other buffer of the follow goes
       const ids = [...new Set(kept)].filter((id) => regions.has(id) && !host.has(id))
-      const data = await flush(ids.map((id): [GPUBuffer, number, number] => [bufOf(id), 0, CELLS * 4]))
-      ids.forEach((id, i) => host.set(id, new Float32Array(data.slice(i * CELLS * 4, (i + 1) * CELLS * 4))))
+      if (ids.length) {
+        const data = await flush(ids.map((id): [GPUBuffer, number, number] => [bufOf(id), 0, CELLS * 4]))
+        ids.forEach((id, i) => host.set(id, new Float32Array(data.slice(i * CELLS * 4, (i + 1) * CELLS * 4))))
+      } else if (pass) {
+        // No region survives. Discard the trailing carries before their destinations return to the pool.
+        ops.take().done()
+      }
       const decisives = new Set(decisiveIds.values())
       for (const [id, b] of regions) {
         if (!decisives.has(id)) {
@@ -313,7 +321,7 @@ export const cardOn = async (g: Gpu, lum: GPUBuffer[], tau: number, decisive: (q
     },
     stats,
     destroy: () => {
-      for (const b of [mats, parts, counts, sums, ...regions.values(), ...pool, ...(stamps ? [stamps] : [])]) b.destroy()
+      for (const b of [mats, parts, counts, sums, ...regions.values(), ...pool, ...made, ...(stamps ? [stamps] : [])]) b.destroy()
       query?.destroy()
     },
   }

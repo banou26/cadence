@@ -5797,3 +5797,45 @@ the card (no oracle of a default run is in the tab yet: tools/oracle.ts on run 1
 record of a whole episode whose held outputs come in long leading runs (over TRIAL_HELD before the first converted
 output: the trial is then the held picture, its kind not measured). Shot 458's 56 held outputs played (no card run
 reached it). The held count is of pictures made, not shown: a held picture dropped behind the play head is not counted.
+
+### The review of the held outputs (held1-repair, 2026-12-12, from 14:39 JST)
+
+The review of held1 (its mutants and test in .claude/worktrees/wf_de3a491f-0a5-2/out/agents/held1-review/, its card
+runs in out/agents/held1-review/card/) gave two findings and two notes. Each was checked first, and each held. Each
+mutant was run again here on the tree, and the file was restored from HEAD after. Scratch: out/agents/held1-repair/.
+
+THE FINDINGS AND WHAT WAS DONE.
+1. NO UNIT TEST HELD HOW THE RECORD'S HELD LIST MAPS TO THE TIMELINE'S OUTPUTS (should repair). Seen: M4 (queue.ts
+   qshotOf `s.first + h.k + 1`) keeps every queue test green, because tests/play/sim.ts builds its own timeline. Added
+   to tests/play/queue.test.ts (d9d6f7c): run 1905's record (record-tb.json) through parse and the queue's timelineOf.
+   Each of shot 1's 12 held pictures is [first + k, frames[0] + nearest(t, count)]. Green on the tree; red under M4
+   (`[ 212, 85 ]` for `[ 211, 84 ]`), the only red of queue.test.ts (the file run under it, not the whole project).
+2. THE HELDBESIDE TEST COULD NOT TELL BOTH FROM RECORD (should repair). Seen: M18 (both and record swapped) green, the
+   numbers being 2 and 2. tests/analyse/analyst.test.ts (500baac): the record now holds 0, 2, 5, 9 and 11 and the gate
+   holds 0, 1 and 2, so heldBeside is { shots: 1, both: 2, record: 3, tab: 1 }. Green on the tree; red under M18
+   (record 2 for 3).
+
+THE NOTES.
+1. A TRIAL GIVEN UP ON AN UNREADABLE FRAME GIVES ITS SLOTS BACK (repaired, a few lines; d9d6f7c). Seen: M21 (no
+   trialFree on the missingIn branch, queue.ts:497) green. Added a sim case: held 0 and 1 of shot 1, the shot's frame 1
+   refused (output 2 reads frames 0 and 1). The decision is source, unreadable, and every slot is free at the end.
+   Red under M21 (24 free for 26). The other unreadable branch (queue.ts:505, a picture of the trial whose make
+   failed) is still held by no test: under its mutant the play tests stay green (108 passed). The sim cannot make a
+   make fail.
+2. WITH --REGATE ON A RUN OF BEFORE 11 DEC, THE RECORD HELD OUTPUTS AND NAMED NO POLICY (repaired; 219aa2d). The held
+   outputs of a regated shot are cli.held_of of a cli.choose with no policy, which is cli.DEFAULT (read at 6ba9f99:
+   `DEFAULT if policy is None`). tools/record.py now writes `policy` = asdict(cli.DEFAULT) on every --regate where the
+   snapshot has cli.DEFAULT, whatever run.json holds. READ AND PARSED ONLY, NOT RUN: record-run.sh passes no --regate.
+
+RUNS. Mac (14:40 JST): `npm run check` clean (187 files); the unit project 971 passed, 47 skipped (969 before, the two
+new queue cases). Card (banou-pc, card-test.sh, name held1-repair; the product files under web/src are as held1 left
+them):
+- held1 (14:40 to 14:53, load 2.0 to 4.2): tests/held.gpu.test.ts whole, 3 passed (both adapters and the real record's
+  shot 45). The test's bounds held, every submit on the integrated GPU under 100 ms among them; it prints no numbers
+  when it passes.
+- page1 (14:54 to 14:55): page.gpu.test.ts 7 passed, 1 skipped (the GPU crash, opt in).
+- play1 (14:55 to 14:58, load 2.8 to 4.3): play.gpu.test.ts 11 passed, 1 failed. RED: 'a moved shot at once after the
+  start', shot 40 decided source, behind, slack -9.2 ms of a need of 1785.9 ms, its cost 4.8 ms an output; late 0.
+- play2 (14:58 to 14:59, load 3.4 to 3.0): that case alone PASSED: convert, slack +165.8 ms of 1457.0 ms, cost 2.5 ms,
+  late 0. The cause of play1's red is not shown: the shared card's load on the 5090's trial is the likely one (no
+  product file of the play changed in this repair). No bound was touched.

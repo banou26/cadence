@@ -1,0 +1,77 @@
+import type { VideoTrack } from '../../src/stream/mp4.ts'
+
+import { describe, expect, it } from 'vite-plus/test'
+
+import { append, feedOf, intervalOf, MAX_BYTES, timeAt, windowOf } from '../../src/stream/window.ts'
+
+const track: VideoTrack = { id: 1, timescale: 90_000, config: { codec: 'avc1.640028' }, defaults: { flags: 0, size: 0, duration: 0 }, lengthSize: 4 }
+const sample = (i: number, key = false) => ({ time: Math.round(i * 1001 / 24) / 1000, key, data: Uint8Array.of(i) })
+const group = (start: number, count: number) => Array.from({ length: count }, (_, i) => sample(start + i, !i))
+
+describe('the rolling stream', () => {
+  it('keeps B frames split across appends and starts the next decode from its own key frame', async () => {
+    const s = windowOf(track, 0)
+    append(s, [sample(0, true), sample(3)])
+    expect(feedOf(s, 0, 1)).toBeUndefined()
+    append(s, [sample(1), sample(2), ...group(4, 4)])
+    expect(s.next).toBe(4)
+    append(s, group(8, 6), true)
+    const { feed, base } = feedOf(s, 0, 2)!
+    expect(base).toBe(0)
+    expect(feed.units.map((x) => x.n)).toEqual([0, 3, 1, 2, 4, 5, 6, 7])
+    expect(await feed.data(1)).toEqual(Uint8Array.of(3))
+    expect(feedOf(s, 6, 10)?.base).toBe(4)
+    expect(timeAt(s, 1)).toBe(0.042)
+    expect(s.complete).toBe(true)
+    expect(() => append(s, [])).toThrow(/after end/)
+  })
+
+  it('places each interpolated frame over the source picture whose timing it keeps', () => {
+    const s = windowOf(track, 0)
+    append(s, [...group(0, 49), ...group(49, 48)], true)
+    expect(s.steps).toEqual([1001 / 24000])
+    for (let k = 0; k < 238; k++) {
+      const { frame, from, to } = intervalOf(s, k)!
+      expect(frame).toBe(Math.round(k * 2 / 5))
+      expect(from).toBeGreaterThanOrEqual(timeAt(s, frame)!)
+      expect(from).toBeLessThan(timeAt(s, frame + 1)!)
+      expect(to).toBe(intervalOf(s, k + 1)!.from)
+      expect(Math.abs(to - from - 1001 / 60000)).toBeLessThan(0.001)
+    }
+  })
+
+  it('accepts 24 fps and preserves a nonzero seek origin without claiming a cut there', () => {
+    const s = windowOf(track, 900)
+    append(s, group(0, 120).map((x, i) => ({ ...x, time: 900 + i / 24 })), true)
+    expect(s.steps).toEqual([1 / 24])
+    expect(s.fromStart).toBe(false)
+    expect(intervalOf(s, 5)?.from).toBeCloseTo(900 + 2.5 / 24)
+  })
+
+  it('skips a partial first group and rejects repeated, missing or irregular timestamps', () => {
+    const s = windowOf(track, 0)
+    append(s, [sample(0), ...group(2, 10)], true)
+    expect(s.fromStart).toBe(false)
+    expect(s.groups[0]?.times[0]).toBe(sample(2).time)
+    for (const last of [sample(3), sample(5), sample(-1), { ...sample(4), time: 0.2 }]) {
+      expect(() => append(windowOf(track, 0), [...group(0, 4), last], true)).toThrow()
+    }
+  })
+
+  it('releases old groups without changing a decode in progress and bounds an unfinished group', async () => {
+    const s = windowOf(track, 0)
+    append(s, [...group(0, 48), ...group(48, 48)])
+    const old = feedOf(s, 1, 46)!
+    for (let i = 96; i < 4800; i += 48) append(s, group(i, 48))
+    expect(feedOf(s, 1, 46)).toBeUndefined()
+    expect(timeAt(s, 1)).toBeUndefined()
+    expect(await old.feed.data(1)).toEqual(Uint8Array.of(1))
+    expect(s.bytes).toBeLessThanOrEqual(90 * 24)
+    const packet = new Uint8Array(1024 * 1024)
+    const big = windowOf(track, 0)
+    append(big, group(0, 120).map((x, i) => ({ ...x, key: i % 20 === 0, data: packet })))
+    expect(big.bytes).toBeLessThanOrEqual(MAX_BYTES)
+    expect(big.groups[0]!.first).toBe(40)
+    expect(() => append(windowOf(track, 0), group(0, 481))).toThrow(/access point/)
+  })
+})

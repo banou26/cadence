@@ -5,6 +5,7 @@ import type { Page } from 'playwright'
 import { existsSync } from 'node:fs'
 
 import { png } from './png.ts'
+import { caseOf, haveCase, OWN_SHOTS } from './cases.ts'
 import { call, openHarness, writeResult } from './rig.ts'
 
 // The tab's first pictures (src/render) held to the golden cases the reference writes (tools/record.py case), fed the
@@ -115,6 +116,31 @@ describe.for(POWERS)('a moved shot fed the reference\'s frames, on %s', (power) 
       const map = d.map.missing + d.map.bad + d.map.ghost + d.map.fits
       expect(map).toBeLessThanOrEqual(4)
       if (!map) expect(d.over2).toBe(0)
+    }
+  })
+})
+
+describe.skipIf(!OWN_SHOTS.some(([set, n]) => haveCase(set, n))).for(POWERS)('the frame’s own edge, on %s', (power) => {
+  it.for(OWN_SHOTS)('%s %i keeps the reference’s thin sides and passes the same picture checks', { timeout: 1_800_000 }, async ([set, shot]) => {
+    const c = caseOf(set, shot)
+    const r = await run(power, set, shot)
+    expect(r.uncaptured).toEqual([])
+    expect(r.outputs).toBe(c.outputs.length)
+    expect(r.own).toEqual(c.outputs.map((o) => o.own))
+    expect(r.details.length).toBeGreaterThan(0)
+    if (!c.zoom) {
+      expect(r.unequal).toEqual([])
+      expect(r.codesUnequal).toEqual([])
+    }
+    for (const d of r.details) {
+      const map = d.map.missing + d.map.bad + d.map.ghost + d.map.fits
+      if (c.zoom) {
+        expect(map).toBeLessThanOrEqual(4)
+        expect(d.from).toBeLessThanOrEqual(4)
+        if (!map) expect(d.over2).toBe(0)
+      } else {
+        expect([map, d.from, d.moved ?? 0, d.image ?? 0]).toEqual([0, 0, 0, 0])
+      }
     }
   })
 })

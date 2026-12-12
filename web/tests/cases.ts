@@ -14,15 +14,27 @@ export const SHOTS: [string, number][] = [
   ['ys', 154], ['ys', 156], ['ys', 157], ['ys', 785], ['ys', 873], ['ys', 73], ['wi', 826],
 ]
 
+/** Four attempts with measured edge failures, by run and shot in the saved readings. */
+export const EDGE_SHOTS: [string, number, string][] = [
+  ['tg-own', 390, '1904-390'], ['wi-own', 0, '1903-0'], ['lh-own', 504, '1899-504'], ['yn-own', 68, '1902-68'],
+]
+/** The same 15 shots rendered with thin strips kept, plus the four edge cases. */
+export const OWN_SHOTS: [string, number][] = [
+  ...SHOTS.map(([set, n]): [string, number] => [`${set}-own`, n]),
+  ...EDGE_SHOTS.map(([set, n]): [string, number] => [set, n]),
+]
+
 export type Axis = { d: number, base: number, frac: number, whole: boolean }
 export type Output = {
   k: number, t: number, thex: string, n: number, other: number | null, r: number[], translation: boolean, x?: Axis, y?: Axis
+  own?: number, bare?: [number, number, number]
   /** the frames refused somewhere on the border (since the border repair) */
   fill: [number, number][], refused?: number[], missing: number, unfilled: number, bad: number, ghost: number, fits: number, changed: number
   far: number, guarded: number, u16: string, codes: string
 }
 export type Case = {
   set: string, shot: number, frames: [number, number], count: number, tau: number, tauhex: string, zoom: boolean
+  fill?: 'own' | 'neighbour'
   stored: number[], floats: number[], readings: number[], outputs: Output[]
   record: { frames: [number, number], first: number, outputs: number, moved: { tau: number, lead: number, tracks: { model: string, support: number, matrices?: number[] }[] } }
 }

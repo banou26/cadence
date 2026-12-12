@@ -52,11 +52,19 @@ const referenceEngine = (power: Power) => {
 }
 
 type Case = {
+  fill?: 'own' | 'neighbour'
   set: string, shot: number, frames: [number, number], count: number, tau: number, zoom: boolean, stored: number[], floats: number[]
   record: unknown, outputs: { k: number, t: number, n: number, u16: string, codes: string, missing: number, translation: boolean }[]
 }
 
 const caseUrl = (set: string, shot: number, file: string) => `/golden/cases/${set}/${shot}/${file}`
+
+const loadShot = async (set: string, shot: number) => {
+  const c = await (await fetch(caseUrl(set, shot, 'case.json'))).json() as Case
+  const record = parseShot(c.record, 0, [H, W])
+  const ts = instantsOf(c.frames[0], record.first, record.outputs, stepOf([24000, 1001], [60000, 1001]))
+  return { c, s: shotOf(record, c.fill), ts }
+}
 
 /** frame n of a case as 4 uint16 a pixel (R, G, B, 0) for the store */
 const frameOf = async (set: string, shot: number, n: number) => {
@@ -100,10 +108,7 @@ const framesOf = (plan: Plan) => [...new Set([plan.n, ...plan.candidates.map((c)
 export const renderTally = async (power: Power, set: string, shot: number, k: number) => {
   const { g, e } = await referenceEngine(power)
   e.forget()
-  const c = await (await fetch(caseUrl(set, shot, 'case.json'))).json() as Case
-  const s = shotOf(parseShot(c.record, 0, [H, W]))
-  const shotRecord = parseShot(c.record, 0, [H, W])
-  const ts = instantsOf(c.frames[0], shotRecord.first, shotRecord.outputs, stepOf([24000, 1001], [60000, 1001]))
+  const { s, ts } = await loadShot(set, shot)
   const plan = planOf(s, ts[k]!)
   for (const m of framesOf(plan)) e.put(m, (await frameOf(set, shot, m)).rgba)
   const sub = submitter(g, pacer())
@@ -148,14 +153,11 @@ export const renderCase = async (power: Power, set: string, shot: number, detail
   const { g, e } = await referenceEngine(power)
   const { device } = g
   e.forget()
-  const c = await (await fetch(caseUrl(set, shot, 'case.json'))).json() as Case
-  const s = shotOf(parseShot(c.record, 0, [H, W]))
-  const shotRecord = parseShot(c.record, 0, [H, W])
-  const ts = instantsOf(c.frames[0], shotRecord.first, shotRecord.outputs, stepOf([24000, 1001], [60000, 1001]))
+  const { c, s, ts } = await loadShot(set, shot)
   const sub = submitter(g, pacer())
   const t = tally()
   const codesTarget = e.buffer(W * H * 4), u16Target = e.buffer(W * H * 8)
-  const raws = new Map<number, Uint16Array>()
+  const own: number[] = []
   let prepared = -1
   const unequal: number[] = [], codesUnequal: number[] = [], details: Detail[] = []
   const t0 = performance.now()
@@ -163,12 +165,9 @@ export const renderCase = async (power: Power, set: string, shot: number, detail
   for (let k = 0; k < ts.length; k++) {
     if (only && !only.includes(k)) continue
     const plan = planOf(s, ts[k]!)
+    own.push(plan.own)
     for (const m of framesOf(plan)) {
-      if (e.inStore[m % 32] !== m) {
-        const f = await frameOf(set, shot, m)
-        e.put(m, f.rgba)
-        if (detail) raws.set(m, f.raw)
-      }
+      if (e.inStore[m % 32] !== m) e.put(m, (await frameOf(set, shot, m)).rgba)
     }
     if (plan.n !== prepared) {
       await sub.group('prepare', [e.prepare(plan.n)], t)
@@ -196,7 +195,7 @@ export const renderCase = async (power: Power, set: string, shot: number, detail
   codesTarget.destroy()
   u16Target.destroy()
   return {
-    info: g.info, set, shot, outputs, zoom: c.zoom, unequal, codesUnequal, details, ms, longestSubmit: settled.longestSubmit,
+    info: g.info, set, shot, outputs, zoom: c.zoom, own, unequal, codesUnequal, details, ms, longestSubmit: settled.longestSubmit,
     longestGpu: settled.longestGpu, uncaptured: [...g.uncaptured],
   }
 }
@@ -293,10 +292,7 @@ export const renderCanvas = async (set: string, shot: number, k: number, colorSp
   e.forget()
   const sub = submitter(g, pacer())
   const t = tally()
-  const c = await (await fetch(caseUrl(set, shot, 'case.json'))).json() as Case
-  const s = shotOf(parseShot(c.record, 0, [H, W]))
-  const shotRecord = parseShot(c.record, 0, [H, W])
-  const ts = instantsOf(c.frames[0], shotRecord.first, shotRecord.outputs, stepOf([24000, 1001], [60000, 1001]))
+  const { s, ts } = await loadShot(set, shot)
   const plan = planOf(s, ts[k]!)
   for (const m of framesOf(plan)) if (e.inStore[m % 32] !== m) e.put(m, (await frameOf(set, shot, m)).rgba)
   await sub.group('prepare', [e.prepare(plan.n)], t)

@@ -9,7 +9,7 @@ import type { Rect } from '../../src/render/host.ts'
 import { parseShot } from '../../src/record/index.ts'
 import { instantsOf, stepOf } from '../../src/record/timeline.ts'
 import { innerOf, ownMask, planOf, rectOf, shotOf, sidesOf } from '../../src/render/host.ts'
-import { bitsOf, caseOf, GOLDEN, haveCase, SHOTS, u8Of } from '../cases.ts'
+import { bitsOf, caseOf, GOLDEN, haveCase, OWN_SHOTS, SHOTS, u8Of } from '../cases.ts'
 
 // What the host makes for an output, against the golden cases (tools/record.py case): what frame n shows of a
 // translation (its count of missing pixels), the fill's candidates (replayed on rectangles, they give the reference's
@@ -108,6 +108,16 @@ const replay = (rect: Rect, candidates: { m: number, rect?: Rect }[]) => {
   }
   return { fill, unfilled: missing.reduce((s, v) => s + v, 0) }
 }
+
+describe.skipIf(!OWN_SHOTS.some(([set, n]) => haveCase(set, n)))('the reference’s thin strips', () => {
+  it.for(OWN_SHOTS)('%s %i keeps exactly the sides render.at kept at every output', { timeout: 120_000 }, ([set, number]) => {
+    const c = caseOf(set, number)
+    expect(c.fill).toBe('own')
+    const s = shotOf(parseShot(c.record, 0, [H, W]), c.fill)
+    const ts = instantsOf(c.frames[0], c.record.first, c.record.outputs, step)
+    expect(ts.map((t) => planOf(s, t).own)).toEqual(c.outputs.map((o) => o.own))
+  })
+})
 
 describe.skipIf(!GOLDEN)('the host\'s plan of every output of the golden shots', () => {
   it.for(SHOTS.filter(([set, shot]) => haveCase(set, shot)))('%s %i: what frame n shows, the fill\'s candidates, the readings', { timeout: 600_000 }, ([set, number]) => {

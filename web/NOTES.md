@@ -6008,3 +6008,20 @@ tests/gate with CADENCE_GOLDEN=out/agents/rows1-golden and CADENCE_POLICY_GOLDEN
 tests/record.test.ts and tests/play/setting.test.ts with CADENCE_POLICY_GOLDEN 44 passed (41 before). selfCheck on the
 283 with the words: 169 to 221 ms over 5 runs; the helper on the seven records 0.40 s with node's start (241 moved,
 915 held, each passing).
+
+**The verification of F2's repair (the lead, 2026-12-12 17:49): LAND; the lead's two confirmations.** A non-author read the repair
+(74386d1, b68f400) against setting.ts, record/index.ts, selfcheck.ts and policy.ts and could not break it: `isValue`
+takes own keys only; wherever the line says a panel is the record's own, every decided shot equals the record's own
+(40 random panels on the seven records of the 283); the held words compared refuse no right record (all 283 pass).
+Its tests are adopted as tests/play/setting-verify.test.ts: among them the two terms of `same` no test held
+(drag_everywhere at dragged skip: such a record decides otherwise than skip on 59 of the 283; the edge's depth at
+edge 'shot').
+- CONFIRMED BY THE LEAD: the panel as its own page value `each`, with `skip`, `keep` and `whole` fixed presets at
+  8 px; the self-check comparing the held WORDS too (stricter than the design's text: the words are what the page
+  shows).
+- KNOWN, for F3's words: under `keep` the count of wrong frames shown is made at the policy's own edge depth, which
+  `same` ignores when the edge is at keep.
+- FOR F1: the readings' tau must be the shot's tau times 255 within 1e-9 codes (Python's noise x 255 and JS's are
+  the same IEEE product: reasoned, to be seen on the first real record); `attempts` is counted from the files, never
+  from the shots written; the packed readings are asserted against the policy file by the tool, since single-field
+  corruptions can pass the self-check and decide wrongly at another depth.

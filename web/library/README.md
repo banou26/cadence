@@ -11,7 +11,7 @@ the stream to check a complete shot, so playback can reach a shot before it is r
 ## Install the local build
 
 ```sh
-npm install ./banou-cadence-0.1.0-alpha.0.tgz
+npm install ./banou-cadence-0.1.0-alpha.1.tgz
 ```
 
 The package contains a browser ESM entry, TypeScript declarations and a bundled module worker. Serve the

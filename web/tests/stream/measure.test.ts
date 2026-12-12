@@ -1,0 +1,154 @@
+import type { Gpu } from '../../src/device.ts'
+import type { GateAsk } from '../../src/analyse/shadow.ts'
+import type { Decision } from '../../src/stream/measure.ts'
+import type { VideoTrack } from '../../src/stream/mp4.ts'
+
+import { beforeEach, describe, expect, it, vi } from 'vite-plus/test'
+import { measureOn } from '../../src/stream/measure.ts'
+import { append, windowOf } from '../../src/stream/window.ts'
+
+const state = vi.hoisted(() => ({
+  exact: true, native: true, open: true, live: 0, fail: false, cuts: new Set<number>(),
+  checked: [] as number[][], partial: false, end: 'judged', due: true,
+}))
+vi.mock('../../src/link/exact.ts', () => ({ exactOf: async () => ({ exact: state.exact }) }))
+vi.mock('../../src/analyse/cuts-gpu.ts', () => ({
+  AHEAD: 6,
+  cutScan: async () => {
+    let start = 0, at = 0, whole = false
+    const end = (last: number) => ({ frames: [start, last], whole })
+    return {
+      restart: (n: number, full: boolean) => { start = at = n; whole = full },
+      push: async () => {
+        const n = at++
+        if (state.fail) throw new Error('cut failure')
+        if (!state.cuts.has(n)) return { n }
+        const finished = end(n - 1)
+        start = n
+        whole = true
+        return { n, finished }
+      },
+      end, idle: async () => {}, destroy: () => {},
+    }
+  },
+}))
+vi.mock('../../src/source/index.ts', () => ({
+  frameSource: async (_g: unknown, _f: unknown, o: { onCard: (n: number, b: unknown, kind: unknown) => void }) => ({
+    range: async (a: number, b: number) => {
+      if (!state.open) return { verdict: 'refused', luma: [] }
+      const luma = []
+      for (let n = a; n <= b; n++) {
+        o.onCard(n, {}, { native: true })
+        state.live++
+        luma.push({ destroy: () => state.live-- })
+      }
+      return { verdict: 'frames', luma }
+    },
+    close: () => {},
+  }),
+}))
+vi.mock('../../src/scout/index.ts', () => ({ scout: async () => ({
+  run: async (_frames: unknown, _bound: unknown, o: { deferStill: boolean }) => {
+    expect(o.deferStill).toBe(true)
+    return { verdict: 'goes on', pairs: [], noise: {}, stride: 1 }
+  },
+}) }))
+vi.mock('../../src/analyse/shadow.ts', () => ({
+  shadowOn: async () => ({
+    judge: async (a: number, b: number, offset: number, _s: unknown, _active: unknown, kept: string, ask: GateAsk) => {
+      const { span } = ask
+      state.checked.push([a, b, offset])
+      expect(kept).toBe('float32')
+      expect(state.live).toBeLessThanOrEqual(6)
+      const outputs = Array.from({ length: span.outputs - Number(state.partial) }, () => [0])
+      const entry = { ...span, verdict: 'moved', moved: { tracks: [], tau: 0.03, lead: 0, readings: { outputs } } }
+      return { stage: 'moved', gate: { entry, end: state.end, verdict: 'moved', outputs: span.outputs, kind: { native: state.native, format: 'I420', matrix: 'bt709' } } }
+    },
+    destroy: () => {},
+  }),
+}))
+
+const track: VideoTrack = { id: 1, timescale: 90_000, config: { codec: 'avc1.640028' }, defaults: { flags: 0, size: 0, duration: 0 }, lengthSize: 4 }
+const group = (start: number, length: number) =>
+  Array.from({ length }, (_, i) => ({ time: (start + i) / 24, key: i === 0, data: Uint8Array.of(i) }))
+
+const setup = async (from = 0) => {
+  const s = windowOf(track, from)
+  const decisions: Decision[] = []
+  const reader = await measureOn({} as Gpu, s, {
+    active: () => true, due: () => state.due, yield: () => undefined, decision: (d) => decisions.push(d),
+  })
+  return { s, reader, decisions }
+}
+
+beforeEach(() => {
+  Object.assign(state, { exact: true, native: true, partial: false, due: true, open: true, end: 'judged', fail: false, live: 0, checked: [], cuts: new Set() })
+})
+
+describe('a fresh analysis of the player’s stream', () => {
+  it('continues a pan across appends and closes it only at a cut, before end of file', async () => {
+    const { s, reader, decisions } = await setup()
+    state.cuts.add(14)
+    append(s, [...group(0, 8), ...group(8, 8)])
+    await reader.scan(s.groups[0]!)
+    expect(decisions).toEqual([])
+    append(s, group(16, 8))
+    await reader.scan(s.groups[1]!)
+    expect(decisions[0]?.shot).toMatchObject({ frames: [0, 13], verdict: 'moved' })
+    expect(decisions[0]?.shot?.moved?.readings).toBeUndefined()
+    expect(s.complete).toBe(false)
+    append(s, [], true)
+    await reader.scan(s.groups[2]!)
+    expect(state.checked).toEqual([[0, 13, -0], [14, 23, -8]])
+    await reader.destroy()
+    expect(state.live).toBe(0)
+  })
+
+  it('starts mid-shot after a seek and skips the incomplete range', async () => {
+    const { s, reader, decisions } = await setup(15)
+    state.cuts.add(8)
+    append(s, group(0, 16), true)
+    await reader.scan(s.groups[0]!)
+    expect(decisions.map((r) => r.reason)).toEqual(['partial shot', 'moved'])
+    expect(state.checked).toEqual([[8, 15, -0]])
+    await reader.destroy()
+    expect(state.live).toBe(0)
+  })
+
+  it.for(['late', 'partial', 'kind', 'deadline'])('never emits a conversion for %s evidence', async (fault) => {
+    const { s, reader, decisions } = await setup()
+    if (fault === 'late') state.due = false
+    if (fault === 'partial') state.partial = true
+    if (fault === 'kind') state.native = false
+    if (fault === 'deadline') state.end = 'deadline'
+    append(s, group(0, 12), true)
+    await reader.scan(s.groups[0]!)
+    expect(decisions).toHaveLength(1)
+    expect(decisions[0]?.shot).toBeUndefined()
+    expect(decisions[0]?.reason).not.toBe('moved')
+    await reader.destroy()
+    expect(state.live).toBe(0)
+  })
+
+  it('does not turn an unverified final decode into a complete shot', async () => {
+    const { s, reader, decisions } = await setup()
+    append(s, group(0, 6), true)
+    state.open = false
+    await reader.scan(s.groups[0]!)
+    await reader.destroy()
+    expect(decisions).toEqual([])
+  })
+
+  it('requires exact arithmetic and releases everything after a failed cut scan', async () => {
+    state.exact = false
+    await expect(setup()).rejects.toThrow(/arithmetic/)
+    state.exact = true
+    const { s, reader, decisions } = await setup()
+    state.fail = true
+    append(s, group(0, 24), true)
+    await expect(reader.scan(s.groups[0]!)).rejects.toThrow(/cut failure/)
+    await reader.destroy()
+    expect(decisions).toEqual([])
+    expect(state.live).toBe(0)
+  })
+})

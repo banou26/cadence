@@ -1,0 +1,151 @@
+import type { Gpu } from '../device.ts'
+import type { Shot } from '../record/index.ts'
+import type { Verdict } from '../analyse/cuts-gpu.ts'
+import type { Group, Window } from './window.ts'
+
+import { AHEAD, cutScan } from '../analyse/cuts-gpu.ts'
+import { measuredEntry } from '../analyse/measured.ts'
+import { shadowOn } from '../analyse/shadow.ts'
+import { LONGEST } from '../host.ts'
+import { exactOf } from '../link/exact.ts'
+import { outputsIn } from '../record/index.ts'
+import { instantsOf } from '../record/timeline.ts'
+import { scout } from '../scout/index.ts'
+import { frameSource } from '../source/index.ts'
+import { feedOf, timeAt } from './window.ts'
+
+export type Decision = {
+  first: number, last: number, reason: string, shot?: Shot
+}
+type Hooks = {
+  active: () => boolean,
+  due: (start: number) => boolean,
+  yield: () => Promise<void> | undefined,
+  decision: (result: Decision) => void,
+}
+
+/** Scan closed decode groups in order. A shot can cross any number of appends. Only the cut detector or
+ * the true end of the input can close it. The compressed window supplies every subsequent read. */
+export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
+  const checked = await exactOf(g)
+  if (!checked.exact) throw new Error(checked.why ?? 'The motion arithmetic check failed.')
+  const find = await cutScan(g, false, hooks.yield)
+  const sc = await scout(g).catch((error: unknown) => { find.destroy(); throw error })
+  let next = -1
+  let frames: GPUBuffer[] = []
+  const release = () => {
+    for (const frame of frames) frame.destroy()
+    frames = []
+  }
+  const judge = async ({ frames: [a, b], whole }: NonNullable<Verdict['finished']>): Promise<Decision> => {
+    const original = (reason: string) => ({ first: a, last: b, reason })
+    if (!whole) return original('partial shot')
+    if (frames.length !== b - a + 1 || frames.length > LONGEST) return original('long shot')
+    const start = timeAt(stream, a)
+    const source = feedOf(stream, a, b)
+    if (start === undefined || !source) return original('outside the buffer')
+    const wanted = () => hooks.active() && hooks.due(start)
+    if (!wanted()) return original('already playing')
+    const s = await sc.run(frames, undefined, { seeds: true, keep: true, deferStill: true })
+    release()
+    if (!wanted() || s.verdict !== 'goes on' || !s.pairs || !s.noise || !s.stride) {
+      for (const cell of s.cells ?? []) cell?.destroy()
+      return original(wanted() ? s.verdict : 'already playing')
+    }
+    const sh = await shadowOn(g, source.feed, hooks.yield, { native: true, local: true }).catch((error: unknown) => {
+      for (const cell of s.cells ?? []) cell?.destroy()
+      throw error
+    })
+    try {
+      const step: [number, number] = [2, 5]
+      const span = { frames: [a, b] as [number, number], ...outputsIn(a, b, stream.next, step) }
+      const instants = instantsOf(a, span.first, span.outputs, step)
+      // The scout's frames are gone. At most one shot of float32 luma is alive and it is released before
+      // allocating the gate, so the gate never needs to evict another shot to make room.
+      const j = await sh.judge(a, b, -source.base, s, wanted, 'float32', {
+        span, instants, inTime: wanted, due: wanted, room: () => () => {},
+      })
+      if (j.stage === 'failed' || j.gate?.end === 'failed') throw new Error(j.gate?.why ?? j.reason)
+      const entry = j.gate && measuredEntry(j.gate, span)
+      const m = entry?.moved
+      if (!wanted()) return original('already playing')
+      if (!m) return original(j.gate?.verdict === 'moved' ? 'incomplete motion check' : j.gate?.why ?? j.reason)
+      const { tracks, lead, tau, held } = m
+      if (tracks.some((t) => t.model === 'homography')) return original('unsupported transform')
+      const shot: Shot = { ...span, verdict: 'moved', moved: { tracks, lead, tau, held } }
+      return { first: a, last: b, reason: 'moved', shot }
+    } finally {
+      sh.destroy()
+    }
+  }
+  const finish = async (range: NonNullable<Verdict['finished']>) => {
+    try {
+      const r = await judge(range)
+      if (hooks.active()) hooks.decision(r)
+    } finally {
+      release()
+    }
+  }
+
+  const scan = async (group: Group) => {
+    const source = feedOf(stream, group.first, group.last)
+    if (!source) return
+    if (next !== group.first) {
+      release()
+      next = group.first
+      find.restart(next, next === 0 && stream.fromStart && Math.abs(group.times[0]!) < 0.1)
+    }
+    let pending: Promise<Verdict>[] = []
+    const src = await frameSource(g, source.feed, {
+      native: true, gate: hooks.yield,
+      onCard: (n, buffer, kind) => {
+        if (n + source.base !== next || !kind.native) throw new Error('The decoder did not supply consecutive native frames.')
+        next++
+        const verdict = find.push({ kind: 'rgba16', buffer })
+        void verdict.catch(() => undefined)
+        pending.push(verdict)
+      },
+    })
+    try {
+      while (next <= group.last && hooks.active()) {
+        const first = next
+        const last = Math.min(group.last, first + AHEAD - 1)
+        pending = []
+        const got = await src.range(first - source.base, last - source.base)
+        if (got.verdict !== 'frames') {
+          await find.idle()
+          release()
+          next = -1
+          if (stream.complete && last === stream.next - 1) return
+          throw new Error('Cannot verify the native H.264 frames.')
+        }
+        let taken = 0
+        try {
+          const results = await Promise.all(pending)
+          if (results.length !== got.luma.length || next !== last + 1) throw new Error('Incomplete cut scan.')
+          for (const v of results) {
+            if (v.finished) await finish(v.finished)
+            if (!hooks.active()) return
+            const frame = got.luma[taken++]!
+            if (frames.length < LONGEST) frames.push(frame)
+            else frame.destroy()
+          }
+        } finally {
+          for (const f of got.luma.slice(taken)) f.destroy()
+        }
+      }
+      if (stream.complete && next === stream.next && hooks.active()) {
+        const final = find.end(next - 1)
+        if (final) await finish(final)
+      }
+    } finally {
+      src.close()
+    }
+  }
+  const destroy = async () => {
+    await find.idle()
+    release()
+    find.destroy()
+  }
+  return { scan, destroy }
+}

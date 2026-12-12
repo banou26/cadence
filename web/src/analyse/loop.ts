@@ -88,8 +88,30 @@ export const linkIn = (a: number, count: number, head: Head, frameMs: number, pe
  * nothing of the oracle's. */
 export const NEAR_SLOWEST = 0.75
 
+/** (slice 6, step 8b; tabgate1 design 2.2 (3)) Whether the tab's own gate of a shot from `a`, estimated at `ms` in all,
+ * ends before the shot is due (within the bound) while the film plays, and, under NEAR_SLOWEST, leaves the lead at
+ * FAR_AHEAD or more: as `linkIn`, for the time of the gate alone (the shot is linked by then). Else the shot is not
+ * judged by the gate: it plays as the original. */
+export const gateIn = (a: number, ms: number, head: Head, frameMs: number, t: Tune = TUNE, speed?: number, lead = 0) =>
+  (speed === undefined || speed >= NEAR_SLOWEST || lead - ms >= FAR_AHEAD) && (!head.playing || ms <= a * frameMs - head.ms - t.bound)
+
+/** ms a source frame the gate is taken to cost (its fourth read, its card and its waits) before it has judged a shot of
+ * that kind here: the design's estimate of 23 to 45 ms a frame (tabgate1 3.5), rounded up; not measured. */
+export const GATE_PRIOR = 60
+/** The gate's kind of a shot, its time measured by it: its moving tracks, and whether some output reads a proof. */
+export type GateKind = { moving: number, proofs: number }
+export const gateKey = (k: GateKind) => `${k.moving} moving${k.proofs ? ', proofs' : ''}`
+/** The gate's estimated ms for a shot of `count` frames of kind `k`: the WHOLE shot (every output is scored) at the ms
+ * a frame measured on that kind (`seen`: ms and frames of the gates of each kind judged to their end), else at the
+ * slowest of GATE_PRIOR and every kind measured. */
+export const gateMs = (count: number, k: GateKind, seen: ReadonlyMap<string, { ms: number, frames: number }>) => {
+  const own = seen.get(gateKey(k))
+  if (own && own.frames) return count * (own.ms / own.frames)
+  return count * Math.max(GATE_PRIOR, ...[...seen.values()].filter((x) => x.frames).map((x) => x.ms / x.frames))
+}
+
 /** (wire3, the review of 7af19b1, B1) A shadow stage that ran to its end (its time counts in the mean `linkIn` takes). */
-export const linkedWhole = (stage: string) => ['none', 'slow', 'under', 'layers', 'moved'].includes(stage)
+export const linkedWhole = (stage: string) => ['none', 'slow', 'under', 'layers', 'moved', 'band'].includes(stage)
 
 /** The frame due at media ms `ms` or the first after it (a frame is shown at its own time). */
 export const frameAt = (ms: number, frameMs: number) => Math.max(0, Math.ceil(ms / frameMs - 1e-9))

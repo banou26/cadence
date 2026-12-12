@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vite-plus/test'
 
 import type { Where } from '../../src/analyse/loop.ts'
 
-import { firstFree, frameAt, linkedWhole, linkIn, lostAt, NEAR_SLOWEST, nextRead, TUNE, withSpan } from '../../src/analyse/loop.ts'
+import { firstFree, frameAt, GATE_PRIOR, gateIn, gateKey, gateMs, linkedWhole, linkIn, lostAt, NEAR_SLOWEST, nextRead, TUNE, withSpan } from '../../src/analyse/loop.ts'
 import { FAR_AHEAD, busy, finished, heldFor, lateNow, may, played, seedsCost, weakOf, WINDOW } from '../../src/analyse/weak.ts'
 
 // The analyst's order of work (src/analyse/loop.ts) and the rules of a weak device (src/analyse/weak.ts).
@@ -308,5 +308,31 @@ describe('the shadow gives way when the analysis is near its speed rule', () => 
     expect(w.speeds.slice(1).map((s) => s.toFixed(2))).toEqual(['0.00', '0.45'])
     expect(w.slow).toEqual([])
     expect(w.ended).toBeUndefined()
+  })
+})
+
+// (slice 6, step 8b) the gate's time guard: its whole shot's estimated ms by kind, against the time before it is due
+describe('(step 8b) gateIn and gateMs', () => {
+  const F = 1001 / 24
+  it('the estimate: the kind\'s own ms a frame once measured, else the slowest of the prior and every kind measured', () => {
+    const seen = new Map([[gateKey({ moving: 1, proofs: 0 }), { ms: 2000, frames: 100 }], [gateKey({ moving: 1, proofs: 3 }), { ms: 9000, frames: 100 }]])
+    expect(gateMs(50, { moving: 1, proofs: 0 }, seen)).toBe(1000)
+    expect(gateMs(50, { moving: 1, proofs: 7 }, seen)).toBe(4500)
+    expect(gateMs(50, { moving: 2, proofs: 0 }, seen)).toBe(50 * 90)
+    expect(gateMs(50, { moving: 2, proofs: 0 }, new Map())).toBe(50 * GATE_PRIOR)
+    expect(gateKey({ moving: 2, proofs: 4 })).toBe('2 moving, proofs')
+  })
+  it('ends before the shot is due while the film plays; a paused film waits; slow and near: the lead kept at FAR_AHEAD', () => {
+    const head = { ms: 0, playing: true }
+    // the shot at frame 240 (10.01 s), the bound 1.5 s: 8.51 s of room
+    expect(gateIn(240, 8510, head, F)).toBe(true)
+    expect(gateIn(240, 8511, head, F)).toBe(false)
+    expect(gateIn(240, 1e9, { ms: 0, playing: false }, F)).toBe(true)
+    expect(gateIn(240, 1000, { ms: 0, playing: false }, F, TUNE, 0.5, FAR_AHEAD + 999)).toBe(false)
+    expect(gateIn(240, 1000, { ms: 0, playing: false }, F, TUNE, 0.5, FAR_AHEAD + 1000)).toBe(true)
+    expect(gateIn(240, 1000, { ms: 0, playing: false }, F, TUNE, 0.8, 0)).toBe(true)
+  })
+  it('a shot judged by the band ran to its end: its time counts in the linking\'s mean', () => {
+    expect(linkedWhole('band')).toBe(true)
   })
 })

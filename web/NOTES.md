@@ -5387,3 +5387,139 @@ reading yet: to test when the card gives one).
 - The lead's candidate: `fell` now also marks 8 shots with nothing to gain too (1900-412, 1900-418, 1901-146, 1902-72, 1903-557, 1904-136, 1904-34, 1904-538), so the test counts a shot fallen only when its attempt has no nothing to gain: still 253 before the fallback, the same 12 fall back, 241 left, the held counts as before; the 8 are asserted.
 - The 11 derived policies (no fallback), TODAY and the real default run's words: the same counts as under the old order (compared line by line against the old decide).
 - RUNS (Mac, 08:29 JST): tests/gate with both golden variables 1,634 passed, 1 skipped; `npm run check` clean; the unit project 869 passed, 45 skipped.
+
+## The tab's own gate wired into the shadow and the analyst (slice 6, step 8b; step8b, 2026-12-12, from 08:36 JST)
+
+Built on the Mac; the card runs on banou-pc through the lead's card-test.sh (logs in out/agents/step8b/card/). The
+brief: out/agents/lead/briefs/step8b.md. Nothing a viewer sees changes: the gate runs only with the shadow
+(`?shadow=1`), and what plays is still the record's decision.
+
+WHAT WAS BUILT.
+- THE BYTES BEFORE THE RUN (aec628e). attempt.ts `attemptBytes(device, shot, {slots, card})`: the engine's bytes
+  (render/index.ts `engineBytes(source, slots)`, the formula of what `engine` makes) and the card's (card.ts
+  `cardBytes({timestamps, moving, proof, drags})`: its fixed buffers, the follows word of the shot's moving tracks, the
+  drag buffers, and the proof's buffers when some output reads a proof, a 'tab' engine's a and c half and its table),
+  from the sizes alone. Whether a proof is made: attempt.ts `kindOf(shot)` (moving tracks, others, the source frames
+  whose outputs read a proof: holds.ts `carriedAt`'s rule on the lead's sample, no plan made). EQUAL to the `cost.bytes`
+  an attempt reports when it makes every output (under DEFAULT it does); an upper bound when it ends sooner. card.ts
+  makes its buffers from the same size functions.
+- A RANGE GIVEN UP (af1e16f): a range whose provider returns words while the attempt is no longer wanted ends it
+  'left', not 'unreadable' (red first).
+- THE TIME GUARD (f5d2eec). loop.ts `gateIn(a, ms, head, frameMs, tune, speed, lead)`: as `linkIn`, for the gate's
+  whole estimated ms (every output is scored under DEFAULT, so the whole shot, never a stop). `gateMs(count, kind,
+  seen)`: count times the ms a frame measured on that kind (`gateKey`: moving tracks, proofs or not), else the
+  slowest of GATE_PRIOR (60 ms a frame, the design's 23 to 45 rounded up, NOT measured) and every kind measured.
+- THE SHADOW (7ede303). shadow.ts:
+  - THE ORDER'S BANDS: after `orderOf` says 'moved', `orderBanded` with ORDER_BANDS, the design's PROVISIONAL bands
+    (share 0.2%, slow 0.1 px, support 0.001; 2.2 (2), estimates). A refusal only a band makes is the new stage
+    `band`, its reason `within <band> of <bound>: <the order's words>`. Shot 204 of the reference episode (the shadow's
+    test shot since wire2; its share on the tab's frames 0.306%) is now `band`: its test says so.
+  - `judge(..., ask?)`: for an order 'moved' Shadowed gains `lead`, `kind` (the third read's) and, with the analyst's
+    `GateAsk`, `gate` (`Gated`): its end, verdict and words, the held outputs {k, t, check, why}, `fell`, the counts
+    (outputs scored, those between source frames, rows), the kind, moving tracks, frames read with a proof, the room
+    asked, the bytes estimated and reported, the attempt's cost. The very Track objects stay inside the shadow (the
+    entry of step 11 needs them; Shadowed keeps the briefs).
+  - `gateShot` (exported, unit tested): after the linking let go of everything it read (the third read's copies and
+    the order's evidence are destroyed before), the deadline (`ask.due`) and the time guard (`ask.inTime`): not run,
+    nothing asked; then `ask.room(ceil(attemptBytes / F32_FRAME))` BEFORE anything is allocated; the attempt on the
+    tab's device (source 'tab', the third read's repair) under DEFAULT with `wanted` = the shadow's wanted AND the
+    deadline, `pace` the player's word, `costs` one object a shadow (a device); the room given back in a finally.
+  - `fourthRead`: the attempt's `Frames` on the shadow's frame source: each range [from, to) read in order, each frame
+    put by `putFromCard` at once, its kind checked against the third read's (else ANOTHER_KIND), a short range
+    refused. BOUNDED (the review of 8a, note 6): the range is raced against `ended()` (no longer wanted, or due), asked
+    every 50 ms; whatever wins, its frames after the race reach no store, the attempt's buffers are destroyed and the
+    room given back. A range given up leaves its frame source to end alone: the next read opens another, the old one
+    is closed once its range settles (a range that never settles keeps that source, its input buffer and decoder).
+  - EVERY END a repeat with its words (`gatedOf`): `judged` (the policy's verdict), `behind` ("its gate would not end
+    before the shot is due"), `deadline` ("the shot came due before its gate ended"), `left`, `failed`, `unreadable`,
+    `kind`.
+- THE ANALYST (3c0e5fd, 4914d6b). analyst.ts gives the shadow a `GateAsk` for every shot it links: the instants of the
+  record's timeline (`outputsIn`, `instantsOf`), `inTime` = `gateIn` of `gateMs` (with `every`: always), `due` = NOT
+  `lostAt` (with `every`: always), and `room(frames)`: the shot's luma let go first (`release`), then float32 frames
+  dropped farthest first until `f32Of.size + frames <= F32_KEPT`, the cap's other part `gateRoom = frames` (read by
+  onCard and by the read's hold, as `reread` and `linkable` are), and a shot read again gives its `reread` part back
+  (its read is over; 4914d6b, red first). Given back on every end (the shadow's finally) and the read woken. A shot the
+  gate JUDGED gets no attempt's stand-in wait and no `againSrc` read. The gate's wall ms is not counted in the
+  linking's mean (`linkIn`'s); it is learned by kind for `gateMs`. Stats: `shadow.gate` {ends, verdicts, beside
+  (`<record> / <gate>`), fell, held, bytes {estimate, reported most, equal of judged}, room {most, dropped, alive},
+  perFrame by kind}, `perFrame.gate`, `rooms()`.
+
+MAC TESTS (each new behaviour seen red; out/agents/step8b/mutants.py, mutants.txt: 27 mutants of the product lines, 26
+red; three were green at first and went red once tests were added for them: the room not in the read's hold, the
+room never given back in the analyst, a short range taken). Green: `kindOf` reading a proof at whole instants too (on
+every shot tried, a held pan among them, the lead's sample at a whole instant is frame n's own: maybe equivalent).
+- tests/gate/card.test.ts: `cardBytes` equals the card's `bytes` with no batch, one and two moving tracks, the drags,
+  no timestamps, a proof on the reference's and on a tab engine.
+- tests/gate/attempt.test.ts: `engineBytes` equals the engine's on both sources and 8 or 32 slots; `kindOf`'s proofs
+  equal `carriedAt` over every output's own plan on six kinds of shot (still, pans of 2 and 40 px, two moving tracks
+  with the second leading, a pan beside a still track, a pan held on threes); `attemptBytes` of each; a range given up.
+- tests/analyse/shadow.test.ts (`gateShot` on the recorder device, the engine's own code, a made-up card): ranges of 8
+  in order from the shot's first frame, `putFromCard` once for every frame; the room asked for ceil(bytes / F32_FRAME)
+  and given back once; another kind ends `kind`; refused and short ranges `unreadable`; a range that never settles is
+  given up once no longer wanted (`left`) or due (`deadline`), its source abandoned, nothing alive, its late frames put
+  nowhere; the deadline while it runs; the card failing; `behind` asks no room and makes nothing.
+- tests/analyse/analyst.test.ts (a made-up gate in the made-up shadow): the shot's luma let go first; a 6-frame shot
+  with 240 float32 frames alive allocates beside 170 (its 6 and the 64 farthest dropped, 6 to 175 kept); the cap held
+  while it runs (150 alive beside a room of 90, the read held at 239) and given back on judged, refused, failed, left,
+  unreadable, kind, deadline and a throw (the cap whole again later); the read holds at 240 less the room (a 200-frame
+  shot: 136 alive at most, no shot read twice); a shot read again then gated; no `againSrc` range for a judged shot,
+  one for a failed one; `due` and `inTime` follow the play head; liveness: 9a029d5's layouts with a gate of 1, 70 and
+  97 frames on every linked shot, and a seek forward and back while a gate runs: every shot judged, float32 alive plus
+  the room never over 240 (a float32 frame made past it is an error).
+- tests/analyse/loop.test.ts: `gateMs` by kind and prior, `gateIn` at its bound (8,510 ms ends in time, 8,511 not).
+
+RUNS (Mac, 09:52 JST, the tree of 9236aa4): `npx vp test run --project unit` 929 passed, 45 skipped; tests/gate with
+CADENCE_GOLDEN and CADENCE_POLICY_GOLDEN 1,656 passed, 1 skipped; `npm run check` clean.
+
+CARD RUNS (banou-pc, load 2.5 to 5.2; the card shared with other work as always):
+- shadow1 (shadow.gpu.test.ts whole, 09:06 to 09:11): 9 passed, 4 failed, every failure my own check that NOTHING the
+  judge made stays alive: 19 buffers of 896 bytes left each time (21, 992 on one low-power case). shadow2 (the gate
+  cases with the ledger's stacks): none is the gate's (the gate's own ledger, from its room to its give-back: empty).
+  18 are src/link/tracks.ts `params` uniforms of 48 bytes (`levelOf` in `refined`): `params` pushes each uniform to
+  `made`, which `settle()` empties, and `destroy()` never settles, so the last ones of every linked shot stay alive
+  (about 864 bytes a shot): PRE-EXISTING, in the linking, NOT REPAIRED (not this step's; one `settle()` in its
+  destroy would end it). The 19th is the frame source's row uniform, kept for the source's life (by design).
+- shadow3 (whole, 09:15 to 09:19, the test asserting the gate's ledger empty and printing the judge's): 13 passed, 4
+  skipped. analyst1 (analyst.gpu.test.ts whole, 09:19 to 09:31, the tree of ec88a19): 14 passed, 13 skipped.
+  contract1 (contract.gpu.test.ts, 09:41 to 09:53, the tree of 9236aa4): 3 passed. attempt1 (attempt.gpu.test.ts,
+  09:53 to 09:56): 23 passed. analyst2 (analyst.gpu.test.ts at 9236aa4, after 4914d6b, 09:56 to 10:07): 14 passed, 13 skipped;
+  its gate as analyst1's, 31.6 ms a gated frame.
+
+THE TWO GOLDEN SHOTS (shadow3; on the tab's own frames and tracks, the gate on the fourth read, the policy DEFAULT):
+| shot | adapter | the tab's order | the gate | the reference | outputs (between) | awaited submits (an output) | gate wall (a frame) | longest submit (card) |
+|---|---|---|---|---|---|---|---|---|
+| 1898-40, frames 5107 to 5178 | 5090 | moved (0.04%) | moved | moved | 180 (144) | 41 (0.228) | 2.8 s (38.3 ms) | 44.3 ms (40.0) |
+| 1898-116, frames 13468 to 13516 | 5090 | moved (0.00%) | refused: it changes 0.03% of the picture, under 0.5%: nothing to gain | the same words | 123 (98) | 35 (0.285) | 1.5 s (31.2 ms) | 49.2 ms (42.8) |
+| 1898-40 | integrated | moved | moved | moved | 180 (144) | 2,242 (12.456) | 24.4 s (338.4 ms) | 55.0 ms (54.4) |
+| 1898-116 | integrated | moved | refused, the same words | the same | 123 (98) | 1,530 (12.439) | 16.3 s (332.6 ms) | 55.0 ms (53.7) |
+- The INVARIANTS held on all four: judged, a verdict and its reason; every output scored at the record's instants
+  (equal to the golden case's instants), a row for each output between source frames; the fourth read's frames of the
+  third read's kind; the room asked once, 65 float32 frames, and given back once; nothing the gate made alive after
+  it; on the integrated GPU every submit under 100 ms (55.0 ms at most). No output held (no edge reading on the tab
+  yet), none fell back. One moving track, no proof on either shot. shadow1 read the same verdicts, bytes and room;
+  on the 5090 42 and 35 awaited submits, 36.1 and 46.0 ms of gate a frame.
+- THE BYTES on the tab's frames, MEASURED: 532,349,600 an attempt (engine 463,512,864 with 32 plan slots, card
+  68,836,736), estimated before the run and reported after: EQUAL on all four (and on the analyst's gate below). The
+  step 8a estimate of 569 MB counted proofs; with a proof it would add the proof's buffers (a and c of 8,294,400 each,
+  its masks, cells, grids, records and table): never measured on the card.
+- FLOAT32 FRAMES: in the harness the shot's own 72 and 49 float32 frames were alive before (no other), all let go with
+  its luma, 0 alive when the gate allocated. In the real analyst (analyst1, `every`, 40 s from the test's FROM on the
+  5090): one shot gated (moved, the record's moved), room 65, 61 float32 frames dropped for it, 175 alive when it
+  allocated and at most while it ran (240 less its room), 32.16 ms a gated frame. The device's bytes in the harness:
+  1,123 MB before the judge of 1898-40, 1,455 MB at most during it.
+
+WHAT 8c MUST MEASURE: the GPU process's peak on a whole episode with the gate on (the rule holds float32 plus the room
+at F32_KEPT frames' bytes; whether that keeps the peak under the stop's 7,720 MiB is not measured); how often the room
+drops float32 frames and the second reads that causes; the gate's ms a frame by kind in play (the 5090 read 31 to 46
+ms a frame in the harness, the analyst 32 ms; GATE_PRIOR is 60, unmeasured) and how many shots `behind` and
+`deadline` give up; the awaited submits an output on long shots (0.23 to 0.29 here on short ones); the verdicts beside
+the record's over the episode (`shadow.gate.beside`); a shot with proofs and one with two moving tracks on the tab's
+frames (the estimate's proof path on the card).
+
+NOT PROVEN: the estimate equal to the report with a proof or a second moving track on the card (unit tests only, on
+the made-up device); a range that never settles on the real decoder (the made-up read only; the abandoned source is
+closed only once its range settles); `left`, `failed`, `unreadable`, `kind`, `deadline` and `behind` on the card
+(unit tests only); the provisional order bands (estimates; they turn shot 204 into `band`); the integrated GPU's 12.4
+awaited submits an output under the gate (each piece its own submit, as step 8a found; under 100 ms each, but 333 to
+338 ms of gate a frame there, the shadow runs only on the analyst's card); the tracks.ts leak above (found, not
+repaired); `kindOf` reading a proof at whole instants (its mutant stays green).

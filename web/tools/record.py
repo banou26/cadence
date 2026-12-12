@@ -14,7 +14,8 @@ moved shot is judged again by cli.choose in 'auto' on the tracks made now (a ref
 since the run), and its verdict is the gate's now; the briefs then and now are printed and kept beside the record.
 Since 11 Dec (held1) the record also keeps the policy of the run (run.json's `settings.policy`) and, per moved shot, the
 outputs its policy held (shots.json's `held` and `held why`, `cli.held_of`): each as {k, t, why}, k its output's index
-in the shot, found by its instant to the bit; with --regate the gate's now, under cli.DEFAULT.
+in the shot, found by its instant to the bit; with --regate the gate's now, under cli.DEFAULT, the policy the record
+then names (a run of before 11 Dec too).
 
 case: one golden shot a <shot> (by the run's number) in <out dir>/<set>/<shot>/: its tracks from the RECORD, never
 tracked again (evaluate.noise on them must give the record's tau to the bit); the outputs by cli.choose in 'moved' (the
@@ -188,7 +189,7 @@ def record_main(argv: list[str]):
                         'frames': summary['shots'][-1]['frames'][1] - first + 1, 'size': [H, W]},
               'fpsIn': [fin.numerator, fin.denominator], 'fpsOut': [fout.numerator, fout.denominator], 'shots': shots}
     policy = run_policy(Path(shots_json).with_name('run.json'))
-    if regate and policy is not None:
+    if regate and hasattr(cli, 'DEFAULT'):
         policy = asdict(cli.DEFAULT)
     if policy is not None:
         record['policy'] = policy

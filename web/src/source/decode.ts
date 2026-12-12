@@ -66,7 +66,10 @@ const planes = [
 ]
 
 const copyPlanes = async (frame: VideoFrame, bytes: Uint8Array<ArrayBuffer>) => {
-  if (frame.format !== 'I420' || frame.colorSpace.matrix !== 'bt709' || frame.colorSpace.fullRange !== false ||
+  const { matrix, fullRange, transfer, primaries } = frame.colorSpace
+  if (frame.format !== 'I420' || matrix !== 'bt709' || fullRange !== false ||
+    (transfer != null && transfer !== 'bt709') || (primaries != null && primaries !== 'bt709') ||
+    frame.displayWidth !== W || frame.displayHeight !== H ||
     frame.visibleRect?.width !== W || frame.visibleRect.height !== H) throw new Error('expected 1080p limited range BT.709 I420')
   const layout = await frame.copyTo(bytes, { layout: planes })
   if (layout.length !== 3 || planes.some((p, i) => layout[i]?.offset !== p.offset || layout[i]?.stride !== p.stride)) {

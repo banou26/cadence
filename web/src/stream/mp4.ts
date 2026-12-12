@@ -29,6 +29,7 @@ const boxes = (v: DataView, parent?: Box, skip = 0) => {
     if (body > end) fail('Incomplete MP4 size.')
     const last = size === 0 ? end : start + (size === 1 ? wide(v, start + 8) : size)
     if (last < body || last > end) fail('Invalid MP4 box length.')
+    if (out.length >= 4096) fail('Too many MP4 boxes.')
     out.push({ type: text(v, start + 4), start, body, end: last })
     start = last
   }
@@ -53,6 +54,34 @@ const timedField = (v: DataView, b: Box) => {
   return v.getUint32(b.body + at)
 }
 
+// The overlay copies the decoded picture without applying container transforms or tone mapping.
+const checkDisplay = (v: DataView, header: Box, details: Box[]) => {
+  const matrix = version(v, header) ? 52 : 40
+  need(header, matrix + 44)
+  const expected = [65536, 0, 0, 0, 65536, 0, 0, 0, 1 << 30, W * 65536, H * 65536]
+  if (expected.some((n, i) => v.getUint32(header.body + matrix + 4 * i) !== n)) fail('Unsupported video display transform.')
+  for (const b of details) {
+    if (b.type === 'pasp') {
+      need(b, 8)
+      const w = v.getUint32(b.body)
+      if (!w || w !== v.getUint32(b.body + 4)) fail('Live conversion requires square pixels.')
+    } else if (b.type === 'colr') {
+      need(b, 10)
+      const kind = text(v, b.body)
+      if (kind === 'nclx') {
+        need(b, 11)
+        if (v.getUint8(b.body + 10) & 128) fail('Full range colour is unsupported.')
+      } else if (kind !== 'nclc') fail('Unsupported video colour profile.')
+      for (const offset of [4, 6, 8]) {
+        const code = v.getUint16(b.body + offset)
+        if (code !== 1 && code !== 2) fail('Live conversion requires BT.709 colour.')
+      }
+    } else if (['clap', 'sinf', 'dvcC', 'dvvC', 'mdcv', 'clli'].includes(b.type)) {
+      fail(`Unsupported ${b.type} video metadata.`)
+    }
+  }
+}
+
 /** Read the decoder configuration and sample defaults without retaining the player's init segment. */
 export const videoTrack = (init: ArrayBuffer): VideoTrack => {
   const v = new DataView(init)
@@ -64,19 +93,23 @@ export const videoTrack = (init: ArrayBuffer): VideoTrack => {
     return text(v, handler.body + 8) === 'vide'
   })
   const track = one(tracks, 'trak')
-  const id = timedField(v, child(v, track, 'tkhd'))
+  const display = child(v, track, 'tkhd')
+  const id = timedField(v, display)
   const media = child(v, track, 'mdia')
   const timescale = timedField(v, child(v, media, 'mdhd'))
-  if (!id || !timescale || boxes(v, track).some((b) => b.type === 'edts')) fail('Unsupported track timeline.')
+  if (!id || timescale < 1000 || boxes(v, track).some((b) => b.type === 'edts')) fail('Unsupported track timeline.')
   const table = child(v, child(v, media, 'minf'), 'stbl')
   const stsd = child(v, table, 'stsd')
   need(stsd, 8)
   if (v.getUint32(stsd.body + 4) !== 1) fail('Expected a single video format.')
-  const [entry] = boxes(v, stsd, 8)
+  const entries = boxes(v, stsd, 8)
+  if (entries.length !== 1) fail('Expected one video entry.')
+  const [entry] = entries
   if (!entry || !['avc1', 'hvc1', 'hev1'].includes(entry.type)) return fail('Live conversion requires H.264 or HEVC video.')
   need(entry, 78)
   if (v.getUint16(entry.body + 24) !== W || v.getUint16(entry.body + 26) !== H) fail('Live conversion requires 1920 by 1080 video.')
   const details = boxes(v, entry, 78)
+  checkDisplay(v, display, details)
   const hevc = entry.type !== 'avc1'
   const header = one(details, hevc ? 'hvcC' : 'avcC')
   need(header, hevc ? 23 : 7)

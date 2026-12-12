@@ -41,7 +41,8 @@ type World = {
   copy?: () => Promise<void>
   flush?: () => Promise<void>
   lateOutput?: boolean
-  planes?: { matrix?: string, fullRange?: boolean, height?: number, badStride?: boolean, changeV?: boolean }
+  planes?: { matrix?: string, transfer?: string, primaries?: string, fullRange?: boolean, height?: number,
+    displayWidth?: number, badStride?: boolean, changeV?: boolean }
   open: number
   made: number
   closed: number
@@ -120,7 +121,9 @@ function FakeDecoder(this: unknown, init: Init) {
     if (world.planes) {
       const p = world.planes
       Object.assign(f, {
-        format: 'I420', colorSpace: { matrix: p.matrix ?? 'bt709', fullRange: p.fullRange ?? false },
+        format: 'I420', colorSpace: { matrix: p.matrix ?? 'bt709', fullRange: p.fullRange ?? false,
+          transfer: p.transfer ?? null, primaries: p.primaries ?? null },
+        displayWidth: p.displayWidth ?? 1920, displayHeight: 1080,
         visibleRect: { x: 0, y: 0, width: 1920, height: p.height ?? 1080 },
       })
       let reads = 0
@@ -298,7 +301,8 @@ describe('the native planes of an 8 bit frame', () => {
     expect(await one({ changeV: true })).toEqual({ sizes: [], verdict: 'refused' })
   })
   it('refuses an opaque frame, other colour or shape, or unexpected plane layout', async () => {
-    for (const p of [undefined, { matrix: 'smpte170m' }, { fullRange: true }, { height: 1078 }, { badStride: true }]) {
+    for (const p of [undefined, { matrix: 'smpte170m' }, { fullRange: true }, { height: 1078 }, { badStride: true },
+      { displayWidth: 1440 }, { transfer: 'pq' }, { primaries: 'bt2020' }]) {
       expect(await one(p)).toEqual({ sizes: [], verdict: 'refused' })
     }
   })

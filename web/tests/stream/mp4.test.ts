@@ -10,13 +10,15 @@ const box = (name: string, ...parts: Uint8Array[]) =>
   join(u32(8 + parts.reduce((n, a) => n + a.length, 0)), ascii(name), ...parts)
 const pad = (n: number) => new Uint8Array(n)
 
-const init = (codec = 'avc1', width = 1920) => {
+const identity = u32(65536, 0, 0, 0, 65536, 0, 0, 0, 1 << 30)
+const init = (codec = 'avc1', width = 1920, extra = pad(0), matrix = identity, version = 0) => {
   const avc = box('avcC', bytes(1, 100, 0, 40, 255, 225, 0, 1, 103, 1, 0, 1, 104))
-  const entry = box(codec, pad(24), u32((width << 16) + 1080), pad(50), avc)
+  const entry = box(codec, pad(24), u32((width << 16) + 1080), pad(50), avc, extra)
   const table = box('stbl', box('stsd', u32(0, 1), entry))
   const handler = (kind: string) => box('hdlr', pad(8), ascii(kind))
   const media = box('mdia', box('mdhd', u32(0x1000000), pad(16), u32(90_000)), handler('vide'), box('minf', table))
-  const video = box('trak', box('tkhd', pad(12), u32(3)), media)
+  const video = box('trak', box('tkhd', u32(version << 24), pad(version ? 16 : 8), u32(3),
+    pad(version ? 28 : 24), matrix, u32(width << 16, 1080 << 16)), media)
   const audio = box('trak', box('mdia', handler('soun')))
   return box('moov', audio, video, box('mvex', box('trex', u32(0, 3, 1, 3750, 6, 0x1010000)))).buffer
 }
@@ -42,6 +44,23 @@ describe('the fragments passed to MediaSource', () => {
     })
     new Uint8Array(original).fill(0)
     expect((track.config.description as Uint8Array)[1]).toBe(100)
+  })
+
+  it('accepts an upright square-pixel track with limited range BT.709 or unspecified HD colour', () => {
+    for (const spec of [1, 2]) {
+      const details = join(box('pasp', u32(10, 10)), box('colr', ascii('nclx'), bytes(0, spec, 0, spec, 0, spec, 0)))
+      expect(videoTrack(init('avc1', 1920, details, identity, 1)).id).toBe(3)
+    }
+  })
+
+  it('leaves rotated, cropped, stretched, protected and differently coloured pictures to the host', () => {
+    const rotated = u32(0, 65536, 0, -65536, 0, 0, 1080 << 16, 0, 1 << 30)
+    expect(() => videoTrack(init('avc1', 1920, pad(0), rotated))).toThrow()
+    for (const detail of [
+      box('clap', pad(32)), box('pasp', u32(4, 3)), box('pasp', u32(0, 0)), box('sinf', pad(8)),
+      box('colr', ascii('nclx'), bytes(0, 1, 0, 1, 0, 1, 128)), box('colr', ascii('nclc'), bytes(0, 1, 0, 1, 0, 6)),
+      box('colr', ascii('nclx'), bytes(0, 9, 0, 16, 0, 9, 0)), box('colr', ascii('prof'), pad(20)),
+    ]) expect(() => videoTrack(init('avc1', 1920, detail))).toThrow()
   })
 
   it('keeps decode order, signed composition offsets, the player offset and independent bytes', () => {

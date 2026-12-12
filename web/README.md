@@ -7,7 +7,7 @@ Cadence plays 24 fps anime at 60 fps with WebGPU and WebCodecs. It moves the pic
 1. In `web/`, run `npm ci --ignore-scripts` once and `npm run dev` to start the local player.
 2. Open [the player](http://127.0.0.1:4560/play/) in Chrome. Add `?power=low-power` to request the integrated GPU.
 3. Choose an `.mkv` file or drop it on the page. You can select its Cadence `.json` record at the same time. The name inside the record must match the video filename.
-4. Click **Play**. Space toggles playback when the focus is outside the controls. Drag the bar to seek. **Mute** and the volume slider control sound. At the end, **Play** starts again. Use **Open another video** to switch files.
+4. Click **Play**. Drag the bar to seek. **Mute** and the volume slider control sound. Space toggles playback over the video or either slider. At the end, **Play** starts again. Use **Open another video** to switch files.
 
 The picture follows the audio clock. If Chrome cannot decode the audio, the video plays silently and the status names the codec. After losing the GPU the player tries to restart at the current time.
 

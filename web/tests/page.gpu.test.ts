@@ -337,6 +337,12 @@ describe.skipIf(!have)('the owner\'s page where it cannot go on', () => {
       await p.click('#canvas')
       await p.keyboard.press('Space')
       expect(await p.locator('#toggle').textContent()).toBe('Pause')
+      await p.locator('#seek').press('Space')
+      expect(await p.locator('#toggle').textContent()).toBe('Play')
+      await p.locator('#volume').press('Space')
+      expect(await p.locator('#toggle').textContent()).toBe('Pause')
+      await p.locator('#deep').press('Space')
+      expect(await p.locator('#toggle').textContent()).toBe('Pause')
     } finally {
       await p.close()
     }

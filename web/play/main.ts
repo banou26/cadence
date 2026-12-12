@@ -308,7 +308,7 @@ const flip = () => {
 toggle.onclick = flip
 document.onkeydown = (e) => {
   if (!worker || e.code !== 'Space' || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return
-  if (e.target instanceof Element && e.target.closest('input, select, button, summary')) return
+  if (e.target instanceof Element && e.target.closest('input:not([type=range]), select, button, summary')) return
   e.preventDefault()
   if (!e.repeat) flip()
 }

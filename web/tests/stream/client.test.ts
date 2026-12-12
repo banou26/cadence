@@ -1,0 +1,150 @@
+import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
+import { attachCadence } from '../../src/stream/index.ts'
+import type { CadenceEvent, Input, Output } from '../../src/stream/messages.ts'
+
+afterEach(() => vi.unstubAllGlobals())
+
+const rig = (supported = true) => {
+  const receive = vi.fn()
+  const events: CadenceEvent[] = []
+  const canvas = { hidden: false, getContext: () => ({ transferFromImageBitmap: receive }) }
+  const doc = Object.assign(new EventTarget(), { hidden: false, pictureInPictureElement: null })
+  const video = Object.assign(new EventTarget(), {
+    ownerDocument: doc, paused: false, seeking: false, ended: false, currentTime: 0, playbackRate: 1, readyState: 4,
+  })
+  const workers: { postMessage: ReturnType<typeof vi.fn>, terminate: ReturnType<typeof vi.fn>, onmessage: (e: { data: Output }) => void, onerror: () => void }[] = []
+  let next: FrameRequestCallback | undefined
+  vi.stubGlobal('navigator', { gpu: supported ? {} : null })
+  vi.stubGlobal('VideoDecoder', () => {})
+  vi.stubGlobal('OffscreenCanvas', () => {})
+  vi.stubGlobal('requestAnimationFrame', (f: FrameRequestCallback) => { next = f; return 1 })
+  vi.stubGlobal('cancelAnimationFrame', () => { next = undefined })
+  vi.stubGlobal('Worker', function () {
+    const w = { postMessage: vi.fn(), terminate: vi.fn(), onmessage: vi.fn(), onerror: vi.fn() }
+    workers.push(w)
+    return w
+  })
+  const c = attachCadence({
+    canvas: canvas as unknown as HTMLCanvasElement, video: video as unknown as HTMLVideoElement,
+    workerUrl: '/cadence.js', onEvent: (e) => events.push(e),
+  })
+  const inputs = () => workers.at(-1)!.postMessage.mock.calls.map((args) => args[0] as Input)
+  const epoch = () => inputs().filter((x) => x.type === 'clock').at(-1)!.epoch
+  const start = () => {
+    const init = new Uint8Array([1, 4]).buffer
+    c.onOutput({ type: 'init', data: init })
+    c.onOutput({ type: 'run', from: 0, pts: -10 })
+    return init
+  }
+  const picture = (from: number, to: number, id = epoch(), worker = workers.at(-1)!) => {
+    const image = { close: vi.fn() }
+    worker.onmessage({ data: { type: 'picture', epoch: id, from, to, image: image as unknown as ImageBitmap } })
+    return image
+  }
+  const tick = (time: number) => {
+    video.currentTime = time
+    const f = next
+    next = undefined
+    f?.(performance.now())
+    return !!f
+  }
+  return { c, canvas, video, doc, workers, receive, events, inputs, epoch, start, tick, picture }
+}
+
+describe('Cadence attached to a host player', () => {
+  it('makes no player requests, copies the init and transfers only its own copy of a fragment', () => {
+    const r = rig()
+    const init = r.start()
+    const data = Uint8Array.of(4, 5, 9).buffer
+    r.c.onOutput({ type: 'fragment', data })
+    r.c.onOutput({ type: 'end' })
+    const [a, , b] = r.inputs()
+    expect(a).toEqual({ type: 'start', init, from: 0, pts: -10 })
+    expect(b).toEqual({ type: 'fragment', data })
+    expect(a?.type === 'start' && a.init).not.toBe(init)
+    if (b?.type !== 'fragment') throw new Error('missing fragment')
+    expect(b.data).not.toBe(data)
+    expect(r.workers[0]!.postMessage.mock.calls[2]![1][0]).toBe(b.data)
+    expect(r.inputs().map((x) => x.type)).toEqual(['start', 'clock', 'fragment', 'end'])
+    expect(r.c.stats()).toMatchObject({ runs: 1, fragments: 1, bytes: 3 })
+    r.c.destroy()
+  })
+
+  it('shows only a ready picture during its interval, with the source visible on each side', () => {
+    const r = rig()
+    r.start()
+    const pic = r.picture(0.02, 0.04)
+    r.tick(0.019)
+    expect(r.canvas.hidden).toBe(true)
+    r.tick(0.02)
+    expect(r.receive).toHaveBeenCalledWith(pic)
+    r.tick(0.031)
+    expect(r.c.stats()).toMatchObject({ visible: true, shown: 1 })
+    r.tick(0.04)
+    expect(r.canvas.hidden).toBe(true)
+    const late = r.picture(0.01, 0.02)
+    expect(late.close).toHaveBeenCalledOnce()
+    expect(r.receive).toHaveBeenCalledOnce()
+    r.c.destroy()
+  })
+
+  it.for(['seeking', 'pause', 'waiting', 'ended', 'ratechange', 'visibilitychange'])('hides immediately on %s and discards stale pictures', (name) => {
+    const r = rig()
+    r.start()
+    const id = r.epoch()
+    r.picture(0, 0.02)
+    const second = r.picture(0.02, 0.04)
+    r.tick(0.01)
+    expect(r.canvas.hidden).toBe(false)
+    if (name === 'pause') r.video.paused = true
+    if (name === 'ended') r.video.ended = true
+    if (name === 'seeking') r.video.seeking = true
+    if (name === 'visibilitychange') r.doc.hidden = true
+    const target = name === 'visibilitychange' ? r.doc : r.video
+    target.dispatchEvent(new Event(name))
+    expect(r.canvas.hidden).toBe(true)
+    expect(second.close).toHaveBeenCalledOnce()
+    expect(r.picture(1, 1.02, id).close).toHaveBeenCalledOnce()
+    expect(r.c.stats().queued).toBe(0)
+    r.c.destroy()
+  })
+
+  it('isolates remuxer runs, including callbacks still in flight on the old worker', () => {
+    const r = rig()
+    r.start()
+    const old = r.workers[0]!
+    r.c.onOutput({ type: 'run', from: 30, pts: -10 })
+    expect(old.terminate).toHaveBeenCalledOnce()
+    expect(r.workers).toHaveLength(2)
+    expect(r.picture(30, 31, r.epoch(), old).close).toHaveBeenCalledOnce()
+    old.onerror()
+    expect(r.events).toEqual([])
+    r.picture(30, 31)
+    r.tick(30.5)
+    expect(r.c.stats().shown).toBe(1)
+    r.c.destroy()
+    r.c.destroy()
+    r.start()
+    expect(r.canvas.hidden).toBe(true)
+    expect(r.workers[1]!.terminate).toHaveBeenCalledOnce()
+    expect(r.workers).toHaveLength(2)
+    expect(r.tick(30.6)).toBe(false)
+  })
+
+  it('fails open without WebGPU and after a worker error', () => {
+    const a = rig(false)
+    a.start()
+    expect(a.workers).toHaveLength(0)
+    expect(a.events[0]?.type).toBe('original')
+    expect(a.canvas.hidden).toBe(true)
+    a.c.destroy()
+    const b = rig()
+    b.start()
+    const pic = b.picture(2, 3)
+    b.workers[0]!.onerror()
+    expect(pic.close).toHaveBeenCalledOnce()
+    expect(b.canvas.hidden).toBe(true)
+    expect(b.events[0]?.type).toBe('original')
+    b.c.destroy()
+  })
+})

@@ -1,0 +1,197 @@
+import type { CadenceEvent, Input, Output, Picture, PlaybackOutput } from './messages.js'
+
+export type { CadenceEvent, PlaybackOutput } from './messages.js'
+
+export type CadenceOptions = {
+  /** The media element remains in charge of its picture, sound, timing and controls. */
+  video: HTMLVideoElement
+  /** A dedicated, initially hidden overlay. Position it over the video with the same object fit. */
+  canvas: HTMLCanvasElement
+  /** Same-origin URL of @banou/cadence/worker.js. */
+  workerUrl: string | URL
+  /** Receive live decisions and the reason for a fallback. No file or network access is required. */
+  onEvent?: (event: CadenceEvent) => void
+}
+
+export type CadenceStats = {
+  runs: number, fragments: number, bytes: number, shots: number, approved: number, held: number,
+  received: number, shown: number, expired: number, queued: number, visible: boolean,
+}
+
+export type Cadence = {
+  /** Pass directly to the media player's onOutput. The player keeps ownership of every buffer. */
+  onOutput: (output: PlaybackOutput) => void
+  /** A new snapshot. Shown counts unique pictures handed to the display, not video refreshes. */
+  stats: () => CadenceStats
+  /** Stop processing, release queued pictures and remove all listeners. Safe to call more than once. */
+  destroy: () => void
+}
+
+const MAX_PENDING = 48 * 1024 * 1024
+const MAX_PICTURES = 24
+
+/** Analyse the driver's remuxed video as it arrives. This never controls the media element, reads from a URL,
+ * or restores an analysis from storage. With no checked picture for the current time, only the video is visible. */
+export const attachCadence = ({ video, canvas, workerUrl, onEvent }: CadenceOptions): Cadence => {
+  const doc = video.ownerDocument
+  const queue: Picture[] = []
+  const totals = { runs: 0, fragments: 0, bytes: 0, shots: 0, approved: 0, held: 0, received: 0, shown: 0, expired: 0 }
+  let init: ArrayBuffer | undefined
+  let worker: Worker | undefined
+  let context: ImageBitmapRenderingContext | null = null
+  let pending = 0, epoch = 0, closed = false, stalled = false
+  let from = 0, to = 0, ticked = -Infinity
+  let request: number | undefined
+  const say = (event: CadenceEvent) => {
+    try { onEvent?.(event) } catch { /* An observer cannot interrupt an append. */ }
+  }
+  const hide = () => {
+    if (!canvas.hidden) canvas.hidden = true
+    from = to = 0
+  }
+  hide()
+  const flush = () => {
+    epoch++
+    if (request !== undefined) cancelAnimationFrame(request)
+    request = undefined
+    for (const p of queue) p.image.close()
+    queue.length = 0
+    hide()
+  }
+  const stop = () => {
+    flush()
+    worker?.terminate()
+    worker = undefined
+    pending = 0
+  }
+  const fallback = (reason: string) => {
+    stop()
+    if (!closed) say({ type: 'original', reason })
+  }
+  const send = (m: Input, transfer: Transferable[] = []) => {
+    try { worker?.postMessage(m, transfer) }
+    catch { fallback('The Cadence worker could not receive data.') }
+  }
+  const playing = () => !video.paused && !video.ended && !video.seeking && !stalled && video.readyState >= 2 &&
+    !doc.hidden && doc.pictureInPictureElement !== video && video.playbackRate > 0
+  const clock = () => {
+    ticked = performance.now()
+    send({ type: 'clock', epoch, time: video.currentTime, playing: playing(), rate: video.playbackRate })
+  }
+  const draw = () => {
+    request = undefined
+    if (!worker || !playing()) { hide(); return }
+    const time = video.currentTime
+    if (performance.now() - ticked >= 30) clock()
+    while (queue.length && queue[0]!.to <= time) {
+      queue.shift()!.image.close()
+      totals.expired++
+    }
+    if (queue.length && queue[0]!.from <= time) {
+      const pic = queue.shift()!
+      try { context!.transferFromImageBitmap(pic.image) } catch {
+        pic.image.close()
+        fallback('The browser could not display a Cadence frame.')
+        return
+      }
+      totals.shown++
+      from = pic.from
+      to = pic.to
+      canvas.hidden = false
+    } else if (time < from || time >= to) hide()
+    if (worker) request = requestAnimationFrame(draw)
+  }
+  const wake = () => {
+    if (worker && request === undefined && playing()) request = requestAnimationFrame(draw)
+  }
+  const changed = (event: Event) => {
+    if (event.type === 'encrypted') {
+      init = undefined
+      fallback('Protected video stays with the media player.')
+      return
+    }
+    if (event.type === 'waiting') stalled = true
+    if (event.type === 'playing' || event.type === 'canplay' || event.type === 'seeked') stalled = false
+    if (!worker) return
+    if (!playing() || event.type === 'seeking' || event.type === 'seeked' || event.type === 'ratechange') flush()
+    clock()
+    wake()
+  }
+  const events = ['playing', 'canplay', 'pause', 'ended', 'waiting', 'seeking', 'seeked', 'emptied', 'error',
+    'ratechange', 'enterpictureinpicture', 'leavepictureinpicture', 'encrypted']
+  for (const name of events) video.addEventListener(name, changed)
+  doc.addEventListener('visibilitychange', changed)
+  const start = (pts: number, startTime: number) => {
+    stop()
+    if (!init) return
+    if (!navigator.gpu || typeof VideoDecoder !== 'function' || typeof OffscreenCanvas !== 'function' || typeof Worker !== 'function') {
+      return fallback('This browser does not provide WebGPU, WebCodecs and worker rendering.')
+    }
+    canvas.width = 1920
+    canvas.height = 1080
+    context ??= canvas.getContext('bitmaprenderer')
+    if (!context) return fallback('The browser cannot display transferred pictures.')
+    const w = new Worker(workerUrl, { type: 'module', name: 'Cadence' })
+    worker = w
+    totals.runs++
+    w.onerror = () => { if (worker === w) fallback('The Cadence worker could not run.') }
+    w.onmessageerror = () => { if (worker === w) fallback('The browser could not transfer a picture.') }
+    w.onmessage = (event: MessageEvent<Output>) => {
+      const m = event.data
+      if (m.type === 'picture') {
+        if (worker !== w || m.epoch !== epoch || queue.length >= MAX_PICTURES || m.to <= video.currentTime) {
+          m.image.close()
+          if (worker === w && m.epoch === epoch) totals.expired++
+          return
+        }
+        totals.received++
+        queue.push(m)
+        wake()
+        return
+      }
+      if (worker !== w) return
+      if (m.type === 'received') { pending -= m.bytes; return }
+      if (m.type === 'original') { fallback(m.reason); return }
+      if (m.type === 'shot') {
+        totals.shots++
+        if (m.converted) totals.approved++
+        totals.held += m.held
+      }
+      say(m)
+    }
+    send({ type: 'start', init, pts, from: startTime })
+    clock()
+    wake()
+  }
+  const onOutput = (o: PlaybackOutput) => {
+    if (closed) return
+    try {
+      if (o.type === 'init') {
+        stop()
+        init = undefined
+        if (o.data.byteLength > MAX_PENDING) return fallback('The video header is too large.')
+        init = o.data.slice(0)
+      } else if (o.type === 'run') start(o.pts, o.from)
+      else if (worker && o.type === 'fragment') {
+        if (o.data.byteLength + pending > MAX_PENDING) return fallback('Analysis could not keep up with incoming video.')
+        const data = o.data.slice(0)
+        pending += data.byteLength
+        totals.bytes += data.byteLength
+        totals.fragments++
+        send({ type: 'fragment', data }, [data])
+      } else if (worker && o.type === 'end') send({ type: 'end' })
+    } catch (e) {
+      fallback(e instanceof Error ? e.message : 'The stream could not be processed.')
+    }
+  }
+  const destroy = () => {
+    if (closed) return
+    closed = true
+    stop()
+    init = undefined
+    context?.transferFromImageBitmap(null)
+    for (const name of events) video.removeEventListener(name, changed)
+    doc.removeEventListener('visibilitychange', changed)
+  }
+  return { onOutput, stats: () => ({ ...totals, queued: queue.length, visible: !canvas.hidden }), destroy }
+}

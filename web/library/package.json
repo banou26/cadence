@@ -1,0 +1,17 @@
+{
+  "name": "@banou/cadence",
+  "version": "0.1.0-alpha.0",
+  "description": "Live motion analysis and checked video interpolation for a MediaSource player",
+  "type": "module",
+  "private": true,
+  "license": "UNLICENSED",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./worker.js": "./dist/worker.js"
+  },
+  "files": ["dist"]
+}

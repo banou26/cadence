@@ -1,0 +1,164 @@
+import type { Gpu } from '../device.ts'
+import type { Shot } from '../record/index.ts'
+import type { Clock, Input, Output } from './messages.ts'
+import type { Window } from './window.ts'
+
+import { open } from '../device.ts'
+import { measureOn } from './measure.ts'
+import { videoSamples, videoTrack } from './mp4.ts'
+import { paintOn } from './paint.ts'
+import { append, intervalOf, timeAt, windowOf } from './window.ts'
+
+type Painter = Awaited<ReturnType<typeof paintOn>>
+type Plan = { shot: Shot, start: number, end: number }
+type Current = { plan: Plan, epoch: number, k: number, source: NonNullable<Awaited<ReturnType<Painter['begin']>>> }
+
+/** Find the first output whose time has not passed, without replaying a shot from its beginning after a seek. */
+export const firstDue = (s: Window, shot: Shot, time: number) => {
+  let low = shot.first, high = shot.first + shot.outputs
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2)
+    const x = intervalOf(s, mid)
+    if (x && x.to > time) high = mid
+    else low = mid + 1
+  }
+  return low
+}
+
+/** Drive one remuxer run. Input, scanning and display advance independently. Neither worker task waits for the
+ * host to buffer more video, and a pending GPU operation never blocks a MediaSource append. */
+export const session = (post: (m: Output, transfer?: Transferable[]) => void) => {
+  let stream: Window | undefined
+  let offset = 0, next = 0, closed = false
+  let clock: Clock = { type: 'clock', epoch: 0, time: 0, playing: false, rate: 1 }
+  let analyst: Awaited<ReturnType<typeof measureOn>> | undefined
+  let painter: Painter | undefined
+  let current: Current | undefined
+  let urgent: Promise<void> | undefined
+  const devices = new Set<Gpu>()
+  const plans: Plan[] = []
+  const fail = (error: unknown) => {
+    if (closed) return
+    closed = true
+    post({ type: 'original', reason: String(error instanceof Error ? error.message : error).split('\n')[0]!.slice(0, 240) })
+    current?.source.close()
+    painter?.destroy()
+    for (const g of devices) g.device.destroy()
+  }
+  const device = async () => {
+    const g = await open('default')
+    if (closed) { g.device.destroy(); throw new Error('Closed') }
+    devices.add(g)
+    void g.device.lost.then(() => fail('The graphics device was lost.'))
+    g.device.addEventListener('uncapturederror', () => fail('The graphics device reported an error.'))
+    return g
+  }
+  // Coalesce ticks and appends while awaiting the GPU. The last wake always gets its own pass.
+  const task = (run: (s: Window) => Promise<void>) => {
+    let pending = false, busy = false
+    const work = async () => {
+      busy = true
+      try {
+        while (pending && stream && !closed) {
+          pending = false
+          await run(stream)
+        }
+      } catch (error) {
+        fail(error)
+      } finally {
+        busy = false
+      }
+    }
+    return () => {
+      if (closed || !stream) return
+      pending = true
+      if (!busy) void work()
+    }
+  }
+  const priority = async (work: () => Promise<void>) => {
+    urgent = work()
+    try { await urgent } finally { urgent = undefined }
+  }
+  const render = task(async (s) => {
+    const { time, epoch, rate } = clock
+    const plan = plans.find((x) => x.end > time && x.start < time + Math.max(1, rate))
+    if (current && (current.epoch !== epoch || current.plan !== plan)) {
+      current.source.close()
+      current = undefined
+    }
+    if (!plan) return
+    await priority(async () => {
+      if (!painter) painter = await paintOn(await device())
+      if (!current) {
+        const source = await painter.begin(s, plan.shot)
+        if (!source) return
+        current = { plan, epoch, k: firstDue(s, plan.shot, time), source }
+      }
+      const { shot } = plan
+      while (current.k < shot.first + shot.outputs && !closed && clock.epoch === epoch) {
+        const k = current.k
+        const slot = intervalOf(s, k)
+        if (!slot || slot.from > clock.time + 0.3 * Math.min(1, clock.rate)) break
+        current.k++
+        if (slot.to <= clock.time) continue
+        const picture = await current.source.draw(k)
+        if (!picture) continue
+        if (closed || clock.epoch !== epoch || picture.to <= clock.time) picture.image.close()
+        else post({ type: 'picture', epoch, from: picture.from, to: picture.to, image: picture.image }, [picture.image])
+      }
+    })
+  })
+  const analyse = task(async (s) => {
+    if (!analyst) {
+      if (!(await VideoDecoder.isConfigSupported(s.track.config)).supported) throw new Error('The browser cannot decode this H.264 stream.')
+      analyst = await measureOn(await device(), s, {
+        active: () => !closed,
+        due: (start) => !clock.playing || start > clock.time,
+        yield: () => urgent,
+        decision: (d) => {
+          const start = timeAt(s, d.first), last = timeAt(s, d.last)
+          if (closed || start === undefined || last === undefined) return
+          const end = timeAt(s, d.last + 1) ?? last + s.steps[0]!
+          post({ type: 'shot', start, end, converted: !!d.shot, reason: d.reason, held: d.shot?.moved?.held?.length ?? 0 })
+          if (d.shot) {
+            plans.push({ shot: d.shot, start, end })
+            render()
+          }
+        },
+      })
+      if (!closed) post({ type: 'ready' })
+    }
+    while (!closed) {
+      const i = s.groups.findIndex((g) => g.first >= next)
+      // Give the decoder the next group as lookahead. Frames returned only by a flush are never trusted.
+      if (i < 0 || (!s.complete && i + 1 === s.groups.length)) break
+      const group = s.groups[i]!
+      await analyst.scan(group)
+      next = group.last + 1
+    }
+  })
+  const handle = (message: Input) => {
+    if (closed) return
+    try {
+      if (message.type === 'start') {
+        if (stream) throw new Error('A new run needs a new worker.')
+        offset = message.pts
+        stream = windowOf(videoTrack(message.init), message.from)
+        analyse()
+      } else if (message.type === 'clock') {
+        clock = message
+        render()
+      } else if (stream) {
+        const bytes = message.type === 'fragment' ? message.data.byteLength : 0
+        const samples = message.type === 'fragment' ? videoSamples(stream.track, message.data, offset) : []
+        append(stream, samples, message.type === 'end')
+        while (plans.length && plans[0]!.shot.frames[0] < (stream.groups[0]?.first ?? stream.next)) plans.shift()
+        if (bytes) post({ type: 'received', bytes })
+        analyse()
+      }
+    } catch (error) {
+      fail(error)
+    }
+  }
+  return { handle, fail }
+}

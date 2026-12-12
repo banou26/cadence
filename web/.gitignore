@@ -1,3 +1,5 @@
 node_modules/
 .vitest-attachments/
 __screenshots__/
+library/dist/
+*.tgz

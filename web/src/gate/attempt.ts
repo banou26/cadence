@@ -29,7 +29,7 @@
  * judges the shot; one that holds none (TODAY) fails the attempt as without a policy. */
 
 import type { Gpu, Pace } from '../device.ts'
-import type { Plan } from '../render/host.ts'
+import type { Moved, Plan } from '../render/host.ts'
 import type { Engine, Source } from '../render/index.ts'
 import type { Track } from '../record/track.ts'
 import type { Repair } from '../source/host.ts'
@@ -120,6 +120,8 @@ export type Seen = { k0: number, reads: Read[], card: GateCard, engine: Engine }
 export type Make = { engine: typeof engine, card: typeof gateOn }
 export type Options = {
   rules?: Rules
+  /** How the renderer fills thin strips. Older measurements use the neighbouring frames. */
+  fill?: Moved['fill']
   /** judge by this policy (policy.ts `decide`) instead of `rules` */
   policy?: Policy
   /** false: every output scored (measurement; never in play). Under a policy the decision is still the stopped one: the
@@ -236,7 +238,7 @@ export const attempt = async (d: Device, shot: MovedShot, frames: Frames, opt: O
     if (!N) throw new Error('gate: a shot with no outputs')
     if (instants.some((t, i) => !Number.isFinite(t) || (i > 0 && !(t > instants[i - 1]!)))) throw new Error('gate: the instants are not in order')
     if (!shot.tracks[shot.lead]) throw new Error(`gate: no track ${shot.lead} to lead`)
-    const moved = { tracks: shot.tracks, lead: shot.lead, tau, curves: shot.tracks.map((t) => curveOf(t)), count }
+    const moved = { tracks: shot.tracks, lead: shot.lead, tau, curves: shot.tracks.map((t) => curveOf(t)), count, fill: opt.fill }
     const ns = instants.map((t) => nearest(t, count))
     // the outputs a dragged call closes at (ev:561-562): each must come back with its pair, and no other
     const closing = new Set(callsOf(ns))

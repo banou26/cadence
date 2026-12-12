@@ -30,7 +30,6 @@ import { monotonic, soundClock } from './clock.ts'
 import { holdOf } from '../analyse/yield.ts'
 import { cached, feedOfMkv } from './mkv.ts'
 import { dueOf, enter, made, next, outputAt, outputs, queueOf, readDone, ready, refresh, seek, since, slackOf, switchTo, timelineOf } from './queue.ts'
-import { edgeLine } from './say.ts'
 import { choicesOf, playOf, settingLine, START } from './setting.ts'
 import { soundOut } from './sound.ts'
 import { trackOf } from './track.ts'
@@ -123,7 +122,7 @@ export const player = async (o: Options) => {
   // by the shot's first frame: a record that grows splits its gaps, and the timeline's indices after them move
   const movedOf = (i: number) => {
     const s = t.shots[i]!
-    if (!moved.has(s.a)) moved.set(s.a, shotOf(s.entry!))
+    if (!moved.has(s.a)) moved.set(s.a, shotOf(s.entry!, record.policy?.fill))
     return moved.get(s.a)!
   }
   let prepared = -1
@@ -456,7 +455,7 @@ export const player = async (o: Options) => {
       values: play.values, switched: q.switched.epoch,
       // the late and dropped outputs of the whole play, whatever the switches (what the analyst is told: it keeps the most)
       lateAll: q.totals.late + q.totals.dropped,
-      setting: plain ? undefined : [settingLine(record, play.values, play.numbers), edgeLine(record)].filter(Boolean).join('; '),
+      setting: plain ? undefined : settingLine(record, play.values, play.numbers),
       // a record that grows: entries taken in their place, and kept for the next seek
       entries: { ...q.entries, pending: q.pending.length },
       // the last decisions, with their epoch and the cost they rested on

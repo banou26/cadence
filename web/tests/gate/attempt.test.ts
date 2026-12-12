@@ -58,6 +58,7 @@ type Script = {
  * layerOf throws else), makes two buffers of its own and a staging each batch, and gives the reads of the script. */
 const madeUp = (shot: MovedShot, script: Script = {}) => {
   const asked: number[][] = []
+  const edges: number[] = []
   const made: Parameters<Make['card']>[2][] = []
   const calls = new Set(callsOf(shot.instants.map((t) => nearest(t, shot.count))))
   const card: Make['card'] = async (g, e, opts) => {
@@ -78,6 +79,7 @@ const madeUp = (shot: MovedShot, script: Script = {}) => {
       const taken = jobs.slice(0, script.take ?? 5)
       for (const j of taken) {
         const p = j.plan
+        edges.push(p.own)
         for (const m of [p.n, ...p.candidates.map((c) => c.m), ...p.readings.map((r) => r.frame), ...[p.n - 1, p.n + 1].filter((m) => m >= 0 && m < shot.count)]) e.layerOf(m)
         if (script.engineJobs) e.outputOn(j.plan, j.tau, own[0]!)
       }
@@ -92,7 +94,7 @@ const madeUp = (shot: MovedShot, script: Script = {}) => {
     }
     return { batch, destroy: () => own.forEach((b) => b.destroy()), stats, costs: {}, get bytes() { return 192 } } as unknown as GateCard
   }
-  return { asked, made, calls, make: { engine, card } as Make }
+  return { asked, edges, made, calls, make: { engine, card } as Make }
 }
 
 /** Frames for the store, each range recorded; `refuse` a range's words at its start frame. */
@@ -116,8 +118,19 @@ const run = async (shot: MovedShot, script: Script = {}, opt: Options = {}, refu
   const a = await attempt({ g: r.g, source: 'reference', table: new Float32Array(65536) }, shot, p.frames, { make: m.make, ...opt })
   // every buffer and texture made on the device in the attempt, and those still alive at its end
   const alive = r.made.filter((x) => !x.destroyed)
-  return { a, r, asked: m.asked, calls: m.calls, ranges: p.ranges, made: r.made.length, alive }
+  return { a, r, asked: m.asked, edges: m.edges, calls: m.calls, ranges: p.ranges, made: r.made.length, alive }
 }
+
+it('the default fill takes neighbours and the own fill keeps the thin strips of a slow pan', async () => {
+  const shot = shotOf(6)
+  const old = await run(shot)
+  const own = await run(shot, {}, { fill: 'own' })
+  expect(old.edges).toEqual(shot.instants.map(() => 0))
+  expect(own.edges).toEqual(shot.instants.map((t) => {
+    const d = (nearest(t, shot.count) - t) * 2
+    return Math.abs(d) <= 1e-6 ? 0 : d < 0 ? 1 : 2
+  }))
+})
 
 const BLOB = 101
 const blobAt = (s: number) => (k: number) => (k === s ? { badMost: BLOB } : {})

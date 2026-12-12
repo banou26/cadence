@@ -7,7 +7,7 @@ import type { Value } from '../../src/play/setting.ts'
 import type { Record as Film } from '../../src/record/index.ts'
 
 import { endedWith } from '../../src/analyse/weak.ts'
-import { ACT_WORDS, CARRIED_SHOT, CHECK_WORDS, DEEP_WORDS, edgeLine, endedLine, exactLine, FALLBACK_WORDS, NO_ADAPTER, NO_WEBGPU, playLine, recordLine, sayOf, shadowAsked, webgpuMissing } from '../../src/play/say.ts'
+import { ACT_WORDS, CARRIED_SHOT, CHECK_WORDS, DEEP_WORDS, endedLine, exactLine, FALLBACK_WORDS, NO_ADAPTER, NO_WEBGPU, playLine, recordLine, sayOf, shadowAsked, webgpuMissing } from '../../src/play/say.ts'
 import { choicesOf, playOf, settingLine, START, WORDS } from '../../src/play/setting.ts'
 import { parse } from '../../src/record/index.ts'
 import { recordText } from '../cases.ts'
@@ -130,11 +130,9 @@ describe('the page\'s words for the setting (flags1 F3)', () => {
     expect(choicesOf({ ...readings, policy: { ...readings.policy!, edge: 'keep', blob: 'keep', stuck: 'keep', torn: 'keep', carried: 'keep', dragged: 'keep' } })).not.toContain('record')
   })
 
-  it('the play\'s numbers: frames skipped; the edge strips said for a record of the own fill', () => {
+  it('the play\'s numbers: frames skipped and shots left at source timing', () => {
     expect(playLine({ converted: [44, 45], fellBack: [], totals: { held: 2 } })).toBe('shots converted 2 (frames skipped 2), fallen back 0')
     expect(playLine({ converted: [], fellBack: [{ shot: 40, why: 'behind' }, { shot: 41, why: 'unreadable' }], totals: { held: 0 } })).toBe('shots converted 0 (frames skipped 0), fallen back 2 (40: behind, 41: unreadable)')
-    expect(edgeLine(readings)).toBe('edge strips: the neighbours\' fill (the record\'s: own)')
-    expect(edgeLine(parse(recordText('ep')))).toBe('')
   })
 
   it('no word a viewer reads says held, policy, gate, fell back or perfect', () => {
@@ -143,7 +141,7 @@ describe('the page\'s words for the setting (flags1 F3)', () => {
       ...(['skip', 'whole', 'keep', 'none', 'record'] as const).flatMap((v) => [line(readings, v), line(greyed, v)]),
       settingLine(readings, { value: 'each', acts: { ...START.acts, edge: 'keep' }, deep: 4, fallback: true }, playOf(readings, { value: 'each', acts: { ...START.acts, edge: 'keep' }, deep: 4, fallback: true }).numbers),
       settingLine(readings, { value: 'each', acts: START.acts, deep: 4, fallback: false }),
-      recordLine(readings), recordLine(readings, true), edgeLine(readings),
+      recordLine(readings), recordLine(readings, true),
       playLine({ converted: [1], fellBack: [{ shot: 1, why: 'behind' }], totals: { held: 3 } }),
       ...Object.values(CHECK_WORDS), ...Object.values(ACT_WORDS), CARRIED_SHOT, DEEP_WORDS, FALLBACK_WORDS,
     ]

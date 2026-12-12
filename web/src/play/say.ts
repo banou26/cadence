@@ -63,10 +63,6 @@ export const recordLine = (r: Pick<Record, 'made' | 'policy'> | undefined, oracl
 export const playLine = (s: { converted: readonly unknown[], fellBack: readonly { shot: number, why?: string }[], totals: { held: number } }) =>
   `shots converted ${s.converted.length} (frames skipped ${s.totals.held}), fallen back ${s.fellBack.length}${s.fellBack.length ? ` (${s.fellBack.map((f) => `${f.shot}: ${f.why}`).join(', ')})` : ''}`
 
-/** (flags1 F3) Until the tab's renderer fills the edge's strips from the frame's own edge as the reference does (flags1
- * step E2), the words that say so for a record made with that fill; empty for any other. */
-export const edgeLine = (r: Pick<Record, 'policy'>) => (r.policy?.fill === 'own' ? 'edge strips: the neighbours\' fill (the record\'s: own)' : '')
-
 /** (flags1 F3) The labels of the panel "Each check": each check, each act, the carried check at `shot` (it reads two
  * frame pairs), the edge's depth and the fallback. */
 export const CHECK_WORDS = { edge: 'Frame edge', blob: 'Made-up pixels', stuck: 'Stuck pixels', torn: 'Torn pixels', carried: 'Carried drawing', dragged: 'Motion taken back' } as const

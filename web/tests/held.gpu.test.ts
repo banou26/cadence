@@ -82,9 +82,7 @@ describe.skipIf(!have).for(POWERS)('a converted shot whose record holds outputs,
   })
 })
 
-// The reference episode's own record under the default (tools/record.py on run 1908, tests/golden/record-ep-default.json):
-// shot 45 (frames 5399 to 5517, 297 outputs from 13497) holds its outputs 44 and 59 for real. Its tracks are the old
-// record's, so every other output is the old record's picture, and the two held ones the shot's unconverted pictures.
+// Shot 45 holds outputs 44 and 59. The comparison must keep the same edge fill even when it removes the holds.
 describe.skipIf(!have)('the reference episode\'s record under the default, on default', () => {
   it('shows the two outputs of shot 45 its record holds as their frames, and every other output as before', { timeout: 1_200_000 }, async () => {
     const recordText = readFileSync(join(import.meta.dirname, 'golden', 'record-ep-default.json'), 'utf8')
@@ -94,9 +92,9 @@ describe.skipIf(!have)('the reference episode\'s record under the default, on de
     const labels = ['real-plain', 'real-default', 'real-source']
     for (const l of labels) rmSync(join(rig().out, 'results', 'hash', l), { recursive: true, force: true })
     const run = async (label: string, more: object) => (await call(page, 'playRun', [{ ...window, capture: { ...capture, label: `hash/${label}` }, ...more }], 1_000_000)) as unknown as Run
-    const plain = await run('real-plain', {})
+    const plain = await run('real-plain', { recordText, edit: { a: A45, held: [] } })
     const real = await run('real-default', { recordText })
-    const source = await run('real-source', { edit: { a: A45, repeat: true } })
+    const source = await run('real-source', { recordText, edit: { a: A45, repeat: true } })
     writeResult('held-real.json', { plain: plain.final, real: real.final, source: source.final })
     for (const r of [plain, real, source]) expect(r.final.errors).toEqual([])
     expect(real.final.convertedAt).toContain(A45)
@@ -110,6 +108,7 @@ describe.skipIf(!have)('the reference episode\'s record under the default, on de
       expect([x.k0, x.sha]).toEqual([x.k0, want.sha])
     }
     expect(real.final.totals.held).toBe(2)
+    expect(plain.final.totals.held).toBe(0)
     for (const r of [plain, real, source]) expect([r.final.totals.late, r.final.totals.dropped]).toEqual([0, 0])
   })
 })

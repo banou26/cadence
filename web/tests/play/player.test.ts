@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test'
 
+import type { Plan } from '../../src/render/host.ts'
+
 import { player } from '../../src/play/player.ts'
 import { monotonic } from '../../src/play/clock.ts'
 import { START } from '../../src/play/setting.ts'
@@ -9,6 +11,7 @@ import { recordText } from '../cases.ts'
 
 // The real producer and refresh loop, with an instant decoder and a card that counts every read-back.
 const readBack = vi.fn(async () => new ArrayBuffer(4))
+const output = vi.fn((_plan: Plan) => undefined)
 const nothing = () => undefined
 vi.mock('../../src/device.ts', () => ({
   open: async () => ({
@@ -21,7 +24,7 @@ vi.mock('../../src/play/mkv.ts', () => ({
   feedOfMkv: async () => ({ config: {}, index: { audio: [] } }),
 }))
 vi.mock('../../src/render/index.ts', () => ({
-  engine: async () => ({ buffer: () => ({ destroy: nothing }), prepare: nothing, repeated: nothing, output: nothing, destroy: nothing }),
+  engine: async () => ({ buffer: () => ({ destroy: nothing }), prepare: nothing, repeated: nothing, output, destroy: nothing }),
 }))
 vi.mock('../../src/source/index.ts', () => ({
   frameSource: async () => ({ range: async () => ({ verdict: 'frames', ms: stages() }), close: nothing }),
@@ -34,16 +37,38 @@ vi.mock('../../src/submit.ts', () => ({
 let tick: () => void
 beforeEach(() => {
   readBack.mockClear()
+  output.mockClear()
   vi.stubGlobal('VideoDecoder', { isConfigSupported: async () => ({ supported: true }) })
   vi.stubGlobal('requestAnimationFrame', (f: () => void) => { tick = f })
 })
 afterEach(() => { vi.unstubAllGlobals() })
 
-const open = (clock = monotonic()) => player({ bytes: { size: 0, read: async () => new Uint8Array() }, record: recordText('ep-readings'), clock })
+const open = (clock = monotonic(), record = 'ep-readings') => player({ bytes: { size: 0, read: async () => new Uint8Array() }, record: recordText(record), clock })
 const refresh = async () => {
   await new Promise((resolve) => setTimeout(resolve, 0))
   tick()
 }
+
+it('the record sets the edge fill for every plan, including the first trial and a change of setting', async () => {
+  for (const record of ['ep', 'ep-readings']) {
+    const p = await open(monotonic(), record)
+    try {
+      p.seek(225_180)
+      for (const value of ['skip', 'keep'] as const) {
+        output.mockClear()
+        if (value === 'keep') p.set({ ...START, value })
+        await refresh()
+        await refresh()
+        expect(p.stats().errors).toEqual([])
+        expect(output.mock.calls.length).toBeGreaterThan(1)
+        expect(output.mock.calls.some(([plan]) => plan.own !== 0)).toBe(record === 'ep-readings')
+        expect(p.stats().setting).not.toContain('edge strips')
+      }
+    } finally {
+      await p.close()
+    }
+  }
+})
 
 it('holds the play head before deciding the shots, even when that takes time', async () => {
   let wall = 0

@@ -9,7 +9,7 @@ import { chromium } from 'playwright'
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test'
 
 import { timelineOf } from '../src/play/queue.ts'
-import { edgeLine, NO_ADAPTER, NO_WEBGPU } from '../src/play/say.ts'
+import { NO_ADAPTER, NO_WEBGPU } from '../src/play/say.ts'
 import { loaded, playOf, presetOf, settingLine, START, WORDS } from '../src/play/setting.ts'
 import { parse } from '../src/record/index.ts'
 import { call, openHarness, rig, writeResult } from './rig.ts'
@@ -393,8 +393,7 @@ const READINGS = join(import.meta.dirname, 'golden', 'record-ep-readings.json')
 const readings = parse(readFileSync(READINGS, 'utf8'))
 /** The shots as the player must play them under `v`: [first frame, wants, kind, held outputs (global)], gaps aside. */
 const want = (v: Values) => timelineOf({ ...readings, shots: playOf(readings, v).shots }).shots.filter((s) => !s.gap).map((s) => [s.a, s.wants, s.kind, [...(s.held ?? [])]])
-/** The line's start under `v`: the setting with its numbers for the whole record, then the edge strips. */
-const heading = (v: Values) => { const x = playOf(readings, v); return `${settingLine(readings, x.values, x.numbers)}; ${edgeLine(readings)}` }
+const heading = (v: Values) => { const x = playOf(readings, v); return settingLine(readings, x.values, x.numbers) }
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 const text = async (p: Page) => (await p.locator('#numbers').textContent()) ?? ''
 const dueIn = (line: string) => Number(/outputs due (\d+)/.exec(line)?.[1] ?? Number.NaN)

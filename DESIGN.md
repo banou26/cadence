@@ -896,6 +896,12 @@ starts on an odd source frame keeps the same output instants for each drawing as
 A layer joining after the first fragments uses the media timeline until the beginning is known. It cannot
 claim the first keyframe it sees as a cut or as the origin of the movie.
 
+At the true end of an AVC stream, WebCodecs can receive the last closed key picture again for decoder
+lookahead. Its private indices are outside the movie. These packets never reach the media element, the cut
+detector or the gate. All real pictures still need two agreeing reads and a picture delivered only by
+flushing the decoder is refused. The first and last drawing divide their actual presentation interval
+among their measured outputs, including a final hold.
+
 The scanner reads the original colour planes, checks cuts and accumulates a single shot of half precision
 luma. It releases that luma before linking in float32 and releases the linking buffers before judging the
 outputs. The order also checks the parts of another track where it moves and where the lead is at rest.

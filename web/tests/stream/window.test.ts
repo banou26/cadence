@@ -2,6 +2,7 @@ import type { VideoTrack } from '../../src/stream/mp4.ts'
 
 import { describe, expect, it } from 'vite-plus/test'
 
+import { outputsIn } from '../../src/record/index.ts'
 import { append, displayInterval, feedOf, frameOffset, intervalOf, MAX_BYTES, ready, scanEnd, timeAt, windowOf } from '../../src/stream/window.ts'
 
 const track: VideoTrack = { id: 1, timescale: 90_000, config: { codec: 'avc1.640028' }, defaults: { flags: 0, size: 0, duration: 0 }, lengthSize: 4 }
@@ -37,6 +38,53 @@ describe('the rolling stream', () => {
     expect(ready(s, s.groups[1]!)).toBe(true)
     expect(feedOf(s, 0, 41)!.feed.units).toHaveLength(90)
     expect(feedOf(s, 42, 44)!.feed.units).toHaveLength(51)
+  })
+
+  it('gives WebCodecs private lookahead only at the actual end of an AVC stream', async () => {
+    const s = windowOf(track, 0)
+    append(s, [...group(0, 48), ...group(48, 12)])
+    expect(feedOf(s, 0, 47)!.feed.units).toHaveLength(48)
+    append(s, [], true)
+    const { feed, base } = feedOf(s, 48, 59)!
+    expect(base).toBe(48)
+    expect(feed.units.length).toBeGreaterThan(12)
+    expect(s.next).toBe(60)
+    expect(s.bytes).toBe(60)
+    expect(timeAt(s, 60)).toBeUndefined()
+    const lastKey = await feed.data(0)
+    for (const [i, unit] of feed.units.entries()) {
+      if (i < 12) continue
+      expect(unit).toEqual({ n: i, key: true })
+      expect(await feed.data(i)).toBe(lastKey)
+    }
+    expect(feedOf(s, 0, 2)!.feed.units).toHaveLength(60)
+    s.planes = () => { throw new Error('portable reader') }
+    expect(feedOf(s, 48, 59)!.feed.units).toHaveLength(12)
+    const hevc = windowOf({ ...track, config: { codec: 'hev1.2.4.L120.B0' } }, 0)
+    append(hevc, group(0, 12), true)
+    expect(feedOf(hevc, 0, 11)!.feed.units).toHaveLength(12)
+  })
+
+  it.for([1, 2, 15, 16, 61, 62])('fits every measured output of a %i frame movie inside its own drawing', (n) => {
+    const s = windowOf(track, 0)
+    append(s, group(0, n), true)
+    const { outputs } = outputsIn(0, n - 1, n, [2, 5])
+    let edge = 0
+    for (let k = 0; k < outputs; k++) {
+      const slot = intervalOf(s, k)!
+      expect(slot.frame).toBe(Math.min(n - 1, Math.floor(k * 0.4 + 0.5)))
+      expect(slot.from).toBe(edge)
+      expect(slot.to).toBeGreaterThan(slot.from)
+      expect(slot.from).toBeGreaterThanOrEqual(timeAt(s, slot.frame)!)
+      expect(slot.to).toBeLessThanOrEqual(timeAt(s, slot.frame + 1) ?? sample(n - 1).time + s.steps[0]!)
+      edge = slot.to
+    }
+    expect(edge).toBe(sample(n - 1).time + s.steps[0]!)
+    expect(intervalOf(s, outputs)).toBeUndefined()
+    const held = new Set([outputs - 1])
+    const stop = intervalOf(s, outputs - 1)!
+    expect(displayInterval(s, outputs - 2, 0, outputs, held)!.to).toBe(stop.from)
+    expect(displayInterval(s, outputs - 1, 0, outputs, held)).toBeUndefined()
   })
 
   it('places each interpolated frame over the source picture whose timing it keeps', () => {

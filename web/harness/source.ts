@@ -8,9 +8,11 @@ import { H, W } from '../src/host.ts'
 import { feedOfMkv, urlBytes } from '../src/play/mkv.ts'
 import { scout, unreadable } from '../src/scout/index.ts'
 import { lumaOf } from '../src/source/host.ts'
-import { I420_BYTES, stages } from '../src/source/decode.ts'
+import { frameReader, I420_BYTES, stages } from '../src/source/decode.ts'
 import { i420On } from '../src/source/i420.ts'
 import { frameSource } from '../src/source/index.ts'
+import { videoSamples, videoTrack } from '../src/stream/mp4.ts'
+import { append, feedOf as streamFeed, windowOf } from '../src/stream/window.ts'
 import { clipOf, judge, lcg, lookBack, thumbOf, truthOf, verdictOf } from './frames.ts'
 import { seedsRow } from './scout.ts'
 
@@ -24,10 +26,38 @@ const post = async (name: string, body: string) => {
 
 const codecOf = (codec: string) => (codec === 'hevc' ? 'hev1.2.4.L120.B0' : 'avc1.640028')
 
+const hash = async (data: BufferSource) =>
+  Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', data)), (x) => x.toString(16).padStart(2, '0')).join('')
+
+/** Read a complete fragmented MP4 and then seek back into its last group. Only real sample indices
+ * can be returned to the caller, even when WebCodecs needs lookahead beyond the end. */
+export const lastPictures = async (base64: string) => {
+  const data = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0)).buffer
+  const track = videoTrack(data)
+  const s = windowOf(track, 0)
+  append(s, videoSamples(track, data, 0), true)
+  const last = s.next - 1
+  const { feed } = streamFeed(s, 0, last)!
+  const reader = frameReader(feed, {}, 'i420')
+  const read = async (first: number) => {
+    const pictures: [number, string][] = []
+    for (let i = first; i <= last; i += 6) {
+      const r = await reader.range(i, Math.min(i + 5, last), async (n, bytes) => {
+        pictures.push([n, await hash(new Uint8Array(bytes))])
+      })
+      if (r.verdict !== 'frames') throw new Error(`Unverified end pictures ${r.failed.join(', ')}`)
+    }
+    return pictures
+  }
+  try {
+    return { all: await read(0), tail: await read(Math.max(0, last - 3)) }
+  } finally {
+    reader.close()
+  }
+}
+
 /** Hash the native planes, converted RGBA16 and both lumas independently. */
 export const planeSamples = async (power: Power, file?: string, first = 0, count = 1, depth: 8 | 10 = 8) => {
-  const hash = async (data: BufferSource) =>
-    Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', data)), (x) => x.toString(16).padStart(2, '0')).join('')
   const g = await open(power)
   try {
     const frames: [number, string, string, ...string[]][] = []

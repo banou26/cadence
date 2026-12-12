@@ -111,6 +111,17 @@ export const feedOf = (s: Window, first: number, last: number) => {
   while (end + 1 < s.groups.length && s.groups[end]!.last < last + LEAD) end++
   const groups = s.groups.slice(start, end + 1)
   const samples = groups.flatMap((g) => g.samples)
+  // Some decoders release the last few pictures only on flush, where a stale picture can pass both
+  // reads. Let the decoder reorder them normally. Repeated IDRs have private indices after the movie
+  // and can never be scanned or displayed. If that is insufficient the usual refusal still applies.
+  const missing = last + LEAD + 1 - s.next
+  if (missing > 0 && s.complete && !s.planes && s.track.config.codec.startsWith('avc1.')) {
+    const key = samples.findLast((x) => x.key && !x.open)
+    if (key) {
+      const count = Math.min(missing, Math.floor(MAX_BYTES / key.data.byteLength))
+      for (let i = 0; i < count; i++) samples.push({ ...key, n: base + samples.length })
+    }
+  }
   const feed: Feed = {
     config: s.track.config,
     planes: s.planes,
@@ -147,11 +158,24 @@ export const frameOffset = (s: Window) => {
 /** Centre each output on its sample time. When the nearest drawing changes, use the browser's actual
  * presentation timestamp as the boundary so an output never covers another drawing or a cut. */
 export const intervalOf = (s: Window, k: number) => {
-  const absolute = Math.floor((4 * k + 5) / 10)
-  const frame = absolute - frameOffset(s)
+  if (k < 0) return
+  const offset = frameOffset(s)
+  const stop = offset + s.next
+  if (4 * k >= stop * 10) return
+  const nearest = Math.floor((4 * k + 5) / 10)
+  const absolute = s.complete ? Math.min(stop - 1, nearest) : nearest
+  const frame = absolute - offset
   const t = timeAt(s, frame)
   if (t === undefined) return
   const end = timeAt(s, frame + 1) ?? t + s.steps[0]!
+  // The movie has no preceding half-frame, and all outputs past its last knot use the final drawing.
+  // Give each measured output a slot inside that drawing, including any final hold.
+  if (absolute === 0 || (s.complete && absolute === stop - 1)) {
+    const first = Math.max(0, Math.ceil((10 * absolute - 5) / 4))
+    const last = Math.ceil((10 * (absolute + 1) - (s.complete && absolute === stop - 1 ? 0 : 5)) / 4)
+    const at = (i: number) => i === last ? end : t + (i - first) / (last - first) * (end - t)
+    return { from: at(k), to: at(k + 1), frame }
+  }
   const centre = 4 * k + 5 - 10 * absolute
   const from = centre < 4 ? t : t + (centre - 2) / 10 * (end - t)
   const to = centre >= 6 ? end : t + (centre + 2) / 10 * (end - t)

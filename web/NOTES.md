@@ -6353,3 +6353,20 @@ one interval near 1080 s. The scanner selected 19 of 28 reference conversions an
 hold positions in the selected shots matched. Three shots started before their checks could finish, four
 had competing motion and two were in the uncertainty band. The worker sent 3,277 pictures out of 3,297
 eligible and the page transferred 3,200 to the canvas. The GPU process peaked at 6,440 MiB.
+
+**Last AVC group.** A decoder flush can give a stale picture on both reads. In the live player the real
+end of the stream now supplies private decoder lookahead with the last closed key picture. Its added
+indices are all beyond the video. At most the usual 48 packets of lookahead are available, also limited
+by the compressed byte budget. The host video, sample count and shot times stay unchanged. No frame given
+only on flush is accepted. HEVC and the portable decoder keep their own end handling.
+
+On the Mac, nine H.264 test patterns from 1 to 191 frames with zero to eight B frames lost 39 of the
+161 pictures tested near the end without this lookahead. With it all 482 pictures across the clips
+matched native FFmpeg by SHA-256 over all three colour planes. Seeking back to the last four pictures
+of each clip, or all its pictures in shorter clips, gave the same 32 hashes again.
+
+The installed library previously missed the only pan of a synthetic 468-frame clip because it ended
+at the last picture. It now sent all 151 planned pictures and displayed 143. A second clip that ended
+one frame later sent all 154 and displayed 143. Neither dropped a source frame. At the end the last
+drawing can own an extra measured output. Its intervals stay inside that drawing even if the last
+output is a hold.

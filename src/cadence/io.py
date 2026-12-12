@@ -23,6 +23,7 @@ FPS_OUT = Fraction(60000, 1001)
 ROOT = Path(__file__).resolve().parents[2]
 THREADS = 4
 STALL = 120
+STARTUP = 15
 EARLY = 16
 WHITE = 65283
 BAYER = (0, 32, 8, 40, 2, 34, 10, 42, 48, 16, 56, 24, 50, 18, 58, 26, 12, 44, 4, 36, 14, 46, 6, 38, 60, 28, 52, 20, 62, 30,
@@ -116,8 +117,9 @@ def encode(frames: Iterable[Tensor], path: str | Path, fps: Fraction = FPS_OUT, 
     stopped and reported: the card's encoder was seen spinning forever after a few frames with the machine under
     load, and hanging, asleep, after an error. One that fails or is stopped while it has taken `EARLY` frames or fewer
     (the card's encoder, at a session's start, now and then hangs once its file's header is written, or ends at once:
-    6 sessions in 30 on 7 Dec) is started once more and given those frames again. Raises `EncoderError` when ffmpeg
-    fails or is stopped. With `size` (H, W) the frames come converted already, as `yuv420` makes them, on the host:
+    6 sessions in 30 on 7 Dec) is started once more and given those frames again. On the card only the first
+    session uses the shorter `STARTUP` wait while the frames can still be replayed. Raises `EncoderError` if the
+    encoder fails after that. With `size` (H, W) the frames come converted already, as `yuv420` makes them, on the host:
     the writer copies only the frames it may need for a retry. If the source raises, the encoder is stopped
     and the original exception is raised.
     """
@@ -163,7 +165,7 @@ def encode(frames: Iterable[Tensor], path: str | Path, fps: Fraction = FPS_OUT, 
                 kept = None
 
     pending = packets()
-    if _pipe(command, path, pending):
+    if _pipe(command, path, pending, early=fast and not lossless):
         return
     if kept is not None:
         retry, kept = chain(kept, pending), None
@@ -172,21 +174,22 @@ def encode(frames: Iterable[Tensor], path: str | Path, fps: Fraction = FPS_OUT, 
     raise EncoderError(f'ffmpeg failed or stalled writing {path}')
 
 
-def _pipe(command, path, frames) -> bool:
+def _pipe(command, path, frames, early: bool = False) -> bool:
     """One encoder session. Time only writes and the final drain, never the wait for a source frame."""
     due = written = None
+    stall = min(STARTUP, STALL) if early else STALL
     done = threading.Event()
 
     def watch():
         nonlocal due, written
-        while not done.wait(min(5.0, STALL / 4)):
+        while not done.wait(min(5.0, stall / 4)):
             if written is not None:
                 try:
                     grown = path.stat().st_size
                 except FileNotFoundError:
                     grown = 0
                 if grown > written:
-                    written, due = grown, time.monotonic() + STALL
+                    written, due = grown, time.monotonic() + stall
             deadline = due
             if deadline is not None and time.monotonic() > deadline and deadline == due:
                 process.kill()
@@ -197,14 +200,16 @@ def _pipe(command, path, frames) -> bool:
     watcher = threading.Thread(target=watch, daemon=True)
     try:
         watcher.start()
-        for data in frames:
-            due = time.monotonic() + STALL
+        for i, data in enumerate(frames):
+            if i >= EARLY:
+                stall = STALL
+            due = time.monotonic() + stall
             try:
                 process.stdin.write(data)
             except BrokenPipeError:
                 return False
             due = None
-        written, due = -1, time.monotonic() + STALL
+        written, due = -1, time.monotonic() + stall
         try:
             process.stdin.close()
         except BrokenPipeError:

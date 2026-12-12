@@ -127,6 +127,24 @@ def test_retry_is_off_after_the_last_saved_frame(tmp_path, monkeypatch, extra):
     assert len(calls) == (2 if extra == 0 else 1)
 
 
+@pytest.mark.parametrize('fast,count,starts', [(True, 5, 2), (False, 5, 1), (True, io.EARLY + 1, 1)])
+def test_only_the_first_replayable_card_session_has_a_shorter_wait(tmp_path, monkeypatch, fast, count, starts):
+    real, children = subprocess.Popen, []
+
+    def slow(command, **kw):
+        children.append(real(['sh', '-c', 'cat > /dev/null; exec sleep 1'], **kw))
+        return children[-1]
+
+    monkeypatch.setattr(io, 'STALL', 5)
+    monkeypatch.setattr(io, 'STARTUP', 0.25)
+    monkeypatch.setattr(io.subprocess, 'Popen', slow)
+    io.encode([torch.zeros(384, dtype=torch.uint8)] * count, tmp_path / 'slow.mp4', fast=fast, size=(16, 16))
+    assert len(children) == starts
+    assert children[-1].returncode == 0
+    if starts == 2:
+        assert children[0].returncode < 0
+
+
 @pytest.mark.parametrize('side', [256, 64])
 @pytest.mark.parametrize('first', [['sleep', '30'], ['sh', '-c', 'exit 1']])
 def test_an_encoder_that_fails_at_its_start_is_started_once_more_and_writes_what_a_first_would(tmp_path, monkeypatch,

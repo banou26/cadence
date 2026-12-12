@@ -677,7 +677,11 @@ fewer is repeated with no still test and no candidates: no track is followed ove
 (`tracks.CHAIN`). A frame on the host is a mapping of its own, given back to the system when it is freed: malloc
 kept for good what the longest shot had held, and an episode then peaked at 11.3 to 11.8 GiB against the 12 GiB
 every run is capped at (9.6 GiB with the mappings; a change to the writer, the queue or the settle is judged on a
-whole episode under that cap, not on stretches). A shot's video is checked once 16 more shots are converted, or
+whole episode under that cap, not on stretches). The writer can restart an encoder once if it fails with at
+most 16 frames accepted. It replays their saved bytes, including the interrupted write. The first hardware
+session allows 15 seconds without progress while the frames can be replayed. Longer writes, the retry and
+software encoding allow 120 seconds. Waiting for the next source frame costs none of this time.
+A shot's video is checked once 16 more shots are converted, or
 at the end of the range, and when the card's encoder failed on
 it the shot is decoded again and converted with the software encoder, nothing of the failed attempt staying on
 the card; the next shot asks the card's encoder again. A full card while a shot is decoded, scanned or moved

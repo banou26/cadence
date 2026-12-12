@@ -180,9 +180,11 @@ def record_main(argv: list[str]):
         shots.append(entry)
     fin, fout = Fraction(summary['fps in']), Fraction(summary['fps out'])
     first = summary['shots'][0]['frames'][0]
+    # the shots' frames count from the range's first frame; the record's media.first is the file's (a run of a range
+    # that does not start the file: --start)
     record = {'kind': 'cadence-record', 'version': 1,
               'made': {'by': 'reference', 'commit': commit, 'run': Path(shots_json).parent.name},
-              'media': {'name': Path(summary['video']).name, 'first': first,
+              'media': {'name': Path(summary['video']).name, 'first': summary.get('first frame', 0) + first,
                         'frames': summary['shots'][-1]['frames'][1] - first + 1, 'size': [H, W]},
               'fpsIn': [fin.numerator, fin.denominator], 'fpsOut': [fout.numerator, fout.denominator], 'shots': shots}
     policy = run_policy(Path(shots_json).with_name('run.json'))

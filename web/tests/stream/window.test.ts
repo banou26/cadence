@@ -35,8 +35,10 @@ describe('the rolling stream', () => {
       expect(frame).toBe(Math.round(k * 2 / 5))
       expect(from).toBeGreaterThanOrEqual(timeAt(s, frame)!)
       expect(from).toBeLessThan(timeAt(s, frame + 1)!)
+      expect(to).toBeLessThanOrEqual(timeAt(s, frame + 1)!)
       expect(to).toBe(intervalOf(s, k + 1)!.from)
-      expect(Math.abs(to - from - 1001 / 60000)).toBeLessThan(0.001)
+      expect(to - from).toBeGreaterThan(0.012)
+      expect(to - from).toBeLessThan(0.022)
     }
   })
 
@@ -45,7 +47,7 @@ describe('the rolling stream', () => {
     append(s, group(0, 120).map((x, i) => ({ ...x, time: 900 + i / 24 })), true)
     expect(s.steps).toEqual([1 / 24])
     expect(s.fromStart).toBe(false)
-    expect(intervalOf(s, 5)?.from).toBeCloseTo(900 + 2.5 / 24)
+    expect(intervalOf(s, 5)?.from).toBeCloseTo(900 + 2.3 / 24)
   })
 
   it('skips a partial first group and rejects repeated, missing or irregular timestamps', () => {

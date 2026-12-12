@@ -87,17 +87,15 @@ export const timeAt = (s: Window, n: number) => {
   return g?.times[n - g.first]
 }
 
-/** The browser starts frame n at its PTS. Centre the reference's nearest-frame interval on that picture,
- * with boundaries interpolated between actual packet times, including millisecond container rounding. */
+/** Centre each output on its sample time. When the nearest drawing changes, use the browser's actual
+ * presentation timestamp as the boundary so an output never covers another drawing or a cut. */
 export const intervalOf = (s: Window, k: number) => {
-  const start = Math.floor((4 * k + 5) / 10)
-  const when = (i: number, n: number) => {
-    const t = timeAt(s, n)
-    if (t === undefined) return
-    const end = timeAt(s, n + 1) ?? t + s.steps[0]!
-    return t + ((4 * i + 5) - 10 * n) / 10 * (end - t)
-  }
-  const from = when(k, start)
-  const to = when(k + 1, Math.floor((4 * (k + 1) + 5) / 10))
-  if (from !== undefined && to !== undefined) return { from, to, frame: start }
+  const frame = Math.floor((4 * k + 5) / 10)
+  const t = timeAt(s, frame)
+  if (t === undefined) return
+  const end = timeAt(s, frame + 1) ?? t + s.steps[0]!
+  const centre = 4 * k + 5 - 10 * frame
+  const from = centre < 4 ? t : t + (centre - 2) / 10 * (end - t)
+  const to = centre >= 6 ? end : t + (centre + 2) / 10 * (end - t)
+  return { from, to, frame }
 }

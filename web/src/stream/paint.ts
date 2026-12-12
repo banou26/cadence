@@ -1,0 +1,90 @@
+import type { Gpu } from '../device.ts'
+import type { Shot } from '../record/index.ts'
+import type { FrameSource } from '../source/index.ts'
+import type { Window } from './window.ts'
+
+import { H, W } from '../host.ts'
+import { nearest, timeOf } from '../record/timeline.ts'
+import { FAR, planOf, shotOf } from '../render/host.ts'
+import { drawer, engine, LAYERS } from '../render/index.ts'
+import { units16 } from '../source/host.ts'
+import { frameSource } from '../source/index.ts'
+import { feedOf, intervalOf } from './window.ts'
+
+/** Monotone renderer reads. No future read can evict any of the current output's suppliers. */
+export const requiredRange = (n: number, count: number, through: number) => {
+  const first = Math.max(0, n - FAR)
+  if (through >= Math.min(count - 1, n + FAR)) return
+  return { first: Math.max(through + 1, first), last: Math.min(count - 1, first + LAYERS - 1) }
+}
+
+/** Draw only approved pictures. A skipped output leaves the original video and its audio clock untouched. */
+export const paintOn = async (g: Gpu) => {
+  const surface = new OffscreenCanvas(W, H)
+  const d = await drawer(g, surface)
+  const e = await engine(g, 'reference', units16(), 2)
+  const target = e.buffer(W * H * 4)
+  let src: FrameSource | undefined
+  const close = () => {
+    src?.close()
+    src = undefined
+  }
+  const begin = async (s: Window, shot: Shot) => {
+    close()
+    const [a, b] = shot.frames
+    const data = feedOf(s, a, b)
+    if (!data || !shot.moved) return
+    const m = shotOf(shot, 'own')
+    const held = new Set(shot.moved.held?.map((h) => h.k))
+    const read = await frameSource(g, data.feed, {
+      native: true, luma: false,
+      onCard: (n, rgb, kind) => {
+        if (!kind.native) throw new Error('The renderer did not receive native colour.')
+        e.putFromCard(n + data.base - a, rgb)
+      },
+    })
+    src = read
+    let through = -1, prepared = -1, previous = -1
+    const draw = async (k: number) => {
+      if (read !== src || k <= previous || k < shot.first || k >= shot.first + shot.outputs) return
+      previous = k
+      if (held.has(k - shot.first)) return
+      const interval = intervalOf(s, k)
+      const t = timeOf(k, [2, 5]) - a
+      const n = nearest(t, m.count)
+      if (!interval || interval.frame !== n + a) return
+      const next = requiredRange(n, m.count, through)
+      if (next) {
+        const result = await read.range(a - data.base + next.first, a - data.base + next.last, 'card')
+        if (result.verdict !== 'frames') throw new Error('The player could not verify the pictures needed for this shot.')
+        through = next.last
+      }
+      if (read !== src) return
+      const plan = planOf(m, t)
+      const encoder = g.device.createCommandEncoder()
+      const pass = encoder.beginComputePass()
+      for (const job of [...(prepared === n ? [] : [e.prepare(n)]), e.output(plan, m.tau, target)]) {
+        if (Array.isArray(job)) job[0](pass)
+        else job(pass)
+      }
+      pass.end()
+      g.device.queue.submit([encoder.finish()])
+      prepared = n
+      d.show(target)
+      await g.device.queue.onSubmittedWorkDone()
+      if (read !== src) return
+      if (g.uncaptured.length) throw new Error(g.uncaptured[0])
+      return { ...interval, image: surface.transferToImageBitmap() }
+    }
+    return { draw, close: () => { if (read === src) close() } }
+  }
+  return {
+    begin,
+    destroy: () => {
+      close()
+      d.unconfigure()
+      target.destroy()
+      e.destroy()
+    },
+  }
+}

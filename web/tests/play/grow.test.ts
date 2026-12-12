@@ -3,7 +3,8 @@ import { describe, expect, it } from 'vite-plus/test'
 import type { Job } from '../../src/play/queue.ts'
 import type { Record, Shot } from '../../src/record/index.ts'
 
-import { TUNE, dueOf, timelineOf } from '../../src/play/queue.ts'
+import { TUNE, dueOf, enter, queueOf, switchTo, timelineOf } from '../../src/play/queue.ts'
+import { playOf, START } from '../../src/play/setting.ts'
 import { outputsIn } from '../../src/record/index.ts'
 import { rulesOf, simulate, STEP } from './sim.ts'
 
@@ -36,6 +37,36 @@ const shownOf = (r: ReturnType<typeof simulate>) => r.shown.map((s) => [s.pictur
 const modesOf = (r: ReturnType<typeof simulate>, a: number) => r.q.decisions.filter((d) => d.a === a).map((d) => d.mode)
 
 describe('a record that grows', () => {
+  it('turning conversion back on restores shots analysed before and during No conversion, including pending shots', () => {
+    const record = recordOf([])
+    const q = queueOf(timelineOf(record))
+    const off = playOf(record, { ...START, value: 'none' }).of
+    const on = playOf(record, START).of
+    const pan = SHOTS[1]!, zoom = SHOTS[3]!
+    expect(enter(q, pan)).toBe('taken')
+    switchTo(q, off, 0)
+    expect(q.t.shots.find((s) => s.a === pan.frames[0])?.wants).toBe('source')
+    q.shot = q.t.shots.length
+    expect(enter(q, zoom, off)).toBe('kept')
+    switchTo(q, on, 0)
+    const kinds = () => q.t.shots.filter((s) => !s.gap).map((s) => s.kind)
+    expect(kinds()).toEqual(['pan', 'zoom'])
+    switchTo(q, off, 0)
+    expect(kinds()).toEqual(['source', 'source'])
+    switchTo(q, on, 0)
+    expect(kinds()).toEqual(['pan', 'zoom'])
+  })
+
+  it('a shot added while conversion is off is played as source until the switch', () => {
+    const record = recordOf([])
+    const q = queueOf(timelineOf(record))
+    const pan = SHOTS[1]!
+    expect(enter(q, pan, playOf(record, { ...START, value: 'none' }).of)).toBe('taken')
+    expect(q.t.shots[1]!.kind).toBe('source')
+    switchTo(q, playOf(record, START).of, 0)
+    expect(q.t.shots[1]!.kind).toBe('pan')
+  })
+
   it('nothing in it: one gap, every frame shown at source timing, decided only as far as the lead', () => {
     const r = simulate(empty(), { cost: fast })
     expect(rulesOf(r)).toEqual([])

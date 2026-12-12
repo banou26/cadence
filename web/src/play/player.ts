@@ -520,7 +520,7 @@ export const player = async (o: Options) => {
     seek: seekTo,
     /** an entry of a record that grows (src/play/queue.ts `enter`) */
     enter: (s: Shot) => {
-      const as = enter(q, play.of(s))
+      const as = enter(q, s, play.of)
       const w = wake
       wake = undefined
       w?.()

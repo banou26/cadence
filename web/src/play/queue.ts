@@ -29,9 +29,10 @@ export type Why = 'layers' | 'repeat' | 'homography' | 'behind' | 'unreadable' |
 export type Kind = 'pan' | 'zoom' | 'source'
 
 /** A shot as the queue needs it: frames a .. b of the range (inclusive), its outputs, what it wants; `gap`: frames not
- * analysed; `entry`: the record's shot it is (its tracks, for the engine); `held`: the outputs the record holds (their
+ * analysed; `entry`: the shot as played (its tracks, for the engine); `original`: the analyst's shot before the
+ * setting changed it, for the next switch; `held`: the outputs the record holds (their
  * global indices), shown as their source frames when the shot is converted. */
-export type QShot = { a: number, b: number, first: number, outputs: number, wants: Mode, why?: Why, kind: Kind, gap?: true, entry?: Shot, held?: Set<number> }
+export type QShot = { a: number, b: number, first: number, outputs: number, wants: Mode, why?: Why, kind: Kind, gap?: true, entry?: Shot, original?: Shot, held?: Set<number> }
 
 /** The timeline the queue plays: the shots in order, gaps included, covering the range; source frames an output ([p,
  * q]: 2 / 5), the output rate and the range's frames. */
@@ -199,10 +200,18 @@ const place = (t: Timeline, e: QShot) => {
   return true
 }
 
-/** An entry of a record that grows: in its place when the producer has not reached its frames (a gap ahead of it, or
- * the frames of the gap being decided it has not shown yet), else kept for the next seek. Returns where it went. */
-export const enter = (q: Queue, s: Shot): 'taken' | 'kept' => {
-  const e = qshotOf(s)
+// Shots added after open have no copy in the starting record. A switch to source removes their tracks from the
+// playing shot, so the next switch must still be able to read the analyst's original.
+const planned = (original: Shot, of?: (s: Shot) => Shot) => {
+  const e = qshotOf(of ? of(original) : original)
+  if (e.entry !== original) e.original = original
+  return e
+}
+
+/** An entry of a record that grows, under the current setting (`of`): in its place when the producer has not reached
+ * its frames, else kept for the next seek. Returns where it went. */
+export const enter = (q: Queue, s: Shot, of?: (s: Shot) => Shot): 'taken' | 'kept' => {
+  const e = planned(s, of)
   const g = q.t.shots[q.shot]
   // the gap being decided: only from its first output not yet given a picture
   const reached = g?.gap && q.gapAt !== undefined ? q.gapAt : g ? g.first : Infinity
@@ -300,8 +309,8 @@ export const seek = (q: Queue, ms: number) => {
  * head): every picture after it is of the new shots. The play's counts start again here (`since`); a seek the viewer
  * makes after it does not restart them. */
 export const switchTo = (q: Queue, of: (s: Shot) => Shot, ms: number) => {
-  q.t.shots.forEach((s, i) => { if (s.entry) q.t.shots[i] = qshotOf(of(s.entry)) })
-  q.pending = q.pending.map((e) => qshotOf(of(e.entry!)))
+  q.t.shots.forEach((s, i) => { if (s.entry) q.t.shots[i] = planned(s.original ?? s.entry, of) })
+  q.pending = q.pending.map((e) => planned(e.original ?? e.entry!, of))
   seek(q, ms)
   q.switched = { epoch: q.epoch, totals: { ...q.totals }, latest: 0 }
 }

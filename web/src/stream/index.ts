@@ -43,6 +43,7 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent }:
   let context: ImageBitmapRenderingContext | null = null
   let pending = 0, epoch = 0, closed = false, stalled = false
   let from = 0, to = 0, ticked = -Infinity
+  let lastTime = NaN, changedAt = 0, step = 0
   let request: number | undefined
   const say = (event: CadenceEvent) => {
     try { onEvent?.(event) } catch { /* An observer cannot interrupt an append. */ }
@@ -54,6 +55,8 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent }:
   hide()
   const flush = () => {
     epoch++
+    lastTime = NaN
+    step = 0
     if (request !== undefined) cancelAnimationFrame(request)
     request = undefined
     for (const p of queue) p.image.close()
@@ -80,11 +83,26 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent }:
     ticked = performance.now()
     send({ type: 'clock', epoch, time: video.currentTime, playing: playing(), rate: video.playbackRate })
   }
-  const draw = () => {
+  const draw = (wall: number) => {
     request = undefined
     if (!worker || !playing()) { hide(); return }
-    const time = video.currentTime
+    // Firefox can report one unchanged currentTime for two or three refreshes. Advance between readings
+    // only after observing movement, by at most the last step and never farther than one source frame.
+    const raw = video.currentTime
+    if (lastTime !== raw) {
+      const delta = raw - lastTime
+      step = delta > 0 && delta < 0.1 ? Math.min(delta, 1001 / 24000) : 0
+      lastTime = raw
+      changedAt = wall
+    }
+    const elapsed = (wall - changedAt) / 1000 * video.playbackRate
+    const time = raw + Math.min(step, Math.max(0, elapsed))
     if (performance.now() - ticked >= 30) clock()
+    if (elapsed > 0.08 && wall - changedAt > 80) {
+      hide()
+      wake()
+      return
+    }
     while (queue.length && queue[0]!.to <= time) {
       queue.shift()!.image.close()
       totals.expired++

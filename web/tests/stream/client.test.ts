@@ -41,11 +41,11 @@ const rig = (supported = true) => {
     worker.onmessage({ data: { type: 'picture', epoch: id, from, to, image: image as unknown as ImageBitmap } })
     return image
   }
-  const tick = (time: number) => {
+  const tick = (time: number, wall = performance.now()) => {
     video.currentTime = time
     const f = next
     next = undefined
-    f?.(performance.now())
+    f?.(wall)
     return !!f
   }
   return { c, canvas, video, doc, workers, receive, events, inputs, epoch, start, tick, picture }
@@ -85,6 +85,43 @@ describe('Cadence attached to a host player', () => {
     const late = r.picture(0.01, 0.02)
     expect(late.close).toHaveBeenCalledOnce()
     expect(r.receive).toHaveBeenCalledOnce()
+    r.c.destroy()
+  })
+
+  it('uses refresh time between coarse media clock readings and stops when the video stalls', () => {
+    const r = rig()
+    r.start()
+    r.tick(0, 0)
+    r.picture(0.04, 0.055)
+    r.picture(0.055, 0.070)
+    r.picture(0.070, 0.081)
+    r.tick(0.04, 40)
+    r.tick(0.04, 56)
+    r.tick(0.04, 73)
+    expect(r.c.stats().shown).toBe(3)
+    r.tick(0.04, 157)
+    expect(r.canvas.hidden).toBe(true)
+    const future = r.picture(0.10, 0.12)
+    r.tick(0.04, 210)
+    expect(r.c.stats().shown).toBe(3)
+    expect(future.close).not.toHaveBeenCalled()
+    r.tick(0.11, 219)
+    expect(r.c.stats().shown).toBe(4)
+    r.c.destroy()
+  })
+
+  it('never predicts an advancing clock at load or during a pause', () => {
+    const r = rig()
+    r.start()
+    r.picture(0.01, 0.03)
+    r.tick(0, 1)
+    r.tick(0, 17)
+    r.tick(0, 33)
+    expect(r.c.stats().shown).toBe(0)
+    r.video.paused = true
+    r.video.dispatchEvent(new Event('pause'))
+    expect(r.tick(0.02, 49)).toBe(false)
+    expect(r.canvas.hidden).toBe(true)
     r.c.destroy()
   })
 

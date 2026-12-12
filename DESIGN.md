@@ -101,7 +101,8 @@ In automatic mode layers and planes are not made: a shot is moved as one image o
 
 1. Candidate motions per pair of frames: the peaks of the phase correlation of high passed luma on overlapping
    bands and tiles (planes a few pixels apart merge into one peak on a whole frame), the identity, and for non
-   translational motion a robust coarse to fine direct alignment started from a peak. Each candidate is refined
+   translational motion a robust coarse to fine direct alignment started from a peak. Each level starts its
+   brightness offset at zero. Only the transform carries over to the next level. Each candidate is refined
    on its own support only, with a fixed scale.
 2. Per candidate, the pixels it explains **decisively** (interval test, gated as in principle 3). Where no single
    pixel decides (dark, low contrast paint), a cell of pixels may: the robust energy of the cell under each

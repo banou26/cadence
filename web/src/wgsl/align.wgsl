@@ -29,6 +29,13 @@ struct Job { six0: vec4f, six1: vec4f }   // (a, b, tx, c), (d, ty, offset, bit 
 
 var<workgroup> acc: array<array<f32, 20>, 128>;
 
+// Each _align starts a fresh brightness fit. The two zoom levels share only the matrix.
+fn current(j: u32) -> Job {
+  var job = jobs[j];
+  if (iter.it == 0u) { job.six1.z = 0.0; }
+  return job;
+}
+
 fn mapAt(m: ptr<storage, array<f32>, read>, x: i32, y: i32) -> f32 {
   let cx = clamp(x, 0, i32(call.w) - 1);
   let cy = clamp(y, 0, i32(call.h) - 1);
@@ -93,7 +100,7 @@ fn weightOf(p: u32, bit: u32) -> f32 {
 
 @compute @workgroup_size(128)
 fn sums(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
-  let job = jobs[wg.y];
+  let job = current(wg.y);
   let z = call.zero;
   let n = select(header[2], (call.w * call.h + call.every - 1u) / call.every, call.every > 0u);
   var mine: array<f32, 20>;
@@ -213,7 +220,7 @@ fn solve(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: 
     step[a] = v / hs[a][a];
   }
   for (var a = 0u; a < m; a++) { step[a] = -step[a] * d[a]; }
-  var job = jobs[j];
+  var job = current(j);
   let q0 = step[0] * call.invS;
   let q1 = step[1] * call.invS;
   if (call.model == 1u) {

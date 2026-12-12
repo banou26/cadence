@@ -80,6 +80,17 @@ describe.for(['default', 'low-power'] as const)('the peaks on %s', (power) => {
 })
 
 describe.for(['default', 'low-power'] as const)('the zoom seed on %s', (power) => {
+  it('starts with a fresh brightness fit at the finer level', async () => {
+    const { results, uncaptured } = await call(page, 'zoomOffset', [power], 120_000)
+    expect(uncaptured).toEqual([])
+    expect(results).toHaveLength(2)
+    for (const { clean, reused } of results) {
+      expect(clean.every(Number.isFinite)).toBe(true)
+      expect(clean[6]).toBeLessThan(-0.005)
+      expect(reused).toEqual(clean)
+    }
+  })
+
   it.for(SHOTS)('every pair of shot %i: refined from the reference\'s start, within 0.05 px of its zoom, the same seeds', { timeout: 600_000 }, async (shot) => {
     const answer = await call(page, 'seedsZooms', [shot, power], 590_000)
     writeResult(`seeds-zooms-${shot}-${power}.json`, answer)

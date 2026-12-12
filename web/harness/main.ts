@@ -11,7 +11,7 @@ import { soundJoins, soundProbe, soundSamples } from './sound.ts'
 import { latencyRun, pauseHunt, soundRun } from './sound-check.ts'
 import { renderCanvas, renderCase, renderFrames, renderPositions, renderZoom, renderTab, renderTally } from './render.ts'
 import { scoutCase, scoutTable } from './scout.ts'
-import { fftLines, seedsMaps, seedsPass, seedsPeaks, seedsRanks, seedsShot, seedsSurfaces, seedsZooms } from './seeds.ts'
+import { fftLines, seedsMaps, seedsPass, seedsPeaks, seedsRanks, seedsShot, seedsSurfaces, seedsZooms, zoomOffset } from './seeds.ts'
 import trivialWgsl from './trivial.wgsl?raw'
 
 // The page the rig's Chrome opens. Every entry takes and returns JSON, so a test drives it with page.evaluate.
@@ -60,7 +60,7 @@ const trivial = async (power: Power, count = 1 << 20) => {
   })
 }
 
-const entries = { latencyRun, pauseHunt, soundJoins, soundProbe, soundRun, soundSamples, playRun, adapters, trivial, support, formats, rate, ways, scoutCase, scoutTable, tabLuma, seedsMaps, fftLines, seedsSurfaces, seedsPeaks, seedsZooms, seedsShot, seedsPass, seedsRanks, pattern, planned, seekProbe, planeSamples, sourceLuma, sourceRun, sourceScout, renderCase, renderFrames, renderCanvas, renderPositions, renderZoom, renderTab, renderTally, renderOwn, renderTime, play, renderCapture }
+const entries = { latencyRun, pauseHunt, soundJoins, soundProbe, soundRun, soundSamples, playRun, adapters, trivial, support, formats, rate, ways, scoutCase, scoutTable, tabLuma, seedsMaps, fftLines, seedsSurfaces, seedsPeaks, seedsZooms, zoomOffset, seedsShot, seedsPass, seedsRanks, pattern, planned, seekProbe, planeSamples, sourceLuma, sourceRun, sourceScout, renderCase, renderFrames, renderCanvas, renderPositions, renderZoom, renderTab, renderTally, renderOwn, renderTime, play, renderCapture }
 
 declare global {
   interface Window {

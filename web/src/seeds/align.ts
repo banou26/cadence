@@ -64,7 +64,7 @@ export const alignOn = async (device: GPUDevice) => {
     const u = keep(callUniform(level, 'similarity', every, false, count, blocks))
     return iterations(scale).map(keep).map((it): Job => (pass) => {
       dispatch(pass, pipes.sums, [u, it, a, b, none, none, jobs, partial, none], blocks, count)
-      dispatch(pass, pipes.solve, [u, undefined, undefined, undefined, undefined, undefined, jobs, partial], count)
+      dispatch(pass, pipes.solve, [u, it, undefined, undefined, undefined, undefined, jobs, partial], count)
     })
   }
 
@@ -84,7 +84,7 @@ export const alignOn = async (device: GPUDevice) => {
     return Array.from({ length: 10 }, (_, it) => pieces.map((p, i): [Job, number] => [(pass) => {
       dispatch(pass, pipes.sums, [u, its[i]![it], a, b, points, mask, jobs, partial, header], p.n, count)
       if (i === pieces.length - 1) {
-        dispatch(pass, pipes.solve, [u, undefined, undefined, undefined, undefined, undefined, jobs, partial], count)
+        dispatch(pass, pipes.solve, [u, its[i]![it], undefined, undefined, undefined, undefined, jobs, partial], count)
       }
     }, Math.max(FLOOR, Math.min(p.n * LANES, length - p.first * LANES) / LANES * count)]))
   }

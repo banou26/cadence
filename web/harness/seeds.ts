@@ -320,6 +320,34 @@ const sixOfQuarter = (m: number[]): Six => {
   return [a, b, (x - CXQ + CXQ * a + CYQ * b) / 240, c, d, (y - CYQ + CXQ * c + CYQ * d) / 240].map(f32) as Six
 }
 
+/** Two zoom fits, same matrix and pictures. Only one job still holds the brightness offset from the coarser fit. */
+export const zoomOffset = async (power: Power) => {
+  const { g, al } = await engine(power)
+  const { device } = g
+  return scoped(device, 'zoom offset', async () => {
+    const image = Float32Array.from({ length: 960 * 540 }, (_, i) => 0.35 + (i * 499 % 227) / 1024)
+    const a = storage(device, image)
+    const b = storage(device, image.map((x, i) => x + (i % 960 < 480 ? 0.04 : 0.01)))
+    const six: Six = [1, 0, 0, 0, 1, 0]
+    const data = jobData([{ six }, { six }])
+    data[14] = 0.18
+    const jobs = storage(device, data)
+    try {
+      const steps = al.everywhere('H', a, b, jobs, 2, 7, 2 / 255)
+      const results = []
+      for (const part of [steps.slice(0, 1), steps.slice(1)]) {
+        await runJobs(device, part)
+        const got = new Float32Array(await readBuffer(device, jobs))
+        results.push({ clean: [...got.subarray(0, 7)], reused: [...got.subarray(8, 15)] })
+      }
+      return { results, uncaptured: [...g.uncaptured] }
+    } finally {
+      al.release()
+      for (const x of [a, b, jobs]) x.destroy()
+    }
+  })
+}
+
 /** Step 5: the zoom seed of every linked pair refined from the reference's own start (at quarter resolution on every
  * point, then at half resolution on every 7th), against the reference's zoom (spec 5.2: within 0.05 px at the corners);
  * and the seeds made with it from the reference's slots, against the reference's seeds. After the quarter stage the two

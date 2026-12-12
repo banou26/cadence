@@ -6106,3 +6106,162 @@ ones and Re:Zero's seven from the cache too); the golden record is the PC's file
   them too (memory only, no value: the Mushoku record made again is the same bytes); the record cache is keyed by
   shot number alone (one label a run, as record-run.sh uses it); where a file has no tau (141 of the 283) the
   rounded briefs are the proof of the tracks (and the verifier's exact briefs from the matrices).
+
+## Settings during playback and the measured episode (13 December 2026)
+
+The setting now travels with a play. The player holds the clock before deciding the record again, rebuilds the
+timeline at the held time and resumes only if it was playing. Every measured entry arriving from the analyst takes
+the current setting. Choosing original and then returning to conversion recovers entries that arrived while original
+was selected. The chosen setting, the record's original decisions and the counts of what the player managed to show
+are separate. A seek preserves the counts for that setting. A change of setting starts new counts.
+
+For a supplied record the page uses its own measurements. For the reference episode on its own, the analyst has
+the readings of run 1908. The cache key includes the record and policy. Entries of refused attempts keep their
+readings, so the effect of a change can be evaluated again. An unrecognised file still plays at its source timing.
+The analyst can return a second, separate record of shots judged to the end from the tab's own decoded frames.
+A timed out or incomplete attempt has no entry in that record. It is kept separate from what the player uses.
+
+The checks include the 297 consecutive output indices of shot 45 across a switch and the two held pictures
+against the original. The page tests exercise the controls without saved settings, on a narrow screen and by
+keyboard, the end reached in play and by seeking, and opening a new file before the previous one has finished.
+The host checks on Chromium and WebKit cover 320, 390, 480, 768, 1024 and 1280 CSS pixels. Those use a simulated
+worker. The PC rig checks playback from the file with the actual worker, decoder and card.
+
+A seek only reads a picture back to the host when explicitly requested by the inspection rig. Ordinary playback
+uses the store directly. At 1920 by 1080 the source in this path no longer reserves a second RGBA upload buffer
+(8,294,400 bytes) or a luma table (1,024 bytes), or compiles the luma shader. A card consumer can ask for the RGBA
+upload alone. The analyst uses this for its colour reads. Closing the source interrupts a wait on the file, decoder,
+copy or queue. The player stops that reader before waiting for its producer and can stop while awaiting the cache.
+The worker checks the codec before reserving the renderer and cancels a pending start or GPU recovery on close.
+
+## How the browser checks the fill at the edge
+
+The player and the measuring pass use the fill in the record. A side exposed by less than 1.5 pixels can keep
+its own image. The side mask is on the lead move of the individual output and is cleared on the next one.
+The reference writer now emits cases for both fills. Regenerating the fifteen older cases reproduced both hashes
+on 2,664 of 2,664 outputs. With the new fill, 1,615 outputs use at least one of their own sides. 1,614 pictures
+change. Every changed picture has a nonzero mask.
+
+The gate keeps each supplier's reach, measures the bare blocks and fits the difference across each filled seam.
+A missing estimate of the shift still leaves the mismatch available. The measured record keeps the pieces and
+their depths, so a new threshold can use the same readings. The four extra shots cover two pans and two zooms.
+
+| Run and shot | Outputs | Pieces | Pairs | Held at 8 pixels |
+| --- | ---: | ---: | ---: | ---: |
+| Tongari 1904, 390 | 277 | 1,040 | 57 | 10 |
+| Wistoria 1903, 0 | 179 | 4,718 | 198 | 22 |
+| Log Horizon 1899, 504 | 345 | 3,828 | 164 | 13 |
+| Yani Neko 1902, 68 | 195 | 3,299 | 196 | 17 |
+
+On the Apple GPU at `b3db080`, all 12,885 pieces agreed with the reference on the tested decisions. The largest
+difference of a measured shift was 0.0002 px and of a mismatch was 0.002 codes. Running the decision with bare
+blocks alone, then adding mismatch, then including measured shifts gave the reference's held indices and checks
+at depths 1, 4, 5, 8, 12 and 32. Under the default all four shots remain converted with 62 holds.
+
+## Live playback from remuxed fragments (13 December 2026)
+
+The npm entry takes only the initialization segment, run offset and fragments already produced by
+`@banou/media-player`. A local file stays in the browser. The worker checks cuts, measures tracks and
+judges the outputs of each complete shot. It does not read the episode's decisions or keep a record on disk.
+The reference records below were read by the comparison script after playback.
+
+**Installed packages.** The Vite example uses the packed library and a local player package with an optional
+`videoLayer` factory. The existing player engine also accepts `onOutput` directly. On Chrome on the Mac the
+installed check seeks from the first second to 41 s (past the initial buffer), then to 1 s. It checks the
+two pans, a row of pixels, switching the overlay off and on and continued playback of the same element. It
+then checks playback without WebGPU. The page requests the app assets and workers only. The optional video
+decoder is fetched only on the portable path. In a separate run of the engine, three remuxer runs began at
+0, 40.541 and 0 s on the same element, with timestamp offset -10 s. Their approved pans after the two jumps
+started at 54.555 and 17.017 s.
+
+**Displayed motion.** The synthetic clip in `tests/stream/clip.py` has a section that shifts by six pixels
+per source frame on every frame, so a single output step is 2.4 px. On the installed player at 9edd843, a
+probe read the green channel of a 1,720 pixel row on each transfer to the display canvas. It found the peak
+by phase correlation and fitted the shift in 0.025 px increments. It measured the residual on the interior
+of the row at that shift and a quarter pixel either side. This was repeated across MKV and MP4, each with and
+without text subtitles. In all 367 consecutive pairs of transfers the fitted step scored better than either
+alternative. There were 346 single steps with means of 2.403 to 2.404 px, 19 double steps and two triple
+steps where a refresh was missed. The largest difference from the expected multiple of 2.4 was 0.05 px.
+This readback itself costs time. A separate 720p clip played as the original. The test switched files in
+one tab. Subtitles and controls were visible over the enhanced video.
+
+**Original colour.** The browser requires native limited-range BT.709 4:2:0. WebCodecs H.264 has to return
+I420 with the expected dimensions, layout and colour. Two reads of each picture have to agree. Firefox 161
+on Linux returned BGRX in our test. The optional FFmpeg WebAssembly module reads the original planes from the
+same packets, including HEVC Main 10. Synthetic B-frame sequences matched native FFmpeg at every byte, also
+after seeks, decoder reuse and drains of individual groups. Workers have a fixed number of buffers to hand
+to the scanner. It can hand a complete checked shot to the renderer once, removing the writable references.
+
+For each chroma sample the two neighbouring horizontal pixels use the same value. On the vertical axis, with
+the current row at the second tap, the weights towards the closer neighbouring row are -346, 3572, 985 and
+-115. The top row uses 4432 and -336 and the third uses -336, 3473 and 959. The shader shifts the weighted sum
+right by 3 or 5 bits for 8 or 10 bit inputs and subtracts 65536. The same signed matrix and final rounding
+then work at both depths. The stored RGB16 and luma hashes of the generated 1080p patterns agree across the
+Apple, NVIDIA and AMD devices tested.
+
+**Clock.** The video timestamp is decode time plus composition offset, divided by the track timescale, plus
+the player's SourceBuffer offset. Output windows use those actual times. The host can refresh the display
+several times between changes to a coarse media clock. Only after the clock advances does the page use
+elapsed refresh time, for at most the last observed step and no more than one source frame. A stalled clock
+hides the picture. Pauses, seeks, rate changes and mode switches invalidate queued pictures.
+
+Tongari stopped at 596.666 s of play in the first full trial. The scanner had reached timestamp 625.501 s,
+frame 14997. Its error against 24000/1001 was 1.125 ms. Every timestamp gap in the file was 41 or 42 ms.
+The clock was exactly decimal 23.976. Tongari, Wistoria, Youjo Senki and Re:Zero drifted by up to 1.917 ms
+from the rational clock over their full durations. All seven files fit one of the two clocks throughout,
+including after five seeks per file, 239,805 source timestamps in total. Each group eliminates incompatible
+rates. Changing rates, losing a frame or repeating a timestamp still fails the check.
+
+**Competing motion.** A held part of a second track can dominate a sample covering the whole shot. The live
+path also samples when that track moves and when the lead rests. The Wistoria shot at 30417 has 32 holds in
+the reference. On the original colours at the eight moving steps 20 to 27, the median area following a
+separate translation was 8.17% on both Apple and NVIDIA, so the live path keeps it original. The tests also
+keep Yani Neko at 6907 (7.53%) and Youjo Senki at 4925 (9.68%) original. A weak rigid chain may also supply
+evidence against conversion. In the two Tongari shots at 23652 and 27244, on NVIDIA these measurements were
+0.687% and 0.927%, both over the 0.5% threshold. Weak chains cannot supply a new lead.
+
+**Reference decoder.** On the Mac the old command and the new NV12 download both failed the original
+10-bit patch hash under FFmpeg 9.1. The decoded Y, Cb and Cr were exact. On the two-frame 256 by 192 test
+the difference arose when scaling a left-tagged 4:2:0 picture to RGB. Disabling CPU optimisations or adding
+bit-exact rounding left the difference unchanged. Explicitly centring the input chroma reproduced the old
+hash. The first and last columns of every flat patch also agreed with its centre on both 8 and 10 bit files.
+On Linux with FFmpeg 9.0.2, RGB48 hashes before and after the change matched for 16 frames at 3.12 and
+633.73 seconds in each of the seven files, 224 frames in all.
+
+On the PC, downloading the five H.264 files as NV12 instead of asking the decoder for a P010 surface
+avoids falling back to software. The hardware and software reads agreed for all 750 frames tested. In
+the repeated 500-frame measurement, CPU time per frame fell from 22.25 ms to 16.35 ms and elapsed time
+per frame rose from 2.56 ms to 2.86 ms. The purpose of the change is to free CPU time for the other work.
+
+**Short portable runs.** Using the same player and a fresh profile, Linux Firefox 161 with WebGPU showed
+112 pictures during the first 70 seconds of Yani Neko with background decoding alone. Handing off one
+checked shot gave 447 of 495 pictures across two approved pans, with one dropped native picture of 1,678.
+The first pan's display queue went from empty on 117 of 269 refreshes to having a picture on all 269.
+A third pan came due before its check finished. The first 70 seconds of the 10-bit Log Horizon file in
+Linux Chrome showed 380 pictures out of 412 planned for that interval. The 26 held positions matched
+the reference exactly. The player reported zero drops of 1,686 source pictures.
+
+**Presentation on an irregular clock.** A second check used the media times, refreshes and video frame
+callbacks captured from 17 real-time pan intervals on Linux. Given the same ready queue and those recorded
+times, the installed client from 9edd843 would present 3,863 distinct pictures. The client at 23bb9e5
+would present 3,980. In the Tongari interval from 1279.238 to 1284.743 s it would show 320 of 330 instead
+of 270. These are replays of the clocks with the pictures ready. They do not measure the cost of making
+the pictures. The video callback may resolve disagreement between the compositor and the media clock
+by up to half an output at a boundary between consecutive checked drawings. The callback must be fresh
+and identify the picture by timestamp. A cut or hold has no such allowance. The unpredicted clock must
+also reach the start of the continuous checked interval before the queue can show any of it.
+
+**Full player runs.** The test app in these runs used the engine's `onOutput` and the production npm build
+on Linux Chrome, starting immediately with a cold worker. It logged each decision and observed the media
+element's own dropped-frame count. In Yani Neko at 10e3905 the player reached the end with 0 drops in
+34,094 source pictures and 4,070 transfers to the canvas. All 21 approved shots were reference conversions
+and the counts of holds in them agreed. Six other reference conversions were near a boundary and three
+had competing motion. The GPU process peaked at 6,308 MiB.
+
+Tongari at 9edd843 reached the end with 3 drops in 34,046 source pictures, 4,318 transfers and a peak
+of 7,096 MiB. All 20 approved shots and all 16 individual holds in them matched the reference. Four
+other reference conversions were near a boundary and two had competing motion. The two additional
+shots at 23652 and 27244 stayed original. The three source drops were recorded together near 1282 s.
+In a replay from 1250 to 1298 s with a ten-second preroll, both the original and the enhanced player
+reported zero drops. The enhanced player received all 330 checked pictures for the pan and showed 270.
+A replay without preroll finished the check too late and left the shot original.

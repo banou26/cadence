@@ -3,14 +3,14 @@ import type { Act, Check } from '../src/gate/policy.ts'
 import type { Value, Values } from '../src/play/setting.ts'
 import type { In, Out } from '../src/play/worker.ts'
 
-import { choose, isRecordFile } from '../src/play/choose.ts'
+import { chooseFiles, isRecordFile } from '../src/play/choose.ts'
 import { CHECKS } from '../src/gate/policy.ts'
 import { ACT_WORDS, CARRIED_SHOT, CHECK_WORDS, DEEP_WORDS, endedLine, exactLine, FALLBACK_WORDS, playLine, recordLine, sayOf, shadowAsked, webgpuMissing } from '../src/play/say.ts'
 import { isValue, loaded, presetOf, stored, WORDS } from '../src/play/setting.ts'
 import { soundFor } from '../src/play/speaker.ts'
 import { parse } from '../src/record/index.ts'
 
-import { known, oracles } from './library.ts'
+import { library } from './library.ts'
 
 // The owner's page (play1, sound1): the viewer's file chosen or dropped, its record found by the file's name, the canvas
 // handed to the player's worker, the sound's output (src/play/speaker.ts: its context resumed by the click on Play, the
@@ -96,7 +96,8 @@ const start = async (files: File[]) => {
   if (request !== selection) return
   // a record given wins and stops the analysis; else the analyst makes it, from the oracle of the file; else a known one;
   // neither: the original, every frame at its own time (the player makes a record that converts nothing)
-  const choice = choose(files.map((f) => f.name), given, known, oracles)
+  const choice = await chooseFiles(files, given, library)
+  if (request !== selection) return
   if (choice.video === undefined) return void (say.textContent = choice.say)
   const video = files.find((f) => f.name === choice.video)!
   const { oracle, record, reference } = choice

@@ -458,12 +458,39 @@ describe.skipIf(!have)('the owner\'s page where it cannot go on', () => {
 const READINGS = join(import.meta.dirname, 'golden', 'record-ep-readings.json')
 const readings = parse(readFileSync(READINGS, 'utf8'))
 /** The shots as the player must play them under `v`: [first frame, wants, kind, held outputs (global)], gaps aside. */
-const want = (v: Values) => timelineOf({ ...readings, shots: playOf(readings, v).shots }).shots.filter((s) => !s.gap).map((s) => [s.a, s.wants, s.kind, [...(s.held ?? [])]])
+const want = (v: Values, film = readings) => timelineOf({ ...film, shots: playOf(film, v).shots }).shots.filter((s) => !s.gap).map((s) => [s.a, s.wants, s.kind, [...(s.held ?? [])]])
 const heading = (v: Values) => { const x = playOf(readings, v); return settingLine(readings, x.values, x.numbers) }
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 const text = async (p: Page) => (await p.locator('#numbers').textContent()) ?? ''
 const dueIn = (line: string) => Number(/outputs due (\d+)/.exec(line)?.[1] ?? Number.NaN)
 const planOf = async (p: Page) => p.evaluate(() => (window as unknown as { cadencePage: { plan: () => Promise<unknown> } }).cadencePage.plan())
+
+describe.skipIf(!have)('the measured library', () => {
+  for (const tag of ['lh', 'ys', 'rz', 'yn', 'wi', 'tg']) {
+    const path = join(GOLDEN, `${tag}.mkv`)
+    it.skipIf(!existsSync(path))(`${tag} alone opens with the measured plan and responds to a setting change`, { timeout: 120_000 }, async () => {
+      const film = parse(readFileSync(join(import.meta.dirname, 'golden', `record-${tag}-readings.json`), 'utf8'))
+      const p = await open(undefined, '&setting=skip')
+      try {
+        await give(p, [realpathSync(path)])
+        await p.locator('#settingbox').waitFor({ timeout: 30_000 })
+        expect(await running(p)).toBe(1)
+        expect(await p.locator('#setting').inputValue()).toBe('skip')
+        expect(await planOf(p)).toEqual(want(START, film))
+        const line = await until(p, '#numbers', /record: run /)
+        expect(line).toContain(`record: run ${film.made.run},`)
+        await p.selectOption('#setting', 'whole')
+        expect(await until(p, '#numbers', /^setting: whole/)).toMatch(/^setting: whole/)
+        expect(await planOf(p)).toEqual(want({ ...START, value: 'whole' }, film))
+        writeResult(`page-library-${tag}.json`, { line, whole: await text(p) })
+      } finally {
+        await p.evaluate(() => localStorage.removeItem('cadence-setting'))
+        await p.close()
+      }
+    })
+  }
+})
+
 const seekPage = async (p: Page, ms: number) => p.evaluate((to) => {
   const bar = document.getElementById('seek') as HTMLInputElement
   bar.value = String(to)

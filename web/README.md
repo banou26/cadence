@@ -37,7 +37,21 @@ The following counts describe playback since the last setting change. A seek kee
 
 A matching record selected with the video takes priority. Cadence reads it without running the analyst. With the reference episode alone the analyst reads ahead, finds cuts and uses the reference measurements for shots whose boundaries agree. It saves those entries in IndexedDB on this device for seeks and later viewings. A shot that arrives too late keeps its original timing until the next seek or setting change. The bars above and below the seek control show reference cuts and cuts found by the analyst.
 
-The page also knows a fixed record for the second sample episode. A file with no matching record or reference analysis plays as the original. The experimental `?shadow=1` mode compares the tab's own analysis with the reference. Its decisions do not change playback.
+The player can open the seven measured episodes without a separate JSON file. It checks the file size and a SHA-256 digest of the first and last MiB locally, then loads only the matching record and checks its video name. These are sample checks. They cannot detect changes confined to the middle of a file.
+
+The reference episode is Mushoku Tensei S2 episode 1. The other six start with their complete measurements. All seven support the frame settings.
+
+| Episode | Identifier in the filename | Reference run |
+| --- | --- | --- |
+| Mushoku Tensei S2, 1 | `3F5DD909` | 1908 |
+| Log Horizon, 1 | `7FAE9513` | 1909 |
+| Youjo Senki S2, 1 | `44FDA1B9` | 1910 |
+| Re Zero S3, 4 | `F0A4E05F` | 1911 |
+| Yani Neko, 1 | `5ABABDF1` | 1912 |
+| Wistoria S2, 1 | `38BA6DEF` | 1913 |
+| Tongari Boushi no Atelier, 1 | `D57DEB89` | 1914 |
+
+A file with no matching record or reference analysis plays as the original. The experimental `?shadow=1` mode compares the tab's own analysis with the reference. Its decisions do not change playback.
 
 ## Verification
 

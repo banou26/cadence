@@ -1,11 +1,13 @@
 /// <reference types="node" />
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vite-plus/test'
+import { describe, expect, it, vi } from 'vite-plus/test'
 
-import { known as builtIn, oracles as analyses } from '../../play/library.ts'
+import { library } from '../../play/library.ts'
 import { entryOf, reached } from '../../src/analyse/oracle.ts'
-import { choose } from '../../src/play/choose.ts'
+import { sampleOf } from '../../src/analyse/store.ts'
+import { choose, chooseFiles } from '../../src/play/choose.ts'
+import { fileBytes } from '../../src/play/mkv.ts'
 import { choicesOf, decidedShots, START } from '../../src/play/setting.ts'
 import { parse, stringify, withShot } from '../../src/record/index.ts'
 
@@ -18,8 +20,61 @@ const known = [recordEp, recordYs], oracles = [oracleEp]
 const json = (name: string, text: string) => ({ name, text })
 
 describe('what the page plays', () => {
-  it('the built-in episode can change settings before any entry and after opening again', () => {
-    const c = choose([ep], [], builtIn, analyses)
+  it('all seven measured episodes include their readings and can change settings', async () => {
+    const films = await Promise.all(library.map(async (e) => parse((await e.load()).default)))
+    expect(films).toHaveLength(7)
+    expect(new Set(films.map((r) => r.media.name)).size).toBe(7)
+    for (const r of films) {
+      expect(r.made.by).toBe('reference')
+      expect(choicesOf(r)).toEqual(['skip', 'whole', 'keep', 'none', 'each'])
+    }
+    const sum = (v: 'skip' | 'whole' | 'keep') => films.reduce<[number, number, number]>(([tried, converted, held], r) => {
+      const n = decidedShots(r, { ...START, value: v }).numbers!
+      return [tried + n.tried, converted + n.converted, held + n.skipped]
+    }, [0, 0, 0])
+    expect(sum('skip')).toEqual([283, 241, 915])
+    expect(sum('whole')).toEqual([283, 179, 0])
+    expect(sum('keep')).toEqual([283, 266, 0])
+  })
+
+  it('only reads the matching record, and only after the file size and both ends agree', async () => {
+    const bytes = new Uint8Array(3 << 20)
+    const file = new File([bytes], ys)
+    const sample = await sampleOf(fileBytes(file))
+    const load = vi.fn(async () => ({ default: recordYs }))
+    const other = vi.fn(async () => ({ default: recordEp }))
+    const books = [{ size: file.size, sample, load }, { size: file.size, sample: 'other', load: other }]
+    for (const n of [0, bytes.length - 1]) {
+      const changed = bytes.slice()
+      changed[n] = 1
+      expect(await chooseFiles([new File([changed], ys)], [], books)).toMatchObject({ plain: expect.any(String) })
+    }
+    const shorter = new File([bytes.slice(1)], ys)
+    const read = vi.spyOn(shorter, 'slice')
+    expect(await chooseFiles([shorter], [], books)).toMatchObject({ plain: expect.any(String) })
+    expect(read).not.toHaveBeenCalled()
+    expect(load).not.toHaveBeenCalled()
+    expect(await chooseFiles([file], [], books)).toMatchObject({ video: ys, record: recordYs })
+    expect(load).toHaveBeenCalledOnce()
+    expect(other).not.toHaveBeenCalled()
+    expect(await chooseFiles([new File([bytes], 'another.mkv')], [], books)).toMatchObject({ plain: expect.any(String) })
+  })
+
+  it('a given record bypasses sampling, and a failed library read leaves the file playable', async () => {
+    const file = new File(['abc'], ep)
+    const sample = await sampleOf(fileBytes(file))
+    const read = vi.spyOn(file, 'slice')
+    const load = vi.fn(async () => { throw new Error('unavailable') })
+    const books = [{ size: file.size, sample, load }]
+    expect(await chooseFiles([file], [json('mine.json', recordEp)], books)).toMatchObject({ record: recordEp })
+    expect(read).not.toHaveBeenCalled()
+    expect(await chooseFiles([file], [], books)).toMatchObject({ plain: expect.stringContaining('plays as the original') })
+    expect(load).toHaveBeenCalledOnce()
+  })
+
+  it('the built-in episode can change settings before any entry and after opening again', async () => {
+    const file = new File(['episode'], ep)
+    const c = await chooseFiles([file], [], [{ ...library.find((e) => e.oracle)!, size: file.size, sample: await sampleOf(fileBytes(file)) }])
     if (!c.video || !c.oracle) throw new Error('the episode should start the analyst')
     const empty = parse(c.record!)
     expect(choicesOf(empty)).toEqual(['skip', 'whole', 'keep', 'none', 'each'])

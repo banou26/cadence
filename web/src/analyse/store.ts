@@ -19,16 +19,22 @@ const MIB = 1 << 20
 const digest = async (bytes: Uint8Array<ArrayBuffer>) =>
   [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map((x) => x.toString(16).padStart(2, '0')).join('')
 
-/** The file, its decode and the version of the analysis. When a measured oracle supplies the entries,
- * include its hash so a different set of readings cannot inherit old decisions. */
-export const keyOf = async (bytes: Bytes, frames: number, codec: string, hardware: boolean, analysis = ANALYSIS, oracle?: string) => {
+/** SHA-256 of the first and last MiB. Both the library and the cache also check the length of the file. */
+export const sampleOf = async (bytes: Bytes) => {
   const first = await bytes.read(0, Math.min(MIB, bytes.size))
   const last = await bytes.read(Math.max(0, bytes.size - MIB), Math.min(MIB, bytes.size))
   const both = new Uint8Array(first.length + last.length)
   both.set(first)
   both.set(last, first.length)
+  return digest(both)
+}
+
+/** The file, its decode and the version of the analysis. When a measured oracle supplies the entries,
+ * include its hash so a different set of readings cannot inherit old decisions. */
+export const keyOf = async (bytes: Bytes, frames: number, codec: string, hardware: boolean, analysis = ANALYSIS, oracle?: string) => {
+  const sample = await sampleOf(bytes)
   const reference = oracle === undefined ? '' : `:${await digest(new TextEncoder().encode(oracle))}`
-  return `${bytes.size}:${frames}:${await digest(both)}:${codec}:${hardware ? 'hardware' : 'software'}${reference}:${analysis}`
+  return `${bytes.size}:${frames}:${sample}:${codec}:${hardware ? 'hardware' : 'software'}${reference}:${analysis}`
 }
 
 /** The key without its analysis version: the file and its decode. */

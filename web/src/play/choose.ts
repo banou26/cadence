@@ -7,11 +7,14 @@
 
 import type { Record } from '../record/index.ts'
 
-import { emptyOf } from '../analyse/store.ts'
+import { emptyOf, sampleOf } from '../analyse/store.ts'
 import { parse, stringify } from '../record/index.ts'
+import { fileBytes } from './mkv.ts'
 
 /** A dropped record. Missing text means the browser could not read the file. */
 export type Given = { name: string, text: string | undefined }
+/** A bundled record, read on demand after checking the video locally. */
+export type Edition = { size: number, sample: string, load: () => Promise<{ default: string }>, oracle?: boolean }
 /** The chooser and the record reader must agree on which files to open as text. */
 export const isRecordFile = (name: string) => name.toLowerCase().endsWith('.json')
 export type Choice =
@@ -66,5 +69,25 @@ export const choose = (names: string[], given: Given[], known: string[], oracles
     video, unused,
     ...(oracle !== undefined && { oracle, reference }),
     ...(record !== undefined ? { record } : { plain: `"${video}" plays as the original: there is no record of it, and the tab cannot yet judge a shot by itself` }),
+  }
+}
+
+/** A matching record supplied by the viewer wins. Otherwise only try a bundled record when the size and both
+ * ends of the file match. The record must still name the video. A failed lookup leaves the original playable. */
+export const chooseFiles = async (files: File[], given: Given[], library: readonly Edition[]): Promise<Choice> => {
+  const names = files.map((f) => f.name)
+  const choice = choose(names, given, [], [])
+  if (choice.video === undefined || choice.record !== undefined) return choice
+  const video = files.find((f) => f.name === choice.video)!
+  const candidates = library.filter((e) => e.size === video.size)
+  if (!candidates.length) return choice
+  try {
+    const sample = await sampleOf(fileBytes(video))
+    const edition = candidates.find((e) => e.sample === sample)
+    if (!edition) return choice
+    const { default: data } = await edition.load()
+    return choose(names, given, edition.oracle ? [] : [data], edition.oracle ? [data] : [])
+  } catch {
+    return { ...choice, plain: `"${video.name}" plays as the original because its built-in record could not be loaded.` }
   }
 }

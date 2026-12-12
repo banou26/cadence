@@ -877,3 +877,33 @@ the stuck patch does not judge them. ep-a518 keeps a 1 px hairline 2 px off a co
   one row or column is missing: 128 of ep-a457's 337 outputs (10 px at most), 103 of Yani Neko 48's 135.
 - Several zooms at different rates in one shot (a zoom with parallax): one zoom is found, the others are not,
   so the shot is left as it is.
+
+## 7. Live analysis in a host player
+
+The library in `web/src/stream/` starts from a MediaSource initialization segment, the remuxer's time offset
+and the fragments it appends. A new run replaces the worker and all its state. The worker has no source URL,
+stored measurements, episode index or per-title decisions. It can load an optional decoder supplied by the host.
+The video element owns time and sound. Falling behind cannot delay a media append.
+
+Presentation order comes from decode time and composition offsets. A complete group ends at a random
+access point or the actual stream end. A fragment boundary alone proves neither a complete group nor a cut.
+An open HEVC group may require its predecessor to decode leading pictures. A seek into it discards any leading
+pictures that cannot be checked. The first shot after a seek remains partial until the cut detector sees a cut.
+
+The scanner reads the original colour planes, checks cuts and accumulates a single shot of half precision
+luma. It releases that luma before linking in float32 and releases the linking buffers before judging the
+outputs. The order also checks the parts of another track where it moves and where the lead is at rest.
+Weak rigid chains can provide evidence against moving the picture as one. They cannot qualify a lead.
+A plan needs complete gate readings for exactly the requested source interval and output count. The
+renderer receives the motion and individual holds. It never draws layered shots.
+
+The timing of every approved picture is clipped to its own drawing's actual presentation interval. A little
+slack on refresh is allowed only within that drawing and away from held outputs. The page shows the original
+in gaps. A pause, seek, stall, mode change or new run immediately hides the canvas and invalidates pictures
+in flight. Original mode keeps analysing for comparison. Strict mode leaves an entire shot original when a
+single output is held.
+
+The worker bounds its compressed window by both duration and bytes. The scan can reuse recent verified
+planes only inside its current analysis. The presentation reader is independent. The portable decoder can
+prepare two groups concurrently with a fixed number of transferable picture buffers. The last scan releases
+its device and decoders while the player can still show or revisit checked shots in the remaining window.

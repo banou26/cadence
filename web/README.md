@@ -2,7 +2,28 @@
 
 Cadence plays 24 fps anime at 60 fps with WebGPU and WebCodecs. It moves the picture between drawings while keeping the drawings on their original timing. Automatic conversion is limited to shots that move as one image. [DESIGN.md](../DESIGN.md) describes the converter and its checks.
 
-## Play an episode
+## Build the live npm library
+
+`@banou/cadence` checks the fragments arriving from `@banou/media-player` during ordinary playback. It
+starts fresh on every remuxer run and loads no saved measurements. The host owns the video, sound,
+subtitles and controls. The worker draws checked pictures on a separate canvas.
+
+From `web/`, build the private archive with
+
+```sh
+npm ci --ignore-scripts
+npm run pack:lib
+```
+
+The [package README](./library/README.md) covers React, the existing engine callback, worker hosting,
+display modes and limits. The [Vite example](../examples/media-player/README.md) accepts local files.
+The [optional decoder](./decoder/README.md) supplies native planes for HEVC and for browsers that otherwise
+give the analyser only RGB. It is distributed separately.
+
+## Play an episode in the reference player
+
+The development player below still supports saved measurements for comparing the browser engine with
+the Python reference. Its file and record selection are separate from the npm library.
 
 1. In `web/`, run `npm ci --ignore-scripts` once and `npm run dev` to start the local player.
 2. Open [the player](http://127.0.0.1:4560/play/) in Chrome. Add `?power=low-power` to request the integrated GPU.

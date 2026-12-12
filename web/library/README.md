@@ -1,0 +1,134 @@
+# @banou/cadence
+
+Private browser alpha for `@banou/media-player`. Cadence measures motion from the video fragments the player
+already receives. On a checked pan, tilt or zoom, it repositions a source drawing up to 60 times a second.
+The video element supplies every other picture, the playback clock and the sound.
+
+There is no analysis file, filename match, media URL, upload or persistent analysis cache. The first run
+starts with an empty timeline. Analysis looks ahead in buffered video. It needs the next cut or the end of
+the stream to check a complete shot, so playback can reach a shot before it is ready.
+
+## Install the local build
+
+```sh
+npm install ./banou-cadence-0.1.0-alpha.0.tgz
+```
+
+The package contains a browser ESM entry, TypeScript declarations and a bundled module worker. Serve the
+worker as a real JavaScript file on the page's origin, using HTTPS or localhost. In Vite, import it with
+`?no-inline&url`. If your TypeScript setup only declares `?url`, add this to a declaration file.
+
+```ts
+declare module '*?no-inline&url' {
+  const url: string
+  export default url
+}
+```
+
+Other bundlers can copy `dist/worker.js` from the installed package to a public asset directory and pass
+its URL to `attachCadence`. The worker can start additional workers at that same URL for portable decoding.
+
+## Use the React player
+
+The companion `@banou/media-player@0.10.73-cadence.0` build adds the optional `videoLayer` prop.
+Keep this function stable across React renders. The player places the overlay below subtitles and controls
+and destroys it on unmount. Removing the prop releases Cadence while the video keeps playing.
+
+```tsx
+import { MediaPlayer, type MediaPlayerLocalOptions, type VideoLayer } from '@banou/media-player'
+import { attachCadence } from '@banou/cadence'
+import workerUrl from '@banou/cadence/worker.js?no-inline&url'
+
+const videoLayer: VideoLayer = (surface) => attachCadence({
+  ...surface,
+  workerUrl,
+  onEvent(event) {
+    if (event.type === 'original') console.info(event.reason)
+  },
+})
+
+export function Player(props: MediaPlayerLocalOptions) {
+  return <MediaPlayer {...props} videoLayer={videoLayer} />
+}
+```
+
+Pass your usual local source and player assets to `Player`. A layer attached during playback receives the
+current initialization and run followed by new fragments. It cannot recover packets already appended.
+
+## Use the existing player engine
+
+The `@banou/media-player/engine` entry in 0.10.73 already exposes `onOutput`. Supply a dedicated, initially
+hidden canvas positioned over the video. The two elements must have the same rectangle and object fit.
+Keep controls and subtitles above the canvas and set `pointer-events: none` on it.
+
+```ts
+import { startPlayback, type PlaybackOptions } from '@banou/media-player/engine'
+import { attachCadence } from '@banou/cadence'
+import workerUrl from '@banou/cadence/worker.js?no-inline&url'
+
+export async function play(options: PlaybackOptions, canvas: HTMLCanvasElement) {
+  const cadence = attachCadence({ video: options.videoElement, canvas, workerUrl })
+  try {
+    const player = await startPlayback({
+      ...options,
+      onOutput(output) {
+        cadence.onOutput(output)
+        options.onOutput?.(output)
+      },
+    })
+    return {
+      player,
+      cadence,
+      destroy() {
+        cadence.destroy()
+        player.destroy()
+      },
+    }
+  } catch (error) {
+    cadence.destroy()
+    throw error
+  }
+}
+```
+
+Call `destroy()` on the returned handle when the source is replaced or the player is removed. Cadence only
+copies what it keeps. It never transfers or mutates your buffers. The input order is `init`, then `run`
+with the MediaSource timestamp offset and seek position in seconds, followed by complete fragmented MP4
+appends and `end`. Each remuxer seek starts a fresh `run`. A plain video URL alone cannot supply these events.
+
+## Control the display
+
+Choose `mode` when attaching, or call `cadence.setMode(mode)` while playing.
+
+| Mode | Picture |
+| --- | --- |
+| `auto` (default) | Keep a flagged frame original. Keep the whole shot original if more than half the in-between pictures fail. |
+| `strict` | Keep the whole shot original if even one picture is flagged. |
+| `original` | Hide all enhancement while continuing to analyse the stream. |
+
+`cadence.stats()` returns a snapshot. `approved` counts shots accepted under the default checks and `held`
+counts flagged outputs in those shots. `received` counts active pictures delivered to the page, `shown`
+counts transfers to the visible canvas, `queued` counts waiting pictures, `expired` counts late or excess
+pictures and `discarded` counts interruptions such as a seek. The browser's compositor and display can
+still skip a refresh. Use `video.getVideoPlaybackQuality()` separately for the source video's dropped frames.
+
+`onEvent` reports `ready` with the decoder, `shot` with the interval in seconds, default decision and held count,
+or `original` with a fallback reason. A positive decision can refer to a future shot. `cadence.destroy()`
+stops the worker, closes queued bitmaps, removes listeners and hides the canvas. It is safe to repeat.
+
+## Scope of this alpha
+
+- Clear 1920 by 1080 SDR video with square pixels, limited-range BT.709, 4:2:0 and a continuous 24 or
+  24000/1001 fps timeline. The output target is 60 or 60000/1001 fps respectively.
+- Requires a working WebGPU adapter, worker rendering and a host that can play the original video.
+  The built-in path uses WebCodecs for 8-bit H.264 when the decoded I420 planes are accessible.
+- For 8-bit H.264 when the browser returns RGB, or 8/10-bit HEVC, supply the optional decoder with
+  `decoderUrl: '/cadence-video.wasm'`. Host that asset yourself. It is separate from the npm archive and
+  loads only when needed. The module assumes limited-range BT.709 when the bitstream omits the colour tags.
+- The overlay is hidden during pause, buffering, seeking, a hidden tab and native video picture-in-picture.
+  Layers with independent motion, unsupported formats, incomplete shots and shots over 360 source frames
+  stay original. Slow hardware can leave more shots original. WebGPU availability alone cannot guarantee 60 fps.
+- The stream retains at most 90 seconds or 96 MiB of compressed video. Input waiting for the worker is
+  capped at 48 MiB. The scanner can reuse up to 120 decoded frames within 640 MiB, and the presentation
+  queue holds at most 24 images. GPU buffers and the decoders use additional memory. This is a desktop trial.
+- For a complete shutdown remove the layer or call `destroy()`. The Original comparison mode keeps doing work.

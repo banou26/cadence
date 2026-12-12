@@ -16,6 +16,13 @@ const indexAt = (fps: number, count: number, scale = 1_000_000): Index => ({
 })
 
 describe('the record of a file played as the original', () => {
+  it('reads the timing of a feature-length file without passing every block as an argument', () => {
+    const index = indexAt(24, 200_000)
+    const record = plainOf(index, 'movie.mkv')
+    expect(record.media.frames).toBe(200_000)
+    expect(record.fpsIn).toEqual([24, 1])
+  })
+
   it('its rate from the mean frame time: 23.976, 24, 25 and 29.97 told apart on ms ticks', () => {
     expect(plainOf(indexAt(24000 / 1001, 34092), 'a.mkv').fpsIn).toEqual([24000, 1001])
     expect(plainOf(indexAt(24, 34092), 'a.mkv').fpsIn).toEqual([24, 1])

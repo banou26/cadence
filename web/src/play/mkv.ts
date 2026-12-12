@@ -361,9 +361,13 @@ const RATES: Fraction[] = [[24000, 1001], [24, 1], [25, 1], [30000, 1001], [30, 
  * with no record given and no reference analysis known (the tab cannot judge a shot by itself yet). Its frame rate is
  * the video track's mean frame time over all its blocks (a block's time is rounded to the track's ticks). */
 export const plainOf = (x: Index, name: string): Rec => {
-  const times = x.blocks.map((b) => b.time)
-  const n = times.length
-  const mean = n > 1 ? ((Math.max(...times) - Math.min(...times)) * x.scale) / (n - 1) / 1e9 : 1001 / 24000
+  const n = x.blocks.length
+  let first = Infinity, last = -Infinity
+  for (const b of x.blocks) {
+    first = Math.min(first, b.time)
+    last = Math.max(last, b.time)
+  }
+  const mean = n > 1 ? ((last - first) * x.scale) / (n - 1) / 1e9 : 1001 / 24000
   const off = ([p, q]: Fraction) => Math.abs(q / p / mean - 1)
   const near = RATES.reduce((x, y) => (off(y) < off(x) ? y : x))
   const fpsIn: Fraction = off(near) < 0.005 ? near : [Math.round(1000 / mean), 1000]

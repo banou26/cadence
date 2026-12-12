@@ -182,17 +182,28 @@ describe.skipIf(!have)('the owner\'s page where it cannot go on', () => {
       await give(p, [realpathSync(`${GOLDEN}/ep.mkv`)])
       await until(p, '#numbers', /^ready$|outputs due/)
       const length = await until(p, '#time', /\d+:\d+ \/ \d+:\d+/)
-      // a click on the bar's last hundredth, then Play: 14 s of film left at most
-      const box = (await p.locator('#seek').boundingBox())!
-      await p.mouse.click(box.x + box.width * 0.995, box.y + box.height / 2)
-      await p.waitForTimeout(1500)
+      // A click within a thumb's radius of the right edge seeks to the end itself, where Play means replay.
+      const duration = await p.locator('#seek').evaluate((el: HTMLInputElement) => Number(el.max))
+      await seekPage(p, duration - 8000)
+      await p.waitForFunction((before) => {
+        const [here, end] = document.getElementById('time')!.textContent!.split(' / ')
+        return here !== end && here !== before
+      }, length.split(' / ')[0], { timeout: 15_000 })
+      const start = await p.locator('#time').textContent()
+      expect(await p.locator('#toggle').textContent()).toBe('Play')
       await p.click('#toggle')
-      await p.waitForTimeout(25_000)
+      await p.waitForFunction(() => document.getElementById('toggle')!.textContent === 'Play', undefined, { timeout: 25_000 })
       const time = (await p.locator('#time').textContent()) ?? ''
-      writeResult('page-end.json', { length, time, toggle: await p.locator('#toggle').textContent() })
+      writeResult('page-end.json', { length, start, time, toggle: await p.locator('#toggle').textContent() })
       const [now, all] = time.split(' / ')
       expect(now).toBe(all)
       expect(await p.locator('#toggle').textContent()).toBe('Play')
+      await p.click('#toggle')
+      expect(await until(p, '#time', /^0:0[1-9] \/ /, 15_000)).toMatch(/^0:0[1-9] \/ /)
+      expect(await p.locator('#toggle').textContent()).toBe('Pause')
+      await p.click('#toggle')
+      await p.locator('#seek').press('End')
+      expect(await until(p, '#time', /^(\d+:\d+) \/ \1$/, 15_000)).toBe(time)
       await p.click('#toggle')
       expect(await until(p, '#time', /^0:0[1-9] \/ /, 15_000)).toMatch(/^0:0[1-9] \/ /)
       expect(await p.locator('#toggle').textContent()).toBe('Pause')

@@ -129,6 +129,23 @@ describe('a fresh analysis of the player’s stream', () => {
     expect(state.live).toBe(0)
   })
 
+  it('releases a long shot as soon as it exceeds the limit and keeps the next shot intact', async () => {
+    const { s, reader, decisions } = await setup()
+    append(s, [...group(0, 360), ...group(360, 6), ...group(366, 24)])
+    await reader.scan(s.groups[0]!)
+    expect(state.live).toBe(360)
+    await reader.scan(s.groups[1]!)
+    expect(state.live).toBe(0)
+    expect(decisions).toEqual([])
+    state.cuts.add(370)
+    append(s, [], true)
+    await reader.scan(s.groups[2]!)
+    expect(decisions.map((x) => [x.first, x.last, x.reason])).toEqual([[0, 369, 'long shot'], [370, 389, 'moved']])
+    expect(state.checked).toEqual([[370, 389, -366]])
+    await reader.destroy()
+    expect(state.live).toBe(0)
+  })
+
   it.for(['late', 'partial', 'kind', 'deadline'])('never emits a conversion for %s evidence', async (fault) => {
     const { s, reader, decisions } = await setup()
     if (fault === 'late') state.due = false

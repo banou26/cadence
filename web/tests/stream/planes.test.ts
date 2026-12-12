@@ -68,3 +68,34 @@ it('hands off whole verified pictures for display without sharing writable scan 
   expect(seen).toEqual([14, 15, 15])
   back.close()
 })
+
+it('decodes only the missing prefix of a portable shot longer than the plane window', async () => {
+  const frames = planeWindow(4, 12)
+  for (let n = 10; n <= 14; n++) frames.put(n, new Uint8Array(4).fill(n))
+  const decoded: number[] = []
+  const close = vi.fn()
+  const portable: Feed = {
+    ...feed,
+    planes: () => ({
+      close, keyBefore: () => 0, untilClosed: (p) => p,
+      range: async (a, b, take) => {
+        for (let n = a; n <= b; n++) {
+          decoded.push(n)
+          await take(n, new Uint8Array(4).fill(n + 8), [0, 0, 0], { format: 'I420', matrix: 'bt709', native: true })
+        }
+        return { verdict: 'frames', rejected: [], failed: [], passes: 1, flushed: [] }
+      },
+    }),
+  }
+  const source = frames.source(portable, 8, 10, 14)
+  const reader = source.planes!(source, {})
+  const seen: number[] = []
+  const take = async (_n: number, b: Uint8Array) => { seen.push(b[0]!) }
+  expect((await reader.range(2, 6, take)).verdict).toBe('frames')
+  await reader.range(5, 6, take)
+  expect(seen).toEqual([10, 11, 12, 13, 14, 13, 14])
+  expect(decoded).toEqual([2, 3])
+  expect(frames.take(10, 14)).toBeUndefined()
+  reader.close()
+  expect(close).toHaveBeenCalledOnce()
+})

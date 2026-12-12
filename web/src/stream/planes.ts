@@ -47,8 +47,29 @@ export const planeWindow = (frameBytes: number, budget = 640 * 1024 * 1024) => {
     for (let n = a; n <= b; n++) if (!get(n)) return false
     return true
   }
-  const source = (feed: Feed, base: number, a: number, b: number): Feed =>
-    complete(a, b) ? { ...feed, planes: picturesOf(a, b, get)(base) } : feed
+  const source = (feed: Feed, base: number, a: number, b: number): Feed => {
+    if (complete(a, b)) return { ...feed, planes: picturesOf(a, b, get)(base) }
+    const decode = feed.planes
+    if (!decode || !get(b)) return feed
+    // A long portable shot needs the decoder only up to the first retained picture. The checks
+    // read the entire shot several times and must see the same absolute frame numbers on every pass.
+    let split = b
+    while (split > a && get(split - 1)) split--
+    const memory = picturesOf(split, b, get)(base)
+    const planes: Feed['planes'] = (f, options) => {
+      const prefix = decode(feed, options)
+      const suffix = memory(f, options)
+      const range: FrameReader['range'] = async (first, last, read, stages) => {
+        if (first + base >= split) return suffix.range(first, last, read, stages)
+        const got = await prefix.range(first, Math.min(last, split - base - 1), read, stages)
+        if (got.verdict !== 'frames' || last + base < split) return got
+        await suffix.range(split - base, last, read, stages)
+        return got
+      }
+      return { ...prefix, range, close: () => { prefix.close(); suffix.close() } }
+    }
+    return { ...feed, planes }
+  }
   const take = (a: number, b: number) => {
     if (!complete(a, b)) return
     const frames = Array.from({ length: b - a + 1 }, (_, i) => get(a + i)!)

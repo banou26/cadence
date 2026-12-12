@@ -1,8 +1,10 @@
 import type { Plan } from '../render/host.ts'
+import type { Matrix } from '../record/track.ts'
 import type { Piece } from './policy.ts'
 
-import { H, W } from '../host.ts'
+import { f32, H, W } from '../host.ts'
 import { FAR } from '../render/host.ts'
+import { pyFixed } from './moved.ts'
 
 /** seam.Seam._band measures pieces 64 pixels long in the outer 16 pixels of frame n. */
 export const LENGTH = 64, BAND = 16
@@ -58,4 +60,67 @@ export const bandsOf = (plans: readonly Plan[], fills: readonly Fill[][], kept: 
     }
   })
   return pairs
+}
+
+/** Centre and positive half of the normalized, symmetric kernel in seam._gauss. */
+export const gaussian = (sigma: number) => {
+  const n = Math.max(1, Math.ceil(3 * sigma))
+  const g = Float32Array.from({ length: n + 1 }, (_, i) => Math.exp(f32(-i * i / (2 * sigma * sigma))))
+  const sum = f32(g[0]! + 2 * g.subarray(1).reduce((s, v) => s + v, 0))
+  return g.map((v) => v / sum)
+}
+
+/** Origin, width and height of a blur in the coordinates of its own frame. */
+export type Area = [number, number, number, number]
+
+/** Frame n's band and what can be sampled in m. The search starts within 6 pixels and each of the
+ * six steps before the last sample adds at most 2 per axis. A perspective transform without a pole
+ * takes the corners to the extremes. Leave room for the bilinear taps and coordinate rounding. */
+export const areasOf = (side: Side, a: Matrix, search: boolean): { own: Area, other: Area } => {
+  const width = BAND + Number(search)
+  const band = (d: number): Area => [side === 1 ? W - d : 0, side === 3 ? H - d : 0, side < 2 ? d : W, side < 2 ? H : d]
+  const own = band(width), [l, t, w, h] = band(BAND)
+  const pad = search ? 18 : 0
+  let x0 = W - 1, y0 = H - 1, x1 = 0, y1 = 0
+  for (const x of [l - pad, l + w - 1 + pad]) for (const y of [t - pad, t + h - 1 + pad]) {
+    const z = a[6]! * x + a[7]! * y + a[8]!
+    if (!(z > 0)) return { own, other: [0, 0, W, H] }
+    const sx = (a[0]! * x + a[1]! * y + a[2]!) / z, sy = (a[3]! * x + a[4]! * y + a[5]!) / z
+    x0 = Math.min(x0, Math.floor(sx) - 1)
+    x1 = Math.max(x1, Math.ceil(sx) + 1)
+    y0 = Math.min(y0, Math.floor(sy) - 1)
+    y1 = Math.max(y1, Math.ceil(sy) + 1)
+  }
+  x0 = Math.max(0, x0)
+  y0 = Math.max(0, y0)
+  return { own, other: [x0, y0, Math.min(W, x1 + 1) - x0, Math.min(H, y1 + 1) - y0] }
+}
+
+/** Four floats per piece, mismatch, displacement (-1 when unreadable), cover and a completion stamp. */
+export const BAND_WORDS = 4 * PIECES_PER_SIDE
+export type Reading = Pair & { pieces: Pick<Piece, 'mismatch' | 'reading' | 'searched'>[] }
+
+/** Check that every piece was measured, then round as seam.Seam.pieces does before applying a policy. */
+export const readBands = (pairs: readonly Pair[], words: Float32Array, searched: boolean): Reading[] =>
+  pairs.map((pair, i) => {
+    const pieces = startsOf(pair.side).map((_, j) => {
+      const index = i * PIECES_PER_SIDE + j, at = 4 * index
+      if (words[at + 3] !== index + 1) throw new Error(`gate: seam piece ${index} unwritten`)
+      const miss = words[at]!, shift = words[at + 1]!, cover = words[at + 2]!
+      if (!Number.isFinite(miss) || miss < 0) throw new Error(`gate: invalid seam mismatch ${miss}`)
+      if (!Number.isInteger(cover) || cover < 0 || cover > LENGTH * BAND) throw new Error(`gate: invalid seam cover ${cover}`)
+      if (shift !== -1 && !(searched && Number.isFinite(shift) && shift >= 0 && cover >= LENGTH * BAND / 2)) {
+        throw new Error(`gate: invalid seam reading ${shift}`)
+      }
+      return { mismatch: Number(pyFixed(miss, 3)), reading: shift === -1 ? null : Number(pyFixed(shift, 4)), searched }
+    })
+    return { ...pair, pieces }
+  })
+
+/** Join the depth of one output's fill with the reading shared by every output of frame n. */
+export const matchOf = (readings: readonly Reading[], n: number, p: Fill): Fill & Piece => {
+  const band = readings.find((q) => q.n === n && q.m === p.m && q.side === p.side)
+  const piece = band?.pieces[startsOf(p.side).indexOf(p.start)]
+  if (!piece) throw new Error(`gate: missing seam of frames ${n} and ${p.m}, side ${p.side}, start ${p.start}`)
+  return { ...p, ...piece }
 }

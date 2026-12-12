@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vite-plus/test'
 
 import { H, W } from '../../src/host.ts'
-import { bandsOf, filledPieces, pairAt, REACH_WORDS, startsOf } from '../../src/gate/seam.ts'
+import { areasOf, bandsOf, filledPieces, gaussian, matchOf, pairAt, REACH_WORDS, readBands, startsOf } from '../../src/gate/seam.ts'
 import { translation } from '../render/plans.ts'
 
 describe('the pieces of frame n that a fill reaches', () => {
@@ -52,5 +52,60 @@ describe('the pieces of frame n that a fill reaches', () => {
     expect(bandsOf([a, a], [[one, two], [other]], batch.slice(0, 1))).toEqual(batch.slice(1, 2))
     expect(bandsOf([b], [[one]], batch.slice(0, 2))).toEqual(batch.slice(2))
     expect(bandsOf([a], [[]])).toEqual([])
+  })
+})
+
+describe('the side of m placed against n', () => {
+  it('blur covers the band, its bilinear neighbours and the outer sample of the last step, before a perspective turn', () => {
+    const a = [1.06, 0.09, 24, 0.02, 0.96, 7, 0.00001, 0.00002, 1]
+    for (const side of [0, 1, 2, 3] as const) for (const search of [false, true]) {
+      const { own, other } = areasOf(side, a, search)
+      const r = search ? 18 : 0
+      expect(own[2] * own[3]).toBe((search ? 17 : 16) * (side < 2 ? H : W))
+      for (let l = 0; l < (side < 2 ? H : W); l += 17) for (const d of [0, 15]) {
+        for (const dx of [-r, r]) for (const dy of [-r, r]) {
+          const x = [d, W - 1 - d, l, l][side]! + dx, y = [l, l, d, H - 1 - d][side]! + dy
+          const z = a[6]! * x + a[7]! * y + a[8]!
+          const u = (a[0]! * x + a[1]! * y + a[2]!) / z, v = (a[3]! * x + a[4]! * y + a[5]!) / z
+          if (u >= 0 && u <= W - 1 && v >= 0 && v <= H - 1) {
+            expect(Math.floor(u) >= other[0] && Math.ceil(u) < other[0] + other[2]).toBe(true)
+            expect(Math.floor(v) >= other[1] && Math.ceil(v) < other[1] + other[3]).toBe(true)
+          }
+        }
+      }
+    }
+    expect(areasOf(0, [1, 0, 0, 0, 1, 0, 0, -0.01, 1], true).other).toEqual([0, 0, W, H])
+  })
+
+  it('the blur is symmetric, cuts off at three sigma and preserves a constant', () => {
+    for (const [sigma, radius] of [[0.7, 3], [1.5, 5], [3, 9]] as const) {
+      const g = gaussian(sigma)
+      expect(g.length).toBe(radius + 1)
+      expect(g[0]! + 2 * g.slice(1).reduce((a, b) => a + b, 0)).toBeCloseTo(1, 6)
+      expect(g[1]! / g[0]!).toBeCloseTo(Math.exp(-1 / (2 * sigma ** 2)), 6)
+    }
+  })
+
+  it('takes out a change in tone even under half cover, counting only sample centres inside', () => {
+    const mismatch = (d: number[], n: number) => {
+      const mean = d.slice(0, n).reduce((a, b) => a + b, 0) / Math.max(1, n)
+      return d.slice(0, n).reduce((s, v) => s + Math.abs(v - mean), 0) / Math.max(1, n)
+    }
+    expect(mismatch([8, 8, 8, 8], 4)).toBe(0)
+    expect(mismatch([5, -3, 100, 100, 100], 2)).toBe(4)
+    expect(mismatch([8, 8], 0)).toBe(0)
+    const pairs = [{ n: 2, m: 3, side: 1 as const }, { n: 2, m: 3, side: 2 as const }]
+    const words = new Float32Array(2 * 30 * 4)
+    for (let j = 0; j < 60; j++) words.set([4.1234, -1, j, j + 1], j * 4)
+    const readings = readBands(pairs, words, false)
+    const p = { m: 3, side: 1 as const, depth: 8, start: 1016 }
+    expect(matchOf(readings, 2, p)).toEqual({ ...p, reading: null, mismatch: 4.123, searched: false })
+    expect(() => matchOf(readings, 1, p)).toThrow('seam')
+    expect(() => matchOf(readings, 2, { ...p, start: 1024 })).toThrow('seam')
+    words[3] = 0
+    expect(() => readBands(pairs, words, false)).toThrow('unwritten')
+    words[3] = 1
+    words[0] = NaN
+    expect(() => readBands(pairs, words, false)).toThrow('mismatch')
   })
 })

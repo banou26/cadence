@@ -493,8 +493,10 @@ def _fallback(held: list[float], instants: list[float], policy: Policy = DEFAULT
     """Why a moved shot plays as the original for the outputs it holds (`held`, of `instants`; a moved shot is one
     piece), or None: over `policy.held_share` of its outputs between source frames (at no whole instant) held, or a
     run of over `policy.held_run` outputs that show a source frame as it stands (held, and those at a whole instant
-    between two held ones or after one: the pan stops for that long). An output at a whole instant counts in neither
-    number of the share: only the edge holds one there (on a stepped track), and it is its source frame either way."""
+    between two held ones or after one: the pan stops for that long). The share counts the outputs between source
+    frames only, by the lead's decision: those are the outputs a viewer would call skipped frames. An output held at a
+    whole instant (only the edge holds one there, on a stepped track) is held and written as its source frame like any
+    other, and counts in neither number."""
     if not instants:
         return None
     marked, run, longest = set(held), 0, 0

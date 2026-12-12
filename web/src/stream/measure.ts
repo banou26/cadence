@@ -77,7 +77,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       // The scout's frames are gone. At most one shot of float32 luma is alive and it is released before
       // allocating the gate, so the gate never needs to evict another shot to make room.
       const j = await sh.judge(a, b, -source.base, s, wanted, 'float32', {
-        span, instants, inTime: wanted, due: wanted, room: () => () => {},
+        span, instants, submitMs: 12, inTime: wanted, due: wanted, room: () => () => {},
       })
       if (j.stage === 'failed' || j.gate?.end === 'failed') throw new Error(j.gate?.why ?? j.reason)
       const entry = j.gate && measuredEntry(j.gate, span, stream.track.depth)

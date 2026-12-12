@@ -143,6 +143,8 @@ export type Options = {
   wanted?: () => boolean
   /** the player's word before each submit; a throw of it ends the attempt as 'left' */
   pace?: Pace
+  /** Optional upper limit on the estimated milliseconds of work grouped into one submit. */
+  submitMs?: number
   /** the card's measured costs, kept by the caller across attempts */
   costs?: Costs
   /** the engine's plan slots (32, the player's, by default) */
@@ -272,7 +274,8 @@ export const attempt = async (d: Device, shot: MovedShot, frames: Frames, opt: O
       e = await make.engine(d.g, d.source, d.table, opt.slots)
       if (d.source === 'tab') e.setColour(d.repair)
       card = await make.card(d.g, e, {
-        costs: opt.costs, seam: moved.measureEdge ? opt.seam ?? 'full' : undefined, band: opt.card?.band, proofs: opt.card?.proofs, repair: d.repair,
+        costs: opt.costs, submitMs: opt.submitMs, seam: moved.measureEdge ? opt.seam ?? 'full' : undefined,
+        band: opt.card?.band, proofs: opt.card?.proofs, repair: d.repair,
         pace: async () => {
           ask()
           try {

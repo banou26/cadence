@@ -143,6 +143,8 @@ export type Gated = {
 export type GateAsk = {
   span: Pick<Shot, 'frames' | 'first' | 'outputs'>
   instants: readonly number[]
+  /** A shorter target for each GPU submission while sharing the device with a video element. */
+  submitMs?: number
   inTime: (kind: { count: number, moving: number, proofs: number }) => boolean
   due: () => boolean
   room: (frames: number) => () => void
@@ -230,7 +232,7 @@ export const gateShot = async (o: {
   const shot: MovedShot = { tracks: m.tracks, lead: m.lead, tau: m.tau, count, instants: ask.instants }
   const k = kindOf(shot)
   const d: Device = m.kind.native ? { g: o.g, source: 'reference', table: units16() } : { g: o.g, source: 'tab', repair: repairOf(m.kind) }
-  const options = { fill: 'own' as const, policy: DEFAULT }
+  const options = { fill: 'own' as const, policy: DEFAULT, submitMs: ask.submitMs }
   const estimate = attemptBytes(d, shot, options).bytes
   const room = Math.ceil(estimate / F32_FRAME)
   const kept = { kind: m.kind, moving: k.moving, proofs: k.proofs, room: 0, bytes: { estimate, reported: 0 } }

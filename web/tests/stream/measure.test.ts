@@ -69,6 +69,7 @@ vi.mock('../../src/analyse/shadow.ts', () => ({
       state.timing.push(options.timing)
       state.instants.push([...ask.instants])
       const { span } = ask
+      expect(ask.submitMs).toBe(12)
       state.checked.push([a, b, offset])
       expect(kept).toBe('float32')
       expect(state.live).toBeLessThanOrEqual(6)

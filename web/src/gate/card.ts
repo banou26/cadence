@@ -524,7 +524,9 @@ export const cardBytes = (o: { timestamps: boolean, moving: number, proof?: { ta
  * batch or kept from the last batch of the same Shot that came back; when they are not on the card, or any pass of the
  * call did not run whole, the batch fails: a pair is never read as (0, 0). `drags` false (the tests of steps 4 to 6
  * only, which give no `k`): no detail and no call, and no Read carries `drag`; an attempt never sets it. */
-export const gateOn = async (g: Gpu, e: Engine, opt: { costs?: Costs, pace?: Pace, band?: number, repair?: Repair, proofs?: boolean, drags?: boolean, seam?: 'full' | 'unsearched' } = {}) => {
+export const gateOn = async (g: Gpu, e: Engine, opt: {
+  costs?: Costs, pace?: Pace, submitMs?: number, band?: number, repair?: Repair, proofs?: boolean, drags?: boolean, seam?: 'full' | 'unsearched',
+} = {}) => {
   const { device } = g
   if (!made.has(device)) made.set(device, new Map())
   const kept = made.get(device)!
@@ -540,7 +542,9 @@ export const gateOn = async (g: Gpu, e: Engine, opt: { costs?: Costs, pace?: Pac
   const dp = drags ? await dragPipes(device) : undefined
   const costs = opt.costs ?? {}
   if (opt.band !== undefined && !(Number.isInteger(opt.band) && opt.band >= 1)) throw new Error(`gate: a band of ${opt.band} rows`)
-  const room: Room = { aim: AIM, slots: e.slots, cap: PIECES, band: opt.band ?? H }
+  const aim = Math.min(AIM, opt.submitMs ?? AIM)
+  if (!(aim > 0)) throw new Error('Invalid GPU submission target.')
+  const room: Room = { aim, slots: e.slots, cap: PIECES, band: opt.band ?? H }
 
   const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST
   // the mask word is also the engine's target for the output's codes, which the masks pass then writes over

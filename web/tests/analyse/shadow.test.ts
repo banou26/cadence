@@ -185,7 +185,7 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
     /** the card's submit (from 1) before which `due` turns false, or wanted does; the card throws */
     dueUntil?: number, wantedUntil?: number, cardThrows?: boolean, inTime?: boolean
     /** (the review of 8b) the call output whose dragged pair the card does not give back */
-    noPair?: number, edge?: boolean, refuse?: boolean
+    noPair?: number, edge?: boolean, refuse?: boolean, submitMs?: number
   }
   const calls = [...new Set(callsOf(instants.map((t) => nearest(t, COUNT))))]
   const run = async (o: Setup = {}) => {
@@ -193,6 +193,7 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
     const rgba = r.g.device.createBuffer({ size: 16, usage: 4 })
     const ranges: [number, number][] = [], puts: number[] = [], rooms: number[] = [], kinds: unknown[] = []
     let given = 0, submits = 0, abandoned = 0
+    let submitMs: number | undefined
     let late: ((n: number, b: GPUBuffer, k: Kind) => void) | undefined
     let hanging = false
     // (the review of 8b) the order of the room, the engine, the card and the room given back; at the room, the
@@ -209,6 +210,7 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
       },
       card: async (g, e, opts) => {
         order.push('card')
+        submitMs = opts?.submitMs
         if (o.cardThrows) throw new Error('made up: the card failed')
         const own = g.device.createBuffer({ size: 64, usage: 4 })
         const stats = { batches: 0, outputs: 0, submits: 0, waitMs: 0, longestGpu: 0, longestWall: 0, ms: {}, pieces: {}, encoded: {}, longestOf: {}, proofs: 0, calls: 0 }
@@ -229,6 +231,7 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
       },
     }
     const ask: GateAsk = {
+      submitMs: o.submitMs,
       instants, span: { frames: [0, COUNT - 1], first: 0, outputs: instants.length },
       inTime: (k) => { kinds.push(k); return o.inTime ?? true },
       due: () => !(hanging && o.onHang === 'due') && (o.dueUntil === undefined || submits < o.dueUntil),
@@ -258,8 +261,16 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
     // a frame of the range given up that comes after the end goes nowhere
     late?.(FIRST + (o.hangAt ?? 0), rgba, KIND)
     rgba.destroy()
-    return { g, r, ranges, puts, rooms, given, abandoned, kinds, order, atRoom, alive: r.made.filter((x) => !x.destroyed) }
+    return { g, r, ranges, puts, rooms, given, abandoned, kinds, order, atRoom, submitMs, alive: r.made.filter((x) => !x.destroyed) }
   }
+
+  it('passes the live player’s shorter submission target without changing the readings', async () => {
+    const reference = await run({ edge: true })
+    const live = await run({ edge: true, submitMs: 12 })
+    expect(reference.submitMs).toBeUndefined()
+    expect(live.submitMs).toBe(12)
+    expect(live.g.entry).toEqual(reference.g.entry)
+  })
 
   // (the review of 8b, 1) the room asked BEFORE the attempt allocates anything: at the room, only the test's own RGBA
   // buffer is made, and neither the engine nor the card

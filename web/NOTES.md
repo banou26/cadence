@@ -6326,3 +6326,16 @@ fallback. Auto converted 241 attempts with 915 holds. Strict converted 179 and K
 comparisons on the same evidence. They do not count the shots a live scanner can finish in time.
 In the installed example a change of check, a reset and a replay all kept the same media element
 and video source. The test also seeks twice and checks fallback with no WebGPU.
+
+**GPU time during live playback.** The library requests a 12 ms target per submission of the final
+checks. The reference keeps 30 ms. Both still process every row. In six alternating Mac runs of the
+same synthetic 10-bit pans with a 6.8 s head start, the longest device times in the second check were
+72, 48 and 60 ms at the old target and 20, 22 and 34 ms at the new one. The player reported one drop
+in the first set and zero in the second. The extra submissions cost time. Neither set finished the
+second check before its shot started. Inserting a fixed 2 ms pause after every 14 ms of work slowed
+analysis further and still allowed long GPU submissions. That pause is absent from the library.
+
+In the installed build with the shorter target and an 18 s head start, the client received all 418
+outputs, transferred 394 and reported zero dropped frames out of 531. The first transfer after the
+14.014 s cut came at 14.019 s. These numbers describe this run only. Even with short submissions a
+busy machine can miss a deadline or drop a frame.

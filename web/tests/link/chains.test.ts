@@ -105,6 +105,24 @@ describe('a follow\'s rules on made-up pairs', () => {
     expect((await rigidOf(ops([[5, 8], [1, 2]]), pairs, [chain]))[0]!.rigid).toBe(true)
     expect((await rigidOf(ops([[5, 8], [49, 100]]), pairs, [chain]))[0]!.rigid).toBe(false)
   })
+  it('_rigid asks all chains together and assigns the readings in each chain’s state order', async () => {
+    const pairs = [0, 1, 2].map(() => ({ matrices: [T(0), T(5), T(9)], supports: [1, 0.01, 0.02] }))
+    const a = { states: new Map<number, State>([[1, 'move'], [0, 'hold']]), picks: new Map([[1, 1]]), regions: new Map<number, number>() }
+    const b = { states: new Map<number, State>([[1, 'move'], [2, 'move'], [0, 'hold']]), picks: new Map([[1, 2], [2, 2]]), regions: new Map<number, number>() }
+    const calls: number[][] = []
+    const ops: Ops<number> = {
+      ...scripted(50, () => []),
+      owned: async (asks) => {
+        calls.push(asks.map((x) => x.q))
+        return asks.map((x) => [x.hold ? 8 : x.others[0]?.[2] === 9 ? 6 : 7, 10])
+      },
+    }
+    expect(await rigidOf(ops, pairs, [])).toEqual([])
+    const result = await rigidOf(ops, pairs, [a, b])
+    expect(calls).toEqual([[1, 0, 1, 2, 0]])
+    expect(result.map((x) => x.rigid)).toEqual([false, true])
+    expect(result.map((x) => x.owned.map((o) => o.counts[0]))).toEqual([[6, 8], [7, 7, 8]])
+  })
   it('_agree: chains that move together on 80% of their common pairs follow one track, on 75% not', () => {
     const pairs = Array.from({ length: 5 }, () => ({ matrices: [T(0), T(5), T(9)], supports: [1, 0.01, 0.01] }))
     const ch = (ks: number[]) => ({ states: new Map(ks.map((_, q): [number, State] => [q, 'move'])), picks: new Map(ks.map((k, q): [number, number] => [q, k])), regions: new Map<number, number>() })

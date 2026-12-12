@@ -53,7 +53,7 @@ export type Ops<R> = {
   /** On a fast card, answer the current question and the possible next ones in the same read. Regions made
    * inside predict are temporary. Only the numerical answers survive the read. */
   ahead?: { room: () => number, ask: (now: Question<R>, predict: () => Question<R>[]) => Promise<Answer[]> }
-  /** _owned's counts of each state asked (one read-back) */
+  /** _owned's counts in order, with the card choosing its batch size. */
   owned: (asks: { q: number, own: Matrix, others: Matrix[], hold: boolean }[]) => Promise<[number, number][]>
   /** a follow ended: the regions of a chain kept are read back (one read-back), all it made on the card may go */
   settle: (kept: R[]) => Promise<void>
@@ -482,24 +482,27 @@ const medianOf = (xs: number[]) => {
 
 /** What estimate asks of a merged chain before it solves it: its support and, when that reaches SUPPORT, _rigid:
  * the median of _owned over its steps at least RATIO times the median over its holds (rigid when it never holds).
- * `others[q]`: the picks at q of the other chains, in their order. The shares of every state, one read-back. */
+ * `others[q]`: the picks at q of the other chains, in their order. All chains share one run of timed batches. */
 export const rigidOf = async <R>(ops: Ops<R>, pairs: LinkPair[], merged: Chain<R>[]) => {
-  const out: { support: number, rigid: boolean, owned: { q: number, value: number, counts: [number, number] }[] }[] = []
-  for (const chain of merged) {
+  const asks = merged.flatMap((chain) => {
     const others = (q: number) => merged.filter((c) => c !== chain && c.picks.has(q)).map((c) => pairs[q]!.matrices[c.picks.get(q)!]!)
     const moves = new Map([...chain.picks].map(([q, k]) => [q, shift(pairs[q]!.matrices[k]!)]))
-    const qs = [...chain.states.keys()]
-    const counts = await ops.owned(qs.map((q) => {
-      const state = chain.states.get(q)!
+    return [...chain.states].map(([q, state]) => {
       const own = state === MOVE ? pairs[q]!.matrices[chain.picks.get(q)!]! : motionOf(fit(moves, q).expected)
       return { q, own, others: others(q), hold: state === HOLD }
-    }))
-    const owned = qs.map((q, i) => ({ q, value: f32(counts[i]![0] / Math.max(counts[i]![1], 1)), counts: counts[i]! }))
+    })
+  })
+  const counts = asks.length ? await ops.owned(asks) : []
+  let next = 0
+  return merged.map((chain) => {
+    const owned = [...chain.states.keys()].map((q) => {
+      const pair = counts[next++]!
+      return { q, value: f32(pair[0] / Math.max(pair[1], 1)), counts: pair }
+    })
     const held = owned.filter((o) => chain.states.get(o.q) === HOLD).map((o) => o.value)
     const steps = owned.filter((o) => chain.states.get(o.q) !== HOLD).map((o) => o.value)
-    out.push({ support: supportOf(pairs, chain.picks), rigid: !held.length || medianOf(steps) >= REF.RATIO * medianOf(held), owned })
-  }
-  return out
+    return { support: supportOf(pairs, chain.picks), rigid: !held.length || medianOf(steps) >= REF.RATIO * medianOf(held), owned }
+  })
 }
 
 export { SIZE }

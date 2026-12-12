@@ -8,6 +8,18 @@ import { recorder } from '../render/recorder.ts'
 
 const cells = () => new Float32Array(32400)
 
+it('splits the ownership questions before the matrices of a busy pair exceed the buffer', async () => {
+  const r = recorder({ timestamps: true, rate: () => 1 })
+  const frame = storage(r.g.device, 16)
+  const card = await cardOn(r.g, [frame, frame], 0.02, cells)
+  const job = { q: 0, own: IDENTITY_MATRIX, others: Array.from({ length: 39 }, () => IDENTITY_MATRIX), hold: false }
+  expect(await card.owned(Array.from({ length: 33 }, () => job))).toHaveLength(33)
+  expect(card.stats.submits).toBe(3)
+  expect(card.stats.awaited).toBe(3)
+  card.destroy()
+  frame.destroy()
+})
+
 describe('strict sums for multiple pairs', () => {
   it.for(['fast', 'slow', 'no timestamps'])('keeps each sum separate and bounds the group on a %s card', async (kind) => {
     const r = recorder({ timestamps: kind !== 'no timestamps', rate: (label) => label === 'tracks strict' && kind === 'slow' ? 900 : 10 })

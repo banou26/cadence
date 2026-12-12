@@ -304,7 +304,12 @@ export const cardOn = async (g: Gpu, lum: GPUBuffer[], tau: number, decisive: (q
       let perReading = Infinity
       for (let first = 0; first < asks.length;) {
         let n = 1, sum = readings(asks[first]!)
-        while (first + n < asks.length && n < batch && (sum + readings(asks[first + n]!)) * perReading <= OWNED_AIM) sum += readings(asks[first + n++]!)
+        while (first + n < asks.length && n < batch) {
+          const more = sum + readings(asks[first + n]!)
+          if (cursor + more > MATS || more * perReading > OWNED_AIM) break
+          sum = more
+          n++
+        }
         const these = asks.slice(first, first + n)
         run('zero', [params({ slot: 0, count: SLOTS }), undefined, undefined, undefined, undefined, undefined, counts], 1)
         these.forEach((a, i) => {
@@ -317,7 +322,7 @@ export const cardOn = async (g: Gpu, lum: GPUBuffer[], tau: number, decisive: (q
         stats.lastGpu = -1
         const c = new Uint32Array(await flush([[counts, 0, these.length * 32]]))
         const ms = stats.lastGpu >= 0 ? stats.lastGpu : performance.now() - t0
-        perReading = Math.max(1e-3, ms / sum)
+        perReading = Math.max(first ? perReading : 0, Math.max(ms, STEP) / sum)
         stats.ownedLongest = Math.max(stats.ownedLongest, ms)
         these.forEach((_, i) => out.push([c[8 * i]!, c[8 * i + 1]!]))
         first += n

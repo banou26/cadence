@@ -42,10 +42,10 @@ const shadow = shadowAsked(location.search)
 // (flags1 F3) the setting "Wrong frames": the page's own values, kept across loads (never a policy); ?setting=<value> sets
 // the value for this load (the rig's runs) and is not kept
 const KEY = 'cadence-setting'
-const storage = (() => { try { return window.localStorage } catch { return undefined } })()
-let values: Values = loaded(storage?.getItem(KEY))
+const preference = () => { try { return localStorage.getItem(KEY) } catch { return null } }
+let values: Values = loaded(preference())
 const asked = params.get('setting')
-if (isValue(asked)) values = { ...values, value: asked }
+if (isValue(asked)) values = { ...values, value: asked, ...presetOf(asked) }
 const pick = $<HTMLSelectElement>('setting'), settingBox = $<HTMLLabelElement>('settingbox'), panel = $<HTMLDetailsElement>('each')
 const deep = $<HTMLInputElement>('deep'), fallback = $<HTMLInputElement>('fallback')
 $<HTMLSpanElement>('deepwords').textContent = DEEP_WORDS
@@ -282,7 +282,12 @@ const flip = () => {
   send({ type: 'play' })
 }
 toggle.onclick = flip
-document.onkeydown = (e) => { if (e.code === 'Space' && worker) { e.preventDefault(); flip() } }
+document.onkeydown = (e) => {
+  if (!worker || e.code !== 'Space' || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return
+  if (e.target instanceof Element && e.target.closest('input, select, button, summary')) return
+  e.preventDefault()
+  if (!e.repeat) flip()
+}
 bar.oninput = () => { dragging = true }
 volume.oninput = () => speaker?.volume(Number(volume.value))
 mute.onclick = () => {
@@ -304,21 +309,26 @@ const showPanel = () => {
 }
 // a change kept across loads and posted to the player, which decides every shot again and seeks to the play head
 const keep = () => {
-  try { storage?.setItem(KEY, stored(values)) } catch { /* a storage that refuses: the value holds for this load */ }
+  try { localStorage.setItem(KEY, stored(values)) } catch { /* The value holds for this load. */ }
   send({ type: 'setting', values })
 }
 pick.onchange = () => {
   const value = pick.value as Value
   values = { ...values, value, ...presetOf(value) }
+  if (value === 'each') panel.open = true
   showPanel()
   keep()
 }
 // touching the panel makes the value its own
 const touched = () => {
-  const d = Number(deep.value)
+  const d = deep.valueAsNumber
+  if (!Number.isInteger(d) || !deep.validity.valid) {
+    deep.value = String(values.deep)
+    return
+  }
   values = {
     value: 'each', acts: Object.fromEntries(CHECKS.map((c) => [c, acts[c].value as Act])) as Record<Check, Act>,
-    deep: Number.isInteger(d) && d >= 1 && d <= 32 ? d : values.deep, fallback: fallback.checked,
+    deep: d, fallback: fallback.checked,
   }
   deep.value = String(values.deep)
   pick.value = 'each'

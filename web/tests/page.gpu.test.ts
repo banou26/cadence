@@ -227,6 +227,47 @@ describe.skipIf(!have)('the owner\'s page where it cannot go on', () => {
     }
   })
 
+  it('the controls fit a narrow window and work by keyboard without storage', { timeout: 120_000 }, async () => {
+    const p = await open(() => {
+      Storage.prototype.getItem = Storage.prototype.setItem = () => { throw new Error('storage blocked') }
+    }, '&setting=keep')
+    try {
+      await p.setViewportSize({ width: 320, height: 720 })
+      const fits = async () => expect(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+      await fits()
+      await give(p, [realpathSync(`${GOLDEN}/ep.mkv`), READINGS])
+      await p.locator('#settingbox').waitFor()
+      expect(await p.locator('#setting').inputValue()).toBe('keep')
+      await p.locator('#each summary').press('Space')
+      expect(await p.locator('#fallback').isVisible()).toBe(true)
+      expect(await p.locator('#act-edge').inputValue()).toBe('keep')
+      expect(await p.locator('#fallback').isChecked()).toBe(false)
+      await p.locator('#fallback').press('Space')
+      expect(await p.locator('#fallback').isChecked()).toBe(true)
+      expect(await p.locator('#setting').inputValue()).toBe('each')
+      expect(await p.locator('#toggle').textContent()).toBe('Play')
+      expect(await planOf(p)).toEqual(want({ ...START, ...presetOf('keep'), value: 'each', fallback: true }))
+      for (const width of [320, 390, 768, 1024, 1280]) {
+        await p.setViewportSize({ width, height: 800 })
+        await fits()
+        expect(await p.locator('#seek').evaluate((el) => el.clientWidth)).toBeGreaterThanOrEqual(100)
+      }
+      await p.selectOption('#setting', 'whole')
+      await p.locator('#deep').fill('33')
+      await p.locator('#deep').press('Tab')
+      expect(await p.locator('#deep').inputValue()).toBe('8')
+      expect(await p.locator('#setting').inputValue()).toBe('whole')
+      await p.locator('#each summary').press('Space')
+      await p.selectOption('#setting', 'each')
+      expect(await p.locator('#fallback').isVisible()).toBe(true)
+      await p.click('#canvas')
+      await p.keyboard.press('Space')
+      expect(await p.locator('#toggle').textContent()).toBe('Pause')
+    } finally {
+      await p.close()
+    }
+  })
+
   // flags1 F3: the setting "Wrong frames" on the reference episode with its readings (tests/golden/record-ep-readings.json,
   // run 1908 under the default: shot 45 skips its outputs 44 and 59, 225.9 and 226.1 s into the film), switched while
   // the film plays: after each switch the shots as setting.ts decides them, the play's counts from the switch, late 0.

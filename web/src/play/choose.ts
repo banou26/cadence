@@ -8,7 +8,10 @@
 import { emptyOf } from '../analyse/store.ts'
 import { parse, stringify } from '../record/index.ts'
 
-export type Given = { name: string, text: string }
+/** A dropped record. Missing text means the browser could not read the file. */
+export type Given = { name: string, text: string | undefined }
+/** The chooser and the record reader must agree on which files to open as text. */
+export const isRecordFile = (name: string) => name.toLowerCase().endsWith('.json')
 export type Choice =
   | { video: undefined, say: string }
   | {
@@ -37,11 +40,15 @@ const nameOf = (text: string): { name: string } | { why: string } => {
 /** `files`: the names of the files given and the text of each .json among them; `known`, `oracles`: the records and the
  * reference's analyses the page carries. */
 export const choose = (names: string[], given: Given[], known: string[], oracles: string[]): Choice => {
-  const video = names.find((n) => !n.endsWith('.json'))
+  const video = names.find((n) => !isRecordFile(n))
   if (video === undefined) return { video, say: 'No video file among those given: choose the video itself (an .mkv), with its record if you have one.' }
   const unused: string[] = []
   const records: string[] = []
   for (const g of given) {
+    if (g.text === undefined) {
+      unused.push(`Could not read "${g.name}"`)
+      continue
+    }
     const n = nameOf(g.text)
     if ('why' in n) unused.push(`"${g.name}" is not used: ${n.why}`)
     else if (n.name !== video) unused.push(`"${g.name}" is not used: it is the record of "${n.name}", not of "${video}"`)

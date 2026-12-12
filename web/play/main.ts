@@ -3,7 +3,7 @@ import type { Act, Check } from '../src/gate/policy.ts'
 import type { Value, Values } from '../src/play/setting.ts'
 import type { In, Out } from '../src/play/worker.ts'
 
-import { choose } from '../src/play/choose.ts'
+import { choose, isRecordFile } from '../src/play/choose.ts'
 import { CHECKS } from '../src/gate/policy.ts'
 import { ACT_WORDS, CARRIED_SHOT, CHECK_WORDS, DEEP_WORDS, endedLine, exactLine, FALLBACK_WORDS, playLine, recordLine, sayOf, shadowAsked, webgpuMissing } from '../src/play/say.ts'
 import { isValue, loaded, presetOf, stored, WORDS } from '../src/play/setting.ts'
@@ -93,8 +93,11 @@ const soundText = (s: Extract<Out, { type: 'stats' }>['stats']) => {
   return `sound ${s.sound.codec} ${s.sound.rate / 1000} kHz leads the picture by ${s.lag.median} ms (99%: ${s.lag.p99}), underruns ${clock.underruns}`
 }
 
+let selection = 0
 const start = async (files: File[]) => {
-  const given = await Promise.all(files.filter((f) => f.name.endsWith('.json')).map(async (f) => ({ name: f.name, text: await f.text() })))
+  const request = ++selection
+  const given = await Promise.all(files.filter((f) => isRecordFile(f.name)).map(async (f) => ({ name: f.name, text: await f.text().catch(() => undefined) })))
+  if (request !== selection) return
   // a record given wins and stops the analysis; else the analyst makes it, from the oracle of the file; else a known one;
   // neither: the original, every frame at its own time (the player makes a record that converts nothing)
   const choice = choose(files.map((f) => f.name), given, known, oracles)
@@ -103,6 +106,7 @@ const start = async (files: File[]) => {
   const { oracle, record } = choice
   // no WebGPU here (Firefox on Linux by default), or no adapter: one plain sentence, and nothing started
   const missing = await webgpuMissing((navigator as { gpu?: GPU }).gpu, power)
+  if (request !== selection) return
   if (missing) return void (say.textContent = missing)
   unused = choice.unused.map((u) => `${u}; `).join('')
   plainWhy = choice.plain
@@ -116,6 +120,11 @@ const start = async (files: File[]) => {
   worker?.terminate()
   analyst?.terminate()
   analyst = analysis = analysisOff = undefined
+  settingBox.hidden = panel.hidden = true
+  panel.open = false
+  time.textContent = numbers.textContent = ''
+  restarts = 0
+  dragging = false
   drawTicks([])
   head = { ms: 0, playing: false, late: 0 }
   void speaker?.close()
@@ -127,8 +136,10 @@ const start = async (files: File[]) => {
   const old = $<HTMLCanvasElement>('canvas'), fresh = old.cloneNode() as HTMLCanvasElement
   old.replaceWith(fresh)
   const canvas = fresh.transferControlToOffscreen()
-  worker = new Worker(new URL('../src/play/worker-entry.ts', import.meta.url), { type: 'module' })
-  worker.onmessage = (event: MessageEvent<Out>) => {
+  const current = new Worker(new URL('../src/play/worker-entry.ts', import.meta.url), { type: 'module' })
+  worker = current
+  current.onmessage = (event: MessageEvent<Out>) => {
+    if (current !== worker) return
     const m = event.data
     // the file's index, read by the player: the analyst walks no index of its own
     if (m.type === 'index') analyst?.postMessage({ type: 'index', index: m.index } satisfies AIn)
@@ -145,13 +156,17 @@ const start = async (files: File[]) => {
       pick.value = m.value
       panel.hidden = !m.choices.includes('each')
       showPanel()
-      void soundFor(send, m.sound, { volume: Number(volume.value), sink }).then((s) => {
+      // A worklet can finish loading after another file has replaced this worker.
+      const post = (message: In, transfer?: Transferable[]) => { if (current === worker) send(message, transfer) }
+      void soundFor(post, m.sound, { volume: Number(volume.value), sink }).then((s) => {
+        if (current !== worker) return void s?.close()
         speaker = s
+        speaker?.volume(Number(volume.value))
         speaker?.mute(muted)
         // with the person's activation from an earlier click the context runs from the start: held until Play (band1)
         if (playing) void speaker?.resume()
         else void speaker?.suspend()
-      }, (error: unknown) => { soundWhy = String(error) })
+      }, (error: unknown) => { if (current === worker) soundWhy = String(error) })
     }
     if (m.type === 'error') {
       // what went wrong, in one plain sentence; the workers are ended (nothing more comes from them)
@@ -201,6 +216,7 @@ const start = async (files: File[]) => {
     analyst = new Worker(new URL('../src/analyse/worker-entry.ts', import.meta.url), { type: 'module' })
     analyst.postMessage({ type: 'yield', port: channel.port2 } satisfies AIn, [channel.port2])
     analyst.onmessage = (event: MessageEvent<AOut>) => {
+      if (current !== worker) return
       const m = event.data
       if (m.type === 'entry') send({ type: 'entry', shot: m.shot })
       // the store has answered, its entries sent: the player may make its first pictures

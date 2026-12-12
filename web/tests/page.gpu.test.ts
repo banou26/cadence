@@ -123,6 +123,31 @@ describe.skipIf(!have)('the owner\'s page where it cannot go on', () => {
     }
   })
 
+  it('finishing a slow record read cannot close the next film', { timeout: 120_000 }, async () => {
+    const p = await open()
+    try {
+      await p.evaluate(() => {
+        File.prototype.text = function () {
+          return this.name === 'slow.json'
+            ? new Promise((resolve) => window.addEventListener('finish', () => resolve('{}'), { once: true }))
+            : Blob.prototype.text.call(this)
+        }
+        const files = new DataTransfer()
+        for (const name of ['old.mkv', 'slow.json']) files.items.add(new File([], name))
+        document.dispatchEvent(new DragEvent('drop', { dataTransfer: files }))
+      })
+      await give(p, [realpathSync(`${GOLDEN}/ep.mkv`), READINGS])
+      await p.locator('#settingbox').waitFor()
+      await p.evaluate(() => window.dispatchEvent(new Event('finish')))
+      await p.waitForTimeout(500)
+      expect(await p.locator('#settingbox').isVisible()).toBe(true)
+      expect(await p.evaluate(() => (window as unknown as { workers: { ended: () => number } }).workers.ended())).toBe(0)
+      expect(await running(p)).toBe(1)
+    } finally {
+      await p.close()
+    }
+  })
+
   // a video the browser's decoder refuses, made for real: H.264 High 10 (`ffmpeg -f lavfi -i testsrc2=size=640x360:rate=
   // 24000/1001 -t 3 -c:v libx264 -pix_fmt yuv420p10le -profile:v high10 hi10.mkv`, in $CADENCE_GOLDEN)
   it.skipIf(!existsSync(join(GOLDEN, 'hi10.mkv')))('a video the browser cannot decode: one plain sentence, no worker left, another file plays after', { timeout: 180_000 }, async () => {

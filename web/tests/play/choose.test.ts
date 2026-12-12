@@ -34,6 +34,19 @@ describe('what the page plays', () => {
     expect(c.video === ep && c.oracle).toBeUndefined()
   })
 
+  it('a record with an uppercase extension is never chosen as the video', () => {
+    const c = choose(['r.JSON', ep], [json('r.JSON', recordEp)], [], oracles)
+    expect(c.video).toBe(ep)
+    expect(c.video === ep && c.record).toBe(recordEp)
+  })
+
+  it('an unreadable record leaves the other files usable and says which one failed', () => {
+    const c = choose([ep, 'bad.json', 'good.json'], [{ name: 'bad.json', text: undefined }, json('good.json', recordEp)], [], oracles)
+    if (c.video === undefined) throw new Error('no video')
+    expect(c.record).toBe(recordEp)
+    expect(c.unused).toEqual(['Could not read "bad.json"'])
+  })
+
   it('a file with no oracle: a record the page knows of its name', () => {
     const c = choose([ys], [], known, oracles)
     expect(c.video === ys && c.record).toBe(recordYs)

@@ -153,9 +153,9 @@ export const player = async (o: Options) => {
   // it was drawn at this refresh, the media ms its picture was finished at]
   const screens: { first: number[][], last: number[][] } = { first: [], last: [] }
   let second = { at: 0, played: 0, read: 0, copy: 0, check: 0, decode: 0, upload: 0, make: 0, gpu: 0, wait: 0, least: Infinity }
-  // per start or seek: the time to its first picture and to the clock let go, and that picture (its codes read back
-  // once shown, for a check against the source)
-  const seeks: { to: number, at: number, first?: number, ready?: number, picture?: { k0: number, k1: number, frame?: number, shot: number }, codes?: Promise<ArrayBuffer>, moved?: { sound: number, picture: number, after: number, sample?: number } }[] = []
+  const seeks: { to: number, at: number, first?: number, ready?: number, picture?: { k0: number, k1: number, frame?: number, shot: number }, moved?: { sound: number, picture: number, after: number, sample?: number } }[] = []
+  // The rig can inspect the current seek's first picture. Keeping it in the history would retain 8 MB per seek.
+  let peek: { codes?: Promise<ArrayBuffer> } | undefined
   let userPaused = true
   let closed = false
   let ended = false
@@ -394,7 +394,7 @@ export const player = async (o: Options) => {
       if (s && s.first === undefined) {
         s.first = performance.now() - s.at
         s.picture = { k0: p.k0, k1: p.k1, frame: p.frame, shot: p.shot }
-        s.codes = sub.readBack(tally(), [[ring[p.slot]!, W * H * 4]])
+        if (peek) peek.codes = sub.readBack(tally(), [[ring[p.slot]!, W * H * 4]])
       }
     }
     if (buffering && ready(q)) {
@@ -411,7 +411,8 @@ export const player = async (o: Options) => {
   }
 
   // a seek, or (`of`) a switch of the setting: its shots rebuilt and the counts started again (src/play/queue.ts switchTo)
-  const seekTo = (to: number, of?: (s: Shot) => Shot) => {
+  const seekTo = (to: number, of?: (s: Shot) => Shot, inspect = false) => {
+    peek = inspect ? {} : undefined
     dueBefore = of ? 0 : dueBefore + dueNow()
     clock.hold()
     clock.set(to)
@@ -517,7 +518,8 @@ export const player = async (o: Options) => {
   return {
     play: () => { userPaused = false; if (!buffering) clock.run() },
     pause: () => { userPaused = true; clock.hold() },
-    seek: seekTo,
+    /** Seek to media time in ms. Only the rig asks to inspect the first picture, via `peek`. */
+    seek: (to: number, inspect = false) => seekTo(to, undefined, inspect),
     /** an entry of a record that grows (src/play/queue.ts `enter`) */
     enter: (s: Shot) => {
       const as = enter(q, s, play.of)
@@ -543,10 +545,10 @@ export const player = async (o: Options) => {
     stats,
     settled,
     shot: (i: number) => ({ ...t.shots[i]!, count: q.counts.get(i) }),
-    /** the first picture shown after start or seek `i`, its codes */
+    /** The first picture of the current seek `i`, only when inspection was requested. */
     peek: async (i: number) => {
       const s = seeks[i]
-      return s?.codes && s.picture ? { codes: await s.codes, picture: s.picture } : undefined
+      return i === seeks.length - 1 && peek?.codes && s?.picture ? { codes: await peek.codes, picture: s.picture } : undefined
     },
     perShot: () => [...q.counts.entries()].map(([i, c]) => ({ shot: i, ...c })),
     /** why the device was lost, once it is (never when closed) */

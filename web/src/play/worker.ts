@@ -27,7 +27,7 @@ export type In =
   /** ahead2: the analyst's end of a channel between the two workers: the player tells it when to hold (posted before
    * `open`; src/analyse/yield.ts) */
   | { type: 'yield', port: MessagePort }
-  | { type: 'play' } | { type: 'pause' } | { type: 'seek', ms: number } | { type: 'stats', id: number } | { type: 'close', id: number }
+  | { type: 'play' } | { type: 'pause' } | { type: 'seek', ms: number, inspect?: boolean } | { type: 'stats', id: number } | { type: 'close', id: number }
   | { type: 'peek', seek: number } | { type: 'lose' }
   /** an entry of the record the analyst grows (src/analyse): taken where the producer has not reached its frames */
   | { type: 'entry', shot: Shot }
@@ -156,7 +156,7 @@ export const serve = (post: (m: Out, transfer?: Transferable[]) => void) => {
       else if (m.type === 'canvas') canvasGiven?.(m.canvas)
       else if (m.type === 'speaker') { port = m.port; p?.attachSound(port) }
       else if (m.type === 'heard') { heard = m.heard; p?.heard(heard) }
-      else if (m.type === 'seek') p?.seek(m.ms)
+      else if (m.type === 'seek') p?.seek(m.ms, m.inspect)
       else if (m.type === 'setting') { values = m.values; p?.set(m.values) }
       else if (m.type === 'plan') post({ type: 'plan', id: m.id, plan: p?.plan() ?? [] })
       else if (m.type === 'stats') {

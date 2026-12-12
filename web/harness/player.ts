@@ -233,7 +233,7 @@ export const playRun = async (plan: PlayPlan) => {
     } else if (plan.seeks) {
       const truth = await truthOf(plan.truth ?? 'ep-all')
       for (const to of plan.seeks) {
-        c.send({ type: 'seek', ms: to })
+        c.send({ type: 'seek', ms: to, inspect: true })
         const n = (await c.ask<Stats>({ type: 'stats' })).stats.seeks.length
         let s
         for (;;) {

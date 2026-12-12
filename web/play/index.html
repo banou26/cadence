@@ -11,7 +11,11 @@
       #drop { border: 2px dashed var(--dim); padding: clamp(16px, 4vw, 32px); text-align: center; border-radius: 8px; }
       #drop.over { border-color: var(--fg); }
       #file, select { max-width: 100%; }
+      #file { margin-top: 12px; }
       #say, #numbers { overflow-wrap: anywhere; }
+      #say:not(:empty) { margin: 12px 0; }
+      .filebar { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
+      #filename { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
       canvas { display: block; width: 100%; aspect-ratio: 16 / 9; background: #000; }
       .bar, .sound, #settingbox:not([hidden]) { display: flex; align-items: center; gap: 8px; }
       .bar { flex-wrap: wrap; margin: 12px 0; }
@@ -37,9 +41,11 @@
   </head>
   <body>
     <main>
-      <div id="drop">Choose or drop the episode's video file (its record is found by the file's name, or drop its record .json with it; a file with neither plays as the original)<br /><span id="say"></span><br />
+      <div id="drop"><label for="file">Choose an episode (.mkv) or drop it here. You can include its Cadence record (.json).</label><br />
         <input id="file" type="file" multiple accept=".mkv,.json,video/*,application/json" /></div>
+      <div id="say" role="status"></div>
       <div id="player" hidden>
+        <div class="filebar"><span id="filename"></span><button id="open">Open another video</button></div>
         <canvas id="canvas" width="1920" height="1080"></canvas>
         <div class="bar"><button id="toggle">Play</button><span class="seekbox"><input id="seek" type="range" min="0" max="1" step="any" value="0" aria-label="Seek" disabled /><canvas id="ticks" aria-label="The cuts: the reference's above, those the tab found below"></canvas></span><span id="time"></span>
           <span class="sound"><button id="mute" aria-pressed="false">Mute</button><input id="volume" type="range" min="0" max="1" step="0.01" value="1" aria-label="Volume" /></span>

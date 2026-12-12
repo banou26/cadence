@@ -143,6 +143,19 @@ describe.skipIf(!have)('the owner\'s page where it cannot go on', () => {
       expect(await p.locator('#settingbox').isVisible()).toBe(true)
       expect(await p.evaluate(() => (window as unknown as { workers: { ended: () => number } }).workers.ended())).toBe(0)
       expect(await running(p)).toBe(1)
+      const chooser = p.waitForEvent('filechooser')
+      await p.click('#open')
+      await (await chooser).setFiles(READINGS)
+      expect(await until(p, '#say', /No video file/)).toMatch(/No video file/)
+      expect(await p.locator('#say').isVisible()).toBe(true)
+      expect(await p.locator('#player').isVisible()).toBe(true)
+      expect(await running(p)).toBe(1)
+      await give(p, [realpathSync(`${GOLDEN}/ep.mkv`), READINGS])
+      await expect.poll(() => p.evaluate(() => (window as unknown as { workers: { ended: () => number } }).workers.ended())).toBe(1)
+      await p.locator('#settingbox').waitFor()
+      expect(await p.locator('#say').textContent()).toBe('')
+      expect(await p.locator('#filename').textContent()).toBe(readings.media.name)
+      expect(await running(p)).toBe(1)
     } finally {
       await p.close()
     }
@@ -180,6 +193,9 @@ describe.skipIf(!have)('the owner\'s page where it cannot go on', () => {
       const [now, all] = time.split(' / ')
       expect(now).toBe(all)
       expect(await p.locator('#toggle').textContent()).toBe('Play')
+      await p.click('#toggle')
+      expect(await until(p, '#time', /^0:0[1-9] \/ /, 15_000)).toMatch(/^0:0[1-9] \/ /)
+      expect(await p.locator('#toggle').textContent()).toBe('Pause')
     } finally {
       await p.close()
     }

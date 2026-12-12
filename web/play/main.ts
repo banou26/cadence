@@ -61,7 +61,7 @@ let analysis: Extract<AOut, { type: 'stats' }>['stats'] | undefined
 let analysisOff: string | undefined
 let head = { ms: 0, playing: false, late: 0 }
 setInterval(() => analyst?.postMessage({ type: 'head', ...head } satisfies AIn), 500)
-let duration = 1, playing = false, dragging = false, restarts = 0
+let duration = 1, playing = false, dragging = false, atEnd = false, restarts = 0
 let speaker: Awaited<ReturnType<typeof soundFor>>
 let soundWhy: string | undefined
 let muted = false
@@ -104,6 +104,9 @@ const start = async (files: File[]) => {
   const missing = await webgpuMissing((navigator as { gpu?: GPU }).gpu, power)
   if (request !== selection) return
   if (missing) return void (say.textContent = missing)
+  say.textContent = ''
+  const filename = $<HTMLSpanElement>('filename')
+  filename.textContent = filename.title = video.name
   unused = choice.unused.map((u) => `${u}; `).join('')
   plainWhy = choice.plain
   // (a record that cannot be read is said by the player's worker, in its sentence)
@@ -120,7 +123,7 @@ const start = async (files: File[]) => {
   panel.open = false
   time.textContent = numbers.textContent = ''
   restarts = 0
-  dragging = false
+  dragging = atEnd = false
   drawTicks([])
   head = { ms: 0, playing: false, late: 0 }
   void speaker?.close()
@@ -189,7 +192,9 @@ const start = async (files: File[]) => {
       const s = m.stats, tt = s.totals
       // the film's end (band1): paused there, the button says Play again, and the time goes no further than its length
       // (the player's clock runs on after its last picture)
-      if (s.ended && s.media >= duration && playing) flip()
+      const ended = s.ended && s.media >= duration
+      if (ended && !atEnd && playing && s.playing) flip()
+      atEnd = ended
       const media = Math.min(s.media, duration)
       head = { ms: media, playing: s.playing && playing, late: s.lateAll }
       if (!dragging) bar.value = String(media)
@@ -270,10 +275,16 @@ const drawTicks = (cuts: number[]) => {
 // the rig's runs read the analyst's last numbers here (its seeks, its counts): nothing on the page uses it
 ;(globalThis as { cadencePage?: unknown }).cadencePage = { analysis: () => analysis, plan: () => planOf() }
 
-input.onchange = () => void start([...(input.files ?? [])])
+$<HTMLButtonElement>('open').onclick = () => input.click()
+const chosen = () => {
+  const files = [...(input.files ?? [])]
+  input.value = ''
+  if (files.length) void start(files)
+}
+input.onchange = chosen
 // a file chosen before this script ran (a cold dev server takes seconds to hand it over) fired its change with no one
 // listening: it is taken now (wire1; the lead's click test met a page that said nothing for ever)
-if (input.files?.length) void start([...input.files])
+if (input.files?.length) chosen()
 // a file dropped anywhere on the page is taken (the browser would otherwise open it in place of the page)
 document.ondragover = (e) => { e.preventDefault(); drop.classList.add('over') }
 document.ondragleave = () => drop.classList.remove('over')
@@ -291,6 +302,7 @@ const flip = () => {
   }
   // the context resumed in the click itself (the browser's rule)
   void speaker?.resume()
+  if (atEnd) send({ type: 'seek', ms: 0 })
   send({ type: 'play' })
 }
 toggle.onclick = flip
@@ -309,7 +321,7 @@ mute.onclick = () => {
   mute.setAttribute('aria-pressed', String(muted))
 }
 bar.onchange = () => {
-  dragging = false
+  dragging = atEnd = false
   send({ type: 'seek', ms: Number(bar.value) })
 }
 

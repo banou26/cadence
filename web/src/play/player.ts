@@ -7,7 +7,7 @@ import type { Bytes, Index } from './mkv.ts'
 import type { Clock } from './clock.ts'
 import type { Job, Now, Picture, Queue, Tune } from './queue.ts'
 import type { Power } from '../device.ts'
-import type { Kind } from '../source/index.ts'
+import type { Feed, FrameSource, Kind } from '../source/index.ts'
 import type { Moved } from '../render/host.ts'
 import type { Shot } from '../record/index.ts'
 import type { SoundClock } from './clock.ts'
@@ -37,6 +37,8 @@ import { trackOf } from './track.ts'
 export type Options = {
   bytes: Bytes
   record: string
+  /** Stops opening a player its worker has closed. An open player has its own close. */
+  signal?: AbortSignal
   /** the file's index, read already (a file played with no record: its record was made from it) */
   index?: Index
   canvas?: OffscreenCanvas
@@ -68,32 +70,59 @@ const r3 = (x: number) => Math.round(x * 1000) / 1000
 /** The index of the video alone: what another reader of the file's pictures needs (its blocks, codec and size). */
 export const videoIndex = (x: Index): Index => ({ codec: x.codec, priv: x.priv, width: x.width, height: x.height, blocks: x.blocks, scale: x.scale, audio: [] })
 
+const prepare = async (o: Options, feed: Feed, base: number, slots: number, uploaded: (k: Kind, ms: number) => void) => {
+  o.signal?.throwIfAborted()
+  const g = await open(o.power ?? 'default')
+  const { device } = g
+  let d: Awaited<ReturnType<typeof drawer>> | undefined, src: FrameSource | undefined
+  let released = false
+  const release = () => {
+    if (!released) device.destroy()
+    released = true
+  }
+  o.signal?.addEventListener('abort', release, { once: true })
+  try {
+    o.signal?.throwIfAborted()
+    const e = await engine(g, 'tab')
+    o.signal?.throwIfAborted()
+    d = o.canvas ? await drawer(g, o.canvas) : undefined
+    o.signal?.throwIfAborted()
+    const sub = submitter(g, pacer())
+    const ring = Array.from({ length: slots }, () => e.buffer(W * H * 4))
+    src = await frameSource(g, feed, {
+      luma: false,
+      into: (n, rgba, _row, k) => {
+        const u0 = performance.now()
+        e.put(n - base, rgba)
+        uploaded(k, performance.now() - u0)
+      },
+    })
+    o.signal?.throwIfAborted()
+    return { g, device, e, d, src, sub, ring }
+  } catch (error) {
+    src?.close()
+    d?.unconfigure()
+    release()
+    throw error
+  } finally {
+    o.signal?.removeEventListener('abort', release)
+  }
+}
+
+/** Open the file and check its codec before allocating the renderer. The caller closes the returned player. */
 export const player = async (o: Options) => {
+  o.signal?.throwIfAborted()
   const record = parse(o.record)
   // (flags1 F3) what plays: the record's shots under the page's values; a file with no record has none to choose
   const plain = o.index !== undefined
   let play = playOf(record, o.values ?? START)
   const t = timelineOf({ ...record, shots: play.shots })
-  const g = await open(o.power ?? 'default')
-  const { device } = g
-  const e = await engine(g, 'tab')
-  const d = o.canvas ? await drawer(g, o.canvas) : undefined
   const feed = await feedOfMkv(o.bytes, record.fpsIn, o.accel ?? 'prefer-hardware', (x) => o.progress?.('index', x), o.index)
+  o.signal?.throwIfAborted()
   o.indexed?.(videoIndex(feed.index))
   // a video this browser's decoder refuses (HEVC with no hardware decoder): said at once, not as frames that never come
   if (!(await VideoDecoder.isConfigSupported(feed.config).catch(() => undefined))?.supported) throw new Error(`codec: ${feed.config.codec}, which this browser's video decoder refuses`)
   const base = record.media.first
-  let kind: Kind | undefined
-  let upload = 0
-  const src = await frameSource(g, feed, {
-    luma: false,
-    into: (n, rgba, _row, k) => {
-      const u0 = performance.now()
-      e.put(n - base, rgba)
-      upload += performance.now() - u0
-      kind = k
-    },
-  })
   const q: Queue = queueOf(t, o.tune)
   // a capture's clock runs at `rate` of real time (every picture read back before it is due); the queue's costs are
   // then its media time, so that it decides as in play
@@ -113,11 +142,15 @@ export const player = async (o: Options) => {
   let out: SoundOut | undefined
   let buffering = true
   const now = (): Now => ({ now: clock.now(), playing: clock.running(), buffering })
-  const sub = submitter(g, pacer())
+  let kind: Kind | undefined
+  let upload = 0
+  const { g, device, e, d, src, sub, ring } = await prepare(o, feed, base, q.tune.slots, (k, ms) => {
+    kind = k
+    upload += ms
+  })
   // the submits' own times, summed as they come (a tally kept for the whole run would grow with every submit)
   const gpuBy: Record<string, number> = {}
   const submitted = { count: 0, longest: 0, longestGpu: 0, over100: 0, worst: [] as (string | number)[][] }
-  const ring = Array.from({ length: q.tune.slots }, () => e.buffer(W * H * 4))
   const moved = new Map<number, Moved>()
   // by the shot's first frame: a record that grows splits its gaps, and the timeline's indices after them move
   const movedOf = (i: number) => {

@@ -71,12 +71,14 @@ const capture = (label: string) => async (pic: Picture, codes: ArrayBuffer) => {
 export const HOLD = 15_000
 
 export const serve = (post: (m: Out, transfer?: Transferable[]) => void) => {
+  const controller = new AbortController()
+  const { signal } = controller
   let p: Player | undefined
   let timer: ReturnType<typeof setInterval> | undefined
   // what the viewer asked for before the player was open, or before a lost device's player was started again
   let playing = false
   let rebuilt = 0
-  let canvasGiven: ((c: OffscreenCanvas) => void) | undefined
+  let canvasGiven: ((c?: OffscreenCanvas) => void) | undefined
   // the sound's port and what the page heard last: a player started again after a lost device takes them too
   let port: MessagePort | undefined
   let heard: Heard | undefined
@@ -85,8 +87,18 @@ export const serve = (post: (m: Out, transfer?: Transferable[]) => void) => {
   // the index told once (a player started again after a lost device reads it again)
   let told = false
   // the analyst's store answered (or it is not coming): the producer may start
-  let known: () => void = () => undefined
-  const answered = new Promise<void>((r) => { known = r })
+  const answered = Promise.withResolvers<void>()
+  let waiting = true
+  let hold: ReturnType<typeof setTimeout> | undefined
+  const known = () => {
+    waiting = false
+    clearTimeout(hold)
+    answered.resolve()
+  }
+  const waitForStore = () => {
+    if (waiting) hold ??= setTimeout(known, HOLD)
+    return answered.promise
+  }
   // the analyst's port, when one runs beside: { hold, late } the moment the player's answer changes
   let analyst: MessagePort | undefined
   // the page's values of the setting: a player started again after a lost device plays under them too
@@ -103,20 +115,29 @@ export const serve = (post: (m: Out, transfer?: Transferable[]) => void) => {
   let plain: { record: string, index: Index } | undefined
   const start = async (m: Extract<In, { type: 'open' }>, bytes: Bytes, at?: number) => {
     const given = entries.length
+    const progress = (what: string, done: number) => {
+      signal.throwIfAborted()
+      post({ type: 'progress', what, done })
+    }
     if (!m.record && !plain) {
-      const index = await indexOf(bytes, (done) => post({ type: 'progress', what: 'index', done }))
+      const index = await indexOf(bytes, (done) => progress('index', done))
+      signal.throwIfAborted()
       plain = { record: stringify(plainOf(index, m.file?.name ?? m.url ?? 'file')), index }
     }
     const opening = values
     const q = await player({
       bytes, record: grown(m.record ?? plain!.record), ...(plain && { index: plain.index }), canvas: m.canvas, power: m.power, tune: m.tune,
       capture: m.capture && { from: m.capture.from, to: m.capture.to, take: capture(m.capture.label) },
-      progress: (what, done) => post({ type: 'progress', what, done }), rate: m.rate,
+      signal, progress, rate: m.rate,
       indexed: (index) => { if (!told) { told = true; post({ type: 'index', index }) } },
-      ...(m.hold && { before: Promise.race([answered, new Promise((r) => setTimeout(r, HOLD))]) }),
+      ...(m.hold && { before: waitForStore() }),
       ...(analyst && { hold: (hold: boolean, late: number) => analyst?.postMessage({ hold, late }), yields: m.yields }),
       values: opening,
     })
+    if (signal.aborted) {
+      await q.close()
+      return
+    }
     // the entries that came while it opened
     for (const e of entries.slice(given)) q.enter(e)
     if (at !== undefined) q.seek(at)
@@ -126,27 +147,33 @@ export const serve = (post: (m: Out, transfer?: Transferable[]) => void) => {
     if (playing) q.play()
     p = q
     void q.lost.then(async (why) => {
-      if (!why || p !== q) return
+      if (!why || signal.aborted || p !== q) return
       const media = q.stats().media
       post({ type: 'lost', why, at: media })
       rebuilt++
       p = undefined
       // not awaited: a read on the lost GPU process may never end
       void q.close().catch(() => undefined)
-      const canvas = m.canvas && await new Promise<OffscreenCanvas>((r) => { canvasGiven = r })
+      const canvas = m.canvas && await new Promise<OffscreenCanvas | undefined>((r) => { canvasGiven = r })
+      canvasGiven = undefined
+      if (signal.aborted) return
       // a player that cannot be started again after a lost device (Chrome gives no adapter after a second crash of its GPU
       // process): said as the lost GPU it is (follow1: it read "Error: no adapter for default" in the page's line)
-      await start({ ...m, canvas }, bytes, media).catch((error: unknown) =>
-        post({ type: 'error', message: `GPU lost and not started again: ${error instanceof Error ? error.message : String(error)}` }))
+      await start({ ...m, canvas }, bytes, media).catch((error: unknown) => {
+        if (!signal.aborted) post({ type: 'error', message: `GPU lost and not started again: ${error instanceof Error ? error.message : String(error)}` })
+      })
     })
     return q
   }
   return async (m: In) => {
+    if (signal.aborted && m.type !== 'close') return
     try {
       if (m.type === 'open') {
         const bytes = m.file ? fileBytes(m.file) : await urlBytes(m.url!)
+        if (signal.aborted) return
         values ??= m.values
         const q = await start(m, bytes)
+        if (!q || signal.aborted) return
         post({ type: 'opened', duration: q.duration, outputs: q.timeline.shots.at(-1)!.first + q.timeline.shots.at(-1)!.outputs, info: q.stats().info, sound: q.sound, choices: q.choices, value: q.values().value })
         timer = setInterval(() => { if (p) post({ type: 'stats', stats: p.stats(), rebuilt }) }, m.every ?? 500)
       } else if (m.type === 'play') { playing = true; p?.play() }
@@ -163,20 +190,27 @@ export const serve = (post: (m: Out, transfer?: Transferable[]) => void) => {
       else if (m.type === 'plan') post({ type: 'plan', id: m.id, plan: p?.plan() ?? [] })
       else if (m.type === 'stats') {
         // while a lost device's player is started again, the answer waits for the new one
-        for (let i = 0; !p && i < 600; i++) await new Promise((r) => setTimeout(r, 50))
+        for (let i = 0; !p && !signal.aborted && i < 600; i++) await new Promise((r) => setTimeout(r, 50))
+        if (signal.aborted) return
         const q = p!
-        post({ type: 'stats', id: m.id, stats: q.stats(), settled: await q.settled(), perShot: q.perShot(), rebuilt })
+        const stats = q.stats(), settled = await q.settled()
+        if (!signal.aborted) post({ type: 'stats', id: m.id, stats, settled, perShot: q.perShot(), rebuilt })
       }
       else if (m.type === 'peek') {
         const got = await p!.peek(m.seek)
+        if (signal.aborted) return
         post({ type: 'peeked', ...got }, got ? [got.codes] : [])
       } else if (m.type === 'close') {
+        controller.abort()
+        known()
+        canvasGiven?.()
         if (timer) clearInterval(timer)
         await p?.close()
         p = undefined
         post({ type: 'closed', id: m.id })
       }
     } catch (error) {
+      if (signal.aborted && m.type !== 'close') return
       post({ type: 'error', message: error instanceof Error ? `${error.message}\n${error.stack}` : String(error) })
     }
   }

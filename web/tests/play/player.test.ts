@@ -15,20 +15,30 @@ const output = vi.fn((_plan: Plan) => undefined)
 const range = vi.fn(async () => ({ verdict: 'frames', ms: stages() }))
 const closeSource = vi.fn()
 const destroyDevice = vi.fn()
+const openDevice = vi.fn()
+const building = vi.fn(async () => {})
+const unconfigure = vi.fn()
 let loss: ReturnType<typeof Promise.withResolvers<GPUDeviceLostInfo>>
 const nothing = () => undefined
 vi.mock('../../src/device.ts', () => ({
-  open: async () => ({
-    device: { lost: loss.promise, queue: { onSubmittedWorkDone: async () => {} }, destroy: destroyDevice },
-    uncaptured: [],
-  }),
+  open: async () => {
+    openDevice()
+    return {
+      device: { lost: loss.promise, queue: { onSubmittedWorkDone: async () => {} }, destroy: destroyDevice },
+      uncaptured: [],
+    }
+  },
 }))
 vi.mock('../../src/play/mkv.ts', () => ({
   fileBytes: () => ({ size: 0 }),
   feedOfMkv: async () => ({ config: {}, index: { audio: [] } }),
 }))
 vi.mock('../../src/render/index.ts', () => ({
-  engine: async () => ({ buffer: () => ({ destroy: nothing }), prepare: nothing, repeated: nothing, output, destroy: nothing }),
+  engine: async () => {
+    await building()
+    return { buffer: () => ({ destroy: nothing }), prepare: nothing, repeated: nothing, output, destroy: nothing }
+  },
+  drawer: async () => ({ unconfigure }),
 }))
 vi.mock('../../src/source/index.ts', () => ({
   frameSource: async () => ({ range, close: closeSource }),
@@ -45,6 +55,9 @@ beforeEach(() => {
   range.mockReset()
   closeSource.mockReset()
   destroyDevice.mockReset()
+  openDevice.mockReset()
+  building.mockReset()
+  unconfigure.mockReset()
   loss = Promise.withResolvers<GPUDeviceLostInfo>()
   vi.stubGlobal('VideoDecoder', { isConfigSupported: async () => ({ supported: true }) })
   vi.stubGlobal('requestAnimationFrame', (f: () => void) => { tick = f })
@@ -162,6 +175,72 @@ it('a seek back after the last picture clears the end flag', async () => {
   } finally {
     await p.close()
   }
+})
+
+it('rejects an unsupported codec before reserving a device for the film', async () => {
+  vi.stubGlobal('VideoDecoder', { isConfigSupported: async () => ({ supported: false }) })
+  await expect(open()).rejects.toThrow('video decoder refuses')
+  expect(openDevice).not.toHaveBeenCalled()
+})
+
+it.for([true, false])('closing during the codec check never reopens or reports a stale error (supported %s)', async (supported) => {
+  const entered = Promise.withResolvers<void>()
+  const support = Promise.withResolvers<{ supported: boolean }>()
+  vi.stubGlobal('VideoDecoder', { isConfigSupported: () => { entered.resolve(); return support.promise } })
+  const messages: Out[] = []
+  const handle = serve((m) => { messages.push(m) })
+  const opening = handle({ type: 'open', file: new File([], 'ep.mkv'), record: recordText('ep-readings') })
+  await entered.promise
+  await handle({ type: 'close', id: 1 })
+  const last = messages.length
+  try {
+    expect(messages.at(-1)).toEqual({ type: 'closed', id: 1 })
+    support.resolve({ supported })
+    await opening
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(messages.slice(last)).toEqual([])
+    expect(range).not.toHaveBeenCalled()
+    expect(openDevice).not.toHaveBeenCalled()
+  } finally {
+    support.resolve({ supported })
+    await handle({ type: 'close', id: 2 })
+  }
+})
+
+it('closing during pipeline compilation releases the device without waiting for the driver', async () => {
+  const entered = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>()
+  building.mockImplementationOnce(async () => { entered.resolve(); await resume.promise })
+  const messages: Out[] = []
+  const handle = serve((m) => { messages.push(m) })
+  const opening = handle({ type: 'open', file: new File([], 'ep.mkv'), record: recordText('ep-readings'), hold: true })
+  await entered.promise
+  try {
+    await handle({ type: 'close', id: 3 })
+    expect(destroyDevice).toHaveBeenCalledOnce()
+  } finally {
+    resume.resolve()
+    await opening
+  }
+  expect(messages.at(-1)).toEqual({ type: 'closed', id: 3 })
+  expect(destroyDevice).toHaveBeenCalledOnce()
+  expect(range).not.toHaveBeenCalled()
+})
+
+it('a lost player waiting for a canvas stays closed even if the canvas arrives later', async () => {
+  const messages: Out[] = []
+  const handle = serve((m) => { messages.push(m) })
+  const canvas = {} as OffscreenCanvas
+  await handle({ type: 'open', file: new File([], 'ep.mkv'), record: recordText('ep-readings'), canvas, hold: true })
+  loss.resolve({ reason: 'unknown', message: 'test' })
+  await refresh()
+  expect(messages.some((m) => m.type === 'lost')).toBe(true)
+  await handle({ type: 'close', id: 4 })
+  await handle({ type: 'canvas', canvas })
+  await refresh()
+  expect(openDevice).toHaveBeenCalledOnce()
+  expect(destroyDevice).toHaveBeenCalledOnce()
+  expect(unconfigure).not.toHaveBeenCalled()
+  expect(messages.at(-1)).toEqual({ type: 'closed', id: 4 })
 })
 
 it('applies the latest setting received while the device is opening', async () => {

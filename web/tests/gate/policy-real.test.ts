@@ -1,11 +1,12 @@
 /// <reference types="node" />
-import type { Judged } from '../../src/gate/policy.ts'
+import type { Judged, Policy } from '../../src/gate/policy.ts'
 import type { Real } from './policy-real.ts'
 
 import { describe, expect, it } from 'vite-plus/test'
 
 import { DEFAULT, decide } from '../../src/gate/policy.ts'
 import { IDENTITY } from '../../src/host.ts'
+import { decideShot, presetOf } from '../../src/play/setting.ts'
 import { chooseOf } from './policy-model.ts'
 import { REAL_GOLDEN, realCases, realInputs, realOf } from './policy-real.ts'
 
@@ -15,6 +16,40 @@ import { REAL_GOLDEN, realCases, realInputs, realOf } from './policy-real.ts'
 
 const NAMES = realCases(REAL_GOLDEN)
 if (!NAMES.length) console.log('policy-real.test.ts: CADENCE_POLICY_GOLDEN is not set (or holds no real/): the real runs are not compared')
+
+it.skipIf(!NAMES.length)('checking only the seam mismatch loses no holds on the recorded attempts', { timeout: 120_000 }, () => {
+  const policies: (Policy | 'whole')[] = [
+    DEFAULT, 'whole', { ...DEFAULT, ...presetOf('keep')!.acts, heldShare: Infinity },
+    ...[1, 4, 5, 12, 16].map((edgeDeep) => ({ ...DEFAULT, edgeDeep })),
+  ]
+  const totals = policies.map(() => ({ moved: 0, held: 0, fell: 0 }))
+  const lost: string[] = []
+  for (const name of NAMES) {
+    const a = realInputs(realOf(REAL_GOLDEN, name))
+    const inputs = a.inputs.map((o) => o.edge ? {
+      ...o, edge: { ...o.edge, pieces: o.edge.pieces.map((p) => ({ ...p, reading: null, searched: false })) },
+    } : o)
+    policies.forEach((policy, i) => {
+      const full = decideShot(a, policy), simple = decideShot({ ...a, inputs }, policy)
+      const t = totals[i]!
+      if (simple.fell) t.fell++
+      if (simple.verdict !== 'moved') return
+      t.moved++
+      t.held += simple.held.length
+      const kept = new Set(simple.held.map((h) => h.k))
+      if (full.verdict !== 'moved' || full.held.some((h) => !kept.has(h.k))) lost.push(`${name}, setting ${i}`)
+    })
+  }
+  expect(lost).toEqual([])
+  expect(totals[0]).toEqual({ moved: 241, held: 978, fell: 20 })
+  expect(totals[1]!.moved).toBe(176)
+  expect(totals[2]!.moved).toBe(266)
+  expect(totals[3]).toEqual({ moved: 234, held: 1867, fell: 23 })
+  expect(totals[4]).toEqual({ moved: 236, held: 1335, fell: 21 })
+  expect(totals[5]).toEqual({ moved: 240, held: 1154, fell: 20 })
+  expect(totals[6]).toEqual({ moved: 242, held: 920, fell: 19 })
+  expect(totals[7]).toEqual({ moved: 242, held: 879, fell: 19 })
+})
 
 /** The check of a held output from the reference's words (cli._held, _taken, edge). */
 const checkOf = (why: string) => /^\d+ of the \d+ motions at this change of frame/.test(why) ? 'changes'

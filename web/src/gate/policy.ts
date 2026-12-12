@@ -62,8 +62,9 @@ export const skips = (p: Policy) => CHECKS.some((c) => p[c] === 'skip')
 
 /** One fill piece of an output's edge (seam.Seam.pieces' [m, side, start, depth, reading, mismatch]): its side (left,
  * right, top, bottom), how deep it reaches (px), how far it sits off the frame it continues at the seam (px, null where
- * it cannot be read) and its mismatch there (codes). */
-export type Piece = { side: 0 | 1 | 2 | 3, depth: number, reading: number | null, mismatch: number }
+ * it cannot be read) and its mismatch there (codes). Only an explicit `searched: false` means that the
+ * displacement was never tested and a mismatch alone must hold the output. */
+export type Piece = { side: 0 | 1 | 2 | 3, depth: number, reading: number | null, mismatch: number, searched?: boolean }
 /** An output's edge readings (cli `_bare` of the strip no frame shows: the most pixels in one BARE_WINDOW px square,
  * their count, and the BLOCK's depth, how deep the deepest of them reaches within a square holding over BARE of them, 0
  * when none does (since the reference's 44701b4: a lone sliver deeper than every block is not the depth); and the fill
@@ -81,9 +82,17 @@ export const edgeOf = (e: Edge | undefined, tau: number, deep: number) => {
   if (!e) return undefined
   const [most, count, depth] = e.bare
   if (most > BARE && depth >= deep) return `${most} pixels in a ${BARE_WINDOW} px square at the frame's edge (${count} in all, ${depth} px deep) that no frame of the shot shows, in one output, over ${BARE}`
-  let q: Piece | undefined
-  // max(hit, key=reading): the first of the largest
-  for (const p of e.pieces) if (p.depth >= deep && p.reading !== null && p.reading > OFF && p.mismatch > SEEN * tau && (!q || p.reading > q.reading!)) q = p
+  let q: Piece | undefined, unsearched: Piece | undefined
+  for (const p of e.pieces) {
+    if (p.depth < deep || !(p.mismatch > SEEN * tau)) continue
+    if (p.searched === false) {
+      if (!unsearched || p.mismatch > unsearched.mismatch) unsearched = p
+    } else if (p.reading !== null && p.reading > OFF && (!q || p.reading > q.reading!)) q = p
+  }
+  if (!q && unsearched) {
+    const p = unsearched
+    return `a frame filled in at the ${SIDES[p.side]} edge, ${p.depth} px deep, does not match the frame it continues at the seam (${p.mismatch} codes, over ${Number(pyFixed(SEEN * tau, 3))})`
+  }
   return q && `a frame filled in at the ${SIDES[q.side]} edge, ${q.depth} px deep, sits ${pyFixed(q.reading!, 1)} px off the frame it continues at the seam, in one output, over ${pyFixed(OFF, 1)} px`
 }
 

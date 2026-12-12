@@ -126,6 +126,17 @@ describe('each check at each value', () => {
 })
 
 describe('the edge at 7 and 8 px, bare and filled', () => {
+  it('without a search, reports only the mismatch and never invents a displacement', () => {
+    const p = { side: 1 as const, depth: 8, reading: null, mismatch: 4.125, searched: false }
+    const gap = { bare: [0, 0, 0] as const, pieces: [p] }
+    expect(edgeOf(gap, 3, 8)).toBe('a frame filled in at the right edge, 8 px deep, does not match the frame it continues at the seam (4.125 codes, over 3)')
+    expect(edgeOf(gap, 4.125, 8)).toBeUndefined()
+    expect(edgeOf(gap, 3, 9)).toBeUndefined()
+    expect(edgeOf({ ...gap, pieces: [{ ...p, searched: true }] }, 3, 8)).toBeUndefined()
+    expect(edgeOf({ ...gap, pieces: [p, { ...p, side: 0, mismatch: 5.3 }] }, 3, 8)).toContain('left edge')
+    expect(edgeOf({ ...gap, pieces: [p, { ...p, searched: true, side: 0, reading: 2 }] }, 3, 8)).toContain('sits 2.0 px')
+  })
+
   it('bare: over BARE (15) pixels in one square, reaching the depth', () => {
     expect(edgeOf({ bare: [16, 30, 7], pieces: [] }, 0, 8)).toBeUndefined()
     expect(edgeOf({ bare: [16, 30, 8], pieces: [] }, 0, 8)).toBe('16 pixels in a 15 px square at the frame\'s edge (30 in all, 8 px deep) that no frame of the shot shows, in one output, over 15')

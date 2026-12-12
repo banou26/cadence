@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test'
 
 import { player } from '../../src/play/player.ts'
+import { monotonic } from '../../src/play/clock.ts'
 import { START } from '../../src/play/setting.ts'
+import { serve, type Out } from '../../src/play/worker.ts'
 import { stages } from '../../src/source/decode.ts'
 import { recordText } from '../cases.ts'
 
@@ -15,6 +17,7 @@ vi.mock('../../src/device.ts', () => ({
   }),
 }))
 vi.mock('../../src/play/mkv.ts', () => ({
+  fileBytes: () => ({ size: 0 }),
   feedOfMkv: async () => ({ config: {}, index: { audio: [] } }),
 }))
 vi.mock('../../src/render/index.ts', () => ({
@@ -36,11 +39,61 @@ beforeEach(() => {
 })
 afterEach(() => { vi.unstubAllGlobals() })
 
-const open = () => player({ bytes: { size: 0, read: async () => new Uint8Array() }, record: recordText('ep-readings') })
+const open = (clock = monotonic()) => player({ bytes: { size: 0, read: async () => new Uint8Array() }, record: recordText('ep-readings'), clock })
 const refresh = async () => {
   await new Promise((resolve) => setTimeout(resolve, 0))
   tick()
 }
+
+it('holds the play head before deciding the shots, even when that takes time', async () => {
+  let wall = 0
+  const p = await open(monotonic(() => wall))
+  try {
+    p.play()
+    await refresh()
+    expect(p.stats().playing).toBe(true)
+    wall += 125
+    p.set({ ...START, get value() { wall += 40; return 'keep' as const } })
+    expect(p.stats()).toMatchObject({ playing: false, media: 125, buffering: true })
+    await refresh()
+    expect(p.stats()).toMatchObject({ playing: true, media: 125 })
+  } finally {
+    await p.close()
+  }
+})
+
+it('a seek back after the last picture clears the end flag', async () => {
+  const p = await open()
+  try {
+    p.seek(p.duration)
+    await refresh()
+    expect(p.stats().ended).toBe(true)
+    p.seek(0)
+    await refresh()
+    expect(p.stats().ended).toBe(false)
+  } finally {
+    await p.close()
+  }
+})
+
+it('applies the latest setting received while the device is opening', async () => {
+  const messages: Out[] = []
+  const handle = serve((m) => { messages.push(m) })
+  try {
+    const opening = handle({ type: 'open', file: new File([], 'ep.mkv'), record: recordText('ep-readings'), values: START })
+    await handle({ type: 'setting', values: { ...START, value: 'whole' } })
+    await handle({ type: 'setting', values: { ...START, value: 'none' } })
+    await opening
+    await handle({ type: 'plan', id: 1 })
+    expect(messages.find((m) => m.type === 'error')).toBeUndefined()
+    expect(messages.find((m) => m.type === 'opened')?.value).toBe('none')
+    const plan = messages.find((m) => m.type === 'plan')!.plan
+    expect(plan.length).toBeGreaterThan(0)
+    expect(plan.every(([, wants]) => wants === 'source')).toBe(true)
+  } finally {
+    await handle({ type: 'close', id: 2 })
+  }
+})
 
 it('ordinary playback, seeks and changes of setting never copy a picture to the host', async () => {
   const p = await open()

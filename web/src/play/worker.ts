@@ -107,6 +107,7 @@ export const serve = (post: (m: Out, transfer?: Transferable[]) => void) => {
       const index = await indexOf(bytes, (done) => post({ type: 'progress', what: 'index', done }))
       plain = { record: stringify(plainOf(index, m.file?.name ?? m.url ?? 'file')), index }
     }
+    const opening = values
     const q = await player({
       bytes, record: grown(m.record ?? plain!.record), ...(plain && { index: plain.index }), canvas: m.canvas, power: m.power, tune: m.tune,
       capture: m.capture && { from: m.capture.from, to: m.capture.to, take: capture(m.capture.label) },
@@ -114,11 +115,12 @@ export const serve = (post: (m: Out, transfer?: Transferable[]) => void) => {
       indexed: (index) => { if (!told) { told = true; post({ type: 'index', index }) } },
       ...(m.hold && { before: Promise.race([answered, new Promise((r) => setTimeout(r, HOLD))]) }),
       ...(analyst && { hold: (hold: boolean, late: number) => analyst?.postMessage({ hold, late }), yields: m.yields }),
-      values,
+      values: opening,
     })
     // the entries that came while it opened
     for (const e of entries.slice(given)) q.enter(e)
     if (at !== undefined) q.seek(at)
+    if (values && values !== opening) q.set(values)
     if (port) q.attachSound(port)
     q.heard(heard)
     if (playing) q.play()

@@ -410,23 +410,30 @@ export const player = async (o: Options) => {
     requestAnimationFrame(tick)
   }
 
-  // a seek, or (`of`) a switch of the setting: its shots rebuilt and the counts started again (src/play/queue.ts switchTo)
-  const seekTo = (to: number, of?: (s: Shot) => Shot, inspect = false) => {
+  // Hold the sound before deciding a whole episode. The viewer stays at the instant they chose the new setting.
+  const seekTo = (to: number, values?: Values, inspect = false) => {
+    const at = performance.now()
     peek = inspect ? {} : undefined
-    dueBefore = of ? 0 : dueBefore + dueNow()
+    dueBefore = values ? 0 : dueBefore + dueNow()
     clock.hold()
     clock.set(to)
     lastNow = to
-    if (of) switchTo(q, of, to)
-    else seek(q, to)
+    if (values) {
+      play = playOf(record, values)
+      switchTo(q, play.of, to)
+    } else seek(q, to)
     prepared = -1
     buffering = true
-    seeks.push({ to, at: performance.now() })
+    ended = false
+    seeks.push({ to, at })
     full = false
     yields()
     trace.length = 0
     screens.first = []
     screens.last = []
+    const w = wake
+    wake = undefined
+    w?.()
   }
   seeks.push({ to: 0, at: performance.now() })
   const producing = produce()
@@ -530,13 +537,7 @@ export const player = async (o: Options) => {
     },
     /** (flags1 F3) a switch of the setting: every shot decided again under `values`, rebuilt in place, and a seek to the
      * play head (paused stays paused); the counts start again */
-    set: (values: Values) => {
-      play = playOf(record, values)
-      seekTo(clock.now(), play.of)
-      const w = wake
-      wake = undefined
-      w?.()
-    },
+    set: (values: Values) => seekTo(clock.now(), values),
     /** the values the select offers for the record (none for a file with no record) */
     choices: plain ? [] : choicesOf(record),
     values: () => play.values,

@@ -11,7 +11,9 @@ import { exactOf } from '../link/exact.ts'
 import { outputsIn } from '../record/index.ts'
 import { instantsOf } from '../record/timeline.ts'
 import { scout } from '../scout/index.ts'
+import { I420_BYTES } from '../source/decode.ts'
 import { frameSource } from '../source/index.ts'
+import { planeWindow } from './planes.ts'
 import { feedOf, timeAt } from './window.ts'
 
 export type Decision = {
@@ -31,6 +33,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
   if (!checked.exact) throw new Error(checked.why ?? 'The motion arithmetic check failed.')
   const find = await cutScan(g, false, hooks.yield)
   const sc = await scout(g).catch((error: unknown) => { find.destroy(); throw error })
+  const saved = stream.planes && planeWindow(I420_BYTES * (stream.track.depth === 10 ? 2 : 1))
   let next = -1
   let frames: GPUBuffer[] = []
   const release = () => {
@@ -52,7 +55,8 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       for (const cell of s.cells ?? []) cell?.destroy()
       return original(wanted() ? s.verdict : 'already playing')
     }
-    const sh = await shadowOn(g, source.feed, hooks.yield, { native: true, local: true }).catch((error: unknown) => {
+    const feed = saved?.source(source.feed, source.base, a, b) ?? source.feed
+    const sh = await shadowOn(g, feed, hooks.yield, { native: true, local: true }).catch((error: unknown) => {
       for (const cell of s.cells ?? []) cell?.destroy()
       throw error
     })
@@ -98,6 +102,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     let pending: Promise<Verdict>[] = []
     const src = await frameSource(g, source.feed, {
       native: true, gate: hooks.yield,
+      into: saved && ((n, bytes) => saved.put(n + source.base, bytes)),
       onCard: (n, buffer, kind) => {
         if (n + source.base !== next || !kind.native || (kind.depth ?? 8) !== (stream.track.depth ?? 8)) {
           throw new Error('The decoder did not supply consecutive native frames of the expected depth.')

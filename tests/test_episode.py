@@ -1266,6 +1266,38 @@ def test_a_refused_card_decoder_is_replaced_by_software_with_the_same_frames(sou
     assert f'before frame {source.first + 5},' in capfd.readouterr().err
 
 
+def fake_decoder(monkeypatch, card, software):
+    popen, calls = subprocess.Popen, []
+
+    def start(args, **kwargs):
+        on_card = '-hwaccel' in args
+        data, status = card if on_card else software
+        calls.append((on_card, args[args.index('-ss') + 1], args[args.index('-frames:v') + 1]))
+        program = f'import sys; sys.stdout.buffer.write({data!r}); sys.exit({status})'
+        return popen([sys.executable, '-c', program], **kwargs)
+
+    monkeypatch.setattr(episode.subprocess, 'Popen', start)
+    return episode.Source(Path('short.mkv'), 10, 4, Fraction(25), (2, 2), 0), calls
+
+
+@pytest.mark.parametrize('extra, status', [(b'', 1), (b'x', 0), (b'xx', 1)])
+def test_a_failed_or_partial_software_decode_does_not_pass_as_the_end_of_the_file(monkeypatch, extra, status):
+    one, two = bytes([1]) * 24, bytes([2]) * 24
+    source, calls = fake_decoder(monkeypatch, (one, 1), (two + extra, status))
+    frames = episode.ahead(episode.decode(source, None), 2)
+    assert [next(frames).numpy().tobytes() for _ in range(2)] == [one, two]
+    with pytest.raises(RuntimeError, match='software.*frame 12'):
+        next(frames)
+    assert calls == [(True, '0.380000', '4'), (False, '0.420000', '3')]
+
+
+def test_a_partial_frame_from_the_card_is_read_again_and_a_clean_early_end_is_allowed(monkeypatch):
+    one, two = bytes([1]) * 24, bytes([2]) * 24
+    source, calls = fake_decoder(monkeypatch, (one + b'x', 0), (two, 0))
+    assert [f.numpy().tobytes() for f in episode.decode(source, None)] == [one, two]
+    assert calls == [(True, '0.380000', '4'), (False, '0.420000', '3')]
+
+
 def test_frames_made_small_on_the_card_give_the_cuts_of_ffmpegs_small_frames(device, tmp_path):
     """One decode: full size frames made `SMALL` as the scan reads them, against ffmpeg's area scaler (the second
     decode they replace), over a hard cut, a flash through white and a dissolve."""

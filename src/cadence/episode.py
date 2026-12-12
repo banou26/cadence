@@ -172,8 +172,9 @@ def decode(source: Source, device: str | None = 'cpu') -> Iterator[Tensor]:
     65535). A 10 bit 4:2:0 stream is decoded on the graphics card's decoder, which gives the same frames bit for
     bit (2000 of 2000 from 5:20 of Mushoku Tensei S2 01) for half the CPU time; where the card refuses the stream,
     from the first frame or a later one, or cannot give it so, the rest is decoded in software, which is said on
-    stderr. Stops early, without an error, when the file ends before the range does. A frame on the host is a mapping
-    of its own, given back to the system when it is freed, at 2 ms a frame: malloc kept for good what the longest shot
+    stderr. Stops early only on a clean end of file. A partial frame or a decoder failure left after the software
+    retry raises with the missing frame's index. A frame on the host is a mapping of its own, given back to the
+    system when it is freed, at 2 ms a frame: malloc kept for good what the longest shot
     had held (4 GiB lay free in its arena from the first long shot on, of the 10.5 an episode peaked at).
     """
     h, w = source.size
@@ -191,18 +192,24 @@ def decode(source: Source, device: str | None = 'cpu') -> Iterator[Tensor]:
         try:
             while done < source.count:
                 buffer = mmap.mmap(-1, 6 * h * w)
-                if process.stdout.readinto(buffer) != len(buffer):
+                received = process.stdout.readinto(buffer)
+                if received != len(buffer):
                     break
                 done += 1
                 host = torch.frombuffer(buffer, dtype=torch.uint16).view(h, w, 3)
                 yield host.permute(2, 0, 1) if device is None else _on(host.permute(2, 0, 1), device)
-            failed = done < source.count and process.wait() != 0
+            else:
+                return
+            status = process.wait()
+            if status == 0 and received == 0:
+                return
+            if not card:
+                raise RuntimeError(f'software decoder stopped at frame {source.first + done} '
+                                   f'({received} of {len(buffer)} bytes, ffmpeg exit {status})')
         finally:
             process.stdout.close()
             process.kill()
             process.wait()
-        if not (card and failed):
-            return
         print(f'decode: the card decoder stopped before frame {source.first + done}, the rest is decoded in software',
               file=sys.stderr, flush=True)
 

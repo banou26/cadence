@@ -254,7 +254,8 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
       return undefined
     })
     : undefined
-  const shadowed: ((Shadowed | { a: number, b: number, failed: string }) & { ref?: string })[] = []
+  // `refHeld`: (held1) the outputs the record holds of the shot (its moved entry's `held`, by k), where it holds any
+  const shadowed: ((Shadowed | { a: number, b: number, failed: string }) & { ref?: string, refHeld?: number[] })[] = []
   const shadowWhy = !o.shadow ? 'off' : !feed ? 'no analysis' : !exact?.exact ? 'the card\'s arithmetic check failed' : shadowFailed !== undefined ? `it could not start (${shadowFailed})` : 'on'
   const base = oracle.media.first
   // the scan's next frame, the frames handed on ahead of it (a frame the check rejected comes in the reader's next pass,
@@ -569,7 +570,8 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
           frames.gate += count
         }
         if (gated?.cost) gateLearn(gateSeen, gated.end, gated, gateWall, count, gated.cost.frames)
-        shadowed.push({ ...sh, ...(ref !== undefined && { ref }) })
+        const refHeld = i === undefined ? undefined : oracle.shots[i]!.moved?.held?.map((x) => x.k)
+        shadowed.push({ ...sh, ...(ref !== undefined && { ref }), ...(refHeld?.length && { refHeld }) })
         // (a shot too long for the shadow: the linking's wait stands in for it, as with the shadow off)
         linked = !('stage' in sh && sh.stage === 'long')
         // (wire3, the review of 7af19b1, B1) the mean that decides `behind` from shots linked to their end only (one
@@ -852,10 +854,13 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
    * record's 'moved' or 'repeat' for its moved attempt, else its why); the shots fallen back and the outputs held; the
    * bytes estimated against reported (the most, and how many gates reported their estimate exactly); the room (frames
    * asked at most, float32 frames dropped in all, alive at most while a gate ran); ms a frame by kind, as the time guard
-   * takes it (loop.ts `gateLearn`). */
+   * takes it (loop.ts `gateLearn`). `heldBeside` (held1): over the judged gates of shots whose record holds outputs, the
+   * outputs held by both, by the record only and by the tab only (the tab reads no edge yet: the record's edge holds are
+   * the record's only). */
   const gateStats = () => {
     const ends: Record<string, number> = {}, verdicts: Record<string, number> = {}, beside: Record<string, number> = {}
     let fell = 0, held = 0, estimate = 0, reported = 0, equal = 0, costed = 0
+    const heldBeside = { shots: 0, both: 0, record: 0, tab: 0 }
     for (const x of shadowed) {
       const gt = 'gate' in x ? x.gate : undefined
       if (!gt) continue
@@ -866,6 +871,12 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
         beside[`${r} / ${gt.verdict}`] = (beside[`${r} / ${gt.verdict}`] ?? 0) + 1
         if (gt.fell) fell++
         held += gt.held.length
+        if (x.refHeld) {
+          const tab = new Set(gt.held.map((h) => h.k)), mine = new Set(x.refHeld)
+          heldBeside.shots++
+          for (const k of mine) heldBeside[tab.has(k) ? 'both' : 'record']++
+          for (const k of tab) if (!mine.has(k)) heldBeside.tab++
+        }
         if (gt.bytes.reported === gt.bytes.estimate) equal++
         costed++
       }
@@ -873,7 +884,7 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
       reported = Math.max(reported, gt.bytes.reported)
     }
     return {
-      ends, verdicts, beside, fell, held, bytes: { estimate, reported, equal, of: costed },
+      ends, verdicts, beside, fell, held, heldBeside, bytes: { estimate, reported, equal, of: costed },
       room: { most: Math.max(0, ...rooms.map((x) => x.frames)), dropped: rooms.reduce((t, x) => t + x.dropped, 0), alive: Math.max(0, ...rooms.map((x) => x.most)) },
       perFrame: Object.fromEntries([...gateSeen].map(([k, v]) => [k, r3(v.ms / v.frames)])),
     }

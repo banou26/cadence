@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 
 import { analyst, BUDGET } from '../../src/analyse/analyst.ts'
 import { outputsIn } from '../../src/record/index.ts'
-import { stepOf } from '../../src/record/timeline.ts'
+import { instantsOf, stepOf } from '../../src/record/timeline.ts'
 
 // The analyst's memory rules with the shadow on (wire3's repairs of cut 2), under Node: the analyst itself, its GPU work
 // made up. The frame source hands on each frame (its RGBA "on the card", then its half luma), the cut scan finds the
@@ -222,14 +222,22 @@ vi.mock('../../src/analyse/shadow.ts', () => ({
 
 const FPS: [number, number] = [24000, 1001]
 /** The reference's record of a file cut in these shots, each sent on to the linking and none attempted (but those whose
- * first frame `refused` names: the reference attempted them, refused) */
-const oracleOf = (shots: [number, number][], refused: number[] = []) => {
+ * first frame `refused` names: the reference attempted them, refused; and those `moved` names, moved by a pan of a pixel
+ * a frame, holding the outputs it lists) */
+const oracleOf = (shots: [number, number][], refused: number[] = [], moved: Map<number, number[]> = new Map()) => {
   const frames = shots.at(-1)![1] + 1
   const step = stepOf(FPS, [60000, 1001])
+  const movedOf = (a: number, b: number) => {
+    const span = outputsIn(a, b, frames, step), ts = instantsOf(a, span.first, span.outputs, step)
+    return {
+      frames: [a, b], ...span, verdict: 'moved', why: 'moved',
+      moved: { tau: 0, lead: 0, tracks: [{ model: 'translation', support: 1, matrices: Array.from({ length: b - a + 1 }, (_, n) => [1, 0, n, 0, 1, 0, 0, 0, 1]).flat() }], held: moved.get(a)!.map((k) => ({ k, t: ts[k], why: 'made up' })) },
+    }
+  }
   return JSON.stringify({
     kind: 'cadence-record', version: 2, made: { by: 'reference', commit: 'fake', run: 'fake' },
     media: { name: 'fake', first: 0, frames, size: [1080, 1920] }, fpsIn: FPS, fpsOut: [60000, 1001],
-    shots: shots.map(([a, b]) => ({ frames: [a, b], ...outputsIn(a, b, frames, step), verdict: 'repeat', why: refused.includes(a) ? 'refused: it changes 0.03% of the picture, under 0.5%: nothing to gain' : 'none' })),
+    shots: shots.map(([a, b]) => (moved.has(a) ? movedOf(a, b) : { frames: [a, b], ...outputsIn(a, b, frames, step), verdict: 'repeat', why: refused.includes(a) ? 'refused: it changes 0.03% of the picture, under 0.5%: nothing to gain' : 'none' })),
   })
 }
 /** Shots of `size` frames from `a`, `n` of them. */
@@ -253,11 +261,11 @@ const HALF = 320
 
 type Analyst = Awaited<ReturnType<typeof analyst>>
 const started: Analyst[] = []
-const start = async (shots: [number, number][], o: Partial<Parameters<typeof analyst>[0]> = {}, refused: number[] = []) => {
+const start = async (shots: [number, number][], o: Partial<Parameters<typeof analyst>[0]> = {}, refused: number[] = [], moved?: Map<number, number[]>) => {
   w.cuts = new Set(shots.map(([a]) => a))
   const entries: Shot[] = [], ended: string[] = []
   const an = await analyst({
-    bytes: { size: 0, read: async () => new Uint8Array(0) }, oracle: oracleOf(shots, refused), shadow: true, waits: { link: 0, attempt: 0 },
+    bytes: { size: 0, read: async () => new Uint8Array(0) }, oracle: oracleOf(shots, refused, moved), shadow: true, waits: { link: 0, attempt: 0 },
     entry: (s) => { entries.push(s) }, ended: (why) => { ended.push(why) }, ...o,
   })
   started.push(an)
@@ -1107,6 +1115,16 @@ describe('(the review of 8b) the time guard of the whole shot, what each end tea
 
   // the stats: the gate's ms and frames apart from the linking's (whose mean decides `behind`), the outputs held, the
   // ms a frame by kind of the gates judged
+  // (held1) the shot whose record holds its outputs 0, 2, 5 and 9, its gate holding 0, 1 and 2: 2 held by both, 2 by
+  // the record only, 1 by the tab only; the shots whose record holds nothing are not counted
+  it('the outputs held by the record and by the tab\'s gate, beside each other', async () => {
+    w.gate = { frames: 30, held: 3 }
+    const { an } = await start(run(0, 100, 3), {}, [], new Map([[100, [0, 2, 5, 9]]]))
+    await reach('every shot judged', () => an.log().length === 3)
+    const s = an.stats()
+    expect(s.shadow.gate).toMatchObject({ ends: { judged: 3 }, held: 9, heldBeside: { shots: 1, both: 2, record: 2, tab: 1 } })
+  })
+
   it('the gate\'s ms a frame counted apart from the linking\'s; the outputs held summed; ms a frame by kind', async () => {
     w.gate = { frames: 30, held: 2, cost: { wallMs: 'measured' }, during: () => pause(100) }
     const { an } = await start(run(0, 100, 3))

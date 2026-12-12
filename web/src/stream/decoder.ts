@@ -42,7 +42,7 @@ const nextTask = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
 /** A reader of the same compressed samples as WebCodecs, for a browser that exposes only converted colour.
  * Each reader owns its instance until close. Its output is a private copy in module memory until the next
  * receive, including while the consumer awaits the GPU. */
-export const packetReaders = (module: WebAssembly.Module, description: Uint8Array, hevc = false, depth: 8 | 10 = 8) => {
+export const packetReaders = (module: WebAssembly.Module, description: Uint8Array, hevc = false, depth: 8 | 10 = 8, dedicated = false) => {
   const pool: Decoder[] = []
   return (feed: Feed, options: ReadOptions): FrameReader => {
     const { keyBefore } = keyIndex(feed)
@@ -64,7 +64,7 @@ export const packetReaders = (module: WebAssembly.Module, description: Uint8Arra
       let yielded = performance.now()
       try {
         while (last < end) {
-          if (performance.now() - yielded > 8) {
+          if (!dedicated && performance.now() - yielded > 8) {
             await untilClosed(nextTask())
             yielded = performance.now()
           }
@@ -121,10 +121,12 @@ export const packetReaders = (module: WebAssembly.Module, description: Uint8Arra
   }
 }
 
-/** Load the host's optional decoder once for this stream. The video packets never leave the worker. */
+export type Portable = { module: WebAssembly.Module, description: Uint8Array, hevc: boolean, depth: 8 | 10 }
+
+/** Compile the optional decoder once for the session and its dedicated decoding workers. */
 export const decoderFrom = async (url: string, config: VideoDecoderConfig, depth: 8 | 10 = 8) => {
   if (!(config.description instanceof Uint8Array)) throw new Error('Missing video configuration.')
   const response = await fetch(url)
   if (!response.ok) throw new Error('Could not load the video decoder.')
-  return packetReaders(await WebAssembly.compile(await response.arrayBuffer()), config.description, !config.codec.startsWith('avc1.'), depth)
+  return { module: await WebAssembly.compile(await response.arrayBuffer()), description: config.description, hevc: !config.codec.startsWith('avc1.'), depth }
 }

@@ -1,4 +1,5 @@
 import type { Gpu } from '../device.ts'
+import type { Feed } from '../source/decode.ts'
 import type { Shot } from '../record/index.ts'
 import type { Verdict } from '../analyse/cuts-gpu.ts'
 import type { Group, Window } from './window.ts'
@@ -91,9 +92,10 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     }
   }
 
-  const scan = async (group: Group) => {
+  const scan = async (group: Group, prepared?: Feed['planes']) => {
     const source = feedOf(stream, group.first, group.last)
     if (!source) return
+    if (prepared) source.feed.planes = prepared
     if (next !== group.first) {
       release()
       next = group.first

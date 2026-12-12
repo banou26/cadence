@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs'
 import { expect, it } from 'vite-plus/test'
 
 import { I420_BYTES } from '../../src/source/decode.ts'
+import { decodeGroup } from '../../src/stream/ahead.ts'
 import { packetReaders } from '../../src/stream/decoder.ts'
 import { videoSamples, videoTrack } from '../../src/stream/mp4.ts'
 import { append, feedOf, windowOf } from '../../src/stream/window.ts'
@@ -50,6 +51,24 @@ it.skipIf(!decoder).for(['AVC', 'HEVC'] as const)('the portable %s decoder agree
   await again.range(11, 12, take)
   again.close()
   expect(seen).toEqual([...Array.from({ length: 16 }, (_, n) => n), 2, 3, 11, 12])
+  for (const [i, group] of w.groups.entries()) {
+    const previous = group.samples[0]!.n > group.first ? w.groups[i - 1] : undefined
+    const packets = previous ? previous.samples.concat(group.samples) : group.samples
+    const got: string[] = []
+    await new Promise<void>((resolve, reject) => {
+      const handle = decodeGroup(factory, (out) => {
+        if (out.type === 'error') { reject(new Error(out.reason)); return }
+        got.push(hash(out.data))
+        handle({ type: 'return', data: out.data })
+        if (out.n === group.last) resolve()
+      }, 1)
+      handle({ type: 'decode', first: group.first, last: group.last, base: previous?.first ?? group.first, packets })
+    })
+    expect(got).toEqual(group.times.map((_, j) => {
+      const at = (group.first + j) * frameBytes
+      return hash(reference.subarray(at, at + frameBytes))
+    }))
+  }
   await expect(again.range(0, 0, take)).rejects.toMatchObject({ name: 'AbortError' })
   const held = factory(feed, { gate: () => new Promise(() => {}) })
   const blocked = held.range(0, 0, take)

@@ -2,11 +2,13 @@ import type { Gpu } from '../device.ts'
 import type { Shot } from '../record/index.ts'
 import type { Clock, Input, Output } from './messages.ts'
 import type { Window } from './window.ts'
+import type { Portable } from './decoder.ts'
 
 import { open } from '../device.ts'
 import { checkCompletion } from '../completion.ts'
 import { nativeFeed } from '../source/decode.ts'
-import { decoderFrom } from './decoder.ts'
+import { decodeAhead } from './ahead.ts'
+import { decoderFrom, packetReaders } from './decoder.ts'
 import { measureOn } from './measure.ts'
 import { videoSamples, videoTrack } from './mp4.ts'
 import { paintOn } from './paint.ts'
@@ -30,12 +32,13 @@ export const firstDue = (s: Window, shot: Shot, time: number) => {
 
 /** Drive one remuxer run. Input, scanning and display advance independently. Neither worker task waits for the
  * host to buffer more video, and a pending GPU operation never blocks a MediaSource append. */
-export const session = (post: (m: Output, transfer?: Transferable[]) => void) => {
+export const session = (post: (m: Output, transfer?: Transferable[]) => void, spawn?: (decoder: Portable) => Worker) => {
   let stream: Window | undefined
   let decoderUrl: string | undefined
   let offset = 0, next = 0, closed = false
   let clock: Clock = { type: 'clock', epoch: 0, time: 0, playing: false, rate: 1 }
   let analyst: Awaited<ReturnType<typeof measureOn>> | undefined
+  let ahead: ReturnType<typeof decodeAhead> | undefined
   let painter: Painter | undefined
   let current: Current | undefined
   let urgent: Promise<void> | undefined
@@ -45,6 +48,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void) =>
     if (closed) return
     closed = true
     post({ type: 'original', reason: String(error instanceof Error ? error.message : error).split('\n')[0]!.slice(0, 240) })
+    ahead?.close()
     current?.source.close()
     painter?.destroy()
     for (const g of devices) g.device.destroy()
@@ -120,7 +124,13 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void) =>
       const { feed } = feedOf(s, initial.first, initial.last)!
       if (typeof VideoDecoder !== 'function' || !await nativeFeed(feed, 0)) {
         if (!decoderUrl) throw new Error('The original colour planes are unavailable. This video needs the optional decoder.')
-        s.planes = await decoderFrom(decoderUrl, s.track.config, s.track.depth)
+        const d = await decoderFrom(decoderUrl, s.track.config, s.track.depth)
+        if (closed) return
+        s.planes = packetReaders(d.module, d.description, d.hevc, d.depth)
+        if (spawn) {
+          ahead = decodeAhead(s, () => spawn(d), navigator.hardwareConcurrency >= 6 ? 2 : 1)
+          ahead.advance(next)
+        }
       }
       analyst = await measureOn(await device(), s, {
         active: () => !closed,
@@ -142,9 +152,12 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void) =>
     while (!closed) {
       const group = s.groups.find((g) => g.first >= next)
       if (!group || !ready(s, group)) break
-      await analyst.scan(group)
+      ahead?.advance(next)
+      await analyst.scan(group, ahead?.forGroup(group))
       next = group.last + 1
     }
+    ahead?.advance(next)
+    if (s.complete && next === s.next) ahead?.close()
   })
   const handle = (message: Input) => {
     if (closed) return

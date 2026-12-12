@@ -1,0 +1,124 @@
+import type { Feed, FrameReader } from '../../src/source/decode.ts'
+import type { Command, Decoded } from '../../src/stream/ahead.ts'
+import type { VideoTrack } from '../../src/stream/mp4.ts'
+
+import { expect, it, vi } from 'vite-plus/test'
+import { decodeAhead, decodeGroup } from '../../src/stream/ahead.ts'
+import { append, feedOf, windowOf } from '../../src/stream/window.ts'
+
+const track: VideoTrack = {
+  id: 1, timescale: 90000, config: { codec: 'avc1.640028' }, lengthSize: 4,
+  defaults: { duration: 0, size: 0, flags: 0 },
+}
+const sample = (n: number, key = false) => ({ key, time: n / 24, data: Uint8Array.of(n) })
+const group = (a: number) => Array.from({ length: 6 }, (_, i) => sample(a + i, i === 0))
+const init = () => {
+  const s = windowOf(track, 0)
+  append(s, [...group(0), ...group(6), { ...sample(14, true), open: true }, sample(12), sample(13), sample(15)], true)
+  return s
+}
+
+const setup = () => {
+  const s = init()
+  const ended = vi.fn()
+  const returned = vi.fn()
+  const started: number[] = []
+  const sent: number[] = []
+  const readers = (f: Feed): FrameReader => ({
+    close: ended, untilClosed: (p) => p, keyBefore: () => 0,
+    range: async (a, b, take) => {
+      const packets = await Promise.all(f.units.map((_, i) => f.data(i)))
+      const order = f.units.map((x, i) => [x.n, (packets[i] as Uint8Array)[0]!] as const).sort(([a], [b]) => a - b)
+      started.push(order[0]![1])
+      const frame = new Uint8Array(1)
+      for (let i = a; i <= b; i++) await take(i, frame.fill(order[i]![1]), [0, 0, 0], { format: 'I420', matrix: 'bt709' })
+      return { verdict: 'frames', rejected: [], failed: [], flushed: [], passes: 1 }
+    },
+  })
+  const workers: { terminate: ReturnType<typeof vi.fn> }[] = []
+  const spawn = () => {
+    const terminate = vi.fn()
+    const w = {
+      terminate,
+      onmessage: null,
+      postMessage: (command: Command, transfer: Transferable[] = []) => {
+        const copy = structuredClone(command, { transfer })
+        if (copy.type === 'return') returned()
+        queueMicrotask(() => handle(copy))
+      },
+    } as unknown as Worker
+    const handle = decodeGroup(readers, (result: Decoded, transfer) => {
+      const copy = structuredClone(result, { transfer })
+      if (copy.type === 'frame') sent.push(copy.n)
+      queueMicrotask(() => w.onmessage?.(new MessageEvent('message', { data: copy })))
+    }, 2)
+    workers.push({ terminate })
+    return w
+  }
+  const ahead = decodeAhead(s, spawn, 2)
+  const at = (i: number) => {
+    const g = s.groups[i]!
+    const { feed, base } = feedOf(s, g.first, g.last)!
+    const r = ahead.forGroup(g)!(feed, {})
+    return { r, a: g.first - base, b: g.last - base }
+  }
+  return { s, started, sent, returned, workers, at, ahead, ended }
+}
+
+it('prepares two groups, recycles buffers after the consumer finishes and handles open groups in order', async () => {
+  const { s, started, sent, returned, workers, at, ahead, ended } = setup()
+  const result: number[] = []
+  ahead.advance(0)
+  ahead.advance(0)
+  await vi.waitFor(() => expect(sent).toHaveLength(4))
+  expect(workers).toHaveLength(2)
+  expect(started).toEqual([0, 6])
+  expect([...sent].sort((a, b) => a - b)).toEqual([0, 1, 6, 7])
+  expect(returned).not.toHaveBeenCalled()
+  for (const i of [0, 1, 2]) {
+    const { r, a, b } = at(i)
+    const take = async (_n: number, data: Uint8Array) => {
+      const value = data[0]!
+      await Promise.resolve()
+      expect(data[0]).toBe(value)
+      result.push(value)
+    }
+    await r.range(a, a, take)
+    await r.range(a + 1, b, take)
+    r.close()
+    ahead.advance(s.groups[i]!.last + 1)
+  }
+  expect(started).toEqual([0, 6, 6])
+  expect(ended).toHaveBeenCalledTimes(3)
+  expect(workers).toHaveLength(2)
+  expect(result).toEqual(Array.from({ length: 16 }, (_, i) => i))
+  expect(returned).toHaveBeenCalledTimes(16)
+  expect(s.groups.flatMap((g) => g.samples).every((x) => x.data.byteLength === 1)).toBe(true)
+  ahead.close()
+  for (const w of workers) expect(w.terminate).toHaveBeenCalledOnce()
+})
+
+it('drops skipped input and rejects an interrupted or out-of-order read', async () => {
+  const { ahead, at, workers } = setup()
+  ahead.advance(0)
+  ahead.advance(6)
+  expect(workers[0]!.terminate).toHaveBeenCalledOnce()
+  const { r, a, b } = at(1)
+  await expect(r.range(a + 1, b, async () => {})).rejects.toThrow(/order/)
+  const pending = r.range(a, b, async () => {})
+  ahead.close()
+  await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+  ahead.close()
+  expect(workers.every((w) => w.terminate.mock.calls.length === 1)).toBe(true)
+})
+
+it('can use the direct decoder if the browser cannot start nested workers', () => {
+  const s = init()
+  const start = vi.fn(() => { throw new Error('blocked') })
+  const ahead = decodeAhead(s, start, 2)
+  ahead.advance(0)
+  expect(ahead.forGroup(s.groups[0]!)).toBeUndefined()
+  ahead.advance(6)
+  expect(start).toHaveBeenCalledOnce()
+  ahead.close()
+})

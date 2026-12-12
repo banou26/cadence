@@ -270,7 +270,13 @@ describe('the record, its readings and the self-check', () => {
     const k = ts.findIndex((t) => t !== Math.floor(t))
     expect(a.inputs[k]!.counts).toEqual({ 'made up': 0, 'moved': 0.3, 'repetition': 0, 'blob': 0, 'ghost': 0, 'ghost blob': 0, 'stuck': 0, 'stuck blob': 0, 'torn blob': 0, 'carried blob': 0, 'border blob': 0, 'held back': 0, 'held back twice': 0 })
     expect(a.inputs.filter((o) => o.counts === undefined).map((o) => o.t)).toEqual(ts.filter((t) => t === Math.floor(t)))
+    // each of the seven counts to its key
+    const seven = handRecord()
+    s1(seven).moved.readings.outputs[k] = [[1, 2, 3, 4, 5, 6, 7]]
+    const r7 = parse(json(seven), false)
+    expect(attemptOf(r7, r7.shots[1]!)!.inputs[k]!.counts).toEqual({ 'made up': 1, 'moved': 2, 'repetition': 0, 'blob': 3, 'ghost': 0, 'ghost blob': 0, 'stuck': 0, 'stuck blob': 4, 'torn blob': 5, 'carried blob': 6, 'border blob': 7, 'held back': 0, 'held back twice': 0 })
     expect(a.inputs[142]!.edge).toEqual({ bare: [80, 158, 8], pieces: [] })
+    expect(a.inputs[153]!.edge).toEqual({ bare: [0, 0, 0], pieces: [{ side: 3, depth: 8, reading: 3.7, mismatch: 5 }] })
     expect(a.inputs.filter((o) => o.edge).length).toBe(12)
     // frame 10 is shown at 9.6, 10 and 10.4: its call closes at the first output of frame 11
     const at = ts.findIndex((t) => t > 10.5)

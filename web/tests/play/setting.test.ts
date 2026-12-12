@@ -164,6 +164,8 @@ describe('the page\'s values (no golden)', () => {
     expect(line(values('whole'))).toBe('setting: whole shot original if a frame is wrong: shots converted 0 of 2 tried, outputs skipped 0, original by the setting 0 (not the record\'s own)')
     expect(line(values('none'))).toBe('setting: no conversion (not the record\'s own)')
     expect(line(values('record'))).toBe('setting: the record\'s own: shots converted 1 of 2 tried, outputs skipped 12, original by the setting 0')
+    // a check at keep that holds nothing here: the 12 every check at skip would hold, the setting skips
+    expect(line({ value: 'each', acts: { ...START.acts, dragged: 'keep' }, deep: 8, fallback: true })).toBe('setting: edge skip, blob skip, stuck skip, torn skip, carried skip, dragged keep, the edge from 8 px, the original past 50% held: shots converted 1 of 2 tried, outputs skipped 12, original by the setting 0, wrong frames shown 0 (not the record\'s own)')
     const panel: Values = { value: 'each', acts: { ...START.acts, edge: 'keep' }, deep: 8, fallback: true }
     expect(line(panel)).toBe('setting: edge keep, blob skip, stuck skip, torn skip, carried skip, dragged skip, the edge from 8 px, the original past 50% held: shots converted 1 of 2 tried, outputs skipped 0, original by the setting 0, wrong frames shown 12 (not the record\'s own)')
   })

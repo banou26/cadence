@@ -35,9 +35,10 @@ export const firstDue = (s: Window, shot: Shot, time: number) => {
 export const session = (post: (m: Output, transfer?: Transferable[]) => void, spawn?: (decoder: Portable) => Worker) => {
   let stream: Window | undefined
   let decoderUrl: string | undefined
-  let offset = 0, next = 0, closed = false
+  let offset = 0, next = 0, closed = false, scanned = false
   let clock: Clock = { type: 'clock', epoch: 0, time: 0, playing: false, rate: 1 }
   let analyst: Awaited<ReturnType<typeof measureOn>> | undefined
+  let scanning: Gpu | undefined
   let ahead: ReturnType<typeof decodeAhead> | undefined
   let painter: Painter | undefined
   let current: Current | undefined
@@ -57,8 +58,8 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     const g = await open('default')
     if (closed) { g.device.destroy(); throw new Error('Closed') }
     devices.add(g)
-    void g.device.lost.then(() => fail('The graphics device was lost.'))
-    g.device.addEventListener('uncapturederror', () => fail('The graphics device reported an error.'))
+    void g.device.lost.then(() => { if (devices.has(g)) fail('The graphics device was lost.') })
+    g.device.addEventListener('uncapturederror', () => { if (devices.has(g)) fail('The graphics device reported an error.') })
     await checkCompletion(g.device)
     return g
   }
@@ -90,7 +91,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
   }
   const render = task(async (s) => {
     const { time, epoch, rate } = clock
-    const plan = plans.find((x) => x.end > time && x.start < time + Math.max(1, rate))
+    const plan = clock.playing ? plans.find((x) => x.end > time && x.start < time + Math.max(1, rate)) : undefined
     if (current && (current.epoch !== epoch || current.plan !== plan)) {
       current.source.close()
       current = undefined
@@ -118,11 +119,13 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     })
   })
   const analyse = task(async (s) => {
+    if (scanned) return
     if (!analyst) {
-      const initial = s.groups[0]
+      const initial = s.groups.find((g, i) => i > 0 || g.samples[0]!.n === g.first)
+      if (!initial && s.complete) throw new Error('No complete video group was available.')
       if (!initial || !ready(s, initial)) return
-      const { feed } = feedOf(s, initial.first, initial.last)!
-      if (typeof VideoDecoder !== 'function' || !await nativeFeed(feed, 0)) {
+      const { feed, base } = feedOf(s, initial.first, initial.last)!
+      if (typeof VideoDecoder !== 'function' || !await nativeFeed(feed, initial.first - base)) {
         if (!decoderUrl) throw new Error('The original colour planes are unavailable. This video needs the optional decoder.')
         const d = await decoderFrom(decoderUrl, s.track.config, s.track.depth)
         if (closed) return
@@ -132,7 +135,8 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
           ahead.advance(next)
         }
       }
-      analyst = await measureOn(await device(), s, {
+      scanning = await device()
+      analyst = await measureOn(scanning, s, {
         active: () => !closed,
         due: (start) => !clock.playing || start > clock.time,
         yield: () => urgent,
@@ -157,7 +161,18 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       next = group.last + 1
     }
     ahead?.advance(next)
-    if (s.complete && next === s.next) ahead?.close()
+    if (!closed && s.complete && next === s.next) {
+      scanned = true
+      ahead?.close()
+      ahead = undefined
+      await analyst.destroy()
+      analyst = undefined
+      if (scanning) {
+        devices.delete(scanning)
+        scanning.device.destroy()
+        scanning = undefined
+      }
+    }
   })
   const handle = (message: Input) => {
     if (closed) return

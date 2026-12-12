@@ -5523,3 +5523,97 @@ closed only once its range settles); `left`, `failed`, `unreadable`, `kind`, `de
 awaited submits an output under the gate (each piece its own submit, as step 8a found; under 100 ms each, but 333 to
 338 ms of gate a frame there, the shadow runs only on the analyst's card); the tracks.ts leak above (found, not
 repaired); `kindOf` reading a proof at whole instants (its mutant stays green).
+
+## The review of step 8b, and its repair (repair8b, 2026-12-12, from 10:23 JST)
+
+The review (review8b, its tests and mutants in .claude/worktrees/wf_8e3e13d0-a62-2/out/agents/review8b/) found seven
+gaps and five notes on step 8b (dc9cd9a..8aa9863). Each finding was checked first; every one held. Each repair: its
+test seen red first (a mutant of the product line, or the code before the repair), then green. Scratch, mutants and
+card logs: out/agents/repair8b/.
+
+THE FINDINGS AND WHAT WAS DONE.
+1. NO TEST HELD THE ROOM ASKED BEFORE THE ATTEMPT ALLOCATES (must repair). The product code was right. Added to
+   tests/analyse/shadow.test.ts (e349f03): at `ask.room` only the test's own buffer is made and no engine; the order
+   is room, engine, card, given back. Red under R1 (the room asked after the attempt).
+2. NO TEST HELD THE ATTEMPT UNDER DEFAULT (must repair). Added (e349f03): the made-up card gives no dragged pair at one
+   call output; the gate still judges, that output held as its `fault`, every output scored, nothing alive. Red under
+   R13 (no policy: 'failed').
+3. NO TEST HELD THE TIME GUARD ON THE WHOLE SHOT (should repair). Added to analyst.test.ts (ec1837c, the review's case):
+   6 s ahead, 100 frames at the prior do not end in time, 50 do. Red under R14 (half the shot).
+4. NO TEST HELD THE MATRIX HALF OF THE KIND CHECK (should repair). Added (e349f03): NV12 in smpte170m beside the third
+   read's NV12 bt709 ends `kind`, the frame not put. Red under R5 (the format alone).
+5. THE TIME GUARD NEVER LEARNED FROM A GATE CUT AT THE DEADLINE (should repair; REPAIRED, ec1837c). Before, only a
+   judged gate taught its kind: on a card slower than GATE_PRIOR (the integrated GPU, 333 to 338 ms a frame against 60)
+   every gate of a kind, playing, ran to its deadline, learned nothing, and took the attempt's stand-in wait and the
+   `againSrc` read too. Now loop.ts `gateLearn(seen, end, kind, wallMs, count, read)`: judged adds its wall over the
+   shot's frames (as before); `deadline` is a floor, its wall over the frames it READ (`cost.frames`), which replaces
+   the kind's ms a frame where that is the slower (never lowers it; nothing when none was read); every other end
+   teaches nothing. analyst.ts calls it for every gate that ran. The stats' `perFrame` by kind reads the same map. Red
+   before the repair: analyst.test.ts 'a gate of 300 ms a frame that ended deadline: the next shot of its kind not in
+   time' (`[true]` for `[false]`); loop.test.ts holds `gateLearn` itself (judged adds, deadline raises and never lowers,
+   left and failed nothing). Mutants R16 (every end teaches), R16b (a deadline teaches nothing), R16c (a deadline may
+   lower), R16d (the analyst never calls it): all red.
+6. NO END-TO-END TEST OF ESTIMATE = REPORT FOR EACH KIND (should repair). Added to attempt.test.ts (ac77cc9): each of the
+   six kinds of shot (a still lead, pans of 2 and 40 px, two moving tracks with the second leading, a pan beside a still
+   track, a pan held on threes), on the reference's device and the tab's, judged under DEFAULT with the card's OWN code
+   (gateOn) on the made-up device: before each batch the results the card checks are written as its passes would leave
+   them (the prepared frame as card.ts decides it: a frame other than the last one prepared). Every output made, every
+   proof the kind counts made (`kindOf`), and `cost.bytes`, `engineBytes` and `cardBytes` EQUAL to
+   `attemptBytes`. Red under R3, R4, R24, and R27 (the estimate's proof records sized for no other track: only the two
+   moving tracks' case, which no test held before) and R28 (the card's proof made for no other track).
+7. NO TEST HELD ONE COSTS OBJECT A DEVICE (should repair; REPAIRED, e5303ac). shadow.ts `shadowOn` now returns its
+   `costs` (the object every gate of the shadow is handed). The card test (harness/shadow.ts `shadowGate`) asserts the
+   gate's card learned into it (`costs` not empty after the judge). Under R12 (a new object an attempt) it stays empty.
+
+THE NOTES.
+- THE FOURTH READ'S HALF LUMA (note): NOT REPAIRED. The fourth read goes through the shadow's shared frame source,
+  opened with its luma on: up to 8 half frames (33.2 MB) and the source's input (8.3 MB) alive per range, outside the
+  room, and on the integrated GPU a luma pass a frame nothing reads. A source of its own with `luma: false` is a second
+  decoder and input; counting them in the room changes the room the card asserts. For step 8c's peak measurement.
+- Gated.kind IS THE THIRD READ'S (note): REPAIRED in the doc (e5303ac): the third read's kind, every frame of the fourth
+  read of it when `judged` (a frame of another ends the gate `kind`). The card's `gt.kind = j.kind` is a tautology; the
+  real guarantee there is `end === 'judged'`, which the card asserts.
+- AN ABANDONED FRAME SOURCE NEVER CLOSED IF ITS RANGE NEVER SETTLES (note): NOT REPAIRED. A real decode that never
+  settles keeps that source's input and decoder for the page's life; `destroy()` closes only `live`. No unit seam
+  reaches `gated()`'s read closure (R18, R19 reach no test), so a repair there would go untested: left for a seam.
+- SOME GATE STATS HELD BY NO TEST (note): REPAIRED by a test (ec1837c): analyst.test.ts 'the gate's ms a frame counted
+  apart from the linking's': three gates of 100 ms each, `held` summed (6), `perFrame.gate` about 1 ms, `perFrame.shadow`
+  without it, `shadow.gate.perFrame` by kind. Red under R11, R15, R16b, R16d, R23.
+- src/link/tracks.ts DESTROY NEVER SETTLED ITS LAST UNIFORMS (note, pre-existing): REPAIRED (e5303ac), one `settle()` in
+  its destroy. The card test now asserts NOTHING the judge made is left once the shadow is let go (the harness counts
+  what is alive after `sh.destroy()`: the shadow's frame source's row uniform is its own until then).
+
+MUTANTS (out/agents/repair8b/mutants.py; each against the WHOLE unit project on a copy of the tree, mutants-whole.txt):
+- RED on the whole unit project: R1, R3, R4, R5, R11, R13, R14, R15, R16, R16b, R16c, R16d, R23, R24, R27, R28.
+  T1 (tracks.ts destroy without its settle) was red once there too, but by a FLAKE of my stats case (a timer of 100 ms
+  read 99.8 ms: the analyst is made up there and cannot reach tracks.ts); repaired in fe5592a (the bound 0.9), seen
+  once in six runs of the whole project before.
+- GREEN on the unit project, RED ON THE CARD: R12 (a new Costs an attempt; card run r12, 1898-116 on both adapters:
+  'expected 0 to be greater than 0') and T1 (card run t1, the same cases: 20 tracks.ts uniforms left by the judge).
+- Not repeated here, the review's green ones a note covers: R17 and R21 (red on the card by reading, the review),
+  R18, R19 (no test reaches them: no seam), R20 (red on the card, review8b/r20).
+
+RUNS: Mac (the tree of fe5592a): `npx vp test run --project unit` 950 passed, 45 skipped (929
+before: the 21 new cases), seen six times at e5303ac (one red, the flake above, repaired); tests/gate with
+CADENCE_GOLDEN=rows1-golden and CADENCE_POLICY_GOLDEN 1,668 passed, 1 skipped; `npm run check` clean (184 files).
+Card (banou-pc, card-test.sh, logs in out/agents/repair8b/card/, load 1.5 to 3.0):
+- shadow1 (shadow.gpu.test.ts whole, the tree of e5303ac, 10:36 to 10:40): 13 passed, 4 skipped. The two golden
+  shots as before (1898-40 moved, the reference moved; 1898-116 refused "it changes 0.03% of the picture, under 0.5%:
+  nothing to gain", the reference's words), on both adapters; every invariant held, and now also: NOTHING the judge
+  made left once the shadow is let go (0 buffers, 0 bytes; 19 and 21 before the repair of tracks.ts), and the
+  device's costs learned by its gate (12 kinds). Bytes estimated = reported, 532,349,600; room 65; float32 alive
+  before 72 and 49, all let go, 0 when the gate allocated. Device bytes before the judge 1,123 MB and 758 MB, at most
+  during it 1,455 MB and 1,160 MB. Awaited submits: 5090 40 (0.222 an output) and 35 (0.285); integrated 2,254
+  (12.522) and 1,527 (12.415). Longest submit: 5090 31.5 ms (card 27.5) and 55.0 (48.6); integrated 53.2 (52.2) and
+  55.1 (53.7), every one under 100 ms. Gate ms a frame: 5090 27.9 and 31.8; integrated 344.8 and 329.1.
+- t1 and r12 (the mutants on the card, shadow.gpu.test.ts -t 1898-116, both adapters, 10:41 and 10:43): red, 2 failed
+  each (above).
+- analyst1 (analyst.gpu.test.ts whole, 10:44 to 10:56): 14 passed, 13 skipped; one shot gated, judged moved (the
+  record moved), estimate = reported, room 65, 61 float32 frames dropped, 175 alive, 29.4 ms a gated frame.
+- contract1 (contract.gpu.test.ts, 10:56 to 11:08): 3 passed.
+- attempt1 (attempt.gpu.test.ts): it waited from 11:08 to 12:58 while the lead's gate held the card (CLEAN-RUN at
+  6ba9f99), then ran 12:58 to 13:01: 23 passed; on the integrated GPU every submit under 100 ms (53.0 ms at most).
+
+STILL NOT PROVEN (beyond the builder's list, which stands but for what is above): the deadline floor on the card (a
+slow kind learned in play: step 8c); the costs shared across two gates of one shadow (the card asserts the gate's card
+learned into the shadow's object, so a second gate is handed the same one by the code, not by a run).

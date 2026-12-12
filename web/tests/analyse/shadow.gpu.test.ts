@@ -1,6 +1,7 @@
 /// <reference types="node" />
 import type { Browser, Page } from 'playwright'
 import type { Shot } from '../../src/record/index.ts'
+import type { sameInputs } from '../../harness/shadow.ts'
 
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -8,7 +9,8 @@ import { chromium } from 'playwright'
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test'
 
 import { decide, DEFAULT } from '../../src/gate/policy.ts'
-import { inputsOf, outputsIn } from '../../src/record/index.ts'
+import { inputsOf, outputsIn, parse, stringify } from '../../src/record/index.ts'
+import { replayInput } from './replay.ts'
 import { rig, writeResult } from '../rig.ts'
 
 // (wire2) The tab's own analysis in shadow (src/analyse/shadow.ts) on a shot of the reference episode's own file
@@ -39,6 +41,21 @@ beforeAll(async () => {
   await page.waitForFunction(() => 'shadow' in window, undefined, { timeout: 30_000 })
 })
 afterAll(async () => { if (have) { await page?.close(); await browser?.close() } })
+
+describe.skipIf(!have)('the player and gate read the same native planes', () => {
+  for (const [tag, first] of [['ys', 11600], ['rz', 7741], ['wi', 0], ['yn', 132], ['tg', 17507]] as const) {
+    const file = `${tag}.mkv`
+    it.skipIf(!existsSync(join(GOLDEN, file)))(`every accepted frame of ${tag} from ${first}`, { timeout: 120_000 }, async () => {
+      const record = parse(readFileSync(join(import.meta.dirname, '../golden', `record-${tag}-readings.json`), 'utf8'))
+      const input = replayInput(record, [first])
+      const json = stringify(input)
+      const r = await page.evaluate(([f, text]) => (window.shadow.sameInputs as typeof sameInputs)(f, text), [file, json] as const)
+      writeResult(`native-inputs-${tag}.json`, r)
+      const count = input.shots[0]!.frames[1] - first + 1
+      expect(r).toMatchObject({ gate: 'judged', native: true, seen: count, played: count, off: [], errors: [] })
+    })
+  }
+})
 
 const shadowTab = async (power: string, a: number, b: number, fault: boolean | 'uncaught' | 'gone' | 'reread' | 'float32' = false) => await page.evaluate(([p, x, y, f]) => (window as unknown as { shadow: { shadowTab: (p: string, file: string, a: number, b: number, f: boolean | 'uncaught' | 'gone' | 'reread' | 'float32') => Promise<unknown> } }).shadow.shadowTab(p, 'ep.mkv', x, y, f), [power, a, b, fault] as const) as Result
 

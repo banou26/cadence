@@ -8,6 +8,7 @@ import type { Clock } from './clock.ts'
 import type { Job, Now, Picture, Queue, Tune } from './queue.ts'
 import type { Power } from '../device.ts'
 import type { Feed, FrameSource, Kind } from '../source/index.ts'
+import type { ReadOptions } from '../source/decode.ts'
 import type { Moved } from '../render/host.ts'
 import type { Shot } from '../record/index.ts'
 import type { SoundClock } from './clock.ts'
@@ -47,6 +48,8 @@ export type Options = {
   accel?: HardwareAcceleration
   /** Try native I420 and the 16 bit renderer after checking a decoded frame. */
   native?: boolean
+  /** The comparison rig checks the decoder's bytes against the gate's before they enter the renderer. */
+  observe?: ReadOptions['observe']
   tune?: Partial<Tune>
   /** every picture made from media time `from` to `to` (ms) handed to `capture` with its codes (for looking at; the
    * times are then not the play's) */
@@ -93,14 +96,14 @@ const prepare = async (o: Options, feed: Feed, native: boolean, base: number, sl
     const sub = submitter(g, pacer())
     const ring = Array.from({ length: slots }, () => e.buffer(W * H * 4))
     src = await frameSource(g, feed, native ? {
-      native: true, luma: false,
+      native: true, luma: false, observe: o.observe,
       onCard: (n, rgb, k) => {
         const u0 = performance.now()
         e.putFromCard(n - base, rgb)
         uploaded(k, performance.now() - u0)
       },
     } : {
-      luma: false,
+      luma: false, observe: o.observe,
       into: (n, rgba, _row, k) => {
         const u0 = performance.now()
         e.put(n - base, rgba)

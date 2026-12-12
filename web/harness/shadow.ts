@@ -2,10 +2,12 @@ import type { Power } from '../src/device.ts'
 import type { Costs } from '../src/gate/card.ts'
 import type { Shot } from '../src/record/index.ts'
 import type { Kind } from '../src/source/index.ts'
+import type { ReadOptions } from '../src/source/decode.ts'
 
 import { bind, open, pipeline, storage, uniform } from '../src/device.ts'
 import { f16bits, H, W } from '../src/host.ts'
 import { feedOfMkv, urlBytes } from '../src/play/mkv.ts'
+import { player } from '../src/play/player.ts'
 import { scout } from '../src/scout/index.ts'
 import { GAIN, rowOf, UNIT } from '../src/source/host.ts'
 import { frameSource } from '../src/source/index.ts'
@@ -178,7 +180,7 @@ const shadowGate = async (power: Power, file: string, a: number, b: number, fram
 
 /** Run the tab's gate on its own decode with the record's tracks and noise threshold held fixed. The input is a
  * version 2 record restricted to the attempts of interest. No result is published to the player. */
-export const recordGate = async (power: Power, file: string, json: string, native = false) => {
+export const recordGate = async (power: Power, file: string, json: string, native = false, observe?: ReadOptions['observe']) => {
   const record = parse(json)
   const step = stepOf(record.fpsIn, record.fpsOut)
   const feed = await feedOfMkv(await urlBytes(`/golden/${file}`), record.fpsIn, native ? 'prefer-software' : 'prefer-hardware')
@@ -188,7 +190,7 @@ export const recordGate = async (power: Power, file: string, json: string, nativ
     const shots: Shot[] = []
     const results = []
     let sink: ((n: number, rgba: GPUBuffer, kind: Kind) => void) | undefined
-    const src = await frameSource(g, feed, { native, luma: false, onCard: (n, rgba, kind) => sink?.(n, rgba, kind) })
+    const src = await frameSource(g, feed, { native, luma: false, observe, onCard: (n, rgba, kind) => sink?.(n, rgba, kind) })
     const read = async (first: number, last: number, each: NonNullable<typeof sink>) => {
       sink = each
       try {
@@ -227,6 +229,37 @@ export const recordGate = async (power: Power, file: string, json: string, nativ
     return { power, info: g.info, file, results, measured, uncaptured: [...g.uncaptured] }
   } finally {
     g.device.destroy()
+  }
+}
+
+/** Compare every accepted I420 byte in a gate read and an independent play through the same range. */
+export const sameInputs = async (file: string, json: string) => {
+  const record = parse(json)
+  const [a, b] = record.shots[0]!.frames
+  const seen = new Map<number, string>(), played = new Set<number>()
+  const off = new Set<number>()
+  const collect = (play: boolean): ReadOptions['observe'] => async (n, bytes, _row, ok) => {
+    if (!ok || n < a || n > b) return
+    const digest = await crypto.subtle.digest('SHA-256', bytes as BufferSource)
+    const hash = Array.from(new Uint8Array(digest), (x) => x.toString(16).padStart(2, '0')).join('')
+    if ((play || seen.has(n)) && hash !== seen.get(n)) off.add(n)
+    if (play) played.add(n)
+    else seen.set(n, hash)
+  }
+  const gate = await recordGate('default', file, json, true, collect(false))
+  const p = await player({ bytes: await urlBytes(`/golden/${file}`), record: json, native: true, observe: collect(true) })
+  try {
+    const ms = (n: number) => n * 1000 * record.fpsIn[1] / record.fpsIn[0]
+    if (a) p.seek(ms(Math.max(0, a - 12)))
+    p.play()
+    const until = performance.now() + 30_000
+    while (played.size < b - a + 1 && performance.now() < until && p.stats().media < ms(b + 2)) {
+      await new Promise((r) => setTimeout(r, 100))
+    }
+    const { native, errors } = p.stats()
+    return { file, first: a, last: b, gate: gate.results[0]!.end, native, seen: seen.size, played: played.size, off: [...off], errors: [...gate.uncaptured, ...errors] }
+  } finally {
+    await p.close()
   }
 }
 
@@ -334,7 +367,7 @@ const roundTrips = async (power: Power, n: number) => {
 }
 
 declare global { interface Window { shadow: Record<string, (...a: never[]) => unknown> } }
-window.shadow = { shadowTab, shadowLong, shadowShots, roundTrips, shadowGate, recordGate }
+window.shadow = { shadowTab, shadowLong, shadowShots, roundTrips, shadowGate, recordGate, sameInputs }
 const info = document.createElement('pre')
 info.textContent = 'shadow: window.shadow.shadowTab(power, file, a, b)'
 document.body.append(info)

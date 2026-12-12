@@ -52,7 +52,25 @@ export const exactLine = (exact: { why?: string, ran?: boolean } | undefined): s
   exact?.why === undefined ? '' : `the card's arithmetic check ${exact.ran === false ? 'could not run' : 'failed'}, so the tab's own linking stays off (${exact.why}); `
 
 /** (held1) The page's words about the record a film plays from: whose decisions they are and, for a reference's run of
- * 11 Dec on, the policy it was made under (`policyLine`); with the analyst, of the reference's analysis it reads. Empty
- * for a record that says neither (the tab's own, a reference's run of before 11 Dec). */
+ * 11 Dec on, what it was made with (`policyLine`); with the analyst, of the reference's analysis it reads. Empty for a
+ * record that says neither (the tab's own, a reference's run of before 11 Dec). */
 export const recordLine = (r: Pick<Record, 'made' | 'policy'> | undefined, oracle = false): string =>
-  r?.policy === undefined ? '' : `${oracle ? 'the reference\'s analysis' : 'record'}: run ${r.made.run}, made under the policy ${policyLine(r.policy)}; `
+  r?.policy === undefined ? '' : `${oracle ? 'the reference\'s analysis' : 'record'}: run ${r.made.run}, made with ${policyLine(r.policy)}; `
+
+/** (flags1 F3) The play's own numbers on the page's line, counted from the last switch of the setting: the shots
+ * converted, the frames skipped in them (the owner's word for an output the setting does not convert), and the shots
+ * the player itself showed at source timing, with why (`behind`: its own timing; `unreadable`). */
+export const playLine = (s: { converted: readonly unknown[], fellBack: readonly { shot: number, why?: string }[], totals: { held: number } }) =>
+  `shots converted ${s.converted.length} (frames skipped ${s.totals.held}), fallen back ${s.fellBack.length}${s.fellBack.length ? ` (${s.fellBack.map((f) => `${f.shot}: ${f.why}`).join(', ')})` : ''}`
+
+/** (flags1 F3) Until the tab's renderer fills the edge's strips from the frame's own edge as the reference does (flags1
+ * step E2), the words that say so for a record made with that fill; empty for any other. */
+export const edgeLine = (r: Pick<Record, 'policy'>) => (r.policy?.fill === 'own' ? 'edge strips: the neighbours\' fill (the record\'s: own)' : '')
+
+/** (flags1 F3) The labels of the panel "Each check": each check, each act, the carried check at `shot` (it reads two
+ * frame pairs), the edge's depth and the fallback. */
+export const CHECK_WORDS = { edge: 'Frame edge', blob: 'Made-up pixels', stuck: 'Stuck pixels', torn: 'Torn pixels', carried: 'Carried drawing', dragged: 'Motion taken back' } as const
+export const ACT_WORDS = { skip: 'Skip', keep: 'Show', shot: 'Whole shot original' } as const
+export const CARRIED_SHOT = 'Shot original if a drawing is carried over two frame pairs'
+export const DEEP_WORDS = 'Edge from (px)'
+export const FALLBACK_WORDS = 'Original when over half are skipped'

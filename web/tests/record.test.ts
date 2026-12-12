@@ -225,9 +225,9 @@ describe('the record, held outputs and the policy', () => {
   })
 
   it('the page\'s words for a policy', () => {
-    expect(policyLine(DEFAULT as Policy)).toBe('every check skip, the edge from 8 px, the original past 50% held')
+    expect(policyLine(DEFAULT as Policy)).toBe('every check skip, the edge from 8 px, the shot original past 50% skipped')
     expect(policyLine({ ...DEFAULT, edge: 'keep', blob: 'shot', stuck: 'shot', torn: 'shot', carried: 'shot', dragged: 'shot', held_share: 1 } as Policy))
-      .toBe('edge keep, blob shot, stuck shot, torn shot, carried shot, dragged shot, the edge from 8 px, no fallback')
+      .toBe('edge keep, blob shot, stuck shot, torn shot, carried shot, dragged shot, the edge from 8 px, no shot original for skips')
   })
 })
 

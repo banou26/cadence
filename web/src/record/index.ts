@@ -163,7 +163,7 @@ const parsePolicy = (x: unknown): Policy => {
 export const policyLine = (p: Policy) => {
   const acts = new Set(CHECKS.map((c) => p[c]))
   const checks = acts.size === 1 ? `every check ${p.edge}` : CHECKS.map((c) => `${c} ${p[c]}`).join(', ')
-  return `${checks}, the edge from ${p.edge_deep} px, ${p.held_share < 1 ? `the original past ${Math.round(p.held_share * 100)}% held` : 'no fallback'}`
+  return `${checks}, the edge from ${p.edge_deep} px, ${p.held_share < 1 ? `the shot original past ${Math.round(p.held_share * 100)}% skipped` : 'no shot original for skips'}`
 }
 
 /** A moved attempt's tau, tracks (9 finite doubles a frame, or the identity) and a lead that moves. */

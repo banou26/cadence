@@ -3,8 +3,12 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vite-plus/test'
 
+import type { Value } from '../../src/play/setting.ts'
+import type { Record as Film } from '../../src/record/index.ts'
+
 import { endedWith } from '../../src/analyse/weak.ts'
-import { endedLine, exactLine, NO_ADAPTER, NO_WEBGPU, recordLine, sayOf, shadowAsked, webgpuMissing } from '../../src/play/say.ts'
+import { ACT_WORDS, CARRIED_SHOT, CHECK_WORDS, DEEP_WORDS, edgeLine, endedLine, exactLine, FALLBACK_WORDS, NO_ADAPTER, NO_WEBGPU, playLine, recordLine, sayOf, shadowAsked, webgpuMissing } from '../../src/play/say.ts'
+import { choicesOf, playOf, settingLine, START, WORDS } from '../../src/play/setting.ts'
 import { parse } from '../../src/record/index.ts'
 import { recordText } from '../cases.ts'
 
@@ -88,9 +92,61 @@ describe('the analyst\'s end with the shadow on, as the page says it', () => {
 describe('the page\'s words about the record (held1)', () => {
   it('names the run and the policy of a reference\'s record of 11 Dec on, and says nothing of one before', () => {
     const tb = parse(readFileSync(join(import.meta.dirname, '..', 'golden', 'record-tb.json'), 'utf8'))
-    expect(recordLine(tb)).toBe('record: run 1905-20261212-1012-tongari-boushi-no-atelier-01-1209-land-ge-default, made under the policy every check skip, the edge from 8 px, the original past 50% held; ')
+    expect(recordLine(tb)).toBe('record: run 1905-20261212-1012-tongari-boushi-no-atelier-01-1209-land-ge-default, made with every check skip, the edge from 8 px, the shot original past 50% skipped; ')
     expect(recordLine(tb, true)).toMatch(/^the reference's analysis: run 1905-/)
     expect(recordLine(parse(recordText('ep')))).toBe('')
     expect(recordLine(undefined)).toBe('')
+  })
+})
+
+// flags1 F3: the page's words for the setting and the play. The owner's word for an output the setting does not
+// convert is "skipped"; no text a viewer reads says held, policy, gate or fell back, and keep never reads as perfect
+describe('the page\'s words for the setting (flags1 F3)', () => {
+  const golden = (name: string) => parse(readFileSync(join(import.meta.dirname, '..', 'golden', name), 'utf8'))
+  const readings = golden('record-ep-readings.json'), greyed = golden('record-ep-default.json')
+  const line = (r: Film, value: Value) => { const p = playOf(r, { ...START, value }); return settingLine(r, p.values, p.numbers) }
+  const JARGON = /held|policy|gate|fell back|perfect/i
+
+  it('the reference episode with its readings: each value, its numbers for the whole record, wrong frames shown under keep', () => {
+    expect(choicesOf(readings)).toEqual(['skip', 'whole', 'keep', 'none', 'each'])
+    expect(line(readings, 'skip')).toBe('setting: skip wrong frames: shots converted 9 of 11 tried, outputs skipped 58, original by the setting 0')
+    expect(line(readings, 'keep')).toBe('setting: converted wherever it can be, wrong frames shown: shots converted 9 of 11 tried, outputs skipped 0, original by the setting 0, wrong frames shown 58 (not the record\'s own)')
+    expect(line(readings, 'whole')).toBe('setting: whole shot original if a frame is wrong: shots converted 7 of 11 tried, outputs skipped 0, original by the setting 0 (not the record\'s own)')
+    expect(line(readings, 'none')).toBe('setting: no conversion (not the record\'s own)')
+    // the record's own is not offered for a record of skip's: it plays as skip
+    expect(line(readings, 'record')).toBe(line(readings, 'skip'))
+  })
+
+  it('a record the setting cannot decide again: its own and none offered, and nothing else', () => {
+    expect(choicesOf(greyed)).toEqual(['record', 'none'])
+    expect(line(greyed, 'skip')).toBe('setting: the record\'s own')
+    expect(line(greyed, 'keep')).toBe('setting: the record\'s own')
+    expect(line(greyed, 'none')).toBe('setting: no conversion')
+  })
+
+  it('the record\'s own listed only for a record of another policy', () => {
+    const other = { ...readings, policy: { ...readings.policy!, edge_deep: 4 } }
+    expect(choicesOf(other)).toEqual(['skip', 'whole', 'keep', 'none', 'record', 'each'])
+    expect(choicesOf({ ...readings, policy: { ...readings.policy!, edge: 'keep', blob: 'keep', stuck: 'keep', torn: 'keep', carried: 'keep', dragged: 'keep' } })).not.toContain('record')
+  })
+
+  it('the play\'s numbers: frames skipped; the edge strips said for a record of the own fill', () => {
+    expect(playLine({ converted: [44, 45], fellBack: [], totals: { held: 2 } })).toBe('shots converted 2 (frames skipped 2), fallen back 0')
+    expect(playLine({ converted: [], fellBack: [{ shot: 40, why: 'behind' }, { shot: 41, why: 'unreadable' }], totals: { held: 0 } })).toBe('shots converted 0 (frames skipped 0), fallen back 2 (40: behind, 41: unreadable)')
+    expect(edgeLine(readings)).toBe('edge strips: the neighbours\' fill (the record\'s: own)')
+    expect(edgeLine(parse(recordText('ep')))).toBe('')
+  })
+
+  it('no word a viewer reads says held, policy, gate, fell back or perfect', () => {
+    const texts = [
+      ...Object.values(WORDS),
+      ...(['skip', 'whole', 'keep', 'none', 'record'] as const).flatMap((v) => [line(readings, v), line(greyed, v)]),
+      settingLine(readings, { value: 'each', acts: { ...START.acts, edge: 'keep' }, deep: 4, fallback: true }, playOf(readings, { value: 'each', acts: { ...START.acts, edge: 'keep' }, deep: 4, fallback: true }).numbers),
+      settingLine(readings, { value: 'each', acts: START.acts, deep: 4, fallback: false }),
+      recordLine(readings), recordLine(readings, true), edgeLine(readings),
+      playLine({ converted: [1], fellBack: [{ shot: 1, why: 'behind' }], totals: { held: 3 } }),
+      ...Object.values(CHECK_WORDS), ...Object.values(ACT_WORDS), CARRIED_SHOT, DEEP_WORDS, FALLBACK_WORDS,
+    ]
+    for (const x of texts) expect(x).not.toMatch(JARGON)
   })
 })

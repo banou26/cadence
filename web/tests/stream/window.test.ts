@@ -2,7 +2,7 @@ import type { VideoTrack } from '../../src/stream/mp4.ts'
 
 import { describe, expect, it } from 'vite-plus/test'
 
-import { append, feedOf, intervalOf, MAX_BYTES, ready, timeAt, windowOf } from '../../src/stream/window.ts'
+import { append, displayInterval, feedOf, intervalOf, MAX_BYTES, ready, timeAt, windowOf } from '../../src/stream/window.ts'
 
 const track: VideoTrack = { id: 1, timescale: 90_000, config: { codec: 'avc1.640028' }, defaults: { flags: 0, size: 0, duration: 0 }, lengthSize: 4 }
 const sample = (i: number, key = false) => ({ time: Math.round(i * 1001 / 24) / 1000, key, data: Uint8Array.of(i) })
@@ -61,6 +61,38 @@ describe('the rolling stream', () => {
     expect(s.steps).toEqual([1 / 24])
     expect(s.fromStart).toBe(false)
     expect(intervalOf(s, 5)?.from).toBeCloseTo(900 + 2.3 / 24)
+  })
+
+  it('can show a waiting picture at a nearby refresh without crossing a drawing or a skipped interval', () => {
+    const s = windowOf(track, 0)
+    append(s, group(0, 48), true)
+    const held = new Set([5, 12])
+    const read = (k: number) => displayInterval(s, k, 0, 120, held)
+    expect(read(5)).toBeUndefined()
+    expect(read(4)!.to).toBe(intervalOf(s, 5)!.from)
+    expect(read(6)!.from).toBe(intervalOf(s, 5)!.to)
+    expect(read(9)!.to).toBeGreaterThan(intervalOf(s, 9)!.to)
+    expect(read(10)!.from).toBeLessThan(intervalOf(s, 10)!.from)
+    for (let k = 1; k < 117; k++) {
+      const d = read(k)
+      if (!d) continue
+      expect(d.from).toBeGreaterThanOrEqual(timeAt(s, d.frame)!)
+      expect(d.to).toBeLessThanOrEqual(timeAt(s, d.frame + 1)!)
+      for (const n of held) {
+        const stop = intervalOf(s, n)!
+        expect(d.to <= stop.from || stop.to <= d.from).toBe(true)
+      }
+    }
+  })
+
+  it('does not move the first or last boundary of a converted shot', () => {
+    const s = windowOf(track, 0)
+    append(s, group(0, 48), true)
+    const h = new Set<number>()
+    expect(displayInterval(s, 5, 5, 6, h)!.from).toBe(intervalOf(s, 5)!.from)
+    expect(displayInterval(s, 10, 5, 6, h)!.to).toBe(intervalOf(s, 10)!.to)
+    expect(displayInterval(s, 4, 5, 6, h)).toBeUndefined()
+    expect(displayInterval(s, 11, 5, 6, h)).toBeUndefined()
   })
 
   it('skips a partial first group and rejects repeated, missing or irregular timestamps', () => {

@@ -108,3 +108,19 @@ export const intervalOf = (s: Window, k: number) => {
   const to = centre >= 6 ? end : t + (centre + 2) / 10 * (end - t)
   return { from, to, frame }
 }
+
+/** An irregular display can miss a short interval entirely. Allow an unshown picture a quarter of an
+ * output early and half an output late, clipped to its own source drawing and any neighbouring hold.
+ * The display takes the oldest waiting picture in its window, once only. */
+export const displayInterval = (s: Window, k: number, first: number, count: number, held: ReadonlySet<number>) => {
+  const i = k - first
+  if (i < 0 || i >= count || held.has(i)) return
+  const slot = intervalOf(s, k)
+  if (!slot) return
+  const { frame } = slot
+  const t = timeAt(s, frame)!
+  const end = timeAt(s, frame + 1) ?? t + s.steps[0]!
+  const from = i > 0 && !held.has(i - 1) ? Math.max(t, slot.from - (end - t) / 10) : slot.from
+  const to = i + 1 < count && !held.has(i + 1) ? Math.min(end, slot.to + (end - t) / 5) : slot.to
+  return { from, to, frame }
+}

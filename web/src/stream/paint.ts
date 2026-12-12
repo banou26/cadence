@@ -9,7 +9,7 @@ import { FAR, planOf, shotOf } from '../render/host.ts'
 import { drawer, engine, LAYERS } from '../render/index.ts'
 import { units16 } from '../source/host.ts'
 import { frameSource } from '../source/index.ts'
-import { feedOf, intervalOf } from './window.ts'
+import { displayInterval, feedOf } from './window.ts'
 
 /** Monotone renderer reads. No future read can evict any of the current output's suppliers. */
 export const requiredRange = (n: number, count: number, through: number) => {
@@ -48,8 +48,7 @@ export const paintOn = async (g: Gpu) => {
     const draw = async (k: number) => {
       if (read !== src || k <= previous || k < shot.first || k >= shot.first + shot.outputs) return
       previous = k
-      if (held.has(k - shot.first)) return
-      const interval = intervalOf(s, k)
+      const interval = displayInterval(s, k, shot.first, shot.outputs, held)
       const t = timeOf(k, [2, 5]) - a
       const n = nearest(t, m.count)
       if (!interval || interval.frame !== n + a) return

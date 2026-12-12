@@ -8,6 +8,7 @@ import { expect, it } from 'vite-plus/test'
 
 import { parse, stringify } from '../../src/record/index.ts'
 import { rig, writeResult } from '../rig.ts'
+import { replayInput } from './replay.ts'
 
 // CADENCE_REPLAY selects an entire file, or a list of shot starts in it. Both names are relative to CADENCE_GOLDEN.
 const golden = process.env.CADENCE_GOLDEN
@@ -19,10 +20,9 @@ const have = !!config || (!!golden && existsSync(join(golden, file)))
 
 it.skipIf(!have)('the tab gate with the record’s tracks and tau fixed, its readings decided again', { timeout: config ? 3_600_000 : 180_000 }, async () => {
   const original = parse(readFileSync(config ? join(golden!, record) : join(import.meta.dirname, '../golden/oracle-ep-readings.json'), 'utf8'))
-  const shots = original.shots.filter((s) => (s.tried || s.moved) && (!starts || starts.includes(s.frames[0])))
-  expect(shots.length).toBeGreaterThan(0)
-  expect(shots.length).toBe(starts?.length ?? original.attempts)
-  const json = stringify({ ...original, version: 2, shots, attempts: shots.length })
+  const input = replayInput(original, starts)
+  const { shots } = input
+  const json = stringify(input)
   const { cdp, url } = rig()
   const browser = await chromium.connectOverCDP(cdp, { timeout: 20_000 })
   try {

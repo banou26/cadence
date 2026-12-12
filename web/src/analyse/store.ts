@@ -16,16 +16,19 @@ export const ANALYSIS = 'ahead1'
 
 const MIB = 1 << 20
 
-/** What a file and its decode are known by: `<size>:<frames>:<SHA-256 of its first and last MiB>:<codec>:<hardware or
- * software>:<analysis version>`. */
-export const keyOf = async (bytes: Bytes, frames: number, codec: string, hardware: boolean, analysis = ANALYSIS) => {
+const digest = async (bytes: Uint8Array<ArrayBuffer>) =>
+  [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map((x) => x.toString(16).padStart(2, '0')).join('')
+
+/** The file, its decode and the version of the analysis. When a measured oracle supplies the entries,
+ * include its hash so a different set of readings cannot inherit old decisions. */
+export const keyOf = async (bytes: Bytes, frames: number, codec: string, hardware: boolean, analysis = ANALYSIS, oracle?: string) => {
   const first = await bytes.read(0, Math.min(MIB, bytes.size))
   const last = await bytes.read(Math.max(0, bytes.size - MIB), Math.min(MIB, bytes.size))
   const both = new Uint8Array(first.length + last.length)
   both.set(first)
   both.set(last, first.length)
-  const hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', both))].map((x) => x.toString(16).padStart(2, '0')).join('')
-  return `${bytes.size}:${frames}:${hash}:${codec}:${hardware ? 'hardware' : 'software'}:${analysis}`
+  const reference = oracle === undefined ? '' : `:${await digest(new TextEncoder().encode(oracle))}`
+  return `${bytes.size}:${frames}:${await digest(both)}:${codec}:${hardware ? 'hardware' : 'software'}${reference}:${analysis}`
 }
 
 /** The key without its analysis version: the file and its decode. */
@@ -80,4 +83,5 @@ export type Store = Awaited<ReturnType<typeof storeOf>>
 export const emptyOf = (r: Record, decode: Record['decode']): Record => ({
   kind: 'cadence-record', version: 2, made: { by: 'tab', commit: ANALYSIS, run: '' },
   media: r.media, ...(decode && { decode }), fpsIn: r.fpsIn, fpsOut: r.fpsOut, shots: [],
+  ...(r.policy && { policy: r.policy }), ...(r.attempts !== undefined && { attempts: 0 }),
 })

@@ -75,7 +75,7 @@ export const serve = (post: (m: Out) => void) => {
           ...(yielding && { listen: (to: (hold: boolean, late: number) => void) => { listener = to; if (last) to(last.hold, last.late) } }), ...(m.index && { index }),
           known: async (file) => {
             if (!store) { post({ type: 'opened', kept: 0 }); return [] }
-            key = await keyOf(bytes, file.frames, file.codec, file.hardware)
+            key = await keyOf(bytes, file.frames, file.codec, file.hardware, undefined, empty.policy && m.oracle)
             const kept = await store.open(key)
             // the entries kept first, then `opened`: the page lets the player start at it
             for (const shot of kept?.shots ?? []) post({ type: 'entry', shot, i: -1, kept: true })

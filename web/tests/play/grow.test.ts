@@ -5,7 +5,11 @@ import type { Record, Shot } from '../../src/record/index.ts'
 
 import { TUNE, dueOf, enter, queueOf, switchTo, timelineOf } from '../../src/play/queue.ts'
 import { playOf, START } from '../../src/play/setting.ts'
-import { outputsIn } from '../../src/record/index.ts'
+import { outputsIn, parse, stringify, withShot } from '../../src/record/index.ts'
+import { measuredOf } from '../../src/analyse/measured.ts'
+import { emptyOf } from '../../src/analyse/store.ts'
+import { entryOf } from '../../src/analyse/oracle.ts'
+import { handRecord } from '../readings.ts'
 import { rulesOf, simulate, STEP } from './sim.ts'
 
 // A record that grows (analysis1 spec 6.3): the analyst's entries arrive while the player plays. An entry the producer
@@ -37,6 +41,44 @@ const shownOf = (r: ReturnType<typeof simulate>) => r.shown.map((s) => [s.pictur
 const modesOf = (r: ReturnType<typeof simulate>, a: number) => r.q.decisions.filter((d) => d.a === a).map((d) => d.mode)
 
 describe('a record that grows', () => {
+  it('each arriving measured shot takes the current setting, including a shot pending until the next seek', () => {
+    const full = parse(JSON.stringify(handRecord()))
+    const start = measuredOf(full)
+    const q = queueOf(timelineOf(start))
+    const moved = full.shots[1]!, tried = full.shots[0]!
+    const whole = playOf(start, { ...START, value: 'whole' })
+    expect(enter(q, moved, whole.of)).toBe('taken')
+    expect(q.t.shots.find((s) => s.a === moved.frames[0])!.wants).toBe('source')
+    q.gapAt = 1
+    expect(enter(q, tried, whole.of)).toBe('kept')
+    expect(whole.numbers).toMatchObject({ tried: 2, converted: 0 })
+    for (const value of ['keep', 'none', 'skip', 'whole', 'keep', 'skip'] as const) {
+      const current = playOf(start, { ...START, value })
+      switchTo(q, current.of, 0)
+      const expected = playOf(full, { ...START, value })
+      expect(q.t.shots.slice(0, 2).map((s) => s.entry?.verdict)).toEqual(expected.shots.slice(0, 2).map((s) => s.verdict))
+      expect(q.t.shots[1]!.held?.size ?? 0).toBe(expected.shots[1]!.moved?.held?.length ?? 0)
+      expect(current.numbers).toEqual(expected.numbers)
+      current.of(moved)
+      current.of(tried)
+      expect(current.numbers).toEqual(expected.numbers)
+    }
+  })
+
+  it('an analyst using a measured reference preserves its policy and refused attempts when reopening', () => {
+    const full = parse(JSON.stringify(handRecord()))
+    let start = emptyOf(full, undefined)
+    expect([start.attempts, start.policy]).toEqual([0, full.policy])
+    for (const s of full.shots) start = withShot(start, entryOf(s))
+    const saved = parse(stringify(start))
+    expect(saved.attempts).toBe(2)
+    expect(saved.shots[0]!.tried).toEqual(full.shots[0]!.tried)
+    expect(entryOf(full.shots[0]!, true).tried).toBeUndefined()
+    for (const value of ['skip', 'keep', 'whole', 'none'] as const) {
+      expect(playOf(saved, { ...START, value }).numbers).toEqual(playOf(full, { ...START, value }).numbers)
+    }
+  })
+
   it('turning conversion back on restores shots analysed before and during No conversion, including pending shots', () => {
     const record = recordOf([])
     const q = queueOf(timelineOf(record))

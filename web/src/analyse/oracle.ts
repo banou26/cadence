@@ -20,7 +20,7 @@ export const entryOf = (s: Shot, unreadable = false): Shot => {
   const base = { frames: s.frames, first: s.first, outputs: s.outputs }
   if (unreadable) return { ...base, verdict: 'repeat', why: 'unreadable' }
   if (s.verdict === 'moved') return { ...base, verdict: 'moved', ...(s.why !== undefined && { why: s.why }), moved: s.moved! }
-  return { ...base, verdict: 'repeat', ...(s.why !== undefined && { why: s.why }) }
+  return { ...base, verdict: 'repeat', ...(s.why !== undefined && { why: s.why }), ...(s.tried && { tried: s.tried }) }
 }
 
 /** The oracle's shots by their two bounds. */

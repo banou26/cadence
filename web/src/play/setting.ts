@@ -90,21 +90,23 @@ export type Numbers = { tried: number, converted: number, skipped: number, fellB
 
 const notConverted = (s: Shot, why: string): Shot => ({ frames: s.frames, first: s.first, outputs: s.outputs, verdict: 'repeat', why })
 
-/** The record's shots under the page's values, for the queue (qshotOf). An attempt is decided again: one that converts
- * is a moved Shot with the held list in the record's form (from `tried` for an attempt the record refused), one that
- * does not a repeat with the decision's words; a shot not attempted is as the record has it. `none`: no shot moved. A
- * record `undecidable` names: its own shots (no numbers). */
-export const decidedShots = (r: Film, v: Values): { shots: Shot[], numbers?: Numbers } => {
+const original = (x: Shot) => x.verdict === 'moved' ? notConverted(x, 'no conversion') : x
+
+const decisions = (r: Film, v: Values) => {
   const s = settingOf(r, v)
-  if (s.kind === 'own') return { shots: r.shots }
+  const n: Numbers = { tried: 0, converted: 0, skipped: 0, fellBack: 0 }
+  if (s.kind === 'own') return { one: (x: Shot) => x, numbers: undefined }
   if (s.kind === 'none') {
-    const shots = r.shots.map((x) => (x.verdict === 'moved' ? notConverted(x, 'no conversion') : x))
-    return { shots, ...(!undecidable(r) && { numbers: { tried: r.attempts!, converted: 0, skipped: 0, fellBack: 0 } }) }
+    const one = (x: Shot) => {
+      if (x.moved?.readings || x.tried) n.tried++
+      return original(x)
+    }
+    return { one, numbers: undecidable(r) ? undefined : n }
   }
   const p = s.kind === 'whole' ? 'whole' : s.policy
   const keeps = p !== 'whole' && CHECKS.some((c) => p[c] === 'keep')
-  const n: Numbers = { tried: 0, converted: 0, skipped: 0, fellBack: 0, ...(keeps && { shown: 0 }) }
-  const shots = r.shots.map((x): Shot => {
+  if (keeps) n.shown = 0
+  const one = (x: Shot): Shot => {
     const a = attemptOf(r, x)
     if (!a) return x
     n.tried++
@@ -119,8 +121,15 @@ export const decidedShots = (r: Film, v: Values): { shots: Shot[], numbers?: Num
     }
     const m = x.moved ?? x.tried!
     return { frames: x.frames, first: x.first, outputs: x.outputs, verdict: 'moved', moved: { tau: m.tau, tracks: m.tracks, lead: m.lead, held: d.held.map(({ k, t, why }) => ({ k, t, why })) } }
-  })
-  return { shots, numbers: n }
+  }
+  return { one, numbers: n }
+}
+
+/** The record's shots under the page's values, including converted attempts the saved policy refused.
+ * A record without readings retains its own decisions unless conversion is off. */
+export const decidedShots = (r: Film, v: Values): { shots: Shot[], numbers?: Numbers } => {
+  const { one, numbers } = decisions(r, v)
+  return { shots: r.shots.map(one), ...(numbers && { numbers }) }
 }
 
 /** Why the setting cannot decide the record again (it is greyed, and plays its own decisions), or undefined. */
@@ -151,13 +160,22 @@ export const presetOf = (value: Value): Omit<Values, 'value'> | undefined =>
 
 /** What the player plays under the page's values (flags1 A4): the values as the record offers them (`offered`), its
  * shots and the setting's numbers (`decidedShots`), and `of`: a shot of the player's timeline as decided, the record's
- * by its first frame; an entry of a record that grows, which the record does not hold, as it is (under none, not
- * converted). */
+ * by its first frame. A growing record takes newly measured entries under the same setting and counts
+ * each once, including an entry that waits until a seek to play. */
 export const playOf = (r: Film, v: Values) => {
   const values = offered(r, v)
-  const { shots, numbers } = decidedShots(r, values)
+  const { one, numbers } = decisions(r, values)
+  const shots = r.shots.map(one)
   const by = new Map(shots.map((s) => [s.frames[0], s]))
-  const of = (s: Shot): Shot => by.get(s.frames[0]) ?? (values.value === 'none' && s.verdict === 'moved' ? notConverted(s, 'no conversion') : s)
+  const of = (s: Shot): Shot => {
+    const a = s.frames[0]
+    const known = by.get(a)
+    if (known) return known
+    if (r.version !== 2 || !numbers) return values.value === 'none' ? original(s) : s
+    const added = one(s)
+    by.set(a, added)
+    return added
+  }
   return { values, shots, numbers, of }
 }
 

@@ -23,6 +23,8 @@ describe('the store\'s key', () => {
       await keyOf(fileOf(), 34092, 'avc1.640028', true),
       await keyOf(fileOf(), 34092, 'hev1', false),
       await keyOf(fileOf(), 34092, 'hev1', true, 'older'),
+      await keyOf(fileOf(), 34092, 'hev1', true, ANALYSIS, 'one measured reference'),
+      await keyOf(fileOf(), 34092, 'hev1', true, ANALYSIS, 'a revised measured reference'),
       await keyOf(fileOf(), 34091, 'hev1', true),
       await keyOf(fileOf(10), 34092, 'hev1', true),
       await keyOf(fileOf(3 * MIB - 10), 34092, 'hev1', true),

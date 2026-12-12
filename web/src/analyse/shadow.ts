@@ -139,10 +139,10 @@ export type Linked = { tracks: Track[], lead: number, tau: number, kind: Kind }
  * handed to `each` with its RGBA on the card; false when the source refused it), each frame copied at once into the
  * engine's store by `putFromCard` (frame number less `first`), its kind checked against the third read's: else
  * ANOTHER_KIND. The read is raced against `ended()`, asked every `every` ms: once true, the range is given up (its
- * frames still to come go nowhere, `abandon` gets its promise) and the attempt, no longer wanted, ends there. */
+ * source is closed by `abandon`, any late frames go nowhere) and the attempt, no longer wanted, ends there. */
 export const fourthRead = (o: {
   read: (first: number, last: number, each: (n: number, rgba: GPUBuffer, kind: Kind) => void) => Promise<boolean>
-  first: number, kind: Kind, ended: () => boolean, abandon: (reading: Promise<unknown>) => void, every?: number
+  first: number, kind: Kind, ended: () => boolean, abandon: () => void, every?: number
 }): Frames => ({
   range: async (from, to, store) => {
     let open = true, other = false, put = 0
@@ -158,7 +158,8 @@ export const fourthRead = (o: {
     try {
       const got = await Promise.race([reading, ended])
       if (got === 'ended') {
-        o.abandon(reading.catch(() => undefined))
+        open = false
+        o.abandon()
         return 'given up while its frames were read'
       }
       if (!got) return 'the fourth read was refused'
@@ -206,7 +207,7 @@ const entryOf = (span: GateAsk['span'], shot: MovedShot, r: Attempt): Shot => {
  * back on every end. Never throws but what `ask` throws. `make` and `every`: tests. */
 export const gateShot = async (o: {
   g: Gpu, count: number, first: number, m: Linked, ask: GateAsk, wanted: () => boolean,
-  read: Parameters<typeof fourthRead>[0]['read'], abandon: (reading: Promise<unknown>) => void,
+  read: Parameters<typeof fourthRead>[0]['read'], abandon: () => void,
   pace?: () => Promise<void> | undefined, costs?: Costs, make?: Make, every?: number,
 }): Promise<Gated> => {
   const { m, ask, count } = o
@@ -295,8 +296,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
   }
   // what the source's frame on the card is wanted for: its float32 luma (second read), its bytes (third)
   let sink: ((n: number, rgba: GPUBuffer, kind: Kind) => void) | undefined
-  // (step 8b) the frame source in use: a fourth read's range given up while it was still read leaves its source busy;
-  // the next read opens another, and the old one is closed once its range ends (its frames reach no sink meanwhile)
+  // A fourth read given up closes its source at once. The next read opens another.
   let live: { src: FrameSource } | undefined
   const openSource = async () => {
     const me = {} as { src: FrameSource }
@@ -376,7 +376,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
   }
 
   /** (slice 6, step 8b) The gate of a shot the order sent on, after its linking let go of everything it read: on the
-   * shadow's frame source (a range given up leaves it to end on its own, and the next read opens another). */
+   * shadow's frame source, closed on abandonment even while a read is blocked. */
   const gated = (a: number, b: number, base: number, m: Linked, ask: GateAsk, wanted: () => boolean) => gateShot({
     g, count: b - a + 1, first: base + a, m, ask, wanted, pace: gate, costs,
     read: async (first, last, each) => {
@@ -389,10 +389,10 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
         if (sink === each) sink = undefined
       }
     },
-    abandon: (reading) => {
+    abandon: () => {
       const old = live
       live = undefined
-      void reading.finally(() => old?.src.close())
+      old?.src.close()
     },
   })
 

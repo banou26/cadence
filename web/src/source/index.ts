@@ -50,8 +50,8 @@ export type Got = {
  * (src/source/decode.ts), its luma made on the card. Ranges asked in order carry the decode on; any other is a seek. */
 export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0], options: Options = {}) => {
   const { device } = g
-  const reader = frameReader(feed, options)
   const pipe = await pipeline(device, 'rgba', arithmetic + '\n' + rgbaWgsl)
+  const reader = frameReader(feed, options)
   const unit = storage(device, UNIT)
   const clock = options.timed && g.timestamps ? stamps(device) : undefined
   const timings: Promise<void>[] = []
@@ -63,11 +63,9 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
     return rows.get(key)!
   }
 
-  // writeBuffer and writeTexture copy the bytes at once, so the reader may take them back when this resolves
-  const toLuma = async (rgba: Uint8Array, row: Row, keep: boolean, t: Stages) => {
-    const luma = storage(device, W * H * 2)
+  const toLuma = async (row: Row, luma: GPUBuffer, t: Stages) => {
+    const slot = clock && await reader.untilClosed(clock.take())
     const encoder = device.createCommandEncoder()
-    const slot = clock && (await clock.take())
     const pass = encoder.beginComputePass(slot ? { timestampWrites: slot.writes } : undefined)
     pass.setPipeline(pipe)
     pass.setBindGroup(0, bind(device, pipe, [input, unit, rowBuffer(row), luma]))
@@ -75,13 +73,11 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
     pass.end()
     slot?.encode(encoder)
     device.queue.submit([encoder.finish()])
-    if (slot) timings.push(slot.read().then(([a, b]) => { if (b >= a) t.lumaGpu += Number(b - a) / 1e6 }))
-    let texture: GPUTexture | undefined
-    if (keep) {
-      texture = device.createTexture({ size: [W, H], format: 'rgba8unorm', usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC })
-      device.queue.writeTexture({ texture }, rgba, { bytesPerRow: W * 4 }, [W, H])
+    if (slot) {
+      const timing = slot.read().then(([a, b]) => { if (b >= a) t.lumaGpu += Number(b - a) / 1e6 })
+      void timing.catch(() => undefined)
+      timings.push(timing)
     }
-    return { luma, texture }
   }
 
   /** Frames first .. last. A function keeps selected RGBA textures beside the luma. With `card`, upload the
@@ -102,23 +98,29 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
         options.into?.(n, bytes, row, kind)
         if (keep !== 'card' && options.luma === false) return
         const start = performance.now()
+        // writeBuffer and writeTexture copy the bytes at once, so the reader may take them back when this resolves.
         device.queue.writeBuffer(input, 0, bytes)
         if (keep !== 'card') {
-          const made = await toLuma(bytes, row, keep(n), t)
-          luma.set(n, made.luma)
-          if (made.texture) rgba.set(n, made.texture)
+          const frame = storage(device, W * H * 2)
+          luma.set(n, frame)
+          await toLuma(row, frame, t)
+          if (keep(n)) {
+            const texture = device.createTexture({ size: [W, H], format: 'rgba8unorm', usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC })
+            rgba.set(n, texture)
+            device.queue.writeTexture({ texture }, bytes, { bytesPerRow: W * 4 }, [W, H])
+          }
         }
         t.luma += performance.now() - start
         options.onCard?.(n, input, kind)
       }, t)
+      const l0 = performance.now()
+      await reader.untilClosed(Promise.all([device.queue.onSubmittedWorkDone(), ...timings.splice(0)]))
+      t.luma += performance.now() - l0
     } catch (error) {
+      timings.length = 0
       drop()
       throw error
     }
-    const l0 = performance.now()
-    await device.queue.onSubmittedWorkDone()
-    await Promise.all(timings.splice(0))
-    t.luma += performance.now() - l0
     t.wall = performance.now() - w0
     const { verdict, rejected, failed, passes, flushed } = read
     if (verdict === 'refused') {

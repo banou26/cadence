@@ -76,8 +76,18 @@ const WARM = -1
 /** The decoding half of the frame source, for one stream: `range` decodes frames first .. last in order from the key
  * frame before, reads each whole by VideoFrame.copyTo as RGBA, proves it by the check, and hands each frame that passed
  * to `take` (its bytes are the reader's again once `take` resolves). Ranges asked in order carry the decode on; any
- * other is a seek, made on a new decoder. Every VideoFrame is closed on every path, and a decoder replaced is closed. */
+ * other is a seek, made on a new decoder. Every VideoFrame is closed on every path, and a decoder replaced is closed.
+ * `close` ends the reader for good, interrupting pending reads with AbortError even if the file or decoder stalls. */
 export const frameReader = (feed: Feed, options: ReadOptions = {}) => {
+  const controller = new AbortController()
+  const { signal } = controller
+  // Remove each listener as its operation settles. A race against a single pending promise keeps a whole film's waits.
+  const untilClosed = <T>(work: Promise<T>) => new Promise<T>((resolve, reject) => {
+    const abort = () => reject(signal.reason)
+    if (signal.aborted) abort()
+    else signal.addEventListener('abort', abort, { once: true })
+    void work.then(resolve, reject).then(() => signal.removeEventListener('abort', abort))
+  })
   const check = options.check ?? 'again'
   const tries = options.tries ?? 3
   const unread = options.unread ?? 'close'
@@ -110,7 +120,7 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}) => {
   const make = () => {
     const d = new VideoDecoder({
       output: (frame) => {
-        if (d !== decoder) frame.close()
+        if (signal.aborted || d !== decoder) frame.close()
         else {
           if (flushing) byFlush.add(frame)
           queue.push(frame)
@@ -141,7 +151,7 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}) => {
     handled = -1
     fresh = true
   }
-  const ok = () => !errors.length && decoder.state === 'configured'
+  const ok = () => !signal.aborted && !errors.length && decoder.state === 'configured'
 
   /** One pass of the decoder over frames `want` (ascending): from the key frame before the first, or carried on when
    * none of them is taken yet and the feed stands at or past that key (`force`: always from the key, on a new decoder).
@@ -171,9 +181,9 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}) => {
       try {
         if (check === 'again' && later) {
           const g = options.gate?.()
-          if (g) await g
+          if (g) await untilClosed(g)
           const c0 = performance.now()
-          await h.frame.copyTo(second, RGBA)
+          await untilClosed(h.frame.copyTo(second, RGBA))
           passed = equal(h.rgba, second)
           again = second
           t.check += performance.now() - c0
@@ -183,7 +193,10 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}) => {
       } finally {
         h.frame.close()
       }
-      await options.observe?.(h.n, h.rgba, h.row, passed, again)
+      signal.throwIfAborted()
+      const observed = options.observe?.(h.n, h.rgba, h.row, passed, again)
+      if (observed) await untilClosed(observed)
+      signal.throwIfAborted()
       if (passed) await accept(h)
       else reject(h.n)
       spare.push(h.rgba)
@@ -194,19 +207,21 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}) => {
       t.frames++
       // the next frame is out: the frame held is read again now
       await settle()
+      signal.throwIfAborted()
       if (!wanted.has(n)) {
         // the warm picture is read too: a frame read right after one closed unread can be an earlier picture
-        if (unread === 'read' || readAll || n === WARM) await frame.copyTo(second, RGBA).catch(() => undefined)
+        if (unread === 'read' || readAll || n === WARM) await untilClosed(frame.copyTo(second, RGBA).catch(() => undefined))
         return
       }
       wanted.delete(n)
       const g = options.gate?.()
-      if (g) await g
+      if (g) await untilClosed(g)
       const rgba = fresh8()
       const c0 = performance.now()
       try {
-        await frame.copyTo(rgba, RGBA)
+        await untilClosed(frame.copyTo(rgba, RGBA))
       } catch {
+        signal.throwIfAborted()
         spare.push(rgba)
         reject(n)
         return
@@ -217,7 +232,8 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}) => {
       // given by a flush: read once for whoever observes, never handed on, and not decoded again (a new decoder gives it
       // by a flush again)
       if (flushed === 'refuse' && byFlush.has(frame)) {
-        await options.observe?.(n, rgba, pending.row, false, undefined, true)
+        const observed = options.observe?.(n, rgba, pending.row, false, undefined, true)
+        if (observed) await untilClosed(observed)
         spare.push(rgba)
         reject(n, true)
         return
@@ -236,6 +252,7 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}) => {
     }
     // one unit into the decoder, or a wait while QUEUED are in it
     const step = async () => {
+      signal.throwIfAborted()
       if (decoder.decodeQueueSize >= QUEUED) {
         const d0 = performance.now()
         await wait()
@@ -243,7 +260,7 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}) => {
         return
       }
       const u = feed.units[next]!
-      const data = await feed.data(next)
+      const data = await untilClosed(feed.data(next))
       if (!ok()) return
       if (warm) {
         decoder.decode(new EncodedVideoChunk({ type: 'key', timestamp: WARM, data }))
@@ -272,8 +289,9 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}) => {
           await wait()
           while (queue.length) await takeOne()
         }
+        signal.throwIfAborted()
         flushing = true
-        await decoder.flush().catch((e: Error) => { errors.push(`flush ${e.name}: ${e.message}`) })
+        await untilClosed(decoder.flush().catch((e: Error) => { errors.push(`flush ${e.name}: ${e.message}`) }))
         flushing = false
         t.decode += performance.now() - d0
         while (queue.length) await takeOne()
@@ -304,6 +322,7 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}) => {
 
   /** Frames first .. last, each that passed handed to `take` in order of its retries (frame order within a pass). */
   const range = async (first: number, last: number, take: (n: number, rgba: Uint8Array, row: Row, kind: Kind) => Promise<void>, t: Stages = stages()): Promise<Read> => {
+    signal.throwIfAborted()
     const rejected: number[] = []
     const final = new Set<number>()
     let todo = Array.from({ length: last - first + 1 }, (_, k) => first + k)
@@ -317,6 +336,7 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}) => {
         failed.push(n)
         if (last) final.add(n)
       }, t)
+      signal.throwIfAborted()
       rejected.push(...failed)
       todo = failed.sort((a, b) => a - b)
     }
@@ -324,10 +344,12 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}) => {
   }
 
   const close = () => {
+    controller.abort()
+    poke()
     for (const f of queue.splice(0)) f.close()
     if (decoder.state !== 'closed') decoder.close()
   }
 
-  return { range, close, keyBefore }
+  return { range, close, keyBefore, untilClosed }
 }
 export type FrameReader = ReturnType<typeof frameReader>

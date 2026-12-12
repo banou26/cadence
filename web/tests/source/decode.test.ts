@@ -36,6 +36,10 @@ type World = {
   held?: boolean
   readsHeld?: number
   reads?: number
+  paused?: () => void
+  copy?: () => Promise<void>
+  flush?: () => Promise<void>
+  lateOutput?: boolean
   open: number
   made: number
   closed: number
@@ -59,7 +63,7 @@ const frameOf = (n: number, shown: number): FakeFrame => {
     copyTo: async (dest: Uint8Array) => {
       world.reads = (world.reads ?? 0) + 1
       if (world.held) world.readsHeld = (world.readsHeld ?? 0) + 1
-      await Promise.resolve()
+      await world.copy?.()
       if (f.closed) throw new DOMException('closed', 'InvalidStateError')
       dest.fill(world.stuck.has(n) ? content(n - 5) : f.shown)
     },
@@ -96,11 +100,12 @@ function FakeDecoder(this: unknown, init: Init) {
       fed++
       setTimeout(work, 0)
     },
-    flush: () => new Promise<void>((resolve) => { flushing.push(resolve); setTimeout(work, 0) }),
+    flush: () => world.flush?.() ?? new Promise<void>((resolve) => { flushing.push(resolve); setTimeout(work, 0) }),
     close: () => {
       if (d.state !== 'closed') world.closed++
       d.state = 'closed'
       chunks.length = 0
+      if (world.lateOutput) queueMicrotask(() => init.output(frameOf(30, content(30))))
     },
     reset: () => { throw new Error('the reader never resets a decoder') },
   }
@@ -132,6 +137,7 @@ function FakeDecoder(this: unknown, init: Init) {
   // up to three chunks a task, so that several frames can wait in the page's queue at once
   const work = () => {
     if (d.state !== 'configured') return
+    if (world.paused) return world.paused()
     for (let k = 0; k < 3 && chunks.length; k++) {
       const chunk = chunks.shift()!
       if (failAfter !== undefined && fed > failAfter) {
@@ -166,6 +172,7 @@ function FakeChunk(this: unknown, init: { type: string, timestamp: number }) {
 const g = globalThis as Record<string, unknown>
 g.VideoDecoder = FakeDecoder
 g.EncodedVideoChunk = FakeChunk
+g.GPUTextureUsage = { COPY_SRC: 1, COPY_DST: 2, TEXTURE_BINDING: 4 }
 
 const FRAMES = 100
 const order = (i: number) => {
@@ -243,12 +250,14 @@ const onCard = () => {
       live.add(b)
       return b
     },
+    createTexture: () => device.createBuffer(),
     createCommandEncoder: () => ({
       beginComputePass: () => ({ setPipeline() {}, setBindGroup() {}, dispatchWorkgroups() {}, end() {} }),
       finish: () => ({}),
     }),
     queue: {
       writeBuffer: (_b: unknown, _offset: number, data: Uint8Array) => { latest = data[0]! },
+      writeTexture: () => {},
       submit: () => { submits++ }, onSubmittedWorkDone: async () => {},
     },
   }
@@ -256,6 +265,68 @@ const onCard = () => {
 }
 
 describe('one decoder and upload buffer across analysis passes', () => {
+  it.for(['submit', 'writeTexture', 'onSubmittedWorkDone'] as const)('drops the whole range on a GPU error in %s', async (where) => {
+    world = fresh()
+    const card = onCard()
+    const src = await frameSource(card.gpu, feed)
+    const fail = () => { throw new Error('card error') }
+    const queue = card.gpu.device.queue
+    if (where === 'onSubmittedWorkDone') queue.onSubmittedWorkDone = async () => fail()
+    else queue[where] = fail
+    try { await expect(src.range(0, 2, () => true)).rejects.toThrow('card error') } finally { src.close() }
+    expect(card.live.size).toBe(0)
+  })
+
+  it('drops luma and kept textures on close even when the GPU never signals completion', async () => {
+    world = fresh()
+    const card = onCard()
+    const entered = Promise.withResolvers<void>()
+    card.gpu.device.queue.onSubmittedWorkDone = () => { entered.resolve(); return new Promise(() => {}) }
+    const src = await frameSource(card.gpu, feed)
+    const reading = src.range(0, 2, () => true).then(() => 'completed', (e: Error) => e.name)
+    await entered.promise
+    src.close()
+    await settleAll()
+    expect(await Promise.race([reading, Promise.resolve('pending')])).toBe('AbortError')
+    expect(card.live.size).toBe(0)
+  })
+
+  it.for(['input', 'decoder', 'warm', 'gate', 'check', 'copy', 'observer', 'flush'])('closes a range blocked on %s without another decoder or a late upload', async (where) => {
+    const entered = Promise.withResolvers<void>()
+    const resumed = Promise.withResolvers<void>()
+    const block = () => { entered.resolve(); return resumed.promise }
+    let gates = 0, copies = 0
+    world = fresh({
+      lateOutput: true,
+      paused: where === 'decoder' ? entered.resolve : undefined,
+      copy: where === 'warm' ? block : where === 'copy' ? async () => { if (++copies === 2) await block() } : undefined,
+      flush: where === 'flush' ? block : undefined,
+    })
+    const file = where === 'input' ? { ...feed, data: async () => { await block(); return new Uint8Array(1) } } : feed
+    const card = onCard()
+    const seen: number[] = []
+    const src = await frameSource(card.gpu, file, {
+      gate: () => where === 'gate' || (where === 'check' && ++gates === 2) ? block() : undefined,
+      observe: where === 'observer' ? block : undefined,
+      onCard: (n) => { seen.push(n) },
+    })
+    const first = where === 'flush' ? FRAMES - 1 : 0
+    const reading = src.range(first, first, 'card').then(() => 'completed', (e: Error) => e.name)
+    try {
+      await entered.promise
+      src.close()
+      await settleAll()
+      expect(await Promise.race([reading, Promise.resolve('pending')])).toBe('AbortError')
+      await expect(src.range(0, 1, 'card')).rejects.toMatchObject({ name: 'AbortError' })
+      expect([world.made, world.closed, world.open, card.live.size]).toEqual([1, 1, 0, 0])
+    } finally {
+      resumed.resolve()
+      await settleAll()
+      src.close()
+    }
+    expect([seen, card.latest(), world.made]).toEqual([[], 0, 1])
+  })
+
   it('reads verified RGBA between luma ranges without making the half frames for it', async () => {
     world = fresh({ lateOnFirst: true })
     const card = onCard()

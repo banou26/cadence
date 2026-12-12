@@ -212,7 +212,7 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
         for (let n = first; n <= last; n++) if (n - FIRST !== o.skip) each(n, rgba, o.kindAt?.(n - FIRST) ?? KIND)
         return true
       },
-      abandon: (p) => { abandoned++; void p },
+      abandon: () => { abandoned++ },
     })
     // a frame of the range given up that comes after the end goes nowhere
     late?.(FIRST + (o.hangAt ?? 0), rgba, KIND)

@@ -1,5 +1,6 @@
 import type { Row } from './host.ts'
 
+import { H, W } from '../host.ts'
 import { FRAME_BYTES, rowOf } from './host.ts'
 
 /** A unit of the stream as the demuxer gives it, in decode order: the frame it shows (its presentation time in source
@@ -50,6 +51,23 @@ export const stages = (): Stages => ({ decode: 0, copy: 0, check: 0, luma: 0, lu
 export type Read = { verdict: 'frames' | 'refused', rejected: number[], failed: number[], passes: number, flushed: number[] }
 
 const RGBA = { format: 'RGBA', colorSpace: 'srgb' } as VideoFrameCopyToOptions
+/** Bytes of the three tightly packed 8 bit planes at the size the converter reads. */
+export const I420_BYTES = W * H * 3 / 2
+const planes = [
+  { offset: 0, stride: W },
+  { offset: W * H, stride: W / 2 },
+  { offset: W * H * 5 / 4, stride: W / 2 },
+]
+
+const copyPlanes = async (frame: VideoFrame, bytes: Uint8Array<ArrayBuffer>) => {
+  if (frame.format !== 'I420' || frame.colorSpace.matrix !== 'bt709' || frame.colorSpace.fullRange !== false ||
+    frame.visibleRect?.width !== W || frame.visibleRect.height !== H) throw new Error('expected 1080p limited range BT.709 I420')
+  const layout = await frame.copyTo(bytes, { layout: planes })
+  if (layout.length !== 3 || planes.some((p, i) => layout[i]?.offset !== p.offset || layout[i]?.stride !== p.stride)) {
+    throw new Error('unexpected I420 layout')
+  }
+  return layout
+}
 
 // two reads of a frame, word by word
 const equal = (a: Uint8Array, b: Uint8Array) => {
@@ -61,7 +79,7 @@ const equal = (a: Uint8Array, b: Uint8Array) => {
 /** What a frame says of how the browser converted it: the key of `rowOf` and `repairOf` (host.ts). */
 export type Kind = { format: VideoPixelFormat | null, matrix: VideoMatrixCoefficients | null | undefined }
 
-type Pending = { frame: VideoFrame, rgba: Uint8Array, row: Row, n: number, kind: Kind }
+type Pending = { frame: VideoFrame, rgba: Uint8Array<ArrayBuffer>, row: Row, n: number, kind: Kind }
 
 /** How many units past the last wanted frame's own the decoder is fed before it is flushed for the frames it holds: the
  * reference episode's reorder reaches 12 frames ahead and 2 behind, the chunks waiting in the decoder 8. */
@@ -74,11 +92,11 @@ const QUEUED = 8
 const WARM = -1
 
 /** The decoding half of the frame source, for one stream: `range` decodes frames first .. last in order from the key
- * frame before, reads each whole by VideoFrame.copyTo as RGBA, proves it by the check, and hands each frame that passed
+ * frame before, reads each whole by VideoFrame.copyTo as RGBA (or native I420 when requested), proves it by the check, and hands each frame that passed
  * to `take` (its bytes are the reader's again once `take` resolves). Ranges asked in order carry the decode on; any
  * other is a seek, made on a new decoder. Every VideoFrame is closed on every path, and a decoder replaced is closed.
  * `close` ends the reader for good, interrupting pending reads with AbortError even if the file or decoder stalls. */
-export const frameReader = (feed: Feed, options: ReadOptions = {}) => {
+export const frameReader = (feed: Feed, options: ReadOptions = {}, layout: 'rgba' | 'i420' = 'rgba') => {
   const controller = new AbortController()
   const { signal } = controller
   // Remove each listener as its operation settles. A race against a single pending promise keeps a whole film's waits.
@@ -103,9 +121,11 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}) => {
     for (let i = unitOf[n]!; i >= 0; i--) if (feed.units[i]!.key && feed.units[i]!.n <= n) return i
     throw new Error(`no key frame before frame ${n}`)
   }
-  const second = new Uint8Array(FRAME_BYTES)
-  const spare: Uint8Array[] = []
-  const fresh8 = () => spare.pop() ?? new Uint8Array(FRAME_BYTES)
+  const size = layout === 'i420' ? I420_BYTES : FRAME_BYTES
+  const copy = layout === 'i420' ? copyPlanes : (frame: VideoFrame, bytes: Uint8Array<ArrayBuffer>) => frame.copyTo(bytes, RGBA)
+  const second = new Uint8Array(size)
+  const spare: Uint8Array<ArrayBuffer>[] = []
+  const fresh8 = () => spare.pop() ?? new Uint8Array(size)
 
   // the decoder, its queue of frames out, and where its feed stands
   const queue: VideoFrame[] = []
@@ -183,7 +203,7 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}) => {
           const g = options.gate?.()
           if (g) await untilClosed(g)
           const c0 = performance.now()
-          await untilClosed(h.frame.copyTo(second, RGBA))
+          await untilClosed(copy(h.frame, second))
           passed = equal(h.rgba, second)
           again = second
           t.check += performance.now() - c0
@@ -210,7 +230,7 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}) => {
       signal.throwIfAborted()
       if (!wanted.has(n)) {
         // the warm picture is read too: a frame read right after one closed unread can be an earlier picture
-        if (unread === 'read' || readAll || n === WARM) await untilClosed(frame.copyTo(second, RGBA).catch(() => undefined))
+        if (unread === 'read' || readAll || n === WARM) await untilClosed(copy(frame, second).catch(() => undefined))
         return
       }
       wanted.delete(n)
@@ -219,7 +239,7 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}) => {
       const rgba = fresh8()
       const c0 = performance.now()
       try {
-        await untilClosed(frame.copyTo(rgba, RGBA))
+        await untilClosed(copy(frame, rgba))
       } catch {
         signal.throwIfAborted()
         spare.push(rgba)

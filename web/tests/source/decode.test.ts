@@ -41,6 +41,7 @@ type World = {
   copy?: () => Promise<void>
   flush?: () => Promise<void>
   lateOutput?: boolean
+  planes?: { matrix?: string, fullRange?: boolean, height?: number, badStride?: boolean, changeV?: boolean }
   open: number
   made: number
   closed: number
@@ -54,7 +55,7 @@ const content = (n: number) => (n % 250) + 1
 let world: World
 const fresh = (over: Partial<World> = {}): World => ({ lateAfter: Infinity, stuck: new Set(), late: new Set(), open: 0, made: 0, closed: 0, frames: 0, ...over })
 
-type FakeFrame = { timestamp: number, format: null, colorSpace: { matrix: string }, closed: boolean, shown: number, copyTo: (dest: Uint8Array) => Promise<void>, close: () => void }
+type FakeFrame = { timestamp: number, format: null, colorSpace: { matrix: string }, closed: boolean, shown: number, copyTo: (dest: Uint8Array, options?: VideoFrameCopyToOptions) => Promise<void | PlaneLayout[]>, close: () => void }
 
 const frameOf = (n: number, shown: number): FakeFrame => {
   world.open++
@@ -116,6 +117,21 @@ function FakeDecoder(this: unknown, init: Init) {
     const at = given.length
     const f = frameOf(n, content(n))
     given.push(f)
+    if (world.planes) {
+      const p = world.planes
+      Object.assign(f, {
+        format: 'I420', colorSpace: { matrix: p.matrix ?? 'bt709', fullRange: p.fullRange ?? false },
+        visibleRect: { x: 0, y: 0, width: 1920, height: p.height ?? 1080 },
+      })
+      let reads = 0
+      f.copyTo = async (dest: Uint8Array, opts?: VideoFrameCopyToOptions) => {
+        dest.fill(content(n))
+        if (p.changeV && reads++) dest[dest.length - 1] = 255
+        return opts?.layout?.map(({ offset, stride }) => ({ offset, stride: stride + (p.badStride ? 1 : 0) }))
+      }
+      init.output(f)
+      return
+    }
     const copy = f.copyTo
     let read = false
     f.copyTo = async (dest) => {
@@ -223,6 +239,29 @@ afterEach(async () => {
   // every frame given was closed, and every decoder made was closed
   expect(world.open).toBe(0)
   expect(world.closed).toBe(world.made)
+})
+
+describe('the native planes of an 8 bit frame', () => {
+  const one = async (planes?: World['planes']) => {
+    world = fresh({ planes })
+    const r = frameReader(feed, {}, 'i420')
+    try {
+      const sizes: number[] = []
+      const read = await r.range(2, 2, async (_n, bytes) => { sizes.push(bytes.length) })
+      return { sizes, verdict: read.verdict }
+    } finally {
+      r.close()
+    }
+  }
+  it('copies a tightly packed I420 frame twice, through the last chroma sample', async () => {
+    expect(await one({})).toEqual({ sizes: [3110400], verdict: 'frames' })
+    expect(await one({ changeV: true })).toEqual({ sizes: [], verdict: 'refused' })
+  })
+  it('refuses an opaque frame, other colour or shape, or unexpected plane layout', async () => {
+    for (const p of [undefined, { matrix: 'smpte170m' }, { fullRange: true }, { height: 1078 }, { badStride: true }]) {
+      expect(await one(p)).toEqual({ sizes: [], verdict: 'refused' })
+    }
+  })
 })
 
 describe('the fake decoder stands for this Chrome', () => {

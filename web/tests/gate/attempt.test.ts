@@ -594,6 +594,8 @@ describe('(step 8b) the bytes of an attempt before it runs', () => {
     ['a pan of 40 px a frame', shotOf(20, [pan(20, 40)]), { moving: 1, others: 0 }],
     ['two moving tracks, the second leading', { ...shotOf(30, [pan(30, 2), pan(30, 12)]), lead: 1 }, { moving: 2, others: 1 }],
     ['a pan of 12 px a frame and a still track', shotOf(9, [pan(9, 12), still(9)]), { moving: 1, others: 0 }],
+    // held on threes, 30 px a step: its curve between knots, so at a whole instant its sample is not frame n's own
+    ['a pan held on threes, 30 px a step', shotOf(24, [{ ...pan(24), matrices: Float64Array.from({ length: 9 * 24 }, (_, i) => (i % 9 === 2 ? 30 * Math.floor(Math.floor(i / 9) / 3) : [0, 4, 8].includes(i % 9) ? 1 : 0)) }]), { moving: 1, others: 0 }],
   ]
   for (const [name, shot, want] of kinds) {
     it(`the shot's kind, its proofs those the card makes: ${name}`, () => {
@@ -614,7 +616,7 @@ describe('(step 8b) the bytes of an attempt before it runs', () => {
     })
   }
   it('the kinds above hold a shot with proofs and shots without', () => {
-    expect(kinds.map(([, s]) => kindOf(s).proofs > 0)).toEqual([false, false, true, true, true])
+    expect(kinds.map(([, s]) => kindOf(s).proofs > 0)).toEqual([false, false, true, true, true, true])
   })
 
   it('a range the provider gave up once the attempt was no longer wanted: \'left\', not unreadable; still wanted: unreadable', async () => {

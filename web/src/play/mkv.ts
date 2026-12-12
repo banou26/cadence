@@ -324,6 +324,12 @@ export const annexB = (packet: Uint8Array, extra: Uint8Array, lengthSize: number
   return out
 }
 
+/** WebCodecs' codec string for the AVC configuration in a Matroska track. */
+export const avcCodec = (p: Uint8Array) => {
+  if (p.length < 4 || p[0] !== 1) throw new Error('mkv: incomplete or unknown AVC configuration')
+  return `avc1.${[p[1]!, p[2]!, p[3]!].map((x) => x.toString(16).padStart(2, '0')).join('')}`
+}
+
 /** What a Matroska file gives the frame source: its video track's units (the frame each shows: its time at the
  * record's rate, rounded) and their bytes. */
 export const feedOfMkv = async (b: Bytes, fpsIn: Fraction, accel: HardwareAcceleration, progress?: (done: number) => void, given?: Index): Promise<Feed & { index: Index }> => {
@@ -341,7 +347,7 @@ export const feedOfMkv = async (b: Bytes, fpsIn: Fraction, accel: HardwareAccele
   }
   if (index.codec === 'V_MPEG4/ISO/AVC') {
     const p = index.priv
-    const codec = `avc1.${[p[1]!, p[2]!, p[3]!].map((x) => x.toString(16).padStart(2, '0')).join('')}`
+    const codec = avcCodec(p)
     return {
       index, units,
       config: { codec, description: p, hardwareAcceleration: accel, codedWidth: index.width, codedHeight: index.height },

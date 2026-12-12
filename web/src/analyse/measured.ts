@@ -1,6 +1,9 @@
 import type { Record } from '../record/index.ts'
+import type { Index } from '../play/mkv.ts'
 
 import { DEFAULT } from '../gate/policy.ts'
+import { H, W } from '../host.ts'
+import { avcCodec, plainOf } from '../play/mkv.ts'
 import { policyBack } from '../record/index.ts'
 
 /** The tab's measured record, separate from the entries supplied by the reference. Only shots
@@ -9,3 +12,33 @@ export const measuredOf = ({ media, fpsIn, fpsOut }: Pick<Record, 'media' | 'fps
   kind: 'cadence-record', version: 2, made: { by: 'tab', commit: 'shadow', run: '' },
   media, fpsIn, fpsOut, attempts: 0, policy: policyBack(DEFAULT), shots: [],
 })
+
+/** Version of decisions made locally on the native colour path. */
+export const NATIVE_ANALYSIS = 'i420-v1'
+const REPAIR = 'I420 limited BT.709 to RGB16'
+
+/** Start without any supplied decisions. Require 1080p AVC and a complete 24 fps timeline, including B frames
+ * in decode order. The player separately checks that the decoder actually provides the native planes. */
+export const nativeRecord = (index: Index, name: string): Record | undefined => {
+  const { blocks, codec, priv, scale } = index
+  if (codec !== 'V_MPEG4/ISO/AVC' || priv.length < 4 || priv[0] !== 1 || index.width !== W || index.height !== H) return
+  if (!blocks.length || !blocks[0]!.key || !Number.isFinite(scale) || scale <= 0) return
+  const film = measuredOf(plainOf(index, name))
+  const [p, q] = film.fpsIn
+  if (!(p === 24 && q === 1 || p === 24000 && q === 1001)) return
+  const seen = new Uint8Array(blocks.length)
+  for (const { time } of blocks) {
+    const n = Math.round(time * scale * p / (q * 1e9))
+    if (!Number.isInteger(n) || n < 0 || n >= seen.length || seen[n] || Math.abs(time - n * q * 1e9 / (p * scale)) > 1) return
+    seen[n] = 1
+  }
+  return {
+    ...film, made: { by: 'tab', commit: NATIVE_ANALYSIS, run: '' },
+    decode: { codec: avcCodec(priv), hardware: false, repair: REPAIR },
+  }
+}
+
+/** Whether the player is reading a local analysis with the exact decode path that made it. */
+export const acceptsNative = (r: Record, codec: string, native: boolean) =>
+  native && r.made.by === 'tab' && r.made.commit === NATIVE_ANALYSIS && r.decode?.codec === codec &&
+  !r.decode.hardware && r.decode.repair === REPAIR

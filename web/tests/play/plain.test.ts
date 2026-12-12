@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vite-plus/test'
 
 import type { Index } from '../../src/play/mkv.ts'
 
+import { acceptsNative, nativeRecord } from '../../src/analyse/measured.ts'
 import { plainOf } from '../../src/play/mkv.ts'
 import { parse, stringify } from '../../src/record/index.ts'
 
@@ -38,5 +39,34 @@ describe('the record of a file played as the original', () => {
     expect(r.fpsOut).toEqual([60000, 1001])
     expect(plainOf(indexAt(25, 100), 'b').fpsOut).toEqual([125, 2])
     expect(parse(stringify(r))).toEqual(r)
+  })
+})
+
+describe('an empty record for analysis from the file', () => {
+  const file = (rate = 24000 / 1001) => ({ ...indexAt(rate, 1000), priv: Uint8Array.of(1, 100, 0, 40) })
+  it.for([24, 24000 / 1001])('starts from the video alone, in decode order at %s fps', (rate) => {
+    const r = nativeRecord(file(rate), 'movie.mkv')!
+    expect(r.shots).toEqual([])
+    expect(r.attempts).toBe(0)
+    expect(r.policy).toMatchObject({ fill: 'own', edge: 'skip', edge_deep: 8, held_share: 0.5 })
+    expect(r.media).toEqual({ name: 'movie.mkv', first: 0, frames: 1000, size: [1080, 1920] })
+    expect(r.decode).toMatchObject({ codec: 'avc1.640028', hardware: false })
+    expect(parse(stringify(r))).toEqual(r)
+    expect(acceptsNative(r, 'avc1.640028', true)).toBe(true)
+    expect(acceptsNative(r, 'avc1.640028', false)).toBe(false)
+    expect(acceptsNative(r, 'avc1.64001f', true)).toBe(false)
+  })
+
+  it('leaves other codecs, sizes, rates and untrustworthy timestamps at source timing', () => {
+    const x = file()
+    for (const index of [file(25), file(30), { ...x, width: 1280 }, { ...x, height: 720 }, { ...x, codec: 'V_MPEGH/ISO/HEVC' },
+      { ...x, priv: new Uint8Array(0) }, { ...x, blocks: [] }, { ...x, scale: 0 }]) {
+      expect(nativeRecord(index, 'x')).toBeUndefined()
+    }
+    for (const time of [0, Number.NaN, 99999, x.blocks[6]!.time + 8]) {
+      const index = file()
+      index.blocks[6]!.time = time
+      expect(nativeRecord(index, 'x')).toBeUndefined()
+    }
   })
 })

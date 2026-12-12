@@ -1,15 +1,18 @@
 /// <reference types="node" />
+import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vite-plus/test'
 
 import type { Policy, Record } from '../src/record/index.ts'
 import type { Track } from '../src/record/track.ts'
+import type { Hand } from './readings.ts'
 
-import { analysed, outputsIn, parse, parseShot, policyLine, stringify, withShot } from '../src/record/index.ts'
+import { analysed, attemptOf, outputsIn, parse, parseShot, policyLine, policyOf, selfCheck, stringify, undecidable, withShot } from '../src/record/index.ts'
 import { bracketsOf, instantsOf, nearest, outputsOf, stepOf } from '../src/record/timeline.ts'
 import { axisOf, curveOf, isTranslation, normalized, readingOf, sample, taps } from '../src/record/track.ts'
 import { bitsOf, caseOf, f32Of, f64Of, fromHex, GOLDEN, haveCase, recordText, SHOTS } from './cases.ts'
+import { handRecord } from './readings.ts'
 
 // The record (tools/record.py record), the timeline and the track at any instant, against the reference: the record's
 // doubles to the bit, every shot's outputs of both records, and on every output of the 14 golden shots (tools/record.py
@@ -225,6 +228,156 @@ describe('the record, held outputs and the policy', () => {
     expect(policyLine(DEFAULT as Policy)).toBe('every check skip, the edge from 8 px, the original past 50% held')
     expect(policyLine({ ...DEFAULT, edge: 'keep', blob: 'shot', stuck: 'shot', torn: 'shot', carried: 'shot', dragged: 'shot', held_share: 1 } as Policy))
       .toBe('edge keep, blob shot, stuck shot, torn shot, carried shot, dragged shot, the edge from 8 px, no fallback')
+  })
+})
+
+// flags1 F2: the readings of every attempted shot, the count of attempts, the self-check (design A2)
+describe('the record, its readings and the self-check', () => {
+  const tb = parse(recordText('tb'))
+  const step = stepOf(tb.fpsIn, tb.fpsOut)
+  const json = (r: Hand) => JSON.stringify(r)
+  const s1 = (r: Hand) => r.shots[1]! as { moved: { readings: { tau: number | null, outputs: unknown[][], changes: unknown[] }, held: { k: number }[] } }
+  const s0 = (r: Hand) => r.shots[0]! as { tried?: { readings: { outputs: unknown[][] }, [k: string]: unknown } }
+
+  it('an old record counts no attempts and reads as before', () => {
+    for (const set of ['ep', 'tb', 'ep-default']) {
+      const r = parse(recordText(set))
+      expect('attempts' in r).toBe(false)
+      expect(r.shots.every((s) => !('tried' in s) && !(s.moved && 'readings' in s.moved))).toBe(true)
+      expect(JSON.parse(stringify(r))).toEqual(JSON.parse(recordText(set)))
+    }
+  })
+
+  it('the attempts, a moved shot\'s readings and a refused one\'s tried come back through JSON equal', () => {
+    const hand = handRecord()
+    const r = parse(json(hand))
+    expect(r.attempts).toBe(2)
+    expect(r.shots[1]!.moved!.readings).toEqual(s1(hand).moved.readings)
+    expect(r.shots[0]!.tried!.readings).toEqual(s0(hand).tried!.readings)
+    expect(r.shots[0]!.tried!.tracks[0]!.matrices).toBeInstanceOf(Float64Array)
+    expect(r.shots[0]!.tried!.tracks[0]!.size).toEqual(r.media.size)
+    expect('tried' in r.shots[2]!).toBe(false)
+    expect(parse(stringify(r))).toEqual(r)
+    expect(JSON.parse(stringify(r))).toEqual(JSON.parse(json(hand)))
+  })
+
+  it('the reader gives decide\'s inputs: the dropped counts 0, the edge where a reading is, the pair at the output its call closes on', () => {
+    const r = parse(json(handRecord()))
+    const shot = r.shots[1]!
+    const ts = instantsOf(shot.frames[0], shot.first, shot.outputs, step)
+    const a = attemptOf(r, shot)!
+    expect([a.count, a.tau, a.inputs.map((o) => o.t)]).toEqual([111, 3, ts])
+    const k = ts.findIndex((t) => t !== Math.floor(t))
+    expect(a.inputs[k]!.counts).toEqual({ 'made up': 0, 'moved': 0.3, 'repetition': 0, 'blob': 0, 'ghost': 0, 'ghost blob': 0, 'stuck': 0, 'stuck blob': 0, 'torn blob': 0, 'carried blob': 0, 'border blob': 0, 'held back': 0, 'held back twice': 0 })
+    expect(a.inputs.filter((o) => o.counts === undefined).map((o) => o.t)).toEqual(ts.filter((t) => t === Math.floor(t)))
+    expect(a.inputs[142]!.edge).toEqual({ bare: [80, 158, 8], pieces: [] })
+    expect(a.inputs.filter((o) => o.edge).length).toBe(12)
+    // frame 10 is shown at 9.6, 10 and 10.4: its call closes at the first output of frame 11
+    const at = ts.findIndex((t) => t > 10.5)
+    expect(a.inputs.flatMap((o, j) => (o.drag ? [[j, o.drag]] : []))).toEqual([[at, [0, 12]]])
+    expect(attemptOf(r, r.shots[0]!)!.tau).toBe(0)
+    expect(attemptOf(r, r.shots[2]!)).toBeUndefined()
+    // the policy as decide takes it
+    expect(policyOf(r.policy!)).toEqual({ edge: 'skip', blob: 'skip', stuck: 'skip', torn: 'skip', carried: 'skip', dragged: 'skip', edgeDeep: 8, heldShare: 0.5, dragEverywhere: false })
+  })
+
+  it('the self-check: the record\'s own policy on its readings gives its verdict and its held list on every attempt', () => {
+    expect(selfCheck(parse(json(handRecord())))).toEqual([])
+  })
+
+  it('a reading changed, a tried removed, or a verdict the readings do not give: the record is refused in plain words', () => {
+    // a bare block where the record holds nothing
+    const more = handRecord()
+    s1(more).moved.readings.outputs[10] = [[0, 0.3, 0, 0, 0, 0, 0], [80, 158, 8], []]
+    expect(() => parse(json(more))).toThrow('record: its readings do not give its decision at shot 1: the readings hold output 10, the record does not')
+    // one held output's block taken away
+    const less = handRecord()
+    s1(less).moved.readings.outputs[142] = [[0, 0.3, 0, 0, 0, 0, 0]]
+    expect(() => parse(json(less))).toThrow('record: its readings do not give its decision at shot 1: the record holds output 142, the readings do not')
+    // the refused attempt's readings convert
+    const converts = handRecord()
+    s0(converts).tried!.readings.outputs = s0(converts).tried!.readings.outputs.map(([c]) => [c === 0 ? 0 : [0, 0.3, 0, 0, 0, 0, 0]])
+    expect(() => parse(json(converts))).toThrow('record: its readings do not give its decision at shot 0: moved where the record has repeat')
+    // a lost tried cannot pass for a shot never attempted
+    const lost = handRecord()
+    delete s0(lost).tried
+    expect(() => parse(json(lost))).toThrow('record: the record counts 2 attempts where 1 shot carries readings')
+    // structure only: parsed, and the self-check lists every failure
+    const both = handRecord()
+    s1(both).moved.readings.outputs[10] = [[0, 0.3, 0, 0, 0, 0, 0], [80, 158, 8], []]
+    s0(both).tried!.readings.outputs = s0(converts).tried!.readings.outputs
+    expect(selfCheck(parse(json(both), false))).toEqual([
+      'its readings do not give its decision at shot 0: moved where the record has repeat',
+      'its readings do not give its decision at shot 1: the readings hold output 10, the record does not',
+    ])
+  })
+
+  it('a record its readings cannot decide again is not checked and its readings are not read', () => {
+    for (const [policy, why] of [
+      [{ fill: 'neighbour' }, 'its policy fills the edge from the neighbouring frames'],
+      [{ ends: true }, 'its policy holds the track at its end knots'],
+      [{ held_run: 1000 }, 'its policy falls back on a run of held outputs'],
+    ] as const) {
+      const r = handRecord()
+      r.policy = { ...r.policy, ...policy }
+      s1(r).moved.readings.outputs[10] = [[0, 0.3, 0, 0, 0, 0, 0], [80, 158, 8], []]
+      const parsed = parse(json(r))
+      expect(undecidable(parsed)).toBe(why)
+      expect(attemptOf(parsed, parsed.shots[1]!)).toBeUndefined()
+    }
+    expect(undecidable(tb)).toBe('it carries no readings')
+    expect(undecidable(parse(json(handRecord())))).toBeUndefined()
+  })
+
+  it('each malformed reading, a count of attempts that does not match, readings with no policy: refused in plain words', () => {
+    const bad = (change: (r: Hand) => void, words: string) => {
+      const r = handRecord()
+      change(r)
+      expect(() => parse(json(r))).toThrow(words)
+    }
+    const out = (r: Hand) => s1(r).moved.readings.outputs
+    bad((r) => { (s1(r).moved.readings as { extra?: number }).extra = 1 }, 'record: shot 1 readings has an unknown field extra')
+    bad((r) => { delete (s1(r).moved.readings as { tau?: unknown }).tau }, 'record: shot 1 readings has no tau')
+    bad((r) => { s1(r).moved.readings.tau = 'x' as unknown as number }, 'record: shot 1 readings tau is not a finite number')
+    bad((r) => { out(r).pop() }, 'record: shot 1 readings: 277 outputs where the shot has 278')
+    bad((r) => { out(r)[1] = [[0, 0.3, 0, 0, 0, 0]] }, 'record: shot 1 readings output 1: its counts are 7 numbers or 0')
+    bad((r) => { out(r)[1] = [] }, 'record: shot 1 readings output 1: 1 to 3 readings')
+    bad((r) => { out(r)[1] = [[0, 0.3, 0, 0, 0, 0, 0], [80, 158]] }, 'record: shot 1 readings output 1: its bare block is 3 integers or 0')
+    bad((r) => { out(r)[1] = [[0, 0.3, 0, 0, 0, 0, 0], 0, [[0, 9, 2.5]]] }, 'record: shot 1 readings output 1 piece 0 is not [side, depth, reading, mismatch]')
+    bad((r) => { out(r)[1] = [[0, 0.3, 0, 0, 0, 0, 0], 0, [[4, 9, 2.5, 3]]] }, 'record: shot 1 readings output 1 piece 0: side 4 is not 0 to 3')
+    bad((r) => { out(r)[1] = [[0, 0.3, 0, 0, 0, 0, 0], 0, {}] }, 'record: shot 1 readings output 1: its pieces are not a list')
+    // output 1 is at the whole instant 0; output 0 at -0.4
+    bad((r) => { out(r)[1] = [[0, 0.3, 0, 0, 0, 0, 0]] }, 'record: shot 1 readings output 1 at 0 shows a source frame and has counts')
+    const first = instantsOf(28, 69, 278, step)[0]!
+    bad((r) => { out(r)[0] = [0] }, `record: shot 1 readings output 0 at ${first} lies between source frames and has no counts`)
+    bad((r) => { s1(r).moved.readings.changes = [[10, 12]] }, 'record: shot 1 readings change 0 is not three integers')
+    bad((r) => { s1(r).moved.readings.changes = [[110, 12, 0]] }, 'record: shot 1 readings: no output closes the change from frame 110')
+    bad((r) => { s1(r).moved.readings.changes = [[10, 12, 0], [10, 3, 1]] }, 'record: shot 1 readings: two changes close at output')
+    bad((r) => { (s0(r).tried as { extra?: number }).extra = 1 }, 'record: shot 0 tried has an unknown field extra')
+    bad((r) => { delete s0(r).tried!.lead }, 'record: shot 0 tried has no lead')
+    bad((r) => { (r.shots[1] as { tried?: unknown }).tried = s0(r).tried }, 'record: shot 1: a moved shot has no tried')
+    bad((r) => { r.attempts = 3 }, 'record: the record counts 3 attempts where 2 shots carry readings')
+    bad((r) => { r.attempts = -1 }, 'record: attempts -1 is not a count')
+    bad((r) => { delete r.attempts }, 'record: shot 0 carries readings in a record that does not count its attempts')
+    bad((r) => { delete (s1(r).moved as { readings?: unknown }).readings; r.attempts = 1 }, 'record: shot 1 is moved and carries no readings, in a record that counts its attempts')
+    bad((r) => { delete r.policy }, 'record: a record with readings names its policy')
+  })
+
+  it('the node helper (tools/selfcheck.ts): one line a failure, and a line of what passed', () => {
+    const run = (text: string) => spawnSync(process.execPath, [join(import.meta.dirname, '..', 'tools', 'selfcheck.ts'), '-'], { input: text, encoding: 'utf8' })
+    const good = run(json(handRecord()))
+    expect([good.status, good.stdout]).toEqual([0, '-: 2 attempts, 1 moved, 12 held: each gives its decision\n'])
+    const both = handRecord()
+    s1(both).moved.readings.outputs[10] = [[0, 0.3, 0, 0, 0, 0, 0], [80, 158, 8], []]
+    delete s0(both).tried
+    both.attempts = 1
+    const failed = run(json(both))
+    expect([failed.status, failed.stdout]).toEqual([1, '-: its readings do not give its decision at shot 1: the readings hold output 10, the record does not\n'])
+    const old = run(recordText('tb'))
+    expect([old.status, old.stdout]).toEqual([1, '-: not checked: it carries no readings\n'])
+    const broken = run('{')
+    expect(broken.status).toBe(1)
+    expect(broken.stdout).toMatch(/^-: /)
   })
 })
 

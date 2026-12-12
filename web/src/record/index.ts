@@ -3,10 +3,14 @@
  * 2 (analysis1 spec 6.1) may have gaps: the tab's analyst writes it a shot at a time, and a frame no shot covers is not
  * analysed and plays at its source's timing. */
 
+import type { Counts } from '../gate/moved.ts'
+import type { Policy as Decides, Input } from '../gate/policy.ts'
 import type { Fraction } from './timeline.ts'
 import type { Model, Track } from './track.ts'
 
-import { instantsOf, stepOf, timeOf } from './timeline.ts'
+import { callsOf } from '../gate/drag.ts'
+import { decide } from '../gate/policy.ts'
+import { instantsOf, nearest, stepOf, timeOf } from './timeline.ts'
 import { moves } from './track.ts'
 
 export type { Track } from './track.ts'
@@ -36,6 +40,18 @@ export type Policy = {
 
 export const CHECKS = ['edge', 'blob', 'stuck', 'torn', 'carried', 'dragged'] as const
 
+/** One output's readings, measured under the reference's DEFAULT whatever the run's policy (flags1 design A2): its
+ * counts [made up, moved, blob, stuck blob, torn blob, carried blob, border blob], 0 at a whole instant (it has no
+ * row); then, when the edge can flag, its bare block [most, count, depth] (0 for none) and its fill pieces [side,
+ * depth, reading (px, null where it cannot be read), mismatch (codes)]. The counts no verdict reads are not carried. */
+export type Reading = readonly [counts: readonly number[] | 0, bare?: readonly [number, number, number] | 0, pieces?: readonly (readonly [number, number, number | null, number])[]]
+/** An attempt's readings: the seam's noise in codes (null where the file has none), one reading an output of the shot
+ * in order, and each change of source frame [m, judged, taken back] (decide reads it at the output its call closes on). */
+export type Readings = { tau: number | null, outputs: readonly Reading[], changes: readonly (readonly [number, number, number])[] }
+/** A shot whose moved attempt its record's policy refused: that attempt's tracks and readings, so another policy can
+ * convert it. */
+export type Tried = { tau: number, tracks: Track[], lead: number, readings: Readings }
+
 export type Shot = {
   /** the shot's first and last frame, as indices of the range (inclusive) */
   frames: [number, number]
@@ -58,7 +74,11 @@ export type Shot = {
     lead: number
     /** the outputs the policy held, in order (none: every output moved, and every record made before 11 Dec) */
     held?: Held[]
+    /** (flags1) the attempt's readings, in a record that counts its attempts */
+    readings?: Readings
   }
+  /** (flags1) on a shot not moved: its moved attempt, which the record's policy refused */
+  tried?: Tried
 }
 
 /** The frames a tab's verdicts were made on: another decode of the same file is another record (a verdict holds for
@@ -76,6 +96,8 @@ export type Record = {
   decode?: Decode
   /** the policy a reference's run was made under (none: a run made before 11 Dec, or the tab's record) */
   policy?: Policy
+  /** (flags1) how many shots were attempted: exactly the shots that carry readings (`moved.readings` or `tried`) */
+  attempts?: number
   fpsIn: Fraction
   fpsOut: Fraction
   /** the shots in order, each covering its frames; version 1 covers 0 .. frames - 1 with no gap */
@@ -120,7 +142,7 @@ const checkHeld = (shot: Shot, what: string, step?: Fraction) => {
 const ACTS = ['keep', 'skip', 'shot']
 const POLICY = [...CHECKS, 'edge_deep', 'fill', 'ends', 'held_share', 'held_run', 'drag_everywhere']
 
-const policyOf = (x: unknown): Policy => {
+const parsePolicy = (x: unknown): Policy => {
   const p = object(x, 'policy', POLICY)
   for (const c of CHECKS) if (!ACTS.includes(p[c] as string)) fail(`policy.${c} ${String(p[c])}: one of ${ACTS.join(', ')}`)
   const deep = integer(p.edge_deep, 'policy.edge_deep')
@@ -144,37 +166,168 @@ export const policyLine = (p: Policy) => {
   return `${checks}, the edge from ${p.edge_deep} px, ${p.held_share < 1 ? `the original past ${Math.round(p.held_share * 100)}% held` : 'no fallback'}`
 }
 
+/** A moved attempt's tau, tracks (9 finite doubles a frame, or the identity) and a lead that moves. */
+const movedOf = (m: Json, i: number, [a, b]: [number, number], size: [number, number]) => {
+  if (!Array.isArray(m.tracks) || !m.tracks.length) fail(`shot ${i} has no tracks`)
+  const n = b - a + 1
+  const tracks = (m.tracks as unknown[]).map((y, j): Track => {
+    const t = object(y, `shot ${i} track ${j}`, ['model', 'support'], ['matrices'])
+    const model = t.model as Model
+    if (!MODELS.includes(model)) fail(`shot ${i} track ${j} model ${String(t.model)}`)
+    const track: Track = { model, support: finite(t.support, `shot ${i} track ${j} support`), size, frames: n }
+    if (model === 'identity') {
+      if ('matrices' in t) fail(`shot ${i} track ${j}: the identity carries no matrices`)
+    } else {
+      const values = t.matrices
+      if (!Array.isArray(values) || values.length !== 9 * n) fail(`shot ${i} track ${j}: ${9 * n} doubles expected`)
+      track.matrices = Float64Array.from(values as unknown[], (v) => finite(v, `shot ${i} track ${j} matrix`))
+    }
+    return track
+  })
+  const lead = integer(m.lead, `shot ${i} lead`)
+  if (!(lead >= 0 && lead < tracks.length) || !moves(tracks[lead]!)) fail(`shot ${i}: its lead ${lead} does not name a track that moves`)
+  return { tau: finite(m.tau, `shot ${i} tau`), tracks, lead }
+}
+
+const list = (x: unknown, what: string) => (Array.isArray(x) ? (x as unknown[]) : fail(`${what} is not a list`))
+
+/** An attempt's readings in their form, one an output of the shot. Where its changes close is checked against the
+ * shot's instants by `inputsOf`. */
+const readingsOf = (x: unknown, what: string, outputs: number): Readings => {
+  const r = object(x, what, ['tau', 'outputs', 'changes'])
+  const tau = r.tau === null ? null : finite(r.tau, `${what} tau`)
+  const outs = list(r.outputs, `${what} outputs`)
+  if (outs.length !== outputs) fail(`${what}: ${outs.length} outputs where the shot has ${outputs}`)
+  const numbers = (y: unknown, n: number) => Array.isArray(y) && y.length === n && y.every((v) => typeof v === 'number' && Number.isFinite(v))
+  return {
+    tau,
+    outputs: outs.map((y, k): Reading => {
+      const at = `${what} output ${k}`
+      const o = list(y, at)
+      if (o.length < 1 || o.length > 3) fail(`${at}: 1 to 3 readings`)
+      const [c, bare, pieces] = o
+      if (c !== 0 && !numbers(c, 7)) fail(`${at}: its counts are 7 numbers or 0`)
+      if (o.length < 2) return [c as Reading[0]]
+      if (bare !== 0 && !(numbers(bare, 3) && (bare as number[]).every(Number.isSafeInteger))) fail(`${at}: its bare block is 3 integers or 0`)
+      if (o.length < 3) return [c as Reading[0], bare as Reading[1]]
+      const ps = Array.isArray(pieces) ? (pieces as unknown[]) : fail(`${at}: its pieces are not a list`)
+      ps.forEach((p, j) => {
+        const q = p as unknown[]
+        if (!(Array.isArray(q) && q.length === 4 && numbers([q[0], q[1], q[3]], 3) && (q[2] === null || numbers([q[2]], 1)))) fail(`${at} piece ${j} is not [side, depth, reading, mismatch]`)
+        if (![0, 1, 2, 3].includes(q[0] as number)) fail(`${at} piece ${j}: side ${String(q[0])} is not 0 to 3`)
+      })
+      return [c as Reading[0], bare as Reading[1], ps as Reading[2]]
+    }),
+    changes: list(r.changes, `${what} changes`).map((y, j) => {
+      if (!(Array.isArray(y) && y.length === 3 && y.every(Number.isSafeInteger))) fail(`${what} change ${j} is not three integers`)
+      return y as [number, number, number]
+    }),
+  }
+}
+
+/** decide's inputs from an attempt's readings, at the shot's instants in its `count` frames: each instant; between
+ * source frames its counts, those no verdict reads (repetition, ghost, ghost blob, stuck, held back, held back twice)
+ * filled with 0; its edge where a reading is; each change's (taken back, judged) at the output its call closes on (the
+ * first of frame m + 1 after two of frame m). Throws with plain words: counts at a whole instant or none between, a
+ * change no output closes, two closing at one. */
+export const inputsOf = (r: Readings, instants: readonly number[], count: number, what = 'the readings'): Input[] => {
+  const ns = instants.map((t) => nearest(t, count))
+  const at = new Map(callsOf(ns).map((k) => [ns[k - 1]!, k]))
+  const drag = new Map<number, [number, number]>()
+  for (const [m, judged, taken] of r.changes) {
+    const k = at.get(m)
+    if (k === undefined) fail(`${what}: no output closes the change from frame ${m}`)
+    if (drag.has(k!)) fail(`${what}: two changes close at output ${k}`)
+    drag.set(k!, [taken, judged])
+  }
+  return instants.map((t, k): Input => {
+    const [c, bare, pieces] = r.outputs[k]!
+    const whole = t === Math.floor(t)
+    if (whole && c !== 0) fail(`${what} output ${k} at ${t} shows a source frame and has counts`)
+    if (!whole && c === 0) fail(`${what} output ${k} at ${t} lies between source frames and has no counts`)
+    const counts: Counts | undefined = c === 0 ? undefined : {
+      'made up': c[0]!, 'moved': c[1]!, 'repetition': 0, 'blob': c[2]!, 'ghost': 0, 'ghost blob': 0, 'stuck': 0,
+      'stuck blob': c[3]!, 'torn blob': c[4]!, 'carried blob': c[5]!, 'border blob': c[6]!, 'held back': 0, 'held back twice': 0,
+    }
+    const edge = bare || pieces?.length
+      ? { bare: bare || [0, 0, 0] as const, pieces: (pieces ?? []).map(([side, depth, reading, mismatch]) => ({ side: side as 0 | 1 | 2 | 3, depth, reading, mismatch })) }
+      : undefined
+    return { t, ...(drag.has(k) && { drag: drag.get(k)! }), ...(counts && { counts }), ...(edge && { edge }) }
+  })
+}
+
+/** The record's policy as decide takes it (src/gate/policy.ts): the six acts, the edge's depth, the fallback's share,
+ * the changes read alone everywhere. The fill, the end hold and `held_run` are not decide's (see `undecidable`). */
+export const policyOf = (p: Policy): Decides => ({
+  edge: p.edge, blob: p.blob, stuck: p.stuck, torn: p.torn, carried: p.carried, dragged: p.dragged,
+  edgeDeep: p.edge_deep, heldShare: p.held_share, dragEverywhere: p.drag_everywhere,
+})
+
+/** Why the record's readings cannot decide it again under another policy, or undefined when they can: it carries no
+ * readings; its policy changes pixels away from those the readings were measured on (the neighbours' fill, the end
+ * hold); or it sets cli's `held_run`, which decide does not port. Such a record plays its own decisions only, and its
+ * readings are neither checked nor read. */
+export const undecidable = (r: Pick<Record, 'attempts' | 'policy'>): string | undefined =>
+  r.attempts === undefined || !r.policy ? 'it carries no readings'
+    : r.policy.fill !== 'own' ? 'its policy fills the edge from the neighbouring frames'
+    : r.policy.ends ? 'its policy holds the track at its end knots'
+    : r.policy.held_run < 1e9 ? 'its policy falls back on a run of held outputs'
+    : undefined
+
+/** An attempted shot of a record that can be decided again: its frames' count, tau in codes (0 for none) and decide's
+ * inputs. Undefined for a shot not attempted, or in a record `undecidable` names. */
+export const attemptOf = (r: Record, shot: Shot) => {
+  const readings = shot.moved?.readings ?? shot.tried?.readings
+  if (!readings || undecidable(r)) return undefined
+  const count = shot.frames[1] - shot.frames[0] + 1
+  const ts = instantsOf(shot.frames[0], shot.first, shot.outputs, stepOf(r.fpsIn, r.fpsOut))
+  return { count, tau: readings.tau ?? 0, inputs: inputsOf(readings, ts, count, `shot ${r.shots.indexOf(shot)} readings`) }
+}
+
+/** The record proves its readings (flags1 design A2): under its own policy, decide on every attempt gives the record's
+ * verdict and, on a moved shot, exactly its held outputs. One line a shot that does not; none for a record that
+ * `undecidable` names (it is not decided again). */
+export const selfCheck = (r: Record): string[] => {
+  if (undecidable(r)) return []
+  const policy = policyOf(r.policy!)
+  return r.shots.flatMap((shot, i) => {
+    const a = attemptOf(r, shot)
+    if (!a) return []
+    const says = (why: string) => [`its readings do not give its decision at shot ${i}: ${why}`]
+    let d
+    try {
+      d = decide(a, a.inputs, policy)
+    } catch (error) {
+      return says(error instanceof Error ? error.message : String(error))
+    }
+    if (d.verdict !== shot.verdict) return says(`${d.verdict} where the record has ${shot.verdict}`)
+    if (d.verdict !== 'moved') return []
+    const mine = new Set(d.held.map((h) => h.k)), theirs = new Set((shot.moved!.held ?? []).map((h) => h.k))
+    const extra = [...mine].find((k) => !theirs.has(k)), lost = [...theirs].find((k) => !mine.has(k))
+    return extra !== undefined && (lost === undefined || extra < lost) ? says(`the readings hold output ${extra}, the record does not`)
+      : lost !== undefined ? says(`the record holds output ${lost}, the readings do not`)
+      : []
+  })
+}
+
 /** One shot of a record. Without `step` there is no timeline's check (a golden case holds one shot): a held output is
  * then checked to be an output of the shot, in order and once, but not against its instant. */
 export const parseShot = (x: unknown, i: number, size: [number, number], step?: Fraction): Shot => {
-  const s = object(x, `shot ${i}`, ['frames', 'first', 'outputs', 'verdict'], ['moved', 'why'])
+  const s = object(x, `shot ${i}`, ['frames', 'first', 'outputs', 'verdict'], ['moved', 'why', 'tried'])
   const [a, b] = pair(s.frames, `shot ${i} frames`)
   const verdict = s.verdict as Verdict
   if (verdict !== 'moved' && verdict !== 'layers' && verdict !== 'repeat') fail(`shot ${i} verdict ${String(verdict)}`)
   const shot: Shot = { frames: [a, b], first: integer(s.first, `shot ${i} first`), outputs: integer(s.outputs, `shot ${i} outputs`), verdict }
   if ('why' in s) shot.why = text(s.why, `shot ${i} why`)
   if ((verdict === 'moved') !== ('moved' in s)) fail(`shot ${i}: a moved shot has its tracks, and only a moved one`)
+  if (verdict === 'moved' && 'tried' in s) fail(`shot ${i}: a moved shot has no tried`)
+  if ('tried' in s) {
+    const t = object(s.tried, `shot ${i} tried`, ['tau', 'tracks', 'lead', 'readings'])
+    shot.tried = { ...movedOf(t, i, [a, b], size), readings: readingsOf(t.readings, `shot ${i} tried readings`, shot.outputs) }
+  }
   if (verdict === 'moved') {
-    const m = object(s.moved, `shot ${i} moved`, ['tau', 'tracks', 'lead'], ['held'])
-    if (!Array.isArray(m.tracks) || !m.tracks.length) fail(`shot ${i} has no tracks`)
-    const n = b - a + 1
-    const tracks = (m.tracks as unknown[]).map((y, j): Track => {
-      const t = object(y, `shot ${i} track ${j}`, ['model', 'support'], ['matrices'])
-      const model = t.model as Model
-      if (!MODELS.includes(model)) fail(`shot ${i} track ${j} model ${String(t.model)}`)
-      const track: Track = { model, support: finite(t.support, `shot ${i} track ${j} support`), size, frames: n }
-      if (model === 'identity') {
-        if ('matrices' in t) fail(`shot ${i} track ${j}: the identity carries no matrices`)
-      } else {
-        const values = t.matrices
-        if (!Array.isArray(values) || values.length !== 9 * n) fail(`shot ${i} track ${j}: ${9 * n} doubles expected`)
-        track.matrices = Float64Array.from(values as unknown[], (v) => finite(v, `shot ${i} track ${j} matrix`))
-      }
-      return track
-    })
-    const lead = integer(m.lead, `shot ${i} lead`)
-    if (!(lead >= 0 && lead < tracks.length) || !moves(tracks[lead]!)) fail(`shot ${i}: its lead ${lead} does not name a track that moves`)
-    shot.moved = { tau: finite(m.tau, `shot ${i} tau`), tracks, lead }
+    const m = object(s.moved, `shot ${i} moved`, ['tau', 'tracks', 'lead'], ['held', 'readings'])
+    shot.moved = movedOf(m, i, [a, b], size)
     if ('held' in m) {
       if (!Array.isArray(m.held)) fail(`shot ${i} held is not a list`)
       shot.moved.held = (m.held as unknown[]).map((y, j): Held => {
@@ -183,6 +336,7 @@ export const parseShot = (x: unknown, i: number, size: [number, number], step?: 
       })
       checkHeld(shot, `shot ${i}`, step)
     }
+    if ('readings' in m) shot.moved.readings = readingsOf(m.readings, `shot ${i} readings`, shot.outputs)
   }
   return shot
 }
@@ -206,9 +360,11 @@ export const outputsIn = (a: number, b: number, frames: number, step: Fraction) 
  * identity) and a `lead` that moves; a moved shot's held outputs each an output of it at its own instant, in order and
  * once; the policy as run.json keeps it. A record with neither (made before 11 Dec) reads as it always did. Unknown
  * fields throw, so a later version is never half understood. A track's matrices are a Float64Array: every double as
- * written. */
-export const parse = (json: string): Record => {
-  const r = object(JSON.parse(json), 'the record', ['kind', 'version', 'made', 'media', 'fpsIn', 'fpsOut', 'shots'], ['decode', 'policy'])
+ * written. A record that counts its `attempts` carries the readings of each (a moved shot's `moved.readings`, a refused
+ * one's `tried`), each checked in plain words, and with `check` (the page's) it must pass `selfCheck`: its first failure
+ * is thrown. */
+export const parse = (json: string, check = true): Record => {
+  const r = object(JSON.parse(json), 'the record', ['kind', 'version', 'made', 'media', 'fpsIn', 'fpsOut', 'shots'], ['decode', 'policy', 'attempts'])
   if (r.kind !== 'cadence-record') fail(`kind ${String(r.kind)}`)
   if (r.version !== 1 && r.version !== 2) throw new Error(`unknown record version ${String(r.version)}`)
   const version = r.version
@@ -241,23 +397,52 @@ export const parse = (json: string): Record => {
     if (typeof d.hardware !== 'boolean') fail('decode.hardware is not a boolean')
     decode = { codec: text(d.codec, 'decode.codec'), hardware: d.hardware as boolean, repair: text(d.repair, 'decode.repair') }
   }
-  return {
+  const record: Record = {
     kind: 'cadence-record', version,
     made: { by: made.by as 'reference' | 'tab', commit: text(made.commit, 'made.commit'), run: text(made.run, 'made.run') },
     media: { name: text(media.name, 'media.name'), first: integer(media.first, 'media.first'), frames, size },
     ...(decode && { decode }),
-    ...('policy' in r && { policy: policyOf(r.policy) }),
+    ...('policy' in r && { policy: parsePolicy(r.policy) }),
+    ...('attempts' in r && { attempts: integer(r.attempts, 'attempts') }),
     fpsIn, fpsOut, shots,
+  }
+  checkAttempts(record, step)
+  if (check) {
+    const bad = selfCheck(record)
+    if (bad.length) fail(bad[0]!)
+  }
+  return record
+}
+
+/** The count of attempts against the shots that carry readings (a lost `tried` cannot pass for a shot never
+ * attempted), every moved shot's readings, the policy beside them, and each attempt's readings against its instants. */
+const checkAttempts = (r: Record, step: Fraction) => {
+  const tried = r.shots.flatMap((s, i) => (s.moved?.readings ?? s.tried ? [i] : []))
+  if (r.attempts === undefined) {
+    if (tried.length) fail(`shot ${tried[0]} carries readings in a record that does not count its attempts`)
+    return
+  }
+  if (r.attempts < 0) fail(`attempts ${r.attempts} is not a count`)
+  const bare = r.shots.findIndex((s) => s.moved && !s.moved.readings)
+  if (bare >= 0) fail(`shot ${bare} is moved and carries no readings, in a record that counts its attempts`)
+  if (tried.length !== r.attempts) fail(`the record counts ${r.attempts} attempts where ${tried.length === 1 ? '1 shot carries' : `${tried.length} shots carry`} readings`)
+  if (!r.policy) fail('a record with readings names its policy')
+  for (const i of tried) {
+    const s = r.shots[i]!
+    inputsOf(s.moved?.readings ?? s.tried!.readings, instantsOf(s.frames[0], s.first, s.outputs, step), s.frames[1] - s.frames[0] + 1, `shot ${i} readings`)
   }
 }
 
 /** A record as JSON that `parse` gives back equal: a track's doubles as numbers (each prints as the shortest text
  * that reads back to its bits). */
+const tracksOf = (tracks: Track[]) => tracks.map((t) => ({ model: t.model, support: t.support, ...(t.matrices && { matrices: Array.from(t.matrices) }) }))
+
 export const stringify = (r: Record) => JSON.stringify({
   ...r,
   shots: r.shots.map((s) => ({
     ...s,
-    ...(s.moved && { moved: { ...s.moved, tracks: s.moved.tracks.map((t) => ({ model: t.model, support: t.support, ...(t.matrices && { matrices: Array.from(t.matrices) }) })) } }),
+    ...(s.moved && { moved: { ...s.moved, tracks: tracksOf(s.moved.tracks) } }),
+    ...(s.tried && { tried: { ...s.tried, tracks: tracksOf(s.tried.tracks) } }),
   })),
 })
 

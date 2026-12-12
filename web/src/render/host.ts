@@ -26,6 +26,18 @@ export const NEAR32 = f32(24 / 255)
 export const GAIN = f32(WHITE / 65535)
 export const DISPLAY = f32(65535 / WHITE)
 
+/** The RGB bytes of captured RGBA words, in the order the reference hashes them. */
+export const rgbOf = (words: Uint32Array) => {
+  const out = new Uint8Array(words.length * 3)
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i]!
+    out[3 * i] = w & 255
+    out[3 * i + 1] = (w >>> 8) & 255
+    out[3 * i + 2] = (w >>> 16) & 255
+  }
+  return out
+}
+
 /** One axis of a translation: whole pixels, and the 8 weights unless it is a copy. */
 export type Axis = { d: number, base: number, frac: number, whole: boolean, w: Float32Array }
 

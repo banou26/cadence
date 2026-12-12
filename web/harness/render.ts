@@ -9,7 +9,7 @@ import { pacer } from '../src/pace.ts'
 import { parseShot } from '../src/record/index.ts'
 import { instantsOf, stepOf } from '../src/record/timeline.ts'
 import { taps } from '../src/record/track.ts'
-import { moveOf, planOf, RING, shotOf, texelOf } from '../src/render/host.ts'
+import { moveOf, planOf, rgbOf, RING, shotOf, texelOf } from '../src/render/host.ts'
 import { drawer, engine, writeMove } from '../src/render/index.ts'
 import { zoomWeights } from '../src/render/weights.ts'
 import { repairMatrix, repairOf } from '../src/source/host.ts'
@@ -183,16 +183,6 @@ const hwc16 = (words: Uint32Array) => {
     out[3 * i] = words[2 * i]! & 0xffff
     out[3 * i + 1] = words[2 * i]! >>> 16
     out[3 * i + 2] = words[2 * i + 1]! & 0xffff
-  }
-  return out
-}
-const rgbOf = (words: Uint32Array) => {
-  const out = new Uint8Array(W * H * 3)
-  for (let i = 0; i < W * H; i++) {
-    const w = words[i]!
-    out[3 * i] = w & 255
-    out[3 * i + 1] = (w >>> 8) & 255
-    out[3 * i + 2] = (w >>> 16) & 255
   }
   return out
 }

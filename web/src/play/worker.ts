@@ -12,6 +12,7 @@ import type { Mode as YieldMode } from '../analyse/yield.ts'
 import type { Value, Values } from './setting.ts'
 
 import { parse, stringify, withShot } from '../record/index.ts'
+import { rgbOf } from '../render/host.ts'
 import { fileBytes, indexOf, plainOf, urlBytes } from './mkv.ts'
 import { player } from './player.ts'
 
@@ -59,7 +60,8 @@ export type Out =
 const capture = (label: string) => async (pic: Picture, codes: ArrayBuffer) => {
   const hash = label.startsWith('hash/')
   const name = `${label}/${String(pic.k0).padStart(6, '0')}-${String(pic.k1).padStart(6, '0')}-${pic.kind}.${hash ? 'sha' : 'rgba'}`
-  const body = hash ? [...new Uint8Array(await crypto.subtle.digest('SHA-256', codes))].map((x) => x.toString(16).padStart(2, '0')).join('') : codes
+  const bytes = label.startsWith('hash/rgb/') ? rgbOf(new Uint32Array(codes)) : codes
+  const body = hash ? [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map((x) => x.toString(16).padStart(2, '0')).join('') : codes
   const r = await fetch(`/out/${name}`, { method: 'POST', body })
   if (!r.ok) throw new Error(`/out/${name}: ${r.status}`)
 }

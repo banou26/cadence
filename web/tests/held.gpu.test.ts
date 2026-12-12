@@ -1,10 +1,14 @@
 /// <reference types="node" />
 import type { Page } from 'playwright'
 
-import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test'
 
+import { f32, PIXELS, roundEven } from '../src/host.ts'
+import { parse } from '../src/record/index.ts'
+import { DISPLAY } from '../src/render/host.ts'
 import { call, openHarness, rig, writeResult } from './rig.ts'
 
 // held1: the player on a golden moved shot (shot 40 of the reference episode, frames 5107 to 5178, 180 outputs at
@@ -35,6 +39,55 @@ const hashes = (label: string) => readdirSync(join(rig().out, 'results', 'hash',
 })
 
 type Run = { final: { errors: string[], totals: { late: number, dropped: number, held: number }, convertedAt: number[] }, settled: { longestSubmit: number, over100: number } }
+
+// Reference pictures for the outputs the player holds. The other outputs have hashes in each case as converted.
+const display = Uint8Array.from({ length: 65536 }, (_, v) => roundEven(f32(Math.min(1, f32(f32(v * f32(1 / 65535)) * DISPLAY)) * 255)))
+const sourceHash = (file: number, frame: number) => {
+  const pixel = new Uint16Array(3 * PIXELS)
+  expect(readSync(file, pixel, 0, pixel.byteLength, frame * pixel.byteLength)).toBe(pixel.byteLength)
+  const bytes = new Uint8Array(pixel.length)
+  for (let i = 0; i < pixel.length; i++) bytes[i] = display[pixel[i]!]!
+  return createHash('sha256').update(bytes).digest('hex')
+}
+
+describe.skipIf(!have)('native playback against the reference pictures', () => {
+  for (const [tag, shot] of [['tg', 390], ['yn', 68], ['wi', 0]] as const) {
+    const dir = join(GOLDEN, 'cases', `${tag}-own`, String(shot))
+    const file = `${tag}.mkv`
+    it.skipIf(!existsSync(join(GOLDEN, file)) || !existsSync(join(dir, 'frames.u16')))(`${tag} ${shot} shows each held picture and each converted one`, { timeout: 300_000 }, async () => {
+      const recordText = readFileSync(join(import.meta.dirname, 'golden', `record-${tag}-readings.json`), 'utf8')
+      const c = JSON.parse(readFileSync(join(dir, 'case.json'), 'utf8')) as { frames: number[], outputs: { n: number, codes: string }[] }
+      const film = parse(recordText)
+      const s = film.shots.find((s) => s.frames[0] === c.frames[0])!
+      expect(s.frames).toEqual(c.frames)
+      const held = new Set(s.moved!.held!.map((x) => x.k))
+      const ms = (k: number) => k * film.fpsOut[1] * 1000 / film.fpsOut[0]
+      const label = `rgb/native-${tag}`
+      const capture = { from: Math.max(0, ms(s.first) - 1), to: ms(s.first + s.outputs) - 1, label: `hash/${label}` }
+      const from = Math.max(0, capture.from - 1800)
+      const seconds = (capture.to - from) / 1000 + 1
+      const r = await call(page, 'playRun', [{ file, recordText, native: true, capture, from, seconds, rate: 0.2, canvas: false }], 280_000)
+      writeResult(`native-play-${tag}.json`, { final: r.final, settled: r.settled, stuck: r.stuck })
+      expect(r.stuck).toBeUndefined()
+      expect(r.final.errors).toEqual([])
+      expect(r.final.native).toBe(true)
+      expect(r.final.convertedAt).toContain(s.frames[0])
+      const images = hashes(label)
+      expect(images).toHaveLength(s.outputs)
+      const f = openSync(join(dir, 'frames.u16'), 'r')
+      try {
+        for (const [k, image] of images.entries()) {
+          expect([image.k0, image.k1]).toEqual([s.first + k, s.first + k + 1])
+          expect(image.kind === 'source').toBe(held.has(k))
+          const row = c.outputs[k]!
+          expect(image.sha, `output ${k}`).toBe(held.has(k) ? sourceHash(f, row.n) : row.codes)
+        }
+      } finally {
+        closeSync(f)
+      }
+    })
+  }
+})
 
 describe.skipIf(!have).for(POWERS)('a converted shot whose record holds outputs, on %s', (power) => {
   it('shows each held output as the frame the tab draws when the shot is not converted, and every other output as with none', { timeout: 1_200_000 }, async () => {

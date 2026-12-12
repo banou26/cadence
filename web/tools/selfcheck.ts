@@ -1,13 +1,18 @@
 // The record's self-check (flags1 design A2) on record files, for the tool that writes them (tools/record.py
 // --readings): parse, then decide under the record's own policy on every attempt. One line a failure; one line a file
-// that passes. Exit 1 on any failure. `-` reads standard input.
+// that passes. Exit 1 on any failure, and when no file is given. `-` reads standard input.
 //   node tools/selfcheck.ts <record.json>...
 import { readFileSync } from 'node:fs'
 
 import { parse, selfCheck, undecidable } from '../src/record/index.ts'
 
+const files = process.argv.slice(2)
+if (!files.length) {
+  console.error('selfcheck: no record given: node tools/selfcheck.ts <record.json>... (- reads standard input)')
+  process.exit(1)
+}
 let failed = false
-for (const file of process.argv.slice(2)) {
+for (const file of files) {
   const lines = (() => {
     try {
       const r = parse(readFileSync(file === '-' ? 0 : file, 'utf8'), false)

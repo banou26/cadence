@@ -236,8 +236,8 @@ describe('the record, its readings and the self-check', () => {
   const tb = parse(recordText('tb'))
   const step = stepOf(tb.fpsIn, tb.fpsOut)
   const json = (r: Hand) => JSON.stringify(r)
-  const s1 = (r: Hand) => r.shots[1]! as { moved: { readings: { tau: number | null, outputs: unknown[][], changes: unknown[] }, held: { k: number }[] } }
-  const s0 = (r: Hand) => r.shots[0]! as { tried?: { readings: { outputs: unknown[][] }, [k: string]: unknown } }
+  const s1 = (r: Hand) => r.shots[1]! as { moved: { readings: { tau: number | null, outputs: unknown[][], changes: unknown[] }, held: { k: number, why: string }[] } }
+  const s0 = (r: Hand) => r.shots[0]! as { tried?: { tau: number, readings: { tau: number | null, outputs: unknown[][] }, [k: string]: unknown } }
 
   it('an old record counts no attempts and reads as before', () => {
     for (const set of ['ep', 'tb', 'ep-default']) {
@@ -308,6 +308,11 @@ describe('the record, its readings and the self-check', () => {
     const lost = handRecord()
     delete s0(lost).tried
     expect(() => parse(json(lost))).toThrow('record: the record counts 2 attempts where 1 shot carries readings')
+    // the words the record plays for a held output are the readings' too (f2-repair: decidedShots plays decide's words)
+    const words = handRecord()
+    const k = s1(words).moved.held[3]!.k
+    s1(words).moved.held[3]!.why = 'a frame filled in at the left edge'
+    expect(() => parse(json(words))).toThrow(`record: its readings do not give its decision at shot 1: the readings hold output ${k} for other words`)
     // structure only: parsed, and the self-check lists every failure
     const both = handRecord()
     s1(both).moved.readings.outputs[10] = [[0, 0.3, 0, 0, 0, 0, 0], [80, 158, 8], []]
@@ -345,6 +350,12 @@ describe('the record, its readings and the self-check', () => {
     bad((r) => { (s1(r).moved.readings as { extra?: number }).extra = 1 }, 'record: shot 1 readings has an unknown field extra')
     bad((r) => { delete (s1(r).moved.readings as { tau?: unknown }).tau }, 'record: shot 1 readings has no tau')
     bad((r) => { s1(r).moved.readings.tau = 'x' as unknown as number }, 'record: shot 1 readings tau is not a finite number')
+    // the readings' tau is the shot's, in codes (decide reads the readings', the tab's gate the shot's times 255)
+    bad((r) => { s1(r).moved.readings.tau = 127.5 }, 'record: shot 1 readings tau 127.5 where the shot\'s tau is 3 codes')
+    bad((r) => { r.shots[1]!.moved!.tau = 0.5 }, 'record: shot 1 readings tau 3 where the shot\'s tau is 127.5 codes')
+    bad((r) => { s0(r).tried!.tau = 2 }, 'record: shot 0 tau 2: from 0 to 1')
+    bad((r) => { s0(r).tried!.readings.tau = 5 }, 'record: shot 0 readings tau 5 where the shot\'s tau is 2.55')
+    bad((r) => { r.shots[1]!.moved!.tau = -0.1 }, 'record: shot 1 tau -0.1: from 0 to 1')
     bad((r) => { out(r).pop() }, 'record: shot 1 readings: 277 outputs where the shot has 278')
     bad((r) => { out(r)[1] = [[0, 0.3, 0, 0, 0, 0]] }, 'record: shot 1 readings output 1: its counts are 7 numbers or 0')
     bad((r) => { out(r)[1] = [] }, 'record: shot 1 readings output 1: 1 to 3 readings')
@@ -384,6 +395,9 @@ describe('the record, its readings and the self-check', () => {
     const broken = run('{')
     expect(broken.status).toBe(1)
     expect(broken.stdout).toMatch(/^-: /)
+    // no file: nothing was checked, so it does not pass
+    const none = spawnSync(process.execPath, [join(import.meta.dirname, '..', 'tools', 'selfcheck.ts')], { encoding: 'utf8' })
+    expect([none.status, none.stdout, none.stderr]).toEqual([1, '', 'selfcheck: no record given: node tools/selfcheck.ts <record.json>... (- reads standard input)\n'])
   })
 })
 

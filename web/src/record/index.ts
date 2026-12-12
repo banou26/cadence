@@ -186,7 +186,16 @@ const movedOf = (m: Json, i: number, [a, b]: [number, number], size: [number, nu
   })
   const lead = integer(m.lead, `shot ${i} lead`)
   if (!(lead >= 0 && lead < tracks.length) || !moves(tracks[lead]!)) fail(`shot ${i}: its lead ${lead} does not name a track that moves`)
-  return { tau: finite(m.tau, `shot ${i} tau`), tracks, lead }
+  const tau = finite(m.tau, `shot ${i} tau`)
+  if (!(tau >= 0 && tau <= 1)) fail(`shot ${i} tau ${tau}: from 0 to 1`)
+  return { tau, tracks, lead }
+}
+
+/** An attempt's readings beside its shot's tau: the readings' tau, where it is not null, is the shot's in codes
+ * (cli.py's seam reads `evaluate.noise * 255`). decide reads the readings' tau; the tab's own gate the shot's times 255. */
+const withTau = <T extends { tau: number }>(m: T, readings: Readings, i: number) => {
+  if (readings.tau !== null && Math.abs(readings.tau - m.tau * 255) > 1e-9) fail(`shot ${i} readings tau ${readings.tau} where the shot's tau is ${m.tau * 255} codes`)
+  return { ...m, readings }
 }
 
 const list = (x: unknown, what: string) => (Array.isArray(x) ? (x as unknown[]) : fail(`${what} is not a list`))
@@ -285,7 +294,8 @@ export const attemptOf = (r: Record, shot: Shot) => {
 }
 
 /** The record proves its readings (flags1 design A2): under its own policy, decide on every attempt gives the record's
- * verdict and, on a moved shot, exactly its held outputs. One line a shot that does not; none for a record that
+ * verdict and, on a moved shot, exactly its held outputs with their words (the setting plays decide's words). One line
+ * a shot that does not; none for a record that
  * `undecidable` names (it is not decided again). */
 export const selfCheck = (r: Record): string[] => {
   if (undecidable(r)) return []
@@ -302,10 +312,12 @@ export const selfCheck = (r: Record): string[] => {
     }
     if (d.verdict !== shot.verdict) return says(`${d.verdict} where the record has ${shot.verdict}`)
     if (d.verdict !== 'moved') return []
-    const mine = new Set(d.held.map((h) => h.k)), theirs = new Set((shot.moved!.held ?? []).map((h) => h.k))
-    const extra = [...mine].find((k) => !theirs.has(k)), lost = [...theirs].find((k) => !mine.has(k))
+    const mine = new Map(d.held.map((h) => [h.k, h.why])), theirs = new Map((shot.moved!.held ?? []).map((h) => [h.k, h.why]))
+    const extra = [...mine.keys()].find((k) => !theirs.has(k)), lost = [...theirs.keys()].find((k) => !mine.has(k))
+    const other = [...mine].find(([k, why]) => theirs.has(k) && theirs.get(k) !== why)
     return extra !== undefined && (lost === undefined || extra < lost) ? says(`the readings hold output ${extra}, the record does not`)
       : lost !== undefined ? says(`the record holds output ${lost}, the readings do not`)
+      : other ? says(`the readings hold output ${other[0]} for other words`)
       : []
   })
 }
@@ -323,7 +335,7 @@ export const parseShot = (x: unknown, i: number, size: [number, number], step?: 
   if (verdict === 'moved' && 'tried' in s) fail(`shot ${i}: a moved shot has no tried`)
   if ('tried' in s) {
     const t = object(s.tried, `shot ${i} tried`, ['tau', 'tracks', 'lead', 'readings'])
-    shot.tried = { ...movedOf(t, i, [a, b], size), readings: readingsOf(t.readings, `shot ${i} tried readings`, shot.outputs) }
+    shot.tried = withTau(movedOf(t, i, [a, b], size), readingsOf(t.readings, `shot ${i} tried readings`, shot.outputs), i)
   }
   if (verdict === 'moved') {
     const m = object(s.moved, `shot ${i} moved`, ['tau', 'tracks', 'lead'], ['held', 'readings'])
@@ -336,7 +348,7 @@ export const parseShot = (x: unknown, i: number, size: [number, number], step?: 
       })
       checkHeld(shot, `shot ${i}`, step)
     }
-    if ('readings' in m) shot.moved.readings = readingsOf(m.readings, `shot ${i} readings`, shot.outputs)
+    if ('readings' in m) shot.moved = withTau(shot.moved, readingsOf(m.readings, `shot ${i} readings`, shot.outputs), i)
   }
   return shot
 }

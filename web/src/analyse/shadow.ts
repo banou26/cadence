@@ -299,10 +299,15 @@ export type Kept = { f16: GPUBuffer[], f32: (GPUBuffer | undefined)[] }
 
 const LEFT = new Error('given up: the viewer sought away, or the analysis stopped')
 
+/** GPU work estimates for one device. They can outlive an individual shot's readers and buffers. */
+export const timingFor = () => ({
+  costs: {} as Costs, alignments: alignmentTimes(), perRow: {} as Record<string, number>, packer: packerFor(),
+})
+
 /** Judge shots on the analyst's device, waiting on the player before reads. The survey rig can measure the
  * unmodified order. A local decision also checks for movement while the leading track rests. */
 export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | undefined, options: {
-  broken?: boolean, bands?: OrderBands, native?: boolean, local?: boolean
+  broken?: boolean, bands?: OrderBands, native?: boolean, local?: boolean, timing?: ReturnType<typeof timingFor>
 } = {}) => {
   const { broken, bands = ORDER_BANDS, native = false, local = false } = options
   const { device } = g
@@ -327,15 +332,8 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
   }
   const source = async () => live?.src ?? await openSource()
   await openSource()
-  // (step 8b) the gate's measured costs on this device, kept across its attempts (returned: a test reads it)
-  const costs: Costs = {}
-  const alignments = alignmentTimes()
+  const { costs, alignments, perRow, packer } = options.timing ?? timingFor()
   let longestGpu = 0
-  // (wire3, cut 3) the evidence's slowest ms a row of each kind, kept for the shadow's life (each shot measured it again)
-  const perRow: Record<string, number> = {}
-  // (speed-ev) and how much its submits pack: once grown, a shot's evidence is a submit a call (each shot's own would
-  // send its first bands alone again)
-  const packer = packerFor()
   // (wire3, the review of 5c6c457, 7 and 9) what every submit of the cards waits on: the player's word; and the
   // shot's `gone`, asked there and before each read: true ends its linking at once
   let gone: () => boolean = () => false

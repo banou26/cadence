@@ -48,8 +48,8 @@ beforeEach(() => {
   })
   mock.open.mockImplementation(async (_g: unknown, _s: unknown, hooks: { decision: (d: Decision) => void }) => ({
     destroy: mock.release,
-    scan: async (g: Group) => {
-      await mock.scan(g.first)
+    scan: async (g: Group, _prepared: unknown, end: number) => {
+      await mock.scan(g.first, end)
       const { first, last } = g
       if (!first) hooks.decision({
         first, last, reason: 'moved',
@@ -71,14 +71,14 @@ it('coalesces appends during analysis, releases the scanner at end and still ren
   const { handle, sent, frames } = setup()
   handle(clock(1, 0, false))
   handle(fragment(0, 73))
-  await vi.waitFor(() => expect(mock.scan).toHaveBeenCalledWith(0))
+  await vi.waitFor(() => expect(mock.scan).toHaveBeenCalledWith(0, 23))
   handle(fragment(73, 23))
   handle({ type: 'end' })
   expect(sent.filter((m) => m.type === 'received').map((m) => m.bytes)).toEqual([73, 23])
   expect(mock.scan).toHaveBeenCalledOnce()
   first.resolve()
-  await vi.waitFor(() => expect(mock.scan).toHaveBeenCalledTimes(4))
-  expect(mock.scan.mock.calls.map(([n]) => n)).toEqual([0, 24, 48, 72])
+  await vi.waitFor(() => expect(mock.scan).toHaveBeenCalledTimes(2))
+  expect(mock.scan.mock.calls).toEqual([[0, 23], [24, 95]])
   expect(mock.release).toHaveBeenCalledOnce()
   expect(mock.destroyed).toHaveBeenCalledExactlyOnceWith(1)
   expect(mock.open).toHaveBeenCalledOnce()

@@ -12,7 +12,7 @@ import { decoderFrom, packetReaders } from './decoder.ts'
 import { measureOn } from './measure.ts'
 import { videoSamples, videoTrack } from './mp4.ts'
 import { paintOn } from './paint.ts'
-import { append, feedOf, intervalOf, ready, timeAt, windowOf } from './window.ts'
+import { append, feedOf, intervalOf, ready, scanEnd, timeAt, windowOf } from './window.ts'
 
 type Painter = Awaited<ReturnType<typeof paintOn>>
 type Plan = { shot: Shot, start: number, end: number }
@@ -157,8 +157,9 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       const group = s.groups.find((g) => g.first >= next)
       if (!group || !ready(s, group)) break
       ahead?.advance(next)
-      await analyst.scan(group, ahead?.forGroup(group))
-      next = group.last + 1
+      const end = scanEnd(s, group)
+      await analyst.scan(group, ahead?.forGroup(group), end)
+      next = end + 1
     }
     ahead?.advance(next)
     if (!closed && s.complete && next === s.next) {

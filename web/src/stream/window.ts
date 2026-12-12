@@ -80,6 +80,20 @@ export const append = (s: Window, samples: Sample[], end = false) => {
 /** Do not mistake a three-frame group for enough input to let a reordering decoder finish the previous one. */
 export const ready = (s: Window, g: Group) => s.complete || s.next - 1 - g.last >= LEAD
 
+/** Amortise WebCodecs startup over adjacent groups already ready to scan. Never wait for the next group.
+ * The portable readers decode independent groups concurrently. */
+export const scanEnd = (s: Window, g: Group) => {
+  let end = g.last
+  if (!s.planes) {
+    for (const other of s.groups) {
+      if (other.first <= end) continue
+      if (other.last - g.first >= 120 || !ready(s, other)) break
+      end = other.last
+    }
+  }
+  return end
+}
+
 /** The closed groups covering a requested interval plus the decoder's full lookahead where available.
  * Returned buffers remain valid while the input window advances. */
 export const feedOf = (s: Window, first: number, last: number) => {

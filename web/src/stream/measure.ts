@@ -6,7 +6,7 @@ import type { Group, Window } from './window.ts'
 
 import { AHEAD, cutScan } from '../analyse/cuts-gpu.ts'
 import { measuredEntry } from '../analyse/measured.ts'
-import { shadowOn } from '../analyse/shadow.ts'
+import { shadowOn, timingFor } from '../analyse/shadow.ts'
 import { LONGEST } from '../host.ts'
 import { exactOf } from '../link/exact.ts'
 import { outputsIn } from '../record/index.ts'
@@ -28,13 +28,14 @@ type Hooks = {
 }
 
 /** Scan closed decode groups in order. A shot can cross any number of appends. Only the cut detector or
- * the true end of the input can close it. The compressed window supplies every subsequent read. */
+ * the true end of the input can close it. Long shots can read the compressed window again. */
 export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
   const checked = await exactOf(g)
   if (!checked.exact) throw new Error(checked.why ?? 'The motion arithmetic check failed.')
   const find = await cutScan(g, false, hooks.yield)
   const sc = await scout(g).catch((error: unknown) => { find.destroy(); throw error })
-  const saved = stream.planes && planeWindow(I420_BYTES * (stream.track.depth === 10 ? 2 : 1))
+  const saved = planeWindow(I420_BYTES * (stream.track.depth === 10 ? 2 : 1))
+  const timing = timingFor()
   let next = -1
   let frames: GPUBuffer[] = []
   const release = () => {
@@ -56,8 +57,8 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       for (const cell of s.cells ?? []) cell?.destroy()
       return original(wanted() ? s.verdict : 'already playing')
     }
-    const feed = saved?.source(source.feed, source.base, a, b) ?? source.feed
-    const sh = await shadowOn(g, feed, hooks.yield, { native: true, local: true }).catch((error: unknown) => {
+    const feed = saved.source(source.feed, source.base, a, b)
+    const sh = await shadowOn(g, feed, hooks.yield, { native: true, local: true, timing }).catch((error: unknown) => {
       for (const cell of s.cells ?? []) cell?.destroy()
       throw error
     })
@@ -92,8 +93,8 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     }
   }
 
-  const scan = async (group: Group, prepared?: Feed['planes']) => {
-    const source = feedOf(stream, group.first, group.last)
+  const scan = async (group: Group, prepared?: Feed['planes'], end = group.last) => {
+    const source = feedOf(stream, group.first, end)
     if (!source) return
     if (prepared) source.feed.planes = prepared
     if (next !== group.first) {
@@ -104,7 +105,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     let pending: Promise<Verdict>[] = []
     const src = await frameSource(g, source.feed, {
       native: true, gate: hooks.yield,
-      into: saved && ((n, bytes) => saved.put(n + source.base, bytes)),
+      into: (n, bytes) => saved.put(n + source.base, bytes),
       onCard: (n, buffer, kind) => {
         if (n + source.base !== next || !kind.native || (kind.depth ?? 8) !== (stream.track.depth ?? 8)) {
           throw new Error('The decoder did not supply consecutive native frames of the expected depth.')
@@ -116,9 +117,9 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       },
     })
     try {
-      while (next <= group.last && hooks.active()) {
+      while (next <= end && hooks.active()) {
         const first = next
-        const last = Math.min(group.last, first + AHEAD - 1)
+        const last = Math.min(end, first + AHEAD - 1)
         pending = []
         const got = await src.range(first - source.base, last - source.base)
         if (got.verdict !== 'frames') {

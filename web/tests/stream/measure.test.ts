@@ -1,4 +1,5 @@
 import type { Gpu } from '../../src/device.ts'
+import type { Feed } from '../../src/source/decode.ts'
 import type { GateAsk } from '../../src/analyse/shadow.ts'
 import type { Decision } from '../../src/stream/measure.ts'
 import type { VideoTrack } from '../../src/stream/mp4.ts'
@@ -10,7 +11,9 @@ import { append, windowOf } from '../../src/stream/window.ts'
 const state = vi.hoisted(() => ({
   exact: true, native: true, open: true, live: 0, fail: false, cuts: new Set<number>(),
   checked: [] as number[][], partial: false, end: 'judged', due: true,
+  readers: [] as boolean[], timing: [] as unknown[],
 }))
+vi.mock('../../src/source/decode.ts', () => ({ I420_BYTES: 8, LEAD: 48 }))
 vi.mock('../../src/link/exact.ts', () => ({ exactOf: async () => ({ exact: state.exact }) }))
 vi.mock('../../src/analyse/cuts-gpu.ts', () => ({
   AHEAD: 6,
@@ -33,11 +36,14 @@ vi.mock('../../src/analyse/cuts-gpu.ts', () => ({
   },
 }))
 vi.mock('../../src/source/index.ts', () => ({
-  frameSource: async (_g: unknown, _f: unknown, o: { onCard: (n: number, b: unknown, kind: unknown) => void }) => ({
+  frameSource: async (_g: unknown, _f: unknown, o: {
+    onCard: (n: number, b: unknown, kind: unknown) => void, into?: (n: number, b: Uint8Array) => void,
+  }) => ({
     range: async (a: number, b: number) => {
       if (!state.open) return { verdict: 'refused', luma: [], flushed: [b] }
       const luma = []
       for (let n = a; n <= b; n++) {
+        o.into?.(n, new Uint8Array(8).fill(n))
         o.onCard(n, {}, { native: true })
         state.live++
         luma.push({ destroy: () => state.live-- })
@@ -54,8 +60,11 @@ vi.mock('../../src/scout/index.ts', () => ({ scout: async () => ({
   },
 }) }))
 vi.mock('../../src/analyse/shadow.ts', () => ({
-  shadowOn: async () => ({
+  timingFor: () => ({}),
+  shadowOn: async (_g: unknown, feed: Feed, _gate: unknown, options: { timing: unknown }) => ({
     judge: async (a: number, b: number, offset: number, _s: unknown, _active: unknown, kept: string, ask: GateAsk) => {
+      state.readers.push(!!feed.planes)
+      state.timing.push(options.timing)
       const { span } = ask
       state.checked.push([a, b, offset])
       expect(kept).toBe('float32')
@@ -82,6 +91,8 @@ const setup = async (from = 0) => {
 }
 
 beforeEach(() => {
+  state.readers = []
+  state.timing = []
   Object.assign(state, { exact: true, native: true, partial: false, due: true, open: true, end: 'judged', fail: false, live: 0, checked: [], cuts: new Set() })
 })
 
@@ -100,6 +111,9 @@ describe('a fresh analysis of the player’s stream', () => {
     append(s, [], true)
     await reader.scan(s.groups[2]!)
     expect(state.checked).toEqual([[0, 13, -0], [14, 23, -8]])
+    expect(state.readers).toEqual([true, true])
+    expect(state.timing[0]).toBeDefined()
+    expect(state.timing[0]).toBe(state.timing[1])
     await reader.destroy()
     expect(state.live).toBe(0)
   })

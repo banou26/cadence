@@ -2,7 +2,7 @@ import type { VideoTrack } from '../../src/stream/mp4.ts'
 
 import { describe, expect, it } from 'vite-plus/test'
 
-import { append, displayInterval, feedOf, intervalOf, MAX_BYTES, ready, timeAt, windowOf } from '../../src/stream/window.ts'
+import { append, displayInterval, feedOf, intervalOf, MAX_BYTES, ready, scanEnd, timeAt, windowOf } from '../../src/stream/window.ts'
 
 const track: VideoTrack = { id: 1, timescale: 90_000, config: { codec: 'avc1.640028' }, defaults: { flags: 0, size: 0, duration: 0 }, lengthSize: 4 }
 const sample = (i: number, key = false) => ({ time: Math.round(i * 1001 / 24) / 1000, key, data: Uint8Array.of(i) })
@@ -53,6 +53,20 @@ describe('the rolling stream', () => {
       expect(to - from).toBeGreaterThan(0.012)
       expect(to - from).toBeLessThan(0.022)
     }
+  })
+
+  it('uses one WebCodecs reader across small ready groups with full lookahead', () => {
+    const s = windowOf(track, 0)
+    for (let n = 0; n < 240; n += 12) append(s, group(n, 12))
+    expect(scanEnd(s, s.groups[0]!)).toBe(119)
+    expect(scanEnd(s, s.groups[12]!)).toBe(179)
+    append(s, [], true)
+    expect(scanEnd(s, s.groups[12]!)).toBe(239)
+    s.planes = () => { throw new Error('portable reader') }
+    expect(scanEnd(s, s.groups[0]!)).toBe(11)
+    const large = windowOf(track, 0)
+    append(large, [...group(0, 240), ...group(240, 96)], true)
+    expect(scanEnd(large, large.groups[0]!)).toBe(239)
   })
 
   it('accepts 24 fps and preserves a nonzero seek origin without claiming a cut there', () => {

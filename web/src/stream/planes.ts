@@ -3,7 +3,7 @@ import type { Feed, FrameReader } from '../source/decode.ts'
 import { keyIndex, readerLife } from '../source/decode.ts'
 import { BT709 } from '../source/host.ts'
 
-/** Reuse the portable decoder's checked planes during a shot's synchronous analysis. The scan is the sole
+/** Reuse checked planes during one shot's analysis. The scan is the sole
  * writer and waits for that analysis before advancing. The display always has an independent reader. */
 export const planeWindow = (frameBytes: number, budget = 640 * 1024 * 1024) => {
   const count = Math.min(120, Math.floor(budget / frameBytes))

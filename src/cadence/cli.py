@@ -129,7 +129,8 @@ class Policy:
 # at least 8 px deep is held ("these are BARELY noticeable": a strip of a few rows stays moved); the frame's own edge
 # under 1.5 px. The lead's (12 Dec): the track goes on past its end knots (held there, 1903-477, converted before,
 # plays as the original: hold1's res/ends.md); a shot with over half of its outputs between source frames held plays
-# as the original (12 of the 283 attempts of runs 1898 to 1904).
+# as the original (of the 283 attempts of runs 1898 to 1904, 20 carry its words: 12 that would convert without it
+# and 8 that have nothing to gain anyway; real runs of 12 Dec).
 DEFAULT = Policy()
 # The converter as it was before 11 Dec 2026, to the bit: the edge is not read for a verdict, every other check
 # refuses the shot, the strip is taken from the neighbours, the track goes on past its end knots.

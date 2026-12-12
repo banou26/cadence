@@ -33,7 +33,8 @@ import { alignmentTimes } from '../link/measure.ts'
 import { estimateOf } from '../link/solve.ts'
 import { tracksOn } from '../link/tracks.ts'
 import { runs } from '../record/track.ts'
-import { GAIN, repairOf, rowOf, UNIT } from '../source/host.ts'
+import { GAIN, repairOf, rowOf, UNIT, units16 } from '../source/host.ts'
+import { sameKind } from '../source/decode.ts'
 import { frameSource } from '../source/index.ts'
 import { packReadings } from '../record/readings.ts'
 import { attempt, attemptBytes, inputOf, kindOf } from '../gate/attempt.ts'
@@ -145,7 +146,7 @@ export const fourthRead = (o: {
     let open = true, other = false, put = 0
     const each = (n: number, rgba: GPUBuffer, kd: Kind) => {
       if (!open) return
-      if (kd.format !== o.kind.format || kd.matrix !== o.kind.matrix) { other = true; return }
+      if (!sameKind(kd, o.kind)) { other = true; return }
       store.putFromCard(n - o.first, rgba)
       put++
     }
@@ -210,7 +211,7 @@ export const gateShot = async (o: {
   const { m, ask, count } = o
   const shot: MovedShot = { tracks: m.tracks, lead: m.lead, tau: m.tau, count, instants: ask.instants }
   const k = kindOf(shot)
-  const d: Device = { g: o.g, source: 'tab', repair: repairOf(m.kind) }
+  const d: Device = m.kind.native ? { g: o.g, source: 'reference', table: units16() } : { g: o.g, source: 'tab', repair: repairOf(m.kind) }
   const options = { fill: 'own' as const, policy: DEFAULT }
   const estimate = attemptBytes(d, shot, options).bytes
   const room = Math.ceil(estimate / F32_FRAME)
@@ -539,7 +540,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
         const ok3 = await readShot(base + a + lo, base + a + hi, (k, rgba, kd) => {
           const q = k + lo
           if (!want.has(q)) return
-          if (kind && (kind.format !== kd.format || kind.matrix !== kd.matrix)) mixed = true
+          if (kind && !sameKind(kind, kd)) mixed = true
           kind ??= kd
           const copy = storage(device, W * H * 4)
           const enc = device.createCommandEncoder()

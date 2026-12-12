@@ -9,6 +9,7 @@ import type { Rect } from '../../src/render/host.ts'
 import { parseShot } from '../../src/record/index.ts'
 import { instantsOf, stepOf } from '../../src/record/timeline.ts'
 import { innerOf, ownMask, planOf, rectOf, shotOf, sidesOf } from '../../src/render/host.ts'
+import { units16 } from '../../src/source/host.ts'
 import { bitsOf, caseOf, GOLDEN, haveCase, OWN_SHOTS, SHOTS, u8Of } from '../cases.ts'
 
 // What the host makes for an output, against the golden cases (tools/record.py case): what frame n shows of a
@@ -302,6 +303,7 @@ describe.skipIf(!GOLDEN)('the reference\'s table of to_float', () => {
   it('is f32(u) times f32(1 / 65535) for every uint16, which is the rounded quotient on most but not all', () => {
     const b = readFileSync(join(GOLDEN, 'to_float.f32'))
     const table = new Float32Array(b.buffer, b.byteOffset, 65536)
+    expect(Buffer.from(units16().buffer).equals(b)).toBe(true)
     const inv = Math.fround(1 / 65535)
     let quotient = 0
     for (let u = 0; u < 65536; u++) {

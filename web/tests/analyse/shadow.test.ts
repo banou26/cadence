@@ -141,7 +141,7 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
 
   type Setup = {
     /** the frame source: each range's frames, their kind; a range from this frame never settles; one refused */
-    kindAt?: (n: number) => Kind, hangAt?: number, refuseAt?: number, skip?: number
+    kind?: Kind, kindAt?: (n: number) => Kind, hangAt?: number, refuseAt?: number, skip?: number
     /** once the range hangs: the viewer seeks away, or the shot comes due */
     onHang?: 'left' | 'due'
     /** the card's submit (from 1) before which `due` turns false, or wanted does; the card throws */
@@ -202,7 +202,7 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
       },
     }
     const g = await gateShot({
-      g: r.g, count: COUNT, first: FIRST, m: { tracks: [pan(COUNT)], lead: 0, tau: 0.01, kind: KIND }, ask, make, every: 1,
+      g: r.g, count: COUNT, first: FIRST, m: { tracks: [pan(COUNT)], lead: 0, tau: 0.01, kind: o.kind ?? KIND }, ask, make, every: 1,
       wanted: () => !(hanging && o.onHang === 'left') && (o.wantedUntil === undefined || submits < o.wantedUntil),
       read: async (first, last, each) => {
         ranges.push([first, last])
@@ -212,7 +212,7 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
           setTimeout(() => { hanging = true }, 20)
           return new Promise<boolean>(() => undefined)
         }
-        for (let n = first; n <= last; n++) if (n - FIRST !== o.skip) each(n, rgba, o.kindAt?.(n - FIRST) ?? KIND)
+        for (let n = first; n <= last; n++) if (n - FIRST !== o.skip) each(n, rgba, o.kindAt?.(n - FIRST) ?? o.kind ?? KIND)
         return true
       },
       abandon: () => { abandoned++ },
@@ -281,6 +281,25 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
       expect(playOf(film, { ...START, value }).shots[0]!.verdict).toBe('repeat')
     }
     expect(x.alive).toEqual([])
+  })
+
+  it('native planes use the full 16 bit store and reserve its bytes', async () => {
+    const x = await run({ kind: { format: 'I420', matrix: 'bt709', native: true } })
+    const shot = { tracks: [pan(COUNT)], lead: 0, tau: 0.01, count: COUNT, instants }
+    const bytes = attemptBytes({ g: x.r.g, source: 'reference' }, shot, { fill: 'own' }).bytes
+    expect(x.g.end).toBe('judged')
+    expect(x.g.bytes.estimate).toBe(bytes)
+    expect(x.rooms).toEqual([Math.ceil(bytes / F32_FRAME)])
+    expect(x.alive).toEqual([])
+  })
+
+  it('refuses an RGBA copy in a native plane read even with the same format and matrix', async () => {
+    const frame = { format: 'I420', matrix: 'bt709' } as const
+    const kind = { ...frame, native: true } as const
+    const x = await run({ kind, kindAt: (n) => n === 10 ? frame : kind })
+    expect(x.g.end).toBe('kind')
+    expect(x.puts).not.toContain(10)
+    expect([x.given, x.alive]).toEqual([1, []])
   })
 
   // (the review of 8b, 4) the kind is the format AND the matrix

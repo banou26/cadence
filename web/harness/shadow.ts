@@ -178,17 +178,17 @@ const shadowGate = async (power: Power, file: string, a: number, b: number, fram
 
 /** Run the tab's gate on its own decode with the record's tracks and noise threshold held fixed. The input is a
  * version 2 record restricted to the attempts of interest. No result is published to the player. */
-export const recordGate = async (power: Power, file: string, json: string) => {
+export const recordGate = async (power: Power, file: string, json: string, native = false) => {
   const record = parse(json)
   const step = stepOf(record.fpsIn, record.fpsOut)
-  const feed = await feedOfMkv(await urlBytes(`/golden/${file}`), record.fpsIn, 'prefer-hardware')
+  const feed = await feedOfMkv(await urlBytes(`/golden/${file}`), record.fpsIn, native ? 'prefer-software' : 'prefer-hardware')
   const g = await open(power)
   try {
     const costs: Costs = {}
     const shots: Shot[] = []
     const results = []
     let sink: ((n: number, rgba: GPUBuffer, kind: Kind) => void) | undefined
-    const src = await frameSource(g, feed, { luma: false, onCard: (n, rgba, kind) => sink?.(n, rgba, kind) })
+    const src = await frameSource(g, feed, { native, luma: false, onCard: (n, rgba, kind) => sink?.(n, rgba, kind) })
     const read = async (first: number, last: number, each: NonNullable<typeof sink>) => {
       sink = each
       try {

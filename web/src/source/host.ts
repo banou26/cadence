@@ -18,6 +18,10 @@ export const rowOf = (format: VideoPixelFormat | null, matrix: VideoMatrixCoeffi
 /** A byte's value c / 255 as the card reads it (one table for every byte). */
 export const UNIT = Float32Array.from({ length: 256 }, (_, c) => f32(c / 255))
 
+let values: Float32Array | undefined
+/** The reference's to_float for all 16 bit codes. Torch rounds the reciprocal before the multiply. */
+export const units16 = () => values ??= Float32Array.from({ length: 65536 }, (_, n) => n * f32(1 / 65535))
+
 /** The reference's gain: its 16 bit RGB puts white at io.WHITE (65283) of 65535. */
 export const GAIN = f32(WHITE / 65535)
 

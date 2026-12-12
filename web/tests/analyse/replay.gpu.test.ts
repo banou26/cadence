@@ -13,8 +13,8 @@ import { replayInput } from './replay.ts'
 // CADENCE_REPLAY selects an entire file, or a list of shot starts in it. Both names are relative to CADENCE_GOLDEN.
 const golden = process.env.CADENCE_GOLDEN
 const config = process.env.CADENCE_REPLAY
-const { file, record, starts } = config
-  ? JSON.parse(config) as { file: string, record: string, starts?: number[] }
+const { file, record, starts, native = false } = config
+  ? JSON.parse(config) as { file: string, record: string, starts?: number[], native?: boolean }
   : { file: 'ep.mkv', record: '', starts: [20782] }
 const have = !!config || (!!golden && existsSync(join(golden, file)))
 
@@ -30,8 +30,8 @@ it.skipIf(!have)('the tab gate with the record’s tracks and tau fixed, its rea
     try {
       await page.goto(`${url}/harness/shadow.html`, { timeout: 30_000 })
       await page.waitForFunction(() => 'shadow' in window, undefined, { timeout: 30_000 })
-      const out = await page.evaluate(([name, text]) =>
-        (window.shadow.recordGate as typeof recordGate)('default', name, text), [file, json] as const)
+      const out = await page.evaluate(([name, text, planes]) =>
+        (window.shadow.recordGate as typeof recordGate)('default', name, text, planes), [file, json, native] as const)
       writeResult('record-gate.json', out)
       expect(out.uncaptured).toEqual([])
       expect(out.results.filter((r) => r.end !== 'judged')).toEqual([])
@@ -44,6 +44,7 @@ it.skipIf(!have)('the tab gate with the record’s tracks and tau fixed, its rea
         expect(b.tracks).toEqual(a.tracks)
         expect(b.lead).toBe(a.lead)
         expect(b.tau).toBe(a.tau)
+        if (native) expect(out.results[i]).toMatchObject({ kind: { format: 'I420', native: true } })
         if (!config) expect(s.verdict).toBe(ref.verdict)
       }
     } finally {

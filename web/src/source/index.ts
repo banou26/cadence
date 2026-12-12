@@ -9,10 +9,13 @@ import arithmetic from '../wgsl/arithmetic.wgsl?raw'
 import rgbaWgsl from '../wgsl/rgba.wgsl?raw'
 import { frameReader, stages } from './decode.ts'
 import { FRAME_BYTES, GAIN, UNIT } from './host.ts'
+import { i420On } from './i420.ts'
 
 export type { Check, Feed, Kind, Stages, Unit } from './decode.ts'
 
 export type Options = ReadOptions & {
+  /** Read native 1080p I420 planes. The card consumer gets the converted RGBA16 buffer. */
+  native?: boolean
   /** time the luma passes on the GPU's clock (timestamp queries, where the device has them) */
   timed?: boolean
   /** every frame handed on, its bytes and the row it is read with, to a store of frames (src/render: `put`); the
@@ -50,12 +53,13 @@ export type Got = {
  * (src/source/decode.ts), its luma made on the card. Ranges asked in order carry the decode on; any other is a seek. */
 export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0], options: Options = {}) => {
   const { device } = g
-  const pipe = options.luma === false ? undefined : await pipeline(device, 'rgba', arithmetic + '\n' + rgbaWgsl)
-  const reader = frameReader(feed, options)
+  const pipe = options.native || options.luma === false ? undefined : await pipeline(device, 'rgba', arithmetic + '\n' + rgbaWgsl)
+  const reader = frameReader(feed, options, options.native ? 'i420' : 'rgba')
+  const native = options.native ? await i420On(g).catch((error: unknown) => { reader.close(); throw error }) : undefined
   const unit = pipe && storage(device, UNIT)
   const clock = pipe && options.timed && g.timestamps ? stamps(device) : undefined
   const timings: Promise<void>[] = []
-  const input = pipe || options.onCard ? storage(device, FRAME_BYTES) : undefined
+  const input = !native && (pipe || options.onCard) ? storage(device, FRAME_BYTES) : undefined
   const rows = new Map<string, GPUBuffer>()
   const rowBuffer = (row: Row) => {
     const key = row.join()
@@ -84,6 +88,7 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
    * checked frames for `onCard` alone, without making luma or textures. Discard all copies on refusal. */
   const range = async (first: number, last: number, keep: 'card' | ((n: number) => boolean) = () => false): Promise<Got> => {
     if (keep === 'card' && !options.onCard) throw new Error('card range needs an onCard consumer')
+    if (native && (keep !== 'card' || options.into)) throw new Error('I420 needs an onCard consumer alone')
     const t = stages()
     const w0 = performance.now()
     const luma = new Map<number, GPUBuffer>()
@@ -95,6 +100,13 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
     let read
     try {
       read = await reader.range(first, last, async (n, bytes, row, kind) => {
+        if (native) {
+          const start = performance.now()
+          const rgb = native.convert(bytes)
+          t.luma += performance.now() - start
+          options.onCard!(n, rgb, kind)
+          return
+        }
         options.into?.(n, bytes, row, kind)
         if (!input || (keep !== 'card' && !toLuma)) return
         const start = performance.now()
@@ -133,6 +145,7 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
 
   const close = () => {
     reader.close()
+    native?.destroy()
     for (const b of [unit, input, ...rows.values()]) b?.destroy()
   }
 

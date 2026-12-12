@@ -76,8 +76,11 @@ const equal = (a: Uint8Array, b: Uint8Array) => {
   return true
 }
 
-/** What a frame says of how the browser converted it: the key of `rowOf` and `repairOf` (host.ts). */
-export type Kind = { format: VideoPixelFormat | null, matrix: VideoMatrixCoefficients | null | undefined }
+/** The decoder's format and matrix. With `native` the reader kept the I420 planes, converted on the card to RGBA16. */
+export type Kind = { format: VideoPixelFormat | null, matrix: VideoMatrixCoefficients | null | undefined, native?: true }
+
+/** A frame can share the same store and colour conversion only with frames of the same kind. */
+export const sameKind = (a: Kind, b: Kind) => a.format === b.format && a.matrix === b.matrix && a.native === b.native
 
 type Pending = { frame: VideoFrame, rgba: Uint8Array<ArrayBuffer>, row: Row, n: number, kind: Kind }
 
@@ -248,7 +251,8 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}, layout: 'rgba
       }
       t.copy += performance.now() - c0
       t.reads++
-      const pending: Pending = { frame, rgba, row: rowOf(frame.format, frame.colorSpace.matrix), n, kind: { format: frame.format, matrix: frame.colorSpace.matrix } }
+      const kind: Kind = { format: frame.format, matrix: frame.colorSpace.matrix, ...(layout === 'i420' && { native: true }) }
+      const pending: Pending = { frame, rgba, row: rowOf(frame.format, frame.colorSpace.matrix), n, kind }
       // given by a flush: read once for whoever observes, never handed on, and not decoded again (a new decoder gives it
       // by a flush again)
       if (flushed === 'refuse' && byFlush.has(frame)) {

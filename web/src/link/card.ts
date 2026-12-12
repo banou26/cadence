@@ -21,6 +21,19 @@ const MATS = 1024
 /** ms of the card's time a submit of _owned aims at (link2: the AMD part's 100 ms rule, with room) */
 const OWNED_AIM = 40
 
+/** Allow a group after three consecutive device readings under 1 ms. A slow group or a missing clock
+ * returns the next call to single readings. Keep independent histories for votes and strict sums. */
+export const quickReadings = () => {
+  let quick = 0
+  return {
+    ready: () => quick >= 3,
+    seen: (count: number, ms: number) => {
+      if (ms < 0 || ms + STEP >= count) quick = 0
+      else if (count === 1) quick++
+    },
+  }
+}
+
 /** A matrix as the card reads it: 9 f32 high parts, then 9 low parts (the double less its high part, rounded). */
 export const matrixWords = (m: Matrix) => {
   const out = new Float32Array(18)
@@ -187,7 +200,8 @@ export const cardOn = async (g: Gpu, lum: GPUBuffer[], tau: number, decisive: (q
     return id
   }
 
-  let temporary = false, quick = 0
+  let temporary = false
+  const votes = quickReadings()
   const ops: Card = {
     decisive: (q, k) => {
       const key = `${q} ${k}`
@@ -220,10 +234,10 @@ export const cardOn = async (g: Gpu, lum: GPUBuffer[], tau: number, decisive: (q
       return out
     },
     ask: async (q, region, asks) => (await ops.askMany([{ q, region, asks }]))[0]!,
-    votesPerSubmit: () => quick < 3 ? 1 : Math.max(1, Math.floor(Math.min(SLOTS, MATS - cursor) / 2)),
+    votesPerSubmit: () => votes.ready() ? Math.max(1, Math.floor(Math.min(SLOTS, MATS - cursor) / 2)) : 1,
     ahead: {
       // A motion needs at most two matrices with its base, and each of three branches up to two carries.
-      room: () => quick < 3 ? 0 : Math.max(0, Math.min(SLOTS, Math.floor((MATS - cursor - 6) / 2))),
+      room: () => votes.ready() ? Math.max(0, Math.min(SLOTS, Math.floor((MATS - cursor - 6) / 2))) : 0,
       ask: async (now, predict) => {
         const mark = next
         try {
@@ -268,10 +282,7 @@ export const cardOn = async (g: Gpu, lum: GPUBuffer[], tau: number, decisive: (q
       })
       if (motions) run('reduce', [params({ slot: totals }), undefined, undefined, undefined, undefined, parts, undefined, sums], motions)
       const data = await flush([[sums, 0, slot * 32], [counts, 0, slot * 32]])
-      // The integrated GPU's single votes take several ms. Require three consecutive readings under 1 ms
-      // on the device clock and go back to single votes if a batch exceeds 1 ms a question.
-      if (!motions || stats.lastGpu < 0 || stats.lastGpu + STEP >= totals) quick = 0
-      else if (totals === 1) quick++
+      votes.seen(totals, motions ? stats.lastGpu : -1)
       const s = new Float32Array(data, 0, slot * 8), c = new Uint32Array(data, slot * 32, slot * 8)
       last.groups = questions.map(({ asks }, k) => asks.map((a, i) => a.ms.map((_, j) => {
         const o = (slots[k]![i]! + j) * 8

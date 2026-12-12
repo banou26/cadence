@@ -64,6 +64,9 @@ export const replayOf = (doc: TracksDoc, blobs: Float32Array) => {
       const e = take('_vote', (x) => x.q === q && near(m9(x.m), m) && (base === null ? x.base === null : x.base !== null && near(m9(x.base), base)) && regionIs(region, x.region), `q ${q}`)
       return e ? e.out as number[] : nan
     },
+    strict: async (jobs, required, kind) => Promise.all(jobs.slice(0, required).map((j) => kind === 'held'
+      ? ops.holds(j.q, j.region, j.m)
+      : ops.redrawnShare(j.q, j.m, j.region))),
     holds: async (q, region, m) => {
       const e = take('_holds', (x) => x.q === q && near(m9(x.m), m) && regionIs(region, x.region), `q ${q}`)
       return e ? e.out as number : NaN

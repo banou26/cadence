@@ -16,6 +16,48 @@ const unused: TrackOps<number> = {
   carry: unexpected, heldOf: unexpected, times: unexpected, redrawnShare: unexpected,
 }
 
+describe('the strict readings of holds and redraws', () => {
+  it.for([0.5, 0.49])('tests the move against its neighbour before consulting alternatives at %f', async (held) => {
+    const qs = [0, 1, 2, 3, 4]
+    const chain = { states: new Map(qs.map((q) => [q, 'move' as const])), picks: new Map(qs.map((q) => [q, 1])), regions: new Map(qs.map((q) => [q, q + 10])) }
+    const pairs = qs.map((q) => ({ matrices: q === 2 ? [T(0), T(9), T(1.75), T(2.25)] : [T(0), T(2)], models: ['identity', 'translation'], supports: [0, 0.1] }))
+    const value = (q: number, m: number[]) => q === 2 && m[2] === 9 ? held : 1
+    const ops = { ...unused, vote: async () => [0, 1, 0, 1], holds: async (q: number, _r: number, m: number[]) => value(q, m) }
+    const plain = await motionsOf(ops, pairs, chain, 1, 6, [])
+    for (const all of [true, false]) {
+      const groups: number[][] = []
+      const together: TrackOps<number> = {
+        ...ops,
+        strict: async (jobs, required, kind) => {
+          expect(kind).toBe('held')
+          expect(required).toBe(2)
+          for (const j of jobs) expect(j.region).toBe(j.q + 10)
+          groups.push(jobs.map((j) => j.m[2]!))
+          return jobs.slice(0, all ? jobs.length : required).map((j) => value(j.q, j.m))
+        },
+      }
+      const got = await motionsOf(together, pairs, chain, 1, 6, [])
+      expect(got).toEqual(plain)
+      expect(groups).toContainEqual([9, 2, 1.75, 2.25])
+      expect(got.states.get(2)).toBe(held === 0.5 ? 'move' : 'redraw')
+      expect(got.motions[2]![2]).toBeCloseTo(held === 0.5 ? 9 : 1.75, 10)
+    }
+  })
+  it('retains all 31 sampled pairs in the order of the moves when the stride rounds down to one', async () => {
+    const qs = Array.from({ length: 31 }, (_, k) => 30 - k)
+    const got = await redrawnOf({
+      ...unused,
+      strict: async (jobs, required, kind) => {
+        expect(kind).toBe('share')
+        expect(required).toBe(qs.length)
+        expect(jobs.map((j) => j.q)).toEqual(qs)
+        return jobs.map((j) => j.q / 32)
+      },
+    }, Array.from({ length: 32 }, (_, i) => T(i)), new Map(qs.map((q) => [q, 'move'])), new Map(qs.map((q) => [q, q])))
+    expect(got).toBe(15 / 32)
+  })
+})
+
 describe('votes taken together', () => {
   it('asks for texture at the sampled moves together, in the reference order', async () => {
     const qs = Array.from({ length: 19 }, (_, q) => q)

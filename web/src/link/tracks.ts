@@ -4,8 +4,7 @@
 
 import type { Gpu, Pace } from '../device.ts'
 import type { Matrix } from '../seeds/host.ts'
-import type { Card } from './card.ts'
-import type { TrackOps } from './solve.ts'
+import type { StrictJob, TrackOps } from './solve.ts'
 
 import { bind, pipeline, storage, uniform } from '../device.ts'
 import { f32 } from '../host.ts'
@@ -13,6 +12,7 @@ import { STEP } from '../pace.ts'
 import arithmetic from '../wgsl/arithmetic.wgsl?raw'
 import tracksWgsl from '../wgsl/tracks.wgsl?raw'
 import voteWgsl from '../wgsl/vote.wgsl?raw'
+import { type Card, quickReadings } from './card.ts'
 import { finer, inverse, mul } from './chains.ts'
 import { type alignmentTimes, alignOn } from './measure.ts'
 
@@ -37,7 +37,8 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
   const make = (e: string) => pipeline(device, `tracks ${e}`, code, {}, e)
   const pipes = { strict: await make('strict'), free: await make('free'), quarter: await make('quarter'), level: await make('level'), cost: await make('cost'), held: await make('held'), times: await make('times') }
   const al = await alignOn(g, pace, times)
-  const parts = storage(device, 8100 * 3 * 4)
+  const parts: GPUBuffer[] = []
+  const strictPace = quickReadings()
   const mask = storage(device, PW * PH * 4)
   const maps = { a: storage(device, 1920 * 1080 * 4), b: storage(device, 1920 * 1080 * 4) }
   const q4 = { a: storage(device, 480 * 270 * 4), b: storage(device, 480 * 270 * 4) }
@@ -61,18 +62,33 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
   }
   const settle = () => { for (const b of made.splice(0)) b.destroy() }
 
-  /** _strict on pair q of the nine readings a quarter pixel about m, and the sums of _holds and _redrawn on `region` */
-  const strictSums = async (q: number, m: Matrix, region: number) => {
-    stats.strict++
-    const at = card.matrix(mul(translation(-0.25, -0.25), m))
-    for (const dx of [-0.25, 0, 0.25]) for (const dy of [-0.25, 0, 0.25]) if (dx !== -0.25 || dy !== -0.25) card.matrix(mul(translation(dx, dy), m))
-    run('strict', [params({ mats: at, keep: f32(0.1) }), frames[q], frames[q + 1], card.matsBuffer, card.bufferOf(region), parts], 60, 135)
-    const data = new Float32Array(await card.flush([[parts, 0, 8100 * 3 * 4]]))
-    stats.reads++
-    settle()
-    let held = 0, off = 0, w = 0
-    for (let k = 0; k < 8100; k++) { held += data[3 * k]!; off += data[3 * k + 1]!; w += data[3 * k + 2]! }
-    return { held: f32(held) / 16, share: f32(off) / Math.max(f32(w), 1e-9) }
+  /** Each strict test reads nine positions about m. Give it its own sums and add them on the host in raster order. */
+  const strict = async (jobs: StrictJob<number>[], required: number, kind: 'held' | 'share') => {
+    if (required > jobs.length) throw new RangeError('more strict readings required than supplied')
+    const out: number[] = []
+    while (out.length < required) {
+      const group = jobs.slice(out.length, out.length + (strictPace.ready() ? 16 : 1))
+      stats.strict += group.length
+      if (kind === 'held') stats.holds += group.length
+      const reads = group.map(({ q, region, m }, i): [GPUBuffer, number, number] => {
+        const at = card.matrix(mul(translation(-0.25, -0.25), m))
+        for (const dx of [-0.25, 0, 0.25]) for (const dy of [-0.25, 0, 0.25]) if (dx !== -0.25 || dy !== -0.25) card.matrix(mul(translation(dx, dy), m))
+        const buffer = parts[i] ??= storage(device, 8100 * 3 * 4)
+        run('strict', [params({ mats: at, keep: f32(0.1) }), frames[q], frames[q + 1], card.matsBuffer, card.bufferOf(region), buffer], 60, 135)
+        return [buffer, 0, 8100 * 3 * 4]
+      })
+      const data = await card.flush(reads)
+      strictPace.seen(group.length, card.stats.lastGpu)
+      stats.reads++
+      settle()
+      for (let i = 0; i < group.length; i++) {
+        const sums = new Float32Array(data, i * 8100 * 3 * 4, 8100 * 3)
+        let held = 0, off = 0, w = 0
+        for (let k = 0; k < 8100; k++) { held += sums[3 * k]!; off += sums[3 * k + 1]!; w += sums[3 * k + 2]! }
+        out.push(kind === 'held' ? f32(held) / 16 : f32(off) / Math.max(f32(w), 1e-9))
+      }
+    }
+    return out
   }
 
   const levelOf = (frame: GPUBuffer, out: GPUBuffer, full: boolean) => {
@@ -91,8 +107,9 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
       }
       return votes
     },
-    holds: async (q, region, m) => { stats.holds++; return (await strictSums(q, m, region)).held },
-    redrawnShare: async (q, m, region) => (await strictSums(q, m, region)).share,
+    strict,
+    holds: async (q, region, m) => (await strict([{ q, m, region }], 1, 'held'))[0]!,
+    redrawnShare: async (q, m, region) => (await strict([{ q, m, region }], 1, 'share'))[0]!,
     refined: async (q, region, m, model) => {
       stats.refined++
       levelOf(frames[q]!, maps.a, false)
@@ -204,7 +221,7 @@ export const tracksOn = async (g: Gpu, card: Card, frames: GPUBuffer[], luma32: 
     add()
     return r
   }])) as unknown as TrackOps<number>
-  const destroy = () => { settle(); for (const b of [parts, mask, maps.a, maps.b, q4.a, q4.b]) b.destroy(); al.destroy() }
+  const destroy = () => { settle(); for (const b of [...parts, mask, maps.a, maps.b, q4.a, q4.b]) b.destroy(); al.destroy() }
   return { ops: timedOps, stats, align: al, destroy }
 }
 

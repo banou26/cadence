@@ -248,7 +248,8 @@ export const alike = (a: Matrix[], b: Matrix[]) => {
 /** A linked pair as the tracks read it: its candidates' matrices, models and supports (0 the identity). */
 export type TrackPair = { matrices: Matrix[], models: string[], supports: number[] }
 
-export type VoteJob<R> = { q: number, region: R, m: Matrix, base: Matrix | null }
+export type StrictJob<R> = { q: number, region: R, m: Matrix }
+export type VoteJob<R> = StrictJob<R> & { base: Matrix | null }
 
 /** What the card measures for the tracks on every frame of the shot. Each region is a card buffer or the
  * reference's own in a replay. */
@@ -259,6 +260,8 @@ export type TrackOps<R> = {
   votes?: (jobs: VoteJob<R>[], required: number) => Promise<number[][]>
   /** tracks._holds */
   holds: (q: number, region: R, m: Matrix) => Promise<number>
+  /** The first required hold counts or redraw shares in order, with any trailing candidates that fit. */
+  strict?: (jobs: StrictJob<R>[], required: number, kind: 'held' | 'share') => Promise<number[]>
   /** tracks._refined */
   refined: (q: number, region: R, m: Matrix, model: string) => Promise<Matrix>
   /** tracks._measure of every job in order (the reference's chunks of 4: the chosen points a chunk's union) */
@@ -305,13 +308,20 @@ export const motionsOf = async <R>(ops: TrackOps<R>, pairs: TrackPair[], chain: 
       const tol = 1 + 0.05 * maxAbs(curve)
       const near = nearestOf(rest.keys(), q)
       if (maxAbs(sub(coarse.get(q)!, curve)) <= tol) continue
-      if (2 * await ops.holds(q, chain.regions.get(q)!, pickOf(q)) >= await ops.holds(near, chain.regions.get(near)!, pickOf(near))) continue
+      const region = chain.regions.get(q)!
+      const candidates = pairs[q]!.matrices.slice(1).filter((m) => !(maxAbs(sub(shift(m), curve)) > tol))
+      const group = ops.strict ? await ops.strict([
+        { q, region, m: pickOf(q) }, { q: near, region: chain.regions.get(near)!, m: pickOf(near) },
+        ...candidates.map((m) => ({ q, region, m })),
+      ], 2, 'held') : []
+      const held = group[0] ?? await ops.holds(q, region, pickOf(q))
+      const other = group[1] ?? await ops.holds(near, chain.regions.get(near)!, pickOf(near))
+      if (2 * held >= other) continue
       coarse.delete(q)
       marks.set(q, REDRAW)
       let best: [number, number[] | undefined] = [0, undefined]
-      for (const m of pairs[q]!.matrices.slice(1)) {
-        if (maxAbs(sub(shift(m), curve)) > tol) continue
-        const h = await ops.holds(q, chain.regions.get(q)!, m)
+      for (const [i, m] of candidates.entries()) {
+        const h = group[2 + i] ?? await ops.holds(q, region, m)
         if (best[1] === undefined || h > best[0]) best = [h, shift(m)]
       }
       if (best[0] > 0) kept.set(q, best[1]!)
@@ -473,14 +483,17 @@ export const solveOf = async <R>(ops: TrackOps<R>, pairs: TrackPair[], chain: Ch
   return { ...mo, matrices, run, measures, todo, guess, x }
 }
 
-/** tracks._redrawn: the median over up to 16 measured moves (in states' order) of the share of the region's textured
+/** tracks._redrawn: the median over sampled moves (in states' order) of the share of the region's textured
  * points that pass the interval test and lie off what the next frame shows. */
 export const redrawnOf = async <R>(ops: TrackOps<R>, matrices: Matrix[], states: Map<number, State>, regions: Map<number, R>, most = 16) => {
   const qs = [...states].filter(([q, s]) => s === MOVE && regions.has(q)).map(([q]) => q)
   const k = Math.max(1, Math.floor(qs.length / most))
+  if (!qs.length) return 0
+  const jobs = qs.filter((_, i) => i % k === 0).map((q) => ({ q, m: mul(matrices[q + 1]!, inverse(matrices[q]!)), region: regions.get(q)! }))
+  if (ops.strict) return median(await ops.strict(jobs, jobs.length, 'share'))
   const shares: number[] = []
-  for (let i = 0; i < qs.length; i += k) shares.push(await ops.redrawnShare(qs[i]!, mul(matrices[qs[i]! + 1]!, inverse(matrices[qs[i]!]!)), regions.get(qs[i]!)!))
-  return shares.length ? median(shares) : 0
+  for (const { q, m, region } of jobs) shares.push(await ops.redrawnShare(q, m, region))
+  return median(shares)
 }
 
 /** tracks._zoomed: the median over up to 8 measured moves of how far from 1 a similarity refined on the region from

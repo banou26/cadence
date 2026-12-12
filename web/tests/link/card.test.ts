@@ -8,6 +8,29 @@ import { recorder } from '../render/recorder.ts'
 
 const cells = () => new Float32Array(32400)
 
+describe('strict sums for multiple pairs', () => {
+  it.for(['fast', 'slow', 'no timestamps'])('keeps each sum separate and bounds the group on a %s card', async (kind) => {
+    const r = recorder({ timestamps: kind !== 'no timestamps', rate: (label) => label === 'tracks strict' && kind === 'slow' ? 900 : 10 })
+    const frame = storage(r.g.device, 16)
+    const card = await cardOn(r.g, [frame, frame], 0.02, cells)
+    const tr = await tracksOn(r.g, card, [frame, frame], () => frame, 0.02)
+    const job = { q: 0, region: card.put(cells()), m: IDENTITY_MATRIX }
+    const list = Array.from({ length: 31 }, () => job)
+    await expect(tr.ops.strict!([], 1, 'held')).rejects.toThrow(RangeError)
+    expect(await tr.ops.strict!(list, 2, 'held')).toHaveLength(2)
+    expect(await tr.ops.strict!(list, 31, 'share')).toHaveLength(31)
+    expect(card.stats.submits).toBe(kind === 'fast' ? 5 : 33)
+    expect(tr.stats.strict).toBe(33)
+    expect(tr.stats.holds).toBe(2)
+    expect(await tr.ops.strict!(list, 2, 'held')).toHaveLength(kind === 'fast' ? 16 : 2)
+    expect(r.made.filter((b) => !b.destroyed && b.bytes === 8100 * 3 * 4)).toHaveLength(kind === 'fast' ? 16 : 1)
+    tr.destroy()
+    card.destroy()
+    frame.destroy()
+    expect(r.made.filter((b) => !b.destroyed)).toEqual([])
+  })
+})
+
 describe('motion votes in one read', () => {
   it.for([10, 600])('groups tracks only where measured fast, leaves the optional vote out when cold (%i ns per group)', async (rate) => {
     const r = recorder({ timestamps: true, rate: (label) => label === 'vote' ? rate : 10 })

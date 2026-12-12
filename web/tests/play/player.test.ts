@@ -17,6 +17,9 @@ const closeSource = vi.fn()
 const destroyDevice = vi.fn()
 const openDevice = vi.fn()
 const building = vi.fn(async () => {})
+const rendering = vi.fn()
+const sourceOptions = vi.fn()
+const probe = vi.hoisted(() => vi.fn())
 const unconfigure = vi.fn()
 let loss: ReturnType<typeof Promise.withResolvers<GPUDeviceLostInfo>>
 const nothing = () => undefined
@@ -34,14 +37,21 @@ vi.mock('../../src/play/mkv.ts', () => ({
   feedOfMkv: async () => ({ config: {}, index: { audio: [] } }),
 }))
 vi.mock('../../src/render/index.ts', () => ({
-  engine: async () => {
+  engine: async (_g: unknown, format: string, table?: Float32Array) => {
+    rendering(format, table?.length)
     await building()
     return { buffer: () => ({ destroy: nothing }), prepare: nothing, repeated: nothing, output, destroy: nothing }
   },
   drawer: async () => ({ unconfigure }),
 }))
+vi.mock('../../src/source/decode.ts', async (original) => ({
+  ...await original<typeof import('../../src/source/decode.ts')>(), nativeFeed: probe,
+}))
 vi.mock('../../src/source/index.ts', () => ({
-  frameSource: async () => ({ range, close: closeSource }),
+  frameSource: async (_g: unknown, _feed: unknown, options: unknown) => {
+    sourceOptions(options)
+    return { range, close: closeSource }
+  },
 }))
 vi.mock('../../src/submit.ts', () => ({
   submitter: () => ({ group: async () => {}, readBack }),
@@ -57,6 +67,9 @@ beforeEach(() => {
   destroyDevice.mockReset()
   openDevice.mockReset()
   building.mockReset()
+  rendering.mockClear()
+  sourceOptions.mockClear()
+  probe.mockReset()
   unconfigure.mockReset()
   loss = Promise.withResolvers<GPUDeviceLostInfo>()
   vi.stubGlobal('VideoDecoder', { isConfigSupported: async () => ({ supported: true }) })
@@ -69,6 +82,39 @@ const refresh = async () => {
   await new Promise((resolve) => setTimeout(resolve, 0))
   tick()
 }
+
+it.for(['native', 'decoder refused', 'store failed'] as const)('selects a working colour path when opening a video: %s', async (how) => {
+  if (how !== 'decoder refused') probe.mockResolvedValueOnce({ config: { codec: 'avc1.640028' } })
+  if (how === 'store failed') building.mockRejectedValueOnce(new Error('16 bit store unavailable'))
+  const p = await player({ native: true, bytes: { size: 0, read: async () => new Uint8Array() }, record: recordText('ep-readings') })
+  try {
+    await refresh()
+    const native = how === 'native'
+    expect(probe).toHaveBeenCalledOnce()
+    expect(p.stats().native).toBe(native)
+    expect(p.stats().errors).toEqual([])
+    expect(rendering.mock.calls).toEqual(how === 'store failed'
+      ? [['reference', 65536], ['tab', undefined]] : [native ? ['reference', 65536] : ['tab', undefined]])
+    expect(sourceOptions).toHaveBeenCalledOnce()
+    const o = sourceOptions.mock.calls[0]![0]
+    expect(!!o.onCard).toBe(native)
+    expect(!!o.into).toBe(!native)
+    expect(range).toHaveBeenCalled()
+    expect((range.mock.calls[0] as unknown[])[2]).toBe(native ? 'card' : undefined)
+  } finally {
+    await p.close()
+  }
+  expect(destroyDevice).toHaveBeenCalledTimes(how === 'store failed' ? 2 : 1)
+})
+
+it('closing during native setup never opens a fallback device', async () => {
+  const signal = new AbortController()
+  probe.mockResolvedValueOnce({ config: { codec: 'avc1.640028' } })
+  building.mockImplementationOnce(async () => { signal.abort(); throw signal.signal.reason })
+  await expect(player({ native: true, signal: signal.signal, bytes: { size: 0, read: async () => new Uint8Array() }, record: recordText('ep-readings') })).rejects.toMatchObject({ name: 'AbortError' })
+  expect(rendering).toHaveBeenCalledOnce()
+  expect(destroyDevice).toHaveBeenCalledOnce()
+})
 
 it('closing interrupts a blocked read before waiting for the producer and frees the device once', async () => {
   const entered = Promise.withResolvers<void>()

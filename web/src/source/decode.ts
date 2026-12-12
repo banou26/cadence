@@ -377,3 +377,29 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}, layout: 'rgba
   return { range, close, keyBefore, untilClosed }
 }
 export type FrameReader = ReturnType<typeof frameReader>
+
+/** Try the native 8 bit path before reserving the renderer. Decoder support alone does not establish
+ * the colour range, format, visible size or layout of its frames. Leave the original feed usable on failure. */
+export const nativeFeed = async (feed: Feed, first: number, signal?: AbortSignal): Promise<Feed | undefined> => {
+  signal?.throwIfAborted()
+  if (!feed.config.codec?.startsWith('avc1.') || feed.config.codedWidth !== W || feed.config.codedHeight !== H) return
+  const config: VideoDecoderConfig = { ...feed.config, hardwareAcceleration: 'prefer-software' }
+  const candidate = { ...feed, config }
+  let reader: FrameReader | undefined
+  const close = () => reader?.close()
+  try {
+    const supported = await VideoDecoder.isConfigSupported(config)
+    signal?.throwIfAborted()
+    if (!supported.supported) return
+    reader = frameReader(candidate, { tries: 1 }, 'i420')
+    signal?.addEventListener('abort', close, { once: true })
+    const read = await reader.range(first, first, async () => {})
+    return read.verdict === 'frames' ? candidate : undefined
+  } catch {
+    signal?.throwIfAborted()
+    return undefined
+  } finally {
+    signal?.removeEventListener('abort', close)
+    close()
+  }
+}

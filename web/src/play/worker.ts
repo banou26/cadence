@@ -19,7 +19,7 @@ export type In =
   /** `hold`: no picture is made before `known` (the analyst's store has answered), or HOLD ms */
   /** `record` absent: the file played as the original (src/play/mkv.ts plainOf) */
   /** `values`: the page's values of the setting (src/play/setting.ts; START when absent) */
-  | { type: 'open', file?: File, url?: string, record?: string, canvas?: OffscreenCanvas, power?: Power, tune?: Partial<Tune>, capture?: { from: number, to: number, label: string }, every?: number, rate?: number, hold?: boolean, yields?: YieldMode, values?: Values }
+  | { type: 'open', file?: File, url?: string, record?: string, native?: boolean, canvas?: OffscreenCanvas, power?: Power, tune?: Partial<Tune>, capture?: { from: number, to: number, label: string }, every?: number, rate?: number, hold?: boolean, yields?: YieldMode, values?: Values }
   /** (flags1 F3) a switch of the setting: every shot decided again and a seek to the play head; `plan`: the shots as
    * they play now, answered by `plan` */
   | { type: 'setting', values: Values } | { type: 'plan', id: number }
@@ -126,7 +126,7 @@ export const serve = (post: (m: Out, transfer?: Transferable[]) => void) => {
     }
     const opening = values
     const q = await player({
-      bytes, record: grown(m.record ?? plain!.record), ...(plain && { index: plain.index }), canvas: m.canvas, power: m.power, tune: m.tune,
+      bytes, record: grown(m.record ?? plain!.record), ...(plain && { index: plain.index }), canvas: m.canvas, power: m.power, native: m.native, tune: m.tune,
       capture: m.capture && { from: m.capture.from, to: m.capture.to, take: capture(m.capture.label) },
       signal, progress, rate: m.rate,
       indexed: (index) => { if (!told) { told = true; post({ type: 'index', index }) } },

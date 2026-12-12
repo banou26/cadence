@@ -130,7 +130,7 @@ export const aheadRun = async (plan: Plan) => {
     const canvas = plan.canvas === false ? undefined : el.transferControlToOffscreen()
     const record = plan.player === 'grow' ? initial(oracle) : await (await fetch(`/golden/${plan.player}`)).text()
     if (channel) psend({ type: 'yield', port: channel.port1 }, [channel.port1])
-    psend({ type: 'open', url: file, record, canvas, power: plan.power, every: plan.every ?? 500, capture: plan.capture, rate: plan.rate, tune: plan.ptune, hold: !plan.noAnalyst && !plan.noHold, ...(plan.yield !== 'none' && plan.yield && { yields: plan.yield }) }, canvas ? [canvas] : [])
+    psend({ type: 'open', url: file, record, canvas, power: plan.power, native: plan.native, every: plan.every ?? 500, capture: plan.capture, rate: plan.rate, tune: plan.ptune, hold: !plan.noAnalyst && !plan.noHold, ...(plan.yield !== 'none' && plan.yield && { yields: plan.yield }) }, canvas ? [canvas] : [])
   }
   const pask = (m: { type: 'stats' | 'close' }) => new Promise<POut>((resolve) => { const n = ++pid; pwait.set(n, resolve); player!.postMessage({ ...m, id: n }) })
 

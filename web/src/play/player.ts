@@ -22,8 +22,8 @@ import { pacer } from '../pace.ts'
 import { parse } from '../record/index.ts'
 import { planOf, shotOf } from '../render/host.ts'
 import { drawer, engine } from '../render/index.ts'
-import { stages } from '../source/decode.ts'
-import { repairOf } from '../source/host.ts'
+import { nativeFeed, stages } from '../source/decode.ts'
+import { repairOf, units16 } from '../source/host.ts'
 import { frameSource } from '../source/index.ts'
 import { submitter, tally } from '../submit.ts'
 import { monotonic, soundClock } from './clock.ts'
@@ -44,6 +44,8 @@ export type Options = {
   canvas?: OffscreenCanvas
   power?: Power
   accel?: HardwareAcceleration
+  /** Try native I420 and the 16 bit renderer after checking a decoded frame. */
+  native?: boolean
   tune?: Partial<Tune>
   /** every picture made from media time `from` to `to` (ms) handed to `capture` with its codes (for looking at; the
    * times are then not the play's) */
@@ -70,7 +72,7 @@ const r3 = (x: number) => Math.round(x * 1000) / 1000
 /** The index of the video alone: what another reader of the file's pictures needs (its blocks, codec and size). */
 export const videoIndex = (x: Index): Index => ({ codec: x.codec, priv: x.priv, width: x.width, height: x.height, blocks: x.blocks, scale: x.scale, audio: [] })
 
-const prepare = async (o: Options, feed: Feed, base: number, slots: number, uploaded: (k: Kind, ms: number) => void) => {
+const prepare = async (o: Options, feed: Feed, native: boolean, base: number, slots: number, uploaded: (k: Kind, ms: number) => void) => {
   o.signal?.throwIfAborted()
   const g = await open(o.power ?? 'default')
   const { device } = g
@@ -83,13 +85,20 @@ const prepare = async (o: Options, feed: Feed, base: number, slots: number, uplo
   o.signal?.addEventListener('abort', release, { once: true })
   try {
     o.signal?.throwIfAborted()
-    const e = await engine(g, 'tab')
+    const e = native ? await engine(g, 'reference', units16()) : await engine(g, 'tab')
     o.signal?.throwIfAborted()
     d = o.canvas ? await drawer(g, o.canvas) : undefined
     o.signal?.throwIfAborted()
     const sub = submitter(g, pacer())
     const ring = Array.from({ length: slots }, () => e.buffer(W * H * 4))
-    src = await frameSource(g, feed, {
+    src = await frameSource(g, feed, native ? {
+      native: true, luma: false,
+      onCard: (n, rgb, k) => {
+        const u0 = performance.now()
+        e.putFromCard(n - base, rgb)
+        uploaded(k, performance.now() - u0)
+      },
+    } : {
       luma: false,
       into: (n, rgba, _row, k) => {
         const u0 = performance.now()
@@ -98,7 +107,7 @@ const prepare = async (o: Options, feed: Feed, base: number, slots: number, uplo
       },
     })
     o.signal?.throwIfAborted()
-    return { g, device, e, d, src, sub, ring }
+    return { g, device, e, d, src, sub, ring, native }
   } catch (error) {
     src?.close()
     d?.unconfigure()
@@ -120,9 +129,14 @@ export const player = async (o: Options) => {
   const feed = await feedOfMkv(o.bytes, record.fpsIn, o.accel ?? 'prefer-hardware', (x) => o.progress?.('index', x), o.index)
   o.signal?.throwIfAborted()
   o.indexed?.(videoIndex(feed.index))
-  // a video this browser's decoder refuses (HEVC with no hardware decoder): said at once, not as frames that never come
-  if (!(await VideoDecoder.isConfigSupported(feed.config).catch(() => undefined))?.supported) throw new Error(`codec: ${feed.config.codec}, which this browser's video decoder refuses`)
   const base = record.media.first
+  const planes = o.native ? await nativeFeed(feed, base, o.signal) : undefined
+  o.signal?.throwIfAborted()
+  const check = async () => {
+    if (!(await VideoDecoder.isConfigSupported(feed.config).catch(() => undefined))?.supported) throw new Error(`codec: ${feed.config.codec}, which this browser's video decoder refuses`)
+  }
+  if (!planes) await check()
+  o.signal?.throwIfAborted()
   const q: Queue = queueOf(t, o.tune)
   // a capture's clock runs at `rate` of real time (every picture read back before it is due); the queue's costs are
   // then its media time, so that it decides as in play
@@ -144,9 +158,14 @@ export const player = async (o: Options) => {
   const now = (): Now => ({ now: clock.now(), playing: clock.running(), buffering })
   let kind: Kind | undefined
   let upload = 0
-  const { g, device, e, d, src, sub, ring } = await prepare(o, feed, base, q.tune.slots, (k, ms) => {
+  const uploaded = (k: Kind, ms: number) => {
     kind = k
     upload += ms
+  }
+  const { g, device, e, d, src, sub, ring, native } = await prepare(o, planes ?? feed, !!planes, base, q.tune.slots, uploaded).catch(async (error: unknown) => {
+    if (!planes || o.signal?.aborted) throw error
+    await check()
+    return prepare(o, feed, false, base, q.tune.slots, uploaded)
   })
   // the submits' own times, summed as they come (a tally kept for the whole run would grow with every submit)
   const gpuBy: Record<string, number> = {}
@@ -215,7 +234,7 @@ export const player = async (o: Options) => {
     const r0 = performance.now()
     let got
     try {
-      got = await src.range(base + job.from, base + job.to)
+      got = await src.range(base + job.from, base + job.to, native ? 'card' : undefined)
     } catch (error) {
       if (closed || lost) return
       errors.push(String(error))
@@ -225,7 +244,7 @@ export const player = async (o: Options) => {
     if (closed || lost) return
     const took = performance.now() - r0
     for (const key of ['decode', 'copy', 'check', 'wall', 'frames', 'reads'] as const) ms[key] += got.ms[key]
-    if (kind) e.setColour(repairOf(kind))
+    if (kind && !native) e.setColour(repairOf(kind))
     busy.read += took
     busy.reads += job.to - job.from + 1
     busy.longestRead = Math.max(busy.longestRead, took)
@@ -485,7 +504,7 @@ export const player = async (o: Options) => {
     const perFrame = (x: number) => (frames ? r3(x / frames) : 0)
     const counts = since(q)
     return {
-      info: g.info, power: g.power, outputs: outputs(t), media: r3(clock.now()), playing: clock.running(), buffering, ended,
+      info: g.info, power: g.power, native, outputs: outputs(t), media: r3(clock.now()), playing: clock.running(), buffering, ended,
       // the play's counts from the last switch of the setting (all of them before any)
       head: q.head, due: dueBefore + dueNow(), totals: { ...counts.totals, latest: r3(counts.totals.latest) },
       fellBack: counts.decisions.filter((x) => x.wants === 'convert' && x.mode === 'source').map((x) => ({ shot: x.shot, a: x.a, why: x.why, slack: r3(x.slack), need: x.need && r3(x.need) })),

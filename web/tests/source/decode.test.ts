@@ -4,7 +4,7 @@ import type { Gpu } from '../../src/device.ts'
 import type { Feed, ReadOptions } from '../../src/source/decode.ts'
 
 import { pipeline } from '../../src/device.ts'
-import { frameReader } from '../../src/source/decode.ts'
+import { frameReader, nativeFeed } from '../../src/source/decode.ts'
 import { frameSource } from '../../src/source/index.ts'
 
 // The decoding half of the frame source against a decoder made here, in which the wrong frames this Chrome hands over
@@ -242,6 +242,46 @@ afterEach(async () => {
 })
 
 describe('the native planes of an 8 bit frame', () => {
+  const avc: Feed = { ...feed, config: { codec: 'avc1.640028', codedWidth: 1920, codedHeight: 1080, hardwareAcceleration: 'prefer-hardware' } }
+  it('selects the software decoder only after a checked native read, keeping the original configuration intact', async () => {
+    const support = vi.fn(async () => ({ supported: true }))
+    vi.stubGlobal('VideoDecoder', Object.assign(FakeDecoder, { isConfigSupported: support }))
+    world = fresh({ planes: {} })
+    try {
+      expect((await nativeFeed(avc, 0))?.config.hardwareAcceleration).toBe('prefer-software')
+      expect(avc.config.hardwareAcceleration).toBe('prefer-hardware')
+      world.planes = { fullRange: true }
+      expect(await nativeFeed(avc, 2)).toBeUndefined()
+      world.planes = { changeV: true }
+      expect(await nativeFeed(avc, 2)).toBeUndefined()
+      support.mockResolvedValueOnce({ supported: false })
+      expect(await nativeFeed(avc, 2)).toBeUndefined()
+      expect(await nativeFeed({ ...avc, config: { ...avc.config, codec: 'hev1.2.4.L120' } }, 2)).toBeUndefined()
+      expect(await nativeFeed({ ...avc, config: { ...avc.config, codedHeight: 720 } }, 2)).toBeUndefined()
+      expect(support).toHaveBeenCalledTimes(4)
+      expect(world.made).toBe(3)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+  it('closing a file during the native probe releases the decoder while its copy is pending', async () => {
+    const entered = Promise.withResolvers<void>(), waiting = Promise.withResolvers<void>()
+    const signal = new AbortController()
+    world = fresh({ planes: {} })
+    const slow = { ...avc, data: async () => { entered.resolve(); await waiting.promise; return new Uint8Array(1) } }
+    vi.stubGlobal('VideoDecoder', Object.assign(FakeDecoder, { isConfigSupported: async () => ({ supported: true }) }))
+    try {
+      const opening = nativeFeed(slow, 0, signal.signal)
+      await entered.promise
+      signal.abort()
+      await expect(opening).rejects.toMatchObject({ name: 'AbortError' })
+      expect(world.closed).toBe(1)
+    } finally {
+      waiting.resolve()
+      vi.unstubAllGlobals()
+    }
+  })
+
   const one = async (planes?: World['planes']) => {
     world = fresh({ planes })
     const r = frameReader(feed, {}, 'i420')

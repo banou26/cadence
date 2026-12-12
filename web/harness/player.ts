@@ -69,6 +69,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
 export type PlayPlan = {
   power?: Power
+  native?: boolean
   /** the file under /golden/ */
   file?: string
   /** its record, a file under /golden/ (the reference episode's own when absent), and the clip of ffmpeg's decode a seek's
@@ -154,7 +155,7 @@ export const playRun = async (plan: PlayPlan) => {
   const opened = c.until((m) => m.type === 'opened', 600_000)
   const given = plan.recordText ?? (plan.record ? await (await fetch(`/golden/${plan.record}`)).text() : recordEp)
   const record = plan.edit ? edited(given, plan.edit) : given
-  c.send({ type: 'open', url: `/golden/${plan.file ?? 'ep.mkv'}`, record, canvas, power: plan.power, tune: plan.tune, capture: plan.capture, every: 1000, rate: plan.rate, ...(plan.values && { values: plan.values }) }, canvas ? [canvas] : [])
+  c.send({ type: 'open', url: `/golden/${plan.file ?? 'ep.mkv'}`, record, canvas, power: plan.power, native: plan.native, tune: plan.tune, capture: plan.capture, every: 1000, rate: plan.rate, ...(plan.values && { values: plan.values }) }, canvas ? [canvas] : [])
   const o0 = performance.now()
   const open = await opened as Extract<Out, { type: 'opened' }>
   const openMs = performance.now() - o0

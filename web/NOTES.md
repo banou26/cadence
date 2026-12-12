@@ -5951,3 +5951,60 @@ not read by any test (the numbers' text differs, 0.0 against 0). The self-check 
 words. `whole` is proven only by its definition and the counts; no reference run under it can exist. A fault is held
 only by hand inputs (no reading carries one until E6). The switch, the counts from a switch and the page's words in
 place are F3's.
+
+### The review of F2 (f2-repair, 2026-12-12, from 17:00 JST)
+
+The review of F2 (its scripts and mutants in .claude/worktrees/wf_20bfe936-b47-2/out/agents/f2-review/) gave three
+findings and four notes. Each was checked first, and each held. Scratch: out/agents/f2-repair/ (mutants.py with the
+review's 37 and 9 of mine, mutants.log, corrupt2.ts and equal.ts copied from the review, skip4.ts, time.ts).
+
+THE FINDINGS AND WHAT WAS DONE (each test red on the tree before the repair, then green).
+1. loaded() TOOK A NAME EVERY OBJECT HAS AS A VALUE (should repair). `x.value in WORDS` finds `toString`, `constructor`,
+   `__proto__`; settingOf then gave undefined and decidedShots threw. setting.ts now exports `isValue(x)`
+   (`Object.hasOwn(WORDS, x)`), and loaded uses it; F3's `?setting=` must use it too. Test: those names and
+   `hasOwnProperty`, `valueOf` load as START and decide as skip. The review's S19 (the old `in`) is red.
+2. THE VALUE `record` WAS NEVER TRIED ON A RECORD OF ANOTHER POLICY (should repair; S6 survived). Test only: the hand
+   record with the edge from 4 px and a bare block 5 px deep at output 10, its held list made decide's under its own
+   policy (13 held), so it passes the self-check. `record` plays the 13 and its line has no `(not the record's own)`;
+   skip plays 12 and says it. S6 is red.
+3. THE SELF-CHECK DID NOT COMPARE THE HELD WORDS (should repair; beyond the design's text, FOR THE LEAD TO CONFIRM).
+   decidedShots plays decide's words, so selfCheck now requires them equal for each k: `its readings do not give its
+   decision at shot N: the readings hold output k for other words`. The 283 records still pass (decide's words are the
+   files' on all 2,585 held outputs). The review's corrupt2.ts, run again on the repaired tree: `held words changed`
+   62 / 62 refused / 0 passed; `each bare block depth - 1` 109 / 26 / 83, and `each piece side + 1` 81 / 21 / 60, as
+   the review measured with the fix. The 4 attempts that pass and decide otherwise under skip (skip4.ts) are refused
+   attempts: same verdict, held count and fallback; only the held words of a shot that plays as the original differ.
+
+THE NOTES.
+1. ONE-FIELD CORRUPTIONS THAT PASS AND DECIDE WRONGLY AT OTHER DEPTHS (no change, as the review asked). Only F1's tool
+   protects them: F1 MUST ASSERT THE PACKED READINGS AGAINST THE POLICY FILE, and count `attempts` from the files,
+   never from the shots it wrote.
+2. tau (repaired, a few lines). A shot's `tau` (moved or tried) must be in [0, 1] (`shot N tau x: from 0 to 1`), and a
+   readings `tau` that is not null must be the shot's times 255 within 1e-9 codes (`shot N readings tau x where the
+   shot's tau is y codes`): cli.py:602 reads the seam's tau as `evaluate.noise * 255`. Run 1908's record and the 1898
+   files agree (shot 45 and 458: 3.0 and 3.0). FOR F1: write the file's level-free `tau` (or null) as readings.tau and
+   `evaluate.noise` as the shot's tau; decide reads readings.tau (null as 0: no piece is read then), the tab's own gate
+   the shot's times 255. corrupt2.ts: `tau x 2` 142 / 142 refused (7 before).
+3. THE REVIEW'S OTHER SURVIVORS. S4 (depth 32 not loadable): the round trip of deep 1 and 32 added, red. S9 (shown at
+   8 px whatever the depth): the edge at keep from 4 px shows 13 on the record of finding 2's block, from 8 px 12; red.
+   S18 (numbers for a greyed record under none): asserted undefined; red. R11 (a throw inside the self-check passes) is
+   still green: after parse's checks no reading can make decide throw (no fault field, no row missing), so it is
+   near-equivalent and has no test.
+4. SMALL EDGES. The helper with no file prints `selfcheck: no record given: ...` to stderr and exits 1 (was 0). The
+   all-keep record with held_share 0.5: setting.ts's `same` now compares by what decide reads (the fallback only
+   where a check skips, the edge's depth only where the edge is not keep, drag_everywhere only where dragged is skip),
+   so `keep` on such a record has no `(not the record's own)`, and choicesOf is `!same(p, DEFAULT) && !same(p, KEEP)`.
+   Under none the refused shots keep their `tried`: left as it is (qshotOf reads the verdict only).
+
+MUTANTS (out/agents/f2-repair/mutants.log, each applied alone to the main tree, the two F2 test files run with
+CADENCE_POLICY_GOLDEN, the file restored after; git status showed only this repair's files): of the review's 37, all
+red but R11; S19 is now the old code and red. Mine, all red: R18 the words not compared, R19 the readings tau not held
+to the shot's, R20 no range on tau, R21 the tried's readings tau not held (green at first: a case added), S20 to S23
+`same` reading the fallback, the depth, drag_everywhere where decide does not, or no number at all, T1 the helper
+passing with no file.
+
+RUNS (Mac, 17:18 JST): `npm run check` clean (191 files); the unit project 990 passed, 54 skipped (987 and 54 before);
+tests/gate with CADENCE_GOLDEN=out/agents/rows1-golden and CADENCE_POLICY_GOLDEN 1,672 passed, 1 skipped (as before);
+tests/record.test.ts and tests/play/setting.test.ts with CADENCE_POLICY_GOLDEN 44 passed (41 before). selfCheck on the
+283 with the words: 169 to 221 ms over 5 runs; the helper on the seven records 0.40 s with node's start (241 moved,
+915 held, each passing).

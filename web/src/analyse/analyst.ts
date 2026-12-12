@@ -898,7 +898,7 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
     return {
       info: g.info, power: g.power, timestamps: g.timestamps, opened: r3(opened), ready: r3(ready - opened), marks, head, lead: lead(),
       share: r3(analysedFrames / oracle.media.frames), ended: weak.ended, paused: !may(weak, head.playing) && !weak.ended, speeds: weak.speeds.map(r3), probed, exact: exact && { ms: r3(exact.ms), off: exact.off.length, why: exact.why, ran: exact.ran },
-      counts: { ...counts }, frames: { ...frames },
+      complete: analysedFrames === oracle.media.frames, counts: { ...counts }, frames: { ...frames },
       // ms a source frame of the frames each stage ran on; the scan's: its submits' GPU time, the wall from a frame's
       // submit to its answer (overlapped), and the reader's own time in it (the submits made, the waits for its answers)
       perFrame: {

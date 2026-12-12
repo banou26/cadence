@@ -78,7 +78,7 @@ type Plan = {
   shadow?: boolean | 'broken' | 'every'
   /** Return the tab's measured record at the end. Playback still uses the reference entries. */
   measured?: boolean
-  /** (wire2) the wait before Play ends early once the analyst has analysed the whole file (its share 1) */
+  /** End the wait before Play once every frame is accounted for, including kept entries. */
   untilDone?: boolean
 }
 
@@ -198,7 +198,7 @@ export const aheadRun = async (plan: Plan) => {
     const wait = Math.max(0, (plan.pause ?? 0) - (epoch() - t0))
     if (plan.untilDone) {
       const end = epoch() + wait
-      while (epoch() < end && (astats.at(-1)?.stats.share ?? 0) < 0.999 && !aFailure) await sleep(1000)
+      while (epoch() < end && !astats.at(-1)?.stats.complete && !aFailure && !ended) await sleep(1000)
     } else await sleep(wait)
     const played = epoch()
     if (player) player.postMessage({ type: 'play' } satisfies PIn)
@@ -239,6 +239,7 @@ export const aheadRun = async (plan: Plan) => {
     if (injector) clearInterval(injector)
     const pfinal = player ? (await pask({ type: 'stats' })) as Extract<POut, { type: 'stats' }> : undefined
     const afinal = analyst ? (await aask({ type: 'stats', measured: plan.measured })) as Extract<AOut, { type: 'stats' }> : undefined
+    if (plan.untilDone && !afinal?.stats.complete) aFailure ??= 'the analysis stopped before every frame was covered'
     if (analyst) await aask({ type: 'stop' })
     if (player) await pask({ type: 'close' })
     const stored = plan.dump ? await storeDump() : undefined

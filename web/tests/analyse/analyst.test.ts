@@ -903,6 +903,18 @@ describe.for(['on', 'off'] as const)('the analyst landed inside a shot, the tab\
 })
 
 describe('the analyst and a kept entry', () => {
+  it('a rounded share of one still leaves a frame to analyse', async () => {
+    let go = false
+    w.reading = async () => { await until(() => go) }
+    const { an } = await start([[0, 0], [1, 9999]], { known: async () => [{ frames: [1, 9999] } as Shot] })
+    const before = an.stats()
+    go = true
+    expect(before.share).toBe(1)
+    expect(before.complete).toBe(false)
+    await reach('last uncovered frame', () => an.stats().complete)
+    expect(an.stats().frames.analysed).toBe(1)
+  })
+
   it('a kept entry whose first frame the scan does not find: the open shot ends there, no seek loop', async () => {
     const shots = run(0, 100, 20)
     w.answer = async (n) => { if (n === 500) w.cuts.delete(500) }

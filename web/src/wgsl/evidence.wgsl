@@ -103,8 +103,8 @@ fn placeOf(o: u32, x: i32, y: i32, dx: i32, dy: i32) -> Place {
   let sx = f32(x) + d.x + 0.25 * f32(dx);
   let sy = f32(y) + d.y + 0.25 * f32(dy);
   let inside = sx >= -0.5 && sx <= f32(W) - 0.5 && sy >= -0.5 && sy <= f32(H) - 0.5;
-  let ix = samplePosition(x, d.x + 0.25 * f32(dx), f32(W - 1u));
-  let iy = samplePosition(y, d.y + 0.25 * f32(dy), f32(H - 1u));
+  let ix = samplePosition(x, vec2f(d.x + 0.25 * f32(dx), 0.0), f32(W - 1u), u.zero);
+  let iy = samplePosition(y, vec2f(d.y + 0.25 * f32(dy), 0.0), f32(H - 1u), u.zero);
   return Place(ix, iy, inside);
 }
 

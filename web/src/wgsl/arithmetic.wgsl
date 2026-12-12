@@ -56,7 +56,7 @@ fn range3(frame: ptr<storage, array<u32>, read>, x: u32, y: u32) -> vec2f {
 // geometry.sample rounds the normalized coordinate once. Keep the part lost when adding the displacement
 // and the remainder of the division. Clip to the border at both quotients to keep the compiler from folding
 // the correction into the unnormalization (on the integrated GPU even an identity read could differ).
-fn samplePair(i: i32, d: vec2f, end: f32) -> f32 {
+fn samplePosition(i: i32, d: vec2f, end: f32, zero: f32) -> f32 {
   let a = f32(2 * i) - end;
   let sum = fma(2.0, d.x, a);
   let tail = fma(2.0, d.y, fma(2.0, d.x, a - sum));
@@ -65,11 +65,9 @@ fn samplePair(i: i32, d: vec2f, end: f32) -> f32 {
   let r = fma(-q, end, sum) + tail;
   let h = r / end;
   let g = q + clamp(fma(1.0 / end, fma(-h, end, r), h), -1.0, 1.0);
-  return ((clamp(g, -1.0, 1.0) + 1.0) / 2.0) * end;
-}
-
-fn samplePosition(i: i32, d: f32, end: f32) -> f32 {
-  return samplePair(i, vec2f(d, 0.0), end);
+  // Round g + 1 before scaling. NVIDIA otherwise folds the addition into the scale for a projected move.
+  let shifted = fma(1.0 + zero, clamp(g, -1.0, 1.0), 1.0);
+  return prod(shifted, end * 0.5, zero);
 }
 
 // The weights of grid_sample's bilinear read (align_corners, border) at a position already unnormalized and clipped.

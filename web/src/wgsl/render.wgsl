@@ -203,7 +203,9 @@ fn readPosition(m: Move, x: i32, y: i32) -> Position {
   let sx = f32(x) + d.x;
   let sy = f32(y) + d.z;
   let valid = sx >= -0.5 && sx <= f32(W) - 0.5 && sy >= -0.5 && sy <= f32(H) - 0.5;
-  return Position(samplePair(x, d.xy, f32(W - 1u)), samplePair(y, d.zw, f32(H - 1u)), valid);
+  let ix = samplePosition(x, d.xy, f32(W - 1u), plan.zero);
+  let iy = samplePosition(y, d.zw, f32(H - 1u), plan.zero);
+  return Position(ix, iy, valid);
 }
 
 // Where a matrix that is not a translation reads one pixel: the 8 weights a way and the first column and row read.

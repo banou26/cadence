@@ -3,7 +3,7 @@ import type { Engine } from '../src/render/index.ts'
 import type { Plan } from '../src/render/host.ts'
 import type { Kind } from '../src/source/index.ts'
 
-import { bind, dispatch, open, pipeline, read, storage } from '../src/device.ts'
+import { bind, dispatch, open, pipeline, read, storage, uniform } from '../src/device.ts'
 import { H, unnormalized, W } from '../src/host.ts'
 import { pacer } from '../src/pace.ts'
 import { parseShot } from '../src/record/index.ts'
@@ -38,19 +38,21 @@ export const renderPositions = async (power: Power) => {
   const { device } = g
   const pipe = await pipeline(device, 'sample positions', arithmetic + `
     @group(0) @binding(0) var<storage, read_write> values: array<f32>;
+    @group(0) @binding(1) var<uniform> zero: f32;
     @compute @workgroup_size(256)
     fn main(@builtin(global_invocation_id) id: vec3u) {
       let k = id.x;
       if (k >= arrayLength(&values)) { return; }
       let n = k % (W + H);
       let w = select(H, W, n < W);
-      values[k] = samplePosition(i32(select(n - W, n, n < W)), values[k], f32(w - 1u));
+      values[k] = samplePosition(i32(select(n - W, n, n < W)), vec2f(values[k], 0.0), f32(w - 1u), zero);
     }`)
   // Include exact halfway cases as well as motion smaller than an ulp at the far edge and shifts beyond the frame.
   const offsets = Float32Array.from({ length: (W + H) * 512 }, (_, k) => k < W + H ? 0 : Math.imul(k, 2654435761) / 2 ** (20 + ((k * 17) % 26)))
   const buffer = storage(device, offsets)
+  const zero = uniform(device, new Float32Array(4))
   try {
-    dispatch(device, pipe, bind(device, pipe, [buffer]), [Math.ceil(offsets.length / 256)])
+    dispatch(device, pipe, bind(device, pipe, [buffer, zero]), [Math.ceil(offsets.length / 256)])
     const back = new Float32Array(await read(device, buffer, offsets.byteLength))
     let wrong = 0, largest = 0
     for (const [k, d] of offsets.entries()) {
@@ -62,7 +64,10 @@ export const renderPositions = async (power: Power) => {
       }
     }
     return { wrong, largest, count: offsets.length, uncaptured: [...g.uncaptured] }
-  } finally { buffer.destroy() }
+  } finally {
+    buffer.destroy()
+    zero.destroy()
+  }
 }
 
 /** A projective move on a synthetic grid. Check both bilinear reads and all sixteen Lanczos weights against

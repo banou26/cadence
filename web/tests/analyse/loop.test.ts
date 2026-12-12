@@ -260,7 +260,7 @@ describe('the tab\'s own linking, in time or given up', () => {
 // (wire3, the review of 7af19b1, B1) the mean `linkIn` takes counts shots linked to their end only
 describe('a shadow stage that ran to its end', () => {
   it('the five ends of the order; not left, failed, unreadable, long, behind', () => {
-    for (const s of ['none', 'slow', 'under', 'layers', 'moved']) expect(linkedWhole(s)).toBe(true)
+    for (const s of ['none', 'slow', 'under', 'layers', 'moved', 'still']) expect(linkedWhole(s)).toBe(true)
     for (const s of ['left', 'failed', 'unreadable', 'long', 'behind']) expect(linkedWhole(s)).toBe(false)
   })
 })

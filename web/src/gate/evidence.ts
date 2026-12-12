@@ -14,9 +14,10 @@ import type { At, Band, Packer } from './submits.ts'
 import { bind, pipeline, storage, uniform } from '../device.ts'
 import { f32, H, unnormalized, W } from '../host.ts'
 import { GAIN, repairMatrix, UNIT } from '../source/host.ts'
-import { axisOf, isTranslation, mul, normalized, taps } from '../record/track.ts'
+import { axisOf, IDENTITY, isTranslation, mul, normalized, taps } from '../record/track.ts'
 import arithmetic from '../wgsl/arithmetic.wgsl?raw'
 import evidenceWgsl from '../wgsl/evidence.wgsl?raw'
+import stillRgb from '../wgsl/still-rgb.wgsl?raw'
 import { CH, CW, finished, frontOf, GRID, kth, noiseOf, OFF, rankOf } from './order.ts'
 import { AIM, CAP, learn, nextSubmit, packerFor, tell, wholeOf } from './submits.ts'
 
@@ -80,7 +81,7 @@ const planOf = (moves: Matrix[]) => {
   return out
 }
 
-type Kind = 'warpRows' | 'warpColumns' | 'noiseDiff' | 'lightDiff' | 'cellMedians' | 'pairBits' | 'frontCounts' | 'scan'
+type Kind = 'warpRows' | 'warpColumns' | 'noiseDiff' | 'lightDiff' | 'cellMedians' | 'pairBits' | 'frontCounts' | 'scan' | 'stillCounts'
 /** A unit of card work: its kind, how many rows (cell rows for the medians) it spans, and how it is encoded for a band. */
 type Unit = { kind: Kind, rows: number, encode: (pass: GPUComputePassEncoder, y0: number, rows: number) => void }
 
@@ -284,6 +285,24 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: { tab?: boolean,
     return [rowsU, { kind: 'warpColumns', rows: H, encode: (p, y0, n) => run(p, 'warpColumns', [params(made, { y0, rows: n, move: o, slot }), undefined, undefined, undefined, plan, tmp, warped], W / 16, band(n)) }]
   }
 
+  /** The RGB pixels that fail the interval test under the identity, one count per pair. */
+  const outside = async (frame: (q: number) => GPUBuffer, pairs: number[], thr: number) => {
+    if (!pairs.length) return []
+    const pipe = await pipeline(device, 'evidence stillCounts', code + '\n' + stillRgb, opt.tab ? { TAB: 1 } : {}, 'stillCounts')
+    const plan = storage(device, planOf([IDENTITY]))
+    const counts = storage(device, pairs.length * 4)
+    const made = [plan, counts]
+    const units: Unit[] = pairs.map((n, slot) => ({
+      kind: 'stillCounts', rows: H, encode: (p, y0, rows) => {
+        const u = params(made, { thr, y0, rows, slot })
+        p.setPipeline(pipe)
+        p.setBindGroup(0, bind(device, pipe, [u, tableBuf, frame(n), frame(n + 1), plan, undefined, undefined, undefined, undefined, undefined, undefined, counts]))
+        p.dispatchWorkgroups(W / 16, band(rows))
+      },
+    }))
+    return [...new Uint32Array(await execute(units, made, [[counts, pairs.length * 4]]))]
+  }
+
   /** layers.noise of the shot: frame `pair` n and n + 1 (`frame(q)` their buffers) under `steps[k]` (M(n + 1) M(n)^-1
    * of the track of most support) */
   const noise = async (frame: (q: number) => GPUBuffer, pairs: number[], steps: Matrix[]) => {
@@ -363,5 +382,5 @@ export const orderOn = async (g: Gpu, table: Float32Array, opt: { tab?: boolean,
   }
 
   const destroy = () => { for (const b of [tableBuf, tmp, warped, diff, masks, rows, resolved, stampRead, wide?.resolved]) b?.destroy(); query?.destroy(); wide?.query.destroy() }
-  return { noise, fronts, stats, destroy }
+  return { noise, fronts, outside, stats, destroy }
 }

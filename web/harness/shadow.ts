@@ -141,7 +141,7 @@ export const shadowGate = async (power: Power, file: string, a: number, b: numbe
     const got = await src.range(a, b)
     src.close()
     if (got.verdict === 'refused') return { refused: true }
-    const s = await sc.run(got.luma, undefined, { seeds: true, keep: true })
+    const s = await sc.run(got.luma, undefined, { seeds: true, keep: true, deferStill: local })
     const free = () => { for (const x of f32s.values()) x.destroy(); f32s.clear(); for (const l of got.luma) l.destroy(); got.luma.length = 0 }
     if (s.verdict !== 'goes on' || !s.pairs) { free(); for (const c of s.cells ?? []) c?.destroy(); return { verdict: s.verdict } }
     const step = stepOf([24000, 1001], [60000, 1001])

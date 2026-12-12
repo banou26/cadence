@@ -9,6 +9,7 @@ import { estimateOf } from '../src/link/solve.ts'
 import { tracksOn } from '../src/link/tracks.ts'
 import { matrixOf, moves } from '../src/record/track.ts'
 import { frameWords, orderOn } from '../src/gate/evidence.ts'
+import { units16 } from '../src/source/host.ts'
 import { apartOf, GRID, leadOf, meanOf, noisePairs, orderOf, shareOf, speedOf, stepBetween, stepOf } from '../src/gate/order.ts'
 
 // The order's page of the harness (order1, slice 5): the order of the modes held to the reference's golden shots
@@ -178,8 +179,34 @@ const orderCase = async (power: Power, name: string, own = false, stamps = true)
   return result
 }
 
+/** Stationary RGB test on three strips, including a colour change at equal luma and one just below the bound. */
+export const colourStrips = async (power: Power) => {
+  const g = await gpu(power)
+  const o = await orderOn(g, units16())
+  const base = new Uint16Array(W * H * 4).fill(32_768)
+  const plain = storage(g.device, base)
+  for (let y = 0; y < H; y++) {
+    const i = y * W * 4
+    base[i] = 32_768 + 7152
+    base[i + 1] = 32_768 - 2126
+    base[i + 6] = 32_768 + 9 * 257
+    base[i + 10] = 32_768 + 5 * 257
+  }
+  const striped = storage(g.device, base)
+  try {
+    const frame = (q: number) => q === 0 ? striped : plain
+    const low = await o.outside(frame, [0, 1], 4 / 255)
+    const high = await o.outside(frame, [0, 1], 8 / 255)
+    return { low, high, uncaptured: [...g.uncaptured] }
+  } finally {
+    o.destroy()
+    plain.destroy()
+    striped.destroy()
+  }
+}
+
 declare global { interface Window { order: Record<string, (...a: never[]) => unknown> } }
-window.order = { orderCase }
+window.order = { orderCase, colourStrips }
 const info = document.createElement('pre')
 info.textContent = 'order: window.order.orderCase(power, name)'
 document.body.append(info)

@@ -6,8 +6,8 @@
 
 import type { Matrix, Track } from '../record/track.ts'
 
-import { clip, f32, H, IDENTITY, median, W } from '../host.ts'
-import { inv3, matrixOf, moves, mul, runs } from '../record/track.ts'
+import { clip, f32, H, IDENTITY, median, SUPPORT, W } from '../host.ts'
+import { IDENTITY as EYE, inv3, matrixOf, moves, mul, runs } from '../record/track.ts'
 
 /** cli.SLOW, cli.SPAN, evaluate.SAMPLE */
 export const SLOW = 0.5
@@ -71,6 +71,20 @@ export const apartOf = (lead: Track, other: Track) => {
 
 /** The front's mean over the frame as torch takes it of a float mask: its count times float32(1 / N). */
 export const meanOf = (count: number, pixels: number) => f32(count * f32(1 / pixels))
+
+/** A positive result proves that episode.still would find motion in at least one RGB pair. Test the pairs
+ * already decoded for noise. When the noise was measured on a moving track, eight codes is the largest
+ * possible stationary threshold. Only a close result needs a second measurement. */
+export const colourMotion = async <F>(card: {
+  outside: (frame: (q: number) => F, pairs: number[], tau: number) => Promise<number[]>
+  noise: (frame: (q: number) => F, pairs: number[], steps: Matrix[]) => Promise<{ tau: number }>
+}, frame: (q: number) => F, pairs: number[], stationary?: number) => {
+  const check = async (tau: number) => (await card.outside(frame, [...new Set(pairs)], tau)).some((n) => meanOf(n, W * H) > SUPPORT)
+  if (stationary !== undefined) return check(stationary)
+  if (await check(8 / 255)) return true
+  const { tau } = await card.noise(frame, pairs, pairs.map(() => EYE))
+  return tau < 8 / 255 && check(tau)
+}
 
 /** statistics.median of the sampled frames' means (0 when none). */
 export const shareOf = (seen: number[]) => (seen.length ? median(seen) : 0)

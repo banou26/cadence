@@ -522,7 +522,7 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
         const held = gate.pass()
         if (held) await held
         const s0 = performance.now()
-        const r = await sc.run(h.luma, undefined, { seeds: true, ...(shadow && { keep: true }) })
+        const r = await sc.run(h.luma, undefined, { seeds: true, deferStill: local, ...(shadow && { keep: true }) })
         tallied(r)
         scoutSaid = r.verdict
         const gpu = seedsMs(r)
@@ -600,7 +600,7 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
         reread = 0
         if (single) roomFor?.()
         gated = 'gate' in sh ? sh.gate : undefined
-        if ('stage' in sh && ['none', 'slow', 'under', 'layers', 'band'].includes(sh.stage)) original = sh.reason
+        if ('stage' in sh && sh.stage !== 'moved' && linkedWhole(sh.stage)) original = sh.reason
         const gateWall = gated?.cost?.wallMs ?? 0
         if (gated?.cost) {
           spent.gate += gateWall

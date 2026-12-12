@@ -43,7 +43,7 @@ beforeAll(async () => {
 afterAll(async () => { if (have) { await page?.close(); await browser?.close() } })
 
 describe.skipIf(!have)('independent native motion estimates', () => {
-  for (const [tag, first] of [['ys', 4925], ['wi', 30417], ['yn', 6907], ['rz', 10249]] as const) {
+  for (const [tag, first] of [['ys', 4925], ['wi', 30417], ['yn', 6907], ['rz', 10249], ['wi', 13104], ['wi', 29142]] as const) {
     const file = `${tag}.mkv`
     it.skipIf(!existsSync(join(GOLDEN, file)))(`${tag} from ${first}`, { timeout: 300_000 }, async () => {
       const record = parse(readFileSync(join(import.meta.dirname, '../golden', `record-${tag}-readings.json`), 'utf8'))

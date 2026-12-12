@@ -482,6 +482,13 @@ line (ep-a304 at 3.55 and 4.49 s, street-busy at 3.82 s). Looked at closely, a s
 that passed the gate still showed 1 px hairlines of up to 93 codes where a moving backdrop meets a held line;
 none of it could be seen at normal size, and none of it is a pixel any source frame holds.
 
+**Motion in colour.** A file measured by the browser itself can have a moving colour boundary with too little
+contrast in luma for a stationary test. Defer that test until a motion otherwise qualifies. On the RGB pairs
+already read for the noise measurement, require at least one on which more than 0.1% of the pixels fail the
+stationary interval test. Eight codes is the highest possible noise threshold. If that does not show motion,
+use the noise measured under the identity. A positive result proves the shot passes the reference's test on
+all pairs. Motion confined to other pairs may still be missed.
+
 **Independent motion during a rest.** For a file measured by the browser itself, the ordinary sample can cover
 mostly the opening pan even when a different part of the image starts to move later. Also measure the pairs a
 pixel apart on which the leading track holds across both neighbours. If at least three such pairs form a proper

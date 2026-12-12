@@ -1,5 +1,6 @@
 /// <reference types="node" />
 import type { Browser, Page } from 'playwright'
+import type { colourStrips } from '../../harness/order.ts'
 
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
@@ -49,6 +50,11 @@ beforeAll(async () => {
   await page.waitForFunction(() => 'order' in window, undefined, { timeout: 30_000 })
 })
 afterAll(async () => { await page?.close(); await browser?.close() })
+
+it.for(['default', 'low-power'] as const)('the stationary RGB test counts each changed pixel once on %s', async (power) => {
+  const r = await page.evaluate((p) => (window.order.colourStrips as typeof colourStrips)(p), power)
+  expect(r).toEqual({ low: [3240, 0], high: [2160, 0], uncaptured: [] })
+})
 
 const evaluate = async (power: string, name: string, own: boolean, stamps = true) => await page.evaluate(([p, n, o, t]) => (window as unknown as { order: { orderCase: (p: string, n: string, o: boolean, t: boolean) => Promise<unknown> } }).order.orderCase(p, n, o, t), [power, name, own, stamps] as const)
 

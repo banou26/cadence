@@ -57,8 +57,8 @@ export type Scouted = {
 }
 
 /** `seeds`: go on past the seed-free part to the seeds and the reach; `stop` the reach under which a shot is stopped;
- * `keep` the decisive cells. */
-export type Options = { seeds?: boolean, stop?: number, keep?: boolean, debug?: Record<string, unknown>[] }
+ * `keep` the decisive cells. `deferStill` leaves the stationary test to the RGB evidence before conversion. */
+export type Options = { seeds?: boolean, stop?: number, keep?: boolean, deferStill?: boolean, debug?: Record<string, unknown>[] }
 
 /** The record of a shot whose frames the source refused: no pass ran on it. */
 export const unreadable = (n: number): Scouted => ({ n, verdict: 'unreadable', waits: 0, ms: { wall: 0, gpu: {} }, submits: 0, awaited: 0, longestSubmit: 0 })
@@ -104,9 +104,10 @@ export const scout = async (g: Gpu, pace: Pace = pacer()) => {
     if (n > LONGEST) return { ...base, verdict: 'passed' }
     const t0 = performance.now()
     return scoped(device, 'scout', async () => {
-      const stillPairs = linspaceLong(n - 2, 8)
+      const stillPairs = options.deferStill ? [] : linspaceLong(n - 2, 8)
+      const tested = options.deferStill ? 0 : n - 1
       const { picks } = noisePicks(n)
-      const counts = storage(device, Math.max(16, 4 * (n - 1)))
+      const counts = storage(device, Math.max(16, 4 * tested))
       const m4s = storage(device, 4 * picks.length)
       const params = (values: number[], ints: number[]) => {
         const data = new DataView(new ArrayBuffer(32))
@@ -138,25 +139,27 @@ export const scout = async (g: Gpu, pace: Pace = pacer()) => {
         pass.setBindGroup(0, bind(device, pipes.reading, [frames[p]!, frames[p + 1]!, keep(params([FOUR, 0, 0, 0, zero], [slot])), xs, r0, m4s]))
         pass.dispatchWorkgroups(960 / 16, Math.ceil(540 / 16))
       })
-      await group('still samples', sampleJobs, tally)
-      await group('still select', selectJobs, tally)
+      if (tested) {
+        await group('still samples', sampleJobs, tally)
+        await group('still select', selectJobs, tally)
+      }
       await group('picks', pickJobs, tally)
-      const first = await readBack(tally, [[state, 8 * 16], [m4s, 4 * picks.length]])
+      const first = await readBack(tally, [[state, 16 * stillPairs.length], [m4s, 4 * picks.length]])
       const words = new Uint32Array(first)
-      const lows = Array.from({ length: 8 }, (_, i) => new Float32Array(new Uint32Array([words[4 * i]!]).buffer)[0]!)
-      const m4 = [...words.subarray(32, 32 + picks.length)]
-      const tauS = clip(3.6 * median(lows), 3 / 255, 8 / 255)
+      const lows = stillPairs.map((_, i) => new Float32Array(new Uint32Array([words[4 * i]!]).buffer)[0]!)
+      const m4 = [...words.subarray(4 * stillPairs.length)]
+      const tauS = tested ? clip(3.6 * median(lows), 3 / 255, 8 / 255) : 0
       const threshold = f32(tauS)
       const free = m4.every((c) => share(c, POINTS) < MOVES)
       const bound = free ? { tau: 8 / 3 / 255, stride: strideOf(n), source: 'free' as const } : given && { ...given, source: 'given' as const }
 
       // phase 2: the still test's counts on every consecutive pair, and the bound on every linked pair
-      const countJobs: Job[] = Array.from({ length: n - 1 }, (_, k) => (pass) => {
+      const countJobs: Job[] = Array.from({ length: tested }, (_, k) => (pass) => {
         pass.setPipeline(pipes.count)
         pass.setBindGroup(0, bind(device, pipes.count, [frames[k]!, frames[k + 1]!, keep(params([threshold, zero], [k, 0])), undefined, xs, counts]))
         pass.dispatchWorkgroups(W / 16, Math.ceil(H / 16))
       })
-      await group('still counts', countJobs, tally)
+      if (tested) await group('still counts', countJobs, tally)
       const linked = bound ? Math.ceil(n / bound.stride) - 1 : 0
       const bs = storage(device, Math.max(16, 4 * linked))
       // (link1) the points the identity fails at tau, a linked pair: the identity's support of a pair left with it alone
@@ -180,11 +183,11 @@ export const scout = async (g: Gpu, pace: Pace = pacer()) => {
         })
         await group('bound', boundJobs, tally)
       }
-      const second = new Uint32Array(await readBack(tally, [[counts, 4 * (n - 1)], [bs, 4 * linked], [fails, 4 * linked]]))
-      const stillCounts = [...second.subarray(0, n - 1)]
-      const isStill = stillCounts.every((c) => share(c, PIXELS) <= SUPPORT)
-      const bCounts = [...second.subarray(n - 1, n - 1 + linked)]
-      const failCounts = [...second.subarray(n - 1 + linked, n - 1 + 2 * linked)]
+      const second = tested || linked ? new Uint32Array(await readBack(tally, [[counts, 4 * tested], [bs, 4 * linked], [fails, 4 * linked]])) : new Uint32Array()
+      const stillCounts = [...second.subarray(0, tested)]
+      const isStill = tested > 0 && stillCounts.every((c) => share(c, PIXELS) <= SUPPORT)
+      const bCounts = [...second.subarray(tested, tested + linked)]
+      const failCounts = [...second.subarray(tested + linked)]
       let mean = 0
       for (const c of bCounts) mean += share(c, POINTS)
       mean /= Math.max(1, linked)
@@ -202,7 +205,7 @@ export const scout = async (g: Gpu, pace: Pace = pacer()) => {
       return {
         ...base,
         verdict,
-        still: { pairs: stillPairs, lows, tau: tauS, threshold, counts: stillCounts, still: isStill },
+        ...(tested && { still: { pairs: stillPairs, lows, tau: tauS, threshold, counts: stillCounts, still: isStill } }),
         picks,
         m4,
         free,

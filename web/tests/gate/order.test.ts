@@ -2,8 +2,8 @@ import type { Track } from '../../src/record/track.ts'
 
 import { describe, expect, it } from 'vite-plus/test'
 
-import { matrixOf } from '../../src/record/track.ts'
-import { apartOf, apartShare, AUTO_LAYERS, CH, CW, finished, frontOf, GRID, kth, leadOf, meanOf, noiseOf, noisePairs, orderOf, rankOf, shareOf, sharesOf, sharesPlan, speedOf, stepBetween, stepOf } from '../../src/gate/order.ts'
+import { IDENTITY, matrixOf } from '../../src/record/track.ts'
+import { apartOf, apartShare, AUTO_LAYERS, CH, colourMotion, CW, finished, frontOf, GRID, kth, leadOf, meanOf, noiseOf, noisePairs, orderOf, rankOf, shareOf, sharesOf, sharesPlan, speedOf, stepBetween, stepOf } from '../../src/gate/order.ts'
 import { caseOf, ORDER_CASES, pairsOf, tauOf, tracksOfCase } from './order-golden.ts'
 
 // The host of the order (src/gate/order.ts, the host's part of src/gate/evidence.ts): each rule at its edge on made up
@@ -21,6 +21,32 @@ const panning = (n: number, dx: number, dy = 0, support = 0.1, from = 0): Track 
 const still = (n: number, support = 0.2): Track => ({ model: 'identity', support, size, frames: n })
 
 describe('the order on made up tracks', () => {
+  it('requires more than a thousandth of a frame to fail the stationary RGB prediction', async () => {
+    const card = {
+      noise: async (_frame: unknown, pairs: number[], steps: number[][]) => {
+        expect(steps).toEqual(pairs.map(() => IDENTITY))
+        return { tau: 4 / 255 }
+      },
+      outside: async (_frame: unknown, pairs: number[], tau: number) => pairs.map((p) => p === 17 && tau <= 4 / 255 ? 2074 : 2073),
+    }
+    const frame = (q: number) => q
+    expect(await colourMotion(card, frame, [0, 17], 5 / 255)).toBe(false)
+    expect(await colourMotion(card, frame, [0, 17])).toBe(true)
+    expect(await colourMotion(card, frame, [0, 16], 4 / 255)).toBe(false)
+    expect(await colourMotion(card, frame, [0, 17], 4 / 255)).toBe(true)
+  })
+
+  it('a pair that disagrees even at eight codes needs no second noise measurement', async () => {
+    const card = {
+      noise: async () => { throw new Error('not needed') },
+      outside: async (_frame: unknown, pairs: number[], tau: number) => {
+        expect(tau).toBe(8 / 255)
+        return pairs.map(() => 2074)
+      },
+    }
+    expect(await colourMotion(card, (q) => q, [0, 1])).toBe(true)
+  })
+
   it('_speed: the fastest travel over SPAN frames, a frame', () => {
     expect(speedOf(panning(20, 2))).toBeCloseTo(2, 12)
     // a shot shorter than SPAN: over the whole shot

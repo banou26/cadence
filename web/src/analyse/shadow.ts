@@ -1,17 +1,14 @@
-/** The tab's own analysis IN SHADOW (wire2, the lead's decision of 2026-12-06; analysis1 spec slices 3 to 5): per shot
- * the scout and its seeds let through, on a card whose arithmetic check passed, the chains (src/link/chains.ts), the
- * tracks (src/link/solve.ts on the card) and the order of the modes (src/gate) run on the tab's own frames. What it finds
- * is kept beside the oracle's entry and changes nothing the page converts. The analyst loads this module only when it is
- * asked for it (its option `shadow`, the page's `?shadow=1`).
+/** The tab's own chains, tracks and gate, after the arithmetic check. For a reference file the optional shadow
+ * reports its measurements beside the supplied decisions. For a new file on the native colour path, this is the
+ * analysis that supplies the decisions.
  *
  * The reads, on a frame source of its own (its own decoder; the player's word holds them as it holds the analyst's):
  * - the analyst's first read keeps half precision luma for the scout and float32 for the alignments;
  * - a second read replaces missing luma. During full measurement a shot over 240 frames gives up the first read
  *   before the second makes the float32 luma alone. The chains and tracks read it rounded to half, and the alignments
  *   read it at full precision;
- * - the third, only where the order asks the shares, reads the shot from the first frame tau or the evidence reads to
- *   the last, and keeps the RGBA bytes of those frames only (8.3 MB each, at most 16 and 24 a track other than the
- *   lead), read as the renderer reads the tab's frames (src/gate/evidence.ts `tabTable`). */
+ * - the third keeps only the frames the evidence needs. Native analysis retains their I420 bytes and expands up
+ *   to 24 pictures at once, including the stationary RGB check. Otherwise it keeps their RGBA bytes. */
 
 import type { Gpu } from '../device.ts'
 import type { Attempt, Cost, Device, Frames, Make, MovedShot } from '../gate/attempt.ts'
@@ -40,7 +37,7 @@ import { packReadings } from '../record/readings.ts'
 import { attempt, attemptBytes, inputOf, kindOf } from '../gate/attempt.ts'
 import { orderBanded } from '../gate/bands.ts'
 import { orderOn, tabTable } from '../gate/evidence.ts'
-import { apartShare, leadOf, orderOf, sharesOf, sharesPlan, speedOf } from '../gate/order.ts'
+import { apartShare, colourMotion, leadOf, orderOf, sharesOf, sharesPlan, speedOf } from '../gate/order.ts'
 import { DEFAULT } from '../gate/policy.ts'
 import { moves } from '../record/track.ts'
 import { packerFor } from '../gate/submits.ts'
@@ -87,7 +84,7 @@ export const briefOf = (t: Track) => {
  * linking would not have ended before the shot is due (src/analyse/loop.ts `linkIn`); (slice 6, step 8b) `band` an
  * order 'moved' on the tab's own numbers that lies within a band of one of its three bounds (src/gate/bands.ts
  * `orderBanded`): refused before any gate, in its own words. */
-export type Stage = 'none' | 'slow' | 'under' | 'layers' | 'moved' | 'band' | 'unreadable' | 'failed' | 'long' | 'left' | 'behind'
+export type Stage = 'none' | 'slow' | 'under' | 'layers' | 'moved' | 'band' | 'still' | 'unreadable' | 'failed' | 'long' | 'left' | 'behind'
 
 /** (slice 6, step 8b) The order's bands on the tab's own frames, PROVISIONAL (tabgate1 design 2.2 (2), estimates, no
  * measurement read): step 9 sets them from the measured differences. */
@@ -541,6 +538,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
       const bytes = new Map<number, GPUBuffer>()
       const raw = new Map<number, Uint8Array>()
       const planes = (await source()).planes
+      if (local && !planes) return out('unreadable', 'native colour is unavailable', { tracks: briefs })
       const drop = () => {
         for (const x of bytes.values()) x.destroy()
         bytes.clear()
@@ -603,7 +601,6 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
             return held()
           })
           const done = orderOf(tracks, () => shares)
-          ms.order = performance.now() - t0
           longestGpu = Math.max(longestGpu, o.stats.longestGpu)
           // (step 8b) the order's bands (src/gate/bands.ts) on the tab's own numbers, then the gate
           const lead = leadOf(tracks)!
@@ -612,8 +609,19 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
           if (done.order[0] !== 'moved') return out(stageOf(done.order, done.reason), done.reason, details)
           const banded = orderBanded(done, v, bands)
           if (banded !== done) return out('band', banded.reason, details)
+          if (local) {
+            drop()
+            await held()
+            const stationary = tracks[plan.most]!.model === 'identity' ? noise.tau : undefined
+            const motion = await colourMotion(o, frame, plan.pairs, stationary)
+            longestGpu = Math.max(longestGpu, o.stats.longestGpu)
+            if (!motion) {
+              return out('still', 'the sampled colours show too little motion', details)
+            }
+          }
           return out('moved', done.reason, { ...details, lead, kind: kind!, moved: { tracks, lead, tau: noise.tau, kind: kind! } })
         } finally {
+          ms.order = performance.now() - t0
           tally(o.stats)
           // (speed-ev) one evidence a shot: its longest submit and those over twice the aim are the shot's own
           add('order', o.stats, [...CARD, 'bands', 'over', 'longestGpu', 'long'])

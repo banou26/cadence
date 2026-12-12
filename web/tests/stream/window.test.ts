@@ -42,7 +42,7 @@ describe('the rolling stream', () => {
   it('places each interpolated frame over the source picture whose timing it keeps', () => {
     const s = windowOf(track, 0)
     append(s, [...group(0, 49), ...group(49, 48)], true)
-    expect(s.steps).toEqual([1001 / 24000])
+    expect(s.steps[0]).toBe(1001 / 24000)
     for (let k = 0; k < 238; k++) {
       const { frame, from, to } = intervalOf(s, k)!
       expect(frame).toBe(Math.round(k * 2 / 5))
@@ -117,6 +117,18 @@ describe('the rolling stream', () => {
     for (const last of [sample(3), sample(5), sample(-1), { ...sample(4), time: 0.2 }]) {
       expect(() => append(windowOf(track, 0), [...group(0, 4), last], true)).toThrow()
     }
+  })
+
+  it.for([23.976, 24000 / 1001])('tracks %s through a full episode without switching rates or hiding a missing frame', (fps) => {
+    const s = windowOf(track, 0)
+    const block = (a: number) => group(a, 48).map((f, i) => ({ ...f, time: Math.round((a + i) * 1000 / fps) / 1000 }))
+    for (let n = 0; n < 34_560; n += 48) append(s, block(n))
+    expect(s.steps).toEqual([1 / fps])
+    expect(timeAt(s, 34_500)).toBe(Math.round(34_500 * 1000 / fps) / 1000)
+    const changed = structuredClone(s)
+    const other = fps === 23.976 ? 24000 / 1001 : 23.976
+    expect(() => append(changed, block(34_560).map((f, i) => ({ ...f, time: (34_560 + i) / other })), true)).toThrow(/continuous/)
+    expect(() => append(s, block(34_561), true)).toThrow(/continuous/)
   })
 
   it('keeps the previous group for pictures presented before an HEVC random access point', () => {

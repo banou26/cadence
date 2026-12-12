@@ -121,7 +121,8 @@ stops the worker, closes queued bitmaps, removes listeners and hides the canvas.
 ## Scope of this alpha
 
 - Clear 1920 by 1080 SDR video with square pixels, limited-range BT.709, 4:2:0 and a continuous 24 or
-  24000/1001 fps timeline. The output target is 60 or 60000/1001 fps respectively.
+  24000/1001 fps timeline. Decimal 23.976 timestamps are also supported. The target is 2.5 output
+  pictures per source frame, timed from the actual presentation timestamps.
 - Requires a working WebGPU adapter, worker rendering and a host that can play the original video.
   The built-in path uses WebCodecs for 8-bit H.264 when the decoded I420 planes are accessible.
 - For 8-bit H.264 when the browser returns RGB, or 8/10-bit HEVC, supply the optional decoder with

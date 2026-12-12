@@ -4,6 +4,10 @@
 /** a / b in lowest terms */
 export type Fraction = [number, number]
 
+/** Seconds per frame. Decimal 23.976 drifts about 1.4 ms from 24000/1001 over one episode.
+ * Both describe the same drawing cadence. The input timestamps must fit one clock throughout. */
+export const FILM_PERIODS = [1001 / 24000, 1 / 23.976] as const
+
 const gcd = (a: number, b: number): number => (b ? gcd(b, a % b) : Math.abs(a))
 
 /** fpsIn / fpsOut in lowest terms: source frames an output (2 / 5 from 24000/1001 to 60000/1001). */

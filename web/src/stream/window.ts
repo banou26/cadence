@@ -1,6 +1,7 @@
 import type { Feed } from '../source/decode.ts'
 import type { Sample, VideoTrack } from './mp4.ts'
 
+import { FILM_PERIODS } from '../record/timeline.ts'
 import { LEAD } from '../source/decode.ts'
 
 /** One closed decode group. Samples remain in decode order, times are in presentation order. */
@@ -19,7 +20,7 @@ export type Window = {
 export const MAX_BYTES = 96 * 1024 * 1024
 const MAX_GROUP = 24 * 20
 const KEEP = 24 * 90
-const PERIODS = [1001 / 24000, 1 / 24]
+const PERIODS = [...FILM_PERIODS, 1 / 24]
 
 /** Start a new window. A random access point reached by seeking need not start a new shot. */
 export const windowOf = (track: VideoTrack, from: number): Window =>

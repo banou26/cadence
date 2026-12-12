@@ -6,6 +6,7 @@ import { DEFAULT } from '../gate/policy.ts'
 import { H, W } from '../host.ts'
 import { avcCodec, plainOf } from '../play/mkv.ts'
 import { policyBack } from '../record/index.ts'
+import { FILM_PERIODS } from '../record/timeline.ts'
 
 /** The tab's measured record, separate from the entries supplied by the reference. Only shots
  * the tab judged to the end are added. Gaps keep their source timing. */
@@ -28,9 +29,12 @@ export const nativeRecord = (index: Index, name: string): Record | undefined => 
   const [p, q] = film.fpsIn
   if (!(p === 24 && q === 1 || p === 24000 && q === 1001)) return
   const seen = new Uint8Array(blocks.length)
+  const steps = (p === 24 ? [1 / 24] : FILM_PERIODS).map((seconds) => seconds * 1e9 / scale)
   for (const { time } of blocks) {
     const n = Math.round(time * scale * p / (q * 1e9))
-    if (!Number.isInteger(n) || n < 0 || n >= seen.length || seen[n] || Math.abs(time - n * q * 1e9 / (p * scale)) > 1) return
+    if (!Number.isInteger(n) || n < 0 || n >= seen.length || seen[n]) return
+    for (let i = steps.length - 1; i >= 0; i--) if (Math.abs(time - n * steps[i]!) > 1) steps.splice(i, 1)
+    if (!steps.length) return
     seen[n] = 1
   }
   return {

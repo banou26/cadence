@@ -59,6 +59,14 @@ describe('an empty record for analysis from the file', () => {
     expect(acceptsNative(earlier, 'avc1.640028', true)).toBe(false)
   })
 
+  it('recognises a complete decimal 23.976 fps index and rejects a later clock change', () => {
+    const x = { ...indexAt(23.976, 35_000), priv: file().priv }
+    const result = nativeRecord(x, 'movie.mkv')
+    expect(result?.fpsIn).toEqual([24000, 1001])
+    x.blocks[34_998]!.time = Math.round(34_998 * 1001 / 24)
+    expect(nativeRecord(x, 'movie.mkv')).toBeUndefined()
+  })
+
   it('leaves other codecs, sizes, rates and untrustworthy timestamps at source timing', () => {
     const x = file()
     for (const index of [file(25), file(30), { ...x, width: 1280 }, { ...x, height: 720 }, { ...x, codec: 'V_MPEGH/ISO/HEVC' },

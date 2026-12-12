@@ -1,0 +1,100 @@
+/// <reference types="node" />
+import type { Browser, Page } from 'playwright'
+
+import { strict as assert } from 'node:assert'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { resolve } from 'node:path'
+import { chromium } from 'playwright'
+
+const [root, clip] = process.argv.slice(2)
+if (!root || !clip) throw new Error('Pass the built example directory and the synthetic live.mkv from clip.py.')
+const cdp = process.env.CADENCE_RIG_CDP
+if (process.platform === 'linux' && !cdp) throw new Error('On Linux run the check through rig/run.sh.')
+
+// A module loaded from the built example, never an import of the source tree.
+const server = spawn(process.execPath, [resolve(root, 'start.mjs'), '0'], { stdio: ['ignore', 'pipe', 'inherit'] })
+const stopped = once(server, 'exit')
+let browser: Browser | undefined
+
+const check = async (page: Page, origin: string, fallback: boolean) => {
+  const errors: string[] = []
+  const files = new Set<string>()
+  page.on('pageerror', (e) => errors.push(e.message))
+  page.on('request', (request) => {
+    const url = new URL(request.url())
+    if (url.protocol === 'blob:' || url.protocol === 'data:') return
+    if (url.origin !== origin || /\.(json|mp4|mkv)$/i.test(url.pathname)) errors.push('Unexpected request to ' + url.pathname)
+    files.add(url.pathname)
+  })
+  if (fallback) await page.addInitScript(() => { Object.defineProperty(navigator, 'gpu', { value: null }) })
+  await page.goto(origin)
+  await page.locator('input[type=file]').first().setInputFiles(resolve(clip))
+  const video = page.locator('video').first()
+  const layer = page.locator('canvas[data-video-layer]')
+  await page.waitForFunction(() => (document.querySelector('video')?.readyState ?? 0) >= 2)
+  const play = () => video.evaluate(async (v: HTMLVideoElement) => { v.muted = true; await v.play() })
+  const source = await video.evaluate((v: HTMLVideoElement) => v.currentSrc)
+  await play()
+  if (fallback) {
+    await page.waitForFunction(() => (document.querySelector('video')?.currentTime ?? 0) > 2)
+    assert.match(await page.locator('.summary').innerText(), /WebGPU/)
+    assert.equal(await layer.isHidden(), true)
+    assert(![...files].some((f) => /cadence-video|\/worker-/.test(f)))
+  } else {
+    await page.waitForFunction(() => (document.querySelector('video')?.currentTime ?? 0) > 0.5)
+    const buffered = await video.evaluate((v: HTMLVideoElement) => v.buffered.end(v.buffered.length - 1))
+    assert(buffered < 41, 'Expected a seek outside the initial buffer.')
+    for (const [at, first] of [[41, 54.555], [1, 17.017]] as const) {
+      await video.evaluate((v: HTMLVideoElement, t) => { v.pause(); v.currentTime = t }, at)
+      await page.waitForFunction(() => {
+        const v = document.querySelector('video')
+        return v && !v.seeking && v.readyState >= 2
+      })
+      assert(await layer.isHidden())
+      await play()
+      await layer.waitFor({ state: 'visible', timeout: 25_000 })
+      const t = await video.evaluate((v: HTMLVideoElement) => v.currentTime)
+      assert(t >= first - 0.06 && t < first + 2, 'Unexpected presentation time ' + t)
+      const colours = await layer.evaluate((c: HTMLCanvasElement) => {
+        const row = document.createElement('canvas')
+        row.width = c.width
+        row.height = 1
+        const ctx = row.getContext('2d')!
+        ctx.drawImage(c, 0, -550)
+        return new Set(ctx.getImageData(0, 0, c.width, 1).data).size
+      })
+      assert(colours > 20, 'Empty overlay')
+      await page.getByRole('button', { name: 'Original', exact: true }).click()
+      assert(await layer.isHidden())
+      await page.getByRole('button', { name: at === 41 ? 'Strict' : 'Auto', exact: true }).click()
+      await layer.waitFor({ state: 'visible', timeout: 2000 })
+      assert(await video.evaluate((v: HTMLVideoElement, src) => !v.paused && v.currentSrc === src, source))
+      console.log('Seek', at, 'first checked picture at', t, 'distinct byte values in one row', colours)
+    }
+  }
+  const quality = await video.evaluate((v: HTMLVideoElement) => {
+    const q = v.getVideoPlaybackQuality()
+    return { dropped: q.droppedVideoFrames, total: q.totalVideoFrames }
+  })
+  assert.deepEqual(errors, [])
+  console.log(fallback ? 'Original' : 'Live', quality, [...files])
+}
+
+try {
+  const bytes = await Promise.race([once(server.stdout, 'data'), stopped, new Promise<never>((_, reject) => {
+    setTimeout(() => reject(new Error('Example server timed out.')), 10_000).unref()
+  })])
+  const address = String(bytes[0]).match(/http:\/\/127\.0\.0\.1:\d+/)?.[0]
+  if (!address) throw new Error('The example did not start.')
+  browser = cdp ? await chromium.connectOverCDP(cdp) : await chromium.launch({ channel: 'chromium', headless: true, args: ['--mute-audio'] })
+  const context = browser.contexts()[0] ?? await browser.newContext()
+  for (const fallback of [false, true]) {
+    const page = await context.newPage()
+    try { await check(page, address, fallback) } finally { await page.close() }
+  }
+} finally {
+  server.kill()
+  await stopped
+  await browser?.close()
+}

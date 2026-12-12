@@ -10,6 +10,7 @@
     "pack:lib": "npm run build:lib && npm pack ./library --ignore-scripts",
     "check": "vp check --no-fmt",
     "test": "vp test run --project unit",
+    "test:player": "node tests/stream/installed.ts",
     "test:gpu": "rig/run.sh vp test run --project gpu",
     "measure": "rig/run.sh node tools/measure.ts"
   },

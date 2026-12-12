@@ -87,4 +87,17 @@ cap=~/dev/agent/rigs/capped-run/capped.sh
 
 Set `CADENCE_OUT` to a fresh results directory for the GPU run. Set `CADENCE_VIDEO` to the reference video, `CADENCE_GOLDEN` to the reference arrays and `CADENCE_POLICY_GOLDEN` to the policy cases. Tests that need missing fixtures can be skipped. `CADENCE_HOLD` lists files that prevent a run, separated by `:`. The rig uses Chrome's normal WebGPU features unless `CADENCE_DEVELOPER=1` is set.
 
+To verify the actual installed packages, build the [example](../examples/media-player/README.md) and run
+the following from `web/`. Use the file path printed by the first command as `$clip`. On Linux run the
+last command through `rig/run.sh` inside the memory cap.
+
+```sh
+"$cap" -m 12 cadence-clip ../run tests/stream/clip.py
+"$cap" -m 12 cadence-installed npm run test:player -- ../examples/media-player "$clip"
+```
+
+The check opens the built app, supplies only the generated file, seeks beyond the initial buffer and back,
+checks the pictures and mode switches, and plays again without WebGPU. It rejects any request for video or
+analysis data. The checker knows when the synthetic pans start. The player has no access to those times.
+
 [tools/golden.py](tools/golden.py) and [tools/record.py](tools/record.py) generate the reference data outside git. Use `record --readings` with a default run and its per-shot policy files to make a switchable record. The `case` command takes `--fill own` for the thin edge strips and defaults to `neighbour` for older comparisons. [tools/oracle.ts](tools/oracle.ts) adds the stages each shot reached in that run. [NOTES.md](NOTES.md) records the measurements.

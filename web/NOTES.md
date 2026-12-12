@@ -5839,3 +5839,115 @@ them):
 - play2 (14:58 to 14:59, load 3.4 to 3.0): that case alone PASSED: convert, slack +165.8 ms of 1457.0 ms, cost 2.5 ms,
   late 0. The cause of play1's red is not shown: the shared card's load on the 5090's trial is the likely one (no
   product file of the play changed in this repair). No bound was touched.
+
+## The record's readings parsed and proven, the decided shots, the page's values (flags1 F2; f2, 2026-12-12, from 16:06 JST)
+
+Host code only, on the Mac, no card. The design: out/agents/flags1/design.md, step F2 (A1, A2, A3, A4's setting.ts). Nothing
+a viewer sees changed: the player and the page are F3. Scratch: out/agents/f2/ (instants.ts, measure.ts, mutants.py).
+
+THE RECORD'S NEW FIELDS, AS BUILT (src/record/index.ts; F1 writes them; JSON, version 1 unchanged, every field optional,
+so an older tab refuses a new record with "unknown field"):
+- top level `attempts`: an integer, the count of attempted shots. It must equal the shots that carry readings.
+- `moved.readings` on a moved shot; in a record with `attempts` EVERY moved shot carries it.
+- `tried` on a shot that is not moved: `{tau, tracks, lead, readings}`, tau, tracks and lead as `moved` has them (tau in
+  [0, 1], tracks of 9 doubles a frame or the identity, a lead that moves). A moved shot with `tried` is refused.
+- `readings` = `{tau, outputs, changes}`: `tau` the seam's noise in CODES or null (as the policy file's level-free
+  `tau`); `outputs` exactly one per output of the shot, in order; `changes` a list (write `[]` for the file's None) of
+  `[m, judged, taken back]`, integers, as the file's `changes`.
+- each output is `[counts]`, `[counts, bare]` or `[counts, bare, pieces]`: `counts` = `[made up, moved, blob, stuck blob,
+  torn blob, carried blob, border blob]` (7 numbers) between source frames, `0` at a whole instant; `bare` = `[most,
+  count, depth]` (3 integers, depth the BLOCK's own, not `deepest`) or `0`; `pieces` = a list of `[side 0 to 3, depth,
+  reading or null, mismatch]`. F1 may drop by A2's rule (bare only when most > 15; pieces only when reading > 1.0 and
+  mismatch > tau); a record with every piece parses too.
+- a record with readings names its `policy` (else refused).
+- REFUSED IN PLAIN WORDS (each held by a test): an unknown or missing field; the outputs not the shot's count; counts
+  not 7 numbers or 0; bare not 3 integers or 0; a piece not 4 or a side not 0 to 3; pieces not a list; 1 to 3 readings
+  an output; counts at a whole instant or none between; a change not three integers, closing at no output (as
+  policy-real.ts:56-61), or two closing at one output; `attempts` not a count or not the shots with readings ("the
+  record counts 2 attempts where 1 shot carries readings"); readings with no `attempts`; a moved shot with none.
+- THE SELF-CHECK (`selfCheck`, run by `parse` unless its second argument is false): decide under `policyOf(policy)` on
+  every attempt gives the record's verdict and, on a moved shot, exactly its held k list (the words are not compared).
+  Its words: `record: its readings do not give its decision at shot N: <moved where the record has repeat | the readings
+  hold output k, the record does not | the record holds output k, the readings do not>`; say.ts turns them into the
+  page's sentence as before.
+- A RECORD THE READINGS CANNOT DECIDE AGAIN (`undecidable`): no readings (`it carries no readings`), `fill` neighbour,
+  `ends` true, `held_run` under 10^9. It is parsed, but its readings are neither checked nor read (`attemptOf` gives
+  undefined): it plays its own decisions.
+- THE HELPER FOR F1: `node web/tools/selfcheck.ts <record.json>...` (`-` reads standard input). One line a failure
+  (`<file>: <words>`, also `<file>: not checked: <why>` for a record the setting cannot decide again, and any parse
+  refusal), one line a file that passes (`<file>: 11 attempts, 9 moved, 58 held: each gives its decision`); exit 1 on
+  any failure.
+
+setting.ts's EXPORTS (src/play/setting.ts, pure; F3 calls them):
+- `Value` = 'skip' | 'whole' | 'keep' | 'none' | 'record' | 'each'; `WORDS` the select's labels in its order ("Skip wrong
+  frames (recommended)" first, keep "Converted wherever it can be, wrong frames shown").
+- `Values` = `{value, acts, deep, fallback: boolean}`; `START` (skip, the six at skip, 8, on); `stored(values)` the one
+  localStorage text; `loaded(text)` back, anything invalid (no text, not JSON, a field missing or unknown, an act not
+  keep/skip/shot, deep not an integer 1 to 32, fallback not a boolean, so a stored Policy with null) gives START.
+- MY CHOICE, FOR THE LEAD: the panel is its own value, `each` ("Each check"). skip, keep and whole are fixed (DEFAULT;
+  every check keep, no fallback; whole at 8 px); the panel's acts, depth and fallback are read under `each` only. F3's
+  panel shows a preset's acts and turns the value to `each` when one is changed. `?setting=` may take `each` too.
+- `settingOf(record, values)`: `{kind: 'policy', policy}` (skip, keep, each, record: `policyOf(record.policy)`),
+  `{kind: 'whole'}`, `{kind: 'none'}`, or `{kind: 'own'}` for a greyed record under any value but none.
+- `decideShot(attempt, policy | 'whole')` -> `{verdict, why, held, fell}`: a fault under a policy that holds nothing is
+  refused `refused: the output at <t>: <fault>`, never a throw; `whole` is `shot` on every check (8 px, the fault rule
+  too), then every check at skip with no fallback must hold nothing, else `refused: <n outputs | an output> a check finds
+  wrong, the first: <words>`.
+- `decidedShots(record, values)` -> `{shots, numbers?}`: Shot[] for qshotOf. An attempt that converts is `{frames,
+  first, outputs, verdict: 'moved', moved: {tau, tracks, lead, held}}` (from `tried` when the record refused it; held
+  always a list, `{k, t, why}`); one that does not is `{frames, first, outputs, verdict: 'repeat', why}`; under none a
+  moved shot is `repeat` with why `no conversion`; a shot not attempted is the record's own object. A greyed record:
+  `{shots: record.shots}`, no numbers. `numbers` = `{tried, converted, skipped, fellBack, shown?}`, `shown` (wrong frames
+  shown: the outputs every check at skip, no fallback, the same depth, would hold in the converted shots and the setting
+  does not) only when a check is at keep.
+- `greyedWhy(record)`; `choicesOf(record)`: greyed `['record', 'none']`, else `['skip', 'whole', 'keep', 'none',
+  ('record' only when the policy is neither DEFAULT nor every check keep), 'each']`.
+- `settingLine(record, values, numbers?)`: `setting: skip wrong frames: shots converted 241 of 283 tried, outputs skipped
+  915, original by the setting 20`, then `, wrong frames shown N` when a check is at keep, then ` (not the record's own)`
+  when what plays is not the record's policy; `setting: the record's own` for a greyed record; `setting: no conversion`.
+  The words of `each` are policyLine's.
+- From src/record/index.ts: `policyOf`, `attemptOf(record, shot)` -> `{count, tau, inputs}`, `inputsOf`, `selfCheck`,
+  `undecidable`, the types `Reading`, `Readings`, `Tried`.
+
+THE NUMBERS (tests/play/setting.test.ts on CADENCE_POLICY_GOLDEN: the 283 files packed by A2's rule into one record a run,
+tests/readings.ts; every file's instants equal the timeline's to the bit, 283 of 283, out/agents/f2/instants.ts):
+| page value | converted of 283 | skipped | by the fallback | wrong frames shown |
+|---|---|---|---|---|
+| skip | 241 | 915 | 20 | |
+| whole | 179 | 0 | 0 | |
+| keep | 266 | 0 | 0 | 2,573 |
+| each, every check shot | 181 | 0 | 0 | |
+| none | 0 | 0 | 0 | |
+The design's counts, each one. The self-check passes on the seven records at parse (241 moved, 915 held, as the files);
+decide on the packed readings gives each file's verdict and its 2,585 held outputs with their words; the packed and the
+full inputs decide alike (verdict, words, stop, scores, held with words, rows by instant) under TODAY and the 10
+policies of policies.json on all 283, and on 2,000 random (policy, attempt) pairs (acts at random, depth 1 to 32, the
+share Infinity, 0.5 or random, drag_everywhere 30%). The design's STOP (a pruned input that decides otherwise) did not
+fire. With the fallback off stored and loaded, no shot falls back (20 with it on).
+- SIZES (out/agents/f2/measure.ts): the readings of the 283, as JS writes JSON, 2,015,009 bytes (30.9 an output, 7,120 an
+  attempt, gzip 518,615); the design's 2,134,555 is Python's JSON (it writes 0.0 for 0), which F1 writes. The seven
+  records with made-up tracks 87,046 (1898) to 866,748 bytes (1899).
+- TIME (node 26, the Mac): `selfCheck` on the 283 130 to 195 ms over 5 runs; `parse` of the seven records with the check
+  186 to 285 ms; the helper on the seven files 0.75 s with node's start.
+
+TESTS. tests/record.test.ts (8 new: the old records ep, tb, ep-default unchanged; readings and tried through JSON; the
+reader; the self-check; its refusals; the greyed records; every malformed field; the helper by a child node).
+tests/play/setting.test.ts (8 by hand, 7 on the golden). tests/readings.ts: the golden's packer (A2's rule) and a
+hand record from record-tb.json (its 12 held outputs as 11 bare blocks and a seam piece, shot 0 tried and refused).
+Red first: both files red before the code (no setting.ts; `unknown field attempts`). 20 mutants, each red, each file
+restored from HEAD (out/agents/f2/mutants.py): the self-check off, verdict only, no pieces, torn and carried swapped,
+the pair swapped, the attempts not counted, held_run not greyed, tried not an attempt, two changes at one output; whole
+as plain shot, no fault rule, the fallback loaded on, the panel always falling back, a converted tried from moved,
+keep falling back, `record` never listed, shown not counted, a greyed record decided, shown counting the setting's own
+skips, any depth loaded. At first the swap was red only through the golden and shown counting the setting's own skips
+was green: a hand case for each was added, and both are red now without the golden.
+RUNS (Mac, 16:30 JST): `npm run check` clean (191 files); the unit project 987 passed, 54 skipped (971 and 47 before);
+tests/gate with CADENCE_GOLDEN=out/agents/rows1-golden and CADENCE_POLICY_GOLDEN 1,672 passed, 1 skipped (as before);
+tests/record.test.ts and tests/play/setting.test.ts with CADENCE_POLICY_GOLDEN 41 passed.
+
+NOT PROVEN. No record F1 writes exists yet: the records here are built from the policy files in the tests, with made-up
+tracks, and a real one through parse, the self-check and qshotOf is F3's test. Python's JSON of the same readings is
+not read by any test (the numbers' text differs, 0.0 against 0). The self-check compares the held k lists, not the
+words. `whole` is proven only by its definition and the counts; no reference run under it can exist. A fault is held
+only by hand inputs (no reading carries one until E6). The switch, the counts from a switch and the page's words in
+place are F3's.

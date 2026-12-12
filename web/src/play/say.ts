@@ -1,6 +1,10 @@
 /** What the owner's page says a person when it cannot go on (band1): one plain sentence, what happened and what to do,
  * never a stack. The workers post their errors as messages; `sayOf` turns each into its sentence. */
 
+import type { Record } from '../record/index.ts'
+
+import { policyLine } from '../record/index.ts'
+
 /** The browser has no WebGPU (Firefox on Linux by default) or gives no adapter: the page starts nothing. */
 export const NO_WEBGPU = 'This browser has no WebGPU here, so the page cannot convert the video: open it in Chrome or Edge.'
 export const NO_ADAPTER = 'This browser gives the page no graphics adapter (WebGPU is turned off or the GPU is blocked), so it cannot convert the video: open it in Chrome or Edge with hardware acceleration on.'
@@ -46,3 +50,9 @@ export const endedLine = (why: string) =>
  * the tab's own linking stays off for it. */
 export const exactLine = (exact: { why?: string, ran?: boolean } | undefined): string =>
   exact?.why === undefined ? '' : `the card's arithmetic check ${exact.ran === false ? 'could not run' : 'failed'}, so the tab's own linking stays off (${exact.why}); `
+
+/** (held1) The page's words about the record a film plays from: whose decisions they are and, for a reference's run of
+ * 11 Dec on, the policy it was made under (`policyLine`); with the analyst, of the reference's analysis it reads. Empty
+ * for a record that says neither (the tab's own, a reference's run of before 11 Dec). */
+export const recordLine = (r: Pick<Record, 'made' | 'policy'> | undefined, oracle = false): string =>
+  r?.policy === undefined ? '' : `${oracle ? 'the reference\'s analysis' : 'record'}: run ${r.made.run}, made under the policy ${policyLine(r.policy)}; `

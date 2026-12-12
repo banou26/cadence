@@ -1,7 +1,12 @@
+/// <reference types="node" />
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vite-plus/test'
 
 import { endedWith } from '../../src/analyse/weak.ts'
-import { endedLine, exactLine, NO_ADAPTER, NO_WEBGPU, sayOf, shadowAsked, webgpuMissing } from '../../src/play/say.ts'
+import { endedLine, exactLine, NO_ADAPTER, NO_WEBGPU, recordLine, sayOf, shadowAsked, webgpuMissing } from '../../src/play/say.ts'
+import { parse } from '../../src/record/index.ts'
+import { recordText } from '../cases.ts'
 
 // What the owner's page says a person when it cannot go on (src/play/say.ts, band1): one plain sentence, no stack.
 
@@ -77,5 +82,15 @@ describe('the analyst\'s end with the shadow on, as the page says it', () => {
     expect(endedLine(endedWith(speed, true))).toMatch(/^analysis: off, the tab's own analysis \(shadow\) is too slow here/)
     expect(endedLine(endedWith(speed, false))).toBe('analysis: off, this GPU is too slow')
     expect(endedLine(endedWith('the seeds cost 50.0 ms a frame on the GPU\'s clock, a frame lasts 41.7', true))).toBe('analysis: off, this GPU is too slow')
+  })
+})
+
+describe('the page\'s words about the record (held1)', () => {
+  it('names the run and the policy of a reference\'s record of 11 Dec on, and says nothing of one before', () => {
+    const tb = parse(readFileSync(join(import.meta.dirname, '..', 'golden', 'record-tb.json'), 'utf8'))
+    expect(recordLine(tb)).toBe('record: run 1905-20261212-1012-tongari-boushi-no-atelier-01-1209-land-ge-default, made under the policy every check skip, the edge from 8 px, the original past 50% held; ')
+    expect(recordLine(tb, true)).toMatch(/^the reference's analysis: run 1905-/)
+    expect(recordLine(parse(recordText('ep')))).toBe('')
+    expect(recordLine(undefined)).toBe('')
   })
 })

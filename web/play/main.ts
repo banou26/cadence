@@ -2,7 +2,7 @@ import type { In as AIn, Out as AOut } from '../src/analyse/worker.ts'
 import type { In, Out } from '../src/play/worker.ts'
 
 import { choose } from '../src/play/choose.ts'
-import { endedLine, exactLine, sayOf, shadowAsked, webgpuMissing } from '../src/play/say.ts'
+import { endedLine, exactLine, recordLine, sayOf, shadowAsked, webgpuMissing } from '../src/play/say.ts'
 import { soundFor } from '../src/play/speaker.ts'
 import { parse } from '../src/record/index.ts'
 
@@ -50,6 +50,8 @@ let muted = false
 let plainWhy: string | undefined
 // the .json files given and not used, and why
 let unused = ''
+// whose decisions the film plays from, and the policy they were made under
+let recordSays = ''
 let refCuts: number[] = []
 let frameMs = 1001 / 24
 
@@ -81,6 +83,8 @@ const start = async (files: File[]) => {
   if (missing) return void (say.textContent = missing)
   unused = choice.unused.map((u) => `${u}; `).join('')
   plainWhy = choice.plain
+  // (a record that cannot be read is said by the player's worker, in its sentence)
+  try { recordSays = oracle ? recordLine(parse(oracle), true) : record ? recordLine(parse(record)) : '' } catch { recordSays = '' }
   refCuts = oracle ? parse(oracle).shots.map((x) => x.frames[0]) : []
   frameMs = oracle ? (1000 * parse(oracle).fpsIn[1]) / parse(oracle).fpsIn[0] : frameMs
   drop.hidden = true
@@ -154,9 +158,9 @@ const start = async (files: File[]) => {
       // lasts two or three outputs), or the display, refreshing slower than the outputs come, passed it
       numbers.textContent = `${s.buffering ? 'buffering - ' : ''}outputs due ${s.due}: on the screen ${tt.shown + tt.between} (${tt.between} between refreshes), ` +
         `passed by the display ${tt.passed} (it refreshes ${Math.round(s.refresh.hz)} times a second), late ${tt.late} (latest ${Math.round(tt.latest)} ms), ` +
-        `shots converted ${s.converted.length}, fallen back ${s.fellBack.length}${s.fellBack.length ? ` (${s.fellBack.map((f) => `${f.shot}: ${f.why}`).join(', ')})` : ''}, ` +
+        `shots converted ${s.converted.length} (outputs held ${tt.held}), fallen back ${s.fellBack.length}${s.fellBack.length ? ` (${s.fellBack.map((f) => `${f.shot}: ${f.why}`).join(', ')})` : ''}, ` +
         `unreadable ${tt.unreadable}, loop ${s.loop} ms of 41.7 (${Math.round(s.share * 100)}%)${restarts ? `, GPU lost and started again ${restarts}` : ''}; ` +
-        `${unused}${plainWhy ? `${plainWhy}; ` : analysisText(oracle !== undefined)}${soundText(s)}`
+        `${unused}${recordSays}${plainWhy ? `${plainWhy}; ` : analysisText(oracle !== undefined)}${soundText(s)}`
     }
   }
   // the player tells the analyst itself when to hold, on a channel between the two workers (src/analyse/yield.ts)

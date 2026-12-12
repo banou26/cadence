@@ -405,11 +405,11 @@ export const drawer = async (g: Gpu, canvas: HTMLCanvasElement | OffscreenCanvas
     layout: 'auto', vertex: { module, entryPoint: 'vertex' }, fragment: { module, entryPoint: 'fragment', targets: [{ format }] },
     primitive: { topology: 'triangle-list' },
   })
-  const view = device.createBuffer({ size: 16, usage: UNIFORM | COPY_DST })
-  const show = (codes: GPUBuffer, x0 = 0, y0 = 0) => {
+  const view = device.createBuffer({ size: 32, usage: UNIFORM | COPY_DST })
+  const show = (codes: GPUBuffer, x0 = 0, y0 = 0, colour: 'bt709' | 'bt601' | 'bt601-truncated' = 'bt709') => {
     // Firefox 161 clears the WebGPU configuration when an OffscreenCanvas transfers an ImageBitmap.
     if (context.getConfiguration?.() === null) configure()
-    device.queue.writeBuffer(view, 0, new Uint32Array([W, H, x0, y0]))
+    device.queue.writeBuffer(view, 0, new Uint32Array([W, H, x0, y0, colour === 'bt601' ? 1 : colour === 'bt601-truncated' ? 2 : 0]))
     const encoder = device.createCommandEncoder()
     const pass = encoder.beginRenderPass({ colorAttachments: [{ view: context.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1] }] })
     pass.setPipeline(pipe)

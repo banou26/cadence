@@ -228,6 +228,49 @@ describe('Cadence attached to a host player', () => {
     expect(r.tick(30.6)).toBe(false)
   })
 
+  it('keeps the presentation origin for a seek but never for a different initialization segment', () => {
+    const r = rig()
+    r.start()
+    r.workers[0]!.onmessage({ data: { type: 'origin', time: 0.059 } })
+    r.c.onOutput({ type: 'run', from: 22, pts: -10 })
+    expect(r.inputs()[0]).toMatchObject({ type: 'start', zero: 0.059 })
+    expect(r.events).toEqual([])
+    r.start()
+    expect(r.inputs()[0]).not.toHaveProperty('zero')
+    r.c.destroy()
+  })
+
+  it('compares the displayed video only for the active run and forgets the result on a new source', () => {
+    const r = rig()
+    const drawImage = vi.fn()
+    const codes = Array.from({ length: 12 }, (_, i) => [i, 130, 88, 168]).flat()
+    const data = Uint8ClampedArray.from(codes, (_, i) => [197, 116, 52, 255][i % 4]!)
+    vi.stubGlobal('OffscreenCanvas', function () {
+      return { getContext: () => ({ drawImage, getImageData: () => ({ data }) }) }
+    })
+    const sample = (time: number, run: number) => r.workers[run]!.onmessage({ data: {
+      type: 'swatch', time, depth: 8, width: 12, height: 1, codes: Uint16Array.from(codes),
+    } })
+    r.start()
+    sample(1, 0)
+    r.c.onOutput({ type: 'run', from: 30, pts: -10 })
+    sample(30, 0)
+    expect(r.present(30, 100)).toBe(false)
+    for (const t of [31, 32]) {
+      sample(t, 1)
+      expect(r.present(t, t * 1000)).toBe(true)
+    }
+    expect(drawImage).toHaveBeenCalledTimes(2)
+    expect(r.c.stats().displayColour).toBe('bt601')
+    expect(r.events).toEqual([])
+    r.c.onOutput({ type: 'run', from: 20, pts: -10 })
+    expect(r.inputs().at(-1)).toMatchObject({ type: 'clock', colour: 'bt601' })
+    r.start()
+    expect(r.c.stats().displayColour).toBeUndefined()
+    expect(r.inputs().at(-1)).toMatchObject({ type: 'clock', colour: undefined })
+    r.c.destroy()
+  })
+
   it('fails open without WebGPU and after a worker error', () => {
     const a = rig(false)
     a.start()

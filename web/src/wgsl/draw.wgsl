@@ -1,7 +1,7 @@
 // The codes of an output onto a canvas: one triangle over the canvas, each fragment the code of its pixel as c / 255
 // (the canvas is configured srgb, opaque, at the frame's size: the compositor shows every code unchanged, spec 5.5).
 
-struct View { width: u32, height: u32, x0: u32, y0: u32 }
+struct View { width: u32, height: u32, x0: u32, y0: u32, colour: u32 }
 
 @group(0) @binding(0) var<storage, read> codes: array<u32>;
 @group(0) @binding(1) var<uniform> view: View;
@@ -18,5 +18,15 @@ fn fragment(@builtin(position) at: vec4f) -> @location(0) vec4f {
   let x = u32(at.x) + view.x0;
   let y = u32(at.y) + view.y0;
   let c = codes[y * view.width + x];
-  return vec4f(f32(c & 255u), f32((c >> 8u) & 255u), f32((c >> 16u) & 255u), 255.0) / 255.0;
+  let rgb = vec3f(f32(c & 255u), f32((c >> 8u) & 255u), f32((c >> 16u) & 255u)) / 255.0;
+  if (view.colour == 0u) { return vec4f(rgb, 1.0); }
+
+  // Only when the video surface has demonstrated a different conversion. The 10-bit offsets are
+  // the measured low bits (source/host.ts), in the opposite direction from the reader's repair.
+  let luma = dot(rgb, vec3f(0.2126, 0.7152, 0.0722));
+  var p = vec3f(luma, (rgb.b - luma) / 1.8556, (rgb.r - luma) / 1.5748);
+  if (view.colour == 2u) { p -= vec3f(0.40 / 219.0, 0.51 / 224.0, 0.49 / 224.0); }
+  let r = p.x + 1.402 * p.z;
+  let b = p.x + 1.772 * p.y;
+  return vec4f(r, (p.x - 0.299 * r - 0.114 * b) / 0.587, b, 1.0);
 }

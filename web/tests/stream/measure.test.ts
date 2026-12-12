@@ -6,12 +6,14 @@ import type { VideoTrack } from '../../src/stream/mp4.ts'
 
 import { beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import { measureOn } from '../../src/stream/measure.ts'
+import { instantsOf } from '../../src/record/timeline.ts'
 import { append, windowOf } from '../../src/stream/window.ts'
 
 const state = vi.hoisted(() => ({
   exact: true, native: true, open: true, live: 0, fail: false, cuts: new Set<number>(),
   checked: [] as number[][], partial: false, end: 'judged', due: true,
   readers: [] as boolean[], timing: [] as unknown[],
+  instants: [] as number[][],
 }))
 vi.mock('../../src/source/decode.ts', () => ({ I420_BYTES: 8, LEAD: 48 }))
 vi.mock('../../src/link/exact.ts', () => ({ exactOf: async () => ({ exact: state.exact }) }))
@@ -65,6 +67,7 @@ vi.mock('../../src/analyse/shadow.ts', () => ({
     judge: async (a: number, b: number, offset: number, _s: unknown, _active: unknown, kept: string, ask: GateAsk) => {
       state.readers.push(!!feed.planes)
       state.timing.push(options.timing)
+      state.instants.push([...ask.instants])
       const { span } = ask
       state.checked.push([a, b, offset])
       expect(kept).toBe('float32')
@@ -93,6 +96,7 @@ const setup = async (from = 0) => {
 beforeEach(() => {
   state.readers = []
   state.timing = []
+  state.instants = []
   Object.assign(state, { exact: true, native: true, partial: false, due: true, open: true, end: 'judged', fail: false, live: 0, checked: [], cuts: new Set() })
 })
 
@@ -127,6 +131,19 @@ describe('a fresh analysis of the player’s stream', () => {
     expect(state.checked).toEqual([[8, 15, -0]])
     await reader.destroy()
     expect(state.live).toBe(0)
+  })
+
+  it('measures identical instants when the remuxer seeks to a preceding odd frame', async () => {
+    const { s, reader, decisions } = await setup(3)
+    state.cuts.add(7)
+    s.zero = 0.059
+    append(s, group(65, 80).map((x) => ({ ...x, time: x.time + s.zero! })), true)
+    await reader.scan(s.groups[0]!)
+    const shot = decisions[1]!.shot!
+    expect(shot.frames).toEqual([7, 79])
+    expect(shot.first).toBe(179)
+    expect(state.instants).toEqual([instantsOf(72, 179, shot.outputs, [2, 5])])
+    await reader.destroy()
   })
 
   it('releases a long shot as soon as it exceeds the limit and keeps the next shot intact', async () => {

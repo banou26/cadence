@@ -95,6 +95,8 @@ Call `destroy()` on the returned handle when the source is replaced or the playe
 copies what it keeps. It never transfers or mutates your buffers. The input order is `init`, then `run`
 with the MediaSource timestamp offset and seek position in seconds, followed by complete fragmented MP4
 appends and `end`. Each remuxer seek starts a fresh `run`. A plain video URL alone cannot supply these events.
+Attach before the initial fragments when possible. Cadence remembers the first video timestamp across
+seeks to keep the same drawing timing. A new initialization segment clears this information.
 
 ## Control the display
 
@@ -111,6 +113,11 @@ counts flagged outputs in those shots. `received` counts active pictures deliver
 counts transfers to the visible canvas, `queued` counts waiting pictures, `expired` counts late or excess
 pictures and `discarded` counts interruptions such as a seek. The browser's compositor and display can
 still skip a refresh. Use `video.getVideoPlaybackQuality()` separately for the source video's dropped frames.
+
+To match the overlay to the host player, Cadence can sample up to eight 64 by 36 images from the playing
+video per run. Only matching presentation times are compared. The samples stay in memory and are discarded
+after comparison. `displayColour` reports the selected display conversion (`bt709`, `bt601` or
+`bt601-truncated`) once available. The default is BT.709. The motion checks always use the source planes.
 
 `onEvent` reports `ready` with the decoder, `shot` with the interval in seconds and default decision,
 or `original` with a fallback reason. A positive decision can refer to a future shot. For each shot

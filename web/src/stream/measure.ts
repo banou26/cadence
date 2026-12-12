@@ -16,7 +16,7 @@ import { scout } from '../scout/index.ts'
 import { I420_BYTES } from '../source/decode.ts'
 import { frameSource } from '../source/index.ts'
 import { planeWindow } from './planes.ts'
-import { feedOf, timeAt } from './window.ts'
+import { feedOf, frameOffset, timeAt } from './window.ts'
 
 export type Decision = {
   first: number, last: number, reason: string, shot?: Shot
@@ -26,6 +26,7 @@ type Hooks = {
   active: () => boolean,
   due: (start: number) => boolean,
   yield: () => Promise<void> | undefined,
+  sample?: (pts: number, bytes: Uint8Array) => void,
   decision: (result: Decision) => void,
 }
 
@@ -68,8 +69,9 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     })
     try {
       const step: [number, number] = [2, 5]
-      const span = { frames: [a, b] as [number, number], ...outputsIn(a, b, stream.next, step) }
-      const instants = instantsOf(a, span.first, span.outputs, step)
+      const offset = frameOffset(stream)
+      const span = { frames: [a, b] as [number, number], ...outputsIn(a + offset, b + offset, stream.next + offset, step) }
+      const instants = instantsOf(a + offset, span.first, span.outputs, step)
       // The scout's frames are gone. At most one shot of float32 luma is alive and it is released before
       // allocating the gate, so the gate never needs to evict another shot to make room.
       const j = await sh.judge(a, b, -source.base, s, wanted, 'float32', {
@@ -104,12 +106,16 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     if (next !== group.first) {
       release()
       next = group.first
-      find.restart(next, next === 0 && stream.fromStart && Math.abs(group.times[0]!) < 0.1)
+      find.restart(next, next === 0 && stream.fromStart)
     }
     let pending: Promise<Verdict>[] = []
     const src = await frameSource(g, source.feed, {
       native: true, gate: hooks.yield,
-      into: (n, bytes) => saved.put(n + source.base, bytes),
+      into: (n, bytes) => {
+        saved.put(n + source.base, bytes)
+        const time = timeAt(stream, n + source.base)
+        if (time !== undefined) hooks.sample?.(time, bytes)
+      },
       onCard: (n, buffer, kind) => {
         if (n + source.base !== next || !kind.native || (kind.depth ?? 8) !== (stream.track.depth ?? 8)) {
           throw new Error('The decoder did not supply consecutive native frames of the expected depth.')

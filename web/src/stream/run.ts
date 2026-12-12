@@ -1,6 +1,6 @@
 import type { Gpu } from '../device.ts'
 import type { Shot } from '../record/index.ts'
-import type { Clock, Input, Output } from './messages.ts'
+import type { Clock, DisplayColour, Input, Output } from './messages.ts'
 import type { Window } from './window.ts'
 import type { Portable } from './decoder.ts'
 import type { Pictures } from './planes.ts'
@@ -13,11 +13,12 @@ import { decoderFrom, packetReaders } from './decoder.ts'
 import { measureOn } from './measure.ts'
 import { videoSamples, videoTrack } from './mp4.ts'
 import { paintOn } from './paint.ts'
+import { swatchOf } from './swatches.ts'
 import { append, feedOf, intervalOf, ready, scanEnd, timeAt, windowOf } from './window.ts'
 
 type Painter = Awaited<ReturnType<typeof paintOn>>
 type Plan = { shot: Shot, start: number, end: number, pixels?: Pictures }
-type Current = { plan: Plan, epoch: number, k: number, source: NonNullable<Awaited<ReturnType<Painter['begin']>>> }
+type Current = { plan: Plan, epoch: number, k: number, colour?: DisplayColour, source: NonNullable<Awaited<ReturnType<Painter['begin']>>> }
 
 /** Find the first output whose time has not passed, without replaying a shot from its beginning after a seek. */
 export const firstDue = (s: Window, shot: Shot, time: number) => {
@@ -40,6 +41,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
   let clock: Clock = { type: 'clock', epoch: 0, time: 0, playing: false, rate: 1, mode: 'auto' }
   let analyst: Awaited<ReturnType<typeof measureOn>> | undefined
   let scanning: Gpu | undefined
+  let sampleAt = 0
   let ahead: ReturnType<typeof decodeAhead> | undefined
   let painter: Painter | undefined
   let current: Current | undefined
@@ -119,7 +121,8 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         if (!slot || slot.from > clock.time + 0.3 * Math.min(1, clock.rate)) break
         current.k++
         if (slot.to <= clock.time) continue
-        const picture = await current.source.draw(k)
+        current.colour ??= clock.colour ?? 'bt709'
+        const picture = await current.source.draw(k, current.colour)
         if (!picture) continue
         if (closed || clock.epoch !== epoch || picture.to <= clock.time) picture.image.close()
         else post({
@@ -151,6 +154,12 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         active: () => !closed,
         due: (start) => !clock.playing || start > clock.time,
         yield: () => urgent,
+        sample: (time, bytes) => {
+          if (closed || clock.colour || time < sampleAt || time < clock.time + 0.1) return
+          sampleAt = time + 0.35
+          const sample = swatchOf(time, bytes, s.track.depth ?? 8)
+          if (sample) post(sample, [sample.codes.buffer])
+        },
         decision: (d) => {
           const start = timeAt(s, d.first), last = timeAt(s, d.last)
           if (closed || start === undefined || last === undefined) return
@@ -200,14 +209,16 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         if (stream) throw new Error('A new run needs a new worker.')
         offset = message.pts
         decoderUrl = message.decoderUrl
-        stream = windowOf(videoTrack(message.init), message.from)
+        stream = windowOf(videoTrack(message.init), message.from, message.zero)
       } else if (message.type === 'clock') {
         clock = message
         render()
       } else if (stream) {
         const bytes = message.type === 'fragment' ? message.data.byteLength : 0
         const samples = message.type === 'fragment' ? videoSamples(stream.track, message.data, offset) : []
+        const starting = stream.origin === undefined
         append(stream, samples, message.type === 'end')
+        if (starting && stream.fromStart && stream.origin !== undefined) post({ type: 'origin', time: stream.origin })
         while (plans.length && plans[0]!.shot.frames[0] < (stream.groups[0]?.first ?? stream.next)) plans.shift()
         if (bytes) post({ type: 'received', bytes })
         analyse()

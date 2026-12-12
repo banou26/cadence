@@ -1,3 +1,9 @@
+/** The conversion performed by the host's actual video surface. The measurements and the gate always use
+ * the original planes and the reference matrix. This choice affects only the final display pass. */
+export type DisplayColour = 'bt709' | 'bt601' | 'bt601-truncated'
+
+export type Swatch = { type: 'swatch', time: number, depth: 8 | 10, width: number, height: number, codes: Uint16Array<ArrayBuffer> }
+
 /** The parts of @banou/media-player's PlaybackOutput used by Cadence. Buffers always belong to the caller. */
 export type PlaybackOutput =
   | { type: 'init', data: ArrayBuffer }
@@ -20,9 +26,9 @@ export type CadenceEvent =
  * for comparison while showing only the host video. */
 export type CadenceMode = 'auto' | 'strict' | 'original'
 
-export type Clock = { type: 'clock', epoch: number, time: number, playing: boolean, rate: number, mode: CadenceMode }
+export type Clock = { type: 'clock', epoch: number, time: number, playing: boolean, rate: number, mode: CadenceMode, colour?: DisplayColour }
 export type Input =
-  | { type: 'start', init: ArrayBuffer, pts: number, from: number, decoderUrl?: string }
+  | { type: 'start', init: ArrayBuffer, pts: number, from: number, zero?: number, decoderUrl?: string }
   | { type: 'fragment', data: ArrayBuffer }
   | { type: 'end' }
   | Clock
@@ -34,4 +40,4 @@ export type Picture = {
   /** The unpredicted media clock must have reached the start of this uninterrupted run of checked pictures. */
   notBefore: number
 }
-export type Output = CadenceEvent | Picture | { type: 'received', bytes: number }
+export type Output = CadenceEvent | Picture | Swatch | { type: 'received', bytes: number } | { type: 'origin', time: number }

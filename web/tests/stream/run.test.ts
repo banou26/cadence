@@ -1,10 +1,12 @@
 import type { Clock, Input, Output } from '../../src/stream/messages.ts'
 import type { Decision } from '../../src/stream/measure.ts'
-import type { Group } from '../../src/stream/window.ts'
+import type { Group, Window } from '../../src/stream/window.ts'
 import type { Pictures } from '../../src/stream/planes.ts'
 
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test'
+import { outputsIn } from '../../src/record/index.ts'
 import { session } from '../../src/stream/run.ts'
+import { frameOffset } from '../../src/stream/window.ts'
 
 const mock = vi.hoisted(() => ({
   release: vi.fn(), scan: vi.fn(), open: vi.fn(), begin: vi.fn(), close: vi.fn(), paint: vi.fn(),
@@ -47,14 +49,15 @@ beforeEach(() => {
       lost: lost.promise, addEventListener: vi.fn(), destroy: () => { mock.destroyed(id); lost.resolve() },
     } })
   })
-  mock.open.mockImplementation(async (_g: unknown, _s: unknown, hooks: { decision: (d: Decision) => void }) => ({
+  mock.open.mockImplementation(async (_g: unknown, s: Window, hooks: { decision: (d: Decision) => void }) => ({
     destroy: mock.release,
     scan: async (g: Group, _prepared: unknown, end: number) => {
       await mock.scan(g.first, end)
       const { first, last } = g
+      const base = frameOffset(s)
       if (!first) hooks.decision({
         first, last, reason: 'moved',
-        shot: { frames: [first, last], verdict: 'moved', first: 0, outputs: 59, moved: {
+        shot: { frames: [first, last], verdict: 'moved', ...outputsIn(base, base + last, base + s.next, [2, 5]), moved: {
           tracks: [], lead: 0, tau: 0.02, held: [{ k: 20, t: 8, why: 'edge' }],
         } },
       })
@@ -85,6 +88,7 @@ it('coalesces appends during analysis, releases the scanner at end and still ren
   expect(mock.release).toHaveBeenCalledOnce()
   expect(mock.destroyed).toHaveBeenCalledExactlyOnceWith(1)
   expect(mock.open).toHaveBeenCalledOnce()
+  expect(sent.filter((m) => m.type === 'origin')).toEqual([{ type: 'origin', time: 0 }])
   expect(sent.filter((m) => m.type === 'shot')).toEqual([
     { type: 'shot', start: 0, end: 1, converted: true, reason: 'moved', held: 1, heldOutputs: [20], outputs: 59 },
   ])
@@ -118,15 +122,26 @@ it('closes an image that finished drawing after a seek and silences late errors 
 })
 
 it('prepares the source before a shot and withholds the pictures until their display window', async () => {
-  const { handle, frames } = setup(-9.25)
+  const { handle, frames, sent } = setup(-9.25)
   handle(clock(1, 0))
   handle(fragment(0, 73))
-  await vi.waitFor(() => expect(mock.prime).toHaveBeenCalledWith(0))
+  await vi.waitFor(() => expect(mock.prime).toHaveBeenCalledWith(44))
+  expect(sent.some((m) => m.type === 'origin')).toBe(false)
   expect(mock.draw).not.toHaveBeenCalled()
   expect(frames()).toHaveLength(0)
   handle(clock(1, 0.70))
   await vi.waitFor(() => expect(mock.draw).toHaveBeenCalled())
   expect(mock.prime).toHaveBeenCalledOnce()
+})
+
+it('holds the display colour constant across an uninterrupted pan', async () => {
+  const { handle } = setup()
+  handle({ ...clock(1, 0), colour: 'bt601' })
+  handle(fragment(0, 73))
+  await vi.waitFor(() => expect(mock.draw).toHaveBeenCalledWith(0, 'bt601'))
+  handle({ ...clock(1, 0.5), colour: 'bt709' })
+  await vi.waitFor(() => expect(mock.draw).toHaveBeenCalledWith(40, 'bt601'))
+  expect(mock.draw.mock.calls.every(([, colour]) => colour === 'bt601')).toBe(true)
 })
 
 it('reports missing input or native planes without allocating a graphics device', async () => {

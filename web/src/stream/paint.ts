@@ -3,6 +3,7 @@ import type { Shot } from '../record/index.ts'
 import type { FrameSource } from '../source/index.ts'
 import type { Window } from './window.ts'
 import type { Pictures } from './planes.ts'
+import type { DisplayColour } from './messages.ts'
 
 import { gpuWait } from '../completion.ts'
 import { H, W } from '../host.ts'
@@ -11,7 +12,7 @@ import { FAR, planOf, shotOf } from '../render/host.ts'
 import { drawer, engine, LAYERS } from '../render/index.ts'
 import { units16 } from '../source/host.ts'
 import { frameSource } from '../source/index.ts'
-import { displayInterval, feedOf } from './window.ts'
+import { displayInterval, feedOf, frameOffset } from './window.ts'
 
 /** Monotone renderer reads. No future read can evict any of the current output's suppliers. */
 export const requiredRange = (n: number, count: number, through: number) => {
@@ -37,6 +38,7 @@ export const paintOn = async (g: Gpu) => {
     const data = feedOf(s, a, b)
     if (!data || !shot.moved) return
     if (pixels) data.feed.planes = pixels(data.base)
+    const first = a + frameOffset(s)
     const m = shotOf(shot, 'own')
     const held = new Set(shot.moved.held?.map((h) => h.k))
     const read = await frameSource(g, data.feed, {
@@ -50,18 +52,18 @@ export const paintOn = async (g: Gpu) => {
     let through = -1, prepared = -1, previous = -1
     const prime = async (k: number) => {
       if (read !== src || k < shot.first || k >= shot.first + shot.outputs) return
-      const n = nearest(timeOf(k, [2, 5]) - a, m.count)
+      const n = nearest(timeOf(k, [2, 5]) - first, m.count)
       const next = requiredRange(n, m.count, through)
       if (!next) return
       const result = await read.range(a - data.base + next.first, a - data.base + next.last, 'card')
       if (result.verdict !== 'frames') throw new Error('The player could not verify the pictures needed for this shot.')
       through = next.last
     }
-    const draw = async (k: number) => {
+    const draw = async (k: number, colour: DisplayColour = 'bt709') => {
       if (read !== src || k <= previous || k < shot.first || k >= shot.first + shot.outputs) return
       previous = k
       const interval = displayInterval(s, k, shot.first, shot.outputs, held)
-      const t = timeOf(k, [2, 5]) - a
+      const t = timeOf(k, [2, 5]) - first
       const n = nearest(t, m.count)
       if (!interval || interval.frame !== n + a) return
       await prime(k)
@@ -76,7 +78,7 @@ export const paintOn = async (g: Gpu) => {
       pass.end()
       g.device.queue.submit([encoder.finish()])
       prepared = n
-      d.show(target)
+      d.show(target, 0, 0, colour)
       await gpuWait(g.device, g.device.queue.onSubmittedWorkDone())
       if (read !== src) return
       if (g.uncaptured.length) throw new Error(g.uncaptured[0])

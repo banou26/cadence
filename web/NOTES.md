@@ -6265,3 +6265,25 @@ shots at 23652 and 27244 stayed original. The three source drops were recorded t
 In a replay from 1250 to 1298 s with a ten-second preroll, both the original and the enhanced player
 reported zero drops. The enhanced player received all 330 checked pictures for the pan and showed 270.
 A replay without preroll finished the check too late and left the shot original.
+
+**Matching the video surface.** In Linux Chrome the video beside the overlay on Yani Neko was visibly
+greener. The two matched on the Mac test pattern. In the Linux test, screenshots contained the two
+surfaces side by side at 960 by 504 pixels each. For each pair the probe averaged absolute differences
+over RGB channels where both 11 by 11 neighbourhoods spanned at most seven levels per channel and the
+two pixels differed by less than 31 levels. This excludes most edges and movement between captures.
+For H.264 the mean across 18 screenshots fell from 2.60 levels to 0.48 with the host matrix. For
+10-bit HEVC on Log Horizon the means were 1.08 before (five screenshots) and 0.47 after (ten).
+Taking screenshots interrupts presentation, so these runs do not measure throughput.
+
+On the Mac the four synthetic 1080p files still matched. Median differences of the row means were under
+0.07 levels in every channel. All 371 pairs of successive transfers beat the quarter-pixel alternatives
+with a maximum error of 0.05 px against the predicted step. The 720p file stayed original.
+
+**Seek parity.** In a 10-bit file the remuxer restarted at frame 26949 after a seek to 1126 s. Counting
+from that keyframe shifted the grid for the pan at 27404 to 27595. The player held 52 outputs instead of
+56, in different positions. Counting from the movie's first video timestamp gave all 56 positions exactly.
+After pausing for 40 s at the seek, playback transferred all other 424 pictures with zero native drops out
+of 708. A second trial sought to 199 s and paused for 12.5 s. All three shots at 5107, 5351 and 5399
+matched, including holds 44 and 59 in the last. The client displayed 514 of the 595 unheld pictures
+with zero native drops out of 923. At the boundary between two adjacent shots the second decoder had to
+start again at its keyframe. The original video showed for the first 1.22 s of that shot.

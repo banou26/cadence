@@ -14,7 +14,7 @@ export type Group = {
 /** A single uninterrupted run of the remuxer, reset at every seek that starts a new run. */
 export type Window = {
   track: VideoTrack, groups: Group[], pending: Sample[], bytes: number, next: number,
-  origin?: number, steps: number[], complete: boolean, fromStart: boolean,
+  origin?: number, zero?: number, offset?: number, steps: number[], complete: boolean, fromStart: boolean,
   planes?: Feed['planes'],
 }
 
@@ -24,8 +24,8 @@ const KEEP = 24 * 90
 const PERIODS = [...FILM_PERIODS, 1 / 24]
 
 /** Start a new window. A random access point reached by seeking need not start a new shot. */
-export const windowOf = (track: VideoTrack, from: number): Window =>
-  ({ track, groups: [], pending: [], bytes: 0, next: 0, steps: [...PERIODS], complete: false, fromStart: from === 0 })
+export const windowOf = (track: VideoTrack, from: number, zero?: number): Window =>
+  ({ track, zero, groups: [], pending: [], bytes: 0, next: 0, steps: [...PERIODS], complete: false, fromStart: from === 0 })
 
 const finish = (s: Window) => {
   let block = s.pending
@@ -44,6 +44,8 @@ const finish = (s: Window) => {
   if (!key.open && ordered[0] !== key) throw new Error('Leading pictures at a random access point.')
   const times = ordered.map((x) => x.time)
   const origin = s.origin ?? times[0]!
+  // A layer attached to an existing run can be given its original start event but no earlier fragments.
+  if (s.origin === undefined && Math.abs(origin) >= 0.1) s.fromStart = false
   const tolerance = 0.0011 + 1 / s.track.timescale
   const steps = s.steps.filter((step) => times.every((t, i) =>
     Number.isFinite(t) && Math.abs(t - origin - (s.next + i) * step) <= tolerance))
@@ -125,14 +127,32 @@ export const timeAt = (s: Window, n: number) => {
   return g?.times[n - g.first]
 }
 
+/** The first frame of this run on the video's output grid. Starting a decoder at an odd frame must
+ * not swap the two and three picture drawings. Lock the offset once we have a shot to measure. */
+export const frameOffset = (s: Window) => {
+  if (s.fromStart || s.origin === undefined) return 0
+  if (s.offset !== undefined) return s.offset
+  const t = s.origin - (s.zero ?? 0)
+  let best = Infinity, index = 0
+  for (const step of s.steps) {
+    const n = Math.round(t / step)
+    const error = Math.abs(t - n * step)
+    if (error < best) { best = error; index = n }
+  }
+  if (!Number.isSafeInteger(index * 10)) throw new Error('Invalid source frame position.')
+  s.offset = Math.max(0, index)
+  return s.offset
+}
+
 /** Centre each output on its sample time. When the nearest drawing changes, use the browser's actual
  * presentation timestamp as the boundary so an output never covers another drawing or a cut. */
 export const intervalOf = (s: Window, k: number) => {
-  const frame = Math.floor((4 * k + 5) / 10)
+  const absolute = Math.floor((4 * k + 5) / 10)
+  const frame = absolute - frameOffset(s)
   const t = timeAt(s, frame)
   if (t === undefined) return
   const end = timeAt(s, frame + 1) ?? t + s.steps[0]!
-  const centre = 4 * k + 5 - 10 * frame
+  const centre = 4 * k + 5 - 10 * absolute
   const from = centre < 4 ? t : t + (centre - 2) / 10 * (end - t)
   const to = centre >= 6 ? end : t + (centre + 2) / 10 * (end - t)
   return { from, to, frame }

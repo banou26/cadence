@@ -891,6 +891,10 @@ Presentation order comes from decode time and composition offsets. A complete gr
 access point or the actual stream end. A fragment boundary alone proves neither a complete group nor a cut.
 An open HEVC group may require its predecessor to decode leading pictures. A seek into it discards any leading
 pictures that cannot be checked. The first shot after a seek remains partial until the cut detector sees a cut.
+The player's first video timestamp anchors the output grid for subsequent seeks in this stream. A run that
+starts on an odd source frame keeps the same output instants for each drawing as continuous playback.
+A layer joining after the first fragments uses the media timeline until the beginning is known. It cannot
+claim the first keyframe it sees as a cut or as the origin of the movie.
 
 The scanner reads the original colour planes, checks cuts and accumulates a single shot of half precision
 luma. It releases that luma before linking in float32 and releases the linking buffers before judging the
@@ -898,6 +902,11 @@ outputs. The order also checks the parts of another track where it moves and whe
 Weak rigid chains can provide evidence against moving the picture as one. They cannot qualify a lead.
 A plan needs complete gate readings for exactly the requested source interval and output count. The
 renderer receives the motion and individual holds. It never draws layered shots.
+
+The last pass can match the video element's displayed colour. On a small grid, flat coloured samples from
+the decoder are compared with the video at the corresponding presentation time. Two agreeing pictures
+are required to change the matrix. A shot already being drawn keeps the same matrix. The scanner, the
+checks and the render's source pixels always use the unmodified reference conversion.
 
 The timing of every approved picture is clipped to its own drawing's actual presentation interval.
 At a boundary between two checked drawings, the video compositor and the media clock can disagree.

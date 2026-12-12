@@ -1,6 +1,7 @@
-import type { CadenceEvent, CadenceMode, Edge, Input, Output, Picture, PlaybackOutput } from './messages.js'
+import type { CadenceEvent, CadenceMode, DisplayColour, Edge, Input, Output, Picture, PlaybackOutput } from './messages.js'
+import { matchVideo } from './colour.js'
 
-export type { CadenceEvent, CadenceMode, PlaybackOutput } from './messages.js'
+export type { CadenceEvent, CadenceMode, DisplayColour, PlaybackOutput } from './messages.js'
 
 export type CadenceOptions = {
   /** The media element remains in charge of its picture, sound, timing and controls. */
@@ -19,6 +20,7 @@ export type CadenceOptions = {
 
 export type CadenceStats = {
   mode: CadenceMode
+  displayColour?: DisplayColour
   runs: number, fragments: number, bytes: number, shots: number, approved: number, held: number,
   received: number, shown: number, expired: number, discarded: number, queued: number, visible: boolean,
 }
@@ -45,6 +47,9 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
   const queue: Picture[] = []
   const totals = { runs: 0, fragments: 0, bytes: 0, shots: 0, approved: 0, held: 0, received: 0, shown: 0, expired: 0, discarded: 0 }
   let init: ArrayBuffer | undefined
+  let zero: number | undefined
+  let colour: DisplayColour | undefined
+  let match: ReturnType<typeof matchVideo> | undefined
   let worker: Worker | undefined
   let context: ImageBitmapRenderingContext | null = null
   let pending = 0, epoch = 0, closed = false, stalled = false
@@ -78,6 +83,7 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
   }
   const stop = () => {
     flush()
+    match = undefined
     worker?.terminate()
     worker = undefined
     pending = 0
@@ -94,17 +100,19 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
     !doc.hidden && doc.pictureInPictureElement !== video && video.playbackRate > 0
   const clock = () => {
     ticked = performance.now()
-    send({ type: 'clock', epoch, time: video.currentTime, playing: playing(), rate: video.playbackRate, mode })
+    send({ type: 'clock', epoch, time: video.currentTime, playing: playing(), rate: video.playbackRate, mode,
+      colour: canObserve ? colour : 'bt709' })
   }
   let canObserve = typeof video.requestVideoFrameCallback === 'function'
   const observe = () => {
-    if (!canObserve || frameRequest !== undefined || !queue.length || !playing()) return
+    if (!canObserve || frameRequest !== undefined || (!queue.length && !match?.waiting()) || !playing()) return
     const id = epoch
     try {
       frameRequest = video.requestVideoFrameCallback((wall, { mediaTime }) => {
         if (epoch !== id) return
         frameRequest = undefined
         presented = Number.isFinite(mediaTime) ? { pts: mediaTime, wall } : undefined
+        if (presented) match?.present(mediaTime)
         observe()
       })
     } catch {
@@ -161,6 +169,7 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
     if (worker) request = requestAnimationFrame(draw)
   }
   const wake = () => {
+    observe()
     if (worker && mode !== 'original' && request === undefined && playing()) request = requestAnimationFrame(draw)
   }
   const setMode = (value: CadenceMode) => {
@@ -225,11 +234,19 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
           return
         }
         queue.push(m)
-        observe()
         wake()
         return
       }
       if (worker !== w) return
+      if (m.type === 'swatch') {
+        if (!colour && canObserve) {
+          match ??= matchVideo(video, (c) => { colour = c; clock() })
+          match.add(m)
+          observe()
+        }
+        return
+      }
+      if (m.type === 'origin') { zero = m.time; return }
       if (m.type === 'received') { pending -= m.bytes; return }
       if (m.type === 'original') { fallback(m.reason); return }
       if (m.type === 'shot') {
@@ -239,7 +256,10 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
       }
       say(m)
     }
-    send({ type: 'start', init, pts, from: startTime, ...(decoderUrl && { decoderUrl: new URL(decoderUrl, doc.baseURI).href }) })
+    send({
+      type: 'start', init, pts, from: startTime, ...(zero !== undefined && { zero }),
+      ...(decoderUrl && { decoderUrl: new URL(decoderUrl, doc.baseURI).href }),
+    })
     clock()
     wake()
   }
@@ -250,6 +270,8 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
       if (o.type === 'init') {
         stop()
         init = undefined
+        zero = undefined
+        colour = undefined
         if (o.data.byteLength > MAX_PENDING) return fallback('The video header is too large.')
         init = o.data.slice(0)
       } else if (o.type === 'run') start(o.pts, o.from)
@@ -274,5 +296,5 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
     doc.removeEventListener('visibilitychange', changed)
     try { context?.transferFromImageBitmap(null) } catch { /* The canvas may have lost its context. */ }
   }
-  return { onOutput, setMode, stats: () => ({ ...totals, mode, queued: queue.length, visible: !canvas.hidden }), destroy }
+  return { onOutput, setMode, stats: () => ({ ...totals, mode, displayColour: colour, queued: queue.length, visible: !canvas.hidden }), destroy }
 }

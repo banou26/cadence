@@ -2,7 +2,7 @@ import type { VideoTrack } from '../../src/stream/mp4.ts'
 
 import { describe, expect, it } from 'vite-plus/test'
 
-import { append, displayInterval, feedOf, intervalOf, MAX_BYTES, ready, scanEnd, timeAt, windowOf } from '../../src/stream/window.ts'
+import { append, displayInterval, feedOf, frameOffset, intervalOf, MAX_BYTES, ready, scanEnd, timeAt, windowOf } from '../../src/stream/window.ts'
 
 const track: VideoTrack = { id: 1, timescale: 90_000, config: { codec: 'avc1.640028' }, defaults: { flags: 0, size: 0, duration: 0 }, lengthSize: 4 }
 const sample = (i: number, key = false) => ({ time: Math.round(i * 1001 / 24) / 1000, key, data: Uint8Array.of(i) })
@@ -55,6 +55,20 @@ describe('the rolling stream', () => {
     }
   })
 
+  it.for([24, 23.976, 24000 / 1001])('keeps the same output times after seeking to an odd source frame at %s', (fps) => {
+    const zero = 0.059
+    const block = (first: number, length: number) => group(first, length).map((f, i) =>
+      ({ ...f, time: zero + Math.round(1000 * (first + i) / fps) / 1000 }))
+    const full = windowOf(track, 0)
+    append(full, block(0, 240), true)
+    const sought = windowOf(track, 3, zero)
+    append(sought, block(65, 175), true)
+    for (let k = 164; k < 598; k++) {
+      const original = intervalOf(full, k)!
+      expect(intervalOf(sought, k)).toEqual({ ...original, frame: original.frame - 65 })
+    }
+  })
+
   it('uses one WebCodecs reader across small ready groups with full lookahead', () => {
     const s = windowOf(track, 0)
     for (let n = 0; n < 240; n += 12) append(s, group(n, 12))
@@ -74,7 +88,18 @@ describe('the rolling stream', () => {
     append(s, group(0, 120).map((x, i) => ({ ...x, time: 900 + i / 24 })), true)
     expect(s.steps).toEqual([1 / 24])
     expect(s.fromStart).toBe(false)
-    expect(intervalOf(s, 5)?.from).toBeCloseTo(900 + 2.3 / 24)
+    expect(frameOffset(s)).toBe(900 * 24)
+    expect(intervalOf(s, 5)).toBeUndefined()
+    expect(intervalOf(s, 900 * 60 + 5)?.from).toBeCloseTo(900 + 2.3 / 24)
+  })
+
+  it('does not anchor the movie to a keyframe received when joining an existing run', () => {
+    const s = windowOf(track, 0)
+    append(s, group(241, 96), true)
+    expect(s.fromStart).toBe(false)
+    expect(frameOffset(s)).toBe(241)
+    expect(intervalOf(s, 0)).toBeUndefined()
+    expect(intervalOf(s, 602)?.frame).toBe(0)
   })
 
   it('can show a waiting picture at a nearby refresh without crossing a drawing or a skipped interval', () => {

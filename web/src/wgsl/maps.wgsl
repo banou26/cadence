@@ -12,13 +12,18 @@ struct Size { w: u32, h: u32, count: u32, zero: f32, first: u32, p0: u32, p1: u3
 @group(0) @binding(3) var<uniform> size: Size;
 @group(0) @binding(4) var<storage, read> places: array<f32>;  // zoomed: the columns of every scale, then the rows
 
+fn frameAt(x: u32, y: u32) -> f32 {
+  let i = y * W + x;
+  return luma(frame[wordAt(i)], i);
+}
+
 // half[i][j] from the frame: (((f(2i, 2j) + f(2i, 2j + 1)) + f(2i + 1, 2j)) + f(2i + 1, 2j + 1)) / 4
 @compute @workgroup_size(16, 16)
 fn halveFrame(@builtin(global_invocation_id) g: vec3u) {
   if (g.x >= W / 2u || g.y >= H / 2u) { return; }
   let x = 2u * g.x;
   let y = 2u * g.y;
-  let s = ((luma(&frame, x, y) + luma(&frame, x + 1u, y)) + luma(&frame, x, y + 1u)) + luma(&frame, x + 1u, y + 1u);
+  let s = ((frameAt(x, y) + frameAt(x + 1u, y)) + frameAt(x, y + 1u)) + frameAt(x + 1u, y + 1u);
   dst[g.y * (W / 2u) + g.x] = s * 0.25;
 }
 
@@ -51,7 +56,7 @@ fn highpass(@builtin(global_invocation_id) g: vec3u) {
 }
 
 // The 3 x 3 mean of a frame around a pixel over the pixels inside (avg_pool2d(b, 3, 1, 1, count_include_pad=False)).
-fn mean3(f: ptr<storage, array<u32>, read>, x: u32, y: u32) -> f32 {
+fn mean3(x: u32, y: u32) -> f32 {
   let r0 = max(i32(y) - 1, 0);
   let r1 = min(i32(y) + 1, i32(H) - 1);
   let c0 = max(i32(x) - 1, 0);
@@ -59,7 +64,7 @@ fn mean3(f: ptr<storage, array<u32>, read>, x: u32, y: u32) -> f32 {
   var s = 0.0;
   for (var r = r0; r <= r1; r++) {
     for (var c = c0; c <= c1; c++) {
-      s = s + luma(f, u32(c), u32(r));
+      s = s + frameAt(u32(c), u32(r));
     }
   }
   return div(s, f32((r1 - r0 + 1) * (c1 - c0 + 1)));
@@ -68,12 +73,12 @@ fn mean3(f: ptr<storage, array<u32>, read>, x: u32, y: u32) -> f32 {
 @compute @workgroup_size(16, 16)
 fn means(@builtin(global_invocation_id) g: vec3u) {
   if (g.x >= W || g.y >= H) { return; }
-  dst[g.y * W + g.x] = mean3(&frame, g.x, g.y);
+  dst[g.y * W + g.x] = mean3(g.x, g.y);
 }
 
 // grid_sample's bilinear read (align_corners, border) of a map of w x h at a place already unnormalized and clipped:
 // one rounded product and three fused multiply-adds, as the kernel accumulates.
-fn bilinear(m: ptr<storage, array<f32>, read>, w: u32, h: u32, ix: f32, iy: f32, zero: f32) -> f32 {
+fn bilinear(w: u32, h: u32, ix: f32, iy: f32, zero: f32) -> f32 {
   let fx = floor(ix);
   let fy = floor(iy);
   let x0 = u32(fx);
@@ -82,10 +87,10 @@ fn bilinear(m: ptr<storage, array<f32>, read>, w: u32, h: u32, ix: f32, iy: f32,
   let y1 = min(y0 + 1u, h - 1u);
   let ex = fx + 1.0;
   let ey = fy + 1.0;
-  var acc = prod((*m)[y0 * w + x0], (ex - ix) * (ey - iy), zero);
-  acc = fma((*m)[y0 * w + x1], (ix - fx) * (ey - iy), acc);
-  acc = fma((*m)[y1 * w + x0], (ex - ix) * (iy - fy), acc);
-  return fma((*m)[y1 * w + x1], (ix - fx) * (iy - fy), acc);
+  var acc = prod(src[y0 * w + x0], (ex - ix) * (ey - iy), zero);
+  acc = fma(src[y0 * w + x1], (ix - fx) * (ey - iy), acc);
+  acc = fma(src[y1 * w + x0], (ex - ix) * (iy - fy), acc);
+  return fma(src[y1 * w + x1], (ix - fx) * (iy - fy), acc);
 }
 
 // moved[j][y][x] = hb read at (places[j w + x], places[count w + j h + y]): the zoom of scale j about the centre
@@ -95,5 +100,5 @@ fn zoomed(@builtin(global_invocation_id) g: vec3u) {
   let j = g.z + size.first;
   let ix = places[j * size.w + g.x];
   let iy = places[size.count * size.w + j * size.h + g.y];
-  dst[(j * size.h + g.y) * size.w + g.x] = bilinear(&src, size.w, size.h, ix, iy, size.zero);
+  dst[(j * size.h + g.y) * size.w + g.x] = bilinear(size.w, size.h, ix, iy, size.zero);
 }

@@ -78,8 +78,8 @@ fn texel(layer: u32, x: i32, y: i32) -> vec3f {
 
 fn prod3(a: vec3f, b: f32, z: f32) -> vec3f { return vec3f(prod(a.r, b, z), prod(a.g, b, z), prod(a.b, b, z)); }
 
-fn pic(buffer: ptr<storage, array<vec4f>, read_write>, x: i32, y: i32) -> vec3f {
-  return (*buffer)[u32(cy(y)) * W + u32(cx(x))].rgb;
+fn pic(x: i32, y: i32) -> vec3f {
+  return src[u32(cy(y)) * W + u32(cx(x))].rgb;
 }
 
 // ---- the whole frame
@@ -99,10 +99,10 @@ fn rows(@builtin(global_invocation_id) g: vec3u) {
   let base = i32(g.y) + plan.lead.baseY;
   var acc: vec3f;
   if (plan.lead.wholeY == 1u) {
-    acc = pic(&src, x, base);
+    acc = pic(x, base);
   } else {
-    acc = prod3(pic(&src, x, base - 3), plan.lead.wy[0], z);
-    for (var k = 1; k < 8; k++) { acc = acc + prod3(pic(&src, x, base + k - 3), plan.lead.wy[k], z); }
+    acc = prod3(pic(x, base - 3), plan.lead.wy[0], z);
+    for (var k = 1; k < 8; k++) { acc = acc + prod3(pic(x, base + k - 3), plan.lead.wy[k], z); }
   }
   dst[g.y * W + g.x] = vec4f(acc, 0.0);
 }
@@ -116,10 +116,10 @@ fn columns(@builtin(global_invocation_id) g: vec3u) {
   let base = i32(g.x) + plan.lead.baseX;
   var acc: vec3f;
   if (plan.lead.wholeX == 1u) {
-    acc = pic(&src, base, y);
+    acc = pic(base, y);
   } else {
-    acc = prod3(pic(&src, base - 3, y), plan.lead.wx[0], z);
-    for (var k = 1; k < 8; k++) { acc = acc + prod3(pic(&src, base + k - 3, y), plan.lead.wx[k], z); }
+    acc = prod3(pic(base - 3, y), plan.lead.wx[0], z);
+    for (var k = 1; k < 8; k++) { acc = acc + prod3(pic(base + k - 3, y), plan.lead.wx[k], z); }
   }
   dst[g.y * W + g.x] = vec4f(acc, 0.0);
 }
@@ -250,7 +250,7 @@ fn generalP(m: Move, x: i32, y: i32) -> vec3f {
   var acc = vec3f(0.0);
   for (var k = 0; k < 8; k++) {
     var v: array<vec3f, 8>;
-    for (var j = 0; j < 8; j++) { v[j] = prod3(pic(&src, q.bx + j - 3, q.by + k - 3), q.wx[j], z); }
+    for (var j = 0; j < 8; j++) { v[j] = prod3(pic(q.bx + j - 3, q.by + k - 3), q.wx[j], z); }
     acc = sum3(acc, prod3(sum8(v, z), q.wy[k], z), z);
   }
   return acc;

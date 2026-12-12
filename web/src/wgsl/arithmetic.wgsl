@@ -31,9 +31,8 @@ fn div(a: f32, b: f32) -> f32 {
 }
 
 // tracks._luma multiplies the uint16 channels by weights already divided by 65535, in RGB order.
-fn luma16(frame: ptr<storage, array<u32>, read>, i: u32, weights: vec3f, z: f32) -> f32 {
-  let rg = (*frame)[2u * i];
-  let b = (*frame)[2u * i + 1u] & 65535u;
+fn luma16(rg: u32, ba: u32, weights: vec3f, z: f32) -> f32 {
+  let b = ba & 65535u;
   return prod(f32(rg & 65535u), weights.x, z) + prod(f32(rg >> 16u), weights.y, z) + prod(f32(b), weights.z, z);
 }
 
@@ -44,31 +43,12 @@ fn half(x: f32) -> u32 {
   return ((b + 0xfffu + ((b >> 13u) & 1u)) >> 13u) - (112u << 10u);
 }
 
-fn luma(frame: ptr<storage, array<u32>, read>, x: u32, y: u32) -> f32 {
-  let i = y * W + x;
-  if (FULL_LUMA) {
-    return unpack2x16float(half(bitcast<f32>((*frame)[i]))).x;
-  }
-  let pair = unpack2x16float((*frame)[i >> 1u]);
-  return select(pair.x, pair.y, (i & 1u) == 1u);
-}
+fn wordAt(i: u32) -> u32 { return select(i >> 1u, i, FULL_LUMA); }
 
-// The 3 x 3 range of a frame around a pixel, over the pixels inside (max_pool2d pads with -inf).
-fn range3(frame: ptr<storage, array<u32>, read>, x: u32, y: u32) -> vec2f {
-  var lo = 65504.0;
-  var hi = -65504.0;
-  for (var dy = -1; dy <= 1; dy++) {
-    for (var dx = -1; dx <= 1; dx++) {
-      let px = i32(x) + dx;
-      let py = i32(y) + dy;
-      if (px >= 0 && px < i32(W) && py >= 0 && py < i32(H)) {
-        let v = luma(frame, u32(px), u32(py));
-        lo = min(lo, v);
-        hi = max(hi, v);
-      }
-    }
-  }
-  return vec2f(lo, hi);
+fn luma(word: u32, i: u32) -> f32 {
+  if (FULL_LUMA) { return unpack2x16float(half(bitcast<f32>(word))).x; }
+  let pair = unpack2x16float(word);
+  return select(pair.x, pair.y, (i & 1u) == 1u);
 }
 
 // geometry.sample rounds the normalized coordinate once. Keep the part lost when adding the displacement
@@ -109,16 +89,4 @@ fn mix4(b: Bi, nw: f32, ne: f32, sw: f32, se: f32, zero: f32) -> f32 {
   acc = fma(ne, b.ne, acc);
   acc = fma(sw, b.sw, acc);
   return fma(se, b.se, acc);
-}
-
-// How far `a` lies outside the 3 x 3 range of `frame` read bilinear at (ix, iy): the interval residual of one channel.
-fn outside(frame: ptr<storage, array<u32>, read>, a: f32, ix: f32, iy: f32, zero: f32) -> f32 {
-  let b = bi(ix, iy);
-  let nw = range3(frame, b.x0, b.y0);
-  let ne = range3(frame, b.x1, b.y0);
-  let sw = range3(frame, b.x0, b.y1);
-  let se = range3(frame, b.x1, b.y1);
-  let lo = mix4(b, nw.x, ne.x, sw.x, se.x, zero);
-  let hi = mix4(b, nw.y, ne.y, sw.y, se.y, zero);
-  return max(lo - a, 0.0) + max(a - hi, 0.0);
 }

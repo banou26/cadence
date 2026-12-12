@@ -27,7 +27,7 @@ fn reading(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_in
   if (g.x < PW && g.y < PH) {
     let x = 2u * g.x;
     let y = 2u * g.y;
-    let r = outside(&b, luma(&a, x, y), xs[x], xs[W + y], params.zero);
+    let r = outside(lumaA(x, y), xs[x], xs[W + y], params.zero);
     r0[g.y * PW + g.x] = r;
     if (r > params.four) { atomicAdd(&found, 1u); }
   }

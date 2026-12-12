@@ -5,7 +5,7 @@ fn stillCounts(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocatio
   let y = g.y + u.y0;
   if (g.x < W && y < H && g.y < u.rows) {
     let p = placeOf(0u, i32(g.x), i32(y), 0, 0);
-    if (rough(p, codeOf(&fa, g.x, y)) > u.thr) { atomicAdd(&changed, 1u); }
+    if (rough(p, codeA(g.x, y)) > u.thr) { atomicAdd(&changed, 1u); }
   }
   workgroupBarrier();
   if (li == 0u) { atomicAdd(&counts[u.slot], atomicLoad(&changed)); }

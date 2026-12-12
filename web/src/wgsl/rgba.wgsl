@@ -12,7 +12,7 @@ struct Row { r: f32, g: f32, b: f32, gain: f32, zero: f32, words: f32 }
 @group(0) @binding(3) var<storage, read_write> frame: array<u32>;
 
 fn lumaAt(i: u32) -> u32 {
-  if (row.words != 0.0) { return half(luma16(&rgba, i, vec3f(row.r, row.g, row.b), row.zero)); }
+  if (row.words != 0.0) { return half(luma16(rgba[2u * i], rgba[2u * i + 1u], vec3f(row.r, row.g, row.b), row.zero)); }
   let p = rgba[i];
   let s = prod(row.r, unit[p & 0xffu], row.zero) + prod(row.g, unit[(p >> 8u) & 0xffu], row.zero) + prod(row.b, unit[(p >> 16u) & 0xffu], row.zero);
   return half(prod(row.gain, s, row.zero));

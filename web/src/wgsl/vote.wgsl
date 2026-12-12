@@ -29,6 +29,15 @@ struct Params {
 @group(0) @binding(8) var<storage, read_write> out: array<f32>;              // _carry and keep: CH x CW cells
 @group(0) @binding(9) var<storage, read> other: array<f32>;                  // keep: the decisive cells
 
+fn lumaA(x: u32, y: u32) -> f32 {
+  let i = y * W + x;
+  return luma(fa[wordAt(i)], i);
+}
+fn lumaB(x: u32, y: u32) -> f32 {
+  let i = y * W + x;
+  return luma(fb[wordAt(i)], i);
+}
+
 // double-float: hi + lo, |lo| at most half an ulp of hi. Every difference whose rounding error the next step reads is
 // passed through `opaque` (its bits XOR a uniform 0): the drivers otherwise simplify (a + b) - a to b (measured: 27% of
 // the identity's grid positions an ulp off on the NVIDIA part), and the AMD part's optimizer saw through a multiply by
@@ -122,13 +131,13 @@ fn around(x: u32, y: u32) -> vec4f {
   let c1 = min(i32(x) + 1, i32(W) - 1);
   for (var r = r0; r <= r1; r++) {
     for (var c = c0; c <= c1; c++) {
-      let v = luma(&fb, u32(c), u32(r));
+      let v = lumaB(u32(c), u32(r));
       lo = min(lo, v);
       hi = max(hi, v);
       s = s + v;
     }
   }
-  return vec4f(lo, hi, luma(&fb, x, y), div(s, f32((r1 - r0 + 1) * (c1 - c0 + 1))));
+  return vec4f(lo, hi, lumaB(x, y), div(s, f32((r1 - r0 + 1) * (c1 - c0 + 1))));
 }
 
 // one reading: the interval residual of a at the point, b's value and mean read there, whether the place is inside,
@@ -149,7 +158,7 @@ fn reading(m: u32, i: u32, j: u32) -> Reading {
   let hi = mix4(b, nw.y, ne.y, sw.y, se.y, z);
   let value = mix4(b, nw.z, ne.z, sw.z, se.z, z);
   let mean = mix4(b, nw.w, ne.w, sw.w, se.w, z);
-  let a = luma(&fa, x, y);
+  let a = lumaA(x, y);
   return Reading(max(lo - a, 0.0) + max(a - hi, 0.0), value, mean, hi - lo, p.inside);
 }
 
@@ -188,7 +197,7 @@ fn vote(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
     let e0 = r0.r <= pr.t1 && r0.inside;
     let ek = rk.r <= pr.t1 && rk.inside;
     let either = select(0.0, told, e0 || ek);
-    let a = luma(&fa, 2u * j, 2u * i);
+    let a = lumaA(2u * j, 2u * i);
     let closer = abs(a - r0.value) <= abs(a - rk.value);
     t = array<f32, 7>(told, select(0.0, told, e0), select(0.0, told, ek), select(0.0, either, closer), either,
       select(0.0, w, rk.inside && rk.range > pr.t2), w);

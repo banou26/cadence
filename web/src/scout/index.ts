@@ -10,6 +10,7 @@ import { seedsOn } from '../seeds/index.ts'
 import { submitter, tally as newTally } from '../submit.ts'
 import arithmetic from '../wgsl/arithmetic.wgsl?raw'
 import identityWgsl from '../wgsl/identity.wgsl?raw'
+import intervalWgsl from '../wgsl/interval.wgsl?raw'
 import selectWgsl from '../wgsl/select.wgsl?raw'
 import stillWgsl from '../wgsl/still.wgsl?raw'
 
@@ -73,12 +74,12 @@ export const scout = async (g: Gpu, pace: Pace = pacer()) => {
   const sub = submitter(g, pace)
   const make = (code: string, entry: string) => pipeline(device, entry, arithmetic + '\n' + code, {}, entry)
   const pipes = {
-    samples: await make(stillWgsl, 'samples'),
-    count: await make(stillWgsl, 'count'),
+    samples: await make(intervalWgsl + '\n' + stillWgsl, 'samples'),
+    count: await make(intervalWgsl + '\n' + stillWgsl, 'count'),
     histogram: await make(selectWgsl, 'histogram'),
     choose: await make(selectWgsl, 'choose'),
-    reading: await make(identityWgsl, 'reading'),
-    bound: await make(identityWgsl, 'bound'),
+    reading: await make(intervalWgsl + '\n' + identityWgsl, 'reading'),
+    bound: await make(intervalWgsl + '\n' + identityWgsl, 'bound'),
   }
   const xs = storage(device, new Float32Array([...positions(W), ...positions(H)]))
   const keys = storage(device, 8 * STILL_LEN * 4)

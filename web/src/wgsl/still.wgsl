@@ -18,7 +18,7 @@ fn samples(@builtin(global_invocation_id) g: vec3u) {
   let s = g.x + g.y * 65535u * 256u;
   if (s >= params.len) { return; }
   let i = 7u * s;
-  let d = abs(luma(&b, i % W, i / W) - luma(&a, i % W, i / W));
+  let d = abs(lumaB(i % W, i / W) - lumaA(i % W, i / W));
   keys[params.pick * params.len + s] = bitcast<u32>(d);   // d >= 0: the bits order as the values
 }
 
@@ -27,7 +27,7 @@ fn count(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_inde
   if (li == 0u) { atomicStore(&found, 0u); }
   workgroupBarrier();
   if (g.x < W && g.y < H) {
-    let r = outside(&b, luma(&a, g.x, g.y), xs[g.x], xs[W + g.y], params.zero);
+    let r = outside(lumaA(g.x, g.y), xs[g.x], xs[W + g.y], params.zero);
     if (r > params.threshold) { atomicAdd(&found, 1u); }
   }
   workgroupBarrier();

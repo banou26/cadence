@@ -36,12 +36,6 @@ fn current(j: u32) -> Job {
   return job;
 }
 
-fn mapAt(m: ptr<storage, array<f32>, read>, x: i32, y: i32) -> f32 {
-  let cx = clamp(x, 0, i32(call.w) - 1);
-  let cy = clamp(y, 0, i32(call.h) - 1);
-  return (*m)[u32(cy) * call.w + u32(cx)];
-}
-
 // the three channels of the stack at a pixel already clipped: B, (B[x+1] - B[x-1]) / 2 and (B[y+1] - B[y-1]) / 2,
 // 0 on the first and last column (row)
 fn stack(x: i32, y: i32) -> vec3f {

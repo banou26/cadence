@@ -1,6 +1,14 @@
+import { readFileSync, readdirSync } from 'node:fs'
 import { describe, expect, it } from 'vite-plus/test'
 
 import { caught, scoped } from '../src/device.ts'
+
+it('shaders can be validated without unrestricted storage pointer parameters (Firefox)', () => {
+  const dir = new URL('../src/wgsl/', import.meta.url)
+  const unsupported = readdirSync(dir).filter((name) => name.endsWith('.wgsl') &&
+    /ptr\s*<\s*storage\b/.test(readFileSync(new URL(name, dir), 'utf8')))
+  expect(unsupported).toEqual([])
+})
 
 // (wire3, the review of 5c6c457, 2) `caught`: the scopes a shot's linking runs in. A device that records the scopes
 // pushed and answers each pop with the error its filter caught, if any.

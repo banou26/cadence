@@ -45,9 +45,9 @@ fn cyi(y: i32) -> u32 { return u32(clamp(y, 0, i32(H) - 1)); }
 // [0, 1], times the gain (table[268]). Else the reference's uint16 through its to_float table.
 override TAB: bool = false;
 
-fn codeOf(f: ptr<storage, array<u32>, read>, x: u32, y: u32) -> vec3f {
+fn codeOf(rg: u32, ba: u32) -> vec3f {
   if (TAB) {
-    let p = (*f)[y * W + x];
+    let p = rg;
     let c = vec3f(table[p & 0xffu], table[(p >> 8u) & 0xffu], table[(p >> 16u) & 0xffu]);
     let z = u.zero;
     let r = prod(table[256u], c.r, z) + prod(table[257u], c.g, z) + prod(table[258u], c.b, z) + table[265u];
@@ -56,12 +56,20 @@ fn codeOf(f: ptr<storage, array<u32>, read>, x: u32, y: u32) -> vec3f {
     let v = clamp(vec3f(r, g, b), vec3f(0.0), vec3f(1.0));
     return vec3f(prod(v.r, table[268u], z), prod(v.g, table[268u], z), prod(v.b, table[268u], z));
   }
-  let i = 2u * (y * W + x);
-  let rg = (*f)[i];
-  return vec3f(table[rg & 0xffffu], table[rg >> 16u], table[(*f)[i + 1u] & 0xffffu]);
+  return vec3f(table[rg & 0xffffu], table[rg >> 16u], table[ba & 0xffffu]);
 }
-fn texA(x: i32, y: i32) -> vec3f { return codeOf(&fa, cxi(x), cyi(y)); }
-fn texC(x: i32, y: i32) -> vec3f { return codeOf(&fc, cxi(x), cyi(y)); }
+fn codeA(x: u32, y: u32) -> vec3f {
+  let i = y * W + x;
+  if (TAB) { return codeOf(fa[i], 0u); }
+  return codeOf(fa[2u * i], fa[2u * i + 1u]);
+}
+fn codeC(x: u32, y: u32) -> vec3f {
+  let i = y * W + x;
+  if (TAB) { return codeOf(fc[i], 0u); }
+  return codeOf(fc[2u * i], fc[2u * i + 1u]);
+}
+fn texA(x: i32, y: i32) -> vec3f { return codeA(cxi(x), cyi(y)); }
+fn texC(x: i32, y: i32) -> vec3f { return codeC(cxi(x), cyi(y)); }
 
 fn word(at: u32) -> u32 { return bitcast<u32>(plan[at]); }
 fn iword(at: u32) -> i32 { return bitcast<i32>(plan[at]); }
@@ -112,10 +120,10 @@ fn placeOf(o: u32, x: i32, y: i32, dx: i32, dy: i32) -> Place {
 fn bilinear(p: Place) -> vec3f {
   let b = bi(p.ix, p.iy);
   let z = u.zero;
-  let nw = codeOf(&fc, b.x0, b.y0);
-  let ne = codeOf(&fc, b.x1, b.y0);
-  let sw = codeOf(&fc, b.x0, b.y1);
-  let se = codeOf(&fc, b.x1, b.y1);
+  let nw = codeC(b.x0, b.y0);
+  let ne = codeC(b.x1, b.y0);
+  let sw = codeC(b.x0, b.y1);
+  let se = codeC(b.x1, b.y1);
   return vec3f(mix4(b, nw.r, ne.r, sw.r, se.r, z), mix4(b, nw.g, ne.g, sw.g, se.g, z), mix4(b, nw.b, ne.b, sw.b, se.b, z));
 }
 
@@ -129,7 +137,7 @@ fn rangeC(x: u32, y: u32) -> Range {
       let px = i32(x) + dx;
       let py = i32(y) + dy;
       if (px >= 0 && px < i32(W) && py >= 0 && py < i32(H)) {
-        let v = codeOf(&fc, u32(px), u32(py));
+        let v = codeC(u32(px), u32(py));
         lo = min(lo, v);
         hi = max(hi, v);
       }

@@ -13,7 +13,7 @@ fn main(@builtin(global_invocation_id) g: vec3u) {
   let i = g.x + g.y * 65535u * 256u;
   if (i >= W * H) { return; }
   if (row.words != 0.0) {
-    frame[i] = luma16(&rgba, i, vec3f(row.r, row.g, row.b), row.zero);
+    frame[i] = luma16(rgba[2u * i], rgba[2u * i + 1u], vec3f(row.r, row.g, row.b), row.zero);
     return;
   }
   let p = rgba[i];

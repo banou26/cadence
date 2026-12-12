@@ -11,7 +11,7 @@
 @group(0) @binding(14) var<storage, read_write> costs: array<f32>;  // costs: per shift its mean, its inside count
 @group(0) @binding(15) var<uniform> win: vec4i;                     // costs: reach, points, the band's first row, -
 
-fn aAt(i: u32, j: u32) -> f32 { return luma(&fa, 2u * j, 2u * i); }
+fn aAt(i: u32, j: u32) -> f32 { return lumaA(2u * j, 2u * i); }
 
 // the 3 x 3 range of a on the grid of every other row and column (max_pool2d over the grid, pads excluded)
 fn textured(i: u32, j: u32) -> bool {
@@ -107,7 +107,7 @@ fn quarter(@builtin(global_invocation_id) g: vec3u) {
   if (g.x >= W / 4u || g.y >= H / 4u) { return; }
   var s = 0.0;
   for (var r = 0u; r < 4u; r++) {
-    for (var c = 0u; c < 4u; c++) { s = s + luma(&fa, 4u * g.x + c, 4u * g.y + r); }
+    for (var c = 0u; c < 4u; c++) { s = s + lumaA(4u * g.x + c, 4u * g.y + r); }
   }
   out[g.y * (W / 4u) + g.x] = s * 0.0625;
 }
@@ -117,13 +117,13 @@ fn quarter(@builtin(global_invocation_id) g: vec3u) {
 fn level(@builtin(global_invocation_id) g: vec3u) {
   if (pr.hold == 1u) {
     if (g.x >= W || g.y >= H) { return; }
-    out[g.y * W + g.x] = luma(&fa, g.x, g.y);
+    out[g.y * W + g.x] = lumaA(g.x, g.y);
     return;
   }
   if (g.x >= W / 2u || g.y >= H / 2u) { return; }
   let x = 2u * g.x;
   let y = 2u * g.y;
-  out[g.y * (W / 2u) + g.x] = (((luma(&fa, x, y) + luma(&fa, x + 1u, y)) + luma(&fa, x, y + 1u)) + luma(&fa, x + 1u, y + 1u)) * 0.25;
+  out[g.y * (W / 2u) + g.x] = (((lumaA(x, y) + lumaA(x + 1u, y)) + lumaA(x, y + 1u)) + lumaA(x + 1u, y + 1u)) * 0.25;
 }
 
 var<workgroup> csum: array<f32, 256>;

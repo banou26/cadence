@@ -34,6 +34,15 @@ struct Cands { list: array<Cand, 13>, kept: array<u32, 16>, alive: array<u32, 16
 @group(0) @binding(8) var<storage, read_write> mask: array<u32>;     // decisive: bits of the kept candidates a point; rbest: the map
 @group(0) @binding(9) var<storage, read_write> cells: array<u32>;    // decisive: candidate, cell: points decisive (0 .. 16)
 
+fn lumaA(x: u32, y: u32) -> f32 {
+  let i = y * W + x;
+  return luma(fa[wordAt(i)], i);
+}
+fn lumaB(x: u32, y: u32) -> f32 {
+  let i = y * W + x;
+  return luma(fb[wordAt(i)], i);
+}
+
 struct Reading { r: f32, mean: f32, valid: bool }
 
 // the 3 x 3 range and mean of frame b around a pixel (max_pool2d pads with -inf, avg_pool2d counts the pixels inside)
@@ -47,7 +56,7 @@ fn around(x: u32, y: u32) -> vec3f {
   let c1 = min(i32(x) + 1, i32(W) - 1);
   for (var r = r0; r <= r1; r++) {
     for (var c = c0; c <= c1; c++) {
-      let v = luma(&fb, u32(c), u32(r));
+      let v = lumaB(u32(c), u32(r));
       lo = min(lo, v);
       hi = max(hi, v);
       s = s + v;
@@ -92,7 +101,7 @@ fn reading(k: u32, i: u32, j: u32) -> Reading {
   let lo = mix4(b, nw.x, ne.x, sw.x, se.x, z);
   let hi = mix4(b, nw.y, ne.y, sw.y, se.y, z);
   let mean = mix4(b, nw.z, ne.z, sw.z, se.z, z);
-  let a = luma(&fa, x, y);
+  let a = lumaA(x, y);
   return Reading(max(lo - a, 0.0) + max(a - hi, 0.0), mean, valid);
 }
 

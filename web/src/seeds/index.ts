@@ -7,6 +7,7 @@ import { bind, pipeline, storage, uniform } from '../device.ts'
 import { f32, H, LEAST, median, noisePicks, POINTS, positions, share, strideOf, W } from '../host.ts'
 import arithmetic from '../wgsl/arithmetic.wgsl?raw'
 import identityWgsl from '../wgsl/identity.wgsl?raw'
+import intervalWgsl from '../wgsl/interval.wgsl?raw'
 import pairsWgsl from '../wgsl/pairs.wgsl?raw'
 import selectWgsl from '../wgsl/select.wgsl?raw'
 import { alignOn, jobData, sixOfJob } from './align.ts'
@@ -55,7 +56,7 @@ export const seedsOn = async (g: Gpu) => {
     energies: await make(pairsWgsl, 'energies'), pattern: await make(pairsWgsl, 'pattern'), decisive: await make(pairsWgsl, 'decisive'),
     gains: await make(pairsWgsl, 'gains'), rbest: await make(pairsWgsl, 'rbest'), okKeys: await make(pairsWgsl, 'okKeys'), ranks: await make(pairsWgsl, 'ranks'),
     histogram: await make(selectWgsl, 'histogram'), choose: await make(selectWgsl, 'choose'),
-    reading: await make(identityWgsl, 'reading'), bound: await make(identityWgsl, 'bound'),
+    reading: await make(intervalWgsl + '\n' + identityWgsl, 'reading'), bound: await make(intervalWgsl + '\n' + identityWgsl, 'bound'),
   }
   const xs = storage(device, new Float32Array([...positions(W), ...positions(H)]))
   const dummy = storage(device, 16)

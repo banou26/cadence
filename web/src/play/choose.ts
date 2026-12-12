@@ -5,6 +5,8 @@
  * else the file plays as the original, every frame at its own time. A .json given that is no record, or a record of
  * another file, is said and not used. */
 
+import type { Record } from '../record/index.ts'
+
 import { emptyOf } from '../analyse/store.ts'
 import { parse, stringify } from '../record/index.ts'
 
@@ -18,6 +20,8 @@ export type Choice =
     video: string
     /** the reference's analysis of the file: the analyst runs from it */
     oracle?: string
+    /** The same analysis, already checked for the player. */
+    reference?: Record
     /** the record the player starts from; none: the file plays as the original */
     record?: string
     /** why it plays as the original */
@@ -56,10 +60,11 @@ export const choose = (names: string[], given: Given[], known: string[], oracles
   }
   const named = (r: string) => (JSON.parse(r) as { media?: { name?: string } }).media?.name === video
   const oracle = records.length ? undefined : oracles.find(named)
-  const record = oracle ? stringify(emptyOf(parse(oracle), undefined)) : [...records, ...known].find(named)
+  const reference = oracle ? parse(oracle) : undefined
+  const record = reference ? stringify(emptyOf(reference, undefined)) : [...records, ...known].find(named)
   return {
     video, unused,
-    ...(oracle !== undefined && { oracle }),
+    ...(oracle !== undefined && { oracle, reference }),
     ...(record !== undefined ? { record } : { plain: `"${video}" plays as the original: there is no record of it, and the tab cannot yet judge a shot by itself` }),
   }
 }

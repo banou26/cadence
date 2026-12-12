@@ -3,8 +3,11 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vite-plus/test'
 
+import { known as builtIn, oracles as analyses } from '../../play/library.ts'
+import { entryOf, reached } from '../../src/analyse/oracle.ts'
 import { choose } from '../../src/play/choose.ts'
-import { parse } from '../../src/record/index.ts'
+import { choicesOf, decidedShots, START } from '../../src/play/setting.ts'
+import { parse, stringify, withShot } from '../../src/record/index.ts'
 
 // What the owner's page plays for the files a person gives it (src/play/choose.ts, band1).
 
@@ -15,6 +18,28 @@ const known = [recordEp, recordYs], oracles = [oracleEp]
 const json = (name: string, text: string) => ({ name, text })
 
 describe('what the page plays', () => {
+  it('the built-in episode can change settings before any entry and after opening again', () => {
+    const c = choose([ep], [], builtIn, analyses)
+    if (!c.video || !c.oracle) throw new Error('the episode should start the analyst')
+    const empty = parse(c.record!)
+    expect(choicesOf(empty)).toEqual(['skip', 'whole', 'keep', 'none', 'each'])
+    const reference = c.reference!
+    expect(reference).toEqual(parse(c.oracle))
+    const supplied = parse(golden('record-ep-readings.json'))
+    expect(reference.made).toEqual(supplied.made)
+    expect(reference.shots.map(({ why, ...shot }) => {
+      expect(why).toBeTruthy()
+      expect(reached(why).attempt).toBe(Boolean(shot.moved || shot.tried))
+      return shot
+    })).toEqual(supplied.shots)
+    const reopened = parse(stringify(reference.shots.reduce((r, s) => withShot(r, entryOf(s)), empty)))
+    expect(reopened.attempts).toBe(11)
+    for (const value of choicesOf(empty)) {
+      const v = { ...START, value }
+      expect(decidedShots(reopened, v).numbers).toEqual(decidedShots(supplied, v).numbers)
+    }
+  })
+
   it('the episode alone: the analyst makes its record from the oracle, starting empty', () => {
     expect(parse(oracleEp).media.name).toBe(ep)
     const c = choose([ep], [], known, oracles)

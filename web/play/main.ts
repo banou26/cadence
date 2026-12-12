@@ -10,9 +10,7 @@ import { isValue, loaded, presetOf, stored, WORDS } from '../src/play/setting.ts
 import { soundFor } from '../src/play/speaker.ts'
 import { parse } from '../src/record/index.ts'
 
-import oracleEp from '../tests/golden/oracle-ep.json?raw'
-import recordEp from '../tests/golden/record-ep.json?raw'
-import recordYs from '../tests/golden/record-ys.json?raw'
+import { known, oracles } from './library.ts'
 
 // The owner's page (play1, sound1): the viewer's file chosen or dropped, its record found by the file's name, the canvas
 // handed to the player's worker, the sound's output (src/play/speaker.ts: its context resumed by the click on Play, the
@@ -29,8 +27,6 @@ const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as 
 const drop = $<HTMLDivElement>('drop'), input = $<HTMLInputElement>('file'), say = $<HTMLSpanElement>('say')
 const toggle = $<HTMLButtonElement>('toggle'), bar = $<HTMLInputElement>('seek'), time = $<HTMLSpanElement>('time'), numbers = $<HTMLDivElement>('numbers')
 const mute = $<HTMLButtonElement>('mute'), volume = $<HTMLInputElement>('volume')
-const known = [recordEp, recordYs]
-const oracles = [oracleEp]
 const params = new URLSearchParams(location.search)
 const power = params.get('power') === 'low-power' ? 'low-power' : 'default'
 // ?sink=none renders the sound to no device (the rig's runs of this page)
@@ -103,7 +99,7 @@ const start = async (files: File[]) => {
   const choice = choose(files.map((f) => f.name), given, known, oracles)
   if (choice.video === undefined) return void (say.textContent = choice.say)
   const video = files.find((f) => f.name === choice.video)!
-  const { oracle, record } = choice
+  const { oracle, record, reference } = choice
   // no WebGPU here (Firefox on Linux by default), or no adapter: one plain sentence, and nothing started
   const missing = await webgpuMissing((navigator as { gpu?: GPU }).gpu, power)
   if (request !== selection) return
@@ -111,9 +107,9 @@ const start = async (files: File[]) => {
   unused = choice.unused.map((u) => `${u}; `).join('')
   plainWhy = choice.plain
   // (a record that cannot be read is said by the player's worker, in its sentence)
-  try { recordSays = oracle ? recordLine(parse(oracle), true) : record ? recordLine(parse(record)) : '' } catch { recordSays = '' }
-  refCuts = oracle ? parse(oracle).shots.map((x) => x.frames[0]) : []
-  frameMs = oracle ? (1000 * parse(oracle).fpsIn[1]) / parse(oracle).fpsIn[0] : frameMs
+  try { recordSays = reference ? recordLine(reference, true) : record ? recordLine(parse(record), false) : '' } catch { recordSays = '' }
+  refCuts = reference?.shots.map((x) => x.frames[0]) ?? []
+  if (reference) frameMs = (1000 * reference.fpsIn[1]) / reference.fpsIn[0]
   drop.hidden = true
   $<HTMLDivElement>('player').hidden = false
   // a file given again: the player before is ended, and a canvas handed to a worker once is replaced by a new one

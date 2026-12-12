@@ -244,9 +244,42 @@ describe.skipIf(!have)('the owner\'s page where it cannot go on', () => {
     const p = await open()
     try {
       await give(p, [realpathSync(`${GOLDEN}/ep.mkv`), join(import.meta.dirname, 'golden', 'record-ys.json')])
-      const line = await until(p, '#numbers', /analysis/)
+      const line = await until(p, '#numbers', /; analysis: /)
       writeResult('page-other-record.json', { line })
-      expect(line).toMatch(/^.*"record-ys\.json" is not used: it is the record of "[^"]+", not of "[^"]+\.mkv"; analysis: /)
+      expect(line).toMatch(/^.*"record-ys\.json" is not used: it is the record of "[^"]+", not of "[^"]+\.mkv"; the reference's analysis: run 1908-.+; analysis: /)
+      expect(await p.locator('#setting option').allTextContents()).toEqual(['skip', 'whole', 'keep', 'none', 'each'].map((v) => WORDS[v as keyof typeof WORDS]))
+    } finally {
+      await p.close()
+    }
+  })
+
+  it('the episode alone applies the chosen setting to shot 45 as it arrives and when reopened', { timeout: 180_000 }, async () => {
+    const p = await open(undefined, '&setting=whole')
+    const frame = readings.shots[45]!.frames[0]
+    const shot = async () => (await planOf(p) as ReturnType<typeof want>).find((s) => s[0] === frame)
+    const files = [realpathSync(`${GOLDEN}/ep.mkv`)]
+    try {
+      await give(p, files)
+      await p.locator('#settingbox').waitFor()
+      expect(await p.locator('#setting').inputValue()).toBe('whole')
+      await seekPage(p, 214_000)
+      const original = want({ ...START, value: 'whole' })[45]
+      await expect.poll(shot, { interval: 500, timeout: 90_000 }).toEqual(original)
+      const lines = [await text(p)]
+      for (const value of ['skip', 'keep'] as const) {
+        await p.selectOption('#setting', value)
+        const v = { ...START, value }
+        await expect.poll(shot, { timeout: 10_000 }).toEqual(want(v)[45])
+        lines.push(await until(p, '#numbers', value === 'skip' ? /^setting: skip wrong frames/ : /^setting: converted wherever/, 10_000))
+      }
+      expect(lines[1]).toMatch(/frames skipped [1-9]\d*, shots over the skip limit/)
+      expect(lines[2]).toMatch(/wrong frames shown [1-9]\d*/)
+      await p.reload()
+      await give(p, files)
+      await p.locator('#settingbox').waitFor()
+      expect(await p.locator('#setting').inputValue()).toBe('whole')
+      await expect.poll(shot, { timeout: 20_000 }).toEqual(original)
+      writeResult('page-analysed-settings.json', { lines, reopened: await text(p) })
     } finally {
       await p.close()
     }

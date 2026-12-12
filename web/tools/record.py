@@ -12,10 +12,13 @@ its frames by episode.decode, tracks.candidates, tracks.estimate, evaluate.noise
 the run's tracks again: episode._brief of each must equal the run's, else it stops with both printed. With --regate a
 moved shot is judged again by cli.choose in 'auto' on the tracks made now (a reference whose decode or gate changed
 since the run), and its verdict is the gate's now; the briefs then and now are printed and kept beside the record.
+Since 11 Dec (held1) the record also keeps the policy of the run (run.json's `settings.policy`) and, per moved shot, the
+outputs its policy held (shots.json's `held` and `held why`, `cli.held_of`): each as {k, t, why}, k its output's index
+in the shot, found by its instant to the bit; with --regate the gate's now, under cli.DEFAULT.
 
 case: one golden shot a <shot> (by the run's number) in <out dir>/<set>/<shot>/: its tracks from the RECORD, never
 tracked again (evaluate.noise on them must give the record's tau to the bit); the outputs by cli.choose in 'moved' (the
-mode asked for), and every output made a second time by the lines of spec section 1 (`mirror`), which gives the border's
+mode asked for; under cli.TODAY, the converter the mirror's lines are of), and every output made a second time by the lines of spec section 1 (`mirror`), which gives the border's
 map: the two must be equal to the bit on every output. Files, little endian, pictures row major with R G B interleaved:
 frames.u16 (N x H x W x 3), case.json, matrices.f64 (per output, per track sample(track, t), then per reading its
 matrix), stands.u8 (a byte a reading), taps.f32 (16 a output: the lead's row and column weights, zeros where an axis
@@ -32,6 +35,7 @@ import json
 import math
 import sys
 from contextlib import contextmanager
+from dataclasses import asdict
 from fractions import Fraction
 from pathlib import Path
 
@@ -93,6 +97,28 @@ def track_entry(track) -> dict:
     return entry
 
 
+def held_entries(own: list[float], a: int, held: list[float], why: list[str], shot) -> list[dict]:
+    """The record's held outputs of a moved shot (`held` and `held why` as cli.held_of gives them, instants in the
+    shot's frames): each its output's index among the shot's own instants (`own`, in the range's frames, less `a`),
+    found to the bit, in order and once."""
+    local = [t - a for t in own]
+    assert len(why) == len(held), (shot, len(held), len(why))
+    out = []
+    for t, words in zip(held, why):
+        assert t in local, (shot, t)
+        k = local.index(t)
+        assert not out or k > out[-1]['k'], (shot, t)
+        out.append({'k': k, 't': t, 'why': words})
+    return out
+
+
+def run_policy(run_json: Path) -> dict | None:
+    """The policy the run was made under, as its run.json keeps it (`settings.policy`); None for a run of before 11 Dec."""
+    if not run_json.exists():
+        return None
+    return json.loads(run_json.read_text()).get('settings', {}).get('policy')
+
+
 def record_main(argv: list[str]):
     shots_json, src, out = argv[:3]
     commit = argv[argv.index('--commit') + 1]
@@ -137,11 +163,20 @@ def record_main(argv: list[str]):
             elif moved:
                 # the tracks made now, for a golden case of the moved path asked for (record.py case reads them)
                 changed[-1]['tracked'] = entry | {'verdict': 'moved', 'moved': moved}
+            if regate and entry['verdict'] == 'moved':
+                # the outputs the gate holds now (its policy cli.DEFAULT: the run's no longer says what was made)
+                now = cli.held_of(plan) if hasattr(cli, 'held_of') else {}
+                if 'held' in now:
+                    entry['moved']['held'] = held_entries(own, a, now['held'], now['held why'], s['shot'])
             with open(Path(out).with_suffix('.cache.jsonl'), 'a') as f:
                 f.write(json.dumps([s['shot'], entry, changed[-1] if changed and changed[-1]['shot'] == s['shot'] else None]) + '\n')
             del frames, found
             torch.cuda.empty_cache()
             print(f'shot {s["shot"]} frames {a}-{b}: {entry["verdict"]}', flush=True)
+        if entry['verdict'] == 'moved' and not regate and 'held' in s:
+            # the outputs the run's policy held (cli.held_of): each found among the shot's own instants, to the bit
+            assert s['fell back'] is False, (s['shot'], s['fell back'])
+            entry['moved']['held'] = held_entries(own, a, s['held'], s['held why'], s['shot'])
         shots.append(entry)
     fin, fout = Fraction(summary['fps in']), Fraction(summary['fps out'])
     first = summary['shots'][0]['frames'][0]
@@ -150,11 +185,18 @@ def record_main(argv: list[str]):
               'media': {'name': Path(summary['video']).name, 'first': first,
                         'frames': summary['shots'][-1]['frames'][1] - first + 1, 'size': [H, W]},
               'fpsIn': [fin.numerator, fin.denominator], 'fpsOut': [fout.numerator, fout.denominator], 'shots': shots}
+    policy = run_policy(Path(shots_json).with_name('run.json'))
+    if regate and policy is not None:
+        policy = asdict(cli.DEFAULT)
+    if policy is not None:
+        record['policy'] = policy
     Path(out).write_text(json.dumps(record, separators=(',', ':')))
     if changed:
         Path(out).with_suffix('.changed.json').write_text(json.dumps(changed, indent=1))
-    print(f'{out}: {len(shots)} shots, {sum(1 for s in shots if s["verdict"] == "moved")} moved, '
-          f'{len(changed)} judged again', flush=True)
+    moved = [s for s in shots if s['verdict'] == 'moved']
+    print(f'{out}: {len(shots)} shots, {len(moved)} moved, {len(changed)} judged again, '
+          f'{sum(len(s["moved"].get("held", [])) for s in moved)} outputs held in '
+          f'{sum(1 for s in moved if s["moved"].get("held"))} shots, policy {json.dumps(policy)}', flush=True)
 
 
 def tracks_of(entry: dict, n: int, Track):
@@ -368,7 +410,9 @@ def case_main(argv: list[str]):
                 sunk.append(hashlib.sha256(hwc(io.to_u16(image))).hexdigest())
                 return image
             yield feed
-        plan = cli.choose(frames, tracks, 'moved', own, sink, episode.LONGEST)
+        # the converter as it was before 11 Dec (cli.TODAY): the mirror holds no output and takes the strip from the
+        # neighbours; a snapshot of before 11 Dec has no policy
+        plan = cli.choose(frames, tracks, 'moved', own, sink, episode.LONGEST, *([cli.TODAY] if hasattr(cli, 'TODAY') else []))
         assert plan.mode == 'moved', plan.mode
         equal = sum(x == r['u16'] for x, r in zip(sunk, rows))
         assert len(sunk) == len(rows) and equal == len(rows), (number, len(sunk), len(rows), equal)

@@ -194,6 +194,18 @@ describe('the record, held outputs and the policy', () => {
     expect(() => parseShot(raw.shots[i], 0, [1080, 1920])).toThrow('held output 8 comes after 9')
   })
 
+  it('a real record of the default (run 1905, tools/record.py at 6ba9f99): the whip pan\'s 12 held outputs as shots.json has them', () => {
+    const r = parse(readFileSync(join(import.meta.dirname, 'golden', 'record-tb.json'), 'utf8'))
+    expect(r.policy).toEqual(DEFAULT)
+    expect(r.made.run).toBe('1905-20261212-1012-tongari-boushi-no-atelier-01-1209-land-ge-default')
+    expect(r.shots.map((s) => s.verdict)).toEqual(['repeat', 'moved', 'repeat'])
+    const held = r.shots[1]!.moved!.held!
+    // shots.json's `held` of shot 1, as the run wrote them
+    expect(held.map((h) => h.t)).toEqual([56.400000000000006, 57.599999999999994, 58.400000000000006, 59.599999999999994, 60.400000000000006, 60.8, 61.2, 61.599999999999994, 62.400000000000006, 62.8, 63.2, 63.599999999999994])
+    expect(held.map((h) => h.k)).toEqual([142, 145, 147, 150, 152, 153, 154, 155, 157, 158, 159, 160])
+    expect(held.filter((h) => h.why.includes('at the frame\'s edge') || h.why.includes('at the bottom edge'))).toHaveLength(12)
+  })
+
   it('the page\'s words for a policy', () => {
     expect(policyLine(DEFAULT as Policy)).toBe('every check skip, the edge from 8 px, the original past 50% held')
     expect(policyLine({ ...DEFAULT, edge: 'keep', blob: 'shot', stuck: 'shot', torn: 'shot', carried: 'shot', dragged: 'shot', held_share: 1 } as Policy))

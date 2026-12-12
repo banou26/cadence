@@ -14,13 +14,16 @@
 static AVCodecContext *video;
 static AVPacket *packet;
 static AVFrame *frame;
-static uint8_t image[WIDTH * HEIGHT * 3 / 2];
+static uint8_t image[WIDTH * HEIGHT * 3];
+static int bytes_per_sample;
 
 EXPORT("description")
-uint8_t *description(int n) {
-    if (video || n < 7 || n > 65536) return NULL;
+uint8_t *description(int n, int hevc, int depth) {
+    if (video || n < (hevc ? 23 : 7) || n > 65536) return NULL;
+    if (depth != 8 && !(hevc && depth == 10)) return NULL;
+    bytes_per_sample = depth == 10 ? 2 : 1;
     av_log_set_level(AV_LOG_QUIET);
-    const AVCodec *codec = avcodec_find_decoder(AV_CODEC_ID_H264);
+    const AVCodec *codec = avcodec_find_decoder(hevc ? AV_CODEC_ID_HEVC : AV_CODEC_ID_H264);
     if (!codec) return NULL;
     video = avcodec_alloc_context3(codec);
     if (!video) return NULL;
@@ -62,12 +65,16 @@ int receive_frame(void) {
     int r = avcodec_receive_frame(video, frame);
     if (r == AVERROR(EAGAIN) || r == AVERROR_EOF) return -1;
     if (r < 0 || (frame->flags & AV_FRAME_FLAG_CORRUPT) || frame->decode_error_flags) return -2;
-    if (frame->width != WIDTH || frame->height != HEIGHT || frame->format != AV_PIX_FMT_YUV420P ||
-        frame->colorspace != AVCOL_SPC_BT709 || frame->color_range != AVCOL_RANGE_MPEG) return -3;
+    const int expected = bytes_per_sample == 2 ? AV_PIX_FMT_YUV420P10LE : AV_PIX_FMT_YUV420P;
+    if (frame->width != WIDTH || frame->height != HEIGHT || frame->format != expected ||
+        (frame->colorspace != AVCOL_SPC_BT709 && frame->colorspace != AVCOL_SPC_UNSPECIFIED) ||
+        (frame->color_primaries != AVCOL_PRI_BT709 && frame->color_primaries != AVCOL_PRI_UNSPECIFIED) ||
+        (frame->color_trc != AVCOL_TRC_BT709 && frame->color_trc != AVCOL_TRC_UNSPECIFIED) ||
+        (frame->color_range != AVCOL_RANGE_MPEG && frame->color_range != AVCOL_RANGE_UNSPECIFIED)) return -3;
     if (frame->pts < 0 || frame->pts > INT32_MAX) return -4;
     uint8_t *out = image;
     for (int n = 0; n < 3; n++) {
-        int w = n ? WIDTH / 2 : WIDTH, h = n ? HEIGHT / 2 : HEIGHT;
+        int w = bytes_per_sample * (n ? WIDTH / 2 : WIDTH), h = n ? HEIGHT / 2 : HEIGHT;
         if (!frame->data[n] || frame->linesize[n] < w) return -5;
         for (int y = 0; y < h; y++) {
             memcpy(out, frame->data[n] + y * frame->linesize[n], w);

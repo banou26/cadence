@@ -6,7 +6,7 @@ import type { Window } from './window.ts'
 import { open } from '../device.ts'
 import { checkCompletion } from '../completion.ts'
 import { nativeFeed } from '../source/decode.ts'
-import { avcFrom } from './avc.ts'
+import { decoderFrom } from './decoder.ts'
 import { measureOn } from './measure.ts'
 import { videoSamples, videoTrack } from './mp4.ts'
 import { paintOn } from './paint.ts'
@@ -119,8 +119,8 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void) =>
       if (!initial || !ready(s, initial)) return
       const { feed } = feedOf(s, initial.first, initial.last)!
       if (typeof VideoDecoder !== 'function' || !await nativeFeed(feed, 0)) {
-        if (!decoderUrl) throw new Error('The browser did not provide the original I420 planes. The optional AVC decoder can supply them.')
-        s.planes = await avcFrom(decoderUrl, s.track.config)
+        if (!decoderUrl) throw new Error('The original colour planes are unavailable. This video needs the optional decoder.')
+        s.planes = await decoderFrom(decoderUrl, s.track.config, s.track.depth)
       }
       analyst = await measureOn(await device(), s, {
         active: () => !closed,

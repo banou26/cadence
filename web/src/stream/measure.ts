@@ -66,7 +66,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
         span, instants, inTime: wanted, due: wanted, room: () => () => {},
       })
       if (j.stage === 'failed' || j.gate?.end === 'failed') throw new Error(j.gate?.why ?? j.reason)
-      const entry = j.gate && measuredEntry(j.gate, span)
+      const entry = j.gate && measuredEntry(j.gate, span, stream.track.depth)
       const m = entry?.moved
       if (!wanted()) return original('already playing')
       if (!m) return original(j.gate?.verdict === 'moved' ? 'incomplete motion check' : j.gate?.why ?? j.reason)
@@ -99,7 +99,9 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     const src = await frameSource(g, source.feed, {
       native: true, gate: hooks.yield,
       onCard: (n, buffer, kind) => {
-        if (n + source.base !== next || !kind.native) throw new Error('The decoder did not supply consecutive native frames.')
+        if (n + source.base !== next || !kind.native || (kind.depth ?? 8) !== (stream.track.depth ?? 8)) {
+          throw new Error('The decoder did not supply consecutive native frames of the expected depth.')
+        }
         next++
         const verdict = find.push({ kind: 'rgba16', buffer })
         void verdict.catch(() => undefined)
@@ -117,7 +119,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
           release()
           next = -1
           if (stream.complete && got.flushed?.length) return
-          throw new Error(`Cannot verify the native H.264 frames at ${first}..${last}.`)
+          throw new Error(`Cannot verify the decoded frames at ${first}..${last}.`)
         }
         let taken = 0
         try {

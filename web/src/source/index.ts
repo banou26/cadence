@@ -55,7 +55,7 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
   const { device } = g
   const pipe = options.luma === false ? undefined : await pipeline(device, 'rgba', arithmetic + '\n' + rgbaWgsl)
   const reader = options.native && feed.planes ? feed.planes(feed, options) : frameReader(feed, options, options.native ? 'i420' : 'rgba')
-  const native = options.native ? await i420On(g).catch((error: unknown) => { reader.close(); throw error }) : undefined
+  const native = options.native ? await i420On(g, feed.depth).catch((error: unknown) => { reader.close(); throw error }) : undefined
   const unit = pipe && storage(device, UNIT)
   const clock = pipe && options.timed && g.timestamps ? stamps(device) : undefined
   const timings: Promise<void>[] = []

@@ -25,18 +25,18 @@ const post = async (name: string, body: string) => {
 const codecOf = (codec: string) => (codec === 'hevc' ? 'hev1.2.4.L120.B0' : 'avc1.640028')
 
 /** Hash the native planes, converted RGBA16 and both lumas independently. */
-export const planeSamples = async (power: Power, file?: string, first = 0, count = 1) => {
+export const planeSamples = async (power: Power, file?: string, first = 0, count = 1, depth: 8 | 10 = 8) => {
   const hash = async (data: BufferSource) =>
     Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', data)), (x) => x.toString(16).padStart(2, '0')).join('')
   const g = await open(power)
   try {
     const frames: [number, string, string, ...string[]][] = []
     if (!file) {
-      const c = await i420On(g)
+      const c = await i420On(g, depth)
       try {
-        const pixels = new Uint8Array(I420_BYTES)
-        for (let i = 0; i < pixels.length; i++) pixels[i] = ((i * 53) ^ (i >> 2) ^ (i >> 9) ^ (i >> 17) ^ 121) & 255
-        const result = await read(g.device, c.convert(pixels), W * H * 8)
+        const pixels = depth === 10 ? new Uint16Array(I420_BYTES) : new Uint8Array(I420_BYTES)
+        for (let i = 0; i < pixels.length; i++) pixels[i] = ((i * 53) ^ (i >> 2) ^ (i >> 9) ^ (i >> 17) ^ 121) & ((1 << depth) - 1)
+        const result = await read(g.device, c.convert(new Uint8Array(pixels.buffer)), W * H * 8)
         frames.push([0, await hash(pixels), await hash(result)])
       } finally {
         c.destroy()

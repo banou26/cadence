@@ -15,6 +15,11 @@ afterAll(async () => close?.())
 const samples = JSON.parse(readFileSync(join(import.meta.dirname, '../golden/i420.json'), 'utf8')) as [string, number, string, string, string, string][]
 
 describe.for(['default', 'low-power'] as const)('native colour on %s', (power) => {
+  it('keeps all ten bits through the reference colour filter', async () => {
+    const r = await call(page, 'planeSamples', [power, undefined, 0, 1, 10])
+    expect(r.uncaptured).toEqual([])
+    expect(r.frames).toEqual([[0, '3f1f397fd86c0a75576f891b620e9dbe18d16d3d923e960dd4cf1c5c28f9086b', 'a734bcda28a3ede1468c08ec3808c1b4ad5bdd7fd02b6ea684efbe91d7bda0ab']])
+  })
   it('reproduces the reference throughout a 1080p pattern, including the first and last rows', async () => {
     const r = await call(page, 'planeSamples', [power])
     expect(r.uncaptured).toEqual([])

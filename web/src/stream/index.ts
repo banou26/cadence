@@ -9,7 +9,7 @@ export type CadenceOptions = {
   canvas: HTMLCanvasElement
   /** Same-origin URL of @banou/cadence/worker.js. */
   workerUrl: string | URL
-  /** URL of the optional AVC WebAssembly decoder. Loaded only if WebCodecs cannot provide the required I420 planes. */
+  /** URL of the optional WebAssembly decoder for HEVC or when WebCodecs cannot provide the required I420 planes. */
   decoderUrl?: string | URL
   /** Receive live decisions and the reason for a fallback. No file or network access is required. */
   onEvent?: (event: CadenceEvent) => void

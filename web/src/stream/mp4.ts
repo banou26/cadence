@@ -1,12 +1,12 @@
-/** The clear AVC track in the fragmented MP4 that @banou/media-player appends to MediaSource.
+/** The clear video track in the fragmented MP4 that @banou/media-player appends to MediaSource.
  * A fragment can contain audio, several movie fragments and more than one run per track. */
 import { H, W } from '../host.ts'
-import { avcCodec } from '../play/mkv.ts'
+import { avcCodec, hvcc } from '../play/mkv.ts'
 
 type Box = { type: string, start: number, body: number, end: number }
 type Defaults = { duration: number, size: number, flags: number }
-export type VideoTrack = { id: number, timescale: number, config: VideoDecoderConfig, defaults: Defaults, lengthSize: number }
-export type Sample = { time: number, key: boolean, data: Uint8Array<ArrayBuffer> }
+export type VideoTrack = { id: number, timescale: number, config: VideoDecoderConfig, defaults: Defaults, lengthSize: number, depth?: 8 | 10 }
+export type Sample = { time: number, key: boolean, open?: boolean, data: Uint8Array<ArrayBuffer> }
 
 const fail = (why: string): never => { throw new Error(`Cadence cannot use this stream. ${why}`) }
 const text = (v: DataView, i: number) => String.fromCharCode(v.getUint8(i), v.getUint8(i + 1), v.getUint8(i + 2), v.getUint8(i + 3))
@@ -73,15 +73,20 @@ export const videoTrack = (init: ArrayBuffer): VideoTrack => {
   need(stsd, 8)
   if (v.getUint32(stsd.body + 4) !== 1) fail('Expected a single video format.')
   const [entry] = boxes(v, stsd, 8)
-  if (!entry || entry.type !== 'avc1') return fail('Live conversion requires H.264 video.')
+  if (!entry || !['avc1', 'hvc1', 'hev1'].includes(entry.type)) return fail('Live conversion requires H.264 or HEVC video.')
   need(entry, 78)
   if (v.getUint16(entry.body + 24) !== W || v.getUint16(entry.body + 26) !== H) fail('Live conversion requires 1920 by 1080 video.')
   const details = boxes(v, entry, 78)
-  const avc = one(details, 'avcC')
-  need(avc, 7)
-  const description = new Uint8Array(init.slice(avc.body, avc.end))
-  const config = { codec: avcCodec(description), description, hardwareAcceleration: 'prefer-software', codedWidth: W, codedHeight: H } as const
-  const lengthSize = (description[4]! & 3) + 1
+  const hevc = entry.type !== 'avc1'
+  const header = one(details, hevc ? 'hvcC' : 'avcC')
+  need(header, hevc ? 23 : 7)
+  const description = new Uint8Array(init.slice(header.body, header.end))
+  const depth = hevc ? (description[17]! & 7) + 8 : 8
+  if ((depth !== 8 && depth !== 10) || (hevc && (description[0] !== 1 || (description[16]! & 3) !== 1 ||
+    (description[18]! & 7) + 8 !== depth))) return fail('Expected 8 or 10 bit 4:2:0 video.')
+  const codec = hevc ? hvcc(description).codec : avcCodec(description)
+  const config = { codec, description, hardwareAcceleration: 'prefer-software', codedWidth: W, codedHeight: H } as const
+  const lengthSize = (description[hevc ? 21 : 4]! & 3) + 1
   const trex = one(boxes(v, one(movie, 'mvex')).filter((b) => {
     if (b.type !== 'trex') return false
     need(b, 24)
@@ -89,19 +94,24 @@ export const videoTrack = (init: ArrayBuffer): VideoTrack => {
   }), 'trex')
   if (v.getUint32(trex.body + 8) !== 1) fail('Unknown sample description.')
   const defaults = { duration: v.getUint32(trex.body + 12), size: v.getUint32(trex.body + 16), flags: v.getUint32(trex.body + 20) }
-  return { id, timescale, config, defaults, lengthSize }
+  return { id, timescale, config, defaults, lengthSize, depth }
 }
 
-// A random access point from the muxer can start an open group. Only an IDR can start our own fresh decode.
-const idr = (bytes: Uint8Array, lengthSize: number) => {
+// The muxer's sync bit alone does not establish random access. A clean random access picture in HEVC
+// can have leading pictures that depend on the previous group.
+const access = (bytes: Uint8Array, lengthSize: number, hevc: boolean) => {
   for (let i = 0; i + lengthSize < bytes.length;) {
     let size = 0
     for (let k = 0; k < lengthSize; k++) size = 256 * size + bytes[i++]!
     if (!size || i + size > bytes.length) fail('Incomplete video access unit.')
-    if ((bytes[i]! & 31) === 5) return true
+    if (hevc) {
+      const type = (bytes[i]! >> 1) & 63
+      if (type === 19 || type === 20) return 'closed'
+      if (type === 21) return 'open'
+    } else if ((bytes[i]! & 31) === 5) return 'closed'
     i += size
   }
-  return false
+  return undefined
 }
 
 const cursor = (v: DataView, b: Box, at: number) => () => {
@@ -157,7 +167,8 @@ export const videoSamples = (track: VideoTrack, data: ArrayBuffer, pts: number):
             fail('Incomplete video sample.')
           }
           const sample = new Uint8Array(data.slice(offset, offset + bytes))
-          result.push({ time: pts + stamp / track.timescale, key: !(f & 0x10000) && idr(sample, track.lengthSize), data: sample })
+          const point = f & 0x10000 ? undefined : access(sample, track.lengthSize, !track.config.codec.startsWith('avc1.'))
+          result.push({ time: pts + stamp / track.timescale, key: !!point, ...(point === 'open' && { open: true }), data: sample })
           offset += bytes
           remaining -= bytes
           dts += step

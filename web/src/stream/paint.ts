@@ -40,7 +40,7 @@ export const paintOn = async (g: Gpu) => {
     const read = await frameSource(g, data.feed, {
       native: true, luma: false,
       onCard: (n, rgb, kind) => {
-        if (!kind.native) throw new Error('The renderer did not receive native colour.')
+        if (!kind.native || (kind.depth ?? 8) !== (s.track.depth ?? 8)) throw new Error('The renderer did not receive matching native colour.')
         e.putFromCard(n + data.base - a, rgb)
       },
     })

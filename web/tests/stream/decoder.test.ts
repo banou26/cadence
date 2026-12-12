@@ -5,25 +5,30 @@ import { readFileSync } from 'node:fs'
 import { expect, it } from 'vite-plus/test'
 
 import { I420_BYTES } from '../../src/source/decode.ts'
-import { avcReaders } from '../../src/stream/avc.ts'
+import { packetReaders } from '../../src/stream/decoder.ts'
 import { videoSamples, videoTrack } from '../../src/stream/mp4.ts'
 import { append, feedOf, windowOf } from '../../src/stream/window.ts'
 
-const decoder = process.env.CADENCE_AVC
+const decoder = process.env.CADENCE_DECODER
 const ffmpeg = (args: string[], input?: Uint8Array) =>
-  execFileSync('ffmpeg', ['-v', 'error', '-nostdin', ...args], { input, maxBuffer: 64 << 20 })
+  execFileSync('ffmpeg', ['-v', 'error', '-nostdin', ...args], { input, maxBuffer: 120 << 20 })
 
-it.skipIf(!decoder)('the portable decoder agrees with native FFmpeg across B frames, resets and seeks', { timeout: 60_000 }, async () => {
+it.skipIf(!decoder).for(['AVC', 'HEVC'] as const)('the portable %s decoder agrees with native FFmpeg across B frames, resets and seeks', { timeout: 60_000 }, async (name) => {
+  const hevc = name === 'HEVC'
+  const format = hevc ? 'yuv420p10le' : 'yuv420p'
+  const frameBytes = I420_BYTES * (hevc ? 2 : 1)
   const data = ffmpeg([
     '-f', 'lavfi', '-i', 'testsrc2=s=1920x1080:r=24000/1001', '-frames:v', '16', '-threads', '2', '-g', '8', '-bf', '3',
-    '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-colorspace', 'bt709', '-color_range', 'tv',
+    '-c:v', hevc ? 'libx265' : 'libx264', '-pix_fmt', format, '-colorspace', 'bt709', '-color_range', 'tv',
+    ...(hevc ? ['-preset', 'ultrafast', '-x265-params', 'log-level=error:pools=1:frame-threads=2:scenecut=0:open-gop=1'] : []),
     '-movflags', 'empty_moov+default_base_moof+frag_keyframe', '-f', 'mp4', '-',
   ])
-  const reference = ffmpeg(['-threads', '2', '-i', 'pipe:0', '-map', '0:v:0', '-fps_mode', 'passthrough', '-pix_fmt', 'yuv420p', '-f', 'rawvideo', '-'], data)
+  const reference = ffmpeg(['-threads', '2', '-i', 'pipe:0', '-map', '0:v:0', '-fps_mode', 'passthrough', '-pix_fmt', format, '-f', 'rawvideo', '-'], data)
   const bytes = new Uint8Array(data).buffer
   const track = videoTrack(bytes)
+  expect(track.depth).toBe(hevc ? 10 : 8)
   const w = windowOf(track, 0)
-  const factory = avcReaders(await WebAssembly.compile(new Uint8Array(readFileSync(decoder!))), track.config.description as Uint8Array)
+  const factory = packetReaders(await WebAssembly.compile(new Uint8Array(readFileSync(decoder!))), track.config.description as Uint8Array, hevc, track.depth)
   w.planes = factory
   append(w, videoSamples(track, bytes, 0), true)
   expect(w.next).toBe(16)
@@ -34,7 +39,7 @@ it.skipIf(!decoder)('the portable decoder agrees with native FFmpeg across B fra
   const first = factory(feed, {})
   const seen: number[] = []
   const take = async (n: number, b: Uint8Array) => {
-    expect(hash(b)).toEqual(hash(reference.subarray(n * I420_BYTES, (n + 1) * I420_BYTES)))
+    expect(hash(b)).toEqual(hash(reference.subarray(n * frameBytes, (n + 1) * frameBytes)))
     seen.push(n)
   }
   await first.range(0, 7, take)

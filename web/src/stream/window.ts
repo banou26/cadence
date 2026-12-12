@@ -26,10 +26,20 @@ export const windowOf = (track: VideoTrack, from: number): Window =>
   ({ track, groups: [], pending: [], bytes: 0, next: 0, steps: [...PERIODS], complete: false, fromStart: from === 0 })
 
 const finish = (s: Window) => {
-  const block = s.pending
+  let block = s.pending
   if (!block.length) return
+  const key = block[0]!
+  // On a seek into an open group, leading pictures cannot be verified. Never present them as the start
+  // of a shot. In continuous playback the previous group's decoder can reconstruct them.
+  if (key.open && s.origin === undefined) {
+    block = block.filter((x) => x.time >= key.time)
+    if (block.length !== s.pending.length) {
+      s.bytes -= s.pending.filter((x) => x.time < key.time).reduce((n, x) => n + x.data.byteLength, 0)
+      s.fromStart = false
+    }
+  }
   const ordered = [...block].sort((a, b) => a.time - b.time)
-  if (ordered[0] !== block[0]) throw new Error('Leading pictures at a random access point.')
+  if (!key.open && ordered[0] !== key) throw new Error('Leading pictures at a random access point.')
   const times = ordered.map((x) => x.time)
   const origin = s.origin ?? times[0]!
   const tolerance = 0.0011 + 1 / s.track.timescale
@@ -73,9 +83,11 @@ export const ready = (s: Window, g: Group) => s.complete || s.next - 1 - g.last 
 /** The closed groups covering a requested interval plus the decoder's full lookahead where available.
  * Returned buffers remain valid while the input window advances. */
 export const feedOf = (s: Window, first: number, last: number) => {
-  const start = s.groups.findIndex((x) => x.first <= first && first <= x.last)
+  let start = s.groups.findIndex((x) => x.first <= first && first <= x.last)
   const stop = s.groups.findIndex((x) => x.first <= last && last <= x.last)
   if (start < 0 || stop < start || first > last) return
+  if (s.groups[start]!.samples[0]!.n > first) start--
+  if (start < 0) return
   const base = s.groups[start]!.first
   let end = stop
   while (end + 1 < s.groups.length && s.groups[end]!.last < last + LEAD) end++
@@ -84,6 +96,7 @@ export const feedOf = (s: Window, first: number, last: number) => {
   const feed: Feed = {
     config: s.track.config,
     planes: s.planes,
+    depth: s.track.depth,
     units: samples.map((x) => ({ n: x.n - base, key: x.key })),
     data: async (i) => samples[i]!.data,
   }

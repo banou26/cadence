@@ -49,9 +49,10 @@ export const acceptsNative = (r: Record, codec: string, native: boolean) =>
   !r.decode.hardware && r.decode.repair === REPAIR
 
 /** A complete local attempt may supply a decision, including a refusal with measurements for the other settings. */
-export const measuredEntry = (gate: Gated, span: Pick<Shot, 'frames' | 'first' | 'outputs'>) => {
+export const measuredEntry = (gate: Gated, span: Pick<Shot, 'frames' | 'first' | 'outputs'>, depth: 8 | 10 = 8) => {
   const { kind, entry } = gate
   if (gate.end !== 'judged' || !entry || !kind.native || kind.format !== 'I420' || kind.matrix !== 'bt709') return
+  if ((kind.depth ?? 8) !== depth) return
   if (entry.frames[0] !== span.frames[0] || entry.frames[1] !== span.frames[1] || entry.first !== span.first ||
     entry.outputs !== span.outputs || gate.outputs !== span.outputs || gate.verdict !== entry.verdict) return
   const readings = entry.verdict === 'moved' ? entry.moved?.readings : entry.tried?.readings

@@ -105,6 +105,20 @@ describe('the rolling stream', () => {
     }
   })
 
+  it('keeps the previous group for pictures presented before an HEVC random access point', () => {
+    const s = windowOf(track, 0)
+    const open = [{ ...sample(6, true), open: true }, sample(5), sample(4), sample(7)]
+    append(s, [...group(0, 4), ...open], true)
+    expect(s.groups[1]!.samples.map((x) => x.n)).toEqual([6, 5, 4, 7])
+    expect(feedOf(s, 4, 7)?.base).toBe(0)
+    expect(feedOf(s, 6, 7)?.base).toBe(4)
+    const sought = windowOf(track, 0.25)
+    append(sought, open, true)
+    expect(sought.groups[0]!.times).toEqual([sample(6).time, sample(7).time])
+    expect(sought.bytes).toBe(2)
+    expect(sought.fromStart).toBe(false)
+  })
+
   it('releases old groups without changing a decode in progress and bounds an unfinished group', async () => {
     const s = windowOf(track, 0)
     append(s, [...group(0, 48), ...group(48, 48)])

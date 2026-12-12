@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the optional AVC decoder with a WASI SDK and a pinned FFmpeg release.
+# Build the optional AVC and HEVC decoder with a WASI SDK and a pinned FFmpeg release.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 dest=${1:?Pass the destination .wasm path}
@@ -23,10 +23,10 @@ cd ffmpeg-7.1.3
   --disable-everything --disable-asm --disable-runtime-cpudetect --disable-programs --disable-doc \
   --disable-avfilter --disable-avdevice --disable-avformat --disable-swscale --disable-swresample \
   --disable-postproc --disable-network --disable-pthreads --disable-w32threads --disable-os2threads \
-  --disable-autodetect --disable-debug --disable-shared --enable-static --enable-decoder=h264 \
+  --disable-autodetect --disable-debug --disable-shared --enable-static --enable-decoder=h264,hevc \
   --extra-cflags="-O3 -msimd128 -mbulk-memory -D_WASI_EMULATED_SIGNAL -fvisibility=hidden -ffunction-sections -fdata-sections" \
   --extra-ldflags=-lwasi-emulated-signal
 make -j"${JOBS:-4}" libavcodec/libavcodec.a libavutil/libavutil.a
 clang -O3 -msimd128 -mbulk-memory -fvisibility=hidden -I. -mexec-model=reactor \
-  "$here/avc.c" -Llibavcodec -Llibavutil -lavcodec -lavutil -lwasi-emulated-signal -lwasi-emulated-process-clocks -lm \
+  "$here/packets.c" -Llibavcodec -Llibavutil -lavcodec -lavutil -lwasi-emulated-signal -lwasi-emulated-process-clocks -lm \
   -Wl,--gc-sections -Wl,--strip-all -Wl,--max-memory=268435456 -Wl,-z,stack-size=2097152 -o "$dest"

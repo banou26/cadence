@@ -14,6 +14,8 @@ export type Feed = {
   config: VideoDecoderConfig, units: Unit[], data: (i: number) => Promise<BufferSource>
   /** When WebCodecs only supplies RGB, an optional decoder of the same packets can supply the original I420 planes. */
   planes?: (feed: Feed, options: ReadOptions) => FrameReader
+  /** Ten-bit planar samples occupy one little-endian word each. Other sources use eight bits. */
+  depth?: 8 | 10
 }
 
 /** How a frame is proven to be the picture its time names before it is handed on (web/NOTES.md, the frames).
@@ -81,10 +83,11 @@ const equal = (a: Uint8Array, b: Uint8Array) => {
 }
 
 /** The decoder's format and matrix. With `native` the reader kept the I420 planes, converted on the card to RGBA16. */
-export type Kind = { format: VideoPixelFormat | null, matrix: VideoMatrixCoefficients | null | undefined, native?: true }
+export type Kind = { format: VideoPixelFormat | null, matrix: VideoMatrixCoefficients | null | undefined, native?: true, depth?: 8 | 10 }
 
 /** A frame can share the same store and colour conversion only with frames of the same kind. */
-export const sameKind = (a: Kind, b: Kind) => a.format === b.format && a.matrix === b.matrix && a.native === b.native
+export const sameKind = (a: Kind, b: Kind) =>
+  a.format === b.format && a.matrix === b.matrix && a.native === b.native && (a.depth ?? 8) === (b.depth ?? 8)
 
 type Pending = { frame: VideoFrame, rgba: Uint8Array<ArrayBuffer>, row: Row, n: number, kind: Kind }
 

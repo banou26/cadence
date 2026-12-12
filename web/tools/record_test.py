@@ -1,0 +1,182 @@
+"""tools/record.py's readings (flags1 F1) with plain python3, no torch: the packing, the files' checks against the run,
+the refusals, and the golden record of run 1908 against the record made without readings.
+
+  python3 tools/record_test.py   ($CADENCE_POLICY_GOLDEN: also the 283 policy files of 7 Dec packed)
+"""
+import copy
+import json
+import os
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+import record as R  # noqa: E402
+
+GOLDEN = Path(__file__).parent.parent / 'tests' / 'golden'
+DEFAULT = {'edge': 'skip', 'blob': 'skip', 'stuck': 'skip', 'torn': 'skip', 'carried': 'skip', 'dragged': 'skip', 'edge_deep': 8,
+           'fill': 'own', 'ends': False, 'held_share': 0.5, 'held_run': 1000000000, 'drag_everywhere': False}
+RUN = '1908-20261212-1315-mushoku-tensei-s2-01-0000-whole-episode-6ba9f99-default'
+ROW = {'made up': 0.0, 'moved': 0.25, 'repetition': 0.5, 'blob': 1, 'ghost': 0.5, 'ghost blob': 2, 'stuck': 0.5, 'stuck blob': 3,
+       'torn blob': 4, 'torn twice': 9, 'carried blob': 5, 'carried lasting': 9, 'border blob': 6, 'held back': 0.5, 'held back twice': 0.5}
+
+
+def piece(side, depth, reading, mismatch):
+    return {'m': 1, 'side': side, 'start': 0, 'depth': depth, 'reading': reading, 'mismatch': mismatch}
+
+
+def edge(t, most=0, pieces=()):
+    return {'t': t, 'bare': {'most': most, 'count': most * 2, 'depth': 3 if most else 0, 'deepest': 9}, 'pieces': list(pieces)}
+
+
+def doc(tau=2.0):
+    """A policy file of 4 outputs at -0.4, 0, 0.4, 0.8 of shot 7 (frames 100 to 102)."""
+    ts = [-0.4, 0.0, 0.4, 0.8]
+    return {
+        'commit': '6ba9f99', 'run': RUN, 'shot': 7, 'frames': [100, 102], 'count': 3, 'policy': {'name': 'default', **DEFAULT},
+        'instants': ts, 'instants hex': [t.hex() for t in ts],
+        'level-free': {'tau': tau, 'rows': [{'t': t, **ROW, 'made up': 0.01 * k} for k, t in enumerate(ts) if t != int(t)],
+                       'edges': [edge(-0.4, 15, [piece(0, 4, None, 9.0), piece(1, 4, 1.0, 9.0), piece(2, 4, 1.5, 2.0)]),
+                                 edge(0.4, 16), edge(0.8, 0, [piece(3, 2, 1.5, 2.5)])],
+                       'changes': None},
+        'decision': {'mode': 'moved', 'why': ['one moving image'], 'held': [{'t': 0.4, 'whole': False, 'why': 'a block'}],
+                     'local': False, 'fell back': False, 'fallback': None, 'attempts': [['moved', 4]], 'written': []},
+    }
+
+
+def shot(**over):
+    s = {'shot': 7, 'frames': [100, 102], 'mode': 'moved', 'why': ['one moving image'], 'held': [0.4], 'held why': ['a block'],
+         'fell back': False, 'tracks': []}
+    return s | over
+
+
+class Packing(unittest.TestCase):
+    def test_the_form(self):
+        r = R.packed(doc())
+        self.assertEqual(r['tau'], 2.0)
+        self.assertEqual(r['changes'], [])
+        # -0.4: its bare block is 15 (not over BARE): 0; of its pieces none can flag (no reading, 1.0 not over OFF,
+        # mismatch 2.0 not over SEEN x tau 2.0): only the counts
+        self.assertEqual(r['outputs'][0], [[0.0, 0.25, 1, 3, 4, 5, 6]])
+        self.assertEqual(r['outputs'][1], [0])
+        self.assertEqual(r['outputs'][2], [[0.02, 0.25, 1, 3, 4, 5, 6], [16, 32, 3], []])
+        self.assertEqual(r['outputs'][3], [[0.03, 0.25, 1, 3, 4, 5, 6], 0, [[3, 2, 1.5, 2.5]]])
+
+    def test_tau_none_reads_as_0_and_changes_as_written(self):
+        d = doc(None)
+        d['level-free']['changes'] = [[1, 12, 0]]
+        r = R.packed(d)
+        self.assertIsNone(r['tau'])
+        self.assertEqual(r['outputs'][0], [[0.0, 0.25, 1, 3, 4, 5, 6], 0, [[2, 4, 1.5, 2.0]]])
+        self.assertEqual(r['changes'], [[1, 12, 0]])
+
+    def test_a_file_whose_rows_are_not_its_instants_stops(self):
+        for change, words in (
+                (lambda lf: lf['rows'].pop(), 'a row or an edge at no instant'),
+                (lambda lf: lf['rows'].append({'t': 0.0, **ROW}), 'a row or an edge at no instant'),
+                (lambda lf: lf['edges'].append(edge(1.2)), 'a row or an edge at no instant'),
+                (lambda lf: lf['rows'].append(dict(lf['rows'][0])), 'an instant is read twice'),
+                (lambda lf: lf['edges'].append(edge(0.4)), 'an instant is read twice')):
+            d = doc()
+            change(d['level-free'])
+            with self.assertRaises(SystemExit) as e:
+                R.packed(d)
+            self.assertIn(words, str(e.exception))
+            self.assertTrue(str(e.exception).startswith('1908-7: '))
+
+
+class Files(unittest.TestCase):
+    def test_a_file_of_this_run_and_decision_has_no_difference(self):
+        self.assertEqual(R.file_differences(doc(), shot(), RUN, '6ba9f99', [-0.4, 0.0, 0.4, 0.8], DEFAULT), [])
+
+    def test_each_difference_is_named_with_both_values(self):
+        own = [-0.4, 0.0, 0.4, 0.8]
+        for change, words in (
+                (lambda d, s: d.update(run='1901-x'), "run: the file '1901-x', the run"),
+                (lambda d, s: d.update(shot=8), 'shot: the file 8, the run 7'),
+                (lambda d, s: d.update(frames=[100, 103]), 'frames: the file [100, 103], the run [100, 102]'),
+                (lambda d, s: d.update(count=4), 'count: the file 4, the run 3'),
+                (lambda d, s: d.update(commit='b5ce0ca'), "commit: the file 'b5ce0ca', the run '6ba9f99'"),
+                (lambda d, s: d['policy'].update(edge_deep=4), 'policy: the file'),
+                (lambda d, s: d['policy'].update(name='today'), 'policy: the file'),
+                (lambda d, s: d['instants'].__setitem__(0, -0.4000000000000001), 'instants: the file has 4, the record 4, not the same to the bit'),
+                (lambda d, s: d['decision'].update(mode='repeat'), "mode: the file 'repeat', the run 'moved'"),
+                (lambda d, s: s.update(mode='repeat'), "mode: the file 'moved', the run 'repeat'"),
+                (lambda d, s: d['decision']['why'].append('moved ruled out: x'), 'why: the file'),
+                (lambda d, s: d['decision'].update({'fell back': True}), 'fell back: the file True, the run False'),
+                (lambda d, s: s.pop('fell back'), 'fell back: the file False, the run None'),
+                (lambda d, s: d['decision']['held'][0].update(why='another'), "held: the file [[0.4, 'another']], the run [[0.4, 'a block']]"),
+                (lambda d, s: s.update(held=[0.4, 0.8], **{'held why': ['a block', 'a piece']}), 'held: the file'),
+                (lambda d, s: d['decision']['held'].clear(), "held: the file [], the run [[0.4, 'a block']]")):
+            d, s = doc(), shot()
+            change(d, s)
+            got = R.file_differences(d, s, RUN, '6ba9f99', own, DEFAULT)
+            self.assertEqual(len(got), 1, (words, got))
+            self.assertTrue(got[0].startswith(words), (words, got))
+
+    def test_a_refused_shot_is_held_to_its_mode_why_and_fallback_not_its_held(self):
+        d, s = doc(), shot(mode='repeat', why=['one moving image', 'moved ruled out: x'], held=[], **{'held why': []})
+        d['decision'] |= {'mode': 'repeat', 'why': ['one moving image', 'moved ruled out: x']}
+        self.assertEqual(R.file_differences(d, s, RUN, '6ba9f99', [-0.4, 0.0, 0.4, 0.8], DEFAULT), [])
+
+    def test_the_files_are_the_attempts(self):
+        summary = {'shots': [{'shot': 0, 'why': ['short'], 'mode': 'repeat'}, {'shot': 1, 'why': ['x: one moving image'], 'mode': 'moved'},
+                             {'shot': 2, 'why': ['x: one moving image', 'moved ruled out: y'], 'mode': 'repeat'}]}
+        self.assertEqual(R.files_of({1: 'a', 2: 'b'}, RUN, summary), {1: 'a', 2: 'b'})
+        for docs in ({1: 'a'}, {1: 'a', 2: 'b', 0: 'c'}):
+            with self.assertRaises(SystemExit) as e:
+                R.files_of(docs, RUN, summary)
+            self.assertIn('where it has 2 attempts', str(e.exception))
+        stray = copy.deepcopy(summary)
+        stray['shots'][0]['mode'] = 'moved'
+        with self.assertRaises(SystemExit) as e:
+            R.files_of({1: 'a', 2: 'b'}, RUN, stray)
+        self.assertIn('moved shot 0, which is not a moved attempt', str(e.exception))
+
+
+class Refusals(unittest.TestCase):
+    def test_a_run_that_cannot_carry_the_files_readings_is_refused_in_one_line(self):
+        self.assertIsNone(R.refusal(dict(DEFAULT), DEFAULT))
+        self.assertIn('no policy', R.refusal(None, DEFAULT))
+        self.assertIn('changes the pictures', R.refusal(DEFAULT | {'fill': 'neighbour'}, DEFAULT))
+        self.assertIn('changes the pictures', R.refusal(DEFAULT | {'ends': True}, DEFAULT))
+        self.assertIn('not DEFAULT', R.refusal(DEFAULT | {'edge': 'keep'}, DEFAULT))
+        for words in (R.refusal(None, DEFAULT), R.refusal(DEFAULT | {'ends': True}, DEFAULT), R.refusal(DEFAULT | {'edge': 'keep'}, DEFAULT)):
+            self.assertNotIn('\n', words)
+
+
+ROOT = os.environ.get('CADENCE_POLICY_GOLDEN')
+
+
+@unittest.skipUnless(ROOT, 'CADENCE_POLICY_GOLDEN is not set')
+class Real(unittest.TestCase):
+    def test_the_283_files_of_7_dec_pack(self):
+        files = sorted((Path(ROOT) / 'real').glob('*/policy-default.json'))
+        self.assertEqual(len(files), 283)
+        outputs = 0
+        for f in files:
+            d = json.loads(f.read_text())
+            r = R.packed(d)
+            self.assertEqual(len(r['outputs']), len(d['instants']))
+            outputs += len(r['outputs'])
+        # the design's count of the 283's outputs (flags1 design, section 0)
+        self.assertEqual(outputs, 65193)
+
+
+READINGS = GOLDEN / 'record-ep-readings.json'
+
+
+@unittest.skipUnless(READINGS.exists(), 'no tests/golden/record-ep-readings.json yet')
+class Golden(unittest.TestCase):
+    def test_without_its_readings_it_is_the_record_made_without_them_to_the_byte(self):
+        r = json.loads(READINGS.read_text())
+        del r['attempts']
+        for s in r['shots']:
+            s.pop('tried', None)
+            if 'moved' in s:
+                del s['moved']['readings']
+        self.assertEqual(json.dumps(r, separators=(',', ':')), (GOLDEN / 'record-ep-default.json').read_text())
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -2,7 +2,8 @@
 golden cases of moved shots, from a snapshot of the reference (never the working tree), on the card, through ../run under
 the memory cap. The specification is out/agents/render1/spec.md, section 8.
 
-  record.py record <shots.json> <snapshot src> <out.json> --commit <hash> [--regate]
+  record.py record <shots.json> <snapshot src> <out.json> --commit <hash> [--regate | --readings <dir>]
+  record.py pack <policy-default.json | dir | -> [...]
   record.py case <record.json> <shots.json> <snapshot src> <out dir> <set> <shot> [<shot>...]
   record.py constants <snapshot src> <out dir> <constants.json> <record.json>
 
@@ -16,6 +17,21 @@ Since 11 Dec (held1) the record also keeps the policy of the run (run.json's `se
 outputs its policy held (shots.json's `held` and `held why`, `cli.held_of`): each as {k, t, why}, k its output's index
 in the shot, found by its instant to the bit; with --regate the gate's now, under cli.DEFAULT, the policy the record
 then names (a run of before 11 Dec too).
+
+record --readings <dir> (flags1 F1, 12 Dec): the record also carries the readings every page value decides on (web/src/
+record/index.ts: `attempts`, `moved.readings`, `tried`), for a run whose policy is DEFAULT (run.json; any other is
+refused in one line: one that changes the pictures, `fill` neighbour or `ends` true, gets no readings at all). Its
+attempts are the files <dir>/gate/<run number>-<shot>/policy-default.json (tools/analysis.py `policy`), which must be
+exactly the shots whose first reason ends `one moving image`; `attempts` is their count. Before any frame is decoded
+each file is held to the run: its run, shot, frames, count, commit (`--commit`), policy (DEFAULT, the run's), instants
+(the record's, to the bit) and its DECISION (mode, choose's why, fell back; on a moved shot every held instant with its
+words) equal to shots.json's; else it stops with both printed. Then every attempt is tracked as a moved shot is (a shot
+the policy refused too): its briefs must be the run's (shots.json keeps them for every attempt) and its noise times 255
+the file's `tau` within 1e-9 codes where the file has one. A moved shot gets `moved.readings`, a refused one `tried`
+{tau, tracks, lead, readings}; the readings are `packed`'s.
+
+pack: each policy file's readings as `record --readings` writes them, one JSON line {"name", "readings"} a file (a
+folder: its */policy-default.json; `-`: one file on standard input). No torch: what tests/readings.ts `packed` is held to.
 
 case: one golden shot a <shot> (by the run's number) in <out dir>/<set>/<shot>/: its tracks from the RECORD, never
 tracked again (evaluate.noise on them must give the record's tau to the bit); the outputs by cli.choose in 'moved' (the
@@ -40,11 +56,108 @@ from dataclasses import asdict
 from fractions import Fraction
 from pathlib import Path
 
-import numpy as np
-import torch
-import torch.nn.functional as F
+try:
+    import numpy as np
+    import torch
+    import torch.nn.functional as F
+except ModuleNotFoundError:
+    # the packing and the files' checks need neither: plain python3 runs them (record_test.py, `pack`)
+    if __name__ == '__main__' and sys.argv[1:2] != ['pack']:
+        raise
 
 H, W = 1080, 1920
+# cli.BARE, cli.OFF, seam.SEEN (src/gate/policy.ts has them too): a bare block over BARE pixels, a piece reading over
+# OFF px with its mismatch over SEEN times tau can flag at some depth; nothing else ever can (flags1 design A2)
+BARE, OFF, SEEN = 15, 1.0, 1.0
+COUNTS = ('made up', 'moved', 'blob', 'stuck blob', 'torn blob', 'carried blob', 'border blob')
+
+
+def packed(doc: dict) -> dict:
+    """An attempt's readings (web/src/record/index.ts `Readings`) from its policy file's level-free part: per output in
+    order its counts COUNTS (0 at a whole instant), then its bare block [most, count, depth] when most is over BARE (else
+    0) and its pieces [side, depth, reading, mismatch] that read over OFF px with a mismatch over SEEN tau, both only
+    when one of them is there; the changes as the file has them ([] for None). Stops when a row is not at an instant
+    between source frames, an instant between them has none, or an edge or a row is at no instant or read twice."""
+    lf, name = doc['level-free'], f'{doc["run"][:4]}-{doc["shot"]}'
+    tau = lf['tau'] or 0.0
+    ts = doc['instants']
+    rows = {r['t']: r for r in lf['rows']}
+    edges = {e['t']: e for e in lf['edges']}
+    between = {t for t in ts if t != math.floor(t)}
+    if len(rows) != len(lf['rows']) or len(edges) != len(lf['edges']):
+        sys.exit(f'{name}: an instant is read twice in its policy file')
+    if set(rows) != between or not set(edges) <= set(ts):
+        sys.exit(f'{name}: its policy file has a row or an edge at no instant, or an instant between frames with no row')
+    outputs = []
+    for t in ts:
+        row, e = rows.get(t), edges.get(t)
+        counts = [row[k] for k in COUNTS] if row else 0
+        bare = [e['bare']['most'], e['bare']['count'], e['bare']['depth']] if e and e['bare']['most'] > BARE else 0
+        pieces = [[q['side'], q['depth'], q['reading'], q['mismatch']] for q in (e['pieces'] if e else [])
+                  if q['reading'] is not None and q['reading'] > OFF and q['mismatch'] > SEEN * tau]
+        outputs.append([counts, bare, pieces] if bare or pieces else [counts])
+    return {'tau': lf['tau'], 'outputs': outputs, 'changes': lf['changes'] or []}
+
+
+def attempted(summary: dict) -> list[dict]:
+    """The run's moved attempts, as analysis.py `gate` and `policy` pick them: the shots whose first reason ends `one
+    moving image` (converted or refused)."""
+    return [s for s in summary['shots'] if s['why'] and s['why'][0].endswith('one moving image')]
+
+
+def refusal(policy: dict | None, default: dict) -> str | None:
+    """Why a run gets no readings (one line), or None: it has no policy (a run of before 11 Dec), its policy changes the
+    pictures away from those the readings were measured on (the neighbours' fill, the end hold), or it is not DEFAULT
+    (the files' decisions are DEFAULT's: held to the run's shots.json, they would differ)."""
+    if policy is None:
+        return 'the run has no policy (made before 11 Dec): --readings is for a run with one'
+    if policy.get('fill') != 'own' or policy.get('ends') is not False:
+        return ("the run's policy changes the pictures (the neighbours' fill or the end hold): its record plays its own "
+                'policy only, with no readings')
+    if policy != default:
+        return "the run's policy is not DEFAULT, and the policy files' decisions are DEFAULT's: not built"
+    return None
+
+
+def readings_files(root: str, run: str, summary: dict) -> dict[int, dict]:
+    """The policy files of a run's attempts by shot: <root>/gate/<run number>-<shot>/policy-default.json, exactly one an
+    attempt; a file of a shot not attempted or an attempt with no file stops it."""
+    files = sorted((Path(root) / 'gate').glob(f'{run[:4]}-*/policy-default.json'))
+    return files_of({int(f.parent.name.split('-')[1]): json.loads(f.read_text()) for f in files}, run, summary)
+
+
+def files_of(docs: dict[int, dict], run: str, summary: dict) -> dict[int, dict]:
+    want = {s['shot'] for s in attempted(summary)}
+    stray = [s['shot'] for s in summary['shots'] if s.get('mode') == 'moved' and s['shot'] not in want]
+    if stray:
+        sys.exit(f'--readings: run {run[:4]} moved shot {stray[0]}, which is not a moved attempt')
+    if set(docs) != want:
+        sys.exit(f'--readings: {len(docs)} policy files of run {run[:4]} where it has {len(want)} attempts '
+                 f'(no file: {sorted(want - set(docs))[:5]}; not an attempt: {sorted(set(docs) - want)[:5]})')
+    return docs
+
+
+def file_differences(doc: dict, s: dict, run: str, commit: str, own: list[float], policy: dict) -> list[str]:
+    """How a policy file is not of this run's shot `s` (its instants `own` in the shot's frames), at this commit, under
+    this policy, with the run's decision: one line each, none when it is."""
+    a, b = s['frames']
+    d, mode = doc['decision'], s.get('mode', 'repeat')
+    out = [f'{k}: the file {doc[k]!r}, the run {v!r}' for k, v in (('run', run), ('shot', s['shot']), ('frames', [a, b]),
+                                                                   ('count', b - a + 1), ('commit', commit)) if doc[k] != v]
+    mine = {k: v for k, v in doc['policy'].items() if k != 'name'}
+    if doc['policy'].get('name') != 'default' or mine != policy:
+        out.append(f'policy: the file {doc["policy"]!r}, the run {policy!r}')
+    if doc['instants'] != own or doc['instants hex'] != [t.hex() for t in own]:
+        out.append(f'instants: the file has {len(doc["instants"])}, the record {len(own)}, not the same to the bit')
+    for k, here, there in (('mode', d['mode'], mode), ('why', d['why'], s['why']), ('fell back', d['fell back'], s.get('fell back'))):
+        if here != there:
+            out.append(f'{k}: the file {here!r}, the run {there!r}')
+    if mode == 'moved':
+        held = [[h['t'], h['why']] for h in d['held']]
+        run_held = [[t, w] for t, w in zip(s.get('held', []), s.get('held why', []))]
+        if held != run_held or len(s.get('held', [])) != len(s.get('held why', [])):
+            out.append(f'held: the file {held!r}, the run {run_held!r}')
+    return out
 
 
 def load(src: str):
@@ -124,12 +237,34 @@ def record_main(argv: list[str]):
     shots_json, src, out = argv[:3]
     commit = argv[argv.index('--commit') + 1]
     regate = '--regate' in argv
+    root = argv[argv.index('--readings') + 1] if '--readings' in argv else None
+    if root is not None and regate:
+        sys.exit('--readings and --regate: one or the other')
     cli, episode, evaluate, geometry, io, render, tracks_ = load(src)
-    torch.cuda.set_per_process_memory_fraction(7.5 / (torch.cuda.get_device_properties(0).total_memory / 2 ** 30))
     summary = json.loads(Path(shots_json).read_text())
     timeline = instants_of(episode, summary)
+    files = None
+    if root is not None:
+        # every file held to the run before a frame is decoded (the policy files' decisions are the proof's half)
+        why = refusal(run_policy(Path(shots_json).with_name('run.json')), asdict(cli.DEFAULT) if hasattr(cli, 'DEFAULT') else {})
+        if why:
+            sys.exit(f'--readings: {why}')
+        from cadence import seam
+        assert (cli.BARE, cli.OFF, seam.SEEN) == (BARE, OFF, SEEN), (cli.BARE, cli.OFF, seam.SEEN)
+        run = Path(shots_json).parent.name
+        files = readings_files(root, run, summary)
+        bad = 0
+        for s, (first, own) in zip(summary['shots'], timeline):
+            if s['shot'] in files:
+                for line in file_differences(files[s['shot']], s, run, commit, [t - s['frames'][0] for t in own], asdict(cli.DEFAULT)):
+                    print(f'shot {s["shot"]}: {line}', flush=True)
+                    bad += 1
+        if bad:
+            sys.exit(f'--readings: {bad} differences between the policy files and the run (above)')
+        print(f'--readings: {len(files)} policy files, each of this run, commit, policy and instants, with its decision', flush=True)
+    torch.cuda.set_per_process_memory_fraction(7.5 / (torch.cuda.get_device_properties(0).total_memory / 2 ** 30))
     shots, changed = [], []
-    # what a stopped run of the same command made, a moved shot at a time
+    # what a stopped run of the same command made, a moved shot (with --readings, an attempt) at a time
     known = Path(out).with_suffix('.cache.jsonl')
     cache = {x[0]: (x[1], x[2]) for x in map(json.loads, known.read_text().splitlines())} if known.exists() else {}
     for s, (first, own) in zip(summary['shots'], timeline):
@@ -138,11 +273,12 @@ def record_main(argv: list[str]):
         assert mode in ('moved', 'layers', 'repeat'), mode
         entry = {'frames': [a - summary['shots'][0]['frames'][0], b - summary['shots'][0]['frames'][0]],
                  'first': first, 'outputs': len(own), 'verdict': mode}
-        if mode == 'moved' and s['shot'] in cache:
+        tracked = mode == 'moved' or (files is not None and s['shot'] in files)
+        if tracked and s['shot'] in cache:
             entry, done = cache[s['shot']]
             if done:
                 changed.append(done)
-        elif mode == 'moved':
+        elif tracked:
             frames = shot_frames(episode, summary, a, b)
             found = tracks_.estimate(frames, tracks_.candidates(frames))
             briefs = [episode._brief(t) for t in found]
@@ -161,6 +297,8 @@ def record_main(argv: list[str]):
                               'lead': next(i for i, t in enumerate(found) if t is lead)}
             if entry['verdict'] == 'moved':
                 entry['moved'] = moved
+            elif files is not None:
+                entry['tried'] = moved
             elif moved:
                 # the tracks made now, for a golden case of the moved path asked for (record.py case reads them)
                 changed[-1]['tracked'] = entry | {'verdict': 'moved', 'moved': moved}
@@ -178,6 +316,15 @@ def record_main(argv: list[str]):
             # the outputs the run's policy held (cli.held_of): each found among the shot's own instants, to the bit
             assert s['fell back'] is False, (s['shot'], s['fell back'])
             entry['moved']['held'] = held_entries(own, a, s['held'], s['held why'], s['shot'])
+        if files is not None and s['shot'] in files:
+            # the file's tau is the seam's noise of the tracks the policy job made, in codes: the tracks made now give
+            # it again (with the briefs, the proof a refused attempt's tracks have)
+            doc, got = files[s['shot']], entry.get('moved') or entry.get('tried')
+            tau = doc['level-free']['tau']
+            if not got or (tau is not None and abs(tau - got['tau'] * 255) > 1e-9):
+                print(json.dumps({'shot': s['shot'], 'file tau': tau, 'tau now x 255': got and got['tau'] * 255}), flush=True)
+                sys.exit(f'shot {s["shot"]}: the tracks made now give no lead that moves, or not the policy file\'s tau')
+            got['readings'] = packed(doc)
         shots.append(entry)
     fin, fout = Fraction(summary['fps in']), Fraction(summary['fps out'])
     first = summary['shots'][0]['frames'][0]
@@ -193,13 +340,21 @@ def record_main(argv: list[str]):
         policy = asdict(cli.DEFAULT)
     if policy is not None:
         record['policy'] = policy
+    if files is not None:
+        # counted from the files, never from the shots written: a shot that lost its readings cannot pass for one
+        # never attempted (the tab's parse holds the two equal)
+        record['attempts'] = len(files)
+        carried = sum(1 for s in shots if 'readings' in s.get('moved', s.get('tried', {})))
+        assert carried == len(files), (carried, len(files))
     Path(out).write_text(json.dumps(record, separators=(',', ':')))
     if changed:
         Path(out).with_suffix('.changed.json').write_text(json.dumps(changed, indent=1))
     moved = [s for s in shots if s['verdict'] == 'moved']
     print(f'{out}: {len(shots)} shots, {len(moved)} moved, {len(changed)} judged again, '
           f'{sum(len(s["moved"].get("held", [])) for s in moved)} outputs held in '
-          f'{sum(1 for s in moved if s["moved"].get("held"))} shots, policy {json.dumps(policy)}', flush=True)
+          f'{sum(1 for s in moved if s["moved"].get("held"))} shots, policy {json.dumps(policy)}'
+          + ('' if files is None else f', {len(files)} attempts ({sum(1 for s in shots if "tried" in s)} refused) '
+             f'with readings, {Path(out).stat().st_size} bytes'), flush=True)
 
 
 def tracks_of(entry: dict, n: int, Track):
@@ -460,6 +615,14 @@ def constants_main(argv: list[str]):
     print(json.dumps(constants, indent=1))
 
 
+def pack_main(argv: list[str]):
+    for arg in argv:
+        paths = ['-'] if arg == '-' else sorted(Path(arg).glob('*/policy-default.json')) if Path(arg).is_dir() else [Path(arg)]
+        for p in paths:
+            doc = json.loads(sys.stdin.read() if p == '-' else p.read_text())
+            print(json.dumps({'name': f'{doc["run"][:4]}-{doc["shot"]}', 'readings': packed(doc)}, separators=(',', ':')))
+
+
 if __name__ == '__main__':
     mode = sys.argv[1]
-    {'record': record_main, 'case': case_main, 'constants': constants_main}[mode](sys.argv[2:])
+    {'record': record_main, 'pack': pack_main, 'case': case_main, 'constants': constants_main}[mode](sys.argv[2:])

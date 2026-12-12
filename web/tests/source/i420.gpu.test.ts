@@ -11,8 +11,8 @@ let page: Page, close: () => Promise<void>
 beforeAll(async () => { ({ page, close } = await openHarness()) })
 afterAll(async () => close?.())
 
-// SHA-256 of packed I420 and of episode.COLOUR's rgb48le padded with a fourth channel of 65535.
-const samples = JSON.parse(readFileSync(join(import.meta.dirname, '../golden/i420.json'), 'utf8')) as [string, number, string, string][]
+// SHA-256 of packed I420, episode.COLOUR's rgb48le with a fourth channel of 65535 and both precisions of luma.
+const samples = JSON.parse(readFileSync(join(import.meta.dirname, '../golden/i420.json'), 'utf8')) as [string, number, string, string, string, string][]
 
 describe.for(['default', 'low-power'] as const)('native colour on %s', (power) => {
   it('reproduces the reference throughout a 1080p pattern, including the first and last rows', async () => {

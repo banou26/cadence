@@ -3,11 +3,12 @@ import type { Feed, Got, Options, Stages } from '../src/source/index.ts'
 import type { Row } from '../src/source/host.ts'
 
 import { open, read, storage } from '../src/device.ts'
+import { shadowOn } from '../src/analyse/shadow.ts'
 import { H, W } from '../src/host.ts'
 import { feedOfMkv, urlBytes } from '../src/play/mkv.ts'
 import { scout, unreadable } from '../src/scout/index.ts'
 import { lumaOf } from '../src/source/host.ts'
-import { frameReader, I420_BYTES, stages } from '../src/source/decode.ts'
+import { I420_BYTES, stages } from '../src/source/decode.ts'
 import { i420On } from '../src/source/i420.ts'
 import { frameSource } from '../src/source/index.ts'
 import { clipOf, judge, lcg, lookBack, thumbOf, truthOf, verdictOf } from './frames.ts'
@@ -23,35 +24,54 @@ const post = async (name: string, body: string) => {
 
 const codecOf = (codec: string) => (codec === 'hevc' ? 'hev1.2.4.L120.B0' : 'avc1.640028')
 
-/** The checked native planes and the full RGBA16 words after conversion, hashed independently. */
+/** Hash the native planes, converted RGBA16 and both lumas independently. */
 export const planeSamples = async (power: Power, file?: string, first = 0, count = 1) => {
   const hash = async (data: BufferSource) =>
     Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', data)), (x) => x.toString(16).padStart(2, '0')).join('')
   const g = await open(power)
   try {
-    const c = await i420On(g)
-    const frames: [number, string, string][] = []
-    const sample = async (n: number, pixels: Uint8Array) => {
-      const result = await read(g.device, c.convert(pixels), W * H * 8)
-      frames.push([n, await hash(pixels as BufferSource), await hash(result)])
-    }
-    try {
-      if (!file) {
+    const frames: [number, string, string, ...string[]][] = []
+    if (!file) {
+      const c = await i420On(g)
+      try {
         const pixels = new Uint8Array(I420_BYTES)
         for (let i = 0; i < pixels.length; i++) pixels[i] = ((i * 53) ^ (i >> 2) ^ (i >> 9) ^ (i >> 17) ^ 121) & 255
-        await sample(0, pixels)
-      } else {
-        const feed = await feedOfMkv(await urlBytes(`/golden/${file}`), [24000, 1001], 'prefer-software')
-        const src = frameReader(feed, {}, 'i420')
-        try {
-          const got = await src.range(first, first + count - 1, sample)
-          if (got.verdict !== 'frames') throw new Error(`I420 read refused at ${got.failed.join(', ')}`)
-        } finally {
-          src.close()
-        }
+        const result = await read(g.device, c.convert(pixels), W * H * 8)
+        frames.push([0, await hash(pixels), await hash(result)])
+      } finally {
+        c.destroy()
       }
-    } finally {
-      c.destroy()
+    } else {
+      const feed = await feedOfMkv(await urlBytes(`/golden/${file}`), [24000, 1001], 'prefer-software')
+      const sh = await shadowOn(g, feed, () => undefined)
+      const raw = new Map<number, Uint8Array<ArrayBuffer>>(), full = new Map<number, GPUBuffer>()
+      const src = await frameSource(g, feed, {
+        native: true,
+        into: (n, bytes) => { raw.set(n, bytes.slice()) },
+        onCard: (n, rgb, kind) => { full.set(n, sh.luma32(rgb, kind)) },
+      })
+      try {
+        const got = await src.range(first, first + count - 1, () => true)
+        if (got.verdict !== 'frames') throw new Error(`I420 read refused at ${got.failed.join(', ')}`)
+        try {
+          for (const [i, luma] of got.luma.entries()) {
+            const n = first + i
+            const pixels = storage(g.device, W * H * 8)
+            const enc = g.device.createCommandEncoder()
+            enc.copyTextureToBuffer({ texture: got.rgba.get(n)! }, { buffer: pixels, bytesPerRow: W * 8 }, [W, H])
+            g.device.queue.submit([enc.finish()])
+            const rgb = await read(g.device, pixels, pixels.size)
+            pixels.destroy()
+            frames.push([n, await hash(raw.get(n)!), await hash(rgb), await hash(await read(g.device, luma, W * H * 2)), await hash(await read(g.device, full.get(n)!, W * H * 4))])
+          }
+        } finally {
+          for (const x of [...got.rgba.values(), ...got.luma]) x.destroy()
+        }
+      } finally {
+        for (const b of full.values()) b.destroy()
+        src.close()
+        sh.destroy()
+      }
     }
     return { frames: frames.sort(([a], [b]) => a - b), uncaptured: [...g.uncaptured] }
   } finally {

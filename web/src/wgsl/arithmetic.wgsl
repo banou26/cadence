@@ -30,13 +30,24 @@ fn div(a: f32, b: f32) -> f32 {
   return best;
 }
 
+// tracks._luma multiplies the uint16 channels by weights already divided by 65535, in RGB order.
+fn luma16(frame: ptr<storage, array<u32>, read>, i: u32, weights: vec3f, z: f32) -> f32 {
+  let rg = (*frame)[2u * i];
+  let b = (*frame)[2u * i + 1u] & 65535u;
+  return prod(f32(rg & 65535u), weights.x, z) + prod(f32(rg >> 16u), weights.y, z) + prod(f32(b), weights.z, z);
+}
+
+// Luma is in [0, 1]. The smallest positive results from 16 bit RGB can be subnormal in half precision.
+fn half(x: f32) -> u32 {
+  let b = bitcast<u32>(x);
+  if (b < 0x38800000u) { return u32(round(x * 16777216.0)); }
+  return ((b + 0xfffu + ((b >> 13u) & 1u)) >> 13u) - (112u << 10u);
+}
+
 fn luma(frame: ptr<storage, array<u32>, read>, x: u32, y: u32) -> f32 {
   let i = y * W + x;
   if (FULL_LUMA) {
-    // The tab's luma is zero or normal in half precision (rgba.wgsl). Round away 13
-    // low bits, ties to even, keeping the f32 exponent including any carry.
-    let b = (*frame)[i];
-    return bitcast<f32>((b + 0xfffu + ((b >> 13u) & 1u)) & 0xffffe000u);
+    return unpack2x16float(half(bitcast<f32>((*frame)[i]))).x;
   }
   let pair = unpack2x16float((*frame)[i >> 1u]);
   return select(pair.x, pair.y, (i & 1u) == 1u);

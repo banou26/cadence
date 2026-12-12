@@ -25,6 +25,11 @@ export const units16 = () => values ??= Float32Array.from({ length: 65536 }, (_,
 /** The reference's gain: its 16 bit RGB puts white at io.WHITE (65283) of 65535. */
 export const GAIN = f32(WHITE / 65535)
 
+/** The luma shaders' row for browser RGBA bytes or the reference's 16 bit RGB channels. */
+export const lumaParams = (row: Row, native = false) => native
+  ? new Float32Array([...BT709.map((w) => f32(w) * f32(1 / 65535)), 1, 0, 1, 0, 0])
+  : new Float32Array([...row, GAIN, 0, 0, 0, 0])
+
 /** The half precision bits of pixel i's luma from RGBA bytes, as rgba.wgsl makes them: every product rounded alone, the
  * sums in order, then rounded to half precision, ties to even. */
 export const lumaOf = (rgba: Uint8Array, i: number, row: Row) => {

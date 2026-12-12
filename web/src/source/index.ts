@@ -8,7 +8,7 @@ import { H, W } from '../host.ts'
 import arithmetic from '../wgsl/arithmetic.wgsl?raw'
 import rgbaWgsl from '../wgsl/rgba.wgsl?raw'
 import { frameReader, stages } from './decode.ts'
-import { FRAME_BYTES, GAIN, UNIT } from './host.ts'
+import { FRAME_BYTES, lumaParams, UNIT } from './host.ts'
 import { i420On } from './i420.ts'
 
 export type { Check, Feed, Kind, Stages, Unit } from './decode.ts'
@@ -18,9 +18,8 @@ export type Options = ReadOptions & {
   native?: boolean
   /** time the luma passes on the GPU's clock (timestamp queries, where the device has them) */
   timed?: boolean
-  /** every frame handed on, its bytes and the row it is read with, to a store of frames (src/render: `put`); the
-   * bytes are the reader's again once this returns */
-  into?: (n: number, rgba: Uint8Array, row: Row, kind: Kind) => void
+  /** Checked bytes, RGBA or native I420. The reader may overwrite them once this returns. */
+  into?: (n: number, bytes: Uint8Array, row: Row, kind: Kind) => void
   /** each frame handed on, once its RGBA is in this source's buffer on the card: a caller on the same device may copy it
    * in a submit of its own made before this returns (the next frame is written over it after; wire1: the cut scan) */
   onCard?: (n: number, rgba: GPUBuffer, kind: Kind) => void
@@ -29,7 +28,7 @@ export type Options = ReadOptions & {
 }
 
 /** A range of frames as the source gives it: each frame's luma (W x H half precision, two pixels a word, as the scout
- * reads it), the RGBA of the frames asked to be kept (rgba8unorm textures), or `refused`: the range's frames could not
+ * reads it), the RGBA of the frames asked to be kept (rgba8unorm or native rgba16uint), or `refused`: the range's frames could not
  * be had right within the tries, so nothing of it is handed on and the range is not to be converted (principle 4: a
  * shot is repeated rather than shown with a defect). The caller destroys what it is given. */
 export type Got = {
@@ -53,7 +52,7 @@ export type Got = {
  * (src/source/decode.ts), its luma made on the card. Ranges asked in order carry the decode on; any other is a seek. */
 export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0], options: Options = {}) => {
   const { device } = g
-  const pipe = options.native || options.luma === false ? undefined : await pipeline(device, 'rgba', arithmetic + '\n' + rgbaWgsl)
+  const pipe = options.luma === false ? undefined : await pipeline(device, 'rgba', arithmetic + '\n' + rgbaWgsl)
   const reader = frameReader(feed, options, options.native ? 'i420' : 'rgba')
   const native = options.native ? await i420On(g).catch((error: unknown) => { reader.close(); throw error }) : undefined
   const unit = pipe && storage(device, UNIT)
@@ -63,16 +62,16 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
   const rows = new Map<string, GPUBuffer>()
   const rowBuffer = (row: Row) => {
     const key = row.join()
-    if (!rows.has(key)) rows.set(key, uniform(device, new Float32Array([row[0], row[1], row[2], GAIN, 0, 0, 0, 0])))
+    if (!rows.has(key)) rows.set(key, uniform(device, lumaParams(row, !!native)))
     return rows.get(key)!
   }
 
-  const toLuma = pipe && (async (row: Row, luma: GPUBuffer, t: Stages) => {
+  const toLuma = pipe && (async (pixels: GPUBuffer, row: Row, luma: GPUBuffer, t: Stages) => {
     const slot = clock && await reader.untilClosed(clock.take())
     const encoder = device.createCommandEncoder()
     const pass = encoder.beginComputePass(slot ? { timestampWrites: slot.writes } : undefined)
     pass.setPipeline(pipe)
-    pass.setBindGroup(0, bind(device, pipe, [input, unit, rowBuffer(row), luma]))
+    pass.setBindGroup(0, bind(device, pipe, [pixels, unit, rowBuffer(row), luma]))
     pass.dispatchWorkgroups(Math.min(65535, Math.ceil(W * H / 2 / 256)), Math.ceil(W * H / 2 / 256 / 65535))
     pass.end()
     slot?.encode(encoder)
@@ -88,7 +87,6 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
    * checked frames for `onCard` alone, without making luma or textures. Discard all copies on refusal. */
   const range = async (first: number, last: number, keep: 'card' | ((n: number) => boolean) = () => false): Promise<Got> => {
     if (keep === 'card' && !options.onCard) throw new Error('card range needs an onCard consumer')
-    if (native && (keep !== 'card' || options.into)) throw new Error('I420 needs an onCard consumer alone')
     const t = stages()
     const w0 = performance.now()
     const luma = new Map<number, GPUBuffer>()
@@ -100,30 +98,27 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
     let read
     try {
       read = await reader.range(first, last, async (n, bytes, row, kind) => {
-        if (native) {
-          const start = performance.now()
-          const rgb = native.convert(bytes)
-          t.luma += performance.now() - start
-          options.onCard!(n, rgb, kind)
-          return
-        }
         options.into?.(n, bytes, row, kind)
-        if (!input || (keep !== 'card' && !toLuma)) return
+        if (keep !== 'card' && !toLuma) return
         const start = performance.now()
-        // writeBuffer and writeTexture copy the bytes at once, so the reader may take them back when this resolves.
-        device.queue.writeBuffer(input, 0, bytes)
+        const pixels = native ? native.convert(bytes) : input!
+        if (!native) device.queue.writeBuffer(pixels, 0, bytes)
         if (keep !== 'card' && toLuma) {
           const frame = storage(device, W * H * 2)
           luma.set(n, frame)
-          await toLuma(row, frame, t)
+          await toLuma(pixels, row, frame, t)
           if (keep(n)) {
-            const texture = device.createTexture({ size: [W, H], format: 'rgba8unorm', usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC })
+            const texture = device.createTexture({ size: [W, H], format: native ? 'rgba16uint' : 'rgba8unorm', usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC })
             rgba.set(n, texture)
-            device.queue.writeTexture({ texture }, bytes, { bytesPerRow: W * 4 }, [W, H])
+            if (native) {
+              const enc = device.createCommandEncoder()
+              enc.copyBufferToTexture({ buffer: pixels, bytesPerRow: W * 8 }, { texture }, [W, H])
+              device.queue.submit([enc.finish()])
+            } else device.queue.writeTexture({ texture }, bytes, { bytesPerRow: W * 4 }, [W, H])
           }
         }
         t.luma += performance.now() - start
-        options.onCard?.(n, input, kind)
+        options.onCard?.(n, pixels, kind)
       }, t)
       const l0 = performance.now()
       await reader.untilClosed(Promise.all([device.queue.onSubmittedWorkDone(), ...timings.splice(0)]))

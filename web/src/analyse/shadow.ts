@@ -33,7 +33,7 @@ import { alignmentTimes } from '../link/measure.ts'
 import { estimateOf } from '../link/solve.ts'
 import { tracksOn } from '../link/tracks.ts'
 import { runs } from '../record/track.ts'
-import { GAIN, repairOf, rowOf, UNIT, units16 } from '../source/host.ts'
+import { lumaParams, repairOf, rowOf, UNIT, units16 } from '../source/host.ts'
 import { sameKind } from '../source/decode.ts'
 import { frameSource } from '../source/index.ts'
 import { packReadings } from '../record/readings.ts'
@@ -288,8 +288,8 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
   const rows = new Map<string, GPUBuffer>()
   const rowBuffer = (kind: Kind) => {
     const row = rowOf(kind.format, kind.matrix)
-    const key = row.join()
-    if (!rows.has(key)) rows.set(key, uniform(device, new Float32Array([row[0], row[1], row[2], GAIN, 0, 0, 0, 0])))
+    const key = kind.native ? 'native' : row.join()
+    if (!rows.has(key)) rows.set(key, uniform(device, lumaParams(row, kind.native)))
     return rows.get(key)!
   }
   // what the source's frame on the card is wanted for: its float32 luma (second read), its bytes (third)

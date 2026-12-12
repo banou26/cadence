@@ -4,10 +4,12 @@ import type { Clock, Input, Output } from './messages.ts'
 import type { Window } from './window.ts'
 
 import { open } from '../device.ts'
+import { nativeFeed } from '../source/decode.ts'
+import { avcFrom } from './avc.ts'
 import { measureOn } from './measure.ts'
 import { videoSamples, videoTrack } from './mp4.ts'
 import { paintOn } from './paint.ts'
-import { append, intervalOf, ready, timeAt, windowOf } from './window.ts'
+import { append, feedOf, intervalOf, ready, timeAt, windowOf } from './window.ts'
 
 type Painter = Awaited<ReturnType<typeof paintOn>>
 type Plan = { shot: Shot, start: number, end: number }
@@ -29,6 +31,7 @@ export const firstDue = (s: Window, shot: Shot, time: number) => {
  * host to buffer more video, and a pending GPU operation never blocks a MediaSource append. */
 export const session = (post: (m: Output, transfer?: Transferable[]) => void) => {
   let stream: Window | undefined
+  let decoderUrl: string | undefined
   let offset = 0, next = 0, closed = false
   let clock: Clock = { type: 'clock', epoch: 0, time: 0, playing: false, rate: 1 }
   let analyst: Awaited<ReturnType<typeof measureOn>> | undefined
@@ -110,7 +113,13 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void) =>
   })
   const analyse = task(async (s) => {
     if (!analyst) {
-      if (!(await VideoDecoder.isConfigSupported(s.track.config)).supported) throw new Error('The browser cannot decode this H.264 stream.')
+      const initial = s.groups[0]
+      if (!initial || !ready(s, initial)) return
+      const { feed } = feedOf(s, initial.first, initial.last)!
+      if (typeof VideoDecoder !== 'function' || !await nativeFeed(feed, 0)) {
+        if (!decoderUrl) throw new Error('The browser did not provide the original I420 planes. The optional AVC decoder can supply them.')
+        s.planes = await avcFrom(decoderUrl, s.track.config)
+      }
       analyst = await measureOn(await device(), s, {
         active: () => !closed,
         due: (start) => !clock.playing || start > clock.time,
@@ -126,7 +135,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void) =>
           }
         },
       })
-      if (!closed) post({ type: 'ready' })
+      if (!closed) post({ type: 'ready', decoder: s.planes ? 'wasm' : 'webcodecs' })
     }
     while (!closed) {
       const group = s.groups.find((g) => g.first >= next)
@@ -141,8 +150,8 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void) =>
       if (message.type === 'start') {
         if (stream) throw new Error('A new run needs a new worker.')
         offset = message.pts
+        decoderUrl = message.decoderUrl
         stream = windowOf(videoTrack(message.init), message.from)
-        analyse()
       } else if (message.type === 'clock') {
         clock = message
         render()

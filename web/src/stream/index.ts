@@ -9,6 +9,8 @@ export type CadenceOptions = {
   canvas: HTMLCanvasElement
   /** Same-origin URL of @banou/cadence/worker.js. */
   workerUrl: string | URL
+  /** URL of the optional AVC WebAssembly decoder. Loaded only if WebCodecs cannot provide the required I420 planes. */
+  decoderUrl?: string | URL
   /** Receive live decisions and the reason for a fallback. No file or network access is required. */
   onEvent?: (event: CadenceEvent) => void
 }
@@ -32,7 +34,7 @@ const MAX_PICTURES = 24
 
 /** Analyse the driver's remuxed video as it arrives. This never controls the media element, reads from a URL,
  * or restores an analysis from storage. With no checked picture for the current time, only the video is visible. */
-export const attachCadence = ({ video, canvas, workerUrl, onEvent }: CadenceOptions): Cadence => {
+export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent }: CadenceOptions): Cadence => {
   const doc = video.ownerDocument
   const queue: Picture[] = []
   const totals = { runs: 0, fragments: 0, bytes: 0, shots: 0, approved: 0, held: 0, received: 0, shown: 0, expired: 0 }
@@ -124,7 +126,7 @@ export const attachCadence = ({ video, canvas, workerUrl, onEvent }: CadenceOpti
   const start = (pts: number, startTime: number) => {
     stop()
     if (!init) return
-    if (!navigator.gpu || typeof VideoDecoder !== 'function' || typeof OffscreenCanvas !== 'function' || typeof Worker !== 'function') {
+    if (!navigator.gpu || (!decoderUrl && typeof VideoDecoder !== 'function') || typeof OffscreenCanvas !== 'function' || typeof Worker !== 'function') {
       return fallback('This browser does not provide WebGPU, WebCodecs and worker rendering.')
     }
     canvas.width = 1920
@@ -159,7 +161,7 @@ export const attachCadence = ({ video, canvas, workerUrl, onEvent }: CadenceOpti
       }
       say(m)
     }
-    send({ type: 'start', init, pts, from: startTime })
+    send({ type: 'start', init, pts, from: startTime, ...(decoderUrl && { decoderUrl: new URL(decoderUrl, doc.baseURI).href }) })
     clock()
     wake()
   }

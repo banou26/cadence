@@ -13,6 +13,7 @@ export type Group = {
 export type Window = {
   track: VideoTrack, groups: Group[], pending: Sample[], bytes: number, next: number,
   origin?: number, steps: number[], complete: boolean, fromStart: boolean,
+  planes?: Feed['planes'],
 }
 
 export const MAX_BYTES = 96 * 1024 * 1024
@@ -82,6 +83,7 @@ export const feedOf = (s: Window, first: number, last: number) => {
   const samples = groups.flatMap((g) => g.samples)
   const feed: Feed = {
     config: s.track.config,
+    planes: s.planes,
     units: samples.map((x) => ({ n: x.n - base, key: x.key })),
     data: async (i) => samples[i]!.data,
   }

@@ -8,13 +8,13 @@ export type PlaybackOutput =
 /** Shot positions are in seconds on the video element's clock. A decision is available only after the cut
  * that ends the shot or the end of the stream. Playback can still keep the original if a picture arrives late. */
 export type CadenceEvent =
-  | { type: 'ready' }
+  | { type: 'ready', decoder: 'webcodecs' | 'wasm' }
   | { type: 'original', reason: string }
   | { type: 'shot', start: number, end: number, converted: boolean, reason: string, held: number }
 
 export type Clock = { type: 'clock', epoch: number, time: number, playing: boolean, rate: number }
 export type Input =
-  | { type: 'start', init: ArrayBuffer, pts: number, from: number }
+  | { type: 'start', init: ArrayBuffer, pts: number, from: number, decoderUrl?: string }
   | { type: 'fragment', data: ArrayBuffer }
   | { type: 'end' }
   | Clock

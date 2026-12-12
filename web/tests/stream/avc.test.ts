@@ -1,0 +1,53 @@
+/// <reference types="node" />
+import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { expect, it } from 'vite-plus/test'
+
+import { I420_BYTES } from '../../src/source/decode.ts'
+import { avcReaders } from '../../src/stream/avc.ts'
+import { videoSamples, videoTrack } from '../../src/stream/mp4.ts'
+import { append, feedOf, windowOf } from '../../src/stream/window.ts'
+
+const decoder = process.env.CADENCE_AVC
+const ffmpeg = (args: string[], input?: Uint8Array) =>
+  execFileSync('ffmpeg', ['-v', 'error', '-nostdin', ...args], { input, maxBuffer: 64 << 20 })
+
+it.skipIf(!decoder)('the portable decoder agrees with native FFmpeg across B frames, resets and seeks', { timeout: 60_000 }, async () => {
+  const data = ffmpeg([
+    '-f', 'lavfi', '-i', 'testsrc2=s=1920x1080:r=24000/1001', '-frames:v', '16', '-threads', '2', '-g', '8', '-bf', '3',
+    '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-colorspace', 'bt709', '-color_range', 'tv',
+    '-movflags', 'empty_moov+default_base_moof+frag_keyframe', '-f', 'mp4', '-',
+  ])
+  const reference = ffmpeg(['-threads', '2', '-i', 'pipe:0', '-map', '0:v:0', '-fps_mode', 'passthrough', '-pix_fmt', 'yuv420p', '-f', 'rawvideo', '-'], data)
+  const bytes = new Uint8Array(data).buffer
+  const track = videoTrack(bytes)
+  const w = windowOf(track, 0)
+  const factory = avcReaders(await WebAssembly.compile(new Uint8Array(readFileSync(decoder!))), track.config.description as Uint8Array)
+  w.planes = factory
+  append(w, videoSamples(track, bytes, 0), true)
+  expect(w.next).toBe(16)
+  expect(w.groups).toHaveLength(2)
+  const { feed } = feedOf(w, 0, 15)!
+  expect(feed.units.some((u, i) => u.n !== i)).toBe(true)
+  const hash = (b: Uint8Array) => createHash('sha256').update(b).digest('hex')
+  const first = factory(feed, {})
+  const seen: number[] = []
+  const take = async (n: number, b: Uint8Array) => {
+    expect(hash(b)).toEqual(hash(reference.subarray(n * I420_BYTES, (n + 1) * I420_BYTES)))
+    seen.push(n)
+  }
+  await first.range(0, 7, take)
+  await first.range(8, 15, take)
+  await first.range(2, 3, take)
+  first.close()
+  const again = factory(feed, {})
+  await again.range(11, 12, take)
+  again.close()
+  expect(seen).toEqual([...Array.from({ length: 16 }, (_, n) => n), 2, 3, 11, 12])
+  await expect(again.range(0, 0, take)).rejects.toMatchObject({ name: 'AbortError' })
+  const held = factory(feed, { gate: () => new Promise(() => {}) })
+  const blocked = held.range(0, 0, take)
+  held.close()
+  await expect(blocked).rejects.toMatchObject({ name: 'AbortError' })
+})

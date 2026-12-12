@@ -10,7 +10,11 @@ export type Unit = { n: number, key: boolean }
 /** What the source takes from whoever demuxes (the player, later): the decoder's configuration, every unit's frame and
  * key flag in decode order (a container's index; the frames run over 0 .. units.length - 1, each once), and a unit's
  * bytes on request. */
-export type Feed = { config: VideoDecoderConfig, units: Unit[], data: (i: number) => Promise<BufferSource> }
+export type Feed = {
+  config: VideoDecoderConfig, units: Unit[], data: (i: number) => Promise<BufferSource>
+  /** When WebCodecs only supplies RGB, an optional decoder of the same packets can supply the original I420 planes. */
+  planes?: (feed: Feed, options: ReadOptions) => FrameReader
+}
 
 /** How a frame is proven to be the picture its time names before it is handed on (web/NOTES.md, the frames).
  * `again`: the frame read whole is kept open until the decoder's next frame is out (or a flush has given every frame),
@@ -94,12 +98,8 @@ const QUEUED = 8
 /** The time of the stream's first key unit fed once more ahead of itself (no frame has it). */
 const WARM = -1
 
-/** The decoding half of the frame source, for one stream: `range` decodes frames first .. last in order from the key
- * frame before, reads each whole by VideoFrame.copyTo as RGBA (or native I420 when requested), proves it by the check, and hands each frame that passed
- * to `take` (its bytes are the reader's again once `take` resolves). Ranges asked in order carry the decode on; any
- * other is a seek, made on a new decoder. Every VideoFrame is closed on every path, and a decoder replaced is closed.
- * `close` ends the reader for good, interrupting pending reads with AbortError even if the file or decoder stalls. */
-export const frameReader = (feed: Feed, options: ReadOptions = {}, layout: 'rgba' | 'i420' = 'rgba') => {
+/** An operation on a reader stops waiting when that reader closes. */
+export const readerLife = () => {
   const controller = new AbortController()
   const { signal } = controller
   // Remove each listener as its operation settles. A race against a single pending promise keeps a whole film's waits.
@@ -109,10 +109,11 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}, layout: 'rgba
     else signal.addEventListener('abort', abort, { once: true })
     void work.then(resolve, reject).then(() => signal.removeEventListener('abort', abort))
   })
-  const check = options.check ?? 'again'
-  const tries = options.tries ?? 3
-  const unread = options.unread ?? 'close'
-  const flushed = options.flushed ?? 'refuse'
+  return { signal, untilClosed, abort: () => controller.abort() }
+}
+
+/** Index a verified presentation sequence in decode order, including pictures before an open group's key. */
+export const keyIndex = (feed: Feed) => {
   const unitOf = new Int32Array(feed.units.length).fill(-1)
   feed.units.forEach((u, i) => {
     if (!(u.n >= 0 && u.n < feed.units.length && unitOf[u.n] === -1)) throw new Error(`unit ${i} shows frame ${u.n}: the frames must run over 0 .. ${feed.units.length - 1}, each once`)
@@ -124,6 +125,21 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}, layout: 'rgba
     for (let i = unitOf[n]!; i >= 0; i--) if (feed.units[i]!.key && feed.units[i]!.n <= n) return i
     throw new Error(`no key frame before frame ${n}`)
   }
+  return { keyBefore, unitOf }
+}
+
+/** The decoding half of the frame source, for one stream: `range` decodes frames first .. last in order from the key
+ * frame before, reads each whole by VideoFrame.copyTo as RGBA (or native I420 when requested), proves it by the check, and hands each frame that passed
+ * to `take` (its bytes are the reader's again once `take` resolves). Ranges asked in order carry the decode on; any
+ * other is a seek, made on a new decoder. Every VideoFrame is closed on every path, and a decoder replaced is closed.
+ * `close` ends the reader for good, interrupting pending reads with AbortError even if the file or decoder stalls. */
+export const frameReader = (feed: Feed, options: ReadOptions = {}, layout: 'rgba' | 'i420' = 'rgba') => {
+  const { signal, untilClosed, abort } = readerLife()
+  const { unitOf, keyBefore } = keyIndex(feed)
+  const check = options.check ?? 'again'
+  const tries = options.tries ?? 3
+  const unread = options.unread ?? 'close'
+  const flushed = options.flushed ?? 'refuse'
   const size = layout === 'i420' ? I420_BYTES : FRAME_BYTES
   const copy = layout === 'i420' ? copyPlanes : (frame: VideoFrame, bytes: Uint8Array<ArrayBuffer>) => frame.copyTo(bytes, RGBA)
   const second = new Uint8Array(size)
@@ -368,7 +384,7 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}, layout: 'rgba
   }
 
   const close = () => {
-    controller.abort()
+    abort()
     poke()
     for (const f of queue.splice(0)) f.close()
     if (decoder.state !== 'closed') decoder.close()

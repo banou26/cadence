@@ -1,0 +1,130 @@
+import type { Feed, FrameReader, Read, ReadOptions, Stages } from '../source/decode.ts'
+
+import { I420_BYTES, keyIndex, readerLife, stages } from '../source/decode.ts'
+import { BT709 } from '../source/host.ts'
+
+type Decoder = {
+  memory: WebAssembly.Memory, _initialize: () => void, description: (n: number) => number, start: () => number,
+  input: (n: number) => number, send: (n: number, key: number) => number, receive: () => number,
+  picture: () => number, reset: () => void,
+}
+
+// The decoder needs no filesystem, inherited environment or terminal. The WASI clock reports nanoseconds.
+const instance = (module: WebAssembly.Module, description: Uint8Array) => {
+  const closed = () => 8
+  const env = {
+    environ_get: () => 0,
+    environ_sizes_get: (count: number, bytes: number) => {
+      const view = new DataView(m.memory.buffer)
+      view.setUint32(count, 0, true)
+      view.setUint32(bytes, 0, true)
+      return 0
+    },
+    clock_time_get: (_id: number, _precision: bigint, at: number) => {
+      new DataView(m.memory.buffer).setBigUint64(at, BigInt(Math.floor(performance.now() * 1e6)), true)
+      return 0
+    },
+    proc_exit: () => { throw new Error('The AVC decoder stopped.') },
+    fd_read: closed, fd_write: closed, fd_close: closed, fd_seek: closed, fd_prestat_get: closed,
+    fd_prestat_dir_name: closed, fd_fdstat_get: closed, fd_fdstat_set_flags: closed, path_open: closed,
+  }
+  const m = new WebAssembly.Instance(module, { wasi_snapshot_preview1: env }).exports as unknown as Decoder
+  m._initialize()
+  const start = m.description(description.byteLength)
+  if (!start) throw new Error('Invalid AVC configuration.')
+  new Uint8Array(m.memory.buffer, start, description.byteLength).set(description)
+  if (m.start()) throw new Error('Could not start the AVC decoder.')
+  return m
+}
+
+const nextTask = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
+
+/** A reader of the same compressed samples as WebCodecs, for a browser that exposes only converted colour.
+ * Each reader owns its instance until close. Its output is a private copy in module memory until the next
+ * receive, including while the consumer awaits the GPU. */
+export const avcReaders = (module: WebAssembly.Module, description: Uint8Array) => {
+  const pool: Decoder[] = []
+  return (feed: Feed, options: ReadOptions): FrameReader => {
+    const { keyBefore } = keyIndex(feed)
+    const { signal, abort, untilClosed } = readerLife()
+    const m = pool.pop() ?? instance(module, description)
+    let at = -1, last = -1, flushed = false, busy = false
+    const range = async (first: number, end: number, take: Parameters<FrameReader['range']>[2], t: Stages = stages()): Promise<Read> => {
+      signal.throwIfAborted()
+      if (busy) throw new Error('Overlapping AVC reads.')
+      const key = keyBefore(first)
+      if (end < first || end >= feed.units.length) throw new Error('Invalid AVC range.')
+      if (at < key || first <= last || flushed) {
+        m.reset()
+        at = key
+        last = feed.units[key]!.n - 1
+        flushed = false
+      }
+      busy = true
+      let yielded = performance.now()
+      try {
+        while (last < end) {
+          if (performance.now() - yielded > 8) {
+            await untilClosed(nextTask())
+            yielded = performance.now()
+          }
+          const wait = options.gate?.()
+          if (wait) await untilClosed(wait)
+          signal.throwIfAborted()
+          const start = performance.now()
+          const n = m.receive()
+          if (n === -1) {
+            if (flushed) throw new Error('Incomplete H.264 decode.')
+            if (at === feed.units.length) {
+              if (m.send(-1, 0)) throw new Error('Could not finish the AVC decode.')
+              flushed = true
+            } else {
+              const packet = feed.units[at]!
+              const b = await untilClosed(feed.data(at++))
+              signal.throwIfAborted()
+              const bytes = ArrayBuffer.isView(b) ? new Uint8Array(b.buffer, b.byteOffset, b.byteLength) : new Uint8Array(b)
+              const target = m.input(bytes.length)
+              if (!target) throw new Error('Invalid AVC packet size.')
+              new Uint8Array(m.memory.buffer, target, bytes.length).set(bytes)
+              if (m.send(packet.n, Number(packet.key))) throw new Error('The AVC decoder rejected a packet.')
+            }
+            t.decode += performance.now() - start
+            continue
+          }
+          if (n === -3) throw new Error('Live conversion requires 1080p limited range BT.709 I420.')
+          if (n !== last + 1 || n < 0) throw new Error('The AVC decoder did not return consecutive pictures.')
+          last = n
+          t.frames++
+          t.decode += performance.now() - start
+          if (n < first) continue
+          const b = new Uint8Array(m.memory.buffer, m.picture(), I420_BYTES)
+          t.reads++
+          await untilClosed(take(n, b, BT709, { format: 'I420', matrix: 'bt709', native: true }))
+        }
+        return { verdict: 'frames', rejected: [], failed: [], passes: 1, flushed: [] }
+      } catch (error) {
+        at = -1
+        throw error
+      } finally {
+        busy = false
+      }
+    }
+    const close = () => {
+      if (signal.aborted) return
+      abort()
+      if (!busy && at >= 0 && pool.length < 3) {
+        m.reset()
+        pool.push(m)
+      }
+    }
+    return { range, close, untilClosed, keyBefore }
+  }
+}
+
+/** Load the host's optional decoder once for this stream. The video packets never leave the worker. */
+export const avcFrom = async (url: string, config: VideoDecoderConfig) => {
+  if (!(config.description instanceof Uint8Array)) throw new Error('Missing AVC configuration.')
+  const response = await fetch(url)
+  if (!response.ok) throw new Error('Could not load the AVC decoder.')
+  return avcReaders(await WebAssembly.compile(await response.arrayBuffer()), config.description)
+}

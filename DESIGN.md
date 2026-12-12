@@ -535,8 +535,9 @@ whole instant), the rest of the shot converted; `shot`, the shot plays as the or
 (the attempt stops at the first crossing). The command line of `convert`, `evaluate`, `all` and `cadence.episode`: `--faults
 keep|skip|shot` sets every check, `--fault CHECK=VALUE` one, `--edge-depth N`, `--edge-fill own|neighbour`, `--end-hold
 on|off`, `--held-share`, `--today`. Two policies are named: TODAY (the edge `keep`, the five others `shot`, the
-neighbours' fill, the track going on past its knots) gives the converter of before 11 Dec to the bit (hold1, runs
-against main's code on 25 attempts of every kind, and the verdicts derived from main's own rows on all 283); DEFAULT
+neighbours' fill, the track going on past its knots) gives the converter of before 11 Dec to the bit (the landed code
+run beside main's on 69 attempts (land-ge), 61 (review-ge) and 20 others of every kind (review-land): every 16 bit
+output, the mode, the reasons and the rows equal; and the verdicts derived from main's own rows on all 283); DEFAULT
 is the owner's decisions as they stand: the five gate checks `skip`, the edge `skip` from 8 px deep (the owner, 22:48:
 a strip of a few rows at an edge is "BARELY noticeable": it stays moved), the own-edge fill, and the lead's of 12 Dec:
 the track going on past its end knots (held there, `--end-hold on`, a shot converted today is lost, 1903-477, and
@@ -546,12 +547,17 @@ out, and layered and planes attempts are gated as above. THE RECORD SAYS WHICH P
 `run.json` and `convert`'s `summary.json` keep the policy (every check's value, the edge's depth, the fill, the end hold, the
 fallback's share), and per shot with a moved attempt `shots.json` and `summary.json` keep its outputs held, their
 reasons and whether it fell back (`cli.held_of`). Under TODAY every output, mode and reason is main's to the bit; the
-record has more keys (the policy, `held`, `held why`, `fell back`) and no key of main's changes its value.
+record has more keys (the policy, `held`, `held why`, `fell back`), and no value of main's changes: in `summary.json`
+`scores.made up` and `tried.moved` gain an empty `held`; the keys of `shots.json` are main's but for the new ones.
 
 The edge of one output (`cli.edge`) is not continued where a BLOCK of bare pixels (past frame n, and no frame of the
 shot shows them within half a pixel: a strip pasted), over `cli.BARE` (15) of them in one 15 px square, reaches the
-edge's depth (`cli._bare`: the deepest bare pixel within such a square; a lone sliver deeper than every block is not
-counted), or where a frame that fills it at that depth or deeper sits over `cli.OFF` (1 px) off the frame it continues
+edge's depth (`cli._bare`: the deepest bare pixel that lies in some 15 px square holding over 15 bare pixels. A
+sliver in such a square counts with the block: a strip 2 rows deep with a 1 px column 12 px deep beside it, touching
+it or 6 px past its end, reads as a block 12 px deep and is held at 8 px; 20 px away the column is in no such square
+and the block reads 2 px deep. A sliver in no such square is not counted. On the 283 attempts this depth and the
+deepest bare pixel give the same verdict on every output at 5, 8 and 12 px, review-land), or where a frame that
+fills it at that depth or deeper sits over `cli.OFF` (1 px) off the frame it continues
 at the seam (`seam.Seam`, read only where the seam's mismatch at no shift is over the shot's noise: within the noise no
 line breaks). The edge is read
 only where a check needs it: with the edge at `keep` (TODAY) neither the bare pixels nor the seam are read, and a
@@ -563,8 +569,10 @@ a level can be chosen without converting again; it changes no output and no verd
 
 THE EDGE'S LEVEL is 8 px (`edge_deep`, `--edge-depth`). The owner, 11 Dec 2026 22:48, of three strips of 1 to 4 rows
 shown to them: "these are BARELY noticeable. Let's go back on the decision earlier and just keep the interpolation if
-the edge artifact isn't that bad"; the lead holds only what is far worse than those (at least 8 px deep: 20 outputs
-in 8 shots of the 193 converted before 11 Dec). The blind look of 12 Dec (`out/agents/sheets8/result.md`, 79 sheets,
+the edge artifact isn't that bad"; the lead holds only what is far worse than those (at least 8 px deep: under
+DEFAULT, the ends not held, 25 outputs in 11 of the 193 shots converted before 11 Dec; with the ends held 20 in 8,
+the 5 more being past the end frames of 1899-555, 1902-160 and 1902-161). The blind look of 12 Dec
+(`out/agents/sheets8/result.md`, 79 sheets,
 two lookers and a settler) found the noise term's drops right (33 pieces it drops: one mark at 2x only) and the level
 holding six plain faults (a pale 12 px corner block, a dark 18 row corner block, a 12 column stone column, a shield cut
 flat 10 rows up, twice; plain at 1:1 as main renders them), three faint ones at 1:1, four seen at 2x only and seven
@@ -576,8 +584,9 @@ Where checks `skip`, the gate reads each output's row first, as if it were shown
 shown within a second, a held drawing carried over 50 (each output that carries it: one pair of frames cannot tell a
 hold from a redraw, and an output costs less than a shot), a front torn at the edge over 16. A check set to `shot`
 is asked of the same row before any hold. Motions taken back are read per change of source frame (`cli._taken`), and
-with `dragged` at `skip` `choose` makes TWO attempts: the first reads no change alone (it holds only what the rows
-hold); only if it converts and its share over every change, judged on the outputs as moved, is over 10% of at least
+with `dragged` at `skip`, in `auto` mode only, `choose` makes TWO attempts: the first reads no change alone (it
+holds only what the rows hold); only if it converts and its share over every change, judged on the outputs as moved,
+is over 10% of at least
 50 is the shot made again, and in the second each change with at least `cli.DRAG_JUDGED` (10) motions judged and over
 10% of them taken back holds the in-between outputs of both its frames, so the picture steps as the source does there
 (`made['local']`; `drag_everywhere` makes every shot's one attempt so: off, since no look has judged a change taken
@@ -597,9 +606,12 @@ lasting`) read the outputs shown: each output over a bound is held already, and 
 
 THE FALLBACK (`cli._fallback`): a moved shot plays as the original when over `held_share` (DEFAULT 0.5; TODAY 1,
 never; `--held-share`) of its outputs between source frames (those at no whole instant) are held, in the words
-"N of its M outputs between source frames held, over 50%". An output held at a whole instant (only the edge holds
-one, on a stepped track) is not counted, in neither number: it is its source frame whether held or not (1901-479:
-16 of its 32 in-between outputs held and 2 at whole instants: not over half, it converts). The run rule, a run of over
+"N of its M outputs between source frames held, over 50%". The fallback counts the outputs between source frames
+only, by the lead's decision (those are the outputs a viewer would call skipped frames); an output held at a whole
+instant (only the edge holds one, on a stepped track) is held and written as its source frame like any other, and
+counts in neither number (1901-479: 16 of its 32 in-between outputs held and 2 at whole instants, held for the edge:
+at 0.0 bare pixels 8 px deep, 141 in one 15 px square and 8,679 in all, at 2.0 a fill 19.9 px off; not over half, it
+converts). The run rule, a run of over
 `held_run` outputs showing a source frame as it stands, is off. Of the 283 attempts of runs 1898 to 1904, 12 fall
 back under DEFAULT (the lead's count from hold1's rows; every one checked by a real run when this landed).
 

@@ -917,6 +917,12 @@ shows the original in gaps. A pause, seek, stall, mode change or new run immedia
 in flight. Original mode keeps analysing for comparison. Strict mode leaves an entire shot original when a
 single output is held.
 
+The worker retains the compact readings for complete whole-image attempts within the rolling window.
+The display can change the action of any check, the edge depth and the majority fallback. This applies
+the same policy function as the reference player, at the original instants. A mode change replaces the
+list of eligible shots and invalidates every queued picture, including replies to earlier selections.
+The Auto decisions and counts remain available for comparison. Nothing outside this window is saved.
+
 The worker bounds its compressed window by both duration and bytes. The scan reuses recent verified
 planes while checking a shot. With the portable decoder the scan can give the renderer complete checked
 shots, removing those buffers from its own writable window. Both readers share one fixed budget. The

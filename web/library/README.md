@@ -107,6 +107,36 @@ Choose `mode` when attaching, or call `cadence.setMode(mode)` while playing.
 | `auto` (default) | Keep a flagged frame original. Keep the whole shot original if more than half the in-between pictures fail. |
 | `strict` | Keep the whole shot original if even one picture is flagged. |
 | `original` | Hide all enhancement while continuing to analyse the stream. |
+| `keep` | Keep the interpolation even on flagged pictures. This can show artifacts. |
+
+You can also give `mode` or `setMode` an object. Each check accepts `'skip'` (original frame), `'shot'`
+(original shot) or `'keep'` (interpolate despite the warning). Omitted checks use `'skip'`. For example,
+this keeps the original shot if it would tear a drawing and uses a more sensitive edge check.
+
+```ts
+import type { Cadence } from '@banou/cadence'
+
+export function chooseChecks(cadence: Cadence) {
+  cadence.setMode({ torn: 'shot', edgeDepth: 4 })
+}
+```
+
+| Option | Meaning |
+| --- | --- |
+| `edge` | Missing or mismatched detail at the edge of a frame |
+| `blob` | A patch with too many invented pixels |
+| `stuck` | Moving detail left in place |
+| `torn` | A torn outline or moving drawing |
+| `carried` | Motion applied to a drawing that should stay still |
+| `dragged` | A change in motion that the interpolation reverses |
+| `edgeDepth` | Minimum depth of an edge defect, an integer from 1 to 32 pixels, default 8 |
+| `fallback` | Keep the shot original if over half its in-between pictures would be skipped, default true |
+
+Changing checks uses the measurements already in the rolling buffer. No setting enables layered motion,
+unverified source frames or incomplete checks. Invalid options throw before changing the current mode.
+`cadence.plans()` returns the selected shots in the current buffer, each with `start` and `end` in seconds,
+`outputs` and `heldOutputs`. Read it on your UI refresh. It is empty while a new selection is pending,
+in Original mode, after a new remuxer run and after shutdown.
 
 `cadence.stats()` returns a snapshot. `approved` counts shots accepted under the default checks and `held`
 counts flagged outputs in those shots. `received` counts active pictures delivered to the page, `shown`
@@ -122,7 +152,8 @@ after comparison. `displayColour` reports the selected display conversion (`bt70
 `onEvent` reports `ready` with the decoder, `shot` with the interval in seconds and default decision,
 or `original` with a fallback reason. A positive decision can refer to a future shot. For each shot
 `outputs` is the number of planned pictures, `held` is the number kept original and `heldOutputs`
-gives their zero-based positions within that shot. Shots without a plan have zero outputs. `cadence.destroy()`
+gives their zero-based positions within that shot. Shots without an Auto plan have zero outputs. Changing
+settings leaves these events and the Auto counters unchanged. `cadence.destroy()`
 stops the worker, closes queued bitmaps, removes listeners and hides the canvas. It is safe to repeat.
 
 ## Scope of this alpha

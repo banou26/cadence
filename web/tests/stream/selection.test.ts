@@ -1,0 +1,98 @@
+import type { CadenceMode } from '../../src/stream/messages.ts'
+import type { Reading, Shot } from '../../src/record/index.ts'
+
+import { expect, it } from 'vite-plus/test'
+import { decidedShots, START } from '../../src/play/setting.ts'
+import { outputsIn, parse } from '../../src/record/index.ts'
+import { instantsOf } from '../../src/record/timeline.ts'
+import { selectShot } from '../../src/stream/selection.ts'
+import { REAL_GOLDEN } from '../gate/policy-real.ts'
+import { recordsOf } from '../readings.ts'
+
+const attempt = (flags: number[], offset = 0, refused = false): Shot => {
+  const frames: [number, number] = [11, 30]
+  const span = outputsIn(frames[0] + offset, frames[1] + offset, 48 + offset, [2, 5])
+  const times = instantsOf(frames[0] + offset, span.first, span.outputs, [2, 5])
+  const outputs = times.map((t, k): Reading => {
+    const c = Number.isInteger(t) ? 0 : [0, 0.3, 0, 0, 0, 0, 0] as const
+    return flags.includes(k) ? [c, [17, 25, 9]] : [c]
+  })
+  const data = { tracks: [], lead: 0, tau: 0.02, readings: { tau: 5, outputs, changes: [] } }
+  return refused ? { ...span, frames, verdict: 'repeat', tried: data }
+    : { ...span, frames, verdict: 'moved', moved: { ...data, held: flags.map((k) => ({ k, t: times[k]!, why: 'edge' })) } }
+}
+
+it('uses the very same checked instants across settings, including after a seek to an odd frame', () => {
+  const offset = 26949
+  const s = attempt([5, 9], offset)
+  const pick = (mode: CadenceMode) => selectShot(s, offset, mode)
+  expect(pick('auto')?.moved?.held?.map((h) => h.k)).toEqual([5, 9])
+  expect(pick('strict')).toBeUndefined()
+  expect(pick('original')).toBeUndefined()
+  expect(pick({ edge: 'shot' })).toBeUndefined()
+  expect(pick('keep')?.moved?.held).toEqual([])
+  expect(pick({ edgeDepth: 10 })?.moved?.held).toEqual([])
+  expect(pick({ edgeDepth: 9 })?.moved?.held?.map(({ k, t }) => [k, t])).toEqual(s.moved!.held!.map(({ k, t }) => [k, t]))
+  expect(pick({ edge: 'keep' })?.moved?.tracks).toBe(s.moved!.tracks)
+  expect(pick('auto')?.moved?.held).toHaveLength(2)
+  expect(pick('auto')?.moved?.readings).toBeUndefined()
+})
+
+it('reconsiders a fully measured refusal only under the requested checks', () => {
+  const flags = Array.from({ length: 26 }, (_, i) => i)
+  const refused = attempt(flags, 0, true)
+  for (const mode of ['auto', 'strict', 'original', {}, { fallback: true }] as const) {
+    expect(selectShot(refused, 0, mode)).toBeUndefined()
+  }
+  expect(selectShot(refused, 0, { fallback: false })?.moved?.held).toHaveLength(26)
+  expect(selectShot(refused, 0, 'keep')?.moved?.held).toHaveLength(0)
+  const unmeasured: Shot = { frames: [0, 10], first: 0, outputs: 0, verdict: 'repeat' }
+  expect(selectShot(unmeasured, 0, 'keep')).toBeUndefined()
+  expect(selectShot({ ...refused, verdict: 'layers' }, 0, 'keep')).toBeUndefined()
+  expect(selectShot({ ...refused, outputs: refused.outputs + 1 }, 0, 'keep')).toBeUndefined()
+})
+
+it('never uses an unverified output even with every check set to keep', () => {
+  const s = attempt([])
+  s.moved!.readings!.faults = [[5, 'bad pair']]
+  expect(selectShot(s, 0, 'keep')).toBeUndefined()
+  expect(selectShot(s, 0, { edge: 'keep' })?.moved?.held?.map((h) => h.k)).toEqual([5])
+})
+
+const records = REAL_GOLDEN ? recordsOf(REAL_GOLDEN) : []
+
+it.skipIf(!records.length)('matches the reference player on all 283 attempts at their original instants', () => {
+  const custom = { edge: 'keep', stuck: 'shot', dragged: 'shot', torn: 'skip', blob: 'skip', carried: 'keep' } as const
+  const modes = [
+    ['auto', START],
+    ['strict', { ...START, value: 'whole' }],
+    ['keep', { ...START, value: 'keep' }],
+    ['original', { ...START, value: 'none' }],
+    [{ edgeDepth: 1 }, { ...START, value: 'each', deep: 1 }],
+    [{ ...custom, edgeDepth: 12, fallback: false }, { value: 'each', acts: custom, deep: 12, fallback: false }],
+  ] as const
+  const counts = modes.map((): [number, number] => [0, 0])
+  let attempts = 0
+  for (const record of records) {
+    const film = parse(record.json)
+    const comparisons = modes.map(([, values]) => decidedShots(film, values).shots)
+    for (const [j, s] of film.shots.entries()) {
+      if (!s.moved?.readings && !s.tried) continue
+      attempts++
+      const offset = s.frames[0] > 0 ? 1 : 0
+      const shifted: Shot = { ...s, frames: [s.frames[0] - offset, s.frames[1] - offset] }
+      for (const [i, [mode]] of modes.entries()) {
+        const reference = comparisons[i]![j]!.moved
+        const active = selectShot(shifted, offset, mode)
+        expect(active?.moved?.held ?? null).toEqual(reference?.held ?? null)
+        expect(!!active).toBe(!!reference)
+        if (active) {
+          counts[i]![0]++
+          counts[i]![1] += active.moved!.held?.length ?? 0
+        }
+      }
+    }
+  }
+  expect(attempts).toBe(283)
+  expect(counts.slice(0, 4)).toEqual([[241, 915], [179, 0], [266, 0], [0, 0]])
+}, 60_000)

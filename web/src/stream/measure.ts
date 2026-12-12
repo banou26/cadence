@@ -16,10 +16,11 @@ import { scout } from '../scout/index.ts'
 import { I420_BYTES } from '../source/decode.ts'
 import { frameSource } from '../source/index.ts'
 import { planeWindow } from './planes.ts'
+import { selectShot } from './selection.ts'
 import { feedOf, frameOffset, timeAt } from './window.ts'
 
 export type Decision = {
-  first: number, last: number, reason: string, shot?: Shot
+  first: number, last: number, reason: string, shot?: Shot, checked?: Shot
   take?: () => Retained | undefined
 }
 type Hooks = {
@@ -80,13 +81,15 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       })
       if (j.stage === 'failed' || j.gate?.end === 'failed') throw new Error(j.gate?.why ?? j.reason)
       const entry = j.gate && measuredEntry(j.gate, span, stream.track.depth)
-      const m = entry?.moved
       if (!wanted()) return original('already playing')
-      if (!m) return original(j.gate?.verdict === 'moved' ? 'incomplete motion check' : j.gate?.why ?? j.reason)
-      const { tracks, lead, tau, held } = m
-      if (tracks.some((t) => t.model === 'homography')) return original('unsupported transform')
-      const shot: Shot = { ...span, verdict: 'moved', moved: { tracks, lead, tau, held } }
-      return { first: a, last: b, reason: 'moved', shot, take: stream.planes ? () => saved.take(a, b) : undefined }
+      const m = entry?.moved ?? entry?.tried
+      if (!entry || !m) return original(j.gate?.verdict === 'moved' ? 'incomplete motion check' : j.gate?.why ?? j.reason)
+      if (m.tracks.some((t) => t.model === 'homography')) return original('unsupported transform')
+      const shot = selectShot(entry, offset, 'auto')
+      return {
+        first: a, last: b, reason: shot ? 'moved' : j.gate?.why ?? j.reason, shot, checked: entry,
+        take: stream.planes ? () => saved.take(a, b) : undefined,
+      }
     } finally {
       sh.destroy()
     }

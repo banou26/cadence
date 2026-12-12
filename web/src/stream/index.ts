@@ -1,7 +1,7 @@
-import type { CadenceEvent, CadenceMode, DisplayColour, Edge, Input, Output, Picture, PlaybackOutput } from './messages.js'
+import type { CadenceChecks, CadenceEvent, CadenceMode, CadencePlan, DisplayColour, Edge, Input, Output, Picture, PlaybackOutput } from './messages.js'
 import { matchVideo } from './colour.js'
 
-export type { CadenceEvent, CadenceMode, DisplayColour, PlaybackOutput } from './messages.js'
+export type { CadenceAction, CadenceCheck, CadenceChecks, CadenceEvent, CadenceMode, CadencePlan, DisplayColour, PlaybackOutput } from './messages.js'
 
 export type CadenceOptions = {
   /** The media element remains in charge of its picture, sound, timing and controls. */
@@ -30,6 +30,8 @@ export type Cadence = {
   onOutput: (output: PlaybackOutput) => void
   /** Switch the picture at the current time without interrupting playback or starting another analysis. */
   setMode: (mode: CadenceMode) => void
+  /** The selected conversions in the rolling buffer. A mode change clears the list until the worker replies. */
+  plans: () => readonly CadencePlan[]
   /** A new snapshot. Shown counts unique pictures handed to the display, not video refreshes. */
   stats: () => CadenceStats
   /** Stop processing, release queued pictures and remove all listeners. Safe to call more than once. */
@@ -39,10 +41,37 @@ export type Cadence = {
 const MAX_PENDING = 48 * 1024 * 1024
 const MAX_PICTURES = 24
 const HALF_OUTPUT = 1001 / 120000
+const EMPTY: readonly CadencePlan[] = Object.freeze([])
+
+const keys = ['edge', 'blob', 'stuck', 'torn', 'carried', 'dragged', 'edgeDepth', 'fallback'] as const
+const checkedMode = (input: CadenceMode): CadenceMode => {
+  if (input === 'auto' || input === 'strict' || input === 'original' || input === 'keep') return input
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new TypeError('Invalid Cadence mode.')
+  const copy: CadenceChecks = { ...input }
+  for (const [key, value] of Object.entries(copy)) {
+    if (!keys.some((k) => k === key)) throw new TypeError(`Unknown Cadence check ${key}.`)
+    if (value === undefined) continue
+    if (key === 'edgeDepth') {
+      if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 32) {
+        throw new RangeError('edgeDepth must be an integer from 1 to 32.')
+      }
+    } else if (key === 'fallback') {
+      if (typeof value !== 'boolean') throw new TypeError('fallback must be true or false.')
+    } else if (value !== 'skip' && value !== 'shot' && value !== 'keep') {
+      throw new TypeError(`Invalid action for ${key}.`)
+    }
+  }
+  return Object.freeze(copy)
+}
+
+const sameMode = (a: CadenceMode, b: CadenceMode) => a === b ||
+  (typeof a === 'object' && typeof b === 'object' && keys.every((key) => a[key] === b[key]))
 
 /** Analyse the player's remuxed video as it arrives. The worker and optional decoder are the only assets.
  * The host keeps its media clock and source. No analysis is loaded from storage. */
-export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, mode = 'auto' }: CadenceOptions): Cadence => {
+export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, mode: initial = 'auto' }: CadenceOptions): Cadence => {
+  let mode = checkedMode(initial), revision = 0
+  let plans = EMPTY
   const doc = video.ownerDocument
   const queue: Picture[] = []
   const totals = { runs: 0, fragments: 0, bytes: 0, shots: 0, approved: 0, held: 0, received: 0, shown: 0, expired: 0, discarded: 0 }
@@ -83,6 +112,7 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
   }
   const stop = () => {
     flush()
+    plans = EMPTY
     match = undefined
     worker?.terminate()
     worker = undefined
@@ -101,7 +131,7 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
   const clock = () => {
     ticked = performance.now()
     send({ type: 'clock', epoch, time: video.currentTime, playing: playing(), rate: video.playbackRate, mode,
-      colour: canObserve ? colour : 'bt709' })
+      revision, colour: canObserve ? colour : 'bt709' })
   }
   let canObserve = typeof video.requestVideoFrameCallback === 'function'
   const observe = () => {
@@ -173,8 +203,12 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
     if (worker && mode !== 'original' && request === undefined && playing()) request = requestAnimationFrame(draw)
   }
   const setMode = (value: CadenceMode) => {
-    if (closed || mode === value) return
-    mode = value
+    if (closed) return
+    const next = checkedMode(value)
+    if (sameMode(mode, next)) return
+    mode = next
+    revision++
+    plans = EMPTY
     flush()
     clock()
     wake()
@@ -238,6 +272,11 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
         return
       }
       if (worker !== w) return
+      if (m.type === 'plans') {
+        if (m.revision === revision) plans = Object.freeze(m.plans.map((p) =>
+          Object.freeze({ ...p, heldOutputs: Object.freeze(p.heldOutputs) })))
+        return
+      }
       if (m.type === 'swatch') {
         if (!colour && canObserve) {
           match ??= matchVideo(video, (c) => { colour = c; clock() })
@@ -296,5 +335,6 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
     doc.removeEventListener('visibilitychange', changed)
     try { context?.transferFromImageBitmap(null) } catch { /* The canvas may have lost its context. */ }
   }
-  return { onOutput, setMode, stats: () => ({ ...totals, mode, displayColour: colour, queued: queue.length, visible: !canvas.hidden }), destroy }
+  const stats = () => ({ ...totals, mode, displayColour: colour, queued: queue.length, visible: !canvas.hidden })
+  return { onOutput, setMode, plans: () => plans, stats, destroy }
 }

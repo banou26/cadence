@@ -6312,3 +6312,17 @@ with the shared budget reported 11 and 8 drops among 527 source frames. With the
 the second run, all eight came before the overlay was visible. The same controls with the analyser
 removed gave zero drops. An instrumented run with the shared budget gave zero drops but one submission
 of the checks measured 56 ms on the device, enough to span a full source frame.
+
+**Live settings.** The library checks each complete attempt once. Only compact measurements and
+tracks are needed to apply the six check actions again. Selection stays local to the worker. The
+page receives timestamps, output counts and held positions for the active setting. The trial's strip
+uses those plans. A new selection invalidates old presentations and replies. The Auto events still
+describe the same measurements across settings.
+
+The unit comparison used the 283 reference attempts across seven episodes, first at their original
+instants and then with a one-frame offset wherever possible. It compared every hold with the reference
+player under Auto, Strict, Keep, Original, an edge depth of 1 and a mixed policy at depth 12 without
+fallback. Auto converted 241 attempts with 915 holds. Strict converted 179 and Keep 266. These are
+comparisons on the same evidence. They do not count the shots a live scanner can finish in time.
+In the installed example a change of check, a reset and a replay all kept the same media element
+and video source. The test also seeks twice and checks fallback with no WebGPU.

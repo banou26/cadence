@@ -364,4 +364,49 @@ describe('Cadence attached to a host player', () => {
     expect(r.workers[0]!.terminate).toHaveBeenCalledOnce()
     expect(r.tick(1)).toBe(false)
   })
+
+  it('keeps the current plans separate from the original decisions and rejects stale revisions', () => {
+    const r = rig()
+    r.start()
+    const send = (revision: number) => r.workers[0]!.onmessage({ data: {
+      type: 'plans', revision, plans: [{ start: 1, end: 2, outputs: 60, heldOutputs: [12] }],
+    } })
+    send(0)
+    expect(r.c.plans()).toHaveLength(1)
+    const current = r.epoch()
+    const mode = { edge: 'shot' as const, edgeDepth: 4 }
+    r.c.setMode(mode)
+    mode.edgeDepth = 32
+    expect(r.c.stats().mode).toEqual({ edge: 'shot', edgeDepth: 4 })
+    expect(r.epoch()).toBeGreaterThan(current)
+    expect(r.c.plans()).toEqual([])
+    expect(r.inputs().at(-1)).toMatchObject({ type: 'clock', mode: { edge: 'shot', edgeDepth: 4 }, revision: 1 })
+    send(0)
+    expect(r.c.plans()).toEqual([])
+    send(1)
+    const selected = r.epoch()
+    r.c.setMode({ edgeDepth: 4, edge: 'shot' })
+    expect(r.epoch()).toBe(selected)
+    expect(r.c.plans()[0]?.heldOutputs).toEqual([12])
+    expect(r.events).toEqual([])
+    r.c.onOutput({ type: 'run', from: 30, pts: -10 })
+    send(1)
+    expect(r.c.plans()).toEqual([])
+    r.c.destroy()
+  })
+
+  it('rejects invalid playback settings before disturbing a playing video', () => {
+    const r = rig()
+    r.start()
+    r.picture(0, 0.1)
+    r.tick(0.04)
+    const epoch = r.epoch()
+    for (const mode of [null, [], 'all', { tear: 'keep' }, { edge: 'discard' }, { edgeDepth: 0 }, { edgeDepth: 33 },
+      { edgeDepth: 1.5 }, { fallback: 'no' }, { edgeDepth: NaN }, { heldShare: 0.1 }]) {
+      expect(() => r.c.setMode(mode as never)).toThrow()
+    }
+    expect(r.epoch()).toBe(epoch)
+    expect(r.c.stats()).toMatchObject({ visible: true, mode: 'auto' })
+    r.c.destroy()
+  })
 })

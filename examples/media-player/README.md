@@ -21,14 +21,18 @@ Open the loopback address Vite prints, choose a file and press Play. Try a 1920 
 H.264 MKV with a slow camera pan. The video stays on this computer. The browser needs WebGPU, and the player
 must be able to play the original file. To test the production build, use `npm run build` and `npm run preview`.
 
-A green segment on the strip marks a shot that passed the motion checks. Grey marks one that stays original.
+A green segment on the strip marks a shot selected by the current settings. Grey marks one that stays original.
 The white bar is the current playback time. A checked shot can still start with the original if the generated
-pictures arrive late. The number of frames shown counts pictures sent to the canvas. Held frames are the
-individual originals requested by the default checks.
+pictures arrive late. Shots checked and frames shown are cumulative. The other two counts describe the
+current buffer. **Replay shot** and **Next shot** jump to just before a selected shot if the player still
+has that part of the video buffered. Press Play if you were paused.
 
 - **Auto** shows only checked pictures, leaving the source visible for an individual frame that fails.
 - **Strict** also leaves the entire shot original when any of its frames fails.
 - **Original** shows the source and keeps analysing so you can switch back immediately.
+- **Custom** lets you choose the original frame, the original shot or continued interpolation for each of
+  six checks. Keeping interpolation despite a warning can show artifacts. Edge depth defaults to 8 pixels.
+  Reset restores the Auto choices.
 
 Changing modes keeps the same media element, audio and buffered video. A new file starts a fresh analysis.
 Long stills, complicated motion and the first incomplete shot after a seek can all play entirely as the original.

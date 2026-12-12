@@ -13,11 +13,15 @@ import { decoderFrom, packetReaders } from './decoder.ts'
 import { measureOn } from './measure.ts'
 import { videoSamples, videoTrack } from './mp4.ts'
 import { paintOn } from './paint.ts'
+import { selectShot } from './selection.ts'
 import { swatchOf } from './swatches.ts'
-import { append, feedOf, intervalOf, ready, scanEnd, timeAt, windowOf } from './window.ts'
+import { append, feedOf, frameOffset, intervalOf, ready, scanEnd, timeAt, windowOf } from './window.ts'
 
 type Painter = Awaited<ReturnType<typeof paintOn>>
-type Plan = { shot: Shot, start: number, end: number, pixels?: Retained, sent?: number }
+type Plan = {
+  first: number, start: number, end: number, standard?: Shot, checked?: Shot,
+  selected?: Shot, revision?: number, pixels?: Retained, sent?: number,
+}
 type Current = { plan: Plan, epoch: number, k: number, colour?: DisplayColour, source: NonNullable<Awaited<ReturnType<Painter['begin']>>> }
 
 /** Find the first output whose time has not passed, without replaying a shot from its beginning after a seek. */
@@ -38,7 +42,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
   let stream: Window | undefined
   let decoderUrl: string | undefined
   let offset = 0, next = 0, closed = false, scanned = false
-  let clock: Clock = { type: 'clock', epoch: 0, time: 0, playing: false, rate: 1, mode: 'auto' }
+  let clock: Clock = { type: 'clock', epoch: 0, time: 0, playing: false, rate: 1, mode: 'auto', revision: 0 }
   let analyst: Awaited<ReturnType<typeof measureOn>> | undefined
   let scanning: Gpu | undefined
   let sampleAt = 0
@@ -48,6 +52,12 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
   let urgent: Promise<void> | undefined
   const devices = new Set<Gpu>()
   const plans: Plan[] = []
+  let changed = false
+  const select = (p: Plan, s: Window) => {
+    p.selected = clock.mode === 'auto' ? p.standard : p.checked && selectShot(p.checked, frameOffset(s), clock.mode)
+    p.revision = clock.revision
+    changed = true
+  }
   const fail = (error: unknown) => {
     if (closed) return
     closed = true
@@ -93,35 +103,45 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     try { await urgent } finally { urgent = undefined }
   }
   const render = task(async (s) => {
-    const { time, epoch, rate, mode } = clock
+    const { time, epoch, rate, mode, revision } = clock
     const base = s.groups[0]?.first ?? s.next
+    for (const p of plans) if (p.first >= base && p.revision !== revision) select(p, s)
     // The portable decoder may need to walk a long way from the previous key frame. Fill its source
     // textures early. Only the short display queue below can send pictures to the page.
     const lead = Math.max(1, rate) * (s.planes ? 3 : 1)
     const plan = clock.playing && mode !== 'original'
-      ? plans.find((x) => x.sent !== epoch && x.shot.frames[0] >= base && x.end > time && x.start < time + lead &&
-        (mode === 'auto' || !x.shot.moved?.held?.length))
+      ? plans.find((x) => x.selected && x.sent !== epoch && x.first >= base && x.end > time && x.start < time + lead)
       : undefined
     if (current && (current.epoch !== epoch || current.plan !== plan)) {
       current.source.close()
       current = undefined
     }
     // Only the render task can release a shot. An append can evict it while a read is in flight.
-    while (plans.length && plans[0]!.shot.frames[0] < base) plans.shift()!.pixels?.release()
+    while (plans.length && plans[0]!.first < base) {
+      plans.shift()!.pixels?.release()
+      changed = true
+    }
+    if (changed) {
+      changed = false
+      const active = plans.flatMap(({ start, end, selected }) => selected ? [{
+        start, end, outputs: selected.outputs, heldOutputs: selected.moved?.held?.map((h) => h.k) ?? [],
+      }] : [])
+      post({ type: 'plans', revision, plans: active })
+    }
     for (const p of plans) if (p.pixels && (p.end <= time || mode === 'original')) {
       p.pixels.release()
       p.pixels = undefined
     }
-    if (!plan) return
+    if (!plan?.selected) return
+    const shot = plan.selected
     await priority(async () => {
       if (!painter) painter = await paintOn(await device())
       if (!current) {
-        const source = await painter.begin(s, plan.shot, plan.pixels?.pictures)
+        const source = await painter.begin(s, shot, plan.pixels?.pictures)
         if (!source) return
-        current = { plan, epoch, k: firstDue(s, plan.shot, time), source }
+        current = { plan, epoch, k: firstDue(s, shot, time), source }
         if (plan.start > clock.time && clock.epoch === epoch) await source.prime(current.k)
       }
-      const { shot } = plan
       while (current.k < shot.first + shot.outputs && !closed && clock.epoch === epoch) {
         const k = current.k
         const slot = intervalOf(s, k)
@@ -181,9 +201,11 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
             type: 'shot', start, end, converted: !!d.shot, reason: d.reason,
             outputs: d.shot?.outputs ?? 0, held: heldOutputs.length, heldOutputs,
           })
-          if (d.shot) {
-            const take = clock.mode !== 'original' && end > clock.time
-            plans.push({ shot: d.shot, start, end, pixels: take ? d.take?.() : undefined })
+          if (d.shot || d.checked) {
+            const plan: Plan = { first: d.first, standard: d.shot, checked: d.checked, start, end }
+            select(plan, s)
+            if (plan.selected && end > clock.time) plan.pixels = d.take?.()
+            plans.push(plan)
             render()
           }
         },
@@ -229,7 +251,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         const starting = stream.origin === undefined
         append(stream, samples, message.type === 'end')
         if (starting && stream.fromStart && stream.origin !== undefined) post({ type: 'origin', time: stream.origin })
-        if (plans.length && plans[0]!.shot.frames[0] < (stream.groups[0]?.first ?? stream.next)) render()
+        if (plans.length && plans[0]!.first < (stream.groups[0]?.first ?? stream.next)) render()
         if (bytes) post({ type: 'received', bytes })
         analyse()
       }

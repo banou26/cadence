@@ -1,6 +1,7 @@
 import type { Clock, Input, Output } from '../../src/stream/messages.ts'
 import type { Decision } from '../../src/stream/measure.ts'
 import type { Group, Window } from '../../src/stream/window.ts'
+import type { Reading, Shot } from '../../src/record/index.ts'
 import type { Pictures } from '../../src/stream/planes.ts'
 
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test'
@@ -30,7 +31,7 @@ const start: Input = { type: 'start', pts: -10, from: 0, init: new ArrayBuffer(0
 const fragment = (first: number, count: number): Input => ({
   type: 'fragment', data: Uint8Array.from({ length: count }, (_, i) => i + first).buffer,
 })
-const clock = (epoch: number, time: number, playing = true): Clock => ({ type: 'clock', epoch, time, playing, rate: 1, mode: 'auto' })
+const clock = (epoch: number, time: number, playing = true): Clock => ({ type: 'clock', epoch, time, playing, rate: 1, mode: 'auto', revision: epoch })
 const setup = (pts = start.pts) => {
   const sent: Output[] = []
   const run = session((message) => sent.push(message))
@@ -169,6 +170,44 @@ it('shows the whole original shot in strict mode if a single output is held', as
   await vi.waitFor(() => expect(frames().length).toBeGreaterThan(0))
   expect(frames().every((m) => m.epoch === 3)).toBe(true)
   expect(mock.scan).toHaveBeenCalledOnce()
+})
+
+it('switches a measured refusal on and off in the live buffer without rescanning it', async () => {
+  const scan = vi.fn()
+  mock.open.mockImplementationOnce(async (_g: unknown, _s: Window, hooks: { decision: (d: Decision) => void }) => ({
+    destroy: mock.release,
+    scan: async () => {
+      scan()
+      const outputs = Array.from({ length: 59 }, (_, k): Reading => {
+        const counts = k % 5 ? [0, 0.3, 0, 0, 0, 0, 0] as const : 0
+        return k < 32 ? [counts, [17, 26, 9]] : [counts]
+      })
+      const checked: Shot = {
+        frames: [0, 23], first: 0, outputs: 59, verdict: 'repeat',
+        tried: { tau: 0.02, tracks: [], lead: 0, readings: { outputs, tau: 5, changes: [] } },
+      }
+      hooks.decision({ first: 0, last: 23, reason: 'too many held pictures', checked })
+    },
+  }))
+  const { handle, sent, frames } = setup()
+  const latest = () => sent.filter((m) => m.type === 'plans').at(-1)
+  handle(clock(1, 0, false))
+  handle(fragment(0, 73))
+  await vi.waitFor(() => expect(latest()).toEqual({ type: 'plans', revision: 1, plans: [] }))
+  expect(mock.begin).not.toHaveBeenCalled()
+  handle({ ...clock(2, 0, false), mode: { fallback: false } })
+  await vi.waitFor(() => expect(latest()?.plans[0]?.heldOutputs).toHaveLength(32))
+  expect(mock.begin).not.toHaveBeenCalled()
+  handle({ ...clock(3, 0), mode: { edge: 'keep' } })
+  await vi.waitFor(() => expect(frames().length).toBeGreaterThan(0))
+  expect(latest()).toEqual({ type: 'plans', revision: 3, plans: [{ start: 0, end: 1, outputs: 59, heldOutputs: [] }] })
+  expect(mock.begin.mock.calls[0]![1].moved.held).toEqual([])
+  handle(clock(4, 0.1))
+  await vi.waitFor(() => expect(latest()).toEqual({ type: 'plans', revision: 4, plans: [] }))
+  expect(mock.close).toHaveBeenCalledOnce()
+  expect(scan).toHaveBeenCalledOnce()
+  expect(sent.filter((m) => m.type === 'shot')).toHaveLength(1)
+  expect(sent.find((m) => m.type === 'shot')).toMatchObject({ converted: false, outputs: 0, heldOutputs: [] })
 })
 
 it('can retain two adjacent shots, releases each after display and seeks back by decoding', async () => {

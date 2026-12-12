@@ -22,11 +22,25 @@ export type CadenceEvent =
     outputs: number, held: number, heldOutputs: number[],
   }
 
-/** Auto holds individual damaged pictures. Strict holds the entire affected shot. Original keeps analysing
- * for comparison while showing only the host video. */
-export type CadenceMode = 'auto' | 'strict' | 'original'
+export type CadenceCheck = 'edge' | 'blob' | 'stuck' | 'torn' | 'carried' | 'dragged'
+/** Skip just the flagged picture, leave the shot original, or keep the interpolation despite the warning. */
+export type CadenceAction = 'skip' | 'shot' | 'keep'
+/** Omitted checks use skip. Edge depth is in pixels, from 1 to 32. The fallback keeps a shot original
+ * when over half of its in-between pictures are flagged. */
+export type CadenceChecks = Readonly<Partial<Record<CadenceCheck, CadenceAction>> & { edgeDepth?: number, fallback?: boolean }>
 
-export type Clock = { type: 'clock', epoch: number, time: number, playing: boolean, rate: number, mode: CadenceMode, colour?: DisplayColour }
+/** Auto holds individual damaged pictures. Strict holds the entire affected shot. Keep can show artifacts.
+ * Original keeps analysing for comparison while showing only the host video. */
+export type CadenceMode = 'auto' | 'strict' | 'original' | 'keep' | CadenceChecks
+
+/** An eligible shot in the current buffer under the selected checks. Times use the video element's clock.
+ * Held indices start at zero within this shot. */
+export type CadencePlan = Readonly<{ start: number, end: number, outputs: number, heldOutputs: readonly number[] }>
+
+export type Clock = {
+  type: 'clock', epoch: number, time: number, playing: boolean, rate: number, mode: CadenceMode,
+  colour?: DisplayColour, revision: number,
+}
 export type Input =
   | { type: 'start', init: ArrayBuffer, pts: number, from: number, zero?: number, decoderUrl?: string }
   | { type: 'fragment', data: ArrayBuffer }
@@ -41,3 +55,4 @@ export type Picture = {
   notBefore: number
 }
 export type Output = CadenceEvent | Picture | Swatch | { type: 'received', bytes: number } | { type: 'origin', time: number }
+  | { type: 'plans', revision: number, plans: CadencePlan[] }

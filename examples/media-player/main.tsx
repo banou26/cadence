@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { MediaPlayer, inputToRemuxerInput, type RemuxerInput, type VideoLayer } from '@banou/media-player'
-import { attachCadence, type Cadence, type CadenceEvent, type CadenceMode } from '@banou/cadence'
+import { attachCadence, type Cadence, type CadenceChecks, type CadenceEvent, type CadenceMode } from '@banou/cadence'
 import workerUrl from '@banou/cadence/worker.js?no-inline&url'
 import { decoderUrl, playerAssets } from './assets'
+import { Checks } from './checks'
 import './style.css'
 
 type Decision = Extract<CadenceEvent, { type: 'shot' }>
@@ -20,6 +21,16 @@ const modes = {
   auto: 'Show the original picture whenever an individual frame fails a check.',
   strict: 'Keep the whole shot original if any frame fails a check.',
   original: 'Watch the original video while analysis continues in the background.',
+  custom: 'Choose what to show when each check flags a frame.',
+}
+
+const timestamp = (t: number) => Math.floor(t / 60) + ':' + String(Math.floor(t % 60)).padStart(2, '0')
+
+const inBuffer = (v: HTMLVideoElement, start: number) => {
+  for (let i = 0; i < v.buffered.length; i++) {
+    if (v.buffered.start(i) <= start && start < v.buffered.end(i)) return true
+  }
+  return false
 }
 
 const Activity = ({ trial }: { trial: Trial }) => {
@@ -35,6 +46,13 @@ const Activity = ({ trial }: { trial: Trial }) => {
   const stats = cadence.stats()
   const left = video.currentTime - 15
   const visible = shots.filter((s) => s.end > left && s.start < left + 45)
+  const plans = cadence.plans()
+  const selected = new Set(plans.map((p) => p.start))
+  const jump = plans.map((p) => ({ start: p.start, at: Math.max(0, p.start - (decoder === 'WebAssembly' ? 3 : 1)) }))
+    .filter((p) => inBuffer(video, p.at) && inBuffer(video, p.start))
+  const previous = jump.findLast((p) => p.start < video.currentTime - 0.15)
+  const next = jump.find((p) => p.at > video.currentTime + 0.15)
+  const go = (at: number) => { if (inBuffer(video, at)) video.currentTime = at }
   const note = reason ?? (decoder ? decoder + ' · Live analysis' : 'Waiting for buffered video')
   return (
     <section className="activity" aria-label="Live analysis">
@@ -43,17 +61,27 @@ const Activity = ({ trial }: { trial: Trial }) => {
         <span>{note}</span>
       </div>
       <div className="timeline" aria-hidden="true">
-        {visible.map((s) => <i key={s.start} className={s.converted ? 'approved' : ''}
+        {visible.map((s) => <i key={s.start} className={selected.has(s.start) ? 'approved' : ''}
           style={{ left: (s.start - left) / 45 * 100 + '%', width: (s.end - s.start) / 45 * 100 + '%' }} />)}
       </div>
       <div className="scale"><span>15s ago</span><span>Now</span><span>30s ahead</span></div>
       <dl>
         {[
-          ['Shots checked', stats.shots], ['Shots approved', stats.approved],
-          ['Frames shown', stats.shown], ['Frames held', stats.held],
+          ['Shots checked', stats.shots], ['Selected in buffer', plans.length],
+          ['Frames shown', stats.shown], ['Held in buffer', plans.reduce((n, p) => n + p.heldOutputs.length, 0)],
         ].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value?.toLocaleString()}</dd></div>)}
       </dl>
-      <p className="caption">Green marks approved shots. Grey marks shots kept original. The player keeps the original picture until a checked frame is ready.</p>
+      <div className="navigation">
+        <p className="caption">Green marks shots selected by these checks. Grey marks the original video.</p>
+        <div>
+          <button type="button" disabled={!previous} onClick={() => previous && go(previous.at)}>
+            Replay shot{previous && ' · ' + timestamp(previous.start)}
+          </button>
+          <button type="button" disabled={!next} onClick={() => next && go(next.at)}>
+            Next shot{next && ' · ' + timestamp(next.start)}
+          </button>
+        </div>
+      </div>
     </section>
   )
 }
@@ -61,8 +89,9 @@ const Activity = ({ trial }: { trial: Trial }) => {
 const Playback = ({ source }: { source: RemuxerInput }) => {
   const [trial, setTrial] = useState<Trial>()
   const [error, setError] = useState('')
-  const [mode, setMode] = useState<CadenceMode>('auto')
-  const current = useRef(mode)
+  const [mode, setMode] = useState<keyof typeof modes>('auto')
+  const [options, setOptions] = useState<CadenceChecks>({})
+  const current = useRef<CadenceMode>('auto')
   const layer = useCallback<VideoLayer>(({ video, canvas }) => {
     const state: Trial = {
       video, canvas, shots: [],
@@ -90,9 +119,10 @@ const Playback = ({ source }: { source: RemuxerInput }) => {
       destroy: state.cadence.destroy,
     }
   }, [])
-  const change = (next: CadenceMode) => {
-    current.current = next
-    trial?.cadence.setMode(next)
+  const change = (next: keyof typeof modes, custom = options) => {
+    current.current = next === 'custom' ? custom : next
+    trial?.cadence.setMode(current.current)
+    setOptions(custom)
     setMode(next)
   }
   return (
@@ -109,13 +139,14 @@ const Playback = ({ source }: { source: RemuxerInput }) => {
           <p>{modes[mode]}</p>
         </div>
         <div role="group" aria-label="Display mode">
-          {(['auto', 'strict', 'original'] as const).map((m) => (
+          {(['auto', 'strict', 'original', 'custom'] as const).map((m) => (
             <button key={m} type="button" aria-pressed={m === mode} onClick={() => change(m)}>
               {m[0]!.toUpperCase() + m.slice(1)}
             </button>
           ))}
         </div>
       </div>
+      {mode === 'custom' && <Checks options={options} change={(value) => change('custom', value)} />}
       {trial && <Activity trial={trial} />}
     </>
   )

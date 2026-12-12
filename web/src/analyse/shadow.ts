@@ -344,11 +344,10 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
     try {
       for (let x = a; x <= b; x += CHUNK) {
         await held()
-        const got = await (await source()).range(x, Math.min(b, x + CHUNK - 1))
+        const got = await (await source()).range(x, Math.min(b, x + CHUNK - 1), luma ? undefined : 'card')
         took?.(got.ms)
         if (got.verdict === 'refused') { for (const l of luma ?? []) l.destroy(); return false }
-        if (luma) luma.push(...got.luma)
-        else for (const l of got.luma) l.destroy()
+        luma?.push(...got.luma)
       }
       return true
     } finally {
@@ -384,8 +383,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
       const src = await source()
       sink = each
       try {
-        const got = await src.range(first, last)
-        for (const l of got.luma) l.destroy()
+        const got = await src.range(first, last, 'card')
         return got.verdict === 'frames'
       } finally {
         if (sink === each) sink = undefined

@@ -1,8 +1,10 @@
-import { afterEach, describe, expect, it } from 'vite-plus/test'
+import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
+import type { Gpu } from '../../src/device.ts'
 import type { Feed, ReadOptions } from '../../src/source/decode.ts'
 
 import { frameReader } from '../../src/source/decode.ts'
+import { frameSource } from '../../src/source/index.ts'
 
 // The decoding half of the frame source against a decoder made here, in which the wrong frames this Chrome hands over
 // can be provoked at will: a frame given after frames closed unread shows an earlier picture to a read made at once and
@@ -223,6 +225,81 @@ describe('the fake decoder stands for this Chrome', () => {
     world = fresh({ lateAfter: 2 })
     const skipped = await run([[5, 5], [9, 9], [20, 20], [33, 33], [60, 61]], { check: 'none' })
     expect(skipped.wrong.length).toBeGreaterThan(2)
+  })
+})
+
+vi.mock('../../src/device.ts', () => ({
+  pipeline: async () => ({}), bind: () => ({}),
+  storage: (device: GPUDevice, size: number) => device.createBuffer({ size, usage: 0 }),
+  uniform: (device: GPUDevice) => device.createBuffer({ size: 32, usage: 0 }),
+}))
+
+const onCard = () => {
+  const live = new Set<unknown>()
+  let submits = 0, latest = 0
+  const device = {
+    createBuffer: () => {
+      const b = { destroy: () => live.delete(b) }
+      live.add(b)
+      return b
+    },
+    createCommandEncoder: () => ({
+      beginComputePass: () => ({ setPipeline() {}, setBindGroup() {}, dispatchWorkgroups() {}, end() {} }),
+      finish: () => ({}),
+    }),
+    queue: {
+      writeBuffer: (_b: unknown, _offset: number, data: Uint8Array) => { latest = data[0]! },
+      submit: () => { submits++ }, onSubmittedWorkDone: async () => {},
+    },
+  }
+  return { gpu: { device } as unknown as Gpu, live, submits: () => submits, latest: () => latest }
+}
+
+describe('one decoder and upload buffer across analysis passes', () => {
+  it('reads verified RGBA between luma ranges without making the half frames for it', async () => {
+    world = fresh({ lateOnFirst: true })
+    const card = onCard()
+    const seen: number[] = [], inputs = new Set<GPUBuffer>()
+    const src = await frameSource(card.gpu, feed, { onCard: (n, input) => {
+      expect(card.latest()).toBe(content(n))
+      seen.push(n)
+      inputs.add(input)
+    } })
+    try {
+      const first = await src.range(0, 1, 'card')
+      expect(first.rejected.length).toBeGreaterThan(0)
+      expect([first.verdict, first.luma, first.rgba.size, card.submits()]).toEqual(['frames', [], 0, 0])
+      const second = await src.range(2, 4)
+      expect(second.luma.length).toBe(3)
+      for (const l of second.luma) l.destroy()
+      const before = card.live.size
+      const last = await src.range(5, 12, 'card')
+      expect([last.luma, card.submits(), card.live.size]).toEqual([[], 3, before])
+      expect(seen).toEqual(Array.from({ length: 13 }, (_, i) => i))
+      expect(inputs.size).toBe(1)
+    } finally { src.close() }
+    expect(card.live.size).toBe(0)
+  })
+
+  it('releases the current frame too if its consumer throws', async () => {
+    world = fresh()
+    const card = onCard()
+    const src = await frameSource(card.gpu, feed, { onCard: (n) => { if (n === 2) throw new Error('consumer failed') } })
+    try { await expect(src.range(0, 3)).rejects.toThrow('consumer failed') } finally { src.close() }
+    expect(card.live.size).toBe(0)
+  })
+
+  it('requires a consumer and keeps the player on its bytes-only path', async () => {
+    world = fresh()
+    const card = onCard()
+    const seen: number[] = []
+    const src = await frameSource(card.gpu, feed, { luma: false, into: (n) => { seen.push(n) } })
+    try {
+      await expect(src.range(0, 2, 'card')).rejects.toThrow('onCard')
+      const got = await src.range(0, 2)
+      expect([seen, got.luma, card.latest(), card.submits()]).toEqual([[0, 1, 2], [], 0, 0])
+    } finally { src.close() }
+    expect(card.live.size).toBe(0)
   })
 })
 

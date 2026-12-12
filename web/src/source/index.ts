@@ -65,8 +65,6 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
 
   // writeBuffer and writeTexture copy the bytes at once, so the reader may take them back when this resolves
   const toLuma = async (rgba: Uint8Array, row: Row, keep: boolean, t: Stages) => {
-    const l0 = performance.now()
-    device.queue.writeBuffer(input, 0, rgba)
     const luma = storage(device, W * H * 2)
     const encoder = device.createCommandEncoder()
     const slot = clock && (await clock.take())
@@ -83,12 +81,13 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
       texture = device.createTexture({ size: [W, H], format: 'rgba8unorm', usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC })
       device.queue.writeTexture({ texture }, rgba, { bytesPerRow: W * 4 }, [W, H])
     }
-    t.luma += performance.now() - l0
     return { luma, texture }
   }
 
-  /** Frames first .. last; `keep` says which keep their RGBA. Nothing of a refused range is handed on. */
-  const range = async (first: number, last: number, keep: (n: number) => boolean = () => false): Promise<Got> => {
+  /** Frames first .. last. A function keeps selected RGBA textures beside the luma. With `card`, upload the
+   * checked frames for `onCard` alone, without making luma or textures. Discard all copies on refusal. */
+  const range = async (first: number, last: number, keep: 'card' | ((n: number) => boolean) = () => false): Promise<Got> => {
+    if (keep === 'card' && !options.onCard) throw new Error('card range needs an onCard consumer')
     const t = stages()
     const w0 = performance.now()
     const luma = new Map<number, GPUBuffer>()
@@ -101,11 +100,16 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
     try {
       read = await reader.range(first, last, async (n, bytes, row, kind) => {
         options.into?.(n, bytes, row, kind)
-        if (options.luma === false) return
-        const made = await toLuma(bytes, row, keep(n), t)
+        if (keep !== 'card' && options.luma === false) return
+        const start = performance.now()
+        device.queue.writeBuffer(input, 0, bytes)
+        if (keep !== 'card') {
+          const made = await toLuma(bytes, row, keep(n), t)
+          luma.set(n, made.luma)
+          if (made.texture) rgba.set(n, made.texture)
+        }
+        t.luma += performance.now() - start
         options.onCard?.(n, input, kind)
-        luma.set(n, made.luma)
-        if (made.texture) rgba.set(n, made.texture)
       }, t)
     } catch (error) {
       drop()
@@ -121,7 +125,8 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
       drop()
       return { first, last, verdict, luma: [], rgba: new Map(), rejected, failed, passes, flushed, ms: t }
     }
-    return { first, last, verdict, luma: options.luma === false ? [] : Array.from({ length: last - first + 1 }, (_, k) => luma.get(first + k)!), rgba, rejected, failed, passes, flushed, ms: t }
+    const frames = luma.size ? Array.from({ length: last - first + 1 }, (_, k) => luma.get(first + k)!) : []
+    return { first, last, verdict, luma: frames, rgba, rejected, failed, passes, flushed, ms: t }
   }
 
   const close = () => {

@@ -10,7 +10,7 @@ import sys
 import threading
 import time
 from concurrent.futures import Future
-from dataclasses import replace
+from dataclasses import asdict, replace
 from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
@@ -1229,6 +1229,25 @@ def test_an_episode_has_no_side_by_side_video_unless_asked(video, monkeypatch, t
     assert opened == [f'{s:03d}.mp4' for s in range(4)]
     assert sorted(p.name for p in folder.iterdir()) == ['clip-0000-59.94.mp4', 'run.json', 'scan.npz', 'shots.jpg', 'shots.json']
     assert json.loads((folder / 'run.json').read_text())['settings']['side by side'] is False
+
+
+def test_the_episode_command_converts_every_shot_under_its_policy_and_the_run_keeps_it(video, written, monkeypatch,
+                                                                                         tmp_path, capsys):
+    """review-land: a policy that is not DEFAULT reaches the shots and the record. Under DEFAULT the fast pan (shot 2)
+    converts holding 4 outputs, two of them past its end frames; with the edge from 1 px, the track held at its end
+    knots and the fallback at any output held, it holds the 2 inside them and plays as the original."""
+    monkeypatch.setattr(io, 'ROOT', tmp_path)
+    monkeypatch.setattr(episode, '_mux', lambda videos, source, out: videos[0].parent.mkdir(exist_ok=True))
+    episode.main([str(video), '--start', str(START), '--duration', '10', '--edge-depth', '1', '--end-hold', 'on',
+                  '--held-share', '0'])
+    folder = Path(capsys.readouterr().out.splitlines()[-1])
+    policy = replace(cli.DEFAULT, edge_deep=1, ends=True, held_share=0.0)
+    assert json.loads((folder / 'run.json').read_text())['settings']['policy'] == asdict(policy)
+    shot = json.loads((folder / 'shots.json').read_text())['shots'][2]
+    last = shot['frames'][1] - shot['frames'][0]
+    assert shot['mode'] == 'repeat' and shot['fell back'] is True
+    assert shot['why'][-1].startswith('moved ruled out: ') and 'between source frames held, over 0%' in shot['why'][-1]
+    assert shot['held'] and all(0 < t < last for t in shot['held']) and len(shot['held why']) == len(shot['held'])
 
 
 def test_a_refused_card_decoder_is_replaced_by_software_with_the_same_frames(source, decoded, device, monkeypatch, capfd):

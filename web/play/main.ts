@@ -1,8 +1,12 @@
 import type { In as AIn, Out as AOut } from '../src/analyse/worker.ts'
+import type { Act, Check } from '../src/gate/policy.ts'
+import type { Value, Values } from '../src/play/setting.ts'
 import type { In, Out } from '../src/play/worker.ts'
 
 import { choose } from '../src/play/choose.ts'
-import { endedLine, exactLine, recordLine, sayOf, shadowAsked, webgpuMissing } from '../src/play/say.ts'
+import { CHECKS } from '../src/gate/policy.ts'
+import { ACT_WORDS, CARRIED_SHOT, CHECK_WORDS, DEEP_WORDS, endedLine, exactLine, FALLBACK_WORDS, playLine, recordLine, sayOf, shadowAsked, webgpuMissing } from '../src/play/say.ts'
+import { isValue, loaded, presetOf, stored, WORDS } from '../src/play/setting.ts'
 import { soundFor } from '../src/play/speaker.ts'
 import { parse } from '../src/record/index.ts'
 
@@ -35,6 +39,25 @@ const sink = params.get('sink') === 'none' ? 'none' : undefined
 // still decides what is converted; the line then counts the shots by the stage that ended them, the tab's and the
 // reference's
 const shadow = shadowAsked(location.search)
+// (flags1 F3) the setting "Wrong frames": the page's own values, kept across loads (never a policy); ?setting=<value> sets
+// the value for this load (the rig's runs) and is not kept
+const KEY = 'cadence-setting'
+const storage = (() => { try { return window.localStorage } catch { return undefined } })()
+let values: Values = loaded(storage?.getItem(KEY))
+const asked = params.get('setting')
+if (isValue(asked)) values = { ...values, value: asked }
+const pick = $<HTMLSelectElement>('setting'), settingBox = $<HTMLLabelElement>('settingbox'), panel = $<HTMLDetailsElement>('each')
+const deep = $<HTMLInputElement>('deep'), fallback = $<HTMLInputElement>('fallback')
+$<HTMLSpanElement>('deepwords').textContent = DEEP_WORDS
+$<HTMLSpanElement>('fallbackwords').textContent = FALLBACK_WORDS
+const acts = Object.fromEntries(CHECKS.map((c) => {
+  const label = document.createElement('label'), select = document.createElement('select')
+  label.textContent = CHECK_WORDS[c]
+  label.htmlFor = select.id = `act-${c}`
+  for (const a of ['skip', 'keep', 'shot'] as const) select.append(new Option(c === 'carried' && a === 'shot' ? CARRIED_SHOT : ACT_WORDS[a], a))
+  $<HTMLDivElement>('checks').append(label, select)
+  return [c, select]
+})) as Record<Check, HTMLSelectElement>
 
 let worker: Worker | undefined
 let analyst: Worker | undefined
@@ -116,6 +139,12 @@ const start = async (files: File[]) => {
       bar.disabled = false
       numbers.textContent = 'ready'
       soundWhy = m.sound ? m.sound.why : 'the file has no sound'
+      // the setting's choices for this record (none for a file with no record: it plays as the original)
+      settingBox.hidden = !m.choices.length
+      pick.replaceChildren(...m.choices.map((v) => new Option(WORDS[v], v)))
+      pick.value = m.value
+      panel.hidden = !m.choices.includes('each')
+      showPanel()
       void soundFor(send, m.sound, { volume: Number(volume.value), sink }).then((s) => {
         speaker = s
         speaker?.mute(muted)
@@ -156,9 +185,10 @@ const start = async (files: File[]) => {
       time.textContent = `${clockText(media)} / ${clockText(duration)}`
       // ahead2: an output due between two refreshes is no picture lost: its picture was on the screen (a source frame
       // lasts two or three outputs), or the display, refreshing slower than the outputs come, passed it
-      numbers.textContent = `${s.buffering ? 'buffering - ' : ''}outputs due ${s.due}: on the screen ${tt.shown + tt.between} (${tt.between} between refreshes), ` +
+      // the setting and its numbers for the whole record first, then the play's own numbers from the last switch
+      numbers.textContent = `${s.setting ? `${s.setting}; ` : ''}${s.buffering ? 'buffering - ' : ''}outputs due ${s.due}: on the screen ${tt.shown + tt.between} (${tt.between} between refreshes), ` +
         `passed by the display ${tt.passed} (it refreshes ${Math.round(s.refresh.hz)} times a second), late ${tt.late} (latest ${Math.round(tt.latest)} ms), ` +
-        `shots converted ${s.converted.length} (outputs held ${tt.held}), fallen back ${s.fellBack.length}${s.fellBack.length ? ` (${s.fellBack.map((f) => `${f.shot}: ${f.why}`).join(', ')})` : ''}, ` +
+        `${playLine(s)}, ` +
         `unreadable ${tt.unreadable}, loop ${s.loop} ms of 41.7 (${Math.round(s.share * 100)}%)${restarts ? `, GPU lost and started again ${restarts}` : ''}; ` +
         `${unused}${recordSays}${plainWhy ? `${plainWhy}; ` : analysisText(oracle !== undefined)}${soundText(s)}`
     }
@@ -166,7 +196,7 @@ const start = async (files: File[]) => {
   // the player tells the analyst itself when to hold, on a channel between the two workers (src/analyse/yield.ts)
   const channel = oracle ? new MessageChannel() : undefined
   if (channel) send({ type: 'yield', port: channel.port1 }, [channel.port1])
-  send({ type: 'open', file: video, record, canvas, power, every: 250, hold: oracle !== undefined }, [canvas])
+  send({ type: 'open', file: video, record, canvas, power, every: 250, hold: oracle !== undefined, values }, [canvas])
   if (oracle && channel) {
     analyst = new Worker(new URL('../src/analyse/worker-entry.ts', import.meta.url), { type: 'module' })
     analyst.postMessage({ type: 'yield', port: channel.port2 } satisfies AIn, [channel.port2])
@@ -226,7 +256,7 @@ const drawTicks = (cuts: number[]) => {
 }
 
 // the rig's runs read the analyst's last numbers here (its seeks, its counts): nothing on the page uses it
-;(globalThis as { cadencePage?: unknown }).cadencePage = { analysis: () => analysis }
+;(globalThis as { cadencePage?: unknown }).cadencePage = { analysis: () => analysis, plan: () => planOf() }
 
 input.onchange = () => void start([...(input.files ?? [])])
 // a file chosen before this script ran (a cold dev server takes seconds to hand it over) fired its change with no one
@@ -265,3 +295,47 @@ bar.onchange = () => {
   dragging = false
   send({ type: 'seek', ms: Number(bar.value) })
 }
+
+// the panel shows the values' acts, depth and fallback (a preset's once it is chosen)
+const showPanel = () => {
+  for (const c of CHECKS) acts[c].value = values.acts[c]
+  deep.value = String(values.deep)
+  fallback.checked = values.fallback
+}
+// a change kept across loads and posted to the player, which decides every shot again and seeks to the play head
+const keep = () => {
+  try { storage?.setItem(KEY, stored(values)) } catch { /* a storage that refuses: the value holds for this load */ }
+  send({ type: 'setting', values })
+}
+pick.onchange = () => {
+  const value = pick.value as Value
+  values = { ...values, value, ...presetOf(value) }
+  showPanel()
+  keep()
+}
+// touching the panel makes the value its own
+const touched = () => {
+  const d = Number(deep.value)
+  values = {
+    value: 'each', acts: Object.fromEntries(CHECKS.map((c) => [c, acts[c].value as Act])) as Record<Check, Act>,
+    deep: Number.isInteger(d) && d >= 1 && d <= 32 ? d : values.deep, fallback: fallback.checked,
+  }
+  deep.value = String(values.deep)
+  pick.value = 'each'
+  keep()
+}
+for (const c of CHECKS) acts[c].onchange = touched
+deep.onchange = touched
+fallback.onchange = touched
+// the rig's runs read the shots as they play (each shot's first frame, wants, kind, held outputs)
+let plans = 0
+const planOf = () => new Promise<unknown>((resolve) => {
+  const id = ++plans
+  const w = worker
+  if (!w) return resolve(undefined)
+  const on = (event: MessageEvent<Out>) => {
+    if (event.data.type === 'plan' && event.data.id === id) { w.removeEventListener('message', on); resolve(event.data.plan) }
+  }
+  w.addEventListener('message', on)
+  send({ type: 'plan', id })
+})

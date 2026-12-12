@@ -5,7 +5,8 @@ import { describe, expect, it } from 'vite-plus/test'
 
 import { LONG } from '../../src/analyse/analyst.ts'
 import { boundsOf, entryFor, entryOf, whyOf } from '../../src/analyse/oracle.ts'
-import { parse } from '../../src/record/index.ts'
+import { parse, stringify } from '../../src/record/index.ts'
+import { initial, joined } from './page/record.ts'
 
 // The oracle cut down to what it still stands for (wire1): the verdict and tracks of a shot the tab found, by its two
 // bounds. A shot whose bounds are not both the reference's gets no entry: it plays whole at its source's timing.
@@ -13,6 +14,21 @@ import { parse } from '../../src/record/index.ts'
 const r = parse(readFileSync(join(import.meta.dirname, '..', 'golden', 'oracle-ep.json'), 'utf8'))
 const find = boundsOf(r.shots)
 const at = (i: number) => r.shots[i]!.frames
+
+it('the playback and memory tests count only the attempts retained from a measured reference', () => {
+  const text = readFileSync(join(import.meta.dirname, '..', 'golden', 'oracle-ep-readings.json'), 'utf8')
+  const source = parse(text)
+  const empty = parse(initial(text))
+  expect([empty.shots, empty.policy, empty.attempts]).toEqual([[], source.policy, 0])
+  const span = parse(joined(text, [5107, 5466]))
+  const kept = source.shots.filter((s) => s.frames[1] < 5107 || s.frames[0] > 5466)
+  expect(span.attempts).toBeLessThan(source.attempts!)
+  expect(span.attempts).toBe(kept.filter((s) => s.moved || s.tried).length)
+  expect(span.shots.filter((s) => s.moved || s.tried)).toEqual(kept.filter((s) => s.moved || s.tried))
+  expect(span.shots.find((s) => s.frames[0] === 5107)).toMatchObject({ frames: [5107, 5466], verdict: 'repeat' })
+  expect(parse(initial(stringify(r))).attempts).toBeUndefined()
+  expect(parse(joined(stringify(r), [5107, 5466])).attempts).toBeUndefined()
+})
 
 describe('the entry of a shot the tab found', () => {
   it('equal bounds: the oracle\'s entry, to the bit (the moved shot 40 and a repeated one)', () => {

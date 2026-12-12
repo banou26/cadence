@@ -5,12 +5,10 @@ import type { Power } from '../../../src/device.ts'
 import type { In as PIn, Out as POut } from '../../../src/play/worker.ts'
 import type { Tune as QTune } from '../../../src/play/queue.ts'
 
-import { H, W } from '../../../src/host.ts'
-import type { Shot } from '../../../src/record/index.ts'
-
 import { entryOf } from '../../../src/analyse/oracle.ts'
-import { outputsIn, parse, stringify } from '../../../src/record/index.ts'
-import { stepOf } from '../../../src/record/timeline.ts'
+import { H, W } from '../../../src/host.ts'
+import { parse, stringify } from '../../../src/record/index.ts'
+import { initial, joined } from './record.ts'
 
 // The analyst in the rig (ahead1): its worker (src/analyse/worker-entry.ts) on the viewer's own file served as
 // /golden/<file>, beside the player's worker (src/play/worker-entry.ts) or alone with a play head of its own that runs
@@ -78,6 +76,8 @@ type Plan = {
   pausedFor?: number
   /** (wire2) the tab's own analysis in shadow (src/analyse/shadow.ts); (wire3) `broken`: it cannot start */
   shadow?: boolean | 'broken' | 'every'
+  /** Return the tab's measured record at the end. Playback still uses the reference entries. */
+  measured?: boolean
   /** (wire2) the wait before Play ends early once the analyst has analysed the whole file (its share 1) */
   untilDone?: boolean
 }
@@ -85,25 +85,6 @@ type Plan = {
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 const epoch = () => performance.timeOrigin + performance.now()
 const r3 = (x: number) => Math.round(x * 1000) / 1000
-
-const joined = (text: string, [a, b]: [number, number]) => {
-  const r = parse(text)
-  const step = stepOf(r.fpsIn, r.fpsOut)
-  // the shots cut at a and after b, the frames between one shot
-  const piece = (x: number, y: number, why: string): Shot => ({ frames: [x, y], ...outputsIn(x, y, r.media.frames, step), verdict: 'repeat', why })
-  const shots: Shot[] = []
-  for (const s of r.shots) {
-    const [x, y] = s.frames
-    if (y < a || x > b) shots.push(s)
-    else {
-      if (x < a) shots.push(piece(x, a - 1, 'stopped'))
-      if (y > b) shots.push(piece(b + 1, y, 'stopped'))
-    }
-  }
-  shots.push(piece(a, b, 'stopped'))
-  shots.sort((p, q) => p.frames[0] - q.frames[0])
-  return stringify({ ...r, shots })
-}
 
 export const aheadRun = async (plan: Plan) => {
   const t0 = epoch()
@@ -146,7 +127,7 @@ export const aheadRun = async (plan: Plan) => {
     el.height = H
     document.body.append(el)
     const canvas = plan.canvas === false ? undefined : el.transferControlToOffscreen()
-    const record = plan.player === 'grow' ? stringify({ ...parse(oracle), version: 2, made: { by: 'tab', commit: '', run: '' }, shots: [] }) : await (await fetch(`/golden/${plan.player}`)).text()
+    const record = plan.player === 'grow' ? initial(oracle) : await (await fetch(`/golden/${plan.player}`)).text()
     if (channel) psend({ type: 'yield', port: channel.port1 }, [channel.port1])
     psend({ type: 'open', url: file, record, canvas, power: plan.power, every: plan.every ?? 500, capture: plan.capture, rate: plan.rate, tune: plan.ptune, hold: !plan.noAnalyst && !plan.noHold, ...(plan.yield !== 'none' && plan.yield && { yields: plan.yield }) }, canvas ? [canvas] : [])
   }
@@ -179,7 +160,7 @@ export const aheadRun = async (plan: Plan) => {
     }
     analyst.postMessage({ type: 'open', url: file, oracle, power: plan.power, waits: plan.waits, tune: plan.tune, store: plan.store ?? false, every: 1000, cut: plan.cut, join: plan.join, plain: plan.plain, head: { ms: plan.from ?? 0, playing: false }, index: !!plan.player && !plan.ownIndex, ...(plan.shadow && { shadow: plan.shadow }) } satisfies AIn)
   }
-  const aask = (m: { type: 'stats' | 'stop' }) => new Promise<AOut>((resolve) => { const n = ++aid; answers.set(n, resolve); analyst!.postMessage({ ...m, id: n }) })
+  const aask = (m: { type: 'stats', measured?: boolean } | { type: 'stop' }) => new Promise<AOut>((resolve) => { const n = ++aid; answers.set(n, resolve); analyst!.postMessage({ ...m, id: n } satisfies AIn) })
 
   // the play head: the player's, or the page's own (real time from Play)
   let playAt: number | undefined
@@ -257,12 +238,12 @@ export const aheadRun = async (plan: Plan) => {
     clearInterval(feeder)
     if (injector) clearInterval(injector)
     const pfinal = player ? (await pask({ type: 'stats' })) as Extract<POut, { type: 'stats' }> : undefined
-    const afinal = analyst ? (await aask({ type: 'stats' })) as Extract<AOut, { type: 'stats' }> : undefined
+    const afinal = analyst ? (await aask({ type: 'stats', measured: plan.measured })) as Extract<AOut, { type: 'stats' }> : undefined
     if (analyst) await aask({ type: 'stop' })
     if (player) await pask({ type: 'close' })
     const stored = plan.dump ? await storeDump() : undefined
     return {
-      stored,
+      stored, measured: afinal?.measured,
       plan, playWall, opened, ended, entries, heads: heads.filter((_, k) => k % 2 === 0),
       analyst: afinal && { stats: afinal.stats, log: afinal.log, starts: afinal.starts, shadowed: afinal.shadowed, stored: afinal.stored, samples: astats.map((s) => ({ wall: s.wall, head: s.stats.head.ms, lead: s.stats.lead, share: s.stats.share, entries: s.stats.counts.entries, frames: s.stats.frames.analysed, paused: s.stats.paused })) },
       player: pfinal && { final: pfinal.stats, settled: pfinal.settled, perShot: pfinal.perShot, samples: pstats.filter((_, k) => k % 2 === 0) },

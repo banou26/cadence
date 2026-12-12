@@ -19,6 +19,7 @@ const have = GOLDEN !== '' && existsSync(join(GOLDEN, 'ep.mkv')) && existsSync(j
 const haveYn = GOLDEN !== '' && existsSync(join(GOLDEN, 'yn.mkv')) && existsSync(join(GOLDEN, 'oracle-yn.json'))
 
 type Run = {
+  measured?: string
   entries: { i: number, a: number, b: number, verdict: string, posted: number, kept?: boolean }[]
   opened?: { kept: number }
   ended?: { why: string, wall: number }
@@ -352,7 +353,7 @@ describe.skipIf(!have).for(['default', 'low-power'] as const)('the analyst, %s a
   // not linked (`behind`: the linking's wait stands in for it) and its entry still comes; asked to link every shot
   // (`every`, the measures' question) the shadow gives none up
   it.skipIf(power === 'low-power')('with the shadow on, a shot due before its linking could end is not linked; its entry comes', { timeout: 300_000 }, async () => {
-    type Sh = { a: number, stage?: string }
+    type Sh = { a: number, b: number, stage?: string, frames?: { read2: number, kept: number }, gate?: { end: string, verdict: string } }
     const r = await run({ power, from: FROM, pause: 0, seconds: 20, shadow: true })
     writeResult(`analyst-shadow-behind-${power}.json`, r)
     expect(r.failures.analyst).toBeUndefined()
@@ -360,15 +361,21 @@ describe.skipIf(!have).for(['default', 'low-power'] as const)('the analyst, %s a
     const behind = shadowed.filter((x) => x.stage === 'behind').map((x) => x.a)
     expect(behind.length).toBeGreaterThan(0)
     for (const a of behind) expect(r.entries.some((e) => e.a === a)).toBe(true)
-    const every = await run({ power, from: FROM, pause: 0, seconds: 40, shadow: 'every' })
+    const every = await run({ power, from: FROM, pause: 0, seconds: 40, shadow: 'every', measured: true })
     writeResult(`analyst-shadow-every-${power}.json`, every)
     // (slice 6, step 8b) the tab's gates in shadow, printed: how each ended, the verdicts beside the record's, the room
     for (const [what, x] of [['on', r], ['every', every]] as const) {
       const st = x.analyst.stats as unknown as { shadow: { stages: unknown, gate: unknown }, perFrame: { gate: number } }
       console.log(`the shadow ${what} on ${power}: stages ${JSON.stringify(st.shadow.stages)}; the gates ${JSON.stringify(st.shadow.gate)}; ${st.perFrame.gate} ms a gated frame`)
     }
-    const linked = (every.analyst as unknown as { shadowed: (Sh & { b: number, frames?: { read2: number, kept: number } })[] }).shadowed
+    const linked = (every.analyst as unknown as { shadowed: Sh[] }).shadowed
     expect(linked.filter((x) => x.stage === 'behind')).toEqual([])
+    expect(r.measured).toBeUndefined()
+    const saved = parse(every.measured!)
+    const finished = linked.filter((x) => x.gate?.end === 'judged')
+    expect(finished.length).toBeGreaterThan(0)
+    expect([saved.made.by, saved.policy?.fill, saved.attempts]).toEqual(['tab', 'own', finished.length])
+    expect(saved.shots.map((s) => [s.frames[0], s.verdict])).toEqual(finished.map((x) => [x.a, x.gate!.verdict]))
     // (wire3, cut 2) a shot linked from the first read's luma: no second read; (10c9ebb, 8161520) a shot some of whose
     // frames came past the 240 kept float32 ones is read again whole, by design
     const read = linked.filter((x) => x.frames && x.frames.kept > 0)

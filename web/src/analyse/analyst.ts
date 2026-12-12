@@ -267,7 +267,9 @@ const analystOn = async (o: Options, g: Awaited<ReturnType<typeof open>>, opened
   // shadow never costs the viewer the oracle's analysis (the review of 5c6c457: it ended it, nothing converted)
   let shadowFailed: string | undefined
   const shadow = feed && measure && exact?.exact
-    ? await import('./shadow.ts').then((m) => m.shadowOn(g, feed, () => gate.pass(), o.shadow === 'broken', o.survey && o.shadow === 'every' ? {} : undefined, native)).catch((error: unknown) => {
+    ? await import('./shadow.ts').then((m) => m.shadowOn(g, feed, () => gate.pass(), {
+      broken: o.shadow === 'broken', ...(o.survey && o.shadow === 'every' && { bands: {} }), native: !!native, local,
+    })).catch((error: unknown) => {
       shadowFailed = (error instanceof Error ? error.message : String(error)).split('\n')[0]!
       return undefined
     })

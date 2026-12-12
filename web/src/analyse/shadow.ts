@@ -280,10 +280,12 @@ export type Kept = { f16: GPUBuffer[], f32: (GPUBuffer | undefined)[] }
 
 const LEFT = new Error('given up: the viewer sought away, or the analysis stopped')
 
-/** The shadow on the analyst's device: `feed` the file's, `gate` the analyst's (a read waits while it holds);
- * `broken` (a test's question) its float32 luma's module does not compile, so it cannot start; `bands` the order's
- * bands (ORDER_BANDS by default). */
-export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | undefined, broken = false, bands: OrderBands = ORDER_BANDS, native = false) => {
+/** Judge shots on the analyst's device, waiting on the player before reads. The survey rig can measure the
+ * unmodified order. A local decision also checks for movement while the leading track rests. */
+export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | undefined, options: {
+  broken?: boolean, bands?: OrderBands, native?: boolean, local?: boolean
+} = {}) => {
+  const { broken, bands = ORDER_BANDS, native = false, local = false } = options
   const { device } = g
   const lumaPipe = await pipeline(device, 'luma32', arithmetic + '\n' + luma32Wgsl + (broken ? '\nfn broken( {' : ''))
   const unit = storage(device, UNIT)
@@ -533,7 +535,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
       await held()
       t0 = performance.now()
       // (wire3, Part B 4) cli.shares one port with the harness's (src/gate/order.ts): its plan says what to read
-      const plan = sharesPlan(tracks, count)
+      const plan = sharesPlan(tracks, count, local)
       const want = plan.frames
       const lo = Math.min(...want), hi = Math.max(...want)
       const bytes = new Map<number, GPUBuffer>()

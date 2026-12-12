@@ -124,6 +124,36 @@ describe('the order on made up tracks', () => {
 // (wire3, Part B 4) cli.shares as one port (the shadow's, the harness's): on made up tracks and a made up card that
 // counts what it is asked
 describe('cli.shares, one port', () => {
+  it('a second track moving during a rest gets its own evidence even when the first pan lasts longer', async () => {
+    const n = 64, a = panning(n, 2), b = panning(n, -2, 0, 0.06, 40)
+    for (let k = 32; k < n; k++) a.matrices![9 * k + 2] = 64
+    const tracks = [still(n), a, b]
+    const check = async (rests: boolean, later: boolean) => {
+      const plan = sharesPlan(tracks, n, rests)
+      const card = {
+        noise: async () => ({ tau: 0.02 }),
+        fronts: async (_f: unknown, picks: number[], _a: unknown, _b: unknown, _t: number, moving: boolean) => {
+          expect(picks.length).toBeLessThanOrEqual(8)
+          for (const q of picks) for (const d of [-1, 0, 1]) expect(plan.frames.has(q + d)).toBe(true)
+          return picks.map((q) => ({ count: moving && (q >= 40) === later ? 200_000 : 2000 }))
+        },
+      }
+      const { shares } = await sharesOf(tracks, plan, card, (q) => q)
+      return orderOf(tracks, () => shares)
+    }
+    expect((await check(false, true)).order[0]).toBe('moved')
+    expect((await check(true, true)).reason).toContain('layers are switched off: 9.65%')
+    expect((await check(true, false)).reason).toContain('layers are switched off: 9.65%')
+  })
+
+  it('does not infer independent motion from one bad pair, an identity, or an uninterrupted pan', () => {
+    const n = 32, a = panning(n, 2), b = panning(n, 3, 0, 0.02, 29)
+    const tracks = [a, b, still(n)]
+    expect(sharesPlan(tracks, n, true)).toEqual(sharesPlan(tracks, n))
+    for (let k = 16; k < n; k++) a.matrices![9 * k + 2] = 32
+    expect(sharesPlan(tracks, n, true)).toEqual(sharesPlan(tracks, n))
+  })
+
   it('reads tau\'s pairs and each other track\'s sampled frames; tau from the track of most support; the lead 1', async () => {
     const n = 40
     const tracks = [still(n, 0.3), panning(n, 3, 0, 0.1), panning(n, 3, 0, 0.05, 20)]

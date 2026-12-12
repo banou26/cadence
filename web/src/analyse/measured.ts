@@ -15,7 +15,7 @@ export const measuredOf = ({ media, fpsIn, fpsOut }: Pick<Record, 'media' | 'fps
 })
 
 /** Version of decisions made locally on the native colour path. */
-export const NATIVE_ANALYSIS = 'i420-v1'
+export const NATIVE_ANALYSIS = 'i420-v2'
 const REPAIR = 'I420 limited BT.709 to RGB16'
 
 /** Start without any supplied decisions. Require 1080p AVC and a complete 24 fps timeline, including B frames

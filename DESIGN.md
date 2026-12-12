@@ -481,6 +481,12 @@ line (ep-a304 at 3.55 and 4.49 s, street-busy at 3.82 s). Looked at closely, a s
 that passed the gate still showed 1 px hairlines of up to 93 codes where a moving backdrop meets a held line;
 none of it could be seen at normal size, and none of it is a pixel any source frame holds.
 
+**Independent motion during a rest.** For a file measured by the browser itself, the ordinary sample can cover
+mostly the opening pan even when a different part of the image starts to move later. Also measure the pairs a
+pixel apart on which the leading track holds across both neighbours. If at least three such pairs form a proper
+subset, take up to eight evenly spread over that subset and keep the larger of the two median shares for that
+track. This can rule out a conversion. It never changes the decisions in a supplied record.
+
 **Mode per shot (`cadence.cli`).** `moved` when the whole frame is one moving image, `layers` when part of the
 frame provably follows a second track (measured from the frames, not from track support: a pan that comes to
 rest holds still without anything being in front), `repeat` when nothing is trusted or no moving track

@@ -2,8 +2,8 @@
  * of a moved attempt the follows word (src/wgsl/gate.wgsl: each moving track's strict, may and lone pixels) and, where an
  * output reads it, the holds proof (src/wgsl/holds.wgsl, the evidence's entries on frames copied from the store, the
  * lighting's grids finished on the card, the plane of one bit a pixel); for each output, beside the engine's output of
- * it, the mask word (bad, ghost, apart, stuck, torn, carried), the masks' counts and, for bad, ghost, stuck, torn and
- * carried, the most of any 15 x 15 window (evaluate._patch, zero padding). The outputs go in batches, each read back by
+ * it, the mask word (bad, ghost, apart, stuck, torn, carried, bare), the masks' counts, each maximum in a 15 x 15
+ * window except apart, and the bare block's depth (cli._bare). The outputs go in batches, each read back by
  * one mapped read riding in its last submit; only the counts come back. Every row an output has on the card is `Own`;
  * `countsOf` makes moved.ts `Counts` of it. (Step 7) Each output's detail map into a ring of three, and at each change of
  * source frame the `dragged` call of the last three outputs (src/wgsl/drag.wgsl, src/gate/drag.ts): its (dragged, judged)
@@ -39,19 +39,19 @@ import { carriedAt, carryWords, CELLS, holdsBefore, IDENTITY_AT, identityRecord,
 import { CH, CW, GRID, meanOf, OFF } from './order.ts'
 import { AIM, FIRST } from './submits.ts'
 
-/** The mask word's bits (gate.wgsl); 6 to 31 are free. */
-export const MASK = { bad: 0, ghost: 1, apart: 2, stuck: 3, torn: 4, carried: 5 } as const
-/** The bits whose window maxima are made: bad, ghost, stuck, torn and carried. */
-export const BOXED = (1 << MASK.bad) | (1 << MASK.ghost) | (1 << MASK.stuck) | (1 << MASK.torn) | (1 << MASK.carried)
+/** The mask word's bits (gate.wgsl); bit 7 is a block centre, 8 to 31 are free. */
+export const MASK = { bad: 0, ghost: 1, apart: 2, stuck: 3, torn: 4, carried: 5, bare: 6 } as const
+/** The bits whose window maxima are made: bad, ghost, stuck, torn, carried and bare. */
+export const BOXED = (1 << MASK.bad) | (1 << MASK.ghost) | (1 << MASK.stuck) | (1 << MASK.torn) | (1 << MASK.carried) | (1 << MASK.bare)
 /** evaluate.WINDOW */
 export const WINDOW = 15
 /** The words of one output's results (gate.wgsl): [0, 8) the count of each mask bit, [8, 16) each bit's most in a window,
  * then the rows each pass covered (`PASSES` in order from DONE: each must be H, a frame's passes only on the first
  * output of its source frame in the batch, 0 on the others), then at TAGGED the bands whose holds plane was another
  * making's than the output read (must be 0), and (step 7) at DETAIL the rows of its detail map made (DETAIL_ROWS where
- * the card makes `dragged`, else 0). */
+ * the card makes `dragged`, else 0). Then the block depth and the rows its dispatch covered. */
 export const RESULT_WORDS = 32
-export const COUNT = 0, MOST = 8, DONE = 16, TAGGED = 23, DETAIL = 24
+export const COUNT = 0, MOST = 8, DONE = 16, TAGGED = 23, DETAIL = 24, BLOCK_DEPTH = 25, BLOCK_DONE = 26
 export const PASSES = ['masks', 'rows', 'windows', 'stuck', 'follows', 'heldRows', 'heldColumns'] as const
 /** The outputs one batch holds at most (its results). */
 export const MOST_OUTPUTS = 64
@@ -85,6 +85,8 @@ export const UNLAYERED = { 'border blob': 0, 'held back': 0, 'held back twice': 
 export type Read = {
   bad: number, ghost: number, apart: number, stuck: number, torn: number, carried: number,
   badMost: number, ghostMost: number, stuckMost: number, tornMost: number, carriedMost: number,
+  /** cli._bare in reference order, most in one window, total count and block depth. */
+  bare: readonly [number, number, number],
   drag?: readonly [number, number],
 }
 
@@ -393,7 +395,7 @@ export const learn = (costs: Costs, key: string, rows: number, ms: number) => {
 
 const run = (job: Weighted, pass: GPUComputePassEncoder) => (typeof job === 'function' ? job : job[0])(pass)
 
-const ENTRIES = ['gateMasks', 'gateFollows', 'gateHeldRows', 'gateHeldColumns', 'gateStuck', 'gateRows', 'gateWindows'] as const
+const ENTRIES = ['gateMasks', 'gateFollows', 'gateHeldRows', 'gateHeldColumns', 'gateStuck', 'gateRows', 'gateWindows', 'gateBlockDepth'] as const
 type Pipes = { layout: GPUBindGroupLayout, pipes: Record<typeof ENTRIES[number], GPUComputePipeline>, detailLayout: GPUBindGroupLayout, detail: GPUComputePipeline }
 const made = new WeakMap<GPUDevice, Map<string, Promise<Pipes>>>()
 
@@ -960,6 +962,10 @@ export const gateOn = async (g: Gpu, e: Engine, opt: { costs?: Costs, pace?: Pac
           pass.setPipeline(pipes[name])
           pass.setBindGroup(0, m.bind, [k * ENTRY])
           pass.dispatchWorkgroups(Math.ceil(W / 16), Math.ceil(p.rows / 16))
+          if (u.kind === 'windows' && p.y0 + p.rows === H) {
+            pass.setPipeline(pipes.gateBlockDepth)
+            pass.dispatchWorkgroups(Math.ceil(W / 16), Math.ceil(H / 16))
+          }
         }
         pass.end()
       })
@@ -1014,6 +1020,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: { costs?: Costs, pace?: Pac
       })
       if (o[TAGGED] !== 0) throw new Error(`gate: output ${k} of the batch read a holds plane of another making in ${o[TAGGED]} bands`)
       if (o[DETAIL] !== (drags ? DETAIL_ROWS : 0)) throw new Error(`gate: the detail of output ${k} of the batch covered ${o[DETAIL]} rows of ${drags ? DETAIL_ROWS : 0}`)
+      if (o[BLOCK_DONE] !== H) throw new Error(`gate: the block depth of output ${k} of the batch covered ${o[BLOCK_DONE]} rows of ${H}`)
       // (step 7) the call that closes here: every pass of it ran whole, else no pair
       let drag: readonly [number, number] | undefined
       const c = callOf.get(k)
@@ -1027,6 +1034,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: { costs?: Costs, pace?: Pac
       read.push({
         bad: o[COUNT + MASK.bad]!, ghost: o[COUNT + MASK.ghost]!, apart: o[COUNT + MASK.apart]!, stuck: o[COUNT + MASK.stuck]!, torn: o[COUNT + MASK.torn]!, carried: o[COUNT + MASK.carried]!,
         badMost: o[MOST + MASK.bad]!, ghostMost: o[MOST + MASK.ghost]!, stuckMost: o[MOST + MASK.stuck]!, tornMost: o[MOST + MASK.torn]!, carriedMost: o[MOST + MASK.carried]!,
+        bare: [o[MOST + MASK.bare]!, o[COUNT + MASK.bare]!, o[BLOCK_DEPTH]!],
         ...(drag && { drag }),
       })
     }

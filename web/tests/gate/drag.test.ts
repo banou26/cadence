@@ -5,7 +5,7 @@ import type { Shot } from '../../src/gate/follows.ts'
 import type { Plan } from '../../src/render/host.ts'
 import type { Image } from './drag-model.ts'
 
-import { batchOf, callWordsAt, DETAIL, DONE, DRAG_FIRST, estOf, gateOn, nextSubmit, RESULT_WORDS, RESULTS, spanOf, unitsOf } from '../../src/gate/card.ts'
+import { batchOf, BLOCK_DONE, callWordsAt, DETAIL, DONE, DRAG_FIRST, estOf, gateOn, nextSubmit, RESULT_WORDS, RESULTS, spanOf, unitsOf } from '../../src/gate/card.ts'
 import { CALL_PASSES, CALL_RAN, callsOf, closes, DETAIL_ROWS, DRAGGED_AT, GROUP, gridOf, JUDGED_AT, PEAK, R, RECORD, slotOf, STRIDE, TEXTURED_PIXELS, TILE, TILE_COLS, TILE_ROWS, TILES } from '../../src/gate/drag.ts'
 import { AIM, CAP, FIRST } from '../../src/gate/submits.ts'
 import { STEP } from '../../src/pace.ts'
@@ -265,6 +265,7 @@ const fill = (words: Uint32Array, fresh: boolean[], calls = 0, pair: [number, nu
   words.fill(0)
   fresh.forEach((f, k) => {
     words.set([H, H, H, H, ...(f ? [H, H, H] : [0, 0, 0])], k * RESULT_WORDS + DONE)
+    words[k * RESULT_WORDS + BLOCK_DONE] = H
     words[k * RESULT_WORDS + DETAIL] = DETAIL_ROWS
   })
   for (let c = 0; c < calls; c++) {

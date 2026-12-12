@@ -75,6 +75,17 @@ beforeAll(async () => {
 afterAll(async () => { await page?.close(); await browser?.close() })
 
 type Result = Awaited<ReturnType<typeof gateCase>>
+it.for(['default', 'low-power'] as const)('the half pixel gap on every side on %s', { timeout: 300_000 }, async (power) => {
+  const r = await page.evaluate((p) => window.gate.bareStrips(p), power)
+  writeResult(`bare-strips-${power}.json`, r)
+  expect(r.uncaptured).toEqual([])
+  const strip = (depth: number, along = H) => [depth * 15, depth * along, depth]
+  expect(r.results).toEqual([
+    strip(7), strip(8), strip(8), strip(7, W), strip(8, W), strip(0),
+    strip(0), [15, H, 0], strip(7),
+  ])
+})
+
 const evaluate = async (power: string, name: string, compare = true, band?: number, bare = false) =>
   await page.evaluate(([p, n, c, b, x]) => (window as unknown as { gate: { gateCase: (p: string, n: string, o: undefined, c: boolean, b?: number, x?: boolean) => Promise<unknown> } }).gate.gateCase(p, n, undefined, c, b, x), [power, name, compare, band, bare] as const) as Result
 const HOLD_KINDS = ['holdsFrame', 'warpRows', 'warpColumns', 'holdsLight', 'cellMedians', 'holdsGrid', 'pairBits', 'holdsTold', 'holdsBits']

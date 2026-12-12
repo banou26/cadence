@@ -3,8 +3,8 @@
 // after the engine's output of the same plan. Its own buffers follow render.wgsl's bindings (0 to 10).
 //
 // The mask word, one u32 a pixel: bit 0 bad (evaluate.made_up's `bad`, ev:567), 1 ghost (ev:568), 2 apart (ev:582),
-// 3 stuck (ev:585), 4 torn (ev:586), 5 carried (ev:593), 6 to 31 free. In a moved output `bad` and `ghost` can be true
-// only where frame n does not show the pixel (design 1.3): there they are borderA's flags, elsewhere false.
+// 3 stuck (ev:585), 4 torn (ev:586), 5 carried (ev:593), 6 bare (render._single), 7 the centre of a block (cli._bare).
+// Bad, ghost and bare are borderA's flags where frame n does not show the pixel, elsewhere false.
 //
 // The follows word, one u32 a pixel of the source frame the outputs are made from (evaluate._follows, ev:325-347), four
 // bits a moving track s (the host's order): 4s strict (`follows`), 4s + 1 may (`follows` with `readable`), 4s + 2 lone,
@@ -18,7 +18,8 @@
 // 17 the row sums, 18 the windows, 19 stuck, torn and carried, and on the first output of a source frame 20 its follows,
 // 21 and 22 the dilation's two halves. A pass cut in bands adds its band's rows there, so the host sees that every row
 // ran. 23 counts the bands of gateStuck that found the holds plane tagged other than the output expects (must be 0).
-// 24 the rows of detail gateDetail covered (step 7: DETAIL_ROWS, src/gate/drag.ts).
+// 24 the rows of detail gateDetail covered (step 7: DETAIL_ROWS, src/gate/drag.ts). 25 the bare block's depth,
+// 26 the rows gateBlockDepth covered.
 //
 // Bindings (one layout, 8 storage buffers, WebGPU's limit): 0 store, 1 table, 2 colour, 3 plan, 7 moved, 8 sideV
 // (render's), 11 mask, 12 results, 13 sums, 14 gate (a uniform at a dynamic offset: one entry a band), 15 follow.
@@ -28,7 +29,8 @@
 //   gateHeldColumns: sums, follow (w), results (w), gate
 //   gateStuck:       store, table, colour, plan, moved, sideV, mask (w), follow, results (w), gate
 //   gateRows:        mask, sums (w), results (w), gate
-//   gateWindows:     sums, results (w), gate
+//   gateWindows:     sums, mask (w), results (w), gate
+//   gateBlockDepth:  mask, results (w), gate
 // and (step 7) a second layout for `dragged`'s detail maps, 16 the ring of three (src/wgsl/drag.wgsl reads it):
 //   gateDetail:      plan, moved, sideV, results (w), gate, detail (w)
 
@@ -56,6 +58,10 @@ const M_APART: u32 = 4u;
 const M_STUCK: u32 = 8u;
 const M_TORN: u32 = 16u;
 const M_CARRIED: u32 = 32u;
+const M_BARE: u32 = 64u;
+const M_CENTRE: u32 = 128u;
+const BLOCK_DEPTH: u32 = 25u;
+const BLOCK_DONE: u32 = 26u;
 const MOST: u32 = 8u;
 const DONE: u32 = 16u;
 const HALF: i32 = 7;
@@ -68,14 +74,14 @@ const ONE_BITS: u32 = 0x44444444u;
 const HELD_BITS: u32 = 0x88888888u;
 // follows.ts RECORD (4 + a Move's 36 words); a follows record also holds its positions, a stuck record far's integers
 const RECORD: u32 = 40u;
-// the mask bits whose window maxima are made (bad, ghost, stuck, torn, carried)
-override BOXED: u32 = 59u;
+// the mask bits whose window maxima are made (bad, ghost, stuck, torn, carried, bare)
+override BOXED: u32 = 123u;
 // follows.ts HOLDS, TAG, IDENT: the holds plane, its tag, the identity's positions in `follow`
 override HOLDS: u32;
 override TAG: u32;
 override IDENT: u32;
 
-var<workgroup> gcount: array<atomic<u32>, 3>;
+var<workgroup> gcount: array<atomic<u32>, 4>;
 var<workgroup> gmost: array<atomic<u32>, 8>;
 var<workgroup> scount: array<atomic<u32>, 3>;
 
@@ -96,11 +102,11 @@ fn judged(i: u32, x: i32, y: i32, bits: u32, src: vec3f) -> vec3f {
   return imageOf(i, x, y);
 }
 
-// The mask word of rows [y0, y0 + rows) and the counts of bad, ghost and apart.
+// The mask word of rows [y0, y0 + rows) and the counts of bad, ghost, apart and bare.
 // apart (ev:580-582): over tau from both frames around t, floor(t) and floor(t) + 1 within the shot, in float32.
 @compute @workgroup_size(16, 16)
 fn gateMasks(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_index) l: u32, @builtin(workgroup_id) w: vec3u) {
-  if (l < 3u) { atomicStore(&gcount[l], 0u); }
+  if (l < 4u) { atomicStore(&gcount[l], 0u); }
   workgroupBarrier();
   let y = gate.y0 + g.y;
   if (g.x < W && g.y < gate.rows) {
@@ -112,6 +118,7 @@ fn gateMasks(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_
       let flags = bitcast<u32>(sideV[i].a);
       if ((flags & BAD) != 0u) { bits |= M_BAD; }
       if ((flags & GHOST) != 0u) { bits |= M_GHOST; }
+      if ((flags & BARE) != 0u) { bits |= M_BARE; atomicAdd(&gcount[3], 1u); }
     }
     let a = abs(image - texel(gate.layerA, x, i32(y)));
     let b = abs(image - texel(gate.layerB, x, i32(y)));
@@ -120,9 +127,9 @@ fn gateMasks(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocation_
     for (var k = 0u; k < 3u; k++) { if (((bits >> k) & 1u) != 0u) { atomicAdd(&gcount[k], 1u); } }
   }
   workgroupBarrier();
-  if (l < 3u) {
+  if (l < 4u) {
     let c = atomicLoad(&gcount[l]);
-    if (c != 0u) { atomicAdd(&results[gate.at + l], c); }
+    if (c != 0u) { atomicAdd(&results[gate.at + select(l, 6u, l == 3u)], c); }
   }
   if (l == 0u && w.x == 0u && w.y == 0u) { atomicAdd(&results[gate.at + DONE], gate.rows); }
 }
@@ -394,6 +401,8 @@ fn gateWindows(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocatio
         odd += (s >> 4u) & 0x0f0f0f0fu;
       }
     }
+    // Bit 6 is the top byte of the even lane. Only the centre's own invocation touches its mask.
+    if ((even >> 24u) > 15u) { mask[y * W + g.x] |= M_CENTRE; }
     for (var k = 0u; k < 8u; k++) {
       if (((BOXED >> k) & 1u) != 0u) {
         let lane = select(odd, even, (k & 1u) == 0u);
@@ -408,6 +417,24 @@ fn gateWindows(@builtin(global_invocation_id) g: vec3u, @builtin(local_invocatio
     if (v != 0u) { atomicMax(&results[gate.at + MOST + l], v); }
   }
   if (l == 0u && w.x == 0u && w.y == 0u) { atomicAdd(&results[gate.at + DONE + 2u], gate.rows); }
+}
+
+// The last band of gateWindows dispatches this over the whole frame. A bare pixel counts towards
+// the depth iff one window centred within seven pixels of it contains over 15 bare pixels.
+@compute @workgroup_size(16, 16)
+fn gateBlockDepth(@builtin(global_invocation_id) g: vec3u) {
+  if (g.x >= W || g.y >= H) { return; }
+  if (g.x == 0u) { atomicAdd(&results[gate.at + BLOCK_DONE], 1u); }
+  if ((mask[g.y * W + g.x] & M_BARE) == 0u) { return; }
+  for (var y = max(0, i32(g.y) - HALF); y <= min(i32(H) - 1, i32(g.y) + HALF); y++) {
+    for (var x = max(0, i32(g.x) - HALF); x <= min(i32(W) - 1, i32(g.x) + HALF); x++) {
+      if ((mask[u32(y) * W + u32(x)] & M_CENTRE) != 0u) {
+        let depth = min(min(g.x + 1u, W - g.x), min(g.y + 1u, H - g.y));
+        atomicMax(&results[gate.at + BLOCK_DEPTH], depth);
+        return;
+      }
+    }
+  }
 }
 
 // ---- the detail of an output, for `dragged` (step 7; evaluate._tiles, ev:273-274)

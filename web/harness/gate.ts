@@ -351,7 +351,38 @@ export const madeUp = async (power: Power, band?: number, two = false) => {
   return { info: g.info, outputs, encoded, uncaptured: [...g.uncaptured] }
 }
 
-declare global {
-  interface Window { gate: { gateCase: typeof gateCase, attemptCase: typeof attemptCase, madeUp: typeof madeUp } }
+/** A solid black frame pans past the edge. A white neighbour is refused, a black one accepted.
+ * The third frame, where present, is black and reaches only within half a pixel of a missing column. */
+export const bareStrips = async (power: Power) => {
+  const { g } = await onCard(power)
+  const { e, card } = await madeOn(power)
+  const black = new Uint16Array(W * H * 4), white = new Uint16Array(W * H * 4).fill(65535)
+  const test = async (dx: number, dy: number, same = false, extra?: number) => {
+    e.forget()
+    card.forget()
+    const moves = [[0, 0], [dx, dy], ...(extra === undefined ? [] : [[extra, 0]])]
+    const count = moves.length
+    const track: Track = {
+      model: 'translation', support: 1, size: [H, W], frames: count,
+      matrices: Float64Array.from(moves.flatMap(([x, y]) => [1, 0, x!, 0, 1, y!, 0, 0, 1])),
+    }
+    for (let k = 0; k < count; k++) e.put(k, k === 1 && !same ? white : black)
+    const tau = 0.01, shot = { tracks: [track], count }
+    const plan = planOf({ ...shot, lead: 0, curves: [curveOf(track)], tau, fill: 'own', measureEdge: true }, 0.25)
+    const [read] = await card.batch([{ plan, tau, shot, k: 0 }])
+    return read!.bare
+  }
+  const results = [
+    await test(30, 0), await test(30 + 1e-8, 0), await test(-30 - 1e-8, 0),
+    await test(0, 30), await test(0, -30 - 1e-8), await test(30, 0, true),
+    await test(5, 0), await test(6, 0), await test(17.5, 0, false, 0.25),
+  ]
+  e.forget()
+  card.forget()
+  return { results, uncaptured: [...g.uncaptured] }
 }
-window.gate = { gateCase, attemptCase, madeUp }
+
+declare global {
+  interface Window { gate: { gateCase: typeof gateCase, attemptCase: typeof attemptCase, madeUp: typeof madeUp, bareStrips: typeof bareStrips } }
+}
+window.gate = { gateCase, attemptCase, madeUp, bareStrips }

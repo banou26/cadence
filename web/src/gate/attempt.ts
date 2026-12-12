@@ -238,7 +238,7 @@ export const attempt = async (d: Device, shot: MovedShot, frames: Frames, opt: O
     if (!N) throw new Error('gate: a shot with no outputs')
     if (instants.some((t, i) => !Number.isFinite(t) || (i > 0 && !(t > instants[i - 1]!)))) throw new Error('gate: the instants are not in order')
     if (!shot.tracks[shot.lead]) throw new Error(`gate: no track ${shot.lead} to lead`)
-    const moved = { tracks: shot.tracks, lead: shot.lead, tau, curves: shot.tracks.map((t) => curveOf(t)), count, fill: opt.fill }
+    const moved = { tracks: shot.tracks, lead: shot.lead, tau, curves: shot.tracks.map((t) => curveOf(t)), count, fill: opt.fill, measureEdge: opt.fill === 'own' }
     const ns = instants.map((t) => nearest(t, count))
     // the outputs a dragged call closes at (ev:561-562): each must come back with its pair, and no other
     const closing = new Set(callsOf(ns))
@@ -320,7 +320,8 @@ export const attempt = async (d: Device, shot: MovedShot, frames: Frames, opt: O
           const whole = t === Math.floor(t)
           scored.push({ k: j, t, n: ns[j]!, read: r, ...(r.drag && { drag: r.drag }), ...(fault !== undefined && { fault }) })
           rowOf.push(whole ? undefined : rows++)
-          return { t, ...(r.drag && { drag: r.drag }), ...(!whole && { counts: countsOf(ownOf(r)) }), ...(fault !== undefined && { fault }) }
+          const edge = moved.measureEdge ? { bare: r.bare, pieces: [] } : undefined
+          return { t, ...(edge && { edge }), ...(r.drag && { drag: r.drag }), ...(!whole && { counts: countsOf(ownOf(r)) }), ...(fault !== undefined && { fault }) }
         })
         let stopped = false
         if (policy) {

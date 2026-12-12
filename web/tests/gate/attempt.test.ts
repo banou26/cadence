@@ -5,7 +5,7 @@ import type { Costs, GateCard, Job, Read } from '../../src/gate/card.ts'
 import type { Track } from '../../src/record/track.ts'
 
 import { attempt, attemptBytes, framesOf, kindOf, lowOf, RANGE } from '../../src/gate/attempt.ts'
-import { callWordsAt, cardBytes, DETAIL, DONE, gateOn, holdWordsAt, MOST_HOLDS, MOST_OUTPUTS, RESULT_WORDS, RESULTS } from '../../src/gate/card.ts'
+import { BLOCK_DONE, callWordsAt, cardBytes, DETAIL, DONE, gateOn, holdWordsAt, MOST_HOLDS, MOST_OUTPUTS, RESULT_WORDS, RESULTS } from '../../src/gate/card.ts'
 import { carriedAt } from '../../src/gate/holds.ts'
 import { CALL_PASSES, CALL_RAN, callsOf, DETAIL_ROWS, MOST_CALLS } from '../../src/gate/drag.ts'
 import { PATCHES } from '../../src/gate/moved.ts'
@@ -35,7 +35,7 @@ const still = (count: number): Track => ({ ...pan(count), matrices: Float64Array
 const shotOf = (count: number, tracks = [pan(count)]): MovedShot => ({
   tracks, lead: 0, tau: 0.01, count, instants: Array.from({ length: Math.round(2.5 * count) }, (_, k) => -0.4 + 0.4 * k),
 })
-const ZERO: Read = { bad: 0, ghost: 0, apart: 0, stuck: 0, torn: 0, carried: 0, badMost: 0, ghostMost: 0, stuckMost: 0, tornMost: 0, carriedMost: 0 }
+const ZERO: Read = { bad: 0, ghost: 0, apart: 0, stuck: 0, torn: 0, carried: 0, badMost: 0, ghostMost: 0, stuckMost: 0, tornMost: 0, carriedMost: 0, bare: [0, 0, 0] }
 
 type Script = {
   /** outputs a batch takes at most */
@@ -58,7 +58,7 @@ type Script = {
  * layerOf throws else), makes two buffers of its own and a staging each batch, and gives the reads of the script. */
 const madeUp = (shot: MovedShot, script: Script = {}) => {
   const asked: number[][] = []
-  const edges: number[] = []
+  const edges: number[] = [], measuring: boolean[] = []
   const made: Parameters<Make['card']>[2][] = []
   const calls = new Set(callsOf(shot.instants.map((t) => nearest(t, shot.count))))
   const card: Make['card'] = async (g, e, opts) => {
@@ -80,6 +80,7 @@ const madeUp = (shot: MovedShot, script: Script = {}) => {
       for (const j of taken) {
         const p = j.plan
         edges.push(p.own)
+        measuring.push(!!p.measureEdge)
         for (const m of [p.n, ...p.candidates.map((c) => c.m), ...p.readings.map((r) => r.frame), ...[p.n - 1, p.n + 1].filter((m) => m >= 0 && m < shot.count)]) e.layerOf(m)
         if (script.engineJobs) e.outputOn(j.plan, j.tau, own[0]!)
       }
@@ -94,7 +95,7 @@ const madeUp = (shot: MovedShot, script: Script = {}) => {
     }
     return { batch, destroy: () => own.forEach((b) => b.destroy()), stats, costs: {}, get bytes() { return 192 } } as unknown as GateCard
   }
-  return { asked, edges, made, calls, make: { engine, card } as Make }
+  return { asked, edges, measuring, made, calls, make: { engine, card } as Make }
 }
 
 /** Frames for the store, each range recorded; `refuse` a range's words at its start frame. */
@@ -118,13 +119,15 @@ const run = async (shot: MovedShot, script: Script = {}, opt: Options = {}, refu
   const a = await attempt({ g: r.g, source: 'reference', table: new Float32Array(65536) }, shot, p.frames, { make: m.make, ...opt })
   // every buffer and texture made on the device in the attempt, and those still alive at its end
   const alive = r.made.filter((x) => !x.destroyed)
-  return { a, r, asked: m.asked, edges: m.edges, calls: m.calls, ranges: p.ranges, made: r.made.length, alive }
+  return { a, r, asked: m.asked, edges: m.edges, measuring: m.measuring, calls: m.calls, ranges: p.ranges, made: r.made.length, alive }
 }
 
 it('the default fill takes neighbours and the own fill keeps the thin strips of a slow pan', async () => {
   const shot = shotOf(6)
   const old = await run(shot)
   const own = await run(shot, {}, { fill: 'own' })
+  expect(old.measuring).toEqual(shot.instants.map(() => false))
+  expect(own.measuring).toEqual(shot.instants.map(() => true))
   expect(old.edges).toEqual(shot.instants.map(() => 0))
   expect(own.edges).toEqual(shot.instants.map((t) => {
     const d = (nearest(t, shot.count) - t) * 2
@@ -514,6 +517,16 @@ describe('judged by a policy', () => {
   const moving = (k: number) => ({ apart: 2e5, ...blobAt(s)(k) })
   const words = `a patch of ${BLOB} made up pixels in a 15 px window of this output, over 100`
 
+  it('the measured block reaches the edge policy on whole and intermediate outputs only in own fill', async () => {
+    const readOf = (k: number) => ({ apart: 2e5, bare: [75, 157, k === 0 || k === s ? 8 : 7] as const })
+    const { a } = await run(shot, { readOf }, { policy: DEFAULT, fill: 'own' })
+    const why = "75 pixels in a 15 px square at the frame's edge (157 in all, 8 px deep) that no frame of the shot shows, in one output, over 15"
+    expect(a.held!.map((h) => [h.k, h.check, h.why])).toEqual([[0, 'edge', why], [s, 'edge', why]])
+    expect(a.outputs[s]!.read.bare).toEqual([75, 157, 8])
+    const legacy = await run(shot, { readOf }, { policy: DEFAULT })
+    expect(legacy.a.held).toEqual([])
+  })
+
   it('DEFAULT: every output scored whatever the rows say; the blob\'s output held with its words and its row; moved', async () => {
     const { a, asked, alive } = await run(shot, { readOf: moving }, { policy: DEFAULT })
     expect([a.stage, a.verdict, a.why, a.stop]).toEqual(['judged', 'moved', 'moved', undefined])
@@ -658,6 +671,7 @@ describe('(step 8b) the bytes of an attempt before it runs', () => {
           const n = (j.base ?? 0) + j.plan.n
           words.set([H, H, H, H, ...(n !== was ? [H, H, H] : [0, 0, 0])], k * RESULT_WORDS + DONE)
           words[k * RESULT_WORDS + DETAIL] = DETAIL_ROWS
+          words[k * RESULT_WORDS + BLOCK_DONE] = H
           was = n
         })
         for (let j = 0; j < MOST_HOLDS; j++) words.set([H, 0, H, 0, H, H, H, 0, 0, 0, 0, 3, 0, 0, 0, 3], holdWordsAt(j))

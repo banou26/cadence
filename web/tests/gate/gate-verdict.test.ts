@@ -54,7 +54,7 @@ const caseOf = (model: string, other?: string) => ({
 }) as unknown as GateCase
 // the card that gives the reference's own rows, then one thing changed
 const reads = (change: (r: CardRead[]) => void = () => {}) => {
-  const r = OUTS.map((o, k) => ({ k, t: o.t, bad: o.bad, ghost: o.ghost, apart: o.apart, stuck: o.stuck, torn: o.torn, carried: o.carried, badMost: o.blob, ghostMost: o.ghostBlob, stuckMost: o.stuckBlob, tornMost: o.tornBlob, carriedMost: o.carriedBlob }))
+  const r = OUTS.map((o, k) => ({ k, t: o.t, bad: o.bad, ghost: o.ghost, apart: o.apart, stuck: o.stuck, torn: o.torn, carried: o.carried, badMost: o.blob, ghostMost: o.ghostBlob, stuckMost: o.stuckBlob, tornMost: o.tornBlob, carriedMost: o.carriedBlob, bare: [0, 0, 0] as const }))
   change(r)
   return r
 }
@@ -270,7 +270,7 @@ describe.skipIf(!GATE_CASES.length)('the golden cases', () => {
 /** The reads of a card that gives the reference's own counts and maxima. */
 const goldenReads = (c: GateCase): CardRead[] => c.outputs.map((o, k) => ({
   k, t: o.t, bad: o.masks.bad![0], ghost: o.masks.ghost?.[0] ?? 0, apart: o.masks.apart?.[0] ?? 0, stuck: o.masks.stuck?.[0] ?? 0, torn: o.masks.torn?.[0] ?? 0, carried: o.masks.carried?.[0] ?? 0,
-  badMost: o.patches[2]!, ghostMost: o.patches[3]!, stuckMost: o.patches[4] ?? 0, tornMost: o.patches[1] ?? 0, carriedMost: o.patches[0] ?? 0,
+  badMost: o.patches[2]!, ghostMost: o.patches[3]!, stuckMost: o.patches[4] ?? 0, tornMost: o.patches[1] ?? 0, carriedMost: o.patches[0] ?? 0, bare: [0, 0, 0] as const,
 }))
 
 describe('the decision from the card\'s rows (decisionOf, made-up)', () => {

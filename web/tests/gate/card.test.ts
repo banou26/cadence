@@ -4,7 +4,7 @@ import type { Costs, Unit } from '../../src/gate/card.ts'
 import type { Shot } from '../../src/gate/follows.ts'
 import type { Plan } from '../../src/render/host.ts'
 
-import { batchOf, BOXED, callWordsAt, cardBytes, COUNT, countsOf, DETAIL, DONE, estOf, gateOn, HOLD_WORDS, holdWordsAt, keyOf, learn, MASK, MOST, MOST_HOLDS, MOST_OUTPUTS, nextSubmit, ownOf, packs, PASSES, PIECES, pricedAt, RECENT, RESULT_WORDS, RESULTS, spanOf, TAGGED, UNLAYERED, unitsOf, windowMost } from '../../src/gate/card.ts'
+import { batchOf, BLOCK_DEPTH, BLOCK_DONE, BOXED, callWordsAt, cardBytes, COUNT, countsOf, DETAIL, DONE, estOf, gateOn, HOLD_WORDS, holdWordsAt, keyOf, learn, MASK, MOST, MOST_HOLDS, MOST_OUTPUTS, nextSubmit, ownOf, packs, PASSES, PIECES, pricedAt, RECENT, RESULT_WORDS, RESULTS, spanOf, TAGGED, UNLAYERED, unitsOf, windowMost } from '../../src/gate/card.ts'
 import { wordsOf } from '../../src/gate/follows.ts'
 import { meanOf } from '../../src/gate/order.ts'
 import { CELLS } from '../../src/gate/holds.ts'
@@ -78,7 +78,7 @@ const spread = (m: number) => {
   for (let k = 0; k < 8; k++) s |= ((m >>> k) & 1) << (4 * k)
   return s >>> 0
 }
-const cardMost = (words: Uint32Array, w: number, h: number, boxed = BOXED) => {
+const cardMost = (words: Uint32Array, w: number, h: number, boxed = BOXED, centres?: Uint8Array) => {
   const sums = new Uint32Array(w * h)
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
@@ -97,23 +97,81 @@ const cardMost = (words: Uint32Array, w: number, h: number, boxed = BOXED) => {
         even = (even + (s & 0x0f0f0f0f)) >>> 0
         odd = (odd + ((s >>> 4) & 0x0f0f0f0f)) >>> 0
       }
+      if (centres && (even >>> 24) > 15) centres[y * w + x] = 1
       for (let k = 0; k < 8; k++) if ((boxed >>> k) & 1) most[k] = Math.max(most[k]!, ((k & 1 ? odd : even) >>> (8 * (k >> 1))) & 255)
     }
   }
   return most
 }
 
+describe('the depth of the bare block', () => {
+  const w = 64, h = 43
+  const depth = (x: number, y: number) => Math.min(x + 1, w - x, y + 1, h - y)
+  const window = (x: number, y: number, visit: (u: number, v: number) => void) => {
+    for (let v = Math.max(0, y - 7); v <= Math.min(h - 1, y + 7); v++) {
+      for (let u = Math.max(0, x - 7); u <= Math.min(w - 1, x + 7); u++) visit(u, v)
+    }
+  }
+  // cli._bare: pool the depths at every window centre with over 15 bare pixels.
+  const reference = (mask: Uint8Array) => {
+    let deep = 0
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      let count = 0, here = 0
+      window(x, y, (u, v) => {
+        if (mask[v * w + u]) {
+          count++
+          here = Math.max(here, depth(u, v))
+        }
+      })
+      if (count > 15) deep = Math.max(deep, here)
+    }
+    return deep
+  }
+  // gateBlockDepth visits the centres from the bare pixels instead.
+  const onCard = (mask: Uint8Array) => {
+    const centres = new Uint8Array(w * h)
+    const most = cardMost(Uint32Array.from(mask, (b) => b << MASK.bare), w, h, BOXED, centres)
+    let count = 0, deep = 0
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (mask[y * w + x]) {
+      count++
+      window(x, y, (u, v) => {
+        if (centres[v * w + u]) deep = Math.max(deep, depth(x, y))
+      })
+    }
+    return [most[MASK.bare], count, deep]
+  }
+
+  it('a block three pixels deep and a sliver twelve deep still give three', () => {
+    const mask = maskOf(w, h, (x, y) => (x < 3 && y < 20) || (x === 38 && y < 12))
+    expect(onCard(mask)).toEqual([45, 72, 3])
+    expect(reference(mask)).toBe(3)
+  })
+
+  it('exactly 15 in the square never count as a block, including at the last pixel', () => {
+    expect(onCard(maskOf(w, h, block(w - 15, h - 1, 15, 1)))).toEqual([15, 15, 0])
+    expect(onCard(maskOf(w, h, block(w - 8, h - 2, 8, 2)))).toEqual([16, 16, 2])
+  })
+
+  it('sparse and dense masks match the reference including partially padded windows', () => {
+    let seed = 102
+    for (const p of [0, 0.015, 0.045, 0.06, 0.07, 0.2, 1]) {
+      const mask = maskOf(w, h, () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32 < p)
+      expect(onCard(mask)).toEqual([direct(mask, w, h), mask.reduce((a, b) => a + b, 0), reference(mask)])
+    }
+  })
+})
+
 describe('the mask word and its sums', () => {
-  it('bad, ghost, apart, stuck, torn, carried: six bits of their own; bad, ghost, stuck, torn and carried boxed', () => {
-    expect(Object.values(MASK)).toEqual([0, 1, 2, 3, 4, 5])
-    expect(BOXED).toBe(59)
+  it('seven masks, all boxed except apart', () => {
+    expect(Object.values(MASK)).toEqual([0, 1, 2, 3, 4, 5, 6])
+    expect(BOXED).toBe(123)
   })
 
   it('the results: counts, maxima, the rows each pass covered, the plane\'s tag check and the detail\'s rows do not overlap; the proofs\' words after every output\'s, the calls\' after them', () => {
     expect(COUNT + 8).toBeLessThanOrEqual(MOST)
     expect(MOST + 8).toBeLessThanOrEqual(DONE)
     expect(DONE + PASSES.length).toBeLessThanOrEqual(TAGGED)
-    expect([TAGGED + 1, DETAIL + 1]).toEqual([DETAIL, RESULT_WORDS - 7])
+    expect([TAGGED + 1, DETAIL + 1, BLOCK_DEPTH + 1, BLOCK_DONE + 1]).toEqual([DETAIL, BLOCK_DEPTH, BLOCK_DONE, RESULT_WORDS - 5])
     expect(holdWordsAt(0)).toBe(MOST_OUTPUTS * RESULT_WORDS)
     expect(holdWordsAt(1) - holdWordsAt(0)).toBe(HOLD_WORDS)
     expect(callWordsAt(0)).toBe(holdWordsAt(MOST_HOLDS))
@@ -133,17 +191,17 @@ describe('the mask word and its sums', () => {
     let seed = 3
     const random = () => ((seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) / 2 ** 32)
     for (const p of [0.01, 0.1, 0.5]) {
-      const boxed = [MASK.bad, MASK.ghost, MASK.stuck, MASK.torn, MASK.carried]
-      const words = Uint32Array.from({ length: w * h }, () => boxed.reduce<number>((v, k) => v | (random() < p ? 1 << k : 0), 0) | 0xc4)
+      const boxed = [MASK.bad, MASK.ghost, MASK.stuck, MASK.torn, MASK.carried, MASK.bare]
+      const words = Uint32Array.from({ length: w * h }, () => boxed.reduce<number>((v, k) => v | (random() < p ? 1 << k : 0), 0) | 0x84)
       const most = cardMost(words, w, h)
       for (const k of boxed) expect(most[k]).toBe(windowMost(Uint8Array.from(words, (v) => (v >>> k) & 1), w, h))
-      expect([most[2], most[6], most[7]]).toEqual([0, 0, 0])
+      expect([most[2], most[7]]).toEqual([0, 0])
     }
   })
 })
 
 describe('the rows: shares by meanOf, and a row a later step must complete', () => {
-  const read = { bad: 1234, ghost: 5, apart: 227057, stuck: 77, torn: 3, carried: 12, badMost: 101, ghostMost: 3, stuckMost: 40, tornMost: 2, carriedMost: 7 }
+  const read = { bad: 1234, ghost: 5, apart: 227057, stuck: 77, torn: 3, carried: 12, badMost: 101, ghostMost: 3, stuckMost: 40, tornMost: 2, carriedMost: 7, bare: [0, 0, 0] as const }
   it('a share is the count\'s float32 mean; the blobs the window maxima', () => {
     expect(ownOf(read)).toEqual({
       'made up': meanOf(1234, W * H), 'moved': meanOf(227057, W * H), 'blob': 101, 'ghost': meanOf(5, W * H), 'ghost blob': 3,
@@ -1001,7 +1059,10 @@ const SHOT: Shot = {
 // (step 6) the lead's reading the identity: no pixel carried, no proof (the made-up plans' own moves stay the engine's)
 const job = (plan: Plan) => ({ plan: { ...plan, samples: [matrixOf(SHOT.tracks[0]!, plan.n), ...plan.samples.slice(1)] }, tau: 0.01, shot: SHOT })
 /** every pass of each output covered, its frame's on the outputs marked fresh (the first of a frame in its batch) */
-const fill = (words: Uint32Array, fresh: boolean[]) => fresh.forEach((f, k) => words.set([H, H, H, H, ...(f ? [H, H, H] : [0, 0, 0])], k * RESULT_WORDS + DONE))
+const fill = (words: Uint32Array, fresh: boolean[]) => fresh.forEach((f, k) => {
+  words.set([H, H, H, H, ...(f ? [H, H, H] : [0, 0, 0])], k * RESULT_WORDS + DONE)
+  words[k * RESULT_WORDS + BLOCK_DONE] = H
+})
 const card = async (slots = 32, band?: number, costs?: Costs, drags = false) => {
   const r = recorder({ timestamps: true, rate: () => 1 })
   const buffers: { size: number, getMappedRange: () => ArrayBuffer }[] = []
@@ -1022,6 +1083,34 @@ const card = async (slots = 32, band?: number, costs?: Costs, drags = false) => 
 }
 
 describe('the card on a made-up device', () => {
+  it('reads (most, count, depth) and rejects a partial depth pass', async () => {
+    const { c, words } = await card()
+    fill(words, [true])
+    words[6] = 157
+    words[14] = 75
+    words[25] = 8
+    words[26] = H - 1
+    await expect(c.batch([job(translation(5))])).rejects.toThrow('the block depth of output 0 of the batch covered 1079 rows')
+    words[26] = H
+    const [read] = await c.batch([job(translation(5))])
+    expect(read!.bare).toEqual([75, 157, 8])
+  })
+
+  it('only the last piece of windows dispatches depth, over the entire output in the same pass', async () => {
+    const { c, words, calls } = await card(32, 255, measured())
+    fill(words, [true])
+    const at = calls.length
+    await c.batch([job(translation(5))])
+    const pipes = ids(calls)
+    const sets = (name: string) => calls.flatMap((c, i) => c === `  setPipeline #${pipes.get(name)}` ? [i] : [])
+    const windows = sets('gateWindows'), blocks = sets('gateBlockDepth')
+    expect(windows).toHaveLength(Math.ceil(H / 255))
+    expect(blocks).toEqual([windows.at(-1)! + 3])
+    expect(calls.slice(blocks[0]! + 1, blocks[0]! + 3)).toEqual([`  dispatchWorkgroups ${Math.ceil(W / 16)} ${Math.ceil(H / 16)}`, '  end'])
+    expect(submitsOf(calls, at)).toHaveLength(1)
+    expect(unitsOf([{ kind: 'pan', prepare: true }])).toHaveLength(9)
+  })
+
   it('one layout for the gate\'s passes: 8 storage buffers, WebGPU\'s limit; (step 7) the detail\'s its own, 5', async () => {
     const { calls } = await card()
     const layouts = calls.filter((c) => c.startsWith('createBindGroupLayout')).map((c) => JSON.parse(c.replace(/^createBindGroupLayout #\d+ /, '')) as { binding: number, buffer?: { type: string } }[])
@@ -1058,7 +1147,7 @@ describe('the card on a made-up device', () => {
     words.set([101, 3, 0, 40, 2], MOST)
     const maps = () => calls.filter((x) => x.startsWith('mapAsync')).length
     const first = await c.batch([job(translation(5)), job(zoom(5))])
-    expect(first).toEqual([{ bad: 1234, ghost: 5, apart: 9, stuck: 77, torn: 3, carried: 0, badMost: 101, ghostMost: 3, stuckMost: 40, tornMost: 2, carriedMost: 0 }])
+    expect(first).toEqual([{ bad: 1234, ghost: 5, apart: 9, stuck: 77, torn: 3, carried: 0, badMost: 101, ghostMost: 3, stuckMost: 40, tornMost: 2, carriedMost: 0, bare: [0, 0, 0] }])
     // the prepare, the pan, then each of the 7 passes' first band of 64 rows and the rest of it
     expect(c.stats.submits).toBe(2 + 7 * 2)
     expect(maps()).toBe(16)

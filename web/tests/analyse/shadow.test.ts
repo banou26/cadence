@@ -130,7 +130,7 @@ describe('(step 8b) the gate of a shot in the shadow', () => {
   const KIND: Kind = { format: 'NV12', matrix: 'bt709' }
   const FIRST = 1000
   const instants = Array.from({ length: Math.round(2.5 * COUNT) }, (_, k) => -0.4 + 0.4 * k)
-  const ZERO: Read = { bad: 0, ghost: 0, apart: 0, stuck: 0, torn: 0, carried: 0, badMost: 0, ghostMost: 0, stuckMost: 0, tornMost: 0, carriedMost: 0 }
+  const ZERO: Read = { bad: 0, ghost: 0, apart: 0, stuck: 0, torn: 0, carried: 0, badMost: 0, ghostMost: 0, stuckMost: 0, tornMost: 0, carriedMost: 0, bare: [0, 0, 0] }
 
   type Setup = {
     /** the frame source: each range's frames, their kind; a range from this frame never settles; one refused */

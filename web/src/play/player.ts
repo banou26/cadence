@@ -28,6 +28,7 @@ import { frameSource } from '../source/index.ts'
 import { submitter, tally } from '../submit.ts'
 import { monotonic, soundClock } from './clock.ts'
 import { holdOf } from '../analyse/yield.ts'
+import { acceptsNative, requiresNative } from '../analyse/measured.ts'
 import { cached, feedOfMkv } from './mkv.ts'
 import { dueOf, enter, made, next, outputAt, outputs, queueOf, readDone, ready, refresh, seek, since, slackOf, switchTo, timelineOf } from './queue.ts'
 import { choicesOf, playOf, settingLine, START } from './setting.ts'
@@ -123,14 +124,14 @@ export const player = async (o: Options) => {
   o.signal?.throwIfAborted()
   const record = parse(o.record)
   // (flags1 F3) what plays: the record's shots under the page's values; a file with no record has none to choose
-  const plain = o.index !== undefined
+  const needsPlanes = requiresNative(record)
   let play = playOf(record, o.values ?? START)
   const t = timelineOf({ ...record, shots: play.shots })
   const feed = await feedOfMkv(o.bytes, record.fpsIn, o.accel ?? 'prefer-hardware', (x) => o.progress?.('index', x), o.index)
   o.signal?.throwIfAborted()
   o.indexed?.(videoIndex(feed.index))
   const base = record.media.first
-  const planes = o.native ? await nativeFeed(feed, base, o.signal) : undefined
+  const planes = needsPlanes || o.native ? await nativeFeed(feed, base, o.signal) : undefined
   o.signal?.throwIfAborted()
   const check = async () => {
     if (!(await VideoDecoder.isConfigSupported(feed.config).catch(() => undefined))?.supported) throw new Error(`codec: ${feed.config.codec}, which this browser's video decoder refuses`)
@@ -167,6 +168,13 @@ export const player = async (o: Options) => {
     await check()
     return prepare(o, feed, false, base, q.tune.slots, uploaded)
   })
+  const blocked = needsPlanes && !acceptsNative(record, feed.config.codec, native)
+  const local = !!o.index && needsPlanes && !blocked
+  const plain = blocked || (!!o.index && !local)
+  if (blocked) {
+    play = playOf(record, { ...START, value: 'none' })
+    switchTo(q, play.of, 0)
+  }
   // the submits' own times, summed as they come (a tally kept for the whole run would grow with every submit)
   const gpuBy: Record<string, number> = {}
   const submitted = { count: 0, longest: 0, longestGpu: 0, over100: 0, worst: [] as (string | number)[][] }
@@ -504,7 +512,7 @@ export const player = async (o: Options) => {
     const perFrame = (x: number) => (frames ? r3(x / frames) : 0)
     const counts = since(q)
     return {
-      info: g.info, power: g.power, native, outputs: outputs(t), media: r3(clock.now()), playing: clock.running(), buffering, ended,
+      info: g.info, power: g.power, native, local, outputs: outputs(t), media: r3(clock.now()), playing: clock.running(), buffering, ended,
       // the play's counts from the last switch of the setting (all of them before any)
       head: q.head, due: dueBefore + dueNow(), totals: { ...counts.totals, latest: r3(counts.totals.latest) },
       fellBack: counts.decisions.filter((x) => x.wants === 'convert' && x.mode === 'source').map((x) => ({ shot: x.shot, a: x.a, why: x.why, slack: r3(x.slack), need: x.need && r3(x.need) })),
@@ -606,6 +614,7 @@ export const player = async (o: Options) => {
     seek: (to: number, inspect = false) => seekTo(to, undefined, inspect),
     /** an entry of a record that grows (src/play/queue.ts `enter`) */
     enter: (s: Shot) => {
+      if (plain) return 'ignored' as const
       const as = enter(q, s, play.of)
       const w = wake
       wake = undefined
@@ -614,9 +623,9 @@ export const player = async (o: Options) => {
     },
     /** (flags1 F3) a switch of the setting: every shot decided again under `values`, rebuilt in place, and a seek to the
      * play head (paused stays paused); the counts start again */
-    set: (values: Values) => seekTo(clock.now(), values),
+    set: (values: Values) => { if (!plain) seekTo(clock.now(), values) },
     /** the values the select offers for the record (none for a file with no record) */
-    choices: plain ? [] : choicesOf(record),
+    local, choices: plain ? [] : choicesOf(record),
     values: () => play.values,
     /** each shot of the timeline that is not a gap as it plays now: [first frame, wants, kind, held outputs (global)] */
     plan: () => t.shots.filter((s) => !s.gap).map((s) => [s.a, s.wants, s.kind, [...(s.held ?? [])]] as const),

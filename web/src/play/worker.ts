@@ -13,14 +13,15 @@ import type { Value, Values } from './setting.ts'
 
 import { parse, stringify, withShot } from '../record/index.ts'
 import { rgbOf } from '../render/host.ts'
+import { nativeRecord } from '../analyse/measured.ts'
 import { fileBytes, indexOf, plainOf, urlBytes } from './mkv.ts'
 import { player } from './player.ts'
 
 export type In =
   /** `hold`: no picture is made before `known` (the analyst's store has answered), or HOLD ms */
-  /** `record` absent: the file played as the original (src/play/mkv.ts plainOf) */
+  /** With no `record`, try to start a local analysis only when requested and the decode is compatible. */
   /** `values`: the page's values of the setting (src/play/setting.ts; START when absent) */
-  | { type: 'open', file?: File, url?: string, record?: string, native?: boolean, canvas?: OffscreenCanvas, power?: Power, tune?: Partial<Tune>, capture?: { from: number, to: number, label: string }, every?: number, rate?: number, hold?: boolean, yields?: YieldMode, values?: Values }
+  | { type: 'open', file?: File, url?: string, record?: string, native?: boolean, local?: boolean, canvas?: OffscreenCanvas, power?: Power, tune?: Partial<Tune>, capture?: { from: number, to: number, label: string }, every?: number, rate?: number, hold?: boolean, yields?: YieldMode, values?: Values }
   /** (flags1 F3) a switch of the setting: every shot decided again and a seek to the play head; `plan`: the shots as
    * they play now, answered by `plan` */
   | { type: 'setting', values: Values } | { type: 'plan', id: number }
@@ -42,7 +43,7 @@ export type Out =
   | { type: 'progress', what: string, done: number }
   /** `choices`: the setting's values the select offers for the record (none for a file with no record), `value` the one
    * played */
-  | { type: 'opened', duration: number, outputs: number, info: unknown, sound: Player['sound'], choices: Value[], value: Value }
+  | { type: 'opened', local: boolean, duration: number, outputs: number, info: unknown, sound: Player['sound'], choices: Value[], value: Value }
   | { type: 'plan', id: number, plan: ReturnType<Player['plan']> }
   /** the file's video index, the moment it is read (the page hands it to the analyst) */
   | { type: 'index', index: Index }
@@ -124,7 +125,9 @@ export const serve = (post: (m: Out, transfer?: Transferable[]) => void) => {
     if (!m.record && !plain) {
       const index = await indexOf(bytes, (done) => progress('index', done))
       signal.throwIfAborted()
-      plain = { record: stringify(plainOf(index, m.file?.name ?? m.url ?? 'file')), index }
+      const name = m.file?.name ?? m.url ?? 'file'
+      const local = m.local && nativeRecord(index, name)
+      plain = { record: stringify(local || plainOf(index, name)), index }
     }
     const opening = values
     const q = await player({
@@ -140,6 +143,7 @@ export const serve = (post: (m: Out, transfer?: Transferable[]) => void) => {
       await q.close()
       return
     }
+    if (plain && !q.local) known()
     // the entries that came while it opened
     for (const e of entries.slice(given)) q.enter(e)
     if (at !== undefined) q.seek(at)
@@ -176,7 +180,7 @@ export const serve = (post: (m: Out, transfer?: Transferable[]) => void) => {
         values ??= m.values
         const q = await start(m, bytes)
         if (!q || signal.aborted) return
-        post({ type: 'opened', duration: q.duration, outputs: q.timeline.shots.at(-1)!.first + q.timeline.shots.at(-1)!.outputs, info: q.stats().info, sound: q.sound, choices: q.choices, value: q.values().value })
+        post({ type: 'opened', local: q.local, duration: q.duration, outputs: q.timeline.shots.at(-1)!.first + q.timeline.shots.at(-1)!.outputs, info: q.stats().info, sound: q.sound, choices: q.choices, value: q.values().value })
         timer = setInterval(() => { if (p) post({ type: 'stats', stats: p.stats(), rebuilt }) }, m.every ?? 500)
       } else if (m.type === 'play') { playing = true; p?.play() }
       else if (m.type === 'pause') { playing = false; p?.pause() }

@@ -3,6 +3,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test'
 import type { Plan } from '../../src/render/host.ts'
 
 import { player } from '../../src/play/player.ts'
+import { nativeRecord } from '../../src/analyse/measured.ts'
+import { parse, stringify, withShot } from '../../src/record/index.ts'
 import { monotonic } from '../../src/play/clock.ts'
 import { START } from '../../src/play/setting.ts'
 import { serve, type Out } from '../../src/play/worker.ts'
@@ -32,9 +34,10 @@ vi.mock('../../src/device.ts', () => ({
     }
   },
 }))
-vi.mock('../../src/play/mkv.ts', () => ({
+vi.mock('../../src/play/mkv.ts', async (original) => ({
+  ...await original<typeof import('../../src/play/mkv.ts')>(),
   fileBytes: () => ({ size: 0 }),
-  feedOfMkv: async () => ({ config: {}, index: { audio: [] } }),
+  feedOfMkv: async () => ({ config: { codec: 'avc1.640028' }, index: { audio: [] } }),
 }))
 vi.mock('../../src/render/index.ts', () => ({
   engine: async (_g: unknown, format: string, table?: Float32Array) => {
@@ -114,6 +117,32 @@ it('closing during native setup never opens a fallback device', async () => {
   await expect(player({ native: true, signal: signal.signal, bytes: { size: 0, read: async () => new Uint8Array() }, record: recordText('ep-readings') })).rejects.toMatchObject({ name: 'AbortError' })
   expect(rendering).toHaveBeenCalledOnce()
   expect(destroyDevice).toHaveBeenCalledOnce()
+})
+
+it.for(['same', 'different codec', 'RGBA', 'device recovery'] as const)('locally judged shots require the same native decode: %s', async (how) => {
+  const r = parse(recordText('ys-readings'))
+  const index = {
+    codec: 'V_MPEG4/ISO/AVC', priv: Uint8Array.of(1, 100, 0, how === 'different codec' ? 41 : 40), scale: 1_000_000, width: 1920, height: 1080, audio: [],
+    blocks: Array.from({ length: r.media.frames }, (_, i) => ({ time: Math.round(i * 1001 / 24), key: !i, offset: i, size: 1 })),
+  }
+  const empty = nativeRecord(index, '')!
+  const [first, second] = r.shots.filter((s) => s.moved)
+  if (how !== 'RGBA') probe.mockResolvedValueOnce({ config: { codec: 'avc1.640028' } })
+  if (how === 'device recovery') building.mockRejectedValueOnce(new Error('native unavailable'))
+  const p = await player({
+    bytes: { size: 0, read: async () => new Uint8Array() }, index, record: stringify(withShot(empty, first!)),
+  })
+  try {
+    p.enter(second!)
+    p.set({ ...START, value: 'keep' })
+    p.seek(0)
+    expect(p.local).toBe(how === 'same')
+    const converted = p.plan().filter(([, wants]) => wants === 'convert').map(([a]) => a)
+    expect(converted).toEqual(how === 'same' ? [first!.frames[0], second!.frames[0]] : [])
+    expect(p.choices.length > 0).toBe(how === 'same')
+  } finally {
+    await p.close()
+  }
 })
 
 it('closing interrupts a blocked read before waiting for the producer and frees the device once', async () => {

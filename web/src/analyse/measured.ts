@@ -39,6 +39,10 @@ export const nativeRecord = (index: Index, name: string): Record | undefined => 
   }
 }
 
+/** These entries must never drive the decoder's ordinary RGBA path, including after device recovery. */
+export const requiresNative = (r: Record) =>
+  r.made.by === 'tab' && (r.made.commit === NATIVE_ANALYSIS || r.decode?.repair === REPAIR)
+
 /** Whether the player is reading a local analysis with the exact decode path that made it. */
 export const acceptsNative = (r: Record, codec: string, native: boolean) =>
   native && r.made.by === 'tab' && r.made.commit === NATIVE_ANALYSIS && r.decode?.codec === codec &&

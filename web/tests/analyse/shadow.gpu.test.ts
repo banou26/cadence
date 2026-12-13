@@ -43,7 +43,7 @@ beforeAll(async () => {
 afterAll(async () => { if (have) { await page?.close(); await browser?.close() } })
 
 describe.skipIf(!have)('independent native motion estimates', () => {
-  for (const [tag, first] of [['ys', 4925], ['wi', 30417], ['yn', 6907], ['rz', 10249], ['wi', 13104], ['wi', 29142], ['tg', 23652], ['tg', 27244]] as const) {
+  for (const [tag, first] of [['ys', 4925], ['wi', 30417], ['yn', 6907], ['rz', 10249], ['rz', 28982], ['wi', 13104], ['wi', 29142], ['tg', 23652], ['tg', 27244]] as const) {
     const file = `${tag}.mkv`
     it.skipIf(!existsSync(join(GOLDEN, file)))(`${tag} from ${first}`, { timeout: 300_000 }, async () => {
       const record = parse(readFileSync(join(import.meta.dirname, '../golden', `record-${tag}-readings.json`), 'utf8'))
@@ -61,6 +61,10 @@ describe.skipIf(!have)('independent native motion estimates', () => {
           expect(Math.max(...r.judged.shares!.filter((share) => share < 1))).toBeGreaterThan(0.07)
         }
         expect(r.judged.gate).toBeUndefined()
+      } else if (tag === 'rz' && first === 28982) {
+        expect(shot.verdict).toBe('repeat')
+        expect(r.judged.gate).toMatchObject({ end: 'judged', verdict: 'repeat', why: shot.why, fell: true })
+        expect(r.judged.gate!.held).toHaveLength(98)
       } else if (tag === 'tg') {
         expect(['layers', 'band']).toContain(r.judged.stage)
         expect(r.judged.order!.share).toBeGreaterThanOrEqual(0.003)

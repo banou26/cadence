@@ -81,6 +81,43 @@ const scripted = (sum: number, answer: (q: number, asks: Ask<number>[]) => numbe
 })
 const MOVES = [0, 0.9, 0.2, 0.5]
 describe('a follow\'s rules on made-up pairs', () => {
+  it.for([false, true])('retries a nearly tied seed only outward at a broken end (reverse %s)', async (reverse) => {
+    const pairs = Array.from({ length: 10 }, (_, q) => ({
+      matrices: [T(0), T(q === 3 ? 4.8 : 4)],
+      supports: [0, q === 0 ? 0.0541 : q === 3 ? 0.0538 : 0.003],
+    }))
+    if (reverse) pairs.reverse()
+    const ops = scripted(50, (_q, asks) => asks.map((a) => a.ms.map(() => MOVES)))
+    const run = (band?: number) => chains(ops, pairs, false, REF.CHAIN, band)
+    expect((await run()).merged[0]!.picks.size).toBe(4)
+    expect((await run(0.0002)).merged[0]!.picks.size).toBe(4)
+    const result = await run(0.001)
+    expect(result.kept).toHaveLength(1)
+    expect(result.merged[0]!.picks.size).toBe(pairs.length)
+    expect(result.follows).toHaveLength(2)
+    const second = result.follows[1]!
+    expect(second.p0).toBe(reverse ? 6 : 3)
+    expect(second.steps.map((s) => s.q)).toEqual(reverse ? [5, 4, 3, 2, 1, 0] : [4, 5, 6, 7, 8, 9])
+  })
+
+  it('cannot extend a track with only one new move or retry every point of a full track', async () => {
+    const pairs = Array.from({ length: 10 }, (_, q) => ({
+      matrices: [T(0), T(q === 3 ? 4.8 : 4)], supports: [0, 0.05 - q * 0.0001],
+    }))
+    const yes = scripted(50, (_q, asks) => asks.map((a) => a.ms.map(() => MOVES)))
+    const ops = scripted(50, (q, asks) => asks.map((a) => a.ms.map(() => q < 5 ? MOVES : [0, 0, 0, 0])))
+    const clipped = await chains(ops, pairs, false, REF.CHAIN, 0.001)
+    expect(clipped.follows.some((f) => f.p0 === 3 && !f.kept)).toBe(true)
+    expect(clipped.kept[0]!.picks.size).toBe(4)
+    const sliver = await chains({ ...yes, ask: async (...args) => ({
+      ...await yes.ask(...args), sum: args[0] < 5 ? 50 : 0,
+    }) }, pairs, false, REF.CHAIN, 0.001)
+    expect(sliver.follows.some((f) => f.p0 === 3)).toBe(false)
+    for (const p of pairs) p.matrices[1] = T(4)
+    const full = await chains(yes, pairs, false, REF.CHAIN, 0.001)
+    expect(full.follows).toHaveLength(1)
+  })
+
   it('of two candidates equally near the trend, the first is picked', async () => {
     const pairs = [0, 1].map(() => ({ matrices: [T(0), T(5), T(5)], supports: [1, 0.01, 0.01] }))
     const f = await follow(scripted(50, (_q, asks) => asks.map((a) => a.ms.map(() => MOVES))), pairs, 0, 1, new Set(), false)

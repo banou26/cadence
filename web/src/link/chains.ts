@@ -249,8 +249,9 @@ const advance = <R>(ops: Ops<R>, step: 1 | -1, region: R, q: number, motion: Mat
   return { here: region, next: step === 1 ? ops.carry(region, motion) : region }
 }
 
-/** tracks._follow: the chain from candidate k0 of pair p0, forwards then backwards. */
-export const follow = async <R>(ops: Ops<R>, pairs: LinkPair[], p0: number, k0: number, used: Set<string>, strict: boolean): Promise<Followed<R>> => {
+/** tracks._follow: the chain from candidate k0 of pair p0, forwards then backwards.
+ * A retry at an existing end follows only its outward direction. */
+export const follow = async <R>(ops: Ops<R>, pairs: LinkPair[], p0: number, k0: number, used: Set<string>, strict: boolean, outward?: 1 | -1): Promise<Followed<R>> => {
   const moves = new Map<number, number[]>([[p0, shift(pairs[p0]!.matrices[k0]!)]])
   const states = new Map<number, State>([[p0, MOVE]]), picks = new Map<number, number>([[p0, k0]])
   const regions = new Map<number, R>([[p0, ops.decisive(p0, k0)]])
@@ -258,6 +259,7 @@ export const follow = async <R>(ops: Ops<R>, pairs: LinkPair[], p0: number, k0: 
   const steps: Step[] = []
   const ends = { forward: '', backward: '' }
   for (const step of [1, -1] as const) {
+    if (outward && outward !== step) continue
     let region = step === 1 ? ops.carry(ops.decisive(p0, k0), pairs[p0]!.matrices[k0]!) : ops.decisive(p0, k0)
     let q = p0 + step, misses = 0, last = p0
     let why = ''
@@ -410,21 +412,39 @@ export const seedsOf = (pairs: LinkPair[]) => {
 
 export type Chained<R> = { kept: Chain<R>[], merged: Chain<R>[], follows: (Followed<R> & { p0: number, k0: number, kept: boolean })[], agrees: { i: number, j: number, agree: boolean }[] }
 
-/** tracks._chains: the chains of the shot, the strongest seeds first, a candidate a chain moves with not used again;
- * a chain needs CHAIN moves and more moves than redraws. Then the merge. */
-export const chains = async <R>(ops: Ops<R>, pairs: LinkPair[], strict: boolean, moves = REF.CHAIN): Promise<Chained<R>> => {
+/** tracks._chains: strongest seeds first. A chain needs CHAIN moves and more moves than redraws.
+ * With a support margin a nearly tied seed at a broken end can extend its own chain once. */
+export const chains = async <R>(ops: Ops<R>, pairs: LinkPair[], strict: boolean, moves = REF.CHAIN, margin = 0): Promise<Chained<R>> => {
   const used = new Set<string>()
   const kept: Chain<R>[] = []
+  const ends = new Map<string, { index: number, step: 1 | -1 }>()
   const follows: Chained<R>['follows'] = []
-  for (const [, p, k] of seedsOf(pairs)) {
-    if (used.has(keyOf(p, k))) continue
-    const f = await follow(ops, pairs, p, k, used, strict)
-    used.add(keyOf(p, k))
+  for (const [support, p, k] of seedsOf(pairs)) {
+    const key = keyOf(p, k)
+    const end = ends.get(key)
+    if (used.has(key) && !end) continue
+    const f = await follow(ops, pairs, p, k, used, strict, end?.step)
+    used.add(key)
     const redraws = [...f.chain.states.values()].filter((s) => s === REDRAW).length
     const ok = f.chain.picks.size >= moves && f.chain.picks.size > redraws
     if (ok) {
       for (const [q, c] of f.chain.picks) used.add(keyOf(q, c))
-      kept.push(f.chain)
+      if (end) kept[end.index] = join(kept[end.index]!, f.chain)
+      else {
+        // Small changes in support can give the first pick to a seed whose trend loses the
+        // track. Only retry a run of redraws. A sliver, stop or reversal still ends the chain.
+        if (margin > 0) {
+          const steps = [...f.chain.states.keys()]
+          for (const step of [-1, 1] as const) {
+            if ((step < 0 ? f.ends.backward : f.ends.forward) !== 'redraws') continue
+            const q = step < 0 ? Math.min(...steps) : Math.max(...steps)
+            const c = f.chain.picks.get(q)
+            if (q === p || !pairs[q + step] || c === undefined) continue
+            if (support - pairs[q]!.supports[c]! <= margin) ends.set(keyOf(q, c), { index: kept.length, step })
+          }
+        }
+        kept.push(f.chain)
+      }
     }
     await ops.settle(ok ? [...f.chain.regions.values()] : [])
     follows.push({ ...f, p0: p, k0: k, kept: ok })

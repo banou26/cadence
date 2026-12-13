@@ -489,6 +489,13 @@ stationary interval test. Eight codes is the highest possible noise threshold. I
 use the noise measured under the identity. A positive result proves the shot passes the reference's test on
 all pairs. Motion confined to other pairs may still be missed.
 
+**Nearly tied seeds.** When the browser measures a shot, a stronger seed can claim a second seed
+whose support is within the order's support margin. If a run of redraws ends the chain
+at that second seed, try following it outwards once from its own motion. Keep the extension only
+when it meets the usual minimum of three moves including the shared endpoint and has more moves
+than redraws. No other pick may be reused. This never extends a chain that ended because its
+region left the frame, the movement stopped or the motion reversed.
+
 **Similar motions.** During live analysis, keep two solved tracks separate for the colour checks when their
 steps differ by at least one pixel at a corner on three or more measurable pairs. Matching average travel
 can hide that separation. Three pairs is the minimum that can establish a chain. Once a lead qualifies,

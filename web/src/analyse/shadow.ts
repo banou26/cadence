@@ -503,7 +503,7 @@ export const shadowOn = async (g: Gpu, feed: Feed, gate: () => Promise<void> | u
       let tracks: Track[]
       let secondary: Track[] = []
       try {
-        const ch = await chains(chainCard, linkPairs, stride === 1 && !s.noise!.stepped)
+        const ch = await chains(chainCard, linkPairs, stride === 1 && !s.noise!.stepped, REF.CHAIN, local ? bands.support : 0)
         const rigid = await rigidOf(chainCard, linkPairs, ch.merged)
         ms.chains = performance.now() - t0
         longestGpu = Math.max(longestGpu, chainCard.stats.longestGpu)

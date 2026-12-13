@@ -6473,3 +6473,23 @@ for 82 to 245 ms of media time while playback resumed. The two normal-speed test
 dropped source frames. The quarter-speed test reported 13 in 137. Without row capture, replaying
 the same sequence of control actions within 3.2 ms of the scheduled media times gave 11 drops in
 139 frames with Cadence and 11 in 137 with WebGPU disabled.
+
+**A lost continuation on Re:Zero, frames 28982 to 29064.** In the full React run at ca34c00 the
+worker held 80 of 166 in-between pictures and accepted the shot. The reference held 98 and refused
+it. The missing 18 were all at the end of the group of holds, starting with output 148. Seeking
+to 1194 s reproduced the decision with WebCodecs and with WebAssembly. Reading the planes again
+instead of using the retained ones gave the same measurements.
+
+The reference gave the seeds at pairs 21 and 24 support of 5.366% and 5.388%. The live scout gave
+them 5.409% and 5.382%. Starting at 21 used the seed at 24, then lost the track across four redraws.
+The next chain started at pair 27. The fitted movement at the end drifted upwards of 30 pixels from
+the reference in x and 20 in y. The browser now retries a nearly tied last pick in the outward
+direction, without using any other pick twice. The follow from 24 found 25 and 26. The ordinary
+merge then reached 40. The browser flagged exactly the same 98 pictures as the reference for
+motion taken back at a change of drawing. The largest difference in position was 0.158 px.
+
+The check used full-resolution high-pass luma for all 82 adjacent pairs. For the final 32,
+phase correlation under a Hann window gave a median step of (1.525, 0.003) px. The mean absolute
+residual after a cubic warp, omitting a 36-pixel border, fell from 1.408 to 0.982 levels on an
+8-bit scale. The reference gave 0.982. The corrected step beat all four quarter-pixel alternatives
+on only six of those pairs, the same as the reference. This is a case for leaving the shot original.

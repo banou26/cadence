@@ -6404,3 +6404,23 @@ establishes a benefit from the prompt. At 32 the search took 0.31 s, the client 
 pictures and displayed 696 with no native drops out of 1,679. Replaying the exact recorded arrivals,
 video frame callbacks and refreshes reproduced all 696 picture choices, versus 671 with the timing
 from f9a88a1.
+
+**Starting during the last shot.** A 108-frame synthetic clip is a continuous pan of four pixels per
+frame. After an eight-second pause the previous client stopped its check as soon as Play was pressed.
+Finishing the check and joining by media time alone could step backwards by one drawing. In a
+quarter-speed test, phase correlation of the 1,920 pixel green row placed the first transfer at frame
+60 and the actual video at 61. In a separate side-by-side capture the last original picture had moved
+236 px and the replacement 232 px. The browser's video frame callback can report a future presentation.
+
+At a late start the client now requires the timestamp of a VideoFrame of the video surface itself.
+At normal, half and quarter speed the first checked picture and the video row matched at frames 42,
+68 and 62 respectively. Displacement was fitted in 0.025 px steps after phase correlation. All 105
+consecutive pairs across the three runs fit better than either quarter-pixel alternative. The slower
+runs measured a mean step of 1.595 px against 1.6 expected. The normal and half-speed runs waited
+8.75 and 5.2 s before Play. The quarter-speed run started immediately.
+
+An early picture confirmed by the compositor could disappear while the next refresh was still before
+its nominal time. Retaining it from the actual transfer time removed the flashes of the original in
+the five side-by-side capture runs. A held interval still ends the preceding picture. An immediate
+normal-speed start of the 108-frame and 192-frame pans ran out of time on both the Mac and PC. The
+original remained on screen in both tests.

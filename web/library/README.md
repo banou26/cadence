@@ -8,6 +8,10 @@ There is no analysis file, filename match, media URL, upload or persistent analy
 starts with an empty timeline. Analysis looks ahead in buffered video. It needs the next cut or the end of
 the stream to check a complete shot, so playback can reach a shot before it is ready.
 
+Cadence never pauses the video to catch up. For the last shot only, checks can finish during playback
+while at least a second remains. The overlay can join on a source picture when the video element confirms
+its timestamp. On a short clip, waiting while paused can give the worker time to finish.
+
 ## Install the local build
 
 ```sh
@@ -141,7 +145,8 @@ in Original mode, after a new remuxer run and after shutdown.
 `cadence.stats()` returns a snapshot. `approved` counts shots accepted under the default checks and `held`
 counts flagged outputs in those shots. `received` counts active pictures delivered to the page, `shown`
 counts transfers to the visible canvas, `queued` counts waiting pictures, `expired` counts late or excess
-pictures and `discarded` counts interruptions such as a seek. The browser's compositor and display can
+pictures and pictures passed over while matching a late start, and `discarded` counts interruptions
+such as a seek. The browser's compositor and display can
 still skip a refresh. Use `video.getVideoPlaybackQuality()` separately for the source video's dropped frames.
 
 To match the overlay to the host player, Cadence can sample up to eight 64 by 36 images from the playing

@@ -57,7 +57,11 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     const start = timeAt(stream, a)
     const source = feedOf(stream, a, b)
     if (start === undefined || !source) return original('outside the buffer')
-    const wanted = () => hooks.active() && hooks.due(start)
+    // A single-pan clip can be playing before the worker sees any frames. After a real end there
+    // is no next shot to delay. Only finish the check if at least one second of the pan remains.
+    const final = stream.complete && b === stream.next - 1
+    const deadline = final ? Math.max(start, timeAt(stream, b)! - 1) : start
+    const wanted = () => hooks.active() && hooks.due(deadline)
     if (!wanted()) return original('already playing')
     const s = await sc.run(frames, undefined, { seeds: true, keep: true, deferStill: true })
     release()
@@ -89,7 +93,7 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       const shot = selectShot(entry, offset, 'auto')
       return {
         first: a, last: b, reason: shot ? 'moved' : j.gate?.why ?? j.reason, shot, checked: entry,
-        take: stream.planes ? () => saved.take(a, b) : undefined,
+        take: stream.planes || final ? () => saved.take(a, b) : undefined,
       }
     } finally {
       sh.destroy()

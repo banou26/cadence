@@ -11,7 +11,7 @@ import { append, windowOf } from '../../src/stream/window.ts'
 
 const state = vi.hoisted(() => ({
   exact: true, native: true, open: true, live: 0, fail: false, cuts: new Set<number>(),
-  checked: [] as number[][], partial: false, end: 'judged', due: true,
+  checked: [] as number[][], partial: false, end: 'judged', due: true, now: -1,
   readers: [] as boolean[], timing: [] as unknown[],
   instants: [] as number[][],
 }))
@@ -89,7 +89,7 @@ const setup = async (from = 0) => {
   const s = windowOf(track, from)
   const decisions: Decision[] = []
   const reader = await measureOn({} as Gpu, s, {
-    active: () => true, due: () => state.due, yield: () => undefined, decision: (d) => decisions.push(d),
+    active: () => true, due: (t) => state.due && state.now < t, yield: () => undefined, decision: (d) => decisions.push(d),
   })
   return { s, reader, decisions }
 }
@@ -98,7 +98,7 @@ beforeEach(() => {
   state.readers = []
   state.timing = []
   state.instants = []
-  Object.assign(state, { exact: true, native: true, partial: false, due: true, open: true, end: 'judged', fail: false, live: 0, checked: [], cuts: new Set() })
+  Object.assign(state, { exact: true, native: true, partial: false, due: true, now: -1, open: true, end: 'judged', fail: false, live: 0, checked: [], cuts: new Set() })
 })
 
 describe('a fresh analysis of the player’s stream', () => {
@@ -132,6 +132,29 @@ describe('a fresh analysis of the player’s stream', () => {
     expect(state.checked).toEqual([[8, 15, -0]])
     await reader.destroy()
     expect(state.live).toBe(0)
+  })
+
+  it('can finish checking a playing final shot without spending the next shot’s time', async () => {
+    const { s, reader, decisions } = await setup()
+    state.cuts.add(12)
+    state.now = 0.65
+    append(s, group(0, 48), true)
+    await reader.scan(s.groups[0]!)
+    expect(decisions.map((x) => x.reason)).toEqual(['already playing', 'moved'])
+    expect(state.checked).toEqual([[12, 47, -0]])
+    expect(decisions[1]?.shot?.frames).toEqual([12, 47])
+    await reader.destroy()
+    expect(state.live).toBe(0)
+  })
+
+  it('leaves the original in place when the final shot is almost over', async () => {
+    const { s, reader, decisions } = await setup()
+    state.now = 1.4
+    append(s, group(0, 48), true)
+    await reader.scan(s.groups[0]!)
+    expect(decisions.map((x) => x.reason)).toEqual(['already playing'])
+    expect(state.checked).toEqual([])
+    await reader.destroy()
   })
 
   it('measures identical instants when the remuxer seeks to a preceding odd frame', async () => {

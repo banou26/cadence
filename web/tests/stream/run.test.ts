@@ -67,7 +67,7 @@ beforeEach(() => {
   mock.paint.mockImplementation(async () => ({ begin: mock.begin, destroy: mock.display }))
   mock.begin.mockImplementation(async () => ({ close: mock.close, draw: mock.draw, prime: mock.prime }))
   mock.draw.mockImplementation(async (k: number) => ({
-    from: k / 60, to: (k + 1) / 60, image: { close: vi.fn() },
+    from: k / 60, to: (k + 1) / 60, notBefore: 0, image: { close: vi.fn() },
   }))
 })
 afterEach(() => vi.unstubAllGlobals())
@@ -207,6 +207,32 @@ it('prepares the source before a shot and withholds the pictures until their dis
   handle(clock(1, 0.70))
   await vi.waitFor(() => expect(mock.draw).toHaveBeenCalled())
   expect(mock.prime).toHaveBeenCalledOnce()
+})
+
+it('joins a playing final pan on an unheld whole source instant after preparing its textures', async () => {
+  const { handle, frames } = setup()
+  const ready = Promise.withResolvers<void>()
+  mock.prime.mockReturnValueOnce(ready.promise)
+  mock.open.mockImplementationOnce(async (_g: unknown, _s: Window, hooks: { decision: (d: Decision) => void }) => ({
+    destroy: mock.release,
+    scan: async () => hooks.decision({
+      first: 0, last: 71, reason: 'moved',
+      shot: { frames: [0, 71], verdict: 'moved', first: 0, outputs: 180, moved: {
+        tracks: [], lead: 0, tau: 0.02, held: [{ k: 35, t: 14, why: 'edge' }],
+      } },
+    }),
+  }))
+  handle(clock(1, 0.21))
+  handle(fragment(0, 72))
+  handle({ type: 'end' })
+  await vi.waitFor(() => expect(mock.prime).toHaveBeenCalledOnce())
+  handle(clock(1, 0.46))
+  ready.resolve()
+  await vi.waitFor(() => expect(frames().length).toBeGreaterThan(0))
+  expect(mock.draw.mock.calls[0]![0]).toBe(40)
+  expect(frames()[0]!.join).toBeCloseTo(16 / 24)
+  expect(frames()[1]!.join).toBeNull()
+  expect(frames()[0]!.epoch).toBe(1)
 })
 
 it('holds the display colour constant across an uninterrupted pan', async () => {

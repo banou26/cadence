@@ -47,9 +47,9 @@ const rig = (supported = true) => {
     c.onOutput({ type: 'run', from: 0, pts: -10 })
     return init
   }
-  const picture = (from: number, to: number, id = epoch(), worker = workers.at(-1)!, edge?: Picture['edge'], notBefore = 0) => {
+  const picture = (from: number, to: number, id = epoch(), worker = workers.at(-1)!, edge?: Picture['edge'], notBefore = 0, join?: number | null) => {
     const image = { close: vi.fn() }
-    worker.onmessage({ data: { type: 'picture', epoch: id, from, to, notBefore, edge, image: image as unknown as ImageBitmap } })
+    worker.onmessage({ data: { type: 'picture', epoch: id, from, to, notBefore, edge, join, image: image as unknown as ImageBitmap } })
     return image
   }
   const tick = (time: number, wall = performance.now()) => {
@@ -136,6 +136,52 @@ describe('Cadence attached to a host player', () => {
     r.c.destroy()
   })
 
+  it('enters a running pan only on the picture actually on the video surface', () => {
+    const r = rig()
+    const close = vi.fn()
+    let pts = 1.042
+    vi.stubGlobal('VideoFrame', function (source: unknown) {
+      expect(source).toBe(r.video)
+      return { timestamp: Math.round(pts * 1e6), close }
+    })
+    r.start()
+    const wrong = r.picture(1.008, 1.037, undefined, undefined, undefined, 0, 1)
+    const between = r.picture(1.025, 1.042, undefined, undefined, undefined, 0, null)
+    const match = r.picture(1.091, 1.120, undefined, undefined, undefined, 0, 1.083)
+    const next = r.picture(1.108, 1.125, undefined, undefined, undefined, 0, null)
+    r.tick(1.014)
+    r.tick(1.032)
+    expect(r.receive).not.toHaveBeenCalled()
+    pts = 1.0831
+    r.tick(1.069)
+    expect(r.receive).toHaveBeenCalledExactlyOnceWith(match)
+    expect(wrong.close).toHaveBeenCalledOnce()
+    expect(between.close).toHaveBeenCalledOnce()
+    expect(close).toHaveBeenCalled()
+    r.tick(1.11)
+    expect(r.receive).toHaveBeenLastCalledWith(next)
+    r.c.destroy()
+  })
+
+  it('refuses a late start across a hold or without a readable timestamp', () => {
+    const r = rig()
+    const close = vi.fn()
+    let timestamp = 1_000_000
+    vi.stubGlobal('VideoFrame', function () { return { timestamp, close } })
+    r.start()
+    r.picture(1.009, 1.035, undefined, undefined, undefined, 1.009, 1)
+    r.tick(0.996)
+    expect(close).not.toHaveBeenCalled()
+    timestamp = NaN
+    r.tick(1.015)
+    expect(close).toHaveBeenCalledOnce()
+    vi.stubGlobal('VideoFrame', function () { throw new Error('unavailable') })
+    r.tick(1.022)
+    expect(r.receive).not.toHaveBeenCalled()
+    expect(r.events).toEqual([])
+    r.c.destroy()
+  })
+
   it('distinguishes a visible pause from a hidden tab, native picture-in-picture and the end', () => {
     const r = rig()
     r.start()
@@ -210,6 +256,25 @@ describe('Cadence attached to a host player', () => {
     }
   })
 
+  it('keeps a compositor-confirmed early picture visible until its successor at slow playback', () => {
+    const r = rig()
+    r.video.playbackRate = 0.25
+    r.start()
+    const shown = r.picture(0.082, 0.110, undefined, undefined, { side: 'first', pts: 0.082 }, 0.042)
+    const following = r.picture(0.099, 0.123, undefined, undefined, undefined, 0.042)
+    r.present(0.082, 100)
+    for (let i = 0; i < 12; i++) {
+      r.tick(0.075 + 0.002 * i, 100 + 8 * i)
+      expect(r.canvas.hidden).toBe(false)
+      expect(r.receive).toHaveBeenCalledExactlyOnceWith(shown)
+    }
+    r.tick(0.099, 196)
+    expect(r.receive).toHaveBeenLastCalledWith(following)
+    r.tick(0.125, 300)
+    expect(r.canvas.hidden).toBe(true)
+    r.c.destroy()
+  })
+
   it('still requires the observed step, its own drawing and the raw time of the last cut or hold', () => {
     for (const [previous, boundary, report, wall, notBefore] of [
       [0.032, 0.060, 0.060, 54, 0],
@@ -241,7 +306,7 @@ describe('Cadence attached to a host player', () => {
     const held = [...skip].map((i) => intervalOf(s, first + i)!)
     const shots = Array.from({ length: outputs }, (_, i) => displayInterval(s, first + i, first, outputs, skip))
       .filter((p) => p !== undefined)
-    for (const hz of [45, 60, 90, 120, 144]) for (const rate of [0.75, 1, 1.5]) for (const phase of [0, 7, 19]) {
+    for (const hz of [45, 60, 90, 120, 144]) for (const rate of [0.25, 0.5, 0.75, 1, 1.5, 2]) for (const phase of [0, 7, 19]) {
       const r = rig()
       r.video.playbackRate = rate
       r.start()

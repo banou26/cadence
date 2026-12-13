@@ -20,9 +20,12 @@ import { append, feedOf, frameOffset, intervalOf, ready, scanEnd, timeAt, window
 type Painter = Awaited<ReturnType<typeof paintOn>>
 type Plan = {
   first: number, start: number, end: number, standard?: Shot, checked?: Shot,
-  selected?: Shot, revision?: number, pixels?: Retained, sent?: number,
+  selected?: Shot, revision?: number, pixels?: Retained, sent?: number, joinEpoch?: number,
 }
-type Current = { plan: Plan, epoch: number, k: number, colour?: DisplayColour, source: NonNullable<Awaited<ReturnType<Painter['begin']>>> }
+type Current = {
+  plan: Plan, epoch: number, k: number, colour?: DisplayColour,
+  source: NonNullable<Awaited<ReturnType<Painter['begin']>>>,
+}
 
 const release = (plan: Plan) => {
   plan.pixels?.release()
@@ -39,6 +42,18 @@ export const firstDue = (s: Window, shot: Shot, time: number) => {
     else low = mid + 1
   }
   return low
+}
+
+// With two source frames per five outputs, every fifth instant lands on a source frame. Allow time
+// for the next media-clock tick and the transfer to the page after the decoder has caught up.
+const firstWhole = (s: Window, shot: Shot, time: number) => {
+  const end = shot.first + shot.outputs
+  const held = new Set(shot.moved?.held?.map((h) => h.k))
+  for (let k = 5 * Math.ceil(firstDue(s, shot, time) / 5); k < end; k += 5) {
+    const slot = intervalOf(s, k)
+    if (slot && slot.from >= time && !held.has(k - shot.first)) return k
+  }
+  return end
 }
 
 /** Drive one remuxer run. Input, scanning and display advance independently. Neither worker task waits for the
@@ -160,7 +175,10 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         const source = await painter.begin(s, shot, plan.pixels?.pictures)
         if (!source) return
         current = { plan, epoch, k: firstDue(s, shot, time), source }
-        if (plan.start > clock.time && clock.epoch === epoch) await source.prime(current.k)
+        if (clock.epoch === epoch && (plan.start > clock.time || plan.joinEpoch === epoch)) await source.prime(current.k)
+        if (clock.epoch === epoch && plan.joinEpoch === epoch) {
+          current.k = firstWhole(s, shot, clock.time + 0.08 * clock.rate)
+        }
       }
       while (current.k < shot.first + shot.outputs && !closed && clock.epoch === epoch) {
         const k = current.k
@@ -175,6 +193,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         else post({
           type: 'picture', epoch, from: picture.from, to: picture.to,
           edge: picture.edge, notBefore: picture.notBefore, image: picture.image,
+          ...(plan.joinEpoch === epoch && { join: k % 5 === 0 ? timeAt(s, slot.frame) ?? null : null }),
         }, [picture.image])
       }
       // The page already has the tail of this shot. Use the same lookahead to prepare the next one.
@@ -240,6 +259,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
           })
           if (d.shot || d.checked) {
             const plan: Plan = { first: d.first, standard: d.shot, checked: d.checked, start, end }
+            if (s.complete && d.last === s.next - 1 && clock.playing && clock.time > start) plan.joinEpoch = clock.epoch
             select(plan, s)
             if (plan.selected && end > clock.time) plan.pixels = d.take?.()
             plans.push(plan)

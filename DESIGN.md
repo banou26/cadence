@@ -909,6 +909,12 @@ Weak rigid chains can provide evidence against moving the picture as one. They c
 A plan needs complete gate readings for exactly the requested source interval and output count. The
 renderer receives the motion and individual holds. It never draws layered shots.
 
+Checks normally stop when playback reaches the shot. After the remuxer signals a true end, the final
+shot can finish checking during playback if at least a second remains. The player can join only at
+an unheld whole source instant when the timestamp of a frame taken directly from the video matches
+the checked drawing. No lookahead may override a cut or a hold. Missing or mismatched video timestamps
+leave the original visible.
+
 The last pass can match the video element's displayed colour. On a small grid, flat coloured samples from
 the decoder are compared with the video at the corresponding presentation time. Two agreeing pictures
 are required to change the matrix. A shot already being drawn keeps the same matrix. The scanner, the

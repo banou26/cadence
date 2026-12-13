@@ -53,6 +53,9 @@ export type Picture = {
   type: 'picture', epoch: number, from: number, to: number, edge?: Edge, image: ImageBitmap
   /** The unpredicted media clock must have reached the start of this uninterrupted run of checked pictures. */
   notBefore: number
+  /** For late entry only. A whole source instant gives its presentation timestamp. Intervening
+   * pictures must wait for a matching handoff. */
+  join?: number | null
 }
 export type Output = CadenceEvent | Picture | Swatch | { type: 'received', bytes: number } | { type: 'origin', time: number }
   | { type: 'plans', revision: number, plans: CadencePlan[] }

@@ -1102,6 +1102,7 @@ describe('the card on a made-up device', () => {
     expect(await render(translation(5, 3.5, 0))).toEqual(['columns', ...edge])
     expect(await render(translation(5, 0, 4.5))).toEqual(['rows', ...edge])
     expect(await render(translation(5))).toEqual(['rows', 'columns', ...edge])
+    expect(await render(zoom(5))).toEqual(['zoom', ...edge])
     expect(await render({ ...translation(5), candidates: [] })).toEqual(['rows', 'columns', ...edge.filter((p) => p !== 'judge')])
     expect(await render(still(5))).toEqual([])
   })

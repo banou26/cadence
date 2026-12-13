@@ -87,12 +87,17 @@ it('a gate job writes reach into its own range of the results, and a player job 
     for (let n = 0; n < 12; n++) e.put(n, frame(n))
     const plan = { ...translation(4), own: 9, measureEdge: true }
     const at = 191688, counter = 2043
-    encode(g, e.outputOn(plan, 0.01, target, 0, { buffer, at, counter }).job)
+    encode(g, e.outputOn(plan, 0.01, 'gate').job)
+    encode(g, e.outputOn(plan, 0.01, 'gate', 0, { buffer, at, counter }).job)
+    encode(g, e.outputOn(plan, 0.01, 'gate', 0, { buffer: target, at, counter }).job)
     encode(g, e.output(plan, 0.01, target))
     const flags = writes.mock.calls.flatMap(([, at, data]) => at === 0 && data instanceof ArrayBuffer ? [new Uint32Array(data)[8 + 11]!] : [])
-    expect(flags.map((x) => [x & 31, (x >>> 5) & 2047, (x >>> 16) * 4])).toEqual([[25, counter, at], [25, 0, 0]])
-    const refs = groups.mock.calls.flatMap(([g]) => [...g.entries].filter((b) => (b.resource as GPUBufferBinding).buffer === buffer))
-    expect(refs.map((b) => b.binding)).toEqual([5])
+    expect(flags.map((x) => [x & 31, (x >>> 5) & 2047, (x >>> 16) * 4])).toEqual([[25, 0, 0], [25, counter, at], [25, counter, at], [25, 0, 0]])
+    const refs = groups.mock.calls.flatMap(([g]) => [...g.entries].flatMap((b) => {
+      const bound = (b.resource as GPUBufferBinding).buffer
+      return bound === buffer || bound === target ? [[b.binding, bound]] : []
+    }))
+    expect(refs).toEqual([[5, buffer], [5, target], [10, target]])
     expect(() => e.outputOn(plan, 0.01, target, 0, { buffer, at: 1, counter })).toThrow('reach')
     expect(() => e.outputOn(plan, 0.01, target, 0, { buffer, at, counter: 2048 })).toThrow('reach')
   } finally {

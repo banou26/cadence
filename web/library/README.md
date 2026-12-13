@@ -22,12 +22,14 @@ If the browser cannot identify the drawing this can mean waiting for the next sh
 ## Install the local build
 
 ```sh
-npm install ./banou-cadence-0.1.0-alpha.3.tgz
+npm install ./banou-cadence-0.1.0-alpha.4.tgz
 ```
 
-When upgrading from alpha.1 or alpha.2, replace both the package and its worker.
+When upgrading, replace both the package and its worker. Alpha.4 skips display work during
+analysis and releases pictures from the incomplete shot after a seek as it scans for the next cut.
+
 Linux Firefox 161 could exit during display setup in trial 013. Trial 014 could show the previous
-drawing on entry to a pan at double speed. If the browser cannot confirm the drawing in time, alpha.3
+drawing on entry to a pan at double speed. If the browser cannot confirm the drawing in time, Cadence
 keeps the video visible and tries again at a later whole drawing.
 
 The package contains a browser ESM entry, TypeScript declarations and a bundled module worker. Serve the
@@ -79,8 +81,8 @@ It cannot recover packets already appended.
 
 ## Use the existing player engine
 
-The `@banou/media-player/engine` entry in 0.10.73 and 0.10.74 exposes `onOutput`. Both released versions
-work with this integration without a player patch. Supply a dedicated, initially
+Versions 0.10.73 through 0.10.75 expose `onOutput` in `@banou/media-player/engine`.
+They work with this integration without a player patch. Supply a dedicated, initially
 hidden canvas positioned over the video. The two elements must have the same rectangle and object fit.
 Keep controls and subtitles above the canvas and set `pointer-events: none` on it.
 

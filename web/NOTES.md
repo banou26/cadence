@@ -6739,3 +6739,27 @@ On the same pair of images the count over eight fell from 46 to one. On two mism
 pairs the counts went from 662 and 726 to 642 and 655. The limits stayed at 14 outliers
 and a mean absolute difference of two levels. In a replay from 1110 s the handoff succeeded
 at 1131.874 s and 299 pictures reached the canvas with zero source drops in 696 frames.
+
+**WebCodecs display reads on the Mac, 14 December 2026.** For a selected pan the renderer
+used to start another decoder at the preceding keyframe, even when the scanner still had
+every checked picture in memory. Reuse the scan buffers when playback is already within
+the preparation window. Keep twelve slots free for the scanner. A 109-frame pan or a
+second pan competing for the same space can still require another decode.
+
+In Chrome 151.0.7922.34, four plays of the first 27 seconds of Yani Neko at normal speed
+on each build measured the time spent in the first display range read per selected shot.
+At 29ce9cd the median was 138.5 ms across seven shots. With reuse the median was 33.6 ms
+across nine. Eight of the nine used the checked pictures, taking 29.1 to 34.7 ms each.
+The other read took 118.5 ms. The renderer decoded 707 pictures across the earlier runs
+and 91 across the new runs. The median measures that read alone. Shot selection and load
+varied. One new run dropped eleven source frames while other work ran on the Mac. The
+other three dropped none. At 0.75 speed both builds selected the same three pans twice,
+with no source drops.
+
+A full 1x run with the built player matched all 529 shot boundaries and the reference's
+60 held positions on the 20 selected shots. Chrome reported 45 drops in 34,094 source
+frames. Fourteen drops fell in 250 ms sampling intervals that overlapped the canvas
+being visible. Of 4,007 received pictures, 3,665 reached the canvas. The after-draw
+samples showed no picture outside its shot or in a held interval. A separate observer
+reported the overlay disappearing at 1320.528 s for the cut at 1320.486 s. The renderer
+showed its last picture at 1320.483 s and hid it at the next refresh, 1320.502 s.

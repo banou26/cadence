@@ -16,7 +16,7 @@ import { videoSamples, videoTrack } from './mp4.ts'
 import { paintOn } from './paint.ts'
 import { selectionOf } from './selection.ts'
 import { surfaceGrid, swatchOf } from './swatches.ts'
-import { append, feedOf, frameOffset, intervalOf, ready, scanEnd, timeAt, windowOf } from './window.ts'
+import { append, displayLead, feedOf, frameOffset, intervalOf, ready, scanEnd, timeAt, windowOf } from './window.ts'
 
 type Painter = Awaited<ReturnType<typeof paintOn>>
 type Plan = {
@@ -162,7 +162,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     for (const p of plans) if (p.first >= base && p.revision !== revision) select(p, s)
     // Reading from the last key frame and filling a cold texture array can take seconds
     // with either decoder. Only the short display queue below can send pictures to the page.
-    const lead = Math.max(1, rate) * 3
+    const lead = displayLead(rate)
     const away = clock.background || clock.ended
     const plan = clock.playing && !away && mode !== 'original'
       ? plans.find((x) => x.selected && x.sent !== epoch && x.first >= base && x.end > time && x.start < time + lead)

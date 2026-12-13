@@ -18,6 +18,9 @@ export type Window = {
   planes?: Feed['planes'],
 }
 
+/** How far before a selected shot the renderer can start preparing the source, in media seconds. */
+export const displayLead = (rate: number) => Math.max(1, rate) * 3
+
 export const MAX_BYTES = 96 * 1024 * 1024
 const MAX_GROUP = 24 * 20
 const KEEP = 24 * 90

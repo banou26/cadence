@@ -1060,10 +1060,13 @@ planes while checking a shot. When only the end of the shot fits, both decoders 
 prefix and use the verified pictures for the rest. A finished shot returns its storage for reuse.
 An overlong shot or the partial shot after a seek releases each picture as soon as the cut
 detector has judged it. A cut inside a scan batch starts a complete shot at that same picture.
-With the portable decoder the scan can give the renderer complete checked
-shots, removing those buffers from its own writable window. Both readers share one fixed budget. The
-renderer returns each buffer as soon as its picture is uploaded. It reads only forwards. A visible
-pause or comparison with the original can retain the current portable reader within the same budget.
+The portable decoder can give the renderer complete checked shots, removing those buffers from
+its own writable window. A WebCodecs scan can also do this for the final shot or while playing
+when the renderer can already prepare the approved shot. An early approval leaves the scan
+window free for subsequent analysis. The scan always keeps room for its next two batches.
+Both readers share one fixed budget. The renderer returns each buffer as soon as its picture
+is uploaded. It reads only forwards. A visible pause or comparison with the original can retain
+the current portable reader within the same budget.
 On resuming within that shot, the earliest usable frame must have its entire lookback in the texture
 array. The decoder can supply any later pictures in order. If the required history is missing from
 the display window, start again from the compressed video. A new shot clears the texture index.

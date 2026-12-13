@@ -245,7 +245,9 @@ stops the worker, closes queued bitmaps, removes listeners and hides the canvas.
   360 source frames always stay original. Slow hardware can leave more shots original. WebGPU availability
   alone cannot guarantee 60 fps.
 - The stream retains at most 90 seconds or 96 MiB of compressed video. Input waiting for the worker is
-  capped at 48 MiB. With WebCodecs the scanner can reuse up to 120 decoded frames within 640 MiB. With
+  capped at 48 MiB. With WebCodecs, analysis and display share up to 120 decoded frames within
+  640 MiB. The display can take an entire checked shot when it is ready to start preparation, or
+  at the end of the video. Otherwise the scanner can reuse the space immediately. With
   portable decoding, analysis and display share up to 240 frames within 1,280 MiB. The presentation queue
   holds at most 24 images. GPU buffers and the decoders use additional memory. This is a desktop trial.
 - For a complete shutdown remove the layer or call `destroy()`. The Original comparison mode keeps doing work.

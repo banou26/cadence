@@ -3,13 +3,14 @@ import type { Pace } from '../../src/pace.ts'
 import type { Feed } from '../../src/source/decode.ts'
 import type { GateAsk } from '../../src/analyse/shadow.ts'
 import type { Decision } from '../../src/stream/measure.ts'
+import type { Retained } from '../../src/stream/planes.ts'
 import type { CadenceMode } from '../../src/stream/messages.ts'
 import type { VideoTrack } from '../../src/stream/mp4.ts'
 
 import { beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import { measureOn } from '../../src/stream/measure.ts'
 import { instantsOf } from '../../src/record/timeline.ts'
-import { append, windowOf } from '../../src/stream/window.ts'
+import { append, feedOf, windowOf } from '../../src/stream/window.ts'
 
 const state = vi.hoisted(() => ({
   inspect: undefined as ((feed: Feed) => Promise<void>) | undefined,
@@ -108,12 +109,12 @@ const track: VideoTrack = { id: 1, timescale: 90_000, config: { codec: 'avc1.640
 const group = (start: number, length: number) =>
   Array.from({ length }, (_, i) => ({ time: (start + i) / 24, key: i === 0, data: Uint8Array.of(i) }))
 
-const setup = async (from = 0) => {
+const setup = async (from = 0, receive?: (d: Decision) => void, rate = 1) => {
   const s = windowOf(track, from)
   const decisions: Decision[] = []
   const reader = await measureOn({} as Gpu, s, {
-    active: () => true, yield: () => undefined, decision: (d) => decisions.push(d),
-    head: () => ({ epoch: state.epoch, time: state.now, playing: state.playing, mode: state.mode }),
+    active: () => true, yield: () => undefined, decision: (d) => { decisions.push(d); receive?.(d) },
+    head: () => ({ rate, epoch: state.epoch, time: state.now, playing: state.playing, mode: state.mode }),
   })
   return { s, reader, decisions }
 }
@@ -399,6 +400,42 @@ describe('a fresh analysis of the player’s stream', () => {
     await reader.scan(s.groups[0]!)
     expect(prefixes).toEqual([[21, 23], [0, 1]])
     expect(close).toHaveBeenCalledOnce()
+    await reader.destroy()
+  })
+
+  it.for([
+    { now: 2.01, rate: 1, playing: true, keep: true },
+    { now: 2, rate: 1, playing: true, keep: false },
+    { now: 1, rate: 2, playing: true, keep: true },
+    { now: 4, rate: 1, playing: false, keep: false },
+  ])('hands WebCodecs frames to a display preparing now at $now s and $rate x, playing=$playing', async ({ now, rate, playing, keep }) => {
+    let retained: Retained | undefined
+    const { s, reader } = await setup(0, (d) => { if (d.first === 120) retained = d.take?.() }, rate)
+    state.playing = playing
+    state.now = now
+    state.cuts = new Set([120, 168])
+    append(s, [...group(0, 120), ...group(120, 60)], true)
+    await reader.scan(s.groups[0]!)
+    await reader.scan(s.groups[1]!)
+    await reader.destroy()
+    expect(!!retained).toBe(keep)
+    if (!retained) return
+    const { base, feed } = feedOf(s, 120, 167)!
+    const pictures = retained.pictures(base)(feed, {})
+    const seen: number[] = []
+    await pictures.range(15, 47, async (_, bytes) => { seen.push(bytes[0]!) })
+    expect(seen).toEqual(Array.from({ length: 33 }, (_, i) => i + 15))
+    pictures.close()
+    retained.release()
+  })
+
+  it('leaves room for the scanner when an imminent WebCodecs pan fills its window', async () => {
+    const take = vi.fn()
+    const { s, reader } = await setup(0, (d) => { if (!d.first) take(d.take?.()) })
+    state.cuts.add(109)
+    append(s, group(0, 120), true)
+    await reader.scan(s.groups[0]!)
+    expect(take).toHaveBeenCalledWith(undefined)
     await reader.destroy()
   })
 

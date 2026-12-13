@@ -21,7 +21,7 @@ import { frameReader, I420_BYTES } from '../source/decode.ts'
 import { frameSource } from '../source/index.ts'
 import { planeWindow } from './planes.ts'
 import { independentLimit, selectShot } from './selection.ts'
-import { feedOf, frameOffset, timeAt } from './window.ts'
+import { displayLead, feedOf, frameOffset, timeAt } from './window.ts'
 
 export type Decision = {
   first: number, last: number, reason: string, shot?: Shot, checked?: Checked, independentShare?: number
@@ -29,7 +29,7 @@ export type Decision = {
 }
 type Hooks = {
   active: () => boolean,
-  head: () => Pick<Clock, 'time' | 'playing' | 'epoch' | 'mode'>,
+  head: () => Pick<Clock, 'time' | 'playing' | 'epoch' | 'mode' | 'rate'>,
   yield: () => Promise<void> | undefined,
   sample?: (pts: number, bytes: Uint8Array) => void,
   decision: (result: Decision) => void,
@@ -128,9 +128,12 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       const elapsed = done.time - began.time
       late = shot && !final && began.playing && done.playing && began.epoch === done.epoch && done.time >= start && elapsed > 0
         ? { epoch: done.epoch, until: done.time + elapsed, elapsed, count } : undefined
+      // WebCodecs has one shared window. Only lend it to the renderer when uploads can
+      // start now, so an early approval cannot evict the next shot's analysis frames.
+      const preparing = done.playing && start < done.time + displayLead(done.rate)
       return {
         first: a, last: b, reason: shot ? 'moved' : j.autoRefusal ?? j.gate?.why ?? j.reason, shot, checked, independentShare,
-        take: stream.planes || final ? () => saved.take(a, b) : undefined,
+        take: stream.planes || final || preparing ? () => saved.take(a, b) : undefined,
       }
     } finally {
       sh.destroy()

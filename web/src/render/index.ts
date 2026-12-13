@@ -9,11 +9,9 @@ import type { Repair } from '../source/host.ts'
 import { moduleOf } from '../device.ts'
 import { H, W } from '../host.ts'
 import { repairMatrix, UNIT } from '../source/host.ts'
-import arithmetic from '../wgsl/arithmetic.wgsl?raw'
 import drawWgsl from '../wgsl/draw.wgsl?raw'
-import liveWgsl from '../wgsl/live.wgsl?raw'
-import renderWgsl from '../wgsl/render.wgsl?raw'
 import { DISPLAY, GAIN, NEAR32 } from './host.ts'
+import { liveShader, renderShader } from './shaders.ts'
 import { ZOOM_WORDS, zoomWeights } from './weights.ts'
 
 /** Frames live on the card in a texture array of LAYERS layers, frame n in layer n mod LAYERS: an output reads frames
@@ -97,7 +95,6 @@ const pipelinesOf = (device: GPUDevice, source: Source) => {
 
 const makePipelines = async (device: GPUDevice, source: Source): Promise<Pipelines> => {
   const reference = source === 'reference'
-  const code = arithmetic + '\n' + renderWgsl
   const layout = device.createBindGroupLayout({
     entries: [
       { binding: 0, visibility: 4, texture: { sampleType: 'uint', viewDimension: '2d-array' } },
@@ -107,7 +104,7 @@ const makePipelines = async (device: GPUDevice, source: Source): Promise<Pipelin
       ...[5, 6, 7, 8, 9, 10].map((binding) => ({ binding, visibility: 4, buffer: { type: 'storage' as const } })),
     ],
   })
-  const module = await moduleOf(device, 'render.wgsl', code)
+  const module = await moduleOf(device, 'render.wgsl', renderShader)
   const common = device.createPipelineLayout({ bindGroupLayouts: [layout] })
   const pipes = new Map<string, GPUComputePipeline>()
   const make = async (entry: string, constants: Record<string, number> = {}) => {
@@ -436,7 +433,7 @@ const canvasOn = async (g: Gpu, canvas: HTMLCanvasElement | OffscreenCanvas, col
   const format = navigator.gpu.getPreferredCanvasFormat()
   const configure = () => context.configure({ device, format, colorSpace, alphaMode: 'opaque' })
   configure()
-  const code = live ? [arithmetic, renderWgsl, drawWgsl, liveWgsl].join('\n') : drawWgsl
+  const code = live ? liveShader : drawWgsl
   const module = await moduleOf(device, 'draw.wgsl', code)
   const pipe = await device.createRenderPipelineAsync({
     layout: 'auto', vertex: { module, entryPoint: 'vertex' }, fragment: { module, entryPoint: live ? 'live' : 'fragment', targets: [{ format }] },

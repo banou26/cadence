@@ -4,8 +4,7 @@ import type { Area, Pair } from './seam.ts'
 
 import { matrixOf, readingOf } from '../record/track.ts'
 import { moveOf } from '../render/host.ts'
-import arithmetic from '../wgsl/arithmetic.wgsl?raw'
-import render from '../wgsl/render.wgsl?raw'
+import { renderShader } from '../render/shaders.ts'
 import seam from '../wgsl/seam.wgsl?raw'
 import { areasOf, gaussian, PIECES_PER_SIDE, startsOf } from './seam.ts'
 
@@ -15,7 +14,7 @@ const kernels = [0.7, 1.5, 3].map(gaussian)
 const weights = Float32Array.from({ length: 40 }, (_, i) => kernels[i % 4]?.[i >> 2] ?? 0)
 
 const make = async (device: GPUDevice, reference: boolean, search: boolean) => {
-  const module = device.createShaderModule({ label: 'seam', code: [arithmetic, render, seam].join('\n') })
+  const module = device.createShaderModule({ label: 'seam', code: renderShader + '\n' + seam })
   const messages = (await module.getCompilationInfo()).messages.filter((m) => m.type !== 'info')
   if (messages.length) throw new Error(`seam.wgsl: ${messages.map((m) => `${m.type} ${m.lineNum}:${m.linePos} ${m.message}`).join('; ')}`)
   const layout = device.createBindGroupLayout({

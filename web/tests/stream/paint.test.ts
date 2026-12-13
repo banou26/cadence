@@ -2,7 +2,7 @@ import type { Gpu } from '../../src/device.ts'
 
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 import { FAR } from '../../src/render/host.ts'
-import { drawer, LAYERS } from '../../src/render/index.ts'
+import { directDrawer, drawer, LAYERS } from '../../src/render/index.ts'
 import { firstReusable, requiredRange } from '../../src/stream/paint.ts'
 
 afterEach(() => vi.unstubAllGlobals())
@@ -77,6 +77,27 @@ describe('the frames for a checked output', () => {
     expect(pass.draw).toHaveBeenCalledTimes(3)
     d.unconfigure()
     expect(configured).toBe(false)
+  })
+
+  it('gives the live fragment a read-only shader with distinct bindings and no compute passes', async () => {
+    vi.stubGlobal('navigator', { gpu: { getPreferredCanvasFormat: () => 'bgra8unorm' } })
+    const canvas = { getContext: () => ({ configure: vi.fn(), unconfigure: vi.fn() }) } as unknown as OffscreenCanvas
+    let code = ''
+    const device = {
+      createShaderModule: (desc: GPUShaderModuleDescriptor) => {
+        code = desc.code
+        return { getCompilationInfo: async () => ({ messages: [] }) }
+      },
+      createRenderPipelineAsync: async () => ({ getBindGroupLayout: vi.fn() }),
+      createBuffer: () => ({ destroy: vi.fn() }),
+    }
+    const d = await directDrawer({ device } as unknown as Gpu, canvas)
+    d.destroy()
+    const bindings = [...code.matchAll(/@group\(0\) @binding\((\d+)\)/g)].map((m) => m[1])
+    expect(new Set(bindings).size).toBe(bindings.length)
+    expect(code.includes('@compute')).toBe(false)
+    expect(code.includes('read_write')).toBe(false)
+    expect(code).toContain('codes4(written(')
   })
 
   it('keeps every possible supplier, even after skipping a run of held outputs', () => {

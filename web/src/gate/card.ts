@@ -32,7 +32,7 @@ import arithmetic from '../wgsl/arithmetic.wgsl?raw'
 import evidenceWgsl from '../wgsl/evidence.wgsl?raw'
 import gateWgsl from '../wgsl/gate.wgsl?raw'
 import holdsWgsl from '../wgsl/holds.wgsl?raw'
-import renderWgsl from '../wgsl/render.wgsl?raw'
+import { renderShader } from '../render/shaders.ts'
 import dragWgsl from '../wgsl/drag.wgsl?raw'
 import fftWgsl from '../wgsl/fft.wgsl?raw'
 import { hann } from '../seeds/host.ts'
@@ -413,7 +413,7 @@ type Pipes = { layout: GPUBindGroupLayout, pipes: Record<typeof ENTRIES[number],
 const made = new WeakMap<GPUDevice, Map<string, Promise<Pipes>>>()
 
 const makePipes = async (device: GPUDevice, reference: boolean): Promise<Pipes> => {
-  const code = arithmetic + '\n' + renderWgsl + '\n' + gateWgsl
+  const code = renderShader + '\n' + gateWgsl
   const s = (binding: number, type: GPUBufferBindingType) => ({ binding, visibility: 4, buffer: { type } })
   const layout = device.createBindGroupLayout({
     entries: [

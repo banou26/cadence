@@ -40,29 +40,43 @@ export const alignOn = async (device: GPUDevice) => {
     pass.setBindGroup(0, bind(device, pipe, resources))
     pass.dispatchWorkgroups(x, y)
   }
+  const made: GPUBuffer[] = []
+  const keep = (b: GPUBuffer) => (made.push(b), b)
+  const calls = new Map<string, GPUBuffer>()
+  const steps = new Map<string, GPUBuffer[]>()
   const callUniform = (level: Level, model: 'translation' | 'similarity', every: number, weighted: boolean, jobs: number, blocks: number) => {
+    const key = [level, model, every, weighted, jobs, blocks].join()
+    const cached = calls.get(key)
+    if (cached) return cached
     const l = LEVELS[level]
     const d = new DataView(new ArrayBuffer(64))
     ;[l.w, l.h, model === 'similarity' ? 1 : 0, every, weighted ? 1 : 0, jobs, blocks, 0].forEach((v, i) => d.setUint32(4 * i, v, true))
     ;[l.s, l.cx, l.cy, f32(1 / l.s), 0, f32(1e-6), f32(1e-12), 0].forEach((v, i) => d.setFloat32(32 + 4 * i, v, true))
-    return uniform(device, new Uint8Array(d.buffer))
+    const u = keep(uniform(device, new Uint8Array(d.buffer)))
+    calls.set(key, u)
+    return u
   }
-  const iterations = (scale: number, first = 0) => Array.from({ length: 10 }, (_, it) => {
-    const d = new DataView(new ArrayBuffer(16))
-    d.setFloat32(0, f32(1 / (scale * 8 ** (1 - it / 9))), true)
-    d.setUint32(4, it, true)
-    d.setUint32(8, first, true)
-    return uniform(device, new Uint8Array(d.buffer))
-  })
-  const made: GPUBuffer[] = []
-  const keep = (b: GPUBuffer) => (made.push(b), b)
+  const iterations = (scale: number, first = 0) => {
+    const key = scale + ',' + first
+    const cached = steps.get(key)
+    if (cached) return cached
+    const buffers = Array.from({ length: 10 }, (_, it) => {
+      const d = new DataView(new ArrayBuffer(16))
+      d.setFloat32(0, f32(1 / (scale * 8 ** (1 - it / 9))), true)
+      d.setUint32(4, it, true)
+      d.setUint32(8, first, true)
+      return keep(uniform(device, new Uint8Array(d.buffer)))
+    })
+    steps.set(key, buffers)
+    return buffers
+  }
 
   /** Ten steps on every `every`-th point of the level (the zoom: weight 1 everywhere), jobs in `jobs`. */
   const everywhere = (level: Level, a: GPUBuffer, b: GPUBuffer, jobs: GPUBuffer, count: number, every: number, scale: number): Job[] => {
     const l = LEVELS[level]
     const blocks = Math.ceil(Math.ceil(l.w * l.h / every) / LANES)
-    const u = keep(callUniform(level, 'similarity', every, false, count, blocks))
-    return iterations(scale).map(keep).map((it): Job => (pass) => {
+    const u = callUniform(level, 'similarity', every, false, count, blocks)
+    return iterations(scale).map((it): Job => (pass) => {
       dispatch(pass, pipes.sums, [u, it, a, b, none, none, jobs, partial, none], blocks, count)
       dispatch(pass, pipes.solve, [u, it, undefined, undefined, undefined, undefined, jobs, partial], count)
     })
@@ -76,11 +90,11 @@ export const alignOn = async (device: GPUDevice) => {
     count: number, scale: number, length: number, units = PIECE): [Job, number][][] => {
     // the partial sums of the blocks used only: the solve adds `blocks` of them, in order
     const used = Math.max(1, Math.ceil(length / LANES))
-    const u = keep(callUniform('H', model, 0, true, count, used))
+    const u = callUniform('H', model, 0, true, count, used)
     // `units` blocks of jobs a piece at most (the pace's fit; one block of 12 jobs is 12 of them), never under one block
     const size = Math.max(1, Math.floor(units / count))
     const pieces = Array.from({ length: Math.ceil(used / size) }, (_, p) => ({ first: p * size, n: Math.min(size, used - p * size) }))
-    const its = pieces.map((p) => iterations(scale, p.first).map(keep))
+    const its = pieces.map((p) => iterations(scale, p.first))
     return Array.from({ length: 10 }, (_, it) => pieces.map((p, i): [Job, number] => [(pass) => {
       dispatch(pass, pipes.sums, [u, its[i]![it], a, b, points, mask, jobs, partial, header], p.n, count)
       if (i === pieces.length - 1) {
@@ -92,7 +106,7 @@ export const alignOn = async (device: GPUDevice) => {
   /** The chosen list of a call: the union of the jobs' grown decisive points over the pairs of a chunk (`masks` and the
    * bits of the call's jobs in each), every k-th of it. One job. */
   const union = (masks: { mask: GPUBuffer, bits: number }[], marks: GPUBuffer, rows: GPUBuffer, points: GPUBuffer, header: GPUBuffer): Job => {
-    const u = keep(callUniform('H', 'translation', 0, true, 0, 0))
+    const u = callUniform('H', 'translation', 0, true, 0, 0)
     const unites = masks.map(({ bits }) => keep(uniform(device, new Uint32Array([bits, 0, 0, 0]))))
     return (pass) => {
       dispatch(pass, pipes.clearUnion, [u, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, marks], 960 / 16, Math.ceil(540 / 16))
@@ -105,11 +119,11 @@ export const alignOn = async (device: GPUDevice) => {
 
   /** A pair's candidates into a call's jobs (`which`: the candidate's index, its mask bit from bit 16), and back. */
   const loadJobs = (cands: GPUBuffer, which: GPUBuffer, jobs: GPUBuffer, count: number): Job => {
-    const u = keep(callUniform('H', 'translation', 0, true, count, 0))
+    const u = callUniform('H', 'translation', 0, true, count, 0)
     return (pass) => dispatch(pass, pipes.load, [u, undefined, undefined, undefined, undefined, undefined, jobs, undefined, undefined, undefined, undefined, undefined, undefined, undefined, cands, which], Math.ceil(count / 64))
   }
   const storeJobs = (cands: GPUBuffer, which: GPUBuffer, jobs: GPUBuffer, count: number): Job => {
-    const u = keep(callUniform('H', 'translation', 0, true, count, 0))
+    const u = callUniform('H', 'translation', 0, true, count, 0)
     return (pass) => dispatch(pass, pipes.store, [u, undefined, undefined, undefined, undefined, undefined, jobs, undefined, undefined, undefined, undefined, undefined, undefined, undefined, cands, which], Math.ceil(count / 64))
   }
 
@@ -118,6 +132,8 @@ export const alignOn = async (device: GPUDevice) => {
 
   /** Frees the uniforms made since the last call. */
   const release = () => {
+    calls.clear()
+    steps.clear()
     for (const b of made.splice(0)) b.destroy()
   }
 

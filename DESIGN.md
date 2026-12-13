@@ -942,6 +942,9 @@ The timed probe keeps the separate luma pass so that it can still time that stag
 Within one list of motion pairs, refinement can reuse the half-size luma of either of the
 last two immutable source frames. Zoom fitting also needs quarter size. In both cases the
 previous fit has to be queued before replacing a slot. A new list always starts empty.
+Within a batch, alignments with the same parameters can bind the same immutable uniforms.
+The ten iteration weights depend on the scale and the first block. Release the shared
+buffers after submitting the batch. Each pair still has its own writable jobs.
 
 The scanner reads the original colour planes, checks cuts and accumulates a single shot of half precision
 luma. It releases that luma before linking in float32 and releases the linking buffers before judging the

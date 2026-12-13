@@ -206,9 +206,9 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         }
       }
       // A short clip can start inside a checked pan. Give two samples a chance to agree
-      // before committing to its colour. Only the overlay waits, for at most 0.8 media seconds.
+      // before committing to its colour. At slow speeds, cap the wait in playback time too.
       if (!current.colour && !clock.colour && clock.measuringColour) {
-        current.colourBy ??= clock.time + 0.8
+        current.colourBy ??= clock.time + 0.8 * Math.min(1, clock.rate)
         if (clock.time < current.colourBy) return
       }
       while (current.k < shot.first + shot.outputs && !closed && clock.epoch === epoch) {

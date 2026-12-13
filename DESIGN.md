@@ -988,9 +988,10 @@ Two agreeing pictures are required to change the conversion. This also applies i
 to the low bits. No browser or device name selects a correction.
 
 Keep at most 256 source swatches, one pending surface comparison and eight comparisons per run.
-Give an outstanding measurement up to 0.8 media seconds at the start of a pan. The player keeps
-showing the original while waiting. A pan already being drawn keeps the same conversion. The
-scanner, the checks and the render's source pixels always use the unmodified reference conversion.
+At the start of a pan, allow an outstanding measurement up to 0.8 seconds of active playback or
+0.8 seconds of video, whichever is shorter. The video element keeps showing the original.
+A pan already being drawn keeps the same conversion. The scanner, the checks and the renderer's
+source pixels always use the unmodified reference conversion.
 
 For zooms the browser computes the eight normalized Lanczos weights as cubics in 1,024 intervals.
 Their coefficients are generated once from the filter alone. Reduce the sinc arguments about the

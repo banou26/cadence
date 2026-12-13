@@ -1,7 +1,7 @@
 import type { Gpu, Power } from '../src/device.ts'
 import type { Job } from '../src/seeds/transform.ts'
 
-import { bind, open, pipeline, scoped, storage } from '../src/device.ts'
+import { bind, dispatch, open, pipeline, scoped, storage } from '../src/device.ts'
 import type { Matrix, Model, Seed, Six, Slot } from '../src/seeds/host.ts'
 
 import { f32 } from '../src/host.ts'
@@ -99,6 +99,53 @@ const bitsDiffer = (want: Float32Array, have: Float32Array) => {
     }
   }
   return { points: a.length, differing, largest, first, lengths: [want.length, have.length] }
+}
+
+/** Compare both neighbourhood tables against clipped raster-order reads. Exercise half subnormals,
+ * ties, full and packed luma, and a final partial workgroup in each dimension. */
+export const seedsAround = async (power: Power) => {
+  const g = await gpu(power)
+  const { device } = g
+  const W = 194, H = 83, n = W * H
+  const bits = Uint16Array.from({ length: n }, (_, i) => i % 11 < 3 ? i % 3 : (i * 937) % 0x3c01)
+  const values = new Float16Array(bits.buffer)
+  const ranges = new Uint32Array(n), means = new Float32Array(n)
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    let lo = Infinity, hi = 0, sum = 0, count = 0
+    for (let r = Math.max(0, y - 1); r <= Math.min(H - 1, y + 1); r++) {
+      for (let c = Math.max(0, x - 1); c <= Math.min(W - 1, x + 1); c++) {
+        const i = r * W + c
+        lo = Math.min(lo, bits[i]!)
+        hi = Math.max(hi, bits[i]!)
+        sum = f32(sum + values[i]!)
+        count++
+      }
+    }
+    ranges[y * W + x] = lo | (hi << 16)
+    means[y * W + x] = sum / count
+  }
+  let wrong = 0
+  for (const full of [false, true]) {
+    const frame = storage(device, full ? Float32Array.from(values) : bits)
+    try {
+      for (const entry of ['prepRange', 'prepAround']) {
+        const pipe = await pipeline(device, entry, arithmetic + '\n' + pairsWgsl, { W, H, FULL_LUMA: Number(full) }, entry)
+        const table = storage(device, n * (entry === 'prepRange' ? 4 : 8))
+        try {
+          dispatch(device, pipe, bind(device, pipe, [undefined, undefined, frame, undefined, undefined, table]), [Math.ceil(W / 32), Math.ceil(H / 16)])
+          const raw = await readBuffer(device, table)
+          const words = new Uint32Array(raw)
+          for (let i = 0; i < n; i++) if (ranges[i] !== words[i]) wrong++
+          if (entry === 'prepAround') wrong += bitsDiffer(means, new Float32Array(raw, 4 * n)).differing
+        } finally {
+          table.destroy()
+        }
+      }
+    } finally {
+      frame.destroy()
+    }
+  }
+  return { wrong, uncaptured: [...g.uncaptured] }
 }
 
 /** Step 2: the class 1 maps of a smoke pair against the reference's, bit for bit. */

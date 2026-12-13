@@ -27,6 +27,10 @@ beforeAll(async () => {
 afterAll(async () => close?.())
 
 describe.for(['default', 'low-power'] as const)('the seeds on %s', (power) => {
+  it('prepares every clipped range and mean with the same bits as a raster-order read', async () => {
+    expect(await call(page, 'seedsAround', [power])).toEqual({ wrong: 0, uncaptured: [] })
+  })
+
   it.for(SMOKE)('the maps of shot %i pair %i equal the reference\'s, every bit', async ([shot, q]) => {
     const answer = await call(page, 'seedsMaps', [shot!, q!, power], 120_000)
     writeResult(`seeds-maps-${shot}-${q}-${power}.json`, answer)

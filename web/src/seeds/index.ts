@@ -53,6 +53,7 @@ export const seedsOn = async (g: Gpu) => {
   const al = await alignOn(device)
   const make = (code: string, entry: string) => pipeline(device, entry, arithmetic + '\n' + code, {}, entry)
   const pipes = {
+    prepRange: await make(pairsWgsl, 'prepRange'), prepAround: await make(pairsWgsl, 'prepAround'),
     energies: await make(pairsWgsl, 'energies'), pattern: await make(pairsWgsl, 'pattern'), decisive: await make(pairsWgsl, 'decisive'),
     gains: await make(pairsWgsl, 'gains'), rbest: await make(pairsWgsl, 'rbest'), okKeys: await make(pairsWgsl, 'okKeys'), ranks: await make(pairsWgsl, 'ranks'),
     histogram: await make(selectWgsl, 'histogram'), choose: await make(selectWgsl, 'choose'),
@@ -70,6 +71,10 @@ export const seedsOn = async (g: Gpu) => {
     pass.setBindGroup(0, bind(device, pipe, resources as (GPUBuffer | undefined)[]))
     pass.dispatchWorkgroups(x, y, z)
   }
+  // The submitter keeps band order even when it splits a pair across submissions.
+  // The first band prepares one table for all candidates. Only decisive also needs the mean.
+  const prepareB = (pass: GPUComputePassEncoder, frame: GPUBuffer, table: GPUBuffer, mean = false) =>
+    dispatch(pass, mean ? pipes.prepAround : pipes.prepRange, [undefined, undefined, frame, undefined, undefined, table], W / 32, Math.ceil(H / 16))
   const pairUniform = (tau: number, k: number, kept: number, cells: boolean, band: [number, number] = [0, 135]) => {
     const d = new DataView(new ArrayBuffer(64))
     ;[k, kept, cells ? 1 : 0, 0].forEach((v, i) => d.setUint32(4 * i, v, true))
@@ -159,19 +164,26 @@ export const seedsOn = async (g: Gpu) => {
       return { p, k: seeds.length, cands: storage(device, new Uint8Array(c.data)), gains: storage(device, 64), rbest: storage(device, POINTS * 4),
         count: storage(device, 16), state: storage(device, 512) }
     })
-    await sub.group('gains', per.flatMap((x) => bands(x.k).map(({ band, weight }): Weighted => {
-      const u = pairUniform(tau0, x.k, 0, false, band)
-      return [(pass) => dispatch(pass, pipes.gains, [u, frames[x.p]!, frames[x.p + 1]!, xs, x.cands, undefined, undefined, x.gains], 60, Math.ceil(4 * (band[1] - band[0]) / 16)), weight]
-    })), tally)
-    await sub.group('rbest', per.flatMap((x) => bands(x.k).map(({ band, weight }): Weighted => {
-      const u = pairUniform(tau0, x.k, 0, false, band)
-      return [(pass) => dispatch(pass, pipes.rbest, [u, frames[x.p]!, frames[x.p + 1]!, xs, x.cands, undefined, undefined, undefined, x.rbest], 15, Math.ceil((band[1] - band[0]) / 16)), weight]
+    const aroundB = storage(device, W * H * 4)
+    const uniforms: GPUBuffer[] = []
+    const uni = (tau: number, k: number, band?: [number, number]) => {
+      const u = pairUniform(tau, k, 0, false, band)
+      uniforms.push(u)
+      return u
+    }
+    await sub.group('rbest', per.flatMap((x) => bands(x.k).map(({ band, weight }, bi): Weighted => {
+      const u = uni(tau0, x.k, band)
+      return [(pass) => {
+        if (bi === 0) prepareB(pass, frames[x.p + 1]!, aroundB)
+        dispatch(pass, pipes.gains, [u, frames[x.p]!, undefined, xs, x.cands, aroundB, undefined, x.gains], 60, Math.ceil(4 * (band[1] - band[0]) / 16))
+        dispatch(pass, pipes.rbest, [u, frames[x.p]!, undefined, xs, x.cands, aroundB, undefined, undefined, x.rbest], 15, Math.ceil((band[1] - band[0]) / 16))
+      }, weight + (bi === 0 ? 1 : 0)]
     })), tally)
     // a round: ok at 3 tau, its count, the two order statistics of rbest there by radix select
     const round = async (tau: number, list: typeof per) => {
       for (const x of list) device.queue.writeBuffer(x.count, 0, new Uint32Array(4))
       await sub.group('quantile', list.map((x): Weighted => {
-        const u = pairUniform(tau, x.k, 0, false)
+        const u = uni(tau, x.k)
         const lo = { buffer: x.state, offset: 0, size: 16 }, hi = { buffer: x.state, offset: 256, size: 16 }
         return (pass) => {
           dispatch(pass, pipes.okKeys, [u, undefined, undefined, undefined, undefined, undefined, undefined, x.count, x.rbest, undefined, keys], 60, 34)
@@ -204,6 +216,8 @@ export const seedsOn = async (g: Gpu) => {
       tau = median(second.map((r) => r.q))
       taus.push(tau)
     }
+    aroundB.destroy()
+    for (const b of uniforms) b.destroy()
     for (const x of per) for (const b of [x.cands, x.gains, x.rbest, x.count, x.state]) b.destroy()
     const moveOf = new Map(may.map((p, i) => [p, moving[i]!]))
     const movesAll = picks.map((p) => moveOf.get(p) ?? false)
@@ -264,6 +278,8 @@ export const seedsOn = async (g: Gpu) => {
       if (last && (Math.floor(last.at(-1)! / CHUNK) === Math.floor(q / CHUNK) || last.length + CHUNK <= SEGMENT)) last.push(q)
       else segments.push([q])
     }
+    if (!segments.length) return { result, cells: keep ? cellsOut : undefined }
+    const aroundB = storage(device, 2 * W * H * 4)
     for (const segment of segments) {
       const active: Active[] = segment.map((q) => {
         const list = seeds[q]!
@@ -295,13 +311,13 @@ export const seedsOn = async (g: Gpu) => {
           made.push(u)
           return u
         }
-        await sub.group('energies', live.flatMap((p) => bands(p.alive.length).map(({ band, weight }): Weighted => {
+        await sub.group('energies', live.flatMap((p) => bands(p.alive.length).map(({ band, weight }, bi): Weighted => {
           const u = uni(p.alive.length, 0, false, band)
-          return [(pass) => dispatch(pass, pipes.energies, [u, frames[p.a]!, frames[p.b]!, xs, p.cands, undefined, p.energy], 15, Math.ceil((band[1] - band[0]) / 16), p.alive.length), weight]
-        })), tally)
-        await sub.group('pattern', live.flatMap((p) => bands(p.alive.length).map(({ band, weight }): Weighted => {
-          const u = uni(p.alive.length, 0, false, band)
-          return [(pass) => dispatch(pass, pipes.pattern, [u, frames[p.a]!, frames[p.b]!, xs, p.cands, undefined, p.energy, p.table], 60, Math.ceil(4 * (band[1] - band[0]) / 16)), weight]
+          return [(pass) => {
+            if (bi === 0) prepareB(pass, frames[p.b]!, aroundB)
+            dispatch(pass, pipes.energies, [u, frames[p.a]!, undefined, xs, p.cands, aroundB, p.energy], 15, Math.ceil((band[1] - band[0]) / 16), p.alive.length)
+            dispatch(pass, pipes.pattern, [u, frames[p.a]!, undefined, xs, p.cands, aroundB, p.energy, p.table], 60, Math.ceil(4 * (band[1] - band[0]) / 16))
+          }, weight + (bi === 0 ? 1 : 0)]
         })), tally)
         const tables = await sub.readBack(tally, live.map((p): [GPUBuffer, number] => [p.table, 4 << p.alive.length]))
         let at = 0
@@ -316,15 +332,24 @@ export const seedsOn = async (g: Gpu) => {
         // the pruning: decisive on the kept, the weakest dropped while under LEAST, every pair at once
         let asking = live.filter((p) => p.kept.length > 1)
         for (const p of live) if (p.kept.length <= 1) p.supports = []
+        let preparedMean = -1
         while (asking.length) {
           for (const p of asking) {
             writeAlive(p)
             device.queue.writeBuffer(p.sup, 0, new Uint32Array(16))
           }
-          await sub.group('decisive', asking.flatMap((p) => bands(p.kept.length).map(({ band, weight }): Weighted => {
-            const u = uni(p.alive.length, p.kept.length, keep && it === rounds, band)
-            return [(pass) => dispatch(pass, pipes.decisive, [u, frames[p.a]!, frames[p.b]!, xs, p.cands, undefined, p.energy, p.sup, p.mask, p.cells], 60, band[1] - band[0]), weight]
-          })), tally)
+          await sub.group('decisive', asking.flatMap((p) => {
+            const needPrep = p.b !== preparedMean
+            preparedMean = p.b
+            return bands(p.kept.length).map(({ band, weight }, bi): Weighted => {
+              const u = uni(p.alive.length, p.kept.length, keep && it === rounds, band)
+              const prep = bi === 0 && needPrep
+              return [(pass) => {
+                if (prep) prepareB(pass, frames[p.b]!, aroundB, true)
+                dispatch(pass, pipes.decisive, [u, frames[p.a]!, undefined, xs, p.cands, aroundB, p.energy, p.sup, p.mask, p.cells], 60, band[1] - band[0])
+              }, weight + (prep ? 1 : 0)]
+            })
+          }), tally)
           const sups = new Uint32Array(await sub.readBack(tally, asking.flatMap((p): [GPUBuffer, number][] => [[p.sup, 64], ...(it === rounds ? [[p.cands, 13 * 32] as [GPUBuffer, number]] : [])])))
           const next: Active[] = []
           let o = 0
@@ -351,7 +376,10 @@ export const seedsOn = async (g: Gpu) => {
           p.kept = p.alive.map((_, i) => i)
           if (p.alive.length <= 1) p.done = true
         }
-        if (it === rounds) break
+        if (it === rounds) {
+          for (const b of made) b.destroy()
+          break
+        }
         // the refinements: one call a model and chunk of 8 linked pairs, the chosen points shared over the call. Every
         // call's union is made first and the lengths read back at once (one wait), so that each step is cut by its size.
         const calls: { model: 'translation' | 'similarity', members: Active[], lists: ReturnType<typeof al.lists> }[] = []
@@ -403,6 +431,7 @@ export const seedsOn = async (g: Gpu) => {
         if (keep) cellsOut[p.q] = p.cells
       }
     }
+    aroundB.destroy()
     if (debug) debug.push(...unions)
     return { result, cells: keep ? cellsOut : undefined }
   }

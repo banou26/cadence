@@ -930,6 +930,11 @@ For the cut detector, round each weighted channel and add in RGB order in float3
 averaging the four lumas in row order. Regrouping the twelve terms can move a block across
 the motion threshold and split a shot differently on two GPUs.
 
+In motion search the candidates of a frame pair share the second picture's 3 by 3 ranges.
+The order of nonnegative half-precision luma values is the order of their unsigned bits.
+When comparing the candidates' means, add each valid tap in raster order with a float32 rounding
+after each addition. At the edge divide by the number of samples inside the picture.
+
 The scanner reads the original colour planes, checks cuts and accumulates a single shot of half precision
 luma. It releases that luma before linking in float32 and releases the linking buffers before judging the
 outputs. The order also checks the parts of another track where it moves and where the lead is at rest.

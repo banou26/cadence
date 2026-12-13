@@ -1,7 +1,7 @@
 import { readFileSync, readdirSync } from 'node:fs'
 import { describe, expect, it } from 'vite-plus/test'
 
-import { caught, scoped } from '../src/device.ts'
+import { caught, pipeline, scoped } from '../src/device.ts'
 
 it('shaders can be validated without unrestricted storage pointer parameters (Firefox)', () => {
   const dir = new URL('../src/wgsl/', import.meta.url)
@@ -79,4 +79,33 @@ describe('caught: a card error of any kind, scoped or delivered uncaught, is an 
     expect(r.errors).toEqual([])
     expect(g.device.pushed).toEqual([])
   })
+})
+
+it('shares one checked shader across entry points and constants, retrying only what failed', async () => {
+  let count = 0, attempts = 0
+  const make = () => ({
+    ...deviceOf({}),
+    createShaderModule: () => {
+      const id = ++count
+      return { getCompilationInfo: async () => ({ messages: id === 1 ? [{ type: 'error', message: 'bad module' }] : [] }) }
+    },
+    createComputePipelineAsync: async () => {
+      if (++attempts === 1) throw new Error('bad pipeline')
+      return { attempts }
+    },
+  }) as unknown as GPUDevice
+  const d = make()
+  const first = pipeline(d, 'first', 'source', {}, 'a')
+  const other = pipeline(d, 'other', 'source', {}, 'b')
+  await expect(Promise.all([first, other])).rejects.toThrow(/bad module/)
+  expect([count, attempts]).toEqual([1, 0])
+  await expect(pipeline(d, 'retry', 'source', {}, 'a')).rejects.toThrow(/bad pipeline/)
+  const a = await pipeline(d, 'ok', 'source', {}, 'a')
+  expect(await pipeline(d, 'again', 'source', {}, 'a')).toBe(a)
+  expect(await pipeline(d, 'constant', 'source', { W: 1 }, 'a')).not.toBe(a)
+  expect(await pipeline(d, 'other', 'source', {}, 'b')).not.toBe(a)
+  expect([count, attempts]).toEqual([2, 4])
+  await pipeline(d, 'another source', 'new')
+  await pipeline(make(), 'another device', 'source')
+  expect([count, attempts]).toEqual([4, 6])
 })

@@ -6,6 +6,7 @@ import type { Weighted } from '../submit.ts'
 import type { Move, Plan } from './host.ts'
 import type { Repair } from '../source/host.ts'
 
+import { moduleOf } from '../device.ts'
 import { H, W } from '../host.ts'
 import { repairMatrix, UNIT } from '../source/host.ts'
 import arithmetic from '../wgsl/arithmetic.wgsl?raw'
@@ -106,13 +107,12 @@ const makePipelines = async (device: GPUDevice, source: Source): Promise<Pipelin
       ...[5, 6, 7, 8, 9, 10].map((binding) => ({ binding, visibility: 4, buffer: { type: 'storage' as const } })),
     ],
   })
+  const module = await moduleOf(device, 'render.wgsl', code)
+  const common = device.createPipelineLayout({ bindGroupLayouts: [layout] })
   const pipes = new Map<string, GPUComputePipeline>()
   const make = async (entry: string, constants: Record<string, number> = {}) => {
-    const module = device.createShaderModule({ label: 'render', code })
-    const messages = (await module.getCompilationInfo()).messages.filter((m) => m.type !== 'info')
-    if (messages.length) throw new Error(`render.wgsl: ${messages.map((m) => `${m.type} ${m.lineNum}:${m.linePos} ${m.message}`).join('; ')}`)
     const pipe = await device.createComputePipelineAsync({
-      label: entry, layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
+      label: entry, layout: common,
       compute: { module, entryPoint: entry.split(':')[0]!, constants: { REFERENCE: reference ? 1 : 0, ...constants } },
     })
     pipes.set(entry, pipe)
@@ -437,9 +437,7 @@ const canvasOn = async (g: Gpu, canvas: HTMLCanvasElement | OffscreenCanvas, col
   const configure = () => context.configure({ device, format, colorSpace, alphaMode: 'opaque' })
   configure()
   const code = live ? [arithmetic, renderWgsl, drawWgsl, liveWgsl].join('\n') : drawWgsl
-  const module = device.createShaderModule({ label: 'draw', code })
-  const messages = (await module.getCompilationInfo()).messages.filter((m) => m.type !== 'info')
-  if (messages.length) throw new Error(`draw.wgsl: ${messages.map((m) => `${m.lineNum}:${m.linePos} ${m.message}`).join('; ')}`)
+  const module = await moduleOf(device, 'draw.wgsl', code)
   const pipe = await device.createRenderPipelineAsync({
     layout: 'auto', vertex: { module, entryPoint: 'vertex' }, fragment: { module, entryPoint: live ? 'live' : 'fragment', targets: [{ format }] },
     primitive: { topology: 'triangle-list' },

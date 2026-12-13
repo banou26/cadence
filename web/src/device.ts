@@ -105,10 +105,43 @@ export const caught = async <T>(g: { device: Pick<GPUDevice, 'pushErrorScope' | 
 
 /** (wire2) The pipelines made on each device, by their code, entry point and constants: one set for a device's life
  * (the tab's own linking makes its cards again every shot). */
-const made = new WeakMap<GPUDevice, Map<string, Promise<GPUComputePipeline>>>()
+type Shader = {
+  module: Promise<GPUShaderModule>
+  entries: Map<string, Promise<GPUComputePipeline>>
+}
 
-/** A compute pipeline from WGSL, made once a device (the same code, entry point and constants give the same pipeline);
- * any error or warning of the compiler throws, with its line. */
+const sources = new WeakMap<GPUDevice, Map<string, Shader>>()
+
+const compile = async (device: GPUDevice, label: string, code: string) => {
+  const module = device.createShaderModule({ label, code })
+  const messages = (await module.getCompilationInfo()).messages.filter((m) => m.type !== 'info')
+  if (messages.length) {
+    throw new Error(`${label}: ${messages.map((m) => `${m.type} ${m.lineNum}:${m.linePos} ${m.message}`).join('; ')}`)
+  }
+  return module
+}
+
+/** Compile and check each source once on this device, even for concurrent entry points.
+ * A bad module can be retried. A failed pipeline only drops its own entry. */
+const shader = (device: GPUDevice, label: string, code: string) => {
+  let cache = sources.get(device)
+  if (!cache) {
+    cache = new Map()
+    sources.set(device, cache)
+  }
+  const known = cache.get(code)
+  if (known) return known
+  const module = compile(device, label, code)
+  const result: Shader = { module, entries: new Map() }
+  cache.set(code, result)
+  module.catch(() => cache.delete(code))
+  return result
+}
+
+/** The checked module for a render pipeline or a compute pipeline with an explicit layout. */
+export const moduleOf = (device: GPUDevice, label: string, code: string) => shader(device, label, code).module
+
+/** A compute pipeline per device, source, entry point and set of override constants. */
 export const pipeline = (
   device: GPUDevice,
   label: string,
@@ -116,25 +149,15 @@ export const pipeline = (
   constants: Record<string, number> = {},
   entryPoint = 'main',
 ): Promise<GPUComputePipeline> => {
-  if (!made.has(device)) made.set(device, new Map())
-  const key = `${entryPoint} ${JSON.stringify(constants)} ${code}`
-  const kept = made.get(device)!
-  if (!kept.has(key)) {
-    const p = makePipeline(device, label, code, constants, entryPoint)
-    p.catch(() => kept.delete(key))
-    kept.set(key, p)
-  }
-  return kept.get(key)!
-}
-
-const makePipeline = async (device: GPUDevice, label: string, code: string, constants: Record<string, number>, entryPoint: string) => {
-  const module = device.createShaderModule({ label, code })
-  const messages = (await module.getCompilationInfo()).messages.filter((m) => m.type !== 'info')
-  if (messages.length) {
-    throw new Error(`${label}: ${messages.map((m) => `${m.type} ${m.lineNum}:${m.linePos} ${m.message}`).join('; ')}`)
-  }
-  return scoped(device, label, () =>
-    device.createComputePipelineAsync({ label, layout: 'auto', compute: { module, entryPoint, constants } }))
+  const { module, entries } = shader(device, label, code)
+  const key = `${entryPoint} ${JSON.stringify(constants)}`
+  const known = entries.get(key)
+  if (known) return known
+  const result = module.then((m) => scoped(device, label, () =>
+    device.createComputePipelineAsync({ label, layout: 'auto', compute: { module: m, entryPoint, constants } })))
+  entries.set(key, result)
+  result.catch(() => entries.delete(key))
+  return result
 }
 
 /** A bind group whose binding i is resources[i]; a hole is a binding the entry point does not use. */

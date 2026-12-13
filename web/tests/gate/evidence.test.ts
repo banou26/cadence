@@ -66,7 +66,30 @@ const CARDS = {
 } as const
 // a cold first shot with one other track, then warm shots with none, one and three
 const SHOTS = [1, 0, 1, 3]
-const before = (name: keyof typeof CARDS) => readFileSync(new URL(`./calls/evidence-${name}.txt`, import.meta.url), 'utf8').trimEnd().split('\n')
+// The recordings predate shared modules. Fold only repeated compilations with the same source hash
+// in the recorded trace. Keep every pipeline and compare the new device's calls unchanged.
+const before = (name: keyof typeof CARDS) => {
+  const lines = readFileSync(new URL(`./calls/evidence-${name}.txt`, import.meta.url), 'utf8').trimEnd().split('\n')
+  const modules = new Map<string, string>(), ids = new Map<string, string>()
+  const calls: string[] = []
+  let next = 1
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!
+    const m = /^createShaderModule (#\d+) .+ ([0-9a-f]{8})$/.exec(line)
+    if (m) {
+      const id = m[1]!, hash = m[2]!
+      const first = modules.get(hash)
+      if (first) {
+        expect(lines[++i]).toBe(`getCompilationInfo ${id}`)
+        ids.set(id, first)
+        continue
+      }
+      modules.set(hash, `#${next}`)
+    }
+    calls.push(line.replace(/#\d+/g, (id) => ids.get(id) ?? ids.set(id, `#${next++}`).get(id)!))
+  }
+  return calls
+}
 
 /** The calls that make the card's work and the reads, with nothing of how they are submitted, waited on or timed:
  * every object renamed by its first appearance here. Out: encoders and submits, the pace, waits and maps, the query

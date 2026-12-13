@@ -38,32 +38,80 @@ fn twiddle(k: u32) -> vec2f {
   return select(t, vec2f(t.x, -t.y), batch.inverse == 1u);
 }
 
-// the stages, on `line` as loaded (permuted)
+// Keep a product's real and imaginary sums separate from the next addition. In particular,
+// Metal can reassociate a sequence of ordinary additions when a butterfly is unrolled.
+fn complexSum(a: vec2f, b: vec2f, z: f32) -> vec2f {
+  return fma(vec2f(1.0 + z), a, b);
+}
+
+fn sumThree(a: vec2f, b: vec2f, c: vec2f, z: f32) -> vec2f {
+  return complexSum(complexSum(a, b, z), c, z);
+}
+
+fn sumFive(a: vec2f, b: vec2f, c: vec2f, d: vec2f, e: vec2f, z: f32) -> vec2f {
+  return complexSum(complexSum(sumThree(a, b, c, z), d, z), e, z);
+}
+
+// Each stage uses a fixed radix so its inputs stay in registers. At a butterfly of width p,
+// rest is N / (p * m) and g = group * m + j. Its first input is group * p * m + j.
 fn transform(li: u32) {
   let z = batch.zero;
+  let w0 = twiddle(0u);
   var rest = N;
   var m = 1u;
-  for (var stage = 0u; stage < 16u && rest > 1u; stage++) {
-    var p = 5u;
-    if (rest % 2u == 0u) { p = 2u; } else if (rest % 3u == 0u) { p = 3u; }
-    rest = rest / p;
-    let block = m * p;
-    let step = N / block;
-    for (var g = li; g < N / p; g += LANES) {
-      let at = (g / m) * block + (g % m);
-      let j = g % m;
-      var t: array<vec2f, 5>;
-      for (var q = 0u; q < p; q++) { t[q] = cmul(line[at + q * m], twiddle((q * j * step) % N), z); }
-      var out: array<vec2f, 5>;
-      for (var r = 0u; r < p; r++) {
-        var acc = t[0];
-        for (var q = 1u; q < p; q++) { acc = acc + cmul(t[q], twiddle(((q * r) % p) * (N / p)), z); }
-        out[r] = acc;
-      }
-      for (var r = 0u; r < p; r++) { line[at + r * m] = out[r]; }
+  while (rest > 1u && rest % 2u == 0u) {
+    rest /= 2u;
+    let w1 = twiddle(N / 2u);
+    for (var g = li; g < N / 2u; g += LANES) {
+      let j = g & (m - 1u);
+      let at = 2u * g - j;
+      let a = cmul(line[at], w0, z);
+      let b = cmul(line[at + m], twiddle(j * rest), z);
+      line[at] = complexSum(a, cmul(b, w0, z), z);
+      line[at + m] = complexSum(a, cmul(b, w1, z), z);
     }
     workgroupBarrier();
-    m = block;
+    m *= 2u;
+  }
+  while (rest > 1u && rest % 3u == 0u) {
+    rest /= 3u;
+    let w1 = twiddle(N / 3u);
+    let w2 = twiddle(2u * (N / 3u));
+    for (var g = li; g < N / 3u; g += LANES) {
+      let j = g % m;
+      let at = 3u * g - 2u * j;
+      let a = cmul(line[at], w0, z);
+      let b = cmul(line[at + m], twiddle(j * rest), z);
+      let c = cmul(line[at + 2u * m], twiddle(2u * j * rest), z);
+      line[at] = sumThree(a, cmul(b, w0, z), cmul(c, w0, z), z);
+      line[at + m] = sumThree(a, cmul(b, w1, z), cmul(c, w2, z), z);
+      line[at + 2u * m] = sumThree(a, cmul(b, w2, z), cmul(c, w1, z), z);
+    }
+    workgroupBarrier();
+    m *= 3u;
+  }
+  while (rest > 1u) {
+    rest /= 5u;
+    let w1 = twiddle(N / 5u);
+    let w2 = twiddle(2u * (N / 5u));
+    let w3 = twiddle(3u * (N / 5u));
+    let w4 = twiddle(4u * (N / 5u));
+    for (var g = li; g < N / 5u; g += LANES) {
+      let j = g % m;
+      let at = 5u * g - 4u * j;
+      let a = cmul(line[at], w0, z);
+      let b = cmul(line[at + m], twiddle(j * rest), z);
+      let c = cmul(line[at + 2u * m], twiddle(2u * j * rest), z);
+      let d = cmul(line[at + 3u * m], twiddle(3u * j * rest), z);
+      let e = cmul(line[at + 4u * m], twiddle(4u * j * rest), z);
+      line[at] = sumFive(a, cmul(b, w0, z), cmul(c, w0, z), cmul(d, w0, z), cmul(e, w0, z), z);
+      line[at + m] = sumFive(a, cmul(b, w1, z), cmul(c, w2, z), cmul(d, w3, z), cmul(e, w4, z), z);
+      line[at + 2u * m] = sumFive(a, cmul(b, w2, z), cmul(c, w4, z), cmul(d, w1, z), cmul(e, w3, z), z);
+      line[at + 3u * m] = sumFive(a, cmul(b, w3, z), cmul(c, w1, z), cmul(d, w4, z), cmul(e, w2, z), z);
+      line[at + 4u * m] = sumFive(a, cmul(b, w4, z), cmul(c, w3, z), cmul(d, w2, z), cmul(e, w1, z), z);
+    }
+    workgroupBarrier();
+    m *= 5u;
   }
 }
 

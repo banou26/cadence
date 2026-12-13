@@ -37,12 +37,14 @@ describe.for(['default', 'low-power'] as const)('the seeds on %s', (power) => {
     }
   })
 
-  it('the transform of every length against one in doubles', async () => {
+  it('the transform of every length matches rounded butterflies and agrees with a direct DFT', async () => {
     const answer = await call(page, 'fftLines', [power], 120_000)
     writeResult(`seeds-fft-${power}.json`, answer)
     expect(answer.uncaptured).toEqual([])
     expect(answer.rows.length).toBe(6)
     for (const r of answer.rows) {
+      expect(r.forwardDifferent, `forward rounding ${r.n}`).toBe(0)
+      expect(r.inverseDifferent, `inverse rounding ${r.n}`).toBe(0)
       expect(r.forward, `forward ${r.n}`).toBeLessThan(1.5e-6)
       expect(r.roundTrip, `round trip ${r.n}`).toBeLessThan(3e-6)
     }

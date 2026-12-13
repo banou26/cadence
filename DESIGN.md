@@ -919,6 +919,11 @@ detector or the gate. All real pictures still need two agreeing reads and a pict
 flushing the decoder is refused. The first and last drawing divide their actual presentation interval
 among their measured outputs, including a final hold.
 
+The Fourier transforms used for cuts and motion search factor each line into stages of radix 2, then 3,
+then 5. Each complex product rounds the four real products separately to float32. Each output of a
+butterfly adds its terms in input order with a float32 rounding after every addition. The direct DFT
+in doubles checks accuracy. A separate float32 calculation checks the order in both directions.
+
 The scanner reads the original colour planes, checks cuts and accumulates a single shot of half precision
 luma. It releases that luma before linking in float32 and releases the linking buffers before judging the
 outputs. The order also checks the parts of another track where it moves and where the lead is at rest.

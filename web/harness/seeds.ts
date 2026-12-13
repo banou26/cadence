@@ -9,7 +9,7 @@ import { pacer, stamps } from '../src/pace.ts'
 import { alignOn, jobData, sixOfJob } from '../src/seeds/align.ts'
 import { best, IDENTITY_MATRIX, matrixOf, SCALES, seedsOf, shift, WINDOWS } from '../src/seeds/host.ts'
 import { seedsOn } from '../src/seeds/index.ts'
-import { PLACES, SHAPES, transformOn } from '../src/seeds/transform.ts'
+import { permutation, PLACES, radices, SHAPES, transformOn, twiddles } from '../src/seeds/transform.ts'
 import { scout } from '../src/scout/index.ts'
 import type { Scouted } from '../src/scout/index.ts'
 import { submitter, tally as newTally } from '../src/submit.ts'
@@ -148,8 +148,47 @@ const dft = (re: Float64Array, im: Float64Array, inverse: boolean) => {
   return [or, oi] as const
 }
 
-/** Step 3: each of the six lengths on random lines against a transform in doubles: the forward error over the largest
- * bin, and the round trip (forward, inverse, over n) against the line. */
+// A double-precision DFT checks the transform, but misses a reordered sum in a butterfly.
+// Compare each pass separately to the specified float32 operations on exactly the same input.
+const differentBins = (input: Float32Array, actual: Float32Array, n: number, inverse: boolean) => {
+  type Complex = [number, number]
+  const perm = permutation(n), tw = twiddles(n)
+  const multiply = ([x, y]: Complex, k: number): Complex => {
+    const r = tw[2 * k]!, i = inverse ? -tw[2 * k + 1]! : tw[2 * k + 1]!
+    return [f32(f32(x * r) - f32(y * i)), f32(f32(x * i) + f32(y * r))]
+  }
+  let different = 0
+  for (let base = 0; base < input.length; base += 2 * n) {
+    const line = Array.from(perm, (j): Complex => [input[base + 2 * j]!, input[base + 2 * j + 1]!])
+    let m = 1
+    for (const p of radices(n)) {
+      const step = n / (m * p)
+      for (let block = 0; block < n; block += m * p) {
+        for (let j = 0; j < m; j++) {
+          const at = block + j
+          const t = Array.from({ length: p }, (_, q) => multiply(line[at + q * m]!, q * j * step))
+          for (let r = 0; r < p; r++) {
+            let [x, y] = t[0]!
+            for (let q = 1; q < p; q++) {
+              const [a, b] = multiply(t[q]!, (r * q % p) * (n / p))
+              x = f32(x + a)
+              y = f32(y + b)
+            }
+            line[at + r * m] = [x, y]
+          }
+        }
+      }
+      m *= p
+    }
+    line.forEach(([x, y], i) => {
+      if (x !== actual[base + 2 * i] || y !== actual[base + 2 * i + 1]) different++
+    })
+  }
+  return different
+}
+
+/** Compare each line in both directions with the float32 transform, the forward result with a
+ * direct DFT in doubles, and the round trip with the input. */
 export const fftLines = async (power: Power, count = 4) => {
   const { g, t } = await engine(power)
   const { device } = g
@@ -176,7 +215,8 @@ export const fftLines = async (power: Power, count = 4) => {
           roundTrip = Math.max(roundTrip, Math.hypot(back[2 * (l * n + k)]! / n - re[k]!, back[2 * (l * n + k) + 1]! / n - im[k]!))
         }
       }
-      rows.push({ n, forward: forwardError / largest, roundTrip })
+      rows.push({ n, forward: forwardError / largest, roundTrip,
+        forwardDifferent: differentBins(data, forward, n, false), inverseDifferent: differentBins(forward, back, n, true) })
     }
     return { power, info: g.info, rows, uncaptured: [...g.uncaptured] }
   })

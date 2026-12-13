@@ -6574,3 +6574,17 @@ controls. All 120 pictures arrived in each. WebCodecs H.264 finished checking at
 portable H.264 at 8.219 and 10-bit HEVC at 9.327. The page transferred 112, 111 and 115 pictures
 respectively, all inside the pan. The video reported one dropped frame in the first run and zero in
 the other two, out of 365 in each at the time of the measurement.
+
+**Fourier transform on the Apple GPU.** In Mac Chrome 151 the original transform agreed with a
+direct DFT in doubles to within its existing tolerance. An independent float32 calculation on six
+random lines of each of the six lengths found differences in 11,095 of 15,750 complex bins forward
+and 10,749 inverse. The inverse comparison starts from the GPU's own forward output. Unrolling
+the butterflies alone still changed rounding. With a separate butterfly for each radix and each
+complex addition rounded explicitly, the two counts fell to zero in Chrome and WebKit 26.5. Both
+also matched the independent calculation on 128 lines per length including length 256, across
+1,475,072 scalar results in total per browser.
+
+On the same 15 shots of Yani Neko, frames 240 through 1298, the GPU timestamps in two live Chrome
+runs summed to 3,847 and 636 ms for the row transforms of the scale search and 1,831 and 629 ms
+for the columns. All timed scout passes together took 20,231 and 13,280 ms. The measurements
+exclude the opening pan so pipeline compilation weighs less. They describe these two plays.

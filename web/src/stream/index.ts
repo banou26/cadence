@@ -71,6 +71,21 @@ const checkedMode = (input: CadenceMode): CadenceMode => {
 const sameMode = (a: CadenceMode, b: CadenceMode) => a === b ||
   (typeof a === 'object' && typeof b === 'object' && keys.every((key) => a[key] === b[key]))
 
+const probeSurface = (video: HTMLVideoElement, worker: Worker, time: number) => {
+  let frame: VideoFrame | undefined
+  try {
+    frame = new VideoFrame(video)
+    const pts = frame.timestamp / 1e6
+    if (!Number.isFinite(pts) || Math.abs(pts - time) > 0.0011) return false
+    worker.postMessage({ type: 'surface', frame, time } satisfies Input, [frame])
+    return true
+  } catch {
+    return false
+  } finally {
+    frame?.close()
+  }
+}
+
 /** Analyse the player's remuxed video as it arrives. The worker and optional decoder are the only assets.
  * The host keeps its media clock and source. No analysis is loaded from storage. */
 export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, mode: initial = 'auto' }: CadenceOptions): Cadence => {
@@ -144,7 +159,8 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
   const clock = () => {
     ticked = performance.now()
     send({ type: 'clock', epoch, time: video.currentTime, playing: playing(), rate: video.playbackRate, mode,
-      revision, colour: canObserve ? colour : 'bt709', background: background(), ended: video.ended })
+      revision, colour: canObserve ? colour : 'bt709', measuringColour: canObserve && match?.waiting(),
+      background: background(), ended: video.ended })
   }
   let canObserve = typeof video.requestVideoFrameCallback === 'function'
   const observe = () => {
@@ -360,12 +376,15 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
       }
       if (m.type === 'swatch') {
         if (!colour && canObserve) {
-          match ??= matchVideo(video, (c) => { colour = c; clock() })
+          match ??= matchVideo(video, (c) => { colour = c; clock() }, (time) => probeSurface(video, w, time))
+          const waiting = match.waiting()
           match.add(m)
+          if (!waiting && match.waiting()) clock()
           observe()
         }
         return
       }
+      if (m.type === 'surface') { match?.surface(m.time, m.grid); return }
       if (m.type === 'origin') { zero = m.time; return }
       if (m.type === 'received') { pending -= m.bytes; return }
       if (m.type === 'original') { fallback(m.reason); return }

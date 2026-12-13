@@ -320,6 +320,30 @@ it('joins a playing final pan on an unheld whole source instant after preparing 
   expect(frames()[0]!.epoch).toBe(1)
 })
 
+it('primes a pan but waits for a pending colour measurement before its first draw', async () => {
+  const { handle, frames } = setup()
+  handle({ ...clock(1, 0.02), measuringColour: true })
+  handle(fragment(0, 73))
+  await vi.waitFor(() => expect(mock.prime).toHaveBeenCalledOnce())
+  expect(frames()).toHaveLength(0)
+  expect(mock.draw).not.toHaveBeenCalled()
+  handle({ ...clock(1, 0.25), colour: 'bt709-srgb' })
+  await vi.waitFor(() => expect(frames().length).toBeGreaterThan(0))
+  expect(mock.draw.mock.calls.every(([, colour]) => colour === 'bt709-srgb')).toBe(true)
+  expect(frames()[0]!.to).toBeGreaterThan(0.25)
+})
+
+it('bounds the wait for the first colour decision even if the browser stops reporting frames', async () => {
+  const { handle } = setup()
+  handle({ ...clock(1, 0), measuringColour: true })
+  handle(fragment(0, 73))
+  await vi.waitFor(() => expect(mock.begin).toHaveBeenCalledOnce())
+  expect(mock.draw).not.toHaveBeenCalled()
+  handle({ ...clock(1, 0.81), measuringColour: true })
+  await vi.waitFor(() => expect(mock.draw).toHaveBeenCalled())
+  expect(mock.draw.mock.calls[0]![1]).toBe('bt709')
+})
+
 it('holds the display colour constant across an uninterrupted pan', async () => {
   const { handle } = setup()
   handle({ ...clock(1, 0), colour: 'bt601' })

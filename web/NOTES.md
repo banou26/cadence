@@ -6685,3 +6685,38 @@ against at least 1.62 at either quarter-pixel offset. Firefox reported zero drop
 The limit of eight pixel comparisons now applies to each pan between interruptions. The
 sixth selected pan in a 190 s Firefox run of Yani Neko at normal speed had no transfers with
 a shared limit. With the per-shot limit 157 of its 178 unheld pictures reached the canvas.
+
+**Matching brightness on the Mac.** The earlier row test read the video into a 2D canvas.
+On Mac Chrome 151 that reading agreed with the overlay within 0.01 RGB levels on a synthetic
+pan, yet the video on the screen differed by 9.67. Pausing on the first transfer with a
+matching timestamp allowed a screenshot of the original and overlay side by side, both
+1920 by 1080. For the measurements below, compare their centre 1,720 pixels on row 536.
+Report the mean absolute difference over all three channels. Capturing a screenshot changes
+the timing, so these runs supply no performance measurements.
+
+Tests used a grid of 2,304 patches, including 512 neutral patches, encoded as H.264 and
+8-bit and 10-bit HEVC, each with and without explicit BT.709 tags. For screen comparisons
+exclude grid row 28 where the controls cover the video. In accelerated Chrome, sending
+the video frame to the worker and copying it to an RGBA8 texture reproduced the brighter
+tones on screen. WebKit 26.5 showed them in the 2D reading. Neither read showed them in
+Chrome with hardware video decoding disabled. In Linux Chrome the two reads agreed with
+one another and the existing BT.601 conversion still won on all six files.
+
+The display pass can now raise the BT.709 codes to the power 1.96 and apply the sRGB
+encoding function. The reading needs at least twelve clear matches, at least half the
+sampled positions and at least four times as many votes as the unmodified alternatives.
+When the browser also drops the two low bits, the measured offsets for those bits apply
+before the transfer. Each change needs two agreeing pictures. Greys alone can establish
+the transfer curve but cannot choose a matrix. At most two such pictures count towards
+the eight attempts. The first samples come two source frames apart so a short clip can
+finish the comparison before the scanner releases its device.
+
+On the synthetic H.264 pan at 17.017 s, the screen difference fell from 9.674 to 0.212
+in accelerated Chrome and from 9.049 to 0.682 in WebKit. Software Chrome kept the original
+conversion at 0.092. On Yani Neko at 5.505 s, accelerated Chrome went from 9.116 to 0.788.
+On a 10-bit HEVC pan at 12.095 s its low-bit correction brought the remaining 1.162 down
+to 0.343. WebKit kept the low bits and measured 0.323 at 12.012 s.
+
+The worker returns a 64 by 36 grid, leaving the comparison code in the page. Sharing that
+code between both JavaScript entry points caused the bundler to emit a third script that a
+consumer copying just the worker would miss. The package build now rejects that split.

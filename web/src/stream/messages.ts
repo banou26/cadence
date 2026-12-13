@@ -1,8 +1,11 @@
 /** The conversion performed by the host's actual video surface. The measurements and the gate always use
  * the original planes and the reference matrix. This choice affects only the final display pass. */
-export type DisplayColour = 'bt709' | 'bt601' | 'bt601-truncated'
+export type DisplayColour = 'bt709' | 'bt601' | 'bt601-truncated' | 'bt709-srgb' | 'bt709-srgb-truncated'
 
-export type Swatch = { type: 'swatch', time: number, depth: 8 | 10, width: number, height: number, codes: Uint16Array<ArrayBuffer> }
+export type Swatch = {
+  type: 'swatch', time: number, depth: 8 | 10, width: number, height: number,
+  codes: Uint16Array<ArrayBuffer>, neutral?: boolean,
+}
 
 /** The parts of @banou/media-player's PlaybackOutput used by Cadence. Buffers always belong to the caller. */
 export type PlaybackOutput =
@@ -39,12 +42,13 @@ export type CadencePlan = Readonly<{ start: number, end: number, outputs: number
 
 export type Clock = {
   type: 'clock', epoch: number, time: number, playing: boolean, rate: number, mode: CadenceMode,
-  colour?: DisplayColour, revision: number, background?: boolean, ended?: boolean,
+  colour?: DisplayColour, measuringColour?: boolean, revision: number, background?: boolean, ended?: boolean,
 }
 export type Input =
   | { type: 'start', init: ArrayBuffer, pts: number, from: number, zero?: number, decoderUrl?: string }
   | { type: 'fragment', data: ArrayBuffer }
   | { type: 'end' }
+  | { type: 'surface', time: number, frame: VideoFrame }
   | Clock
 
 /** Only a boundary between consecutive checked drawings may use the video's presentation report. */
@@ -58,4 +62,5 @@ export type Picture = {
   join: { shot: number, pts: number | null, cut?: number }
 }
 export type Output = CadenceEvent | Picture | Swatch | { type: 'received', bytes: number } | { type: 'origin', time: number }
+  | { type: 'surface', time: number, grid?: Uint8ClampedArray<ArrayBuffer> }
   | { type: 'plans', revision: number, plans: CadencePlan[] }

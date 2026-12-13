@@ -14,7 +14,7 @@ import { measureOn } from './measure.ts'
 import { videoSamples, videoTrack } from './mp4.ts'
 import { paintOn } from './paint.ts'
 import { selectShot } from './selection.ts'
-import { swatchOf } from './swatches.ts'
+import { surfaceGrid, swatchOf } from './swatches.ts'
 import { append, feedOf, frameOffset, intervalOf, ready, scanEnd, timeAt, windowOf } from './window.ts'
 
 type Painter = Awaited<ReturnType<typeof paintOn>>
@@ -23,7 +23,7 @@ type Plan = {
   selected?: Shot, revision?: number, pixels?: Retained, sent?: number,
 }
 type Current = {
-  plan: Plan, epoch: number, k: number, join: boolean, colour?: DisplayColour,
+  plan: Plan, epoch: number, k: number, join: boolean, colour?: DisplayColour, colourBy?: number,
   source: NonNullable<Awaited<ReturnType<Painter['begin']>>>,
 }
 
@@ -85,7 +85,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
   let analyst: Awaited<ReturnType<typeof measureOn>> | undefined
   let scanning: Gpu | undefined
   let display: Gpu | undefined
-  let sampleAt = 0
+  let sampleAt = 0, samples = 0
   let ahead: ReturnType<typeof decodeAhead> | undefined
   let painter: Painter | undefined
   let current: Current | undefined
@@ -204,6 +204,12 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
           current.k = firstWhole(s, shot, clock.time + 0.08 * clock.rate)
         }
       }
+      // A short clip can start inside a checked pan. Give two samples a chance to agree
+      // before committing to its colour. Only the overlay waits, for at most 0.8 media seconds.
+      if (!current.colour && !clock.colour && clock.measuringColour) {
+        current.colourBy ??= clock.time + 0.8
+        if (clock.time < current.colourBy) return
+      }
       while (current.k < shot.first + shot.outputs && !closed && clock.epoch === epoch) {
         const k = current.k
         const slot = intervalOf(s, k)
@@ -275,7 +281,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         yield: () => hidden?.promise ?? urgent,
         sample: (time, bytes) => {
           if (closed || clock.colour || time < sampleAt || time < clock.time + 0.1) return
-          sampleAt = time + 0.35
+          sampleAt = time + (samples++ < 6 ? 0.075 : 0.35)
           const sample = swatchOf(time, bytes, s.track.depth ?? 8)
           if (sample) post(sample, [sample.codes.buffer])
         },
@@ -311,6 +317,14 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     else if (!closed && !hidden) ahead?.advance(next)
   })
   const handle = (message: Input) => {
+    if (message.type === 'surface') {
+      const { frame, time } = message
+      if (closed) { frame.close(); return }
+      void surfaceGrid(scanning?.device ?? display?.device, frame).then((grid) => {
+        if (!closed) post({ type: 'surface', time, grid }, grid ? [grid.buffer] : [])
+      })
+      return
+    }
     if (closed) return
     try {
       if (message.type === 'start') {

@@ -71,7 +71,8 @@ describe('the frames for a checked output', () => {
     d.show({} as GPUBuffer)
     configured = false
     d.show({} as GPUBuffer)
-    d.show({} as GPUBuffer)
+    d.show({} as GPUBuffer, 0, 0, 'bt709-srgb')
+    expect(device.queue.writeBuffer.mock.calls.map((x) => x[2][4])).toEqual([0, 0, 3])
     expect(context.configure).toHaveBeenCalledTimes(2)
     expect(pass.draw).toHaveBeenCalledTimes(3)
     d.unconfigure()

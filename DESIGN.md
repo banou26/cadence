@@ -963,10 +963,18 @@ A different adjacent surface timestamp, an unreadable surface or an uncertain ma
 original visible. Limit the pixel comparison to eight attempts per shot between interruptions.
 No lookahead may override a cut or a hold.
 
-The last pass can match the video element's displayed colour. On a small grid, flat coloured samples from
-the decoder are compared with the video at the corresponding presentation time. Two agreeing pictures
-are required to change the matrix. A shot already being drawn keeps the same matrix. The scanner, the
-checks and the render's source pixels always use the unmodified reference conversion.
+The last pass can match the video element's colour matrix, transfer curve and handling of the
+low bits of ten-bit video. Compare flat samples from the decoder with a 64 by 36 grid from the
+same presentation time. A range of greys can establish the transfer curve alone. The surface
+may apply a transfer that a 2D canvas omits. If the first reading is inconclusive or indicates
+ordinary BT.709, the worker can check the grid again on a GPU copy of the same video frame.
+Two agreeing pictures are required to change the conversion. This also applies independently
+to the low bits. No browser or device name selects a correction.
+
+Keep at most 256 source swatches, one pending surface comparison and eight comparisons per run.
+Give an outstanding measurement up to 0.8 media seconds at the start of a pan. The player keeps
+showing the original while waiting. A pan already being drawn keeps the same conversion. The
+scanner, the checks and the render's source pixels always use the unmodified reference conversion.
 
 For zooms the browser computes the eight normalized Lanczos weights as cubics in 1,024 intervals.
 Their coefficients are generated once from the filter alone. Reduce the sinc arguments about the

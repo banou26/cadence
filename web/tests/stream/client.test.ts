@@ -644,6 +644,46 @@ describe('Cadence attached to a host player', () => {
     r.c.destroy()
   })
 
+  it('transfers only a time-matched video frame and ignores late colour replies after a seek', () => {
+    const r = rig()
+    let frameTime = 1
+    const close = vi.fn()
+    const grid = (values: number[]) => Uint8ClampedArray.from({ length: 48 }, (_, i) => values[i % 4]!)
+    const codes = Uint16Array.from(Array.from({ length: 12 }, (_, i) => [i, 130, 88, 168]).flat())
+    vi.stubGlobal('OffscreenCanvas', function () {
+      return { getContext: () => ({ drawImage: vi.fn(), getImageData: () => ({ data: grid([204, 120, 48, 255]) }) }) }
+    })
+    vi.stubGlobal('VideoFrame', function () { return { timestamp: frameTime * 1e6, close } })
+    r.start()
+    const sample = (time: number) => {
+      r.workers.at(-1)!.onmessage({ data: { type: 'swatch', time, depth: 8, width: 12, height: 1, codes } })
+      expect(r.present(time, time * 1000)).toBe(true)
+    }
+    const answer = (time: number, run: number) => r.workers[run]!.onmessage({ data: {
+      type: 'surface', time, grid: grid([210, 131, 55, 255]),
+    } })
+    sample(1)
+    const first = r.workers[0]!.postMessage.mock.calls.at(-1)!
+    expect(first[0]).toMatchObject({ type: 'surface', time: 1 })
+    expect(first[1]).toEqual([first[0].frame])
+    r.c.onOutput({ type: 'run', from: 20, pts: -10 })
+    sample(20)
+    expect(r.inputs().some((m) => m.type === 'surface')).toBe(false)
+    frameTime = 21
+    sample(21)
+    answer(1, 0)
+    answer(21, 1)
+    expect(r.c.stats().displayColour).toBeUndefined()
+    frameTime = 22
+    sample(22)
+    answer(22, 1)
+    expect(close).toHaveBeenCalledTimes(4)
+    expect(r.c.stats().displayColour).toBe('bt709-srgb')
+    expect(r.inputs().at(-1)).toMatchObject({ type: 'clock', colour: 'bt709-srgb' })
+    expect(r.events).toEqual([])
+    r.c.destroy()
+  })
+
   it('fails open without WebGPU and after a worker error', () => {
     const a = rig(false)
     a.start()

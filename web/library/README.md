@@ -163,15 +163,21 @@ pictures and pictures passed over while matching a late start, and `discarded` c
 such as a seek. The browser's compositor and display can
 still skip a refresh. Use `video.getVideoPlaybackQuality()` separately for the source video's dropped frames.
 
-To match the overlay to the host player, Cadence can sample up to eight 64 by 36 images from the playing
-video per run. Only matching presentation times are compared. The samples stay in memory and are discarded
-after comparison. `displayColour` reports the selected display conversion (`bt709`, `bt601` or
-`bt601-truncated`) once available. The default is BT.709. The motion checks always use the source planes.
+Cadence can sample a 64 by 36 grid on up to eight video frames per run to match the host's colours.
+If the browser's 2D canvas misses a brightness change, the worker can measure a GPU copy at the
+same presentation time. At most one such frame is in flight. All samples stay local. The video
+continues playing while the first comparison finishes. The overlay can wait up to 0.8 seconds of
+video time for a result, then keeps one conversion throughout the pan.
+
+`displayColour` reports `bt709`, `bt601`, `bt601-truncated`, `bt709-srgb` or `bt709-srgb-truncated`
+once available. The default is BT.709. The `srgb` variants match a measured brightness curve.
+The `truncated` variants compensate for a player dropping the low bits of ten-bit video.
+These adjustments affect display only. The motion checks always use the original source planes.
 
 When entering mid-pan, the surface timestamp usually identifies the drawing. If that timestamp lags
 by more than a frame and a half, Cadence needs both a matching presentation timestamp and matching
 pixels. It can compare a 160 by 90 grid from the video and the checked picture up to eight times
-after an interruption. These samples also stay local and are discarded immediately.
+per pan between interruptions. These samples also stay local and are discarded immediately.
 
 `onEvent` reports `ready` with the decoder, `shot` with the interval in seconds and default decision,
 or `original` with a fallback reason. A positive decision can refer to a future shot. For each shot

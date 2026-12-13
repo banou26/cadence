@@ -99,6 +99,8 @@ button:focus-visible, .checks :focus-visible { outline: 2px solid white; outline
   content: '';
 }
 .summary span.showing::before { background: var(--accent); }
+.shot-reason { margin-top: 6px; font-size: 14px; color: #d0d7d3; }
+.shot-reason span { font-variant-numeric: tabular-nums; color: var(--muted); }
 .summary span:last-child { text-align: right; overflow-wrap: anywhere; }
 .timeline { position: relative; height: 22px; border-radius: 4px; background: #24282b; overflow: hidden; margin: 14px 0 4px; }
 .timeline::after { position: absolute; left: 33.3333%; height: 100%; width: 2px; background: white; content: ''; }

@@ -21,7 +21,7 @@ const modes = {
   auto: 'Show the original picture whenever an individual frame fails a check.',
   strict: 'Keep the whole shot original if any frame fails a check.',
   original: 'Watch the original video while analysis continues in the background.',
-  custom: 'Choose what to show when each check flags a frame.',
+  custom: 'Keep interpolation applies only to checked camera moves. Shots with separate moving layers stay original.',
 }
 
 const timestamp = (t: number) => Math.floor(t / 60) + ':' + String(Math.floor(t % 60)).padStart(2, '0')
@@ -41,17 +41,20 @@ const originalReason = (shot: Decision) => {
   if (why === 'partial shot') return 'The player joined partway through this shot.'
   if (why === 'long shot') return 'This shot exceeds the 360-frame limit.'
   if (why === 'short' || why === 'one frame') return 'This shot is too short to measure motion.'
-  if (why.startsWith('layers')) return 'Different parts of the picture move independently.'
+  if (why.startsWith('layers')) {
+    const share = why.match(/(\d+(?:\.\d+)?)% of the frame (holds still|moves on a track of its own)/)
+    const motion = share ? `${share[1]}% of the picture ${share[2]}.` : 'Different parts of the picture move independently.'
+    return `${motion} Cadence leaves layered shots original in every mode.`
+  }
   if (why.startsWith('within ')) return 'Motion is too close to a decision threshold.'
   if (why.startsWith('refused')) return 'This shot did not pass the picture checks.'
   return 'No single camera move passed the motion checks.'
 }
 
-const Details = ({ trial }: { trial: Trial }) => {
+const shotDescription = (trial: Trial) => {
   const { video, cadence, shots, reason } = trial
   const stats = cadence.stats()
   const time = video.currentTime
-  const quality = video.getVideoPlaybackQuality?.()
   const current = shots.find((s) => s.start <= time && time < s.end)
   const plan = current && cadence.plans().find((p) => p.start === current.start)
   const last = shots.at(-1)
@@ -70,10 +73,16 @@ const Details = ({ trial }: { trial: Trial }) => {
     }
     return current ? originalReason(current) : 'Cadence needs a complete shot to make a decision. Pausing lets the checks catch up.'
   }
+  return { current, last, description: describe() }
+}
+
+const Details = ({ trial, current, last, description }: { trial: Trial } & ReturnType<typeof shotDescription>) => {
+  const stats = trial.cadence.stats()
+  const quality = trial.video.getVideoPlaybackQuality?.()
   return (
     <details className="details">
       <summary>Playback details</summary>
-      <p>{describe()}</p>
+      <p>{current && !trial.reason ? 'Auto decision · ' + current.reason : description}</p>
       <dl>
         <div><dt>Last shot checked to</dt><dd>{last ? timestamp(last.end) : 'Pending'}</dd></div>
         <div><dt>Frames received</dt><dd>{stats.received.toLocaleString()}</dd></div>
@@ -95,23 +104,29 @@ const Activity = ({ trial }: { trial: Trial }) => {
     return () => { clearInterval(timer); visibility.disconnect() }
   }, [trial])
   const { video, cadence, decoder, reason, shots } = trial
+  const decision = shotDescription(trial)
+  const { current, description } = decision
   const stats = cadence.stats()
   const left = video.currentTime - 15
   const visible = shots.filter((s) => s.end > left && s.start < left + 45)
   const plans = cadence.plans()
   const selected = new Set(plans.map((p) => p.start))
-  const jump = plans.map((p) => ({ start: p.start, at: Math.max(0, p.start - (decoder === 'WebAssembly' ? 3 : 1)) }))
+  const jump = plans.map((p) => ({ start: p.start, at: Math.max(0, p.start - 3) }))
     .filter((p) => inBuffer(video, p.at) && inBuffer(video, p.start))
   const previous = jump.findLast((p) => p.start < video.currentTime - 0.15)
   const next = jump.find((p) => p.at > video.currentTime + 0.15)
   const go = (at: number) => { if (inBuffer(video, at)) video.currentTime = at }
-  const note = reason ?? (decoder ? decoder + ' · Live analysis' : 'Waiting for buffered video')
+  const note = reason ?? (decoder ? `WebGPU analysis · ${decoder} decoder` : 'Waiting for buffered video')
   return (
     <section className="activity" aria-label="Live analysis">
       <div className="summary">
         <span className={stats.visible ? 'showing' : ''}>{stats.visible ? 'Cadence on screen' : 'Original on screen'}</span>
         <span>{note}</span>
       </div>
+      <p className="shot-reason">
+        {current && !reason && !video.seeking && !video.ended && <span>{timestamp(current.start)} to {timestamp(current.end)} · </span>}
+        {description}
+      </p>
       <div className="timeline" aria-hidden="true">
         {visible.map((s) => <i key={s.start} className={selected.has(s.start) ? 'approved' : ''}
           style={{ left: (s.start - left) / 45 * 100 + '%', width: (s.end - s.start) / 45 * 100 + '%' }} />)}
@@ -134,7 +149,7 @@ const Activity = ({ trial }: { trial: Trial }) => {
           </button>
         </div>
       </div>
-      <Details trial={trial} />
+      <Details trial={trial} {...decision} />
     </section>
   )
 }

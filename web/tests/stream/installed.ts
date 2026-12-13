@@ -78,9 +78,11 @@ const check = async (page: Page, origin: string, fallback: boolean) => {
     }
     await page.waitForFunction(() => (document.querySelector('video')?.currentTime ?? 0) > 17.4)
     await video.evaluate((v: HTMLVideoElement) => v.pause())
-    await details.getByText(/Selected shot/).waitFor({ timeout: 2500 })
+    const decision = page.locator('.shot-reason')
+    await decision.filter({ hasText: 'Selected shot' }).waitFor({ timeout: 2500 })
+    assert.match(await page.locator('.summary').innerText(), /WebGPU analysis · (WebAssembly|WebCodecs) decoder/)
     await page.getByRole('button', { name: 'Original', exact: true }).click()
-    await details.getByText(/Original mode/).waitFor({ timeout: 2500 })
+    await decision.filter({ hasText: 'Original mode' }).waitFor({ timeout: 2500 })
     await page.getByRole('button', { name: 'Custom', exact: true }).click()
     const checks = page.getByRole('region', { name: 'Frame checks' })
     assert.equal(await checks.getByRole('combobox').count(), 8)

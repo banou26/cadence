@@ -22,11 +22,13 @@ If the browser cannot identify the drawing this can mean waiting for the next sh
 ## Install the local build
 
 ```sh
-npm install ./banou-cadence-0.1.0-alpha.2.tgz
+npm install ./banou-cadence-0.1.0-alpha.3.tgz
 ```
 
-When upgrading from alpha.1, replace both the package and its worker.
-Linux Firefox 161 could exit during display setup with the worker from private trial 013.
+When upgrading from alpha.1 or alpha.2, replace both the package and its worker.
+Linux Firefox 161 could exit during display setup in trial 013. Trial 014 could show the previous
+drawing on entry to a pan at double speed. If the browser cannot confirm the drawing in time, alpha.3
+keeps the video visible and tries again at a later whole drawing.
 
 The package contains a browser ESM entry, TypeScript declarations and a bundled module worker. Serve the
 worker as a real JavaScript file on the page's origin, using HTTPS or localhost. In Vite, import it with

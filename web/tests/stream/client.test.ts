@@ -205,6 +205,80 @@ describe('Cadence attached to a host player', () => {
     r.c.destroy()
   })
 
+  it.for([0, 1, 1_201])('can confirm an old surface timestamp of %i only when both presentation and pixels agree', (stamp) => {
+    const r = rig()
+    const pixels = new Uint8ClampedArray(320 * 90 * 4)
+    for (let i = 0; i < pixels.length; i += 4) {
+      const v = i % 8 === 0 ? 60 : 130
+      pixels.set([v, v, v, 255], i)
+    }
+    const wrong = pixels.slice()
+    for (let i = 0; i < 20; i++) wrong[i * 4] = 180
+    const read = vi.fn(() => ({ data: pixels }))
+    read.mockReturnValueOnce({ data: wrong })
+    const draw = vi.fn()
+    vi.stubGlobal('OffscreenCanvas', function () { return { getContext: () => ({ drawImage: draw, getImageData: read }) } })
+    const close = vi.fn()
+    let timestamp = 0
+    vi.stubGlobal('VideoFrame', function () { return { timestamp, close } })
+    r.start()
+    const p = r.picture(1.004, 1.037, undefined, undefined, undefined, 0, 1)
+    r.tick(0.982, 10)
+    r.present(0.959, 14)
+    r.tick(0.985, 16)
+    r.present(1, 17)
+    r.tick(0.99, 61)
+    timestamp = 1_042_000
+    r.present(1, 62)
+    r.tick(0.992, 64)
+    expect(draw).not.toHaveBeenCalled()
+    timestamp = stamp
+    r.tick(0.995, 68)
+    expect(read).toHaveBeenCalledOnce()
+    expect(r.receive).not.toHaveBeenCalled()
+    r.tick(1.002, 77)
+    expect(r.receive).toHaveBeenCalledExactlyOnceWith(p)
+    expect(draw).toHaveBeenCalledTimes(4)
+    expect(close).toHaveBeenCalledTimes(6)
+    r.c.destroy()
+  })
+
+  it('never uses pixels to override the timestamp of an adjacent drawing or a future one', () => {
+    const r = rig()
+    const read = vi.fn()
+    vi.stubGlobal('OffscreenCanvas', function () { read() })
+    let timestamp = 959_000
+    vi.stubGlobal('VideoFrame', function () { return { timestamp, close: vi.fn() } })
+    r.start()
+    r.picture(1, 1.037, undefined, undefined, undefined, 0, 1)
+    for (const t of [959_000, 1_042_000, 2_000_000, -1, NaN]) {
+      timestamp = t
+      r.present(1, 30)
+      r.tick(1.01, 31)
+    }
+    expect(read).not.toHaveBeenCalled()
+    expect(r.receive).not.toHaveBeenCalled()
+    r.c.destroy()
+  })
+
+  it('limits colour reads on an untimed surface and rejects empty pictures', () => {
+    const r = rig()
+    const pixels = new Uint8ClampedArray(320 * 90 * 4).fill(255)
+    const read = vi.fn(() => ({ data: pixels }))
+    vi.stubGlobal('OffscreenCanvas', function () { return { getContext: () => ({ drawImage: vi.fn(), getImageData: read }) } })
+    vi.stubGlobal('VideoFrame', function () { return { timestamp: 0, close: vi.fn() } })
+    r.start()
+    for (let i = 0; i < 12; i++) {
+      const time = 1 + i / 12
+      r.picture(time, time + 0.03, undefined, undefined, undefined, 0, time)
+      r.present(time, 100 * i)
+      r.tick(time, 100 * i + 1)
+    }
+    expect(r.receive).not.toHaveBeenCalled()
+    expect(read).toHaveBeenCalledTimes(8)
+    r.c.destroy()
+  })
+
   it('distinguishes a visible pause from a hidden tab, native picture-in-picture and the end', () => {
     const r = rig()
     r.start()

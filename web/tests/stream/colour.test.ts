@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vite-plus/test'
-import { displayColour, matchVideo } from '../../src/stream/colour.ts'
+import { displayColour, matchVideo, sameDrawing } from '../../src/stream/colour.ts'
 import { swatchOf } from '../../src/stream/swatches.ts'
 
 afterEach(() => vi.unstubAllGlobals())
@@ -77,4 +77,31 @@ it('keeps the original matrix when the video surface cannot be read', () => {
   expect(() => match.present(1)).not.toThrow()
   expect(result).toHaveBeenCalledExactlyOnceWith('bt709')
   expect(match.waiting()).toBe(false)
+})
+
+it('confirms opaque drawings with small rounding differences but rejects widespread or local changes', () => {
+  const a = {} as VideoFrame, b = {} as ImageBitmap
+  const data = new Uint8ClampedArray(320 * 90 * 4)
+  const ctx = { imageSmoothingEnabled: true, drawImage: vi.fn(), getImageData: () => ({ data }) }
+  vi.stubGlobal('OffscreenCanvas', function () { return { getContext: () => ctx } })
+  const fill = (offset: number) => {
+    for (let i = 0; i < data.length; i += 4) {
+      const v = (i % 8 ? 100 : 40) + (i % 1280 >= 640 ? offset : 0)
+      data.set([v, v, v, 255], i)
+    }
+  }
+  fill(2)
+  expect(sameDrawing(a, b)).toBe(true)
+  expect(ctx.imageSmoothingEnabled).toBe(false)
+  expect(ctx.drawImage.mock.calls).toEqual([[a, 0, 0, 160, 90], [b, 160, 0, 160, 90]])
+  fill(3)
+  expect(sameDrawing(a, b)).toBe(false)
+  fill(0)
+  data[3] = 0
+  expect(sameDrawing(a, b)).toBe(false)
+  fill(0)
+  for (let i = 0; i < 14; i++) data[i * 4] = 120
+  expect(sameDrawing(a, b)).toBe(true)
+  data[14 * 4] = 120
+  expect(sameDrawing(a, b)).toBe(false)
 })

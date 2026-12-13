@@ -1,5 +1,5 @@
 import type { CadenceChecks, CadenceEvent, CadenceMode, CadencePlan, DisplayColour, Edge, Input, Output, Picture, PlaybackOutput } from './messages.js'
-import { matchVideo } from './colour.js'
+import { matchVideo, sameDrawing } from './colour.js'
 
 export type { CadenceAction, CadenceCheck, CadenceChecks, CadenceEvent, CadenceMode, CadencePlan, DisplayColour, PlaybackOutput } from './messages.js'
 
@@ -87,6 +87,7 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
   let from = 0, to = 0, ticked = -Infinity
   let lastTime = NaN, changedAt = 0, step = 0
   let joined: number | undefined
+  let comparisons = 0
   let request: number | undefined
   let frameRequest: number | undefined
   let presented: { pts: number, wall: number } | undefined
@@ -103,6 +104,7 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
     lastTime = NaN
     step = 0
     joined = undefined
+    comparisons = 0
     if (request !== undefined) cancelAnimationFrame(request)
     request = undefined
     if (frameRequest !== undefined) video.cancelVideoFrameCallback?.(frameRequest)
@@ -156,12 +158,21 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
   }
   // The video can already show the drawing after the one suggested by currentTime. Enter a
   // moving shot on a whole instant only when the video itself can confirm that exact drawing.
-  const onSurface = (pts: number) => {
+  const onSurface = (pts: number, image: ImageBitmap, wall: number) => {
     if (typeof VideoFrame !== 'function') return false
     let frame: VideoFrame | undefined
     try {
       frame = new VideoFrame(video)
-      return Math.abs(frame.timestamp / 1e6 - pts) <= 0.0011
+      const time = frame.timestamp / 1e6
+      if (Math.abs(time - pts) <= 0.0011) return true
+      // Never overrule the previous or next drawing. A timestamp older than the preceding
+      // drawing is unusable. Then require a fresh presentation AND the actual picture.
+      if (!(time >= 0 && time < pts - 3 * HALF_FRAME) || !presented || comparisons >= 8) return false
+      const age = wall - presented.wall
+      if (age < -1 || age * video.playbackRate > 1000 * HALF_FRAME ||
+        Math.abs(presented.pts - pts) > 0.0011 || video.currentTime > pts + HALF_FRAME) return false
+      comparisons++
+      return sameDrawing(frame, image)
     } catch {
       return false
     } finally {
@@ -209,7 +220,7 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
     const next = queue[0]
     const due = (p: Picture) => {
       const pts = entry(p)
-      if (pts != null) return raw >= pts - HALF_FRAME && onSurface(pts)
+      if (pts != null) return raw >= pts - HALF_FRAME && onSurface(pts, p.image, wall)
       return p.from <= time || matches(p, 'first')
     }
     if (next && raw >= next.notBefore && due(next)) {

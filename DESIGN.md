@@ -917,10 +917,13 @@ A plan needs complete gate readings for exactly the requested source interval an
 renderer receives the motion and individual holds. It never draws layered shots.
 
 Checks normally stop when playback reaches the shot. After the remuxer signals a true end, the final
-shot can finish checking during playback if at least a second remains. The player can join only at
-an unheld whole source instant when the timestamp of a frame taken directly from the video matches
-the checked drawing. No lookahead may override a cut or a hold. Missing or mismatched video timestamps
-leave the original visible.
+shot can finish checking during playback if at least a second remains. At any entry inside a checked
+pan, including after pause, seek or a mode change, join only on an unheld whole source instant. Match
+the timestamp of the video surface to the checked drawing. If the surface time predates even the
+preceding drawing by half a frame, require both a fresh compositor timestamp identifying this drawing
+and agreement between the surface itself and the checked picture. A different adjacent timestamp,
+an unreadable surface or an uncertain match keeps the original visible. No lookahead may override
+a cut or a hold.
 
 The last pass can match the video element's displayed colour. On a small grid, flat coloured samples from
 the decoder are compared with the video at the corresponding presentation time. Two agreeing pictures

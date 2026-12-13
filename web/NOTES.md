@@ -6493,3 +6493,24 @@ phase correlation under a Hann window gave a median step of (1.525, 0.003) px. T
 residual after a cubic warp, omitting a 36-pixel border, fell from 1.408 to 0.982 levels on an
 8-bit scale. The reference gave 0.982. The corrected step beat all four quarter-pixel alternatives
 on only six of those pairs, the same as the reference. This is a case for leaving the shot original.
+
+**An unusable surface time.** In Linux Firefox 161, the video element's current time was 0.671,
+1.039, 2.000 and 3.002 s when a VideoFrame of the surface reported timestamps of 0, 1, 2 and 3
+microseconds. A video presentation callback on its own also gave the wrong drawing in 18 of 81
+matching reports on the synthetic pan at normal speed. The response of the checked picture and
+the video was measured by phase correlation and the two quarter-pixel alternatives on the same
+1,920-pixel row as before.
+
+When the surface reports a time over one and a half drawings behind, the client requires a report
+for the checked drawing within half a frame, and compares 14,400 corresponding points on the two
+pictures without smoothing. Both must be opaque and the sample needs visible contrast. The mean
+absolute channel difference must be at most two levels, and at most 0.1% of the points may differ by
+more than eight levels in any channel. On this pan the median time to sample was 2 ms. The test
+limits the comparison to eight tries between interruptions. A nearby conflicting timestamp still
+prevents the transfer.
+
+With the updated check Firefox resumed in all 42 tests at normal and quarter speed, with zero
+displacement from the video on the first transferred row and zero dropped source frames out of 265
+and 104 respectively. In the first three pans of Yani Neko, after each pause and each return from
+Original mode, Chrome and Firefox on Linux both gave zero displacement and a lower residual than
+either quarter-pixel alternative on all six first transfers. Neither dropped a source frame.

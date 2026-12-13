@@ -11,8 +11,8 @@ the stream to check a complete shot, so playback can reach a shot before it is r
 Cadence never pauses the video to catch up. For the last shot only, checks can finish during playback
 while at least a second remains. On a short clip, waiting while paused can give the worker time to finish.
 When entering a pan already on screen, including after a pause, seek or mode change, the overlay waits
-for a source picture whose timestamp it can confirm on the video surface. Playback stays original until
-that match. On browsers without a readable video timestamp this can mean waiting for the next shot.
+for a whole source picture it can match to the video surface. Playback stays original until that match.
+If the browser cannot identify the drawing this can mean waiting for the next shot.
 
 ## Install the local build
 
@@ -160,6 +160,11 @@ To match the overlay to the host player, Cadence can sample up to eight 64 by 36
 video per run. Only matching presentation times are compared. The samples stay in memory and are discarded
 after comparison. `displayColour` reports the selected display conversion (`bt709`, `bt601` or
 `bt601-truncated`) once available. The default is BT.709. The motion checks always use the source planes.
+
+When entering mid-pan, the surface timestamp usually identifies the drawing. If that timestamp lags
+by more than a frame and a half, Cadence needs both a matching presentation timestamp and matching
+pixels. It can compare a 160 by 90 grid from the video and the checked picture up to eight times
+after an interruption. These samples also stay local and are discarded immediately.
 
 `onEvent` reports `ready` with the decoder, `shot` with the interval in seconds and default decision,
 or `original` with a fallback reason. A positive decision can refer to a future shot. For each shot

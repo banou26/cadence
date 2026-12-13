@@ -1,5 +1,32 @@
 import type { DisplayColour, Swatch } from './messages.js'
 
+/** Compare the actual video drawing and the proposed whole source picture at the same 14,400
+ * locations. Small colour rounding differences are expected. Blank or transparent samples cannot
+ * confirm a handoff. The caller also checks the compositor's timestamp. */
+export const sameDrawing = (video: VideoFrame, image: ImageBitmap) => {
+  const w = 160, h = 90
+  const c = new OffscreenCanvas(2 * w, h).getContext('2d', { willReadFrequently: true })
+  if (!c) return false
+  c.imageSmoothingEnabled = false
+  c.drawImage(video, 0, 0, w, h)
+  c.drawImage(image, w, 0, w, h)
+  const { data } = c.getImageData(0, 0, w * 2, h)
+  let sum = 0, off = 0, low = Infinity, high = -Infinity
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = (2 * y * w + x) * 4, j = i + w * 4
+    if (data[i + 3] !== 255 || data[j + 3] !== 255) return false
+    const r = Math.abs(data[i]! - data[j]!)
+    const g = Math.abs(data[i + 1]! - data[j + 1]!)
+    const b = Math.abs(data[i + 2]! - data[j + 2]!)
+    if (Math.max(r, g, b) > 8 && ++off > w * h * 0.001) return false
+    sum += r + g + b
+    const value = data[i]! + 2 * data[i + 1]! + data[i + 2]!
+    low = Math.min(low, value)
+    high = Math.max(high, value)
+  }
+  return high - low > 4 * 24 && sum <= 2 * w * h * 3
+}
+
 const minimum = 12
 const rgb = (luma: number, cb: number, cr: number, kr: number, kb: number) => {
   const y = (luma - 16) * 255 / 219

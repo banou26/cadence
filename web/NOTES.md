@@ -6377,3 +6377,16 @@ full 19.519 s of video buffered without opening a device. A visible pause allowe
 then the scanner released its device. Hiding during the pan returned the display to the original while
 the media clock continued. The display opened a fresh device on return and again on replay. All four
 devices were released.
+
+**Repeated media times.** In the Linux Firefox traces a media clock step was often about 40 ms,
+spanning two or three refreshes. A video presentation could identify the correct drawing even when
+the element still reported the previous time. At an internal boundary the client accepts that report
+if its interpolated time is within half an output of the boundary and the boundary is no further ahead
+than the last measured step. The report must identify this very drawing. The raw time still guards
+every cut and held output.
+
+Ten recorded presentations of two early pans in Firefox gave 2,282 transfers with the previous timing
+and 2,360 with the new timing out of 2,520 possible, given the same ready pictures. All ten improved.
+The same replay over 27 intervals in Chrome gave 6,423 out of 6,557 both ways. Tests with a 40 ms
+clock, five display rates, three playback speeds and three phases also check that the overlay remains
+hidden during each hold and outside the shot.

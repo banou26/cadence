@@ -177,8 +177,11 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
       if (!presented || p.edge?.side !== side || Math.abs(p.edge.pts - presented.pts) > 0.0011) return false
       const age = wall - presented.wall
       const boundary = side === 'first' ? p.from : p.to
+      // The unchanged media clock can be a full tick behind the picture the compositor just
+      // presented. Only use the measured tick, and still require the refresh to be at the edge.
+      const repeated = time > raw && raw < boundary && boundary <= raw + step
       return age >= -1 && age * video.playbackRate <= 42 &&
-        Math.abs(raw - boundary) <= HALF_OUTPUT && Math.abs(time - boundary) <= HALF_OUTPUT
+        (repeated || Math.abs(raw - boundary) <= HALF_OUTPUT) && Math.abs(time - boundary) <= HALF_OUTPUT
     }
     while (queue.length && queue[0]!.to <= time && !matches(queue[0]!, 'last')) {
       queue.shift()!.image.close()
@@ -246,8 +249,12 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
   const start = (pts: number, startTime: number) => {
     stop()
     if (!init) return
-    if (!navigator.gpu || (!decoderUrl && typeof VideoDecoder !== 'function') || typeof OffscreenCanvas !== 'function' || typeof Worker !== 'function') {
-      return fallback('This browser does not provide WebGPU, WebCodecs and worker rendering.')
+    if (!navigator.gpu) return fallback('WebGPU is unavailable in this browser.')
+    if (!decoderUrl && typeof VideoDecoder !== 'function') {
+      return fallback('WebCodecs video decoding is unavailable. This browser needs the optional decoder.')
+    }
+    if (typeof OffscreenCanvas !== 'function' || typeof Worker !== 'function') {
+      return fallback('This browser cannot render video on a worker canvas.')
     }
     canvas.width = 1920
     canvas.height = 1080

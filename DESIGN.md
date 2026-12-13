@@ -917,7 +917,9 @@ checks and the render's source pixels always use the unmodified reference conver
 The timing of every approved picture is clipped to its own drawing's actual presentation interval.
 At a boundary between two checked drawings, the video compositor and the media clock can disagree.
 Within half an output of that boundary the player can use a fresh presentation report that positively
-identifies the picture's own drawing. This never applies at a cut or a held output. After either one,
+identifies the picture's own drawing. When the media clock repeats, elapsed refresh time can place
+the player at this boundary only within its last measured clock step, capped at one source frame.
+This never applies at a cut or a held output. After either one,
 even a coarse clock must actually advance past the boundary before any prediction can be used. The page
 shows the original in gaps. A pause, seek, stall, mode change or new run immediately hides the canvas and invalidates pictures
 in flight. Original mode keeps analysing for comparison. Strict mode leaves an entire shot original when a

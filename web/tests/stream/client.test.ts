@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
+import { outputsIn } from '../../src/record/index.ts'
 import { attachCadence } from '../../src/stream/index.ts'
 import type { CadenceEvent, Input, Output, Picture } from '../../src/stream/messages.ts'
+import { append, displayInterval, intervalOf, timeAt, windowOf } from '../../src/stream/window.ts'
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -191,6 +193,81 @@ describe('Cadence attached to a host player', () => {
     }
   })
 
+  it('lets a fresh presentation resolve a repeated clock reading inside a checked shot', () => {
+    for (const side of ['first', 'last'] as const) {
+      const r = rig()
+      r.start()
+      r.tick(0.004, 0)
+      r.tick(0.044, 40)
+      const first = side === 'first'
+      const pts = first ? 0.082 : 0.04
+      const pic = r.picture(first ? 0.082 : 0.063, first ? 0.101 : 0.082, undefined, undefined, { pts, side })
+      r.present(pts, first ? 73 : 46)
+      r.tick(0.044, first ? 74 : 80)
+      expect(r.receive).toHaveBeenCalledExactlyOnceWith(pic)
+      expect(pic.close).not.toHaveBeenCalled()
+      r.c.destroy()
+    }
+  })
+
+  it('still requires the observed step, its own drawing and the raw time of the last cut or hold', () => {
+    for (const [previous, boundary, report, wall, notBefore] of [
+      [0.032, 0.060, 0.060, 54, 0],
+      [0.004, 0.082, 0.040, 74, 0],
+      [0.004, 0.082, 0.082, 58, 0],
+      [0.004, 0.082, 0.082, 74, 0.082],
+    ] as const) {
+      const r = rig()
+      r.start()
+      r.tick(previous, 0)
+      r.tick(0.044, 40)
+      r.picture(boundary, boundary + 0.015, undefined, undefined, { pts: boundary, side: 'first' }, notBefore)
+      r.present(report, wall)
+      r.tick(0.044, wall)
+      expect(r.receive).not.toHaveBeenCalled()
+      r.c.destroy()
+    }
+  })
+
+  it('never covers a held interval or a cut across display rates and coarse clock phases', () => {
+    const s = windowOf({
+      id: 1, timescale: 90_000, lengthSize: 4, defaults: { duration: 0, size: 0, flags: 0 }, config: { codec: 'avc1.640028' },
+    }, 0)
+    append(s, Array.from({ length: 60 }, (_, i) => ({
+      key: i === 0, time: Math.round(i * 1001 / 24) / 1000, data: Uint8Array.of(i),
+    })), true)
+    const { first, outputs } = outputsIn(7, 50, s.next, [2, 5])
+    const skip = new Set([0, 14, 25, 26, 34, 57, 66, 75, 76, 77, 89, outputs - 1])
+    const held = [...skip].map((i) => intervalOf(s, first + i)!)
+    const shots = Array.from({ length: outputs }, (_, i) => displayInterval(s, first + i, first, outputs, skip))
+      .filter((p) => p !== undefined)
+    for (const hz of [45, 60, 90, 120, 144]) for (const rate of [0.75, 1, 1.5]) for (const phase of [0, 7, 19]) {
+      const r = rig()
+      r.video.playbackRate = rate
+      r.start()
+      let next = 0, frame = 0
+      for (let tick = 0; tick * rate < hz * 2.4; tick++) {
+        const wall = tick * 1000 / hz
+        const smooth = wall * rate / 1000
+        const t = Math.max(0, Math.floor((wall + phase) / 40) * 40 - phase) * rate / 1000
+        while (shots[next] && shots[next]!.from <= t + 0.2) {
+          const p = shots[next++]!
+          r.picture(p.from, p.to, undefined, undefined, p.edge, p.notBefore)
+        }
+        if (smooth >= (timeAt(s, frame + 1) ?? Infinity)) {
+          while (smooth >= (timeAt(s, frame + 1) ?? Infinity)) frame++
+          r.present(timeAt(s, frame)!, wall)
+        }
+        r.tick(t, wall)
+        if (t < timeAt(s, 7)! || t >= timeAt(s, 51)! || held.some((p) => p.from <= t && t < p.to)) {
+          expect(r.canvas.hidden).toBe(true)
+        }
+      }
+      expect(r.c.stats().shown).toBeGreaterThan(24)
+      r.c.destroy()
+    }
+  })
+
   it('does not extrapolate past a cut or hold while the element still reports the old time', () => {
     const r = rig()
     r.start()
@@ -297,7 +374,7 @@ describe('Cadence attached to a host player', () => {
     const a = rig(false)
     a.start()
     expect(a.workers).toHaveLength(0)
-    expect(a.events[0]?.type).toBe('original')
+    expect(a.events).toEqual([{ type: 'original', reason: 'WebGPU is unavailable in this browser.' }])
     expect(a.canvas.hidden).toBe(true)
     a.c.destroy()
     const b = rig()
@@ -308,6 +385,22 @@ describe('Cadence attached to a host player', () => {
     expect(b.canvas.hidden).toBe(true)
     expect(b.events[0]?.type).toBe('original')
     b.c.destroy()
+  })
+
+  it('explains a missing decoder separately from a missing worker or display surface', () => {
+    for (const key of ['VideoDecoder', 'OffscreenCanvas', 'Worker']) {
+      const r = rig()
+      vi.stubGlobal(key, undefined)
+      r.start()
+      expect(r.events).toEqual([{
+        type: 'original', reason: key === 'VideoDecoder'
+          ? 'WebCodecs video decoding is unavailable. This browser needs the optional decoder.'
+          : 'This browser cannot render video on a worker canvas.',
+      }])
+      expect(r.canvas.hidden).toBe(true)
+      expect(r.workers).toHaveLength(0)
+      r.c.destroy()
+    }
   })
 
   it('closes the stream on a media error and waits for a fresh init', () => {

@@ -9,7 +9,7 @@ import { chromium } from 'playwright'
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test'
 
 import { decide, DEFAULT } from '../../src/gate/policy.ts'
-import { inputsOf, outputsIn, parse, stringify } from '../../src/record/index.ts'
+import { attemptOf, inputsOf, outputsIn, parse, stringify } from '../../src/record/index.ts'
 import { replayInput } from './replay.ts'
 import { rig, writeResult } from '../rig.ts'
 
@@ -62,9 +62,12 @@ describe.skipIf(!have)('independent native motion estimates', () => {
         }
         expect(r.judged.gate).toBeUndefined()
       } else if (tag === 'rz' && first === 28982) {
+        const attempt = attemptOf(record, shot)!
+        const expected = decide(attempt, attempt.inputs, DEFAULT)
         expect(shot.verdict).toBe('repeat')
-        expect(r.judged.gate).toMatchObject({ end: 'judged', verdict: 'repeat', why: shot.why, fell: true })
-        expect(r.judged.gate!.held).toHaveLength(98)
+        expect(expected.held).toHaveLength(98)
+        expect(r.judged.gate).toMatchObject({ end: 'judged', verdict: 'repeat', why: expected.why, fell: true })
+        expect(r.judged.gate!.held.map((h) => h.k)).toEqual(expected.held.map((h) => h.k))
       } else if (tag === 'tg') {
         expect(['layers', 'band']).toContain(r.judged.stage)
         expect(r.judged.order!.share).toBeGreaterThanOrEqual(0.003)

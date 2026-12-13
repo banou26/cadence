@@ -22,8 +22,11 @@ If the browser cannot identify the drawing this can mean waiting for the next sh
 ## Install the local build
 
 ```sh
-npm install ./banou-cadence-0.1.0-alpha.1.tgz
+npm install ./banou-cadence-0.1.0-alpha.2.tgz
 ```
+
+When upgrading from alpha.1, replace both the package and its worker.
+Linux Firefox 161 could exit during display setup with the worker from private trial 013.
 
 The package contains a browser ESM entry, TypeScript declarations and a bundled module worker. Serve the
 worker as a real JavaScript file on the page's origin, using HTTPS or localhost. In Vite, import it with
@@ -166,8 +169,9 @@ still skip a refresh. Use `video.getVideoPlaybackQuality()` separately for the s
 Cadence can sample a 64 by 36 grid on up to eight video frames per run to match the host's colours.
 If the browser's 2D canvas misses a brightness change, the worker can measure a GPU copy at the
 same presentation time. At most one such frame is in flight. All samples stay local. The video
-continues playing while the first comparison finishes. The overlay can wait up to 0.8 seconds of
-video time for a result, then keeps one conversion throughout the pan.
+continues playing while the first comparison finishes. The overlay waits for at most 0.8 seconds
+of playback or 0.8 seconds of video, whichever is shorter, then keeps one conversion throughout
+the pan.
 
 `displayColour` reports `bt709`, `bt601`, `bt601-truncated`, `bt709-srgb` or `bt709-srgb-truncated`
 once available. The default is BT.709. The `srgb` variants match a measured brightness curve.

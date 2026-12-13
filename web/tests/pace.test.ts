@@ -31,6 +31,46 @@ const drive = (pace: Pace, device: Device, groups: [string, number][]) => {
 }
 
 describe('the pace cuts submits by what they measure, never by what the adapter says', () => {
+  it('recovers from a costly reading on a small job in steps, only on the selected pass', () => {
+    const p = pacer(12, 'refine')
+    for (const name of ['refine', 'halves']) p.took(name, 16, 48, true, true)
+    const fast = (n: number) => {
+      for (let i = 0; i < n; i++) {
+        for (const name of ['refine', 'halves']) p.took(name, 16, 0.3, true, true)
+      }
+    }
+    fast(31)
+    expect(p.size('refine', 1000)).toBe(4)
+    fast(1)
+    expect(p.size('refine', 1000)).toBe(8)
+    fast(32)
+    expect(p.size('refine', 1000)).toBe(16)
+    expect(p.size('halves', 1000)).toBe(4)
+    fast(1024)
+    expect(p.size('refine', 1000)).toBe(128)
+  })
+
+  it('keeps the high cost when the work varies or a slower GPU reading interrupts the run', () => {
+    const p = pacer(12, 'refine')
+    p.took('refine', 16, 48, true, true)
+    for (const ms of [7, 48, 64]) {
+      for (let i = 0; i < 31; i++) p.took('refine', 16, 1, true, true)
+      p.took('refine', 16, ms, true, true)
+      expect(p.size('refine', 1000)).toBe(ms > 48 ? 3 : 4)
+    }
+    p.took('refine', 16, 1, true, true)
+    expect(p.size('refine', 1000)).toBe(3)
+    p.took('refine', 128, 24, true, true)
+    expect(p.size('refine', 1000)).toBe(64)
+  })
+
+  it('does not infer a recovery from wall times behind a busy queue', () => {
+    const p = pacer(12, 'refine')
+    p.took('refine', 16, 48, true)
+    for (let i = 0; i < 64; i++) p.took('refine', 16, 0, false)
+    expect(p.size('refine', 1000)).toBe(4)
+  })
+
   it('on the integrated GPU no submit nears 100 ms, from the first shot on', () => {
     const pace = pacer()
     const submits = [231, 360, 4, 140].flatMap((n) => drive(pace, AMD, shot(n)))

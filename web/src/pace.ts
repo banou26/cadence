@@ -27,11 +27,13 @@ export type Pace = {
 // time read behind other submits can read short, down to nothing (the one before it resolved late, or both resolved
 // in one turn of the page): it only raises a cost and never founds one, so a kind stays one pass a submit until a
 // submit from an idle queue has measured it. A time on the GPU's clock holds no wait: there a cost rises to the dearest a
-// unit has been, and only a group eight times larger lowers it. The same kind costs up to several times more on
+// unit has been, and normally only a group eight times larger lowers it. The same kind costs up to several times more on
 // other data (a refinement's jobs over scattered reads; a piece too small to fill the GPU), and a cost lowered by the
 // cheapest sent groups of 181 ms on the AMD part.
-export const pacer = (target = TARGET): Pace => {
+/** For a pass that can stall at its smallest job, `recover` allows a gradual retry after sustained cheap GPU readings. */
+export const pacer = (target = TARGET, recover?: string): Pace => {
   const cost = new Map<string, { per: number, count: number }>()
+  let fast = 0
   return {
     size: (name, left) => {
       const known = cost.get(name)
@@ -43,7 +45,18 @@ export const pacer = (target = TARGET): Pace => {
       if (gpu) {
         // dearer raises it; a group at least eight times the one that set it measures under the clock's step and over
         // more of the kind's data, and replaces it (a first pass that read 0 founds a cost of one step a pass)
-        if (!known || per > known.per || count >= 8 * known.count) cost.set(name, { per, count })
+        if (!known || per > known.per || count >= 8 * known.count) {
+          cost.set(name, { per, count })
+          if (name === recover) fast = 0
+        } else if (name === recover) {
+          // A single stall can make the larger group unreachable. Even after 32 consecutive
+          // readings at an eighth of the cost, keep at least four times the measured cost.
+          fast = per * 8 <= known.per ? fast + 1 : 0
+          if (fast === 32) {
+            known.per /= 2
+            fast = 0
+          }
+        }
         return
       }
       if (!known) {

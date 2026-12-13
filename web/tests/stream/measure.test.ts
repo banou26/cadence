@@ -1,4 +1,5 @@
 import type { Gpu } from '../../src/device.ts'
+import type { Pace } from '../../src/pace.ts'
 import type { Feed } from '../../src/source/decode.ts'
 import type { GateAsk } from '../../src/analyse/shadow.ts'
 import type { Decision } from '../../src/stream/measure.ts'
@@ -14,6 +15,7 @@ const state = vi.hoisted(() => ({
   checked: [] as number[][], partial: false, end: 'judged', due: true, now: -1,
   readers: [] as boolean[], timing: [] as unknown[],
   instants: [] as number[][],
+  batchSizes: [] as number[][],
 }))
 vi.mock('../../src/source/decode.ts', () => ({ I420_BYTES: 8, LEAD: 48 }))
 vi.mock('../../src/link/exact.ts', () => ({ exactOf: async () => ({ exact: state.exact }) }))
@@ -55,9 +57,14 @@ vi.mock('../../src/source/index.ts', () => ({
     close: () => {},
   }),
 }))
-vi.mock('../../src/scout/index.ts', () => ({ scout: async () => ({
+vi.mock('../../src/scout/index.ts', () => ({ scout: async (_g: Gpu, pace: Pace) => ({
   run: async (_frames: unknown, _bound: unknown, o: { deferStill: boolean }) => {
     expect(o.deferStill).toBe(true)
+    for (const name of ['refine', 'picks']) {
+      if (!state.batchSizes.length) pace.took(name, 16, 48, true, true)
+      for (let i = 0; i < 16; i++) pace.took(name, 16, 0.3, true, true)
+    }
+    state.batchSizes.push(['refine', 'picks'].map((name) => pace.size(name, 120)))
     return { verdict: 'goes on', pairs: [], noise: {}, stride: 1 }
   },
 }) }))
@@ -98,6 +105,7 @@ beforeEach(() => {
   state.readers = []
   state.timing = []
   state.instants = []
+  state.batchSizes = []
   Object.assign(state, { exact: true, native: true, partial: false, due: true, now: -1, open: true, end: 'judged', fail: false, live: 0, checked: [], cuts: new Set() })
 })
 
@@ -119,6 +127,7 @@ describe('a fresh analysis of the player’s stream', () => {
     expect(state.readers).toEqual([true, true])
     expect(state.timing[0]).toBeDefined()
     expect(state.timing[0]).toBe(state.timing[1])
+    expect(state.batchSizes).toEqual([[4, 4], [8, 4]])
     await reader.destroy()
     expect(state.live).toBe(0)
   })

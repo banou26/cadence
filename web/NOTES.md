@@ -6424,3 +6424,24 @@ its nominal time. Retaining it from the actual transfer time removed the flashes
 the five side-by-side capture runs. A held interval still ends the preceding picture. An immediate
 normal-speed start of the 108-frame and 192-frame pans ran out of time on both the Mac and PC. The
 original remained on screen in both tests.
+
+**Recovering after a slow GPU reading.** On Mac WebKit 26.5, a seek within the buffered synthetic
+video from 17.4 to 41 s kept the scanner running. For frames 1308 to 1355, the scout took 6.902 s
+and made 10,657 submissions. Of those, 9,400 were refinements of minimum weight 16. The last cost
+estimate allowed four units per submission. A batch large enough to revise the estimate could
+never be submitted. The check ran out of time and left the original visible. Starting the estimate
+anew at each shot still allowed 9,788 submissions and 4.987 s on this same search.
+
+The live scout now tries a larger batch only after 32 successive refinement readings on the GPU
+cost at most one eighth of the estimate per unit. It halves the estimate, keeping a margin of at
+least four over those readings. The existing rule for a measurement of eight times the work still
+applies. No wall time can trigger the retry. All other work keeps the previous rules and the live
+target stays at 12 ms.
+
+In two runs the search took 2.068 and 2.268 s with 1,591 and 1,518 submissions. The complete check
+finished at media times 48.148 and 49.137 s for a pan starting at 54.555 s. Both runs showed the
+first pan and the pan after the seek with zero source drops in 764 frames. A shorter trial window
+of 16 readings also worked, with a longest submission by wall time of 61 ms on the second run,
+compared with 33 ms or less on this search with 32. In three further runs of the installed library
+without worker instrumentation, all six pans appeared. The checks after the seek finished between
+48.036 and 48.548 s, with zero source drops across the three runs.

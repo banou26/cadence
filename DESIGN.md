@@ -1032,7 +1032,8 @@ The Auto decisions and counts remain available for comparison. Nothing outside t
 The worker bounds its compressed window by both duration and bytes. The scan reuses recent verified
 planes while checking a shot. When only the end of the shot fits, both decoders can reread the missing
 prefix and use the verified pictures for the rest. A finished shot returns its storage for reuse.
-An overlong shot releases the unused storage beyond the scan batch.
+An overlong shot or the partial shot after a seek releases each picture as soon as the cut
+detector has judged it. A cut inside a scan batch starts a complete shot at that same picture.
 With the portable decoder the scan can give the renderer complete checked
 shots, removing those buffers from its own writable window. Both readers share one fixed budget. The
 renderer returns each buffer as soon as its picture is uploaded. It reads only forwards. A visible

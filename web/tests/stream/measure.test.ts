@@ -163,6 +163,20 @@ describe('a fresh analysis of the player’s stream', () => {
     expect(state.live).toBe(0)
   })
 
+  it('releases a partial shot on each batch and keeps a cut inside the next batch', async () => {
+    const { s, reader, decisions } = await setup(15)
+    append(s, [...group(0, 128), ...group(128, 18)], true)
+    await reader.scan(s.groups[0]!)
+    expect(decisions).toEqual([])
+    expect(state.live).toBe(0)
+    state.cuts.add(131)
+    await reader.scan(s.groups[1]!)
+    expect(decisions.map((x) => [x.first, x.last, x.reason])).toEqual([[0, 130, 'partial shot'], [131, 145, 'moved']])
+    expect(state.checked).toEqual([[131, 145, -128]])
+    await reader.destroy()
+    expect(state.live).toBe(0)
+  })
+
   it('can finish checking a playing final shot without spending the next shot’s time', async () => {
     const { s, reader, decisions } = await setup()
     state.cuts.add(12)

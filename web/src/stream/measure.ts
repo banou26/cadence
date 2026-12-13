@@ -45,18 +45,18 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
   const saved = planeWindow(I420_BYTES * (stream.track.depth === 10 ? 2 : 1), readers * 640 * 1024 * 1024, readers * 120)
   const timing = timingFor()
   let next = -1
-  let tooLong = false
+  let discardUntilCut = false
   let late: { epoch: number, until: number, elapsed: number, count: number } | undefined
   let frames: GPUBuffer[] = []
   const release = () => {
     for (const frame of frames) frame.destroy()
     frames = []
-    tooLong = false
+    discardUntilCut = false
   }
   const judge = async ({ frames: [a, b], whole }: NonNullable<Verdict['finished']>): Promise<Decision> => {
     const original = (reason: string) => ({ first: a, last: b, reason })
     if (!whole) return original('partial shot')
-    if (tooLong || frames.length !== b - a + 1) return original('long shot')
+    if (discardUntilCut || frames.length !== b - a + 1) return original('long shot')
     const start = timeAt(stream, a)
     const source = feedOf(stream, a, b)
     if (start === undefined || !source) return original('outside the buffer')
@@ -180,7 +180,9 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       release()
       saved.clear()
       next = group.first
-      find.restart(next, next === 0 && stream.fromStart)
+      const whole = next === 0 && stream.fromStart
+      find.restart(next, whole)
+      discardUntilCut = !whole
     }
     const src = idle ?? await open(source.feed)
     try {
@@ -211,9 +213,9 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
             const frame = got.luma[taken++]!
             if (frames.length === LONGEST) {
               release()
-              tooLong = true
+              discardUntilCut = true
             }
-            if (tooLong) {
+            if (discardUntilCut) {
               saved.advance(v.n + 1)
               saved.trim()
               frame.destroy()

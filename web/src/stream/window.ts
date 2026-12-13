@@ -81,8 +81,19 @@ export const append = (s: Window, samples: Sample[], end = false) => {
   }
 }
 
-/** Do not mistake a three-frame group for enough input to let a reordering decoder finish the previous one. */
-export const ready = (s: Window, g: Group) => s.complete || s.next - 1 - g.last >= LEAD
+// An AVC IDR closes the preceding group. Its own packets can help WebCodecs reorder that
+// group even while their presentation order is unknown. This does not apply to an open GOP.
+const pendingAvc = (s: Window) =>
+  s.pending[0]?.key && !s.pending[0].open && s.track.config.codec.startsWith('avc1.') ? s.pending.length : 0
+
+/** The portable decoder can drain each closed group. WebCodecs needs a full decoder lead.
+ * After a seek, only verified timestamps can distinguish 24 fps from the two film rates. */
+export const ready = (s: Window, g: Group) => {
+  const later = s.next - 1 - g.last
+  if (s.complete || later >= LEAD) return true
+  if (!s.fromStart && s.steps.length > 1 && s.steps.includes(1 / 24)) return false
+  return !!s.planes || later + pendingAvc(s) >= LEAD
+}
 
 /** Amortise WebCodecs startup over adjacent groups already ready to scan. Never wait for the next group.
  * The portable readers decode independent groups concurrently. */
@@ -111,11 +122,14 @@ export const feedOf = (s: Window, first: number, last: number) => {
   while (end + 1 < s.groups.length && s.groups[end]!.last < last + LEAD) end++
   const groups = s.groups.slice(start, end + 1)
   const samples = groups.flatMap((g) => g.samples)
-  // Some decoders release the last few pictures only on flush, where a stale picture can pass both
-  // reads. Let the decoder reorder them normally. Repeated IDRs have private indices after the movie
-  // and can never be scanned or displayed. If that is insufficient the usual refusal still applies.
+  // Decoder-only indices are private to this feed. The next read of the unfinished group
+  // will use its real presentation order. Never close it or advance the movie here.
   const missing = last + LEAD + 1 - s.next
-  if (missing > 0 && s.complete && !s.planes && s.track.config.codec.startsWith('avc1.')) {
+  if (missing > 0 && !s.planes && missing <= pendingAvc(s)) {
+    for (const packet of s.pending.slice(0, missing)) samples.push({ ...packet, n: base + samples.length })
+  } else if (missing > 0 && s.complete && !s.planes && s.track.config.codec.startsWith('avc1.')) {
+    // Only at the true end, repeat a closed key instead. A stale picture released on flush
+    // can pass both reads and must still be refused if the decoder needs even more input.
     const key = samples.findLast((x) => x.key && !x.open)
     if (key) {
       const count = Math.min(missing, Math.floor(MAX_BYTES / key.data.byteLength))

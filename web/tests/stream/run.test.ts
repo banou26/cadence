@@ -10,6 +10,7 @@ import { session } from '../../src/stream/run.ts'
 import { frameOffset } from '../../src/stream/window.ts'
 
 const mock = vi.hoisted(() => ({
+  codec: 'avc1.640028',
   release: vi.fn(), scan: vi.fn(), open: vi.fn(), begin: vi.fn(), close: vi.fn(), paint: vi.fn(),
   display: vi.fn(), destroyed: vi.fn(), draw: vi.fn(), device: vi.fn(), native: vi.fn(), prime: vi.fn(), resume: vi.fn(),
 }))
@@ -17,9 +18,9 @@ const mock = vi.hoisted(() => ({
 vi.mock('../../src/device.ts', () => ({ open: mock.device }))
 vi.mock('../../src/completion.ts', () => ({ checkCompletion: vi.fn() }))
 vi.mock('../../src/source/decode.ts', () => ({ nativeFeed: mock.native, LEAD: 48 }))
-vi.mock('../../src/stream/decoder.ts', () => ({ decoderFrom: vi.fn(), packetReaders: vi.fn() }))
+vi.mock('../../src/stream/decoder.ts', () => ({ decoderFrom: async () => ({}), packetReaders: () => vi.fn() }))
 vi.mock('../../src/stream/mp4.ts', () => ({
-  videoTrack: () => ({ config: { codec: 'avc1.640028' }, timescale: 90000 }),
+  videoTrack: () => ({ config: { codec: mock.codec }, timescale: 90000 }),
   videoSamples: (_t: unknown, data: ArrayBuffer, offset: number) => [...new Uint8Array(data)].map((n) => ({
     key: n % 24 === 0, time: 10 + n / 24 + offset, data: Uint8Array.of(n),
   })),
@@ -32,15 +33,16 @@ const fragment = (first: number, count: number): Input => ({
   type: 'fragment', data: Uint8Array.from({ length: count }, (_, i) => i + first).buffer,
 })
 const clock = (epoch: number, time: number, playing = true): Clock => ({ type: 'clock', epoch, time, playing, rate: 1, mode: 'auto', revision: epoch })
-const setup = (pts = start.pts) => {
+const setup = (pts = start.pts, decoderUrl?: string) => {
   const sent: Output[] = []
   const run = session((message) => sent.push(message))
-  run.handle({ ...start, pts })
+  run.handle({ ...start, pts, decoderUrl })
   return { ...run, sent, frames: () => sent.filter((m) => m.type === 'picture') }
 }
 
 beforeEach(() => {
   vi.resetAllMocks()
+  mock.codec = 'avc1.640028'
   vi.stubGlobal('VideoDecoder', vi.fn())
   mock.native.mockResolvedValue(true)
   mock.device.mockImplementation(() => {
@@ -71,6 +73,38 @@ beforeEach(() => {
   }))
 })
 afterEach(() => vi.unstubAllGlobals())
+
+it.for(['HEVC', 'AVC without WebCodecs'])('scans a closed portable group on the very next key for %s', async (codec) => {
+  if (codec === 'HEVC') mock.codec = 'hvc1.2.4.L120.B0'
+  else vi.stubGlobal('VideoDecoder', undefined)
+  const { handle, sent } = setup(-10, '/decoder.wasm')
+  handle(fragment(0, 24))
+  expect(mock.device).not.toHaveBeenCalled()
+  handle(fragment(24, 1))
+  await vi.waitFor(() => expect(mock.scan).toHaveBeenCalledOnce())
+  expect(mock.native).not.toHaveBeenCalled()
+  expect(sent).toContainEqual({ type: 'ready', decoder: 'wasm' })
+  expect(mock.scan.mock.calls).toEqual([[0, 23]])
+  handle(fragment(25, 23))
+  handle({ type: 'end' })
+  await vi.waitFor(() => expect(mock.release).toHaveBeenCalledOnce())
+  expect(mock.scan.mock.calls).toEqual([[0, 23], [24, 47]])
+})
+
+it('uses enough incoming AVC packets to start WebCodecs without scanning those packets', async () => {
+  const { handle } = setup()
+  handle(fragment(0, 71))
+  expect(mock.native).not.toHaveBeenCalled()
+  handle(fragment(71, 1))
+  await vi.waitFor(() => expect(mock.scan).toHaveBeenCalledOnce())
+  expect(mock.scan.mock.calls).toEqual([[0, 23]])
+  handle(fragment(72, 24))
+  await vi.waitFor(() => expect(mock.scan).toHaveBeenCalledTimes(2))
+  expect(mock.scan.mock.calls[1]).toEqual([24, 47])
+  handle({ type: 'end' })
+  await vi.waitFor(() => expect(mock.release).toHaveBeenCalledOnce())
+  expect(mock.scan.mock.calls[2]).toEqual([48, 95])
+})
 
 it('coalesces appends during analysis, releases the scanner at end and still renders buffered video after a seek', async () => {
   const first = Promise.withResolvers<void>()

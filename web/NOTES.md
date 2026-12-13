@@ -6554,3 +6554,23 @@ FNV hash `e008c9e1`. The two snapshots change only that one write. The maximum e
 precision against an independent 60-decimal-digit calculation was 7.59e-14 or less across all eight
 weights at 16,385 positions, including both ends of every interval. The check cancels the common
 sine of the fraction before normalizing. Translations and their reference tests are unchanged.
+
+**Using a closed group as soon as the decoder can finish it.** A React player test on Mac Chrome
+held the next range request after three fragments. The video had 23.936 seconds buffered. A pan
+of 48 drawings started at 12.012 seconds and ended at 14.014. The keyframes were 192 frames apart.
+The scanner waited for 48 pictures in closed groups after the group containing the pan. It reported
+no shots on any of the three paths before the test released the request at 15 seconds.
+
+The portable decoder already drains one group at a time. It can do that as soon as the next key arrives.
+WebCodecs still gets the full 48 packets. It can borrow the first packets of the following AVC group,
+starting with an IDR, while keeping those packets out of the timeline. In a separate Chromium test with
+up to eight B frames, feeding 112 of 128 packets released all 64 pictures of the first group. Their
+I420 hashes and a second read of its last four pictures matched native FFmpeg. The portable tests
+compare the first group to FFmpeg with just one packet of the next group available, including HEVC
+with an open group.
+
+The repeated React runs had identical requests, fragment lengths and buffered time to their respective
+controls. All 120 pictures arrived in each. WebCodecs H.264 finished checking at 7.606 seconds,
+portable H.264 at 8.219 and 10-bit HEVC at 9.327. The page transferred 112, 111 and 115 pictures
+respectively, all inside the pan. The video reported one dropped frame in the first run and zero in
+the other two, out of 365 in each at the time of the measurement.

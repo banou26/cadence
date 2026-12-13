@@ -905,6 +905,14 @@ starts on an odd source frame keeps the same output instants for each drawing as
 A layer joining after the first fragments uses the media timeline until the beginning is known. It cannot
 claim the first keyframe it sees as a cut or as the origin of the movie.
 
+The portable decoder can drain a closed group immediately, including an open HEVC group with its
+required predecessor. WebCodecs still needs 48 packets of lookahead. After a verified AVC IDR the
+worker can borrow real packets from the unfinished group for this purpose. Their indices exist only
+inside that decode. They never advance the timeline, reach analysis or supply a display frame. The
+next group still needs to close and pass the timestamp checks before any of its pictures are used.
+After a seek the worker waits for the usual lookahead in closed groups if the new timestamps could
+still describe either 24 fps or a film rate.
+
 At the true end of an AVC stream, WebCodecs can receive the last closed key picture again for decoder
 lookahead. Its private indices are outside the movie. These packets never reach the media element, the cut
 detector or the gate. All real pictures still need two agreeing reads and a picture delivered only by

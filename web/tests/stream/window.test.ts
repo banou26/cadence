@@ -29,18 +29,74 @@ describe('the rolling stream', () => {
 
   it('keeps decoder lookahead across several very short groups', () => {
     const s = windowOf(track, 0)
-    append(s, [...group(0, 42), ...group(42, 3), ...group(45, 45)])
+    append(s, [...group(0, 42), ...group(42, 3), ...group(45, 44)])
     expect(ready(s, s.groups[0]!)).toBe(false)
+    append(s, [sample(89)])
+    expect(ready(s, s.groups[0]!)).toBe(true)
+    expect(feedOf(s, 0, 41)!.feed.units).toHaveLength(90)
+    expect(s.next).toBe(45)
     append(s, group(90, 3))
     expect(ready(s, s.groups[0]!)).toBe(true)
-    expect(ready(s, s.groups[1]!)).toBe(false)
+    expect(ready(s, s.groups[1]!)).toBe(true)
+    expect(ready(s, s.groups[2]!)).toBe(false)
     append(s, [], true)
     expect(ready(s, s.groups[1]!)).toBe(true)
     expect(feedOf(s, 0, 41)!.feed.units).toHaveLength(90)
     expect(feedOf(s, 42, 44)!.feed.units).toHaveLength(51)
   })
 
-  it('gives WebCodecs private lookahead only at the actual end of an AVC stream', async () => {
+  it('uses real packets after an AVC IDR only for reordering until their own group closes', async () => {
+    const s = windowOf(track, 0)
+    const future = [sample(72, true), sample(75), sample(73), sample(74), ...group(76, 52).map((x) => ({ ...x, key: false }))]
+    append(s, [...group(0, 24), ...group(24, 48), ...future])
+    expect(ready(s, s.groups[1]!)).toBe(true)
+    const { feed, base } = feedOf(s, 24, 71)!
+    expect(base).toBe(24)
+    expect(feed.units).toHaveLength(96)
+    expect(feed.units.slice(48).map((u) => u.n)).toEqual(Array.from({ length: 48 }, (_, i) => i + 48))
+    expect(await feed.data(49)).toBe(future[1]!.data)
+    expect(await feed.data(95)).toBe(future[47]!.data)
+    expect(s.next).toBe(72)
+    expect(s.bytes).toBe(128)
+    expect(s.pending).toHaveLength(56)
+    expect(timeAt(s, 72)).toBeUndefined()
+    expect(feedOf(s, 71, 72)).toBeUndefined()
+    expect(scanEnd(s, s.groups[0]!)).toBe(71)
+    append(s, [sample(128, true)])
+    expect(s.groups[2]!.samples.slice(0, 4).map((u) => u.n)).toEqual([72, 75, 73, 74])
+    expect(feed.units[49]!.n).toBe(49)
+    expect(await feed.data(49)).toBe(future[1]!.data)
+  })
+
+  it('drains closed portable groups but never borrows packets from an open group for WebCodecs', () => {
+    const s = windowOf({ ...track, config: { codec: 'hvc1.2.4.L120.B0' } }, 0)
+    append(s, [...group(0, 24), { ...sample(26, true), open: true }, sample(24), sample(25),
+      ...group(27, 51).map((x) => ({ ...x, key: false }))])
+    expect(ready(s, s.groups[0]!)).toBe(false)
+    expect(feedOf(s, 0, 23)!.feed.units).toHaveLength(24)
+    s.planes = () => { throw new Error('portable reader') }
+    expect(ready(s, s.groups[0]!)).toBe(true)
+    expect(feedOf(s, 0, 23)!.feed.units).toHaveLength(24)
+    expect(feedOf(s, 24, 25)).toBeUndefined()
+    append(s, [sample(78, true)])
+    expect(ready(s, s.groups[1]!)).toBe(true)
+    expect(feedOf(s, 24, 77)!.base).toBe(0)
+  })
+
+  it('keeps lookahead out of the choice of drawing cadence after a seek', () => {
+    const s = windowOf(track, 100, 0)
+    const at = (i: number, key: boolean) => ({ ...sample(i, key), time: 100 + i / 24 })
+    append(s, Array.from({ length: 72 }, (_, i) => at(i, i === 0 || i === 12)))
+    expect(s.steps.length).toBeGreaterThan(1)
+    expect(ready(s, s.groups[0]!)).toBe(false)
+    s.planes = () => { throw new Error('portable reader') }
+    expect(ready(s, s.groups[0]!)).toBe(false)
+    append(s, [at(72, true)])
+    expect(ready(s, s.groups[1]!)).toBe(true)
+    expect(frameOffset(s)).toBe(2400)
+  })
+
+  it('repeats a key for WebCodecs only at the actual end of an AVC stream', async () => {
     const s = windowOf(track, 0)
     append(s, [...group(0, 48), ...group(48, 12)])
     expect(feedOf(s, 0, 47)!.feed.units).toHaveLength(48)
@@ -121,7 +177,7 @@ describe('the rolling stream', () => {
     const s = windowOf(track, 0)
     for (let n = 0; n < 240; n += 12) append(s, group(n, 12))
     expect(scanEnd(s, s.groups[0]!)).toBe(119)
-    expect(scanEnd(s, s.groups[12]!)).toBe(179)
+    expect(scanEnd(s, s.groups[12]!)).toBe(191)
     append(s, [], true)
     expect(scanEnd(s, s.groups[12]!)).toBe(239)
     s.planes = () => { throw new Error('portable reader') }

@@ -245,9 +245,13 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     if (!analyst) {
       const initial = s.groups.find((g, i) => i > 0 || g.samples[0]!.n === g.first)
       if (!initial && s.complete) throw new Error('No complete video group was available.')
-      if (!initial || !ready(s, initial)) return
-      const { feed, base } = feedOf(s, initial.first, initial.last)!
-      const native = typeof VideoDecoder === 'function' && await nativeFeed(feed, initial.first - base)
+      if (!initial) return
+      let native = false
+      if (typeof VideoDecoder === 'function' && s.track.config.codec.startsWith('avc1.')) {
+        if (!ready(s, initial)) return
+        const { feed, base } = feedOf(s, initial.first, initial.last)!
+        native = !!await nativeFeed(feed, initial.first - base)
+      }
       await foreground()
       if (closed || clock.ended) return
       if (!native) {

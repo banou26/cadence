@@ -12,7 +12,7 @@ import { frameReader, I420_BYTES, stages } from '../src/source/decode.ts'
 import { i420On } from '../src/source/i420.ts'
 import { frameSource } from '../src/source/index.ts'
 import { videoSamples, videoTrack } from '../src/stream/mp4.ts'
-import { append, feedOf as streamFeed, windowOf } from '../src/stream/window.ts'
+import { append, feedOf as streamFeed, ready, windowOf } from '../src/stream/window.ts'
 import { clipOf, judge, lcg, lookBack, thumbOf, truthOf, verdictOf } from './frames.ts'
 import { seedsRow } from './scout.ts'
 
@@ -29,13 +29,14 @@ const codecOf = (codec: string) => (codec === 'hevc' ? 'hev1.2.4.L120.B0' : 'avc
 const hash = async (data: BufferSource) =>
   Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', data)), (x) => x.toString(16).padStart(2, '0')).join('')
 
-/** Read a complete fragmented MP4 and then seek back into its last group. Only real sample indices
- * can be returned to the caller, even when WebCodecs needs lookahead beyond the end. */
-export const lastPictures = async (base64: string) => {
+/** Read the closed groups of a fragmented MP4 and seek back into the last one. With a packet
+ * limit, leave the following group unfinished. Its packets may help WebCodecs reorder pictures. */
+export const lastPictures = async (base64: string, limit?: number) => {
   const data = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0)).buffer
   const track = videoTrack(data)
   const s = windowOf(track, 0)
-  append(s, videoSamples(track, data, 0), true)
+  append(s, videoSamples(track, data, 0).slice(0, limit), limit === undefined)
+  if (!s.groups.length || !ready(s, s.groups.at(-1)!)) throw new Error('The last closed group is still waiting.')
   const last = s.next - 1
   const { feed } = streamFeed(s, 0, last)!
   const reader = frameReader(feed, {}, 'i420')

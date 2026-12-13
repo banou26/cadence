@@ -8,7 +8,7 @@ import { I420_BYTES } from '../../src/source/decode.ts'
 import { decodeGroup } from '../../src/stream/ahead.ts'
 import { packetReaders } from '../../src/stream/decoder.ts'
 import { videoSamples, videoTrack } from '../../src/stream/mp4.ts'
-import { append, feedOf, windowOf } from '../../src/stream/window.ts'
+import { append, feedOf, ready, windowOf } from '../../src/stream/window.ts'
 
 const decoder = process.env.CADENCE_DECODER
 const ffmpeg = (args: string[], input?: Uint8Array) =>
@@ -31,18 +31,29 @@ it.skipIf(!decoder).for(['AVC', 'HEVC'] as const)('the portable %s decoder agree
   const w = windowOf(track, 0)
   const factory = packetReaders(await WebAssembly.compile(new Uint8Array(readFileSync(decoder!))), track.config.description as Uint8Array, hevc, track.depth)
   w.planes = factory
-  append(w, videoSamples(track, bytes, 0), true)
-  expect(w.next).toBe(16)
-  expect(w.groups).toHaveLength(2)
-  const { feed } = feedOf(w, 0, 15)!
-  expect(feed.units.some((u, i) => u.n !== i)).toBe(true)
   const hash = (b: Uint8Array) => createHash('sha256').update(b).digest('hex')
-  const first = factory(feed, {})
   const seen: number[] = []
   const take = async (n: number, b: Uint8Array) => {
     expect(hash(b)).toEqual(hash(reference.subarray(n * frameBytes, (n + 1) * frameBytes)))
     seen.push(n)
   }
+  const packets = videoSamples(track, bytes, 0)
+  const secondKey = packets.findIndex((p, i) => i > 0 && p.key)
+  expect(secondKey).toBeGreaterThan(0)
+  append(w, packets.slice(0, secondKey + 1))
+  expect(w.groups).toHaveLength(1)
+  expect(w.next).toBe(secondKey)
+  expect(ready(w, w.groups[0]!)).toBe(true)
+  const early = factory(feedOf(w, 0, secondKey - 1)!.feed, {})
+  await early.range(0, secondKey - 1, take)
+  early.close()
+  expect(seen.splice(0)).toEqual(Array.from({ length: secondKey }, (_, n) => n))
+  append(w, packets.slice(secondKey + 1), true)
+  expect(w.next).toBe(16)
+  expect(w.groups).toHaveLength(2)
+  const { feed } = feedOf(w, 0, 15)!
+  expect(feed.units.some((u, i) => u.n !== i)).toBe(true)
+  const first = factory(feed, {})
   await first.range(0, 7, take)
   await first.range(8, 15, take)
   await first.range(2, 3, take)

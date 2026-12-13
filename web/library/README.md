@@ -9,8 +9,10 @@ starts with an empty timeline. Analysis looks ahead in buffered video. It needs 
 the stream to check a complete shot, so playback can reach a shot before it is ready.
 
 Cadence never pauses the video to catch up. For the last shot only, checks can finish during playback
-while at least a second remains. The overlay can join on a source picture when the video element confirms
-its timestamp. On a short clip, waiting while paused can give the worker time to finish.
+while at least a second remains. On a short clip, waiting while paused can give the worker time to finish.
+When entering a pan already on screen, including after a pause, seek or mode change, the overlay waits
+for a source picture whose timestamp it can confirm on the video surface. Playback stays original until
+that match. On browsers without a readable video timestamp this can mean waiting for the next shot.
 
 ## Install the local build
 
@@ -56,8 +58,13 @@ export function Player(props: MediaPlayerLocalOptions) {
 }
 ```
 
-Pass your usual local source and player assets to `Player`. A layer attached during playback receives the
-current initialization and run followed by new fragments. It cannot recover packets already appended.
+Pass your usual `read`, `size` and player assets to `Player`. The player can read from a file or an
+asynchronous byte-range source. Cadence receives only the remuxed output and never calls `read`.
+If the controls and the video live in different frames, attach the layer where the local player owns
+the video and receives the bytes. A remote media controller alone cannot supply the fragments.
+
+A layer attached during playback receives the current initialization and run followed by new fragments.
+It cannot recover packets already appended.
 
 ## Use the existing player engine
 

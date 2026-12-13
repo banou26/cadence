@@ -209,6 +209,29 @@ it('prepares the source before a shot and withholds the pictures until their dis
   expect(mock.prime).toHaveBeenCalledOnce()
 })
 
+it('waits for a whole source picture again when restarting inside a checked pan', async () => {
+  const { handle, frames } = setup()
+  handle(clock(1, 0))
+  handle(fragment(0, 73))
+  await vi.waitFor(() => expect(frames().length).toBeGreaterThan(0))
+  expect(frames()[0]!.join).toBeUndefined()
+  for (const [epoch, time] of [[2, 0.21], [3, 0.45], [4, 0.13]] as const) {
+    handle(clock(epoch, time, false))
+    await vi.waitFor(() => expect(mock.close).toHaveBeenCalledTimes(epoch - 1))
+    handle(clock(epoch, time))
+    const received = () => frames().filter((p) => p.epoch === epoch)
+    await vi.waitFor(() => expect(received().length).toBeGreaterThan(1))
+    const p = received()[0]!
+    expect(p.from).toBeGreaterThanOrEqual(time + 0.08)
+    expect(p.from * 12).toBeCloseTo(Math.round(p.from * 12))
+    expect(p.from * 60).not.toBeCloseTo(20)
+    expect(p.join?.shot).toBe(0)
+    expect(p.join?.pts).toBeCloseTo(p.from, 9)
+    expect(received()[1]!.join).toEqual({ shot: 0, pts: null })
+  }
+  expect(mock.scan).toHaveBeenCalledOnce()
+})
+
 it('joins a playing final pan on an unheld whole source instant after preparing its textures', async () => {
   const { handle, frames } = setup()
   const ready = Promise.withResolvers<void>()
@@ -230,8 +253,9 @@ it('joins a playing final pan on an unheld whole source instant after preparing 
   ready.resolve()
   await vi.waitFor(() => expect(frames().length).toBeGreaterThan(0))
   expect(mock.draw.mock.calls[0]![0]).toBe(40)
-  expect(frames()[0]!.join).toBeCloseTo(16 / 24)
-  expect(frames()[1]!.join).toBeNull()
+  expect(frames()[0]!.join?.shot).toBe(0)
+  expect(frames()[0]!.join?.pts).toBeCloseTo(16 / 24, 9)
+  expect(frames()[1]!.join).toEqual({ shot: 0, pts: null })
   expect(frames()[0]!.epoch).toBe(1)
 })
 
@@ -360,7 +384,7 @@ it('queues the start of the next pan before the cut without replaying the previo
   handle(clock(1, 0.26))
   handle(fragment(0, 73))
   await vi.waitFor(() => expect(mock.draw).toHaveBeenCalledWith(31, 'bt709'))
-  expect(mock.prime).toHaveBeenCalledExactlyOnceWith(29)
+  expect(mock.prime.mock.calls).toEqual([[14], [29]])
   handle(clock(1, 0.32))
   await vi.waitFor(() => expect(mock.draw).toHaveBeenCalledWith(35, 'bt709'))
   const frames = mock.draw.mock.calls.map(([k]) => k)

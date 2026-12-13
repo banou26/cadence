@@ -47,8 +47,9 @@ const rig = (supported = true) => {
     c.onOutput({ type: 'run', from: 0, pts: -10 })
     return init
   }
-  const picture = (from: number, to: number, id = epoch(), worker = workers.at(-1)!, edge?: Picture['edge'], notBefore = 0, join?: number | null) => {
+  const picture = (from: number, to: number, id = epoch(), worker = workers.at(-1)!, edge?: Picture['edge'], notBefore = 0, pts?: number | null, shot = 0) => {
     const image = { close: vi.fn() }
+    const join = pts === undefined ? undefined : { shot, pts }
     worker.onmessage({ data: { type: 'picture', epoch: id, from, to, notBefore, edge, join, image: image as unknown as ImageBitmap } })
     return image
   }
@@ -160,6 +161,28 @@ describe('Cadence attached to a host player', () => {
     expect(close).toHaveBeenCalled()
     r.tick(1.11)
     expect(r.receive).toHaveBeenLastCalledWith(next)
+    r.c.destroy()
+  })
+
+  it('requires a fresh handoff for the next pan and after returning to the same one', () => {
+    const r = rig()
+    vi.stubGlobal('VideoFrame', function () { return { timestamp: 1_000_000, close: vi.fn() } })
+    r.start()
+    const first = r.picture(1, 1.025, undefined, undefined, undefined, 1, 1, 12)
+    r.tick(1.01)
+    expect(r.receive).toHaveBeenCalledExactlyOnceWith(first)
+    const other = r.picture(1.125, 1.15, undefined, undefined, undefined, 1.125, null, 24)
+    r.tick(1.126)
+    expect(other.close).toHaveBeenCalledOnce()
+    r.video.paused = true
+    r.video.dispatchEvent(new Event('pause'))
+    r.video.paused = false
+    r.video.dispatchEvent(new Event('playing'))
+    const skipped = r.picture(1.135, 1.16, undefined, undefined, undefined, 1, null, 12)
+    r.tick(1.14)
+    expect(skipped.close).toHaveBeenCalledOnce()
+    expect(r.receive).toHaveBeenCalledOnce()
+    expect(r.canvas.hidden).toBe(true)
     r.c.destroy()
   })
 

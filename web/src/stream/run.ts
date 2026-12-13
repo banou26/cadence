@@ -20,10 +20,10 @@ import { append, feedOf, frameOffset, intervalOf, ready, scanEnd, timeAt, window
 type Painter = Awaited<ReturnType<typeof paintOn>>
 type Plan = {
   first: number, start: number, end: number, standard?: Shot, checked?: Shot,
-  selected?: Shot, revision?: number, pixels?: Retained, sent?: number, joinEpoch?: number,
+  selected?: Shot, revision?: number, pixels?: Retained, sent?: number,
 }
 type Current = {
-  plan: Plan, epoch: number, k: number, colour?: DisplayColour,
+  plan: Plan, epoch: number, k: number, join: boolean, colour?: DisplayColour,
   source: NonNullable<Awaited<ReturnType<Painter['begin']>>>,
 }
 
@@ -174,9 +174,11 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       if (!current) {
         const source = await painter.begin(s, shot, plan.pixels?.pictures)
         if (!source) return
-        current = { plan, epoch, k: firstDue(s, shot, time), source }
-        if (clock.epoch === epoch && (plan.start > clock.time || plan.joinEpoch === epoch)) await source.prime(current.k)
-        if (clock.epoch === epoch && plan.joinEpoch === epoch) {
+        // A seek, resume or settings change exposes the original drawing even if this shot
+        // was checked long ago. Prepare the textures before choosing the handoff picture.
+        current = { plan, epoch, k: firstDue(s, shot, time), source, join: time > plan.start }
+        if (clock.epoch === epoch && (plan.start > clock.time || current.join)) await source.prime(current.k)
+        if (clock.epoch === epoch && current.join) {
           current.k = firstWhole(s, shot, clock.time + 0.08 * clock.rate)
         }
       }
@@ -193,7 +195,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         else post({
           type: 'picture', epoch, from: picture.from, to: picture.to,
           edge: picture.edge, notBefore: picture.notBefore, image: picture.image,
-          ...(plan.joinEpoch === epoch && { join: k % 5 === 0 ? timeAt(s, slot.frame) ?? null : null }),
+          ...(current.join && { join: { shot: plan.first, pts: k % 5 === 0 ? timeAt(s, slot.frame) ?? null : null } }),
         }, [picture.image])
       }
       // The page already has the tail of this shot. Use the same lookahead to prepare the next one.
@@ -259,7 +261,6 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
           })
           if (d.shot || d.checked) {
             const plan: Plan = { first: d.first, standard: d.shot, checked: d.checked, start, end }
-            if (s.complete && d.last === s.next - 1 && clock.playing && clock.time > start) plan.joinEpoch = clock.epoch
             select(plan, s)
             if (plan.selected && end > clock.time) plan.pixels = d.take?.()
             plans.push(plan)

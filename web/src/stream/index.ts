@@ -86,7 +86,7 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
   let protectedStream = false
   let from = 0, to = 0, ticked = -Infinity
   let lastTime = NaN, changedAt = 0, step = 0
-  let joined = false
+  let joined: number | undefined
   let request: number | undefined
   let frameRequest: number | undefined
   let presented: { pts: number, wall: number } | undefined
@@ -102,7 +102,7 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
     epoch++
     lastTime = NaN
     step = 0
-    joined = false
+    joined = undefined
     if (request !== undefined) cancelAnimationFrame(request)
     request = undefined
     if (frameRequest !== undefined) video.cancelVideoFrameCallback?.(frameRequest)
@@ -200,14 +200,16 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
       return age >= -1 && age * video.playbackRate <= 42 &&
         (repeated || Math.abs(raw - boundary) <= HALF_OUTPUT) && Math.abs(time - boundary) <= HALF_OUTPUT
     }
-    while (queue.length && ((!joined && queue[0]!.join === null) ||
+    const entry = (p: Picture) => p.join && p.join.shot !== joined ? p.join.pts : undefined
+    while (queue.length && (entry(queue[0]!) === null ||
       (queue[0]!.to <= time && !matches(queue[0]!, 'last')))) {
       queue.shift()!.image.close()
       totals.expired++
     }
     const next = queue[0]
     const due = (p: Picture) => {
-      if (!joined && p.join != null) return raw >= p.join - HALF_FRAME && onSurface(p.join)
+      const pts = entry(p)
+      if (pts != null) return raw >= pts - HALF_FRAME && onSurface(pts)
       return p.from <= time || matches(p, 'first')
     }
     if (next && raw >= next.notBefore && due(next)) {
@@ -219,7 +221,7 @@ export const attachCadence = ({ video, canvas, workerUrl, decoderUrl, onEvent, m
         return
       }
       totals.shown++
-      if (pic.join !== undefined) joined = true
+      joined = pic.join?.shot
       // On a high refresh display the next tick may still precede the nominal start of a picture
       // confirmed by the video. Do not switch back to the original between those ticks.
       from = Math.max(pic.notBefore, Math.min(raw, pic.from))

@@ -6445,3 +6445,31 @@ of 16 readings also worked, with a longest submission by wall time of 61 ms on t
 compared with 33 ms or less on this search with 32. In three further runs of the installed library
 without worker instrumentation, all six pans appeared. The checks after the seek finished between
 48.036 and 48.548 s, with zero source drops across the three runs.
+
+**The released engine with delayed reads.** On the Mac the installed `@banou/media-player` 0.10.73
+had the same package integrity as the versions in both app lockfiles. A Vite consumer used its
+`startPlayback` with a range reader. The test answered each request for the 58.559 s synthetic file
+after a delay of 55 to 1,556 ms. One run passed each output to the installed Cadence library at
+f6269fc. The control passed none. Both requested exactly the same ten ranges including the initial
+one-byte size probe. The engine's reader returned 17,734,901 bytes in each run, including repeated
+metadata. Both produced the same sequence of initialization, run, 31 appends and end, with equal
+lengths at every append. Both reported zero drops in 1,404 source frames. Cadence approved all three
+pans, received 450 pictures and transferred 422 to the canvas.
+
+**Restarting inside a checked pan.** On the 108-frame pan described above, a pause, a switch from
+Original to Auto or a seek within the buffer can expose the original picture after the check has
+finished. Previously the next transfer started at the media clock. On Mac Chrome at normal speed,
+20 of 21 first transfers stepped backwards relative to the preceding video sample. At quarter speed
+16 of 21 did, by up to eight pixels. The tests alternated playback with seven pauses, seven mode
+changes and seven seeks. At each handoff they sampled the last uncovered video row, the first
+transferred row and the video row at the moment of transfer. They used the phase fit and quarter-pixel
+residual comparison described above.
+
+The worker now chooses the first whole instant after priming the source whenever display starts
+inside the shot. Each shot needs its own timestamp confirmation. All 42 first transfers in the
+repeated Chrome test and all 21 at normal speed on WebKit matched the current video row at zero
+displacement. None stepped backwards. On Chrome at normal speed the original remained visible
+for 82 to 245 ms of media time while playback resumed. The two normal-speed tests reported zero
+dropped source frames. The quarter-speed test reported 13 in 137. Without row capture, replaying
+the same sequence of control actions within 3.2 ms of the scheduled media times gave 11 drops in
+139 frames with Cadence and 11 in 137 with WebGPU disabled.

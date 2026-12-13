@@ -83,8 +83,23 @@ describe('far (ev:381-382): REACH px or more, decided in doubles as the referenc
     expect(every(S(0.9979, 1.2, -0.7))).toBe(0)
   })
 
+  it('ranks tied columns and counts columns under each row threshold for stuck and carried', () => {
+    const size: [number, number] = [23, 39]
+    const [h, w] = size
+    const moves = [T(Math.SQRT2, Math.SQRT2), T(1.8, 2.4), S(1.25, -3, -2), [0.997, 0, 0.28, 0, 1.004, 1.9, 0, 0, 0.999]]
+    for (const a of moves) {
+      const dx = Array.from({ length: w }, (_, x) => ((a[0]! * x + a[2]!) / a[8]! - x) ** 2)
+      const cols = Uint32Array.from(dx, (v) => dx.filter((u) => u < v).length)
+      for (const bound of [4, 9]) {
+        const rows = Uint32Array.from({ length: h }, (_, y) => dx.filter((_, x) => !farAt(a, x, y, bound)).length)
+        expect(farOf(a, size, bound)).toEqual({ cols, rows })
+      }
+    }
+  })
+
   it('a move that is not separable has no integers: the card decides it in float32', () => {
     expect(() => farOf([1, 0.001, 0, 0, 1, 0, 0, 0, 1])).toThrow('separable')
+    expect(() => farOf([1, 0, 0, 0, 1, 0, Number.EPSILON, 0, 1])).toThrow('separable')
   })
 })
 

@@ -547,7 +547,6 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
   const room: Room = { aim, slots: e.slots, cap: PIECES, band: opt.band ?? H }
 
   const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST
-  // the mask word is also the engine's target for the output's codes, which the masks pass then writes over
   const mask = device.createBuffer({ size: W * H * 4, usage })
   // also the dilation's rows between a frame's follows and its outputs
   const sums = device.createBuffer({ size: W * H * 4, usage })
@@ -938,7 +937,7 @@ export const gateOn = async (g: Gpu, e: Engine, opt: {
         } else if (u.kind === 'prepare') {
           run(e.prepare(n, o.base), pass)
         } else if (u.job) {
-          const out = e.outputOn(o.plan, o.tau, mask, o.base, seam ? {
+          const out = e.outputOn(o.plan, o.tau, 'gate', o.base, seam ? {
             buffer: results, at: RESULTS + u.output * REACH_WORDS, counter: u.output * RESULT_WORDS + SEAM_REACH,
           } : undefined)
           run(out.job, pass)

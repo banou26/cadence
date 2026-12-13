@@ -942,9 +942,11 @@ Weak rigid chains can provide evidence against moving the picture as one. They c
 A plan needs complete gate readings for exactly the requested source interval and output count. The
 renderer receives the motion and individual holds. It never draws layered shots.
 
-The live display draws directly from the moved picture and the guarded border in the same GPU
-submission. Its fragment shader uses the gate's pixel selection and byte packing before applying
-the host's display colour. A pure translation can omit an identity axis. A prepared drawing with
+The gate checks the moved picture and the filled edge with its flags. It leaves the final edge
+correction and byte packing to the renderer. The live display draws directly from the moved
+picture and the guarded border in the same GPU submission. Its fragment shader uses the same
+pixel selection and byte packing as the buffer renderer before applying the host's display colour.
+A pure translation can omit an identity axis. A prepared drawing with
 no motion and no border needs only the render pass. Await completion before transferring the image.
 
 While playing, the motion search must reach the full picture checks before the shot starts. Checks

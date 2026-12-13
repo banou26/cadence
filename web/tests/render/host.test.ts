@@ -296,6 +296,25 @@ describe('a made-up shot of four tracks', () => {
     expect(rectOf([1, 0, -2.5, 0, 1, 3, 0, 0, 1], [H, W])).toEqual([3, W, 0, H - 3])
   })
 
+  it('finds the same visible rectangle as testing every centre, including reversed and empty spans', () => {
+    const h = 11, w = 17
+    for (const scale of [-2.1, -1, 0, 0.7, 1, 1.5]) for (const d of [-20, -1.5, 0, 0.500001, 5, 16, 24]) {
+      for (const reach of [0, 0.5]) {
+        const e = 1e-6 + reach
+        const xs = [], ys = []
+        for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+          const u = scale * x + d, v = scale * y + d / 2
+          if (u >= -e && u <= w - 1 + e && v >= -e && v <= h - 1 + e) {
+            xs.push(x)
+            ys.push(y)
+          }
+        }
+        const want = xs.length ? [Math.min(...xs), Math.max(...xs) + 1, Math.min(...ys), Math.max(...ys) + 1] : [0, 0, 0, 0]
+        expect(rectOf([scale, 0, d, 0, scale, d / 2, 0, 0, 1], [h, w], reach)).toEqual(want)
+      }
+    }
+  })
+
   it('reuses cached judge moves and positions across outputs of the same source frame and refreshes on the next frame', () => {
     const a = planOf(s, 4.2, true)
     const b = planOf(s, 4.4, true)

@@ -1084,6 +1084,28 @@ const card = async (slots = 32, band?: number, costs?: Costs, drags = false, sea
 }
 
 describe('the card on a made-up device', () => {
+  it('judges the moved pixels and edge flags without finishing a display image', async () => {
+    const { c, words, calls } = await card(32, undefined, measured())
+    const names = new Map([...ids(calls)].map(([name, id]) => [`  setPipeline #${id}`, name]))
+    const render = async (plan: Plan) => {
+      c.forget()
+      fill(words, [true])
+      const at = calls.length
+      await c.batch([job(plan)])
+      const passes = calls.slice(at).flatMap((line) => names.get(line) ?? [])
+      expect(passes).toContain('gateMasks')
+      expect(passes).not.toContain('borderB')
+      expect(passes).not.toContain('codes')
+      return passes.slice(passes.indexOf('clearTally') + 1, passes.indexOf('gateFollows'))
+    }
+    const edge = ['clearRefused', 'need', 'judge', 'fill', 'borderA']
+    expect(await render(translation(5, 3.5, 0))).toEqual(['columns', ...edge])
+    expect(await render(translation(5, 0, 4.5))).toEqual(['rows', ...edge])
+    expect(await render(translation(5))).toEqual(['rows', 'columns', ...edge])
+    expect(await render({ ...translation(5), candidates: [] })).toEqual(['rows', 'columns', ...edge.filter((p) => p !== 'judge')])
+    expect(await render(still(5))).toEqual([])
+  })
+
   it('only asks for filled pairs and reuses the band across batches of the same frame', async () => {
     const { c, words, device, calls } = await card(32, undefined, measured(), false, true)
     const submit = device.queue.submit.bind(device.queue)

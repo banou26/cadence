@@ -111,19 +111,16 @@ export const syOf = (a: Matrix, y: number) => (a[4]! * y + a[5]!) / a[8]!
  * An empty rectangle when none qualifies. */
 export const rectOf = (a: Matrix, [h, w]: [number, number], reach = 0): Rect => {
   const e = 1e-6 + reach
-  const span = (n: number, at: (i: number) => number, size: number) => {
-    let lo = n, hi = 0
-    for (let i = 0; i < n; i++) {
-      const s = at(i)
-      if (s >= -e && s <= size - 1 + e) {
-        lo = Math.min(lo, i)
-        hi = i + 1
-      }
-    }
-    return lo < hi ? [lo, hi] : [0, 0]
+  // Each axis is monotone, so every centre between the first and last visible ones is visible.
+  const span = (n: number, at: (i: number) => number) => {
+    const inside = (s: number) => s >= -e && s <= n - 1 + e
+    let lo = 0, hi = n
+    while (lo < hi && !inside(at(lo))) lo++
+    while (hi > lo && !inside(at(hi - 1))) hi--
+    return [lo, hi] as const
   }
-  const [x0, x1] = span(w, (x) => sxOf(a, x), w), [y0, y1] = span(h, (y) => syOf(a, y), h)
-  return x0 === x1 || y0 === y1 ? [0, 0, 0, 0] : [x0!, x1!, y0!, y1!]
+  const [x0, x1] = span(w, (x) => sxOf(a, x)), [y0, y1] = span(h, (y) => syOf(a, y))
+  return x0 === x1 || y0 === y1 ? [0, 0, 0, 0] : [x0, x1, y0, y1]
 }
 
 /** Whether rectangle `inner` lies inside `outer`. */

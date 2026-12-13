@@ -37,12 +37,12 @@ export const farAt = (a: Matrix, x: number, y: number, bound = REACH * REACH) =>
   return dx * dx + dy * dy >= bound
 }
 
-/** The first index of `sorted` (ascending) where `ok` holds, `ok` false then true along it. */
-const firstOf = (sorted: Float64Array, ok: (v: number) => boolean) => {
+/** Add the row's square before comparing. Subtracting it from the bound would round differently. */
+const firstOf = (sorted: Float64Array, bound: number, extra = 0) => {
   let lo = 0, hi = sorted.length
   while (lo < hi) {
     const mid = (lo + hi) >> 1
-    if (ok(sorted[mid]!)) hi = mid
+    if (sorted[mid]! + extra >= bound) hi = mid
     else lo = mid + 1
   }
   return lo
@@ -56,12 +56,21 @@ const firstOf = (sorted: Float64Array, ok: (v: number) => boolean) => {
  * others not (`farAt` of each pixel, by the tests). */
 export const farOf = (a: Matrix, [h, w]: [number, number] = [H, W], bound = REACH * REACH) => {
   if (!separable(a)) throw new Error('far: the integers are for a separable move')
-  const sq = (d: number) => d * d
-  const dx = Float64Array.from({ length: w }, (_, x) => sq(sxOf(a, x) - x))
-  const dy = Float64Array.from({ length: h }, (_, y) => sq(syOf(a, y) - y))
-  const sorted = Float64Array.from(dx).sort()
-  const cols = Uint32Array.from(dx, (v) => firstOf(sorted, (s) => s >= v))
-  const rows = Uint32Array.from(dy, (e) => firstOf(sorted, (s) => s + e >= bound))
+  const dx = new Float64Array(w)
+  for (let x = 0; x < w; x++) {
+    const d = sxOf(a, x) - x
+    dx[x] = d * d
+  }
+  const sorted = dx.slice().sort()
+  const cols = new Uint32Array(w), rows = new Uint32Array(h)
+  // Even a translation can round differently at adjacent pixels. Reuse only exact ties.
+  for (let x = 0; x < w; x++) cols[x] = x > 0 && dx[x] === dx[x - 1] ? cols[x - 1]! : firstOf(sorted, dx[x]!)
+  let previous = Number.NaN
+  for (let y = 0; y < h; y++) {
+    const d = syOf(a, y) - y
+    rows[y] = d === previous ? rows[y - 1]! : firstOf(sorted, bound, d * d)
+    previous = d
+  }
   return { cols, rows }
 }
 

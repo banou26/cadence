@@ -321,12 +321,11 @@ export const engine = async (g: Gpu, source: Source, table?: Float32Array, slots
 
   type Reach = { buffer: GPUBuffer, at: number, counter: number }
 
-  /** `output`, and the plan buffer its job runs on with `current`, which throws once a later job has its slot: the gate's
-   * passes after the output read the same plan (src/gate/card.ts). When supplied, `reach` records which
-   * pieces of the frame's edge were filled, starting at word `at`, and their count at word `counter`. */
-  const outputOn = (plan: Plan, tau: number, target: GPUBuffer, base = 0, reach?: Reach) => render(plan, tau, base, target, reach)
-
-  const render = (plan: Plan, tau: number, base: number, target?: GPUBuffer, reach?: Reach) => {
+  /** Return the job and its plan slot. The gate reads the moved picture and borderA's values and flags.
+   * Display also needs the guarded edge. A buffer target gets the final packed codes.
+   * `reach` records the filled pieces of the edge at word `at` and their count at word `counter`. */
+  const outputOn = (plan: Plan, tau: number, target: GPUBuffer | 'gate' | 'display', base = 0, reach?: Reach) => {
+    const packed = target !== 'gate' && target !== 'display'
     let address = 0
     if (reach) {
       const { at, counter } = reach
@@ -337,10 +336,10 @@ export const engine = async (g: Gpu, source: Source, table?: Float32Array, slots
     }
     const box = plan.rect ?? plan.inner
     const borderCount = box ? W * H - (box[1] - box[0]) * (box[3] - box[2]) : W * H
-    const s = writePlan(plan.n, plan, tau, base, address, target ? 'complete' : borderCount ? 'border' : 'lead')
+    const s = writePlan(plan.n, plan, tau, base, address, target !== 'display' ? 'complete' : borderCount ? 'border' : 'lead')
     // Only direct display has fixed bindings per slot. A recording can supply different targets or reach tables.
     const buffers = (name: string, b: Parameters<typeof group>[1]) => {
-      if (target) return group(s, b)
+      if (target !== 'display' || reach) return group(s, b)
       let held = s.slot.groups.get(name)
       if (!held) {
         held = group(s, b)
@@ -352,8 +351,8 @@ export const engine = async (g: Gpu, source: Source, table?: Float32Array, slots
     let moved = movedBuffer
     if (!plan.lead.translation) passes.push(['zoom', buffers('move', { src: P, dst: movedBuffer }), frame16])
     else if (still(plan)) moved = P
-    else if (!target && plan.lead.y.whole && plan.lead.y.base === 0) passes.push(['columns', buffers('move', { src: P, dst: movedBuffer }), frame16])
-    else if (!target && plan.lead.x.whole && plan.lead.x.base === 0) passes.push(['rows', buffers('move', { src: P, dst: movedBuffer }), frame16])
+    else if (!packed && plan.lead.y.whole && plan.lead.y.base === 0) passes.push(['columns', buffers('move', { src: P, dst: movedBuffer }), frame16])
+    else if (!packed && plan.lead.x.whole && plan.lead.x.base === 0) passes.push(['rows', buffers('move', { src: P, dst: movedBuffer }), frame16])
     else passes.push(['rows', buffers('rows', { src: P, dst: tmp }), frame16], ['columns', buffers('columns', { src: tmp, dst: movedBuffer }), frame16])
     if (borderCount) {
       // (the judging is held in the `out` binding, which the border's passes do not write otherwise)
@@ -362,12 +361,13 @@ export const engine = async (g: Gpu, source: Source, table?: Float32Array, slots
       // the fill (render._single at 72d69fd): which candidates each side needs judged, their judging on the ring, the
       // fill a pixel at a time; then the guard
       passes.push(['clearRefused', b, [1]], ['need', b, groups])
-      const count = target ? CANDIDATES : plan.candidates.length
+      const count = packed ? CANDIDATES : plan.candidates.length
       if (count) passes.push(['judge', b, [RING_GROUPS, count * 4]])
       passes.push(['fill', b, groups])
-      passes.push(['borderA', b, groups], ['borderB', b, groups])
+      passes.push(['borderA', b, groups])
+      if (target !== 'gate') passes.push(['borderB', b, groups])
     }
-    if (target) passes.push(['codes', group(s, { moved, v: sideV, n: sideN, out: target }), frame16])
+    if (packed) passes.push(['codes', group(s, { moved, v: sideV, n: sideN, out: target }), frame16])
     const job: Weighted = [(pass) => {
       current(s)
       for (const [entry, b, groups] of passes) run(pass, entry, b, groups)
@@ -377,11 +377,11 @@ export const engine = async (g: Gpu, source: Source, table?: Float32Array, slots
 
   /** Leave the picture and its border on the card for direct display. A prepared whole instant needs no compute pass. */
   const outputDirect = (plan: Plan, tau: number, base = 0) => {
-    const o = render(plan, tau, base)
+    const o = outputOn(plan, tau, 'display', base)
     return { ...o, job: o.compute ? o.job : undefined, colour, sideN }
   }
 
-  /** The written picture of the output just made, as uint16 into `target` (W x H x 2 words): for the tests. */
+  /** The written picture after a packed or display output, as uint16 into `target` (W x H x 2 words). */
   const u16 = (plan: Plan, target: GPUBuffer, base = 0): Weighted => {
     const s = writePlan(plan.n, plan, 0, base)
     const moved = still(plan) ? P : movedBuffer

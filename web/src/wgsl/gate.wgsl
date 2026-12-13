@@ -94,9 +94,8 @@ fn imageOf(i: u32, x: i32, y: i32) -> vec3f {
   return sideV[i].rgb;
 }
 
-// THE SWITCH (design 2.2 (10); step 10 decides it): the image stuck, torn and carried judge. Today evaluate.made_up's
-// `held` (ev:572): frame n's pixel where the output is made up or a ghost (`bits`, the mask word), the output else.
-// If the edge rule judges them on what is written, this function changes and nothing else.
+// Stuck, torn and carried judge frame n's pixel where the output is made up or a ghost, the output elsewhere.
+// The gate stops after borderA. Only display and packed outputs run borderB to finish sideN.
 fn judged(i: u32, x: i32, y: i32, bits: u32, src: vec3f) -> vec3f {
   if ((bits & (M_BAD | M_GHOST)) != 0u) { return src; }
   return imageOf(i, x, y);

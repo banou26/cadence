@@ -35,10 +35,14 @@ const check = async (page: Page, origin: string, fallback: boolean) => {
   await page.waitForFunction(() => (document.querySelector('video')?.readyState ?? 0) >= 2)
   const play = () => video.evaluate(async (v: HTMLVideoElement) => { v.muted = true; await v.play() })
   const source = await video.evaluate((v: HTMLVideoElement) => v.currentSrc)
+  const details = page.locator('details.details')
+  await details.locator('summary').click()
+  assert.match(await details.innerText(), /Source frames dropped/)
   await play()
   if (fallback) {
     await page.waitForFunction(() => (document.querySelector('video')?.currentTime ?? 0) > 2)
     assert.match(await page.locator('.summary').innerText(), /WebGPU/)
+    assert.match(await details.locator('p').innerText(), /original player/)
     assert.equal(await layer.isHidden(), true)
     assert(![...files].some((f) => /cadence-video|\/worker-/.test(f)))
   } else {
@@ -74,6 +78,9 @@ const check = async (page: Page, origin: string, fallback: boolean) => {
     }
     await page.waitForFunction(() => (document.querySelector('video')?.currentTime ?? 0) > 17.4)
     await video.evaluate((v: HTMLVideoElement) => v.pause())
+    await details.getByText(/Selected shot/).waitFor({ timeout: 2500 })
+    await page.getByRole('button', { name: 'Original', exact: true }).click()
+    await details.getByText(/Original mode/).waitFor({ timeout: 2500 })
     await page.getByRole('button', { name: 'Custom', exact: true }).click()
     const checks = page.getByRole('region', { name: 'Frame checks' })
     assert.equal(await checks.getByRole('combobox').count(), 8)

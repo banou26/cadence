@@ -27,6 +27,11 @@ pictures arrive late. Shots checked and frames shown are cumulative. The other t
 current buffer. **Replay shot** and **Next shot** jump to just before a selected shot if the player still
 has that part of the video buffered. Press Play if you were paused.
 
+Open **Playback details** to see the current decision, how far the worker has checked and how many
+pictures arrived or expired. A missed overlay picture leaves the original visible. The source drop
+count comes from the video element itself. On a short clip, letting the initial frames buffer while
+paused can give Cadence enough time to check a pan.
+
 - **Auto** shows only checked pictures, leaving the source visible for an individual frame that fails.
 - **Strict** also leaves the entire shot original when any of its frames fails.
 - **Original** shows the source and keeps analysing so you can switch back immediately.

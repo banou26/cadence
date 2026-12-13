@@ -81,6 +81,12 @@ button:focus-visible, .checks :focus-visible { outline: 2px solid white; outline
 .navigation > div { display: flex; gap: 9px; font-size: 13px; font-variant-numeric: tabular-nums; }
 .navigation button:disabled { color: #949b99; border-color: var(--line); cursor: default; background: none; }
 .navigation button:enabled:hover { color: var(--accent); border-color: var(--accent); }
+.details { margin-top: 17px; border-top: 1px solid var(--line); font-size: 14px; }
+.details summary { cursor: pointer; padding: 14px 0; color: #c8cdca; width: fit-content; }
+.details summary:hover { color: var(--accent); }
+.details p { max-width: 70ch; }
+.details dl { margin-top: 14px; }
+.details dd { font-size: 18px; }
 .summary { padding-top: 20px; font-size: 14px; }
 .summary span:first-child { flex: none; color: #edf1ee; }
 .summary span:first-child::before {

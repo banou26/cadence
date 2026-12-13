@@ -33,6 +33,57 @@ const inBuffer = (v: HTMLVideoElement, start: number) => {
   return false
 }
 
+const originalReason = (shot: Decision) => {
+  const why = shot.reason
+  if (shot.converted) return 'This shot is outside the current selection.'
+  if (why === 'already playing') return 'Playback reached this shot before the checks finished.'
+  if (why === 'partial shot') return 'The player joined partway through this shot.'
+  if (why === 'long shot') return 'This shot exceeds the 360-frame limit.'
+  if (why === 'short' || why === 'one frame') return 'This shot is too short to measure motion.'
+  if (why.startsWith('layers')) return 'Different parts of the picture move independently.'
+  if (why.startsWith('within ')) return 'Motion is too close to a decision threshold.'
+  if (why.startsWith('refused')) return 'This shot did not pass the picture checks.'
+  return 'No single camera move passed the motion checks.'
+}
+
+const Details = ({ trial }: { trial: Trial }) => {
+  const { video, cadence, shots, reason } = trial
+  const stats = cadence.stats()
+  const time = video.currentTime
+  const quality = video.getVideoPlaybackQuality?.()
+  const current = shots.find((s) => s.start <= time && time < s.end)
+  const plan = current && cadence.plans().find((p) => p.start === current.start)
+  const last = shots.at(-1)
+  const describe = () => {
+    if (reason) return 'The original player is handling playback.'
+    if (video.ended) {
+      if (stats.shown || stats.mode === 'original') return 'Playback finished.'
+      if (shots.length === 1 && last && !last.converted) return originalReason(last)
+      return 'Playback finished without a replacement frame. Short clips can finish before the checks.'
+    }
+    if (stats.mode === 'original') return 'Original mode is selected. Checks continue while this tab is visible.'
+    if (video.seeking) return 'Waiting for the player to finish seeking.'
+    if (plan) {
+      const held = plan.heldOutputs.length
+      return `Selected shot · ${held} of ${plan.outputs} planned frames stay original under these checks.`
+    }
+    return current ? originalReason(current) : 'Cadence needs a complete shot to make a decision. Pausing lets the checks catch up.'
+  }
+  return (
+    <details className="details">
+      <summary>Playback details</summary>
+      <p>{describe()}</p>
+      <dl>
+        <div><dt>Last shot checked to</dt><dd>{last ? timestamp(last.end) : 'Pending'}</dd></div>
+        <div><dt>Frames received</dt><dd>{stats.received.toLocaleString()}</dd></div>
+        <div><dt>Frames expired</dt><dd>{stats.expired.toLocaleString()}</dd></div>
+        <div><dt>Source frames dropped</dt><dd>{quality
+          ? quality.droppedVideoFrames.toLocaleString() + ' / ' + quality.totalVideoFrames.toLocaleString() : 'Unavailable'}</dd></div>
+      </dl>
+    </details>
+  )
+}
+
 const Activity = ({ trial }: { trial: Trial }) => {
   const [, tick] = useState(0)
   useEffect(() => {
@@ -82,6 +133,7 @@ const Activity = ({ trial }: { trial: Trial }) => {
           </button>
         </div>
       </div>
+      <Details trial={trial} />
     </section>
   )
 }

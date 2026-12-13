@@ -55,7 +55,7 @@ describe('an empty record for analysis from the file', () => {
     expect(acceptsNative(r, 'avc1.640028', true)).toBe(true)
     expect(acceptsNative(r, 'avc1.640028', false)).toBe(false)
     expect(acceptsNative(r, 'avc1.64001f', true)).toBe(false)
-    for (const commit of ['i420-v6', 'i420-v8']) {
+    for (const commit of ['i420-v6', 'i420-v8', 'i420-v9']) {
       const earlier = { ...r, made: { ...r.made, commit } }
       expect(acceptsNative(earlier, 'avc1.640028', true)).toBe(false)
     }

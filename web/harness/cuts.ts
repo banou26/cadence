@@ -1,7 +1,7 @@
 import type { Gpu, Power } from '../src/device.ts'
 import type { Pair, Shift } from '../src/analyse/cuts.ts'
 
-import { REF } from '../src/analyse/cuts.ts'
+import { LH, LW, REF, WEIGHTS } from '../src/analyse/cuts.ts'
 import { showBar } from './bar.ts'
 import { cutScan, cutsOn } from '../src/analyse/cuts-gpu.ts'
 import { open, storage } from '../src/device.ts'
@@ -482,6 +482,46 @@ const cutsArith = async (power: Power, count = 20000) => {
   return { power, info: g.info, count, off, uncaptured: g.uncaptured }
 }
 
+// Exercise the whole luma pass without needing any video or stored measurements.
+const cutsLuma = async (power: Power) => {
+  const g = await gpu(power)
+  const on = await cutsOn(g, true)
+  try {
+    const round = Math.fround
+    const plane = 4 * LH * LW
+    const rgb = Uint16Array.from({ length: 3 * plane }, (_, i) => (i * 173 + (i >> 9) * 1253) & 65535)
+    on.give({ kind: 'small', data: rgb })
+    await on.ops.frame(0)
+    const y = new Float32Array(LH * LW)
+    for (let i = 0; i < y.length; i++) {
+      const origin = Math.floor(i / LW) * 4 * LW + 2 * (i % LW)
+      let sum = 0
+      for (const j of [origin, origin + 1, origin + 2 * LW, origin + 2 * LW + 1]) {
+        const red = round(rgb[j]! * WEIGHTS[0]!)
+        const green = round(rgb[plane + j]! * WEIGHTS[1]!)
+        const blue = round(rgb[2 * plane + j]! * WEIGHTS[2]!)
+        sum = round(sum + round(round(red + green) + blue))
+      }
+      y[i] = sum / 4
+    }
+    let different = 0
+    for (let i = 0; i < y.length; i++) {
+      const row = Math.floor(i / LW), col = i % LW
+      let sum = 0, count = 0
+      for (let r = Math.max(0, row - 4); r <= Math.min(row + 4, LH - 1); r++) {
+        for (let x = Math.max(0, col - 4); x <= Math.min(col + 4, LW - 1); x++) {
+          sum = round(sum + y[r * LW + x]!)
+          count++
+        }
+      }
+      if (on.last.luma[i] !== round(y[i]! - round(sum / count))) different++
+    }
+    return { different, values: y.length, uncaptured: g.uncaptured }
+  } finally {
+    on.destroy()
+  }
+}
+
 // follow2: the peaks kernel alone on made-up surfaces, each a fill and its points [row, column, value]
 const cutsOffer = async (power: Power, surfaces: { fill: number, points: [number, number, number][] }[]) => {
   const g = await gpu(power)
@@ -496,7 +536,7 @@ const cutsOffer = async (power: Power, surfaces: { fill: number, points: [number
   return { power, info: g.info, out, uncaptured: g.uncaptured }
 }
 
-const entries = { cutsArith, cutsOffer, cutsBeside, cutsCells, cutsCost, cutsProbe, cutsGolden, cutsUnits, cutsStored, cutsTab, showBar }
+const entries = { cutsArith, cutsLuma, cutsOffer, cutsBeside, cutsCells, cutsCost, cutsProbe, cutsGolden, cutsUnits, cutsStored, cutsTab, showBar }
 
 declare global {
   interface Window {

@@ -41,6 +41,11 @@ type Golden = {
 }
 
 describe.for(['default', 'low-power'] as const)('the cut finder on %s', (power) => {
+  it('sums the three channels of each pixel before pooling its luma', async () => {
+    const result = await page.evaluate((adapter) => window.cuts.cutsLuma(adapter), power)
+    expect(result).toEqual({ different: 0, values: 135 * 240, uncaptured: [] })
+  })
+
   it('sqrtRn and div correctly rounded on 20,000 values (the AMD part\'s compiler splits fma)', async () => {
     const r = await call<{ off: { sqrt: number, div: number, div9: number }, uncaptured: string[] }>('cutsArith', power)
     writeResult(`cuts-arith-${power}.json`, r)

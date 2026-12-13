@@ -164,8 +164,12 @@ fn lumaHalf(@builtin(global_invocation_id) g: vec3u) {
     for (var dx = 0u; dx < 2u; dx++) {
       let y = 2u * g.y + dy;
       let x = 2u * g.x + dx;
-      let v = (prod(smallAt(pr.slot, 0u, y, x), pr.w0, z) + prod(smallAt(pr.slot, 1u, y, x), pr.w1, z)) + prod(smallAt(pr.slot, 2u, y, x), pr.w2, z);
-      s = s + v;
+      // A compiler can otherwise regroup all twelve products across the four pixels.
+      let red = prod(smallAt(pr.slot, 0u, y, x), pr.w0, z);
+      let green = prod(smallAt(pr.slot, 1u, y, x), pr.w1, z);
+      let blue = prod(smallAt(pr.slot, 2u, y, x), pr.w2, z);
+      let v = fma(1.0 + z, fma(1.0 + z, red, green), blue);
+      s = fma(1.0 + z, s, v);
     }
   }
   thumb[g.y * LW + g.x] = s * 0.25;

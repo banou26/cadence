@@ -6588,3 +6588,16 @@ On the same 15 shots of Yani Neko, frames 240 through 1298, the GPU timestamps i
 runs summed to 3,847 and 636 ms for the row transforms of the scale search and 1,831 and 629 ms
 for the columns. All timed scout passes together took 20,231 and 13,280 ms. The measurements
 exclude the opening pan so pipeline compilation weighs less. They describe these two plays.
+
+**One extra cut on the Mac.** Frame 16789 in Yani Neko split six frames into two groups of
+three. Both groups stayed original. At the motion check, block 29 made the difference between
+46 and 47 of 390 blocks. The threshold is 12%. Playing the same bytes with WebCodecs and the
+portable decoder gave 46 in both. The transform change alone made no difference. Feeding the
+GPU the reference luma gave 47. Feeding it the same small RGB frames gave 46.
+
+The luma calculation on Metal could combine terms across the four pixels. On the two frames
+39,275 of 64,800 luma values differed from the reference, by up to 3.58e-7. Rounding the RGB
+sums before pooling each group restored all 64,800 values in Chrome and WebKit. The synthetic
+check went from 19,341 differences in 32,400 values to zero. Both live decoders now measure
+47 of 390, a preceding share of 18.22% and layout agreement of 31.25%, so the cut disappears.
+The reference player's local native cache is now `i420-v10`. The npm library has no such cache.

@@ -9,9 +9,8 @@ const ffmpeg = (args: string[], input?: Uint8Array) =>
 it('the last closed AVC pictures and a seek back match FFmpeg before and at the stream end', async () => {
   const { page, close } = await openHarness()
   try {
-    for (const [count, b, limit] of [[1, 0], [15, 3], [35, 8], [128, 8, 112]] as const) {
-      const group = limit ? 64 : 16
-      const expected = limit ? group : count
+    for (const [count, b, group, limit] of [[1, 0, 16], [15, 3, 16], [35, 8, 16], [128, 8, 64, 112], [164, 8, 56, 160], [213, 8, 80, 129]] as const) {
+      const expected = limit ? Math.floor((limit - 1) / group) * group : count
       const mp4 = ffmpeg([
         '-f', 'lavfi', '-i', 'testsrc2=s=1920x1080:r=24000/1001', '-frames:v', String(count), '-threads', '2',
         '-c:v', 'libx264', '-preset', 'veryfast', '-bf', String(b), '-g', String(group), '-x264-params', 'open-gop=0:scenecut=0:b-adapt=0',
@@ -21,13 +20,14 @@ it('the last closed AVC pictures and a seek back match FFmpeg before and at the 
       const lines = ffmpeg(['-threads', '2', '-i', 'pipe:0', '-fps_mode', 'passthrough', '-pix_fmt', 'yuv420p',
         '-f', 'framehash', '-hash', 'sha256', '-'], mp4).toString().trim().split('\n').filter((line) => !line.startsWith('#'))
       expect(lines).toHaveLength(count)
-      const reference = lines.slice(0, expected).map((line, n) => {
+      const reference = lines.map((line, n) => {
         const fields = line.split(',').map((v) => v.trim())
         expect(Number(fields[4])).toBe(I420_BYTES)
         return [n, fields[5]]
       })
       const got = await call(page, 'lastPictures', [mp4.toString('base64'), limit])
-      expect(got.all).toEqual(reference)
+      expect(got.all).toEqual(reference.slice(0, expected))
+      if (limit) expect(got.after).toEqual(reference.slice(expected))
       expect(got.tail).toEqual(reference.slice(-4))
     }
   } finally {

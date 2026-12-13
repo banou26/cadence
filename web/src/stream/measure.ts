@@ -1,5 +1,6 @@
 import type { Gpu } from '../device.ts'
 import type { Feed } from '../source/decode.ts'
+import type { FrameSource } from '../source/index.ts'
 import type { Shot } from '../record/index.ts'
 import type { Verdict } from '../analyse/cuts-gpu.ts'
 import type { Clock } from './messages.ts'
@@ -15,7 +16,7 @@ import { pacer } from '../pace.ts'
 import { outputsIn } from '../record/index.ts'
 import { instantsOf } from '../record/timeline.ts'
 import { scout } from '../scout/index.ts'
-import { I420_BYTES } from '../source/decode.ts'
+import { frameReader, I420_BYTES } from '../source/decode.ts'
 import { frameSource } from '../source/index.ts'
 import { planeWindow } from './planes.ts'
 import { selectShot } from './selection.ts'
@@ -90,6 +91,9 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       for (const cell of s.cells ?? []) cell?.destroy()
       return original(wanted() ? s.verdict : 'already playing')
     }
+    // On a long shot, read only the missing prefix again. All following pictures have
+    // already passed the scan decoder’s checks and stay in the window until judgment ends.
+    source.feed.planes ??= (feed, options) => frameReader(feed, options, 'i420')
     const feed = saved.source(source.feed, source.base, a, b)
     const sh = await shadowOn(g, feed, hooks.yield, { native: true, local: true, timing }).catch((error: unknown) => {
       for (const cell of s.cells ?? []) cell?.destroy()
@@ -137,40 +141,59 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
     }
   }
 
+  let base = 0
+  let pending: Promise<Verdict>[] = []
+  let idle: FrameSource | undefined
+  let paused = false
+  const pause = () => {
+    paused = true
+    idle?.close()
+    idle = undefined
+    saved.trim()
+  }
+  const open = (feed: Feed) => frameSource(g, feed, {
+    native: true, gate: hooks.yield,
+    into: (n, bytes) => {
+      saved.put(n + base, bytes)
+      const time = timeAt(stream, n + base)
+      if (time !== undefined) hooks.sample?.(time, bytes)
+    },
+    onCard: (n, buffer, kind) => {
+      if (n + base !== next || !kind.native || (kind.depth ?? 8) !== (stream.track.depth ?? 8)) {
+        throw new Error('The decoder did not supply consecutive native frames of the expected depth.')
+      }
+      next++
+      const verdict = find.push({ kind: 'rgba16', buffer })
+      void verdict.catch(() => undefined)
+      pending.push(verdict)
+    },
+  })
+
   const scan = async (group: Group, prepared?: Feed['planes'], end = group.last) => {
-    const source = feedOf(stream, group.first, end)
-    if (!source) return
+    const rolling = !stream.planes && !prepared
+    const source = feedOf(stream, group.first, end, rolling)
+    if (!source) return pause()
     if (prepared) source.feed.planes = prepared
+    if (idle && (!rolling || next !== group.first)) pause()
+    paused = false
     if (next !== group.first) {
       release()
       saved.clear()
       next = group.first
       find.restart(next, next === 0 && stream.fromStart)
     }
-    let pending: Promise<Verdict>[] = []
-    const src = await frameSource(g, source.feed, {
-      native: true, gate: hooks.yield,
-      into: (n, bytes) => {
-        saved.put(n + source.base, bytes)
-        const time = timeAt(stream, n + source.base)
-        if (time !== undefined) hooks.sample?.(time, bytes)
-      },
-      onCard: (n, buffer, kind) => {
-        if (n + source.base !== next || !kind.native || (kind.depth ?? 8) !== (stream.track.depth ?? 8)) {
-          throw new Error('The decoder did not supply consecutive native frames of the expected depth.')
-        }
-        next++
-        const verdict = find.push({ kind: 'rgba16', buffer })
-        void verdict.catch(() => undefined)
-        pending.push(verdict)
-      },
-    })
+    const src = idle ?? await open(source.feed)
     try {
+      if (idle) {
+        idle = undefined
+        src.slide!(source.feed, source.base - base)
+      }
+      base = source.base
       while (next <= end && hooks.active()) {
         const first = next
         const last = Math.min(end, first + AHEAD - 1)
         pending = []
-        const got = await src.range(first - source.base, last - source.base)
+        const got = await src.range(first - base, last - base)
         if (got.verdict !== 'frames') {
           await find.idle()
           release()
@@ -190,8 +213,11 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
               release()
               tooLong = true
             }
-            if (tooLong) frame.destroy()
-            else frames.push(frame)
+            if (tooLong) {
+              saved.advance(v.n + 1)
+              saved.trim()
+              frame.destroy()
+            } else frames.push(frame)
           }
         } finally {
           for (const f of got.luma.slice(taken)) f.destroy()
@@ -200,16 +226,17 @@ export const measureOn = async (g: Gpu, stream: Window, hooks: Hooks) => {
       if (stream.complete && next === stream.next && hooks.active()) {
         const final = find.end(next - 1)
         if (final) await finish(final)
-      }
+      } else if (rolling && !paused && hooks.active()) idle = src
     } finally {
-      src.close()
+      if (src !== idle) src.close()
     }
   }
   const destroy = async () => {
+    pause()
     await find.idle()
     release()
     saved.clear()
     find.destroy()
   }
-  return { scan, destroy }
+  return { scan, pause, destroy }
 }

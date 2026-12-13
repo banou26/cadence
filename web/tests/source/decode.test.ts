@@ -2,10 +2,12 @@ import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 
 import type { Gpu } from '../../src/device.ts'
 import type { Feed, ReadOptions } from '../../src/source/decode.ts'
+import type { VideoTrack } from '../../src/stream/mp4.ts'
 
 import { pipeline } from '../../src/device.ts'
 import { frameReader, nativeFeed } from '../../src/source/decode.ts'
 import { frameSource } from '../../src/source/index.ts'
+import { append, feedOf, windowOf } from '../../src/stream/window.ts'
 
 // The decoding half of the frame source against a decoder made here, in which the wrong frames this Chrome hands over
 // can be provoked at will: a frame given after frames closed unread shows an earlier picture to a read made at once and
@@ -43,6 +45,8 @@ type World = {
   lateOutput?: boolean
   planes?: { matrix?: string, transfer?: string, primaries?: string, fullRange?: boolean, height?: number,
     displayWidth?: number, badStride?: boolean, changeV?: boolean }
+  // In a sliding feed the decoder carries microsecond timestamps across appends.
+  live?: boolean
   open: number
   made: number
   closed: number
@@ -128,7 +132,7 @@ function FakeDecoder(this: unknown, init: Init) {
       })
       let reads = 0
       f.copyTo = async (dest: Uint8Array, opts?: VideoFrameCopyToOptions) => {
-        dest.fill(content(n))
+        dest.fill(content(world.live ? Math.round(n * 24 / 1e6) : n))
         if (p.changeV && reads++) dest[dest.length - 1] = 255
         return opts?.layout?.map(({ offset, stride }) => ({ offset, stride: stride + (p.badStride ? 1 : 0) }))
       }
@@ -611,5 +615,61 @@ describe('a gate before each read (the analyst holding for the player, ahead2)',
     world = fresh({ lateAfter: 2 })
     const open = await run([[0, 20], [21, 33]], { gate: () => undefined })
     expect(open.taken).toEqual(r.taken)
+  })
+})
+
+describe('a persistent reader over a growing window', () => {
+  const track: VideoTrack = {
+    id: 1, timescale: 90_000, config: { codec: 'avc1.640028' },
+    defaults: { flags: 0, size: 0, duration: 0 }, lengthSize: 4,
+  }
+  const sample = (i: number, key = false) => ({ time: i / 24, key, data: Uint8Array.of(i & 255) })
+
+  const group = (first: number, count: number) => {
+    const list = Array.from({ length: count }, (_, i) => sample(first + i, i === 0))
+    if (count >= 4) [list[1], list[2], list[3]] = [list[3]!, list[1]!, list[2]!]
+    return list
+  }
+
+  it('keeps checked pictures across B frames in borrowed lookahead, short groups and the final key', async () => {
+    world = fresh({ planes: {}, live: true, flushStale: true })
+    const s = windowOf(track, 0)
+    append(s, [...group(0, 12), ...group(12, 48)])
+    const reader = frameReader(feedOf(s, 0, 11, true)!.feed, {}, 'i420')
+    const seen: number[] = []
+    let base = 0
+    const take = async (n: number, bytes: Uint8Array) => {
+      expect(n + base).toBe(seen.length)
+      seen.push(bytes[0]!)
+    }
+    expect((await reader.range(0, 11, take)).verdict).toBe('frames')
+    expect(world.made).toBe(1)
+    append(s, [...group(60, 2), ...group(62, 3), ...group(65, 7)], true)
+    for (const g of s.groups.slice(1)) {
+      const more = feedOf(s, g.first, g.last, true)!
+      reader.slide(more.feed, more.base - base)
+      base = more.base
+      expect((await reader.range(0, g.last - base, take)).verdict).toBe('frames')
+    }
+    reader.close()
+    expect(world.made).toBe(1)
+    expect(seen).toEqual(Array.from({ length: 72 }, (_, i) => content(i)))
+    expect(world.frames).toBeLessThan(72 + 1 + 16)
+  })
+
+  it('rejects changed lookahead instead of associating a queued picture with another timestamp', async () => {
+    world = fresh({ planes: {}, live: true })
+    const s = windowOf(track, 0)
+    append(s, [...group(0, 12), ...group(12, 48)])
+    const reader = frameReader(feedOf(s, 0, 11, true)!.feed, {}, 'i420')
+    try {
+      expect((await reader.range(0, 11, async () => {})).verdict).toBe('frames')
+      append(s, [], true)
+      const { feed } = feedOf(s, 12, 59, true)!
+      feed.stamps![0]!++
+      expect(() => reader.slide(feed, 12)).toThrow(/lookahead/)
+    } finally {
+      reader.close()
+    }
   })
 })

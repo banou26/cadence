@@ -54,7 +54,8 @@ export type Got = {
 export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0], options: Options = {}) => {
   const { device } = g
   const pipe = options.luma === false ? undefined : await pipeline(device, 'rgba', arithmetic + '\n' + rgbaWgsl)
-  const reader = options.native && feed.planes ? feed.planes(feed, options) : frameReader(feed, options, options.native ? 'i420' : 'rgba')
+  const web = options.native && feed.planes ? undefined : frameReader(feed, options, options.native ? 'i420' : 'rgba')
+  const reader = web ?? feed.planes!(feed, options)
   const native = options.native ? await i420On(g, feed.depth).catch((error: unknown) => { reader.close(); throw error }) : undefined
   const unit = pipe && storage(device, UNIT)
   const clock = pipe && options.timed && g.timestamps ? stamps(device) : undefined
@@ -148,6 +149,6 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
   // The order samples a few frames per track. Keep checked planes on the host and expand only one set of
   // samples at a time. These reads share the same decoder as range and run between its calls.
   const planes = native && { read: reader.range, convert: native.convert }
-  return { range, close, keyBefore: reader.keyBefore, planes }
+  return { range, close, keyBefore: reader.keyBefore, planes, slide: web?.slide }
 }
 export type FrameSource = Awaited<ReturnType<typeof frameSource>>

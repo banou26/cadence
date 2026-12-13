@@ -11,7 +11,7 @@ import { frameOffset } from '../../src/stream/window.ts'
 
 const mock = vi.hoisted(() => ({
   codec: 'avc1.640028',
-  release: vi.fn(), scan: vi.fn(), open: vi.fn(), begin: vi.fn(), close: vi.fn(), paint: vi.fn(),
+  pause: vi.fn(), release: vi.fn(), scan: vi.fn(), open: vi.fn(), begin: vi.fn(), close: vi.fn(), paint: vi.fn(),
   display: vi.fn(), destroyed: vi.fn(), draw: vi.fn(), device: vi.fn(), native: vi.fn(), prime: vi.fn(), resume: vi.fn(),
 }))
 
@@ -53,7 +53,7 @@ beforeEach(() => {
     } })
   })
   mock.open.mockImplementation(async (_g: unknown, s: Window, hooks: { decision: (d: Decision) => void }) => ({
-    destroy: mock.release,
+    destroy: mock.release, pause: mock.pause,
     scan: async (g: Group, _prepared: unknown, end: number) => {
       await mock.scan(g.first, end)
       const { first, last } = g
@@ -298,7 +298,7 @@ it('joins a playing final pan on an unheld whole source instant after preparing 
   const ready = Promise.withResolvers<void>()
   mock.prime.mockReturnValueOnce(ready.promise)
   mock.open.mockImplementationOnce(async (_g: unknown, _s: Window, hooks: { decision: (d: Decision) => void }) => ({
-    destroy: mock.release,
+    destroy: mock.release, pause: mock.pause,
     scan: async () => hooks.decision({
       first: 0, last: 71, reason: 'moved',
       shot: { frames: [0, 71], verdict: 'moved', first: 0, outputs: 180, moved: {
@@ -384,7 +384,7 @@ it('shows the whole original shot in strict mode if a single output is held', as
 it('switches a measured refusal on and off in the live buffer without rescanning it', async () => {
   const scan = vi.fn()
   mock.open.mockImplementationOnce(async (_g: unknown, _s: Window, hooks: { decision: (d: Decision) => void }) => ({
-    destroy: mock.release,
+    destroy: mock.release, pause: mock.pause,
     scan: async () => {
       scan()
       const outputs = Array.from({ length: 59 }, (_, k): Reading => {
@@ -424,7 +424,7 @@ it('can retain two adjacent shots, releases each after display and seeks back by
   const b = { pictures: vi.fn() as unknown as Pictures, release: vi.fn() }
   const take = vi.fn().mockReturnValueOnce(a).mockReturnValueOnce(b)
   mock.open.mockImplementationOnce(async (_g: unknown, _s: unknown, hooks: { decision: (d: Decision) => void }) => ({
-    destroy: mock.release,
+    destroy: mock.release, pause: mock.pause,
     scan: async () => {
       for (const first of [0, 12]) {
         hooks.decision({
@@ -455,7 +455,7 @@ it('can retain two adjacent shots, releases each after display and seeks back by
 
 it('queues the start of the next pan before the cut without replaying the previous pan', async () => {
   mock.open.mockImplementationOnce(async (_g: unknown, _s: Window, hooks: { decision: (d: Decision) => void }) => ({
-    destroy: mock.release,
+    destroy: mock.release, pause: mock.pause,
     scan: async () => {
       for (const first of [0, 12]) {
         hooks.decision({
@@ -483,7 +483,7 @@ it('queues the start of the next pan before the cut without replaying the previo
 it('opens a fresh decoder when a paused shot has already given up its first pictures', async () => {
   const pixels = { pictures: vi.fn() as unknown as Pictures, release: vi.fn() }
   mock.open.mockImplementationOnce(async (_g: unknown, _s: Window, hooks: { decision: (d: Decision) => void }) => ({
-    destroy: mock.release,
+    destroy: mock.release, pause: mock.pause,
     scan: async () => hooks.decision({
       first: 0, last: 23, reason: 'moved', take: () => pixels,
       shot: { frames: [0, 23], verdict: 'moved', first: 0, outputs: 59 },
@@ -515,7 +515,7 @@ const portablePan = () => {
   mock.open.mockImplementationOnce(async (_g: unknown, s: Window, hooks: { decision: (d: Decision) => void }) => {
     s.planes = vi.fn()
     return {
-      destroy: mock.release,
+      destroy: mock.release, pause: mock.pause,
       scan: async (group: Group) => {
         if (!group.first) hooks.decision({ first: 0, last: 71, reason: 'moved', take: () => pixels, shot, checked: shot })
       },
@@ -587,7 +587,7 @@ it('waits for the renderer to close before freeing an evicted shot', async () =>
   const pictures = vi.fn() as unknown as Pictures
   mock.draw.mockReturnValueOnce(pending.promise)
   mock.open.mockImplementationOnce(async (_g: unknown, _s: Window, hooks: { decision: (d: Decision) => void }) => ({
-    destroy: mock.release,
+    destroy: mock.release, pause: mock.pause,
     scan: async (g: Group) => {
       if (!g.first) hooks.decision({
         first: 0, last: 23, reason: 'moved', take: () => ({ pictures, release }),
@@ -606,4 +606,16 @@ it('waits for the renderer to close before freeing an evicted shot', async () =>
   pending.resolve(undefined)
   await vi.waitFor(() => expect(release).toHaveBeenCalledOnce())
   expect(mock.close).toHaveBeenCalledBefore(release)
+})
+
+it('releases a waiting scan on entering the background and on session failure', async () => {
+  const { handle, fail } = setup()
+  handle(fragment(0, 88))
+  await vi.waitFor(() => expect(mock.scan).toHaveBeenCalled())
+  handle({ ...clock(1, 0, false), background: true })
+  handle({ ...clock(1, 0, false), background: true })
+  expect(mock.pause).toHaveBeenCalledTimes(1)
+  handle(clock(2, 0))
+  fail(new Error('failed'))
+  expect(mock.pause).toHaveBeenCalledTimes(2)
 })

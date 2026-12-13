@@ -29,29 +29,37 @@ const codecOf = (codec: string) => (codec === 'hevc' ? 'hev1.2.4.L120.B0' : 'avc
 const hash = async (data: BufferSource) =>
   Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', data)), (x) => x.toString(16).padStart(2, '0')).join('')
 
-/** Read the closed groups of a fragmented MP4 and seek back into the last one. With a packet
- * limit, leave the following group unfinished. Its packets may help WebCodecs reorder pictures. */
+/** Read a fragmented MP4 and seek back into the last group. With a packet limit, first read
+ * the closed groups using unfinished lookahead, then continue on that decoder once it closes. */
 export const lastPictures = async (base64: string, limit?: number) => {
   const data = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0)).buffer
   const track = videoTrack(data)
   const s = windowOf(track, 0)
-  append(s, videoSamples(track, data, 0).slice(0, limit), limit === undefined)
+  const packets = videoSamples(track, data, 0)
+  append(s, packets.slice(0, limit), limit === undefined)
   if (!s.groups.length || !ready(s, s.groups.at(-1)!)) throw new Error('The last closed group is still waiting.')
   const last = s.next - 1
-  const { feed } = streamFeed(s, 0, last)!
+  const { feed } = streamFeed(s, 0, last, limit !== undefined)!
   const reader = frameReader(feed, {}, 'i420')
-  const read = async (first: number) => {
+  const read = async (first: number, end = last, base = 0) => {
     const pictures: [number, string][] = []
-    for (let i = first; i <= last; i += 6) {
-      const r = await reader.range(i, Math.min(i + 5, last), async (n, bytes) => {
-        pictures.push([n, await hash(new Uint8Array(bytes))])
+    for (let i = first; i <= end; i += 6) {
+      const r = await reader.range(i, Math.min(i + 5, end), async (n, bytes) => {
+        pictures.push([n + base, await hash(new Uint8Array(bytes))])
       })
       if (r.verdict !== 'frames') throw new Error(`Unverified end pictures ${r.failed.join(', ')}`)
     }
     return pictures
   }
   try {
-    return { all: await read(0), tail: await read(Math.max(0, last - 3)) }
+    const all = await read(0)
+    if (limit === undefined) return { all, tail: await read(Math.max(0, last - 3)) }
+    append(s, packets.slice(limit), true)
+    const more = streamFeed(s, last + 1, s.next - 1, true)!
+    reader.slide(more.feed, more.base)
+    const end = s.next - 1 - more.base
+    const after = await read(0, end, more.base)
+    return { all, after, tail: await read(Math.max(0, end - 3), end, more.base) }
   } finally {
     reader.close()
   }

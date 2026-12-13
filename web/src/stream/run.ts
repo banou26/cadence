@@ -106,6 +106,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     hidden?.resolve()
     post({ type: 'original', reason: String(error instanceof Error ? error.message : error).split('\n')[0]!.slice(0, 240) })
     ahead?.close()
+    analyst?.pause()
     current?.source.close()
     painter?.destroy()
     for (const g of devices) g.device.destroy()
@@ -335,8 +336,10 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       } else if (message.type === 'clock') {
         const resume = !!hidden || clock.ended
         clock = message
-        if (clock.background && !clock.ended) hidden ??= Promise.withResolvers<void>()
-        else {
+        if (clock.background && !clock.ended) {
+          if (!hidden) analyst?.pause()
+          hidden ??= Promise.withResolvers<void>()
+        } else {
           hidden?.resolve()
           hidden = undefined
         }

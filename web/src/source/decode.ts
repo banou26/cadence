@@ -12,6 +12,8 @@ export type Unit = { n: number, key: boolean }
  * bytes on request. */
 export type Feed = {
   config: VideoDecoderConfig, units: Unit[], data: (i: number) => Promise<BufferSource>
+  /** Stable microsecond timestamps in decode order when the scanner continues across packet windows. */
+  stamps?: number[]
   /** When WebCodecs only supplies RGB, an optional decoder of the same packets can supply the original I420 planes. */
   planes?: (feed: Feed, options: ReadOptions) => FrameReader
   /** Ten-bit planar samples occupy one little-endian word each. Other sources use eight bits. */
@@ -134,6 +136,19 @@ export const keyIndex = (feed: Feed) => {
   return { keyBefore, unitOf }
 }
 
+// A queued picture can outlive the packet window that sent it. Resolve its timestamp only when
+// taking it, after the next window has established the presentation order of the lookahead.
+const stampIndex = (feed: Feed) => {
+  if (!feed.stamps) return
+  const index = new Map<number, number>()
+  for (let i = 0; i < feed.units.length; i++) {
+    const t = feed.stamps[i]!
+    if (!Number.isSafeInteger(t) || t < 0 || index.has(t)) throw new Error('Invalid packet timestamp.')
+    index.set(t, feed.units[i]!.n)
+  }
+  return index
+}
+
 /** The decoding half of the frame source, for one stream: `range` decodes frames first .. last in order from the key
  * frame before, reads each whole by VideoFrame.copyTo as RGBA (or native I420 when requested), proves it by the check, and hands each frame that passed
  * to `take` (its bytes are the reader's again once `take` resolves). Ranges asked in order carry the decode on; any
@@ -141,7 +156,8 @@ export const keyIndex = (feed: Feed) => {
  * `close` ends the reader for good, interrupting pending reads with AbortError even if the file or decoder stalls. */
 export const frameReader = (feed: Feed, options: ReadOptions = {}, layout: 'rgba' | 'i420' = 'rgba') => {
   const { signal, untilClosed, abort } = readerLife()
-  const { unitOf, keyBefore } = keyIndex(feed)
+  let index = keyIndex(feed), times = stampIndex(feed)
+  const keyBefore = (n: number) => index.keyBefore(n)
   const check = options.check ?? 'again'
   const tries = options.tries ?? 3
   const unread = options.unread ?? 'close'
@@ -196,6 +212,21 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}, layout: 'rgba
     handled = -1
     fresh = true
   }
+  /** Continue between ranges on the same stream. Both windows start at a group boundary. */
+  const slide = (more: Feed, removed: number) => {
+    signal.throwIfAborted()
+    if (!feed.stamps || !more.stamps || !Number.isInteger(removed) || removed < 0 || removed > next || more.config !== feed.config) {
+      throw new Error('Different packet stream.')
+    }
+    for (let i = removed; i < next; i++) {
+      if (feed.stamps[i] !== more.stamps[i - removed]) throw new Error('Changed decoder lookahead.')
+    }
+    index = keyIndex(more)
+    times = stampIndex(more)
+    feed = more
+    next -= removed
+    handled -= removed
+  }
   const ok = () => !signal.aborted && !errors.length && decoder.state === 'configured'
 
   /** One pass of the decoder over frames `want` (ascending): from the key frame before the first, or carried on when
@@ -247,7 +278,8 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}, layout: 'rgba
       spare.push(h.rgba)
     }
     const handle = async (frame: VideoFrame) => {
-      const n = frame.timestamp
+      const n = times && frame.timestamp !== WARM ? times.get(frame.timestamp) : frame.timestamp
+      if (n === undefined) throw new Error('Unexpected decoded timestamp.')
       handled = Math.max(handled, n)
       t.frames++
       // the next frame is out: the frame held is read again now
@@ -312,7 +344,7 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}, layout: 'rgba
         decoder.decode(new EncodedVideoChunk({ type: 'key', timestamp: WARM, data }))
         warm = false
       }
-      decoder.decode(new EncodedVideoChunk({ type: u.key ? 'key' : 'delta', timestamp: u.n, data }))
+      decoder.decode(new EncodedVideoChunk({ type: u.key ? 'key' : 'delta', timestamp: feed.stamps?.[next] ?? u.n, data }))
       next++
       used = true
       fresh = false
@@ -320,12 +352,12 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}, layout: 'rgba
     try {
       // feed while frames are wanted, up to LEAD units past the last one's (a frame the decoder never gives must not
       // make it decode the rest of the stream); a frame out is handled at once, so no frame waits in the queue
-      const end = Math.min(feed.units.length, Math.max(...want.map((n) => unitOf[n]!)) + LEAD)
-      while (wanted.size && next < end && ok()) {
+      const end = Math.min(feed.units.length, Math.max(...want.map((n) => index.unitOf[n]!)) + LEAD)
+      while (wanted.size && (queue.length || next < end) && ok()) {
         // once the last frame asked for is taken, the frames out after it stay in the queue for the next range (the
         // frame held is read again as soon as one is out, without taking it)
         while (queue.length && wanted.size) await takeOne()
-        if (wanted.size) await step()
+        if (wanted.size && next < end) await step()
       }
       // the end of the stream (or of the lead): the decoder gives every frame it holds, and is not used again
       const flushAll = async () => {
@@ -396,9 +428,9 @@ export const frameReader = (feed: Feed, options: ReadOptions = {}, layout: 'rgba
     if (decoder.state !== 'closed') decoder.close()
   }
 
-  return { range, close, keyBefore, untilClosed }
+  return { range, close, keyBefore, untilClosed, slide }
 }
-export type FrameReader = ReturnType<typeof frameReader>
+export type FrameReader = Omit<ReturnType<typeof frameReader>, 'slide'>
 
 /** Try the native 8 bit path before reserving the renderer. Decoder support alone does not establish
  * the colour range, format, visible size or layout of its frames. Leave the original feed usable on failure. */

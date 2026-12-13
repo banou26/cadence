@@ -35,12 +35,12 @@ export const planeWindow = (frameBytes: number, budget = 640 * 1024 * 1024, limi
   const scan = Math.max(1, Math.min(12, Math.floor(count / 4)))
   const slots = new Map<number, Uint8Array>()
   const spare: Uint8Array[] = []
-  let retained = 0, first = 0
+  let retained = 0
   const put = (n: number, bytes: Uint8Array) => {
     if (bytes.length !== frameBytes) throw new Error('Unexpected size of a decoded picture.')
     let slot = slots.get(n)
     const oldest = slots.keys().next().value
-    if (!slot && oldest !== undefined && (oldest < first || slots.size + retained >= count)) {
+    if (!slot && oldest !== undefined && slots.size + retained >= count) {
       slot = slots.get(oldest)
       slots.delete(oldest)
     }
@@ -103,6 +103,14 @@ export const planeWindow = (frameBytes: number, budget = 640 * 1024 * 1024, limi
       },
     }
   }
+  // Reuse finished pictures before allocating. A retained picture stays outside this pool until display reads it.
+  const advance = (first: number) => {
+    for (const [n, bytes] of slots) if (n < first) {
+      slots.delete(n)
+      spare.push(bytes)
+    }
+  }
+  const trim = () => { if (spare.length > scan) spare.length = scan }
   const clear = () => { slots.clear(); spare.length = 0 }
-  return { put, source, take, advance: (n: number) => { first = n }, clear }
+  return { put, source, take, advance, trim, clear }
 }

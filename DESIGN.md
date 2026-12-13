@@ -907,9 +907,11 @@ claim the first keyframe it sees as a cut or as the origin of the movie.
 
 The portable decoder can drain a closed group immediately, including an open HEVC group with its
 required predecessor. WebCodecs still needs 48 packets of lookahead. After a verified AVC IDR the
-worker can borrow real packets from the unfinished group for this purpose. Their indices exist only
-inside that decode. They never advance the timeline, reach analysis or supply a display frame. The
-next group still needs to close and pass the timestamp checks before any of its pictures are used.
+worker can borrow real packets from the unfinished group for this purpose. Borrowing a packet never
+advances the timeline. Its provisional index is private to that read. For consecutive closed groups
+the scan can keep the decoder and its queued pictures. Every submitted packet in the overlap must
+keep its presentation timestamp in microseconds. Resolve the queued pictures against the new index
+only after the group closes and passes the timestamp checks. An interruption drops this decoder.
 After a seek the worker waits for the usual lookahead in closed groups if the new timestamps could
 still describe either 24 fps or a film rate.
 
@@ -1008,7 +1010,10 @@ list of eligible shots and invalidates every queued picture, including replies t
 The Auto decisions and counts remain available for comparison. Nothing outside this window is saved.
 
 The worker bounds its compressed window by both duration and bytes. The scan reuses recent verified
-planes while checking a shot. With the portable decoder the scan can give the renderer complete checked
+planes while checking a shot. When only the end of the shot fits, both decoders can reread the missing
+prefix and use the verified pictures for the rest. A finished shot returns its storage for reuse.
+An overlong shot releases the unused storage beyond the scan batch.
+With the portable decoder the scan can give the renderer complete checked
 shots, removing those buffers from its own writable window. Both readers share one fixed budget. The
 renderer returns each buffer as soon as its picture is uploaded. It reads only forwards. A visible
 pause or comparison with the original can retain the current portable reader within the same budget.

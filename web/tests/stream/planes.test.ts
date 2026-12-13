@@ -184,3 +184,20 @@ it('decodes only the missing prefix of a portable shot longer than the plane win
   reader.close()
   expect(close).toHaveBeenCalledOnce()
 })
+
+it('evicts advanced frames for reuse without disturbing live frames or the combined budget', () => {
+  const cache = planeWindow(4, 4 * 8)
+  for (let n = 0; n < 8; n++) cache.put(n, new Uint8Array(4).fill(n))
+  cache.advance(6)
+  expect(cache.source(feed, 0, 0, 5)).toBe(feed)
+  expect(cache.source(feed, 0, 6, 7)).not.toBe(feed)
+  cache.trim()
+  for (let n = 8; n < 12; n++) cache.put(n, new Uint8Array(4).fill(n))
+  expect(cache.source(feed, 6, 6, 11)).not.toBe(feed)
+  const display = cache.take(6, 11)!
+  expect(display).toBeDefined()
+  for (let n = 12; n < 16; n++) cache.put(n, new Uint8Array(4).fill(n))
+  expect(cache.source(feed, 12, 13, 15)).toBe(feed)
+  expect(cache.source(feed, 12, 14, 15)).not.toBe(feed)
+  display.release()
+})

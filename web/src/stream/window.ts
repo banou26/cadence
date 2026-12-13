@@ -111,7 +111,7 @@ export const scanEnd = (s: Window, g: Group) => {
 
 /** The closed groups covering a requested interval plus the decoder's full lookahead where available.
  * Returned buffers remain valid while the input window advances. */
-export const feedOf = (s: Window, first: number, last: number) => {
+export const feedOf = (s: Window, first: number, last: number, rolling = false) => {
   let start = s.groups.findIndex((x) => x.first <= first && first <= x.last)
   const stop = s.groups.findIndex((x) => x.first <= last && last <= x.last)
   if (start < 0 || stop < start || first > last) return
@@ -122,8 +122,8 @@ export const feedOf = (s: Window, first: number, last: number) => {
   while (end + 1 < s.groups.length && s.groups[end]!.last < last + LEAD) end++
   const groups = s.groups.slice(start, end + 1)
   const samples = groups.flatMap((g) => g.samples)
-  // Decoder-only indices are private to this feed. The next read of the unfinished group
-  // will use its real presentation order. Never close it or advance the movie here.
+  // Lookahead has provisional indices in this feed. Do not use them in the next one,
+  // even when a decoder carries queued pictures over the boundary.
   const missing = last + LEAD + 1 - s.next
   if (missing > 0 && !s.planes && missing <= pendingAvc(s)) {
     for (const packet of s.pending.slice(0, missing)) samples.push({ ...packet, n: base + samples.length })
@@ -142,6 +142,14 @@ export const feedOf = (s: Window, first: number, last: number) => {
     depth: s.track.depth,
     units: samples.map((x) => ({ n: x.n - base, key: x.key })),
     data: async (i) => samples[i]!.data,
+  }
+  if (rolling) {
+    // A pending AVC packet already has its final presentation time, even when earlier B pictures
+    // have yet to arrive. Give only the synthetic drain keys times beyond the movie.
+    const stamp = (t: number) => Math.round((t - s.origin!) * 1e6)
+    const tail = stamp(groups.at(-1)!.times.at(-1)!)
+    const count = s.next - base
+    feed.stamps = samples.map((x, i) => s.complete && i >= count ? tail + (i - count + 1) : stamp(x.time))
   }
   return { feed, base }
 }

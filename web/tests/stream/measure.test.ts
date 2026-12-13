@@ -11,15 +11,19 @@ import { instantsOf } from '../../src/record/timeline.ts'
 import { append, windowOf } from '../../src/stream/window.ts'
 
 const state = vi.hoisted(() => ({
+  inspect: undefined as ((feed: Feed) => Promise<void>) | undefined,
+  reader: vi.fn(),
   exact: true, native: true, open: true, live: 0, fail: false, cuts: new Set<number>(),
   checked: [] as number[][], partial: false, end: 'judged', now: -1,
-  epoch: 0, playing: true,
+  epoch: 0, playing: true, sources: 0, closed: 0, shifts: [] as number[],
   gate: undefined as ((first: number, ask: GateAsk) => void) | undefined,
   readers: [] as boolean[], timing: [] as unknown[],
   instants: [] as number[][],
   batchSizes: [] as number[][],
 }))
-vi.mock('../../src/source/decode.ts', () => ({ I420_BYTES: 8, LEAD: 48 }))
+vi.mock('../../src/source/decode.ts', async (load) => ({
+  ...await load<typeof import('../../src/source/decode.ts')>(), I420_BYTES: 8, frameReader: state.reader,
+}))
 vi.mock('../../src/link/exact.ts', () => ({ exactOf: async () => ({ exact: state.exact }) }))
 vi.mock('../../src/analyse/cuts-gpu.ts', () => ({
   AHEAD: 6,
@@ -44,20 +48,24 @@ vi.mock('../../src/analyse/cuts-gpu.ts', () => ({
 vi.mock('../../src/source/index.ts', () => ({
   frameSource: async (_g: unknown, _f: unknown, o: {
     onCard: (n: number, b: unknown, kind: unknown) => void, into?: (n: number, b: Uint8Array) => void,
-  }) => ({
-    range: async (a: number, b: number) => {
-      if (!state.open) return { verdict: 'refused', luma: [], flushed: [b] }
-      const luma = []
-      for (let n = a; n <= b; n++) {
-        o.into?.(n, new Uint8Array(8).fill(n))
-        o.onCard(n, {}, { native: true })
-        state.live++
-        luma.push({ destroy: () => state.live-- })
-      }
-      return { verdict: 'frames', luma }
-    },
-    close: () => {},
-  }),
+  }) => {
+    state.sources++
+    return {
+      slide: (_feed: Feed, shift: number) => { state.shifts.push(shift) },
+      range: async (a: number, b: number) => {
+        if (!state.open) return { verdict: 'refused', luma: [], flushed: [b] }
+        const luma = []
+        for (let n = a; n <= b; n++) {
+          o.into?.(n, new Uint8Array(8).fill(n))
+          o.onCard(n, {}, { native: true })
+          state.live++
+          luma.push({ destroy: () => state.live-- })
+        }
+        return { verdict: 'frames', luma }
+      },
+      close: () => { state.closed++ },
+    }
+  },
 }))
 vi.mock('../../src/scout/index.ts', () => ({ scout: async (_g: Gpu, pace: Pace) => ({
   run: async (_frames: unknown, _bound: unknown, o: { deferStill: boolean }) => {
@@ -74,6 +82,7 @@ vi.mock('../../src/analyse/shadow.ts', () => ({
   timingFor: () => ({}),
   shadowOn: async (_g: unknown, feed: Feed, _gate: unknown, options: { timing: unknown }) => ({
     judge: async (a: number, b: number, offset: number, _s: unknown, _active: unknown, kept: string, ask: GateAsk) => {
+      await state.inspect?.(feed)
       state.readers.push(!!feed.planes)
       state.timing.push(options.timing)
       state.instants.push([...ask.instants])
@@ -107,8 +116,12 @@ const setup = async (from = 0) => {
 
 beforeEach(() => {
   state.gate = undefined
+  state.inspect = undefined
   state.epoch = 0
   state.playing = true
+  state.shifts = []
+  state.sources = 0
+  state.closed = 0
   state.readers = []
   state.timing = []
   state.instants = []
@@ -321,6 +334,55 @@ describe('a fresh analysis of the player’s stream', () => {
     await expect(reader.scan(s.groups[0]!)).rejects.toThrow(/cut failure/)
     await reader.destroy()
     expect(decisions).toEqual([])
+    expect(state.live).toBe(0)
+  })
+
+  it('decodes only the missing prefix of a WebCodecs shot across repeated analysis reads', async () => {
+    const { s, reader } = await setup()
+    const close = vi.fn()
+    const prefixes: number[][] = []
+    state.reader.mockReturnValue({
+      close,
+      range: async (first: number, last: number, take: (n: number, bytes: Uint8Array) => Promise<void>) => {
+        prefixes.push([first, last])
+        for (let n = first; n <= last; n++) await take(n, new Uint8Array(8).fill(n))
+        return { verdict: 'frames' }
+      },
+    })
+    state.inspect = async (feed) => {
+      const planes = feed.planes!(feed, {})
+      const seen: number[] = []
+      const take = async (_n: number, bytes: Uint8Array) => { seen.push(bytes[0]!) }
+      await planes.range(21, 26, take)
+      await planes.range(140, 143, take)
+      await planes.range(0, 1, take)
+      expect(seen).toEqual([21, 22, 23, 24, 25, 26, 140, 141, 142, 143, 0, 1])
+      planes.close()
+    }
+    append(s, group(0, 144), true)
+    await reader.scan(s.groups[0]!)
+    expect(prefixes).toEqual([[21, 23], [0, 1]])
+    expect(close).toHaveBeenCalledOnce()
+    await reader.destroy()
+  })
+
+  it('reuses one WebCodecs scan source across contiguous groups and closes it on pause or destroy', async () => {
+    const { s, reader } = await setup()
+    append(s, [...group(0, 8), ...group(8, 8), ...group(16, 8)])
+    await reader.scan(s.groups[0]!)
+    await reader.scan(s.groups[1]!)
+    expect(state.sources).toBe(1)
+    expect(state.closed).toBe(0)
+    reader.pause()
+    expect(state.closed).toBe(1)
+    expect(state.shifts).toEqual([8])
+    append(s, group(24, 8))
+    await reader.scan(s.groups[2]!)
+    expect(state.sources).toBe(2)
+    expect(state.closed).toBe(1)
+    append(s, [], true)
+    await reader.destroy()
+    expect(state.closed).toBe(2)
     expect(state.live).toBe(0)
   })
 })

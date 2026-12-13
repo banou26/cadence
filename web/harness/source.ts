@@ -1,5 +1,5 @@
-import type { Power } from '../src/device.ts'
-import type { Feed, Got, Options, Stages } from '../src/source/index.ts'
+import type { Gpu, Power } from '../src/device.ts'
+import type { Feed, FrameSource, Got, Options, Stages } from '../src/source/index.ts'
 import type { Row } from '../src/source/host.ts'
 
 import { open, read, storage } from '../src/device.ts'
@@ -9,9 +9,9 @@ import { feedOfMkv, urlBytes } from '../src/play/mkv.ts'
 import { scout, unreadable } from '../src/scout/index.ts'
 import { lumaOf } from '../src/source/host.ts'
 import { frameReader, I420_BYTES, stages } from '../src/source/decode.ts'
-import { i420On } from '../src/source/i420.ts'
 import { frameSource } from '../src/source/index.ts'
 import { videoSamples, videoTrack } from '../src/stream/mp4.ts'
+import { planeWindow } from '../src/stream/planes.ts'
 import { append, feedOf as streamFeed, ready, windowOf } from '../src/stream/window.ts'
 import { clipOf, judge, lcg, lookBack, thumbOf, truthOf, verdictOf } from './frames.ts'
 import { seedsRow } from './scout.ts'
@@ -65,21 +65,60 @@ export const lastPictures = async (base64: string, limit?: number) => {
   }
 }
 
-/** Hash the native planes, converted RGBA16 and both lumas independently. */
-export const planeSamples = async (power: Power, file?: string, first = 0, count = 1, depth: 8 | 10 = 8) => {
+// 'timed' keeps the original separate luma pass. Disable timestamps on both paths so only the
+// conversion differs. Each timed batch includes the six uploads and waits for the queue once.
+const compareScans = async (g: Gpu, depth: 8 | 10, bytes: Uint8Array, benchmark: boolean) => {
+  const batch = benchmark ? 6 : 1
+  const memory = planeWindow(bytes.length)
+  const units = Array.from({ length: batch }, (_, n) => ({ n, key: n === 0 }))
+  for (const { n } of units) memory.put(n, bytes)
+  const feed = memory.source({ config: { codec: 'avc1.640028' }, units, depth, data: async () => { throw new Error('Unexpected decode') } }, 0, 0, batch - 1)
+  let rgb: GPUBuffer
+  const source = (timed: boolean) => frameSource({ ...g, timestamps: false }, feed, {
+    native: true, timed, onCard: (_, buffer) => { rgb = buffer },
+  })
+  const sample = async (src: FrameSource) => {
+    const result = await src.range(0, 0)
+    const luma = result.luma[0]!
+    try {
+      return { rgb: await hash(await read(g.device, rgb, W * H * 8)), luma: await hash(await read(g.device, luma, W * H * 2)) }
+    } finally { luma.destroy() }
+  }
+  const separate = await source(true), fused = await source(false)
+  try {
+    const hashes = { separate: await sample(separate), fused: await sample(fused) }
+    const ms = { separate: [] as number[], fused: [] as number[] }
+    if (benchmark) {
+      const order = ['separate', 'fused'] as const
+      for (let i = 0; i < 12; i++) {
+        for (const path of i % 2 ? [...order].reverse() : order) {
+          const got = await (path === 'fused' ? fused : separate).range(0, batch - 1)
+          for (const frame of got.luma) frame.destroy()
+          if (got.luma.length !== batch) throw new Error('Incomplete timing batch')
+          ms[path].push(got.ms.wall / batch)
+        }
+      }
+    }
+    return { ...hashes, msPerFrame: ms }
+  } finally {
+    separate.close()
+    fused.close()
+    memory.clear()
+  }
+}
+
+/** Hash the native planes, converted RGBA16 and both lumas independently. The synthetic pattern
+ * also compares separate and combined conversions, optionally timing alternating batches. */
+export const planeSamples = async (power: Power, file?: string, first = 0, count = 1, depth: 8 | 10 = 8, benchmark = false) => {
   const g = await open(power)
   try {
     const frames: [number, string, string, ...string[]][] = []
+    let comparison: Awaited<ReturnType<typeof compareScans>> | undefined
     if (!file) {
-      const c = await i420On(g, depth)
-      try {
-        const pixels = depth === 10 ? new Uint16Array(I420_BYTES) : new Uint8Array(I420_BYTES)
-        for (let i = 0; i < pixels.length; i++) pixels[i] = ((i * 53) ^ (i >> 2) ^ (i >> 9) ^ (i >> 17) ^ 121) & ((1 << depth) - 1)
-        const result = await read(g.device, c.convert(new Uint8Array(pixels.buffer)), W * H * 8)
-        frames.push([0, await hash(pixels), await hash(result)])
-      } finally {
-        c.destroy()
-      }
+      const pixels = depth === 10 ? new Uint16Array(I420_BYTES) : new Uint8Array(I420_BYTES)
+      for (let i = 0; i < pixels.length; i++) pixels[i] = ((i * 53) ^ (i >> 2) ^ (i >> 9) ^ (i >> 17) ^ 121) & ((1 << depth) - 1)
+      comparison = await compareScans(g, depth, new Uint8Array(pixels.buffer), benchmark)
+      frames.push([0, await hash(pixels), comparison.fused.rgb])
     } else {
       const feed = await feedOfMkv(await urlBytes(`/golden/${file}`), [24000, 1001], 'prefer-software')
       const sh = await shadowOn(g, feed, () => undefined)
@@ -112,7 +151,7 @@ export const planeSamples = async (power: Power, file?: string, first = 0, count
         sh.destroy()
       }
     }
-    return { frames: frames.sort(([a], [b]) => a - b), uncaptured: [...g.uncaptured] }
+    return { frames: frames.sort(([a], [b]) => a - b), comparison, uncaptured: [...g.uncaptured] }
   } finally {
     g.device.destroy()
   }

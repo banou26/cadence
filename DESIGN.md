@@ -935,6 +935,14 @@ The order of nonnegative half-precision luma values is the order of their unsign
 When comparing the candidates' means, add each valid tap in raster order with a float32 rounding
 after each addition. At the edge divide by the number of samples inside the picture.
 
+For planar 8-bit and 10-bit input the live scan writes RGBA16 and packed half-precision
+luma in one pass. Compute luma from the same clipped and rounded RGB codes as a separate read.
+The timed probe keeps the separate luma pass so that it can still time that stage alone.
+
+Within one list of motion pairs, refinement can reuse the half-size luma of either of the
+last two immutable source frames. Zoom fitting also needs quarter size. In both cases the
+previous fit has to be queued before replacing a slot. A new list always starts empty.
+
 The scanner reads the original colour planes, checks cuts and accumulates a single shot of half precision
 luma. It releases that luma before linking in float32 and releases the linking buffers before judging the
 outputs. The order also checks the parts of another track where it moves and where the lead is at rest.

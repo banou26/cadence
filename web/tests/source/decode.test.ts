@@ -331,16 +331,16 @@ vi.mock('../../src/device.ts', () => ({
 
 const onCard = () => {
   const live = new Set<unknown>()
-  let submits = 0, latest = 0
+  let submits = 0, dispatches = 0, latest = 0
   const device = {
-    createBuffer: () => {
-      const b = { destroy: () => live.delete(b) }
+    createBuffer: ({ size } = { size: 0 }) => {
+      const b = { size, destroy: () => live.delete(b) }
       live.add(b)
       return b
     },
     createTexture: () => device.createBuffer(),
     createCommandEncoder: () => ({
-      beginComputePass: () => ({ setPipeline() {}, setBindGroup() {}, dispatchWorkgroups() {}, end() {} }),
+      beginComputePass: () => ({ setPipeline() {}, setBindGroup() {}, dispatchWorkgroups() { dispatches++ }, end() {} }),
       finish: () => ({}),
     }),
     queue: {
@@ -349,10 +349,36 @@ const onCard = () => {
       submit: () => { submits++ }, onSubmittedWorkDone: async () => {},
     },
   }
-  return { gpu: { device } as unknown as Gpu, live, submits: () => submits, latest: () => latest }
+  return { gpu: { device } as unknown as Gpu, live, submits: () => submits, dispatches: () => dispatches, latest: () => latest }
 }
 
 describe('one decoder and upload buffer across analysis passes', () => {
+  it.for([false, true])('converts both native outputs together except when timing luma alone (timed=%s)', async (timed) => {
+    world = fresh({ planes: {} })
+    const card = onCard()
+    const seen: GPUBuffer[] = []
+    const src = await frameSource(card.gpu, feed, { native: true, timed, onCard: (_, rgb) => { seen.push(rgb) } })
+    try {
+      const scan = await src.range(0, 2)
+      for (const frame of scan.luma) frame.destroy()
+      const count = timed ? 6 : 3
+      expect([new Set(scan.luma).size, card.submits(), card.dispatches()]).toEqual([3, count, count])
+      const paint = await src.range(3, 3, 'card')
+      expect([paint.luma, card.submits(), card.dispatches()]).toEqual([[], count + 1, count + 1])
+      expect([seen.length, new Set(seen).size]).toEqual([4, 1])
+    } finally { src.close() }
+    expect(card.live.size).toBe(0)
+  })
+
+  it('drops the half frame when the native conversion cannot be submitted', async () => {
+    world = fresh({ planes: {} })
+    const card = onCard()
+    const src = await frameSource(card.gpu, feed, { native: true })
+    card.gpu.device.queue.submit = () => { throw new Error('native upload failed') }
+    try { await expect(src.range(0, 1)).rejects.toThrow('native upload failed') } finally { src.close() }
+    expect(card.live.size).toBe(0)
+  })
+
   it.for(['submit', 'writeTexture', 'onSubmittedWorkDone'] as const)('drops the whole range on a GPU error in %s', async (where) => {
     world = fresh()
     const card = onCard()

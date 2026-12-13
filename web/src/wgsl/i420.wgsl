@@ -2,6 +2,9 @@
 // share chroma. The vertical filter and colour coefficients are measured in web/NOTES.md.
 @group(0) @binding(0) var<storage, read> planes: array<u32>;
 @group(0) @binding(1) var<storage, read_write> rgb: array<vec2u>;
+struct Row { weights: vec3f, gain: f32, zero: f32 }
+@group(0) @binding(2) var<uniform> lumaRow: Row;
+@group(0) @binding(3) var<storage, read_write> frame: array<u32>;
 override TEN: bool = false;
 
 fn sampleAt(i: u32) -> i32 {
@@ -37,12 +40,29 @@ fn pixel(i: u32, colour: vec3i) -> vec2u {
   return vec2u(c.r | (c.g << 16u), c.b | 0xffff0000u);
 }
 
+fn convertPair(g: vec3u, i: u32) -> vec4u {
+  let pair = chroma(g.x, g.y);
+  let colour = vec3i(14686 * pair.y, -1747 * pair.x - 4366 * pair.y, 17305 * pair.x);
+  let a = pixel(i, colour);
+  let b = pixel(i + 1u, colour);
+  rgb[i] = a;
+  rgb[i + 1u] = b;
+  return vec4u(a, b);
+}
+
 @compute @workgroup_size(16, 16)
 fn main(@builtin(global_invocation_id) g: vec3u) {
   if (g.x >= W / 2u || g.y >= H) { return; }
-  let pair = chroma(g.x, g.y);
-  let colour = vec3i(14686 * pair.y, -1747 * pair.x - 4366 * pair.y, 17305 * pair.x);
+  _ = convertPair(g, g.y * W + 2u * g.x);
+}
+
+// Use the clipped RGB codes, including the chroma filter's rounding, exactly as rgba.wgsl reads them.
+@compute @workgroup_size(16, 16)
+fn scan(@builtin(global_invocation_id) g: vec3u) {
+  if (g.x >= W / 2u || g.y >= H) { return; }
   let i = g.y * W + 2u * g.x;
-  rgb[i] = pixel(i, colour);
-  rgb[i + 1u] = pixel(i + 1u, colour);
+  let p = convertPair(g, i);
+  let a = half(luma16(p.x, p.y, lumaRow.weights, lumaRow.zero));
+  let b = half(luma16(p.z, p.w, lumaRow.weights, lumaRow.zero));
+  frame[i >> 1u] = a | (b << 16u);
 }

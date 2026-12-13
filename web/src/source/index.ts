@@ -17,7 +17,7 @@ export type { Check, Feed, Kind, Stages, Unit } from './decode.ts'
 export type Options = ReadOptions & {
   /** Read native 1080p I420 planes. The card consumer gets the converted RGBA16 buffer. */
   native?: boolean
-  /** time the luma passes on the GPU's clock (timestamp queries, where the device has them) */
+  /** Keep luma in a separate pass to measure it alone (timestamp queries, where the device has them). */
   timed?: boolean
   /** Checked bytes, RGBA or native I420. The reader may overwrite them once this returns. */
   into?: (n: number, bytes: Uint8Array, row: Row, kind: Kind) => void
@@ -53,10 +53,12 @@ export type Got = {
  * (src/source/decode.ts), its luma made on the card. Ranges asked in order carry the decode on; any other is a seek. */
 export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0], options: Options = {}) => {
   const { device } = g
-  const pipe = options.luma === false ? undefined : await pipeline(device, 'rgba', arithmetic + '\n' + rgbaWgsl)
+  const makeLuma = options.luma !== false
+  const fused = !!options.native && makeLuma && !options.timed
+  const pipe = makeLuma && !fused ? await pipeline(device, 'rgba', arithmetic + '\n' + rgbaWgsl) : undefined
   const web = options.native && feed.planes ? undefined : frameReader(feed, options, options.native ? 'i420' : 'rgba')
   const reader = web ?? feed.planes!(feed, options)
-  const native = options.native ? await i420On(g, feed.depth).catch((error: unknown) => { reader.close(); throw error }) : undefined
+  const native = options.native ? await i420On(g, feed.depth, fused).catch((error: unknown) => { reader.close(); throw error }) : undefined
   const unit = pipe && storage(device, UNIT)
   const clock = pipe && options.timed && g.timestamps ? stamps(device) : undefined
   const timings: Promise<void>[] = []
@@ -101,14 +103,14 @@ export const frameSource = async (g: Gpu, feed: Parameters<typeof frameReader>[0
     try {
       read = await reader.range(first, last, async (n, bytes, row, kind) => {
         options.into?.(n, bytes, row, kind)
-        if (keep !== 'card' && !toLuma) return
+        if (keep !== 'card' && !makeLuma) return
         const start = performance.now()
-        const pixels = native ? native.convert(bytes) : input!
+        const frame = keep === 'card' ? undefined : storage(device, W * H * 2)
+        if (frame) luma.set(n, frame)
+        const pixels = native ? native.convert(bytes, undefined, fused ? frame : undefined) : input!
         if (!native) device.queue.writeBuffer(pixels, 0, bytes)
-        if (keep !== 'card' && toLuma) {
-          const frame = storage(device, W * H * 2)
-          luma.set(n, frame)
-          await toLuma(pixels, row, frame, t)
+        if (keep !== 'card') {
+          if (toLuma) await toLuma(pixels, row, frame!, t)
           if (keep(n)) {
             const texture = device.createTexture({ size: [W, H], format: native ? 'rgba16uint' : 'rgba8unorm', usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC })
             rgba.set(n, texture)

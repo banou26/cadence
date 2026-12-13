@@ -294,10 +294,10 @@ export const transformOn = async (device: GPUDevice) => {
     return { windows: byShape, scales }
   }
 
-  /** Half and quarter resolution luma of a frame (what a refinement reads), into buffers given. One job. */
-  const halves = (frame: GPUBuffer, half: GPUBuffer, quarter: GPUBuffer): Job => (pass) => {
+  /** Half resolution luma and, for the zoom search, the quarter level made from it. */
+  const halves = (frame: GPUBuffer, half: GPUBuffer, quarter?: GPUBuffer): Job => (pass) => {
     dispatch(pass, pipes.halveFrame, [frame, undefined, half], 960 / 16, Math.ceil(540 / 16))
-    dispatch(pass, pipes.halveMap, [undefined, half, quarter, sizes.quarter], 480 / 16, Math.ceil(270 / 16))
+    if (quarter) dispatch(pass, pipes.halveMap, [undefined, half, quarter, sizes.quarter], 480 / 16, Math.ceil(270 / 16))
   }
 
   const surfaces = (): Surfaces => ({

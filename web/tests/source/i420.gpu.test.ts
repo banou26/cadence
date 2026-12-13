@@ -15,14 +15,19 @@ afterAll(async () => close?.())
 const samples = JSON.parse(readFileSync(join(import.meta.dirname, '../golden/i420.json'), 'utf8')) as [string, number, string, string, string, string][]
 
 describe.for(['default', 'low-power'] as const)('native colour on %s', (power) => {
-  it('keeps all ten bits through the reference colour filter', async () => {
-    const r = await call(page, 'planeSamples', [power, undefined, 0, 1, 10])
+  const pattern = async (depth: 8 | 10) => {
+    const r = await call(page, 'planeSamples', [power, undefined, 0, 1, depth, process.env.CADENCE_I420_BENCH === '1'])
+    writeResult(`i420-${depth}-bit-${power}.json`, r)
     expect(r.uncaptured).toEqual([])
+    expect(r.comparison!.fused).toEqual(r.comparison!.separate)
+    return r
+  }
+  it('keeps all ten bits through the reference colour filter', async () => {
+    const r = await pattern(10)
     expect(r.frames).toEqual([[0, '3f1f397fd86c0a75576f891b620e9dbe18d16d3d923e960dd4cf1c5c28f9086b', 'a734bcda28a3ede1468c08ec3808c1b4ad5bdd7fd02b6ea684efbe91d7bda0ab']])
   })
   it('reproduces the reference throughout a 1080p pattern, including the first and last rows', async () => {
-    const r = await call(page, 'planeSamples', [power])
-    expect(r.uncaptured).toEqual([])
+    const r = await pattern(8)
     expect(r.frames).toEqual([[0, '6c154f159163f186017f3d80699a2de5e143b85d0bd2a83c7c5e5fda5307f65d', 'f6fee6aca3c2b1786d9cbc041d3555568ead1249af600dc870ef605e5d83448e']])
   })
   for (const tag of new Set(samples.map(([file]) => file))) {

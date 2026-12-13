@@ -65,7 +65,22 @@ export const seedsOn = async (g: Gpu) => {
   const keys = storage(device, POINTS * 4)
   const hist = storage(device, 256 * 4)
   const rounds = [24, 16, 8, 0].map((shift) => uniform(device, new Uint32Array([POINTS, 0, shift, 1])))
-  const work = { half: [storage(device, POINTS * 4), storage(device, POINTS * 4)], quarter: [storage(device, POINTS), storage(device, POINTS)] }
+  const work = Array.from({ length: 2 }, () => ({ half: storage(device, POINTS * 4), quarter: storage(device, POINTS) }))
+  // Only a run over the same immutable frames can reuse these slots. The preceding alignment
+  // is already in the queue when a new pair overwrites the slot it no longer needs.
+  const levelsFor = (frames: GPUBuffer[], sub: Submitter, tally: Tally, zoom: boolean) => {
+    let left = { ...work[0]!, n: -1 }, right = { ...work[1]!, n: -1 }
+    return async (a: number, b: number) => {
+      if (a === right.n || b === left.n) [left, right] = [right, left]
+      const jobs = []
+      if (a !== left.n) jobs.push(t.halves(frames[a]!, left.half, zoom ? left.quarter : undefined))
+      if (b !== right.n) jobs.push(t.halves(frames[b]!, right.half, zoom ? right.quarter : undefined))
+      if (jobs.length) await sub.group(zoom ? 'halves' : 'half', jobs, tally)
+      left.n = a
+      right.n = b
+      return [left, right] as const
+    }
+  }
   const dispatch = (pass: GPUComputePassEncoder, pipe: GPUComputePipeline, resources: (GPUBuffer | GPUBufferBinding | undefined)[], x: number, y = 1, z = 1) => {
     pass.setPipeline(pipe)
     pass.setBindGroup(0, bind(device, pipe, resources as (GPUBuffer | undefined)[]))
@@ -134,11 +149,12 @@ export const seedsOn = async (g: Gpu) => {
     // the zoom seeds refined: on the quarter lumas at every point, then on the half lumas at every 7th
     const jobs = storage(device, list.length * JOB_STRIDE)
     for (const [i, f] of found.entries()) device.queue.writeBuffer(jobs, i * JOB_STRIDE, jobData([{ six: f.start }]))
+    const levels = levelsFor(frames, sub, tally, true)
     for (const [i, [a, b]] of list.entries()) {
       const one = { buffer: jobs, offset: i * JOB_STRIDE, size: 32 } as unknown as GPUBuffer
-      await sub.group('halves', [t.halves(frames[a]!, work.half[0]!, work.quarter[0]!), t.halves(frames[b]!, work.half[1]!, work.quarter[1]!)], tally)
-      await sub.group('zoom Q', al.everywhere('Q', work.quarter[0]!, work.quarter[1]!, one, 1, 1, 2 / 255), tally)
-      await sub.group('zoom H', al.everywhere('H', work.half[0]!, work.half[1]!, one, 1, 7, 2 / 255), tally)
+      const [left, right] = await levels(a, b)
+      await sub.group('zoom Q', al.everywhere('Q', left.quarter, right.quarter, one, 1, 1, 2 / 255), tally)
+      await sub.group('zoom H', al.everywhere('H', left.half, right.half, one, 1, 7, 2 / 255), tally)
     }
     const zooms = new Float32Array(await sub.readBack(tally, [[jobs, list.length * JOB_STRIDE]]))
     jobs.destroy()
@@ -280,6 +296,7 @@ export const seedsOn = async (g: Gpu) => {
     }
     if (!segments.length) return { result, cells: keep ? cellsOut : undefined }
     const aroundB = storage(device, 2 * W * H * 4)
+    const levels = levelsFor(frames, sub, tally, false)
     for (const segment of segments) {
       const active: Active[] = segment.map((q) => {
         const list = seeds[q]!
@@ -405,8 +422,8 @@ export const seedsOn = async (g: Gpu) => {
             const jobsBuf = storage(device, Math.max(16, 32 * jobs.length))
             const whichBuf = storage(device, Uint32Array.from(jobs.map(({ k, i }) => k | (i << 16))))
             made.push(jobsBuf, whichBuf)
-            await sub.group('halves', [t.halves(frames[p.a]!, work.half[0]!, work.quarter[0]!), t.halves(frames[p.b]!, work.half[1]!, work.quarter[1]!)], tally)
-            const steps = al.chosen(model, work.half[0]!, work.half[1]!, p.mask, lists.points, lists.header, jobsBuf, jobs.length, scale, length, Math.max(8, Math.floor(0.75 * sub.fits('refine'))))
+            const [left, right] = await levels(p.a, p.b)
+            const steps = al.chosen(model, left.half, right.half, p.mask, lists.points, lists.header, jobsBuf, jobs.length, scale, length, Math.max(8, Math.floor(0.75 * sub.fits('refine'))))
             const load = al.loadJobs(p.cands, whichBuf, jobsBuf, jobs.length), store = al.storeJobs(p.cands, whichBuf, jobsBuf, jobs.length)
             const units: Weighted[] = steps.flatMap((pieces, step) => pieces.map(([job, weight], i): Weighted => [(pass) => {
               if (step === 0 && i === 0) load(pass)

@@ -21,6 +21,14 @@ export const requiredRange = (n: number, count: number, through: number) => {
   return { first: Math.max(through + 1, first), last: Math.min(count - 1, first + LAYERS - 1) }
 }
 
+/** The first source frame whose entire lookback can still be supplied without decoding backwards.
+ * After a jump the final contiguous run can be shorter than the texture array. */
+export const firstReusable = (store: Int32Array, through: number) => {
+  let first = through + 1
+  while (first > 0 && store[(first - 1) % LAYERS] === first - 1) first--
+  return first === 0 ? 0 : first + FAR
+}
+
 /** Draw only approved pictures. A skipped output leaves the original video and its audio clock untouched. */
 export const paintOn = async (g: Gpu) => {
   const surface = new OffscreenCanvas(W, H)
@@ -34,13 +42,14 @@ export const paintOn = async (g: Gpu) => {
   }
   const begin = async (s: Window, shot: Shot, pixels?: Pictures) => {
     close()
+    e.forget()
     const [a, b] = shot.frames
     const data = feedOf(s, a, b)
     if (!data || !shot.moved) return
     if (pixels) data.feed.planes = pixels(data.base)
     const first = a + frameOffset(s)
     const m = shotOf(shot, 'own')
-    const held = new Set(shot.moved.held?.map((h) => h.k))
+    let held = new Set(shot.moved.held?.map((h) => h.k))
     const read = await frameSource(g, data.feed, {
       native: true, luma: false,
       onCard: (n, rgb, kind) => {
@@ -50,6 +59,13 @@ export const paintOn = async (g: Gpu) => {
     })
     src = read
     let through = -1, prepared = -1, previous = -1
+    const resume = (selection: Shot) => {
+      if (read !== src || selection.moved?.tracks !== m.tracks || selection.first !== shot.first ||
+        selection.outputs !== shot.outputs) return
+      held = new Set(selection.moved.held?.map((h) => h.k))
+      previous = prepared = -1
+      return firstReusable(e.inStore, through)
+    }
     const prime = async (k: number) => {
       if (read !== src || k < shot.first || k >= shot.first + shot.outputs) return
       const n = nearest(timeOf(k, [2, 5]) - first, m.count)
@@ -84,7 +100,7 @@ export const paintOn = async (g: Gpu) => {
       if (g.uncaptured.length) throw new Error(g.uncaptured[0])
       return { ...interval, image: surface.transferToImageBitmap() }
     }
-    return { prime, draw, close: () => { if (read === src) close() } }
+    return { prime, draw, resume, close: () => { if (read === src) close() } }
   }
   return {
     begin,

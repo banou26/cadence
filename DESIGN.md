@@ -950,9 +950,12 @@ The Auto decisions and counts remain available for comparison. Nothing outside t
 The worker bounds its compressed window by both duration and bytes. The scan reuses recent verified
 planes while checking a shot. With the portable decoder the scan can give the renderer complete checked
 shots, removing those buffers from its own writable window. Both readers share one fixed budget. The
-renderer returns each buffer as soon as its picture is uploaded. It reads only forwards. After a seek,
-pause or other interruption the next reader can start again from the compressed video. Shots that do
-not fit have an independent presentation reader.
+renderer returns each buffer as soon as its picture is uploaded. It reads only forwards. A visible
+pause or comparison with the original can retain the current portable reader within the same budget.
+On resuming within that shot, the earliest usable frame must have its entire lookback in the texture
+array. The decoder can supply any later pictures in order. If the required history is missing from
+the display window, start again from the compressed video. A new shot clears the texture index.
+Shots that do not fit have an independent presentation reader.
 Once the page has queued the last output of a shot, the worker can prepare the next shot before the cut.
 Two groups can be decoded concurrently with a fixed number of transferable buffers.
 The last scan releases its device and decoders while the player can still show or revisit checked shots

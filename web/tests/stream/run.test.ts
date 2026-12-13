@@ -11,7 +11,7 @@ import { frameOffset } from '../../src/stream/window.ts'
 
 const mock = vi.hoisted(() => ({
   release: vi.fn(), scan: vi.fn(), open: vi.fn(), begin: vi.fn(), close: vi.fn(), paint: vi.fn(),
-  display: vi.fn(), destroyed: vi.fn(), draw: vi.fn(), device: vi.fn(), native: vi.fn(), prime: vi.fn(),
+  display: vi.fn(), destroyed: vi.fn(), draw: vi.fn(), device: vi.fn(), native: vi.fn(), prime: vi.fn(), resume: vi.fn(),
 }))
 
 vi.mock('../../src/device.ts', () => ({ open: mock.device }))
@@ -65,7 +65,7 @@ beforeEach(() => {
     },
   }))
   mock.paint.mockImplementation(async () => ({ begin: mock.begin, destroy: mock.display }))
-  mock.begin.mockImplementation(async () => ({ close: mock.close, draw: mock.draw, prime: mock.prime }))
+  mock.begin.mockImplementation(async () => ({ close: mock.close, draw: mock.draw, prime: mock.prime, resume: mock.resume }))
   mock.draw.mockImplementation(async (k: number) => ({
     from: k / 60, to: (k + 1) / 60, notBefore: 0, image: { close: vi.fn() },
   }))
@@ -414,6 +414,86 @@ it('opens a fresh decoder when a paused shot has already given up its first pict
   handle(clock(3, 0.1))
   await vi.waitFor(() => expect(mock.begin).toHaveBeenCalledTimes(2))
   expect(mock.begin.mock.calls.map((args) => args[2])).toEqual([pixels.pictures, undefined])
+})
+
+const portablePan = () => {
+  const pixels = { pictures: vi.fn() as unknown as Pictures, release: vi.fn() }
+  const outputs = Array.from({ length: 179 }, (_, k): Reading => {
+    const counts = k % 5 ? [0, 0.3, 0, 0, 0, 0, 0] as const : 0
+    return k === 20 ? [counts, [17, 26, 9]] : [counts]
+  })
+  const shot: Shot = {
+    frames: [0, 71], verdict: 'moved', first: 0, outputs: 179, moved: {
+      tracks: [], lead: 0, tau: 0.02, held: [{ k: 20, t: 8, why: 'edge' }], readings: { outputs, tau: 5, changes: [] },
+    },
+  }
+  mock.open.mockImplementationOnce(async (_g: unknown, s: Window, hooks: { decision: (d: Decision) => void }) => {
+    s.planes = vi.fn()
+    return {
+      destroy: mock.release,
+      scan: async (group: Group) => {
+        if (!group.first) hooks.decision({ first: 0, last: 71, reason: 'moved', take: () => pixels, shot, checked: shot })
+      },
+    }
+  })
+  const run = setup()
+  run.handle(clock(1, 0))
+  run.handle(fragment(0, 121))
+  return { ...run, pixels }
+}
+
+it('keeps a portable reader through pause and comparison, with a new handoff and the selected holds', async () => {
+  const { handle, frames, pixels } = portablePan()
+  await vi.waitFor(() => expect(frames().length).toBeGreaterThan(0))
+  mock.resume.mockReturnValue(8)
+  handle(clock(2, 0.2, false))
+  handle(clock(2, 0.2))
+  const first = (epoch: number) => frames().find((p) => p.epoch === epoch)
+  await vi.waitFor(() => expect(first(2)).toBeDefined())
+  expect(first(2)!.join?.pts).toBeCloseTo(10 / 24, 8)
+  expect(mock.resume).toHaveBeenCalledOnce()
+  expect(mock.resume.mock.calls[0]![0].moved.held[0].k).toBe(20)
+  handle({ ...clock(3, 0.2), mode: 'original' })
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(first(3)).toBeUndefined()
+  expect(pixels.release).not.toHaveBeenCalled()
+  handle({ ...clock(4, 0.22), mode: { edge: 'keep' } })
+  await vi.waitFor(() => expect(first(4)?.join?.pts).toBeCloseTo(8 / 24, 8))
+  expect(mock.resume).toHaveBeenCalledTimes(2)
+  expect(mock.resume.mock.calls[1]![0].moved.held).toEqual([])
+  expect(mock.begin).toHaveBeenCalledOnce()
+  expect(mock.close).not.toHaveBeenCalled()
+  handle({ ...clock(5, 0.6, false), background: true })
+  await vi.waitFor(() => expect(pixels.release).toHaveBeenCalledOnce())
+  expect(mock.close).toHaveBeenCalledBefore(pixels.release)
+  expect(mock.display).toHaveBeenCalledOnce()
+})
+
+it('releases a paused portable reader when its compressed group leaves the buffer', async () => {
+  const { handle, frames, pixels } = portablePan()
+  await vi.waitFor(() => expect(frames().length).toBeGreaterThan(0))
+  handle(clock(2, 0.2, false))
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(mock.close).not.toHaveBeenCalled()
+  const stream = mock.open.mock.calls[0]![1] as Window
+  stream.groups.shift()
+  handle(fragment(121, 23))
+  await vi.waitFor(() => expect(pixels.release).toHaveBeenCalledOnce())
+  expect(mock.close).toHaveBeenCalledBefore(pixels.release)
+})
+
+it('starts from compressed video on a backward seek beyond the portable reader’s retained frames', async () => {
+  const { handle, frames, pixels } = portablePan()
+  await vi.waitFor(() => expect(frames().length).toBeGreaterThan(0))
+  handle(clock(1, 1.4))
+  await vi.waitFor(() => expect(frames().at(-1)?.from).toBeGreaterThan(1.4))
+  mock.resume.mockReturnValue(34)
+  handle(clock(2, 0.13))
+  await vi.waitFor(() => expect(frames().some((p) => p.epoch === 2)).toBe(true))
+  expect(mock.begin).toHaveBeenCalledTimes(2)
+  expect(mock.begin.mock.calls[1]![2]).toBeUndefined()
+  expect(mock.close).toHaveBeenCalledBefore(pixels.release)
+  expect(frames().find((p) => p.epoch === 2)!.join?.pts).toBeLessThan(0.4)
 })
 
 it('waits for the renderer to close before freeing an evicted shot', async () => {

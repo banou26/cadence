@@ -56,6 +56,25 @@ const firstWhole = (s: Window, shot: Shot, time: number) => {
   return end
 }
 
+const queueTime = (rate: number) => 0.3 * Math.min(1, rate)
+
+// Restarting the portable decoder can mean reading seconds of video from the last keyframe.
+// During a pause or comparison with the original keep just the current pan. Only rejoin where the renderer
+// can supply the entire picture within the usual display window.
+const resumePan = (s: Window, active: Current, next: Plan | undefined, clock: Clock, base: number): Current | undefined => {
+  const { plan, source } = active
+  const { time, epoch, rate, background, ended, playing, mode } = clock
+  if (!s.planes || background || ended || plan.first < base || time <= plan.start || time >= plan.end) return
+  if (!next && (!playing || mode === 'original')) return active
+  if (next !== plan || !plan.selected) return
+  const first = source.resume(plan.selected)
+  if (first === undefined) return
+  const ready = timeAt(s, plan.first + first)
+  if (ready === undefined || ready > time + queueTime(rate)) return
+  const k = firstWhole(s, plan.selected, Math.max(ready, time + 0.08 * rate))
+  return { plan, source, k, epoch, join: true }
+}
+
 /** Drive one remuxer run. Input, scanning and display advance independently. Neither worker task waits for the
  * host to buffer more video, and a pending GPU operation never blocks a MediaSource append. */
 export const session = (post: (m: Output, transfer?: Transferable[]) => void, spawn?: (decoder: Portable) => Worker) => {
@@ -141,9 +160,12 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       ? plans.find((x) => x.selected && x.sent !== epoch && x.first >= base && x.end > time && x.start < time + lead)
       : undefined
     if (current && (current.epoch !== epoch || current.plan !== plan)) {
-      current.source.close()
-      release(current.plan)
-      current = undefined
+      const kept = resumePan(s, current, plan, clock, base)
+      if (!kept) {
+        current.source.close()
+        release(current.plan)
+      }
+      current = kept
     }
     // Only the render task can release a shot. An append can evict it while a read is in flight.
     while (plans.length && plans[0]!.first < base) {
@@ -157,7 +179,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       }] : [])
       post({ type: 'plans', revision, plans: active })
     }
-    for (const p of plans) if (p.pixels && (away || p.end <= time || mode === 'original')) release(p)
+    for (const p of plans) if (p.pixels && (away || p.end <= time || (mode === 'original' && p !== current?.plan))) release(p)
     if (away) {
       painter?.destroy()
       painter = undefined
@@ -185,7 +207,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       while (current.k < shot.first + shot.outputs && !closed && clock.epoch === epoch) {
         const k = current.k
         const slot = intervalOf(s, k)
-        if (slot && slot.from > clock.time + 0.3 * Math.min(1, clock.rate)) break
+        if (slot && slot.from > clock.time + queueTime(clock.rate)) break
         current.k++
         if (!slot || slot.to <= clock.time) continue
         current.colour ??= clock.colour ?? 'bt709'

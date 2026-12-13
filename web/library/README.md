@@ -184,8 +184,10 @@ stops the worker, closes queued bitmaps, removes listeners and hides the canvas.
   `decoderUrl: '/cadence-video.wasm'`. Host that asset yourself. It is separate from the npm archive and
   loads only when needed. The module assumes limited-range BT.709 when the bitstream omits the colour tags.
 - The overlay is hidden during pause, buffering, seeking, a hidden tab and native video picture-in-picture.
-  Analysis can run ahead during a visible pause. In the background the worker accepts buffered input and
-  suspends analysis between operations. The display device is released in the background and at the end.
+  Analysis can run ahead during a visible pause. A pause or switch to Original can retain the current
+  shot's decoder and textures within the existing budget, so playback can resume without starting at
+  the last keyframe. In the background the worker accepts buffered input and suspends analysis between
+  operations. The display device is released in the background and at the end.
   Returning to the tab or replaying can take a moment to prepare new pictures.
 - Layers with independent motion, unsupported formats, incomplete shots and shots over 360 source frames
   stay original. Slow hardware can leave more shots original. WebGPU availability alone cannot guarantee 60 fps.

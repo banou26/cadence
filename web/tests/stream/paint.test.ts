@@ -3,11 +3,48 @@ import type { Gpu } from '../../src/device.ts'
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 import { FAR } from '../../src/render/host.ts'
 import { drawer, LAYERS } from '../../src/render/index.ts'
-import { requiredRange } from '../../src/stream/paint.ts'
+import { firstReusable, requiredRange } from '../../src/stream/paint.ts'
 
 afterEach(() => vi.unstubAllGlobals())
 
 describe('the frames for a checked output', () => {
+  it('can restart only where the whole lookback still lives in the current ring', () => {
+    const store = new Int32Array(LAYERS).fill(-1)
+    expect(firstReusable(store, -1)).toBe(0)
+    for (let n = 0; n < 128; n++) {
+      store[n % LAYERS] = n
+      expect(firstReusable(store, n)).toBe(n < LAYERS ? 0 : n + 1 - LAYERS + FAR)
+    }
+    for (let n = 138; n <= 147; n++) store[n % LAYERS] = n
+    expect(firstReusable(store, 147)).toBe(138 + FAR)
+  })
+
+  it('every restart at or past the limit can complete by reading new pictures only forwards', () => {
+    for (const count of [22, 33, 83, 180, 360]) {
+      const store = new Int32Array(LAYERS).fill(-1)
+      let through = -1
+      for (let n = 0; n < count; n += n % 2 === 0 ? 3 : 51) {
+        const next = requiredRange(n, count, through)
+        if (next) {
+          for (let i = next.first; i <= next.last; i++) store[i % LAYERS] = i
+          through = next.last
+        }
+        const first = firstReusable(store, through)
+        for (let r = first; r < count; r++) {
+          const loaded = store.slice()
+          const more = requiredRange(r, count, through)
+          if (more) {
+            expect(more.first).toBeGreaterThan(through)
+            for (let i = more.first; i <= more.last; i++) loaded[i % LAYERS] = i
+          }
+          for (let i = Math.max(0, r - FAR); i <= Math.min(count - 1, r + FAR); i++) {
+            if (loaded[i % LAYERS] !== i) throw new Error(`missing ${i} restarting at ${r} after ${n}`)
+          }
+        }
+      }
+    }
+  })
+
   it('restores a canvas configuration lost on transfer, once and only when needed', async () => {
     vi.stubGlobal('navigator', { gpu: { getPreferredCanvasFormat: () => 'bgra8unorm' } })
     vi.stubGlobal('GPUBufferUsage', { UNIFORM: 64, COPY_DST: 8 })

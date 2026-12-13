@@ -6514,3 +6514,22 @@ displacement from the video on the first transferred row and zero dropped source
 and 104 respectively. In the first three pans of Yani Neko, after each pause and each return from
 Original mode, Chrome and Firefox on Linux both gave zero displacement and a lower residual than
 either quarter-pixel alternative on all six first transfers. Neither dropped a source frame.
+
+**Reusing the portable reader.** In those six Firefox tests, returning to the pan could cost up
+to 2.12 s of playing time. The first picture sometimes had to wait more than a second for a decoder
+starting again at the preceding keyframe. The display can reuse the same reader when every source
+picture needed behind the new handoff remains in its 32 texture layers. It finds the contiguous
+range ending at the last upload, applies the new holds and still requires a matching whole picture.
+A release or new shot ends that reuse. The decoder never reads a returned buffer.
+
+In the 10-bit HEVC test with consecutive pans, the second pan starts at 14.014 s. Three visits
+included five pauses, five switches to Original and back, a short forward seek and a backward seek.
+On Mac Chrome the median wait over the ten pauses and switches was 941 ms at 0a5c5ab and 143 and
+146 ms in two trials with reuse. The backward seek went outside the available pictures and waited
+877 and 870 ms. The three trials reported no source drops.
+
+Sampling the playing video after the transfer can measure a later drawing. To compare the actual
+handoff, the test took a VideoFrame of the element immediately before transferring each bitmap.
+In the control and the two new trials all 36 corresponding rows matched at zero displacement and
+beat the residual a quarter pixel either way. Reading the element again after transfer gave a
+different drawing on the first control sample.

@@ -24,6 +24,7 @@ type Plan = {
 }
 type Current = {
   plan: Plan, epoch: number, k: number, join: boolean, colour?: DisplayColour, colourBy?: number, offeredUntil?: number,
+  retryLead?: number,
   source: NonNullable<Awaited<ReturnType<Painter['begin']>>>,
 }
 
@@ -88,6 +89,7 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
   let sampleAt = 0, samples = 0
   let ahead: ReturnType<typeof decodeAhead> | undefined
   let painter: Painter | undefined
+  let lastDisplay = 0
   let current: Current | undefined
   let urgent: Promise<void> | undefined
   let hidden: PromiseWithResolvers<void> | undefined
@@ -153,9 +155,9 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
     const { time, epoch, rate, mode, revision } = clock
     const base = s.groups[0]?.first ?? s.next
     for (const p of plans) if (p.first >= base && p.revision !== revision) select(p, s)
-    // The portable decoder may need to walk a long way from the previous key frame. Fill its source
-    // textures early. Only the short display queue below can send pictures to the page.
-    const lead = Math.max(1, rate) * (s.planes ? 3 : 1)
+    // Reading from the last key frame and filling a cold texture array can take seconds
+    // with either decoder. Only the short display queue below can send pictures to the page.
+    const lead = Math.max(1, rate) * 3
     const away = clock.background || clock.ended
     const plan = clock.playing && !away && mode !== 'original'
       ? plans.find((x) => x.selected && x.sent !== epoch && x.first >= base && x.end > time && x.start < time + lead)
@@ -181,13 +183,14 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
       post({ type: 'plans', revision, plans: active })
     }
     for (const p of plans) if (p.pixels && (away || p.end <= time || (mode === 'original' && p !== current?.plan))) release(p)
-    if (away) {
+    if (away || (painter && !plan && !current && Math.abs(time - lastDisplay) >= lead)) {
       painter?.destroy()
       painter = undefined
       retire(display)
       display = undefined
     }
     if (!plan?.selected) return
+    lastDisplay = time
     const shot = plan.selected
     await priority(async () => {
       if (!painter) {
@@ -218,11 +221,11 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         if (slot && clock.time > plan.start && clock.joined !== plan.first &&
           (current.offeredUntil === undefined || clock.time >= current.offeredUntil)) {
           // The page still needs a whole picture. A late renderer can spend the rest of
-          // the pan on intermediate pictures that it cannot show. Aim one clock tick
-          // ahead at the cut, then use the same lead as a resume after a missed offer.
+          // the pan on intermediate pictures that it cannot show. If even the whole
+          // drawing expired during the read, allow that much time for the next one.
           const tick = clock.time + 0.03 * clock.rate
           if (slot.to <= clock.time || slot.from < tick) {
-            const ready = current.offeredUntil === undefined ? tick : clock.time + 0.08 * clock.rate
+            const ready = current.offeredUntil === undefined ? tick : clock.time + Math.max(0.08 * clock.rate, current.retryLead ?? 0)
             const next = firstWhole(s, shot, ready)
             if (next > k && next < shot.first + shot.outputs) {
               current.k = next
@@ -233,9 +236,13 @@ export const session = (post: (m: Output, transfer?: Transferable[]) => void, sp
         current.k++
         if (!slot || slot.to <= clock.time) continue
         current.colour ??= clock.colour ?? 'bt709'
+        const began = clock.time
         const picture = await current.source.draw(k, current.colour)
         if (!picture) continue
-        if (k % 5 === 0) current.offeredUntil = picture.to
+        if (k % 5 === 0) {
+          current.offeredUntil = picture.to
+          current.retryLead = picture.to <= clock.time ? Math.min(clock.time - began, queueTime(clock.rate)) : 0
+        }
         if (closed || clock.epoch !== epoch || picture.to <= clock.time) picture.image.close()
         else post({
           type: 'picture', epoch, from: picture.from, to: picture.to,

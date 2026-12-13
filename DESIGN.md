@@ -986,6 +986,8 @@ without reading two halves of a video that may advance between them.
 Tell the worker the shot identity on the first successful transfer. Until then, if the last whole
 picture has expired and the next output is less than a clock tick ahead, aim for the next unheld
 whole picture. Give the first attempt a tick of lead and a retry the same 80 ms as a resume.
+If the previous whole picture expired while the worker was drawing it, allow at least the
+observed playback time of that draw for the retry, capped at the display queue's horizon.
 Leave an outstanding picture its full interval. Once joined, keep the normal output schedule.
 
 The last pass can match the video element's colour matrix, transfer curve and handling of the
@@ -1050,6 +1052,8 @@ in the remaining window.
 When the page is hidden or the video is in native picture-in-picture, the scanner accepts incoming
 compressed data but waits before further work. A visible pause lets it check buffered shots. Live motion
 search consults the player before each submission. It can queue four before waiting for the first,
-or 32 when the startup probe detects delayed completion notifications. The renderer releases its
-GPU device in the background and when playback ends. A replay
-can use a new device and the checks still in the window.
+or 32 when the startup probe detects delayed completion notifications. Both decoders can prepare
+the display textures up to three seconds ahead, scaled up at faster playback rates. Pictures
+still enter the page queue at most 300 ms ahead. The renderer releases its GPU device in the
+background, when playback ends or when it has no active shot and the clock has moved a full
+preparation interval since its last use. A replay can use a new device and the checks still in the window.

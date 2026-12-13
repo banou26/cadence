@@ -243,6 +243,40 @@ it('prepares the source before a shot and withholds the pictures until their dis
   expect(mock.prime).toHaveBeenCalledOnce()
 })
 
+it('can spend more than a second opening a native pan without missing its first drawing', async () => {
+  const { handle, frames } = setup(-7.5)
+  const ready = Promise.withResolvers<void>()
+  mock.prime.mockReturnValueOnce(ready.promise)
+  handle(clock(1, 0))
+  handle(fragment(0, 73))
+  await vi.waitFor(() => expect(mock.scan).toHaveBeenCalledOnce())
+  expect(mock.prime).toHaveBeenCalledOnce()
+  handle(clock(1, 2))
+  ready.resolve()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(mock.draw).not.toHaveBeenCalled()
+  handle(clock(1, 2.25))
+  await vi.waitFor(() => expect(frames().length).toBeGreaterThan(0))
+  expect(frames()[0]!.join?.cut).toBe(2.5)
+})
+
+it('releases the idle display after a long gap, then reopens it without losing the checked plan', async () => {
+  const { handle, frames } = setup()
+  handle(clock(1, 0))
+  handle(fragment(0, 73))
+  await vi.waitFor(() => expect(frames().length).toBeGreaterThan(0))
+  handle(clock(1, 1.2))
+  await vi.waitFor(() => expect(mock.close).toHaveBeenCalledOnce())
+  expect(mock.display).not.toHaveBeenCalled()
+  handle(clock(1, 5))
+  expect(mock.display).toHaveBeenCalledOnce()
+  expect(mock.destroyed).toHaveBeenCalledExactlyOnceWith(2)
+  handle(clock(2, 0))
+  await vi.waitFor(() => expect(frames().some((p) => p.epoch === 2)).toBe(true))
+  expect(mock.paint).toHaveBeenCalledTimes(2)
+  expect(mock.scan).toHaveBeenCalledOnce()
+})
+
 it('marks only the first drawing as a possible cut and keeps handoff times on later pictures', async () => {
   const { handle, frames } = setup()
   handle(clock(1, 0))
@@ -297,6 +331,52 @@ it('does not jump over a whole drawing that the page still has time to accept', 
   pending.resolve()
   await vi.waitFor(() => expect(frames().length).toBeGreaterThan(6))
   expect(mock.draw.mock.calls.slice(5, 7).map(([k]) => k)).toEqual([5, 6])
+})
+
+it('allows for the last missed drawing when repeated slow reads would miss every entry', async () => {
+  const { handle, frames } = setup()
+  const expired = vi.fn()
+  let time = 0
+  mock.draw.mockImplementation(async (k: number) => {
+    if (!frames().length) {
+      time += 0.22
+      handle(clock(1, time))
+    }
+    return { from: k / 60, to: (k + 1) / 60, notBefore: 0, image: { close: expired } }
+  })
+  handle(clock(1, 0))
+  handle(fragment(0, 73))
+  await vi.waitFor(() => expect(mock.draw.mock.calls.length).toBeGreaterThan(1))
+  expect(expired).toHaveBeenCalledOnce()
+  const entry = frames()[0]!
+  expect(entry.from).toBeGreaterThanOrEqual(time)
+  expect(entry.from).toBeLessThanOrEqual(0.22 + 0.3)
+  expect(entry.join).toEqual({ shot: 0, pts: entry.from })
+  handle({ ...clock(1, entry.from), joined: 0 })
+  await vi.waitFor(() => expect(frames().at(-1)!.from).toBeGreaterThan(entry.from + 0.25))
+  expect(frames()[1]!.from).toBeCloseTo(entry.from + 1 / 60)
+})
+
+it.for([1, 2])('keeps the retry inside the queue after a stall longer than the queue at %sx', async (rate) => {
+  const { handle, frames } = setup()
+  const tick = (time: number) => handle({ ...clock(1, time), rate })
+  const pending = Promise.withResolvers<void>()
+  const stale = { close: vi.fn() }
+  mock.draw.mockImplementationOnce(async () => {
+    await pending.promise
+    return { from: 0, to: 1 / 60, notBefore: 0, image: stale }
+  })
+  tick(0)
+  handle(fragment(0, 73))
+  await vi.waitFor(() => expect(mock.draw).toHaveBeenCalledOnce())
+  tick(0.556)
+  pending.resolve()
+  await vi.waitFor(() => expect(stale.close).toHaveBeenCalledOnce())
+  expect(frames()).toHaveLength(0)
+  tick(0.64)
+  await vi.waitFor(() => expect(frames().length).toBeGreaterThan(0))
+  expect(frames()[0]!.join?.pts).toBeCloseTo(22 / 24)
+  expect(frames().every((p) => p.from <= 0.64 + 0.3)).toBe(true)
 })
 
 it('waits for a whole source picture again when restarting inside a checked pan', async () => {
